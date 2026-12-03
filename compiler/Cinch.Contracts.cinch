@@ -334,6 +334,7 @@ module Cinch.Contracts where
     TBound s name kind rest -> type-references kind <> type-references rest
     TEvidenceField s name ty -> type-references ty
     TUnpackField s enabled ty -> type-references ty
+    TVia s base inst -> inst : (type-references base)
     other -> []
 
   pat-references :: Pat -> List String
@@ -390,6 +391,7 @@ module Cinch.Contracts where
     EForget s atoms body -> type-references atoms <> expr-references body
     EAnn s body ty -> expr-references body <> type-references ty
     EWith s bs body -> expr-references bs <> expr-references body
+    EWithRepr s ty inst body -> inst : (type-references ty <> expr-references body)
     EDoLet s simple bindings -> expr-references bindings
     EDo s statements -> sequencing-references sequencing-providers <> expr-references statements
     EBind s name rhs -> expr-references rhs
@@ -552,6 +554,7 @@ module Cinch.Contracts where
   law-references :: LawSyntax -> List String
   law-references syntax = case syntax of
     LawForall parameters rest -> param-references parameters <> law-references rest
+    LawUsing bounds rest -> type-references bounds <> law-references rest
     LawArrow domain rest -> type-references domain <> law-references rest
     LawEquation left right -> expr-references left <> expr-references right
     LawProposition ty -> type-references ty
@@ -588,6 +591,9 @@ module Cinch.Contracts where
     DCodata s name params observations -> param-references params <> ctor-references observations
     DEffect s name params ops -> param-references params <> ctor-references ops
     DInstance s only name params class-app members -> param-references params <> type-references class-app <> declaration-references (decls-of members)
+    DReprBuilder s ctor pats rhs -> patterns-references pats <> expr-references rhs
+    DReprJustify s tgt pats pf -> patterns-references pats <> expr-references pf
+    DReprSpecialize s tgt pats rhs jopt -> tgt : (patterns-references pats <> expr-references rhs <> (case jopt of Some pf -> expr-references pf; None -> []))
     DForeign s direction abi symbol name ty -> type-references ty <> (if direction == "export" then [name] else [])
     DPrim s name ty spec-opt bodies -> type-references ty <> (case spec-opt of Some expr -> expr-references expr; None -> []) <> prim-body-references bodies
     -- A temporal contract's formulas are checked as ordinary terms over the

@@ -2,17 +2,17 @@
 
 Every compiled Cinch program allocates through a single accounting layer (`Counting`) wrapping the operating system's allocator. This layer tracks cumulative and live bytes, enforces a hard live-heap cap, reports allocation statistics and leaks on exit, and supports reference-count debugging.
 
-[Ownership and reclamation](10-ownership-and-memory.md) defines value usage and when blocks are freed; this chapter covers where storage comes from, how to bound and observe memory usage at runtime, and what custom-allocator capabilities are planned.
+[Ownership and reclamation](10-ownership-and-memory.md) defines value usage and when blocks are freed; this chapter covers where storage comes from, how to customize global and scoped allocators, and how to bound and observe memory usage at runtime.
 
 # Current runtime architecture
 
 | Aspect | Behaviour |
 | --- | --- |
-| Backing allocator | A `Counting` global allocator wrapping the system allocator. Every process allocation passes through it—Cinch value blocks, bignum limbs, byte buffers, and runtime tables alike. |
+| Backing allocator | A `Counting` accounting layer wrapping the active global allocator: by default the in-house per-thread small-object slab allocator (`<= 256` bytes) + OS system allocator, or a program-selected `#[global-allocator]` (`"system"`, `"pool"`, `"pool(N)"`, or custom `alloc`/`free`/`realloc` hooks). |
 | Accounting | Always active with negligible overhead: tracks cumulative blocks/bytes, live bytes, peak live bytes, and Cinch value blocks separately from internal runtime allocations. |
-| Reclamation | Automatic reference counting with in-place reuse, inserted during code generation. |
+| Reclamation | Automatic reference counting with in-place reuse (`#[alloc("in-place")]`), inserted during code generation. |
 | Default limits | **8 GiB** live heap cap (`CINCH_HEAP_LIMIT`) and **1 GiB** program thread stack reservation (`CINCH_STACK_SIZE`). |
-| Custom allocators | Not yet implemented; there is no `#[global-allocator]` attribute or `Heap` capability. |
+| Custom & scoped allocators | Program-wide `#[global-allocator]` policies and hooks, proven-bound startup pools, region-delimited `Effect.Arena`, and Zig-style explicit `Allocator r` capabilities in `Effect.Allocator`. |
 
 # Environment variables
 
@@ -231,39 +231,65 @@ module Main where
 3. **No linear (`%1`) captures.** Capturing a `%1` binder inside the callback closure is rejected statically so an `O(1)` jump can never skip consuming a linear resource.
 4. **Pure callback row.** The callback arrow is closed pure (`->{}`), forbidding `IO`, `Async`, `Spawn`, or user effects inside the `O(1)` jump extent. For effectful or heap-returning short-circuiting, use [Effect.Throw](../library/Effect.Throw.md).
 
-# Planned: replaceable program allocators
+# Replaceable program allocators (`#[global-allocator]`)
 
-<span class="support-tag support-tag--planned">Coming soon</span> A replaceable global allocator architecture is planned. None of the following is shipped yet:
+Every program can select its ambient global allocator policy at module level or install custom low-level allocator hooks on declarations. Accounting (`CINCH_ALLOC_STATS`, `CINCH_LEAK_CHECK`, `CINCH_RC_DEBUG`) and `CINCH_HEAP_LIMIT` wrap whichever policy is installed.
 
-| Planned facility | Intended behaviour | Current status |
+## Module-level policies
+
+| Attribute | Behaviour |
+| --- | --- |
+| `#[global-allocator("default")]` | Default per-thread small-object slab allocator (`<= 256` bytes) with OS system fallback. |
+| `#[global-allocator("system")]` | Bypass the small-object slab allocator and route every block directly to the OS system allocator (`malloc`/`free`). |
+| `#[global-allocator("pool(N)")]` | Pre-claim a single fixed-capacity `FixedPool` of `N` bytes (supports `B`, `K`, `M`, `G` suffixes, e.g. `"pool(128K)"`) before `main` starts. During `main`, all allocations come from the pool with zero OS `malloc`/`mmap` calls; overflowing the pool exits deterministically with code **73**. |
+| `#[global-allocator("pool")]` | Proven-bound startup pool: reads `main`'s verified allocation bound (`#[no-alloc]`, `#[alloc("in-place")]`, `#[alloc("once")]`, `#[alloc("bounded(n)")]`, or `#[profile("jpl")]`) and pre-claims a fixed-capacity startup pool before `main` runs. Rejected at compile time if `main` has no verified allocation bound. |
+
+## Custom allocator hooks
+
+Instead of a preset, a program may attach declaration-level hooks to Cinch functions or `foreign import` declarations:
+
+| Attribute | Required signature | Notes |
 | --- | --- | --- |
-| In-house small-object allocator | Size classes, per-thread heaps, sharded page free lists, address-derived allocator identity | Runtime wraps the system allocator |
-| `#[global-allocator]` selection | Install a Cinch-written or C-ABI allocator as the ambient program allocator | Rejected as an unknown attribute |
-| Allocator callbacks | Allocate, free, and optional resize with explicit size and alignment | No runtime allocator ABI |
-| System allocator backend option | Retain `malloc` as an explicit choice for debugging and comparison | Currently the only backend |
-| Static startup pool | Pre-claim all program memory before `main` from a proven bound | Requires planned allocation-bound proofs |
+| `#[global-allocator("alloc")]` | `U64 -> U64 -> U64` (`size -> align -> ptr`) | Required for custom global allocators. |
+| `#[global-allocator("free")]` | `U64 -> U64 -> U64 -> Unit` (`ptr -> size -> align -> Unit`) | Required alongside `"alloc"`. |
+| `#[global-allocator("realloc")]` | `U64 -> U64 -> U64 -> U64 -> U64` (`ptr -> old-size -> align -> new-size -> ptr`) | Optional. |
 
-Accounting and `CINCH_HEAP_LIMIT` will wrap whichever allocator is installed so telemetry and exhaustion semantics remain uniform. Under the design, a Cinch-written allocator must itself satisfy `#[no-alloc]`, every deallocation must return to its originating allocator, and cross-task releases must not assume the freeing task is the allocating task.
+Cinch-defined hooks must carry `#[no-alloc]` (or live in a `#[profile("jpl")]` module) to prevent recursive allocator re-entrancy. Mixing custom hooks with a non-default module preset is rejected at compile time.
 
-# Planned: scoped heaps, arenas, pools, and budgets
+# Explicit allocator capabilities (`Effect.Allocator`)
 
-<span class="support-tag support-tag--partial">Partial</span> Region-delimited bump arenas with `O(1)` escape and typed byte budgets are shipped in [Effect.Arena](../library/Effect.Arena.md) (see above). General-purpose custom allocator capabilities, counted pools, and heap-value evacuation remain planned:
+`Effect.Allocator` provides Zig-style explicit allocator capabilities via the unforgeable, region-indexed capability type:
 
-| Facility | Intended behaviour | Current status |
-| --- | --- | --- |
-| Region-delimited bump arenas & typed budgets (`Effect.Arena`) | Pure scoped bump arena with `O(1)` `arena-abort`, `with-arena-budget`, and static escape/linearity/purity checks | **Implemented** (`Effect.Arena`) |
-| `Heap r` capability | Explicit allocation context (`using (heap :: Heap r) =>`, `with (heap = arena) in e`) | Planned (`Heap` is not yet a known capability) |
-| Counted pools | Fixed-size block pools returning blocks individually on last release | Planned |
-| `evacuate`-style copy-out | Deep-copy a heap aggregate from an inner arena to an outer heap | Planned (`Effect.Arena` currently restricts escapes to scalar/Copy types) |
+```cinch
+#[capability]
+data Allocator (r :: Region)
+```
 
-# Planned: proven allocation bounds
+Because `r :: Region` is Rank-2 universally quantified in every `with-*-allocator` combinator, an `Allocator r` handle can never escape its defining scope. Functions can take `Allocator r` explicitly (`Allocator r -> ...`) or as a lexical capability (`using (alloc :: Allocator r) => ...`).
 
-<span class="support-tag support-tag--planned">Coming soon</span> The `jpl` profile enforces recursion bounds, and two function-level allocation assertions are active today. Stronger in-place and numeric bound assertions remain planned:
+## Scoped allocator combinators
+
+| Combinator | Behaviour |
+| --- | --- |
+| `with-global-allocator` | Delegates to the ambient global allocator while tracking per-capability telemetry (`used`, `peak`, `count`). |
+| `with-bump-allocator` | Growable bump arena serving shaped blocks with zero per-block RC traffic, $O(1)$ `alloc-reset`, and wholesale teardown. |
+| `with-fixed-buffer-allocator cap` | Zig-style non-growing fixed buffer (`cap` bytes) with $O(1)$ `alloc-reset` and $O(1)$ `Err Exhausted` on overflow. |
+| `with-pool-allocator cap` | Counted fixed-capacity `FixedPool` (`cap` bytes) that recycles freed blocks individually on RC drop and returns `Err Exhausted` on overflow. |
+| `with-budget-allocator budget` | Wraps global allocations with a hard byte budget, returning `Err Exhausted` in $O(1)$ on overflow. |
+| `with-custom-allocator alloc-fn free-fn` | Scoped allocator backed by user-supplied Cinch `alloc :: U64 -> U64 -> U64` and `free :: U64 -> U64 -> U64 -> Unit` closures. |
+
+## Operations and graph evacuation
+
+- **Explicit allocation:** `alloc-bytes`, `alloc-raw`, `free-raw`, `in-allocator` (temporarily binds a chosen `Allocator r` as the ambient allocator for a thunk).
+- **Telemetry & reset:** `alloc-used-bytes`, `alloc-peak-bytes`, `alloc-count`, `alloc-reset`.
+- **Cross-allocator evacuation:** `evacuate dst val` and `evacuate-global val` deep-copy any heap value graph into `dst` (or the global heap) while preserving DAG sharing and skipping static constants. Normal returns from `with-bump-allocator`, `with-fixed-buffer-allocator`, `with-pool-allocator`, and `with-custom-allocator` automatically evacuate surviving heap values into the enclosing allocator before teardown.
+
+# Proven allocation bounds
 
 | Assertion | Status |
 | --- | --- |
 | `#[no-alloc]` | **Implemented.** Rejects any allocation site inside the definition. |
 | `#[alloc("once")]` | **Implemented.** Bounds the definition to at most one allocation site per call. |
-| `#[fip]` (fully in-place) | **Planned.** Will couple unique-ownership reuse analysis to a zero-fresh-allocation guarantee. |
-| `#[alloc("bounded(n)")]` | **Planned.** Currently rejected (`#[alloc]` only accepts `"once"`). |
-| Proven-bound startup pool | **Planned.** Depends on bounded-allocation verification. |
+| `#[alloc("bounded(n)")]` | **Implemented.** Verifies that every execution path performs at most `n` allocations. |
+| `#[alloc("in-place")]` | **Implemented.** Functional-in-place reuse verification: requires every constructor allocation to be matched by a destructured input cell of compatible size, forbidding fresh allocations and unverified callees. |
+| Proven-bound startup pool | **Implemented.** `#[global-allocator("pool")]` pre-claims a fixed-capacity pool sized from `main`'s verified allocation bound. |

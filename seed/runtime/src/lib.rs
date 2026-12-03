@@ -572,8 +572,10 @@
 
 pub mod abi;
 pub mod alloc_kinds;
+pub mod allocator;
 pub mod arena;
 pub mod block;
+pub mod pool;
 #[cfg(test)]
 mod cycle;
 pub mod bytes;

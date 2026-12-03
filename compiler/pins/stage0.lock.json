@@ -1,11 +1,11 @@
 {
-  "commit": "fc17bac17f9b4ce2dada9a0f851e95e1e39ca67e",
-  "description": "ABI 10 seed with fused JSON classifiers and packed escape writes.",
+  "commit": "bfe0553cd9a691a716085170ede5d093a8477407",
+  "description": "ABI 10 seed with Effect.Allocator, Represent, Text.Scan, global-allocator hooks, startup pools, and #[alloc(\"in-place\")].",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "fc17bac17f9b4ce2dada9a0f851e95e1e39ca67e",
+  "revision": "bfe0553cd9a691a716085170ede5d093a8477407",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "9b52b23e10cd96c16b1c11107cbd8b6002e7595fcbb7df551801243d377248e3",
-  "source_sha256": "9b52b23e10cd96c16b1c11107cbd8b6002e7595fcbb7df551801243d377248e3"
+  "source_hash": "90de558022818d89aa5003b9d76f22378c17ab0be6e7b4529160d80b68c98f82",
+  "source_sha256": "90de558022818d89aa5003b9d76f22378c17ab0be6e7b4529160d80b68c98f82"
 }

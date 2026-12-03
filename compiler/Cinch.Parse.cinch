@@ -775,10 +775,64 @@ module Cinch.Parse where
         let m = Module sp "(unparsed)" (decl-spine sp ([DUnmodeled sp (slice-src src sp)])) in
         POk (reverse (m : acc)) (drop-toks toks (list-length consumed))
 
+  parse-pool-size-digits :: List Char -> Nat -> (Nat, List Char)
+  parse-pool-size-digits chars acc = case chars of
+    [] -> (acc, [])
+    ch : rest -> let code = char-code ch in
+      if code >= 48 && code <= 57 then parse-pool-size-digits rest (acc * 10 + (code - 48))
+      else (acc, chars)
+
+  parse-pool-size-bytes :: String -> Result String Nat
+  parse-pool-size-bytes raw =
+    let s = string-strip raw in
+    if string-length s == 0 then
+      Err "`pool(N)` requires a positive byte size (e.g. `pool(65536)`, `pool(64K)`, `pool(1M)`)"
+    else case unpack s of
+      ch : _ | char-code ch < 48 || char-code ch > 57 ->
+        Err ("`" <> s <> "` is not a valid pool size: expected a positive integer optionally followed by `B`, `K`, `M`, or `G`")
+      chars ->
+        let (base, rem) = parse-pool-size-digits chars 0 in
+        let suf = string-strip (pack rem) in
+        let mult =
+              if suf == "" || suf == "B" || suf == "b" then Some 1
+              else if suf == "K" || suf == "k" || suf == "KB" || suf == "kb" || suf == "KiB" || suf == "KIB" || suf == "kib" then Some 1024
+              else if suf == "M" || suf == "m" || suf == "MB" || suf == "mb" || suf == "MiB" || suf == "MIB" || suf == "mib" then Some 1048576
+              else if suf == "G" || suf == "g" || suf == "GB" || suf == "gb" || suf == "GiB" || suf == "GIB" || suf == "gib" then Some 1073741824
+              else None in
+        case mult of
+          None -> Err ("unknown pool size suffix `" <> suf <> "`: expected `B`, `K`, `M`, or `G`")
+          Some m ->
+            let total = base * m in
+            if total == 0 then Err "`pool(0)` is invalid: pool capacity must be at least 1 byte"
+            else Ok total
+
+  parse-global-alloc-module :: String -> String
+  parse-global-alloc-module raw =
+    case strip-attr-quotes raw of
+      None -> "global-allocator-err:`#[global-allocator]` takes one string argument in quotes"
+      Some inner ->
+        if inner == "default" then "global-allocator=default"
+        else if inner == "system" then "global-allocator=system"
+        else if inner == "pool" then "global-allocator=pool"
+        else if string-starts-with "pool(" inner && string-ends-with ")" inner then
+          let nlen = string-length inner in
+          let body = if nlen >= 6 then string-strip (string-take (nlen - 6) (string-drop 5 inner)) else "" in
+          case parse-pool-size-bytes body of
+            Ok bytes -> "global-allocator=pool(" <> nat-to-string bytes <> ")"
+            Err msg -> "global-allocator-err:" <> msg
+        else "global-allocator-err:`" <> inner <> "` is not a module global allocator policy: expected `\"default\"`, `\"system\"`, `\"pool\"`, or `\"pool(N)\"`"
+
   profile-attribute :: String -> Option String
   profile-attribute raw =
     let attr = string-strip raw in
     if attr == "deny-warnings" then Some "deny-warnings"
+    else if string-starts-with "global-allocator(" attr && string-ends-with ")" attr then
+      let len = string-length attr in
+      if 19 <= len then
+        Some (parse-global-alloc-module (string-slice attr 17 (len - 1)))
+      else Some "global-allocator-err:`#[global-allocator]` takes one string argument in quotes"
+    else if string-starts-with "global-allocator " attr then
+      Some (parse-global-alloc-module (string-drop 17 attr))
     else if string-starts-with "profile(" attr && string-ends-with ")" attr then
       let len = string-length attr in
       if 10 <= len then
@@ -1126,12 +1180,16 @@ module Cinch.Parse where
       Some (family, if open == end then Ok "multiversion" else Err "`#[multiversion]` takes no arguments")
     else if family == "no-alloc" then
       Some (family, if open == end then Ok "no-alloc" else Err "`#[no-alloc]` takes no arguments")
-    else if family == "fip" then
-      Some (family, if open == end then Ok "fip" else Err "`#[fip]` takes no arguments")
     else if family == "alloc" then
       Some (family, parsed-alloc-attr arg)
     else if string-starts-with "alloc " (string-strip text) then
       Some ("alloc", parsed-alloc-attr (string-strip (string-drop 6 (string-strip text))))
+    else if family == "fip" then
+      Some ("fip", Err "unknown attribute `fip`: use `#[alloc(\"in-place\")]` instead")
+    else if family == "global-allocator" then
+      Some ("global-allocator", parsed-global-alloc-hook-attr arg)
+    else if string-starts-with "global-allocator " (string-strip text) then
+      Some ("global-allocator", parsed-global-alloc-hook-attr (string-strip (string-drop 17 (string-strip text))))
     else if family == "no-raw-ptr" then
       Some (family, if open == end then Ok "no-raw-ptr" else Err "`#[no-raw-ptr]` takes no arguments")
     else if family == "deny-warnings" then
@@ -1180,9 +1238,10 @@ module Cinch.Parse where
 
   parsed-alloc-attr :: String -> Result String String
   parsed-alloc-attr raw = case strip-attr-quotes raw of
-    None -> Err "`#[alloc]` takes one string argument in quotes (`\"once\"` or `\"bounded(n)\"`)"
+    None -> Err "`#[alloc]` takes one string argument in quotes (`\"once\"`, `\"in-place\"`, or `\"bounded(n)\"`)"
     Some inner ->
       if inner == "once" then Ok "alloc=once"
+      else if inner == "in-place" then Ok "alloc=in-place"
       else if string-starts-with "bounded(" inner && string-ends-with ")" inner then
         let nlen = string-length inner in
         let body = if nlen >= 9 then string-strip (string-take (nlen - 9) (string-drop 8 inner)) else "" in
@@ -1191,7 +1250,16 @@ module Cinch.Parse where
         else case alloc-bound-digits (unpack body) 0 of
           Ok digits -> Ok ("alloc=bounded(" <> digits <> ")")
           Err reason -> Err ("`" <> inner <> "` is not an allocation bound: " <> reason)
-      else Err ("`" <> inner <> "` is not an allocation assertion: `#[alloc]` takes `\"once\"` or `\"bounded(n)\"`")
+      else Err ("`" <> inner <> "` is not an allocation assertion: `#[alloc]` takes `\"once\"`, `\"in-place\"`, or `\"bounded(n)\"`")
+
+  parsed-global-alloc-hook-attr :: String -> Result String String
+  parsed-global-alloc-hook-attr raw = case strip-attr-quotes raw of
+    None -> Err "`#[global-allocator]` takes one string argument in quotes (`\"alloc\"`, `\"free\"`, or `\"realloc\"`)"
+    Some inner ->
+      if inner == "alloc" then Ok "global-allocator=alloc"
+      else if inner == "free" then Ok "global-allocator=free"
+      else if inner == "realloc" then Ok "global-allocator=realloc"
+      else Err ("`" <> inner <> "` is not a global allocator hook: on a function or `foreign import`, `#[global-allocator]` takes `\"alloc\"`, `\"free\"`, or `\"realloc\"`")
 
   parsed-trust-contract-attr :: String -> Result String String
   parsed-trust-contract-attr raw =
@@ -1211,9 +1279,10 @@ module Cinch.Parse where
     (DUnrollHint sp owner hint) : rest -> (name == owner && family == "unroll") || prior-function-hint name family rest
     (DInlineHint sp owner hint) : rest ->
       let category = (case hint of
-        Ok value | (value == "cold" || value == "multiversion" || value == "no-alloc" || value == "fip" || value == "no-raw-ptr" || value == "byval" || value == "sret" || value == "trust-contract") -> value
+        Ok value | (value == "cold" || value == "multiversion" || value == "no-alloc" || value == "no-raw-ptr" || value == "byval" || value == "sret" || value == "trust-contract") -> value
         Ok value | string-starts-with "trust-contract:" value -> "trust-contract"
         Ok value | string-starts-with "alloc=" value -> "alloc"
+        Ok value | string-starts-with "global-allocator=" value -> "global-allocator"
         other -> "inline") in
       (name == owner && family == category) || prior-function-hint name family rest
     other : rest -> prior-function-hint name family rest
@@ -1237,6 +1306,23 @@ module Cinch.Parse where
                 else Err "`#[trust-contract]` attaches to a `foreign import` declaration, not `foreign export`"
               other -> Err "`#[trust-contract]` attaches only to a `foreign import` declaration" in
         (DInlineHint sp name checked) : (attach-hints-for-decl decl name rest prior)
+      else if family == "global-allocator" then
+        let checked = case decl of
+              DForeign _ direction _ _ _ _ ->
+                if direction == "import" then
+                  (case repeated-hint family rest of
+                    Some _ -> Err "two `global-allocator` attributes on one construct"
+                    None -> if prior-function-hint name "global-allocator" prior then
+                      Err "two `global-allocator` attributes on one construct"
+                      else value)
+                else Err "`#[global-allocator]` attaches to a `foreign import` or function definition, not `foreign export`"
+              other ->
+                (case repeated-hint family rest of
+                  Some _ -> Err "two `global-allocator` attributes on one construct"
+                  None -> if prior-function-hint name "global-allocator" prior then
+                    Err "two `global-allocator` attributes on one construct"
+                    else value) in
+        (DInlineHint sp name checked) : (attach-hints-for-decl decl name rest prior)
       else let category = hint-family family in
       let hint = (case repeated-hint family rest of
         Some earlier -> if earlier == family then Err ("two `" <> family <> "` attributes on one construct") else Err "one function carries one inline hint"
@@ -1244,7 +1330,7 @@ module Cinch.Parse where
           (if category == "unroll" then Err "function carries two unroll hints: one hint family"
            else if category == "cold" then Err "two `cold` attributes on one construct"
            else if category == "multiversion" then Err "two `multiversion` attributes on one construct"
-           else if category == "alloc" || category == "fip" || category == "no-alloc" then Err ("two `" <> category <> "` attributes on one construct")
+           else if category == "alloc" || category == "no-alloc" then Err ("two `" <> category <> "` attributes on one construct")
            else Err "one function carries one inline hint")
           else value) in
       (if family == "unroll" then DUnrollHint sp name hint else DInlineHint sp name hint) : (attach-hints-for-decl decl name rest prior)
@@ -2547,10 +2633,20 @@ module Cinch.Parse where
   law-syntax :: List LToken -> Bytes -> List (String, Fix) -> Ps LawSyntax
   law-syntax toks src fix = case toks of
     t : rest -> if is-word-t (lt-token t) "forall" then law-forall rest src fix
+      else if is-word-t (lt-token t) "using" then law-using rest src fix
       else case lt-token t of
         TCon name -> if name == "Eq" then law-equation rest src fix else law-arrow toks src fix
         other -> law-arrow toks src fix
     [] -> PBad
+
+  law-using :: List LToken -> Bytes -> List (String, Fix) -> Ps LawSyntax
+  law-using toks src fix = case parse-bounds toks src of
+    POk bounds rest -> case expect-punct-t rest "=>" of
+      POk arrow body -> case law-syntax body src fix of
+        POk syntax tail -> POk (LawUsing bounds syntax) tail
+        PBad -> PBad
+      PBad -> PBad
+    PBad -> PBad
 
   law-forall :: List LToken -> Bytes -> List (String, Fix) -> Ps LawSyntax
   law-forall toks src fix = case parse-params toks src [] of
@@ -3349,9 +3445,11 @@ module Cinch.Parse where
                 if is-punct-t (lt-token c) "::" then
                   case parse-type rest3 src of
                     POk cls rest4 -> case expect-word-t rest4 "where" of
-                      POk _ rest5 -> case parse-block rest5 src fix of
-                        POk members rest6 -> POk (DInstance (sp-of t) is-impl name params cls (decl-spine (sp-of t) members)) rest6
-                        PBad -> PBad
+                      POk _ rest5 ->
+                        let parsed = if is-represent-type-head cls then parse-repr-block rest5 src fix else parse-block rest5 src fix in
+                        case parsed of
+                          POk members rest6 -> POk (DInstance (sp-of t) is-impl name params cls (decl-spine (sp-of t) members)) rest6
+                          PBad -> PBad
                       PBad -> PBad
                     PBad -> PBad
                 else PBad
@@ -3360,6 +3458,116 @@ module Cinch.Parse where
           PBad -> PBad
       else PBad
     [] -> PBad
+
+  is-represent-type-head :: TypeExpr -> Bool
+  is-represent-type-head t = case t of
+    TForall _ _ body -> is-represent-type-head body
+    TUsing _ _ body -> is-represent-type-head body
+    TApp _ head _ -> is-represent-type-head head
+    TName _ name -> name == "Represent" || string-ends-with ".Represent" name
+    other -> False
+
+  parse-repr-block :: List LToken -> Bytes -> List (String, Fix) -> Ps (List Decl)
+  parse-repr-block toks src fix = case toks of
+    t : rest ->
+      if is-punct-t (lt-token t) "{" then repr-clauses-loop rest src fix []
+      else PBad
+    [] -> PBad
+
+  repr-clauses-loop :: List LToken -> Bytes -> List (String, Fix) -> List Decl -> Ps (List Decl)
+  repr-clauses-loop toks src fix acc = case toks of
+    t : rest -> case lt-token t of
+      TPunct p ->
+        if p == ";" then repr-clauses-loop rest src fix acc
+        else if p == "}" then POk (reverse acc) rest
+        else repr-clause-step toks src fix acc
+      TEOF -> POk (reverse acc) toks
+      other -> repr-clause-step toks src fix acc
+    [] -> POk (reverse acc) []
+
+  repr-clause-step :: List LToken -> Bytes -> List (String, Fix) -> List Decl -> Ps (List Decl)
+  repr-clause-step toks src fix acc = case parse-repr-clause toks src fix of
+    POk d rest -> repr-clauses-loop rest src fix (d : acc)
+    PBad -> PBad
+
+  parse-repr-clause :: List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+  parse-repr-clause toks src fix = case toks of
+    t : rest -> case lt-token t of
+      tok | prim-word tok == "justify" ->
+        case rest of
+          t2 : rest2 -> case lt-token t2 of
+            TVar v | v == "view" -> parse-repr-justify (sp-of t) "view" rest2 src fix
+            TCon c -> parse-repr-justify (sp-of t) c rest2 src fix
+            other -> PBad
+          [] -> PBad
+      TVar w | w == "specialize" ->
+        case parse-path rest of
+          POk tgt rest1 -> case parse-pats rest1 src of
+            POk pats rest2 -> case expect-punct-t rest2 "=" of
+              POk _ rest3 ->
+                let (rhs-toks, j-opt, tail) = split-specialize-clause rest3 0 [] in
+                case parse-expr rhs-toks src fix of
+                  POk rhs _ -> case j-opt of
+                    None -> POk (DReprSpecialize (sp-of t) tgt pats rhs None) tail
+                    Some j-toks -> case parse-expr j-toks src fix of
+                      POk pf _ -> POk (DReprSpecialize (sp-of t) tgt pats rhs (Some pf)) tail
+                      PBad -> PBad
+                  PBad -> PBad
+              PBad -> PBad
+            PBad -> PBad
+          PBad -> PBad
+      TVar w | w == "view" ->
+        case parse-pats rest src of
+          POk pats rest1 -> case expect-punct-t rest1 "=" of
+            POk _ rest2 -> case parse-expr rest2 src fix of
+              POk rhs rest3 -> POk (DFun (sp-of t) "view" [(pats, rhs)]) rest3
+              PBad -> PBad
+            PBad -> PBad
+          PBad -> PBad
+      TCon ctor ->
+        case parse-pats rest src of
+          POk pats rest1 -> case expect-punct-t rest1 "=" of
+            POk _ rest2 -> case parse-expr rest2 src fix of
+              POk rhs rest3 -> POk (DReprBuilder (sp-of t) ctor pats rhs) rest3
+              PBad -> PBad
+            PBad -> PBad
+          PBad -> PBad
+      other -> parse-decl toks src fix
+    [] -> PBad
+
+  parse-repr-justify :: Span -> String -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+  parse-repr-justify sp tgt toks src fix = case parse-pats toks src of
+    POk pats rest1 -> case expect-punct-t rest1 "=" of
+      POk _ rest2 -> case parse-expr rest2 src fix of
+        POk pf rest3 -> POk (DReprJustify sp tgt pats pf) rest3
+        PBad -> PBad
+      PBad -> PBad
+    PBad -> PBad
+
+  -- Split a `specialize target pats = rhs [justify proof]` clause at depth 0
+  -- up to `;`, `}`, or `TEOF`.
+  split-specialize-clause :: List LToken -> Nat -> List LToken -> (List LToken, Option (List LToken), List LToken)
+  split-specialize-clause toks depth acc = case toks of
+    [] -> (reverse acc, None, [])
+    t : rest -> case lt-token t of
+      TEOF -> (reverse acc, None, toks)
+      TPunct p | depth == 0 && (p == ";" || p == "}") -> (reverse acc, None, toks)
+      TPunct p | p == "(" || p == "[" || p == "{" -> split-specialize-clause rest (depth + 1) (t : acc)
+      TPunct p | (p == ")" || p == "]" || p == "}") && depth > 0 -> split-specialize-clause rest (depth - 1) (t : acc)
+      tok | depth == 0 && prim-word tok == "justify" ->
+        let (j-toks, tail) = take-clause-tokens rest 0 [] in
+        (reverse acc, Some j-toks, tail)
+      other -> split-specialize-clause rest depth (t : acc)
+
+  take-clause-tokens :: List LToken -> Nat -> List LToken -> (List LToken, List LToken)
+  take-clause-tokens toks depth acc = case toks of
+    [] -> (reverse acc, [])
+    t : rest -> case lt-token t of
+      TEOF -> (reverse acc, toks)
+      TPunct p | depth == 0 && (p == ";" || p == "}") -> (reverse acc, toks)
+      TPunct p | p == "(" || p == "[" || p == "{" -> take-clause-tokens rest (depth + 1) (t : acc)
+      TPunct p | (p == ")" || p == "]" || p == "}") && depth > 0 -> take-clause-tokens rest (depth - 1) (t : acc)
+      other -> take-clause-tokens rest depth (t : acc)
 
   -- Preserve the binder's name, kind and implicitness, including index
   -- parameters such as `(lo :: Int)` and `(hi :: Int)` on InRange.
@@ -4260,20 +4468,37 @@ module Cinch.Parse where
 
   parse-with :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
   parse-with sp toks src fix = case expect-punct-t toks "(" of
-    POk _ rest -> case parse-value-name rest of
-      POk name rest2 -> case expect-punct-t rest2 "=" of
-        POk _ rest3 -> case parse-expr rest3 src fix of
-          POk value rest4 -> case expect-punct-t rest4 ")" of
-            POk _ rest5 -> case expect-word-t rest5 "in" of
-              POk _ rest6 -> case parse-expr rest6 src fix of
-                POk body rest7 -> POk (EWith sp (binding-spine sp ([(name, value)])) body) rest7
-                PBad -> PBad
+    POk _ rest ->
+      case parse-with-cap sp rest src fix of
+        POk e tail -> POk e tail
+        PBad -> parse-with-repr sp rest src fix
+    PBad -> PBad
+
+  parse-with-cap :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-with-cap sp rest src fix = case parse-value-name rest of
+    POk name rest2 -> case expect-punct-t rest2 "=" of
+      POk _ rest3 -> case parse-expr rest3 src fix of
+        POk value rest4 -> case expect-punct-t rest4 ")" of
+          POk _ rest5 -> case expect-word-t rest5 "in" of
+            POk _ rest6 -> case parse-expr rest6 src fix of
+              POk body rest7 -> POk (EWith sp (binding-spine sp ([(name, value)])) body) rest7
               PBad -> PBad
             PBad -> PBad
           PBad -> PBad
         PBad -> PBad
       PBad -> PBad
     PBad -> PBad
+
+  parse-with-repr :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-with-repr sp rest src fix = case parse-type rest src of
+    POk (TVia _ base inst) rest2 -> case expect-punct-t rest2 ")" of
+      POk _ rest3 -> case expect-word-t rest3 "in" of
+        POk _ rest4 -> case parse-expr rest4 src fix of
+          POk body rest5 -> POk (EWithRepr sp base inst body) rest5
+          PBad -> PBad
+        PBad -> PBad
+      PBad -> PBad
+    other -> PBad
 
   parse-handler :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
   parse-handler sp toks src fix = case parse-type-app toks src of
@@ -4908,10 +5133,24 @@ module Cinch.Parse where
     POk head rest -> type-app-args head rest src []
     PBad -> PBad
 
+  is-via-inst-start :: List LToken -> Bool
+  is-via-inst-start toks = case toks of
+    t : t2 : _ -> case (lt-token t, lt-token t2) of
+      (TVar w, TCon _) -> w == "via"
+      other -> False
+    other -> False
+
   type-app-args :: TypeExpr -> List LToken -> Bytes -> List TypeExpr -> Ps TypeExpr
   type-app-args head toks src acc = case toks of
     t : rest ->
-      if starts-type-atom (lt-token t) then
+      if is-via-inst-start toks then
+        let base = case acc of
+              [] -> head
+              _ -> TApp (type-expr-span head) head (type-arg-spine (type-expr-span head) (reverse acc)) in
+        case parse-path rest of
+          POk inst tail -> POk (TVia (type-expr-span base) base inst) tail
+          PBad -> POk base toks
+      else if starts-type-atom (lt-token t) then
         case parse-type-atom toks src of
           POk a rest2 -> type-app-args head rest2 src (a : acc)
           PBad -> finish-type-app head toks acc

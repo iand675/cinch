@@ -17,7 +17,8 @@
 -- a plausible key: a compiler's names arrive as the lexer's bytes).
 module Data.Bytes where
 
-  import Prim.Machine (u8-to-i64, u8-to-u64, u32-to-u64, wrapping-add-i64, wrapping-sub-i64, eq-i64, ne-i64, lt-i64, le-i64, wrapping-i64-to-u8, wrapping-i64-to-u64, wrapping-u64-to-i64, mask-i64, bit-xor-u64, bit-or-u64, wrapping-shl-u64)
+  import Prim.Machine (u8-to-i64, u8-to-u64, u32-to-u64, wrapping-add-i64, wrapping-sub-i64, eq-i64, ne-i64, lt-i64, le-i64, wrapping-i64-to-u8, wrapping-i64-to-u64, wrapping-u64-to-i64, mask-i64, bit-xor-u64, bit-or-u64, wrapping-shl-u64, ge-i64, gt-i64, eq-u8, eq-u32, eq-u64, u32-to-i64, trailing-zeros-u32, bit-and-u32, wrapping-sub-u32)
+  import Prim.Wide (bit-and-u128, simd-u8x16-splat, simd-u8x16-cmpeq, simd-u8x16-movemask)
   import Algebra.Arithmetic
   import Data.Hash
   import Data.List
@@ -27,6 +28,7 @@ module Data.Bytes where
   export bytes-load-le32, bytes-store-le32, bytes-load-le32-at, bytes-store-le32-at
   export bytes-load-le64, bytes-store-le64, bytes-load-le64-at, bytes-store-le64-at
   export bytes-load-u128, bytes-store-u128, bytes-load-u128-at, bytes-store-u128-at
+  export bytes-find-byte-from, bytes-find-substring-from, bytes-match-range
   export bytes-data, bytes-copy-range, bytes-compare, bytes-from-list, bytes-from-u8s, sha256-bytes
 
 
@@ -313,3 +315,197 @@ module Data.Bytes where
   -- copies of one algorithm.
   implicit instance Hash_Bytes :: Hash Bytes where
     hash b = hash-bytes b
+
+  prim equal-block :: U128 -> U128 -> Bool where
+    llvm {
+      %match = icmp eq i128 %0, %1
+      %result = zext i1 %match to i8
+      ret i8 %result
+    } justify verify
+
+  prim no-block-matches :: U128 -> U128 -> U128 -> U128 -> Bool where
+    llvm {
+      %first = or i128 %0, %1
+      %last = or i128 %2, %3
+      %any = or i128 %first, %last
+      %empty = icmp eq i128 %any, 0
+      %result = zext i1 %empty to i8
+      ret i8 %result
+    } justify verify
+
+  -- | Compare equal-length byte ranges, returning False for an invalid range.
+  bytes-match-range :: Bytes -> I64 -> Bytes -> I64 -> I64 -> Bool
+  bytes-match-range a oa b ob len =
+    0 <= oa && oa <= bytes-len-i64 a && 0 <= ob && ob <= bytes-len-i64 b
+    && 0 <= len && le-i64 len (wrapping-sub-i64 (bytes-len-i64 a) oa)
+    && le-i64 len (wrapping-sub-i64 (bytes-len-i64 b) ob)
+    && bytes-eq-at a oa b ob len
+
+  -- | Compare `len` bytes at `a[oa..]` and `b[ob..]` using 16-byte U128 + 8-byte LE64 + tail.
+  bytes-eq-at :: Bytes -> I64 -> Bytes -> I64 -> I64 -> Bool
+  bytes-eq-at a oa b ob len =
+    let na = bytes-len a in
+    let nb = bytes-len b in
+    if ge-i64 len 16 && 16 <= na && 16 <= nb then
+      let lima-n = na - 16 in
+      let limb-n = nb - 16 in
+      bytes-eq-loop16 a lima-n (nat-to-i64 lima-n) b limb-n (nat-to-i64 limb-n) oa ob len
+    else if 8 <= na && 8 <= nb then
+      let lima-n = na - 8 in
+      let limb-n = nb - 8 in
+      bytes-eq-loop8 a lima-n (nat-to-i64 lima-n) b limb-n (nat-to-i64 limb-n) oa ob len
+    else bytes-eq-tail a oa b ob len
+
+  bytes-eq-loop16 :: using (lima-n + 16 <= bytes-len a, limb-n + 16 <= bytes-len b) => (a :: Bytes) -> (lima-n :: Nat) -> (lima :: refined (r == lima-n) I64) -> (b :: Bytes) -> (limb-n :: Nat) -> (limb :: refined (r == limb-n) I64) -> I64 -> I64 -> I64 -> Bool
+  bytes-eq-loop16 a lima-n lima b limb-n limb oa ob rem =
+    if ge-i64 rem 16 && 0 <= oa && oa <= lima && 0 <= ob && ob <= limb then
+      if equal-block (bytes-load-u128-at a oa) (bytes-load-u128-at b ob) then
+        bytes-eq-loop16 a lima-n lima b limb-n limb (wrapping-add-i64 oa 16) (wrapping-add-i64 ob 16) (wrapping-sub-i64 rem 16)
+      else False
+    else bytes-eq-tail a oa b ob rem
+
+  bytes-eq-loop8 :: using (lima-n + 8 <= bytes-len a, limb-n + 8 <= bytes-len b) => (a :: Bytes) -> (lima-n :: Nat) -> (lima :: refined (r == lima-n) I64) -> (b :: Bytes) -> (limb-n :: Nat) -> (limb :: refined (r == limb-n) I64) -> I64 -> I64 -> I64 -> Bool
+  bytes-eq-loop8 a lima-n lima b limb-n limb oa ob rem =
+    if ge-i64 rem 8 && 0 <= oa && oa <= lima && 0 <= ob && ob <= limb then
+      if eq-u64 (bytes-load-le64-at a oa) (bytes-load-le64-at b ob) then
+        bytes-eq-loop8 a lima-n lima b limb-n limb (wrapping-add-i64 oa 8) (wrapping-add-i64 ob 8) (wrapping-sub-i64 rem 8)
+      else False
+    else bytes-eq-tail a oa b ob rem
+
+  #[inline(never)]
+  bytes-eq-tail :: Bytes -> I64 -> Bytes -> I64 -> I64 -> Bool
+  bytes-eq-tail a oa b ob rem =
+    if le-i64 rem 0 then True
+    else if 0 <= oa && oa < bytes-len-i64 a && 0 <= ob && ob < bytes-len-i64 b then
+      if eq-u8 (bytes-get-u8-at a oa) (bytes-get-u8-at b ob) then
+        bytes-eq-tail a (wrapping-add-i64 oa 1) b (wrapping-add-i64 ob 1) (wrapping-sub-i64 rem 1)
+      else False
+    else False
+
+  -- | SIMD 64-byte + 16-byte single-byte scan over `buf[start..end)`; returns byte offset or `-1`.
+  bytes-find-byte-from :: Bytes -> I64 -> I64 -> U8 -> I64
+  bytes-find-byte-from buf start end needle =
+    let n = bytes-len-i64 buf in
+    let hi = if lt-i64 end n then end else n in
+    if le-i64 hi start || lt-i64 start 0 then -1
+    else if 16 <= hi then
+      let hi-n = nat-from-i64 hi in
+      if 16 <= hi-n && hi-n <= bytes-len buf then
+        let lim16-n = hi-n - 16 in
+        let lim16 = nat-to-i64 lim16-n in
+        find-byte-loop64 buf lim16-n lim16 start hi needle
+      else find-byte-tail buf start hi needle
+    else find-byte-tail buf start hi needle
+
+  find-byte-loop64 :: using (lim16-n + 16 <= bytes-len buf) => (buf :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> I64 -> U8 -> I64
+  find-byte-loop64 buf lim16-n lim16 i end needle =
+    let i1 = wrapping-add-i64 i 16 in
+    let i2 = wrapping-add-i64 i 32 in
+    let i3 = wrapping-add-i64 i 48 in
+    if 0 <= i && i <= lim16 && 0 <= i1 && i1 <= lim16 && 0 <= i2 && i2 <= lim16 && 0 <= i3 && i3 <= lim16 then
+      let nv = simd-u8x16-splat needle in
+      let m0 = simd-u8x16-cmpeq (bytes-load-u128-at buf i) nv in
+      let m1 = simd-u8x16-cmpeq (bytes-load-u128-at buf i1) nv in
+      let m2 = simd-u8x16-cmpeq (bytes-load-u128-at buf i2) nv in
+      let m3 = simd-u8x16-cmpeq (bytes-load-u128-at buf i3) nv in
+      if no-block-matches m0 m1 m2 m3 then
+        find-byte-loop64 buf lim16-n lim16 (wrapping-add-i64 i 64) end needle
+      else
+        find-byte-loop16 buf lim16-n lim16 i end needle
+    else find-byte-loop16 buf lim16-n lim16 i end needle
+
+  #[inline(never)]
+  find-byte-hit :: I64 -> U128 -> I64
+  find-byte-hit i eq =
+    let mask = simd-u8x16-movemask eq in
+    wrapping-add-i64 i (u32-to-i64 (trailing-zeros-u32 mask))
+
+  find-byte-loop16 :: using (lim16-n + 16 <= bytes-len buf) => (buf :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> I64 -> U8 -> I64
+  find-byte-loop16 buf lim16-n lim16 i end needle =
+    if 0 <= i && i <= lim16 then
+      let chunk = bytes-load-u128-at buf i in
+      let eq = simd-u8x16-cmpeq chunk (simd-u8x16-splat needle) in
+      if equal-block eq 0 then
+        find-byte-loop16 buf lim16-n lim16 (wrapping-add-i64 i 16) end needle
+      else find-byte-hit i eq
+    else find-byte-tail buf i end needle
+
+  #[inline(never)]
+  find-byte-tail :: Bytes -> I64 -> I64 -> U8 -> I64
+  find-byte-tail buf i end needle =
+    if 0 <= i && i < bytes-len-i64 buf && lt-i64 i end then
+      if eq-u8 (bytes-get-u8-at buf i) needle then i
+      else find-byte-tail buf (wrapping-add-i64 i 1) end needle
+    else -1
+
+  -- | Muła's SIMD first+last byte filter over the candidate positions.
+  -- https://0x80.pl/articles/simd-strfind.html#algorithm-1-generic-simd
+  -- Returns the first matching byte offset, or `-1` if absent.
+  bytes-find-substring-from :: Bytes -> I64 -> Bytes -> I64
+  bytes-find-substring-from hay start needle =
+    let hlen = bytes-len-i64 hay in
+    let nlen = bytes-len-i64 needle in
+    if lt-i64 start 0 || gt-i64 start hlen then -1
+    else if eq-i64 nlen 0 then start
+    else if eq-i64 nlen 1 && 0 < bytes-len-i64 needle then
+      bytes-find-byte-from hay start hlen (bytes-get-u8-at needle 0)
+    else if 2 <= bytes-len-i64 needle && le-i64 nlen (wrapping-sub-i64 hlen start) then
+      let last-off = wrapping-sub-i64 nlen 1 in
+      let mid-len = wrapping-sub-i64 nlen 2 in
+      if 0 <= last-off && last-off < bytes-len-i64 needle then
+        let first = bytes-get-u8-at needle 0 in
+        let last = bytes-get-u8-at needle last-off in
+        let max-pos = wrapping-sub-i64 hlen nlen in
+        let simd-end = wrapping-sub-i64 max-pos 15 in
+        if le-i64 start simd-end && 16 <= bytes-len hay then
+          let lim16-n = bytes-len hay - 16 in
+          mula-loop16 hay lim16-n (nat-to-i64 lim16-n) start simd-end max-pos needle last-off mid-len first last
+        else
+          mula-tail hay start max-pos needle last-off mid-len first last
+      else -1
+    else -1
+
+  mula-loop16 :: using (lim16-n + 16 <= bytes-len hay) => (hay :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> I64 -> I64 -> Bytes -> I64 -> I64 -> U8 -> U8 -> I64
+  mula-loop16 hay lim16-n lim16 i simd-end max-pos needle last-off mid-len first last =
+    let j = wrapping-add-i64 i last-off in
+    if 0 <= i && i <= simd-end && i <= lim16 && 0 <= j && j <= lim16 then
+      let c0 = bytes-load-u128-at hay i in
+      let c1 = bytes-load-u128-at hay j in
+      let eq = bit-and-u128 (simd-u8x16-cmpeq c0 (simd-u8x16-splat first)) (simd-u8x16-cmpeq c1 (simd-u8x16-splat last)) in
+      if equal-block eq 0 then
+        mula-loop16 hay lim16-n lim16 (wrapping-add-i64 i 16) simd-end max-pos needle last-off mid-len first last
+      else
+        mula-verify-hit hay lim16-n lim16 i simd-end max-pos needle last-off mid-len first last eq
+    else mula-tail hay i max-pos needle last-off mid-len first last
+
+  #[inline(never)]
+  mula-verify-hit :: using (lim16-n + 16 <= bytes-len hay) => (hay :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> I64 -> I64 -> Bytes -> I64 -> I64 -> U8 -> U8 -> U128 -> I64
+  mula-verify-hit hay lim16-n lim16 i simd-end max-pos needle last-off mid-len first last eq =
+    let mask = simd-u8x16-movemask eq in
+    let hit = mula-check-mask hay i mask needle mid-len in
+    if ge-i64 hit 0 then hit
+    else mula-loop16 hay lim16-n lim16 (wrapping-add-i64 i 16) simd-end max-pos needle last-off mid-len first last
+
+  mula-check-mask :: Bytes -> I64 -> U32 -> Bytes -> I64 -> I64
+  mula-check-mask hay base mask needle mid-len =
+    if eq-u32 mask 0 then -1
+    else
+      let bit = u32-to-i64 (trailing-zeros-u32 mask) in
+      let cand = wrapping-add-i64 base bit in
+      if eq-i64 mid-len 0 || bytes-eq-at hay (wrapping-add-i64 cand 1) needle 1 mid-len then cand
+      else
+        let next-mask = bit-and-u32 mask (wrapping-sub-u32 mask 1) in
+        mula-check-mask hay base next-mask needle mid-len
+
+  #[inline(never)]
+  mula-tail :: Bytes -> I64 -> I64 -> Bytes -> I64 -> I64 -> U8 -> U8 -> I64
+  mula-tail hay i max-pos needle last-off mid-len first last =
+    if le-i64 i max-pos && 0 <= i && i < bytes-len-i64 hay then
+      let j = wrapping-add-i64 i last-off in
+      if 0 <= j && j < bytes-len-i64 hay then
+        if eq-u8 (bytes-get-u8-at hay i) first && eq-u8 (bytes-get-u8-at hay j) last then
+          if eq-i64 mid-len 0 || bytes-eq-at hay (wrapping-add-i64 i 1) needle 1 mid-len then i
+          else mula-tail hay (wrapping-add-i64 i 1) max-pos needle last-off mid-len first last
+        else mula-tail hay (wrapping-add-i64 i 1) max-pos needle last-off mid-len first last
+      else -1
+    else -1

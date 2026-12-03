@@ -44,7 +44,8 @@ impl Checker {
                 Ok(())
             }
             ECore::Proj(value, ..) | ECore::BoxInit(_, value, _)
-            | ECore::LitFold { body: value, .. } => self.erased_computation(value, locals, visiting, span),
+            | ECore::LitFold { body: value, .. }
+            | ECore::WithRepr { body: value, .. } => self.erased_computation(value, locals, visiting, span),
             ECore::InstDict(_, contexts, _, _) => {
                 for value in contexts { self.erased_computation(value, locals, visiting, span)?; }
                 Ok(())

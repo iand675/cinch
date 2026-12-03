@@ -784,6 +784,7 @@ module Cinch.Ir where
     EHandlerEnd s -> "handler clause end"
     ESupplied s bs body -> "capability supply"
     EWith s bs body -> "with"
+    EWithRepr s ty inst body -> "with representation"
     EArg s x rest -> "argument spine"
     EArgsEnd s -> "argument spine end"
     EBinding s name rhs rest -> "binding spine"

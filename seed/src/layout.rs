@@ -186,6 +186,15 @@ pub fn layout(tokens: Vec<Token>) -> Result<Vec<Token>> {
                     }
                 }
             }
+            Tok::VarId(ref s) if s == "via" => {
+                // A representation scope `with (T via Inst) in body` confirms
+                // the parenthesized group just like `with (x = e) in body`.
+                if let Some(Frame::Delim(_, m)) = stack.last_mut() {
+                    if *m == 1 {
+                        *m = 2;
+                    }
+                }
+            }
             _ => {}
         }
 

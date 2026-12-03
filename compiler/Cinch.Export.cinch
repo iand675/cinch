@@ -5,7 +5,7 @@ module Cinch.Export where
   import Algebra.Semigroup
   import Cinch.Check (CheckedProgram)
   import Cinch.Ast (Program, Module, Decl, TypeExpr, TypeParam, module-decls, DClass, DInstance, DForeign, DExternal, DRefine, DRecord, DCodata, DEffect, DLaw, DTypeFamily, DCapability, DInlineHint, DUpgrade, DHotpatch, UpgradeSyntax, MkUpgradeSyntax, HotpatchSpec, MkHotpatchSpec, Expr, EVar, decls-of, source-clauses-document, source-law-document, portable-law-syntax, qualify-default-clauses, TName, TApp, TArg, TArgsEnd)
-  import Cinch.Infer (guarded-members, source-method-symbol, source-conditional-head, Elaboration, elaboration-bindings, elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-declarations, elaboration-law-observations, elaboration-rewrite-assumptions, elaboration-proof-todos, TemporalRow, elaboration-type-families, elaboration-data-families, elaboration-promoted-ctors, elaboration-data-param-kinds, elaboration-promoted-fns, PromotedDataKind, PDKType, PDKNat, PDKString, PDKList, PDKTuple, PDKData, PDKArg, PDKEnd, PromotedCtorInfo, DataFamilyInfo, CheckedBinding, checked-name, checked-scheme, checked-role, checked-method-matches, checked-body-binding, checked-foreign-plan, checked-c-export, checked-intrinsic-symbol, scalar-promise-matches, source-class-default-symbol, source-class-default-clauses, portable-default-export-global)
+  import Cinch.Infer (guarded-members, source-method-symbol, source-conditional-head, Elaboration, elaboration-bindings, elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-declarations, elaboration-law-observations, elaboration-rewrite-assumptions, elaboration-proof-todos, elaboration-repr-assumptions, TemporalRow, elaboration-type-families, elaboration-data-families, elaboration-promoted-ctors, elaboration-data-param-kinds, elaboration-promoted-fns, PromotedDataKind, PDKType, PDKNat, PDKString, PDKList, PDKTuple, PDKData, PDKArg, PDKEnd, PromotedCtorInfo, DataFamilyInfo, CheckedBinding, checked-name, checked-scheme, checked-role, checked-method-matches, checked-body-binding, checked-foreign-plan, checked-c-export, checked-intrinsic-symbol, scalar-promise-matches, source-class-default-symbol, source-class-default-clauses, portable-default-export-global)
   import Cinch.Unpack (unpacked-abi)
   import Cinch.Logical (specification-names)
   import Cinch.Core (CoreEffect, CoreData, DataLayout, UniformData, UnboxedData, TransparentData, UnpackedRecord, ValueData, ValueField, CStructData, NicheData, PolyNicheData, core-data-layout, CoreConstructor, CoreDefinition, core-data-name, core-data-params, core-data-constructors, core-constructor-fields, core-method-total-function, core-definition-closed)
@@ -31,7 +31,7 @@ module Cinch.Export where
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Cinch.Parallel (CompileTuning, default-tuning, tuning-chunk-size, chunk-list, flatten-lists)
 
-  export export-interfaces, export-interfaces-aliased, export-object-interfaces, interface-hash, build-manifest, build-profile-manifest, build-generated-manifest, checked-primitive-rows, checked-temporal-rows, checked-proof-cache-entries
+  export export-interfaces, export-interfaces-aliased, export-object-interfaces, interface-hash, build-manifest, build-profile-manifest, build-generated-manifest, attach-specialization-sites, checked-primitive-rows, checked-temporal-rows, checked-proof-cache-entries
   field :: String -> Json -> Json
   field name doc = case doc of JObj key value rest -> if name == key then value else field name rest; other -> JNull
   text :: Json -> String
@@ -1185,7 +1185,7 @@ module Cinch.Export where
   interface-assumptions :: Json -> Elaboration -> Json -> Json
   interface-assumptions context typed rows = case source-primitive-assumptions context (elaboration-bindings typed)
     (source-primitives context (typed.contexts))
-    (proof-todo-assumptions context (elaboration-proof-todos typed) (rewrite-assumptions context (elaboration-rewrite-assumptions typed))) of
+    (proof-todo-assumptions context (elaboration-repr-assumptions typed) (proof-todo-assumptions context (elaboration-proof-todos typed) (rewrite-assumptions context (elaboration-rewrite-assumptions typed)))) of
       (primitives, trust) -> assumptions primitives rows trust
   law-order :: Json -> String
   law-order row = string-concat-all [text (field "instance" row), "\n", text (field "class" row), "\n", text (field "law" row)]
@@ -1382,7 +1382,7 @@ module Cinch.Export where
                         (JObj "upgrades" upgrade-rows (JObj "units" JArrEnd JObjEnd))))))))))))))))))
   is-safety-fact-hint :: String -> Bool
   is-safety-fact-hint hint =
-    hint == "no-alloc" || hint == "fip" || hint == "alloc=once" || hint == "no-raw-ptr"
+    hint == "no-alloc" || hint == "alloc=in-place" || hint == "alloc=once" || hint == "no-raw-ptr"
       || (case foreign-drop-prefix (unpack "alloc=bounded(") (unpack hint) of Some _ -> True; None -> False)
   collect-safety-hints-for :: String -> List Decl -> List String -> List String
   collect-safety-hints-for wanted decls acc = case decls of
@@ -1528,6 +1528,16 @@ module Cinch.Export where
         (JObj "entry" (JStr entry) (JObj "runtime_abi" (JNum runtime-abi-int)
           (JObj "prims" primitives (JObj "generated" (generated-modules generated) (JObj "modules" (sort-rows "module" (build-module-rows contracts))
             (JObj "assumptions" trust (JObj "laws" (build-law-rows contracts) (JObj "temporal" temporal (JObj "target" target-facts JObjEnd))))))))))
+
+  specialization-site-rows :: List (String, String) -> Json
+  specialization-site-rows sites = case sites of
+    [] -> JArrEnd
+    (unit, kind) : rest -> JArr (JObj "kind" (JStr kind) (JObj "unit" (JStr unit) JObjEnd)) (specialization-site-rows rest)
+
+  attach-specialization-sites :: List (String, String) -> Json -> Json
+  attach-specialization-sites sites obj = case sites of
+    [] -> obj
+    _ : _ -> JObj "specialization" (JObj "sites" (specialization-site-rows sites) JObjEnd) obj
 
   source-build-contracts :: List (String, Json) -> List (String, String, Json)
   source-build-contracts rows = case rows of

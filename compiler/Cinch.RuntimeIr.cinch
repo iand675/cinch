@@ -3,7 +3,7 @@
 -- calls transfer arguments to the callee. Mathematical numbers remain
 -- runtime words throughout. Unsupported Core produces errors, never IR.
 module Cinch.RuntimeIr where
-  import Cinch.Ast (Module, module-decls, Decl, DInlineHint, DUnrollHint, DTestAttr, TestSpec, declaration-test-attrs, test-spec-is-test, test-spec-is-test-only, test-spec-ignored, test-spec-ignore-reason, test-spec-should-fail, test-spec-fail-expected, test-spec-timeout-ms, test-spec-retries, test-spec-serial, test-spec-tags, DBenchAttr, BenchSpec, declaration-bench-attrs, bench-spec-is-bench, bench-spec-is-bench-only, bench-spec-ignored, bench-spec-ignore-reason, bench-spec-group, bench-spec-tags, bench-spec-warmup-ms, bench-spec-measurement-ms, bench-spec-sample-size, bench-spec-throughput-bytes, bench-spec-throughput-elements)
+  import Cinch.Ast (Module, module-decls, Decl, DInlineHint, DUnrollHint, DModuleProfile, DForeign, DTestAttr, TestSpec, declaration-test-attrs, test-spec-is-test, test-spec-is-test-only, test-spec-ignored, test-spec-ignore-reason, test-spec-should-fail, test-spec-fail-expected, test-spec-timeout-ms, test-spec-retries, test-spec-serial, test-spec-tags, DBenchAttr, BenchSpec, declaration-bench-attrs, bench-spec-is-bench, bench-spec-is-bench-only, bench-spec-ignored, bench-spec-ignore-reason, bench-spec-group, bench-spec-tags, bench-spec-warmup-ms, bench-spec-measurement-ms, bench-spec-sample-size, bench-spec-throughput-bytes, bench-spec-throughput-elements)
   import Cinch.Check (CheckedProgram)
   import Cinch.Infer (elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-bindings, elaboration-type-families, elaboration-promoted-fns, CheckedBinding, checked-name, checked-scheme, checked-role, checked-method-matches, checked-conditional-target, checked-foreign-plan, checked-c-exports, checked-intrinsic-symbol, scalar-intrinsic-scheme, checked-body-binding)
   import Cinch.Promote (PromotedFn, is-promoted-fn-name)
@@ -28,7 +28,7 @@ module Cinch.RuntimeIr where
   import Algebra.Semigroup
   import Text.Show (nat-to-string, int-to-string)
   import Text.Scan (string-split-on, string-starts-with, string-ends-with, string-contains)
-  import Data.String (string-compare, string-byte-length, string-utf8-first, string-to-bytes, string-slice, StringBuilder, sb-new, sb-with-capacity, sb-len, sb-push-str, sb-push-ascii, sb-push-i64, sb-push-line, sb-push-line-strs, sb-push-builder, sb-finish)
+  import Data.String (string-compare, string-byte-length, string-utf8-first, string-to-bytes, string-slice, unpack, StringBuilder, sb-new, sb-with-capacity, sb-len, sb-push-str, sb-push-ascii, sb-push-i64, sb-push-line, sb-push-line-strs, sb-push-builder, sb-finish)
   import Data.Bytes (bytes-len, bytes-get)
   import Prim.Machine (ge-i64, lt-i64, wrapping-add-i64)
   import Text.Lex (Span)
@@ -438,7 +438,7 @@ module Cinch.RuntimeIr where
   symbol :: String -> String
   symbol name = cat ["@\"cinch.typed.", name, "\""]
   base :: UType -> UType
-  base ty = case refinement-view ty of URefine id name carrier predicate -> base carrier; URequire predicates body -> base body; other -> ty
+  base ty = case refinement-view ty of URefine id name carrier predicate -> base carrier; URequire predicates body -> base body; UVia inner _ -> base inner; other -> ty
   named :: UType -> String -> Bool
   named ty name = case base ty of UCon actual KType -> actual == name; other -> False
   number :: UType -> Bool
@@ -502,6 +502,26 @@ module Cinch.RuntimeIr where
   program-returns-unique :: ProgramInfo -> HashMap String Bool
   program-returns-unique info = case program-ownership info of
     OwnershipPlan borrows consumed arenas concurrent ret-uniq -> ret-uniq
+  program-has-view-proxies :: ProgramInfo -> Bool
+  program-has-view-proxies info = case hash-map-lookup "#has-view-proxies" (program-returns-unique info) of
+    Some True -> True
+    other -> False
+  program-uses-view-proxies :: List CoreDefinition -> Bool
+  program-uses-view-proxies defs = case defs of
+    [] -> False
+    d : rest -> clauses-use-view-proxies (d.clauses) || program-uses-view-proxies rest
+  clauses-use-view-proxies :: List CoreClause -> Bool
+  clauses-use-view-proxies clauses = case clauses of
+    [] -> False
+    (CoreClause _ _ body) : rest -> term-uses-view-proxies body || clauses-use-view-proxies rest
+  term-uses-view-proxies :: CoreTerm -> Bool
+  term-uses-view-proxies term = case term of
+    CPrimitive _ _ op args -> string-starts-with "view-proxy-" op || term-uses-view-proxies args
+    other -> terms-use-view-proxies (runtime-term-children term)
+  terms-use-view-proxies :: List CoreTerm -> Bool
+  terms-use-view-proxies terms = case terms of
+    [] -> False
+    t : rest -> term-uses-view-proxies t || terms-use-view-proxies rest
   program-imported-borrows :: ProgramInfo -> ImportedBorrows
   program-imported-borrows info = case info.object of
     Some provider -> ImportedBorrows (object-lent-fns provider) (object-lent-methods provider)
@@ -543,7 +563,7 @@ module Cinch.RuntimeIr where
   index-function-hints ds hints = case ds of
     [] -> hints
     (DInlineHint sp name (Ok hint)) : rest ->
-      if hint == "no-alloc" || hint == "fip" || hint == "no-raw-ptr" || hint == "byval" || hint == "sret" || hint == "trust-contract" || string-starts-with "trust-contract:" hint || string-starts-with "alloc=" hint then index-function-hints rest hints
+      if hint == "no-alloc" || hint == "no-raw-ptr" || hint == "byval" || hint == "sret" || hint == "trust-contract" || string-starts-with "trust-contract:" hint || string-starts-with "alloc=" hint || string-starts-with "global-allocator=" hint then index-function-hints rest hints
       else let table = (case hints of Some entries -> entries; None -> hash-map-empty) in (case lookup-hints name table of
         FunctionHints inline cold loop mv -> let updated = if hint == "cold" then FunctionHints inline True loop mv else if hint == "multiversion" then FunctionHints inline cold loop True else FunctionHints hint cold loop mv in
           index-function-hints rest (Some (hash-map-insert name updated table)))
@@ -2015,11 +2035,27 @@ module Cinch.RuntimeIr where
     let dname = display-global-name name in
     if dname == "Effect.Throw.catch" || dname == "Effect.Throw.try-throw"
       || dname == "Effect.Arena.with-arena"
+      || dname == "Effect.Allocator.with-global-allocator"
+      || dname == "Effect.Allocator.with-bump-allocator"
+      || dname == "Effect.Allocator.alloc-used-bytes"
+      || dname == "Effect.Allocator.alloc-peak-bytes"
+      || dname == "Effect.Allocator.alloc-count"
+      || dname == "Effect.Allocator.alloc-reset"
+      || dname == "Effect.Allocator.evacuate-global"
       || dname == "Effect.Reader.asks" || dname == "Effect.Reader.asks-tagged" then Some 1
     else if dname == "Effect.Arena.arena-abort" || dname == "Effect.Arena.with-arena-budget"
+      || dname == "Effect.Allocator.with-fixed-buffer-allocator"
+      || dname == "Effect.Allocator.with-pool-allocator"
+      || dname == "Effect.Allocator.with-budget-allocator"
+      || dname == "Effect.Allocator.alloc-bytes"
+      || dname == "Effect.Allocator.in-allocator"
+      || dname == "Effect.Allocator.evacuate"
       || dname == "Effect.Reader.run-reader" || dname == "Effect.Reader.run-tagged-reader"
       || dname == "Effect.Reader.local" || dname == "Effect.Reader.local-tagged"
       || dname == "Effect.Reader.with-reader" || dname == "Effect.Reader.with-tagged-reader" then Some 2
+    else if dname == "Effect.Allocator.with-custom-allocator"
+      || dname == "Effect.Allocator.alloc-raw" then Some 3
+    else if dname == "Effect.Allocator.free-raw" then Some 4
     else None
 
   inline-external-term-arity :: CoreTerm -> Option Nat
@@ -3117,10 +3153,184 @@ module Cinch.RuntimeIr where
       case allocate-typed started (shape-description 1 0 []) [] of
         (w1, exh-w) -> case allocate-typed w1 (shape-description 1 0 [1]) [("i64", exh-w)] of
           (w2, res-w) -> line (insn2 w2 "  ret i64 " res-w) "}"
+    else if key == "alloc-wrap" then
+      let started = line (line w (cat ["define internal i64 ", fn-sym, "(i64 %arg0) {"])) "entry:" in
+      case allocate-typed started (shape-description 1 0 [0]) [("i64", "%arg0")] of
+        (w1, cap-w) -> line (insn2 w1 "  ret i64 " cap-w) "}"
     else
       let started = line (line w (cat ["define internal i64 ", fn-sym, "(i64 %arg0) {"])) "entry:" in
       case call started "@cinch_arena_escape_abort" ["0", "0"] of
         (w1, res-w) -> line (insn2 w1 "  ret i64 " res-w) "}"
+
+  alloc-last-type :: List UType -> Option UType
+  alloc-last-type ts = case ts of
+    [] -> None
+    [t] -> Some t
+    _ : rest -> alloc-last-type rest
+
+  alloc-unbox-handle :: Writer -> String -> (Writer, String)
+  alloc-unbox-handle w alloc-w =
+    let (w1, ptr) = fresh w "%alp" in
+    case load-word (insn5 w1 "  " ptr " = inttoptr i64 " alloc-w " to ptr") ptr "0" of
+      (w2, h-w) -> (count-line False alloc-w w2, h-w)
+
+  alloc-extract-body :: List CoreDefinition -> List Local -> Writer -> CoreTerm -> (Writer, String)
+  alloc-extract-body definitions locals w body-arg =
+    case expression definitions locals w body-arg of
+      (w1, bundle-w) ->
+        let (w2, bptr) = fresh w1 "%albp" in
+        case load-word (insn5 w2 "  " bptr " = inttoptr i64 " bundle-w " to ptr") bptr "0" of
+          (w3, body-fn) -> (count-line False bundle-w (count-line True body-fn w3), body-fn)
+
+  ev-external-allocator :: List CoreDefinition -> List Local -> Writer -> Span -> String -> List UType -> List String -> List CoreTerm -> Option (Writer, String)
+  ev-external-allocator definitions locals w sp dname actuals givens args =
+    if not (list-null givens) then None
+    else if dname == "Effect.Allocator.with-global-allocator" then
+      (case args of
+        [body-arg] ->
+          let (w1, body-fn) = alloc-extract-body definitions locals w body-arg in
+          let w2 = request-demand (ArenaHelperDemand "alloc-wrap") w1 in
+          case closure sp (arena-helper-symbol "alloc-wrap") [0] [] w2 of
+            (w3, wrap-clo) -> case call w3 "@cinch_alloc_with_global" [wrap-clo, body-fn] of
+              (w4, res-w) -> Some (count-line False body-fn (count-line False wrap-clo w4), res-w)
+        other -> None)
+    else if dname == "Effect.Allocator.with-bump-allocator" then
+      (case (actuals, args) of
+        (ok-ty : _, [body-arg]) ->
+          case word-class (w.context) ok-ty of
+            Some ok-code ->
+              let (w1, body-fn) = alloc-extract-body definitions locals w body-arg in
+              let w2 = request-demand (ArenaHelperDemand "alloc-wrap") w1 in
+              case closure sp (arena-helper-symbol "alloc-wrap") [0] [] w2 of
+                (w3, wrap-clo) -> case call w3 "@cinch_alloc_with_bump" [nat-to-string ok-code, wrap-clo, body-fn] of
+                  (w4, res-w) -> Some (count-line False body-fn (count-line False wrap-clo w4), res-w)
+            None -> Some (unsupported w sp "with-bump-allocator needs checked runtime representation")
+        other -> None)
+    else if dname == "Effect.Allocator.with-fixed-buffer-allocator"
+      || dname == "Effect.Allocator.with-pool-allocator"
+      || dname == "Effect.Allocator.with-budget-allocator" then
+      (case (actuals, args) of
+        (ok-ty : _, [cap-arg, body-arg]) ->
+          case word-class (w.context) ok-ty of
+            Some ok-code ->
+              case expression definitions locals w cap-arg of
+                (w0, cap-w) ->
+                  let (w1, body-fn) = alloc-extract-body definitions locals w0 body-arg in
+                  let ok-key = arena-ok-helper ok-code in
+                  let w2 = request-demand (ArenaHelperDemand "exh") (request-demand (ArenaHelperDemand ok-key) (request-demand (ArenaHelperDemand "alloc-wrap") w1)) in
+                  case closure sp (arena-helper-symbol "alloc-wrap") [0] [] w2 of
+                    (w3, wrap-clo) -> case closure sp (arena-helper-symbol ok-key) [ok-code] [] w3 of
+                      (w4, ok-clo) -> case closure sp (arena-helper-symbol "exh") [0] [] w4 of
+                        (w5, exh-clo) ->
+                          let call-res =
+                                if dname == "Effect.Allocator.with-fixed-buffer-allocator" then
+                                  call w5 "@cinch_alloc_with_fixed_buffer" [cap-w, nat-to-string ok-code, wrap-clo, body-fn, ok-clo, exh-clo]
+                                else if dname == "Effect.Allocator.with-pool-allocator" then
+                                  call w5 "@cinch_alloc_with_pool" [cap-w, nat-to-string ok-code, wrap-clo, body-fn, ok-clo, exh-clo]
+                                else
+                                  call w5 "@cinch_alloc_with_budget" [cap-w, wrap-clo, body-fn, ok-clo, exh-clo] in
+                          case call-res of
+                            (w6, res-w) -> Some (count-line False body-fn (count-line False exh-clo (count-line False ok-clo (count-line False wrap-clo w6))), res-w)
+            None -> Some (unsupported w sp "scoped allocator needs checked runtime representation")
+        other -> None)
+    else if dname == "Effect.Allocator.with-custom-allocator" then
+      (case (actuals, args) of
+        (ok-ty : _, [alloc-arg, free-arg, body-arg]) ->
+          case word-class (w.context) ok-ty of
+            Some ok-code ->
+              case expressions definitions locals w [alloc-arg, free-arg] of
+                (w0, [alloc-w, free-w]) ->
+                  let (w1, body-fn) = alloc-extract-body definitions locals w0 body-arg in
+                  let w2 = request-demand (ArenaHelperDemand "alloc-wrap") w1 in
+                  case closure sp (arena-helper-symbol "alloc-wrap") [0] [] w2 of
+                    (w3, wrap-clo) -> case call w3 "@cinch_alloc_with_custom" [nat-to-string ok-code, alloc-w, free-w, wrap-clo, body-fn] of
+                      (w4, res-w) -> Some (count-line False body-fn (count-line False wrap-clo (count-line False free-w (count-line False alloc-w w4))), res-w)
+                (w0, _) -> None
+            None -> Some (unsupported w sp "with-custom-allocator needs checked runtime representation")
+        other -> None)
+    else if dname == "Effect.Allocator.alloc-bytes" then
+      (case args of
+        [alloc-arg, len-arg] ->
+          case expressions definitions locals w [alloc-arg, len-arg] of
+            (w1, [alloc-w, len-w]) ->
+              let (w2, h-w) = alloc-unbox-handle w1 alloc-w in
+              case call w2 "@cinch_alloc_cap_bytes" [h-w, len-w] of
+                (w3, res-w) -> Some (count-line False len-w w3, res-w)
+            (w1, _) -> None
+        other -> None)
+    else if dname == "Effect.Allocator.alloc-raw" then
+      (case args of
+        [alloc-arg, sz-arg, al-arg] ->
+          case expressions definitions locals w [alloc-arg, sz-arg, al-arg] of
+            (w1, [alloc-w, sz-w, al-w]) ->
+              let (w2, h-w) = alloc-unbox-handle w1 alloc-w in
+              Some (call w2 "@cinch_alloc_cap_raw" [h-w, sz-w, al-w])
+            (w1, _) -> None
+        other -> None)
+    else if dname == "Effect.Allocator.free-raw" then
+      (case args of
+        [alloc-arg, ptr-arg, sz-arg, al-arg] ->
+          case expressions definitions locals w [alloc-arg, ptr-arg, sz-arg, al-arg] of
+            (w1, [alloc-w, ptr-w, sz-w, al-w]) ->
+              let (w2, h-w) = alloc-unbox-handle w1 alloc-w in
+              Some (call w2 "@cinch_alloc_cap_free_raw" [h-w, ptr-w, sz-w, al-w])
+            (w1, _) -> None
+        other -> None)
+    else if dname == "Effect.Allocator.alloc-used-bytes"
+      || dname == "Effect.Allocator.alloc-peak-bytes"
+      || dname == "Effect.Allocator.alloc-count"
+      || dname == "Effect.Allocator.alloc-reset" then
+      (case args of
+        [alloc-arg] ->
+          case expression definitions locals w alloc-arg of
+            (w1, alloc-w) ->
+              let (w2, h-w) = alloc-unbox-handle w1 alloc-w in
+              let fn-sym =
+                    if dname == "Effect.Allocator.alloc-used-bytes" then "@cinch_alloc_cap_used"
+                    else if dname == "Effect.Allocator.alloc-peak-bytes" then "@cinch_alloc_cap_peak"
+                    else if dname == "Effect.Allocator.alloc-count" then "@cinch_alloc_cap_count"
+                    else "@cinch_alloc_cap_reset" in
+              Some (call w2 fn-sym [h-w])
+        other -> None)
+    else if dname == "Effect.Allocator.in-allocator" then
+      (case args of
+        [alloc-arg, thunk-arg] ->
+          case expressions definitions locals w [alloc-arg, thunk-arg] of
+            (w1, [alloc-w, thunk-w]) ->
+              let (w2, h-w) = alloc-unbox-handle w1 alloc-w in
+              case call w2 "@cinch_alloc_cap_in" [h-w, thunk-w] of
+                (w3, res-w) -> Some (count-line False thunk-w w3, res-w)
+            (w1, _) -> None
+        other -> None)
+    else if dname == "Effect.Allocator.evacuate" then
+      (case (alloc-last-type actuals, args) of
+        (Some val-ty, [alloc-arg, val-arg]) ->
+          case word-class (w.context) val-ty of
+            Some val-code ->
+              case expressions definitions locals w [alloc-arg, val-arg] of
+                (w1, [alloc-w, val-w]) ->
+                  let (w2, h-w) = alloc-unbox-handle w1 alloc-w in
+                  case call w2 "@cinch_alloc_cap_evacuate" [h-w, val-w, nat-to-string val-code] of
+                    (w3, res-w) ->
+                      let w4 = if val-code == 0 then w3 else count-line False val-w w3 in
+                      Some (w4, res-w)
+                (w1, _) -> None
+            None -> Some (unsupported w sp "evacuate needs checked runtime representation")
+        other -> None)
+    else if dname == "Effect.Allocator.evacuate-global" then
+      (case (actuals, args) of
+        (val-ty : _, [val-arg]) ->
+          case word-class (w.context) val-ty of
+            Some val-code ->
+              case expression definitions locals w val-arg of
+                (w1, val-w) ->
+                  case call w1 "@cinch_alloc_cap_evacuate" ["0", val-w, nat-to-string val-code] of
+                    (w2, res-w) ->
+                      let w3 = if val-code == 0 then w2 else count-line False val-w w2 in
+                      Some (w3, res-w)
+            None -> Some (unsupported w sp "evacuate-global needs checked runtime representation")
+        other -> None)
+    else None
 
   ev-build-op-spine :: Span -> CoreTerm -> List CoreTerm -> CoreTerm
   ev-build-op-spine sp fun args = case args of
@@ -4818,9 +5028,11 @@ module Cinch.RuntimeIr where
                   Some ok-code -> ev-external-arena-run definitions locals w sp True 1 ok-code (Some budget) body
                   None -> unsupported w sp "with-arena-budget needs checked runtime representation"
                 other -> external-call definitions locals w sp name actuals givens args)
-            else (case ev-external-reader definitions locals w sp dname actuals givens args of
+            else (case ev-external-allocator definitions locals w sp dname actuals givens args of
               Some lowered -> lowered
-              None -> external-call definitions locals w sp name actuals givens args)
+              None -> (case ev-external-reader definitions locals w sp dname actuals givens args of
+                Some lowered -> lowered
+                None -> external-call definitions locals w sp name actuals givens args))
   foreign-parameter-types :: List ForeignParameter -> List String
   foreign-parameter-types params = case params of
     [] -> []
@@ -9085,6 +9297,44 @@ module Cinch.RuntimeIr where
         None -> None
     other -> None
 
+  resolve-view-proxy :: Writer -> String -> (Writer, String)
+  resolve-view-proxy w value =
+    let (w1, nz) = fresh w "%vpnz" in
+    let (w2, low) = fresh w1 "%vplo" in
+    let (w3, even) = fresh w2 "%vpev" in
+    let (w4, isblk) = fresh w3 "%vpblk" in
+    let (w5, lptr) = fresh w4 "vpptr" in
+    let (w6, ptr) = fresh w5 "%vpp" in
+    let (w7, hp) = fresh w6 "%vph" in
+    let (w8, hdr) = fresh w7 "%vphdr" in
+    let (w9, sh) = fresh w8 "%vpsh" in
+    let (w10, tag) = fresh w9 "%vptag" in
+    let (w11, isvp) = fresh w10 "%isvp" in
+    let (w12, lforce) = fresh w11 "vpforce" in
+    let (w13, lreal) = fresh w12 "vpreal" in
+    let (w14, ljoin) = fresh w13 "vpjoin" in
+    let (w15, forced) = fresh w14 "%vpforced" in
+    let (w16, eff) = fresh w15 "%vpeff" in
+    let w17 = insn-parts (insn6 (insn5 (insn5 (insn5 w16
+                "  " nz " = icmp ne i64 " value ", 0")
+                "  " low " = and i64 " value ", 1")
+                "  " even " = icmp eq i64 " low ", 0")
+                "  " isblk " = and i1 " nz ", " even)
+                ["  br i1 ", isblk, ", label %", lptr, ", label %", lreal] in
+    let w18 = insn-parts (insn5 (insn5 (insn5 (insn5 (insn5 (line-label w17 lptr)
+                "  " ptr " = inttoptr i64 " value " to ptr")
+                "  " hp " = getelementptr inbounds i8, ptr " ptr ", i64 -8")
+                "  " hdr " = load atomic i64, ptr " hp " monotonic, align 8, !tbaa !10")
+                "  " sh " = lshr i64 " hdr ", 40")
+                "  " tag " = and i64 " sh ", 255")
+                ["  ", isvp, " = icmp eq i64 ", tag, ", 254\n  br i1 ", isvp, ", label %", lforce, ", label %", lreal, ", !prof !7"] in
+    let w19 = insn-parts (line-label w18 lforce)
+                ["  ", forced, " = call i64 @cinch.view.force(i64 ", value, ")\n  br label %", ljoin] in
+    let w20 = insn2 (line-label w19 lreal) "  br label %" ljoin in
+    let w21 = insn-parts (line-label w20 ljoin)
+                ["  ", eff, " = phi i64 [ ", forced, ", %", lforce, " ], [ ", value, ", %", lreal, " ]"] in
+    (w21, eff)
+
   case-value :: List CoreDefinition -> List Local -> Writer -> UType -> String -> CoreTerm -> (Writer, String)
   case-value definitions locals w ty value alternatives =
     case-value-mode-u definitions locals w ty value True False alternatives
@@ -9093,6 +9343,15 @@ module Cinch.RuntimeIr where
     case-value-mode-u definitions locals w ty value owned False alternatives
   case-value-mode-u :: List CoreDefinition -> List Local -> Writer -> UType -> String -> Bool -> Bool -> CoreTerm -> (Writer, String)
   case-value-mode-u definitions locals w ty value owned is-uniq alternatives =
+    if program-has-view-proxies (writer-program w) && not (wide-type (w.context) ty || is-value-type (w.context) ty) && count-boxed-ctor-arms w alternatives > 0 then
+      case resolve-view-proxy w value of
+        (wf, eff) ->
+          let arm-locals = if owned then (Discard ty value) : locals else locals in
+          case case-value-mode-u-inner definitions arm-locals wf ty eff False False alternatives of
+            (done, result) -> (if owned then count-op False ty value done else done, result)
+    else case-value-mode-u-inner definitions locals w ty value owned is-uniq alternatives
+  case-value-mode-u-inner :: List CoreDefinition -> List Local -> Writer -> UType -> String -> Bool -> Bool -> CoreTerm -> (Writer, String)
+  case-value-mode-u-inner definitions locals w ty value owned is-uniq alternatives =
     if wide-type (w.context) ty || is-value-type (w.context) ty then
       let (one, base) = fresh w "alt" in
       case-chain definitions locals one ty value owned alternatives
@@ -9960,10 +10219,80 @@ module Cinch.RuntimeIr where
     let emitted = (insn5 (insn-parts (insn6 w3 "  " mag " = and i64 " value ", " abs-mask) ["  ", ok, " = icmp ", cmp-op, " i64 ", mag, ", ", exp-mask]) "  " res " = zext i1 " ok " to i64") in
     (emitted, res)
 
+  view-proxy-primitive :: List CoreDefinition -> List Local -> Writer -> Span -> UType -> String -> CoreTerm -> (Writer, String)
+  view-proxy-primitive definitions locals w sp ty op args = case args of
+    CArgument _ carrier (CArgument _ (CUse _ _ step-name _ _) (CArgumentsEnd _)) | op == "view-proxy-new-obj" || op == "view-proxy-new-raw" ->
+      case expression definitions locals w carrier of
+        (w1, carrier-w) ->
+          let w2 = demand-worker step-name [] w1 in
+          let (w3, step-w) = fresh w2 "%vpstep" in
+          let w4 = insn-parts w3 ["  ", step-w, " = ptrtoint ptr ", symbol step-name, " to i64"] in
+          let desc = if op == "view-proxy-new-obj" then 1022 else 766 in
+          allocate w4 desc [carrier-w, "0", step-w]
+    CArgument _ scrut (CArgument _ (CUse _ _ step-name _ _) (CArgumentsEnd _)) | op == "view-proxy-is" ->
+      case expression definitions locals w scrut of
+        (w1, sv) ->
+          let w2 = demand-worker step-name [] w1 in
+          let (w3, nz) = fresh w2 "%vpnz" in
+          let (w4, low) = fresh w3 "%vplo" in
+          let (w5, even) = fresh w4 "%vpev" in
+          let (w6, isblk) = fresh w5 "%vpblk" in
+          let (w7, lptr) = fresh w6 "vpisp" in
+          let (w8, ltag) = fresh w7 "vpist" in
+          let (w9, lfalse) = fresh w8 "vpisf" in
+          let (w10, ljoin) = fresh w9 "vpisj" in
+          let (w11, sp-reg) = fresh w10 "%vpsp" in
+          let (w12, hp) = fresh w11 "%vphp" in
+          let (w13, hdr) = fresh w12 "%vph" in
+          let (w14, sh) = fresh w13 "%vps" in
+          let (w15, tag) = fresh w14 "%vpt" in
+          let (w16, isvp) = fresh w15 "%vpq" in
+          let (w17, sptr) = fresh w16 "%vpsf" in
+          let (w18, sraw) = fresh w17 "%vpsr" in
+          let (w19, exp) = fresh w18 "%vpse" in
+          let (w20, matched) = fresh w19 "%vpm" in
+          let (w21, res64) = fresh w20 "%vpr" in
+          let (w22, out) = fresh w21 "%vpout" in
+          let b1 = insn-parts (insn6 (insn5 (insn5 (insn5 w22
+                     "  " nz " = icmp ne i64 " sv ", 0")
+                     "  " low " = and i64 " sv ", 1")
+                     "  " even " = icmp eq i64 " low ", 0")
+                     "  " isblk " = and i1 " nz ", " even)
+                     ["  br i1 ", isblk, ", label %", lptr, ", label %", lfalse] in
+          let b2 = insn-parts (insn5 (insn5 (insn5 (insn5 (insn5 (line-label b1 lptr)
+                     "  " sp-reg " = inttoptr i64 " sv " to ptr")
+                     "  " hp " = getelementptr inbounds i8, ptr " sp-reg ", i64 -8")
+                     "  " hdr " = load atomic i64, ptr " hp " monotonic, align 8, !tbaa !10")
+                     "  " sh " = lshr i64 " hdr ", 40")
+                     "  " tag " = and i64 " sh ", 255")
+                     ["  ", isvp, " = icmp eq i64 ", tag, ", 254\n  br i1 ", isvp, ", label %", ltag, ", label %", lfalse] in
+          let b3 = insn-parts (line-label b2 ltag)
+                     [ "  ", sptr, " = getelementptr inbounds i8, ptr ", sp-reg, ", i64 16\n"
+                     , "  ", sraw, " = load i64, ptr ", sptr, ", align 8\n"
+                     , "  ", exp, " = ptrtoint ptr ", symbol step-name, " to i64\n"
+                     , "  ", matched, " = icmp eq i64 ", sraw, ", ", exp, "\n"
+                     , "  ", res64, " = zext i1 ", matched, " to i64\n"
+                     , "  br label %", ljoin
+                     ] in
+          let b4 = insn2 (line-label b3 lfalse) "  br label %" ljoin in
+          let b5 = insn-parts (line-label b4 ljoin)
+                     ["  ", out, " = phi i64 [ 0, %", lfalse, " ], [ ", res64, ", %", ltag, " ]"] in
+          (count-op False (core-type scrut) sv b5, out)
+    CArgument _ proxy (CArgumentsEnd _) | op == "view-proxy-carrier-obj" || op == "view-proxy-carrier-raw" ->
+      case expression definitions locals w proxy of
+        (w1, sv) ->
+          let (w2, sp-reg) = fresh w1 "%vpcp" in
+          let (w3, c) = fresh w2 "%vpc" in
+          let w4 = insn5 (insn5 w3 "  " sp-reg " = inttoptr i64 " sv " to ptr") "  " c " = load i64, ptr " sp-reg ", align 8" in
+          let w5 = if op == "view-proxy-carrier-obj" then count-op True ty c w4 else w4 in
+          (count-op False (core-type proxy) sv w5, c)
+    other -> unsupported w sp "malformed view-proxy primitive"
+
   primitive :: List CoreDefinition -> List Local -> Writer -> Span -> UType -> String -> CoreTerm -> (Writer, String)
 
   primitive definitions locals w sp ty op args =
     if string-starts-with "val-" op then value-primitive definitions locals w sp ty op args
+    else if string-starts-with "view-proxy-" op then view-proxy-primitive definitions locals w sp ty op args
     else case args of
     CArgumentsEnd at | (op == "#unhandled-operation") -> let (ready, dead) = fresh w "afterfault" in
       (line (line (line ready "  call void @cinch_blackhole()") "  unreachable") (dead <> ":"), "poison")
@@ -12485,6 +12814,14 @@ module Cinch.RuntimeIr where
 
   tail-rows :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> String -> UType -> String -> Bool -> CoreTerm -> Writer
   tail-rows definitions locals roots context w failed ty value drop-scrut alternatives =
+    if program-has-view-proxies (writer-program w) && count-boxed-ctor-arms w alternatives > 0 then
+      case resolve-view-proxy w value of
+        (wf, eff) ->
+          let next-roots = if drop-scrut then (Discard ty value) : roots else roots in
+          tail-rows-inner definitions locals next-roots context wf failed ty eff False alternatives
+    else tail-rows-inner definitions locals roots context w failed ty value drop-scrut alternatives
+  tail-rows-inner :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> String -> UType -> String -> Bool -> CoreTerm -> Writer
+  tail-rows-inner definitions locals roots context w failed ty value drop-scrut alternatives =
     case try-tail-single-arm definitions locals roots context w failed ty value drop-scrut alternatives of
       Some elided -> elided
       None ->
@@ -13213,16 +13550,19 @@ module Cinch.RuntimeIr where
   worker-open :: Writer -> String
   worker-open w = function-open (program-wasm32 (writer-program w))
   declarations-counting :: Bool -> Bool -> Bool -> String
-  declarations-counting wasm32 debug reclaim = declarations-counting-mt wasm32 debug reclaim True
+  declarations-counting wasm32 debug reclaim = declarations-counting-vp wasm32 debug reclaim True False
   declarations-counting-mt :: Bool -> Bool -> Bool -> Bool -> String
-  declarations-counting-mt wasm32 debug reclaim concurrent = cat [
+  declarations-counting-mt wasm32 debug reclaim concurrent = declarations-counting-vp wasm32 debug reclaim concurrent False
+  declarations-counting-vp :: Bool -> Bool -> Bool -> Bool -> Bool -> String
+  declarations-counting-vp wasm32 debug reclaim concurrent has-vp = cat [
     "declare i64 @cinch_alloc(i64, i64) nounwind\ndeclare void @cinch_blackhole() noreturn\n",
     "declare noalias nonnull ptr @cinch_alloc_ctor(i64, i64) nounwind\ndeclare noalias nonnull ptr @cinch_alloc_ctor_8(i64) nounwind\ndeclare noalias nonnull ptr @cinch_alloc_ctor_16(i64) nounwind\ndeclare noalias nonnull ptr @cinch_alloc_ctor_24(i64) nounwind\ndeclare noalias nonnull ptr @cinch_alloc_shaped(i64, i64, i64) nounwind\ndeclare noalias nonnull ptr @cinch_alloc_ctor_desc(i64, ptr) nounwind\ndeclare noalias nonnull ptr @cinch_alloc_shaped_desc(i64, i64, ptr) nounwind\n",
     if wasm32 then "" else "declare i64 @cinch_sched_blocking_enter()\ndeclare i64 @cinch_sched_blocking_exit()\n",
     if wasm32 then "declare ptr @memcpy(ptr, ptr, i32) nounwind\ndeclare i32 @memcmp(ptr nocapture, ptr nocapture, i32) nounwind willreturn memory(argmem: read)\n" else "declare ptr @memcpy(ptr, ptr, i64) nounwind\ndeclare i32 @memcmp(ptr nocapture, ptr nocapture, i64) nounwind willreturn memory(argmem: read)\n",
     "declare void @cinch_dup(i64) nounwind\ndeclare void @cinch_dup_mt(i64) nounwind\ndeclare void @cinch_drop_mt(i64) nounwind\ndeclare void @cinch_drop_slow(i64) nounwind\ndeclare void @cinch_free(i64) nounwind\ndeclare void @cinch_frame_release(i64) nounwind\ndeclare void @cinch_reclaim_enable() nounwind\ndeclare i64 @cinch_exit_check(i64)\n",
     if wasm32 then "" else "declare i64 @cinch_cpu_features() nounwind readonly willreturn\n",
-    if not reclaim then "" else if debug then debug-count-helpers wasm32 else count-helpers-mt wasm32 concurrent,
+    if not reclaim then "" else if debug then debug-count-helpers wasm32 else count-helpers-mt-vp wasm32 concurrent has-vp,
+    if has-vp then view-force-helper wasm32 reclaim debug else "",
     "declare noundef range(i64 0, -9223372036854775808) i64 @cinch_nat_to_len(i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_nat_from_i64(i64) nounwind\ndeclare i64 @cinch_int_from_nat(i64) nounwind\ndeclare i64 @cinch_bytes_new(i64) nounwind\ndeclare noundef range(i64 0, 9223372036854775807) i64 @cinch_bytes_len(i64) nounwind\ndeclare i64 @cinch_bytes_data(i64) nounwind willreturn memory(read)\ndeclare noundef range(i64 0, 256) i64 @cinch_bytes_get(i64, i64) nounwind\ndeclare i64 @cinch_bytes_set(i64, i64, i64) nounwind\ndeclare i64 @cinch_bytes_from_data(ptr, i64) nounwind\ndeclare i64 @cinch_sym_intern(i64, i64) nounwind\ndeclare noundef range(i64 -1, 2) i64 @cinch_bytes_compare(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_utf8_validate(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_utf8_count_chars(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_io_write(i64)\ndeclare i64 @cinch_io_sleep(i64)\ndeclare i64 @cinch_task_poll_cancel()\ndeclare i64 @cinch_scope_open()\ndeclare i64 @cinch_scope_close(i64)\ndeclare i64 @cinch_task_spawn(i64, i64)\ndeclare i64 @cinch_task_join_all_or_cancel(i64, i64, i64, i64)\n",
     "declare i64 @cinch_array_from_list(i64, i64)\ndeclare i64 @cinch_array_replicate(i64, i64, i64)\ndeclare noundef range(i64 0, 9223372036854775807) i64 @cinch_array_len(i64) nounwind\ndeclare i64 @cinch_array_has(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_array_get(i64, i64)\ndeclare i64 @cinch_array_set(i64, i64, i64)\ndeclare i64 @cinch_array_slice(i64, i64, i64)\ndeclare i64 @cinch_array_append(i64, i64)\ndeclare i64 @cinch_array_tabulate_packed(i64, i64, i64)\ndeclare i64 @cinch_array_map_packed(i64, i64, i64)\ndeclare i64 @cinch_array_zip_with_packed(i64, i64, i64, i64)\ndeclare i64 @cinch_array_foldl_packed(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_f32(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_f64(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_i32(i64, i64, i64)\ndeclare i64 @cinch_array_map_unary_f32(i64, i64, i64)\ndeclare i64 @cinch_array_reduce_f32(i64, i64)\ndeclare i64 @cinch_array_reduce_f64(i64, i64)\ndeclare i64 @cinch_array_reduce_i32(i64, i64)\ndeclare i64 @cinch_array_reduce_u32(i64, i64)\ndeclare i64 @cinch_array_reduce_i64(i64, i64)\ndeclare i64 @cinch_array_dot_f32(i64, i64, i64)\ndeclare i64 @cinch_array_dot_f64(i64, i64, i64)\ndeclare i64 @cinch_array_dot_i32(i64, i64)\ndeclare i64 @cinch_array_strided_dot_f32(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_fused_map_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_row_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_row_reduce_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_scan_i32(i64, i64, i64)\ndeclare i64 @cinch_array_scan_u32(i64, i64, i64)\ndeclare i64 @cinch_array_filter_i32_gt(i64, i64)\ndeclare i64 @cinch_array_filter_packed(i64, i64)\ndeclare i64 @cinch_array_gather_f32(i64, i64, i64)\ndeclare i64 @cinch_array_gather_i32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_unique_u32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_combine_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_histogram_u8(i64, i64)\ndeclare i64 @cinch_array_histogram_u32(i64, i64)\ndeclare i64 @cinch_array_histogram_batch_u8(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_u8(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_f32(i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_segmented_reduce_f32(i64, i64, i64)\ndeclare i64 @cinch_array_spmv_csr_f32(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_pack_strided_1d(i64, i64, i64, i64)\ndeclare i64 @cinch_array_pack_strided_2d(i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_set_exec_mode(i64)\ndeclare i64 @cinch_array_last_report_bytes()\ndeclare i64 @cinch_array_fill_f32(i64, i64)\ndeclare i64 @cinch_array_fill_f64(i64, i64)\ndeclare i64 @cinch_array_scale_f64(i64, i64)\ndeclare i64 @cinch_array_row_broadcast_f32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_add_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_adjoint_f32(i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_open(i64)\ndeclare i64 @cinch_device_close(i64)\ndeclare i64 @cinch_device_reset_telemetry(i64)\ndeclare i64 @cinch_device_upload_array(i64, i64)\ndeclare i64 @cinch_device_download_array(i64, i64, i64)\ndeclare i64 @cinch_device_buffer_free(i64)\ndeclare i64 @cinch_device_buffer_bytes(i64)\ndeclare i64 @cinch_device_dot_f32_bits(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_scan_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_device_filter_i32_gt_handle(i64, i64, i64, i64)\ndeclare i64 @cinch_device_row_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_device_stencil_histogram_u8_arr(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_stencil2d_f32_arr(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_spmv_csr_f32(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_report_bytes(i64)\ndeclare i64 @cinch_tensor_reshape(i64, i64)\ndeclare i64 @cinch_tensor_shape(i64)\ndeclare i64 @cinch_tensor_data(i64)\ndeclare i64 @cinch_tensor_index(i64, i64)\ndeclare i64 @cinch_tensor_get(i64, i64)\ndeclare i64 @cinch_tensor_set(i64, i64, i64)\ndeclare i64 @cinch_columnar_column(i64)\ndeclare i64 @cinch_columnar_zip(i64, i64, i64)\ndeclare i64 @cinch_columnar_rows(i64)\ndeclare i64 @cinch_columnar_columns(i64)\ndeclare i64 @cinch_columnar_get(i64, i64)\ndeclare i64 @cinch_columnar_child(i64, i64)\ndeclare i64 @cinch_columnar_array(i64)\n",
     "declare i64 @cinch_text_f64_to_decimal(double)\ndeclare double @cinch_text_f64_from_decimal(i64)\n",
@@ -13235,6 +13575,8 @@ module Cinch.RuntimeIr where
     "declare i64 @cinch_process_spawn(i64, i64, i64, i64)\ndeclare i64 @cinch_process_write_stdin(i64, i64)\ndeclare i64 @cinch_process_close_stdin(i64)\ndeclare i64 @cinch_process_read(i64, i64, i64)\ndeclare i64 @cinch_process_wait(i64)\ndeclare i64 @cinch_process_close(i64)\n",
     "declare i64 @cinch_pty_open()\ndeclare i64 @cinch_pty_spawn(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_pty_read(i64, i64)\ndeclare i64 @cinch_pty_write(i64, i64)\ndeclare i64 @cinch_pty_wait(i64)\ndeclare i64 @cinch_pty_close(i64)\ndeclare i64 @cinch_pty_resize(i64, i64, i64)\n",
     "declare i64 @cinch_argv_init(i64, ptr)\ndeclare i64 @cinch_run_main(ptr)\n",
+    "declare void @cinch_global_allocator_set_system()\ndeclare void @cinch_global_allocator_install(ptr, ptr, ptr)\ndeclare void @cinch_startup_pool_configure(i64)\n",
+    "declare i64 @cinch_alloc_with_global(i64, i64)\ndeclare i64 @cinch_alloc_with_bump(i64, i64, i64)\ndeclare i64 @cinch_alloc_with_fixed_buffer(i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_alloc_with_pool(i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_alloc_with_budget(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_alloc_with_custom(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_alloc_cap_bytes(i64, i64)\ndeclare i64 @cinch_alloc_cap_raw(i64, i64, i64)\ndeclare i64 @cinch_alloc_cap_free_raw(i64, i64, i64, i64)\ndeclare i64 @cinch_alloc_cap_used(i64)\ndeclare i64 @cinch_alloc_cap_peak(i64)\ndeclare i64 @cinch_alloc_cap_count(i64)\ndeclare i64 @cinch_alloc_cap_reset(i64)\ndeclare i64 @cinch_alloc_cap_in(i64, i64)\ndeclare i64 @cinch_alloc_cap_evacuate(i64, i64, i64)\n",
     "declare i64 @cinch_int_from_decimal(ptr, i64) nounwind\ndeclare i64 @cinch_nat_from_decimal(ptr, i64) nounwind\ndeclare i64 @cinch_int_to_i64(i64) nounwind willreturn memory(read)\n",
     "declare i64 @cinch_int_add(i64, i64) nounwind\ndeclare i64 @cinch_int_sub(i64, i64) nounwind\ndeclare i64 @cinch_int_mul(i64, i64) nounwind\ndeclare i64 @cinch_int_div(i64, i64) nounwind\ndeclare i64 @cinch_int_neg(i64) nounwind\ndeclare noundef range(i64 -1, 2) i64 @cinch_int_cmp(i64, i64) nounwind willreturn memory(read)\n",
     "declare i64 @cinch_nat_add(i64, i64) nounwind\ndeclare i64 @cinch_nat_sub(i64, i64) nounwind\ndeclare i64 @cinch_nat_mul(i64, i64) nounwind\ndeclare i64 @cinch_nat_div(i64, i64) nounwind\ndeclare noundef range(i64 -1, 2) i64 @cinch_nat_cmp(i64, i64) nounwind willreturn memory(read)\n",
@@ -13251,14 +13593,19 @@ module Cinch.RuntimeIr where
   -- all header loads are plain non-atomic loads with no MT branch; `.local`
   -- helpers expose the same non-atomic path inside concurrent programs.
   count-helpers :: Bool -> String
-  count-helpers wasm32 = count-helpers-mt wasm32 True
+  count-helpers wasm32 = count-helpers-mt-vp wasm32 True False
   count-helpers-mt :: Bool -> Bool -> String
-  count-helpers-mt wasm32 concurrent =
+  count-helpers-mt wasm32 concurrent = count-helpers-mt-vp wasm32 concurrent False
+  count-helpers-mt-vp :: Bool -> Bool -> Bool -> String
+  count-helpers-mt-vp wasm32 concurrent has-vp =
     let hdr-load = if concurrent then "  %h = load atomic i64, ptr %hp monotonic, align 8, !tbaa !10\n" else "  %h = load i64, ptr %hp, align 8, !tbaa !10\n" in
     cat [
       "define internal i1 @cinch.typed.rc.unique(ptr %p) alwaysinline", function-open wasm32, "\nentry:\n",
       "  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
-      "  %top = shl i64 %h, 29\n  %single = icmp eq i64 %top, 536870912\n  ret i1 %single\n}\n",
+      if has-vp then
+        "  %top = shl i64 %h, 29\n  %single = icmp eq i64 %top, 536870912\n  %l = lshr i64 %h, 40\n  %t = and i64 %l, 255\n  %notvp = icmp ne i64 %t, 254\n  %u = and i1 %single, %notvp\n  ret i1 %u\n}\n"
+      else
+        "  %top = shl i64 %h, 29\n  %single = icmp eq i64 %top, 536870912\n  ret i1 %single\n}\n",
       "define internal void @cinch.typed.rc.dup(i64 %w) alwaysinline", function-open wasm32, "\nentry:\n",
       "  %u = and i64 %w, -7\n  %lo = and i64 %w, 1\n  %null = icmp eq i64 %u, 0\n  %imm = icmp ne i64 %lo, 0\n  %skip = or i1 %null, %imm\n  br i1 %skip, label %done, label %block\nblock:\n",
       "  %p = inttoptr i64 %u to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
@@ -13301,14 +13648,159 @@ module Cinch.RuntimeIr where
     "define internal void @cinch.typed.rc.drop(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_drop(i64 %w)\n  ret void\n}\n",
     "define internal void @cinch.typed.rc.dup.local(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_dup(i64 %w)\n  ret void\n}\n",
     "define internal void @cinch.typed.rc.drop.local(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_drop(i64 %w)\n  ret void\n}\n"]
+
+  view-force-helper :: Bool -> Bool -> Bool -> String
+  view-force-helper wasm32 reclaim debug = cat [
+    if reclaim && not debug then "declare void @cinch_drop(i64)\n" else "",
+    if reclaim then "declare void @cinch_mark_mt(i64)\n" else "",
+    "define internal i64 @cinch.view.force(i64 %w)", function-open wasm32, "\nentry:\n",
+    "  %p = inttoptr i64 %w to ptr\n",
+    "  %cptr = getelementptr inbounds i8, ptr %p, i64 8\n",
+    "  %cached = load atomic i64, ptr %cptr acquire, align 8\n",
+    "  %hit = icmp ne i64 %cached, 0\n",
+    "  br i1 %hit, label %done, label %miss\n",
+    "miss:\n",
+    "  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n",
+    "  %h = load atomic i64, ptr %hp monotonic, align 8\n",
+    "  %carrier = load i64, ptr %p, align 8\n",
+    if reclaim then
+      "  %mask = lshr i64 %h, 48\n  %cnt = and i64 %mask, 1\n  %iscnt = icmp ne i64 %cnt, 0\n  br i1 %iscnt, label %retc, label %call\nretc:\n  call void @cinch_dup(i64 %carrier)\n  br label %call\n"
+    else "  br label %call\n",
+    "call:\n",
+    "  %sptr = getelementptr inbounds i8, ptr %p, i64 16\n",
+    "  %sraw = load i64, ptr %sptr, align 8\n",
+    "  %sfn = inttoptr i64 %sraw to ptr\n",
+    "  %val = call i64 %sfn(i64 %carrier)\n",
+    if reclaim then
+      "  %h2 = load atomic i64, ptr %hp monotonic, align 8\n  %rctop = shl i64 %h2, 29\n  %shared = icmp slt i64 %rctop, 0\n  br i1 %shared, label %mark, label %pub\nmark:\n  call void @cinch_mark_mt(i64 %val)\n  br label %pub\n"
+    else "  br label %pub\n",
+    "pub:\n",
+    "  %res = cmpxchg ptr %cptr, i64 0, i64 %val acq_rel acquire\n",
+    "  %old = extractvalue { i64, i1 } %res, 0\n",
+    "  %ok = extractvalue { i64, i1 } %res, 1\n",
+    "  br i1 %ok, label %won, label %lost\n",
+    "won:\n  ret i64 %val\n",
+    "lost:\n",
+    if reclaim then "  call void @cinch_drop(i64 %val)\n" else "",
+    "  ret i64 %old\n",
+    "done:\n  ret i64 %cached\n}\n"
+    ]
   apply-entry :: String
   apply-entry = apply-entry-with-linkage False ""
   apply-entry-with-linkage :: Bool -> String -> String
   apply-entry-with-linkage wasm32 linkage = cat ["define ", linkage, "i64 @__apply(i64 %closure, i64 %argc, ptr %argv)", function-open wasm32, "\nentry:\n",
     "  %self = inttoptr i64 %closure to ptr\n  %code = load i64, ptr %self\n  %function = inttoptr i64 %code to ptr\n",
     "  %result = call i64 %function(ptr %self, i64 %argc, ptr %argv)\n  ret i64 %result\n}\n"]
+  rt-parse-nat-chars :: List Char -> Nat -> Option Nat
+  rt-parse-nat-chars chars acc = case chars of
+    [] -> Some acc
+    ch : rest -> let code = char-code ch in
+      if code < 48 || code > 57 then None
+      else rt-parse-nat-chars rest (acc * 10 + (code - 48))
+
+  rt-round-page :: Nat -> Nat
+  rt-round-page n =
+    let base = if n < 4096 then 4096 else n in
+    let rem = base % 4096 in
+    if rem == 0 then base else if rem <= 4096 then base + (4096 - rem) else base
+
+  rt-all-decls :: List Module -> List Decl
+  rt-all-decls ms = case ms of
+    [] -> []
+    m : rest -> (module-decls m) <> rt-all-decls rest
+
+  rt-mod-global-alloc :: List Decl -> Option String
+  rt-mod-global-alloc ds = case ds of
+    [] -> None
+    (DModuleProfile _ prof) : rest ->
+      if string-starts-with "global-allocator=" prof && prof /= "global-allocator=default" then Some prof
+      else rt-mod-global-alloc rest
+    other : rest -> rt-mod-global-alloc rest
+
+  rt-find-global-hook :: String -> List Decl -> Option String
+  rt-find-global-hook wanted ds = case ds of
+    [] -> None
+    (DInlineHint _ name (Ok h)) : rest ->
+      if h == wanted then Some name else rt-find-global-hook wanted rest
+    other : rest -> rt-find-global-hook wanted rest
+
+  rt-find-def-name :: String -> List CoreDefinition -> Option String
+  rt-find-def-name wanted defs = case defs of
+    [] -> None
+    d : rest ->
+      let name = d.name in
+      if name == wanted || string-ends-with ("." <> wanted) name || string-ends-with ("." <> name) wanted then Some name
+      else rt-find-def-name wanted rest
+
+  rt-main-alloc-bound :: String -> List Decl -> Nat
+  rt-main-alloc-bound main-name ds = case ds of
+    [] -> 0
+    (DInlineHint _ name (Ok h)) : rest ->
+      if name == main-name || string-ends-with ("." <> name) main-name || string-ends-with ("." <> main-name) name then
+        if h == "alloc=once" then 1
+        else if string-starts-with "alloc=bounded(" h then
+          let n = string-length h in
+          let inner = if n >= 15 then string-slice h 14 (n - 1) else "" in
+          case rt-parse-nat-chars (unpack inner) 0 of
+            Some k -> k
+            None -> rt-main-alloc-bound main-name rest
+        else rt-main-alloc-bound main-name rest
+      else rt-main-alloc-bound main-name rest
+    other : rest -> rt-main-alloc-bound main-name rest
+
+  rt-find-foreign-sym :: String -> List Decl -> Option String
+  rt-find-foreign-sym wanted ds = case ds of
+    [] -> None
+    (DForeign _ dir _ c-sym name _) : rest ->
+      if dir == "import" && (name == wanted || string-ends-with ("." <> wanted) name || string-ends-with ("." <> name) wanted) then Some c-sym
+      else rt-find-foreign-sym wanted rest
+    other : rest -> rt-find-foreign-sym wanted rest
+
+  rt-resolve-hook-target :: String -> List CoreDefinition -> List Decl -> (String, List (String, List Nat))
+  rt-resolve-hook-target raw defs ds =
+    case rt-find-def-name raw defs of
+      Some n -> (symbol n, [(n, [])])
+      None -> case rt-find-foreign-sym raw ds of
+        Some c-sym -> ("@" <> c-sym, [])
+        None -> (symbol raw, [(raw, [])])
+
+  resolve-global-alloc-init :: List Module -> List CoreDefinition -> String -> (String, Bool, List (String, List Nat))
+  resolve-global-alloc-init mods defs main-name =
+    let ds = rt-all-decls mods in
+    case (rt-find-global-hook "global-allocator=alloc" ds, rt-find-global-hook "global-allocator=free" ds) of
+      (Some alloc-raw, Some free-raw) ->
+        let (alloc-sym, alloc-root) = rt-resolve-hook-target alloc-raw defs ds in
+        let (free-sym, free-root) = rt-resolve-hook-target free-raw defs ds in
+        let (realloc-arg, realloc-root) = case rt-find-global-hook "global-allocator=realloc" ds of
+              Some r-raw ->
+                let (rsym, rroot) = rt-resolve-hook-target r-raw defs ds in
+                (cat ["ptr ", rsym], rroot)
+              None -> ("ptr null", []) in
+        let hook-roots = alloc-root <> free-root <> realloc-root in
+        (cat ["  call void @cinch_global_allocator_install(ptr ", alloc-sym, ", ptr ", free-sym, ", ", realloc-arg, ")\n"], False, hook-roots)
+      other ->
+        case rt-mod-global-alloc ds of
+          Some "global-allocator=system" ->
+            ("  call void @cinch_global_allocator_set_system()\n", False, [])
+          Some "global-allocator=pool" ->
+            let bound = rt-main-alloc-bound main-name ds in
+            let raw-bytes = bound * 256 + 16384 in
+            let cap = rt-round-page (if raw-bytes < 65536 then 65536 else raw-bytes) in
+            (cat ["  call void @cinch_startup_pool_configure(i64 ", nat-to-string cap, ")\n"], True, [])
+          Some pol | string-starts-with "global-allocator=pool(" pol ->
+            let n = string-length pol in
+            let inner = if n >= 23 then string-slice pol 22 (n - 1) else "65536" in
+            let cap = case rt-parse-nat-chars (unpack inner) 0 of
+                  Some b -> rt-round-page b
+                  None -> 65536 in
+            (cat ["  call void @cinch_startup_pool_configure(i64 ", nat-to-string cap, ")\n"], True, [])
+          other -> ("", False, [])
+
   entry :: Bool -> String -> Nat -> Bool -> String
-  entry wasm32 name mode reclaim =
+  entry wasm32 name mode reclaim = entry-with-alloc wasm32 name mode reclaim "" False
+
+  entry-with-alloc :: Bool -> String -> Nat -> Bool -> String -> Bool -> String
+  entry-with-alloc wasm32 name mode reclaim alloc-init is-pool =
     let invocation = (if mode == 0 then cat ["  %result = call i64 ", symbol name, "()\n"]
       else if mode == 1 then cat ["  %result = call i64 ", symbol name, "(i64 0)\n"]
       else if mode == 3 then cat ["  %function = call i64 ", symbol name, "()\n  %result = call i64 @__apply(i64 %function, i64 0, ptr null)\n"]
@@ -13316,9 +13808,10 @@ module Cinch.RuntimeIr where
     cat ["define i64 @cinch.typed.exit()", function-open wasm32, "\nentry:\n", invocation,
     "  %exit = call i64 @cinch_int_to_i64(i64 %result)\n", if reclaim then "  call void @cinch.typed.rc.drop(i64 %result)\n" else "", "  ret i64 %exit\n}\n",
     if wasm32 then "define i32 @main()" else "define i32 @main(i32 %argc, ptr %argv)", function-open wasm32, "\nentry:\n",
+    alloc-init,
     if reclaim then "  call void @cinch_reclaim_enable()\n" else "",
     if wasm32 then "" else "  %count = sext i32 %argc to i64\n  call i64 @cinch_argv_init(i64 %count, ptr %argv)\n",
-    if wasm32 then "  %exit = call i64 @cinch.typed.exit()\n" else "  %exit = call i64 @cinch_run_main(ptr @cinch.typed.exit)\n", "  %checked = call i64 @cinch_exit_check(i64 %exit)\n  %code = trunc i64 %checked to i32\n  ret i32 %code\n}\n"]
+    if wasm32 && not is-pool then "  %exit = call i64 @cinch.typed.exit()\n" else "  %exit = call i64 @cinch_run_main(ptr @cinch.typed.exit)\n", "  %checked = call i64 @cinch_exit_check(i64 %exit)\n  %code = trunc i64 %checked to i32\n  ret i32 %code\n}\n"]
   entry-parameters :: List Quant -> Bool
   entry-parameters qs = case qs of [] -> True; q : rest -> erased-kind (q.kind) && entry-parameters rest
   entry-mode :: CoreDefinition -> Option Nat
@@ -13434,7 +13927,8 @@ module Cinch.RuntimeIr where
     let new-consumed = compute-consumed-params definitions new-borrows imported-borrows in
     let new-arenas = compute-arena-phases definitions new-tails in
     let new-concurrent = program-uses-concurrency definitions in
-    let new-ret-uniq = compute-returns-unique definitions in
+    let base-ret-uniq = compute-returns-unique definitions in
+    let new-ret-uniq = if program-uses-view-proxies definitions then hash-map-insert "#has-view-proxies" True base-ret-uniq else base-ret-uniq in
     let new-ownership = OwnershipPlan new-borrows new-consumed new-arenas new-concurrent new-ret-uniq in
     let planned = with-ownership-plan new-ownership planned-tails in
     let usable = case (plan, cache) of
@@ -13893,7 +14387,8 @@ module Cinch.RuntimeIr where
       (bridged, units) -> case workers definitions bridged of
         Writer next globals code [] layouts context blk ->
           let facts = if artifact then JObjEnd else library-object-facts (Writer next globals (sb-new ()) [] layouts context blk) in
-          let ir = assemble-ir-module header (declarations-counting wasm32 False True) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm32 "internal ") code "" in
+          let has-vp = program-uses-view-proxies definitions in
+          let ir = assemble-ir-module header (declarations-counting-vp wasm32 False True True has-vp) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm32 "internal ") code "" in
           Ok (ir, units, facts)
         Writer next globals code errors layouts context blk -> Err errors
   emit-runtime-program :: CheckedProgram -> Result (List Diagnostic) String
@@ -13943,8 +14438,11 @@ module Cinch.RuntimeIr where
     let roots = foreign-export-roots exports in
     let plan = inline-plan inlining definitions info in
     let concurrent = program-uses-concurrency definitions in
+    let has-vp = program-uses-view-proxies definitions in
+    let decls-ir = declarations-counting-vp wasm32 debug reclaim concurrent has-vp in
+    let apply-ir = apply-entry-with-linkage wasm32 "" in
     let finish = \writer next-cache emitted-n reused-n suffix -> case workers definitions (foreign-export-bridges exports writer) of
-          Writer next globals code [] layouts context blk -> Ok (assemble-ir-module header (declarations-counting-mt wasm32 debug reclaim concurrent) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm32 "") code suffix, next-cache, emitted-n, reused-n)
+          Writer next globals code [] layouts context blk -> Ok (assemble-ir-module header decls-ir (par-preamble info definitions) (render-globals globals) apply-ir code suffix, next-cache, emitted-n, reused-n)
           Writer next globals code errors layouts context blk -> Err errors in
     case runtime-entry (elaboration-core typed) None of
       Err errors -> Err errors
@@ -13955,10 +14453,11 @@ module Cinch.RuntimeIr where
       Ok (Some d) -> case entry-mode d of
         None -> Err [Diagnostic "bootstrap.runtime-ir" (Span 0 0 1 1) "runtime entry must be main :: Int or Unit -> Int, optionally effectful, without external evidence"]
         Some mode -> let name = d.name in
-          case settled-workers-with-plan-cached tuning plan definitions ((name, []) : roots) info cache dirty-names of
+          let (alloc-init, is-pool, hook-roots) = resolve-global-alloc-init (checked.surface.modules) definitions name in
+          case settled-workers-with-plan-cached tuning plan definitions (((name, []) : hook-roots) <> roots) info cache dirty-names of
             (settled, next-cache, emitted-n, reused-n) ->
               let ready = case constructor name info of Some found -> workers definitions (demand-worker name [] settled); None -> settled in
-              finish ready next-cache emitted-n reused-n (entry wasm32 name mode reclaim)
+              finish ready next-cache emitted-n reused-n (entry-with-alloc wasm32 name mode reclaim alloc-init is-pool)
 
   -- ------------------------------------------------------------------
   -- Test pragmas: boundary enforcement, discovery, and single-binary
@@ -14469,11 +14968,12 @@ module Cinch.RuntimeIr where
         let roots = test-worker-roots tests in
         let plan = inline-plan inlining definitions info in
         let concurrent = program-uses-concurrency definitions in
+        let has-vp = program-uses-view-proxies definitions in
         case settled-workers-with-plan-cached tuning plan definitions roots info empty-unit-ir-cache hash-map-empty of
           (settled, _, _, _) ->
             case settled of
               Writer next globals code [] layouts context blk ->
-                Ok (assemble-ir-module header (declarations-counting-mt wasm32 debug reclaim concurrent) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm32 "") code (test-harness-entry wasm32 tests reclaim), tests)
+                Ok (assemble-ir-module header (declarations-counting-vp wasm32 debug reclaim concurrent has-vp) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm32 "") code (test-harness-entry wasm32 tests reclaim), tests)
               Writer next globals code errors layouts context blk -> Err errors
 
   -- ------------------------------------------------------------------
@@ -15135,11 +15635,12 @@ module Cinch.RuntimeIr where
         let roots = bench-worker-roots benches definitions in
         let plan = inline-plan inlining definitions info in
         let concurrent = program-uses-concurrency definitions in
+        let has-vp = program-uses-view-proxies definitions in
         case settled-workers-with-plan-cached tuning plan definitions roots info empty-unit-ir-cache hash-map-empty of
           (settled, _, _, _) ->
             case settled of
               Writer next globals code [] layouts context blk ->
                 let rendered-globals = render-globals globals in
                 let need-clock-decl = not (string-contains "@cinch_clock_monotonic_ns(" rendered-globals) in
-                Ok (assemble-ir-module header (declarations-counting-mt wasm32 debug reclaim concurrent) (par-preamble info definitions) rendered-globals (apply-entry-with-linkage wasm32 "") code (bench-harness-entry wasm32 need-clock-decl benches definitions reclaim), benches)
+                Ok (assemble-ir-module header (declarations-counting-vp wasm32 debug reclaim concurrent has-vp) (par-preamble info definitions) rendered-globals (apply-entry-with-linkage wasm32 "") code (bench-harness-entry wasm32 need-clock-decl benches definitions reclaim), benches)
               Writer next globals code errors layouts context blk -> Err errors

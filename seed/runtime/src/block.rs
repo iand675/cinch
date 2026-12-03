@@ -138,6 +138,14 @@ unsafe fn allocate_block(payload: usize, header: u64, ext: Option<u64>, immortal
             crate::alloc_kinds::note_arena(kind, layout.size());
             return p;
         }
+        if let Some(p) = unsafe { crate::allocator::serve_shaped(layout.size(), prefix, payload) } {
+            if let Some(x) = ext {
+                unsafe { p.sub(prefix).cast::<u64>().write(x) };
+            }
+            unsafe { write_header(p, crate::arena::arena_header(kind, header_layout(header))) };
+            crate::alloc_kinds::note_arena(kind, layout.size());
+            return p;
+        }
     }
     if !immortal {
         unsafe { crate::arena::check_escape_heap_budget(layout.size()) };
@@ -154,6 +162,7 @@ unsafe fn allocate_block(payload: usize, header: u64, ext: Option<u64>, immortal
     unsafe { write_header(p, header) };
     if !immortal {
         unsafe { crate::arena::note_escape_heap_alloc(p, layout.size()) };
+        unsafe { crate::allocator::note_mortal_alloc(p) };
     }
     p
 }
@@ -200,12 +209,14 @@ pub unsafe fn allocate_shaped(size: usize, kind: u8, field: u32, zeroed: bool) -
     }
     let p = unsafe { allocate_block(payload, header(RC_FRESH, kind, field), None, false, zeroed) };
     // A closure's size is its prefix and filled count; a constructor's or a
-    // dictionary's is the small heap's to know, and one the system holds
-    // instead is recorded for its free.
-    // An arena's blocks are immortal and freed with their chunk, so only a
-    // mortal block of the system allocator needs the record.
+    // dictionary's is the small heap's, pool's, or inline-sized global
+    // allocator's to know, and only a fallback OS system block needs the record.
+    let base = unsafe { p.sub(HEADER_BYTES) };
     if kind != KIND_CLOSURE
-        && !crate::small::owns(unsafe { p.sub(HEADER_BYTES) })
+        && !crate::small::owns(base)
+        && !crate::pool::owns_any(base)
+        && !crate::allocator::owns_custom(base)
+        && !crate::heap::inline_sized_mode()
         && rc(unsafe { read_header(p) }) != RC_IMMORTAL
     {
         FALLBACK_SIZES.lock().unwrap_or_else(|e| e.into_inner()).insert(p as usize, payload);
@@ -253,6 +264,11 @@ pub unsafe fn allocate_ctor_fixed<const PAYLOAD: usize>(field: u32) -> *mut u8 {
         crate::alloc_kinds::note_arena(KIND_CTOR, total);
         return p;
     }
+    if let Some(p) = unsafe { crate::allocator::serve_shaped(total, HEADER_BYTES, PAYLOAD) } {
+        unsafe { write_header(p, crate::arena::arena_header(KIND_CTOR, field)) };
+        crate::alloc_kinds::note_arena(KIND_CTOR, total);
+        return p;
+    }
     unsafe { crate::arena::check_escape_heap_budget(total) };
     let layout = unsafe { Layout::from_size_align_unchecked(total, 8) };
     let base = unsafe { crate::heap::alloc_block(layout, false, false) };
@@ -260,7 +276,12 @@ pub unsafe fn allocate_ctor_fixed<const PAYLOAD: usize>(field: u32) -> *mut u8 {
     let p = unsafe { base.add(HEADER_BYTES) };
     unsafe { write_header(p, hdr) };
     unsafe { crate::arena::note_escape_heap_alloc(p, total) };
-    if !crate::small::owns(base) {
+    unsafe { crate::allocator::note_mortal_alloc(p) };
+    if !crate::small::owns(base)
+        && !crate::pool::owns_any(base)
+        && !crate::allocator::owns_custom(base)
+        && !crate::heap::inline_sized_mode()
+    {
         FALLBACK_SIZES.lock().unwrap_or_else(|e| e.into_inner()).insert(p as usize, PAYLOAD);
     }
     p
@@ -390,8 +411,17 @@ pub unsafe fn payload_bytes(p: *const u8, h: u64) -> Option<(usize, bool)> {
             return Some((words.max(1).checked_mul(8)?, true));
         }
         let base = unsafe { p.sub(HEADER_BYTES) };
+        if let Some(sz) = unsafe { crate::allocator::custom_block_size(base) } {
+            return Some((sz - HEADER_BYTES, false));
+        }
         if crate::small::owns(base) {
             return Some((unsafe { crate::small::block_size(base) } - HEADER_BYTES, false));
+        }
+        if let Some(sz) = unsafe { crate::pool::block_size_any(base) } {
+            return Some((sz - HEADER_BYTES, false));
+        }
+        if let Some(sz) = unsafe { crate::heap::inline_sized_block_bytes(base) } {
+            return Some((sz - HEADER_BYTES, false));
         }
         let recorded = FALLBACK_SIZES.lock().unwrap_or_else(|e| e.into_inner()).get(&(p as usize)).copied();
         return recorded.map(|bytes| (bytes, false));
@@ -640,6 +670,7 @@ pub unsafe fn free(p: *mut u8) {
 #[inline(always)]
 pub(crate) unsafe fn free_in(p: *mut u8, h: u64, debug: bool, local: Option<&crate::small::Heap>) {
     crate::arena::note_escape_heap_free(p);
+    crate::allocator::note_mortal_free(p);
     #[cfg(test)]
     if kind(h) == KIND_ARRAY {
         crate::cycle::retire_array(p as usize);

@@ -88,13 +88,13 @@ module Cinch.Typing where
     [] -> True
     arg : rest -> not (has-forall arg) && wf context scope arg && poly-arguments-wf context scope rest
   equal-type :: UType -> UType -> Bool
-  equal-type a b = valid-type a && valid-type b && store-error-count (unify (Span 0 0 1 1) (without-index-levels a) (without-index-levels b) (empty-store "Core typing")) == 0
+  equal-type a b = valid-type a && valid-type b && store-error-count (unify (Span 0 0 1 1) (without-index-levels (strip-via a)) (without-index-levels (strip-via b)) (empty-store "Core typing")) == 0
   equal-type-in :: TypingContext -> UType -> UType -> Bool
-  equal-type-in context a b = valid-type a && valid-type b && store-error-count (unify (Span 0 0 1 1) (without-index-levels a) (without-index-levels b) (with-families-and-promoted (context.type-families) (context.promoted) (empty-store "Core typing"))) == 0
+  equal-type-in context a b = valid-type a && valid-type b && store-error-count (unify (Span 0 0 1 1) (without-index-levels (strip-via a)) (without-index-levels (strip-via b)) (with-families-and-promoted (context.type-families) (context.promoted) (empty-store "Core typing"))) == 0
   reduce-in :: TypingContext -> UType -> UType
   reduce-in context ty = reduce-types (context.type-families) (context.promoted) ty
   typing-type-head :: UType -> UType
-  typing-type-head ty = case ty of UApp f _ -> typing-type-head f; other -> ty
+  typing-type-head ty = case ty of UVia inner _ -> typing-type-head inner; UApp f _ -> typing-type-head f; other -> ty
   same-data-head :: UType -> UType -> Bool
   same-data-head a b = case (typing-type-head a, typing-type-head b) of
     (UCon na _, UCon nb _) -> na == nb
@@ -122,6 +122,7 @@ module Cinch.Typing where
     UUsageArrow u arrow -> add-type-rigids arrow scope
     UForall qs body -> add-type-rigids body scope
     UQual qs body -> add-uquals-rigids qs (add-type-rigids body scope)
+    UVia inner _ -> add-type-rigids inner scope
     UIndexMath op left right -> add-type-rigids right (add-type-rigids left scope)
     other -> scope
   add-uquals-rigids :: UQuals -> TypeScope -> TypeScope
@@ -668,6 +669,7 @@ module Cinch.Typing where
       else if name == "ref-set" then ref-set-checked ty args
       else if has name ["memo-alloc", "memo-init", "memo-demand"] then checked-memo-primitive context scope ty name args
       else if string-starts-with "val-" name then checked-value-primitive context scope gamma facts ty name args
+      else if string-starts-with "#with-repr:" name then (case args of CArgument _ inner (CArgumentsEnd _) -> equal-type-in context ty (core-type inner); other -> False)
       else primitive-types ty name args)
       && (if name == "val-local-scope" then True else argument-terms context scope gamma facts args)
     CProved sp ty certificate body -> equal-type-in context ty (core-type body) && checked-term context scope gamma facts body
@@ -1054,6 +1056,7 @@ module Cinch.Typing where
     UTuple fields -> task-regions fields
     UForall qs body -> task-regions body
     UQual qs body -> uquals-task-regions qs <> task-regions body
+    UVia inner _ -> task-regions inner
     UArg first rest -> task-regions first <> task-regions rest
     URow labels -> task-regions labels
     URowJoin a b -> task-regions a <> task-regions b
@@ -1599,6 +1602,7 @@ module Cinch.Typing where
       USigma id name domain body -> task-type-holds-mut domain || task-type-holds-mut body
       UForall qs body -> task-type-holds-mut body
       UQual qs body -> uquals-hold-mut qs || task-type-holds-mut body
+      UVia inner _ -> task-type-holds-mut inner
       UArg first rest -> task-type-holds-mut first || task-type-holds-mut rest
       other -> False)
   uquals-hold-mut :: UQuals -> Bool
@@ -1622,6 +1626,7 @@ module Cinch.Typing where
       USigma id name domain body -> task-type-holds-memo domain || task-type-holds-memo body
       UForall qs body -> task-type-holds-memo body
       UQual qs body -> uquals-hold-memo qs || task-type-holds-memo body
+      UVia inner _ -> task-type-holds-memo inner
       UArg first rest -> task-type-holds-memo first || task-type-holds-memo rest
       other -> False)
   task-free-holds-memo :: List (Nat, UType) -> Bool

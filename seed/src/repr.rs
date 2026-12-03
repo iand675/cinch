@@ -294,6 +294,13 @@ pub fn is_value_ty(ty: &Ty, types: &dyn TypeReprs) -> bool {
                 _ => false,
             },
         },
+        Ty::Via(inner, _) => {
+            if let Some(carrier) = types.represent_carrier(ty) {
+                is_value_ty(&carrier, types)
+            } else {
+                is_value_ty(inner, types)
+            }
+        }
         _ => false,
     }
 }
@@ -302,6 +309,11 @@ pub fn is_value_ty(ty: &Ty, types: &dyn TypeReprs) -> bool {
 pub trait TypeReprs {
     fn adt(&self, name: &str, args: &[Ty]) -> AdtRepr;
     fn fixed_array_layout(&self, _args: &[Ty]) -> Option<(u32, u16)> {
+        None
+    }
+    /// If `ty` is currently represented by a custom `Represent` carrier, return
+    /// that carrier type so `repr_of` classifies it by its physical carrier.
+    fn represent_carrier(&self, _ty: &Ty) -> Option<Ty> {
         None
     }
     /// Pointer width in bits for target-dependent immediate bounds (default 64).
@@ -486,6 +498,9 @@ pub fn refinement_fits_immediate(
 /// cases: a constructor-applied type is `Obj` whatever its arguments, so
 /// a class vector never grows with the type.
 pub fn repr_of(ty: &Ty, params: &[String], types: &dyn TypeReprs, miss: &mut dyn FnMut(&Ty)) -> Class {
+    if let Some(carrier) = types.represent_carrier(ty) {
+        return repr_of(&carrier, params, types, miss);
+    }
     match ty {
         Ty::Int | Ty::Nat => Class::TObj,
         Ty::Prim(s) if s.is_wide() => Class::Wide,
@@ -592,6 +607,7 @@ pub fn repr_of(ty: &Ty, params: &[String], types: &dyn TypeReprs, miss: &mut dyn
         // A polymorphic value is its family's dictionary block
         // (design/rank-n-polymorphism.md section 2).
         Ty::Forall(_) | Ty::Qual(_, _) => Class::Obj,
+        Ty::Via(inner, _) => repr_of(inner, params, types, miss),
     }
 }
 

@@ -75,6 +75,7 @@ module Cinch.Expand where
     EHandler s label clauses -> term-has-macro-call clauses
     EHandlerClause s name pats continuation body rest -> term-has-macro-call body || term-has-macro-call rest
     EWith s bs body -> term-has-macro-call bs || term-has-macro-call body
+    EWithRepr s ty inst body -> term-has-macro-call body
     EArg s x rest -> term-has-macro-call x || term-has-macro-call rest
     EBinding s name rhs rest -> term-has-macro-call rhs || term-has-macro-call rest
     EAlt s p body rest -> term-has-macro-call body || term-has-macro-call rest
@@ -489,6 +490,8 @@ module Cinch.Expand where
     EWith s bs body -> case hygiene-bindings bs renames serial of
       (renamed-bs, inner, after-bs) -> case hygiene body inner after-bs of
         (renamed-body, after) -> (EWith s renamed-bs renamed-body, after)
+    EWithRepr s ty inst body -> case hygiene body renames serial of
+      (renamed-body, after) -> (EWithRepr s ty inst renamed-body, after)
     EArg s x rest -> case hygiene x renames serial of
       (renamed-x, more) -> case hygiene rest renames more of
         (renamed-rest, after) -> (EArg s renamed-x renamed-rest, after)
@@ -711,6 +714,9 @@ module Cinch.Expand where
     EHandle s body h -> fill-two reify (\x y -> EHandle s x y) body h groups fix
     EHandlerClause s name pats continuation body rest -> fill-two reify (\x y -> EHandlerClause s name pats continuation x y) body rest groups fix
     EWith s bs body -> fill-two reify (\x y -> EWith s x y) bs body groups fix
+    EWithRepr s ty inst body -> case fill-splices-with reify body groups fix of
+      Err errors -> Err errors
+      Ok filled -> Ok (EWithRepr s ty inst filled)
     EArg s x rest -> fill-two reify (\x y -> EArg s x y) x rest groups fix
     EBinding s name rhs rest -> fill-two reify (\x y -> EBinding s name x y) rhs rest groups fix
     EAlt s p body rest -> fill-two reify (\x y -> EAlt s p x y) body rest groups fix

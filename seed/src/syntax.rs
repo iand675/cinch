@@ -441,6 +441,9 @@ pub fn walk_term(term: &Term, visit: &mut impl FnMut(&Term) -> Result<()>) -> Re
             walk_term(value, visit)?;
             walk_term(body, visit)?;
         }
+        Term::WithRepr { body, .. } => {
+            walk_term(body, visit)?;
+        }
         Term::CapApply { head, supplies, .. } => {
             walk_term(head, visit)?;
             for (_, value) in supplies {

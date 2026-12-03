@@ -587,6 +587,7 @@ fn term(body: &mut Term, visit: &mut impl FnMut(&mut Name, RefKind)) {
             }
         }
         Term::With { value, body, .. } => { term(value, visit); term(body, visit); }
+        Term::WithRepr { ty, body, .. } => { type_node(ty, visit); term(body, visit); }
         Term::CapApply { head, supplies, .. } => {
             term(head, visit); for (_, value) in supplies { term(value, visit); }
         }
