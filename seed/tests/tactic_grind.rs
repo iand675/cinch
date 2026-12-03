@@ -316,3 +316,59 @@ fn soundness_negative_cases_and_stale_mutable_evidence() {
         "stale evidence",
     );
 }
+
+#[test]
+fn polynomial_ring_congruence_and_stale_evidence() {
+    checks(&format!(
+        r#"{HELPERS}
+  fi :: Int -> Int
+  fi x = x + 1
+
+  proof ring-distrib-congr :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> f ((a + b) * c) == f (a * c + b * c)
+  proof ring-distrib-congr a b c = by grind
+
+  proof ring-diff-squares :: (a :: Int) -> (b :: Int) -> fi ((a - b) * (a + b)) == fi (a * a - b * b)
+  proof ring-diff-squares a b = by grind
+
+  proof ring-subst-factor :: (x :: Nat) -> (y :: Nat) -> (z :: Nat) -> (a :: Nat) -> (b :: Nat) -> (h :: x + y == z) -> f (x * (a + b) + y * (a + b)) == f (z * a + z * b)
+  proof ring-subst-factor x y z a b h = by grind
+
+  proof ring-quadratic-subst :: (a :: Nat) -> (b :: Nat) -> (h :: a == b + 1) -> f (a * a) == f (b * b + 2 * b + 1)
+  proof ring-quadratic-subst a b h = by grind
+
+  proof ring-to-la-bridge :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (h :: a * (b + c) <= 10) -> a * b + a * c <= 11
+  proof ring-to-la-bridge a b c h = by grind
+
+  proof ring-cancel-contra :: (a :: Int) -> (b :: Int) -> (c :: Int) -> (h :: (a + b) * c - a * c - b * c == 1) -> 1 == 2
+  proof ring-cancel-contra a b c h = by grind
+
+  -- Runtime Fin witness using ring congruence + LA.
+  stride-fin :: (rows :: Nat) -> (cols :: Nat) -> (i :: Nat) -> (h :: i < rows * cols + cols) -> Fin ((rows + 1) * cols)
+  stride-fin rows cols i h = Fin i (by grind)
+"#
+    ));
+
+    refuses(
+        &format!(
+            r#"{HELPERS}
+  proof bad-ring-distrib :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> f (a * (b + c)) == f (a * b + c)
+  proof bad-ring-distrib a b c = by grind
+"#
+        ),
+        "could not prove",
+    );
+
+    refuses(
+        &format!(
+            r#"{HELPERS}
+  unsafe-ring-stale :: forall region. Mut region Nat -> (b :: Nat) -> Option (Fin 5)
+  unsafe-ring-stale m b = case decide (copyOut m == b + 1) of
+    Yes eq -> case decide (f (b * b + 2 * b + 1) < 5) of
+      Yes lt -> let u = refSet m 9 in Some (Fin (f (copyOut m * copyOut m)) (by grind))
+      No _ -> None
+    No _ -> None
+"#
+        ),
+        "stale evidence",
+    );
+}

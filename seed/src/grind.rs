@@ -1,6 +1,9 @@
 //! Congruence closure (E-graph with proof-forest explanations), bounded
-//! propositional case-splitting, and Nelson-Oppen theory combination with
-//! linear integer arithmetic for the `grind` tactic.
+//! propositional case-splitting, bounded e-class polynomial ring congruence
+//! (inspired by Philip Zucker's "Gauss and Groebner E-graphs" / "E-Graphs
+//! Modulo Theories", philipzucker.com, and Nieuwenhuis & Oliveras "Proof-Producing
+//! Congruence Closure"), and Nelson-Oppen theory combination with linear integer
+//! arithmetic for the `grind` tactic.
 //!
 //! Every discharged goal returns the exact subset of scoped evidence item
 //! indices (`0..num_ev_items`) that justified the derivation so that mutable
@@ -30,6 +33,8 @@ const MAX_BUCKET_PROBES: usize = 512;
 const MAX_FALLBACK_PROBES: usize = 256;
 const MAX_SPLIT_DEPTH: usize = 4;
 const MAX_SPLIT_BRANCHES: usize = 32;
+const MAX_POLY_TERMS: usize = 24;
+const MAX_POLY_RULES: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum ENode {
@@ -59,6 +64,181 @@ struct EGraph {
     /// Uncompressed spanning forest of merge justifications so `explain(u, v)`
     /// recovers the exact minimal set of hypotheses connecting `u` and `v`.
     proof_edge: Vec<Option<(NodeId, Just)>>,
+}
+
+fn push_pair(out: &mut Vec<(NodeId, NodeId)>, a: NodeId, b: NodeId) {
+    if a == b {
+        return;
+    }
+    let pair = if a < b { (a, b) } else { (b, a) };
+    if !out.contains(&pair) {
+        out.push(pair);
+    }
+}
+
+fn merge_witnesses(a: &[(NodeId, NodeId)], b: &[(NodeId, NodeId)]) -> Vec<(NodeId, NodeId)> {
+    let mut out = a.to_vec();
+    for &(x, y) in b {
+        push_pair(&mut out, x, y);
+    }
+    out
+}
+
+fn cmp_gmono(a: &[NodeId], b: &[NodeId]) -> std::cmp::Ordering {
+    a.len().cmp(&b.len()).then_with(|| a.cmp(b))
+}
+
+fn mul_gmono(a: &[NodeId], b: &[NodeId]) -> Vec<NodeId> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
+    out.extend_from_slice(a);
+    out.extend_from_slice(b);
+    out.sort_unstable();
+    out
+}
+
+#[derive(Clone, Debug)]
+struct GPoly {
+    constant: i128,
+    terms: Vec<(Vec<NodeId>, i128)>,
+    witness: Vec<(NodeId, NodeId)>,
+}
+
+impl GPoly {
+    fn from_const(c: i128, witness: Vec<(NodeId, NodeId)>) -> Self {
+        Self { constant: c, terms: Vec::new(), witness }
+    }
+
+    fn from_var(v: NodeId, witness: Vec<(NodeId, NodeId)>) -> Self {
+        Self { constant: 0, terms: vec![(vec![v], 1)], witness }
+    }
+
+    fn total_parts(&self) -> usize {
+        self.terms.len() + usize::from(self.constant != 0)
+    }
+
+    fn add_term(&mut self, mono: Vec<NodeId>, coeff: i128) -> Option<()> {
+        if coeff == 0 {
+            return Some(());
+        }
+        if mono.is_empty() {
+            self.constant = self.constant.checked_add(coeff)?;
+            return Some(());
+        }
+        match self.terms.binary_search_by(|(m, _)| cmp_gmono(m, &mono)) {
+            Ok(pos) => {
+                let next = self.terms[pos].1.checked_add(coeff)?;
+                if next == 0 {
+                    self.terms.remove(pos);
+                } else {
+                    self.terms[pos].1 = next;
+                }
+            }
+            Err(pos) => {
+                self.terms.insert(pos, (mono, coeff));
+            }
+        }
+        Some(())
+    }
+
+    fn add(&self, other: &Self) -> Option<Self> {
+        let mut out = Self {
+            constant: self.constant.checked_add(other.constant)?,
+            terms: self.terms.clone(),
+            witness: merge_witnesses(&self.witness, &other.witness),
+        };
+        for (m, c) in &other.terms {
+            out.add_term(m.clone(), *c)?;
+        }
+        if out.terms.len() > MAX_POLY_TERMS {
+            return None;
+        }
+        Some(out)
+    }
+
+    fn scale(&self, factor: i128) -> Option<Self> {
+        if factor == 0 {
+            return Some(Self::from_const(0, self.witness.clone()));
+        }
+        let constant = self.constant.checked_mul(factor)?;
+        let mut terms = Vec::with_capacity(self.terms.len());
+        for (m, c) in &self.terms {
+            terms.push((m.clone(), c.checked_mul(factor)?));
+        }
+        Some(Self { constant, terms, witness: self.witness.clone() })
+    }
+
+    fn sub(&self, other: &Self) -> Option<Self> {
+        self.add(&other.scale(-1)?)
+    }
+
+    fn mul(&self, other: &Self) -> Option<Self> {
+        if self.total_parts().saturating_mul(other.total_parts()) > MAX_POLY_TERMS * 4 {
+            return None;
+        }
+        let mut out = Self::from_const(
+            self.constant.checked_mul(other.constant)?,
+            merge_witnesses(&self.witness, &other.witness),
+        );
+        if self.constant != 0 {
+            for (m, c) in &other.terms {
+                out.add_term(m.clone(), self.constant.checked_mul(*c)?)?;
+            }
+        }
+        if other.constant != 0 {
+            for (m, c) in &self.terms {
+                out.add_term(m.clone(), c.checked_mul(other.constant)?)?;
+            }
+        }
+        for (m1, c1) in &self.terms {
+            for (m2, c2) in &other.terms {
+                let coeff = c1.checked_mul(*c2)?;
+                out.add_term(mul_gmono(m1, m2), coeff)?;
+            }
+        }
+        if out.terms.len() > MAX_POLY_TERMS {
+            return None;
+        }
+        Some(out)
+    }
+
+    fn subst_var(&self, var: NodeId, rhs: &Self) -> Option<Self> {
+        if !self.terms.iter().any(|(m, _)| m.contains(&var)) {
+            return Some(self.clone());
+        }
+        let mut out = Self::from_const(
+            self.constant,
+            merge_witnesses(&self.witness, &rhs.witness),
+        );
+        for (m, c) in &self.terms {
+            let count = m.iter().filter(|&&v| v == var).count();
+            if count == 0 {
+                out.add_term(m.clone(), *c)?;
+                if out.terms.len() > MAX_POLY_TERMS {
+                    return None;
+                }
+                continue;
+            }
+            let rem: Vec<NodeId> = m.iter().copied().filter(|&v| v != var).collect();
+            let mut factor = if rem.is_empty() {
+                Self::from_const(*c, Vec::new())
+            } else {
+                Self { constant: 0, terms: vec![(rem, *c)], witness: Vec::new() }
+            };
+            for _ in 0..count {
+                factor = factor.mul(rhs)?;
+            }
+            out = out.add(&factor)?;
+        }
+        Some(out)
+    }
+}
+
+fn apply_poly_rules(p: &GPoly, rules: &[(NodeId, GPoly)]) -> Option<GPoly> {
+    let mut cur = p.clone();
+    for (var, rhs) in rules {
+        cur = cur.subst_var(*var, rhs)?;
+    }
+    Some(cur)
 }
 
 impl EGraph {
@@ -606,9 +786,184 @@ impl EGraph {
                 }
             }
 
+            // 4. E-class modulo bounded multivariate polynomials (ring congruence
+            //    + triangularized unit-variable substitution with proof-forest witnesses).
+            if self.nodes.iter().any(|node| matches!(node, ENode::Bin(_, _, _)))
+                && self.propagate_polynomials()
+            {
+                changed = true;
+            }
+
             if !changed {
                 break;
             }
+        }
+    }
+
+    fn propagate_polynomials(&mut self) -> bool {
+        let n = self.nodes.len();
+        let mut raw: Vec<GPoly> = Vec::with_capacity(n);
+        for id in 0..n {
+            let poly = match &self.nodes[id] {
+                ENode::Const(c) => GPoly::from_const(*c, Vec::new()),
+                ENode::Bin(op, a, b) => {
+                    let combined = match op {
+                        IdxOp::Add => raw[*a].add(&raw[*b]),
+                        IdxOp::Sub => raw[*a].sub(&raw[*b]),
+                        IdxOp::Mul => raw[*a].mul(&raw[*b]),
+                    };
+                    combined.unwrap_or_else(|| self.fallback_node_poly(id))
+                }
+                ENode::Ctor(_) | ENode::Atom(_) | ENode::App(_, _) => self.fallback_node_poly(id),
+            };
+            raw.push(poly);
+        }
+
+        // Extract an inter-reduced, acyclic system of unit-coefficient linear
+        // polynomial substitutions from equated nodes inside each e-class.
+        let mut rules: Vec<(NodeId, GPoly)> = Vec::new();
+        let mut contra: Option<(i128, Vec<(NodeId, NodeId)>)> = None;
+        for id in 0..n {
+            let rep = self.find(id);
+            if id == rep {
+                continue;
+            }
+            let Some(pu) = apply_poly_rules(&raw[id], &rules) else {
+                continue;
+            };
+            let Some(pv) = apply_poly_rules(&raw[rep], &rules) else {
+                continue;
+            };
+            let Some(mut diff) = pu.sub(&pv) else {
+                continue;
+            };
+            push_pair(&mut diff.witness, id, rep);
+            if diff.terms.is_empty() {
+                if diff.constant != 0 && contra.is_none() {
+                    contra = Some((diff.constant, diff.witness));
+                }
+                continue;
+            }
+            if rules.len() >= MAX_POLY_RULES {
+                continue;
+            }
+            // Pick a variable `x` appearing strictly linearly with unit coeff (±1)
+            // and never inside higher-degree or cross-product monomials.
+            let mut best: Option<(u8, NodeId, i128)> = None;
+            for (mono, coeff) in &diff.terms {
+                if mono.len() == 1 && (*coeff == 1 || *coeff == -1) {
+                    let v = mono[0];
+                    let linear_only = diff.terms.iter().all(|(m, _)| {
+                        (m.len() == 1 && m[0] == v) || !m.contains(&v)
+                    });
+                    if linear_only {
+                        let key = (self.rep_rank(v), v);
+                        if best.is_none_or(|(br, bv, _)| key > (br, bv)) {
+                            best = Some((key.0, key.1, *coeff));
+                        }
+                    }
+                }
+            }
+            let Some((_, pivot, coeff)) = best else {
+                continue;
+            };
+            let mut rest = GPoly {
+                constant: diff.constant,
+                terms: diff
+                    .terms
+                    .into_iter()
+                    .filter(|(m, _)| !(m.len() == 1 && m[0] == pivot))
+                    .collect(),
+                witness: diff.witness,
+            };
+            let Some(rhs) = rest.scale(-coeff) else {
+                continue;
+            };
+            if rhs.terms.len() > MAX_POLY_TERMS {
+                continue;
+            }
+            // Back-substitute into existing rules to keep the system inter-reduced
+            // and cycle-free; abort this rule if any existing RHS would exceed caps.
+            let mut next_rules = Vec::with_capacity(rules.len() + 1);
+            let mut ok = true;
+            for (k, k_rhs) in &rules {
+                if let Some(updated) = k_rhs.subst_var(pivot, &rhs) {
+                    next_rules.push((*k, updated));
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                next_rules.push((pivot, rhs));
+                rules = next_rules;
+            }
+        }
+
+        let mut changed = false;
+        if let Some((c, w)) = contra {
+            if self.nodes.len() + 2 <= MAX_NODES {
+                let n0 = self.intern_const(0);
+                let nc = self.intern_const(c);
+                if self.merge(n0, nc, Just::Eval(w)) {
+                    changed = true;
+                }
+            }
+        }
+
+        let mut poly_sigs: HashMap<(i128, Vec<(Vec<NodeId>, i128)>), (NodeId, Vec<(NodeId, NodeId)>)> =
+            HashMap::new();
+        let mut poly_merges: Vec<(NodeId, NodeId, Just)> = Vec::new();
+        let mut const_evals: Vec<(NodeId, i128, Just)> = Vec::new();
+
+        for id in 0..n {
+            let Some(canon) = apply_poly_rules(&raw[id], &rules) else {
+                continue;
+            };
+            if canon.terms.is_empty()
+                && self.class_const(self.find(id)).map(|(k, _)| k) != Some(canon.constant)
+                && self.nodes.len() < MAX_NODES
+            {
+                const_evals.push((id, canon.constant, Just::Eval(canon.witness.clone())));
+            }
+            let key = (canon.constant, canon.terms);
+            if let Some((prev_id, prev_w)) = poly_sigs.get(&key) {
+                if self.find(id) != self.find(*prev_id) {
+                    let w = merge_witnesses(&canon.witness, prev_w);
+                    poly_merges.push((id, *prev_id, Just::Eval(w)));
+                }
+            } else {
+                poly_sigs.insert(key, (id, canon.witness));
+            }
+        }
+
+        for (u, v, j) in poly_merges {
+            if self.merge(u, v, j) {
+                changed = true;
+            }
+        }
+        for (u, z, j) in const_evals {
+            if self.nodes.len() >= MAX_NODES {
+                break;
+            }
+            let nz = self.intern_const(z);
+            if self.merge(u, nz, j) {
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn fallback_node_poly(&self, id: NodeId) -> GPoly {
+        let r = self.find(id);
+        if let Some((c, nc)) = self.class_const(r) {
+            let mut w = Vec::new();
+            push_pair(&mut w, id, nc);
+            GPoly::from_const(c, w)
+        } else {
+            let mut w = Vec::new();
+            push_pair(&mut w, id, r);
+            GPoly::from_var(r, w)
         }
     }
 
@@ -1282,17 +1637,18 @@ fn build_la_context(
         }
     }
 
-    // 2. Bridge equalities for `Bin` nodes that are merged with a non-`Bin`
-    // representative (e.g. `k == f b + 1` or `a + b == 5`).
+    // 2. Bridge equalities for `Bin` nodes whose LA-rewritten form differs from
+    //    their canonical representative's LA-rewritten form (e.g. `k == f b + 1`,
+    //    `a + b == 5`, or `a * b + a * c == a * (b + c)`).
     for (id, node) in eg.nodes.iter().enumerate() {
         if matches!(node, ENode::Bin(_, _, _)) {
             let rep = eg.find(id);
-            if rep != id && !matches!(eg.nodes[rep], ENode::Bin(_, _, _)) {
+            if rep != id {
                 let mut used = Vec::new();
                 eg.explain(id, rep, &mut used);
                 let lhs = eg.rewrite_term_for_la(&eg.node_terms[id], &mut used);
-                let rhs = eg.node_terms[rep].clone();
-                if lhs != rhs {
+                let rhs = eg.rewrite_term_for_la(&eg.node_terms[rep], &mut used);
+                if lhs.normalize() != rhs.normalize() {
                     let eq = PTerm::Cmp(IdxCmp::Eq, Box::new(lhs), Box::new(rhs));
                     if !hyps.contains(&eq) {
                         hyps.push(eq);
@@ -2975,5 +3331,79 @@ mod tests {
         let used = grind_solve(&hyps, hyps.len(), &goal, &sorts)
             .expect("integer-tightened MBTC should prove f x == f 0 from 2*x <= 1");
         assert_eq!(used, vec![0]);
+    }
+
+    #[test]
+    fn polynomial_ring_congruence_and_substitution_with_minimal_explanations() {
+        let mul = |a: ITerm, b: ITerm| ITerm::Bin(IdxOp::Mul, Box::new(a), Box::new(b));
+        let sub = |a: ITerm, b: ITerm| ITerm::Bin(IdxOp::Sub, Box::new(a), Box::new(b));
+        let sorts = nat_sorts(&["a", "b", "c", "x", "y", "z", "u"]);
+
+        // 1. Distributivity under uninterpreted congruence: f((a + b) * c) == f(a * c + b * c).
+        let goal1 = eq(
+            app("f", vec![mul(add(var("a"), var("b")), var("c"))]),
+            app("f", vec![add(mul(var("a"), var("c")), mul(var("b"), var("c")))]),
+        );
+        let used1 = grind_solve(&[], 0, &goal1, &sorts)
+            .expect("ring congruence should prove distributivity under f");
+        assert!(used1.is_empty(), "pure ring identity must cite no hypotheses");
+
+        // 2. Hypothesis substitution + polynomial expansion + minimal explanation:
+        // h0: u == u (unrelated), h1: x + y == z |- f(x * (a + b) + y * (a + b)) == f(z * a + z * b)
+        let hyps2 = vec![
+            eq(var("u"), var("u")),
+            eq(add(var("x"), var("y")), var("z")),
+        ];
+        let lhs2 = app(
+            "f",
+            vec![add(
+                mul(var("x"), add(var("a"), var("b"))),
+                mul(var("y"), add(var("a"), var("b"))),
+            )],
+        );
+        let rhs2 = app("f", vec![add(mul(var("z"), var("a")), mul(var("z"), var("b")))]);
+        let used2 = grind_solve(&hyps2, hyps2.len(), &eq(lhs2, rhs2), &sorts)
+            .expect("ring congruence with substitution should prove factored equality");
+        assert_eq!(used2, vec![1], "must cite only h1, never unrelated h0");
+
+        // 3. Quadratic expansion modulo linear equality:
+        // h0: u == u (unrelated), h1: a == b + 1 |- f(a * a) == f(b * b + 2 * b + 1)
+        let hyps3 = vec![
+            eq(var("u"), var("u")),
+            eq(var("a"), add(var("b"), num(1))),
+        ];
+        let rhs3 = add(
+            add(mul(var("b"), var("b")), mul(num(2), var("b"))),
+            num(1),
+        );
+        let used3 = grind_solve(
+            &hyps3,
+            hyps3.len(),
+            &eq(app("f", vec![mul(var("a"), var("a"))]), app("f", vec![rhs3])),
+            &sorts,
+        )
+        .expect("quadratic expansion modulo a == b + 1 should succeed");
+        assert_eq!(used3, vec![1]);
+
+        // 4. Polynomial congruence bridged into Linear Arithmetic:
+        // h0: a * (b + c) <= 10 |- a * b + a * c <= 11
+        let hyps4 = vec![le(mul(var("a"), add(var("b"), var("c"))), num(10))];
+        let goal4 = le(
+            add(mul(var("a"), var("b")), mul(var("a"), var("c"))),
+            num(11),
+        );
+        let used4 = grind_solve(&hyps4, hyps4.len(), &goal4, &sorts)
+            .expect("ring-merged non-linear product should bridge into LA");
+        assert_eq!(used4, vec![0]);
+
+        // 5. Ring cancellation contradiction:
+        // h0: (a + b) * c - a * c - b * c == 1 |- False
+        let diff_term = sub(
+            sub(mul(add(var("a"), var("b")), var("c")), mul(var("a"), var("c"))),
+            mul(var("b"), var("c")),
+        );
+        let used5 = grind_solve(&[eq(diff_term, num(1))], 1, &PTerm::Lit(false), &sorts)
+            .expect("ring cancellation to 0 == 1 should derive contradiction");
+        assert_eq!(used5, vec![0]);
     }
 }
