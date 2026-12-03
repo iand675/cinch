@@ -1,9 +1,9 @@
 {
-  "commit": "52add916a539fb5f0107df1010d9f1df8ea34816",
-  "description": "ABI 10 packed provider with Effect.Allocator, Represent, Text.Scan, global-allocator hooks, startup pools, and #[alloc(\"in-place\")].",
-  "revision": "52add916a539fb5f0107df1010d9f1df8ea34816",
+  "commit": "7d2bf0e956f1b2b28c6703c0a7b1a6819554e446",
+  "description": "ABI 10 packed provider with e-class polynomial ring congruence in grind.",
+  "revision": "7d2bf0e956f1b2b28c6703c0a7b1a6819554e446",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "2b34d772817c8bd6d8d802ac879e9959b110aa67500f1fefe15677af131766cc",
-  "source_sha256": "2b34d772817c8bd6d8d802ac879e9959b110aa67500f1fefe15677af131766cc"
+  "source_hash": "d8f39af819bdeda18da480d71921389ca00decdb5d5a1b5e49b1567e8034125f",
+  "source_sha256": "d8f39af819bdeda18da480d71921389ca00decdb5d5a1b5e49b1567e8034125f"
 }
