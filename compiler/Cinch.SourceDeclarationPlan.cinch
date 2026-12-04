@@ -197,6 +197,7 @@ module Cinch.SourceDeclarationPlan where
     (TIndex sp name, TIndex at actual) -> name == actual
     (TNegate sp value, TNegate at actual) -> plan-same-type value actual
     (TIndexLambda sp name body, TIndexLambda at label actual) -> name == label && plan-same-type body actual
+    (TProj sp base field, TProj at actual label) -> field == label && plan-same-type base actual
     (TInfix sp op a b, TInfix at actual x y) -> op == actual && plan-same-type a x && plan-same-type b y
     (TRefined sp a b, TRefined at x y) -> plan-same-type a x && plan-same-type b y
     (TApp sp a b, TApp at x y) -> plan-same-type a x && plan-same-type b y

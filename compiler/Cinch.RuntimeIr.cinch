@@ -8408,6 +8408,11 @@ module Cinch.RuntimeIr where
     IAdd a b -> index-term-uses-rigid needle a || index-term-uses-rigid needle b
     ISubtract a b -> index-term-uses-rigid needle a || index-term-uses-rigid needle b
     IMultiply a b -> index-term-uses-rigid needle a || index-term-uses-rigid needle b
+    IProj base _ -> index-term-uses-rigid needle base
+    IForce inner -> index-term-uses-rigid needle inner
+    IDelay inner -> index-term-uses-rigid needle inner
+    ICodata _ fields -> index-term-uses-rigid needle fields
+    ICodataField _ val rest -> index-term-uses-rigid needle val || index-term-uses-rigid needle rest
     other -> False
 
   type-uses-rigid-index :: Nat -> UType -> Bool

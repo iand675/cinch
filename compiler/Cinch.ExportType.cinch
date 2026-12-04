@@ -210,6 +210,9 @@ module Cinch.ExportType where
     IRigid id name level -> local id scope
     IGlobal name -> export-global name
     IApply f x -> join [Ok "(", index-in scope f, Ok " ", index-in scope x, Ok ")"]
+    IProj base field -> join [Ok "(", index-in scope base, Ok (string-concat "." field), Ok ")"]
+    IForce inner -> join [Ok "(force ", index-in scope inner, Ok ")"]
+    IDelay inner -> join [Ok "(delay ", index-in scope inner, Ok ")"]
     IAdd a b -> join [Ok "(", index-in scope a, Ok " + ", index-in scope b, Ok ")"]
     ISubtract a b -> join [Ok "(", index-in scope a, Ok " - ", index-in scope b, Ok ")"]
     IMultiply a b -> join [Ok "(", index-in scope a, Ok " * ", index-in scope b, Ok ")"]
@@ -314,8 +317,8 @@ module Cinch.ExportType where
       join [Ok "(", type-in-style display scope a, Ok (string-concat-all [" ", op, " "]), type-in-style display scope b, Ok ")"]
       else Err nonportable-machine-arithmetic
     UPropLit value -> Ok (if value then "True" else "False")
-    UCompare relation a b -> if relation == "Eq" then
-      join [Ok "(Eq ", type-in-style display scope a, Ok " ", type-in-style display scope b, Ok ")"]
+    UCompare relation a b -> if relation == "Eq" || relation == "Bisim" then
+      join [Ok (string-concat-all ["(", relation, " "]), type-in-style display scope a, Ok " ", type-in-style display scope b, Ok ")"]
       else join [Ok "(", type-in-style display scope a, Ok (string-concat-all [" ", relation, " "]), type-in-style display scope b, Ok ")"]
     UPropAnd a b -> join [Ok "(", type-in-style display scope a, Ok " && ", type-in-style display scope b, Ok ")"]
     UPropOr a b -> join [Ok "(", type-in-style display scope a, Ok " || ", type-in-style display scope b, Ok ")"]

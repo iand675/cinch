@@ -168,6 +168,7 @@ module Cinch.Ast where
     TIndex :: Span -> String -> TypeExpr
     TNegate :: Span -> TypeExpr -> TypeExpr
     TIndexLambda :: Span -> String -> TypeExpr -> TypeExpr
+    TProj :: Span -> TypeExpr -> String -> TypeExpr
     TInfix :: Span -> String -> TypeExpr -> TypeExpr -> TypeExpr
     TRefined :: Span -> TypeExpr -> TypeExpr -> TypeExpr
     TApp :: Span -> TypeExpr -> TypeExpr -> TypeExpr
@@ -223,6 +224,7 @@ module Cinch.Ast where
     TIndex s n -> s
     TNegate s x -> s
     TIndexLambda s name body -> s
+    TProj s base field -> s
     TInfix s op a b -> s
     TRefined s predicate carrier -> s
     TApp s h args -> s
@@ -602,6 +604,9 @@ module Cinch.Ast where
       None -> None
     TIndexLambda sp name body -> case index-syntax-expression body of
       Some expression -> Some (ELam sp [PVar sp name] expression)
+      None -> None
+    TProj sp base field -> case index-syntax-expression base of
+      Some expression -> Some (EProject sp expression field)
       None -> None
     TInfix sp operator left right -> case (index-syntax-expression left, index-syntax-expression right) of
       (Some a, Some b) -> Some (EBin sp operator a b)
@@ -1155,6 +1160,7 @@ module Cinch.Ast where
     TIndex s n -> 0
     TNegate s x -> type-unmodeled-count x
     TIndexLambda s name body -> type-unmodeled-count body
+    TProj s base field -> type-unmodeled-count base
     TInfix s op a b -> type-unmodeled-count a + type-unmodeled-count b
     TRefined s predicate carrier -> type-unmodeled-count predicate + type-unmodeled-count carrier
     TApp s h args -> type-unmodeled-count h + type-unmodeleds (type-args-of args)
@@ -1467,6 +1473,7 @@ module Cinch.Ast where
     TIndex part0 part1 -> JArr (JStr "TIndex") (JArr (JStr part1) (JArrEnd))
     TNegate part0 part1 -> JArr (JStr "TNegate") (JArr (source-identity-type part1) (JArrEnd))
     TIndexLambda sp name body -> JArr (JStr "TIndexLambda") (JArr (JStr name) (JArr (source-identity-type body) JArrEnd))
+    TProj sp base field -> JArr (JStr "TProj") (JArr (source-identity-type base) (JArr (JStr field) JArrEnd))
     TInfix part0 part1 part2 part3 -> JArr (JStr "TInfix") (JArr (JStr part1) (JArr (source-identity-type part2) (JArr (source-identity-type part3) (JArrEnd))))
     TRefined part0 part1 part2 -> JArr (JStr "TRefined") (JArr (source-identity-type part1) (JArr (source-identity-type part2) (JArrEnd)))
     TApp part0 part1 part2 -> JArr (JStr "TApp") (JArr (source-identity-type part1) (JArr (source-identity-type part2) (JArrEnd)))
@@ -1797,6 +1804,11 @@ module Cinch.Ast where
         (Some fields, JNull) -> Some (TRow sp fields None)
         (Some fields, JStr name) -> if default-local name then Some (TRow sp fields (Some name)) else None
         other -> None)
+    JArr (JStr tag) (JArr left (JArr right JArrEnd)) | tag == "TProj" -> case right of
+      JStr field -> (case default-type sp globals left of
+        Some base -> Some (TProj sp base field)
+        None -> None)
+      other -> None
     JArr (JStr tag) (JArr left (JArr right JArrEnd)) -> case (default-type sp globals left, default-type sp globals right) of
       (Some first, Some second) -> if tag == "TFun" then Some (TFun sp first second)
         else if tag == "TApp" then Some (default-type-app sp first second)

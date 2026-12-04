@@ -328,6 +328,7 @@ module Cinch.Check where
     TIndex s n -> (TyHole, fail s "unsupported type: index literal")
     TNegate s x -> (TyHole, fail s "unsupported type: index negation")
     TIndexLambda s name body -> (TyHole, fail s "an index lambda needs a checked proposition operand")
+    TProj s base field -> (TyHole, fail s "a projection needs a checked proposition operand")
     TInfix s op a b -> (TyHole, fail s "unsupported type: predicate or index operation")
     TRefined s predicate carrier -> (TyHole, fail s "unsupported type: refined result")
     TApp s h args -> type-app-to-ty h args

@@ -434,6 +434,88 @@ Because `filter` carries `{Diverge}`, calling or forcing it requires an enclosin
 
 For finite or bounded stream pipelines, prefer `Data.Producer` (`Done`, `Skip state`, `Yield value state`), which avoids productivity obligations altogether; see [streams and producers](../learn/15-streams-and-producers.md).
 
+# Coinductive equality (`Bisim`) and `corec proof`
+
+`Bisim a b :: Prop` is a propositional coinductive equality relation over any `codata` carrier. It is completely erased at runtime, distinct from `Eq`, and never part of definitional conversion (`refl` proves `Eq`, not `Bisim`, and `Bisim` does not coerce to `Eq`).
+
+## Built-in combinators
+
+```text
+bisim-refl  :: forall a. (x :: a) -> Bisim x x
+bisim-sym   :: forall a. (x :: a) -> (y :: a) -> Bisim x y -> Bisim y x
+bisim-trans :: forall a. (x :: a) -> (y :: a) -> (z :: a) -> Bisim x y -> Bisim y z -> Bisim x z
+eq-to-bisim :: forall a. (x :: a) -> (y :: a) -> Eq x y -> Bisim x y
+```
+
+`Bisim` requires a `codata` carrier (`Bisim 1 1` is rejected).
+
+## Introduction and observation elimination
+
+A `Bisim` proof is introduced with a `Bisim { obs = ..., ... }` record supplying a proof for every declared observation of the codata type:
+
+- **Ordinary observation** (`head :: a`, `out :: o`): requires a proof of `Eq lhs.obs rhs.obs`.
+- **`Later`-typed codata observation** (`tail :: Later (Stream a)`): requires `delay (\() -> ...)` proving `Bisim (force lhs.obs) (force rhs.obs)`.
+- **`Later`-typed non-codata observation** (`next :: Later a`): requires `delay (\() -> ...)` proving `Eq (force lhs.obs) (force rhs.obs)`.
+- **Parameterized pure-function observation** (`step :: i -> Later (Moore i o)`): requires a lambda `\x -> ...` proving the observation result at the rigid argument `x`.
+
+Conversely, a `Bisim lhs rhs` hypothesis `h` eliminates by observation projection: `h.head :: Eq lhs.head rhs.head`, `force h.tail :: Bisim (force lhs.tail) (force rhs.tail)`, and `force (h.step x) :: Bisim (force (lhs.step x)) (force (rhs.step x))`.
+
+<!-- cinch:run exit=0 -->
+```cinch
+module Main where
+  codata Stream (a :: Type) where
+    head :: a
+    tail :: Later (Stream a)
+
+  corec from :: Nat -> Stream Nat
+  corec from n = Stream { head = n, tail = delay (\() -> from (n + 1)) }
+
+  corec map :: forall a b. (a -> b) -> Stream a -> Stream b
+  corec map f xs = Stream { head = f xs.head, tail = delay (\() -> map f (force xs.tail)) }
+
+  corec proof map-id :: forall a. (xs :: Stream a) -> Bisim (map (\x -> x) xs) xs
+  corec proof map-id xs = Bisim {
+    head = refl,
+    tail = delay (\() -> map-id (force xs.tail))
+  }
+
+  proof second-eq :: forall a. (xs :: Stream a) -> (ys :: Stream a) -> Bisim xs ys -> Eq (force xs.tail).head (force ys.tail).head
+  proof second-eq xs ys h = (force h.tail).head
+
+  main :: Int
+  main = 0
+```
+
+## Guardedness rules for `corec proof`
+
+1. **Coinductive conclusion:** Every `corec proof` signature must conclude with a `Bisim` proposition.
+2. **Observation layer per step:** Every recursive `corec proof` body must directly construct `Bisim { ... }` at each step.
+3. **Strict guardedness:** Every recursive call in the proof's strongly connected component must sit directly inside `delay (\() -> ...)` in a `Later`-typed codata observation of `Bisim { ... }` (optionally composed under compatible up-to-equivalence combinators `bisim-sym` and `bisim-trans`). Recursive calls in non-`Later` observations (such as `head`), under eliminators (such as `force bogus.tail`), under user helpers, or inside `Thunk {Diverge}` observations are rejected.
+4. **No mixed cycles:** A `corec proof` may be mutually recursive only with other `corec proof` declarations, never with an ordinary inductive `proof`.
+
+<!-- cinch:reject contains="guarded" -->
+```cinch
+module Main where
+  codata Stream (a :: Type) where
+    head :: a
+    tail :: Later (Stream a)
+
+  corec alt01 :: Stream Nat
+  corec alt01 = Stream { head = 0, tail = delay (\() -> Stream { head = 1, tail = delay (\() -> alt01) }) }
+
+  corec alt02 :: Stream Nat
+  corec alt02 = Stream { head = 0, tail = delay (\() -> Stream { head = 2, tail = delay (\() -> alt02) }) }
+
+  corec proof bogus :: Bisim alt01 alt02
+  corec proof bogus = Bisim {
+    head = refl,
+    tail = delay (\() -> force bogus.tail)
+  }
+
+  main :: Int
+  main = 0
+```
+
 # Current boundaries
 
 | Construct | Status |
@@ -445,6 +527,6 @@ For finite or bounded stream pipelines, prefer `Data.Producer` (`Done`, `Skip st
 | Strict sibling binding reading a `~` cell in the same block | Known limitation; place the strict binding in a nested `let` or demand in the body. |
 | Memoizing a non-`Copy` or codata value | Rejected (`no Copy evidence`). |
 | Explicit `destroy` primitive for thunks | Not provided; unforced affine thunks are released automatically by ownership rules. |
-| Coinductive bisimulation as built-in conversion | Not implemented; rewrites over streams require explicit evidence ([Chapter 12](12-rewrites-and-optimization.md)). |
+| Coinductive equality (`Bisim`) as built-in definitional conversion | `Bisim` is a propositional relation in `Prop` proved via `corec proof` (erased at runtime, distinct from `Eq`); it never enters definitional conversion. |
 
 For guided walkthroughs, see [productive streams and partial producers](../learn/15-streams-and-producers.md) and [explicit laziness](../learn/16-explicit-laziness.md).

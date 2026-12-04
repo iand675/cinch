@@ -773,9 +773,10 @@ module Cinch.Resolve where
     TIndex s digits -> t
     TNegate s x -> TNegate s (rename-type visible locals x)
     TIndexLambda s name body -> TIndexLambda s name (rename-type visible (name : locals) body)
+    TProj s base field -> TProj s (rename-type visible locals base) field
     TInfix s op a b -> TInfix s op (rename-type visible locals a) (rename-type visible locals b)
     TRefined s predicate carrier -> TRefined s (rename-predicate visible locals predicate) (rename-type visible locals carrier)
-    TApp s (TName at name) (TArg first a (TArg second b (TArgsEnd end))) | (name == "Eq") ->
+    TApp s (TName at name) (TArg first a (TArg second b (TArgsEnd end))) | (name == "Eq" || name == "Bisim") ->
       TApp s (TName at name) (TArg first (rename-predicate visible locals a) (TArg second (rename-predicate visible locals b) (TArgsEnd end)))
     TApp s (TName at name) (TArg arg ty (TArgsEnd end)) | (name == "SizeOf") || name == "AlignOf" ->
       TApp s (TName at name) (TArg arg (rename-type visible locals ty) (TArgsEnd end))
@@ -1130,9 +1131,12 @@ module Cinch.Resolve where
   rename-expr visible locals e = case e of
     -- The payload is already resolved in its authenticated defining scope.
     EClosedMutationQuote sp owner original operand -> (e, [])
-    ERecord s name fields -> case resolve-use s True visible [] name of
-      (symbol, errors) -> case rename-expr visible locals fields of
-        (renamed, more) -> (ERecord s symbol renamed, errors <> more)
+    ERecord s name fields ->
+      if name == "Bisim" then case rename-expr visible locals fields of
+        (renamed, more) -> (ERecord s "Bisim" renamed, more)
+      else case resolve-use s True visible [] name of
+        (symbol, errors) -> case rename-expr visible locals fields of
+          (renamed, more) -> (ERecord s symbol renamed, errors <> more)
     ERecordField s name value rest -> case rename-expr visible locals value of
       (renamed, errors) -> case rename-expr visible locals rest of
         (more, others) -> (ERecordField s name renamed more, errors <> others)

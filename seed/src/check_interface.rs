@@ -474,6 +474,11 @@ impl Checker {
             ast::Type::List(items, _) => format!("[{}]", items.iter()
                 .map(|t| self.resolved_source_type(t, scheme, vars, references, display))
                 .collect::<Option<Vec<_>>>()?.join(", ")),
+            ast::Type::Proj(base, field, _) => format!(
+                "({}.{})",
+                self.resolved_source_type(base, scheme, vars, references, display)?,
+                field.text
+            ),
             ast::Type::Using(bounds, body, _) => {
                 let mut ctx = Vec::new();
                 for bound in bounds {

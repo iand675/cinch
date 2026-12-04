@@ -406,6 +406,7 @@ module Cinch.Contracts where
     TName s name -> [name]
     TNegate s x -> type-references x
     TIndexLambda s name body -> type-references body
+    TProj s base field -> type-references base
     TInfix s op a b -> type-references a <> type-references b
     TRefined s p t -> type-references p <> type-references t
     TApp s f args -> type-references f <> type-references args

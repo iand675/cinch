@@ -105,6 +105,44 @@ impl Checker {
                     }
                     ECore::Ctor(..) => Ok(()),
                     ECore::Prim(operation) if total_primitive(*operation).is_some() => Ok(()),
+                    ECore::Prim(PrimOp::Force)
+                        if arguments.len() == 1
+                            && matches!(self.ecore_result_ty(arguments[0]), Some(Ty::Later { .. })) =>
+                    {
+                        Ok(())
+                    }
+                    ECore::Proj(base, _, ty, _)
+                        if matches!(
+                            self.ecore_applied_ty(ty, arguments.len(), true),
+                            Some(Ty::Later { .. })
+                        ) =>
+                    {
+                        self.erased_computation(base, locals, visiting, span)
+                    }
+                    ECore::DictProj(dict, slot, _, _) => {
+                        let mut d = &**dict;
+                        let mut d_aliases = HashSet::new();
+                        while let ECore::Var(local) = d {
+                            if !d_aliases.insert(*local) { return Err(unsupported()); }
+                            d = locals.get(local).ok_or_else(unsupported)?;
+                        }
+                        if let ECore::InstDict(base_id, contexts, _, _) = d {
+                            for ctx in contexts {
+                                self.erased_computation(ctx, locals, visiting, span)?;
+                            }
+                            let Some(inst) = self.instance_defs.iter().find(|i| i.id == *base_id) else {
+                                return Err(unsupported());
+                            };
+                            let Some(method_id) = inst.methods.get(*slot) else {
+                                return Err(unsupported());
+                            };
+                            let mut applied: Vec<&ECore> = contexts.iter().collect();
+                            applied.extend(arguments);
+                            self.erased_call(method_id, &applied, locals, visiting, span)
+                        } else {
+                            Err(unsupported())
+                        }
+                    }
                     ECore::Lam { params, body } if arguments.len() == params.len() => {
                         let mut nested = locals.clone();
                         for (parameter, argument) in params.iter().zip(arguments) {
@@ -132,12 +170,53 @@ impl Checker {
         }
     }
 
+    fn ecore_applied_ty(&self, ty: &Ty, arity: usize, require_pure: bool) -> Option<Ty> {
+        let mut cur = self.uni.zonk(ty);
+        for _ in 0..arity {
+            match cur {
+                Ty::Fun(_, _, eff, cod) | Ty::Pi { eff, cod, .. } => {
+                    if require_pure && !eff.is_pure() {
+                        return None;
+                    }
+                    cur = self.uni.zonk(&cod);
+                }
+                _ => return None,
+            }
+        }
+        Some(cur)
+    }
+
+    fn ecore_result_ty(&self, expr: &ECore) -> Option<Ty> {
+        match expr {
+            ECore::Proj(_, _, ty, _) => Some(self.uni.zonk(ty)),
+            ECore::Var(local) => self.local_tys.get(local).map(|t| self.uni.zonk(t)),
+            ECore::App(f, args) => {
+                let mut groups = vec![args.len()];
+                let mut head = &**f;
+                while let ECore::App(inner, inner_args) = head {
+                    groups.push(inner_args.len());
+                    head = inner;
+                }
+                let total_arity: usize = groups.into_iter().sum();
+                let head_ty = self.ecore_result_ty(head)?;
+                self.ecore_applied_ty(&head_ty, total_arity, true)
+            }
+            _ => None,
+        }
+    }
+
     fn erased_call(
         &self, id: &GlobalId, arguments: &[&ECore], locals: &HashMap<LocalId, ECore>,
         visiting: &mut Vec<GlobalId>, span: ast::Span,
     ) -> Result<()> {
         let unsupported = || Error::at(span, format!(
             "an erased proof let must terminate: {} has no checked termination argument", id.0));
+        if let Some((module, name)) = id.0.rsplit_once('.') {
+            if self.corec.contains(&(module.to_string(), name.to_string())) {
+                // Productive `corec` definitions construct one codata layer in finite steps.
+                return Ok(());
+            }
+        }
         if let Some(unit) = self.fns.iter().find(|unit| unit.id == *id) {
             if unit.ctor.is_some()
                 || unit.prim.is_some_and(|op| total_primitive(op).is_some())

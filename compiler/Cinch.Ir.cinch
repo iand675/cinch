@@ -599,6 +599,7 @@ module Cinch.Ir where
     TIndex s n -> Some "an index literal the fragment does not lower"
     TNegate s x -> Some "an index negation the fragment does not lower"
     TIndexLambda s name body -> Some "an index lambda the fragment does not lower"
+    TProj s base field -> Some "a type-level projection the fragment does not lower"
     TInfix s op a b -> Some "a predicate or index operation the fragment does not lower"
     TUsing s a b -> Some "a using constraint the fragment does not lower"
     TList s xs -> Some "a type-level list the fragment does not lower"
