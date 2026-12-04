@@ -5513,11 +5513,17 @@ fn build_unit(
                         | PrimOp::Nat(
                             crate::core::NatOp::Add
                                 | crate::core::NatOp::Sub
+                                | crate::core::NatOp::Mul
                                 | crate::core::NatOp::Cmp
                                 | crate::core::NatOp::Div
                                 | crate::core::NatOp::Rem
                                 | crate::core::NatOp::FromI64
                                 | crate::core::NatOp::ToI64
+                        )
+                        | PrimOp::Int(
+                            crate::core::IntOp::Mul
+                                | crate::core::IntOp::Div
+                                | crate::core::IntOp::Rem
                         )
                         | PrimOp::Bytes(
                             BytesOp::Len
@@ -8382,6 +8388,258 @@ fn nat_divrem_word(b: &mut Builder, operation: crate::core::NatOp) -> String {
     result
 }
 
+/// Multiply immediate naturals inline via `umul.with.overflow` on `(2*x) * y`.
+/// Because `2*x*y` overflows bit width `W` iff `x*y > NAT_IMMEDIATE_MAX` (`2^(W-1)-1`),
+/// a single overflow-checked multiply covers the entire immediate range on both
+/// 64-bit and 32-bit targets without an extra range comparison.
+fn nat_mul_word(b: &mut Builder) -> String {
+    let both = b.reg();
+    b.line(&format!("{both} = and i64 %p0, %p1"));
+    let tag = b.reg();
+    b.line(&format!("{tag} = and i64 {both}, {}", nat_format::IMMEDIATE_MASK));
+    let mut valid = b.reg();
+    b.line(&format!("{valid} = icmp ne i64 {tag}, 0"));
+    if b.pointer_bytes < 8 {
+        let maximum = (nat_format::immediate_max(b.pointer_bytes) << nat_format::IMMEDIATE_SHIFT) | nat_format::IMMEDIATE_TAG;
+        for operand in ["%p0", "%p1"] {
+            let fits = b.reg();
+            b.line(&format!("{fits} = icmp ule i64 {operand}, {maximum}"));
+            let next = b.reg();
+            b.line(&format!("{next} = and i1 {valid}, {fits}"));
+            valid = next;
+        }
+    }
+    let (fast_l, ok_l, slow_l, done_l) = (b.label(), b.label(), b.label(), b.label());
+    b.line(&format!("br i1 {valid}, label %{fast_l}, label %{slow_l}"));
+    b.start(&fast_l);
+    let fast = if b.pointer_bytes < 8 {
+        let p0_32 = b.reg();
+        b.line(&format!("{p0_32} = trunc i64 %p0 to i32"));
+        let p1_32 = b.reg();
+        b.line(&format!("{p1_32} = trunc i64 %p1 to i32"));
+        let two_x = b.reg();
+        b.line(&format!("{two_x} = sub i32 {p0_32}, 1"));
+        let y = b.reg();
+        b.line(&format!("{y} = lshr i32 {p1_32}, 1"));
+        let mul = b.reg();
+        b.line(&format!(
+            "{mul} = call {{ i32, i1 }} @llvm.umul.with.overflow.i32(i32 {two_x}, i32 {y})"
+        ));
+        let ov = b.reg();
+        b.line(&format!("{ov} = extractvalue {{ i32, i1 }} {mul}, 1"));
+        b.line(&format!("br i1 {ov}, label %{slow_l}, label %{ok_l}"));
+        b.start(&ok_l);
+        let prod = b.reg();
+        b.line(&format!("{prod} = extractvalue {{ i32, i1 }} {mul}, 0"));
+        let tagged32 = b.reg();
+        b.line(&format!("{tagged32} = or i32 {prod}, {}", nat_format::IMMEDIATE_TAG));
+        let ext = b.reg();
+        b.line(&format!("{ext} = zext i32 {tagged32} to i64"));
+        ext
+    } else {
+        let two_x = b.reg();
+        b.line(&format!("{two_x} = sub i64 %p0, 1"));
+        let y = b.reg();
+        b.line(&format!("{y} = lshr i64 %p1, 1"));
+        let mul = b.reg();
+        b.line(&format!(
+            "{mul} = call {{ i64, i1 }} @llvm.umul.with.overflow.i64(i64 {two_x}, i64 {y})"
+        ));
+        let ov = b.reg();
+        b.line(&format!("{ov} = extractvalue {{ i64, i1 }} {mul}, 1"));
+        b.line(&format!("br i1 {ov}, label %{slow_l}, label %{ok_l}"));
+        b.start(&ok_l);
+        let prod = b.reg();
+        b.line(&format!("{prod} = extractvalue {{ i64, i1 }} {mul}, 0"));
+        let tagged = b.reg();
+        b.line(&format!("{tagged} = or i64 {prod}, {}", nat_format::IMMEDIATE_TAG));
+        tagged
+    };
+    b.line(&format!("br label %{done_l}"));
+    b.start(&slow_l);
+    let slow = rt_call(
+        b,
+        crate::core::NatOp::Mul.extern_name(),
+        &["i64 %p0".into(), "i64 %p1".into()],
+    );
+    b.line(&format!("br label %{done_l}"));
+    b.start(&done_l);
+    let result = b.reg();
+    b.line(&format!(
+        "{result} = phi i64 [ {fast}, %{ok_l} ], [ {slow}, %{slow_l} ]"
+    ));
+    result
+}
+
+fn int_32bit_immediate_check(b: &mut Builder, operand: &str) -> String {
+    let narrow = b.reg();
+    b.line(&format!("{narrow} = trunc i64 {operand} to i32"));
+    let wide = b.reg();
+    b.line(&format!("{wide} = sext i32 {narrow} to i64"));
+    let fits = b.reg();
+    b.line(&format!("{fits} = icmp eq i64 {wide}, {operand}"));
+    fits
+}
+
+/// Multiply immediate signed integers inline via `smul.with.overflow` on `(2*x) * y`.
+/// For `x = INT_IMMEDIATE_MIN = -2^(W-2)`, `p0 - 1 = INT_MIN` (`-2^(W-1)`), so
+/// `(-2^(W-2)) * (-1)` overflows `smul.with.overflow` cleanly to the boxing slow path
+/// while `(-2^(W-2)) * 1` produces the exact tagged minimum immediate.
+fn int_mul_word(b: &mut Builder) -> String {
+    let both = b.reg();
+    b.line(&format!("{both} = and i64 %p0, %p1"));
+    let tag = b.reg();
+    b.line(&format!("{tag} = and i64 {both}, {}", nat_format::IMMEDIATE_MASK));
+    let mut valid = b.reg();
+    b.line(&format!("{valid} = icmp ne i64 {tag}, 0"));
+    if b.pointer_bytes < 8 {
+        for operand in ["%p0", "%p1"] {
+            let fits = int_32bit_immediate_check(b, operand);
+            let next = b.reg();
+            b.line(&format!("{next} = and i1 {valid}, {fits}"));
+            valid = next;
+        }
+    }
+    let (fast_l, ok_l, slow_l, done_l) = (b.label(), b.label(), b.label(), b.label());
+    b.line(&format!("br i1 {valid}, label %{fast_l}, label %{slow_l}"));
+    b.start(&fast_l);
+    let fast = if b.pointer_bytes < 8 {
+        let p0_32 = b.reg();
+        b.line(&format!("{p0_32} = trunc i64 %p0 to i32"));
+        let p1_32 = b.reg();
+        b.line(&format!("{p1_32} = trunc i64 %p1 to i32"));
+        let two_x = b.reg();
+        b.line(&format!("{two_x} = sub i32 {p0_32}, 1"));
+        let y = b.reg();
+        b.line(&format!("{y} = ashr i32 {p1_32}, 1"));
+        let mul = b.reg();
+        b.line(&format!(
+            "{mul} = call {{ i32, i1 }} @llvm.smul.with.overflow.i32(i32 {two_x}, i32 {y})"
+        ));
+        let ov = b.reg();
+        b.line(&format!("{ov} = extractvalue {{ i32, i1 }} {mul}, 1"));
+        b.line(&format!("br i1 {ov}, label %{slow_l}, label %{ok_l}"));
+        b.start(&ok_l);
+        let prod = b.reg();
+        b.line(&format!("{prod} = extractvalue {{ i32, i1 }} {mul}, 0"));
+        let tagged32 = b.reg();
+        b.line(&format!("{tagged32} = or i32 {prod}, {}", nat_format::IMMEDIATE_TAG));
+        let ext = b.reg();
+        b.line(&format!("{ext} = sext i32 {tagged32} to i64"));
+        ext
+    } else {
+        let two_x = b.reg();
+        b.line(&format!("{two_x} = sub i64 %p0, 1"));
+        let y = b.reg();
+        b.line(&format!("{y} = ashr i64 %p1, 1"));
+        let mul = b.reg();
+        b.line(&format!(
+            "{mul} = call {{ i64, i1 }} @llvm.smul.with.overflow.i64(i64 {two_x}, i64 {y})"
+        ));
+        let ov = b.reg();
+        b.line(&format!("{ov} = extractvalue {{ i64, i1 }} {mul}, 1"));
+        b.line(&format!("br i1 {ov}, label %{slow_l}, label %{ok_l}"));
+        b.start(&ok_l);
+        let prod = b.reg();
+        b.line(&format!("{prod} = extractvalue {{ i64, i1 }} {mul}, 0"));
+        let tagged = b.reg();
+        b.line(&format!("{tagged} = or i64 {prod}, {}", nat_format::IMMEDIATE_TAG));
+        tagged
+    };
+    b.line(&format!("br label %{done_l}"));
+    b.start(&slow_l);
+    let slow = rt_call(
+        b,
+        crate::core::IntOp::Mul.extern_name(),
+        &["i64 %p0".into(), "i64 %p1".into()],
+    );
+    b.line(&format!("br label %{done_l}"));
+    b.start(&done_l);
+    let result = b.reg();
+    b.line(&format!(
+        "{result} = phi i64 [ {fast}, %{ok_l} ], [ {slow}, %{slow_l} ]"
+    ));
+    result
+}
+
+/// Divide or reduce immediate signed integers inline using truncating `sdiv`/`srem`.
+/// Zero divisors, heap operands, out-of-width immediates, and `INT_IMMEDIATE_MIN / -1`
+/// (whose positive quotient leaves the immediate range and boxes) take the slow path.
+fn int_divrem_word(b: &mut Builder, operation: crate::core::IntOp) -> String {
+    debug_assert!(matches!(
+        operation,
+        crate::core::IntOp::Div | crate::core::IntOp::Rem
+    ));
+    let both = b.reg();
+    b.line(&format!("{both} = and i64 %p0, %p1"));
+    let tag = b.reg();
+    b.line(&format!("{tag} = and i64 {both}, {}", nat_format::IMMEDIATE_MASK));
+    let tagged = b.reg();
+    b.line(&format!("{tagged} = icmp ne i64 {tag}, 0"));
+    let nonzero = b.reg();
+    b.line(&format!("{nonzero} = icmp ne i64 %p1, {}", nat_format::IMMEDIATE_TAG));
+    let mut valid = b.reg();
+    b.line(&format!("{valid} = and i1 {tagged}, {nonzero}"));
+    if b.pointer_bytes < 8 {
+        for operand in ["%p0", "%p1"] {
+            let fits = int_32bit_immediate_check(b, operand);
+            let next = b.reg();
+            b.line(&format!("{next} = and i1 {valid}, {fits}"));
+            valid = next;
+        }
+    }
+    if operation == crate::core::IntOp::Div {
+        let imm_min_word: i64 = if b.pointer_bytes < 8 {
+            -(1i64 << 31) + 1
+        } else {
+            i64::MIN + 1
+        };
+        let is_min = b.reg();
+        b.line(&format!("{is_min} = icmp eq i64 %p0, {imm_min_word}"));
+        let is_neg1 = b.reg();
+        b.line(&format!("{is_neg1} = icmp eq i64 %p1, -1"));
+        let boxes = b.reg();
+        b.line(&format!("{boxes} = and i1 {is_min}, {is_neg1}"));
+        let fits = b.reg();
+        b.line(&format!("{fits} = xor i1 {boxes}, true"));
+        let next = b.reg();
+        b.line(&format!("{next} = and i1 {valid}, {fits}"));
+        valid = next;
+    }
+    let (fast_l, slow_l, done_l) = (b.label(), b.label(), b.label());
+    b.line(&format!("br i1 {valid}, label %{fast_l}, label %{slow_l}"));
+    b.start(&fast_l);
+    let left = b.reg();
+    b.line(&format!("{left} = ashr i64 %p0, {}", nat_format::IMMEDIATE_SHIFT));
+    let right = b.reg();
+    b.line(&format!("{right} = ashr i64 %p1, {}", nat_format::IMMEDIATE_SHIFT));
+    let value = b.reg();
+    let opcode = if operation == crate::core::IntOp::Div {
+        "sdiv"
+    } else {
+        "srem"
+    };
+    b.line(&format!("{value} = {opcode} i64 {left}, {right}"));
+    let shifted = b.reg();
+    b.line(&format!("{shifted} = shl i64 {value}, {}", nat_format::IMMEDIATE_SHIFT));
+    let fast = b.reg();
+    b.line(&format!("{fast} = or i64 {shifted}, {}", nat_format::IMMEDIATE_TAG));
+    b.line(&format!("br label %{done_l}"));
+    b.start(&slow_l);
+    let slow = rt_call(
+        b,
+        operation.extern_name(),
+        &["i64 %p0".into(), "i64 %p1".into()],
+    );
+    b.line(&format!("br label %{done_l}"));
+    b.start(&done_l);
+    let result = b.reg();
+    b.line(&format!(
+        "{result} = phi i64 [ {fast}, %{fast_l} ], [ {slow}, %{slow_l} ]"
+    ));
+    result
+}
+
 /// Read or update a validated byte-buffer payload directly. Null/wrong-kind
 /// buffers, read-only writes, invalid indices and invalid byte values retain
 /// the runtime's checked fault path. The ABI layout is an i64 length followed
@@ -9469,6 +9727,10 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                     ));
                     ret(b, &phi);
                 }
+                crate::core::NatOp::Mul => {
+                    let result = nat_mul_word(b);
+                    ret(b, &result);
+                }
                 crate::core::NatOp::Div | crate::core::NatOp::Rem => {
                     let result = nat_divrem_word(b, n);
                     ret(b, &result);
@@ -9489,10 +9751,20 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                 }
             }
         }
-        Int(i) => {
-            let args: Vec<String> = (0..op.arity()).map(|i| format!("i64 %p{i}")).collect();
-            let r = rt_call(b, i.extern_name(), &args);
-            ret(b, &r);
+        Int(i) => match i {
+            crate::core::IntOp::Mul => {
+                let result = int_mul_word(b);
+                ret(b, &result);
+            }
+            crate::core::IntOp::Div | crate::core::IntOp::Rem => {
+                let result = int_divrem_word(b, i);
+                ret(b, &result);
+            }
+            _ => {
+                let args: Vec<String> = (0..op.arity()).map(|i| format!("i64 %p{i}")).collect();
+                let r = rt_call(b, i.extern_name(), &args);
+                ret(b, &r);
+            }
         }
         Eval => {
             // `eval q`: the quote program runs through the runtime
@@ -19307,6 +19579,116 @@ int main(void) {{
         let scaled = app(p(PrimOp::Nat(NatOp::Mul)), vec![sum, cnat("4")]);
         let body = app(p(PrimOp::Nat(NatOp::ToI64)), vec![scaled]);
         assert_eq!(run("nat_arith_round_trip", &main_prog(vec![], body)), 20);
+    }
+
+    #[test]
+    fn nat_mul_fast_path_and_overflow_boxing_boundaries() {
+        // Exact boundary coverage around `NAT_IMMEDIATE_MAX = 2^63 - 1` (and 0, heap * imm, heap * heap).
+        let cases = [
+            ("0", "0", "0"),
+            ("0", "9223372036854775807", "0"),
+            ("9223372036854775807", "1", "9223372036854775807"),
+            ("1", "9223372036854775807", "9223372036854775807"),
+            ("3037000499", "3037000499", "9223372030926249001"), // 3037000499^2 < 2^63 - 1 (immediate)
+            ("3037000500", "3037000500", "9223372037000250000"), // > 2^63 - 1 (must overflow & box)
+            ("4294967296", "2147483648", "9223372036854775808"), // 2^32 * 2^31 = 2^63 (must box)
+            ("9223372036854775808", "2", "18446744073709551616"),
+            ("10000000000", "10000000000", "100000000000000000000"),
+        ];
+        for (a, b, expected) in cases {
+            let prod = app(p(PrimOp::Nat(NatOp::Mul)), vec![cnat(a), cnat(b)]);
+            let ord = app(p(PrimOp::Nat(NatOp::Cmp)), vec![prod, cnat(expected)]);
+            let eq = app(p(cmp(CmpOp::Eq)), vec![ord, n(0)]);
+            assert_eq!(run("nat_mul_boundary", &main_prog(vec![], eq)), 1, "{a} * {b} == {expected}");
+        }
+    }
+
+    #[test]
+    fn int_mul_divrem_fast_paths_boxing_and_faults() {
+        // Immediate & boxing boundaries around `INT_IMMEDIATE_MIN = -2^62` and `INT_IMMEDIATE_MAX = 2^62 - 1`.
+        let mul_cases = [
+            ("0", "-4611686018427387904", "0"),
+            ("-4611686018427387904", "1", "-4611686018427387904"), // stays immediate
+            ("1", "-4611686018427387904", "-4611686018427387904"), // stays immediate
+            ("-4611686018427387904", "-1", "4611686018427387904"), // +2^62 boxes!
+            ("-4611686018427387903", "-1", "4611686018427387903"), // INT_IMMEDIATE_MAX stays immediate
+            ("2147483647", "2147483647", "4611686014132420609"),
+            ("-2147483648", "2147483648", "-4611686018427387904"), // -2^31 * 2^31 = -2^62 immediate
+            ("-2147483648", "-2147483648", "4611686018427387904"), // +2^62 boxes!
+            ("10000000000000", "-10000000000000", "-100000000000000000000000000"),
+        ];
+        for (a, b, expected) in mul_cases {
+            let prod = app(p(PrimOp::Int(IntOp::Mul)), vec![cbig(a), cbig(b)]);
+            let ord = app(p(PrimOp::Int(IntOp::Cmp)), vec![prod, cbig(expected)]);
+            let eq = app(p(cmp(CmpOp::Eq)), vec![ord, n(0)]);
+            assert_eq!(run("int_mul_boundary", &main_prog(vec![], eq)), 1, "{a} * {b} == {expected}");
+        }
+
+        // Truncating toward zero signed division and remainder across immediate, `-2^62 / -1` box, and heap.
+        let divrem_cases = [
+            ("7", "2", "3", "1"),
+            ("-7", "2", "-3", "-1"),
+            ("7", "-2", "-3", "1"),
+            ("-7", "-2", "3", "-1"),
+            ("-4611686018427387904", "2", "-2305843009213693952", "0"),
+            ("-4611686018427387904", "-1", "4611686018427387904", "0"), // quotient boxes!
+            ("4611686018427387904", "-1", "-4611686018427387904", "0"), // heap -> immediate
+            ("1000000000000000000000", "-3", "-333333333333333333333", "1"),
+        ];
+        for (a, b, q, r) in divrem_cases {
+            for (op, expected) in [(IntOp::Div, q), (IntOp::Rem, r)] {
+                let val = app(p(PrimOp::Int(op)), vec![cbig(a), cbig(b)]);
+                let ord = app(p(PrimOp::Int(IntOp::Cmp)), vec![val, cbig(expected)]);
+                let eq = app(p(cmp(CmpOp::Eq)), vec![ord, n(0)]);
+                assert_eq!(run("int_divrem_boundary", &main_prog(vec![], eq)), 1, "{a} {op:?} {b} == {expected}");
+            }
+        }
+
+        // Zero divisor still traps cleanly with exit 71.
+        for op in [IntOp::Div, IntOp::Rem] {
+            for left in ["7", "-4611686018427387904", "4611686018427387904"] {
+                let val = app(p(PrimOp::Int(op)), vec![cbig(left), cbig("0")]);
+                assert_eq!(run("int_divrem_zero", &main_prog(vec![], val)), 71);
+            }
+        }
+    }
+
+    #[test]
+    fn nat_int_mul_divrem_ir_respects_pointer_width() {
+        for pointer_bytes in [4, 8] {
+            let mut b = Builder::new();
+            b.pointer_bytes = pointer_bytes;
+            let _ = nat_mul_word(&mut b);
+            assert!(b.code.contains("@cinch_nat_mul"));
+            if pointer_bytes == 4 {
+                assert!(b.code.contains("@llvm.umul.with.overflow.i32"));
+                assert!(b.code.contains("4294967295"));
+            } else {
+                assert!(b.code.contains("@llvm.umul.with.overflow.i64"));
+            }
+
+            let mut bi = Builder::new();
+            bi.pointer_bytes = pointer_bytes;
+            let _ = int_mul_word(&mut bi);
+            assert!(bi.code.contains("@cinch_int_mul"));
+            if pointer_bytes == 4 {
+                assert!(bi.code.contains("@llvm.smul.with.overflow.i32"));
+                assert!(bi.code.contains("sext i32"));
+            } else {
+                assert!(bi.code.contains("@llvm.smul.with.overflow.i64"));
+            }
+
+            let mut bd = Builder::new();
+            bd.pointer_bytes = pointer_bytes;
+            let _ = int_divrem_word(&mut bd, IntOp::Div);
+            assert!(bd.code.contains("@cinch_int_div"));
+            assert!(bd.code.contains("sdiv i64"));
+            if pointer_bytes == 4 {
+                assert!(bd.code.contains("-2147483647"));
+            } else {
+                assert!(bd.code.contains("-9223372036854775807"));
+            }
+        }
     }
 
     /// Conversion fast paths preserve every immediate boundary, including
