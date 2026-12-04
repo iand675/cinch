@@ -1227,7 +1227,7 @@ fn emit_module(
     let mut primitive_symbols: HashSet<String> = reg.prims.iter().map(|op| op.symbol()).collect();
     if object {
         for plan in &program.prims {
-            if !symbol_in_modules(&plan.unit, &shipped_modules) {
+            if !emitted_symbol(&plan.unit, emit_modules) {
                 primitive_symbols.insert(plan.unit.clone());
                 for (fam, _) in &plan.family_units {
                     primitive_symbols.insert(format!("{}.{}", plan.unit, fam));
