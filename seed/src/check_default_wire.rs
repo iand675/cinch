@@ -259,19 +259,19 @@ impl Checker {
                 Some(result)
             }
             ast::Term::Case(subject, alternatives, _) => {
-                let mut tail = default_node("EAltsEnd", []);
-                for alternative in alternatives.iter().rev() {
+                let mut rows = Vec::with_capacity(alternatives.len());
+                for alternative in alternatives {
                     if !alternative.attrs.is_empty() || alternative.guard.is_some() {
                         return None;
                     }
                     let mut scope = locals.to_vec();
                     let pattern = self.default_pattern(&alternative.pat, &mut scope)?;
                     let body = self.default_term(&alternative.body, &scope)?;
-                    tail = default_node("EAlt", [pattern, body, tail]);
+                    rows.push(default_node("EAlt", [pattern, body]));
                 }
                 Some(default_node(
                     "ECase",
-                    [self.default_term(subject, locals)?, tail],
+                    [self.default_term(subject, locals)?, DefaultJson::Arr(rows)],
                 ))
             }
             ast::Term::If {

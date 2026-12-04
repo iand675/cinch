@@ -12521,6 +12521,9 @@ fn locals_of_class(f: &FnDef, wanted: Class) -> HashSet<LocalId> {
             }
             _ => {}
         }
+        if let Core::App(h, _) = e {
+            walk(h, wanted, out);
+        }
         for k in crate::core::child_slots_imm(e) {
             walk(k, wanted, out);
         }
@@ -16017,7 +16020,8 @@ impl CoreEmitter<'_, '_> {
                             && self.trmc.is_none()
                             && !self.reg.tailcc.contains(&self.unit)
                             && self.reg.elfv1_tail_groups.as_ref().is_none_or(|groups| {
-                                groups.get(&self.unit).is_some_and(|group| groups.get(&unit) == Some(group))
+                                self.width <= 8
+                                    && groups.get(&self.unit).is_some_and(|group| groups.get(&unit) == Some(group))
                             })
                             && !self.reg.cpr.contains_key(&unit)
                             && !self.reg.val_sigs.contains_key(&unit)

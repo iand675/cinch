@@ -1,11 +1,13 @@
--- | Pure sans-I/O TLS 1.3 (RFC 8446) client and server state machines, key schedule,
--- record AEAD protection, certificate chain and signature verification, ALPN, SNI,
--- HelloRetryRequest, KeyUpdate, and clean close_notify alerts.
+-- | Pure sans-I/O TLS 1.3 (RFC 8446 / RFC 10024) and safe-subset TLS 1.2 client and
+-- server state machines, key schedule, record AEAD protection, certificate chain and
+-- signature verification, ALPN, SNI, HelloRetryRequest, KeyUpdate, and clean close_notify alerts.
 --
 -- Supports all three RFC 8446 mandatory cipher suites (`TLS_AES_128_GCM_SHA256`,
--- `TLS_AES_256_GCM_SHA384`, `TLS_CHACHA20_POLY1305_SHA256`), both X25519 and P-256
--- ephemeral ECDH key exchange, and Ed25519, ECDSA P-256, and RSA-PSS (SHA-256/384/512)
--- certificate authentication over `Crypto.X509`.
+-- `TLS_AES_256_GCM_SHA384`, `TLS_CHACHA20_POLY1305_SHA256`), post-quantum hybrid
+-- (`X25519MLKEM768`, `SecP384r1MLKEM1024`), pure ML-KEM (`ML-KEM-768`, `ML-KEM-1024`),
+-- and classical ECDHE (`P-384`, `X25519`, `P-256`) key exchange, plus ML-DSA (44/65/87),
+-- ECDSA P-384, Ed25519, ECDSA P-256, and RSA-PSS (SHA-256/384/512) certificate
+-- authentication over `Crypto.X509`.
 --
 -- All state transitions are pure and immutable; callers supply explicit entropy and
 -- timestamps and drive network I/O externally (see `Effect.Tls` for sockets).
@@ -19,7 +21,10 @@ module Crypto.Tls where
   import Crypto.Ed25519
   import Crypto.Hmac
   import Crypto.Kdf
+  import Crypto.MlDsa
+  import Crypto.MlKem
   import Crypto.P256
+  import Crypto.P384
   import Crypto.Rsa
   import Crypto.Tls.Kernel
   import Crypto.X25519
@@ -44,8 +49,8 @@ module Crypto.Tls where
   export TlsEcdheEcdsaWithAes128GcmSha256, TlsEcdheRsaWithAes128GcmSha256, TlsEcdheEcdsaWithAes256GcmSha384, TlsEcdheRsaWithAes256GcmSha384, TlsEcdheEcdsaWithChacha20Poly1305Sha256, TlsEcdheRsaWithChacha20Poly1305Sha256
   export tls-cipher-suite-id, tls-cipher-suite-from-id, tls-cipher-suite-name, tls-cipher-suite-equal
   export tls-cipher-suite-version, tls-cipher-suite-is-aead, tls-cipher-suite-uses-rsa-auth, tls-cipher-suite-key-bits
-  export TlsCurve, CurveX25519, CurveP256, tls-curve-id, tls-curve-from-id, tls-curve-equal
-  export TlsSignatureScheme, SigRsaPssRsaeSha256, SigRsaPssRsaeSha384, SigRsaPssRsaeSha512, SigEcdsaSecp256r1Sha256, SigEd25519, SigRsaPkcs1Sha256, SigRsaPkcs1Sha384, SigRsaPkcs1Sha512
+  export TlsCurve, CurveX25519, CurveP256, CurveP384, CurveX25519MlKem768, CurveSecP384r1MlKem1024, CurveMlKem768, CurveMlKem1024, tls-curve-id, tls-curve-from-id, tls-curve-equal
+  export TlsSignatureScheme, SigRsaPssRsaeSha256, SigRsaPssRsaeSha384, SigRsaPssRsaeSha512, SigEcdsaSecp256r1Sha256, SigEcdsaSecp384r1Sha384, SigEd25519, SigMlDsa44, SigMlDsa65, SigMlDsa87, SigRsaPkcs1Sha256, SigRsaPkcs1Sha384, SigRsaPkcs1Sha512
   export tls-signature-scheme-id, tls-signature-scheme-from-id, tls-signature-scheme-equal
   export TlsAlert, AlertCloseNotify, AlertUnexpectedMessage, AlertBadRecordMac, AlertRecordOverflow, AlertHandshakeFailure, AlertBadCertificate, AlertUnsupportedCertificate, AlertCertificateExpired, AlertCertificateUnknown, AlertIllegalParameter, AlertUnknownCa, AlertDecodeError, AlertDecryptError, AlertProtocolVersion, AlertInsufficientSecurity, AlertInternalError, AlertUserCanceled, AlertNoRenegotiation, AlertMissingExtension, AlertUnsupportedExtension, AlertUnrecognizedName, AlertCertificateRequired, AlertNoApplicationProtocol, AlertOther
   export tls-alert-code, tls-alert-from-code, tls-alert-message
@@ -53,11 +58,11 @@ module Crypto.Tls where
   export tls-error-message, tls-error-alert
   export tls-record-max-plaintext, tls-record-max-ciphertext, tls-max-record-seq
   export TlsCertificate, tls-certificate, tls-certificate-chain, tls-certificate-key, tls-load-x509-key-pair
-  export TlsFeaturePolicy, tls-feature-policy-default, tls-feature-policy-strict
-  export TlsFeature, FeatureKeyUpdate, FeatureSessionTickets, FeatureRsa, FeatureTls12, FeatureAes128, FeatureChacha20
-  export TlsConfig, tls-config-default, tls-config-client-default, tls-config-server-default, tls-config-strict
+  export TlsFeaturePolicy, tls-feature-policy-default, tls-feature-policy-strict, tls-feature-policy-pqc
+  export TlsFeature, FeatureKeyUpdate, FeatureSessionTickets, FeatureRsa, FeatureTls12, FeatureAes128, FeatureChacha20, FeatureEcc256
+  export TlsConfig, tls-config-default, tls-config-client-default, tls-config-server-default, tls-config-strict, tls-config-pqc
   export tls-config-with-server-name, tls-config-with-roots, tls-config-with-insecure-skip-verify, tls-config-with-certificate, tls-config-with-versions, tls-config-with-cipher-suites, tls-config-with-curves, tls-config-with-signature-schemes, tls-config-with-alpn, tls-config-with-now, tls-config-with-feature-policy
-  export tls-config-disable-version, tls-config-disable-cipher-suite, tls-config-disable-curve, tls-config-disable-signature-scheme, tls-config-disable-rsa, tls-config-disable-aes128, tls-config-disable-chacha20, tls-config-disable-feature, tls-config-validate
+  export tls-config-disable-version, tls-config-disable-cipher-suite, tls-config-disable-curve, tls-config-disable-signature-scheme, tls-config-disable-rsa, tls-config-disable-aes128, tls-config-disable-chacha20, tls-config-disable-ecc256, tls-config-disable-feature, tls-config-validate
   export tls-config-server-name, tls-config-roots, tls-config-insecure-skip-verify, tls-config-certificate, tls-config-versions, tls-config-cipher-suites, tls-config-curves, tls-config-signature-schemes, tls-config-alpn, tls-config-now, tls-config-feature-policy
   export TlsConnectionState, tls-state-version, tls-state-cipher-suite, tls-state-server-name, tls-state-negotiated-protocol, tls-state-peer-certificates, tls-state-handshake-complete, tls-state-peer-closed
   export TlsTrafficKeyMaterial, tls-tkm-version, tls-tkm-suite, tls-tkm-tx-secret, tls-tkm-tx-key, tls-tkm-tx-iv, tls-tkm-tx-seq, tls-tkm-rx-secret, tls-tkm-rx-key, tls-tkm-rx-iv, tls-tkm-rx-seq
@@ -195,29 +200,64 @@ module Crypto.Tls where
     TlsEcdheRsaWithAes128GcmSha256 -> 128
     _ -> 256
 
-  -- | Named elliptic curves supported for TLS 1.3 ECDHE key exchange.
+  -- | Named key-exchange groups supported for TLS 1.3 (ECDHE, hybrid PQ/T, pure ML-KEM) and TLS 1.2 (classical ECDHE).
   data TlsCurve where
     -- | X25519 (`0x001d`).
     CurveX25519 :: TlsCurve
     -- | NIST P-256 / `secp256r1` (`0x0017`).
     CurveP256 :: TlsCurve
+    -- | NIST P-384 / `secp384r1` (`0x0018`).
+    CurveP384 :: TlsCurve
+    -- | Hybrid ML-KEM-768 + X25519 (`0x11EC`, RFC 10024).
+    CurveX25519MlKem768 :: TlsCurve
+    -- | Hybrid secp384r1 + ML-KEM-1024 (`0x11ED`, RFC 10024).
+    CurveSecP384r1MlKem1024 :: TlsCurve
+    -- | Pure ML-KEM-768 (`0x0201`, draft-ietf-tls-mlkem).
+    CurveMlKem768 :: TlsCurve
+    -- | Pure ML-KEM-1024 (`0x0202`, draft-ietf-tls-mlkem).
+    CurveMlKem1024 :: TlsCurve
 
   -- | Return the 16-bit NamedGroup wire identifier of a `TlsCurve`.
   tls-curve-id :: TlsCurve -> Nat
   tls-curve-id curve = case curve of
     CurveX25519 -> 29
     CurveP256 -> 23
+    CurveP384 -> 24
+    CurveX25519MlKem768 -> 4588
+    CurveSecP384r1MlKem1024 -> 4589
+    CurveMlKem768 -> 513
+    CurveMlKem1024 -> 514
 
   -- | Decode a 16-bit NamedGroup wire identifier into a supported `TlsCurve`.
   tls-curve-from-id :: Nat -> Option TlsCurve
   tls-curve-from-id code =
     if code == 29 then Some CurveX25519
     else if code == 23 then Some CurveP256
+    else if code == 24 then Some CurveP384
+    else if code == 4588 then Some CurveX25519MlKem768
+    else if code == 4589 then Some CurveSecP384r1MlKem1024
+    else if code == 513 then Some CurveMlKem768
+    else if code == 514 then Some CurveMlKem1024
     else None
 
   -- | Return `True` when two `TlsCurve` values are equal.
   tls-curve-equal :: TlsCurve -> TlsCurve -> Bool
   tls-curve-equal a b = tls-curve-id a == tls-curve-id b
+
+  -- | Return `True` when `curve` is a classical ECDHE group permitted in TLS 1.2 `ServerKeyExchange`.
+  curve-allowed-in-tls12 :: TlsCurve -> Bool
+  curve-allowed-in-tls12 curve = case curve of
+    CurveX25519 -> True
+    CurveP256 -> True
+    CurveP384 -> True
+    _ -> False
+
+  -- | Return `True` when `curve` is a standalone 256-bit ECC group (`X25519` or `P-256`).
+  curve-is-ecc256 :: TlsCurve -> Bool
+  curve-is-ecc256 curve = case curve of
+    CurveX25519 -> True
+    CurveP256 -> True
+    _ -> False
 
   -- | TLS `SignatureScheme` values supported for TLS 1.3 `CertificateVerify` and TLS 1.2 `ServerKeyExchange`.
   data TlsSignatureScheme where
@@ -229,8 +269,16 @@ module Crypto.Tls where
     SigRsaPssRsaeSha512 :: TlsSignatureScheme
     -- | ECDSA on NIST P-256 with SHA-256 (`0x0403`).
     SigEcdsaSecp256r1Sha256 :: TlsSignatureScheme
+    -- | ECDSA on NIST P-384 with SHA-384 (`0x0503`).
+    SigEcdsaSecp384r1Sha384 :: TlsSignatureScheme
     -- | PureEd25519 (`0x0807`).
     SigEd25519 :: TlsSignatureScheme
+    -- | ML-DSA-44 (`0x0904`, FIPS 204 / draft-ietf-tls-mldsa, TLS 1.3 only).
+    SigMlDsa44 :: TlsSignatureScheme
+    -- | ML-DSA-65 (`0x0905`, FIPS 204 / draft-ietf-tls-mldsa, TLS 1.3 only).
+    SigMlDsa65 :: TlsSignatureScheme
+    -- | ML-DSA-87 (`0x0906`, FIPS 204 / draft-ietf-tls-mldsa, TLS 1.3 only).
+    SigMlDsa87 :: TlsSignatureScheme
     -- | RSASSA-PKCS1-v1_5 with SHA-256 (`0x0401`, TLS 1.2 only).
     SigRsaPkcs1Sha256 :: TlsSignatureScheme
     -- | RSASSA-PKCS1-v1_5 with SHA-384 (`0x0501`, TLS 1.2 only).
@@ -245,7 +293,11 @@ module Crypto.Tls where
     SigRsaPssRsaeSha384 -> 2053
     SigRsaPssRsaeSha512 -> 2054
     SigEcdsaSecp256r1Sha256 -> 1027
+    SigEcdsaSecp384r1Sha384 -> 1283
     SigEd25519 -> 2055
+    SigMlDsa44 -> 2308
+    SigMlDsa65 -> 2309
+    SigMlDsa87 -> 2310
     SigRsaPkcs1Sha256 -> 1025
     SigRsaPkcs1Sha384 -> 1281
     SigRsaPkcs1Sha512 -> 1537
@@ -257,7 +309,11 @@ module Crypto.Tls where
     else if code == 2053 then Some SigRsaPssRsaeSha384
     else if code == 2054 then Some SigRsaPssRsaeSha512
     else if code == 1027 then Some SigEcdsaSecp256r1Sha256
+    else if code == 1283 then Some SigEcdsaSecp384r1Sha384
     else if code == 2055 then Some SigEd25519
+    else if code == 2308 then Some SigMlDsa44
+    else if code == 2309 then Some SigMlDsa65
+    else if code == 2310 then Some SigMlDsa87
     else if code == 1025 then Some SigRsaPkcs1Sha256
     else if code == 1281 then Some SigRsaPkcs1Sha384
     else if code == 1537 then Some SigRsaPkcs1Sha512
@@ -495,6 +551,7 @@ module Crypto.Tls where
     X509Expired -> AlertCertificateExpired
     X509UnknownAuthority -> AlertUnknownCa
     X509UnsupportedAlgorithm -> AlertUnsupportedCertificate
+    X509PolicyViolation _ -> AlertInsufficientSecurity
     _ -> AlertBadCertificate
 
   -- ---------------------------------------------------------------------
@@ -533,7 +590,7 @@ module Crypto.Tls where
             Ok (MkTlsCertificate chain priv)
           else Err (TlsInvalidConfig "private key does not match leaf certificate public key")
 
-  -- | Decode a PEM private key block (PKCS#8, SEC 1 EC, or PKCS#1 RSA).
+  -- | Decode a PEM private key block (PKCS#8, SEC 1 EC P-256/P-384, or PKCS#1 RSA).
   decode-private-key-pem :: Bytes -> Result TlsError PrivateKey
   decode-private-key-pem raw = case pem-decode raw of
     (None, _) -> Err (TlsInvalidConfig "private key PEM contains no PEM block")
@@ -547,7 +604,9 @@ module Crypto.Tls where
       else if btype == "EC PRIVATE KEY" then
         case parse-ec-private-key der of
           Ok k -> Ok (PrivP256 k)
-          Err xe -> Err (TlsCertVerifyFailed xe)
+          Err _ -> case parse-ec-p384-private-key der of
+            Ok k384 -> Ok (PrivP384 k384)
+            Err xe -> Err (TlsCertVerifyFailed xe)
       else if btype == "RSA PRIVATE KEY" then
         case parse-pkcs1-private-key der of
           Ok k -> Ok (PrivRsa k)
@@ -571,6 +630,10 @@ module Crypto.Tls where
     fp-require-alpn :: Bool
     -- | Minimum RSA public key modulus size in bits (default `2048`).
     fp-min-rsa-bits :: Nat
+    -- | Reject 256-bit ECC (P-256, Ed25519, X25519) in X.509 leaf, intermediate, and root certificates (default `False`, `True` in strict/PQC).
+    fp-reject-ecc256 :: Bool
+    -- | Require post-quantum ML-DSA certificate chains and trust anchors only (default `False`, `True` in PQC-only).
+    fp-pqc-only :: Bool
 
   -- | Default hardened TLS feature policy (EMS, `renegotiation_info`, downgrade canary, >=2048-bit RSA).
   tls-feature-policy-default :: TlsFeaturePolicy
@@ -582,10 +645,12 @@ module Crypto.Tls where
       fp-allow-key-update = True,
       fp-allow-session-tickets = False,
       fp-require-alpn = False,
-      fp-min-rsa-bits = 2048
+      fp-min-rsa-bits = 2048,
+      fp-reject-ecc256 = False,
+      fp-pqc-only = False
     }
 
-  -- | Strict TLS feature policy (all default protections plus 3072-bit minimum RSA key size).
+  -- | Strict TLS feature policy (all default protections plus 3072-bit minimum RSA and 256-bit ECC rejection across leaf, intermediates, and trust anchors).
   tls-feature-policy-strict :: TlsFeaturePolicy
   tls-feature-policy-strict =
     TlsFeaturePolicy {
@@ -595,7 +660,24 @@ module Crypto.Tls where
       fp-allow-key-update = True,
       fp-allow-session-tickets = False,
       fp-require-alpn = False,
-      fp-min-rsa-bits = 3072
+      fp-min-rsa-bits = 3072,
+      fp-reject-ecc256 = True,
+      fp-pqc-only = False
+    }
+
+  -- | CNSA 2.0 / post-quantum-only TLS feature policy (ML-DSA certificate chains and trust anchors only, rejecting all classical keys).
+  tls-feature-policy-pqc :: TlsFeaturePolicy
+  tls-feature-policy-pqc =
+    TlsFeaturePolicy {
+      fp-require-ems = True,
+      fp-require-reneg-info = True,
+      fp-enforce-downgrade-canary = True,
+      fp-allow-key-update = True,
+      fp-allow-session-tickets = False,
+      fp-require-alpn = False,
+      fp-min-rsa-bits = 3072,
+      fp-reject-ecc256 = True,
+      fp-pqc-only = True
     }
 
   -- | Coarse-grained TLS protocol and algorithm features that can be disabled via `tls-config-disable-feature`.
@@ -612,6 +694,8 @@ module Crypto.Tls where
     FeatureAes128 :: TlsFeature
     -- | All ChaCha20-Poly1305 cipher suites.
     FeatureChacha20 :: TlsFeature
+    -- | All standalone 256-bit ECC key exchange curves (X25519, P-256), 256-bit ECC signature schemes (Ed25519, P-256), and 256-bit ECC X.509 certificates/trust anchors.
+    FeatureEcc256 :: TlsFeature
 
   -- | Full ordered list of all safe AEAD cipher suites (TLS 1.3 + safe-subset TLS 1.2 ECDHE-AEAD).
   default-safe-cipher-suites :: List TlsCipherSuite
@@ -632,7 +716,7 @@ module Crypto.Tls where
     -- | Server name (SNI/hostname), root CA pool, insecure-skip-verify flag, optional identity certificate, enabled versions, cipher suites, curves, signature schemes, ALPN protocols, current Unix timestamp, and feature policy.
     MkTlsConfig :: String -> CertPool -> Bool -> Option TlsCertificate -> List TlsVersion -> List TlsCipherSuite -> List TlsCurve -> List TlsSignatureScheme -> List String -> I64 -> TlsFeaturePolicy -> TlsConfig
 
-  -- | Backwards-compatible default TLS configuration (TLS 1.3 only, all safe suites, X25519 + P-256, strict verification).
+  -- | Default TLS configuration: TLS 1.3 only, prefers post-quantum hybrid `X25519MLKEM768` and `SecP384r1MLKEM1024` first with P-384/X25519/P-256 fallback, ML-DSA + P-384 + classical signatures.
   tls-config-default :: TlsConfig
   tls-config-default =
     MkTlsConfig
@@ -642,7 +726,7 @@ module Crypto.Tls where
       None
       [Tls13]
       default-safe-cipher-suites
-      [CurveX25519, CurveP256]
+      [CurveX25519MlKem768, CurveSecP384r1MlKem1024, CurveP384, CurveX25519, CurveP256]
       default-signature-schemes
       Nil
       0
@@ -657,10 +741,37 @@ module Crypto.Tls where
   tls-config-server-default :: TlsConfig
   tls-config-server-default = tls-config-default
 
-  -- | Strict TLS configuration: TLS 1.3 only with 3072-bit minimum RSA key size and strict hardening policy.
+  -- | Strict NSA-advisory-hardened TLS configuration: TLS 1.3 only, zero standalone 256-bit ECC key exchange or signatures, >=3072-bit RSA minimum, and chain-wide 256-bit ECC rejection (including trust anchors).
   tls-config-strict :: TlsConfig
   tls-config-strict =
-    tls-config-with-feature-policy tls-feature-policy-strict tls-config-default
+    MkTlsConfig
+      ""
+      cert-pool-new
+      False
+      None
+      [Tls13]
+      [TlsAes256GcmSha384, TlsAes128GcmSha256, TlsChacha20Poly1305Sha256]
+      [CurveX25519MlKem768, CurveSecP384r1MlKem1024, CurveMlKem1024, CurveMlKem768, CurveP384]
+      [SigMlDsa87, SigMlDsa65, SigMlDsa44, SigEcdsaSecp384r1Sha384, SigRsaPssRsaeSha384, SigRsaPssRsaeSha512, SigRsaPssRsaeSha256]
+      Nil
+      0
+      tls-feature-policy-strict
+
+  -- | CNSA 2.0 / pure post-quantum TLS configuration: TLS 1.3 with `TLS_AES_256_GCM_SHA384`, ML-KEM-1024 / hybrid ML-KEM key exchange, and ML-DSA-only certificate chains and signatures.
+  tls-config-pqc :: TlsConfig
+  tls-config-pqc =
+    MkTlsConfig
+      ""
+      cert-pool-new
+      False
+      None
+      [Tls13]
+      [TlsAes256GcmSha384]
+      [CurveMlKem1024, CurveSecP384r1MlKem1024, CurveMlKem768, CurveX25519MlKem768]
+      [SigMlDsa87, SigMlDsa65, SigMlDsa44]
+      Nil
+      0
+      tls-feature-policy-pqc
 
   -- | Set the expected server hostname (used for SNI when non-IP and X.509 hostname verification).
   tls-config-with-server-name :: String -> TlsConfig -> TlsConfig
@@ -698,7 +809,7 @@ module Crypto.Tls where
     MkTlsConfig name roots skip cert vers _ curves sigs alpn now fp ->
       MkTlsConfig name roots skip cert vers suites curves sigs alpn now fp
 
-  -- | Override the ordered list of allowed ECDHE curves.
+  -- | Override the ordered list of allowed ECDHE/KEM key-exchange groups.
   tls-config-with-curves :: List TlsCurve -> TlsConfig -> TlsConfig
   tls-config-with-curves curves cfg = case cfg of
     MkTlsConfig name roots skip cert vers suites _ sigs alpn now fp ->
@@ -752,7 +863,7 @@ module Crypto.Tls where
   tls-config-cipher-suites :: TlsConfig -> List TlsCipherSuite
   tls-config-cipher-suites cfg = case cfg of MkTlsConfig _ _ _ _ _ suites _ _ _ _ _ -> suites
 
-  -- | Return the configured list of ECDHE curves.
+  -- | Return the configured list of ECDHE/KEM key-exchange groups.
   tls-config-curves :: TlsConfig -> List TlsCurve
   tls-config-curves cfg = case cfg of MkTlsConfig _ _ _ _ _ _ curves _ _ _ _ -> curves
 
@@ -792,7 +903,7 @@ module Crypto.Tls where
     let next-suites = filter-list (\s -> not (tls-cipher-suite-equal s suite)) (tls-config-cipher-suites cfg) Nil in
     tls-config-with-cipher-suites next-suites cfg
 
-  -- | Subtractive kill-switch: remove `curve` from the configured ECDHE curves.
+  -- | Subtractive kill-switch: remove `curve` from the configured ECDHE/KEM groups.
   tls-config-disable-curve :: TlsCurve -> TlsConfig -> TlsConfig
   tls-config-disable-curve curve cfg =
     let next-curves = filter-list (\c -> not (tls-curve-equal c curve)) (tls-config-curves cfg) Nil in
@@ -815,12 +926,27 @@ module Crypto.Tls where
     SigRsaPkcs1Sha512 -> True
     _ -> False
 
+  -- | Return `True` when a signature scheme uses 256-bit ECC (Ed25519 or P-256).
+  scheme-is-ecc256 :: TlsSignatureScheme -> Bool
+  scheme-is-ecc256 scheme = case scheme of
+    SigEd25519 -> True
+    SigEcdsaSecp256r1Sha256 -> True
+    _ -> False
+
   -- | Return `True` when a signature scheme is permitted in TLS 1.3 `CertificateVerify` (RFC 8446 section 4.2.3 forbids PKCS#1 v1.5).
   scheme-allowed-in-tls13 :: TlsSignatureScheme -> Bool
   scheme-allowed-in-tls13 scheme = case scheme of
     SigRsaPkcs1Sha256 -> False
     SigRsaPkcs1Sha384 -> False
     SigRsaPkcs1Sha512 -> False
+    _ -> True
+
+  -- | Return `True` when a signature scheme is permitted in TLS 1.2 `ServerKeyExchange` (ML-DSA is TLS 1.3 only).
+  scheme-allowed-in-tls12 :: TlsSignatureScheme -> Bool
+  scheme-allowed-in-tls12 scheme = case scheme of
+    SigMlDsa44 -> False
+    SigMlDsa65 -> False
+    SigMlDsa87 -> False
     _ -> True
 
   -- | Subtractive kill-switch: disable ALL RSA cipher suites and ALL RSA signature schemes in one call.
@@ -842,6 +968,25 @@ module Crypto.Tls where
     let next-suites = filter-list (\s -> not (suite-is-chacha20 s)) (tls-config-cipher-suites cfg) Nil in
     tls-config-with-cipher-suites next-suites cfg
 
+  -- | Subtractive kill-switch: disable standalone 256-bit ECC key exchange (`X25519`, `P-256`), 256-bit ECC signatures (`Ed25519`, `P-256`), and reject 256-bit ECC in X.509 chains and trust anchors.
+  tls-config-disable-ecc256 :: TlsConfig -> TlsConfig
+  tls-config-disable-ecc256 cfg =
+    let fp = tls-config-feature-policy cfg in
+    let next-curves = filter-list (\c -> not (curve-is-ecc256 c)) (tls-config-curves cfg) Nil in
+    let next-sigs = filter-list (\s -> not (scheme-is-ecc256 s)) (tls-config-signature-schemes cfg) Nil in
+    let next-fp = TlsFeaturePolicy {
+      fp-require-ems = fp.fp-require-ems,
+      fp-require-reneg-info = fp.fp-require-reneg-info,
+      fp-enforce-downgrade-canary = fp.fp-enforce-downgrade-canary,
+      fp-allow-key-update = fp.fp-allow-key-update,
+      fp-allow-session-tickets = fp.fp-allow-session-tickets,
+      fp-require-alpn = fp.fp-require-alpn,
+      fp-min-rsa-bits = fp.fp-min-rsa-bits,
+      fp-reject-ecc256 = True,
+      fp-pqc-only = fp.fp-pqc-only
+    } in
+    tls-config-with-feature-policy next-fp (tls-config-with-signature-schemes next-sigs (tls-config-with-curves next-curves cfg))
+
   -- | Subtractive kill-switch: disable a coarse-grained `TlsFeature` on `cfg`.
   tls-config-disable-feature :: TlsFeature -> TlsConfig -> TlsConfig
   tls-config-disable-feature feat cfg =
@@ -855,7 +1000,9 @@ module Crypto.Tls where
           fp-allow-key-update = False,
           fp-allow-session-tickets = fp.fp-allow-session-tickets,
           fp-require-alpn = fp.fp-require-alpn,
-          fp-min-rsa-bits = fp.fp-min-rsa-bits
+          fp-min-rsa-bits = fp.fp-min-rsa-bits,
+          fp-reject-ecc256 = fp.fp-reject-ecc256,
+          fp-pqc-only = fp.fp-pqc-only
         }) cfg
       FeatureSessionTickets ->
         tls-config-with-feature-policy (TlsFeaturePolicy {
@@ -865,12 +1012,15 @@ module Crypto.Tls where
           fp-allow-key-update = fp.fp-allow-key-update,
           fp-allow-session-tickets = False,
           fp-require-alpn = fp.fp-require-alpn,
-          fp-min-rsa-bits = fp.fp-min-rsa-bits
+          fp-min-rsa-bits = fp.fp-min-rsa-bits,
+          fp-reject-ecc256 = fp.fp-reject-ecc256,
+          fp-pqc-only = fp.fp-pqc-only
         }) cfg
       FeatureRsa -> tls-config-disable-rsa cfg
       FeatureTls12 -> tls-config-disable-version Tls12 cfg
       FeatureAes128 -> tls-config-disable-aes128 cfg
       FeatureChacha20 -> tls-config-disable-chacha20 cfg
+      FeatureEcc256 -> tls-config-disable-ecc256 cfg
 
   -- | Check whether `suites` contains at least one cipher suite for protocol version `ver`.
   has-suite-for-version :: TlsVersion -> List TlsCipherSuite -> Bool
@@ -1753,41 +1903,101 @@ module Crypto.Tls where
         Ok out -> Ok out
         Err _ -> Err (TlsProtocolError AlertInternalError "entropy expansion failed")
 
-  -- | Ephemeral ECDHE key pair for X25519 or P-256.
+  -- | Ephemeral client key pair for classical ECDHE, pure ML-KEM, or RFC 10024 PQ/T hybrid groups.
   data TlsKeyPair where
     -- | Ephemeral X25519 key pair.
     KeyPairX25519 :: X25519PrivateKey -> TlsKeyPair
     -- | Ephemeral NIST P-256 key pair.
     KeyPairP256 :: P256PrivateKey -> TlsKeyPair
+    -- | Ephemeral NIST P-384 key pair.
+    KeyPairP384 :: P384PrivateKey -> TlsKeyPair
+    -- | Ephemeral pure ML-KEM-768 decapsulation key.
+    KeyPairMlKem768 :: MlKemDecapsulationKey -> TlsKeyPair
+    -- | Ephemeral pure ML-KEM-1024 decapsulation key.
+    KeyPairMlKem1024 :: MlKemDecapsulationKey -> TlsKeyPair
+    -- | Ephemeral RFC 10024 `X25519MLKEM768` hybrid key pair (ML-KEM-768 first, X25519 second).
+    KeyPairX25519MlKem768 :: MlKemDecapsulationKey -> X25519PrivateKey -> TlsKeyPair
+    -- | Ephemeral RFC 10024 `SecP384r1MLKEM1024` hybrid key pair (P-384 first, ML-KEM-1024 second).
+    KeyPairSecP384r1MlKem1024 :: P384PrivateKey -> MlKemDecapsulationKey -> TlsKeyPair
 
   -- | Return the `TlsCurve` of an ephemeral key pair.
   keypair-curve :: TlsKeyPair -> TlsCurve
   keypair-curve kp = case kp of
     KeyPairX25519 _ -> CurveX25519
     KeyPairP256 _ -> CurveP256
+    KeyPairP384 _ -> CurveP384
+    KeyPairMlKem768 _ -> CurveMlKem768
+    KeyPairMlKem1024 _ -> CurveMlKem1024
+    KeyPairX25519MlKem768 _ _ -> CurveX25519MlKem768
+    KeyPairSecP384r1MlKem1024 _ _ -> CurveSecP384r1MlKem1024
 
-  -- | Return the TLS 1.3 `key_exchange` wire bytes of an ephemeral key pair (32 bytes for X25519, 65 for P-256).
+  -- | Return the TLS 1.3 client `key_exchange` wire bytes of an ephemeral key pair.
+  -- Follows RFC 10024 ordering: `X25519MLKEM768` places ML-KEM-768 first (`1184 || 32 = 1216B`);
+  -- `SecP384r1MLKEM1024` places P-384 first (`97 || 1568 = 1665B`).
   keypair-public-bytes :: TlsKeyPair -> Bytes
   keypair-public-bytes kp = case kp of
     KeyPairX25519 priv -> x25519-public-key priv
     KeyPairP256 priv -> p256-public-key-bytes (p256-public-key-of priv)
+    KeyPairP384 priv -> p384-public-key-bytes (p384-public-key-of priv)
+    KeyPairMlKem768 dk -> mlkem-encapsulation-key-bytes (mlkem-encapsulation-key-of dk)
+    KeyPairMlKem1024 dk -> mlkem-encapsulation-key-bytes (mlkem-encapsulation-key-of dk)
+    KeyPairX25519MlKem768 dk xpriv ->
+      join2 (mlkem-encapsulation-key-bytes (mlkem-encapsulation-key-of dk)) (x25519-public-key xpriv)
+    KeyPairSecP384r1MlKem1024 ppriv dk ->
+      join2 (p384-public-key-bytes (p384-public-key-of ppriv)) (mlkem-encapsulation-key-bytes (mlkem-encapsulation-key-of dk))
 
-  -- | Generate an ephemeral key pair for `curve` from 32 random bytes.
+  -- | Generate a P-256 private key from 32 random bytes, reducing modulo group order if needed.
+  make-p256-private :: Bytes -> Result TlsError P256PrivateKey
+  make-p256-private raw32 = case p256-private-key raw32 of
+    Ok kp -> Ok kp
+    Err _ ->
+      let reduced = p256-scalar-reduce raw32 in
+      let safe = if p256-scalar-is-zero reduced then bytes-concat [bytes-new 31, bytes-from-u8s [1]] else p256-scalar-bytes reduced in
+      case p256-private-key safe of
+        Ok kp -> Ok kp
+        Err _ -> Err (TlsKeyExchangeFailed "P-256 key generation failed")
+
+  -- | Generate a P-384 private key from 48 random bytes, reducing modulo group order if needed.
+  make-p384-private :: Bytes -> Result TlsError P384PrivateKey
+  make-p384-private raw48 = case p384-private-key raw48 of
+    Ok kp -> Ok kp
+    Err _ ->
+      let reduced = p384-scalar-reduce raw48 in
+      let safe = if p384-scalar-is-zero reduced then bytes-concat [bytes-new 47, bytes-from-u8s [1]] else p384-scalar-bytes reduced in
+      case p384-private-key safe of
+        Ok kp -> Ok kp
+        Err _ -> Err (TlsKeyExchangeFailed "P-384 key generation failed")
+
+  -- | Generate an ephemeral client key pair for `curve` from 128 bytes of derived entropy.
   generate-keypair :: TlsCurve -> Bytes -> Result TlsError TlsKeyPair
-  generate-keypair curve raw32 = case curve of
-    CurveX25519 -> case x25519-private-key raw32 of
+  generate-keypair curve raw = case curve of
+    CurveX25519 -> case x25519-private-key (slice raw 0 32) of
       Ok kp -> Ok (KeyPairX25519 kp)
       Err _ -> Err (TlsKeyExchangeFailed "X25519 key generation failed")
-    CurveP256 -> case p256-private-key raw32 of
+    CurveP256 -> case make-p256-private (slice raw 0 32) of
       Ok kp -> Ok (KeyPairP256 kp)
-      Err _ ->
-        let reduced = p256-scalar-reduce raw32 in
-        let safe = if p256-scalar-is-zero reduced then bytes-concat [bytes-new 31, bytes-from-u8s [1]] else p256-scalar-bytes reduced in
-        case p256-private-key safe of
-          Ok kp -> Ok (KeyPairP256 kp)
-          Err _ -> Err (TlsKeyExchangeFailed "P-256 key generation failed")
+      Err e -> Err e
+    CurveP384 -> case make-p384-private (slice raw 0 48) of
+      Ok kp -> Ok (KeyPairP384 kp)
+      Err e -> Err e
+    CurveMlKem768 -> case mlkem-decapsulation-key MlKem768 (slice raw 0 64) of
+      Ok dk -> Ok (KeyPairMlKem768 dk)
+      Err _ -> Err (TlsKeyExchangeFailed "ML-KEM-768 key generation failed")
+    CurveMlKem1024 -> case mlkem-decapsulation-key MlKem1024 (slice raw 0 64) of
+      Ok dk -> Ok (KeyPairMlKem1024 dk)
+      Err _ -> Err (TlsKeyExchangeFailed "ML-KEM-1024 key generation failed")
+    CurveX25519MlKem768 -> case mlkem-decapsulation-key MlKem768 (slice raw 0 64) of
+      Err _ -> Err (TlsKeyExchangeFailed "ML-KEM-768 key generation failed")
+      Ok dk -> case x25519-private-key (slice raw 64 96) of
+        Err _ -> Err (TlsKeyExchangeFailed "X25519 key generation failed")
+        Ok xpriv -> Ok (KeyPairX25519MlKem768 dk xpriv)
+    CurveSecP384r1MlKem1024 -> case make-p384-private (slice raw 0 48) of
+      Err e -> Err e
+      Ok ppriv -> case mlkem-decapsulation-key MlKem1024 (slice raw 48 112) of
+        Err _ -> Err (TlsKeyExchangeFailed "ML-KEM-1024 key generation failed")
+        Ok dk -> Ok (KeyPairSecP384r1MlKem1024 ppriv dk)
 
-  -- | Compute the ECDHE shared secret with a peer's `key_exchange` bytes.
+  -- | Complete client-side key agreement (ECDHE, ML-KEM decapsulation, or RFC 10024 hybrid) from server `key_exchange` bytes.
   keypair-ecdh :: TlsKeyPair -> Bytes -> Result TlsError Bytes
   keypair-ecdh kp peer-bytes = case kp of
     KeyPairX25519 priv -> case x25519-shared priv peer-bytes of
@@ -1798,6 +2008,94 @@ module Crypto.Tls where
       Ok peer-pub -> case p256-ecdh priv peer-pub of
         Ok ss -> Ok ss
         Err pe -> Err (TlsKeyExchangeFailed (p256-error-message pe))
+    KeyPairP384 priv -> case p384-public-key peer-bytes of
+      Err pe -> Err (TlsKeyExchangeFailed (p384-error-message pe))
+      Ok peer-pub -> case p384-ecdh priv peer-pub of
+        Ok ss -> Ok ss
+        Err pe -> Err (TlsKeyExchangeFailed (p384-error-message pe))
+    KeyPairMlKem768 dk -> case mlkem-decapsulate dk peer-bytes of
+      Ok ss -> Ok ss
+      Err me -> Err (TlsKeyExchangeFailed (mlkem-error-message me))
+    KeyPairMlKem1024 dk -> case mlkem-decapsulate dk peer-bytes of
+      Ok ss -> Ok ss
+      Err me -> Err (TlsKeyExchangeFailed (mlkem-error-message me))
+    KeyPairX25519MlKem768 dk xpriv ->
+      if bytes-len peer-bytes /= 1120 then Err (TlsKeyExchangeFailed "X25519MLKEM768 server share must be 1120 bytes")
+      else case mlkem-decapsulate dk (slice peer-bytes 0 1088) of
+        Err me -> Err (TlsKeyExchangeFailed (mlkem-error-message me))
+        Ok ss-kem -> case x25519-shared xpriv (slice peer-bytes 1088 1120) of
+          Err xe -> Err (TlsKeyExchangeFailed (x25519-error-message xe))
+          Ok ss-x -> Ok (join2 ss-kem ss-x)
+    KeyPairSecP384r1MlKem1024 ppriv dk ->
+      if bytes-len peer-bytes /= 1665 then Err (TlsKeyExchangeFailed "SecP384r1MLKEM1024 server share must be 1665 bytes")
+      else case p384-public-key (slice peer-bytes 0 97) of
+        Err pe -> Err (TlsKeyExchangeFailed (p384-error-message pe))
+        Ok peer-p -> case p384-ecdh ppriv peer-p of
+          Err pe -> Err (TlsKeyExchangeFailed (p384-error-message pe))
+          Ok ss-p -> case mlkem-decapsulate dk (slice peer-bytes 97 1665) of
+            Err me -> Err (TlsKeyExchangeFailed (mlkem-error-message me))
+            Ok ss-kem -> Ok (join2 ss-p ss-kem)
+
+  -- | Server-side TLS 1.3 key exchange: given `(curve, client_share, entropy_seed)`, return `(server_share, shared_secret)`.
+  server-key-exchange :: TlsCurve -> Bytes -> Bytes -> Result TlsError (Bytes, Bytes)
+  server-key-exchange curve client-share seed =
+    case derive-entropy seed (string-concat "srv-kex-" (nat-to-string (tls-curve-id curve))) 128 of
+      Err e -> Err e
+      Ok raw -> case curve of
+        CurveX25519 -> case x25519-private-key (slice raw 0 32) of
+          Err _ -> Err (TlsKeyExchangeFailed "X25519 key generation failed")
+          Ok priv -> case x25519-shared priv client-share of
+            Err xe -> Err (TlsKeyExchangeFailed (x25519-error-message xe))
+            Ok ss -> Ok (x25519-public-key priv, ss)
+        CurveP256 -> case make-p256-private (slice raw 0 32) of
+          Err e -> Err e
+          Ok priv -> case p256-public-key client-share of
+            Err pe -> Err (TlsKeyExchangeFailed (p256-error-message pe))
+            Ok peer-pub -> case p256-ecdh priv peer-pub of
+              Err pe -> Err (TlsKeyExchangeFailed (p256-error-message pe))
+              Ok ss -> Ok (p256-public-key-bytes (p256-public-key-of priv), ss)
+        CurveP384 -> case make-p384-private (slice raw 0 48) of
+          Err e -> Err e
+          Ok priv -> case p384-public-key client-share of
+            Err pe -> Err (TlsKeyExchangeFailed (p384-error-message pe))
+            Ok peer-pub -> case p384-ecdh priv peer-pub of
+              Err pe -> Err (TlsKeyExchangeFailed (p384-error-message pe))
+              Ok ss -> Ok (p384-public-key-bytes (p384-public-key-of priv), ss)
+        CurveMlKem768 -> case mlkem-encapsulation-key MlKem768 client-share of
+          Err me -> Err (TlsKeyExchangeFailed (mlkem-error-message me))
+          Ok ek -> case mlkem-encapsulate-with ek (slice raw 0 32) of
+            Err me -> Err (TlsKeyExchangeFailed (mlkem-error-message me))
+            Ok (ss, ct) -> Ok (ct, ss)
+        CurveMlKem1024 -> case mlkem-encapsulation-key MlKem1024 client-share of
+          Err me -> Err (TlsKeyExchangeFailed (mlkem-error-message me))
+          Ok ek -> case mlkem-encapsulate-with ek (slice raw 0 32) of
+            Err me -> Err (TlsKeyExchangeFailed (mlkem-error-message me))
+            Ok (ss, ct) -> Ok (ct, ss)
+        CurveX25519MlKem768 ->
+          if bytes-len client-share /= 1216 then Err (TlsKeyExchangeFailed "X25519MLKEM768 client share must be 1216 bytes")
+          else case mlkem-encapsulation-key MlKem768 (slice client-share 0 1184) of
+            Err me -> Err (TlsKeyExchangeFailed (mlkem-error-message me))
+            Ok ek -> case mlkem-encapsulate-with ek (slice raw 0 32) of
+              Err me -> Err (TlsKeyExchangeFailed (mlkem-error-message me))
+              Ok (ss-kem, ct) -> case x25519-private-key (slice raw 32 64) of
+                Err _ -> Err (TlsKeyExchangeFailed "X25519 key generation failed")
+                Ok xpriv -> case x25519-shared xpriv (slice client-share 1184 1216) of
+                  Err xe -> Err (TlsKeyExchangeFailed (x25519-error-message xe))
+                  Ok ss-x -> Ok (join2 ct (x25519-public-key xpriv), join2 ss-kem ss-x)
+        CurveSecP384r1MlKem1024 ->
+          if bytes-len client-share /= 1665 then Err (TlsKeyExchangeFailed "SecP384r1MLKEM1024 client share must be 1665 bytes")
+          else case p384-public-key (slice client-share 0 97) of
+            Err pe -> Err (TlsKeyExchangeFailed (p384-error-message pe))
+            Ok peer-p -> case make-p384-private (slice raw 0 48) of
+              Err e -> Err e
+              Ok ppriv -> case p384-ecdh ppriv peer-p of
+                Err pe -> Err (TlsKeyExchangeFailed (p384-error-message pe))
+                Ok ss-p -> case mlkem-encapsulation-key MlKem1024 (slice client-share 97 1665) of
+                  Err me -> Err (TlsKeyExchangeFailed (mlkem-error-message me))
+                  Ok ek -> case mlkem-encapsulate-with ek (slice raw 48 80) of
+                    Err me -> Err (TlsKeyExchangeFailed (mlkem-error-message me))
+                    Ok (ss-kem, ct) ->
+                      Ok (join2 (p384-public-key-bytes (p384-public-key-of ppriv)) ct, join2 ss-p ss-kem)
 
   -- | Generate initial ephemeral key pairs for a list of configured curves.
   generate-keypairs :: List TlsCurve -> Bytes -> String -> List TlsKeyPair -> Result TlsError (List TlsKeyPair)
@@ -1805,7 +2103,7 @@ module Crypto.Tls where
     Nil -> Ok (rev-list acc)
     Cons c rest ->
       let label = string-concat tag (nat-to-string (tls-curve-id c)) in
-      case derive-entropy seed label 32 of
+      case derive-entropy seed label 128 of
         Err e -> Err e
         Ok raw -> case generate-keypair c raw of
           Err e -> Err e
@@ -1821,10 +2119,14 @@ module Crypto.Tls where
   -- CertificateVerify signing & verification (RFC 8446 section 4.4.3).
   -- ---------------------------------------------------------------------
 
-  -- | Default ordered list of supported signature schemes advertised in `signature_algorithms` (SHA-256/384/512 and Ed25519 only; zero SHA-1/MD5).
+  -- | Default ordered list of supported signature schemes advertised in `signature_algorithms` (ML-DSA, P-384, Ed25519, P-256, RSA-PSS/PKCS1; zero SHA-1/MD5).
   default-signature-schemes :: List TlsSignatureScheme
   default-signature-schemes =
-    [ SigEd25519
+    [ SigMlDsa65
+    , SigMlDsa87
+    , SigMlDsa44
+    , SigEcdsaSecp384r1Sha384
+    , SigEd25519
     , SigEcdsaSecp256r1Sha256
     , SigRsaPssRsaeSha256
     , SigRsaPssRsaeSha384
@@ -1841,27 +2143,38 @@ module Crypto.Tls where
     let ctx = string-to-bytes (if is-server then "TLS 1.3, server CertificateVerify" else "TLS 1.3, client CertificateVerify") in
     bytes-concat [spaces, ctx, bytes-from-u8s [0], transcript-hash]
 
+  -- | Map an ML-DSA parameter set to its TLS 1.3 `TlsSignatureScheme`.
+  mldsa-scheme-for :: MlDsaParameters -> TlsSignatureScheme
+  mldsa-scheme-for p = case p of
+    MlDsa44 -> SigMlDsa44
+    MlDsa65 -> SigMlDsa65
+    MlDsa87 -> SigMlDsa87
+
   -- | Return the preferred TLS 1.3 signature schemes compatible with a `PrivateKey`.
   schemes-for-private-key :: PrivateKey -> List TlsSignatureScheme
   schemes-for-private-key priv = case priv of
+    PrivMlDsa k -> [mldsa-scheme-for (mldsa-private-key-parameters k)]
+    PrivP384 _ -> [SigEcdsaSecp384r1Sha384]
     PrivEd25519 _ -> [SigEd25519]
     PrivP256 _ -> [SigEcdsaSecp256r1Sha256]
     PrivRsa _ -> [SigRsaPssRsaeSha256, SigRsaPssRsaeSha384, SigRsaPssRsaeSha512]
     PrivX25519 _ -> Nil
 
-  -- | Return the preferred TLS 1.2 signature schemes compatible with a `PrivateKey` (PSS and SHA-256/384/512 PKCS#1 v1.5; zero SHA-1).
+  -- | Return the preferred TLS 1.2 signature schemes compatible with a `PrivateKey` (PSS, ECDSA P-384/P-256, Ed25519, SHA-256/384/512 PKCS#1 v1.5; zero SHA-1 or ML-DSA).
   schemes-for-private-key-tls12 :: PrivateKey -> List TlsSignatureScheme
   schemes-for-private-key-tls12 priv = case priv of
+    PrivP384 _ -> [SigEcdsaSecp384r1Sha384]
     PrivEd25519 _ -> [SigEd25519]
     PrivP256 _ -> [SigEcdsaSecp256r1Sha256]
     PrivRsa _ -> [SigRsaPssRsaeSha256, SigRsaPssRsaeSha384, SigRsaPssRsaeSha512, SigRsaPkcs1Sha256, SigRsaPkcs1Sha384, SigRsaPkcs1Sha512]
+    PrivMlDsa _ -> Nil
     PrivX25519 _ -> Nil
 
   -- | Select the first signature scheme compatible with `priv`, allowed by local `policy-schemes`, and offered by `peer-offered`.
   choose-signature-scheme-policy :: Bool -> PrivateKey -> List TlsSignatureScheme -> List TlsSignatureScheme -> Option TlsSignatureScheme
   choose-signature-scheme-policy is-tls12 priv policy-schemes peer-offered =
     let key-schemes = if is-tls12 then schemes-for-private-key-tls12 priv else schemes-for-private-key priv in
-    let allowed = filter-list (\s -> scheme-in-list s policy-schemes && (is-tls12 || scheme-allowed-in-tls13 s)) key-schemes Nil in
+    let allowed = filter-list (\s -> scheme-in-list s policy-schemes && (if is-tls12 then scheme-allowed-in-tls12 s else scheme-allowed-in-tls13 s)) key-schemes Nil in
     first-matching-scheme allowed peer-offered
 
   -- | Sign raw TLS 1.2 `ServerKeyExchange` parameters (`client_random || server_random || ecdh_params`) with `priv` under `scheme`.
@@ -1872,6 +2185,10 @@ module Crypto.Tls where
       case ecdsa-sign-der-hedged k (sha256-sum signed-data) (slice salt-seed 0 32) of
         Ok sig -> Ok sig
         Err _ -> Err (TlsProtocolError AlertInternalError "TLS 1.2 ECDSA signing failed")
+    (PrivP384 k, SigEcdsaSecp384r1Sha384) ->
+      case ecdsa-p384-sign-der-hedged k (sha384-sum signed-data) (slice salt-seed 0 48) of
+        Ok sig -> Ok sig
+        Err _ -> Err (TlsProtocolError AlertInternalError "TLS 1.2 ECDSA P-384 signing failed")
     (PrivRsa k, SigRsaPssRsaeSha256) ->
       case rsa-sign-pss k RsaSha256 (sha256-sum signed-data) PssSaltEqualsHash (slice salt-seed 0 32) of
         Ok sig -> Ok sig
@@ -1903,6 +2220,7 @@ module Crypto.Tls where
   verify-tls12-ske pub scheme signed-data sig = case (pub, scheme) of
     (PubEd25519 k, SigEd25519) -> ed25519-verify (ed25519-public-key-bytes k) signed-data sig
     (PubP256 k, SigEcdsaSecp256r1Sha256) -> ecdsa-verify-der k (sha256-sum signed-data) sig
+    (PubP384 k, SigEcdsaSecp384r1Sha384) -> ecdsa-p384-verify-der k (sha384-sum signed-data) sig
     (PubRsa k, SigRsaPssRsaeSha256) ->
       case rsa-verify-pss k RsaSha256 (sha256-sum signed-data) sig PssSaltEqualsHash of
         Ok _ -> True
@@ -1937,6 +2255,21 @@ module Crypto.Tls where
       if scheme-in-list s offered then Some s
       else first-matching-scheme rest offered
 
+  -- | Sign TLS 1.3 `CertificateVerify` content with ML-DSA (empty FIPS 204 context string per draft-ietf-tls-mldsa).
+  sign-mldsa-cv :: MlDsaPrivateKey -> TlsSignatureScheme -> Bytes -> Bytes -> Result TlsError Bytes
+  sign-mldsa-cv priv scheme content rand32 =
+    if not (tls-signature-scheme-equal (mldsa-scheme-for (mldsa-private-key-parameters priv)) scheme) then
+      Err TlsNoCommonSignatureScheme
+    else case mldsa-sign-with priv content (bytes-new 0) rand32 of
+      Ok sig -> Ok sig
+      Err _ -> Err (TlsProtocolError AlertInternalError "ML-DSA CertificateVerify signing failed")
+
+  -- | Verify TLS 1.3 `CertificateVerify` content with ML-DSA (empty FIPS 204 context string per draft-ietf-tls-mldsa).
+  verify-mldsa-cv :: MlDsaPublicKey -> TlsSignatureScheme -> Bytes -> Bytes -> Bool
+  verify-mldsa-cv pub scheme content sig =
+    if not (tls-signature-scheme-equal (mldsa-scheme-for (mldsa-public-key-parameters pub)) scheme) then False
+    else mldsa-verify pub content (bytes-new 0) sig
+
   -- | Sign a `CertificateVerify` transcript hash with `priv` under `scheme`.
   sign-cert-verify :: PrivateKey -> TlsSignatureScheme -> Bool -> Bytes -> Bytes -> Result TlsError Bytes
   sign-cert-verify priv scheme is-server transcript-hash salt-seed =
@@ -1947,6 +2280,13 @@ module Crypto.Tls where
         case ecdsa-sign-der-hedged k (sha256-sum content) (slice salt-seed 0 32) of
           Ok sig -> Ok sig
           Err _ -> Err (TlsProtocolError AlertInternalError "ECDSA signing failed")
+      (PrivP384 k, SigEcdsaSecp384r1Sha384) ->
+        case ecdsa-p384-sign-der-hedged k (sha384-sum content) (slice salt-seed 0 48) of
+          Ok sig -> Ok sig
+          Err _ -> Err (TlsProtocolError AlertInternalError "ECDSA P-384 signing failed")
+      (PrivMlDsa k, SigMlDsa44) -> sign-mldsa-cv k SigMlDsa44 content (slice salt-seed 0 32)
+      (PrivMlDsa k, SigMlDsa65) -> sign-mldsa-cv k SigMlDsa65 content (slice salt-seed 0 32)
+      (PrivMlDsa k, SigMlDsa87) -> sign-mldsa-cv k SigMlDsa87 content (slice salt-seed 0 32)
       (PrivRsa k, SigRsaPssRsaeSha256) ->
         case rsa-sign-pss k RsaSha256 (sha256-sum content) PssSaltEqualsHash (slice salt-seed 0 32) of
           Ok sig -> Ok sig
@@ -1968,6 +2308,10 @@ module Crypto.Tls where
     case (pub, scheme) of
       (PubEd25519 k, SigEd25519) -> ed25519-verify (ed25519-public-key-bytes k) content sig
       (PubP256 k, SigEcdsaSecp256r1Sha256) -> ecdsa-verify-der k (sha256-sum content) sig
+      (PubP384 k, SigEcdsaSecp384r1Sha384) -> ecdsa-p384-verify-der k (sha384-sum content) sig
+      (PubMlDsa k, SigMlDsa44) -> verify-mldsa-cv k SigMlDsa44 content sig
+      (PubMlDsa k, SigMlDsa65) -> verify-mldsa-cv k SigMlDsa65 content sig
+      (PubMlDsa k, SigMlDsa87) -> verify-mldsa-cv k SigMlDsa87 content sig
       (PubRsa k, SigRsaPssRsaeSha256) ->
         case rsa-verify-pss k RsaSha256 (sha256-sum content) sig PssSaltEqualsHash of
           Ok _ -> True
@@ -2104,7 +2448,12 @@ module Crypto.Tls where
   -- | Encode ServerHello `key_share` extension (`0x0033`) for one selected key pair.
   encode-sh-key-share-ext :: TlsKeyPair -> Bytes
   encode-sh-key-share-ext kp =
-    make-ext 51 (bytes-concat [u16-be (tls-curve-id (keypair-curve kp)), vec-u16 (keypair-public-bytes kp)])
+    encode-sh-key-share-raw (keypair-curve kp) (keypair-public-bytes kp)
+
+  -- | Encode ServerHello `key_share` extension (`0x0033`) for a negotiated group and raw server share bytes.
+  encode-sh-key-share-raw :: TlsCurve -> Bytes -> Bytes
+  encode-sh-key-share-raw curve share =
+    make-ext 51 (bytes-concat [u16-be (tls-curve-id curve), vec-u16 share])
 
   -- | Encode HelloRetryRequest `key_share` extension (`0x0033`) naming the requested curve.
   encode-hrr-key-share-ext :: TlsCurve -> Bytes
@@ -2118,8 +2467,10 @@ module Crypto.Tls where
     let has13 = version-in-list Tls13 vers in
     let has12 = version-in-list Tls12 vers in
     let suites = suites-for-versions vers (tls-config-cipher-suites cfg) in
-    let curves = tls-config-curves cfg in
-    let sigs = if has12 then tls-config-signature-schemes cfg else filter-list scheme-allowed-in-tls13 (tls-config-signature-schemes cfg) Nil in
+    let curves = if has13 then tls-config-curves cfg else filter-list curve-allowed-in-tls12 (tls-config-curves cfg) Nil in
+    let sigs = (if has13 && has12 then tls-config-signature-schemes cfg
+      else if has13 then filter-list scheme-allowed-in-tls13 (tls-config-signature-schemes cfg) Nil
+      else filter-list scheme-allowed-in-tls12 (tls-config-signature-schemes cfg) Nil) in
     let alpn = tls-config-alpn cfg in
     let sni-ext = if bytes-len (string-to-bytes sni) > 0 && not (is-ip-literal sni) then [encode-sni-ext sni] else Nil in
     let ks-ext = if has13 then [encode-ch-key-share-ext kps] else Nil in
@@ -2530,7 +2881,8 @@ module Crypto.Tls where
   -- | Verify a server certificate chain according to `TlsConfig` and `TlsFeaturePolicy`.
   verify-server-cert-chain :: TlsConfig -> List Certificate -> Result TlsError Unit
   verify-server-cert-chain cfg certs =
-    let min-rsa = (tls-config-feature-policy cfg).fp-min-rsa-bits in
+    let fp = tls-config-feature-policy cfg in
+    let min-rsa = fp.fp-min-rsa-bits in
     case check-cert-rsa-bits min-rsa certs of
       Err e -> Err e
       Ok _ ->
@@ -2541,8 +2893,9 @@ module Crypto.Tls where
             let base-opts = verify-options-new (tls-config-roots cfg) (tls-config-now cfg) in
             let with-inters = verify-with-intermediates base-opts (pool-add-all cert-pool-new intermediates) in
             let with-eku = verify-with-key-usages with-inters [ExtKeyUsageServerAuth] in
+            let with-pol = verify-with-pqc-only (verify-with-min-rsa-bits (verify-with-reject-ecc256 with-eku fp.fp-reject-ecc256) min-rsa) fp.fp-pqc-only in
             let sni = tls-config-server-name cfg in
-            let opts = if bytes-len (string-to-bytes sni) > 0 then verify-with-dns-name with-eku sni else with-eku in
+            let opts = if bytes-len (string-to-bytes sni) > 0 then verify-with-dns-name with-pol sni else with-pol in
             case verify-certificate opts leaf of
               Ok _ -> Ok ()
               Err xe -> Err (TlsCertVerifyFailed xe)
@@ -2630,6 +2983,13 @@ module Crypto.Tls where
       ClientClosed -> Err TlsConnectionClosed
       _ -> Err TlsHandshakeNotComplete
 
+  -- | Select initial ClientHello `key_share` groups: first preferred group, plus `X25519` fallback when `X25519MLKEM768` is first and `X25519` is enabled.
+  initial-client-key-share-groups :: TlsCurve -> List TlsCurve -> List TlsCurve
+  initial-client-key-share-groups first-curve all-curves =
+    if tls-curve-equal first-curve CurveX25519MlKem768 && curve-in-list CurveX25519 all-curves then
+      [CurveX25519MlKem768, CurveX25519]
+    else [first-curve]
+
   -- | Start a new TLS client handshake using `cfg` and at least 32 bytes of `entropy`, returning `(client, client_hello_wire_bytes)`.
   tls-client-start :: TlsConfig -> Bytes -> Result TlsError (TlsClient, Bytes)
   tls-client-start cfg entropy =
@@ -2650,7 +3010,8 @@ module Crypto.Tls where
                 Err e -> Err e
                 Ok sess-raw ->
                   let sess-id = if has13 then sess-raw else empty-bytes in
-                  let kps-res = if has13 then generate-keypairs [first-curve] entropy "cli-kp-" Nil else Ok Nil in
+                  let offer-groups = initial-client-key-share-groups first-curve (tls-config-curves cfg) in
+                  let kps-res = if has13 then generate-keypairs offer-groups entropy "cli-kp-" Nil else Ok Nil in
                   case kps-res of
                     Err e -> Err e
                     Ok kps ->
@@ -3123,9 +3484,9 @@ module Crypto.Tls where
             None -> Err TlsNoCommonCurve
             Some curve ->
               if not (curve-in-list curve (tls-config-curves cfg)) then Err TlsNoCommonCurve
-              else case derive-entropy seed (string-concat "cli-hrr-" (nat-to-string (tls-curve-id curve))) 32 of
+              else case derive-entropy seed (string-concat "cli-hrr-" (nat-to-string (tls-curve-id curve))) 128 of
                 Err e -> Err e
-                Ok raw32 -> case generate-keypair curve raw32 of
+                Ok raw -> case generate-keypair curve raw of
                   Err e -> Err e
                   Ok kp ->
                     let ch1-hash = suite-hash suite tr in
@@ -3294,8 +3655,8 @@ module Crypto.Tls where
           Cons leaf _ -> case parse-tls12-ske-msg body of
             Err e -> Err e
             Ok (ecdh-params, curve, peer-pub, scheme, sig) ->
-              if not (curve-in-list curve (tls-config-curves cfg)) then Err TlsNoCommonCurve
-              else if not (scheme-in-list scheme (tls-config-signature-schemes cfg)) || not (tls12-scheme-matches-suite suite scheme) then
+              if not (curve-allowed-in-tls12 curve) || not (curve-in-list curve (tls-config-curves cfg)) then Err TlsNoCommonCurve
+              else if not (scheme-allowed-in-tls12 scheme) || not (scheme-in-list scheme (tls-config-signature-schemes cfg)) || not (tls12-scheme-matches-suite suite scheme) then
                 Err TlsNoCommonSignatureScheme
               else
                 let signed-data = bytes-concat [ch-rand, sh-rand, ecdh-params] in
@@ -3314,9 +3675,9 @@ module Crypto.Tls where
         MkClientCrypto seed ch-rand sess-id kps hrr ver suite hs-sec c-hs s-hs exp-sec cert-req sh-rand ems _ maybe-curve srv-pub _ ->
           case maybe-curve of
             None -> Err (TlsProtocolError AlertInternalError "missing ServerKeyExchange curve")
-            Some curve -> case derive-entropy seed (string-concat "cli12-kp-" (nat-to-string (tls-curve-id curve))) 32 of
+            Some curve -> case derive-entropy seed (string-concat "cli12-kp-" (nat-to-string (tls-curve-id curve))) 128 of
               Err e -> Err e
-              Ok raw32 -> case generate-keypair curve raw32 of
+              Ok raw -> case generate-keypair curve raw of
                 Err e -> Err e
                 Ok cli-kp -> case keypair-ecdh cli-kp srv-pub of
                   Err e -> Err e
@@ -3872,7 +4233,9 @@ module Crypto.Tls where
   tls12-suite-matches-key suite priv = case priv of
     PrivRsa _ -> tls-cipher-suite-uses-rsa-auth suite
     PrivP256 _ -> not (tls-cipher-suite-uses-rsa-auth suite)
+    PrivP384 _ -> not (tls-cipher-suite-uses-rsa-auth suite)
     PrivEd25519 _ -> not (tls-cipher-suite-uses-rsa-auth suite)
+    PrivMlDsa _ -> False
     PrivX25519 _ -> False
 
   -- | Select the first mutually supported ALPN protocol in server preference order, or `""` if none.
@@ -3966,7 +4329,8 @@ module Crypto.Tls where
                         case select-cipher-suite tls12-suites cs-ids of
                           None -> Err TlsNoCommonCipherSuite
                           Some suite ->
-                            case select-supported-curve (tls-config-curves cfg) group-ids of
+                            let tls12-curves = filter-list curve-allowed-in-tls12 (tls-config-curves cfg) Nil in
+                            case select-supported-curve tls12-curves group-ids of
                               None -> Err TlsNoCommonCurve
                               Some curve ->
                                 case choose-signature-scheme-policy True priv (tls-config-signature-schemes cfg) sig-schemes of
@@ -3987,7 +4351,7 @@ module Crypto.Tls where
           else if has-downgrade-sentinel sh-rand-raw then
             join2 (slice sh-rand-raw 0 31) (bytes-from-u8s [2])
           else sh-rand-raw) in
-        case derive-entropy seed (string-concat "srv12-kp-" (nat-to-string (tls-curve-id curve))) 32 of
+        case derive-entropy seed (string-concat "srv12-kp-" (nat-to-string (tls-curve-id curve))) 128 of
           Err e -> Err e
           Ok kp-raw -> case generate-keypair curve kp-raw of
             Err e -> Err e
@@ -4073,53 +4437,49 @@ module Crypto.Tls where
   server-complete-flight cfg seed rx hs tr-ch eof tc suite curve peer-pub sig-scheme sess-id sni alpn after-hrr =
     case derive-entropy seed "srv-sh-random" 32 of
       Err e -> Err e
-      Ok sh-rand -> case derive-entropy seed (string-concat "srv-kp-" (nat-to-string (tls-curve-id curve))) 32 of
+      Ok sh-rand -> case server-key-exchange curve peer-pub seed of
         Err e -> Err e
-        Ok kp-raw -> case generate-keypair curve kp-raw of
-          Err e -> Err e
-          Ok srv-kp -> case keypair-ecdh srv-kp peer-pub of
+        Ok (srv-share, shared) ->
+          let sh-exts = bytes-concat [encode-sh-supported-versions-ext, encode-sh-key-share-raw curve srv-share] in
+          let sh-msg = build-server-hello sh-rand sess-id suite sh-exts in
+          let tr-sh = join2 tr-ch sh-msg in
+          case derive-handshake-secrets suite shared (suite-hash suite tr-sh) of
             Err e -> Err e
-            Ok shared ->
-              let sh-exts = bytes-concat [encode-sh-supported-versions-ext, encode-sh-key-share-ext srv-kp] in
-              let sh-msg = build-server-hello sh-rand sess-id suite sh-exts in
-              let tr-sh = join2 tr-ch sh-msg in
-              case derive-handshake-secrets suite shared (suite-hash suite tr-sh) of
+            Ok (hs-sec, c-hs, s-hs) -> case make-traffic-cipher suite s-hs of
+              Err e -> Err e
+              Ok wr-hs -> case make-traffic-cipher suite c-hs of
                 Err e -> Err e
-                Ok (hs-sec, c-hs, s-hs) -> case make-traffic-cipher suite s-hs of
-                  Err e -> Err e
-                  Ok wr-hs -> case make-traffic-cipher suite c-hs of
+                Ok rd-hs ->
+                  let ee-msg = build-encrypted-extensions alpn in
+                  let cert-msg = build-certificate-msg (bytes-new 0) (tls-certificate-chain tc) in
+                  let tr-cert = bytes-concat [tr-sh, ee-msg, cert-msg] in
+                  case derive-entropy seed "srv-cv-salt" 64 of
                     Err e -> Err e
-                    Ok rd-hs ->
-                      let ee-msg = build-encrypted-extensions alpn in
-                      let cert-msg = build-certificate-msg (bytes-new 0) (tls-certificate-chain tc) in
-                      let tr-cert = bytes-concat [tr-sh, ee-msg, cert-msg] in
-                      case derive-entropy seed "srv-cv-salt" 64 of
-                        Err e -> Err e
-                        Ok salt -> case sign-cert-verify (tls-certificate-key tc) sig-scheme True (suite-hash suite tr-cert) salt of
+                    Ok salt -> case sign-cert-verify (tls-certificate-key tc) sig-scheme True (suite-hash suite tr-cert) salt of
+                      Err e -> Err e
+                      Ok sig ->
+                        let cv-msg = build-cert-verify-msg sig-scheme sig in
+                        let tr-cv = join2 tr-cert cv-msg in
+                        case tls-finished-verify-data suite s-hs (suite-hash suite tr-cv) of
                           Err e -> Err e
-                          Ok sig ->
-                            let cv-msg = build-cert-verify-msg sig-scheme sig in
-                            let tr-cv = join2 tr-cert cv-msg in
-                            case tls-finished-verify-data suite s-hs (suite-hash suite tr-cv) of
+                          Ok srv-vd ->
+                            let sf-msg = build-finished-msg srv-vd in
+                            let tr-sf = join2 tr-cv sf-msg in
+                            case derive-application-secrets suite hs-sec (suite-hash suite tr-sf) of
                               Err e -> Err e
-                              Ok srv-vd ->
-                                let sf-msg = build-finished-msg srv-vd in
-                                let tr-sf = join2 tr-cv sf-msg in
-                                case derive-application-secrets suite hs-sec (suite-hash suite tr-sf) of
+                              Ok (_, c-ap, s-ap, exp-master) ->
+                                let enc-hs-payload = bytes-concat [ee-msg, cert-msg, cv-msg, sf-msg] in
+                                case seal-chunked wr-hs 22 enc-hs-payload of
                                   Err e -> Err e
-                                  Ok (_, c-ap, s-ap, exp-master) ->
-                                    let enc-hs-payload = bytes-concat [ee-msg, cert-msg, cv-msg, sf-msg] in
-                                    case seal-chunked wr-hs 22 enc-hs-payload of
-                                      Err e -> Err e
-                                      Ok (_, enc-flight) -> case make-traffic-cipher suite s-ap of
-                                        Err e -> Err e
-                                        Ok wr-ap ->
-                                          let ccs = if bytes-len sess-id > 0 && not after-hrr then dummy-ccs-record else empty-bytes in
-                                          let wire = bytes-concat [make-plain-record 22 3 sh-msg, ccs, enc-flight] in
-                                          let empty = bytes-new 0 in
-                                          let crypto2 = MkServerCrypto seed None Tls13 suite c-hs c-ap exp-master sess-id empty empty False None empty TrafficPlain TrafficPlain in
-                                          let srv2 = MkTlsServer cfg ServerWaitClientFinished crypto2 rd-hs wr-ap rx hs tr-sf sni alpn eof in
-                                          Ok (srv2, wire)
+                                  Ok (_, enc-flight) -> case make-traffic-cipher suite s-ap of
+                                    Err e -> Err e
+                                    Ok wr-ap ->
+                                      let ccs = if bytes-len sess-id > 0 && not after-hrr then dummy-ccs-record else empty-bytes in
+                                      let wire = bytes-concat [make-plain-record 22 3 sh-msg, ccs, enc-flight] in
+                                      let empty = bytes-new 0 in
+                                      let crypto2 = MkServerCrypto seed None Tls13 suite c-hs c-ap exp-master sess-id empty empty False None empty TrafficPlain TrafficPlain in
+                                      let srv2 = MkTlsServer cfg ServerWaitClientFinished crypto2 rd-hs wr-ap rx hs tr-sf sni alpn eof in
+                                      Ok (srv2, wire)
 
   -- | Verify client `Finished` on the server (TLS 1.3) and install client application read keys.
   server-on-client-finished :: TlsServer -> Bytes -> Bytes -> Result TlsError (TlsServer, Bytes)

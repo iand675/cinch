@@ -6425,8 +6425,13 @@ fn spec_clone(src: &FnDef, name: String, i: usize, value: Core, fresh: &mut Fres
     }
     let shift = |k: usize| if k > i { k - 1 } else { k };
     out.meta.linear = out.meta.linear.iter().filter(|(k, _)| *k != i).map(|(k, m)| (shift(*k), *m)).collect();
+    out.meta.unique_params = out.meta.unique_params.iter().filter(|k| **k != i).map(|k| shift(*k)).collect();
+    out.meta.immortal_params = out.meta.immortal_params.iter().filter(|k| **k != i).map(|k| shift(*k)).collect();
     out.meta.pure_arrows = out.meta.pure_arrows.iter().filter(|k| **k != i).map(|k| shift(*k)).collect();
     out.meta.dicts = out.meta.dicts.iter().filter(|(k, _)| *k != i).map(|(k, c)| (shift(*k), c.clone())).collect();
+    if i < out.meta.contract.params.len() {
+        out.meta.contract.params.remove(i);
+    }
     if let Some(projection) = fresh.projection.as_deref_mut() {
         for j in 0..src.params.len() {
             renames.insert(LocalId(j), if j == i { bound } else { LocalId(shift(j)) });
@@ -6624,6 +6629,9 @@ pub(crate) fn simplify_with_foreign_and_projection(
                 ticks.ticks += devirt;
                 ticks.changed = true;
             }
+        }
+        if strip_dead_ev_checks(program, foreign) {
+            ticks.changed = true;
         }
         report.iterations += 1;
         if !ticks.changed {
@@ -8768,6 +8776,7 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
             dicts: f.meta.dicts.iter().filter_map(|(i, c)| map_idx(*i).map(|j| (j, c.clone()))).collect(),
             pure: f.meta.pure,
             prim_body: false,
+            ev_noinline: f.meta.ev_noinline,
             contract: crate::core::FnContract {
                 params: {
                     let mut ps = Vec::with_capacity(arity - 1 + k);
@@ -9143,6 +9152,235 @@ fn unit_mentions(e: &Core, out: &mut Vec<String>) {
     for k in child_slots_imm(e) {
         unit_mentions(k, out);
     }
+}
+
+/// Eliminate `evIsYielding` bubble guards around expressions that cannot
+/// yield after specialization (e.g., `SeqResult.bind` / `SeqOption.bind`
+/// specialized to a pure continuation), and restore inlining on functions
+/// whose compiler-synthesized `ev_noinline` is no longer needed.
+fn strip_dead_ev_checks(program: &mut Program, foreign: &[FnDef]) -> bool {
+    let mut defined: HashSet<String> = HashSet::new();
+    for f in program.fns.iter().chain(foreign.iter()) {
+        defined.insert(f.id.0.clone());
+    }
+    let mut may_yield: HashSet<String> = HashSet::new();
+    let mut edges: Vec<(String, Vec<String>)> = Vec::new();
+    for f in program.fns.iter().chain(foreign.iter()) {
+        if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
+            continue;
+        }
+        let mut direct = false;
+        let mut callees = Vec::new();
+        collect_yield_info(&f.body, &defined, &mut direct, &mut callees);
+        if direct {
+            may_yield.insert(f.id.0.clone());
+        } else if !callees.is_empty() {
+            edges.push((f.id.0.clone(), callees));
+        }
+    }
+    loop {
+        let mut grew = false;
+        for (name, callees) in &edges {
+            if !may_yield.contains(name) && callees.iter().any(|c| may_yield.contains(c)) {
+                may_yield.insert(name.clone());
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+
+    let mut changed = false;
+    for f in program.fns.iter_mut() {
+        if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
+            continue;
+        }
+        if strip_yield_guards_in(&mut f.body, &may_yield, &defined) {
+            changed = true;
+        }
+        if f.meta.ev_noinline && !core_has_ev_or_bubble(&f.body) {
+            f.meta.ev_noinline = false;
+            f.hints.inline = None;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn collect_yield_info(
+    e: &Core,
+    defined: &HashSet<String>,
+    direct: &mut bool,
+    callees: &mut Vec<String>,
+) {
+    match e {
+        Core::Prim(PrimOp::Ev { op, .. }) if *op != crate::core::EvOp::IsYielding => {
+            *direct = true;
+            return;
+        }
+        Core::EvAllocEntry | Core::Demand(..) | Core::Foreign(_) => {
+            *direct = true;
+            return;
+        }
+        Core::App(head, args) => {
+            match head.as_ref() {
+                Core::Global(g, _) => {
+                    if defined.contains(&g.0) {
+                        callees.push(g.0.clone());
+                    } else {
+                        *direct = true;
+                    }
+                }
+                Core::Prim(PrimOp::Ev { op, .. }) if *op != crate::core::EvOp::IsYielding => {
+                    *direct = true;
+                }
+                Core::Prim(_) | Core::Ctor(..) => {}
+                other => {
+                    *direct = true;
+                    collect_yield_info(other, defined, direct, callees);
+                }
+            }
+            for a in args {
+                collect_yield_info(a, defined, direct, callees);
+            }
+            return;
+        }
+        Core::Quote { holes, body, .. } => {
+            for h in holes {
+                collect_yield_info(h, defined, direct, callees);
+            }
+            if let Some(b) = body {
+                collect_yield_info(b, defined, direct, callees);
+            }
+            return;
+        }
+        _ => {}
+    }
+    for k in child_slots_imm(e) {
+        collect_yield_info(k, defined, direct, callees);
+    }
+}
+
+fn expr_may_yield(e: &Core, may_yield: &HashSet<String>, defined: &HashSet<String>) -> bool {
+    match e {
+        Core::Prim(PrimOp::Ev { op, .. }) if *op != crate::core::EvOp::IsYielding => return true,
+        Core::EvAllocEntry | Core::Demand(..) | Core::Foreign(_) => return true,
+        Core::App(head, args) => {
+            let head_yields = match head.as_ref() {
+                Core::Global(g, _) => !defined.contains(&g.0) || may_yield.contains(&g.0),
+                Core::Prim(PrimOp::Ev { op, .. }) => *op != crate::core::EvOp::IsYielding,
+                Core::Prim(_) | Core::Ctor(..) => false,
+                _ => true,
+            };
+            if head_yields {
+                return true;
+            }
+            return args.iter().any(|a| expr_may_yield(a, may_yield, defined));
+        }
+        Core::Quote { holes, body, .. } => {
+            return holes.iter().any(|h| expr_may_yield(h, may_yield, defined))
+                || body
+                    .as_deref()
+                    .is_some_and(|b| expr_may_yield(b, may_yield, defined));
+        }
+        _ => {}
+    }
+    child_slots_imm(e)
+        .into_iter()
+        .any(|k| expr_may_yield(k, may_yield, defined))
+}
+
+fn is_ev_is_yielding_call(e: &Core) -> bool {
+    matches!(
+        e,
+        Core::App(head, _)
+            if matches!(
+                head.as_ref(),
+                Core::Prim(PrimOp::Ev {
+                    op: crate::core::EvOp::IsYielding,
+                    ..
+                })
+            )
+    )
+}
+
+fn strip_yield_guards_in(
+    e: &mut Core,
+    may_yield: &HashSet<String>,
+    defined: &HashSet<String>,
+) -> bool {
+    let mut changed = false;
+    match e {
+        Core::App(head, args) => {
+            if strip_yield_guards_in(head, may_yield, defined) {
+                changed = true;
+            }
+            for a in args {
+                if strip_yield_guards_in(a, may_yield, defined) {
+                    changed = true;
+                }
+            }
+        }
+        Core::Quote { holes, body, .. } => {
+            for h in holes {
+                if strip_yield_guards_in(h, may_yield, defined) {
+                    changed = true;
+                }
+            }
+            if let Some(b) = body {
+                if strip_yield_guards_in(b, may_yield, defined) {
+                    changed = true;
+                }
+            }
+        }
+        _ => {
+            for k in child_slots(e) {
+                if strip_yield_guards_in(k, may_yield, defined) {
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    if let Core::Let(r, _, rhs, body) = e {
+        let can_strip = matches!(
+            body.as_ref(),
+            Core::If(cond, then_b, _)
+                if is_ev_is_yielding_call(cond)
+                    && matches!(then_b.body.as_ref(), Core::Bubble | Core::Zero(_))
+        ) && !expr_may_yield(rhs, may_yield, defined);
+        if can_strip {
+            let r_id = *r;
+            let else_body = match std::mem::replace(body.as_mut(), Core::Unit) {
+                Core::If(_, _, else_b) => else_b.body,
+                _ => unreachable!(),
+            };
+            if matches!(else_body.as_ref(), Core::Var(r2) if *r2 == r_id) {
+                let rhs_val = std::mem::replace(rhs.as_mut(), Core::Unit);
+                *e = rhs_val;
+            } else {
+                *body = else_body;
+            }
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn core_has_ev_or_bubble(e: &Core) -> bool {
+    match e {
+        Core::Prim(PrimOp::Ev { .. }) | Core::EvAllocEntry | Core::Bubble => return true,
+        Core::App(head, args) => {
+            return core_has_ev_or_bubble(head) || args.iter().any(core_has_ev_or_bubble);
+        }
+        Core::Quote { holes, body, .. } => {
+            return holes.iter().any(core_has_ev_or_bubble)
+                || body.as_deref().is_some_and(core_has_ev_or_bubble);
+        }
+        _ => {}
+    }
+    child_slots_imm(e).into_iter().any(core_has_ev_or_bubble)
 }
 
 #[cfg(test)]

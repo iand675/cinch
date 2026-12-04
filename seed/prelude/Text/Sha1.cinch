@@ -8,12 +8,14 @@
 -- Digest and checkpoint words use network order; byte counts wrap at 64 bits.
 module Text.Sha1 where
 
+  import Algebra.Arithmetic
+  import Algebra.Bits
   import Data.Bytes
   import Data.Machine
   import Data.Nat
   import Data.Result
   import Data.String
-  import Data.Wide (bit-or-u128, bit-xor-u128, simd-u32x4-rotl, simd-u64x2-pack, u32-to-u128, u64-to-u128, wrapping-shl-u128, wrapping-shr-u128, wrapping-u128-to-u32, wrapping-u128-to-u64)
+  import Data.Wide
   import Text.Binary
 
   export sha1-size, sha1-block-size, sha1-sum
@@ -50,40 +52,43 @@ module Text.Sha1 where
   -- | Compute a fresh 20-byte network-order digest of a complete input.
   sha1-sum :: Bytes -> Bytes
   sha1-sum input =
-    let n = bytes-len input in
-    let count = wrapping-i64-to-u64 (nat-to-i64 n) in
-    let words = blocks-from initial-words input 0 in
-    let tail = nat-rem n 64 in
-    if tail <= n then render (finish-interval count input (n - tail) tail words) else render words
+    let
+      n = bytes-len input
+      count = wrapping-i64-to-u64 (nat-to-i64 n)
+      words = blocks-from initial-words input 0
+      tail = nat-rem n 64
+    in if tail <= n then render (finish-interval count input (n - tail) tail words) else render words
 
   -- | Consume a complete chunk without mutating any previous state or retaining the input buffer.
   -- Empty chunks preserve the supplied state. Counts use explicit unsigned 64-bit wrapping.
   sha1-state-update :: Sha1State -> Bytes -> Sha1State
-  sha1-state-update state input = if bytes-len input == 0 then state else case state of
-    State160 count pending words ->
-      let total = wrapping-add-u64 count (wrapping-i64-to-u64 (nat-to-i64 (bytes-len input))) in
-      let have = bytes-len pending in
-      if have < 64 then
-        if have == 0 then process-from total words input 0
-        else
-          let needed = 64 - have in
-          if bytes-len input < needed then State160 total (join pending input) words
+  sha1-state-update state input = with (add = WrappingAddU64) in
+    if bytes-len input == 0 then state else case state of
+      State160 count pending words ->
+        let
+          total = count + wrapping-i64-to-u64 (nat-to-i64 (bytes-len input))
+          have = bytes-len pending
+        in if have < 64 then
+          if have == 0 then process-from total words input 0
           else
-            let block = bytes-new 64 in
-            let first = bytes-copy-range block pending 0 0 have in
-            let last = bytes-copy-range block input have 0 needed in
-            let next = blocks-from words block 0 in
-            process-from total next input needed
-      else state
+            let needed = 64 - have in
+            if bytes-len input < needed then State160 total (join pending input) words
+            else do
+              let block = bytes-new 64
+              bytes-copy-range block pending 0 0 have
+              bytes-copy-range block input have 0 needed
+              process-from total (blocks-from words block 0) input needed
+        else state
 
   -- | Process every complete suffix block and retain only a fresh final partial block.
   process-from :: U64 -> Sha1Words -> Bytes -> Nat -> Sha1State
   process-from total words input start =
     if start <= bytes-len input then
-      let remaining = bytes-len input - start in
-      let next = blocks-from words input (nat-to-i64 start) in
-      let tail = nat-rem remaining 64 in
-      if tail <= bytes-len input then State160 total (part input (bytes-len input - tail) tail) next
+      let
+        remaining = bytes-len input - start
+        next = blocks-from words input (nat-to-i64 start)
+        tail = nat-rem remaining 64
+      in if tail <= bytes-len input then State160 total (part input (bytes-len input - tail) tail) next
       else State160 total (bytes-new 0) next
     else State160 total (bytes-new 0) words
 
@@ -93,16 +98,22 @@ module Text.Sha1 where
 
   -- | Copy an exact interval into fresh storage without retaining a mutable source alias.
   part :: Bytes -> Nat -> Nat -> Bytes
-  part input start count = if start + count <= bytes-len input then
-    let out = bytes-new count in let copied = bytes-copy-range out input 0 start count in out
+  part input start count =
+    if start + count <= bytes-len input then do
+      let out = bytes-new count
+      bytes-copy-range out input 0 start count
+      out
     else bytes-new 0
 
   -- | Concatenate two intervals in fresh storage, preserving both inputs.
   join :: Bytes -> Bytes -> Bytes
-  join first last =
-    let n = bytes-len first in let out = bytes-new (n + bytes-len last) in
-    let a = bytes-copy-range out first 0 0 n in
-    let b = bytes-copy-range out last n 0 (bytes-len last) in out
+  join first last = do
+    let
+      n = bytes-len first
+      out = bytes-new (n + bytes-len last)
+    bytes-copy-range out first 0 0 n
+    bytes-copy-range out last n 0 (bytes-len last)
+    out
 
   -- | Return the initial state, preserving the supplied state.
   sha1-state-reset :: Sha1State -> Sha1State
@@ -123,11 +134,13 @@ module Text.Sha1 where
   -- | Pad an exact interval of fewer than 64 bytes and append the wrapping network-order bit count.
   finish-interval :: U64 -> Bytes -> Nat -> Nat -> Sha1Words -> Sha1Words
   finish-interval count input start n words =
-    if n < 64 && start + n <= bytes-len input then
-      let size = padding-size n in let padding = bytes-new size in
-      let copied = bytes-copy-range padding input 0 start n in
-      let mark = bytes-set padding n 128 in
-      let length = binary-put-u64 BigEndian padding (size - 8) (wrapping-shl-u64 count 3) in
+    if n < 64 && start + n <= bytes-len input then do
+      let
+        size = padding-size n
+        padding = bytes-new size
+      bytes-copy-range padding input 0 start n
+      bytes-set padding n 128
+      ignore (binary-put-u64 BigEndian padding (size - 8) (count << 3))
       blocks-from words padding 0
     else words
 
@@ -138,13 +151,19 @@ module Text.Sha1 where
   -- | Render all five words into an existing complete network-order interval.
   put-words :: Bytes -> Nat -> Sha1Words -> Unit
   put-words out pos words = case words of
-    Words160 a b c d e ->
-      let wa = put-word out pos a in let wb = put-word out (pos + 4) b in
-      let wc = put-word out (pos + 8) c in let wd = put-word out (pos + 12) d in put-word out (pos + 16) e
+    Words160 a b c d e -> do
+      put-word out pos a
+      put-word out (pos + 4) b
+      put-word out (pos + 8) c
+      put-word out (pos + 12) d
+      put-word out (pos + 16) e
 
   -- | Render finalized words as a fresh 20-byte digest.
   render :: Sha1Words -> Bytes
-  render words = let out = bytes-new 20 in let written = put-words out 0 words in out
+  render words = do
+    let out = bytes-new 20
+    put-words out 0 words
+    out
 
   -- | Return the network-order digest in fresh storage without changing the state.
   sha1-state-sum :: Sha1State -> Bytes
@@ -159,13 +178,16 @@ module Text.Sha1 where
   -- Every numeric field uses network order.
   sha1-state-save :: Sha1State -> Bytes
   sha1-state-save state = case state of
-    State160 count pending words ->
-      let out = bytes-new 96 in
-      let h0 = bytes-set out 0 115 in let h1 = bytes-set out 1 104 in
-      let h2 = bytes-set out 2 97 in let h3 = bytes-set out 3 1 in
-      let w = put-words out 4 words in
-      let p = if bytes-len pending < 64 then bytes-copy-range out pending 24 0 (bytes-len pending) else () in
-      let n = binary-put-u64 BigEndian out 88 count in out
+    State160 count pending words -> do
+      let out = bytes-new 96
+      bytes-set out 0 115
+      bytes-set out 1 104
+      bytes-set out 2 97
+      bytes-set out 3 1
+      put-words out 4 words
+      if bytes-len pending < 64 then bytes-copy-range out pending 24 0 (bytes-len pending) else ()
+      ignore (binary-put-u64 BigEndian out 88 count)
+      out
 
   -- | Append the complete checkpoint to a copied prefix without mutating either input.
   sha1-state-append-save :: Bytes -> Sha1State -> Bytes
@@ -197,16 +219,17 @@ module Text.Sha1 where
         if bytes-len input == 96 then case binary-read-u64 BigEndian input 88 of
           Err error -> Err (InvalidSha1StateSize 96 (bytes-len input))
           Ok count ->
-            let n = u8-to-nat (wrapping-u64-to-u8 (bit-and-u64 count 63)) in
-            let words = Words160 (read-word input 4) (read-word input 8) (read-word input 12) (read-word input 16) (read-word input 20) in
-            Ok (State160 count (part input 24 n) words)
+            let
+              n = u8-to-nat (wrapping-u64-to-u8 (count & 63))
+              words = Words160 (read-word input 4) (read-word input 8) (read-word input 12) (read-word input 16) (read-word input 20)
+            in Ok (State160 count (part input 24 n) words)
         else Err (InvalidSha1StateSize 96 (bytes-len input))
       else Err InvalidSha1StateIdentifier
     else Err InvalidSha1StateIdentifier
 
   -- | Swap bytes inside each packed 32-bit lane of a little-endian U64 pair.
   swap-u32-pair :: U64 -> U64
-  swap-u32-pair pair = rotate-left-u64 (swap-bytes-u64 pair) 32
+  swap-u32-pair pair = rotate-left (swap-bytes-u64 pair) 32
 
   -- | Load sixteen input bytes as four network-order U32 lanes packed into one U128.
   load-group :: Bytes -> I64 -> U128
@@ -214,10 +237,11 @@ module Text.Sha1 where
     let n = bytes-len-i64 input in
     if 0 <= offset && 16 <= n then
       if nat-from-i64 offset <= nat-from-i64 n - 16 then
-        let raw = bytes-load-u128-at input offset in
-        let lo = swap-u32-pair (wrapping-u128-to-u64 raw) in
-        let hi = swap-u32-pair (wrapping-u128-to-u64 (wrapping-shr-u128 raw 64)) in
-        simd-u64x2-pack lo hi
+        let
+          raw = bytes-load-u128-at input offset
+          lo = swap-u32-pair (wrapping-u128-to-u64 raw)
+          hi = swap-u32-pair (wrapping-u128-to-u64 (raw >> 64))
+        in simd-u64x2-pack lo hi
       else u64-to-u128 0
     else u64-to-u128 0
 
@@ -227,43 +251,43 @@ module Text.Sha1 where
 
   -- | Select schedule lane 1 from a packed four-word SIMD group.
   lane1 :: U128 -> U32
-  lane1 group = wrapping-u128-to-u32 (wrapping-shr-u128 group 32)
+  lane1 group = wrapping-u128-to-u32 (group >> 32)
 
   -- | Select schedule lane 2 from a packed four-word SIMD group.
   lane2 :: U128 -> U32
-  lane2 group = wrapping-u128-to-u32 (wrapping-shr-u128 group 64)
+  lane2 group = wrapping-u128-to-u32 (group >> 64)
 
   -- | Select schedule lane 3 from a packed four-word SIMD group.
   lane3 :: U128 -> U32
-  lane3 group = wrapping-u128-to-u32 (wrapping-shr-u128 group 96)
+  lane3 group = wrapping-u128-to-u32 (group >> 96)
 
   -- | Expand four SHA-1 schedule words in portable 128-bit SIMD lanes.
   -- Lane 3 depends on lane 0; rotating left by one distributes over XOR, so one scalar rotate completes lane 3.
   sha1-schedule :: U128 -> U128 -> U128 -> U128 -> U128
   sha1-schedule g0 g1 g2 g3 =
-    let w3 = wrapping-shr-u128 g3 32 in
-    let w14 = bit-or-u128 (wrapping-shr-u128 g0 64) (wrapping-shl-u128 g1 64) in
-    let x = bit-xor-u128 (bit-xor-u128 (bit-xor-u128 w3 g2) w14) g0 in
-    let r = simd-u32x4-rotl x 1 in
-    let fix = wrapping-shl-u128 (u32-to-u128 (rotate-left-u32 (wrapping-u128-to-u32 r) 1)) 96 in
-    bit-xor-u128 r fix
+    let
+      w3 = g3 >> 32
+      w14 = (g0 >> 64) | (g1 << 64)
+      x = w3 ^ g2 ^ w14 ^ g0
+      r = simd-u32x4-rotl x 1
+      fix = u32-to-u128 (rotate-left (wrapping-u128-to-u32 r) 1) << 96
+    in r ^ fix
 
   -- | Combine rotl(a, 5) with the round nonlinear value, e, message word and constant.
   sha1-step-a :: U32 -> U32 -> U32 -> U32 -> U32 -> U32
-  sha1-step-a a f e w k =
-    wrapping-add-u32 (wrapping-add-u32 (wrapping-add-u32 (wrapping-add-u32 (rotate-left-u32 a 5) f) e) w) k
+  sha1-step-a a f e w k = with (add = WrappingAddU32) in rotate-left a 5 + f + e + w + k
 
   -- | SHA-1 rounds 0..19 choice function: (b and c) xor (not b and d).
   fn-choose :: U32 -> U32 -> U32 -> U32
-  fn-choose b c d = bit-xor-u32 (bit-and-u32 b c) (bit-and-u32 (bit-not-u32 b) d)
+  fn-choose b c d = (b & c) ^ (bit-not b & d)
 
   -- | SHA-1 rounds 20..39 and 60..79 parity function: b xor c xor d.
   fn-parity :: U32 -> U32 -> U32 -> U32
-  fn-parity b c d = bit-xor-u32 (bit-xor-u32 b c) d
+  fn-parity b c d = b ^ c ^ d
 
   -- | SHA-1 rounds 40..59 majority function: (b and c) or (b and d) or (c and d).
   fn-majority :: U32 -> U32 -> U32 -> U32
-  fn-majority b c d = bit-or-u32 (bit-or-u32 (bit-and-u32 b c) (bit-and-u32 b d)) (bit-and-u32 c d)
+  fn-majority b c d = (b & c) | (b & d) | (c & d)
 
   -- | Compress every complete 64-byte block starting at offset without allocating per block.
   blocks-from :: Sha1Words -> Bytes -> I64 -> Sha1Words
@@ -273,13 +297,14 @@ module Text.Sha1 where
 
   -- | Outer multi-block compression loop holding all five chaining words unboxed in registers.
   blocks-loop :: Bytes -> I64 -> I64 -> U32 -> U32 -> U32 -> U32 -> U32 -> Sha1Words
-  blocks-loop input offset len h0 h1 h2 h3 h4 =
-    if 0 <= offset && 64 <= len && offset <= wrapping-sub-i64 len 64 then
-      let g0 = load-group input offset in
-      let g1 = load-group input (wrapping-add-i64 offset 16) in
-      let g2 = load-group input (wrapping-add-i64 offset 32) in
-      let g3 = load-group input (wrapping-add-i64 offset 48) in
-      sha1-rounds input (wrapping-add-i64 offset 64) len 0
+  blocks-loop input offset len h0 h1 h2 h3 h4 = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+    if 0 <= offset && 64 <= len && offset <= len - 64 then
+      let
+        g0 = load-group input offset
+        g1 = load-group input (offset + 16)
+        g2 = load-group input (offset + 32)
+        g3 = load-group input (offset + 48)
+      in sha1-rounds input (offset + 64) len 0
         h0 h1 h2 h3 h4
         h0 h1 h2 h3 h4
         g0 g1 g2 g3
@@ -287,51 +312,54 @@ module Text.Sha1 where
 
   -- | Inner four-round compression loop over the sliding SIMD schedule window, returning to blocks-loop.
   sha1-rounds :: Bytes -> I64 -> I64 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U128 -> U128 -> U128 -> U128 -> Sha1Words
-  sha1-rounds input next-off len r h0 h1 h2 h3 h4 a b c d e g0 g1 g2 g3 =
-    if ge-u32 r 80 then
-      blocks-loop input next-off len
-        (wrapping-add-u32 h0 a) (wrapping-add-u32 h1 b) (wrapping-add-u32 h2 c)
-        (wrapping-add-u32 h3 d) (wrapping-add-u32 h4 e)
+  sha1-rounds input next-off len r h0 h1 h2 h3 h4 a b c d e g0 g1 g2 g3 = with (add = WrappingAddU32) in
+    if r >= 80 then
+      blocks-loop input next-off len (h0 + a) (h1 + b) (h2 + c) (h3 + d) (h4 + e)
     else
-      let g4 = if lt-u32 r 64 then sha1-schedule g0 g1 g2 g3 else g0 in
-      let next-r = wrapping-add-u32 r 4 in
-      if lt-u32 r 20 then
-        let a0 = sha1-step-a a (fn-choose b c d) e (lane0 g0) 1518500249 in
-        let b0 = rotate-left-u32 b 30 in
-        let a1 = sha1-step-a a0 (fn-choose a b0 c) d (lane1 g0) 1518500249 in
-        let b1 = rotate-left-u32 a 30 in
-        let a2 = sha1-step-a a1 (fn-choose a0 b1 b0) c (lane2 g0) 1518500249 in
-        let b2 = rotate-left-u32 a0 30 in
-        let a3 = sha1-step-a a2 (fn-choose a1 b2 b1) b0 (lane3 g0) 1518500249 in
-        let b3 = rotate-left-u32 a1 30 in
-        sha1-rounds input next-off len next-r h0 h1 h2 h3 h4 a3 a2 b3 b2 b1 g1 g2 g3 g4
-      else if lt-u32 r 40 then
-        let a0 = sha1-step-a a (fn-parity b c d) e (lane0 g0) 1859775393 in
-        let b0 = rotate-left-u32 b 30 in
-        let a1 = sha1-step-a a0 (fn-parity a b0 c) d (lane1 g0) 1859775393 in
-        let b1 = rotate-left-u32 a 30 in
-        let a2 = sha1-step-a a1 (fn-parity a0 b1 b0) c (lane2 g0) 1859775393 in
-        let b2 = rotate-left-u32 a0 30 in
-        let a3 = sha1-step-a a2 (fn-parity a1 b2 b1) b0 (lane3 g0) 1859775393 in
-        let b3 = rotate-left-u32 a1 30 in
-        sha1-rounds input next-off len next-r h0 h1 h2 h3 h4 a3 a2 b3 b2 b1 g1 g2 g3 g4
-      else if lt-u32 r 60 then
-        let a0 = sha1-step-a a (fn-majority b c d) e (lane0 g0) 2400959708 in
-        let b0 = rotate-left-u32 b 30 in
-        let a1 = sha1-step-a a0 (fn-majority a b0 c) d (lane1 g0) 2400959708 in
-        let b1 = rotate-left-u32 a 30 in
-        let a2 = sha1-step-a a1 (fn-majority a0 b1 b0) c (lane2 g0) 2400959708 in
-        let b2 = rotate-left-u32 a0 30 in
-        let a3 = sha1-step-a a2 (fn-majority a1 b2 b1) b0 (lane3 g0) 2400959708 in
-        let b3 = rotate-left-u32 a1 30 in
-        sha1-rounds input next-off len next-r h0 h1 h2 h3 h4 a3 a2 b3 b2 b1 g1 g2 g3 g4
+      let
+        g4 = if r < 64 then sha1-schedule g0 g1 g2 g3 else g0
+        next-r = r + 4
+      in if r < 20 then
+        let
+          a0 = sha1-step-a a (fn-choose b c d) e (lane0 g0) 1518500249
+          b0 = rotate-left b 30
+          a1 = sha1-step-a a0 (fn-choose a b0 c) d (lane1 g0) 1518500249
+          b1 = rotate-left a 30
+          a2 = sha1-step-a a1 (fn-choose a0 b1 b0) c (lane2 g0) 1518500249
+          b2 = rotate-left a0 30
+          a3 = sha1-step-a a2 (fn-choose a1 b2 b1) b0 (lane3 g0) 1518500249
+          b3 = rotate-left a1 30
+        in sha1-rounds input next-off len next-r h0 h1 h2 h3 h4 a3 a2 b3 b2 b1 g1 g2 g3 g4
+      else if r < 40 then
+        let
+          a0 = sha1-step-a a (fn-parity b c d) e (lane0 g0) 1859775393
+          b0 = rotate-left b 30
+          a1 = sha1-step-a a0 (fn-parity a b0 c) d (lane1 g0) 1859775393
+          b1 = rotate-left a 30
+          a2 = sha1-step-a a1 (fn-parity a0 b1 b0) c (lane2 g0) 1859775393
+          b2 = rotate-left a0 30
+          a3 = sha1-step-a a2 (fn-parity a1 b2 b1) b0 (lane3 g0) 1859775393
+          b3 = rotate-left a1 30
+        in sha1-rounds input next-off len next-r h0 h1 h2 h3 h4 a3 a2 b3 b2 b1 g1 g2 g3 g4
+      else if r < 60 then
+        let
+          a0 = sha1-step-a a (fn-majority b c d) e (lane0 g0) 2400959708
+          b0 = rotate-left b 30
+          a1 = sha1-step-a a0 (fn-majority a b0 c) d (lane1 g0) 2400959708
+          b1 = rotate-left a 30
+          a2 = sha1-step-a a1 (fn-majority a0 b1 b0) c (lane2 g0) 2400959708
+          b2 = rotate-left a0 30
+          a3 = sha1-step-a a2 (fn-majority a1 b2 b1) b0 (lane3 g0) 2400959708
+          b3 = rotate-left a1 30
+        in sha1-rounds input next-off len next-r h0 h1 h2 h3 h4 a3 a2 b3 b2 b1 g1 g2 g3 g4
       else
-        let a0 = sha1-step-a a (fn-parity b c d) e (lane0 g0) 3395469782 in
-        let b0 = rotate-left-u32 b 30 in
-        let a1 = sha1-step-a a0 (fn-parity a b0 c) d (lane1 g0) 3395469782 in
-        let b1 = rotate-left-u32 a 30 in
-        let a2 = sha1-step-a a1 (fn-parity a0 b1 b0) c (lane2 g0) 3395469782 in
-        let b2 = rotate-left-u32 a0 30 in
-        let a3 = sha1-step-a a2 (fn-parity a1 b2 b1) b0 (lane3 g0) 3395469782 in
-        let b3 = rotate-left-u32 a1 30 in
-        sha1-rounds input next-off len next-r h0 h1 h2 h3 h4 a3 a2 b3 b2 b1 g1 g2 g3 g4
+        let
+          a0 = sha1-step-a a (fn-parity b c d) e (lane0 g0) 3395469782
+          b0 = rotate-left b 30
+          a1 = sha1-step-a a0 (fn-parity a b0 c) d (lane1 g0) 3395469782
+          b1 = rotate-left a 30
+          a2 = sha1-step-a a1 (fn-parity a0 b1 b0) c (lane2 g0) 3395469782
+          b2 = rotate-left a0 30
+          a3 = sha1-step-a a2 (fn-parity a1 b2 b1) b0 (lane3 g0) 3395469782
+          b3 = rotate-left a1 30
+        in sha1-rounds input next-off len next-r h0 h1 h2 h3 h4 a3 a2 b3 b2 b1 g1 g2 g3 g4

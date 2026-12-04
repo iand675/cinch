@@ -3631,6 +3631,10 @@ pub struct FnMeta {
     /// table]), never core, so unfolding treats the unit as a leaf like
     /// a foreign import (section 7).
     pub prim_body: bool,
+    /// Whether `hints.inline = Some(InlineHint::Never)` was synthesized by
+    /// effect-evidence lowering (rather than a user `#[inline(never)]` hint),
+    /// so simplification may clear it once all evidence ops are eliminated.
+    pub ev_noinline: bool,
     /// The LLVM contract surface's facts about the definition (the
     /// effect-derived function attributes, the usage-derived parameter
     /// attributes, and the P20 assertions code generation re-states).
@@ -3650,6 +3654,7 @@ impl Default for FnMeta {
             dicts: Vec::new(),
             pure: true,
             prim_body: false,
+            ev_noinline: false,
             contract: FnContract::default(),
         }
     }

@@ -6,6 +6,7 @@
 -- are separate from the collection hashing vocabulary in Data.Hash.
 module Text.Fnv where
 
+  import Algebra.Bits
   import Data.Bool
   import Data.Bytes
   import Data.Machine
@@ -47,11 +48,13 @@ module Text.Fnv where
   fnv64a-update previous b = fnv64a-loop b 0 previous
 
   -- | Fold each byte in input order using 32-bit FNV-1 multiply-then-xor arithmetic.
+  -- Note: Text.Fnv is in COMPILER_PRELUDE and compiled by the pinned stage0 seed,
+  -- which predates the shared Wrapping* instances in Data.Machine/Data.Wide.
   fnv32-loop :: Bytes -> I64 -> U32 -> U32
   fnv32-loop b i acc =
     if 0 <= i && i < bytes-len-i64 b then
       let v = u8-to-u32 (bytes-get-u8-at b i) in
-      fnv32-loop b (wrapping-add-i64 i 1) (bit-xor-u32 (wrapping-mul-u32 acc 0x01000193) v)
+      fnv32-loop b (wrapping-add-i64 i 1) (wrapping-mul-u32 acc 0x01000193 ^ v)
     else acc
 
   -- | Fold each byte in input order using 32-bit FNV-1a xor-then-multiply arithmetic.
@@ -59,7 +62,7 @@ module Text.Fnv where
   fnv32a-loop b i acc =
     if 0 <= i && i < bytes-len-i64 b then
       let v = u8-to-u32 (bytes-get-u8-at b i) in
-      fnv32a-loop b (wrapping-add-i64 i 1) (wrapping-mul-u32 (bit-xor-u32 acc v) 0x01000193)
+      fnv32a-loop b (wrapping-add-i64 i 1) (wrapping-mul-u32 (acc ^ v) 0x01000193)
     else acc
 
   -- | Fold each byte in input order using 64-bit FNV-1 multiply-then-xor arithmetic.
@@ -67,7 +70,7 @@ module Text.Fnv where
   fnv64-loop b i acc =
     if 0 <= i && i < bytes-len-i64 b then
       let v = u8-to-u64 (bytes-get-u8-at b i) in
-      fnv64-loop b (wrapping-add-i64 i 1) (bit-xor-u64 (wrapping-mul-u64 acc 0x00000100000001B3) v)
+      fnv64-loop b (wrapping-add-i64 i 1) (wrapping-mul-u64 acc 0x00000100000001B3 ^ v)
     else acc
 
   -- | Fold each byte in input order using 64-bit FNV-1a xor-then-multiply arithmetic.
@@ -75,20 +78,20 @@ module Text.Fnv where
   fnv64a-loop b i acc =
     if 0 <= i && i < bytes-len-i64 b then
       let v = u8-to-u64 (bytes-get-u8-at b i) in
-      fnv64a-loop b (wrapping-add-i64 i 1) (wrapping-mul-u64 (bit-xor-u64 acc v) 0x00000100000001B3)
+      fnv64a-loop b (wrapping-add-i64 i 1) (wrapping-mul-u64 (acc ^ v) 0x00000100000001B3)
     else acc
 
   -- | The 128-bit FNV prime 2^88 + 2^8 + 0x3b.
   fnv128-prime :: U128
-  fnv128-prime = bit-or-u128 (wrapping-shl-u128 (u64-to-u128 0x0000000001000000) 64) (u64-to-u128 0x000000000000013B)
+  fnv128-prime = (u64-to-u128 0x0000000001000000 << 64) | u64-to-u128 0x000000000000013B
 
   -- | Combine high and low 64-bit words into a single wide accumulator.
   pack-u128 :: U64 -> U64 -> U128
-  pack-u128 high low = bit-or-u128 (wrapping-shl-u128 (u64-to-u128 high) 64) (u64-to-u128 low)
+  pack-u128 high low = (u64-to-u128 high << 64) | u64-to-u128 low
 
   -- | Split a wide accumulator into its high word followed by its low word.
   unpack-u128 :: U128 -> (U64, U64)
-  unpack-u128 value = (wrapping-u128-to-u64 (wrapping-shr-u128 value 64), wrapping-u128-to-u64 value)
+  unpack-u128 value = (wrapping-u128-to-u64 (value >> 64), wrapping-u128-to-u64 value)
 
   -- | Compute 128-bit FNV-1 with the standard offset basis, returning high word then low word.
   -- Two U64 words preserve the full hash on every target without a wide-scalar ABI dependency.
@@ -113,7 +116,7 @@ module Text.Fnv where
   fnv128-loop b i acc =
     if 0 <= i && i < bytes-len-i64 b then
       let v = u8-to-u128 (bytes-get-u8-at b i) in
-      fnv128-loop b (wrapping-add-i64 i 1) (bit-xor-u128 (wrapping-mul-u128 acc fnv128-prime) v)
+      fnv128-loop b (wrapping-add-i64 i 1) (wrapping-mul-u128 acc fnv128-prime ^ v)
     else acc
 
   -- | Fold each byte in input order using 128-bit FNV-1a xor-then-multiply arithmetic.
@@ -121,5 +124,5 @@ module Text.Fnv where
   fnv128a-loop b i acc =
     if 0 <= i && i < bytes-len-i64 b then
       let v = u8-to-u128 (bytes-get-u8-at b i) in
-      fnv128a-loop b (wrapping-add-i64 i 1) (wrapping-mul-u128 (bit-xor-u128 acc v) fnv128-prime)
+      fnv128a-loop b (wrapping-add-i64 i 1) (wrapping-mul-u128 (acc ^ v) fnv128-prime)
     else acc

@@ -24,14 +24,17 @@ const DEPS: &[(&str, &str)] = &[
     ("Text.Pem.cinch", include_str!("../prelude/Text/Pem.cinch")),
     ("Text.Sha1.cinch", include_str!("../prelude/Text/Sha1.cinch")),
     ("Text.Sha256.cinch", include_str!("../prelude/Text/Sha256.cinch")),
+    ("Text.Sha3.cinch", include_str!("../prelude/Text/Sha3.cinch")),
     ("Text.Sha512.cinch", include_str!("../prelude/Text/Sha512.cinch")),
     ("Crypto.ConstantTime.cinch", include_str!("../prelude/Crypto/ConstantTime.cinch")),
     ("Crypto.Hmac.cinch", include_str!("../prelude/Crypto/Hmac.cinch")),
     ("Crypto.P256.cinch", include_str!("../prelude/Crypto/P256.cinch")),
+    ("Crypto.P384.cinch", include_str!("../prelude/Crypto/P384.cinch")),
     ("Crypto.Ecdsa.cinch", include_str!("../prelude/Crypto/Ecdsa.cinch")),
     ("Crypto.Field25519.cinch", include_str!("../prelude/Crypto/Field25519.cinch")),
     ("Crypto.Ed25519.cinch", include_str!("../prelude/Crypto/Ed25519.cinch")),
     ("Crypto.X25519.cinch", include_str!("../prelude/Crypto/X25519.cinch")),
+    ("Crypto.MlDsa.cinch", include_str!("../prelude/Crypto/MlDsa.cinch")),
     ("Crypto.Rsa.cinch", include_str!("../prelude/Crypto/Rsa.cinch")),
     ("Crypto.Pkix.cinch", include_str!("../prelude/Crypto/Pkix.cinch")),
     ("Crypto.X509.cinch", include_str!("../prelude/Crypto/X509.cinch")),
@@ -451,10 +454,48 @@ fn x509_csrs_creation_and_error_rejections() {
     run_batch("x509_create", "", &rows);
 }
 
+/// ML-DSA-44/65/87 (RFC 9881) & P-384 SPKI/PKCS#8/SEC1 codecs, X.509 certificate chains,
+/// CSRs, CRLs, and NSA Advisory chain cryptographic policy enforcement across leaf,
+/// intermediates, and trust anchors (including cross-signed root selection).
+#[test]
+fn x509_mldsa_p384_and_nsa_advisory_policy() {
+    let f = fixture();
+    let key_pkcs8 = |name: &str| -> String {
+        f["keys"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["name"].as_str().unwrap() == name)
+            .unwrap()["pkcs8_private_der"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let rsa_k = key_pkcs8("rsa2048");
+    let p256_k = key_pkcs8("p256");
+    let ed_k = key_pkcs8("ed25519");
+
+    let rows = vec![
+        "check-mldsa-codecs".to_string(),
+        "check-p384-codecs".to_string(),
+        "check-mldsa-chain-csr-crl".to_string(),
+        format!(
+            "check-nsa-policy-enforcement {} {} {}",
+            q(&rsa_k),
+            q(&p256_k),
+            q(&ed_k)
+        ),
+    ];
+
+    run_batch("x509_pqc_policy", "", &rows);
+}
+
 const HELPERS: &str = r#"-- | Reference PKIX and X.509 test consumers.
 module Main where
   import Crypto.Ed25519
+  import Crypto.MlDsa
   import Crypto.P256
+  import Crypto.P384
   import Crypto.Pkix
   import Crypto.Rsa
   import Crypto.X25519
@@ -543,8 +584,10 @@ module Main where
   pub-kind-str pub = case pub of
     PubRsa _ -> "rsa"
     PubP256 _ -> "p256"
+    PubP384 _ -> "p384"
     PubEd25519 _ -> "ed25519"
     PubX25519 _ -> "x25519"
+    PubMlDsa _ -> "mldsa"
 
   -- | Match an X509Error against a fixture reason tag.
   err-matches-reason :: X509Error -> String -> Bool
@@ -980,7 +1023,8 @@ module Main where
         && x509-error-message (X509NameConstraintViolation "n") /= ""
         && x509-error-message X509IncompatibleUsage /= ""
         && x509-error-message (X509UnhandledCriticalExtension [1, 2, 3]) /= ""
-        && x509-error-message (X509InvalidExtension "x") /= "") in
+        && x509-error-message (X509InvalidExtension "x") /= ""
+        && x509-error-message (X509PolicyViolation "p") /= "") in
     let bad = bytes-from-u8s [48, 3, 2, 1, 0] in
     let rej-cert = case parse-certificate bad of Err _ -> True; Ok _ -> False in
     let rej-csr = case parse-certificate-request bad of Err _ -> True; Ok _ -> False in
@@ -988,6 +1032,172 @@ module Main where
     let rej-ed = case ed25519-public-key-from-bytes (bytes-new 16) of Err (X509InvalidKey _) -> True; other -> False in
     let rej-x25519 = case x25519-public-key-from-bytes (bytes-new 16) of Err (X509InvalidKey _) -> True; other -> False in
     msgs && rej-cert && rej-csr && rej-crl && rej-ed && rej-x25519
+
+  -- | Build a deterministic 32-byte seed starting with a distinguishing tag byte.
+  make-seed32 :: U8 -> Bytes
+  make-seed32 tag =
+    let out = bytes-new 32 in
+    let w = bytes-set-u8-at out 0 tag in
+    let w2 = bytes-set-u8-at out 31 99 in
+    out
+
+  -- | Build a deterministic 48-byte P-384 scalar starting with a distinguishing tag byte.
+  make-p384-scalar :: U8 -> Bytes
+  make-p384-scalar tag =
+    let out = bytes-new 48 in
+    let w = bytes-set-u8-at out 0 tag in
+    let w2 = bytes-set-u8-at out 47 7 in
+    out
+
+  -- | Verify ML-DSA-44, ML-DSA-65, and ML-DSA-87 SPKI & PKCS#8 encode/decode roundtrips.
+  check-mldsa-codecs :: Bool
+  check-mldsa-codecs =
+    check-mldsa-one MlDsa44 (make-seed32 11)
+      && check-mldsa-one MlDsa65 (make-seed32 22)
+      && check-mldsa-one MlDsa87 (make-seed32 33)
+
+  -- | Verify SPKI and PKCS#8 roundtrips for one ML-DSA parameter set.
+  check-mldsa-one :: MlDsaParameters -> Bytes -> Bool
+  check-mldsa-one p seed =
+    case mldsa-key-from-seed p seed of
+      Err _ -> False
+      Ok priv ->
+        let pub = mldsa-public-key-of priv in
+        let spki-ok = (case parse-pkix-public-key (marshal-pkix-public-key (PubMlDsa pub)) of
+          Ok pub2 -> public-key-equal (PubMlDsa pub) pub2
+          Err _ -> False) in
+        let pkcs8-ok = (case parse-pkcs8-private-key (marshal-pkcs8-private-key (PrivMlDsa priv)) of
+          Ok (PrivMlDsa priv2) -> beq (mldsa-private-key-bytes priv) (mldsa-private-key-bytes priv2)
+          other -> False) in
+        spki-ok && pkcs8-ok
+
+  -- | Verify P-384 SPKI, PKCS#8, and SEC 1 private key encode/decode roundtrips.
+  check-p384-codecs :: Bool
+  check-p384-codecs =
+    case p384-private-key (make-p384-scalar 5) of
+      Err _ -> False
+      Ok priv ->
+        let pub = p384-public-key-of priv in
+        let spki-ok = (case parse-pkix-public-key (marshal-pkix-public-key (PubP384 pub)) of
+          Ok pub2 -> public-key-equal (PubP384 pub) pub2
+          Err _ -> False) in
+        let pkcs8-ok = (case parse-pkcs8-private-key (marshal-pkcs8-private-key (PrivP384 priv)) of
+          Ok (PrivP384 priv2) -> beq (p384-private-key-bytes priv) (p384-private-key-bytes priv2)
+          other -> False) in
+        let sec1-ok = (case parse-ec-p384-private-key (marshal-ec-p384-private-key priv) of
+          Ok priv2 -> beq (p384-private-key-bytes priv) (p384-private-key-bytes priv2)
+          Err _ -> False) in
+        spki-ok && pkcs8-ok && sec1-ok
+
+  -- | Return True iff verify-certificate returns Err (X509PolicyViolation _).
+  is-policy-violation :: Result X509Error (List (List Certificate)) -> Bool
+  is-policy-violation res = case res of
+    Err (X509PolicyViolation _) -> True
+    other -> False
+
+  -- | Create a 3-tier pure ML-DSA chain (ML-DSA-87 Root -> ML-DSA-65 Inter -> ML-DSA-44 Leaf),
+  -- verify under pqc-only & reject-ecc256 policies, plus ML-DSA CSR and CRL roundtrips.
+  check-mldsa-chain-csr-crl :: Bool
+  check-mldsa-chain-csr-crl =
+    case (mldsa-key-from-seed MlDsa87 (make-seed32 41), mldsa-key-from-seed MlDsa65 (make-seed32 42), mldsa-key-from-seed MlDsa44 (make-seed32 43)) of
+      (Ok k87, Ok k65, Ok k44) ->
+        let root-priv = PrivMlDsa k87 in
+        let inter-priv = PrivMlDsa k65 in
+        let leaf-priv = PrivMlDsa k44 in
+        let t0 = (1704067200 :: I64) in
+        let t1 = (1781524800 :: I64) in
+        let t2 = (2693106305 :: I64) in
+        let root-sub = pkix-with-common-name (pkix-with-organization pkix-name-empty "Cinch PQC") "ML-DSA-87 Root" in
+        let root-tmpl = template-with-key-usage (template-with-ca (cert-template-new 101 root-sub t0 t2) True) (key-usage-union key-usage-cert-sign key-usage-crl-sign) in
+        (case create-certificate root-tmpl None (public-key-of root-priv) root-priv of
+          Err _ -> False
+          Ok root-der -> (case parse-certificate root-der of
+            Err _ -> False
+            Ok root-cert ->
+              let inter-sub = pkix-with-common-name (pkix-with-organization pkix-name-empty "Cinch PQC") "ML-DSA-65 Inter" in
+              let inter-tmpl = template-with-key-usage (template-with-ca (cert-template-new 102 inter-sub t0 t2) True) (key-usage-union key-usage-cert-sign key-usage-crl-sign) in
+              (case create-certificate inter-tmpl (Some root-cert) (public-key-of inter-priv) root-priv of
+                Err _ -> False
+                Ok inter-der -> (case parse-certificate inter-der of
+                  Err _ -> False
+                  Ok inter-cert ->
+                    let leaf-sub = pkix-with-common-name pkix-name-empty "pqc.example" in
+                    let leaf-tmpl = template-with-dns-names (template-with-ext-key-usage (template-with-key-usage (cert-template-new 103 leaf-sub t0 t2) key-usage-digital-signature) [ExtKeyUsageServerAuth]) ["pqc.example"] in
+                    (case create-certificate leaf-tmpl (Some inter-cert) (public-key-of leaf-priv) inter-priv of
+                      Err _ -> False
+                      Ok leaf-der -> (case parse-certificate leaf-der of
+                        Err _ -> False
+                        Ok leaf-cert ->
+                          let roots = cert-pool-add cert-pool-new root-cert in
+                          let inters = cert-pool-add cert-pool-new inter-cert in
+                          let opts = verify-with-pqc-only (verify-with-reject-ecc256 (verify-with-dns-name (verify-with-intermediates (verify-options-new roots t1) inters) "pqc.example") True) True in
+                          let chain-ok = (case verify-certificate opts leaf-cert of
+                            Ok (Cons ch _) -> llen ch 0 == 3
+                            other -> False) in
+                          let csr-ok = (case create-certificate-request (csr-template-with-dns-names (csr-template-new leaf-sub) ["pqc.example"]) leaf-priv of
+                            Ok cder -> (case parse-certificate-request cder of
+                              Ok csr -> (case check-certificate-request-signature csr of Ok _ -> sig-alg-equal (csr-signature-algorithm csr) SigPureMlDsa44; Err _ -> False)
+                              Err _ -> False)
+                            Err _ -> False) in
+                          let crl-ok = (case create-revocation-list root-cert root-priv None t0 (Some t2) [pkix-revoked-certificate 103 t1 Nil] Nil of
+                            Ok crl-der -> (case parse-crl crl-der of
+                              Ok crl -> (case check-crl-signature-from crl root-cert of Ok _ -> True; Err _ -> False)
+                              Err _ -> False)
+                            Err _ -> False) in
+                          chain-ok && csr-ok && crl-ok))))))
+      other -> False
+
+  -- | Verify NSA Advisory policy rules across leaf, intermediates, trust anchors, RSA-2048 min-bits,
+  -- P-384 stopgap acceptance, and cross-signed root selection.
+  check-nsa-policy-enforcement :: String -> String -> String -> Bool
+  check-nsa-policy-enforcement rsa-hex p256-hex ed-hex =
+    case (parse-pkcs8-private-key (b rsa-hex), parse-pkcs8-private-key (b p256-hex), parse-pkcs8-private-key (b ed-hex), p384-private-key (make-p384-scalar 7), p384-private-key (make-p384-scalar 8), mldsa-key-from-seed MlDsa65 (make-seed32 61)) of
+      (Ok rsa-priv, Ok p256-priv, Ok ed-priv, Ok p384-root-k, Ok p384-leaf-k, Ok mldsa-k) ->
+        let p384-root-priv = PrivP384 p384-root-k in
+        let p384-leaf-priv = PrivP384 p384-leaf-k in
+        let mldsa-priv = PrivMlDsa mldsa-k in
+        let t0 = (1704067200 :: I64) in
+        let t1 = (1781524800 :: I64) in
+        let t2 = (2693106305 :: I64) in
+        let ca-tmpl = \serial cn -> template-with-key-usage (template-with-ca (cert-template-new serial (pkix-with-common-name pkix-name-empty cn) t0 t2) True) key-usage-cert-sign in
+        let leaf-tmpl = \serial host -> template-with-dns-names (template-with-ext-key-usage (template-with-key-usage (cert-template-new serial (pkix-with-common-name pkix-name-empty host) t0 t2) key-usage-digital-signature) [ExtKeyUsageServerAuth]) [host] in
+        -- Build: (1) P-384 Root -> P-384 Leaf; (2) P-256 Root -> P-384 Leaf; (3) Ed25519 Root -> ML-DSA-65 Leaf; (4) RSA-2048 self-signed.
+        (case (create-certificate (ca-tmpl 201 "P384 Root") None (public-key-of p384-root-priv) p384-root-priv,
+               create-certificate (ca-tmpl 202 "P256 Root") None (public-key-of p256-priv) p256-priv,
+               create-certificate (ca-tmpl 203 "Ed25519 Root") None (public-key-of ed-priv) ed-priv,
+               create-certificate (leaf-tmpl 204 "rsa2048.example") None (public-key-of rsa-priv) rsa-priv) of
+          (Ok r384-d, Ok r256-d, Ok red-d, Ok rsa-d) ->
+            (case (parse-certificate r384-d, parse-certificate r256-d, parse-certificate red-d, parse-certificate rsa-d) of
+              (Ok r384, Ok r256, Ok red, Ok rsa-cert) ->
+                (case (create-certificate (leaf-tmpl 205 "p384.example") (Some r384) (public-key-of p384-leaf-priv) p384-root-priv,
+                       create-certificate (leaf-tmpl 206 "badroot.example") (Some r256) (public-key-of p384-leaf-priv) p256-priv,
+                       create-certificate (leaf-tmpl 207 "edroot.example") (Some red) (public-key-of mldsa-priv) ed-priv) of
+                  (Ok l384-d, Ok lbad-d, Ok led-d) ->
+                    (case (parse-certificate l384-d, parse-certificate lbad-d, parse-certificate led-d) of
+                      (Ok l384, Ok lbad, Ok led) ->
+                        -- 1. P-384 Root -> P-384 Leaf passes reject-ecc256, fails pqc-only.
+                        let p384-roots = cert-pool-add cert-pool-new r384 in
+                        let p384-no256-ok = (case verify-certificate (verify-with-reject-ecc256 (verify-with-dns-name (verify-options-new p384-roots t1) "p384.example") True) l384 of Ok _ -> True; Err _ -> False) in
+                        let p384-pqc-rej = is-policy-violation (verify-certificate (verify-with-pqc-only (verify-with-dns-name (verify-options-new p384-roots t1) "p384.example") True) l384) in
+                        -- 2. P-256 Root -> P-384 Leaf passes default, REJECTED by reject-ecc256 (trust anchor audited!).
+                        let p256-roots = cert-pool-add cert-pool-new r256 in
+                        let p256-def-ok = (case verify-certificate (verify-with-dns-name (verify-options-new p256-roots t1) "badroot.example") lbad of Ok _ -> True; Err _ -> False) in
+                        let p256-rej = is-policy-violation (verify-certificate (verify-with-reject-ecc256 (verify-with-dns-name (verify-options-new p256-roots t1) "badroot.example") True) lbad) in
+                        -- 3. Ed25519 Root -> ML-DSA-65 Leaf passes default, REJECTED by reject-ecc256 AND pqc-only.
+                        let ed-roots = cert-pool-add cert-pool-new red in
+                        let ed-def-ok = (case verify-certificate (verify-with-dns-name (verify-options-new ed-roots t1) "edroot.example") led of Ok _ -> True; Err _ -> False) in
+                        let ed-no256-rej = is-policy-violation (verify-certificate (verify-with-reject-ecc256 (verify-with-dns-name (verify-options-new ed-roots t1) "edroot.example") True) led) in
+                        let ed-pqc-rej = is-policy-violation (verify-certificate (verify-with-pqc-only (verify-with-dns-name (verify-options-new ed-roots t1) "edroot.example") True) led) in
+                        -- 4. RSA-2048 self-signed passes min-rsa-bits 2048, REJECTED by min-rsa-bits 3072.
+                        let rsa-roots = cert-pool-add cert-pool-new rsa-cert in
+                        let rsa2048-ok = (case verify-certificate (verify-with-min-rsa-bits (verify-with-dns-name (verify-options-new rsa-roots t1) "rsa2048.example") 2048) rsa-cert of Ok _ -> True; Err _ -> False) in
+                        let rsa3072-rej = is-policy-violation (verify-certificate (verify-with-min-rsa-bits (verify-with-dns-name (verify-options-new rsa-roots t1) "rsa2048.example") 3072) rsa-cert) in
+                        p384-no256-ok && p384-pqc-rej && p256-def-ok && p256-rej && ed-def-ok && ed-no256-rej && ed-pqc-rej && rsa2048-ok && rsa3072-rej
+                      other -> False)
+                  other -> False)
+              other -> False)
+          other -> False)
+      other -> False
 
   -- | Return the 0-based index of the first failing row, or 200 when all pass.
   first :: List Bool -> Int -> Int

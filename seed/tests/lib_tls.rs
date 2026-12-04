@@ -38,6 +38,7 @@ const DEPS: &[(&str, &str)] = &[
     ("Text.Sha1.cinch", include_str!("../prelude/Text/Sha1.cinch")),
     ("Text.Sha256.cinch", include_str!("../prelude/Text/Sha256.cinch")),
     ("Text.Sha512.cinch", include_str!("../prelude/Text/Sha512.cinch")),
+    ("Text.Sha3.cinch", include_str!("../prelude/Text/Sha3.cinch")),
     ("Crypto.ConstantTime.cinch", include_str!("../prelude/Crypto/ConstantTime.cinch")),
     ("Crypto.Hmac.cinch", include_str!("../prelude/Crypto/Hmac.cinch")),
     ("Crypto.Kdf.cinch", include_str!("../prelude/Crypto/Kdf.cinch")),
@@ -45,10 +46,13 @@ const DEPS: &[(&str, &str)] = &[
     ("Crypto.Aes.cinch", include_str!("../prelude/Crypto/Aes.cinch")),
     ("Crypto.ChaCha20Poly1305.cinch", include_str!("../prelude/Crypto/ChaCha20Poly1305.cinch")),
     ("Crypto.P256.cinch", include_str!("../prelude/Crypto/P256.cinch")),
+    ("Crypto.P384.cinch", include_str!("../prelude/Crypto/P384.cinch")),
     ("Crypto.Ecdsa.cinch", include_str!("../prelude/Crypto/Ecdsa.cinch")),
     ("Crypto.Field25519.cinch", include_str!("../prelude/Crypto/Field25519.cinch")),
     ("Crypto.Ed25519.cinch", include_str!("../prelude/Crypto/Ed25519.cinch")),
     ("Crypto.X25519.cinch", include_str!("../prelude/Crypto/X25519.cinch")),
+    ("Crypto.MlKem.cinch", include_str!("../prelude/Crypto/MlKem.cinch")),
+    ("Crypto.MlDsa.cinch", include_str!("../prelude/Crypto/MlDsa.cinch")),
     ("Crypto.Rsa.cinch", include_str!("../prelude/Crypto/Rsa.cinch")),
     ("Crypto.Pkix.cinch", include_str!("../prelude/Crypto/Pkix.cinch")),
     ("Crypto.X509.cinch", include_str!("../prelude/Crypto/X509.cinch")),
@@ -694,6 +698,8 @@ fn tls_live_loopback_interop_with_go_124() {
     let ca1 = tmp_dir.join("srv1_ca.pem");
     let ca2 = tmp_dir.join("srv2_ca.pem");
     let ca3 = tmp_dir.join("srv3_ca.pem");
+    let ca4 = tmp_dir.join("srv4_ca.pem");
+    let ca5 = tmp_dir.join("srv5_ca.pem");
 
     let (mut srv1, p1, _) = spawn_go_peer(
         &go_bin,
@@ -707,18 +713,30 @@ fn tls_live_loopback_interop_with_go_124() {
         &go_bin,
         &["-mode=server", "-cert-type=rsa", "-ca-out", ca3.to_str().unwrap()],
     );
+    let (mut srv4, p4, _) = spawn_go_peer(
+        &go_bin,
+        &["-mode=server", "-cert-type=p384", "-curve=x25519mlkem768", "-alpn=h2", "-ca-out", ca4.to_str().unwrap()],
+    );
+    let (mut srv5, p5, _) = spawn_go_peer(
+        &go_bin,
+        &["-mode=server", "-cert-type=p384", "-curve=p384", "-alpn=http/1.1", "-ca-out", ca5.to_str().unwrap()],
+    );
 
     let ca1_pem = std::fs::read_to_string(&ca1).unwrap();
     let ca2_pem = std::fs::read_to_string(&ca2).unwrap();
     let ca3_pem = std::fs::read_to_string(&ca3).unwrap();
+    let ca4_pem = std::fs::read_to_string(&ca4).unwrap();
+    let ca5_pem = std::fs::read_to_string(&ca5).unwrap();
 
-    // --- Direction B: Go 1.24 crypto/tls Client -> Cinch Effect.Tls Server (3 live peers) ---
+    // --- Direction B: Go 1.24 crypto/tls Client -> Cinch Effect.Tls Server (4 live peers) ---
     let c1_chain = tmp_dir.join("cli1_chain.pem");
     let c1_key = tmp_dir.join("cli1_key.pem");
     let c2_chain = tmp_dir.join("cli2_chain.pem");
     let c2_key = tmp_dir.join("cli2_key.pem");
     let c3_chain = tmp_dir.join("cli3_chain.pem");
     let c3_key = tmp_dir.join("cli3_key.pem");
+    let c4_chain = tmp_dir.join("cli4_chain.pem");
+    let c4_key = tmp_dir.join("cli4_key.pem");
 
     let (mut cli1, cp1, mut r1) = spawn_go_peer(
         &go_bin,
@@ -741,6 +759,13 @@ fn tls_live_loopback_interop_with_go_124() {
             "-chain-out", c3_chain.to_str().unwrap(), "-key-out", c3_key.to_str().unwrap(),
         ],
     );
+    let (mut cli4, cp4, mut r4) = spawn_go_peer(
+        &go_bin,
+        &[
+            "-mode=client", "-cert-type=p384", "-sni=pqc.live.test", "-alpn=h2", "-curve=x25519mlkem768",
+            "-chain-out", c4_chain.to_str().unwrap(), "-key-out", c4_key.to_str().unwrap(),
+        ],
+    );
 
     let c1_chain_pem = std::fs::read_to_string(&c1_chain).unwrap();
     let c1_key_pem = std::fs::read_to_string(&c1_key).unwrap();
@@ -748,6 +773,8 @@ fn tls_live_loopback_interop_with_go_124() {
     let c2_key_pem = std::fs::read_to_string(&c2_key).unwrap();
     let c3_chain_pem = std::fs::read_to_string(&c3_chain).unwrap();
     let c3_key_pem = std::fs::read_to_string(&c3_key).unwrap();
+    let c4_chain_pem = std::fs::read_to_string(&c4_chain).unwrap();
+    let c4_key_pem = std::fs::read_to_string(&c4_key).unwrap();
 
     let main_src = format!(
         r#"-- | Live loopback TCP interop between Effect.Tls and Go 1.24 crypto/tls in both directions.
@@ -775,13 +802,13 @@ module Main where
   text b = case string-from-bytes b of Some s -> s; None -> ""
 
   -- | Run one live Cinch TLS 1.3 Client -> Go 1.24 TLS 1.3 Server loopback exchange.
-  run-cinch-client :: forall (r :: Region). using (io :: Io r) => Nat -> String -> List TlsCipherSuite -> List TlsCurve -> List String -> String -> String ->{{IO r}} Bool
-  run-cinch-client port ca-pem suites curves alpn want-alpn want-suite =
+  run-cinch-client-with :: forall (r :: Region). using (io :: Io r) => TlsConfig -> Nat -> String -> List TlsCipherSuite -> List TlsCurve -> List String -> String -> String ->{{IO r}} Bool
+  run-cinch-client-with base-cfg port ca-pem suites curves alpn want-alpn want-suite =
     let cfg = (tls-config-with-alpn alpn
       (tls-config-with-curves curves
         (tls-config-with-cipher-suites suites
           (tls-config-with-roots (pool-of ca-pem)
-            (tls-config-with-server-name "server.test" tls-config-default))))) in
+            (tls-config-with-server-name "server.test" base-cfg))))) in
     case tls-dial "127.0.0.1" port cfg of
       Err _ -> False
       Ok conn0 ->
@@ -799,6 +826,11 @@ module Main where
                 case tls-close conn2 of
                   Ok _ -> ok-msg
                   Err _ -> False
+
+  -- | Run one live Cinch TLS 1.3 Client -> Go 1.24 Server exchange using `tls-config-default`.
+  run-cinch-client :: forall (r :: Region). using (io :: Io r) => Nat -> String -> List TlsCipherSuite -> List TlsCurve -> List String -> String -> String ->{{IO r}} Bool
+  run-cinch-client port ca-pem suites curves alpn want-alpn want-suite =
+    run-cinch-client-with tls-config-default port ca-pem suites curves alpn want-alpn want-suite
 
   -- | Run one live Go 1.24 TLS 1.3 Client -> Cinch TLS 1.3 Server loopback exchange.
   run-cinch-server :: forall (r :: Region). using (io :: Io r) => Nat -> String -> String -> List TlsCipherSuite -> List TlsCurve -> List String -> String -> String ->{{IO r}} Bool
@@ -831,26 +863,36 @@ module Main where
     Nil -> 200
     Cons b rest -> if b then first-fail rest (i + 1) else i
 
-  -- | Run all 6 live TCP loopback interop scenarios under `IO r`.
+  -- | Run all 9 live TCP loopback interop scenarios under `IO r` (including X25519MLKEM768 & P-384).
   main :: Unit ->{{IO r}} Int
   main u = with (io = newIO ()) in
     let r0 = run-cinch-client {p1} {ca1_pem} [TlsAes128GcmSha256] [CurveX25519] ["h2", "http/1.1"] "h2" "TLS_AES_128_GCM_SHA256" in
     let r1 = run-cinch-client {p2} {ca2_pem} [TlsAes256GcmSha384] [CurveP256] ["h2", "http/1.1"] "http/1.1" "TLS_AES_256_GCM_SHA384" in
     let r2 = run-cinch-client {p3} {ca3_pem} [TlsChacha20Poly1305Sha256] [CurveX25519] Nil "" "TLS_CHACHA20_POLY1305_SHA256" in
-    let r3 = run-cinch-server {cp1} {c1_chain_pem} {c1_key_pem} [TlsAes128GcmSha256] [CurveX25519, CurveP256] ["h2", "http/1.1"] "server.test" "h2" in
+    let r3 = run-cinch-server {cp1} {c1_chain_pem} {c1_key_pem} [TlsAes128GcmSha256] [CurveX25519MlKem768, CurveX25519, CurveP256] ["h2", "http/1.1"] "server.test" "h2" in
     let r4 = run-cinch-server {cp2} {c2_chain_pem} {c2_key_pem} [TlsAes256GcmSha384] [CurveP256] ["http/1.1"] "ecdsa.live.test" "http/1.1" in
     let r5 = run-cinch-server {cp3} {c3_chain_pem} {c3_key_pem} [TlsChacha20Poly1305Sha256] [CurveX25519] Nil "rsa.live.test" "" in
-    first-fail [r0, r1, r2, r3, r4, r5] 0
+    -- 6: Cinch strict client (no 256-bit ECC!) -> Go 1.24 server over X25519MLKEM768 + P-384 chain!
+    let r6 = run-cinch-client-with tls-config-strict {p4} {ca4_pem} [TlsAes256GcmSha384] [CurveX25519MlKem768] ["h2"] "h2" "TLS_AES_256_GCM_SHA384" in
+    -- 7: Cinch strict client -> Go 1.24 server over P-384 ECDHE + P-384 chain!
+    let r7 = run-cinch-client-with tls-config-strict {p5} {ca5_pem} [TlsAes256GcmSha384] [CurveP384] ["http/1.1"] "http/1.1" "TLS_AES_256_GCM_SHA384" in
+    -- 8: Go 1.24 X25519MLKEM768-only client -> Cinch X25519MLKEM768-only server + P-384 chain!
+    let r8 = run-cinch-server {cp4} {c4_chain_pem} {c4_key_pem} [TlsAes256GcmSha384] [CurveX25519MlKem768] ["h2"] "pqc.live.test" "h2" in
+    first-fail [r0, r1, r2, r3, r4, r5, r6, r7, r8] 0
 "#,
         ca1_pem = lit(&ca1_pem),
         ca2_pem = lit(&ca2_pem),
         ca3_pem = lit(&ca3_pem),
+        ca4_pem = lit(&ca4_pem),
+        ca5_pem = lit(&ca5_pem),
         c1_chain_pem = lit(&c1_chain_pem),
         c1_key_pem = lit(&c1_key_pem),
         c2_chain_pem = lit(&c2_chain_pem),
         c2_key_pem = lit(&c2_key_pem),
         c3_chain_pem = lit(&c3_chain_pem),
         c3_key_pem = lit(&c3_key_pem),
+        c4_chain_pem = lit(&c4_chain_pem),
+        c4_key_pem = lit(&c4_key_pem),
     );
 
     let code = run_cinch("tls_live_go_interop", &main_src);
@@ -858,6 +900,8 @@ module Main where
     let s1 = srv1.wait().expect("wait go srv1");
     let s2 = srv2.wait().expect("wait go srv2");
     let s3 = srv3.wait().expect("wait go srv3");
+    let s4 = srv4.wait().expect("wait go srv4");
+    let s5 = srv5.wait().expect("wait go srv5");
 
     let mut out1 = String::new();
     let _ = r1.read_line(&mut out1);
@@ -865,21 +909,245 @@ module Main where
     let _ = r2.read_line(&mut out2);
     let mut out3 = String::new();
     let _ = r3.read_line(&mut out3);
+    let mut out4 = String::new();
+    let _ = r4.read_line(&mut out4);
 
     let g1 = cli1.wait().expect("wait go cli1");
     let g2 = cli2.wait().expect("wait go cli2");
     let g3 = cli3.wait().expect("wait go cli3");
+    let g4 = cli4.wait().expect("wait go cli4");
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 
-    assert_eq!(code, 200, "Cinch live interop exit status {code} (200 = all 6 passed)");
+    assert_eq!(code, 200, "Cinch live interop exit status {code} (200 = all 9 passed)");
     assert!(s1.success(), "Go server 1 (Ed25519/AES128/X25519) failed");
     assert!(s2.success(), "Go server 2 (ECDSA-P256-chain/AES256/P256) failed");
     assert!(s3.success(), "Go server 3 (RSA-PSS/ChaCha20/X25519) failed");
+    assert!(s4.success(), "Go server 4 (P384-chain/AES256/X25519MLKEM768) failed");
+    assert!(s5.success(), "Go server 5 (P384-chain/AES256/P384) failed");
     assert!(g1.success(), "Go client 1 (Ed25519/default MLKEM+X25519) failed: {out1:?}");
     assert!(g2.success(), "Go client 2 (ECDSA-P256-chain/P256/AES256) failed: {out2:?}");
     assert!(g3.success(), "Go client 3 (RSA-PSS/ChaCha20/X25519) failed: {out3:?}");
+    assert!(g4.success(), "Go client 4 (P384-chain/X25519MLKEM768/AES256) failed: {out4:?}");
     assert!(out1.contains("alpn=h2|suite=TLS_AES_128_GCM_SHA256"), "unexpected cli1 output: {out1:?}");
     assert!(out2.contains("alpn=http/1.1|suite=TLS_AES_256_GCM_SHA384"), "unexpected cli2 output: {out2:?}");
     assert!(out3.contains("suite=TLS_CHACHA20_POLY1305_SHA256"), "unexpected cli3 output: {out3:?}");
+    assert!(out4.contains("alpn=h2|suite=TLS_AES_256_GCM_SHA384"), "unexpected cli4 output: {out4:?}");
 }
+
+/// 5. Pure in-memory TLS 1.3 post-quantum & NSA Advisory matrix:
+///    - X25519MLKEM768 (0x11EC), SecP384r1MLKEM1024 (0x11ED), pure ML-KEM-768 (0x0201),
+///      pure ML-KEM-1024 (0x0202), P-384 (0x0018), and HRR fallback to SecP384r1MLKEM1024.
+///    - ML-DSA-44/65/87 and P-384 X.509 certificate chains in TLS 1.3.
+///    - `tls-config-strict`, `tls-config-pqc`, and `tls-config-disable-ecc256` / `FeatureEcc256` enforcement.
+#[test]
+fn tls_pqc_mldsa_p384_and_nsa_advisory_policies() {
+    let f = fixture();
+    let certs = f["certs"].as_array().unwrap();
+    let ed = certs.iter().find(|c| c["name"] == "ed25519").unwrap();
+
+    let main_src = format!(
+        r#"-- | TLS 1.3 PQC (X25519MLKEM768, SecP384r1MLKEM1024, ML-KEM-768/1024, ML-DSA-44/65/87),
+-- P-384, and NSA Advisory policy enforcement suite.
+module Main where
+  import Crypto.MlDsa
+  import Crypto.P384
+  import Crypto.Pkix
+  import Crypto.Tls
+  import Crypto.X509
+  import Data.Bool
+  import Data.Bytes
+  import Data.Int
+  import Data.List
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Text.Sha256
+
+  -- | Fixed timestamp inside all generated test certificates.
+  valid-now :: I64
+  valid-now = 1700003600
+
+  -- | Deterministic 32-byte seed.
+  seed32 :: Nat -> Bytes
+  seed32 tag =
+    let b = bytes-new 32 in
+    let u0 = bytes-set b 0 (nat-rem tag 256) in
+    let u1 = bytes-set b 1 91 in
+    sha256-sum b
+
+  -- | Deterministic 48-byte non-zero P-384 scalar.
+  p384-seed :: Nat -> Bytes
+  p384-seed tag =
+    let b = bytes-new 48 in
+    let u = bytes-set b 47 (nat-rem tag 256) in
+    let u2 = bytes-set b 13 77 in
+    b
+
+  -- | Build a 2-cert (Root CA -> Server Leaf) chain for arbitrary key pairs.
+  build-chain :: String -> PrivateKey -> PrivateKey -> Result X509Error (CertPool, TlsCertificate)
+  build-chain host root-priv leaf-priv =
+    let t0 = (1700000000 :: I64) in
+    let t2 = (1700086400 :: I64) in
+    let rsub = pkix-with-common-name pkix-name-empty (string-concat "Root " host) in
+    let rtmpl = template-with-key-usage (template-with-ca (cert-template-new 1 rsub t0 t2) True) key-usage-cert-sign in
+    case create-certificate rtmpl None (public-key-of root-priv) root-priv of
+      Err e -> Err e
+      Ok rder -> case parse-certificate rder of
+        Err e -> Err e
+        Ok rcert ->
+          let lsub = pkix-with-common-name pkix-name-empty host in
+          let ltmpl = template-with-dns-names (template-with-ext-key-usage (template-with-key-usage (cert-template-new 2 lsub t0 t2) key-usage-digital-signature) [ExtKeyUsageServerAuth]) [host] in
+          case create-certificate ltmpl (Some rcert) (public-key-of leaf-priv) root-priv of
+            Err e -> Err e
+            Ok lder -> case parse-certificate lder of
+              Err e -> Err e
+              Ok lcert -> Ok (cert-pool-add cert-pool-new rcert, tls-certificate [lcert] leaf-priv)
+
+  -- | Drive a TLS 1.3 handshake to completion in memory.
+  drive :: TlsClient -> TlsServer -> Bytes -> Nat -> Result TlsError (TlsClient, TlsServer)
+  drive cli srv to-srv fuel =
+    if fuel == 0 then Err (TlsProtocolError AlertInternalError "handshake loop exceeded fuel")
+    else case tls-server-feed srv to-srv of
+      Err e -> Err e
+      Ok sout ->
+        let srv1 = tls-out-state sout in
+        let to-cli = tls-out-wire sout in
+        if bytes-len to-cli == 0 then
+          if tls-state-handshake-complete (tls-client-state cli) && tls-state-handshake-complete (tls-server-state srv1) then Ok (cli, srv1)
+          else Err (TlsProtocolError AlertInternalError "stalled")
+        else case tls-client-feed cli to-cli of
+          Err e -> Err e
+          Ok cout ->
+            let cli1 = tls-out-state cout in
+            let next-srv = tls-out-wire cout in
+            if bytes-len next-srv == 0 then
+              if tls-state-handshake-complete (tls-client-state cli1) && tls-state-handshake-complete (tls-server-state srv1) then Ok (cli1, srv1)
+              else Err (TlsProtocolError AlertInternalError "stalled after client")
+            else drive cli1 srv1 next-srv (fuel - 1)
+
+  -- | Run a handshake + bidirectional app-data echo between `cli-cfg` and `srv-cfg`.
+  run-hs :: TlsConfig -> TlsConfig -> Nat -> Result TlsError Bool
+  run-hs cli-cfg srv-cfg tag =
+    case (tls-client-start cli-cfg (seed32 tag), tls-server-new srv-cfg (seed32 (tag + 100))) of
+      (Err e, _) -> Err e
+      (_, Err e) -> Err e
+      (Ok (cli0, ch), Ok srv0) -> case drive cli0 srv0 ch 6 of
+        Err e -> Err e
+        Ok (cli1, srv1) ->
+          let msg = string-to-bytes "pqc-tls13-payload-check" in
+          case tls-client-send cli1 msg of
+            Err e -> Err e
+            Ok (cli2, w1) -> case tls-server-feed srv1 w1 of
+              Err e -> Err e
+              Ok so ->
+                if not (eq-i64 (bytes-compare (tls-out-data so) msg) 0) then Ok False
+                else case tls-server-send (tls-out-state so) (string-to-bytes "pqc-ack") of
+                  Err e -> Err e
+                  Ok (_, w2) -> case tls-client-feed cli2 w2 of
+                    Err e -> Err e
+                    Ok co -> Ok (eq-i64 (bytes-compare (tls-out-data co) (string-to-bytes "pqc-ack")) 0)
+
+  -- | Return True when Result is `Ok True`.
+  is-ok-true :: Result TlsError Bool -> Bool
+  is-ok-true r = case r of
+    Ok True -> True
+    _ -> False
+
+  -- | Return True when Result is `Err (TlsCertVerifyFailed (X509PolicyViolation _))`.
+  is-policy-err :: Result TlsError Bool -> Bool
+  is-policy-err r = case r of
+    Err (TlsCertVerifyFailed (X509PolicyViolation _)) -> True
+    _ -> False
+
+  -- | Return True when Result is `Err TlsNoCommonSignatureScheme`.
+  is-no-sig-err :: Result TlsError Bool -> Bool
+  is-no-sig-err r = case r of
+    Err TlsNoCommonSignatureScheme -> True
+    _ -> False
+
+  -- | Load a `CertPool` from PEM text.
+  pool-from-pem :: Bytes -> CertPool
+  pool-from-pem pem = case cert-pool-append-pem cert-pool-new pem of (p, _) -> p
+
+  -- | Ed25519 reference fixtures from Go 1.24.
+  ed-root :: Bytes
+  ed-root = string-to-bytes {ed_root}
+
+  -- | Ed25519 leaf chain PEM.
+  ed-chain :: Bytes
+  ed-chain = string-to-bytes {ed_chain}
+
+  -- | Ed25519 leaf key PEM.
+  ed-key :: Bytes
+  ed-key = string-to-bytes {ed_key}
+
+  -- | Return 200 when all checks pass, or the 0-based index of the first failing check.
+  first-fail :: List Bool -> Int -> Int
+  first-fail xs i = case xs of
+    Nil -> 200
+    Cons b rest -> if b then first-fail rest (i + 1) else i
+
+  -- | Run the full TLS 1.3 PQC, ML-DSA, P-384, and NSA Advisory policy test matrix.
+  main :: Int
+  main =
+    case (mldsa-key-from-seed MlDsa87 (seed32 1), mldsa-key-from-seed MlDsa65 (seed32 2), mldsa-key-from-seed MlDsa44 (seed32 3), p384-private-key (p384-seed 4), p384-private-key (p384-seed 5), tls-load-x509-key-pair ed-chain ed-key) of
+      (Ok k87, Ok k65, Ok k44, Ok kp384r, Ok kp384l, Ok ed-cert) ->
+        let ed-priv = tls-certificate-key ed-cert in
+        case (build-chain "mldsa65.test" (PrivMlDsa k87) (PrivMlDsa k65),
+              build-chain "mldsa44.test" (PrivMlDsa k65) (PrivMlDsa k44),
+              build-chain "p384.test" (PrivP384 kp384r) (PrivP384 kp384l),
+              build-chain "edroot-p384.test" ed-priv (PrivP384 kp384l),
+              build-chain "p384root-mldsa.test" (PrivP384 kp384r) (PrivMlDsa k65)) of
+          (Ok (p65, c65), Ok (p44, c44), Ok (pp384, cp384), Ok (ped-p384, ced-p384), Ok (pp384-mldsa, cp384-mldsa)) ->
+            let mk-cli = (\base host pool curves -> tls-config-with-now valid-now (tls-config-with-curves curves (tls-config-with-roots pool (tls-config-with-server-name host base)))) in
+            let mk-srv = (\base cert curves -> tls-config-with-curves curves (tls-config-with-certificate cert base)) in
+            -- 0: X25519MLKEM768 (0x11EC) + ML-DSA-65 under tls-config-default
+            let t0 = is-ok-true (run-hs (mk-cli tls-config-default "mldsa65.test" p65 [CurveX25519MlKem768]) (mk-srv tls-config-default c65 [CurveX25519MlKem768]) 10) in
+            -- 1: SecP384r1MLKEM1024 (0x11ED) + ML-DSA-44 under tls-config-strict
+            let t1 = is-ok-true (run-hs (mk-cli tls-config-strict "mldsa44.test" p44 [CurveSecP384r1MlKem1024]) (mk-srv tls-config-strict c44 [CurveSecP384r1MlKem1024]) 11) in
+            -- 2: Pure ML-KEM-768 (0x0201) + ML-DSA-65 under tls-config-pqc
+            let t2 = is-ok-true (run-hs (mk-cli tls-config-pqc "mldsa65.test" p65 [CurveMlKem768]) (mk-srv tls-config-pqc c65 [CurveMlKem768]) 12) in
+            -- 3: Pure ML-KEM-1024 (0x0202) + ML-DSA-65 under tls-config-pqc (CNSA 2.0 default!)
+            let t3 = is-ok-true (run-hs (tls-config-with-now valid-now (tls-config-with-roots p65 (tls-config-with-server-name "mldsa65.test" tls-config-pqc))) (tls-config-with-certificate c65 tls-config-pqc) 13) in
+            -- 4: P-384 ECDHE (0x0018) + P-384 cert chain under tls-config-strict
+            let t4 = is-ok-true (run-hs (mk-cli tls-config-strict "p384.test" pp384 [CurveP384]) (mk-srv tls-config-strict cp384 [CurveP384]) 14) in
+            -- 5: HelloRetryRequest from X25519MLKEM768 -> SecP384r1MLKEM1024!
+            let t5 = is-ok-true (run-hs (mk-cli tls-config-strict "mldsa65.test" p65 [CurveX25519MlKem768, CurveSecP384r1MlKem1024]) (mk-srv tls-config-strict c65 [CurveSecP384r1MlKem1024]) 15) in
+            -- 6: tls-config-strict defense-in-depth: rejects Ed25519 leaf at ClientHello (TlsNoCommonSignatureScheme)
+            -- AND rejects P-384 leaf signed by Ed25519 trust anchor at cert verification (X509PolicyViolation)!
+            let t6a = is-no-sig-err (run-hs (tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem ed-root) (tls-config-with-server-name "ed25519.test" tls-config-strict))) (tls-config-with-certificate ed-cert tls-config-default) 16) in
+            let t6b = is-policy-err (run-hs (tls-config-with-now valid-now (tls-config-with-roots ped-p384 (tls-config-with-server-name "edroot-p384.test" tls-config-strict))) (tls-config-with-certificate ced-p384 tls-config-default) 22) in
+            -- 7: tls-config-strict REJECTS standalone X25519-only server with TlsNoCommonCurve!
+            let t7 = (case run-hs (tls-config-with-now valid-now (tls-config-with-roots pp384 (tls-config-with-server-name "p384.test" tls-config-strict))) (mk-srv tls-config-default cp384 [CurveX25519]) 17 of
+              Err TlsNoCommonCurve -> True
+              _ -> False) in
+            -- 8: tls-config-pqc defense-in-depth: rejects P-384 leaf at ClientHello (TlsNoCommonSignatureScheme)
+            -- AND rejects ML-DSA-65 leaf signed by P-384 trust anchor at cert verification (X509PolicyViolation)!
+            let t8a = is-no-sig-err (run-hs (mk-cli tls-config-pqc "p384.test" pp384 [CurveSecP384r1MlKem1024]) (mk-srv tls-config-default cp384 [CurveSecP384r1MlKem1024]) 18) in
+            let t8b = is-policy-err (run-hs (mk-cli tls-config-pqc "p384root-mldsa.test" pp384-mldsa [CurveSecP384r1MlKem1024]) (mk-srv tls-config-default cp384-mldsa [CurveSecP384r1MlKem1024]) 23) in
+            -- 9: tls-config-disable-feature FeatureEcc256 rejects Ed25519 leaf, Ed25519 trust anchor, & X25519-only server, while allowing X25519MLKEM768 + P-384!
+            let no256 = tls-config-disable-feature FeatureEcc256 tls-config-default in
+            let t9a = is-ok-true (run-hs (tls-config-with-now valid-now (tls-config-with-roots pp384 (tls-config-with-server-name "p384.test" no256))) (tls-config-with-certificate cp384 tls-config-default) 19) in
+            let t9b = is-no-sig-err (run-hs (tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem ed-root) (tls-config-with-server-name "ed25519.test" no256))) (tls-config-with-certificate ed-cert tls-config-default) 20) in
+            let t9c = is-policy-err (run-hs (tls-config-with-now valid-now (tls-config-with-roots ped-p384 (tls-config-with-server-name "edroot-p384.test" no256))) (tls-config-with-certificate ced-p384 tls-config-default) 24) in
+            let t9d = (case run-hs (tls-config-with-now valid-now (tls-config-with-roots pp384 (tls-config-with-server-name "p384.test" no256))) (mk-srv tls-config-default cp384 [CurveX25519]) 21 of
+              Err TlsNoCommonCurve -> True
+              _ -> False) in
+            first-fail [t0, t1, t2, t3, t4, t5, t6a && t6b, t7, t8a && t8b, t9a && t9b && t9c && t9d] 0
+          _ -> 98
+      _ -> 99
+"#,
+        ed_root = lit(ed["root_pem"].as_str().unwrap()),
+        ed_chain = lit(ed["chain_pem"].as_str().unwrap()),
+        ed_key = lit(ed["key_pem"].as_str().unwrap()),
+    );
+
+    let code = run_cinch("tls_pqc_nsa_policy", &main_src);
+    assert_eq!(
+        code, 200,
+        "tls_pqc_nsa_policy: exit status {code} is first failing check (200 = all 10 passed)"
+    );
+}
+

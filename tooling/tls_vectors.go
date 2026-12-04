@@ -273,6 +273,12 @@ func makeKey(kind string, rng io.Reader) (crypto.Signer, crypto.PublicKey) {
 			panic(err)
 		}
 		return priv, &priv.PublicKey
+	case "p384":
+		priv, err := ecdsa.GenerateKey(elliptic.P384(), rng)
+		if err != nil {
+			panic(err)
+		}
+		return priv, &priv.PublicKey
 	case "rsa":
 		priv, err := rsa.GenerateKey(rng, 2048)
 		if err != nil {
@@ -505,9 +511,24 @@ func generateVectors() {
 	}
 }
 
-func runLiveServer(certType, alpnCSV, caOutPath string) {
+func parseCurvePref(curveName string) []tls.CurveID {
+	switch curveName {
+	case "x25519":
+		return []tls.CurveID{tls.X25519}
+	case "p256":
+		return []tls.CurveID{tls.CurveP256}
+	case "p384":
+		return []tls.CurveID{tls.CurveP384}
+	case "x25519mlkem768":
+		return []tls.CurveID{tls.X25519MLKEM768}
+	default:
+		return nil
+	}
+}
+
+func runLiveServer(certType, alpnCSV, curveName, caOutPath string) {
 	now := time.Now().UTC()
-	fix := makeCertChain("live-srv", certType, "server.test", certType == "ecdsa", now.Add(-time.Hour), now.Add(24*time.Hour), rand.Reader)
+	fix := makeCertChain("live-srv", certType, "server.test", certType == "ecdsa" || certType == "p384", now.Add(-time.Hour), now.Add(24*time.Hour), rand.Reader)
 	if caOutPath != "" {
 		if err := os.WriteFile(caOutPath, []byte(fix.RootPem), 0600); err != nil {
 			panic(err)
@@ -529,10 +550,11 @@ func runLiveServer(certType, alpnCSV, caOutPath string) {
 	}
 
 	cfg := &tls.Config{
-		MinVersion:   tls.VersionTLS13,
-		MaxVersion:   tls.VersionTLS13,
-		Certificates: []tls.Certificate{tlsCert},
-		NextProtos:   nextProtos,
+		MinVersion:       tls.VersionTLS13,
+		MaxVersion:       tls.VersionTLS13,
+		Certificates:     []tls.Certificate{tlsCert},
+		NextProtos:       nextProtos,
+		CurvePreferences: parseCurvePref(curveName),
 	}
 
 	ln, err := tls.Listen("tcp", "127.0.0.1:0", cfg)
@@ -618,13 +640,7 @@ func runLiveClient(certType, sni, alpnCSV, curveName, rootOut, chainOut, keyOut 
 		}
 	}
 
-	var curves []tls.CurveID
-	switch curveName {
-	case "x25519":
-		curves = []tls.CurveID{tls.X25519}
-	case "p256":
-		curves = []tls.CurveID{tls.CurveP256}
-	}
+	curves := parseCurvePref(curveName)
 
 	// Listen on raw TCP so Cinch (which has client TCP connect) connects to us,
 	// then run Go's tls.Client over the accepted TCP stream while Cinch runs tls-server!
@@ -692,10 +708,10 @@ func runLiveClient(certType, sni, alpnCSV, curveName, rootOut, chainOut, keyOut 
 
 func main() {
 	mode := flag.String("mode", "vectors", "vectors | server | client")
-	certType := flag.String("cert-type", "ed25519", "ed25519 | ecdsa | rsa")
+	certType := flag.String("cert-type", "ed25519", "ed25519 | ecdsa | p384 | rsa")
 	alpn := flag.String("alpn", "", "comma-separated ALPN protocols")
 	sni := flag.String("sni", "server.test", "SNI hostname for client mode")
-	curve := flag.String("curve", "", "curve preference for client mode: x25519 | p256 | empty(default)")
+	curve := flag.String("curve", "", "curve preference: x25519 | p256 | p384 | x25519mlkem768 | empty(default)")
 	caOut := flag.String("ca-out", "", "path to write root CA PEM")
 	chainOut := flag.String("chain-out", "", "path to write server cert chain PEM")
 	keyOut := flag.String("key-out", "", "path to write server private key PEM")
@@ -705,7 +721,7 @@ func main() {
 	case "vectors":
 		generateVectors()
 	case "server":
-		runLiveServer(*certType, *alpn, *caOut)
+		runLiveServer(*certType, *alpn, *curve, *caOut)
 	case "client":
 		runLiveClient(*certType, *sni, *alpn, *curve, *caOut, *chainOut, *keyOut)
 	default:

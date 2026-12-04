@@ -2725,8 +2725,9 @@ fn finalize_fn(
     let body = lower(&body, cx);
     cx.finish()?;
     let mut hints = hints;
-    if has_ev {
+    if has_ev && hints.inline != Some(crate::core::InlineHint::Never) {
         hints.inline = Some(crate::core::InlineHint::Never);
+        meta.ev_noinline = true;
     }
     let definition = FnDef {
         id,
@@ -17829,6 +17830,7 @@ fn shifted_meta(meta: &crate::core::FnMeta, k: usize) -> crate::core::FnMeta {
             .collect(),
         pure: meta.pure,
         prim_body: meta.prim_body,
+        ev_noinline: meta.ev_noinline,
         contract: crate::core::FnContract {
             params: meta.contract.params.iter().skip(k).cloned().collect(),
             ..meta.contract.clone()

@@ -73,13 +73,28 @@ fn builtin(name: &str) -> bool {
     crate::types::Scalar::parse(name).is_some()
         || matches!(name, "True" | "False" | "Unit" | "Nat" | "Int" | "Bool" | "Bytes" | "String" | "Type" | "Effect" | "Prop" | "b.decide" | "b.Yes" | "b.No")
 }
-fn bounded(value: &J, depth: usize) -> R<()> {
-    if depth > 256 { return Err(err("syntax nesting exceeds 256")) }
-    match value {
-        J::Arr(v) => for child in v { bounded(child, depth + 1)?; },
-        J::Obj(v) => for child in v.values() { bounded(child, depth + 1)?; },
-        J::Null | J::Num(_) | J::Str(_) | J::Bool(_) => {},
-        _ => return Err(err("non-JSON native syntax")),
+const MAX_WIRE_DEPTH: usize = 1024;
+
+fn bounded(value: &J, start_depth: usize) -> R<()> {
+    let mut stack = vec![(value, start_depth)];
+    while let Some((cur, depth)) = stack.pop() {
+        if depth > MAX_WIRE_DEPTH {
+            return Err(err(&format!("syntax nesting exceeds {MAX_WIRE_DEPTH}")));
+        }
+        match cur {
+            J::Arr(v) => {
+                for child in v {
+                    stack.push((child, depth + 1));
+                }
+            }
+            J::Obj(v) => {
+                for child in v.values() {
+                    stack.push((child, depth + 1));
+                }
+            }
+            J::Null | J::Num(_) | J::Str(_) | J::Bool(_) => {}
+            _ => return Err(err("non-JSON native syntax")),
+        }
     }
     Ok(())
 }
@@ -97,6 +112,15 @@ fn unspine<'a>(value: &'a J, tag: &str, end: &str) -> R<Vec<&'a J>> {
             _ => return Err(err("invalid argument spine")),
         }
     }
+}
+/// Decode either a canonical flat JSON array `[item, ...]` (O(1) depth) or a
+/// legacy right-nested cons-spine `[tag, head, tail]` / `[end]`.
+fn unspine_or_flat<'a>(value: &'a J, tag: &str, end: &str) -> R<Vec<&'a J>> {
+    let items = array(value)?;
+    if matches!(items.first(), Some(J::Str(s)) if s == tag || s == end) {
+        return unspine(value, tag, end);
+    }
+    Ok(items.iter().collect())
 }
 const NONZERO_REFINEMENT: &str = "i.Algebra$2eArithmetic$2eNonZero";
 
@@ -315,14 +339,14 @@ impl Encoder<'_> {
         Ok(match pattern {
             Pat::Var(n, _) => { local(&n.text)?; if locals.contains(&n.text) { return Err(err("duplicate pattern binder")); } locals.push(n.text.clone()); node("PVar", [(&n.text).into()]) },
             Pat::Wild(_) => node("PWild", []),
-            Pat::Unit(_) => node("PTuple", [node("PArgsEnd", [])]),
+            Pat::Unit(_) => node("PTuple", [J::Arr(Vec::new())]),
             Pat::Int(v, _) => node("PLitInt", [v.into()]),
             Pat::Str(v, _) => node("PLitStr", [v.into()]),
             Pat::Sym(v, _) => node("PLitSym", [v.into()]),
             Pat::Con(p, args, _) => node("PCon", [self.global(RefKind::Value, p)?.into(), spine("PArg", "PArgsEnd", args.iter().map(|p| self.pat(p, locals)).collect::<R<Vec<_>>>()?)]),
             Pat::As(n, p, _) => { local(&n.text)?; if locals.contains(&n.text) { return Err(err("duplicate pattern binder")); } locals.push(n.text.clone()); node("PAs", [(&n.text).into(), self.pat(p, locals)?]) },
-            Pat::Tuple(args, _) => node("PTuple", [spine("PArg", "PArgsEnd", args.iter().map(|p| self.pat(p, locals)).collect::<R<Vec<_>>>()?)]),
-            Pat::List(args, _) => node("PList", [spine("PArg", "PArgsEnd", args.iter().map(|p| self.pat(p, locals)).collect::<R<Vec<_>>>()?)]),
+            Pat::Tuple(args, _) => node("PTuple", [J::Arr(args.iter().map(|p| self.pat(p, locals)).collect::<R<Vec<_>>>()?)]),
+            Pat::List(args, _) => node("PList", [J::Arr(args.iter().map(|p| self.pat(p, locals)).collect::<R<Vec<_>>>()?)]),
             Pat::Cons(a, b, _) => node("PCons", [self.pat(a, locals)?, self.pat(b, locals)?]),
             Pat::Record(_, _, _) => return Err(err("unsupported record pattern")),
         })
@@ -358,21 +382,21 @@ impl Encoder<'_> {
             },
             Term::If { cond, then, els, cond_attrs, then_attrs, else_attrs, .. } if cond_attrs.is_empty() && then_attrs.is_empty() && else_attrs.is_empty() => node("EIf", [self.term(cond, locals)?, self.term(then, locals)?, self.term(els, locals)?]),
             Term::Case(subject, alts, _) => {
-                let mut rest = node("EAltsEnd", []);
-                for alt in alts.iter().rev() {
+                let mut rows = Vec::with_capacity(alts.len());
+                for alt in alts {
                     if !alt.attrs.is_empty() || !alt.guard_attrs.is_empty() { return Err(err("unsupported alternative attributes")); }
                     let mut bound = Vec::new();
                     let pattern = self.pat(&alt.pat, &mut bound)?;
                     bound.extend_from_slice(locals);
                     let body = self.term(&alt.body, &bound)?;
                     let body = match &alt.guard { Some(g) => node("EGuarded", [self.term(g, &bound)?, body]), None => body };
-                    rest = node("EAlt", [pattern, body, rest]);
+                    rows.push(node("EAlt", [pattern, body]));
                 }
-                node("ECase", [self.term(subject, locals)?, rest])
+                node("ECase", [self.term(subject, locals)?, J::Arr(rows)])
             },
             Term::Ann(value, ty, _) => node("EAnn", [self.term(value, locals)?, self.ty(ty)?]),
             Term::Neg(value, _) => node("ENeg", [self.term(value, locals)?]),
-            Term::Tuple(values, _) | Term::List(values, _) => node(if matches!(term, Term::Tuple(..)) { "ETuple" } else { "EList" }, [spine("EArg", "EArgsEnd", values.iter().map(|v| self.term(v, locals)).collect::<R<Vec<_>>>()?)]),
+            Term::Tuple(values, _) | Term::List(values, _) => node(if matches!(term, Term::Tuple(..)) { "ETuple" } else { "EList" }, [J::Arr(values.iter().map(|v| self.term(v, locals)).collect::<R<Vec<_>>>()?)]),
             Term::Infix(values, ops, _) if values.len() == ops.len() + 1 => {
                 let mut values = values.iter();
                 let mut result = self.term(values.next().ok_or_else(|| err("empty infix term"))?, locals)?;
@@ -381,9 +405,9 @@ impl Encoder<'_> {
             },
             Term::Proj(value, field, _) => node("EProject", [self.term(value, locals)?, field.text.as_str().into()]),
             Term::Record(p, fields, _) => {
-                let mut rest = node("EArgsEnd", []);
-                for (label, value) in fields.iter().rev() { rest = node("ERecordField", [local(&label.text)?.into(), self.term(value, locals)?, rest]); }
-                node("ERecord", [self.global(RefKind::Value, p)?.into(), rest])
+                let mut rows = Vec::with_capacity(fields.len());
+                for (label, value) in fields { rows.push(node("ERecordField", [local(&label.text)?.into(), self.term(value, locals)?])); }
+                node("ERecord", [self.global(RefKind::Value, p)?.into(), J::Arr(rows)])
             },
             _ => return Err(err("unsupported native source expression")),
         })
@@ -414,10 +438,10 @@ impl Encoder<'_> {
         let mut rows = Vec::new();
         for decl in decls {
             match decl {
-                ast::LocalDecl::Sig { name, ty, .. } => rows.push(("ELocalSignature", vec![local(&name.text)?.into(), self.ty(ty)?])),
+                ast::LocalDecl::Sig { name, ty, .. } => rows.push(node("ELocalSignature", [local(&name.text)?.into(), self.ty(ty)?])),
                 ast::LocalDecl::Eq { name, pats, body, .. } => {
                     let value = if pats.is_empty() { self.term(body, &bound)? } else { self.lambda(pats, body, &bound)? };
-                    rows.push(("ELocalStrict", vec![node("PVar", [local(&name.text)?.into()]), value]));
+                    rows.push(node("ELocalStrict", [node("PVar", [local(&name.text)?.into()]), value]));
                     if !recursive { bound.push(name.text.clone()); }
                 },
                 ast::LocalDecl::Bind { pat, body, .. } | ast::LocalDecl::Lazy { pat, body, .. } => {
@@ -426,14 +450,13 @@ impl Encoder<'_> {
                     let pattern = self.pat(pat, &mut bindings)?;
                     if matches!(decl, ast::LocalDecl::Lazy { .. }) {
                         let Pat::Var(n, _) = pat else { return Err(err("memo pattern is not a variable")) };
-                        rows.push(("ELocalMemo", vec![local(&n.text)?.into(), value]));
-                    } else { rows.push(("ELocalStrict", vec![pattern, value])); }
+                        rows.push(node("ELocalMemo", [local(&n.text)?.into(), value]));
+                    } else { rows.push(node("ELocalStrict", [pattern, value])); }
                     bound.extend(bindings);
                 },
             }
         }
-        let result = rows.into_iter().rev().fold(node("ELocalEnd", []), |rest, (tag, mut fields)| { fields.push(rest); node(tag, fields) });
-        Ok((result, bound))
+        Ok((J::Arr(rows), bound))
     }
     fn clauses(&self, equations: &[&ast::Equation]) -> R<J> {
         let mut clauses = Vec::new();
@@ -950,7 +973,7 @@ fn pattern(value: &J, bound: &mut BTreeSet<String>) -> R<()> {
         ("PLitStr" | "PLitSym", [literal]) => { text(literal)?; },
         ("PLitChar", [literal]) => { if text(literal)?.chars().count() != 1 { return Err(err("invalid character pattern")); } },
         ("PTuple" | "PList", [args]) => {
-            for arg in unspine(args, "PArg", "PArgsEnd")? { pattern(arg, bound)?; }
+            for arg in unspine_or_flat(args, "PArg", "PArgsEnd")? { pattern(arg, bound)?; }
         },
         ("PCon", [ctor, args]) => { global_name(ctor)?; for arg in unspine(args, "PArg", "PArgsEnd")? { pattern(arg, bound)?; } },
         ("PAs", [label, body]) => {
@@ -1009,7 +1032,7 @@ fn expression(value: &J, bound: &BTreeSet<String>) -> R<()> {
         ("EBin", [operator, a, b]) => { global_name(operator)?; expression(a, bound)?; expression(b, bound)?; },
         ("ECon", [ctor, args]) => { global_name(ctor)?; for arg in unspine(args, "EArg", "EArgsEnd")? { expression(arg, bound)?; } },
         ("ETuple" | "EList" | "ERange" | "EMap", [args]) => {
-            let arguments = unspine(args, "EArg", "EArgsEnd")?;
+            let arguments = unspine_or_flat(args, "EArg", "EArgsEnd")?;
             let tag = parts(value)?.0;
             if tag == "ERange" && !matches!(arguments.len(), 2 | 3) { return Err(err("invalid range arity")); }
             if tag == "EMap" && arguments.len() % 2 != 0 { return Err(err("invalid map arity")); }
@@ -1017,26 +1040,49 @@ fn expression(value: &J, bound: &BTreeSet<String>) -> R<()> {
         },
         ("ECase", [subject, alternatives]) => {
             expression(subject, bound)?;
-            let mut cursor = alternatives;
-            loop {
-                match parts(cursor)? {
-                    ("EAltsEnd", []) => break,
-                    ("EAlt", [pat, body, rest]) => {
-                        let mut locals = BTreeSet::new(); pattern(pat, &mut locals)?;
-                        locals.extend(bound.iter().cloned()); expression(body, &locals)?; cursor = rest;
-                    },
-                    _ => return Err(err("invalid case alternatives")),
+            let items = array(alternatives)?;
+            if matches!(items.first(), Some(J::Str(s)) if s == "EAlt" || s == "EAltsEnd") {
+                let mut cursor = alternatives;
+                loop {
+                    match parts(cursor)? {
+                        ("EAltsEnd", []) => break,
+                        ("EAlt", [pat, body, rest]) => {
+                            let mut locals = BTreeSet::new(); pattern(pat, &mut locals)?;
+                            locals.extend(bound.iter().cloned()); expression(body, &locals)?; cursor = rest;
+                        },
+                        _ => return Err(err("invalid case alternatives")),
+                    }
+                }
+            } else {
+                for alt in items {
+                    match parts(alt)? {
+                        ("EAlt", [pat, body]) => {
+                            let mut locals = BTreeSet::new(); pattern(pat, &mut locals)?;
+                            locals.extend(bound.iter().cloned()); expression(body, &locals)?;
+                        },
+                        _ => return Err(err("invalid case alternatives")),
+                    }
                 }
             }
         },
         ("ELet", [bindings, body]) => {
             let mut scope = bound.clone();
-            let mut cursor = bindings;
-            loop {
-                match parts(cursor)? {
-                    ("EBindingsEnd", []) => break,
-                    ("EBinding", [label, value, rest]) => { expression(value, &scope)?; scope.insert(local(text(label)?)?.into()); cursor = rest; },
-                    _ => return Err(err("invalid let binding")),
+            let items = array(bindings)?;
+            if matches!(items.first(), Some(J::Str(s)) if s == "EBinding" || s == "EBindingsEnd") {
+                let mut cursor = bindings;
+                loop {
+                    match parts(cursor)? {
+                        ("EBindingsEnd", []) => break,
+                        ("EBinding", [label, value, rest]) => { expression(value, &scope)?; scope.insert(local(text(label)?)?.into()); cursor = rest; },
+                        _ => return Err(err("invalid let binding")),
+                    }
+                }
+            } else {
+                for row in items {
+                    match parts(row)? {
+                        ("EBinding", [label, value]) => { expression(value, &scope)?; scope.insert(local(text(label)?)?.into()); },
+                        _ => return Err(err("invalid let binding")),
+                    }
                 }
             }
             expression(body, &scope)?;
@@ -1048,17 +1094,31 @@ fn expression(value: &J, bound: &BTreeSet<String>) -> R<()> {
         ("EProject", [value, label]) => { expression(value, bound)?; local(text(label)?)?; },
         ("ERecord", [ctor, fields]) => {
             global_name(ctor)?;
-            let mut cursor = fields;
+            let items = array(fields)?;
             let mut seen = BTreeSet::new();
-            loop {
-                match parts(cursor)? {
-                    ("EArgsEnd", []) => break,
-                    ("ERecordField", [label, value, rest]) => {
-                        let label = local(text(label)?)?;
-                        if !seen.insert(label) { return Err(err("duplicate record field")); }
-                        expression(value, bound)?; cursor = rest;
-                    },
-                    _ => return Err(err("invalid record field")),
+            if matches!(items.first(), Some(J::Str(s)) if s == "ERecordField" || s == "EArgsEnd") {
+                let mut cursor = fields;
+                loop {
+                    match parts(cursor)? {
+                        ("EArgsEnd", []) => break,
+                        ("ERecordField", [label, value, rest]) => {
+                            let label = local(text(label)?)?;
+                            if !seen.insert(label) { return Err(err("duplicate record field")); }
+                            expression(value, bound)?; cursor = rest;
+                        },
+                        _ => return Err(err("invalid record field")),
+                    }
+                }
+            } else {
+                for row in items {
+                    match parts(row)? {
+                        ("ERecordField", [label, value]) => {
+                            let label = local(text(label)?)?;
+                            if !seen.insert(label) { return Err(err("duplicate record field")); }
+                            expression(value, bound)?;
+                        },
+                        _ => return Err(err("invalid record field")),
+                    }
                 }
             }
         },
@@ -1072,27 +1132,56 @@ fn expression(value: &J, bound: &BTreeSet<String>) -> R<()> {
 }
 fn local_group(value: &J, outer: &BTreeSet<String>, recursive: bool) -> R<BTreeSet<String>> {
     let mut scope = outer.clone();
-    if recursive {
+    let items = array(value)?;
+    let legacy = matches!(
+        items.first(),
+        Some(J::Str(s)) if matches!(s.as_str(), "ELocalEnd" | "ELocalStrict" | "ELocalMemo" | "ELocalSignature")
+    );
+    if legacy {
+        if recursive {
+            let mut cursor = value;
+            let mut declared = BTreeSet::new();
+            loop {
+                match parts(cursor)? {
+                    ("ELocalEnd", []) => break,
+                    ("ELocalStrict", [pat, _, rest]) => { let mut names = BTreeSet::new(); pattern(pat, &mut names)?; for n in names { if !declared.insert(n.clone()) { return Err(err("duplicate recursive binding")); } scope.insert(n); } cursor = rest; },
+                    ("ELocalMemo", [label, _, rest]) => { let n = local(text(label)?)?; if !declared.insert(n.into()) { return Err(err("duplicate recursive memo binding")); } scope.insert(n.into()); cursor = rest; },
+                    ("ELocalSignature", [_, _, rest]) => cursor = rest,
+                    _ => return Err(err("invalid recursive local group")),
+                }
+            }
+        }
         let mut cursor = value;
-        let mut declared = BTreeSet::new();
+        let mut signatures = BTreeSet::new();
         loop {
             match parts(cursor)? {
                 ("ELocalEnd", []) => break,
-                ("ELocalStrict", [pat, _, rest]) => { let mut names = BTreeSet::new(); pattern(pat, &mut names)?; for n in names { if !declared.insert(n.clone()) { return Err(err("duplicate recursive binding")); } scope.insert(n); } cursor = rest; },
-                ("ELocalMemo", [label, _, rest]) => { let n = local(text(label)?)?; if !declared.insert(n.into()) { return Err(err("duplicate recursive memo binding")); } scope.insert(n.into()); cursor = rest; },
-                ("ELocalSignature", [_, _, rest]) => cursor = rest,
+                ("ELocalStrict", [pat, value, rest]) => { expression(value, &scope)?; let mut names = BTreeSet::new(); pattern(pat, &mut names)?; scope.extend(names); cursor = rest; },
+                ("ELocalMemo", [label, value, rest]) => { expression(value, &scope)?; scope.insert(local(text(label)?)?.into()); cursor = rest; },
+                ("ELocalSignature", [label, ty, rest]) => { if !signatures.insert(local(text(label)?)?) { return Err(err("duplicate local signature")); } type_syntax(ty)?; cursor = rest; },
+                _ => return Err(err("invalid local group")),
+            }
+        }
+        if signatures.iter().any(|n| !scope.contains(*n)) { return Err(err("orphan local signature")); }
+        return Ok(scope);
+    }
+    if recursive {
+        let mut declared = BTreeSet::new();
+        for row in items {
+            match parts(row)? {
+                ("ELocalStrict", [pat, _]) => { let mut names = BTreeSet::new(); pattern(pat, &mut names)?; for n in names { if !declared.insert(n.clone()) { return Err(err("duplicate recursive binding")); } scope.insert(n); } },
+                ("ELocalMemo", [label, _]) => { let n = local(text(label)?)?; if !declared.insert(n.into()) { return Err(err("duplicate recursive memo binding")); } scope.insert(n.into()); },
+                ("ELocalSignature", [_, _]) => {},
                 _ => return Err(err("invalid recursive local group")),
             }
         }
     }
-    let mut cursor = value;
     let mut signatures = BTreeSet::new();
-    loop {
-        match parts(cursor)? {
-            ("ELocalEnd", []) => break,
-            ("ELocalStrict", [pat, value, rest]) => { expression(value, &scope)?; let mut names = BTreeSet::new(); pattern(pat, &mut names)?; scope.extend(names); cursor = rest; },
-            ("ELocalMemo", [label, value, rest]) => { expression(value, &scope)?; scope.insert(local(text(label)?)?.into()); cursor = rest; },
-            ("ELocalSignature", [label, ty, rest]) => { if !signatures.insert(local(text(label)?)?) { return Err(err("duplicate local signature")); } type_syntax(ty)?; cursor = rest; },
+    for row in items {
+        match parts(row)? {
+            ("ELocalStrict", [pat, value]) => { expression(value, &scope)?; let mut names = BTreeSet::new(); pattern(pat, &mut names)?; scope.extend(names); },
+            ("ELocalMemo", [label, value]) => { expression(value, &scope)?; scope.insert(local(text(label)?)?.into()); },
+            ("ELocalSignature", [label, ty]) => { if !signatures.insert(local(text(label)?)?) { return Err(err("duplicate local signature")); } type_syntax(ty)?; },
             _ => return Err(err("invalid local group")),
         }
     }
@@ -1449,5 +1538,66 @@ mod tests {
         assert!(proof_expression(&proof_word).is_ok(), "only syntax, not checked proof evidence");
         assert!(expression(&proof_word, &BTreeSet::new()).is_err(), "proof word is not an ordinary executable global");
         assert!(condition(&node("EApp", [node("EVar", ["verify".into()]), node("EVar", ["darwin".into()])])).is_err());
+    }
+
+    fn json_depth(value: &J) -> usize {
+        let mut max_depth = 0;
+        let mut stack = vec![(value, 0usize)];
+        while let Some((cur, depth)) = stack.pop() {
+            if depth > max_depth { max_depth = depth; }
+            match cur {
+                J::Arr(items) => { for child in items { stack.push((child, depth + 1)); } }
+                J::Obj(fields) => { for child in fields.values() { stack.push((child, depth + 1)); } }
+                _ => {}
+            }
+        }
+        max_depth
+    }
+
+    #[test]
+    fn native_wire_flattens_large_sequences_to_constant_json_depth() {
+        let mut src = String::from("module Main where\n  big-list :: List Int\n  big-list = [");
+        for i in 0..500 {
+            if i > 0 { src.push_str(", "); }
+            src.push_str(&i.to_string());
+        }
+        src.push_str("]\n\n  big-case :: Int -> Int\n  big-case x = case x of\n");
+        for i in 0..300 {
+            src.push_str(&format!("    {i} -> {}\n", i + 1));
+        }
+        src.push_str("    _ -> 0\n\n  big-let :: Int -> Int\n  big-let x = let\n");
+        for i in 0..300 {
+            if i == 0 {
+                src.push_str("    v0 = x\n");
+            } else {
+                src.push_str(&format!("    v{i} = v{}\n", i - 1));
+            }
+        }
+        src.push_str("  in v299\n");
+
+        let ifaces = crate::driver::check_sources_ifaces(&src, "<flat-sequence-test>")
+            .expect("large sequences must typecheck").1;
+        let main_iface = ifaces.iter().find(|i| i.module == "Main").expect("Main interface");
+        let native = main_iface.exports.extra.get("native_module").expect("native_module table");
+        validate_native_module(native, "Main", &main_iface.source_hash).expect("large sequences must validate");
+        let depth = json_depth(native);
+        assert!(depth < 32, "expected O(1) JSON depth for 500-element list / 300-arm case / 300-binding let, got {depth}");
+
+        // Legacy right-nested cons-spine encodings remain accepted for backwards compatibility.
+        let legacy_list = node("EList", [
+            node("EArg", [node("ELitInt", ["1".into()]), node("EArg", [node("ELitInt", ["2".into()]), node("EArgsEnd", [])])]),
+        ]);
+        let legacy_case = node("ECase", [
+            node("ELitInt", ["1".into()]),
+            node("EAlt", [node("PLitInt", ["1".into()]), node("ELitInt", ["2".into()]), node("EAltsEnd", [])]),
+        ]);
+        let legacy_local = node("ELocalGroup", [
+            node("ELocalStrict", [node("PVar", ["a".into()]), node("ELitInt", ["1".into()]), node("ELocalEnd", [])]),
+            node("EVar", ["a".into()]),
+        ]);
+        let empty = BTreeSet::new();
+        assert!(expression(&legacy_list, &empty).is_ok());
+        assert!(expression(&legacy_case, &empty).is_ok());
+        assert!(expression(&legacy_local, &empty).is_ok());
     }
 }

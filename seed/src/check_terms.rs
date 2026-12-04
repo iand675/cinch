@@ -18378,6 +18378,41 @@ impl Checker {
                 ))
             }
         };
+        // Default direct sequencing (no explicit sequencing provider binder or
+        // `with` override): elaborate directly to strict `Let`, matching the
+        // self-hosted compiler (`Cinch.Infer.check-do-statements`) and avoiding
+        // `SeqDirect.bind` closure splits and polymorphic yield checks.
+        let direct_default = kv.is_none()
+            && self.seq_binders.is_empty()
+            && !env.dicts.iter().any(|(_, c)| c.class == crate::known::DIRECT_SEQUENCING);
+        if direct_default {
+            let risky = self.term_may_dispatch(stmt);
+            let stmt_ignored = is_ignore_discard(stmt);
+            let (stmt_core, payload) = self.infer(env, stmt)?;
+            let l = self.fresh_local();
+            let mut env2 = env.clone();
+            match &bind_name {
+                Some(n) => {
+                    self.bind_syntax_local(&mut env2, n, l, Scheme::mono(payload), None, sspan)?
+                }
+                None => {
+                    if !stmt_ignored {
+                        self.check_must_use_discard(&payload, sspan)?;
+                    }
+                    self.register_obligation(l, "_", None, payload, sspan)
+                }
+            }
+            self.conts.push(ContFrame {
+                kind: ContKind::Once,
+                risky,
+                consumes_linear: false,
+            });
+            self.cont_depth += 1;
+            let rest_code = self.elab_do(&mut env2, rest, shape, None, span);
+            self.cont_depth -= 1;
+            let rest_code = rest_code?;
+            return Ok(ECore::Let(l, Box::new(stmt_core), Box::new(rest_code)));
+        }
         let (bind_core, bind_ty) = self.seq_method(env, ast::SeqKind::Bind, sspan)?;
         let bind_ty = self.uni.zonk(&bind_ty);
         // `bind :: M a -> (a ->{ef} M b) ->{ef} M b`: the statement's type,
