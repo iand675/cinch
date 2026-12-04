@@ -32,6 +32,8 @@ use crate::core::{CPat, Class, Core, GlobalId, JoinId, LocalId, PrimOp, Program}
 const MAX_LAM_SET: usize = 8;
 /// Maximum finite constructor-site set tracked before widening to `Unknown`.
 const MAX_CTOR_SET: usize = 32;
+/// Maximum finite dictionary set tracked before widening to `Unknown`.
+const MAX_DICT_SET: usize = 8;
 /// Maximum closed lambda-set cardinality to devirtualize into a dispatch cascade.
 const MAX_DEVIRT: usize = 4;
 /// Maximum known targets for guarded devirtualization when an open/external
@@ -39,6 +41,14 @@ const MAX_DEVIRT: usize = 4;
 const MAX_GUARDED_DEVIRT: usize = 2;
 /// Maximum fixed-point iterations over the program.
 const MAX_FIXPOINT_ITERS: usize = 24;
+/// Maximum polyvariant clones per source function.
+const MAX_POLY_CLONES_PER_FN: usize = 4;
+/// Maximum total polyvariant clones created in one pass.
+const MAX_TOTAL_POLY_CLONES: usize = 32;
+/// Maximum Core AST node count for a function eligible for polyvariant cloning.
+const MAX_POLY_BODY_NODES: usize = 200;
+/// Maximum constructor nesting depth in polyvariant call-site signatures.
+const MAX_SIG_DEPTH: usize = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct ClosureTarget {
@@ -183,33 +193,86 @@ impl CtorSet {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct DictTarget {
+    inst_id: String,
+    classes: Vec<Class>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum DictSet {
+    Finite(BTreeSet<DictTarget>),
+    Unknown,
+}
+
+impl DictSet {
+    fn bottom() -> Self {
+        DictSet::Finite(BTreeSet::new())
+    }
+
+    fn singleton(t: DictTarget) -> Self {
+        let mut s = BTreeSet::new();
+        s.insert(t);
+        DictSet::Finite(s)
+    }
+
+    fn join_from(&mut self, other: &DictSet) -> bool {
+        match (&mut *self, other) {
+            (DictSet::Unknown, _) => false,
+            (_, DictSet::Unknown) => {
+                *self = DictSet::Unknown;
+                true
+            }
+            (DictSet::Finite(a), DictSet::Finite(b)) => {
+                let before = a.len();
+                for t in b {
+                    if !a.contains(t) {
+                        if a.len() + 1 > MAX_DICT_SET {
+                            *self = DictSet::Unknown;
+                            return true;
+                        }
+                        a.insert(t.clone());
+                    }
+                }
+                a.len() != before
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AbsVal {
     lams: LamSet,
     ctors: CtorSet,
+    dicts: DictSet,
 }
 
 impl AbsVal {
     fn bottom() -> Self {
-        AbsVal { lams: LamSet::bottom(), ctors: CtorSet::bottom() }
+        AbsVal { lams: LamSet::bottom(), ctors: CtorSet::bottom(), dicts: DictSet::bottom() }
     }
 
     fn top() -> Self {
-        AbsVal { lams: LamSet::open_empty(), ctors: CtorSet::Unknown }
+        AbsVal { lams: LamSet::open_empty(), ctors: CtorSet::Unknown, dicts: DictSet::Unknown }
     }
 
     fn lam(t: ClosureTarget) -> Self {
-        AbsVal { lams: LamSet::singleton(t), ctors: CtorSet::bottom() }
+        AbsVal { lams: LamSet::singleton(t), ctors: CtorSet::bottom(), dicts: DictSet::bottom() }
     }
 
     fn ctor(id: CtorSiteId) -> Self {
-        AbsVal { lams: LamSet::bottom(), ctors: CtorSet::singleton(id) }
+        AbsVal { lams: LamSet::bottom(), ctors: CtorSet::singleton(id), dicts: DictSet::bottom() }
+    }
+
+    fn dict(t: DictTarget) -> Self {
+        AbsVal { lams: LamSet::bottom(), ctors: CtorSet::bottom(), dicts: DictSet::singleton(t) }
     }
 
     fn join_from(&mut self, other: &AbsVal) -> bool {
         let a = self.lams.join_from(&other.lams);
         let b = self.ctors.join_from(&other.ctors);
-        a || b
+        let c = self.dicts.join_from(&other.dicts);
+        a || b || c
     }
 }
 
@@ -268,9 +331,18 @@ struct FnInfo {
     definable: bool,
 }
 
+struct InstInfo {
+    subdict_count: usize,
+    methods: Vec<String>,
+    tparams: usize,
+    own: Vec<usize>,
+}
+
 struct Analyzer {
     /// Function metadata for every locally defined unit in `program.fns`.
     fns: HashMap<String, FnInfo>,
+    /// Instance dictionary metadata: instance id -> methods & subdict count.
+    instances: HashMap<String, InstInfo>,
     /// Constructor metadata: ctor unit name -> (tag, arity).
     ctors: HashMap<String, (usize, usize)>,
     /// Constructor allocation sites indexed by AST pointer address during the
@@ -289,6 +361,8 @@ struct Analyzer {
     escaped_lams: HashSet<(String, usize)>,
     /// Constructor sites already marked as escaped (their fields have escaped).
     escaped_sites: HashSet<CtorSiteId>,
+    /// Entry/export/method/foreign/quoted roots seeded at Top.
+    top_units: HashSet<String>,
 }
 
 impl Analyzer {
@@ -310,8 +384,21 @@ impl Analyzer {
                 },
             );
         }
+        let mut instances = HashMap::new();
+        for inst in &program.instances {
+            instances.insert(
+                inst.id.0.clone(),
+                InstInfo {
+                    subdict_count: inst.subdict_count,
+                    methods: inst.methods.iter().map(|m| m.0.clone()).collect(),
+                    tparams: inst.tparams,
+                    own: inst.own.clone(),
+                },
+            );
+        }
         Analyzer {
             fns,
+            instances,
             ctors,
             site_by_ptr: HashMap::new(),
             sites: Vec::new(),
@@ -321,6 +408,7 @@ impl Analyzer {
             changed: false,
             escaped_lams: HashSet::new(),
             escaped_sites: HashSet::new(),
+            top_units: HashSet::new(),
         }
     }
 
@@ -449,14 +537,15 @@ impl Analyzer {
         for f in &program.fns {
             collect_quoted_units(&f.body, &mut top_units);
         }
-        for name in top_units {
-            if let Some(info) = self.fns.get(&name) {
+        for name in &top_units {
+            if let Some(info) = self.fns.get(name) {
                 let arity = info.arity;
                 for i in 0..arity {
-                    self.join_local(&name, LocalId(i), &AbsVal::top());
+                    self.join_local(name, LocalId(i), &AbsVal::top());
                 }
             }
         }
+        self.top_units = top_units;
     }
 
     fn join_local(&mut self, unit: &str, l: LocalId, val: &AbsVal) {
@@ -546,6 +635,68 @@ impl Analyzer {
                     }
                 }
             }
+        }
+        if let DictSet::Finite(dicts) = &val.dicts {
+            let dts: Vec<String> = dicts.iter().map(|d| d.inst_id.clone()).collect();
+            for inst_id in dts {
+                if let Some(inst) = self.instances.get(&inst_id) {
+                    let sub = inst.subdict_count;
+                    let methods = inst.methods.clone();
+                    for m in methods {
+                        if self.escaped_lams.insert((m.clone(), sub)) {
+                            if let Some(info) = self.fns.get(&m) {
+                                let arity = info.arity;
+                                for j in sub..arity {
+                                    self.join_local(&m, LocalId(j), &AbsVal::top());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn resolve_dict_proj(&self, dv: &AbsVal, idx: usize) -> AbsVal {
+        let DictSet::Finite(set) = &dv.dicts else {
+            return AbsVal::top();
+        };
+        if set.is_empty() {
+            return AbsVal::bottom();
+        }
+        let mut lams = BTreeSet::new();
+        for dt in set {
+            let Some(inst) = self.instances.get(&dt.inst_id) else {
+                return AbsVal::top();
+            };
+            if inst.tparams != 0
+                || !dt.classes.is_empty()
+                || inst.own.get(idx).copied().unwrap_or(0) != 0
+            {
+                return AbsVal::top();
+            }
+            let Some(method_id) = inst.methods.get(idx) else {
+                return AbsVal::top();
+            };
+            let Some(info) = self.fns.get(method_id) else {
+                return AbsVal::top();
+            };
+            if !info.definable || info.arity <= inst.subdict_count {
+                return AbsVal::top();
+            }
+            if lams.len() + 1 > MAX_LAM_SET {
+                return AbsVal::top();
+            }
+            lams.insert(ClosureTarget {
+                fn_id: method_id.clone(),
+                env_len: inst.subdict_count,
+                classes: dt.classes.clone(),
+            });
+        }
+        AbsVal {
+            lams: LamSet::Finite(lams),
+            ctors: CtorSet::bottom(),
+            dicts: DictSet::bottom(),
         }
     }
 
@@ -693,6 +844,11 @@ impl Analyzer {
                             classes: classes.clone(),
                         })
                     }
+                } else if self.instances.contains_key(&id.0) {
+                    AbsVal::dict(DictTarget {
+                        inst_id: id.0.clone(),
+                        classes: classes.clone(),
+                    })
                 } else {
                     AbsVal::top()
                 }
@@ -905,20 +1061,30 @@ impl Analyzer {
                 let _ = self.eval(unit, closure);
                 AbsVal::bottom()
             }
+            Core::DictProj(dict, idx, ..) => {
+                let dv = self.eval(unit, dict);
+                self.resolve_dict_proj(&dv, *idx)
+            }
             Core::ClosureEnv { closure, .. }
-            | Core::DictProj(closure, ..)
             | Core::Demand(closure, _)
             | Core::BoxGet(closure, _)
             | Core::BoxClear(closure, _) => {
                 let _ = self.eval(unit, closure);
                 AbsVal::top()
             }
-            Core::InstDict(_, subs, _) => {
+            Core::InstDict(inst_id, subs, classes) => {
                 for s in subs {
                     let sv = self.eval(unit, s);
                     self.mark_escape(&sv);
                 }
-                AbsVal::top()
+                if self.instances.contains_key(&inst_id.0) {
+                    AbsVal::dict(DictTarget {
+                        inst_id: inst_id.0.clone(),
+                        classes: classes.clone(),
+                    })
+                } else {
+                    AbsVal::top()
+                }
             }
             Core::LazyInit(_, v) | Core::BoxInit(_, v, _) | Core::RefSet(_, v, _) => {
                 let vv = self.eval(unit, v);
@@ -950,6 +1116,10 @@ impl Analyzer {
                     env_len: 0,
                     classes: classes.clone(),
                 }),
+                None if self.instances.contains_key(&id.0) => AbsVal::dict(DictTarget {
+                    inst_id: id.0.clone(),
+                    classes: classes.clone(),
+                }),
                 _ => AbsVal::top(),
             },
             Core::Lam { fn_id, env, classes } => match self.fns.get(&fn_id.0) {
@@ -964,6 +1134,20 @@ impl Analyzer {
                 Some(&sid) => AbsVal::ctor(sid),
                 None => AbsVal::top(),
             },
+            Core::InstDict(inst_id, _, classes) => {
+                if self.instances.contains_key(&inst_id.0) {
+                    AbsVal::dict(DictTarget {
+                        inst_id: inst_id.0.clone(),
+                        classes: classes.clone(),
+                    })
+                } else {
+                    AbsVal::top()
+                }
+            }
+            Core::DictProj(dict, idx, ..) => {
+                let dv = self.eval_readonly(unit, dict);
+                self.resolve_dict_proj(&dv, *idx)
+            }
             Core::Proj(inner, field) if !field.mutable && field.access.is_none() => {
                 let iv = self.eval_readonly(unit, inner);
                 match &iv.ctors {
@@ -1235,6 +1419,9 @@ struct Plan {
     /// False when all targets in `targets` have distinct `fn_id`s, allowing
     /// `ClosureIs` to compare only the word-0 `.app` pointer.
     check_env_len: bool,
+    /// True when the head is `DictProj` of a closed singleton zero-subdict
+    /// dictionary, allowing direct rewrite without projecting the dictionary.
+    skip_dict_proj: bool,
 }
 
 fn plan_devirt(
@@ -1298,6 +1485,7 @@ fn plan_devirt(
         arg_classes: common_arg_classes?,
         exhaustive,
         check_env_len,
+        skip_dict_proj: false,
     })
 }
 
@@ -1337,8 +1525,41 @@ fn collect_plans(
                         });
                     }
                 }
-                if let Some(plan) = plan_devirt(analyzer, main_id, &hv, args.len()) {
+                if let Some(mut plan) = plan_devirt(analyzer, main_id, &hv, args.len()) {
+                    if matches!(&**head, Core::DictProj(..))
+                        && plan.exhaustive
+                        && plan.targets.len() == 1
+                        && plan.targets[0].env_len == 0
+                    {
+                        plan.skip_dict_proj = true;
+                    }
                     out.insert(e as *const Core as usize, plan);
+                } else if matches!(&**head, Core::DictProj(..)) {
+                    if let LamSet::Finite(set) = &hv.lams {
+                        if set.len() == 1 {
+                            let t = set.iter().next().unwrap();
+                            if t.env_len == 0 && main_id.is_none_or(|m| m != t.fn_id) {
+                                if let Some(info) = analyzer.fns.get(&t.fn_id) {
+                                    if info.definable
+                                        && args.len() <= info.arity
+                                        && info.params.iter().all(|&c| is_single_word_concrete(c))
+                                        && info.result.is_none_or(is_single_word_concrete)
+                                    {
+                                        out.insert(
+                                            e as *const Core as usize,
+                                            Plan {
+                                                targets: vec![t.clone()],
+                                                arg_classes: info.params[..args.len()].to_vec(),
+                                                exhaustive: true,
+                                                check_env_len: false,
+                                                skip_dict_proj: true,
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             collect_plans(unit, head, analyzer, main_id, excluded, out);
@@ -1444,6 +1665,35 @@ fn rewrite_plans(
                 let Core::App(head, mut args) = std::mem::replace(e, Core::Unit) else {
                     unreachable!()
                 };
+                if plan.skip_dict_proj {
+                    if let Core::DictProj(dict, _, _, _) = *head {
+                        let t = &plan.targets[0];
+                        let info = &fns[&t.fn_id];
+                        let call = if args.len() < info.arity {
+                            Core::Lam {
+                                fn_id: GlobalId(t.fn_id.clone()),
+                                env: args,
+                                classes: t.classes.clone(),
+                            }
+                        } else {
+                            Core::App(
+                                Box::new(Core::Global(GlobalId(t.fn_id.clone()), t.classes.clone())),
+                                args,
+                            )
+                        };
+                        *e = if matches!(&*dict, Core::Var(_))
+                            || matches!(&*dict, Core::InstDict(_, subs, _) if subs.is_empty())
+                        {
+                            call
+                        } else {
+                            let tmp = LocalId(*next_local);
+                            *next_local += 1;
+                            Core::Let(tmp, Class::Obj, dict, Box::new(call))
+                        };
+                        *rewritten += 1;
+                        return;
+                    }
+                }
                 let mut bindings: Vec<(LocalId, Class, Core)> = Vec::new();
                 // Bind the closure expression first (strict left-to-right order)
                 // whenever it is not already a local variable, because `ClosureIs`
@@ -1566,6 +1816,12 @@ fn rewrite_plans(
 pub fn devirtualize(program: &mut Program, next_local: &mut usize) -> usize {
     let mut analyzer = Analyzer::new(program);
     analyzer.run_fixpoint(program);
+    let mut cloned = false;
+    if polyvariant_specialize(program, &analyzer) > 0 {
+        cloned = true;
+        analyzer = Analyzer::new(program);
+        analyzer.run_fixpoint(program);
+    }
     let main_id = program.main.as_ref().map(|m| m.0.as_str());
 
     // First collect all rewrite plans while AST addresses match `analyzer`.
@@ -1581,7 +1837,7 @@ pub fn devirtualize(program: &mut Program, next_local: &mut usize) -> usize {
         per_fn_plans.push(plans);
     }
     if total_planned == 0 {
-        return 0;
+        return usize::from(cloned);
     }
 
     let mut rewritten = 0usize;
@@ -1591,5 +1847,518 @@ pub fn devirtualize(program: &mut Program, next_local: &mut usize) -> usize {
         }
         rewrite_plans(&mut f.body, plans, &analyzer.fns, next_local, &mut rewritten);
     }
-    rewritten
+    rewritten + usize::from(cloned)
+}
+
+fn core_node_count(e: &Core, limit: usize) -> usize {
+    fn go(e: &Core, acc: &mut usize, limit: usize) {
+        if *acc > limit {
+            return;
+        }
+        *acc += 1;
+        match e {
+            Core::App(h, args) => {
+                go(h, acc, limit);
+                for a in args {
+                    go(a, acc, limit);
+                }
+            }
+            Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
+                for a in env {
+                    go(a, acc, limit);
+                }
+            }
+            Core::Let(_, _, v, b) => {
+                go(v, acc, limit);
+                go(b, acc, limit);
+            }
+            Core::Join { body, rest, .. } => {
+                go(body, acc, limit);
+                go(rest, acc, limit);
+            }
+            Core::Jump { args, .. } => {
+                for a in args {
+                    go(a, acc, limit);
+                }
+            }
+            Core::If(c, t, f) => {
+                go(c, acc, limit);
+                go(&t.body, acc, limit);
+                go(&f.body, acc, limit);
+            }
+            Core::Case { scrut, alts } => {
+                go(scrut, acc, limit);
+                for a in alts {
+                    go(&a.body, acc, limit);
+                }
+            }
+            Core::DictProj(d, ..)
+            | Core::Proj(d, _)
+            | Core::ClosureIs { closure: d, .. }
+            | Core::ClosureEnv { closure: d, .. }
+            | Core::Demand(d, _)
+            | Core::BoxGet(d, _)
+            | Core::BoxClear(d, _)
+            | Core::LazyInit(_, d)
+            | Core::BoxInit(_, d, _)
+            | Core::RefSet(_, d, _)
+            | Core::Dup(_, _, d)
+            | Core::Drop(_, _, d)
+            | Core::Release { body: d, .. } => go(d, acc, limit),
+            Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+                for h in holes {
+                    go(h, acc, limit);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut acc = 0usize;
+    go(e, &mut acc, limit);
+    acc
+}
+
+fn has_indirect_app(e: &Core) -> bool {
+    match e {
+        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+            holes.iter().any(has_indirect_app)
+        }
+        Core::App(h, args) => {
+            let direct = matches!(
+                &**h,
+                Core::Global(..)
+                    | Core::Ctor(..)
+                    | Core::Prim(_)
+                    | Core::Foreign(_)
+                    | Core::Lam { .. }
+            );
+            if !direct && !args.is_empty() {
+                return true;
+            }
+            has_indirect_app(h) || args.iter().any(has_indirect_app)
+        }
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
+            env.iter().any(has_indirect_app)
+        }
+        Core::Let(_, _, v, b) => has_indirect_app(v) || has_indirect_app(b),
+        Core::Join { body, rest, .. } => has_indirect_app(body) || has_indirect_app(rest),
+        Core::Jump { args, .. } => args.iter().any(has_indirect_app),
+        Core::If(c, t, f) => {
+            has_indirect_app(c) || has_indirect_app(&t.body) || has_indirect_app(&f.body)
+        }
+        Core::Case { scrut, alts } => {
+            has_indirect_app(scrut) || alts.iter().any(|a| has_indirect_app(&a.body))
+        }
+        Core::DictProj(d, ..)
+        | Core::Proj(d, _)
+        | Core::ClosureIs { closure: d, .. }
+        | Core::ClosureEnv { closure: d, .. }
+        | Core::Demand(d, _)
+        | Core::BoxGet(d, _)
+        | Core::BoxClear(d, _)
+        | Core::LazyInit(_, d)
+        | Core::BoxInit(_, d, _)
+        | Core::RefSet(_, d, _)
+        | Core::Dup(_, _, d)
+        | Core::Drop(_, _, d)
+        | Core::Release { body: d, .. } => has_indirect_app(d),
+        _ => false,
+    }
+}
+
+fn lam_set_sig(lams: &LamSet) -> String {
+    let mut out = String::new();
+    match lams {
+        LamSet::Finite(set) => {
+            if set.is_empty() {
+                return String::new();
+            }
+            out.push_str("F[");
+            for (i, t) in set.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&t.fn_id);
+                out.push('#');
+                out.push_str(&t.env_len.to_string());
+            }
+            out.push(']');
+        }
+        LamSet::OpenWith(set) => {
+            out.push_str("O[");
+            for (i, t) in set.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&t.fn_id);
+                out.push('#');
+                out.push_str(&t.env_len.to_string());
+            }
+            out.push(']');
+        }
+        LamSet::Unknown => out.push('T'),
+    }
+    out
+}
+
+fn dict_set_sig(dicts: &DictSet) -> String {
+    match dicts {
+        DictSet::Unknown => "DT".to_string(),
+        DictSet::Finite(set) => {
+            if set.is_empty() {
+                return String::new();
+            }
+            let mut out = String::from("D[");
+            for (i, d) in set.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&d.inst_id);
+            }
+            out.push(']');
+            out
+        }
+    }
+}
+
+fn abs_sig(analyzer: &Analyzer, val: &AbsVal, depth: usize) -> String {
+    let lam_s = lam_set_sig(&val.lams);
+    let dict_s = dict_set_sig(&val.dicts);
+    let mut ctor_parts: BTreeSet<String> = BTreeSet::new();
+    if depth > 0 {
+        if let CtorSet::Finite(sids) = &val.ctors {
+            for sid in sids {
+                let site = &analyzer.sites[sid.0];
+                let fsigs: Vec<String> = site
+                    .fields
+                    .iter()
+                    .map(|f| abs_sig(analyzer, f, depth - 1))
+                    .collect();
+                if fsigs.iter().any(|s| s != "_") {
+                    ctor_parts.insert(format!("({}:[{}])", site.tag, fsigs.join(",")));
+                }
+            }
+        }
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if !lam_s.is_empty() {
+        parts.push(lam_s);
+    }
+    if !dict_s.is_empty() {
+        parts.push(dict_s);
+    }
+    parts.extend(ctor_parts);
+    if parts.is_empty() {
+        "_".to_string()
+    } else {
+        parts.join("+")
+    }
+}
+
+fn sig_is_useful(sig: &str) -> bool {
+    sig != "_"
+}
+
+fn collect_poly_sites(
+    caller: &str,
+    e: &Core,
+    analyzer: &Analyzer,
+    eligible: &HashSet<String>,
+    out: &mut Vec<(usize, String, Vec<String>)>,
+) {
+    match e {
+        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+            for h in holes {
+                collect_poly_sites(caller, h, analyzer, eligible, out);
+            }
+        }
+        Core::App(head, args) => {
+            if let Core::Global(callee, classes) = &**head {
+                if classes.is_empty() && callee.0 != caller && eligible.contains(&callee.0) {
+                    if let Some(info) = analyzer.fns.get(&callee.0) {
+                        if args.len() == info.arity {
+                            let site_sigs: Vec<String> = args
+                                .iter()
+                                .map(|a| {
+                                    let v = analyzer.eval_readonly(caller, a);
+                                    abs_sig(analyzer, &v, MAX_SIG_DEPTH)
+                                })
+                                .collect();
+                            let callee_sigs: Vec<String> = (0..info.arity)
+                                .map(|i| {
+                                    let v = analyzer.get_local(&callee.0, LocalId(i));
+                                    abs_sig(analyzer, &v, MAX_SIG_DEPTH)
+                                })
+                                .collect();
+                            let sharpens = site_sigs
+                                .iter()
+                                .zip(callee_sigs.iter())
+                                .any(|(s, c)| sig_is_useful(s) && s != c);
+                            if sharpens {
+                                out.push((e as *const Core as usize, callee.0.clone(), site_sigs));
+                            }
+                        }
+                    }
+                }
+            }
+            collect_poly_sites(caller, head, analyzer, eligible, out);
+            for a in args {
+                collect_poly_sites(caller, a, analyzer, eligible, out);
+            }
+        }
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
+            for a in env {
+                collect_poly_sites(caller, a, analyzer, eligible, out);
+            }
+        }
+        Core::Let(_, _, v, b) => {
+            collect_poly_sites(caller, v, analyzer, eligible, out);
+            collect_poly_sites(caller, b, analyzer, eligible, out);
+        }
+        Core::Join { body, rest, .. } => {
+            collect_poly_sites(caller, body, analyzer, eligible, out);
+            collect_poly_sites(caller, rest, analyzer, eligible, out);
+        }
+        Core::Jump { args, .. } => {
+            for a in args {
+                collect_poly_sites(caller, a, analyzer, eligible, out);
+            }
+        }
+        Core::If(c, t, f) => {
+            collect_poly_sites(caller, c, analyzer, eligible, out);
+            collect_poly_sites(caller, &t.body, analyzer, eligible, out);
+            collect_poly_sites(caller, &f.body, analyzer, eligible, out);
+        }
+        Core::Case { scrut, alts } => {
+            collect_poly_sites(caller, scrut, analyzer, eligible, out);
+            for a in alts {
+                collect_poly_sites(caller, &a.body, analyzer, eligible, out);
+            }
+        }
+        Core::DictProj(d, ..)
+        | Core::Proj(d, _)
+        | Core::ClosureIs { closure: d, .. }
+        | Core::ClosureEnv { closure: d, .. }
+        | Core::Demand(d, _)
+        | Core::BoxGet(d, _)
+        | Core::BoxClear(d, _)
+        | Core::LazyInit(_, d)
+        | Core::BoxInit(_, d, _)
+        | Core::RefSet(_, d, _)
+        | Core::Dup(_, _, d)
+        | Core::Drop(_, _, d)
+        | Core::Release { body: d, .. } => {
+            collect_poly_sites(caller, d, analyzer, eligible, out);
+        }
+        _ => {}
+    }
+}
+
+fn rewrite_self_calls(e: &mut Core, from: &str, to: &str, arity: usize) {
+    match e {
+        Core::Quote { .. } | Core::DeclsQuote { .. } => {}
+        Core::App(head, args) => {
+            if let Core::Global(id, classes) = &mut **head {
+                if classes.is_empty() && id.0 == from && args.len() == arity {
+                    id.0 = to.to_string();
+                }
+            }
+            rewrite_self_calls(head, from, to, arity);
+            for a in args {
+                rewrite_self_calls(a, from, to, arity);
+            }
+        }
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
+            for a in env {
+                rewrite_self_calls(a, from, to, arity);
+            }
+        }
+        Core::Let(_, _, v, b) => {
+            rewrite_self_calls(v, from, to, arity);
+            rewrite_self_calls(b, from, to, arity);
+        }
+        Core::Join { body, rest, .. } => {
+            rewrite_self_calls(body, from, to, arity);
+            rewrite_self_calls(rest, from, to, arity);
+        }
+        Core::Jump { args, .. } => {
+            for a in args {
+                rewrite_self_calls(a, from, to, arity);
+            }
+        }
+        Core::If(c, t, f) => {
+            rewrite_self_calls(c, from, to, arity);
+            rewrite_self_calls(&mut t.body, from, to, arity);
+            rewrite_self_calls(&mut f.body, from, to, arity);
+        }
+        Core::Case { scrut, alts } => {
+            rewrite_self_calls(scrut, from, to, arity);
+            for a in alts {
+                rewrite_self_calls(&mut a.body, from, to, arity);
+            }
+        }
+        Core::DictProj(d, ..)
+        | Core::Proj(d, _)
+        | Core::ClosureIs { closure: d, .. }
+        | Core::ClosureEnv { closure: d, .. }
+        | Core::Demand(d, _)
+        | Core::BoxGet(d, _)
+        | Core::BoxClear(d, _)
+        | Core::LazyInit(_, d)
+        | Core::BoxInit(_, d, _)
+        | Core::RefSet(_, d, _)
+        | Core::Dup(_, _, d)
+        | Core::Drop(_, _, d)
+        | Core::Release { body: d, .. } => rewrite_self_calls(d, from, to, arity),
+        _ => {}
+    }
+}
+
+fn rewrite_poly_redirects(e: &mut Core, redirects: &HashMap<usize, String>) {
+    let ptr = e as *const Core as usize;
+    match e {
+        Core::Quote { .. } | Core::DeclsQuote { .. } => {}
+        Core::App(head, args) => {
+            if let Some(target) = redirects.get(&ptr) {
+                if let Core::Global(id, _) = &mut **head {
+                    id.0 = target.clone();
+                }
+            }
+            rewrite_poly_redirects(head, redirects);
+            for a in args {
+                rewrite_poly_redirects(a, redirects);
+            }
+        }
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
+            for a in env {
+                rewrite_poly_redirects(a, redirects);
+            }
+        }
+        Core::Let(_, _, v, b) => {
+            rewrite_poly_redirects(v, redirects);
+            rewrite_poly_redirects(b, redirects);
+        }
+        Core::Join { body, rest, .. } => {
+            rewrite_poly_redirects(body, redirects);
+            rewrite_poly_redirects(rest, redirects);
+        }
+        Core::Jump { args, .. } => {
+            for a in args {
+                rewrite_poly_redirects(a, redirects);
+            }
+        }
+        Core::If(c, t, f) => {
+            rewrite_poly_redirects(c, redirects);
+            rewrite_poly_redirects(&mut t.body, redirects);
+            rewrite_poly_redirects(&mut f.body, redirects);
+        }
+        Core::Case { scrut, alts } => {
+            rewrite_poly_redirects(scrut, redirects);
+            for a in alts {
+                rewrite_poly_redirects(&mut a.body, redirects);
+            }
+        }
+        Core::DictProj(d, ..)
+        | Core::Proj(d, _)
+        | Core::ClosureIs { closure: d, .. }
+        | Core::ClosureEnv { closure: d, .. }
+        | Core::Demand(d, _)
+        | Core::BoxGet(d, _)
+        | Core::BoxClear(d, _)
+        | Core::LazyInit(_, d)
+        | Core::BoxInit(_, d, _)
+        | Core::RefSet(_, d, _)
+        | Core::Dup(_, _, d)
+        | Core::Drop(_, _, d)
+        | Core::Release { body: d, .. } => rewrite_poly_redirects(d, redirects),
+        _ => {}
+    }
+}
+
+fn polyvariant_specialize(program: &mut Program, analyzer: &Analyzer) -> usize {
+    let mut eligible: HashSet<String> = HashSet::new();
+    let mut fn_idx: HashMap<String, usize> = HashMap::new();
+    for (idx, f) in program.fns.iter().enumerate() {
+        fn_idx.insert(f.id.0.clone(), idx);
+        let Some(info) = analyzer.fns.get(&f.id.0) else { continue };
+        if !info.definable
+            || f.params.is_empty()
+            || analyzer.top_units.contains(&f.id.0)
+            || f.id.0.contains("$lss")
+            || analyzer.escaped_lams.iter().any(|(fid, _)| fid == &f.id.0)
+            || core_node_count(&f.body, MAX_POLY_BODY_NODES) > MAX_POLY_BODY_NODES
+            || !has_indirect_app(&f.body)
+        {
+            continue;
+        }
+        eligible.insert(f.id.0.clone());
+    }
+    if eligible.is_empty() {
+        return 0;
+    }
+
+    let mut raw_sites: Vec<(usize, String, Vec<String>)> = Vec::new();
+    for f in &program.fns {
+        if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
+            continue;
+        }
+        collect_poly_sites(&f.id.0, &f.body, analyzer, &eligible, &mut raw_sites);
+    }
+    if raw_sites.is_empty() {
+        return 0;
+    }
+
+    let mut per_fn_counts: HashMap<String, usize> = HashMap::new();
+    let mut sig_to_clone: HashMap<(String, Vec<String>), String> = HashMap::new();
+    let mut redirects: HashMap<usize, String> = HashMap::new();
+    let mut clone_specs: Vec<(String, String)> = Vec::new();
+
+    for (ptr, callee, sigs) in raw_sites {
+        let key = (callee.clone(), sigs);
+        let clone_name = if let Some(existing) = sig_to_clone.get(&key) {
+            existing.clone()
+        } else {
+            if clone_specs.len() >= MAX_TOTAL_POLY_CLONES {
+                continue;
+            }
+            let cnt = per_fn_counts.get(&callee).copied().unwrap_or(0);
+            if cnt >= MAX_POLY_CLONES_PER_FN {
+                continue;
+            }
+            let mut k = cnt;
+            let name = loop {
+                let cand = format!("{callee}$lss{k}");
+                if !analyzer.fns.contains_key(&cand) && !sig_to_clone.values().any(|v| v == &cand) {
+                    break cand;
+                }
+                k += 1;
+            };
+            per_fn_counts.insert(callee.clone(), k + 1);
+            sig_to_clone.insert(key, name.clone());
+            clone_specs.push((callee, name.clone()));
+            name
+        };
+        redirects.insert(ptr, clone_name);
+    }
+    if clone_specs.is_empty() {
+        return 0;
+    }
+
+    let mut new_fns: Vec<crate::core::FnDef> = Vec::with_capacity(clone_specs.len());
+    for (callee, clone_name) in clone_specs {
+        let mut cloned = program.fns[fn_idx[&callee]].clone();
+        cloned.id = GlobalId(clone_name.clone());
+        rewrite_self_calls(&mut cloned.body, &callee, &clone_name, cloned.params.len());
+        new_fns.push(cloned);
+    }
+
+    for f in &mut program.fns {
+        if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
+            continue;
+        }
+        rewrite_poly_redirects(&mut f.body, &redirects);
+    }
+    let count = new_fns.len();
+    program.fns.extend(new_fns);
+    count
 }
