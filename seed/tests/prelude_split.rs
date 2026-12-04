@@ -37,7 +37,7 @@
 
 mod common;
 
-use cinch::driver::{prelude_sources, Mode, PRELUDE_FACADE};
+use cinch::driver::{prelude_facade, prelude_sources, Mode};
 use common::source_frontend::{check_source_interfaces, check_sources, run_source};
 use cinch::interface::Iface;
 use std::collections::{BTreeMap, BTreeSet};
@@ -83,7 +83,22 @@ fn check_entry(dir: &Path, entry: &str) -> Result<(), String> {
 /// The names one module's `export` declarations name: `export a, b,
 /// (op)` items as written, with the parenthesized operator items
 /// spelling their operator (the forced export grammar, D161-D174).
+/// Named non-implicit `instance Name :: ...` exports are excluded
+/// because the checked interface records them in `exports.instances`
+/// on their defining home module rather than in the facade's
+/// value/type/signature surface.
 fn export_names(src: &str) -> BTreeSet<String> {
+    let mut non_implicit_instances = BTreeSet::new();
+    for line in src.lines() {
+        if let Some(rest) = line.trim_start().strip_prefix("instance ") {
+            if let Some((name, _)) = rest.split_once("::") {
+                let name = name.trim();
+                if !name.is_empty() && !name.contains(' ') {
+                    non_implicit_instances.insert(name.to_string());
+                }
+            }
+        }
+    }
     let mut names = BTreeSet::new();
     for line in src.lines() {
         let Some(rest) = line.trim_start().strip_prefix("export ") else {
@@ -98,7 +113,10 @@ fn export_names(src: &str) -> BTreeSet<String> {
                 .strip_prefix('(')
                 .and_then(|s| s.strip_suffix(')'))
                 .unwrap_or(item);
-            names.insert(bare.rsplit('.').next().unwrap_or(bare).to_string());
+            let name = bare.rsplit('.').next().unwrap_or(bare);
+            if !non_implicit_instances.contains(name) {
+                names.insert(name.to_string());
+            }
         }
     }
     names
@@ -128,8 +146,9 @@ fn home_sources() -> BTreeMap<String, &'static str> {
 /// items plus every name of each re-exported home's export list.
 fn facade_export_names() -> BTreeSet<String> {
     let homes = home_sources();
-    let mut names = export_names(PRELUDE_FACADE);
-    for module in reexported_modules(PRELUDE_FACADE) {
+    let facade = prelude_facade();
+    let mut names = export_names(facade);
+    for module in reexported_modules(facade) {
         if module == "Prelude.Generated" {
             // The generated WIT adapter vocabulary: its names come
             // from the `.wit` adapters beside the entry, and these

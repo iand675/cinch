@@ -182,6 +182,28 @@ module Cinch.Core where
   effect-proof-result-scope qs result =
     valid-type result && (effect-proper-value result || kind-equal (type-kind result) KProp)
       && effect-type-scope qs result
+  effect-bisim-index-scope :: List Quant -> IndexTerm -> Bool
+  effect-bisim-index-scope qs value = case value of
+    ICharacter _ -> True
+    IInteger _ -> True
+    IGlobal _ -> True
+    IBound id _ -> (case effect-quant id qs of Some _ -> True; None -> False)
+    IAdd a b -> effect-bisim-index-scope qs a && effect-bisim-index-scope qs b
+    ISubtract a b -> effect-bisim-index-scope qs a && effect-bisim-index-scope qs b
+    IMultiply a b -> effect-bisim-index-scope qs a && effect-bisim-index-scope qs b
+    IApply f x -> effect-bisim-index-scope qs f && effect-bisim-index-scope qs x
+    ILambda id name body -> effect-bisim-index-scope ((Quant id name KType False) : qs) body
+    IProj base _ -> effect-bisim-index-scope qs base
+    IForce inner -> effect-bisim-index-scope qs inner
+    IDelay inner -> effect-bisim-index-scope qs inner
+    ICodata _ fields -> effect-bisim-index-scope qs fields
+    ICodataField _ val rest -> effect-bisim-index-scope qs val && effect-bisim-index-scope qs rest
+    ICodataEnd -> True
+    other -> False
+  effect-bisim-operand :: List Quant -> UType -> Bool
+  effect-bisim-operand qs ty = case ty of
+    UIndex carrier value -> effect-type-scope qs carrier && effect-bisim-index-scope qs value
+    other -> effect-type-scope qs ty
   effect-type-scope :: List Quant -> UType -> Bool
   effect-type-scope qs ty = case ty of
     UBound id name kind -> case effect-quant id qs of Some q -> kind-equal kind (q.kind) && effect-kind-scope qs kind; None -> False
@@ -218,7 +240,7 @@ module Cinch.Core where
     UQual rs body -> effect-requirements qs (uquals-list rs) && effect-type-scope qs body
     UVia inner _ -> effect-type-scope qs inner
     UArg a rest -> effect-type-scope qs a && effect-type-scope qs rest
-    UCompare relation a b -> effect-type-scope qs a && effect-type-scope qs b
+    UCompare relation a b -> if relation == "Bisim" then effect-bisim-operand qs a && effect-bisim-operand qs b else effect-type-scope qs a && effect-type-scope qs b
     UPropAnd a b -> effect-type-scope qs a && effect-type-scope qs b
     UPropOr a b -> effect-type-scope qs a && effect-type-scope qs b
     UPropNot body -> effect-type-scope qs body
@@ -2232,6 +2254,11 @@ module Cinch.Core where
       CoreDefinition s name (map-scheme (normalize-valid-type st) sc) openings (map-givens (freeze-type st) givens)
         (unique (private <> given-metas st givens <> clauses-metas st clauses) []) (seal-clauses bodies guards effs sources (opening-value-types openings) st [] clauses)
 
+  closed-bisim-operand :: UType -> Bool
+  closed-bisim-operand ty = case ty of
+    UIndex carrier value -> valid-type ty && closed-type carrier && (case index-free-metas value of [] -> True; other -> False)
+    other -> closed-type ty
+
   closed-type :: UType -> Bool
   closed-type ty = case ty of
     UIndexForget value -> valid-type ty && typed-index-admissible ty && closed-type value
@@ -2249,7 +2276,7 @@ module Cinch.Core where
     URefine id name carrier predicate -> valid-type ty && closed-type carrier && closed-type predicate
     URefineFormer name ids body -> valid-type ty && closed-type body
     UPropLit value -> valid-type ty && (True)
-    UCompare relation left right -> valid-type ty && (closed-type left && closed-type right)
+    UCompare relation left right -> valid-type ty && (if relation == "Bisim" then closed-bisim-operand left && closed-bisim-operand right else closed-type left && closed-type right)
     UPropAnd left right -> valid-type ty && (closed-type left && closed-type right)
     UPropOr left right -> valid-type ty && (closed-type left && closed-type right)
     UPropNot body -> valid-type ty && (closed-type body)
@@ -2486,10 +2513,37 @@ module Cinch.Core where
     KValue carrier -> type-index-scope bound rigid carrier
     KFun a b -> kind-index-scope bound rigid a && kind-index-scope bound rigid b
     other -> True
+  bisim-index-scoped :: List Nat -> List Nat -> IndexTerm -> Bool
+  bisim-index-scoped bound rigid term = case term of
+    ICharacter _ -> True
+    IInteger _ -> True
+    IGlobal _ -> True
+    IMeta _ -> False
+    IBound id _ -> local-id id bound
+    IRigid id _ _ -> local-id id rigid
+    ILambda id _ body -> bisim-index-scoped (id : bound) rigid body
+    IApply f x -> bisim-index-scoped bound rigid f && bisim-index-scoped bound rigid x
+    IAdd a b -> bisim-index-scoped bound rigid a && bisim-index-scoped bound rigid b
+    ISubtract a b -> bisim-index-scoped bound rigid a && bisim-index-scoped bound rigid b
+    IMultiply a b -> bisim-index-scoped bound rigid a && bisim-index-scoped bound rigid b
+    IProj base _ -> bisim-index-scoped bound rigid base
+    IForce inner -> bisim-index-scoped bound rigid inner
+    IDelay inner -> bisim-index-scoped bound rigid inner
+    ICodata _ fields -> bisim-index-scoped bound rigid fields
+    ICodataField _ v rest -> bisim-index-scoped bound rigid v && bisim-index-scoped bound rigid rest
+    ICodataEnd -> True
+
+  type-bisim-scope :: List Nat -> List Nat -> UType -> Bool
+  type-bisim-scope bound rigid ty = case ty of
+    UIndex carrier value -> type-index-scope bound rigid carrier && bisim-index-scoped bound rigid value
+    other -> type-index-scope bound rigid ty
+
   type-index-scope :: List Nat -> List Nat -> UType -> Bool
   type-index-scope bound rigid ty = case ty of
     UPropLit value -> True
-    UCompare relation left right -> type-index-scope bound rigid left && type-index-scope bound rigid right
+    UCompare relation left right ->
+      if relation == "Bisim" then type-bisim-scope bound rigid left && type-bisim-scope bound rigid right
+      else type-index-scope bound rigid left && type-index-scope bound rigid right
     UPropAnd left right -> type-index-scope bound rigid left && type-index-scope bound rigid right
     UPropOr left right -> type-index-scope bound rigid left && type-index-scope bound rigid right
     UPropNot body -> type-index-scope bound rigid body
@@ -4857,6 +4911,9 @@ module Cinch.Core where
     UIndexMeasure m a -> UIndexMeasure m (replace-utype src dst a)
     UIndexStringLength a -> UIndexStringLength (replace-utype src dst a)
     UIndexBorrowRead a -> UIndexBorrowRead (replace-utype src dst a)
+    UIndex carrier term -> (case (index-of-type src, index-of-type dst) of
+      (Some si, Some di) -> UIndex carrier (replace-index-term si di term)
+      other -> ty)
     UApp f x -> UApp (replace-utype src dst f) (replace-utype src dst x)
     UArg a b -> UArg (replace-utype src dst a) (replace-utype src dst b)
     UIndexList element fields -> UIndexList (replace-utype src dst element) (replace-utype src dst fields)
@@ -4865,6 +4922,20 @@ module Cinch.Core where
     UIndexCall function arguments -> UIndexCall function (replace-utype src dst arguments)
     UIndexStructural function actuals arguments -> UIndexStructural function (replace-utype src dst actuals) (replace-utype src dst arguments)
     other -> ty
+
+  replace-index-term :: IndexTerm -> IndexTerm -> IndexTerm -> IndexTerm
+  replace-index-term src dst term = if index-equal term src then dst else case term of
+    IApply f x -> IApply (replace-index-term src dst f) (replace-index-term src dst x)
+    IAdd a b -> IAdd (replace-index-term src dst a) (replace-index-term src dst b)
+    ISubtract a b -> ISubtract (replace-index-term src dst a) (replace-index-term src dst b)
+    IMultiply a b -> IMultiply (replace-index-term src dst a) (replace-index-term src dst b)
+    IProj base field -> IProj (replace-index-term src dst base) field
+    IForce inner -> IForce (replace-index-term src dst inner)
+    IDelay inner -> IDelay (replace-index-term src dst inner)
+    ICodata name fields -> ICodata name (replace-index-term src dst fields)
+    ICodataField field val rest -> ICodataField field (replace-index-term src dst val) (replace-index-term src dst rest)
+    ILambda id name body -> ILambda id name (replace-index-term src dst body)
+    other -> term
 
   -- Bridge from Core UType / ProofScope / PromotedFn into Cinch.Simp.
   simp-sterm-to-pval :: STerm -> PVal STerm
@@ -5599,6 +5670,28 @@ module Cinch.Core where
                   && scoped-erased-witness-lemmas proms all-lemmas gamma facts (core-type enp) enp
                 other -> False)
               other -> False)
+           else if rule == "bisim-refl" then (case (expected, args) of
+              (UCompare rel a b, []) -> rel == "Bisim" && contract-equal a b
+              other -> False)
+           else if rule == "bisim-sym" then (case (expected, args) of
+              (UCompare rel a b, [e]) -> rel == "Bisim" && scoped-erased-witness-in proms gamma facts (UCompare "Bisim" b a) e
+              other -> False)
+           else if rule == "bisim-trans" then (case (expected, args) of
+              (UCompare rel a c, [e1, e2]) -> rel == "Bisim" && (case (core-type e1, core-type e2) of
+                (UCompare r1 a1 b1, UCompare r2 b2 c2) ->
+                  r1 == "Bisim" && r2 == "Bisim" && contract-equal a a1 && contract-equal b1 b2 && contract-equal c c2
+                  && scoped-erased-witness-in proms gamma facts (core-type e1) e1
+                  && scoped-erased-witness-in proms gamma facts (core-type e2) e2
+                other -> False)
+              other -> False)
+           else if rule == "eq-to-bisim" then (case (expected, args) of
+              (UCompare rel a b, [e]) -> rel == "Bisim" && scoped-erased-witness-in proms gamma facts (UCompare "Eq" a b) e
+              other -> False)
+           else if rule == "bisim-intro" then (case expected of
+              UCompare rel a b -> rel == "Bisim" && scoped-erased-witness-list proms gamma facts args
+              other -> False)
+           else if rule == "bisim-elim" || rule == "proof-call" then
+              scoped-erased-witness-list proms gamma facts args
            else if rule == "simp" then (case args of
               [] -> simp-erased-goal-with proms all-lemmas gamma facts raw-expected
               other -> False)
@@ -5614,6 +5707,19 @@ module Cinch.Core where
            else False)
     other -> scoped-proof-reference-in gamma facts expected witness ||
       (core-proof-actual-inputs-total gamma facts witness && scoped-theorem-application gamma facts expected witness)
+
+  scoped-erased-witness-list :: List PromotedFn -> ProofScope -> List Proposition -> List CoreTerm -> Bool
+  scoped-erased-witness-list proms gamma facts args = case args of
+    [] -> True
+    first : rest ->
+      let ok = case first of
+            CProofRef _ _ _ _ -> scoped-erased-witness-in proms gamma facts (core-type first) first
+            CProofRefl _ _ -> scoped-erased-witness-in proms gamma facts (core-type first) first
+            CProofSearch _ _ _ _ -> scoped-erased-witness-in proms gamma facts (core-type first) first
+            CProofComb _ _ _ _ -> scoped-erased-witness-in proms gamma facts (core-type first) first
+            CProofTodo _ _ _ -> scoped-erased-witness-in proms gamma facts (core-type first) first
+            other -> True in
+      ok && scoped-erased-witness-list proms gamma facts rest
 
   prove-goals :: List Proposition -> List Proposition -> Option (List Proof)
   prove-goals hypotheses goals = case goals of
@@ -5816,18 +5922,112 @@ module Cinch.Core where
     other -> case core-arithmetic gamma facts term of
       Some value -> case arithmetic-index gamma value of Some index -> let out = UIndex (core-type term) index in if valid-type out && index-runtime-admissible (core-type term) index then Some out else None; None -> None
       None -> None
+  core-utype-has-bisim :: UType -> Bool
+  core-utype-has-bisim ty = case ty of
+    UCompare rel _ _ -> rel == "Bisim"
+    UPropAnd a b -> core-utype-has-bisim a || core-utype-has-bisim b
+    UPropOr a b -> core-utype-has-bisim a || core-utype-has-bisim b
+    UPropNot p -> core-utype-has-bisim p
+    UProofFun p _ b -> core-utype-has-bisim p || core-utype-has-bisim b
+    UPi _ _ _ _ b -> core-utype-has-bisim b
+    UFun _ b -> core-utype-has-bisim b
+    UFunEff _ _ b -> core-utype-has-bisim b
+    UUsageArrow _ a -> core-utype-has-bisim a
+    UForall _ b -> core-utype-has-bisim b
+    UQual _ b -> core-utype-has-bisim b
+    other -> False
+
+  lookup-lam-bound :: Nat -> List (Nat, String, UType) -> Option UType
+  lookup-lam-bound wanted env = case env of
+    [] -> None
+    (id, name, ty) : rest -> if id == wanted then Some (UIndex ty (IBound id name)) else lookup-lam-bound wanted rest
+
+  core-bisim-proj-field :: CoreTerm -> Option String
+  core-bisim-proj-field body = case body of
+    CApply _ _ (CLocal _ _ _ name _) (CUnit _ _) | string-starts-with "#record-field:" name -> Some (string-drop 14 name)
+    CLocal _ _ _ name _ | string-starts-with "#record-field:" name -> Some (string-drop 14 name)
+    other -> None
+
+  core-bisim-math-op :: ProofScope -> CoreTerm -> CoreTerm -> CoreTerm -> Option String
+  core-bisim-math-op gamma method first second = case method of
+    CMethod _ _ _ _ _ _ _ -> numeric-method-for-types gamma method (core-type first) (core-type second)
+    CUse _ _ sym _ _ ->
+      if sym == "+" || sym == "b.+" || sym == "Data.Nat.nat-add" then Some "+"
+      else if sym == "-" || sym == "b.-" || sym == "Data.Nat.nat-sub" then Some "-"
+      else if sym == "*" || sym == "b.*" || sym == "Data.Nat.nat-mul" then Some "*"
+      else None
+    other -> None
+
+  actual-bisim-index-in :: ProofScope -> List Proposition -> List (Nat, String, UType) -> CoreTerm -> Option UType
+  actual-bisim-index-in gamma facts lams term = case term of
+    CLocal _ ty id name [] -> case lookup-lam-bound id lams of
+      Some bound-u -> Some bound-u
+      None -> actual-index gamma facts term
+    CInt _ ty text -> case decimal-value text of Some n -> Some (UIndex ty (IInteger n)); None -> None
+    CUse _ ty symbol role _ ->
+      if role == "constructor" || role == "function" || role == "value" || role == "external" then
+        Some (UIndex ty (IGlobal symbol))
+      else None
+    CLambda _ ty (CPVar _ dom id name) body ->
+      (case actual-bisim-index-in gamma facts ((id, name, dom) : lams) body of
+        Some bval -> (case index-of-type bval of Some bi -> Some (UIndex ty (ILambda id name bi)); None -> None)
+        None -> None)
+    CPrimitive _ ty op (CArgument _ first (CArgument _ second (CArgumentsEnd _))) | op == "+" || op == "-" || op == "*" ->
+      (case (actual-bisim-index-in gamma facts lams first, actual-bisim-index-in gamma facts lams second) of
+        (Some lv, Some rv) -> (case (index-of-type lv, index-of-type rv) of
+          (Some li, Some ri) ->
+            let idx = if op == "+" then IAdd li ri else if op == "-" then ISubtract li ri else IMultiply li ri in
+            Some (UIndex ty (normalize-index ty idx))
+          other -> None)
+        other -> None)
+    CPrimitive _ ty "thunk-force" (CArgument _ inner (CArgumentsEnd _)) ->
+      (case actual-bisim-index-in gamma facts lams inner of
+        Some iv -> (case index-of-type iv of Some ii -> Some (UIndex ty (IForce ii)); None -> None)
+        None -> None)
+    CCase _ ty scrut (CAlternative _ _ body (CAlternativesEnd _)) ->
+      (case core-bisim-proj-field body of
+        Some field -> (case actual-bisim-index-in gamma facts lams scrut of
+          Some bv -> (case index-of-type bv of Some bi -> Some (UIndex ty (IProj bi field)); None -> None)
+          None -> None)
+        None -> actual-index gamma facts term)
+    CApply _ ty (CApply psp pty method first) second ->
+      (case core-bisim-math-op gamma method first second of
+        Some op -> (case (actual-bisim-index-in gamma facts lams first, actual-bisim-index-in gamma facts lams second) of
+          (Some lv, Some rv) -> (case (index-of-type lv, index-of-type rv) of
+            (Some li, Some ri) ->
+              let idx = if op == "+" then IAdd li ri else if op == "-" then ISubtract li ri else IMultiply li ri in
+              Some (UIndex ty (normalize-index ty idx))
+            other -> None)
+          other -> None)
+        None -> (case (actual-bisim-index-in gamma facts lams (CApply psp pty method first), actual-bisim-index-in gamma facts lams second) of
+          (Some fv, Some av) -> (case (index-of-type fv, index-of-type av) of
+            (Some fi, Some ai) -> Some (UIndex ty (IApply fi ai))
+            other -> None)
+          other -> None))
+    CApply _ ty f x ->
+      (case (actual-bisim-index-in gamma facts lams f, actual-bisim-index-in gamma facts lams x) of
+        (Some fv, Some av) -> (case (index-of-type fv, index-of-type av) of
+          (Some fi, Some ai) -> Some (UIndex ty (IApply fi ai))
+          other -> None)
+        other -> None)
+    other -> actual-index gamma facts term
+
   arrow-result :: ProofScope -> List Proposition -> UType -> CoreTerm -> Option (UType, UType)
   arrow-result gamma facts fun argument = if erased-value-arrow fun then None else case arrow-shape (without-index-levels fun) of
     UPi id name domain row result -> if not (body-types-equal domain (core-type argument)) then None
-      else if pi-dependent fun then (case actual-index gamma facts argument of
-        Some value ->
-          -- The closed Core context already scopes surrounding type
-          -- rigids. Re-running inference in an empty level-zero Store
-          -- would incorrectly reject those valid polymorphic callers.
-          let out = substitute-bound [(id, value)] result in
-          let effects = substitute-bound [(id, value)] row in
-          if valid-type out && valid-type effects then Some (out, effects) else None
-        None -> None)
+      else if pi-dependent fun then
+        let resolved = case actual-index gamma facts argument of
+              Some value -> Some value
+              None -> if core-utype-has-bisim result then actual-bisim-index-in gamma facts [] argument else None in
+        (case resolved of
+          Some value ->
+            -- The closed Core context already scopes surrounding type
+            -- rigids. Re-running inference in an empty level-zero Store
+            -- would incorrectly reject those valid polymorphic callers.
+            let out = substitute-bound [(id, value)] result in
+            let effects = substitute-bound [(id, value)] row in
+            if valid-type out && valid-type effects then Some (out, effects) else None
+          None -> None)
       else Some (result, row)
     UFun domain result -> if body-types-equal domain (core-type argument) then Some (result, URow UEnd) else None
     UFunEff domain row result -> if body-types-equal domain (core-type argument) then Some (result, row) else None

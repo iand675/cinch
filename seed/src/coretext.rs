@@ -743,6 +743,14 @@ impl<'a> Printer<'a> {
                 .child(self.expr(record))
                 .child(Node::atom(field.slot.to_string()))
                 .mark(format!("@class({})", class_text(field.class))),
+            Core::ClosureIs { closure, fn_id, env_len } => Node::list("closure-is")
+                .child(self.expr(closure))
+                .child(Node::atom(ident(&fn_id.0)))
+                .child(Node::atom(env_len.to_string())),
+            Core::ClosureEnv { closure, index, class } => Node::list("closure-env")
+                .child(self.expr(closure))
+                .child(Node::atom(index.to_string()))
+                .mark(format!("@class({})", class_text(*class))),
             Core::InstDict(id, args, classes) => {
                 let mut node = Node::list("instdict").child(Node::atom(ident(&id.0)));
                 for arg in args {
@@ -1433,8 +1441,17 @@ fn walk_units(body: &Core, f: &mut impl FnMut(&str)) {
         | Core::Zero(_)
         | Core::SyntaxLit(..)
         | Core::StrLit(_) => {}
-        Core::DictProj(dict, _, _, _) | Core::Proj(dict, _) | Core::Demand(dict, _) | Core::BoxGet(dict, _) | Core::BoxClear(dict, _) => {
+        Core::DictProj(dict, _, _, _)
+        | Core::Proj(dict, _)
+        | Core::ClosureEnv { closure: dict, .. }
+        | Core::Demand(dict, _)
+        | Core::BoxGet(dict, _)
+        | Core::BoxClear(dict, _) => {
             walk_units(dict, f)
+        }
+        Core::ClosureIs { closure, fn_id, .. } => {
+            f(&fn_id.0);
+            walk_units(closure, f);
         }
         Core::App(callee, args) => {
             walk_units(callee, f);

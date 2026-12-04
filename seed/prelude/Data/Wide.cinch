@@ -30,6 +30,7 @@ module Data.Wide where
   import Data.Option
   import Relation.Eq
   import Relation.Ord
+  import Algebra.Arithmetic
   import Algebra.Bits
   import Data.Int
   import Data.Nat
@@ -38,6 +39,10 @@ module Data.Wide where
   import Prim.Wide
 
   export ArmAes
+  export WrappingAddI128, WrappingSubI128, WrappingMulI128, WrappingNegI128
+  export WrappingAddU128, WrappingSubU128, WrappingMulU128, WrappingNegU128
+  export SaturatingAddI128, SaturatingSubI128, SaturatingMulI128, SaturatingNegI128
+  export SaturatingAddU128, SaturatingSubU128, SaturatingMulU128, SaturatingNegU128
   export bit-and-i128, bit-and-u128, bit-not-i128, bit-not-u128, bit-or-i128, bit-or-u128, bit-xor-i128, bit-xor-u128, checked-add-i128, checked-add-u128, checked-div-i128, checked-div-u128, checked-f32-to-i128, checked-f32-to-u128, checked-f64-to-i128, checked-f64-to-u128, checked-i128-to-i128, checked-i128-to-i16, checked-i128-to-i32, checked-i128-to-i64, checked-i128-to-i8, checked-i128-to-isize, checked-i128-to-u128, checked-i128-to-u16, checked-i128-to-u32, checked-i128-to-u64, checked-i128-to-u8, checked-i128-to-usize, checked-i16-to-i128, checked-i16-to-u128, checked-i32-to-i128, checked-i32-to-u128, checked-i64-to-i128, checked-i64-to-u128, checked-i8-to-i128, checked-i8-to-u128, checked-int-to-i128, checked-int-to-u128, checked-isize-to-i128, checked-isize-to-u128, checked-mul-i128, checked-mul-u128, checked-nat-to-i128, checked-nat-to-u128, checked-neg-i128, checked-neg-u128, checked-rem-i128, checked-rem-u128, checked-shl-i128, checked-shl-u128, checked-shr-i128, checked-shr-u128, checked-sub-i128, checked-sub-u128, checked-u128-to-i128, checked-u128-to-i16, checked-u128-to-i32, checked-u128-to-i64, checked-u128-to-i8, checked-u128-to-isize, checked-u128-to-u128, checked-u128-to-u16, checked-u128-to-u32, checked-u128-to-u64, checked-u128-to-u8, checked-u128-to-usize, checked-u16-to-i128, checked-u16-to-u128, checked-u32-to-i128, checked-u32-to-u128, checked-u64-to-i128, checked-u64-to-u128, checked-u8-to-i128, checked-u8-to-u128, checked-usize-to-i128, checked-usize-to-u128, count-ones-i128, count-ones-u128, eq-i128, eq-u128, ge-i128, ge-u128, gt-i128, gt-u128, i128-to-f32, i128-to-f64, i128-to-i128, i16-to-i128, i32-to-i128, i64-to-i128, i8-to-i128, int-from-i128, int-from-u128, int-to-i128, isize-to-i128, le-i128, le-u128, leading-zeros-i128, leading-zeros-u128, lt-i128, lt-u128, max-bound-i128, max-bound-u128, min-bound-i128, min-bound-u128, nat-from-u128, nat-to-u128, ne-i128, ne-u128, reverse-bits-i128, reverse-bits-u128, rotate-left-i128, rotate-left-u128, rotate-right-i128, rotate-right-u128, saturating-add-i128, saturating-add-u128, saturating-f32-to-i128, saturating-f32-to-u128, saturating-f64-to-i128, saturating-f64-to-u128, saturating-i128-to-i128, saturating-i128-to-i16, saturating-i128-to-i32, saturating-i128-to-i64, saturating-i128-to-i8, saturating-i128-to-isize, saturating-i128-to-u128, saturating-i128-to-u16, saturating-i128-to-u32, saturating-i128-to-u64, saturating-i128-to-u8, saturating-i128-to-usize, saturating-i16-to-i128, saturating-i16-to-u128, saturating-i32-to-i128, saturating-i32-to-u128, saturating-i64-to-i128, saturating-i64-to-u128, saturating-i8-to-i128, saturating-i8-to-u128, saturating-isize-to-i128, saturating-isize-to-u128, saturating-mul-i128, saturating-mul-u128, saturating-neg-i128, saturating-neg-u128, saturating-sub-i128, saturating-sub-u128, saturating-u128-to-i128, saturating-u128-to-i16, saturating-u128-to-i32, saturating-u128-to-i64, saturating-u128-to-i8, saturating-u128-to-isize, saturating-u128-to-u128, saturating-u128-to-u16, saturating-u128-to-u32, saturating-u128-to-u64, saturating-u128-to-u8, saturating-u128-to-usize, saturating-u16-to-i128, saturating-u16-to-u128, saturating-u32-to-i128, saturating-u32-to-u128, saturating-u64-to-i128, saturating-u64-to-u128, saturating-u8-to-i128, saturating-u8-to-u128, saturating-usize-to-i128, saturating-usize-to-u128, swap-bytes-i128, swap-bytes-u128, trailing-zeros-i128, trailing-zeros-u128, u128-to-f32, u128-to-f64, u128-to-u128, u16-to-i128, u16-to-u128, u32-to-i128, u32-to-u128, u64-to-i128, u64-to-u128, u8-to-i128, u8-to-u128, usize-to-i128, usize-to-u128, wrapping-add-i128, wrapping-add-u128, wrapping-i128-to-i128, wrapping-i128-to-i16, wrapping-i128-to-i32, wrapping-i128-to-i64, wrapping-i128-to-i8, wrapping-i128-to-isize, wrapping-i128-to-u128, wrapping-i128-to-u16, wrapping-i128-to-u32, wrapping-i128-to-u64, wrapping-i128-to-u8, wrapping-i128-to-usize, wrapping-i16-to-i128, wrapping-i16-to-u128, wrapping-i32-to-i128, wrapping-i32-to-u128, wrapping-i64-to-i128, wrapping-i64-to-u128, wrapping-i8-to-i128, wrapping-i8-to-u128, wrapping-isize-to-i128, wrapping-isize-to-u128, wrapping-mul-i128, wrapping-mul-u128, wrapping-neg-i128, wrapping-neg-u128, wrapping-shl-i128, wrapping-shl-u128, wrapping-shr-i128, wrapping-shr-u128, wrapping-sub-i128, wrapping-sub-u128, wrapping-u128-to-i128, wrapping-u128-to-i16, wrapping-u128-to-i32, wrapping-u128-to-i64, wrapping-u128-to-i8, wrapping-u128-to-isize, wrapping-u128-to-u128, wrapping-u128-to-u16, wrapping-u128-to-u32, wrapping-u128-to-u64, wrapping-u128-to-u8, wrapping-u128-to-usize, wrapping-u16-to-i128, wrapping-u16-to-u128, wrapping-u32-to-i128, wrapping-u32-to-u128, wrapping-u64-to-i128, wrapping-u64-to-u128, wrapping-u8-to-i128, wrapping-u8-to-u128, wrapping-usize-to-i128, wrapping-usize-to-u128
 
   export div-u128, rem-u128
@@ -1022,6 +1027,43 @@ module Data.Wide where
     count-ones x = count-ones-u128 x
     leading-zeros x = leading-zeros-u128 x
     trailing-zeros x = trailing-zeros-u128 x
+
+  -- Explicit (non-implicit) wrapping and saturating arithmetic instances.
+  instance WrappingAddI128 :: Add I128 where
+    (+) x y = wrapping-add-i128 x y
+  instance WrappingSubI128 :: Sub I128 where
+    (-) x y = wrapping-sub-i128 x y
+  instance WrappingMulI128 :: Mul I128 where
+    (*) x y = wrapping-mul-i128 x y
+  instance WrappingNegI128 :: Neg I128 where
+    negate x = wrapping-neg-i128 x
+
+  instance WrappingAddU128 :: Add U128 where
+    (+) x y = wrapping-add-u128 x y
+  instance WrappingSubU128 :: Sub U128 where
+    (-) x y = wrapping-sub-u128 x y
+  instance WrappingMulU128 :: Mul U128 where
+    (*) x y = wrapping-mul-u128 x y
+  instance WrappingNegU128 :: Neg U128 where
+    negate x = wrapping-neg-u128 x
+
+  instance SaturatingAddI128 :: Add I128 where
+    (+) x y = saturating-add-i128 x y
+  instance SaturatingSubI128 :: Sub I128 where
+    (-) x y = saturating-sub-i128 x y
+  instance SaturatingMulI128 :: Mul I128 where
+    (*) x y = saturating-mul-i128 x y
+  instance SaturatingNegI128 :: Neg I128 where
+    negate x = saturating-neg-i128 x
+
+  instance SaturatingAddU128 :: Add U128 where
+    (+) x y = saturating-add-u128 x y
+  instance SaturatingSubU128 :: Sub U128 where
+    (-) x y = saturating-sub-u128 x y
+  instance SaturatingMulU128 :: Mul U128 where
+    (*) x y = saturating-mul-u128 x y
+  instance SaturatingNegU128 :: Neg U128 where
+    negate x = saturating-neg-u128 x
 
   -- Kernel-verified algebraic rewrite rules (`justify verify`, LRAT-checked).
   rewrite wrapping-add-u128-zero forall (x :: U128). where

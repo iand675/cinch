@@ -4,7 +4,7 @@ module Cinch.NativePrimitive where
   import Cinch.Core
   import Cinch.Type
   import Cinch.Foreign (ForeignPlan, foreign-inline)
-  import Cinch.BodyContract (ForeignBoundary)
+  import Cinch.BodyContract (ForeignBoundary, PrimitiveFragment)
   import Text.Scan (string-words)
   import Text.Lex (Span)
   export checked-native-primitive

@@ -2,6 +2,7 @@
 -- Persistent states snapshot written chunks; finalization traverses the entire
 -- retained message. Whole-tag verification uses public-length constant-time equality.
 module Crypto.Hmac where
+  import Algebra.Bits
   import Crypto.ConstantTime
   import Data.Bytes
   import Data.Bytes.Build
@@ -43,17 +44,22 @@ module Crypto.Hmac where
   -- | Normalize an arbitrary key and precompute its two pads. The caller
   -- can mutate the original key after preparation.
   hmac-key :: HmacAlgorithm -> Bytes -> HmacKey
-  hmac-key algorithm key =
-    let size = hmac-block-size algorithm in
-    let short = if bytes-len key > size then digest algorithm key else key in
-    let inner = bytes-new size in let outer = bytes-new size in
-    let ready = prepare-pads short inner outer 0 in Key algorithm inner outer
+  hmac-key algorithm key = do
+    let
+      size = hmac-block-size algorithm
+      short = if bytes-len key > size then digest algorithm key else key
+      inner = bytes-new size
+      outer = bytes-new size
+    prepare-pads short inner outer 0
+    Key algorithm inner outer
 
   prepare-pads :: Bytes -> Bytes -> Bytes -> Nat -> Unit
-  prepare-pads key inner outer at = if at < bytes-len inner && at < bytes-len outer then
-    let byte = if at < bytes-len key then wrapping-i64-to-u8 (nat-to-i64 (bytes-get key at)) else (0 :: U8) in
-    let a = bytes-set inner at (u8-to-nat (bit-xor-u8 byte 54)) in
-    let b = bytes-set outer at (u8-to-nat (bit-xor-u8 byte 92)) in prepare-pads key inner outer (at + 1)
+  prepare-pads key inner outer at =
+    if at < bytes-len inner && at < bytes-len outer then do
+      let byte = if at < bytes-len key then wrapping-i64-to-u8 (nat-to-i64 (bytes-get key at)) else (0 :: U8)
+      bytes-set inner at (u8-to-nat (byte ^ 54))
+      bytes-set outer at (u8-to-nat (byte ^ 92))
+      prepare-pads key inner outer (at + 1)
     else ()
 
   -- | Compute an independent full-width tag with a reusable prepared key.

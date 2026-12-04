@@ -1928,6 +1928,9 @@ pub fn render_ast_type(t: &ast::Type) -> String {
         Type::Via(inner, inst, _) => {
             format!("({} via {})", render_ast_type(inner), inst.parts().join("."))
         }
+        Type::Proj(inner, field, _) => {
+            format!("{}.{}", render_ast_type(inner), field.text)
+        }
         Type::Lam(n, b, _) => {
             let b = render_ast_type(b);
             format!("\\{} -> {}", n.text, b)

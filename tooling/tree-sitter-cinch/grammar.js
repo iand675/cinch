@@ -723,7 +723,14 @@ module.exports = grammar({
       ),
 
     _modifier: ($) =>
-      choice($.kw_proof, $.kw_spec, $.kw_stage, $.kw_corec, $.kw_macro),
+      choice(
+        seq($.kw_corec, $.kw_proof),
+        $.kw_proof,
+        $.kw_spec,
+        $.kw_stage,
+        $.kw_corec,
+        $.kw_macro,
+      ),
 
     _value_name: ($) =>
       choice($.identifier, seq($.lparen, $._operator_lexeme, $.rparen)),
@@ -1279,6 +1286,7 @@ module.exports = grammar({
 
     _type_atom: ($) =>
       choice(
+        $.type_projection,
         $.type_variable,
         $.qualified_value,
         $.constructor_path,
@@ -1289,6 +1297,12 @@ module.exports = grammar({
         $.arrow_former,
         $.tuple_former,
         $.type_name_literal,
+      ),
+
+    type_projection: ($) =>
+      seq(
+        choice($.type_variable, $.parenthesized_type),
+        repeat1($.projection),
       ),
 
     type_variable: ($) => $.identifier,

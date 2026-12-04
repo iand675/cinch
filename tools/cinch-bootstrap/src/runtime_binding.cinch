@@ -1,5 +1,5 @@
   import Cinch.Target (TargetProfile, profile-of-triple)
-  import Cinch.Document (Json, JObj, JObjEnd, JArr, JArrEnd, JStr, JNum, JBool, JNull, parse-json, canonical-bytes, Eq_Json)
+  import Cinch.Document (Json, JObj, JObjEnd, JArr, JArrEnd, JStr, JNum, JBool, JNull, parse-json, canonical-bytes, json-eq)
   import Cinch.Interface (sha256-hex)
   import Data.Nat (nat-to-int)
   import Data.Path (path-from-string)
@@ -99,19 +99,19 @@
   selected-runtime-build-matches profile abi archive source implementation document =
     let actual = selected-runtime-field "profile" document in
     let cfg = selected-runtime-field "target_cfg" document in
-    selected-runtime-field "schema" document == JStr "cinch-runtime-build@1" &&
-    selected-runtime-field "recipe" document == JStr "cinch-native-runtime-controlled-release@1" &&
-    selected-runtime-field "runtime_abi" actual == JNum (nat-to-int abi) &&
-    selected-runtime-field "implementation_sha256" document == JStr implementation &&
-    selected-runtime-field "source_sha256" document == JStr source &&
-    selected-runtime-field "archive_sha256" document == JStr archive &&
-    selected-runtime-field "target" actual == JStr profile.triple &&
-    selected-runtime-field "word_size" actual == JNum (nat-to-int profile.word-size) &&
-    selected-runtime-field "endian" actual == JStr profile.endian &&
-    selected-runtime-field "reclaim" actual == JBool True &&
-    selected-runtime-field "self_describing" actual == JBool True &&
-    selected-runtime-field "target_arch" cfg == JStr profile.arch &&
-    selected-runtime-field "target_endian" cfg == JStr profile.endian &&
+    json-eq (selected-runtime-field "schema" document) (JStr "cinch-runtime-build@1") &&
+    json-eq (selected-runtime-field "recipe" document) (JStr "cinch-native-runtime-controlled-release@1") &&
+    json-eq (selected-runtime-field "runtime_abi" actual) (JNum (nat-to-int abi)) &&
+    json-eq (selected-runtime-field "implementation_sha256" document) (JStr implementation) &&
+    json-eq (selected-runtime-field "source_sha256" document) (JStr source) &&
+    json-eq (selected-runtime-field "archive_sha256" document) (JStr archive) &&
+    json-eq (selected-runtime-field "target" actual) (JStr profile.triple) &&
+    json-eq (selected-runtime-field "word_size" actual) (JNum (nat-to-int profile.word-size)) &&
+    json-eq (selected-runtime-field "endian" actual) (JStr profile.endian) &&
+    json-eq (selected-runtime-field "reclaim" actual) (JBool True) &&
+    json-eq (selected-runtime-field "self_describing" actual) (JBool True) &&
+    json-eq (selected-runtime-field "target_arch" cfg) (JStr profile.arch) &&
+    json-eq (selected-runtime-field "target_endian" cfg) (JStr profile.endian) &&
     -- Rust's target_cfg uses "macos"; Source profiles use canonical "darwin".
     -- Read the existing target decoder instead of equating those vocabularies.
     (case profile-of-triple profile.triple of

@@ -100,7 +100,7 @@ static RE_CONTAINER: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 static RE_OTHER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(stage|macro|generate|rewrite|upgrade|law|contract|prim|proof)\s+([A-Za-z_][\w'-]*)")
+    Regex::new(r"^\s*(stage|macro|generate|rewrite|upgrade|law|contract|prim|proof|spec)\s+([A-Za-z_][\w'-]*)")
         .unwrap()
 });
 static RE_SIGNATURE: LazyLock<Regex> =
@@ -1055,9 +1055,9 @@ fn scan_declarations(
         if let Some(capture) = RE_OTHER.captures(line) {
             let kind = capture.get(1).unwrap().as_str();
             let name = capture.get(2).unwrap().as_str();
-            if kind == "proof"
+            if matches!(kind, "proof" | "spec")
                 && nodes.iter().any(|node| {
-                    node.parent.is_none() && node.decl.kind == "proof" && node.decl.name == name
+                    node.parent.is_none() && node.decl.kind == kind && node.decl.name == name
                 })
             {
                 continue;
@@ -1110,7 +1110,7 @@ fn scan_declarations(
                 if !RESERVED.contains(&name)
                     && !nodes.iter().any(|node| {
                         node.parent.is_none()
-                            && matches!(node.decl.kind.as_str(), "value" | "proof")
+                            && matches!(node.decl.kind.as_str(), "value" | "proof" | "spec")
                             && node.decl.name == name
                     })
                 {

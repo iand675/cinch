@@ -1668,7 +1668,7 @@ mod tests {
     #[test]
     fn actual_ordinary_do_bind_transports_the_successfully_checked_task_type() {
         let checked = checked_source(
-            "module Main where\n  import Data.Machine\n  work :: forall r. using (io :: Io r) => Unit ->{Async r, Cancel r, Diverge} Result LoadError U32\n  work _ = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok 7)\n    joinAllOrCancel scope task\n");
+            "module Main where\n  import Data.Machine\n  work :: forall r. using (io :: Io r, seq :: DirectSequencing) => Unit ->{Async r, Cancel r, Diverge} Result LoadError U32\n  work _ = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok 7)\n    joinAllOrCancel scope task\n");
         let context = checked.context();
         let owner = GlobalId("Main.work".into());
         let mut transports = 0;
@@ -1680,9 +1680,14 @@ mod tests {
                 let Ok(parameter) = call.parameter_type(0) else { continue };
                 let parameter = context.unifier().zonk(parameter);
                 if !matches!(&parameter, Ty::Adt(name, _) if name == "Task") { continue; }
-                let selected = call.selected_method().expect("real selected sequencing method");
-                call.require_callee(selected).unwrap();
-                assert!(context.definition(selected).is_ok());
+                assert!(
+                    matches!(call.target(), OrdinaryCallTarget::SelectedMethod { slot: 1, .. }),
+                    "real selected sequencing method"
+                );
+                assert!(
+                    call.selected_method().is_none(),
+                    "abstract using provider has no fixed instance"
+                );
                 let Ty::Fun(domain, _, _, _) = context.unifier().zonk(call.callee_type().unwrap()) else {
                     panic!("actual sequencing callee is not callable");
                 };
@@ -1697,14 +1702,14 @@ mod tests {
                 assert!(context.unifier().conv_eq(call.parameter_type(1).unwrap(),
                     context.checked_closure_type(&continuation).unwrap()));
                 transports += 1;
-                header_sites.push((definition.id.clone(), *result, selected.clone(), parameter, continuation, creator));
+                header_sites.push((definition.id.clone(), *result, parameter, continuation, creator));
             }
         }
         assert_eq!(transports, 1, "actual do producer must retain the Task instantiation");
         let (_program, header) = checked.into_production_parts();
-        for (unit, result, selected, parameter, continuation, creator) in header_sites {
+        for (unit, result, parameter, continuation, creator) in header_sites {
             let call = checked_ordinary_call(&header.functions, &header.locals, &unit, result).unwrap();
-            call.require_callee(&selected).unwrap();
+            assert!(matches!(call.target(), OrdinaryCallTarget::SelectedMethod { slot: 1, .. }));
             assert_eq!(header.unifier().zonk(call.parameter_type(0).unwrap()), parameter);
             assert_eq!(call.canonical_argument_origin(1).unwrap(), creator);
             assert_eq!(header.functions[&continuation].closure_original, Some(creator));

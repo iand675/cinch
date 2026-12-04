@@ -10,6 +10,8 @@
 -- [S]B - [k]A with R, the cofactorless check most implementations use.
 module Crypto.Ed25519 where
 
+  import Algebra.Arithmetic
+  import Algebra.Bits
   import Crypto.Field25519
   import Text.Sha512
   import Data.Bytes
@@ -17,6 +19,7 @@ module Crypto.Ed25519 where
   import Data.Machine
   import Data.Wide
   import Data.Nat
+  import Data.Option
   import Data.Result
   import Data.String
 
@@ -54,8 +57,10 @@ module Crypto.Ed25519 where
   ed25519-private-key :: Bytes -> Result Ed25519Error Ed25519PrivateKey
   ed25519-private-key seed =
     if bytes-len seed == 32 then
-      let digest = sha512-sum seed in
-      let secret = clamp (slice digest 0 32) in
+      let
+        digest = sha512-sum seed
+        secret = clamp (slice digest 0 32)
+      in
       Ok (PrivateKey (slice seed 0 32) secret (slice digest 32 64) (encode (scalar-mult secret base-point)))
     else Err (InvalidEd25519SeedSize (bytes-len seed))
 
@@ -72,16 +77,18 @@ module Crypto.Ed25519 where
   ed25519-sign :: Ed25519PrivateKey -> Bytes -> Bytes
   ed25519-sign key message = case key of
     PrivateKey seed secret prefix public ->
-      let r = reduce-wide (sha512-sum (bytes-concat [prefix, message])) in
-      let encoded-r = encode (scalar-mult (scalar-bytes r) base-point) in
-      let k = reduce-wide (sha512-sum (bytes-concat [encoded-r, public, message])) in
-      let s = sc-add (sc-mul k (reduce-wide (widen secret))) r in
+      let
+        r = reduce-wide (sha512-sum (bytes-concat [prefix, message]))
+        encoded-r = encode (scalar-mult (scalar-bytes r) base-point)
+        k = reduce-wide (sha512-sum (bytes-concat [encoded-r, public, message]))
+        s = sc-add (sc-mul k (reduce-wide (widen secret))) r
+      in
       bytes-concat [encoded-r, scalar-bytes s]
 
   -- | Verify a 64-byte signature of a message under a 32-byte public key.
   ed25519-verify :: Bytes -> Bytes -> Bytes -> Bool
   ed25519-verify public message sig =
-    if not (bytes-len public == 32) || not (bytes-len sig == 64) then False
+    if bytes-len public /= 32 || bytes-len sig /= 64 then False
     else if bytes-get sig 63 >= 32 then False
     else case decode public of
       None -> False
@@ -89,23 +96,29 @@ module Crypto.Ed25519 where
         let s-bytes = slice sig 32 64 in
         if not (below-order s-bytes) then False
         else
-          let k = reduce-wide (sha512-sum (bytes-concat [slice sig 0 32, public, message])) in
-          let check = point-add (scalar-mult s-bytes base-point) (scalar-mult (scalar-bytes k) (point-neg point)) in
-          eq-i64 (bytes-compare (encode check) (slice sig 0 32)) 0
+          let
+            k = reduce-wide (sha512-sum (bytes-concat [slice sig 0 32, public, message]))
+            check = point-add (scalar-mult s-bytes base-point) (scalar-mult (scalar-bytes k) (point-neg point))
+          in
+          bytes-compare (encode check) (slice sig 0 32) == (0 :: I64)
 
   -- | Copy an interval.
   slice :: Bytes -> Nat -> Nat -> Bytes
   slice input start stop =
-    if start <= stop && stop <= bytes-len input then
-      let out = bytes-new (stop - start) in let copied = bytes-copy-range out input 0 start (stop - start) in out
+    if start <= stop && stop <= bytes-len input then do
+      let out = bytes-new (stop - start)
+      bytes-copy-range out input 0 start (stop - start)
+      out
     else bytes-new 0
 
   -- | Clear the low three bits and the top bit and set bit 254 of a 32-byte copy.
   clamp :: Bytes -> Bytes
-  clamp scalar =
-    let out = slice scalar 0 32 in
-    let low = if 0 < bytes-len out then bytes-set out 0 (u8-to-nat (bit-and-u8 (byte-at out 0) 248)) else () in
-    let high = if 31 < bytes-len out then bytes-set out 31 (u8-to-nat (bit-or-u8 (bit-and-u8 (byte-at out 31) 127) 64)) else () in
+  clamp scalar = do
+    let out = slice scalar 0 32
+    if 0 < bytes-len out then bytes-set out 0 (u8-to-nat (byte-at out 0 & 248))
+      else ()
+    if 31 < bytes-len out then bytes-set out 31 (u8-to-nat ((byte-at out 31 & 127) | 64))
+      else ()
     out
 
   -- | A byte as a machine value, or zero past the end.
@@ -114,7 +127,7 @@ module Crypto.Ed25519 where
 
   -- | Bit t of a little-endian byte string as 0 or 1.
   bit :: Bytes -> Nat -> U64
-  bit input t = bit-and-u64 (wrapping-shr-u64 (u8-to-u64 (byte-at input (nat-div t 8))) (wrapping-i64-to-u32 (nat-to-i64 (nat-rem t 8)))) 1
+  bit input t = (u8-to-u64 (byte-at input (nat-div t 8)) >> wrapping-i64-to-u32 (nat-to-i64 (nat-rem t 8))) & 1
 
   -- | A point in extended coordinates (X : Y : Z : T) with x = X/Z, y = Y/Z and x y = T/Z.
   data Point where
@@ -148,22 +161,31 @@ module Crypto.Ed25519 where
   point-add p q = case p of
     Point x1 y1 z1 t1 -> case q of
       Point x2 y2 z2 t2 ->
-        let a = fe-mul (fe-sub y1 x1) (fe-sub y2 x2) in
-        let b = fe-mul (fe-add y1 x1) (fe-add y2 x2) in
-        let c = fe-mul (fe-mul t1 curve-d2) t2 in
-        let d = fe-mul (fe-add z1 z1) z2 in
-        let e = fe-sub b a in let f = fe-sub d c in let g = fe-add d c in let h = fe-add b a in
+        let
+          a = fe-mul (fe-sub y1 x1) (fe-sub y2 x2)
+          b = fe-mul (fe-add y1 x1) (fe-add y2 x2)
+          c = fe-mul (fe-mul t1 curve-d2) t2
+          d = fe-mul (fe-add z1 z1) z2
+          e = fe-sub b a
+          f = fe-sub d c
+          g = fe-add d c
+          h = fe-add b a
+        in
         Point (fe-mul e f) (fe-mul g h) (fe-mul f g) (fe-mul e h)
 
   -- | Doubling in extended coordinates.
   point-double :: Point -> Point
   point-double p = case p of
     Point x1 y1 z1 t1 ->
-      let a = fe-square x1 in let b = fe-square y1 in
-      let c = fe-add (fe-square z1) (fe-square z1) in
-      let h = fe-add a b in
-      let e = fe-sub h (fe-square (fe-add x1 y1)) in
-      let g = fe-sub a b in let f = fe-add c g in
+      let
+        a = fe-square x1
+        b = fe-square y1
+        c = fe-add (fe-square z1) (fe-square z1)
+        h = fe-add a b
+        e = fe-sub h (fe-square (fe-add x1 y1))
+        g = fe-sub a b
+        f = fe-add c g
+      in
       Point (fe-mul e f) (fe-mul g h) (fe-mul f g) (fe-mul e h)
 
   -- | Negation: (-x, y).
@@ -183,41 +205,45 @@ module Crypto.Ed25519 where
   -- | Process bits from the top down.
   ladder :: Bytes -> Point -> Point -> Nat -> Point
   ladder scalar p acc t =
-    let doubled = point-double acc in
-    let next = point-select (bit scalar t) doubled (point-add doubled p) in
+    let
+      doubled = point-double acc
+      next = point-select (bit scalar t) doubled (point-add doubled p)
+    in
     if t == 0 then next else ladder scalar p next (t - 1)
 
   -- | Encode a point as y with the sign of x in the top bit.
   encode :: Point -> Bytes
   encode p = case p of
-    Point x y z t ->
-      let inverse = fe-invert z in
-      let out = fe-to-bytes (fe-mul y inverse) in
-      let sign = fe-is-negative (fe-mul x inverse) in
-      let top = if 31 < bytes-len out then bytes-set out 31 (u8-to-nat (bit-or-u8 (byte-at out 31) (wrapping-u64-to-u8 (wrapping-shl-u64 sign 7)))) else () in
+    Point x y z t -> do
+      let
+        inverse = fe-invert z
+        out = fe-to-bytes (fe-mul y inverse)
+        sign = fe-is-negative (fe-mul x inverse)
+      if 31 < bytes-len out then bytes-set out 31 (u8-to-nat (byte-at out 31 | wrapping-u64-to-u8 (sign << (7 :: U32))))
+        else ()
       out
 
   -- | Decode a point: recover x from y with x^2 = (y^2 - 1) / (d y^2 + 1), choosing the encoded sign.
   -- Non-canonical y encodings of valid points are accepted; non-points are rejected.
-  decode :: Bytes -> Option Point
-  decode input =
-    let y = fe-from-bytes input 0 in
-    let u = fe-sub (fe-square y) fe-one in
-    let v = fe-add (fe-mul curve-d (fe-square y)) fe-one in
-    let v3 = fe-mul (fe-square v) v in
-    let x = fe-mul (fe-mul u v3) (fe-pow22523 (fe-mul u (fe-mul (fe-square v3) v))) in
-    case square-root (fe-mul v (fe-square x)) u x of
-      None -> None
-      Some found ->
-        let want = wrapping-shr-u64 (u8-to-u64 (byte-at input 31)) 7 in
-        let signed = fe-select (bit-xor-u64 (fe-is-negative found) want) found (fe-neg found) in
-        Some (Point signed y fe-one (fe-mul signed y))
+  decode :: using (seq :: OptionSequencing) => Bytes -> Option Point
+  decode input = do
+    let
+      y = fe-from-bytes input 0
+      u = fe-sub (fe-square y) fe-one
+      v = fe-add (fe-mul curve-d (fe-square y)) fe-one
+      v3 = fe-mul (fe-square v) v
+      x = fe-mul (fe-mul u v3) (fe-pow22523 (fe-mul u (fe-mul (fe-square v3) v)))
+    found <- square-root (fe-mul v (fe-square x)) u x
+    let
+      want = u8-to-u64 (byte-at input 31) >> (7 :: U32)
+      signed = fe-select (fe-is-negative found ^ want) found (fe-neg found)
+    Some (Point signed y fe-one (fe-mul signed y))
 
   -- | Given the candidate x and v x^2, the square root of u / v: x itself, x times the square root of -1, or none.
   square-root :: Fe -> Fe -> Fe -> Option Fe
   square-root check u x =
-    if eq-u64 (fe-equal check u) 1 then Some x
-    else if eq-u64 (fe-equal check (fe-neg u)) 1 then Some (fe-mul x sqrt-minus-one)
+    if fe-equal check u == (1 :: U64) then Some x
+    else if fe-equal check (fe-neg u) == (1 :: U64) then Some (fe-mul x sqrt-minus-one)
     else None
 
   -- | A scalar modulo L as four little-endian 64-bit limbs.
@@ -232,15 +258,19 @@ module Crypto.Ed25519 where
   -- | Sum of two words and a carry: the low word in the low half and the carry in the high half.
   add-carry :: U64 -> U64 -> U64 -> U128
   add-carry a b c =
-    wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 a) (u64-to-u128 b)) (u64-to-u128 c)
+    with (add = WrappingAddU128) in
+    u64-to-u128 a + u64-to-u128 b + u64-to-u128 c
 
   -- | Difference of two words minus a borrow: the low word in the low half and the borrow (0 or 1) in the high half.
   sub-borrow :: U64 -> U64 -> U64 -> U128
   sub-borrow a b c =
-    let d = wrapping-sub-u128 (wrapping-sub-u128 (u64-to-u128 a) (u64-to-u128 b)) (u64-to-u128 c) in
-    let lo = u64-to-u128 (wrapping-u128-to-u64 d) in
-    let hi = wrapping-shl-u128 (wrapping-shr-u128 d 127) 64 in
-    bit-or-u128 lo hi
+    with (sub = WrappingSubU128) in
+    let
+      d = u64-to-u128 a - u64-to-u128 b - u64-to-u128 c
+      lo = u64-to-u128 (wrapping-u128-to-u64 d)
+      hi = (d >> (127 :: U32)) << (64 :: U32)
+    in
+    lo | hi
 
   -- | The low word of a wide result.
   low :: U128 -> U64
@@ -248,36 +278,44 @@ module Crypto.Ed25519 where
 
   -- | The high word of a wide result.
   high :: U128 -> U64
-  high value = wrapping-u128-to-u64 (wrapping-shr-u128 value 64)
+  high value = wrapping-u128-to-u64 (value >> (64 :: U32))
 
   -- | Subtract L when the value is at least L, by computing the difference and selecting with a mask.
   reduce-once :: Scalar -> Scalar
-  reduce-once a = case a of
-    Sc a0 a1 a2 a3 -> case order of
-      Sc l0 l1 l2 l3 ->
-        let d0 = sub-borrow a0 l0 0 in
-        let d1 = sub-borrow a1 l1 (high d0) in
-        let d2 = sub-borrow a2 l2 (high d1) in
-        let d3 = sub-borrow a3 l3 (high d2) in
-        let keep = wrapping-sub-u64 0 (high d3) in
-        let take = bit-not-u64 keep in
-        Sc (bit-or-u64 (bit-and-u64 keep a0) (bit-and-u64 take (low d0))) (bit-or-u64 (bit-and-u64 keep a1) (bit-and-u64 take (low d1)))
-          (bit-or-u64 (bit-and-u64 keep a2) (bit-and-u64 take (low d2))) (bit-or-u64 (bit-and-u64 keep a3) (bit-and-u64 take (low d3)))
+  reduce-once a =
+    with (sub = WrappingSubU64) in
+    case a of
+      Sc a0 a1 a2 a3 -> case order of
+        Sc l0 l1 l2 l3 ->
+          let
+            d0 = sub-borrow a0 l0 0
+            d1 = sub-borrow a1 l1 (high d0)
+            d2 = sub-borrow a2 l2 (high d1)
+            d3 = sub-borrow a3 l3 (high d2)
+            keep = (0 :: U64) - high d3
+            take = bit-not keep
+          in
+          Sc ((keep & a0) | (take & low d0)) ((keep & a1) | (take & low d1))
+            ((keep & a2) | (take & low d2)) ((keep & a3) | (take & low d3))
 
   -- | 2a + bit, then reduce; a < L keeps the result below L.
   double-in :: Scalar -> U64 -> Scalar
   double-in a b = case a of
     Sc a0 a1 a2 a3 ->
-      reduce-once (Sc (bit-or-u64 (wrapping-shl-u64 a0 1) b) (bit-or-u64 (wrapping-shl-u64 a1 1) (wrapping-shr-u64 a0 63))
-        (bit-or-u64 (wrapping-shl-u64 a2 1) (wrapping-shr-u64 a1 63)) (bit-or-u64 (wrapping-shl-u64 a3 1) (wrapping-shr-u64 a2 63)))
+      reduce-once (Sc ((a0 << (1 :: U32)) | b) ((a1 << (1 :: U32)) | (a0 >> (63 :: U32)))
+        ((a2 << (1 :: U32)) | (a1 >> (63 :: U32))) ((a3 << (1 :: U32)) | (a2 >> (63 :: U32))))
 
   -- | Sum modulo L of two reduced scalars.
   sc-add :: Scalar -> Scalar -> Scalar
   sc-add a b = case a of
     Sc a0 a1 a2 a3 -> case b of
       Sc b0 b1 b2 b3 ->
-        let s0 = add-carry a0 b0 0 in let s1 = add-carry a1 b1 (high s0) in
-        let s2 = add-carry a2 b2 (high s1) in let s3 = add-carry a3 b3 (high s2) in
+        let
+          s0 = add-carry a0 b0 0
+          s1 = add-carry a1 b1 (high s0)
+          s2 = add-carry a2 b2 (high s1)
+          s3 = add-carry a3 b3 (high s2)
+        in
         reduce-once (Sc (low s0) (low s1) (low s2) (low s3))
 
   -- | Product modulo L by double-and-always-add over the bits of a, selecting with masks.
@@ -287,19 +325,23 @@ module Crypto.Ed25519 where
   -- | Process bits of a from the top down.
   mul-bits :: Bytes -> Scalar -> Scalar -> Nat -> Scalar
   mul-bits a b acc t =
-    let doubled = double-in acc 0 in
-    let added = sc-add doubled b in
-    let next = sc-select (bit a t) doubled added in
+    let
+      doubled = double-in acc 0
+      added = sc-add doubled b
+      next = sc-select (bit a t) doubled added
+    in
     if t == 0 then next else mul-bits a b next (t - 1)
 
   -- | Choose b when the low bit of choice is set and a otherwise.
   sc-select :: U64 -> Scalar -> Scalar -> Scalar
-  sc-select choice a b = case a of
-    Sc a0 a1 a2 a3 -> case b of
-      Sc b0 b1 b2 b3 ->
-        let m = wrapping-sub-u64 0 (bit-and-u64 choice 1) in
-        Sc (bit-xor-u64 a0 (bit-and-u64 m (bit-xor-u64 a0 b0))) (bit-xor-u64 a1 (bit-and-u64 m (bit-xor-u64 a1 b1)))
-          (bit-xor-u64 a2 (bit-and-u64 m (bit-xor-u64 a2 b2))) (bit-xor-u64 a3 (bit-and-u64 m (bit-xor-u64 a3 b3)))
+  sc-select choice a b =
+    with (sub = WrappingSubU64) in
+    case a of
+      Sc a0 a1 a2 a3 -> case b of
+        Sc b0 b1 b2 b3 ->
+          let m = (0 :: U64) - (choice & 1) in
+          Sc (a0 ^ (m & (a0 ^ b0))) (a1 ^ (m & (a1 ^ b1)))
+            (a2 ^ (m & (a2 ^ b2))) (a3 ^ (m & (a3 ^ b3)))
 
   -- | Reduce a little-endian byte string (such as a 64-byte digest) modulo L, one bit at a time from the top.
   reduce-wide :: Bytes -> Scalar
@@ -322,10 +364,13 @@ module Crypto.Ed25519 where
   -- | Encode a scalar as 32 little-endian bytes.
   scalar-bytes :: Scalar -> Bytes
   scalar-bytes a = case a of
-    Sc a0 a1 a2 a3 ->
-      let out = bytes-new 32 in
-      let w0 = bytes-store-le64 out 0 a0 in let w1 = bytes-store-le64 out 8 a1 in
-      let w2 = bytes-store-le64 out 16 a2 in let w3 = bytes-store-le64 out 24 a3 in out
+    Sc a0 a1 a2 a3 -> do
+      let out = bytes-new 32
+      bytes-store-le64 out 0 a0
+      bytes-store-le64 out 8 a1
+      bytes-store-le64 out 16 a2
+      bytes-store-le64 out 24 a3
+      out
 
   -- | Whether 32 little-endian bytes encode an integer below L (the canonical-S check).
   below-order :: Bytes -> Bool
@@ -333,9 +378,11 @@ module Crypto.Ed25519 where
     if bytes-len input == 32 then
       case order of
         Sc l0 l1 l2 l3 ->
-          let d0 = sub-borrow (bytes-load-le64 input 0) l0 0 in
-          let d1 = sub-borrow (bytes-load-le64 input 8) l1 (high d0) in
-          let d2 = sub-borrow (bytes-load-le64 input 16) l2 (high d1) in
-          let d3 = sub-borrow (bytes-load-le64 input 24) l3 (high d2) in
-          eq-u64 (high d3) 1
+          let
+            d0 = sub-borrow (bytes-load-le64 input 0) l0 0
+            d1 = sub-borrow (bytes-load-le64 input 8) l1 (high d0)
+            d2 = sub-borrow (bytes-load-le64 input 16) l2 (high d1)
+            d3 = sub-borrow (bytes-load-le64 input 24) l3 (high d2)
+          in
+          high d3 == (1 :: U64)
     else False

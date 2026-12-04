@@ -3,13 +3,13 @@
 `seed/` is the Rust implementation of the Cinch compiler. It serves two roles:
 
 1. **Stage 0 bootstrap seed** for the self-hosted Cinch compiler in [`compiler/`](../compiler/README.md).
-2. **Host runtime, standard library, and interactive CLI**, owning `cinchruntime` (`seed/runtime/`), the standard library sources (`seed/prelude/`, 444 registered modules including the 74-module embedded `cinch-base` family), and the `cinch` CLI (`check`, `build`, `run`, `core`, `verify-prims`, `verify-codegen`, `model`, `repl`, `lsp`, `doc`, `pkg`, `jit`, `cxx`).
+2. **Host runtime, standard library, and interactive CLI**, owning `cinchruntime` (`seed/runtime/`), the standard library sources (`seed/prelude/`, 444 registered modules including the `cinch-base` prelude family loaded from disk via `CINCH_BASE` / sysroot / repo tree), and the `cinch` CLI (`check`, `build`, `run`, `core`, `verify-prims`, `verify-codegen`, `model`, `repl`, `lsp`, `doc`, `pkg`, `jit`, `cxx`).
 
 Both `seed/` and `compiler/` speak **interface schema 10** and **runtime ABI 10**.
 
 ## Toolchain
 
-The [devenv](https://devenv.sh) shell supplies Rust, LLVM, `clang`, Tree-sitter, and Node 24. Cargo builds the Tree-sitter parser automatically; outside the shell, ensure `tree-sitter` and Node are on `PATH` (or set `TREE_SITTER`). Set `CINCH_CLANG` to override the `clang` binary used for compilation and linking.
+The [devenv](https://devenv.sh) shell supplies Rust, LLVM, `clang`, Tree-sitter, and Node 24. Cargo builds the Tree-sitter parser automatically; outside the shell, ensure `tree-sitter` and Node are on `PATH` (or set `TREE_SITTER`). Set `CINCH_CLANG` to override the `clang` binary used for compilation and linking, and `CINCH_BASE` (or `CINCH_STDLIB`) if running a moved `cinch` binary outside a repo/sysroot tree.
 
 ```sh
 devenv shell        # rustc, cargo, clang, llvm, tree-sitter, node
@@ -24,6 +24,7 @@ cinch-test          # cargo test
 cinch check examples/compiler/fib.cinch
 cinch run examples/compiler/fib.cinch [args...]
 cinch emit-ir examples/compiler/fib.cinch -o fib.ll
+cinch emit-ir --per-module examples/compiler/fib.cinch -o build/ir-modules
 cinch build examples/compiler/fib.cinch -o fib
 cinch build Library.cinch --shared -o libLibrary.so
 cinch core emit|verify|diff examples/compiler/fib.cinch
@@ -31,7 +32,7 @@ cinch repl
 cinch lsp
 ```
 
-- `check`, `build`, and `emit-ir` emit compiled interfaces (`build/<module>.cinchif`) and a packed interface closure (`build/<entry>.cpk`).
+- `check`, `build`, and `emit-ir` emit compiled interfaces (`build/<module>.cinchif`) and a packed interface closure (`build/<entry>.cpk`). `emit-ir --per-module -o DIR` partitions the emitted LLVM IR into one `.ll` file per Cinch module plus a `modules.json` index for parallel compilation.
 - `--target <triple>` supports five targets: `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, and `wasm32-unknown-unknown`. `check` and `emit-ir` work across all five directly; cross-target `build` requires `--runtime-archive <path>`.
 - `--shared` builds a self-contained native shared library with load-time runtime initialization (atomic output replacement); `--native-object` links additional native objects or archives.
 - `--array-report` / `--array-report-json` inspect Typed Array IR fusion and GPU scheduling decisions; `--array-target=metal-required` enforces Metal GPU eligibility at compile time.
@@ -133,7 +134,7 @@ seed/
   Cargo.toml
   prelude/
     Prelude.cinch             default prelude facade and re-exports
-    cinch-base.cinchpkg       embedded base package manifest (74 modules)
+    cinch-base.cinchpkg       disk-loaded base package manifest (loaded via CINCH_BASE / sysroot / repo tree)
     Data/Core.cinch           core inductive types re-exported by home modules
     ...                       444 registered stdlib modules across Algebra..Text
   runtime/                    cinchruntime staticlib + cdylib (small-object heap, RC, CPU ISA probe, fibers, STM, MVar, Metal/OpenCL/CUDA/HIP/WebGPU)

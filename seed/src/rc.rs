@@ -772,7 +772,13 @@ fn owned_uses(e: &Core, names: &HashMap<usize, usize>, modes: &Modes, cx: &UnitF
                 }
             }
         }
-        Core::Proj(d, _) | Core::DictProj(d, ..) | Core::Demand(d, _) | Core::BoxGet(d, _) | Core::BoxClear(d, _)
+        Core::Proj(d, _)
+        | Core::DictProj(d, ..)
+        | Core::ClosureIs { closure: d, .. }
+        | Core::ClosureEnv { closure: d, .. }
+        | Core::Demand(d, _)
+        | Core::BoxGet(d, _)
+        | Core::BoxClear(d, _)
             if named(d).is_some() => {}
         Core::LazyInit(l, v) | Core::BoxInit(l, v, _) | Core::RefSet(l, v, _) => {
             if let Some(p) = names.get(&l.0) {
@@ -1942,6 +1948,18 @@ impl Pass<'_> {
                 let (i, site, class) = (*i, site.clone(), *class);
                 self.borrowed(d, owned, live, class, move |d| Core::DictProj(Box::new(d), i, site, class))
             }
+            Core::ClosureIs { closure, fn_id, env_len } => {
+                let (fn_id, env_len) = (fn_id.clone(), *env_len);
+                self.borrowed(closure, owned, live, Class::Raw, move |c| {
+                    Core::ClosureIs { closure: Box::new(c), fn_id, env_len }
+                })
+            }
+            Core::ClosureEnv { closure, index, class } => {
+                let (index, class) = (*index, *class);
+                self.borrowed(closure, owned, live, class, move |c| {
+                    Core::ClosureEnv { closure: Box::new(c), index, class }
+                })
+            }
             Core::Demand(d, class) => {
                 let class = *class;
                 self.borrowed(d, owned, live, class, move |d| Core::Demand(Box::new(d), class))
@@ -2499,9 +2517,18 @@ impl Verifier<'_, '_, '_> {
             | Core::InstDict(..) | Core::BoxAlloc | Core::LazyAlloc => Some(Class::Obj),
             Core::ConstBig { .. } => Some(Class::TObj),
             Core::Proj(_, access) => Some(access.class),
-            Core::DictProj(_, _, _, c) | Core::Demand(_, c) | Core::BoxGet(_, c)
+            Core::DictProj(_, _, _, c)
+            | Core::ClosureEnv { class: c, .. }
+            | Core::Demand(_, c)
+            | Core::BoxGet(_, c)
             | Core::BoxInit(_, _, c) => Some(*c),
-            Core::RefSet(..) | Core::LazyInit(..) | Core::BoxClear(..) | Core::Fault | Core::EvAllocEntry | Core::Bubble => Some(Class::Raw),
+            Core::ClosureIs { .. }
+            | Core::RefSet(..)
+            | Core::LazyInit(..)
+            | Core::BoxClear(..)
+            | Core::Fault
+            | Core::EvAllocEntry
+            | Core::Bubble => Some(Class::Raw),
             Core::Zero(c) => Some(*c),
             _ => None,
         };
@@ -2715,7 +2742,13 @@ impl Verifier<'_, '_, '_> {
                 }
                 self.join(st, outs)
             }
-            Core::Proj(d, _) | Core::DictProj(d, ..) | Core::Demand(d, _) | Core::BoxGet(d, _) | Core::BoxClear(d, _) => match &**d {
+            Core::Proj(d, _)
+            | Core::DictProj(d, ..)
+            | Core::ClosureIs { closure: d, .. }
+            | Core::ClosureEnv { closure: d, .. }
+            | Core::Demand(d, _)
+            | Core::BoxGet(d, _)
+            | Core::BoxClear(d, _) => match &**d {
                 Core::Var(r) => {
                     self.read(st, r.0)?;
                     Ok(true)
@@ -2970,10 +3003,20 @@ fn expr_class_in(e: &Core, classes: &HashMap<usize, Class>) -> Option<Class> {
         Core::ConstBig { .. } => Some(Class::TObj),
         Core::ConstBytes(_) | Core::ConstString { .. } | Core::Lam { .. } | Core::InstDict(..)
         | Core::LazyAlloc | Core::BoxAlloc => Some(Class::Obj),
-        Core::Int(_) | Core::Bool(_) | Core::Unit | Core::ConstSym(_) | Core::LazyInit(..)
-        | Core::RefSet(..) | Core::BoxClear(..) => Some(Class::Raw),
+        Core::Int(_)
+        | Core::Bool(_)
+        | Core::Unit
+        | Core::ConstSym(_)
+        | Core::ClosureIs { .. }
+        | Core::LazyInit(..)
+        | Core::RefSet(..)
+        | Core::BoxClear(..) => Some(Class::Raw),
         Core::Proj(_, f) => Some(concrete(f.class)),
-        Core::DictProj(_, _, _, c) | Core::Demand(_, c) | Core::BoxGet(_, c) | Core::BoxInit(_, _, c) => {
+        Core::DictProj(_, _, _, c)
+        | Core::ClosureEnv { class: c, .. }
+        | Core::Demand(_, c)
+        | Core::BoxGet(_, c)
+        | Core::BoxInit(_, _, c) => {
             Some(concrete(*c))
         }
         Core::App(f, _) if matches!(**f, Core::Ctor(..)) => Some(Class::Obj),

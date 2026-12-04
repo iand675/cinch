@@ -42,11 +42,28 @@ cinch lsp
 cargo test --manifest-path seed/Cargo.toml --lib
 cargo test --manifest-path seed/runtime/Cargo.toml
 
-# Run the four-stage self-hosting bootstrap ladder
+# Run the four-stage self-hosting bootstrap ladder (full cold build)
 tooling/bootstrap.sh check
+
+# Fast inner-loop compiler iteration (per-module incremental build + shared cache)
+tooling/module-build.sh
+tooling/module-build.sh --fixpoint
+tooling/bootstrap.sh --seed-stage3 auto check
+
+# Inspect or prune the cross-lane shared bootstrap cache (~/.cache/cinch-bootstrap)
+tooling/bootstrap.sh cache status
+tooling/bootstrap.sh cache gc --dry-run
+tooling/bootstrap.sh cache gc
+
+# One-time clone setup for conflict-free 3-way merges on compiler/pins/*-roots.json
+tooling/setup-git-drivers.sh
+
+# Queue a PR onto the CI integration release train or check train status
+tooling/integration-train.sh board <PR_NUMBER>
+tooling/integration-train.sh status
 ```
 
-Standalone Stage 3 nightly binaries for Linux (`x86_64`, `aarch64`) and macOS (Apple Silicon) are published via GitHub prereleases and documented in [`tooling/nightly-release.md`](tooling/nightly-release.md).
+See [`tooling/README.md`](tooling/README.md) for full bootstrap, caching, PGO, and staged testing workflows. Standalone Stage 3 nightly binaries for Linux (`x86_64`, `aarch64`) and macOS (Apple Silicon) are published via GitHub prereleases and documented in [`tooling/nightly-release.md`](tooling/nightly-release.md).
 
 ## Documentation
 
@@ -68,7 +85,7 @@ Standalone Stage 3 nightly binaries for Linux (`x86_64`, `aarch64`) and macOS (A
 | [`compiler/`](compiler/README.md) | Self-hosted Cinch compiler (`Cinch.*.cinch`, 73 modules), bootstrap pins (`pins/`), conformance log (`CONFORMANCE.md`), and verification evidence (`evidence/`) |
 | [`packages/`](packages/) | First-party Cinch packages (`cinch/terminal-ui`) |
 | [`tools/`](tools/) | Pure-Rust std verification, conformance, and benchmark drivers (`tools/cinch-gates-bench/`) |
-| [`tooling/`](tooling/README.md) | Bootstrap ladder driver, deterministic IR sharder, modular build/profiling scripts, Nix cache derivations ([`tooling/nix/`](tooling/nix/README.md)), Tree-sitter grammars, and editor integrations |
+| [`tooling/`](tooling/README.md) | Per-module bootstrap ladder driver, shared cache & GC, roots merge driver, modular build/profiling scripts, Nix cache derivations ([`tooling/nix/`](tooling/nix/README.md)), Tree-sitter grammars, and editor integrations |
 | [`registry/`](registry/README.md) | Zero-dependency Node 24 + SQLite package registry prototype with public/private namespaces, DSSE statements, and SLSA verification |
 | [`website/`](website/README.md) | Astro + Starlight documentation site, package catalogue, nightly downloads, and live WebAssembly Game of Life demo |
 | [`examples/`](examples/catalogue.md) | Language examples, C/C++ interop ([`examples/cxx/`](examples/cxx/README.md)), Godot GDExtension ([`examples/godot/`](examples/godot/README.md)), and Metal GPU pipeline ([`examples/gpu-pipeline/`](examples/gpu-pipeline/README.md)) |

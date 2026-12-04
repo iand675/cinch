@@ -1578,7 +1578,14 @@ module Cinch.Pipeline where
             object-instance-methods rest units (JObj name physical acc)
           Err error -> Err error)
         other -> Err "invalid closed conditional instance")
-      other -> object-instance-methods rest units acc)
+      other -> (case (object-field "id" row, object-field "class" row, object-field "ctx" row, object-field "methods" row) of
+        (JStr name, JStr owner, JArrEnd, JArr first more) ->
+          let methods = JArr first more in
+          (case object-method-fields methods units of
+            Ok fields -> let physical = JObj "class" (JStr owner) (JObj "context_arity" (JNum 0) (JObj "fields" fields (JObj "methods" methods JObjEnd))) in
+              object-instance-methods rest units (JObj name physical acc)
+            Err error -> object-instance-methods rest units acc)
+        other -> object-instance-methods rest units acc))
     JArrEnd -> Ok acc
     other -> Err "invalid instance inventory"
   object-conditional-methods :: List (String, Json) -> HashMap String Json -> Json -> Result String Json

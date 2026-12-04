@@ -30,11 +30,16 @@ export const STDLIB_FAMILIES = [
   'Category',
   'Relation',
   'Function',
+  'Consensus',
   'Crypto',
   'Data',
   'Text',
   'Effect',
+  'Engine',
   'Image',
+  'Net',
+  'Store',
+  'Stream',
   'Prim',
 ] as const;
 
@@ -250,6 +255,12 @@ export async function renderStdlibModule(moduleName: string): Promise<StdlibRend
   };
 }
 
-export async function readStdlibSource(relPath: string): Promise<string> {
+export async function readStdlibSource(relPath: string, moduleName?: string): Promise<string> {
+  if (moduleName) {
+    const snapshot = path.join(REPO_ROOT, 'website', 'public', 'reference-sources', `${moduleName}.cinch`);
+    if (existsSync(snapshot)) {
+      return readFile(snapshot, 'utf8');
+    }
+  }
   return readFile(path.join(REPO_ROOT, relPath), 'utf8');
 }

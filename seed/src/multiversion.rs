@@ -572,6 +572,7 @@ fn collect_global_refs(e: &Core, out: &mut Vec<String>) {
         }
         Core::DictProj(x, _, _, _)
         | Core::Proj(x, _)
+        | Core::ClosureEnv { closure: x, .. }
         | Core::Demand(x, _)
         | Core::BoxInit(_, x, _)
         | Core::BoxGet(x, _)
@@ -581,6 +582,10 @@ fn collect_global_refs(e: &Core, out: &mut Vec<String>) {
         | Core::Dup(_, _, x)
         | Core::Drop(_, _, x)
         | Core::Release { body: x, .. } => collect_global_refs(x, out),
+        Core::ClosureIs { closure, fn_id, .. } => {
+            out.push(fn_id.0.clone());
+            collect_global_refs(closure, out);
+        }
         Core::Reuse { args, .. } => {
             for a in args {
                 collect_global_refs(a, out);
@@ -613,6 +618,8 @@ fn count_nodes(e: &Core) -> usize {
         }
         Core::DictProj(x, _, _, _)
         | Core::Proj(x, _)
+        | Core::ClosureIs { closure: x, .. }
+        | Core::ClosureEnv { closure: x, .. }
         | Core::Demand(x, _)
         | Core::BoxInit(_, x, _)
         | Core::BoxGet(x, _)
@@ -678,6 +685,7 @@ fn rewrite_globals<F: Fn(&str) -> Option<String>>(e: &mut Core, f: &F) {
         }
         Core::DictProj(x, _, _, _)
         | Core::Proj(x, _)
+        | Core::ClosureEnv { closure: x, .. }
         | Core::Demand(x, _)
         | Core::BoxInit(_, x, _)
         | Core::BoxGet(x, _)
@@ -687,6 +695,12 @@ fn rewrite_globals<F: Fn(&str) -> Option<String>>(e: &mut Core, f: &F) {
         | Core::Dup(_, _, x)
         | Core::Drop(_, _, x)
         | Core::Release { body: x, .. } => rewrite_globals(x, f),
+        Core::ClosureIs { closure, fn_id, .. } => {
+            if let Some(next) = f(&fn_id.0) {
+                fn_id.0 = next;
+            }
+            rewrite_globals(closure, f);
+        }
         Core::Reuse { args, .. } => {
             for a in args {
                 rewrite_globals(a, f);

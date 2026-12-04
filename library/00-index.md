@@ -375,7 +375,6 @@ Standard library API reference extracted from checked `.cinchif` compiler interf
 | [Effect.Stream](Effect.Stream.md) | 27 | Composable byte readers and writers with explicit continuation state, memory and descriptor adapters, limits, mirrors, and exact or bulk transfers. |
 | [Effect.Syslog](Effect.Syslog.md) | 36 | RFC 3164 and RFC 5424 syslog message formatting, facility/severity priorities, Effect.Log sink bridge, and UDP/TCP network writers. |
 | [Effect.Test.Fs](Effect.Test.Fs.md) | 33 | Immutable in-memory MapFs with synthesized directories, path validation, globbing, subtrees and filesystem conformance checks. |
-| [Effect.Test.Hegel](Effect.Test.Hegel.md) | 47 | Choice-stream property testing and native-speed state-machine simulation with automatic integrated shrinking (Hegel / Hypothesis / Hedgehog style). |
 | [Effect.Test.Io](Effect.Test.Io.md) | 13 | Stream fault-injection, logging and conformance-testing adapters over Effect.Stream. |
 | [Effect.Test.Quick](Effect.Test.Quick.md) | 23 | Deterministic property-based testing engine with Arbitrary instances over Data.Rand. |
 | [Effect.Test](Effect.Test.md) | 24 | A subprocess-based test runner and named test-result/report vocabulary. |

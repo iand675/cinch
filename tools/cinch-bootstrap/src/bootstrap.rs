@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use crate::bootstrap_interfaces::{interface_hash, read_contract, validate_contract, verify_dependencies};
-use crate::bootstrap_objects::{self, requested_roots};
+use crate::bootstrap_objects;
 use crate::build_slots;
 use crate::json::{self, Json};
 use crate::pack_interfaces::{self, PackedInterfaces};
@@ -27,8 +27,10 @@ pub const TOOLKIT: &[&str] = &["Lex", "Scan", "Parse", "Json", "Builder", "Strin
 pub const COMPILER_PRELUDE: &[&str] = &["Data.Array", "Data.Bytes.Word", "Text.Fnv"];
 pub const PROTOCOL: i64 = 4;
 pub const RUNTIME_ABIS: &[i64] = &[5, 6, 7, 8, 9, 10];
+pub const DEFAULT_STABLE_SHARDS: usize = 24;
 pub const DEV_SHARDS: usize = 48;
 pub const PGO_DEFAULT: bool = true;
+pub const PGO_MISMATCH_WARN_THRESHOLD: u64 = 200;
 
 pub const NATIVE_BUILD_SCRIPT: &str = "compiler/build.rs";
 pub const NATIVE_GRAMMAR: &str = "tooling/tree-sitter-cinch";
@@ -66,6 +68,9 @@ pub struct BootstrapContext {
     pub stable_shards: bool,
     pub pgo: bool,
     pub pgo_seed: bool,
+    pub pgo_reuse: bool,
+    pub shared_cache: Option<PathBuf>,
+    pub seed_stage3: Option<PathBuf>,
     pub frozen_sources: Option<BTreeMap<String, Vec<u8>>>,
     pub link_shards: Arc<Mutex<LinkShardCache>>,
     // Optional hooks for unit testing
@@ -102,6 +107,9 @@ impl BootstrapContext {
             stable_shards: false,
             pgo: false,
             pgo_seed: false,
+            pgo_reuse: false,
+            shared_cache: None,
+            seed_stage3: None,
             frozen_sources: None,
             link_shards: Arc::new(Mutex::new(LinkShardCache::default())),
             run_hook: None,
@@ -116,7 +124,23 @@ impl BootstrapContext {
     }
 
     pub fn pgo_dir(&self) -> PathBuf {
-        self.build.join("pgo")
+        match &self.shared_cache {
+            Some(cache) => cache.join("pgo"),
+            None => self.build.join("pgo"),
+        }
+    }
+
+    pub fn shard_cache_dir(&self) -> PathBuf {
+        match &self.shared_cache {
+            Some(cache) => cache.join("shard-cache"),
+            None => self.build.join("shard-cache"),
+        }
+    }
+
+    pub fn host_cache_key(&self) -> String {
+        let system = self.host.get_str("system").unwrap_or("unknown");
+        let machine = self.host.get_str("machine").unwrap_or("unknown");
+        format!("{system}-{machine}")
     }
 
     pub fn git_root(&self) -> PathBuf {
@@ -495,9 +519,11 @@ impl BootstrapContext {
     }
 
     pub fn build_pins(&self) -> Result<(), String> {
+        self.hydrate_from_shared_cache()?;
         self.build_seed()?;
         self.build_seed_runtime()?;
         self.runtime_provider()?;
+        self.publish_to_shared_cache()?;
         println!("bootstrap: pin-keyed artifacts built");
         Ok(())
     }
@@ -538,8 +564,9 @@ impl BootstrapContext {
                         .map_err(|e| format!("create {}: {e}", parent.display()))?;
                 }
                 let temporary = destination.with_file_name(format!(
-                    "{}.hydrating",
-                    destination.file_name().unwrap().to_string_lossy()
+                    "{}.{}.hydrating",
+                    destination.file_name().unwrap().to_string_lossy(),
+                    std::process::id()
                 ));
                 let _ = fs::remove_dir_all(&temporary);
                 let copy_src = if name == "stage0" { &origin } else { &child };
@@ -564,6 +591,250 @@ impl BootstrapContext {
             println!("bootstrap: hydrated {}", copied.join(", "));
         }
         Ok(())
+    }
+
+    pub(crate) fn current_pin_keys(&self) -> (Option<(String, String)>, Option<(String, String)>) {
+        let stage0_keys = self.seed_inputs().ok().map(|(lock, _)| {
+            let snapshot_id = sha256::digest(lock.to_python_default().as_bytes());
+            let inputs = json::obj([
+                ("protocol", Json::Int(PROTOCOL as i128)),
+                ("host", self.host.clone()),
+                ("seed", lock),
+            ]);
+            let stage0_key = sha256::digest(inputs.to_canonical().as_bytes());
+            (snapshot_id, stage0_key)
+        });
+        let provider_keys = self.library_provider_lock().ok().and_then(|lock| {
+            let source_sha = lock.get_str("source_sha256")?.to_string();
+            let roots_path = self.root.join("compiler/pins/library-object-roots.json");
+            let roots = fs::read(&roots_path).ok()?;
+            let inputs = json::obj([
+                ("protocol", Json::Int(3)),
+                ("host", self.host.clone()),
+                ("producer", lock),
+                ("roots_sha256", Json::Str(sha256::digest(&roots))),
+                ("entry_sha256", Json::Str(sha256::digest(bootstrap_objects::ENTRY))),
+            ]);
+            let dir_id = sha256::digest(inputs.to_canonical().as_bytes());
+            Some((source_sha, dir_id))
+        });
+        (stage0_keys, provider_keys)
+    }
+
+    /// Advisory auto-hydration of current pin-keyed artifacts from the cross-lane shared cache.
+    /// Every consumer still re-verifies hashes after hydration.
+    pub fn hydrate_from_shared_cache(&self) -> Result<(), String> {
+        let Some(ref cache) = self.shared_cache else {
+            return Ok(());
+        };
+        let pins = cache.join("pins");
+        if !pins.is_dir() {
+            return Ok(());
+        }
+        let (stage0_keys, provider_keys) = self.current_pin_keys();
+        let mut hydrated = Vec::new();
+        let mut copy_if_missing = |src: PathBuf, dst: PathBuf, label: &str| {
+            if !src.is_dir() || dst.exists() {
+                return;
+            }
+            if let Some(parent) = dst.parent() {
+                if fs::create_dir_all(parent).is_err() {
+                    return;
+                }
+            }
+            let tmp = dst.with_file_name(format!(
+                "{}.{}.hydrating",
+                dst.file_name().unwrap().to_string_lossy(),
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&tmp);
+            if sys::copy_tree(&src, &tmp).is_ok() {
+                make_writable_tree(&tmp);
+                if fs::rename(&tmp, &dst).is_ok() {
+                    hydrated.push(label.to_string());
+                } else {
+                    let _ = fs::remove_dir_all(&tmp);
+                }
+            } else {
+                let _ = fs::remove_dir_all(&tmp);
+            }
+        };
+        if let Some((snapshot_id, stage0_key)) = stage0_keys {
+            copy_if_missing(
+                pins.join("seed-sources").join(&snapshot_id),
+                self.build.join("seed-sources").join(&snapshot_id),
+                "seed-sources",
+            );
+            // Only hydrate stage0 if local stage0 is missing or stale for the current pin.
+            let local_stage0 = self.build.join("stage0");
+            let stage0_inputs = self.seed_inputs().ok().map(|(lock, _)| {
+                json::obj([
+                    ("protocol", Json::Int(PROTOCOL as i128)),
+                    ("host", self.host.clone()),
+                    ("seed", lock),
+                ])
+            });
+            let local_valid = stage0_inputs
+                .as_ref()
+                .is_some_and(|inp| cached(&local_stage0, inp));
+            if !local_valid && pins.join("stage0").join(&stage0_key).is_dir() {
+                let _ = fs::remove_dir_all(&local_stage0);
+                copy_if_missing(pins.join("stage0").join(&stage0_key), local_stage0, "stage0");
+            }
+        }
+        if let Some((source_sha, dir_id)) = provider_keys {
+            copy_if_missing(
+                pins.join("library-sources").join(&source_sha),
+                self.build.join("library-sources").join(&source_sha),
+                "library-sources",
+            );
+            copy_if_missing(
+                pins.join("library-provider").join(&dir_id),
+                self.build.join("library-provider").join(&dir_id),
+                "library-provider",
+            );
+        }
+        if !hydrated.is_empty() {
+            println!(
+                "bootstrap: hydrated {} from shared cache ({})",
+                hydrated.join(", "),
+                cache.display()
+            );
+        }
+        Ok(())
+    }
+
+    /// Atomically publish newly built pin-keyed artifacts into the cross-lane shared cache.
+    pub fn publish_to_shared_cache(&self) -> Result<(), String> {
+        let Some(ref cache) = self.shared_cache else {
+            return Ok(());
+        };
+        let pins = cache.join("pins");
+        let (stage0_keys, provider_keys) = self.current_pin_keys();
+        let publish_tree = |src: PathBuf, dst: PathBuf| {
+            if !src.is_dir() || dst.exists() {
+                return;
+            }
+            if let Some(parent) = dst.parent() {
+                if fs::create_dir_all(parent).is_err() {
+                    return;
+                }
+            }
+            let tmp = dst.with_file_name(format!(
+                "{}.{}.publishing",
+                dst.file_name().unwrap().to_string_lossy(),
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&tmp);
+            if sys::copy_tree(&src, &tmp).is_ok() {
+                if fs::rename(&tmp, &dst).is_err() {
+                    let _ = fs::remove_dir_all(&tmp);
+                }
+            } else {
+                let _ = fs::remove_dir_all(&tmp);
+            }
+        };
+        if let Some((snapshot_id, stage0_key)) = stage0_keys {
+            publish_tree(
+                self.build.join("seed-sources").join(&snapshot_id),
+                pins.join("seed-sources").join(&snapshot_id),
+            );
+            let local_stage0 = self.build.join("stage0");
+            if let Ok((lock, _)) = self.seed_inputs() {
+                let inputs = json::obj([
+                    ("protocol", Json::Int(PROTOCOL as i128)),
+                    ("host", self.host.clone()),
+                    ("seed", lock),
+                ]);
+                if cached(&local_stage0, &inputs) {
+                    publish_tree(local_stage0, pins.join("stage0").join(&stage0_key));
+                }
+            }
+        }
+        if let Some((source_sha, dir_id)) = provider_keys {
+            publish_tree(
+                self.build.join("library-sources").join(&source_sha),
+                pins.join("library-sources").join(&source_sha),
+            );
+            let local_provider = self.build.join("library-provider").join(&dir_id);
+            if local_provider.join("provider.json").is_file() {
+                publish_tree(local_provider, pins.join("library-provider").join(&dir_id));
+            }
+        }
+        Ok(())
+    }
+
+    /// Publish a verified Stage 3 binary into `<shared_cache>/stage3-seed/<host>/`
+    /// so parallel lanes can bootstrap directly from it via `--seed-stage3 auto`.
+    pub fn publish_stage3_seed(&self, stage3_dir: &Path) -> Result<(), String> {
+        let Some(ref cache) = self.shared_cache else {
+            return Ok(());
+        };
+        let exe = stage3_dir.join("cinch");
+        if !sys::is_executable(&exe) {
+            return Ok(());
+        }
+        let target_dir = cache.join("stage3-seed").join(self.host_cache_key());
+        fs::create_dir_all(&target_dir)
+            .map_err(|e| format!("create {}: {e}", target_dir.display()))?;
+        let pid = std::process::id();
+        let tmp_exe = target_dir.join(format!("cinch.{pid}.publishing"));
+        sys::copy_preserving_meta(&exe, &tmp_exe)
+            .map_err(|e| format!("copy stage3 seed: {e}"))?;
+        let dst_exe = target_dir.join("cinch");
+        fs::rename(&tmp_exe, &dst_exe)
+            .map_err(|e| format!("publish stage3 seed {}: {e}", dst_exe.display()))?;
+        let stage_json = stage3_dir.join("stage.json");
+        if stage_json.is_file() {
+            let tmp_json = target_dir.join(format!("stage.json.{pid}.publishing"));
+            if fs::copy(&stage_json, &tmp_json).is_ok() {
+                let _ = fs::rename(&tmp_json, target_dir.join("stage.json"));
+            }
+        }
+        println!("bootstrap: published N-1 stage3 seed to {}", dst_exe.display());
+        Ok(())
+    }
+
+    /// Resolve `--seed-stage3 <PATH|auto>` to a concrete executable Stage 3 binary.
+    pub fn resolve_seed_stage3(&self, spec: &str) -> Result<PathBuf, String> {
+        if spec == "auto" {
+            if let Some(ref cache) = self.shared_cache {
+                let candidate = cache
+                    .join("stage3-seed")
+                    .join(self.host_cache_key())
+                    .join("cinch");
+                if sys::is_executable(&candidate) {
+                    return Ok(candidate);
+                }
+            }
+            let local = self.build.join("stage3/cinch");
+            if sys::is_executable(&local) {
+                return Ok(local);
+            }
+            return Err(
+                "no cached N-1 Stage 3 seed found for this host; run a cold `tooling/bootstrap.sh check` once (e.g. on main), or pass `--seed-stage3 <path-to-stage3-cinch>`"
+                    .into(),
+            );
+        }
+        let raw = sys::resolve_path(Path::new(spec));
+        if raw.is_dir() {
+            for candidate in [raw.join("stage3/cinch"), raw.join("cinch")] {
+                if sys::is_executable(&candidate) {
+                    return Ok(candidate);
+                }
+            }
+            return Err(format!(
+                "--seed-stage3 directory has no stage3/cinch or cinch executable: {}",
+                raw.display()
+            ));
+        }
+        if sys::is_executable(&raw) {
+            return Ok(raw);
+        }
+        Err(format!(
+            "--seed-stage3 target is not an executable compiler: {}",
+            raw.display()
+        ))
     }
 
     pub fn collect_compiler_sources(
@@ -624,21 +895,9 @@ impl BootstrapContext {
 
         let header = b"module Main where\n";
         let main_bytes = files.get("Main.cinch").ok_or("missing Main.cinch")?;
-        let header_count = count_subslice(main_bytes, header);
-        if header_count != 1 {
+        if count_subslice(main_bytes, header) != 1 {
             return Err("the compiler entry must have one Main module header".into());
         }
-        let modules: Vec<String> = files
-            .keys()
-            .filter(|k| k.ends_with(".cinch") && k.as_str() != "Main.cinch")
-            .map(|k| k[..k.len() - 6].to_string())
-            .collect();
-        let mut imports = String::new();
-        for (i, name) in modules.iter().enumerate() {
-            imports.push_str(&format!("  import {name} as CompilerSource{i}\n"));
-        }
-        let new_main = replace_once_bytes(main_bytes, header, &[header, imports.as_bytes()].concat());
-        files.insert("Main.cinch".into(), new_main);
 
         let mut epoch_inputs = vec![source_hash(&files), lock.to_python_default()];
         if let Some(ref lib_art) = self.library_artifact {
@@ -707,15 +966,25 @@ impl BootstrapContext {
     ) -> Result<Option<Json>, String> {
         let (_, workload) = self.pgo_workload()?;
         let (_, version) = pgo::profdata_tool()?;
-        let profile = pgo::load(&self.pgo_dir(), source, family, &workload, &version);
-        if let (Some(ref prof), Some(ir_path)) = (&profile, ir) {
-            let ir_hash = sha256::file_hash(ir_path)
-                .map_err(|e| format!("hash {}: {e}", ir_path.display()))?;
-            if prof.get_str("ir_sha256") != Some(ir_hash.as_str()) {
-                return Ok(None);
+        let exact = pgo::load(&self.pgo_dir(), source, family, &workload, &version);
+        if let Some(prof) = exact {
+            if !self.pgo_reuse {
+                if let Some(ir_path) = ir {
+                    let ir_hash = sha256::file_hash(ir_path)
+                        .map_err(|e| format!("hash {}: {e}", ir_path.display()))?;
+                    if prof.get_str("ir_sha256") != Some(ir_hash.as_str()) {
+                        return Ok(None);
+                    }
+                }
+            }
+            return Ok(Some(prof));
+        }
+        if self.pgo_reuse {
+            if let Some(reused) = pgo::load_latest(&self.pgo_dir(), family, &workload, &version) {
+                return Ok(Some(reused));
             }
         }
-        Ok(profile)
+        Ok(None)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -946,6 +1215,126 @@ impl BootstrapContext {
         Ok(code)
     }
 
+    fn seed_supports_per_module(builder: &Path) -> bool {
+        Command::new(builder)
+            .arg("--help")
+            .output()
+            .ok()
+            .map(|out| {
+                let mut combined = out.stdout;
+                combined.extend_from_slice(&out.stderr);
+                String::from_utf8_lossy(&combined).contains("--per-module")
+            })
+            .unwrap_or(false)
+    }
+
+    fn seed_env(&self, extra: Option<&BTreeMap<String, String>>) -> BTreeMap<String, String> {
+        let mut map = extra.cloned().unwrap_or_else(|| environment().unwrap_or_default());
+        let prelude_dir = self.root.join("seed/prelude");
+        if prelude_dir.join("cinch-base.cinchpkg").is_file() {
+            map.entry("CINCH_BASE".into())
+                .or_insert_with(|| prelude_dir.to_string_lossy().into_owned());
+        }
+        map
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compile_and_link_module_irs(
+        &self,
+        ir_modules_dir: &Path,
+        module_lls: &[(String, PathBuf)],
+        compiler: &Path,
+        runtime: &Path,
+        words: &[String],
+        clang: &str,
+        extra_flags: &[String],
+        directory: &Path,
+        log: &Path,
+        steps: &mut Vec<StepTelemetry>,
+        stem: &str,
+    ) -> Result<i32, String> {
+        let obj_dir = directory.join(format!("ir-objects-{stem}"));
+        fs::create_dir_all(&obj_dir)
+            .map_err(|e| format!("create {}: {e}", obj_dir.display()))?;
+        let mut compile_lls = Vec::new();
+        let mut compile_objs = Vec::new();
+        for (mod_name, ll_path) in module_lls {
+            let size = fs::metadata(ll_path).map(|m| m.len()).unwrap_or(0);
+            let sub_count = size.div_ceil(crate::module_build::SHARD_BYTES).max(1) as usize;
+            if sub_count == 1 {
+                compile_lls.push(ll_path.clone());
+                compile_objs.push(obj_dir.join(format!("{mod_name}.o")));
+            } else {
+                let sub_dir = ir_modules_dir.join(format!("{mod_name}.shards"));
+                fs::create_dir_all(&sub_dir)
+                    .map_err(|e| format!("create {}: {e}", sub_dir.display()))?;
+                let tag = format!("s1{}", &sha256::digest(mod_name.as_bytes())[..10]);
+                let shards = shard_ir::write_shards(
+                    ll_path,
+                    &sub_dir,
+                    sub_count + 1,
+                    mod_name,
+                    true,
+                    Some(&tag),
+                )?;
+                for (i, shard) in shards.into_iter().enumerate() {
+                    compile_lls.push(shard);
+                    compile_objs.push(obj_dir.join(format!("{mod_name}.shard{i}.o")));
+                }
+            }
+        }
+        let env_map = environment()?;
+        let mut cache = shard_ir::object_cache(clang, extra_flags)?;
+        let (failure, shard_log, shard_usage) = shard_ir::compile_shards_measured(
+            &compile_lls,
+            &compile_objs,
+            clang,
+            2,
+            self.jobs,
+            directory,
+            Some(&env_map),
+            extra_flags,
+            cache.as_mut(),
+        )?;
+        steps.push(StepTelemetry::from_usage(
+            "clang_compile_modules",
+            clang,
+            shard_usage,
+        ));
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(log) {
+            let _ = f.write_all(shard_log.as_bytes());
+        }
+        if failure != 0 {
+            return Ok(failure);
+        }
+        let mut command = vec![clang.to_string()];
+        for o in &compile_objs {
+            command.push(o.to_string_lossy().into_owned());
+        }
+        command.push(runtime.to_string_lossy().into_owned());
+        command.push("-o".into());
+        command.push(compiler.to_string_lossy().into_owned());
+        command.extend(words.iter().cloned());
+        command.extend(extra_flags.iter().cloned());
+        if self.host.get_str("system") == Some("Linux") {
+            command.extend(["-ldl".into(), "-lpthread".into(), "-lm".into()]);
+        }
+        let rt_lock_dir = runtime
+            .parent()
+            .and_then(|p| p.parent())
+            .unwrap_or_else(|| Path::new("."));
+        let rt_lock_path = rt_lock_dir.join(".cinch-runtime.lock");
+        let rt_lock = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&rt_lock_path)
+            .map_err(|e| format!("open {}: {e}", rt_lock_path.display()))?;
+        flock_file(&rt_lock, LOCK_SH).map_err(|e| format!("flock {}: {e}", rt_lock_path.display()))?;
+        let link_usage = self.run_cmd_measured(&command, directory, log, true, None)?;
+        steps.push(StepTelemetry::from_usage("clang_link", &command[0], link_usage));
+        Ok(link_usage.exit_code)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn compile_seed_stage_measured(
         &self,
@@ -958,11 +1347,8 @@ impl BootstrapContext {
         link_env: &BTreeMap<String, String>,
     ) -> Result<(i32, Vec<StepTelemetry>), String> {
         let mut steps = Vec::new();
-        let env_opt = if link_env.is_empty() {
-            None
-        } else {
-            Some(link_env)
-        };
+        let stage_dir = compiler.parent().unwrap_or(sources);
+        let seed_env_map = self.seed_env(if link_env.is_empty() { None } else { Some(link_env) });
         if !flags.is_empty() {
             let mut cmd = vec![
                 builder.to_string_lossy().into_owned(),
@@ -974,24 +1360,90 @@ impl BootstrapContext {
                 "2".into(),
             ];
             cmd.extend(flags.iter().cloned());
-            let usage = self.run_cmd_measured(&cmd, sources, log, false, env_opt)?;
+            let usage = self.run_cmd_measured(&cmd, sources, log, false, Some(&seed_env_map))?;
             steps.push(StepTelemetry::from_usage("seed_build", &cmd[0], usage));
             return Ok((usage.exit_code, steps));
         }
 
-        let ir = compiler.with_extension("ll");
-        let emit_cmd = vec![
-            builder.to_string_lossy().into_owned(),
-            "emit-ir".into(),
-            sources.join("Main.cinch").to_string_lossy().into_owned(),
-            "-o".into(),
-            ir.to_string_lossy().into_owned(),
-        ];
-        let emit_usage = self.run_cmd_measured(&emit_cmd, sources, log, false, None)?;
-        steps.push(StepTelemetry::from_usage("emit_ir", &emit_cmd[0], emit_usage));
-        if emit_usage.exit_code != 0 {
-            return Ok((emit_usage.exit_code, steps));
+        let ir_modules_dir = stage_dir.join("ir-modules");
+        if ir_modules_dir.exists() {
+            let _ = fs::remove_dir_all(&ir_modules_dir);
         }
+        fs::create_dir_all(&ir_modules_dir)
+            .map_err(|e| format!("create {}: {e}", ir_modules_dir.display()))?;
+
+        let module_lls: Vec<(String, PathBuf)> = if Self::seed_supports_per_module(builder) {
+            let emit_cmd = vec![
+                builder.to_string_lossy().into_owned(),
+                "emit-ir".into(),
+                "--per-module".into(),
+                sources.join("Main.cinch").to_string_lossy().into_owned(),
+                "-o".into(),
+                ir_modules_dir.to_string_lossy().into_owned(),
+            ];
+            let emit_usage =
+                self.run_cmd_measured(&emit_cmd, sources, log, false, Some(&seed_env_map))?;
+            steps.push(StepTelemetry::from_usage(
+                "emit_ir_per_module",
+                &emit_cmd[0],
+                emit_usage,
+            ));
+            if emit_usage.exit_code != 0 {
+                return Ok((emit_usage.exit_code, steps));
+            }
+            let index = read_json(&ir_modules_dir.join("modules.json"));
+            let mut pairs = Vec::new();
+            if let Some(arr) = index.get("modules").and_then(Json::as_array) {
+                for item in arr {
+                    if let (Some(name), Some(ir_file)) = (item.get_str("name"), item.get_str("ir"))
+                    {
+                        pairs.push((name.to_string(), ir_modules_dir.join(ir_file)));
+                    }
+                }
+            }
+            if pairs.is_empty() {
+                return Err("stage0 emit-ir --per-module produced no module IR files".into());
+            }
+            pairs
+        } else {
+            let ir = compiler.with_extension("ll");
+            let emit_cmd = vec![
+                builder.to_string_lossy().into_owned(),
+                "emit-ir".into(),
+                sources.join("Main.cinch").to_string_lossy().into_owned(),
+                "-o".into(),
+                ir.to_string_lossy().into_owned(),
+            ];
+            let emit_usage =
+                self.run_cmd_measured(&emit_cmd, sources, log, false, Some(&seed_env_map))?;
+            steps.push(StepTelemetry::from_usage("emit_ir", &emit_cmd[0], emit_usage));
+            if emit_usage.exit_code != 0 {
+                return Ok((emit_usage.exit_code, steps));
+            }
+            let pairs = shard_ir::write_per_module(&ir, &ir_modules_dir, None)?;
+            let mut entries = Vec::with_capacity(pairs.len());
+            for (name, p) in &pairs {
+                let sha = sha256::file_hash(p).map_err(|e| format!("hash {}: {e}", p.display()))?;
+                entries.push(json::obj([
+                    ("name", Json::Str(name.clone())),
+                    (
+                        "ir",
+                        Json::Str(p.file_name().unwrap().to_string_lossy().into_owned()),
+                    ),
+                    ("sha256", Json::Str(sha)),
+                ]));
+            }
+            write_json(
+                &ir_modules_dir.join("modules.json"),
+                &json::obj([
+                    ("schema", Json::Int(1)),
+                    ("modules", Json::Array(entries)),
+                ]),
+            )?;
+            let _ = fs::remove_file(&ir);
+            pairs
+        };
+
         let manifest = read_json(&sources.join("build/Main.manifest.json"));
         let plan = manifest.get("link").and_then(|v| v.as_object());
         let valid_plan = match plan {
@@ -1021,45 +1473,63 @@ impl BootstrapContext {
             .iter()
             .map(|w| w.as_str().unwrap().to_string())
             .collect();
-        let clang = link_env
-            .get("CINCH_CLANG")
-            .cloned()
-            .or_else(|| env::var("CINCH_CLANG").ok().filter(|s| !s.is_empty()))
+        let clang = env::var("CINCH_CLANG")
+            .ok()
+            .filter(|s| !s.is_empty())
             .unwrap_or_else(|| "clang".into());
-        let mut command = vec![
-            clang,
-            ir.to_string_lossy().into_owned(),
-            "-O2".into(),
-            runtime.to_string_lossy().into_owned(),
-            "-o".into(),
-            compiler.to_string_lossy().into_owned(),
-        ];
-        command.extend(words);
-        if self.host.get_str("system") == Some("Linux") {
-            command.extend(["-ldl".into(), "-lpthread".into(), "-lm".into()]);
-        }
-        let rt_lock_dir = runtime
-            .parent()
-            .and_then(|p| p.parent())
-            .unwrap_or_else(|| Path::new("."));
-        let rt_lock_path = rt_lock_dir.join(".cinch-runtime.lock");
-        let rt_lock = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&rt_lock_path)
-            .map_err(|e| format!("open {}: {e}", rt_lock_path.display()))?;
-        flock_file(&rt_lock, LOCK_SH).map_err(|e| format!("flock {}: {e}", rt_lock_path.display()))?;
-        let link_usage = self.run_cmd_measured(&command, sources, log, true, env_opt)?;
-        steps.push(StepTelemetry::from_usage("clang_link", &command[0], link_usage));
-        Ok((link_usage.exit_code, steps))
+        let extra_flags: Vec<String> = match link_env.get("CINCH_CLANG_APPEND") {
+            Some(s) if !s.is_empty() => sys::shlex_split(s)?,
+            _ => Vec::new(),
+        };
+        let code = self.compile_and_link_module_irs(
+            &ir_modules_dir,
+            &module_lls,
+            compiler,
+            runtime,
+            &words,
+            &clang,
+            &extra_flags,
+            stage_dir,
+            log,
+            &mut steps,
+            "stage1",
+        )?;
+        Ok((code, steps))
     }
 
     pub fn build_stage(&self, stage: u32) -> Result<PathBuf, String> {
+        self.hydrate_from_shared_cache()?;
+        if let Some(ref seed_exe) = self.seed_stage3 {
+            match stage {
+                0 | 1 => {
+                    return Err(
+                        "--seed-stage3 skips stages 0 and 1; pass --stage 2 or --stage 3 (or omit --seed-stage3)"
+                            .into(),
+                    );
+                }
+                2 => {
+                    let exe = self.build_next_stage(2, seed_exe)?;
+                    self.publish_to_shared_cache()?;
+                    return Ok(exe);
+                }
+                3 => {
+                    let s2 = self.build_next_stage(2, seed_exe)?;
+                    let exe = self.build_next_stage(3, &s2)?;
+                    self.publish_to_shared_cache()?;
+                    return Ok(exe);
+                }
+                _ => return Err(format!("unsupported stage: {stage}")),
+            }
+        }
         if stage == 0 {
-            return self.build_seed();
+            let exe = self.build_seed()?;
+            self.publish_to_shared_cache()?;
+            return Ok(exe);
         }
         let prev = self.build_stage(stage - 1)?;
-        self.build_next_stage(stage, &prev)
+        let exe = self.build_next_stage(stage, &prev)?;
+        self.publish_to_shared_cache()?;
+        Ok(exe)
     }
 
     pub fn build_next_stage(&self, stage: u32, builder: &Path) -> Result<PathBuf, String> {
@@ -1067,22 +1537,29 @@ impl BootstrapContext {
         let selected = crate::base_artifact::selected_provider(self, &candidate.configuration, &candidate.identity)?;
         let files = self.compiler_sources(selected.runtime_artifact())?;
         if stage >= 2 {
-            let source = self.build.join("stage1/compiler.cinch");
-            let on_disk = fs::read(&source)
-                .map_err(|e| format!("read {}: {e}", source.display()))?;
-            if on_disk != bundle(&files) {
-                return Err("compiler sources changed while preparing the stage chain".into());
-            }
-            return self.build_self(
+            let n_minus_1 = self.seed_stage3.is_some();
+            let seed_kind = if n_minus_1 && stage == 2 {
+                Some("stage3-n-minus-1")
+            } else {
+                None
+            };
+            let compare_ir_with = if stage == 3 && !n_minus_1 {
+                Some(self.build.join("stage2"))
+            } else {
+                None
+            };
+            return self.build_self_checked(
                 builder,
                 &files,
                 &self.build.join(format!("stage{stage}")),
                 stage - 1,
-                Some(&source),
+                None,
                 None,
                 2,
                 true,
                 Some(&selected),
+                seed_kind,
+                compare_ir_with.as_deref(),
             );
         }
         let stage_started = Instant::now();
@@ -1103,10 +1580,7 @@ impl BootstrapContext {
             Json::Str(sha256::file_hash(builder).map_err(|e| format!("hash builder: {e}"))?),
         );
         input_map.insert("built_by_stage".into(), Json::Int((stage - 1) as i128));
-        input_map.insert("shard_count".into(), Json::Int(self.shards as i128));
-        if self.stable_shards {
-            input_map.insert("shard_partition".into(), Json::Str("stable".into()));
-        }
+        input_map.insert("frontend_mode".into(), Json::Str("per-module-objects".into()));
         let s_flags = seed_flags();
         input_map.insert(
             "seed_flags".into(),
@@ -1117,9 +1591,11 @@ impl BootstrapContext {
             "seed_runtime_sha256".into(),
             Json::Str(sha256::file_hash(&runtime).map_err(|e| format!("hash runtime: {e}"))?),
         );
+        if let Some(prelude_sha) = base_prelude_hash_for_stage1(&self.root)? {
+            input_map.insert("base_prelude_sha256".into(), Json::Str(prelude_sha));
+        }
         let directory = self.build.join(format!("stage{stage}"));
         let compiler = directory.join("cinch");
-        let seed_ir = compiler.with_extension("ll");
         let guided = self.pgo && self.pgo_seed;
         if guided {
             if let Some(profile) = self.pgo_profile("seed", &src_sha, None)? {
@@ -1128,7 +1604,6 @@ impl BootstrapContext {
         }
         let inputs = Json::Object(input_map.clone());
         if cached(&directory, &inputs) {
-            let _ = fs::remove_file(&seed_ir);
             println!("stage{stage}: verified cached compiler");
             return Ok(compiler);
         }
@@ -1143,37 +1618,89 @@ impl BootstrapContext {
             fs::write(sources.join(name), data)
                 .map_err(|e| format!("write {name}: {e}"))?;
         }
-        fs::write(directory.join("compiler.cinch"), bundle(&files))
-            .map_err(|e| format!("write compiler.cinch: {e}"))?;
 
-        let record = directory.join("seed-link.json");
-        let append = if guided {
-            let _ = fs::remove_file(&record);
-            Some(sys::shlex_join(&pgo::generate_flags(
-                &directory.join("pgo/raw"),
-            )))
+        let mut link_env = BTreeMap::new();
+        let existing_profile = if guided {
+            self.pgo_profile("seed", &src_sha, None)?
         } else {
             None
         };
-        let link_env = self.stage_link_environment(
-            append.as_deref(),
-            if guided { Some(record.as_path()) } else { None },
-        );
-        let (code, compile_steps) = self.compile_seed_stage_measured(
+        if let Some(ref prof) = existing_profile {
+            link_env.insert(
+                "CINCH_CLANG_APPEND".into(),
+                sys::shlex_join(&pgo::use_flags(prof, &self.pgo_dir())),
+            );
+        } else if guided {
+            link_env.insert(
+                "CINCH_CLANG_APPEND".into(),
+                sys::shlex_join(&pgo::generate_flags(&directory.join("pgo/raw"))),
+            );
+        }
+        let (mut code, compile_steps) = self.compile_seed_stage_measured(
             builder, &sources, &compiler, &runtime, &log, &s_flags, &link_env,
         )?;
         steps.extend(compile_steps);
-        if code == 0 && guided {
+        if code == 0 && guided && existing_profile.is_none() {
             let mut defined: BTreeSet<String> = files
                 .keys()
                 .filter_map(|n| n.strip_suffix(".cinch").map(str::to_string))
                 .collect();
             defined.extend(pgo::workload_modules());
-            let (profile, relink_steps) = self.pgo_relink_measured(
-                &compiler, &seed_ir, &record, &src_sha, &directory, &log, &defined,
+            let package = pgo_base_interfaces(&directory, &defined)?;
+            let ir_index = directory.join("ir-modules/modules.json");
+            let (profile, train_step) = self.pgo_train_measured(
+                "seed",
+                &src_sha,
+                &ir_index,
+                &compiler,
+                &directory,
+                &log,
+                None,
+                &package,
             )?;
-            steps.extend(relink_steps);
+            steps.push(train_step);
+            let use_fl = pgo::use_flags(&profile, &self.pgo_dir());
+            let index = read_json(&ir_index);
+            let mut pairs = Vec::new();
+            if let Some(arr) = index.get("modules").and_then(Json::as_array) {
+                for item in arr {
+                    if let (Some(name), Some(ir_file)) = (item.get_str("name"), item.get_str("ir"))
+                    {
+                        pairs.push((name.to_string(), directory.join("ir-modules").join(ir_file)));
+                    }
+                }
+            }
+            let manifest = read_json(&sources.join("build/Main.manifest.json"));
+            let words: Vec<String> = manifest
+                .get("link")
+                .and_then(|l| l.get("words"))
+                .and_then(Json::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|w| w.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let clang = env::var("CINCH_CLANG")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "clang".into());
+            code = self.compile_and_link_module_irs(
+                &directory.join("ir-modules"),
+                &pairs,
+                &compiler,
+                &runtime,
+                &words,
+                &clang,
+                &use_fl,
+                &directory,
+                &log,
+                &mut steps,
+                "stage1-pgo",
+            )?;
             input_map.insert("pgo".into(), pgo_inputs(&profile));
+        } else if let Some(ref prof) = existing_profile {
+            input_map.insert("pgo".into(), pgo_inputs(prof));
         }
         let final_inputs = Json::Object(input_map);
         record_build(&directory, &final_inputs, code, &log)?;
@@ -1186,7 +1713,6 @@ impl BootstrapContext {
             2,
             &log,
         )?;
-        let _ = fs::remove_file(&seed_ir);
         Ok(compiler)
     }
 
@@ -1263,10 +1789,43 @@ impl BootstrapContext {
         publish_interfaces: bool,
         selected: Option<&crate::base_artifact::AdmittedSelectedProvider>,
     ) -> Result<PathBuf, String> {
+        self.build_self_checked(
+            builder,
+            files,
+            directory,
+            built_by_stage,
+            source,
+            pgo_enabled,
+            opt_level,
+            publish_interfaces,
+            selected,
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_self_checked(
+        &self,
+        builder: &Path,
+        files: &BTreeMap<String, Vec<u8>>,
+        directory: &Path,
+        built_by_stage: u32,
+        _source: Option<&Path>,
+        pgo_enabled: Option<bool>,
+        opt_level: i32,
+        publish_interfaces: bool,
+        selected: Option<&crate::base_artifact::AdmittedSelectedProvider>,
+        seed_kind: Option<&str>,
+        compare_ir_with: Option<&Path>,
+    ) -> Result<PathBuf, String> {
         let fallback;
         let provider = match selected {
             Some(admitted) => admitted.provider(),
-            None => { fallback = self.runtime_provider()?; &fallback },
+            None => {
+                fallback = self.runtime_provider()?;
+                &fallback
+            }
         };
         let package = directory.join("base.cpk");
         let packed = fs::read(&provider.interface_package)
@@ -1289,8 +1848,10 @@ impl BootstrapContext {
             Json::Str(sys::resolve_path(&package).to_string_lossy().into_owned()),
         );
         cfg_map.insert("metadata_sha256".into(), Json::Str(package_hash.clone()));
-        cfg_map.insert("runtime_archive".into(),
-            Json::Str(provider.runtime.to_string_lossy().into_owned()));
+        cfg_map.insert(
+            "runtime_archive".into(),
+            Json::Str(provider.runtime.to_string_lossy().into_owned()),
+        );
         let packed_configuration = Json::Object(cfg_map).to_canonical().into_bytes();
         let config_hash = sha256::digest(&packed_configuration);
         let runtime = &provider.runtime;
@@ -1305,14 +1866,13 @@ impl BootstrapContext {
             Json::Str(sha256::file_hash(builder).map_err(|e| format!("hash builder: {e}"))?),
         );
         input_map.insert("built_by_stage".into(), Json::Int(built_by_stage as i128));
-        input_map.insert("shard_count".into(), Json::Int(self.shards as i128));
-        if self.stable_shards {
-            input_map.insert("shard_partition".into(), Json::Str("stable".into()));
+        if let Some(kind) = seed_kind {
+            input_map.insert("seed_kind".into(), Json::Str(kind.into()));
         }
         input_map.insert("interface_set_sha256".into(), Json::Str(package_hash.clone()));
         input_map.insert(
             "frontend_mode".into(),
-            Json::Str("typed-ir-packed-objects".into()),
+            Json::Str("per-module-objects".into()),
         );
         input_map.insert(
             "interface_package_sha256".into(),
@@ -1331,10 +1891,7 @@ impl BootstrapContext {
             }),
         );
         input_map.insert("library_provider".into(), provider.identity.clone());
-        input_map.insert(
-            "object_configuration_sha256".into(),
-            Json::Str(config_hash),
-        );
+        input_map.insert("object_configuration_sha256".into(), Json::Str(config_hash));
         input_map.insert(
             "runtime_archive_sha256".into(),
             Json::Str(sha256::file_hash(runtime).map_err(|e| format!("hash runtime: {e}"))?),
@@ -1366,140 +1923,130 @@ impl BootstrapContext {
         let packed_objects = directory.join("base-objects.json");
         fs::write(&packed_objects, &packed_configuration)
             .map_err(|e| format!("write {}: {e}", packed_objects.display()))?;
-        let source_path = match source {
-            Some(p) => p.to_path_buf(),
-            None => {
-                let p = directory.join("compiler.cinch");
-                fs::write(&p, bundle(files)).map_err(|e| format!("write {}: {e}", p.display()))?;
-                p
-            }
-        };
         let log = directory.join("build.log");
-        let ir = directory.join("compiler.ll");
         let exe = directory.join("cinch");
-        let mode = if publish_interfaces {
-            "--emit-ir-with-interfaces"
-        } else {
-            "--emit-ir-only"
-        };
-        let emit_step_name = if publish_interfaces {
-            "emit_ir_with_interfaces"
-        } else {
-            "emit_ir_only"
-        };
-        let emit_cmd = vec![
-            builder.to_string_lossy().into_owned(),
-            mode.into(),
-            "--interfaces".into(),
-            package.to_string_lossy().into_owned(),
-            "--objects".into(),
-            packed_objects.to_string_lossy().into_owned(),
-            source_path.to_string_lossy().into_owned(),
-            ir.to_string_lossy().into_owned(),
-        ];
-        let emit_usage = self.run_cmd_measured(&emit_cmd, directory, &log, false, None)?;
-        steps.push(StepTelemetry::from_usage(emit_step_name, &emit_cmd[0], emit_usage));
-        let mut code = emit_usage.exit_code;
-        if code != 0 {
-            let diagnostics = directory.join("compiler.ll.diagnostics");
-            if diagnostics.is_file() {
-                let text = fs::read(&diagnostics)
-                    .map(|b| String::from_utf8_lossy(&b).into_owned())
-                    .unwrap_or_default();
-                let _ = write_json(&directory.join("requested-roots.json"), &requested_roots(&text));
+
+        let clang = env::var("CINCH_CLANG")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| {
+                sys::which("clang")
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "clang".into())
+            });
+        let mut env_map = environment()?;
+        let clang_path = sys::which(&clang).unwrap_or_else(|| PathBuf::from(&clang));
+        if let Some(parent) = clang_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                env_map.insert(
+                    "PATH".into(),
+                    format!(
+                        "{}:{}",
+                        parent.display(),
+                        env_map.get("PATH").cloned().unwrap_or_default()
+                    ),
+                );
             }
         }
-        let mut profile = if guided && code == 0 {
-            self.pgo_profile("cinch", &sources_sha, Some(&ir))?
+        let base = crate::module_build::Base::from_provider(provider, directory, &clang)?;
+        let graph = crate::module_build::module_graph(files.clone())?;
+        let obj_cache_dir = env::var("CINCH_SHARD_CACHE")
+            .ok()
+            .filter(|s| !s.is_empty() && !matches!(s.to_ascii_lowercase().as_str(), "0" | "off" | "false" | "none"))
+            .map(PathBuf::from)
+            .or_else(|| self.shared_cache.as_ref().map(|c| c.join("shard-cache")))
+            .unwrap_or_else(|| self.build.join("shard-cache"));
+        let cache = std::sync::Arc::new(shard_ir::ObjectCache::new(obj_cache_dir, &clang)?);
+
+        let (compare_modules, compare_main_ir) = if let Some(prev_dir) = compare_ir_with {
+            let prev_manifest = prev_dir.join("modules.json");
+            if prev_manifest.is_file() {
+                let (main_sha, mod_map) = crate::module_build::read_modules_manifest(&prev_manifest)?;
+                (Some(mod_map), Some(main_sha))
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+
+        let mut profile = if guided {
+            self.pgo_profile("cinch", &sources_sha, None)?
         } else {
             None
         };
         if let Some(ref prof) = profile {
             let sha = prof.get_str("profdata_sha256").unwrap_or("");
-            println!("{dir_name}: linking with profile {}", &sha[..sha.len().min(12)]);
+            let reused = prof.get_str("source_sha256") != Some(sources_sha.as_str());
+            if reused {
+                println!(
+                    "{dir_name}: linking with reused profile {} (pass --retrain-pgo to refresh)",
+                    &sha[..sha.len().min(12)]
+                );
+            } else {
+                println!("{dir_name}: linking with profile {}", &sha[..sha.len().min(12)]);
+            }
         }
-        if code == 0 {
-            let clang = env::var("CINCH_CLANG")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "clang".into());
-            let (link_ir, shards) = self.prepare_link_ir(&ir, self.shards)?;
 
-            let do_link = |output: &Path, flags: &[String], sharded: bool, stem: &str, link_name: &str, steps: &mut Vec<StepTelemetry>| -> Result<i32, String> {
-                let objs = if sharded && self.shards > 1 {
-                    Some(shard_ir::object_paths(directory, self.shards, stem))
-                } else {
-                    None
-                };
-                let mut command = if let Some(ref objs) = objs {
-                    let env_map = environment()?;
-                    let mut cache = shard_ir::object_cache(&clang, flags)?;
-                    let (failure, shard_log, shard_usage) = shard_ir::compile_shards_measured(
-                        &shards,
-                        objs,
-                        &clang,
-                        opt_level,
-                        self.jobs,
-                        directory,
-                        Some(&env_map),
-                        flags,
-                        cache.as_mut(),
-                    )?;
-                    let compile_step = if stem == "compiler" {
-                        "clang_compile_shards"
-                    } else {
-                        "clang_instrumented_compile_shards"
-                    };
-                    steps.push(StepTelemetry::from_usage(compile_step, &clang, shard_usage));
-                    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log) {
-                        let _ = f.write_all(shard_log.as_bytes());
-                    }
-                    if failure != 0 {
-                        return Ok(failure);
-                    }
-                    let mut cmd = vec![clang.clone()];
-                    for o in objs {
-                        cmd.push(o.to_string_lossy().into_owned());
-                    }
-                    cmd.push(provider.object.to_string_lossy().into_owned());
-                    cmd.push(runtime.to_string_lossy().into_owned());
-                    cmd.push("-o".into());
-                    cmd.push(output.to_string_lossy().into_owned());
-                    cmd.extend(flags.iter().cloned());
-                    cmd
-                } else {
-                    let mut cmd = vec![
-                        clang.clone(),
-                        format!("-O{opt_level}"),
-                        "-Wno-override-module".into(),
-                    ];
-                    cmd.extend(flags.iter().cloned());
-                    cmd.push(link_ir.to_string_lossy().into_owned());
-                    cmd.push(provider.object.to_string_lossy().into_owned());
-                    cmd.push(runtime.to_string_lossy().into_owned());
-                    cmd.push("-o".into());
-                    cmd.push(output.to_string_lossy().into_owned());
-                    cmd
-                };
-                if self.host.get_str("system") == Some("Linux") {
-                    command.extend(["-ldl".into(), "-lpthread".into(), "-lm".into()]);
-                }
-                let link_usage = self.run_cmd_measured(&command, directory, &log, true, None)?;
-                steps.push(StepTelemetry::from_usage(link_name, &command[0], link_usage));
-                Ok(link_usage.exit_code)
+        let mut extra_roots = Vec::new();
+        if let Some(prev_dir) = compare_ir_with {
+            let prev_roots = prev_dir.join("discovered-roots.json");
+            if prev_roots.is_file() {
+                extra_roots.push(prev_roots);
+            }
+        }
+
+        let mut code = 0i32;
+        if guided && profile.is_none() {
+            let instrumented = directory.join("cinch.instrumented");
+            let started = Instant::now();
+            let gen_flags = pgo::generate_flags(&directory.join("pgo/raw"));
+            let inst_opts = crate::module_build::PassOptions {
+                jobs: self.jobs,
+                opt: opt_level.max(0) as usize,
+                keep: false,
+                publish_interfaces: false,
+                clang: clang.clone(),
+                clang_flags: gen_flags,
+                output_bin: Some(instrumented.clone()),
+                extra_roots: extra_roots.clone(),
+                compare_modules: None,
+                compare_main_ir: None,
             };
-
-            if guided && profile.is_none() {
-                let instrumented = directory.join("cinch.instrumented");
-                let started = Instant::now();
-                let gen_flags = pgo::generate_flags(&directory.join("pgo/raw"));
-                code = do_link(&instrumented, &gen_flags, true, "compiler.pgo", "clang_instrumented_link", &mut steps)?;
-                let seconds = started.elapsed().as_secs_f64();
-                if code == 0 {
+            match crate::module_build::run_pass(
+                self,
+                builder,
+                directory,
+                &env_map,
+                &base,
+                &graph,
+                cache.clone(),
+                self.shared_cache.as_deref(),
+                &inst_opts,
+            ) {
+                Ok(inst_summary) => {
+                    let builder_argv0 = builder.to_string_lossy().into_owned();
+                    steps.push(StepTelemetry::from_usage(
+                        "pgo_instrument_frontend",
+                        &builder_argv0,
+                        inst_summary.frontend_usage,
+                    ));
+                    steps.push(StepTelemetry::from_usage(
+                        "pgo_instrument_clang",
+                        &clang,
+                        inst_summary.clang_usage,
+                    ));
+                    steps.push(StepTelemetry::from_usage(
+                        "pgo_instrument_link",
+                        &clang,
+                        inst_summary.link_usage,
+                    ));
+                    let seconds = started.elapsed().as_secs_f64();
+                    let ir_index = directory.join("modules.json");
                     let (prof, train_step) = self.pgo_train_measured(
                         "cinch",
                         &sources_sha,
-                        &ir,
+                        &ir_index,
                         &instrumented,
                         directory,
                         &log,
@@ -1509,56 +2056,132 @@ impl BootstrapContext {
                     steps.push(train_step);
                     profile = Some(prof);
                 }
-                let _ = fs::remove_file(&instrumented);
-                if self.shards > 1 {
-                    for o in shard_ir::object_paths(directory, self.shards, "compiler.pgo") {
-                        let _ = fs::remove_file(o);
-                    }
-                }
-            }
-            if code == 0 {
-                let use_fl = match &profile {
-                    Some(prof) => pgo::use_flags(prof, &self.pgo_dir()),
-                    None => Vec::new(),
-                };
-                code = do_link(&exe, &use_fl, true, "compiler", "clang_link", &mut steps)?;
-            }
-            let mut report = format!("clang-exit: {code}\n");
-            if code == 0 {
-                if sys::is_executable(&exe) {
-                    let startup_cmd = [exe.to_string_lossy().into_owned()];
-                    let startup_usage = self.run_cmd_measured(
-                        &startup_cmd,
-                        directory,
-                        &log,
-                        true,
-                        None,
-                    )?;
-                    steps.push(StepTelemetry::from_usage("startup_check", &startup_cmd[0], startup_usage));
-                    let startup = startup_usage.exit_code;
-                    report.push_str(&format!("artifact-exit: {startup}\n"));
-                    code = if startup == 1 {
-                        0
-                    } else if startup != 0 {
-                        startup
-                    } else {
-                        1
-                    };
-                } else {
-                    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log) {
-                        let _ = f.write_all(b"linker succeeded without a runnable compiler\n");
-                    }
+                Err(e) => {
+                    let _ = fs::write(&log, format!("{e}\n"));
                     code = 1;
                 }
             }
-            fs::write(directory.join("link-report.txt"), &report)
-                .map_err(|e| format!("write link-report.txt: {e}"))?;
+            let _ = fs::remove_file(&instrumented);
         }
+
+        let mut pgo_mismatches = 0u64;
+        if code == 0 {
+            let use_fl = match &profile {
+                Some(prof) => pgo::use_flags(prof, &self.pgo_dir()),
+                None => Vec::new(),
+            };
+            let pass_opts = crate::module_build::PassOptions {
+                jobs: self.jobs,
+                opt: opt_level.max(0) as usize,
+                keep: false,
+                publish_interfaces,
+                clang: clang.clone(),
+                clang_flags: use_fl,
+                output_bin: Some(exe.clone()),
+                extra_roots,
+                compare_modules,
+                compare_main_ir,
+            };
+            match crate::module_build::run_pass(
+                self,
+                builder,
+                directory,
+                &env_map,
+                &base,
+                &graph,
+                cache,
+                self.shared_cache.as_deref(),
+                &pass_opts,
+            ) {
+                Ok(summary) => {
+                    pgo_mismatches = summary.pgo_hash_mismatch_warnings;
+                    println!(
+                        "{dir_name}: {} modules compiled, {} reused ({} shared), {} objects compiled, {} reused in {:.1} s",
+                        summary.compiled,
+                        summary.reused,
+                        summary.shared_reused,
+                        summary.objects_compiled,
+                        summary.objects_reused,
+                        summary.seconds
+                    );
+                    let builder_argv0 = builder.to_string_lossy().into_owned();
+                    steps.push(StepTelemetry::from_usage(
+                        "module_frontend",
+                        &builder_argv0,
+                        summary.frontend_usage,
+                    ));
+                    steps.push(StepTelemetry::from_usage(
+                        "module_clang",
+                        &clang,
+                        summary.clang_usage,
+                    ));
+                    steps.push(StepTelemetry::from_usage(
+                        "clang_link",
+                        &clang,
+                        summary.link_usage,
+                    ));
+                }
+                Err(e) => {
+                    if e.contains("(detected before clang link)") {
+                        return Err(e);
+                    }
+                    let _ = fs::write(&log, format!("{e}\n"));
+                    code = 1;
+                }
+            }
+        }
+
+        if code == 0 && publish_interfaces {
+            if let Some(prev_dir) = compare_ir_with {
+                if !sha256::same_file_bytes(
+                    &prev_dir.join("compiler.ll.cpk"),
+                    &directory.join("compiler.ll.cpk"),
+                )
+                .map_err(|e| format!("compare compiler.ll.cpk: {e}"))?
+                {
+                    return Err(
+                        "canonical stage-2/stage-3 interface packages differ (detected before clang link)"
+                            .into(),
+                    );
+                }
+            }
+        }
+
+        let mut report = format!("clang-exit: {code}\n");
+        if code == 0 {
+            if sys::is_executable(&exe) {
+                let startup_cmd = [exe.to_string_lossy().into_owned()];
+                let startup_usage =
+                    self.run_cmd_measured(&startup_cmd, directory, &log, true, None)?;
+                steps.push(StepTelemetry::from_usage(
+                    "startup_check",
+                    &startup_cmd[0],
+                    startup_usage,
+                ));
+                let startup = startup_usage.exit_code;
+                report.push_str(&format!("artifact-exit: {startup}\n"));
+                code = if startup == 1 {
+                    0
+                } else if startup != 0 {
+                    startup
+                } else {
+                    1
+                };
+            } else {
+                if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&log) {
+                    let _ = f.write_all(b"linker succeeded without a runnable compiler\n");
+                }
+                code = 1;
+            }
+        }
+        fs::write(directory.join("link-report.txt"), &report)
+            .map_err(|e| format!("write link-report.txt: {e}"))?;
+
         if let Some(ref prof) = profile {
             input_map.insert("pgo".into(), pgo_inputs(prof));
         }
         let built = record_build(directory, &Json::Object(input_map), code, &log)?;
-        self.emit_stage_telemetry(
+        self.emit_stage_telemetry_inner(
             built_by_stage + 1,
             directory,
             stage_started.elapsed().as_millis() as u64,
@@ -1566,6 +2189,7 @@ impl BootstrapContext {
             guided,
             opt_level,
             &log,
+            pgo_mismatches,
         )?;
         Ok(built)
     }
@@ -1919,20 +2543,154 @@ impl BootstrapContext {
     }
 
     pub fn check_fixed_point(&self) -> Result<(), String> {
+        self.hydrate_from_shared_cache()?;
+        let second = self.build.join("stage2");
+        let third = self.build.join("stage3");
+        let candidate = self.runtime_provider()?;
+        let selected = crate::base_artifact::selected_provider(
+            self,
+            &candidate.configuration,
+            &candidate.identity,
+        )?;
+        let files = self.compiler_sources(selected.runtime_artifact())?;
+
+        if let Some(ref seed_exe) = self.seed_stage3 {
+            println!(
+                "bootstrap: checking fixed point with N-1 self-hosted seed {}",
+                seed_exe.display()
+            );
+            let mut stage2_exe = self.build_next_stage(2, seed_exe)?;
+            self.smoke(2, &stage2_exe)?;
+            let mut stage3_exe = self.build_next_stage(3, &stage2_exe)?;
+            let mut converged = self.stages_match(&second, &third)?;
+            if !converged {
+                println!(
+                    "bootstrap: N-1 seed output differed from self-compiled output (codegen/IR changed); running convergence hop"
+                );
+                let hop_dir = self.build.join("stage2-seed");
+                fs::create_dir_all(&hop_dir)
+                    .map_err(|e| format!("create {}: {e}", hop_dir.display()))?;
+                let hop_builder = hop_dir.join("cinch");
+                sys::copy_preserving_meta(&stage3_exe, &hop_builder)
+                    .map_err(|e| format!("copy convergence builder: {e}"))?;
+                stage2_exe = self.build_self_checked(
+                    &hop_builder,
+                    &files,
+                    &second,
+                    1,
+                    None,
+                    None,
+                    2,
+                    true,
+                    Some(&selected),
+                    Some("stage3-n-minus-1-converge"),
+                    None,
+                )?;
+                self.smoke(2, &stage2_exe)?;
+                stage3_exe = self.build_self_checked(
+                    &stage2_exe,
+                    &files,
+                    &third,
+                    2,
+                    None,
+                    None,
+                    2,
+                    true,
+                    Some(&selected),
+                    None,
+                    Some(&second),
+                )?;
+                converged = self.stages_match(&second, &third)?;
+            }
+            if !converged {
+                return self.assert_stages_match(&second, &third);
+            }
+            self.smoke(3, &stage3_exe)?;
+            self.check_interface_consumer(&third, &files)?;
+            self.check_changed_source()?;
+            self.publish_to_shared_cache()?;
+            println!("bootstrap: stages 2 and 3 reached a fixed point (N-1 self-hosted seed)");
+            return Ok(());
+        }
+
         let mut compiler = self.build_seed()?;
         self.smoke(0, &compiler)?;
         for stage in [1u32, 2, 3] {
             compiler = self.build_next_stage(stage, &compiler)?;
             self.smoke(stage, &compiler)?;
         }
-        let second = self.build.join("stage2");
-        let third = self.build.join("stage3");
-        let h2 = sha256::file_hash(&second.join("cinch")).map_err(|e| format!("hash stage2: {e}"))?;
-        let h3 = sha256::file_hash(&third.join("cinch")).map_err(|e| format!("hash stage3: {e}"))?;
+        self.assert_stages_match(&second, &third)?;
+        self.check_interface_consumer(&third, &files)?;
+        self.check_changed_source()?;
+        self.publish_to_shared_cache()?;
+        self.publish_stage3_seed(&third)?;
+        println!("bootstrap: stages 2 and 3 reached a fixed point");
+        Ok(())
+    }
+
+    fn stages_match(&self, second: &Path, third: &Path) -> Result<bool, String> {
+        let h2 = sha256::file_hash(&second.join("cinch"))
+            .map_err(|e| format!("hash stage2: {e}"))?;
+        let h3 = sha256::file_hash(&third.join("cinch"))
+            .map_err(|e| format!("hash stage3: {e}"))?;
+        if h2 != h3 {
+            return Ok(false);
+        }
+        let m2 = second.join("modules.json");
+        let m3 = third.join("modules.json");
+        if m2.is_file() && m3.is_file() {
+            if !sha256::same_file_bytes(&m2, &m3)
+                .map_err(|e| format!("compare modules.json: {e}"))?
+            {
+                return Ok(false);
+            }
+        } else if !sha256::same_file_bytes(&second.join("compiler.ll"), &third.join("compiler.ll"))
+            .map_err(|e| format!("compare compiler.ll: {e}"))?
+        {
+            return Ok(false);
+        }
+        if !sha256::same_file_bytes(
+            &second.join("compiler.ll.cpk"),
+            &third.join("compiler.ll.cpk"),
+        )
+        .map_err(|e| format!("compare compiler.ll.cpk: {e}"))?
+        {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn assert_stages_match(&self, second: &Path, third: &Path) -> Result<(), String> {
+        let h2 = sha256::file_hash(&second.join("cinch"))
+            .map_err(|e| format!("hash stage2: {e}"))?;
+        let h3 = sha256::file_hash(&third.join("cinch"))
+            .map_err(|e| format!("hash stage3: {e}"))?;
         if h2 != h3 {
             return Err("stage-2 and stage-3 compiler executables differ".into());
         }
-        if !sha256::same_file_bytes(&second.join("compiler.ll"), &third.join("compiler.ll"))
+        let m2 = second.join("modules.json");
+        let m3 = third.join("modules.json");
+        if m2.is_file() && m3.is_file() {
+            if !sha256::same_file_bytes(&m2, &m3)
+                .map_err(|e| format!("compare modules.json: {e}"))?
+            {
+                let (main2, mods2) = crate::module_build::read_modules_manifest(&m2)?;
+                let (main3, mods3) = crate::module_build::read_modules_manifest(&m3)?;
+                let mut diffs = Vec::new();
+                for (name, d2) in &mods2 {
+                    if mods3.get(name) != Some(d2) {
+                        diffs.push(name.clone());
+                    }
+                }
+                if main2 != main3 {
+                    diffs.push("Main".into());
+                }
+                return Err(format!(
+                    "stage-2 and stage-3 per-module IR/interfaces differ: {}",
+                    diffs.join(", ")
+                ));
+            }
+        } else if !sha256::same_file_bytes(&second.join("compiler.ll"), &third.join("compiler.ll"))
             .map_err(|e| format!("compare compiler.ll: {e}"))?
         {
             return Err("stage-2 and stage-3 LLVM IR differ".into());
@@ -1945,12 +2703,6 @@ impl BootstrapContext {
         {
             return Err("canonical stage-2/stage-3 interface packages differ".into());
         }
-        let candidate = self.runtime_provider()?;
-        let selected = crate::base_artifact::selected_provider(self, &candidate.configuration, &candidate.identity)?;
-        let files = self.compiler_sources(selected.runtime_artifact())?;
-        self.check_interface_consumer(&third, &files)?;
-        self.check_changed_source()?;
-        println!("bootstrap: stages 2 and 3 reached a fixed point");
         Ok(())
     }
 
@@ -2015,13 +2767,33 @@ impl BootstrapContext {
                 Some(sha) => format!(" (profile {})", &sha[..sha.len().min(12)]),
                 None => String::new(),
             };
-            println!("stage{stage}: {status}{profile_suffix}");
+            let seed_suffix = match inputs.get_str("seed_kind") {
+                Some(kind) => format!(" ({kind})"),
+                None => String::new(),
+            };
+            println!("stage{stage}: {status}{profile_suffix}{seed_suffix}");
         }
         println!(
-            "pgo: {} for this invocation; cache {}",
+            "pgo: {} for this invocation (reuse {}); cache {}",
             if self.pgo { "on" } else { "off" },
+            if self.pgo_reuse { "on" } else { "off" },
             self.pgo_dir().display()
         );
+        if let Some(ref cache) = self.shared_cache {
+            let total = crate::shared_cache::inspect(cache).total_bytes;
+            let hint = if total > crate::shared_cache::DEFAULT_MAX_BYTES {
+                " (run `tooling/bootstrap.sh cache gc` to reclaim old entries)"
+            } else {
+                ""
+            };
+            println!(
+                "shared-cache: {} ({}){hint}",
+                cache.display(),
+                format_bytes(total)
+            );
+        } else {
+            println!("shared-cache: off");
+        }
         Ok(())
     }
 
@@ -2037,6 +2809,7 @@ impl BootstrapContext {
         for name in [
             "stage1",
             "stage2",
+            "stage2-seed",
             "stage3",
             "smoke",
             "changed-source",
@@ -2160,6 +2933,59 @@ pub fn source_hash_iter<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>
         h.update(data);
     }
     h.hexdigest()
+}
+
+/// Content hash of the disk-loaded `cinch-base` prelude directory (`cinch-base.cinchpkg`,
+/// every module listed under `"modules"`, and `Prelude.cinch` when present).
+/// Stage 0 (`seed`) loads these files from disk at runtime rather than embedding them, so
+/// Stage 1's input map includes this hash to invalidate cached `stage1/cinch` on prelude edits.
+pub fn base_prelude_hash_dir(prelude_dir: &Path) -> Result<Option<String>, String> {
+    let manifest_path = prelude_dir.join("cinch-base.cinchpkg");
+    if !manifest_path.is_file() {
+        return Ok(None);
+    }
+    let manifest_bytes = fs::read(&manifest_path)
+        .map_err(|e| format!("read {}: {e}", manifest_path.display()))?;
+    let manifest_text = std::str::from_utf8(&manifest_bytes)
+        .map_err(|e| format!("{} is not UTF-8: {e}", manifest_path.display()))?;
+    let doc = json::parse(manifest_text)
+        .map_err(|e| format!("parse {}: {e}", manifest_path.display()))?;
+    let mut rel_paths: BTreeSet<String> = BTreeSet::new();
+    if let Some(mods) = doc.get("modules").and_then(Json::as_array) {
+        for item in mods {
+            if let Some(p) = item.get_str("path") {
+                rel_paths.insert(p.to_string());
+            }
+        }
+    }
+    let facade_path = prelude_dir.join("Prelude.cinch");
+    if facade_path.is_file() {
+        rel_paths.insert("Prelude.cinch".to_string());
+    }
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    files.insert("cinch-base.cinchpkg".into(), manifest_bytes);
+    for rel in rel_paths {
+        let full = prelude_dir.join(&rel);
+        let bytes = fs::read(&full).map_err(|e| format!("read {}: {e}", full.display()))?;
+        files.insert(rel, bytes);
+    }
+    Ok(Some(source_hash(&files)))
+}
+
+pub fn base_prelude_hash(root: &Path) -> Result<Option<String>, String> {
+    base_prelude_hash_dir(&root.join("seed/prelude"))
+}
+
+fn base_prelude_hash_for_stage1(root: &Path) -> Result<Option<String>, String> {
+    for var in ["CINCH_BASE", "CINCH_STDLIB"] {
+        if let Some(val) = env::var_os(var) {
+            let dir = PathBuf::from(val);
+            if dir.join("cinch-base.cinchpkg").is_file() {
+                return base_prelude_hash_dir(&dir);
+            }
+        }
+    }
+    base_prelude_hash(root)
 }
 
 pub fn bundle(files: &BTreeMap<String, Vec<u8>>) -> Vec<u8> {
@@ -2329,6 +3155,50 @@ pub fn resolve_pgo(flag: Option<bool>) -> Result<bool, String> {
     }
 }
 
+pub fn resolve_pgo_reuse(retrain_flag: bool) -> Result<bool, String> {
+    if retrain_flag {
+        return Ok(false);
+    }
+    let raw = env::var("CINCH_PGO_RETRAIN").unwrap_or_default();
+    let val = raw.trim().to_ascii_lowercase();
+    match val.as_str() {
+        "" | "0" | "no" | "off" | "false" => Ok(true),
+        "1" | "yes" | "on" | "true" => Ok(false),
+        _ => Err("CINCH_PGO_RETRAIN must be 0 or 1".into()),
+    }
+}
+
+pub fn resolve_shared_cache() -> Option<PathBuf> {
+    match env::var("CINCH_SHARED_CACHE") {
+        Ok(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty()
+                || matches!(
+                    trimmed.to_ascii_lowercase().as_str(),
+                    "0" | "no" | "off" | "false" | "none"
+                )
+            {
+                return None;
+            }
+            return Some(sys::resolve_path(Path::new(trimmed)));
+        }
+        Err(_) => {}
+    }
+    if let Ok(xdg) = env::var("XDG_CACHE_HOME") {
+        let trimmed = xdg.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed).join("cinch-bootstrap"));
+        }
+    }
+    if let Ok(home) = env::var("HOME") {
+        let trimmed = home.trim();
+        if !trimmed.is_empty() {
+            return Some(PathBuf::from(trimmed).join(".cache/cinch-bootstrap"));
+        }
+    }
+    None
+}
+
 pub fn seed_flags() -> Vec<String> {
     env::var("CINCH_SEED_FLAGS")
         .unwrap_or_default()
@@ -2383,8 +3253,13 @@ pub fn pgo_base_interfaces(directory: &Path, defined: &BTreeSet<String>) -> Resu
 
 pub fn required_artifacts(inputs: &Json) -> Vec<&'static str> {
     if inputs.get_i64("built_by_stage").unwrap_or(0) > 0 {
+        let ir_manifest = if inputs.get_str("frontend_mode") == Some("per-module-objects") {
+            "modules.json"
+        } else {
+            "compiler.ll"
+        };
         let mut req = vec![
-            "compiler.ll",
+            ir_manifest,
             "link-report.txt",
             "base.cpk",
             "base-objects.json",
@@ -2394,7 +3269,11 @@ pub fn required_artifacts(inputs: &Json) -> Vec<&'static str> {
         }
         req
     } else if inputs.get("source_sha256").is_some() {
-        vec!["compiler.cinch", "sources/build/Main.manifest.json"]
+        if inputs.get_str("frontend_mode") == Some("per-module-objects") {
+            vec!["sources/build/Main.manifest.json", "ir-modules/modules.json"]
+        } else {
+            vec!["compiler.cinch", "sources/build/Main.manifest.json"]
+        }
     } else {
         Vec::new()
     }
@@ -2540,6 +3419,7 @@ pub fn prepare_outputs(directory: &Path) -> Result<(), String> {
         "cinch.instrumented",
         "compiler.ll",
         "compiler.ll.diagnostics",
+        "modules.json",
         "link-report.txt",
         "requested-roots.json",
         "seed-link.json",
@@ -2799,54 +3679,59 @@ fn extract_llvm_fn_name(line: &[u8]) -> String {
         .to_string()
 }
 
-pub fn scan_ir_stats(ir_path: Option<&Path>, log_path: &Path) -> IrStats {
-    let mut stats = IrStats::default();
-    if let Some(ir) = ir_path {
-        if let Ok(file) = fs::File::open(ir) {
-            let mut reader = BufReader::with_capacity(64 * 1024, file);
-            let mut buf = Vec::with_capacity(512);
-            let mut in_fn = false;
-            let mut cur_fn_bytes = 0u64;
-            let mut cur_fn_name = String::new();
-            loop {
-                buf.clear();
-                let Ok(n) = reader.read_until(b'\n', &mut buf) else {
-                    break;
-                };
-                if n == 0 {
-                    break;
+fn scan_ir_file(ir: &Path, stats: &mut IrStats) {
+    let Ok(file) = fs::File::open(ir) else {
+        return;
+    };
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut buf = Vec::with_capacity(512);
+    let mut in_fn = false;
+    let mut cur_fn_bytes = 0u64;
+    let mut cur_fn_name = String::new();
+    loop {
+        buf.clear();
+        let Ok(n) = reader.read_until(b'\n', &mut buf) else {
+            break;
+        };
+        if n == 0 {
+            break;
+        }
+        if buf.starts_with(b"@") {
+            stats.global_count += 1;
+        } else if buf.starts_with(b"define ") {
+            stats.define_count += 1;
+            in_fn = true;
+            cur_fn_bytes = n as u64;
+            cur_fn_name = extract_llvm_fn_name(&buf);
+            continue;
+        }
+        if in_fn {
+            cur_fn_bytes += n as u64;
+            let trimmed = buf
+                .iter()
+                .copied()
+                .take_while(|&b| b != b'\n' && b != b'\r')
+                .collect::<Vec<u8>>();
+            if trimmed.as_slice() == b"}" {
+                if cur_fn_bytes > stats.max_fn_bytes {
+                    stats.max_fn_bytes = cur_fn_bytes;
+                    stats.max_fn_name = std::mem::take(&mut cur_fn_name);
                 }
-                if buf.starts_with(b"@") {
-                    stats.global_count += 1;
-                } else if buf.starts_with(b"define ") {
-                    stats.define_count += 1;
-                    in_fn = true;
-                    cur_fn_bytes = n as u64;
-                    cur_fn_name = extract_llvm_fn_name(&buf);
-                    continue;
-                }
-                if in_fn {
-                    cur_fn_bytes += n as u64;
-                    let trimmed = buf
-                        .iter()
-                        .copied()
-                        .take_while(|&b| b != b'\n' && b != b'\r')
-                        .collect::<Vec<u8>>();
-                    if trimmed.as_slice() == b"}" {
-                        if cur_fn_bytes > stats.max_fn_bytes {
-                            stats.max_fn_bytes = cur_fn_bytes;
-                            stats.max_fn_name = std::mem::take(&mut cur_fn_name);
-                        }
-                        in_fn = false;
-                        cur_fn_bytes = 0;
-                    }
-                }
-            }
-            if in_fn && cur_fn_bytes > stats.max_fn_bytes {
-                stats.max_fn_bytes = cur_fn_bytes;
-                stats.max_fn_name = cur_fn_name;
+                in_fn = false;
+                cur_fn_bytes = 0;
             }
         }
+    }
+    if in_fn && cur_fn_bytes > stats.max_fn_bytes {
+        stats.max_fn_bytes = cur_fn_bytes;
+        stats.max_fn_name = cur_fn_name;
+    }
+}
+
+pub fn scan_ir_stats_files(ir_paths: &[PathBuf], log_path: &Path) -> IrStats {
+    let mut stats = IrStats::default();
+    for ir in ir_paths {
+        scan_ir_file(ir, &mut stats);
     }
     if log_path.is_file() {
         if let Ok(file) = fs::File::open(log_path) {
@@ -2867,6 +3752,100 @@ pub fn scan_ir_stats(ir_path: Option<&Path>, log_path: &Path) -> IrStats {
         }
     }
     stats
+}
+
+pub fn scan_ir_stats(ir_path: Option<&Path>, log_path: &Path) -> IrStats {
+    let paths: Vec<PathBuf> = ir_path.map(|p| vec![p.to_path_buf()]).unwrap_or_default();
+    scan_ir_stats_files(&paths, log_path)
+}
+
+/// Collect the LLVM IR files produced by a bootstrap stage, handling both single-file
+/// (`compiler.ll` / `cinch.ll`) and per-module (`modules/*/unit.ll` + `modules/Main/main.ll`,
+/// or `ir-modules/*.ll`) layouts.
+pub fn collect_stage_ir_files(directory: &Path) -> Vec<PathBuf> {
+    let compiler_ll = directory.join("compiler.ll");
+    if compiler_ll.is_file() {
+        return vec![compiler_ll];
+    }
+    let cinch_ll = directory.join("cinch.ll");
+    if cinch_ll.is_file() {
+        return vec![cinch_ll];
+    }
+    let mut files = Vec::new();
+    let modules_dir = directory.join("modules");
+    if let Ok(entries) = fs::read_dir(&modules_dir) {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let unit_ll = p.join("unit.ll");
+            if unit_ll.is_file() {
+                files.push(unit_ll);
+            }
+            let main_ll = p.join("main.ll");
+            if main_ll.is_file() {
+                files.push(main_ll);
+            }
+        }
+    }
+    if files.is_empty() {
+        let ir_mods = directory.join("ir-modules");
+        if let Ok(entries) = fs::read_dir(&ir_mods) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("ll") {
+                    files.push(p);
+                }
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+fn sum_newest_module_objects(mod_dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(mod_dir) else {
+        return 0;
+    };
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for ent in entries.flatten() {
+        let p = ent.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let Some(name) = p.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if name != "objects" && !name.starts_with("objects.") {
+            continue;
+        }
+        let mtime = ent
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        if best.as_ref().is_none_or(|(t, _)| mtime >= *t) {
+            best = Some((mtime, p));
+        }
+    }
+    let Some((_, obj_dir)) = best else {
+        return 0;
+    };
+    let Ok(objs) = fs::read_dir(&obj_dir) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for ent in objs.flatten() {
+        let p = ent.path();
+        if p.extension().and_then(|s| s.to_str()) == Some("o") {
+            if let Ok(m) = ent.metadata() {
+                if m.is_file() {
+                    total = total.saturating_add(m.len());
+                }
+            }
+        }
+    }
+    total
 }
 
 pub fn collect_artifacts_bytes(directory: &Path) -> BTreeMap<String, Json> {
@@ -2898,6 +3877,54 @@ pub fn collect_artifacts_bytes(directory: &Path) -> BTreeMap<String, Json> {
         for (name, len) in shards {
             map.insert(name, Json::Int(len as i128));
         }
+    }
+    let mut modules_ir_total = 0u64;
+    let mut modules_o_total = 0u64;
+    let modules_dir = directory.join("modules");
+    if let Ok(entries) = fs::read_dir(&modules_dir) {
+        for ent in entries.flatten() {
+            let p = ent.path();
+            if !p.is_dir() {
+                continue;
+            }
+            for fname in ["unit.ll", "main.ll"] {
+                if let Ok(m) = fs::metadata(p.join(fname)) {
+                    if m.is_file() {
+                        modules_ir_total = modules_ir_total.saturating_add(m.len());
+                    }
+                }
+            }
+            modules_o_total = modules_o_total.saturating_add(sum_newest_module_objects(&p));
+        }
+    }
+    if modules_ir_total == 0 && modules_o_total == 0 {
+        let ir_mods = directory.join("ir-modules");
+        if let Ok(entries) = fs::read_dir(&ir_mods) {
+            for ent in entries.flatten() {
+                let p = ent.path();
+                let Ok(m) = ent.metadata() else {
+                    continue;
+                };
+                if !m.is_file() {
+                    continue;
+                }
+                match p.extension().and_then(|s| s.to_str()) {
+                    Some("ll") => {
+                        modules_ir_total = modules_ir_total.saturating_add(m.len());
+                    }
+                    Some("o") => {
+                        modules_o_total = modules_o_total.saturating_add(m.len());
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    if modules_ir_total > 0 {
+        map.insert("modules_ir_total".into(), Json::Int(modules_ir_total as i128));
+    }
+    if modules_o_total > 0 {
+        map.insert("modules_o_total".into(), Json::Int(modules_o_total as i128));
     }
     map
 }
@@ -2956,7 +3983,13 @@ pub fn check_telemetry_warnings(stage: u32, telemetry: &Json, baseline_doc: &Jso
     let cur_arts = telemetry.get("artifacts_bytes");
     let base_arts = base.get("artifacts_bytes");
     if let (Some(ca), Some(ba)) = (cur_arts, base_arts) {
-        for key in ["compiler.ll", "cinch.ll", "base.cpk", "compiler.ll.cpk"] {
+        for key in [
+            "compiler.ll",
+            "cinch.ll",
+            "modules_ir_total",
+            "base.cpk",
+            "compiler.ll.cpk",
+        ] {
             if let (Some(cur), Some(prev)) = (ca.get_u64(key), ba.get_u64(key)) {
                 if prev > 0 && (cur as f64) > (prev as f64) * 1.25 {
                     let pct = ((cur as f64 / prev as f64) - 1.0) * 100.0;
@@ -3012,6 +4045,30 @@ impl BootstrapContext {
         opt_level: i32,
         log: &Path,
     ) -> Result<Json, String> {
+        self.emit_stage_telemetry_inner(
+            stage,
+            directory,
+            stage_wall_ms,
+            steps,
+            pgo_on,
+            opt_level,
+            log,
+            0,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_stage_telemetry_inner(
+        &self,
+        stage: u32,
+        directory: &Path,
+        stage_wall_ms: u64,
+        steps: &[StepTelemetry],
+        pgo_on: bool,
+        opt_level: i32,
+        log: &Path,
+        extra_pgo_mismatches: u64,
+    ) -> Result<Json, String> {
         let ts = sys::utc_timestamp_now();
         let mut host_map = self.host.as_object().cloned().unwrap_or_default();
         host_map.insert("cores".into(), Json::Int(sys::cpu_count() as i128));
@@ -3033,18 +4090,21 @@ impl BootstrapContext {
         let steps_json = Json::Array(steps.iter().map(StepTelemetry::to_json).collect());
         let artifacts_map = collect_artifacts_bytes(directory);
         let artifacts_bytes = Json::Object(artifacts_map.clone());
-        let ir_path = {
-            let compiler_ll = directory.join("compiler.ll");
-            let cinch_ll = directory.join("cinch.ll");
-            if compiler_ll.is_file() {
-                Some(compiler_ll)
-            } else if cinch_ll.is_file() {
-                Some(cinch_ll)
-            } else {
-                None
-            }
-        };
-        let ir_stats = scan_ir_stats(ir_path.as_deref(), log).to_json();
+        let ir_files = collect_stage_ir_files(directory);
+        let mut ir_stats_struct = scan_ir_stats_files(&ir_files, log);
+        ir_stats_struct.pgo_hash_mismatch_warnings = ir_stats_struct
+            .pgo_hash_mismatch_warnings
+            .saturating_add(extra_pgo_mismatches);
+        if pgo_on
+            && self.pgo_reuse
+            && ir_stats_struct.pgo_hash_mismatch_warnings > PGO_MISMATCH_WARN_THRESHOLD
+        {
+            eprintln!(
+                "pgo: stage{stage} saw {} function hash mismatches with reused profile (threshold {PGO_MISMATCH_WARN_THRESHOLD}); run with --retrain-pgo to refresh",
+                ir_stats_struct.pgo_hash_mismatch_warnings
+            );
+        }
+        let ir_stats = ir_stats_struct.to_json();
         let telemetry = json::obj([
             ("schema", Json::Int(1)),
             ("stage", Json::Int(stage as i128)),
@@ -3080,6 +4140,7 @@ impl BootstrapContext {
         let ll_bytes = artifacts_map
             .get("compiler.ll")
             .or_else(|| artifacts_map.get("cinch.ll"))
+            .or_else(|| artifacts_map.get("modules_ir_total"))
             .and_then(Json::as_u64)
             .unwrap_or(0);
         let cpk_bytes = artifacts_map
@@ -3277,5 +4338,128 @@ mod telemetry_tests {
         );
         let jsonl = fs::read_to_string(build.join("telemetry.jsonl")).unwrap();
         assert_eq!(jsonl.lines().count(), 1);
+    }
+
+    #[test]
+    fn emit_stage_telemetry_aggregates_per_module_ir_and_objects() {
+        let dir = sys::TempDir::new("telemetry-per-mod-").unwrap();
+        let build = dir.path().join("build/bootstrap");
+        let stage2 = build.join("stage2");
+        let mod_a = stage2.join("modules/Cinch.A");
+        let mod_main = stage2.join("modules/Main");
+        fs::create_dir_all(mod_a.join("objects.bk1")).unwrap();
+        fs::create_dir_all(&mod_main).unwrap();
+
+        let ir_a = "@ga = global i64 0\ndefine i64 @\"Cinch.A.big\"() {\n  %1 = add i64 1, 2\n  %2 = add i64 %1, 3\n  ret i64 %2\n}\n";
+        let ir_main = "@gm = global i64 1\ndefine i64 @main() {\n  ret i64 0\n}\n";
+        fs::write(mod_a.join("unit.ll"), ir_a).unwrap();
+        fs::write(mod_a.join("objects.bk1/unit.shard0.o"), vec![0u8; 321]).unwrap();
+        fs::write(mod_main.join("main.ll"), ir_main).unwrap();
+        fs::write(stage2.join("cinch"), vec![0u8; 500]).unwrap();
+        let log = stage2.join("build.log");
+        fs::write(&log, "").unwrap();
+
+        let mut ctx = BootstrapContext::from_env();
+        ctx.root = dir.path().to_path_buf();
+        ctx.build = build.clone();
+        let steps = vec![
+            StepTelemetry {
+                name: "module_frontend".into(),
+                argv0: "stage1/cinch".into(),
+                wall_ms: 400,
+                user_cpu_ms: 300,
+                sys_cpu_ms: 50,
+                max_rss_bytes: 128_000,
+                exit_code: 0,
+            },
+            StepTelemetry {
+                name: "module_clang".into(),
+                argv0: "clang".into(),
+                wall_ms: 600,
+                user_cpu_ms: 500,
+                sys_cpu_ms: 40,
+                max_rss_bytes: 256_000,
+                exit_code: 0,
+            },
+        ];
+        ctx.emit_stage_telemetry_inner(2, &stage2, 1000, &steps, true, 2, &log, 3)
+            .unwrap();
+
+        let tele = read_json(&stage2.join("telemetry.json"));
+        assert_eq!(
+            tele.get("totals").and_then(|t| t.get_u64("user_cpu_ms")),
+            Some(800)
+        );
+        assert_eq!(
+            tele.get("totals").and_then(|t| t.get_u64("peak_rss_bytes")),
+            Some(256_000)
+        );
+        assert_eq!(
+            tele.get("artifacts_bytes")
+                .and_then(|a| a.get_u64("modules_ir_total")),
+            Some((ir_a.len() + ir_main.len()) as u64)
+        );
+        assert_eq!(
+            tele.get("artifacts_bytes")
+                .and_then(|a| a.get_u64("modules_o_total")),
+            Some(321)
+        );
+        let ir = tele.get("ir_stats").unwrap();
+        assert_eq!(ir.get_u64("define_count"), Some(2));
+        assert_eq!(ir.get_u64("global_count"), Some(2));
+        assert_eq!(ir.get_str("max_fn_name"), Some("Cinch.A.big"));
+        assert_eq!(ir.get_u64("pgo_hash_mismatch_warnings"), Some(3));
+
+        // Also check Stage 1 `ir-modules/` layout.
+        let stage1 = build.join("stage1");
+        let ir_mods = stage1.join("ir-modules");
+        fs::create_dir_all(&ir_mods).unwrap();
+        fs::write(ir_mods.join("A.ll"), ir_a).unwrap();
+        fs::write(ir_mods.join("A.o"), vec![0u8; 111]).unwrap();
+        let arts1 = collect_artifacts_bytes(&stage1);
+        assert_eq!(arts1.get("modules_ir_total").and_then(Json::as_u64), Some(ir_a.len() as u64));
+        assert_eq!(arts1.get("modules_o_total").and_then(Json::as_u64), Some(111));
+        assert_eq!(collect_stage_ir_files(&stage1), vec![ir_mods.join("A.ll")]);
+    }
+
+    #[test]
+    fn base_prelude_hash_invalidates_on_module_or_facade_edit() {
+        let dir = sys::TempDir::new("base-prelude-hash-").unwrap();
+        let prelude = dir.path().join("seed/prelude");
+        fs::create_dir_all(prelude.join("Data")).unwrap();
+        fs::write(
+            prelude.join("cinch-base.cinchpkg"),
+            r#"{"schema":1,"name":"cinch-base","modules":[{"name":"Data.Core","path":"Data/Core.cinch"}]}"#,
+        )
+        .unwrap();
+        fs::write(prelude.join("Data/Core.cinch"), "module Data.Core where\n").unwrap();
+        fs::write(prelude.join("Prelude.cinch"), "module Prelude where\n").unwrap();
+
+        let h1 = base_prelude_hash(dir.path()).unwrap().expect("hash present");
+        let h1_again = base_prelude_hash(dir.path()).unwrap().unwrap();
+        assert_eq!(h1, h1_again);
+
+        // Editing a listed module changes the hash.
+        fs::write(
+            prelude.join("Data/Core.cinch"),
+            "module Data.Core where\n  x = 1\n",
+        )
+        .unwrap();
+        let h2 = base_prelude_hash(dir.path()).unwrap().unwrap();
+        assert_ne!(h1, h2);
+
+        // Editing Prelude.cinch also changes the hash.
+        fs::write(
+            prelude.join("Prelude.cinch"),
+            "module Prelude where\n  import Data.Core\n",
+        )
+        .unwrap();
+        let h3 = base_prelude_hash(dir.path()).unwrap().unwrap();
+        assert_ne!(h2, h3);
+
+        // Real repo tree also hashes cleanly.
+        let repo_root = sys::find_repo_root();
+        let repo_hash = base_prelude_hash(&repo_root).unwrap();
+        assert!(repo_hash.is_some());
     }
 }

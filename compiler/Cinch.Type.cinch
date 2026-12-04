@@ -37,7 +37,7 @@ module Cinch.Type where
   export thunk-kind, thunk-type, thunk-parts
   export later-kind, later-type, later-parts, clocked-later-kind, clocked-later-type, clocked-later-parts, deferral-parts, later-unrestricted
   export lazy-kind, lazy-type, lazy-parts
-  export without-index-levels, index-of-type, typed-index-carrier, index-runtime-admissible, typed-index-admissible, open-pi, open-sigma, open-refinement
+  export without-index-levels, index-of-type, typed-index-carrier, index-runtime-admissible, typed-index-admissible, open-pi, open-sigma, open-refinement, normalize-index
   export type-free-bound
   export include-effects, union-effects
   export Quant
@@ -654,6 +654,11 @@ module Cinch.Type where
     IAdd a b -> IAdd (opaque-index a) (opaque-index b)
     ISubtract a b -> ISubtract (opaque-index a) (opaque-index b)
     IMultiply a b -> IMultiply (opaque-index a) (opaque-index b)
+    IProj base field -> IProj (opaque-index base) field
+    IForce inner -> IForce (opaque-index inner)
+    IDelay inner -> IDelay (opaque-index inner)
+    ICodata name fields -> ICodata name (opaque-index fields)
+    ICodataField field value rest -> ICodataField field (opaque-index value) (opaque-index rest)
     other -> term
 
   kind-text :: Kind -> String
@@ -1901,7 +1906,7 @@ module Cinch.Type where
   valid-comparison relation left right = case typed-index-carrier left of
     Some a -> case typed-index-carrier right of
       Some b -> valid-type left && valid-type right && carrier-equal a b &&
-        (if same-tag relation "Eq" || same-tag relation "==" || same-tag relation "/=" then True
+        (if same-tag relation "Eq" || same-tag relation "Bisim" || same-tag relation "==" || same-tag relation "/=" then True
          else (mathematical-carrier a || float-carrier a) && (same-tag relation "<" || same-tag relation "<=" || same-tag relation ">" || same-tag relation ">="))
       other -> False
     other -> False
@@ -1915,8 +1920,8 @@ module Cinch.Type where
   type-text :: UType -> String
   type-text ty = case ty of
     UPropLit value -> if value then "True#Prop" else "False#Prop"
-    UCompare relation left right -> if same-tag relation "Eq" then
-      string-concat-all ["(Eq ", type-text left, " ", type-text right, ")"]
+    UCompare relation left right -> if same-tag relation "Eq" || same-tag relation "Bisim" then
+      string-concat-all ["(", relation, " ", type-text left, " ", type-text right, ")"]
       else string-concat-all ["(", type-text left, " ", relation, " ", type-text right, ")"]
     UPropAnd left right -> string-concat-all ["(", type-text left, " && ", type-text right, ")"]
     UPropOr left right -> string-concat-all ["(", type-text left, " || ", type-text right, ")"]
@@ -3003,6 +3008,12 @@ module Cinch.Type where
     IAdd a b -> string-concat-all ["(", index-display a, " + ", index-display b, ")"]
     ISubtract a b -> string-concat-all ["(", index-display a, " - ", index-display b, ")"]
     IMultiply a b -> string-concat-all ["(", index-display a, " * ", index-display b, ")"]
+    IProj base field -> string-concat-all [index-display base, ".", field]
+    IForce inner -> string-concat-all ["(force ", index-display inner, ")"]
+    IDelay inner -> string-concat-all ["(delay ", index-display inner, ")"]
+    ICodata name fields -> name
+    ICodataField field val rest -> field
+    ICodataEnd -> ""
   mathematical-carrier :: UType -> Bool
   mathematical-carrier carrier = case carrier of UCon name KType -> same-tag name "Nat" || same-tag name "Int"; other -> False
   natural-carrier :: UType -> Bool
@@ -3254,13 +3265,38 @@ module Cinch.Type where
     IGlobal name -> string-length name > 0
     ILambda id name body -> (case carrier of UFun a b -> index-shape b body; UFunEff a row b -> index-shape b body; other -> False)
     other -> True
+  lookup-codata-index-field :: String -> IndexTerm -> Option IndexTerm
+  lookup-codata-index-field wanted fields = case fields of
+    ICodataField name value rest -> if name == wanted then Some value else lookup-codata-index-field wanted rest
+    other -> None
   normalize-index :: UType -> IndexTerm -> IndexTerm
-  normalize-index carrier value = if not (mathematical-carrier carrier) then value else case value of
-    IAdd a b -> fold-index carrier "add" (normalize-index carrier a) (normalize-index carrier b)
-    ISubtract a b -> fold-index carrier "sub" (normalize-index carrier a) (normalize-index carrier b)
-    IMultiply a b -> fold-index carrier "mul" (normalize-index carrier a) (normalize-index carrier b)
-    -- Arguments and lambda bodies need their own checked carriers. No
-    -- untyped beta reduction or arithmetic interpretation occurs here.
+  normalize-index carrier value = case value of
+    IAdd a b ->
+      let na = normalize-index carrier a in
+      let nb = normalize-index carrier b in
+      if mathematical-carrier carrier then fold-index carrier "add" na nb else IAdd na nb
+    ISubtract a b ->
+      let na = normalize-index carrier a in
+      let nb = normalize-index carrier b in
+      if mathematical-carrier carrier then fold-index carrier "sub" na nb else ISubtract na nb
+    IMultiply a b ->
+      let na = normalize-index carrier a in
+      let nb = normalize-index carrier b in
+      if mathematical-carrier carrier then fold-index carrier "mul" na nb else IMultiply na nb
+    IProj base field -> case normalize-index carrier base of
+      ICodata name fields -> (case lookup-codata-index-field field fields of
+        Some val -> normalize-index carrier val
+        None -> IProj (ICodata name fields) field)
+      norm -> IProj norm field
+    IForce inner -> case normalize-index carrier inner of
+      IDelay body -> normalize-index carrier body
+      norm -> IForce norm
+    IApply f x ->
+      let nf = normalize-index carrier f in
+      let nx = normalize-index carrier x in
+      case nf of
+        ILambda id name body -> normalize-index carrier (substitute-index [(id, nx)] body)
+        other -> IApply nf nx
     other -> value
   fold-index :: UType -> String -> IndexTerm -> IndexTerm -> IndexTerm
   fold-index carrier op a b = case a of
@@ -3608,6 +3644,11 @@ module Cinch.Type where
     ISubtract a b -> validate-index-references sp expected b (validate-index-references sp expected a st)
     IMultiply a b -> validate-index-references sp expected b (validate-index-references sp expected a st)
     IApply f x -> validate-index-references sp None x (validate-index-references sp None f st)
+    IProj base field -> validate-index-references sp None base st
+    IForce inner -> validate-index-references sp None inner st
+    IDelay inner -> validate-index-references sp None inner st
+    ICodata name fields -> validate-index-references sp None fields st
+    ICodataField field value rest -> validate-index-references sp None rest (validate-index-references sp None value st)
     ILambda id name body -> validate-index-references sp (index-result-carrier expected) body st
     other -> st
   index-result-carrier :: Option UType -> Option UType
@@ -3640,6 +3681,11 @@ module Cinch.Type where
     ISubtract a b -> index-replacements-ok metas pairs expected a && index-replacements-ok metas pairs expected b
     IMultiply a b -> index-replacements-ok metas pairs expected a && index-replacements-ok metas pairs expected b
     IApply f x -> index-replacements-ok metas pairs None f && index-replacements-ok metas pairs None x
+    IProj base field -> index-replacements-ok metas pairs None base
+    IForce inner -> index-replacements-ok metas pairs None inner
+    IDelay inner -> index-replacements-ok metas pairs None inner
+    ICodata name fields -> index-replacements-ok metas pairs None fields
+    ICodataField field value rest -> index-replacements-ok metas pairs None value && index-replacements-ok metas pairs None rest
     ILambda id name body -> index-replacements-ok metas (if metas then pairs else without-type-pair id pairs) (index-result-carrier expected) body
     other -> True
   substitute-value-index :: Bool -> List (Nat, UType) -> UType -> IndexTerm -> UType
@@ -3669,6 +3715,11 @@ module Cinch.Type where
     IAdd a b -> merge-ids (index-all-ids a) (index-all-ids b)
     ISubtract a b -> merge-ids (index-all-ids a) (index-all-ids b)
     IMultiply a b -> merge-ids (index-all-ids a) (index-all-ids b)
+    IProj base field -> index-all-ids base
+    IForce inner -> index-all-ids inner
+    IDelay inner -> index-all-ids inner
+    ICodata name fields -> index-all-ids fields
+    ICodataField field value rest -> merge-ids (index-all-ids value) (index-all-ids rest)
     other -> []
   kind-all-ids :: Kind -> List Nat
   kind-all-ids kind = case kind of

@@ -3,7 +3,7 @@
   "package": "cinch/stdlib",
   "version": "0.1.0",
   "stdlib_manifest_sha256": "3dd6f3301fda41eefef8f2368dbed9e16494878176ca1ea1f3dcad1ec47fe81b",
-  "search_entry_count": 11020,
+  "search_entry_count": 11065,
   "modules": [
     {
       "module": "Algebra.Arithmetic",
@@ -4429,28 +4429,6 @@
       "types": 5,
       "signatures": 0,
       "values": 28,
-      "public_methods": 0,
-      "instances": 0
-    },
-    {
-      "module": "Effect.Test.Hegel",
-      "family": "Effect",
-      "description": "Choice-stream property testing and native-speed state-machine simulation with automatic integrated shrinking (Hegel / Hypothesis / Hedgehog style).",
-      "path": "seed/prelude/Effect/Test/Hegel.cinch",
-      "sha256": "9cbf6c5054f9c86135af689d4e2a16d4a99f1c257f09b4b1b95312712a2cfe30",
-      "imports": [
-        "Data.Bool",
-        "Data.Finite",
-        "Data.List",
-        "Data.Nat",
-        "Data.NonZero",
-        "Data.Option",
-        "Data.Result",
-        "Data.String"
-      ],
-      "types": 7,
-      "signatures": 0,
-      "values": 40,
       "public_methods": 0,
       "instances": 0
     },

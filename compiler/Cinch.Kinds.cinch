@@ -267,6 +267,11 @@ module Cinch.Kinds where
   type-well-formed-in :: KindIndex -> TypeScope -> UType -> Bool
   type-well-formed-in kinds scope ty = valid-type ty && type-authorized kinds scope ty
 
+  bisim-operand-authorized :: KindIndex -> TypeScope -> UType -> Bool
+  bisim-operand-authorized kinds scope ty = case ty of
+    UIndex carrier value -> type-authorized kinds scope carrier && (case index-free-metas value of [] -> True; other -> False)
+    other -> type-authorized kinds scope ty
+
   type-authorized :: KindIndex -> TypeScope -> UType -> Bool
   type-authorized kinds scope ty = case ty of
     UCon name actual ->
@@ -316,7 +321,9 @@ module Cinch.Kinds where
     UQual qs body -> uquals-authorized kinds scope qs && type-authorized kinds scope body
     UVia inner _ -> type-authorized kinds scope inner
     UArg first rest -> type-authorized kinds scope first && type-authorized kinds scope rest
-    UCompare relation a b -> type-authorized kinds scope a && type-authorized kinds scope b
+    UCompare relation a b ->
+      if relation == "Bisim" then bisim-operand-authorized kinds scope a && bisim-operand-authorized kinds scope b
+      else type-authorized kinds scope a && type-authorized kinds scope b
     UPropAnd a b -> type-authorized kinds scope a && type-authorized kinds scope b
     UPropOr a b -> type-authorized kinds scope a && type-authorized kinds scope b
     UPropNot body -> type-authorized kinds scope body

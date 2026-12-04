@@ -1833,7 +1833,7 @@ module Cinch.Export where
       let results = case wave of
             [] -> []
             [single] -> [export-one-task typed index interfaces produced single]
-            multiple -> parMap (\task -> export-one-task typed index interfaces produced task) wave in
+            multiple -> map (\task -> export-one-task typed index interfaces produced task) wave in
       case collect-wave-outputs results produced done-set outputs of
         Err error -> Err error
         Ok (more-produced, more-done, more-outputs) ->

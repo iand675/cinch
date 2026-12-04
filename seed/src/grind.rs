@@ -3252,6 +3252,9 @@ impl<'a> EGraph<'a> {
             | (PTerm::Cmp(IdxCmp::Eq, l1, r1), PTerm::Cmp(IdxCmp::Eq, l2, r2)) => {
                 self.pair_equiv_sym(l1, r1, l2, r2, used)
             }
+            (PTerm::Bisim(t1, l1, r1), PTerm::Bisim(t2, l2, r2)) if t1 == t2 => {
+                self.pair_equiv(l1, r1, l2, r2, used)
+            }
             (PTerm::Cmp(IdxCmp::Ne, l1, r1), PTerm::Cmp(IdxCmp::Ne, l2, r2)) => {
                 self.pair_equiv_sym(l1, r1, l2, r2, used)
             }
@@ -3427,7 +3430,7 @@ fn flatten_fact(hyp: HypId, prop: &PTerm, out: &mut Vec<Fact>) {
 
 fn intern_prop_terms(eg: &mut EGraph, p: &PTerm) {
     match p {
-        PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) => {
+        PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) | PTerm::Bisim(_, a, b) => {
             eg.intern(a);
             eg.intern(b);
         }
@@ -3781,6 +3784,21 @@ fn grind_hash_iterm(t: &ITerm) -> u64 {
             grind_hash_combine(h, args.len() as u64)
         }
         ITerm::MVar(m) => grind_hash_combine(0x4D56_410C, *m as u64),
+        ITerm::Proj(base, field) => {
+            let h = grind_hash_bytes(0x5052_4F0D, field.as_str().as_bytes());
+            grind_hash_combine(h, grind_hash_iterm(base))
+        }
+        ITerm::Force(inner) => grind_hash_combine(0x464F_520E, grind_hash_iterm(inner)),
+        ITerm::Delay(inner) => grind_hash_combine(0x4445_4C0F, grind_hash_iterm(inner)),
+        ITerm::Codata(name, fields) => {
+            let mut h = grind_hash_bytes(0x434F_4410, name.as_str().as_bytes());
+            h = grind_hash_combine(h, fields.len() as u64);
+            for (k, v) in fields {
+                h = grind_hash_bytes(h, k.as_str().as_bytes());
+                h = grind_hash_combine(h, grind_hash_iterm(v));
+            }
+            h
+        }
     }
 }
 
@@ -3801,6 +3819,10 @@ fn grind_hash_pterm(p: &PTerm) -> u64 {
         }
         PTerm::Eq(a, b) => {
             let h = grind_hash_combine(0x5045_5103, grind_hash_iterm(a));
+            grind_hash_combine(h, grind_hash_iterm(b))
+        }
+        PTerm::Bisim(_, a, b) => {
+            let h = grind_hash_combine(0x5042_4908, grind_hash_iterm(a));
             grind_hash_combine(h, grind_hash_iterm(b))
         }
         PTerm::Not(q) => grind_hash_combine(0x504E_4F04, grind_hash_pterm(q)),

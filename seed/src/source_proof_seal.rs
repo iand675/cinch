@@ -68,7 +68,9 @@ fn erase_native_proof_roots(core: &mut crate::core::Core, roots: &std::collectio
             erase_native_proof_roots(scrut, roots);
             for alternative in alts { erase_native_proof_roots(&mut alternative.body, roots); }
         }
-        Core::DictProj(body, ..) | Core::Proj(body, _) | Core::Demand(body, _)
+        Core::DictProj(body, ..) | Core::Proj(body, _)
+            | Core::ClosureIs { closure: body, .. } | Core::ClosureEnv { closure: body, .. }
+            | Core::Demand(body, _)
             | Core::LazyInit(_, body) | Core::BoxInit(_, body, _) | Core::BoxGet(body, _)
             | Core::BoxClear(body, _) | Core::RefSet(_, body, _) | Core::Dup(_, _, body)
             | Core::Drop(_, _, body) | Core::Release { body, .. } => erase_native_proof_roots(body, roots),

@@ -20,6 +20,8 @@
 -- cryptographic hashes.
 module Data.MapHash where
 
+  import Algebra.Arithmetic
+  import Algebra.Bits
   import Data.Bool
   import Data.Bytes
   import Data.Bytes.Word
@@ -63,7 +65,7 @@ module Data.MapHash where
 
   -- | Pack a high and low 64-bit word into one 128-bit unsigned value.
   pack-u128 :: U64 -> U64 -> U128
-  pack-u128 hi lo = bit-or-u128 (wrapping-shl-u128 (u64-to-u128 hi) 64) (u64-to-u128 lo)
+  pack-u128 hi lo = (u64-to-u128 hi << 64) | u64-to-u128 lo
 
   -- | Extract the low 64 bits of a 128-bit unsigned value.
   low-u64 :: U128 -> U64
@@ -71,36 +73,38 @@ module Data.MapHash where
 
   -- | Extract the high 64 bits of a 128-bit unsigned value.
   high-u64 :: U128 -> U64
-  high-u64 x = wrapping-u128-to-u64 (wrapping-shr-u128 x 64)
+  high-u64 x = wrapping-u128-to-u64 (x >> 64)
 
   -- | Compute the 128-bit product of two 64-bit words and xor-fold the halves.
   wymix :: U64 -> U64 -> U64
-  wymix a b =
-    let p = wrapping-mul-u128 (u64-to-u128 a) (u64-to-u128 b) in
-    bit-xor-u64 (low-u64 p) (high-u64 p)
+  wymix a b = with (mul = WrappingMulU128) in
+    let p = u64-to-u128 a * u64-to-u128 b in
+    low-u64 p ^ high-u64 p
 
   -- | Derive the first 64-bit state lane from a 128-bit seed key.
   init-lane0 :: U64 -> U64 -> U64
-  init-lane0 k0 k1 = wymix (bit-xor-u64 k0 secret0) (bit-xor-u64 k1 secret1)
+  init-lane0 k0 k1 = wymix (k0 ^ secret0) (k1 ^ secret1)
 
   -- | Derive the second 64-bit state lane from a 128-bit seed key.
   init-lane1 :: U64 -> U64 -> U64
-  init-lane1 k0 k1 = wymix (bit-xor-u64 k1 secret2) (bit-xor-u64 k0 secret3)
+  init-lane1 k0 k1 = wymix (k1 ^ secret2) (k0 ^ secret3)
 
   -- | Finalize a 128-bit stream state with its 0..7 trailing bytes and total byte count.
   finalize-hash :: U64 -> U64 -> U64 -> U64 -> U64
   finalize-hash s0 s1 tail total-len =
-    let a0 = bit-xor-u64 s0 (bit-xor-u64 tail secret0) in
-    let b0 = bit-xor-u64 s1 (bit-xor-u64 total-len secret1) in
-    let p1 = wrapping-mul-u128 (u64-to-u128 a0) (u64-to-u128 b0) in
-    let lo1 = low-u64 p1 in
-    let hi1 = high-u64 p1 in
-    let a1 = bit-xor-u64 lo1 (bit-xor-u64 (wrapping-add-u64 s0 total-len) secret2) in
-    let b1 = bit-xor-u64 hi1 (bit-xor-u64 (wrapping-add-u64 s1 tail) secret3) in
-    let p2 = wrapping-mul-u128 (u64-to-u128 a1) (u64-to-u128 b1) in
-    let lo2 = low-u64 p2 in
-    let hi2 = high-u64 p2 in
-    wymix (bit-xor-u64 (bit-xor-u64 lo2 hi1) secret0) (bit-xor-u64 (bit-xor-u64 hi2 lo1) secret1)
+    with (add = WrappingAddU64) in with (mul = WrappingMulU128) in
+    let
+      a0 = s0 ^ (tail ^ secret0)
+      b0 = s1 ^ (total-len ^ secret1)
+      p1 = u64-to-u128 a0 * u64-to-u128 b0
+      lo1 = low-u64 p1
+      hi1 = high-u64 p1
+      a1 = lo1 ^ ((s0 + total-len) ^ secret2)
+      b1 = hi1 ^ ((s1 + tail) ^ secret3)
+      p2 = u64-to-u128 a1 * u64-to-u128 b1
+      lo2 = low-u64 p2
+      hi2 = high-u64 p2
+    in wymix ((lo2 ^ hi1) ^ secret0) ((hi2 ^ lo1) ^ secret1)
 
   -- ---------------------------------------------------------------------
   -- Seeds.
@@ -116,15 +120,15 @@ module Data.MapHash where
   implicit instance Eq_MapSeed :: Eq MapSeed where
     (==) a b = case a of
       MapSeedBits x -> case b of
-        MapSeedBits y -> eq-u128 x y
+        MapSeedBits y -> x == y
     (/=) a b = case a of
       MapSeedBits x -> case b of
-        MapSeedBits y -> ne-u128 x y
+        MapSeedBits y -> x /= y
 
   -- | Construct a 128-bit MapSeed deterministically from a 64-bit word.
   maphash-seed-from-u64 :: U64 -> MapSeed
   maphash-seed-from-u64 lo =
-    let hi = wymix (bit-xor-u64 lo secret0) secret1 in
+    let hi = wymix (lo ^ secret0) secret1 in
     MapSeedBits (pack-u128 hi lo)
 
   -- | Construct a MapSeed directly from a 128-bit unsigned key.
@@ -134,19 +138,20 @@ module Data.MapHash where
   -- | Encode a MapSeed as a fresh 16-byte big-endian buffer.
   maphash-seed-bytes :: MapSeed -> Bytes
   maphash-seed-bytes seed = case seed of
-    MapSeedBits bits ->
-      let out = bytes-new 16 in
-      let w0 = (if 8 <= bytes-len out then bytes-write-le64 out 0 (swap-bytes-u64 (high-u64 bits)) else ()) in
-      let w1 = (if 16 <= bytes-len out then bytes-write-le64 out 8 (swap-bytes-u64 (low-u64 bits)) else ()) in
+    MapSeedBits bits -> do
+      out <- bytes-new 16
+      if 8 <= bytes-len out then bytes-write-le64 out 0 (swap-bytes-u64 (high-u64 bits)) else ()
+      if 16 <= bytes-len out then bytes-write-le64 out 8 (swap-bytes-u64 (low-u64 bits)) else ()
       out
 
   -- | Decode a MapSeed from a 16-byte big-endian buffer, returning None for any other length.
   maphash-seed-from-bytes :: Bytes -> Option MapSeed
   maphash-seed-from-bytes b =
     if bytes-len b == 16 then
-      let hi = swap-bytes-u64 (bytes-read-le64 b 0) in
-      let lo = swap-bytes-u64 (bytes-read-le64 b 8) in
-      Some (MapSeedBits (pack-u128 hi lo))
+      let
+        hi = swap-bytes-u64 (bytes-read-le64 b 0)
+        lo = swap-bytes-u64 (bytes-read-le64 b 8)
+      in Some (MapSeedBits (pack-u128 hi lo))
     else None
 
   -- ---------------------------------------------------------------------
@@ -170,9 +175,10 @@ module Data.MapHash where
   maphash-new :: MapSeed -> MapHash
   maphash-new seed = case seed of
     MapSeedBits bits ->
-      let k0 = low-u64 bits in
-      let k1 = high-u64 bits in
-      MapHashState k0 k1 (init-lane0 k0 k1) (init-lane1 k0 k1) 0 0 0
+      let
+        k0 = low-u64 bits
+        k1 = high-u64 bits
+      in MapHashState k0 k1 (init-lane0 k0 k1) (init-lane1 k0 k1) 0 0 0
 
   -- | Return the MapSeed governing this MapHash.
   maphash-seed :: MapHash -> MapSeed
@@ -191,11 +197,12 @@ module Data.MapHash where
 
   -- | Pack trailing bytes from b starting at pos in little-endian order at the given bit shift.
   read-tail-bytes :: Bytes -> Nat -> U32 -> U64 -> U64
-  read-tail-bytes b pos shift acc =
+  read-tail-bytes b pos shift acc = with (add = WrappingAddU32) in
     if pos < bytes-len b then
-      let byte = wrapping-i64-to-u64 (nat-to-i64 (bytes-get b pos)) in
-      let next-acc = bit-or-u64 acc (wrapping-shl-u64 byte shift) in
-      read-tail-bytes b (pos + 1) (wrapping-add-u32 shift 8) next-acc
+      let
+        byte = wrapping-i64-to-u64 (nat-to-i64 (bytes-get b pos))
+        next-acc = acc | (byte << shift)
+      in read-tail-bytes b (pos + 1) (shift + 8) next-acc
     else acc
 
   -- | Pack 0..7 trailing bytes from b starting at pos in little-endian order using a 32-bit load when possible.
@@ -210,17 +217,20 @@ module Data.MapHash where
   -- | Fill a partial 8-byte buffer from b, absorb when full, and delegate remaining aligned blocks.
   write-fill-buf :: U64 -> U64 -> U64 -> U64 -> U64 -> U8 -> U64 -> Bytes -> Nat -> MapHash
   write-fill-buf k0 k1 s0 s1 buf buf-len total-len b pos =
+    with (add8 = WrappingAddU8) in with (add64 = WrappingAddU64) in with (mul = WrappingMulU128) in
     if pos < bytes-len b then
-      let byte = wrapping-i64-to-u64 (nat-to-i64 (bytes-get b pos)) in
-      let shift = wrapping-shl-u32 (u8-to-u32 buf-len) 3 in
-      let next-buf = bit-or-u64 buf (wrapping-shl-u64 byte shift) in
-      let next-len = wrapping-add-u8 buf-len 1 in
-      let next-total = wrapping-add-u64 total-len 1 in
-      if eq-u8 next-len 8 then
-        let p = wrapping-mul-u128 (u64-to-u128 (bit-xor-u64 next-buf s0)) (u64-to-u128 (bit-xor-u64 s1 secret2)) in
-        let ns0 = bit-xor-u64 (wrapping-add-u64 s1 secret0) (low-u64 p) in
-        let ns1 = bit-xor-u64 (wrapping-add-u64 s0 next-buf) (high-u64 p) in
-        write-aligned k0 k1 ns0 ns1 next-total b (pos + 1)
+      let
+        byte = wrapping-i64-to-u64 (nat-to-i64 (bytes-get b pos))
+        shift = u8-to-u32 buf-len << 3
+        next-buf = buf | (byte << shift)
+        next-len = buf-len + 1
+        next-total = total-len + 1
+      in if next-len == 8 then
+        let
+          p = u64-to-u128 (next-buf ^ s0) * u64-to-u128 (s1 ^ secret2)
+          ns0 = (s1 + secret0) ^ low-u64 p
+          ns1 = (s0 + next-buf) ^ high-u64 p
+        in write-aligned k0 k1 ns0 ns1 next-total b (pos + 1)
       else
         write-fill-buf k0 k1 s0 s1 next-buf next-len next-total b (pos + 1)
     else
@@ -229,18 +239,21 @@ module Data.MapHash where
   -- | Absorb complete 8-byte little-endian blocks from b and buffer the remaining 0..7 bytes.
   write-aligned :: U64 -> U64 -> U64 -> U64 -> U64 -> Bytes -> Nat -> MapHash
   write-aligned k0 k1 s0 s1 total-len b pos =
+    with (add = WrappingAddU64) in with (mul = WrappingMulU128) in
     if pos + 8 <= bytes-len b then
-      let w = bytes-read-le64 b pos in
-      let p = wrapping-mul-u128 (u64-to-u128 (bit-xor-u64 w s0)) (u64-to-u128 (bit-xor-u64 s1 secret2)) in
-      let ns0 = bit-xor-u64 (wrapping-add-u64 s1 secret0) (low-u64 p) in
-      let ns1 = bit-xor-u64 (wrapping-add-u64 s0 w) (high-u64 p) in
-      write-aligned k0 k1 ns0 ns1 (wrapping-add-u64 total-len 8) b (pos + 8)
+      let
+        w = bytes-read-le64 b pos
+        p = u64-to-u128 (w ^ s0) * u64-to-u128 (s1 ^ secret2)
+        ns0 = (s1 + secret0) ^ low-u64 p
+        ns1 = (s0 + w) ^ high-u64 p
+      in write-aligned k0 k1 ns0 ns1 (total-len + 8) b (pos + 8)
     else if pos < bytes-len b then
-      let rem = bytes-len b - pos in
-      let tail = read-tail b pos in
-      let rem-u8 = wrapping-i64-to-u8 (nat-to-i64 rem) in
-      let rem-u64 = wrapping-i64-to-u64 (nat-to-i64 rem) in
-      MapHashState k0 k1 s0 s1 tail rem-u8 (wrapping-add-u64 total-len rem-u64)
+      let
+        rem = bytes-len b - pos
+        tail = read-tail b pos
+        rem-u8 = wrapping-i64-to-u8 (nat-to-i64 rem)
+        rem-u64 = wrapping-i64-to-u64 (nat-to-i64 rem)
+      in MapHashState k0 k1 s0 s1 tail rem-u8 (total-len + rem-u64)
     else
       MapHashState k0 k1 s0 s1 0 0 total-len
 
@@ -250,7 +263,7 @@ module Data.MapHash where
     if bytes-len b == 0 then h
     else case h of
       MapHashState k0 k1 s0 s1 buf buf-len total-len ->
-        if eq-u8 buf-len 0 then write-aligned k0 k1 s0 s1 total-len b 0
+        if buf-len == 0 then write-aligned k0 k1 s0 s1 total-len b 0
         else write-fill-buf k0 k1 s0 s1 buf buf-len total-len b 0
 
   -- | Add the UTF-8 bytes of s to the stream hashed by h, returning the updated MapHash.
@@ -259,19 +272,23 @@ module Data.MapHash where
 
   -- | Add one byte to the stream hashed by h, returning the updated MapHash.
   maphash-write-byte :: MapHash -> U8 -> MapHash
-  maphash-write-byte h byte = case h of
-    MapHashState k0 k1 s0 s1 buf buf-len total-len ->
-      let shift = wrapping-shl-u32 (u8-to-u32 buf-len) 3 in
-      let next-buf = bit-or-u64 buf (wrapping-shl-u64 (u8-to-u64 byte) shift) in
-      let next-len = wrapping-add-u8 buf-len 1 in
-      let next-total = wrapping-add-u64 total-len 1 in
-      if eq-u8 next-len 8 then
-        let p = wrapping-mul-u128 (u64-to-u128 (bit-xor-u64 next-buf s0)) (u64-to-u128 (bit-xor-u64 s1 secret2)) in
-        let ns0 = bit-xor-u64 (wrapping-add-u64 s1 secret0) (low-u64 p) in
-        let ns1 = bit-xor-u64 (wrapping-add-u64 s0 next-buf) (high-u64 p) in
-        MapHashState k0 k1 ns0 ns1 0 0 next-total
-      else
-        MapHashState k0 k1 s0 s1 next-buf next-len next-total
+  maphash-write-byte h byte =
+    with (add8 = WrappingAddU8) in with (add64 = WrappingAddU64) in with (mul = WrappingMulU128) in
+    case h of
+      MapHashState k0 k1 s0 s1 buf buf-len total-len ->
+        let
+          shift = u8-to-u32 buf-len << 3
+          next-buf = buf | (u8-to-u64 byte << shift)
+          next-len = buf-len + 1
+          next-total = total-len + 1
+        in if next-len == 8 then
+          let
+            p = u64-to-u128 (next-buf ^ s0) * u64-to-u128 (s1 ^ secret2)
+            ns0 = (s1 + secret0) ^ low-u64 p
+            ns1 = (s0 + next-buf) ^ high-u64 p
+          in MapHashState k0 k1 ns0 ns1 0 0 next-total
+        else
+          MapHashState k0 k1 s0 s1 next-buf next-len next-total
 
   -- | Return the current 64-bit digest of h without altering h.
   maphash-sum64 :: MapHash -> U64
@@ -281,12 +298,13 @@ module Data.MapHash where
 
   -- | Append the 8-byte big-endian digest of h to prefix, returning a fresh buffer.
   maphash-sum :: MapHash -> Bytes -> Bytes
-  maphash-sum h prefix =
-    let digest = maphash-sum64 h in
-    let plen = bytes-len prefix in
-    let out = bytes-new (plen + 8) in
-    let copied = bytes-copy-range out prefix 0 0 plen in
-    let written = (if plen + 8 <= bytes-len out then bytes-write-le64 out plen (swap-bytes-u64 digest) else ()) in
+  maphash-sum h prefix = do
+    let
+      digest = maphash-sum64 h
+      plen = bytes-len prefix
+    out <- bytes-new (plen + 8)
+    bytes-copy-range out prefix 0 0 plen
+    if plen + 8 <= bytes-len out then bytes-write-le64 out plen (swap-bytes-u64 digest) else ()
     out
 
   -- ---------------------------------------------------------------------
@@ -296,17 +314,20 @@ module Data.MapHash where
   -- | Process complete 8-byte blocks directly into registers and finalize the trailing 0..7 bytes.
   hash-bytes-loop :: U64 -> U64 -> U64 -> Bytes -> Nat -> U64
   hash-bytes-loop s0 s1 total-len b pos =
+    with (add = WrappingAddU64) in with (mul = WrappingMulU128) in
     if pos + 8 <= bytes-len b then
-      let w = bytes-read-le64 b pos in
-      let p = wrapping-mul-u128 (u64-to-u128 (bit-xor-u64 w s0)) (u64-to-u128 (bit-xor-u64 s1 secret2)) in
-      let ns0 = bit-xor-u64 (wrapping-add-u64 s1 secret0) (low-u64 p) in
-      let ns1 = bit-xor-u64 (wrapping-add-u64 s0 w) (high-u64 p) in
-      hash-bytes-loop ns0 ns1 (wrapping-add-u64 total-len 8) b (pos + 8)
+      let
+        w = bytes-read-le64 b pos
+        p = u64-to-u128 (w ^ s0) * u64-to-u128 (s1 ^ secret2)
+        ns0 = (s1 + secret0) ^ low-u64 p
+        ns1 = (s0 + w) ^ high-u64 p
+      in hash-bytes-loop ns0 ns1 (total-len + 8) b (pos + 8)
     else if pos < bytes-len b then
-      let rem = bytes-len b - pos in
-      let tail = read-tail b pos in
-      let rem-u64 = wrapping-i64-to-u64 (nat-to-i64 rem) in
-      finalize-hash s0 s1 tail (wrapping-add-u64 total-len rem-u64)
+      let
+        rem = bytes-len b - pos
+        tail = read-tail b pos
+        rem-u64 = wrapping-i64-to-u64 (nat-to-i64 rem)
+      in finalize-hash s0 s1 tail (total-len + rem-u64)
     else
       finalize-hash s0 s1 0 total-len
 
@@ -314,9 +335,10 @@ module Data.MapHash where
   maphash-bytes :: MapSeed -> Bytes -> U64
   maphash-bytes seed b = case seed of
     MapSeedBits bits ->
-      let k0 = low-u64 bits in
-      let k1 = high-u64 bits in
-      hash-bytes-loop (init-lane0 k0 k1) (init-lane1 k0 k1) 0 b 0
+      let
+        k0 = low-u64 bits
+        k1 = high-u64 bits
+      in hash-bytes-loop (init-lane0 k0 k1) (init-lane1 k0 k1) 0 b 0
 
   -- | Hash a UTF-8 string in one pass with the given seed, matching maphash-write-string and maphash-sum64.
   maphash-string :: MapSeed -> String -> U64
@@ -330,34 +352,39 @@ module Data.MapHash where
   write-u16-le :: MapHash -> U16 -> MapHash
   write-u16-le h x =
     let h1 = maphash-write-byte h (wrapping-u16-to-u8 x) in
-    maphash-write-byte h1 (wrapping-u16-to-u8 (wrapping-shr-u16 x 8))
+    maphash-write-byte h1 (wrapping-u16-to-u8 (x >> 8))
 
   -- | Write a 32-bit unsigned integer in little-endian byte order without intermediate buffers.
   write-u32-le :: MapHash -> U32 -> MapHash
   write-u32-le h x =
-    let h1 = maphash-write-byte h (wrapping-u32-to-u8 x) in
-    let h2 = maphash-write-byte h1 (wrapping-u32-to-u8 (wrapping-shr-u32 x 8)) in
-    let h3 = maphash-write-byte h2 (wrapping-u32-to-u8 (wrapping-shr-u32 x 16)) in
-    maphash-write-byte h3 (wrapping-u32-to-u8 (wrapping-shr-u32 x 24))
+    let
+      h1 = maphash-write-byte h (wrapping-u32-to-u8 x)
+      h2 = maphash-write-byte h1 (wrapping-u32-to-u8 (x >> 8))
+      h3 = maphash-write-byte h2 (wrapping-u32-to-u8 (x >> 16))
+    in maphash-write-byte h3 (wrapping-u32-to-u8 (x >> 24))
 
   -- | Write a 64-bit unsigned integer in little-endian byte order directly into the block state.
   write-u64-le :: MapHash -> U64 -> MapHash
-  write-u64-le h w = case h of
-    MapHashState k0 k1 s0 s1 buf buf-len total-len ->
-      if eq-u8 buf-len 0 then
-        let p = wrapping-mul-u128 (u64-to-u128 (bit-xor-u64 w s0)) (u64-to-u128 (bit-xor-u64 s1 secret2)) in
-        let ns0 = bit-xor-u64 (wrapping-add-u64 s1 secret0) (low-u64 p) in
-        let ns1 = bit-xor-u64 (wrapping-add-u64 s0 w) (high-u64 p) in
-        MapHashState k0 k1 ns0 ns1 0 0 (wrapping-add-u64 total-len 8)
-      else
-        let shift = wrapping-shl-u32 (u8-to-u32 buf-len) 3 in
-        let rem-shift = wrapping-sub-u32 64 shift in
-        let full-word = bit-or-u64 buf (wrapping-shl-u64 w shift) in
-        let next-buf = wrapping-shr-u64 w rem-shift in
-        let p = wrapping-mul-u128 (u64-to-u128 (bit-xor-u64 full-word s0)) (u64-to-u128 (bit-xor-u64 s1 secret2)) in
-        let ns0 = bit-xor-u64 (wrapping-add-u64 s1 secret0) (low-u64 p) in
-        let ns1 = bit-xor-u64 (wrapping-add-u64 s0 full-word) (high-u64 p) in
-        MapHashState k0 k1 ns0 ns1 next-buf buf-len (wrapping-add-u64 total-len 8)
+  write-u64-le h w =
+    with (add = WrappingAddU64) in with (sub = WrappingSubU32) in with (mul = WrappingMulU128) in
+    case h of
+      MapHashState k0 k1 s0 s1 buf buf-len total-len ->
+        if buf-len == 0 then
+          let
+            p = u64-to-u128 (w ^ s0) * u64-to-u128 (s1 ^ secret2)
+            ns0 = (s1 + secret0) ^ low-u64 p
+            ns1 = (s0 + w) ^ high-u64 p
+          in MapHashState k0 k1 ns0 ns1 0 0 (total-len + 8)
+        else
+          let
+            shift = u8-to-u32 buf-len << 3
+            rem-shift = 64 - shift
+            full-word = buf | (w << shift)
+            next-buf = w >> rem-shift
+            p = u64-to-u128 (full-word ^ s0) * u64-to-u128 (s1 ^ secret2)
+            ns0 = (s1 + secret0) ^ low-u64 p
+            ns1 = (s0 + full-word) ^ high-u64 p
+          in MapHashState k0 k1 ns0 ns1 next-buf buf-len (total-len + 8)
 
   -- | Write an arbitrary-precision natural number as tagged 64-bit little-endian limbs terminated by zero.
   write-nat-limbs :: MapHash -> Nat -> MapHash
@@ -367,10 +394,11 @@ module Data.MapHash where
       let w = wrapping-i64-to-u64 (nat-to-i64 n) in
       maphash-write-byte (write-u64-le (maphash-write-byte h 1) w) 0
     else
-      let limb = nat-rem n 18446744073709551616 in
-      let w = (case checked-nat-to-u128 limb of Some u -> wrapping-u128-to-u64 u; None -> 0) in
-      let next-h = write-u64-le (maphash-write-byte h 1) w in
-      write-nat-limbs next-h (nat-div n 18446744073709551616)
+      let
+        limb = nat-rem n 18446744073709551616
+        w = case checked-nat-to-u128 limb of Some u -> wrapping-u128-to-u64 u; None -> 0
+        next-h = write-u64-le (maphash-write-byte h 1) w
+      in write-nat-limbs next-h (nat-div n 18446744073709551616)
 
   -- ---------------------------------------------------------------------
   -- Comparable hashing class and instances.

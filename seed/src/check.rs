@@ -2725,8 +2725,9 @@ fn finalize_fn(
     let body = lower(&body, cx);
     cx.finish()?;
     let mut hints = hints;
-    if has_ev {
+    if has_ev && hints.inline != Some(crate::core::InlineHint::Never) {
         hints.inline = Some(crate::core::InlineHint::Never);
+        meta.ev_noinline = true;
     }
     let definition = FnDef {
         id,
@@ -5676,7 +5677,8 @@ fn measure_covers(t: &ITerm, binder: &str, byte_length: bool) -> bool {
         ITerm::Var(n) => n != binder,
         ITerm::Inst(_) => !t.mentions(binder),
         ITerm::LocalValue(_) | ITerm::Num(_) | ITerm::Evidence(_) | ITerm::Fn(_) | ITerm::MVar(_) | ITerm::TyFamily(..) => true,
-        ITerm::Lam(_, body) => measure_covers(body, binder, byte_length),
+        ITerm::Lam(_, body) | ITerm::Proj(body, _) | ITerm::Force(body) | ITerm::Delay(body) => measure_covers(body, binder, byte_length),
+        ITerm::Codata(_, fields) => fields.iter().all(|(_, v)| measure_covers(v, binder, byte_length)),
         ITerm::Bin(_, a, b) => measure_covers(a, binder, byte_length) && measure_covers(b, binder, byte_length),
         ITerm::App(f, args) => {
             let measured = matches!(
@@ -5696,7 +5698,7 @@ fn is_binder(t: &ITerm, binder: &str) -> bool {
 /// The value variables a proposition reads across all its index terms.
 fn collect_prop_reads(p: &PTerm, out: &mut Vec<String>) {
     match p {
-        PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) => {
+        PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) | PTerm::Bisim(_, a, b) => {
             collect_idx_reads(a, out);
             collect_idx_reads(b, out);
         }
@@ -6173,6 +6175,7 @@ struct Checker {
     /// `corec` declarations: definitions whose recursion must be
     /// productive (core language specification section 9).
     corec: std::collections::HashSet<(String, String)>,
+    corec_proofs: std::collections::HashSet<(String, String)>,
     /// Whether the target profile admits runtime code generation
     /// (`eval` of a typed quote; supercompilation section 7: a profile
     /// MAY forbid it).
@@ -6959,7 +6962,12 @@ fn index_term_heads(t: &ITerm, out: &mut Vec<(String, usize)>) {
             index_term_heads(a, out);
             index_term_heads(b, out);
         }
-        ITerm::Lam(_, b) => index_term_heads(b, out),
+        ITerm::Lam(_, b) | ITerm::Proj(b, _) | ITerm::Force(b) | ITerm::Delay(b) => index_term_heads(b, out),
+        ITerm::Codata(_, fields) => {
+            for (_, v) in fields {
+                index_term_heads(v, out);
+            }
+        }
         ITerm::Var(_) | ITerm::LocalValue(_) | ITerm::Evidence(_) | ITerm::Num(_) | ITerm::MVar(_) | ITerm::TyFamily(..) => {}
     }
 }
@@ -6967,7 +6975,7 @@ fn index_term_heads(t: &ITerm, out: &mut Vec<(String, usize)>) {
 /// The named functions a proposition's index terms apply.
 fn index_heads(p: &PTerm, out: &mut Vec<(String, usize)>) {
     match p {
-        PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) => {
+        PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) | PTerm::Bisim(_, a, b) => {
             index_term_heads(a, out);
             index_term_heads(b, out);
         }
@@ -7100,6 +7108,7 @@ impl Checker {
             in_kind_annotation: Cell::new(false),
             logical: std::collections::HashSet::new(),
             corec: std::collections::HashSet::new(),
+            corec_proofs: std::collections::HashSet::new(),
             allow_eval: true,
             usize_bits: 64,
             eval_sites: Vec::new(),
@@ -8132,12 +8141,14 @@ impl Checker {
                     // before exporting result facts; do not use a bare scheme.
                     for argument in call.terms() { terms(argument, out); }
                 }
+                ITerm::Proj(body, _) | ITerm::Force(body) | ITerm::Delay(body) => terms(body, out),
+                ITerm::Codata(_, fields) => { for (_, v) in fields { terms(v, out); } }
                 ITerm::Lam(..) | ITerm::Var(_) | ITerm::LocalValue(_) | ITerm::Evidence(_) | ITerm::Num(_) | ITerm::MVar(_) | ITerm::TyFamily(..) => {}
             }
         }
         fn preds<'a>(p: &'a PTerm, out: &mut Vec<(&'a str, &'a [ITerm], &'a ITerm)>) {
             match p {
-                PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) => {
+                PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) | PTerm::Bisim(_, a, b) => {
                     terms(a, out);
                     terms(b, out);
                 }
@@ -10101,10 +10112,10 @@ impl Checker {
                 }
                 self.read_index_local(local)
             }
-            ITerm::Lam(_, _) => {
+            ITerm::Lam(_, _) | ITerm::Proj(..) | ITerm::Force(_) | ITerm::Delay(_) | ITerm::Codata(..) => {
                 return Err(Error::at(
                     span,
-                    "an index-level lambda has no runtime value at this call site",
+                    "this index-level expression has no runtime value at this call site",
                 ))
             }
             ITerm::Evidence(IndexEvidence::Local(local)) => {
@@ -11783,6 +11794,34 @@ impl Checker {
                 let value = self.uni.resolve_idx(value);
                 Ok(if arguments.is_empty() { value } else { ITerm::App(Box::new(value), arguments) })
             }
+            ast::Type::Proj(base, field, pspan) => {
+                let mut inf = IndexInference::new(&self.uni);
+                let base_carrier = self.captured_index_carrier_in(&mut inf, base, vars, None)?;
+                let field_carrier = match base_carrier {
+                    Some(ref bty) => {
+                        let bty = inf.uni.zonk(bty);
+                        let fty = self.record_or_codata_field_ty(&bty, &field.text).ok_or_else(|| {
+                            Error::at(
+                                *pspan,
+                                crate::diagnostic!(
+                                    "type `{}` has no observation or field `{}`",
+                                    bty,
+                                    field.text
+                                ),
+                            )
+                        })?;
+                        Some(fty)
+                    }
+                    None => None,
+                };
+                let base_it = self.conv_idx_expected(base, vars, base_carrier.as_ref())?;
+                let proj = ITerm::Proj(Box::new(base_it), field.text.clone().into());
+                let (arguments, result) = self.index_arguments(field_carrier, &args, vars, kind, span)?;
+                if let (Some(expected), Some(actual)) = (expected, result) {
+                    self.check_captured_index_carrier(&field.text, &actual, expected, span)?;
+                }
+                Ok(if arguments.is_empty() { proj } else { ITerm::App(Box::new(proj), arguments) })
+            }
             ast::Type::Num(s, _) => {
                 if !args.is_empty() {
                     return Err(Error::at(span, "a numeral takes no arguments"));
@@ -11806,6 +11845,43 @@ impl Checker {
                 // those spellings. Explicit index-lambda variables keep the
                 // existing variable rule for named observations.
                 if !args.is_empty() {
+                    if n.source_spelling() == "force"
+                        && args.len() == 1
+                        && !vars.contains(&n.text)
+                        && self.lookup_value(None, "force").is_err()
+                    {
+                        let mut inf = IndexInference::new(&self.uni);
+                        let inner_carrier = self.captured_index_carrier_in(&mut inf, args[0], vars, None)?;
+                        let forced_carrier = match inner_carrier {
+                            Some(ref ity) => {
+                                let ity = inf.uni.zonk(ity);
+                                match ity {
+                                    Ty::Later { inner, .. } => Some(*inner),
+                                    Ty::Thunk { .. } => {
+                                        return Err(Error::at(
+                                            span,
+                                            "`force` in a proposition requires a pure `Later` observation, not a `Thunk`",
+                                        ));
+                                    }
+                                    other => {
+                                        return Err(Error::at(
+                                            span,
+                                            crate::diagnostic!(
+                                                "`force` in a proposition requires a `Later` observation, not `{}`",
+                                                other
+                                            ),
+                                        ));
+                                    }
+                                }
+                            }
+                            None => None,
+                        };
+                        let arg_it = self.conv_idx_expected(args[0], vars, inner_carrier.as_ref())?;
+                        if let (Some(expected), Some(actual)) = (expected, forced_carrier) {
+                            self.check_captured_index_carrier("force", &actual, expected, span)?;
+                        }
+                        return Ok(ITerm::Force(Box::new(arg_it)));
+                    }
                     if let Some(op) = match n.source_spelling() {
                         "+" => Some(IdxOp::Add), "-" => Some(IdxOp::Sub), "*" => Some(IdxOp::Mul), _ => None,
                     } {
@@ -12632,6 +12708,30 @@ impl Checker {
             head = f;
         }
         args.reverse();
+        if let ast::Type::Proj(base, field, pspan) = head {
+            let Some(base_ty) = self.captured_index_carrier_in(inference, base, vars, None)? else {
+                return Ok(None);
+            };
+            let base_ty = inference.uni.zonk(&base_ty);
+            let field_ty = self.record_or_codata_field_ty(&base_ty, &field.text).ok_or_else(|| {
+                Error::at(
+                    *pspan,
+                    crate::diagnostic!(
+                        "type `{}` has no observation or field `{}`",
+                        base_ty,
+                        field.text
+                    ),
+                )
+            })?;
+            if args.is_empty() {
+                return Ok(Some(inference.uni.zonk(&field_ty)));
+            }
+            let signature = self
+                .index_signature_in(inference, &Scheme::mono(field_ty), &args, vars, expected, ty.span())?
+                .ok_or_else(|| Error::at(ty.span(), "observation has no checked function carrier"))?;
+            let (_, result) = self.index_arguments(Some(signature.ty), &args, vars, &Ty::Nat, ty.span())?;
+            return Ok(result);
+        }
         let name = match head {
             ast::Type::Var(name, _) => name,
             ast::Type::Con(path, _) => match path.segments.last() {
@@ -12640,6 +12740,31 @@ impl Checker {
             },
             _ => return Ok(None),
         };
+        if matches!(head, ast::Type::Var(..))
+            && name.source_spelling() == "force"
+            && args.len() == 1
+            && !vars.contains(&name.text)
+            && self.lookup_value(None, "force").is_err()
+        {
+            let Some(inner_ty) = self.captured_index_carrier_in(inference, args[0], vars, None)? else {
+                return Ok(None);
+            };
+            let inner_ty = inference.uni.zonk(&inner_ty);
+            return match inner_ty {
+                Ty::Later { inner, .. } => Ok(Some(inference.uni.zonk(&inner))),
+                Ty::Thunk { .. } => Err(Error::at(
+                    ty.span(),
+                    "`force` in a proposition requires a pure `Later` observation, not a `Thunk`",
+                )),
+                other => Err(Error::at(
+                    ty.span(),
+                    crate::diagnostic!(
+                        "`force` in a proposition requires a `Later` observation, not `{}`",
+                        other
+                    ),
+                )),
+            };
+        }
         if matches!(head, ast::Type::Var(..)) {
             if !args.is_empty() && !vars.contains(&name.text) {
                 if let Ok(Some(pfn)) = self.lookup_promoted_fn(None, &name.text, name.span) {
@@ -12954,7 +13079,68 @@ impl Checker {
         Ok(if out.is_empty() { head } else { ITerm::App(Box::new(head), out) })
     }
 
-    fn proposition_indices(&self, left: &ast::Type, right: &ast::Type, vars: &[String], numeric_order: bool) -> Result<(ITerm, ITerm)> {
+    /// Look up the instantiated observations `(name, ty, erased)` of a `codata` type `C A1 ... Am`.
+    /// Returns `None` if `ty` is not a `codata` type.
+    pub(crate) fn codata_observations(&self, ty: &Ty) -> Option<(TypeKind, Vec<(String, Ty, bool)>)> {
+        let ty = self.uni.zonk(ty);
+        let ty = self.refine_base(&ty).unwrap_or(ty);
+        let Ty::Adt(id, adt_args) = ty else { return None };
+        let info = self.lookup_known_type(&id).ok()?;
+        if !self.codata_types.contains(&(info.module.clone(), info.name.clone())) {
+            return None;
+        }
+        let ctor = self.ctor_of_type(&info, &info.name).ok()?;
+        let ValueKind::Ctor { field_binders, field_tys, field_erased, ty_params, .. } = &ctor.kind else {
+            return None;
+        };
+        let mut map = HashMap::new();
+        let mut regions = HashMap::new();
+        for ((p, kind), arg) in ty_params.iter().zip(&info.param_kinds).zip(&adt_args) {
+            if matches!(kind, ParamKind::Region) {
+                if let Ty::Region(r) = arg {
+                    regions.insert(p.clone(), r.to_string());
+                }
+            }
+            map.insert(p.clone(), arg.clone());
+        }
+        let obs = field_binders
+            .iter()
+            .zip(field_tys)
+            .zip(field_erased)
+            .map(|((name, fty), erased)| {
+                let inst = Self::subst_full(fty, &map, &HashMap::new(), &regions);
+                (name.clone(), inst, *erased)
+            })
+            .collect();
+        Some((info, obs))
+    }
+
+    /// Look up the instantiated field/observation type `ty.field` for a `codata` or `record` type.
+    pub(crate) fn record_or_codata_field_ty(&self, ty: &Ty, field: &str) -> Option<Ty> {
+        let ty = self.uni.zonk(ty);
+        let ty = self.refine_base(&ty).unwrap_or(ty);
+        let Ty::Adt(id, adt_args) = ty else { return None };
+        let info = self.lookup_known_type(&id).ok()?;
+        let fields = info.fields.as_ref()?;
+        let idx = fields.iter().position(|f| f == field)?;
+        let ctor = self.ctor_of_type(&info, &info.name).ok()?;
+        let ValueKind::Ctor { field_tys, ty_params, .. } = &ctor.kind else {
+            return None;
+        };
+        let mut map = HashMap::new();
+        let mut regions = HashMap::new();
+        for ((p, kind), arg) in ty_params.iter().zip(&info.param_kinds).zip(&adt_args) {
+            if matches!(kind, ParamKind::Region) {
+                if let Ty::Region(r) = arg {
+                    regions.insert(p.clone(), r.to_string());
+                }
+            }
+            map.insert(p.clone(), arg.clone());
+        }
+        field_tys.get(idx).map(|fty| Self::subst_full(fty, &map, &HashMap::new(), &regions))
+    }
+
+    fn proposition_indices_with_carrier(&self, left: &ast::Type, right: &ast::Type, vars: &[String], numeric_order: bool) -> Result<(Option<Ty>, ITerm, ITerm)> {
         let mut inference = IndexInference::new(&self.uni);
         let left_ty = self.captured_index_carrier_in(&mut inference, left, vars, None)?.map(|ty| self.numeric_index_read_carrier(&ty));
         let right_ty = self.captured_index_carrier_in(&mut inference, right, vars, left_ty.as_ref())?.map(|ty| self.numeric_index_read_carrier(&ty));
@@ -12979,11 +13165,18 @@ impl Checker {
         }
         self.commit_index_inference(&mut inference)?;
         drop(inference);
-        Ok((self.conv_idx_expected(left, vars, carrier.as_ref())?, self.conv_idx_expected(right, vars, carrier.as_ref())?))
+        let lhs = self.conv_idx_expected(left, vars, carrier.as_ref())?;
+        let rhs = self.conv_idx_expected(right, vars, carrier.as_ref())?;
+        Ok((carrier, lhs, rhs))
+    }
+
+    fn proposition_indices(&self, left: &ast::Type, right: &ast::Type, vars: &[String], numeric_order: bool) -> Result<(ITerm, ITerm)> {
+        let (_, lhs, rhs) = self.proposition_indices_with_carrier(left, right, vars, numeric_order)?;
+        Ok((lhs, rhs))
     }
 
     /// Convert a proposition: a comparison over index values, `Eq x y`,
-    /// `Not p`, a decidable predicate of the refinement vocabulary, or a
+    /// `Bisim x y`, `Not p`, a decidable predicate of the refinement vocabulary, or a
     /// bound proposition variable.
     fn conv_prop(&self, ty: &ast::Type, vars: &[String]) -> Result<PTerm> {
         let mut args: Vec<&ast::Type> = Vec::new();
@@ -13025,7 +13218,7 @@ impl Checker {
                         return Err(Error::at(
                             span,
                             format!(
-                                "`{}` is not a proposition former (use a comparison, `Eq x y`, `Not p`, or `&&`/`||`)",
+                                "`{}` is not a proposition former (use a comparison, `Eq x y`, `Bisim x y`, `Not p`, or `&&`/`||`)",
                                 op.text
                             ),
                         ))
@@ -13040,6 +13233,29 @@ impl Checker {
             ast::Type::Con(p, _) if p.parts() == ["Eq"] && args.len() == 2 => {
                 let (left, right) = self.proposition_indices(args[0], args[1], vars, false)?;
                 Ok(PTerm::Eq(Box::new(left), Box::new(right)))
+            }
+            ast::Type::Con(p, _) if p.parts() == ["Bisim"] && args.len() == 2 => {
+                let (carrier, left, right) = self.proposition_indices_with_carrier(args[0], args[1], vars, false)?;
+                let Some(carrier_ty) = carrier else {
+                    return Err(Error::at(
+                        span,
+                        "`Bisim` relates two values of a `codata` type, but the operand carrier could not be determined",
+                    ));
+                };
+                let carrier_ty = self.uni.zonk(&carrier_ty);
+                if self.codata_observations(&carrier_ty).is_none() {
+                    return Err(Error::at(
+                        span,
+                        crate::diagnostic!(
+                            "`Bisim` relates two values of a `codata` type, not `{}`",
+                            carrier_ty
+                        ),
+                    ));
+                }
+                Ok(PTerm::Bisim(Box::new(carrier_ty), Box::new(left), Box::new(right)))
+            }
+            ast::Type::Con(p, _) if p.parts() == ["Bisim"] => {
+                Err(Error::at(span, "`Bisim` takes two operands of the same `codata` type"))
             }
             ast::Type::Con(p, _) if p.parts() == ["Not"] && args.len() == 1 => {
                 Ok(PTerm::Not(Box::new(self.conv_prop(args[0], vars)?)))
@@ -13171,6 +13387,10 @@ impl Checker {
                 }
                 self.check_pred_operand(*pf, base, span)
             }
+            PTerm::Bisim(..) => Err(Error::at(
+                span,
+                "`Bisim` is a coinductive proposition, not a decidable refinement predicate",
+            )),
             PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) => {
                 if a.mentions(binder) || b.mentions(binder) {
                     match base {
@@ -13829,7 +14049,7 @@ impl Checker {
             Some("<" | "<=" | ">" | ">=" | "==" | "=" | "/=" | "!=") => {
                 return Ok(Ty::Prp(Box::new(self.conv_prop(ty, vars)?)));
             }
-            Some("Eq" | "Not" | "&&" | "||") => {
+            Some("Eq" | "Bisim" | "Not" | "&&" | "||") => {
                 return Ok(Ty::Prp(Box::new(self.conv_prop(ty, vars)?)));
             }
             Some("+" | "-" | "*")
@@ -14721,6 +14941,10 @@ impl Checker {
                 };
                 Ok(Ty::Via(Box::new(inner_ty), inst_id.into()))
             }
+            ast::Type::Proj(_, _, span) => Err(Error::at(
+                *span,
+                "field projection is only supported in index or proposition position",
+            )),
             ast::Type::Tuple(items, span) => {
                 if items.len() < 2 {
                     return Err(Error::at(*span, "a tuple type needs at least two components"));
@@ -15780,7 +16004,7 @@ impl Checker {
 
     fn check_length_prop(&self, p: &PTerm, env: &HashMap<String, Ty>, span: ast::Span) -> Result<()> {
         match p {
-            PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) => {
+            PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) | PTerm::Bisim(_, a, b) => {
                 self.check_length_index(a, None, env, span)?;
                 self.check_length_index(b, None, env, span)?;
             }
@@ -15800,7 +16024,8 @@ impl Checker {
             ITerm::Inst(call) => call.terms().any(Self::length_in_index),
             ITerm::App(f, xs) => Self::length_in_index(f) || xs.iter().any(Self::length_in_index),
             ITerm::Bin(_, a, b) => Self::length_in_index(a) || Self::length_in_index(b),
-            ITerm::Lam(_, body) => Self::length_in_index(body),
+            ITerm::Lam(_, body) | ITerm::Proj(body, _) | ITerm::Force(body) | ITerm::Delay(body) => Self::length_in_index(body),
+            ITerm::Codata(_, fields) => fields.iter().any(|(_, v)| Self::length_in_index(v)),
             _ => false,
         }
     }
@@ -15892,6 +16117,25 @@ impl Checker {
                 }
                 self.instantiated_index_type(&value.scheme, &call, span)
             }
+            ITerm::Proj(base, field) => {
+                let base_ty = self.length_index_type(base, None, env, uni, span)?;
+                let base_ty = uni.zonk(&base_ty);
+                self.record_or_codata_field_ty(&base_ty, field.as_str()).ok_or_else(|| {
+                    Error::at(span, crate::diagnostic!("byte-length index projection `.{}` has no field on `{}`", field, base_ty))
+                })
+            }
+            ITerm::Force(inner) => {
+                let inner_ty = self.length_index_type(inner, None, env, uni, span)?;
+                match uni.zonk(&inner_ty) {
+                    Ty::Later { inner, .. } => Ok(*inner),
+                    other => Err(Error::at(span, crate::diagnostic!("byte-length index `force` expects `Later`, got `{}`", other))),
+                }
+            }
+            ITerm::Delay(inner) => {
+                let inner_ty = self.length_index_type(inner, None, env, uni, span)?;
+                Ok(Ty::Later { clock: None, inner: Box::new(inner_ty) })
+            }
+            ITerm::Codata(_, _) => Err(Error::at(span, "codata literal is not a byte-length index operand")),
             ITerm::LocalValue(local) => self.local_tys.get(local).map(|ty| uni.zonk(ty))
                 .ok_or_else(|| Error::at(span, "captured index value has no checked carrier")),
             ITerm::Evidence(_) => Err(Error::at(span, "dictionary evidence is not a numeric index operand")),
@@ -16300,6 +16544,23 @@ impl Checker {
                     .map(|a| Checker::subst_namespaces(a, map, rows, regions, evidence))
                     .collect(),
             ),
+            ITerm::Proj(base, field) => ITerm::Proj(
+                Box::new(Checker::subst_index_namespaces(base, map, rows, regions, evidence)),
+                field.clone(),
+            ),
+            ITerm::Force(inner) => ITerm::Force(
+                Box::new(Checker::subst_index_namespaces(inner, map, rows, regions, evidence)),
+            ),
+            ITerm::Delay(body) => ITerm::Delay(
+                Box::new(Checker::subst_index_namespaces(body, map, rows, regions, evidence)),
+            ),
+            ITerm::Codata(name, fields) => ITerm::Codata(
+                name.clone(),
+                fields
+                    .iter()
+                    .map(|(k, v)| (k.clone(), Checker::subst_index_namespaces(v, map, rows, regions, evidence)))
+                    .collect(),
+            ),
             other => other.clone(),
         }
     }
@@ -16322,6 +16583,11 @@ impl Checker {
                 Box::new(Checker::subst_index_namespaces(b, map, rows, regions, evidence)),
             ),
             PTerm::Eq(a, b) => PTerm::Eq(
+                Box::new(Checker::subst_index_namespaces(a, map, rows, regions, evidence)),
+                Box::new(Checker::subst_index_namespaces(b, map, rows, regions, evidence)),
+            ),
+            PTerm::Bisim(ty, a, b) => PTerm::Bisim(
+                Box::new(Checker::subst_namespaces(ty, map, rows, regions, evidence)),
                 Box::new(Checker::subst_index_namespaces(a, map, rows, regions, evidence)),
                 Box::new(Checker::subst_index_namespaces(b, map, rows, regions, evidence)),
             ),
@@ -17564,6 +17830,7 @@ fn shifted_meta(meta: &crate::core::FnMeta, k: usize) -> crate::core::FnMeta {
             .collect(),
         pure: meta.pure,
         prim_body: meta.prim_body,
+        ev_noinline: meta.ev_noinline,
         contract: crate::core::FnContract {
             params: meta.contract.params.iter().skip(k).cloned().collect(),
             ..meta.contract.clone()

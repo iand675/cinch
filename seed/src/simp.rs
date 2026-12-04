@@ -322,6 +322,11 @@ fn term_weight(t: &ITerm) -> usize {
             .saturating_add(term_weight(f))
             .saturating_add(args.iter().map(term_weight).fold(0usize, usize::saturating_add)),
         ITerm::Lam(_, body) => 2usize.saturating_add(term_weight(body)),
+        ITerm::Proj(base, _) => 1usize.saturating_add(term_weight(base)),
+        ITerm::Force(inner) | ITerm::Delay(inner) => 1usize.saturating_add(term_weight(inner)),
+        ITerm::Codata(_, fields) => 2usize.saturating_add(
+            fields.iter().map(|(_, v)| term_weight(v)).fold(0usize, usize::saturating_add),
+        ),
     }
 }
 
@@ -338,6 +343,10 @@ fn term_tag(t: &ITerm) -> u8 {
         ITerm::Bin(_, _, _) => 8,
         ITerm::App(_, _) => 9,
         ITerm::Lam(_, _) => 10,
+        ITerm::Proj(_, _) => 11,
+        ITerm::Force(_) => 12,
+        ITerm::Delay(_) => 13,
+        ITerm::Codata(_, _) => 14,
     }
 }
 
@@ -418,6 +427,25 @@ fn cmp_iterm_lex(a: &ITerm, b: &ITerm) -> Ordering {
         (ITerm::Lam(nx, bx), ITerm::Lam(ny, by)) => {
             nx.as_str().cmp(ny.as_str()).then_with(|| cmp_iterm_lex(bx, by))
         }
+        (ITerm::Proj(bx, fx), ITerm::Proj(by, fy)) => {
+            fx.as_str().cmp(fy.as_str()).then_with(|| cmp_iterm_lex(bx, by))
+        }
+        (ITerm::Force(x), ITerm::Force(y)) | (ITerm::Delay(x), ITerm::Delay(y)) => {
+            cmp_iterm_lex(x, y)
+        }
+        (ITerm::Codata(nx, fx), ITerm::Codata(ny, fy)) => nx
+            .as_str()
+            .cmp(ny.as_str())
+            .then_with(|| fx.len().cmp(&fy.len()))
+            .then_with(|| {
+                for ((kx, vx), (ky, vy)) in fx.iter().zip(fy.iter()) {
+                    let c = kx.as_str().cmp(ky.as_str()).then_with(|| cmp_iterm_lex(vx, vy));
+                    if c != Ordering::Equal {
+                        return c;
+                    }
+                }
+                Ordering::Equal
+            }),
         _ => Ordering::Equal,
     }
 }
@@ -433,15 +461,20 @@ fn contains_iterm(haystack: &ITerm, needle: &ITerm) -> bool {
         }
         ITerm::Lam(_, body) => contains_iterm(body, needle),
         ITerm::Inst(call) => call.terms().any(|t| contains_iterm(t, needle)),
+        ITerm::Proj(base, _) | ITerm::Force(base) | ITerm::Delay(base) => {
+            contains_iterm(base, needle)
+        }
+        ITerm::Codata(_, fields) => fields.iter().any(|(_, v)| contains_iterm(v, needle)),
         _ => false,
     }
 }
 
 fn may_unfold(t: &ITerm) -> bool {
     match t {
-        ITerm::App(_, _) | ITerm::TyFamily(_, _) | ITerm::Inst(_) => true,
+        ITerm::App(_, _) | ITerm::TyFamily(_, _) | ITerm::Inst(_) | ITerm::Proj(_, _) | ITerm::Force(_) => true,
         ITerm::Bin(_, a, b) => may_unfold(a) || may_unfold(b),
-        ITerm::Lam(_, body) => may_unfold(body),
+        ITerm::Lam(_, body) | ITerm::Delay(body) => may_unfold(body),
+        ITerm::Codata(_, fields) => fields.iter().any(|(_, v)| may_unfold(v)),
         _ => false,
     }
 }
@@ -473,6 +506,7 @@ fn prop_tag(p: &PTerm) -> u8 {
         PTerm::Not(_) => 6,
         PTerm::And(_, _) => 7,
         PTerm::Or(_, _) => 8,
+        PTerm::Bisim(_, _, _) => 9,
     }
 }
 
@@ -492,7 +526,8 @@ fn cmp_pterm(a: &PTerm, b: &PTerm) -> Ordering {
         (PTerm::Cmp(ox, ax, bx), PTerm::Cmp(oy, ay, by)) => cmp_idx_cmp(*ox, *oy)
             .then_with(|| cmp_iterm(ax, ay))
             .then_with(|| cmp_iterm(bx, by)),
-        (PTerm::Eq(ax, bx), PTerm::Eq(ay, by)) => {
+        (PTerm::Eq(ax, bx), PTerm::Eq(ay, by))
+        | (PTerm::Bisim(_, ax, bx), PTerm::Bisim(_, ay, by)) => {
             cmp_iterm(ax, ay).then_with(|| cmp_iterm(bx, by))
         }
         (PTerm::Not(x), PTerm::Not(y)) => cmp_pterm(x, y),
@@ -878,6 +913,20 @@ fn hash_iterm(t: &ITerm) -> u64 {
             }
             h
         }
+        ITerm::Proj(base, field) => {
+            h = hash_bytes_u64(hash_mix_u64(h, 12), field.as_str().as_bytes());
+            hash_mix_u64(h, hash_iterm(base))
+        }
+        ITerm::Force(inner) => hash_mix_u64(hash_mix_u64(h, 13), hash_iterm(inner)),
+        ITerm::Delay(inner) => hash_mix_u64(hash_mix_u64(h, 14), hash_iterm(inner)),
+        ITerm::Codata(name, fields) => {
+            h = hash_bytes_u64(hash_mix_u64(h, 15), name.as_str().as_bytes());
+            for (k, v) in fields {
+                h = hash_bytes_u64(h, k.as_str().as_bytes());
+                h = hash_mix_u64(h, hash_iterm(v));
+            }
+            h
+        }
     }
 }
 
@@ -906,6 +955,11 @@ fn hash_pterm(p: &PTerm) -> u64 {
         }
         PTerm::Eq(a, b) => {
             let h = hash_mix_u64(h, 16);
+            let h = hash_mix_u64(h, hash_iterm(a));
+            hash_mix_u64(h, hash_iterm(b))
+        }
+        PTerm::Bisim(_, a, b) => {
+            let h = hash_mix_u64(h, 20);
             let h = hash_mix_u64(h, hash_iterm(a));
             hash_mix_u64(h, hash_iterm(b))
         }
@@ -1095,6 +1149,39 @@ where
             }
             ITerm::Inst(Box::new(next))
         }
+        ITerm::Proj(base, field) => ITerm::Proj(
+            Box::new(simplify_iterm(base, rules, rule_index, bound, lemmas, sorts, reduce_idx, used, fuel - 1)),
+            field.clone(),
+        ),
+        ITerm::Force(inner) => ITerm::Force(Box::new(simplify_iterm(
+            inner,
+            rules,
+            rule_index,
+            bound,
+            lemmas,
+            sorts,
+            reduce_idx,
+            used,
+            fuel - 1,
+        ))),
+        ITerm::Delay(inner) => ITerm::Delay(Box::new(simplify_iterm(
+            inner,
+            rules,
+            rule_index,
+            bound,
+            lemmas,
+            sorts,
+            reduce_idx,
+            used,
+            fuel - 1,
+        ))),
+        ITerm::Codata(name, fields) => ITerm::Codata(
+            name.clone(),
+            fields
+                .iter()
+                .map(|(k, v)| (k.clone(), simplify_iterm(v, rules, rule_index, bound, lemmas, sorts, reduce_idx, used, fuel - 1)))
+                .collect(),
+        ),
         other => other.clone(),
     };
 
@@ -1108,8 +1195,13 @@ where
         return simplify_iterm(&next, rules, rule_index, bound, lemmas, sorts, reduce_idx, used, fuel - 1);
     }
 
-    // 3. Beta-reduce lambda applications and normalize algebraically via Poly.
-    if matches!(&cur, ITerm::App(f, args) if matches!(**f, ITerm::Lam(_, _)) && !args.is_empty()) {
+    // 3. Beta-reduce lambda applications, codata projections, and normalize algebraically via Poly.
+    if matches!(
+        &cur,
+        ITerm::App(f, args) if matches!(**f, ITerm::Lam(_, _)) && !args.is_empty()
+    ) || matches!(&cur, ITerm::Proj(b, _) if matches!(**b, ITerm::Codata(_, _)))
+        || matches!(&cur, ITerm::Force(i) if matches!(**i, ITerm::Delay(_)))
+    {
         let beta = cur.normalize();
         if beta != cur {
             return simplify_iterm(&beta, rules, rule_index, bound, lemmas, sorts, reduce_idx, used, fuel - 1);
@@ -1240,6 +1332,11 @@ where
             let sa = simplify_iterm(a, rules, rule_index, &mut bound, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
             let sb = simplify_iterm(b, rules, rule_index, &mut bound, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
             simplify_cmp(IdxCmp::Eq, sa, sb)
+        }
+        PTerm::Bisim(ty, a, b) => {
+            let sa = simplify_iterm(a, rules, rule_index, &mut bound, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
+            let sb = simplify_iterm(b, rules, rule_index, &mut bound, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
+            PTerm::Bisim(ty.clone(), Box::new(sa), Box::new(sb))
         }
         PTerm::Cmp(op, a, b) => {
             let sa = simplify_iterm(a, rules, rule_index, &mut bound, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
@@ -1829,6 +1926,11 @@ fn rw_pterm_single(
         PTerm::Var(v) => PTerm::Var(v.clone()),
         PTerm::MVar(m) => PTerm::MVar(*m),
         PTerm::Eq(a, b) => PTerm::Eq(
+            Box::new(rw_iterm_single(a, params, lhs, rhs, sorts, changed)),
+            Box::new(rw_iterm_single(b, params, lhs, rhs, sorts, changed)),
+        ),
+        PTerm::Bisim(ty, a, b) => PTerm::Bisim(
+            ty.clone(),
             Box::new(rw_iterm_single(a, params, lhs, rhs, sorts, changed)),
             Box::new(rw_iterm_single(b, params, lhs, rhs, sorts, changed)),
         ),

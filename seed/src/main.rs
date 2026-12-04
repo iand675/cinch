@@ -7,7 +7,7 @@ cinch: bootstrap compiler for the safe language design
 
 usage:
   cinch check <file.cinch> [--rebuild]         typecheck only
-  cinch emit-ir <file.cinch> [-o <out.ll>] [--rebuild]
+  cinch emit-ir <file.cinch> [--per-module] [-o <out.ll|out-dir>] [--rebuild]
   cinch emit-object <library.cinch> [-o <out.o>] [--object-roots <roots.json>] [--rebuild]
   cinch build <file.cinch> [-o <out>] [--rebuild]
   cinch run <file.cinch> [args...] [--rebuild] compile and run; exit code is the program's
@@ -333,6 +333,13 @@ fn main() {
                         exit(2);
                     }
                 }
+            }
+            "--per-module" => {
+                if mode != Mode::EmitIr {
+                    eprintln!("cinch: --per-module applies to emit-ir");
+                    exit(2);
+                }
+                opts.per_module = true;
             }
             "--rebuild" => opts.rebuild_store = true,
             "--dump-core" => {

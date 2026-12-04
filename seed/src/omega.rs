@@ -710,6 +710,20 @@ fn omega_hash_iterm(t: &ITerm) -> u64 {
             }
             h
         }
+        ITerm::Proj(base, field) => {
+            h = omega_hash_bytes(omega_hash_mix(h, 24), field.as_str().as_bytes());
+            omega_hash_mix(h, omega_hash_iterm(base))
+        }
+        ITerm::Force(inner) => omega_hash_mix(omega_hash_mix(h, 25), omega_hash_iterm(inner)),
+        ITerm::Delay(inner) => omega_hash_mix(omega_hash_mix(h, 26), omega_hash_iterm(inner)),
+        ITerm::Codata(name, fields) => {
+            h = omega_hash_bytes(omega_hash_mix(h, 27), name.as_str().as_bytes());
+            for (k, v) in fields {
+                h = omega_hash_bytes(h, k.as_str().as_bytes());
+                h = omega_hash_mix(h, omega_hash_iterm(v));
+            }
+            h
+        }
     }
 }
 

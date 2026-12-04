@@ -12,7 +12,7 @@ module Cinch.StageEval where
   import Cinch.Expand (DeclarationProducer, QuotedDeclarations, rename-quoted-declarations)
   import Cinch.Parse (Fix)
   import Algebra.Semigroup
-  import Cinch.Builtin (scalar-intrinsic)
+  import Cinch.Builtin (ScalarShape, ScalarOperation, scalar-intrinsic)
   import Cinch.Load (contract-intrinsic)
   import Cinch.ExportType (export-global)
   import Cinch.Infer (elaboration-core, elaboration-declarations, elaboration-method-scope, elaboration-instances)

@@ -106,10 +106,14 @@ module Cinch.MutationWire where
     other -> JNull
   native-let-bindings :: Json -> Json
   native-let-bindings syntax = case syntax of
-    JArr (JStr tag) JArrEnd | tag == "EBindingsEnd" -> array [JStr "ELocalEnd"]
+    JArrEnd -> JArrEnd
+    JArr (JStr tag) JArrEnd | tag == "EBindingsEnd" -> JArrEnd
     JArr (JStr tag) (JArr (JStr name) (JArr value (JArr rest JArrEnd))) | tag == "EBinding" ->
-      array [JStr "ELocalStrict", if name == "_" then array [JStr "PWild"] else array [JStr "PVar", JStr name],
-        native-syntax value, native-let-bindings rest]
+      JArr (array [JStr "ELocalStrict", if name == "_" then array [JStr "PWild"] else array [JStr "PVar", JStr name],
+        native-syntax value]) (native-let-bindings rest)
+    JArr (JArr (JStr tag) (JArr (JStr name) (JArr value JArrEnd))) rest | tag == "EBinding" ->
+      JArr (array [JStr "ELocalStrict", if name == "_" then array [JStr "PWild"] else array [JStr "PVar", JStr name],
+        native-syntax value]) (native-let-bindings rest)
     other -> JNull
   native-sort-declarations :: Json -> Json
   native-sort-declarations declarations = native-unkey (sort-by native-key-order (native-keyed declarations))

@@ -10,13 +10,15 @@
 -- within the current reseed period, plus any bytes a partial read left unread.
 module Data.ChaCha8 where
 
+  import Algebra.Arithmetic
+  import Algebra.Bits
   import Data.Bytes
   import Data.Bytes.Build
   import Data.Machine
   import Data.Nat
   import Data.Result
   import Data.String
-  import Data.Wide (bit-xor-u128, simd-u32x4-add, simd-u32x4-pack, simd-u32x4-rotl, simd-u32x4-splat, wrapping-shr-u128, wrapping-u128-to-u32)
+  import Data.Wide
 
   export ChaCha8, ChaCha8Error, ChaCha8SeedSize, ChaCha8BadEncoding, ChaCha8BadReadBuffer, chacha8-error-message
   export chacha8-new, chacha8-reseed, chacha8-uint64, chacha8-read, chacha8-marshal, chacha8-unmarshal
@@ -62,132 +64,135 @@ module Data.ChaCha8 where
 
   -- | Extract lane i (0..3) of a U128 and splat it across all four 32-bit SIMD lanes.
   splat-lane :: U128 -> U32 -> U128
-  splat-lane v shift = simd-u32x4-splat (wrapping-u128-to-u32 (wrapping-shr-u128 v shift))
+  splat-lane v shift = simd-u32x4-splat (wrapping-u128-to-u32 (v >> shift))
 
   -- | One block call: compute all sixteen interleaved 4-way ChaCha8 output vectors in one pass.
   block :: U128 -> U128 -> Nat -> Bytes
-  block s01 s23 counter =
-    let out = bytes-new 256 in
-    let c32 = wrapping-i64-to-u32 (small counter) in
-    let v0 = simd-u32x4-splat 1634760805 in
-    let v1 = simd-u32x4-splat 857760878 in
-    let v2 = simd-u32x4-splat 2036477234 in
-    let v3 = simd-u32x4-splat 1797285236 in
-    let v4 = simd-u32x4-splat (wrapping-u128-to-u32 s01) in
-    let v5 = splat-lane s01 32 in
-    let v6 = splat-lane s01 64 in
-    let v7 = splat-lane s01 96 in
-    let v8 = simd-u32x4-splat (wrapping-u128-to-u32 s23) in
-    let v9 = splat-lane s23 32 in
-    let v10 = splat-lane s23 64 in
-    let v11 = splat-lane s23 96 in
-    let v12 = simd-u32x4-add (simd-u32x4-splat c32) (simd-u32x4-pack 0 1 2 3) in
-    let z = (0 :: U128) in
-    let done = chacha8-rounds 4 out s01 s23 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 z z z in
+  block s01 s23 counter = do
+    let
+      out = bytes-new 256
+      c32 = wrapping-i64-to-u32 (small counter)
+      v0 = simd-u32x4-splat 1634760805
+      v1 = simd-u32x4-splat 857760878
+      v2 = simd-u32x4-splat 2036477234
+      v3 = simd-u32x4-splat 1797285236
+      v4 = simd-u32x4-splat (wrapping-u128-to-u32 s01)
+      v5 = splat-lane s01 32
+      v6 = splat-lane s01 64
+      v7 = splat-lane s01 96
+      v8 = simd-u32x4-splat (wrapping-u128-to-u32 s23)
+      v9 = splat-lane s23 32
+      v10 = splat-lane s23 64
+      v11 = splat-lane s23 96
+      v12 = simd-u32x4-add (simd-u32x4-splat c32) (simd-u32x4-pack 0 1 2 3)
+      z = (0 :: U128)
+    chacha8-rounds 4 out s01 s23 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 z z z
     out
 
   -- | Run remaining ChaCha8 double-rounds across four interleaved blocks and store all sixteen output vectors.
   chacha8-rounds :: using (bytes-len out == 256) => I64 -> (out :: Bytes) -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Unit
-  chacha8-rounds rem out s01 s23 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 =
-    if eq-i64 rem 0 then
-      let f4 = simd-u32x4-add x4 (simd-u32x4-splat (wrapping-u128-to-u32 s01)) in
-      let f5 = simd-u32x4-add x5 (splat-lane s01 32) in
-      let f6 = simd-u32x4-add x6 (splat-lane s01 64) in
-      let f7 = simd-u32x4-add x7 (splat-lane s01 96) in
-      let f8 = simd-u32x4-add x8 (simd-u32x4-splat (wrapping-u128-to-u32 s23)) in
-      let f9 = simd-u32x4-add x9 (splat-lane s23 32) in
-      let f10 = simd-u32x4-add x10 (splat-lane s23 64) in
-      let f11 = simd-u32x4-add x11 (splat-lane s23 96) in
-      let w0 = bytes-store-u128-at out 0 x0 in
-      let w1 = bytes-store-u128-at out 16 x1 in
-      let w2 = bytes-store-u128-at out 32 x2 in
-      let w3 = bytes-store-u128-at out 48 x3 in
-      let w4 = bytes-store-u128-at out 64 f4 in
-      let w5 = bytes-store-u128-at out 80 f5 in
-      let w6 = bytes-store-u128-at out 96 f6 in
-      let w7 = bytes-store-u128-at out 112 f7 in
-      let w8 = bytes-store-u128-at out 128 f8 in
-      let w9 = bytes-store-u128-at out 144 f9 in
-      let w10 = bytes-store-u128-at out 160 f10 in
-      let w11 = bytes-store-u128-at out 176 f11 in
-      let w12 = bytes-store-u128-at out 192 x12 in
-      let w13 = bytes-store-u128-at out 208 x13 in
-      let w14 = bytes-store-u128-at out 224 x14 in
+  chacha8-rounds rem out s01 s23 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 = with (sub = WrappingSubI64) in
+    if rem == 0 then do
+      let
+        f4 = simd-u32x4-add x4 (simd-u32x4-splat (wrapping-u128-to-u32 s01))
+        f5 = simd-u32x4-add x5 (splat-lane s01 32)
+        f6 = simd-u32x4-add x6 (splat-lane s01 64)
+        f7 = simd-u32x4-add x7 (splat-lane s01 96)
+        f8 = simd-u32x4-add x8 (simd-u32x4-splat (wrapping-u128-to-u32 s23))
+        f9 = simd-u32x4-add x9 (splat-lane s23 32)
+        f10 = simd-u32x4-add x10 (splat-lane s23 64)
+        f11 = simd-u32x4-add x11 (splat-lane s23 96)
+      bytes-store-u128-at out 0 x0
+      bytes-store-u128-at out 16 x1
+      bytes-store-u128-at out 32 x2
+      bytes-store-u128-at out 48 x3
+      bytes-store-u128-at out 64 f4
+      bytes-store-u128-at out 80 f5
+      bytes-store-u128-at out 96 f6
+      bytes-store-u128-at out 112 f7
+      bytes-store-u128-at out 128 f8
+      bytes-store-u128-at out 144 f9
+      bytes-store-u128-at out 160 f10
+      bytes-store-u128-at out 176 f11
+      bytes-store-u128-at out 192 x12
+      bytes-store-u128-at out 208 x13
+      bytes-store-u128-at out 224 x14
       bytes-store-u128-at out 240 x15
     else
-      -- Column 0: (0, 4, 8, 12)
-      let c0a1 = simd-u32x4-add x0 x4 in
-      let c0d1 = simd-u32x4-rotl (bit-xor-u128 x12 c0a1) 16 in
-      let c0c1 = simd-u32x4-add x8 c0d1 in
-      let c0b1 = simd-u32x4-rotl (bit-xor-u128 x4 c0c1) 12 in
-      let a0 = simd-u32x4-add c0a1 c0b1 in
-      let a12 = simd-u32x4-rotl (bit-xor-u128 c0d1 a0) 8 in
-      let a8 = simd-u32x4-add c0c1 a12 in
-      let a4 = simd-u32x4-rotl (bit-xor-u128 c0b1 a8) 7 in
-      -- Column 1: (1, 5, 9, 13)
-      let c1a1 = simd-u32x4-add x1 x5 in
-      let c1d1 = simd-u32x4-rotl (bit-xor-u128 x13 c1a1) 16 in
-      let c1c1 = simd-u32x4-add x9 c1d1 in
-      let c1b1 = simd-u32x4-rotl (bit-xor-u128 x5 c1c1) 12 in
-      let a1 = simd-u32x4-add c1a1 c1b1 in
-      let a13 = simd-u32x4-rotl (bit-xor-u128 c1d1 a1) 8 in
-      let a9 = simd-u32x4-add c1c1 a13 in
-      let a5 = simd-u32x4-rotl (bit-xor-u128 c1b1 a9) 7 in
-      -- Column 2: (2, 6, 10, 14)
-      let c2a1 = simd-u32x4-add x2 x6 in
-      let c2d1 = simd-u32x4-rotl (bit-xor-u128 x14 c2a1) 16 in
-      let c2c1 = simd-u32x4-add x10 c2d1 in
-      let c2b1 = simd-u32x4-rotl (bit-xor-u128 x6 c2c1) 12 in
-      let a2 = simd-u32x4-add c2a1 c2b1 in
-      let a14 = simd-u32x4-rotl (bit-xor-u128 c2d1 a2) 8 in
-      let a10 = simd-u32x4-add c2c1 a14 in
-      let a6 = simd-u32x4-rotl (bit-xor-u128 c2b1 a10) 7 in
-      -- Column 3: (3, 7, 11, 15)
-      let c3a1 = simd-u32x4-add x3 x7 in
-      let c3d1 = simd-u32x4-rotl (bit-xor-u128 x15 c3a1) 16 in
-      let c3c1 = simd-u32x4-add x11 c3d1 in
-      let c3b1 = simd-u32x4-rotl (bit-xor-u128 x7 c3c1) 12 in
-      let a3 = simd-u32x4-add c3a1 c3b1 in
-      let a15 = simd-u32x4-rotl (bit-xor-u128 c3d1 a3) 8 in
-      let a11 = simd-u32x4-add c3c1 a15 in
-      let a7 = simd-u32x4-rotl (bit-xor-u128 c3b1 a11) 7 in
-      -- Diagonal 0: (0, 5, 10, 15)
-      let d0a1 = simd-u32x4-add a0 a5 in
-      let d0d1 = simd-u32x4-rotl (bit-xor-u128 a15 d0a1) 16 in
-      let d0c1 = simd-u32x4-add a10 d0d1 in
-      let d0b1 = simd-u32x4-rotl (bit-xor-u128 a5 d0c1) 12 in
-      let b0 = simd-u32x4-add d0a1 d0b1 in
-      let b15 = simd-u32x4-rotl (bit-xor-u128 d0d1 b0) 8 in
-      let b10 = simd-u32x4-add d0c1 b15 in
-      let b5 = simd-u32x4-rotl (bit-xor-u128 d0b1 b10) 7 in
-      -- Diagonal 1: (1, 6, 11, 12)
-      let d1a1 = simd-u32x4-add a1 a6 in
-      let d1d1 = simd-u32x4-rotl (bit-xor-u128 a12 d1a1) 16 in
-      let d1c1 = simd-u32x4-add a11 d1d1 in
-      let d1b1 = simd-u32x4-rotl (bit-xor-u128 a6 d1c1) 12 in
-      let b1 = simd-u32x4-add d1a1 d1b1 in
-      let b12 = simd-u32x4-rotl (bit-xor-u128 d1d1 b1) 8 in
-      let b11 = simd-u32x4-add d1c1 b12 in
-      let b6 = simd-u32x4-rotl (bit-xor-u128 d1b1 b11) 7 in
-      -- Diagonal 2: (2, 7, 8, 13)
-      let d2a1 = simd-u32x4-add a2 a7 in
-      let d2d1 = simd-u32x4-rotl (bit-xor-u128 a13 d2a1) 16 in
-      let d2c1 = simd-u32x4-add a8 d2d1 in
-      let d2b1 = simd-u32x4-rotl (bit-xor-u128 a7 d2c1) 12 in
-      let b2 = simd-u32x4-add d2a1 d2b1 in
-      let b13 = simd-u32x4-rotl (bit-xor-u128 d2d1 b2) 8 in
-      let b8 = simd-u32x4-add d2c1 b13 in
-      let b7 = simd-u32x4-rotl (bit-xor-u128 d2b1 b8) 7 in
-      -- Diagonal 3: (3, 4, 9, 14)
-      let d3a1 = simd-u32x4-add a3 a4 in
-      let d3d1 = simd-u32x4-rotl (bit-xor-u128 a14 d3a1) 16 in
-      let d3c1 = simd-u32x4-add a9 d3d1 in
-      let d3b1 = simd-u32x4-rotl (bit-xor-u128 a4 d3c1) 12 in
-      let b3 = simd-u32x4-add d3a1 d3b1 in
-      let b14 = simd-u32x4-rotl (bit-xor-u128 d3d1 b3) 8 in
-      let b9 = simd-u32x4-add d3c1 b14 in
-      let b4 = simd-u32x4-rotl (bit-xor-u128 d3b1 b9) 7 in
-      chacha8-rounds (wrapping-sub-i64 rem 1) out s01 s23 b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15
+      let
+        -- Column 0: (0, 4, 8, 12)
+        c0a1 = simd-u32x4-add x0 x4
+        c0d1 = simd-u32x4-rotl (x12 ^ c0a1) 16
+        c0c1 = simd-u32x4-add x8 c0d1
+        c0b1 = simd-u32x4-rotl (x4 ^ c0c1) 12
+        a0 = simd-u32x4-add c0a1 c0b1
+        a12 = simd-u32x4-rotl (c0d1 ^ a0) 8
+        a8 = simd-u32x4-add c0c1 a12
+        a4 = simd-u32x4-rotl (c0b1 ^ a8) 7
+        -- Column 1: (1, 5, 9, 13)
+        c1a1 = simd-u32x4-add x1 x5
+        c1d1 = simd-u32x4-rotl (x13 ^ c1a1) 16
+        c1c1 = simd-u32x4-add x9 c1d1
+        c1b1 = simd-u32x4-rotl (x5 ^ c1c1) 12
+        a1 = simd-u32x4-add c1a1 c1b1
+        a13 = simd-u32x4-rotl (c1d1 ^ a1) 8
+        a9 = simd-u32x4-add c1c1 a13
+        a5 = simd-u32x4-rotl (c1b1 ^ a9) 7
+        -- Column 2: (2, 6, 10, 14)
+        c2a1 = simd-u32x4-add x2 x6
+        c2d1 = simd-u32x4-rotl (x14 ^ c2a1) 16
+        c2c1 = simd-u32x4-add x10 c2d1
+        c2b1 = simd-u32x4-rotl (x6 ^ c2c1) 12
+        a2 = simd-u32x4-add c2a1 c2b1
+        a14 = simd-u32x4-rotl (c2d1 ^ a2) 8
+        a10 = simd-u32x4-add c2c1 a14
+        a6 = simd-u32x4-rotl (c2b1 ^ a10) 7
+        -- Column 3: (3, 7, 11, 15)
+        c3a1 = simd-u32x4-add x3 x7
+        c3d1 = simd-u32x4-rotl (x15 ^ c3a1) 16
+        c3c1 = simd-u32x4-add x11 c3d1
+        c3b1 = simd-u32x4-rotl (x7 ^ c3c1) 12
+        a3 = simd-u32x4-add c3a1 c3b1
+        a15 = simd-u32x4-rotl (c3d1 ^ a3) 8
+        a11 = simd-u32x4-add c3c1 a15
+        a7 = simd-u32x4-rotl (c3b1 ^ a11) 7
+        -- Diagonal 0: (0, 5, 10, 15)
+        d0a1 = simd-u32x4-add a0 a5
+        d0d1 = simd-u32x4-rotl (a15 ^ d0a1) 16
+        d0c1 = simd-u32x4-add a10 d0d1
+        d0b1 = simd-u32x4-rotl (a5 ^ d0c1) 12
+        b0 = simd-u32x4-add d0a1 d0b1
+        b15 = simd-u32x4-rotl (d0d1 ^ b0) 8
+        b10 = simd-u32x4-add d0c1 b15
+        b5 = simd-u32x4-rotl (d0b1 ^ b10) 7
+        -- Diagonal 1: (1, 6, 11, 12)
+        d1a1 = simd-u32x4-add a1 a6
+        d1d1 = simd-u32x4-rotl (a12 ^ d1a1) 16
+        d1c1 = simd-u32x4-add a11 d1d1
+        d1b1 = simd-u32x4-rotl (a6 ^ d1c1) 12
+        b1 = simd-u32x4-add d1a1 d1b1
+        b12 = simd-u32x4-rotl (d1d1 ^ b1) 8
+        b11 = simd-u32x4-add d1c1 b12
+        b6 = simd-u32x4-rotl (d1b1 ^ b11) 7
+        -- Diagonal 2: (2, 7, 8, 13)
+        d2a1 = simd-u32x4-add a2 a7
+        d2d1 = simd-u32x4-rotl (a13 ^ d2a1) 16
+        d2c1 = simd-u32x4-add a8 d2d1
+        d2b1 = simd-u32x4-rotl (a7 ^ d2c1) 12
+        b2 = simd-u32x4-add d2a1 d2b1
+        b13 = simd-u32x4-rotl (d2d1 ^ b2) 8
+        b8 = simd-u32x4-add d2c1 b13
+        b7 = simd-u32x4-rotl (d2b1 ^ b8) 7
+        -- Diagonal 3: (3, 4, 9, 14)
+        d3a1 = simd-u32x4-add a3 a4
+        d3d1 = simd-u32x4-rotl (a14 ^ d3a1) 16
+        d3c1 = simd-u32x4-add a9 d3d1
+        d3b1 = simd-u32x4-rotl (a4 ^ d3c1) 12
+        b3 = simd-u32x4-add d3a1 d3b1
+        b14 = simd-u32x4-rotl (d3d1 ^ b3) 8
+        b9 = simd-u32x4-add d3c1 b14
+        b4 = simd-u32x4-rotl (d3b1 ^ b9) 7
+      in chacha8-rounds (rem - 1) out s01 s23 b0 b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15
 
   -- | The state at the start of a seed's first block.
   start :: U128 -> U128 -> ChaCha8
@@ -213,21 +218,23 @@ module Data.ChaCha8 where
   refill :: ChaCha8 -> ChaCha8
   refill state = case state of
     ChaCha8 buf s01 s23 i n c pending ->
-      let next = c + 4 in
-      let ns01 = if next == 16 then get128 buf 224 else s01 in
-      let ns23 = if next == 16 then get128 buf 240 else s23 in
-      let counter = if next == 16 then (0 :: Nat) else next in
-      ChaCha8 (block ns01 ns23 counter) ns01 ns23 0 (if counter == 12 then (28 :: Nat) else (32 :: Nat)) counter pending
+      let
+        next = c + 4
+        ns01 = if next == 16 then get128 buf 224 else s01
+        ns23 = if next == 16 then get128 buf 240 else s23
+        counter = if next == 16 then (0 :: Nat) else next
+      in ChaCha8 (block ns01 ns23 counter) ns01 ns23 0 (if counter == 12 then (28 :: Nat) else (32 :: Nat)) counter pending
 
   -- | Read n pseudorandom bytes: unread bytes first, then whole values little-endian; a final partial value keeps
   -- its remaining bytes for the next read.
   chacha8-read :: ChaCha8 -> Nat -> (Bytes, ChaCha8)
   chacha8-read state n = case state of
-    ChaCha8 buf s01 s23 i k c pending ->
-      let out = bytes-new n in
-      let used = if bytes-len pending < n then bytes-len pending else n in
-      let copied = if used <= bytes-len pending && used <= bytes-len out then bytes-copy-range out pending 0 0 used else () in
-      let rest = slice pending used (minus (bytes-len pending) used) in
+    ChaCha8 buf s01 s23 i k c pending -> do
+      let
+        out = bytes-new n
+        used = if bytes-len pending < n then bytes-len pending else n
+      if used <= bytes-len pending && used <= bytes-len out then bytes-copy-range out pending 0 0 used else ()
+      let rest = slice pending used (minus (bytes-len pending) used)
       fill out used (ChaCha8 buf s01 s23 i k c rest)
 
   -- | Fill the output from offset o.
@@ -236,14 +243,15 @@ module Data.ChaCha8 where
     if o >= bytes-len out then (out, state)
     else case chacha8-uint64 state of
       (v, next) ->
-        if o + 8 <= bytes-len out then
-          let w = bytes-store-le64 out o v in
+        if o + 8 <= bytes-len out then do
+          bytes-store-le64 out o v
           fill out (o + 8) next
-        else
-          let word = bytes-new 8 in
-          let w = bytes-store-le64 word 0 v in
-          let count = minus (bytes-len out) o in
-          let c = if o + count <= bytes-len out && count <= bytes-len word then bytes-copy-range out word o 0 count else () in
+        else do
+          let
+            word = bytes-new 8
+            count = minus (bytes-len out) o
+          bytes-store-le64 word 0 v
+          if o + count <= bytes-len out && count <= bytes-len word then bytes-copy-range out word o 0 count else ()
           (out, with-pending next (slice word count (minus 8 count)))
 
   -- | A state with other unread bytes.
@@ -253,7 +261,10 @@ module Data.ChaCha8 where
 
   -- | n bytes from an offset, copied.
   slice :: Bytes -> Nat -> Nat -> Bytes
-  slice b o n = let out = bytes-new n in let c = (if o + n <= bytes-len b then bytes-copy-range out b 0 o n else ()) in out
+  slice b o n = do
+    let out = bytes-new n
+    if o + n <= bytes-len b then bytes-copy-range out b 0 o n else ()
+    out
 
   -- | Saturating subtraction.
   minus :: Nat -> Nat -> Nat
@@ -263,19 +274,23 @@ module Data.ChaCha8 where
   -- the outputs used in this reseed period (big-endian 64-bit) and the seed (four little-endian 64-bit words).
   chacha8-marshal :: ChaCha8 -> Bytes
   chacha8-marshal state = case state of
-    ChaCha8 buf s01 s23 i n c pending ->
-      let core = bytes-new 48 in
-      let used = 32 * nat-div c 4 + i in
-      let tag = copy-text core 0 "chacha8:" in
-      let count = be64 core 8 used in
-      let a = put128 core 16 s01 in
-      let b = put128 core 32 s23 in
+    ChaCha8 buf s01 s23 i n c pending -> do
+      let
+        core = bytes-new 48
+        used = 32 * nat-div c 4 + i
+      copy-text core 0 "chacha8:"
+      be64 core 8 used
+      put128 core 16 s01
+      put128 core 32 s23
       if bytes-len pending == 0 then core
-      else bytes-concat [string-to-bytes "readbuf:", one-byte (bytes-len pending), pending, core]
+        else bytes-concat [string-to-bytes "readbuf:", one-byte (bytes-len pending), pending, core]
 
   -- | A single byte.
   one-byte :: Nat -> Bytes
-  one-byte v = let out = bytes-new 1 in let s = (if v < 256 then bytes-set out 0 v else ()) in out
+  one-byte v = do
+    let out = bytes-new 1
+    if v < 256 then bytes-set out 0 v else ()
+    out
 
   -- | Copy a string's bytes to an offset.
   copy-text :: Bytes -> Nat -> String -> Unit
@@ -288,8 +303,8 @@ module Data.ChaCha8 where
   -- | Store the low bytes of v from position p backwards, k of them.
   be-from :: Bytes -> Nat -> Nat -> Nat -> Unit
   be-from out p v k = if k == 0 then ()
-    else
-      let s = if p < bytes-len out then bytes-set out p (nat-rem v 256) else () in
+    else do
+      if p < bytes-len out then bytes-set out p (nat-rem v 256) else ()
       be-from out (minus p 1) (nat-div v 256) (minus k 1)
 
   -- | Read a big-endian 64-bit value.
@@ -302,17 +317,17 @@ module Data.ChaCha8 where
 
   -- | Whether bytes at an offset spell a string.
   starts :: Bytes -> Nat -> String -> Bool
-  starts b o s = let t = string-to-bytes s in o + bytes-len t <= bytes-len b && eq-i64 (bytes-compare (slice b o (bytes-len t)) t) 0
+  starts b o s = let t = string-to-bytes s in o + bytes-len t <= bytes-len b && bytes-compare (slice b o (bytes-len t)) t == 0
 
   -- | Restore a state from its encoding.
   chacha8-unmarshal :: Bytes -> Result ChaCha8Error ChaCha8
   chacha8-unmarshal encoded =
     if starts encoded 0 "readbuf:" then
-      (let n = if bytes-len encoded > 8 then bytes-get-or encoded 8 else 0 in
+      let n = if bytes-len encoded > 8 then bytes-get-or encoded 8 else 0 in
       if bytes-len encoded < 9 || bytes-len encoded < 9 + n || n > 8 then Err ChaCha8BadReadBuffer
       else case core (slice encoded (9 + n) (minus (bytes-len encoded) (9 + n))) of
         Ok s -> Ok (with-pending s (slice encoded 9 n))
-        Err e -> Err e)
+        Err e -> Err e
     else core encoded
 
   -- | The byte at an index, zero outside the buffer.
@@ -327,7 +342,8 @@ module Data.ChaCha8 where
       let used = read-be64 b 8 in
       if used > 124 then Err ChaCha8BadEncoding
       else
-        let s01 = get128 b 16 in
-        let s23 = get128 b 32 in
-        let c = 4 * nat-div used 32 in
-        Ok (ChaCha8 (block s01 s23 c) s01 s23 (nat-rem used 32) (if c == 12 then (28 :: Nat) else (32 :: Nat)) c (bytes-new 0))
+        let
+          s01 = get128 b 16
+          s23 = get128 b 32
+          c = 4 * nat-div used 32
+        in Ok (ChaCha8 (block s01 s23 c) s01 s23 (nat-rem used 32) (if c == 12 then (28 :: Nat) else (32 :: Nat)) c (bytes-new 0))

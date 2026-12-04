@@ -48,6 +48,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const ZLIB: &str = include_str!("../prelude/Text/Zlib.cinch");
 const FLATE: &str = include_str!("../prelude/Text/Flate.cinch");
 const BYTES_WORD: &str = include_str!("../prelude/Data/Bytes/Word.cinch");
+const CHECKSUM: &str = include_str!("../prelude/Text/Checksum.cinch");
+const ADLER32: &str = include_str!("../prelude/Text/Adler32.cinch");
+const CRC64: &str = include_str!("../prelude/Text/Crc64.cinch");
+const BINARY: &str = include_str!("../prelude/Text/Binary.cinch");
 
 // ---------------------------------------------------------------- fixtures
 
@@ -193,6 +197,10 @@ fn run_project(name: &str, dir: &Path, main_src: &str) -> i32 {
     write_fixture(dir, "Zlib.cinch", ZLIB.as_bytes());
     write_fixture(dir, "Text.Flate.cinch", FLATE.as_bytes());
     write_fixture(dir, "Data.Bytes.Word.cinch", BYTES_WORD.as_bytes());
+    write_fixture(dir, "Text.Checksum.cinch", CHECKSUM.as_bytes());
+    write_fixture(dir, "Text.Adler32.cinch", ADLER32.as_bytes());
+    write_fixture(dir, "Text.Crc64.cinch", CRC64.as_bytes());
+    write_fixture(dir, "Text.Binary.cinch", BINARY.as_bytes());
     std::fs::write(dir.join("Main.cinch"), main_src).expect("write Main.cinch");
     let compiled = common::drive(Mode::Run, dir, "Main.cinch", None);
     match compiled {

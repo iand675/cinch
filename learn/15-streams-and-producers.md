@@ -161,6 +161,58 @@ module Main where
 
 A `Producer` is not a `Stream`. Converting between them is not a type ascription, because the producer side carries no guard certificate. Use the step form when the number of steps per result is unbounded, and codata when each observation is guaranteed.
 
+# Proving two streams equal with `Bisim`
+
+Comparing two streams for equality requires a **bisimulation proof**: a coinductive proof that corresponding observations agree at every step. In Cinch, `Bisim xs ys` is a proposition in `Prop` over any `codata` carrier. It is completely erased at runtime, distinct from `Eq`, and never added to definitional equality (`refl` proves `Eq`, not `Bisim`).
+
+A guarded bisimulation proof is written with `corec proof` and builds a `Bisim { ... }` observation record at each step. Non-`Later` observations (such as `head`) require an `Eq` proof; `Later`-typed codata observations (such as `tail`) require `delay (\() -> ...)` guarding the coinductive proof of the forced tails.
+
+<!-- cinch:run exit=0 -->
+```cinch
+module Main where
+  codata Stream (a :: Type) where
+    head :: a
+    tail :: Later (Stream a)
+
+  corec from :: Nat -> Stream Nat
+  corec from n = Stream { head = n, tail = delay (\() -> from (n + 1)) }
+
+  corec map :: forall a b. (a -> b) -> Stream a -> Stream b
+  corec map f xs = Stream { head = f xs.head, tail = delay (\() -> map f (force xs.tail)) }
+
+  corec proof shift-from :: (n :: Nat) -> Bisim (map (\x -> x + 1) (from n)) (from (n + 1))
+  corec proof shift-from n = Bisim {
+    head = refl,
+    tail = delay (\() -> shift-from (n + 1))
+  }
+
+  use-verified :: (xs :: Stream Nat) -> (ys :: Stream Nat) -> Bisim xs ys -> Nat
+  use-verified xs ys _ = xs.head + ys.head
+
+  main :: Int
+  main =
+    let r = use-verified (map (\x -> x + 1) (from 4)) (from 5) (shift-from 4) in
+    if r == 10 then 0 else 1
+```
+
+Built-in combinators provide reflexivity (`bisim-refl`), symmetry (`bisim-sym`), transitivity (`bisim-trans`), and lifting from propositional equality (`eq-to-bisim`). A `Bisim` hypothesis `h` can be eliminated observation by observation: `h.head` gives `Eq xs.head ys.head`, and `force h.tail` gives `Bisim (force xs.tail) (force ys.tail)`.
+
+Just as `corec` rejects unguarded streams, `corec proof` rejects unguarded recursion — including self-loops, recursive calls in non-`Later` observations such as `head`, and recursive calls wrapped in guard-consuming eliminators such as `force bogus.tail`:
+
+<!-- cinch:reject contains="guarded" -->
+```cinch
+module Main where
+  codata Stream (a :: Type) where
+    head :: a
+    tail :: Later (Stream a)
+
+  corec proof bogus :: (xs :: Stream Nat) -> (ys :: Stream Nat) -> Bisim xs ys
+  corec proof bogus xs ys = bogus xs ys
+
+  main :: Int
+  main = 0
+```
+
 # What the compiler enforces
 
 - A `corec` body must build its codata type at every step, and every recursive call must sit under a `delay` in a `Later`-typed observation.
@@ -169,8 +221,7 @@ A `Producer` is not a `Stream`. Converting between them is not a type ascription
 - A `Later`-typed parameter is used at most once: `%many` is refused, and so is forcing it twice.
 - Codata values are observed by projection. Pattern matching on one is refused, and a codata value is never `Copy`, which is why a `~` memo cell cannot cache a stream.
 - Productivity is certified by `corec` (syntactic guardedness) or by clocked `Later k` combinators (`laterPure`, `laterAp`, `laterFix`, `forceClock`; see [chapter 23](23-state-machines-and-model-checking.md#compositional-infinite-streams-with-clocked-later-k) and [explicit laziness, memoization, and codata](../reference/11-laziness-and-codata.md#clocked-later-k-and-compositional-guarded-recursion)). An ordinary definition that produces codata without a guard must record the loss in its type as `{Diverge}`.
-
-<span class="support-tag support-tag--planned">Coming soon</span> **coinductive equality.** Comparing two streams as equal objects needs a bisimulation proof, which relates corresponding observations under a guarded rule. That machinery is not available: two streams can be compared observation by observation for a finite prefix, or by `refl` when both sides are the same term, and no general stream equality is checked.
+- Coinductive equality (`Bisim`) applies only to `codata` carriers, is completely erased at runtime, and requires guarded `corec proof` recursion: every recursive call must sit directly under `delay (\() -> ...)` in a `Later`-typed codata observation of `Bisim { ... }` (optionally composed up to `bisim-sym` and `bisim-trans`), and a `corec proof` cannot form a mutual cycle with an ordinary `proof`.
 
 # Diagnostics you will meet
 
@@ -182,6 +233,8 @@ A `Producer` is not a `Stream`. Converting between them is not a type ascription
 | `Thunk {e} Int` used at `Later Int` | `Later and Thunk are distinct types; a Later is a guarded observation, not a deferred computation` |
 | `dup t = force t + force t` | `multiplicity %aff: t must be used at most once, but is used 2 time(s)` |
 | Reading a `{Diverge}` producer from a pure definition | ``effect rows do not match: {} vs {Diverge \| ?r906} (a nullary definition must be pure in the bootstrap slice)`` |
+| `corec proof bogus xs ys = bogus xs ys` | ``unguarded recursive call to `bogus` in `corec proof`...`` |
+| `proof bad xs = refl` at `Bisim xs xs` | ``kernel `refl` proves `Eq`, not `Bisim`; use `bisim-refl` or a `Bisim { ... }` proof`` |
 
 The `unguarded recursive call` report and the `must build its codata type` report point at different parts of one rule. The first finds a recursive call in a position the guard does not cover. The second finds a body with no observation layer, where no position could be covered.
 

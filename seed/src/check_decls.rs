@@ -3151,8 +3151,61 @@ impl Checker {
                 vec!["p".to_string(), "q".to_string()],
                 Ty::fun(pv("p"), Ty::fun(not_p, pv("q"))),
             ),
+            mk_proof_ctor(
+                "bisim-refl",
+                vec![IxParam::Val("x".to_string().into(), Ty::Param("t".to_string().into()))],
+                Vec::new(),
+                Ty::Prp(Box::new(PTerm::Bisim(
+                    Box::new(Ty::Param("t".to_string().into())),
+                    iv("x"),
+                    iv("x"),
+                ))),
+            ),
+            mk_proof_ctor(
+                "bisim-sym",
+                vec![
+                    IxParam::Val("a".to_string().into(), Ty::Param("t".to_string().into())),
+                    IxParam::Val("b".to_string().into(), Ty::Param("t".to_string().into())),
+                ],
+                Vec::new(),
+                Ty::fun(
+                    Ty::Prp(Box::new(PTerm::Bisim(Box::new(Ty::Param("t".to_string().into())), iv("a"), iv("b")))),
+                    Ty::Prp(Box::new(PTerm::Bisim(Box::new(Ty::Param("t".to_string().into())), iv("b"), iv("a")))),
+                ),
+            ),
+            mk_proof_ctor(
+                "bisim-trans",
+                vec![
+                    IxParam::Val("a".to_string().into(), Ty::Param("t".to_string().into())),
+                    IxParam::Val("b".to_string().into(), Ty::Param("t".to_string().into())),
+                    IxParam::Val("c".to_string().into(), Ty::Param("t".to_string().into())),
+                ],
+                Vec::new(),
+                Ty::fun(
+                    Ty::Prp(Box::new(PTerm::Bisim(Box::new(Ty::Param("t".to_string().into())), iv("a"), iv("b")))),
+                    Ty::fun(
+                        Ty::Prp(Box::new(PTerm::Bisim(Box::new(Ty::Param("t".to_string().into())), iv("b"), iv("c")))),
+                        Ty::Prp(Box::new(PTerm::Bisim(Box::new(Ty::Param("t".to_string().into())), iv("a"), iv("c")))),
+                    ),
+                ),
+            ),
+            mk_proof_ctor(
+                "eq-to-bisim",
+                vec![
+                    IxParam::Val("a".to_string().into(), Ty::Param("t".to_string().into())),
+                    IxParam::Val("b".to_string().into(), Ty::Param("t".to_string().into())),
+                ],
+                Vec::new(),
+                Ty::fun(
+                    Ty::Prp(Box::new(PTerm::Eq(iv("a"), iv("b")))),
+                    Ty::Prp(Box::new(PTerm::Bisim(Box::new(Ty::Param("t".to_string().into())), iv("a"), iv("b")))),
+                ),
+            ),
         ];
-        for ctor in extra_proof_ctors {
+        for mut ctor in extra_proof_ctors {
+            if matches!(ctor.name.as_str(), "bisim-refl" | "bisim-sym" | "bisim-trans" | "eq-to-bisim") {
+                ctor.scheme.params.push("t".into());
+            }
             self.add_value(ctor, ast::Span::new(0, 0)).expect("builtin");
         }
         // A bounded plan interpreted only where an expected proposition
@@ -3303,6 +3356,7 @@ impl Checker {
             None => None,
             Some("spec") => Some("spec"),
             Some("proof") => Some("proof"),
+            Some("corec proof") => Some("corec proof"),
             // `corec` marks a definition whose recursion must be
             // productive (core language specification section 9);
             // it is not part of the logical fragment.
@@ -3360,11 +3414,32 @@ impl Checker {
                 }
             }
         }
+        if logical == Some("corec proof") {
+            let mut t = &s.ty;
+            loop {
+                match t {
+                    Ty::Prp(p) if matches!(&**p, PTerm::Bisim(..)) => break,
+                    Ty::Fun(_, _, _, b) | Ty::Pi { cod: b, .. } => t = b,
+                    other => {
+                        return Err(Error::at(
+                            *span,
+                            crate::diagnostic!(
+                                "a `corec proof` declaration must conclude with a `Bisim` proposition, not {}",
+                                other
+                            ),
+                        ))
+                    }
+                }
+            }
+        }
         if logical.is_some() || evidence {
             self.logical.insert((module.clone(), name.text.clone()));
         }
-        if modifier.as_ref().map(|m| m.text.as_str()) == Some("corec") {
+        if matches!(modifier.as_ref().map(|m| m.text.as_str()), Some("corec" | "corec proof")) {
             self.corec.insert((module.clone(), name.text.clone()));
+        }
+        if logical == Some("corec proof") {
+            self.corec_proofs.insert((module.clone(), name.text.clone()));
         }
         match modifier.as_ref().map(|m| m.text.as_str()) {
             Some("stage") => {
@@ -4249,8 +4324,8 @@ impl Checker {
                             .insert((module.clone(), eq.name.text.clone()));
                     }
                     match modifier.as_ref().map(|m| m.text.as_str()) {
-                        None | Some("spec") | Some("proof") | Some("corec") | Some("stage")
-                        | Some("macro") => {}
+                        None | Some("spec") | Some("proof") | Some("corec") | Some("corec proof")
+                        | Some("stage") | Some("macro") => {}
                         Some(m) => {
                             return Err(Error::at(
                                 modifier.as_ref().unwrap().span,
@@ -4262,6 +4337,9 @@ impl Checker {
                         let marked = match mod_.text.as_str() {
                             "spec" | "proof" => {
                                 self.logical.contains(&(module.clone(), eq.name.text.clone()))
+                            }
+                            "corec proof" => {
+                                self.corec_proofs.contains(&(module.clone(), eq.name.text.clone()))
                             }
                             "stage" | "macro" => {
                                 self.staging.contains(&(module.clone(), eq.name.text.clone()))
@@ -8500,9 +8578,14 @@ impl Checker {
 
         // Preserve the original order of the starting names for diagnostics.
         // A singleton component may have a direct self-reference, which is
-        // already governed by the structural termination check.
+        // already governed by the structural termination or coinductive guard
+        // check. A mutual component is admitted only when every member is a
+        // guarded `corec proof`.
         let first_cycle = crate::core::strongly_connected(&edges).into_iter()
-            .filter(|members| members.len() > 1)
+            .filter(|members| {
+                members.len() > 1
+                    && !members.iter().all(|&m| self.corec_proofs.contains(names[m]))
+            })
             .map(|members| members[0])
             .min();
         if let Some(first) = first_cycle {
@@ -8676,7 +8759,16 @@ impl Checker {
         match self.ctor_of_type(&info, &info.name) {
             Ok(v) => match &v.kind {
                 ValueKind::Ctor { field_tys, .. } => {
-                    matches!(field_tys.get(i), Some(Ty::Later { .. }))
+                    let Some(mut cur) = field_tys.get(i) else {
+                        return false;
+                    };
+                    while let Ty::Fun(_, _, eff, cod) | Ty::Pi { eff, cod, .. } = cur {
+                        if !eff.is_pure() {
+                            return false;
+                        }
+                        cur = cod;
+                    }
+                    matches!(cur, Ty::Later { .. })
                 }
                 _ => false,
             },
@@ -8725,6 +8817,9 @@ impl Checker {
     /// the loss of productivity.
     fn check_productivity(&self, name: &str, scheme: &Scheme, eqs: &[&ast::Equation]) -> Result<()> {
         let key = (self.current_module.clone(), name.to_string());
+        if self.corec_proofs.contains(&key) {
+            return self.check_corec_proof_guardedness(name, scheme, eqs);
+        }
         if self.corec.contains(&key) {
             let group = self.rec_group(name);
             for e in eqs {
@@ -9086,6 +9181,395 @@ impl Checker {
                 bound2.push(k.text.clone());
             }
             self.walk_guard(&c.body, pos, group, mode, &mut bound2)?;
+        }
+        Ok(())
+    }
+
+    /// Strict syntactic guardedness for `corec proof` bisimulation definitions.
+    /// Every step must construct a `Bisim { ... }` observation layer, and every
+    /// recursive call in the coinductive SCC must appear strictly inside
+    /// `delay (\() -> ...)` in a `Later`-typed codata observation (optionally
+    /// under compatible up-to-equivalence combinators `bisim-sym`/`bisim-trans`),
+    /// never under an eliminator (`.obs`, `force`, user helpers, etc.).
+    fn check_corec_proof_guardedness(
+        &self,
+        name: &str,
+        scheme: &Scheme,
+        eqs: &[&ast::Equation],
+    ) -> Result<()> {
+        let group = self.rec_group(name);
+        if group.len() > 1 {
+            for member in group.iter() {
+                if !self.corec_proofs.contains(&(self.current_module.clone(), member.clone())) {
+                    return Err(Error::at(
+                        eqs[0].span,
+                        format!(
+                            "mutually recursive `corec proof` `{name}` cannot cycle through non-coinductive definition `{member}`"
+                        ),
+                    ));
+                }
+            }
+        }
+        let mut conclusion = &scheme.ty;
+        while let Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } = conclusion {
+            conclusion = cod;
+        }
+        let codata_ty = match conclusion {
+            Ty::Prp(p) => match &**p {
+                PTerm::Bisim(ty, _, _) => Some((**ty).clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        for e in eqs {
+            let mut bound = Vec::new();
+            for p in &e.pats {
+                pat_names(p, &mut bound);
+            }
+            for term in e.terms() {
+                self.walk_bisim_guard(term, false, codata_ty.as_ref(), &group, &mut bound)?;
+            }
+            self.bisim_construction_layer(&e.body)?;
+        }
+        Ok(())
+    }
+
+    fn bisim_construction_layer(&self, t: &ast::Term) -> Result<()> {
+        match t {
+            ast::Term::Record(path, _, _) if path.parts() == ["Bisim"] => Ok(()),
+            ast::Term::Ann(e, _, _) => self.bisim_construction_layer(e),
+            ast::Term::If { then: a, els: b, .. } => {
+                self.bisim_construction_layer(a)?;
+                self.bisim_construction_layer(b)
+            }
+            ast::Term::Case(_, alts, _) => {
+                for alt in alts {
+                    self.bisim_construction_layer(&alt.body)?;
+                }
+                Ok(())
+            }
+            ast::Term::Let(_, body, _) | ast::Term::Letrec(_, body, _) => {
+                self.bisim_construction_layer(body)
+            }
+            other => Err(Error::at(
+                other.span(),
+                "a `corec proof` body must construct a `Bisim { ... }` observation layer at every step",
+            )),
+        }
+    }
+
+    fn strip_delay_thunk<'a>(&self, t: &'a ast::Term, bound: &[String]) -> Option<&'a ast::Term> {
+        let ast::Term::App(f, args, _) = t else { return None };
+        let ast::Term::Var(p) = &**f else { return None };
+        if !p.quals.is_empty()
+            || p.name.text != "delay"
+            || bound.contains(&p.name.text)
+            || args.len() != 1
+            || self.lookup_value(None, "delay").is_ok()
+        {
+            return None;
+        }
+        let ast::Term::Lam(pats, body, _) = &args[0] else { return None };
+        if pats.len() == 1 && matches!(pats[0], ast::Pat::Unit(_) | ast::Pat::Wild(_)) {
+            Some(body)
+        } else {
+            None
+        }
+    }
+
+    fn bisim_later_codata_target(&self, obs_ty: &Ty) -> Option<(usize, Ty)> {
+        let mut arity = 0usize;
+        let mut cur = self.uni.zonk(obs_ty);
+        loop {
+            match cur {
+                Ty::Fun(_, _, eff, cod) | Ty::Pi { eff, cod, .. } if eff.is_pure() => {
+                    arity += 1;
+                    cur = self.uni.zonk(&cod);
+                }
+                Ty::Later { inner, .. } => {
+                    let inner = self.uni.zonk(&inner);
+                    if self.codata_observations(&inner).is_some() {
+                        return Some((arity, inner));
+                    }
+                    return None;
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    fn walk_bisim_guard(
+        &self,
+        t: &ast::Term,
+        guarded: bool,
+        codata_ty: Option<&Ty>,
+        group: &HashSet<String>,
+        bound: &mut Vec<String>,
+    ) -> Result<()> {
+        let check_call = |p: &ast::Name, guarded: bool| -> Result<()> {
+            if group.contains(&p.text) && !guarded {
+                return Err(Error::at(
+                    p.span,
+                    format!(
+                        "unguarded recursive call to `{}`: a `corec proof` must place every recursive call directly under `delay` in a `Later`-typed `Bisim` observation",
+                        p.text
+                    ),
+                ));
+            }
+            Ok(())
+        };
+        match t {
+            ast::Term::Var(p) => {
+                if p.quals.is_empty() && !bound.contains(&p.name.text) {
+                    check_call(&p.name, guarded)?;
+                }
+            }
+            ast::Term::Con(_)
+            | ast::Term::Int(_, _)
+            | ast::Term::Float(_, _)
+            | ast::Term::Str(_, _)
+            | ast::Term::Char(_, _)
+            | ast::Term::Sym(_, _)
+            | ast::Term::Unit(_)
+            | ast::Term::Hole(_)
+            | ast::Term::SpliceHole { .. }
+            | ast::Term::MacroCall { .. }
+            | ast::Term::QuoteDecls { .. }
+            | ast::Term::Quote { .. }
+            | ast::Term::Splice { .. }
+            | ast::Term::SeqOp(_, _) => {}
+            ast::Term::Record(path, fields, _) if path.parts() == ["Bisim"] => {
+                let obs_list = codata_ty.and_then(|ty| self.codata_observations(ty));
+                for (fname, fval) in fields {
+                    let obs_ty = obs_list
+                        .as_ref()
+                        .and_then(|(_, obs)| obs.iter().find(|(n, _, _)| n == &fname.text))
+                        .map(|(_, ty, _)| ty);
+                    if let Some((arity, next_codata)) = obs_ty.and_then(|ty| self.bisim_later_codata_target(ty)) {
+                        if arity == 0 {
+                            if let Some(body) = self.strip_delay_thunk(fval, bound) {
+                                self.walk_bisim_guard(body, true, Some(&next_codata), group, bound)?;
+                                continue;
+                            }
+                        } else {
+                            let mut cur = fval;
+                            let mut bound2 = bound.clone();
+                            let mut peeled = 0usize;
+                            while peeled < arity {
+                                if let ast::Term::Lam(pats, body, _) = cur {
+                                    for p in pats {
+                                        pat_names(p, &mut bound2);
+                                        peeled += 1;
+                                    }
+                                    cur = body;
+                                } else {
+                                    break;
+                                }
+                            }
+                            if peeled == arity {
+                                if let Some(body) = self.strip_delay_thunk(cur, &bound2) {
+                                    self.walk_bisim_guard(body, true, Some(&next_codata), group, &mut bound2)?;
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                    // Non-Later observation, non-codata Later, or missing `delay`: unguarded!
+                    self.walk_bisim_guard(fval, false, None, group, bound)?;
+                }
+            }
+            ast::Term::App(f, args, _) => {
+                if let ast::Term::Var(p) = &**f {
+                    if p.quals.is_empty() && !bound.contains(&p.name.text) {
+                        if group.contains(&p.name.text) {
+                            check_call(&p.name, guarded)?;
+                            for a in args {
+                                self.walk_bisim_guard(a, false, None, group, bound)?;
+                            }
+                            return Ok(());
+                        }
+                        // Equivalence closure (`bisim-sym`, `bisim-trans`) is a compatible
+                        // up-to technique for strong bisimilarity, preserving guardedness.
+                        if matches!(p.name.text.as_str(), "bisim-sym" | "bisim-trans")
+                            && self
+                                .lookup_value(None, &p.name.text)
+                                .is_ok_and(|v| matches!(v.kind, ValueKind::ProofCtor))
+                        {
+                            for a in args {
+                                self.walk_bisim_guard(a, guarded, codata_ty, group, bound)?;
+                            }
+                            return Ok(());
+                        }
+                    }
+                }
+                // All other applications (eliminators like `force`, user helpers, etc.)
+                // consume/invalidate guards, so subterms are checked unguarded.
+                self.walk_bisim_guard(f, false, None, group, bound)?;
+                for a in args {
+                    self.walk_bisim_guard(a, false, None, group, bound)?;
+                }
+            }
+            ast::Term::Proj(base, _, _) => {
+                self.walk_bisim_guard(base, false, None, group, bound)?;
+            }
+            ast::Term::If { cond: c, then: a, els: b, .. } => {
+                self.walk_bisim_guard(c, false, None, group, bound)?;
+                self.walk_bisim_guard(a, guarded, codata_ty, group, bound)?;
+                self.walk_bisim_guard(b, guarded, codata_ty, group, bound)?;
+            }
+            ast::Term::Case(scrut, alts, _) => {
+                self.walk_bisim_guard(scrut, false, None, group, bound)?;
+                for alt in alts {
+                    if let Some(g) = &alt.guard {
+                        self.walk_bisim_guard(g, false, None, group, bound)?;
+                    }
+                    let mut bound2 = bound.clone();
+                    pat_names(&alt.pat, &mut bound2);
+                    self.walk_bisim_guard(&alt.body, guarded, codata_ty, group, &mut bound2)?;
+                }
+            }
+            ast::Term::Let(decls, body, _) | ast::Term::Letrec(decls, body, _) => {
+                for d in decls {
+                    let mut bound2 = bound.clone();
+                    match d {
+                        ast::LocalDecl::Sig { .. } => continue,
+                        ast::LocalDecl::Eq { name: n, pats, body: b, .. } => {
+                            bound2.push(n.text.clone());
+                            for p in pats {
+                                pat_names(p, &mut bound2);
+                            }
+                            self.walk_bisim_guard(b, false, None, group, &mut bound2)?;
+                        }
+                        ast::LocalDecl::Bind { pat, body: b, .. }
+                        | ast::LocalDecl::Lazy { pat, body: b, .. } => {
+                            pat_names(pat, &mut bound2);
+                            self.walk_bisim_guard(b, false, None, group, &mut bound2)?;
+                        }
+                    }
+                }
+                let mut bound2 = bound.clone();
+                for d in decls {
+                    match d {
+                        ast::LocalDecl::Sig { .. } => {}
+                        ast::LocalDecl::Eq { name: n, .. } => bound2.push(n.text.clone()),
+                        ast::LocalDecl::Bind { pat, .. } | ast::LocalDecl::Lazy { pat, .. } => {
+                            pat_names(pat, &mut bound2)
+                        }
+                    }
+                }
+                self.walk_bisim_guard(body, guarded, codata_ty, group, &mut bound2)?;
+            }
+            ast::Term::Ann(e, _, _) => {
+                self.walk_bisim_guard(e, guarded, codata_ty, group, bound)?;
+            }
+            ast::Term::Lam(pats, body, _) => {
+                let mut bound2 = bound.clone();
+                for p in pats {
+                    pat_names(p, &mut bound2);
+                }
+                self.walk_bisim_guard(body, false, None, group, &mut bound2)?;
+            }
+            ast::Term::Neg(e, _) | ast::Term::Forget { value: e, .. } | ast::Term::CpsWrap(e, _) | ast::Term::WithRepr { body: e, .. } => {
+                self.walk_bisim_guard(e, false, None, group, bound)?;
+            }
+            ast::Term::Narrow { value, witness, .. } => {
+                self.walk_bisim_guard(value, false, None, group, bound)?;
+                self.walk_bisim_guard(witness, false, None, group, bound)?;
+            }
+            ast::Term::Infix(terms, ops, _) => {
+                for o in ops {
+                    if !bound.contains(&o.text) {
+                        check_call(o, false)?;
+                    }
+                }
+                for x in terms {
+                    self.walk_bisim_guard(x, false, None, group, bound)?;
+                }
+            }
+            ast::Term::Tuple(items, _) | ast::Term::List(items, _) => {
+                for x in items {
+                    self.walk_bisim_guard(x, false, None, group, bound)?;
+                }
+            }
+            ast::Term::Map(kvs, _) => {
+                for (k, v) in kvs {
+                    self.walk_bisim_guard(k, false, None, group, bound)?;
+                    self.walk_bisim_guard(v, false, None, group, bound)?;
+                }
+            }
+            ast::Term::Range(start, step, end, _) => {
+                self.walk_bisim_guard(start, false, None, group, bound)?;
+                if let Some(x) = step {
+                    self.walk_bisim_guard(x, false, None, group, bound)?;
+                }
+                self.walk_bisim_guard(end, false, None, group, bound)?;
+            }
+            ast::Term::Record(_, fields, _) => {
+                for (_, v) in fields {
+                    self.walk_bisim_guard(v, false, None, group, bound)?;
+                }
+            }
+            ast::Term::Do(stmts, _) => {
+                for s in stmts {
+                    match s {
+                        ast::DoStmt::Bind { pat, term, .. } => {
+                            let mut bound2 = bound.clone();
+                            pat_names(pat, &mut bound2);
+                            self.walk_bisim_guard(term, false, None, group, &mut bound2)?;
+                        }
+                        ast::DoStmt::Let { decls, .. } => {
+                            for decl in decls {
+                                match decl {
+                                    ast::LocalDecl::Sig { .. } => {}
+                                    ast::LocalDecl::Eq { name: n, body: b, .. } => {
+                                        let mut bound2 = bound.clone();
+                                        bound2.push(n.text.clone());
+                                        self.walk_bisim_guard(b, false, None, group, &mut bound2)?;
+                                    }
+                                    ast::LocalDecl::Bind { pat, body: b, .. }
+                                    | ast::LocalDecl::Lazy { pat, body: b, .. } => {
+                                        let mut bound2 = bound.clone();
+                                        pat_names(pat, &mut bound2);
+                                        self.walk_bisim_guard(b, false, None, group, &mut bound2)?;
+                                    }
+                                }
+                            }
+                        }
+                        ast::DoStmt::Expr { term, .. } => {
+                            self.walk_bisim_guard(term, false, None, group, bound)?;
+                        }
+                    }
+                }
+            }
+            ast::Term::Handle(e, h, _) => {
+                self.walk_bisim_guard(e, false, None, group, bound)?;
+                self.walk_bisim_guard(h, false, None, group, bound)?;
+            }
+            ast::Term::Handler(h) => {
+                let mut bound2 = bound.clone();
+                pat_names(&h.ret_pat, &mut bound2);
+                self.walk_bisim_guard(&h.ret_body, false, None, group, &mut bound2)?;
+                for c in &h.clauses {
+                    let mut bound2 = bound.clone();
+                    for p in &c.pats {
+                        pat_names(p, &mut bound2);
+                    }
+                    if let Some(k) = &c.resume {
+                        bound2.push(k.text.clone());
+                    }
+                    self.walk_bisim_guard(&c.body, false, None, group, &mut bound2)?;
+                }
+            }
+            ast::Term::With { value, body, .. } => {
+                self.walk_bisim_guard(value, false, None, group, bound)?;
+                self.walk_bisim_guard(body, false, None, group, bound)?;
+            }
+            ast::Term::CapApply { head, supplies, .. } => {
+                self.walk_bisim_guard(head, false, None, group, bound)?;
+                for (_, x) in supplies {
+                    self.walk_bisim_guard(x, false, None, group, bound)?;
+                }
+            }
         }
         Ok(())
     }
@@ -9634,7 +10118,9 @@ impl Checker {
                     ),
                 ));
             }
-            self.check_termination(id, &value_params, &body, eqs[0].span, name)?;
+            if !self.corec_proofs.contains(&(self.current_module.clone(), name.to_string())) {
+                self.check_termination(id, &value_params, &body, eqs[0].span, name)?;
+            }
             self.logical_refs.insert(
                 (self.current_module.clone(), name.to_string()),
                 std::mem::take(&mut self.pending_refs),
@@ -9764,10 +10250,12 @@ impl Checker {
             smaller: &HashMap<LocalId, LocalId>,
             extra: &mut HashMap<LocalId, LocalId>,
             params: &[LocalId],
+            strict_pos: &mut [bool],
             bad: &mut Vec<String>,
         ) {
             match e {
                 ECore::Global(g, _) if g == id => {
+                    strict_pos.fill(false);
                     bad.push("a recursive use with no decreasing argument".to_string());
                 }
                 ECore::App(f, args) => {
@@ -9786,10 +10274,18 @@ impl Checker {
                             || arguments[..prefix].iter().any(|argument|
                                 !matches!(argument, ECore::Hole(_) | ECore::QuoteHole(_) | ECore::IdxPending(_) | ECore::Unit))
                         {
+                            strict_pos.fill(false);
                             bad.push("a recursive use without its complete parameter telescope".into());
                         } else {
                             let mut decreased = false;
-                            for (argument, parameter) in arguments[prefix..].iter().zip(params) {
+                            for (i, (argument, parameter)) in arguments[prefix..].iter().zip(params).enumerate() {
+                                let strict_at_i = match argument {
+                                    ECore::Var(local) => chain(smaller, extra, *local)
+                                        .into_iter()
+                                        .any(|(ancestor, strict)| strict && ancestor == *parameter),
+                                    _ => false,
+                                };
+                                strict_pos[i] &= strict_at_i;
                                 match argument {
                                     ECore::Hole(_) | ECore::QuoteHole(_) | ECore::IdxPending(_) | ECore::Unit => {}
                                     ECore::Var(local) => {
@@ -9810,26 +10306,26 @@ impl Checker {
                             }
                         }
                         for argument in arguments {
-                            walk(argument, id, smaller, extra, params, bad);
+                            walk(argument, id, smaller, extra, params, strict_pos, bad);
                         }
                     } else {
-                        walk(f, id, smaller, extra, params, bad);
+                        walk(f, id, smaller, extra, params, strict_pos, bad);
                         for argument in args {
-                            walk(argument, id, smaller, extra, params, bad);
+                            walk(argument, id, smaller, extra, params, strict_pos, bad);
                         }
                     }
                 }
                 ECore::DictProj(d, ..) | ECore::Proj(d, ..) | ECore::Demand(d, _) => {
-                    walk(d, id, smaller, extra, params, bad)
+                    walk(d, id, smaller, extra, params, strict_pos, bad)
                 }
                 ECore::InstDict(_, args, _, _) | ECore::MkClos { env: args, .. } => {
                     for a in args {
-                        walk(a, id, smaller, extra, params, bad);
+                        walk(a, id, smaller, extra, params, strict_pos, bad);
                     }
                 }
-                ECore::Lam { body, .. } => walk(body, id, smaller, extra, params, bad),
+                ECore::Lam { body, .. } => walk(body, id, smaller, extra, params, strict_pos, bad),
                 ECore::Let(l, v, b) => {
-                    walk(v, id, smaller, extra, params, bad);
+                    walk(v, id, smaller, extra, params, strict_pos, bad);
                     // `let x = y` (a match scrutinee binding, for example)
                     // extends the subcomponent chain rather than breaking
                     // it.
@@ -9840,26 +10336,26 @@ impl Checker {
                         }
                         _ => false,
                     };
-                    walk(b, id, smaller, extra, params, bad);
+                    walk(b, id, smaller, extra, params, strict_pos, bad);
                     if synonym {
                         extra.remove(l);
                     }
                 }
                 ECore::Join { body, rest, .. } => {
-                    walk(body, id, smaller, extra, params, bad);
-                    walk(rest, id, smaller, extra, params, bad);
+                    walk(body, id, smaller, extra, params, strict_pos, bad);
+                    walk(rest, id, smaller, extra, params, strict_pos, bad);
                 }
                 ECore::Jump { args, .. } => {
-                    for arg in args { walk(arg, id, smaller, extra, params, bad); }
+                    for arg in args { walk(arg, id, smaller, extra, params, strict_pos, bad); }
                 }
                 ECore::If(c, t, f) => {
-                    walk(c, id, smaller, extra, params, bad);
-                    walk(&t.body, id, smaller, extra, params, bad);
-                    walk(&f.body, id, smaller, extra, params, bad);
+                    walk(c, id, smaller, extra, params, strict_pos, bad);
+                    walk(&t.body, id, smaller, extra, params, strict_pos, bad);
+                    walk(&f.body, id, smaller, extra, params, strict_pos, bad);
                 }
-                ECore::LazyInit(_, t) => walk(t, id, smaller, extra, params, bad),
+                ECore::LazyInit(_, t) => walk(t, id, smaller, extra, params, strict_pos, bad),
                 ECore::Case { scrut, alts } => {
-                    walk(scrut, id, smaller, extra, params, bad);
+                    walk(scrut, id, smaller, extra, params, strict_pos, bad);
                     for a in alts {
                         // Reconstruct descent from the retained checked
                         // match, not the last definition's transient map.
@@ -9878,7 +10374,7 @@ impl Checker {
                                 CPat::Wild => {}
                             }
                         }
-                        walk(&a.body, id, &nested, extra, params, bad);
+                        walk(&a.body, id, &nested, extra, params, strict_pos, bad);
                         if let CPat::Var(local, _) = &a.pat {
                             extra.remove(local);
                         }
@@ -9889,8 +10385,9 @@ impl Checker {
         }
         let mut bad = Vec::new();
         let mut extra = HashMap::new();
-        walk(body, id, &HashMap::new(), &mut extra, params, &mut bad);
-        if !bad.is_empty() {
+        let mut strict_pos = vec![true; params.len()];
+        walk(body, id, &HashMap::new(), &mut extra, params, &mut strict_pos, &mut bad);
+        if !bad.is_empty() && !strict_pos.iter().any(|&ok| ok) {
             return Err(Error::at(
                 span,
                 format!(
@@ -12458,6 +12955,7 @@ impl Checker {
                 let y = self.itern_value(b, binder, v)?;
                 Some(x == y)
             }
+            PTerm::Bisim(_, _, _) => None,
             PTerm::Not(q) => Some(!self.pred_value(q, binder, v)?),
             // Conjunction and disjunction are decidable where both
             // sides are: `&&` holds when both hold, `||` when either
@@ -12757,6 +13255,11 @@ impl Checker {
             ITerm::Lam(_, _) => {
                 return Err(Error::plain(
                     "an index-level lambda is not a law argument (the law layer samples values, not functions)",
+                ))
+            }
+            ITerm::Proj(..) | ITerm::Force(..) | ITerm::Delay(..) | ITerm::Codata(..) => {
+                return Err(Error::plain(
+                    "coinductive observation terms cannot be evaluated in a law equation",
                 ))
             }
         })
@@ -13546,6 +14049,14 @@ impl Checker {
                 ITerm::Bin(_, left, right) => {
                     source_variables(checker, left, binders, bound, out, span)?;
                     source_variables(checker, right, binders, bound, out, span)?;
+                }
+                ITerm::Proj(base, _) | ITerm::Force(base) | ITerm::Delay(base) => {
+                    source_variables(checker, base, binders, bound, out, span)?;
+                }
+                ITerm::Codata(_, fields) => {
+                    for (_, value) in fields {
+                        source_variables(checker, value, binders, bound, out, span)?;
+                    }
                 }
                 // These identities remain part of the checked equation, but
                 // implicit telescope metadata does not declare source patterns.
@@ -30248,6 +30759,38 @@ impl Checker {
                     env: captured,
                     args: Vec::new(),
                     arity,
+                }
+            }
+            Core::ClosureIs { closure, fn_id, env_len } => {
+                let cv = self.eval_core(cx, closure, frame)?;
+                let ok = match cv {
+                    Value::Clos { fn_id: got, env, args, .. } => {
+                        got == *fn_id && env.len() + args.len() == *env_len
+                    }
+                    _ => false,
+                };
+                Value::Bool(ok)
+            }
+            Core::ClosureEnv { closure, index, .. } => {
+                let cv = self.eval_core(cx, closure, frame)?;
+                match cv {
+                    Value::Clos { env, args, .. } => {
+                        if *index < env.len() {
+                            env[*index].clone()
+                        } else if *index - env.len() < args.len() {
+                            args[*index - env.len()].clone()
+                        } else {
+                            return Err(Error::plain(format!(
+                                "internal error: closure-env index {} out of bounds",
+                                index
+                            )));
+                        }
+                    }
+                    _ => {
+                        return Err(Error::plain(
+                            "internal error: closure-env applied to a non-closure value",
+                        ))
+                    }
                 }
             }
             Core::Let(l, _, v, body) => {

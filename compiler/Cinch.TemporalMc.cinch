@@ -46,7 +46,8 @@ module Cinch.TemporalMc where
   export McActionReport, McContractReport, McRefinesReport, McMachineReport
   export McValue, McInt, McBool, McString, McChar, McUnit, McTuple, McNominal, McField, McFieldsEnd
   export mc-fields-from-list, mc-fields-to-list, unpack-list-val, pack-list-val, mc-eval-def
-  export McEnvEnd, McEnvBind, McClosure, mc-eval-term, mc-exact-equal
+  export McEnvEnd, McEnvBind, McClosure, McCallable, McScope, McGivenBind, McDictionary, McDictionaryRef, McEvidenceMarker, McCaptured, McDefined, McQualified, McRecursive, McBytes, McByteLiteral, McStringBuffer
+  export mc-eval-term, mc-exact-equal
   export mc-eval-native-def, mc-eval-native-term, mc-native-closure
   export McNativeSession, mc-native-session, mc-eval-native-def-in, mc-eval-native-term-in, mc-apply-native-in
   export check-temporal-machines, check-temporal-machines-strict, inspect-temporal-machines

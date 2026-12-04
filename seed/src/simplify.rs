@@ -2107,6 +2107,28 @@ fn ctor_app(e: &Core, tables: &Tables) -> Option<usize> {
     }
 }
 
+/// Like [`ctor_app`], but also accepts fields that are pure allocation-only
+/// closure or dictionary constructions over values (`pure_construction`),
+/// such as `Hooks (lam f [d]) (lam g [d])` emitted by `specialise-arguments`.
+fn pure_ctor_app(e: &Core, tables: &Tables) -> Option<usize> {
+    match e {
+        Core::App(head, args) => match &**head {
+            Core::Ctor(id, _) => {
+                let (tag, arity) = *tables.ctors.get(&id.0)?;
+                (arity == args.len()
+                    && args.iter().all(|a| is_value(a, tables) || pure_construction(a)))
+                    .then_some(tag)
+            }
+            _ => None,
+        },
+        Core::Ctor(id, _) => {
+            let (tag, 0) = *tables.ctors.get(&id.0)? else { return None };
+            Some(tag)
+        }
+        _ => None,
+    }
+}
+
 /// The arguments of a constructor application, empty for a nullary one.
 fn ctor_args(e: &Core) -> Vec<Core> {
     match e {
@@ -2599,7 +2621,9 @@ fn pass(
             };
             let bound = match alias {
                 Some(_) => None,
-                None => ctor_app(value, tables).map(|_| (**value).clone()).or_else(|| static_record_of(value, tables)),
+                None => pure_ctor_app(value, tables)
+                    .map(|_| (**value).clone())
+                    .or_else(|| static_record_of(value, tables)),
             };
             let is_bound = bound.is_some();
             let dict = matches!(&**value, Core::InstDict(_, subs, _) if subs.iter().all(capture_value));
@@ -4430,17 +4454,52 @@ fn inner_case(
     }
 }
 
+/// Whether `local` (or an alias of it) is used in a devirtualizable position
+/// inside `e`: as an application head, dictionary projection base, or field
+/// projection base.
+fn used_as_devirt_target(e: &Core, target: LocalId) -> bool {
+    let mut aliases: HashSet<LocalId> = HashSet::new();
+    aliases.insert(target);
+    let mut stack = vec![e];
+    while let Some(node) = stack.pop() {
+        match node {
+            Core::Let(l, _, value, _) => {
+                if let Core::Var(v) = &**value {
+                    if aliases.contains(v) {
+                        aliases.insert(*l);
+                    }
+                }
+            }
+            Core::App(head, _) => {
+                if matches!(&**head, Core::Var(v) if aliases.contains(v)) {
+                    return true;
+                }
+                stack.push(head);
+            }
+            Core::DictProj(inner, ..) | Core::Proj(inner, _) => {
+                if matches!(&**inner, Core::Var(v) if aliases.contains(v)) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        stack.extend(child_slots_imm(node));
+    }
+    false
+}
+
 /// A decision on a local whose surrounding `let` bound a constructor
 /// application reduces to the tag's alternative.
 fn known_constructor(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
     let Core::Case { scrut, .. } = e else { return false };
+    let scrut_is_var = matches!(&**scrut, Core::Var(_));
     // The scrutinee is a constructor application: the value a local was bound
     // to (through the alias `let`s lowering adds), a dominating `Case` arm's
     // matched constructor (`scope.case_ctor_of`), or the application itself.
     let (value, tag, args) = match &**scrut {
         Core::Var(v) => {
             if let Some(value) = scope.ctor_of(*v) {
-                let Some(tag) = ctor_app(value, tables) else { return false };
+                let Some(tag) = pure_ctor_app(value, tables) else { return false };
                 (value.clone(), tag, ctor_args(value))
             } else if let Some((tag, fields)) = scope.case_ctor_of(*v) {
                 (Core::Var(*v), *tag, fields.iter().map(|f| Core::Var(*f)).collect())
@@ -4451,33 +4510,45 @@ fn known_constructor(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
         // A decision on a top-level record (`case default-hooks of Hooks f g`).
         global if static_record_of(global, tables).is_some() => {
             let value = &static_record_of(global, tables).expect("checked above");
-            let Some(tag) = ctor_app(value, tables) else { return false };
+            let Some(tag) = pure_ctor_app(value, tables) else { return false };
             (value.clone(), tag, ctor_args(value))
         }
         other => {
-            let Some(tag) = ctor_app(other, tables) else { return false };
+            let Some(tag) = pure_ctor_app(other, tables) else { return false };
             (other.clone(), tag, ctor_args(other))
         }
     };
+    let has_pure_ctor_field = args.iter().any(|a| !is_value(a, tables));
     // Alternatives are tried in order: a constructor alternative for
     // another tag cannot match a value of this tag, and a variable or
     // wildcard alternative matches it.
     let mut chosen: Option<Core> = None;
     let mut substs: Vec<(LocalId, Core)> = Vec::new();
+    let mut let_binds: Vec<(LocalId, Class, Core)> = Vec::new();
     if let Core::Case { alts, .. } = e {
         for a in alts.iter() {
             match &a.pat {
-                CPat::Con { tag: alt_tag, fields, .. } if *alt_tag == tag => {
+                CPat::Con { tag: alt_tag, fields, classes } if *alt_tag == tag => {
                     if fields.len() != args.len() {
                         return false;
                     }
-                    for (field, arg) in fields.iter().zip(&args) {
-                        substs.push((*field, arg.clone()));
+                    for (idx, (field, arg)) in fields.iter().zip(&args).enumerate() {
+                        if is_value(arg, tables) {
+                            substs.push((*field, arg.clone()));
+                        } else {
+                            let cls = classes.get(idx).copied().unwrap_or(Class::Obj);
+                            let_binds.push((*field, cls, arg.clone()));
+                        }
                     }
                     chosen = Some((*a.body).clone());
                     break;
                 }
                 CPat::Var(l, _) => {
+                    if has_pure_ctor_field {
+                        // A variable pattern needs the whole constructor block;
+                        // don't duplicate a constructor carrying closures/dicts.
+                        return false;
+                    }
                     substs.push((*l, value.clone()));
                     chosen = Some((*a.body).clone());
                     break;
@@ -4496,8 +4567,19 @@ fn known_constructor(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
     if carries_quote(&body) {
         return false;
     }
+    if !let_binds.is_empty() && scrut_is_var {
+        // Only materialize pure closure/dict field bindings when at least one
+        // bound field is actually used in a devirtualizable position (call
+        // head, dictionary projection, or field projection).
+        if !let_binds.iter().any(|(field, _, _)| used_as_devirt_target(&body, *field)) {
+            return false;
+        }
+    }
     for (from, to) in substs {
         subst(&mut body, from, &to);
+    }
+    for (field, cls, arg) in let_binds.into_iter().rev() {
+        body = Core::Let(field, cls, Box::new(arg), Box::new(body));
     }
     *e = body;
     true
@@ -4829,12 +4911,15 @@ fn arg_shape(
         free: &mut Vec<Core>,
         classes: &mut Vec<Class>,
         depth: usize,
+        from_local: bool,
         has_func: &mut bool,
+        has_computed: &mut bool,
     ) -> Option<(String, Core)> {
         if depth > SHAPE_MAX_DEPTH || free.len() > SHAPE_MAX_FREE {
             return None;
         }
         let resolved = resolve_local(e, local_env);
+        let from_local = from_local || !std::ptr::eq(resolved, e);
         match resolved {
             Core::Global(g, v) if tables.arity.get(&g.0).is_some_and(|a| *a > 0) => {
                 *has_func = true;
@@ -4842,7 +4927,7 @@ fn arg_shape(
             }
             Core::Global(..) | Core::App(..) if static_record_of(resolved, tables).is_some() => {
                 let record = static_record_of(resolved, tables)?;
-                go(&record, local_env, tables, fns, base, free, classes, depth + 1, has_func)
+                go(&record, local_env, tables, fns, base, free, classes, depth + 1, true, has_func, has_computed)
             }
             Core::Lam { fn_id, env, classes: v } if env.iter().all(capture_value) => {
                 let (params, _) = fns.get(&fn_id.0)?;
@@ -4880,17 +4965,24 @@ fn arg_shape(
                     let saved_free = free.len();
                     let saved_classes = classes.len();
                     let saved_func = *has_func;
-                    if let Some((key, t)) = go(a, local_env, tables, fns, base, free, classes, depth + 1, has_func) {
+                    let saved_computed = *has_computed;
+                    if let Some((key, t)) = go(a, local_env, tables, fns, base, free, classes, depth + 1, from_local, has_func, has_computed) {
                         keys.push(key);
                         built.push(t);
                     } else {
                         free.truncate(saved_free);
                         classes.truncate(saved_classes);
                         *has_func = saved_func;
-                        if capture_value(a) && free.len() < SHAPE_MAX_FREE {
+                        *has_computed = saved_computed;
+                        let dynamic_ok = capture_value(a)
+                            || (!from_local && !carries_join(a) && !carries_quote(a));
+                        if dynamic_ok && free.len() < SHAPE_MAX_FREE {
                             let class = field_classes.get(k).copied()?.subst(v);
                             if class.is_param() || matches!(class, Class::Wide) || class.is_val() {
                                 return None;
+                            }
+                            if !capture_value(a) {
+                                *has_computed = true;
                             }
                             built.push(Core::Var(LocalId(base + free.len())));
                             free.push(a.clone());
@@ -4909,8 +5001,9 @@ fn arg_shape(
     let mut free = Vec::new();
     let mut classes = Vec::new();
     let mut has_func = false;
-    let (key, template) = go(arg, local_env, tables, program_fns, base, &mut free, &mut classes, 0, &mut has_func)?;
-    if free.len() > SHAPE_MAX_FREE {
+    let mut has_computed = false;
+    let (key, template) = go(arg, local_env, tables, program_fns, base, &mut free, &mut classes, 0, false, &mut has_func, &mut has_computed)?;
+    if free.len() > SHAPE_MAX_FREE || (has_computed && !has_func) {
         return None;
     }
     let kind = if has_func {
@@ -5117,6 +5210,216 @@ fn collect_spec_sites(
     }
 }
 
+/// Whether `target` (or an alias of it) is consumed in a way that benefits from
+/// splitting a function-bearing `if` around `body`: called directly, matched,
+/// projected, or passed to an eligible specialized callee.
+fn used_for_func_spec(
+    e: &Core,
+    target: LocalId,
+    candidates: &HashMap<String, &FnDef>,
+    tables: &Tables,
+) -> bool {
+    let mut aliases: HashSet<LocalId> = HashSet::new();
+    aliases.insert(target);
+    let mut stack = vec![e];
+    while let Some(node) = stack.pop() {
+        match node {
+            Core::Let(l, _, value, _) => {
+                if let Core::Var(v) = &**value {
+                    if aliases.contains(v) {
+                        aliases.insert(*l);
+                    }
+                }
+            }
+            Core::App(head, args) => {
+                if matches!(&**head, Core::Var(v) if aliases.contains(v)) {
+                    return true;
+                }
+                if let Core::Global(g, _) = &**head {
+                    if let Some(&def) = candidates.get(&g.0) {
+                        if def.params.len() == args.len() {
+                            for (i, a) in args.iter().enumerate() {
+                                if matches!(a, Core::Var(v) if aliases.contains(v))
+                                    && !def.meta.linear.iter().any(|(k, _)| *k == i)
+                                    && interesting_param(&def.body, LocalId(i), &g.0, i, ShapeKind::Func, tables)
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+                stack.push(head);
+            }
+            Core::Case { scrut, .. } if matches!(&**scrut, Core::Var(v) if aliases.contains(v)) => {
+                return true;
+            }
+            Core::Proj(inner, _) | Core::DictProj(inner, ..)
+                if matches!(&**inner, Core::Var(v) if aliases.contains(v)) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+        stack.extend(child_slots_imm(node));
+    }
+    false
+}
+
+/// Split bounded `if` expressions whose branches carry statically known
+/// `ShapeKind::Func` shapes (closures or records of functions) so each branch
+/// exposes its static shape to `specialise-arguments` and `known-closure-call`,
+/// preserving strict left-to-right evaluation order.
+fn split_func_branches_in(
+    e: &mut Core,
+    local_env: &mut HashMap<LocalId, Core>,
+    candidates: &HashMap<String, &FnDef>,
+    tables: &Tables,
+    shapes: &HashMap<String, (Vec<Class>, Vec<Class>)>,
+    fresh: &mut Fresh,
+    budget: &mut usize,
+    t: &mut Ticks,
+) {
+    if *budget == 0 {
+        return;
+    }
+    match e {
+        Core::Let(h, cls, value, body) => {
+            split_func_branches_in(value, local_env, candidates, tables, shapes, fresh, budget, t);
+            let split_ok = if *budget > 0 {
+                if let Core::If(_, then_b, else_b) = &**value {
+                    let both_func = arg_shape(&then_b.body, local_env, tables, shapes, 0)
+                        .is_some_and(|s| s.kind == ShapeKind::Func)
+                        && arg_shape(&else_b.body, local_env, tables, shapes, 0)
+                            .is_some_and(|s| s.kind == ShapeKind::Func);
+                    both_func
+                        && nodes(body) <= 60
+                        && !carries_join(body)
+                        && !carries_quote(body)
+                        && used_for_func_spec(body, *h, candidates, tables)
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if split_ok {
+                let Core::Let(h, cls, value, body) = std::mem::replace(e, Core::Unit) else {
+                    unreachable!()
+                };
+                let Core::If(cond, then_b, else_b) = *value else { unreachable!() };
+                let mut else_body = (*body).clone();
+                let mut renames: HashMap<LocalId, LocalId> = HashMap::new();
+                rename_binders(&mut else_body, &mut renames, fresh);
+                let h2 = fresh.local();
+                subst(&mut else_body, h, &Core::Var(h2));
+                let then_expr = Core::Let(h, cls, then_b.body, body);
+                let else_expr = Core::Let(h2, cls, else_b.body, Box::new(else_body));
+                *e = Core::If(
+                    cond,
+                    crate::core::CBranch { weight: then_b.weight, body: Box::new(then_expr) },
+                    crate::core::CBranch { weight: else_b.weight, body: Box::new(else_expr) },
+                );
+                *budget -= 1;
+                t.fire(Rule::SpecialiseArgument);
+                if let Core::If(_, tb, eb) = e {
+                    split_func_branches_in(&mut tb.body, local_env, candidates, tables, shapes, fresh, budget, t);
+                    split_func_branches_in(&mut eb.body, local_env, candidates, tables, shapes, fresh, budget, t);
+                }
+                return;
+            }
+            let pushed = is_bindable_shape(value, tables);
+            if pushed {
+                local_env.insert(*h, (**value).clone());
+            }
+            split_func_branches_in(body, local_env, candidates, tables, shapes, fresh, budget, t);
+            if pushed {
+                local_env.remove(h);
+            }
+            return;
+        }
+        Core::App(head, args) => {
+            if *budget > 0 {
+                let split_pos = if let Core::Global(g, _) = &**head {
+                    candidates.get(&g.0).and_then(|&def| {
+                        if def.params.len() != args.len() {
+                            return None;
+                        }
+                        args.iter().enumerate().find_map(|(i, a)| {
+                            let Core::If(_, then_b, else_b) = a else { return None };
+                            if def.meta.linear.iter().any(|(k, _)| *k == i) {
+                                return None;
+                            }
+                            if !interesting_param(&def.body, LocalId(i), &g.0, i, ShapeKind::Func, tables) {
+                                return None;
+                            }
+                            let both_func = arg_shape(&then_b.body, local_env, tables, shapes, args.len())
+                                .is_some_and(|s| s.kind == ShapeKind::Func)
+                                && arg_shape(&else_b.body, local_env, tables, shapes, args.len())
+                                    .is_some_and(|s| s.kind == ShapeKind::Func);
+                            if !both_func {
+                                return None;
+                            }
+                            let prefix_ok = (0..i).all(|j| {
+                                capture_value(&args[j])
+                                    || def.repr.params.get(j).is_some_and(|c| matches!(c, Class::Raw | Class::Obj | Class::TObj))
+                            });
+                            let tail_nodes: usize = args[i + 1..].iter().map(nodes).sum();
+                            let tail_ok = tail_nodes <= 30
+                                && args[i + 1..].iter().all(|a| !carries_join(a) && !carries_quote(a));
+                            (prefix_ok && tail_ok).then_some((i, def.repr.params.clone()))
+                        })
+                    })
+                } else {
+                    None
+                };
+                if let Some((i, param_classes)) = split_pos {
+                    let Core::App(head, mut args) = std::mem::replace(e, Core::Unit) else {
+                        unreachable!()
+                    };
+                    let mut bindings: Vec<(LocalId, Class, Core)> = Vec::new();
+                    for j in 0..i {
+                        if !capture_value(&args[j]) {
+                            let tmp = fresh.local();
+                            let orig = std::mem::replace(&mut args[j], Core::Var(tmp));
+                            bindings.push((tmp, param_classes[j], orig));
+                        }
+                    }
+                    let if_arg = std::mem::replace(&mut args[i], Core::Unit);
+                    let Core::If(cond, then_b, else_b) = if_arg else { unreachable!() };
+                    let mut else_args = args.clone();
+                    for a in &mut else_args[i + 1..] {
+                        let mut renames: HashMap<LocalId, LocalId> = HashMap::new();
+                        rename_binders(a, &mut renames, fresh);
+                    }
+                    args[i] = *then_b.body;
+                    else_args[i] = *else_b.body;
+                    let then_call = Core::App(head.clone(), args);
+                    let else_call = Core::App(head, else_args);
+                    let mut rebuilt = Core::If(
+                        cond,
+                        crate::core::CBranch { weight: then_b.weight, body: Box::new(then_call) },
+                        crate::core::CBranch { weight: else_b.weight, body: Box::new(else_call) },
+                    );
+                    for (tmp, cls, val) in bindings.into_iter().rev() {
+                        rebuilt = Core::Let(tmp, cls, Box::new(val), Box::new(rebuilt));
+                    }
+                    *e = rebuilt;
+                    *budget -= 1;
+                    t.fire(Rule::SpecialiseArgument);
+                    split_func_branches_in(e, local_env, candidates, tables, shapes, fresh, budget, t);
+                    return;
+                }
+            }
+            split_func_branches_in(head, local_env, candidates, tables, shapes, fresh, budget, t);
+        }
+        _ => {}
+    }
+    for child in child_slots(e) {
+        split_func_branches_in(child, local_env, candidates, tables, shapes, fresh, budget, t);
+    }
+}
+
 /// Rule `specialise-arguments` (Tier 1 online partial evaluation / memoized
 /// polyvariant call-pattern specialization): every saturated call of a unit
 /// that passes a known static shape (function, closure, constructor/record,
@@ -5125,6 +5428,35 @@ fn collect_spec_sites(
 fn specialise_arguments(program: &mut Program, tables: &mut Tables, fresh: &mut Fresh, specs: &mut SpecState, t: &mut Ticks) {
     let shapes: HashMap<String, (Vec<Class>, Vec<Class>)> =
         program.fns.iter().map(|f| (f.id.0.clone(), (f.repr.params.clone(), f.repr.fields.clone()))).collect();
+    // First split bounded `if` expressions carrying `ShapeKind::Func` shapes so
+    // each branch exposes its static closure/record shape to specialization.
+    {
+        let mut split_budget: usize = 16;
+        let cand_meta: HashMap<String, FnDef> = program
+            .fns
+            .iter()
+            .filter(|f| {
+                f.prim.is_none()
+                    && f.ctor.is_none()
+                    && !f.meta.prim_body
+                    && !f.params.is_empty()
+                    && nodes(&f.body) <= SPEC_MAX_NODES
+                    && !is_lambda_unit(&f.id.0)
+            })
+            .map(|f| (f.id.0.clone(), f.clone()))
+            .collect();
+        let cand_refs: HashMap<String, &FnDef> = cand_meta.iter().map(|(k, v)| (k.clone(), v)).collect();
+        for f in program.fns.iter_mut() {
+            if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body || split_budget == 0 {
+                continue;
+            }
+            let mut local_env: HashMap<LocalId, Core> = HashMap::new();
+            let mut body = std::mem::replace(&mut f.body, Core::Unit);
+            CURRENT.with(|c| c.borrow_mut().clone_from(&f.id.0));
+            split_func_branches_in(&mut body, &mut local_env, &cand_refs, tables, &shapes, fresh, &mut split_budget, t);
+            f.body = body;
+        }
+    }
     let candidates: HashMap<String, &FnDef> = program.fns.iter()
         .filter(|f| f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body && !f.params.is_empty()
             && nodes(&f.body) <= SPEC_MAX_NODES && !is_lambda_unit(&f.id.0))
@@ -5225,7 +5557,7 @@ fn specialise_arguments(program: &mut Program, tables: &mut Tables, fresh: &mut 
         let f = &mut program.fns[ui];
         let mut body = std::mem::replace(&mut f.body, Core::Unit);
         let mut local_env: HashMap<LocalId, Core> = HashMap::new();
-        rewrite_sites(&mut body, &callee, i, &key, &name, &mut local_env, tables, &shapes, t);
+        rewrite_sites(&mut body, &callee, i, &key, &name, &mut local_env, tables, &shapes, fresh, t);
         f.body = body;
     }
     program.fns.extend(new_fns);
@@ -5240,16 +5572,17 @@ fn rewrite_sites(
     local_env: &mut HashMap<LocalId, Core>,
     tables: &Tables,
     shapes: &HashMap<String, (Vec<Class>, Vec<Class>)>,
+    fresh: &mut Fresh,
     t: &mut Ticks,
 ) {
     match e {
         Core::Let(l, _, value, body) => {
-            rewrite_sites(value, callee, i, key, name, local_env, tables, shapes, t);
+            rewrite_sites(value, callee, i, key, name, local_env, tables, shapes, fresh, t);
             let pushed = is_bindable_shape(value, tables);
             if pushed {
                 local_env.insert(*l, (**value).clone());
             }
-            rewrite_sites(body, callee, i, key, name, local_env, tables, shapes, t);
+            rewrite_sites(body, callee, i, key, name, local_env, tables, shapes, fresh, t);
             if pushed {
                 local_env.remove(l);
             }
@@ -5264,18 +5597,73 @@ fn rewrite_sites(
                     .map(|shape| (shape, classes.clone())),
                 _ => None,
             };
-            if let Some((shape, classes)) = hit {
-                args[i] = Core::Unit;
-                args.extend(shape.free);
-                **head = Core::Global(GlobalId(name.to_string()), classes);
-                t.fire(Rule::SpecialiseArgument);
+            if let Some((mut shape, classes)) = hit {
+                let has_computed_free = shape.free.iter().any(|a| !capture_value(a));
+                let has_computed_tail = args[i + 1..].iter().any(|a| !capture_value(a));
+                if has_computed_free && has_computed_tail {
+                    // Preserve strict left-to-right evaluation order when a
+                    // dynamic constructor field moves past trailing arguments:
+                    // evaluate args[0..i], then shape.free, then args[i+1..].
+                    let param_classes = shapes.get(callee).map(|(p, _)| p.as_slice());
+                    let hoistable = param_classes.is_some_and(|ps| {
+                        ps.len() == args.len()
+                            && args.iter().enumerate().all(|(j, a)| {
+                                j == i
+                                    || capture_value(a)
+                                    || matches!(ps[j], Class::Raw | Class::Obj | Class::TObj)
+                            })
+                    });
+                    if hoistable {
+                        let ps = param_classes.expect("checked");
+                        let mut bindings: Vec<(LocalId, Class, Core)> = Vec::new();
+                        for j in 0..i {
+                            if !capture_value(&args[j]) {
+                                let tmp = fresh.local();
+                                let orig = std::mem::replace(&mut args[j], Core::Var(tmp));
+                                bindings.push((tmp, ps[j], orig));
+                            }
+                        }
+                        for (k, free_arg) in shape.free.iter_mut().enumerate() {
+                            if !capture_value(free_arg) {
+                                let tmp = fresh.local();
+                                let orig = std::mem::replace(free_arg, Core::Var(tmp));
+                                bindings.push((tmp, shape.classes[k], orig));
+                            }
+                        }
+                        for j in (i + 1)..args.len() {
+                            if !capture_value(&args[j]) {
+                                let tmp = fresh.local();
+                                let orig = std::mem::replace(&mut args[j], Core::Var(tmp));
+                                bindings.push((tmp, ps[j], orig));
+                            }
+                        }
+                        args[i] = Core::Unit;
+                        args.extend(shape.free);
+                        **head = Core::Global(GlobalId(name.to_string()), classes);
+                        t.fire(Rule::SpecialiseArgument);
+                        for (_, _, val) in &mut bindings {
+                            rewrite_sites(val, callee, i, key, name, local_env, tables, shapes, fresh, t);
+                        }
+                        let mut rebuilt = std::mem::replace(e, Core::Unit);
+                        for (tmp, cls, val) in bindings.into_iter().rev() {
+                            rebuilt = Core::Let(tmp, cls, Box::new(val), Box::new(rebuilt));
+                        }
+                        *e = rebuilt;
+                        return;
+                    }
+                } else {
+                    args[i] = Core::Unit;
+                    args.extend(shape.free);
+                    **head = Core::Global(GlobalId(name.to_string()), classes);
+                    t.fire(Rule::SpecialiseArgument);
+                }
             }
-            rewrite_sites(head, callee, i, key, name, local_env, tables, shapes, t);
+            rewrite_sites(head, callee, i, key, name, local_env, tables, shapes, fresh, t);
         }
         _ => {}
     }
     for child in child_slots(e) {
-        rewrite_sites(child, callee, i, key, name, local_env, tables, shapes, t);
+        rewrite_sites(child, callee, i, key, name, local_env, tables, shapes, fresh, t);
     }
 }
 
@@ -5326,24 +5714,60 @@ fn close_lambdas(e: &mut Core, arity: &HashMap<String, usize>) {
 /// is then the inliner's to take.
 fn known_closure_call(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
     let Core::App(head, args) = &*e else { return false };
-    let lam = match &**head {
-        Core::Var(l) => match scope.lams.get(l) { Some(lam) => lam.clone(), None => return false },
+    let resolved_head: Core = match &**head {
+        Core::Var(l) => match scope.lams.get(&scope.root_of(*l)) {
+            Some(lam) => lam.clone(),
+            None => return false,
+        },
         Core::Lam { .. } => (**head).clone(),
+        Core::Proj(inner, field) if field.access.is_none() && !field.mutable => {
+            let record = match &**inner {
+                Core::Var(v) => match scope.ctor_of(*v) {
+                    Some(r) => r.clone(),
+                    None => return false,
+                },
+                other => match static_record_of(other, tables) {
+                    Some(r) => r,
+                    None => (**inner).clone(),
+                },
+            };
+            let Core::App(ctor_head, ctor_args) = &record else { return false };
+            let Core::Ctor(id, _) = &**ctor_head else { return false };
+            let Some((_, arity)) = tables.ctors.get(&id.0).copied() else { return false };
+            if arity != ctor_args.len() || field.slot >= arity {
+                return false;
+            }
+            ctor_args[field.slot].clone()
+        }
         _ => return false,
     };
-    let Core::Lam { fn_id, env, classes } = lam else { return false };
-    if !env.iter().all(capture_value) {
-        return false;
+    match resolved_head {
+        Core::Lam { fn_id, env, classes } => {
+            if !env.iter().all(capture_value) {
+                return false;
+            }
+            let Some(arity) = tables.arity.get(&fn_id.0).copied() else { return false };
+            if arity != env.len() + args.len() || args.is_empty() {
+                return false;
+            }
+            let Core::App(_, args) = e else { unreachable!() };
+            let mut all = env;
+            all.extend(std::mem::take(args));
+            *e = Core::App(Box::new(Core::Global(fn_id, classes)), all);
+            true
+        }
+        Core::Global(fn_id, classes) if matches!(&**head, Core::Proj(..)) => {
+            let Some(arity) = tables.arity.get(&fn_id.0).copied() else { return false };
+            if arity != args.len() || args.is_empty() {
+                return false;
+            }
+            let Core::App(_, args) = e else { unreachable!() };
+            let all = std::mem::take(args);
+            *e = Core::App(Box::new(Core::Global(fn_id, classes)), all);
+            true
+        }
+        _ => false,
     }
-    let Some(arity) = tables.arity.get(&fn_id.0).copied() else { return false };
-    if arity != env.len() + args.len() || args.is_empty() {
-        return false;
-    }
-    let Core::App(_, args) = e else { unreachable!() };
-    let mut all = env;
-    all.extend(std::mem::take(args));
-    *e = Core::App(Box::new(Core::Global(fn_id, classes)), all);
-    true
 }
 
 /// Whether a unit is a hoisted lambda (`M.f.lam3`, `M.f.lam3@RO`).
@@ -6001,8 +6425,13 @@ fn spec_clone(src: &FnDef, name: String, i: usize, value: Core, fresh: &mut Fres
     }
     let shift = |k: usize| if k > i { k - 1 } else { k };
     out.meta.linear = out.meta.linear.iter().filter(|(k, _)| *k != i).map(|(k, m)| (shift(*k), *m)).collect();
+    out.meta.unique_params = out.meta.unique_params.iter().filter(|k| **k != i).map(|k| shift(*k)).collect();
+    out.meta.immortal_params = out.meta.immortal_params.iter().filter(|k| **k != i).map(|k| shift(*k)).collect();
     out.meta.pure_arrows = out.meta.pure_arrows.iter().filter(|k| **k != i).map(|k| shift(*k)).collect();
     out.meta.dicts = out.meta.dicts.iter().filter(|(k, _)| *k != i).map(|(k, c)| (shift(*k), c.clone())).collect();
+    if i < out.meta.contract.params.len() {
+        out.meta.contract.params.remove(i);
+    }
     if let Some(projection) = fresh.projection.as_deref_mut() {
         for j in 0..src.params.len() {
             renames.insert(LocalId(j), if j == i { bound } else { LocalId(shift(j)) });
@@ -6192,6 +6621,17 @@ pub(crate) fn simplify_with_foreign_and_projection(
             }
             pass(&mut body, &mut scope, &tables, &classes, &occ, opts, &mut fresh, &mut ticks);
             f.body = body;
+        }
+        if opts.specialise_arguments {
+            let devirt = crate::lambda_set::devirtualize(program, &mut fresh.local);
+            if devirt > 0 {
+                ticks.closure_calls += devirt;
+                ticks.ticks += devirt;
+                ticks.changed = true;
+            }
+        }
+        if strip_dead_ev_checks(program, foreign) {
+            ticks.changed = true;
         }
         report.iterations += 1;
         if !ticks.changed {
@@ -6512,9 +6952,13 @@ fn code_size(e: &Core, tables: &Tables) -> usize {
             5 + code_size(condition, tables) + code_size(&then.body, tables) + code_size(&otherwise.body, tables)
         }
         // A load.
-        Core::Proj(inner, _) | Core::DictProj(inner, ..) | Core::Demand(inner, _) => {
+        Core::Proj(inner, _)
+        | Core::DictProj(inner, ..)
+        | Core::ClosureEnv { closure: inner, .. }
+        | Core::Demand(inner, _) => {
             1 + code_size(inner, tables)
         }
+        Core::ClosureIs { closure: inner, .. } => 2 + code_size(inner, tables),
         Core::InstDict(..) | Core::Reuse { .. } => 5 + child_slots_imm(e).into_iter().map(|c| code_size(c, tables)).sum::<usize>(),
         // The remaining nodes are effects whose own instruction sequence is
         // one unit plus what they carry: a count operation is an atomic on
@@ -7186,6 +7630,10 @@ fn collect_refs(
             values.insert(g.0.clone());
             edges.push(g.0.clone());
         }
+        Core::ClosureIs { fn_id, .. } => {
+            values.insert(fn_id.0.clone());
+            edges.push(fn_id.0.clone());
+        }
         Core::App(head, args) => {
             match &**head {
                 Core::Global(g, _) if !quoted && arity.get(&g.0) == Some(&args.len()) => {
@@ -7283,7 +7731,10 @@ fn unfold_body(
         // A constructor with no fields is a static block, so a copy of it is
         // a constant. One with fields allocates per copy.
         Core::Ctor(id, _) => tables.ctors.get(&id.0).is_some_and(|(_, fields)| *fields == 0),
-        Core::Proj(inner, _) | Core::DictProj(inner, ..) => value(inner, shape),
+        Core::Proj(inner, _)
+        | Core::DictProj(inner, ..)
+        | Core::ClosureIs { closure: inner, .. }
+        | Core::ClosureEnv { closure: inner, .. } => value(inner, shape),
         Core::Let(_, _, bound, body) => value(bound, shape) && value(body, shape),
         Core::App(head, args) => match &**head {
             Core::Prim(crate::core::PrimOp::Value(op)) if op.is_effectful() => false,
@@ -7900,7 +8351,12 @@ fn rename_binders_scoped(
             rename(x, renames);
             rename_binders_scoped(v, renames, fresh, joins);
         }
-        Core::BoxGet(d, _) | Core::BoxClear(d, _) | Core::Demand(d, _) | Core::Proj(d, _) => {
+        Core::BoxGet(d, _)
+        | Core::BoxClear(d, _)
+        | Core::Demand(d, _)
+        | Core::Proj(d, _)
+        | Core::ClosureIs { closure: d, .. }
+        | Core::ClosureEnv { closure: d, .. } => {
             rename_binders_scoped(d, renames, fresh, joins);
         }
         Core::DictProj(d, ..) => rename_binders_scoped(d, renames, fresh, joins),
@@ -8320,6 +8776,7 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
             dicts: f.meta.dicts.iter().filter_map(|(i, c)| map_idx(*i).map(|j| (j, c.clone()))).collect(),
             pure: f.meta.pure,
             prim_body: false,
+            ev_noinline: f.meta.ev_noinline,
             contract: crate::core::FnContract {
                 params: {
                     let mut ps = Vec::with_capacity(arity - 1 + k);
@@ -8673,7 +9130,7 @@ fn unit_mentions(e: &Core, out: &mut Vec<String>) {
         // constructor, and a reuse allocates the constructor it names.
         Core::ConstString { ctor, .. } | Core::Reuse { ctor, .. } => out.push(ctor.0.clone()),
         Core::Foreign(name) => out.push(name.clone()),
-        Core::Lam { fn_id, .. } => out.push(fn_id.0.clone()),
+        Core::Lam { fn_id, .. } | Core::ClosureIs { fn_id, .. } => out.push(fn_id.0.clone()),
         Core::App(h, args) => {
             unit_mentions(h, out);
             for a in args {
@@ -8695,6 +9152,235 @@ fn unit_mentions(e: &Core, out: &mut Vec<String>) {
     for k in child_slots_imm(e) {
         unit_mentions(k, out);
     }
+}
+
+/// Eliminate `evIsYielding` bubble guards around expressions that cannot
+/// yield after specialization (e.g., `SeqResult.bind` / `SeqOption.bind`
+/// specialized to a pure continuation), and restore inlining on functions
+/// whose compiler-synthesized `ev_noinline` is no longer needed.
+fn strip_dead_ev_checks(program: &mut Program, foreign: &[FnDef]) -> bool {
+    let mut defined: HashSet<String> = HashSet::new();
+    for f in program.fns.iter().chain(foreign.iter()) {
+        defined.insert(f.id.0.clone());
+    }
+    let mut may_yield: HashSet<String> = HashSet::new();
+    let mut edges: Vec<(String, Vec<String>)> = Vec::new();
+    for f in program.fns.iter().chain(foreign.iter()) {
+        if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
+            continue;
+        }
+        let mut direct = false;
+        let mut callees = Vec::new();
+        collect_yield_info(&f.body, &defined, &mut direct, &mut callees);
+        if direct {
+            may_yield.insert(f.id.0.clone());
+        } else if !callees.is_empty() {
+            edges.push((f.id.0.clone(), callees));
+        }
+    }
+    loop {
+        let mut grew = false;
+        for (name, callees) in &edges {
+            if !may_yield.contains(name) && callees.iter().any(|c| may_yield.contains(c)) {
+                may_yield.insert(name.clone());
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+
+    let mut changed = false;
+    for f in program.fns.iter_mut() {
+        if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
+            continue;
+        }
+        if strip_yield_guards_in(&mut f.body, &may_yield, &defined) {
+            changed = true;
+        }
+        if f.meta.ev_noinline && !core_has_ev_or_bubble(&f.body) {
+            f.meta.ev_noinline = false;
+            f.hints.inline = None;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn collect_yield_info(
+    e: &Core,
+    defined: &HashSet<String>,
+    direct: &mut bool,
+    callees: &mut Vec<String>,
+) {
+    match e {
+        Core::Prim(PrimOp::Ev { op, .. }) if *op != crate::core::EvOp::IsYielding => {
+            *direct = true;
+            return;
+        }
+        Core::EvAllocEntry | Core::Demand(..) | Core::Foreign(_) => {
+            *direct = true;
+            return;
+        }
+        Core::App(head, args) => {
+            match head.as_ref() {
+                Core::Global(g, _) => {
+                    if defined.contains(&g.0) {
+                        callees.push(g.0.clone());
+                    } else {
+                        *direct = true;
+                    }
+                }
+                Core::Prim(PrimOp::Ev { op, .. }) if *op != crate::core::EvOp::IsYielding => {
+                    *direct = true;
+                }
+                Core::Prim(_) | Core::Ctor(..) => {}
+                other => {
+                    *direct = true;
+                    collect_yield_info(other, defined, direct, callees);
+                }
+            }
+            for a in args {
+                collect_yield_info(a, defined, direct, callees);
+            }
+            return;
+        }
+        Core::Quote { holes, body, .. } => {
+            for h in holes {
+                collect_yield_info(h, defined, direct, callees);
+            }
+            if let Some(b) = body {
+                collect_yield_info(b, defined, direct, callees);
+            }
+            return;
+        }
+        _ => {}
+    }
+    for k in child_slots_imm(e) {
+        collect_yield_info(k, defined, direct, callees);
+    }
+}
+
+fn expr_may_yield(e: &Core, may_yield: &HashSet<String>, defined: &HashSet<String>) -> bool {
+    match e {
+        Core::Prim(PrimOp::Ev { op, .. }) if *op != crate::core::EvOp::IsYielding => return true,
+        Core::EvAllocEntry | Core::Demand(..) | Core::Foreign(_) => return true,
+        Core::App(head, args) => {
+            let head_yields = match head.as_ref() {
+                Core::Global(g, _) => !defined.contains(&g.0) || may_yield.contains(&g.0),
+                Core::Prim(PrimOp::Ev { op, .. }) => *op != crate::core::EvOp::IsYielding,
+                Core::Prim(_) | Core::Ctor(..) => false,
+                _ => true,
+            };
+            if head_yields {
+                return true;
+            }
+            return args.iter().any(|a| expr_may_yield(a, may_yield, defined));
+        }
+        Core::Quote { holes, body, .. } => {
+            return holes.iter().any(|h| expr_may_yield(h, may_yield, defined))
+                || body
+                    .as_deref()
+                    .is_some_and(|b| expr_may_yield(b, may_yield, defined));
+        }
+        _ => {}
+    }
+    child_slots_imm(e)
+        .into_iter()
+        .any(|k| expr_may_yield(k, may_yield, defined))
+}
+
+fn is_ev_is_yielding_call(e: &Core) -> bool {
+    matches!(
+        e,
+        Core::App(head, _)
+            if matches!(
+                head.as_ref(),
+                Core::Prim(PrimOp::Ev {
+                    op: crate::core::EvOp::IsYielding,
+                    ..
+                })
+            )
+    )
+}
+
+fn strip_yield_guards_in(
+    e: &mut Core,
+    may_yield: &HashSet<String>,
+    defined: &HashSet<String>,
+) -> bool {
+    let mut changed = false;
+    match e {
+        Core::App(head, args) => {
+            if strip_yield_guards_in(head, may_yield, defined) {
+                changed = true;
+            }
+            for a in args {
+                if strip_yield_guards_in(a, may_yield, defined) {
+                    changed = true;
+                }
+            }
+        }
+        Core::Quote { holes, body, .. } => {
+            for h in holes {
+                if strip_yield_guards_in(h, may_yield, defined) {
+                    changed = true;
+                }
+            }
+            if let Some(b) = body {
+                if strip_yield_guards_in(b, may_yield, defined) {
+                    changed = true;
+                }
+            }
+        }
+        _ => {
+            for k in child_slots(e) {
+                if strip_yield_guards_in(k, may_yield, defined) {
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    if let Core::Let(r, _, rhs, body) = e {
+        let can_strip = matches!(
+            body.as_ref(),
+            Core::If(cond, then_b, _)
+                if is_ev_is_yielding_call(cond)
+                    && matches!(then_b.body.as_ref(), Core::Bubble | Core::Zero(_))
+        ) && !expr_may_yield(rhs, may_yield, defined);
+        if can_strip {
+            let r_id = *r;
+            let else_body = match std::mem::replace(body.as_mut(), Core::Unit) {
+                Core::If(_, _, else_b) => else_b.body,
+                _ => unreachable!(),
+            };
+            if matches!(else_body.as_ref(), Core::Var(r2) if *r2 == r_id) {
+                let rhs_val = std::mem::replace(rhs.as_mut(), Core::Unit);
+                *e = rhs_val;
+            } else {
+                *body = else_body;
+            }
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn core_has_ev_or_bubble(e: &Core) -> bool {
+    match e {
+        Core::Prim(PrimOp::Ev { .. }) | Core::EvAllocEntry | Core::Bubble => return true,
+        Core::App(head, args) => {
+            return core_has_ev_or_bubble(head) || args.iter().any(core_has_ev_or_bubble);
+        }
+        Core::Quote { holes, body, .. } => {
+            return holes.iter().any(core_has_ev_or_bubble)
+                || body.as_deref().is_some_and(core_has_ev_or_bubble);
+        }
+        _ => {}
+    }
+    child_slots_imm(e).into_iter().any(core_has_ev_or_bubble)
 }
 
 #[cfg(test)]

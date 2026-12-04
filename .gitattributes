@@ -12,3 +12,6 @@ bootstrap/repros/byte-fields-parent-qualified/*.log -whitespace
 bootstrap/repros/uuid-parent-qualified/*.log -whitespace
 bootstrap/repros/json-parent-v2-failures/*.log -whitespace
 bootstrap/repros/json-parent-qualified/*.log -whitespace
+
+# Conflict-free canonical 3-way set merge for object root tables (enable via tooling/setup-git-drivers.sh).
+compiler/pins/*-roots.json merge=cinch-roots

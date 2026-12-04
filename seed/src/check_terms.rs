@@ -39,6 +39,18 @@ enum Stuck {
     Timeout,
 }
 
+/// Intermediate result of eliminating a `Bisim` proof via observation
+/// projections (`.obs`), `force`, and pure observation arguments.
+enum ProofElim {
+    Prop(PTerm),
+    Later(PTerm),
+    ObsFun {
+        lhs: ITerm,
+        rhs: ITerm,
+        obs_ty: Ty,
+    },
+}
+
 /// The baked measure shape a `decide` operand computes through the
 /// compiler's own vocabulary (never source a shadowing module could lie
 /// with): a byte buffer's size or a list spine's element count.
@@ -109,6 +121,7 @@ fn idx_ground(t: &Ty) -> bool {
             PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) => {
                 matches!(a.normalize(), ITerm::Num(_)) && matches!(b.normalize(), ITerm::Num(_))
             }
+            PTerm::Bisim(_, _, _) => false,
             PTerm::Pred(_, a) => matches!(a.normalize(), ITerm::Num(_)),
             PTerm::Not(q) => idx_ground(&Ty::Prp(q)),
             PTerm::And(a, b) | PTerm::Or(a, b) => {
@@ -3418,15 +3431,21 @@ impl Checker {
             self.check_subsume(env, argument, &actual, expected)?;
             let actual = self.uni.zonk(&actual);
             let reading = self.idx_of_term(argument, env).ok();
-            let live_observation = index_required && reading.as_ref()
-                .is_some_and(|reading| self.ev_index_observes_bytes(reading, env));
+            let live_observation = index_required
+                && self.codata_observations(&actual).is_none()
+                && reading.as_ref()
+                    .is_some_and(|reading| self.ev_index_observes_bytes(reading, env));
             let refinement = self.refine_view(&actual)
                 .filter(|r| r.base.is_some() && (!self.fact_term_ok(env, argument) || live_observation));
             let refinement = match refinement {
                 Some(refinement) => refinement,
                 None if live_observation => RefineView { base: Some(actual),
                     pred: PTerm::Lit(true), binder: "$it".to_owned() },
-                None => return Ok((checked, reading)),
+                None => {
+                    let reading = reading
+                        .or_else(|| self.checked_term_index(argument, env, Some(&expected_z)).ok());
+                    return Ok((checked, reading));
+                }
             };
             (checked, refinement)
         };
@@ -6883,6 +6902,10 @@ impl Checker {
     }
 
     fn term_index_input(&self, term: &ast::Term, env: &Env) -> Result<ast::Type> {
+        self.term_index_input_with(term, env, &[])
+    }
+
+    fn term_index_input_with(&self, term: &ast::Term, env: &Env, lambda_bound: &[String]) -> Result<ast::Type> {
         let span = term.span();
         Ok(match term {
             ast::Term::Var(path) if path.quals.is_empty() => ast::Type::Var(path.name.clone(), span),
@@ -6902,7 +6925,7 @@ impl Checker {
                 None => return Err(Error::at(span, "this expression cannot appear in a dependent type")),
             },
             ast::Term::Ann(body, annotation, _) => {
-                ast::Type::IndexAnnotated(Box::new(self.term_index_input(body, env)?), Box::new(annotation.clone()), span)
+                ast::Type::IndexAnnotated(Box::new(self.term_index_input_with(body, env, lambda_bound)?), Box::new(annotation.clone()), span)
             }
             ast::Term::App(head, args, _) => {
                 if let ast::Term::Var(path) = &**head {
@@ -6911,8 +6934,16 @@ impl Checker {
                             "+" => Some(IdxOp::Add), "-" => Some(IdxOp::Sub), "*" => Some(IdxOp::Mul), _ => None,
                         };
                         if let Some(operation) = operation {
-                            let (index, carrier) = self.runtime_arithmetic_index(term, args, env, operation, span)?;
-                            return Ok(ast::Type::IndexOperand(Box::new(index), Box::new(carrier), span));
+                            match self.runtime_arithmetic_index(term, args, env, operation, span) {
+                                Ok((index, carrier)) => {
+                                    return Ok(ast::Type::IndexOperand(Box::new(index), Box::new(carrier), span));
+                                }
+                                Err(_) if !lambda_bound.is_empty() => {
+                                    // Inside an index lambda, fall through to type-level arithmetic
+                                    // so `conv_idx_expected` checks it with the lambda parameter's carrier.
+                                }
+                                Err(err) => return Err(err),
+                            }
                         }
                     }
                 }
@@ -6921,19 +6952,29 @@ impl Checker {
                 if matches!(&**head, ast::Term::Var(path) if path.quals.is_empty()
                     && matches!(path.name.text.as_str(), "copyOut" | "borrow" | "mutBorrow" | "unrefine"))
                     && args.len() == 1 {
-                    return self.term_index_input(&args[0], env);
+                    return self.term_index_input_with(&args[0], env, lambda_bound);
                 }
-                let mut input = self.term_index_input(head, env)?;
+                let mut input = self.term_index_input_with(head, env, lambda_bound)?;
                 for arg in args {
-                    input = ast::Type::App(Box::new(input), Box::new(self.term_index_input(arg, env)?), span);
+                    input = ast::Type::App(Box::new(input), Box::new(self.term_index_input_with(arg, env, lambda_bound)?), span);
                 }
                 input
             }
+            ast::Term::Proj(base, field, _) => {
+                ast::Type::Proj(Box::new(self.term_index_input_with(base, env, lambda_bound)?), field.clone(), span)
+            }
             ast::Term::Lam(patterns, body, _) => {
-                let mut input = self.term_index_input(body, env)?;
-                for pattern in patterns.iter().rev() {
+                let mut inner_bound = lambda_bound.to_vec();
+                for pattern in patterns {
                     let ast::Pat::Var(name, _) = pattern else {
                         return Err(Error::at(pattern.span(), "an index-level lambda binds plain names"));
+                    };
+                    inner_bound.push(name.text.clone());
+                }
+                let mut input = self.term_index_input_with(body, env, &inner_bound)?;
+                for pattern in patterns.iter().rev() {
+                    let ast::Pat::Var(name, _) = pattern else {
+                        unreachable!()
                     };
                     input = ast::Type::Lam(name.clone(), Box::new(input), span);
                 }
@@ -7073,11 +7114,43 @@ impl Checker {
                         return self.checked_term_index(t, env, None);
                     }
                 }
+                if let ast::Term::Var(p) = &**f {
+                    if p.quals.is_empty()
+                        && p.name.text == "force"
+                        && env.lookup_name(&p.name).is_none()
+                        && args.len() == 1
+                    {
+                        return Ok(ITerm::Force(Box::new(self.idx_of_term(&args[0], env)?)));
+                    }
+                    if p.quals.is_empty()
+                        && p.name.text == "delay"
+                        && env.lookup_name(&p.name).is_none()
+                        && args.len() == 1
+                    {
+                        if let ast::Term::Lam(pats, body, _) = &args[0] {
+                            if pats.len() == 1 && matches!(pats[0], ast::Pat::Unit(_) | ast::Pat::Wild(_)) {
+                                return Ok(ITerm::Delay(Box::new(self.idx_of_term(body, env)?)));
+                            }
+                        }
+                    }
+                }
                 let mut out = Vec::new();
                 for a in args {
                     out.push(self.idx_of_term(a, env)?);
                 }
                 ITerm::App(Box::new(self.idx_of_term(f, env)?), out)
+            }
+            ast::Term::Proj(base, field, _) => {
+                ITerm::Proj(Box::new(self.idx_of_term(base, env)?), field.text.clone().into())
+            }
+            ast::Term::Record(path, fields, _) if self.is_codata_path(path) => {
+                let info = self.lookup_type(&path.parts())?;
+                let id = format!("{}.{}", info.module, info.name);
+                let mut out = Vec::with_capacity(fields.len());
+                for (fname, fval) in fields {
+                    out.push((fname.text.clone().into(), self.idx_of_term(fval, env)?));
+                }
+                ITerm::Codata(id.into(), out)
             }
             other => {
                 return Err(Error::at(
@@ -7395,6 +7468,30 @@ impl Checker {
                 }
                 let v = self.resolve_var(p, p.span())?;
                 self.check_proof_former(&v, p.span())?;
+                if matches!(v.kind, ValueKind::ProofCtor) {
+                    if v.name == "refl" && matches!(self.reduce_prop(prop), PTerm::Bisim(..)) {
+                        return Err(Error::at(
+                            term.span(),
+                            "`refl` proves identity equality `Eq`, not coinductive `Bisim`; use `bisim-refl` or a `Bisim { ... }` proof",
+                        ));
+                    }
+                    if v.name == "bisim-refl" {
+                        let reduced = self.reduce_prop(prop);
+                        let PTerm::Bisim(_, a, b) = reduced else {
+                            return Err(Error::at(
+                                term.span(),
+                                crate::diagnostic!("`bisim-refl` proves a coinductive equality `Bisim x x`, not `{}`", prop),
+                            ));
+                        };
+                        self.uni.unify_idx(&a, &b).map_err(|m| {
+                            Error::at(
+                                term.span(),
+                                format!("{m}: `bisim-refl` requires definitionally equal operands, not `Bisim {a} {b}`"),
+                            )
+                        })?;
+                        return Ok(ECore::Unit);
+                    }
+                }
                 let (t, context, _, ptys) = self.instantiate_at(&v.scheme);
                 for constraint in &context { self.new_context_want(constraint, p.span(), env); }
                 let t = self.uni.zonk(&t);
@@ -7431,13 +7528,32 @@ impl Checker {
                     )),
                 }
             }
+            ast::Term::Record(path, fields, span) if path.parts() == ["Bisim"] => {
+                self.check_bisim_intro(env, fields, prop, *span)
+            }
+            ast::Term::Proj(_, _, _) => {
+                self.check_bisim_elim(env, term, prop)
+            }
             ast::Term::App(f, args, span) => {
+                if let ast::Term::Proj(..) = &**f {
+                    return self.check_bisim_elim(env, term, prop);
+                }
+                if let ast::Term::Var(p) = &**f {
+                    if p.quals.is_empty()
+                        && p.name.text == "force"
+                        && env.lookup_name(&p.name).is_none()
+                        && args.len() == 1
+                        && self.lookup_value(None, "force").is_err()
+                    {
+                        return self.check_bisim_elim(env, term, prop);
+                    }
+                }
                 let p = match &**f {
                     ast::Term::Var(p) => p,
                     other => {
                         return Err(Error::at(
                             other.span(),
-                            "a proof term is `refl`, `congr [f] e`, a `case` on the induction variable, or the name of evidence",
+                            "a proof term is `refl`, `congr [f] e`, `Bisim { ... }`, a `case` on the induction variable, or the name of evidence",
                         ))
                     }
                 };
@@ -7446,7 +7562,7 @@ impl Checker {
                 } else if p.quals.is_empty() {
                     return Err(Error::at(
                         *span,
-                        "a proof term is `refl`, `congr [f] e`, a `case` on the induction variable, or the name of evidence",
+                        "a proof term is `refl`, `congr [f] e`, `Bisim { ... }`, a `case` on the induction variable, or the name of evidence",
                     ));
                 } else {
                     self.resolve_var(p, p.span())?
@@ -7553,6 +7669,39 @@ impl Checker {
                             let c1 = self.check_proof(env, &args[0], &PTerm::Eq(a, Box::new(b.clone())))?;
                             let c2 = self.check_proof(env, &args[1], &PTerm::Eq(Box::new(b), c))?;
                             return Ok(app_spine(ECore::Unit, vec![c1, c2]));
+                        }
+                        ("bisim-sym", 1) => {
+                            let reduced = self.reduce_prop(prop);
+                            let PTerm::Bisim(ty, a, b) = reduced else {
+                                return Err(Error::at(
+                                    *span,
+                                    crate::diagnostic!("`bisim-sym` proves a coinductive equality `Bisim a b`, not `{}`", prop),
+                                ));
+                            };
+                            return self.check_proof(env, &args[0], &PTerm::Bisim(ty, b, a));
+                        }
+                        ("bisim-trans", 2) => {
+                            let reduced = self.reduce_prop(prop);
+                            let PTerm::Bisim(ty, a, c) = reduced else {
+                                return Err(Error::at(
+                                    *span,
+                                    crate::diagnostic!("`bisim-trans` proves a coinductive equality `Bisim a c`, not `{}`", prop),
+                                ));
+                            };
+                            let b = self.uni.fresh_idx_term();
+                            let c1 = self.check_proof(env, &args[0], &PTerm::Bisim(ty.clone(), a, Box::new(b.clone())))?;
+                            let c2 = self.check_proof(env, &args[1], &PTerm::Bisim(ty, Box::new(b), c))?;
+                            return Ok(app_spine(ECore::Unit, vec![c1, c2]));
+                        }
+                        ("eq-to-bisim", 1) => {
+                            let reduced = self.reduce_prop(prop);
+                            let PTerm::Bisim(_, a, b) = reduced else {
+                                return Err(Error::at(
+                                    *span,
+                                    crate::diagnostic!("`eq-to-bisim` proves a coinductive equality `Bisim a b`, not `{}`", prop),
+                                ));
+                            };
+                            return self.check_proof(env, &args[0], &PTerm::Eq(a, b));
                         }
                         ("subst", 2) => {
                             let a_meta = self.uni.fresh_idx_term();
@@ -7705,6 +7854,20 @@ impl Checker {
                     )),
                 }
             }
+            ast::Term::If { cond, then, els, span, .. } => {
+                self.in_erased_proof(*span, |checker| {
+                    let (cond_core, cond_ty) = checker.infer(env, cond)?;
+                    checker.uni.unify(&cond_ty, &Ty::Bool).map_err(|m| Error::at(cond.span(), m))?;
+                    checker.pending_erasure_checks.push((checker.current_module.clone(), cond.span(), cond_core.clone()));
+                    let then_core = checker.check_proof(env, then, prop)?;
+                    let els_core = checker.check_proof(env, els, prop)?;
+                    Ok(ECore::If(
+                        Box::new(cond_core),
+                        CBranch::new(then_core),
+                        CBranch::new(els_core),
+                    ))
+                })
+            }
             ast::Term::Case(scrut, alts, span) => {
                 self.in_erased_proof(*span, |checker| {
                     let (scrut_core, scrut_ty, reading) = checker.infer_scrutinee(env, scrut)?;
@@ -7716,7 +7879,497 @@ impl Checker {
             }
             other => Err(Error::at(
                 other.span(),
-                "a proof term is `refl`, `congr [f] e`, a `case` on the induction variable, or the name of evidence",
+                "a proof term is `refl`, `congr [f] e`, `Bisim { ... }`, a `case` on the induction variable, or the name of evidence",
+            )),
+        }
+    }
+
+    /// Check `Bisim { obs1 = p1, obs2 = p2, ... }` against `Bisim lhs rhs`.
+    /// Each non-erased observation of the codata type is checked against its
+    /// corresponding relational obligation:
+    /// - `obs :: Later D` (where `D` is codata): `delay (\() -> body)` proving `Bisim (force lhs.obs) (force rhs.obs)`
+    /// - `obs :: Later T` (non-codata): `delay (\() -> body)` proving `Eq (force lhs.obs) (force rhs.obs)`
+    /// - `obs :: D` (unwrapped codata): `Bisim lhs.obs rhs.obs`
+    /// - `obs :: A -> Ret` (pure arrow): `\x -> ...` binding `x :: A` and checking `Ret`
+    /// - `obs :: T` (ordinary observation): `Eq lhs.obs rhs.obs`
+    fn check_bisim_intro(
+        &mut self,
+        env: &mut Env,
+        fields: &[(ast::Name, ast::Term)],
+        prop: &PTerm,
+        span: ast::Span,
+    ) -> Result<ECore> {
+        let reduced = self.reduce_prop(prop);
+        let PTerm::Bisim(codata_ty, lhs, rhs) = reduced else {
+            return Err(Error::at(
+                span,
+                crate::diagnostic!("`Bisim {{ ... }}` proves a coinductive equality `Bisim x y`, not `{}`", prop),
+            ));
+        };
+        let codata_ty = self.uni.zonk(&codata_ty);
+        let Some((info, obs_list)) = self.codata_observations(&codata_ty) else {
+            return Err(Error::at(
+                span,
+                crate::diagnostic!("`Bisim` requires a `codata` type carrier, not `{}`", codata_ty),
+            ));
+        };
+        let mut seen: Vec<&str> = Vec::new();
+        for (fname, _) in fields {
+            if !obs_list.iter().any(|(n, _, _)| n == &fname.text) {
+                return Err(Error::at(
+                    fname.span,
+                    format!("codata type `{}` has no observation `{}`", info.name, fname.text),
+                ));
+            }
+            if seen.contains(&fname.text.as_str()) {
+                return Err(Error::at(
+                    fname.span,
+                    format!("duplicate observation `{}` in `Bisim` proof", fname.text),
+                ));
+            }
+            seen.push(&fname.text);
+        }
+        let mut cores = Vec::new();
+        for (obs_name, obs_ty, is_erased) in obs_list {
+            if is_erased {
+                continue;
+            }
+            let Some((fname, fval)) = fields.iter().find(|(n, _)| n.text == obs_name) else {
+                return Err(Error::at(
+                    span,
+                    format!("missing observation `{obs_name}` in `Bisim` proof for `{}`", info.name),
+                ));
+            };
+            let lhs_obs = self.reduce_idx(&ITerm::Proj(lhs.clone(), obs_name.clone().into()));
+            let rhs_obs = self.reduce_idx(&ITerm::Proj(rhs.clone(), obs_name.clone().into()));
+            let c = self.check_bisim_obs_proof(env, fval, &obs_name, &obs_ty, lhs_obs, rhs_obs, fname.span)?;
+            cores.push(c);
+        }
+        Ok(if cores.is_empty() { ECore::Unit } else { app_spine(ECore::Unit, cores) })
+    }
+
+    fn check_bisim_obs_proof(
+        &mut self,
+        env: &mut Env,
+        term: &ast::Term,
+        obs_name: &str,
+        obs_ty: &Ty,
+        lhs_obs: ITerm,
+        rhs_obs: ITerm,
+        span: ast::Span,
+    ) -> Result<ECore> {
+        let obs_ty = self.uni.zonk(obs_ty);
+        match obs_ty {
+            Ty::Later { inner, .. } => {
+                let bound_names: Vec<String> = env.locals.iter().map(|(n, _, _)| n.clone()).collect();
+                let Some(body) = self.strip_delay_thunk(term, &bound_names) else {
+                    return Err(Error::at(
+                        term.span(),
+                        format!(
+                            "observation `{obs_name}` is guarded by `Later`: wrap its bisimulation step in `delay (\\() -> ...)`"
+                        ),
+                    ));
+                };
+                let lhs_f = self.reduce_idx(&ITerm::Force(Box::new(lhs_obs)));
+                let rhs_f = self.reduce_idx(&ITerm::Force(Box::new(rhs_obs)));
+                let inner_z = self.uni.zonk(&inner);
+                let goal = if self.codata_observations(&inner_z).is_some() {
+                    PTerm::Bisim(Box::new(inner_z), Box::new(lhs_f), Box::new(rhs_f))
+                } else {
+                    PTerm::Eq(Box::new(lhs_f), Box::new(rhs_f))
+                };
+                self.check_proof(env, body, &goal)
+            }
+            Ty::Fun(dom, _, eff, cod) if eff.is_pure() && matches!(term, ast::Term::Lam(..)) => {
+                let ast::Term::Lam(pats, body, lspan) = term else { unreachable!() };
+                let Some((first, rest)) = pats.split_first() else {
+                    return Err(Error::at(*lspan, "empty lambda in `Bisim` observation proof"));
+                };
+                let arg_name = match first {
+                    ast::Pat::Var(n, _) => n.text.clone(),
+                    ast::Pat::Wild(_) => format!("$obs{}", self.fresh_local().0),
+                    _ => {
+                        return Err(Error::at(
+                            first.span(),
+                            "a `Bisim` observation lambda parameter must be a variable or wildcard",
+                        ))
+                    }
+                };
+                let local = self.fresh_local();
+                let dom_z = self.uni.zonk(&dom);
+                let mut inner_env = env.clone();
+                inner_env.locals.push((arg_name.clone(), local, Scheme::mono(dom_z.clone())));
+                self.local_tys.insert(local, dom_z);
+                let arg_it = ITerm::Var(arg_name.into());
+                let next_lhs = self.reduce_idx(&ITerm::App(Box::new(lhs_obs), vec![arg_it.clone()]));
+                let next_rhs = self.reduce_idx(&ITerm::App(Box::new(rhs_obs), vec![arg_it]));
+                if rest.is_empty() {
+                    self.check_bisim_obs_proof(&mut inner_env, body, obs_name, &cod, next_lhs, next_rhs, span)
+                } else {
+                    let next_lam = ast::Term::Lam(rest.to_vec(), body.clone(), *lspan);
+                    self.check_bisim_obs_proof(&mut inner_env, &next_lam, obs_name, &cod, next_lhs, next_rhs, span)
+                }
+            }
+            Ty::Pi { var, dom, eff, cod, .. } if eff.is_pure() && matches!(term, ast::Term::Lam(..)) => {
+                let ast::Term::Lam(pats, body, lspan) = term else { unreachable!() };
+                let Some((first, rest)) = pats.split_first() else {
+                    return Err(Error::at(*lspan, "empty lambda in `Bisim` observation proof"));
+                };
+                let arg_name = match first {
+                    ast::Pat::Var(n, _) => n.text.clone(),
+                    ast::Pat::Wild(_) => format!("$obs{}", self.fresh_local().0),
+                    _ => {
+                        return Err(Error::at(
+                            first.span(),
+                            "a `Bisim` observation lambda parameter must be a variable or wildcard",
+                        ))
+                    }
+                };
+                let local = self.fresh_local();
+                let dom_z = self.uni.zonk(&dom);
+                let mut inner_env = env.clone();
+                inner_env.locals.push((arg_name.clone(), local, Scheme::mono(dom_z.clone())));
+                self.local_tys.insert(local, dom_z);
+                let arg_it = ITerm::Var(arg_name.into());
+                let next_cod = cod.subst_idx(&var, &arg_it);
+                let next_lhs = self.reduce_idx(&ITerm::App(Box::new(lhs_obs), vec![arg_it.clone()]));
+                let next_rhs = self.reduce_idx(&ITerm::App(Box::new(rhs_obs), vec![arg_it]));
+                if rest.is_empty() {
+                    self.check_bisim_obs_proof(&mut inner_env, body, obs_name, &next_cod, next_lhs, next_rhs, span)
+                } else {
+                    let next_lam = ast::Term::Lam(rest.to_vec(), body.clone(), *lspan);
+                    self.check_bisim_obs_proof(&mut inner_env, &next_lam, obs_name, &next_cod, next_lhs, next_rhs, span)
+                }
+            }
+            Ty::Prp(_) => Ok(ECore::Unit),
+            other if self.codata_observations(&other).is_some() => {
+                let goal = PTerm::Bisim(Box::new(other), Box::new(lhs_obs), Box::new(rhs_obs));
+                self.check_proof(env, term, &goal)
+            }
+            _ => {
+                let goal = PTerm::Eq(Box::new(lhs_obs), Box::new(rhs_obs));
+                self.check_proof(env, term, &goal)
+            }
+        }
+    }
+
+    fn check_bisim_elim(&mut self, env: &mut Env, term: &ast::Term, prop: &PTerm) -> Result<ECore> {
+        let (elim, core) = self.infer_proof_elim(env, term)?;
+        match elim {
+            ProofElim::Prop(q) => {
+                self.unify_prop_reduced(&q, prop).map_err(|m| {
+                    Error::at(
+                        term.span(),
+                        format!(
+                            "{m}: this observation proves `{}`, not `{}`",
+                            self.reduce_prop(&q),
+                            self.reduce_prop(prop)
+                        ),
+                    )
+                })?;
+                Ok(core)
+            }
+            ProofElim::Later(q) => Err(Error::at(
+                term.span(),
+                format!(
+                    "this bisimulation observation is guarded by `Later` (proving `Later ({q})`); apply `force` to unwrap it"
+                ),
+            )),
+            ProofElim::ObsFun { .. } => Err(Error::at(
+                term.span(),
+                "this bisimulation observation is a function; apply it to its argument before projecting or forcing",
+            )),
+        }
+    }
+
+    fn infer_proof_elim(&mut self, env: &mut Env, term: &ast::Term) -> Result<(ProofElim, ECore)> {
+        match term {
+            ast::Term::Ann(e, _, _) => self.infer_proof_elim(env, e),
+            ast::Term::Var(p) => {
+                if p.quals.is_empty() {
+                    if let Some((l, s)) = env.lookup_name(&p.name) {
+                        let (t, _, _) = self.instantiate(&s);
+                        let t = self.uni.zonk(&t);
+                        return match t {
+                            Ty::Prp(q) => {
+                                let q = self
+                                    .proof_value_scopes
+                                    .get(&l)
+                                    .map(|origin| self.proof_in_value_scope(&q, origin, env))
+                                    .unwrap_or(*q);
+                                self.record_ev_use(l, &q, env, term.span());
+                                Ok((ProofElim::Prop(q), ECore::Unit))
+                            }
+                            other => Err(Error::at(
+                                term.span(),
+                                crate::diagnostic!("`{}` has type {}, which is not a proposition", p.name.text, other),
+                            )),
+                        };
+                    }
+                }
+                let v = self.resolve_var(p, p.span())?;
+                self.check_proof_former(&v, p.span())?;
+                let (t, context, _, ptys) = self.instantiate_at(&v.scheme);
+                for constraint in &context {
+                    self.new_context_want(constraint, p.span(), env);
+                }
+                match self.uni.zonk(&t) {
+                    Ty::Prp(q) => {
+                        let target = (v.module.clone(), v.name.clone());
+                        let core = match v.kind {
+                            ValueKind::TopFn => {
+                                if self.logical.contains(&target) {
+                                    self.pending_refs.push(target);
+                                }
+                                self.fn_ref(&v, ptys, p.span())?
+                            }
+                            _ => ECore::Unit,
+                        };
+                        Ok((ProofElim::Prop(*q), core))
+                    }
+                    other => Err(Error::at(
+                        term.span(),
+                        crate::diagnostic!("`{}` has type {}, which is not a proposition", v.name, other),
+                    )),
+                }
+            }
+            ast::Term::Proj(base, field, span) => {
+                let (base_elim, base_core) = self.infer_proof_elim(env, base)?;
+                let ProofElim::Prop(base_prop) = base_elim else {
+                    return Err(Error::at(
+                        *span,
+                        format!("cannot project `.{}` before unwrapping `Later` with `force`", field.text),
+                    ));
+                };
+                let reduced = self.reduce_prop(&base_prop);
+                let PTerm::Bisim(codata_ty, lhs, rhs) = reduced else {
+                    return Err(Error::at(
+                        *span,
+                        crate::diagnostic!(
+                            "cannot project observation `.{}` from `{}` (expected a `Bisim` proof)",
+                            field.text,
+                            base_prop
+                        ),
+                    ));
+                };
+                let codata_ty = self.uni.zonk(&codata_ty);
+                let Some((info, obs_list)) = self.codata_observations(&codata_ty) else {
+                    return Err(Error::at(
+                        *span,
+                        crate::diagnostic!("`Bisim` carrier `{}` is not a `codata` type", codata_ty),
+                    ));
+                };
+                let Some((_, obs_ty, is_erased)) = obs_list.into_iter().find(|(n, _, _)| n == &field.text) else {
+                    return Err(Error::at(
+                        field.span,
+                        format!("codata type `{}` has no observation `{}`", info.name, field.text),
+                    ));
+                };
+                if is_erased {
+                    return Ok((ProofElim::Prop(PTerm::Lit(true)), base_core));
+                }
+                let lhs_obs = self.reduce_idx(&ITerm::Proj(lhs, field.text.clone().into()));
+                let rhs_obs = self.reduce_idx(&ITerm::Proj(rhs, field.text.clone().into()));
+                let obs_ty = self.uni.zonk(&obs_ty);
+                let elim = match obs_ty {
+                    Ty::Later { inner, .. } => {
+                        let lhs_f = self.reduce_idx(&ITerm::Force(Box::new(lhs_obs)));
+                        let rhs_f = self.reduce_idx(&ITerm::Force(Box::new(rhs_obs)));
+                        let inner_z = self.uni.zonk(&inner);
+                        if self.codata_observations(&inner_z).is_some() {
+                            ProofElim::Later(PTerm::Bisim(Box::new(inner_z), Box::new(lhs_f), Box::new(rhs_f)))
+                        } else {
+                            ProofElim::Later(PTerm::Eq(Box::new(lhs_f), Box::new(rhs_f)))
+                        }
+                    }
+                    Ty::Fun(_, _, ref eff, _) | Ty::Pi { ref eff, .. } if eff.is_pure() => {
+                        ProofElim::ObsFun { lhs: lhs_obs, rhs: rhs_obs, obs_ty }
+                    }
+                    other if self.codata_observations(&other).is_some() => {
+                        ProofElim::Prop(PTerm::Bisim(Box::new(other), Box::new(lhs_obs), Box::new(rhs_obs)))
+                    }
+                    _ => ProofElim::Prop(PTerm::Eq(Box::new(lhs_obs), Box::new(rhs_obs))),
+                };
+                Ok((elim, base_core))
+            }
+            ast::Term::App(f, args, span) => {
+                if let ast::Term::Var(p) = &**f {
+                    if p.quals.is_empty()
+                        && p.name.text == "force"
+                        && env.lookup_name(&p.name).is_none()
+                        && args.len() == 1
+                        && self.lookup_value(None, "force").is_err()
+                    {
+                        let (inner_elim, inner_core) = self.infer_proof_elim(env, &args[0])?;
+                        return match inner_elim {
+                            ProofElim::Later(q) => Ok((ProofElim::Prop(q), inner_core)),
+                            ProofElim::Prop(q) => Err(Error::at(
+                                *span,
+                                format!("`force` expects a `Later`-guarded bisimulation observation, not `{q}`"),
+                            )),
+                            ProofElim::ObsFun { .. } => Err(Error::at(
+                                *span,
+                                "`force` expects a `Later`-guarded bisimulation observation, not a function",
+                            )),
+                        };
+                    }
+                }
+                if let ast::Term::Proj(..) = &**f {
+                    let (f_elim, f_core) = self.infer_proof_elim(env, f)?;
+                    let ProofElim::ObsFun { mut lhs, mut rhs, mut obs_ty } = f_elim else {
+                        return Err(Error::at(*span, "this bisimulation observation takes no arguments"));
+                    };
+                    let mut arg_cores = Vec::new();
+                    for a in args {
+                        let z = self.uni.zonk(&obs_ty);
+                        match z {
+                            Ty::Fun(d, _, eff, c) if eff.is_pure() => {
+                                let d = self.uni.zonk(&d);
+                                let core = self.in_erased_proof(a.span(), |checker| checker.check(env, a, &d))?;
+                                self.pending_erasure_checks.push((self.current_module.clone(), a.span(), core.clone()));
+                                arg_cores.push(core);
+                                let a_it = self.checked_term_index(a, env, Some(&d))?;
+                                lhs = self.reduce_idx(&ITerm::App(Box::new(lhs), vec![a_it.clone()]));
+                                rhs = self.reduce_idx(&ITerm::App(Box::new(rhs), vec![a_it]));
+                                obs_ty = *c;
+                            }
+                            Ty::Pi { var, dom: d, eff, cod: c, .. } if eff.is_pure() => {
+                                let d = self.uni.zonk(&d);
+                                let core = self.in_erased_proof(a.span(), |checker| checker.check(env, a, &d))?;
+                                self.pending_erasure_checks.push((self.current_module.clone(), a.span(), core.clone()));
+                                arg_cores.push(core);
+                                let a_it = self.checked_term_index(a, env, Some(&d))?;
+                                lhs = self.reduce_idx(&ITerm::App(Box::new(lhs), vec![a_it.clone()]));
+                                rhs = self.reduce_idx(&ITerm::App(Box::new(rhs), vec![a_it.clone()]));
+                                obs_ty = c.subst_idx(&var, &a_it);
+                            }
+                            other => {
+                                return Err(Error::at(
+                                    a.span(),
+                                    crate::diagnostic!("too many arguments to bisimulation observation ({})", other),
+                                ))
+                            }
+                        }
+                    }
+                    let obs_ty = self.uni.zonk(&obs_ty);
+                    let elim = match obs_ty {
+                        Ty::Later { inner, .. } => {
+                            let lhs_f = self.reduce_idx(&ITerm::Force(Box::new(lhs)));
+                            let rhs_f = self.reduce_idx(&ITerm::Force(Box::new(rhs)));
+                            let inner_z = self.uni.zonk(&inner);
+                            if self.codata_observations(&inner_z).is_some() {
+                                ProofElim::Later(PTerm::Bisim(Box::new(inner_z), Box::new(lhs_f), Box::new(rhs_f)))
+                            } else {
+                                ProofElim::Later(PTerm::Eq(Box::new(lhs_f), Box::new(rhs_f)))
+                            }
+                        }
+                        Ty::Fun(_, _, ref eff, _) | Ty::Pi { ref eff, .. } if eff.is_pure() => {
+                            ProofElim::ObsFun { lhs, rhs, obs_ty }
+                        }
+                        other if self.codata_observations(&other).is_some() => {
+                            ProofElim::Prop(PTerm::Bisim(Box::new(other), Box::new(lhs), Box::new(rhs)))
+                        }
+                        _ => ProofElim::Prop(PTerm::Eq(Box::new(lhs), Box::new(rhs))),
+                    };
+                    let core = if arg_cores.is_empty() { f_core } else { app_spine(f_core, arg_cores) };
+                    return Ok((elim, core));
+                }
+                let ast::Term::Var(p) = &**f else {
+                    return Err(Error::at(*span, "expected a proof term before observation projection"));
+                };
+                let v = self.resolve_var(p, p.span())?;
+                self.check_proof_former(&v, *span)?;
+                if matches!(v.kind, ValueKind::ProofCtor) {
+                    if v.name == "bisim-sym" && args.len() == 1 {
+                        let (inner, core) = self.infer_proof_elim(env, &args[0])?;
+                        let ProofElim::Prop(q) = inner else {
+                            return Err(Error::at(*span, "`bisim-sym` expects a `Bisim` proof"));
+                        };
+                        let PTerm::Bisim(ty, a, b) = self.reduce_prop(&q) else {
+                            return Err(Error::at(*span, format!("`bisim-sym` expects a `Bisim` proof, not `{q}`")));
+                        };
+                        return Ok((ProofElim::Prop(PTerm::Bisim(ty, b, a)), core));
+                    }
+                    if v.name == "bisim-trans" && args.len() == 2 {
+                        let (e1, c1) = self.infer_proof_elim(env, &args[0])?;
+                        let (e2, c2) = self.infer_proof_elim(env, &args[1])?;
+                        let (ProofElim::Prop(q1), ProofElim::Prop(q2)) = (e1, e2) else {
+                            return Err(Error::at(*span, "`bisim-trans` expects two `Bisim` proofs"));
+                        };
+                        let (PTerm::Bisim(t1, a, b1), PTerm::Bisim(t2, b2, c)) = (self.reduce_prop(&q1), self.reduce_prop(&q2)) else {
+                            return Err(Error::at(*span, "`bisim-trans` expects two `Bisim` proofs"));
+                        };
+                        self.uni.unify(&t1, &t2).map_err(|m| Error::at(*span, m))?;
+                        self.uni.unify_idx(&b1, &b2).map_err(|m| Error::at(*span, m))?;
+                        return Ok((ProofElim::Prop(PTerm::Bisim(t1, a, c)), app_spine(ECore::Unit, vec![c1, c2])));
+                    }
+                }
+                let (mut ty, context, _, ptys) = self.instantiate_at(&v.scheme);
+                for constraint in &context {
+                    self.new_context_want(constraint, *span, env);
+                }
+                let mut arg_cores = Vec::new();
+                for a in args {
+                    let z = self.uni.zonk(&ty);
+                    match z {
+                        Ty::Fun(d, _, _, c) => {
+                            let d = self.uni.zonk(&d);
+                            match d {
+                                Ty::Prp(q) => arg_cores.push(self.check_proof(env, a, &q)?),
+                                other => {
+                                    return Err(Error::at(
+                                        a.span(),
+                                        crate::diagnostic!("an evidence argument states a proposition, but this one has type {}", other),
+                                    ))
+                                }
+                            }
+                            ty = *c;
+                        }
+                        Ty::Pi { var, dom: d, cod: c, .. } => {
+                            let d = self.uni.zonk(&d);
+                            if let Ty::Prp(q) = &d {
+                                arg_cores.push(self.check_proof(env, a, q)?);
+                            } else {
+                                let core = self.in_erased_proof(a.span(), |checker| checker.check(env, a, &d))?;
+                                self.pending_erasure_checks.push((self.current_module.clone(), a.span(), core.clone()));
+                                arg_cores.push(core);
+                            }
+                            let carrier = self.uni.zonk(&d);
+                            let subst = self.checked_term_index(a, env, Some(&carrier))?;
+                            ty = c.subst_idx(&var, &subst);
+                        }
+                        other => {
+                            return Err(Error::at(
+                                a.span(),
+                                crate::diagnostic!("too many evidence arguments ({} is not a function)", other),
+                            ))
+                        }
+                    }
+                }
+                match self.uni.zonk(&ty) {
+                    Ty::Prp(q) => {
+                        let target = (v.module.clone(), v.name.clone());
+                        let head = match v.kind {
+                            ValueKind::TopFn => {
+                                if self.logical.contains(&target) {
+                                    self.pending_refs.push(target);
+                                }
+                                self.fn_ref(&v, ptys, *span)?
+                            }
+                            _ => ECore::Unit,
+                        };
+                        let core = if arg_cores.is_empty() { head } else { app_spine(head, arg_cores) };
+                        Ok((ProofElim::Prop(*q), core))
+                    }
+                    other => Err(Error::at(
+                        *span,
+                        crate::diagnostic!("this proof former does not prove a proposition ({})", other),
+                    )),
+                }
+            }
+            other => Err(Error::at(
+                other.span(),
+                "expected a `Bisim` proof or observation projection",
             )),
         }
     }
@@ -8840,6 +9493,11 @@ impl Checker {
                 Box::new(self.canonicalize_promoted_idx(&a)),
                 Box::new(self.canonicalize_promoted_idx(&b)),
             ),
+            PTerm::Bisim(ty, a, b) => PTerm::Bisim(
+                Box::new(self.uni.zonk(&ty)),
+                Box::new(self.canonicalize_promoted_idx(&a)),
+                Box::new(self.canonicalize_promoted_idx(&b)),
+            ),
             PTerm::Not(q) => PTerm::Not(Box::new(self.canonicalize_promoted_prop(&q))),
             PTerm::And(a, b) => PTerm::And(
                 Box::new(self.canonicalize_promoted_prop(&a)),
@@ -8869,6 +9527,13 @@ impl Checker {
                 args.iter().map(|a| Self::replace_idx_in_term(a, from, to)).collect(),
             ),
             ITerm::Lam(x, body) => ITerm::Lam(x.clone(), Box::new(Self::replace_idx_in_term(body, from, to))),
+            ITerm::Proj(base, field) => ITerm::Proj(Box::new(Self::replace_idx_in_term(base, from, to)), field.clone()),
+            ITerm::Force(inner) => ITerm::Force(Box::new(Self::replace_idx_in_term(inner, from, to))),
+            ITerm::Delay(body) => ITerm::Delay(Box::new(Self::replace_idx_in_term(body, from, to))),
+            ITerm::Codata(name, fields) => ITerm::Codata(
+                name.clone(),
+                fields.iter().map(|(k, v)| (k.clone(), Self::replace_idx_in_term(v, from, to))).collect(),
+            ),
             other => other.clone(),
         }
     }
@@ -8881,6 +9546,11 @@ impl Checker {
                 Box::new(Self::replace_idx_in_term(b, from, to)),
             ),
             PTerm::Eq(a, b) => PTerm::Eq(
+                Box::new(Self::replace_idx_in_term(a, from, to)),
+                Box::new(Self::replace_idx_in_term(b, from, to)),
+            ),
+            PTerm::Bisim(ty, a, b) => PTerm::Bisim(
+                ty.clone(),
                 Box::new(Self::replace_idx_in_term(a, from, to)),
                 Box::new(Self::replace_idx_in_term(b, from, to)),
             ),
@@ -10053,6 +10723,11 @@ impl Checker {
             PTerm::Eq(a, b) => {
                 PTerm::Eq(Box::new(self.reduce_idx(&a)), Box::new(self.reduce_idx(&b)))
             }
+            PTerm::Bisim(ty, a, b) => PTerm::Bisim(
+                Box::new(self.uni.zonk(&ty)),
+                Box::new(self.reduce_idx(&a)),
+                Box::new(self.reduce_idx(&b)),
+            ),
             PTerm::Not(q) => PTerm::Not(Box::new(self.reduce_prop(&q))),
             PTerm::And(a, b) => PTerm::And(
                 Box::new(self.reduce_prop(&a)),
@@ -10071,6 +10746,11 @@ impl Checker {
     /// reduction terminates by construction.
     fn reduce_idx(&self, t: &ITerm) -> ITerm {
         self.reduce_idx_fuel(t, 64)
+    }
+
+    fn is_corec_gid(&self, gid: &str) -> bool {
+        let Some((module, name)) = gid.rsplit_once('.') else { return false };
+        self.corec.contains(&(module.to_string(), name.to_string()))
     }
 
     fn reduce_idx_fuel(&self, t: &ITerm, fuel: u32) -> ITerm {
@@ -10111,11 +10791,57 @@ impl Checker {
                         ) {
                             return reduced;
                         }
+                        if instantiation.dictionaries.is_empty() && instantiation.arguments.is_empty() {
+                            if let Some(unfolded) = self.unfold_helper_with_head(id, Some(&f), &args, fuel - 1) {
+                                return self.reduce_idx_fuel(&unfolded, fuel - 1);
+                            }
+                        }
                     }
                 }
                 let f = self.reduce_idx_fuel(&f, fuel - 1);
-                ITerm::App(Box::new(f), args)
+                ITerm::App(Box::new(f), args).normalize()
             }
+            ITerm::Proj(base, field) => {
+                let base = self.reduce_idx_fuel(&base, fuel - 1);
+                if let ITerm::Codata(_, ref fields) = base {
+                    if let Some((_, val)) = fields.iter().find(|(k, _)| k == &field) {
+                        return self.reduce_idx_fuel(val, fuel - 1);
+                    }
+                }
+                // Demand-driven 1-step coinductive unfolding: unfold a `corec` or
+                // pure codata-producing function ONLY when scrutinized by `.field`.
+                let call_parts: Option<(&str, &ITerm, &[ITerm])> = match &base {
+                    ITerm::App(head, args) => match &**head {
+                        ITerm::Fn(gid) => Some((gid.as_str(), head, args.as_slice())),
+                        ITerm::Inst(inst) => match &inst.head {
+                            IndexHead::Function(gid) => Some((gid.as_str(), head, args.as_slice())),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    ITerm::Fn(gid) => Some((gid.as_str(), &base, &[])),
+                    ITerm::Inst(inst) => match &inst.head {
+                        IndexHead::Function(gid) => Some((gid.as_str(), &base, &[])),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some((gid, orig_head, args)) = call_parts {
+                    if let Some(projected) = self.unfold_codata_proj(gid, orig_head, args, field.as_str(), fuel - 1) {
+                        return projected;
+                    }
+                }
+                ITerm::Proj(Box::new(base), field)
+            }
+            ITerm::Force(inner) => {
+                let inner = self.reduce_idx_fuel(&inner, fuel - 1);
+                if let ITerm::Delay(body) = inner {
+                    return self.reduce_idx_fuel(&body, fuel - 1);
+                }
+                ITerm::Force(Box::new(inner))
+            }
+            ITerm::Delay(body) => ITerm::Delay(Box::new(self.uni.resolve_idx(&body).normalize())),
+            ITerm::Codata(name, fields) => ITerm::Codata(name, fields),
             ITerm::Lam(x, body) => {
                 ITerm::Lam(x, Box::new(self.reduce_idx_fuel(&body, fuel - 1)))
             }
@@ -10139,14 +10865,42 @@ impl Checker {
         }
     }
 
-    /// One delta step: the named helper's equation clauses over the
-    /// reduced arguments (first-order match), the matched body
-    /// interpreted over index terms.
-    fn unfold_helper(&self, gid: &str, args: &[ITerm], fuel: u32) -> Option<ITerm> {
+    /// Check whether a function's checked Core body uses only exact mathematical
+    /// `Nat`/`Int` arithmetic (no user-overloaded `Add`/`Sub`/`Mul` instances),
+    /// so `+`/`-`/`*` in its codata observation equations may reduce to `ITerm::Bin`.
+    fn core_uses_only_exact_arith(&self, gid: &str) -> bool {
+        fn walk(core: &ECore) -> bool {
+            match core {
+                ECore::DictProj(..) => false,
+                ECore::App(f, args) => walk(f) && args.iter().all(walk),
+                ECore::Let(_, v, b) => walk(v) && walk(b),
+                ECore::Lam { body, .. } => walk(body),
+                ECore::If(cond, then, els) => walk(cond) && walk(&then.body) && walk(&els.body),
+                ECore::Case { scrut, alts } => walk(scrut) && alts.iter().all(|a| walk(&a.body)),
+                ECore::Proj(base, ..) => walk(base),
+                ECore::LitFold { body, .. } => walk(body),
+                _ => true,
+            }
+        }
+        let Some((_, body)) = self.erasure_bodies.get(&GlobalId(gid.to_string())) else {
+            return false;
+        };
+        walk(body)
+    }
+
+    /// Demand-driven 1-step coinductive projection unfolding: unfold `gid args`
+    /// only when scrutinized by `.field`, preserving `orig_head` on self-calls.
+    fn unfold_codata_proj(
+        &self,
+        gid: &str,
+        orig_head: &ITerm,
+        args: &[ITerm],
+        field: &str,
+        fuel: u32,
+    ) -> Option<ITerm> {
         if fuel == 0 {
             return None;
         }
-        if let Some(index) = self.reduce_checked_numeric_helper(gid, args, fuel) { return Some(index); }
         let by_symbol = self.top_eqs_by_symbol.get_or_init(|| {
             let mut index: HashMap<_, Vec<_>> = HashMap::new();
             for (position, (module, name, _)) in self.top_eqs.iter().enumerate() {
@@ -10154,6 +10908,7 @@ impl Checker {
             }
             index
         });
+        let allow_arith = self.core_uses_only_exact_arith(gid);
         for &position in by_symbol.get(gid).into_iter().flatten() {
             let eq = &self.top_eqs[position].2;
             let mut bind = HashMap::new();
@@ -10163,7 +10918,66 @@ impl Checker {
             if eq.guard.as_ref().is_some_and(|guard| !guard_always_true(guard)) {
                 return None;
             }
-            if let Some(r) = self.reduce_eq_body(&eq.body, &bind, fuel) {
+            if let Some(unfolded) = self.reduce_eq_body_ctx(
+                &eq.body,
+                &bind,
+                Some((gid, orig_head)),
+                allow_arith,
+                fuel,
+            ) {
+                if let ITerm::Codata(_, ref fields) = unfolded {
+                    if let Some((_, val)) = fields.iter().find(|(k, _)| k.as_str() == field) {
+                        return Some(self.reduce_idx_fuel(val, fuel - 1));
+                    }
+                    return None;
+                }
+                return Some(self.reduce_idx_fuel(&ITerm::Proj(Box::new(unfolded), field.into()), fuel - 1));
+            }
+        }
+        None
+    }
+
+    /// One delta step: the named helper's equation clauses over the
+    /// reduced arguments (first-order match), the matched body
+    /// interpreted over index terms.
+    fn unfold_helper(&self, gid: &str, args: &[ITerm], fuel: u32) -> Option<ITerm> {
+        self.unfold_helper_with_head(gid, None, args, fuel)
+    }
+
+    fn unfold_helper_with_head(
+        &self,
+        gid: &str,
+        orig_head: Option<&ITerm>,
+        args: &[ITerm],
+        fuel: u32,
+    ) -> Option<ITerm> {
+        if fuel == 0 || self.is_corec_gid(gid) {
+            return None;
+        }
+        if orig_head.is_none() {
+            if let Some(index) = self.reduce_checked_numeric_helper(gid, args, fuel) {
+                return Some(index);
+            }
+        }
+        let by_symbol = self.top_eqs_by_symbol.get_or_init(|| {
+            let mut index: HashMap<_, Vec<_>> = HashMap::new();
+            for (position, (module, name, _)) in self.top_eqs.iter().enumerate() {
+                index.entry(fn_id(module, name).0).or_default().push(position);
+            }
+            index
+        });
+        let self_head = orig_head.map(|h| (gid, h));
+        let exact_arith = self.core_uses_only_exact_arith(gid);
+        for &position in by_symbol.get(gid).into_iter().flatten() {
+            let eq = &self.top_eqs[position].2;
+            let mut bind = HashMap::new();
+            if !self.match_idx_pats(&eq.pats, args, &mut bind) {
+                continue;
+            }
+            if eq.guard.as_ref().is_some_and(|guard| !guard_always_true(guard)) {
+                return None;
+            }
+            if let Some(r) = self.reduce_eq_body_ctx(&eq.body, &bind, self_head, exact_arith, fuel) {
                 return Some(r);
             }
         }
@@ -10409,18 +11223,37 @@ impl Checker {
         bind: &HashMap<String, ITerm>,
         fuel: u32,
     ) -> Option<ITerm> {
+        self.reduce_eq_body_ctx(t, bind, None, false, fuel)
+    }
+
+    fn reduce_eq_body_ctx(
+        &self,
+        t: &ast::Term,
+        bind: &HashMap<String, ITerm>,
+        self_head: Option<(&str, &ITerm)>,
+        allow_exact_arith: bool,
+        fuel: u32,
+    ) -> Option<ITerm> {
         if fuel == 0 {
             return None;
         }
         Some(match t {
             ast::Term::Int(d, _) => ITerm::Num(d.clone().into()),
-            ast::Term::Ann(e, _, _) => return self.reduce_eq_body(e, bind, fuel - 1),
+            ast::Term::Ann(e, _, _) => {
+                return self.reduce_eq_body_ctx(e, bind, self_head, allow_exact_arith, fuel - 1)
+            }
             ast::Term::Var(p) => {
                 match (p.quals.is_empty(), bind.get(&p.name.text)) {
                     (true, Some(it)) => it.clone(),
                     _ => {
                         if let Ok(v) = self.resolve_var(p, p.span()) {
-                            ITerm::Fn(fn_id(&v.module, &v.name).0.into())
+                            let gid = fn_id(&v.module, &v.name).0;
+                            if let Some((self_gid, orig_head)) = self_head {
+                                if gid == self_gid {
+                                    return Some(orig_head.clone());
+                                }
+                            }
+                            ITerm::Fn(gid.into())
                         } else {
                             ITerm::Var(p.name.text.clone().into())
                         }
@@ -10430,6 +11263,20 @@ impl Checker {
             ast::Term::Con(p) => {
                 let v = self.resolve_con(p, p.span()).ok()?;
                 ITerm::Fn(fn_id(&v.module, &v.name).0.into())
+            }
+            ast::Term::Proj(base, field, _) => {
+                let b = self.reduce_eq_body_ctx(base, bind, self_head, allow_exact_arith, fuel - 1)?;
+                self.reduce_idx_fuel(&ITerm::Proj(Box::new(b), field.text.clone().into()), fuel - 1)
+            }
+            ast::Term::Record(path, fields, _) if self.is_codata_path(path) => {
+                let info = self.lookup_type(&path.parts()).ok()?;
+                let id = format!("{}.{}", info.module, info.name);
+                let mut out = Vec::with_capacity(fields.len());
+                for (fname, fval) in fields {
+                    let v = self.reduce_eq_body_ctx(fval, bind, self_head, allow_exact_arith, fuel - 1)?;
+                    out.push((fname.text.clone().into(), v));
+                }
+                ITerm::Codata(id.into(), out)
             }
             ast::Term::Lam(pats, body, _) => {
                 let mut bind2 = bind.clone();
@@ -10443,17 +11290,56 @@ impl Checker {
                         _ => return None,
                     }
                 }
-                let mut it = self.reduce_eq_body(body, &bind2, fuel - 1)?;
+                let mut it = self.reduce_eq_body_ctx(body, &bind2, self_head, allow_exact_arith, fuel - 1)?;
                 for n in names.into_iter().rev() {
                     it = ITerm::Lam(n.into(), Box::new(it));
                 }
                 it
             }
+            ast::Term::Let(decls, body, _) => {
+                let mut bind2 = bind.clone();
+                for d in decls {
+                    match d {
+                        ast::LocalDecl::Sig { .. } => {}
+                        ast::LocalDecl::Bind { pat: ast::Pat::Var(n, _), body: b, .. } => {
+                            let val = self.reduce_eq_body_ctx(b, &bind2, self_head, allow_exact_arith, fuel - 1)?;
+                            bind2.insert(n.text.clone(), val);
+                        }
+                        ast::LocalDecl::Eq { name: n, pats, body: b, .. } if pats.is_empty() => {
+                            let val = self.reduce_eq_body_ctx(b, &bind2, self_head, allow_exact_arith, fuel - 1)?;
+                            bind2.insert(n.text.clone(), val);
+                        }
+                        _ => return None,
+                    }
+                }
+                return self.reduce_eq_body_ctx(body, &bind2, self_head, allow_exact_arith, fuel - 1);
+            }
             ast::Term::App(f, args, _) => {
-                // In index position `+`, `-` and `*` are mathematical
-                // arithmetic, never class methods (decision D29).
                 if let ast::Term::Var(p) = &**f {
-                    if p.quals.is_empty() {
+                    if p.quals.is_empty() && !bind.contains_key(&p.name.text) {
+                        if p.name.text == "delay" && args.len() == 1 && self.lookup_value(None, "delay").is_err() {
+                            if let ast::Term::Lam(pats, body, _) = &args[0] {
+                                if pats.len() == 1 && matches!(pats[0], ast::Pat::Unit(_) | ast::Pat::Wild(_)) {
+                                    let inner = self.reduce_eq_body_ctx(body, bind, self_head, allow_exact_arith, fuel - 1)?;
+                                    return Some(ITerm::Delay(Box::new(inner)));
+                                }
+                            }
+                        }
+                        if p.name.text == "force" && args.len() == 1 && self.lookup_value(None, "force").is_err() {
+                            let inner = self.reduce_eq_body_ctx(&args[0], bind, self_head, allow_exact_arith, fuel - 1)?;
+                            return Some(self.reduce_idx_fuel(&ITerm::Force(Box::new(inner)), fuel - 1));
+                        }
+                        let exact_prim = match p.name.text.as_str() {
+                            "nat-add" | "int-add" => Some(IdxOp::Add),
+                            "nat-sub" | "int-sub" => Some(IdxOp::Sub),
+                            "nat-mul" | "int-mul" => Some(IdxOp::Mul),
+                            _ => None,
+                        };
+                        if let (Some(opc), 2) = (exact_prim, args.len()) {
+                            let a = self.reduce_eq_body_ctx(&args[0], bind, self_head, allow_exact_arith, fuel - 1)?;
+                            let b = self.reduce_eq_body_ctx(&args[1], bind, self_head, allow_exact_arith, fuel - 1)?;
+                            return Some(ITerm::Bin(opc, Box::new(a), Box::new(b)).normalize());
+                        }
                         let opc = match p.name.text.as_str() {
                             "+" => Some(IdxOp::Add),
                             "-" => Some(IdxOp::Sub),
@@ -10461,6 +11347,11 @@ impl Checker {
                             _ => None,
                         };
                         if let (Some(opc), 2) = (opc, args.len()) {
+                            if allow_exact_arith {
+                                let a = self.reduce_eq_body_ctx(&args[0], bind, self_head, allow_exact_arith, fuel - 1)?;
+                                let b = self.reduce_eq_body_ctx(&args[1], bind, self_head, allow_exact_arith, fuel - 1)?;
+                                return Some(ITerm::Bin(opc, Box::new(a), Box::new(b)).normalize());
+                            }
                             // The checked Core reader above supplies arithmetic
                             // equations. Raw overloaded source is never authority.
                             let _ = opc;
@@ -10468,10 +11359,10 @@ impl Checker {
                         }
                     }
                 }
-                let head = self.reduce_eq_body(f, bind, fuel - 1)?;
+                let head = self.reduce_eq_body_ctx(f, bind, self_head, allow_exact_arith, fuel - 1)?;
                 let mut out = Vec::new();
                 for a in args {
-                    out.push(self.reduce_eq_body(a, bind, fuel - 1)?);
+                    out.push(self.reduce_eq_body_ctx(a, bind, self_head, allow_exact_arith, fuel - 1)?);
                 }
                 if let ITerm::Fn(k) = &head {
                     if let Some(r) = self.unfold_helper(k, &out, fuel - 1) {
@@ -10483,7 +11374,7 @@ impl Checker {
                 ITerm::App(Box::new(head), out).normalize()
             }
             ast::Term::Case(scrut, alts, _) => {
-                let s = self.reduce_eq_body(scrut, bind, fuel - 1)?;
+                let s = self.reduce_eq_body_ctx(scrut, bind, self_head, allow_exact_arith, fuel - 1)?;
                 for alt in alts {
                     if alt.guard.is_some() {
                         return None;
@@ -10491,7 +11382,7 @@ impl Checker {
                     let mut bind2 = bind.clone();
                     if self.match_idx_pats(std::slice::from_ref(&alt.pat), &[s.clone()], &mut bind2)
                     {
-                        return self.reduce_eq_body(&alt.body, &bind2, fuel - 1);
+                        return self.reduce_eq_body_ctx(&alt.body, &bind2, self_head, allow_exact_arith, fuel - 1);
                     }
                 }
                 return None;
@@ -10625,8 +11516,8 @@ impl Checker {
             // evaluation over constructor forms and numerals (refinement
             // types design: predicates inhabit the decidable logic).
             PTerm::Pred(pf, a) => self.pred_obligation(pf, &a)?,
-            // A proposition variable has no decision procedure.
-            PTerm::Var(_) | PTerm::MVar(_) => ObligStatus::Unsupported,
+            // A proposition variable or coinductive bisimulation has no decision procedure.
+            PTerm::Var(_) | PTerm::MVar(_) | PTerm::Bisim(_, _, _) => ObligStatus::Unsupported,
         })
     }
 
@@ -17487,6 +18378,41 @@ impl Checker {
                 ))
             }
         };
+        // Default direct sequencing (no explicit sequencing provider binder or
+        // `with` override): elaborate directly to strict `Let`, matching the
+        // self-hosted compiler (`Cinch.Infer.check-do-statements`) and avoiding
+        // `SeqDirect.bind` closure splits and polymorphic yield checks.
+        let direct_default = kv.is_none()
+            && self.seq_binders.is_empty()
+            && !env.dicts.iter().any(|(_, c)| c.class == crate::known::DIRECT_SEQUENCING);
+        if direct_default {
+            let risky = self.term_may_dispatch(stmt);
+            let stmt_ignored = is_ignore_discard(stmt);
+            let (stmt_core, payload) = self.infer(env, stmt)?;
+            let l = self.fresh_local();
+            let mut env2 = env.clone();
+            match &bind_name {
+                Some(n) => {
+                    self.bind_syntax_local(&mut env2, n, l, Scheme::mono(payload), None, sspan)?
+                }
+                None => {
+                    if !stmt_ignored {
+                        self.check_must_use_discard(&payload, sspan)?;
+                    }
+                    self.register_obligation(l, "_", None, payload, sspan)
+                }
+            }
+            self.conts.push(ContFrame {
+                kind: ContKind::Once,
+                risky,
+                consumes_linear: false,
+            });
+            self.cont_depth += 1;
+            let rest_code = self.elab_do(&mut env2, rest, shape, None, span);
+            self.cont_depth -= 1;
+            let rest_code = rest_code?;
+            return Ok(ECore::Let(l, Box::new(stmt_core), Box::new(rest_code)));
+        }
         let (bind_core, bind_ty) = self.seq_method(env, ast::SeqKind::Bind, sspan)?;
         let bind_ty = self.uni.zonk(&bind_ty);
         // `bind :: M a -> (a ->{ef} M b) ->{ef} M b`: the statement's type,

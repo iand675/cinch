@@ -406,6 +406,7 @@ module Cinch.Contracts where
     TName s name -> [name]
     TNegate s x -> type-references x
     TIndexLambda s name body -> type-references body
+    TProj s base field -> type-references base
     TInfix s op a b -> type-references a <> type-references b
     TRefined s p t -> type-references p <> type-references t
     TApp s f args -> type-references f <> type-references args
@@ -447,7 +448,7 @@ module Cinch.Contracts where
 
   expr-references :: Expr -> List String
   expr-references e = case e of
-    EVar s name -> [name]
+    EVar s name -> if name == "b.parMap" then [name, interface-global "Data.Array.array-from-list", interface-global "Data.Array.array-to-list"] else [name]
     EClosedMutationQuote sp owner original operand -> expr-references operand
     -- The resolver keeps the bare predicate name only inside kernel decide.
     -- Elaborating that test needs the checked list constructors in scope.
@@ -609,8 +610,22 @@ module Cinch.Contracts where
       None -> []) <> imported-law-references rest
     other -> []
 
-  -- The source instance needs bindings for its class laws and omitted
-  -- default methods. Loading an unrelated interface has no runtime demand.
+  method-nominal-references :: Json -> List String
+  method-nominal-references nominals = case nominals of
+    JArr row rest -> (case field "identity" row of
+      JStr identity -> [interface-global identity]
+      other -> []) <> method-nominal-references rest
+    other -> []
+
+  imported-method-nominal-references :: Json -> List String
+  imported-method-nominal-references methods = case methods of
+    JArr row rest -> method-nominal-references (field "nominals" (field "resolved" row))
+      <> imported-method-nominal-references rest
+    other -> []
+
+  -- The source instance needs bindings for its class laws, method
+  -- signature nominals, and omitted default methods. Loading an unrelated
+  -- interface has no runtime demand.
   imported-class-references :: List Decl -> List String
   imported-class-references ds = seek-instance ds ds
 
@@ -627,6 +642,7 @@ module Cinch.Contracts where
       (case instance-class-name head of
         Some owner -> (case imported-class-row owner classes of
           Some row -> default-method-references (decls-of members) (field "methods" row)
+            <> imported-method-nominal-references (field "methods" row)
             <> imported-law-references (field "laws" row)
           None -> [])
         None -> []) <> class-references classes rest

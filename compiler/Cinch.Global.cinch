@@ -17,7 +17,7 @@ module Cinch.Global where
   import Text.Scan (string-starts-with)
   import Algebra.Semigroup
 
-  export CoreGlobal, GlobalValue, GlobalPrimitive, GlobalMethod, GlobalBody, GlobalIntrinsicViews, global-name, global-scheme, global-schemes
+  export CoreGlobal, GlobalValue, GlobalPrimitive, GlobalPrimitiveViews, GlobalMethod, GlobalBody, GlobalIntrinsicViews, global-name, global-scheme, global-schemes
   export globals-bodies, GlobalGuardedBody
   export GlobalDeclarations, empty-global-declarations, insert-global-declaration, indexed-global-declaration
   export CoreGlobals, add-global, globals-closed, close-globals, global-definition-closed, global-definition-closed-with, global-definition-closed-in
