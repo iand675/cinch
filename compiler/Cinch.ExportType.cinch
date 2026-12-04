@@ -258,7 +258,7 @@ module Cinch.ExportType where
     Ok (labels, tails) -> let body = strings ", " (unique labels []) in
       case unique tails [] of
         [] -> Ok (if string-length body == 0 then "" else string-concat-all ["{", body, "}"])
-        [tail] -> Ok (string-concat-all ["{", body, " | ", tail, "}"])
+        [tail] -> Ok (if string-length body == 0 then string-concat-all ["{|", tail, "}"] else string-concat-all ["{", body, " | ", tail, "}"])
         other -> Err "exported effect row has independent unresolved tails"
   -- Resolved contracts keep Native canonical binary applications. Public
   -- source schemes flatten application spines without changing binder scope.

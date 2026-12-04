@@ -1369,6 +1369,7 @@ module Cinch.Layout where
   is-core-option-or-result :: String -> Bool
   is-core-option-or-result name =
     name == "i.Data$2eCore$2eOption" || name == "i.Data$2eCore$2eResult"
+      || name == "m.Data$2eCore.Option" || name == "m.Data$2eCore.Result"
       || name == "m.Data.Core.Option" || name == "m.Data.Core.Result"
 
   classify-poly-ctors :: Nat -> List Request -> List String -> List CoreData -> List UsageShape -> String -> List CoreConstructor -> Option (List String, List String, List Nat, Bool)

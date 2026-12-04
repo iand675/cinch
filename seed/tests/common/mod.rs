@@ -408,6 +408,26 @@ pub fn check_diagnostics(dir: &Path, entry: &str) -> Result<(), String> {
     }
 }
 
+/// Like [`check_diagnostics`], but without automatic stdlib prelude resolution
+/// on external frontends so tests can omit specific prelude modules on purpose.
+pub fn check_diagnostics_no_prelude_discovery(dir: &Path, entry: &str) -> Result<(), String> {
+    if let Some(compiler) = release_seed::configured()? {
+        return release_seed::drive(&compiler, Mode::Check, StageMode::Refresh, dir, entry, None,
+            &TargetProfile::native(), &DriverOptions::default()).map(|_| ());
+    }
+    match external_frontend::configured()? {
+        Some(frontend) => external_frontend::check_diagnostics_no_prelude_discovery(&frontend, dir, entry),
+        None => drive_native_opts(
+            Mode::Check,
+            dir,
+            entry,
+            None,
+            &DriverOptions { no_stdlib_discovery: true, ..DriverOptions::default() },
+        )
+        .map(|_| ()),
+    }
+}
+
 /// Read checked contracts from the compiler that checked the project.
 pub fn check_interfaces(dir: &Path, entry: &str) -> Result<Vec<cinch::interface::Iface>, String> {
     check(dir, entry)?;

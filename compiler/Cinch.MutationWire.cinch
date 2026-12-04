@@ -62,7 +62,7 @@ module Cinch.MutationWire where
   native-declaration-document :: (String -> Option String) -> Decl -> Option Json
   native-declaration-document globals declaration = case declaration-document declaration of
     None -> None
-    Some syntax -> let qualified = native-syntax (qualify-declaration globals syntax) in
+    Some syntax -> let qualified = native-syntax (qualify-top-declaration globals syntax) in
       case decode-declaration (Span 0 0 1 1) reference qualified of
         Some checked -> Some qualified
         None -> None
@@ -133,19 +133,39 @@ module Cinch.MutationWire where
       let existing = case hash-map-lookup name more of Some cs -> cs; None -> [] in
       hash-map-insert name (append-clauses clauses existing) more
     other : rest -> collect-fun-clauses rest
-  merge-fun-declarations :: List Decl -> HashMap String (List (List Pat, Expr)) -> HashMap String () -> List Decl
-  merge-fun-declarations declarations grouped seen = case declarations of
+  collect-record-names :: List Decl -> HashMap String () -> HashMap String ()
+  collect-record-names declarations acc = case declarations of
+    [] -> acc
+    (DRecord sp name params fields) : rest -> collect-record-names rest (hash-map-insert name () acc)
+    (DCodata sp name params fields) : rest -> collect-record-names rest (hash-map-insert name () acc)
+    other : rest -> collect-record-names rest acc
+  merge-fun-declarations :: List Decl -> HashMap String () -> HashMap String (List (List Pat, Expr)) -> HashMap String () -> List Decl
+  merge-fun-declarations declarations records grouped seen = case declarations of
     [] -> []
     (DFun sp name clauses) : rest -> case hash-map-lookup name seen of
-      Some unit -> merge-fun-declarations rest grouped seen
+      Some unit -> merge-fun-declarations rest records grouped seen
       None ->
         let all = case hash-map-lookup name grouped of Some cs -> cs; None -> clauses in
-        (DFun sp name all) : (merge-fun-declarations rest grouped (hash-map-insert name () seen))
-    other : rest -> other : (merge-fun-declarations rest grouped seen)
+        (DFun sp name all) : (merge-fun-declarations rest records grouped (hash-map-insert name () seen))
+    (DData sp name params ctors) : rest -> case hash-map-lookup name records of
+      Some unit -> merge-fun-declarations rest records grouped seen
+      None -> (DData sp name params ctors) : (merge-fun-declarations rest records grouped seen)
+    other : rest -> other : (merge-fun-declarations rest records grouped seen)
   native-group-declarations :: List Decl -> List Decl
   native-group-declarations declarations =
-    merge-fun-declarations declarations (collect-fun-clauses declarations) hash-map-empty
+    merge-fun-declarations declarations (collect-record-names declarations hash-map-empty) (collect-fun-clauses declarations) hash-map-empty
 
+  qualify-top-name :: (String -> Option String) -> String -> String
+  qualify-top-name globals name = if name == "main" then interface-global "Main.main" else qualify-name globals name
+  qualify-top-declaration :: (String -> Option String) -> Json -> Json
+  qualify-top-declaration globals syntax = case syntax of
+    JArr (JStr tag) (JArr (JStr name) JArrEnd) | tag == "DMutator" ->
+      array [JStr tag, JStr (qualify-top-name globals name)]
+    JArr (JStr tag) (JArr (JStr name) (JArr value JArrEnd)) ->
+      if tag == "DFun" || tag == "DSig" || tag == "DInlineHint" || tag == "DLaw" then
+        array [JStr tag, JStr (qualify-top-name globals name), qualify-default-clauses globals value]
+      else qualify-declaration globals syntax
+    other -> qualify-declaration globals syntax
   qualify-name :: (String -> Option String) -> String -> String
   qualify-name globals name = case globals name of Some identity -> identity; None -> name
   qualify-fields :: (String -> Option String) -> Json -> Json

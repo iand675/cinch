@@ -19,6 +19,7 @@ pub struct Frontend {
 pub struct Request {
     pub diagnostics_only: bool,
     pub discard_interfaces: bool,
+    pub no_prelude_discovery: bool,
     pub flags: Vec<String>,
     pub program_args: Vec<String>,
     source_profile: Option<TargetProfile>,
@@ -458,6 +459,12 @@ pub fn check_diagnostics(frontend: &Frontend, dir: &Path, entry: &str) -> Result
     drive_profile(frontend, Mode::Check, dir, entry, None, &request).map(|_| ())
 }
 
+/// Like [`check_diagnostics`], without automatic `seed/prelude` discovery.
+pub fn check_diagnostics_no_prelude_discovery(frontend: &Frontend, dir: &Path, entry: &str) -> Result<(), String> {
+    let request = Request { diagnostics_only: true, no_prelude_discovery: true, ..Request::default() };
+    drive_profile(frontend, Mode::Check, dir, entry, None, &request).map(|_| ())
+}
+
 pub fn drive(frontend: &Frontend, mode: Mode, dir: &Path, entry: &str, out: Option<PathBuf>) -> Result<i32, String> {
     drive_profile(frontend, mode, dir, entry, out, &Request::default())
 }
@@ -574,7 +581,11 @@ fn drive_request(frontend: &Frontend, mode: Mode, dir: &Path, entry: &str, out: 
         None => implemented_profile(triple)?,
     };
     let files = reachable_sources(&files, &entry, &profile);
-    let prelude_files = resolve_prelude_sources(&files, &iface_modules, &profile)?;
+    let prelude_files = if request.no_prelude_discovery {
+        Vec::new()
+    } else {
+        resolve_prelude_sources(&files, &iface_modules, &profile)?
+    };
     let invocation_id = next_invocation_id();
     let work = dir.join(".cinch-self-tests").join(&invocation_id);
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;

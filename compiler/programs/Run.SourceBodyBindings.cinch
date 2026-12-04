@@ -61,9 +61,7 @@ module Main where
     case core-source-body Nil [identity] Nil "width" of
       None -> [False]
       Some body -> let globals = [associated body] in
-        [ (case close-globals-with-definitions globals [replacement, identity] of
-            Some context -> global-definition-closed context replacement
-            None -> False)
+        [ refused globals [replacement, identity]
         , refused globals [identity, replacement]
         , (case close-globals-with-definitions (Cons (GlobalValue "i.width" "value" (mono arrow)) globals) [identity, alias] of
             Some context -> global-definition-closed context alias

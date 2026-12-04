@@ -2521,10 +2521,24 @@ module Cinch.Type where
   -- run, and this function is called once per node of every kind equality,
   -- so the pair was 2.5 M blocks per toolkit check. The nested form below
   -- tests the same constructors in the same order and allocates nothing.
+  same-comparison-literals :: String -> UType -> UType -> UType -> UType -> Bool
+  same-comparison-literals rel a b c d =
+    not (same-tag rel "Eq") && (case typed-index-carrier a of
+      Some ca -> (case typed-index-carrier c of
+        Some cb -> not (same-shape ca cb) && mathematical-carrier ca && mathematical-carrier cb
+          && (case comparison-literals-at cb a b of
+            Some (first, second) -> same-shape first c && same-shape second d
+            None -> case comparison-literals-at ca c d of
+              Some (first, second) -> same-shape a first && same-shape b second
+              None -> False)
+        None -> False)
+      None -> False)
   same-shape :: UType -> UType -> Bool
   same-shape first second = case first of
     UPropLit a -> case second of UPropLit b -> if a then b else not b; other -> False
-    UCompare rel a b -> case second of UCompare op c d -> same-tag rel op && same-shape a c && same-shape b d; other -> False
+    UCompare rel a b -> case second of
+      UCompare op c d -> same-tag rel op && ((same-shape a c && same-shape b d) || same-comparison-literals rel a b c d)
+      other -> False
     UPropAnd a b -> case second of UPropAnd c d -> same-shape a c && same-shape b d; other -> False
     UPropOr a b -> case second of UPropOr c d -> same-shape a c && same-shape b d; other -> False
     UPropNot a -> case second of UPropNot b -> same-shape a b; other -> False

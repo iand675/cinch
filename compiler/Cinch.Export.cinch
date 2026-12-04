@@ -75,7 +75,9 @@ module Cinch.Export where
   append :: Json -> Json -> Json
   append first second = case first of JArr row rest -> JArr row (append rest second); other -> second
   resolved-basic-scheme :: Elaboration -> List LoadedInterface -> Scheme -> Result String Json
-  resolved-basic-scheme typed interfaces scheme = case (export-scheme scheme, scheme-nominals scheme (elaboration-declarations typed) (elaboration-data typed) (elaboration-classes typed) interfaces) of
+  resolved-basic-scheme typed interfaces raw-scheme =
+    let scheme = qualify-effect-scheme (elaboration-effects typed) raw-scheme in
+    case (export-scheme scheme, scheme-nominals scheme (elaboration-declarations typed) (elaboration-data typed) (elaboration-classes typed) (elaboration-effects typed) interfaces) of
     (Ok spelling, Ok nominals) -> Ok (JObj "scheme" (JStr spelling) (JObj "nominals" nominals (JObj "measures" JArrEnd JObjEnd)))
     (Err error, other) -> Err error
     (other, Err error) -> Err error
@@ -288,7 +290,9 @@ module Cinch.Export where
     JArrEnd -> None
     other -> None
   resolved-value-scheme :: Elaboration -> List LoadedInterface -> DeclarationReferences -> String -> Scheme -> Result String Json
-  resolved-value-scheme typed interfaces references symbol scheme = case alias-source-spelling typed interfaces references symbol scheme of
+  resolved-value-scheme typed interfaces references symbol raw-scheme =
+    let scheme = qualify-effect-scheme (elaboration-effects typed) raw-scheme in
+    case alias-source-spelling typed interfaces references symbol scheme of
     Some spelled -> case resolved-source-scheme typed interfaces references symbol scheme of
       Ok resolved -> Ok (set-field "scheme" (JStr spelled) resolved)
       Err error -> if error == source-effect-contract then Ok JNull else Err error
@@ -359,11 +363,10 @@ module Cinch.Export where
   value-row require-worker alias-display typed interfaces references name symbol binding =
     if imported-symbol symbol then imported-value-row interfaces name symbol
     else if checked-role binding == "foreign" then foreign-value-row require-worker typed interfaces references name symbol binding
-    else if checked-role binding == "operation" || checked-role binding == "closed-proof" then opaque-value-row name symbol binding
-    else if checked-role binding == "function" || checked-role binding == "value" || checked-role binding == "intrinsic" || checked-role binding == "compiler-core-value" || checked-role binding == "instance" || checked-role binding == "implicit-instance" then
-      let scheme = checked-scheme binding in
+    else if checked-role binding == "closed-proof" then opaque-value-row name symbol binding
+    else if checked-role binding == "function" || checked-role binding == "value" || checked-role binding == "operation" || checked-role binding == "intrinsic" || checked-role binding == "compiler-core-value" || checked-role binding == "instance" || checked-role binding == "implicit-instance" then
+      let scheme = qualify-effect-scheme (elaboration-effects typed) (checked-scheme binding) in
       let arity = interface-value-arity scheme in
-      if row-quantified (scheme-params scheme) then opaque-value-row name symbol binding else
       case (export-global symbol, resolved-value-scheme typed interfaces references symbol scheme, export-display-scheme scheme) of
         (Ok identity, Ok JNull, Ok spelling) -> opaque-value-row name symbol binding
         (Ok identity, Ok resolved, Ok spelling) ->

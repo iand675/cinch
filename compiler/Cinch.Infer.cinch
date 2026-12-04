@@ -6233,7 +6233,14 @@ module Cinch.Infer where
   -- as defining source imports; the public binding spelling grants nothing.
   supported-foreign-intrinsic :: Json -> Bool
   supported-foreign-intrinsic row = case (field "kind" row, field "external" row, field "abi" row) of
-    (JStr "intrinsic", JStr symbol, JStr "ccall") -> symbol == "cinch.compiler.core-value" || (case intrinsic-contract symbol of Some operation -> True; None -> False)
+    (JStr "intrinsic", JStr symbol, JStr "ccall") ->
+      if symbol == "cinch.compiler.core-value" then True
+      else if symbol == "cinch.runtime.bytesLen" || symbol == "cinch.runtime.bytesLenI64" then False
+      else case mvar-plan symbol of
+        Some _ -> False
+        None -> case array-or-ad-canonical symbol of
+          Some _ -> False
+          None -> case intrinsic-contract symbol of Some operation -> True; None -> False
     other -> False
   matching-imported-foreign :: List Json -> Option Json
   matching-imported-foreign rows = case rows of
@@ -6263,7 +6270,7 @@ module Cinch.Infer where
   foreign-import-nominal identity declarations = case declarations of
     [] -> None
     (DExternal sp name category syntax metadata) : rest -> if category == "type" && (case field "identity" metadata of JStr actual -> actual == identity; other -> False) then Some name else foreign-import-nominal identity rest
-    DInterface sp owner hash doc : rest -> if foreign-public-type-present identity (field "types" (field "exports" doc)) then
+    DInterface sp owner hash doc : rest -> if owner == foreign-defining-owner (reverse (unpack identity)) && foreign-public-type-present identity (field "types" (field "exports" doc)) then
         Some (interface-global identity) else foreign-import-nominal identity rest
     other : rest -> foreign-import-nominal identity rest
   foreign-public-type-present :: String -> Json -> Bool
@@ -14082,7 +14089,7 @@ module Cinch.Infer where
       MkMethodBinding name sc owner slot -> insert-global-declaration (GlobalMethod name owner slot (map-scheme-types (normalize st) sc)) globals
       MkConditionalBinding origin name owner slot dictionary head sc guarded ->
         let scheme = map-scheme-types (normalize st) sc in
-        insert-global-declaration (case guarded of Some binding -> GlobalGuardedBody (GlobalValue name "external" scheme) binding; None -> GlobalValue name (conditional-role origin) scheme) globals
+        insert-global-declaration (case guarded of Some binding -> GlobalGuardedBody (GlobalValue name (conditional-role origin) scheme) binding; None -> GlobalValue name (conditional-role origin) scheme) globals
       MkIntrinsicBinding name sc symbol -> insert-global-declaration (GlobalPrimitive symbol "intrinsic" (map-scheme-types (normalize st) sc) (RuntimePrimitive ("runtime:" <> symbol))) globals
       other -> globals)
   field-globals :: List CoreDictionaryField -> GlobalDeclarations -> GlobalDeclarations

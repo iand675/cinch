@@ -1085,6 +1085,7 @@ impl Session {
                 &crate::core::BuildProfiles::native(),
                 None,
                 Some(&self.texts),
+                false,
             )?;
             let sources = self.install_project(project);
             // Keep edits to files that temporarily leave the import graph.

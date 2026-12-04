@@ -3,7 +3,7 @@
 module Cinch.ExportNominal where
   import Algebra.Semigroup
   import Cinch.Type
-  import Cinch.Core (CoreData, CoreConstructor, core-data-name, core-data-params, core-data-constructors)
+  import Cinch.Core (CoreData, CoreConstructor, CoreEffect, CoreOperation, core-data-name, core-data-params, core-data-constructors)
   import Cinch.ExportType (export-global, export-parameters)
   import Cinch.Usage (usage-fields-json)
   import Cinch.Load (LoadedInterface, contract-nominals, nominal-owner)
@@ -14,7 +14,7 @@ module Cinch.ExportNominal where
   import Cinch.Contracts (declaration-references)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
 
-  export source-refinement, source-abstract-type, binding-refinements, merge-nominals, scheme-nominals, data-nominal, class-nominal, parameter-json, parameter-names, binding-source-type
+  export source-refinement, source-abstract-type, binding-refinements, merge-nominals, scheme-nominals, data-nominal, class-nominal, parameter-json, parameter-names, binding-source-type, core-effect-identity, qualify-effect-scheme
   export sorted, DeclarationReferences, declaration-reference-index, indexed-abstract-type, source-effect-contract
 
   field :: String -> Json -> Json
@@ -98,6 +98,41 @@ module Cinch.ExportNominal where
   source-effect-contract = "a source effect operation table has no portable nominal contract"
   effect-kind :: Kind -> Bool
   effect-kind kind = case kind of KEffect -> True; KFun argument result -> effect-kind result; other -> False
+  has-dot :: List Char -> Bool
+  has-dot cs = case cs of [] -> False; c : rest -> char-code c == 46 || has-dot rest
+  core-effect-identity :: CoreEffect -> Option String
+  core-effect-identity eff = case export-global (eff.effect-name) of
+    Ok name | has-dot (unpack name) -> Some name
+    Ok bare -> (case eff.effect-operations of
+      op : _ -> (case export-global (op.operation-name) of
+        Ok op-id -> let owner = nominal-owner op-id in
+          if string-length owner > 0 then Some (string-concat-all [owner, ".", bare]) else None
+        Err _ -> None)
+      [] -> None)
+    Err _ -> None
+  effect-identity-map :: List CoreEffect -> HashMap String String -> HashMap String String
+  effect-identity-map effects acc = case effects of
+    [] -> acc
+    eff : rest -> case core-effect-identity eff of
+      Some identity -> effect-identity-map rest (hash-map-insert (eff.effect-name) (interface-global identity) acc)
+      None -> effect-identity-map rest acc
+  qualify-effect-utype :: HashMap String String -> UType -> UType
+  qualify-effect-utype names ty = case ty of
+    UCon raw kind | effect-kind kind -> (case hash-map-lookup raw names of
+      Some encoded -> map-type-immediate (qualify-effect-utype names) (UCon encoded kind)
+      None -> map-type-immediate (qualify-effect-utype names) ty)
+    other -> map-type-immediate (qualify-effect-utype names) ty
+  qualify-effect-scheme :: List CoreEffect -> Scheme -> Scheme
+  qualify-effect-scheme effects sc = case effects of
+    [] -> sc
+    other -> let names = effect-identity-map effects hash-map-empty in
+      map-scheme-types (qualify-effect-utype names) sc
+  effect-nominal :: String -> CoreEffect -> Result String Json
+  effect-nominal identity eff = case export-parameters (eff.effect-params) of
+    Ok parameters -> Ok (JObj "identity" (JStr identity)
+      (JObj "kind" (JStr "effect") (JObj "parameters" (parameter-json parameters)
+        (JObj "params" (parameter-names parameters) (JObj "constructors" JNull (JObj "refinement" JNull JObjEnd))))))
+    Err error -> Err error
   type-references :: UType -> Result String (List String)
   type-references ty = case ty of
     UCon raw kind ->
@@ -105,7 +140,7 @@ module Cinch.ExportNominal where
       else case export-global raw of
       Err error -> Err error
       Ok name -> if kernel-type-name name || name == "Io" || name == "Dec" || name == "Scope" || name == "Task" || name == "Represent" || ((raw == "#kernel.MVar" || raw == "#kernel.Channel" || raw == "#kernel.STM" || raw == "#kernel.ForeignIO") && kind-equal kind KEffect) || kernel-effect name kind then kind-references kind
-        else if effect-kind kind then Err source-effect-contract
+        else if effect-kind kind && not (has-dot (unpack name)) then Err source-effect-contract
         else combine (Ok [name]) (kind-references kind)
     UBound id name kind -> kind-references kind
     URigid id name level kind -> kind-references kind
@@ -194,31 +229,37 @@ module Cinch.ExportNominal where
         (case defining-imported-refinement name (field "types" (field "exports" (first.doc))) of
           Some row -> Some row
           None -> imported-nominal name rest)
-  source-class-nominal :: String -> List CoreClass -> Result String Json
-  source-class-nominal name classes = case classes of
+  source-effect-nominal :: String -> List CoreEffect -> Result String Json
+  source-effect-nominal name effects = case effects of
     [] -> Err (string-concat "missing defining nominal contract: " name)
+    eff : rest -> case core-effect-identity eff of
+      Some identity | identity == name -> effect-nominal identity eff
+      other -> source-effect-nominal name rest
+  source-class-nominal :: String -> List CoreClass -> List CoreEffect -> Result String Json
+  source-class-nominal name classes effects = case classes of
+    [] -> source-effect-nominal name effects
     description : rest -> case export-global (description.name) of
-      Ok identity -> if name == identity then class-nominal description else source-class-nominal name rest
+      Ok identity -> if name == identity then class-nominal description else source-class-nominal name rest effects
       Err error -> Err error
-  source-nominal :: String -> List Decl -> List CoreData -> List CoreClass -> Result String Json
-  source-nominal name declarations datas classes = case datas of
-    [] -> case source-abstract-type declarations name of Some found -> found; None -> source-class-nominal name classes
+  source-nominal :: String -> List Decl -> List CoreData -> List CoreClass -> List CoreEffect -> Result String Json
+  source-nominal name declarations datas classes effects = case datas of
+    [] -> case source-abstract-type declarations name of Some found -> found; None -> source-class-nominal name classes effects
     declaration : rest -> case export-global (core-data-name declaration) of
-      Ok identity -> if identity == name then data-nominal declarations declaration else source-nominal name declarations rest classes
+      Ok identity -> if identity == name then data-nominal declarations declaration else source-nominal name declarations rest classes effects
       Err error -> Err error
-  nominal-rows :: List String -> List Decl -> List CoreData -> List CoreClass -> List LoadedInterface -> Result String Json
-  nominal-rows names declarations datas classes interfaces = case names of
+  nominal-rows :: List String -> List Decl -> List CoreData -> List CoreClass -> List CoreEffect -> List LoadedInterface -> Result String Json
+  nominal-rows names declarations datas classes effects interfaces = case names of
     [] -> Ok JArrEnd
-    name : rest -> let actual = case imported-nominal name interfaces of Some row -> Ok row; None -> source-nominal name declarations datas classes in
-      case (actual, nominal-rows rest declarations datas classes interfaces) of
+    name : rest -> let actual = case imported-nominal name interfaces of Some row -> Ok row; None -> source-nominal name declarations datas classes effects in
+      case (actual, nominal-rows rest declarations datas classes effects interfaces) of
         (Ok row, Ok more) -> Ok (JArr row more)
         (Err error, other) -> Err error
         (other, Err error) -> Err error
-  scheme-nominals :: Scheme -> List Decl -> List CoreData -> List CoreClass -> List LoadedInterface -> Result String Json
-  scheme-nominals scheme declarations datas classes interfaces = case combine (quant-references (scheme-params scheme))
+  scheme-nominals :: Scheme -> List Decl -> List CoreData -> List CoreClass -> List CoreEffect -> List LoadedInterface -> Result String Json
+  scheme-nominals scheme declarations datas classes effects interfaces = case combine (quant-references (scheme-params scheme))
     (combine (requirement-references (scheme-requirements scheme)) (type-references (scheme-body scheme))) of
       Err error -> Err error
-      Ok names -> nominal-rows (sorted names []) declarations datas classes interfaces
+      Ok names -> nominal-rows (sorted names []) declarations datas classes effects interfaces
 
   defining-refinement :: String -> List Decl -> Option Decl
   defining-refinement name declarations = case declarations of

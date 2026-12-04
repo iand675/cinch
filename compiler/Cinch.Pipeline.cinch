@@ -1729,9 +1729,12 @@ module Cinch.Pipeline where
   assemble-library-object :: forall r. using (io :: Io r) => String -> Json -> Json -> String -> Json -> Json -> Path -> Path -> Path ->{IO r, Diverge} Int
   assemble-library-object triple document closure text units facts ir object abi =
     let object-name = path-to-string object in
+    let combine = (if string-contains "apple-darwin" triple
+      then command (path-from-string "libtool") ["-static", "-D", "-o", object-name, object-name <> ".provider.o", object-name <> ".new.o"]
+      else command (path-from-string "clang") ["--target=" <> triple, "-r", "-nostdlib", object-name <> ".provider.o", object-name <> ".new.o", "-o", object-name]) in
     case process-run (command (path-from-string "clang") ["--target=" <> triple, "-Wno-override-module", "-c", path-to-string ir, "-o", object-name <> ".new.o"]) "" of
       Err error -> write-failure ir "bootstrap.object: cannot start object assembler" pipeline-emit-refused
-      Ok (0, output) -> (case process-run (command (path-from-string "clang") ["--target=" <> triple, "-r", "-nostdlib", object-name <> ".provider.o", object-name <> ".new.o", "-o", object-name]) "" of
+      Ok (0, output) -> (case process-run combine "" of
         Err error -> write-failure ir "bootstrap.object: cannot start dependency linker" pipeline-emit-refused
         Ok (0, output) -> (case fs-read object of
           Err error -> write-failure ir "bootstrap.object: cannot read linked object" pipeline-read-failed

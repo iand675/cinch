@@ -1224,7 +1224,22 @@ fn emit_module(
     for u in &units {
         closure_taken.extend(u.scan.closures_taken.iter().map(String::as_str));
     }
-    let primitive_symbols: HashSet<String> = reg.prims.iter().map(|op| op.symbol()).collect();
+    let mut primitive_symbols: HashSet<String> = reg.prims.iter().map(|op| op.symbol()).collect();
+    if object {
+        for plan in &program.prims {
+            if !symbol_in_modules(&plan.unit, &shipped_modules) {
+                primitive_symbols.insert(plan.unit.clone());
+                for (fam, _) in &plan.family_units {
+                    primitive_symbols.insert(format!("{}.{}", plan.unit, fam));
+                }
+                for rv in &plan.runtime_variants {
+                    let body = &plan.bodies[rv.body_index];
+                    let suffix = crate::isa::mask_suffix(rv.required_isa);
+                    primitive_symbols.insert(format!("{}.{}_{}", plan.unit, body.family, suffix));
+                }
+            }
+        }
+    }
     for u in &units {
         let primitive = primitive_symbols.contains(&u.name);
         if !emitted_symbol(&u.name, emit_modules) && !primitive {
@@ -20771,7 +20786,7 @@ fn prim_decl_units(
             let body = &plan.bodies[rv.body_index];
             let asm = body.family == "asm";
             let suffix = crate::isa::mask_suffix(rv.required_isa);
-            let variant_name = format!("{}.{}.{}", plan.unit, body.family, suffix);
+            let variant_name = format!("{}.{}_{}", plan.unit, body.family, suffix);
             // Keep runtime-variant workers called from the baseline canonical
             // dispatcher out of line (`Never`) so LLVM never hoists target-specific
             // instructions above the runtime guard. Multi-versioned `$mv_hw` callers
@@ -20855,7 +20870,7 @@ fn prim_impl_unit(
 ) -> Result<EmittedUnit> {
     let body = &plan.bodies[idx];
     let name = match variant_suffix {
-        Some(suf) => format!("{}.{}.{}", plan.unit, body.family, suf),
+        Some(suf) => format!("{}.{}_{}", plan.unit, body.family, suf),
         None => format!("{}.{}", plan.unit, body.family),
     };
     let params: Vec<String> = plan

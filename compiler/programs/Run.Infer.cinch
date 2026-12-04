@@ -46,11 +46,13 @@ module Main where
     , string-concat identity-source "  main :: Int\n  main = if identity 18446744073709551616 == 18446744073709551616 then 0 else 1\n"
     , string-concat identity-source "  needNat :: Nat -> Int\n  needNat n = 0\n  main :: Int\n  main = case identity 1 of n -> if n == n then needNat n else 1\n"
     , string-concat identity-source "  data Wrap a where\n    Wrap :: a -> Wrap a\n  unwrap :: forall a. Wrap a -> a\n  unwrap (Wrap x) = x\n  main :: Int\n  main = if unwrap (Wrap 18446744073709551616) == 18446744073709551616 then 0 else 1\n"
+    , "module Main where\n  data Box a where\n    Box :: a -> Box Bool\n  main :: Int\n  main = 0\n"
+    , "module Main where\n  data Box a where\n    Box :: a -> Box a\n  data Nest a where\n    Node :: Box (Nest a) -> Nest a\n  main :: Int\n  main = 0\n"
     ]
 
   negative :: List (String, String)
   negative =
-    [ ("module Main where\n  data Crate a where\n    Pack :: a -> Crate a\n  bad :: Crate Bool -> Bool\n  bad value = case value of Pack 0 -> True; Pack n -> False\n  main :: Int\n  main = 0\n", "integer carrier")
+    [ ("module Main where\n  data Crate a where\n    Pack :: a -> Crate a\n  bad :: Crate Bool -> Bool\n  bad value = case value of Pack 0 -> True; Pack n -> False\n  main :: Int\n  main = 0\n", "type mismatch")
     , ("module Main where\n  data Crate a where\n    Pack :: a -> Crate a\n  bad :: Crate I8 -> Bool\n  bad value = case value of Pack 128 -> True; Pack n -> False\n  main :: Int\n  main = 0\n", "out of range for I8")
     , ("module Main where\n  bad :: forall a. a -> a\n  bad x = 1\n  main :: Int\n  main = 0\n", "type mismatch")
     , ("module Main where\n  bad :: forall a. a -> Int\n  bad x = x\n  main :: Int\n  main = 0\n", "type mismatch")
@@ -59,9 +61,8 @@ module Main where
     , ("module Main where\n  main :: Int\n  main = let local = ((\\x -> True) :: forall a. a -> a) in if local True then 0 else 1\n", "type mismatch")
     , ("module Main where\n  data Box a where\n    Box :: a -> Box a\n  bad :: Box Int Int -> Int\n  bad x = 0\n  main :: Int\n  main = 0\n", "too many arguments")
     , ("module Main where\n  bad :: forall (f :: Type -> Type). f -> Int\n  bad x = 0\n  main :: Int\n  main = 0\n", "must have kind Type")
-    , ("module Main where\n  data Box a where\n    Box :: a -> Box Bool\n  main :: Int\n  main = 0\n", "type mismatch")
+    , ("module Main where\n  data Contra a where\n    Contra :: (a -> Int) -> Contra a\n  data BadNest where\n    BadNode :: Contra BadNest -> BadNest\n  main :: Int\n  main = 0\n", "positivity")
     , ("module Main where\n  data Bad a where\n    Bad :: (Bad a -> a) -> Bad a\n  main :: Int\n  main = 0\n", "positivity")
-    , ("module Main where\n  data Box a where\n    Box :: a -> Box a\n  data Nest a where\n    Node :: Box (Nest a) -> Nest a\n  main :: Int\n  main = 0\n", "positivity")
     , (string-concat sequence-source "  first :: forall a. Seq a -> a\n  first (Link x xs) = x\n  main :: Int\n  main = 0\n", "non-exhaustive")
     , ("module Main where\n  same-value :: forall a. a -> Bool\n  same-value x = x == x\n  main :: Int\n  main = 0\n", "Eq dictionary")
     , (string-concat identity-source "  helper x = x\n  main :: Int\n  main = 0\n", "no signature")
@@ -69,7 +70,7 @@ module Main where
     , (string-concat sequence-source "  first :: forall a. Seq a -> a\n  first xs = case xs of End -> 0; Link x rest -> x\n  main :: Int\n  main = 0\n", "type mismatch")
     , ("module Main where\n  bad :: forall a. using (io :: Io r) => a -> a\n  bad x = x\n  main :: Int\n  main = 0\n", "checked signature type")
     , (string-concat identity-source "  bad :: Int -> Int\n  bad x = x / 0\n  main :: Int\n  main = 0\n", "division needs checked NonZero evidence for its divisor")
-    , ("module Main where\n  data Hidden where\n    Pack :: forall a. a -> Hidden\n  unpack :: Hidden -> Int\n  unpack (Pack x) = x\n  main :: Int\n  main = 0\n", "independent Core typing disagrees with the declaration or term")
+    , ("module Main where\n  data Hidden where\n    Pack :: forall a. a -> Hidden\n  unpack :: Hidden -> Int\n  unpack (Pack x) = x\n  main :: Int\n  main = 0\n", "type mismatch")
     , (string-concat identity-source "  constant :: Int -> Int\n  constant x = 0\n  constant y = 1\n  main :: Int\n  main = 0\n", "unreachable clause")
     , ("module Main where\n  main :: Int\n  main = (\\f -> let local = \\y -> f y in if local True then local 0 else 0) (\\x -> x)\n", "type mismatch")
     , ("module Main where\n  bad :: forall (x :: later) later. Int -> Int\n  bad y = y\n  main :: Int\n  main = 0\n", "unbound type variable")

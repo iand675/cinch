@@ -5608,7 +5608,7 @@ module Cinch.RuntimeIr where
     (RuntimePrimVariant mask feats (PrimitiveFragment fragment symbols indices contracts)) : rest ->
       let w0 = primitive-uses contracts (primitive-intrinsics symbols w) in
       let suffix = nat-to-string mask in
-      let w1 = primitive-worker-isa (cat [owner, ".llvm.isa_", suffix]) result arguments fragment indices "noinline" feats w0 in
+      let w1 = primitive-worker-isa (cat [owner, ".llvm_isa_", suffix]) result arguments fragment indices "noinline" feats w0 in
       let w2 = primitive-worker-isa (cat [owner, ".hw_", suffix, ".llvm"]) result arguments fragment indices "alwaysinline" feats w1 in
       emit-prim-runtime-variants owner result arguments rest w2
   prim-call-args :: List String -> Nat -> List String
@@ -5623,8 +5623,8 @@ module Cinch.RuntimeIr where
     (RuntimePrimVariant mask feats frag) : rest ->
       let i = nat-to-string idx in
       let ms = nat-to-string mask in
-      let hit = if result == "void" then cat ["  call void ", llvm-object-symbol (cat [owner, ".llvm.isa_", ms]), "(", call-args, ")\n  ret void"]
-                else cat ["  %v", i, " = call ", result, " ", llvm-object-symbol (cat [owner, ".llvm.isa_", ms]), "(", call-args, ")\n  ret ", result, " %v", i] in
+      let hit = if result == "void" then cat ["  call void ", llvm-object-symbol (cat [owner, ".llvm_isa_", ms]), "(", call-args, ")\n  ret void"]
+                else cat ["  %v", i, " = call ", result, " ", llvm-object-symbol (cat [owner, ".llvm_isa_", ms]), "(", call-args, ")\n  ret ", result, " %v", i] in
       cat [
         "  %m", i, " = and i64 %feat, ", ms, "\n",
         "  %ok", i, " = icmp eq i64 %m", i, ", ", ms, "\n",

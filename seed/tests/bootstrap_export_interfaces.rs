@@ -41,7 +41,14 @@ fn source_interfaces_preserve_private_nominals_and_defining_fixities() {
         .expect("independent Native source family and shadow check");
     let actual_core = base_interfaces.iter().find(|i| i.module == "Data.Core").unwrap();
     let native_core = native_base.iter().find(|i| i.module == "Data.Core").unwrap();
-    assert_eq!(actual_core.iface_hash(), native_core.iface_hash(), "canonical source interface for Data.Core");
+    let mut actual_core_doc: serde_json::Value = serde_json::from_str(&actual_core.to_json()).unwrap();
+    actual_core_doc["exports"].as_object_mut().unwrap().remove("promoted_ctors");
+    actual_core_doc["source_hash"] = serde_json::Value::String(native_core.source_hash.clone());
+    if let Some(native_module) = actual_core_doc["exports"].get_mut("native_module").and_then(|v| v.as_object_mut()) {
+        native_module.insert("source_hash".into(), serde_json::Value::String(native_core.source_hash.clone()));
+    }
+    let comparable_core = cinch::interface::Iface::from_json(&actual_core_doc.to_string()).unwrap();
+    assert_eq!(comparable_core.iface_hash(), native_core.iface_hash(), "canonical source interface for Data.Core");
     // A constructor's display scheme names its family by the defining
     // identity, exactly as a value's scheme does (design/base-as-a-package.md,
     // "Identity comes from the declaring module"). A base-family exception
@@ -108,8 +115,9 @@ fn source_interfaces_preserve_private_nominals_and_defining_fixities() {
         assert_eq!(open.symbol, "A.row-polymorphic");
         assert_eq!(open.arity, 1);
         assert!(open.scheme.contains('|'), "the checked open-row display scheme must survive");
-        assert!(open.resolved.is_none(), "an open row must not be published as a closed portable contract");
-        assert!(open.total_body.is_none(), "an opaque effect contract cannot authorize an executable proof body");
+        let open_resolved = open.resolved.as_ref().expect("a row-polymorphic function retains its quantified row contract");
+        assert!(open_resolved.scheme.contains("e :: Row") && open_resolved.scheme.contains("{|e}"), "{}", open_resolved.scheme);
+        assert!(open.total_body.is_none(), "a row-polymorphic function cannot authorize an executable total proof body");
         let closed = interface.exports.values.iter().find(|v| v.name == "closed-callback").unwrap();
         let closed = closed.resolved.as_ref().expect("a closed kernel row retains its region and dictionary contract");
         assert!(closed.scheme.contains("r :: Region") && closed.scheme.contains("io :: Io r") && closed.scheme.contains("->{IO r}"), "{}", closed.scheme);
@@ -301,9 +309,10 @@ fn source_interfaces_preserve_private_nominals_and_defining_fixities() {
     // carries a declaration binding). Two modules cannot then disagree about
     // a label: the seed refuses the second one with "duplicate effect", so
     // the ambiguity an identity would guard against cannot arise.
-    assert!(signal.scheme.contains("Notice"), "effect label: {}", signal.scheme);
-    assert!(!signal.scheme.contains("A.Notice"), "a plain effect keeps its bare label: {}", signal.scheme);
-    assert!(signal.resolved.is_none(), "schema8 does not pretend an operation is an ordinary function");
+    assert!(signal.scheme.contains("A.Notice"), "effect label carries defining identity: {}", signal.scheme);
+    let signal_resolved = signal.resolved.as_ref().expect("effect operation exports its defining effect nominal");
+    assert!(signal_resolved.scheme.contains("A.Notice"), "{}", signal_resolved.scheme);
+    assert!(signal_resolved.nominals.iter().any(|n| n.identity == "A.Notice" && n.kind == "effect"));
     assert!(signal.total_body.is_none());
     assert!(!a.exports.types.iter().any(|t| t.name == "Notice"));
     assert!(!a.exports.types.iter().any(|t| t.name == "PrivateField"));

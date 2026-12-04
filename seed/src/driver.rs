@@ -2177,7 +2177,7 @@ fn host_facts(build: &crate::core::BuildProfiles) -> (TargetFacts, bool) {
 /// loaded file, then to `X.cinch`, then to a unique `module X` beside the
 /// entry (decision D42).
 fn load_project(entry_path: &Path) -> Result<Project> {
-    load_project_for(entry_path, &crate::core::BuildProfiles::native(), None, None)
+    load_project_for(entry_path, &crate::core::BuildProfiles::native(), None, None, false)
 }
 
 fn read_project_source(
@@ -2203,6 +2203,7 @@ fn load_project_for(
     build: &crate::core::BuildProfiles,
     mut parse_tokens: Option<&mut HashMap<String, Vec<lexer::Token>>>,
     edits: Option<&BTreeMap<String, String>>,
+    no_stdlib_discovery: bool,
 ) -> Result<Project> {
     // Emitted code and its modules are the target: the compilation this
     // project describes is the target's.
@@ -2220,7 +2221,11 @@ fn load_project_for(
     let mut queue: Vec<PathBuf> = vec![entry_path.to_path_buf()];
     let mut dir_index = None;
     let prelude_names: HashSet<_> = prelude_module_names().into_iter().collect();
-    let stdlib_modules = stdlib_module_map(&target_facts)?;
+    let stdlib_modules = if no_stdlib_discovery {
+        HashMap::new()
+    } else {
+        stdlib_module_map(&target_facts)?
+    };
     // Packages: the root project's manifest plus every vendored
     // dependency, resolved for this target, and resolved once more for
     // the host so availability is a per-profile fact rather than a guess
@@ -3767,7 +3772,7 @@ fn check_project_with<T>(
     let build = crate::core::BuildProfiles::of_target(profile);
     let profile = &build.target;
     let mut parse_tokens = HashMap::new();
-    let project = load_project_for(path, &build, Some(&mut parse_tokens), edits)?;
+    let project = load_project_for(path, &build, Some(&mut parse_tokens), edits, false)?;
     let adapters = wit_for_source(path)?;
     let prelude = parse_prelude(&adapters)?;
     let prelude_fixities = prelude.base.clone();
@@ -3964,7 +3969,7 @@ pub fn project_source_inputs_profile(
     profile: &crate::core::TargetProfile,
 ) -> Result<(PathBuf, HashMap<String, String>)> {
     let project = load_project_for(path, &crate::core::BuildProfiles::of_target(profile),
-        None, Some(source_edits))?;
+        None, Some(source_edits), false)?;
     Ok((path.to_owned(), project.sources))
 }
 
@@ -4844,6 +4849,8 @@ pub struct DriverOptions {
     pub object_roots: Vec<crate::specialize::ObjectRoot>,
     /// Omit standalone optimisation sidecars for the packed object.
     pub interface_package_only: bool,
+    /// Omit automatic `cinch/stdlib` discovery during project source loading.
+    pub no_stdlib_discovery: bool,
     /// An object-only module, stored in the native package ABI section.
     pub interface_package_private: Option<String>,
     /// `EmitObject` only: modules whose units this object defines. Every
@@ -6349,7 +6356,7 @@ fn driver_with_profile_opts_impl(
         return Err(Error::plain("--native-object applies to build and run"));
     }
     let mut parse_tokens = HashMap::new();
-    let project = load_project_for(path, &build, Some(&mut parse_tokens), None)?;
+    let project = load_project_for(path, &build, Some(&mut parse_tokens), None, opts.no_stdlib_discovery)?;
     // The final link is built from the closure, not from a string: every
     // contribution is tagged with the package that asked for it, raw
     // words need the root project's consent, and machine-local overrides

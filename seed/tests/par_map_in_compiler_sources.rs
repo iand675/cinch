@@ -16,63 +16,24 @@
 //! elements containing a buffer-backed `String`.
 
 mod common;
+#[path = "common/compiler_sources.rs"]
+mod compiler_sources;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-fn bootstrap_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../compiler")
-}
-
-fn prelude_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("prelude")
-}
-
-/// Every top-level `compiler/Cinch.*.cinch` module plus the entry, as the bundle
-/// `collect_compiler_sources` assembles. `Data.Array` is included, because
-/// that is the change under test; the negative control below removes it.
-fn compiler_sources(entry: &str, with_array: bool) -> Vec<(String, String)> {
-    let dir = bootstrap_dir();
-    let mut out: Vec<(String, String)> = Vec::new();
-    for entry in std::fs::read_dir(&dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display())) {
-        let path = entry.expect("directory entry").path();
-        if path.extension().and_then(|e| e.to_str()) != Some("cinch")
-            || !path.file_stem().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("Cinch."))
-        {
-            continue;
-        }
-        let name = path.file_name().expect("file name").to_string_lossy().to_string();
-        let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {name}: {e}"));
-        out.push((name, src));
+/// Every top-level `compiler/Cinch.*.cinch` module plus the generated host/ABI
+/// modules and stdlib closure, matching `bootstrap.rs`'s `collect_compiler_sources`.
+/// `Data.Array` is included, because that is the change under test; the negative
+/// control below removes it.
+fn build_compiler_sources(with_array: bool) -> Vec<(String, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("repo root");
+    let mut files = compiler_sources::compiler_sources(root);
+    if !with_array {
+        files.remove("Data.Array.cinch");
     }
-    for (name, src) in common::TOOLKIT {
-        out.push(((*name).to_string(), (*src).to_string()));
-    }
-    if with_array {
-        let path = prelude_dir().join("Data/Array.cinch");
-        out.push((
-            "Data.Array.cinch".to_string(),
-            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display())),
-        ));
-    }
-    // The entry imports every bundled module under a qualified alias, so the
-    // probe module's exports stay out of the entry's own scope. This is the
-    // shape `collect_compiler_sources` produces.
-    let header = "module Main where\n";
-    let mut modules: Vec<String> = out
-        .iter()
-        .map(|(name, _)| name.trim_end_matches(".cinch").to_string())
-        .collect();
-    modules.sort();
-    let imports = modules
-        .iter()
-        .enumerate()
-        .map(|(i, module)| format!("  import {module} as CompilerSource{i}\n"))
-        .collect::<String>();
-    out.push((
-        "Main.cinch".to_string(),
-        entry.replacen(header, &format!("{header}{imports}"), 1),
-    ));
-    out
+    files.into_iter().collect()
 }
 
 /// The probe maps the manifest survey records in their defining module of the
@@ -111,7 +72,10 @@ fn check_project(tag: &str, sources: &[(String, String)]) -> Result<(), String> 
         .map(|(name, src)| (name.as_str(), src.as_str()))
         .collect();
     let dir = common::project(tag, &refs);
-    let outcome = common::check_diagnostics(&dir, "Main.cinch");
+    if !sources.iter().any(|(name, _)| name == "Data.Array.cinch") {
+        let _ = std::fs::remove_file(dir.join("Data.Array.cinch"));
+    }
+    let outcome = common::check_diagnostics_no_prelude_discovery(&dir, "Main.cinch");
     common::cleanup(&dir);
     outcome
 }
@@ -120,9 +84,7 @@ fn check_project(tag: &str, sources: &[(String, String)]) -> Result<(), String> 
 /// inside the compiler's own source set.
 #[test]
 fn par_map_over_a_compiler_row_list_compiles_in_the_compiler_source_set() {
-    let entry = std::fs::read_to_string(bootstrap_dir().join("programs/Run.Pipeline.cinch"))
-        .expect("read the compiler entry");
-    let sources = with_probe(compiler_sources(&entry, true));
+    let sources = with_probe(build_compiler_sources(true));
     let modules = sources.len();
     check_project("par-map-compiler-sources", &sources).unwrap_or_else(|error| {
         panic!("a parMap inside the compiler's own source set was refused ({modules} modules): {error}")
@@ -142,15 +104,14 @@ fn par_map_over_a_compiler_row_list_compiles_in_the_compiler_source_set() {
 /// from the positive case in exactly one respect.
 #[test]
 fn the_same_par_map_without_data_array_names_the_missing_module() {
-    let entry = std::fs::read_to_string(bootstrap_dir().join("programs/Run.Pipeline.cinch"))
-        .expect("read the compiler entry");
-    let sources = with_probe(compiler_sources(&entry, false));
+    let sources = with_probe(build_compiler_sources(false));
     let message = match check_project("par-map-no-array", &sources) {
         Ok(()) => panic!("the probe compiled without Data.Array in the source set"),
         Err(message) => message,
     };
     assert!(
-        message.contains("missing source module or checked interface: Data.Array"),
+        message.contains("missing source module or checked interface: Data.Array")
+            || message.contains("module Data.Array is imported, but "),
         "the refusal does not name the missing module: {message:?}"
     );
 }

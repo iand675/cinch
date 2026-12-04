@@ -71,7 +71,7 @@ fn raw(identity: &str) -> R<String> {
 }
 fn builtin(name: &str) -> bool {
     crate::types::Scalar::parse(name).is_some()
-        || matches!(name, "True" | "False" | "Unit" | "Nat" | "Int" | "Bool" | "Bytes" | "String" | "Type" | "Effect" | "Prop" | "b.decide" | "b.Yes" | "b.No")
+        || matches!(name, "True" | "False" | "Unit" | "Nat" | "Int" | "Bool" | "Bytes" | "String" | "Type" | "Effect" | "Prop" | "b.decide" | "b.Yes" | "b.No" | "b.Io" | "b.Dec" | "b.Fin" | "b.Vec" | "b.Box" | "b.Scope" | "b.Task" | "b.Represent" | "b.represent-to" | "b.represent-from")
 }
 fn bounded(value: &J, depth: usize) -> R<()> {
     if depth > 256 { return Err(err("syntax nesting exceeds 256")) }
@@ -881,7 +881,7 @@ fn type_syntax(value: &J) -> R<()> {
         ("TUsing", [bounds, body]) => { type_bounds(bounds)?; type_syntax(body)?; },
         ("TRefined", [predicate, carrier]) => { predicate_type_syntax(predicate)?; type_syntax(carrier)?; },
         ("TSigma", [label, ty, rest]) => { local(text(label)?)?; type_syntax(ty)?; type_syntax(rest)?; },
-        ("TInfix", [op, a, b]) => { global_name(op)?; type_syntax(a)?; type_syntax(b)?; },
+        ("TInfix", [op, a, b]) => { if !predicate_operator(text(op)?) { global_name(op)?; } type_syntax(a)?; type_syntax(b)?; },
         ("TUsageArrow", [usage, arrow]) => {
             if crate::types::Mult::parse(text(usage)?).is_none() { return Err(err("invalid arrow usage")); }
             type_syntax(arrow)?;
@@ -1220,11 +1220,11 @@ fn declarations(value: &J, home: &str, scope: Option<&str>, state: &mut Declarat
 /// Structural validity is deliberately not a claim that a body typechecks:
 /// the consuming compiler must re-elaborate and compare its actual schemes.
 pub(crate) fn validate_native_module(table: &J, module: &str, source_hash: &str) -> R<()> {
-    bounded(table, 0)?;
     let fields = object(table, &["schema", "module", "source_hash", "declarations", "bindings", "unsupported"])?;
     if fields["schema"] != J::Num(1) || text(&fields["module"])? != module || text(&fields["source_hash"])? != source_hash {
         return Err(err("schema, defining module, or source hash mismatch"));
     }
+    bounded(&fields["declarations"], 0)?;
     let mut state = Declarations::default();
     declarations(&fields["declarations"], module, None, &mut state)?;
     let mut unsupported = BTreeSet::new();
