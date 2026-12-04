@@ -1,11 +1,11 @@
 {
-  "commit": "732d03d1c3774721903f55bc264932650cdab71a",
+  "commit": "094edda5428a97b6f158217ecedacc5563e068c5",
   "description": "ABI 10 seed with Wave 0F recovery, Perf Rounds 1-2, PR #24-#28, algebraic constructors, sort-aware simp, grindpoly SWAR/SoA/SIMD optimizations, and Stage 3 3-min multicore perf and parity landing.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "732d03d1c3774721903f55bc264932650cdab71a",
+  "revision": "094edda5428a97b6f158217ecedacc5563e068c5",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "33fa2b9138a3a8bebfb5b41a226aefc83ebfbc313ba2deaeb7fbb2282a4cc7fb",
-  "source_sha256": "33fa2b9138a3a8bebfb5b41a226aefc83ebfbc313ba2deaeb7fbb2282a4cc7fb"
+  "source_hash": "f2e922c7e4528944943dae0e6f7e42cb8df5180f697f125faf09ffa628225143",
+  "source_sha256": "f2e922c7e4528944943dae0e6f7e42cb8df5180f697f125faf09ffa628225143"
 }
