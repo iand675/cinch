@@ -809,8 +809,12 @@ fn owned_uses(e: &Core, names: &HashMap<usize, usize>, modes: &Modes, cx: &UnitF
                 Core::Global(..) | Core::Prim(_) => "owned-argument",
                 _ => "dynamic-argument",
             };
+            let env_var = |c: &Core| match c {
+                Core::ClosureEnv { closure, .. } => named(closure),
+                _ => None,
+            };
             for (i, a) in args.iter().enumerate() {
-                if !(callee.is_some_and(|m| m[i]) && named(a).is_some()) {
+                if !(callee.is_some_and(|m| m[i]) && (named(a).is_some() || env_var(a).is_some())) {
                     owned_uses(a, names, modes, cx, out, details, argument_context);
                 }
             }
@@ -868,6 +872,8 @@ fn call_sites(
                         let fine = !m[i]
                             || match a {
                                 Core::Var(x) => !tail || leaf || mine.contains(&x.0) || !cx.classes.get(&x.0).copied().is_some_and(counted),
+                                Core::ClosureEnv { closure, .. }
+                                    if matches!(&**closure, Core::Var(x) if !tail || leaf || mine.contains(&x.0) || !cx.classes.get(&x.0).copied().is_some_and(counted)) => true,
                                 // A literal owns nothing a callee could keep or a caller
                                 // must release (an immediate, or an immortal static
                                 // block), so lending one costs nothing.
@@ -1948,16 +1954,16 @@ impl Pass<'_> {
                 let (i, site, class) = (*i, site.clone(), *class);
                 self.borrowed(d, owned, live, class, move |d| Core::DictProj(Box::new(d), i, site, class))
             }
-            Core::ClosureIs { closure, fn_id, env_len } => {
-                let (fn_id, env_len) = (fn_id.clone(), *env_len);
+            Core::ClosureIs { closure, fn_id, env_len, check_env_len } => {
+                let (fn_id, env_len, check_env_len) = (fn_id.clone(), *env_len, *check_env_len);
                 self.borrowed(closure, owned, live, Class::Raw, move |c| {
-                    Core::ClosureIs { closure: Box::new(c), fn_id, env_len }
+                    Core::ClosureIs { closure: Box::new(c), fn_id, env_len, check_env_len }
                 })
             }
-            Core::ClosureEnv { closure, index, class } => {
-                let (index, class) = (*index, *class);
+            Core::ClosureEnv { closure, index, class, borrowed } => {
+                let (index, class, borrowed) = (*index, *class, *borrowed);
                 self.borrowed(closure, owned, live, class, move |c| {
-                    Core::ClosureEnv { closure: Box::new(c), index, class }
+                    Core::ClosureEnv { closure: Box::new(c), index, class, borrowed }
                 })
             }
             Core::Demand(d, class) => {
@@ -2032,11 +2038,19 @@ impl Pass<'_> {
     /// computed argument is uncounted by the inference's call-site rule,
     /// so it is evaluated as any other argument.
     fn borrowing_call(&mut self, head: &Core, args: &[Core], modes: &[bool], owned: &Set, live: &Set) -> Core {
-        let lent = |i: usize| modes[i] && matches!(args[i], Core::Var(_));
+        let lent = |i: usize| {
+            modes[i]
+                && (matches!(args[i], Core::Var(_))
+                    || matches!(&args[i], Core::ClosureEnv { closure, .. } if matches!(&**closure, Core::Var(_))))
+        };
         let reads: Set = (0..args.len())
             .filter(|i| lent(*i))
             .filter_map(|i| match &args[i] {
                 Core::Var(x) => Some(self.resolve(x.0)),
+                Core::ClosureEnv { closure, .. } => match &**closure {
+                    Core::Var(x) => Some(self.resolve(x.0)),
+                    _ => None,
+                },
                 _ => None,
             })
             .filter(|x| self.counted(*x))
@@ -2050,6 +2064,15 @@ impl Pass<'_> {
         let args: Vec<Core> = (0..args.len())
             .map(|i| match &args[i] {
                 Core::Var(x) if lent(i) => Core::Var(LocalId(self.resolve(x.0))),
+                Core::ClosureEnv { closure, index, class, .. } if lent(i) => {
+                    let Core::Var(x) = &**closure else { unreachable!() };
+                    Core::ClosureEnv {
+                        closure: Box::new(Core::Var(LocalId(self.resolve(x.0)))),
+                        index: *index,
+                        class: *class,
+                        borrowed: true,
+                    }
+                }
                 _ => vals.next().expect("an owned argument"),
             })
             .collect();
@@ -2676,7 +2699,16 @@ impl Verifier<'_, '_, '_> {
                 for (i, a) in args.iter().enumerate() {
                     match a {
                         Core::Var(x) if modes[i] => reads.push(x.0),
+                        Core::ClosureEnv { closure, borrowed: true, .. } if modes[i] => {
+                            let Core::Var(x) = &**closure else {
+                                return Err(format!("borrowed closure-env on non-variable closure: {}", short(a)));
+                            };
+                            reads.push(x.0);
+                        }
                         _ => {
+                            if matches!(a, Core::ClosureEnv { borrowed: true, .. }) {
+                                return Err(format!("borrowed closure-env in owned argument {}: {}", i + 1, short(a)));
+                            }
                             if modes[i] && self.globals.is_some() && !self.safe_borrow_argument(f, i, a) {
                                 return Err(format!("unbound owned argument {} to a borrowed parameter: {}", i + 1, short(a)));
                             }
@@ -2742,10 +2774,23 @@ impl Verifier<'_, '_, '_> {
                 }
                 self.join(st, outs)
             }
+            Core::ClosureEnv { closure: d, borrowed, .. } => {
+                if *borrowed {
+                    return Err("borrowed closure-env outside a borrowed call argument".into());
+                }
+                match &**d {
+                    Core::Var(r) => {
+                        self.read(st, r.0)?;
+                        Ok(true)
+                    }
+                    other => {
+                        Err(format!("a projection from an unbound container {}", short(other)))
+                    }
+                }
+            }
             Core::Proj(d, _)
             | Core::DictProj(d, ..)
             | Core::ClosureIs { closure: d, .. }
-            | Core::ClosureEnv { closure: d, .. }
             | Core::Demand(d, _)
             | Core::BoxGet(d, _)
             | Core::BoxClear(d, _) => match &**d {
@@ -2964,7 +3009,9 @@ fn name_args_in(e: &mut Core, cx: &Callees<'_>, classes: &mut HashMap<usize, Cla
     // argument has a known class: those are named; the rest stay.
     let mut plan: Vec<Option<Class>> = Vec::with_capacity(args.len());
     for (i, a) in args.iter().enumerate() {
-        if trivial_argument(a, cx) {
+        if trivial_argument(a, cx)
+            || matches!(a, Core::ClosureEnv { closure, .. } if matches!(&**closure, Core::Var(_)))
+        {
             plan.push(None);
             continue;
         }

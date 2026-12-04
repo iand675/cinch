@@ -35,7 +35,7 @@ module Cinch.Object where
   export read-object-unit-roots
   export llvm-object-symbol
   export object-variant, object-dictionary, object-family, object-conditional-unit, object-closed-method-unit, object-specialized-method-unit
-  export object-string-layout, llvm-data-bytes, object-has-unit-symbol
+  export object-string-layout, object-constructor-layout, llvm-data-bytes, object-has-unit-symbol
 
   -- Cross-object borrowed-parameter ABI contract published by a library object
   -- (Ullrich & de Moura, "Counting Immutable Beans", IFL 2019; Reinking et al.,
@@ -241,6 +241,16 @@ module Cinch.Object where
       (case (field "descriptor" (field "Data.String.StrBuf" constructors), field "escaped" (field "Data.String.StrBuf" constructors), field "arity" (field "Data.String.StrBuf" constructors), field "tag" (field "Data.String.StrBuf" constructors)) of
         (JNum descriptor, JBool False, JNum 1, JNum 0) -> if descriptor == 256 then Some (nat-from-int descriptor) else None
         other -> None)
+  object-constructor-layout :: String -> List Nat -> RuntimeObject -> Option (Nat, Nat, Nat, Bool)
+  object-constructor-layout name codes value = case (raw-interface-global name, value) of
+    (Some raw, RuntimeObject units exports instances dictionaries families constructors lent-fns lent-methods) ->
+      if not (has raw exports) then None
+      else let row = field (variant-name raw codes) constructors in
+        (case (field "tag" row, field "arity" row, field "descriptor" row, field "escaped" row) of
+          (JNum tag, JNum arity, JNum descriptor, JBool escaped) | tag >= 0 && arity >= 0 && descriptor >= 0 ->
+            Some (nat-from-int tag, nat-from-int arity, nat-from-int descriptor, escaped)
+          other -> None)
+    other -> None
   class-code :: Json -> Option Nat
   class-code doc = case doc of
     -- `W` is the wide scalars' class (design/wide-scalars.md): never counted,
@@ -617,7 +627,17 @@ module Cinch.Object where
   exported-symbols :: List LoadedInterface -> HashMap String () -> HashMap String ()
   exported-symbols interfaces symbols = case interfaces of
     [] -> symbols
-    first : rest -> exported-symbols rest (value-symbols (first.values) symbols)
+    first : rest -> exported-symbols rest (type-ctor-symbols (field "types" (field "exports" (first.doc))) (value-symbols (first.values) symbols))
+  type-ctor-symbols :: Json -> HashMap String () -> HashMap String ()
+  type-ctor-symbols rows symbols = case rows of
+    JArr row rest -> type-ctor-symbols rest (ctor-row-symbols (field "ctors" row) symbols)
+    other -> symbols
+  ctor-row-symbols :: Json -> HashMap String () -> HashMap String ()
+  ctor-row-symbols rows symbols = case rows of
+    JArr row rest -> case field "symbol" row of
+      JStr sym -> ctor-row-symbols rest (hash-map-insert sym () symbols)
+      other -> ctor-row-symbols rest symbols
+    other -> symbols
   value-symbols :: List ImportedValue -> HashMap String () -> HashMap String ()
   value-symbols values symbols = case values of
     [] -> symbols

@@ -17,6 +17,7 @@ module Cinch.Usage where
   import Relation.Eq (Eq)
 
   export UsageShape, Eq_UsageShape, usage-single-field, usage-fields-for, read-usage-shape, usage-fields-json
+  export export-share-usage-shape, read-share-usage-shape
   export usage-equal, usage-shape-closed, prepare-usage-shape
   export UsageConstructor, usage-constructor-claims, usage-constructor-key, usage-constructor-agrees
 
@@ -30,7 +31,7 @@ module Cinch.Usage where
   -- an explicitly unboxed ABI even when its constructor is private.
   usage-single-field :: UsageShape -> Option UType
   usage-single-field shape = case shape of
-    UsageShape owner params [(constructor, [payload])] -> Some payload
+    UsageShape owner params [(constructor, [payload])] | constructor /= "#share" -> Some payload
     other -> None
 
   -- | Read a structural JSON member while preserving missing values as absence.
@@ -311,7 +312,40 @@ module Cinch.Usage where
 
   usage-constructor-claims :: UsageShape -> List (String, UsageConstructor)
   usage-constructor-claims (UsageShape owner params constructors) =
-    map (\entry -> case entry of (name, fields) -> (name, UsageConstructor owner params fields)) constructors
+    usage-constructor-claims-go owner params constructors
+  usage-constructor-claims-go :: String -> List Quant -> List (String, List UType) -> List (String, UsageConstructor)
+  usage-constructor-claims-go owner params constructors = case constructors of
+    [] -> []
+    (name, fields) : rest ->
+      if name == "#share" then usage-constructor-claims-go owner params rest
+      else (name, UsageConstructor owner params fields) : usage-constructor-claims-go owner params rest
+
+  all-type-quants :: List Quant -> Bool
+  all-type-quants qs = case qs of
+    [] -> True
+    q : rest -> kind-equal (q.kind) KType && all-type-quants rest
+
+  share-param-bounds :: List Quant -> List UType
+  share-param-bounds qs = case qs of
+    [] -> []
+    q : rest -> UBound (q.id) (q.name) KType : share-param-bounds rest
+
+  export-share-usage-shape :: Json -> Option UsageShape
+  export-share-usage-shape row = case (field "share" row, field "kind" row, field "identity" row) of
+    (JBool True, JStr variety, JStr identity) | variety == "data" || variety == "record" ->
+      (case parameters (field "parameters" row) 0 of
+        Ok params | all-type-quants params ->
+          Some (UsageShape (interface-global identity) params [("#share", share-param-bounds params)])
+        other -> None)
+    other -> None
+
+  read-share-usage-shape :: (String -> Option Kind) -> Json -> Option UsageShape
+  read-share-usage-shape kinds row = case export-share-usage-shape row of
+    Some (UsageShape symbol params fields) ->
+      if declared-owner-kind symbol (kind-arrow params) kinds then
+        Some (UsageShape symbol params fields)
+      else None
+    None -> None
 
   usage-constructor-key :: String -> Option String
   usage-constructor-key name = case export-global name of

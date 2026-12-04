@@ -14669,7 +14669,7 @@ impl CoreEmitter<'_, '_> {
                 rc_op(self.b, self.reg.rc_debug, false, &r, *class);
                 Ok(r)
             }
-            Core::ClosureIs { closure, fn_id, env_len } => {
+            Core::ClosureIs { closure, fn_id, env_len, check_env_len } => {
                 let cv = self.emit_expr(closure)?;
                 let p = self.b.reg();
                 self.b.line(&format!("{p} = inttoptr i64 {cv} to ptr"));
@@ -14679,21 +14679,28 @@ impl CoreEmitter<'_, '_> {
                 self.b.line(&format!("{want} = ptrtoint ptr @{app} to i64"));
                 let eq_code = self.b.reg();
                 self.b.line(&format!("{eq_code} = icmp eq i64 {code}, {want}"));
-                let nf = self.b.load_at(&p, 16);
-                let eq_nf = self.b.reg();
-                self.b.line(&format!("{eq_nf} = icmp eq i64 {nf}, {env_len}"));
-                let both = self.b.reg();
-                self.b.line(&format!("{both} = and i1 {eq_code}, {eq_nf}"));
+                let cond = if *check_env_len {
+                    let nf = self.b.load_at(&p, 16);
+                    let eq_nf = self.b.reg();
+                    self.b.line(&format!("{eq_nf} = icmp eq i64 {nf}, {env_len}"));
+                    let both = self.b.reg();
+                    self.b.line(&format!("{both} = and i1 {eq_code}, {eq_nf}"));
+                    both
+                } else {
+                    eq_code
+                };
                 let r = self.b.reg();
-                self.b.line(&format!("{r} = zext i1 {both} to i64"));
+                self.b.line(&format!("{r} = zext i1 {cond} to i64"));
                 Ok(r)
             }
-            Core::ClosureEnv { closure, index, class } => {
+            Core::ClosureEnv { closure, index, class, borrowed } => {
                 let cv = self.emit_expr(closure)?;
                 let p = self.b.reg();
                 self.b.line(&format!("{p} = inttoptr i64 {cv} to ptr"));
                 let r = self.b.load_at(&p, (3 + index) * 8);
-                rc_op(self.b, self.reg.rc_debug, false, &r, *class);
+                if !*borrowed {
+                    rc_op(self.b, self.reg.rc_debug, false, &r, *class);
+                }
                 Ok(r)
             }
             Core::Proj(d, idx) => {
@@ -14817,6 +14824,9 @@ impl CoreEmitter<'_, '_> {
                         fn_id,
                         env.len()
                     ));
+                }
+                if env.is_empty() && arity > 0 {
+                    return self.unit_value(&fn_id.0);
                 }
                 let vsig = self.reg.val_sigs.get(&fn_id.0).cloned();
                 let arity_words = closure_word_classes(self.reg, &fn_id.0, arity).len();
@@ -20383,7 +20393,7 @@ fn reify(out: &mut Vec<QWord>, e: &Core, reg: &Registry) -> Result<()> {
             q_imm(out, *idx as u64 + 1);
             q_imm(out, q_counted(*class));
         }
-        Core::ClosureEnv { closure, index, class } => {
+        Core::ClosureEnv { closure, index, class, .. } => {
             // A closure block is `{ app; arity; filled; env0; ... }`:
             // captured word `index` is word `3 + index`.
             q_imm(out, quote_op::PROJ);

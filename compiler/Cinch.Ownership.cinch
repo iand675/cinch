@@ -1075,7 +1075,7 @@ module Cinch.Ownership where
     || same-str op "<" || same-str op "<=" || same-str op ">" || same-str op ">="
     || same-str op "&&" || same-str op "||"
     || same-str op "decision-true" || same-str op "decision-false"
-    || same-str op "#closure-is" || same-str op "#closure-env"
+    || same-str op "#closure-is" || same-str op "#closure-is-fn" || same-str op "#closure-env"
 
   is-empty-effect-row :: UType -> Bool
   is-empty-effect-row row = case row of

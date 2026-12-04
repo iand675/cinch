@@ -28,7 +28,7 @@ module Cinch.Typing where
   export task-source-forwarder, task-forwarder-type
   export task-free, task-pattern-ids
   export close-typing-context-with-usage, close-typing-context-with-indexes, with-typing-type-families, with-typing-promoted, with-typing-proof-lemmas
-  export mutation-copyable
+  export mutation-copyable, data-is-structurally-share
   -- | Retain checked declarations and separate usage-only fields for later Core and provenance checks.
   record TypingContext where
     kinds :: KindIndex
@@ -1071,7 +1071,9 @@ module Cinch.Typing where
         None -> task-usage-walk context name args sharing (ty : seen) (fuel - 1)
         Some d -> if list-length args == list-length (core-data-params d) then (case core-data-constructors d of
           [] -> task-usage-walk context name args sharing (ty : seen) (fuel - 1)
-          constructors -> task-constructors-walk context sharing (ty : seen) (fuel - 1) (task-actuals (core-data-params d) args) constructors) else None)
+          constructors -> case task-constructors-walk context sharing (ty : seen) (fuel - 1) (task-actuals (core-data-params d) args) constructors of
+            Some seen1 -> Some seen1
+            None -> if sharing then task-usage-walk context name args True (ty : seen) (fuel - 1) else None) else None)
     other -> None
   task-constructors-walk :: TypingContext -> Bool -> List UType -> Nat -> List (Nat, UType) -> List CoreConstructor -> Option (List UType)
   task-constructors-walk context sharing seen fuel pairs ctors = case ctors of
@@ -1081,6 +1083,128 @@ module Cinch.Typing where
       Some seen1 -> task-constructors-walk context sharing seen1 fuel pairs rest
   map-task-types :: List (Nat, UType) -> List UType -> List UType
   map-task-types pairs types = case types of [] -> []; ty : rest -> (substitute-bound pairs ty) : (map-task-types pairs rest)
+
+  share-all-type-quants :: List Quant -> Bool
+  share-all-type-quants qs = case qs of
+    [] -> True
+    q : rest -> kind-equal (q.kind) KType && share-all-type-quants rest
+
+  share-param-bounds :: List Quant -> List UType
+  share-param-bounds qs = case qs of
+    [] -> []
+    q : rest -> UBound (q.id) (q.name) KType : share-param-bounds rest
+
+  share-apply-args :: UType -> List UType -> UType
+  share-apply-args head args = case args of
+    [] -> head
+    a : rest -> share-apply-args (UApp head a) rest
+
+  share-summary-fields :: List CoreData -> HashMap String UsageShape -> List UType -> Nat -> UType -> Option (List UType)
+  share-summary-fields datas usage seen fuel fields = case fields of
+    UEnd -> Some seen
+    UArg ty more -> case share-summary-walk datas usage seen fuel ty of
+      None -> None
+      Some seen1 -> share-summary-fields datas usage seen1 fuel more
+    other -> None
+
+  share-summary-types :: List CoreData -> HashMap String UsageShape -> List UType -> Nat -> List UType -> Option (List UType)
+  share-summary-types datas usage seen fuel types = case types of
+    [] -> Some seen
+    ty : rest -> case share-summary-walk datas usage seen fuel ty of
+      None -> None
+      Some seen1 -> share-summary-types datas usage seen1 fuel rest
+
+  share-summary-usage :: List CoreData -> HashMap String UsageShape -> String -> List UType -> List UType -> Nat -> Option (List UType)
+  share-summary-usage datas usage owner actuals seen fuel = case hash-map-lookup owner usage of
+    None -> None
+    Some shape -> case usage-fields-for shape actuals of
+      Some fields -> share-summary-types datas usage seen fuel fields
+      None -> None
+
+  share-summary-data-ctors :: List CoreData -> HashMap String UsageShape -> List UType -> Nat -> List UType -> List CoreConstructor -> Option (List UType)
+  share-summary-data-ctors datas usage seen fuel args ctors = case ctors of
+    [] -> Some seen
+    ctor : rest ->
+      let sc = ctor.constructor-scheme in
+      let qs = scheme-params sc in
+      case scheme-requirements sc of
+        [] ->
+          if list-length qs == list-length args && share-all-type-quants qs then
+            (case share-summary-types datas usage seen fuel (map-task-types (task-actuals qs args) (core-constructor-fields ctor)) of
+              None -> None
+              Some seen1 -> share-summary-data-ctors datas usage seen1 fuel args rest)
+          else None
+        other -> None
+
+  share-summary-data-walk :: List CoreData -> HashMap String UsageShape -> List UType -> Nat -> UType -> Option (List UType)
+  share-summary-data-walk datas usage seen fuel ty =
+    if fuel == 0 then None
+    else if task-seen-type ty seen then Some seen
+    else case task-type-spine ty [] of
+      (UCon name kind, args) ->
+        (case task-data name datas of
+          None -> share-summary-usage datas usage name args (ty : seen) (fuel - 1)
+          Some d ->
+            if list-length args == list-length (core-data-params d) then
+              (case core-data-constructors d of
+                [] -> share-summary-usage datas usage name args (ty : seen) (fuel - 1)
+                constructors ->
+                  case share-summary-data-ctors datas usage (ty : seen) (fuel - 1) args constructors of
+                    Some seen1 -> Some seen1
+                    None -> share-summary-usage datas usage name args (ty : seen) (fuel - 1))
+            else None)
+      other -> None
+
+  share-summary-walk :: List CoreData -> HashMap String UsageShape -> List UType -> Nat -> UType -> Option (List UType)
+  share-summary-walk datas usage seen fuel ty = if fuel == 0 then None else case task-base ty of
+    UCon name KType ->
+      if has name ["Int", "Nat", "Bool", "Unit", "Char", "Sym", "String", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "Data.Path.Path" then Some seen
+      else share-summary-data-walk datas usage seen fuel ty
+    UBound id name KType -> Some seen
+    UTuple fields -> share-summary-fields datas usage seen fuel fields
+    USigma id name domain body -> case share-summary-walk datas usage seen fuel domain of
+      None -> None
+      Some seen1 -> share-summary-walk datas usage seen1 fuel body
+    UApp (UCon name kind) element -> if name == "b.Io" then Some seen
+      else if (array-type-name name || cell-type-name name || shareable-stdlib-unary name) && kind-equal kind (KFun KType KType) then share-summary-walk datas usage seen (fuel - 1) element
+      else share-summary-data-walk datas usage seen fuel ty
+    UApp (UApp (UCon name kind) owner) region -> if name == "b.Scope" then Some seen
+      else if shareable-stdlib-binary name then
+        (case share-summary-walk datas usage seen (fuel - 1) owner of
+          None -> None
+          Some seen1 -> share-summary-walk datas usage seen1 (fuel - 1) region)
+      else (case borrow-type-parts (task-base ty) of
+        Some (False, lifetime, carrier) -> share-summary-walk datas usage seen (fuel - 1) carrier
+        other -> share-summary-data-walk datas usage seen fuel ty)
+    URigid id name level KRegion -> Some seen
+    UBound id name KRegion -> Some seen
+    other -> share-summary-data-walk datas usage seen fuel ty
+
+  share-summary-ctors :: List CoreData -> HashMap String UsageShape -> List UType -> Nat -> List UType -> List CoreConstructor -> Bool
+  share-summary-ctors datas usage seen fuel param-bounds ctors = case ctors of
+    [] -> True
+    ctor : rest ->
+      let sc = ctor.constructor-scheme in
+      let qs = scheme-params sc in
+      (case scheme-requirements sc of
+        [] ->
+          list-length qs == list-length param-bounds
+          && share-all-type-quants qs
+          && (case share-summary-types datas usage seen fuel (map-task-types (task-actuals qs param-bounds) (core-constructor-fields ctor)) of
+            Some _ -> share-summary-ctors datas usage seen fuel param-bounds rest
+            None -> False)
+        other -> False)
+
+  data-is-structurally-share :: List CoreData -> HashMap String UsageShape -> CoreData -> Bool
+  data-is-structurally-share datas usage d =
+    let params = core-data-params d in
+    if not (share-all-type-quants params) then False
+    else case core-data-constructors d of
+      [] -> (case hash-map-lookup (core-data-name d) usage of Some _ -> True; None -> False)
+      ctors ->
+        let param-bounds = share-param-bounds params in
+        let self-ty = share-apply-args (UCon (core-data-name d) (core-data-kind d)) param-bounds in
+        share-summary-ctors datas usage [self-ty] 64 param-bounds ctors
   data TaskLocal where
     TaskLocal :: Nat -> UType -> List UType -> Bool -> Bool -> TaskLocal
     TaskKnotLocal :: Nat -> UType -> UType -> List UType -> TaskLocal

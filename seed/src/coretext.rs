@@ -743,14 +743,26 @@ impl<'a> Printer<'a> {
                 .child(self.expr(record))
                 .child(Node::atom(field.slot.to_string()))
                 .mark(format!("@class({})", class_text(field.class))),
-            Core::ClosureIs { closure, fn_id, env_len } => Node::list("closure-is")
-                .child(self.expr(closure))
-                .child(Node::atom(ident(&fn_id.0)))
-                .child(Node::atom(env_len.to_string())),
-            Core::ClosureEnv { closure, index, class } => Node::list("closure-env")
-                .child(self.expr(closure))
-                .child(Node::atom(index.to_string()))
-                .mark(format!("@class({})", class_text(*class))),
+            Core::ClosureIs { closure, fn_id, env_len, check_env_len } => {
+                let mut node = Node::list("closure-is")
+                    .child(self.expr(closure))
+                    .child(Node::atom(ident(&fn_id.0)))
+                    .child(Node::atom(env_len.to_string()));
+                if !*check_env_len {
+                    node = node.mark("@fn-only");
+                }
+                node
+            }
+            Core::ClosureEnv { closure, index, class, borrowed } => {
+                let mut node = Node::list("closure-env")
+                    .child(self.expr(closure))
+                    .child(Node::atom(index.to_string()))
+                    .mark(format!("@class({})", class_text(*class)));
+                if *borrowed {
+                    node = node.mark("@borrowed");
+                }
+                node
+            }
             Core::InstDict(id, args, classes) => {
                 let mut node = Node::list("instdict").child(Node::atom(ident(&id.0)));
                 for arg in args {

@@ -653,6 +653,18 @@ module Cinch.Contracts where
     (DInstance sp flag name params head members) : rest -> class-references (imported-classes all) ds
     other : rest -> seek-instance all rest
 
+  class-method-scheme-references :: Json -> List String
+  class-method-scheme-references rows = case rows of
+    JArr row rest ->
+      let refs = case resolved-text row of
+            Some text -> case parse-scheme "class-method-ref" (string-to-bytes text) of
+              Parsed ty [] -> case qualify-resolved row ty of
+                (qualified, _) -> type-references qualified
+              other -> []
+            None -> [] in
+      refs <> class-method-scheme-references rest
+    other -> []
+
   class-references :: ImportedClasses -> List Decl -> List String
   class-references classes ds = case ds of
     [] -> []
