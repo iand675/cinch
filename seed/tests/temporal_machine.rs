@@ -942,8 +942,6 @@ module Main where
 
 #[test]
 fn finite_typeclass_enumerates_payload_adts_and_records_and_guards_symmetry() {
-    let finite_mod = include_str!("../prelude/Data/Finite.cinch");
-
     // 1. User-defined payload-carrying ADT (`Msg`) + record (`Cmd`) enumerated via `Data.Finite.Finite`:
     let ok_src = r#"
 module Main where
@@ -995,7 +993,6 @@ module Main where
   main = 0
 "#;
     let dir_ok = common::project("finite-adt-ok", &[
-        ("Data.Finite.cinch", finite_mod),
         ("Main.cinch", ok_src),
     ]);
     let res_ok = common::drive_with_profile(
@@ -1055,7 +1052,6 @@ module Main where
   main = 0
 "#;
     let dir_bad = common::project("finite-adt-bad", &[
-        ("Data.Finite.cinch", finite_mod),
         ("Main.cinch", bad_src),
     ]);
     let err_bad = common::drive_with_profile(
@@ -1102,7 +1098,6 @@ module Main where
   main = 0
 "#;
     let dir_sym = common::project("finite-symmetry-reject", &[
-        ("Data.Finite.cinch", finite_mod),
         ("Main.cinch", bad_sym),
     ]);
     let err_sym = common::drive_with_profile(
@@ -1195,8 +1190,6 @@ module Main where
     else 0
 "#;
     let dir = common::project("prop-shrinking-and-sim", &[
-        ("Data.Finite.cinch", include_str!("../prelude/Data/Finite.cinch")),
-        ("Effect.Test.Property.cinch", include_str!("../prelude/Effect/Test/Property.cinch")),
         ("Main.cinch", main_src),
     ]);
     assert_eq!(

@@ -3811,7 +3811,7 @@ module Cinch.Infer where
     Some _ -> case context-kind name kinds of
       Some prior -> if kind-equal prior kind then (kinds, st)
         else (kinds, add-error sp "native data kind conflicts with its admitted nominal contract" st)
-      None -> (kinds, add-error sp ("native data has no admitted nominal kind: " <> name) st)
+      None -> add-kind sp name kind kinds st
   collect-kinds-in :: HashMap String Json -> List Decl -> TypeContext -> Store -> (TypeContext, Store)
   collect-kinds-in contracts ds kinds st = case ds of
     [] -> (kinds, st)

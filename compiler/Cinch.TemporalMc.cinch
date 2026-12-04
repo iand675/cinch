@@ -885,6 +885,17 @@ module Cinch.TemporalMc where
     else if same op "wrapping-sub-i64" then Some (McInt (int-from-i64 (wrapping-sub-i64 (mc-int-to-i64-wrap a) (mc-int-to-i64-wrap b))))
     else if same op "wrapping-shl-i64" then Some (McInt (int-from-i64 (wrapping-shl-i64 (mc-int-to-i64-wrap a) (mc-to-u32 b))))
     else if same op "wrapping-shr-i64" then Some (McInt (int-from-i64 (wrapping-shr-i64 (mc-int-to-i64-wrap a) (mc-to-u32 b))))
+    -- Nat / Int
+    else if same op "nat-add" || same op "int-add" then Some (McInt (int-add a b))
+    else if same op "nat-sub" || same op "int-sub" then Some (McInt (int-sub a b))
+    else if same op "nat-mul" || same op "int-mul" then Some (McInt (int-mul a b))
+    else if same op "nat-eq" || same op "int-eq" then Some (McBool (a == b))
+    else if same op "nat-ne" || same op "int-ne" then Some (McBool (a /= b))
+    else if same op "nat-lt" || same op "int-lt" then Some (McBool (a < b))
+    else if same op "nat-le" || same op "int-le" then Some (McBool (a <= b))
+    else if same op "nat-gt" || same op "int-gt" then Some (McBool (a > b))
+    else if same op "nat-ge" || same op "int-ge" then Some (McBool (a >= b))
+    else if same op "int-cmp" then Some (McInt (if a < b then 0 - 1 else if a > b then 1 else 0))
     else None
 
   mc-eval-external-use :: McContext -> Option (String, CoreInstance) -> String -> String -> UType -> List McValue -> Nat -> Result String (McValue, Nat)
@@ -949,6 +960,11 @@ module Cinch.TemporalMc where
         Ok (McInt (if cmp < 0 then 0 - 1 else if cmp > 0 then 1 else 0), fuel)
       other | list-length args < 2 -> Ok (McCallable name role ty (mc-fields-from-list args), fuel)
       other -> Err "invalid arguments to `string-compare`")
+    else if same short "nat-cmp" || same short "nat$2dcmp" then (case args of
+      [McInt a, McInt b] ->
+        Ok (McInt (if a < b then 0 - 1 else if a > b then 1 else 0), fuel)
+      other | list-length args < 2 -> Ok (McCallable name role ty (mc-fields-from-list args), fuel)
+      other -> Err "invalid arguments to `nat-cmp`")
     else case args of
       [McInt a] -> case mc-eval-machine-unary short a of
         Some v -> Ok (v, fuel)

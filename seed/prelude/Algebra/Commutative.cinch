@@ -27,11 +27,11 @@ module Algebra.Commutative where
     law idempotent :: using (s :: Semigroup a) => (x :: a) -> Eq (x <> x) x
 
   -- | Structural: pairs are commutative when both components are commutative.
-  implicit instance Commutative_Pair t u :: using (ct :: Commutative t, cu :: Commutative u) => Commutative (t, u) where
+  implicit instance Commutative_Pair t u :: using (st :: Semigroup t, su :: Semigroup u, ct :: Commutative t, cu :: Commutative u) => Commutative (t, u) where
     comm-witness p = case p of
       (a, b) -> let _ = comm-witness a in comm-witness b
 
   -- | Structural: pairs are idempotent when both components are idempotent.
-  implicit instance Idempotent_Pair t u :: using (it :: Idempotent t, iu :: Idempotent u) => Idempotent (t, u) where
+  implicit instance Idempotent_Pair t u :: using (st :: Semigroup t, su :: Semigroup u, it :: Idempotent t, iu :: Idempotent u) => Idempotent (t, u) where
     idempotent-witness p = case p of
       (a, b) -> let _ = idempotent-witness a in idempotent-witness b

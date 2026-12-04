@@ -14144,10 +14144,22 @@ module Cinch.Core where
       Some (goal, CBWorld next ledger roots False) -> Some (BvBinary 1 BvOr (BvNot 1 premises) goal)
       other -> None
     None -> None
+  core-bv-premises-vacuous :: ProofScope -> List Proposition -> UType -> Bool
+  core-bv-premises-vacuous gamma facts expected = case expected of
+    UPropLit False -> False
+    other -> case gamma.proofs of
+      [] -> False
+      _ : _ -> case core-bv-premises gamma facts (gamma.proofs) (core-bytes-observed-world gamma) (core-bv-read-premises (core-bytes-word-equalities gamma facts)) of
+        Some (premises, _) -> case prove-equality 2000000 premises (BvConstant 1 0) of
+          Some certificate -> check-equality 2000000 premises (BvConstant 1 0) certificate
+          None -> False
+        None -> False
   prove-bv-erased-goal :: Span -> ProofScope -> List Proposition -> UType -> Option CoreTerm
   prove-bv-erased-goal sp gamma facts expected = if not (valid-type expected && kind-equal (type-kind expected) KProp) then None else
     let scope = core-bytes-proof-scope gamma facts in
-    case core-bv-goal scope (core-bytes-live-facts scope facts) expected of
+    let live = core-bytes-live-facts scope facts in
+    if core-bv-premises-vacuous scope live expected then None else
+    case core-bv-goal scope live expected of
       Some goal -> case prove-equality 2000000 goal (BvConstant 1 1) of
         Some certificate -> if check-equality 2000000 goal (BvConstant 1 1) certificate then
           Some (CProofComb sp expected "bv_decide" (CArgument sp (CString sp (UCon "String" KType) (canonical-json (certificate-to-json certificate))) (CArgumentsEnd sp))) else None
@@ -14157,8 +14169,11 @@ module Cinch.Core where
   bv-goal-refusal :: ProofScope -> List Proposition -> UType -> String
   bv-goal-refusal gamma facts expected =
     let scope = core-bytes-proof-scope gamma facts in
-    case core-bv-goal scope (core-bytes-live-facts scope facts) expected of
-      Some goal -> "actual Core projection succeeded; the checked bitvector certificate was not derived"
+    let live = core-bytes-live-facts scope facts in
+    if core-bv-premises-vacuous scope live expected then
+      "vacuous proof hypothesis: preconditions are unsatisfiable (use conclusion `False` for an intentional contradiction proof)"
+    else case core-bv-goal scope live expected of
+      Some goal -> "disproved: actual Core projection succeeded; the checked bitvector certificate was not derived"
       None -> "actual Core/primitive projection declined"
   core-bv-replay :: ProofScope -> List Proposition -> UType -> String -> Bool
   core-bv-replay gamma facts expected text = let scope = core-bytes-proof-scope gamma facts in case (core-bv-goal scope (core-bytes-live-facts scope facts) expected, parse-json "bv_decide certificate" (string-to-bytes text)) of

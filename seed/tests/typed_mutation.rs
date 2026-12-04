@@ -5,22 +5,14 @@ mod common;
 use serde_json::Value;
 use std::{path::PathBuf, process::{Command, Output}};
 
-const FINITE: &str = include_str!("../prelude/Data/Finite.cinch");
-const COMMUTATIVE: &str = include_str!("../prelude/Algebra/Commutative.cinch");
-const PROPERTY: &str = include_str!("../prelude/Effect/Test/Property.cinch");
-const MUTATE: &str = include_str!("../prelude/Effect/Test/Mutate.cinch");
-
 struct Fixture { directory: PathBuf }
 impl Fixture {
     fn new(tag: &str, source: &str) -> Self {
-        Self::with_commutative(tag, source, COMMUTATIVE)
+        Self { directory: common::project(tag, &[("Main.cinch", source)]) }
     }
     fn with_commutative(tag: &str, source: &str, commutative: &str) -> Self {
         Self { directory: common::project(tag, &[
-            ("Data.Finite.cinch", FINITE),
             ("Algebra.Commutative.cinch", commutative),
-            ("Effect.Test.Property.cinch", PROPERTY),
-            ("Effect.Test.Mutate.cinch", MUTATE),
             ("Main.cinch", source),
         ]) }
     }
