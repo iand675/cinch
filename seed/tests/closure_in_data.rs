@@ -369,3 +369,129 @@ fn guarded_open_with_devirt_handles_mixed_known_and_unknown_closure() {
     // a = 12 + 20 = 32, b = 5 + 5 = 10 => 32 + 10 = 42
     let _ir = build_run_and_check_ir("cid-guarded-open", source);
 }
+
+#[test]
+fn polyvariant_shared_consumer_splits_six_lambdas_across_two_sites() {
+    let source = r#"module Main where
+  data List a where
+    Nil :: List a
+    Cons :: a -> List a -> List a
+  build1 :: I64 -> I64 -> List (I64 -> I64)
+  build1 n k =
+    if n == 0 then Nil
+    else if n == 1 then Cons (\x -> wrapping-add-i64 x k) (build1 0 k)
+    else if n == 2 then Cons (\x -> wrapping-add-i64 x (wrapping-add-i64 k 1)) (build1 1 k)
+    else Cons (\x -> wrapping-add-i64 x (wrapping-add-i64 k 2)) (build1 2 k)
+  build2 :: I64 -> I64 -> List (I64 -> I64)
+  build2 n k =
+    if n == 0 then Nil
+    else if n == 1 then Cons (\x -> wrapping-add-i64 x (wrapping-add-i64 k 10)) (build2 0 k)
+    else if n == 2 then Cons (\x -> wrapping-add-i64 x (wrapping-add-i64 k 11)) (build2 1 k)
+    else Cons (\x -> wrapping-add-i64 x (wrapping-add-i64 k 15)) (build2 2 k)
+  apply-all :: List (I64 -> I64) -> I64 -> I64
+  apply-all fs acc = case fs of
+    Nil -> acc
+    Cons f rest -> apply-all rest (f acc)
+  main :: Int
+  main =
+    let r1 = apply-all (build1 3 1) 0 in
+    let r2 = apply-all (build2 3 0) 0 in
+    int-from-i64 (wrapping-add-i64 r1 r2)
+"#;
+    // build1: 1+2+3 = 6; build2: 10+11+15 = 36 => 42
+    let ir = build_run_and_check_ir("cid-poly-6", source);
+    assert_no_indirect_apply("cid-poly-6", &ir);
+}
+
+#[test]
+fn polyvariant_two_singleton_sites_eliminate_dispatch_branches() {
+    let source = r#"module Main where
+  data Wrapper where
+    Wrap :: I64 -> (I64 -> I64) -> Wrapper
+  fold-wrap :: I64 -> Wrapper -> I64 -> I64
+  fold-wrap n w acc =
+    if n == 0 then acc
+    else case w of
+      Wrap k f -> fold-wrap (wrapping-sub-i64 n 1) w (f (wrapping-add-i64 acc k))
+  main :: Int
+  main =
+    let a = fold-wrap 2 (Wrap 1 (\x -> wrapping-add-i64 x 2)) 2 in
+    let b = fold-wrap 2 (Wrap 1 (\x -> wrapping-mul-i64 x 2)) 7 in
+    int-from-i64 (wrapping-add-i64 a b)
+"#;
+    // a: 2 -> (2+1)+2=5 -> (5+1)+2=8
+    // b: 7 -> (7+1)*2=16 -> (16+1)*2=34
+    // total = 42
+    let ir = build_run_and_check_ir("cid-poly-singletons", source);
+    assert_no_indirect_apply("cid-poly-singletons", &ir);
+}
+
+#[test]
+fn dict_concretization_singleton_method_in_data() {
+    let source = r#"module Main where
+  signature Scorer a where
+    score :: a -> I64 -> I64
+  data ConstScorer where
+    MkConst :: I64 -> ConstScorer
+  implicit instance Scorer_ConstScorer :: Scorer ConstScorer where
+    score s x = case s of
+      MkConst k -> wrapping-add-i64 k x
+  data List a where
+    Nil :: List a
+    Cons :: a -> List a -> List a
+  build-scorers :: I64 -> ConstScorer -> List (I64 -> I64)
+  build-scorers n c =
+    if n == 0 then Nil
+    else Cons (\x -> score c x) (build-scorers (wrapping-sub-i64 n 1) c)
+  apply-all :: List (I64 -> I64) -> I64 -> I64
+  apply-all fs acc = case fs of
+    Nil -> acc
+    Cons f rest -> apply-all rest (f acc)
+  main :: Int
+  main = int-from-i64 (apply-all (build-scorers 3 (MkConst 14)) 0)
+"#;
+    // 3 * 14 = 42
+    let ir = build_run_and_check_ir("cid-dict-singleton", source);
+    assert_no_indirect_apply("cid-dict-singleton", &ir);
+}
+
+#[test]
+fn dict_concretization_multi_instance_in_data() {
+    let source = r#"module Main where
+  signature Scorer a where
+    score-val :: a -> I64 -> I64
+  data S1 where
+    MkS1 :: I64 -> S1
+  data S2 where
+    MkS2 :: I64 -> S2
+  data S3 where
+    MkS3 :: I64 -> S3
+  implicit instance Scorer_S1 :: Scorer S1 where
+    score-val s x = case s of
+      MkS1 k -> wrapping-add-i64 x k
+  implicit instance Scorer_S2 :: Scorer S2 where
+    score-val s x = case s of
+      MkS2 k -> wrapping-add-i64 x (wrapping-mul-i64 k 2)
+  implicit instance Scorer_S3 :: Scorer S3 where
+    score-val s x = case s of
+      MkS3 k -> wrapping-add-i64 x (wrapping-add-i64 k 5)
+  data List a where
+    Nil :: List a
+    Cons :: a -> List a -> List a
+  build-multi :: I64 -> List (I64 -> I64)
+  build-multi n =
+    if n == 0 then Nil
+    else if n == 1 then Cons (score-val (MkS1 10)) (build-multi 0)
+    else if n == 2 then Cons (score-val (MkS2 6)) (build-multi 1)
+    else Cons (score-val (MkS3 15)) (build-multi 2)
+  apply-all :: List (I64 -> I64) -> I64 -> I64
+  apply-all fs acc = case fs of
+    Nil -> acc
+    Cons f rest -> apply-all rest (f acc)
+  main :: Int
+  main = int-from-i64 (apply-all (build-multi 3) 0)
+"#;
+    // S3: +20, S2: +12, S1: +10 => 20 + 12 + 10 = 42
+    let ir = build_run_and_check_ir("cid-dict-multi", source);
+    assert_no_indirect_apply("cid-dict-multi", &ir);
+}
