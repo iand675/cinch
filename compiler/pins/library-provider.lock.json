@@ -1,9 +1,9 @@
 {
-  "commit": "094edda5428a97b6f158217ecedacc5563e068c5",
-  "description": "ABI 10 packed provider with Wave 0F recovery, Perf Rounds 1-2, PR #24-#28, algebraic constructors, sort-aware simp, grindpoly SWAR/SoA/SIMD optimizations, and Stage 3 3-min multicore perf and parity landing.",
-  "revision": "094edda5428a97b6f158217ecedacc5563e068c5",
+  "commit": "b24f4584a0843f9713bf4c8d023ef8432650bc16",
+  "description": "ABI 10 packed provider with Wave 0F recovery, Perf Rounds 1-2, PR #24-#31 integration, algebraic constructors, sort-aware simp, grindpoly SWAR/SoA/SIMD optimizations, and Stage 3 per-module parity.",
+  "revision": "b24f4584a0843f9713bf4c8d023ef8432650bc16",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "16e7457481b9b1e2dc065dd14c9037ea0e602354e199e4018f540127140baaa6",
-  "source_sha256": "16e7457481b9b1e2dc065dd14c9037ea0e602354e199e4018f540127140baaa6"
+  "source_hash": "41391533fa7852ab30032489e1f915f1d9e9cff130b3a35a24028ab397bc51cf",
+  "source_sha256": "41391533fa7852ab30032489e1f915f1d9e9cff130b3a35a24028ab397bc51cf"
 }
