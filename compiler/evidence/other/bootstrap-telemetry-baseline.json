@@ -1,16 +1,16 @@
 {
-  "recorded_at": "2026-12-03T19:44:43Z",
-  "revision": "46294832b82d41c109df7d15bae21a790bb4597f",
+  "recorded_at": "2026-12-04T11:31:26Z",
+  "revision": "d0f9dec43c5bfc104e0fb87f4b9979dfbdb4f22a",
   "schema": 1,
   "stage0": {
     "artifacts_bytes": {
-      "cinch": 29756192
+      "cinch": 29913696
     },
     "config": {
-      "jobs": 3,
+      "jobs": 12,
       "opt_level": 2,
       "pgo": false,
-      "shards": 3
+      "shards": 12
     },
     "host": {
       "cores": 18,
@@ -30,31 +30,31 @@
       {
         "argv0": "cargo",
         "exit_code": 0,
-        "max_rss_bytes": 6413860864,
+        "max_rss_bytes": 8365326336,
         "name": "cargo_build_seed",
-        "sys_cpu_ms": 12090,
-        "user_cpu_ms": 297195,
-        "wall_ms": 384004
+        "sys_cpu_ms": 9093,
+        "user_cpu_ms": 249546,
+        "wall_ms": 324414
       }
     ],
-    "timestamp_utc": "2026-12-03T19:18:41Z",
+    "timestamp_utc": "2026-12-04T11:17:22Z",
     "totals": {
-      "peak_rss_bytes": 6413860864,
-      "sys_cpu_ms": 12090,
-      "user_cpu_ms": 297195,
-      "wall_ms": 384088
+      "peak_rss_bytes": 8365326336,
+      "sys_cpu_ms": 9093,
+      "user_cpu_ms": 249546,
+      "wall_ms": 324505
     }
   },
   "stage1": {
     "artifacts_bytes": {
-      "cinch": 69847192,
-      "cinch.ll": 711029194
+      "cinch": 48090856,
+      "cinch.ll": 714813873
     },
     "config": {
-      "jobs": 3,
+      "jobs": 12,
       "opt_level": 2,
       "pgo": false,
-      "shards": 3
+      "shards": 12
     },
     "host": {
       "cores": 18,
@@ -62,9 +62,9 @@
       "system": "Darwin"
     },
     "ir_stats": {
-      "define_count": 24906,
-      "global_count": 92249,
-      "max_fn_bytes": 5453937,
+      "define_count": 25216,
+      "global_count": 92356,
+      "max_fn_bytes": 5453940,
       "max_fn_name": "Cinch.PartialEval.pe-fold-machine-op",
       "pgo_hash_mismatch_warnings": 0
     },
@@ -74,54 +74,63 @@
       {
         "argv0": "cargo",
         "exit_code": 0,
-        "max_rss_bytes": 775307264,
+        "max_rss_bytes": 776372224,
         "name": "build_seed_runtime",
-        "sys_cpu_ms": 375,
-        "user_cpu_ms": 12839,
-        "wall_ms": 15887
+        "sys_cpu_ms": 232,
+        "user_cpu_ms": 10465,
+        "wall_ms": 12610
       },
       {
-        "argv0": "/Users/ian/Code/personal/dasl-integrate-pr27-28/build/bootstrap/stage0/cinch",
+        "argv0": "/Users/ian/Code/personal/designing-a-safe-language/build/bootstrap/stage0/cinch",
         "exit_code": 0,
-        "max_rss_bytes": 10566434816,
+        "max_rss_bytes": 10834051072,
         "name": "emit_ir",
-        "sys_cpu_ms": 5846,
-        "user_cpu_ms": 243396,
-        "wall_ms": 259498
+        "sys_cpu_ms": 5953,
+        "user_cpu_ms": 222107,
+        "wall_ms": 233921
       },
       {
-        "argv0": "/Users/ian/Code/personal/dasl-integrate-pr27-28/tools/cinch-bootstrap/target/release/cinch-shard-ir",
+        "argv0": "/Users/ian/Code/personal/designing-a-safe-language/tools/cinch-bootstrap/target/release/cinch-shard-ir",
         "exit_code": 0,
-        "max_rss_bytes": 5654364160,
+        "max_rss_bytes": 3702620160,
         "name": "clang_link",
-        "sys_cpu_ms": 8722,
-        "user_cpu_ms": 305934,
-        "wall_ms": 124266
+        "sys_cpu_ms": 7192,
+        "user_cpu_ms": 193247,
+        "wall_ms": 45027
       }
     ],
-    "timestamp_utc": "2026-12-03T19:25:40Z",
+    "timestamp_utc": "2026-12-04T11:22:31Z",
     "totals": {
-      "peak_rss_bytes": 10566434816,
-      "sys_cpu_ms": 14943,
-      "user_cpu_ms": 562169,
-      "wall_ms": 400410
+      "peak_rss_bytes": 10834051072,
+      "sys_cpu_ms": 13377,
+      "user_cpu_ms": 425819,
+      "wall_ms": 292246
     }
   },
   "stage2": {
     "artifacts_bytes": {
       "base.cpk": 5169763,
-      "cinch": 57691368,
-      "compiler.ll": 108181222,
-      "compiler.ll.cpk": 54274252,
-      "compiler.shard0.o": 27817960,
-      "compiler.shard1.o": 29167048,
-      "compiler.shard2.o": 22313512
+      "cinch": 57214776,
+      "compiler.ll": 109788243,
+      "compiler.ll.cpk": 55115465,
+      "compiler.shard0.o": 4613872,
+      "compiler.shard1.o": 7819280,
+      "compiler.shard10.o": 5743952,
+      "compiler.shard11.o": 6799208,
+      "compiler.shard2.o": 6064544,
+      "compiler.shard3.o": 5646024,
+      "compiler.shard4.o": 5045128,
+      "compiler.shard5.o": 6566296,
+      "compiler.shard6.o": 4622936,
+      "compiler.shard7.o": 7363936,
+      "compiler.shard8.o": 6427968,
+      "compiler.shard9.o": 6351184
     },
     "config": {
-      "jobs": 3,
+      "jobs": 12,
       "opt_level": 2,
       "pgo": true,
-      "shards": 3
+      "shards": 12
     },
     "host": {
       "cores": 18,
@@ -129,8 +138,8 @@
       "system": "Darwin"
     },
     "ir_stats": {
-      "define_count": 17552,
-      "global_count": 35407,
+      "define_count": 17848,
+      "global_count": 35475,
       "max_fn_bytes": 281958,
       "max_fn_name": "cinch.typed.m.Cinch$2eCoreBody.dense$2dtagged$2dterm#b",
       "pgo_hash_mismatch_warnings": 0
@@ -139,92 +148,101 @@
     "stage": 2,
     "steps": [
       {
-        "argv0": "/Users/ian/Code/personal/dasl-integrate-pr27-28/build/bootstrap/stage1/cinch",
+        "argv0": "/Users/ian/Code/personal/designing-a-safe-language/build/bootstrap/stage1/cinch",
         "exit_code": 0,
-        "max_rss_bytes": 1569046528,
+        "max_rss_bytes": 1579401216,
         "name": "emit_ir_with_interfaces",
-        "sys_cpu_ms": 16895,
-        "user_cpu_ms": 1839379,
-        "wall_ms": 434662
+        "sys_cpu_ms": 5503,
+        "user_cpu_ms": 583132,
+        "wall_ms": 172742
       },
       {
         "argv0": "clang",
         "exit_code": 0,
-        "max_rss_bytes": 7789199360,
+        "max_rss_bytes": 2017509376,
         "name": "clang_instrumented_compile_shards",
-        "sys_cpu_ms": 9559,
-        "user_cpu_ms": 415240,
-        "wall_ms": 169207
+        "sys_cpu_ms": 7475,
+        "user_cpu_ms": 342308,
+        "wall_ms": 38234
       },
       {
         "argv0": "clang",
         "exit_code": 0,
-        "max_rss_bytes": 643235840,
+        "max_rss_bytes": 573636608,
         "name": "clang_instrumented_link",
-        "sys_cpu_ms": 166,
-        "user_cpu_ms": 556,
-        "wall_ms": 1083
+        "sys_cpu_ms": 149,
+        "user_cpu_ms": 535,
+        "wall_ms": 929
       },
       {
-        "argv0": "/Users/ian/Code/personal/dasl-integrate-pr27-28/build/bootstrap/stage2/cinch.instrumented",
+        "argv0": "/Users/ian/Code/personal/designing-a-safe-language/build/bootstrap/stage2/cinch.instrumented",
         "exit_code": 0,
-        "max_rss_bytes": 136773632,
+        "max_rss_bytes": 134266880,
         "name": "pgo_train",
-        "sys_cpu_ms": 177,
-        "user_cpu_ms": 7471,
-        "wall_ms": 5614
+        "sys_cpu_ms": 207,
+        "user_cpu_ms": 10917,
+        "wall_ms": 4983
       },
       {
         "argv0": "clang",
         "exit_code": 0,
-        "max_rss_bytes": 7063814144,
+        "max_rss_bytes": 1984413696,
         "name": "clang_compile_shards",
-        "sys_cpu_ms": 8139,
-        "user_cpu_ms": 290004,
-        "wall_ms": 114789
+        "sys_cpu_ms": 6486,
+        "user_cpu_ms": 269659,
+        "wall_ms": 32176
       },
       {
         "argv0": "clang",
         "exit_code": 0,
-        "max_rss_bytes": 392003584,
+        "max_rss_bytes": 384253952,
         "name": "clang_link",
-        "sys_cpu_ms": 157,
-        "user_cpu_ms": 371,
-        "wall_ms": 1049
+        "sys_cpu_ms": 107,
+        "user_cpu_ms": 372,
+        "wall_ms": 873
       },
       {
-        "argv0": "/Users/ian/Code/personal/dasl-integrate-pr27-28/build/bootstrap/stage2/cinch",
+        "argv0": "/Users/ian/Code/personal/designing-a-safe-language/build/bootstrap/stage2/cinch",
         "exit_code": 1,
-        "max_rss_bytes": 3047424,
+        "max_rss_bytes": 3063808,
         "name": "startup_check",
         "sys_cpu_ms": 2,
         "user_cpu_ms": 1,
-        "wall_ms": 715
+        "wall_ms": 678
       }
     ],
-    "timestamp_utc": "2026-12-03T19:37:57Z",
+    "timestamp_utc": "2026-12-04T11:26:52Z",
     "totals": {
-      "peak_rss_bytes": 7789199360,
-      "sys_cpu_ms": 35095,
-      "user_cpu_ms": 2553022,
-      "wall_ms": 729770
+      "peak_rss_bytes": 2017509376,
+      "sys_cpu_ms": 19929,
+      "user_cpu_ms": 1206924,
+      "wall_ms": 253209
     }
   },
   "stage3": {
     "artifacts_bytes": {
       "base.cpk": 5169763,
-      "cinch": 57691368,
-      "compiler.ll": 108181222,
-      "compiler.ll.cpk": 54274252,
-      "compiler.shard0.o": 27817960,
-      "compiler.shard1.o": 29167048,
-      "compiler.shard2.o": 22313512
+      "cinch": 57214776,
+      "compiler.ll": 109788243,
+      "compiler.ll.cpk": 55115465,
+      "compiler.shard0.o": 4613872,
+      "compiler.shard1.o": 7819280,
+      "compiler.shard10.o": 5743952,
+      "compiler.shard11.o": 6799208,
+      "compiler.shard2.o": 6064544,
+      "compiler.shard3.o": 5646024,
+      "compiler.shard4.o": 5045128,
+      "compiler.shard5.o": 6566296,
+      "compiler.shard6.o": 4622936,
+      "compiler.shard7.o": 7363936,
+      "compiler.shard8.o": 6427968,
+      "compiler.shard9.o": 6351184
     },
     "config": {
-      "jobs": 3,
+      "jobs": 12,
       "opt_level": 2,
       "pgo": true,
-      "shards": 3
+      "shards": 12
     },
     "host": {
       "cores": 18,
@@ -232,8 +250,8 @@
       "system": "Darwin"
     },
     "ir_stats": {
-      "define_count": 17552,
-      "global_count": 35407,
+      "define_count": 17848,
+      "global_count": 35475,
       "max_fn_bytes": 281958,
       "max_fn_name": "cinch.typed.m.Cinch$2eCoreBody.dense$2dtagged$2dterm#b",
       "pgo_hash_mismatch_warnings": 0
@@ -242,48 +260,48 @@
     "stage": 3,
     "steps": [
       {
-        "argv0": "/Users/ian/Code/personal/dasl-integrate-pr27-28/build/bootstrap/stage2/cinch",
+        "argv0": "/Users/ian/Code/personal/designing-a-safe-language/build/bootstrap/stage2/cinch",
         "exit_code": 0,
-        "max_rss_bytes": 1978777600,
+        "max_rss_bytes": 2024439808,
         "name": "emit_ir_with_interfaces",
-        "sys_cpu_ms": 8802,
-        "user_cpu_ms": 830627,
-        "wall_ms": 291704
+        "sys_cpu_ms": 3880,
+        "user_cpu_ms": 414780,
+        "wall_ms": 132691
       },
       {
         "argv0": "clang",
         "exit_code": 0,
-        "max_rss_bytes": 7072530432,
+        "max_rss_bytes": 1988132864,
         "name": "clang_compile_shards",
-        "sys_cpu_ms": 6846,
-        "user_cpu_ms": 266101,
-        "wall_ms": 103944
+        "sys_cpu_ms": 5925,
+        "user_cpu_ms": 261073,
+        "wall_ms": 29073
       },
       {
         "argv0": "clang",
         "exit_code": 0,
-        "max_rss_bytes": 394543104,
+        "max_rss_bytes": 380616704,
         "name": "clang_link",
-        "sys_cpu_ms": 144,
-        "user_cpu_ms": 358,
-        "wall_ms": 1027
+        "sys_cpu_ms": 112,
+        "user_cpu_ms": 366,
+        "wall_ms": 907
       },
       {
-        "argv0": "/Users/ian/Code/personal/dasl-integrate-pr27-28/build/bootstrap/stage3/cinch",
+        "argv0": "/Users/ian/Code/personal/designing-a-safe-language/build/bootstrap/stage3/cinch",
         "exit_code": 1,
         "max_rss_bytes": 3063808,
         "name": "startup_check",
         "sys_cpu_ms": 2,
         "user_cpu_ms": 1,
-        "wall_ms": 1203
+        "wall_ms": 601
       }
     ],
-    "timestamp_utc": "2026-12-03T19:44:43Z",
+    "timestamp_utc": "2026-12-04T11:29:42Z",
     "totals": {
-      "peak_rss_bytes": 7072530432,
-      "sys_cpu_ms": 15794,
-      "user_cpu_ms": 1097087,
-      "wall_ms": 399928
+      "peak_rss_bytes": 2024439808,
+      "sys_cpu_ms": 9919,
+      "user_cpu_ms": 676220,
+      "wall_ms": 165166
     }
   }
 }
