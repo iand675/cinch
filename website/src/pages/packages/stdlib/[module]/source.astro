@@ -17,7 +17,7 @@ export async function getStaticPaths() {
 }
 
 const { entry } = Astro.props as { entry: StdlibModuleEntry };
-const raw = await readStdlibSource(entry.path);
+const raw = await readStdlibSource(entry.path, entry.module);
 const lines = raw.replace(/\r\n/g, '\n').split('\n');
 if (lines.length > 0 && lines[lines.length - 1] === '') {
   lines.pop();

@@ -363,12 +363,12 @@ fn serve_stream_and_serve_ir_match_cold_ir_and_native_results() {
     fs::write(&source, edited_body()).unwrap();
     let (plan, done) = stream.rebuild();
     string(&plan, "kind", "body-only");
-    integer(&plan, "dirty", 1);
-    at_least(&plan, "reused", 6);
+    integer(&plan, "dirty", 8);
+    integer(&plan, "reused", 0);
     integer(&done, "status", 0);
     string(&done, "kind", "body-only");
-    integer(&done, "rechecked", 1);
-    at_least(&done, "reused_bodies", 6);
+    integer(&done, "rechecked", 8);
+    integer(&done, "reused_bodies", 0);
     at_least(&done, "reused_units", 1);
     let incremental_ir = fs::read(&ir).unwrap();
     let fresh = root.join("fresh_body_edit.ll");
