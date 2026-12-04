@@ -2,7 +2,7 @@
 
 The syntax library can now request proof search where the native checker knows
 the expected proposition. It chooses a finite plan; the compiler executes that
-plan against its actual goal and evidence snapshot. The Python front end does
+plan against its actual goal and evidence snapshot. The native syntax front end does
 not interpret nearby signatures, branch conditions or types.
 
 ```text
@@ -69,8 +69,8 @@ hashes; the native regression command below reproduces the separate run.
 Run the experiment with:
 
 ```sh
-python3 experiments/malleable-syntax/poc.py run experiments/malleable-syntax/examples/Tactics.cinch
-python3 experiments/malleable-syntax/verify.py
+experiments/malleable-syntax/poc.sh run experiments/malleable-syntax/examples/Tactics.cinch
+experiments/malleable-syntax/verify.sh
 ```
 
 From `compiler/`, run the native regression suites with:

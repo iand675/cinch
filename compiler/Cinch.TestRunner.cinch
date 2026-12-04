@@ -48,6 +48,7 @@ module Cinch.TestRunner where
   export config-max-fail, config-success-output, config-failure-output, config-status-level
   export config-color, config-format, config-junit-path, config-json-path, config-partition
   export parse-test-cli-args, run-test-suite, list-tests-output
+  export run-mutation-suite
 
   -- ------------------------------------------------------------------
   -- Configuration types
@@ -835,19 +836,25 @@ module Cinch.TestRunner where
     None -> config-retries cfg
 
   build-test-command :: Path -> TestCliConfig -> DiscoveredTest -> Nat -> Command
-  build-test-command exe-path cfg t timeout-ms =
+  build-test-command exe-path cfg t timeout-ms = build-test-command-env exe-path cfg t timeout-ms []
+
+  build-test-command-env :: Path -> TestCliConfig -> DiscoveredTest -> Nat -> List (String, String) -> Command
+  build-test-command-env exe-path cfg t timeout-ms additions =
     let args = if timeout-ms > 0
                then [nat-to-string (test-index t), nat-to-string timeout-ms]
                else [nat-to-string (test-index t)] in
     let env = if config-leak-check cfg
               then [("CINCH_RC_DEBUG", "1"), ("CINCH_LEAK_CHECK", "1")]
               else Nil in
-    command-with-env exe-path args env
+    command-with-env exe-path args (additions <> env)
 
   spawn-one-test :: forall r. using (io :: Io r) => Path -> TestCliConfig -> DiscoveredTest -> Nat -> Nat ->{IO r} SpawnedTest
-  spawn-one-test exe-path cfg t attempt max-att =
+  spawn-one-test exe-path cfg t attempt max-att = spawn-one-test-env exe-path cfg t attempt max-att []
+
+  spawn-one-test-env :: forall r. using (io :: Io r) => Path -> TestCliConfig -> DiscoveredTest -> Nat -> Nat -> List (String, String) ->{IO r} SpawnedTest
+  spawn-one-test-env exe-path cfg t attempt max-att additions =
     let to-ms = effective-timeout-ms cfg t in
-    let cmd = build-test-command exe-path cfg t to-ms in
+    let cmd = build-test-command-env exe-path cfg t to-ms additions in
     case clock-monotonic-ns () of
       t0 -> case process-spawn None cmd of
         Err _ -> MkSpawnedTest t None t0 to-ms attempt max-att
@@ -1275,3 +1282,60 @@ module Cinch.TestRunner where
                                         FormatHuman -> string-to-bytes (render-human-summary cfg sm total-ms all-results) in
                                   case ioWrite final-out of
                                     _ -> if fails2 == 0 then 0 else 1
+
+  -- Mutant/test cross products use the same isolated-process pool, timeout
+  -- classification, ignored/serial handling and should-fail semantics as test.
+  mutation-cases :: List Nat -> List DiscoveredTest -> List (Nat, DiscoveredTest)
+  mutation-cases ids tests = case ids of
+    [] -> []
+    ident : rest -> map (\test -> (ident, test)) tests <> mutation-cases rest tests
+
+  spawn-mutation-wave :: forall r. using (io :: Io r) => Path -> TestCliConfig -> List (Nat, DiscoveredTest) ->{IO r} List (Nat, SpawnedTest)
+  spawn-mutation-wave executable cfg cases = case cases of
+    [] -> []
+    (ident, test) : rest ->
+      case spawn-one-test-env executable cfg test 1 1 [("CINCH_MUTANT_ID", nat-to-string ident)] of
+        child -> (ident, child) : spawn-mutation-wave executable cfg rest
+
+  reap-mutation-wave :: forall r. using (io :: Io r) => TestCliConfig -> List (Nat, SpawnedTest) ->{IO r, Diverge} List (Nat, TestResult)
+  reap-mutation-wave cfg children = case children of
+    [] -> []
+    (ident, child) : rest -> case reap-spawned cfg child of
+      result -> (ident, result) : reap-mutation-wave cfg rest
+
+  mutation-waves :: forall r. using (io :: Io r) => Path -> TestCliConfig -> Nat -> List (Nat, DiscoveredTest) ->{IO r, Diverge} List (Nat, TestResult)
+  mutation-waves executable cfg width cases = case cases of
+    [] -> []
+    _ -> case split-at (if width == 0 then 1 else width) cases of
+      (batch, remaining) -> case spawn-mutation-wave executable cfg batch of
+        children -> case reap-mutation-wave cfg children of
+          results -> results <> mutation-waves executable cfg width remaining
+
+  mutation-status :: Nat -> List (Nat, TestResult) -> String -> String
+  mutation-status ident results prior = case results of
+    [] -> prior
+    (actual, result) : rest ->
+      if actual /= ident then mutation-status ident rest prior
+      else
+        let status = case result-outcome result of
+              OutcomeTimeout _ -> "timed_out"
+              OutcomeFail detail -> if string-starts-with "failed to " detail then "error" else "killed"
+              _ -> "survived" in
+        let next = if prior == "error" || status == "error" then "error"
+                   else if prior == "timed_out" || status == "timed_out" then "timed_out"
+                   else if prior == "killed" || status == "killed" then "killed"
+                   else "survived" in
+        mutation-status ident rest next
+
+  mutation-statuses :: List Nat -> List (Nat, TestResult) -> List (Nat, String)
+  mutation-statuses ids results = case ids of
+    [] -> []
+    ident : rest -> (ident, mutation-status ident results "survived") : mutation-statuses rest results
+
+  run-mutation-suite :: forall r. using (io :: Io r) => TestCliConfig -> Path -> List Nat -> List DiscoveredTest ->{IO r, Diverge} List (Nat, String)
+  run-mutation-suite cfg executable ids tests =
+    let (parallel, serial, skipped) = partition-runnable (config-run-ignored cfg) tests in
+    if list-count parallel + list-count serial == 0 then map (\ident -> (ident, "error")) ids
+    else case mutation-waves executable cfg (config-jobs cfg) (mutation-cases ids parallel) of
+      parallel-results -> case mutation-waves executable cfg 1 (mutation-cases ids serial) of
+        serial-results -> mutation-statuses ids (parallel-results <> serial-results)

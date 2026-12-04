@@ -4,6 +4,7 @@
 module Cinch.Typing where
   import Cinch.Type
   import Cinch.Promote (PromotedFn)
+  import Cinch.Target (TargetProfile)
   import Cinch.Usage (UsageShape, usage-fields-for, usage-shape-closed, UsageConstructor, usage-constructor-claims, usage-constructor-key, usage-constructor-agrees)
   import Cinch.Index
   import Cinch.Core
@@ -26,7 +27,8 @@ module Cinch.Typing where
   export context-body-context, close-typing-context-with-definitions, closure-refusal
   export task-source-forwarder, task-forwarder-type
   export task-free, task-pattern-ids
-  export close-typing-context-with-usage, close-typing-context-with-indexes, with-typing-type-families, with-typing-promoted
+  export close-typing-context-with-usage, close-typing-context-with-indexes, with-typing-type-families, with-typing-promoted, with-typing-proof-lemmas
+  export mutation-copyable
   -- | Retain checked declarations and separate usage-only fields for later Core and provenance checks.
   record TypingContext where
     kinds :: KindIndex
@@ -38,24 +40,38 @@ module Cinch.Typing where
     copies :: List UType
     type-families :: List TypeFamilyRuleSet
     promoted :: List PromotedFn
+    proof-lemmas :: List (String, Bool, Scheme)
   with-typing-type-families :: List TypeFamilyRuleSet -> TypingContext -> TypingContext
   with-typing-type-families families context = case context of
-    TypingContext kinds globals effects datas forwarders usage copies old promoted ->
-      TypingContext kinds globals effects datas forwarders usage copies families promoted
+    TypingContext kinds globals effects datas forwarders usage copies old promoted lemmas ->
+      TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas
   with-typing-promoted :: List PromotedFn -> TypingContext -> TypingContext
   with-typing-promoted promoted context = case context of
-    TypingContext kinds globals effects datas forwarders usage copies families old ->
-      TypingContext kinds globals effects datas forwarders usage copies families promoted
+    TypingContext kinds globals effects datas forwarders usage copies families old lemmas ->
+      TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas
+  with-typing-proof-lemmas :: List (String, Bool, Scheme) -> TypingContext -> TypingContext
+  with-typing-proof-lemmas lemmas context = case context of
+    TypingContext kinds globals effects datas forwarders usage copies families promoted old ->
+      TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas
   context-declarations :: TypingContext -> List CoreGlobal
-  context-declarations context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted -> globals.declarations
+  context-declarations context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas -> globals.declarations
   context-bodies :: TypingContext -> List BodyBinding
-  context-bodies context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted -> globals-bodies globals
+  context-bodies context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas -> globals-bodies globals
   context-body-context :: TypingContext -> BodyBindings
-  context-body-context context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted -> globals.body-context
+  context-body-context context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas -> globals.body-context
   context-guarded-bodies :: TypingContext -> List GuardedBinding
-  context-guarded-bodies context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted -> globals.guarded-bodies
+  context-guarded-bodies context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas -> globals.guarded-bodies
+  with-typing-core-sources :: TypingContext -> ProofScope -> ProofScope
+  with-typing-core-sources context gamma = case context of
+    TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas ->
+      case globals.definitions of Some sources -> with-proof-core-sources sources gamma; None -> gamma
+  typing-definition-contracts-closed :: TypingContext -> CoreDefinition -> Bool
+  typing-definition-contracts-closed context definition = case context of
+    TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas ->
+      core-definition-typed-contracts-closed families promoted
+        (context-body-context context) (context-guarded-bodies context) effects (globals.definitions) definition
   context-task-forwarder :: TypingContext -> String -> Bool
-  context-task-forwarder context name = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted -> has name forwarders
+  context-task-forwarder context name = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas -> has name forwarders
   -- Only checked nominal Copy dictionaries introduce an assumption. Keep it
   -- lexical so another definition or the supplier of a with cannot use it.
   with-copy-givens :: TypingContext -> List CoreGiven -> TypingContext
@@ -64,11 +80,11 @@ module Cinch.Typing where
     given : rest -> case given.ty of
       UApp (UCon name (KFun KType KType)) carrier | (name == "Copy") || name == "Kernel" ->
         (case context of
-          TypingContext kinds globals effects datas forwarders usage copies families promoted -> with-copy-givens (TypingContext kinds globals effects datas forwarders usage (carrier : copies) families promoted) rest)
+          TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas -> with-copy-givens (TypingContext kinds globals effects datas forwarders usage (carrier : copies) families promoted lemmas) rest)
       other -> with-copy-givens context rest
   scoped-copy :: TypingContext -> UType -> Bool
   scoped-copy context carrier = case context of
-    TypingContext kinds globals effects datas forwarders usage copies families promoted -> task-seen-type carrier copies
+    TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas -> task-seen-type carrier copies
   poly-rigid-pairs :: List Quant -> List Nat -> List (Nat, UType)
   poly-rigid-pairs qs ids = case (qs, ids) of
     (q : rest, id : more) -> (q.id, URigid id (q.name) 0 (q.kind)) : (poly-rigid-pairs rest more)
@@ -88,11 +104,28 @@ module Cinch.Typing where
     [] -> True
     arg : rest -> not (has-forall arg) && wf context scope arg && poly-arguments-wf context scope rest
   equal-type :: UType -> UType -> Bool
-  equal-type a b = valid-type a && valid-type b && store-error-count (unify (Span 0 0 1 1) (without-index-levels (strip-via a)) (without-index-levels (strip-via b)) (empty-store "Core typing")) == 0
+  equal-type a b = valid-type a && valid-type b && body-types-equal (strip-via a) (strip-via b)
   equal-type-in :: TypingContext -> UType -> UType -> Bool
-  equal-type-in context a b = valid-type a && valid-type b && store-error-count (unify (Span 0 0 1 1) (without-index-levels (strip-via a)) (without-index-levels (strip-via b)) (with-families-and-promoted (context.type-families) (context.promoted) (empty-store "Core typing"))) == 0
+  equal-type-in context a b = checked-body-type-authorized (context-body-context context) a
+    && checked-body-type-authorized (context-body-context context) b
+    && valid-type a && valid-type b && body-types-equal (reduce-in context (strip-via a)) (reduce-in context (strip-via b))
   reduce-in :: TypingContext -> UType -> UType
-  reduce-in context ty = reduce-types (context.type-families) (context.promoted) ty
+  reduce-in context ty = if checked-body-type-authorized (context-body-context context) ty then
+    normalize-core-type
+      (with-typing-core-sources context (with-guarded-bindings (context-guarded-bodies context)
+        (with-checked-body-bindings (context-body-context context) (make-proof-scope [] []))))
+      (reduce-types (context.type-families) (context.promoted) ty)
+    else UError
+  reduce-in-scope :: TypingContext -> ProofScope -> UType -> UType
+  reduce-in-scope context gamma ty = if checked-body-type-authorized (context-body-context context) ty then
+    normalize-core-type gamma (reduce-types (context.type-families) (context.promoted) ty)
+    else UError
+  equal-type-scoped :: TypingContext -> ProofScope -> UType -> UType -> Bool
+  equal-type-scoped context gamma first second =
+    checked-body-type-authorized (context-body-context context) first
+      && checked-body-type-authorized (context-body-context context) second
+      && valid-type first && valid-type second
+      && body-types-equal (reduce-in-scope context gamma (strip-via first)) (reduce-in-scope context gamma (strip-via second))
   typing-type-head :: UType -> UType
   typing-type-head ty = case ty of UVia inner _ -> typing-type-head inner; UApp f _ -> typing-type-head f; other -> ty
   same-data-head :: UType -> UType -> Bool
@@ -124,6 +157,7 @@ module Cinch.Typing where
     UQual qs body -> add-uquals-rigids qs (add-type-rigids body scope)
     UVia inner _ -> add-type-rigids inner scope
     UIndexMath op left right -> add-type-rigids right (add-type-rigids left scope)
+    UIndexStructural function actuals arguments -> add-type-rigids arguments (add-type-rigids actuals scope)
     other -> scope
   add-uquals-rigids :: UQuals -> TypeScope -> TypeScope
   add-uquals-rigids qs scope = case qs of
@@ -200,44 +234,68 @@ module Cinch.Typing where
   close-typing-context-with-data :: List (String, Kind) -> List CoreGlobal -> List CoreEffect -> List CoreData -> Option TypingContext
   close-typing-context-with-data kinds declarations effects datas = close-typing-context-with-definitions kinds declarations effects datas []
   close-typing-context-with-definitions :: List (String, Kind) -> List CoreGlobal -> List CoreEffect -> List CoreData -> List CoreDefinition -> Option TypingContext
-  close-typing-context-with-definitions kinds declarations effects datas definitions = close-typing-context-with-usage kinds declarations effects datas definitions []
+  close-typing-context-with-definitions kinds declarations effects datas definitions = close-typing-context-with-usage None kinds declarations effects datas definitions []
   -- | Preserve validated usage-only fields through the final independent Core, task and provenance checks.
+  pure-ctor-index-field :: UType -> Bool
+  pure-ctor-index-field ty = case refinement-view ty of
+    URefine _ _ _ _ -> False
+    other -> valid-type ty && kind-equal (type-kind ty) KType
+
+  pure-ctor-index-arrow :: String -> UType -> Bool
+  pure-ctor-index-arrow owner ty = case ty of
+    UFun domain result -> pure-ctor-index-field domain && pure-ctor-index-arrow owner result
+    UCon name KType -> name == owner
+    UApp _ _ -> (case unwrap-app-spine ty [] of
+      (UCon name _, _) -> name == owner && valid-type ty && kind-equal (type-kind ty) KType
+      other -> False)
+    other -> False
+
+  data-constructor-index-kinds :: String -> List CoreConstructor -> List (String, Kind) -> List (String, Kind)
+  data-constructor-index-kinds owner constructors kinds = case constructors of
+    [] -> kinds
+    ctor : rest -> let more = data-constructor-index-kinds owner rest kinds in
+      let sc = ctor.constructor-scheme in
+      case (scheme-requirements sc, pure-ctor-index-arrow owner (scheme-body sc)) of
+        ([], True) ->
+          let encoded = case scheme-params sc of
+                [] -> scheme-body sc
+                qs -> UForall (quants-of qs) (scheme-body sc) in
+          (constructor-index-key (ctor.constructor-name), KValue encoded) : more
+        other -> more
+
   constructor-index-kinds :: List CoreData -> List (String, Kind)
   constructor-index-kinds datas = case datas of
     [] -> []
-    d : rest -> let more = constructor-index-kinds rest in
-      (case (core-data-kind d, core-data-params d, core-data-constructors d) of
-        (KType, [], [constructor]) -> let sc = constructor.constructor-scheme in
-          (case (scheme-params sc, scheme-requirements sc, scheme-body sc) of
-            ([], [], UFun domain (UCon owner KType)) -> if owner == core-data-name d
-              then (constructor-index-key (constructor.constructor-name), KValue (scheme-body sc)) : more else more
-            other -> nullary-index-kinds (core-data-name d) [constructor] more)
-        (KType, [], constructors) -> nullary-index-kinds (core-data-name d) constructors more
-        other -> more)
-  nullary-index-kinds :: String -> List CoreConstructor -> List (String, Kind) -> List (String, Kind)
-  nullary-index-kinds owner constructors kinds = case constructors of
-    [] -> kinds
-    ctor : rest -> let more = nullary-index-kinds owner rest kinds in
-      let sc = ctor.constructor-scheme in
-      (case (scheme-params sc, scheme-requirements sc, scheme-body sc) of
-        ([], [], UCon result KType) | (owner == result) -> (constructor-index-key (ctor.constructor-name), KValue (scheme-body sc)) : more
-        other -> more)
-  close-typing-context-with-usage :: List (String, Kind) -> List CoreGlobal -> List CoreEffect -> List CoreData -> List CoreDefinition -> List UsageShape -> Option TypingContext
-  close-typing-context-with-usage kinds declarations effects datas definitions usage =
+    d : rest -> data-constructor-index-kinds (core-data-name d) (core-data-constructors d) (constructor-index-kinds rest)
+  -- Installed nullary builtins have actual global constructor declarations,
+  -- not nominal CoreData. Reuse their typed Core literal descriptor without
+  -- granting index authority to a display name or an arbitrary Bool function.
+  builtin-constructor-index-kinds :: List CoreGlobal -> List (String, Kind)
+  builtin-constructor-index-kinds declarations = case declarations of
+    [] -> []
+    declaration : rest -> let more = builtin-constructor-index-kinds rest in
+      case declaration of
+        GlobalValue name "constructor" sc -> case (scheme-params sc, scheme-requirements sc,
+          core-builtin-constructor-value name (scheme-body sc)) of
+          ([], [], Some value) -> (constructor-index-key name, KValue (scheme-body sc)) : more
+          other -> more
+        other -> more
+  close-typing-context-with-usage :: Option TargetProfile -> List (String, Kind) -> List CoreGlobal -> List CoreEffect -> List CoreData -> List CoreDefinition -> List UsageShape -> Option TypingContext
+  close-typing-context-with-usage profile kinds declarations effects datas definitions usage =
     close-typing-context-using (kind-declarations (kernel-effect-kinds <> kinds)) declarations effects datas definitions usage
-      (\operation -> operation-registered operation declarations) (\unit -> close-globals-with-source-data declarations definitions datas)
-  close-typing-context-with-indexes :: KindDeclarations -> GlobalDeclarations -> List CoreEffect -> List CoreData -> List CoreDefinition -> List UsageShape -> Option TypingContext
-  close-typing-context-with-indexes kinds declarations effects datas definitions usage =
+      (\operation -> operation-registered operation declarations) (\unit -> close-globals-with-source-data profile declarations definitions datas)
+  close-typing-context-with-indexes :: Option TargetProfile -> KindDeclarations -> GlobalDeclarations -> List CoreEffect -> List CoreData -> List CoreDefinition -> List UsageShape -> Option TypingContext
+  close-typing-context-with-indexes profile kinds declarations effects datas definitions usage =
     close-typing-context-using (prefix-kind-declarations kernel-effect-kinds kinds) (declarations.global-declarations) effects datas definitions usage
-      (indexed-operation-registered declarations) (\unit -> close-indexed-globals declarations definitions datas)
+      (indexed-operation-registered declarations) (\unit -> close-indexed-globals profile declarations definitions datas)
   close-typing-context-using :: KindDeclarations -> List CoreGlobal -> List CoreEffect -> List CoreData -> List CoreDefinition -> List UsageShape -> (CoreOperation -> Bool) -> (Unit -> Option CoreGlobals) -> Option TypingContext
   close-typing-context-using kinds declarations effects datas definitions usage registered close =
     let defined = kinds.kind-index in
-    let all = extend-kind-index defined (constructor-index-kinds datas) in
+    let all = extend-kind-index defined (constructor-index-kinds datas <> builtin-constructor-index-kinds declarations) in
     if nominal-index-closed defined (kinds.kinds) && global-types all declarations && effects-registered all registered hash-map-empty effects && task-data-closed all datas then
       (case index-checked-usage all usage hash-map-empty of
         Some owners | usage-schemes-closed usage declarations datas -> (case close () of
-          Some globals -> Some (TypingContext all globals effects datas (task-forwarder-names definitions) owners [] [] [])
+          Some globals -> Some (TypingContext all globals effects datas (task-forwarder-names definitions) owners [] [] [] [])
           None -> None)
         other -> None)
     else None
@@ -325,7 +383,7 @@ module Cinch.Typing where
   closure-refusal :: List (String, Kind) -> List CoreGlobal -> List CoreEffect -> List CoreData -> List CoreDefinition -> String
   closure-refusal kinds declarations effects datas definitions = let declared = kernel-effect-kinds <> kinds in
     let defined = index-kinds declared in
-    let all = extend-kind-index defined (constructor-index-kinds datas) in
+    let all = extend-kind-index defined (constructor-index-kinds datas <> builtin-constructor-index-kinds declarations) in
     if not (nominal-index-closed defined declared) then "the nominal kind table is not closed"
     else if not (global-types all declarations) then (string-concat "a global scheme is ill-formed: " (ill-formed-scheme all declarations))
     else if not (effects-registered all (\operation -> operation-registered operation declarations) hash-map-empty effects) then "an effect declaration is not registered"
@@ -346,9 +404,9 @@ module Cinch.Typing where
           other -> ill-formed-scheme kinds rest)
       else global-name declaration
   wf :: TypingContext -> TypeScope -> UType -> Bool
-  wf context scope ty = body-type-authorized (context-bodies context) ty && type-well-formed-in (context.kinds) scope ty
+  wf context scope ty = checked-body-type-authorized (context-body-context context) ty && type-well-formed-in (context.kinds) scope ty
   actual-types :: TypingContext -> TypeScope -> List UType -> Bool
-  actual-types context scope types = case types of [] -> True; ty : rest -> body-type-authorized (context-bodies context) ty && argument-well-formed-in (context.kinds) scope ty && actual-types context scope rest
+  actual-types context scope types = case types of [] -> True; ty : rest -> checked-body-type-authorized (context-body-context context) ty && argument-well-formed-in (context.kinds) scope ty && actual-types context scope rest
   evidence-types :: TypingContext -> TypeScope -> CoreEvidence -> Bool
   evidence-types context scope evidence = case evidence of
     CECopy sp carrier -> wf context scope (evidence-type evidence) && copy-marker-carrier carrier
@@ -451,9 +509,10 @@ module Cinch.Typing where
       && (case core-type f of UUsageArrow UsageMany arrow -> task-shareable context [] 64 (core-type x); other -> True)
       && checked-term context scope gamma facts f
       && checked-term context scope (proof-after-writes gamma before-argument) (facts-after-writes gamma facts before-argument) x
-      && (case application-result context scope (proof-after-writes gamma before-call) (facts-after-writes gamma facts before-call) (reduce-in context (core-type f)) x of
-        Some (result, effects) -> equal-type-in context result ty && equal-type-in context effects row
-        None -> False)
+      && (let call-gamma = proof-after-writes gamma before-call in
+        case application-result context scope call-gamma (facts-after-writes gamma facts before-call) (reduce-in-scope context call-gamma (core-type f)) x of
+          Some (result, effects) -> equal-type-scoped context call-gamma result ty && equal-type-in context effects row
+          None -> False)
   tuple-terms :: TypingContext -> TypeScope -> ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
   tuple-terms context scope gamma facts types terms = case (types, terms) of
     (UEnd, CArgumentsEnd sp) -> True
@@ -483,6 +542,9 @@ module Cinch.Typing where
       else if name == "#kernel.ascii" then type-is "Bool" ty && ascii-carrier (core-type first)
       else if name == "#kernel.not-nan" then type-is "Bool" ty && float-carrier (core-type first)
       else if name == "#kernel.finite" then type-is "Bool" ty && float-carrier (core-type first)
+      else if name == "#kernel.float-nonzero" then type-is "Bool" ty && float-carrier (core-type first)
+      else if name == "#kernel.float-positive" then type-is "Bool" ty && float-carrier (core-type first)
+      else if name == "#kernel.float-nonneg" then type-is "Bool" ty && float-carrier (core-type first)
       else if name == "#kernel.length" then type-is "Nat" ty && length-carrier (core-type first)
       else if name == "par-workers" then type-is "Unit" ty && type-is "Nat" (core-type first)
       else name == "negate" && type-is "Int" ty && equal-type ty (core-type first)
@@ -493,8 +555,8 @@ module Cinch.Typing where
       "par-map" -> par-map-type ty first second
       _ -> let carrier = core-type first in
         equal-type carrier (core-type second) && (if has name ["+", "-", "*", "/"] then mathematical carrier && equal-type ty carrier
-          else if has name ["<", "<=", ">", ">="] then integer-carrier carrier && type-is "Bool" ty
-          else if has name ["==", "/="] then comparable carrier && type-is "Bool" ty
+          else if has name ["<", "<=", ">", ">="] then (integer-carrier carrier || float-carrier carrier) && type-is "Bool" ty
+          else if has name ["==", "/="] then (comparable carrier || float-carrier carrier) && type-is "Bool" ty
           else False)
     other -> False
   -- `parBoth f g` = `(f (), g ())`, so the result is the pair of the two
@@ -543,10 +605,10 @@ module Cinch.Typing where
   alternatives-typed-with context scope gamma facts scrutinee expected priors alternatives = case alternatives of
     CAlternativesEnd sp -> True
     CAlternative sp pattern body rest ->
-      let row-scope = proof-pattern pattern gamma in
+      let row-scope = scope-case-pattern (proof-pattern pattern gamma) facts scrutinee pattern in
       let branch-facts = prior-guard-case-facts row-scope facts scrutinee pattern priors <> facts-after-writes row-scope (scoped-core-case-facts row-scope facts scrutinee pattern True) (core-mutable-writes scrutinee) <> facts in
       (case pattern-scope context scope (core-type scrutinee) pattern of
-        Some bound -> equal-type-in context expected (core-type body) && checked-term context bound row-scope branch-facts body
+        Some bound -> equal-type-scoped context row-scope expected (core-type body) && checked-term context bound row-scope branch-facts body
         None -> False) && (let writes = guard-fallthrough-writes body in
           let introduced = scoped-core-case-rest-facts gamma facts scrutinee pattern body <> facts in
           let next-priors = extend-case-guards row-scope branch-facts pattern body priors in
@@ -573,12 +635,26 @@ module Cinch.Typing where
     CApplyEff sp ty row f x -> wf context scope row && checked-application context scope gamma facts ty row f x
     CHandler sp ty returned operations -> checked-handler context scope gamma facts ty returned operations
     CHandle sp ty label residual body handled-by -> checked-handle context scope gamma facts ty label residual body handled-by
+    CProofRef sp predicate id display -> scoped-erased-witness-lemmas (context.promoted) [] gamma facts predicate term
+    CProofSearch sp predicate assumption evidence ->
+      scoped-erased-witness-lemmas (context.promoted) [] gamma facts predicate term
+    CProofComb sp predicate "with"
+      (CArgument at (CProofRef bs declared id display) (CArgument vs actual (CArgument cs closing (CArgumentsEnd end)))) ->
+        equal-type-in context declared (core-type actual)
+        && checked-term context scope gamma facts actual
+        && (case add-local-scheme id (mono declared) scope of
+          Some bound -> checked-term context bound (scope-erased id declared gamma) facts closing
+          None -> False)
+        && scoped-erased-witness-lemmas (context.promoted) [] gamma facts predicate term
+    CProofComb sp predicate rule arguments ->
+      argument-terms context scope gamma facts arguments
+        && scoped-erased-witness-lemmas (context.promoted) [] gamma facts predicate term
     CDecision sp ty predicate condition -> wf context scope predicate && checked-term context scope gamma facts condition && scoped-decision-valid gamma facts ty predicate condition
     CErasedApply sp ty row f witness -> wf context scope row && checked-term context scope gamma facts f
       && (case reduce-in context (core-type f) of
         UProofFun predicate effects result -> let writes = core-mutable-writes f in
           equal-type-in context result ty && equal-type-in context effects row && wf context scope predicate
-          && scoped-erased-witness-in (context.promoted) (proof-after-writes gamma writes) (facts-after-writes gamma facts writes) predicate witness
+          && contract-erased-witness (context.promoted) (proof-after-writes gamma writes) (facts-after-writes gamma facts writes) predicate witness
         UUsageArrow UsageZero arrow -> let writes = core-mutable-writes f in
           let next = proof-after-writes gamma writes in
           let live = facts-after-writes gamma facts writes in
@@ -616,7 +692,7 @@ module Cinch.Typing where
           let live = facts-after-writes gamma facts writes in
           checked-recursive-values context bound proofs live members && checked-term context bound proofs live body
         None -> False)
-    CIf sp ty condition yes no -> type-is "Bool" (core-type condition) && equal-type-in context ty (core-type yes) && equal-type-in context ty (core-type no)
+    CIf sp ty condition yes no -> type-is "Bool" (core-type condition) && equal-type-scoped context gamma ty (core-type yes) && equal-type-scoped context gamma ty (core-type no)
       && checked-term context scope gamma facts condition
       && checked-term context scope (proof-after-writes gamma (scoped-branch-writes condition True)) (scoped-branch-facts gamma facts condition True) yes
       && checked-term context scope (proof-after-writes gamma (scoped-branch-writes condition False)) (scoped-branch-facts gamma facts condition False) no
@@ -676,17 +752,17 @@ module Cinch.Typing where
     CRefine sp ty certificate body -> (case refinement-view ty of URefine id name carrier predicate -> equal-type-in context carrier (core-type body) && checked-term context scope gamma facts body; other -> False)
     CRefineProof sp ty witness body -> wf context scope (core-type witness) && checked-term context scope gamma facts body && scoped-refinement-proof gamma facts ty witness body
     CForget sp ty body -> (case (refinement-view (core-type body), ty) of
-      (URefine id name carrier predicate, requested) -> equal-type-in context carrier requested
+      (URefine id name carrier predicate, requested) -> equal-type-scoped context gamma carrier requested
       (UTuple fields, UTuple requested) -> forgotten-tuple-fields fields requested
       other -> False) && checked-term context scope gamma facts body
     CCast sp ty body -> checked-term context scope gamma facts body
     CRequire sp ty body -> (case ty of URequire predicates result -> equal-type-in context result (core-type body) && (case scoped-core-predicates gamma predicates of Some introduced -> checked-term context scope gamma (introduced <> facts) body; None -> False); other -> False)
-    CDischarge sp ty certificates _ body -> equal-type-in context ty (required-body (core-type body)) && checked-term context scope gamma facts body
+    CDischarge sp ty certificates _ body -> equal-type-scoped context gamma ty (required-body (core-type body)) && checked-term context scope gamma facts body
     CGuard sp ty condition body -> type-is "Bool" (core-type condition) && equal-type-in context ty (core-type body) && checked-term context scope gamma facts condition && checked-term context scope (proof-after-writes gamma (scoped-branch-writes condition True)) (scoped-branch-facts gamma facts condition True) body
     -- Reflexive evidence is the one proof term an ordinary body may be, and
     -- its carrier is the goal it discharges. `reflexive-equality` is the whole
     -- check: the goal's two sides must be definitionally equal.
-    CProofRefl sp predicate -> reflexive-equality predicate
+    CProofRefl sp predicate -> reflexive-equality (normalize-core-type gamma (reduce-in context predicate))
     CProofTodo sp predicate reason -> wf context scope predicate && kind-equal (type-kind predicate) KProp
     other -> False)
   task-data-closed :: KindIndex -> List CoreData -> Bool
@@ -2414,7 +2490,7 @@ module Cinch.Typing where
     let lscope = case sing-type-parts (scheme-body sc) of Some _ -> add-type-rigids (scheme-body sc) scope; None -> scope in
     body-scheme-authorized (context-bodies context) sc && scheme-well-formed-in (context.kinds) lscope sc
     && not (volatile-borrow-index (scheme-body sc)) && (case scheme-requirements sc of [] -> True; other -> False)
-    && equal-type-in context (scheme-body sc) (core-type rhs) && equal-type-in context ty (core-type body)
+    && equal-type-scoped context gamma (scheme-body sc) (core-type rhs) && equal-type-scoped context gamma ty (core-type body)
     && (case scheme-type-scope-in (context.kinds) lscope (scheme-params sc) of Some universal -> checked-term context universal gamma facts rhs; None -> False)
     && (case add-local-scheme id sc lscope of
       Some bound -> let writes = core-mutable-writes rhs in
@@ -2455,9 +2531,9 @@ module Cinch.Typing where
   openings-scope :: TypingContext -> TypeScope -> List (Nat, UType) -> Option TypeScope
   openings-scope context scope openings = case openings of
     [] -> Some scope
-    (key, URigid id name level kind) : rest -> if body-kind-authorized (context-bodies context) kind && kind-well-formed-in (context.kinds) scope kind then
+    (key, URigid id name level kind) : rest -> if checked-body-type-authorized (context-body-context context) (UBound id name kind) && kind-well-formed-in (context.kinds) scope kind then
       (case add-rigid-kind id kind scope of Some bound -> openings-scope context bound rest; None -> None) else None
-    (key, UIndex carrier (IRigid id name level)) : rest -> if body-type-authorized (context-bodies context) carrier && wf context scope carrier then
+    (key, UIndex carrier (IRigid id name level)) : rest -> if checked-body-type-authorized (context-body-context context) carrier && wf context scope carrier then
       (case add-rigid-kind id (value-kind carrier) scope of Some bound -> openings-scope context bound rest; None -> None) else None
     other -> None
   private-scope :: TypeScope -> List (Nat, Kind) -> Option TypeScope
@@ -2468,7 +2544,7 @@ module Cinch.Typing where
   givens-typed context scope givens = case givens of [] -> True; given : rest -> wf context scope (given.ty) && givens-typed context scope rest
   clause-typed :: TypingContext -> TypeScope -> ProofScope -> List Proposition -> UType -> UType -> List CorePattern -> CoreTerm -> Bool
   clause-typed context scope gamma facts expected allowed patterns body = case patterns of
-    [] -> equal-type-in context expected (core-type body) && checked-term context scope gamma facts body && effects-fit (core-effects body) allowed
+    [] -> equal-type-scoped context gamma expected (core-type body) && checked-term context scope gamma facts body && effects-fit (core-effects body) allowed
     pattern : rest -> effects-fit allowed empty-row && (case (arrow-domain (reduce-in context expected), pattern-result (reduce-in context expected) pattern) of
       (Some (domain, row), Some result) -> pattern-usage-allowed context expected pattern body
         && (case arrow-pattern-scope context scope expected domain pattern of Some bound -> clause-typed context bound (proof-pattern pattern gamma) facts result row rest body; None -> False)
@@ -2486,14 +2562,14 @@ module Cinch.Typing where
   clauses-typed-prior context scope values expected earlier clauses = case clauses of
     [] -> True
     (CoreClause sp patterns body) : rest ->
-      let base-scope = with-guarded-bindings (context-guarded-bodies context) (with-checked-body-bindings (context-body-context context) (make-proof-scope values [])) in
+      let base-scope = with-typing-core-sources context (with-guarded-bindings (context-guarded-bodies context) (with-checked-body-bindings (context-body-context context) (make-proof-scope values []))) in
       let row-gamma = proof-patterns patterns base-scope in
       let eq-facts = scoped-prior-equation-facts row-gamma earlier patterns in
       clause-typed context scope base-scope eq-facts expected empty-row patterns body
         && clauses-typed-prior context scope values expected (extend-equation-prefix-with row-gamma eq-facts patterns body earlier) rest
   typing-definition-closed :: TypingContext -> CoreDefinition -> Bool
   typing-definition-closed context definition =
-    core-definition-checked-contracts-closed-with-effects (context.type-families) (context.promoted) (context-body-context context) (context-guarded-bodies context) (context.effects) definition
+    typing-definition-contracts-closed context definition
     && task-definition-safe context definition && (case par-definition-error context definition of None -> True; Some error -> False) && definition-structure-closed context definition
 
   -- On the compiler path the same checks also provide diagnostics. Keep
@@ -2506,8 +2582,9 @@ module Cinch.Typing where
     let guarded = context-guarded-bodies context in
     let effs = context.effects in
     let at = Span 0 0 1 1 in
-    if not (core-definition-checked-contracts-closed-with-effects fams proms bodies guarded effs definition) then
-      let reason = case core-definition-refusal-with-effects fams proms bodies guarded effs definition of Some message -> message; None -> "the conjunction refused without a named clause" in
+    if not (typing-definition-contracts-closed context definition) then
+      let gamma = with-typing-core-sources context (with-proof-effects effs (with-guarded-bindings guarded (with-checked-body-bindings bodies (make-proof-scope (opening-value-types (definition.openings)) [])))) in
+      let reason = case core-definition-refusal-in-scope fams proms bodies guarded gamma definition of Some message -> message; None -> "the conjunction refused without a named clause" in
       Some (at, "typed core contains an unresolved scheme or error term: " <> definition.name <> ": " <> reason)
       else case par-definition-error context definition of
         Some error -> Some error
@@ -2516,7 +2593,7 @@ module Cinch.Typing where
           None -> if definition-structure-closed context definition then None
             else Some (at, "independent Core typing disagrees with the declaration or term: " <> definition.name)
   definition-structure-closed :: TypingContext -> CoreDefinition -> Bool
-  definition-structure-closed context definition = (case context of TypingContext kinds globals effects datas forwarders usage copies families promoted -> global-definition-closed-in families promoted globals definition)
+  definition-structure-closed context definition = (case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas -> global-definition-typed-contracts-referenced-in families promoted globals definition)
     && (case openings-scope context empty-type-scope (definition.openings) of
       Some opened -> (case private-scope opened (definition.private-types) of
         Some scope -> private-kinds context scope (definition.private-types) && givens-typed context scope (definition.givens)
@@ -2526,3 +2603,9 @@ module Cinch.Typing where
         None -> False)
       None -> False)
 
+
+  -- Reuse the exact ordinary ownership world, including hidden usage facts
+  -- and lexical checked Copy dictionaries. This is not an instance claim.
+  mutation-copyable :: TypingContext -> List CoreGiven -> UType -> Bool
+  mutation-copyable context givens carrier = let scoped = with-copy-givens context givens in
+    scoped-copy scoped carrier || copyable-type scoped [] 64 carrier

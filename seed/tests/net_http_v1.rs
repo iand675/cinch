@@ -1,5 +1,5 @@
 //! Integration, formal-verification (M5 `Http1Machine`), RFC 9112 smuggling &
-//! conformance corpus, 1,000-trial Hegel differential fuzzing, live macOS
+//! conformance corpus, 1,000-trial Property differential fuzzing, live macOS
 //! loopback HTTP/1.1 pipelined server, and 50,000-request zero-allocation
 //! hot-loop tests for `Net.Http.V1.{Parser,Conn,Spec}`.
 //!
@@ -574,12 +574,12 @@ module Main where
 }
 
 // =========================================================================
-// 4. 1,000-trial Effect.Test.Hegel differential/fuzz test over parser +
+// 4. 1,000-trial Effect.Test.Property differential/fuzz test over parser +
 //    connection state machine + M5 Http1Machine oracle
 // =========================================================================
 
 #[test]
-fn hegel_1000_trial_differential_parser_and_conn_state_machine() {
+fn property_1000_trial_differential_parser_and_conn_state_machine() {
     let src = r#"
 module Main where
   import Data.Bool
@@ -590,7 +590,7 @@ module Main where
   import Data.Option
   import Data.Result
   import Data.String
-  import Effect.Test.Hegel
+  import Effect.Test.Property
   import Engine.Types
   import Net.Http.Types
   import Net.Http.V1.Parser
@@ -717,7 +717,7 @@ module Main where
       && u16-to-nat c.conn-in-flight == s.in-flight
       && (not (h1-phase-eq s.phase MClosed) || h1-conn-can-close c)
 
-  -- Pure generator of an action opcode sequence (`0..9`) for 1,000 Hegel trials.
+  -- Pure generator of an action opcode sequence (`0..9`) for 1,000 Property trials.
   gen-req-input :: Gen ReqInput
   gen-req-input = gen-one-of [
     gen-pure ReqGetKa,
@@ -728,7 +728,7 @@ module Main where
     gen-pure ReqMalformed
   ]
 
-  -- Run 1,000-trial Hegel machine check on M5 `Http1Machine` first, AND run
+  -- Run 1,000-trial Property machine check on M5 `Http1Machine` first, AND run
   -- 1,000 randomized differential traces driving the real DMA SIMD parser + H1Conn!
   run-diff-step-code :: I64 -> I64 -> Nat -> DiffState ->{MVar} DiffState
   run-diff-step-code buf hdrs op ds =
@@ -769,8 +769,8 @@ module Main where
 
   main :: Unit ->{IO, MVar} Int
   main _ =
-    -- 1. 1,000-trial Effect.Test.Hegel machine check over M5 Http1Machine
-    let cfg = HegelConfig 1000 256 60 (hegel-seed 9112) in
+    -- 1. 1,000-trial Effect.Test.Property machine check over M5 Http1Machine
+    let cfg = PropConfig 1000 256 60 (prop-seed 9112) in
     let acts = [
       step-action-gen "recv-head" gen-req-input h1-step-recv-head,
       step-action "body" h1-step-body,
@@ -778,7 +778,7 @@ module Main where
       step-action "send-response" h1-step-send-response,
       step-action "close" h1-step-close
     ] in
-    case hegel-check-machine-with cfg 32 h1-model-init acts h1-safety-ok of
+    case prop-check-machine-with cfg 32 h1-model-init acts h1-safety-ok of
       Err _ -> 1
       Ok _ ->
         -- 2. 1,000-trial differential trace over live DMA SIMD parser + H1Conn vs M5 oracle
@@ -791,7 +791,7 @@ module Main where
           let _ = engine-dma-free dma 8192 in
           if ok then 0 else 3
 "#;
-    build_and_run_leak_checked("hegel-1000-diff", src, 0);
+    build_and_run_leak_checked("property-1000-diff", src, 0);
 }
 
 // =========================================================================

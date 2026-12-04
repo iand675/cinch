@@ -5,7 +5,7 @@
  * Starts registry/server.mjs on a free port with a temporary data directory,
  * creates a principal, publishes one public package, builds the site with
  * CINCH_CATALOGUE_REGISTRY pointed at that registry, and checks the generated
- * package, module, and source pages. Then runs verify-preview.py.
+ * package, module, and source pages. Then runs verify-preview.mjs.
  *
  * Run from website/: node scripts/verify-catalogue.mjs
  */
@@ -156,11 +156,11 @@ try {
   assert(sourceHtml.includes('module Fixture.Hello where'), 'source page does not show the published source');
   assert(!sourceHtml.includes('SAMPLE LISTING'), 'source page still says SAMPLE LISTING');
 
-  const preview = spawnSync('python3', ['scripts/verify-preview.py'], { cwd: site, encoding: 'utf8' });
+  const preview = spawnSync(process.execPath, ['scripts/verify-preview.mjs'], { cwd: site, encoding: 'utf8' });
   if (preview.status !== 0) {
     process.stderr.write(preview.stdout ?? '');
     process.stderr.write(preview.stderr ?? '');
-    throw new Error(`verify-preview.py failed with status ${preview.status}`);
+    throw new Error(`verify-preview.mjs failed with status ${preview.status}`);
   }
 
   console.log(`Catalogue fixture verified: fixture/hello@1.2.3 from ${base}`);

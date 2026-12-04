@@ -1,0 +1,32 @@
+module Main where
+  data Pair where
+    MkPair :: Int -> Int -> Pair
+
+  data IntList where
+    INil :: IntList
+    ICons :: Int -> IntList -> IntList
+
+  read-pair :: Pair -> Int
+  read-pair p = case p of
+    MkPair a b -> a + b
+
+  mk-list :: Int -> IntList -> IntList
+  mk-list n acc =
+    if n <= 0 then acc
+    else mk-list (n - 1) (ICons n acc)
+
+  sum-list :: IntList -> Int -> Int
+  sum-list xs acc = case xs of
+    INil -> acc
+    ICons h t -> sum-list t (acc + h)
+
+  scratch-phase :: Int -> Int
+  scratch-phase n =
+    let p = MkPair n (n + 1) in
+    let xs = mk-list n INil in
+    read-pair p + sum-list xs 0
+
+  main :: Int
+  main =
+    case parBoth (\() -> scratch-phase 150) (\() -> scratch-phase 250) of
+      (a, b) -> if a + b == 43502 then 0 else a + b

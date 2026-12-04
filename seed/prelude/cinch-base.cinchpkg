@@ -384,6 +384,26 @@
       "name": "Effect.Channel",
       "path": "Effect/Channel.cinch",
       "embedded": true
+    },
+    {
+      "name": "Algebra.Commutative",
+      "path": "Algebra/Commutative.cinch",
+      "embedded": true
+    },
+    {
+      "name": "Data.Finite",
+      "path": "Data/Finite.cinch",
+      "embedded": true
+    },
+    {
+      "name": "Effect.Test.Property",
+      "path": "Effect/Test/Property.cinch",
+      "embedded": true
+    },
+    {
+      "name": "Effect.Test.Mutate",
+      "path": "Effect/Test/Mutate.cinch",
+      "embedded": true
     }
   ],
   "order": [
@@ -462,6 +482,10 @@
     "Effect.Stm.TQueue",
     "Effect.Stm.TBQueue",
     "Effect.Stm.TSem",
-    "Effect.Channel"
+    "Effect.Channel",
+    "Algebra.Commutative",
+    "Data.Finite",
+    "Effect.Test.Property",
+    "Effect.Test.Mutate"
   ]
 }

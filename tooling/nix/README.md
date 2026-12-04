@@ -7,9 +7,13 @@ invalidates each.
 
 | Output | Key | Contents |
 | --- | --- | --- |
+| `cinch-bootstrap-tools` | Rust driver sources | bootstrap, IR sharding, staged targets and nightly CLIs |
+| `cinch-gates-bench` | Rust gate sources | formal/TCB/ABI gates, HTTP conformance and engine benchmarks |
+| `cinch-tooling`, `cinch-stdlib-bench` | Rust tooling and workload sources | incremental/frozen verification and public-library benchmarks |
+| `cinch-malleable`, `cinch-unicode-tools`, `cinch-base32-bench` | Rust tool sources | syntax experiments, reproducible fixtures, and frozen-source Base32 benchmarks |
 | `cinch-seed`, `cinch-provider` | a pinned revision and the Rust toolchain | the pinned Rust compiler |
 | `cinch-pins` | both pins and the bootstrap driver | `stage0`, the source snapshots, the library object and runtime |
-| `cinch-ladder` | the compiler sources at this commit | `cinch-pins` plus stages 1 to 3, after `bootstrap.py check` |
+| `cinch-ladder` | the compiler sources at this commit | `cinch-pins` plus stages 1 to 3, after `cinch-bootstrap check` |
 
 ## Using a cache
 
@@ -17,14 +21,14 @@ invalidates each.
 cachix use cinch                      # once per machine
 
 # Everything the pins determine, copied into a writable build tree. The next
-# `tooling/bootstrap.py build` starts at stage 1.
+# `tooling/bootstrap.sh build` starts at stage 1.
 nix build .#cinch-pins -o build/pins
-python3 tooling/bootstrap.py hydrate --from build/pins
+tooling/bootstrap.sh hydrate --from build/pins
 
 # The checked stages for this commit, used where they are.
 nix build .#cinch-ladder -o build/ladder
 CINCH_BOOTSTRAP_BUILD=$(readlink -f build/ladder) \
-  python3 tooling/run_stage_targets.py --stage 3 --out build/evidence ...
+  tooling/run-stage-targets.sh --stage 3 --out build/evidence ...
 ```
 
 `cinch-pins` can be copied because its receipts hold hashes and no paths.
@@ -80,7 +84,9 @@ Already complete public releases are left unchanged.
 For read-only preparation locally (a new output directory is required):
 
 ```sh
-GH_REPO=iand675/cinch python3 tooling/publish_nightly.py --run-id BUILD_RUN_ID
+GH_REPO=iand675/cinch cargo run --release --offline \
+  --manifest-path tools/cinch-bootstrap/Cargo.toml --bin cinch-nightly -- \
+  publish --run-id BUILD_RUN_ID
 ```
 
 Only `--publish` enables release creation and upload. The tool requires an
@@ -110,7 +116,7 @@ by one serves the other.
 ## What the driver needs from Nix
 
 A sandboxed build has no git history and should not repeat a cargo build
-because a file in `tooling/` changed. `tooling/bootstrap.py` reads two
+because a file in `tooling/` changed. `cinch-bootstrap` reads two
 variables for that:
 
 - `CINCH_SOURCE_ARCHIVES`: a directory of `<revision>.tar` files, used
@@ -122,3 +128,15 @@ variables for that:
   from an unpatched library provider at the same commit. Whoever sets it
   vouches for the binary; unset, the driver builds from the snapshot as
   before.
+
+The bootstrap library embeds the audited runtime source manifest. Native-tool
+derivations therefore retain that manifest and the runtime source/Cargo inputs,
+not just `tools/cinch-bootstrap`. A pinned compiler that declares the bootstrap
+path dependency also carries the crate in its source archive and installed build
+tree.
+
+The ladder retains the complete canonical native input closure used by runtime
+admission, including the prelude and grammar inputs. This broadens its cache key:
+dropping those inputs to preserve an older, narrower key would prevent binding
+the selected runtime to the compiler's captured sources. Cargo target trees are
+not source inputs.

@@ -52,8 +52,8 @@ JSON parsing and encoding are layered so callers only pay for the fidelity they 
 Cinch uses Go's standard library (180 public packages) as a systematic coverage checklist rather than an ad-hoc wish list. Machine-readable coverage status is maintained in [`design/stdlib-surface.json`](stdlib-surface.json) and audited with:
 
 ```sh
-python3 tooling/audit_stdlib_surface.py --go /path/to/go --check
-python3 tooling/audit_stdlib_surface.py --go /path/to/go --package io
+tooling/audit-stdlib-surface.sh --go /path/to/go --check
+tooling/audit-stdlib-surface.sh --go /path/to/go --package io
 ```
 
 Every package entry distinguishes `complete`, `partial`, and `unreviewed` coverage along with remaining gaps. Performance regressions across codecs, hashes, byte search, and streaming pipelines are tracked via `tooling/bench_stdlib.py` (see [`benchmarks/stdlib/README.md`](../benchmarks/stdlib/README.md)).

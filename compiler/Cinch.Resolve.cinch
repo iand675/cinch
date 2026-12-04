@@ -5,6 +5,7 @@
 module Cinch.Resolve where
 
   import Cinch.Ast
+  import Cinch.ExportType (export-global)
   import Cinch.Nominal (stage-quotation-module, interface-global, kernel-type-name, encode-identity, global-algebra-arithmetic-nonzero, global-data-bool-not, global-data-core-cons, global-data-core-nil)
   import Cinch.Builtin (cell-effect-name, builtin-bindings, builtin-declarations, finite-index-declaration, vector-declaration, box-declaration, unbox-declarations, represent-class-declaration)
   import Cinch.Report (Diagnostic)
@@ -14,7 +15,7 @@ module Cinch.Resolve where
   import Cinch.Contracts (PreparedExternals, prepare-externals, select-externals)
   import Cinch.Parse (indexed-exported-fixities)
   import Text.Lex (Span, span-start, span-end)
-  import Text.Scan (string-starts-with, string-drop)
+  import Text.Scan (string-starts-with, string-ends-with, string-contains, string-drop, string-take, string-strip, string-split-on, string-join)
   import Cinch.Document
   import Data.Array (array-from-list, array-get)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
@@ -24,6 +25,8 @@ module Cinch.Resolve where
   export source-import-closure
   export resolve-program, resolve-program-with, resolve-signature-overlays, resolve-admitted-signature-overlays, resolve-overlay-with, unshadowed-interfaces
   export prepare-admitted-resolution
+  export resolve-checked-mutation-selector
+  export mutation-source-spelling
 
   -- Visible spelling, defining module, internal global spelling.
   record Binding where
@@ -44,6 +47,7 @@ module Cinch.Resolve where
     name :: String
     surface :: List Binding
     body :: List Decl
+    bindings :: List Binding
 
   record PreparedDeclarations where
     field0 :: PreparedExternals
@@ -63,6 +67,48 @@ module Cinch.Resolve where
   has-name name names = case names of
     [] -> False
     n : rest -> name == n || has-name name rest
+
+  resolve-tactic-lemma-item :: Span -> Visible -> List String -> String -> String
+  resolve-tactic-lemma-item sp visible locals raw =
+    let s = string-strip raw in
+    let (rev, name) = if string-starts-with "<-" s then (True, string-strip (string-drop 2 s)) else (False, s) in
+    let resolved = if string-length name == 0 then name
+          else case resolve-use sp False visible locals name of
+            (sym, []) -> sym
+            other -> name in
+    if rev then "<-" <> resolved else resolved
+
+  resolve-tactic-lemma-items :: Span -> Visible -> List String -> List String -> List String
+  resolve-tactic-lemma-items sp visible locals items = case items of
+    [] -> []
+    first : rest -> (resolve-tactic-lemma-item sp visible locals first) : (resolve-tactic-lemma-items sp visible locals rest)
+
+  resolve-tactic-step :: Span -> Visible -> List String -> String -> String
+  resolve-tactic-step sp visible locals raw =
+    let s = string-strip raw in
+    let n = string-length s in
+    if string-starts-with "simp[" s && string-ends-with "]" s && n >= 6 then
+      let inner = string-strip (string-take (n - 6) (string-drop 5 s)) in
+      if string-length inner == 0 then "simp"
+      else cat ["simp[", string-join "," (resolve-tactic-lemma-items sp visible locals (string-split-on "," inner)), "]"]
+    else if string-starts-with "rw[" s && string-ends-with "]" s && n >= 4 then
+      let inner = string-strip (string-take (n - 4) (string-drop 3 s)) in
+      if string-length inner == 0 then s
+      else cat ["rw[", string-join "," (resolve-tactic-lemma-items sp visible locals (string-split-on "," inner)), "]"]
+    else s
+
+  resolve-tactic-steps :: Span -> Visible -> List String -> List String -> List String
+  resolve-tactic-steps sp visible locals steps = case steps of
+    [] -> []
+    first : rest -> (resolve-tactic-step sp visible locals first) : (resolve-tactic-steps sp visible locals rest)
+
+  resolve-tactic-plan :: Span -> Visible -> List String -> String -> String
+  resolve-tactic-plan sp visible locals plan =
+    if not (string-contains "[" plan) then plan
+    else if string-contains ";" plan then
+      string-join "; " (resolve-tactic-steps sp visible locals (string-split-on ";" plan))
+    else
+      string-join " " (resolve-tactic-steps sp visible locals (string-split-on " " plan))
 
   lookup-binding :: String -> List Binding -> Option Binding
   lookup-binding name entries = case entries of
@@ -354,7 +400,7 @@ module Cinch.Resolve where
       (views, errors) -> case d of
         DImport s path mods alias members hidden args -> case hash-map-lookup path done of
           None -> (views, fail s (cat ["module was not resolved before its importer: ", path]) <> errors)
-          Some (Scoped home surface body) -> case import-surface s path members hidden surface of
+          Some (Scoped home surface body bindings) -> case import-surface s path members hidden surface of
             (selected, failures) ->
               ((View s path (case alias of None -> short-name path; Some qualifier -> qualifier)
                 (case alias of None -> False; Some qualifier -> case members of [] -> True; item : more -> False) (case mods of [mode] | (mode == "stage") -> select-phase True selected; other -> selected)) : views, failures <> errors)
@@ -489,8 +535,9 @@ module Cinch.Resolve where
     let (views, errors) = import-views (module-decls m) done in
     let (bare, clashes) = bare-imports views [] hash-map-empty in
     let qualified = qualified-imports views in
-    let prelude-bindings = case hash-map-lookup "Prelude" done of None -> base; Some (Scoped n surface body) -> surface in
-    let visible = declared <> qualify home declared <> bare <> qualified <> prelude-bindings <> kernel-bindings builtin-bindings in
+    let prelude-bindings = case hash-map-lookup "Prelude" done of None -> base; Some (Scoped n surface body bindings) -> surface in
+    let implicit-mutation = if mutation-requested (module-decls m) then mutation-api-bindings done checked else [] in
+    let visible = declared <> qualify home declared <> bare <> qualified <> prelude-bindings <> implicit-mutation <> kernel-bindings builtin-bindings in
     (declared, visible, views, errors <> clashes <> qualified-duplicates (m.span) qualified hash-map-empty)
 
   build-scope :: Module -> HashMap String Scoped -> List Binding -> List (String, LexicalScope) -> List LoadedInterface -> (Scoped, List (String, LexicalScope), List Diagnostic)
@@ -505,7 +552,31 @@ module Cinch.Resolve where
     let has-macro = declares-macros (module-decls m) in
     let homes = (home, lexical) : earlier in
     let (body, body-errors) = rename-decls home (Visible lexical homes NoCaller) (module-decls m) in
-    (Scoped home surface body, if has-macro then homes else earlier, visibility-errors <> export-errors <> body-errors)
+    (Scoped home (hide-mutation-selectors body surface) body visible, if has-macro then homes else earlier, visibility-errors <> export-errors <> body-errors)
+  hide-mutation-selectors :: List Decl -> List Binding -> List Binding
+  hide-mutation-selectors body bindings = case bindings of
+    [] -> []
+    Binding name owner symbol : rest -> if mutation-selector-symbol symbol body then hide-mutation-selectors body rest else Binding name owner symbol : hide-mutation-selectors body rest
+  mutation-selector-symbol :: String -> List Decl -> Bool
+  mutation-selector-symbol symbol declarations = case declarations of
+    [] -> False
+    DSource sp "#mutation-targets" metadata : rest -> (case context-field "helper" metadata of JStr helper -> symbol == helper; other -> False) || mutation-selector-symbol symbol rest
+    other : rest -> mutation-selector-symbol symbol rest
+
+  mutation-requested :: List Decl -> Bool
+  mutation-requested declarations = case declarations of
+    [] -> False
+    DMutateAttr sp name (Ok attribute) : rest -> case mutate-attr-kind attribute of MutateCheckKind -> True; other -> mutation-requested rest
+    DSource sp "#mutation-targets" metadata : rest -> True
+    _ : rest -> mutation-requested rest
+  mutation-api-bindings :: HashMap String Scoped -> List LoadedInterface -> List Binding
+  mutation-api-bindings scopes checked = let bindings = (case hash-map-lookup "Effect.Test.Mutate" scopes of
+    Some scope -> case scope.surface of [] -> mutation-interface-bindings checked; other -> other
+    None -> mutation-interface-bindings checked) in bindings <> qualify "Effect.Test.Mutate" bindings
+  mutation-interface-bindings :: List LoadedInterface -> List Binding
+  mutation-interface-bindings interfaces = case interfaces of
+    [] -> []
+    interface : rest -> if interface.name == "Effect.Test.Mutate" then interface-bindings interface else mutation-interface-bindings rest
 
   find-home :: String -> List (String, LexicalScope) -> Option LexicalScope
   find-home name homes = case homes of
@@ -527,7 +598,7 @@ module Cinch.Resolve where
     [] -> []
     m : rest -> let home = m.name in
       if referenced home sources then external-macro-headers sources rest else
-        (Scoped home (external-names home (module-decls m)) []) : (external-macro-headers sources rest)
+        (Scoped home (external-names home (module-decls m)) [] []) : (external-macro-headers sources rest)
   external-names :: String -> List Decl -> List Binding
   external-names home declarations = case declarations of
     [] -> []
@@ -551,7 +622,7 @@ module Cinch.Resolve where
         [] -> (if has-export-declaration (module-decls m) then [] else declared, [])
         first : more -> build-exports (first : more) (binding-index visible) (view-index views) (BindingRows [] hash-map-empty)) in
       let home = m.name in
-      macro-scope-order rest (hash-map-insert home (Scoped home surface []) done) (hash-map-insert home visible scopes)
+      macro-scope-order rest (hash-map-insert home (Scoped home surface [] visible) done) (hash-map-insert home visible scopes)
   lookup-macro :: MacroNamespaces -> String -> String -> Option (String, String)
   lookup-macro names owner spelling = case macro-site-binding names owner spelling of
     Some binding | macro-binding binding -> Some (binding.owner, string-drop 7 (binding.symbol))
@@ -608,7 +679,7 @@ module Cinch.Resolve where
   scoped-decls :: List Scoped -> List Decl
   scoped-decls modules = case modules of
     [] -> []
-    (Scoped home surface ds) : rest -> ds <> scoped-decls rest
+    (Scoped home surface ds bindings) : rest -> ds <> scoped-decls rest
 
   -- C ABI spellings denote the same machine types as in the native checker.
   -- Pointer-sized aliases retain their target-dependent width.
@@ -657,6 +728,7 @@ module Cinch.Resolve where
     TForall s binders body -> argument-names body
     other -> []
 
+
   -- The closed structural predicate vocabulary is syntax in a predicate
   -- position. A same-spelled refinement constructor in carrier position
   -- still resolves to its real defining module.
@@ -664,7 +736,9 @@ module Cinch.Resolve where
   rename-predicate visible locals syntax = case syntax of
     TName s name -> if name == "NonZero" then syntax else rename-type visible locals syntax
     TApp s (TName at name) (TArg arg input (TArgsEnd end)) ->
-      if has-name name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite", "SizeOf", "AlignOf"] then TApp s (TName at name) (TArg arg (rename-type visible locals input) (TArgsEnd end))
+      if has-name name ["NonZero", "NotNull", "Ascii", "Ordered", "SizeOf", "AlignOf"]
+        || (has-name name ["NotNaN", "Finite", "Positive", "NonNegative"] && branch-predicate-former visible name)
+      then TApp s (TName at name) (TArg arg (rename-type visible locals input) (TArgsEnd end))
       else rename-type visible locals syntax
     TApp s (TName at name) (TArg first ty (TArg second (TName fsp fname) (TArgsEnd end))) | (name == "OffsetOf") ->
       TApp s (TName at name) (TArg first (rename-type visible locals ty) (TArg second (TName fsp fname) (TArgsEnd end)))
@@ -860,10 +934,7 @@ module Cinch.Resolve where
     else None
 
   list-pattern :: Span -> Pat -> Pat
-  list-pattern sp fields = case fields of
-    PArgsEnd at -> PCon sp (global-data-core-nil) (PArgsEnd sp)
-    PArg at first rest -> PCon sp (global-data-core-cons) (PArg at first (PArg at (list-pattern sp rest) (PArgsEnd at)))
-    other -> PUnmodeled sp "invalid list pattern spine"
+  list-pattern sp fields = lower-list-pattern sp global-data-core-nil global-data-core-cons fields
   rename-pat :: Visible -> Pat -> (Pat, List Diagnostic)
   rename-pat visible p = case p of
     PRecord s name fields -> case resolve-use s True visible [] name of
@@ -883,7 +954,7 @@ module Cinch.Resolve where
       (renamed, errors) -> (list-pattern s renamed, errors)
     PCons s head tail -> case rename-pat visible head of
       (rh, e1) -> case rename-pat visible tail of
-        (rt, e2) -> (PCon s (global-data-core-cons) (PArg (pat-span rh) rh (PArg (pat-span rt) rt (PArgsEnd s))), e1 <> e2)
+        (rt, e2) -> (lower-cons-pattern s global-data-core-cons rh rt, e1 <> e2)
     PAs s name inner -> case rename-pat visible inner of
       (renamed, errors) -> (PAs s name renamed, errors)
     PAnn s inner ty -> case rename-pat visible inner of
@@ -986,9 +1057,15 @@ module Cinch.Resolve where
   -- refinement constructor in scope. A distinct constructor keeps its
   -- ordinary binding and type.
   branch-predicate-former :: Visible -> String -> Bool
-  branch-predicate-former visible name = has-name name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite"] && (case visible-lookup name visible of
-    Some binding -> name == "NonZero" && binding.symbol == global-algebra-arithmetic-nonzero
-    None -> True)
+  branch-predicate-former visible name =
+    (has-name name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite", "Positive", "NonNegative"]) && (case visible-lookup name visible of
+      Some binding ->
+        (name == "NonZero" && binding.symbol == global-algebra-arithmetic-nonzero)
+        || (name == "NotNaN" && (binding.symbol == "i.Data$2eMachine$2eNotNaN" || binding.symbol == "s.Data$2eMachine$2eNotNaN" || binding.symbol == global-name "Data.Machine" "NotNaN"))
+        || (name == "Finite" && (binding.symbol == "i.Data$2eMachine$2eFinite" || binding.symbol == "s.Data$2eMachine$2eFinite" || binding.symbol == global-name "Data.Machine" "Finite"))
+        || (name == "Positive" && (binding.symbol == "i.Data$2eFloat$2ePositive" || binding.symbol == "s.Data$2eFloat$2ePositive" || binding.symbol == global-name "Data.Float" "Positive"))
+        || (name == "NonNegative" && (binding.symbol == "i.Data$2eFloat$2eNonNegative" || binding.symbol == "s.Data$2eFloat$2eNonNegative" || binding.symbol == global-name "Data.Float" "NonNegative"))
+      None -> True)
   branch-literal :: String -> Expr -> Bool
   branch-literal expected syntax = case syntax of
     ECon sp name (EArgsEnd end) -> name == expected
@@ -1010,9 +1087,9 @@ module Cinch.Resolve where
   -- retain their declaration-owned bindings and cannot become decision authority.
   rename-decision-syntax :: Visible -> List String -> Expr -> (Expr, List Diagnostic)
   rename-decision-syntax visible locals syntax = case syntax of
-    ECon sp name arguments -> if has-name name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite", "Not", "True", "False"] then
+    ECon sp name arguments -> if has-name name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite", "Positive", "NonNegative", "Not", "True", "False"] then
       (case rename-decision-syntax visible locals arguments of (args, errors) -> (ECon sp name args, errors)) else rename-expr visible locals syntax
-    EApp sp (ECon at name (EArgsEnd end)) input -> if has-name name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite", "Not"] then
+    EApp sp (ECon at name (EArgsEnd end)) input -> if has-name name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite", "Positive", "NonNegative", "Not"] then
       (case rename-decision-syntax visible locals input of (argument, errors) -> (EApp sp (ECon at name (EArgsEnd end)) argument, errors)) else rename-expr visible locals syntax
     EApp sp (EVar at name) input | (name == "length") -> (case rename-expr visible locals input of
       (argument, errors) -> (EApp sp (EVar at "#kernel.length") argument, errors))
@@ -1051,6 +1128,8 @@ module Cinch.Resolve where
     other -> (other, fail (expr-span other) "malformed do statement spine")
   rename-expr :: Visible -> List String -> Expr -> (Expr, List Diagnostic)
   rename-expr visible locals e = case e of
+    -- The payload is already resolved in its authenticated defining scope.
+    EClosedMutationQuote sp owner original operand -> (e, [])
     ERecord s name fields -> case resolve-use s True visible [] name of
       (symbol, errors) -> case rename-expr visible locals fields of
         (renamed, more) -> (ERecord s symbol renamed, errors <> more)
@@ -1089,6 +1168,9 @@ module Cinch.Resolve where
         (head, errors) -> case rename-expr visible locals a of
           (arg, more) -> (case head of
             EVar at name | (name == "b.ignore") -> (ELet s (EBinding s "#discard" arg (EBindingsEnd s)) (EUnit s), errors <> more)
+            EVar at name | (name == "b.Proof.search") -> (case arg of
+              ELitStr sp plan -> (EApp s head (ELitStr sp (resolve-tactic-plan sp visible locals plan)), errors <> more)
+              other -> (EApp s head arg, errors <> more))
             other -> (EApp s head arg, errors <> more)))
     EBin s op a b -> case rename-expr visible locals a of
       (left, errors) -> case rename-expr visible locals b of
@@ -1465,8 +1547,34 @@ module Cinch.Resolve where
     DBenchAttr s name bspec -> (case bspec of
       Err message -> ([], fail s message)
       Ok value -> ([DBenchAttr s (global-name home name) bspec], []))
+    DCompileFailAttr s name cfspec -> (case cfspec of
+      Err message -> ([], fail s message)
+      Ok value -> ([DCompileFailAttr s name cfspec], []))
+    DMutateAttr s name mspec -> (case mspec of
+      Err message -> ([], fail s message)
+      Ok value -> (case rename-mutator-selectors s visible (mutate-attr-mutators value) of
+        (selectors, errors) -> ([DMutateAttr s (global-name home name) (Ok (MkMutateAttrSpec (mutate-attr-kind value) selectors))], errors)))
+    DSource sp "#mutation-targets" metadata -> case context-field "helper" metadata of
+      JStr helper -> case resolve-use sp False visible [] helper of
+        (root, root-errors) -> case rename-mutation-targets sp visible (context-field "symbols" metadata) of
+          (targets, errors) -> ([DSource sp "#mutation-targets" (JObj "symbols" targets (JObj "helper" (JStr root) JObjEnd))], root-errors <> errors)
+      other -> ([], fail sp "malformed compiler-private mutation demand metadata")
     DUnmodeled s text -> ([d], fail s (string-concat "the parser cannot model this declaration: " text))
     other -> ([d], fail (decl-span d) "this declaration requires further namespace elaboration")
+
+  -- Attribute selectors use the declaration's ordinary value alias scope.
+  rename-mutator-selectors :: Span -> Visible -> List String -> (List String, List Diagnostic)
+  rename-mutator-selectors sp visible selectors = case selectors of
+    [] -> ([], [])
+    name : rest -> case resolve-use sp False visible [] name of
+      (symbol, errors) -> case rename-mutator-selectors sp visible rest of
+        (more, others) -> (symbol : more, errors <> others)
+  rename-mutation-targets :: Span -> Visible -> Json -> (Json, List Diagnostic)
+  rename-mutation-targets sp visible rows = case rows of
+    JArrEnd -> (JArrEnd, [])
+    JArr (JStr name) rest -> case resolve-use sp False visible [] name of
+      (symbol, errors) -> case rename-mutation-targets sp visible rest of (more, others) -> (JArr (JStr symbol) more, errors <> others)
+    other -> (JArrEnd, fail sp "malformed compiler-private mutation target list")
 
   -- Whether this module declares a value of `name` a contract can attach to:
   -- a signature or an equation. Anything else declares a name a temporal
@@ -1671,7 +1779,7 @@ module Cinch.Resolve where
 
   interface-scope :: LoadedInterface -> Bool -> (Scoped, Module)
   interface-scope i exposed =
-    (Scoped (i.name) (if exposed then interface-bindings i else []) (interface-declarations i), interface-fixity-header i)
+    (Scoped (i.name) (if exposed then interface-bindings i else []) (interface-declarations i) [], interface-fixity-header i)
 
   interface-contexts :: HashMap String Bool -> List LoadedInterface -> (List Scoped, List Module)
   interface-contexts targets interfaces = case interfaces of
@@ -1682,7 +1790,7 @@ module Cinch.Resolve where
   export-references :: List Scoped -> List String
   export-references scopes = case scopes of
     [] -> []
-    (Scoped home surface body) : rest -> binding-references surface <> export-references rest
+    (Scoped home surface body bindings) : rest -> binding-references surface <> export-references rest
 
   binding-references :: List Binding -> List String
   binding-references bindings = case bindings of
@@ -1887,14 +1995,14 @@ module Cinch.Resolve where
   scoped-references :: List Scoped -> List String
   scoped-references scopes = case scopes of
     [] -> []
-    (Scoped home surface body) : rest -> declaration-references body <> scoped-references rest
+    (Scoped home surface body bindings) : rest -> declaration-references body <> scoped-references rest
 
   -- The fragment backend uses one aggregate, but checked interface output
   -- must still know each source module's public aliases and declarations.
   source-contexts :: HashMap String Module -> HashMap String Scoped -> List Scoped -> Bool -> (List String, HashMap String Bool) -> List Binding -> List Decl
   source-contexts available all-scopes scopes prelude records base = case scopes of
     [] -> []
-    (Scoped name surface body) : rest ->
+    (Scoped name surface body bindings) : rest ->
       let source = hash-map-lookup name available in
       let at = (case source of Some m -> m.span; None -> Span 0 0 1 1) in
       let declarations = (case source of Some m -> module-decls m; None -> []) in
@@ -1905,10 +2013,11 @@ module Cinch.Resolve where
         (JObj "module" (JStr name)
           (JObj "source_start" (JNum (nat-to-int begin))
             (JObj "source_end" (JNum (nat-to-int finish))
-              (JObj "exports" (surface-json (select-phase False surface))
-                (JObj "declarations" (symbols-json body)
-                  (JObj "imports" (strings-json (module-imports name declarations prelude base surface body))
-                    (JObj "fixities" (fixity-json (indexed-exported-fixities name available (surface-names surface))) JObjEnd))))))))) : (source-contexts available all-scopes rest prelude records base)
+              (JObj "mutation_scope" (surface-json bindings)
+                (JObj "exports" (surface-json (select-phase False surface))
+                  (JObj "declarations" (symbols-json body)
+                    (JObj "imports" (strings-json (module-imports name declarations prelude base surface body))
+                      (JObj "fixities" (fixity-json (indexed-exported-fixities name available (surface-names surface))) JObjEnd)))))))))) : (source-contexts available all-scopes rest prelude records base)
 
   source-record-symbols :: List Module -> List String
   source-record-symbols modules = case modules of
@@ -1934,6 +2043,52 @@ module Cinch.Resolve where
   context-field wanted doc = case doc of
     JObj key value rest -> if wanted == key then value else context-field wanted rest
     other -> JNull
+
+  -- This is the exact lexical scope already used for normal renaming.
+  resolve-checked-mutation-selector :: Program -> String -> String -> Result String String
+  resolve-checked-mutation-selector checked home spelling = mutation-selector-modules checked.modules home spelling
+  mutation-selector-modules :: List Module -> String -> String -> Result String String
+  mutation-selector-modules modules home spelling = case modules of
+    [] -> Err ("no checked mutation scope for module `" <> home <> "`")
+    m : rest -> case mutation-selector-declarations (module-decls m) home spelling of
+      Some result -> result
+      None -> mutation-selector-modules rest home spelling
+  mutation-selector-declarations :: List Decl -> String -> String -> Option (Result String String)
+  mutation-selector-declarations declarations home spelling = case declarations of
+    [] -> None
+    DSource sp name metadata : rest -> if name == home then Some (mutation-selector-rows (context-field "mutation_scope" metadata) spelling)
+      else mutation-selector-declarations rest home spelling
+    _ : rest -> mutation-selector-declarations rest home spelling
+  mutation-selector-rows :: Json -> String -> Result String String
+  mutation-selector-rows rows spelling = case rows of
+    JArr row rest -> case (context-field "name" row, context-field "symbol" row) of
+      (JStr visible, JStr symbol) -> if spelling == visible || spelling == symbol then Ok symbol else mutation-selector-rows rest spelling
+      other -> Err "malformed checked mutation scope metadata"
+    other -> Err ("unknown mutator identifier in checked import/export scope: `" <> spelling <> "`")
+  mutation-source-spelling :: Program -> String -> String -> Result String String
+  mutation-source-spelling checked home symbol = source-spelling-modules checked.modules home symbol
+  source-spelling-modules :: List Module -> String -> String -> Result String String
+  source-spelling-modules modules home symbol = case modules of
+    [] -> Err ("checked global has no source import scope in `" <> home <> "`")
+    m : rest -> case source-spelling-declarations (module-decls m) home symbol of
+      Some result -> result
+      None -> source-spelling-modules rest home symbol
+  source-spelling-declarations :: List Decl -> String -> String -> Option (Result String String)
+  source-spelling-declarations declarations home symbol = case declarations of
+    [] -> None
+    DSource sp name metadata : rest -> if name == home then
+      let rows = context-field "mutation_scope" metadata in
+      Some (case source-spelling-rows rows symbol True of Ok spelling -> Ok spelling; Err _ -> source-spelling-rows rows symbol False)
+      else source-spelling-declarations rest home symbol
+    _ : rest -> source-spelling-declarations rest home symbol
+  source-spelling-rows :: Json -> String -> Bool -> Result String String
+  source-spelling-rows rows symbol qualified = case rows of
+    JArr row rest -> case (context-field "name" row, context-field "symbol" row) of
+      (JStr visible, JStr actual) -> if same-defining-symbol actual symbol && (not qualified || string-length (name-qualifier visible) > 0) then Ok visible else source-spelling-rows rest symbol qualified
+      other -> Err "malformed checked mutation scope"
+    other -> Err ("mutator global is private or unavailable in the target's checked scope: " <> symbol)
+  same-defining-symbol :: String -> String -> Bool
+  same-defining-symbol a b = a == b || (case (export-global a, export-global b) of (Ok x, Ok y) -> x == y; other -> False)
   record-context-references :: List Decl -> List String
   record-context-references contexts = case contexts of
     [] -> []

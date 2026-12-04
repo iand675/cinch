@@ -6,6 +6,7 @@
 module Cinch.Ad where
 
   import Cinch.Core
+  import Cinch.SourceEmission (SourceEmissionRequest, SourceInstantiation, source-emission-transform, source-emission-inline, source-emission-open-scope, source-emission-close-scope, source-instantiation, source-instantiation-type-node, source-instantiation-alpha-node, source-instantiation-child, source-instantiation-preserve, source-instantiation-rename)
   import Cinch.Type
   import Cinch.Promote (PromotedFn)
   import Cinch.Builtin (array-type-name)
@@ -17,7 +18,7 @@ module Cinch.Ad where
   import Text.Lex (Span)
   import Algebra.Semigroup
 
-  export lower-ad-program
+  export lower-ad-program, lower-ad-program-with-source
 
   zero-span :: Span
   zero-span = Span 0 0 1 1
@@ -340,26 +341,29 @@ module Cinch.Ad where
     field0 :: Nat
     gen-defs :: List CoreDefinition
     field2 :: List (String, String, UType)
+    source-request :: Option SourceEmissionRequest
+    alpha-map :: Option (List (Nat, Nat))
+    origin-position :: Option (SourceInstantiation, Nat)
     -- next-fresh-id, generated-companion-defs, memo-table (key, gen-name, gen-fn-ty)
 
   empty-ad-state :: AdState
-  empty-ad-state = AdState 200000 [] []
+  empty-ad-state = AdState 200000 [] [] None None None
 
   fresh-ad-id :: AdState -> (Nat, AdState)
   fresh-ad-id st = case st of
-    AdState n defs memo -> (n, AdState (n + 1) defs memo)
+    AdState n defs memo source alpha origin -> (n, AdState (n + 1) defs memo source alpha origin)
 
-  state-add-def :: CoreDefinition -> AdState -> AdState
-  state-add-def d st = case st of
-    AdState n defs memo -> AdState n (d : defs) memo
+  state-add-def :: CoreDefinition -> List UType -> CoreDefinition -> AdState -> AdState
+  state-add-def original actuals d st = case st of
+    AdState n defs memo source alpha origin -> AdState n (d : defs) memo (source-emission-close-scope d (source-emission-transform "ad-companion" original d [] actuals source)) alpha origin
 
   state-add-memo :: String -> String -> UType -> AdState -> AdState
   state-add-memo key gname gty st = case st of
-    AdState n defs memo -> AdState n defs ((key, gname, gty) : memo)
+    AdState n defs memo source alpha origin -> AdState n defs ((key, gname, gty) : memo) source alpha origin
 
   state-lookup-memo :: String -> AdState -> Option (String, UType)
   state-lookup-memo key st = case st of
-    AdState _ _ memo -> lookup-memo-list key memo
+    AdState _ _ memo source alpha origin -> lookup-memo-list key memo
 
   lookup-memo-list :: String -> List (String, String, UType) -> Option (String, UType)
   lookup-memo-list key xs = case xs of
@@ -523,13 +527,13 @@ module Cinch.Ad where
   alpha-pat :: List (Nat, Nat) -> CorePattern -> AdState -> (CorePattern, List (Nat, Nat), AdState)
   alpha-pat env pat st = case pat of
     CPVar sp ty id name -> case fresh-ad-id st of
-      (nid, s1) -> (CPVar sp ty nid name, (id, nid) : env, s1)
+      (nid, s1) -> (CPVar sp ty nid name, (id, nid) : env, note-ad-alpha id nid s1)
     CPProof sp ty id name -> case fresh-ad-id st of
-      (nid, s1) -> (CPProof sp ty nid name, (id, nid) : env, s1)
+      (nid, s1) -> (CPProof sp ty nid name, (id, nid) : env, note-ad-alpha id nid s1)
     CPErasedValue sp ty id name -> case fresh-ad-id st of
-      (nid, s1) -> (CPErasedValue sp ty nid name, (id, nid) : env, s1)
+      (nid, s1) -> (CPErasedValue sp ty nid name, (id, nid) : env, note-ad-alpha id nid s1)
     CPAs sp ty id name inner -> case fresh-ad-id st of
-      (nid, s1) -> case alpha-pat ((id, nid) : env) inner s1 of
+      (nid, s1) -> case alpha-pat ((id, nid) : env) inner (note-ad-alpha id nid s1) of
         (p2, env2, s2) -> (CPAs sp ty nid name p2, env2, s2)
     CPConstructor sp ty cname actuals cty fields -> case alpha-pat env fields st of
       (f2, env2, s2) -> (CPConstructor sp ty cname actuals cty f2, env2, s2)
@@ -548,84 +552,94 @@ module Cinch.Ad where
         (ps2, env2, s2) -> (p1 : ps2, env2, s2)
 
   alpha-term :: List (Nat, Nat) -> CoreTerm -> AdState -> (CoreTerm, AdState)
-  alpha-term env term st = case term of
+  alpha-term env term st = case st.origin-position of
+    None -> alpha-term-inner env term st
+    Some (origin, id) -> case alpha-term-inner env term st of
+      (output, after) -> (output, note-ad-node term output after)
+  alpha-term-inner :: List (Nat, Nat) -> CoreTerm -> AdState -> (CoreTerm, AdState)
+  alpha-term-inner env term st = case term of
     CLocal sp ty id name actuals ->
       let nid = case lookup-nat-map id env of Some m -> m; None -> id in
       (CLocal sp ty nid name actuals, st)
     CProofRef sp ty id name ->
       let nid = case lookup-nat-map id env of Some m -> m; None -> id in
       (CProofRef sp ty nid name, st)
-    CProofComb sp ty rule args -> case alpha-term env args st of
+    CProofComb sp ty rule args -> case alpha-child 0 env args st of
       (args1, s1) -> (CProofComb sp ty rule args1, s1)
-    CApply sp ty f x -> case alpha-term env f st of
-      (f1, s1) -> case alpha-term env x s1 of
+    CApply sp ty f x -> case alpha-child 0 env f st of
+      (f1, s1) -> case alpha-child 1 env x s1 of
         (x1, s2) -> (CApply sp ty f1 x1, s2)
-    CApplyEff sp ty row f x -> case alpha-term env f st of
-      (f1, s1) -> case alpha-term env x s1 of
+    CApplyEff sp ty row f x -> case alpha-child 0 env f st of
+      (f1, s1) -> case alpha-child 1 env x s1 of
         (x1, s2) -> (CApplyEff sp ty row f1 x1, s2)
-    CErasedApply sp ty row f w -> case alpha-term env f st of
-      (f1, s1) -> case alpha-term env w s1 of
+    CErasedApply sp ty row f w -> case alpha-child 0 env f st of
+      (f1, s1) -> case alpha-child 1 env w s1 of
         (w1, s2) -> (CErasedApply sp ty row f1 w1, s2)
     CLambda sp ty pat body -> case alpha-pat env pat st of
-      (p1, env1, s1) -> case alpha-term env1 body s1 of
+      (p1, env1, s1) -> case alpha-child 0 env1 body s1 of
         (b1, s2) -> (CLambda sp ty p1 b1, s2)
-    CLet sp ty id name sc rhs body -> case alpha-term env rhs st of
+    CLet sp ty id name sc rhs body -> case alpha-child 0 env rhs st of
       (r1, s1) -> case fresh-ad-id s1 of
-        (nid, s2) -> case alpha-term ((id, nid) : env) body s2 of
+        (nid, s2) -> case alpha-child 1 ((id, nid) : env) body (note-ad-alpha id nid s2) of
           (b1, s3) -> (CLet sp ty nid name sc r1 b1, s3)
-    CIf sp ty c y n -> case alpha-term env c st of
-      (c1, s1) -> case alpha-term env y s1 of
-        (y1, s2) -> case alpha-term env n s2 of
+    CIf sp ty c y n -> case alpha-child 0 env c st of
+      (c1, s1) -> case alpha-child 1 env y s1 of
+        (y1, s2) -> case alpha-child 2 env n s2 of
           (n1, s3) -> (CIf sp ty c1 y1 n1, s3)
-    CCase sp ty scrut alts -> case alpha-term env scrut st of
-      (sc1, s1) -> case alpha-term env alts s1 of
+    CCase sp ty scrut alts -> case alpha-child 0 env scrut st of
+      (sc1, s1) -> case alpha-child 1 env alts s1 of
         (al1, s2) -> (CCase sp ty sc1 al1, s2)
     CAlternative sp pat body rest -> case alpha-pat env pat st of
-      (p1, env1, s1) -> case alpha-term env1 body s1 of
-        (b1, s2) -> case alpha-term env rest s2 of
+      (p1, env1, s1) -> case alpha-child 0 env1 body s1 of
+        (b1, s2) -> case alpha-child 1 env rest s2 of
           (r1, s3) -> (CAlternative sp p1 b1 r1, s3)
-    CTuple sp ty fields -> case alpha-term env fields st of
+    CTuple sp ty fields -> case alpha-child 0 env fields st of
       (f1, s1) -> (CTuple sp ty f1, s1)
-    CArgument sp h t -> case alpha-term env h st of
-      (h1, s1) -> case alpha-term env t s1 of
+    CArgument sp h t -> case alpha-child 0 env h st of
+      (h1, s1) -> case alpha-child 1 env t s1 of
         (t1, s2) -> (CArgument sp h1 t1, s2)
-    CPrimitive sp ty op args -> case alpha-term env args st of
+    CPrimitive sp ty op args -> case alpha-child 0 env args st of
       (a1, s1) -> (CPrimitive sp ty op a1, s1)
-    CProved sp ty ev body -> case alpha-term env body st of
+    CProved sp ty ev body -> case alpha-child 0 env body st of
       (b1, s1) -> (CProved sp ty ev b1, s1)
-    CRefine sp ty ev body -> case alpha-term env body st of
+    CRefine sp ty ev body -> case alpha-child 0 env body st of
       (b1, s1) -> (CRefine sp ty ev b1, s1)
-    CForget sp ty body -> case alpha-term env body st of
+    CForget sp ty body -> case alpha-child 0 env body st of
       (b1, s1) -> (CForget sp ty b1, s1)
-    CCast sp ty body -> case alpha-term env body st of
+    CCast sp ty body -> case alpha-child 0 env body st of
       (b1, s1) -> (CCast sp ty b1, s1)
-    CRequire sp ty body -> case alpha-term env body st of
+    CRequire sp ty body -> case alpha-child 0 env body st of
       (b1, s1) -> (CRequire sp ty b1, s1)
-    CDischarge sp ty ev flag body -> case alpha-term env body st of
+    CDischarge sp ty ev flag body -> case alpha-child 0 env body st of
       (b1, s1) -> (CDischarge sp ty ev flag b1, s1)
-    CGuard sp ty g body -> case alpha-term env g st of
-      (g1, s1) -> case alpha-term env body s1 of
+    CGuard sp ty g body -> case alpha-child 0 env g st of
+      (g1, s1) -> case alpha-child 1 env body s1 of
         (b1, s2) -> (CGuard sp ty g1 b1, s2)
     CRecursiveFunctions sp ty members body -> case alpha-rec-ids env members st of
-      (env1, s1) -> case alpha-rec-members env1 members s1 of
-        (m1, s2) -> case alpha-term env1 body s2 of
+      (env1, s1) -> case alpha-rec-child 0 env1 members s1 of
+        (m1, s2) -> case alpha-child 1 env1 body s2 of
           (b1, s3) -> (CRecursiveFunctions sp ty m1 b1, s3)
-    other -> (term, st)
+    other -> (term, preserve-ad-node st)
 
   alpha-rec-ids :: List (Nat, Nat) -> CoreTerm -> AdState -> (List (Nat, Nat), AdState)
   alpha-rec-ids env members st = case members of
     CRecursiveBinding id _ _ rest -> case fresh-ad-id st of
-      (nid, s1) -> alpha-rec-ids ((id, nid) : env) rest s1
+      (nid, s1) -> alpha-rec-ids ((id, nid) : env) rest (note-ad-alpha id nid s1)
     other -> (env, st)
 
   alpha-rec-members :: List (Nat, Nat) -> CoreTerm -> AdState -> (CoreTerm, AdState)
-  alpha-rec-members env members st = case members of
+  alpha-rec-members env members st = case st.origin-position of
+    None -> alpha-rec-members-inner env members st
+    Some (origin, id) -> case alpha-rec-members-inner env members st of
+      (output, after) -> (output, note-ad-node members output after)
+  alpha-rec-members-inner :: List (Nat, Nat) -> CoreTerm -> AdState -> (CoreTerm, AdState)
+  alpha-rec-members-inner env members st = case members of
     CRecursiveBinding id name val rest ->
       let nid = case lookup-nat-map id env of Some m -> m; None -> id in
-      case alpha-term env val st of
-        (v1, s1) -> case alpha-rec-members env rest s1 of
+      case alpha-child 0 env val st of
+        (v1, s1) -> case alpha-rec-child 1 env rest s1 of
           (r1, s2) -> (CRecursiveBinding nid name v1 r1, s2)
-    other -> (members, st)
+    other -> (members, preserve-ad-node st)
 
   opening-rigid-pairs :: List Quant -> List (Nat, UType) -> List UType -> List (Nat, UType)
   opening-rigid-pairs qs openings actuals = case (qs, actuals) of
@@ -751,10 +765,10 @@ module Cinch.Ad where
       let rpairs = opening-rigid-pairs (scheme-params (def.scheme)) (def.openings) actuals in
       let subst-ty = (\t -> reduce-ad-type ctx (substitute-rigid-types rpairs t)) in
       let spats = list-map (map-pattern-types subst-ty) pats in
-      let sbody = map-term-types subst-ty body in
-      case alpha-pats [] spats st of
-        (apats, env1, s1) -> case alpha-term env1 sbody s1 of
-          (abody, s2) -> Some (apats, abody, s2)
+      case st.source-request of
+        None -> instantiate-alpha-body def actuals spats (map-term-types subst-ty body) st
+        Some request -> case map-term-types-with-origin subst-ty source-instantiation-type-node (source-instantiation def actuals request) body of
+          (sbody, origin) -> instantiate-alpha-body def actuals spats sbody (with-ad-origin (Some (origin, 0)) st)
     other -> None
 
   -- Check if a definition is self-recursive
@@ -1515,7 +1529,7 @@ module Cinch.Ad where
         let call-args = interleave-jvp-args ps ts acts in
         case state-lookup-memo key s1 of
           Some (gname, gty) -> (apply-args sp (CUse sp gty gname "value" []) call-args, s1)
-          None -> case instantiate-def-body ctx def actuals s1 of
+          None -> case instantiate-def-body ctx def actuals (open-ad-scope "ad-companion" def s1) of
             Some (pats, body, s2) ->
               case fresh-ad-id s2 of
                 (gid, s3) ->
@@ -1528,7 +1542,7 @@ module Cinch.Ad where
                       case jvp-term ctx genv body s5 of
                         (gbody, s6) ->
                           let gdef = CoreDefinition sp gname (mono gty) [] [] [] [CoreClause sp gpats gbody] in
-                          let s7 = state-add-def gdef s6 in
+                          let s7 = state-add-def def actuals gdef s6 in
                           (apply-args sp (CUse sp gty gname "value" []) call-args, s7)
             None -> (CError sp, s1)) st
 
@@ -2177,7 +2191,7 @@ module Cinch.Ad where
           let ret-pair-ty = ty-pair out-ty pb-ty in
           let (gname, gty, s2) = case state-lookup-memo key s1 of
                 Some (gn, gt) -> (gn, gt, s1)
-                None -> case instantiate-def-body ctx def actuals s1 of
+                None -> case instantiate-def-body ctx def actuals (open-ad-scope "ad-companion" def s1) of
                   Some (pats, body, s-inst) -> case fresh-ad-id s-inst of
                     (gid, s-id) ->
                       let gn = def.name <> "$vjp_" <> nat-str gid in
@@ -2188,7 +2202,7 @@ module Cinch.Ad where
                       case vjp-make-pb-expr ctx sp body out-ty out-ad param-vars param-vars s-memo of
                         (gbody, _, s-body) ->
                           let gdef = CoreDefinition sp gn (mono gt) [] [] [] [CoreClause sp pats gbody] in
-                          (gn, gt, state-add-def gdef s-body)
+                          (gn, gt, state-add-def def actuals gdef s-body)
                   None -> ("", UError, s1) in
           case fresh-ad-id s2 of
             (yid, s3) -> case fresh-ad-id s3 of
@@ -2696,21 +2710,88 @@ module Cinch.Ad where
           (r1, ch, s1) -> (d : r1, ch, s1)
       else case d of
         CoreDefinition sp name sc openings givens priv clauses ->
-          case rewrite-clauses-once ctx clauses st of
-            (cs1, ch1, s1) -> case rewrite-defs-once ctx rest s1 of
-              (r1, ch2, s2) -> ((CoreDefinition sp name sc openings givens priv cs1) : r1, ch1 || ch2, s2)
+          case rewrite-clauses-once ctx clauses (open-ad-scope "ad-rewrite" d st) of
+            (cs1, ch1, s1) ->
+              let residual = CoreDefinition sp name sc openings givens priv cs1 in
+              let closed = close-ad-scope residual (if ch1 then note-ad-rewrite d residual s1 else s1) in
+              case rewrite-defs-once ctx rest closed of
+                (r1, ch2, s2) -> (residual : r1, ch1 || ch2, s2)
 
-  lower-ad-loop :: Nat -> List CoreData -> List TypeFamilyRuleSet -> List PromotedFn -> List String -> List CoreDefinition -> AdState -> List CoreDefinition
+  lower-ad-loop :: Nat -> List CoreData -> List TypeFamilyRuleSet -> List PromotedFn -> List String -> List CoreDefinition -> AdState -> (List CoreDefinition, AdState)
   lower-ad-loop fuel datas fams proms syms defs st =
-    if fuel == 0 then defs <> list-rev (st.gen-defs)
+    if fuel == 0 then (defs <> list-rev (st.gen-defs), st)
     else
       let ctx = AdCtx datas fams proms (defs <> st.gen-defs) syms in
       case rewrite-defs-once ctx defs st of
         (defs1, True, s1) -> lower-ad-loop (fuel - 1) datas fams proms syms defs1 s1
-        (defs1, False, s1) -> defs1 <> list-rev (s1.gen-defs)
+        (defs1, False, s1) -> (defs1 <> list-rev (s1.gen-defs), s1)
 
   -- Public entry point called from `Cinch.RuntimeIr` before binding indexing & codegen.
   lower-ad-program :: List CoreData -> List TypeFamilyRuleSet -> List PromotedFn -> List String -> List CoreDefinition -> List CoreDefinition
   lower-ad-program datas fams proms syms defs =
     if not (defs-mention-ad defs) then defs
-    else lower-ad-loop 16 datas fams proms syms defs empty-ad-state
+    else case lower-ad-loop 16 datas fams proms syms defs empty-ad-state of (lowered, state) -> lowered
+
+  with-ad-alpha :: Option (List (Nat, Nat)) -> AdState -> AdState
+  with-ad-alpha alpha (AdState next defs memo source previous origin) = AdState next defs memo source alpha origin
+  with-ad-origin :: Option (SourceInstantiation, Nat) -> AdState -> AdState
+  with-ad-origin origin (AdState next defs memo source alpha previous) = AdState next defs memo source alpha origin
+  note-ad-alpha :: Nat -> Nat -> AdState -> AdState
+  note-ad-alpha original residual state = case state of
+    AdState next defs memo source None origin -> state
+    AdState next defs memo source (Some renames) origin ->
+      let updated = case origin of None -> None; Some (mapping, id) -> Some (source-instantiation-rename original residual mapping, id) in
+      AdState next defs memo source (Some ((original, residual) : renames)) updated
+  note-ad-node :: CoreTerm -> CoreTerm -> AdState -> AdState
+  note-ad-node before after state = case state.origin-position of
+    None -> state
+    Some (origin, id) -> with-ad-origin (Some (source-instantiation-alpha-node id before after origin, id)) state
+  preserve-ad-node :: AdState -> AdState
+  preserve-ad-node state = case state.origin-position of
+    None -> state
+    Some (origin, id) -> with-ad-origin (Some (source-instantiation-preserve id origin, id)) state
+  alpha-child :: Nat -> List (Nat, Nat) -> CoreTerm -> AdState -> (CoreTerm, AdState)
+  alpha-child slot env term state = alpha-at-child False slot env term state
+  alpha-rec-child :: Nat -> List (Nat, Nat) -> CoreTerm -> AdState -> (CoreTerm, AdState)
+  alpha-rec-child slot env term state = alpha-at-child True slot env term state
+  alpha-at-child :: Bool -> Nat -> List (Nat, Nat) -> CoreTerm -> AdState -> (CoreTerm, AdState)
+  alpha-at-child recursive slot env term state = case state.origin-position of
+    None -> if recursive then alpha-rec-members env term state else alpha-term env term state
+    Some (origin, parent) -> case source-instantiation-child origin parent slot of
+      None -> (CError zero-span, state)
+      Some id ->
+        let entered = with-ad-origin (Some (origin, id)) state in
+        case (if recursive then alpha-rec-members env term entered else alpha-term env term entered) of
+          (output, after) -> case after.origin-position of
+            None -> (CError zero-span, after)
+            Some (updated, child) -> (output, with-ad-origin (Some (updated, parent)) after)
+  instantiate-alpha-body :: CoreDefinition -> List UType -> List CorePattern -> CoreTerm -> AdState -> Option (List CorePattern, CoreTerm, AdState)
+  instantiate-alpha-body definition actuals patterns body state =
+    let annotated = case state.source-request of None -> state; Some request -> with-ad-alpha (Some []) state in
+    case alpha-pats [] patterns annotated of
+      (parameters, env, one) -> case alpha-term env body one of
+        (output, after) -> Some (parameters, output, finish-ad-inline definition actuals parameters output (state.alpha-map) after)
+  finish-ad-inline :: CoreDefinition -> List UType -> List CorePattern -> CoreTerm -> Option (List (Nat, Nat)) -> AdState -> AdState
+  finish-ad-inline original actuals patterns body previous state = case state of
+    AdState next defs memo None alpha origin -> state
+    AdState next defs memo source alpha origin -> AdState next defs memo
+      (source-emission-inline original patterns body (case alpha of None -> []; Some renames -> renames) actuals (case origin of None -> None; Some (mapping, id) -> Some mapping) source) previous None
+  open-ad-scope :: String -> CoreDefinition -> AdState -> AdState
+  open-ad-scope phase definition state = case state.source-request of
+    None -> state
+    Some request -> case state of AdState next defs memo source alpha origin -> AdState next defs memo (source-emission-open-scope phase definition source) alpha origin
+  close-ad-scope :: CoreDefinition -> AdState -> AdState
+  close-ad-scope definition state = case state.source-request of
+    None -> state
+    Some request -> case state of AdState next defs memo source alpha origin -> AdState next defs memo (source-emission-close-scope definition source) alpha origin
+  note-ad-rewrite :: CoreDefinition -> CoreDefinition -> AdState -> AdState
+  note-ad-rewrite original residual state = case state of
+    AdState next defs memo None alpha origin -> state
+    AdState next defs memo source alpha origin ->
+      AdState next defs memo (source-emission-transform "ad-rewrite" original residual [] [] source) alpha origin
+  lower-ad-program-with-source :: Option SourceEmissionRequest -> List CoreData -> List TypeFamilyRuleSet -> List PromotedFn -> List String -> List CoreDefinition -> (List CoreDefinition, Option SourceEmissionRequest)
+  lower-ad-program-with-source source datas families promoted symbols definitions = case source of
+    None -> (lower-ad-program datas families promoted symbols definitions, None)
+    Some request -> if not (defs-mention-ad definitions) then (definitions, source)
+      else case lower-ad-loop 16 datas families promoted symbols definitions (AdState 200000 [] [] source None None) of
+        (lowered, state) -> (lowered, state.source-request)

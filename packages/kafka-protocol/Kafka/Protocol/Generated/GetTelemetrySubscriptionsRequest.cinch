@@ -1,0 +1,72 @@
+-- | Auto-generated Kafka wire protocol module: GetTelemetrySubscriptionsRequest.
+-- API key: 71 | Valid versions: 0 | Flexible versions: 0+
+module Kafka.Protocol.Generated.GetTelemetrySubscriptionsRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export GetTelemetrySubscriptionsRequest, default-get-telemetry-subscriptions-request, put-get-telemetry-subscriptions-request, get-get-telemetry-subscriptions-request, encode-get-telemetry-subscriptions-request, decode-get-telemetry-subscriptions-request
+  export get-telemetry-subscriptions-request-meta, get-telemetry-subscriptions-request-min-version, get-telemetry-subscriptions-request-max-version
+
+  record GetTelemetrySubscriptionsRequest where
+    client-instance-id :: KafkaUuid
+
+  default-get-telemetry-subscriptions-request :: GetTelemetrySubscriptionsRequest
+  default-get-telemetry-subscriptions-request = GetTelemetrySubscriptionsRequest { client-instance-id = null-uuid }
+
+  put-get-telemetry-subscriptions-request :: I16 -> BytesBuilder %1 -> GetTelemetrySubscriptionsRequest -> BytesBuilder
+  put-get-telemetry-subscriptions-request ver bb0 msg =
+    let bb1 = put-kafka-uuid bb0 msg.client-instance-id in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb1 else bb1
+
+  get-get-telemetry-subscriptions-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (GetTelemetrySubscriptionsRequest, I64)
+  get-get-telemetry-subscriptions-request ver buf p0 end =
+    case get-kafka-uuid buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 0 then skip-tagged-fields buf p1 end else Ok p1) of
+          Err e -> Err e
+          Ok p-tags ->
+            Ok (GetTelemetrySubscriptionsRequest { client-instance-id = v0 }, p-tags)
+
+  get-telemetry-subscriptions-request-min-version :: I16
+  get-telemetry-subscriptions-request-min-version = 0
+
+  get-telemetry-subscriptions-request-max-version :: I16
+  get-telemetry-subscriptions-request-max-version = 0
+
+  get-telemetry-subscriptions-request-meta :: MessageMeta
+  get-telemetry-subscriptions-request-meta = MessageMeta { api-key = 71, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+  encode-get-telemetry-subscriptions-request :: I16 -> GetTelemetrySubscriptionsRequest -> Result WireError Bytes
+  encode-get-telemetry-subscriptions-request ver msg =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      Ok (run-wire-put-with (put-get-telemetry-subscriptions-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "GetTelemetrySubscriptionsRequest" ver)
+
+  decode-get-telemetry-subscriptions-request :: I16 -> Bytes -> Result WireError GetTelemetrySubscriptionsRequest
+  decode-get-telemetry-subscriptions-request ver buf =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      run-wire-get (get-get-telemetry-subscriptions-request ver) buf
+    else
+      Err (WireUnsupportedVersion "GetTelemetrySubscriptionsRequest" ver)
+
+  implicit instance KafkaMessage_GetTelemetrySubscriptionsRequest :: KafkaMessage GetTelemetrySubscriptionsRequest where
+    message-meta _ = get-telemetry-subscriptions-request-meta
+
+  implicit instance WireCodec_GetTelemetrySubscriptionsRequest :: WireCodec GetTelemetrySubscriptionsRequest where
+    wire-encode ver msg = encode-get-telemetry-subscriptions-request ver msg
+    wire-decode ver buf = decode-get-telemetry-subscriptions-request ver buf

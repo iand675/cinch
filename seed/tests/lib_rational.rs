@@ -20,6 +20,8 @@
 
 mod common;
 
+use cinch::check::StageMode;
+use cinch::core::TargetProfile;
 use cinch::driver::Mode;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -38,7 +40,14 @@ fn run_project(name: &str, module_src: &str, main_src: &str) -> i32 {
     std::fs::create_dir_all(&dir).expect("temp project dir");
     std::fs::write(dir.join("Rational.cinch"), module_src).expect("write Rational");
     std::fs::write(dir.join("Main.cinch"), main_src).expect("write Main");
-    match common::drive(Mode::Run, &dir, "Main.cinch", None) {
+    match common::drive_with_profile(
+        Mode::Run,
+        StageMode::Refresh,
+        &dir,
+        "Main.cinch",
+        None,
+        &TargetProfile::native(),
+    ) {
         Ok(code) => code,
         Err(e) => panic!("{name}: compilation failed: {e}"),
     }
@@ -76,6 +85,11 @@ const SAMPLES: &str = r#"
 "#;
 
 // ----------------------------------------------------- construction
+
+#[test]
+fn reduction_and_remainders_across_integer_boundaries() {
+    expect_ok("word-boundaries", include_str!("fixtures/rational_gcd.cinch"));
+}
 
 #[test]
 fn construction_reduction_and_sign() {

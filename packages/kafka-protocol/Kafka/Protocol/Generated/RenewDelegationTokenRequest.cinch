@@ -1,0 +1,77 @@
+-- | Auto-generated Kafka wire protocol module: RenewDelegationTokenRequest.
+-- API key: 39 | Valid versions: 1-2 | Flexible versions: 2+
+module Kafka.Protocol.Generated.RenewDelegationTokenRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export RenewDelegationTokenRequest, default-renew-delegation-token-request, put-renew-delegation-token-request, get-renew-delegation-token-request, encode-renew-delegation-token-request, decode-renew-delegation-token-request
+  export renew-delegation-token-request-meta, renew-delegation-token-request-min-version, renew-delegation-token-request-max-version
+
+  record RenewDelegationTokenRequest where
+    hmac :: KafkaBytes
+    renew-period-ms :: I64
+
+  default-renew-delegation-token-request :: RenewDelegationTokenRequest
+  default-renew-delegation-token-request = RenewDelegationTokenRequest { hmac = mk-kafka-bytes (bytes-new 0), renew-period-ms = 0 }
+
+  put-renew-delegation-token-request :: I16 -> BytesBuilder %1 -> RenewDelegationTokenRequest -> BytesBuilder
+  put-renew-delegation-token-request ver bb0 msg =
+    let bb1 = (put-versioned-bytes ver 2) bb0 msg.hmac in
+    let bb2 = put-i64-be bb1 msg.renew-period-ms in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+  get-renew-delegation-token-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (RenewDelegationTokenRequest, I64)
+  get-renew-delegation-token-request ver buf p0 end =
+    case get-versioned-bytes ver 2 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i64-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (RenewDelegationTokenRequest { hmac = v0, renew-period-ms = v1 }, p-tags)
+
+  renew-delegation-token-request-min-version :: I16
+  renew-delegation-token-request-min-version = 1
+
+  renew-delegation-token-request-max-version :: I16
+  renew-delegation-token-request-max-version = 2
+
+  renew-delegation-token-request-meta :: MessageMeta
+  renew-delegation-token-request-meta = MessageMeta { api-key = 39, min-version = 1, max-version = 2, flexible-version = Some 2 }
+
+  encode-renew-delegation-token-request :: I16 -> RenewDelegationTokenRequest -> Result WireError Bytes
+  encode-renew-delegation-token-request ver msg =
+    if ge-i16 ver 1 && le-i16 ver 2 then
+      Ok (run-wire-put-with (put-renew-delegation-token-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "RenewDelegationTokenRequest" ver)
+
+  decode-renew-delegation-token-request :: I16 -> Bytes -> Result WireError RenewDelegationTokenRequest
+  decode-renew-delegation-token-request ver buf =
+    if ge-i16 ver 1 && le-i16 ver 2 then
+      run-wire-get (get-renew-delegation-token-request ver) buf
+    else
+      Err (WireUnsupportedVersion "RenewDelegationTokenRequest" ver)
+
+  implicit instance KafkaMessage_RenewDelegationTokenRequest :: KafkaMessage RenewDelegationTokenRequest where
+    message-meta _ = renew-delegation-token-request-meta
+
+  implicit instance WireCodec_RenewDelegationTokenRequest :: WireCodec RenewDelegationTokenRequest where
+    wire-encode ver msg = encode-renew-delegation-token-request ver msg
+    wire-decode ver buf = decode-renew-delegation-token-request ver buf

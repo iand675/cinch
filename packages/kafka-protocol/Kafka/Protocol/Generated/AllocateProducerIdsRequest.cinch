@@ -1,0 +1,77 @@
+-- | Auto-generated Kafka wire protocol module: AllocateProducerIdsRequest.
+-- API key: 67 | Valid versions: 0 | Flexible versions: 0+
+module Kafka.Protocol.Generated.AllocateProducerIdsRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export AllocateProducerIdsRequest, default-allocate-producer-ids-request, put-allocate-producer-ids-request, get-allocate-producer-ids-request, encode-allocate-producer-ids-request, decode-allocate-producer-ids-request
+  export allocate-producer-ids-request-meta, allocate-producer-ids-request-min-version, allocate-producer-ids-request-max-version
+
+  record AllocateProducerIdsRequest where
+    broker-id :: I32
+    broker-epoch :: I64
+
+  default-allocate-producer-ids-request :: AllocateProducerIdsRequest
+  default-allocate-producer-ids-request = AllocateProducerIdsRequest { broker-id = 0, broker-epoch = -1 }
+
+  put-allocate-producer-ids-request :: I16 -> BytesBuilder %1 -> AllocateProducerIdsRequest -> BytesBuilder
+  put-allocate-producer-ids-request ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.broker-id in
+    let bb2 = put-i64-be bb1 msg.broker-epoch in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-allocate-producer-ids-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (AllocateProducerIdsRequest, I64)
+  get-allocate-producer-ids-request ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i64-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (AllocateProducerIdsRequest { broker-id = v0, broker-epoch = v1 }, p-tags)
+
+  allocate-producer-ids-request-min-version :: I16
+  allocate-producer-ids-request-min-version = 0
+
+  allocate-producer-ids-request-max-version :: I16
+  allocate-producer-ids-request-max-version = 0
+
+  allocate-producer-ids-request-meta :: MessageMeta
+  allocate-producer-ids-request-meta = MessageMeta { api-key = 67, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+  encode-allocate-producer-ids-request :: I16 -> AllocateProducerIdsRequest -> Result WireError Bytes
+  encode-allocate-producer-ids-request ver msg =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      Ok (run-wire-put-with (put-allocate-producer-ids-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "AllocateProducerIdsRequest" ver)
+
+  decode-allocate-producer-ids-request :: I16 -> Bytes -> Result WireError AllocateProducerIdsRequest
+  decode-allocate-producer-ids-request ver buf =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      run-wire-get (get-allocate-producer-ids-request ver) buf
+    else
+      Err (WireUnsupportedVersion "AllocateProducerIdsRequest" ver)
+
+  implicit instance KafkaMessage_AllocateProducerIdsRequest :: KafkaMessage AllocateProducerIdsRequest where
+    message-meta _ = allocate-producer-ids-request-meta
+
+  implicit instance WireCodec_AllocateProducerIdsRequest :: WireCodec AllocateProducerIdsRequest where
+    wire-encode ver msg = encode-allocate-producer-ids-request ver msg
+    wire-decode ver buf = decode-allocate-producer-ids-request ver buf

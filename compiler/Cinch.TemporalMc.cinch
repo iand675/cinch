@@ -5,25 +5,31 @@
 module Cinch.TemporalMc where
 
   import Algebra.Semigroup
+  import Cinch.Builtin (ScalarShape, ScalarOperation, scalar-intrinsic)
   import Cinch.Core
   import Cinch.ExportType (export-global)
   import Cinch.Guarded (guarded-reading)
   import Cinch.Index (IndexTerm, IInteger, IBound)
-  import Cinch.Instance (CoreInstance, find-instance, field-at)
+  import Cinch.Instance (CoreInstance, CoreDictionaryField, find-instance, field-at)
   import Cinch.Nominal (global-data-bool-not, global-data-core-some, global-data-core-none, global-data-core-cons, global-data-core-nil)
   import Cinch.Proof (Arithmetic, AInteger)
   import Cinch.Report (Diagnostic)
   import Cinch.Total (total-decimal-value)
   import Cinch.TotalSemantics (total-numeric-operation, total-numeric-comparison, arithmetic-constant)
-  import Cinch.Type (UType, UCon, UApp, UFun, UFunEff, UTuple, UArg, UEnd, URefine, UCompare, UPropAnd, UIndex, UIndexPromote, UIndexForget, UBound, Kind, KType, Scheme, MkScheme, scheme-body, scheme-arity, mono, type-text)
-  import Data.Char (eq-char)
+  import Cinch.Type (UType, UCon, UApp, UFun, UFunEff, UPi, UUsageArrow, URow, UTuple, UArg, UEnd, URefine, UCompare, UPropAnd, UIndex, UIndexPromote, UIndexForget, UBound, Kind, KType, Scheme, MkScheme, scheme-body, scheme-arity, scheme-requirements, mono, type-text, display-type-text)
+  import Data.Char (eq-char, char-code, char-from-code)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-to-list)
-  import Data.Int (int-add, int-sub, int-mul, int-neg)
-  import Data.List (list-length, reverse)
-  import Data.Nat (nat-to-int, nat-from-int)
+  import Data.Int (int-add, int-sub, int-mul, int-neg, int-div, int-rem, int-from-i64, checked-int-to-i64)
+  import Data.List (list-length, map, reverse, sort-by)
+  import Data.Machine
+  import Data.Nat (nat-to-int, nat-from-int, nat-div, nat-rem)
+  import Data.NonZero (non-zero)
+  import Data.Bytes (bytes-new, bytes-set, bytes-get, bytes-len)
+  import Data.String (string-to-bytes, string-from-bytes)
   import Data.Option (Option, None, Some)
+  import Data.Ordering (Ordering, LT, EQ, GT)
   import Data.Result (Result, Ok, Err)
-  import Data.String (string-compare, string-concat, string-concat-all, string-char-at, string-length, string-slice, unpack)
+  import Data.String (string-compare, string-concat, string-concat-all, string-char-at, string-length, string-byte-length, string-slice, unpack)
   import Text.Lex (Span)
   import Text.Scan (string-starts-with)
   import Text.Show (int-to-string, nat-to-string, char-string)
@@ -37,13 +43,22 @@ module Cinch.TemporalMc where
   export CheckedRefinesInput, MkCheckedRefinesInput
   export McVerdictRow, MkMcVerdictRow, mc-verdict-subject, mc-verdict-name, mc-verdict-kind, mc-verdict-formula, mc-verdict-assumptions, mc-verdict-result
   export McOutcome, MkMcOutcome, mc-outcome-verdicts, mc-outcome-errors
-  export check-temporal-machines, check-temporal-machines-strict
+  export McActionReport, McContractReport, McRefinesReport, McMachineReport
+  export McValue, McInt, McBool, McString, McChar, McUnit, McTuple, McNominal, McField, McFieldsEnd
+  export mc-fields-from-list, mc-fields-to-list, unpack-list-val, pack-list-val, mc-eval-def
+  export McEnvEnd, McEnvBind, McClosure, mc-eval-term, mc-exact-equal
+  export mc-eval-native-def, mc-eval-native-term, mc-native-closure
+  export McNativeSession, mc-native-session, mc-eval-native-def-in, mc-eval-native-term-in, mc-apply-native-in
+  export check-temporal-machines, check-temporal-machines-strict, inspect-temporal-machines
 
   -- ------------------------------------------------------------------ types
 
   data McContext where
     MkMcContext :: String -> List CoreDefinition -> List CoreData -> List CoreInstance -> ProofScope -> HashMap String (List String) -> McContext
 
+  record McByteBuffer where
+    size :: Nat
+    contents :: List Nat
   ctx-record-fields :: McContext -> HashMap String (List String)
   ctx-record-fields ctx = case ctx of MkMcContext _ _ _ _ _ rfields -> rfields
 
@@ -111,6 +126,54 @@ module Cinch.TemporalMc where
   mc-outcome-errors :: McOutcome -> List Diagnostic
   mc-outcome-errors out = case out of MkMcOutcome rows errs -> errs
 
+  -- Structured inspection reports for `cinch model inspect|trace|dot`.
+  record McActionReport where
+    act-name :: String
+    act-result-kind :: String
+    act-param-domains :: List (List String)
+    act-fair :: Bool
+    act-strong-fair :: Bool
+    act-fair-each :: Bool
+    act-strong-fair-each :: Bool
+
+  record McContractReport where
+    con-name :: String
+    con-kind :: String
+    con-formula :: String
+    con-assumptions :: List String
+    con-passed :: Bool
+    con-detail :: String
+
+  record McRefinesReport where
+    ref-concrete :: String
+    ref-abstract :: String
+    ref-has-measure :: Bool
+    ref-passed :: Bool
+    ref-detail :: String
+
+  record McMachineReport where
+    rep-module :: String
+    rep-name :: String
+    rep-state-type :: String
+    rep-max-states :: Nat
+    rep-capped :: Bool
+    rep-states :: List String
+    rep-edges :: List (List (String, Nat))
+    rep-edge-diffs :: List (List (Option String))
+    rep-parents :: List (Option (Nat, String))
+    rep-diameter :: Nat
+    rep-deadlocks :: List Nat
+    rep-actions :: List McActionReport
+    rep-fair :: List String
+    rep-strong-fair :: List String
+    rep-fair-each :: List String
+    rep-strong-fair-each :: List String
+    rep-symmetry-types :: List String
+    rep-symmetry-merged :: Nat
+    rep-por-pairs :: List (String, String)
+    rep-contracts :: List McContractReport
+    rep-refinements :: List McRefinesReport
+
   -- Runtime values for checked Core evaluation (in-type spines, no List Self).
   data McValue where
     McInt :: Int -> McValue
@@ -126,10 +189,39 @@ module Cinch.TemporalMc where
     McCallable :: String -> String -> UType -> McValue -> McValue
     McEnvBind :: Nat -> McValue -> McValue -> McValue
     McEnvEnd :: McValue
+    -- Evaluation policy and dictionary captures travel with callbacks, not
+    -- in McContext: temporal callers keep their established context ABI.
+    McScope :: Bool -> McValue -> McValue -> McValue
+    McGivenBind :: String -> McValue -> McValue -> McValue
+    McDictionary :: CoreInstance -> McValue -> McValue
+    McDictionaryRef :: Nat -> McValue
+    McEvidenceMarker :: CoreEvidence -> McValue
+    McCaptured :: Bool -> McValue -> McValue -> McValue
+    McDefined :: Bool -> CoreDefinition -> McValue -> McValue -> McValue
+    McQualified :: List CoreGiven -> CoreTerm -> McValue -> McValue
+    McRecursive :: CoreTerm -> CoreTerm -> McValue -> McValue
+    McBytes :: Nat -> McValue
+    McByteLiteral :: List Nat -> McValue
+    McStringBuffer :: McValue -> McValue
+
+  record McDictionaryObject where
+    factory :: CoreInstance
+    captures :: McValue
+    strict-values :: HashMap Nat McValue
+  -- Session IDs preserve both mutable byte aliasing and dictionary allocation
+  -- identity, without putting owning mutable buffers inside Share values.
+  record McNativeSession where
+    next-buffer :: Nat
+    allocated :: Nat
+    buffers :: HashMap Nat McByteBuffer
+    next-dictionary :: Nat
+    dictionaries :: HashMap Nat McDictionaryObject
+  mc-native-session :: McNativeSession
+  mc-native-session = McNativeSession 0 0 hash-map-empty 0 hash-map-empty
 
   data McMatch where
-    McMatchOk :: McValue -> McMatch
-    McMatchFail :: McMatch
+    McMatchOk :: McValue -> Nat -> McMatch
+    McMatchFail :: Nat -> McMatch
     McMatchErr :: String -> McMatch
 
   -- Static field footprint for POR analysis.
@@ -137,9 +229,15 @@ module Cinch.TemporalMc where
     FootprintOpaque :: Footprint
     FootprintKnown :: List Nat -> List Nat -> Footprint
 
+  -- Extra metadata retained for on-demand machine inspection (zero cost when unused).
+  record ExploredMeta where
+    em-actions :: List ReadyAction
+    em-sym-types :: List String
+    em-por-pairs :: List (String, String)
+
   -- Explored finite-state graph for one machine.
   -- Fields: span, name, state-ty, max_states limit, nstates, ntrans, capped, sym-merged, por-pairs,
-  -- states, visited, adj, parents, m-wf, m-sf, m-wfe, m-sfe, sym-map.
+  -- states, visited, adj, parents, m-wf, m-sf, m-wfe, m-sfe, sym-map, meta.
   data ExploredMachine where
     MkExploredMachine :: Span -> String -> UType -> Nat -> Nat -> Nat -> Bool -> Nat -> Nat
       -> HashMap Nat McValue
@@ -148,6 +246,7 @@ module Cinch.TemporalMc where
       -> HashMap Nat (Nat, String)
       -> List String -> List String -> List String -> List String
       -> HashMap String (List String)
+      -> ExploredMeta
       -> ExploredMachine
 
   -- ------------------------------------------------------------------ helpers
@@ -186,6 +285,11 @@ module Cinch.TemporalMc where
 
   short-ident :: String -> String
   short-ident text = short-ident-from text 0 0
+
+  display-ident :: String -> String
+  display-ident text = case export-global text of
+    Ok decoded -> short-ident decoded
+    Err _ -> short-ident text
 
   short-ident-from :: String -> Nat -> Nat -> String
   short-ident-from text idx start =
@@ -234,6 +338,7 @@ module Cinch.TemporalMc where
   mc-env-lookup :: Nat -> McValue -> Option McValue
   mc-env-lookup wanted env = case env of
     McEnvBind id val rest -> if id == wanted then Some val else mc-env-lookup wanted rest
+    McScope strict locals dictionaries -> mc-env-lookup wanted locals
     other -> None
 
   mc-find-def :: String -> List CoreDefinition -> Option CoreDefinition
@@ -241,106 +346,321 @@ module Cinch.TemporalMc where
     Nil -> None
     Cons first rest -> if same (first.name) name then Some first else mc-find-def name rest
 
-  mc-match-pattern :: CorePattern -> McValue -> McValue -> McMatch
-  mc-match-pattern pat val env = case pat of
-    CPVar sp ty id name -> McMatchOk (McEnvBind id val env)
-    CPAs sp ty id name inner -> mc-match-pattern inner val (McEnvBind id val env)
-    CPWild sp ty -> McMatchOk env
-    CPProof sp ty id name -> McMatchOk env
-    CPErasedValue sp ty id name -> McMatchOk (McEnvBind id val env)
-    CPInt sp ty text -> case (total-decimal-value text, val) of
-      (Some expected, McInt actual) -> if expected == actual then McMatchOk env else McMatchFail
-      other -> McMatchFail
-    CPString sp ty text -> case val of
-      McString actual -> if same text actual then McMatchOk env else McMatchFail
-      other -> McMatchFail
-    CPChar sp ty text -> case val of
-      McChar c -> if same text (char-string c) then McMatchOk env else McMatchFail
-      other -> McMatchFail
-    CPTuple sp ty fields -> case val of
-      McTuple vals -> mc-match-fields fields vals env
-      other -> McMatchFail
-    CPConstructor sp res name actuals ty fields -> case val of
-      McBool flag ->
-        if (flag && ends-with-dot name "True") || (not flag && ends-with-dot name "False") then
-          mc-match-fields fields McFieldsEnd env
-        else McMatchFail
-      McNominal cname vals ->
-        if same name cname || same (short-ident name) (short-ident cname) then
-          mc-match-fields fields vals env
-        else McMatchFail
-      other -> McMatchFail
-    other -> McMatchErr "unsupported pattern in temporal model checker"
+  mc-native-mode :: McValue -> Bool
+  mc-native-mode env = case env of
+    McScope strict locals dictionaries -> strict
+    McEnvBind id value rest -> mc-native-mode rest
+    other -> False
+  mc-dictionaries :: McValue -> McValue
+  mc-dictionaries env = case env of
+    McScope strict locals dictionaries -> dictionaries
+    McEnvBind id value rest -> mc-dictionaries rest
+    other -> McEnvEnd
+  mc-given :: String -> McValue -> Option McValue
+  mc-given name dictionaries = case dictionaries of
+    McGivenBind symbol value rest -> if name == symbol then Some value else mc-given name rest
+    other -> None
+  mc-initial-scope :: Bool -> Option (String, CoreInstance) -> McValue -> McValue
+  mc-initial-scope strict self locals = McScope strict locals (case self of
+    Some (symbol, dictionary) -> McGivenBind symbol (McDictionary dictionary McFieldsEnd) (mc-dictionaries locals)
+    None -> mc-dictionaries locals)
+  mc-canonical-name :: String -> String
+  mc-canonical-name name = case export-global name of Ok identity -> identity; Err error -> name
+  mc-same-identity :: String -> String -> Bool
+  mc-same-identity first second = same (mc-canonical-name first) (mc-canonical-name second)
+  mc-bool-constructor :: String -> Bool -> Bool
+  mc-bool-constructor name truth = if truth then name == "True" || name == "b.True" || name == "b.Yes" else name == "False" || name == "b.False" || name == "b.No"
+  mc-string-constructor :: UType -> String -> Bool
+  mc-string-constructor ty name = mc-canonical-name name == "Data.String.StrBuf"
+    && (case ty of UCon owner kind -> mc-canonical-name owner == "Data.String.String"; other -> False)
 
-  mc-match-fields :: CorePattern -> McValue -> McValue -> McMatch
-  mc-match-fields pats vals env = case (pats, vals) of
-    (CPDone sp, McFieldsEnd) -> McMatchOk env
-    (CPField sp pat more-pats, McField v more-vals) -> case mc-match-pattern pat v env of
-      McMatchOk env2 -> mc-match-fields more-pats more-vals env2
+  mc-match-text :: McNativeSession -> String -> McValue -> McValue -> Nat -> McMatch
+  mc-match-text session text value env fuel =
+    if not (mc-native-mode env) then (case value of McString actual -> if same text actual then McMatchOk env fuel else McMatchFail fuel; other -> McMatchFail fuel)
+    else if not (mc-string-value value) then McMatchFail fuel else case mc-freeze-value session value fuel of
+      Err error -> McMatchErr error
+      Ok (McString actual, rem) ->
+        let cost = if mc-native-mode env then string-byte-length text + string-byte-length actual + 1 else 0 in
+        if cost > rem then McMatchErr "checked String pattern exhausted evaluation fuel"
+        else if same text actual then McMatchOk env (rem - cost) else McMatchFail (rem - cost)
+      Ok other -> McMatchFail fuel
+  mc-match-pattern :: McNativeSession -> CorePattern -> McValue -> McValue -> Nat -> McMatch
+  mc-match-pattern session pat val env fuel =
+    if fuel == 0 then McMatchErr "checked pattern exhausted evaluation fuel" else
+    let rem = if mc-native-mode env then fuel - 1 else fuel in case pat of
+      CPVar sp ty id name -> McMatchOk (McEnvBind id val env) rem
+      CPAs sp ty id name inner -> mc-match-pattern session inner val (McEnvBind id val env) rem
+      CPWild sp ty -> McMatchOk env rem
+      CPProof sp ty id name -> McMatchOk env rem
+      CPErasedValue sp ty id name -> McMatchOk env rem
+      CPInt sp ty text -> case (total-decimal-value text, val) of
+        (Some expected, McInt actual) -> if expected == actual then McMatchOk env rem else McMatchFail rem
+        other -> McMatchFail rem
+      CPString sp ty text -> mc-match-text session text val env rem
+      CPSymbol sp ty text -> mc-match-text session text val env rem
+      CPChar sp ty text -> case val of
+        McChar c -> if same text (char-string c) then McMatchOk env rem else McMatchFail rem
+        other -> McMatchFail rem
+      CPTuple sp ty fields -> case val of
+        McTuple vals -> mc-match-fields session fields vals env rem
+        other -> McMatchFail rem
+      CPConstructor sp res name actuals ty fields -> case val of
+        McBool flag -> if (if mc-native-mode env then mc-bool-constructor name flag
+          else (flag && ends-with-dot name "True") || (not flag && ends-with-dot name "False")) then
+            mc-match-fields session fields McFieldsEnd env rem else McMatchFail rem
+        McString text -> if mc-native-mode env && mc-string-constructor res name then
+          let cost = string-byte-length text + 1 in
+          if cost > rem || cost > 1048576 then McMatchErr "checked String pattern exhausted byte or evaluation budget"
+          else mc-match-fields session fields (McField (McByteLiteral (mc-string-bytes text)) McFieldsEnd) env (rem - cost)
+          else McMatchFail rem
+        McStringBuffer buffer -> if mc-native-mode env && mc-string-constructor res name then
+          mc-match-fields session fields (McField buffer McFieldsEnd) env rem else McMatchFail rem
+        McNominal cname vals -> if mc-same-identity name cname
+          || (not (mc-native-mode env) && same (short-ident name) (short-ident cname)) then
+            mc-match-fields session fields vals env rem else McMatchFail rem
+        other -> McMatchFail rem
+      other -> McMatchErr "unsupported pattern in checked Core evaluator"
+  mc-match-fields :: McNativeSession -> CorePattern -> McValue -> McValue -> Nat -> McMatch
+  mc-match-fields session pats vals env fuel = case (pats, vals) of
+    (CPDone sp, McFieldsEnd) -> McMatchOk env fuel
+    (CPField sp pat more-pats, other) | erased-pattern pat -> mc-match-fields session more-pats vals env fuel
+    (CPField sp pat more-pats, McField v more-vals) -> case mc-match-pattern session pat v env fuel of
+      McMatchOk env2 rem -> mc-match-fields session more-pats more-vals env2 rem
       other -> other
-    other -> McMatchFail
-
-  mc-match-patterns :: List CorePattern -> List McValue -> McValue -> McMatch
-  mc-match-patterns pats vals env = case (pats, vals) of
-    (Nil, Nil) -> McMatchOk env
-    (Cons p ps, Cons v vs) -> case mc-match-pattern p v env of
-      McMatchOk env2 -> mc-match-patterns ps vs env2
+    other -> McMatchFail fuel
+  mc-match-patterns :: McNativeSession -> List CorePattern -> List McValue -> McValue -> Nat -> McMatch
+  mc-match-patterns session pats vals env fuel = case (pats, vals) of
+    (Nil, Nil) -> McMatchOk env fuel
+    (Cons p ps, other) | erased-pattern p -> mc-match-patterns session ps vals env fuel
+    (Cons p ps, Cons v vs) -> case mc-match-pattern session p v env fuel of
+      McMatchOk env2 rem -> mc-match-patterns session ps vs env2 rem
       other -> other
-    other -> McMatchFail
+    other -> McMatchFail fuel
+  mc-pattern-arity :: List CorePattern -> Nat
+  mc-pattern-arity patterns = case patterns of [] -> 0; first : rest -> (if erased-pattern first then 0 else 1) + mc-pattern-arity rest
 
+  mc-finish-run :: Result String (McValue, Nat, McNativeSession) -> Result String (McValue, Nat)
+  mc-finish-run result = case result of Err error -> Err error; Ok (value, fuel, session) -> Ok (value, fuel)
+  mc-native-result :: Result String (McValue, Nat, McNativeSession) -> Result String (McValue, Nat)
+  mc-native-result result = case result of
+    Err error -> Err error
+    Ok (value, fuel, session) -> if mc-live-bytes value then Err "native byte handles escape a one-shot evaluation; retain the explicit native session" else Ok (value, fuel)
+  -- Freeze only observable data at the session boundary. Captured closures keep
+  -- their live handles, so writes through aliases remain visible to callbacks.
+  mc-freeze-run :: Result String (McValue, Nat, McNativeSession) -> Result String (McValue, Nat, McNativeSession)
+  mc-freeze-run result = case result of
+    Err error -> Err error
+    Ok (value, fuel, session) -> case mc-freeze-value session value fuel of
+      Err error -> Err error
+      Ok (frozen, rem) -> Ok (frozen, rem, session)
+  mc-freeze-value :: McNativeSession -> McValue -> Nat -> Result String (McValue, Nat)
+  mc-freeze-value session value fuel = if fuel == 0 then Err "native result exhausted evaluation fuel" else case value of
+    McStringBuffer bytes -> case mc-byte-buffer session bytes of
+      Err error -> Err error
+      Ok buffer -> mc-bytes-string (buffer.contents) (fuel - 1)
+    McTuple fields -> (case mc-freeze-value session fields (fuel - 1) of Err error -> Err error; Ok (frozen, rem) -> Ok (McTuple frozen, rem))
+    McNominal name fields -> (case mc-freeze-value session fields (fuel - 1) of Err error -> Err error; Ok (frozen, rem) -> Ok (McNominal name frozen, rem))
+    McField first rest -> case mc-freeze-value session first (fuel - 1) of
+      Err error -> Err error
+      Ok (frozen, rem) -> case mc-freeze-value session rest rem of
+        Err error -> Err error
+        Ok (more, done) -> Ok (McField frozen more, done)
+    other -> Ok (value, fuel - 1)
+  mc-live-bytes :: McValue -> Bool
+  mc-live-bytes value = case value of
+    McBytes id -> True
+    McDictionaryRef id -> True
+    McStringBuffer bytes -> mc-live-bytes bytes
+    McTuple fields -> mc-live-bytes fields
+    McNominal name fields -> mc-live-bytes fields
+    McField first rest -> mc-live-bytes first || mc-live-bytes rest
+    McClosure pattern body env -> mc-live-bytes env
+    McCallable name role ty captured -> mc-live-bytes captured
+    McEnvBind id value rest -> mc-live-bytes value || mc-live-bytes rest
+    McScope strict locals dictionaries -> mc-live-bytes locals || mc-live-bytes dictionaries
+    McGivenBind name dictionary rest -> mc-live-bytes dictionary || mc-live-bytes rest
+    McDictionary dictionary captured -> mc-live-bytes captured
+    McCaptured strict dictionaries values -> mc-live-bytes dictionaries || mc-live-bytes values
+    McDefined strict definition dictionaries values -> mc-live-bytes dictionaries || mc-live-bytes values
+    McQualified givens body env -> mc-live-bytes env
+    McRecursive value group env -> mc-live-bytes env
+    other -> False
   mc-eval-def :: McContext -> Option (String, CoreInstance) -> CoreDefinition -> List McValue -> Nat -> Result String (McValue, Nat)
-  mc-eval-def ctx self def args fuel =
-    mc-eval-clauses ctx self (def.name) (def.clauses) args fuel
-
+  mc-eval-def ctx self definition args fuel = mc-finish-run (mc-eval-root False mc-native-session ctx self definition args fuel)
+  mc-eval-native-def :: McContext -> Option (String, CoreInstance) -> CoreDefinition -> List McValue -> Nat -> Result String (McValue, Nat)
+  mc-eval-native-def ctx self definition args fuel = mc-native-result (mc-eval-native-def-in mc-native-session ctx self definition args fuel)
+  mc-eval-native-term :: McContext -> Option (String, CoreInstance) -> McValue -> CoreTerm -> Nat -> Result String (McValue, Nat)
+  mc-eval-native-term ctx self env term fuel = mc-native-result (mc-eval-native-term-in mc-native-session ctx self env term fuel)
+  mc-eval-native-def-in :: McNativeSession -> McContext -> Option (String, CoreInstance) -> CoreDefinition -> List McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-eval-native-def-in session ctx self definition args fuel = mc-freeze-run (mc-eval-root True session ctx self definition args fuel)
+  mc-eval-native-term-in :: McNativeSession -> McContext -> Option (String, CoreInstance) -> McValue -> CoreTerm -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-eval-native-term-in session ctx self env term fuel = case mc-root-scope session True ctx self env fuel of
+    Err error -> Err error
+    Ok (scope, rem, after) -> mc-freeze-run (mc-run-term after ctx scope term rem)
+  mc-apply-native-in :: McNativeSession -> McContext -> McValue -> List McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-apply-native-in session ctx function args fuel = mc-freeze-run (mc-apply-list-in session ctx (mc-initial-scope True None McEnvEnd) function args fuel)
+  mc-native-closure :: CorePattern -> CoreTerm -> McValue
+  mc-native-closure pattern body = McClosure pattern body (mc-initial-scope True None McEnvEnd)
+  mc-root-givens :: List CoreGiven -> McValue -> Result String McValue
+  mc-root-givens givens env = case givens of
+    [] -> Ok McFieldsEnd
+    first : rest -> case (mc-given (first.symbol) (mc-dictionaries env), mc-root-givens rest env) of
+      (Some dictionary, Ok more) -> Ok (McField dictionary more)
+      other -> Err "root definition requires an actual checked dictionary argument"
+  mc-root-scope :: McNativeSession -> Bool -> McContext -> Option (String, CoreInstance) -> McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-root-scope session strict ctx self locals fuel =
+    let base = mc-initial-scope strict None locals in if not strict then Ok (mc-initial-scope False self locals, fuel, session) else case self of
+      None -> Ok (base, fuel, session)
+      Some (symbol, dictionary) -> case mc-realize-instance session ctx base dictionary McFieldsEnd fuel of
+        Err error -> Err error
+        Ok (value, rem, after) -> Ok (McScope strict locals (McGivenBind symbol value (mc-dictionaries locals)), rem, after)
+  mc-eval-root :: Bool -> McNativeSession -> McContext -> Option (String, CoreInstance) -> CoreDefinition -> List McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-eval-root strict session ctx self definition args fuel = case mc-root-scope session strict ctx self McEnvEnd fuel of
+    Err error -> Err error
+    Ok (env, rem, after) -> case mc-root-givens (definition.givens) env of
+      Err error -> Err error
+      Ok dictionaries -> mc-root-call after ctx env self definition dictionaries args rem
+  mc-field-named :: String -> List CoreDictionaryField -> Option CoreDictionaryField
+  mc-field-named name fields = case fields of
+    [] -> None
+    field : rest -> if ((field.field-definition).name) == name then Some field else mc-field-named name rest
+  mc-root-call :: McNativeSession -> McContext -> McValue -> Option (String, CoreInstance) -> CoreDefinition -> McValue -> List McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-root-call session ctx scope self definition dictionaries args fuel = case self of
+    Some (symbol, factory) | mc-native-mode scope -> case mc-field-named (definition.name) (factory.fields) of
+      Some field | mc-strict-slot factory (field.field-definition) -> case mc-given symbol (mc-dictionaries scope) of
+        Some (McDictionaryRef id) -> case hash-map-lookup id (session.dictionaries) of
+          Some object -> (case hash-map-lookup (field.field-slot) (object.strict-values) of
+            Some value -> mc-apply-list-in session ctx scope value args fuel
+            None -> Err "root strict dictionary value was not initialized")
+          None -> Err "root dictionary belongs to a missing native session"
+        other -> Err "root strict value lacks its actual dictionary object"
+      other -> mc-call-definition session ctx scope definition dictionaries args fuel
+    other -> mc-call-definition session ctx scope definition dictionaries args fuel
+  mc-bind-givens :: List CoreGiven -> McValue -> McValue -> Result String McValue
+  mc-bind-givens givens values env = case (givens, values) of
+    ([], McFieldsEnd) -> Ok env
+    (first : rest, McField dictionary more) -> mc-bind-givens rest more (McGivenBind (first.symbol) dictionary env)
+    other -> Err "checked dictionary argument count disagrees with the defining scheme"
+  mc-call-definition :: McNativeSession -> McContext -> McValue -> CoreDefinition -> McValue -> List McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-call-definition session ctx caller definition dictionaries args fuel =
+    if fuel == 0 then Err "checked Core evaluator exhausted definition fuel" else
+    case mc-bind-givens (definition.givens) dictionaries McEnvEnd of
+      Err error -> Err error
+      Ok bound -> case definition.clauses of
+        [] -> Err ("checked definition has no executable clauses: " <> definition.name)
+        (CoreClause sp patterns body) : rest ->
+          let arity = mc-pattern-arity patterns in
+          if list-length args < arity then Ok (McDefined (mc-native-mode caller) definition dictionaries (mc-fields-from-list args), fuel - 1, session)
+          else let (direct, extra) = split-at-nat arity args in
+            case mc-eval-clauses-in session ctx (McScope (mc-native-mode caller) McEnvEnd bound) (definition.name) (definition.clauses) direct (fuel - 1) of
+              Err error -> Err error
+              Ok (value, rem, after) -> mc-apply-list-in after ctx caller value extra rem
   mc-eval-clauses :: McContext -> Option (String, CoreInstance) -> String -> List CoreClause -> List McValue -> Nat -> Result String (McValue, Nat)
-  mc-eval-clauses ctx self name clauses args fuel =
-    if fuel == 0 then Err (cat ["temporal model checker exhausted evaluation fuel in `", short-ident name, "`"])
-    else case clauses of
-      Nil -> Err (cat ["no clause matched `", short-ident name, "` during temporal model checking"])
-      Cons (CoreClause sp pats body) rest -> case mc-match-patterns pats args McEnvEnd of
-        McMatchOk env -> mc-eval-term ctx self env body (fuel - 1)
-        McMatchFail -> mc-eval-clauses ctx self name rest args (fuel - 1)
-        McMatchErr msg -> Err msg
-
+  mc-eval-clauses ctx self name clauses args fuel = mc-finish-run (mc-eval-clauses-in mc-native-session ctx (mc-initial-scope False self McEnvEnd) name clauses args fuel)
+  mc-eval-clauses-in :: McNativeSession -> McContext -> McValue -> String -> List CoreClause -> List McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-eval-clauses-in session ctx scope name clauses args fuel =
+    if fuel == 0 then Err ("checked Core evaluator exhausted fuel in `" <> name <> "`") else case clauses of
+      [] -> Err ("no checked clause matched `" <> name <> "`")
+      (CoreClause sp pats body) : rest -> case mc-match-patterns session pats args scope (fuel - 1) of
+        McMatchOk env rem -> mc-run-term session ctx env body rem
+        McMatchFail rem -> mc-eval-clauses-in session ctx scope name rest args rem
+        McMatchErr error -> Err error
   mc-eval-list :: McContext -> Option (String, CoreInstance) -> McValue -> List CoreTerm -> Nat -> Result String (List McValue, Nat)
-  mc-eval-list ctx self env terms fuel = case terms of
-    Nil -> Ok (Nil, fuel)
-    Cons first rest -> case mc-eval-term ctx self env first fuel of
-      Err msg -> Err msg
-      Ok (v, rem) -> case mc-eval-list ctx self env rest rem of
-        Err msg -> Err msg
-        Ok (vs, done) -> Ok (Cons v vs, done)
-
-  mc-eval-ctor :: UType -> String -> List McValue -> Nat -> Result String (McValue, Nat)
-  mc-eval-ctor ty name vals fuel =
-    if ends-with-dot name "True" && list-length vals == 0 then Ok (McBool True, fuel)
-    else if ends-with-dot name "False" && list-length vals == 0 then Ok (McBool False, fuel)
-    else Ok (McNominal name (mc-fields-from-list vals), fuel)
-
+  mc-eval-list ctx self env terms fuel = case mc-run-list mc-native-session ctx (mc-initial-scope (mc-native-mode env) self env) terms fuel of
+    Err error -> Err error
+    Ok (values, rem, after) -> Ok (values, rem)
+  mc-run-list :: McNativeSession -> McContext -> McValue -> List CoreTerm -> Nat -> Result String (List McValue, Nat, McNativeSession)
+  mc-run-list session ctx env terms fuel = case terms of
+    [] -> Ok ([], fuel, session)
+    first : rest -> case mc-run-term session ctx env first fuel of
+      Err error -> Err error
+      Ok (value, rem, after) -> case mc-run-list after ctx env rest rem of
+        Err error -> Err error
+        Ok (more, done, final) -> Ok (value : more, done, final)
+  mc-eval-ctor :: McNativeSession -> McValue -> UType -> String -> List McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-eval-ctor session scope ty name vals fuel =
+    if (if mc-native-mode scope then mc-bool-constructor name True else ends-with-dot name "True") && list-length vals == 0 then Ok (McBool True, fuel, session)
+    else if (if mc-native-mode scope then mc-bool-constructor name False else ends-with-dot name "False") && list-length vals == 0 then Ok (McBool False, fuel, session)
+    else if mc-native-mode scope && mc-string-constructor (mc-arrow-result ty) name then case vals of
+      [buffer] -> Ok (McStringBuffer buffer, fuel, session)
+      other -> Err "canonical String constructor requires its checked byte-buffer field"
+    else Ok (McNominal name (mc-fields-from-list vals), fuel, session)
+  mc-arrow-result :: UType -> UType
+  mc-arrow-result ty = case ty of UFun a b -> mc-arrow-result b; UFunEff a row b -> mc-arrow-result b; other -> ty
+  mc-callable :: McValue -> UType -> String -> String -> McValue -> List McValue -> McValue
+  mc-callable scope ty name role dictionaries values = McCallable name role ty (McCaptured (mc-native-mode scope) dictionaries (mc-fields-from-list values))
+  mc-instance-at :: String -> McContext -> Option CoreInstance
+  mc-instance-at name ctx = case ctx of MkMcContext home definitions datas instances certificate fields -> find-instance name instances
+  -- Preserve the actual checked primitive registry and its complete scalar
+  -- type. This is only a typed value adapter to Core's selected LLVM engine;
+  -- it neither recognizes source names nor constructs implementation bodies.
+  mc-native-scalar-argument :: UType -> McValue -> Option CoreTerm
+  mc-native-scalar-argument domain value = case value of
+    McInt number -> Some (CInt (Span 0 0 1 1) domain (int-to-string number))
+    McBool flag -> Some (CPrimitive (Span 0 0 1 1) domain (if flag then "decision-true" else "decision-false") (CArgumentsEnd (Span 0 0 1 1)))
+    other -> None
+  mc-native-scalar-arguments :: UType -> List McValue -> Option (List CoreTerm)
+  mc-native-scalar-arguments function values = case (function, values) of
+    (UUsageArrow usage arrow, inputs) -> mc-native-scalar-arguments arrow inputs
+    (result, []) -> Some []
+    (UFun domain result, first : rest) -> mc-native-scalar-arrow domain result first rest
+    (UFunEff domain (URow UEnd) result, first : rest) -> mc-native-scalar-arrow domain result first rest
+    (UPi id name domain (URow UEnd) result, first : rest) -> mc-native-scalar-arrow domain result first rest
+    other -> None
+  mc-native-scalar-arrow :: UType -> UType -> McValue -> List McValue -> Option (List CoreTerm)
+  mc-native-scalar-arrow domain result first rest = case mc-native-scalar-argument domain first of
+    Some value -> case mc-native-scalar-arguments result rest of Some more -> Some (value : more); None -> None
+    None -> None
+  mc-native-scalar-result :: CoreTerm -> Option McValue
+  mc-native-scalar-result result = case result of
+    CInt sp carrier text -> case total-decimal-value text of Some number -> Some (McInt number); None -> None
+    CPrimitive sp carrier "decision-true" (CArgumentsEnd end) -> Some (McBool True)
+    CPrimitive sp carrier "decision-false" (CArgumentsEnd end) -> Some (McBool False)
+    other -> None
+  mc-eval-native-scalar :: McNativeSession -> McContext -> McValue -> ProofScope -> CoreTerm -> UType -> String -> String -> McValue -> List McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-eval-native-scalar session ctx scope certificate head ty name role dictionaries args fuel =
+    if fuel == 0 then Err "checked native scalar evaluation exhausted fuel"
+    else if (case dictionaries of McFieldsEnd -> False; other -> True) then Err "checked native scalar cannot discard dictionary arguments" else
+    let arity = scheme-arity (mono ty) in
+    if list-length args < arity then Ok (mc-callable scope ty name role dictionaries args, fuel, session)
+    else let (direct, extra) = split-at-nat arity args in
+      case mc-native-scalar-arguments ty direct of
+        None -> Err "checked native scalar arguments do not match its full typed contract"
+        Some arguments -> case checked-native-scalar-call certificate head arguments of
+          None -> Err "actual checked scalar LLVM implementation could not execute this typed call"
+          Some result -> case mc-native-scalar-result result of
+            None -> Err "checked scalar LLVM result is not a supported typed scalar value"
+            Some value -> mc-apply-list-in session ctx scope value extra (fuel - 1)
   mc-eval-use :: McContext -> Option (String, CoreInstance) -> UType -> String -> String -> List McValue -> Nat -> Result String (McValue, Nat)
-  mc-eval-use ctx self ty name role args fuel =
-    if same name global-data-bool-not || ends-with-dot name "not" then
-      (case args of
-        Nil -> Ok (McCallable name role ty McFieldsEnd, fuel)
-        [McBool b] -> Ok (McBool (not b), fuel)
-        other -> Err "invalid argument to `not`")
-    else if same role "constructor" then
+  mc-eval-use ctx self ty name role args fuel = mc-finish-run (mc-eval-use-in mc-native-session ctx (mc-initial-scope False self McEnvEnd) ty name role [] McFieldsEnd args fuel)
+  mc-eval-use-in :: McNativeSession -> McContext -> McValue -> UType -> String -> String -> List UType -> McValue -> List McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-eval-use-in session ctx scope ty name role actuals dictionaries args fuel =
+    if same role "constructor" then
+      if mc-native-mode scope && (case dictionaries of McFieldsEnd -> False; other -> True) then Err "native constructor with runtime dictionary fields is unsupported" else
       let arity = scheme-arity (mono ty) in
-      if list-length args < arity then Ok (McCallable name role ty (mc-fields-from-list args), fuel)
-      else mc-eval-ctor ty name args fuel
+      if list-length args < arity then Ok (mc-callable scope ty name role dictionaries args, fuel, session)
+      else let (direct, extra) = split-at-nat arity args in
+        (case mc-eval-ctor session scope ty name direct fuel of Err error -> Err error; Ok (value, rem, after) -> mc-apply-list-in after ctx scope value extra rem)
+    else if role == "instance" || role == "implicit-instance" || role == "dictionary" then
+      (case mc-instance-at name ctx of
+        Some dictionary -> if list-length args /= 0 then Err "dictionary factory received ordinary value arguments"
+          else mc-realize-instance session ctx scope dictionary dictionaries fuel
+        None -> Err ("selected checked dictionary is unavailable: " <> name))
     else case ctx of
-      MkMcContext home defs datas instances scope _ -> case mc-find-def name defs of
-        Some def -> case def.clauses of
-          Cons (CoreClause sp pats body) rest | list-length args < list-length pats ->
-            Ok (McCallable name role ty (mc-fields-from-list args), fuel)
-          Cons (CoreClause sp pats body) rest | list-length args > list-length pats ->
-            let (direct, extra) = split-at-nat (list-length pats) args in
-            (case mc-eval-def ctx self def direct fuel of
-              Err msg -> Err msg
-              Ok (fn-val, rem) -> mc-apply-list ctx self fn-val extra rem)
-          other -> mc-eval-def ctx self def args fuel
-        None -> mc-eval-external-use ctx self name role ty args fuel
-
+      MkMcContext home defs datas instances certificate fields -> case mc-find-def name defs of
+        Some definition -> mc-call-definition session ctx scope definition dictionaries args fuel
+        None -> if mc-native-mode scope then
+          let head = CUse (Span 0 0 1 1) ty name role actuals in
+          if checked-native-scalar-reference certificate head then
+            mc-eval-native-scalar session ctx scope certificate head ty name role dictionaries args fuel
+          else if role == "intrinsic" then
+            if (case dictionaries of McFieldsEnd -> False; other -> True) then Err "native primitive cannot discard checked dictionary arguments" else
+            let arity = scheme-arity (mono ty) in
+            if list-length args < arity then Ok (mc-callable scope ty name role dictionaries args, fuel, session)
+            else let (direct, extra) = split-at-nat arity args in
+              (case mc-run-primitive session name direct fuel of Err error -> Err error; Ok (value, rem, after) -> mc-apply-list-in after ctx scope value extra rem)
+          else Err ("native evaluation requires the actual checked definition: " <> name)
+          else (case mc-eval-external-use ctx None name role ty args fuel of Err error -> Err error; Ok (value, rem) -> Ok (value, rem, session))
   split-at-nat :: forall a. Nat -> List a -> (List a, List a)
   split-at-nat n xs = if n == 0 then (Nil, xs) else case xs of
     Nil -> (Nil, Nil)
@@ -392,9 +712,183 @@ module Cinch.TemporalMc where
         Err msg -> Err msg
         Ok more -> Ok (elems <> more)
 
+  unmangle-dash-from :: String -> Nat -> Nat -> List String -> String
+  unmangle-dash-from text idx start acc =
+    let len = string-length text in
+    if idx >= len then cat (reverse (Cons (string-slice text start len) acc))
+    else
+      let rem = string-slice text idx len in
+      if string-starts-with "$2d" rem then
+        unmangle-dash-from text (idx + 3) (idx + 3) (Cons "-" (Cons (string-slice text start idx) acc))
+      else unmangle-dash-from text (idx + 1) start acc
+
+  unmangle-dash :: String -> String
+  unmangle-dash text = unmangle-dash-from text 0 0 Nil
+
+  mc-int-to-i64-wrap :: Int -> I64
+  mc-int-to-i64-wrap x = case checked-int-to-i64 x of
+    Some v -> v
+    None ->
+      if x >= 9223372036854775808 then
+        case checked-int-to-i64 (int-sub x 18446744073709551616) of
+          Some v -> v
+          None -> 0
+      else 0
+
+  mc-from-u64 :: U64 -> Int
+  mc-from-u64 u =
+    let i = wrapping-u64-to-i64 u in
+    if ge-i64 i 0 then int-from-i64 i
+    else int-add (int-from-i64 i) 18446744073709551616
+
+  mc-to-u8 :: Int -> U8
+  mc-to-u8 x = wrapping-i64-to-u8 (mc-int-to-i64-wrap x)
+
+  mc-to-u16 :: Int -> U16
+  mc-to-u16 x = wrapping-i64-to-u16 (mc-int-to-i64-wrap x)
+
+  mc-to-u32 :: Int -> U32
+  mc-to-u32 x = wrapping-i64-to-u32 (mc-int-to-i64-wrap x)
+
+  mc-to-u64 :: Int -> U64
+  mc-to-u64 x = wrapping-i64-to-u64 (mc-int-to-i64-wrap x)
+
+  mc-to-i16 :: Int -> I16
+  mc-to-i16 x = wrapping-i64-to-i16 (mc-int-to-i64-wrap x)
+
+  mc-to-i32 :: Int -> I32
+  mc-to-i32 x = wrapping-i64-to-i32 (mc-int-to-i64-wrap x)
+
+  mc-eval-machine-unary :: String -> Int -> Option McValue
+  mc-eval-machine-unary op a =
+    if same op "u8-to-u16" || same op "u8-to-u32" || same op "u8-to-u64" || same op "u8-to-i16" || same op "u8-to-i32" || same op "u8-to-i64" || same op "u8-to-nat" then
+      Some (McInt (int-from-i64 (u8-to-i64 (mc-to-u8 a))))
+    else if same op "u16-to-u32" || same op "u16-to-u64" || same op "u16-to-i32" || same op "u16-to-i64" || same op "u16-to-nat" then
+      Some (McInt (int-from-i64 (u16-to-i64 (mc-to-u16 a))))
+    else if same op "u32-to-u64" || same op "u32-to-i64" || same op "u32-to-nat" then
+      Some (McInt (int-from-i64 (u32-to-i64 (mc-to-u32 a))))
+    else if same op "i16-to-i32" || same op "i16-to-i64" then
+      Some (McInt (int-from-i64 (i16-to-i64 (mc-to-i16 a))))
+    else if same op "i32-to-i64" then
+      Some (McInt (int-from-i64 (i32-to-i64 (mc-to-i32 a))))
+    else if same op "wrapping-u64-to-u8" || same op "wrapping-u32-to-u8" || same op "wrapping-i64-to-u8" || same op "wrapping-i32-to-u8" then
+      Some (McInt (int-from-i64 (u8-to-i64 (mc-to-u8 a))))
+    else if same op "wrapping-u64-to-u32" || same op "wrapping-i64-to-u32" || same op "wrapping-i32-to-u32" then
+      Some (McInt (int-from-i64 (u32-to-i64 (mc-to-u32 a))))
+    else if same op "wrapping-u64-to-i64" then
+      Some (McInt (int-from-i64 (mc-int-to-i64-wrap a)))
+    else if same op "wrapping-i64-to-u64" then
+      Some (McInt (mc-from-u64 (mc-to-u64 a)))
+    else if same op "wrapping-i64-to-i32" || same op "wrapping-u32-to-i32" then
+      Some (McInt (int-from-i64 (i32-to-i64 (mc-to-i32 a))))
+    else if same op "bit-not-u8" then
+      Some (McInt (int-from-i64 (u8-to-i64 (bit-not-u8 (mc-to-u8 a)))))
+    else if same op "bit-not-u32" then
+      Some (McInt (int-from-i64 (u32-to-i64 (bit-not-u32 (mc-to-u32 a)))))
+    else if same op "bit-not-u64" then
+      Some (McInt (mc-from-u64 (bit-not-u64 (mc-to-u64 a))))
+    else None
+
+  mc-eval-machine-binary :: String -> Int -> Int -> Option McValue
+  mc-eval-machine-binary op a b =
+    -- U8
+    if same op "eq-u8" then Some (McBool (eq-u8 (mc-to-u8 a) (mc-to-u8 b)))
+    else if same op "ne-u8" then Some (McBool (ne-u8 (mc-to-u8 a) (mc-to-u8 b)))
+    else if same op "lt-u8" then Some (McBool (lt-u8 (mc-to-u8 a) (mc-to-u8 b)))
+    else if same op "le-u8" then Some (McBool (le-u8 (mc-to-u8 a) (mc-to-u8 b)))
+    else if same op "gt-u8" then Some (McBool (gt-u8 (mc-to-u8 a) (mc-to-u8 b)))
+    else if same op "ge-u8" then Some (McBool (ge-u8 (mc-to-u8 a) (mc-to-u8 b)))
+    else if same op "bit-and-u8" then Some (McInt (int-from-i64 (u8-to-i64 (bit-and-u8 (mc-to-u8 a) (mc-to-u8 b)))))
+    else if same op "bit-or-u8" then Some (McInt (int-from-i64 (u8-to-i64 (bit-or-u8 (mc-to-u8 a) (mc-to-u8 b)))))
+    else if same op "bit-xor-u8" then Some (McInt (int-from-i64 (u8-to-i64 (bit-xor-u8 (mc-to-u8 a) (mc-to-u8 b)))))
+    else if same op "wrapping-add-u8" then Some (McInt (int-from-i64 (u8-to-i64 (wrapping-add-u8 (mc-to-u8 a) (mc-to-u8 b)))))
+    else if same op "wrapping-sub-u8" then Some (McInt (int-from-i64 (u8-to-i64 (wrapping-sub-u8 (mc-to-u8 a) (mc-to-u8 b)))))
+    else if same op "wrapping-shl-u8" then Some (McInt (int-from-i64 (u8-to-i64 (wrapping-shl-u8 (mc-to-u8 a) (mc-to-u32 b)))))
+    else if same op "wrapping-shr-u8" then Some (McInt (int-from-i64 (u8-to-i64 (wrapping-shr-u8 (mc-to-u8 a) (mc-to-u32 b)))))
+    -- U16
+    else if same op "eq-u16" then Some (McBool (eq-u16 (mc-to-u16 a) (mc-to-u16 b)))
+    else if same op "ne-u16" then Some (McBool (ne-u16 (mc-to-u16 a) (mc-to-u16 b)))
+    else if same op "lt-u16" then Some (McBool (lt-u16 (mc-to-u16 a) (mc-to-u16 b)))
+    else if same op "le-u16" then Some (McBool (le-u16 (mc-to-u16 a) (mc-to-u16 b)))
+    else if same op "gt-u16" then Some (McBool (gt-u16 (mc-to-u16 a) (mc-to-u16 b)))
+    else if same op "ge-u16" then Some (McBool (ge-u16 (mc-to-u16 a) (mc-to-u16 b)))
+    else if same op "bit-and-u16" then Some (McInt (int-from-i64 (u16-to-i64 (bit-and-u16 (mc-to-u16 a) (mc-to-u16 b)))))
+    else if same op "bit-or-u16" then Some (McInt (int-from-i64 (u16-to-i64 (bit-or-u16 (mc-to-u16 a) (mc-to-u16 b)))))
+    else if same op "bit-xor-u16" then Some (McInt (int-from-i64 (u16-to-i64 (bit-xor-u16 (mc-to-u16 a) (mc-to-u16 b)))))
+    else if same op "wrapping-add-u16" then Some (McInt (int-from-i64 (u16-to-i64 (wrapping-add-u16 (mc-to-u16 a) (mc-to-u16 b)))))
+    else if same op "wrapping-sub-u16" then Some (McInt (int-from-i64 (u16-to-i64 (wrapping-sub-u16 (mc-to-u16 a) (mc-to-u16 b)))))
+    else if same op "wrapping-shl-u16" then Some (McInt (int-from-i64 (u16-to-i64 (wrapping-shl-u16 (mc-to-u16 a) (mc-to-u32 b)))))
+    else if same op "wrapping-shr-u16" then Some (McInt (int-from-i64 (u16-to-i64 (wrapping-shr-u16 (mc-to-u16 a) (mc-to-u32 b)))))
+    -- U32
+    else if same op "eq-u32" then Some (McBool (eq-u32 (mc-to-u32 a) (mc-to-u32 b)))
+    else if same op "ne-u32" then Some (McBool (ne-u32 (mc-to-u32 a) (mc-to-u32 b)))
+    else if same op "lt-u32" then Some (McBool (lt-u32 (mc-to-u32 a) (mc-to-u32 b)))
+    else if same op "le-u32" then Some (McBool (le-u32 (mc-to-u32 a) (mc-to-u32 b)))
+    else if same op "gt-u32" then Some (McBool (gt-u32 (mc-to-u32 a) (mc-to-u32 b)))
+    else if same op "ge-u32" then Some (McBool (ge-u32 (mc-to-u32 a) (mc-to-u32 b)))
+    else if same op "bit-and-u32" then Some (McInt (int-from-i64 (u32-to-i64 (bit-and-u32 (mc-to-u32 a) (mc-to-u32 b)))))
+    else if same op "bit-or-u32" then Some (McInt (int-from-i64 (u32-to-i64 (bit-or-u32 (mc-to-u32 a) (mc-to-u32 b)))))
+    else if same op "bit-xor-u32" then Some (McInt (int-from-i64 (u32-to-i64 (bit-xor-u32 (mc-to-u32 a) (mc-to-u32 b)))))
+    else if same op "wrapping-add-u32" then Some (McInt (int-from-i64 (u32-to-i64 (wrapping-add-u32 (mc-to-u32 a) (mc-to-u32 b)))))
+    else if same op "wrapping-sub-u32" then Some (McInt (int-from-i64 (u32-to-i64 (wrapping-sub-u32 (mc-to-u32 a) (mc-to-u32 b)))))
+    else if same op "wrapping-shl-u32" then Some (McInt (int-from-i64 (u32-to-i64 (wrapping-shl-u32 (mc-to-u32 a) (mc-to-u32 b)))))
+    else if same op "wrapping-shr-u32" then Some (McInt (int-from-i64 (u32-to-i64 (wrapping-shr-u32 (mc-to-u32 a) (mc-to-u32 b)))))
+    -- U64
+    else if same op "eq-u64" then Some (McBool (eq-u64 (mc-to-u64 a) (mc-to-u64 b)))
+    else if same op "ne-u64" then Some (McBool (ne-u64 (mc-to-u64 a) (mc-to-u64 b)))
+    else if same op "lt-u64" then Some (McBool (lt-u64 (mc-to-u64 a) (mc-to-u64 b)))
+    else if same op "le-u64" then Some (McBool (le-u64 (mc-to-u64 a) (mc-to-u64 b)))
+    else if same op "gt-u64" then Some (McBool (gt-u64 (mc-to-u64 a) (mc-to-u64 b)))
+    else if same op "ge-u64" then Some (McBool (ge-u64 (mc-to-u64 a) (mc-to-u64 b)))
+    else if same op "bit-and-u64" then Some (McInt (mc-from-u64 (bit-and-u64 (mc-to-u64 a) (mc-to-u64 b))))
+    else if same op "bit-or-u64" then Some (McInt (mc-from-u64 (bit-or-u64 (mc-to-u64 a) (mc-to-u64 b))))
+    else if same op "bit-xor-u64" then Some (McInt (mc-from-u64 (bit-xor-u64 (mc-to-u64 a) (mc-to-u64 b))))
+    else if same op "wrapping-add-u64" then Some (McInt (mc-from-u64 (wrapping-add-u64 (mc-to-u64 a) (mc-to-u64 b))))
+    else if same op "wrapping-sub-u64" then Some (McInt (mc-from-u64 (wrapping-sub-u64 (mc-to-u64 a) (mc-to-u64 b))))
+    else if same op "wrapping-shl-u64" then Some (McInt (mc-from-u64 (wrapping-shl-u64 (mc-to-u64 a) (mc-to-u32 b))))
+    else if same op "wrapping-shr-u64" then Some (McInt (mc-from-u64 (wrapping-shr-u64 (mc-to-u64 a) (mc-to-u32 b))))
+    -- I16
+    else if same op "eq-i16" then Some (McBool (eq-i16 (mc-to-i16 a) (mc-to-i16 b)))
+    else if same op "ne-i16" then Some (McBool (ne-i16 (mc-to-i16 a) (mc-to-i16 b)))
+    else if same op "lt-i16" then Some (McBool (lt-i16 (mc-to-i16 a) (mc-to-i16 b)))
+    else if same op "le-i16" then Some (McBool (le-i16 (mc-to-i16 a) (mc-to-i16 b)))
+    else if same op "gt-i16" then Some (McBool (gt-i16 (mc-to-i16 a) (mc-to-i16 b)))
+    else if same op "ge-i16" then Some (McBool (ge-i16 (mc-to-i16 a) (mc-to-i16 b)))
+    else if same op "wrapping-add-i16" then Some (McInt (int-from-i64 (i16-to-i64 (wrapping-add-i16 (mc-to-i16 a) (mc-to-i16 b)))))
+    else if same op "wrapping-sub-i16" then Some (McInt (int-from-i64 (i16-to-i64 (wrapping-sub-i16 (mc-to-i16 a) (mc-to-i16 b)))))
+    -- I32
+    else if same op "eq-i32" then Some (McBool (eq-i32 (mc-to-i32 a) (mc-to-i32 b)))
+    else if same op "ne-i32" then Some (McBool (ne-i32 (mc-to-i32 a) (mc-to-i32 b)))
+    else if same op "lt-i32" then Some (McBool (lt-i32 (mc-to-i32 a) (mc-to-i32 b)))
+    else if same op "le-i32" then Some (McBool (le-i32 (mc-to-i32 a) (mc-to-i32 b)))
+    else if same op "gt-i32" then Some (McBool (gt-i32 (mc-to-i32 a) (mc-to-i32 b)))
+    else if same op "ge-i32" then Some (McBool (ge-i32 (mc-to-i32 a) (mc-to-i32 b)))
+    else if same op "bit-and-i32" then Some (McInt (int-from-i64 (i32-to-i64 (bit-and-i32 (mc-to-i32 a) (mc-to-i32 b)))))
+    else if same op "bit-or-i32" then Some (McInt (int-from-i64 (i32-to-i64 (bit-or-i32 (mc-to-i32 a) (mc-to-i32 b)))))
+    else if same op "bit-xor-i32" then Some (McInt (int-from-i64 (i32-to-i64 (bit-xor-i32 (mc-to-i32 a) (mc-to-i32 b)))))
+    else if same op "wrapping-add-i32" then Some (McInt (int-from-i64 (i32-to-i64 (wrapping-add-i32 (mc-to-i32 a) (mc-to-i32 b)))))
+    else if same op "wrapping-sub-i32" then Some (McInt (int-from-i64 (i32-to-i64 (wrapping-sub-i32 (mc-to-i32 a) (mc-to-i32 b)))))
+    else if same op "wrapping-shl-i32" then Some (McInt (int-from-i64 (i32-to-i64 (wrapping-shl-i32 (mc-to-i32 a) (mc-to-u32 b)))))
+    else if same op "wrapping-shr-i32" then Some (McInt (int-from-i64 (i32-to-i64 (wrapping-shr-i32 (mc-to-i32 a) (mc-to-u32 b)))))
+    -- I64
+    else if same op "eq-i64" then Some (McBool (eq-i64 (mc-int-to-i64-wrap a) (mc-int-to-i64-wrap b)))
+    else if same op "ne-i64" then Some (McBool (ne-i64 (mc-int-to-i64-wrap a) (mc-int-to-i64-wrap b)))
+    else if same op "lt-i64" then Some (McBool (lt-i64 (mc-int-to-i64-wrap a) (mc-int-to-i64-wrap b)))
+    else if same op "le-i64" then Some (McBool (le-i64 (mc-int-to-i64-wrap a) (mc-int-to-i64-wrap b)))
+    else if same op "gt-i64" then Some (McBool (gt-i64 (mc-int-to-i64-wrap a) (mc-int-to-i64-wrap b)))
+    else if same op "ge-i64" then Some (McBool (ge-i64 (mc-int-to-i64-wrap a) (mc-int-to-i64-wrap b)))
+    else if same op "bit-and-i64" then Some (McInt (int-from-i64 (bit-and-i64 (mc-int-to-i64-wrap a) (mc-int-to-i64-wrap b))))
+    else if same op "bit-or-i64" then Some (McInt (int-from-i64 (bit-or-i64 (mc-int-to-i64-wrap a) (mc-int-to-i64-wrap b))))
+    else if same op "bit-xor-i64" then Some (McInt (int-from-i64 (bit-xor-i64 (mc-int-to-i64-wrap a) (mc-int-to-i64-wrap b))))
+    else if same op "wrapping-add-i64" then Some (McInt (int-from-i64 (wrapping-add-i64 (mc-int-to-i64-wrap a) (mc-int-to-i64-wrap b))))
+    else if same op "wrapping-sub-i64" then Some (McInt (int-from-i64 (wrapping-sub-i64 (mc-int-to-i64-wrap a) (mc-int-to-i64-wrap b))))
+    else if same op "wrapping-shl-i64" then Some (McInt (int-from-i64 (wrapping-shl-i64 (mc-int-to-i64-wrap a) (mc-to-u32 b))))
+    else if same op "wrapping-shr-i64" then Some (McInt (int-from-i64 (wrapping-shr-i64 (mc-int-to-i64-wrap a) (mc-to-u32 b))))
+    else None
+
   mc-eval-external-use :: McContext -> Option (String, CoreInstance) -> String -> String -> UType -> List McValue -> Nat -> Result String (McValue, Nat)
   mc-eval-external-use ctx self name role ty args fuel =
-    let short = short-ident name in
+    let short = unmangle-dash (short-ident name) in
     if same short "saturating-sub" then (case args of
       [McInt a, McInt b] -> Ok (McInt (if a >= b then int-sub a b else 0), fuel)
       Nil -> Ok (McCallable name role ty McFieldsEnd, fuel)
@@ -408,7 +902,7 @@ module Cinch.TemporalMc where
       [McBool b] -> Ok (McBool (not b), fuel)
       Nil -> Ok (McCallable name role ty McFieldsEnd, fuel)
       other -> Err "invalid argument to `not`")
-    else if same short "finite-map" || same short "finite$2dmap" then (case args of
+    else if same short "finite-map" then (case args of
       [f, xs-val] -> case unpack-list-val xs-val of
         Err msg -> Err msg
         Ok xs -> case mc-finite-map ctx self f xs fuel of
@@ -416,7 +910,7 @@ module Cinch.TemporalMc where
           Ok (ys, rem) -> Ok (pack-list-val ys, rem)
       other | list-length args < 2 -> Ok (McCallable name role ty (mc-fields-from-list args), fuel)
       other -> Err "invalid arguments to `finite-map`")
-    else if same short "finite-product" || same short "finite$2dproduct" then (case args of
+    else if same short "finite-product" then (case args of
       [f, xs-val, ys-val] -> case (unpack-list-val xs-val, unpack-list-val ys-val) of
         (Ok xs, Ok ys) -> case mc-finite-product ctx self f xs ys fuel of
           Err msg -> Err msg
@@ -424,7 +918,7 @@ module Cinch.TemporalMc where
         other -> Err "invalid list argument to `finite-product`"
       other | list-length args < 3 -> Ok (McCallable name role ty (mc-fields-from-list args), fuel)
       other -> Err "invalid arguments to `finite-product`")
-    else if same short "finite-product3" || same short "finite$2dproduct3" then (case args of
+    else if same short "finite-product3" then (case args of
       [f, xs-val, ys-val, zs-val] -> case (unpack-list-val xs-val, unpack-list-val ys-val, unpack-list-val zs-val) of
         (Ok xs, Ok ys, Ok zs) -> case mc-finite-product3 ctx self f xs ys zs fuel of
           Err msg -> Err msg
@@ -432,7 +926,7 @@ module Cinch.TemporalMc where
         other -> Err "invalid list argument to `finite-product3`"
       other | list-length args < 4 -> Ok (McCallable name role ty (mc-fields-from-list args), fuel)
       other -> Err "invalid arguments to `finite-product3`")
-    else if same short "finite-sum" || same short "finite$2dsum" then (case args of
+    else if same short "finite-sum" then (case args of
       [xss-val] -> case unpack-list-val xss-val of
         Err msg -> Err msg
         Ok xss -> case mc-finite-sum xss of
@@ -440,30 +934,67 @@ module Cinch.TemporalMc where
           Ok flat -> Ok (pack-list-val flat, fuel)
       Nil -> Ok (McCallable name role ty McFieldsEnd, fuel)
       other -> Err "invalid arguments to `finite-sum`")
-    else if same short "finite-range" || same short "finite$2drange" then (case args of
+    else if same short "finite-range" then (case args of
       [McInt lo, McInt hi] -> Ok (pack-list-val (int-range-values lo hi), fuel)
       other | list-length args < 2 -> Ok (McCallable name role ty (mc-fields-from-list args), fuel)
       other -> Err "invalid arguments to `finite-range`")
-    else Err (cat ["definition `", short, "` is unavailable in temporal model checking"])
+    else if same short "string-concat" || same short "string$2dconcat" then (case args of
+      [McString a, McString b] -> Ok (McString (string-concat a b), fuel)
+      other | list-length args < 2 -> Ok (McCallable name role ty (mc-fields-from-list args), fuel)
+      other -> Err "invalid arguments to `string-concat`")
+    else if same short "string-compare" || same short "string$2dcompare" then (case args of
+      [McString a, McString b] ->
+        let cmp = string-compare a b in
+        Ok (McInt (if cmp < 0 then 0 - 1 else if cmp > 0 then 1 else 0), fuel)
+      other | list-length args < 2 -> Ok (McCallable name role ty (mc-fields-from-list args), fuel)
+      other -> Err "invalid arguments to `string-compare`")
+    else case args of
+      [McInt a] -> case mc-eval-machine-unary short a of
+        Some v -> Ok (v, fuel)
+        None -> case mc-eval-machine-binary short a 0 of
+          Some _ -> Ok (McCallable name role ty (mc-fields-from-list args), fuel)
+          None -> Err (cat ["definition `", short, "` is unavailable in temporal model checking"])
+      [McInt a, McInt b] -> case mc-eval-machine-binary short a b of
+        Some v -> Ok (v, fuel)
+        None -> Err (cat ["definition `", short, "` is unavailable in temporal model checking"])
+      Nil -> case mc-eval-machine-unary short 0 of
+        Some _ -> Ok (McCallable name role ty McFieldsEnd, fuel)
+        None -> case mc-eval-machine-binary short 0 0 of
+          Some _ -> Ok (McCallable name role ty McFieldsEnd, fuel)
+          None -> Err (cat ["definition `", short, "` is unavailable in temporal model checking"])
+      other -> Err (cat ["definition `", short, "` is unavailable in temporal model checking"])
 
   mc-apply-one :: McContext -> Option (String, CoreInstance) -> McValue -> McValue -> Nat -> Result String (McValue, Nat)
-  mc-apply-one ctx self fn-val arg fuel =
-    if fuel == 0 then Err "temporal model checker exhausted evaluation fuel"
-    else case fn-val of
-      McClosure pat body captured -> case mc-match-pattern pat arg captured of
-        McMatchOk env2 -> mc-eval-term ctx self env2 body (fuel - 1)
-        McMatchFail -> Err "lambda pattern match failed during temporal model checking"
-        McMatchErr msg -> Err msg
-      McCallable name role ty captured ->
-        mc-eval-use ctx self ty name role (mc-prepend-fields captured [arg]) (fuel - 1)
-      other -> Err "attempted to apply non-function value during temporal model checking"
-
+  mc-apply-one ctx self function arg fuel = mc-finish-run (mc-apply-one-in mc-native-session ctx (mc-initial-scope False self McEnvEnd) function arg fuel)
+  mc-apply-one-in :: McNativeSession -> McContext -> McValue -> McValue -> McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-apply-one-in session ctx caller function arg fuel =
+    if fuel == 0 then Err "checked Core evaluator exhausted application fuel" else case function of
+      McClosure pattern body captured ->
+        let scope = McScope (mc-native-mode caller || mc-native-mode captured) captured (mc-dictionaries captured) in
+        (case mc-match-pattern session pattern arg scope (fuel - 1) of
+          McMatchOk env rem -> mc-run-term session ctx env body rem
+          McMatchFail rem -> Err "checked lambda pattern did not match"
+          McMatchErr error -> Err error)
+      McDefined strict definition dictionaries captured ->
+        mc-call-definition session ctx (McScope (strict || mc-native-mode caller) McEnvEnd McEnvEnd) definition dictionaries (mc-prepend-fields captured [arg]) (fuel - 1)
+      McCallable name role ty (McCaptured strict dictionaries captured) ->
+        mc-eval-use-in session ctx (McScope (strict || mc-native-mode caller) McEnvEnd McEnvEnd) ty name role [] dictionaries (mc-prepend-fields captured [arg]) (fuel - 1)
+      McCallable name role ty captured -> mc-eval-use-in session ctx caller ty name role [] McFieldsEnd (mc-prepend-fields captured [arg]) (fuel - 1)
+      McQualified givens body captured -> case givens of
+        [] -> Err "empty checked dictionary abstraction"
+        given : rest ->
+          let dictionaries = McGivenBind (given.symbol) arg (mc-dictionaries captured) in
+          let scope = McScope (mc-native-mode caller || mc-native-mode captured) captured dictionaries in
+          (case rest of [] -> mc-run-term session ctx scope body (fuel - 1); other -> Ok (McQualified rest body scope, fuel - 1, session))
+      other -> Err "attempted to apply a non-function checked value"
   mc-apply-list :: McContext -> Option (String, CoreInstance) -> McValue -> List McValue -> Nat -> Result String (McValue, Nat)
-  mc-apply-list ctx self fn-val args fuel = case args of
-    Nil -> Ok (fn-val, fuel)
-    Cons first rest -> case mc-apply-one ctx self fn-val first fuel of
-      Err msg -> Err msg
-      Ok (next-val, rem) -> mc-apply-list ctx self next-val rest rem
+  mc-apply-list ctx self function args fuel = mc-finish-run (mc-apply-list-in mc-native-session ctx (mc-initial-scope False self McEnvEnd) function args fuel)
+  mc-apply-list-in :: McNativeSession -> McContext -> McValue -> McValue -> List McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-apply-list-in session ctx scope function args fuel = case args of
+    [] -> Ok (function, fuel, session)
+    first : rest -> case mc-apply-one-in session ctx scope function first fuel of
+      Err error -> Err error
+      Ok (next, rem, after) -> mc-apply-list-in after ctx scope next rest rem
 
   mc-eval-num-op :: String -> Int -> Int -> Nat -> Result String (McValue, Nat)
   mc-eval-num-op op a b fuel =
@@ -478,8 +1009,278 @@ module Cinch.TemporalMc where
     else if same op ">=" then Ok (McBool (a >= b), fuel)
     else Err (cat ["unsupported numeric primitive `", op, "` in temporal model checker"])
 
+  -- Canonical checked primitive identities are the only native fast paths.
+  -- Source function names, including operators, never grant semantics here.
+  mc-quotient :: Int -> Int -> Int
+  mc-quotient a b = case non-zero b of Some divisor -> int-div a divisor; None -> 0
+  mc-remainder :: Int -> Int -> Int
+  mc-remainder a b = case non-zero b of Some divisor -> int-rem a divisor; None -> 0
+  mc-power-two :: Nat -> Int
+  mc-power-two n = if n == 0 then 1 else int-mul 2 (mc-power-two (n - 1))
+  mc-unsigned :: Nat -> Int -> Int
+  mc-unsigned bits value =
+    let modulus = mc-power-two bits in let rest = mc-remainder value modulus in if rest < 0 then int-add rest modulus else rest
+  mc-scalar-value :: ScalarShape -> Int -> Int
+  mc-scalar-value shape value =
+    let bits = shape.shape-width in
+    let unsigned = mc-unsigned bits value in
+    if bits == 0 then unsigned else
+    if shape.shape-signed && unsigned >= mc-power-two (bits - 1) then int-sub unsigned (mc-power-two bits) else unsigned
+  mc-bitwise :: String -> Int -> Int -> Nat -> Int
+  mc-bitwise operation a b bits = if bits == 0 then 0 else
+    let x = mc-remainder a 2 in let y = mc-remainder b 2 in
+    let low = if operation == "and" then (if x == 1 && y == 1 then 1 else 0)
+          else if operation == "or" then (if x == 1 || y == 1 then 1 else 0)
+          else (if x /= y then 1 else 0) in
+    int-add low (int-mul 2 (mc-bitwise operation (mc-quotient a 2) (mc-quotient b 2) (bits - 1)))
+  mc-bit-count :: Int -> Nat -> Nat
+  mc-bit-count value bits = if bits == 0 then 0 else
+    (if mc-remainder value 2 == 1 then 1 else 0) + mc-bit-count (mc-quotient value 2) (bits - 1)
+  mc-trailing-zeroes :: Int -> Nat -> Nat
+  mc-trailing-zeroes value bits = if bits == 0 || mc-remainder value 2 /= 0 then 0 else 1 + mc-trailing-zeroes (mc-quotient value 2) (bits - 1)
+  mc-reverse-bits :: Int -> Nat -> Int -> Int
+  mc-reverse-bits value bits result = if bits == 0 then result else mc-reverse-bits (mc-quotient value 2) (bits - 1) (int-add (int-mul result 2) (mc-remainder value 2))
+  mc-swap-bytes :: Int -> Nat -> Int -> Int
+  mc-swap-bytes value bytes result = if bytes == 0 then result else mc-swap-bytes (mc-quotient value 256) (bytes - 1) (int-add (int-mul result 256) (mc-remainder value 256))
+  mc-scalar :: ScalarOperation -> List McValue -> Nat -> Result String (McValue, Nat)
+  mc-scalar operation values fuel =
+    let code = operation.operation-code in let result = operation.operation-result in
+    case operation.operation-arguments of
+      [] -> Err "canonical scalar primitive has no input carrier"
+      shape : rest ->
+        let bits = shape.shape-width in
+        if bits == 0 || bits > 64 then Err "canonical scalar descriptor has an unsupported width" else
+        if fuel <= bits then Err "native scalar operation exhausted evaluation fuel" else
+        let rem = fuel - bits in
+        case values of
+          [McInt input] ->
+            let a = mc-scalar-value shape input in let u = mc-unsigned bits input in
+            if code == "neg" then Ok (McInt (mc-scalar-value result (int-neg a)), rem)
+            else if code == "convert" || code == "widen" then Ok (McInt (mc-scalar-value result a), rem)
+            else if code == "not" then Ok (McInt (mc-scalar-value result (int-sub (int-sub (mc-power-two bits) 1) u)), rem)
+            else if code == "ctpop" then Ok (McInt (nat-to-int (mc-bit-count u bits)), rem)
+            else if code == "cttz" then Ok (McInt (nat-to-int (mc-trailing-zeroes u bits)), rem)
+            else if code == "ctlz" then Ok (McInt (nat-to-int (mc-trailing-zeroes (mc-reverse-bits u bits 0) bits)), rem)
+            else if code == "bitrev" then Ok (McInt (mc-scalar-value result (mc-reverse-bits u bits 0)), rem)
+            else if code == "bswap" then Ok (McInt (mc-scalar-value result (mc-swap-bytes u (nat-div bits 8) 0)), rem)
+            else Err ("unsupported canonical unary scalar operation: " <> code)
+          [McInt input, McInt other] ->
+            let a = mc-scalar-value shape input in let b = mc-scalar-value shape other in
+            let u = mc-unsigned bits input in let v = mc-unsigned bits other in
+            if code == "eq" then Ok (McBool (a == b), rem)
+            else if code == "ne" then Ok (McBool (a /= b), rem)
+            else if code == "lt" then Ok (McBool (a < b), rem)
+            else if code == "le" then Ok (McBool (a <= b), rem)
+            else if code == "gt" then Ok (McBool (a > b), rem)
+            else if code == "ge" then Ok (McBool (a >= b), rem)
+            else if code == "add" then Ok (McInt (mc-scalar-value result (int-add a b)), rem)
+            else if code == "sub" then Ok (McInt (mc-scalar-value result (int-sub a b)), rem)
+            else if code == "mul" then Ok (McInt (mc-scalar-value result (int-mul a b)), rem)
+            else if code == "udiv" || code == "urem" then
+              if v == 0 then Err "canonical scalar division by zero" else Ok (McInt (if code == "udiv" then mc-quotient u v else mc-remainder u v), rem)
+            else if code == "and" || code == "or" || code == "xor" then Ok (McInt (mc-scalar-value result (mc-bitwise code u v bits)), rem)
+            else if code == "shl" || code == "shr" || code == "rotl" || code == "rotr" then
+              let amount = mc-remainder (mc-unsigned 32 other) (nat-to-int bits) in
+              if amount < 0 then Err "canonical shift produced a negative amount" else
+              let shift = nat-from-int amount in
+              if shift >= bits then Err "canonical shift exceeds its carrier width" else
+              let divisor = mc-power-two shift in
+              let shifted = if code == "shl" then int-mul u divisor
+                    else if code == "rotl" then int-add (int-mul u divisor) (mc-quotient u (mc-power-two (bits - shift)))
+                    else if code == "rotr" then int-add (mc-quotient u divisor) (int-mul u (mc-power-two (bits - shift)))
+                    else if shape.shape-signed then let q = mc-quotient a divisor in if a < 0 && mc-remainder a divisor /= 0 then int-sub q 1 else q
+                    else mc-quotient u divisor in
+              Ok (McInt (mc-scalar-value result shifted), rem)
+            else Err ("unsupported canonical binary scalar operation: " <> code)
+          other -> Err "canonical scalar primitive received malformed arguments"
+
+  mc-string-bytes :: String -> List Nat
+  mc-string-bytes text = let bytes = string-to-bytes text in let size = bytes-len bytes in mc-host-bytes bytes 0 size
+  mc-host-bytes :: using (size <= bytes-len bytes) => (bytes :: Bytes) -> (index :: Nat) -> (size :: Nat) -> List Nat
+  mc-host-bytes bytes index size = if index >= size then [] else bytes-get bytes index : mc-host-bytes bytes (index + 1) size
+  mc-fill-host-bytes :: Bytes -> Nat -> List Nat -> Result String Unit
+  mc-fill-host-bytes out index values = case values of
+    [] -> Ok ()
+    first : rest -> if index >= bytes-len out || first > 255 then Err "invalid native String byte buffer" else
+      let written = bytes-set out index first in mc-fill-host-bytes out (index + 1) rest
+  mc-bytes-string :: List Nat -> Nat -> Result String (McValue, Nat)
+  mc-bytes-string values fuel =
+    let size = list-length values in if size >= fuel || size > 1048576 then Err "native String construction exhausted byte or evaluation budget" else
+    let bytes = bytes-new size in case mc-fill-host-bytes bytes 0 values of
+      Err error -> Err error
+      Ok _ -> case string-from-bytes bytes of Some text -> Ok (McString text, fuel - size - 1); None -> Err "checked String constructor received invalid UTF-8"
+  mc-byte-buffer :: McNativeSession -> McValue -> Result String McByteBuffer
+  mc-byte-buffer session value = case value of
+    McBytes id -> (case hash-map-lookup id (session.buffers) of Some buffer -> Ok buffer; None -> Err "byte handle belongs to a missing native session")
+    McByteLiteral bytes -> Ok (McByteBuffer (list-length bytes) bytes)
+    other -> Err "checked byte primitive received a non-buffer value"
+  mc-byte-list-equal :: List Nat -> List Nat -> Bool
+  mc-byte-list-equal a b = case (a, b) of ([], []) -> True; (x : xs, y : ys) -> x == y && mc-byte-list-equal xs ys; other -> False
+  mc-zero-bytes :: Nat -> List Nat
+  mc-zero-bytes count = if count == 0 then [] else 0 : mc-zero-bytes (count - 1)
+  mc-byte-at :: Nat -> List Nat -> Option Nat
+  mc-byte-at index values = case values of [] -> None; first : rest -> if index == 0 then Some first else mc-byte-at (index - 1) rest
+  mc-byte-update :: Nat -> Nat -> List Nat -> List Nat
+  mc-byte-update index value bytes = case bytes of [] -> []; first : rest -> if index == 0 then value : rest else first : mc-byte-update (index - 1) value rest
+  mc-byte-drop :: Nat -> List Nat -> List Nat
+  mc-byte-drop count values = if count == 0 then values else case values of [] -> []; first : rest -> mc-byte-drop (count - 1) rest
+  mc-byte-take :: Nat -> List Nat -> List Nat
+  mc-byte-take count values = if count == 0 then [] else case values of [] -> []; first : rest -> first : mc-byte-take (count - 1) rest
+  mc-byte-replace :: Nat -> Nat -> List Nat -> List Nat -> List Nat
+  mc-byte-replace index count replacement bytes = if index == 0 then replacement <> mc-byte-drop count bytes else case bytes of
+    [] -> []
+    first : rest -> first : mc-byte-replace (index - 1) count replacement rest
+  mc-store-bytes :: McNativeSession -> Nat -> McByteBuffer -> McNativeSession
+  mc-store-bytes session id buffer = McNativeSession (session.next-buffer) (session.allocated) (hash-map-insert id buffer (session.buffers)) (session.next-dictionary) (session.dictionaries)
+  mc-byte-compare :: List Nat -> List Nat -> Nat -> Result String (Int, Nat)
+  mc-byte-compare a b fuel = if fuel == 0 then Err "native byte comparison exhausted evaluation fuel" else case (a, b) of
+    ([], []) -> Ok (0, fuel - 1)
+    ([], other) -> Ok (0 - 1, fuel - 1)
+    (other, []) -> Ok (1, fuel - 1)
+    (x : xs, y : ys) -> if x == y then mc-byte-compare xs ys (fuel - 1) else Ok (if x < y then 0 - 1 else 1, fuel - 1)
+  mc-string-value :: McValue -> Bool
+  mc-string-value value = case value of McString text -> True; McStringBuffer bytes -> True; other -> False
+  mc-equal-string :: McNativeSession -> McValue -> McValue -> Nat -> Result String (Bool, Nat)
+  mc-equal-string session a b fuel = case mc-freeze-value session a fuel of
+    Err error -> Err error
+    Ok (McString x, rem) -> case mc-freeze-value session b rem of
+      Err error -> Err error
+      Ok (McString y, done) -> let cost = string-length x + string-length y + 1 in
+        if cost >= done then Err "native String equality exhausted evaluation fuel" else Ok (same x y, done - cost)
+      Ok other -> Err "native String equation has incompatible checked carriers"
+    Ok other -> Err "native String equation has incompatible checked carriers"
+  mc-equal-in :: McNativeSession -> McValue -> McValue -> Nat -> Result String (Bool, Nat)
+  mc-equal-in session a b fuel = if fuel == 0 then Err "native equality exhausted evaluation fuel" else if mc-string-value a || mc-string-value b then mc-equal-string session a b fuel else case (a, b) of
+    (McInt x, McInt y) -> Ok (x == y, fuel - 1)
+    (McBool x, McBool y) -> Ok (x == y, fuel - 1)
+    (McChar x, McChar y) -> Ok (eq-char x y, fuel - 1)
+    (McUnit, McUnit) -> Ok (True, fuel - 1)
+    (McTuple x, McTuple y) -> mc-equal-in session x y (fuel - 1)
+    (McNominal x xs, McNominal y ys) -> if mc-same-identity x y then mc-equal-in session xs ys (fuel - 1) else Ok (False, fuel - 1)
+    (McField x xs, McField y ys) -> (case mc-equal-in session x y (fuel - 1) of
+      Err error -> Err error
+      Ok (False, rem) -> Ok (False, rem)
+      Ok (True, rem) -> mc-equal-in session xs ys rem)
+    (McFieldsEnd, McFieldsEnd) -> Ok (True, fuel - 1)
+    other -> (case (mc-byte-buffer session a, mc-byte-buffer session b) of
+      (Ok x, Ok y) -> (case mc-byte-compare (x.contents) (y.contents) (fuel - 1) of Err error -> Err error; Ok (order, rem) -> Ok (order == 0, rem))
+      other -> Err "native equation equality requires supported concrete checked values")
+  mc-primitive-result :: McNativeSession -> Result String (McValue, Nat) -> Result String (McValue, Nat, McNativeSession)
+  mc-primitive-result session result = case result of Err error -> Err error; Ok (value, fuel) -> Ok (value, fuel, session)
+  mc-run-primitive :: McNativeSession -> String -> List McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-run-primitive session operation values fuel =
+    if fuel == 0 then Err "native primitive exhausted evaluation fuel" else
+    if operation == "mutation-equation-equal" then (case values of
+      [a, b] -> (case mc-equal-in session a b (fuel - 1) of Err error -> Err error; Ok (equal, rem) -> Ok (McBool equal, rem, session))
+      other -> Err "malformed checked mutation equation predicate")
+    else case scalar-intrinsic operation of
+      Some primitive -> mc-primitive-result session (mc-scalar primitive values (fuel - 1))
+      None -> mc-runtime-primitive session operation values (fuel - 1)
+  mc-runtime-primitive :: McNativeSession -> String -> List McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-runtime-primitive session operation values fuel = case values of
+    [McInt a, McInt b] ->
+      if operation == "cinch.runtime.intAdd" || operation == "cinch.runtime.natAdd" then Ok (McInt (int-add a b), fuel, session)
+      else if operation == "cinch.runtime.intSub" || operation == "cinch.runtime.natSub" then
+        if operation == "cinch.runtime.natSub" && a < b then Err "checked Nat subtraction underflow" else Ok (McInt (int-sub a b), fuel, session)
+      else if operation == "cinch.runtime.intMul" || operation == "cinch.runtime.natMul" then Ok (McInt (int-mul a b), fuel, session)
+      else if operation == "cinch.runtime.intDiv" || operation == "cinch.runtime.natDiv" || operation == "cinch.runtime.intRem" || operation == "cinch.runtime.natRem" then
+        if b == 0 then Err "checked integer division by zero" else Ok (McInt (if operation == "cinch.runtime.intDiv" || operation == "cinch.runtime.natDiv" then mc-quotient a b else mc-remainder a b), fuel, session)
+      else if operation == "cinch.runtime.intCmp" || operation == "cinch.runtime.natCmp" then Ok (McInt (if a < b then 0 - 1 else if a > b then 1 else 0), fuel, session)
+      else mc-primitive-result session (mc-eval-prim operation values fuel)
+    [McInt a] ->
+      if operation == "cinch.runtime.intNeg" then Ok (McInt (int-neg a), fuel, session)
+      else if operation == "char-from-code" then if a < 0 || a > 1114111 then Err "checked character primitive received an invalid scalar" else
+        (case char-from-code (nat-from-int a) of Some c -> Ok (McChar c, fuel, session); None -> Err "checked character primitive received a surrogate")
+      else if operation == "cinch.runtime.intFromNat" || operation == "cinch.runtime.intFromI64" then Ok (McInt a, fuel, session)
+      else if operation == "cinch.runtime.intToNat" || operation == "cinch.runtime.natFromI64" then
+        if a < 0 then Err "checked nonnegative conversion received a negative value" else Ok (McInt a, fuel, session)
+      else if operation == "cinch.runtime.intToI64" || operation == "cinch.runtime.natToI64" then
+        if a < 0 - 9223372036854775808 || a > 9223372036854775807 then Err "checked I64 conversion is out of range" else Ok (McInt a, fuel, session)
+      else if operation == "cinch.runtime.bytesNew" then
+        if a < 0 || a >= nat-to-int fuel || a > int-sub 1048576 (nat-to-int (session.allocated)) then Err "native byte allocation exhausted evaluation or heap budget" else
+        let size = nat-from-int a in let id = session.next-buffer in
+        let buffers = hash-map-insert id (McByteBuffer size (mc-zero-bytes size)) (session.buffers) in
+        Ok (McBytes id, fuel - size, McNativeSession (id + 1) (session.allocated + size) buffers (session.next-dictionary) (session.dictionaries))
+      else mc-primitive-result session (mc-eval-prim operation values fuel)
+    [McChar c] -> if operation == "char-code" then Ok (McInt (nat-to-int (char-code c)), fuel, session) else mc-primitive-result session (mc-eval-prim operation values fuel)
+    [value] ->
+      if operation == "cinch.runtime.bytesLen" || operation == "cinch.runtime.bytesLenI64" then (case mc-byte-buffer session value of
+        Err error -> Err error; Ok buffer -> Ok (McInt (nat-to-int (buffer.size)), fuel, session))
+      else if operation == "cinch.runtime.utf8Validate" || operation == "cinch.runtime.utf8CountChars" then (case mc-byte-buffer session value of
+        Err error -> Err error
+        Ok buffer -> let size = buffer.size in (case mc-bytes-string (buffer.contents) fuel of
+          Ok (McString text, rem) -> Ok (if operation == "cinch.runtime.utf8Validate" then McBool True else McInt (nat-to-int (string-length text)), rem, session)
+          Err error -> if operation == "cinch.runtime.utf8Validate" && size < fuel then Ok (McBool False, fuel - size, session) else Err error
+          other -> Err "invalid UTF-8 primitive result"))
+      else mc-primitive-result session (mc-eval-prim operation values fuel)
+    [buffer, McInt index] ->
+      if operation == "cinch.runtime.bytesGet" || operation == "cinch.runtime.bytesGetU8" || operation == "cinch.runtime.bytesGetU8At" then
+        (case mc-byte-buffer session buffer of
+          Err error -> Err error
+          Ok bytes -> if index < 0 || index >= nat-to-int (bytes.size) then Err "checked byte read is out of bounds" else
+            let offset = nat-from-int index in
+            if offset >= fuel then Err "native byte read exhausted evaluation fuel" else
+            (case mc-byte-at offset (bytes.contents) of Some byte -> Ok (McInt (nat-to-int byte), fuel - offset - 1, session); None -> Err "invalid native byte buffer"))
+      else mc-byte-wide-read session operation buffer index fuel
+    [McBytes id, McInt index, McInt value] ->
+      if operation == "cinch.runtime.bytesSet" || operation == "cinch.runtime.bytesSetU8" || operation == "cinch.runtime.bytesSetU8At" then
+        (case hash-map-lookup id (session.buffers) of
+          None -> Err "byte write refers to a missing native session buffer"
+          Some buffer -> if index < 0 || index >= nat-to-int (buffer.size) || value < 0 || value > 255 then Err "checked byte write is out of bounds or range" else
+            let offset = nat-from-int index in
+            if offset >= fuel then Err "native byte write exhausted evaluation fuel" else
+            let changed = McByteBuffer (buffer.size) (mc-byte-update offset (nat-from-int value) (buffer.contents)) in
+            Ok (McUnit, fuel - offset - 1, mc-store-bytes session id changed))
+      else mc-byte-wide-write session operation id index value fuel
+    [McBytes destination, source, McInt di, McInt si, McInt count] | operation == "cinch.runtime.bytesCopy" ->
+      (case (hash-map-lookup destination (session.buffers), mc-byte-buffer session source) of
+        (Some out, Ok input) -> if di < 0 || si < 0 || count < 0 || int-add di count > nat-to-int (out.size) || int-add si count > nat-to-int (input.size) then Err "checked byte copy is out of bounds" else
+          let cost = nat-from-int di + nat-from-int si + nat-from-int count + 1 in
+          if cost >= fuel then Err "native byte copy exhausted evaluation fuel" else
+          let copied = mc-byte-take (nat-from-int count) (mc-byte-drop (nat-from-int si) (input.contents)) in
+          let changed = McByteBuffer (out.size) (mc-byte-replace (nat-from-int di) (nat-from-int count) copied (out.contents)) in
+          Ok (McUnit, fuel - cost, mc-store-bytes session destination changed)
+        other -> Err "checked byte copy requires actual native session buffers")
+    [a, b] | operation == "cinch.runtime.bytesCompare" -> (case (mc-byte-buffer session a, mc-byte-buffer session b) of
+      (Ok first, Ok second) -> (case mc-byte-compare (first.contents) (second.contents) fuel of Err error -> Err error; Ok (order, rem) -> Ok (McInt order, rem, session))
+      other -> Err "checked byte comparison requires byte buffers")
+    other -> mc-primitive-result session (mc-eval-prim operation values fuel)
+  mc-byte-wide-size :: String -> Option Nat
+  mc-byte-wide-size operation =
+    if has-str operation ["cinch.runtime.bytesLoadLe32", "cinch.runtime.bytesLoadLe32At", "cinch.runtime.bytesStoreLe32", "cinch.runtime.bytesStoreLe32At"] then Some 4
+    else if has-str operation ["cinch.runtime.bytesLoadLe64", "cinch.runtime.bytesLoadLe64At", "cinch.runtime.bytesStoreLe64", "cinch.runtime.bytesStoreLe64At"] then Some 8 else None
+  mc-byte-word :: Nat -> List Nat -> Int
+  mc-byte-word count bytes = if count == 0 then 0 else case bytes of
+    first : rest -> int-add (nat-to-int first) (int-mul 256 (mc-byte-word (count - 1) rest))
+    other -> 0
+  mc-word-bytes :: Nat -> Nat -> List Nat
+  mc-word-bytes count value = if count == 0 then [] else nat-rem value 256 : mc-word-bytes (count - 1) (nat-div value 256)
+  mc-byte-wide-read :: McNativeSession -> String -> McValue -> Int -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-byte-wide-read session operation value index fuel = case (mc-byte-wide-size operation, mc-byte-buffer session value) of
+    (Some count, Ok buffer) -> if not (has-str operation ["cinch.runtime.bytesLoadLe32", "cinch.runtime.bytesLoadLe32At", "cinch.runtime.bytesLoadLe64", "cinch.runtime.bytesLoadLe64At"]) then Err "byte store used as a read" else
+      if index < 0 || int-add index (nat-to-int count) > nat-to-int (buffer.size) then Err "checked wide byte read is out of bounds" else
+      let cost = nat-from-int index + count + 1 in if cost >= fuel then Err "native wide byte read exhausted fuel" else
+      Ok (McInt (mc-byte-word count (mc-byte-drop (nat-from-int index) (buffer.contents))), fuel - cost, session)
+    other -> Err ("unsupported native checked primitive: " <> operation)
+  mc-byte-wide-write :: McNativeSession -> String -> Nat -> Int -> Int -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-byte-wide-write session operation id index value fuel = case (mc-byte-wide-size operation, hash-map-lookup id (session.buffers)) of
+    (Some count, Some buffer) -> if not (has-str operation ["cinch.runtime.bytesStoreLe32", "cinch.runtime.bytesStoreLe32At", "cinch.runtime.bytesStoreLe64", "cinch.runtime.bytesStoreLe64At"]) then Err "byte load used as a store" else
+      if index < 0 || int-add index (nat-to-int count) > nat-to-int (buffer.size) then Err "checked wide byte write is out of bounds" else
+      let cost = nat-from-int index + count + 1 in if cost >= fuel then Err "native wide byte write exhausted fuel" else
+      let unsigned = mc-unsigned (count * 8) value in
+      if unsigned < 0 then Err "canonical wide-byte store produced a negative word" else
+      let bytes = mc-word-bytes count (nat-from-int unsigned) in
+      let changed = McByteBuffer (buffer.size) (mc-byte-replace (nat-from-int index) count bytes (buffer.contents)) in
+      Ok (McUnit, fuel - cost, mc-store-bytes session id changed)
+    other -> Err ("unsupported native checked primitive: " <> operation)
+
   mc-eval-prim :: String -> List McValue -> Nat -> Result String (McValue, Nat)
-  mc-eval-prim op vals fuel = case vals of
+  mc-eval-prim op vals fuel = if same op "mutation-equation-equal" then (case vals of
+      [a, b] -> Ok (McBool (mc-exact-equal a b), fuel)
+      other -> Err "malformed checked mutation equation predicate")
+    else mc-eval-ordinary-prim op vals fuel
+  mc-eval-ordinary-prim :: String -> List McValue -> Nat -> Result String (McValue, Nat)
+  mc-eval-ordinary-prim op vals fuel = case vals of
     Nil ->
       if same op "decision-true" then Ok (McBool True, fuel)
       else if same op "decision-false" then Ok (McBool False, fuel)
@@ -498,29 +1299,182 @@ module Cinch.TemporalMc where
       else Err (cat ["unsupported boolean primitive `", op, "` in temporal model checker"])
     other -> Err (cat ["unsupported primitive `", op, "` in temporal model checker"])
 
-  mc-eval-method :: McContext -> Option (String, CoreInstance) -> CoreTerm -> String -> Nat -> CoreEvidence -> List CoreTerm -> List McValue -> Nat -> Result String (McValue, Nat)
-  mc-eval-method ctx self method-term mname slot evidence arg-terms vals fuel = case ctx of
-    MkMcContext home defs datas instances scope _ ->
-      let dict-opt = (case (evidence, self) of
-            (CEInstance sp ty iname actuals (CEArgumentsEnd end), other) -> find-instance iname instances
-            (CEGiven sp ty gname, Some (sym, dict)) | same gname sym -> Some dict
-            other -> None) in
-      case dict-opt of
-        Some dict -> case field-at slot (dict.fields) of
-          Some field ->
-            let def = field.field-definition in
-            (case def.givens of
-              [given] -> mc-eval-clauses ctx (Some (given.symbol, dict)) (def.name) (def.clauses) vals fuel
-              Nil -> mc-eval-clauses ctx self (def.name) (def.clauses) vals fuel
-              other -> mc-eval-builtin-method mname vals fuel)
-          None -> mc-eval-builtin-method mname vals fuel
-        None -> case arg-terms of
-          [first, second] -> case selected-method-function scope method-term (core-type first) (core-type second) of
-            Some fn -> case (case total-numeric-operation fn of Some op -> Some op; None -> total-numeric-comparison fn) of
-              Some op -> mc-eval-prim op vals fuel
-              None -> mc-eval-builtin-method mname vals fuel
-            None -> mc-eval-builtin-method mname vals fuel
-          other -> mc-eval-builtin-method mname vals fuel
+  mc-store-dictionary :: McNativeSession -> Nat -> McDictionaryObject -> McNativeSession
+  mc-store-dictionary session id object = McNativeSession (session.next-buffer) (session.allocated) (session.buffers) (session.next-dictionary) (hash-map-insert id object (session.dictionaries))
+  mc-strict-slot :: CoreInstance -> CoreDefinition -> Bool
+  mc-strict-slot factory definition = case definition.clauses of
+    (CoreClause sp patterns body) : rest -> mc-pattern-arity patterns == 0
+      && list-length (definition.givens) == list-length (scheme-requirements (factory.scheme)) + 1
+    other -> False
+  mc-realize-instance :: McNativeSession -> McContext -> McValue -> CoreInstance -> McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-realize-instance session ctx scope factory captures fuel =
+    let cost = list-length (factory.fields) + 1 in
+    if fuel <= cost || session.allocated + cost > 1048576 then Err "native dictionary allocation exhausted evaluation or heap budget"
+    else if list-length (mc-fields-to-list captures) /= list-length (scheme-requirements (factory.scheme)) then Err "checked dictionary factory context arity mismatch"
+    else let id = session.next-dictionary in
+      let object = McDictionaryObject factory captures hash-map-empty in
+      let created = McNativeSession (session.next-buffer) (session.allocated + cost) (session.buffers) (id + 1) (hash-map-insert id object (session.dictionaries)) in
+      mc-initialize-dictionary created ctx scope id factory captures (mc-strict-fields factory (factory.fields)) (fuel - cost)
+  mc-strict-fields :: CoreInstance -> List CoreDictionaryField -> List CoreDictionaryField
+  mc-strict-fields factory fields = case fields of
+    [] -> []
+    field : rest -> if mc-strict-slot factory (field.field-definition) then field : mc-strict-fields factory rest else mc-strict-fields factory rest
+  -- Match RuntimeIr's strict-field initialization order: select the first field
+  -- whose actual self-value dependencies are already initialized. Never retry
+  -- a partially evaluated field, which could allocate or mutate buffers.
+  mc-definition-dependencies :: CoreInstance -> CoreDefinition -> List String -> Nat -> Result String (List Nat, Nat)
+  mc-definition-dependencies factory definition seen fuel =
+    if fuel == 0 then Err "dictionary dependency analysis exhausted evaluation fuel"
+    else if has-str (definition.name) seen then Ok ([], fuel - 1) else
+    let (captured, own-givens) = split-at-nat (list-length (scheme-requirements (factory.scheme))) (definition.givens) in case own-givens of
+      self : rest -> mc-clause-dependencies factory (self.symbol) ((definition.name) : seen) (definition.clauses) (fuel - 1)
+      [] -> Err "checked dictionary method lacks its defining self evidence"
+  mc-clause-dependencies :: CoreInstance -> String -> List String -> List CoreClause -> Nat -> Result String (List Nat, Nat)
+  mc-clause-dependencies factory key seen clauses fuel = case clauses of
+    [] -> Ok ([], fuel)
+    (CoreClause sp patterns body) : rest -> case mc-term-dependencies factory key seen body fuel of
+      Err error -> Err error
+      Ok (first, rem) -> case mc-clause-dependencies factory key seen rest rem of
+        Err error -> Err error
+        Ok (more, done) -> Ok (first <> more, done)
+  mc-term-dependencies :: CoreInstance -> String -> List String -> CoreTerm -> Nat -> Result String (List Nat, Nat)
+  mc-term-dependencies factory key seen term fuel = if fuel == 0 then Err "dictionary dependency analysis exhausted evaluation fuel" else case term of
+    CMethod sp ty name owner slot actuals ((CEGiven at given-ty symbol) : extra) | symbol == key ->
+      (case field-at slot (factory.fields) of
+        None -> Err "checked self method refers to an absent dictionary slot"
+        Some field -> if mc-strict-slot factory (field.field-definition) then Ok ([slot], fuel - 1)
+          else mc-definition-dependencies factory (field.field-definition) seen (fuel - 1))
+    other -> mc-terms-dependencies factory key seen (mc-dependency-children term) (fuel - 1)
+  mc-terms-dependencies :: CoreInstance -> String -> List String -> List CoreTerm -> Nat -> Result String (List Nat, Nat)
+  mc-terms-dependencies factory key seen terms fuel = case terms of
+    [] -> Ok ([], fuel)
+    first : rest -> case mc-term-dependencies factory key seen first fuel of
+      Err error -> Err error
+      Ok (slots, rem) -> case mc-terms-dependencies factory key seen rest rem of
+        Err error -> Err error
+        Ok (more, done) -> Ok (slots <> more, done)
+  mc-dependency-children :: CoreTerm -> List CoreTerm
+  mc-dependency-children term = case term of
+    CApply sp ty first second -> [first, second]
+    CApplyEff sp ty row first second -> [first, second]
+    CErasedApply sp ty row function witness -> [function]
+    CLambda sp ty pattern body -> [body]
+    CLet sp ty id name scheme value body -> [value, body]
+    CRecursiveFunctions sp ty members body -> body : recursive-functions members
+    CRecursiveValues sp ty region members body -> recursive-functions members <> [body]
+    CScope sp ty region evidence callback -> [callback]
+    CMemoScope sp ty region body -> [body]
+    CSpawn sp ty token body -> [token, body]
+    CJoin sp ty token body -> [token, body]
+    CWith sp ty given value body -> [value, body]
+    CIf sp ty condition yes no -> [condition, yes, no]
+    CCase sp ty value alternatives -> [value, alternatives]
+    CTuple sp ty fields -> [fields]
+    CPolyIntro sp ty ids body -> [body]
+    CPolyElim sp ty body actuals -> [body]
+    CQualIntro sp ty givens body -> [body]
+    CQualElim sp ty body evidence -> [body]
+    CPrimitive sp ty operation arguments -> [arguments]
+    CProved sp ty evidence body -> [body]
+    CRefine sp ty evidence body -> [body]
+    CRefineProof sp ty evidence body -> [body]
+    CForget sp ty body -> [body]
+    CCast sp ty body -> [body]
+    CRequire sp ty body -> [body]
+    CDischarge sp ty evidence preservation body -> [body]
+    CGuard sp ty guard body -> [guard, body]
+    CDecision sp ty proposition test -> [test]
+    CArgument sp value rest -> [value, rest]
+    CAlternative sp pattern body rest -> [body, rest]
+    other -> []
+  mc-dependencies-ready :: HashMap Nat McValue -> List Nat -> Bool
+  mc-dependencies-ready initialized slots = case slots of
+    [] -> True
+    slot : rest -> (case hash-map-lookup slot initialized of Some value -> True; None -> False) && mc-dependencies-ready initialized rest
+  mc-ready-field :: McDictionaryObject -> List CoreDictionaryField -> List CoreDictionaryField -> Nat -> Result String (CoreDictionaryField, List CoreDictionaryField, Nat)
+  mc-ready-field object before fields fuel = case fields of
+    [] -> Err "cyclic strict dictionary values need recursive environment lowering"
+    field : rest -> case mc-definition-dependencies (object.factory) (field.field-definition) [] fuel of
+      Err error -> Err error
+      Ok (slots, rem) -> if mc-dependencies-ready (object.strict-values) slots then Ok (field, reverse before <> rest, rem)
+        else mc-ready-field object (field : before) rest rem
+  mc-initialize-dictionary :: McNativeSession -> McContext -> McValue -> Nat -> CoreInstance -> McValue -> List CoreDictionaryField -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-initialize-dictionary session ctx scope id factory captures fields fuel = case fields of
+    [] -> Ok (McDictionaryRef id, fuel, session)
+    first : rest -> case hash-map-lookup id (session.dictionaries) of
+      None -> Err "initializing dictionary disappeared from its native session"
+      Some object -> case mc-ready-field object [] fields fuel of
+        Err error -> Err error
+        Ok (field, pending, ready) ->
+          let arguments = mc-append-fields captures (McField (McDictionaryRef id) McFieldsEnd) in
+          case mc-call-definition session ctx scope (field.field-definition) arguments [] ready of
+            Err error -> Err error
+            Ok (value, rem, after) -> case hash-map-lookup id (after.dictionaries) of
+              None -> Err "initializing dictionary disappeared from its native session"
+              Some latest ->
+                let initialized = McDictionaryObject (latest.factory) (latest.captures) (hash-map-insert (field.field-slot) value (latest.strict-values)) in
+                mc-initialize-dictionary (mc-store-dictionary after id initialized) ctx scope id factory captures pending rem
+  mc-eval-evidence :: McNativeSession -> McContext -> McValue -> CoreEvidence -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-eval-evidence session ctx scope evidence fuel =
+    if fuel == 0 then Err "checked Core evaluator exhausted dictionary fuel" else case evidence of
+      CEGiven sp ty symbol -> case mc-given symbol (mc-dictionaries scope) of
+        Some dictionary -> Ok (dictionary, fuel - 1, session)
+        None -> Err ("checked dictionary is absent from its lexical scope: " <> symbol)
+      CEInstance sp ty name actuals arguments -> case mc-instance-at name ctx of
+        None -> Err ("selected checked dictionary body is unavailable: " <> name)
+        Some dictionary -> case mc-evidence-spine session ctx scope arguments (fuel - 1) of
+          Err error -> Err error
+          Ok (captured, rem, after) -> mc-realize-instance after ctx scope dictionary captured rem
+      CECopy sp carrier -> Ok (McEvidenceMarker evidence, fuel - 1, session)
+      CEKernel sp carrier -> Ok (McEvidenceMarker evidence, fuel - 1, session)
+      CEBoxed sp carrier -> Ok (McEvidenceMarker evidence, fuel - 1, session)
+      other -> Err "unresolved evidence cannot be executed as a checked dictionary"
+  mc-evidence-spine :: McNativeSession -> McContext -> McValue -> CoreEvidence -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-evidence-spine session ctx scope arguments fuel = case arguments of
+    CEArgumentsEnd sp -> Ok (McFieldsEnd, fuel, session)
+    CEArgument sp first rest -> case mc-eval-evidence session ctx scope first fuel of
+      Err error -> Err error
+      Ok (dictionary, rem, after) -> case mc-evidence-spine after ctx scope rest rem of
+        Err error -> Err error
+        Ok (more, done, final) -> Ok (McField dictionary more, done, final)
+    other -> Err "malformed checked dictionary argument spine"
+  mc-evidence-list :: McNativeSession -> McContext -> McValue -> List CoreEvidence -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-evidence-list session ctx scope arguments fuel = case arguments of
+    [] -> Ok (McFieldsEnd, fuel, session)
+    first : rest -> case mc-eval-evidence session ctx scope first fuel of
+      Err error -> Err error
+      Ok (dictionary, rem, after) -> case mc-evidence-list after ctx scope rest rem of
+        Err error -> Err error
+        Ok (more, done, final) -> Ok (McField dictionary more, done, final)
+  mc-append-fields :: McValue -> McValue -> McValue
+  mc-append-fields first rest = case first of McFieldsEnd -> rest; McField value more -> McField value (mc-append-fields more rest); other -> rest
+  mc-eval-method-in :: McNativeSession -> McContext -> McValue -> CoreTerm -> String -> Nat -> List CoreEvidence -> List CoreTerm -> List McValue -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-eval-method-in session ctx scope method mname slot evidence arg-terms values fuel =
+    case mc-evidence-list session ctx scope evidence fuel of
+      Ok (McField (McDictionaryRef id) extra, rem, after) -> case hash-map-lookup id (after.dictionaries) of
+        None -> Err "method receiver belongs to a missing native dictionary session"
+        Some object -> case field-at slot ((object.factory).fields) of
+          None -> Err ("selected checked dictionary has no method slot: " <> mname)
+          Some field -> if mc-strict-slot (object.factory) (field.field-definition) then
+            (case (extra, hash-map-lookup slot (object.strict-values)) of
+              (McFieldsEnd, Some value) -> mc-apply-list-in after ctx scope value values rem
+              other -> Err "strict dictionary value used before initialization or with extra evidence")
+            else let arguments = mc-append-fields (object.captures) (McField (McDictionaryRef id) extra) in
+              mc-call-definition after ctx scope (field.field-definition) arguments values rem
+      Ok (McField (McDictionary dictionary captured) extra, rem, after) | not (mc-native-mode scope) -> case field-at slot (dictionary.fields) of
+        Some field -> mc-call-definition after ctx scope (field.field-definition) (mc-append-fields captured (McField (McDictionary dictionary captured) extra)) values rem
+        None -> (case mc-eval-builtin-method mname values rem of Err error -> Err error; Ok (value, done) -> Ok (value, done, after))
+      other -> if mc-native-mode scope then (case other of Err error -> Err error; Ok value -> Err ("method requires actual selected checked instance evidence: " <> mname))
+        else (case mc-legacy-method ctx method mname arg-terms values fuel of Err error -> Err error; Ok (value, done) -> Ok (value, done, session))
+  mc-legacy-method :: McContext -> CoreTerm -> String -> List CoreTerm -> List McValue -> Nat -> Result String (McValue, Nat)
+  mc-legacy-method ctx method mname arguments values fuel = case ctx of
+    MkMcContext home defs datas instances certificate fields -> case arguments of
+      [first, second] -> case selected-method-function certificate method (core-type first) (core-type second) of
+        Some function -> case (case total-numeric-operation function of Some op -> Some op; None -> total-numeric-comparison function) of
+          Some operation -> mc-eval-prim operation values fuel
+          None -> mc-eval-builtin-method mname values fuel
+        None -> mc-eval-builtin-method mname values fuel
+      other -> mc-eval-builtin-method mname values fuel
 
   mc-eval-builtin-method :: String -> List McValue -> Nat -> Result String (McValue, Nat)
   mc-eval-builtin-method mname vals fuel =
@@ -534,6 +1488,11 @@ module Cinch.TemporalMc where
       [a, b] ->
         if same short "==" then Ok (McBool (mc-value-eq a b), fuel)
         else if same short "/=" then Ok (McBool (not (mc-value-eq a b)), fuel)
+        else if same short "<>" then (case (a, b) of
+          (McString sa, McString sb) -> Ok (McString (string-concat sa sb), fuel)
+          other -> (case (unpack-list-val a, unpack-list-val b) of
+            (Ok la, Ok lb) -> Ok (pack-list-val (la <> lb), fuel)
+            other -> Err "unsupported `<>` operands in Core evaluator"))
         else Err (cat ["unsupported method `", short, "` in temporal model checker"])
       [McInt a] ->
         if same short "negate" then Ok (McInt (int-neg a), fuel)
@@ -545,7 +1504,7 @@ module Cinch.TemporalMc where
       other -> Err (cat ["unsupported method `", short, "` in temporal model checker"])
 
   mc-eval-discharged :: McContext -> Option (String, CoreInstance) -> McValue -> CoreTerm -> Nat -> Result String (McValue, Nat)
-  mc-eval-discharged ctx self env body fuel = case ctx of
+  mc-eval-discharged ctx self env body fuel = if mc-native-mode env then mc-eval-term ctx self env body fuel else case ctx of
     MkMcContext home defs datas instances scope _ -> case guarded-call-spine scope body Nil of
       None -> mc-eval-term ctx self env body fuel
       Some (binding, arguments) -> case mc-eval-list ctx self env arguments fuel of
@@ -571,87 +1530,145 @@ module Cinch.TemporalMc where
     CArgument sp first rest -> Cons first (mc-prim-args rest)
     other -> Nil
 
-  mc-eval-alts :: McContext -> Option (String, CoreInstance) -> McValue -> McValue -> CoreTerm -> Nat -> Result String (McValue, Nat)
-  mc-eval-alts ctx self env scrut arms fuel =
-    if fuel == 0 then Err "temporal model checker exhausted evaluation fuel in case"
-    else case arms of
-      CAlternative sp pat body rest -> case mc-match-pattern pat scrut env of
-        McMatchOk env2 -> mc-eval-term ctx self env2 body (fuel - 1)
-        McMatchFail -> mc-eval-alts ctx self env scrut rest (fuel - 1)
-        McMatchErr msg -> Err msg
-      other -> Err "no case branch matched during temporal model checking"
-
-  mc-eval-app :: McContext -> Option (String, CoreInstance) -> McValue -> CoreTerm -> List CoreTerm -> Nat -> Result String (McValue, Nat)
-  mc-eval-app ctx self env fn-term arg-terms fuel =
-    if fuel == 0 then Err "temporal model checker exhausted evaluation fuel in application"
-    else case fn-term of
-      CApply sp ty f x -> mc-eval-app ctx self env f (Cons x arg-terms) (fuel - 1)
-      CUse sp ty name role actuals -> case mc-eval-list ctx self env arg-terms (fuel - 1) of
-        Err msg -> Err msg
-        Ok (vals, rem) -> mc-eval-use ctx self ty name role vals rem
-      CMethod sp ty mname owner slot actuals [evidence] -> case mc-eval-list ctx self env arg-terms (fuel - 1) of
-        Err msg -> Err msg
-        Ok (vals, rem) -> mc-eval-method ctx self fn-term mname slot evidence arg-terms vals rem
-      other -> case mc-eval-term ctx self env fn-term (fuel - 1) of
-        Err msg -> Err msg
-        Ok (fn-val, rem) -> case mc-eval-list ctx self env arg-terms rem of
-          Err msg -> Err msg
-          Ok (vals, rem2) -> mc-apply-list ctx self fn-val vals rem2
-
+  mc-run-alts :: McNativeSession -> McContext -> McValue -> McValue -> CoreTerm -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-run-alts session ctx env scrutinee alternatives fuel =
+    if fuel == 0 then Err "checked Core evaluator exhausted case fuel" else case alternatives of
+      CAlternative sp pattern body rest -> case mc-match-pattern session pattern scrutinee env (fuel - 1) of
+        McMatchOk matched rem -> mc-run-term session ctx matched body rem
+        McMatchFail rem -> mc-run-alts session ctx env scrutinee rest rem
+        McMatchErr error -> Err error
+      other -> Err "no checked case branch matched"
+  mc-eval-app :: McNativeSession -> McContext -> McValue -> CoreTerm -> List CoreTerm -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-eval-app session ctx env function arguments fuel =
+    if fuel == 0 then Err "checked Core evaluator exhausted application fuel" else if mc-native-mode env then
+      (case mc-run-term session ctx env function (fuel - 1) of
+        Err error -> Err error
+        Ok (value, rem, after) -> mc-run-application-arguments after ctx env value arguments rem)
+    else case function of
+      CApply sp ty head argument -> mc-eval-app session ctx env head (argument : arguments) (fuel - 1)
+      CApplyEff sp ty effects head argument -> mc-eval-app session ctx env head (argument : arguments) (fuel - 1)
+      CUse sp ty name role actuals -> case mc-run-list session ctx env arguments (fuel - 1) of
+        Err error -> Err error
+        Ok (values, rem, after) -> mc-eval-use-in after ctx env ty name role actuals McFieldsEnd values rem
+      CQualifiedUse sp ty name role actuals evidence -> case mc-evidence-list session ctx env evidence (fuel - 1) of
+        Err error -> Err error
+        Ok (dictionaries, rem, after) -> case mc-run-list after ctx env arguments rem of
+          Err error -> Err error
+          Ok (values, done, final) -> mc-eval-use-in final ctx env ty name role actuals dictionaries values done
+      CMethod sp ty name owner slot actuals evidence -> case mc-run-list session ctx env arguments (fuel - 1) of
+        Err error -> Err error
+        Ok (values, rem, after) -> mc-eval-method-in after ctx env function name slot evidence arguments values rem
+      other -> case mc-run-term session ctx env function (fuel - 1) of
+        Err error -> Err error
+        Ok (value, rem, after) -> case mc-run-list after ctx env arguments rem of
+          Err error -> Err error
+          Ok (values, done, final) -> mc-apply-list-in final ctx env value values done
+  -- Native partial applications can initialize dictionaries or return closures
+  -- over live bytes. Apply each argument before evaluating the next one.
+  mc-run-application-arguments :: McNativeSession -> McContext -> McValue -> McValue -> List CoreTerm -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-run-application-arguments session ctx scope function arguments fuel = case arguments of
+    [] -> Ok (function, fuel, session)
+    argument : rest -> case mc-run-term session ctx scope argument fuel of
+      Err error -> Err error
+      Ok (value, rem, after) -> case mc-apply-one-in after ctx scope function value rem of
+        Err error -> Err error
+        Ok (result, done, final) -> mc-run-application-arguments final ctx scope result rest done
+  mc-pure-row :: UType -> Bool
+  mc-pure-row row = case row of URow UEnd -> True; other -> False
+  mc-recursive-env :: CoreTerm -> McValue -> McValue
+  mc-recursive-env group outer = mc-recursive-bindings group group outer
+  mc-recursive-bindings :: CoreTerm -> CoreTerm -> McValue -> McValue
+  mc-recursive-bindings pending group outer = case pending of
+    CRecursiveBindingsEnd -> outer
+    CRecursiveBinding id name value rest -> McEnvBind id (McRecursive value group outer) (mc-recursive-bindings rest group outer)
+    other -> outer
   mc-eval-term :: McContext -> Option (String, CoreInstance) -> McValue -> CoreTerm -> Nat -> Result String (McValue, Nat)
-  mc-eval-term ctx self env term fuel =
-    if fuel == 0 then Err "temporal model checker exhausted evaluation fuel"
-    else let rem = fuel - 1 in case term of
-      CInt sp ty text -> case total-decimal-value text of
-        Some n -> Ok (McInt n, rem)
-        None -> Err (cat ["invalid integer literal `", text, "`"])
-      CString sp ty text -> Ok (McString text, rem)
-      CChar sp ty text -> case unpack text of
-        Cons c rest -> Ok (McChar c, rem)
-        Nil -> Err "empty character literal"
-      CSymbol sp ty text -> Ok (McString text, rem)
-      CUnit sp ty -> Ok (McUnit, rem)
-      CLocal sp ty id name actuals -> case mc-env-lookup id env of
-        Some v -> Ok (v, rem)
-        None -> Err (cat ["missing local binding `", name, "` in temporal model checker"])
-      CUse sp ty name role actuals -> mc-eval-use ctx self ty name role Nil rem
-      CLambda sp ty pat body -> Ok (McClosure pat body env, rem)
-      CApply sp ty f x -> mc-eval-app ctx self env f [x] rem
-      CMethod sp ty mname owner slot actuals [evidence] ->
-        mc-eval-method ctx self term mname slot evidence Nil Nil rem
-      CLet sp ty id name sc rhs body -> case mc-eval-term ctx self env rhs rem of
-        Err msg -> Err msg
-        Ok (v, next) -> mc-eval-term ctx self (McEnvBind id v env) body next
-      CIf sp ty cond yes no -> case mc-eval-term ctx self env cond rem of
-        Err msg -> Err msg
-        Ok (McBool b, next) -> mc-eval-term ctx self env (if b then yes else no) next
-        Ok other -> Err "expected Bool condition in temporal model checker"
-      CCase sp ty scrut arms -> case mc-eval-term ctx self env scrut rem of
-        Err msg -> Err msg
-        Ok (v, next) -> mc-eval-alts ctx self env v arms next
-      CTuple sp ty fields -> case mc-eval-list ctx self env (mc-prim-args fields) rem of
-        Err msg -> Err msg
-        Ok (vals, next) -> Ok (McTuple (mc-fields-from-list vals), next)
-      CPrimitive sp ty op args -> case mc-eval-list ctx self env (mc-prim-args args) rem of
-        Err msg -> Err msg
-        Ok (vals, next) -> mc-eval-prim op vals next
-      CProved sp ty cert body -> mc-eval-term ctx self env body rem
-      CRefine sp ty cert body -> mc-eval-term ctx self env body rem
-      CRefineProof sp ty wit body -> mc-eval-term ctx self env body rem
-      CForget sp ty body -> mc-eval-term ctx self env body rem
-      CCast sp ty body -> mc-eval-term ctx self env body rem
-      CRequire sp ty body -> mc-eval-term ctx self env body rem
-      CDischarge sp ty proofs _ body -> mc-eval-discharged ctx self env body rem
-      CPolyElim sp ty inner args -> mc-eval-term ctx self env inner rem
-      CPolyIntro sp ty ids inner -> mc-eval-term ctx self env inner rem
-      CQualElim sp ty inner evs -> mc-eval-term ctx self env inner rem
-      CQualIntro sp ty givens inner -> mc-eval-term ctx self env inner rem
-      CGuard sp ty cond body -> case mc-eval-term ctx self env cond rem of
-        Err msg -> Err msg
-        Ok (McBool True, next) -> mc-eval-term ctx self env body next
-        Ok other -> Err "guard failed during temporal model checking"
-      CWith sp ty given val body -> mc-eval-term ctx self env body rem
-      other -> Err "unsupported expression in temporal model checker"
+  mc-eval-term ctx self env term fuel = mc-finish-run (mc-run-term mc-native-session ctx (mc-initial-scope (mc-native-mode env) self env) term fuel)
+  mc-run-term :: McNativeSession -> McContext -> McValue -> CoreTerm -> Nat -> Result String (McValue, Nat, McNativeSession)
+  mc-run-term session ctx scope term fuel =
+    if fuel == 0 then Err "checked Core evaluator exhausted evaluation fuel" else
+    let rem = fuel - 1 in case term of
+      CInt sp ty text -> case total-decimal-value text of Some n -> Ok (McInt n, rem, session); None -> Err ("invalid checked integer literal: " <> text)
+      CString sp ty text -> Ok (McString text, rem, session)
+      CChar sp ty text -> case unpack text of [c] -> Ok (McChar c, rem, session); other -> Err "invalid checked character literal"
+      CSymbol sp ty text -> Ok (McString text, rem, session)
+      CUnit sp ty -> Ok (McUnit, rem, session)
+      CLocal sp ty id name actuals -> case mc-env-lookup id scope of
+        Some (McRecursive value group outer) -> mc-run-term session ctx (mc-recursive-env group outer) value rem
+        Some value -> Ok (value, rem, session)
+        None -> Err ("missing checked local binding: " <> name)
+      CUse sp ty name role actuals -> mc-eval-use-in session ctx scope ty name role actuals McFieldsEnd [] rem
+      CQualifiedUse sp ty name role actuals evidence -> case mc-evidence-list session ctx scope evidence rem of
+        Err error -> Err error
+        Ok (dictionaries, done, after) -> mc-eval-use-in after ctx scope ty name role actuals dictionaries [] done
+      CLambda sp ty pattern body -> if erased-pattern pattern then mc-run-term session ctx scope body rem else Ok (McClosure pattern body scope, rem, session)
+      CApply sp ty function arg -> mc-eval-app session ctx scope function [arg] rem
+      CApplyEff sp ty effects function arg -> if mc-native-mode scope && not (mc-pure-row effects) then Err "native evaluator refuses effectful application"
+        else mc-eval-app session ctx scope function [arg] rem
+      CErasedApply sp ty carrier function arg -> case function of
+        CUse fsp fty name role actuals | role == "constructor" -> mc-eval-use-in session ctx scope ty name role actuals McFieldsEnd [] rem
+        other -> mc-run-term session ctx scope function rem
+      CDecision sp ty proposition test -> mc-run-term session ctx scope test rem
+      CMethod sp ty name owner slot actuals evidence -> mc-eval-method-in session ctx scope term name slot evidence [] [] rem
+      CLet sp ty id name scheme rhs body -> case mc-run-term session ctx scope rhs rem of
+        Err error -> Err error
+        Ok (value, done, after) -> mc-run-term after ctx (McEnvBind id value scope) body done
+      CRecursiveFunctions sp ty group body -> mc-run-term session ctx (mc-recursive-env group scope) body rem
+      CIf sp ty condition yes no -> case mc-run-term session ctx scope condition rem of
+        Err error -> Err error
+        Ok (McBool flag, done, after) -> mc-run-term after ctx scope (if flag then yes else no) done
+        Ok other -> Err "checked condition did not evaluate to Bool"
+      CCase sp ty value alternatives -> case mc-run-term session ctx scope value rem of
+        Err error -> Err error
+        Ok (scrutinee, done, after) -> mc-run-alts after ctx scope scrutinee alternatives done
+      CTuple sp ty fields -> case mc-run-list session ctx scope (mc-prim-args fields) rem of
+        Err error -> Err error
+        Ok (values, done, after) -> Ok (McTuple (mc-fields-from-list values), done, after)
+      CPrimitive sp ty operation fields -> case mc-run-list session ctx scope (mc-prim-args fields) rem of
+        Err error -> Err error
+        Ok (values, done, after) -> if mc-native-mode scope then mc-run-primitive after operation values done else
+          (case mc-eval-prim operation values done of Err error -> Err error; Ok (value, final) -> Ok (value, final, after))
+      CProved sp ty certificate body -> mc-run-term session ctx scope body rem
+      CRefine sp ty certificate body -> mc-run-term session ctx scope body rem
+      CRefineProof sp ty witness body -> mc-run-term session ctx scope body rem
+      CForget sp ty body -> mc-run-term session ctx scope body rem
+      CCast sp ty body -> mc-run-term session ctx scope body rem
+      CRequire sp ty body -> mc-run-term session ctx scope body rem
+      CDischarge sp ty proofs _ body -> if mc-native-mode scope then mc-run-term session ctx scope body rem else
+        (case mc-eval-discharged ctx None scope body rem of Err error -> Err error; Ok (value, done) -> Ok (value, done, session))
+      CPolyElim sp ty body actuals -> mc-run-term session ctx scope body rem
+      CPolyIntro sp ty variables body -> mc-run-term session ctx scope body rem
+      CQualIntro sp ty givens body -> case givens of [] -> mc-run-term session ctx scope body rem; other -> Ok (McQualified givens body scope, rem, session)
+      CQualElim sp ty body evidence -> case mc-run-term session ctx scope body rem of
+        Err error -> Err error
+        Ok (function, done, after) -> case mc-evidence-list after ctx scope evidence done of
+          Err error -> Err error
+          Ok (dictionaries, final, ready) -> mc-apply-list-in ready ctx scope function (mc-fields-to-list dictionaries) final
+      CGuard sp ty condition body -> case mc-run-term session ctx scope condition rem of
+        Err error -> Err error
+        Ok (McBool True, done, after) -> mc-run-term after ctx scope body done
+        Ok other -> Err "checked evaluation guard failed"
+      CWith sp ty given rhs body -> case mc-run-term session ctx scope rhs rem of
+        Err error -> Err error
+        Ok (dictionary, done, after) ->
+          let captured = McGivenBind (given.symbol) dictionary (mc-dictionaries scope) in
+          mc-run-term after ctx (McScope (mc-native-mode scope) scope captured) body done
+      other -> Err "unsupported expression in checked Core evaluator"
+
+  -- Proof equality compares full defining constructor identities.
+  mc-exact-equal :: McValue -> McValue -> Bool
+  mc-exact-equal a b = case (a, b) of
+    (McInt x, McInt y) -> x == y
+    (McBool x, McBool y) -> x == y
+    (McString x, McString y) -> same x y
+    (McChar x, McChar y) -> eq-char x y
+    (McUnit, McUnit) -> True
+    (McTuple x, McTuple y) -> mc-exact-equal x y
+    (McNominal x xs, McNominal y ys) -> mc-same-identity x y && mc-exact-equal xs ys
+    (McField x xs, McField y ys) -> mc-exact-equal x y && mc-exact-equal xs ys
+    (McFieldsEnd, McFieldsEnd) -> True
+    (McByteLiteral x, McByteLiteral y) -> mc-byte-list-equal x y
+    other -> False
 
   -- ------------------------------------------------------------------ value equality, key, rendering
 
@@ -1006,15 +2023,29 @@ module Cinch.TemporalMc where
         Ok tails -> Ok (cartesian-prepend vs tails)
     other -> Err "malformed tuple type in action parameter"
 
-  enumerate-param-tuples :: McContext -> List UType -> List CoreData -> Result String (List (List McValue))
-  enumerate-param-tuples ctx tys datas = case tys of
-    Nil -> Ok [Nil]
+  enumerate-param-domains :: McContext -> List UType -> List CoreData -> Result String (List (List McValue))
+  enumerate-param-domains ctx tys datas = case tys of
+    Nil -> Ok Nil
     Cons first rest ->
       case enumerate-domain ctx first datas of
         Err msg -> Err msg
-        Ok vs -> case enumerate-param-tuples ctx rest datas of
+        Ok vs -> case enumerate-param-domains ctx rest datas of
           Err msg -> Err msg
-          Ok tails -> Ok (cartesian-prepend vs tails)
+          Ok more -> Ok (Cons vs more)
+
+  cartesian-product-domains :: List (List McValue) -> List (List McValue)
+  cartesian-product-domains doms = case doms of
+    Nil -> [Nil]
+    Cons vs rest -> cartesian-prepend vs (cartesian-product-domains rest)
+
+  enumerate-param-tuples :: McContext -> List UType -> List CoreData -> Result String (List (List McValue))
+  enumerate-param-tuples ctx tys datas = case tys of
+    Nil -> Ok [Nil]
+    Cons first rest -> case enumerate-domain ctx first datas of
+      Err msg -> Err msg
+      Ok vs -> case enumerate-param-tuples ctx rest datas of
+        Err msg -> Err msg
+        Ok tails -> Ok (cartesian-prepend vs tails)
 
   cartesian-prepend :: forall a. List a -> List (List a) -> List (List a)
   cartesian-prepend heads tails = case heads of
@@ -1168,6 +2199,32 @@ module Cinch.TemporalMc where
     Nil -> 0
     Cons first rest -> (if footprints-independent cur first then 1 else 0) + count-por-against cur rest
 
+  collect-action-footprints :: Option String -> List McActionInput -> List CoreDefinition -> List Footprint
+  collect-action-footprints sctor-opt actions defs = case sctor-opt of
+    None -> Nil
+    Some sctor -> action-footprints sctor actions defs
+
+  action-footprints :: String -> List McActionInput -> List CoreDefinition -> List Footprint
+  action-footprints sctor actions defs = case actions of
+    Nil -> Nil
+    Cons (MkMcActionInput sym _ _) rest ->
+      let fp = case mc-find-def sym defs of
+            Some def -> analyze-action-footprint sctor def
+            None -> FootprintOpaque in
+      Cons fp (action-footprints sctor rest defs)
+
+  collect-por-pairs :: List (String, Footprint) -> List (String, String)
+  collect-por-pairs fps = case fps of
+    Nil -> Nil
+    Cons (a, fa) rest -> collect-por-against a fa rest <> collect-por-pairs rest
+
+  collect-por-against :: String -> Footprint -> List (String, Footprint) -> List (String, String)
+  collect-por-against a fa others = case others of
+    Nil -> Nil
+    Cons (b, fb) rest ->
+      if footprints-independent fa fb then Cons (a, b) (collect-por-against a fa rest)
+      else collect-por-against a fa rest
+
   state-record-ctor :: UType -> List CoreData -> Option String
   state-record-ctor state-ty datas = case state-ty of
     UCon name _ -> case find-core-data name datas of
@@ -1177,36 +2234,45 @@ module Cinch.TemporalMc where
       None -> None
     other -> None
 
-  collect-action-footprints :: Option String -> List McActionInput -> List CoreDefinition -> List Footprint
-  collect-action-footprints sctor-opt actions defs = case sctor-opt of
+  collect-action-named-footprints :: Option String -> List McActionInput -> List CoreDefinition -> List (String, Footprint)
+  collect-action-named-footprints sctor-opt actions defs = case sctor-opt of
     None -> Nil
     Some sctor -> collect-action-fps-loop sctor actions defs
 
-  collect-action-fps-loop :: String -> List McActionInput -> List CoreDefinition -> List Footprint
+  collect-action-fps-loop :: String -> List McActionInput -> List CoreDefinition -> List (String, Footprint)
   collect-action-fps-loop sctor actions defs = case actions of
     Nil -> Nil
     Cons (MkMcActionInput sym _ _) rest ->
       let fp = (case mc-find-def sym defs of
             Some def -> analyze-action-footprint sctor def
             None -> FootprintOpaque) in
-      Cons fp (collect-action-fps-loop sctor rest defs)
+      Cons (display-ident sym, fp) (collect-action-fps-loop sctor rest defs)
 
   -- ------------------------------------------------------------------ BFS state-space explorer
 
   data ReadyAction where
-    MkReadyAction :: String -> String -> McActionReturn -> CoreDefinition -> List (List McValue) -> ReadyAction
+    MkReadyAction :: String -> String -> McActionReturn -> CoreDefinition -> List (List McValue) -> List (List McValue) -> ReadyAction
 
-  prepare-actions :: Span -> McContext -> List McActionInput -> List CoreDefinition -> List CoreData -> Result Diagnostic (List ReadyAction)
-  prepare-actions sp ctx actions defs datas = case actions of
+  prepare-actions :: Bool -> Span -> McContext -> List McActionInput -> List CoreDefinition -> List CoreData -> Result Diagnostic (List ReadyAction)
+  prepare-actions inspecting sp ctx actions defs datas = case actions of
     Nil -> Ok Nil
     Cons (MkMcActionInput sym param-tys ret-kind) rest ->
       case mc-find-def sym defs of
-        None -> Err (mc-diag sp (cat ["machine action `", short-ident sym, "` has no checked definition"]))
-        Some def -> case enumerate-param-tuples ctx param-tys datas of
-          Err msg -> Err (mc-diag sp msg)
-          Ok param-rows -> case prepare-actions sp ctx rest defs datas of
-            Err diag -> Err diag
-            Ok more -> Ok (Cons (MkReadyAction sym (short-ident sym) ret-kind def param-rows) more)
+        None -> Err (mc-diag sp (cat ["machine action `", display-ident sym, "` has no checked definition"]))
+        Some def ->
+          let params = if inspecting then
+                case enumerate-param-domains ctx param-tys datas of
+                  Err msg -> Err msg
+                  Ok doms -> Ok (doms, cartesian-product-domains doms)
+                else case enumerate-param-tuples ctx param-tys datas of
+                  Err msg -> Err msg
+                  Ok rows -> Ok (Nil, rows) in
+          case params of
+            Err msg -> Err (mc-diag sp msg)
+            Ok (param-doms, param-rows) ->
+              case prepare-actions inspecting sp ctx rest defs datas of
+                Err diag -> Err diag
+                Ok more -> Ok (Cons (MkReadyAction sym (display-ident sym) ret-kind def param-doms param-rows) more)
 
   action-label :: String -> List McValue -> String
   action-label short params = case params of
@@ -1241,7 +2307,7 @@ module Cinch.TemporalMc where
   expand-actions :: McContext -> List ReadyAction -> McValue -> Result String (List (String, String, McValue))
   expand-actions ctx actions cur = case actions of
     Nil -> Ok Nil
-    Cons (MkReadyAction sym short ret-kind def param-rows) rest ->
+    Cons (MkReadyAction sym short ret-kind def _ param-rows) rest ->
       case expand-action-rows ctx sym short ret-kind def param-rows cur of
         Err msg -> Err msg
         Ok first-edges -> case expand-actions ctx rest cur of
@@ -1292,7 +2358,7 @@ module Cinch.TemporalMc where
   ready-action-syms :: List ReadyAction -> List String
   ready-action-syms actions = case actions of
     Nil -> Nil
-    Cons (MkReadyAction sym _ _ _ _) rest -> Cons sym (ready-action-syms rest)
+    Cons (MkReadyAction sym _ _ _ _ _) rest -> Cons sym (ready-action-syms rest)
 
   validate-fair-list :: Span -> String -> String -> List String -> List String -> Result Diagnostic Unit
   validate-fair-list sp mname clause-name listed action-syms = case listed of
@@ -1302,14 +2368,14 @@ module Cinch.TemporalMc where
       else Err (mc-diag sp (cat ["machine `", short-ident mname, "`: `", clause-name, "` names unknown action `", short-ident act, "` (not in `actions`)"]))
 
   -- BFS state-space exploration with two-list O(1) amortized queue.
-  explore-machine :: McContext -> CheckedMachineInput -> Result Diagnostic ExploredMachine
-  explore-machine ctx input = case (ctx, input) of
+  explore-machine :: Bool -> McContext -> CheckedMachineInput -> Result Diagnostic ExploredMachine
+  explore-machine inspecting ctx input = case (ctx, input) of
     (MkMcContext home defs datas instances scope _,
      MkCheckedMachineInput sp mname state-ty init-term actions fair-raw sf-raw sym max-opt obs-opt) ->
       case validate-symmetry-types sp sym datas instances hash-map-empty of
         Err diag -> Err diag
         Ok sym-map ->
-          case prepare-actions sp ctx actions defs datas of
+          case prepare-actions inspecting sp ctx actions defs datas of
             Err diag -> Err diag
             Ok ready-actions ->
               let (fair, fair-each) = decode-fair-list fair-raw in
@@ -1324,7 +2390,9 @@ module Cinch.TemporalMc where
                     Ok _ -> case validate-fair-list sp mname "strong_fair_each" sf-each act-syms of
                       Err diag -> Err diag
                       Ok _ ->
-                        let por-pairs = count-por-pairs (collect-action-footprints (state-record-ctor state-ty datas) actions defs) in
+                        let por-pair-names = if inspecting then collect-por-pairs (collect-action-named-footprints (state-record-ctor state-ty datas) actions defs) else Nil in
+                        let por-pairs = if inspecting then list-length por-pair-names else count-por-pairs (collect-action-footprints (state-record-ctor state-ty datas) actions defs) in
+                        let meta = if inspecting then ExploredMeta ready-actions (map display-ident sym) por-pair-names else ExploredMeta Nil Nil Nil in
                         let limit = (case max-opt of Some n -> n; None -> 4096) in
                         case mc-eval-term ctx None McEnvEnd init-term 50000 of
                           Err msg -> Err (mc-diag sp (cat ["failed to evaluate initial state of machine `", short-ident mname, "`: ", msg]))
@@ -1334,26 +2402,26 @@ module Cinch.TemporalMc where
                             let states0 = hash-map-insert 0 init-val hash-map-empty in
                             let visited0 = hash-map-insert init-key 0 hash-map-empty in
                             let raw-seen0 = hash-map-insert (mc-value-key init-raw) 0 hash-map-empty in
-                            bfs-loop sp ctx mname state-ty ready-actions fair sf fair-each sf-each sym-map limit por-pairs
+                            bfs-loop sp ctx mname state-ty ready-actions fair sf fair-each sf-each sym-map meta limit por-pairs
                               [0] Nil 1 0 False 0 states0 visited0 raw-seen0 hash-map-empty hash-map-empty
 
   bfs-loop :: Span -> McContext -> String -> UType -> List ReadyAction -> List String -> List String -> List String -> List String
-    -> HashMap String (List String) -> Nat -> Nat
+    -> HashMap String (List String) -> ExploredMeta -> Nat -> Nat
     -> List Nat -> List Nat -> Nat -> Nat -> Bool -> Nat
     -> HashMap Nat McValue -> HashMap String Nat -> HashMap String Nat
     -> HashMap Nat (List (String, String, Nat)) -> HashMap Nat (Nat, String)
     -> Result Diagnostic ExploredMachine
-  bfs-loop sp ctx mname state-ty actions fair sf fair-each sf-each sym-map limit por-pairs
+  bfs-loop sp ctx mname state-ty actions fair sf fair-each sf-each sym-map meta limit por-pairs
     q-front q-back next-id trans-count capped sym-merged states visited raw-seen adj parents =
     case q-front of
       Nil -> case q-back of
         Nil -> Ok (MkExploredMachine sp mname state-ty limit next-id trans-count capped sym-merged por-pairs
-          states visited adj parents fair sf fair-each sf-each sym-map)
-        other -> bfs-loop sp ctx mname state-ty actions fair sf fair-each sf-each sym-map limit por-pairs
+          states visited adj parents fair sf fair-each sf-each sym-map meta)
+        other -> bfs-loop sp ctx mname state-ty actions fair sf fair-each sf-each sym-map meta limit por-pairs
           (reverse q-back) Nil next-id trans-count capped sym-merged states visited raw-seen adj parents
       Cons cur-id q-rest ->
         case hash-map-lookup cur-id states of
-          None -> bfs-loop sp ctx mname state-ty actions fair sf fair-each sf-each sym-map limit por-pairs
+          None -> bfs-loop sp ctx mname state-ty actions fair sf fair-each sf-each sym-map meta limit por-pairs
             q-rest q-back next-id trans-count capped sym-merged states visited raw-seen adj parents
           Some cur-val ->
             case expand-actions ctx actions cur-val of
@@ -1362,7 +2430,7 @@ module Cinch.TemporalMc where
                 case register-edges cur-id raw-edges sym-map limit
                   q-back next-id trans-count capped sym-merged states visited raw-seen Nil parents of
                   (q-back2, next-id2, trans2, capped2, sym2, states2, visited2, raw2, out-edges, parents2) ->
-                    bfs-loop sp ctx mname state-ty actions fair sf fair-each sf-each sym-map limit por-pairs
+                    bfs-loop sp ctx mname state-ty actions fair sf fair-each sf-each sym-map meta limit por-pairs
                       q-rest q-back2 next-id2 trans2 capped2 sym2 states2 visited2 raw2
                       (hash-map-insert cur-id (reverse out-edges) adj) parents2
 
@@ -1855,7 +2923,7 @@ module Cinch.TemporalMc where
 
   machine-scope-note :: ExploredMachine -> String
   machine-scope-note m = case m of
-    MkExploredMachine _ _ _ _ nstates ntrans capped sym-merged por-pairs _ _ _ _ _ _ _ _ _ ->
+    MkExploredMachine _ _ _ _ nstates ntrans capped sym-merged por-pairs _ _ _ _ _ _ _ _ _ _ ->
       let prefix = if capped then "bounded/capped at " else "" in
       cat [prefix, nat-to-string nstates, " states, ", nat-to-string ntrans, " transitions, symmetry_merged: ",
         nat-to-string sym-merged, ", por_independent_pairs: ", nat-to-string por-pairs]
@@ -1923,7 +2991,7 @@ module Cinch.TemporalMc where
 
   check-machine-contract :: McContext -> ExploredMachine -> CheckedMachineContract -> Result Diagnostic McVerdictRow
   check-machine-contract ctx machine mc-contract = case (machine, mc-contract) of
-    (MkExploredMachine _ mname state-ty _ nstates ntrans capped sym-merged por-pairs states visited adj parents m-wf m-sf m-wfe m-sfe sym-map,
+    (MkExploredMachine _ mname state-ty _ nstates ntrans capped sym-merged por-pairs states visited adj parents m-wf m-sf m-wfe m-sfe sym-map _,
      MkCheckedMachineContract sp kind cname subject form-text formula c-wf-raw c-sf-raw assumptions env-preds) ->
       let rfields = ctx-record-fields ctx in
       let (c-wf, c-wfe) = decode-fair-list c-wf-raw in
@@ -1943,7 +3011,12 @@ module Cinch.TemporalMc where
           let (env-nodes, env-reach) = (case env-preds of
                 Nil -> (all-state-ids 0 nstates, all-ok)
                 other -> bfs-restricted [0] env-ok adj) in
-          case formula of
+          let env-vacuous = (case (env-preds, env-nodes) of
+                (Cons _ _, Nil) -> True
+                other -> False) in
+          if env-vacuous then
+            Err (mc-diag sp (cat ["vacuous temporal contract `", cname, "` on machine `", mshort, "`: `assume` predicate is satisfied by 0 reachable states"]))
+          else case formula of
             McAlways pred ->
               (case eval-pred-all ctx pred 0 nstates states hash-map-empty of
                 Err msg -> Err (mc-diag sp msg)
@@ -1978,13 +3051,17 @@ module Cinch.TemporalMc where
                   Ok qmap ->
                     let not-q = and-bool-maps 0 nstates env-reach (invert-bool-map 0 nstates qmap hash-map-empty) hash-map-empty in
                     let p-in-env = and-bool-maps 0 nstates env-reach pmap hash-map-empty in
-                    let p-starts = filter-p-not-q 0 nstates p-in-env qmap in
-                    (case find-fair-violation p-starts not-q adj wf sf wfe sfe of
-                      None -> Ok ok-row
-                      Some (entry, cyc) ->
-                        let trace = reconstruct-trace rfields entry states parents in
-                        let loop-text = render-cycle-steps rfields cyc states in
-                        Err (mc-diag sp (cat ["temporal liveness violation in contract `", cname, "` on machine `", mshort, "`: fair cycle violates `leads_to`:\n", trace, "\n  --- fair cycle ---", loop-text]))))
+                    case filter-map-true 0 nstates p-in-env of
+                      Nil ->
+                        Err (mc-diag sp (cat ["vacuous temporal contract `", cname, "` on machine `", mshort, "`: `leads_to` antecedent is unreachable in all ", nat-to-string nstates, " explored states"]))
+                      Cons _ _ ->
+                        let p-starts = filter-p-not-q 0 nstates p-in-env qmap in
+                        (case find-fair-violation p-starts not-q adj wf sf wfe sfe of
+                          None -> Ok ok-row
+                          Some (entry, cyc) ->
+                            let trace = reconstruct-trace rfields entry states parents in
+                            let loop-text = render-cycle-steps rfields cyc states in
+                            Err (mc-diag sp (cat ["temporal liveness violation in contract `", cname, "` on machine `", mshort, "`: fair cycle violates `leads_to`:\n", trace, "\n  --- fair cycle ---", loop-text]))))
             McRecur q-pred ->
               (case eval-pred-all ctx q-pred 0 nstates states hash-map-empty of
                 Err msg -> Err (mc-diag sp msg)
@@ -2106,8 +3183,8 @@ module Cinch.TemporalMc where
       let ashort = short-ident abs-sym in
       case (hash-map-lookup conc-sym explored, hash-map-lookup abs-sym explored) of
         (Some conc-m, Some abs-m) -> case (conc-m, abs-m) of
-          (MkExploredMachine _ _ _ _ c-nstates _ _ _ _ c-states _ c-adj c-parents c-wf c-sf c-wfe c-sfe _,
-           MkExploredMachine _ _ _ _ a-nstates _ _ _ _ a-states _ a-adj _ _ _ _ _ a-sym) ->
+          (MkExploredMachine _ _ _ _ c-nstates _ _ _ _ c-states _ c-adj c-parents c-wf c-sf c-wfe c-sfe _ _,
+           MkExploredMachine _ _ _ _ a-nstates _ _ _ _ a-states _ a-adj _ _ _ _ _ a-sym _) ->
             case eval-view-all ctx view-term a-sym 0 c-nstates c-states hash-map-empty of
               Err msg -> Err (mc-diag sp (cat ["refinement `view` failed on `", cshort, "`: ", msg]))
               Ok vmap ->
@@ -2187,7 +3264,7 @@ module Cinch.TemporalMc where
 
   check-temporal-machines-strict :: Bool -> McContext -> List CheckedMachineInput -> List CheckedMachineContract -> List CheckedRefinesInput -> McOutcome
   check-temporal-machines-strict fail-on-capped ctx machines contracts refinements =
-    case explore-all-machines ctx machines hash-map-empty Nil Nil of
+    case explore-all-machines False ctx machines hash-map-empty Nil Nil of
       (explored, explored-list, exp-errs) ->
         let (c-rows, c-errs) = check-all-machine-contracts ctx explored contracts Nil Nil in
         let (r-rows, r-errs) = check-all-refines ctx explored refinements Nil Nil in
@@ -2198,20 +3275,20 @@ module Cinch.TemporalMc where
   collect-capped-diagnostics ms acc = case ms of
     Nil -> reverse acc
     Cons em rest -> case em of
-      MkExploredMachine sp mname _ limit nstates _ capped _ _ _ _ _ _ _ _ _ _ _ ->
+      MkExploredMachine sp mname _ limit nstates _ capped _ _ _ _ _ _ _ _ _ _ _ _ ->
         if capped then
           let msg = cat ["machine `", short-ident mname, "` hit state exploration cap (`max_states = ", nat-to-string limit, "`, explored ", nat-to-string nstates, " states); raise `max_states` or remove `--model-fail-on-capped`"] in
           collect-capped-diagnostics rest (Cons (mc-diag sp msg) acc)
         else collect-capped-diagnostics rest acc
 
-  explore-all-machines :: McContext -> List CheckedMachineInput -> HashMap String ExploredMachine -> List ExploredMachine -> List Diagnostic -> (HashMap String ExploredMachine, List ExploredMachine, List Diagnostic)
-  explore-all-machines ctx machines acc list-acc errs = case machines of
+  explore-all-machines :: Bool -> McContext -> List CheckedMachineInput -> HashMap String ExploredMachine -> List ExploredMachine -> List Diagnostic -> (HashMap String ExploredMachine, List ExploredMachine, List Diagnostic)
+  explore-all-machines inspecting ctx machines acc list-acc errs = case machines of
     Nil -> (acc, reverse list-acc, reverse errs)
-    Cons m rest -> case explore-machine ctx m of
-      Err diag -> explore-all-machines ctx rest acc list-acc (Cons diag errs)
+    Cons m rest -> case explore-machine inspecting ctx m of
+      Err diag -> explore-all-machines inspecting ctx rest acc list-acc (Cons diag errs)
       Ok em -> case em of
-        MkExploredMachine _ mname _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ->
-          explore-all-machines ctx rest (hash-map-insert mname em acc) (Cons em list-acc) errs
+        MkExploredMachine _ mname _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ->
+          explore-all-machines inspecting ctx rest (hash-map-insert mname em acc) (Cons em list-acc) errs
 
   check-all-machine-contracts :: McContext -> HashMap String ExploredMachine -> List CheckedMachineContract
     -> List McVerdictRow -> List Diagnostic -> (List McVerdictRow, List Diagnostic)
@@ -2231,3 +3308,205 @@ module Cinch.TemporalMc where
     Cons r rest -> case check-refines ctx explored r of
       Ok row -> check-all-refines ctx explored rest (Cons row rows) errs
       Err diag -> check-all-refines ctx explored rest rows (Cons diag errs)
+
+  -- ------------------------------------------------------------------ inspection reports (`cinch model`)
+
+  compare-str-ord :: String -> String -> Ordering
+  compare-str-ord a b =
+    let c = string-compare a b in
+    if c < 0 then LT else if c > 0 then GT else EQ
+
+  sort-strings :: List String -> List String
+  sort-strings xs = sort-by compare-str-ord xs
+
+  action-result-kind-str :: McActionReturn -> String
+  action-result-kind-str ret-kind = case ret-kind of
+    McReturnDirect -> "State"
+    McReturnOption -> "Option State"
+    McReturnList -> "List State"
+
+  build-action-reports :: HashMap String (List String) -> List String -> List String -> List String -> List String -> List ReadyAction -> List McActionReport
+  build-action-reports rfields m-wf m-sf m-wfe m-sfe actions = case actions of
+    Nil -> Nil
+    Cons (MkReadyAction sym short ret-kind _ param-doms _) rest ->
+      let doms = map (\d -> map (render-mc-value-with rfields) d) param-doms in
+      let rep = McActionReport short (action-result-kind-str ret-kind) doms
+            (has-str sym m-wf) (has-str sym m-sf) (has-str sym m-wfe) (has-str sym m-sfe) in
+      Cons rep (build-action-reports rfields m-wf m-sf m-wfe m-sfe rest)
+
+  collect-states-list :: HashMap String (List String) -> Nat -> Nat -> HashMap Nat McValue -> List String -> List String
+  collect-states-list rfields idx total states acc =
+    if idx >= total then reverse acc
+    else
+      let s = case hash-map-lookup idx states of
+            Some v -> render-mc-value-with rfields v
+            None -> cat ["#", nat-to-string idx] in
+      collect-states-list rfields (idx + 1) total states (Cons s acc)
+
+  map-edge-row :: HashMap String (List String) -> Option McValue -> HashMap Nat McValue -> List (String, String, Nat)
+    -> List (String, Nat) -> List (Option String) -> (List (String, Nat), List (Option String))
+  map-edge-row rfields src-opt states es e-acc d-acc = case es of
+    Nil -> (reverse e-acc, reverse d-acc)
+    Cons (_, lbl, dst) rest ->
+      let diff-opt = case (src-opt, hash-map-lookup dst states) of
+            (Some sv, Some dv) -> diff-mc-records rfields sv dv
+            other -> None in
+      map-edge-row rfields src-opt states rest (Cons (lbl, dst) e-acc) (Cons diff-opt d-acc)
+
+  collect-edges-diffs-deadlocks :: HashMap String (List String) -> Nat -> Nat -> HashMap Nat McValue
+    -> HashMap Nat (List (String, String, Nat))
+    -> List (List (String, Nat)) -> List (List (Option String)) -> List Nat
+    -> (List (List (String, Nat)), List (List (Option String)), List Nat)
+  collect-edges-diffs-deadlocks rfields idx total states adj edges-acc diffs-acc dead-acc =
+    if idx >= total then (reverse edges-acc, reverse diffs-acc, reverse dead-acc)
+    else
+      let es = case hash-map-lookup idx adj of Some xs -> xs; None -> Nil in
+      let dead2 = case es of Nil -> Cons idx dead-acc; other -> dead-acc in
+      let src-opt = hash-map-lookup idx states in
+      case map-edge-row rfields src-opt states es Nil Nil of
+        (erow, drow) ->
+          collect-edges-diffs-deadlocks rfields (idx + 1) total states adj
+            (Cons erow edges-acc) (Cons drow diffs-acc) dead2
+
+  collect-parents-and-diameter :: Nat -> Nat -> HashMap Nat (Nat, String)
+    -> HashMap Nat Nat -> Nat -> List (Option (Nat, String)) -> (List (Option (Nat, String)), Nat)
+  collect-parents-and-diameter idx total parents depths max-d acc =
+    if idx >= total then (reverse acc, max-d)
+    else if idx == 0 then
+      collect-parents-and-diameter 1 total parents (hash-map-insert 0 0 depths) max-d (Cons None acc)
+    else case hash-map-lookup idx parents of
+      None -> collect-parents-and-diameter (idx + 1) total parents (hash-map-insert idx 0 depths) max-d (Cons None acc)
+      Some (prev, lbl) ->
+        let d = lookup-nat-or prev depths 0 + 1 in
+        let next-max = if d > max-d then d else max-d in
+        collect-parents-and-diameter (idx + 1) total parents (hash-map-insert idx d depths) next-max (Cons (Some (prev, lbl)) acc)
+
+  check-contracts-for-machine :: McContext -> String -> ExploredMachine -> List CheckedMachineContract -> List McContractReport -> List McContractReport
+  check-contracts-for-machine ctx mname em contracts acc = case contracts of
+    Nil -> reverse acc
+    Cons c rest -> case c of
+      MkCheckedMachineContract _ kind cname subject form-text _ _ _ assumptions _ ->
+        if not (same subject mname) then check-contracts-for-machine ctx mname em rest acc
+        else
+          let all-assm = case em of
+                MkExploredMachine _ _ _ _ _ _ _ _ _ _ _ _ _ m-wf m-sf m-wfe m-sfe _ _ ->
+                  (machine-fair-rows "weak_fair " m-wf <> machine-fair-rows "strong_fair " m-sf <> machine-fair-rows "fair_each " m-wfe <> machine-fair-rows "strong_fair_each " m-sfe) <> assumptions in
+          let rep = case check-machine-contract ctx em c of
+                Ok row -> McContractReport cname kind form-text (mc-verdict-assumptions row) True (mc-verdict-result row)
+                Err diag -> McContractReport cname kind form-text all-assm False (diag.message) in
+          check-contracts-for-machine ctx mname em rest (Cons rep acc)
+
+  check-refines-for-machine :: McContext -> String -> HashMap String ExploredMachine -> List CheckedRefinesInput -> List McRefinesReport -> List McRefinesReport
+  check-refines-for-machine ctx mname explored refs acc = case refs of
+    Nil -> reverse acc
+    Cons r rest -> case r of
+      MkCheckedRefinesInput _ conc-sym abs-sym _ measure-opt ->
+        if not (same conc-sym mname) then check-refines-for-machine ctx mname explored rest acc
+        else
+          let has-m = case measure-opt of Some _ -> True; None -> False in
+          let rep = case check-refines ctx explored r of
+                Ok row -> McRefinesReport (display-ident conc-sym) (display-ident abs-sym) has-m True (mc-verdict-result row)
+                Err diag -> McRefinesReport (display-ident conc-sym) (display-ident abs-sym) has-m False (diag.message) in
+          check-refines-for-machine ctx mname explored rest (Cons rep acc)
+
+  build-machine-report :: McContext -> HashMap String ExploredMachine -> List CheckedMachineContract -> List CheckedRefinesInput -> ExploredMachine -> McMachineReport
+  build-machine-report ctx explored contracts refs em = case (ctx, em) of
+    (MkMcContext home _ _ _ _ rfields,
+     MkExploredMachine _ mname state-ty limit nstates _ capped sym-merged _ states _ adj parents m-wf m-sf m-wfe m-sfe _ meta) ->
+      let state-strs = collect-states-list rfields 0 nstates states Nil in
+      let (edge-rows, diff-rows, deadlocks) = collect-edges-diffs-deadlocks rfields 0 nstates states adj Nil Nil Nil in
+      let (parent-list, diameter) = collect-parents-and-diameter 0 nstates parents hash-map-empty 0 Nil in
+      let action-reps = build-action-reports rfields m-wf m-sf m-wfe m-sfe (meta.em-actions) in
+      let c-reps = check-contracts-for-machine ctx mname em contracts Nil in
+      let r-reps = check-refines-for-machine ctx mname explored refs Nil in
+      McMachineReport
+        home
+        (display-ident mname)
+        (display-type-text state-ty)
+        limit
+        capped
+        state-strs
+        edge-rows
+        diff-rows
+        parent-list
+        diameter
+        deadlocks
+        action-reps
+        (sort-strings (map display-ident m-wf))
+        (sort-strings (map display-ident m-sf))
+        (sort-strings (map display-ident m-wfe))
+        (sort-strings (map display-ident m-sfe))
+        (meta.em-sym-types)
+        sym-merged
+        (meta.em-por-pairs)
+        c-reps
+        r-reps
+
+  build-all-machine-reports :: McContext -> HashMap String ExploredMachine -> List CheckedMachineContract -> List CheckedRefinesInput -> List ExploredMachine -> List McMachineReport
+  build-all-machine-reports ctx explored contracts refs ms = case ms of
+    Nil -> Nil
+    Cons em rest ->
+      Cons (build-machine-report ctx explored contracts refs em)
+        (build-all-machine-reports ctx explored contracts refs rest)
+
+  reconstruct-trace-indexed :: HashMap String (List String) -> Nat -> HashMap Nat McValue -> HashMap Nat (Nat, String) -> String
+  reconstruct-trace-indexed rfields goal states parents =
+    let steps = trace-back goal parents Nil in
+    render-trace-steps-indexed rfields steps states None 0
+
+  render-trace-steps-indexed :: HashMap String (List String) -> List (Option String, Nat) -> HashMap Nat McValue -> Option McValue -> Nat -> String
+  render-trace-steps-indexed rfields steps states prev-val step-idx = case steps of
+    Nil -> ""
+    Cons (lbl-opt, sid) rest ->
+      let cur-opt = hash-map-lookup sid states in
+      let st-text = (case cur-opt of Some v -> render-mc-value-with rfields v; None -> cat ["#", nat-to-string sid]) in
+      let tag = if step-idx == 0 then "State 0 (init): " else cat ["State ", nat-to-string step-idx, " (#", nat-to-string sid, "): "] in
+      let diff-note = (case (prev-val, cur-opt) of
+            (Some pv, Some cv) -> (case diff-mc-records rfields pv cv of Some d -> cat ["  ", d]; None -> "")
+            other -> "") in
+      let prefix = (case lbl-opt of None -> cat ["  ", tag, st-text]; Some lbl -> cat ["\n  --[", lbl, "]-->", diff-note, "\n  ", tag, st-text]) in
+      cat [prefix, render-trace-steps-indexed rfields rest states cur-opt (step-idx + 1)]
+
+  find-explored-by-name :: String -> String -> List ExploredMachine -> Option ExploredMachine
+  find-explored-by-name home wanted ms = case ms of
+    Nil -> None
+    Cons em rest -> case em of
+      MkExploredMachine _ mname _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ ->
+        let short = display-ident mname in
+        if same mname wanted || same short wanted || same (cat [home, ".", short]) wanted then Some em
+        else find-explored-by-name home wanted rest
+
+  find-first-pred-match :: McContext -> CoreTerm -> Nat -> Nat -> HashMap Nat McValue -> Result String (Option Nat)
+  find-first-pred-match ctx pred-term idx total states =
+    if idx >= total then Ok None
+    else case hash-map-lookup idx states of
+      None -> find-first-pred-match ctx pred-term (idx + 1) total states
+      Some v -> case eval-pred-on-state ctx pred-term v of
+        Err msg -> Err msg
+        Ok True -> Ok (Some idx)
+        Ok False -> find-first-pred-match ctx pred-term (idx + 1) total states
+
+  run-trace-query :: McContext -> List ExploredMachine -> Option (String, CoreTerm) -> Result Diagnostic (Option (Nat, String))
+  run-trace-query ctx explored-list query-opt = case query-opt of
+    None -> Ok None
+    Some (qname, pred-term) -> case ctx of
+      MkMcContext home _ _ _ _ rfields -> case find-explored-by-name home qname explored-list of
+        None -> Ok None
+        Some em -> case em of
+          MkExploredMachine sp _ _ _ nstates _ _ _ _ states _ _ parents _ _ _ _ _ _ ->
+            case find-first-pred-match ctx pred-term 0 nstates states of
+              Err msg -> Err (mc-diag sp msg)
+              Ok None -> Ok None
+              Ok (Some hit) -> Ok (Some (hit, reconstruct-trace-indexed rfields hit states parents))
+
+  inspect-temporal-machines :: McContext -> List CheckedMachineInput -> List CheckedMachineContract -> List CheckedRefinesInput
+    -> Option (String, CoreTerm) -> Result (List Diagnostic) (List McMachineReport, Option (Nat, String))
+  inspect-temporal-machines ctx machines contracts refinements trace-query =
+    case explore-all-machines True ctx machines hash-map-empty Nil Nil of
+      (explored, explored-list, exp-errs) -> case exp-errs of
+        Cons _ _ -> Err exp-errs
+        Nil ->
+          let reports = build-all-machine-reports ctx explored contracts refinements explored-list in
+          case run-trace-query ctx explored-list trace-query of
+            Err diag -> Err [diag]
+            Ok trace-res -> Ok (reports, trace-res)

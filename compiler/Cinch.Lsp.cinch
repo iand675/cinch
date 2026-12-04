@@ -29,9 +29,9 @@ module Cinch.Lsp where
   import Cinch.Load (LoadedInterface, ImportedValue)
   import Cinch.Parallel (parse-nat-word)
   import Cinch.Parse (parse-program-with-index)
-  import Cinch.ProofGoals (ProofGoalSnapshot, LocatedGoal, GoalStatus, GoalProved, GoalFailed, GoalHole,
+  import Cinch.ProofGoals (ProofGoalSnapshot, LocatedGoal, GoalStatus, GoalProved, GoalTodo, GoalFailed, GoalHole,
                            HypothesisStatus, HypActive, HypInvalidated, HypothesisKind, GoalHypothesis,
-                           GoalSiteKind, SiteTactic, SiteProofHole, SiteValueHole, SiteProofFailure,
+                           GoalSiteKind, SiteTactic, SiteProofTodo, SiteProofHole, SiteValueHole, SiteProofFailure,
                            format-goal-markdown, located-goals-json, json-arr-of, range-json)
   import Cinch.Report (Diagnostic)
   import Cinch.Resolve (resolve-program-with)
@@ -72,6 +72,8 @@ module Cinch.Lsp where
     diag-file :: String
     diag-line :: Nat
     diag-col :: Nat
+    diag-end-line :: Nat
+    diag-end-col :: Nat
     diag-severity :: Nat
     diag-message :: String
 
@@ -498,7 +500,8 @@ module Cinch.Lsp where
   scan-tactic-step-end toks last-tok = case toks of
     [] -> (last-tok, [])
     t : rest ->
-      if is-tok-punct "(" t then
+      if span-line (lt-span t) /= span-line (lt-span last-tok) then (last-tok, toks)
+      else if is-tok-punct "(" t then
         let (end-t, after) = skip-balanced-delim "(" ")" 1 rest t in
         scan-tactic-step-end after end-t
       else if is-tok-punct "[" t then
@@ -567,7 +570,7 @@ module Cinch.Lsp where
                 other ->
                   if is-tok-con "Proof" cur then
                     case after of
-                      d : s : arg : _ | is-tok-punct "." d && is-tok-var "search" s ->
+                      d : s : arg : _ | is-tok-punct "." d && (is-tok-var "search" s || is-tok-var "todo" s) ->
                         let (e2, c2) = tok-end-pos bs arg in
                         (sl, sc, e2, c2)
                       other -> (sl, sc, el, ec)
@@ -791,10 +794,10 @@ module Cinch.Lsp where
 
   diag-from-compiler :: List FileBand -> Diagnostic -> LspDiag
   diag-from-compiler bands d = case unband-span-start (d.span) bands of
-    Some (file, line, col) -> LspDiag file line col 1 (string-concat-all [d.message, " (in ", file, ")"])
+    Some (file, line, col) -> LspDiag file line col line (col + 1) 1 (string-concat-all [d.message, " (in ", file, ")"])
     None ->
       let fallback = case bands of b : _ -> b.band-file; [] -> "" in
-      LspDiag fallback 1 1 1 (d.message)
+      LspDiag fallback 1 1 1 2 1 (d.message)
 
   parse-error-text :: ParseError -> String
   parse-error-text e = case e of
@@ -810,11 +813,35 @@ module Cinch.Lsp where
       let sp = error-span e in
       let msg = parse-error-text e in
       let diag = case unband-span-start sp bands of
-            Some (file, line, col) -> LspDiag file line col 1 (string-concat-all [msg, " (in ", file, ")"])
+            Some (file, line, col) -> LspDiag file line col line (col + 1) 1 (string-concat-all [msg, " (in ", file, ")"])
             None ->
               let fallback = case bands of b : _ -> b.band-file; [] -> "" in
-              LspDiag fallback 1 1 1 msg in
+              LspDiag fallback 1 1 1 2 1 msg in
       diag : diags-from-parse-errors bands rest
+
+  has-error-in-goal :: LocatedGoal -> List LspDiag -> Bool
+  has-error-in-goal g ds = case ds of
+    [] -> False
+    d : rest ->
+      if d.diag-file == g.loc-file && d.diag-severity == 1 && pos-in-goal (d.diag-line) (d.diag-col) g then True
+      else has-error-in-goal g rest
+
+  todo-warnings-from-goals :: List LocatedGoal -> List LspDiag -> List LspDiag
+  todo-warnings-from-goals gs errs = case gs of
+    [] -> []
+    g : rest ->
+      let snap = g.loc-snapshot in
+      case snap.goal-status of
+        GoalTodo reason-opt ->
+          if has-error-in-goal g errs then todo-warnings-from-goals rest errs
+          else
+            let suffix = case reason-opt of
+                  Some r -> string-concat-all [" (", r, ")"]
+                  None -> "" in
+            let msg = string-concat-all ["unfinished proof (`by todo`): `", snap.goal-prop, "`", suffix, " is assumed, not proved (in ", g.loc-file, ")"] in
+            let diag = LspDiag (g.loc-file) (g.loc-start-line) (g.loc-start-col) (g.loc-end-line) (g.loc-end-col) 2 msg in
+            diag : todo-warnings-from-goals rest errs
+        other -> todo-warnings-from-goals rest errs
 
   reanalyze :: LspState -> LspState
   reanalyze st =
@@ -844,8 +871,9 @@ module Cinch.Lsp where
                 let raw-diags = case res-errs of
                       _ : _ -> explain-expansion-errors expanded res-errs
                       [] -> explain-expansion-errors expanded (elab.errors) in
-                let diags = map (diag-from-compiler bands) raw-diags in
+                let err-diags = map (diag-from-compiler bands) raw-diags in
                 let goals = sort-by compare-located-goal (unband-goals bands (elaboration-proof-goals elab)) in
+                let diags = err-diags <> todo-warnings-from-goals goals err-diags in
                 let schemes = index-checked-schemes (elaboration-all-bindings elab) base-schemes in
                 LspState (st.lsp-root-uri) (st.lsp-root-path) ifaces (st.lsp-explicit-ifaces) docs diags goals defs schemes (st.lsp-shutdown)
 
@@ -1180,7 +1208,7 @@ module Cinch.Lsp where
 
   diag-json :: LspDiag -> Json
   diag-json d =
-    JObj "range" (range-json (d.diag-line) (d.diag-col) (d.diag-line) (d.diag-col + 1))
+    JObj "range" (range-json (d.diag-line) (d.diag-col) (d.diag-end-line) (d.diag-end-col))
       (JObj "severity" (JNum (nat-to-int (d.diag-severity)))
         (JObj "message" (JStr (d.diag-message))
           (JObj "source" (JStr "cinch") JObjEnd)))

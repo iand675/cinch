@@ -118,6 +118,7 @@ module Cinch.TotalSemantics where
   total-boolean-negation function = case total-parameters function of
     [input] -> input == "Bool" && total-result function == "Bool" && (case expanded function of
       Some (ExpandedUnary op argument) -> op == "BoolNot" && is-local 0 argument
+      Some (ExpandedIf argument (ExpandedBool False) (ExpandedBool True)) -> is-local 0 argument
       other -> False)
     other -> False
 

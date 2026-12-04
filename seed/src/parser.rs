@@ -3383,7 +3383,7 @@ impl<'a> Parser<'a> {
             return false;
         };
         match &next.tok {
-            Tok::VarId(_) | Tok::ConId(_) => true,
+            Tok::VarId(_) | Tok::ConId(_) | Tok::Rewrite => true,
             Tok::LBrace if !next.virtual_ => true,
             _ => false,
         }
@@ -3392,8 +3392,111 @@ impl<'a> Parser<'a> {
     fn is_builtin_tactic_name(name: &str) -> bool {
         matches!(
             name,
-            "assumption" | "linear" | "refl" | "decide" | "omega" | "simp" | "grind" | "bv_decide"
+            "assumption"
+                | "linear"
+                | "refl"
+                | "decide"
+                | "omega"
+                | "simp"
+                | "grind"
+                | "bv_decide"
+                | "split"
         )
+    }
+
+    fn parse_tactic_lemma_list(tokens: &[Token], tactic: &str, span: Span) -> Result<Vec<String>> {
+        if tokens.len() < 2
+            || !matches!(tokens.first().map(|t| &t.tok), Some(Tok::LBracket))
+            || !matches!(tokens.last().map(|t| &t.tok), Some(Tok::RBracket))
+        {
+            return Err(Error::at(
+                span,
+                format!("`by {tactic}` expects a bracketed lemma list `[h1, h2, ...]`"),
+            ));
+        }
+        let inner = &tokens[1..tokens.len() - 1];
+        let mut items: Vec<String> = Vec::new();
+        let mut idx = 0usize;
+        while idx < inner.len() {
+            let mut rev = false;
+            if matches!(inner[idx].tok, Tok::LArrow) {
+                rev = true;
+                idx += 1;
+            }
+            if idx >= inner.len() {
+                return Err(Error::at(
+                    span,
+                    format!("expected a lemma or hypothesis name after `<-` in `by {tactic} [...]`"),
+                ));
+            }
+            let mut name_parts: Vec<String> = Vec::new();
+            match &inner[idx].tok {
+                Tok::VarId(s) => {
+                    name_parts.push(s.clone());
+                    idx += 1;
+                }
+                Tok::ConId(s) => {
+                    name_parts.push(s.clone());
+                    idx += 1;
+                    while idx + 1 < inner.len() && matches!(inner[idx].tok, Tok::Dot) {
+                        match &inner[idx + 1].tok {
+                            Tok::ConId(seg) => {
+                                name_parts.push(seg.clone());
+                                idx += 2;
+                            }
+                            Tok::VarId(v) => {
+                                name_parts.push(v.clone());
+                                idx += 2;
+                                break;
+                            }
+                            _ => {
+                                return Err(Error::at(
+                                    inner[idx + 1].span,
+                                    format!("expected a qualified lemma name inside `by {tactic} [...]`"),
+                                ));
+                            }
+                        }
+                    }
+                    if name_parts.len() < 2 {
+                        return Err(Error::at(
+                            inner[idx - 1].span,
+                            format!("expected a lemma or hypothesis name inside `by {tactic} [...]`"),
+                        ));
+                    }
+                }
+                _ => {
+                    return Err(Error::at(
+                        inner[idx].span,
+                        format!("expected a lemma or hypothesis name (or `<- name`) inside `by {tactic} [...]`"),
+                    ));
+                }
+            }
+            let full = name_parts.join(".");
+            items.push(if rev { format!("<-{full}") } else { full });
+            if idx < inner.len() {
+                if matches!(inner[idx].tok, Tok::Comma) {
+                    idx += 1;
+                    if idx >= inner.len() {
+                        return Err(Error::at(
+                            inner[idx - 1].span,
+                            format!("unexpected trailing comma in `by {tactic} [...]`"),
+                        ));
+                    }
+                } else {
+                    return Err(Error::at(
+                        inner[idx].span,
+                        format!("expected `,` or `]` inside `by {tactic} [...]`"),
+                    ));
+                }
+            }
+        }
+        if tactic == "rw" && items.is_empty() {
+            return Err(Error::at(
+                span,
+                "`by rw` requires at least one lemma or hypothesis in `[...]`",
+            ));
+        }
+        Ok(items)
     }
 
     fn starts_tactic_arg_atom(&self) -> bool {
@@ -3431,21 +3534,73 @@ impl<'a> Parser<'a> {
         Ok(out)
     }
 
-    /// `by <tactic>` / `by <t1> <|> <t2>` / `by { <t1>; <t2>; ... }`:
-    /// First-class identifier-based tactic syntax (no strings). Built-in tactics
-    /// (`assumption`, `linear`, `refl`, `decide`, `omega`, `simp`, `grind`) lower
-    /// directly to `Proof.search`; pluggable user/library tactics lower to
-    /// macro calls `t!(args...)` composed via `Proof.orElse`, with every emitted
-    /// proof term independently checked by the trusted kernel.
-    fn parse_by_tactic(&mut self) -> Result<Term> {
-        enum TacticStep {
-            BuiltIn(String, Span),
-            Todo(String, Span),
-            Macro { path: VarPath, arg_groups: Vec<Vec<Token>>, span: Span },
+    /// Parse `[item1, <- item2, ...]` for `by simp [...]` / `by rewrite [...]` / `by rw [...]`.
+    fn parse_by_lemma_list(&mut self) -> Result<Vec<Term>> {
+        self.expect(&Tok::LBracket, "`[` starting tactic lemma list")?;
+        let mut items = Vec::new();
+        if !self.at(&Tok::RBracket) {
+            loop {
+                let item_span = self.peek().span;
+                let rev = if self.at(&Tok::LArrow) {
+                    self.bump();
+                    true
+                } else {
+                    false
+                };
+                let expr = self.parse_term()?;
+                if rev {
+                    items.push(Term::App(
+                        Box::new(Term::Var(VarPath {
+                            quals: vec![Name::new("Proof", item_span)],
+                            name: Name::new("rev", item_span),
+                        })),
+                        vec![expr],
+                        item_span,
+                    ));
+                } else {
+                    items.push(expr);
+                }
+                if self.at(&Tok::Comma) {
+                    self.bump();
+                    if self.at(&Tok::RBracket) {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
         }
+        self.expect(&Tok::RBracket, "`]` closing tactic lemma list")?;
+        Ok(items)
+    }
 
+    /// `by <tactic>` / `by <t1> <|> <t2>` / `by { <t1>; <t2>; ... }` /
+    /// `by simp [l1, <- l2]` / `by rewrite [l1, <- l2] in <tactic>`:
+    /// First-class identifier-based tactic syntax (no strings). Built-in tactics
+    /// (`assumption`, `linear`, `refl`, `decide`, `omega`, `simp`, `grind`,
+    /// `bv_decide`) lower directly to `Proof.search`; rewrite/simplification
+    /// plans lower to `Proof.simp` / `Proof.rewriteIn`; pluggable user/library
+    /// tactics lower to macro calls `t!(args...)` composed via `Proof.orElse`,
+    /// with every emitted proof term independently checked by the trusted kernel.
+    fn parse_by_tactic(&mut self) -> Result<Term> {
         let by_span = self.peek().span;
         self.bump(); // consume `by`
+        self.parse_by_tactic_body(by_span, true)
+    }
+
+    fn parse_by_tactic_body(&mut self, by_span: Span, allow_alt: bool) -> Result<Term> {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum StepSep {
+            None,
+            Seq,
+            Alt,
+        }
+        enum TacticStep {
+            BuiltIn(String, Span, StepSep),
+            Todo(String, Span),
+            Term(Term),
+            Macro { path: VarPath, arg_groups: Vec<Vec<Token>>, span: Span },
+        }
 
         let in_braces = matches!(self.peek_tok(), Tok::LBrace) && !self.peek().virtual_;
         if in_braces {
@@ -3462,6 +3617,10 @@ impl<'a> Parser<'a> {
                 Tok::VarId(s) => {
                     self.bump();
                     VarPath { quals: Vec::new(), name: Name::new(s, step_span) }
+                }
+                Tok::Rewrite => {
+                    self.bump();
+                    VarPath { quals: Vec::new(), name: Name::new("rewrite", step_span) }
                 }
                 Tok::ConId(_) => {
                     let cpath = self.parse_con_path()?;
@@ -3489,12 +3648,48 @@ impl<'a> Parser<'a> {
                 }
             };
 
+            let args_start = self.pos;
             let mut arg_groups: Vec<Vec<Token>> = Vec::new();
             while self.starts_tactic_arg_atom() {
                 arg_groups.push(self.parse_tactic_arg_tokens()?);
             }
-
-            if path.quals.is_empty() && path.name.text == "todo" {
+            let is_rewrite = path.quals.is_empty() && path.name.text == "rewrite";
+            let is_simp_or_rw = path.quals.is_empty()
+                && matches!(path.name.text.as_str(), "simp" | "rw");
+            let named_items = if is_simp_or_rw && arg_groups.len() == 1
+                && matches!(arg_groups[0].first().map(|t| &t.tok), Some(Tok::LBracket))
+            {
+                Some(Self::parse_tactic_lemma_list(&arg_groups[0], &path.name.text, step_span))
+            } else {
+                None
+            };
+            let has_pipe = matches!(self.peek_tok(), Tok::Op(op) if op == "|>")
+                || self.at(&Tok::Then);
+            if is_rewrite || (is_simp_or_rw && (has_pipe || matches!(&named_items, Some(Err(_))))) {
+                self.pos = args_start;
+                let mode = if path.name.text == "simp" { "simp" } else { "rewrite" };
+                let lemmas = self.parse_by_lemma_list()?;
+                let has_pipe = matches!(self.peek_tok(), Tok::Op(op) if op == "|>") || self.at(&Tok::Then);
+                let mut args = Vec::with_capacity(lemmas.len() + if has_pipe { 2 } else { 1 });
+                args.push(Term::Str(mode.to_string(), step_span));
+                let operation = if has_pipe {
+                    self.bump();
+                    let cont_span = self.peek().span;
+                    args.push(self.parse_by_tactic_body(cont_span, false)?);
+                    "rewriteIn"
+                } else {
+                    "simp"
+                };
+                args.extend(lemmas);
+                steps.push(TacticStep::Term(Term::App(
+                    Box::new(Term::Var(VarPath {
+                        quals: vec![Name::new("Proof", step_span)],
+                        name: Name::new(operation, step_span),
+                    })),
+                    args,
+                    step_span,
+                )));
+            } else if path.quals.is_empty() && path.name.text == "todo" {
                 if arg_groups.is_empty() {
                     steps.push(TacticStep::Todo(String::new(), step_span));
                 } else if arg_groups.len() == 1
@@ -3504,22 +3699,40 @@ impl<'a> Parser<'a> {
                     let Tok::StrLit(reason) = arg_groups[0][0].tok.clone() else { unreachable!() };
                     steps.push(TacticStep::Todo(reason, step_span));
                 } else {
-                    return Err(Error::at(
-                        step_span,
-                        "`by todo` takes an optional string reason (e.g. `by todo` or `by todo \"reason\"`)",
-                    ));
+                    return Err(Error::at(step_span, "`by todo` takes an optional string reason"));
                 }
-            } else if path.quals.is_empty()
-                && arg_groups.is_empty()
+            } else if is_simp_or_rw {
+                let name = if path.name.text == "simp" && arg_groups.is_empty() {
+                    "simp".to_string()
+                } else if let Some(items) = named_items {
+                    let items = items?;
+                    if path.name.text == "simp" && items.is_empty() {
+                        "simp".to_string()
+                    } else {
+                        format!("{}[{}]", path.name.text, items.join(","))
+                    }
+                } else {
+                    return Err(Error::at(step_span, "`simp`/`rw` expects a bracketed lemma list"));
+                };
+                steps.push(TacticStep::BuiltIn(name, step_span, StepSep::None));
+            } else if path.quals.is_empty() && path.name.text == "split" {
+                if !arg_groups.is_empty() {
+                    return Err(Error::at(step_span, "`by split` takes no arguments"));
+                }
+                steps.push(TacticStep::BuiltIn("split".to_string(), step_span, StepSep::None));
+            } else if path.quals.is_empty() && arg_groups.is_empty()
                 && Self::is_builtin_tactic_name(&path.name.text)
             {
-                steps.push(TacticStep::BuiltIn(path.name.text, step_span));
+                steps.push(TacticStep::BuiltIn(path.name.text, step_span, StepSep::None));
             } else {
                 steps.push(TacticStep::Macro { path, arg_groups, span: step_span });
             }
 
-            let is_alt_op = matches!(self.peek_tok(), Tok::Op(op) if op == "<|>");
+            let is_alt_op = (allow_alt || in_braces) && matches!(self.peek_tok(), Tok::Op(op) if op == "<|>");
             let is_brace_sep = in_braces && matches!(self.peek_tok(), Tok::Semicolon) && !self.peek().virtual_;
+            if let Some(TacticStep::BuiltIn(_, _, sep)) = steps.last_mut() {
+                *sep = if is_alt_op { StepSep::Alt } else if is_brace_sep { StepSep::Seq } else { StepSep::None };
+            }
             if is_alt_op || is_brace_sep {
                 self.bump();
                 if in_braces && matches!(self.peek_tok(), Tok::RBrace) && !self.peek().virtual_ {
@@ -3537,13 +3750,17 @@ impl<'a> Parser<'a> {
             return Err(Error::at(by_span, "`by` requires at least one tactic step"));
         }
 
-        let make_search = |names: &[String], sp: Span| -> Term {
+        let make_search = |names: &[String], sep: &str, sp: Span| -> Term {
+            let sep = if names.iter().any(|name|
+                name == "simp" || name.starts_with("simp[")
+                    || name.starts_with("rw[") || name == "split"
+            ) { sep } else { " " };
             Term::App(
                 Box::new(Term::Var(VarPath {
                     quals: vec![Name::new("Proof", sp)],
                     name: Name::new("search", sp),
                 })),
-                vec![Term::Str(names.join(" "), sp)],
+                vec![Term::Str(names.join(sep), sp)],
                 sp,
             )
         };
@@ -3568,29 +3785,41 @@ impl<'a> Parser<'a> {
             )
         };
 
-        // Group consecutive built-in tactics into compact `Proof.search` plans,
-        // and lower pluggable macro tactics to `path!(arg1, arg2, ...)`.
+        // Group consecutive `;`-separated built-in tactics into sequential
+        // `Proof.search "s1; s2; ..."` plans; `<|>` always composes via
+        // `Proof.orElse` (fallback); pluggable macros lower to `path!(args...)`.
         let mut terms: Vec<Term> = Vec::new();
         let mut pending_builtins: Vec<String> = Vec::new();
         let mut pending_span = by_span;
         for step in steps {
             match step {
-                TacticStep::BuiltIn(name, sp) => {
+                TacticStep::BuiltIn(name, sp, sep_after) => {
                     if pending_builtins.is_empty() {
                         pending_span = sp;
                     }
                     pending_builtins.push(name);
+                    if sep_after == StepSep::Alt {
+                        terms.push(make_search(&pending_builtins, "; ", pending_span));
+                        pending_builtins.clear();
+                    }
                 }
                 TacticStep::Todo(reason, sp) => {
                     if !pending_builtins.is_empty() {
-                        terms.push(make_search(&pending_builtins, pending_span));
+                        terms.push(make_search(&pending_builtins, "; ", pending_span));
                         pending_builtins.clear();
                     }
                     terms.push(make_todo(reason, sp));
                 }
+                TacticStep::Term(t) => {
+                    if !pending_builtins.is_empty() {
+                        terms.push(make_search(&pending_builtins, "; ", pending_span));
+                        pending_builtins.clear();
+                    }
+                    terms.push(t);
+                }
                 TacticStep::Macro { path, arg_groups, span } => {
                     if !pending_builtins.is_empty() {
-                        terms.push(make_search(&pending_builtins, pending_span));
+                        terms.push(make_search(&pending_builtins, "; ", pending_span));
                         pending_builtins.clear();
                     }
                     let mut tokens = Vec::new();
@@ -3617,7 +3846,7 @@ impl<'a> Parser<'a> {
             }
         }
         if !pending_builtins.is_empty() {
-            terms.push(make_search(&pending_builtins, pending_span));
+            terms.push(make_search(&pending_builtins, "; ", pending_span));
         }
 
         let mut iter = terms.into_iter().rev();

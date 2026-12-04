@@ -371,6 +371,19 @@ pub(crate) fn mul_add_small(v: &mut Vec<u32>, m: u32, add: u32) {
 
 /// `(u / v, u % v)` for normalized magnitudes with non-empty `v`.
 pub(crate) fn div_rem_limbs(u: &[u32], v: &[u32]) -> (Vec<u32>, Vec<u32>) {
+    divide_limbs::<true>(u, v)
+}
+
+/// `u % v` for normalized magnitudes with non-empty `v`.
+pub(crate) fn rem_limbs(u: &[u32], v: &[u32]) -> Vec<u32> {
+    divide_limbs::<false>(u, v).1
+}
+
+// Euclidean GCD needs only successive remainders. Keep Knuth's quotient
+// digit estimates for reducing the dividend, and omit the quotient buffer
+// when the caller does not need it. See Slotin's account of the GCD loop:
+// https://en.algorithmica.org/hpc/algorithms/gcd/
+fn divide_limbs<const KEEP_QUOTIENT: bool>(u: &[u32], v: &[u32]) -> (Vec<u32>, Vec<u32>) {
     debug_assert!(!v.is_empty());
     if cmp_limbs(u, v) == Ordering::Less {
         return (Vec::new(), u.to_vec());
@@ -400,7 +413,11 @@ pub(crate) fn div_rem_limbs(u: &[u32], v: &[u32]) -> (Vec<u32>, Vec<u32>) {
     un[m] = ((u[m - 1] as u64) >> (32 - s)) as u32;
     debug_assert!(vn[n - 1] >= (1 << 31));
 
-    let mut q = vec![0u32; m - n + 1];
+    let mut q = if KEEP_QUOTIENT {
+        vec![0u32; m - n + 1]
+    } else {
+        Vec::new()
+    };
     for j in (0..=(m - n)).rev() {
         let top = ((un[j + n] as u64) << 32) | (un[j + n - 1] as u64);
         // Estimate the quotient digit (D4). When the leading remainder limb
@@ -439,11 +456,10 @@ pub(crate) fn div_rem_limbs(u: &[u32], v: &[u32]) -> (Vec<u32>, Vec<u32>) {
         let t = (un[j + n] as i64) - k;
         un[j + n] = t as u32;
 
-        let mut qj = qhat as u32;
-        if t < 0 {
+        let overestimated = t < 0;
+        if overestimated {
             // The estimate was one too large: give one divisor back.
-            debug_assert!(qj > 0);
-            qj -= 1;
+            debug_assert!(qhat > 0);
             let mut c: u64 = 0;
             for i in 0..n {
                 let t2 = (un[i + j] as u64) + (vn[i] as u64) + c;
@@ -452,7 +468,9 @@ pub(crate) fn div_rem_limbs(u: &[u32], v: &[u32]) -> (Vec<u32>, Vec<u32>) {
             }
             un[j + n] = ((un[j + n] as u64) + c) as u32;
         }
-        q[j] = qj;
+        if KEEP_QUOTIENT {
+            q[j] = qhat as u32 - u32::from(overestimated);
+        }
     }
     debug_assert_eq!(un[n], 0, "remainder must fit in n limbs");
 
@@ -462,7 +480,9 @@ pub(crate) fn div_rem_limbs(u: &[u32], v: &[u32]) -> (Vec<u32>, Vec<u32>) {
         r[i] = (((un[i] as u64) >> s) | ((un[i + 1] as u64) << (32 - s))) as u32;
     }
     r[n - 1] = ((un[n - 1] as u64) >> s) as u32;
-    normalize(&mut q);
+    if KEEP_QUOTIENT {
+        normalize(&mut q);
+    }
     normalize(&mut r);
     (q, r)
 }
@@ -618,6 +638,7 @@ mod tests {
         let (q, r) = div_rem_limbs(&u, &v);
         assert_eq!(q, vec![0xFFFF_FFFF, 0x1], "quotient 2^33 - 1");
         assert_eq!(r, vec![0x0, 0x8000_0000], "remainder 2^63");
+        assert_eq!(rem_limbs(&u, &v), r);
         assert_eq!(add_limbs(&mul_limbs(&q, &v), &r), u);
         assert_eq!(cmp_limbs(&r, &v), Ordering::Less);
     }
@@ -633,6 +654,7 @@ mod tests {
         let (q, r) = div_rem_limbs(&u, &v);
         assert_eq!(q, vec![1], "quotient 1");
         assert_eq!(r, vec![0xFFFF_FFFE, 0x0, 0x8000_0000], "remainder v - 1");
+        assert_eq!(rem_limbs(&u, &v), r);
         assert_eq!(add_limbs(&mul_limbs(&q, &v), &r), u);
         assert_eq!(cmp_limbs(&r, &v), Ordering::Less);
     }
@@ -684,6 +706,10 @@ mod tests {
             let (eq, er) = binary_div_rem(&u, &v);
             assert_eq!(q, eq, "quotient for {:x?} / {:x?}", u, v);
             assert_eq!(r, er, "remainder for {:x?} / {:x?}", u, v);
+            assert_eq!(
+                rem_limbs(&u, &v), er,
+                "remainder-only for {:x?} / {:x?}", u, v
+            );
         }
     }
 

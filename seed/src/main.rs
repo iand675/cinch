@@ -33,6 +33,8 @@ usage:
                                    (alias: `cinch upgrade`)
   cinch watch check|build|run|serve|query ...
                                    Watchman-class file watcher and compiler reload-on-save
+  cinch mutate [--verify | --tests] [--fn <name>] [--mutators <a,b>] [--json] <file.cinch>
+                                   run compiler-driven mutation testing over proofs, models, and tests
   cinch doc extract <file.cinch> [--iface <cinchif>] [--legacy] [--out <json>]
   cinch doc render <file.cinch> [--iface <cinchif>] [--legacy] [--plain] [--out <markdown>]
   cinch doc html <root> [--out-dir <dir>] [--iface-dir <dir>] [--legacy] [--title <text>]
@@ -152,6 +154,7 @@ fn main() {
         Some("model") => exit(cinch::model_cli::cli(&args[1..])),
         Some("hotpatch") | Some("upgrade") => exit(cinch::hotpatch_cli::cli(&args[1..])),
         Some("watch") => exit(cinch::watch_cli::cli(&args[1..])),
+        Some("mutate") => exit(cinch::mutate::cli(&args[1..])),
         Some("cxx") => exit(cinch::cxx::cli(&args[1..])),
         Some("doc") => exit(cinch::cinchdoc::cli(&args[1..])),
         Some("repl") => {

@@ -996,12 +996,11 @@ unsafe fn dispose(p: *mut u8, h: u64, debug: bool, local: Option<&crate::small::
     }
 }
 
-/// Dispose a test collector's unreachable block after every counted pointer edge was detached.
+/// Dispose an unreachable block after every counted pointer edge was detached.
 ///
 /// # Safety
 /// The block has no external owner, no later access is possible, and its original
 /// header is intact; outgoing live edges have already been released exactly once.
-#[cfg(test)]
 pub(crate) unsafe fn dispose_detached(p: *mut u8, h: u64) {
     unsafe { dispose(p, h, crate::heap::rc_debug(), crate::small::local()) };
 }

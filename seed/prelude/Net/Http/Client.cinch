@@ -92,10 +92,10 @@ module Net.Http.Client where
   export ClientIpAddr, client-ip-v4, client-ip-v6, client-ip-is-v6, client-ip-eq, client-ip-is-blocked
   export http-client-parse-resolved-addrs, http-client-resolve-addr, http-client-resolve-ipv4
 
-  -- TLS 1.3 + ALPN + Net.Tls.Fast hardware record offload & pooled HTTPS / URL fetch
+  -- TLS 1.3 / safe-subset TLS 1.2 + ALPN + Net.Tls.Fast hardware record offload & pooled HTTPS / URL fetch
   export ClientTlsStats, client-tls-stats-zero, http-client-tls-stats
   export ClientTlsConn, http-client-tls-valid, http-client-tls-fd, http-client-tls-fast-conn
-  export http-client-tls-alpn-proto, http-client-tls-alpn-name, http-client-tls-suite, http-client-tls-peer-eof
+  export http-client-tls-alpn-proto, http-client-tls-alpn-name, http-client-tls-suite, http-client-tls-version, http-client-tls-peer-eof
   export http-client-tls-connect, http-client-tls-connect-coop
   export http-client-tls-connect-addr, http-client-tls-connect-addr-coop
   export http-client-tls-send-record-dma, http-client-tls-recv-record-dma, http-client-tls-close
@@ -111,6 +111,7 @@ module Net.Http.Client where
   export http-client-config-with-timeouts, http-client-config-with-decompress
   export http-client-config-with-pool, http-client-config-with-limits
   export http-client-config-with-alt-svc-h3, http-client-config-with-alpn-h2
+  export http-client-config-with-tls-versions, http-client-config-tls-versions
   export ClientStats, client-stats-zero
   export HttpClient, http-client-new, http-client-destroy
   export http-client-valid, http-client-stats, http-client-pool, http-client-config
@@ -406,7 +407,9 @@ module Net.Http.Client where
   client-err-dns-failed = 22
 
   -- | Unified HTTP client configuration composing all security/resilience
-  -- policies from `Net.Http.Client.Policy` and pool/protocol limits.
+  -- policies from `Net.Http.Client.Policy`, pool/protocol limits, and
+  -- ordered `tls-versions` (default `[Tls13, Tls12]` — TLS 1.3 preferred,
+  -- safe-subset TLS 1.2 fallback enabled by default).
   record HttpClientConfig where
     hc-cfg-proto-mode :: U8
     hc-cfg-redirect :: RedirectPolicy
@@ -422,6 +425,7 @@ module Net.Http.Client where
     hc-cfg-max-interim-responses :: U8
     hc-cfg-enable-alt-svc-h3 :: U8
     hc-cfg-alpn-h2-enabled :: U8
+    tls-versions :: List TlsVersion
 
   -- | Production-safe default client configuration:
   -- `ClientProtoAuto`, safe redirects (max 10 hops, no HTTPS downgrade,
@@ -429,7 +433,8 @@ module Net.Http.Client where
   -- idempotent-only retries (max 3), 5s/5s/10s/30s/60s timeouts,
   -- 16 MiB / 100x decompression guard, 16 conns/host, 64 idle conns,
   -- 30s idle TTL, 16 KiB header cap, 16 MiB body cap, max 8 1xx responses,
-  -- `Alt-Svc` H3 discovery and ALPN `h2` enabled.
+  -- `Alt-Svc` H3 discovery and ALPN `h2` enabled, and `[Tls13, Tls12]`
+  -- (TLS 1.3 preferred with safe-subset TLS 1.2 fallback).
   http-client-config-default :: Unit -> HttpClientConfig
   http-client-config-default _ =
     HttpClientConfig
@@ -447,74 +452,88 @@ module Net.Http.Client where
       8
       1
       1
+      [Tls13, Tls12]
 
   http-client-config-with-proto :: U8 -> HttpClientConfig -> HttpClientConfig
   http-client-config-with-proto m c =
     HttpClientConfig m c.hc-cfg-redirect c.hc-cfg-ssrf c.hc-cfg-retry c.hc-cfg-timeouts
       c.hc-cfg-decompress c.hc-cfg-max-conns-per-host c.hc-cfg-max-idle-conns
       c.hc-cfg-idle-ttl-ns c.hc-cfg-max-header-bytes c.hc-cfg-max-body-bytes
-      c.hc-cfg-max-interim-responses c.hc-cfg-enable-alt-svc-h3 c.hc-cfg-alpn-h2-enabled
+      c.hc-cfg-max-interim-responses c.hc-cfg-enable-alt-svc-h3 c.hc-cfg-alpn-h2-enabled c.tls-versions
 
   http-client-config-with-redirect :: RedirectPolicy -> HttpClientConfig -> HttpClientConfig
   http-client-config-with-redirect rp c =
     HttpClientConfig c.hc-cfg-proto-mode rp c.hc-cfg-ssrf c.hc-cfg-retry c.hc-cfg-timeouts
       c.hc-cfg-decompress c.hc-cfg-max-conns-per-host c.hc-cfg-max-idle-conns
       c.hc-cfg-idle-ttl-ns c.hc-cfg-max-header-bytes c.hc-cfg-max-body-bytes
-      c.hc-cfg-max-interim-responses c.hc-cfg-enable-alt-svc-h3 c.hc-cfg-alpn-h2-enabled
+      c.hc-cfg-max-interim-responses c.hc-cfg-enable-alt-svc-h3 c.hc-cfg-alpn-h2-enabled c.tls-versions
 
   http-client-config-with-ssrf :: SsrfPolicy -> HttpClientConfig -> HttpClientConfig
   http-client-config-with-ssrf sp c =
     HttpClientConfig c.hc-cfg-proto-mode c.hc-cfg-redirect sp c.hc-cfg-retry c.hc-cfg-timeouts
       c.hc-cfg-decompress c.hc-cfg-max-conns-per-host c.hc-cfg-max-idle-conns
       c.hc-cfg-idle-ttl-ns c.hc-cfg-max-header-bytes c.hc-cfg-max-body-bytes
-      c.hc-cfg-max-interim-responses c.hc-cfg-enable-alt-svc-h3 c.hc-cfg-alpn-h2-enabled
+      c.hc-cfg-max-interim-responses c.hc-cfg-enable-alt-svc-h3 c.hc-cfg-alpn-h2-enabled c.tls-versions
 
   http-client-config-with-retry :: RetryPolicy -> HttpClientConfig -> HttpClientConfig
   http-client-config-with-retry rt c =
     HttpClientConfig c.hc-cfg-proto-mode c.hc-cfg-redirect c.hc-cfg-ssrf rt c.hc-cfg-timeouts
       c.hc-cfg-decompress c.hc-cfg-max-conns-per-host c.hc-cfg-max-idle-conns
       c.hc-cfg-idle-ttl-ns c.hc-cfg-max-header-bytes c.hc-cfg-max-body-bytes
-      c.hc-cfg-max-interim-responses c.hc-cfg-enable-alt-svc-h3 c.hc-cfg-alpn-h2-enabled
+      c.hc-cfg-max-interim-responses c.hc-cfg-enable-alt-svc-h3 c.hc-cfg-alpn-h2-enabled c.tls-versions
 
   http-client-config-with-timeouts :: ClientTimeouts -> HttpClientConfig -> HttpClientConfig
   http-client-config-with-timeouts tm c =
     HttpClientConfig c.hc-cfg-proto-mode c.hc-cfg-redirect c.hc-cfg-ssrf c.hc-cfg-retry tm
       c.hc-cfg-decompress c.hc-cfg-max-conns-per-host c.hc-cfg-max-idle-conns
       c.hc-cfg-idle-ttl-ns c.hc-cfg-max-header-bytes c.hc-cfg-max-body-bytes
-      c.hc-cfg-max-interim-responses c.hc-cfg-enable-alt-svc-h3 c.hc-cfg-alpn-h2-enabled
+      c.hc-cfg-max-interim-responses c.hc-cfg-enable-alt-svc-h3 c.hc-cfg-alpn-h2-enabled c.tls-versions
 
   http-client-config-with-decompress :: DecompressPolicy -> HttpClientConfig -> HttpClientConfig
   http-client-config-with-decompress dp c =
     HttpClientConfig c.hc-cfg-proto-mode c.hc-cfg-redirect c.hc-cfg-ssrf c.hc-cfg-retry c.hc-cfg-timeouts
       dp c.hc-cfg-max-conns-per-host c.hc-cfg-max-idle-conns
       c.hc-cfg-idle-ttl-ns c.hc-cfg-max-header-bytes c.hc-cfg-max-body-bytes
-      c.hc-cfg-max-interim-responses c.hc-cfg-enable-alt-svc-h3 c.hc-cfg-alpn-h2-enabled
+      c.hc-cfg-max-interim-responses c.hc-cfg-enable-alt-svc-h3 c.hc-cfg-alpn-h2-enabled c.tls-versions
 
   http-client-config-with-pool :: U32 -> U32 -> U64 -> HttpClientConfig -> HttpClientConfig
   http-client-config-with-pool max-per-host max-idle ttl-ns c =
     HttpClientConfig c.hc-cfg-proto-mode c.hc-cfg-redirect c.hc-cfg-ssrf c.hc-cfg-retry c.hc-cfg-timeouts
       c.hc-cfg-decompress max-per-host max-idle ttl-ns c.hc-cfg-max-header-bytes c.hc-cfg-max-body-bytes
-      c.hc-cfg-max-interim-responses c.hc-cfg-enable-alt-svc-h3 c.hc-cfg-alpn-h2-enabled
+      c.hc-cfg-max-interim-responses c.hc-cfg-enable-alt-svc-h3 c.hc-cfg-alpn-h2-enabled c.tls-versions
 
   http-client-config-with-limits :: U32 -> U64 -> U8 -> HttpClientConfig -> HttpClientConfig
   http-client-config-with-limits max-hdr max-body max-interim c =
     HttpClientConfig c.hc-cfg-proto-mode c.hc-cfg-redirect c.hc-cfg-ssrf c.hc-cfg-retry c.hc-cfg-timeouts
       c.hc-cfg-decompress c.hc-cfg-max-conns-per-host c.hc-cfg-max-idle-conns c.hc-cfg-idle-ttl-ns
-      max-hdr max-body max-interim c.hc-cfg-enable-alt-svc-h3 c.hc-cfg-alpn-h2-enabled
+      max-hdr max-body max-interim c.hc-cfg-enable-alt-svc-h3 c.hc-cfg-alpn-h2-enabled c.tls-versions
 
   http-client-config-with-alt-svc-h3 :: Bool -> HttpClientConfig -> HttpClientConfig
   http-client-config-with-alt-svc-h3 en c =
     HttpClientConfig c.hc-cfg-proto-mode c.hc-cfg-redirect c.hc-cfg-ssrf c.hc-cfg-retry c.hc-cfg-timeouts
       c.hc-cfg-decompress c.hc-cfg-max-conns-per-host c.hc-cfg-max-idle-conns c.hc-cfg-idle-ttl-ns
       c.hc-cfg-max-header-bytes c.hc-cfg-max-body-bytes c.hc-cfg-max-interim-responses
-      (if en then 1 else 0) c.hc-cfg-alpn-h2-enabled
+      (if en then 1 else 0) c.hc-cfg-alpn-h2-enabled c.tls-versions
 
   http-client-config-with-alpn-h2 :: Bool -> HttpClientConfig -> HttpClientConfig
   http-client-config-with-alpn-h2 en c =
     HttpClientConfig c.hc-cfg-proto-mode c.hc-cfg-redirect c.hc-cfg-ssrf c.hc-cfg-retry c.hc-cfg-timeouts
       c.hc-cfg-decompress c.hc-cfg-max-conns-per-host c.hc-cfg-max-idle-conns c.hc-cfg-idle-ttl-ns
       c.hc-cfg-max-header-bytes c.hc-cfg-max-body-bytes c.hc-cfg-max-interim-responses
-      c.hc-cfg-enable-alt-svc-h3 (if en then 1 else 0)
+      c.hc-cfg-enable-alt-svc-h3 (if en then 1 else 0) c.tls-versions
+
+  -- | Override the ordered list of allowed TLS protocol versions on `HttpClientConfig`
+  -- (default `[Tls13, Tls12]`; pass `[Tls13]` to disable safe-subset TLS 1.2 fallback).
+  http-client-config-with-tls-versions :: HttpClientConfig -> List TlsVersion -> HttpClientConfig
+  http-client-config-with-tls-versions c vers =
+    HttpClientConfig c.hc-cfg-proto-mode c.hc-cfg-redirect c.hc-cfg-ssrf c.hc-cfg-retry c.hc-cfg-timeouts
+      c.hc-cfg-decompress c.hc-cfg-max-conns-per-host c.hc-cfg-max-idle-conns c.hc-cfg-idle-ttl-ns
+      c.hc-cfg-max-header-bytes c.hc-cfg-max-body-bytes c.hc-cfg-max-interim-responses
+      c.hc-cfg-enable-alt-svc-h3 c.hc-cfg-alpn-h2-enabled vers
+
+  -- | Read the configured ordered list of allowed TLS protocol versions from `HttpClientConfig`.
+  http-client-config-tls-versions :: HttpClientConfig -> List TlsVersion
+  http-client-config-tls-versions c = c.tls-versions
 
   -- | Unified HTTP client telemetry snapshot (104B POD, 13 x U64).
   #[repr(C, value)]
@@ -641,13 +660,13 @@ module Net.Http.Client where
   #[inline(always)] #[no-alloc] c-off-stat-tls-h1 :: U64
   c-off-stat-tls-h1 = 248
 
-  -- Bounded dual-stack IPv4/IPv6 + SNI TLS connection pool (32 x 96B at +65536)
+  -- Bounded dual-stack IPv4/IPv6 + SNI TLS connection pool (32 x 112B at +65536)
   #[inline(always)] #[no-alloc] c-off-tls-pool :: U64
   c-off-tls-pool = 65536
   #[inline(always)] #[no-alloc] c-max-tls-pool :: U32
   c-max-tls-pool = 32
   #[inline(always)] #[no-alloc] c-tls-slot-stride :: U64
-  c-tls-slot-stride = 96
+  c-tls-slot-stride = 112
 
   -- Sub-regions
   #[inline(always)] #[no-alloc] c-off-origins :: U64
@@ -3041,8 +3060,20 @@ module Net.Http.Client where
     if ssrf-ipv6-is-blocked pol hi lo then wrap-err-ip client-err-ssrf-blocked
     else wrap-ok-ip (client-ip-v6 hi lo)
 
-  -- Parse a single resolved line (`<ipv4>:<port>`, `[<ipv6>]:<port>`, or `<ipv6>:<port>`)
-  -- and validate it immediately against `SsrfPolicy`.
+  resolved-port-valid :: String -> I64 -> I64 -> U32 -> Bool
+  resolved-port-valid s pos end value =
+    if ge-i64 pos end then False
+    else
+      let digit = string-get-u8-at s pos in
+      if not (is-digit digit) then False
+      else
+        let next = wrapping-add-u32 (wrapping-mul-u32 value 10) (u8-to-u32 (wrapping-sub-u8 digit 48)) in
+        if gt-u32 next 65535 then False
+        else if eq-i64 (wrapping-add-i64 pos 1) end then True
+        else resolved-port-valid s (wrapping-add-i64 pos 1) end next
+
+  -- Runtime resolver endpoints use IPv4:port or [IPv6]:port. Bare literals
+  -- remain accepted; classify a whole IPv6 address before the legacy port fallback.
   parse-and-check-resolved-line :: SsrfPolicy -> String -> Result U8 ClientIpAddr
   parse-and-check-resolved-line pol line =
     let len = string-byte-length-i64 line in
@@ -3051,27 +3082,30 @@ module Net.Http.Client where
       -- Bracketed IPv6 `[addr]:port`
       let close-br = str-find-u8 line 1 len 93 in
       if ge-i64 close-br len then wrap-err-ip client-err-ssrf-blocked
+      else if lt-i64 (wrapping-add-i64 close-br 1) len
+           && (ne-u8 (string-get-u8-at line (wrapping-add-i64 close-br 1)) 58
+               || not (resolved-port-valid line (wrapping-add-i64 close-br 2) len 0)) then
+        wrap-err-ip client-err-ssrf-blocked
       else
         let inner = str-slice-i64 line 1 close-br in
         case ssrf-parse-ipv6 inner of
           None -> wrap-err-ip client-err-ssrf-blocked
           Some v6 -> check-parsed-v6 pol v6
-    else
-      -- Strip trailing `:<port>` if present
-      let last-col = str-rfind-u8 line 0 len 58 in
-      let host-part = if gt-i64 last-col 0 then str-slice-i64 line 0 last-col else line in
-      case ssrf-parse-ipv4 host-part of
-        Some ip4 ->
-          if ssrf-ipv4-is-blocked pol ip4 then wrap-err-ip client-err-ssrf-blocked
-          else wrap-ok-ip (client-ip-v4 ip4)
-        None ->
-          case ssrf-parse-ipv6 host-part of
-            Some v6 -> check-parsed-v6 pol v6
-            None ->
-              -- Also try whole line in case resolver omitted port on an IPv6 literal
-              case ssrf-parse-ipv6 line of
-                Some v6 -> check-parsed-v6 pol v6
-                None -> wrap-err-ip client-err-ssrf-blocked
+    else case ssrf-parse-ipv6 line of
+      Some v6 -> check-parsed-v6 pol v6
+      None ->
+        let last-col = str-rfind-u8 line 0 len 58 in
+        if gt-i64 last-col 0 && not (resolved-port-valid line (wrapping-add-i64 last-col 1) len 0) then
+          wrap-err-ip client-err-ssrf-blocked
+        else
+          let host-part = if gt-i64 last-col 0 then str-slice-i64 line 0 last-col else line in
+          case ssrf-parse-ipv4 host-part of
+            Some ip4 ->
+              if ssrf-ipv4-is-blocked pol ip4 then wrap-err-ip client-err-ssrf-blocked
+              else wrap-ok-ip (client-ip-v4 ip4)
+            None -> case ssrf-parse-ipv6 host-part of
+              Some v6 -> check-parsed-v6 pol v6
+              None -> wrap-err-ip client-err-ssrf-blocked
 
   -- Scan ALL newline-separated lines from `net-resolve`, checking EVERY resolved
   -- IPv4 and IPv6 address against `SsrfPolicy` before returning the chosen address.
@@ -3146,7 +3180,7 @@ module Net.Http.Client where
         else wrap-err-u32 client-err-dns-failed
 
   -- -------------------------------------------------------------------------
-  -- 10.2. `ClientTlsConn` (TLS 1.3 + ALPN -> `Net.Tls.Fast` Hardware Offload)
+  -- 10.2. `ClientTlsConn` (TLS 1.3 / safe TLS 1.2 + ALPN -> `Net.Tls.Fast`)
   -- -------------------------------------------------------------------------
 
   -- | 32-byte POD TLS telemetry snapshot (`#[repr(C, value)]`).
@@ -3192,9 +3226,10 @@ module Net.Http.Client where
   --   +32   tx-key-base   :: U64  (`TlsFastConn.conn-tx-base`)
   --   +40   rx-key-base   :: U64  (`TlsFastConn.conn-rx-base`)
   --   +48   key-slab-size :: U32  (`TlsFastConn.conn-slab-size`)
+  --   +52   tls-ver       :: U8   (0=Tls13, 1=Tls12)
   --   +64..+95     : negotiated ALPN string bytes (up to 32B)
-  --   +128..+20607 : tx-wire-buf (20480B; holds 5B hdr + <=16384B pt + 1B type + 16B tag)
-  --   +20608..+41087: rx-wire-buf (20480B; holds complete 16645B max TLS 1.3 wire record)
+  --   +128..+20607 : tx-wire-buf (20480B; holds 5B/13B hdr + <=16384B pt + 1B type/0B + 16B tag)
+  --   +20608..+41087: rx-wire-buf (20480B; holds complete 16645B max TLS 1.3 / 16413B TLS 1.2 wire record)
   --   +41088..+61567: rx-plain-buf (20480B; decrypted application stream)
   #[inline(always)] #[no-alloc] ctls-slab-total :: U64
   ctls-slab-total = 65536
@@ -3213,7 +3248,7 @@ module Net.Http.Client where
   #[inline(always)] #[no-alloc] ctls-rx-plain-cap :: U32
   ctls-rx-plain-cap = 20480
 
-  -- | Handle to an established TLS 1.3 connection backed by
+  -- | Handle to an established TLS 1.3 or safe-subset TLS 1.2 connection backed by
   -- `Net.Tls.Fast` hardware AES-GCM / ChaCha20-Poly1305 record offload over
   -- a live Darwin TCP `Fd`.
   record ClientTlsConn where
@@ -3222,11 +3257,12 @@ module Net.Http.Client where
     ctls-fd :: Fd
     ctls-alpn :: U8
     ctls-suite :: U8
-    ctls-pad :: U16
+    ctls-tls-ver :: U8
+    ctls-pad :: U8
 
   #[inline(always)]
   client-tls-conn-empty :: Unit -> ClientTlsConn
-  client-tls-conn-empty _ = ClientTlsConn 0 0 (fd-invalid ()) 0 0 0
+  client-tls-conn-empty _ = ClientTlsConn 0 0 (fd-invalid ()) 0 0 0 0
 
   #[inline(always)] #[no-alloc]
   http-client-tls-valid :: ClientTlsConn -> Bool
@@ -3246,6 +3282,11 @@ module Net.Http.Client where
   #[inline(always)] #[no-alloc]
   http-client-tls-suite :: ClientTlsConn -> U8
   http-client-tls-suite c = c.ctls-suite
+
+  -- | Return the negotiated TLS protocol version (`Tls13` or `Tls12`).
+  #[inline(always)]
+  http-client-tls-version :: ClientTlsConn -> TlsVersion
+  http-client-tls-version c = if eq-u8 c.ctls-tls-ver 1 then Tls12 else Tls13
 
   -- | Return the negotiated ALPN protocol string (e.g. `"h2"`, `"http/1.1"`, or `""`).
   http-client-tls-alpn-name :: ClientTlsConn ->{MVar} String
@@ -3287,7 +3328,8 @@ module Net.Http.Client where
       let fd = fd-of (wrapping-u32-to-i32 (raw-load-u32 (addr-at slab 0))) in
       let alpn = raw-load-u8 (addr-at slab 4) in
       let suite = raw-load-u8 (addr-at slab 28) in
-      ClientTlsConn slab ctls-slab-total fd alpn suite 0
+      let ver = raw-load-u8 (addr-at slab 52) in
+      ClientTlsConn slab ctls-slab-total fd alpn suite ver 0
 
   #[inline(never)]
   wrap-ok-tls :: ClientTlsConn -> Result U8 ClientTlsConn
@@ -3342,10 +3384,33 @@ module Net.Http.Client where
       let _keep = bytes-len bs in
       ok
 
-  -- Populate default SNI, wall clock, and ALPN list on a `TlsConfig`.
+  tls-version-in-list :: TlsVersion -> List TlsVersion -> Bool
+  tls-version-in-list want xs = case xs of
+    Nil -> False
+    Cons v rest ->
+      if tls-version-equal want v then True
+      else tls-version-in-list want rest
+
+  intersect-tls-versions :: List TlsVersion -> List TlsVersion -> List TlsVersion
+  intersect-tls-versions preferred allowed = case preferred of
+    Nil -> Nil
+    Cons v rest ->
+      if tls-version-in-list v allowed then
+        Cons v (intersect-tls-versions rest allowed)
+      else
+        intersect-tls-versions rest allowed
+
+  -- Populate default TLS versions (`tls-config-client-default` + `hc.hc-config.tls-versions`),
+  -- SNI, wall clock, and ALPN list on a `TlsConfig`, preserving explicit caller kill-switches.
   prepare-client-tls-config :: forall r. using (io :: Io r) => HttpClient -> Option TlsConfig -> String ->{IO r, MVar} TlsConfig
   prepare-client-tls-config hc cfg-opt host =
-    let c0 = case cfg-opt of Some c -> c; None -> tls-config-default in
+    let cfg-vers = hc.hc-config.tls-versions in
+    let c0 = (
+      case cfg-opt of
+        None -> tls-config-with-versions cfg-vers tls-config-client-default
+        Some c ->
+          let eff-vers = intersect-tls-versions (tls-config-versions c) cfg-vers in
+          tls-config-with-versions eff-vers c) in
     let c1 = (
       if eq-i64 (string-byte-length-i64 (tls-config-server-name c0)) 0 then
         tls-config-with-server-name host c0
@@ -3419,9 +3484,11 @@ module Net.Http.Client where
         let _14 = raw-store-u64 (addr-at slab 32) fast.conn-tx-base in
         let _15 = raw-store-u64 (addr-at slab 40) fast.conn-rx-base in
         let _16 = raw-store-u32 (addr-at slab 48) fast.conn-slab-size in
+        let ver-flag = tls-fast-conn-tls-version fast in
+        let _17 = raw-store-u8 (addr-at slab 52) ver-flag in
         let _sh = stat-inc hc.hc-slab c-off-stat-tls-hs in
         let _sa = if eq-u8 alpn-code client-proto-h2 then stat-inc hc.hc-slab c-off-stat-tls-h2 else stat-inc hc.hc-slab c-off-stat-tls-h1 in
-        wrap-ok-tls (ClientTlsConn slab ctls-slab-total fd alpn-code fast.conn-suite 0)
+        wrap-ok-tls (ClientTlsConn slab ctls-slab-total fd alpn-code fast.conn-suite ver-flag 0)
 
   -- Drive RFC 8446 TLS 1.3 client handshake over non-blocking `fd`, then hand off to `Net.Tls.Fast`.
   drive-tls-handshake-coop
@@ -3564,9 +3631,11 @@ module Net.Http.Client where
           (-35)
       else nw
 
-  -- | Seal up to 16384 bytes of plaintext at `plain-addr[0..plain-len)` into an
-  -- RFC 8446 TLS 1.3 `application_data` record via `Net.Tls.Fast` hardware AEAD
-  -- (`tls-fast-conn-seal-in-place`) and transmit it over `c.ctls-fd`.
+  -- | Seal up to 16384 bytes of plaintext at `plain-addr[0..plain-len)` into a
+  -- TLS 1.3 (`tls-fast-conn-seal-in-place`) or safe-subset TLS 1.2
+  -- (`tls-fast-conn-seal-in-place-tls12`, handling 8B explicit nonce for AES-GCM
+  -- and 0B for ChaCha20-Poly1305) `application_data` record via `Net.Tls.Fast`
+  -- hardware AEAD and transmit it over `c.ctls-fd`.
   -- Returns plaintext bytes sealed & queued (`>= 0`), `-35` (`EAGAIN`) if a prior
   -- sealed record is still draining, or negative on error.
   http-client-tls-send-record-dma :: ClientTlsConn -> I64 -> U32 ->{IO, MVar} I32
@@ -3584,9 +3653,15 @@ module Net.Http.Client where
       else
         let chunk = min-u32 plain-len 16384 in
         let tx-wire = addr-at b ctls-off-tx-wire in
-        let _cp = dma-copy-raw (wrapping-add-i64 tx-wire 5) plain-addr chunk in
         let fast = http-client-tls-fast-conn c in
-        let wlen = tls-fast-conn-seal-in-place fast tx-wire chunk 23 in
+        let is-tls12 = eq-u8 c.ctls-tls-ver 1 in
+        let hdr-off = if is-tls12 then tls-fast-tls12-header-len (tls-fast-conn-tx-key fast) else 5 in
+        let _cp = dma-copy-raw (wrapping-add-i64 tx-wire (u32-to-i64 hdr-off)) plain-addr chunk in
+        let wlen = (
+          if is-tls12 then
+            tls-fast-conn-seal-in-place-tls12 fast tx-wire chunk 23
+          else
+            tls-fast-conn-seal-in-place fast tx-wire chunk 23) in
         if eq-u32 wlen 0 then (-5)
         else
           let _0 = raw-store-u32 (addr-at b 20) 0 in
@@ -3626,8 +3701,8 @@ module Net.Http.Client where
           tls-send-all-coop c plain-addr off len deadline-ns peer-tick use-coop
       else False
 
-  -- Open all complete encrypted TLS 1.3 records currently buffered in `rx-wire-buf`
-  -- in-place via `Net.Tls.Fast.tls-fast-conn-open-in-place` (`#[no-alloc]`).
+  -- Open all complete encrypted TLS 1.3 or safe-subset TLS 1.2 records currently buffered
+  -- in `rx-wire-buf` in-place via `Net.Tls.Fast.tls-fast-conn-open-in-place*` (`#[no-alloc]`).
   -- Returns `0` on success (0 or more records opened), `-2` on protocol/AEAD error.
   #[no-alloc]
   tls-decrypt-buffered-records :: ClientTlsConn ->{MVar} I32
@@ -3643,7 +3718,16 @@ module Net.Http.Client where
       let b3 = raw-load-u8 (wrapping-add-i64 rx-wire 3) in
       let b4 = raw-load-u8 (wrapping-add-i64 rx-wire 4) in
       let rlen = bit-or-u32 (wrapping-shl-u32 (u8-to-u32 b3) 8) (u8-to-u32 b4) in
-      if either (ne-u8 b0 23) (either (ne-u8 b1 3) (either (ne-u8 b2 3) (either (lt-u32 rlen 17) (gt-u32 rlen 16640)))) then
+      let is-tls12 = eq-u8 c.ctls-tls-ver 1 in
+      let hdr-ok = (
+        if is-tls12 then
+          let valid-ct = either (eq-u8 b0 23) (eq-u8 b0 21) in
+          let min-rlen = if eq-u8 c.ctls-suite tls-suite-code-chacha20 then (16 :: U32) else (24 :: U32) in
+          let max-rlen = if eq-u8 c.ctls-suite tls-suite-code-chacha20 then (16400 :: U32) else (16408 :: U32) in
+          both valid-ct (both (eq-u8 b1 3) (both (eq-u8 b2 3) (both (ge-u32 rlen min-rlen) (le-u32 rlen max-rlen))))
+        else
+          both (eq-u8 b0 23) (both (eq-u8 b1 3) (both (eq-u8 b2 3) (both (ge-u32 rlen 17) (le-u32 rlen 16640))))) in
+      if b-not hdr-ok then
         (-2)
       else
         let total = wrapping-add-u32 rlen 5 in
@@ -3662,7 +3746,11 @@ module Net.Http.Client where
           if lt-u32 space rlen then 0
           else
             let fast = http-client-tls-fast-conn c in
-            let rec = tls-fast-conn-open-in-place fast rx-wire total in
+            let rec = (
+              if is-tls12 then
+                tls-fast-conn-open-in-place-tls12 fast rx-wire total
+              else
+                tls-fast-conn-open-in-place fast rx-wire total) in
             if b-not (tls-fast-record-ok rec) then (-2)
             else
               let itype = rec.rec-inner-type in
@@ -3685,7 +3773,7 @@ module Net.Http.Client where
                     else if eq-u8 desc 90 then 0
                     else (-2)
                   else (-2)
-                else if eq-u8 itype 22 then
+                else if both (b-not is-tls12) (eq-u8 itype 22) then
                   -- Post-handshake handshake message (e.g. RFC 8446 §4.6.1 NewSessionTicket): ignore cleanly
                   0
                 else (-2)) in
@@ -3771,9 +3859,16 @@ module Net.Http.Client where
         let _cn = (
           if tls-fast-conn-is-valid fast && fd-is-valid c.ctls-fd then
             let tx-wire = addr-at b ctls-off-tx-wire in
-            let _a0 = raw-store-u8 (wrapping-add-i64 tx-wire 5) 1 in -- warning
-            let _a1 = raw-store-u8 (wrapping-add-i64 tx-wire 6) 0 in -- close_notify
-            let wlen = tls-fast-conn-seal-in-place fast tx-wire 2 21 in
+            let is-tls12 = eq-u8 c.ctls-tls-ver 1 in
+            let hdr-len32 = (if is-tls12 then tls-fast-tls12-header-len (tls-fast-conn-tx-key fast) else (5 :: U32)) in
+            let hdr-off = u32-to-i64 hdr-len32 in
+            let _a0 = raw-store-u8 (wrapping-add-i64 tx-wire hdr-off) 1 in -- warning
+            let _a1 = raw-store-u8 (wrapping-add-i64 tx-wire (wrapping-add-i64 hdr-off 1)) 0 in -- close_notify
+            let wlen = (
+              if is-tls12 then
+                tls-fast-conn-seal-in-place-tls12 fast tx-wire 2 21
+              else
+                tls-fast-conn-seal-in-place fast tx-wire 2 21) in
             if gt-u32 wlen 0 then
               let _sd = darwin-send-dma c.ctls-fd tx-wire wlen in
               ()
@@ -3940,13 +4035,13 @@ module Net.Http.Client where
   -- 10.4. Bounded Dual-Stack IPv4/IPv6 + SNI TLS Connection Pool
   -- -------------------------------------------------------------------------
 
-  -- Per-TLS-pool slot (96B) inside `hc.hc-slab` starting at `c-off-tls-pool = 65536`:
+  -- Per-TLS-pool slot (112B) inside `hc.hc-slab` starting at `c-off-tls-pool = 65536`:
   --   +0  ipv4 (U32)         +4  port (U16)         +6  alpn-proto (U8)   +7  active (U8: 0=empty, 1=idle)
   --   +8  v6-hi (U64)        +16 v6-lo (U64)
   --   +24 host-hash (U64)    +32 ctls-slab (U64)    +40 last-used-ns (U64)
   --   +48 h2c-slab (U64)     +56 h2-slab-addr (U64) +64 h2-slab-bytes (U64) +72 h2-sched-base (U64)
   --   +80 host-hash2 (U32)   +84 host-len (U16)     +86 ip-is-v6 (U8)     +87 pad (U8)
-  --   +88 seq (U64)
+  --   +88 seq (U64)          +96 algorithm/feature mask (U64)  +104 minimum RSA bits (U64)
   #[inline(always)] #[no-alloc]
   tls-pool-slot-addr :: U64 -> U32 -> I64
   tls-pool-slot-addr base idx =
@@ -3975,17 +4070,58 @@ module Net.Http.Client where
     tok-host-len :: U16
     tok-hash2 :: U32
     tok-hash1 :: U64
+    tok-policy :: U64
+    tok-min-rsa-bits :: U64
+
+  -- Exact allowlist membership, not a hash: changing an algorithm kill-switch
+  -- must force a new handshake even when an idle connection already exists.
+  tls-policy-list-mask :: forall a. (a -> a -> Bool) -> List a -> List a -> U64 -> U64
+  tls-policy-list-mask equal canonical allowed bit = case canonical of
+    Nil -> 0
+    Cons x rest ->
+      let present = tls-policy-member equal x allowed in
+      bit-or-u64 (if present then bit else 0)
+        (tls-policy-list-mask equal rest allowed (wrapping-shl-u64 bit 1))
+
+  tls-policy-member :: forall a. (a -> a -> Bool) -> a -> List a -> Bool
+  tls-policy-member equal x xs = case xs of
+    Nil -> False
+    Cons y rest -> equal x y || tls-policy-member equal x rest
+
+  tls-pool-policy-mask :: TlsConfig -> U64
+  tls-pool-policy-mask cfg =
+    let defaults = tls-config-client-default in
+    let v = tls-policy-list-mask tls-version-equal [Tls13, Tls12] (tls-config-versions cfg) 1 in
+    let s = tls-policy-list-mask tls-cipher-suite-equal (tls-config-cipher-suites defaults) (tls-config-cipher-suites cfg) 4 in
+    let c = tls-policy-list-mask tls-curve-equal (tls-config-curves defaults) (tls-config-curves cfg) 2048 in
+    let g = tls-policy-list-mask tls-signature-scheme-equal (tls-config-signature-schemes defaults) (tls-config-signature-schemes cfg) 8192 in
+    let fp = tls-config-feature-policy cfg in
+    let f0 = (if fp.fp-require-ems then 4294967296 else 0) in
+    let f1 = bit-or-u64 f0 (if fp.fp-require-reneg-info then 8589934592 else 0) in
+    let f2 = bit-or-u64 f1 (if fp.fp-enforce-downgrade-canary then 17179869184 else 0) in
+    let f3 = bit-or-u64 f2 (if fp.fp-allow-key-update then 34359738368 else 0) in
+    let f4 = bit-or-u64 f3 (if fp.fp-allow-session-tickets then 68719476736 else 0) in
+    let f5 = bit-or-u64 f4 (if fp.fp-require-alpn then 137438953472 else 0) in
+    let f = bit-or-u64 f5 (if tls-config-insecure-skip-verify cfg then 274877906944 else 0) in
+    bit-or-u64 v (bit-or-u64 s (bit-or-u64 c (bit-or-u64 g f)))
+
+  tls-pool-min-rsa-bits :: TlsConfig -> U64
+  tls-pool-min-rsa-bits cfg =
+    let n = (tls-config-feature-policy cfg).fp-min-rsa-bits in
+    -- All supported RSA keys are smaller than this bound; larger minima reject all.
+    if n > 65535 then 65535 else wrapping-i64-to-u64 (nat-to-i64 n)
 
   make-tls-origin-key :: ClientIpAddr -> U16 -> String -> Option TlsConfig -> TlsOriginKey
   make-tls-origin-key ip port host tls-cfg-opt =
-    let cfg-sni = case tls-cfg-opt of Some c -> tls-config-server-name c; None -> "" in
+    let cfg = case tls-cfg-opt of Some c -> c; None -> tls-config-client-default in
+    let cfg-sni = tls-config-server-name cfg in
     let eff-sni = if gt-i64 (string-byte-length-i64 cfg-sni) 0 then cfg-sni else host in
     let combined = string-concat host (string-concat "|" eff-sni) in
     let clen = string-byte-length-i64 combined in
     let h1 = fnv1a64-str-lower combined 0 clen 14695981039346656037 in
     let h2 = djb32-str-lower combined 0 clen 5381 in
     let hlen16 = wrapping-i64-to-u16 (if gt-i64 clen 65535 then 65535 else clen) in
-    TlsOriginKey ip port hlen16 h2 h1
+    TlsOriginKey ip port hlen16 h2 h1 (tls-pool-policy-mask cfg) (tls-pool-min-rsa-bits cfg)
 
   tls-pool-slot-matches :: I64 -> TlsOriginKey ->{MVar} Bool
   tls-pool-slot-matches p k =
@@ -4076,7 +4212,9 @@ module Net.Http.Client where
     let _14 = store-u16-raw (wrapping-add-i64 p 84) k.tok-host-len in
     let _15 = raw-store-u8 (wrapping-add-i64 p 86) k.tok-ip.cip-is-v6 in
     let _16 = raw-store-u8 (wrapping-add-i64 p 87) 0 in
-    raw-store-u64 (wrapping-add-i64 p 88) (u32-to-u64 seq32)
+    let _17 = raw-store-u64 (wrapping-add-i64 p 88) (u32-to-u64 seq32) in
+    let _18 = raw-store-u64 (wrapping-add-i64 p 96) k.tok-policy in
+    raw-store-u64 (wrapping-add-i64 p 104) k.tok-min-rsa-bits
 
   attach-h2-to-tls-slot :: U64 -> U32 -> ClientH2Conn ->{MVar} Unit
   attach-h2-to-tls-slot base idx h2c =
@@ -4455,10 +4593,14 @@ module Net.Http.Client where
     else
       let base = hc.hc-slab in
       let now-ns = darwin-clock-monotonic-ns () in
+      let eff-vers = (
+        case tls-cfg-opt of
+          None -> hc.hc-config.tls-versions
+          Some c -> intersect-tls-versions (tls-config-versions c) hc.hc-config.tls-versions) in
       let key = make-tls-origin-key ip url.cu-port url.cu-host tls-cfg-opt in
       let existing = find-tls-pool-slot base 0 key in
       let ttl-ns = if eq-u64 hc.hc-config.hc-cfg-idle-ttl-ns 0 then 30000000000 else hc.hc-config.hc-cfg-idle-ttl-ns in
-      -- Validate cached TLS slot (evict if idle-TTL expired or peer EOF)
+      -- Validate cached TLS slot (evict if idle-TTL expired or peer EOF; miss if negotiated version disallowed)
       let hit-slot = (
         if ne-u32 existing 4294967295 then
           let p = tls-pool-slot-addr base existing in
@@ -4466,6 +4608,11 @@ module Net.Http.Client where
           let ctls-slab = raw-load-u64 (wrapping-add-i64 p 32) in
           let c = tls-conn-from-slab ctls-slab in
           if ge-u64 (saturating-sub-u64 now-ns last-ns) ttl-ns || not (http-client-tls-valid c) || http-client-tls-peer-eof c then
+            let _ev = close-tls-pool-slot base existing in
+            (4294967295 :: U32)
+          else if not (tls-version-in-list (http-client-tls-version c) eff-vers)
+            || ne-u64 (raw-load-u64 (wrapping-add-i64 p 96)) key.tok-policy
+            || ne-u64 (raw-load-u64 (wrapping-add-i64 p 104)) key.tok-min-rsa-bits then
             let _ev = close-tls-pool-slot base existing in
             (4294967295 :: U32)
           else existing

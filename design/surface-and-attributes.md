@@ -17,6 +17,7 @@ Attributes attach structured metadata to declarations, fields, and parameters wi
   - **Calling convention / FFI:** `#[byval]`, `#[sret]`.
   - **Branch weights & optimization hints:** `#[likely]`, `#[unlikely]`, `#[inline]`, `#[noinline]`, `#[cold]`.
   - **Safety assertions & profiles:** `#[no-alloc]`, `#[alloc "once"]`, `#[recursion "none"|"tail"|"bounded(n)"]`, `#[stack "constant"|"bounded(n)"]`, `#[max-complexity n]`, `#[max-lines n]`, `#[assert-min n]`, `#[checked-params]`, `#[no-macros]`, `#[no-raw-ptr]`, `#[deny-warnings]`, `#[profile "jpl"]`.
+  - **Testing & mutation verification:** `#[test]`, `#[should_fail]`, `#[compile_fail(category, "msg")]`, `#[check_mutations]`, `#[skip_mutations]`, `#[mutator]` (see [`testing-and-mutation.md`](testing-and-mutation.md)).
   - **User / macro attributes:** registered via `macro name attributes (...)` so library macros can inspect and transform annotated declarations hygienically.
 - **Contract visibility:** semantically relevant attributes (`repr`, `capability`, safety assertions) are stored in `.cinchif` and hashed into `iface_hash`; unknown attributes are compile errors rather than silently ignored.
 

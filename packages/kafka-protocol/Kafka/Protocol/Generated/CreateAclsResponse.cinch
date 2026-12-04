@@ -1,0 +1,104 @@
+-- | Auto-generated Kafka wire protocol module: CreateAclsResponse.
+-- API key: 30 | Valid versions: 1-3 | Flexible versions: 2+
+module Kafka.Protocol.Generated.CreateAclsResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export AclCreationResult, default-acl-creation-result, put-acl-creation-result, get-acl-creation-result, CreateAclsResponse, default-create-acls-response
+  export put-create-acls-response, get-create-acls-response, encode-create-acls-response, decode-create-acls-response, create-acls-response-meta, create-acls-response-min-version
+  export create-acls-response-max-version
+
+  record AclCreationResult where
+    error-code :: I16
+    error-message :: KafkaString
+
+  default-acl-creation-result :: AclCreationResult
+  default-acl-creation-result = AclCreationResult { error-code = 0, error-message = null-kafka-string }
+
+  put-acl-creation-result :: I16 -> BytesBuilder %1 -> AclCreationResult -> BytesBuilder
+  put-acl-creation-result ver bb0 msg =
+    let bb1 = put-i16-be bb0 msg.error-code in
+    let bb2 = (put-versioned-string ver 2) bb1 msg.error-message in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+  get-acl-creation-result :: I16 -> Bytes -> I64 -> I64 -> Result WireError (AclCreationResult, I64)
+  get-acl-creation-result ver buf p0 end =
+    case get-i16-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-string ver 2 buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (AclCreationResult { error-code = v0, error-message = v1 }, p-tags)
+
+  record CreateAclsResponse where
+    throttle-time-ms :: I32
+    results :: KafkaArray AclCreationResult
+
+  default-create-acls-response :: CreateAclsResponse
+  default-create-acls-response = CreateAclsResponse { throttle-time-ms = 0, results = empty-kafka-array }
+
+  put-create-acls-response :: I16 -> BytesBuilder %1 -> CreateAclsResponse -> BytesBuilder
+  put-create-acls-response ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+    let bb2 = (put-versioned-array ver 2 (put-acl-creation-result ver)) bb1 msg.results in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+  get-create-acls-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (CreateAclsResponse, I64)
+  get-create-acls-response ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 2 (get-acl-creation-result ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (CreateAclsResponse { throttle-time-ms = v0, results = v1 }, p-tags)
+
+  create-acls-response-min-version :: I16
+  create-acls-response-min-version = 1
+
+  create-acls-response-max-version :: I16
+  create-acls-response-max-version = 3
+
+  create-acls-response-meta :: MessageMeta
+  create-acls-response-meta = MessageMeta { api-key = 30, min-version = 1, max-version = 3, flexible-version = Some 2 }
+
+  encode-create-acls-response :: I16 -> CreateAclsResponse -> Result WireError Bytes
+  encode-create-acls-response ver msg =
+    if ge-i16 ver 1 && le-i16 ver 3 then
+      Ok (run-wire-put-with (put-create-acls-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "CreateAclsResponse" ver)
+
+  decode-create-acls-response :: I16 -> Bytes -> Result WireError CreateAclsResponse
+  decode-create-acls-response ver buf =
+    if ge-i16 ver 1 && le-i16 ver 3 then
+      run-wire-get (get-create-acls-response ver) buf
+    else
+      Err (WireUnsupportedVersion "CreateAclsResponse" ver)
+
+  implicit instance KafkaMessage_CreateAclsResponse :: KafkaMessage CreateAclsResponse where
+    message-meta _ = create-acls-response-meta
+
+  implicit instance WireCodec_CreateAclsResponse :: WireCodec CreateAclsResponse where
+    wire-encode ver msg = encode-create-acls-response ver msg
+    wire-decode ver buf = decode-create-acls-response ver buf

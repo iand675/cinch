@@ -9,7 +9,6 @@ from pathlib import Path
 import subprocess
 import time
 import tempfile
-from render_utf8_consumer import rendered
 from validate_url import source_closure
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,7 +23,10 @@ def digest(path: Path) -> str:
 
 def consumer() -> str:
     """Render shallow expected-word pages without a deep constant constructor list."""
-    return rendered()
+    return subprocess.check_output(
+        [str(ROOT / 'tooling/cinch-unicode-tools.sh'), 'utf8'],
+        text=True,
+    )
 
 
 def main() -> None:

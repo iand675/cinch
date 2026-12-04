@@ -2,9 +2,12 @@
 -- string never supplies a calling convention, ownership fact or total body.
 module Cinch.Foreign where
   import Cinch.Type
-  import Cinch.Target (condition-render, primitive-target, when-vocabulary, host-profile, condition-runtime-isa, condition-static-isa, isa-llvm-features)
+  import Cinch.Target (TargetProfile, condition-render, primitive-target, when-vocabulary, condition-runtime-isa, condition-static-isa, isa-llvm-features, target-ir-header)
   import Cinch.Ast (PrimBody, PrimTarget, UnprojectedPrimitive, ApplicablePrimitive, InapplicablePrimitive, RewriteJustification, RewriteTerm, Expr, EVar, source-identity-expr)
   import Cinch.PrimVerify (TrustReceipt, receipts-to-json, receipt-goal-hash, receipt-prover-id, receipt-evidence-payload, PrimProofFact, MkPrimProofFact, VerifyOutcome, OutcomeVerified, OutcomeAssumed, OutcomeDisproved, OutcomeRejected, OutcomeOpen, PrimParamSpec, MkPrimParamSpec, SpecDef, verify-prim-body-cached, verify-prim-cross-target, is-verify-justification-word, worst-trust-tier, receipts-tcb-union)
+  import Cinch.PrimVerify (verify-vector-memory-conditional)
+  import Cinch.BodyContract (ForeignBoundary, ForeignParameter, PrimUseContract, PrimitiveFragment, RuntimePrimVariant, InlinePrimitive)
+  import Cinch.VectorMemory (VectorContext, OrdinaryVl, StreamingVl, vector-selected-primitive-payload)
   import Cinch.Core (contract-scheme-closed)
   import Cinch.ExportType (export-type, export-global, export-display-scheme)
   import Cinch.Interface (fnv-source-hash)
@@ -16,63 +19,28 @@ module Cinch.Foreign where
   import Text.Scan (string-contains, string-split-on, string-starts-with, string-ends-with, string-strip, string-words, string-unwords)
   import Algebra.Semigroup
 
-  export ForeignPlan, ForeignParameter, foreign-plan, foreign-export-plan, foreign-plan-with-values, foreign-export-plan-with-values, foreign-plan-checked
+  export ForeignPlan, foreign-plan, foreign-export-plan, foreign-plan-with-values, foreign-export-plan-with-values, foreign-plan-checked
   export foreign-blocking
   export foreign-pointer, foreign-document, foreign-display-scheme, foreign-trust-contract
-  export InlinePrimitive, RuntimePrimVariant, primitive-plan, foreign-inline, foreign-primitive-assumptions
+  export primitive-plan, foreign-inline, foreign-primitive-assumptions
   export primitive-object-callable, foreign-primitive-selection, foreign-primitive-total-op, foreign-primitive-proof, foreign-primitive-cache-entries
-  export PrimitiveFragment
-  export PrimUseContract
   export foreign-llvm-type, primitive-layout
 
-  record ForeignParameter where
-    parameter-type :: UType
-    class :: String
-    role :: String
-    width :: Nat
-    align :: Nat
-    signed :: Bool
-    nullable :: Bool
-  record PrimUseContract where
-    use-symbol :: String
-    use-params :: List ForeignParameter
-    use-result :: ForeignParameter
-  record PrimitiveFragment where
-    text :: String
-    symbols :: List String
-    immediates :: List Nat
-    contracts :: List PrimUseContract
-  record RuntimePrimVariant where
-    variant-mask :: Nat
-    variant-features :: String
-    variant-fragment :: PrimitiveFragment
   record FamilyCandidates where
     fallback :: Option PrimitiveFragment
     matched :: Option (String, PrimitiveFragment)
     matched-isa :: Nat
     variants :: List RuntimePrimVariant
-  record InlinePrimitive where
-    owner :: String
-    chosen :: String
-    immediates :: List Nat
-    llvm :: Option PrimitiveFragment
-    assembly :: Option PrimitiveFragment
-    variants :: List RuntimePrimVariant
-    required-isa :: Nat
   record ForeignPlan where
-    symbol :: String
-    scheme :: Scheme
-    parameters :: List ForeignParameter
-    result :: ForeignParameter
+    boundary :: ForeignBoundary
     inline :: Option (InlinePrimitive, Option String, List String, Json, Option PrimProofFact, List TrustReceipt)
-    trust-contract :: Option (Option String)
   foreign-inline :: ForeignPlan -> Option InlinePrimitive
-  foreign-inline plan = case plan of ForeignPlan symbol scheme params result inline tc -> (case inline of Some (body, identity, trust, selection, proof-fact, receipts) -> Some body; None -> None)
+  foreign-inline plan = case plan of ForeignPlan boundary inline -> (case inline of Some (body, identity, trust, selection, proof-fact, receipts) -> Some body; None -> None)
   -- A public worker receives ordinary arguments. Immediate-only operands
   -- must still be checked at a direct call with their actual literal values.
   primitive-object-callable :: ForeignPlan -> Bool
   primitive-object-callable plan = case foreign-inline plan of
-    Some (InlinePrimitive owner family [] llvm assembly variants req-isa) -> pure-primitive-arrows (scheme-body (plan.scheme))
+    Some (InlinePrimitive owner family [] llvm assembly variants req-isa) -> pure-primitive-arrows (scheme-body ((plan.boundary).scheme))
     other -> False
   pure-primitive-arrows :: UType -> Bool
   pure-primitive-arrows ty = case refinement-view ty of
@@ -83,15 +51,15 @@ module Cinch.Foreign where
     other -> False
   foreign-primitive-assumptions :: ForeignPlan -> Option (Option String, List String)
   foreign-primitive-assumptions plan = case plan of
-    ForeignPlan symbol scheme params result inline tc ->
+    ForeignPlan boundary inline ->
       (case inline of Some (body, identity, trust, selection, proof-fact, receipts) -> Some (identity, trust); None -> None)
   foreign-primitive-selection :: ForeignPlan -> Option Json
   foreign-primitive-selection plan = case plan of
-    ForeignPlan symbol scheme params result (Some (body, identity, trust, selection, proof-fact, receipts)) tc -> Some selection
+    ForeignPlan boundary (Some (body, identity, trust, selection, proof-fact, receipts)) -> Some selection
     other -> None
   foreign-primitive-proof :: ForeignPlan -> Option PrimProofFact
   foreign-primitive-proof plan = case plan of
-    ForeignPlan symbol scheme params result (Some (body, identity, trust, selection, proof-fact, receipts)) tc -> proof-fact
+    ForeignPlan boundary (Some (body, identity, trust, selection, proof-fact, receipts)) -> proof-fact
     other -> None
   extract-cache-entries :: List TrustReceipt -> List (String, String, String)
   extract-cache-entries rs = case rs of
@@ -102,7 +70,7 @@ module Cinch.Foreign where
       else extract-cache-entries rest
   foreign-primitive-cache-entries :: ForeignPlan -> List (String, String, String)
   foreign-primitive-cache-entries plan = case plan of
-    ForeignPlan symbol scheme params result (Some (body, identity, trust, selection, proof-fact, receipts)) tc -> extract-cache-entries receipts
+    ForeignPlan boundary (Some (body, identity, trust, selection, proof-fact, receipts)) -> extract-cache-entries receipts
     other -> []
   nonempty-ir-lines :: List String -> List (List String)
   nonempty-ir-lines lines = case lines of
@@ -204,7 +172,7 @@ module Cinch.Foreign where
     UPi id name domain (URow labels) result -> blocking-labels labels || blocking-arrow result
     other -> False
   foreign-blocking :: ForeignPlan -> Bool
-  foreign-blocking plan = blocking-arrow (scheme-body (plan.scheme))
+  foreign-blocking plan = blocking-arrow (scheme-body ((plan.boundary).scheme))
   envelope-error :: Bool -> UType -> Option String
   envelope-error importing ty = case ty of
     UFun domain result -> arrow-envelope-error importing (URow UEnd) result
@@ -290,7 +258,7 @@ module Cinch.Foreign where
     else if reserved-symbol symbol then Err (string-concat-all ["foreign symbol ", symbol, " is not a cinch intrinsic; only cinch.prim.* and cinch.runtime.* intrinsics are supported in the bootstrap slice"])
     else if string-length symbol == 0 then Err "foreign symbol is empty"
     else if not importing && (string-starts-with "llvm." symbol || string-starts-with "cinch." symbol || string-starts-with "cinch_" symbol) then Err "reserved foreign export symbol"
-    else case envelope-error importing (scheme-body scheme) of
+    else case (if symbol == "cinch_active_mutant_id" then None else envelope-error importing (scheme-body scheme)) of
       Some error -> Err error
       None -> if not (contract-scheme-closed scheme) then Err "foreign scheme has an unbound or unresolved contract"
         else if not (region-quantifiers (scheme-params scheme)) || list-length (scheme-requirements scheme) /= 0 then Err "foreign binding cannot be polymorphic or constrained"
@@ -299,7 +267,7 @@ module Cinch.Foreign where
           Ok (arguments, result) ->
             if result.class == "aggregate" && not has-sret then
               Err "a foreign result cannot be an aggregate without `#[sret]`"
-            else Ok (ForeignPlan symbol scheme arguments result None (if importing then trust else None))
+            else Ok (ForeignPlan (ForeignBoundary symbol scheme arguments result (if importing then trust else None)) None)
   primitive-carrier-for :: Nat -> UType -> Result String ForeignParameter
   primitive-carrier-for word-bits ty =
     let pb = ptr-byte-width word-bits in
@@ -516,6 +484,39 @@ module Cinch.Foreign where
     [ty, operand] -> machine-integer ty && (local-ir-name operand || decimal-digits operand)
     other -> False
 
+  -- This is ABI containment, not a memory-validity or proof certificate.
+  -- Keep memory calls out of the scalar whitelist: their visible effects
+  -- still require the checked body's actual unsafe, non-pure contract.
+  memory-intrinsic :: String -> Bool
+  memory-intrinsic symbol = string-starts-with "@llvm.memset" symbol || string-starts-with "@llvm.memmove" symbol
+  memory-call-operand :: String -> String -> Bool
+  memory-call-operand ty argument = case string-words argument of
+    [actual, value] -> actual == ty && (local-ir-name value
+      || (if ty == "ptr" then value == "null" else decimal-digits value
+        || (string-starts-with "-" value && decimal-digits (string-slice value 1 (string-length value)))))
+    other -> False
+  contained-memory-call :: String -> String -> Bool
+  contained-memory-call symbol raw =
+    let code = case string-split-on ";" raw of [] -> ""; first : rest -> string-strip first in
+    case string-split-on "(" code of
+      [prefix, tail] -> (case string-words prefix of
+          [op, result, callee] -> op == "call" && result == "void" && callee == symbol
+          other -> False) &&
+        (let end = string-length tail in if 1 <= end then
+          (if not (string-ends-with ")" tail) then False else
+            let arguments = string-slice tail 0 (end - 1) in
+            if string-ends-with "," (string-strip arguments) then False else case string-split-on "," arguments of
+              [destination, source, count, volatility] ->
+                memory-call-operand "ptr" destination
+                && (if symbol == "@llvm.memset.p0.i64" then memory-call-operand "i8" source
+                    else symbol == "@llvm.memmove.p0.p0.i64" && memory-call-operand "ptr" source)
+                && memory-call-operand "i64" count && (case string-words volatility of
+                  [ty, value] -> ty == "i1" && value == "false"
+                  other -> False)
+              other -> False)
+          else False)
+      other -> False
+
   first-ir-return :: String -> List String -> Bool
   first-ir-return result words =
     if result == "void" then (case words of operation : ([actual]) -> operation == "ret" && actual == "void"; other -> False)
@@ -526,7 +527,7 @@ module Cinch.Foreign where
   valid-label-chars :: List Char -> Bool
   valid-label-chars cs = case cs of
     [] -> True
-    c : rest -> (is-ascii-alpha-numeric c || char-code c == 95 || char-code c == 46) && valid-label-chars rest
+    c : rest -> (is-ascii-alpha-numeric c || char-code c == 95 || char-code c == 46 || char-code c == 45 || char-code c == 36) && valid-label-chars rest
 
   ir-label-name :: String -> Option String
   ir-label-name raw =
@@ -627,17 +628,35 @@ module Cinch.Foreign where
         else False
       other -> False
 
-  -- | Validate one straight-line or acyclic forward-branching LLVM fragment.
-  contained-ir :: String -> Bool -> Bool -> Bool -> List String -> List String -> Bool -> List String -> Result String (List String)
-  contained-ir result pure trusted verified use-symbols lines returned symbols = case lines of
+  -- The only cycle exception is an exact-body conditional vector lemma checked
+  -- by the existing strict LRAT kernel. It is not a live allocation witness.
+  record VectorContainmentContext where
+    vector-unit :: String
+    vector-symbol :: String
+    vector-identity :: String
+    vector-body-index :: Nat
+    vector-scheme :: Scheme
+    vector-proof-cache :: List (String, String)
+    vector-replay-only :: Bool
+    vector-target-profile :: Option TargetProfile
+  vector-next-containment :: VectorContainmentContext -> VectorContainmentContext
+  vector-next-containment context = VectorContainmentContext (context.vector-unit) (context.vector-symbol) (context.vector-identity)
+    (context.vector-body-index + 1) (context.vector-scheme)
+    (context.vector-proof-cache) (context.vector-replay-only) (context.vector-target-profile)
+  allowed-vector-intrinsic :: String -> Bool
+  allowed-vector-intrinsic symbol = has symbol [
+    "@llvm.vscale.i64", "@llvm.get.active.lane.mask.nxv16i1.i64",
+    "@llvm.masked.load.nxv16i8.p0", "@llvm.masked.store.nxv16i8.p0"]
+  contained-ir :: String -> Bool -> Bool -> Bool -> Bool -> List String -> List String -> Bool -> List String -> Result String (List String)
+  contained-ir result pure trusted verified vector-certified use-symbols lines returned symbols = case lines of
     [] -> if returned then Ok symbols else Err "containment (grammar): an LLVM fragment needs one final return"
     line : rest ->
       case ir-label-name line of
-        Some lbl -> contained-ir result pure trusted verified use-symbols rest False symbols
+        Some lbl -> contained-ir result pure trusted verified vector-certified use-symbols rest False symbols
         None ->
           let words = ir-line-words line in
           (case ir-instruction words of
-            [] -> if list-length words == 0 then contained-ir result pure trusted verified use-symbols rest returned symbols
+            [] -> if list-length words == 0 then contained-ir result pure trusted verified vector-certified use-symbols rest returned symbols
               else Err "containment (grammar): an LLVM result binding needs an instruction"
             operation : arguments ->
               if ir-has-word ["invoke", "callbr", "resume", "catchswitch", "catchpad", "cleanuppad", "cleanupret", "catchret", "landingpad"] words then
@@ -650,22 +669,27 @@ module Cinch.Foreign where
               else if operation == "call" && has "asm" arguments then
                 if not trusted && not (verified && verified-register-asm-call line) then
                   Err "containment: mark an embedded assembly call unsafe to trust its effects"
-                else contained-ir result pure trusted verified use-symbols rest False symbols
+                else contained-ir result pure trusted verified vector-certified use-symbols rest False symbols
               else if not (ir-no-unsafe-punctuation line) then Err "containment (no-escape): unsupported LLVM labels, metadata or quoted operands"
               else if operation == "br" then
-                if ir-valid-forward-br words (ir-remaining-labels rest) then
-                  contained-ir result pure trusted verified use-symbols rest False symbols
+                if ir-valid-forward-br words (ir-remaining-labels rest) || vector-certified then
+                  contained-ir result pure trusted verified vector-certified use-symbols rest False symbols
                 else Err "containment (no-escape): jumps, allocation, pointers and embedded assembly are forbidden"
               else if ir-has-word ["br", "switch", "indirectbr", "alloca", "unreachable", "asm", "va_arg"] words || (not trusted && ir-has-word ["getelementptr", "ptr", "inttoptr", "ptrtoint"] words) then
                 Err "containment (no-escape): jumps, allocation, pointers and embedded assembly are forbidden"
               else if operation == "ret" then
-                if first-ir-return result words && list-length (ir-symbols arguments) == 0 then contained-ir result pure trusted verified use-symbols rest True symbols
+                if first-ir-return result words && list-length (ir-symbols arguments) == 0 then contained-ir result pure trusted verified vector-certified use-symbols rest True symbols
                 else Err "containment (signature discipline): LLVM return disagrees with the declared result"
               else if operation == "call" && not (has "call" arguments) then (case ir-symbols arguments of
-                [symbol] -> if has symbol use-symbols then
-                    (if trusted then contained-ir result pure trusted verified use-symbols rest False symbols
+                [symbol] -> if memory-intrinsic symbol then
+                    (if not trusted || pure then Err "containment (determinism of effects): a memory intrinsic requires an unsafe body with a non-pure checked effect row"
+                     else if not (contained-memory-call symbol line) then Err "containment (signature discipline): unsupported memory intrinsic ABI or volatile form"
+                     else contained-ir result pure trusted verified vector-certified use-symbols rest False (if has symbol symbols then symbols else symbol : symbols))
+                  else if has symbol use-symbols then
+                    (if trusted then contained-ir result pure trusted verified vector-certified use-symbols rest False symbols
                      else Err "containment: mark a call through uses unsafe to trust its declared effect row")
-                  else if allowed-intrinsic symbol then contained-ir result pure trusted verified use-symbols rest False (if has symbol symbols then symbols else symbol : symbols)
+                  else if allowed-intrinsic symbol || (vector-certified && allowed-vector-intrinsic symbol) then
+                    contained-ir result pure trusted verified vector-certified use-symbols rest False (if has symbol symbols then symbols else symbol : symbols)
                   else Err "containment (no-escape): the call has no checked intrinsic or uses contract"
                 other -> Err "containment (no-escape): an indirect or ambiguous call is forbidden")
               else if has "call" arguments || list-length (ir-symbols arguments) /= 0 then
@@ -676,13 +700,48 @@ module Cinch.Foreign where
                   "extractelement", "insertelement", "shufflevector"]
                   || (trusted && has operation ["inttoptr", "ptrtoint", "getelementptr", "load"])
                   || (trusted && not pure && has operation ["store", "atomicrmw", "cmpxchg", "fence"]) then
-                contained-ir result pure trusted verified use-symbols rest False symbols
+                contained-ir result pure trusted verified vector-certified use-symbols rest False symbols
               else Err (string-concat "containment (grammar): unsupported LLVM instruction " operation))
-  -- Unprojected declarations can also enter through a host-side checked splice.
-  checked-target :: PrimTarget -> String -> List Expr -> Result String PrimTarget
-  checked-target selected family clauses = case selected of
-    UnprojectedPrimitive -> primitive-target family clauses host-profile
-    other -> Ok selected
+  vector-contained-ir :: VectorContainmentContext -> Nat -> String -> Bool -> Bool -> Bool -> List Expr -> List Nat -> List String -> String -> Result String (List String)
+  vector-contained-ir metadata word-bits result pure trusted verified clauses immediates use-symbols fragment =
+    let lines = string-split-on "\n" fragment in
+    case contained-ir result pure trusted verified False use-symbols lines False [] of
+      Ok symbols -> Ok symbols
+      Err ordinary-error ->
+        if list-length immediates /= 0 || list-length use-symbols /= 0 then Err ordinary-error
+        else case metadata.vector-target-profile of
+          None -> Err (string-concat ordinary-error "; a vector cycle certificate requires the actual target profile")
+          Some profile ->
+            if profile.word-size /= word-bits then Err "vector certificate target profile and checked word size disagree"
+            else case condition-static-isa clauses profile of
+              Err error -> Err error
+              Ok required-isa ->
+                let features = isa-llvm-features (profile.arch) required-isa in
+                let streaming = string-contains "+sme" features && string-contains "<vscale x" fragment in
+                let trust-id = if trusted then primitive-identity (metadata.vector-symbol)
+                      (string-concat-all ["llvm\n", condition-text clauses, "\n", fragment, "\n[]\n", immediate-list immediates]) else "" in
+                case vector-selected-primitive-payload (metadata.vector-unit) (metadata.vector-identity)
+                  (metadata.vector-body-index) "llvm" required-isa features streaming trust-id of
+                  Err error -> Err error
+                  Ok payload ->
+                    let layout = case string-split-on "\"" (target-ir-header profile) of [prefix, triple, middle, data-layout, suffix] -> data-layout; other -> "" in
+                    let context = VectorContext word-bits (profile.endian == "little") (profile.triple) layout payload
+                          (if streaming then StreamingVl else OrdinaryVl) streaming True
+                          "cinch-vector-conditional-valid-span@1;no-live-allocation-authority" in
+                    case verify-vector-memory-conditional context (metadata.vector-scheme)
+                      fragment (metadata.vector-proof-cache) (metadata.vector-replay-only) of
+                      Err error -> Err (string-concat-all [ordinary-error, "; exact-body vector exception rejected: ", error])
+                      Ok certificate -> contained-ir result pure trusted verified True use-symbols lines False []
+  -- Source-only checking may retain an already projected declaration, but it
+  -- cannot invent a target for an unprojected conditional body or certify cycles.
+  checked-target :: Option TargetProfile -> PrimTarget -> String -> List Expr -> Result String PrimTarget
+  checked-target requested selected family clauses = case requested of
+    Some profile -> primitive-target family clauses profile
+    None -> case selected of
+      UnprojectedPrimitive -> case clauses of
+        [] -> Ok ApplicablePrimitive
+        other -> Err "primitive selection requires the actual target profile"
+      other -> Ok selected
   condition-text :: List Expr -> String
   condition-text clauses = case condition-render clauses of Ok rendered -> rendered; Err message -> ""
   immediate-text :: List Nat -> String
@@ -737,8 +796,8 @@ module Cinch.Foreign where
           if variant-more-specific vm fm then v : (first : rest)
           else first : (insert-runtime-variant v rest)
 
-  record-candidate :: Nat -> String -> List Expr -> Bool -> PrimitiveFragment -> FamilyCandidates -> Result String FamilyCandidates
-  record-candidate word-bits family clauses holds fragment candidates = case candidates of
+  record-candidate :: Nat -> Option TargetProfile -> String -> List Expr -> Bool -> PrimitiveFragment -> FamilyCandidates -> Result String FamilyCandidates
+  record-candidate word-bits requested family clauses holds fragment candidates = case candidates of
     FamilyCandidates fallback matched matched-isa variants -> case clauses of
       [] -> (case fallback of
         Some prior -> Err (string-concat-all ["two baseline `", family, "` bodies overlap"])
@@ -746,17 +805,21 @@ module Cinch.Foreign where
       other ->
         if not holds then
           (if word-bits /= 64 then Ok candidates
-          else case condition-runtime-isa clauses host-profile of
-            Ok (Some mask) ->
-              let feats = isa-llvm-features (host-profile.arch) mask in
-              if mask /= 0 && string-length feats > 0 && not (has-variant-mask mask variants) then
-                Ok (FamilyCandidates fallback matched matched-isa (insert-runtime-variant (RuntimePrimVariant mask feats fragment) variants))
-              else Ok candidates
-            other-rt -> Ok candidates)
+          else case requested of
+            None -> Ok candidates
+            Some profile -> case condition-runtime-isa clauses profile of
+              Ok (Some mask) ->
+                let feats = isa-llvm-features (profile.arch) mask in
+                if mask /= 0 && string-length feats > 0 && not (has-variant-mask mask variants) then
+                  Ok (FamilyCandidates fallback matched matched-isa (insert-runtime-variant (RuntimePrimVariant mask feats fragment) variants))
+                else Ok candidates
+              other-rt -> Ok candidates)
         else (case matched of
           Some prior -> Err (string-concat-all ["overlapping `when` conditions in family `", family, "`"])
           None ->
-            let static-isa = case condition-static-isa clauses host-profile of Ok m -> m; Err _ -> 0 in
+            let static-isa = case requested of
+                  None -> 0
+                  Some profile -> case condition-static-isa clauses profile of Ok m -> m; Err _ -> 0 in
             Ok (FamilyCandidates fallback (Some (condition-text clauses, fragment)) static-isa variants))
 
   family-body :: FamilyCandidates -> Option PrimitiveFragment
@@ -784,8 +847,8 @@ module Cinch.Foreign where
     else if string-contains "word-size 64" cond then 64
     else default-bits
 
-  checked-prim-bodies :: Nat -> String -> Bool -> List PrimBody -> List (List (String, Scheme)) -> Nat -> String -> Bool -> FamilyCandidates -> FamilyCandidates -> List String -> Result String (InlinePrimitive, Option String)
-  checked-prim-bodies word-bits owner pure bodies body-uses arity result ptr-sized llvm assembly missing = case bodies of
+  checked-prim-bodies :: Nat -> VectorContainmentContext -> String -> Bool -> List PrimBody -> List (List (String, Scheme)) -> Nat -> String -> Bool -> FamilyCandidates -> FamilyCandidates -> List String -> Result String (InlinePrimitive, Option String)
+  checked-prim-bodies word-bits vector-context owner pure bodies body-uses arity result ptr-sized llvm assembly missing = case bodies of
     [] -> choose-primitive owner llvm assembly missing
     (PrimBody sp family fragment unverified when selected justification uses immediates) : rest ->
       let (this-uses, rest-uses) = case body-uses of [] -> ([], []); u : us -> (u, us) in
@@ -796,21 +859,21 @@ module Cinch.Foreign where
       else if family == "asm" && not (contained-assembly fragment) then Err "containment (no-escape): the assembly has an empty or escaping fragment"
       else (case check-prim-uses-for bbits this-uses of
         Err message -> Err message
-        Ok contracts -> (case checked-target selected family when of
+        Ok contracts -> (case checked-target (vector-context.vector-target-profile) selected family when of
           Err message -> Err message
           Ok matched ->
             let holds = case matched of ApplicablePrimitive -> True; other -> False in
             let reason = case matched of InapplicablePrimitive detail -> detail : missing; other -> missing in
             let body-result = if ptr-sized then (if bbits == 32 then "i32" else "i64") else result in
             let has-verify = case verify-justification-word justification of Some w -> True; None -> False in
-            if family == "llvm" then (case contained-ir body-result pure unverified has-verify (prim-use-symbols contracts) (string-split-on "\n" fragment) False [] of
+            if family == "llvm" then (case vector-contained-ir vector-context bbits body-result pure unverified has-verify when immediates (prim-use-symbols contracts) fragment of
               Err message -> Err message
-              Ok symbols -> (case record-candidate word-bits family when holds (PrimitiveFragment fragment symbols immediates contracts) llvm of
+              Ok symbols -> (case record-candidate word-bits (vector-context.vector-target-profile) family when holds (PrimitiveFragment fragment symbols immediates contracts) llvm of
                 Err message -> Err message
-                Ok next -> checked-prim-bodies word-bits owner pure rest rest-uses arity result ptr-sized next assembly reason))
-            else if family == "asm" then (case record-candidate word-bits family when holds (PrimitiveFragment fragment [] immediates contracts) assembly of
+                Ok next -> checked-prim-bodies word-bits (vector-next-containment vector-context) owner pure rest rest-uses arity result ptr-sized next assembly reason))
+            else if family == "asm" then (case record-candidate word-bits (vector-context.vector-target-profile) family when holds (PrimitiveFragment fragment [] immediates contracts) assembly of
               Err message -> Err message
-              Ok next -> checked-prim-bodies word-bits owner pure rest rest-uses arity result ptr-sized llvm next reason)
+              Ok next -> checked-prim-bodies word-bits (vector-next-containment vector-context) owner pure rest rest-uses arity result ptr-sized llvm next reason)
             else Err (string-concat "unsupported inline primitive family " family)))
   primitive-layout :: Scheme -> Result String (List ForeignParameter, ForeignParameter)
   primitive-layout scheme = primitive-layout-for 64 scheme
@@ -984,14 +1047,16 @@ module Cinch.Foreign where
           verify-cross-target-pairs symbol is-jpl verify-mode proof-cache replay-only pspecs rspec req-preds param-preds ref-frag rest (acc <> receipts) False
 
   -- | Check a declared primitive body against its validated layout and containment rules.
-  primitive-plan :: Nat -> String -> Scheme -> Option Expr -> List PrimBody -> List (List (String, Scheme)) -> (Nat -> RewriteJustification -> Result String String) -> Bool -> String -> List SpecDef -> List (String, String) -> Bool -> Result String ForeignPlan
-  primitive-plan word-bits name scheme spec-opt bodies body-uses check-law is-jpl verify-mode spec-defs proof-cache replay-only =
+  primitive-plan :: Option TargetProfile -> Nat -> String -> Scheme -> Option Expr -> List PrimBody -> List (List (String, Scheme)) -> (Nat -> RewriteJustification -> Result String String) -> Bool -> String -> List SpecDef -> List (String, String) -> Bool -> Result String ForeignPlan
+  primitive-plan requested-profile word-bits name scheme spec-opt bodies body-uses check-law is-jpl verify-mode spec-defs proof-cache replay-only =
     case (export-global name, primitive-layout-for word-bits scheme) of
       (Ok symbol, Ok (arguments, result)) -> let arity = list-length arguments in
         let pure = pure-primitive-arrows (scheme-body scheme) in
         let ptr-sized = case result.parameter-type of UCon rname KType -> has rname ["Usize", "Isize"]; other -> False in
         let fb-bits = effective-fallback-word-bits word-bits bodies in
-        (case checked-prim-bodies fb-bits symbol pure bodies body-uses arity (foreign-llvm-type result) ptr-sized (FamilyCandidates None None 0 []) (FamilyCandidates None None 0 []) [] of
+        let vector-context = VectorContainmentContext name symbol (primitive-identity symbol (primitive-body-text bodies)) 0
+              scheme proof-cache replay-only requested-profile in
+        (case checked-prim-bodies fb-bits vector-context symbol pure bodies body-uses arity (foreign-llvm-type result) ptr-sized (FamilyCandidates None None 0 []) (FamilyCandidates None None 0 []) [] of
           Err message -> Err message
           Ok (body, condition) ->
             let trust = primitive-trust symbol bodies in
@@ -1028,12 +1093,12 @@ module Cinch.Foreign where
                           Ok signature-text ->
                             let identity = string-concat-all ["prim:", symbol, ":", signature-text, ":spec[", spec-display, "]"] in
                             let proof-fact = MkPrimProofFact (local-symbol-name symbol) spec-display "llvm-sem@21.1" (worst-trust-tier receipts) (receipts-tcb-union receipts) in
-                            Ok (ForeignPlan (string-concat-all [symbol, ".", family]) scheme arguments result
-                              (Some (body, None, trust, selection-document-verified body condition identity "verified" spec-id-opt receipts trust bodies, Some proof-fact, receipts)) None))
+                            Ok (ForeignPlan (ForeignBoundary (string-concat-all [symbol, ".", family]) scheme arguments result None)
+                              (Some (body, None, trust, selection-document-verified body condition identity "verified" spec-id-opt receipts trust bodies, Some proof-fact, receipts))))
                       else
                         let identity = primitive-identity symbol (primitive-body-text bodies) in
-                        Ok (ForeignPlan (string-concat-all [symbol, ".", family]) scheme arguments result
-                          (Some (body, Some identity, trust, selection-document-verified body condition identity "assumed" spec-id-opt receipts trust bodies, None, receipts)) None)))
+                        Ok (ForeignPlan (ForeignBoundary (string-concat-all [symbol, ".", family]) scheme arguments result None)
+                          (Some (body, Some identity, trust, selection-document-verified body condition identity "assumed" spec-id-opt receipts trust bodies, None, receipts)))))
             else
               (case primitive-laws (check-law arity) bodies True [] of
                 Err message -> Err message
@@ -1042,8 +1107,8 @@ module Cinch.Foreign where
                     Err message -> Err message
                     Ok identity -> let assumed = if justified then None else Some identity in
                       let declared = if justified then laws <> trust else trust in
-                      Ok (ForeignPlan (string-concat-all [symbol, ".", family]) scheme arguments result
-                        (Some (body, assumed, declared, selection-document body condition identity justified trust bodies, None, [])) None))))
+                      Ok (ForeignPlan (ForeignBoundary (string-concat-all [symbol, ".", family]) scheme arguments result None)
+                        (Some (body, assumed, declared, selection-document body condition identity justified trust bodies, None, []))))))
       (Err message, other) -> Err message
       (other, Err message) -> Err message
 
@@ -1133,29 +1198,29 @@ module Cinch.Foreign where
         surround (append (boundary-type-text domain) (string-concat-all [" ->", effects, " "]) (boundary-type-text result))
     other -> export-type ty
   display-body :: ForeignPlan -> Result String String
-  display-body plan = let scheme = plan.scheme in
+  display-body plan = let scheme = (plan.boundary).scheme in
     case boundary-type-text (substitute-bound (visible-regions (scheme-params scheme)) (scheme-body scheme)) of
       Ok text -> Ok text
       Err _ -> export-display-scheme scheme
   foreign-notes :: ForeignPlan -> String
-  foreign-notes plan = case plan.trust-contract of
+  foreign-notes plan = case (plan.boundary).trust-contract of
     None -> "foreign import"
     Some None -> "foreign import (trust-contract)"
     Some (Some reason) -> string-concat-all ["foreign import (trust-contract: ", reason, ")"]
   foreign-trust-contract :: ForeignPlan -> Option String
-  foreign-trust-contract plan = case plan.trust-contract of
+  foreign-trust-contract plan = case (plan.boundary).trust-contract of
     None -> None
     Some reason-opt ->
       let sig = case display-body plan of Ok s -> s; Err _ -> "" in
       case reason-opt of
-        None -> Some (string-concat-all ["foreign-contract:", plan.symbol, ":", sig])
-        Some reason -> Some (string-concat-all ["foreign-contract:", plan.symbol, ":", sig, " (reason: ", reason, ")"])
+        None -> Some (string-concat-all ["foreign-contract:", (plan.boundary).symbol, ":", sig])
+        Some reason -> Some (string-concat-all ["foreign-contract:", (plan.boundary).symbol, ":", sig, " (reason: ", reason, ")"])
   region-names :: List Quant -> List String
   region-names qs = case qs of [] -> []; q : rest -> (q.name) : (region-names rest)
   foreign-display-scheme :: ForeignPlan -> Result String String
   foreign-display-scheme plan = case display-body plan of
     Err error -> Err error
-    Ok body -> let qs = scheme-params (plan.scheme) in Ok (string-concat (case qs of [] -> ""; other -> string-concat-all ["forall ", strings " " (region-names qs), " . "]) body)
+    Ok body -> let qs = scheme-params ((plan.boundary).scheme) in Ok (string-concat (case qs of [] -> ""; other -> string-concat-all ["forall ", strings " " (region-names qs), " . "]) body)
   parameter-document :: ForeignParameter -> Result String Json
   parameter-document item = case item of
     ForeignParameter ty category role width align signed nullable -> case boundary-type-text ty of
@@ -1197,10 +1262,10 @@ module Cinch.Foreign where
       (other, Err error) -> Err error
     other -> Err "foreign effect row must be closed"
   foreign-document :: String -> ForeignPlan -> Result String Json
-  foreign-document local plan = let scheme = plan.scheme in
-    case (display-body plan, parameter-documents (plan.parameters), parameter-document (plan.result), effect-text (substitute-bound (visible-regions (scheme-params scheme)) (scheme-body scheme))) of
+  foreign-document local plan = let scheme = (plan.boundary).scheme in
+    case (display-body plan, parameter-documents ((plan.boundary).parameters), parameter-document ((plan.boundary).result), effect-text (substitute-bound (visible-regions (scheme-params scheme)) (scheme-body scheme))) of
       (Ok spelling, Ok params, Ok result, Ok effects) -> Ok (JObj "symbol" (JStr local) (JObj "abi" (JStr "ccall")
-        (JObj "external" (JStr (plan.symbol)) (JObj "type" (JStr spelling) (JObj "effects" (JStr (strings ", " effects))
+        (JObj "external" (JStr ((plan.boundary).symbol)) (JObj "type" (JStr spelling) (JObj "effects" (JStr (strings ", " effects))
           (JObj "notes" (JStr (foreign-notes plan)) (JObj "kind" (JStr "import") (JObj "params" params (JObj "result" result (JObj "deallocator" (JStr "") JObjEnd))))))))))
       (Err error, other, more, end) -> Err error
       (other, Err error, more, end) -> Err error

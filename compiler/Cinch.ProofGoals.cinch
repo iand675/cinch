@@ -14,19 +14,20 @@ module Cinch.ProofGoals where
   import Text.Lex (Span, span-line, span-col)
   import Text.Show (nat-to-string)
 
-  export GoalStatus, GoalProved, GoalFailed, GoalHole
+  export GoalStatus, GoalProved, GoalTodo, GoalFailed, GoalHole
   export HypothesisStatus, HypActive, HypInvalidated
   export HypothesisKind, HypFact, HypLocal, HypRefined
   export GoalHypothesis
   export StepOutcomeKind, StepSucceeded, StepFailed, StepSkipped
   export TacticStepOutcome
-  export GoalSiteKind, SiteTactic, SiteProofHole, SiteValueHole, SiteProofFailure
+  export GoalSiteKind, SiteTactic, SiteProofTodo, SiteProofHole, SiteValueHole, SiteProofFailure
   export ProofGoalSnapshot, LocatedGoal
   export format-goal-markdown, located-goal-json, located-goals-json
   export json-arr-of, range-json
 
   data GoalStatus where
     GoalProved :: String -> List String -> GoalStatus
+    GoalTodo :: Option String -> GoalStatus
     GoalFailed :: String -> GoalStatus
     GoalHole :: GoalStatus
 
@@ -58,6 +59,7 @@ module Cinch.ProofGoals where
 
   data GoalSiteKind where
     SiteTactic :: GoalSiteKind
+    SiteProofTodo :: GoalSiteKind
     SiteProofHole :: GoalSiteKind
     SiteValueHole :: GoalSiteKind
     SiteProofFailure :: GoalSiteKind
@@ -110,6 +112,7 @@ module Cinch.ProofGoals where
   site-kind-str :: GoalSiteKind -> String
   site-kind-str kind = case kind of
     SiteTactic -> "tactic"
+    SiteProofTodo -> "proofTodo"
     SiteProofHole -> "proofHole"
     SiteValueHole -> "valueHole"
     SiteProofFailure -> "proofFailure"
@@ -126,12 +129,20 @@ module Cinch.ProofGoals where
     StepFailed -> "failed"
     StepSkipped -> "skipped"
 
+  opt-str-json :: Option String -> Json
+  opt-str-json opt = case opt of
+    Some s -> JStr s
+    None -> JNull
+
   goal-status-json :: GoalStatus -> Json
   goal-status-json status = case status of
     GoalProved tactic used ->
       JObj "kind" (JStr "proved")
         (JObj "byTactic" (JStr tactic)
           (JObj "usedHypotheses" (json-str-list used) JObjEnd))
+    GoalTodo reason-opt ->
+      JObj "kind" (JStr "todo")
+        (JObj "reason" (opt-str-json reason-opt) JObjEnd)
     GoalFailed reason ->
       JObj "kind" (JStr "failed")
         (JObj "reason" (JStr reason) JObjEnd)
@@ -167,11 +178,6 @@ module Cinch.ProofGoals where
   steps-json ss = case ss of
     [] -> JArrEnd
     first : rest -> JArr (step-json first) (steps-json rest)
-
-  opt-str-json :: Option String -> Json
-  opt-str-json opt = case opt of
-    Some s -> JStr s
-    None -> JNull
 
   located-goal-json :: LocatedGoal -> Json
   located-goal-json loc =
@@ -241,6 +247,9 @@ module Cinch.ProofGoals where
     let header = case snap.goal-status of
           GoalProved tactic _ ->
             string-concat-all ["**Proof goal** — ✓ Proved by `", tactic, "`"]
+          GoalTodo reason-opt -> case reason-opt of
+            Some r -> string-concat-all ["**Unfinished proof (`by todo`)** — ", r]
+            None -> "**Unfinished proof (`by todo`)**"
           GoalFailed _ ->
             "**Proof goal** — ✗ Unsolved goal"
           GoalHole -> case snap.goal-site-kind of

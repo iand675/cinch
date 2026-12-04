@@ -88,6 +88,7 @@ fn exhausted_line(r: Resource) {
 pub fn exhausted(r: Resource) -> ! {
     claim_exhausted();
     exhausted_line(r);
+    crate::pool::deactivate_startup_pool();
     std::process::exit(EXIT_EXHAUSTED)
 }
 
@@ -798,7 +799,7 @@ pub unsafe extern "C" fn cinch_nat_rem(a: i64, b: i64) -> i64 {
             None => raise(Error::DivByZero),
         };
     }
-    unsafe { nat_slow(a, b, |x, y| crate::nat::div_rem_mag(x, y).map(|(_, r)| r)) }
+    unsafe { nat_slow(a, b, crate::nat::rem_mag) }
 }
 
 /// Three-way comparison of `Nat` words: -1, 0 or 1.
@@ -1003,7 +1004,7 @@ pub unsafe extern "C" fn cinch_int_rem(a: i64, b: i64) -> i64 {
             None => raise(Error::DivByZero),
         };
     }
-    unsafe { int_slow(a, b, |an, x, bn, y| crate::int::div_rem_parts(an, x, bn, y).map(|(_, r)| r)) }
+    unsafe { int_slow(a, b, |an, x, _, y| crate::int::rem_parts(an, x, y)) }
 }
 
 /// `-a` for an `Int` word.

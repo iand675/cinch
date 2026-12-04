@@ -1,0 +1,12 @@
+  -- | Give each independent predicate a distinct observable output bit.
+  flag :: Bool -> U64 -> U64
+  flag value mask = if value then mask else 0
+
+  -- | Retain both scanners and both marker predicates without an impossible boolean conjunction.
+  main :: Int
+  main = let source = bytes-new 32 in let base = bytes-data source in
+    let found = hold source (find-machine base 0 32 45) in
+    let blank = hold source (blank-machine base 0 32) in
+    let begin = hold source (begin-token base) in let end = hold source (end-token base) in
+    let a = flag begin 1 in let b = flag end 2 in let flags = bit-or-u64 a b in
+    let count = plus found blank in let score = plus count flags in nat-to-int (natural score)

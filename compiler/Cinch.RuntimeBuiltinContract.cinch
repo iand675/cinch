@@ -1,0 +1,98 @@
+-- Admit canonical runtime declarations without discarding their result promises.
+-- The operation and facts originate in the shared native/runtime registry.
+module Cinch.RuntimeBuiltinContract where
+  import Algebra.Semigroup
+  import Cinch.Core (CoreTerm, CLocal, make-proof-scope, scoped-prove-refinement, proof-variable, byte-length-variable)
+  import Cinch.Index (IndexTerm, IRigid)
+  import Cinch.Proof (Proposition, PCompare, Arithmetic, AInteger, Equal, AtLeast, AtMost)
+  import Cinch.RuntimeAbi (RuntimeBuiltinOperation, RuntimeBuiltinResultPromise, RuntimeNoResultPromise, RuntimeResultRange, RuntimeResultSameArgument, RuntimeResultBytesLengthRange, RuntimeResultBytesLengthEqualsArgument, runtime-builtin-operation-parameters, runtime-builtin-operation-result, runtime-builtin-operation-result-promise)
+  import Cinch.Type
+  import Data.Bool
+  import Data.List
+  import Data.Option (Option, None, Some)
+  import Text.Lex (Span)
+
+  export checked-runtime-builtin-scheme
+
+  record RuntimeTelescope where
+    parameters :: List (Nat, UType)
+    openings :: List (Nat, UType)
+    result :: UType
+
+  runtime-carrier :: UType -> UType
+  runtime-carrier ty = case refinement-view ty of
+    URefine _ _ carrier _ -> runtime-carrier carrier
+    URequire _ body -> runtime-carrier body
+    other -> other
+
+  runtime-sort :: UType -> Option String
+  runtime-sort ty = case runtime-carrier ty of
+    UCon name KType -> if name == "Nat" || name == "Bytes" || name == "I64" || name == "U8" || name == "Unit" then Some name else None
+    other -> None
+
+  largest-runtime-id :: List Nat -> Nat -> Nat
+  largest-runtime-id ids found = case ids of
+    [] -> found
+    first : rest -> largest-runtime-id rest (if first > found then first else found)
+
+  runtime-telescope :: UType -> List (Nat, UType) -> List (Nat, UType) -> Nat -> Option RuntimeTelescope
+  runtime-telescope ty parameters openings fresh = case refinement-view ty of
+    URequire _ body -> runtime-telescope body parameters openings fresh
+    UFun domain result -> runtime-telescope result (parameters <> [(fresh, runtime-carrier domain)]) openings (fresh + 1)
+    UFunEff domain (URow UEnd) result -> runtime-telescope result (parameters <> [(fresh, runtime-carrier domain)]) openings (fresh + 1)
+    UPi id name domain (URow UEnd) result ->
+      let carrier = runtime-carrier domain in
+      runtime-telescope result (parameters <> [(id, carrier)]) (openings <> [(id, UIndex carrier (IRigid id name 0))]) fresh
+    UFunEff _ _ _ -> None
+    UPi _ _ _ _ _ -> None
+    other -> Some (RuntimeTelescope parameters openings other)
+
+  runtime-parameters-match :: List (Nat, UType) -> List String -> Bool
+  runtime-parameters-match actual expected = case (actual, expected) of
+    ([], []) -> True
+    ((id, ty) : rest, name : more) -> (case runtime-sort ty of Some found -> found == name && runtime-parameters-match rest more; None -> False)
+    other -> False
+
+  runtime-parameter :: Nat -> List (Nat, UType) -> Option Nat
+  runtime-parameter slot parameters = case parameters of
+    [] -> None
+    (id, ty) : rest -> if slot == 0 then Some id else runtime-parameter (slot - 1) rest
+
+  runtime-promise-facts :: RuntimeBuiltinResultPromise -> Nat -> List (Nat, UType) -> Option (List Proposition)
+  runtime-promise-facts promise output parameters = case promise of
+    RuntimeNoResultPromise -> Some []
+    RuntimeResultRange lower upper -> Some [PCompare AtLeast (proof-variable output) (AInteger lower), PCompare AtMost (proof-variable output) (AInteger upper)]
+    RuntimeResultSameArgument slot -> case runtime-parameter slot parameters of
+      Some input -> Some [PCompare Equal (proof-variable output) (proof-variable input)]
+      None -> None
+    RuntimeResultBytesLengthRange slot lower upper -> case runtime-parameter slot parameters of
+      Some input -> Some [PCompare Equal (proof-variable output) (byte-length-variable input), PCompare AtLeast (proof-variable output) (AInteger lower), PCompare AtMost (proof-variable output) (AInteger upper)]
+      None -> None
+    RuntimeResultBytesLengthEqualsArgument slot -> case runtime-parameter slot parameters of
+      Some input -> Some [PCompare Equal (byte-length-variable output) (proof-variable input)]
+      None -> None
+
+  runtime-result-promise :: Span -> RuntimeBuiltinOperation -> RuntimeTelescope -> Bool
+  runtime-result-promise at operation telescope =
+    let actual = substitute-bound (telescope.openings) (telescope.result) in
+    case actual of
+      URefine output name carrier predicate ->
+        case runtime-promise-facts (runtime-builtin-operation-result-promise operation) output (telescope.parameters) of
+          None -> False
+          Some facts ->
+            let scope = make-proof-scope ((output, carrier) : telescope.parameters) [] in
+            case scoped-prove-refinement scope facts actual (CLocal at carrier output name []) of Some evidence -> True; None -> False
+      other -> True
+
+  runtime-empty :: forall a. List a -> Bool
+  runtime-empty items = case items of [] -> True; other -> False
+
+  checked-runtime-builtin-scheme :: Span -> RuntimeBuiltinOperation -> Scheme -> Bool
+  checked-runtime-builtin-scheme at operation actual =
+    if not (runtime-empty (scheme-params actual)) || not (runtime-empty (scheme-requirements actual)) || not (valid-type (scheme-body actual)) then False else
+    let fresh = largest-runtime-id (type-all-ids (scheme-body actual)) 0 + 1 in
+    case runtime-telescope (scheme-body actual) [] [] fresh of
+      None -> False
+      Some telescope -> runtime-parameters-match (telescope.parameters) (runtime-builtin-operation-parameters operation)
+        && (case runtime-sort (telescope.result) of Some result -> result == runtime-builtin-operation-result operation; None -> False)
+        && runtime-result-promise at operation telescope

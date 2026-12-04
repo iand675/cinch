@@ -124,33 +124,42 @@ Every build manifest also records the exact boundary between passes whose invari
 }
 ```
 
-# SIMD surface
+# SIMD, runtime CPU ISA detection, and multi-versioning
 
-`Data.Target` defines the capability-gated SIMD surface as ordinary declarations:
+Cinch delivers portable native binaries that automatically execute the fastest hardware SIMD and cryptographic instructions available on the host CPU — with zero `SIGILL` risk and machine-checked equivalence across architectures.
 
-```cinch
-data AVX2_256 where
-  AVX2_256Tag :: AVX2_256
+## Canonical 23-bit ISA capability registry
 
-signature VecU32Target t w where
-  positive-width :: Unit -> Nat
+Both `seed/` (`seed/src/isa.rs`), the runtime (`seed/runtime/src/cpu_features.rs`), and the Stage 3 self-hosted compiler (`compiler/Cinch.Target.cinch`) share a single 1:1 23-bit ISA capability bitmask:
 
-data CapAvailable t w where
-  Available :: VecU32Target t w -> CapAvailable t w
+| Architecture | Capability names (`when Available <Name>`) | Hardware probe (`cinch_cpu_features()`) |
+| --- | --- | --- |
+| **ARM64 (`aarch64`)** | `ArmAes`, `ArmPmull`, `ArmCrc32`, `ArmSha2`, `ArmSha3` (`eor3`/`xar`), `ArmDotProd`, `ArmI8mm`, `ArmSve`, `ArmSve2`, `ArmSme`, `ArmSme2` | macOS: `sysctlbyname` (`hw.optional.arm.FEAT_*`); Linux: `getauxval(AT_HWCAP / AT_HWCAP2)` |
+| **x86-64 (`x86_64`)** | `Sse42`, `AesNi`, `Clmul`, `Avx2`, `Bmi2`, `Fma`, `Avx512F`, `Avx512Bw`, `Avx512Vl`, `Vaes`, `Vpclmulqdq`, `ShaNi` | `CPUID` leaves 1 & 7 + `_xgetbv` XCR0 OS-state verification (YMM/ZMM) |
 
-simd-sum-wrap32 :: forall t w n region. (vectors :: VecU32Target t w) -> Ref region (Vec n U32) -> U32
+On first call, `cinch_cpu_features()` probes the live host CPU once and caches the result in a lock-free `AtomicU64`. Set `CINCH_CPU_FEATURES` to test or override tiers on the exact same binary:
 
-detect-vec-u32 :: Unit -> Option (VecU32Target AVX2_256 EightLanes)
+- unset / `auto` — live host hardware probe.
+- `baseline` / `none` / `0` — force `0` (portable scalar/baseline fallback) for bit-exact differential testing.
+- comma-separated capability names (e.g. `ArmAes,ArmPmull`) — intersected with live host hardware unless prefixed with `force:`.
 
-signature SumProofs where
-  scalar-to-simd :: forall t w n region. (vectors :: VecU32Target t w)
-                 -> (xs :: Ref region (Vec n U32))
-                 -> Eq (scalar-sum-wrap32 xs) (simd-sum-wrap32 vectors xs)
-```
+## Verified SIMD & crypto primitives (`Prim.Wide`, `Prim.SimdExt`)
 
-Under the current backend, `simd-sum-wrap32` lowers to the equivalent scalar loop and `detect-vec-u32` returns `None`, so runtime `case` dispatch always takes the scalar fallback. The optimizer preserves the dispatch boundary rather than folding it away, keeping the scalar fallback and instruction-equivalence proof obligation (`SumProofs.scalar-to-simd`) explicit in the checked program and manifest.
+Standard library SIMD and hardware crypto primitives live in `Prim.Wide` (128-bit lane ops, AES-NI / ARMv8 AES, PCLMULQDQ / PMULL, SHA-256, `eor3`/`xar`, and multi-tier wide DMA kernels across SME2/SME1/SVE/AVX-512/AVX2/NEON) and `Prim.SimdExt` (16-byte `pshufb`/`tbl` LUT shuffle and hardware Castagnoli CRC32C).
 
-<span class="support-tag support-tag--planned">Coming soon</span> **Vector instruction selection and runtime feature dispatch.** The capability evidence types and equivalence obligations are checked today; hardware vector instruction emission and CPUID/feature probing are planned.
+Non-`unsafe` `prim` bodies carrying `justify verify` are bit-blasted by `cinch verify-prims` into an AIG, solved via CDCL SAT, and independently re-checked via **LRAT `KernelCert`** proofs establishing bit-for-bit equivalence across x86-64, ARM64, and the portable LLVM fallback (`Prim.SimdExt` 18/18, `Prim.Wide` 143/143, and `Text.Crc64` 8/8 under `--policy=jpl`).
+
+## Core Clone-Then-Inline multi-versioning (`#[multiversion]`)
+
+Rather than branching on CPU features inside an inner loop, Cinch's Core multi-versioning pass (`seed/src/multiversion.rs` and `compiler/Cinch.RuntimeIr.cinch`) clones `#[multiversion]` functions — and automatically hoists hot/loop callers of runtime-dispatched `prim`s — into up to four descending hardware tiers (`<fn>$mv_hw_<mask>`) plus a portable `<fn>$mv_base` fallback:
+
+1. Inside each `$mv_hw_<mask>` clone, internal calls to runtime-dispatched `prim`s and cloned helpers are rewritten directly to their specialized leaf units (`<prim>$isa_<mask>`), letting the Core simplifier and LLVM `-O3` inline hardware instructions directly into loops with zero branches or indirect calls.
+2. The original `<fn>` becomes a single outer `cinch_cpu_features()` bitmask check tail-calling the most specific matching tier.
+3. **Two-layer `SIGILL` soundness:** `simplify` refuses to inline any callee unless `(caller.required_isa & callee.required_isa) == callee.required_isa`, and `codegen` stamps LLVM `"target-features"="..."` per function so LLVM cannot hoist hardware instructions across a runtime guard while keeping `$mv_base` 100% baseline-safe.
+
+## Live host-ISA JIT specialization and atomic slot hot-patching
+
+Under the optional embedded LLVM ORC LLJIT (`cinch jit`), `seed/src/jit_specialize.rs` and `seed/src/jit.rs` resolve the live host ISA mask up front (`specialize_program_for_host`), remove runtime dispatch branches, optimize modules with LLVM `default<O3>` for the live host CPU, and support zero-frame live-replaceable dispatch slots (`@__cinch_isa_slot_<slot>` issuing an `acquire` atomic load + `musttail call`, atomically swapped via `@__cinch_isa_swap_<slot>` using `atomicrmw xchg acq_rel` and retiring the previous `LLVMOrcResourceTracker`).
 
 # Library object artifacts
 

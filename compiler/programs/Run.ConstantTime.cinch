@@ -1,0 +1,68 @@
+-- Small executable checks for the independent SSA dependency certificate.
+-- This is the checker-parity slice, not the emitted crypto-root integration gate.
+module Main where
+  import Cinch.ConstantTime
+  import Data.Bool
+  import Data.Result (Result, Ok, Err)
+  import Data.String (string-concat-all)
+  import Text.Scan (string-contains)
+
+  prefix :: String
+  prefix = "target triple = \"aarch64-apple-darwin\"\ntarget datalayout = \"e-p:64:64\"\n"
+  policy :: CtPolicy
+  policy = MkCtPolicy "root" [False, False, True] "aarch64-apple-darwin" "e-p:64:64" Nil True True
+  good :: String
+  good = string-concat-all [prefix,
+    "define void @leaf(ptr %p, i32 %s) {\nentry:\n  %x = xor i32 %s, 1\n  store i32 %x, ptr %p, align 4\n  ret void\n}\n",
+    "define void @root(ptr %p, i32 %length, i32 %secret) {\nentry:\n  br label %loop\nloop:\n  %n = phi i32 [ %length, %entry ], [ %next, %body ]\n  %done = icmp eq i32 %n, 0\n  br i1 %done, label %exit, label %body\nbody:\n  call void @leaf(ptr %p, i32 %secret)\n  %next = sub i32 %n, 1\n  br label %loop\nexit:\n  ret void\n}\n"]
+  secret-branch :: String
+  secret-branch = string-concat-all [prefix,
+    "define void @root(ptr %p, i32 %length, i32 %secret) {\nentry:\n  %b = icmp eq i32 %secret, 0\n  br i1 %b, label %yes, label %no\nyes:\n  ret void\nno:\n  ret void\n}\n"]
+  secret-address :: String
+  secret-address = string-concat-all [prefix,
+    "define void @root(ptr %p, i32 %length, i32 %secret) {\nentry:\n  %address = getelementptr i8, ptr %p, i32 %secret\n  store i8 0, ptr %address\n  ret void\n}\n"]
+  unknown-call :: String
+  unknown-call = string-concat-all [prefix,
+    "declare void @unknown(i32)\ndefine void @root(ptr %p, i32 %length, i32 %secret) {\nentry:\n  call void @unknown(i32 %secret)\n  ret void\n}\n"]
+  rejects :: String -> String -> Bool
+  rejects expected source = case certify-constant-time source policy of Err reason -> string-contains expected reason; Ok certificate -> False
+  replay-and-tamper :: Bool
+  replay-and-tamper = case certify-constant-time good policy of
+    Err e -> False
+    Ok certificate -> case verify-constant-time-certificate good policy certificate of
+      Err e -> False
+      Ok done -> case certificate of
+        MkCtCertificate sem body ph abi facts ->
+          let forged = MkCtCertificate sem body ph abi Nil in
+          let changed-policy = MkCtPolicy "root" [False, True, True] "aarch64-apple-darwin" "e-p:64:64" Nil True True in
+          let changed-layout = MkCtPolicy "root" [False, False, True] "aarch64-apple-darwin" "E-p:64:64" Nil True True in
+          case (verify-constant-time-certificate good policy forged, verify-constant-time-certificate good changed-policy certificate, verify-constant-time-certificate good changed-layout certificate, verify-constant-time-certificate secret-branch policy certificate) of
+            (Err a, Err b, Err c, Err d) -> True
+            other -> False
+  -- These independent ABI assumptions expose truncated integer/vector suffixes;
+  -- matching two equally misparsed LLVM operands would not catch that defect.
+  quoted-register-source :: String
+  quoted-register-source = string-concat-all [prefix,
+    "declare i32 @llvm.fshl.i32(i32, i32, i32)\ndefine i32 @\"quoted.root\"(i32 %\"secret.word\") {\nentry:\n  %r = call i32 @llvm.fshl.i32(i32 %\"secret.word\", i32 %\"secret.word\", i32 7)\n  %n = xor i32 %r, -17\n  ret i32 %n\n}\n"]
+  quoted-register-policy :: CtPolicy
+  quoted-register-policy = MkCtPolicy "quoted.root" [True] "aarch64-apple-darwin" "e-p:64:64"
+    [MkCtIntrinsic "llvm.fshl.i32" (MkCtAbi (CTInt 32) [CTInt 32, CTInt 32, CTInt 32] "ccc") FixedLatencyRegisters] True True
+  vector-register-source :: String
+  vector-register-source = string-concat-all [prefix,
+    "declare <4 x i32> @llvm.fshl.v4i32(<4 x i32>, <4 x i32>, <4 x i32>)\ndefine <4 x i32> @vector(<4 x i32> %s) {\nentry:\n  %r = call <4 x i32> @llvm.fshl.v4i32(<4 x i32> %s, <4 x i32> %s, <4 x i32> zeroinitializer)\n  ret <4 x i32> %r\n}\n"]
+  vector-register-policy :: CtPolicy
+  vector-register-policy = MkCtPolicy "vector" [True] "aarch64-apple-darwin" "e-p:64:64"
+    [MkCtIntrinsic "llvm.fshl.v4i32" (MkCtAbi (CTVector 4 (CTInt 32)) [CTVector 4 (CTInt 32), CTVector 4 (CTInt 32), CTVector 4 (CTInt 32)] "ccc") FixedLatencyRegisters] True True
+  certifies-and-replays :: String -> CtPolicy -> Bool
+  certifies-and-replays source chosen = case certify-constant-time source chosen of
+    Err reason -> False
+    Ok certificate -> case verify-constant-time-certificate source chosen certificate of Err reason -> False; Ok done -> True
+  main :: Int
+  main =
+    if not replay-and-tamper then 1
+    else if not (rejects "secret-dependent branch" secret-branch) then 2
+    else if not (rejects "secret-dependent address" secret-address) then 3
+    else if not (rejects "ordinary callee without body" unknown-call) then 4
+    else if not (certifies-and-replays quoted-register-source quoted-register-policy) then 5
+    else if not (certifies-and-replays vector-register-source vector-register-policy) then 6
+    else 0

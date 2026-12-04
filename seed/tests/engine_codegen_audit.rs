@@ -289,7 +289,7 @@ module Main where
     Cons "define i128 @\"Prim.Wide.simd-4.llvm\"(i128 %x) {{\n  %v = shufflevector <16 x i8> zeroinitializer, <16 x i8> zeroinitializer, <16 x i32> zeroinitializer\n  ret i128 %x\n}}\n" (
     Cons "define i128 @\"Prim.Wide.simd-5.llvm\"(i128 %x) {{\n  %r = xor i128 %x, %x\n  ret i128 %r\n}}\n" (
     Cons "define i128 @\"Prim.Wide.simd-6.llvm\"(i128 %x) {{\n  %r = or i128 %x, %x\n  ret i128 %r\n}}\n" (
-    Cons "define i128 @\"Prim.Wide.aes-enc-round.llvm\"(i128 %s, i128 %k) {{\n  %r = call i128 asm \"aese $0.16b, $1.16b\\0Aaesmc $0.16b, $0.16b\", \"=w,w\"(i128 %s)\n  ret i128 %r\n}}\n" Nil)))))))))
+    Cons "define i128 @\"Prim.Wide.aes-enc-round.llvm\"(i128 %s, i128 %k) {{\n  %v = bitcast i128 %s to <16 x i8>\n  %a = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %v, <16 x i8> zeroinitializer)\n  %m = call <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8> %a)\n  %r = bitcast <16 x i8> %m to i128\n  ret i128 %r\n}}\n" Nil)))))))))
 
   synthetic-targets :: List IrAuditTarget
   synthetic-targets =
@@ -1015,5 +1015,86 @@ module Main where
         stdout.contains("ELF/arm64,") && stdout.contains("totals: vec_spills=0"),
         "expected ELF/arm64 with 0 vector spills in output, got:\n{stdout}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn engine_audit_arm64_elf_fixture_positive_and_refusal_budgets() {
+    let dir = fresh_dir("arm64-elf-budget-boundaries");
+    let assembly = dir.join("budgets.s");
+    let object = dir.join("budgets.o");
+    std::fs::write(&assembly, r#"
+.text
+.p2align 2
+.globl clean_leaf
+.type clean_leaf, %function
+clean_leaf:
+    stp x29, x30, [sp, #-16]!
+    str q0, [x0, #16]
+    ldp x29, x30, [sp], #16
+    ret
+.size clean_leaf, .-clean_leaf
+.globl spilling_leaf
+.type spilling_leaf, %function
+spilling_leaf:
+    sub sp, sp, #32
+    str q0, [sp]
+    ldr q1, [sp]
+    str x19, [sp, #16]
+    ldr x20, [sp, #16]
+    bl clean_leaf
+    add sp, sp, #32
+    ret
+.size spilling_leaf, .-spilling_leaf
+.globl "Audit.hot.shared0"
+.type "Audit.hot.shared0", %function
+"Audit.hot.shared0":
+    ret
+.size "Audit.hot.shared0", .-"Audit.hot.shared0"
+"#).expect("write actual ARM64 ELF assembly");
+    let assembled = Command::new("clang")
+        .args(["-target", "aarch64-unknown-linux-gnu", "-c"])
+        .arg(&assembly).arg("-o").arg(&object).output().expect("assemble ARM64 ELF");
+    assert!(assembled.status.success(), "{}", String::from_utf8_lossy(&assembled.stderr));
+    let path = cinch_escape_path(&object);
+    let source = format!(r#"
+module Main where
+  import Data.Bool
+  import Data.Bytes
+  import Data.List
+  import Data.Option
+  import Data.Path
+  import Data.Result
+  import Engine.Audit
+  import Effect.Fs
+
+  refused :: Bytes -> BinarySpillBudget -> Bool
+  refused bytes budget = case audit-native-binary bytes [budget] of
+    Err _ -> False
+    Ok report -> not (bin-report-passed report)
+
+  accepted :: Bytes -> Bool
+  accepted bytes = case audit-native-binary bytes [
+        BinarySpillBudget "" "clean_leaf" 0 0 0 True,
+        BinarySpillBudget "" "spilling_leaf" 2 2 1 True] of
+    Err _ -> False
+    Ok report ->
+      let format-ok = (case bin-report-format report of FormatElf -> True; _ -> False) in
+      let arch-ok = (case bin-report-arch report of ArchArm64 -> True; _ -> False) in
+      format-ok && arch-ok && bin-report-passed report
+
+  main :: Unit ->{{IO r}} Int
+  main _ = with (io = newIO ()) in case fs-read (path-from-string "{path}") of
+    Err _ -> 2
+    Ok bytes ->
+      let positive = accepted bytes in
+      let vector = refused bytes (BinarySpillBudget "" "spilling_leaf" 0 2 1 True) in
+      let general = refused bytes (BinarySpillBudget "" "spilling_leaf" 2 0 1 True) in
+      let calls = refused bytes (BinarySpillBudget "" "spilling_leaf" 2 2 0 True) in
+      let cold = refused bytes (BinarySpillBudget "Audit" "hot" 0 0 0 True) in
+      let missing = refused bytes (BinarySpillBudget "" "missing_leaf" 0 0 0 True) in
+      if positive && vector && general && calls && cold && missing then 0 else 1
+"#);
+    build_and_run_leak_checked(&dir, "arm64_elf_budget_boundaries", &source, Some(2), 0);
     let _ = std::fs::remove_dir_all(&dir);
 }

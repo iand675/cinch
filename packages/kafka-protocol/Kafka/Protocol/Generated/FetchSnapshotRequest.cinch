@@ -1,0 +1,184 @@
+-- | Auto-generated Kafka wire protocol module: FetchSnapshotRequest.
+-- API key: 59 | Valid versions: 0-1 | Flexible versions: 0+
+module Kafka.Protocol.Generated.FetchSnapshotRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export FetchSnapshotRequestSnapshotId, default-fetch-snapshot-request-snapshot-id, put-fetch-snapshot-request-snapshot-id, get-fetch-snapshot-request-snapshot-id, FetchSnapshotRequestPartitionSnapshot, default-fetch-snapshot-request-partition-snapshot
+  export put-fetch-snapshot-request-partition-snapshot, get-fetch-snapshot-request-partition-snapshot, FetchSnapshotRequestTopicSnapshot, default-fetch-snapshot-request-topic-snapshot, put-fetch-snapshot-request-topic-snapshot, get-fetch-snapshot-request-topic-snapshot
+  export FetchSnapshotRequest, default-fetch-snapshot-request, put-fetch-snapshot-request, get-fetch-snapshot-request, encode-fetch-snapshot-request, decode-fetch-snapshot-request
+  export fetch-snapshot-request-meta, fetch-snapshot-request-min-version, fetch-snapshot-request-max-version
+
+  record FetchSnapshotRequestSnapshotId where
+    end-offset :: I64
+    epoch :: I32
+
+  default-fetch-snapshot-request-snapshot-id :: FetchSnapshotRequestSnapshotId
+  default-fetch-snapshot-request-snapshot-id = FetchSnapshotRequestSnapshotId { end-offset = 0, epoch = 0 }
+
+  put-fetch-snapshot-request-snapshot-id :: I16 -> BytesBuilder %1 -> FetchSnapshotRequestSnapshotId -> BytesBuilder
+  put-fetch-snapshot-request-snapshot-id ver bb0 msg =
+    let bb1 = put-i64-be bb0 msg.end-offset in
+    let bb2 = put-i32-be bb1 msg.epoch in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-fetch-snapshot-request-snapshot-id :: I16 -> Bytes -> I64 -> I64 -> Result WireError (FetchSnapshotRequestSnapshotId, I64)
+  get-fetch-snapshot-request-snapshot-id ver buf p0 end =
+    case get-i64-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i32-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (FetchSnapshotRequestSnapshotId { end-offset = v0, epoch = v1 }, p-tags)
+
+  record FetchSnapshotRequestPartitionSnapshot where
+    partition :: I32
+    current-leader-epoch :: I32
+    snapshot-id :: FetchSnapshotRequestSnapshotId
+    position :: I64
+    replica-directory-id :: KafkaUuid
+
+  default-fetch-snapshot-request-partition-snapshot :: FetchSnapshotRequestPartitionSnapshot
+  default-fetch-snapshot-request-partition-snapshot = FetchSnapshotRequestPartitionSnapshot { partition = 0, current-leader-epoch = 0, snapshot-id = default-fetch-snapshot-request-snapshot-id, position = 0, replica-directory-id = null-uuid }
+
+  put-fetch-snapshot-request-partition-snapshot :: I16 -> BytesBuilder %1 -> FetchSnapshotRequestPartitionSnapshot -> BytesBuilder
+  put-fetch-snapshot-request-partition-snapshot ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.partition in
+    let bb2 = put-i32-be bb1 msg.current-leader-epoch in
+    let bb3 = (put-fetch-snapshot-request-snapshot-id ver) bb2 msg.snapshot-id in
+    let bb4 = put-i64-be bb3 msg.position in
+    if ge-i16 ver 0 then
+      let tf0 = empty-tagged-fields in
+      let tf1 = if (ge-i16 ver 1 && not (uuid-equal (un-kafka-uuid msg.replica-directory-id) uuid-nil)) then insert-tagged-field 0 (run-wire-put-with put-kafka-uuid msg.replica-directory-id) tf0 else tf0 in
+      put-tagged-fields bb4 tf1
+    else bb4
+
+  get-fetch-snapshot-request-partition-snapshot :: I16 -> Bytes -> I64 -> I64 -> Result WireError (FetchSnapshotRequestPartitionSnapshot, I64)
+  get-fetch-snapshot-request-partition-snapshot ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i32-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-fetch-snapshot-request-snapshot-id ver buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-i64-be buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case (if ge-i16 ver 0 then get-tagged-fields buf p4 end else Ok (empty-tagged-fields, p4)) of
+                      Err e -> Err e
+                      Ok (tmap, p-tags) ->
+                        let tv0 = if ge-i16 ver 1 then (case lookup-tagged-field 0 tmap of None -> null-uuid; Some tb -> case run-wire-get (\buf _p end -> get-kafka-uuid buf 0 end) tb of Ok x -> x; Err _ -> null-uuid) else null-uuid in
+                        Ok (FetchSnapshotRequestPartitionSnapshot { partition = v0, current-leader-epoch = v1, snapshot-id = v2, position = v3, replica-directory-id = tv0 }, p-tags)
+
+  record FetchSnapshotRequestTopicSnapshot where
+    name :: KafkaString
+    partitions :: KafkaArray FetchSnapshotRequestPartitionSnapshot
+
+  default-fetch-snapshot-request-topic-snapshot :: FetchSnapshotRequestTopicSnapshot
+  default-fetch-snapshot-request-topic-snapshot = FetchSnapshotRequestTopicSnapshot { name = mk-kafka-string "", partitions = empty-kafka-array }
+
+  put-fetch-snapshot-request-topic-snapshot :: I16 -> BytesBuilder %1 -> FetchSnapshotRequestTopicSnapshot -> BytesBuilder
+  put-fetch-snapshot-request-topic-snapshot ver bb0 msg =
+    let bb1 = (put-versioned-string ver 0) bb0 msg.name in
+    let bb2 = (put-versioned-array ver 0 (put-fetch-snapshot-request-partition-snapshot ver)) bb1 msg.partitions in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-fetch-snapshot-request-topic-snapshot :: I16 -> Bytes -> I64 -> I64 -> Result WireError (FetchSnapshotRequestTopicSnapshot, I64)
+  get-fetch-snapshot-request-topic-snapshot ver buf p0 end =
+    case get-versioned-string ver 0 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 0 (get-fetch-snapshot-request-partition-snapshot ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (FetchSnapshotRequestTopicSnapshot { name = v0, partitions = v1 }, p-tags)
+
+  record FetchSnapshotRequest where
+    cluster-id :: KafkaString
+    replica-id :: I32
+    max-bytes :: I32
+    topics :: KafkaArray FetchSnapshotRequestTopicSnapshot
+
+  default-fetch-snapshot-request :: FetchSnapshotRequest
+  default-fetch-snapshot-request = FetchSnapshotRequest { cluster-id = null-kafka-string, replica-id = -1, max-bytes = 2147483647, topics = empty-kafka-array }
+
+  put-fetch-snapshot-request :: I16 -> BytesBuilder %1 -> FetchSnapshotRequest -> BytesBuilder
+  put-fetch-snapshot-request ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.replica-id in
+    let bb2 = put-i32-be bb1 msg.max-bytes in
+    let bb3 = (put-versioned-array ver 0 (put-fetch-snapshot-request-topic-snapshot ver)) bb2 msg.topics in
+    if ge-i16 ver 0 then
+      let tf0 = empty-tagged-fields in
+      let tf1 = insert-tagged-field 0 (run-wire-put-with put-compact-kafka-string msg.cluster-id) tf0 in
+      put-tagged-fields bb3 tf1
+    else bb3
+
+  get-fetch-snapshot-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (FetchSnapshotRequest, I64)
+  get-fetch-snapshot-request ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i32-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-versioned-array ver 0 (get-fetch-snapshot-request-topic-snapshot ver) buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 0 then get-tagged-fields buf p3 end else Ok (empty-tagged-fields, p3)) of
+                  Err e -> Err e
+                  Ok (tmap, p-tags) ->
+                    let tv0 = case lookup-tagged-field 0 tmap of None -> null-kafka-string; Some tb -> case run-wire-get (\buf _p end -> (case get-compact-string buf 0 end of Err err -> Err err; Ok (cs, np) -> Ok (from-compact-string cs, np))) tb of Ok x -> x; Err _ -> null-kafka-string in
+                    Ok (FetchSnapshotRequest { cluster-id = tv0, replica-id = v0, max-bytes = v1, topics = v2 }, p-tags)
+
+  fetch-snapshot-request-min-version :: I16
+  fetch-snapshot-request-min-version = 0
+
+  fetch-snapshot-request-max-version :: I16
+  fetch-snapshot-request-max-version = 1
+
+  fetch-snapshot-request-meta :: MessageMeta
+  fetch-snapshot-request-meta = MessageMeta { api-key = 59, min-version = 0, max-version = 1, flexible-version = Some 0 }
+
+  encode-fetch-snapshot-request :: I16 -> FetchSnapshotRequest -> Result WireError Bytes
+  encode-fetch-snapshot-request ver msg =
+    if ge-i16 ver 0 && le-i16 ver 1 then
+      Ok (run-wire-put-with (put-fetch-snapshot-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "FetchSnapshotRequest" ver)
+
+  decode-fetch-snapshot-request :: I16 -> Bytes -> Result WireError FetchSnapshotRequest
+  decode-fetch-snapshot-request ver buf =
+    if ge-i16 ver 0 && le-i16 ver 1 then
+      run-wire-get (get-fetch-snapshot-request ver) buf
+    else
+      Err (WireUnsupportedVersion "FetchSnapshotRequest" ver)
+
+  implicit instance KafkaMessage_FetchSnapshotRequest :: KafkaMessage FetchSnapshotRequest where
+    message-meta _ = fetch-snapshot-request-meta
+
+  implicit instance WireCodec_FetchSnapshotRequest :: WireCodec FetchSnapshotRequest where
+    wire-encode ver msg = encode-fetch-snapshot-request ver msg
+    wire-decode ver buf = decode-fetch-snapshot-request ver buf

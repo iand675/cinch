@@ -1,4 +1,4 @@
-//! Integration, formal-verification (M3 `ReactorBufMachine`), Hegel 1,000-trial
+//! Integration, formal-verification (M3 `ReactorBufMachine`), Property 1,000-trial
 //! simulation, cross-target Linux x86_64/aarch64 LLVM IR + `clang -O2 -c`
 //! assembly, and live host-OS DMA ring/SQE/CQE/cmsg/BPF bytecode tests for
 //! `Engine.Reactor.Linux` and `Engine.Reactor.Spec`.
@@ -23,7 +23,7 @@ const ENGINE_TYPES: &str = include_str!("../prelude/Engine/Types.cinch");
 const PRIM_ATOMIC: &str = include_str!("../prelude/Prim/Atomic.cinch");
 const PRIM_SYS_IO_LINUX: &str = include_str!("../prelude/Prim/Sys/Io/Linux.cinch");
 const DATA_FINITE: &str = include_str!("../prelude/Data/Finite.cinch");
-const EFFECT_TEST_HEGEL: &str = include_str!("../prelude/Effect/Test/Hegel.cinch");
+const EFFECT_TEST_PROPERTY: &str = include_str!("../prelude/Effect/Test/Property.cinch");
 
 fn profile_for(triple: &str) -> TargetProfile {
     target_profile(&DriverOptions {
@@ -237,18 +237,18 @@ module Main where
 }
 
 // =========================================================================
-// 3. Effect.Test.Hegel 1,000-trial simulation over M3 actions (leaked=0)
+// 3. Effect.Test.Property 1,000-trial simulation over M3 actions (leaked=0)
 // =========================================================================
 
 #[test]
-fn hegel_1000_trial_simulation_over_m3_reactor_buf_actions() {
+fn property_1000_trial_simulation_over_m3_reactor_buf_actions() {
     let main_src = r#"
 module Main where
   import Data.Bool
   import Data.Nat
   import Data.Option
   import Data.Result
-  import Effect.Test.Hegel
+  import Effect.Test.Property
   import Engine.Reactor.Spec
 
   mk-fin3 :: Nat -> Option (Fin 3)
@@ -294,7 +294,7 @@ module Main where
 
   main :: Int
   main =
-    let cfg = HegelConfig 1000 256 80 (hegel-seed 20261128) in
+    let cfg = PropConfig 1000 256 80 (prop-seed 20261128) in
     let actions = [
           step-action-gen "acquire" gen-fin3 (check-step-refines rbuf-acquire),
           step-action-gen "submit" gen-fin3 (check-step-refines rbuf-submit),
@@ -303,16 +303,16 @@ module Main where
           step-action-gen "app-reap" gen-fin3 (check-step-refines rbuf-app-reap),
           step-action-gen "app-release" gen-fin3 (check-step-refines rbuf-app-release)
         ] in
-    case hegel-check-machine-with cfg 32 rbuf-init actions rbuf-invariants of
+    case prop-check-machine-with cfg 32 rbuf-init actions rbuf-invariants of
       Ok trials -> if trials == 1000 then 0 else 2
       Err _ -> 1
 "#;
 
     run_leak_checked(
-        "m3-hegel-1000",
+        "m3-prop-1000",
         &[
             ("Data.Finite.cinch", DATA_FINITE),
-            ("Effect.Test.Hegel.cinch", EFFECT_TEST_HEGEL),
+            ("Effect.Test.Property.cinch", EFFECT_TEST_PROPERTY),
             ("Engine.Reactor.Spec.cinch", ENGINE_REACTOR_SPEC),
             ("Main.cinch", main_src),
         ],

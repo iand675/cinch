@@ -146,6 +146,80 @@ pub(crate) fn close(fd: i64) -> (i64, i64) {
     back::close(fd)
 }
 
+// ---------------------------------------------------------------------------
+// Nonblocking TCP. The caller fixes descriptor mode before publication.
+// ---------------------------------------------------------------------------
+
+pub(crate) const EWOULDBLOCK: i64 = back::EWOULDBLOCK;
+pub(crate) const EINPROGRESS: i64 = back::EINPROGRESS;
+
+#[repr(C)]
+#[derive(Copy, Clone)]
+pub(crate) struct PollFd {
+    pub fd: i32,
+    pub events: i16,
+    pub revents: i16,
+}
+
+/// One nonblocking, close-on-exec TCP socket, owned by the caller.
+pub(crate) fn tcp_socket(ipv6: bool) -> (i64, i64) {
+    back::tcp_socket(ipv6)
+}
+
+/// Start one connection to numeric IP octets, without name resolution.
+pub(crate) fn tcp_connect(fd: i64, ip: &[u8], port: u16) -> (i64, i64) {
+    let len = match ip.len() {
+        4 => 16,
+        16 => 28,
+        _ => return (-1, EINVAL),
+    };
+    let mut addr = [0u8; 28];
+    #[cfg(target_os = "macos")]
+    {
+        addr[0] = len as u8;
+        addr[1] = if ip.len() == 4 { 2 } else { 30 };
+    }
+    #[cfg(not(target_os = "macos"))]
+    addr[..2].copy_from_slice(&(if ip.len() == 4 { 2u16 } else { 10u16 }).to_ne_bytes());
+    addr[2..4].copy_from_slice(&port.to_be_bytes());
+    let offset = if ip.len() == 4 { 4 } else { 8 };
+    addr[offset..offset + ip.len()].copy_from_slice(ip);
+    back::tcp_connect(fd, &addr[..len])
+}
+
+/// One receive on a nonblocking descriptor; 0 means EOF/local shutdown.
+pub(crate) fn tcp_recv(fd: i64, buf: &mut [u8]) -> (i64, i64) {
+    back::tcp_recv(fd, buf)
+}
+
+/// Set the socket's signal discipline before bounded sends.
+pub(crate) fn tcp_prepare_write(fd: i64) -> (i64, i64) {
+    back::tcp_prepare_write(fd)
+}
+
+/// One send on a nonblocking descriptor, with SIGPIPE suppressed.
+pub(crate) fn tcp_send(fd: i64, buf: &[u8]) -> (i64, i64) {
+    back::tcp_send(fd, buf)
+}
+
+/// Kernel readiness wait: positive `timeout_ns` bounds the wait; -1 is
+/// the explicit unbounded legacy wait. HUP/ERR are readiness too: the
+/// following receive/send/SO_ERROR observes the cause.
+pub(crate) fn tcp_wait(fd: i64, write: bool, timeout_ns: i64) -> (i64, i64) {
+    back::tcp_wait(fd, write, timeout_ns)
+}
+
+/// Pending connection's SO_ERROR (0 means connected), or -1 and errno.
+pub(crate) fn tcp_error(fd: i64) -> (i64, i64) {
+    back::tcp_error(fd)
+}
+
+/// Bound kernel buffering for deterministic loopback backpressure tests.
+#[cfg(all(test, not(target_os = "unknown")))]
+pub(crate) fn tcp_buffer(fd: i64, send: bool, size: i32) -> (i64, i64) {
+    back::tcp_buffer(fd, send, size)
+}
+
 /// Open `path` with `flags` (the platform's own flag bits, which the
 /// caller names): a descriptor, or `-1` and the error number. The name
 /// is bytes without a NUL; a name longer than `PATH_MAX` or carrying a
@@ -450,9 +524,6 @@ pub(crate) fn sysctl_flag_nul(name_nul: &[u8]) -> bool {
 pub(crate) fn getauxval(kind: usize) -> usize {
     back::getauxval(kind)
 }
-
-#[cfg(target_os = "linux")]
-pub(crate) use back::PollFd;
 
 #[cfg(target_os = "linux")]
 pub(crate) fn inotify_init_nonblock() -> (i64, i64) {

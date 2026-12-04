@@ -1,6 +1,10 @@
 {
   "dictionaries": [
     {
+      "classes": "",
+      "symbol": "Data.List.Foldable_List"
+    },
+    {
       "classes": "O",
       "symbol": "Data.List.FromList_List"
     },
@@ -490,6 +494,10 @@
       "symbol": "Data.HashMap.hash-map-filter"
     },
     {
+      "classes": "ORR",
+      "symbol": "Data.HashMap.hash-map-fold"
+    },
+    {
       "classes": "TTO",
       "symbol": "Data.HashMap.hash-map-fold"
     },
@@ -552,6 +560,14 @@
     {
       "classes": "T",
       "symbol": "Data.HashMap.hash-map-insert-str"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.HashMap.hash-map-is-empty"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Data.HashMap.hash-map-is-empty"
     },
     {
       "classes": "OT",
@@ -719,6 +735,10 @@
     },
     {
       "classes": "OR",
+      "symbol": "Data.List.foldr"
+    },
+    {
+      "classes": "RR",
       "symbol": "Data.List.foldr"
     },
     {

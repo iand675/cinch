@@ -1,0 +1,2623 @@
+{
+  "execution_orders": [
+    ["baseline", "candidate", "control"],
+    ["control", "candidate", "baseline"],
+    ["candidate", "control", "baseline"],
+    ["baseline", "control", "candidate"],
+    ["control", "baseline", "candidate"],
+    ["candidate", "baseline", "control"]
+  ],
+  "runs_storage_order": "The parser stores round then baseline/candidate/control, not execution chronology. Both quiet campaigns executed the balanced orders above; each run retains its round and arm.",
+  "schema": 1,
+  "scope": "Observed frozen ARM/macOS native TLS AES128GCM16KiB seal+open throughput; not network, Linux/x86, current full-Source or Stage3 acceptance.",
+  "production_crypto_changes_this_slice": false,
+  "baseline_frontend_sha256": null,
+  "final": {
+    "mode": "quiescent",
+    "window": "RootGrant-v2-2026-11-30-TlsAesThroughputFinal",
+    "counted_plaintext_bytes_per_batch": 16777216,
+    "scope": "TLS AES128GCM 16384-byte record seal+open; not network throughput",
+    "arms": [
+      {
+        "arm": "baseline",
+        "batches": 30,
+        "median_ns": 1778667,
+        "min_ns": 1698708,
+        "max_ns": 2702000,
+        "median_decimal_gbps": 9.432465998413418,
+        "min_decimal_gbps": 6.209184307920059,
+        "max_decimal_gbps": 9.876456695323741
+      },
+      {
+        "arm": "candidate",
+        "batches": 30,
+        "median_ns": 1412917,
+        "min_ns": 1306917,
+        "max_ns": 1601459,
+        "median_decimal_gbps": 11.874169537205653,
+        "min_decimal_gbps": 10.47620700873391,
+        "max_decimal_gbps": 12.837246741759422
+      },
+      {
+        "arm": "control",
+        "batches": 30,
+        "median_ns": 1711437.5,
+        "min_ns": 1653791,
+        "max_ns": 1765000,
+        "median_decimal_gbps": 9.802996603732243,
+        "min_decimal_gbps": 9.505504815864022,
+        "max_decimal_gbps": 10.144701476788784
+      }
+    ],
+    "threshold_observed": true,
+    "runs": [
+      {
+        "arm": "baseline",
+        "round": 1,
+        "exit": 0,
+        "features": "auto",
+        "raw": "23:50  up 14 days,  6:59, 13 users, load averages: 10.95 10.82 20.61\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=1807083 checksum=17723909719233265664 allocs=0 rc=0\nns=1720375 checksum=17723909719233265664 allocs=0 rc=0\nns=1698708 checksum=17723909719233265664 allocs=0 rc=0\nns=1705459 checksum=17723909719233265664 allocs=0 rc=0\nns=1702250 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=363306000 user_ns=98504000 system_ns=4721000 voluntary_switches=0 involuntary_switches=18\nexit=0\n23:50  up 14 days,  6:59, 13 users, load averages: 10.95 10.82 20.61\n",
+        "batches": [
+          {
+            "ns": 1807083,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.28414245499515
+          },
+          {
+            "ns": 1720375,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.752069170965633
+          },
+          {
+            "ns": 1698708,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.876456695323741
+          },
+          {
+            "ns": 1705459,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.837361085783945
+          },
+          {
+            "ns": 1702250,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.855906006755765
+          }
+        ]
+      },
+      {
+        "arm": "candidate",
+        "round": 1,
+        "exit": 0,
+        "features": "auto",
+        "raw": "23:50  up 14 days,  6:59, 13 users, load averages: 10.95 10.82 20.61\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=1601459 checksum=17723909719233265664 allocs=0 rc=0\nns=1468584 checksum=17723909719233265664 allocs=0 rc=0\nns=1470708 checksum=17723909719233265664 allocs=0 rc=0\nns=1441750 checksum=17723909719233265664 allocs=0 rc=0\nns=1408542 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=349152000 user_ns=81961000 system_ns=4790000 voluntary_switches=0 involuntary_switches=23\nexit=0\n23:50  up 14 days,  6:59, 13 users, load averages: 10.95 10.82 20.61\n",
+        "batches": [
+          {
+            "ns": 1601459,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 10.47620700873391
+          },
+          {
+            "ns": 1468584,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 11.424076525414957
+          },
+          {
+            "ns": 1470708,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 11.407577846860152
+          },
+          {
+            "ns": 1441750,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 11.63670261834576
+          },
+          {
+            "ns": 1408542,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 11.911051285655663
+          }
+        ]
+      },
+      {
+        "arm": "control",
+        "round": 1,
+        "exit": 0,
+        "features": "auto",
+        "raw": "23:50  up 14 days,  6:59, 13 users, load averages: 10.95 10.82 20.61\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=1713542 checksum=17723909719233265664 allocs=0 rc=0\nns=1686667 checksum=17723909719233265664 allocs=0 rc=0\nns=1682167 checksum=17723909719233265664 allocs=0 rc=0\nns=1653791 checksum=17723909719233265664 allocs=0 rc=0\nns=1668750 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=361762000 user_ns=94203000 system_ns=3788000 voluntary_switches=0 involuntary_switches=24\nexit=0\n23:51  up 14 days,  6:59, 13 users, load averages: 10.95 10.82 20.61\n",
+        "batches": [
+          {
+            "ns": 1713542,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.790956976835117
+          },
+          {
+            "ns": 1686667,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.946964042101968
+          },
+          {
+            "ns": 1682167,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.973573372917196
+          },
+          {
+            "ns": 1653791,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 10.144701476788784
+          },
+          {
+            "ns": 1668750,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 10.053762397003746
+          }
+        ]
+      },
+      {
+        "arm": "baseline",
+        "round": 2,
+        "exit": 0,
+        "features": "auto",
+        "raw": "23:51  up 14 days,  6:59, 13 users, load averages: 10.95 10.82 20.61\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=1843166 checksum=17723909719233265664 allocs=0 rc=0\nns=1798375 checksum=17723909719233265664 allocs=0 rc=0\nns=1809792 checksum=17723909719233265664 allocs=0 rc=0\nns=1826500 checksum=17723909719233265664 allocs=0 rc=0\nns=1758959 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=360335000 user_ns=100379000 system_ns=3598000 voluntary_switches=0 involuntary_switches=14\nexit=0\n23:51  up 14 days,  6:59, 13 users, load averages: 10.95 10.82 20.61\n",
+        "batches": [
+          {
+            "ns": 1843166,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.102390126553983
+          },
+          {
+            "ns": 1798375,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.329097657607562
+          },
+          {
+            "ns": 1809792,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.270245420468209
+          },
+          {
+            "ns": 1826500,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.18544538735286
+          },
+          {
+            "ns": 1758959,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.538150690266232
+          }
+        ]
+      },
+      {
+        "arm": "candidate",
+        "round": 2,
+        "exit": 0,
+        "features": "auto",
+        "raw": "23:51  up 14 days,  6:59, 13 users, load averages: 10.95 10.82 20.61\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=1550292 checksum=17723909719233265664 allocs=0 rc=0\nns=1513667 checksum=17723909719233265664 allocs=0 rc=0\nns=1537250 checksum=17723909719233265664 allocs=0 rc=0\nns=1487292 checksum=17723909719233265664 allocs=0 rc=0\nns=1471583 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=345133000 user_ns=83933000 system_ns=3630000 voluntary_switches=0 involuntary_switches=16\nexit=0\n23:51  up 14 days,  6:59, 13 users, load averages: 10.95 10.82 20.61\n",
+        "batches": [
+          {
+            "ns": 1550292,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 10.821971602769027
+          },
+          {
+            "ns": 1513667,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 11.083822267381136
+          },
+          {
+            "ns": 1537250,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 10.913785005691983
+          },
+          {
+            "ns": 1487292,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 11.28037802933116
+          },
+          {
+            "ns": 1471583,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 11.400794926280067
+          }
+        ]
+      },
+      {
+        "arm": "control",
+        "round": 2,
+        "exit": 0,
+        "features": "auto",
+        "raw": "23:51  up 14 days,  6:59, 13 users, load averages: 10.95 10.82 20.61\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=1765000 checksum=17723909719233265664 allocs=0 rc=0\nns=1690292 checksum=17723909719233265664 allocs=0 rc=0\nns=1690667 checksum=17723909719233265664 allocs=0 rc=0\nns=1692667 checksum=17723909719233265664 allocs=0 rc=0\nns=1690375 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=360997000 user_ns=97668000 system_ns=3381000 voluntary_switches=0 involuntary_switches=15\nexit=0\n23:51  up 14 days,  6:59, 13 users, load averages: 10.95 10.82 20.61\n",
+        "batches": [
+          {
+            "ns": 1765000,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.505504815864022
+          },
+          {
+            "ns": 1690292,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.925631784330754
+          },
+          {
+            "ns": 1690667,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.923430220143883
+          },
+          {
+            "ns": 1692667,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.911705019357026
+          },
+          {
+            "ns": 1690375,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.925144420616727
+          }
+        ]
+      },
+      {
+        "arm": "baseline",
+        "round": 3,
+        "exit": 0,
+        "features": "auto",
+        "raw": "23:51  up 14 days,  6:59, 13 users, load averages: 10.56 10.74 20.52\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=1706208 checksum=17723909719233265664 allocs=0 rc=0\nns=1703375 checksum=17723909719233265664 allocs=0 rc=0\nns=1701708 checksum=17723909719233265664 allocs=0 rc=0\nns=1701542 checksum=17723909719233265664 allocs=0 rc=0\nns=1703667 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=328321000 user_ns=64257000 system_ns=2025000 voluntary_switches=0 involuntary_switches=16\nexit=0\n23:51  up 14 days,  6:59, 13 users, load averages: 10.56 10.74 20.52\n",
+        "batches": [
+          {
+            "ns": 1706208,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.833042630206869
+          },
+          {
+            "ns": 1703375,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.849396639025464
+          },
+          {
+            "ns": 1701708,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.859045147581137
+          },
+          {
+            "ns": 1701542,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.860006981902298
+          },
+          {
+            "ns": 1703667,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.847708501720113
+          }
+        ]
+      },
+      {
+        "arm": "candidate",
+        "round": 3,
+        "exit": 0,
+        "features": "auto",
+        "raw": "23:51  up 14 days,  6:59, 13 users, load averages: 10.95 10.82 20.61\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=1549708 checksum=17723909719233265664 allocs=0 rc=0\nns=1550250 checksum=17723909719233265664 allocs=0 rc=0\nns=1512125 checksum=17723909719233265664 allocs=0 rc=0\nns=1465750 checksum=17723909719233265664 allocs=0 rc=0\nns=1463208 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=343520000 user_ns=82268000 system_ns=2918000 voluntary_switches=0 involuntary_switches=20\nexit=0\n23:51  up 14 days,  6:59, 13 users, load averages: 10.95 10.82 20.61\n",
+        "batches": [
+          {
+            "ns": 1549708,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 10.82604981067401
+          },
+          {
+            "ns": 1550250,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 10.822264796000646
+          },
+          {
+            "ns": 1512125,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 11.095125072331983
+          },
+          {
+            "ns": 1465750,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 11.446164762067202
+          },
+          {
+            "ns": 1463208,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 11.466049939584803
+          }
+        ]
+      },
+      {
+        "arm": "control",
+        "round": 3,
+        "exit": 0,
+        "features": "auto",
+        "raw": "23:51  up 14 days,  6:59, 13 users, load averages: 10.95 10.82 20.61\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=1719584 checksum=17723909719233265664 allocs=0 rc=0\nns=1712958 checksum=17723909719233265664 allocs=0 rc=0\nns=1711500 checksum=17723909719233265664 allocs=0 rc=0\nns=1711167 checksum=17723909719233265664 allocs=0 rc=0\nns=1711084 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=343624000 user_ns=79913000 system_ns=5636000 voluntary_switches=0 involuntary_switches=21\nexit=0\n23:51  up 14 days,  6:59, 13 users, load averages: 10.56 10.74 20.52\n",
+        "batches": [
+          {
+            "ns": 1719584,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.756555073785288
+          },
+          {
+            "ns": 1712958,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.794295014822314
+          },
+          {
+            "ns": 1711500,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.802638621092608
+          },
+          {
+            "ns": 1711167,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.804546254106116
+          },
+          {
+            "ns": 1711084,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.805021845800674
+          }
+        ]
+      },
+      {
+        "arm": "baseline",
+        "round": 4,
+        "exit": 0,
+        "features": "auto",
+        "raw": "23:51  up 14 days,  6:59, 13 users, load averages: 10.56 10.74 20.52\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=2382375 checksum=17723909719233265664 allocs=0 rc=0\nns=2369417 checksum=17723909719233265664 allocs=0 rc=0\nns=2481292 checksum=17723909719233265664 allocs=0 rc=0\nns=2367458 checksum=17723909719233265664 allocs=0 rc=0\nns=2367542 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=351357000 user_ns=88578000 system_ns=2748000 voluntary_switches=0 involuntary_switches=36\nexit=0\n23:51  up 14 days,  6:59, 13 users, load averages: 10.56 10.74 20.52\n",
+        "batches": [
+          {
+            "ns": 2382375,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 7.042222991762422
+          },
+          {
+            "ns": 2369417,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 7.080735894103908
+          },
+          {
+            "ns": 2481292,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 6.761483936594322
+          },
+          {
+            "ns": 2367458,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 7.0865949892247295
+          },
+          {
+            "ns": 2367542,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 7.08634355800235
+          }
+        ]
+      },
+      {
+        "arm": "candidate",
+        "round": 4,
+        "exit": 0,
+        "features": "auto",
+        "raw": "23:51  up 14 days,  6:59, 13 users, load averages: 10.56 10.74 20.52\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=1322334 checksum=17723909719233265664 allocs=0 rc=0\nns=1309292 checksum=17723909719233265664 allocs=0 rc=0\nns=1307791 checksum=17723909719233265664 allocs=0 rc=0\nns=1309166 checksum=17723909719233265664 allocs=0 rc=0\nns=1306917 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=325267000 user_ns=59350000 system_ns=4860000 voluntary_switches=0 involuntary_switches=73\nexit=0\n23:51  up 14 days,  6:59, 13 users, load averages: 10.56 10.74 20.52\n",
+        "batches": [
+          {
+            "ns": 1322334,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 12.687578176164267
+          },
+          {
+            "ns": 1309292,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 12.813960522175343
+          },
+          {
+            "ns": 1307791,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 12.828667577617525
+          },
+          {
+            "ns": 1309166,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 12.815193795133696
+          },
+          {
+            "ns": 1306917,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 12.837246741759422
+          }
+        ]
+      },
+      {
+        "arm": "control",
+        "round": 4,
+        "exit": 0,
+        "features": "auto",
+        "raw": "23:51  up 14 days,  6:59, 13 users, load averages: 10.56 10.74 20.52\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=1722000 checksum=17723909719233265664 allocs=0 rc=0\nns=1720167 checksum=17723909719233265664 allocs=0 rc=0\nns=1711917 checksum=17723909719233265664 allocs=0 rc=0\nns=1711375 checksum=17723909719233265664 allocs=0 rc=0\nns=1709792 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=345210000 user_ns=75516000 system_ns=4838000 voluntary_switches=0 involuntary_switches=79\nexit=0\n23:51  up 14 days,  6:59, 13 users, load averages: 10.56 10.74 20.52\n",
+        "batches": [
+          {
+            "ns": 1722000,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.74286643437863
+          },
+          {
+            "ns": 1720167,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.753248376465773
+          },
+          {
+            "ns": 1711917,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.800250829917571
+          },
+          {
+            "ns": 1711375,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.803354612519174
+          },
+          {
+            "ns": 1709792,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.812430985757333
+          }
+        ]
+      },
+      {
+        "arm": "baseline",
+        "round": 5,
+        "exit": 0,
+        "features": "auto",
+        "raw": "23:51  up 14 days,  6:59, 13 users, load averages: 10.56 10.74 20.52\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=1719333 checksum=17723909719233265664 allocs=0 rc=0\nns=1713208 checksum=17723909719233265664 allocs=0 rc=0\nns=1711875 checksum=17723909719233265664 allocs=0 rc=0\nns=1721792 checksum=17723909719233265664 allocs=0 rc=0\nns=1715875 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=340329000 user_ns=77143000 system_ns=2538000 voluntary_switches=0 involuntary_switches=17\nexit=0\n23:51  up 14 days,  6:59, 13 users, load averages: 10.56 10.74 20.52\n",
+        "batches": [
+          {
+            "ns": 1719333,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.757979402477588
+          },
+          {
+            "ns": 1713208,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.79286578162138
+          },
+          {
+            "ns": 1711875,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.80049127418766
+          },
+          {
+            "ns": 1721792,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.744043415232502
+          },
+          {
+            "ns": 1715875,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.777644641946528
+          }
+        ]
+      },
+      {
+        "arm": "candidate",
+        "round": 5,
+        "exit": 0,
+        "features": "auto",
+        "raw": "23:51  up 14 days,  6:59, 13 users, load averages: 10.56 10.74 20.52\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=1308500 checksum=17723909719233265664 allocs=0 rc=0\nns=1309417 checksum=17723909719233265664 allocs=0 rc=0\nns=1314083 checksum=17723909719233265664 allocs=0 rc=0\nns=1343167 checksum=17723909719233265664 allocs=0 rc=0\nns=1417292 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=333248000 user_ns=66321000 system_ns=3037000 voluntary_switches=0 involuntary_switches=51\nexit=0\n23:51  up 14 days,  6:59, 13 users, load averages: 10.56 10.74 20.52\n",
+        "batches": [
+          {
+            "ns": 1308500,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 12.821716469239588
+          },
+          {
+            "ns": 1309417,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 12.812737271625464
+          },
+          {
+            "ns": 1314083,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 12.767242251821232
+          },
+          {
+            "ns": 1343167,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 12.490789306169672
+          },
+          {
+            "ns": 1417292,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 11.83751548728138
+          }
+        ]
+      },
+      {
+        "arm": "control",
+        "round": 5,
+        "exit": 0,
+        "features": "auto",
+        "raw": "23:51  up 14 days,  6:59, 13 users, load averages: 10.56 10.74 20.52\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=1707375 checksum=17723909719233265664 allocs=0 rc=0\nns=1701125 checksum=17723909719233265664 allocs=0 rc=0\nns=1703625 checksum=17723909719233265664 allocs=0 rc=0\nns=1711959 checksum=17723909719233265664 allocs=0 rc=0\nns=1711667 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=340217000 user_ns=77939000 system_ns=2624000 voluntary_switches=0 involuntary_switches=12\nexit=0\n23:51  up 14 days,  6:59, 13 users, load averages: 10.56 10.74 20.52\n",
+        "batches": [
+          {
+            "ns": 1707375,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.826321692656856
+          },
+          {
+            "ns": 1701125,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.862423984128151
+          },
+          {
+            "ns": 1703625,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.84795128035806
+          },
+          {
+            "ns": 1711959,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.800010397445266
+          },
+          {
+            "ns": 1711667,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.801682219730823
+          }
+        ]
+      },
+      {
+        "arm": "baseline",
+        "round": 6,
+        "exit": 0,
+        "features": "auto",
+        "raw": "23:51  up 14 days,  6:59, 13 users, load averages: 10.56 10.74 20.52\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=2702000 checksum=17723909719233265664 allocs=0 rc=0\nns=2473125 checksum=17723909719233265664 allocs=0 rc=0\nns=2367333 checksum=17723909719233265664 allocs=0 rc=0\nns=2366000 checksum=17723909719233265664 allocs=0 rc=0\nns=2370166 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=340312000 user_ns=85026000 system_ns=2753000 voluntary_switches=0 involuntary_switches=40\nexit=0\n23:51  up 14 days,  6:59, 13 users, load averages: 10.59 10.75 20.47\n",
+        "batches": [
+          {
+            "ns": 2702000,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 6.209184307920059
+          },
+          {
+            "ns": 2473125,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 6.783812383118524
+          },
+          {
+            "ns": 2367333,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 7.086969175861613
+          },
+          {
+            "ns": 2366000,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 7.0909619611158075
+          },
+          {
+            "ns": 2370166,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 7.078498299275241
+          }
+        ]
+      },
+      {
+        "arm": "candidate",
+        "round": 6,
+        "exit": 0,
+        "features": "auto",
+        "raw": "23:51  up 14 days,  6:59, 13 users, load averages: 10.56 10.74 20.52\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=1312208 checksum=17723909719233265664 allocs=0 rc=0\nns=1308084 checksum=17723909719233265664 allocs=0 rc=0\nns=1307667 checksum=17723909719233265664 allocs=0 rc=0\nns=1307667 checksum=17723909719233265664 allocs=0 rc=0\nns=1307709 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=328217000 user_ns=64461000 system_ns=2733000 voluntary_switches=0 involuntary_switches=19\nexit=0\n23:51  up 14 days,  6:59, 13 users, load averages: 10.56 10.74 20.52\n",
+        "batches": [
+          {
+            "ns": 1312208,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 12.785485227951666
+          },
+          {
+            "ns": 1308084,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 12.82579406215503
+          },
+          {
+            "ns": 1307667,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 12.82988406069741
+          },
+          {
+            "ns": 1307667,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 12.82988406069741
+          },
+          {
+            "ns": 1307709,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 12.829472000269172
+          }
+        ]
+      },
+      {
+        "arm": "control",
+        "round": 6,
+        "exit": 0,
+        "features": "auto",
+        "raw": "23:51  up 14 days,  6:59, 13 users, load averages: 10.59 10.75 20.47\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=1727291 checksum=17723909719233265664 allocs=0 rc=0\nns=1720667 checksum=17723909719233265664 allocs=0 rc=0\nns=1723083 checksum=17723909719233265664 allocs=0 rc=0\nns=1721333 checksum=17723909719233265664 allocs=0 rc=0\nns=1723208 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=344073000 user_ns=79556000 system_ns=2663000 voluntary_switches=0 involuntary_switches=10\nexit=0\n23:51  up 14 days,  6:59, 13 users, load averages: 10.59 10.75 20.47\n",
+        "batches": [
+          {
+            "ns": 1727291,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.713022299079888
+          },
+          {
+            "ns": 1720667,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.75041422890077
+          },
+          {
+            "ns": 1723083,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.73674280345172
+          },
+          {
+            "ns": 1721333,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.746641701518532
+          },
+          {
+            "ns": 1723208,
+            "checksum": "17723909719233265664",
+            "allocs": 0,
+            "rc": 0,
+            "decimal_gbps": 9.736036508651306
+          }
+        ]
+      }
+    ]
+  },
+  "host_before": "2026-11-30T22:50:58Z\nDarwin Ians-MacBook-Pro-2.local 27.2.0 Darwin Kernel Version 27.2.0: Wed Oct 14 23:47:58 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T6050 arm64 Darwin\n23:50  up 14 days,  6:59, 13 users, load averages: 10.78 10.79 20.65\nmode=quiescent\nwindow=RootGrant-v2-2026-11-30-TlsAesThroughputFinal\nCINCH_BUILD_SLOTS=unset(default6)\nobserver=b39d94bcb1519ef1bcbff7dea3316da94ccaf1a325961e25cc9745011c921558  /Users/ian/Code/personal/dasl-tls-aes-throughput-final/build/tls-exactcase/darwin-bench-observer\nCINCH_CPU_FEATURES=unset (runtime auto; not force:)\nhw.model: Mac17,6\nmachdep.cpu.brand_string: Apple M5 Max\nhw.ncpu: 18\nhw.optional.arm.FEAT_AES: 1\nhw.optional.arm.FEAT_PMULL: 1\nhw.optional.arm.FEAT_SHA3: 1\n",
+  "host_after": "23:51  up 14 days,  6:59, 13 users, load averages: 10.59 10.75 20.47\n",
+  "auto_feature_mask_same_archive_probe": 196735,
+  "selection_basis": "Separate actual same-runtime feature probe plus actual emitted mask0x11 guard; no branch tracing or forced unsupported feature bits.",
+  "cpu_and_control": {
+    "per_arm_cpu": [
+      {
+        "arm": "baseline",
+        "per_process_user_ns": [
+          98504000,
+          100379000,
+          64257000,
+          88578000,
+          77143000,
+          85026000
+        ],
+        "per_process_system_ns": [
+          4721000,
+          3598000,
+          2025000,
+          2748000,
+          2538000,
+          2753000
+        ],
+        "per_process_wall_ns": [
+          363306000,
+          360335000,
+          328321000,
+          351357000,
+          340329000,
+          340312000
+        ],
+        "user_ns_min": 64257000,
+        "user_ns_median": 86802000,
+        "switches": [
+          {
+            "wall_ns": 363306000,
+            "user_ns": 98504000,
+            "system_ns": 4721000,
+            "voluntary_switches": 0,
+            "involuntary_switches": 18
+          },
+          {
+            "wall_ns": 360335000,
+            "user_ns": 100379000,
+            "system_ns": 3598000,
+            "voluntary_switches": 0,
+            "involuntary_switches": 14
+          },
+          {
+            "wall_ns": 328321000,
+            "user_ns": 64257000,
+            "system_ns": 2025000,
+            "voluntary_switches": 0,
+            "involuntary_switches": 16
+          },
+          {
+            "wall_ns": 351357000,
+            "user_ns": 88578000,
+            "system_ns": 2748000,
+            "voluntary_switches": 0,
+            "involuntary_switches": 36
+          },
+          {
+            "wall_ns": 340329000,
+            "user_ns": 77143000,
+            "system_ns": 2538000,
+            "voluntary_switches": 0,
+            "involuntary_switches": 17
+          },
+          {
+            "wall_ns": 340312000,
+            "user_ns": 85026000,
+            "system_ns": 2753000,
+            "voluntary_switches": 0,
+            "involuntary_switches": 40
+          }
+        ],
+        "per_round_median_ns": [
+          1705459,
+          1809792,
+          1703375,
+          2369417,
+          1715875,
+          2370166
+        ]
+      },
+      {
+        "arm": "candidate",
+        "per_process_user_ns": [
+          81961000,
+          83933000,
+          82268000,
+          59350000,
+          66321000,
+          64461000
+        ],
+        "per_process_system_ns": [
+          4790000,
+          3630000,
+          2918000,
+          4860000,
+          3037000,
+          2733000
+        ],
+        "per_process_wall_ns": [
+          349152000,
+          345133000,
+          343520000,
+          325267000,
+          333248000,
+          328217000
+        ],
+        "user_ns_min": 59350000,
+        "user_ns_median": 74141000,
+        "switches": [
+          {
+            "wall_ns": 349152000,
+            "user_ns": 81961000,
+            "system_ns": 4790000,
+            "voluntary_switches": 0,
+            "involuntary_switches": 23
+          },
+          {
+            "wall_ns": 345133000,
+            "user_ns": 83933000,
+            "system_ns": 3630000,
+            "voluntary_switches": 0,
+            "involuntary_switches": 16
+          },
+          {
+            "wall_ns": 343520000,
+            "user_ns": 82268000,
+            "system_ns": 2918000,
+            "voluntary_switches": 0,
+            "involuntary_switches": 20
+          },
+          {
+            "wall_ns": 325267000,
+            "user_ns": 59350000,
+            "system_ns": 4860000,
+            "voluntary_switches": 0,
+            "involuntary_switches": 73
+          },
+          {
+            "wall_ns": 333248000,
+            "user_ns": 66321000,
+            "system_ns": 3037000,
+            "voluntary_switches": 0,
+            "involuntary_switches": 51
+          },
+          {
+            "wall_ns": 328217000,
+            "user_ns": 64461000,
+            "system_ns": 2733000,
+            "voluntary_switches": 0,
+            "involuntary_switches": 19
+          }
+        ],
+        "per_round_median_ns": [
+          1468584,
+          1513667,
+          1512125,
+          1309166,
+          1314083,
+          1307709
+        ]
+      },
+      {
+        "arm": "control",
+        "per_process_user_ns": [
+          94203000,
+          97668000,
+          79913000,
+          75516000,
+          77939000,
+          79556000
+        ],
+        "per_process_system_ns": [
+          3788000,
+          3381000,
+          5636000,
+          4838000,
+          2624000,
+          2663000
+        ],
+        "per_process_wall_ns": [
+          361762000,
+          360997000,
+          343624000,
+          345210000,
+          340217000,
+          344073000
+        ],
+        "user_ns_min": 75516000,
+        "user_ns_median": 79734500,
+        "switches": [
+          {
+            "wall_ns": 361762000,
+            "user_ns": 94203000,
+            "system_ns": 3788000,
+            "voluntary_switches": 0,
+            "involuntary_switches": 24
+          },
+          {
+            "wall_ns": 360997000,
+            "user_ns": 97668000,
+            "system_ns": 3381000,
+            "voluntary_switches": 0,
+            "involuntary_switches": 15
+          },
+          {
+            "wall_ns": 343624000,
+            "user_ns": 79913000,
+            "system_ns": 5636000,
+            "voluntary_switches": 0,
+            "involuntary_switches": 21
+          },
+          {
+            "wall_ns": 345210000,
+            "user_ns": 75516000,
+            "system_ns": 4838000,
+            "voluntary_switches": 0,
+            "involuntary_switches": 79
+          },
+          {
+            "wall_ns": 340217000,
+            "user_ns": 77939000,
+            "system_ns": 2624000,
+            "voluntary_switches": 0,
+            "involuntary_switches": 12
+          },
+          {
+            "wall_ns": 344073000,
+            "user_ns": 79556000,
+            "system_ns": 2663000,
+            "voluntary_switches": 0,
+            "involuntary_switches": 10
+          }
+        ],
+        "per_round_median_ns": [
+          1682167,
+          1690667,
+          1711500,
+          1711917,
+          1707375,
+          1723083
+        ]
+      }
+    ],
+    "candidate_over_baseline_percent": 25.886163164573706,
+    "candidate_over_layout_percent": 21.127957268544417,
+    "layout_over_baseline_percent": 3.928247452799183
+  },
+  "failed_first_quiet_window": {
+    "mode": "quiescent",
+    "window": "RootGrant-2026-11-30-TlsAesThroughputFinal",
+    "counted_plaintext_bytes_per_batch": 16777216,
+    "arms": [
+      {
+        "arm": "baseline",
+        "batches": 30,
+        "median_ns": 4379687,
+        "min_ns": 3704042,
+        "max_ns": 7353583,
+        "median_decimal_gbps": 3.8306883574100157,
+        "min_decimal_gbps": 2.281502228233502,
+        "max_decimal_gbps": 4.529434601443504
+      },
+      {
+        "arm": "candidate",
+        "batches": 30,
+        "median_ns": 3538271,
+        "min_ns": 2837250,
+        "max_ns": 5475209,
+        "median_decimal_gbps": 4.741642457573205,
+        "min_decimal_gbps": 3.064214717648221,
+        "max_decimal_gbps": 5.9131962287426205
+      },
+      {
+        "arm": "control",
+        "batches": 30,
+        "median_ns": 4086959,
+        "min_ns": 3406459,
+        "max_ns": 6862125,
+        "median_decimal_gbps": 4.105061000122585,
+        "min_decimal_gbps": 2.444900959979598,
+        "max_decimal_gbps": 4.925119016550617
+      }
+    ],
+    "runs": [
+      {
+        "arm": "baseline",
+        "round": 1,
+        "exit": 0,
+        "batches": [
+          {
+            "ns": 6144917,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4870792,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4259833,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3890375,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3704042,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          }
+        ],
+        "raw": "23:32  up 14 days,  6:41, 13 users, load averages: 16.88 24.88 45.42\nns=6144917 checksum=17723909719233265664 allocs=0 rc=0\nns=4870792 checksum=17723909719233265664 allocs=0 rc=0\nns=4259833 checksum=17723909719233265664 allocs=0 rc=0\nns=3890375 checksum=17723909719233265664 allocs=0 rc=0\nns=3704042 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nexit=0\n23:32  up 14 days,  6:41, 13 users, load averages: 16.88 24.88 45.42\n"
+      },
+      {
+        "arm": "candidate",
+        "round": 1,
+        "exit": 0,
+        "batches": [
+          {
+            "ns": 3548500,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4433833,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3793291,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3390709,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3062541,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          }
+        ],
+        "raw": "23:32  up 14 days,  6:41, 13 users, load averages: 16.88 24.88 45.42\nns=3548500 checksum=17723909719233265664 allocs=0 rc=0\nns=4433833 checksum=17723909719233265664 allocs=0 rc=0\nns=3793291 checksum=17723909719233265664 allocs=0 rc=0\nns=3390709 checksum=17723909719233265664 allocs=0 rc=0\nns=3062541 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nexit=0\n23:32  up 14 days,  6:41, 13 users, load averages: 16.88 24.88 45.42\n"
+      },
+      {
+        "arm": "control",
+        "round": 1,
+        "exit": 0,
+        "batches": [
+          {
+            "ns": 6129416,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4848125,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4447125,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4151500,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3406459,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          }
+        ],
+        "raw": "23:32  up 14 days,  6:41, 13 users, load averages: 16.88 24.88 45.42\nns=6129416 checksum=17723909719233265664 allocs=0 rc=0\nns=4848125 checksum=17723909719233265664 allocs=0 rc=0\nns=4447125 checksum=17723909719233265664 allocs=0 rc=0\nns=4151500 checksum=17723909719233265664 allocs=0 rc=0\nns=3406459 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nexit=0\n23:32  up 14 days,  6:41, 13 users, load averages: 16.88 24.88 45.42\n"
+      },
+      {
+        "arm": "baseline",
+        "round": 2,
+        "exit": 0,
+        "batches": [
+          {
+            "ns": 7113125,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 5458333,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4542166,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3925625,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3791500,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          }
+        ],
+        "raw": "23:32  up 14 days,  6:41, 13 users, load averages: 16.88 24.88 45.42\nns=7113125 checksum=17723909719233265664 allocs=0 rc=0\nns=5458333 checksum=17723909719233265664 allocs=0 rc=0\nns=4542166 checksum=17723909719233265664 allocs=0 rc=0\nns=3925625 checksum=17723909719233265664 allocs=0 rc=0\nns=3791500 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nexit=0\n23:32  up 14 days,  6:41, 13 users, load averages: 16.88 24.88 45.42\n"
+      },
+      {
+        "arm": "candidate",
+        "round": 2,
+        "exit": 0,
+        "batches": [
+          {
+            "ns": 5130584,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4128833,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3591917,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3182208,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3038083,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          }
+        ],
+        "raw": "23:32  up 14 days,  6:41, 13 users, load averages: 16.88 24.88 45.42\nns=5130584 checksum=17723909719233265664 allocs=0 rc=0\nns=4128833 checksum=17723909719233265664 allocs=0 rc=0\nns=3591917 checksum=17723909719233265664 allocs=0 rc=0\nns=3182208 checksum=17723909719233265664 allocs=0 rc=0\nns=3038083 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nexit=0\n23:32  up 14 days,  6:41, 13 users, load averages: 16.88 24.88 45.42\n"
+      },
+      {
+        "arm": "control",
+        "round": 2,
+        "exit": 0,
+        "batches": [
+          {
+            "ns": 4730500,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4031959,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3826166,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3724541,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3585500,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          }
+        ],
+        "raw": "23:32  up 14 days,  6:41, 13 users, load averages: 16.88 24.88 45.42\nns=4730500 checksum=17723909719233265664 allocs=0 rc=0\nns=4031959 checksum=17723909719233265664 allocs=0 rc=0\nns=3826166 checksum=17723909719233265664 allocs=0 rc=0\nns=3724541 checksum=17723909719233265664 allocs=0 rc=0\nns=3585500 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nexit=0\n23:32  up 14 days,  6:41, 13 users, load averages: 16.88 24.88 45.42\n"
+      },
+      {
+        "arm": "baseline",
+        "round": 3,
+        "exit": 0,
+        "batches": [
+          {
+            "ns": 6794708,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 5148541,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4455166,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4394291,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3716000,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          }
+        ],
+        "raw": "23:32  up 14 days,  6:41, 13 users, load averages: 16.88 24.88 45.42\nns=6794708 checksum=17723909719233265664 allocs=0 rc=0\nns=5148541 checksum=17723909719233265664 allocs=0 rc=0\nns=4455166 checksum=17723909719233265664 allocs=0 rc=0\nns=4394291 checksum=17723909719233265664 allocs=0 rc=0\nns=3716000 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nexit=0\n23:32  up 14 days,  6:41, 13 users, load averages: 16.88 24.88 45.42\n"
+      },
+      {
+        "arm": "candidate",
+        "round": 3,
+        "exit": 0,
+        "batches": [
+          {
+            "ns": 3481167,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3493084,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3817833,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3735875,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3292792,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          }
+        ],
+        "raw": "23:32  up 14 days,  6:41, 13 users, load averages: 16.88 24.88 45.42\nns=3481167 checksum=17723909719233265664 allocs=0 rc=0\nns=3493084 checksum=17723909719233265664 allocs=0 rc=0\nns=3817833 checksum=17723909719233265664 allocs=0 rc=0\nns=3735875 checksum=17723909719233265664 allocs=0 rc=0\nns=3292792 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nexit=0\n23:32  up 14 days,  6:41, 13 users, load averages: 16.88 24.88 45.42\n"
+      },
+      {
+        "arm": "control",
+        "round": 3,
+        "exit": 0,
+        "batches": [
+          {
+            "ns": 4913291,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4431666,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3873625,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3776792,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3731042,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          }
+        ],
+        "raw": "23:32  up 14 days,  6:41, 13 users, load averages: 16.88 24.88 45.42\nns=4913291 checksum=17723909719233265664 allocs=0 rc=0\nns=4431666 checksum=17723909719233265664 allocs=0 rc=0\nns=3873625 checksum=17723909719233265664 allocs=0 rc=0\nns=3776792 checksum=17723909719233265664 allocs=0 rc=0\nns=3731042 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nexit=0\n23:32  up 14 days,  6:41, 13 users, load averages: 16.88 24.88 45.42\n"
+      },
+      {
+        "arm": "baseline",
+        "round": 4,
+        "exit": 0,
+        "batches": [
+          {
+            "ns": 3875459,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3996042,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3866791,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3866334,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3876917,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          }
+        ],
+        "raw": "23:32  up 14 days,  6:41, 13 users, load averages: 16.88 24.88 45.42\nns=3875459 checksum=17723909719233265664 allocs=0 rc=0\nns=3996042 checksum=17723909719233265664 allocs=0 rc=0\nns=3866791 checksum=17723909719233265664 allocs=0 rc=0\nns=3866334 checksum=17723909719233265664 allocs=0 rc=0\nns=3876917 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nexit=0\n23:32  up 14 days,  6:41, 13 users, load averages: 15.77 24.51 45.17\n"
+      },
+      {
+        "arm": "candidate",
+        "round": 4,
+        "exit": 0,
+        "batches": [
+          {
+            "ns": 5352791,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4288167,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3680500,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3472917,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3415125,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          }
+        ],
+        "raw": "23:32  up 14 days,  6:41, 13 users, load averages: 15.77 24.51 45.17\nns=5352791 checksum=17723909719233265664 allocs=0 rc=0\nns=4288167 checksum=17723909719233265664 allocs=0 rc=0\nns=3680500 checksum=17723909719233265664 allocs=0 rc=0\nns=3472917 checksum=17723909719233265664 allocs=0 rc=0\nns=3415125 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nexit=0\n23:32  up 14 days,  6:41, 13 users, load averages: 15.77 24.51 45.17\n"
+      },
+      {
+        "arm": "control",
+        "round": 4,
+        "exit": 0,
+        "batches": [
+          {
+            "ns": 3916500,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3865333,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3959917,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4203709,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3910250,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          }
+        ],
+        "raw": "23:32  up 14 days,  6:41, 13 users, load averages: 15.77 24.51 45.17\nns=3916500 checksum=17723909719233265664 allocs=0 rc=0\nns=3865333 checksum=17723909719233265664 allocs=0 rc=0\nns=3959917 checksum=17723909719233265664 allocs=0 rc=0\nns=4203709 checksum=17723909719233265664 allocs=0 rc=0\nns=3910250 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nexit=0\n23:32  up 14 days,  6:41, 13 users, load averages: 15.77 24.51 45.17\n"
+      },
+      {
+        "arm": "baseline",
+        "round": 5,
+        "exit": 0,
+        "batches": [
+          {
+            "ns": 7353583,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 5694917,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4711667,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4031625,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3883625,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          }
+        ],
+        "raw": "23:32  up 14 days,  6:41, 13 users, load averages: 15.77 24.51 45.17\nns=7353583 checksum=17723909719233265664 allocs=0 rc=0\nns=5694917 checksum=17723909719233265664 allocs=0 rc=0\nns=4711667 checksum=17723909719233265664 allocs=0 rc=0\nns=4031625 checksum=17723909719233265664 allocs=0 rc=0\nns=3883625 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nexit=0\n23:32  up 14 days,  6:41, 13 users, load averages: 15.77 24.51 45.17\n"
+      },
+      {
+        "arm": "candidate",
+        "round": 5,
+        "exit": 0,
+        "batches": [
+          {
+            "ns": 5475209,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4366541,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3744666,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3358917,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3020333,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          }
+        ],
+        "raw": "23:32  up 14 days,  6:41, 13 users, load averages: 15.77 24.51 45.17\nns=5475209 checksum=17723909719233265664 allocs=0 rc=0\nns=4366541 checksum=17723909719233265664 allocs=0 rc=0\nns=3744666 checksum=17723909719233265664 allocs=0 rc=0\nns=3358917 checksum=17723909719233265664 allocs=0 rc=0\nns=3020333 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nexit=0\n23:32  up 14 days,  6:41, 13 users, load averages: 15.77 24.51 45.17\n"
+      },
+      {
+        "arm": "control",
+        "round": 5,
+        "exit": 0,
+        "batches": [
+          {
+            "ns": 6862125,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 6009292,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4846250,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4141959,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3846375,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          }
+        ],
+        "raw": "23:32  up 14 days,  6:41, 13 users, load averages: 15.77 24.51 45.17\nns=6862125 checksum=17723909719233265664 allocs=0 rc=0\nns=6009292 checksum=17723909719233265664 allocs=0 rc=0\nns=4846250 checksum=17723909719233265664 allocs=0 rc=0\nns=4141959 checksum=17723909719233265664 allocs=0 rc=0\nns=3846375 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nexit=0\n23:32  up 14 days,  6:41, 13 users, load averages: 15.77 24.51 45.17\n"
+      },
+      {
+        "arm": "baseline",
+        "round": 6,
+        "exit": 0,
+        "batches": [
+          {
+            "ns": 6727666,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 5057250,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4510208,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4365083,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3778041,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          }
+        ],
+        "raw": "23:32  up 14 days,  6:41, 13 users, load averages: 15.77 24.51 45.17\nns=6727666 checksum=17723909719233265664 allocs=0 rc=0\nns=5057250 checksum=17723909719233265664 allocs=0 rc=0\nns=4510208 checksum=17723909719233265664 allocs=0 rc=0\nns=4365083 checksum=17723909719233265664 allocs=0 rc=0\nns=3778041 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nexit=0\n23:32  up 14 days,  6:41, 13 users, load averages: 15.77 24.51 45.17\n"
+      },
+      {
+        "arm": "candidate",
+        "round": 6,
+        "exit": 0,
+        "batches": [
+          {
+            "ns": 4032958,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3528042,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3484750,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3158667,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 2837250,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          }
+        ],
+        "raw": "23:32  up 14 days,  6:41, 13 users, load averages: 15.77 24.51 45.17\nns=4032958 checksum=17723909719233265664 allocs=0 rc=0\nns=3528042 checksum=17723909719233265664 allocs=0 rc=0\nns=3484750 checksum=17723909719233265664 allocs=0 rc=0\nns=3158667 checksum=17723909719233265664 allocs=0 rc=0\nns=2837250 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nexit=0\n23:32  up 14 days,  6:41, 13 users, load averages: 15.77 24.51 45.17\n"
+      },
+      {
+        "arm": "control",
+        "round": 6,
+        "exit": 0,
+        "batches": [
+          {
+            "ns": 5925417,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4973792,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 4518416,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3862000,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          },
+          {
+            "ns": 3712208,
+            "checksum": 17723909719233266000,
+            "allocs": 0,
+            "rc": 0
+          }
+        ],
+        "raw": "23:32  up 14 days,  6:41, 13 users, load averages: 15.77 24.51 45.17\nns=5925417 checksum=17723909719233265664 allocs=0 rc=0\nns=4973792 checksum=17723909719233265664 allocs=0 rc=0\nns=4518416 checksum=17723909719233265664 allocs=0 rc=0\nns=3862000 checksum=17723909719233265664 allocs=0 rc=0\nns=3712208 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nexit=0\n23:32  up 14 days,  6:41, 13 users, load averages: 15.77 24.51 45.17\n"
+      }
+    ],
+    "threshold_observed": false,
+    "parser_note": "Initial runner jq named scan capture failed after all timing completed; parsed original raw logs without rerunning timings"
+  },
+  "warmup_changed_control_diagnostic": [
+    {
+      "file": "asm-clang-matched-original.txt",
+      "ns": [
+        4836625,
+        4089708,
+        2722000,
+        1707000,
+        1716042
+      ],
+      "gbps": 6.1635620867009555,
+      "rusage": "wall_ns=289851000 user_ns=18877000 system_ns=7597000 voluntary_switches=0 involuntary_switches=71"
+    },
+    {
+      "file": "asm-clang-matched-sustained.txt",
+      "ns": [
+        1724625,
+        1701208,
+        1698083,
+        1691708,
+        1688959
+      ],
+      "gbps": 9.880091844744927,
+      "rusage": "wall_ns=537948000 user_ns=97001000 system_ns=6246000 voluntary_switches=0 involuntary_switches=18"
+    },
+    {
+      "file": "asm-layout-control-original.txt",
+      "ns": [
+        4643000,
+        3891375,
+        3800458,
+        3704625,
+        3457333
+      ],
+      "gbps": 4.414524775698087,
+      "rusage": "wall_ns=304489000 user_ns=23750000 system_ns=8689000 voluntary_switches=0 involuntary_switches=64"
+    },
+    {
+      "file": "asm-layout-control-sustained.txt",
+      "ns": [
+        1716458,
+        1701833,
+        1699250,
+        1716084,
+        1710667
+      ],
+      "gbps": 9.807411962702268,
+      "rusage": "wall_ns=498690000 user_ns=69309000 system_ns=3609000 voluntary_switches=0 involuntary_switches=11"
+    },
+    {
+      "file": "intrinsic-clang-matched-original.txt",
+      "ns": [
+        3556875,
+        3473250,
+        3205875,
+        2771500,
+        1301792
+      ],
+      "gbps": 5.23327203961477,
+      "rusage": "wall_ns=296137000 user_ns=17933000 system_ns=7536000 voluntary_switches=0 involuntary_switches=80"
+    },
+    {
+      "file": "intrinsic-clang-matched-sustained.txt",
+      "ns": [
+        1493542,
+        1437042,
+        1408667,
+        1418708,
+        1433042
+      ],
+      "gbps": 11.707414018570287,
+      "rusage": "wall_ns=525698000 user_ns=83330000 system_ns=6928000 voluntary_switches=0 involuntary_switches=17"
+    }
+  ],
+  "rejected_taskpolicy_diagnostic": [
+    {
+      "file": "asm-clang-matched-inherited.txt",
+      "ns": [
+        4521834,
+        4476458,
+        4409125,
+        3914708,
+        1728416
+      ],
+      "gbps": 3.805112352224081,
+      "rusage": "wall_ns=290569000 user_ns=21319000 system_ns=6142000 voluntary_switches=0 involuntary_switches=88"
+    },
+    {
+      "file": "asm-clang-matched-tier0.txt",
+      "ns": [
+        4476667,
+        4480583,
+        4477416,
+        4464416,
+        4184417
+      ],
+      "gbps": 3.7477024759715207,
+      "rusage": "wall_ns=549896000 user_ns=25214000 system_ns=6040000 voluntary_switches=0 involuntary_switches=22"
+    },
+    {
+      "file": "asm-layout-control-inherited.txt",
+      "ns": [
+        4491208,
+        4486000,
+        4295208,
+        3300334,
+        1733917
+      ],
+      "gbps": 3.9060310932555535,
+      "rusage": "wall_ns=289081000 user_ns=20437000 system_ns=5769000 voluntary_switches=0 involuntary_switches=72"
+    },
+    {
+      "file": "asm-layout-control-tier0.txt",
+      "ns": [
+        6435750,
+        5444583,
+        4526791,
+        4450375,
+        4450750
+      ],
+      "gbps": 3.706205124115516,
+      "rusage": "wall_ns=549686000 user_ns=30057000 system_ns=6147000 voluntary_switches=0 involuntary_switches=21"
+    },
+    {
+      "file": "intrinsic-clang-matched-inherited.txt",
+      "ns": [
+        3509458,
+        3495041,
+        3499083,
+        3351708,
+        2858250
+      ],
+      "gbps": 4.800291613174209,
+      "rusage": "wall_ns=283714000 user_ns=18925000 system_ns=5703000 voluntary_switches=0 involuntary_switches=73"
+    },
+    {
+      "file": "intrinsic-clang-matched-tier0.txt",
+      "ns": [
+        3548084,
+        3497250,
+        3509000,
+        3499917,
+        3552167
+      ],
+      "gbps": 4.781195782274152,
+      "rusage": "wall_ns=540942000 user_ns=20645000 system_ns=4974000 voluntary_switches=0 involuntary_switches=25"
+    }
+  ],
+  "rejected_pthread_qos_diagnostic": [
+    {
+      "file": "1-asm-clang-matched-inherited.txt",
+      "ns": [
+        2218875,
+        1919916,
+        2063166,
+        2445750,
+        2550250
+      ],
+      "gbps": 7.561136161343023,
+      "rusage": "wall_ns=274587000 user_ns=12656000 system_ns=4079000 voluntary_switches=0 involuntary_switches=65"
+    },
+    {
+      "file": "1-asm-clang-matched-user-initiated.txt",
+      "ns": [
+        2392792,
+        2378667,
+        2407584,
+        2410417,
+        2163042
+      ],
+      "gbps": 7.011564732747352,
+      "rusage": "wall_ns=273362000 user_ns=13186000 system_ns=2566000 voluntary_switches=0 involuntary_switches=30"
+    },
+    {
+      "file": "1-asm-layout-control-inherited.txt",
+      "ns": [
+        1987541,
+        2752709,
+        2678875,
+        2445083,
+        2371333
+      ],
+      "gbps": 6.861614104715463,
+      "rusage": "wall_ns=287686000 user_ns=13654000 system_ns=4705000 voluntary_switches=0 involuntary_switches=64"
+    },
+    {
+      "file": "1-asm-layout-control-user-initiated.txt",
+      "ns": [
+        2392625,
+        2081666,
+        2857166,
+        2032166,
+        2013417
+      ],
+      "gbps": 8.05951387014055,
+      "rusage": "wall_ns=271848000 user_ns=12868000 system_ns=2415000 voluntary_switches=0 involuntary_switches=15"
+    },
+    {
+      "file": "1-intrinsic-clang-matched-inherited.txt",
+      "ns": [
+        1505250,
+        1468583,
+        1464958,
+        2153167,
+        2586416
+      ],
+      "gbps": 11.14580036538781,
+      "rusage": "wall_ns=279090000 user_ns=10672000 system_ns=4374000 voluntary_switches=0 involuntary_switches=70"
+    },
+    {
+      "file": "1-intrinsic-clang-matched-user-initiated.txt",
+      "ns": [
+        1828500,
+        1835000,
+        1829917,
+        1828375,
+        1827000
+      ],
+      "gbps": 9.175398414000547,
+      "rusage": "wall_ns=274688000 user_ns=10549000 system_ns=2299000 voluntary_switches=0 involuntary_switches=13"
+    },
+    {
+      "file": "2-asm-clang-matched-inherited.txt",
+      "ns": [
+        1711584,
+        2235416,
+        3112541,
+        2713958,
+        3093792
+      ],
+      "gbps": 6.181825953091389,
+      "rusage": "wall_ns=272673000 user_ns=14091000 system_ns=1947000 voluntary_switches=0 involuntary_switches=13"
+    },
+    {
+      "file": "2-asm-clang-matched-user-initiated.txt",
+      "ns": [
+        1735334,
+        1711333,
+        2163750,
+        2281958,
+        2692917
+      ],
+      "gbps": 7.7537682264586945,
+      "rusage": "wall_ns=270251000 user_ns=11727000 system_ns=1866000 voluntary_switches=0 involuntary_switches=14"
+    },
+    {
+      "file": "2-asm-layout-control-inherited.txt",
+      "ns": [
+        2011834,
+        2044958,
+        2011875,
+        2195458,
+        2234625
+      ],
+      "gbps": 8.204186100643632,
+      "rusage": "wall_ns=269204000 user_ns=11901000 system_ns=2252000 voluntary_switches=0 involuntary_switches=16"
+    },
+    {
+      "file": "2-asm-layout-control-user-initiated.txt",
+      "ns": [
+        2340709,
+        2345000,
+        2350916,
+        2338291,
+        2244375
+      ],
+      "gbps": 7.167578712261968,
+      "rusage": "wall_ns=271245000 user_ns=12892000 system_ns=1990000 voluntary_switches=0 involuntary_switches=9"
+    },
+    {
+      "file": "2-intrinsic-clang-matched-inherited.txt",
+      "ns": [
+        1368084,
+        1372417,
+        1366709,
+        1404125,
+        1407708
+      ],
+      "gbps": 12.224576058151422,
+      "rusage": "wall_ns=264554000 user_ns=8262000 system_ns=2048000 voluntary_switches=0 involuntary_switches=8"
+    },
+    {
+      "file": "2-intrinsic-clang-matched-user-initiated.txt",
+      "ns": [
+        1835500,
+        1839250,
+        1827000,
+        1827542,
+        1827083
+      ],
+      "gbps": 9.180208170318384,
+      "rusage": "wall_ns=273049000 user_ns=10484000 system_ns=1856000 voluntary_switches=0 involuntary_switches=9"
+    }
+  ],
+  "safe_lower_tiers": {
+    "summary": [
+      {
+        "file": "ArmAes.txt",
+        "ns": [
+          1538291,
+          1420833,
+          1412084,
+          1412125,
+          1404458
+        ],
+        "features": "1",
+        "passed": true
+      },
+      {
+        "file": "ArmAes_ArmPmull.txt",
+        "ns": [
+          1419209,
+          1407458,
+          1396792,
+          1370750,
+          1365917
+        ],
+        "features": "3",
+        "passed": true
+      },
+      {
+        "file": "ArmAes_ArmSha3.txt",
+        "ns": [
+          1480792,
+          1464291,
+          1430667,
+          1365292,
+          1368542
+        ],
+        "features": "17",
+        "passed": true
+      },
+      {
+        "file": "ArmSha3.txt",
+        "ns": [
+          287708208,
+          280642375,
+          280955125,
+          285094583,
+          278414250
+        ],
+        "features": "16",
+        "passed": true
+      },
+      {
+        "file": "baseline.txt",
+        "ns": [
+          277097875,
+          277521500,
+          277950042,
+          278334542,
+          280774708
+        ],
+        "features": "0",
+        "passed": true
+      }
+    ],
+    "raw": {
+      "baseline": "features=baseline\nruntime_feature_mask=0\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=277097875 checksum=17723909719233265664 allocs=0 rc=0\nns=277521500 checksum=17723909719233265664 allocs=0 rc=0\nns=277950042 checksum=17723909719233265664 allocs=0 rc=0\nns=278334542 checksum=17723909719233265664 allocs=0 rc=0\nns=280774708 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=10656760000 user_ns=10386815000 system_ns=8372000 voluntary_switches=0 involuntary_switches=922\nexit=0\n",
+      "ArmAes": "features=ArmAes\nruntime_feature_mask=1\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=1538291 checksum=17723909719233265664 allocs=0 rc=0\nns=1420833 checksum=17723909719233265664 allocs=0 rc=0\nns=1412084 checksum=17723909719233265664 allocs=0 rc=0\nns=1412125 checksum=17723909719233265664 allocs=0 rc=0\nns=1404458 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=351461000 user_ns=83406000 system_ns=4925000 voluntary_switches=0 involuntary_switches=18\nexit=0\n",
+      "ArmSha3": "features=ArmSha3\nruntime_feature_mask=16\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=287708208 checksum=17723909719233265664 allocs=0 rc=0\nns=280642375 checksum=17723909719233265664 allocs=0 rc=0\nns=280955125 checksum=17723909719233265664 allocs=0 rc=0\nns=285094583 checksum=17723909719233265664 allocs=0 rc=0\nns=278414250 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=10690486000 user_ns=10417294000 system_ns=9671000 voluntary_switches=0 involuntary_switches=938\nexit=0\n",
+      "ArmAes_ArmSha3": "features=ArmAes,ArmSha3\nruntime_feature_mask=17\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=1480792 checksum=17723909719233265664 allocs=0 rc=0\nns=1464291 checksum=17723909719233265664 allocs=0 rc=0\nns=1430667 checksum=17723909719233265664 allocs=0 rc=0\nns=1365292 checksum=17723909719233265664 allocs=0 rc=0\nns=1368542 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=354492000 user_ns=87980000 system_ns=5437000 voluntary_switches=0 involuntary_switches=15\nexit=0\n",
+      "ArmAes_ArmPmull": "features=ArmAes,ArmPmull\nruntime_feature_mask=3\nlaunch_qos_requested=21 relative=0 (observer; no override)\nns=1419209 checksum=17723909719233265664 allocs=0 rc=0\nns=1407458 checksum=17723909719233265664 allocs=0 rc=0\nns=1396792 checksum=17723909719233265664 allocs=0 rc=0\nns=1370750 checksum=17723909719233265664 allocs=0 rc=0\nns=1365917 checksum=17723909719233265664 allocs=0 rc=0\ncinch-leak: live=0 immortal=0 leaked=0\nprocess_rusage wall_ns=344794000 user_ns=78914000 system_ns=6188000 voluntary_switches=0 involuntary_switches=23\nexit=0\n"
+    }
+  },
+  "warmup_identity": {
+    "method": "Only Main.main untimed warmup IR changed. Builder cmp independently checks all other IR function/declaration/global bytes unchanged for EACH arm. Source transform exactly equals checked-in tls-exactcase.cinch.",
+    "warmup": [
+      {
+        "first_nonce": 1000000,
+        "cycles": 8192
+      },
+      {
+        "first_nonce": 2000000,
+        "cycles": 8192
+      }
+    ],
+    "timed": {
+      "cycles_per_batch": 512,
+      "batches": 5,
+      "first_nonce": 100,
+      "last_nonce": 611,
+      "counted_plaintext_bytes_per_batch": 16777216
+    },
+    "files": [
+      {
+        "path": "Main.cinch",
+        "before_sha256": "fbcee5171f7d9a960b109e436c44d019c0428b2f24d8d5026f2903ac5365f1e5",
+        "after_sha256": "7379bb3a88610895c938d2042a1669e81366a036d84cf17589ae0811e4045e2c"
+      },
+      {
+        "path": "asm-baseline.ll",
+        "before_sha256": "46fd82e3b9c82fa7d543f9a042dae6809982a89d4c6a6a60d88976153f522d7d",
+        "after_sha256": "7283b51e7f17a9a14bade28c2f8927251c407453fedf3d073caa1330484520da"
+      },
+      {
+        "path": "llvm-intrinsic.ll",
+        "before_sha256": "f131091ad715505c9d9d73114a480440e287617bdf8e81a271b12c655561a5f4",
+        "after_sha256": "af87e597e102f42eba35ce334f28eff0772573aa93e1606e33905b051ca83b8f"
+      },
+      {
+        "path": "asm-clang-matched",
+        "before_sha256": "77fef0be25a93e42454d0eaee00954df96cdea1fdc6295ed793eb979bab5f5f5",
+        "after_sha256": "ce7ec78a0465bde6f29b68da285e7e33711dee5ef2ef7c4dc495e1c27ac312e4"
+      },
+      {
+        "path": "intrinsic-clang-matched",
+        "before_sha256": "cc329e09bccc831c2314a608a64a48a2ef7b28e9d21e7cbeb8f8dca3d42b43ef",
+        "after_sha256": "ac481127a30f7d923ad059dcbc8ec07cfbb9180592d6ec668b4f7f1c5652a643"
+      },
+      {
+        "path": "asm-layout-control",
+        "before_sha256": "4f015ce402640fe9f611fb24348ce4c6223dcb996e096accb3bce885af9a51f6",
+        "after_sha256": "fb3d9116364cd15d13955e82e0720ff73f181b9740b13896e07968bae08fb8e9"
+      },
+      {
+        "path": "manifest.json",
+        "before_sha256": "9a42a438f2bf05ae0759b8d925e61c59ae202320188a95528c6cd952db80cf0a",
+        "after_sha256": "5538d23a9ce9fd2fa712c7c133aa02c11813b9dbdf807a906cff81d851e4bdad"
+      }
+    ],
+    "original_source_parent_actual_resolved": "278926e674efc0d78ecac14f095145b3a4368dc6",
+    "handoff_source_base_erratum": "The handoff appended one spurious c (41 hex digits). Actual jj resolution matches the original frozen manifest's 40-digit source_parent.",
+    "baseline_frontend_sha256": null,
+    "fresh_frontend_run": false,
+    "crypto_source_changes": false,
+    "rejected_qos_controls": [
+      "pthread requestedQoS25 reset to21 across exec as observed by actual self-probe",
+      "supported taskpolicy -t0 -l0 did not remove settling"
+    ],
+    "observer_source_sha256": "6fc71396831801359464141cb0c30e83f6a6dbddb5e2b70d97335a2211dce6b7",
+    "observer_binary_sha256": "b39d94bcb1519ef1bcbff7dea3316da94ccaf1a325961e25cc9745011c921558"
+  },
+  "source_body_identity": {
+    "frozen_source_snapshot": "eb7fb2f26e9789ea22e05227a9b5beb67cf6e9a4",
+    "current_comparison_base": "ca49da2b8053eaf04e0c955e8c27143f8e95eff9",
+    "scope": "Body text identity only; not fresh current-source compiler/native acceptance",
+    "sections": [
+      {
+        "path": "seed/prelude/Prim/Wide.cinch",
+        "section_start": "  prim aes-enc-round ::",
+        "section_end": "  -- | One hardware AES equivalent-inverse",
+        "equal": true,
+        "frozen_sha256": "f440b1a57b1914f2ead8a2c331772d33d6d228cb04ad1c9b80e5e4ad786a5149",
+        "current_sha256": "f440b1a57b1914f2ead8a2c331772d33d6d228cb04ad1c9b80e5e4ad786a5149"
+      },
+      {
+        "path": "seed/prelude/Net/Tls/Fast.cinch",
+        "section_start": "  gcm-seal128-x16-loop-eor3 ::",
+        "section_end": "  -- |",
+        "equal": true,
+        "frozen_sha256": "9cb40586f0d569413bf2e30304cbe34978ad0a9a1764c840f9b1c8b9022f526b",
+        "current_sha256": "9cb40586f0d569413bf2e30304cbe34978ad0a9a1764c840f9b1c8b9022f526b"
+      }
+    ]
+  },
+  "original_manifest": {
+    "purpose": "Quiescent interleaved scaled TLS AES-128-GCM acceptance, not yet timed after cutover",
+    "lane_base": "278926e674ef",
+    "host": "arm64 Darwin 27.2.0",
+    "clang": "Apple clang 21.0.0 (clang-2100.4.1.1)",
+    "optimization": "-O3, runtime ISA auto dispatch",
+    "source": {
+      "path": "Main.cinch",
+      "sha256": "fbcee5171f7d9a960b109e436c44d019c0428b2f24d8d5026f2903ac5365f1e5"
+    },
+    "workload": {
+      "warmup_cycles": 8,
+      "batches_per_process": 5,
+      "cycles_per_batch": 512,
+      "plaintext_bytes_per_cycle": 16384,
+      "operations_per_cycle": "seal+open",
+      "counted_bytes_per_batch": 16777216
+    },
+    "baseline": {
+      "path": "asm-baseline",
+      "sha256": "daad1803eda5a81e934fc54495e056f33820abb8cbac99fa72b33994c7c0596e",
+      "ir_path": "asm-baseline.ll",
+      "ir_sha256": "46fd82e3b9c82fa7d543f9a042dae6809982a89d4c6a6a60d88976153f522d7d",
+      "prim_wide_sha256": "3625d3b900316228eade2a31fdb11630d047de33a056bd55a36aab5a729a177f",
+      "compiler_digest": null,
+      "compiler_provenance": "Recovered lane release compiler before intrinsic declaration/semantics additions; original executable was replaced by rebuild and its digest was not captured. Preserved emitted IR and executable are immutable evidence; do not imply a recorded compiler digest for this arm."
+    },
+    "intrinsic": {
+      "path": "llvm-intrinsic",
+      "sha256": "dec122b2381b435b3dd58f31acc7e72a283ee812de1e1f6b70f075ab1ee2be89",
+      "ir_path": "llvm-intrinsic.ll",
+      "ir_sha256": "f131091ad715505c9d9d73114a480440e287617bdf8e81a271b12c655561a5f4",
+      "prim_wide_sha256": "d8fabd8ce943af28bde2696884f7675acfb83c15decac6e6a66f406788fdbac0",
+      "compiler_path": "cinch-intrinsic",
+      "compiler_sha256": "57ff2094e819f4190279563309311bdfdc170d4e33cc33c52f89e2067ed48d18"
+    },
+    "shared_tls_fast_sha256": "201ba48ea968c54e20910d987621b734c39ed6a3af0fffcb0895bab180904ce1",
+    "native_loop_static_counts": {
+      "scope": "each gcm seal/open128-x16-loop-eor3$mv_hw_11",
+      "baseline_instructions": 908,
+      "intrinsic_instructions": 764,
+      "baseline_eor": 259,
+      "intrinsic_eor": 115,
+      "both_fmov": 72,
+      "both_loads": 86,
+      "both_vector_stack_spills": 0,
+      "both_bl_calls": 0
+    },
+    "frozen_source_snapshot": "eb7fb2f26e9789ea22e05227a9b5beb67cf6e9a4",
+    "source_parent": "278926e674efc0d78ecac14f095145b3a4368dc6",
+    "matched_native_link": {
+      "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+      "clang_path": "/usr/bin/clang",
+      "clang_sha256": "ed6f5284033aa2aae6a58427c25ba3ab119947b40365627b24e5d51a4b70a1cd",
+      "runtime_path": "libcinchruntime.a",
+      "runtime_sha256": "196b59aaf78d54ffd09d8eaf53b9c618c3a81c74656134cc97fd7baeed2d71a2",
+      "flags": "-O3",
+      "baseline_path": "asm-clang-matched",
+      "baseline_sha256": "77fef0be25a93e42454d0eaee00954df96cdea1fdc6295ed793eb979bab5f5f5",
+      "baseline_ir": "asm-baseline.ll",
+      "candidate_path": "intrinsic-clang-matched",
+      "candidate_sha256": "cc329e09bccc831c2314a608a64a48a2ef7b28e9d21e7cbeb8f8dca3d42b43ef",
+      "candidate_ir": "llvm-intrinsic.ll",
+      "inert_layout_control_path": "asm-layout-control",
+      "inert_layout_control_sha256": "4f015ce402640fe9f611fb24348ce4c6223dcb996e096accb3bce885af9a51f6",
+      "inert_layout_control_source": "layout-control.c",
+      "inert_layout_control_description": "Baseline IR plus a retained, never-read 96-byte constant; no workload or runtime changes.",
+      "provenance_limit": "Both frozen IR arms were freshly linked using this exact shared clang and runtime. The baseline Cinch frontend executable was not hashed before it was overwritten; its frozen IR and original executable remain hashed above. An attempted CINCH_STDLIB override was rejected because its emitted IR was identical to the candidate, not an armed baseline."
+    },
+    "timing_protocol": "No overlapping heavy builds. Interleave asm-clang-matched, intrinsic-clang-matched, and asm-layout-control processes in reversed/repeated order; retain per-batch ns, identical checksum, allocs=0, rc=0, exit status, and CINCH_LEAK_CHECK=1 leaked=0. Record load/CPU feature selection. Divide16777216 by elapsed_ns for decimal GB/s. Do not infer whole-server throughput or world-record rank.",
+    "timing_status": "Not run after this final cutover. Await parent-coordinated quiescent window; >9.2GB/s acceptance remains open."
+  },
+  "new_manifest": {
+    "purpose": "Matched sustained untimed warmup; fixed timed workload unchanged",
+    "lane_base": "278926e674ef",
+    "host": "arm64 Darwin 27.2.0",
+    "clang": "Apple clang 21.0.0 (clang-2100.4.1.1)",
+    "optimization": "-O3, runtime ISA auto dispatch",
+    "source": {
+      "path": "Main.cinch",
+      "sha256": "7379bb3a88610895c938d2042a1669e81366a036d84cf17589ae0811e4045e2c"
+    },
+    "workload": {
+      "warmup_cycles": 16384,
+      "batches_per_process": 5,
+      "cycles_per_batch": 512,
+      "plaintext_bytes_per_cycle": 16384,
+      "operations_per_cycle": "seal+open",
+      "counted_bytes_per_batch": 16777216,
+      "warmup_runs": [
+        {
+          "first_nonce": 1000000,
+          "cycles": 8192
+        },
+        {
+          "first_nonce": 2000000,
+          "cycles": 8192
+        }
+      ]
+    },
+    "baseline": {
+      "path": "/Users/ian/Code/personal/dasl-hc-tls12-wire/build/tls-perf/frozen/asm-baseline",
+      "sha256": "daad1803eda5a81e934fc54495e056f33820abb8cbac99fa72b33994c7c0596e",
+      "ir_path": "asm-baseline.ll",
+      "ir_sha256": "7283b51e7f17a9a14bade28c2f8927251c407453fedf3d073caa1330484520da",
+      "prim_wide_sha256": "3625d3b900316228eade2a31fdb11630d047de33a056bd55a36aab5a729a177f",
+      "compiler_digest": null,
+      "compiler_provenance": "Recovered lane release compiler before intrinsic declaration/semantics additions; original executable was replaced by rebuild and its digest was not captured. Preserved emitted IR and executable are immutable evidence; do not imply a recorded compiler digest for this arm."
+    },
+    "intrinsic": {
+      "path": "/Users/ian/Code/personal/dasl-hc-tls12-wire/build/tls-perf/frozen/llvm-intrinsic",
+      "sha256": "dec122b2381b435b3dd58f31acc7e72a283ee812de1e1f6b70f075ab1ee2be89",
+      "ir_path": "llvm-intrinsic.ll",
+      "ir_sha256": "af87e597e102f42eba35ce334f28eff0772573aa93e1606e33905b051ca83b8f",
+      "prim_wide_sha256": "d8fabd8ce943af28bde2696884f7675acfb83c15decac6e6a66f406788fdbac0",
+      "compiler_path": "/Users/ian/Code/personal/dasl-hc-tls12-wire/build/tls-perf/frozen/cinch-intrinsic",
+      "compiler_sha256": "57ff2094e819f4190279563309311bdfdc170d4e33cc33c52f89e2067ed48d18"
+    },
+    "shared_tls_fast_sha256": "201ba48ea968c54e20910d987621b734c39ed6a3af0fffcb0895bab180904ce1",
+    "native_loop_static_counts": {
+      "scope": "each gcm seal/open128-x16-loop-eor3$mv_hw_11",
+      "baseline_instructions": 908,
+      "intrinsic_instructions": 764,
+      "baseline_eor": 259,
+      "intrinsic_eor": 115,
+      "both_fmov": 72,
+      "both_loads": 86,
+      "both_vector_stack_spills": 0,
+      "both_bl_calls": 0
+    },
+    "frozen_source_snapshot": "eb7fb2f26e9789ea22e05227a9b5beb67cf6e9a4",
+    "source_parent": "278926e674efc0d78ecac14f095145b3a4368dc6",
+    "matched_native_link": {
+      "compiler": "Apple clang version 21.0.0 (clang-2100.4.1.1)",
+      "clang_path": "/usr/bin/clang",
+      "clang_sha256": "ed6f5284033aa2aae6a58427c25ba3ab119947b40365627b24e5d51a4b70a1cd",
+      "runtime_path": "/Users/ian/Code/personal/dasl-hc-tls12-wire/build/tls-perf/frozen/libcinchruntime.a",
+      "runtime_sha256": "196b59aaf78d54ffd09d8eaf53b9c618c3a81c74656134cc97fd7baeed2d71a2",
+      "flags": "-O3 -liconv -lresolv",
+      "baseline_path": "asm-clang-matched",
+      "baseline_sha256": "ce7ec78a0465bde6f29b68da285e7e33711dee5ef2ef7c4dc495e1c27ac312e4",
+      "baseline_ir": "asm-baseline.ll",
+      "candidate_path": "intrinsic-clang-matched",
+      "candidate_sha256": "ac481127a30f7d923ad059dcbc8ec07cfbb9180592d6ec668b4f7f1c5652a643",
+      "candidate_ir": "llvm-intrinsic.ll",
+      "inert_layout_control_path": "asm-layout-control",
+      "inert_layout_control_sha256": "fb3d9116364cd15d13955e82e0720ff73f181b9740b13896e07968bae08fb8e9",
+      "inert_layout_control_source": "layout-control.c",
+      "inert_layout_control_description": "Baseline IR plus a retained, never-read 96-byte constant; no workload or runtime changes.",
+      "provenance_limit": "Both frozen IR arms were freshly linked using this exact shared clang and runtime. The baseline Cinch frontend executable was not hashed before it was overwritten; its frozen IR and original executable remain hashed above. An attempted CINCH_STDLIB override was rejected because its emitted IR was identical to the candidate, not an armed baseline."
+    },
+    "timing_protocol": "No overlapping heavy builds. Interleave asm-clang-matched, intrinsic-clang-matched, and asm-layout-control processes in reversed/repeated order; retain per-batch ns, identical checksum, allocs=0, rc=0, exit status, and CINCH_LEAK_CHECK=1 leaked=0. Record load/CPU feature selection. Divide16777216 by elapsed_ns for decimal GB/s. Do not infer whole-server throughput or world-record rank.",
+    "timing_status": "Not yet measured with sustained warmup",
+    "warmup_provenance": {
+      "original_frozen_directory": "/Users/ian/Code/personal/dasl-hc-tls12-wire/build/tls-perf/frozen",
+      "method": "Exact Main.main warmup-only IR transformation plus matching source; no frontend rerun. All other IR function bytes unchanged. Original missing baseline frontend digest remains missing.",
+      "layout_control_object": "/Users/ian/Code/personal/dasl-hc-tls12-wire/build/tls-perf/frozen/layout-control.o",
+      "layout_control_object_sha256": "80d8816162aeeccc4884ca164e6da4e6239d95fb6704bf67b459c9d539334a20"
+    }
+  },
+  "crypto_cutover_already_in_parent_ca49": {
+    "historical_comparison_base": "278926e674efc0d78ecac14f095145b3a4368dc6",
+    "historical_snapshot": "eb7fb2f26e9789ea22e05227a9b5beb67cf6e9a4",
+    "current_comparison_base": "ca49da2b8053eaf04e0c955e8c27143f8e95eff9",
+    "historical_patch_sha256": "778c5214fa859f6242d7f95990ff94ddfd599d317cb1f24e02182b0d30611c99",
+    "policy": "Reference/recovery patch only. Already included in Parentca49; do not reapply whole files over current owners. Added-block byte containment is not a fresh semantic/native test.",
+    "files": [
+      {
+        "path": "compiler/Cinch.PrimVerify.cinch",
+        "current_sha256": "4af3186a005987257d302db04ee4433db4d6af6a26c7a72557d0afe1eb2e2b5e",
+        "added_blocks": [
+          {
+            "sha256": "77a2e3d52cabd47021803547ad0eed41c38add4ed1ce7e09d762c7011f58e613",
+            "lines": 11,
+            "present": true
+          },
+          {
+            "sha256": "25efd9f3f99f033ac2d3735d43bdfb437c9584f8ec1678efd02e426ce626b259",
+            "lines": 11,
+            "present": true
+          },
+          {
+            "sha256": "18ab932a67bdd9d53dd247dd5e032edd01eb3222cf7f1fd66e24a68bad75d0eb",
+            "lines": 48,
+            "present": true
+          },
+          {
+            "sha256": "cec972f7d200cafd68065be22ae76b1c52fafb3ab29da695a3a180a4c46fd7a5",
+            "lines": 1,
+            "present": true
+          },
+          {
+            "sha256": "f5d1ee9c834f56df0d857f119d4a64e132cb9447d39d0a3defb0f3d32efd99ab",
+            "lines": 1,
+            "present": true
+          }
+        ],
+        "all_added_blocks_present": true
+      },
+      {
+        "path": "compiler/Cinch.RuntimeIr.cinch",
+        "current_sha256": "91aff746a046412512b6442a7781fd84679ca4fdd79bdc3c42268bf684afb44e",
+        "added_blocks": [
+          {
+            "sha256": "63b0677f1db5fcba5ffb15372109b46c00c215d264d5c17ad15e3b8ee91840e7",
+            "lines": 2,
+            "present": true
+          }
+        ],
+        "all_added_blocks_present": true
+      },
+      {
+        "path": "compiler/programs/Run.PrimVerify.cinch",
+        "current_sha256": "bd1c78c906a42e357a107429293e75a3935b2dd5247e8c0751236c66fb5940b3",
+        "added_blocks": [
+          {
+            "sha256": "5a0a537d5efb4cdb64fea797bc0c21c01876300df5cfc879424c646a2c957aec",
+            "lines": 1,
+            "present": true
+          },
+          {
+            "sha256": "7dbeef538ecb77869001b43cd96cef7bff774835ea619c472d24216fff77e0b2",
+            "lines": 1,
+            "present": true
+          },
+          {
+            "sha256": "2b0ce2ed36e1a88fd84aed294b982c2fbb7c1da61f7847cf162648d496be96f3",
+            "lines": 3,
+            "present": true
+          }
+        ],
+        "all_added_blocks_present": true
+      },
+      {
+        "path": "seed/prelude/Prim/Wide.cinch",
+        "current_sha256": "d753e22bef65aa2b51326ddcf4016d40dce092d4c045fde2b9eaa66a7791bada",
+        "added_blocks": [
+          {
+            "sha256": "37e67c578a61685cbb5db7b962d55a85a11d1ebed9006bb5bf3dcf0ca41dfcdd",
+            "lines": 2,
+            "present": true
+          },
+          {
+            "sha256": "fd9e66571365e17c34eef05cf521aaa88d5d2fcf3fad77fe0c8135f014c9c44f",
+            "lines": 1,
+            "present": true
+          }
+        ],
+        "all_added_blocks_present": true
+      },
+      {
+        "path": "seed/src/codegen.rs",
+        "current_sha256": "12e57887cf42ea8ae427b71c9be122fc0c0ebe435c951c10a943154ed7a61bf1",
+        "added_blocks": [
+          {
+            "sha256": "d141cc4120d316216b9a6fa1d28a6daecfadd1229c9389ddaca449760607d0c5",
+            "lines": 6,
+            "present": true
+          }
+        ],
+        "all_added_blocks_present": true
+      },
+      {
+        "path": "seed/src/prim_verify/llvm_ir.rs",
+        "current_sha256": "d5f03023c7f4c4d5d88753f8328d7bfd7326428a5521ee461b49ddd5e73a331e",
+        "added_blocks": [
+          {
+            "sha256": "e56fd34f3c7096f2181a67bf98b2df96a21aeb2a5e4acf1f3a2e66341d0ebe76",
+            "lines": 1,
+            "present": true
+          },
+          {
+            "sha256": "a771fd8cd13c463117b61afe017cbac1174765687c830491e873c45bce0b16f0",
+            "lines": 1,
+            "present": true
+          },
+          {
+            "sha256": "d5a92965a442a0365d781cc94a5bde86cb259f9697ea47bcb7428d6968c9e601",
+            "lines": 42,
+            "present": true
+          },
+          {
+            "sha256": "c091ad7337bec765e2df066d2646d5307348c58aa12c3dec308e0ed52a6b4908",
+            "lines": 24,
+            "present": true
+          }
+        ],
+        "all_added_blocks_present": true
+      },
+      {
+        "path": "seed/tests/engine_codegen_audit.rs",
+        "current_sha256": "0ed00ced7cb2c4ca42b2ca19070d961263b6b62c85abd6280043893fea5cc48c",
+        "added_blocks": [
+          {
+            "sha256": "ab39ee79b384d8e9689ab373443d671c20449aed5037961ff281cdeafb3fbf45",
+            "lines": 1,
+            "present": true
+          }
+        ],
+        "all_added_blocks_present": true
+      },
+      {
+        "path": "seed/tests/prim_verify_diff.rs",
+        "current_sha256": "e4f012e993b57d6d911e005e5ce3426caf2f89ea3fe3caf36257a3748e7078bf",
+        "added_blocks": [
+          {
+            "sha256": "e6d7f92c3a66b06573d6bbeab2d3393254632e0aee506bfb350cfe768c1bdcc6",
+            "lines": 78,
+            "present": true
+          }
+        ],
+        "all_added_blocks_present": true
+      }
+    ]
+  },
+  "proof_epochs": {
+    "historical_source_snapshot": "eb7fb2f26e9789ea22e05227a9b5beb67cf6e9a4",
+    "raw_lrat_files_retained": false,
+    "native_fips_execution_logs_retained": false,
+    "retention_basis": "Original owner recovered no raw LRAT or 192-case native run logs. The focused test keeps KernelCert receipts in memory and deletes native FIPS fixtures through tempfile::tempdir(). Historical observed passes are not fresh current-cohort proof runs.",
+    "retained_selfhost_artifacts": {
+      "directory": "/Users/ian/Code/personal/dasl-hc-tls12-wire/build/aes-selfhost",
+      "Main.cinch": "e9fe5e5e08b1f110bceba4833fa08573f277d6470a69e0106b8ff1e079fecf5d",
+      "aes-selfhost": "69872e802e61e10a8769e8d5f8981ed4a783b4b2adfc3aca2dfdc8d1842d176c",
+      "aes-selfhost.ll": "3484e85e5fe3bf2105c32c134e003bcbc7999d935494878523d1a2fa72d5ef47",
+      "Cinch.PrimVerify.cinch": "a6932ab9244bc44bd76d43dfdf253e0360eeff85d3b5ef840a7131b66d9fb55a",
+      "build/Main.manifest.json": "5d0086341b3eea9d07dc5873532aa5916e2f780124fa5bb733ec97af9cee6518",
+      "scope": "Main source actually checks strict old/new round equivalence with kernel-cert and wrong-key-order Disproved. Retained executable/IR were hashed, not rerun here. The manifest contains compile-time legacy AES summaries, NOT runtime intrinsic/key-order LRAT; it is not substituted for missing proof receipts."
+    },
+    "historical_test_source_sha256": "e4f012e993b57d6d911e005e5ce3426caf2f89ea3fe3caf36257a3748e7078bf",
+    "historical_native_aes_semantics_source_sha256": "0beffddd0d354363b677b1e6942ac5e1ef796d47013068c6f3e06129b045ed94",
+    "historical_reported_results": [
+      "Strict LRAT old/new AES round and last-round equivalence",
+      "Wrong AESE key-order disproved",
+      "192 native ARM FIPS checks",
+      "Actual self-hosted PrimVerify kernel-cert receipt with clean leak check"
+    ],
+    "new_proof_runs_this_slice": [],
+    "reason": "No production crypto, semantics or proof-body changes. Historical receipts remain a separate epoch; final current combined-source/native/Stage3 gates belong to Root."
+  }
+}

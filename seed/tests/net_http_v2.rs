@@ -1,6 +1,6 @@
 //! Integration, formal-verification (M7 `Http2Machine`), RFC 9113 & RFC 9218
 //! conformance/torture suite, CVE-2023-44487 Rapid-Reset & control-frame flood
-//! defense, 1,000-trial `Effect.Test.Hegel` differential fuzzing, and 25,000
+//! defense, 1,000-trial `Effect.Test.Property` differential fuzzing, and 25,000
 //! multiplexed request/response zero-allocation / zero-atomic-RC / leak-checked
 //! tests for `Net.Http.V2.{Frame,Stream,Conn,Spec}`.
 //!
@@ -578,12 +578,12 @@ module Main where
 }
 
 // =========================================================================
-// 4. 1,000-trial Effect.Test.Hegel differential torture test (M7 oracle vs
+// 4. 1,000-trial Effect.Test.Property differential torture test (M7 oracle vs
 //    live DMA H2Conn + H2StreamTable)
 // =========================================================================
 
 #[test]
-fn hegel_1000_trial_differential_http2_torture_test() {
+fn property_1000_trial_differential_http2_torture_test() {
     let src = r#"
 module Main where
   import Data.Bool
@@ -592,7 +592,7 @@ module Main where
   import Data.Nat
   import Data.Option
   import Data.Result
-  import Effect.Test.Hegel
+  import Effect.Test.Property
   import Engine.Types
   import Net.Http.V2.Frame
   import Net.Http.V2.Stream
@@ -600,7 +600,7 @@ module Main where
   import Net.Http.V2.Spec
   import Prim.Atomic
 
-  -- Pure generators for Effect.Test.Hegel M7 machine verification
+  -- Pure generators for Effect.Test.Property M7 machine verification
   gen-fin2-with :: Fin 2 -> Fin 2 -> Gen (Fin 2)
   gen-fin2-with f0 f1 = gen-one-of [gen-pure f0, gen-pure f1]
 
@@ -803,10 +803,10 @@ module Main where
         Yes w1 ->
           let f0 = Fin 0 w0 in
           let f1 = Fin 1 w1 in
-          -- 1. 1,000-trial Effect.Test.Hegel machine check over M7 Http2Machine
-          let cfg = HegelConfig 1000 256 60 (hegel-seed 9113) in
+          -- 1. 1,000-trial Effect.Test.Property machine check over M7 Http2Machine
+          let cfg = PropConfig 1000 256 60 (prop-seed 9113) in
           let acts = h2-actions-with f0 f1 in
-          case hegel-check-machine-with cfg 28 h2-model-init acts h2-safety-ok of
+          case prop-check-machine-with cfg 28 h2-model-init acts h2-safety-ok of
             Err _ -> 1
             Ok _ ->
               -- 2. 1,000-trial differential torture test over real DMA H2Conn vs M7 oracle
@@ -821,7 +821,7 @@ module Main where
                 let _ = engine-dma-free dma 8192 in
                 if ok then 0 else 3
 "#;
-    build_and_run_leak_checked("hegel-1000-diff", src, 0);
+    build_and_run_leak_checked("property-1000-diff", src, 0);
 }
 
 // =========================================================================

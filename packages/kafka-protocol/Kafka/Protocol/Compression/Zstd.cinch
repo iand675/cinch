@@ -1,0 +1,49 @@
+-- | Kafka RecordBatch v2 Zstandard (RFC 8878) codec delegating to stdlib
+-- `Text.Zstd` and `Text.XxHash`.
+module Kafka.Protocol.Compression.Zstd where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.Machine
+  import Data.Nat
+  import Data.Result
+  import Text.XxHash
+  import Text.Zstd
+  import Kafka.Protocol.Compression.Types
+
+  export xxhash64, xxhash64-slice
+  export compress-zstd, decompress-zstd
+
+  slice-i64 :: Bytes -> I64 -> I64 -> Bytes
+  slice-i64 src start len =
+    if 0 <= start && 0 <= len then
+      let sn = nat-from-i64 start in
+      let ln = nat-from-i64 len in
+      let dst = bytes-new ln in
+      if sn + ln <= bytes-len src && ln <= bytes-len dst then
+        let _ = bytes-copy-range dst src 0 sn ln in dst
+      else dst
+    else bytes-new 0
+
+  xxhash64-slice :: Bytes -> I64 -> I64 -> U64 -> U64
+  xxhash64-slice bs start len seed =
+    xxh64-seeded seed (slice-i64 bs start len)
+
+  xxhash64 :: Bytes -> U64 -> U64
+  xxhash64 bs seed = xxh64-seeded seed bs
+
+  map-zstd-err :: ZstdError -> CompressionError
+  map-zstd-err e = case e of
+    ZstdTruncated -> CompressionTruncated (zstd-error-message e)
+    ZstdOutputLimitExceeded -> CompressionOverflow (zstd-error-message e)
+    ZstdChecksumMismatch -> CompressionChecksumMismatch (zstd-error-message e)
+    _ -> CompressionCorruptData (zstd-error-message e)
+
+  compress-zstd :: Bytes -> Result CompressionError Bytes
+  compress-zstd src = Ok (zstd-compress src)
+
+  decompress-zstd :: Bytes -> Result CompressionError Bytes
+  decompress-zstd src =
+    case zstd-decompress src of
+      Ok out -> Ok out
+      Err e -> Err (map-zstd-err e)

@@ -64,7 +64,7 @@ A support tag applies to the specific construct beside it, not to an entire chap
 
 ## Executable examples
 
-Complete modules in `cinch` fences are checked and executed against the Rust compiler by `website/scripts/verify-doc-examples.py` using HTML comment markers immediately before each fence:
+Complete modules in `cinch` fences are checked and executed against the Rust compiler by `website/scripts/verify-doc-examples.mjs` using HTML comment markers immediately before each fence:
 
 | Marker | Assertion |
 | --- | --- |

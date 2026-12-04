@@ -1,0 +1,149 @@
+-- | Auto-generated Kafka wire protocol module: DescribeClusterResponse.
+-- API key: 60 | Valid versions: 0-2 | Flexible versions: 0+
+module Kafka.Protocol.Generated.DescribeClusterResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export DescribeClusterBroker, default-describe-cluster-broker, put-describe-cluster-broker, get-describe-cluster-broker, DescribeClusterResponse, default-describe-cluster-response
+  export put-describe-cluster-response, get-describe-cluster-response, encode-describe-cluster-response, decode-describe-cluster-response, describe-cluster-response-meta, describe-cluster-response-min-version
+  export describe-cluster-response-max-version
+
+  record DescribeClusterBroker where
+    broker-id :: I32
+    host :: KafkaString
+    port :: I32
+    rack :: KafkaString
+    is-fenced :: Bool
+
+  default-describe-cluster-broker :: DescribeClusterBroker
+  default-describe-cluster-broker = DescribeClusterBroker { broker-id = 0, host = mk-kafka-string "", port = 0, rack = null-kafka-string, is-fenced = False }
+
+  put-describe-cluster-broker :: I16 -> BytesBuilder %1 -> DescribeClusterBroker -> BytesBuilder
+  put-describe-cluster-broker ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.broker-id in
+    let bb2 = (put-versioned-string ver 0) bb1 msg.host in
+    let bb3 = put-i32-be bb2 msg.port in
+    let bb4 = (put-versioned-string ver 0) bb3 msg.rack in
+    let bb5 = if ge-i16 ver 2 then put-bool bb4 msg.is-fenced else bb4 in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb5 else bb5
+
+  get-describe-cluster-broker :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeClusterBroker, I64)
+  get-describe-cluster-broker ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-string ver 0 buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-i32-be buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-versioned-string ver 0 buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case (if ge-i16 ver 2 then get-bool buf p4 end else Ok (False, p4)) of
+                      Err e -> Err e
+                      Ok (v4, p5) ->
+                        case (if ge-i16 ver 0 then skip-tagged-fields buf p5 end else Ok p5) of
+                          Err e -> Err e
+                          Ok p-tags ->
+                            Ok (DescribeClusterBroker { broker-id = v0, host = v1, port = v2, rack = v3, is-fenced = v4 }, p-tags)
+
+  record DescribeClusterResponse where
+    throttle-time-ms :: I32
+    error-code :: I16
+    error-message :: KafkaString
+    endpoint-type :: I8
+    cluster-id :: KafkaString
+    controller-id :: I32
+    brokers :: KafkaArray DescribeClusterBroker
+    cluster-authorized-operations :: I32
+
+  default-describe-cluster-response :: DescribeClusterResponse
+  default-describe-cluster-response = DescribeClusterResponse { throttle-time-ms = 0, error-code = 0, error-message = null-kafka-string, endpoint-type = 1, cluster-id = mk-kafka-string "", controller-id = -1, brokers = empty-kafka-array, cluster-authorized-operations = -2147483648 }
+
+  put-describe-cluster-response :: I16 -> BytesBuilder %1 -> DescribeClusterResponse -> BytesBuilder
+  put-describe-cluster-response ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+    let bb2 = put-i16-be bb1 msg.error-code in
+    let bb3 = (put-versioned-string ver 0) bb2 msg.error-message in
+    let bb4 = if ge-i16 ver 1 then put-i8 bb3 msg.endpoint-type else bb3 in
+    let bb5 = (put-versioned-string ver 0) bb4 msg.cluster-id in
+    let bb6 = put-i32-be bb5 msg.controller-id in
+    let bb7 = (put-versioned-array ver 0 (put-describe-cluster-broker ver)) bb6 msg.brokers in
+    let bb8 = put-i32-be bb7 msg.cluster-authorized-operations in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb8 else bb8
+
+  get-describe-cluster-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeClusterResponse, I64)
+  get-describe-cluster-response ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i16-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-versioned-string ver 0 buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 1 then get-i8 buf p3 end else Ok (1, p3)) of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case get-versioned-string ver 0 buf p4 end of
+                      Err e -> Err e
+                      Ok (v4, p5) ->
+                        case get-i32-be buf p5 end of
+                          Err e -> Err e
+                          Ok (v5, p6) ->
+                            case get-versioned-array ver 0 (get-describe-cluster-broker ver) buf p6 end of
+                              Err e -> Err e
+                              Ok (v6, p7) ->
+                                case get-i32-be buf p7 end of
+                                  Err e -> Err e
+                                  Ok (v7, p8) ->
+                                    case (if ge-i16 ver 0 then skip-tagged-fields buf p8 end else Ok p8) of
+                                      Err e -> Err e
+                                      Ok p-tags ->
+                                        Ok (DescribeClusterResponse { throttle-time-ms = v0, error-code = v1, error-message = v2, endpoint-type = v3, cluster-id = v4, controller-id = v5, brokers = v6, cluster-authorized-operations = v7 }, p-tags)
+
+  describe-cluster-response-min-version :: I16
+  describe-cluster-response-min-version = 0
+
+  describe-cluster-response-max-version :: I16
+  describe-cluster-response-max-version = 2
+
+  describe-cluster-response-meta :: MessageMeta
+  describe-cluster-response-meta = MessageMeta { api-key = 60, min-version = 0, max-version = 2, flexible-version = Some 0 }
+
+  encode-describe-cluster-response :: I16 -> DescribeClusterResponse -> Result WireError Bytes
+  encode-describe-cluster-response ver msg =
+    if ge-i16 ver 0 && le-i16 ver 2 then
+      Ok (run-wire-put-with (put-describe-cluster-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "DescribeClusterResponse" ver)
+
+  decode-describe-cluster-response :: I16 -> Bytes -> Result WireError DescribeClusterResponse
+  decode-describe-cluster-response ver buf =
+    if ge-i16 ver 0 && le-i16 ver 2 then
+      run-wire-get (get-describe-cluster-response ver) buf
+    else
+      Err (WireUnsupportedVersion "DescribeClusterResponse" ver)
+
+  implicit instance KafkaMessage_DescribeClusterResponse :: KafkaMessage DescribeClusterResponse where
+    message-meta _ = describe-cluster-response-meta
+
+  implicit instance WireCodec_DescribeClusterResponse :: WireCodec DescribeClusterResponse where
+    wire-encode ver msg = encode-describe-cluster-response ver msg
+    wire-decode ver buf = decode-describe-cluster-response ver buf

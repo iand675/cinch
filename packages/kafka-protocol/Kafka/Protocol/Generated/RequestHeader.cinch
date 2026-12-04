@@ -1,0 +1,93 @@
+-- | Auto-generated Kafka wire protocol module: RequestHeader.
+-- Valid versions: 1-3 | Flexible versions: 2+
+module Kafka.Protocol.Generated.RequestHeader where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export RequestHeader, default-request-header, put-request-header, get-request-header, encode-request-header, decode-request-header
+  export request-header-meta, request-header-min-version, request-header-max-version
+
+  record RequestHeader where
+    request-api-key :: I16
+    request-api-version :: I16
+    correlation-id :: I32
+    client-id :: KafkaString
+    client-instance-id :: KafkaUuid
+
+  default-request-header :: RequestHeader
+  default-request-header = RequestHeader { request-api-key = 0, request-api-version = 0, correlation-id = 0, client-id = null-kafka-string, client-instance-id = null-uuid }
+
+  put-request-header :: I16 -> BytesBuilder %1 -> RequestHeader -> BytesBuilder
+  put-request-header ver bb0 msg =
+    let bb1 = put-i16-be bb0 msg.request-api-key in
+    let bb2 = put-i16-be bb1 msg.request-api-version in
+    let bb3 = put-i32-be bb2 msg.correlation-id in
+    let bb4 = if ge-i16 ver 1 then put-kafka-string bb3 msg.client-id else bb3 in
+    if ge-i16 ver 2 then
+      let tf0 = empty-tagged-fields in
+      let tf1 = if (ge-i16 ver 3 && not (uuid-equal (un-kafka-uuid msg.client-instance-id) uuid-nil)) then insert-tagged-field 0 (run-wire-put-with put-kafka-uuid msg.client-instance-id) tf0 else tf0 in
+      put-tagged-fields bb4 tf1
+    else bb4
+
+  get-request-header :: I16 -> Bytes -> I64 -> I64 -> Result WireError (RequestHeader, I64)
+  get-request-header ver buf p0 end =
+    case get-i16-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i16-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-i32-be buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 1 then get-kafka-string buf p3 end else Ok (null-kafka-string, p3)) of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case (if ge-i16 ver 2 then get-tagged-fields buf p4 end else Ok (empty-tagged-fields, p4)) of
+                      Err e -> Err e
+                      Ok (tmap, p-tags) ->
+                        let tv0 = if ge-i16 ver 3 then (case lookup-tagged-field 0 tmap of None -> null-uuid; Some tb -> case run-wire-get (\buf _p end -> get-kafka-uuid buf 0 end) tb of Ok x -> x; Err _ -> null-uuid) else null-uuid in
+                        Ok (RequestHeader { request-api-key = v0, request-api-version = v1, correlation-id = v2, client-id = v3, client-instance-id = tv0 }, p-tags)
+
+  request-header-min-version :: I16
+  request-header-min-version = 1
+
+  request-header-max-version :: I16
+  request-header-max-version = 3
+
+  request-header-meta :: MessageMeta
+  request-header-meta = MessageMeta { api-key = -1, min-version = 1, max-version = 3, flexible-version = Some 2 }
+
+  encode-request-header :: I16 -> RequestHeader -> Result WireError Bytes
+  encode-request-header ver msg =
+    if ge-i16 ver 1 && le-i16 ver 3 then
+      Ok (run-wire-put-with (put-request-header ver) msg)
+    else
+      Err (WireUnsupportedVersion "RequestHeader" ver)
+
+  decode-request-header :: I16 -> Bytes -> Result WireError RequestHeader
+  decode-request-header ver buf =
+    if ge-i16 ver 1 && le-i16 ver 3 then
+      run-wire-get (get-request-header ver) buf
+    else
+      Err (WireUnsupportedVersion "RequestHeader" ver)
+
+  implicit instance KafkaMessage_RequestHeader :: KafkaMessage RequestHeader where
+    message-meta _ = request-header-meta
+
+  implicit instance WireCodec_RequestHeader :: WireCodec RequestHeader where
+    wire-encode ver msg = encode-request-header ver msg
+    wire-decode ver buf = decode-request-header ver buf

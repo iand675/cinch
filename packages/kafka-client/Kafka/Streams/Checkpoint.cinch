@@ -1,0 +1,324 @@
+-- | Broker-backed checkpoint codec and exact store changelog deltas. A checkpoint
+-- is a record IN the output transaction, never a local filesystem commit claim.
+module Kafka.Streams.Checkpoint where
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Algebra.Semigroup
+  import Kafka.Common
+  import Kafka.Headers
+  import Kafka.Serde
+  import Kafka.Protocol.RecordBatch
+  import Kafka.Protocol.Wire
+  import Kafka.Streams.Types
+  import Kafka.Streams.Topology
+  import Kafka.Streams.State.Store
+  import Kafka.Streams.DSL
+
+  export StorePosition, DurableCheckpoint, ChangelogBinding
+  export checkpoint-encode, checkpoint-decode, checkpoint-bindings, checkpoint-topic
+  export checkpoint-namespace
+  export checkpoint-identity, checkpoint-headers, checkpoint-check-identity
+  export checkpoint-delta, checkpoint-apply, checkpoint-without-outputs
+  export checkpoint-offsets-equal, checkpoint-store-position, checkpoint-set-store-position
+
+  record StorePosition where
+    store-name :: String
+    next-offset :: I64
+
+  record DurableCheckpoint where
+    sources :: List (TopicPartition, I64)
+    stores :: List StorePosition
+    wall-clock-ms :: I64
+
+  record ChangelogBinding where
+    store :: StateStoreSpec
+    tp :: TopicPartition
+    source-backed :: Bool
+    identity :: Bytes
+
+  checkpoint-without-outputs :: RuntimeState -> RuntimeState
+  checkpoint-without-outputs rt = RuntimeState {
+    kv-stores = rt.kv-stores, window-stores = rt.window-stores,
+    outputs = Nil, wall-clock-ms = rt.wall-clock-ms
+  }
+
+  put-field :: BytesBuilder %1 -> String -> BytesBuilder
+  put-field bb value =
+    let bytes = string-to-bytes value in
+    put-raw-bytes (put-i64-be bb (bytes-len-i64 bytes)) bytes
+
+  put-sources :: BytesBuilder %1 -> List (TopicPartition, I64) -> BytesBuilder
+  put-sources bb sources = case sources of
+    Nil -> put-u8 bb 0
+    Cons (tp, offset) rest ->
+      put-sources (put-i64-be (put-i32-be (put-field (put-u8 bb 1) tp.topic) tp.partition) offset) rest
+
+  put-stores :: BytesBuilder %1 -> List StorePosition -> BytesBuilder
+  put-stores bb stores = case stores of
+    Nil -> put-u8 bb 0
+    Cons store rest -> put-stores (put-i64-be (put-field (put-u8 bb 1) store.store-name) store.next-offset) rest
+
+  checkpoint-encode :: DurableCheckpoint -> Bytes
+  checkpoint-encode checkpoint = run-wire-put (\bb ->
+    put-i64-be (put-stores (put-sources (put-u8 bb 1) checkpoint.sources) checkpoint.stores) checkpoint.wall-clock-ms)
+
+  get-field :: Bytes -> I64 -> I64 -> Result WireError (String, I64)
+  get-field bytes pos end = case get-i64-be bytes pos end of
+    Err e -> Err e
+    Ok (length, p1) -> case get-raw-bytes bytes p1 end length of
+      Err e -> Err e
+      Ok (value, p2) -> case string-from-bytes value of
+        None -> Err (WireInvalidUtf8 "checkpoint identity")
+        Some text -> Ok (text, p2)
+
+  get-sources :: Bytes -> I64 -> I64 -> Result WireError (List (TopicPartition, I64), I64)
+  get-sources bytes pos end = case get-u8 bytes pos end of
+    Err e -> Err e
+    Ok (tag, p1) ->
+      if eq-u8 tag 0 then Ok (Nil, p1)
+      else if ne-u8 tag 1 then Err (WireInvalidData "checkpoint source tag")
+      else case get-field bytes p1 end of
+        Err e -> Err e
+        Ok (topic, p2) -> case get-i32-be bytes p2 end of
+          Err e -> Err e
+          Ok (partition, p3) -> case get-i64-be bytes p3 end of
+            Err e -> Err e
+            Ok (offset, p4) ->
+              if lt-i32 partition 0 || lt-i64 offset 0 then Err (WireInvalidData "negative checkpoint source position")
+              else case get-sources bytes p4 end of
+                Err e -> Err e
+                Ok (rest, p5) -> Ok (Cons (TopicPartition { topic = topic, partition = partition }, offset) rest, p5)
+
+  get-stores :: Bytes -> I64 -> I64 -> Result WireError (List StorePosition, I64)
+  get-stores bytes pos end = case get-u8 bytes pos end of
+    Err e -> Err e
+    Ok (tag, p1) ->
+      if eq-u8 tag 0 then Ok (Nil, p1)
+      else if ne-u8 tag 1 then Err (WireInvalidData "checkpoint store tag")
+      else case get-field bytes p1 end of
+        Err e -> Err e
+        Ok (name, p2) -> case get-i64-be bytes p2 end of
+          Err e -> Err e
+          Ok (offset, p3) ->
+            if lt-i64 offset 0 then Err (WireInvalidData "negative checkpoint store position")
+            else case get-stores bytes p3 end of
+              Err e -> Err e
+              Ok (rest, p4) -> Ok (Cons (StorePosition { store-name = name, next-offset = offset }) rest, p4)
+
+  get-checkpoint :: Bytes -> I64 -> I64 -> Result WireError (DurableCheckpoint, I64)
+  get-checkpoint bytes pos end = case get-u8 bytes pos end of
+    Err e -> Err e
+    Ok (version, p1) ->
+      if ne-u8 version 1 then Err (WireInvalidData "unsupported Streams checkpoint version")
+      else case get-sources bytes p1 end of
+        Err e -> Err e
+        Ok (sources, p2) -> case get-stores bytes p2 end of
+          Err e -> Err e
+          Ok (stores, p3) -> case get-i64-be bytes p3 end of
+            Err e -> Err e
+            Ok (clock, p4) ->
+              if ne-i64 p4 end then Err (WireInvalidData "trailing checkpoint bytes")
+              else Ok (DurableCheckpoint { sources = sources, stores = stores, wall-clock-ms = clock }, p4)
+
+  checkpoint-decode :: Bytes -> Result String DurableCheckpoint
+  checkpoint-decode bytes = case run-wire-get get-checkpoint bytes of
+    Err e -> Err (wire-error-message e)
+    Ok checkpoint -> Ok checkpoint
+
+  checkpoint-namespace :: String -> Bytes -> Bytes
+  checkpoint-namespace cluster topology = sha256-bytes (run-wire-put (\bb ->
+    let b1 = put-field (put-u8 bb 2) cluster in
+    put-raw-bytes (put-i64-be b1 (bytes-len-i64 topology)) topology))
+
+  checkpoint-identity :: String -> Bytes -> String -> I32 -> String -> Bytes
+  checkpoint-identity app topology task partition store = sha256-bytes (run-wire-put (\bb ->
+    let b1 = put-field (put-u8 bb 1) app in
+    let b2 = put-raw-bytes (put-i64-be b1 (bytes-len-i64 topology)) topology in
+    put-field (put-i32-be (put-field b2 task) partition) store))
+
+  checkpoint-topic :: String -> TopologyTask -> String
+  checkpoint-topic app plan = string-concat app (string-concat "-" (string-concat plan.task-name "-checkpoint"))
+
+  source-topic-in :: String -> List String -> Bool
+  source-topic-in topic topics = case topics of
+    Nil -> False
+    Cons t rest -> eq-i64 (string-compare topic t) 0 || source-topic-in topic rest
+
+  binding-list :: String -> Bytes -> TopologyTask -> I32 -> List StateStoreSpec -> List ChangelogBinding
+  binding-list app topology plan partition stores = case stores of
+    Nil -> Nil
+    Cons store rest ->
+      let topic = (case store.changelog-topic of
+        Some topic -> topic
+        None -> string-concat app (string-concat "-" (string-concat store.store-name "-changelog"))) in
+      Cons (ChangelogBinding {
+        store = store, tp = TopicPartition { topic = topic, partition = partition },
+        source-backed = (case store.changelog-topic of None -> False; Some declared -> source-topic-in declared plan.source-topics),
+        identity = checkpoint-identity app topology plan.task-name partition store.store-name
+      }) (binding-list app topology plan partition rest)
+
+  checkpoint-bindings :: String -> Bytes -> TopologyTask -> I32 -> List ChangelogBinding
+  checkpoint-bindings app topology plan partition = binding-list app topology plan partition plan.task-stores
+
+  checkpoint-headers :: Bytes -> List RecordHeader
+  checkpoint-headers identity = [RecordHeader { key = "cinch.streams.checkpoint.v1", val = Some identity }]
+
+  checkpoint-check-identity :: Bytes -> List RecordHeader -> Bool
+  checkpoint-check-identity identity headers = case headers-lookup "cinch.streams.checkpoint.v1" (headers-from-list headers) of
+    None -> False
+    Some actual -> eq-i64 (bytes-compare identity actual) 0
+
+  offset-at :: TopicPartition -> List (TopicPartition, I64) -> Option I64
+  offset-at tp offsets = case offsets of
+    Nil -> None
+    Cons (other, off) rest -> if topic-partition-eq tp other then Some off else offset-at tp rest
+
+  offsets-contained :: List (TopicPartition, I64) -> List (TopicPartition, I64) -> Bool
+  offsets-contained left right = case left of
+    Nil -> True
+    Cons (tp, offset) rest -> case offset-at tp right of
+      None -> False
+      Some other -> eq-i64 offset other && offsets-contained rest right
+
+  checkpoint-offsets-equal :: List (TopicPartition, I64) -> List (TopicPartition, I64) -> Bool
+  checkpoint-offsets-equal a b = list-length a == list-length b && offsets-contained a b && offsets-contained b a
+
+  checkpoint-store-position :: String -> List StorePosition -> Option I64
+  checkpoint-store-position name stores = case stores of
+    Nil -> None
+    Cons store rest -> if eq-i64 (string-compare name store.store-name) 0 then Some store.next-offset else checkpoint-store-position name rest
+
+  checkpoint-set-store-position :: String -> I64 -> List StorePosition -> List StorePosition
+  checkpoint-set-store-position name offset stores = case stores of
+    Nil -> [StorePosition { store-name = name, next-offset = offset }]
+    Cons store rest ->
+      if eq-i64 (string-compare name store.store-name) 0 then Cons (StorePosition { store-name = name, next-offset = offset }) rest
+      else Cons store (checkpoint-set-store-position name offset rest)
+
+  kv-entries :: String -> List NamedKvStore -> List (Bytes, Bytes)
+  kv-entries name stores = case stores of
+    Nil -> Nil
+    Cons store rest -> if eq-i64 (string-compare name store.name) 0 then kv-all store.store else kv-entries name rest
+
+  window-entries :: String -> List NamedWindowStore -> List WindowEntry
+  window-entries name stores = case stores of
+    Nil -> Nil
+    Cons store rest -> if eq-i64 (string-compare name store.name) 0 then ws-all store.store else window-entries name rest
+
+  same-value :: Option Bytes -> Bytes -> Bool
+  same-value old value = case old of None -> False; Some old -> eq-i64 (bytes-compare old value) 0
+
+  change-record :: ChangelogBinding -> Bytes -> Option Bytes -> RawStreamRecord
+  change-record binding key value = RawStreamRecord {
+    topic = binding.tp.topic, partition = binding.tp.partition, offset = 0,
+    timestamp = 0, key = Some key, val = value, headers = checkpoint-headers binding.identity
+  }
+
+  kv-updates :: ChangelogBinding -> RuntimeState -> List (Bytes, Bytes) -> List RawStreamRecord
+  kv-updates binding before entries = case entries of
+    Nil -> Nil
+    Cons (key, value) rest ->
+      if same-value (runtime-lookup-kv before binding.store.store-name key) value then kv-updates binding before rest
+      else Cons (change-record binding key (Some value)) (kv-updates binding before rest)
+
+  kv-deletes :: ChangelogBinding -> RuntimeState -> List (Bytes, Bytes) -> List RawStreamRecord
+  kv-deletes binding after entries = case entries of
+    Nil -> Nil
+    Cons (key, _) rest -> case runtime-lookup-kv after binding.store.store-name key of
+      Some _ -> kv-deletes binding after rest
+      None -> Cons (change-record binding key None) (kv-deletes binding after rest)
+
+  window-key :: WindowEntry -> Bytes
+  window-key entry = run-wire-put (\bb -> put-i64-be (put-i64-be (put-raw-bytes bb entry.key) entry.window.start-ms) entry.window.end-ms)
+
+  window-value :: Bytes -> Window -> List WindowEntry -> Option Bytes
+  window-value key window entries = case entries of
+    Nil -> None
+    Cons entry rest ->
+      if eq-i64 (bytes-compare key entry.key) 0 && window-eq window entry.window then Some entry.val
+      else window-value key window rest
+
+  window-updates :: ChangelogBinding -> List WindowEntry -> List WindowEntry -> List RawStreamRecord
+  window-updates binding before entries = case entries of
+    Nil -> Nil
+    Cons entry rest ->
+      if same-value (window-value entry.key entry.window before) entry.val then window-updates binding before rest
+      else Cons (change-record binding (window-key entry) (Some entry.val)) (window-updates binding before rest)
+
+  window-deletes :: ChangelogBinding -> List WindowEntry -> List WindowEntry -> List RawStreamRecord
+  window-deletes binding after entries = case entries of
+    Nil -> Nil
+    Cons entry rest -> case window-value entry.key entry.window after of
+      Some _ -> window-deletes binding after rest
+      None -> Cons (change-record binding (window-key entry) None) (window-deletes binding after rest)
+
+  checkpoint-delta :: ChangelogBinding -> RuntimeState -> RuntimeState -> List RawStreamRecord
+  checkpoint-delta binding before after =
+    if binding.source-backed then Nil
+    else if eq-i64 (string-compare binding.store.store-kind "kv") 0 then
+      (<>) (kv-updates binding before (kv-entries binding.store.store-name after.kv-stores))
+        (kv-deletes binding after (kv-entries binding.store.store-name before.kv-stores))
+    else
+      let old = window-entries binding.store.store-name before.window-stores in
+      let new = window-entries binding.store.store-name after.window-stores in
+      (<>) (window-updates binding old new) (window-deletes binding new old)
+
+  remove-window :: Bytes -> Window -> List WindowEntry -> WindowStore -> WindowStore
+  remove-window key window entries kept = case entries of
+    Nil -> kept
+    Cons entry rest ->
+      if eq-i64 (bytes-compare key entry.key) 0 && window-eq window entry.window then remove-window key window rest kept
+      else remove-window key window rest (ws-put entry.key entry.window entry.val kept)
+
+  replace-window-store :: String -> WindowStore -> List NamedWindowStore -> List NamedWindowStore
+  replace-window-store name value stores = case stores of
+    Nil -> [NamedWindowStore { name = name, store = value }]
+    Cons store rest ->
+      if eq-i64 (string-compare name store.name) 0 then Cons (NamedWindowStore { name = name, store = value }) rest
+      else Cons store (replace-window-store name value rest)
+
+  apply-window :: String -> Bytes -> Option Bytes -> RuntimeState -> Result String RuntimeState
+  apply-window name key value rt =
+    let end = bytes-len-i64 key in
+    if lt-i64 end 16 then Err "window changelog key lacks complete window bounds"
+    else
+      let start = wrapping-sub-i64 end 16 in
+      case get-raw-bytes key 0 end start of
+        Err e -> Err (wire-error-message e)
+        Ok (raw-key, p1) -> case get-i64-be key p1 end of
+          Err e -> Err (wire-error-message e)
+          Ok (begin, p2) -> case get-i64-be key p2 end of
+            Err e -> Err (wire-error-message e)
+            Ok (finish, _) ->
+              if gt-i64 begin finish then Err "invalid changelog window bounds"
+              else
+                let window = Window { start-ms = begin, end-ms = finish } in
+                case value of
+                  Some bytes -> Ok (runtime-put-window name raw-key window bytes rt)
+                  None ->
+                    let kept = remove-window raw-key window (window-entries name rt.window-stores) ws-empty in
+                    Ok (RuntimeState {
+                      kv-stores = rt.kv-stores,
+                      window-stores = replace-window-store name kept rt.window-stores,
+                      outputs = rt.outputs, wall-clock-ms = rt.wall-clock-ms
+                    })
+
+  checkpoint-apply :: ChangelogBinding -> RawStreamRecord -> RuntimeState -> Result String RuntimeState
+  checkpoint-apply binding rec rt =
+    if not (eq-i64 (string-compare binding.tp.topic rec.topic) 0 && eq-i32 binding.tp.partition rec.partition) then
+      Err "changelog topic/task partition identity mismatch"
+    else if not binding.source-backed && not (checkpoint-check-identity binding.identity rec.headers) then
+      Err "changelog application/topology/store identity mismatch"
+    else case rec.key of
+      None -> if binding.source-backed then Ok rt else Err "changelog mutation lacks a key"
+      Some key ->
+        if eq-i64 (string-compare binding.store.store-kind "kv") 0 then Ok (runtime-put-kv binding.store.store-name key rec.val rt)
+        else apply-window binding.store.store-name key rec.val rt

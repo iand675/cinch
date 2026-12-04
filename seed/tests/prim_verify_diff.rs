@@ -1422,3 +1422,81 @@ module BadContracts where
     assert!(bad_rep.violations.iter().any(|v| v.rule == "effect-accountability"), "got: {:?}", bad_rep.violations);
     assert!(bad_rep.violations.iter().any(|v| v.rule == "inline-asm-clobbers"), "got: {:?}", bad_rep.violations);
 }
+
+#[test]
+fn arm_aes_intrinsics_preserve_key_order_and_lrat_equivalence() {
+    use cinch::prim_verify::sem::{eval_aes_core, AesRoundKind};
+    let params = [
+        SemParam { index: 0, name: "state".into(), ty: SemTy::Bv(128), signed: false },
+        SemParam { index: 1, name: "key".into(), ty: SemTy::Bv(128), signed: false },
+    ];
+    let round = "%s = bitcast i128 %0 to <16 x i8>\n%k = bitcast i128 %1 to <16 x i8>\n%a = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %s, <16 x i8> zeroinitializer)\n%m = call <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8> %a)\n%v = xor <16 x i8> %m, %k\n%r = bitcast <16 x i8> %v to i128\nret i128 %r\n";
+    let old_round = "%s = bitcast i128 %0 to <16 x i8>\n%k = bitcast i128 %1 to <16 x i8>\n%a = call <16 x i8> asm \".arch_extension aes\\0Aaese $0.16b, $2.16b\\0Aaesmc $0.16b, $0.16b\", \"=w,0,w\"(<16 x i8> %s, <16 x i8> zeroinitializer)\n%v = xor <16 x i8> %a, %k\n%r = bitcast <16 x i8> %v to i128\nret i128 %r\n";
+    let last = round.replace("%m = call <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8> %a)\n", "").replace("%m, %k", "%a, %k");
+    let old_last = old_round.replace("\\0Aaesmc $0.16b, $0.16b", "");
+    let mut engine = VerifierEngine::default_engine(Policy::jpl_strict());
+    for (name, old, new) in [("aes-round-intrinsic", old_round, round), ("aes-last-intrinsic", old_last.as_str(), last.as_str())] {
+        let obligation = validate_llvm_memory_equiv(name, old, new, &params, SemTy::Bv(128)).unwrap();
+        match engine.verify(&obligation).status {
+            VerificationStatus::Verified { receipt, .. } => assert_eq!(receipt.tier, TrustTier::KernelCert),
+            other => panic!("{name}: expected strict LRAT receipt, got {other:?}"),
+        }
+    }
+    let keyed_aese = "%s = bitcast i128 %0 to <16 x i8>\n%k = bitcast i128 %1 to <16 x i8>\n%v = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %s, <16 x i8> %k)\n%r = bitcast <16 x i8> %v to i128\nret i128 %r\n";
+    let incorrect_order = keyed_aese.replace("<16 x i8> %s, <16 x i8> %k", "<16 x i8> %s, <16 x i8> zeroinitializer").replace("%r = bitcast", "%bad = xor <16 x i8> %v, %k\n%r = bitcast").replace("<16 x i8> %v to", "<16 x i8> %bad to");
+    let bad = validate_llvm_memory_equiv("aese-key-before-not-after", keyed_aese, &incorrect_order, &params, SemTy::Bv(128)).unwrap();
+    assert!(matches!(engine.verify(&bad).status, VerificationStatus::Disproved { .. }));
+
+    let programs = [round, last.as_str(), keyed_aese].map(|body| lower_llvm_fragment(body, &params, SemTy::Bv(128)).unwrap());
+    let mut random = Rng(0xc1ac_ae51_9730_1123);
+    let mut c = String::from("#include <stdint.h>\ntypedef unsigned __int128 U;\nextern U aes_round(U,U); extern U aes_last(U,U); extern U aes_keyed(U,U);\nint main(void) {\n");
+    for _ in 0..64 {
+        let state = ((random.next() as u128) << 64) | random.next() as u128;
+        let key = ((random.next() as u128) << 64) | random.next() as u128;
+        let inputs = [ConcreteVal::Bv { width: 128, bits: state }, ConcreteVal::Bv { width: 128, bits: key }];
+        let expected = [eval_aes_core(AesRoundKind::EncCore, state) ^ key, eval_aes_core(AesRoundKind::EncLastCore, state) ^ key, eval_aes_core(AesRoundKind::EncLastCore, state ^ key)];
+        let literal = |n: u128| format!("(((U){}ULL<<64)|{}ULL)", (n >> 64) as u64, n as u64);
+        for (i, name) in ["aes_round", "aes_last", "aes_keyed"].iter().enumerate() {
+            let (value, poison) = programs[i].result.as_scalar().unwrap();
+            assert!(!eval_node(&programs[i].graph, programs[i].ub_cond, &inputs).as_bool());
+            assert!(!eval_node(&programs[i].graph, poison, &inputs).as_bool());
+            assert_eq!(eval_node(&programs[i].graph, value, &inputs).as_bv().1, expected[i]);
+            c.push_str(&format!("if ({name}({}, {}) != {}) return {};\n", literal(state), literal(key), literal(expected[i]), i + 1));
+        }
+    }
+    c.push_str("return 0; }\n");
+    if cfg!(target_arch = "aarch64") {
+        let dir = tempfile::tempdir().unwrap();
+        let mut llvm = String::from("declare <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8>, <16 x i8>)\ndeclare <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8>)\n");
+        for (name, body) in [("aes_round", round), ("aes_last", last.as_str()), ("aes_keyed", keyed_aese)] {
+            llvm.push_str(&format!("define i128 @{name}(i128 %0, i128 %1) {{\n{body}}}\n"));
+        }
+        let ll = dir.path().join("aes.ll");
+        let harness = dir.path().join("harness.c");
+        let exe = dir.path().join("aes");
+        std::fs::write(&ll, llvm).unwrap();
+        std::fs::write(&harness, c).unwrap();
+        let built = Command::new("clang").args(["-O3", "-march=armv8-a+crypto", "-Wno-override-module"]).arg(ll).arg(harness).arg("-o").arg(&exe).output().unwrap();
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        assert!(Command::new(exe).status().unwrap().success(), "native AES differs from FIPS semantics");
+    }
+
+    // This part follows the selected frontend, including direct Stage 3 runs.
+    let x86 = "%s = bitcast i128 %0 to <16 x i8>\n%k = bitcast i128 %1 to <16 x i8>\n%a = call <16 x i8> asm \"aesenc $2, $0\", \"=x,0,x\"(<16 x i8> %s, <16 x i8> %k)\n%r = bitcast <16 x i8> %a to i128\nret i128 %r\n";
+    let source = format!("module Main where\n  import Prim.Wide (ArmAes)\n  prim round :: U128 -> U128 -> U128 where\n    llvm {{\n{x86}    }} when arch x86_64 justify verify\n    llvm {{\n{round}    }} when arch aarch64 when Available ArmAes justify verify\n    unsafe llvm {{ ret i128 %0 }}\n  main :: Int\n  main = 0\n");
+    common::source_frontend::check_sources(&source, "aes-intrinsic-equivalence.cinch").expect("selected frontend verifies the AES intrinsic cutover");
+    if cfg!(target_arch = "aarch64") {
+        let execution = source
+            .replace("  import Prim.Wide (ArmAes)", "  import Prim.Wide (ArmAes)\n  import Data.Wide (eq-u128)")
+            .replace("main = 0", "main = if eq-u128 (round 0 0) 0x63636363636363636363636363636363 then 0 else 1");
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Main.cinch"), execution).unwrap();
+        let exe = dir.path().join("selected-aes");
+        let mut profile = cinch::core::TargetProfile::native();
+        profile.features.push("ArmAes".into());
+        common::drive_with_profile_opts(cinch::driver::Mode::Build, cinch::check::StageMode::Refresh, dir.path(), "Main.cinch", Some(exe.clone()), &profile, &cinch::driver::DriverOptions::default()).expect("selected frontend emits hardware AES intrinsics");
+        let out = Command::new(exe).env("CINCH_LEAK_CHECK", "1").output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("cinch-leak: live=0 immortal=0 leaked=0"));
+    }
+}

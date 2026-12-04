@@ -8,6 +8,8 @@ module Main where
   import Cinch.Type
   import Cinch.Core
   import Cinch.Index
+  import Cinch.BitVectorProof (read-certificate)
+  import Cinch.Document (parse-json)
   import Algebra.Semigroup
   import Cinch.Report (render-diagnostics)
   import Data.Path (path-from-string)
@@ -19,7 +21,22 @@ module Main where
   find :: String -> List CoreDefinition -> Option CoreDefinition
   find name definitions = case definitions of Nil -> None; Cons d rest -> if same name (d.name) then Some d else find name rest
   all-closed :: List CoreDefinition -> Bool
-  all-closed definitions = case definitions of Nil -> True; Cons d rest -> core-definition-closed d && all-closed rest
+  all-closed definitions = case definitions of Nil -> True; Cons d rest -> core-definition-closed d && certificate-clauses (d.clauses) && all-closed rest
+  -- Inspect the emitted witnesses of the actual input program: successful
+  -- scalar search must retain replayable data, not an empty assertion rule.
+  certificate-clauses :: List CoreClause -> Bool
+  certificate-clauses clauses = case clauses of Nil -> True; Cons (CoreClause sp patterns body) rest -> certificate-term body && certificate-clauses rest
+  certificate-terms :: List CoreTerm -> Bool
+  certificate-terms terms = case terms of Nil -> True; Cons first rest -> certificate-term first && certificate-terms rest
+  certificate-term :: CoreTerm -> Bool
+  certificate-term term = (case term of
+    CProofComb sp predicate "bv_decide" arguments -> case arguments of
+      CArgument at (CString text-site carrier text) (CArgumentsEnd end) ->
+        case parse-json "retained source certificate" (string-to-bytes text) of
+          Parsed document Nil -> case read-certificate document of Some certificate -> True; None -> False
+          other -> False
+      other -> False
+    other -> True) && certificate-terms (term-children term)
   linked :: List CoreDefinition -> Bool
   linked definitions = case find "forward" definitions of
     Some d -> case d.clauses of

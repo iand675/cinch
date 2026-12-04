@@ -2465,6 +2465,14 @@ impl Checker {
             Error::at(contract.span, msg)
         };
 
+        if !assume_preds.is_empty() && !env_reachable.iter().any(|&b| b) {
+            let msg = format!(
+                "vacuous temporal contract `{}` on `{display}`: `assume` predicate is satisfied by 0 reachable states",
+                contract.name.text
+            );
+            return Err(record_fail(machine, "assume".to_string(), msg));
+        }
+
         let formula_str = match main_clause {
             ast::ContractClause::DeadlockFree { .. } => {
                 for s in 0..machine.states.len() {
@@ -2586,6 +2594,14 @@ impl Checker {
                     render_formula_term(from),
                     render_formula_term(to)
                 );
+                if !env_reachable.iter().zip(p_vals.iter()).any(|(&er, &pv)| er && pv) {
+                    let msg = format!(
+                        "vacuous temporal contract `{}` on `{display}`: `leads_to` antecedent is unreachable in all {} explored states",
+                        contract.name.text,
+                        machine.states.len()
+                    );
+                    return Err(record_fail(machine, rendered, msg));
+                }
                 let allowed: Vec<bool> = (0..machine.states.len())
                     .map(|s| env_reachable[s] && !q_vals[s])
                     .collect();

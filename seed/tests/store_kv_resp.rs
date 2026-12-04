@@ -1,5 +1,5 @@
 //! Integration, POD ABI layout, `#[no-alloc]` verification, RESP2/RESP3
-//! conformance & DoS corpus, 1,000-trial `Effect.Test.Hegel` differential
+//! conformance & DoS corpus, 1,000-trial `Effect.Test.Property` differential
 //! round-trip & split-boundary fuzzing, and 100,000-command steady-state
 //! pipelined zero-allocation hot-loop tests for `Store.Kv.Resp`.
 //!
@@ -659,12 +659,12 @@ module Main where
 }
 
 // =========================================================================
-// 3. 1,000-trial Effect.Test.Hegel differential round-trip fuzz suite over
+// 3. 1,000-trial Effect.Test.Property differential round-trip fuzz suite over
 //    randomized RESP2/RESP3 commands, binary payloads & arbitrary split points
 // =========================================================================
 
 #[test]
-fn hegel_1000_trial_differential_resp_roundtrip_and_splits() {
+fn property_1000_trial_differential_resp_roundtrip_and_splits() {
     let src = r##"
 module Main where
   import Data.Bool
@@ -675,19 +675,19 @@ module Main where
   import Data.Option
   import Data.Result
   import Data.String
-  import Effect.Test.Hegel
+  import Effect.Test.Property
   import Engine.Types
   import Prim.Atomic
   import Store.Kv.Resp
 
-  -- Structured generated command case for Hegel differential fuzzing
+  -- Structured generated command case for Property differential fuzzing
   record GenCmdCase where
     gc-cmd-idx :: Nat
     gc-case-mask :: Nat
     gc-args :: List (List Nat)
     gc-split-pct :: Nat
 
-  -- Structured generated RESP3 value case for Hegel differential fuzzing
+  -- Structured generated RESP3 value case for Property differential fuzzing
   record GenValCase where
     gv-kind-sel :: Nat
     gv-int-sign :: Bool
@@ -953,9 +953,9 @@ module Main where
         else if k == 11 then eq-u8 rv.rv-kind resp-kind-set && eq-i64 rv.rv-int 2
         else eq-u8 rv.rv-kind resp-kind-push && eq-i64 rv.rv-int 2
 
-  -- Drive 1,000 live Hegel choice-stream trials for both commands and values!
-  run-hegel-dma-trials :: I64 -> I64 -> I64 -> I64 -> HegelSeed -> U32 -> U32 ->{MVar} Bool
-  run-hegel-dma-trials buf cmds args scratch seed trial total =
+  -- Drive 1,000 live Property choice-stream trials for both commands and values!
+  run-prop-dma-trials :: I64 -> I64 -> I64 -> I64 -> PropSeed -> U32 -> U32 ->{MVar} Bool
+  run-prop-dma-trials buf cmds args scratch seed trial total =
     if ge-u32 trial total then True
     else
       case gen-run-live seed 512 gen-cmd-case of
@@ -967,12 +967,12 @@ module Main where
               None -> False
               Some (gv, _, seed2) ->
                 if not (check-one-val buf scratch gv) then False
-                else run-hegel-dma-trials buf cmds args scratch seed2 (wrapping-add-u32 trial 1) total
+                else run-prop-dma-trials buf cmds args scratch seed2 (wrapping-add-u32 trial 1) total
 
   main :: Unit ->{IO, MVar} Int
   main _ =
-    -- 1. Pure 1,000-trial `hegel-check-with` over enum/code bijections
-    let cfg = HegelConfig 1000 128 40 (hegel-seed 6379) in
+    -- 1. Pure 1,000-trial `prop-check-with` over enum/code bijections
+    let cfg = PropConfig 1000 128 40 (prop-seed 6379) in
     let prop-codes = (\p -> case p of
       (s, k) ->
         let s8 = nat-to-u8-safe s in
@@ -980,10 +980,10 @@ module Main where
         eq-u8 (resp-status-to-u8 (resp-status-from-u8 s8)) s8
           && eq-u8 (resp-val-kind-to-u8 (resp-val-kind-from-u8 k8)) k8
           && eq-u8 (resp-cmd-kind-to-u8 (resp-cmd-kind-from-u8 k8)) k8) in
-    case hegel-check-with cfg (gen-pair (gen-range 0 17) (gen-range 0 15)) prop-codes of
+    case prop-check-with cfg (gen-pair (gen-range 0 17) (gen-range 0 15)) prop-codes of
       Err _ -> 1
       Ok _ ->
-        -- 2. 1,000-trial Hegel-driven differential DMA round-trip + split-boundary fuzzing
+        -- 2. 1,000-trial Property-driven differential DMA round-trip + split-boundary fuzzing
         let dma = engine-dma-alloc 16384 4096 in
         if eq-u64 dma 0 then 2
         else
@@ -991,11 +991,11 @@ module Main where
           let cmds = wrapping-add-i64 buf 8192 in
           let args = wrapping-add-i64 buf 10240 in
           let scratch = wrapping-add-i64 buf 12288 in
-          let ok = run-hegel-dma-trials buf cmds args scratch (hegel-seed 6379) 0 1000 in
+          let ok = run-prop-dma-trials buf cmds args scratch (prop-seed 6379) 0 1000 in
           let _ = engine-dma-free dma 16384 in
           if ok then 0 else 3
 "##;
-    build_and_run_leak_checked("hegel-1000-diff", src, 0);
+    build_and_run_leak_checked("property-1000-diff", src, 0);
 }
 
 // =========================================================================

@@ -1,0 +1,77 @@
+-- | Auto-generated Kafka wire protocol module: SnapshotHeaderRecord.
+-- Valid versions: 0 | Flexible versions: 0+
+module Kafka.Protocol.Generated.SnapshotHeaderRecord where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export SnapshotHeaderRecord, default-snapshot-header-record, put-snapshot-header-record, get-snapshot-header-record, encode-snapshot-header-record, decode-snapshot-header-record
+  export snapshot-header-record-meta, snapshot-header-record-min-version, snapshot-header-record-max-version
+
+  record SnapshotHeaderRecord where
+    version :: I16
+    last-contained-log-timestamp :: I64
+
+  default-snapshot-header-record :: SnapshotHeaderRecord
+  default-snapshot-header-record = SnapshotHeaderRecord { version = 0, last-contained-log-timestamp = 0 }
+
+  put-snapshot-header-record :: I16 -> BytesBuilder %1 -> SnapshotHeaderRecord -> BytesBuilder
+  put-snapshot-header-record ver bb0 msg =
+    let bb1 = put-i16-be bb0 msg.version in
+    let bb2 = put-i64-be bb1 msg.last-contained-log-timestamp in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-snapshot-header-record :: I16 -> Bytes -> I64 -> I64 -> Result WireError (SnapshotHeaderRecord, I64)
+  get-snapshot-header-record ver buf p0 end =
+    case get-i16-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i64-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (SnapshotHeaderRecord { version = v0, last-contained-log-timestamp = v1 }, p-tags)
+
+  snapshot-header-record-min-version :: I16
+  snapshot-header-record-min-version = 0
+
+  snapshot-header-record-max-version :: I16
+  snapshot-header-record-max-version = 0
+
+  snapshot-header-record-meta :: MessageMeta
+  snapshot-header-record-meta = MessageMeta { api-key = -1, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+  encode-snapshot-header-record :: I16 -> SnapshotHeaderRecord -> Result WireError Bytes
+  encode-snapshot-header-record ver msg =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      Ok (run-wire-put-with (put-snapshot-header-record ver) msg)
+    else
+      Err (WireUnsupportedVersion "SnapshotHeaderRecord" ver)
+
+  decode-snapshot-header-record :: I16 -> Bytes -> Result WireError SnapshotHeaderRecord
+  decode-snapshot-header-record ver buf =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      run-wire-get (get-snapshot-header-record ver) buf
+    else
+      Err (WireUnsupportedVersion "SnapshotHeaderRecord" ver)
+
+  implicit instance KafkaMessage_SnapshotHeaderRecord :: KafkaMessage SnapshotHeaderRecord where
+    message-meta _ = snapshot-header-record-meta
+
+  implicit instance WireCodec_SnapshotHeaderRecord :: WireCodec SnapshotHeaderRecord where
+    wire-encode ver msg = encode-snapshot-header-record ver msg
+    wire-decode ver buf = decode-snapshot-header-record ver buf

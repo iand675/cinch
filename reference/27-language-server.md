@@ -43,9 +43,9 @@ Any request not listed below returns JSON-RPC error `-32601` (`method not found`
 | `textDocument/didOpen` | notification | Registers the buffer and publishes diagnostics for all open documents |
 | `textDocument/didChange` | notification | Replaces the buffer with the last entry of `contentChanges` (full sync) and republishes diagnostics for all open documents |
 | `textDocument/didClose` | notification | Drops the buffer from analysis and clears its diagnostics |
-| `textDocument/hover` | request | Returns a Lean-style Markdown proof goal state when the cursor is anywhere inside a tactic (`by ...`, `Proof.search`, `Proof.orElse`), proof/typed hole (`_`), or failing proof site; otherwise returns a Markdown `name :: scheme` code block (or `machine`/`contract` summary), or `null` |
+| `textDocument/hover` | request | Returns a Lean-style Markdown proof goal state when the cursor is anywhere inside a tactic (`by ...`, `by todo`, `Proof.search`, `Proof.todo`, `Proof.orElse`), proof/typed hole (`_`), or failing proof site; otherwise returns a Markdown `name :: scheme` code block (or `machine`/`contract` summary), or `null` |
 | `cinch/proofGoal` | request | Returns `{ "goals": [...] }` for the innermost enclosing proof goal(s) at `{ textDocument, position }` (even when checking fails) |
-| `cinch/proofGoals` | request | Returns `{ "goals": [...] }` for every proof goal in `{ textDocument }` in source order (proved, unsolved, and holes) |
+| `cinch/proofGoals` | request | Returns `{ "goals": [...] }` for every proof goal in `{ textDocument }` in source order (proved, `by todo`, unsolved, and holes) |
 | `textDocument/definition` | request | Returns a `Location` pointing to the first character of the declaration's signature line (including `machine`, `contract`, `refines`, and action references), or `null` |
 | `textDocument/completion` | request | Returns `{isIncomplete: false, items}` filtered by the identifier prefix at the cursor |
 | `textDocument/semanticTokens/full` | request | Returns the delta-encoded full-document semantic token array |
@@ -124,12 +124,14 @@ Hovering over a `machine` or `contract` name (or a reference to a `machine` in `
 
 The self-hosted Stage 3 compiler (`cinch lsp` / `cinch --interfaces <base.cpk> lsp`) advertises `capabilities.experimental.proofGoalProvider: true` in `initialize` and captures live proof goal snapshots during elaboration—including when a proof fails or contains a hole (`_`).
 
-Hovering **anywhere** inside a `by ...`, `Proof.search "..."`, `Proof.orElse`, failing proof term, or `_` hole span returns a Lean-style Markdown goal block showing:
+Hovering **anywhere** inside a `by ...`, `by todo`, `Proof.search "..."`, `Proof.todo "..."`, `Proof.orElse`, failing proof term, or `_` hole span returns a Lean-style Markdown goal block showing:
 
-- Status (`✓ Proved by <tactic>`, `✗ Unsolved goal`, or `Proof hole` / `Typed hole`) and enclosing declaration
+- Status (`✓ Proved by <tactic>`, `Unfinished proof (\`by todo\`)` with optional reason, `✗ Unsolved goal`, or `Proof hole` / `Typed hole`) and enclosing declaration
 - Scoped local bindings and hypotheses (`name : prop`), clearly flagging any mutable-state fact invalidated by a later write (`-- [invalidated: stale evidence: ...]`)
 - Expected goal (`⊢ <goal>`) and reduced form (`-- reduced: ...`) when reduction simplifies the proposition
-- Per-step tactic trace for multi-step plans (such as `by { refl; assumption; linear }` or `by t1 <|> t2`)
+- Per-step tactic trace for multi-step plans (such as `by { refl; assumption; linear }` or `by t1 <|> t2`, including `by omega <|> todo`)
+
+Surviving `by todo` obligations also publish a `severity: 2` (Warning) diagnostic spanning the `by todo` expression (unless `#[profile("jpl")]` or `#[deny-warnings]` already promotes them to a `severity: 1` error).
 
 Editor InfoViews and AI agents can also query structured goal JSON directly:
 
@@ -141,7 +143,9 @@ Editor InfoViews and AI agents can also query structured goal JSON directly:
 <-- {"id": 11, "jsonrpc": "2.0", "result": {"goals": [...]}}
 ```
 
-Each goal object contains `range` (0-based LSP range), `declaration`, `siteKind` (`"tactic" | "proofHole" | "valueHole" | "proofFailure"`), `status` (`{"kind":"proved","byTactic":...,"usedHypotheses":[...]}` | `{"kind":"failed","reason":...}` | `{"kind":"hole"}`), `goal`, `reducedGoal` (`string | null`), `hypotheses` (`[{name, type, kind, status, invalidationDetail?}]`), `refinedVars`, `tactic` (`string | null`), and `steps` (`[{tactic, outcome, detail?}]`).
+Each goal object contains `range` (0-based LSP range), `declaration`, `siteKind` (`"tactic" | "proofTodo" | "proofHole" | "valueHole" | "proofFailure"`), `status` (`{"kind":"proved","byTactic":...,"usedHypotheses":[...]}` | `{"kind":"todo","reason":string|null}` | `{"kind":"failed","reason":...}` | `{"kind":"hole"}`), `goal`, `reducedGoal` (`string | null`), `hypotheses` (`[{name, type, kind, status, invalidationDetail?}]`), `refinedVars`, `tactic` (`string | null`), and `steps` (`[{tactic, outcome, detail?}]`).
+
+The real stdio JSON-RPC regression suite is Python-free: run `sh tooling/tests/run_stage3_lsp.sh` after building Stage 3. It requires `build/bootstrap/stage3/{cinch,base.cpk}` (or `CINCH_BOOTSTRAP_BUILD`), never falls back to an older compiler, and checks the compiler's leak report on shutdown.
 
 ## `textDocument/completion`
 
@@ -182,7 +186,7 @@ Diagnostic fields:
 
 - `severity`: `1` (error), `2` (warning), or `3` (information).
 - `source`: always `"cinch"`.
-- `range`: currently a single-character span at the diagnostic's start position.
+- `range`: errors currently span one character at the diagnostic's start; unfinished-proof warnings span the complete proof expression.
 - `message`: preserves the compiler's `(in File.cinch)` suffix.
 
 ## `didClose`, unsupported methods, and shutdown
@@ -263,7 +267,7 @@ Two nuances worth knowing:
 | No disk discovery or file watching | Unopened sibling modules are invisible; external disk edits require reopening the buffer |
 | No closed-buffer fallback | Closing a file removes its definitions from open importers |
 | Full text sync only | Incremental range edits are not supported |
-| Single-character ranges | Diagnostics and definitions span 1 character; no diagnostic codes or related locations |
+| Limited diagnostic ranges | Errors and definitions span 1 character; unfinished-proof warnings cover the proof expression. No diagnostic codes or related locations |
 | Unimplemented requests | `rename`, `references`, `formatting`, `codeAction`, and `signatureHelp` return `-32601` |
 | No cancellation or version tagging | In-flight updates cannot be cancelled and published diagnostics carry no document version |
 | Single workspace root | One `rootUri` per server process |

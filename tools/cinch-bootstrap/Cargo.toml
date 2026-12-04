@@ -1,0 +1,23 @@
+[package]
+name = "cinch-bootstrap"
+version = "0.1.0"
+edition = "2021"
+description = "Pure-std Rust bootstrap, IR sharding, Stage 3 target runner, and nightly tooling for Cinch"
+
+[dependencies]
+
+[[bin]]
+name = "cinch-bootstrap"
+path = "src/bin/cinch-bootstrap.rs"
+
+[[bin]]
+name = "cinch-shard-ir"
+path = "src/bin/cinch-shard-ir.rs"
+
+[[bin]]
+name = "cinch-stage-targets"
+path = "src/bin/cinch-stage-targets.rs"
+
+[[bin]]
+name = "cinch-nightly"
+path = "src/bin/cinch-nightly.rs"

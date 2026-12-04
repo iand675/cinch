@@ -1,0 +1,34 @@
+@comment@
+module HelperA where
+  export ha1, ha2, ha3
+
+  ha1 :: Int -> Int
+  ha1 x = @f1_body@
+
+  ha2 :: @f2_sig@
+  ha2 x = @f2_body@
+
+  ha3 :: Int -> Int
+  ha3 x = x + 3
+
+module HelperB where
+  export hb1, hb2, hb3
+
+  hb1 :: Int -> Int
+  hb1 x = x + 10
+
+  hb2 :: Int -> Int
+  hb2 x = x + 20
+
+  hb3 :: Int -> Int
+  hb3 x = x + 30
+
+module Main where
+  import HelperA (ha1, ha2, ha3)
+  import HelperB (hb1, hb2, hb3)
+
+  combine :: Int -> Int
+  combine x = ha1 x + ha2 x + ha3 x + hb1 x + hb2 x + hb3 x
+
+  main :: Int
+  main = combine 4

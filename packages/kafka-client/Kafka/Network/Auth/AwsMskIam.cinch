@@ -1,0 +1,70 @@
+-- | AWS_MSK_IAM SASL mechanism delegating AWS SigV4 signing to stdlib `Crypto.SigV4`.
+module Kafka.Network.Auth.AwsMskIam where
+
+  import Crypto.SigV4
+  import Data.Bytes
+  import Data.Core
+  import Data.List
+  import Data.Option
+  import Data.String
+
+  export aws-msk-iam-mechanism-name, AwsMskIamConfig
+  export aws-sigv4-signing-key, aws-msk-iam-auth-payload
+
+  aws-msk-iam-mechanism-name :: String
+  aws-msk-iam-mechanism-name = "AWS_MSK_IAM"
+
+  record AwsMskIamConfig where
+    access-key-id :: String
+    secret-access-key :: String
+    session-token :: Option String
+    region :: String
+    host :: String
+    amz-date :: String
+    date-stamp :: String
+
+  aws-sigv4-signing-key :: String -> String -> String -> String -> Bytes
+  aws-sigv4-signing-key secret date-stamp region service =
+    sigv4-signing-key secret date-stamp region service
+
+  -- | Build the JSON SASL payload expected by AWS MSK IAM brokers.
+  aws-msk-iam-auth-payload :: AwsMskIamConfig -> Bytes
+  aws-msk-iam-auth-payload cfg =
+    let cred-scope = (string-concat cfg.date-stamp
+      (string-concat "/" (string-concat cfg.region "/kafka-cluster/aws4_request"))) in
+    let cred-val = string-concat cfg.access-key-id (string-concat "/" cred-scope) in
+    let creds = SigV4Credentials {
+      access-key-id = cfg.access-key-id,
+      secret-access-key = cfg.secret-access-key,
+      session-token = cfg.session-token
+    } in
+    let req = SigV4Request {
+      method = "GET",
+      canonical-uri = "/",
+      query-params = [
+        ("Action", "kafka-cluster:Connect"),
+        ("X-Amz-Algorithm", sigv4-algorithm),
+        ("X-Amz-Credential", cred-val),
+        ("X-Amz-Date", cfg.amz-date),
+        ("X-Amz-Expires", "900"),
+        ("X-Amz-SignedHeaders", "host")
+      ],
+      headers = [("host", cfg.host)],
+      payload-hash = sigv4-empty-payload-hash,
+      amz-date = cfg.amz-date,
+      region = cfg.region,
+      service = "kafka-cluster"
+    } in
+    case sigv4-sign-request creds req of
+      (sig, _) ->
+        let token-part = (case cfg.session-token of
+          None -> ""
+          Some tok -> string-concat ",\"x-amz-security-token\":\"" (string-concat tok "\"")) in
+        let json = (string-concat "{\"version\":\"2020_10_22\",\"host\":\""
+          (string-concat cfg.host
+            (string-concat "\",\"user-agent\":\"cinch-kafka/0.1.0\",\"action\":\"kafka-cluster:Connect\",\"x-amz-algorithm\":\"AWS4-HMAC-SHA256\",\"x-amz-credential\":\""
+              (string-concat cred-val
+                (string-concat "\",\"x-amz-date\":\"" (string-concat cfg.amz-date
+                  (string-concat "\",\"x-amz-signedheaders\":\"host\",\"x-amz-expires\":\"900\",\"x-amz-signature\":\""
+                    (string-concat sig (string-concat "\"" (string-concat token-part "}")))))))))) in
+        string-to-bytes json

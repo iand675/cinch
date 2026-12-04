@@ -1,11 +1,11 @@
 {
-  "commit": "1982c316cbb16a7fb802bc0443c3222a2c6ddfba",
-  "description": "ABI 10 seed with hotpatching, Watch, and fresh arbitrary-precision decimal formatting.",
+  "commit": "14ffb91abd9c2795ada50c7cd84da521f444f252",
+  "description": "ABI 10 seed with Wave 0F recovery, Perf Rounds 1-2, PR #24-#28, algebraic constructors, sort-aware simp, and grindpoly SWAR/SoA/SIMD optimizations.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "1982c316cbb16a7fb802bc0443c3222a2c6ddfba",
+  "revision": "14ffb91abd9c2795ada50c7cd84da521f444f252",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "362c7c7c20b3ca265679e7a56883e5bf6985bd6879f935a2260fea5c603b5768",
-  "source_sha256": "362c7c7c20b3ca265679e7a56883e5bf6985bd6879f935a2260fea5c603b5768"
+  "source_hash": "e27abd9d5212d16087481aafa47cb181f7d22ebe74e8640b59fef6fa582d39f3",
+  "source_sha256": "e27abd9d5212d16087481aafa47cb181f7d22ebe74e8640b59fef6fa582d39f3"
 }

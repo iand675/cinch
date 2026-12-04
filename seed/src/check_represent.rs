@@ -141,9 +141,10 @@ impl Checker {
 
     /// Rebuild `self.uni.active_reprs` from `implicit_reprs` + `repr_scope_stack`.
     fn sync_uni_active_reprs(&mut self) {
-        self.uni.active_reprs = self.implicit_reprs.clone();
+        let mut uni = self.uni.borrow_mut();
+        uni.active_reprs = self.implicit_reprs.clone();
         for (k, inst_id) in &self.repr_scope_stack {
-            self.uni.active_reprs.insert(k.clone(), inst_id.clone());
+            uni.active_reprs.insert(k.clone(), inst_id.clone());
         }
     }
 
@@ -454,19 +455,23 @@ impl Checker {
 
         let saved_in_repr = self.in_repr_impl.replace(info.target_key.clone());
         let saved_repr_scope = self.repr_scope_stack.clone();
-        let saved_active = self.uni.active_reprs.clone();
         let saved_self = self.self_instance;
         self.self_instance = self
             .instance_declarations
             .get(declaration)
             .and_then(|idxs| idxs.first().copied());
-        // Suppress automatic rewriting of `target_ty` while checking the
-        // representation instance's own implementation helpers.
-        self.uni.active_reprs.remove(&info.target_key);
+        let saved_active = {
+            let mut uni = self.uni.borrow_mut();
+            let saved = uni.active_reprs.clone();
+            // Suppress automatic rewriting of `target_ty` while checking the
+            // representation instance's own implementation helpers.
+            uni.active_reprs.remove(&info.target_key);
+            saved
+        };
         let result = self.check_represent_instance_inner(module, inst, declaration, &info);
         self.in_repr_impl = saved_in_repr;
         self.repr_scope_stack = saved_repr_scope;
-        self.uni.active_reprs = saved_active;
+        self.uni.borrow_mut().active_reprs = saved_active;
         self.self_instance = saved_self;
         result
     }
@@ -2016,13 +2021,13 @@ impl Checker {
         ];
         let mut last_err: Option<Error> = None;
         for (bs, lhs, rhs, eq_ty, pf) in candidates {
-            let saved_uni = self.uni.clone();
+            let saved_uni = self.uni.clone_unifier();
             let saved_wants = self.wants.clone();
             let saved_assump_len = self.repr_assumptions.len();
             match self.check_repr_justify_clause(info, bs, lhs, rhs, &pf, eq_ty, span, &label) {
                 Ok(()) => return Ok(()),
                 Err(e) => {
-                    self.uni = saved_uni;
+                    self.uni.set(saved_uni);
                     self.wants = saved_wants;
                     self.repr_assumptions.truncate(saved_assump_len);
                     if last_err.is_none() {

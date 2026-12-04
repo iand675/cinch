@@ -311,6 +311,15 @@ module Main where
 
 If the function passed to `congr` does not produce the expected equality, the checker reports both the inferred and expected propositions.
 
+`by grind` combines congruence closure with certificate-checked integer
+Presburger arithmetic (`omega`). Equalities discovered by either theory are
+shared until saturation, without a fixed round limit. This includes integer
+GCD tightening, parity contradictions, and integer case splits; for example,
+`2 * x <= 3` and `2 * x >= 2` establish `f x == f 1`.
+Only `Nat` terms receive nonnegative bounds; `Int` terms and wrapping machine
+arithmetic are not silently treated as naturals. Mutable evidence invalidated
+by a write is rejected, including proofs that need several stale hypotheses.
+
 # Totality, `spec`, and strict positivity
 
 To keep `Prop` logically consistent, every `spec` and `proof` definition must terminate, and every inductive `data` type must be strictly positive.
@@ -407,6 +416,41 @@ module Main where
   main = 0
 ```
 
+## Tactic blocks, `#[simp]` lemmas, and rewriting
+
+In any proposition position (`proof` declarations, `Fin` bounds, refinement witnesses, or `using` evidence), `by` invokes built-in tactics and pluggable macro tactics with every emitted witness independently checked by the kernel:
+
+- **Closing tactics:** `by refl`, `by decide`, `by assumption`, `by linear`, `by omega`, `by simp`, `by grind`, and `by bv_decide`.
+- **Fallback (`<|>`):** `by t1 <|> t2` tries `t1` to close the goal; if it fails, the original goal and evidence state are restored and `t2` runs.
+- **Sequential tactic blocks (`by { s1; s2; ... }`):** Goal-transforming steps (`simp`, `simp [...]`, `rw [...]`, `split`) transform the active goal (and for `simp`, scoped hypotheses) and pass the remaining goal(s) to subsequent steps:
+  - `by { simp; omega }` simplifies algebraic/boolean terms and `#[simp]` lemmas first, then hands the simplified linear system to `omega`.
+  - `by { rw [h]; omega }` or `by { rw [<- h]; omega }` applies one or more explicit equality rewrites (forward or reverse) before continuing. Standalone `by rw [h]` closes the rewritten goal by `refl` or `assumption`.
+  - `by { split; omega; simp }` splits a conjunction `p && q` into subgoals `p` and `q` discharged in order (a final closing step also applies across any remaining split subgoals).
+  - Closing steps inside `by { ... }` (including macro tactics such as `by { only-refl; assumption; linear }`) still fall through to the next step if they do not close the goal.
+- **Explicit lemma lists (`by simp [l1, <- l2]` / `by rw [h1, <- h2]`):** Each entry names either a live local equality hypothesis (`Eq a b` or `a == b`) or an already-checked module/imported `proof` declaration. Unknown names, non-equality bindings, unproved proofs, and stale mutable hypotheses are rejected.
+- **`#[simp]` lemma sets:** Annotating a `proof` declaration with `#[simp]` registers its verified equality (`Eq lhs rhs` / `lhs == rhs`) or proposition in the module's automatic `simp` set once its proof passes checking:
+
+<!-- cinch:check -->
+```cinch
+module Main where
+  double :: Nat -> Nat
+  double n = n + n
+
+  #[simp]
+  proof add-twice :: (x :: Nat) -> Eq (double x) (x + x)
+  proof add-twice x = by simp
+
+  proof scaled-bound :: (x :: Nat) -> (y :: Nat) -> (h :: double x + (x * y - y * x) <= 5) -> x <= 2
+  proof scaled-bound x y h = by { simp; omega }
+
+  main :: Int
+  main = 0
+```
+
+`#[simp]` is valid only on `proof` declarations and takes no arguments. Parameterized `#[simp]` lemmas use sort-checked first-order matching (for example, a `(x :: Nat)` lemma never instantiates on an `Int` term) with bounded fuel for guaranteed termination.
+
+Matching uses visible lexical binders and complete carrier types, including type arguments; integer bounds do not stand in for a machine or nominal type. Helper result types introduced by cited lemmas remain available to later rewrites. Checked equality rewrites run before helper unfolding can erase their matching heads.
+
 ## Gradual verification with `by todo`
 
 While developing code and specifications iteratively, you can defer an individual proof obligation with `by todo` (or `by todo "reason"`, which lowers to `Proof.todo "reason"`). It works in any proposition position (`proof` declarations, `Fin` bounds, refinement constructors, `using` evidence, or as a fallback such as `by omega <|> todo`):
@@ -439,5 +483,5 @@ module Main where
 - **Rigid-index elimination.** Pattern matching on an indexed family whose scrutinee index is an unresolved rigid variable does not refine the index per arm; use concrete indices or `decide`.
 - **Universe cumulativity and eta rules.** `Type 0 : Type 1 : ...` is enforced without implicit universe cumulativity; definitional eta equivalence for records and `Unit` is not yet finalized.
 - **Executable recursion and `Diverge`.** Totality is strictly checked for `spec` and `proof` declarations. Requiring explicit `Diverge` annotations on arbitrary recursive executable functions is deferred, so ordinary recursive definitions are not currently proved total by the compiler.
-- **Proof terms and laws.** Proofs are explicit terms (`refl`, `congr`, structural `case`, `decide`, and named evidence) with no tactic engine. A `rewrite ... justify` citing a class law records an explicit assumption in the build manifest without extending definitional equality.
+- **Proof terms and laws.** Tactics elaborate erased witnesses that Core independently rechecks. A `rewrite ... justify` citing a class law records an explicit assumption in the build manifest without extending definitional equality.
 - <span class="support-tag support-tag--planned">Coming soon</span> **Expanded proof automation and verified primitives.** Broader automated decision procedures and primitive proof certificates are planned; unsupported propositions will continue to be rejected explicitly rather than assumed.

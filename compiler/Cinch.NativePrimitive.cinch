@@ -1,0 +1,39 @@
+-- Tiny native interpretations are derived from validated primitive plans,
+-- never from a user-facing function spelling or an asserted proof marker.
+module Cinch.NativePrimitive where
+  import Cinch.Core
+  import Cinch.Type
+  import Cinch.Foreign (ForeignPlan, foreign-inline)
+  import Cinch.BodyContract (ForeignBoundary)
+  import Text.Scan (string-words)
+  import Text.Lex (Span)
+  export checked-native-primitive
+
+  checked-native-primitive :: String -> ForeignPlan -> Option CoreDefinition
+  checked-native-primitive name plan = case (scheme-params ((plan.boundary).scheme), scheme-requirements ((plan.boundary).scheme), foreign-inline plan) of
+    ([], [], Some primitive) -> if primitive.chosen /= "llvm" || primitive.required-isa /= 0 then None else
+      case (primitive.immediates, primitive.variants, primitive.llvm) of
+        ([], [], Some fragment) -> case (fragment.symbols, fragment.contracts, fragment.immediates, string-words (fragment.text)) of
+          ([], [], [], ["ret", "i32", "%0"]) -> case unary-shape (scheme-body ((plan.boundary).scheme)) of
+            Some (id, argument, result) -> case identity-operation (scalar-carrier argument) (scalar-carrier result) of
+              Some operation -> let sp = Span 0 0 1 1 in
+                Some (CoreDefinition sp name ((plan.boundary).scheme) [] [] [] [CoreClause sp [CPVar sp argument id "#primitive-input"]
+                  (CPrimitive sp result operation (CArgument sp (CLocal sp argument id "#primitive-input" []) (CArgumentsEnd sp)))])
+              None -> None
+            None -> None
+          other -> None
+        other -> None
+    other -> None
+  unary-shape :: UType -> Option (Nat, UType, UType)
+  unary-shape ty = case ty of
+    UFun argument result -> Some (0, argument, result)
+    UPi id name argument (URow UEnd) result -> Some (id, argument, result)
+    UUsageArrow usage arrow -> unary-shape arrow
+    other -> None
+  scalar-carrier :: UType -> UType
+  scalar-carrier ty = case ty of URefine id name carrier predicate -> scalar-carrier carrier; URequire predicates body -> scalar-carrier body; other -> ty
+  identity-operation :: UType -> UType -> Option String
+  identity-operation argument result = case (argument, result) of
+    (UCon "Char" KType, UCon "U32" KType) -> Some "char-code"
+    (UCon "U32" KType, UCon "Char" KType) -> Some "char-from-code"
+    other -> None

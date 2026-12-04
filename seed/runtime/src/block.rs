@@ -27,8 +27,6 @@ use std::alloc::Layout;
 
 include!("block_kinds.rs");
 
-/// Bytes the header adds before every payload.
-pub const HEADER_BYTES: usize = 8;
 
 /// The header word of the block whose payload starts at `p`.
 ///

@@ -20,20 +20,51 @@ search, driven by the native checker's expected proposition and scoped facts.
 From the worktree root:
 
 ```sh
-cd compiler
-cargo build
-cd ..
-python3 experiments/malleable-syntax/poc.py run experiments/malleable-syntax/examples/Html.cinch
-python3 experiments/malleable-syntax/poc.py expand experiments/malleable-syntax/examples/Html.cinch
-python3 experiments/malleable-syntax/poc.py explain experiments/malleable-syntax/examples/Html.cinch
-python3 experiments/malleable-syntax/verify.py
+tooling/bootstrap.sh check
+experiments/malleable-syntax/poc.sh run experiments/malleable-syntax/examples/Html.cinch
+experiments/malleable-syntax/poc.sh expand experiments/malleable-syntax/examples/Html.cinch
+experiments/malleable-syntax/poc.sh explain experiments/malleable-syntax/examples/Html.cinch
+experiments/malleable-syntax/verify.sh
 ```
 
-The build needs the existing Cinch Rust/clang toolchain. The experiment uses
-Python's standard library; editor verification additionally needs the
-Tree-sitter CLI. Generated sources, origin maps, and native build artifacts
-are under `.generated/`. `CINCH_EXPERIMENT_COMPILER` can select another compiler
-binary explicitly. The default is this worktree's own compiler binary.
+The experiment uses Rust's standard library and the checked bootstrap's pinned
+native compiler; editor verification additionally needs the Tree-sitter CLI.
+Generated sources, origin maps, and native build artifacts are under
+`.generated/`. `CINCH_EXPERIMENT_COMPILER` selects an exact compiler explicitly.
+Otherwise `CINCH_BOOTSTRAP_BUILD/stage0/cinch` is used, or this worktree's
+`build/bootstrap/stage0/cinch` when no bootstrap root is supplied. A missing
+selected compiler fails loudly; the experiment never builds or substitutes one.
+
+The implementation is `tools/cinch-malleable`, a native Rust program with thin
+shell launchers and a path dependency on the existing standard-library-only
+bootstrap utilities. `CINCH_MALLEABLE_BIN` selects an installed binary (including
+the Nix package); otherwise the launcher uses Cargo with an out-of-tree target.
+The frozen verifier is always callable as:
+
+```sh
+tooling/verify-malleable.sh --source /absolute/source \
+  --evidence /outside/source/evidence --compiler /absolute/frozen/cinch
+```
+
+It copies experiment/editor inputs outside the source tree, runs all four
+mandatory behavior suites with that exact compiler, and checks both immutable
+source identity and compiler SHA-256 afterwards. Missing tools, failed cases,
+missing suite reports and skipped suites cannot produce a passing report.
+Logs, suite counts and source-bound results stay in the evidence directory.
+
+The original test inventory maps directly to native runtime modules:
+
+| Original suite | Native module | Preserved cases |
+| --- | --- | --- |
+| Engine | `engine_tests` | All 20, plus deterministic expansion/map comparison |
+| Tree-sitter editor | `editor_tests` | All 8, including executable two-level highlighting |
+| Actual native LSP | `lsp_tests` | All 9, plus UTF-8 frame transport |
+| Native programs | `native_tests` | Both aggregate cases, all 13 positive and 21 reason-specific negative fixtures |
+
+`poc.sh test` runs all four; `poc.sh test --suite engine` is a focused interpreter
+check. Rust unit tests also exercise the immutable-input walker, evidence
+boundaries, symlink refusal, lexical restrictions and complete-report checks.
+Historical verification JSON files record earlier runs, not the native port.
 
 ## Start with the HTML example
 
@@ -65,7 +96,7 @@ Event properties are typed closures; constructing a view does not invoke them.
 Whitespace in text nodes is preserved, including indentation.
 
 This sample uses proposed syntax. The normal `cinch` command does not yet load
-these syntax descriptors: use `poc.py` for the experimental front end.
+these syntax descriptors: use `poc.sh` for the experimental front end.
 
 ## Runnable probes and their present boundaries
 
@@ -95,7 +126,7 @@ that the systems in the last column have been implemented.
 
 ## One descriptor, several consumers
 
-`engine.py` interprets recursive, data-only grammar rules: literals, restricted
+`tools/cinch-malleable/src/engine.rs` interprets recursive, data-only grammar rules: literals, restricted
 regular lexical patterns, captures, alternatives, repetitions, equality checks,
 templates, fresh names and host-expression holes. Templates refer to
 definition-site-qualified helpers via `${@helper}`. `${!name}` supplies a
@@ -112,7 +143,7 @@ Imported source libraries take this same expansion path, in dependency order;
 unused libraries are excluded from the project. Their origin maps are used by
 both CLI diagnostics and editor navigation.
 
-`editor_generate.py` reads the same grammar descriptors to produce Tree-sitter
+`poc.sh generate` reads the same grammar descriptors to produce Tree-sitter
 grammars, highlighting queries and injections. It composes the existing Cinch
 grammar with explicit syntax imports and declaration islands. A library can
 declare a `text-tag-code` boundary reader for raw markup; the actual markup
@@ -122,7 +153,7 @@ for each library, and each host-code hole injects the actual Cinch expression
 grammar again. The verification suite checks whole original files and actual
 highlight output, not just isolated snippets.
 
-`editor_lsp.py` runs the actual Cinch language server over framed JSON-RPC.
+`poc.sh lsp` runs the actual Cinch language server over framed JSON-RPC.
 Expanded documents live in a temporary shadow workspace. Diagnostics,
 definition locations and semantic tokens map back to original source; requests
 map in the opposite direction. The adapter converts between native scalar
@@ -133,7 +164,7 @@ and recovers when completed.
 Run the adapter with:
 
 ```sh
-python3 experiments/malleable-syntax/poc.py lsp
+experiments/malleable-syntax/poc.sh lsp
 ```
 
 It uses full-document synchronization. No editor settings are installed or

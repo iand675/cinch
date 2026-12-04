@@ -5,9 +5,12 @@ module Cinch.Contracts where
 
   import Cinch.Ast
   import Cinch.Builtin (builtin-syntax-metadata)
+  import Cinch.ExportType (export-global)
+  import Cinch.NativeMutation (native-expansion, native-expansion-partition, native-proof-expansion-partition, native-root-requested)
   import Cinch.Load
   import Cinch.Parse (parse-scheme)
   import Cinch.Nominal (global-stage-str-nat, interface-global, resolved-text, qualify-resolved, encode-identity, global-data-core-cons, global-data-core-nil, global-data-fromlist-fromlist, global-data-fromlist-fromlist-from-list)
+  import Cinch.Nominal (global-stage-name-operation, global-stage-rename-operation)
   import Cinch.Report (Diagnostic)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Data.List (sort-by)
@@ -22,6 +25,7 @@ module Cinch.Contracts where
   export ImportedClasses, imported-classes, imported-class-row
   export prepare-imported-class-methods, imported-class-methods
   export PreparedExternals, prepare-externals, select-externals
+  export materialize-native-instances, materialize-native-instance-extension, materialize-native-proof-extension, restore-external
 
   zero :: Span
   zero = Span 0 0 1 1
@@ -174,9 +178,20 @@ module Cinch.Contracts where
 
   select-externals :: List (List String) -> PreparedExternals -> List Decl
   select-externals used (PreparedExternals original kept index budget) =
-    case collect-externals [] used budget index hash-map-empty [] of
-      None -> original
-      Some reached -> merge-external-positions kept (sort-by compare-external-position reached)
+    if native-request-groups used original then original else
+      case collect-externals [] used budget index hash-map-empty [] of
+        None -> original
+        Some reached -> merge-external-positions kept (sort-by compare-external-position reached)
+  native-request-groups :: List (List String) -> List Decl -> Bool
+  native-request-groups groups original = case groups of
+    [] -> False
+    names : rest -> native-root-requested (\name -> has name names) original || native-interface-mentioned names || native-request-groups rest original
+  native-interface-mentioned :: List String -> Bool
+  native-interface-mentioned names = case names of
+    [] -> False
+    name : rest -> (case export-global name of
+      Ok identity -> has identity ["Effect.Test.Mutate.MutateCtx", "Effect.Test.Mutate.CoreExpr", "Effect.Test.Mutate.Mutant", "Effect.Test.Property.Sample"]
+      Err _ -> False) || native-interface-mentioned rest
 
   -- A source with a large reference list is cheaper to handle by scanning
   -- the already ordered declarations. Stop probing at a fraction of that cost.
@@ -205,24 +220,83 @@ module Cinch.Contracts where
     if first < second then LT else if first == second then EQ else GT
 
   materialize-externals :: HashMap String Bool -> List Decl -> List (String, String) -> (List Decl, List Diagnostic)
-  materialize-externals references ds seen = materialize-externals-from references (seen-index seen) ds
+  materialize-externals references ds seen = case native-expansion (\name -> referenced name references) declaration-reference ds [] of
+    Err errors -> (ds, errors)
+    Ok (expanded, dependencies, changed) ->
+      let needed = reference-index-from dependencies references in
+      let native = native-root-requested (\name -> referenced name references) ds in
+      materialize-externals-from-mode native needed (seen-index seen) expanded
+  -- Preserve actual unselected contracts for later exact dictionary demand.
+  -- They are not value bindings and cannot execute or authorize source names.
+  defer-external :: Decl -> Decl
+  defer-external declaration = case declaration of
+    DExternal sp name category syntax metadata -> DExternal sp name "native-deferred" syntax (JObj "category" (JStr category) (JObj "contract" metadata JObjEnd))
+    other -> other
+  restore-external :: Decl -> Decl
+  restore-external declaration = case declaration of
+    DExternal sp name "native-deferred" syntax wrapper -> case field "category" wrapper of
+      JStr category -> DExternal sp name category syntax (field "contract" wrapper)
+      other -> declaration
+    other -> other
+  materialize-native-instances :: List String -> List Decl -> (List Decl, Bool, List Diagnostic)
+  materialize-native-instances identities ds = case materialize-native-instance-extension identities ds of
+    (materialized, extension, retired, changed, errors) -> (materialized, changed, errors)
+  materialize-native-instance-extension :: List String -> List Decl -> (List Decl, List Decl, List Decl, Bool, List Diagnostic)
+  materialize-native-instance-extension identities ds =
+    let viewed = map restore-external ds in
+    let references = reference-index (declaration-references viewed) in
+    case native-expansion-partition restore-external (\name -> referenced name references) declaration-reference ds identities of
+      Err errors -> (ds, [], [], False, errors)
+      Ok (added, retained, retired, dependencies, changed) -> if not changed then (ds, [], [], False, []) else
+        case materialize-external-origins True (reference-index-from dependencies references) hash-map-empty (native-prefix-length added) (added <> retained) of
+          (materialized, extension, errors) -> (materialized, extension, retired, True, errors)
+  materialize-native-proof-extension :: List String -> List Decl -> (List Decl, List Decl, List Decl, Bool, List Diagnostic)
+  materialize-native-proof-extension identities ds =
+    let viewed = map restore-external ds in
+    let references = reference-index (declaration-references viewed) in
+    case native-proof-expansion-partition restore-external (\name -> referenced name references) declaration-reference ds identities of
+      Err errors -> (ds, [], [], False, errors)
+      Ok (added, retained, retired, dependencies, changed) -> if not changed then (ds, [], [], False, []) else
+        case materialize-external-origins True (reference-index-from dependencies references) hash-map-empty (native-prefix-length added) (added <> retained) of
+          (materialized, extension, errors) -> (materialized, extension, retired, True, errors)
+  native-prefix-length :: forall a. List a -> Nat
+  native-prefix-length values = case values of [] -> 0; first : rest -> 1 + native-prefix-length rest
 
   materialize-externals-from :: HashMap String Bool -> HashMap String (List String) -> List Decl -> (List Decl, List Diagnostic)
-  materialize-externals-from references seen ds = case ds of
-    [] -> ([], [])
-    d : rest -> case d of
-      DExternal s name kind scheme metadata ->
-        if not (referenced name references) || seen-entry name kind seen then materialize-externals-from references seen rest
-        -- Stage primitives have a compiler-owned signature resolved in their
-        -- synthetic module, including the active String carrier.
-        else if kind == "stage-primitive" && name == global-stage-str-nat then
-          (case materialize-externals-from references (seen-add name kind seen) rest of
-            (others, errors) -> (d : others, errors))
-        else case external-type s name kind metadata of
-          (ty, errors) -> case materialize-externals-from references (seen-add name kind seen) rest of
-            (others, more) -> ((DExternal s name kind ty metadata) : others, errors <> more)
-      other -> case materialize-externals-from references seen rest of
-        (others, errors) -> (d : others, errors)
+  materialize-externals-from references seen ds = materialize-externals-from-mode False references seen ds
+  materialize-externals-from-mode :: Bool -> HashMap String Bool -> HashMap String (List String) -> List Decl -> (List Decl, List Diagnostic)
+  materialize-externals-from-mode native references seen ds = case materialize-external-origins native references seen 0 ds of
+    (materialized, extension, errors) -> (materialized, errors)
+  -- Prefix rows originate in NativeMutation's actual additions. A retained
+  -- deferred header becomes an extension only at its actual activation below.
+  materialize-external-origins :: Bool -> HashMap String Bool -> HashMap String (List String) -> Nat -> List Decl -> (List Decl, List Decl, List Diagnostic)
+  materialize-external-origins native references seen fresh ds = case ds of
+    [] -> ([], [], [])
+    original : rest ->
+      let d = if native then restore-external original else original in
+      let next = if fresh == 0 then 0 else fresh - 1 in
+      let restored = case original of DExternal sp name "native-deferred" syntax metadata -> native; other -> False in
+      case d of
+        DExternal s name kind scheme metadata ->
+          if kind == "native-contract" then native-materialized-output (fresh /= 0) d [] (materialize-external-origins native references seen next rest)
+          else if seen-entry name kind seen then materialize-external-origins native references seen next rest
+          else if not (referenced name references) then
+            if native then native-materialized-output (fresh /= 0) (defer-external d) [] (materialize-external-origins native references seen next rest)
+            else materialize-external-origins native references seen next rest
+          else if kind == "stage-primitive" && name == global-stage-str-nat then
+            native-materialized-output (fresh /= 0 || restored) d [] (materialize-external-origins native references (seen-add name kind seen) next rest)
+          else if kind == "stage-primitive" && (name == global-stage-name-operation || name == global-stage-rename-operation)
+            && (case (scheme, metadata) of (Some syntax, JNull) -> True; other -> False) then
+            -- Preserve syntax, not authority: Infer checks the real local
+            -- quotation descriptors and the complete closed signature.
+            native-materialized-output (fresh /= 0 || restored) d [] (materialize-external-origins native references (seen-add name kind seen) next rest)
+          else case external-type s name kind metadata of
+            (ty, errors) -> native-materialized-output (fresh /= 0 || restored) (DExternal s name kind ty metadata) errors
+              (materialize-external-origins native references (seen-add name kind seen) next rest)
+        other -> native-materialized-output (fresh /= 0) d [] (materialize-external-origins native references seen next rest)
+  native-materialized-output :: Bool -> Decl -> List Diagnostic -> (List Decl, List Decl, List Diagnostic) -> (List Decl, List Decl, List Diagnostic)
+  native-materialized-output fresh declaration errors remaining = case remaining of
+    (rest, extension, more) -> (declaration : rest, if fresh then declaration : extension else extension, errors <> more)
 
   -- The materialized set is a table by name whose value is the kinds the
   -- name was materialized as: an identity carries one kind, and the pair
@@ -255,14 +329,30 @@ module Cinch.Contracts where
   kernel-references used ds = case ds of
     [] -> []
     (DExternal s symbol category ty metadata) : rest ->
-      (if category == "builtin" && referenced symbol used then
-        (case field "scheme" metadata of
-          JStr text -> (case parse-scheme symbol (string-to-bytes text) of
-            Parsed scheme [] -> kernel-canonical-references (type-references scheme)
+      (if referenced symbol used then
+        float-arithmetic-references symbol <> (if category == "builtin" then
+          (case field "scheme" metadata of
+            JStr text -> (case parse-scheme symbol (string-to-bytes text) of
+              Parsed scheme [] -> kernel-canonical-references (type-references scheme)
+              other -> [])
             other -> [])
-          other -> [])
+          else [])
        else []) <> kernel-references used rest
     other : rest -> kernel-references used rest
+  -- A proved finite arithmetic upgrade must select an existing checked
+  -- declaration. Keep that semantic dependency even without a source
+  -- mention; aliases have already resolved to the defining global here.
+  float-arithmetic-references :: String -> List String
+  float-arithmetic-references symbol =
+    if symbol == "i.Data$2eMachine$2eadd$2df64" then ["i.Data$2eMachine$2eadd$2dfinite$2df64"]
+    else if symbol == "i.Data$2eMachine$2esub$2df64" then ["i.Data$2eMachine$2esub$2dfinite$2df64"]
+    else if symbol == "i.Data$2eMachine$2emul$2df64" then ["i.Data$2eMachine$2emul$2dfinite$2df64"]
+    else if symbol == "i.Data$2eMachine$2ediv$2df64" then ["i.Data$2eMachine$2ediv$2dfinite$2df64"]
+    else if symbol == "i.Data$2eMachine$2eadd$2df32" then ["i.Data$2eMachine$2eadd$2dfinite$2df32"]
+    else if symbol == "i.Data$2eMachine$2esub$2df32" then ["i.Data$2eMachine$2esub$2dfinite$2df32"]
+    else if symbol == "i.Data$2eMachine$2emul$2df32" then ["i.Data$2eMachine$2emul$2dfinite$2df32"]
+    else if symbol == "i.Data$2eMachine$2ediv$2df32" then ["i.Data$2eMachine$2ediv$2dfinite$2df32"]
+    else []
   kernel-canonical-reference :: String -> List String
   kernel-canonical-reference name = if has name ["List", "Option", "Result"] then [interface-global (string-concat "Data.Core." name)] else []
   kernel-canonical-references :: List String -> List String
@@ -358,6 +448,7 @@ module Cinch.Contracts where
   expr-references :: Expr -> List String
   expr-references e = case e of
     EVar s name -> [name]
+    EClosedMutationQuote sp owner original operand -> expr-references operand
     -- The resolver keeps the bare predicate name only inside kernel decide.
     -- Elaborating that test needs the checked list constructors in scope.
     ECon s name args | (name == "NotNull") ->
@@ -576,6 +667,9 @@ module Cinch.Contracts where
     DSig s name ty -> type-references ty
     DMethod s label name ty -> type-references ty
     DLaw s name syntax -> law-references syntax
+    DMutateAttr sp name (Ok attribute) -> case mutate-attr-kind attribute of
+      MutateCheckKind -> case mutate-attr-mutators attribute of [] -> [interface-global "Effect.Test.Mutate.default-mutators"]; selected -> selected
+      other -> []
     DRewrite s name (RewriteSyntax targeted params bounds pattern replacement guard evidence) ->
       param-references params <> type-references bounds <> expr-references pattern <> expr-references replacement
       <> (case guard of Some condition -> expr-references condition; None -> [])
@@ -592,6 +686,8 @@ module Cinch.Contracts where
     DCodata s name params observations -> param-references params <> ctor-references observations
     DEffect s name params ops -> param-references params <> ctor-references ops
     DInstance s only name params class-app members -> param-references params <> type-references class-app <> declaration-references (decls-of members)
+      <> (if has (interface-global "Effect.Test.Property.Sample") (type-references class-app) then
+        map interface-global ["Effect.Test.Property.gen-pure", "Effect.Test.Property.gen-pair", "Effect.Test.Property.prop-check"] else [])
     DReprBuilder s ctor pats rhs -> patterns-references pats <> expr-references rhs
     DReprJustify s tgt pats pf -> patterns-references pats <> expr-references pf
     DReprSpecialize s tgt pats rhs jopt -> tgt : (patterns-references pats <> expr-references rhs <> (case jopt of Some pf -> expr-references pf; None -> []))

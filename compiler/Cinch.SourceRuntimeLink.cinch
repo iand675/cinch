@@ -1,0 +1,456 @@
+-- Linkage evidence only. Object, ownership, span and RC permissions remain
+-- obligations of the actual Source evaluator and its emission audit.
+module Cinch.SourceRuntimeLink where
+  import Cinch.Target (TargetProfile)
+  import Cinch.RuntimeAbi (SelectedRuntimeArtifact, RuntimeBuiltinCAbiLeaf, selected-runtime-builtin-cabi-leaf, runtime-builtin-cabi-leaf-runtime-symbol, runtime-builtin-cabi-leaf-llvm-declaration)
+  import Data.List (reverse)
+  import Data.Char (is-ascii-digit)
+  import Data.Nat (nat-div, nat-rem)
+  import Data.String (pack, unpack, string-concat, string-slice, string-length)
+  import Text.Scan (string-starts-with)
+  import Text.Show (nat-to-string)
+
+  export checked-source-runtime-link, checked-source-runtime-call
+  export source-llvm-call-syntax, source-llvm-defined-symbol, source-llvm-function-symbol
+  export source-llvm-function-abi
+  export source-llvm-return-type
+  export source-llvm-function-coordinate
+  export source-llvm-readonly-words
+
+  link-space :: Char -> Bool
+  link-space c = c == ' ' || c == '\n' || c == '\r' || c == '\t'
+
+  link-punctuation :: Char -> Bool
+  link-punctuation c = c == '(' || c == ')' || c == '{' || c == '}' || c == '[' || c == ']' || c == ',' || c == '=' || c == '<' || c == '>' || c == '*'
+
+  link-comment :: List Char -> List Char
+  link-comment chars = case chars of
+    [] -> []
+    c : rest -> if c == '\n' then rest else link-comment rest
+
+  -- Escaped identifiers are deliberately rejected rather than conflating their
+  -- printed spelling with the resolved LLVM symbol. Ordinary quoted names work.
+  link-quoted :: List Char -> List Char -> Result String (String, List Char)
+  link-quoted chars reversed = case chars of
+    [] -> Err "Source runtime link: unterminated quoted LLVM token"
+    c : rest -> if c == '\\' then Err "Source runtime link: escaped LLVM token is not resolved" else
+      if c == '"' then Ok (pack (reverse reversed), rest) else
+      if c == '\n' then Err "Source runtime link: newline in quoted LLVM token" else link-quoted rest (c : reversed)
+
+  -- Ordinary string literals cannot name a callee. Preserve escapes opaquely;
+  -- only the @-quoted identifier path above requires resolved name spelling.
+  link-literal :: List Char -> List Char -> Result String (String, List Char)
+  link-literal chars reversed = case chars of
+    [] -> Err "Source runtime link: unterminated LLVM string literal"
+    c : rest -> if c == '\\' then (case rest of
+      [] -> Err "Source runtime link: incomplete LLVM string escape"
+      escaped : more -> link-literal more (escaped : c : reversed)) else
+      if c == '"' then Ok (pack (reverse reversed), rest) else
+      if c == '\n' then Err "Source runtime link: newline in LLVM string literal" else link-literal rest (c : reversed)
+
+  link-word :: List Char -> List Char -> (String, List Char)
+  link-word chars reversed = case chars of
+    [] -> (pack (reverse reversed), [])
+    c : rest -> if link-space c || link-punctuation c || c == ';' || c == '"' then (pack (reverse reversed), chars) else link-word rest (c : reversed)
+
+  link-lex :: List Char -> Result String (List String)
+  link-lex chars = case chars of
+    [] -> Ok []
+    c : rest -> if c == ';' then link-lex (link-comment rest) else
+      if c == '@' then (case rest of
+        quote : more -> if quote == '"' then (case link-quoted more [] of
+          Err error -> Err error
+          Ok (name, remaining) -> link-lex-cons (string-concat "@" name) remaining) else link-lex-word chars
+        [] -> link-lex-word chars)
+      else if c == '"' then (case link-literal rest [] of
+        Err error -> Err error
+        Ok (text, remaining) -> link-lex-cons (string-concat "\"" (string-concat text "\"")) remaining)
+      else if link-space c then link-lex rest else
+        if link-punctuation c then link-lex-cons (pack [c]) rest else link-lex-word chars
+  link-lex-word :: List Char -> Result String (List String)
+  link-lex-word chars = let (word, remaining) = link-word chars [] in link-lex-cons word remaining
+
+  link-lex-cons :: String -> List Char -> Result String (List String)
+  link-lex-cons token remaining = case link-lex remaining of
+    Err error -> Err error
+    Ok tokens -> Ok (token : tokens)
+
+  link-tokens-equal :: List String -> List String -> Bool
+  link-tokens-equal first second = case (first, second) of
+    ([], []) -> True
+    (a : aa, b : bb) -> a == b && link-tokens-equal aa bb
+    other -> False
+
+  link-contains :: String -> List String -> Bool
+  link-contains wanted tokens = case tokens of
+    [] -> False
+    token : rest -> token == wanted || link-contains wanted rest
+
+  link-boundary :: List String -> Bool
+  link-boundary tokens = case tokens of
+    [] -> True
+    token : rest -> token == "declare" || token == "define" || token == "attributes" || token == "target" || token == "source_filename" || token == "module" || token == "uselistorder" || token == "uselistorder_bb" || (string-starts-with "!" token) || (case rest of
+      "=" : remaining -> True
+      other -> False)
+
+  -- Module rows can contain aggregate types, initializers and metadata. A
+  -- keyword nested there cannot manufacture module-scope declaration evidence.
+  link-declaration :: List String -> List String -> Result String (List String, List String)
+  link-declaration tokens reversed = link-module-row tokens reversed []
+  link-module-row :: List String -> List String -> List String -> Result String (List String, List String)
+  link-module-row tokens reversed opened = case tokens of
+    [] -> case opened of
+      [] -> Ok (reverse reversed, [])
+      other -> Err "Source runtime link: unterminated aggregate in actual module row"
+    token : rest ->
+      let outer = case opened of [] -> True; other -> False in
+      if outer && link-boundary tokens then Ok (reverse reversed, tokens) else
+      if token == "declare" || token == "define" then Err "Source runtime link: function keyword inside an actual module aggregate" else
+      if token == "(" then link-module-row rest (token : reversed) (")" : opened) else
+      if token == "[" then link-module-row rest (token : reversed) ("]" : opened) else
+      if token == "{" then link-module-row rest (token : reversed) ("}" : opened) else
+      if token == "<" then link-module-row rest (token : reversed) (">" : opened) else
+      if token == ")" || token == "]" || token == "}" || token == ">" then (case opened of
+        expected : more -> if token == expected then link-module-row rest (token : reversed) more else Err "Source runtime link: mismatched aggregate delimiter in actual module row"
+        [] -> Err "Source runtime link: unexpected aggregate terminator in actual module row") else
+      link-module-row rest (token : reversed) opened
+
+  link-definition-header :: String -> List String -> Result String (List String)
+  link-definition-header symbol tokens = case tokens of
+    [] -> Err "Source runtime link: incomplete LLVM definition"
+    token : rest -> if string-starts-with "@" token then
+      if token == symbol then Err "Source runtime link: runtime symbol has a local definition" else link-definition-body rest 0
+      else link-definition-header symbol rest
+  link-definition-body :: List String -> Nat -> Result String (List String)
+  link-definition-body tokens nesting = case tokens of
+    [] -> Err "Source runtime link: incomplete LLVM function header"
+    "(" : rest -> link-definition-body rest (nesting + 1)
+    ")" : rest -> if nesting == 0 then Err "Source runtime link: malformed LLVM function header" else link-definition-body rest (nesting - 1)
+    "{" : rest -> if nesting == 0 then Ok rest else link-definition-body rest nesting
+    other : rest -> link-definition-body rest nesting
+
+  -- Empty compiler barriers cannot define a linker symbol. Nonempty assembly
+  -- requires an assembler-aware resolution proof, which this lexer does not grant.
+  link-empty-assembly :: List String -> Result String (List String)
+  link-empty-assembly tokens = case tokens of
+    keyword : rest | keyword == "sideeffect" || keyword == "alignstack" || keyword == "inteldialect" || keyword == "unwind" -> link-empty-assembly rest
+    "\"\"" : rest -> Ok rest
+    other -> Err "Source runtime link: nonempty inline assembly leaves runtime symbol resolution unknown"
+  -- A declaration is external only at module scope. In particular, tokens in
+  -- an actual function body can neither supply nor duplicate such evidence.
+  link-skip-function :: List String -> Nat -> Result String (List String)
+  link-skip-function tokens depth = case tokens of
+    [] -> Err "Source runtime link: unterminated actual LLVM function body"
+    "declare" : rest -> Err "Source runtime link: declaration inside an actual LLVM function body"
+    "define" : rest -> Err "Source runtime link: nested actual LLVM function definition"
+    "asm" : rest -> case link-empty-assembly rest of
+      Err error -> Err error
+      Ok remaining -> link-skip-function remaining depth
+    "{" : rest -> link-skip-function rest (depth + 1)
+    "}" : rest -> if depth == 1 then Ok rest else
+      if depth == 0 then Err "Source runtime link: unexpected LLVM function terminator" else link-skip-function rest (depth - 1)
+    token : rest -> link-skip-function rest depth
+
+  link-scan :: String -> List String -> List String -> Nat -> Result String Nat
+  link-scan symbol expected tokens count = case tokens of
+    [] -> Ok count
+    "module" : "asm" : rest -> Err "Source runtime link: module assembly leaves runtime symbol resolution unknown"
+    "declare" : rest -> case link-declaration rest [] of
+      Err error -> Err error
+      Ok (declaration, remaining) ->
+        if link-contains symbol declaration then
+          if link-tokens-equal ("declare" : declaration) expected then link-scan symbol expected remaining (count + 1)
+          else Err "Source runtime link: noncanonical runtime declaration or attributes"
+        else link-scan symbol expected remaining count
+    "define" : rest -> case link-definition-header symbol rest of
+      Err error -> Err error
+      Ok body -> case link-skip-function body 1 of
+        Err error -> Err error
+        Ok remaining -> link-scan symbol expected remaining count
+    token : "=" : rest ->
+      if token == symbol then Err "Source runtime link: runtime symbol is shadowed or aliased" else
+      case link-declaration rest [] of
+        Err error -> Err error
+        Ok (definition, remaining) ->
+          if (link-contains "alias" definition || link-contains "ifunc" definition) && link-contains symbol definition then
+            Err "Source runtime link: runtime symbol participates in an alias or ifunc"
+          else link-scan symbol expected remaining count
+    "}" : rest -> Err "Source runtime link: unexpected module-scope function terminator"
+    "{" : rest -> Err "Source runtime link: unsupported module-scope braced form"
+    token : rest -> link-scan symbol expected rest count
+
+  link-type-digits :: List Char -> Bool
+  link-type-digits digits = case digits of
+    [] -> True
+    digit : rest -> is-ascii-digit digit && link-type-digits rest
+  link-scalar-type :: String -> Bool
+  link-scalar-type token =
+    token == "void" || token == "ptr" || token == "half" || token == "bfloat" || token == "float" || token == "double" || token == "fp128" || token == "x86_fp80" || token == "ppc_fp128" || string-starts-with "%" token || (case unpack token of
+      first : digit : rest -> first == 'i' && is-ascii-digit digit && link-type-digits rest
+      other -> False)
+  link-type :: List String -> Result String (String, List String)
+  link-type tokens = case tokens of
+    "{" : rest -> link-struct-type rest []
+    token : rest -> if link-scalar-type token then Ok (token, rest) else Err "Source LLVM: unsupported or incomplete actual LLVM type"
+    [] -> Err "Source LLVM: missing actual LLVM type"
+  link-type-list :: List String -> String
+  link-type-list types = case types of [] -> ""; [ty] -> ty; ty : rest -> string-concat ty (string-concat ", " (link-type-list rest))
+  link-struct-type :: List String -> List String -> Result String (String, List String)
+  link-struct-type tokens reversed = case tokens of
+    "}" : rest -> Ok (string-concat "{ " (string-concat (link-type-list (reverse reversed)) " }"), rest)
+    other -> case link-type tokens of
+      Err error -> Err error
+      Ok (ty, "," : rest) -> (case rest of
+        "}" : more -> Err "Source LLVM: trailing comma in aggregate type"
+        other -> link-struct-type rest (ty : reversed))
+      Ok (ty, "}" : rest) -> Ok (string-concat "{ " (string-concat (link-type-list (reverse (ty : reversed))) " }"), rest)
+      Ok other -> Err "Source LLVM: malformed actual aggregate type"
+  source-llvm-return-type :: String -> Result String String
+  source-llvm-return-type instruction = case link-lex (unpack instruction) of
+    Err error -> Err error
+    Ok ("ret" : rest) -> case link-type rest of
+      Err error -> Err error
+      Ok (ty, remaining) -> Ok ty
+    Ok other -> Err "Source LLVM: actual instruction is not a return"
+
+  link-raw-symbol :: List Char -> Result String String
+  link-raw-symbol chars = case chars of
+    [] -> Err "Source LLVM: actual function header has no raw global operand"
+    first : rest -> if first == '@' then (case rest of
+      quote : more | quote == '"' -> case link-quoted more [] of
+        Err error -> Err error
+        Ok (name, remaining) -> Ok (string-concat "@\"" (string-concat name "\""))
+      other -> let (word, remaining) = link-word chars [] in Ok word) else
+      if first == '"' then (case link-literal rest [] of
+        Err error -> Err error
+        Ok (_, remaining) -> link-raw-symbol remaining) else
+      if first == ';' then link-raw-symbol (link-comment rest) else link-raw-symbol rest
+  source-llvm-function-coordinate :: String -> Result String String
+  source-llvm-function-coordinate header = case source-llvm-function-symbol header of
+    Err error -> Err error
+    Ok None -> Err "Source LLVM: actual header is not a function definition"
+    Ok (Some _) -> link-raw-symbol (unpack header)
+
+  -- The factory checks the same selected artifact/profile and actual call ABI.
+  -- Full declaration spelling (including attributes) comes only from its owner.
+  checked-source-runtime-link :: SelectedRuntimeArtifact -> TargetProfile -> String -> String -> List String -> String -> Result String RuntimeBuiltinCAbiLeaf
+  checked-source-runtime-link artifact profile actual-ir actual-symbol actual-parameters actual-result =
+    case selected-runtime-builtin-cabi-leaf artifact profile actual-symbol actual-parameters actual-result of
+      None -> Err "Source runtime link: unknown selected runtime C ABI"
+      Some leaf -> case link-lex (unpack (runtime-builtin-cabi-leaf-llvm-declaration leaf)) of
+        Err error -> Err error
+        Ok expected -> case expected of
+          "declare" : rest -> case link-lex (unpack actual-ir) of
+            Err error -> Err error
+            Ok tokens -> case link-scan (string-concat "@" (runtime-builtin-cabi-leaf-runtime-symbol leaf)) expected tokens 0 of
+              Err error -> Err error
+              Ok count -> if count == 1 then Ok leaf else Err "Source runtime link: expected exactly one external runtime declaration"
+          other -> Err "Source runtime link: canonical owner supplied no external declaration"
+
+  -- Calls are parsed independently of their declarations. In particular a
+  -- canonical declaration cannot license fastcc, varargs, operand attributes,
+  -- bundles or a bitcast at the actual call site.
+  link-call-arguments :: List String -> Result String (List String, List String)
+  link-call-arguments tokens = case tokens of
+    [")"] -> Ok ([], [])
+    other -> case link-type tokens of
+      Err error -> Err error
+      Ok ("void", _) -> Err "Source LLVM: void actual call parameter"
+      Ok (ty, [value, ")"]) -> Ok ([ty], [value])
+      Ok (ty, value : "," : rest) ->
+        if link-tokens-equal rest [")"] then Err "Source runtime link: trailing comma in actual call" else
+        case link-call-arguments rest of
+          Err error -> Err error
+          Ok (types, values) -> Ok (ty : types, value : values)
+      Ok other -> Err "Source runtime link: unsupported or incomplete actual call operands/attributes"
+
+  link-call-body :: List String -> Result String (String, String, List String, List String)
+  link-call-body tokens = case tokens of
+    "tail" : "call" : "ccc" : rest -> link-call-signature rest
+    "tail" : "call" : rest -> link-call-signature rest
+    "call" : "ccc" : rest -> link-call-signature rest
+    "call" : rest -> link-call-signature rest
+    other -> Err "Source runtime link: actual instruction is not a default-ccc call"
+  link-call-signature :: List String -> Result String (String, String, List String, List String)
+  link-call-signature tokens = case link-type tokens of
+    Err error -> Err error
+    Ok (result, symbol : "(" : rest) ->
+      if not (string-starts-with "@" symbol || string-starts-with "%" symbol) then Err "Source runtime link: actual call has no resolved SSA or global operand" else
+      case link-call-arguments rest of
+        Err error -> Err error
+        Ok (types, values) -> Ok (symbol, result, types, values)
+    Ok other -> Err "Source runtime link: unsupported actual call convention or result attributes"
+
+  checked-source-runtime-call :: SelectedRuntimeArtifact -> TargetProfile -> String -> String -> Result String (RuntimeBuiltinCAbiLeaf, String, List String)
+  checked-source-runtime-call artifact profile actual-ir instruction = case source-llvm-call-syntax instruction of
+    Err error -> Err error
+    Ok (destination, symbol, result, types, values) ->
+      if not (string-starts-with "@" symbol) then Err "Source runtime link: canonical leaf requires an actual resolved external symbol" else
+      case checked-source-runtime-link artifact profile actual-ir (string-slice symbol 1 (string-length symbol)) types result of
+        Err error -> Err error
+        Ok leaf -> Ok (leaf, destination, values)
+
+  source-llvm-call-syntax :: String -> Result String (String, String, String, List String, List String)
+  source-llvm-call-syntax instruction = case link-lex (unpack instruction) of
+    Err error -> Err error
+    Ok tokens ->
+      let (destination, body) = case tokens of
+            name : "=" : rest -> (name, rest)
+            other -> ("", tokens) in
+      case link-call-body body of
+        Err error -> Err error
+        Ok (symbol, result, types, values) -> Ok (destination, symbol, result, types, values)
+
+  link-function-symbol :: List String -> Result String (String, List String)
+  link-function-symbol tokens = case tokens of
+    [] -> Err "Source LLVM: incomplete actual function definition"
+    symbol : rest -> if string-starts-with "@" symbol then (case rest of
+      "(" : more -> Ok (symbol, rest)
+      other -> Err "Source LLVM: actual function name has no parameter list") else link-function-symbol rest
+  source-llvm-function-symbol :: String -> Result String (Option String)
+  source-llvm-function-symbol line = case link-lex (unpack line) of
+    Err error -> Err error
+    Ok ("define" : rest) -> case link-function-symbol rest of
+      Err error -> Err error
+      Ok (symbol, remaining) -> Ok (Some symbol)
+    Ok other -> Ok None
+
+  link-defined-count :: String -> List String -> Nat -> Result String Nat
+  link-defined-count symbol tokens count = case tokens of
+    [] -> Ok count
+    "define" : rest -> case link-function-symbol rest of
+      Err error -> Err error
+      Ok (actual, remaining) -> case link-definition-body remaining 0 of
+        Err error -> Err error
+        Ok body -> case link-skip-function body 1 of
+          Err error -> Err error
+          Ok remaining -> link-defined-count symbol remaining (if symbol == actual then count + 1 else count)
+    "module" : "asm" : rest -> Err "Source LLVM: module assembly leaves function symbol resolution unknown"
+    "declare" : rest -> case link-declaration rest [] of
+      Err error -> Err error
+      Ok (_, remaining) -> link-defined-count symbol remaining count
+    actual : "=" : rest -> if actual == symbol then Err "Source LLVM: function address is shadowed or aliased" else (case link-declaration rest [] of
+      Err error -> Err error
+      Ok (_, remaining) -> link-defined-count symbol remaining count)
+    "{" : rest -> Err "Source LLVM: unsupported module-scope aggregate form"
+    "}" : rest -> Err "Source LLVM: unexpected module-scope aggregate terminator"
+    other : rest -> link-defined-count symbol rest count
+  source-llvm-defined-symbol :: String -> String -> Result String (Option String)
+  source-llvm-defined-symbol actual-ir operand = case link-lex (unpack operand) of
+    Err error -> Err error
+    Ok tokens ->
+      let requested = case tokens of
+            [symbol] -> if string-starts-with "@" symbol then Some symbol else None
+            ["ptrtoint", "(", "ptr", symbol, "to", "i64", ")"] -> if string-starts-with "@" symbol then Some symbol else None
+            other -> None in
+      case requested of
+        None -> Ok None
+        Some symbol -> case link-lex (unpack actual-ir) of
+          Err error -> Err error
+          Ok module-tokens -> case link-defined-count symbol module-tokens 0 of
+            Err error -> Err error
+            Ok 0 -> Ok None
+            Ok 1 -> Ok (Some symbol)
+            Ok _ -> Err "Source LLVM: function address has ambiguous actual definitions"
+
+  link-function-prefix :: List String -> Result String (String, String, List String)
+  link-function-prefix tokens = case tokens of
+    keyword : rest | keyword == "internal" || keyword == "private" || keyword == "external" || keyword == "dso_local" || keyword == "dso_preemptable" || keyword == "linkonce_odr" || keyword == "weak_odr" || keyword == "ccc" -> link-function-prefix rest
+    other -> case link-type tokens of
+      Err error -> Err error
+      Ok (result, symbol : "(" : rest) -> if string-starts-with "@" symbol then Ok (symbol, result, rest) else Err "Source LLVM: function has no actual default-ccc symbol"
+      Ok other -> Err "Source LLVM: unsupported actual function convention/result attributes"
+  link-function-parameters :: List String -> List (String, String) -> Result String (List (String, String))
+  link-function-parameters tokens reversed = case tokens of
+    ")" : rest -> Ok (reverse reversed)
+    other -> case link-type tokens of
+      Err error -> Err error
+      Ok ("void", _) -> Err "Source LLVM: void actual function parameter"
+      Ok (ty, name : ")" : rest) -> if string-starts-with "%" name then Ok (reverse ((ty, name) : reversed)) else Err "Source LLVM: unnamed/unsupported function parameter"
+      Ok (ty, name : "," : rest) -> if string-starts-with "%" name then (case rest of
+        ")" : more -> Err "Source LLVM: trailing function parameter comma"
+        other -> link-function-parameters rest ((ty, name) : reversed)) else Err "Source LLVM: unsupported function parameter attributes/varargs"
+      Ok other -> Err "Source LLVM: unsupported function parameter attributes/varargs"
+  source-llvm-function-abi :: String -> Result String (String, String, List (String, String))
+  source-llvm-function-abi line = case link-lex (unpack line) of
+    Err error -> Err error
+    Ok ("define" : rest) -> case link-function-prefix rest of
+      Err error -> Err error
+      Ok (symbol, result, parameters) -> case link-function-parameters parameters [] of
+        Err error -> Err error
+        Ok actual -> Ok (symbol, result, actual)
+    Ok other -> Err "Source LLVM: actual instruction is not a function definition"
+
+  link-decimal-word :: String -> Bool
+  link-decimal-word word = case unpack word of
+    [] -> False
+    first : rest -> if first == '-' then (case rest of [] -> False; digit : more -> is-ascii-digit digit && link-type-digits more) else is-ascii-digit first && link-type-digits rest
+  link-alignment-number :: List Char -> Nat -> Option Nat
+  link-alignment-number digits accumulated = case digits of
+    [] -> Some accumulated
+    digit : rest ->
+      let value = if digit == '0' then Some 0 else if digit == '1' then Some 1 else if digit == '2' then Some 2 else if digit == '3' then Some 3 else if digit == '4' then Some 4 else if digit == '5' then Some 5 else if digit == '6' then Some 6 else if digit == '7' then Some 7 else if digit == '8' then Some 8 else if digit == '9' then Some 9 else None in
+      case value of
+        None -> None
+        Some next -> let total = accumulated * 10 + next in
+          if total > 4294967296 then None else link-alignment-number rest total
+  link-power-of-two :: Nat -> Bool
+  link-power-of-two value = if value == 0 then False else if value == 1 then True else
+    nat-rem value 2 == 0 && link-power-of-two (nat-div value 2)
+  link-valid-alignment :: String -> Bool
+  link-valid-alignment text = case unpack text of
+    [] -> False
+    digits -> case link-alignment-number digits 0 of
+      None -> False
+      Some value -> link-power-of-two value
+  link-word-count :: List String -> Nat
+  link-word-count words = case words of [] -> 0; _ : rest -> 1 + link-word-count rest
+  link-constant-values :: List String -> List String -> Result String (List String, List String)
+  link-constant-values tokens reversed = case tokens of
+    "]" : rest -> Ok (reverse reversed, rest)
+    "i64" : word : "]" : rest -> if link-decimal-word word then Ok (reverse (word : reversed), rest) else Err "Source LLVM: nondecimal constant word"
+    "i64" : word : "," : rest -> if not (link-decimal-word word) then Err "Source LLVM: nondecimal constant word" else (case rest of
+      "]" : more -> Err "Source LLVM: trailing constant word comma"
+      other -> link-constant-values rest (word : reversed))
+    other -> Err "Source LLVM: unsupported readonly word initializer"
+  link-constant-row :: List String -> Result String (List String, String)
+  link-constant-row tokens = case tokens of
+    keyword : rest | keyword == "private" || keyword == "internal" || keyword == "unnamed_addr" || keyword == "local_unnamed_addr" || keyword == "dso_local" -> link-constant-row rest
+    "constant" : "[" : count : "x" : "i64" : "]" : "[" : rest -> case link-constant-values rest [] of
+      Err error -> Err error
+      Ok (words, [",", "align", alignment]) ->
+        if nat-to-string (link-word-count words) /= count || not (link-valid-alignment alignment) then Err "Source LLVM: readonly word array extent/alignment is incomplete or invalid" else Ok (words, alignment)
+      Ok other -> Err "Source LLVM: readonly word array requires its exact explicit alignment"
+    other -> Err "Source LLVM: operand is not an actual initialized readonly word array"
+  link-find-constant :: String -> List String -> Option (List String, String) -> Result String (List String, String)
+  link-find-constant symbol tokens found = case tokens of
+    [] -> case found of None -> Err "Source LLVM: no actual readonly word definition"; Some actual -> Ok actual
+    "module" : "asm" : rest -> Err "Source LLVM: module assembly leaves readonly symbol resolution unknown"
+    "define" : rest -> case link-definition-header symbol rest of
+      Err error -> Err error
+      Ok body -> case link-skip-function body 1 of
+        Err error -> Err error
+        Ok remaining -> link-find-constant symbol remaining found
+    "declare" : rest -> case link-declaration rest [] of
+      Err error -> Err error
+      Ok (declaration, remaining) ->
+        if link-contains symbol declaration then Err "Source LLVM: readonly data operand is a declared function" else link-find-constant symbol remaining found
+    actual : "=" : rest -> case link-declaration rest [] of
+      Err error -> Err error
+      Ok (row, remaining) ->
+        if actual == symbol then (case found of
+          Some _ -> Err "Source LLVM: ambiguous readonly word definition"
+          None -> case link-constant-row row of
+            Err error -> Err error
+            Ok value -> link-find-constant symbol remaining (Some value)) else
+        if (link-contains "alias" row || link-contains "ifunc" row) && link-contains symbol row then Err "Source LLVM: readonly operand participates in an unsupported alias" else link-find-constant symbol remaining found
+    other : rest -> link-find-constant symbol rest found
+  source-llvm-readonly-words :: String -> String -> Result String (String, List String, String)
+  source-llvm-readonly-words actual-ir operand = case link-lex (unpack operand) of
+    Err error -> Err error
+    Ok [symbol] | string-starts-with "@" symbol -> case link-lex (unpack actual-ir) of
+      Err error -> Err error
+      Ok tokens -> case link-find-constant symbol tokens None of
+        Err error -> Err error
+        Ok (words, alignment) -> Ok (symbol, words, alignment)
+    Ok other -> Err "Source LLVM: readonly operand is not an actual resolved global"

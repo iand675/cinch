@@ -5,7 +5,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-from audit_stdlib_surface import declarations
+import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -31,7 +31,7 @@ def main() -> None:
         'type Block struct, Headers map[string]string': ['PemHeader / pem-header','pem-block-headers / pem-find-header','pem-with-header / pem-without-header / pem-with-headers','exact byte-key lookup, sorted unique observations, last-key-wins construction and persistent edits'],
         'type Block struct, Type string': ['pem-block-type','pem-with-type','owned arbitrary Bytes label; invalid UTF8 is preserved rather than silently discarded'],
     }
-    actual = declarations(args.sdk)['encoding/pem']
+    actual = json.loads(subprocess.check_output([str(ROOT/'tooling/cinch-tooling.sh'),'stdlib-declarations','--sdk',str(args.sdk)],text=True))['encoding/pem']
     if set(actual) != set(mapping): raise ValueError('pinned PEM declarations changed: '+repr(set(actual)^set(mapping)))
     result = {'pinned_sdk':'go1.27.4','package':'encoding/pem','declaration_count':len(actual),'package_status':'implemented; standalone full-package review passed; parent integration gates pending','validation_receipt':'pem-selected-evidence.json','performance_review':'pem-review.md','reference_provenance':{'sdk_executable_sha256':digest(args.sdk/'bin/go'),'package_source_sha256':digest(args.sdk/'src/encoding/pem/pem.go'),'oracle_source_sha256':digest(ROOT/'tooling/go_pem_vectors.go'),'fixture_sha256':digest(ROOT/'seed/tests/fixtures/pem-vectors.json')},'rows':[{'declaration':row,'capabilities':mapping[row],'status':'implemented'} for row in actual],'policies':[
         'Labels, header keys/values and payloads preserve arbitrary bytes; valid String conversion is optional outside this package.',

@@ -1,0 +1,87 @@
+-- | Auto-generated Kafka wire protocol module: AddOffsetsToTxnRequest.
+-- API key: 25 | Valid versions: 0-4 | Flexible versions: 3+
+module Kafka.Protocol.Generated.AddOffsetsToTxnRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export AddOffsetsToTxnRequest, default-add-offsets-to-txn-request, put-add-offsets-to-txn-request, get-add-offsets-to-txn-request, encode-add-offsets-to-txn-request, decode-add-offsets-to-txn-request
+  export add-offsets-to-txn-request-meta, add-offsets-to-txn-request-min-version, add-offsets-to-txn-request-max-version
+
+  record AddOffsetsToTxnRequest where
+    transactional-id :: KafkaString
+    producer-id :: I64
+    producer-epoch :: I16
+    group-id :: KafkaString
+
+  default-add-offsets-to-txn-request :: AddOffsetsToTxnRequest
+  default-add-offsets-to-txn-request = AddOffsetsToTxnRequest { transactional-id = mk-kafka-string "", producer-id = 0, producer-epoch = 0, group-id = mk-kafka-string "" }
+
+  put-add-offsets-to-txn-request :: I16 -> BytesBuilder %1 -> AddOffsetsToTxnRequest -> BytesBuilder
+  put-add-offsets-to-txn-request ver bb0 msg =
+    let bb1 = (put-versioned-string ver 3) bb0 msg.transactional-id in
+    let bb2 = put-i64-be bb1 msg.producer-id in
+    let bb3 = put-i16-be bb2 msg.producer-epoch in
+    let bb4 = (put-versioned-string ver 3) bb3 msg.group-id in
+    if ge-i16 ver 3 then put-empty-tagged-fields bb4 else bb4
+
+  get-add-offsets-to-txn-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (AddOffsetsToTxnRequest, I64)
+  get-add-offsets-to-txn-request ver buf p0 end =
+    case get-versioned-string ver 3 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i64-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-i16-be buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-versioned-string ver 3 buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case (if ge-i16 ver 3 then skip-tagged-fields buf p4 end else Ok p4) of
+                      Err e -> Err e
+                      Ok p-tags ->
+                        Ok (AddOffsetsToTxnRequest { transactional-id = v0, producer-id = v1, producer-epoch = v2, group-id = v3 }, p-tags)
+
+  add-offsets-to-txn-request-min-version :: I16
+  add-offsets-to-txn-request-min-version = 0
+
+  add-offsets-to-txn-request-max-version :: I16
+  add-offsets-to-txn-request-max-version = 4
+
+  add-offsets-to-txn-request-meta :: MessageMeta
+  add-offsets-to-txn-request-meta = MessageMeta { api-key = 25, min-version = 0, max-version = 4, flexible-version = Some 3 }
+
+  encode-add-offsets-to-txn-request :: I16 -> AddOffsetsToTxnRequest -> Result WireError Bytes
+  encode-add-offsets-to-txn-request ver msg =
+    if ge-i16 ver 0 && le-i16 ver 4 then
+      Ok (run-wire-put-with (put-add-offsets-to-txn-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "AddOffsetsToTxnRequest" ver)
+
+  decode-add-offsets-to-txn-request :: I16 -> Bytes -> Result WireError AddOffsetsToTxnRequest
+  decode-add-offsets-to-txn-request ver buf =
+    if ge-i16 ver 0 && le-i16 ver 4 then
+      run-wire-get (get-add-offsets-to-txn-request ver) buf
+    else
+      Err (WireUnsupportedVersion "AddOffsetsToTxnRequest" ver)
+
+  implicit instance KafkaMessage_AddOffsetsToTxnRequest :: KafkaMessage AddOffsetsToTxnRequest where
+    message-meta _ = add-offsets-to-txn-request-meta
+
+  implicit instance WireCodec_AddOffsetsToTxnRequest :: WireCodec AddOffsetsToTxnRequest where
+    wire-encode ver msg = encode-add-offsets-to-txn-request ver msg
+    wire-decode ver buf = decode-add-offsets-to-txn-request ver buf

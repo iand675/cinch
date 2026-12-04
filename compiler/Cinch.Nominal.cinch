@@ -14,12 +14,15 @@ module Cinch.Nominal where
   import Data.Machine (wrapping-add-i64, lt-i64)
   import Data.Char (char-from-code)
   import Data.String (string-from-bytes, string-to-bytes)
+  import Text.Scan (string-starts-with)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
 
-  export interface-global, raw-interface-global, encode-identity, decode-identity, resolved-entry-valid, resolved-nominals
+  export interface-global, raw-interface-global, valid-raw-interface-global, encode-identity, decode-identity, resolved-entry-valid, resolved-nominals
   export resolved-text, qualify-resolved, kernel-type-name, qualify-refinement-predicate, resolved-measures
   export global-data-core-nil, global-data-core-cons, global-data-core-list, global-data-core-result, global-data-core-option, global-data-core-some, global-data-core-none, global-data-core-ok, global-data-core-err, global-data-string-string, global-data-string-length, global-data-fromlist-fromlist, global-data-fromlist-fromlist-from-list, global-relation-ord-ord, global-data-ordering-ordering, global-data-ordering-lt, global-data-ordering-eq, global-data-ordering-gt, global-algebra-arithmetic-nonzero, global-data-bool-not
   export stage-quotation-module, stage-code-type-name, global-stage-code, global-stage-str-nat
+  export stage-declaration-type-name, stage-name-type-name, stage-name-operation, stage-rename-operation
+  export global-stage-declarations, global-stage-name, global-stage-name-operation, global-stage-rename-operation, stage-private-owner
   export nominal-entry-valid
 
   field :: String -> Json -> Json
@@ -224,6 +227,27 @@ module Cinch.Nominal where
       (let output = bytes-new (raw-identity-size input 2 0) in
         if write-raw-identity input 2 output 0 then string-from-bytes output else None)
     else None
+  valid-raw-interface-global :: String -> Bool
+  valid-raw-interface-global name =
+    let input = string-to-bytes name in
+    1 < bytes-len input && bytes-get input 0 == 105 && bytes-get input 1 == 46
+      && valid-raw-identity-scan name input 2 True
+  valid-raw-identity-scan :: String -> Bytes -> Nat -> Bool -> Bool
+  valid-raw-identity-scan name input at all-ascii =
+    if at < bytes-len input then
+      let code = bytes-get input at in
+      if plain-code code then valid-raw-identity-scan name input (at + 1) all-ascii
+      else if code == 36 && at + 2 < bytes-len input then
+        let high = raw-identity-hex (bytes-get input (at + 1)) in
+        let low = raw-identity-hex (bytes-get input (at + 2)) in
+        if high < 16 && low < 16 then
+          let byte = high * 16 + low in
+          if plain-code byte then False
+          else valid-raw-identity-scan name input (at + 3) (all-ascii && byte < 128)
+        else False
+      else False
+    else if all-ascii then True
+    else case raw-interface-global name of Some _ -> True; None -> False
   raw-identity-size :: Bytes -> Nat -> Nat -> Nat
   raw-identity-size input at size = if at < bytes-len input then
     raw-identity-size input (at + (if bytes-get input at == 36 then 3 else 1)) (size + 1)
@@ -314,6 +338,27 @@ module Cinch.Nominal where
   global-stage-code = "m.$23stage$2dquotation.$23StageCode"
   global-stage-str-nat :: String
   global-stage-str-nat = "m.$23stage$2dquotation.strNat"
+
+  -- Compile-time names have one definition-site identity. Interface slots
+  -- do not gain access to this compiler-owned source namespace.
+  stage-declaration-type-name :: String
+  stage-declaration-type-name = "#StageDeclarations"
+  stage-name-type-name :: String
+  stage-name-type-name = "#StageName"
+  stage-name-operation :: String
+  stage-name-operation = "#stage-sym-to-name"
+  stage-rename-operation :: String
+  stage-rename-operation = "#stage-rename-declarations"
+  global-stage-declarations :: String
+  global-stage-declarations = "m.$23stage$2dquotation.$23StageDeclarations"
+  global-stage-name :: String
+  global-stage-name = "m.$23stage$2dquotation.$23StageName"
+  global-stage-name-operation :: String
+  global-stage-name-operation = "m.$23stage$2dquotation.$23stage$2dsym$2dto$2dname"
+  global-stage-rename-operation :: String
+  global-stage-rename-operation = "m.$23stage$2dquotation.$23stage$2drename$2ddeclarations"
+  stage-private-owner :: String -> Bool
+  stage-private-owner name = string-starts-with "m.$23stage$2dquotation." name
   kernel-type-name :: String -> Bool
   kernel-type-name name = array-type-name name || cell-type-name name || has name ["Copy", "Kernel", "Boxed", "Int", "Nat", "Fin", "Bool", "Unit", "()", "(->)", "Bytes", "Sym", "Char", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64", "Ref", "Mut", "Thunk", "Lazy", "Later", "RawPtr", "Borrowed", "MaybeNull", "FixedArray", "SizeOf", "AlignOf", "OffsetOf"]
   nonempty :: Json -> Bool
@@ -601,7 +646,7 @@ module Cinch.Nominal where
     TInfix s op a b -> has op ["<", "<=", "==", "/=", ">=", ">", "&&", "||"]
     TName s name -> name == "True" || name == "False"
     TApp s (TName at name) (TArg first a (TArg second b (TArgsEnd end))) -> name == "Eq"
-    TApp sp (TName at name) (TArg arg input (TArgsEnd end)) -> has name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite"]
+    TApp sp (TName at name) (TArg arg input (TArgsEnd end)) -> has name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite", "Positive", "NonNegative"]
     other -> False
   qualify-predicate :: Json -> List String -> TypeExpr -> (TypeExpr, List Diagnostic)
   qualify-predicate refs locals syntax = case syntax of
@@ -618,7 +663,7 @@ module Cinch.Nominal where
         (q-ty, errors) -> (TApp sp (TName at name) (TArg arg q-ty (TArgsEnd end)), errors))
       else if has name ["b.toNat", "b.length", "b.bytesLen"] then (case qualify-predicate refs locals input of
         (value, errors) -> (TApp sp (TName at (if name == "b.toNat" then "#kernel.toNat" else if name == "b.length" then "#kernel.length" else "#kernel.bytes-length")) (TArg arg value (TArgsEnd end)), errors))
-      else if has name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite"] then (case qualify-predicate refs locals input of
+      else if has name ["NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite", "Positive", "NonNegative"] then (case qualify-predicate refs locals input of
         (value, errors) -> (TApp sp (TName at name) (TArg arg value (TArgsEnd end)), errors))
       else if measure-reference name refs || singleton-reference name refs then (case qualify-predicate-args refs locals (TArg arg input (TArgsEnd end)) of
         (arguments, errors) -> (TApp sp (TName at (interface-global name)) arguments, errors))

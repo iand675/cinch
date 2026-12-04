@@ -1,0 +1,104 @@
+-- | Auto-generated Kafka wire protocol module: DeleteGroupsResponse.
+-- API key: 42 | Valid versions: 0-2 | Flexible versions: 2+
+module Kafka.Protocol.Generated.DeleteGroupsResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export DeletableGroupResult, default-deletable-group-result, put-deletable-group-result, get-deletable-group-result, DeleteGroupsResponse, default-delete-groups-response
+  export put-delete-groups-response, get-delete-groups-response, encode-delete-groups-response, decode-delete-groups-response, delete-groups-response-meta, delete-groups-response-min-version
+  export delete-groups-response-max-version
+
+  record DeletableGroupResult where
+    group-id :: KafkaString
+    error-code :: I16
+
+  default-deletable-group-result :: DeletableGroupResult
+  default-deletable-group-result = DeletableGroupResult { group-id = mk-kafka-string "", error-code = 0 }
+
+  put-deletable-group-result :: I16 -> BytesBuilder %1 -> DeletableGroupResult -> BytesBuilder
+  put-deletable-group-result ver bb0 msg =
+    let bb1 = (put-versioned-string ver 2) bb0 msg.group-id in
+    let bb2 = put-i16-be bb1 msg.error-code in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+  get-deletable-group-result :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DeletableGroupResult, I64)
+  get-deletable-group-result ver buf p0 end =
+    case get-versioned-string ver 2 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i16-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (DeletableGroupResult { group-id = v0, error-code = v1 }, p-tags)
+
+  record DeleteGroupsResponse where
+    throttle-time-ms :: I32
+    results :: KafkaArray DeletableGroupResult
+
+  default-delete-groups-response :: DeleteGroupsResponse
+  default-delete-groups-response = DeleteGroupsResponse { throttle-time-ms = 0, results = empty-kafka-array }
+
+  put-delete-groups-response :: I16 -> BytesBuilder %1 -> DeleteGroupsResponse -> BytesBuilder
+  put-delete-groups-response ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+    let bb2 = (put-versioned-array ver 2 (put-deletable-group-result ver)) bb1 msg.results in
+    if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+  get-delete-groups-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DeleteGroupsResponse, I64)
+  get-delete-groups-response ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 2 (get-deletable-group-result ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (DeleteGroupsResponse { throttle-time-ms = v0, results = v1 }, p-tags)
+
+  delete-groups-response-min-version :: I16
+  delete-groups-response-min-version = 0
+
+  delete-groups-response-max-version :: I16
+  delete-groups-response-max-version = 2
+
+  delete-groups-response-meta :: MessageMeta
+  delete-groups-response-meta = MessageMeta { api-key = 42, min-version = 0, max-version = 2, flexible-version = Some 2 }
+
+  encode-delete-groups-response :: I16 -> DeleteGroupsResponse -> Result WireError Bytes
+  encode-delete-groups-response ver msg =
+    if ge-i16 ver 0 && le-i16 ver 2 then
+      Ok (run-wire-put-with (put-delete-groups-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "DeleteGroupsResponse" ver)
+
+  decode-delete-groups-response :: I16 -> Bytes -> Result WireError DeleteGroupsResponse
+  decode-delete-groups-response ver buf =
+    if ge-i16 ver 0 && le-i16 ver 2 then
+      run-wire-get (get-delete-groups-response ver) buf
+    else
+      Err (WireUnsupportedVersion "DeleteGroupsResponse" ver)
+
+  implicit instance KafkaMessage_DeleteGroupsResponse :: KafkaMessage DeleteGroupsResponse where
+    message-meta _ = delete-groups-response-meta
+
+  implicit instance WireCodec_DeleteGroupsResponse :: WireCodec DeleteGroupsResponse where
+    wire-encode ver msg = encode-delete-groups-response ver msg
+    wire-decode ver buf = decode-delete-groups-response ver buf

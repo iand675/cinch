@@ -501,3 +501,42 @@ module Main where
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn no_alloc_accepts_checked_static_constructors_and_rejects_heap_construction() {
+    expect_ok("static-nullary-constructors", r#"
+module Main where
+  data Flag where
+    Down :: Flag
+    Up :: Flag
+  #[no-alloc]
+  down :: Unit -> Flag
+  down _ = Down
+  #[no-alloc]
+  up :: Unit -> Flag
+  up _ = Main.Up
+  #[no-alloc]
+  choose :: Bool -> Flag
+  choose first = if first then Down else Main.Up
+  main :: Int
+  main = case down () of
+    Up -> 1
+    Down -> case up () of
+      Down -> 2
+      Up -> case choose True of
+        Up -> 3
+        Down -> case choose False of
+          Down -> 4
+          Up -> 0
+"#, 0);
+    expect_err("heap-constructor-still-allocates", r#"
+module Main where
+  data Payload where
+    Payload :: Int -> Payload
+  #[no-alloc]
+  make :: Int -> Payload
+  make value = Payload value
+  main :: Int
+  main = 0
+"#, &["no-allocation", "Payload"]);
+}

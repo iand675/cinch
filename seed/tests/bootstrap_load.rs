@@ -165,7 +165,7 @@ fn the_loader_checks_emitted_interfaces_and_dependency_identities() {
     cycle_a.imports.push(IfaceRef { module: "CycleB".into(), iface_hash: "0".into() });
     cycle_b.imports.push(IfaceRef { module: "CycleA".into(), iface_hash: "0".into() });
     let cycle = vec![row(&dir, "cycle-a.cinchif", &cycle_a), row(&dir, "cycle-b.cinchif", &cycle_b)];
-    let nominal_value = |symbol: &str, identity: &str, constructors: Vec<String>| ValueExport { total_body: None, keyed_ordering: None,
+    let nominal_value = |symbol: &str, identity: &str, constructors: Vec<String>| ValueExport { total_body: None, keyed_ordering: None, kernel: None,
         name: symbol.into(), symbol: format!("Origin.{symbol}"), scheme: "Hidden".into(), arity: 0,
         resolved: Some(ResolvedScheme { measures: vec![], scheme: identity.into(), nominals: vec![NominalContract { usage: None, refinement: None,
             identity: identity.into(), kind: "data".into(), parameters: vec![], constructors: Some(constructors),
@@ -256,6 +256,7 @@ fn the_loader_checks_emitted_interfaces_and_dependency_identities() {
             resolved: Some(ResolvedScheme { scheme: "Int".into(), nominals: Vec::new(), measures: Vec::new() }),
             total_body: Some(CheckedGraph::check(definitions(module, literal)).unwrap()),
             keyed_ordering: None,
+            kernel: None,
         });
         iface
     };

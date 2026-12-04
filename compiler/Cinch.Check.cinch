@@ -46,14 +46,13 @@ module Cinch.Check where
   import Cinch.Report
   import Cinch.Document
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
-  import Cinch.Core (CoreDefinition)
   import Cinch.Parallel (CompileTuning, default-tuning)
   import Cinch.Load (LoadedInterface, ValidatedInterfaces)
-  import Cinch.Infer (Elaboration, elaborate-with-interfaces, elaborate-with-admitted-interfaces, elaborate-with-interfaces-tuned, elaborate-with-admitted-interfaces-tuned, prepare-admitted-elaboration, prepare-admitted-elaboration-tuned, prepare-admitted-elaboration-cached, needs-inference, infer-program)
+  import Cinch.Infer (Elaboration, elaborate-with-interfaces, elaborate-with-admitted-interfaces, elaborate-with-interfaces-tuned, elaborate-with-admitted-interfaces-tuned, prepare-admitted-elaboration, prepare-admitted-elaboration-tuned, prepare-admitted-elaboration-dynamic, needs-inference, infer-program)
 
   export check-program, CheckedProgram, with-generated, check-and-retain, check-and-retain-with-interfaces, check-and-retain-with-admitted-interfaces
   export check-and-retain-with-interfaces-tuned, check-and-retain-with-admitted-interfaces-tuned
-  export prepare-admitted-check, prepare-admitted-check-tuned, prepare-admitted-check-cached
+  export prepare-admitted-check, prepare-admitted-check-tuned, prepare-admitted-check-dynamic
 
   -- The constructor stays private. A backend receives the resolved source
   -- and retained typed declarations only after the current independent
@@ -82,10 +81,10 @@ module Cinch.Check where
   prepare-admitted-check-tuned tuning admitted =
     let elaborate = prepare-admitted-elaboration-tuned tuning admitted rung in
     \retained program -> check-and-retain-using (elaborate retained) program
-  prepare-admitted-check-cached :: ValidatedInterfaces -> (CompileTuning -> Bool -> HashMap String CoreDefinition -> Program -> Result (List Diagnostic) CheckedProgram)
-  prepare-admitted-check-cached admitted =
-    let elaborate = prepare-admitted-elaboration-cached admitted rung in
-    \tuning retained cached program -> check-and-retain-using (elaborate tuning retained cached) program
+  prepare-admitted-check-dynamic :: ValidatedInterfaces -> (CompileTuning -> Bool -> Program -> Result (List Diagnostic) CheckedProgram)
+  prepare-admitted-check-dynamic admitted =
+    let elaborate = prepare-admitted-elaboration-dynamic admitted rung in
+    \tuning retained program -> check-and-retain-using (elaborate tuning retained) program
   check-and-retain-using :: (Program -> Elaboration) -> Program -> Result (List Diagnostic) CheckedProgram
   check-and-retain-using elaborate program =
     let legacy = if needs-inference program then [] else case program of Program s modules -> check-modules modules in
@@ -486,6 +485,7 @@ module Cinch.Check where
     EAlt s p body rest -> (TyHole, fail s "unsupported expression: alternative spine cell")
     EAltsEnd s -> (TyHole, fail s "unsupported expression: alternative spine end")
     EQuote s body -> (TyHole, fail s "a quotation requires the typed checker")
+    EClosedMutationQuote s owner original operand -> (TyHole, fail s "an authenticated mutation quotation requires the typed checker")
     ESplice s expression -> (TyHole, fail s "a splice requires a compile-time quotation")
     ESyntaxNamed s home name source -> (TyHole, fail s "unresolved syntax construction reached checking")
     EDefinitionName s home name -> (TyHole, fail s "unresolved macro definition reference reached checking")
@@ -1054,6 +1054,8 @@ module Cinch.Check where
     DReprBuilder s ctor pats rhs -> fail s "representational instance clauses require typed elaboration"
     DReprJustify s tgt pats pf -> fail s "representational instance clauses require typed elaboration"
     DReprSpecialize s tgt pats rhs jopt -> fail s "representational instance clauses require typed elaboration"
+    DCompileFailAttr s name cfspec -> (case cfspec of Ok value -> []; Err message -> fail s message)
+    DMutateAttr s name mspec -> (case mspec of Ok value -> []; Err message -> fail s message)
     DUnmodeled s text -> fail s (string-concat "unmodeled declaration: " text)
 
   check-decls :: HashMap String Ty -> Environment -> List Decl -> List Diagnostic

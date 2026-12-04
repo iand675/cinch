@@ -1,0 +1,207 @@
+-- | Auto-generated Kafka wire protocol module: DescribeConfigsResponse.
+-- API key: 32 | Valid versions: 1-4 | Flexible versions: 4+
+module Kafka.Protocol.Generated.DescribeConfigsResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export DescribeConfigsSynonym, default-describe-configs-synonym, put-describe-configs-synonym, get-describe-configs-synonym, DescribeConfigsResourceResult, default-describe-configs-resource-result
+  export put-describe-configs-resource-result, get-describe-configs-resource-result, DescribeConfigsResult, default-describe-configs-result, put-describe-configs-result, get-describe-configs-result
+  export DescribeConfigsResponse, default-describe-configs-response, put-describe-configs-response, get-describe-configs-response, encode-describe-configs-response, decode-describe-configs-response
+  export describe-configs-response-meta, describe-configs-response-min-version, describe-configs-response-max-version
+
+  record DescribeConfigsSynonym where
+    name :: KafkaString
+    value :: KafkaString
+    source :: I8
+
+  default-describe-configs-synonym :: DescribeConfigsSynonym
+  default-describe-configs-synonym = DescribeConfigsSynonym { name = mk-kafka-string "", value = null-kafka-string, source = 0 }
+
+  put-describe-configs-synonym :: I16 -> BytesBuilder %1 -> DescribeConfigsSynonym -> BytesBuilder
+  put-describe-configs-synonym ver bb0 msg =
+    let bb1 = if ge-i16 ver 1 then (put-versioned-string ver 4) bb0 msg.name else bb0 in
+    let bb2 = if ge-i16 ver 1 then (put-versioned-string ver 4) bb1 msg.value else bb1 in
+    let bb3 = if ge-i16 ver 1 then put-i8 bb2 msg.source else bb2 in
+    if ge-i16 ver 4 then put-empty-tagged-fields bb3 else bb3
+
+  get-describe-configs-synonym :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeConfigsSynonym, I64)
+  get-describe-configs-synonym ver buf p0 end =
+    case (if ge-i16 ver 1 then get-versioned-string ver 4 buf p0 end else Ok (mk-kafka-string "", p0)) of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 1 then get-versioned-string ver 4 buf p1 end else Ok (null-kafka-string, p1)) of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 1 then get-i8 buf p2 end else Ok (0, p2)) of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 4 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (DescribeConfigsSynonym { name = v0, value = v1, source = v2 }, p-tags)
+
+  record DescribeConfigsResourceResult where
+    name :: KafkaString
+    value :: KafkaString
+    read-only :: Bool
+    config-source :: I8
+    is-sensitive :: Bool
+    synonyms :: KafkaArray DescribeConfigsSynonym
+    config-type :: I8
+    documentation :: KafkaString
+
+  default-describe-configs-resource-result :: DescribeConfigsResourceResult
+  default-describe-configs-resource-result = DescribeConfigsResourceResult { name = mk-kafka-string "", value = null-kafka-string, read-only = False, config-source = -1, is-sensitive = False, synonyms = empty-kafka-array, config-type = 0, documentation = null-kafka-string }
+
+  put-describe-configs-resource-result :: I16 -> BytesBuilder %1 -> DescribeConfigsResourceResult -> BytesBuilder
+  put-describe-configs-resource-result ver bb0 msg =
+    let bb1 = (put-versioned-string ver 4) bb0 msg.name in
+    let bb2 = (put-versioned-string ver 4) bb1 msg.value in
+    let bb3 = put-bool bb2 msg.read-only in
+    let bb4 = if ge-i16 ver 1 then put-i8 bb3 msg.config-source else bb3 in
+    let bb5 = put-bool bb4 msg.is-sensitive in
+    let bb6 = if ge-i16 ver 1 then (put-versioned-array ver 4 (put-describe-configs-synonym ver)) bb5 msg.synonyms else bb5 in
+    let bb7 = if ge-i16 ver 3 then put-i8 bb6 msg.config-type else bb6 in
+    let bb8 = if ge-i16 ver 3 then (put-versioned-string ver 4) bb7 msg.documentation else bb7 in
+    if ge-i16 ver 4 then put-empty-tagged-fields bb8 else bb8
+
+  get-describe-configs-resource-result :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeConfigsResourceResult, I64)
+  get-describe-configs-resource-result ver buf p0 end =
+    case get-versioned-string ver 4 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-string ver 4 buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-bool buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 1 then get-i8 buf p3 end else Ok (-1, p3)) of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case get-bool buf p4 end of
+                      Err e -> Err e
+                      Ok (v4, p5) ->
+                        case (if ge-i16 ver 1 then get-versioned-array ver 4 (get-describe-configs-synonym ver) buf p5 end else Ok (empty-kafka-array, p5)) of
+                          Err e -> Err e
+                          Ok (v5, p6) ->
+                            case (if ge-i16 ver 3 then get-i8 buf p6 end else Ok (0, p6)) of
+                              Err e -> Err e
+                              Ok (v6, p7) ->
+                                case (if ge-i16 ver 3 then get-versioned-string ver 4 buf p7 end else Ok (null-kafka-string, p7)) of
+                                  Err e -> Err e
+                                  Ok (v7, p8) ->
+                                    case (if ge-i16 ver 4 then skip-tagged-fields buf p8 end else Ok p8) of
+                                      Err e -> Err e
+                                      Ok p-tags ->
+                                        Ok (DescribeConfigsResourceResult { name = v0, value = v1, read-only = v2, config-source = v3, is-sensitive = v4, synonyms = v5, config-type = v6, documentation = v7 }, p-tags)
+
+  record DescribeConfigsResult where
+    error-code :: I16
+    error-message :: KafkaString
+    resource-type :: I8
+    resource-name :: KafkaString
+    configs :: KafkaArray DescribeConfigsResourceResult
+
+  default-describe-configs-result :: DescribeConfigsResult
+  default-describe-configs-result = DescribeConfigsResult { error-code = 0, error-message = null-kafka-string, resource-type = 0, resource-name = mk-kafka-string "", configs = empty-kafka-array }
+
+  put-describe-configs-result :: I16 -> BytesBuilder %1 -> DescribeConfigsResult -> BytesBuilder
+  put-describe-configs-result ver bb0 msg =
+    let bb1 = put-i16-be bb0 msg.error-code in
+    let bb2 = (put-versioned-string ver 4) bb1 msg.error-message in
+    let bb3 = put-i8 bb2 msg.resource-type in
+    let bb4 = (put-versioned-string ver 4) bb3 msg.resource-name in
+    let bb5 = (put-versioned-array ver 4 (put-describe-configs-resource-result ver)) bb4 msg.configs in
+    if ge-i16 ver 4 then put-empty-tagged-fields bb5 else bb5
+
+  get-describe-configs-result :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeConfigsResult, I64)
+  get-describe-configs-result ver buf p0 end =
+    case get-i16-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-string ver 4 buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-i8 buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-versioned-string ver 4 buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case get-versioned-array ver 4 (get-describe-configs-resource-result ver) buf p4 end of
+                      Err e -> Err e
+                      Ok (v4, p5) ->
+                        case (if ge-i16 ver 4 then skip-tagged-fields buf p5 end else Ok p5) of
+                          Err e -> Err e
+                          Ok p-tags ->
+                            Ok (DescribeConfigsResult { error-code = v0, error-message = v1, resource-type = v2, resource-name = v3, configs = v4 }, p-tags)
+
+  record DescribeConfigsResponse where
+    throttle-time-ms :: I32
+    results :: KafkaArray DescribeConfigsResult
+
+  default-describe-configs-response :: DescribeConfigsResponse
+  default-describe-configs-response = DescribeConfigsResponse { throttle-time-ms = 0, results = empty-kafka-array }
+
+  put-describe-configs-response :: I16 -> BytesBuilder %1 -> DescribeConfigsResponse -> BytesBuilder
+  put-describe-configs-response ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+    let bb2 = (put-versioned-array ver 4 (put-describe-configs-result ver)) bb1 msg.results in
+    if ge-i16 ver 4 then put-empty-tagged-fields bb2 else bb2
+
+  get-describe-configs-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeConfigsResponse, I64)
+  get-describe-configs-response ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 4 (get-describe-configs-result ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 4 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (DescribeConfigsResponse { throttle-time-ms = v0, results = v1 }, p-tags)
+
+  describe-configs-response-min-version :: I16
+  describe-configs-response-min-version = 1
+
+  describe-configs-response-max-version :: I16
+  describe-configs-response-max-version = 4
+
+  describe-configs-response-meta :: MessageMeta
+  describe-configs-response-meta = MessageMeta { api-key = 32, min-version = 1, max-version = 4, flexible-version = Some 4 }
+
+  encode-describe-configs-response :: I16 -> DescribeConfigsResponse -> Result WireError Bytes
+  encode-describe-configs-response ver msg =
+    if ge-i16 ver 1 && le-i16 ver 4 then
+      Ok (run-wire-put-with (put-describe-configs-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "DescribeConfigsResponse" ver)
+
+  decode-describe-configs-response :: I16 -> Bytes -> Result WireError DescribeConfigsResponse
+  decode-describe-configs-response ver buf =
+    if ge-i16 ver 1 && le-i16 ver 4 then
+      run-wire-get (get-describe-configs-response ver) buf
+    else
+      Err (WireUnsupportedVersion "DescribeConfigsResponse" ver)
+
+  implicit instance KafkaMessage_DescribeConfigsResponse :: KafkaMessage DescribeConfigsResponse where
+    message-meta _ = describe-configs-response-meta
+
+  implicit instance WireCodec_DescribeConfigsResponse :: WireCodec DescribeConfigsResponse where
+    wire-encode ver msg = encode-describe-configs-response ver msg
+    wire-decode ver buf = decode-describe-configs-response ver buf

@@ -1,0 +1,84 @@
+-- | Auto-generated Kafka wire protocol module: AbortedTxn.
+-- Valid versions: 0 | Flexible versions: none
+module Kafka.Protocol.Generated.AbortedTxn where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export AbortedTxn, default-aborted-txn, put-aborted-txn, get-aborted-txn, encode-aborted-txn, decode-aborted-txn
+  export aborted-txn-meta, aborted-txn-min-version, aborted-txn-max-version
+
+  record AbortedTxn where
+    producer-id :: I64
+    first-offset :: I64
+    last-offset :: I64
+    last-stable-offset :: I64
+
+  default-aborted-txn :: AbortedTxn
+  default-aborted-txn = AbortedTxn { producer-id = 0, first-offset = 0, last-offset = 0, last-stable-offset = 0 }
+
+  put-aborted-txn :: I16 -> BytesBuilder %1 -> AbortedTxn -> BytesBuilder
+  put-aborted-txn ver bb0 msg =
+    let bb1 = put-i64-be bb0 msg.producer-id in
+    let bb2 = put-i64-be bb1 msg.first-offset in
+    let bb3 = put-i64-be bb2 msg.last-offset in
+    let bb4 = put-i64-be bb3 msg.last-stable-offset in
+    bb4
+
+  get-aborted-txn :: I16 -> Bytes -> I64 -> I64 -> Result WireError (AbortedTxn, I64)
+  get-aborted-txn ver buf p0 end =
+    case get-i64-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i64-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-i64-be buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-i64-be buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    Ok (AbortedTxn { producer-id = v0, first-offset = v1, last-offset = v2, last-stable-offset = v3 }, p4)
+
+  aborted-txn-min-version :: I16
+  aborted-txn-min-version = 0
+
+  aborted-txn-max-version :: I16
+  aborted-txn-max-version = 0
+
+  aborted-txn-meta :: MessageMeta
+  aborted-txn-meta = MessageMeta { api-key = -1, min-version = 0, max-version = 0, flexible-version = None }
+
+  encode-aborted-txn :: I16 -> AbortedTxn -> Result WireError Bytes
+  encode-aborted-txn ver msg =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      Ok (run-wire-put-with (put-aborted-txn ver) msg)
+    else
+      Err (WireUnsupportedVersion "AbortedTxn" ver)
+
+  decode-aborted-txn :: I16 -> Bytes -> Result WireError AbortedTxn
+  decode-aborted-txn ver buf =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      run-wire-get (get-aborted-txn ver) buf
+    else
+      Err (WireUnsupportedVersion "AbortedTxn" ver)
+
+  implicit instance KafkaMessage_AbortedTxn :: KafkaMessage AbortedTxn where
+    message-meta _ = aborted-txn-meta
+
+  implicit instance WireCodec_AbortedTxn :: WireCodec AbortedTxn where
+    wire-encode ver msg = encode-aborted-txn ver msg
+    wire-decode ver buf = decode-aborted-txn ver buf

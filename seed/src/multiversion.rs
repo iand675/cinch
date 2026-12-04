@@ -63,6 +63,10 @@ fn all_masks_refuted<'a>(mut masks: impl Iterator<Item = u64>, failed_tiers: &[u
 /// Apply Core-level Clone-Then-Inline multi-versioning to `program` when
 /// `profile.runtime_dispatch` is active on a native target.
 pub fn apply(program: &mut Program, profile: &TargetProfile) -> MultiversionReport {
+    apply_with_projection(program, profile, None)
+}
+
+pub(crate) fn apply_with_projection(program: &mut Program, profile: &TargetProfile, mut projection: Option<&mut crate::production_provenance::ProductionSourceProjection>) -> MultiversionReport {
     let mut report = MultiversionReport::default();
     if !profile.runtime_dispatch || profile.artifact != ArtifactProfile::Native {
         return report;
@@ -285,6 +289,7 @@ pub fn apply(program: &mut Program, profile: &TargetProfile) -> MultiversionRepo
                 // cross-feature inlining into baseline dispatchers.
                 hw_fn.hints.inline = Some(InlineHint::Inline);
                 hw_fn.hints.required_isa = mask;
+                if let Some(p) = projection.as_deref_mut() { p.copy_unit(&orig.id, &hw_fn); }
                 new_fns.push(hw_fn);
             }
             specialized_list.push((mask, hw_unit));
@@ -304,6 +309,7 @@ pub fn apply(program: &mut Program, profile: &TargetProfile) -> MultiversionRepo
             base_fn.id = GlobalId(base_unit.clone());
             base_fn.hints.inline = Some(InlineHint::Inline);
             base_fn.hints.required_isa = 0;
+            if let Some(p) = projection.as_deref_mut() { p.copy_unit(&orig.id, &base_fn); }
             new_fns.push(base_fn);
         }
 
@@ -321,6 +327,7 @@ pub fn apply(program: &mut Program, profile: &TargetProfile) -> MultiversionRepo
         if !program.prims.iter().any(|p| p.unit == check_unit) {
             let (check_plan, check_fn) = build_cpu_check_prim(&check_unit, mask);
             new_prims.push(check_plan);
+            if let Some(p) = projection.as_deref_mut() { p.unavailable(&check_fn); }
             new_fns.push(check_fn);
         }
         check_unit_for_mask.insert(mask, check_unit);
@@ -376,6 +383,7 @@ pub fn apply(program: &mut Program, profile: &TargetProfile) -> MultiversionRepo
                 }
                 None
             });
+            if let Some(p) = projection.as_deref_mut() { p.copy_unit(&orig_fn.id, &hw_fn); }
             new_fns.push(hw_fn);
         }
 
@@ -400,6 +408,7 @@ pub fn apply(program: &mut Program, profile: &TargetProfile) -> MultiversionRepo
             }
             None
         });
+        if let Some(p) = projection.as_deref_mut() { p.copy_unit(&orig_fn.id, &base_fn); }
         new_fns.push(base_fn);
 
         // Replace original function body with multi-tier runtime check chain
@@ -428,6 +437,7 @@ pub fn apply(program: &mut Program, profile: &TargetProfile) -> MultiversionRepo
 
         let orig_mut = &mut program.fns[idx];
         orig_mut.body = dispatch_body;
+        if let Some(p) = projection.as_deref_mut() { p.retain(orig_mut); }
         // Keep the entry dispatcher out of line if un-versioned callers invoke it
         // (multi-versioned callers already bypass it directly to `$mv_hw`/`$mv_base`).
         orig_mut.hints.multiversion = false;
@@ -476,6 +486,7 @@ fn build_cpu_check_prim(unit: &str, mask: u64) -> (PrimPlan, FnDef) {
         trusted: true,
         trust_id: String::new(),
         validation: "runtime-isa-check".to_string(),
+        guard_memory_free: false,
         receipts: Vec::new(),
     };
     let plan = PrimPlan {
@@ -706,5 +717,47 @@ fn rewrite_globals<F: Fn(&str) -> Option<String>>(e: &mut Core, f: &F) {
             }
         }
         _ => {}
+    }
+}
+
+
+#[cfg(test)]
+mod production_source_projection_tests {
+    use super::*;
+
+    #[test]
+    fn actual_multiversion_copies_keep_formals_locals_and_unavailable_isa_helpers() {
+        let (mut plan, primitive) = build_cpu_check_prim("Input.primitive", 1);
+        plan.runtime_variants.push(crate::core::RuntimePrimVariant {
+            body_index: 0, required_isa: 1, llvm_features: String::new(),
+        });
+        let id = GlobalId("Input.versioned".into());
+        let caller = FnDef {
+            id: id.clone(), params: vec!["value".into()],
+            body: Core::Let(LocalId(40), Class::Raw, Box::new(Core::Var(LocalId(0))),
+                Box::new(Core::App(Box::new(Core::Global(primitive.id.clone(), Vec::new())), vec![Core::Var(LocalId(40))]))),
+            prim: None, ctor: None, hints: FnHints { multiversion: true, ..Default::default() },
+            meta: FnMeta::default(), repr: UnitRepr { params: vec![Class::Raw], ..Default::default() },
+        };
+        let mut program = Program::from_functions(vec![primitive, caller]);
+        program.prims.push(plan);
+        let mut projection = crate::production_provenance::ProductionSourceProjection::from_input(&program);
+        let mut profile = TargetProfile::native();
+        profile.runtime_dispatch = true;
+        let report = apply_with_projection(&mut program, &profile, Some(&mut projection));
+        assert_eq!(report.cloned_functions, 1);
+        let copies: Vec<_> = program.fns.iter().filter(|f| f.id != id && projection.original_unit(&f.id) == Some(&id)).collect();
+        assert_eq!(copies.len(), 2);
+        for copy in copies {
+            assert_eq!(projection.source_parameter(&copy.id, 0).unwrap(), (&id, LocalId(0)));
+            assert_eq!(projection.source_local(&copy.id, LocalId(40)).unwrap(), (&id, LocalId(40)));
+            assert!(projection.source_parameter(&copy.id, 1).is_err());
+        }
+        assert_eq!(projection.source_parameter(&id, 0).unwrap(), (&id, LocalId(0)));
+        assert!(projection.source_local(&id, LocalId(40)).is_err(), "dispatcher did not keep the old body");
+        let check = GlobalId("__cinch.cpu_has_isa_1".into());
+        assert!(program.fns.iter().any(|f| f.id == check));
+        assert!(projection.original_unit(&check).is_none());
+        assert!(projection.source_parameter(&check, 0).is_err());
     }
 }

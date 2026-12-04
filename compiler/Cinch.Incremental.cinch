@@ -13,12 +13,11 @@
 --    Diffs the new `ProgramIndex` against the resident previous revision:
 --    - `PlanReuseIr`: no item changed (no-op / whitespace / comment edit) ->
 --      skip checking and IR emission completely.
---    - `PlanBodyOnly`: surface held and no total/proof-bearing body changed ->
---      recheck ONLY the dirty function bodies (in parallel when > 1) against
---      the resident module tables and reuse every unchanged `CoreDefinition`.
---    - `PlanFullRebuild`: surface or proof/stage changed (or prior edit
---      failed) -> fall back cleanly to the deterministic N-core parallel
---      full rebuild.
+--    - `PlanBodyOnly`: the interface held; check every body in one current
+--      successful checker lineage while reusing only unaffected emitted units.
+--      A CoreDefinition map cannot restore proof goals or intrinsic origins.
+--    - `PlanFullRebuild`: the interface, proof/stage, or previous success changed;
+--      check the current program and rebuild its emitted units.
 --
 -- 3. LINK (`UnitIrCache` in `Cinch.RuntimeIr`):
 --    Preserves per-unit emitted LLVM IR keyed by demand key across edits.
@@ -34,12 +33,8 @@ module Cinch.Incremental where
 
   import Algebra.Semigroup
   import Cinch.Ast
-  import Cinch.BodyContract (binding-name)
-  import Cinch.Check (CheckedProgram)
   import Cinch.Contracts (expr-references)
-  import Cinch.Core (CoreDefinition)
   import Cinch.Document
-  import Cinch.Infer (elaboration-bindings, elaboration-core, CheckedBinding, checked-body-binding)
   import Cinch.Interface (fnv-ordered-json)
   import Cinch.Parallel (CompileTuning, strategy-name)
   import Cinch.RuntimeIr (UnitIrCache, empty-unit-ir-cache)
@@ -54,6 +49,7 @@ module Cinch.Incremental where
   export ProgramIndex, index-resolved-program, index-body-count
   export IncrementalPlan, PlanReuseIr, PlanBodyOnly, PlanFullRebuild
   export IncrementalSession, empty-incremental-session, session-cached-body-count
+  export session-for-target
   export plan-incremental-build, record-incremental-success, invalidate-incremental-session
   export render-ready-event, render-plan-event, render-done-event, render-error-event, render-stats-event
 
@@ -175,6 +171,18 @@ module Cinch.Incremental where
           (JArr (JBool (bench-spec-ignored s))
             (JArr (case bench-spec-group s of Some g -> JStr g; None -> JNull)
               (JArr (str-list-json (bench-spec-tags s)) JArrEnd))))) JArrEnd))
+    DCompileFailAttr sp name cfspec ->
+      JArr (JStr "DCompileFailAttr") (JArr (JStr name) (JArr (case cfspec of
+        Err msg -> JArr (JStr "Err") (JArr (JStr msg) JArrEnd)
+        Ok s -> JArr (JStr "Ok") (JArr (case compile-fail-category s of Some c -> JStr c; None -> JNull)
+          (JArr (case compile-fail-expected s of Some m -> JStr m; None -> JNull) JArrEnd))) JArrEnd))
+    DMutateAttr sp name mspec ->
+      JArr (JStr "DMutateAttr") (JArr (JStr name) (JArr (case mspec of
+        Err msg -> JArr (JStr "Err") (JArr (JStr msg) JArrEnd)
+        Ok s -> JArr (JStr "Ok") (JArr (JStr (case mutate-attr-kind s of
+          MutateCheckKind -> "check"
+          MutateSkipKind -> "skip"
+          MutatePluginKind -> "mutator")) (JArr (str-list-json (mutate-attr-mutators s)) JArrEnd))) JArrEnd))
     DUnmodeled sp text -> JArr (JStr "DUnmodeled") (JArr (JStr text) JArrEnd)
     other -> JArr (JStr "DOther") JArrEnd
 
@@ -281,49 +289,38 @@ module Cinch.Incremental where
 
   data IncrementalPlan where
     PlanReuseIr :: ProgramIndex -> String -> Nat -> IncrementalPlan
-    PlanBodyOnly :: ProgramIndex -> List String -> HashMap String Nat -> HashMap String CoreDefinition -> Nat -> Nat -> IncrementalPlan
+    PlanBodyOnly :: ProgramIndex -> List String -> HashMap String Nat -> Nat -> Nat -> IncrementalPlan
     PlanFullRebuild :: ProgramIndex -> IncrementalPlan
 
   record IncrementalSession where
     revision :: Nat
     idx :: Option ProgramIndex
-    core :: HashMap String CoreDefinition
-    totals :: HashMap String Nat
     unit-cache :: UnitIrCache
     ir :: Option String
+    target-context :: Option String
 
   empty-incremental-session :: IncrementalSession
-  empty-incremental-session = IncrementalSession 0 None hash-map-empty hash-map-empty empty-unit-ir-cache None
+  empty-incremental-session = IncrementalSession 0 None empty-unit-ir-cache None None
 
   session-cached-body-count :: IncrementalSession -> Nat
   session-cached-body-count session = case session of
-    IncrementalSession rev idx core totals units ir -> case idx of
+    IncrementalSession rev idx units ir profile-key -> case idx of
       Some (ProgramIndex surface sensitive bodies names deps rev-deps) -> list-length names
       None -> 0
 
   invalidate-incremental-session :: IncrementalSession -> IncrementalSession
   invalidate-incremental-session session = case session of
-    IncrementalSession rev idx core totals units ir ->
-      IncrementalSession rev None hash-map-empty hash-map-empty empty-unit-ir-cache None
+    IncrementalSession rev idx units ir profile-key ->
+      IncrementalSession rev None empty-unit-ir-cache None profile-key
+  session-for-target :: String -> IncrementalSession -> IncrementalSession
+  session-for-target profile-key session = case session.target-context of
+    Some previous -> if previous == profile-key then session
+      else IncrementalSession (session.revision) None empty-unit-ir-cache None (Some profile-key)
+    None -> IncrementalSession (session.revision) None empty-unit-ir-cache None (Some profile-key)
 
-  index-core-defs :: List CoreDefinition -> HashMap String CoreDefinition -> HashMap String CoreDefinition
-  index-core-defs defs acc = case defs of
-    [] -> acc
-    d : rest -> index-core-defs rest (hash-map-insert (d.name) d acc)
-
-  collect-total-body-names :: List CheckedBinding -> HashMap String Nat -> HashMap String Nat
-  collect-total-body-names bindings acc = case bindings of
-    [] -> acc
-    b : rest -> case checked-body-binding b of
-      Some body -> collect-total-body-names rest (hash-map-insert (binding-name body) 1 acc)
-      None -> collect-total-body-names rest acc
-
-  record-incremental-success :: IncrementalSession -> ProgramIndex -> CheckedProgram -> UnitIrCache -> String -> IncrementalSession
-  record-incremental-success session idx checked units ir =
-    let typed = checked.elaboration in
-    let core-map = index-core-defs (elaboration-core typed) hash-map-empty in
-    let total-names = collect-total-body-names (elaboration-bindings typed) hash-map-empty in
-    IncrementalSession (session.revision + 1) (Some idx) core-map total-names units (Some ir)
+  record-incremental-success :: IncrementalSession -> ProgramIndex -> UnitIrCache -> String -> IncrementalSession
+  record-incremental-success session idx units ir =
+    IncrementalSession (session.revision + 1) (Some idx) units (Some ir) (session.target-context)
 
   find-dirty-bodies :: List String -> HashMap String String -> HashMap String String -> List String -> HashMap String Nat -> Nat -> (List String, HashMap String Nat, Nat, Nat)
   find-dirty-bodies names old-hashes new-hashes dirty-rev dirty-set reused = case names of
@@ -342,14 +339,6 @@ module Cinch.Incremental where
       Some present -> True
       None -> any-in-set rest table
 
-  build-reusable-core :: List String -> HashMap String Nat -> HashMap String CoreDefinition -> HashMap String CoreDefinition -> HashMap String CoreDefinition
-  build-reusable-core names dirty-set last-core acc = case names of
-    [] -> acc
-    name : rest -> case hash-map-lookup name dirty-set of
-      Some dirty -> build-reusable-core rest dirty-set last-core acc
-      None -> case hash-map-lookup name last-core of
-        Some def -> build-reusable-core rest dirty-set last-core (hash-map-insert name def acc)
-        None -> build-reusable-core rest dirty-set last-core acc
 
   mark-name-list :: List String -> HashMap String Nat -> HashMap String Nat
   mark-name-list names table = case names of
@@ -359,8 +348,8 @@ module Cinch.Incremental where
   -- Direct callers of an edited function may have inlined its small total
   -- primitive body during RuntimeIr lowering (`imported-total-body`).
   -- Invalidating 1-hop reverse-deps in the LINK unit cache keeps emitted IR
-  -- byte-identical to a fresh cold compile while INCR still rechecks only the
-  -- edited body itself.
+  -- byte-identical to a fresh cold compile. Body checking itself never reuses
+  -- an independently cached Core definition.
   expand-ir-dirty :: List String -> HashMap String (List String) -> HashMap String (List String) -> HashMap String Nat -> HashMap String Nat
   expand-ir-dirty dirty old-rev new-rev acc = case dirty of
     [] -> acc
@@ -373,7 +362,7 @@ module Cinch.Incremental where
   plan-incremental-build session resolved =
     let new-idx = index-resolved-program resolved in
     case session of
-      IncrementalSession rev old-opt last-core last-totals units last-ir -> case old-opt of
+      IncrementalSession rev old-opt units last-ir profile-key -> case old-opt of
         None -> PlanFullRebuild new-idx
         Some (ProgramIndex old-surface old-sens old-hashes old-names old-deps old-rev) ->
           case new-idx of
@@ -386,9 +375,8 @@ module Cinch.Incremental where
                       Some ir -> PlanReuseIr new-idx ir reused-n
                       None -> PlanFullRebuild new-idx)
                   else
-                    let reusable = build-reusable-core new-names dirty-set last-core hash-map-empty in
                     let ir-dirty = expand-ir-dirty dirty-list old-rev new-rev dirty-set in
-                    PlanBodyOnly new-idx dirty-list ir-dirty reusable dirty-n reused-n
+                    PlanBodyOnly new-idx dirty-list ir-dirty dirty-n reused-n
 
   -- ---------------------------------------------------------- STREAMING
 

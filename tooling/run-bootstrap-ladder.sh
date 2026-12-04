@@ -62,23 +62,7 @@ trap 'rm -rf "$dir"' EXIT
 
 # Every compiler module and every transitive stdlib dependency from seed/prelude.
 cp "$root"/compiler/*.cinch "$dir/"
-python3 -c '
-import sys
-from pathlib import Path
-sys.path.insert(0, str(Path(sys.argv[1]) / "tooling"))
-from stdlib_closure import resolve_stdlib_closure
-root = Path(sys.argv[1])
-dest = Path(sys.argv[2])
-files = {p.name: p.read_bytes() for p in dest.glob("*.cinch")}
-for m in ("Lex", "Scan", "Parse", "Json", "Builder", "StringBuilder", "Fnv"):
-    files[f"Text.{m}.cinch"] = (root / "seed/prelude/Text" / f"{m}.cinch").read_bytes()
-for m in ("Data.Array", "Data.Bytes.Word"):
-    files[f"{m}.cinch"] = (root / "seed/prelude" / f"{m.replace(\".\", \"/\")}.cinch").read_bytes()
-for name, data in resolve_stdlib_closure(root, files).items():
-    out = dest / name
-    if not out.exists():
-        out.write_bytes(data)
-' "$root" "$dir"
+"$root/tooling/bootstrap.sh" stdlib-closure "$dir"
 
 if [ "$#" -eq 0 ]; then
   # No program given: type-check every ladder module as a project. A module
@@ -112,9 +96,9 @@ if [ "$1" = "--all-programs" ]; then
     [ -f "$prog" ] || continue
     name="$(basename "$prog")"
     one="$(mktemp -d)"
-    for m in "${toolkit[@]}"; do cp "$seed/prelude/Text/$m.cinch" "$one/"; done
     cp "$root"/compiler/*.cinch "$one/"
     cp "$prog" "$one/$name"
+    "$root/tooling/bootstrap.sh" stdlib-closure "$one"
     err="$(mktemp)"
     if ! cargo run -q --manifest-path "$seed/Cargo.toml" --bin cinch -- build "$one/$name" -o "$one/program" 2>"$err"; then
       echo "run-bootstrap-ladder: DID NOT BUILD $name"
@@ -139,7 +123,7 @@ program="$1"
 shift
 [ -f "$program" ] || program="$root/compiler/$program"
 if [ ! -f "$program" ]; then
-  echo "run-bootstrap-ladder: no such program: $1" >&2
+  echo "run-bootstrap-ladder: no such program: $program" >&2
   exit 2
 fi
 name="$(basename "$program")"

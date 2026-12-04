@@ -1,0 +1,7 @@
+[package]
+name = "cinch-stdlib-bench"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+cinch-bootstrap = { path = "../cinch-bootstrap" }

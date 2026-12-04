@@ -1,10 +1,14 @@
--- | Effectful TLS 1.3 client and server connections over `Effect.Net` TCP sockets,
+-- | Effectful TLS 1.3 and safe-subset TLS 1.2 connections over `Effect.Net` TCP sockets,
 -- using operating-system entropy (`Effect.Random`) and the wall clock (`Effect.Clock`)
 -- for X.509 certificate validity checks.
 --
--- Wraps the pure RFC 8446 state machines from `Crypto.Tls` with buffered record framing,
--- full-buffer socket writes, automatic `KeyUpdate` replies, `NewSessionTicket` handling,
--- and graceful `close_notify` shutdown.
+-- Wraps the pure state machines from `Crypto.Tls` with buffered record framing,
+-- full-buffer socket writes, TLS 1.3 `KeyUpdate` replies, `NewSessionTicket` handling,
+-- and graceful `close_notify` shutdown. Pass `tls-config-client-default` for
+-- TLS 1.3 with TLS 1.2 fallback; `tls-config-server-default` allows TLS 1.3 only.
+-- Legacy operations without `-until` deliberately retain blocking socket I/O.
+-- Bounded operations use one absolute monotonic deadline for every TLS record,
+-- partial TCP operation, and automatic protocol reply; they never resolve DNS.
 module Effect.Tls where
 
   import Crypto.Tls
@@ -25,6 +29,8 @@ module Effect.Tls where
   export TlsConn
   export tls-dial, tls-client, tls-server, tls-accept
   export tls-read, tls-write, tls-key-update, tls-close, tls-connection-state
+  export tls-client-until, tls-read-until, tls-write-until
+  export tls-key-update-until, tls-close-until, tls-abort
 
   -- ---------------------------------------------------------------------
   -- Errors and connection handle.
@@ -53,6 +59,8 @@ module Effect.Tls where
     NetPermissionDenied -> "tls io: network permission denied"
     NetInvalidArgument -> "tls io: invalid network argument"
     NetIoError -> "tls io: network I/O error"
+    NetTimedOut -> "tls io: network deadline expired"
+    NetCancelled -> "tls io: network operation cancelled"
 
   -- | Active role-specific sans-I/O TLS 1.3 state machine.
   data TlsRole where
@@ -208,6 +216,70 @@ module Effect.Tls where
     if n <= limit then (buf, empty-bytes)
     else (slice buf 0 limit, slice buf limit n)
 
+  -- | Select cancellation-aware I/O or finite, cancellation-ignoring cleanup.
+  read-socket-until :: forall (r :: Region). using (io :: Io r) => Socket -> Nat -> I64 -> Bool ->{IO r, Cancel r} Result NetError Bytes
+  read-socket-until sock limit deadline honor-cancel =
+    if honor-cancel then net-read-until sock limit deadline
+    else net-read-deadline sock limit deadline
+
+  -- | Write with cancellation only when the owning operation permits it.
+  write-socket-until :: forall (r :: Region). using (io :: Io r) => Socket -> Bytes -> I64 -> Bool ->{IO r, Cancel r} Result NetError Nat
+  write-socket-until sock buf deadline honor-cancel =
+    if honor-cancel then net-write-until sock buf deadline
+    else net-write-deadline sock buf deadline
+
+  -- | Retain the same absolute budget even if the TCP implementation writes short.
+  write-all-socket-until :: forall (r :: Region). using (io :: Io r) => Socket -> Bytes -> Nat -> I64 -> Bool ->{IO r, Cancel r} Result TlsIoError Unit
+  write-all-socket-until sock buf pos deadline honor-cancel =
+    let total = bytes-len buf in
+    if pos >= total then Ok ()
+    else
+      let chunk = if pos == 0 then buf else slice buf pos total in
+      case write-socket-until sock chunk deadline honor-cancel of
+        Err ne -> Err (TlsIoNet ne)
+        Ok n ->
+          if n == 0 then Err (TlsIoNet NetIoError)
+          else write-all-socket-until sock buf (pos + n) deadline honor-cancel
+
+  -- | Feed the real client state machine, retaining one deadline for all flights.
+  drive-client-handshake-until :: forall (r :: Region). using (io :: Io r) => Socket -> TlsClient -> Bytes -> Bool -> I64 -> Bool ->{IO r, Cancel r} Result TlsIoError (TlsConn r)
+  drive-client-handshake-until sock cli pending eof deadline honor-cancel =
+    if tls-client-handshake-complete cli then
+      Ok (MkTlsConn sock (TlsRoleClient cli) pending eof)
+    else if eof then Err TlsIoUnexpectedEof
+    else case read-socket-until sock 16384 deadline honor-cancel of
+      Err ne -> Err (TlsIoNet ne)
+      Ok chunk ->
+        if bytes-len chunk == 0 then Err TlsIoUnexpectedEof
+        else case tls-client-feed cli chunk of
+          Err te -> Err (TlsIoProtocol te)
+          Ok out ->
+            let app = join2 pending (tls-out-data out) in
+            case write-all-socket-until sock (tls-out-wire out) 0 deadline honor-cancel of
+              Err we -> Err we
+              Ok _ -> drive-client-handshake-until sock (tls-out-state out) app (eof || tls-out-eof out) deadline honor-cancel
+
+  -- | Feed either real TLS role and bound all automatically generated replies.
+  tls-read-loop-until :: forall (r :: Region). using (io :: Io r) => Socket -> TlsRole -> Nat -> I64 -> Bool ->{IO r, Cancel r} Result TlsIoError (Bytes, TlsConn r)
+  tls-read-loop-until sock role max-bytes deadline honor-cancel =
+    case read-socket-until sock 16384 deadline honor-cancel of
+      Err ne -> Err (TlsIoNet ne)
+      Ok raw ->
+        if bytes-len raw == 0 then
+          Ok (empty-bytes, MkTlsConn sock role empty-bytes True)
+        else case feed-role role raw of
+          Err te -> Err (TlsIoProtocol te)
+          Ok (role2, wire-out, app-data, eof2) ->
+            -- Includes KeyUpdate and close_notify replies, not just application I/O.
+            case write-all-socket-until sock wire-out 0 deadline honor-cancel of
+              Err we -> Err we
+              Ok _ ->
+                if bytes-len app-data > 0 then
+                  case take-prefix app-data max-bytes of
+                    (chunk, rest) -> Ok (chunk, MkTlsConn sock role2 rest eof2)
+                else if eof2 then Ok (empty-bytes, MkTlsConn sock role2 empty-bytes True)
+                else tls-read-loop-until sock role2 max-bytes deadline honor-cancel
+
   -- ---------------------------------------------------------------------
   -- Public effectful TLS 1.3 client and server operations.
   -- ---------------------------------------------------------------------
@@ -322,6 +394,74 @@ module Effect.Tls where
         (Err e, _) -> Err e
         (_, Err ne) -> Err (TlsIoNet ne)
         (Ok _, Ok _) -> Ok ()
+
+  -- | Bounded client handshake on an already-connected socket. The caller owns
+  -- the socket on failure, as with `tls-client`; the config retains its original
+  -- server name for SNI and certificate verification, independent of TCP routing.
+  tls-client-until :: forall (r :: Region). using (io :: Io r) => Socket -> TlsConfig -> I64 -> Bool ->{IO r, Cancel r} Result TlsIoError (TlsConn r)
+  tls-client-until sock cfg deadline honor-cancel =
+    let cfg2 = populate-now cfg in
+    let entropy = random-bytes 64 in
+    case tls-client-start cfg2 entropy of
+      Err te -> Err (TlsIoProtocol te)
+      Ok (cli, ch-wire) ->
+        case write-all-socket-until sock ch-wire 0 deadline honor-cancel of
+          Err we -> Err we
+          Ok _ -> drive-client-handshake-until sock cli empty-bytes False deadline honor-cancel
+
+  -- | Read application data, retaining the deadline through partial records,
+  -- tickets, and automatic KeyUpdate replies. Buffered plaintext never waits.
+  tls-read-until :: forall (r :: Region). using (io :: Io r) => TlsConn r -> Nat -> I64 -> Bool ->{IO r, Cancel r} Result TlsIoError (Bytes, TlsConn r)
+  tls-read-until conn max-bytes deadline honor-cancel = case conn of
+    MkTlsConn sock role pending eof ->
+      if max-bytes == 0 then Ok (empty-bytes, conn)
+      else if bytes-len pending > 0 then
+        case take-prefix pending max-bytes of
+          (chunk, rest) -> Ok (chunk, MkTlsConn sock role rest eof)
+      else if eof then Ok (empty-bytes, conn)
+      else tls-read-loop-until sock role max-bytes deadline honor-cancel
+
+  -- | Encrypt with the real role state machine and bound every wire write.
+  -- After an error the stream may contain a partial record and must be aborted.
+  tls-write-until :: forall (r :: Region). using (io :: Io r) => TlsConn r -> Bytes -> I64 -> Bool ->{IO r, Cancel r} Result TlsIoError (Nat, TlsConn r)
+  tls-write-until conn payload deadline honor-cancel = case conn of
+    MkTlsConn sock role pending eof ->
+      case send-role role payload of
+        Err te -> Err (TlsIoProtocol te)
+        Ok (role2, wire) ->
+          case write-all-socket-until sock wire 0 deadline honor-cancel of
+            Err we -> Err we
+            Ok _ -> Ok (bytes-len payload, MkTlsConn sock role2 pending eof)
+
+  -- | Bound an explicitly initiated KeyUpdate with the same socket machinery.
+  tls-key-update-until :: forall (r :: Region). using (io :: Io r) => TlsConn r -> Bool -> I64 -> Bool ->{IO r, Cancel r} Result TlsIoError (TlsConn r)
+  tls-key-update-until conn request-update deadline honor-cancel = case conn of
+    MkTlsConn sock role pending eof ->
+      case key-update-role role request-update of
+        Err te -> Err (TlsIoProtocol te)
+        Ok (role2, wire) ->
+          case write-all-socket-until sock wire 0 deadline honor-cancel of
+            Err we -> Err we
+            Ok _ -> Ok (MkTlsConn sock role2 pending eof)
+
+  -- | Attempt close_notify within the deadline, then unconditionally hard-close,
+  -- including protocol failure, timeout, and cancellation. No peer reply is awaited.
+  tls-close-until :: forall (r :: Region). using (io :: Io r) => TlsConn r -> I64 -> Bool ->{IO r, Cancel r} Result TlsIoError Unit
+  tls-close-until conn deadline honor-cancel = case conn of
+    MkTlsConn sock role _ _ ->
+      let sent = (case close-role role of
+        Err te -> Err (TlsIoProtocol te)
+        Ok (_, wire) -> write-all-socket-until sock wire 0 deadline honor-cancel) in
+      let closed = net-close sock in
+      case (sent, closed) of
+        (Err e, _) -> Err e
+        (_, Err ne) -> Err (TlsIoNet ne)
+        (Ok _, Ok _) -> Ok ()
+
+  -- | Hard-close immediately without sending or waiting for TLS records.
+  tls-abort :: forall (r :: Region). using (io :: Io r) => TlsConn r ->{IO r} Result NetError Unit
+  tls-abort conn = case conn of
+    MkTlsConn sock _ _ _ -> net-close sock
 
   -- | Inspect the negotiated `TlsConnectionState` of an established `TlsConn`.
   tls-connection-state :: forall (r :: Region). TlsConn r -> TlsConnectionState

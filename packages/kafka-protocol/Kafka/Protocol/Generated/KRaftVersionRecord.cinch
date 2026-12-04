@@ -1,0 +1,77 @@
+-- | Auto-generated Kafka wire protocol module: KRaftVersionRecord.
+-- Valid versions: 0 | Flexible versions: 0+
+module Kafka.Protocol.Generated.KRaftVersionRecord where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export KRaftVersionRecord, default-k-raft-version-record, put-k-raft-version-record, get-k-raft-version-record, encode-k-raft-version-record, decode-k-raft-version-record
+  export k-raft-version-record-meta, k-raft-version-record-min-version, k-raft-version-record-max-version
+
+  record KRaftVersionRecord where
+    version :: I16
+    k-raft-version :: I16
+
+  default-k-raft-version-record :: KRaftVersionRecord
+  default-k-raft-version-record = KRaftVersionRecord { version = 0, k-raft-version = 0 }
+
+  put-k-raft-version-record :: I16 -> BytesBuilder %1 -> KRaftVersionRecord -> BytesBuilder
+  put-k-raft-version-record ver bb0 msg =
+    let bb1 = put-i16-be bb0 msg.version in
+    let bb2 = put-i16-be bb1 msg.k-raft-version in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-k-raft-version-record :: I16 -> Bytes -> I64 -> I64 -> Result WireError (KRaftVersionRecord, I64)
+  get-k-raft-version-record ver buf p0 end =
+    case get-i16-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i16-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (KRaftVersionRecord { version = v0, k-raft-version = v1 }, p-tags)
+
+  k-raft-version-record-min-version :: I16
+  k-raft-version-record-min-version = 0
+
+  k-raft-version-record-max-version :: I16
+  k-raft-version-record-max-version = 0
+
+  k-raft-version-record-meta :: MessageMeta
+  k-raft-version-record-meta = MessageMeta { api-key = -1, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+  encode-k-raft-version-record :: I16 -> KRaftVersionRecord -> Result WireError Bytes
+  encode-k-raft-version-record ver msg =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      Ok (run-wire-put-with (put-k-raft-version-record ver) msg)
+    else
+      Err (WireUnsupportedVersion "KRaftVersionRecord" ver)
+
+  decode-k-raft-version-record :: I16 -> Bytes -> Result WireError KRaftVersionRecord
+  decode-k-raft-version-record ver buf =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      run-wire-get (get-k-raft-version-record ver) buf
+    else
+      Err (WireUnsupportedVersion "KRaftVersionRecord" ver)
+
+  implicit instance KafkaMessage_KRaftVersionRecord :: KafkaMessage KRaftVersionRecord where
+    message-meta _ = k-raft-version-record-meta
+
+  implicit instance WireCodec_KRaftVersionRecord :: WireCodec KRaftVersionRecord where
+    wire-encode ver msg = encode-k-raft-version-record ver msg
+    wire-decode ver buf = decode-k-raft-version-record ver buf

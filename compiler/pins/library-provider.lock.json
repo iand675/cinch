@@ -1,9 +1,9 @@
 {
-  "commit": "1982c316cbb16a7fb802bc0443c3222a2c6ddfba",
-  "description": "ABI 10 packed provider with hotpatching, Watch, and fresh arbitrary-precision decimal formatting.",
-  "revision": "1982c316cbb16a7fb802bc0443c3222a2c6ddfba",
+  "commit": "14ffb91abd9c2795ada50c7cd84da521f444f252",
+  "description": "ABI 10 packed provider with Wave 0F recovery, Perf Rounds 1-2, PR #24-#28, algebraic constructors, sort-aware simp, and grindpoly SWAR/SoA/SIMD optimizations.",
+  "revision": "14ffb91abd9c2795ada50c7cd84da521f444f252",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "2a696b3f5b0572181f1e2408690739123902dde07df3919a73152c036a924aea",
-  "source_sha256": "2a696b3f5b0572181f1e2408690739123902dde07df3919a73152c036a924aea"
+  "source_hash": "1ffab7d30dde2c35921ef034d0d3c04ee0f23b7dc8293717782f9d4781f49491",
+  "source_sha256": "1ffab7d30dde2c35921ef034d0d3c04ee0f23b7dc8293717782f9d4781f49491"
 }

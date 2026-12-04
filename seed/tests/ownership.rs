@@ -73,6 +73,56 @@ module Main where
 }
 
 #[test]
+fn branch_local_linear_lambda_parameters_keep_their_lexical_scope() {
+    expect_ok(
+        "branch-local-linear-lambdas",
+        r#"
+module Main where
+  apply-once :: (Nat %1 -> Nat) -> Nat
+  apply-once action = action 7
+  choose :: Bool -> Nat
+  choose flag = if flag then 0 else apply-once (\bb -> bb)
+  choose-case :: Bool -> Nat
+  choose-case flag = case flag of
+    True -> 0
+    False -> apply-once (\bb -> bb)
+  choose-nested :: Bool -> Bool -> Nat
+  choose-nested flag inner = if flag then 0 else apply-once (\bb -> if inner then bb else bb)
+  main :: Int
+  main = if choose True == 0 && choose False == 7 && choose-case False == 7
+    && choose-nested False True == 7 && choose-nested False False == 7 then 0 else 1
+"#,
+        0,
+    );
+    expect_err(
+        "linear-lambda-still-needs-every-inner-path",
+        r#"
+module Main where
+  apply-once :: (Nat %1 -> Nat) -> Nat
+  apply-once action = action 7
+  choose :: Bool -> Bool -> Nat
+  choose flag inner = if flag then 0 else apply-once (\bb -> if inner then bb else 0)
+  main :: Int
+  main = 0
+"#,
+        &["multiplicity %1"],
+    );
+    expect_err(
+        "outer-linear-capture-still-needs-every-outer-path",
+        r#"
+module Main where
+  apply-once :: (Nat %1 -> Nat) -> Nat
+  apply-once action = action 7
+  choose :: Bool -> Nat %1 -> Nat
+  choose flag value = if flag then 0 else apply-once (\bb -> bb + value)
+  main :: Int
+  main = 0
+"#,
+        &["multiplicity %1"],
+    );
+}
+
+#[test]
 fn linear_double_use_is_rejected() {
     expect_err(
         "linear-double-use",

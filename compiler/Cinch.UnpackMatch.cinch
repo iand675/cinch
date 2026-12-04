@@ -3,11 +3,12 @@
 -- the successful arm, where ordinary let ownership and guard cleanup apply.
 module Cinch.UnpackMatch where
   import Cinch.Core
+  import Cinch.SourceEmission (SourceEmissionTrace, source-emission-unpack)
   import Cinch.Type
   import Text.Lex (Span)
   import Algebra.Semigroup
 
-  export lower-unpacked-patterns, needs-unpacked-patterns
+  export lower-unpacked-patterns, lower-unpacked-patterns-with-source, needs-unpacked-patterns
 
   data Plan where
     Plan :: Nat -> List (Span, Nat, String, CoreTerm) -> Plan
@@ -93,3 +94,15 @@ module Cinch.UnpackMatch where
   lower-unpacked-patterns used lookup patterns body next = case lower-patterns lookup patterns (Plan next []) of
     (ps, Plan end bindings) -> Some (ps, rebuild used bindings body)
     other -> None
+
+  -- The traced arm executes the same planner exactly once and retains its
+  -- actual fresh slot interval and logical reconstruction bindings.
+  lower-unpacked-patterns-with-source :: SourceEmissionTrace -> (Nat -> CoreTerm -> Bool) -> (String -> Option (List RecordSlot)) -> List CorePattern -> CoreTerm -> Nat -> Option (List CorePattern, CoreTerm, SourceEmissionTrace)
+  lower-unpacked-patterns-with-source trace used lookup patterns body next = case lower-patterns lookup patterns (Plan next []) of
+    (physical, Plan end bindings) -> let rebuilt = rebuild used bindings body in
+      Some (physical, rebuilt, source-emission-unpack patterns body physical rebuilt next end (unpack-source-bindings bindings) trace)
+    other -> None
+  unpack-source-bindings :: List (Span, Nat, String, CoreTerm) -> List (Nat, CoreTerm)
+  unpack-source-bindings bindings = case bindings of
+    [] -> []
+    (span, id, name, value) : rest -> (id, value) : unpack-source-bindings rest

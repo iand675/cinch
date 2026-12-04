@@ -1251,6 +1251,38 @@ module Crypto.Tls where
     if bytes-len salt == 0 then suite-hmac suite (bytes-new (suite-hash-len suite)) ikm
     else suite-hmac suite salt ikm
 
+  -- | Pack the RFC 8446 §7.1 `HkdfLabel` length-prefix header `(out_len, label_len, context_len)`
+  -- into a collision-free 32-bit framing descriptor.
+  tls-hkdf-label-header-u32 :: U16 -> U8 -> U8 -> U32
+  tls-hkdf-label-header-u32 out-len label-len ctx-len =
+    bit-or-u32
+      (wrapping-shl-u32 (u16-to-u32 out-len) 16)
+      (bit-or-u32 (wrapping-shl-u32 (u8-to-u32 label-len) 8) (u8-to-u32 ctx-len))
+
+  -- | Universally proved via `by bv_decide` (LRAT KernelCert) directly against
+  -- `tls-hkdf-label-header-u32` over all 2^64 framing-descriptor pairs.
+  -- This proves descriptor injectivity only: equal-length labels with
+  -- different byte contents require the full encoding's content proof.
+  proof tls-hkdf-label-header-injective ::
+    (l1 :: U16) -> (n1 :: U8) -> (c1 :: U8) ->
+    (l2 :: U16) -> (n2 :: U8) -> (c2 :: U8) ->
+    (h :: Eq (tls-hkdf-label-header-u32 l1 n1 c1) (tls-hkdf-label-header-u32 l2 n2 c2)) ->
+    Eq l1 l2 && Eq n1 n2 && Eq c1 c2
+  tls-hkdf-label-header-injective l1 n1 c1 l2 n2 c2 h = by bv_decide
+
+  -- | Encode the complete RFC 8446 HkdfLabel bytes, including both contents.
+  -- The caller supplies the full "tls13 " label and checks both U8 lengths.
+  #[inline(always)]
+  tls-hkdf-label-encode :: using (bytes-len full-label <= 255, bytes-len context <= 255) =>
+    (out-len :: U16) -> (full-label :: Bytes) -> (context :: Bytes) -> Bytes
+  tls-hkdf-label-encode out-len full-label context =
+    let hdr = tls-hkdf-label-header-u32 out-len (nat-u8 (bytes-len full-label)) (nat-u8 (bytes-len context)) in
+    let b0 = wrapping-u32-to-u8 (wrapping-shr-u32 hdr 24) in
+    let b1 = wrapping-u32-to-u8 (wrapping-shr-u32 hdr 16) in
+    let b2 = wrapping-u32-to-u8 (wrapping-shr-u32 hdr 8) in
+    let b3 = wrapping-u32-to-u8 hdr in
+    bytes-concat [bytes-from-u8s [b0, b1, b2], full-label, bytes-from-u8s [b3], context]
+
   -- | RFC 8446 section 7.1 `HKDF-Expand-Label(secret, label, context, length)`.
   tls-hkdf-expand-label :: TlsCipherSuite -> Bytes -> String -> Bytes -> Nat -> Result TlsError Bytes
   tls-hkdf-expand-label suite secret label context out-len =
@@ -1258,7 +1290,7 @@ module Crypto.Tls where
     if bytes-len full-label > 255 || bytes-len context > 255 || out-len > 65535 then
       Err (TlsProtocolError AlertInternalError "HKDF label or context exceeds RFC 8446 bounds")
     else
-      let info = bytes-concat [u16-be out-len, vec-u8 full-label, vec-u8 context] in
+      let info = tls-hkdf-label-encode (wrapping-i64-to-u16 (nat-to-i64 out-len)) full-label context in
       case hkdf-expand (suite-kdf-prf suite) secret info out-len of
         Ok out -> Ok out
         Err _ -> Err (TlsProtocolError AlertInternalError "HKDF-Expand failed")
@@ -1824,11 +1856,6 @@ module Crypto.Tls where
     PrivP256 _ -> [SigEcdsaSecp256r1Sha256]
     PrivRsa _ -> [SigRsaPssRsaeSha256, SigRsaPssRsaeSha384, SigRsaPssRsaeSha512, SigRsaPkcs1Sha256, SigRsaPkcs1Sha384, SigRsaPkcs1Sha512]
     PrivX25519 _ -> Nil
-
-  -- | Select the first signature scheme compatible with `priv` that also appears in `peer-offered`.
-  choose-signature-scheme :: PrivateKey -> List TlsSignatureScheme -> Option TlsSignatureScheme
-  choose-signature-scheme priv peer-offered =
-    first-matching-scheme (schemes-for-private-key priv) peer-offered
 
   -- | Select the first signature scheme compatible with `priv`, allowed by local `policy-schemes`, and offered by `peer-offered`.
   choose-signature-scheme-policy :: Bool -> PrivateKey -> List TlsSignatureScheme -> List TlsSignatureScheme -> Option TlsSignatureScheme
@@ -3341,7 +3368,7 @@ module Crypto.Tls where
       Some tc ->
         let chain = tls-certificate-chain tc in
         let priv = tls-certificate-key tc in
-        case choose-signature-scheme priv req-schemes of
+        case choose-signature-scheme-policy False priv (tls-config-signature-schemes cfg) req-schemes of
           None ->
             let empty-cert = build-certificate-msg req-ctx Nil in
             Ok (empty-cert, join2 tr-sf empty-cert)

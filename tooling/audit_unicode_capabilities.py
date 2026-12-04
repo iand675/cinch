@@ -5,7 +5,7 @@ import argparse
 import json
 from pathlib import Path
 import re
-from audit_stdlib_surface import declarations
+import subprocess
 ROOT=Path(__file__).resolve().parents[1]
 
 
@@ -49,7 +49,7 @@ def main() -> None:
     """Audit cumulative actual SDK declarations without editing the shared stdlib inventory."""
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--sdk',type=Path,default=Path('/tmp/cinch-go-current/go'));parser.add_argument('--output',type=Path,default=ROOT/'tooling/data/unicode-capabilities.json');args=parser.parse_args()
     if args.sdk.joinpath('VERSION').read_text().splitlines()[0]!='go1.27.4':raise ValueError('unexpected pinned SDK')
-    public=declarations(args.sdk);data=json.loads((ROOT/'tooling/data/unicode17-tables.json').read_text());packages=[]
+    public=json.loads(subprocess.check_output([str(ROOT/'tooling/cinch-tooling.sh'),'stdlib-declarations','--sdk',str(args.sdk)],text=True));data=json.loads((ROOT/'tooling/data/unicode17-tables.json').read_text());packages=[]
     for package in ['unicode','unicode/utf8']:
         rows=[]
         for declaration in public[package]:

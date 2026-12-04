@@ -41,8 +41,8 @@ Cinch supports two distinct object-linkage mechanisms so clients do not re-compi
 - Early cutoff: when a module's source changes without changing its `iface_hash`, downstream modules reuse their cached `.cinchif` and object artifacts without rechecking.
 - Persistent server mode (`--serve-ir` in `compiler/`, `cinch jit --native-stage --serve` in `seed/`) keeps decoded contracts and validated object metadata resident in memory across edit-save cycles.
 
-### Modular parallel compiler builds (`tooling/module_build.py`)
-For rapid iteration on the self-hosted compiler without running the full single-module bootstrap chain, `tooling/module_build.py` compiles the `compiler/*.cinch` module graph one module at a time in parallel against its imports' interfaces, caching per-module objects by content and discovering missing specialization roots automatically.
+### Modular parallel compiler builds (`tooling/module-build.sh`)
+For rapid iteration on the self-hosted compiler without running the full single-module bootstrap chain, `tooling/module-build.sh` compiles the `compiler/*.cinch` module graph one module at a time in parallel against its imports' interfaces, caching per-module objects by content and discovering missing specialization roots automatically. Its implementation is the std-only Rust `tools/cinch-tooling` crate, sharing packed interfaces and IR sharding with `cinch-bootstrap`.
 
 ### Deterministic IR sharding and PGO (`tooling/shard_ir.py`, `tooling/bootstrap.py`)
 Compiling a monolithic multi-hundred-megabyte LLVM `.ll` file sequentially in `clang` was the primary wall-time bottleneck of the bootstrap chain:
@@ -64,4 +64,4 @@ Key algorithmic improvements that brought self-compilation down by more than an 
 ### Remaining speed work
 - Native multi-core parallel checking inside the self-hosted compiler (`Bootstrap.Parallel`, `Bootstrap.Incremental`).
 - Eliminating remaining quadratic lookup and builder copies in `Bootstrap.Ir` and `Bootstrap.Driver`.
-- Keeping `tooling/profile_build.py` and `tooling/bench_compiler.py` as the reproducible measurement harnesses across `hello`, `graph`, `symbols`, and `self` workloads.
+- Keeping `tooling/profile-build.sh` and `tooling/bench-compiler.sh` as the reproducible measurement harnesses across `hello`, `graph`, `symbols`, and `self` workloads.

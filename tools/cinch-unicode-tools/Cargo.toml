@@ -1,0 +1,8 @@
+[package]
+name = "cinch-unicode-tools"
+version = "0.1.0"
+edition = "2021"
+description = "Unicode snapshot import, packed source generation and UTF-8 fixture consumers (Rust std only)"
+
+[dependencies]
+cinch-bootstrap = { path = "../cinch-bootstrap" }

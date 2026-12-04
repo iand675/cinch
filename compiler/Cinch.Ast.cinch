@@ -33,6 +33,7 @@ module Cinch.Ast where
   import Text.Lex (Span, span-start, span-end, span-line, span-col, LToken, Token, mk-ltoken, lt-span, lt-token, lt-virtual
     , TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TWord, TPunct, TAttr, TPrimFrag, TTickName, TTickType, TEOF)
   import Cinch.Document (Json, JArr, JArrEnd, JStr, JBool, JNull)
+  import Data.Bytes (bytes-get, bytes-len)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Data.String (string-from-bytes, string-to-bytes, empty-string)
   import Text.Show (nat-to-string)
@@ -426,6 +427,9 @@ module Cinch.Ast where
     EDefinitionName :: Span -> String -> String -> Expr
     ESyntaxReference :: Span -> String -> BindingSpelling -> Expr
     ESyntaxCaptureUnder :: Span -> String -> BindingSpelling -> Expr -> Expr
+    -- Compiler-only authenticated closed-code citation. No portable decoder
+    -- or surface parser can construct this node.
+    EClosedMutationQuote :: Span -> String -> Span -> Expr -> Expr
     EArgumentScope :: Span -> Expr -> Expr
     EMacroCall :: Span -> String -> List MacroToken -> Expr
     EForget :: Span -> TypeExpr -> Expr -> Expr
@@ -526,6 +530,7 @@ module Cinch.Ast where
     ETemplateScope s owner body -> s
     ESyntaxReference s key name -> s
     ESyntaxCaptureUnder s key name body -> s
+    EClosedMutationQuote s owner original operand -> s
     EArgumentScope s body -> s
     EMacroCall s path tokens -> s
     EUnmodeled s text -> s
@@ -760,6 +765,8 @@ module Cinch.Ast where
     DReprBuilder :: Span -> String -> List Pat -> Expr -> Decl
     DReprJustify :: Span -> String -> List Pat -> Expr -> Decl
     DReprSpecialize :: Span -> String -> List Pat -> Expr -> Option Expr -> Decl
+    DCompileFailAttr :: Span -> String -> Result String CompileFailSpec -> Decl
+    DMutateAttr :: Span -> String -> Result String MutateAttrSpec -> Decl
     DConditional :: Span -> List Expr -> Decl -> Decl
     DDecl :: Span -> Decl -> Decl -> Decl
     DDeclsEnd :: Span -> Decl
@@ -845,6 +852,33 @@ module Cinch.Ast where
   test-spec-tags :: TestSpec -> List String
   test-spec-tags s = case s of MkTestSpec k ig igr sf sfe tmo rt ser tags -> tags
 
+  -- Parsed metadata from #[compile_fail], #[compile_fail("msg")],
+  -- #[compile_fail(category)], and #[compile_fail(category, "msg")].
+  data CompileFailSpec where
+    MkCompileFailSpec :: Option String -> Option String -> CompileFailSpec
+
+  compile-fail-category :: CompileFailSpec -> Option String
+  compile-fail-category s = case s of MkCompileFailSpec cat msg -> cat
+
+  compile-fail-expected :: CompileFailSpec -> Option String
+  compile-fail-expected s = case s of MkCompileFailSpec cat msg -> msg
+
+  -- Parsed metadata from #[check_mutations], #[check_mutations(mutators = [...])],
+  -- #[skip_mutations], and #[mutator].
+  data MutateAttrKind where
+    MutateCheckKind :: MutateAttrKind
+    MutateSkipKind :: MutateAttrKind
+    MutatePluginKind :: MutateAttrKind
+
+  data MutateAttrSpec where
+    MkMutateAttrSpec :: MutateAttrKind -> List String -> MutateAttrSpec
+
+  mutate-attr-kind :: MutateAttrSpec -> MutateAttrKind
+  mutate-attr-kind s = case s of MkMutateAttrSpec k ms -> k
+
+  mutate-attr-mutators :: MutateAttrSpec -> List String
+  mutate-attr-mutators s = case s of MkMutateAttrSpec k ms -> ms
+
   decl-spine :: Span -> List Decl -> Decl
   decl-spine s ds = case ds of
     [] -> DDeclsEnd s
@@ -917,6 +951,8 @@ module Cinch.Ast where
     DReprBuilder s ctor pats rhs -> s
     DReprJustify s tgt pats pf -> s
     DReprSpecialize s tgt pats rhs jopt -> s
+    DCompileFailAttr s name cfspec -> s
+    DMutateAttr s name mspec -> s
     DUnmodeled s text -> s
 
   -- A declaration's name, where it has one a consumer registers.
@@ -960,6 +996,8 @@ module Cinch.Ast where
     DReprBuilder s ctor pats rhs -> None
     DReprJustify s tgt pats pf -> None
     DReprSpecialize s tgt pats rhs jopt -> None
+    DCompileFailAttr s name cfspec -> None
+    DMutateAttr s name mspec -> None
     DUnmodeled s text -> None
     DProof s body -> decl-name body
     DSpec s body -> decl-name body
@@ -1011,6 +1049,18 @@ module Cinch.Ast where
     (DBenchAttr sp name (Ok bspec)) : rest -> (sp, name, bspec) : (declaration-bench-attrs rest)
     other : rest -> declaration-bench-attrs rest
 
+  declaration-compile-fail-attrs :: List Decl -> List (Span, String, CompileFailSpec)
+  declaration-compile-fail-attrs ds = case ds of
+    [] -> []
+    (DCompileFailAttr sp name (Ok cfspec)) : rest -> (sp, name, cfspec) : (declaration-compile-fail-attrs rest)
+    other : rest -> declaration-compile-fail-attrs rest
+
+  declaration-mutate-attrs :: List Decl -> List (Span, String, MutateAttrSpec)
+  declaration-mutate-attrs ds = case ds of
+    [] -> []
+    (DMutateAttr sp name (Ok mspec)) : rest -> (sp, name, mspec) : (declaration-mutate-attrs rest)
+    other : rest -> declaration-mutate-attrs rest
+
   collect-test-decl-names :: List Decl -> HashMap String Bool -> HashMap String Bool
   collect-test-decl-names ds acc = case ds of
     [] -> acc
@@ -1048,6 +1098,8 @@ module Cinch.Ast where
       case d of
         DTestAttr sp name tspec -> more
         DBenchAttr sp name bspec -> more
+        DCompileFailAttr sp name cfspec -> more
+        DMutateAttr sp name mspec -> if is-test-decl-name names name then more else d : more
         DSig sp name ty -> if is-test-decl-name names name then more else d : more
         DFun sp name clauses -> if is-test-decl-name names name then more else d : more
         DData sp name params ctors -> if is-test-decl-name names name then more else d : more
@@ -1172,6 +1224,7 @@ module Cinch.Ast where
   expr-unmodeled-count :: Expr -> Nat
   expr-unmodeled-count e = case e of
     EVar s n -> 0
+    EClosedMutationQuote s owner original operand -> expr-unmodeled-count operand
     ECon s n args -> exprs-unmodeled (exprs-of args)
     EFamilyCon s fallback candidate args -> exprs-unmodeled (exprs-of args)
     ERecord s name fields -> expr-unmodeled-count fields
@@ -1320,6 +1373,8 @@ module Cinch.Ast where
     DReprBuilder s ctor pats rhs -> pats-unmodeled pats + expr-unmodeled-count rhs
     DReprJustify s tgt pats pf -> pats-unmodeled pats + expr-unmodeled-count pf
     DReprSpecialize s tgt pats rhs jopt -> pats-unmodeled pats + expr-unmodeled-count rhs + (case jopt of Some pf -> expr-unmodeled-count pf; None -> 0)
+    DCompileFailAttr s name cfspec -> 0
+    DMutateAttr s name mspec -> 0
     DUnmodeled s text -> 1
     DProof s body -> decl-unmodeled-count body
     DSpec s body -> decl-unmodeled-count body
@@ -1380,7 +1435,7 @@ module Cinch.Ast where
   law-unmodeled-count :: LawSyntax -> Nat
   law-unmodeled-count syntax = case syntax of
     LawForall parameters rest -> params-unmodeled parameters + law-unmodeled-count rest
-    LawUsing bounds rest -> bounds-unmodeled (type-bounds-of bounds) + law-unmodeled-count rest
+    LawUsing bounds rest -> type-unmodeled-count bounds + law-unmodeled-count rest
     LawArrow domain rest -> type-unmodeled-count domain + law-unmodeled-count rest
     LawEquation left right -> expr-unmodeled-count left + expr-unmodeled-count right
     LawProposition ty -> type-unmodeled-count ty
@@ -1522,6 +1577,9 @@ module Cinch.Ast where
     ETemplateScope sp owner body -> JArr (JStr "ETemplateScope") (JArr (JStr owner) (JArr (source-identity-expr body) JArrEnd))
     ESyntaxReference sp key name -> JArr (JStr "ESyntaxReference") (JArr (JStr key) (JArr (binding-name-identity name) JArrEnd))
     ESyntaxCaptureUnder sp key name body -> JArr (JStr "ESyntaxCaptureUnder") (JArr (JStr key) (JArr (binding-name-identity name) (JArr (source-identity-expr body) JArrEnd)))
+    -- Internal cache identity is complete, but the portable decoder has no
+    -- corresponding tag and cannot reconstruct this compiler authority.
+    EClosedMutationQuote sp owner original operand -> JArr (JStr "compiler-closed-mutation-quote") (JArr (JStr owner) (JArr (JStr (nat-to-string (span-start original))) (JArr (JStr (nat-to-string (span-end original))) (JArr (source-identity-expr operand) JArrEnd))))
     EArgumentScope sp body -> JArr (JStr "EArgumentScope") (JArr (source-identity-expr body) JArrEnd)
     EMacroCall part0 part1 part2 -> JArr (JStr "EMacroCall") (JArr (JStr part1) (JArr (source-identity-tokens part2) JArrEnd))
     ESplice part0 part1 -> JArr (JStr "ESplice") (JArr (source-identity-expr part1) JArrEnd)
@@ -1566,7 +1624,7 @@ module Cinch.Ast where
     LawForall parameters body ->
       JArr (JStr "LawForall") (JArr (source-law-parameters parameters) (JArr (source-law-document body) JArrEnd))
     LawUsing bounds body ->
-      JArr (JStr "LawUsing") (JArr (source-identity-type bounds) (JArr (source-law-document body) JArrEnd))
+      JArr (JStr "LawUsing") (JArr (source-law-bounds bounds) (JArr (source-law-document body) JArrEnd))
     LawArrow domain body -> (case domain of
       TBound sp name ty tail -> source-law-arrow (JStr name) ty body
       other -> source-law-arrow JNull domain body)
@@ -1577,6 +1635,13 @@ module Cinch.Ast where
   source-law-arrow :: Json -> TypeExpr -> LawSyntax -> Json
   source-law-arrow name domain body = JArr (JStr "LawArrow")
     (JArr name (JArr (source-identity-type domain) (JArr (source-law-document body) JArrEnd)))
+
+  source-law-bounds :: TypeExpr -> Json
+  source-law-bounds bounds = case bounds of
+    TBoundsEnd sp -> JArrEnd
+    TBound sp name ty rest ->
+      JArr (JArr (JStr name) (JArr (source-identity-type ty) JArrEnd)) (source-law-bounds rest)
+    other -> JNull
 
   source-law-parameters :: List TypeParam -> Json
   source-law-parameters parameters = case parameters of
@@ -1596,6 +1661,7 @@ module Cinch.Ast where
   default-global-tag tag =
     default-tag tag "EVar" || default-tag tag "ECon" || default-tag tag "PCon"
     || default-tag tag "EFamilyCon" || default-tag tag "PFamilyCon"
+    || default-tag tag "EBin" || default-tag tag "TInfix"
     || default-tag tag "ERecord" || default-tag tag "PRecord" || default-tag tag "TName"
 
   -- The interface body is syntax, never checked Core. Decode only the
@@ -1607,13 +1673,13 @@ module Cinch.Ast where
     [] -> False
     first : rest -> default-tag name first || default-bound name rest
   default-local :: String -> Bool
-  default-local name = case unpack name of
-    [] -> False
-    first : rest -> default-local-chars (first : rest)
-  default-local-chars :: List Char -> Bool
-  default-local-chars chars = case chars of
-    [] -> True
-    c : rest -> char-code c /= 46 && default-local-chars rest
+  default-local name =
+    let bs = string-to-bytes name in
+    bytes-len bs > 0 && default-local-bytes bs 0
+  default-local-bytes :: Bytes -> Nat -> Bool
+  default-local-bytes bs i =
+    if i < bytes-len bs then bytes-get bs i /= 46 && default-local-bytes bs (i + 1)
+    else True
   default-reference :: (String -> Option String) -> List String -> String -> Option String
   default-reference globals bound name = if default-bound name bound then Some name else globals name
 
@@ -1623,6 +1689,17 @@ module Cinch.Ast where
   default-vector-pair source candidate =
     (default-tag source "Data.Core.Nil" && default-tag candidate "b.Vec.Nil") ||
     (default-tag source "Data.Core.Cons" && default-tag candidate "b.Vec.Cons")
+
+  -- Both source resolution and portable syntax use the same list grammar.
+  -- Their caller supplies the actual canonical Data.Core constructor names.
+  lower-list-pattern :: Span -> String -> String -> Pat -> Pat
+  lower-list-pattern sp nil-name cons-name fields = case fields of
+    PArgsEnd at -> PCon sp nil-name (PArgsEnd sp)
+    PArg at first rest -> PCon sp cons-name (PArg at first (PArg at (lower-list-pattern sp nil-name cons-name rest) (PArgsEnd at)))
+    other -> PUnmodeled sp "invalid list pattern spine"
+  lower-cons-pattern :: Span -> String -> Pat -> Pat -> Pat
+  lower-cons-pattern sp cons-name head tail =
+    PCon sp cons-name (PArg (pat-span head) head (PArg (pat-span tail) tail (PArgsEnd sp)))
 
   default-pattern :: Span -> (String -> Option String) -> Json -> Option (Pat, List String)
   default-pattern sp globals syntax = case syntax of
@@ -1638,7 +1715,11 @@ module Cinch.Ast where
       else None
     JArr (JStr tag) (JArr body JArrEnd) -> case default-pattern sp globals body of
       Some (pattern, bound) -> if default-tag tag "PTuple" then Some (PTuple sp pattern, bound)
-        else if default-tag tag "PList" then Some (PList sp pattern, bound) else None
+        else if default-tag tag "PList" then
+          (case (globals "Data.Core.Nil", globals "Data.Core.Cons") of
+            (Some nil-name, Some cons-name) -> Some (lower-list-pattern sp nil-name cons-name pattern, bound)
+            other -> None)
+          else None
       None -> None
     JArr (JStr tag) (JArr (JStr name) (JArr (JStr candidate) (JArr fields JArrEnd))) | default-tag tag "PFamilyCon" && default-vector-pair name candidate ->
       (case (globals name, default-pattern sp globals fields) of
@@ -1651,14 +1732,18 @@ module Cinch.Ast where
           (case globals name of Some identity -> Some (PCon sp identity pattern, bound); None -> None)
         else None
       None -> None
+    JArr (JStr tag) (JArr pattern (JArr annotation JArrEnd)) | tag == "PAnn" ->
+      (case (default-pattern sp globals pattern, default-type sp globals annotation) of
+        (Some (body, bound), Some ty) -> Some (PAnn sp body ty, bound)
+        other -> None)
     JArr (JStr tag) (JArr first (JArr rest JArrEnd)) ->
       if default-tag tag "PArg" then
         (case (default-pattern sp globals first, default-pattern sp globals rest) of
           (Some (pattern, bound), Some (more, bindings)) -> Some (PArg sp pattern more, bound <> bindings)
           other -> None)
       else if default-tag tag "PCons" then
-        (case (default-pattern sp globals first, default-pattern sp globals rest) of
-          (Some (head, b1), Some (tail, b2)) -> Some (PCons sp head tail, b1 <> b2)
+        (case (globals "Data.Core.Cons", default-pattern sp globals first, default-pattern sp globals rest) of
+          (Some cons-name, Some (head, b1), Some (tail, b2)) -> Some (lower-cons-pattern sp cons-name head tail, b1 <> b2)
           other -> None)
       else None
     other -> None
@@ -1671,27 +1756,84 @@ module Cinch.Ast where
       other -> None
     other -> None
 
+  default-predicate-op :: String -> Bool
+  default-predicate-op op =
+    op == "==" || op == "/=" || op == "<" || op == "<=" || op == ">" || op == ">="
+      || op == "&&" || op == "||" || op == "+" || op == "-" || op == "*" || op == "/" || op == "%" || op == "^"
+  default-type-app :: Span -> TypeExpr -> TypeExpr -> TypeExpr
+  default-type-app sp head args = case (head, args) of
+    (TName _ op, TArg _ a (TArg _ b (TArgsEnd _))) | default-predicate-op op -> TInfix sp op a b
+    (TName _ "-", TArg _ a (TArgsEnd _)) -> TNegate sp a
+    other -> TApp sp head args
+
   default-type :: Span -> (String -> Option String) -> Json -> Option TypeExpr
   default-type sp globals syntax = case syntax of
-    JArr (JStr tag) JArrEnd -> if default-tag tag "TArgsEnd" then Some (TArgsEnd sp) else None
+    JArr (JStr tag) JArrEnd ->
+      if tag == "TArgsEnd" then Some (TArgsEnd sp)
+      else if tag == "TBoundsEnd" then Some (TBoundsEnd sp)
+      else if tag == "TQuantifiersEnd" then Some (TQuantifiersEnd sp)
+      else if tag == "TNoKind" then Some (TNoKind sp) else None
     JArr (JStr tag) (JArr (JStr name) JArrEnd) ->
-      if default-tag tag "TIndex" then Some (TIndex sp name)
-      else if default-tag tag "TName" then
-        (case globals name of
-          Some identity -> Some (TName sp identity)
-          None -> if default-local name then Some (TName sp name) else None)
+      if tag == "TIndex" then Some (TIndex sp name)
+      else if tag == "TStrLit" then Some (TStrLit sp name)
+      else if tag == "TName" then
+        (case globals name of Some identity -> Some (TName sp identity); None -> if default-local name then Some (TName sp name) else None)
       else None
-    JArr (JStr tag) (JArr left (JArr right JArrEnd)) | default-tag tag "TIndexLambda" -> case left of
-      JStr name | default-local name -> (case default-type sp (\symbol -> if default-tag symbol name then None else globals symbol) right of
-        Some body -> Some (TIndexLambda sp name body)
+    JArr (JStr tag) (JArr value JArrEnd) -> case default-type sp globals value of
+      Some body -> if tag == "TTuple" then Some (TTuple sp body)
+        else if tag == "TList" then Some (TList sp body)
+        else if tag == "TNegate" then Some (TNegate sp body) else None
+      None -> None
+    JArr (JStr tag) (JArr (JStr name) (JArr value JArrEnd)) | tag == "TUsageArrow" || tag == "TEvidenceField" || tag == "TIndexLambda" ->
+      (case default-type sp globals value of
+        Some body -> if tag == "TUsageArrow" then Some (TUsageArrow sp name body)
+          else if tag == "TEvidenceField" then Some (TEvidenceField sp name body)
+          else if default-local name then Some (TIndexLambda sp name body) else None
         None -> None)
-      other -> None
+    JArr (JStr tag) (JArr (JBool unpacked) (JArr value JArrEnd)) | tag == "TUnpackField" ->
+      (case default-type sp globals value of Some body -> Some (TUnpackField sp unpacked body); None -> None)
+    JArr (JStr tag) (JArr labels (JArr tail JArrEnd)) | tag == "TRow" ->
+      (case (default-type sp globals labels, tail) of
+        (Some fields, JNull) -> Some (TRow sp fields None)
+        (Some fields, JStr name) -> if default-local name then Some (TRow sp fields (Some name)) else None
+        other -> None)
     JArr (JStr tag) (JArr left (JArr right JArrEnd)) -> case (default-type sp globals left, default-type sp globals right) of
-      (Some first, Some second) -> if default-tag tag "TFun" then Some (TFun sp first second)
-        else if default-tag tag "TApp" then Some (TApp sp first second)
-        else if default-tag tag "TArg" then Some (TArg sp first second) else None
+      (Some first, Some second) -> if tag == "TFun" then Some (TFun sp first second)
+        else if tag == "TApp" then Some (default-type-app sp first second)
+        else if tag == "TArg" then Some (TArg sp first second)
+        else if tag == "TForall" then Some (TForall sp first second)
+        else if tag == "TUsing" then Some (TUsing sp first second)
+        else if tag == "TRefined" then Some (TRefined sp first second) else None
       other -> None
+    JArr (JStr tag) (JArr (JStr name) (JArr domain (JArr body JArrEnd))) ->
+      (case (default-type sp globals domain, default-type sp globals body) of
+        (Some first, Some second) -> if tag == "TBound" then Some (TBound sp name first second)
+          else if tag == "TSigma" && default-local name then Some (TSigma sp name first second)
+          else if tag == "TInfix" then (case globals name of Some identity -> Some (TInfix sp identity first second); None -> None)
+          else None
+        other -> None)
+    JArr (JStr tag) (JArr domain (JArr row (JArr result JArrEnd))) | tag == "TFunEff" ->
+      (case (default-type sp globals domain, default-type sp globals row, default-type sp globals result) of
+        (Some a, Some effects, Some b) -> Some (TFunEff sp a effects b)
+        other -> None)
+    JArr (JStr tag) (JArr (JStr name) (JArr (JBool flag) (JArr kind (JArr rest JArrEnd)))) | tag == "TQuantifier" && default-local name ->
+      (case (default-type sp globals kind, default-type sp globals rest) of
+        (Some annotation, Some more) -> Some (TQuantifier sp name flag annotation more)
+        other -> None)
     other -> None
+
+  -- Predicate syntax is not a first-class constructor or proof authority.
+  -- Only the actual b.decide application opens this grammar; ordinary
+  -- elaboration still checks its kernel contract and numeric proposition.
+  default-decision-argument :: Span -> (String -> Option String) -> List String -> Json -> Option Expr
+  default-decision-argument sp globals bound syntax = case syntax of
+    JArr (JStr "EApp") (JArr head (JArr input JArrEnd)) -> (case head of
+      JArr (JStr "ECon") (JArr (JStr "NonZero") (JArr (JArr (JStr "EArgsEnd") JArrEnd) JArrEnd)) ->
+        (case default-expression sp globals bound input of
+          Some value -> Some (EApp sp (ECon sp "NonZero" (EArgsEnd sp)) value)
+          None -> None)
+      other -> default-expression sp globals bound syntax)
+    other -> default-expression sp globals bound syntax
 
   default-expression :: Span -> (String -> Option String) -> List String -> Json -> Option Expr
   default-expression sp globals bound syntax = case syntax of
@@ -1699,15 +1841,19 @@ module Cinch.Ast where
       if default-tag tag "EUnit" then Some (EUnit sp)
       else if default-tag tag "EArgsEnd" then Some (EArgsEnd sp)
       else if default-tag tag "EAltsEnd" then Some (EAltsEnd sp)
+      else if tag == "ELocalEnd" then Some (ELocalEnd sp)
       else None
     JArr (JStr tag) (JArr (JStr value) JArrEnd) ->
       if default-tag tag "EVar" then
         (case default-reference globals bound value of Some name -> Some (EVar sp name); None -> None)
       else if default-tag tag "ELitInt" then Some (ELitInt sp value)
+      else if tag == "ELitFloat" then Some (ELitFloat sp value)
       else if default-tag tag "ELitStr" then Some (ELitStr sp value)
       else if default-tag tag "ELitSym" then Some (ELitSym sp value)
       else if default-tag tag "ELitChar" then Some (ELitChar sp value)
       else None
+    JArr (JStr tag) (JArr body (JArr (JStr label) JArrEnd)) | tag == "EProject" ->
+      (case default-expression sp globals bound body of Some value -> Some (EProject sp value label); None -> None)
     JArr (JStr tag) (JArr value JArrEnd) -> case default-expression sp globals bound value of
       Some body -> if default-tag tag "ETuple" then Some (ETuple sp body)
         else if default-tag tag "EList" then Some (EList sp body)
@@ -1719,9 +1865,9 @@ module Cinch.Ast where
       (case (globals name, default-expression sp globals bound fields) of
         (Some identity, Some args) -> Some (EFamilyCon sp identity candidate args)
         other -> None)
-    JArr (JStr tag) (JArr (JStr name) (JArr arguments JArrEnd)) -> if not (default-tag tag "ECon") then None else
+    JArr (JStr tag) (JArr (JStr name) (JArr arguments JArrEnd)) -> if tag /= "ECon" && tag /= "ERecord" then None else
       (case (globals name, default-expression sp globals bound arguments) of
-        (Some identity, Some args) -> Some (ECon sp identity args)
+        (Some identity, Some args) -> Some (if tag == "ECon" then ECon sp identity args else ERecord sp identity args)
         other -> None)
     JArr (JStr tag) (JArr first (JArr second JArrEnd)) ->
       if default-tag tag "ELam" then
@@ -1736,13 +1882,38 @@ module Cinch.Ast where
             Some body -> Some (ELet sp bindings body)
             None -> None)
           None -> None)
+      else if tag == "ELocalGroup" || tag == "ELetRec" then
+        (case default-local-names sp globals first of
+          Some names -> (case (default-local-declarations sp globals (names <> bound) first, default-expression sp globals (names <> bound) second) of
+            (Some bindings, Some body) -> Some (if tag == "ELocalGroup" then ELocalGroup sp bindings body else ELetRec sp bindings body)
+            other -> None)
+          None -> None)
+      else if tag == "EUsing" then
+        (case (default-type sp globals first, default-expression sp globals (default-using-names first <> bound) second) of
+          (Some requirements, Some body) -> Some (EUsing sp requirements body)
+          other -> None)
+      else if tag == "EForget" then
+        (case (default-type sp globals first, default-expression sp globals bound second) of
+          (Some atoms, Some body) -> Some (EForget sp atoms body)
+          other -> None)
+      else if tag == "EForall" then
+        (case (default-name-list first, default-expression sp globals bound second) of
+          (Some names, Some body) -> Some (EForall sp names body)
+          other -> None)
       else if default-tag tag "EAnn" then
         (case (default-expression sp globals bound first, default-type sp globals second) of
           (Some body, Some ty) -> Some (EAnn sp body ty)
           other -> None)
+      else if tag == "EApp" then
+        (case default-expression sp globals bound first of
+          Some head -> (case (case head of
+            EVar at "b.decide" -> default-decision-argument sp globals bound second
+            other -> default-expression sp globals bound second) of
+              Some input -> Some (EApp sp head input)
+              None -> None)
+          None -> None)
       else case (default-expression sp globals bound first, default-expression sp globals bound second) of
-        (Some a, Some b) -> if default-tag tag "EApp" then Some (EApp sp a b)
-          else if default-tag tag "ECase" then Some (ECase sp a b)
+        (Some a, Some b) -> if default-tag tag "ECase" then Some (ECase sp a b)
           else if default-tag tag "EArg" then Some (EArg sp a b)
           else if default-tag tag "EGuarded" then Some (EGuarded sp a b)
           else None
@@ -1754,6 +1925,10 @@ module Cinch.Ast where
             (Some body, Some rest) -> Some (EAlt sp pattern body rest)
             other -> None)
           None -> None)
+      else if tag == "ERecordField" then
+        (case (first, default-expression sp globals bound second, default-expression sp globals bound third) of
+          (JStr label, Some value, Some rest) -> Some (ERecordField sp label value rest)
+          other -> None)
       else if default-tag tag "EIf" then
         (case (default-expression sp globals bound first, default-expression sp globals bound second, default-expression sp globals bound third) of
           (Some test, Some yes, Some no) -> Some (EIf sp test yes no)
@@ -1763,6 +1938,45 @@ module Cinch.Ast where
           (JStr op, Some left, Some right) -> Some (EBin sp op left right)
           other -> None)
       else None
+    other -> None
+
+  default-name-list :: Json -> Option (List String)
+  default-name-list syntax = case syntax of
+    JArrEnd -> Some []
+    JArr (JStr name) rest -> if not (default-local name) then None else
+      (case default-name-list rest of Some names -> Some (name : names); None -> None)
+    other -> None
+  default-using-names :: Json -> List String
+  default-using-names syntax = case syntax of
+    JArr (JStr tag) (JArr (JStr name) (JArr ty (JArr rest JArrEnd))) | tag == "TBound" ->
+      (if name == "" then [] else [name]) <> default-using-names rest
+    other -> []
+  default-local-names :: Span -> (String -> Option String) -> Json -> Option (List String)
+  default-local-names sp globals syntax = case syntax of
+    JArr (JStr tag) JArrEnd | tag == "ELocalEnd" -> Some []
+    JArr (JStr tag) (JArr pattern (JArr value (JArr rest JArrEnd))) | tag == "ELocalStrict" ->
+      (case (default-pattern sp globals pattern, default-local-names sp globals rest) of
+        (Some (body, bound), Some names) -> Some (bound <> names)
+        other -> None)
+    JArr (JStr tag) (JArr (JStr name) (JArr value (JArr rest JArrEnd))) | tag == "ELocalMemo" || tag == "ELocalSignature" ->
+      if not (default-local name) then None else
+      (case default-local-names sp globals rest of Some names -> Some (name : names); None -> None)
+    other -> None
+  default-local-declarations :: Span -> (String -> Option String) -> List String -> Json -> Option Expr
+  default-local-declarations sp globals bound syntax = case syntax of
+    JArr (JStr tag) JArrEnd | tag == "ELocalEnd" -> Some (ELocalEnd sp)
+    JArr (JStr tag) (JArr pattern (JArr value (JArr rest JArrEnd))) | tag == "ELocalStrict" ->
+      (case (default-pattern sp globals pattern, default-expression sp globals bound value, default-local-declarations sp globals bound rest) of
+        (Some (pat, names), Some rhs, Some more) -> Some (ELocalStrict sp pat rhs more)
+        other -> None)
+    JArr (JStr tag) (JArr (JStr name) (JArr value (JArr rest JArrEnd))) | tag == "ELocalMemo" && default-local name ->
+      (case (default-expression sp globals bound value, default-local-declarations sp globals bound rest) of
+        (Some rhs, Some more) -> Some (ELocalMemo sp name rhs more)
+        other -> None)
+    JArr (JStr tag) (JArr (JStr name) (JArr annotation (JArr rest JArrEnd))) | tag == "ELocalSignature" && default-local name ->
+      (case (default-type sp globals annotation, default-local-declarations sp globals bound rest) of
+        (Some ty, Some more) -> Some (ELocalSignature sp name ty more)
+        other -> None)
     other -> None
 
   default-bindings :: Span -> (String -> Option String) -> List String -> Json -> Option (Expr, List String)
@@ -1787,6 +2001,12 @@ module Cinch.Ast where
             Some body -> Some (LawForall (first-param : more) body)
             None -> None)
           other -> None)
+      else if default-tag tag "LawUsing" then
+        (case decode-law-bounds sp globals first of
+          Some (bounds, names) -> (case decode-law-syntax sp globals (names <> locals) second of
+            Some body -> Some (LawUsing bounds body)
+            None -> None)
+          None -> None)
       else if default-tag tag "LawEquation" then
         (case (default-expression sp globals locals first, default-expression sp globals locals second) of
           (Some left, Some right) -> Some (LawEquation left right)
@@ -1805,6 +2025,18 @@ module Cinch.Ast where
               Some more -> Some (LawArrow ty more)
               None -> None)
             other -> None))
+    other -> None
+
+  decode-law-bounds :: Span -> (String -> Option String) -> Json -> Option (TypeExpr, List String)
+  decode-law-bounds sp globals syntax = case syntax of
+    JArrEnd -> Some (TBoundsEnd sp, [])
+    JArr (JArr (JStr name) (JArr annotation JArrEnd)) rest ->
+      if name /= "" && not (default-local name) then None else
+        (case (default-type sp globals annotation, decode-law-bounds sp globals rest) of
+          (Some ty, Some (more, names)) ->
+            if name /= "" && default-bound name names then None
+            else Some (TBound sp name ty more, if name == "" then names else name : names)
+          other -> None)
     other -> None
 
   decode-law-parameters :: Span -> (String -> Option String) -> Json -> Option (List TypeParam, List String)
@@ -1833,3 +2065,19 @@ module Cinch.Ast where
           None -> None)
         other -> None)
     other -> None
+
+  source-expression-children :: Expr -> List Expr
+  source-expression-children expression = case expression of
+    ECon sp n a -> [a]; EFamilyCon sp n c a -> [a]; ERecord sp n a -> [a]; ERecordField sp n a r -> [a, r]
+    EProject sp x n -> [x]; ETuple sp xs -> [xs]; EList sp xs -> [xs]; ERange sp xs -> [xs]; EMap sp xs -> [xs]
+    EApp sp f x -> [f, x]; EBin sp n a b -> [a, b]; ENeg sp x -> [x]; ELam sp ps b -> [b]
+    ELet sp bs b -> [bs, b]; ELetScope sp b -> [b]; ELocalGroup sp bs b -> [bs, b]; ELetRec sp bs b -> [bs, b]
+    ELocalStrict sp p v r -> [v, r]; ELocalMemo sp n v r -> [v, r]; ELocalSignature sp n ty r -> [r]
+    EIf sp c a b -> [c, a, b]; ECase sp x a -> [x, a]; EGuarded sp c b -> [c, b]; EAnn sp x ty -> [x]
+    EForall sp vs b -> [b]; EUsing sp ty b -> [b]; EBind sp n x -> [x]; EDoLet sp simple x -> [x]; EDo sp xs -> [xs]
+    EHandle sp b h -> [b, h]; EHandler sp ty cs -> [cs]; EHandlerClause sp n ps k b r -> [b, r]
+    ESupplied sp bs b -> [bs, b]; EWith sp bs b -> [bs, b]; EArg sp x r -> [x, r]; EBinding sp n x r -> [x, r]; EAlt sp p b r -> [b, r]
+    EForget sp ty x -> [x]; ETemplateScope sp n b -> [b]; EArgumentScope sp b -> [b]; ESyntaxCaptureUnder sp k n b -> [b]
+    EQuote sp body -> [body]; ESplice sp body -> [body]
+    -- Closed mutation quotations carry a citation, not a source child.
+    other -> []

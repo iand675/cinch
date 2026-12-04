@@ -36,7 +36,7 @@ These instructions apply to `website/`. This site has an established, user-selec
 | Docs code palettes and render-cache identity | `src/themes/syntax.mjs`, `astro.config.mjs`, `src/loaders/safelang-docs.ts` |
 | Interactive type illustration | `src/components/ContractConsole.astro` and its rules in `landing.css` |
 | Manual-style technical figure | `src/components/TechnicalFigure.astro` (tutorial), `src/components/AverageFigure.astro` (landing), `src/styles/technical-figure.css` |
-| Checked landing examples and recorded runs | `src/data/examples/*.cinch`, `src/data/examples/recordings.json`, `scripts/record-examples.py` |
+| Checked landing examples and recorded runs | `src/data/examples/*.cinch`, `src/data/examples/recordings.json`, `scripts/record-examples.mjs` |
 | Runnable code window | `src/components/RunnableSource.astro`, `.run-output` rules in `landing.css` |
 | Dev-only annotation toolbar (Agentation) | `src/components/FeedbackToolbar.astro`, `src/lib/feedback-toolbar.ts`; usage in `design/agent-feedback.md` |
 | Agent session (LLM section teletype) | `src/components/AgentLoop.astro`, `.agent-*` rules in `src/styles/language-tour.css` |
@@ -44,7 +44,7 @@ These instructions apply to `website/`. This site has an established, user-selec
 | Landing gadgets (bits, staging, fusion, SIMD, upgrade) | `src/components/LanguageTour.astro`, `src/components/LiveEvolution.astro`, rules in `src/styles/language-tour.css` |
 | Live-editable Game of Life | `src/components/LifeReload.astro`, `src/lib/life.ts` (Wasm board and runtime activation), `src/lib/life-compiler.worker.ts`, `src/data/examples/life.cinch`, `.life-*` rules in `language-tour.css` |
 | Docs content and route adaptation | `src/loaders/safelang-docs.ts`, `src/components/MarkdownContent.astro`, `astro.config.mjs` |
-| Registry-backed package catalogue | `src/lib/catalogue.ts`, `src/pages/packages/`, `src/components/catalogue/`, `scripts/verify-preview.py`, `scripts/verify-catalogue.mjs` |
+| Registry-backed package catalogue | `src/lib/catalogue.ts`, `src/pages/packages/`, `src/components/catalogue/`, `scripts/verify-preview.mjs`, `scripts/verify-catalogue.mjs` |
 | Nightly compiler releases and downloads | `src/lib/downloads.ts`, `src/pages/downloads/` |
 | Repository and source links | `src/lib/project.ts` |
 

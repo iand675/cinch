@@ -82,23 +82,24 @@ for entry in "${grammars[@]}"; do
   # previous commit from the local objects.
   rm -rf "$here/grammars/$name" "$here/grammars/$name.wasm"
 
-  python3 - "$manifest" "$name" "file://$dest" "$rev" <<'PY'
-import re
-import sys
-
-path, grammar, url, rev = sys.argv[1:5]
-text = open(path, encoding="utf-8").read()
-
-header = re.compile(r"(?ms)^\[grammars\." + re.escape(grammar) + r"\]$.*?(?=^\[|\Z)")
-match = header.search(text)
-if match is None:
-    sys.exit(f"sync-grammar: no [grammars.{grammar}] section in {path}")
-
-block = match.group(0)
-block = re.sub(r'(?m)^repository = ".*"$', f'repository = "{url}"', block, count=1)
-block = re.sub(r'(?m)^rev = ".*"$', f'rev = "{rev}"', block, count=1)
-open(path, "w", encoding="utf-8").write(text[: match.start()] + block + text[match.end() :])
-PY
+  updated="$(mktemp "$manifest.XXXXXX")"
+  if ! awk -v section="[grammars.$name]" -v url="file://$dest" -v rev="$rev" '
+    /^\[/ { active = ($0 == section); if (active) found++ }
+    active && /^repository = "/ { print "repository = \"" url "\""; repositories++; next }
+    active && /^rev = "/ { print "rev = \"" rev "\""; revisions++; next }
+    { print }
+    END {
+      if (found != 1 || repositories != 1 || revisions != 1) {
+        print "sync-grammar: expected one grammar section, repository, and revision" > "/dev/stderr"
+        exit 1
+      }
+    }
+  ' "$manifest" > "$updated"; then
+    rm -f "$updated"
+    exit 1
+  fi
+  cat "$updated" > "$manifest"
+  rm -f "$updated"
 
   echo "sync-grammar: $name repository at $dest"
   echo "sync-grammar: pinned $name $rev in $manifest"

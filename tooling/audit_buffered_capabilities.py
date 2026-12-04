@@ -6,7 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
-from audit_stdlib_surface import declarations
+import subprocess
 
 ROOT=Path(__file__).resolve().parents[1]
 READER={
@@ -106,7 +106,7 @@ def main() -> None:
     parser.add_argument('--output',type=Path,default=ROOT/'tooling/data/buffered-capabilities.json')
     args=parser.parse_args()
     if (args.sdk/'VERSION').read_text().splitlines()[0]!='go1.27.4':raise ValueError('unexpected reference SDK')
-    actual=declarations(args.sdk)['bufio']
+    actual=json.loads(subprocess.check_output([str(ROOT/'tooling/cinch-tooling.sh'),'stdlib-declarations','--sdk',str(args.sdk)],text=True))['bufio']
     if len(actual)!=80:raise ValueError('pinned declaration count changed')
     rows=[]
     for row in actual:

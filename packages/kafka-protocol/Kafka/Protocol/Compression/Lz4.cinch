@@ -1,0 +1,61 @@
+-- | Kafka RecordBatch v2 LZ4 Frame + Block compression delegating to stdlib
+-- `Text.Lz4` and `Text.XxHash`.
+module Kafka.Protocol.Compression.Lz4 where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.Machine
+  import Data.Nat
+  import Data.Result
+  import Text.Lz4
+  import Text.XxHash
+  import Kafka.Protocol.Compression.Types
+
+  export xxhash32, xxhash32-slice
+  export compress-lz4-block, decompress-lz4-block
+  export compress-lz4, decompress-lz4
+
+  slice-i64 :: Bytes -> I64 -> I64 -> Bytes
+  slice-i64 src start len =
+    if 0 <= start && 0 <= len then
+      let sn = nat-from-i64 start in
+      let ln = nat-from-i64 len in
+      let dst = bytes-new ln in
+      if sn + ln <= bytes-len src && ln <= bytes-len dst then
+        let _ = bytes-copy-range dst src 0 sn ln in dst
+      else dst
+    else bytes-new 0
+
+  xxhash32-slice :: Bytes -> I64 -> I64 -> U32 -> U32
+  xxhash32-slice bs start len seed =
+    xxh32-seeded seed (slice-i64 bs start len)
+
+  xxhash32 :: Bytes -> U32 -> U32
+  xxhash32 bs seed = xxh32-seeded seed bs
+
+  map-lz4-err :: Lz4Error -> CompressionError
+  map-lz4-err e = case e of
+    Lz4Truncated -> CompressionTruncated (lz4-error-message e)
+    Lz4OutputLimitExceeded -> CompressionOverflow (lz4-error-message e)
+    Lz4HeaderChecksumMismatch -> CompressionChecksumMismatch (lz4-error-message e)
+    Lz4BlockChecksumMismatch -> CompressionChecksumMismatch (lz4-error-message e)
+    Lz4ContentChecksumMismatch -> CompressionChecksumMismatch (lz4-error-message e)
+    _ -> CompressionCorruptData (lz4-error-message e)
+
+  compress-lz4-block :: Bytes -> Bytes
+  compress-lz4-block src = lz4-block-compress src
+
+  decompress-lz4-block :: Bytes -> Result CompressionError Bytes
+  decompress-lz4-block src =
+    case lz4-block-decompress src 67108864 of
+      Ok out -> Ok out
+      Err e -> Err (map-lz4-err e)
+
+  compress-lz4 :: Bytes -> Result CompressionError Bytes
+  compress-lz4 src = Ok (lz4-frame-compress src)
+
+  decompress-lz4 :: Bytes -> Result CompressionError Bytes
+  decompress-lz4 src =
+    case lz4-frame-decompress src of
+      Ok out -> Ok out
+      Err e -> Err (map-lz4-err e)

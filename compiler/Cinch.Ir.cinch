@@ -567,6 +567,8 @@ module Cinch.Ir where
     DUnrollHint s name hint -> []
     DTestAttr s name tspec -> []
     DBenchAttr s name bspec -> []
+    DCompileFailAttr s name cfspec -> []
+    DMutateAttr s name mspec -> []
     DContract s keyword name subject clauses -> []
     DMachine s name syntax -> []
     DRefines s concrete syntax -> []
@@ -792,6 +794,7 @@ module Cinch.Ir where
     EAlt s p body rest -> "alternative spine"
     EAltsEnd s -> "alternative spine end"
     EQuote s body -> "quotation"
+    EClosedMutationQuote s owner original operand -> "authenticated mutation quotation"
     ESplice s expression -> "quotation splice"
     ESyntaxNamed s home name fields -> "unresolved syntax constructor"
     EDefinitionName s home name -> "unresolved macro definition reference"

@@ -1,0 +1,77 @@
+-- | Auto-generated Kafka wire protocol module: EnvelopeResponse.
+-- API key: 58 | Valid versions: 0-1 | Flexible versions: 0+
+module Kafka.Protocol.Generated.EnvelopeResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export EnvelopeResponse, default-envelope-response, put-envelope-response, get-envelope-response, encode-envelope-response, decode-envelope-response
+  export envelope-response-meta, envelope-response-min-version, envelope-response-max-version
+
+  record EnvelopeResponse where
+    response-data :: KafkaBytes
+    error-code :: I16
+
+  default-envelope-response :: EnvelopeResponse
+  default-envelope-response = EnvelopeResponse { response-data = null-kafka-bytes, error-code = 0 }
+
+  put-envelope-response :: I16 -> BytesBuilder %1 -> EnvelopeResponse -> BytesBuilder
+  put-envelope-response ver bb0 msg =
+    let bb1 = (put-versioned-bytes ver 0) bb0 msg.response-data in
+    let bb2 = put-i16-be bb1 msg.error-code in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-envelope-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (EnvelopeResponse, I64)
+  get-envelope-response ver buf p0 end =
+    case get-versioned-bytes ver 0 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i16-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (EnvelopeResponse { response-data = v0, error-code = v1 }, p-tags)
+
+  envelope-response-min-version :: I16
+  envelope-response-min-version = 0
+
+  envelope-response-max-version :: I16
+  envelope-response-max-version = 1
+
+  envelope-response-meta :: MessageMeta
+  envelope-response-meta = MessageMeta { api-key = 58, min-version = 0, max-version = 1, flexible-version = Some 0 }
+
+  encode-envelope-response :: I16 -> EnvelopeResponse -> Result WireError Bytes
+  encode-envelope-response ver msg =
+    if ge-i16 ver 0 && le-i16 ver 1 then
+      Ok (run-wire-put-with (put-envelope-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "EnvelopeResponse" ver)
+
+  decode-envelope-response :: I16 -> Bytes -> Result WireError EnvelopeResponse
+  decode-envelope-response ver buf =
+    if ge-i16 ver 0 && le-i16 ver 1 then
+      run-wire-get (get-envelope-response ver) buf
+    else
+      Err (WireUnsupportedVersion "EnvelopeResponse" ver)
+
+  implicit instance KafkaMessage_EnvelopeResponse :: KafkaMessage EnvelopeResponse where
+    message-meta _ = envelope-response-meta
+
+  implicit instance WireCodec_EnvelopeResponse :: WireCodec EnvelopeResponse where
+    wire-encode ver msg = encode-envelope-response ver msg
+    wire-decode ver buf = decode-envelope-response ver buf

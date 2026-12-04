@@ -1,0 +1,19 @@
+//! Text.Zstd: full RFC 8878 Zstandard encoder and decoder (Raw/RLE/Compressed blocks,
+//! LZ77 + repeat offsets, 1-stream & 4-stream canonical Huffman, Treeless literals,
+//! Predefined/RLE/FSE_Compressed/Repeat FSE sequence tables, multi-frame, XXH64 checksum).
+mod common;
+
+#[test]
+fn zstd_rfc8878_roundtrip_huffman_fse_and_vectors() {
+    let dir = common::project(
+        "zstd_rfc8878",
+        &[
+            ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
+            ("Text.XxHash.cinch", include_str!("../prelude/Text/XxHash.cinch")),
+            ("Text.Zstd.cinch", include_str!("../prelude/Text/Zstd.cinch")),
+            ("Main.cinch", include_str!("fixtures/zstd-consumer.cinch")),
+        ],
+    );
+    assert_eq!(common::run(&dir, "Main.cinch"), 0);
+    common::cleanup(&dir);
+}

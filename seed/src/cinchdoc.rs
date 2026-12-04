@@ -28,7 +28,7 @@ const RESERVED: &[&str] = &[
     "module", "import", "export", "data", "record", "codata", "signature", "instance", "foreign",
     "where", "let", "letrec", "in", "case", "of", "if", "then", "else", "do", "type", "opaque",
     "forall", "sigma", "using", "as", "infix", "infixl", "infixr", "stage", "macro", "generate",
-    "rewrite", "upgrade", "law", "contract", "prim", "implicit",
+    "rewrite", "upgrade", "law", "contract", "prim", "proof", "implicit",
 ];
 
 fn known_tag(name: &str) -> bool {
@@ -100,7 +100,7 @@ static RE_CONTAINER: LazyLock<Regex> = LazyLock::new(|| {
         .unwrap()
 });
 static RE_OTHER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(stage|macro|generate|rewrite|upgrade|law|contract|prim)\s+([A-Za-z_][\w'-]*)")
+    Regex::new(r"^\s*(stage|macro|generate|rewrite|upgrade|law|contract|prim|proof)\s+([A-Za-z_][\w'-]*)")
         .unwrap()
 });
 static RE_SIGNATURE: LazyLock<Regex> =
@@ -1053,9 +1053,18 @@ fn scan_declarations(
             continue;
         }
         if let Some(capture) = RE_OTHER.captures(line) {
+            let kind = capture.get(1).unwrap().as_str();
+            let name = capture.get(2).unwrap().as_str();
+            if kind == "proof"
+                && nodes.iter().any(|node| {
+                    node.parent.is_none() && node.decl.kind == "proof" && node.decl.name == name
+                })
+            {
+                continue;
+            }
             add_decl(
                 &mut nodes, &mut by_line, &containers, module, interface,
-                capture.get(1).unwrap().as_str(), capture.get(2).unwrap().as_str(),
+                kind, name,
                 index, indent, line.trim(), &[],
             );
             continue;
@@ -1100,7 +1109,9 @@ fn scan_declarations(
                 let name = capture.get(1).unwrap().as_str();
                 if !RESERVED.contains(&name)
                     && !nodes.iter().any(|node| {
-                        node.parent.is_none() && node.decl.kind == "value" && node.decl.name == name
+                        node.parent.is_none()
+                            && matches!(node.decl.kind.as_str(), "value" | "proof")
+                            && node.decl.name == name
                     })
                 {
                     add_decl(

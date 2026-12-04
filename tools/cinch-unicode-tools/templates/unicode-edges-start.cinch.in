@@ -1,0 +1,22 @@
+-- | Independent numeric boundaries, exact case observations and custom rule validation.
+module Main where
+  import Data.Unicode.Kernel
+  import Data.Bool
+  import Data.Char
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+
+  -- | Keep reference inputs in the executable rather than constant-evaluating the corpus.
+  prim runtime-input :: U32 -> U32 where
+    llvm {
+      %value = or i32 %0, 0
+      ret i32 %value
+    }
+
+  -- | Fold a bounded fixture batch without a polymorphic container predicate.
+  all-checks :: List Bool -> Bool
+  all-checks values = case values of Nil -> True; Cons value rest -> value && all-checks rest
+

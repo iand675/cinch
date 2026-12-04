@@ -6,11 +6,11 @@ module Cinch.ExportNominal where
   import Cinch.Core (CoreData, CoreConstructor, core-data-name, core-data-params, core-data-constructors)
   import Cinch.ExportType (export-global, export-parameters)
   import Cinch.Usage (usage-fields-json)
-  import Cinch.Load (LoadedInterface, contract-nominals)
-  import Cinch.Nominal (kernel-type-name, interface-global, global-data-core-list)
+  import Cinch.Load (LoadedInterface, contract-nominals, nominal-owner)
+  import Cinch.Nominal (kernel-type-name, interface-global, global-data-core-list, nominal-entry-valid)
   import Cinch.Instance (CoreClass)
   import Cinch.Document
-  import Cinch.Ast (Decl, DRefine, DSig, DMethod, DFun, DData, DOpaque, DTypeFamily, DClass, DInstance, DForeign, decls-of, TypeExpr, TName, TIndex, TNegate, TInfix, TFun, TApp, TArg, TArgsEnd, TypeParam, decl-name, type-expr-span)
+  import Cinch.Ast (Decl, DRefine, DSig, DMethod, DFun, DData, DOpaque, DTypeFamily, DClass, DInstance, DForeign, DPrim, decls-of, TypeExpr, TName, TIndex, TNegate, TInfix, TFun, TApp, TArg, TArgsEnd, TypeParam, decl-name, type-expr-span)
   import Cinch.Contracts (declaration-references)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
 
@@ -133,6 +133,7 @@ module Cinch.ExportNominal where
     -- Executable identities are emitted as checked measure contracts by
     -- Export. Only their argument types can add nominal type dependencies.
     UIndexCall function args -> type-references args
+    UIndexStructural function actuals args -> combine (type-references actuals) (type-references args)
     UIndexConstructor name arrow input -> combine (type-references arrow) (type-references input)
     UIndexMath op a b -> combine (type-references a) (type-references b)
     UCompare relation a b -> combine (type-references a) (type-references b)
@@ -146,6 +147,8 @@ module Cinch.ExportNominal where
     UPropOrdered value -> type-references value
     UPropNotNaN value -> type-references value
     UPropFinite value -> type-references value
+    UPropPositive value -> type-references value
+    UPropNonNegative value -> type-references value
     URow labels -> type-references labels
     URowJoin a b -> combine (type-references a) (type-references b)
     UTuple fields -> type-references fields
@@ -173,10 +176,24 @@ module Cinch.ExportNominal where
   find-nominal-row name rows = case rows of
     [] -> None
     row : rest -> if name == text (field "identity" row) then Some row else find-nominal-row name rest
+  -- A transparent former can occur first in this export. Its defining header,
+  -- not an unrelated value's reference closure, owns the complete template.
+  defining-imported-refinement :: String -> Json -> Option Json
+  defining-imported-refinement name rows = case rows of
+    JArr row rest -> if name /= text (field "identity" row) then defining-imported-refinement name rest
+      else if text (field "kind" row) /= "refinement" then None else
+        let definition = JObj "identity" (field "identity" row) (JObj "kind" (field "kind" row) (JObj "params" (field "params" row) (JObj "parameters" (field "parameters" row) (JObj "constructors" JNull (JObj "refinement" (field "refinement" row) JObjEnd))))) in
+        if nominal-entry-valid definition then Some definition else None
+    other -> None
   imported-nominal :: String -> List LoadedInterface -> Option Json
   imported-nominal name interfaces = case interfaces of
     [] -> None
-    first : rest -> case find-nominal-row name (contract-nominals (first.doc)) of Some row -> Some row; None -> imported-nominal name rest
+    first : rest -> case find-nominal-row name (contract-nominals (first.doc)) of
+      Some row -> Some row
+      None -> if first.name /= nominal-owner name then imported-nominal name rest else
+        (case defining-imported-refinement name (field "types" (field "exports" (first.doc))) of
+          Some row -> Some row
+          None -> imported-nominal name rest)
   source-class-nominal :: String -> List CoreClass -> Result String Json
   source-class-nominal name classes = case classes of
     [] -> Err (string-concat "missing defining nominal contract: " name)
@@ -236,6 +253,14 @@ module Cinch.ExportNominal where
       (Ok a, Ok b) -> Ok (string-concat-all ["(", a, " -> ", b, ")"])
       (Err error, other) -> Err error
       (other, Err error) -> Err error)
+    -- Eq is the resolved kernel predicate form, not a nominal type's display
+    -- name. Its operands retain the checked binder/parameter scope and kinds;
+    -- the consumer replays the ordinary predicate conversion after parsing.
+    TApp sp (TName at "Eq") (TArg first left (TArg second right (TArgsEnd end))) ->
+      (case (template-text declarations locals left, template-text declarations locals right) of
+        (Ok a, Ok b) -> Ok (string-concat-all ["Eq ", a, " ", b])
+        (Err error, other) -> Err error
+        (other, Err error) -> Err error)
     TApp sp (TName at name) (TArg first ty (TArg second (TName fsp fname) (TArgsEnd end))) | (name == "OffsetOf") ->
       (case template-text declarations locals ty of
         Ok ttext -> Ok (string-concat-all ["(OffsetOf ", ttext, " ", fname, ")"])
@@ -446,6 +471,9 @@ module Cinch.ExportNominal where
   index-signature :: Decl -> Nat -> HashMap String (Nat, TypeExpr) -> HashMap String (Nat, TypeExpr)
   index-signature declaration position signatures = case declaration of
     DSig sp name ty -> case hash-map-lookup name signatures of
+      Some first -> signatures
+      None -> hash-map-insert name (position, ty) signatures
+    DPrim sp name ty spec-opt bodies -> case hash-map-lookup name signatures of
       Some first -> signatures
       None -> hash-map-insert name (position, ty) signatures
     other -> signatures

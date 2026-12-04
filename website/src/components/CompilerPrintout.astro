@@ -1,13 +1,13 @@
 ---
 // The compiler's own message for a rejected example, fed out on continuous
 // form paper below a code window. The message text is the recording from
-// scripts/record-examples.py, printed verbatim; the numbered callouts mark
+// scripts/record-examples.mjs, printed verbatim; the numbered callouts mark
 // the three remedies the message itself names.
 import recordings from '../data/examples/recordings.json';
 interface Props { file: string; source: string; legend: { title: string; text: string }[]; }
 const { file, source, legend } = Astro.props;
 const recording = (recordings as Record<string, { command: string; stderr: string; exit: number }>)[file];
-if (!recording || recording.exit === 0) throw new Error(`${file} needs a recorded rejection: run scripts/record-examples.py`);
+if (!recording || recording.exit === 0) throw new Error(`${file} needs a recorded rejection: run npm run examples:record`);
 const message = recording.stderr.replace(/^cinch:\s*/, '');
 const at = /^(\d+):(\d+):\s*/.exec(message);
 const line = at ? Number(at[1]) : 0;

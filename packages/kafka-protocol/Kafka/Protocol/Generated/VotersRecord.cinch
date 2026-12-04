@@ -1,0 +1,172 @@
+-- | Auto-generated Kafka wire protocol module: VotersRecord.
+-- Valid versions: 0 | Flexible versions: 0+
+module Kafka.Protocol.Generated.VotersRecord where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export Endpoint, default-endpoint, put-endpoint, get-endpoint, VotersRecordKRaftVersionFeature, default-voters-record-k-raft-version-feature
+  export put-voters-record-k-raft-version-feature, get-voters-record-k-raft-version-feature, VotersRecordVoter, default-voters-record-voter, put-voters-record-voter, get-voters-record-voter
+  export VotersRecord, default-voters-record, put-voters-record, get-voters-record, encode-voters-record, decode-voters-record
+  export voters-record-meta, voters-record-min-version, voters-record-max-version
+
+  record Endpoint where
+    name :: KafkaString
+    host :: KafkaString
+    port :: U16
+
+  default-endpoint :: Endpoint
+  default-endpoint = Endpoint { name = mk-kafka-string "", host = mk-kafka-string "", port = 0 }
+
+  put-endpoint :: I16 -> BytesBuilder %1 -> Endpoint -> BytesBuilder
+  put-endpoint ver bb0 msg =
+    let bb1 = (put-versioned-string ver 0) bb0 msg.name in
+    let bb2 = (put-versioned-string ver 0) bb1 msg.host in
+    let bb3 = put-u16-be bb2 msg.port in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb3 else bb3
+
+  get-endpoint :: I16 -> Bytes -> I64 -> I64 -> Result WireError (Endpoint, I64)
+  get-endpoint ver buf p0 end =
+    case get-versioned-string ver 0 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-string ver 0 buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-u16-be buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 0 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (Endpoint { name = v0, host = v1, port = v2 }, p-tags)
+
+  record VotersRecordKRaftVersionFeature where
+    min-supported-version :: I16
+    max-supported-version :: I16
+
+  default-voters-record-k-raft-version-feature :: VotersRecordKRaftVersionFeature
+  default-voters-record-k-raft-version-feature = VotersRecordKRaftVersionFeature { min-supported-version = 0, max-supported-version = 0 }
+
+  put-voters-record-k-raft-version-feature :: I16 -> BytesBuilder %1 -> VotersRecordKRaftVersionFeature -> BytesBuilder
+  put-voters-record-k-raft-version-feature ver bb0 msg =
+    let bb1 = put-i16-be bb0 msg.min-supported-version in
+    let bb2 = put-i16-be bb1 msg.max-supported-version in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-voters-record-k-raft-version-feature :: I16 -> Bytes -> I64 -> I64 -> Result WireError (VotersRecordKRaftVersionFeature, I64)
+  get-voters-record-k-raft-version-feature ver buf p0 end =
+    case get-i16-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-i16-be buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (VotersRecordKRaftVersionFeature { min-supported-version = v0, max-supported-version = v1 }, p-tags)
+
+  record VotersRecordVoter where
+    voter-id :: I32
+    voter-directory-id :: KafkaUuid
+    endpoints :: KafkaArray Endpoint
+    k-raft-version-feature :: VotersRecordKRaftVersionFeature
+
+  default-voters-record-voter :: VotersRecordVoter
+  default-voters-record-voter = VotersRecordVoter { voter-id = 0, voter-directory-id = null-uuid, endpoints = empty-kafka-array, k-raft-version-feature = default-voters-record-k-raft-version-feature }
+
+  put-voters-record-voter :: I16 -> BytesBuilder %1 -> VotersRecordVoter -> BytesBuilder
+  put-voters-record-voter ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.voter-id in
+    let bb2 = put-kafka-uuid bb1 msg.voter-directory-id in
+    let bb3 = (put-versioned-array ver 0 (put-endpoint ver)) bb2 msg.endpoints in
+    let bb4 = (put-voters-record-k-raft-version-feature ver) bb3 msg.k-raft-version-feature in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb4 else bb4
+
+  get-voters-record-voter :: I16 -> Bytes -> I64 -> I64 -> Result WireError (VotersRecordVoter, I64)
+  get-voters-record-voter ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-kafka-uuid buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-versioned-array ver 0 (get-endpoint ver) buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-voters-record-k-raft-version-feature ver buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case (if ge-i16 ver 0 then skip-tagged-fields buf p4 end else Ok p4) of
+                      Err e -> Err e
+                      Ok p-tags ->
+                        Ok (VotersRecordVoter { voter-id = v0, voter-directory-id = v1, endpoints = v2, k-raft-version-feature = v3 }, p-tags)
+
+  record VotersRecord where
+    version :: I16
+    voters :: KafkaArray VotersRecordVoter
+
+  default-voters-record :: VotersRecord
+  default-voters-record = VotersRecord { version = 0, voters = empty-kafka-array }
+
+  put-voters-record :: I16 -> BytesBuilder %1 -> VotersRecord -> BytesBuilder
+  put-voters-record ver bb0 msg =
+    let bb1 = put-i16-be bb0 msg.version in
+    let bb2 = (put-versioned-array ver 0 (put-voters-record-voter ver)) bb1 msg.voters in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-voters-record :: I16 -> Bytes -> I64 -> I64 -> Result WireError (VotersRecord, I64)
+  get-voters-record ver buf p0 end =
+    case get-i16-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 0 (get-voters-record-voter ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (VotersRecord { version = v0, voters = v1 }, p-tags)
+
+  voters-record-min-version :: I16
+  voters-record-min-version = 0
+
+  voters-record-max-version :: I16
+  voters-record-max-version = 0
+
+  voters-record-meta :: MessageMeta
+  voters-record-meta = MessageMeta { api-key = -1, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+  encode-voters-record :: I16 -> VotersRecord -> Result WireError Bytes
+  encode-voters-record ver msg =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      Ok (run-wire-put-with (put-voters-record ver) msg)
+    else
+      Err (WireUnsupportedVersion "VotersRecord" ver)
+
+  decode-voters-record :: I16 -> Bytes -> Result WireError VotersRecord
+  decode-voters-record ver buf =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      run-wire-get (get-voters-record ver) buf
+    else
+      Err (WireUnsupportedVersion "VotersRecord" ver)
+
+  implicit instance KafkaMessage_VotersRecord :: KafkaMessage VotersRecord where
+    message-meta _ = voters-record-meta
+
+  implicit instance WireCodec_VotersRecord :: WireCodec VotersRecord where
+    wire-encode ver msg = encode-voters-record ver msg
+    wire-decode ver buf = decode-voters-record ver buf

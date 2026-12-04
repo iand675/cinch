@@ -12,17 +12,21 @@
 -- afterwards.
 module Cinch.Expand where
   import Cinch.Ast
-  import Cinch.Parse (Ps, POk, PBad, Fix, parse-tree-term, parse-tree-value-fields)
+  import Cinch.Parse (Ps, POk, PBad, Fix, parse-tree-term, parse-tree-value-fields, macro-argument-groups)
   import Cinch.Report (Diagnostic)
   import Text.Lex (Span, span-start, LToken, Token, lt-span, lt-token, TPunct, TVar, TCon, TOp, TInt, TFloat, TWord, TTickName, TTickType)
   import Text.Show (nat-to-string)
-  import Data.String (empty-string, string-to-bytes)
+  import Data.String (empty-string, string-to-bytes, string-char-at)
   import Algebra.Semigroup
+  import Data.Char (is-ascii-upper, is-ascii-lower, is-ascii-digit)
+  import Data.List (list-length, foldr)
 
   export term-has-macro-call, decl-has-macro-call, clauses-have-macro-call
   export hygienic-term, closed-code-template
   export fill-splices, fill-splices-with, macro-name-argument, name-macro, value-macro, take-group
   export DeclarationProducer, QuotedDeclarations, ConstructDeclarations, declaration-spelling, declaration-macro, macro-parameters, template-of, syntax-template-of
+  export rename-quoted-declarations, rename-type-references
+  export hygienic-term-with, macro-argument-roles, pattern-names-of, walk-children, walk-one, walk-two
   export expand-error
 
   expand-error :: forall a. Span -> String -> Result (List Diagnostic) a
@@ -176,6 +180,247 @@ module Cinch.Expand where
       None -> None)
     other : rest -> declaration-template name ty rest
     [] -> None
+
+  -- Only members of this retained quotation may be renamed. The lexical
+  -- hygiene walk protects nested binders and skips caller-owned splices.
+  quoted-members :: Decl -> List String
+  quoted-members declaration = case declaration of
+    DDecl at first rest -> quoted-members first <> quoted-members rest
+    DData at name params members -> name : map (\entry -> case entry of (member, ty) -> member) members
+    DRecord at name params fields -> [name]
+    DCodata at name params fields -> name : map (\entry -> case entry of (member, ty) -> member) fields
+    DEffect at name params members -> name : map (\entry -> case entry of (member, ty) -> member) members
+    DProof at inner -> quoted-members inner
+    DSpec at inner -> quoted-members inner
+    DCorec at inner -> quoted-members inner
+    DConditional at conditions inner -> quoted-members inner
+    other -> case decl-name declaration of Some name -> [name]; None -> []
+
+  rename-quoted-declarations :: (String -> Option (List String)) -> List (String, Fix) -> Span -> String -> String -> Decl -> Result (List Diagnostic) Decl
+  rename-quoted-declarations roles fix site source replacement template =
+    let members = quoted-members template in
+    let constructor = \name -> case string-char-at name 0 of Some first -> is-ascii-upper first; None -> False in
+    let identifier = \name -> case unpack name of
+          first : rest -> (is-ascii-upper first || is-ascii-lower first || first == '_')
+            && foldr (\char valid -> (is-ascii-upper char || is-ascii-lower char || is-ascii-digit char || char == '_' || char == '-' || char == '\'') && valid) True rest
+          [] -> False in
+    if not (syntax-input source members) then expand-error site "a declaration rename requires an owned member of this quotation"
+    else if source /= replacement && syntax-input replacement members then expand-error site "a declaration rename collides with another member of this quotation"
+    else if not (identifier replacement) || constructor source /= constructor replacement then expand-error site "a declaration rename must preserve its constructor/value identifier kind"
+    else Ok (rename-quoted-member roles fix [(source, replacement), ("#declaration:" <> source, replacement)] template)
+
+  renamed-reference :: List (String, String) -> String -> String
+  renamed-reference names name = case lookup-rename name names of Some replacement -> replacement; None -> name
+  renamed-declaration :: List (String, String) -> String -> String
+  renamed-declaration names name = case lookup-rename ("#declaration:" <> name) names of Some replacement -> replacement; None -> name
+
+  shadow-parameters :: List TypeParam -> List (String, String) -> List (String, String)
+  shadow-parameters params names = case params of
+    [] -> names
+    param : rest -> shadow-parameters rest ((param.name, param.name) : names)
+
+  renamed-parameter :: List (String, String) -> TypeParam -> TypeParam
+  renamed-parameter names param = TypeParam (param.span) (param.name)
+    (case param.kind of None -> None; Some kind -> Some (rename-type-references names kind)) (param.is-implicit)
+
+  rename-type-references :: List (String, String) -> TypeExpr -> TypeExpr
+  rename-type-references names ty = let recur = rename-type-references names in case ty of
+    TName at name -> TName at (renamed-reference names name)
+    TIndex at name -> TIndex at (renamed-reference names name)
+    TNegate at value -> TNegate at (recur value)
+    TIndexLambda at name body -> TIndexLambda at name (rename-type-references ((name, name) : names) body)
+    TInfix at op first second -> TInfix at (renamed-reference names op) (recur first) (recur second)
+    TRefined at predicate carrier -> TRefined at (recur predicate) (recur carrier)
+    TApp at head args -> TApp at (recur head) (recur args)
+    TFun at domain result -> TFun at (recur domain) (recur result)
+    TFunEff at domain row result -> TFunEff at (recur domain) (recur row) (recur result)
+    TUsageArrow at usage arrow -> TUsageArrow at usage (recur arrow)
+    TRow at labels tail -> TRow at (recur labels) tail
+    TTuple at fields -> TTuple at (recur fields)
+    TList at element -> TList at (recur element)
+    TSigma at name domain body -> TSigma at name (recur domain) (rename-type-references ((name, name) : names) body)
+    TForall at binders body -> TForall at (recur binders) (rename-type-references (shadow-parameters (forall-params-of binders) names) body)
+    TQuantifier at name automatic kind rest -> TQuantifier at name automatic (recur kind) (rename-type-references ((name, name) : names) rest)
+    TUsing at bounds body -> TUsing at (recur bounds) (recur body)
+    TArg at first rest -> TArg at (recur first) (recur rest)
+    TBound at label bound rest -> TBound at label (recur bound) (recur rest)
+    TEvidenceField at label value -> TEvidenceField at label (recur value)
+    TUnpackField at unpacked value -> TUnpackField at unpacked (recur value)
+    other -> ty
+
+  rename-quoted-member :: (String -> Option (List String)) -> List (String, Fix) -> List (String, String) -> Decl -> Decl
+  rename-quoted-member roles fix names declaration =
+    let rename = renamed-declaration names in
+    let annotation = rename-type-references names in
+    let members = \params fields -> map (\entry -> case entry of
+          (name, ty) -> (rename name, rename-type-references (shadow-parameters params names) ty)) fields in
+    case declaration of
+      DDecl at first rest -> DDecl at (rename-quoted-member roles fix names first) (rename-quoted-member roles fix names rest)
+      DSig at name ty -> DSig at (rename name) (annotation ty)
+      DFun at name clauses -> DFun at (rename name) (map (\entry -> case entry of
+        (patterns, body) -> case hygiene roles fix (ELam (expr-span body) patterns body) names 0 of
+          (ELam site ps rhs, serial) -> (ps, rhs)
+          other -> (patterns, body)) clauses)
+      DData at name params fields -> DData at (rename name) (map (renamed-parameter names) params) (members params fields)
+      DRecord at name params fields -> DRecord at (rename name) (map (renamed-parameter names) params)
+        (map (\entry -> case entry of (field, ty) -> (field, rename-type-references (shadow-parameters params names) ty)) fields)
+      DCodata at name params fields -> DCodata at (rename name) (map (renamed-parameter names) params) (members params fields)
+      DEffect at name params fields -> DEffect at (rename name) (map (renamed-parameter names) params) (members params fields)
+      DOpaque at name params kind -> DOpaque at (rename name) (map (renamed-parameter names) params) (rename-type-references (shadow-parameters params names) kind)
+      DRefine at name params binder predicate -> DRefine at (rename name) (map (renamed-parameter names) params)
+        (renamed-parameter (shadow-parameters params names) binder)
+        (rename-type-references ((binder.name, binder.name) : shadow-parameters params names) predicate)
+      DProof at inner -> DProof at (rename-quoted-member roles fix names inner)
+      DSpec at inner -> DSpec at (rename-quoted-member roles fix names inner)
+      DCorec at inner -> DCorec at (rename-quoted-member roles fix names inner)
+      DConditional at conditions inner -> DConditional at conditions (rename-quoted-member roles fix names inner)
+      other -> declaration
+
+
+  walk-children :: forall s. (Expr -> s -> Result (List Diagnostic) (Expr, s)) -> Expr -> s -> Result (List Diagnostic) (Expr, s)
+  walk-children visit e state = case e of
+    ESplice s operand -> walk-one visit (ESplice s) operand state
+    EFamilyCon s fallback candidate args -> walk-one visit (EFamilyCon s fallback candidate) args state
+    ECon s name args -> walk-one visit (ECon s name) args state
+    ERecord s name fields -> walk-one visit (ERecord s name) fields state
+    EProject s value name -> walk-one visit (\x -> EProject s x name) value state
+    ETuple s xs -> walk-one visit (ETuple s) xs state
+    EList s xs -> walk-one visit (EList s) xs state
+    ERange s xs -> walk-one visit (ERange s) xs state
+    EMap s xs -> walk-one visit (EMap s) xs state
+    ENeg s x -> walk-one visit (ENeg s) x state
+    ELam s ps body -> walk-one visit (ELam s ps) body state
+    ELetScope s body -> walk-one visit (ELetScope s) body state
+    ELocalSignature s name ty rest -> walk-one visit (ELocalSignature s name ty) rest state
+    EForget s atoms x -> walk-one visit (\y -> EForget s atoms y) x state
+    EAnn s x ty -> walk-one visit (\y -> EAnn s y ty) x state
+    EForall s vs body -> walk-one visit (EForall s vs) body state
+    EUsing s bounds body -> walk-one visit (EUsing s bounds) body state
+    EBind s name rhs -> walk-one visit (EBind s name) rhs state
+    EDoLet s simple stmts -> walk-one visit (EDoLet s simple) stmts state
+    EDo s stmts -> walk-one visit (EDo s) stmts state
+    EHandler s label clauses -> walk-one visit (EHandler s label) clauses state
+    EQuote s body -> walk-one visit (EQuote s) body state
+    ESupplied s f a -> walk-two visit (\x y -> ESupplied s x y) f a state
+    EApp s f a -> walk-two visit (\x y -> EApp s x y) f a state
+    EBin s op l r -> walk-two visit (\x y -> EBin s op x y) l r state
+    ERecordField s label value rest -> walk-two visit (\x y -> ERecordField s label x y) value rest state
+    ELocalStrict s p value rest -> walk-two visit (\x y -> ELocalStrict s p x y) value rest state
+    ELocalMemo s name value rest -> walk-two visit (\x y -> ELocalMemo s name x y) value rest state
+    EGuarded s guard body -> walk-two visit (\x y -> EGuarded s x y) guard body state
+    EHandle s body h -> walk-two visit (\x y -> EHandle s x y) body h state
+    EHandlerClause s name pats continuation body rest -> walk-two visit (\x y -> EHandlerClause s name pats continuation x y) body rest state
+    EWith s bs body -> walk-two visit (\x y -> EWith s x y) bs body state
+    EWithRepr s ty inst body -> walk-one visit (\b -> EWithRepr s ty inst b) body state
+    EArg s x rest -> walk-two visit (\x y -> EArg s x y) x rest state
+    EBinding s name rhs rest -> walk-two visit (\x y -> EBinding s name x y) rhs rest state
+    EAlt s p body rest -> walk-two visit (\x y -> EAlt s p x y) body rest state
+    ECase s scrut alts -> walk-two visit (\x y -> ECase s x y) scrut alts state
+    ELocalGroup s bs body -> walk-two visit (\x y -> ELocalGroup s x y) bs body state
+    ELetRec s bs body -> walk-two visit (\x y -> ELetRec s x y) bs body state
+    ELet s bs body -> walk-two visit (\x y -> ELet s x y) bs body state
+    EIf s c t f -> case visit c state of
+      Err errors -> Err errors
+      Ok (expanded-c, a) -> case visit t a of
+        Err errors -> Err errors
+        Ok (expanded-t, b) -> case visit f b of
+          Err errors -> Err errors
+          Ok (expanded-f, after) -> Ok (EIf s expanded-c expanded-t expanded-f, after)
+    other -> Ok (e, state)
+
+  walk-one :: forall s. (Expr -> s -> Result (List Diagnostic) (Expr, s)) -> (Expr -> Expr) -> Expr -> s -> Result (List Diagnostic) (Expr, s)
+  walk-one visit build first state = case visit first state of
+    Err errors -> Err errors
+    Ok (expanded, next) -> Ok (build expanded, next)
+
+  walk-two :: forall s. (Expr -> s -> Result (List Diagnostic) (Expr, s)) -> (Expr -> Expr -> Expr) -> Expr -> Expr -> s -> Result (List Diagnostic) (Expr, s)
+  walk-two visit build first second state = case visit first state of
+    Err errors -> Err errors
+    Ok (left, next) -> walk-one visit (build left) second next
+  -- Macro argument sorts come from the actual declared signature.
+  macro-argument-roles :: String -> List Decl -> Option (List String)
+  macro-argument-roles name declarations = case macro-signature name declarations of
+    Some ty -> Some (macro-arrow-roles ty)
+    None -> None
+  macro-arrow-roles :: TypeExpr -> List String
+  macro-arrow-roles ty = case ty of
+    TForall at binders body -> macro-arrow-roles body
+    TFun at (TName site sort) result -> sort : macro-arrow-roles result
+    TFun at domain result -> "Other" : macro-arrow-roles result
+    other -> []
+
+  hygienic-term-with :: (String -> Option (List String)) -> List (String, Fix) -> Expr -> Nat -> (Expr, Nat)
+  hygienic-term-with roles fix e serial = hygiene roles fix e [] serial
+
+  -- Syntax operands use the existing token-tree parser and lexical hygiene
+  -- walk. Project only actual AST name positions back to the original tokens:
+  -- Name operands, quoted symbols, strings and record labels keep their spans
+  -- and spellings rather than undergoing textual substitution.
+  hygiene-macro-call :: (String -> Option (List String)) -> List (String, Fix) -> Span -> String -> List MacroToken -> List (String, String) -> Nat -> (Expr, Nat)
+  hygiene-macro-call roles fix site path tokens names serial = case roles path of
+    None -> (EMacroCall site path tokens, serial)
+    Some sorts -> let groups = macro-argument-groups (thaw-macro-tokens tokens) (list-length sorts) in
+      case hygiene-arguments roles fix sorts groups names serial of
+        (changes, after) -> (EMacroCall site path (map (hygiene-source-token changes) tokens), after)
+
+  hygiene-arguments :: (String -> Option (List String)) -> List (String, Fix) -> List String -> List (List LToken) -> List (String, String) -> Nat -> (List (Nat, String), Nat)
+  hygiene-arguments roles fix sorts groups names serial = case (sorts, groups) of
+    ("Syntax" : rest, tokens : more) -> (case parse-group-term tokens fix of
+      Ok expression -> case hygiene roles fix expression names serial of
+        (renamed, after) -> case hygiene-spellings renamed [] of
+          Ok (term, changes) -> case hygiene-arguments roles fix rest more names after of
+            (tail, done) -> (changes <> tail, done)
+          Err errors -> hygiene-arguments roles fix rest more names after
+      Err errors -> hygiene-arguments roles fix rest more names serial)
+    (sort : rest, tokens : more) -> hygiene-arguments roles fix rest more names serial
+    other -> ([], serial)
+
+  hygiene-source-token :: List (Nat, String) -> MacroToken -> MacroToken
+  hygiene-source-token changes (MacroToken site virtual token) =
+    let replacement = spelling-at (span-start site) changes in
+    MacroToken site virtual (case (token, replacement) of
+      (MVar old, Some name) -> MVar name
+      (MCon old, Some name) -> MCon name
+      (MOp old, Some name) -> MOp name
+      other -> token)
+  spelling-at :: Nat -> List (Nat, String) -> Option String
+  spelling-at position changes = case changes of
+    [] -> None
+    (at, name) : rest -> if position == at then Some name else spelling-at position rest
+
+  pattern-spellings :: Pat -> List (Nat, String) -> List (Nat, String)
+  pattern-spellings pattern changes = case pattern of
+    PVar at name -> (span-start at, name) : changes
+    PAs at name inner -> pattern-spellings inner ((span-start at, name) : changes)
+    PCon at name args -> pattern-spellings args ((span-start at, name) : changes)
+    PFamilyCon at fallback candidate args -> pattern-spellings args ((span-start at, fallback) : changes)
+    PRecord at name fields -> pattern-spellings fields ((span-start at, name) : changes)
+    PRecordField at label value rest -> pattern-spellings rest (pattern-spellings value changes)
+    PTuple at fields -> pattern-spellings fields changes
+    PList at fields -> pattern-spellings fields changes
+    PCons at first rest -> pattern-spellings rest (pattern-spellings first changes)
+    PAnn at inner ty -> pattern-spellings inner changes
+    PArg at first rest -> pattern-spellings rest (pattern-spellings first changes)
+    other -> changes
+
+  hygiene-spellings :: Expr -> List (Nat, String) -> Result (List Diagnostic) (Expr, List (Nat, String))
+  hygiene-spellings term changes =
+    let found = case term of
+          EVar at name -> (span-start at, name) : changes
+          ECon at name args -> (span-start at, name) : changes
+          ERecord at name fields -> (span-start at, name) : changes
+          EBinding at name rhs rest -> (span-start at, name) : changes
+          ELocalMemo at name rhs rest -> (span-start at, name) : changes
+          ELocalSignature at name ty rest -> (span-start at, name) : changes
+          ELam at patterns body -> foldr pattern-spellings changes patterns
+          ELocalStrict at pattern rhs rest -> pattern-spellings pattern changes
+          EAlt at pattern body rest -> pattern-spellings pattern changes
+          other -> changes in
+    case term of
+      EArgumentScope at body -> Ok (term, changes)
+      ESplice at body -> Ok (term, changes)
+      ESyntaxCaptureUnder at key name body -> Ok (term, changes)
+      other -> walk-children hygiene-spellings term found
 
   name-macro :: String -> List Decl -> Option (List (String, String), Expr)
   name-macro = value-macro "Name"
@@ -354,7 +599,7 @@ module Cinch.Expand where
   -- name; `renames` maps the caller-visible spelling to the internal one
   -- inside the binder's scope.
   hygienic-term :: Expr -> Nat -> (Expr, Nat)
-  hygienic-term e serial = hygiene e [] serial
+  hygienic-term e serial = hygiene (\path -> None) [] e [] serial
 
   hygienic-patterns :: List Pat -> List (String, String) -> Nat -> (List Pat, List (String, String), Nat)
   hygienic-patterns ps renames serial = case ps of
@@ -372,9 +617,11 @@ module Cinch.Expand where
       case hygienic-pattern inner ((name, internal) : renames) (serial + 1) of
         (renamed, more, after) -> (PAs s internal renamed, more, after)
     PCon s name args -> case hygienic-pattern args renames serial of
-      (renamed, more, after) -> (PCon s name renamed, more, after)
+      (renamed, more, after) -> (PCon s (renamed-declaration renames name) renamed, more, after)
+    PFamilyCon s fallback candidate args -> case hygienic-pattern args renames serial of
+      (renamed, more, after) -> (PFamilyCon s (renamed-declaration renames fallback) (renamed-declaration renames candidate) renamed, more, after)
     PRecord s name fields -> case hygienic-pattern fields renames serial of
-      (renamed, more, after) -> (PRecord s name renamed, more, after)
+      (renamed, more, after) -> (PRecord s (renamed-declaration renames name) renamed, more, after)
     PRecordField s label value rest -> case hygienic-pattern value renames serial of
       (renamed-value, more, after) -> case hygienic-pattern rest more after of
         (renamed-rest, final, done) -> (PRecordField s label renamed-value renamed-rest, final, done)
@@ -386,7 +633,7 @@ module Cinch.Expand where
       (rh, more, after) -> case hygienic-pattern tail more after of
         (rt, final, done) -> (PCons s rh rt, final, done)
     PAnn s inner ty -> case hygienic-pattern inner renames serial of
-      (renamed, more, after) -> (PAnn s renamed ty, more, after)
+      (renamed, more, after) -> (PAnn s renamed (rename-type-references renames ty), more, after)
     PArg s first rest -> case hygienic-pattern first renames serial of
       (renamed-first, more, after) -> case hygienic-pattern rest more after of
         (renamed-rest, final, done) -> (PArg s renamed-first renamed-rest, final, done)
@@ -397,120 +644,123 @@ module Cinch.Expand where
 
   -- The rename walk. A splice body is skipped: it is the caller's syntax,
   -- not the template's, and it is filled after this walk.
-  hygiene :: Expr -> List (String, String) -> Nat -> (Expr, Nat)
-  hygiene e renames serial = case e of
+  hygiene :: (String -> Option (List String)) -> List (String, Fix) -> Expr -> List (String, String) -> Nat -> (Expr, Nat)
+  hygiene roles fix e renames serial = case e of
     ESyntaxReference s key name -> (ESyntaxReference s (handle-identity key renames) name, serial)
     ESyntaxCaptureUnder s key name operand -> (ESyntaxCaptureUnder s (handle-identity key renames) name operand, serial)
     EVar s name -> case lookup-rename name renames of
       Some internal -> (EVar s internal, serial)
       None -> (e, serial)
-    ECon s name args -> case hygiene args renames serial of
-      (renamed, after) -> (ECon s name renamed, after)
-    ERecord s name fields -> case hygiene fields renames serial of
-      (renamed, after) -> (ERecord s name renamed, after)
-    ERecordField s label value rest -> case hygiene value renames serial of
-      (renamed-value, more) -> case hygiene rest renames more of
+    ECon s name args -> case hygiene roles fix args renames serial of
+      (renamed, after) -> (ECon s (renamed-declaration renames name) renamed, after)
+    EFamilyCon s fallback candidate args -> case hygiene roles fix args renames serial of
+      (renamed, after) -> (EFamilyCon s (renamed-declaration renames fallback) (renamed-declaration renames candidate) renamed, after)
+    ERecord s name fields -> case hygiene roles fix fields renames serial of
+      (renamed, after) -> (ERecord s (renamed-declaration renames name) renamed, after)
+    ERecordField s label value rest -> case hygiene roles fix value renames serial of
+      (renamed-value, more) -> case hygiene roles fix rest renames more of
         (renamed-rest, after) -> (ERecordField s label renamed-value renamed-rest, after)
-    EProject s value name -> case hygiene value renames serial of
+    EProject s value name -> case hygiene roles fix value renames serial of
       (renamed, after) -> (EProject s renamed name, after)
-    ETuple s xs -> case hygiene xs renames serial of
+    ETuple s xs -> case hygiene roles fix xs renames serial of
       (renamed, after) -> (ETuple s renamed, after)
-    EList s xs -> case hygiene xs renames serial of
+    EList s xs -> case hygiene roles fix xs renames serial of
       (renamed, after) -> (EList s renamed, after)
-    ERange s xs -> case hygiene xs renames serial of
+    ERange s xs -> case hygiene roles fix xs renames serial of
       (renamed, after) -> (ERange s renamed, after)
-    EMap s xs -> case hygiene xs renames serial of
+    EMap s xs -> case hygiene roles fix xs renames serial of
       (renamed, after) -> (EMap s renamed, after)
-    ESupplied s f a -> case hygiene f renames serial of
-      (renamed-f, more) -> case hygiene a renames more of
+    ESupplied s f a -> case hygiene roles fix f renames serial of
+      (renamed-f, more) -> case hygiene roles fix a renames more of
         (renamed-a, after) -> (ESupplied s renamed-f renamed-a, after)
-    EApp s f a -> case hygiene f renames serial of
-      (renamed-f, more) -> case hygiene a renames more of
+    EApp s f a -> case hygiene roles fix f renames serial of
+      (renamed-f, more) -> case hygiene roles fix a renames more of
         (renamed-a, after) -> (EApp s renamed-f renamed-a, after)
-    EBin s op l r -> case hygiene l renames serial of
-      (renamed-l, more) -> case hygiene r renames more of
-        (renamed-r, after) -> (EBin s op renamed-l renamed-r, after)
-    ENeg s x -> case hygiene x renames serial of
+    EBin s op l r -> case hygiene roles fix l renames serial of
+      (renamed-l, more) -> case hygiene roles fix r renames more of
+        (renamed-r, after) -> (EBin s (renamed-reference renames op) renamed-l renamed-r, after)
+    ENeg s x -> case hygiene roles fix x renames serial of
       (renamed, after) -> (ENeg s renamed, after)
     ELam s ps body -> case hygienic-patterns ps renames serial of
-      (renamed-ps, inner, after-ps) -> case hygiene body inner after-ps of
+      (renamed-ps, inner, after-ps) -> case hygiene roles fix body inner after-ps of
         (renamed-body, after) -> (ELam s renamed-ps renamed-body, after)
-    ELet s bs body -> case hygiene-bindings bs renames serial of
-      (renamed-bs, inner, after-bs) -> case hygiene body inner after-bs of
+    ELet s bs body -> case hygiene-bindings roles fix bs renames serial of
+      (renamed-bs, inner, after-bs) -> case hygiene roles fix body inner after-bs of
         (renamed-body, after) -> (ELet s renamed-bs renamed-body, after)
-    ELetScope s body -> case hygiene body renames serial of
+    ELetScope s body -> case hygiene roles fix body renames serial of
       (renamed, after) -> (ELetScope s renamed, after)
-    ELocalGroup s bs body -> case hygiene-bindings bs renames serial of
-      (renamed-bs, inner, after-bs) -> case hygiene body inner after-bs of
+    ELocalGroup s bs body -> case hygiene-bindings roles fix bs renames serial of
+      (renamed-bs, inner, after-bs) -> case hygiene roles fix body inner after-bs of
         (renamed-body, after) -> (ELocalGroup s renamed-bs renamed-body, after)
-    ELetRec s bs body -> case recursive-bindings bs renames serial of
-      (renamed-bs, inner, after-bs) -> case hygiene body inner after-bs of
+    ELetRec s bs body -> case recursive-bindings roles fix bs renames serial of
+      (renamed-bs, inner, after-bs) -> case hygiene roles fix body inner after-bs of
         (renamed-body, after) -> (ELetRec s renamed-bs renamed-body, after)
     ELocalStrict s p value rest -> case hygienic-pattern p renames serial of
-      (renamed-p, inner, after-p) -> case hygiene value renames after-p of
-        (renamed-value, more) -> case hygiene rest inner more of
+      (renamed-p, inner, after-p) -> case hygiene roles fix value renames after-p of
+        (renamed-value, more) -> case hygiene roles fix rest inner more of
           (renamed-rest, after) -> (ELocalStrict s renamed-p renamed-value renamed-rest, after)
-    ELocalSignature s name ty rest -> case hygiene rest renames serial of
-      (renamed, after) -> (ELocalSignature s name ty renamed, after)
-    ELocalMemo s name value rest -> case hygiene value renames serial of
-      (renamed-value, more) -> case hygiene rest renames more of
+    ELocalSignature s name ty rest -> case hygiene roles fix rest renames serial of
+      (renamed, after) -> (ELocalSignature s name (rename-type-references renames ty) renamed, after)
+    ELocalMemo s name value rest -> case hygiene roles fix value renames serial of
+      (renamed-value, more) -> case hygiene roles fix rest renames more of
         (renamed-rest, after) -> (ELocalMemo s name renamed-value renamed-rest, after)
-    EIf s c t f -> case hygiene c renames serial of
-      (renamed-c, a) -> case hygiene t renames a of
-        (renamed-t, b) -> case hygiene f renames b of
+    EIf s c t f -> case hygiene roles fix c renames serial of
+      (renamed-c, a) -> case hygiene roles fix t renames a of
+        (renamed-t, b) -> case hygiene roles fix f renames b of
           (renamed-f, after) -> (EIf s renamed-c renamed-t renamed-f, after)
-    ECase s scrut alts -> case hygiene scrut renames serial of
-      (renamed-scrut, more) -> case hygiene-alts alts renames more of
+    ECase s scrut alts -> case hygiene roles fix scrut renames serial of
+      (renamed-scrut, more) -> case hygiene-alts roles fix alts renames more of
         (renamed-alts, after) -> (ECase s renamed-scrut renamed-alts, after)
-    EGuarded s guard body -> case hygiene guard renames serial of
-      (renamed-guard, more) -> case hygiene body renames more of
+    EGuarded s guard body -> case hygiene roles fix guard renames serial of
+      (renamed-guard, more) -> case hygiene roles fix body renames more of
         (renamed-body, after) -> (EGuarded s renamed-guard renamed-body, after)
-    EForget s atoms x -> case hygiene x renames serial of
-      (renamed, after) -> (EForget s atoms renamed, after)
-    EAnn s x ty -> case hygiene x renames serial of
-      (renamed, after) -> (EAnn s renamed ty, after)
-    EForall s vs body -> case hygiene body renames serial of
+    EForget s atoms x -> case hygiene roles fix x renames serial of
+      (renamed, after) -> (EForget s (rename-type-references renames atoms) renamed, after)
+    EAnn s x ty -> case hygiene roles fix x renames serial of
+      (renamed, after) -> (EAnn s renamed (rename-type-references renames ty), after)
+    EForall s vs body -> case hygiene roles fix body renames serial of
       (renamed, after) -> (EForall s vs renamed, after)
-    EUsing s bounds body -> case hygiene body renames serial of
-      (renamed, after) -> (EUsing s bounds renamed, after)
-    EBind s name rhs -> case hygiene rhs renames serial of
+    EUsing s bounds body -> case hygiene roles fix body renames serial of
+      (renamed, after) -> (EUsing s (rename-type-references renames bounds) renamed, after)
+    EBind s name rhs -> case hygiene roles fix rhs renames serial of
       (renamed, after) -> (EBind s name renamed, after)
-    EDoLet s simple group -> case hygiene group renames serial of
+    EDoLet s simple group -> case hygiene roles fix group renames serial of
       (renamed, after) -> (EDoLet s simple renamed, after)
-    EDo s stmts -> case hygiene stmts renames serial of
+    EDo s stmts -> case hygiene roles fix stmts renames serial of
       (renamed, after) -> (EDo s renamed, after)
-    EHandle s body h -> case hygiene body renames serial of
-      (renamed-body, more) -> case hygiene h renames more of
+    EHandle s body h -> case hygiene roles fix body renames serial of
+      (renamed-body, more) -> case hygiene roles fix h renames more of
         (renamed-h, after) -> (EHandle s renamed-body renamed-h, after)
-    EHandler s label clauses -> case hygiene clauses renames serial of
+    EHandler s label clauses -> case hygiene roles fix clauses renames serial of
       (renamed, after) -> (EHandler s label renamed, after)
-    EHandlerClause s name pats continuation body rest -> case hygiene body renames serial of
-      (renamed-body, more) -> case hygiene rest renames more of
+    EHandlerClause s name pats continuation body rest -> case hygiene roles fix body renames serial of
+      (renamed-body, more) -> case hygiene roles fix rest renames more of
         (renamed-rest, after) -> (EHandlerClause s name pats continuation renamed-body renamed-rest, after)
-    EWith s bs body -> case hygiene-bindings bs renames serial of
-      (renamed-bs, inner, after-bs) -> case hygiene body inner after-bs of
+    EWith s bs body -> case hygiene-bindings roles fix bs renames serial of
+      (renamed-bs, inner, after-bs) -> case hygiene roles fix body inner after-bs of
         (renamed-body, after) -> (EWith s renamed-bs renamed-body, after)
-    EWithRepr s ty inst body -> case hygiene body renames serial of
+    EWithRepr s ty inst body -> case hygiene roles fix body renames serial of
       (renamed-body, after) -> (EWithRepr s ty inst renamed-body, after)
-    EArg s x rest -> case hygiene x renames serial of
-      (renamed-x, more) -> case hygiene rest renames more of
+    EArg s x rest -> case hygiene roles fix x renames serial of
+      (renamed-x, more) -> case hygiene roles fix rest renames more of
         (renamed-rest, after) -> (EArg s renamed-x renamed-rest, after)
-    EBinding s name rhs rest -> case hygiene rhs renames serial of
-      (renamed-rhs, more) -> case hygiene rest renames more of
+    EBinding s name rhs rest -> case hygiene roles fix rhs renames serial of
+      (renamed-rhs, more) -> case hygiene roles fix rest renames more of
         (renamed-rest, after) -> (EBinding s name renamed-rhs renamed-rest, after)
     EAlt s p body rest -> case hygienic-pattern p renames serial of
-      (renamed-p, inner, after-p) -> case hygiene body inner after-p of
-        (renamed-body, more) -> case hygiene rest renames more of
+      (renamed-p, inner, after-p) -> case hygiene roles fix body inner after-p of
+        (renamed-body, more) -> case hygiene roles fix rest renames more of
           (renamed-rest, after) -> (EAlt s renamed-p renamed-body renamed-rest, after)
-    EQuote s body -> case hygiene body renames serial of
+    EQuote s body -> case hygiene roles fix body renames serial of
       (renamed, after) -> (EQuote s renamed, after)
+    EMacroCall s path tokens -> hygiene-macro-call roles fix s path tokens renames serial
     other -> (e, serial)
 
-  hygiene-bindings :: Expr -> List (String, String) -> Nat -> (Expr, List (String, String), Nat)
-  hygiene-bindings bs renames serial = case bs of
+  hygiene-bindings :: (String -> Option (List String)) -> List (String, Fix) -> Expr -> List (String, String) -> Nat -> (Expr, List (String, String), Nat)
+  hygiene-bindings roles fix bs renames serial = case bs of
     EBinding s name rhs rest -> let internal = internal-name name serial in
-      case hygiene rhs renames (serial + 1) of
-        (renamed-rhs, more) -> case hygiene-bindings rest ((name, internal) : renames) more of
+      case hygiene roles fix rhs renames (serial + 1) of
+        (renamed-rhs, more) -> case hygiene-bindings roles fix rest ((name, internal) : renames) more of
           (renamed-rest, inner, after) -> (EBinding s internal renamed-rhs renamed-rest, inner, after)
     EBindingsEnd s -> (bs, renames, serial)
     other -> (bs, renames, serial)
@@ -518,9 +768,9 @@ module Cinch.Expand where
   -- A recursive group prebinds every name, so a member sees its siblings
   -- under their internal spellings and the bodies are walked once the
   -- whole group's renames are known.
-  recursive-bindings :: Expr -> List (String, String) -> Nat -> (Expr, List (String, String), Nat)
-  recursive-bindings bs renames serial = case prebind bs renames serial of
-    (group-renames, after-prebind) -> walk-recursive bs group-renames after-prebind
+  recursive-bindings :: (String -> Option (List String)) -> List (String, Fix) -> Expr -> List (String, String) -> Nat -> (Expr, List (String, String), Nat)
+  recursive-bindings roles fix bs renames serial = case prebind bs renames serial of
+    (group-renames, after-prebind) -> walk-recursive roles fix bs group-renames after-prebind
 
   prebind :: Expr -> List (String, String) -> Nat -> (List (String, String), Nat)
   prebind bs renames serial = case bs of
@@ -528,21 +778,21 @@ module Cinch.Expand where
     EBindingsEnd s -> (renames, serial)
     other -> (renames, serial)
 
-  walk-recursive :: Expr -> List (String, String) -> Nat -> (Expr, List (String, String), Nat)
-  walk-recursive bs group-renames serial = case bs of
+  walk-recursive :: (String -> Option (List String)) -> List (String, Fix) -> Expr -> List (String, String) -> Nat -> (Expr, List (String, String), Nat)
+  walk-recursive roles fix bs group-renames serial = case bs of
     EBinding s name rhs rest -> case lookup-rename name group-renames of
-      Some internal -> case hygiene rhs group-renames serial of
-        (renamed-rhs, more) -> case walk-recursive rest group-renames more of
+      Some internal -> case hygiene roles fix rhs group-renames serial of
+        (renamed-rhs, more) -> case walk-recursive roles fix rest group-renames more of
           (renamed-rest, inner, after) -> (EBinding s internal renamed-rhs renamed-rest, inner, after)
       None -> (bs, group-renames, serial)
     EBindingsEnd s -> (bs, group-renames, serial)
     other -> (bs, group-renames, serial)
 
-  hygiene-alts :: Expr -> List (String, String) -> Nat -> (Expr, Nat)
-  hygiene-alts alts renames serial = case alts of
+  hygiene-alts :: (String -> Option (List String)) -> List (String, Fix) -> Expr -> List (String, String) -> Nat -> (Expr, Nat)
+  hygiene-alts roles fix alts renames serial = case alts of
     EAlt s p body rest -> case hygienic-pattern p renames serial of
-      (renamed-p, inner, after-p) -> case hygiene body inner after-p of
-        (renamed-body, more) -> case hygiene-alts rest renames more of
+      (renamed-p, inner, after-p) -> case hygiene roles fix body inner after-p of
+        (renamed-body, more) -> case hygiene-alts roles fix rest renames more of
           (renamed-rest, after) -> (EAlt s renamed-p renamed-body renamed-rest, after)
     EAltsEnd s -> (alts, serial)
     other -> (alts, serial)

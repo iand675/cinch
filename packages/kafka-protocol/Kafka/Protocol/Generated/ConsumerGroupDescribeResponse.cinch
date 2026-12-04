@@ -1,0 +1,264 @@
+-- | Auto-generated Kafka wire protocol module: ConsumerGroupDescribeResponse.
+-- API key: 69 | Valid versions: 0-1 | Flexible versions: 0+
+module Kafka.Protocol.Generated.ConsumerGroupDescribeResponse where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export ConsumerGroupDescribeResponseTopicPartitions, default-consumer-group-describe-response-topic-partitions, put-consumer-group-describe-response-topic-partitions, get-consumer-group-describe-response-topic-partitions, ConsumerGroupDescribeResponseAssignment, default-consumer-group-describe-response-assignment
+  export put-consumer-group-describe-response-assignment, get-consumer-group-describe-response-assignment, ConsumerGroupDescribeResponseMember, default-consumer-group-describe-response-member, put-consumer-group-describe-response-member, get-consumer-group-describe-response-member
+  export ConsumerGroupDescribeResponseDescribedGroup, default-consumer-group-describe-response-described-group, put-consumer-group-describe-response-described-group, get-consumer-group-describe-response-described-group, ConsumerGroupDescribeResponse, default-consumer-group-describe-response
+  export put-consumer-group-describe-response, get-consumer-group-describe-response, encode-consumer-group-describe-response, decode-consumer-group-describe-response, consumer-group-describe-response-meta, consumer-group-describe-response-min-version
+  export consumer-group-describe-response-max-version
+
+  record ConsumerGroupDescribeResponseTopicPartitions where
+    topic-id :: KafkaUuid
+    topic-name :: KafkaString
+    partitions :: KafkaArray I32
+
+  default-consumer-group-describe-response-topic-partitions :: ConsumerGroupDescribeResponseTopicPartitions
+  default-consumer-group-describe-response-topic-partitions = ConsumerGroupDescribeResponseTopicPartitions { topic-id = null-uuid, topic-name = mk-kafka-string "", partitions = empty-kafka-array }
+
+  put-consumer-group-describe-response-topic-partitions :: I16 -> BytesBuilder %1 -> ConsumerGroupDescribeResponseTopicPartitions -> BytesBuilder
+  put-consumer-group-describe-response-topic-partitions ver bb0 msg =
+    let bb1 = put-kafka-uuid bb0 msg.topic-id in
+    let bb2 = (put-versioned-string ver 0) bb1 msg.topic-name in
+    let bb3 = (put-versioned-array ver 0 put-i32-be) bb2 msg.partitions in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb3 else bb3
+
+  get-consumer-group-describe-response-topic-partitions :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ConsumerGroupDescribeResponseTopicPartitions, I64)
+  get-consumer-group-describe-response-topic-partitions ver buf p0 end =
+    case get-kafka-uuid buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-string ver 0 buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-versioned-array ver 0 get-i32-be buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case (if ge-i16 ver 0 then skip-tagged-fields buf p3 end else Ok p3) of
+                  Err e -> Err e
+                  Ok p-tags ->
+                    Ok (ConsumerGroupDescribeResponseTopicPartitions { topic-id = v0, topic-name = v1, partitions = v2 }, p-tags)
+
+  record ConsumerGroupDescribeResponseAssignment where
+    topic-partitions :: KafkaArray ConsumerGroupDescribeResponseTopicPartitions
+
+  default-consumer-group-describe-response-assignment :: ConsumerGroupDescribeResponseAssignment
+  default-consumer-group-describe-response-assignment = ConsumerGroupDescribeResponseAssignment { topic-partitions = empty-kafka-array }
+
+  put-consumer-group-describe-response-assignment :: I16 -> BytesBuilder %1 -> ConsumerGroupDescribeResponseAssignment -> BytesBuilder
+  put-consumer-group-describe-response-assignment ver bb0 msg =
+    let bb1 = (put-versioned-array ver 0 (put-consumer-group-describe-response-topic-partitions ver)) bb0 msg.topic-partitions in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb1 else bb1
+
+  get-consumer-group-describe-response-assignment :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ConsumerGroupDescribeResponseAssignment, I64)
+  get-consumer-group-describe-response-assignment ver buf p0 end =
+    case get-versioned-array ver 0 (get-consumer-group-describe-response-topic-partitions ver) buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 0 then skip-tagged-fields buf p1 end else Ok p1) of
+          Err e -> Err e
+          Ok p-tags ->
+            Ok (ConsumerGroupDescribeResponseAssignment { topic-partitions = v0 }, p-tags)
+
+  record ConsumerGroupDescribeResponseMember where
+    member-id :: KafkaString
+    instance-id :: KafkaString
+    rack-id :: KafkaString
+    member-epoch :: I32
+    client-id :: KafkaString
+    client-host :: KafkaString
+    subscribed-topic-names :: KafkaArray KafkaString
+    subscribed-topic-regex :: KafkaString
+    assignment :: ConsumerGroupDescribeResponseAssignment
+    target-assignment :: ConsumerGroupDescribeResponseAssignment
+    member-type :: I8
+
+  default-consumer-group-describe-response-member :: ConsumerGroupDescribeResponseMember
+  default-consumer-group-describe-response-member = ConsumerGroupDescribeResponseMember { member-id = mk-kafka-string "", instance-id = null-kafka-string, rack-id = null-kafka-string, member-epoch = 0, client-id = mk-kafka-string "", client-host = mk-kafka-string "", subscribed-topic-names = empty-kafka-array, subscribed-topic-regex = null-kafka-string, assignment = default-consumer-group-describe-response-assignment, target-assignment = default-consumer-group-describe-response-assignment, member-type = -1 }
+
+  put-consumer-group-describe-response-member :: I16 -> BytesBuilder %1 -> ConsumerGroupDescribeResponseMember -> BytesBuilder
+  put-consumer-group-describe-response-member ver bb0 msg =
+    let bb1 = (put-versioned-string ver 0) bb0 msg.member-id in
+    let bb2 = (put-versioned-string ver 0) bb1 msg.instance-id in
+    let bb3 = (put-versioned-string ver 0) bb2 msg.rack-id in
+    let bb4 = put-i32-be bb3 msg.member-epoch in
+    let bb5 = (put-versioned-string ver 0) bb4 msg.client-id in
+    let bb6 = (put-versioned-string ver 0) bb5 msg.client-host in
+    let bb7 = (put-versioned-array ver 0 (put-versioned-string ver 0)) bb6 msg.subscribed-topic-names in
+    let bb8 = (put-versioned-string ver 0) bb7 msg.subscribed-topic-regex in
+    let bb9 = (put-consumer-group-describe-response-assignment ver) bb8 msg.assignment in
+    let bb10 = (put-consumer-group-describe-response-assignment ver) bb9 msg.target-assignment in
+    let bb11 = if ge-i16 ver 1 then put-i8 bb10 msg.member-type else bb10 in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb11 else bb11
+
+  get-consumer-group-describe-response-member :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ConsumerGroupDescribeResponseMember, I64)
+  get-consumer-group-describe-response-member ver buf p0 end =
+    case get-versioned-string ver 0 buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-string ver 0 buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-versioned-string ver 0 buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-i32-be buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case get-versioned-string ver 0 buf p4 end of
+                      Err e -> Err e
+                      Ok (v4, p5) ->
+                        case get-versioned-string ver 0 buf p5 end of
+                          Err e -> Err e
+                          Ok (v5, p6) ->
+                            case get-versioned-array ver 0 (get-versioned-string ver 0) buf p6 end of
+                              Err e -> Err e
+                              Ok (v6, p7) ->
+                                case get-versioned-string ver 0 buf p7 end of
+                                  Err e -> Err e
+                                  Ok (v7, p8) ->
+                                    case get-consumer-group-describe-response-assignment ver buf p8 end of
+                                      Err e -> Err e
+                                      Ok (v8, p9) ->
+                                        case get-consumer-group-describe-response-assignment ver buf p9 end of
+                                          Err e -> Err e
+                                          Ok (v9, p10) ->
+                                            case (if ge-i16 ver 1 then get-i8 buf p10 end else Ok (-1, p10)) of
+                                              Err e -> Err e
+                                              Ok (v10, p11) ->
+                                                case (if ge-i16 ver 0 then skip-tagged-fields buf p11 end else Ok p11) of
+                                                  Err e -> Err e
+                                                  Ok p-tags ->
+                                                    Ok (ConsumerGroupDescribeResponseMember { member-id = v0, instance-id = v1, rack-id = v2, member-epoch = v3, client-id = v4, client-host = v5, subscribed-topic-names = v6, subscribed-topic-regex = v7, assignment = v8, target-assignment = v9, member-type = v10 }, p-tags)
+
+  record ConsumerGroupDescribeResponseDescribedGroup where
+    error-code :: I16
+    error-message :: KafkaString
+    group-id :: KafkaString
+    group-state :: KafkaString
+    group-epoch :: I32
+    assignment-epoch :: I32
+    assignor-name :: KafkaString
+    members :: KafkaArray ConsumerGroupDescribeResponseMember
+    authorized-operations :: I32
+
+  default-consumer-group-describe-response-described-group :: ConsumerGroupDescribeResponseDescribedGroup
+  default-consumer-group-describe-response-described-group = ConsumerGroupDescribeResponseDescribedGroup { error-code = 0, error-message = null-kafka-string, group-id = mk-kafka-string "", group-state = mk-kafka-string "", group-epoch = 0, assignment-epoch = 0, assignor-name = mk-kafka-string "", members = empty-kafka-array, authorized-operations = -2147483648 }
+
+  put-consumer-group-describe-response-described-group :: I16 -> BytesBuilder %1 -> ConsumerGroupDescribeResponseDescribedGroup -> BytesBuilder
+  put-consumer-group-describe-response-described-group ver bb0 msg =
+    let bb1 = put-i16-be bb0 msg.error-code in
+    let bb2 = (put-versioned-string ver 0) bb1 msg.error-message in
+    let bb3 = (put-versioned-string ver 0) bb2 msg.group-id in
+    let bb4 = (put-versioned-string ver 0) bb3 msg.group-state in
+    let bb5 = put-i32-be bb4 msg.group-epoch in
+    let bb6 = put-i32-be bb5 msg.assignment-epoch in
+    let bb7 = (put-versioned-string ver 0) bb6 msg.assignor-name in
+    let bb8 = (put-versioned-array ver 0 (put-consumer-group-describe-response-member ver)) bb7 msg.members in
+    let bb9 = put-i32-be bb8 msg.authorized-operations in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb9 else bb9
+
+  get-consumer-group-describe-response-described-group :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ConsumerGroupDescribeResponseDescribedGroup, I64)
+  get-consumer-group-describe-response-described-group ver buf p0 end =
+    case get-i16-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-string ver 0 buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case get-versioned-string ver 0 buf p2 end of
+              Err e -> Err e
+              Ok (v2, p3) ->
+                case get-versioned-string ver 0 buf p3 end of
+                  Err e -> Err e
+                  Ok (v3, p4) ->
+                    case get-i32-be buf p4 end of
+                      Err e -> Err e
+                      Ok (v4, p5) ->
+                        case get-i32-be buf p5 end of
+                          Err e -> Err e
+                          Ok (v5, p6) ->
+                            case get-versioned-string ver 0 buf p6 end of
+                              Err e -> Err e
+                              Ok (v6, p7) ->
+                                case get-versioned-array ver 0 (get-consumer-group-describe-response-member ver) buf p7 end of
+                                  Err e -> Err e
+                                  Ok (v7, p8) ->
+                                    case get-i32-be buf p8 end of
+                                      Err e -> Err e
+                                      Ok (v8, p9) ->
+                                        case (if ge-i16 ver 0 then skip-tagged-fields buf p9 end else Ok p9) of
+                                          Err e -> Err e
+                                          Ok p-tags ->
+                                            Ok (ConsumerGroupDescribeResponseDescribedGroup { error-code = v0, error-message = v1, group-id = v2, group-state = v3, group-epoch = v4, assignment-epoch = v5, assignor-name = v6, members = v7, authorized-operations = v8 }, p-tags)
+
+  record ConsumerGroupDescribeResponse where
+    throttle-time-ms :: I32
+    groups :: KafkaArray ConsumerGroupDescribeResponseDescribedGroup
+
+  default-consumer-group-describe-response :: ConsumerGroupDescribeResponse
+  default-consumer-group-describe-response = ConsumerGroupDescribeResponse { throttle-time-ms = 0, groups = empty-kafka-array }
+
+  put-consumer-group-describe-response :: I16 -> BytesBuilder %1 -> ConsumerGroupDescribeResponse -> BytesBuilder
+  put-consumer-group-describe-response ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+    let bb2 = (put-versioned-array ver 0 (put-consumer-group-describe-response-described-group ver)) bb1 msg.groups in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+  get-consumer-group-describe-response :: I16 -> Bytes -> I64 -> I64 -> Result WireError (ConsumerGroupDescribeResponse, I64)
+  get-consumer-group-describe-response ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case get-versioned-array ver 0 (get-consumer-group-describe-response-described-group ver) buf p1 end of
+          Err e -> Err e
+          Ok (v1, p2) ->
+            case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+              Err e -> Err e
+              Ok p-tags ->
+                Ok (ConsumerGroupDescribeResponse { throttle-time-ms = v0, groups = v1 }, p-tags)
+
+  consumer-group-describe-response-min-version :: I16
+  consumer-group-describe-response-min-version = 0
+
+  consumer-group-describe-response-max-version :: I16
+  consumer-group-describe-response-max-version = 1
+
+  consumer-group-describe-response-meta :: MessageMeta
+  consumer-group-describe-response-meta = MessageMeta { api-key = 69, min-version = 0, max-version = 1, flexible-version = Some 0 }
+
+  encode-consumer-group-describe-response :: I16 -> ConsumerGroupDescribeResponse -> Result WireError Bytes
+  encode-consumer-group-describe-response ver msg =
+    if ge-i16 ver 0 && le-i16 ver 1 then
+      Ok (run-wire-put-with (put-consumer-group-describe-response ver) msg)
+    else
+      Err (WireUnsupportedVersion "ConsumerGroupDescribeResponse" ver)
+
+  decode-consumer-group-describe-response :: I16 -> Bytes -> Result WireError ConsumerGroupDescribeResponse
+  decode-consumer-group-describe-response ver buf =
+    if ge-i16 ver 0 && le-i16 ver 1 then
+      run-wire-get (get-consumer-group-describe-response ver) buf
+    else
+      Err (WireUnsupportedVersion "ConsumerGroupDescribeResponse" ver)
+
+  implicit instance KafkaMessage_ConsumerGroupDescribeResponse :: KafkaMessage ConsumerGroupDescribeResponse where
+    message-meta _ = consumer-group-describe-response-meta
+
+  implicit instance WireCodec_ConsumerGroupDescribeResponse :: WireCodec ConsumerGroupDescribeResponse where
+    wire-encode ver msg = encode-consumer-group-describe-response ver msg
+    wire-decode ver buf = decode-consumer-group-describe-response ver buf

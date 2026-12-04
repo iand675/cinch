@@ -8,7 +8,15 @@ Specifically, before considering a compiler feature complete:
 
 - **Self-hosted implementation:** Implement the full feature (surface parsing, name resolution, type/effect/verification checking, Core/IR lowering, interface/manifest emission, and diagnostics) in `compiler/` alongside any required `seed/` or `seed/runtime/` changes.
 - **Stage 3 fixed point:** Rebuild the bootstrap ladder and pass `tooling/bootstrap.sh check` so Stages 2 and 3 reach a verified fixed point (with all smokes, interface self-check, and changed-source probe passing).
-- **Stage 3 test parity:** Route integration tests through `common::source_frontend` / `common::drive_with_profile` (never hardcoding Rust-seed-only entry points) and verify they pass directly against the Stage 3 self-hosted compiler via `tooling/run_stage_targets.py --stage 3 ...`, as well as against the Rust seed.
+- **Stage 3 test parity:** Route integration tests through `common::source_frontend` / `common::drive_with_profile` (never hardcoding Rust-seed-only entry points) and verify they pass directly against the Stage 3 self-hosted compiler via `tooling/run-stage-targets.sh --stage 3 ...`, as well as against the Rust seed.
+
+## Formal verification and TLA+-style state machines
+
+Never write standalone or simulated `machine` / `refines` models that duplicate protocol or state-machine logic separately from the shipped implementation.
+
+- **Single source of truth:** Extract the sans-I/O state-transition logic into an executable kernel module (following `Crypto.Tls.Kernel` and `Kafka.Client.Kernel`) that is wired directly into **both** the actual shipped runtime implementation and the `machine` / `refines` specifications.
+- **Proofs over real code:** Attach `by bv_decide`, refinement, and dependent-type proofs directly to those shipped kernel/runtime functions, and include a negative mutation test verifying that breaking a real runtime guard fails compilation.
+- **Uncapped Stage 3 parity:** Verify `machine` models under `CINCH_MODEL_FAIL_ON_CAPPED=1` on both the Rust seed and the Stage 3 self-hosted compiler.
 
 ## Website work
 
@@ -44,3 +52,11 @@ Every lane publishes its work as it goes, and `main` is published after every la
 ## Debugging
 
 - **Do not use or trust `lldb` on this machine.** `lldb` is unreliable/unusable in this environment and can hang or mislead. Debug native binaries and codegen issues using direct print/log instrumentation, `cinch emit-ir` / `cinch core emit`, `CINCH_RC_DEBUG=1 CINCH_LEAK_CHECK=1`, or targeted minimal reproducer tests instead.
+
+## Bootstrap telemetry & regression thresholds
+
+Each newly built bootstrap stage emits sibling telemetry without modifying `stage.json`'s `inputs` cache keys:
+
+- `build/bootstrap/stage<N>/telemetry.json` (`schema: 1`): per-stage `host`, `config`, `totals` (`wall_ms`, `user_cpu_ms`, `sys_cpu_ms`, `peak_rss_bytes` via `wait4` / `rusage`), per-step `steps`, `artifacts_bytes` (`cinch`, `cinch.ll`, `compiler.ll`, `base.cpk`, `compiler.ll.cpk`, `compiler.shard*.o`), and `ir_stats` (`define_count`, `global_count`, `max_fn_bytes`, `max_fn_name`, `pgo_hash_mismatch_warnings`).
+- `build/bootstrap/telemetry.jsonl`: append-only one-line JSON summaries across stage builds, plus a one-line console summary (`stage<N> telemetry: wall ... | cpu ... | rss ... | ll ... | cpk ... | bin ...`).
+- Regression warnings: if `compiler/evidence/other/bootstrap-telemetry-baseline.json` exists, `cinch-bootstrap` emits `telemetry WARNING:` lines when `compiler.ll`/`cinch.ll` grows > +25%, `ir_stats.max_fn_bytes` exceeds 5 MiB, `base.cpk`/`compiler.ll.cpk` grows > +25%, `totals.peak_rss_bytes` grows > +30%, or `totals.user_cpu_ms + totals.sys_cpu_ms` grows > +20%.

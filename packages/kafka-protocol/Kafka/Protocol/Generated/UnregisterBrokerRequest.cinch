@@ -1,0 +1,72 @@
+-- | Auto-generated Kafka wire protocol module: UnregisterBrokerRequest.
+-- API key: 64 | Valid versions: 0 | Flexible versions: 0+
+module Kafka.Protocol.Generated.UnregisterBrokerRequest where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.BytesBuilder
+  import Data.Core
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Data.Uuid
+  import Kafka.Protocol.Primitives
+  import Kafka.Protocol.Wire
+  import Kafka.Protocol.Wire.Primitives
+  import Kafka.Protocol.Message
+
+  export UnregisterBrokerRequest, default-unregister-broker-request, put-unregister-broker-request, get-unregister-broker-request, encode-unregister-broker-request, decode-unregister-broker-request
+  export unregister-broker-request-meta, unregister-broker-request-min-version, unregister-broker-request-max-version
+
+  record UnregisterBrokerRequest where
+    broker-id :: I32
+
+  default-unregister-broker-request :: UnregisterBrokerRequest
+  default-unregister-broker-request = UnregisterBrokerRequest { broker-id = 0 }
+
+  put-unregister-broker-request :: I16 -> BytesBuilder %1 -> UnregisterBrokerRequest -> BytesBuilder
+  put-unregister-broker-request ver bb0 msg =
+    let bb1 = put-i32-be bb0 msg.broker-id in
+    if ge-i16 ver 0 then put-empty-tagged-fields bb1 else bb1
+
+  get-unregister-broker-request :: I16 -> Bytes -> I64 -> I64 -> Result WireError (UnregisterBrokerRequest, I64)
+  get-unregister-broker-request ver buf p0 end =
+    case get-i32-be buf p0 end of
+      Err e -> Err e
+      Ok (v0, p1) ->
+        case (if ge-i16 ver 0 then skip-tagged-fields buf p1 end else Ok p1) of
+          Err e -> Err e
+          Ok p-tags ->
+            Ok (UnregisterBrokerRequest { broker-id = v0 }, p-tags)
+
+  unregister-broker-request-min-version :: I16
+  unregister-broker-request-min-version = 0
+
+  unregister-broker-request-max-version :: I16
+  unregister-broker-request-max-version = 0
+
+  unregister-broker-request-meta :: MessageMeta
+  unregister-broker-request-meta = MessageMeta { api-key = 64, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+  encode-unregister-broker-request :: I16 -> UnregisterBrokerRequest -> Result WireError Bytes
+  encode-unregister-broker-request ver msg =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      Ok (run-wire-put-with (put-unregister-broker-request ver) msg)
+    else
+      Err (WireUnsupportedVersion "UnregisterBrokerRequest" ver)
+
+  decode-unregister-broker-request :: I16 -> Bytes -> Result WireError UnregisterBrokerRequest
+  decode-unregister-broker-request ver buf =
+    if ge-i16 ver 0 && le-i16 ver 0 then
+      run-wire-get (get-unregister-broker-request ver) buf
+    else
+      Err (WireUnsupportedVersion "UnregisterBrokerRequest" ver)
+
+  implicit instance KafkaMessage_UnregisterBrokerRequest :: KafkaMessage UnregisterBrokerRequest where
+    message-meta _ = unregister-broker-request-meta
+
+  implicit instance WireCodec_UnregisterBrokerRequest :: WireCodec UnregisterBrokerRequest where
+    wire-encode ver msg = encode-unregister-broker-request ver msg
+    wire-decode ver buf = decode-unregister-broker-request ver buf

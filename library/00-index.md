@@ -412,4 +412,4 @@ Standard library API reference extracted from checked `.cinchif` compiler interf
 
 # Regeneration and verification
 
-Every module page is generated from checked `.cinchif` interfaces and source comments, with clickable type links, cross-module instance indices, and line-numbered source views. Regenerate after changing `seed/prelude/` with `python3 website/scripts/generate-library-reference.py --compiler /path/to/cinch` and check for drift with `--check`.
+Every module page is generated from checked `.cinchif` interfaces and source comments, with clickable type links, cross-module instance indices, and line-numbered source views. Regenerate after changing `seed/prelude/` with `node website/scripts/generate-library-reference.mjs --compiler /path/to/cinch` and check for drift with `--check`.
