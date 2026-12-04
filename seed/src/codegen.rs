@@ -1023,10 +1023,27 @@ fn emit_module(
         out.push('\n');
     }
 
+    let mut primitive_symbols: HashSet<String> = reg.prims.iter().map(|op| op.symbol()).collect();
+    if object {
+        for plan in &program.prims {
+            if !emitted_symbol(&plan.unit, emit_modules) {
+                primitive_symbols.insert(plan.unit.clone());
+                for (fam, _) in &plan.family_units {
+                    primitive_symbols.insert(format!("{}.{}", plan.unit, fam));
+                }
+                for rv in &plan.runtime_variants {
+                    let body = &plan.bodies[rv.body_index];
+                    let suffix = crate::isa::mask_suffix(rv.required_isa);
+                    primitive_symbols.insert(format!("{}.{}_{}", plan.unit, body.family, suffix));
+                }
+            }
+        }
+    }
+
     if !emit_modules.is_empty() {
         let mut declared: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for f in &program.fns {
-            if emitted_symbol(&f.id.0, emit_modules) {
+            if emitted_symbol(&f.id.0, emit_modules) || primitive_symbols.contains(&f.id.0) {
                 continue;
             }
             if !declared.insert(f.id.0.clone()) {
@@ -1223,22 +1240,6 @@ fn emit_module(
     let mut closure_taken: HashSet<&str> = HashSet::new();
     for u in &units {
         closure_taken.extend(u.scan.closures_taken.iter().map(String::as_str));
-    }
-    let mut primitive_symbols: HashSet<String> = reg.prims.iter().map(|op| op.symbol()).collect();
-    if object {
-        for plan in &program.prims {
-            if !emitted_symbol(&plan.unit, emit_modules) {
-                primitive_symbols.insert(plan.unit.clone());
-                for (fam, _) in &plan.family_units {
-                    primitive_symbols.insert(format!("{}.{}", plan.unit, fam));
-                }
-                for rv in &plan.runtime_variants {
-                    let body = &plan.bodies[rv.body_index];
-                    let suffix = crate::isa::mask_suffix(rv.required_isa);
-                    primitive_symbols.insert(format!("{}.{}_{}", plan.unit, body.family, suffix));
-                }
-            }
-        }
     }
     for u in &units {
         let primitive = primitive_symbols.contains(&u.name);
