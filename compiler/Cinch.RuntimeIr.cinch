@@ -12,7 +12,7 @@ module Cinch.RuntimeIr where
   import Cinch.Object (RuntimeObject, RuntimeUnit, LentContract, object-unit, object-variant, object-dictionary, object-family, object-conditional-unit, object-closed-method-unit, object-specialized-method-unit, object-string-layout, object-constructor-layout, object-lent-fns, object-lent-methods, llvm-object-symbol, llvm-data-bytes)
   import Cinch.UnpackMatch (lower-unpacked-patterns, lower-unpacked-patterns-with-source, needs-unpacked-patterns)
   import Cinch.Ad (lower-ad-program, lower-ad-program-with-source)
-  import Cinch.PartialEval (partial-eval-program, partial-eval-program-with-roots, partial-eval-program-with-source, partial-eval-program-with-roots-and-source)
+  import Cinch.PartialEval (partial-eval-program, partial-eval-program-with-roots, partial-eval-program-with-source, partial-eval-program-with-roots-and-source, partial-eval-program-with-instances, partial-eval-program-with-instances-and-source)
   import Cinch.Core
   import Cinch.Foreign
   import Cinch.SourceEmission
@@ -17361,7 +17361,7 @@ module Cinch.RuntimeIr where
     let (ad-definitions, ad-source) = lower-ad-program-with-source source-request datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
     let exports = checked-c-exports (elaboration-bindings typed) in
     let opaque-roots = map definition-name inst-defs <> map (\pair -> case pair of (n, _) -> n) exports in
-    let (definitions, final-source) = partial-eval-program-with-roots-and-source ad-source datas opaque-roots ad-definitions in
+    let (definitions, final-source) = partial-eval-program-with-instances-and-source ad-source datas (elaboration-instances typed) opaque-roots ad-definitions in
     let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) final-source in
     let roots = foreign-export-roots exports in
     let plan = inline-plan inlining definitions info in
@@ -17888,7 +17888,7 @@ module Cinch.RuntimeIr where
         let binding-names = map checked-name (elaboration-bindings typed) in
         let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
         let opaque-roots = map definition-name inst-defs <> map test-core-name tests in
-        let definitions = partial-eval-program-with-roots datas opaque-roots ad-definitions in
+        let definitions = partial-eval-program-with-instances datas (elaboration-instances typed) opaque-roots ad-definitions in
         let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
         let roots = test-worker-roots tests in
         let plan = inline-plan inlining definitions info in
@@ -18558,7 +18558,7 @@ module Cinch.RuntimeIr where
         let binding-names = map checked-name (elaboration-bindings typed) in
         let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
         let opaque-roots = map definition-name inst-defs <> map bench-core-name benches in
-        let definitions = partial-eval-program-with-roots datas opaque-roots ad-definitions in
+        let definitions = partial-eval-program-with-instances datas (elaboration-instances typed) opaque-roots ad-definitions in
         let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
         let roots = bench-worker-roots benches definitions in
         let plan = inline-plan inlining definitions info in
