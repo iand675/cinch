@@ -1570,11 +1570,15 @@ impl Builder {
             let front_stamp = directory.join("front.key");
             let link_stamp = directory.join("key");
             let main_ll = directory.join("main.ll");
+            let main_o = directory.join("main.o");
             let main_cpk = directory.join("main.ll.cpk");
+            let link_objects_path = c.out.join("link-objects.json");
             if cacheable
                 && fs::read_to_string(&link_stamp).ok().as_deref() == Some(&link_key)
                 && output.is_file()
                 && main_ll.is_file()
+                && main_o.is_file()
+                && link_objects_path.is_file()
                 && (!c.publish_interfaces || main_cpk.is_file())
             {
                 println!("entry: reused");
@@ -1649,15 +1653,32 @@ impl Builder {
             } else {
                 None
             };
+            let mut compile_main = vec![
+                c.clang.clone(),
+                format!("-O{}", c.opt),
+                "-Wno-override-module".into(),
+            ];
+            compile_main.extend(c.clang_flags.iter().cloned());
+            compile_main.extend(["-c".into(), "main.ll".into(), "-o".into(), "main.o".into()]);
+            let (cc_code, cc_log, cc_usage) = capture_measured(&compile_main, &directory, None)?;
+            merge_usage(&mut self.clang_usage, &cc_usage);
+            self.pgo_mismatch_warnings += count_pgo_mismatch_warnings(&cc_log);
+            if cc_code != 0 {
+                return Err(format!("clang refused main.ll:\n{}", tail(&cc_log, 3000)));
+            }
+
+            let mut link_objs: Vec<PathBuf> = vec![main_o.clone()];
+            for name in &modules {
+                link_objs.extend(self.built[name].objects.iter().cloned());
+            }
             let mut argv = vec![
                 c.clang.clone(),
                 format!("-O{}", c.opt),
                 "-Wno-override-module".into(),
             ];
             argv.extend(c.clang_flags.iter().cloned());
-            argv.push("main.ll".into());
-            for name in &modules {
-                argv.extend(self.built[name].objects.iter().map(|p| path_str(p)));
+            for obj in &link_objs {
+                argv.push(path_str(obj));
             }
             argv.extend([
                 path_str(&c.base.object),
@@ -1674,6 +1695,17 @@ impl Builder {
             if code != 0 {
                 return Err(format!("the link failed:\n{}", tail(&log, 3000)));
             }
+            let rel_objs: Vec<Json> = link_objs
+                .iter()
+                .map(|p| {
+                    let rel = p.strip_prefix(&c.out).unwrap_or(p);
+                    s(path_str(rel))
+                })
+                .collect();
+            write_json_atomic(
+                &link_objects_path,
+                &json::obj([("schema", n(1)), ("objects", Json::Array(rel_objs))]),
+            )?;
             if cacheable {
                 io(fs::write(&link_stamp, &link_key))?;
             }

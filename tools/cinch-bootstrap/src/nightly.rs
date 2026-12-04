@@ -94,6 +94,56 @@ pub fn verify_frontend(reference: &Path, binary: &Path) -> Result<(), String> {
     Ok(())
 }
 
+pub fn collect_stage_link_objects(stage: &Path) -> Result<Vec<PathBuf>, String> {
+    let manifest_path = stage.join("link-objects.json");
+    if manifest_path.is_file() {
+        let text = fs::read_to_string(&manifest_path)
+            .map_err(|e| format!("read {}: {e}", manifest_path.display()))?;
+        let doc = json::parse(&text).map_err(|e| e.0)?;
+        let arr = doc
+            .get("objects")
+            .and_then(Json::as_array)
+            .ok_or("link-objects.json missing objects array")?;
+        let mut objects = Vec::with_capacity(arr.len());
+        for item in arr {
+            let rel = item
+                .as_str()
+                .ok_or("link-objects.json contains non-string entry")?;
+            let path = {
+                let p = PathBuf::from(rel);
+                if p.is_absolute() {
+                    p
+                } else {
+                    stage.join(p)
+                }
+            };
+            if !path.is_file() {
+                return Err(format!(
+                    "link-objects.json references missing object {}",
+                    path.display()
+                ));
+            }
+            objects.push(path);
+        }
+        if !objects.is_empty() {
+            return Ok(objects);
+        }
+    }
+    let mut objects: Vec<PathBuf> = fs::read_dir(stage)
+        .map_err(|e| format!("read {}: {e}", stage.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            n.starts_with("compiler.shard") && n.ends_with(".o")
+        })
+        .collect();
+    objects.sort();
+    if objects.is_empty() {
+        return Err("the checked stage has no native objects to relink".into());
+    }
+    Ok(objects)
+}
+
 pub fn package_nightly(
     ladder: &Path,
     system: &str,
@@ -112,18 +162,7 @@ pub fn package_nightly(
     let mut packaging = "checked-stage3";
     if system.ends_with("-linux") {
         if linux_dependencies(&binary)? {
-            let mut objects: Vec<PathBuf> = fs::read_dir(&stage)
-                .map_err(|e| format!("read {}: {e}", stage.display()))?
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| {
-                    let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                    n.starts_with("compiler.shard") && n.ends_with(".o")
-                })
-                .collect();
-            objects.sort();
-            if objects.is_empty() {
-                return Err("the checked stage has no native objects to relink".into());
-            }
+            let objects = collect_stage_link_objects(&stage)?;
             let base_obj_text = fs::read_to_string(stage.join("base-objects.json"))
                 .map_err(|e| format!("read base-objects.json: {e}"))?;
             let base_obj = json::parse(&base_obj_text).map_err(|e| e.0)?;

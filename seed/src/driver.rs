@@ -67,7 +67,7 @@ pub fn base_dir() -> Option<PathBuf> {
                 }
             }
             for ancestor in exe_dir.ancestors() {
-                for rel in ["seed/prelude", "prelude"] {
+                for rel in ["seed/prelude", "src/seed/prelude", "prelude"] {
                     let candidate = ancestor.join(rel);
                     if has_base_manifest(&candidate) {
                         return Some(candidate);

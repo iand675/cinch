@@ -1,0 +1,221 @@
+name: Integration release train
+
+on:
+  schedule:
+    # Periodic train departure; exits as a ~10s no-op when no PRs carry `train:ready`.
+    - cron: "17 */4 * * *"
+  workflow_dispatch:
+    inputs:
+      lanes:
+        description: Optional comma-separated PR numbers or lane branches (empty selects open PRs labeled train:ready)
+        type: string
+        required: false
+        default: ""
+      mode:
+        description: land fast-forwards main on green; dry-run verifies without modifying main
+        type: choice
+        required: false
+        default: land
+        options:
+          - land
+          - dry-run
+      platforms:
+        description: Verification matrix (all builds x86_64-linux + aarch64-linux + aarch64-darwin; linux runs x86_64-linux only)
+        type: choice
+        required: false
+        default: all
+        options:
+          - all
+          - linux
+
+permissions:
+  contents: read
+
+# Strictly serialize release trains so waves never race on main.
+concurrency:
+  group: integration-train
+  cancel-in-progress: false
+
+jobs:
+  assemble:
+    name: Assemble integration wave
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    outputs:
+      has_work: ${{ steps.assemble.outputs.has_work }}
+      base_sha: ${{ steps.assemble.outputs.base_sha }}
+      train_branch: ${{ steps.assemble.outputs.train_branch }}
+      train_sha: ${{ steps.assemble.outputs.train_sha }}
+      boarded_count: ${{ steps.assemble.outputs.boarded_count }}
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Assemble wave with conflict-free roots merge driver
+        id: assemble
+        shell: bash
+        env:
+          LANES_INPUT: ${{ inputs.lanes || '' }}
+        run: |
+          args=(
+            assemble
+            --train-branch "train/wave-${GITHUB_RUN_ID}"
+            --manifest train-manifest.json
+            --github-output "$GITHUB_OUTPUT"
+          )
+          if [[ -n "$LANES_INPUT" ]]; then
+            args+=(--lanes "$LANES_INPUT")
+          fi
+          bash tooling/integration-train.sh "${args[@]}"
+      - name: Select verification matrix
+        id: matrix
+        shell: bash
+        env:
+          PLATFORMS: ${{ inputs.platforms || 'all' }}
+        run: |
+          if [[ "$PLATFORMS" == "linux" ]]; then
+            echo 'matrix={"include":[{"system":"x86_64-linux","runner":"ubuntu-24.04"}]}' >> "$GITHUB_OUTPUT"
+          else
+            echo 'matrix={"include":[{"system":"x86_64-linux","runner":"ubuntu-24.04"},{"system":"aarch64-linux","runner":"ubuntu-24.04-arm"},{"system":"aarch64-darwin","runner":"macos-15"}]}' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Upload wave manifest
+        if: steps.assemble.outputs.has_work == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: train-manifest-${{ github.run_id }}
+          path: train-manifest.json
+          if-no-files-found: error
+          retention-days: 14
+
+  verify:
+    name: Verify wave (${{ matrix.system }})
+    needs: assemble
+    if: needs.assemble.outputs.has_work == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJson(needs.assemble.outputs.matrix) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 240
+    permissions:
+      contents: read
+    env:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN || '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.assemble.outputs.train_sha }}
+          persist-credentials: false
+      - name: Check compiler layout and bootstrap diagnostics
+        run: |
+          tooling/check-compiler-layout.sh
+          cargo test --offline --manifest-path tools/cinch-bootstrap/Cargo.toml -j 2 \
+            --lib --test bootstrap_tests --test concurrent_bootstrap_tests \
+            --test filter_tests --test nightly_tests --test shard_ir_tests \
+            --test stage_targets_tests --test isa_admission_tests
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - name: Pull from Cachix and publish verified wave builds
+        uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+        with:
+          name: cinch
+          authToken: ${{ env.CACHIX_AUTH_TOKEN }}
+          skipPush: ${{ env.CACHIX_AUTH_TOKEN == '' }}
+      - name: Check the native platform
+        shell: bash
+        env:
+          EXPECTED_SYSTEM: ${{ matrix.system }}
+        run: test "$(nix eval --impure --raw --expr builtins.currentSystem)" = "$EXPECTED_SYSTEM"
+      - name: Build pinned compilers and runtime
+        run: nix build -L --accept-flake-config .#cinch-pins --out-link result-pins
+      - name: Build and verify cold 4-stage self-hosted ladder
+        run: nix build -L --accept-flake-config .#cinch-ladder --out-link result-ladder
+      - name: Check native tooling against checked Stage 3
+        shell: bash
+        run: |
+          export CINCH_BOOTSTRAP_BUILD="$(readlink -f result-ladder)"
+          export CINCH_ROOT="$PWD"
+          for crate in cinch-bootstrap cinch-gates-bench cinch-tooling cinch-stdlib-bench cinch-malleable cinch-unicode-tools cinch-base32-bench; do
+            cargo test --offline --manifest-path "tools/$crate/Cargo.toml" -j 2
+          done
+          sh tooling/tests/run_stage3_lsp.sh
+          sh tooling/tests/run_stage3_model_cli.sh
+      - name: Package and verify native Stage 3 binary
+        env:
+          CINCH_DIST_SYSTEM: ${{ matrix.system }}
+          TRAIN_SHA: ${{ needs.assemble.outputs.train_sha }}
+        run: |
+          cargo run --release --offline --manifest-path tools/cinch-bootstrap/Cargo.toml \
+            --bin cinch-nightly -- package --ladder result-ladder \
+            --system "$CINCH_DIST_SYSTEM" --revision "$TRAIN_SHA" --out dist
+          cp tooling/nightly-release.md dist/README.md
+      - name: Upload wave distribution artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: train-${{ matrix.system }}-${{ needs.assemble.outputs.train_sha }}
+          path: dist/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  land:
+    name: Land integration wave
+    needs: [assemble, verify]
+    if: always() && needs.assemble.outputs.has_work == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TRAIN_MODE: ${{ inputs.mode || 'land' }}
+      VERIFY_RESULT: ${{ needs.verify.result }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Download wave manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: train-manifest-${{ github.run_id }}
+      - name: Land wave or report failure
+        shell: bash
+        run: |
+          outcome="failure"
+          if [[ "$VERIFY_RESULT" == "success" ]]; then
+            outcome="success"
+          fi
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          bash tooling/integration-train.sh land \
+            --manifest train-manifest.json \
+            --outcome "$outcome" \
+            --mode "$TRAIN_MODE" \
+            --run-url "$run_url"
+      - name: Write wave summary
+        if: always()
+        shell: bash
+        run: |
+          {
+            echo "## Integration release train (${TRAIN_MODE})"
+            echo ""
+            echo "- **Verify outcome:** \`${VERIFY_RESULT}\`"
+            echo "- **Base SHA:** \`$(jq -r '.base_sha' train-manifest.json)\`"
+            echo "- **Train SHA:** \`$(jq -r '.train_sha' train-manifest.json)\`"
+            echo ""
+            echo "### Boarded"
+            jq -r '.boarded[] | "- " + (if .pr != null then "#\(.pr) (`\(.ref)`)" else "`\(.ref)`" end) + " — \(.title)"' train-manifest.json
+            if [[ "$(jq '.skipped | length' train-manifest.json)" -gt 0 ]]; then
+              echo ""
+              echo "### Skipped"
+              jq -r '.skipped[] | "- " + (if .pr != null then "#\(.pr) (`\(.ref)`)" else "`\(.ref)`" end) + " — `\(.reason)`"' train-manifest.json
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

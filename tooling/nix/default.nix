@@ -282,6 +282,7 @@ let
   # The compiler bundle and canonical native/runtime identity closure must
   # travel together; omitting native inputs disables selected-runtime admission.
   ladderSources = select (pinSourceFiles ++ nativeSeedSourceFiles ++ [
+    (lib.fileset.maybeMissing (src + "/compiler/pins/module-object-roots.json"))
     (lib.fileset.fileFilter
       (file: lib.hasPrefix "Cinch." file.name && file.hasExt "cinch")
       (src + "/compiler"))

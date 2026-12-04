@@ -57,6 +57,10 @@ tooling/bootstrap.sh cache gc
 
 # One-time clone setup for conflict-free 3-way merges on compiler/pins/*-roots.json
 tooling/setup-git-drivers.sh
+
+# Queue a PR onto the CI integration release train or check train status
+tooling/integration-train.sh board <PR_NUMBER>
+tooling/integration-train.sh status
 ```
 
 See [`tooling/README.md`](tooling/README.md) for full bootstrap, caching, PGO, and staged testing workflows. Standalone Stage 3 nightly binaries for Linux (`x86_64`, `aarch64`) and macOS (Apple Silicon) are published via GitHub prereleases and documented in [`tooling/nightly-release.md`](tooling/nightly-release.md).

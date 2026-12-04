@@ -10,6 +10,7 @@
 | `shard-ir.sh` | Per-module LLVM IR partitioner and deterministic IR splitter for parallel Clang compilation and linking |
 | `module-build.sh` | Fast incremental, per-module parallel builder (`--fixpoint`, shared cache reuse) for `compiler/*.cinch` |
 | `setup-git-drivers.sh`, `merge-roots-driver.sh` | One-time git config installer and 3-way set-merge driver for `compiler/pins/*-roots.json` |
+| `integration-train.sh` | CI release train / integration-wave driver (`assemble`, `land`, `status`, `board`, `dispatch`) |
 | `verify-bootstrap.sh` | Frozen-snapshot end-to-end verification across compiler, runtime, tooling, and Stage 3 |
 | `run-bootstrap-ladder.sh` | Type-checks `compiler/*.cinch` modules or runs individual `compiler/programs/Run.*.cinch` rungs |
 | `run-stage-targets.sh` | Routes portable Rust integration suites through a staged Cinch compiler; `--filter TEST` selects a focused test |
@@ -93,6 +94,21 @@ Missing specialization roots discovered during modular builds are recorded in `<
 tooling/setup-git-drivers.sh
 tooling/bootstrap.sh add-roots path/to/requested-roots.json
 tooling/bootstrap.sh add-roots build/modules/discovered-roots.json --into compiler/pins/module-object-roots.json
+```
+
+### CI integration release train
+`.github/workflows/integration-train.yml` (backed by `tooling/integration-train.sh`) batches ready `lane/*` PRs onto a temporary `train/wave-<run_id>` branch, merges `compiler/pins/*-roots.json` conflict-free via `tooling/setup-git-drivers.sh`, enforces the main-only lockfile/baseline rule (skipping PRs that touch `stage0.lock.json`, `library-provider.lock.json`, or `bootstrap-telemetry-baseline.json` unless labeled `train:allow-pin-bump`), isolates merge conflicts without blocking the rest of the wave, runs one full cold 4-stage Nix/Cachix verification wave, and fast-forwards `main` only when every check is green:
+
+```sh
+# Queue a PR for the next scheduled (every 4h) or manual train
+tooling/integration-train.sh board <PR_NUMBER>
+
+# Check queued/blocked PRs and recent train runs
+tooling/integration-train.sh status
+
+# Trigger a train immediately (all 3 platforms or fast x86_64-linux dry-run)
+tooling/integration-train.sh dispatch
+tooling/integration-train.sh dispatch --lanes 42,43 --mode dry-run --platforms linux
 ```
 
 ### Selected-stage library authority
