@@ -2613,6 +2613,24 @@ pub enum Core {
     /// Record field projection: load the field from the record block
     /// (uniform-word slot, or the recorded offset for boundary layouts).
     Proj(Box<Core>, ProjField),
+    /// Borrowed identity test on a `KIND_CLOSURE` block: returns `Bool` (`Raw`
+    /// `0`/`1`) true iff word 0 equals `ptrtoint(ptr @"<fn_id>.app")` and word 2
+    /// (`filled_words`) equals `env_len`. Used by lambda-set devirtualization
+    /// (`crate::lambda_set`) to dispatch a closed set of closures stored in data
+    /// structures without indirect `@__apply`.
+    ClosureIs {
+        closure: Box<Core>,
+        fn_id: GlobalId,
+        env_len: usize,
+    },
+    /// Borrowed projection of captured word `index` (block word `3 + index`)
+    /// from a `KIND_CLOSURE` block, duplicating it by `class` to return an owned
+    /// value. Same ownership contract as `DictProj` and `Proj`.
+    ClosureEnv {
+        closure: Box<Core>,
+        index: usize,
+        class: Class,
+    },
     /// Instance dictionary construction: call the instance's `mk` unit,
     /// with the class vector of the instance's own type parameters.
     InstDict(GlobalId, Vec<Core>, Vec<Class>),
@@ -4880,7 +4898,7 @@ fn calls_walk(
                 calls_walk(h, false, fns, insts, foreigns, callees, out);
             }
         }
-        Core::DictProj(d, ..) | Core::Proj(d, _) | Core::Demand(d, _) | Core::BoxGet(d, _) | Core::BoxClear(d, _) => {
+        Core::DictProj(d, ..) | Core::Proj(d, _) | Core::ClosureIs { closure: d, .. } | Core::ClosureEnv { closure: d, .. } | Core::Demand(d, _) | Core::BoxGet(d, _) | Core::BoxClear(d, _) => {
             calls_walk(d, false, fns, insts, foreigns, callees, out)
         }
         Core::InstDict(_, args, _) => {
@@ -5881,6 +5899,12 @@ fn core_eq(a: &Core, b: &Core) -> bool {
         (Core::DictProj(d1, i1, s1, c1), Core::DictProj(d2, i2, s2, c2)) => {
             i1 == i2 && s1 == s2 && c1 == c2 && core_eq(d1, d2)
         }
+        (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2 }) => {
+            f1 == f2 && n1 == n2 && core_eq(d1, d2)
+        }
+        (Core::ClosureEnv { closure: d1, index: i1, class: c1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2 }) => {
+            i1 == i2 && c1 == c2 && core_eq(d1, d2)
+        }
         (Core::Proj(d1, i1), Core::Proj(d2, i2)) => i1 == i2 && core_eq(d1, d2),
         (Core::InstDict(g1, a1, v1), Core::InstDict(g2, a2, v2)) => {
             g1 == g2 && v1 == v2 && a1.len() == a2.len() && a1.iter().zip(a2).all(|(x, y)| core_eq(x, y))
@@ -5942,7 +5966,7 @@ pub fn walk_locals(e: &Core, f: &mut impl FnMut(LocalId)) {
         Core::Int(_) | Core::Wide(_) | Core::ConstBig { .. } | Core::ConstBytes(_) | Core::ConstString { .. } | Core::ConstSym(_) | Core::Bool(_) | Core::Unit | Core::Global(..)
         | Core::Ctor(..) | Core::Prim(_) | Core::Foreign(_) | Core::SpliceVal(_) | Core::Fault | Core::EvAllocEntry | Core::Bubble | Core::Zero(_) | Core::LazyAlloc | Core::BoxAlloc | Core::SyntaxLit(..)
         | Core::StrLit(_) => {}
-        Core::DictProj(d, ..) | Core::Proj(d, _) | Core::Demand(d, _) => walk_locals(d, f),
+        Core::DictProj(d, ..) | Core::Proj(d, _) | Core::ClosureIs { closure: d, .. } | Core::ClosureEnv { closure: d, .. } | Core::Demand(d, _) => walk_locals(d, f),
         Core::InstDict(_, args, _) | Core::App(_, args) => {
             if let Core::App(h, _) = e {
                 walk_locals(h, f);
@@ -6052,7 +6076,7 @@ fn use_range(e: &Core, l: LocalId) -> (usize, usize) {
         Core::Int(_) | Core::Wide(_) | Core::ConstBig { .. } | Core::ConstBytes(_) | Core::ConstString { .. } | Core::ConstSym(_) | Core::Bool(_) | Core::Unit | Core::Global(..)
         | Core::Ctor(..) | Core::Prim(_) | Core::Foreign(_) | Core::SpliceVal(_) | Core::Fault | Core::EvAllocEntry | Core::Bubble | Core::Zero(_) | Core::LazyAlloc | Core::BoxAlloc | Core::SyntaxLit(..)
         | Core::StrLit(_) => (0, 0),
-        Core::DictProj(d, ..) | Core::Proj(d, _) | Core::Demand(d, _) => use_range(d, l),
+        Core::DictProj(d, ..) | Core::Proj(d, _) | Core::ClosureIs { closure: d, .. } | Core::ClosureEnv { closure: d, .. } | Core::Demand(d, _) => use_range(d, l),
         Core::Reuse { token, args, .. } => {
             let mut parts: Vec<(usize, usize)> = Vec::new();
             if *token == l {
@@ -6189,7 +6213,7 @@ fn renumber_core(e: &Core, nparams: usize) -> Core {
             Core::Int(_) | Core::Wide(_) | Core::ConstBig { .. } | Core::ConstBytes(_) | Core::ConstString { .. } | Core::ConstSym(_) | Core::Bool(_) | Core::Unit | Core::Global(..)
             | Core::Ctor(..) | Core::Prim(_) | Core::Foreign(_) | Core::SpliceVal(_) | Core::Fault | Core::EvAllocEntry | Core::Bubble | Core::Zero(_) | Core::LazyAlloc | Core::BoxAlloc | Core::SyntaxLit(..)
             | Core::StrLit(_) => {}
-            Core::DictProj(d, ..) | Core::Proj(d, _) | Core::Demand(d, _) => assign(d, map, next),
+            Core::DictProj(d, ..) | Core::Proj(d, _) | Core::ClosureIs { closure: d, .. } | Core::ClosureEnv { closure: d, .. } | Core::Demand(d, _) => assign(d, map, next),
             Core::InstDict(_, args, _) | Core::App(_, args) => {
                 if let Core::App(h, _) = e {
                     assign(h, map, next);
@@ -6312,6 +6336,8 @@ pub(crate) fn rename_core_locals(e: &Core, map: &HashMap<LocalId, LocalId>) -> C
         Core::SyntaxLit(t, scope) => Core::SyntaxLit(t.clone(), scope.clone()),
         Core::StrLit(s) => Core::StrLit(s.clone()),
         Core::DictProj(d, i, s, c) => Core::DictProj(Box::new(rw(d)), *i, s.clone(), *c),
+        Core::ClosureIs { closure, fn_id, env_len } => Core::ClosureIs { closure: Box::new(rw(closure)), fn_id: fn_id.clone(), env_len: *env_len },
+        Core::ClosureEnv { closure, index, class } => Core::ClosureEnv { closure: Box::new(rw(closure)), index: *index, class: *class },
         Core::Proj(d, f) => Core::Proj(Box::new(rw(d)), f.clone()),
         Core::Demand(d, c) => Core::Demand(Box::new(rw(d)), *c),
         Core::InstDict(g, args, v) => Core::InstDict(g.clone(), args.iter().map(rw).collect(), v.clone()),
@@ -6479,6 +6505,12 @@ fn instantiate(
             Core::StrLit(s) => Core::StrLit(s.clone()),
             Core::DictProj(d, i, s, c) => {
                 Core::DictProj(Box::new(go(d, holes, binds, ren, next)), *i, s.clone(), *c)
+            }
+            Core::ClosureIs { closure, fn_id, env_len } => {
+                Core::ClosureIs { closure: Box::new(go(closure, holes, binds, ren, next)), fn_id: fn_id.clone(), env_len: *env_len }
+            }
+            Core::ClosureEnv { closure, index, class } => {
+                Core::ClosureEnv { closure: Box::new(go(closure, holes, binds, ren, next)), index: *index, class: *class }
             }
             Core::Proj(d, f) => Core::Proj(Box::new(go(d, holes, binds, ren, next)), f.clone()),
             Core::Demand(d, c) => Core::Demand(Box::new(go(d, holes, binds, ren, next)), *c),
@@ -6679,6 +6711,12 @@ fn match_pat(
         }
         (Core::Proj(d1, i1), Core::Proj(d2, i2)) => {
             i1 == i2 && match_pat(d1, holes, d2, binds, cb)
+        }
+        (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2 }) => {
+            f1 == f2 && n1 == n2 && match_pat(d1, holes, d2, binds, cb)
+        }
+        (Core::ClosureEnv { closure: d1, index: i1, class: c1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2 }) => {
+            i1 == i2 && match_class(*c1, *c2, cb) && match_pat(d1, holes, d2, binds, cb)
         }
         (Core::InstDict(g1, a1, v1), Core::InstDict(g2, a2, v2)) => {
             g1 == g2
@@ -7308,7 +7346,7 @@ fn has_alloc(e: &Core) -> bool {
             | Core::Ctor(..) | Core::Prim(_) | Core::Foreign(_) | Core::SpliceVal(_)
             | Core::Fault | Core::Zero(_) | Core::SyntaxLit(..) | Core::StrLit(_)
             | Core::Var(_) => {}
-            Core::DictProj(d, ..) | Core::Proj(d, _) => go(d, found),
+            Core::DictProj(d, ..) | Core::Proj(d, _) | Core::ClosureIs { closure: d, .. } | Core::ClosureEnv { closure: d, .. } => go(d, found),
             Core::Join { body, rest, .. } => {
                 go(body, found);
                 go(rest, found);
@@ -7371,7 +7409,7 @@ fn scan_calls(e: &Core, f: &mut impl FnMut(&GlobalId)) {
         Core::Int(_) | Core::Wide(_) | Core::ConstBig { .. } | Core::ConstBytes(_) | Core::ConstString { .. } | Core::ConstSym(_) | Core::Bool(_) | Core::Unit | Core::Ctor(..)
         | Core::Prim(_) | Core::Foreign(_) | Core::SpliceVal(_) | Core::Fault | Core::EvAllocEntry | Core::Bubble | Core::Zero(_) | Core::LazyAlloc | Core::BoxAlloc | Core::SyntaxLit(..) | Core::StrLit(_)
         | Core::Var(_) => {}
-        Core::DictProj(d, ..) | Core::Proj(d, _) | Core::Demand(d, _) => scan_calls(d, f),
+        Core::DictProj(d, ..) | Core::Proj(d, _) | Core::ClosureIs { closure: d, .. } | Core::ClosureEnv { closure: d, .. } | Core::Demand(d, _) => scan_calls(d, f),
         Core::Reuse { args, .. } => {
             for a in args {
                 scan_calls(a, f);
@@ -7445,7 +7483,7 @@ fn scan_memo(e: &Core, n: &mut usize) {
         | Core::Ctor(..) | Core::Prim(_) | Core::Foreign(_) | Core::SpliceVal(_)
         | Core::Fault | Core::EvAllocEntry | Core::Bubble | Core::Zero(_) | Core::SyntaxLit(..) | Core::StrLit(_)
         | Core::Var(_) => {}
-        Core::DictProj(d, ..) | Core::Proj(d, _) => scan_memo(d, n),
+        Core::DictProj(d, ..) | Core::Proj(d, _) | Core::ClosureIs { closure: d, .. } | Core::ClosureEnv { closure: d, .. } => scan_memo(d, n),
         Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => scan_memo(body, n),
         Core::Reuse { args, .. } => {
             for a in args {
@@ -7523,7 +7561,7 @@ fn weights_ok(e: &Core) -> bool {
             Core::Int(_) | Core::Wide(_) | Core::ConstBig { .. } | Core::ConstBytes(_) | Core::ConstString { .. } | Core::ConstSym(_) | Core::Bool(_) | Core::Unit | Core::Global(..)
             | Core::Ctor(..) | Core::Prim(_) | Core::Foreign(_) | Core::SpliceVal(_) | Core::Fault | Core::EvAllocEntry | Core::Bubble | Core::Zero(_) | Core::LazyAlloc | Core::BoxAlloc | Core::SyntaxLit(..)
             | Core::StrLit(_) | Core::Var(_) => {}
-            Core::DictProj(d, ..) | Core::Proj(d, _) | Core::Demand(d, _) | Core::BoxGet(d, _) | Core::BoxClear(d, _) => {
+            Core::DictProj(d, ..) | Core::Proj(d, _) | Core::ClosureIs { closure: d, .. } | Core::ClosureEnv { closure: d, .. } | Core::Demand(d, _) | Core::BoxGet(d, _) | Core::BoxClear(d, _) => {
                 go(d, ok)
             }
             Core::BoxInit(_, v, _) => go(v, ok),
@@ -7568,7 +7606,7 @@ fn scope_ok(e: &Core, nparams: usize) -> bool {
             Core::Int(_) | Core::Wide(_) | Core::ConstBig { .. } | Core::ConstBytes(_) | Core::ConstString { .. } | Core::ConstSym(_) | Core::Bool(_) | Core::Unit | Core::Global(..)
             | Core::Ctor(..) | Core::Prim(_) | Core::Foreign(_) | Core::SpliceVal(_) | Core::Fault | Core::EvAllocEntry | Core::Bubble | Core::Zero(_) | Core::LazyAlloc | Core::BoxAlloc | Core::SyntaxLit(..)
             | Core::StrLit(_) => true,
-            Core::DictProj(d, ..) | Core::Proj(d, _) | Core::Demand(d, _) | Core::BoxGet(d, _) | Core::BoxClear(d, _) => {
+            Core::DictProj(d, ..) | Core::Proj(d, _) | Core::ClosureIs { closure: d, .. } | Core::ClosureEnv { closure: d, .. } | Core::Demand(d, _) | Core::BoxGet(d, _) | Core::BoxClear(d, _) => {
                 go(d, bound)
             }
             Core::BoxInit(l, v, _) => {
@@ -7728,7 +7766,7 @@ fn body_impure(e: &Core) -> bool {
             Core::Int(_) | Core::Wide(_) | Core::ConstBig { .. } | Core::ConstBytes(_) | Core::ConstString { .. } | Core::ConstSym(_) | Core::Bool(_) | Core::Unit | Core::Global(..)
             | Core::Ctor(..) | Core::SpliceVal(_) | Core::LazyAlloc | Core::BoxAlloc
             | Core::SyntaxLit(..) | Core::StrLit(_) | Core::Var(_) => {}
-            Core::DictProj(d, ..) | Core::Proj(d, _) | Core::Demand(d, _) | Core::BoxGet(d, _) | Core::BoxClear(d, _) => {
+            Core::DictProj(d, ..) | Core::Proj(d, _) | Core::ClosureIs { closure: d, .. } | Core::ClosureEnv { closure: d, .. } | Core::Demand(d, _) | Core::BoxGet(d, _) | Core::BoxClear(d, _) => {
                 go(d, bad)
             }
             Core::BoxInit(_, v, _) => go(v, bad),
@@ -8608,7 +8646,7 @@ pub(crate) fn child_slots(e: &mut Core) -> Vec<&mut Core> {
         Core::Int(_) | Core::Wide(_) | Core::ConstBig { .. } | Core::ConstBytes(_) | Core::ConstString { .. } | Core::ConstSym(_) | Core::Bool(_) | Core::Unit | Core::Global(..)
         | Core::Ctor(..) | Core::Prim(_) | Core::Foreign(_) | Core::SpliceVal(_) | Core::Fault | Core::EvAllocEntry | Core::Bubble | Core::Zero(_) | Core::LazyAlloc | Core::BoxAlloc | Core::SyntaxLit(..)
         | Core::StrLit(_) | Core::Var(_) => {}
-        Core::DictProj(d, ..) | Core::Proj(d, _) | Core::Demand(d, _) | Core::BoxGet(d, _) | Core::BoxClear(d, _) => {
+        Core::DictProj(d, ..) | Core::Proj(d, _) | Core::ClosureIs { closure: d, .. } | Core::ClosureEnv { closure: d, .. } | Core::Demand(d, _) | Core::BoxGet(d, _) | Core::BoxClear(d, _) => {
             out.push(&mut **d)
         }
         Core::BoxInit(_, v, _) => out.push(&mut **v),
@@ -8674,7 +8712,7 @@ pub fn subst_classes(e: &mut Core, cv: &[Class]) {
             f.class = f.class.subst(cv);
             sub(&mut f.before);
         }
-        Core::Demand(_, c) | Core::BoxGet(_, c) | Core::BoxClear(_, c) | Core::BoxInit(_, _, c) | Core::RefSet(_, _, c) => *c = c.subst(cv),
+        Core::ClosureEnv { class: c, .. } | Core::Demand(_, c) | Core::BoxGet(_, c) | Core::BoxClear(_, c) | Core::BoxInit(_, _, c) | Core::RefSet(_, _, c) => *c = c.subst(cv),
         Core::Dup(_, c, _) | Core::Drop(_, c, _) => *c = c.subst(cv),
         Core::Let(_, c, _, _) => *c = c.subst(cv),
         Core::Prim(PrimOp::Par { op, classes }) => {
@@ -8723,7 +8761,7 @@ pub fn for_each_class(e: &Core, f: &mut impl FnMut(Class)) {
             f(p.class);
             all(&p.before, f);
         }
-        Core::Demand(_, c) | Core::BoxGet(_, c) | Core::BoxClear(_, c) | Core::BoxInit(_, _, c) | Core::RefSet(_, _, c) => f(*c),
+        Core::ClosureEnv { class: c, .. } | Core::Demand(_, c) | Core::BoxGet(_, c) | Core::BoxClear(_, c) | Core::BoxInit(_, _, c) | Core::RefSet(_, _, c) => f(*c),
         Core::Dup(_, c, _) | Core::Drop(_, c, _) => f(*c),
         Core::Let(_, c, _, _) => f(*c),
         // Joins are made after the collector runs, so their classes are
@@ -8805,6 +8843,12 @@ pub(crate) fn alpha_eq(a: &Core, b: &Core) -> bool {
             (Core::Foreign(x), Core::Foreign(y)) => x == y,
             (Core::DictProj(d1, i1, s1, c1), Core::DictProj(d2, i2, s2, c2)) => {
                 i1 == i2 && s1 == s2 && c1 == c2 && go(d1, d2, map)
+            }
+            (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2 }) => {
+                f1 == f2 && n1 == n2 && go(d1, d2, map)
+            }
+            (Core::ClosureEnv { closure: d1, index: i1, class: c1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2 }) => {
+                i1 == i2 && c1 == c2 && go(d1, d2, map)
             }
             (Core::Proj(d1, i1), Core::Proj(d2, i2)) => i1 == i2 && go(d1, d2, map),
             (Core::InstDict(g1, a1, v1), Core::InstDict(g2, a2, v2)) => {
@@ -9310,7 +9354,7 @@ fn each_child<'a>(e: &'a Core, visit: &mut impl FnMut(&'a Core)) {
         Core::Int(_) | Core::Wide(_) | Core::ConstBig { .. } | Core::ConstBytes(_) | Core::ConstString { .. } | Core::ConstSym(_) | Core::Bool(_) | Core::Unit | Core::Global(..)
         | Core::Ctor(..) | Core::Prim(_) | Core::Foreign(_) | Core::SpliceVal(_) | Core::Fault | Core::EvAllocEntry | Core::Bubble | Core::Zero(_) | Core::LazyAlloc | Core::BoxAlloc | Core::SyntaxLit(..)
         | Core::StrLit(_) | Core::Var(_) => {}
-        Core::DictProj(d, ..) | Core::Proj(d, _) | Core::Demand(d, _) | Core::BoxGet(d, _) | Core::BoxClear(d, _) => visit(d),
+        Core::DictProj(d, ..) | Core::Proj(d, _) | Core::ClosureIs { closure: d, .. } | Core::ClosureEnv { closure: d, .. } | Core::Demand(d, _) | Core::BoxGet(d, _) | Core::BoxClear(d, _) => visit(d),
         Core::BoxInit(_, v, _) => visit(v),
         Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => visit(body),
         Core::Reuse { args, .. } => {
@@ -9642,6 +9686,8 @@ fn share_head(e: &Core, h: &mut impl std::hash::Hasher) {
         Core::Global(id, cs) | Core::Ctor(id, cs) => (id, cs).hash(h),
         Core::Prim(op) => op.hash(h),
         Core::DictProj(_, i, site, c) => (i, format!("{site:?}"), c).hash(h),
+        Core::ClosureIs { fn_id, env_len, .. } => (fn_id, env_len).hash(h),
+        Core::ClosureEnv { index, class, .. } => (index, class).hash(h),
         Core::Proj(_, field) => format!("{field:?}").hash(h),
         Core::InstDict(id, args, cs) => (id, args.len(), cs).hash(h),
         Core::App(_, args) => args.len().hash(h),
@@ -9820,6 +9866,8 @@ fn share_match(a: &Core, b: &Core, classes: &HashMap<usize, Class>) -> Option<Ha
                 (Core::Global(i1, c1), Core::Global(i2, c2)) | (Core::Ctor(i1, c1), Core::Ctor(i2, c2)) => i1 == i2 && c1 == c2,
                 (Core::Prim(x), Core::Prim(y)) => x == y,
                 (Core::DictProj(d1, i1, s1, c1), Core::DictProj(d2, i2, s2, c2)) => i1 == i2 && s1 == s2 && c1 == c2 && self.go(d1, d2),
+                (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2 }) => f1 == f2 && n1 == n2 && self.go(d1, d2),
+                (Core::ClosureEnv { closure: d1, index: i1, class: c1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2 }) => i1 == i2 && c1 == c2 && self.go(d1, d2),
                 (Core::Proj(d1, f1), Core::Proj(d2, f2)) => f1 == f2 && self.go(d1, d2),
                 (Core::InstDict(i1, a1, c1), Core::InstDict(i2, a2, c2)) => i1 == i2 && c1 == c2 && self.all(a1, a2),
                 (Core::App(h1, a1), Core::App(h2, a2)) => self.go(h1, h2) && self.all(a1, a2),

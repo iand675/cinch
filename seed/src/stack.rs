@@ -1611,7 +1611,10 @@ impl<'a> Scan<'a> {
             // to it; the block keeps its own. A memo cell or a knot is
             // written rather than read (`Demand`, `BoxGet`, `BoxClear`), and
             // no frame block is one: those stay escapes.
-            Core::Proj(d, _) | Core::DictProj(d, ..) => {
+            Core::Proj(d, _)
+            | Core::DictProj(d, ..)
+            | Core::ClosureIs { closure: d, .. }
+            | Core::ClosureEnv { closure: d, .. } => {
                 self.go(d, Role::Project, None, false);
             }
             Core::Demand(d, _) | Core::BoxGet(d, _) | Core::BoxClear(d, _) => {

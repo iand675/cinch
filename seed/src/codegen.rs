@@ -4984,7 +4984,11 @@ fn csr_units(p: &Program, reg: &Registry) -> HashMap<String, Csr> {
                         || has_nontail_self_call(rest, unit, in_tail)
                 }
                 Core::Reuse { args, .. } => args.iter().any(|a| has_nontail_self_call(a, unit, false)),
-                Core::Proj(x, _) | Core::DictProj(x, _, _, _) | Core::Demand(x, _) => {
+                Core::Proj(x, _)
+                | Core::DictProj(x, _, _, _)
+                | Core::ClosureIs { closure: x, .. }
+                | Core::ClosureEnv { closure: x, .. }
+                | Core::Demand(x, _) => {
                     has_nontail_self_call(x, unit, false)
                 }
                 Core::Lam { env, .. } | Core::InstDict(_, env, _) => {
@@ -12256,7 +12260,11 @@ fn collect_prims(e: &Core, out: &mut BTreeSet<PrimOp>, has_view_proxies: &mut bo
                 out.insert(*op);
             }
         }
-        Core::DictProj(d, ..) | Core::Proj(d, _) | Core::Demand(d, _) => collect_prims(d, out, has_view_proxies),
+        Core::DictProj(d, ..)
+        | Core::Proj(d, _)
+        | Core::ClosureIs { closure: d, .. }
+        | Core::ClosureEnv { closure: d, .. }
+        | Core::Demand(d, _) => collect_prims(d, out, has_view_proxies),
         Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => collect_prims(body, out, has_view_proxies),
         Core::Reuse { args, .. } => {
             for a in args {
@@ -12327,7 +12335,9 @@ fn collect_binders(e: &Core, out: &mut Vec<LocalId>) {
         | Core::SyntaxLit(..)
         | Core::StrLit(_) => {}
         Core::DictProj(d, ..) => collect_binders(d, out),
-        Core::Proj(d, _) => collect_binders(d, out),
+        Core::Proj(d, _)
+        | Core::ClosureIs { closure: d, .. }
+        | Core::ClosureEnv { closure: d, .. } => collect_binders(d, out),
         Core::InstDict(_, subs, _) | Core::Lam { env: subs, .. } => {
             for s in subs {
                 collect_binders(s, out);
@@ -13873,6 +13883,33 @@ impl CoreEmitter<'_, '_> {
                 let p = self.b.reg();
                 self.b.line(&format!("{p} = inttoptr i64 {dv} to ptr"));
                 let r = self.b.load_at(&p, (1 + idx) * 8);
+                rc_op(self.b, self.reg.rc_debug, false, &r, *class);
+                Ok(r)
+            }
+            Core::ClosureIs { closure, fn_id, env_len } => {
+                let cv = self.emit_expr(closure)?;
+                let p = self.b.reg();
+                self.b.line(&format!("{p} = inttoptr i64 {cv} to ptr"));
+                let code = self.b.load_at(&p, 0);
+                let want = self.b.reg();
+                let app = quote(&format!("{}.app", fn_id.0));
+                self.b.line(&format!("{want} = ptrtoint ptr @{app} to i64"));
+                let eq_code = self.b.reg();
+                self.b.line(&format!("{eq_code} = icmp eq i64 {code}, {want}"));
+                let nf = self.b.load_at(&p, 16);
+                let eq_nf = self.b.reg();
+                self.b.line(&format!("{eq_nf} = icmp eq i64 {nf}, {env_len}"));
+                let both = self.b.reg();
+                self.b.line(&format!("{both} = and i1 {eq_code}, {eq_nf}"));
+                let r = self.b.reg();
+                self.b.line(&format!("{r} = zext i1 {both} to i64"));
+                Ok(r)
+            }
+            Core::ClosureEnv { closure, index, class } => {
+                let cv = self.emit_expr(closure)?;
+                let p = self.b.reg();
+                self.b.line(&format!("{p} = inttoptr i64 {cv} to ptr"));
+                let r = self.b.load_at(&p, (3 + index) * 8);
                 rc_op(self.b, self.reg.rc_debug, false, &r, *class);
                 Ok(r)
             }
@@ -18801,6 +18838,18 @@ fn reify(out: &mut Vec<QWord>, e: &Core, reg: &Registry) -> Result<()> {
             q_imm(out, 0);
             q_imm(out, *idx as u64 + 1);
             q_imm(out, q_counted(*class));
+        }
+        Core::ClosureEnv { closure, index, class } => {
+            // A closure block is `{ app; arity; filled; env0; ... }`:
+            // captured word `index` is word `3 + index`.
+            q_imm(out, quote_op::PROJ);
+            reify(out, closure, reg)?;
+            q_imm(out, 0);
+            q_imm(out, *index as u64 + 3);
+            q_imm(out, q_counted(*class));
+        }
+        Core::ClosureIs { .. } => {
+            return err("internal error: closure-is cannot be reified inside a quotation");
         }
         Core::Proj(d, f) => {
             q_imm(out, quote_op::PROJ);

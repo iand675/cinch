@@ -691,6 +691,18 @@ pub fn encode_core_with(e: &Core, allow_template_nodes: bool) -> Option<JsonValu
                 class_str(*class).into(),
             ])
         }
+        Core::ClosureIs { closure, fn_id, env_len } => JsonValue::Arr(vec![
+            "closure-is".into(),
+            rec(closure)?,
+            fn_id.0.clone().into(),
+            (*env_len as u64).into(),
+        ]),
+        Core::ClosureEnv { closure, index, class } => JsonValue::Arr(vec![
+            "closure-env".into(),
+            rec(closure)?,
+            (*index as u64).into(),
+            class_str(*class).into(),
+        ]),
         Core::App(head, args) => JsonValue::Arr(vec![
             "app".into(),
             rec(head)?,
@@ -899,6 +911,16 @@ pub fn decode_core_with(value: &JsonValue, allow_param: bool) -> Result<Core, Pa
         "dictproj" => {
             Core::DictProj(Box::new(decode_core_with(arg(1)?, allow_param)?), num(arg(2)?)?, None, one_class(3)?)
         }
+        "closure-is" => Core::ClosureIs {
+            closure: Box::new(decode_core_with(arg(1)?, allow_param)?),
+            fn_id: GlobalId(arg(2)?.as_str()?.to_string()),
+            env_len: num(arg(3)?)?,
+        },
+        "closure-env" => Core::ClosureEnv {
+            closure: Box::new(decode_core_with(arg(1)?, allow_param)?),
+            index: num(arg(2)?)?,
+            class: one_class(3)?,
+        },
         "app" => {
             let head = Box::new(decode_core_with(arg(1)?, allow_param)?);
             let mut args = Vec::new();

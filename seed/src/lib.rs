@@ -35,6 +35,7 @@ pub mod jit_specialize;
 pub mod native_jit;
 pub mod multiversion;
 pub mod known;
+pub mod lambda_set;
 pub mod layout;
 pub mod lexer;
 pub mod loopmeta;
