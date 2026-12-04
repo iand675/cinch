@@ -1948,11 +1948,12 @@ module Cinch.Resolve where
       let reference-set = reference-index-from surface-references (reference-index own-references) in
       let references = [own-references, surface-references] in
       let candidates = select references in
-      let record-references = (case imported-records of
-        [] -> []
-        other -> imported-record-references reference-set imported-record-index candidates) in
-      let additional = overload-references reference-set candidates <> kernel-references reference-set candidates <> imported-class-references candidates <> record-references in
-      let all-reference-set = reference-index-from additional reference-set in
+      let base-additional = overload-references reference-set candidates <> kernel-references reference-set candidates <> imported-class-references candidates in
+      let base-ref-set = reference-index-from base-additional reference-set in
+      let (all-reference-set, record-references) = (case imported-records of
+        [] -> (base-ref-set, [])
+        other -> close-record-references select base-ref-set imported-record-index [] (base-additional : references)) in
+      let additional = record-references <> base-additional in
       let declarations = select (additional : references) in
       -- The parallel interface is a kernel declaration: a program that
       -- names `Parallelism` or one of its methods keeps it, exactly as
@@ -2113,9 +2114,30 @@ module Cinch.Resolve where
     (DExternal sp name category syntax metadata) : rest ->
       let more = imported-record-references references records rest in
       if referenced name references then
-        record-nominal-references records (context-field "nominals" (context-field "resolved" metadata)) <> more
+        record-nominal-references records (context-field "nominals" (context-field "resolved" metadata))
+          <> ctor-record-nominal-references records (context-field "ctors" metadata)
+          <> more
       else more
     other : rest -> imported-record-references references records rest
+  ctor-record-nominal-references :: HashMap String Bool -> Json -> List String
+  ctor-record-nominal-references records rows = case rows of
+    JArr ctor rest ->
+      record-nominal-references records (context-field "nominals" (context-field "resolved" ctor))
+        <> ctor-record-nominal-references records rest
+    other -> []
+  filter-unreferenced :: HashMap String Bool -> List String -> List String -> (HashMap String Bool, List String)
+  filter-unreferenced seen names acc = case names of
+    [] -> (seen, acc)
+    name : rest ->
+      if referenced name seen then filter-unreferenced seen rest acc
+      else filter-unreferenced (hash-map-insert name True seen) rest (name : acc)
+  close-record-references :: (List (List String) -> List Decl) -> HashMap String Bool -> HashMap String Bool -> List String -> List (List String) -> (HashMap String Bool, List String)
+  close-record-references select ref-set records acc groups =
+    let selected = select (acc : groups) in
+    let found = imported-record-references ref-set records selected in
+    case filter-unreferenced ref-set found [] of
+      (next-set, []) -> (next-set, acc)
+      (next-set, added) -> close-record-references select next-set records (added <> acc) groups
   record-nominal-references :: HashMap String Bool -> Json -> List String
   record-nominal-references records rows = case rows of
     JArr nominal rest -> let more = record-nominal-references records rest in

@@ -262,3 +262,110 @@ fn counted_closure_reused_twice_from_list_is_leak_free() {
     let ir = build_run_and_check_ir("cid-list-reused", source);
     assert_no_indirect_apply("cid-list-reused", &ir);
 }
+
+#[test]
+fn distinct_fn_id_dispatch_omits_env_len_load_and_zero_cap_is_static() {
+    let source = r#"module Main where
+  pick-zero-cap :: I64 -> (I64 -> I64)
+  pick-zero-cap k =
+    if k == 0 then (\x -> wrapping-add-i64 x 1)
+    else (\x -> wrapping-add-i64 x 2)
+  build-zero-ops :: I64 -> List (I64 -> I64)
+  build-zero-ops n =
+    if n == 0 then Nil
+    else Cons (pick-zero-cap (wrapping-sub-i64 n 1)) (build-zero-ops (wrapping-sub-i64 n 1))
+  apply-all :: List (I64 -> I64) -> I64 -> I64
+  apply-all fs acc = case fs of
+    Nil -> acc
+    Cons f rest -> apply-all rest (f acc)
+  main :: Int
+  main = int-from-i64 (apply-all (build-zero-ops 4) 35)
+"#;
+    // n=4 -> +2, n=3 -> +2, n=2 -> +2, n=1 -> +1 => 35 + 7 = 42
+    let ir = build_run_and_check_ir("cid-distinct-zerocap", source);
+    assert_no_indirect_apply("cid-distinct-zerocap", &ir);
+    let picker = program_units(&ir)
+        .into_iter()
+        .find(|u| {
+            u.lines().next().is_some_and(|h| {
+                h.contains("@\"Main.pick-zero-cap") || h.contains("@\"cinch.typed.m.Main.pick$2dzero$2dcap")
+            })
+        })
+        .expect("Main.pick-zero-cap emitted");
+    assert!(
+        !picker.contains("@cinch_alloc"),
+        "cid-distinct-zerocap: zero-capture closures must use static blocks, not cinch_alloc:\n{picker}"
+    );
+    let apply_all = program_units(&ir)
+        .into_iter()
+        .find(|u| {
+            u.lines().next().is_some_and(|h| {
+                h.contains("@\"Main.apply-all") || h.contains("@\"cinch.typed.m.Main.apply$2dall")
+            })
+        })
+        .expect("Main.apply-all emitted");
+    assert!(
+        !apply_all.contains("i64 2") && !apply_all.contains(", i64 16"),
+        "cid-distinct-zerocap: distinct fn_id ClosureIs must skip word-2 env_len load:\n{apply_all}"
+    );
+}
+
+#[test]
+fn borrowed_closure_env_avoids_dup_drop_on_borrowed_capture() {
+    let source = r#"module Main where
+  read-str-score :: String -> I64 -> I64
+  read-str-score s acc =
+    let n = string-length s in
+    if n <= 1000 then wrapping-add-i64 acc (nat-to-i64 n) else acc
+  build-ops :: I64 -> String -> List (I64 -> I64)
+  build-ops n s =
+    if n == 0 then Nil
+    else if n == 1 then Cons (\x -> read-str-score s x) (build-ops 0 s)
+    else Cons (\x -> wrapping-add-i64 x (read-str-score s 1)) (build-ops (wrapping-sub-i64 n 1) s)
+  apply-all :: List (I64 -> I64) -> I64 -> I64
+  apply-all fs acc = case fs of
+    Nil -> acc
+    Cons f rest -> apply-all rest (f acc)
+  main :: Int
+  main =
+    let s = string-concat "hello" "world" in
+    int-from-i64 (apply-all (build-ops 2 s) 21)
+"#;
+    // n=2: +10+1 = +11; n=1: +10 => 21 + 11 + 10 = 42
+    let ir = build_run_and_check_ir("cid-borrow-env", source);
+    assert_no_indirect_apply("cid-borrow-env", &ir);
+    let apply_all = program_units(&ir)
+        .into_iter()
+        .find(|u| {
+            u.lines().next().is_some_and(|h| {
+                h.contains("@\"Main.apply-all") || h.contains("@\"cinch.typed.m.Main.apply$2dall")
+            })
+        })
+        .expect("Main.apply-all emitted");
+    assert!(
+        !apply_all.contains("cinch.rc.dup") && !apply_all.contains("@cinch_dup"),
+        "cid-borrow-env: borrowed ClosureEnv should not dup captured String in apply-all:\n{apply_all}"
+    );
+}
+
+#[test]
+fn guarded_open_with_devirt_handles_mixed_known_and_unknown_closure() {
+    let source = r#"module Main where
+  foreign import ccall "cinch.runtime.arrayReplicate"
+    arr-fill :: forall a. Nat -> a -> Array a
+  foreign import ccall "cinch.runtime.arrayGet"
+    arr-get :: forall a. Array a -> Nat -> Option a
+  run-with :: Bool -> Array (I64 -> I64) -> I64 -> I64
+  run-with use-known arr x =
+    let f = if use-known then (\y -> wrapping-add-i64 y 20) else (case arr-get arr 0 of Some g -> g; None -> (\y -> y)) in
+    f x
+  main :: Int
+  main =
+    let arr = arr-fill 1 (\y -> wrapping-add-i64 y 5) in
+    let a = run-with True arr 12 in
+    let b = run-with False arr 5 in
+    int-from-i64 (wrapping-add-i64 a b)
+"#;
+    // a = 12 + 20 = 32, b = 5 + 5 = 10 => 32 + 10 = 42
+    let _ir = build_run_and_check_ir("cid-guarded-open", source);
+}

@@ -32,7 +32,7 @@ module Cinch.Infer where
   import Cinch.Contracts (declaration-references, expr-references, overload-candidates, sequencing-providers, ImportedClasses, imported-classes, imported-class-row, reference-index, referenced, materialize-native-instance-extension, materialize-native-proof-extension, restore-external)
   import Cinch.Contracts (prepare-imported-class-methods, imported-class-methods)
   import Cinch.Load (LoadedInterface, InterfaceSet, load-body-interfaces-with-known, load-body-interfaces-with-admission, prepare-body-interface-load, ValidatedInterfaces, interface-set-body, interface-set-has-body, admitted-packed-function, contract-usage-nominals, nominal-owner)
-  import Cinch.Usage (UsageShape, usage-equal, read-usage-shape, prepare-usage-shape)
+  import Cinch.Usage (UsageShape, usage-equal, read-usage-shape, prepare-usage-shape, read-share-usage-shape)
   import Cinch.ExportType (export-global, diagnostic-member-name, constructor-field-erasure)
   import Cinch.Typing
   import Cinch.Builtin (builtin-declarations, builtin-syntax-metadata, intrinsic-contract, exact-runtime-intrinsic, array-plan, ad-plan, array-type-name, mvar-plan, cell-type-name, cell-effect-name, u32-wrapping-operation, ScalarShape, ScalarOperation, scalar-intrinsic, primitive-type-names)
@@ -5436,7 +5436,7 @@ module Cinch.Infer where
     case (field "kind" row, field "type" row) of
       (JStr kind, JStr text) -> if kind == "intrinsic" || kind == "import" then
           (case parse-scheme "defining-foreign-interface" (string-to-bytes text) of
-            Parsed syntax [] -> case make-scheme False classes kinds [] (qualify-foreign-type (context-aliases kinds) kinds syntax) st of
+            Parsed syntax [] -> case make-scheme False classes kinds [] (qualify-foreign-type (context-aliases kinds) kinds (if kind == "intrinsic" then kernel-canonical-type syntax else syntax)) st of
               (declared, checked) -> if scheme-equivalent
                   (map-scheme-types (normalize checked) declared)
                   (map-scheme-types (normalize checked) actual) then checked
@@ -5480,7 +5480,7 @@ module Cinch.Infer where
   -- | Register only the checked authority carried by a kernel, class, foreign, or ordinary external declaration.
   register-external :: Nat -> Span -> String -> String -> TypeExpr -> Json -> ImportedClasses -> List (String, Kind) -> TypeContext -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
   register-external word-bits sp name category ty metadata rows classes kinds env st =
-    if category == "native-contract" || category == "native-deferred" then (env, st)
+    if category == "native-contract" || category == "native-deferred" || category == "instance" then (env, st)
     else if category == "value" && core-value-identity name then register-imported-core-value sp name ty metadata classes kinds env st
     else if category == "stage-primitive" && name == global-stage-str-nat then
       (case make-scheme False classes kinds [] ty st of
@@ -6409,9 +6409,12 @@ module Cinch.Infer where
       None -> False
       Some row -> if (case field "kind" row of JStr category -> category == "intrinsic"; other -> False) then
         (case field "external" row of
-          JStr symbol -> (case u32-wrapping-operation symbol of
-            Some operation -> True
-            None -> (case (field "total_body" metadata, resolved-text metadata) of (JNull, Some checked) -> True; other -> False))
+          JStr symbol -> (case (mvar-plan symbol, array-or-ad-canonical symbol) of
+            (Some _, _) -> False
+            (_, Some _) -> False
+            (None, None) -> (case u32-wrapping-operation symbol of
+              Some operation -> True
+              None -> (case (field "total_body" metadata, resolved-text metadata) of (JNull, Some checked) -> True; other -> False)))
           other -> False)
         else True
   foreign-import-nominal :: String -> List Decl -> Option String
@@ -15143,11 +15146,24 @@ module Cinch.Infer where
           other -> check nominals))
       None -> check nominals) in
     case result of (UsageRows memo index shapes, checked) -> (reverse shapes, checked)
+  collect-share-usage-rows :: (String -> Option Kind) -> Json -> UsageRows -> UsageRows
+  collect-share-usage-rows kinds rows usage = case rows of
+    JArr row rest ->
+      let next-usage = (case read-share-usage-shape kinds row of
+            None -> usage
+            Some shape -> case usage of
+              UsageRows memo index shapes ->
+                let name = shape.name in
+                (case hash-map-lookup name index of
+                  Some prior -> usage
+                  None -> UsageRows memo (hash-map-insert name shape index) (shape : shapes))) in
+      collect-share-usage-rows kinds rest next-usage
+    other -> usage
   collect-usage-from :: (String -> Json -> List Json) -> ((String -> Option Kind) -> Json -> Result String UsageShape) -> List Decl -> (String -> Option Kind) -> UsageRows -> Store -> (UsageRows, Store)
   collect-usage-from nominals read declarations kinds usage st = case declarations of
     [] -> (usage, st)
     (DInterface sp name hash metadata) : rest -> (case collect-usage-rows True sp read kinds (nominals name metadata) usage st of
-      (more, checked) -> collect-usage-from nominals read rest kinds more checked)
+      (more, checked) -> collect-usage-from nominals read rest kinds (collect-share-usage-rows kinds (field "types" (field "exports" metadata)) more) checked)
     (DExternal sp name category syntax metadata) : rest ->
       let rows = (if category == "type" && has-json-field "ownership" metadata then [field "ownership" metadata] else []) <> json-rows (resolved-nominals metadata) in
       (case collect-usage-rows False sp read kinds rows usage st of (more, checked) -> collect-usage-from nominals read rest kinds more checked)
