@@ -2384,6 +2384,30 @@ module Cinch.PrimVerify where
   repeat-lane :: Nat -> (Nat, Nat) -> List (Nat, Nat)
   repeat-lane n lp = if n == 0 then Nil else Cons lp (repeat-lane (saturating-sub n 1) lp)
 
+  filter-nonempty-strs :: List String -> List String
+  filter-nonempty-strs xs = case xs of
+    Nil -> Nil
+    Cons h t -> if string-length h > 0 then Cons h (filter-nonempty-strs t) else filter-nonempty-strs t
+
+  resolve-vec-lit-lanes :: List String -> SemType -> LlvmEnv -> Result String (List (Nat, Nat), SemGraph)
+  resolve-vec-lit-lanes items elem-ty env = case env of
+    MkLlvmEnv binds ub g ret -> case items of
+      Nil -> Ok (Nil, g)
+      Cons raw rest ->
+        case filter-nonempty-strs (string-split-on "_" raw) of
+          Cons ty-str (Cons val-str Nil) ->
+            (case parse-llvm-type ty-str of
+              Some parsed-ty | same (sem-type-key parsed-ty) (sem-type-key elem-ty) ->
+                (case resolve-operand val-str elem-ty env of
+                  Err e -> Err e
+                  Ok (MkSemVal v p _, g1) ->
+                    (case resolve-vec-lit-lanes rest elem-ty (MkLlvmEnv binds ub g1 ret) of
+                      Err e -> Err e
+                      Ok (more, g2) -> Ok (Cons (v, p) more, g2))
+                  Ok _ -> Err (string-concat "nested vector in vector literal " raw))
+              _ -> Err (string-concat "vector literal lane type mismatch " raw))
+          _ -> Err (string-concat "malformed vector literal lane " raw)
+
   resolve-operand :: String -> SemType -> LlvmEnv -> Result String (SemVal, SemGraph)
   resolve-operand tok ty env = case env of
     MkLlvmEnv binds ub g ret ->
@@ -2413,6 +2437,17 @@ module Cinch.PrimVerify where
           SVec n ew ->
             let (zv, g2) = if ew == 1 then g-bool False g1 else g-bv ew 0 g1 in
             Ok (MkSemVec (repeat-lane n (zv, p)) ew, g2))
+      else if string-starts-with "<" tok && string-ends-with ">" tok && string-length tok > 2 then
+        case ty of
+          SVec n ew ->
+            let elem-ty = if ew == 1 then SBool else SBv ew in
+            let inner = string-slice tok 1 (saturating-sub (string-length tok) 1) in
+            case resolve-vec-lit-lanes (string-split-on "~" inner) elem-ty env of
+              Err e -> Err e
+              Ok (lanes, g1) ->
+                if list-len-lanes lanes == n then Ok (MkSemVec lanes ew, g1)
+                else Err (string-concat "vector literal lane count mismatch " tok)
+          _ -> Err (string-concat "vector literal used for non-vector operand " tok)
       else if string-starts-with "%" tok then
         case env-lookup tok binds of
           Some sv -> Ok (sv, g)
