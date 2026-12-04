@@ -13822,7 +13822,7 @@ module Cinch.Infer where
   ensure-coverage sp families env tys rows st = case matrix-coverage families env tys rows st of
     MatrixComplete -> st
     MixedFieldBinders site ctor -> mixed-field-error site ctor st
-    MatrixIncomplete -> add-error sp "non-exhaustive patterns" st
+    MatrixIncomplete -> coverage-refusal sp families env tys rows rows "a pattern input" st
 
   -- The unguarded matrix decides coverage. Use the original rows only to
   -- name a path through that failed matrix, including guarded literals.
@@ -13844,47 +13844,59 @@ module Cinch.Infer where
     [] -> ""
     [text] -> text
     text : rest -> string-concat-all [text, ", ", coverage-literal-list rest]
-  uncovered-coverage :: ConstructorFamilies -> List CheckedBinding -> List UType -> List (List Pat) -> List (List Pat) -> String -> Store -> String
-  uncovered-coverage families env tys covered original hint st = case tys of
-    [] -> hint
+  -- Keep the outer constructor when specializing the matrix to its fields.
+  -- See Maranget's witness reconstruction:
+  -- https://cambium.inria.fr/~maranget/papers/warn/warn007.html
+  uncovered-coverage :: ConstructorFamilies -> List CheckedBinding -> List UType -> List (List Pat) -> List (List Pat) -> List String -> Store -> List String
+  uncovered-coverage families env tys covered original decisions st = case tys of
+    [] -> decisions
     ty : tail -> if only-defaults original then
-      uncovered-coverage families env tail (defaults covered) (defaults original) hint st
+      uncovered-coverage families env tail (defaults covered) (defaults original) decisions st
       else (case (case normalize st ty of UMeta id KType -> coverage-pattern-head env ty original st; actual -> (actual, st)) of
         (head, shaped) -> (case normalize shaped head of
           UTuple fields -> let count = list-length (spine-list fields) in
-            uncovered-coverage families env (spine-list fields <> tail) (tuple-rows count covered) (tuple-rows count original) hint shaped
+            uncovered-coverage families env (spine-list fields <> tail) (tuple-rows count covered) (tuple-rows count original) decisions shaped
           USigma id name domain body ->
-            uncovered-coverage families env (domain : body : tail) (tuple-rows 2 covered) (tuple-rows 2 original) hint shaped
+            uncovered-coverage families env (domain : body : tail) (tuple-rows 2 covered) (tuple-rows 2 original) decisions shaped
           other -> case root-name other of
             Some name -> (case family-ctors name families of
-              Some constructors -> uncovered-constructor families env head tail covered original hint constructors shaped
-              None -> uncovered-default families env tail covered original hint shaped)
-            None -> uncovered-default families env tail covered original hint shaped))
-  uncovered-default :: ConstructorFamilies -> List CheckedBinding -> List UType -> List (List Pat) -> List (List Pat) -> String -> Store -> String
-  uncovered-default families env tail covered original hint st =
+              Some constructors -> uncovered-constructor families env head tail covered original decisions constructors shaped
+              None -> uncovered-default families env tail covered original decisions shaped)
+            None -> uncovered-default families env tail covered original decisions shaped))
+  uncovered-default :: ConstructorFamilies -> List CheckedBinding -> List UType -> List (List Pat) -> List (List Pat) -> List String -> Store -> List String
+  uncovered-default families env tail covered original decisions st =
     let witness = (case coverage-literals original [] of
-      [] -> hint
-      literals -> string-concat "a value other than " (coverage-literal-list literals)) in
+      [] -> decisions
+      literals -> (string-concat "a value other than " (coverage-literal-list literals)) : decisions) in
     uncovered-coverage families env tail (defaults covered) (defaults original) witness st
-  uncovered-constructor :: ConstructorFamilies -> List CheckedBinding -> UType -> List UType -> List (List Pat) -> List (List Pat) -> String -> List String -> Store -> String
-  uncovered-constructor families env ty tail covered original hint constructors st = case constructors of
-    [] -> hint
+  uncovered-constructor :: ConstructorFamilies -> List CheckedBinding -> UType -> List UType -> List (List Pat) -> List (List Pat) -> List String -> List String -> Store -> List String
+  uncovered-constructor families env ty tail covered original decisions constructors st = case constructors of
+    [] -> decisions
     name : rest -> case lookup-binding name env of
-      None -> hint
+      None -> decisions
       Some binding -> case instantiate (checked-scheme binding) st of
         (ctor, opened) -> if types-coverage-apart opened (normalize opened (result-type ctor)) (normalize opened ty) then
-          uncovered-constructor families env ty tail covered original hint rest st
+          uncovered-constructor families env ty tail covered original decisions rest st
           else let ready = unify zero (result-type ctor) ty opened in
             let arity = scheme-arity (checked-scheme binding) in
             let rows = specialize name arity covered in
             let types = domains ctor <> tail in
-            if covers families env types rows ready then uncovered-constructor families env ty tail covered original hint rest st
+            if covers families env types rows ready then uncovered-constructor families env ty tail covered original decisions rest st
             else let display = diagnostic-member-name name in
               let witness = if has display ["True", "False"] && same-type (normalize ready ty) (primitive-type "Bool") then display else string-concat "constructor " display in
-              (case rows of [] -> witness; other -> uncovered-coverage families env types rows (specialize name arity original) witness ready)
+              let path = witness : decisions in
+              (case rows of [] -> path; other -> uncovered-coverage families env types rows (specialize name arity original) path ready)
+  coverage-decision-path :: List String -> String
+  coverage-decision-path decisions = case decisions of
+    [] -> ""
+    [last] -> last
+    first : rest -> string-concat-all [first, " -> ", coverage-decision-path rest]
   coverage-refusal :: Span -> ConstructorFamilies -> List CheckedBinding -> List UType -> List (List Pat) -> List (List Pat) -> String -> Store -> Store
   coverage-refusal sp families env tys covered original hint st =
-    add-error sp (string-concat-all ["non-exhaustive patterns: ", uncovered-coverage families env tys covered original hint st,
+    let witness = (case uncovered-coverage families env tys covered original [] st of
+      [] -> hint
+      decisions -> coverage-decision-path (reverse decisions)) in
+    add-error sp (string-concat-all ["non-exhaustive patterns: ", witness,
       " is not covered by an unguarded row; add an unguarded final row"]) st
   guarded-field-names :: ConstructorFamilies -> List CheckedBinding -> List UType -> List (List Pat) -> Store -> Store
   guarded-field-names families env types rows st = case matrix-coverage families env types rows st of

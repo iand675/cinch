@@ -10021,7 +10021,7 @@ impl Checker {
         let outer_facts = std::mem::replace(&mut self.param_facts, own_facts);
         let outer_result_params = std::mem::replace(&mut self.result_params, value_params.clone());
         let body = if n_pats == 0 && rows.iter().all(|row| row.guard.is_none()) {
-            self.check_pattern_row(&rows[0], &mut env.clone(), &rest, eqs[0].span, "an argument combination")
+            self.check_pattern_row(&rows[0], &mut env.clone(), &rest, eqs[0].span, &CoveragePath::Root("an argument combination"))
         } else {
             self.compile_rows(
                 rows,
@@ -10029,7 +10029,7 @@ impl Checker {
                 doms,
                 &rest,
                 eqs[0].span,
-                "an argument combination",
+                &CoveragePath::Root("an argument combination"),
             )
         };
         self.param_facts = outer_facts;

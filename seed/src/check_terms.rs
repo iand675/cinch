@@ -142,6 +142,45 @@ fn subst_idx_names(t: &Ty, map: &HashMap<String, String>) -> Ty {
     out
 }
 
+/// Record the decisions that led to a missing row. Like Maranget's witness
+/// reconstruction, retain the constructor when descending into its fields:
+/// https://cambium.inria.fr/~maranget/papers/warn/warn007.html
+enum CoveragePath<'a> {
+    Root(&'a str),
+    Branch(&'a CoveragePath<'a>, &'a str),
+}
+
+impl CoveragePath<'_> {
+    fn branch<'a>(&'a self, decision: &'a str) -> CoveragePath<'a> {
+        CoveragePath::Branch(self, decision)
+    }
+
+    fn describe(&self) -> String {
+        let mut path = self;
+        let mut decisions = Vec::new();
+        loop {
+            match path {
+                Self::Root(subject) if decisions.is_empty() => return (*subject).into(),
+                Self::Root(_) => {
+                    decisions.reverse();
+                    return decisions.join(" -> ");
+                }
+                Self::Branch(parent, decision) => {
+                    decisions.push(*decision);
+                    path = parent;
+                }
+            }
+        }
+    }
+
+    fn missing(&self, span: ast::Span) -> Error {
+        Error::at(span, format!(
+            "non-exhaustive patterns: {} is not covered by an unguarded row (a guarded row covers nothing, since its guard can fail); add an unguarded final row such as `_ -> ...`",
+            self.describe(),
+        ))
+    }
+}
+
 impl Checker {
     // ------------------------------------------------------------ terms
 
@@ -8428,7 +8467,7 @@ impl Checker {
         Ok(())
     }
 
-    fn check_pattern_row(&mut self, row: &Row, env: &mut Env, expected: &Ty, span: ast::Span, uncovered: &str) -> Result<ECore> {
+    fn check_pattern_row(&mut self, row: &Row, env: &mut Env, expected: &Ty, span: ast::Span, uncovered: &CoveragePath<'_>) -> Result<ECore> {
         let body = match &row.body {
             RowBody::Source(body) => body.as_ref(),
             RowBody::Fallthrough { frame, facts, effects_dirty } => {
@@ -12779,7 +12818,7 @@ impl Checker {
             self.compile_rows(
                 vec![Row { pats: match_pats, guard: None, guard_locals: &[], body: RowBody::Source(std::borrow::Cow::Borrowed(body)), env: env2,
                     idx: 0, consumed: Vec::new(), weight: None, guard_weight: None, proof: None }],
-                match_cols, match_types, &rest, span, "a lambda argument combination",
+                match_cols, match_types, &rest, span, &CoveragePath::Root("a lambda argument combination"),
             )
         };
         self.lam_depth -= 1;
@@ -14462,7 +14501,7 @@ impl Checker {
             vec![scrut_ty],
             expected,
             span,
-            "a scrutinee value",
+            &CoveragePath::Root("a scrutinee value"),
         );
         self.col_readings.remove(&sloc);
         let held = self.inline_cols.remove(&sloc);
@@ -14504,7 +14543,7 @@ impl Checker {
         types: Vec<Ty>,
         expected: &Ty,
         span: ast::Span,
-        uncovered: &str,
+        uncovered: &CoveragePath<'_>,
     ) -> Result<ECore> {
         // The pattern and its where bindings run before the test. Their
         // bindings are visible in the test and the body, never later rows.
@@ -14574,7 +14613,7 @@ impl Checker {
         mut types: Vec<Ty>,
         expected: &Ty,
         ctx_span: ast::Span,
-        uncovered: &str,
+        uncovered: &CoveragePath<'_>,
     ) -> Result<ECore> {
         if rows.is_empty() {
             for (column, ty) in cols.iter().zip(&types) {
@@ -14582,12 +14621,7 @@ impl Checker {
                     return Ok(ECore::Case { scrut: Box::new(column.clone()), alts: Vec::new() });
                 }
             }
-            return Err(Error::at(
-                ctx_span,
-                format!(
-                    "non-exhaustive patterns: {uncovered} is not covered by an unguarded row (a guarded row covers nothing, since its guard can fail); add an unguarded final row such as `_ -> ...`"
-                ),
-            ));
+            return Err(uncovered.missing(ctx_span));
         }
         // A shared prefix of variables and wildcards introduces no branch.
         // Bind in column order and remove the prefix once, so wide equations
@@ -14871,12 +14905,12 @@ impl Checker {
                 let sums = self.decision_weights(&branch_weights, "this literal match", ctx_span)?;
                 let (lit_sums, default_sum) = sums.split_at(literals.len());
                 let mut branch_maps = Vec::new();
-                let default_space = if literals.is_empty() {
-                    uncovered.to_string()
-                } else {
+                let default_label = (!literals.is_empty()).then(|| {
                     let lits: Vec<&str> = literals.iter().map(|(v, _, _)| v.as_str()).collect();
                     format!("a value other than {}", lits.join(", "))
-                };
+                });
+                let default_decision = default_label.as_deref().map(|label| uncovered.branch(label));
+                let default_space = default_decision.as_ref().unwrap_or(uncovered);
                 // A numeric column's branches state its value: the
                 // default branch is none of the literals, a literal's
                 // branch is that literal.
@@ -14893,7 +14927,7 @@ impl Checker {
                         rest_tys.clone(),
                         expected,
                         ctx_span,
-                        &default_space,
+                        default_space,
                     )
                 })?;
                 branch_maps.push(m);
@@ -14915,7 +14949,7 @@ impl Checker {
                             rest_tys.clone(),
                             expected,
                             ctx_span,
-                            &format!("the value {v}"),
+                            &uncovered.branch(&format!("the value {v}")),
                         )
                     })?;
                     branch_maps.push(m);
@@ -14999,11 +15033,11 @@ impl Checker {
                         }
                     }
                 }
-                if true_rows.is_empty() || false_rows.is_empty() {
-                    return Err(Error::at(
-                        ctx_span,
-                        "non-exhaustive patterns: True and False must both be covered",
-                    ));
+                if true_rows.is_empty() {
+                    return Err(uncovered.branch("True").missing(ctx_span));
+                }
+                if false_rows.is_empty() {
+                    return Err(uncovered.branch("False").missing(ctx_span));
                 }
                 let rest_cols = cols[1..].to_vec();
                 let rest_tys = types[1..].to_vec();
@@ -15026,7 +15060,7 @@ impl Checker {
                         rest_tys.clone(),
                         expected,
                         ctx_span,
-                        "True",
+                        &uncovered.branch("True"),
                     )
                 })?;
                 // Bound after the `True` branch is elaborated: its writes
@@ -15035,7 +15069,7 @@ impl Checker {
                 self.refine_proof_bool_rows(&mut false_rows, &col0, false, ctx_span)?;
                 self.bind_column_facts(&mut false_rows, &col0, &BranchKey::Bool(false), ctx_span)?;
                 let (f, fm) = self.isolate(|s| {
-                    s.compile_rows(false_rows, rest_cols, rest_tys, expected, ctx_span, "False")
+                    s.compile_rows(false_rows, rest_cols, rest_tys, expected, ctx_span, &uncovered.branch("False"))
                 })?;
                 self.merge_branches(vec![tm, fm]);
                 // A held-back scrutinee test branches here directly.
@@ -15124,12 +15158,12 @@ impl Checker {
                 let sums = self.decision_weights(&branch_weights, "this string literal match", ctx_span)?;
                 let (lit_sums, default_sum) = sums.split_at(literals.len());
                 let mut branch_maps = Vec::new();
-                let default_space = if literals.is_empty() {
-                    uncovered.to_string()
-                } else {
+                let default_label = (!literals.is_empty()).then(|| {
                     let lits: Vec<String> = literals.iter().map(|(v, _)| format!("{v:?}")).collect();
                     format!("a string other than {}", lits.join(", "))
-                };
+                });
+                let default_decision = default_label.as_deref().map(|label| uncovered.branch(label));
+                let default_space = default_decision.as_ref().unwrap_or(uncovered);
                 let (mut chain, m) = self.isolate(|s| {
                     s.compile_rows(
                         defaults,
@@ -15137,7 +15171,7 @@ impl Checker {
                         rest_tys.clone(),
                         expected,
                         ctx_span,
-                        &default_space,
+                        default_space,
                     )
                 })?;
                 branch_maps.push(m);
@@ -15156,7 +15190,7 @@ impl Checker {
                             rest_tys.clone(),
                             expected,
                             ctx_span,
-                            &format!("the string {v:?}"),
+                            &uncovered.branch(&format!("the string {v:?}")),
                         )
                     })?;
                     branch_maps.push(m);
@@ -15463,7 +15497,7 @@ impl Checker {
                                     types[1..].to_vec(),
                                     expected,
                                     ctx_span,
-                                    &format!("constructor {name}"),
+                                    &uncovered.branch(&format!("constructor {name}")),
                                 )
                             })?;
                             default_alt = Some((core, m, branch_index));
@@ -15489,10 +15523,7 @@ impl Checker {
                     }
                     branch.sort_by_key(|r| r.idx);
                     if branch.is_empty() {
-                        return Err(Error::at(
-                            ctx_span,
-                            format!("non-exhaustive patterns: constructor {name} is not covered"),
-                        ));
+                        return Err(uncovered.branch(&format!("constructor {name}")).missing(ctx_span));
                     }
                     // Dependent field types mention earlier field binders
                     // by name; the rows' pattern names substituted in.
@@ -15687,7 +15718,7 @@ impl Checker {
                             branch_tys,
                             &branch_expected,
                             ctx_span,
-                            &format!("constructor {name}"),
+                            &uncovered.branch(&format!("constructor {name}")),
                         )
                     })?;
                     let (slots, core) = if matches!(ty0, Ty::Mut(..)) {
@@ -16337,7 +16368,7 @@ impl Checker {
         mut types: Vec<Ty>,
         expected: &Ty,
         ctx_span: ast::Span,
-        uncovered: &str,
+        uncovered: &CoveragePath<'_>,
     ) -> Result<ECore> {
         self.bind_pattern_columns(&mut rows, &cols[..1], &types[..1])?;
         cols.remove(0);
