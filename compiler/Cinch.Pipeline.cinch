@@ -2281,7 +2281,7 @@ module Cinch.Pipeline where
 
   run-mutation-artifact :: forall r. using (io :: Io r) => Path -> List DiscoveredTest -> List MutantVerdict -> Bool ->{IO r, Diverge} Int
   run-mutation-artifact executable tests verdicts json-out =
-    case parse-test-cli-args 2 ["--timeout", "5000", "mutations.cinch"] of
+    case parse-test-cli-args 2 ["--timeout", "5000", "runtime", "mutations", "mutations.cinch"] of
       Err message -> do
         _ <- ioWrite (string-to-bytes (message <> "\n"))
         1
@@ -2314,8 +2314,8 @@ module Cinch.Pipeline where
               else MkMutantVerdict (mutant-id m) (mutant-module m) (mutant-fn m) (mutant-mutator m) (mutant-desc m) "survived" "" in
       v : initial-verdicts-for-mutants mode-verify bare-prog check-raw rest
 
-  run-mutate-parsed :: forall r. using (io :: Io r) => CompileTuning -> TargetProfile -> Option String -> Bool -> Bool -> Option String -> List String -> Bool -> Option String -> Option String -> Bytes -> Program -> (Program -> Result (List Diagnostic) CheckedProgram) ->{IO r, Diverge} Int
-  run-mutate-parsed tuning profile library-opt mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt src view check-raw =
+  run-mutate-parsed :: forall r. using (io :: Io r) => CompileTuning -> TargetProfile -> Option RuntimeObject -> Option String -> Bool -> Bool -> Option String -> List String -> Bool -> Option String -> Option String -> Bytes -> Program -> (Program -> Result (List Diagnostic) CheckedProgram) ->{IO r, Diverge} Int
+  run-mutate-parsed tuning profile provider-opt library-opt mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt src view check-raw =
     case extract-compile-fail-program view of
       Err errs -> do
         _ <- ioWrite (string-to-bytes ("cinch mutate: " <> render-source-diagnostics src errs <> "\n"))
@@ -2346,7 +2346,7 @@ module Cinch.Pipeline where
                           _ <- ioWrite (string-to-bytes ("cinch mutate: failed to check mutant schemata:\n" <> render-source-diagnostics src errs <> "\n"))
                           1
                         Ok schemata-checked ->
-                          case emit-runtime-test-harness-for-profile-tuned tuning profile False False True schemata-checked None of
+                          case emit-runtime-test-harness-for-profile-tuned tuning profile False False True schemata-checked provider-opt of
                             Err errs -> do
                               _ <- ioWrite (string-to-bytes ("cinch mutate: failed to emit mutant schemata IR:\n" <> render-diagnostics errs <> "\n"))
                               1
@@ -2381,17 +2381,23 @@ module Cinch.Pipeline where
 
   mutate-source-tuned :: forall r. using (io :: Io r) => CompileTuning -> TargetProfile -> Option String -> Option String -> Bool -> Bool -> Option String -> List String -> Bool -> Option String -> Option String -> String ->{IO r, Diverge} Int
   mutate-source-tuned tuning profile manifest-opt object-config mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt source =
-    case object-config of
-      None -> mutate-source-with-library tuning profile manifest-opt None mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt source
-      Some file -> case read-runtime-object-config file of
+    case (manifest-opt, object-config) of
+      (Some manifest, Some file) -> case load-object-client True (read-interface-inputs manifest) (read-runtime-object-config file) of
+        Err message -> do
+          _ <- ioWrite (string-to-bytes ("cinch mutate: " <> message <> "\n"))
+          1
+        Ok (_, provider, _, object-path, _) ->
+          mutate-source-with-library tuning profile manifest-opt (Some provider) (Some object-path) mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt source
+      (_, Some file) -> case read-runtime-object-config file of
         Err message -> do
           _ <- ioWrite (string-to-bytes ("cinch mutate: " <> message <> "\n"))
           1
         Ok configuration ->
-          mutate-source-with-library tuning profile manifest-opt (Some configuration.object-file) mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt source
+          mutate-source-with-library tuning profile manifest-opt None (Some configuration.object-file) mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt source
+      (_, None) -> mutate-source-with-library tuning profile manifest-opt None None mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt source
 
-  mutate-source-with-library :: forall r. using (io :: Io r) => CompileTuning -> TargetProfile -> Option String -> Option String -> Bool -> Bool -> Option String -> List String -> Bool -> Option String -> Option String -> String ->{IO r, Diverge} Int
-  mutate-source-with-library tuning profile manifest-opt library-opt mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt source =
+  mutate-source-with-library :: forall r. using (io :: Io r) => CompileTuning -> TargetProfile -> Option String -> Option RuntimeObject -> Option String -> Bool -> Bool -> Option String -> List String -> Bool -> Option String -> Option String -> String ->{IO r, Diverge} Int
+  mutate-source-with-library tuning profile manifest-opt provider-opt library-opt mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt source =
     case fs-read (path-from-string source) of
       Err _ -> do
         _ <- ioWrite (string-to-bytes ("cinch mutate: cannot read `" <> source <> "`\n"))
@@ -2421,7 +2427,7 @@ module Cinch.Pipeline where
                           Err _ -> check-and-retain-with-interfaces-tuned ptuning interfaces in
                     let resolve-fn = \input -> resolve-admitted-signature-overlays input canon [] in
                     let check-raw = \p -> check-expanded-source-raw interfaces resolve-fn (\exp -> retain-resolved-source profile check-fn (resolve-fn exp)) p in
-                    run-mutate-parsed tuning profile library-opt mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt src view check-raw
+                    run-mutate-parsed tuning profile provider-opt library-opt mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt src view check-raw
                 Parsed program errors -> do
                   _ <- ioWrite (string-to-bytes ("cinch mutate: parse failed:\n" <> render-bundle (Bundle source src errors) <> "\n"))
                   1
@@ -2439,7 +2445,7 @@ module Cinch.Pipeline where
                 let check-fn = check-and-retain-with-interfaces-tuned ptuning [] in
                 let resolve-fn = \input -> resolve-program-with input [] in
                 let check-raw = \p -> check-expanded-source-raw [] resolve-fn (\exp -> retain-resolved-source profile check-fn (resolve-fn exp)) p in
-                run-mutate-parsed tuning profile library-opt mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt src view check-raw
+                run-mutate-parsed tuning profile provider-opt library-opt mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt src view check-raw
             Parsed program errors -> do
               _ <- ioWrite (string-to-bytes ("cinch mutate: parse failed:\n" <> render-bundle (Bundle source src errors) <> "\n"))
               1

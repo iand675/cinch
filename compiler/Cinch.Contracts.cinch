@@ -21,7 +21,7 @@ module Cinch.Contracts where
   import Algebra.Semigroup
 
   export interface-headers, interface-fixity-header, interface-fixity-headers, interface-declarations, public-global
-  export overload-candidates, overload-references, sequencing-providers, materialize-externals, reference-index, reference-index-from, referenced, declaration-references, expr-references, imported-class-references, kernel-references
+  export overload-candidates, overload-references, sequencing-providers, materialize-externals, reference-index, reference-index-from, referenced, declaration-references, param-references, type-references, expr-references, imported-class-references, kernel-references
   export ImportedClasses, imported-classes, imported-class-row
   export prepare-imported-class-methods, imported-class-methods
   export PreparedExternals, prepare-externals, select-externals

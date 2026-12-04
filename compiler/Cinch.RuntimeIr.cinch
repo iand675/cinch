@@ -5316,8 +5316,10 @@ module Cinch.RuntimeIr where
       (let (narrowed, result) = fresh computed "%v" in
        (insn5 narrowed "  " result " = and i64 " value ", 4294967295", result))
     else (computed, value)
+  nat-runtime-extern :: String -> Option String
+  nat-runtime-extern name = if name == "cinch.runtime.natSub" then Some "cinch_nat_sub" else nat-arithmetic-extern name
   nat-arithmetic-builtin :: String -> Bool
-  nat-arithmetic-builtin name = case nat-arithmetic-extern name of Some external -> True; None -> False
+  nat-arithmetic-builtin name = case nat-runtime-extern name of Some external -> True; None -> False
   -- | Preserve the exact scalar arity and every established non-scalar ownership class.
   builtin-classes :: String -> List Nat
   builtin-classes name = case scalar-intrinsic name of
@@ -5422,7 +5424,7 @@ module Cinch.RuntimeIr where
     else if name == "cinch.runtime.bytesCompare" && count == 2 then Some [True, True]
     else if (name == "cinch.runtime.utf8Validate" || name == "cinch.runtime.utf8CountChars") && count == 1 then Some [True]
     else if name == "cinch.runtime.natToI64" && count == 1 then Some [True]
-    else case nat-arithmetic-extern name of
+    else case nat-runtime-extern name of
       Some ext | count == 2 -> Some [True, True]
       other -> None
   any-borrowed-local :: List Local -> List CoreTerm -> List Bool -> Bool
@@ -5617,7 +5619,7 @@ module Cinch.RuntimeIr where
       else case platform-intrinsic name of
         Some (scheme, external, arguments, result) -> platform-worker-ex started external arguments result False
         None -> if name == "cinch.runtime.natMul" then inline-nat-mul started "%arg0" False "%arg1" False
-          else case nat-arithmetic-extern name of
+          else case nat-runtime-extern name of
             Some external -> call started (cat ["@", external]) ["%arg0", "%arg1"]
             None -> unsupported started (Span 0 0 1 1) "checked borrowed worker is not a supported read-only builtin") in
     case lowered of (done, value) -> line (insn4 done "  ret " (builtin-result-llvm name) " " value) "}"
@@ -5671,7 +5673,7 @@ module Cinch.RuntimeIr where
       else case platform-intrinsic name of
         Some (scheme, external, arguments, result) -> platform-worker started external arguments result
         None -> if name == "cinch.runtime.natMul" then inline-nat-mul started "%arg0" True "%arg1" True
-          else case nat-arithmetic-extern name of
+          else case nat-runtime-extern name of
             Some external -> case call started (cat ["@", external]) ["%arg0", "%arg1"] of
               (done, result) ->
                 let nat = UCon "Nat" KType in

@@ -48,14 +48,15 @@ module Effect.Test.Property where
 
   -- | Create a deterministic seed from a natural number.
   prop-seed :: Nat -> PropSeed
-  prop-seed s = PropSeed (nat-rem s 281474976710656)
+  prop-seed s = PropSeed (case checked-rem s 281474976710656 of Some r -> r; None -> 0)
 
   -- | Advance the 48-bit LCG one step, returning an upper 32-bit draw and the next seed.
   prop-next-nat :: PropSeed -> (Nat, PropSeed)
   prop-next-nat seed = case seed of
     PropSeed s ->
-      let s1 = nat-rem (s * 25214903917 + 11) 281474976710656 in
-      (nat-div s1 65536, PropSeed s1)
+      let s1 = case checked-rem (s * 25214903917 + 11) 281474976710656 of Some r -> r; None -> 0 in
+      let out = case checked-div s1 65536 of Some q -> q; None -> 0 in
+      (out, PropSeed s1)
 
   -- | Underlying discrete choice stream driving a `Gen a`.
   -- `LiveSource` draws from `PropSeed` and records choices (in reverse order) up to a budget.
@@ -171,7 +172,7 @@ module Effect.Test.Property where
     LiveSource g rev-log rem ->
       if rem == 0 then None
       else case draw-rand-bound g bound of
-        (v, g1) -> Some (v, LiveSource g1 (Cons v rev-log) (rem - 1))
+        (v, g1) -> Some (v, LiveSource g1 (Cons v rev-log) (saturating-sub rem 1))
     ReplaySource input rev-log -> case input of
       Nil -> None
       Cons raw rest ->
@@ -245,7 +246,7 @@ module Effect.Test.Property where
   gen-range :: Nat -> Nat -> Gen Nat
   gen-range lo hi =
     if lo > hi then gen-fail
-    else gen-map (\d -> lo + d) (gen-nat (hi - lo))
+    else gen-map (\d -> lo + d) (gen-nat (saturating-sub hi lo))
 
   -- | Draw a signed `Int` in `[-bound .. bound]` (shrinks toward `0`).
   gen-int :: Nat -> Gen Int
@@ -255,7 +256,7 @@ module Effect.Test.Property where
 
   nat-to-i64-clamped :: Nat -> I64
   nat-to-i64-clamped n =
-    if n <= 9223372036854775807 then nat-to-i64 n else 0
+    case checked-nat-to-i64 n of Some v -> v; None -> 0
 
   -- | Draw a `U8` across `[0 .. 255]` (shrinks toward `0`).
   gen-u8 :: Gen U8
@@ -301,14 +302,14 @@ module Effect.Test.Property where
   list-nth :: forall a. Nat -> List a -> Option a
   list-nth idx xs = case xs of
     Nil -> None
-    Cons x rest -> if idx == 0 then Some x else list-nth (idx - 1) rest
+    Cons x rest -> if idx == 0 then Some x else list-nth (saturating-sub idx 1) rest
 
   -- | Pick uniformly from a non-empty list of values (shrinks toward earlier elements).
   gen-element :: forall a. List a -> Gen a
   gen-element xs =
     let n = list-len xs in
     if n == 0 then gen-fail
-    else gen-bind (gen-nat (n - 1)) (\idx -> case list-nth idx xs of
+    else gen-bind (gen-nat (saturating-sub n 1)) (\idx -> case list-nth idx xs of
       Some x -> gen-pure x
       None -> gen-fail)
 
@@ -342,7 +343,7 @@ module Effect.Test.Property where
     if rem == 0 then gen-pure (reverse acc)
     else gen-bind gen-bool (\keep-going ->
       if keep-going
-      then gen-bind ga (\x -> gen-list-loop (rem - 1) ga (Cons x acc))
+      then gen-bind ga (\x -> gen-list-loop (saturating-sub rem 1) ga (Cons x acc))
       else gen-pure (reverse acc))
 
   -- ---------------------------------------------------------------------
@@ -411,7 +412,7 @@ module Effect.Test.Property where
   implicit instance MutateValue_Nat :: MutateValue Nat where
     perturb n =
       if n == 0 then [1]
-      else [0, n - 1, n + 1]
+      else [0, saturating-sub n 1, n + 1]
 
   implicit instance MutateValue_Int :: MutateValue Int where
     perturb x =
@@ -471,14 +472,14 @@ module Effect.Test.Property where
     if n == 0 then Nil
     else case xs of
       Nil -> Nil
-      Cons x rest -> Cons x (list-take (n - 1) rest)
+      Cons x rest -> Cons x (list-take (saturating-sub n 1) rest)
 
   list-drop :: forall a. Nat -> List a -> List a
   list-drop n xs =
     if n == 0 then xs
     else case xs of
       Nil -> Nil
-      Cons _ rest -> list-drop (n - 1) rest
+      Cons _ rest -> list-drop (saturating-sub n 1) rest
 
   append-list :: forall a. List a -> List a -> List a
   append-list xs ys = case xs of
@@ -493,7 +494,7 @@ module Effect.Test.Property where
     Nil -> Nil
     Cons x rest ->
       if idx == 0 then Cons val rest
-      else Cons x (set-at (idx - 1) val rest)
+      else Cons x (set-at (saturating-sub idx 1) val rest)
 
   -- Try deleting slices of size `span` across the choice sequence.
   shrink-delete-span :: (List Nat -> Option (List Nat)) -> Nat -> Nat -> List Nat -> Nat -> (List Nat, Nat, Bool)
@@ -511,7 +512,8 @@ module Effect.Test.Property where
   shrink-value-bsearch test-fail idx lo hi cur steps =
     if lo >= hi then (cur, steps, False)
     else
-      let mid = lo + nat-div (hi - lo) 2 in
+      let half-span = case checked-div (saturating-sub hi lo) 2 of Some q -> q; None -> 0 in
+      let mid = lo + half-span in
       let cand = set-at idx mid cur in
       case test-fail cand of
         Some canon ->
@@ -540,15 +542,15 @@ module Effect.Test.Property where
     else
       let n = list-len cur in
       -- 1. Try dropping a half-chunk, then 2 elements, then 1 element.
-      let half = nat-div n 2 in
+      let half = case checked-div n 2 of Some q -> q; None -> 0 in
       case (if half > 1 then shrink-delete-span test-fail half 0 cur steps else (cur, steps, False)) of
-        (c1, s1, True) -> shrink-loop test-fail (budget - 1) c1 s1
+        (c1, s1, True) -> shrink-loop test-fail (saturating-sub budget 1) c1 s1
         (_, _, False) -> case shrink-delete-span test-fail 2 0 cur steps of
-          (c2, s2, True) -> shrink-loop test-fail (budget - 1) c2 s2
+          (c2, s2, True) -> shrink-loop test-fail (saturating-sub budget 1) c2 s2
           (_, _, False) -> case shrink-delete-span test-fail 1 0 cur steps of
-            (c3, s3, True) -> shrink-loop test-fail (budget - 1) c3 s3
+            (c3, s3, True) -> shrink-loop test-fail (saturating-sub budget 1) c3 s3
             (_, _, False) -> case shrink-values-pass test-fail 0 cur steps of
-              (c4, s4, True) -> shrink-loop test-fail (budget - 1) c4 s4
+              (c4, s4, True) -> shrink-loop test-fail (saturating-sub budget 1) c4 s4
               (_, _, False) -> (cur, steps)
 
   -- ---------------------------------------------------------------------
@@ -649,9 +651,9 @@ module Effect.Test.Property where
         MkStepAction label fn-gen ->
           gen-bind fn-gen (\step-fn ->
             case step-fn cur of
-              None -> gen-trace-loop (rem - 1) actions inv cur rev-trace
+              None -> gen-trace-loop (saturating-sub rem 1) actions inv cur rev-trace
               Some next-st ->
-                gen-trace-loop (rem - 1) actions inv next-st (Cons (label, next-st) rev-trace))))
+                gen-trace-loop (saturating-sub rem 1) actions inv next-st (Cons (label, next-st) rev-trace))))
 
   -- | Simulate `actions` from `init` for up to 25 steps per trial across 200 trials, checking `inv` at every state
   -- and automatically shrinking any violating trace and action parameters.

@@ -37,7 +37,7 @@ module Cinch.Core where
   export bv-goal-refusal
   export core-builtin-constructor-value
   export scoped-finite-expression-total
-  export checked-native-scalar-reference, checked-native-scalar-call
+  export checked-native-scalar-reference, checked-native-scalar-call, checked-native-runtime-primitive
   export scoped-core-case-facts, scoped-core-case-rest-facts, normalized-case-rest-facts, case-pattern-may-prove, core-alternative-covers, opening-value-types, opening-value-patterns
   export CorePattern, CPWild, CPProof, CPErasedValue, CPVar, erased-pattern, CPAs, CPConstructor, CPInt, CPString, CPChar, CPSymbol, CPTuple, CPField, CPDone
   export CoreTerm, CUse, CLocal, CInt, CString, CChar, CSymbol, CUnit, CApply, CLambda, CPolyIntro, CPolyElim, CQualIntro, CQualElim, CLet, CIf, CCase, CTuple, CPrimitive, CGuard, CCast
@@ -1495,6 +1495,7 @@ module Cinch.Core where
             && rewrite-types-equal actuals supplied && rewrite-evidences-equal evidence proofs
         other -> False
       CApply sp ty f x -> case second of CApply at other g y -> typed && equal f g && equal x y; other -> False
+      CApplyEff sp ty row f x -> case second of CApplyEff at other other-row g y -> typed && rewrite-type-equal row other-row && equal f g && equal x y; other -> False
       CLambda sp ty (CPVar site domain id name) body -> case second of
         CLambda at other (CPVar source carrier key display) rhs ->
           typed && rewrite-type-equal domain carrier && rewrite-equal arguments ((id, key) : binders) body rhs
@@ -2445,7 +2446,7 @@ module Cinch.Core where
     CHandlerOperation s slot openings row closure rest -> closed-type row && handler-openings-closed openings && valid-term closure && valid-term rest
     CHandlerEnd s -> True
     CLambda s ty p body -> closed-declaration-type ty && valid-pattern p && valid-term body
-    CLet s ty id name sc rhs body -> closed-declaration-type ty && scheme-closed sc && valid-term rhs && valid-term body
+    CLet s ty id name sc rhs body -> closed-declaration-type ty && declaration-scheme-closed sc && valid-term rhs && valid-term body
     CRecursiveFunctions s ty members body -> closed-declaration-type ty && valid-recursive-functions members && valid-term body
     CRecursiveValues s ty region members body -> closed-declaration-type ty && closed-type region
       && scope-region-closed region ty && scope-region-closed region (core-effects term)
@@ -2915,7 +2916,9 @@ module Cinch.Core where
     CRecursiveBinding id name value rest -> recursive-proof-scope (scope-local id (core-type value) scope) rest
     other -> scope
   scope-let :: ProofScope -> List Proposition -> Nat -> Scheme -> CoreTerm -> ProofScope
-  scope-let scope facts id scheme rhs = let bound = core-observations-let scope facts id scheme rhs (scope-local id (scheme-body scheme) scope) in
+  scope-let scope facts id scheme rhs =
+    let base = if kind-equal (type-kind (scheme-body scheme)) KProp then scope-erased id (scheme-body scheme) (scope-local id (scheme-body scheme) scope) else scope-local id (scheme-body scheme) scope in
+    let bound = core-observations-let scope facts id scheme rhs base in
     case scheme-params scheme of
       [] -> case scheme-requirements scheme of
         [] -> if is-refinement (scheme-body scheme) || not (stable-index-source rhs && contract-equal (scheme-body scheme) (core-type rhs)) then bound else case actual-index scope facts rhs of
@@ -4862,7 +4865,11 @@ module Cinch.Core where
         (case (float-compare-operand gamma left, float-compare-operand gamma right) of
           (Some x, Some y) -> float-compare-prop relation x y
           other -> None)
-      else core-byte-or-numeric-predicate gamma relation left right
+      else case core-byte-or-numeric-predicate gamma relation left right of
+        Some p -> Some p
+        None -> if relation == "Eq" && valid-type predicate && kind-equal (type-kind predicate) KProp && type-index-scope [] (map (\(id, _) -> id) (gamma.types)) predicate then
+          Some (PCompare Equal (AVariable ("#typed-proposition:" <> simp-type-key predicate)) (AInteger 1))
+          else None
     UPropAnd a b -> case core-predicate gamma a of Some x -> (case core-predicate gamma b of Some y -> Some (PBoth x y); None -> None); None -> None
     UPropOr a b -> case core-predicate gamma a of Some x -> (case core-predicate gamma b of Some y -> Some (PEither x y); None -> None); None -> None
     UPropNot a -> case core-predicate gamma a of Some p -> Some (PNegate p); None -> None
@@ -6347,7 +6354,7 @@ module Cinch.Core where
   checked-core-method-body :: ProofScope -> CoreTerm -> Option BodyBinding
   checked-core-method-body gamma method = case method of
     CMethod sp ty name owner slot actuals [CEInstance at factory dictionary [] (CEArgumentsEnd end)] -> case selected-method-body dictionary slot (scope-bodies gamma) of
-      Some binding -> if method-selection-matches dictionary slot name owner actuals factory binding && binding-matches (binding-name binding) "external" (mono ty) binding then Some binding else None
+      Some binding -> if method-selection-matches dictionary slot name owner actuals factory binding && (binding-matches (binding-name binding) "external" (mono ty) binding || binding-matches (binding-name binding) "instance-method" (mono ty) binding || binding-matches (binding-name binding) "value" (mono ty) binding) then Some binding else None
       None -> None
     other -> None
   selected-method-function :: ProofScope -> CoreTerm -> UType -> UType -> Option TotalFunction
@@ -14906,6 +14913,15 @@ module Cinch.Core where
   -- This admits a registered function value, not universal body totality.
   checked-native-scalar-reference :: ProofScope -> CoreTerm -> Bool
   checked-native-scalar-reference gamma head = case checked-native-scalar-implementation gamma head of Some actual -> True; None -> False
+  checked-native-runtime-primitive :: ProofScope -> CoreTerm -> Option String
+  checked-native-runtime-primitive gamma head = case (gamma.core-sources, head) of
+    (Some sources, CUse sp function name role []) -> if not (valid-type function && closed-type function) then None else
+      case core-reduction-definition gamma name of
+        Some definition -> None
+        None -> case core-bv-reference-primitive sources name function of
+          Some (RuntimePrimitive payload) -> if string-starts-with "runtime:" payload then Some (string-drop 8 payload) else None
+          other -> None
+    other -> None
   checked-native-scalar-argument :: CoreTerm -> Option CoreBytesValue
   checked-native-scalar-argument term = if not (checked-native-scalar-carrier (core-type term)) then None else case term of
     CInt sp ty text -> if bool-type ty then None else case decimal-value text of

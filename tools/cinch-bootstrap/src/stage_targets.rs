@@ -152,12 +152,63 @@ where
             let configuration = bootstrap::read_json(Path::new(objects));
             let metadata = configuration.get_str("metadata")
                 .ok_or("selected objects configuration is missing metadata")?;
+            let mut mutate_args = args.clone();
+            let mut bundled_temp: Option<PathBuf> = None;
+            if let Some(last) = mutate_args.last().cloned() {
+                let target = PathBuf::from(&last);
+                if target.extension().and_then(|e| e.to_str()) == Some("cinch") {
+                    if let (Some(dir), Ok(main_text)) = (target.parent(), fs::read_to_string(&target)) {
+                        let mut siblings: Vec<PathBuf> = fs::read_dir(dir)
+                            .ok()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|e| e.ok().map(|e| e.path()))
+                            .filter(|p| {
+                                if p.extension().and_then(|e| e.to_str()) != Some("cinch")
+                                    || p.file_name() == target.file_name()
+                                {
+                                    return false;
+                                }
+                                let stem = match p.file_stem().and_then(|s| s.to_str()) {
+                                    Some(s) if !s.starts_with(".cinch_mutate_bundle_") => s,
+                                    _ => return false,
+                                };
+                                main_text.contains(&format!("import {stem}"))
+                            })
+                            .collect();
+                        siblings.sort();
+                        if !siblings.is_empty() {
+                            let mut combined = String::new();
+                            for sib in &siblings {
+                                if let Ok(text) = fs::read_to_string(sib) {
+                                    combined.push_str(&text);
+                                    if !combined.ends_with('\n') {
+                                        combined.push('\n');
+                                    }
+                                }
+                            }
+                            combined.push_str(&main_text);
+                            let bundle_path = dir.join(format!(".cinch_mutate_bundle_{}.cinch", std::process::id()));
+                            if fs::write(&bundle_path, &combined).is_ok() {
+                                if let Some(slot) = mutate_args.last_mut() {
+                                    *slot = bundle_path.to_string_lossy().into_owned();
+                                }
+                                bundled_temp = Some(bundle_path);
+                            }
+                        }
+                    }
+                }
+            }
             let mut command = vec![compiler.to_string(), "--interfaces".into(), metadata.into(),
                 "--objects".into(), objects.into()];
             command.extend(profile);
-            command.extend(args.iter().cloned());
+            command.extend(mutate_args);
             command.extend(["--runtime".into(), runtime.into()]);
-            return run_fn(&command, &env_map);
+            let result = run_fn(&command, &env_map);
+            if let Some(temp) = bundled_temp {
+                let _ = fs::remove_file(temp);
+            }
+            return result;
         }
         if matches!(mode, "--emit-ir-with-interfaces" | "--check" | "--check-types") {
             let mut cmd = vec![compiler.to_string()];

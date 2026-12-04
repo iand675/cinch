@@ -3800,7 +3800,9 @@ module Cinch.Infer where
     let k4 = import-data-param-kinds-json (field "data_param_kinds" exports) k3 in
     import-promoted-fns-list (read-promoted-fns-json (field "promoted_fns" exports)) k4
   collect-kinds :: List Decl -> TypeContext -> Store -> (TypeContext, Store)
-  collect-kinds ds kinds st = case native-materialized-type-contracts ds of
+  collect-kinds ds kinds st = collect-kinds-with ds ds kinds st
+  collect-kinds-with :: List Decl -> List Decl -> TypeContext -> Store -> (TypeContext, Store)
+  collect-kinds-with authority ds kinds st = case native-materialized-type-contracts authority of
     Err message -> (kinds, add-error zero message st)
     Ok contracts -> collect-kinds-in contracts ds kinds st
   -- Only a unique declaration replayed from the complete admitted native
@@ -7808,7 +7810,8 @@ module Cinch.Infer where
       [] -> (case scheme-requirements sc of
         [] ->
           let ty = normalize st (scheme-body sc) in
-          if let-type-may-prove ty then
+          if kind-equal (type-kind ty) KProp then (MkErasedBinding (checked-name binding) ty id zero None) : extended
+          else if let-type-may-prove ty then
             let term = normalize-term-types st value in
             let gamma = proof-context env st in
             let facts = proof-facts env in
@@ -9303,6 +9306,10 @@ module Cinch.Infer where
   application-spine expr args = case expr of
     EApp sp function argument -> application-spine function (argument : args)
     other -> (expr, args)
+  application-spine-spans :: Expr -> List (Span, Expr) -> (Expr, List (Span, Expr))
+  application-spine-spans expr args = case expr of
+    EApp sp function argument -> application-spine-spans function ((sp, argument) : args)
+    other -> (expr, args)
   hint-application-result :: Span -> UType -> List Expr -> UType -> Store -> Store
   hint-application-result sp ty args expected st = hint-independent-result [] sp ty args expected st
   result-mentions-binder :: List Nat -> UType -> Bool
@@ -9352,6 +9359,11 @@ module Cinch.Infer where
     [] -> (fun, st)
     arg : rest -> case apply-argument classes kinds families env locals (expr-span arg) fun arg st of
       (applied, checked) -> apply-spine classes kinds families env locals applied rest checked
+  apply-spine-at :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> CoreTerm -> List (Span, Expr) -> Store -> (CoreTerm, Store)
+  apply-spine-at classes kinds families env locals fun args st = case args of
+    [] -> (fun, st)
+    (site, arg) : rest -> case apply-argument classes kinds families env locals site fun arg st of
+      (applied, checked) -> apply-spine-at classes kinds families env locals applied rest checked
   expression-spine-valid :: Expr -> Bool
   expression-spine-valid fields = case fields of EArgsEnd sp -> True; EArg sp first rest -> expression-spine-valid rest; other -> False
   expected-constructor :: Store -> UType -> String -> String -> String
@@ -9380,8 +9392,9 @@ module Cinch.Infer where
     -- and the argument list the application is checked against.
     EApp sp function argument -> case try-infer-sing-lifted-app sp classes kinds families env locals expr st of
       Some lifted -> lifted
-      None -> (case application-spine expr [] of
-        (head, args) -> case ownership-syntax-head env head of
+      None -> (case application-spine-spans expr [] of
+        (head, spanned-args) -> let args = map (\pair -> case pair of (site, arg) -> arg) spanned-args in
+          case ownership-syntax-head env head of
           Some operation -> infer-ownership-syntax classes kinds families env locals sp operation args expected st
           None -> if has-projection-head env head then infer classes kinds families env locals expr st else if task-syntax-at-head env head then infer-task-application classes kinds families env locals sp expr (Some expected) st else if par-syntax-at-head env head then infer-par-application classes kinds families env locals sp expr (Some expected) st else if par-method-head? env head then par-method-dispatch classes kinds families env locals sp expr (Some expected) st else if decision-syntax-head env function then infer-decision-expected classes kinds families env locals sp argument expected st else
             case later-combinator-head env head of
@@ -9395,7 +9408,7 @@ module Cinch.Infer where
                       None -> infer classes kinds families env locals expr st)
                     other -> infer classes kinds families env locals expr st)
                 None -> case infer-callee classes kinds families env locals head st of
-                  (fun, opened) -> apply-spine classes kinds families env locals fun args
+                  (fun, opened) -> apply-spine-at classes kinds families env locals fun spanned-args
                     (hint-application-result sp (core-type fun) args expected opened))
     other -> infer classes kinds families env locals expr st
   conjuncts :: UType -> List UType
@@ -12152,7 +12165,7 @@ module Cinch.Infer where
     (name, ty) : rest -> if wanted == name then Some ty else group-signature wanted rest
   checked-local-signature :: TypeContext -> List CheckedBinding -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
   checked-local-signature kinds env locals syntax st = case convert False kinds (value-locals env locals) syntax st of
-    (ty, checked) -> (ty, expect-type (type-expr-span syntax) ty checked)
+    (ty, checked) -> (ty, expect-declared (type-expr-span syntax) ty checked)
   open-memo-locals :: TypeContext -> List CheckedBinding -> List (String, UType) -> List (String, TypeExpr) -> UType -> Expr -> Store -> (List CheckedBinding, List MemoLocal, Store)
   open-memo-locals kinds env locals signatures region bindings st = case bindings of
     ELocalMemo sp name value rest -> case fresh-meta KRow st of
@@ -14715,7 +14728,8 @@ module Cinch.Infer where
         let (guarded, guarded-store) = source-native-retirement-projections sp conditionals kinds env ordinary conditional-store in
         case (scheme-params factory, scheme-requirements factory, root-name (scheme-body factory), prepare-imported-method-binding interfaces native) of
           ([], [], Some owner, Some bind) -> case typed-class sp owner descriptions classes kinds guarded-store of
-            (Some description, complete) -> source-native-method-retirements bind description factory (description.methods) kinds env guarded complete
+            (Some description, complete) -> case source-native-method-retirements bind description factory (description.methods) kinds env guarded complete of
+              (_, checked-methods) -> (guarded, checked-methods)
             (None, complete) -> (guarded, complete)
           other -> (guarded, guarded-store)
     other -> (names, add-error sp "native transition has an incomplete defining instance header" st)
@@ -14836,7 +14850,7 @@ module Cinch.Infer where
             let unmarked = attach-proof-equations (proof-signatures (proof-declarations expanded) hash-map-empty) expanded in
             let (new-specs, raw) = split-specifications (specification-names unmarked) unmarked in
             let unkinded = if record-definitions-present raw then record-declarations (record-shapes raw) raw else raw in
-            let (ds, classes, kinds, checked) = prepare-source-declarations imports False (current.module-classes) unkinded (context-with-native-transitions transitions (retired-run.run-kinds)) (retired-run.run-store) in
+            let (ds, classes, kinds, checked) = prepare-source-declarations-with materialized imports False (current.module-classes) unkinded (context-with-native-transitions transitions (retired-run.run-kinds)) (retired-run.run-store) in
             let stable = source-native-kinds-match retired (run.run-kinds) kinds checked in
             let specifications = current.module-specifications <> new-specs in
             let families = source-module-families imports materialized in
@@ -17090,10 +17104,13 @@ module Cinch.Infer where
   -- contracts are converted only when their actual prerequisite groups finish.
   prepare-source-declarations :: ElaborationImports -> Bool -> List (String, Kind) -> List Decl -> TypeContext -> Store -> (List Decl, List (String, Kind), TypeContext, Store)
   prepare-source-declarations imports initial prior-classes unkinded base-kinds contracts =
+    prepare-source-declarations-with unkinded imports initial prior-classes unkinded base-kinds contracts
+  prepare-source-declarations-with :: List Decl -> ElaborationImports -> Bool -> List (String, Kind) -> List Decl -> TypeContext -> Store -> (List Decl, List (String, Kind), TypeContext, Store)
+  prepare-source-declarations-with authority imports initial prior-classes unkinded base-kinds contracts =
     let (interfaces, rows, ordered-classes, nominals, plans, total-instances) = case imports of
           ElaborationImports admitted signatures syntax ordered families (nominal-rows, distinct) reader planned (seed, instances) -> (admitted, signatures, ordered, nominal-rows, planned, instances) in
     let transitions = context-native-transitions base-kinds in
-    let (preliminary-kinds, preliminary-store) = collect-kinds unkinded base-kinds contracts in
+    let (preliminary-kinds, preliminary-store) = collect-kinds-with authority unkinded base-kinds contracts in
     let (ds, source-kinds, source-store) = refine-phantom-data-kinds (phantom-signature-groups unkinded hash-map-empty) unkinded base-kinds preliminary-kinds contracts preliminary-store in
     let (base, planned-store) = source-preparation-base ds source-store in
     let (instance-kinds, instance-store) = source-instance-nominals base rows source-kinds planned-store in

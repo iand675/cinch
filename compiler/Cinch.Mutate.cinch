@@ -11,7 +11,7 @@ module Cinch.Mutate where
   import Cinch.Core (CoreDefinition, CoreClause, CoreData, CoreGiven)
   import Cinch.Document (Json, JObj, JObjEnd, JArr, JArrEnd, JStr, JNum, JBool, JNull, canonical-bytes)
   import Cinch.Infer (Elaboration, elaboration-core, elaboration-native-core, elaboration-data, elaboration-instances, elaboration-mutation-laws, elaboration-intrinsic-origins, elaboration-mutation-globals, elaboration-closed-mutation-quotes, elaboration-mutation-copyable, elaboration-method-scope)
-  import Cinch.MutationCore (typed-clause-mutations, restricted-clause-binders)
+  import Cinch.MutationCore (typed-clause-mutations, restricted-clause-binders, defining-identity)
   import Cinch.Type (UType)
   import Cinch.Nominal (interface-global)
   import Cinch.Resolve (resolve-checked-mutation-selector, mutation-source-spelling)
@@ -833,7 +833,7 @@ module Cinch.Mutate where
       let more = survivor-diagnostics entries rest in
       if verdict-status v /= "killed" && verdict-status v /= "equivalent" then
         let sp = find-entry-span (verdict-module v) (verdict-fn v) entries in
-        (mut-diag sp ("`#[check_mutations]` surviving non-equivalent mutant #" <> nat-to-string (verdict-id v) <> " in `" <> verdict-fn v <> "` [" <> verdict-mutator v <> "] " <> verdict-desc v)) : more
+        (mut-diag sp ("`#[check_mutations]` surviving non-equivalent mutant #" <> nat-to-string (verdict-id v) <> " in `" <> verdict-fn v <> "` [" <> short-name (defining-identity (verdict-mutator v)) <> "] " <> verdict-desc v)) : more
       else more
 
   -- Run compile-time mutation checking for every `#[check_mutations]` function in `clean-prog`.

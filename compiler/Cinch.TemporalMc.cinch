@@ -16,7 +16,7 @@ module Cinch.TemporalMc where
   import Cinch.Report (Diagnostic)
   import Cinch.Total (total-decimal-value)
   import Cinch.TotalSemantics (total-numeric-operation, total-numeric-comparison, arithmetic-constant)
-  import Cinch.Type (UType, UCon, UApp, UFun, UFunEff, UPi, UUsageArrow, URow, UTuple, UArg, UEnd, URefine, UCompare, UPropAnd, UIndex, UIndexPromote, UIndexForget, UBound, Kind, KType, Scheme, MkScheme, scheme-body, scheme-arity, scheme-requirements, mono, type-text, display-type-text)
+  import Cinch.Type (UType, UCon, UApp, UFun, UFunEff, UPi, UUsageArrow, URow, UTuple, UArg, UEnd, URefine, URequire, UCompare, UPropAnd, UIndex, UIndexPromote, UIndexForget, UBound, Kind, KType, Scheme, MkScheme, scheme-body, scheme-arity, scheme-requirements, mono, type-text, display-type-text, same-shape)
   import Data.Char (eq-char, char-code, char-from-code)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-to-list)
   import Data.Int (int-add, int-sub, int-mul, int-neg, int-div, int-rem, int-from-i64, checked-int-to-i64)
@@ -654,14 +654,59 @@ module Cinch.TemporalMc where
           let head = CUse (Span 0 0 1 1) ty name role actuals in
           if checked-native-scalar-reference certificate head then
             mc-eval-native-scalar session ctx scope certificate head ty name role dictionaries args fuel
-          else if role == "intrinsic" then
-            if (case dictionaries of McFieldsEnd -> False; other -> True) then Err "native primitive cannot discard checked dictionary arguments" else
-            let arity = scheme-arity (mono ty) in
-            if list-length args < arity then Ok (mc-callable scope ty name role dictionaries args, fuel, session)
-            else let (direct, extra) = split-at-nat arity args in
-              (case mc-run-primitive session name direct fuel of Err error -> Err error; Ok (value, rem, after) -> mc-apply-list-in after ctx scope value extra rem)
-          else Err ("native evaluation requires the actual checked definition: " <> name)
+          else case (case checked-native-runtime-primitive certificate head of Some op -> Some (op, scheme-arity (mono (mc-erased-fun-type ty))); None -> mc-checked-stdlib-runtime name) of
+            Some (runtime-op, arity) ->
+              if (case dictionaries of McFieldsEnd -> False; other -> True) then Err "native runtime primitive cannot discard checked dictionary arguments" else
+              if list-length args < arity then Ok (mc-callable scope ty name role dictionaries args, fuel, session)
+              else let (direct, extra) = split-at-nat arity args in
+                (case mc-run-primitive session runtime-op direct fuel of Err error -> Err error; Ok (value, rem, after) -> mc-apply-list-in after ctx scope value extra rem)
+            None -> if role == "intrinsic" then
+              if (case dictionaries of McFieldsEnd -> False; other -> True) then Err "native primitive cannot discard checked dictionary arguments" else
+              let arity = scheme-arity (mono (mc-erased-fun-type ty)) in
+              if list-length args < arity then Ok (mc-callable scope ty name role dictionaries args, fuel, session)
+              else let (direct, extra) = split-at-nat arity args in
+                (case mc-run-primitive session name direct fuel of Err error -> Err error; Ok (value, rem, after) -> mc-apply-list-in after ctx scope value extra rem)
+              else Err ("native evaluation requires the actual checked definition: " <> name)
           else (case mc-eval-external-use ctx None name role ty args fuel of Err error -> Err error; Ok (value, rem) -> Ok (value, rem, session))
+  mc-erased-fun-type :: UType -> UType
+  mc-erased-fun-type ty = case ty of
+    URequire _ inner -> mc-erased-fun-type inner
+    URefine _ _ carrier _ -> mc-erased-fun-type carrier
+    UApp (UCon "i.Algebra$2eArithmetic$2eNonZero" _) inner -> mc-erased-fun-type inner
+    UApp (UApp (UApp (UCon "i.Algebra$2eArithmetic$2eInRange" _) _) _) inner -> mc-erased-fun-type inner
+    UPi _ _ domain _ result -> UFun (mc-erased-fun-type domain) (mc-erased-fun-type result)
+    UFun a b -> UFun (mc-erased-fun-type a) (mc-erased-fun-type b)
+    UFunEff a _ b -> UFun (mc-erased-fun-type a) (mc-erased-fun-type b)
+    UUsageArrow _ inner -> mc-erased-fun-type inner
+    other -> other
+  mc-checked-stdlib-runtime :: String -> Option (String, Nat)
+  mc-checked-stdlib-runtime name =
+    if name == "i.Data$2eNat$2enat$2dcmp" then Some ("cinch.runtime.natCmp", 2)
+    else if name == "i.Data$2eNat$2enat$2dadd" then Some ("cinch.runtime.natAdd", 2)
+    else if name == "i.Data$2eNat$2enat$2dmul" then Some ("cinch.runtime.natMul", 2)
+    else if name == "i.Data$2eNat$2enat$2dsub" then Some ("cinch.runtime.natSub", 2)
+    else if name == "i.Data$2eNat$2enat$2ddiv" then Some ("cinch.runtime.natDiv", 2)
+    else if name == "i.Data$2eNat$2enat$2drem" then Some ("cinch.runtime.natRem", 2)
+    else if name == "i.Data$2eInt$2eint$2dcmp" then Some ("cinch.runtime.intCmp", 2)
+    else if name == "i.Data$2eInt$2eint$2dadd" then Some ("cinch.runtime.intAdd", 2)
+    else if name == "i.Data$2eInt$2eint$2dsub" then Some ("cinch.runtime.intSub", 2)
+    else if name == "i.Data$2eInt$2eint$2dmul" then Some ("cinch.runtime.intMul", 2)
+    else if name == "i.Data$2eInt$2eint$2ddiv" then Some ("cinch.runtime.intDiv", 2)
+    else if name == "i.Data$2eInt$2eint$2drem" then Some ("cinch.runtime.intRem", 2)
+    else if name == "i.Data$2eInt$2eint$2dneg" then Some ("cinch.runtime.intNeg", 1)
+    else if name == "i.Data$2eNat$2enat$2dto$2dint" then Some ("cinch.runtime.intFromNat", 1)
+    else if name == "i.Data$2eNat$2enat$2dto$2di64" then Some ("cinch.runtime.natToI64", 1)
+    else if name == "i.Data$2eNat$2enat$2dfrom$2di64" then Some ("cinch.runtime.natFromI64", 1)
+    else if name == "i.Data$2eInt$2eint$2dfrom$2di64" then Some ("cinch.runtime.intFromI64", 1)
+    else if name == "i.Data$2eInt$2eint$2dto$2dnat" then Some ("cinch.runtime.intToNat", 1)
+    else if name == "i.Data$2eInt$2eint$2dto$2di64" then Some ("cinch.runtime.intToI64", 1)
+    else if name == "i.Prim$2eMachine$2eeq$2di64" || name == "i.Data$2eMachine$2eeq$2di64" then Some ("cinch.prim.eqI64", 2)
+    else if name == "i.Prim$2eMachine$2ene$2di64" || name == "i.Data$2eMachine$2ene$2di64" then Some ("cinch.prim.neI64", 2)
+    else if name == "i.Prim$2eMachine$2elt$2di64" || name == "i.Data$2eMachine$2elt$2di64" then Some ("cinch.prim.ltI64", 2)
+    else if name == "i.Prim$2eMachine$2ele$2di64" || name == "i.Data$2eMachine$2ele$2di64" then Some ("cinch.prim.leI64", 2)
+    else if name == "i.Prim$2eMachine$2egt$2di64" || name == "i.Data$2eMachine$2egt$2di64" then Some ("cinch.prim.gtI64", 2)
+    else if name == "i.Prim$2eMachine$2ege$2di64" || name == "i.Data$2eMachine$2ege$2di64" then Some ("cinch.prim.geI64", 2)
+    else None
   split-at-nat :: forall a. Nat -> List a -> (List a, List a)
   split-at-nat n xs = if n == 0 then (Nil, xs) else case xs of
     Nil -> (Nil, Nil)
@@ -1203,6 +1248,12 @@ module Cinch.TemporalMc where
       else if operation == "cinch.runtime.intDiv" || operation == "cinch.runtime.natDiv" || operation == "cinch.runtime.intRem" || operation == "cinch.runtime.natRem" then
         if b == 0 then Err "checked integer division by zero" else Ok (McInt (if operation == "cinch.runtime.intDiv" || operation == "cinch.runtime.natDiv" then mc-quotient a b else mc-remainder a b), fuel, session)
       else if operation == "cinch.runtime.intCmp" || operation == "cinch.runtime.natCmp" then Ok (McInt (if a < b then 0 - 1 else if a > b then 1 else 0), fuel, session)
+      else if operation == "cinch.prim.eqI64" then Ok (McBool (a == b), fuel, session)
+      else if operation == "cinch.prim.neI64" then Ok (McBool (a /= b), fuel, session)
+      else if operation == "cinch.prim.ltI64" then Ok (McBool (a < b), fuel, session)
+      else if operation == "cinch.prim.leI64" then Ok (McBool (a <= b), fuel, session)
+      else if operation == "cinch.prim.gtI64" then Ok (McBool (a > b), fuel, session)
+      else if operation == "cinch.prim.geI64" then Ok (McBool (a >= b), fuel, session)
       else mc-primitive-result session (mc-eval-prim operation values fuel)
     [McInt a] ->
       if operation == "cinch.runtime.intNeg" then Ok (McInt (int-neg a), fuel, session)
