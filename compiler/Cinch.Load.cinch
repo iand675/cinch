@@ -384,11 +384,30 @@ module Cinch.Load where
       (row-table "id" (field "instances" exports))
       (name-rows-table rows)
 
+  nominal-local :: String -> String
+  nominal-local identity =
+    let bytes = string-to-bytes identity in
+    let size = bytes-len bytes in
+    case final-dot bytes size of
+      Some at | at + 1 < size ->
+        (case string-from-bytes (bytes-slice bytes (at + 1) size) of Some local -> local; None -> identity)
+      other -> identity
+
+  instance-exports :: Json -> List (String, String, String)
+  instance-exports rows = case rows of
+    JArr row rest -> case field "implicit" row of
+      JBool False ->
+        let identity = text (field "id" row) in
+        (nominal-local identity, "instance", identity) : (instance-exports rest)
+      other -> instance-exports rest
+    other -> []
+
   -- Every exported name, its namespace category and its defining identity.
   export-rows :: Json -> List (String, String, String)
   export-rows exports =
     value-exports (field "values" exports) <> type-exports (field "types" exports)
       <> signature-exports (field "signatures" exports)
+      <> instance-exports (field "instances" exports)
 
   -- A name's rows exactly as the scan this replaces read them off the
   -- export list: document order, the first row of each defining identity,

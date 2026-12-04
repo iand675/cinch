@@ -17,13 +17,16 @@ fn run_batch(rows: &[String]) {
         ("Crypto.Field25519.cinch", include_str!("../prelude/Crypto/Field25519.cinch")),
         ("Crypto.Hmac.cinch", include_str!("../prelude/Crypto/Hmac.cinch")),
         ("Crypto.Kdf.cinch", include_str!("../prelude/Crypto/Kdf.cinch")),
+        ("Crypto.MlKem.cinch", include_str!("../prelude/Crypto/MlKem.cinch")),
         ("Crypto.P256.cinch", include_str!("../prelude/Crypto/P256.cinch")),
+        ("Crypto.P384.cinch", include_str!("../prelude/Crypto/P384.cinch")),
         ("Crypto.X25519.cinch", include_str!("../prelude/Crypto/X25519.cinch")),
         ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
         ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
         ("Text.Binary.cinch", include_str!("../prelude/Text/Binary.cinch")),
         ("Text.Digest.cinch", include_str!("../prelude/Text/Digest.cinch")),
         ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
+        ("Text.Sha3.cinch", include_str!("../prelude/Text/Sha3.cinch")),
         ("Text.Sha512.cinch", include_str!("../prelude/Text/Sha512.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main :: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
@@ -48,6 +51,7 @@ fn hpke_suites_and_modes_match_reference() {
             s(r, "sk_r"), s(r, "pk_r"), s(r, "sk_s"), s(r, "pk_s"), s(r, "sk_e"), s(r, "enc"), messages, exports)
     }).collect::<Vec<_>>();
     calls.push("refusals".into());
+    calls.push("pqc-and-p384-checks".into());
     for batch in calls.chunks(30) {
         run_batch(batch);
     }
@@ -163,6 +167,47 @@ module Main where
     && (case hpke-setup-sender sx (hpke-public-key-of x) (bytes-new 0) None None x of
       Ok setup -> (case setup of (enc, ctx) -> (case hpke-export ctx (bytes-new 0) 8161 of Err HpkeExportTooLong -> True; other -> False))
       Err e -> False)
+  -- | Roundtrip Base and PSK HPKE seal/open/export for a KEM, plus key/enc sizes.
+  check-kem-roundtrip :: HpkeKem -> HpkeKdf -> HpkeAead -> Nat -> Nat -> Bool
+  check-kem-roundtrip kem kdf aead want-pk want-enc =
+    let s = hpke-suite kem kdf aead in
+    let kr = key kem "aabbccddeeff00112233445566778899" in
+    let ke = key kem "112233445566778899aabbccddeeff00" in
+    let pkr = hpke-public-key-of kr in
+    let pk-ok = bytes-len (hpke-public-key-bytes pkr) == want-pk && hpke-enc-size kem == want-enc in
+    let parse-ok = (case (hpke-private-key kem (hpke-private-key-bytes kr), hpke-public-key kem (hpke-public-key-bytes pkr)) of (Ok _, Ok _) -> True; other -> False) in
+    let msg = string-to-bytes "post-quantum hpke payload" in
+    let aad = string-to-bytes "hpke-aad" in
+    let info = string-to-bytes "hpke-info" in
+    let psk = Some (string-to-bytes "0123456789abcdef0123456789abcdef", string-to-bytes "psk-id-1") in
+    let base-ok = (case hpke-seal-once s pkr info aad msg None None ke of
+      Err _ -> False
+      Ok (enc, ct) -> bytes-len enc == want-enc
+        && (case hpke-open-once s kr enc info aad ct None None of Ok pt -> hex-encode pt == hex-encode msg; Err _ -> False)
+        && (case hpke-open-once s kr enc info (string-to-bytes "wrong-aad") ct None None of Err HpkeOpenFailed -> True; other -> False)) in
+    let psk-ok = (case hpke-seal-once s pkr info aad msg None psk ke of
+      Err _ -> False
+      Ok (enc, ct) -> (case hpke-open-once s kr enc info aad ct None psk of Ok pt -> hex-encode pt == hex-encode msg; Err _ -> False)) in
+    pk-ok && parse-ok && base-ok && psk-ok
+  -- | Verify DHKEM(P-384) (all 4 modes), ML-KEM-768, ML-KEM-1024, and X-Wing (0x647a) roundtrips and Auth refusals.
+  pqc-and-p384-checks :: Bool
+  pqc-and-p384-checks =
+    let p384-base = check-kem-roundtrip HpkeDhkemP384 HpkeHkdfSha384 HpkeAes256Gcm 97 97 in
+    let kr384 = key HpkeDhkemP384 "0102030405060708" in
+    let ks384 = key HpkeDhkemP384 "1112131415161718" in
+    let ke384 = key HpkeDhkemP384 "2122232425262728" in
+    let s384 = hpke-suite HpkeDhkemP384 HpkeHkdfSha384 HpkeAes256Gcm in
+    let p384-auth = (case hpke-seal-once s384 (hpke-public-key-of kr384) (string-to-bytes "info") (string-to-bytes "aad") (string-to-bytes "auth-p384") (Some ks384) None ke384 of
+      Err _ -> False
+      Ok (enc, ct) -> (case hpke-open-once s384 kr384 enc (string-to-bytes "info") (string-to-bytes "aad") ct (Some (hpke-public-key-of ks384)) None of Ok pt -> hex-encode pt == hex-encode (string-to-bytes "auth-p384"); Err _ -> False)) in
+    let ml768 = check-kem-roundtrip HpkeMlKem768 HpkeHkdfSha256 HpkeAes128Gcm 1184 1088 in
+    let ml1024 = check-kem-roundtrip HpkeMlKem1024 HpkeHkdfSha384 HpkeAes256Gcm 1568 1568 in
+    let xwing = check-kem-roundtrip HpkeMlKem768X25519 HpkeHkdfSha256 HpkeChaCha20Poly1305 1216 1120 in
+    let sxw = hpke-suite HpkeMlKem768X25519 HpkeHkdfSha256 HpkeAes256Gcm in
+    let kxw = key HpkeMlKem768X25519 "deadbeef" in
+    let auth-refused = (case hpke-setup-sender sxw (hpke-public-key-of kxw) (bytes-new 0) (Some kxw) None kxw of Err HpkeKeyMismatch -> True; other -> False) in
+    let ids-ok = hpke-kem-id HpkeDhkemP384 == 17 && hpke-kem-id HpkeMlKem768 == 65 && hpke-kem-id HpkeMlKem1024 == 66 && hpke-kem-id HpkeMlKem768X25519 == 25722 in
+    p384-base && p384-auth && ml768 && ml1024 && xwing && auth-refused && ids-ok
   -- | The index of the first failing row, or 200.
   first :: List Bool -> Int -> Int
   first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i

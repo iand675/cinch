@@ -76,16 +76,17 @@
 -- and the codes accumulate high-bit-first (`huff-walk`).
 module Text.Zlib where
 
+  import Algebra.Arithmetic
+  import Algebra.Bits
+  import Algebra.Semigroup
   import Data.Nat
   import Data.List
   import Data.Option
   import Data.Result
   import Data.Bytes
   import Data.Machine
+  import Text.Checksum as Checksum
   import Text.Flate
-
-  import Algebra.Semigroup
-
 
   export ZlibError, BadHeader, BadChecksum, InvalidCode, TruncatedStream
   export inflate, deflate, deflate-level, deflate-stored, adler32, crc32
@@ -133,61 +134,27 @@ module Text.Zlib where
   -- Four bytes at `p` big-endian (the Adler-32's wire order); fewer
   -- than four is TruncatedStream.
   be32-at :: Bytes -> Nat -> Result ZlibError Nat
-  be32-at src p = case p + 4 <= bytes-len src of
-    False -> Err TruncatedStream
-    True ->
+  be32-at src p =
+    if p + 4 <= bytes-len src then
       let hi = (bytes-get src p * 256 + bytes-get src (p + 1)) * 256 + bytes-get src (p + 2) in
       Ok (hi * 256 + bytes-get src (p + 3))
+    else Err TruncatedStream
 
   -- ---------------------------------------------------------------------
-  -- Checksums.
+  -- Checksums (delegated to fast SWAR/table implementations).
   -- ---------------------------------------------------------------------
 
-  -- Adler-32 (RFC 1950 section 9) as a `Nat`: the low sum and the sum
-  -- of the low sums, each reduced modulo 65521 every step (the
-  -- slow-but-unconditionally-correct reduction; `inflate` compares
-  -- against the stream's four bytes as this same value, so the
-  -- comparison never wraps).
+  -- Adler-32 (RFC 1950 section 9) as a `Nat`.
   adler-nat :: Bytes -> Nat
-  adler-nat b = case adler-sums 1 0 b 0 of
-    (lo, hi) -> hi * 65536 + lo
+  adler-nat b = u32-to-nat (Checksum.adler32-sum b)
 
-  -- The checksum's low 32 bits (both halves are below 65521, so the
-  -- residue is the value itself; it is the conversion's evidence).
+  -- The Adler-32 checksum over `b`.
   adler32 :: Bytes -> U32
-  adler32 b = let w = nat-rem (adler-nat b) 4294967296 in wrapping-i64-to-u32 (nat-to-i64 w)
+  adler32 b = Checksum.adler32-sum b
 
-  -- The running sums: `lo` is RFC 1950's `a` and `hi` its `b`, which
-  -- accumulates `a` AFTER `a` has taken the byte.
-  adler-sums :: Nat -> Nat -> Bytes -> Nat -> (Nat, Nat)
-  adler-sums lo hi b i = case i >= bytes-len b of
-    True -> (lo, hi)
-    False ->
-      let lo2 = nat-rem (lo + bytes-get b i) 65521 in
-      adler-sums lo2 (nat-rem (hi + lo2) 65521) b (i + 1)
-
-  -- CRC-32: the IEEE 802.3 polynomial reflected (0xEDB88320), seeded
-  -- all ones and finished inverted (the checksum gzip and PNG carry).
+  -- CRC-32: the IEEE 802.3 polynomial reflected (0xEDB88320).
   crc32 :: Bytes -> U32
-  crc32 b = bit-xor-u32 (crc-fold 0xFFFFFFFF b 0) 0xFFFFFFFF
-
-  crc-fold :: U32 -> Bytes -> Nat -> U32
-  crc-fold c b i = case i >= bytes-len b of
-    True -> c
-    False -> crc-fold (crc-byte c (bytes-get b i)) b (i + 1)
-
-  -- One byte: exclusive-or it into the low end, then eight shifts,
-  -- exclusive-oring the polynomial in whenever the bit shifted out was
-  -- set.
-  crc-byte :: U32 -> Nat -> U32
-  crc-byte c v = crc-bit (bit-xor-u32 c (byte-u32 v)) 8
-
-  crc-bit :: U32 -> Nat -> U32
-  crc-bit c n = case n == 0 of
-    True -> c
-    False -> case eq-u32 (bit-and-u32 c 1) 1 of
-      True -> crc-bit (bit-xor-u32 (wrapping-shr-u32 c 1) 0xEDB88320) (n - 1)
-      False -> crc-bit (wrapping-shr-u32 c 1) (n - 1)
+  crc32 b = Checksum.crc32-sum b
 
   -- A byte value (0..=255) as a `U32`.
   byte-u32 :: Nat -> U32
@@ -226,28 +193,30 @@ module Text.Zlib where
   -- a fabricated stream).
   bit-read :: Bits -> Result ZlibError (Bits, Nat)
   bit-read b = case b of
-    Bits src i cur n -> case n == 0 of
-      True -> load-bit b
-      False -> Ok (Bits src i (nat-div cur 2) (n - 1), nat-rem cur 2)
+    Bits src i cur n ->
+      if n == 0 then load-bit b
+      else Ok (Bits src i (nat-div cur 2) (n - 1), nat-rem cur 2)
 
   load-bit :: Bits -> Result ZlibError (Bits, Nat)
   load-bit b = case b of
-    Bits src i cur n -> case i >= bytes-len src of
-      True -> Err TruncatedStream
-      False -> case bytes-get src i of
-        c -> Ok (Bits src (i + 1) (nat-div c 2) 7, nat-rem c 2)
+    Bits src i cur n ->
+      if i >= bytes-len src then Err TruncatedStream
+      else
+        let c = bytes-get src i in
+        Ok (Bits src (i + 1) (nat-div c 2) 7, nat-rem c 2)
 
   -- `n` bits as a number, the FIRST bit read the least significant:
   -- the packing of every numeric field (RFC 1951 3.1.1). The tail's
   -- value occupies bits 1..n-1, hence `v + rest * 2`.
-  bits-read :: Bits -> Nat -> Result ZlibError (Bits, Nat)
-  bits-read b n = case n == 0 of
-    True -> Ok (b, 0)
-    False -> case bit-read b of
-      Err e -> Err e
-      Ok (b1, v) -> case bits-read b1 (n - 1) of
-        Err e -> Err e
-        Ok (b2, rest) -> Ok (b2, v + rest * 2)
+  bits-read :: using (seq :: ResultSequencing ZlibError) => Bits -> Nat -> Result ZlibError (Bits, Nat)
+  bits-read b n =
+    if n == 0 then Ok (b, 0)
+    else do
+      r1 <- bit-read b
+      case r1 of
+        (b1, v) -> do
+          r2 <- bits-read b1 (n - 1)
+          case r2 of (b2, rest) -> Ok (b2, v + rest * 2)
 
   -- ---------------------------------------------------------------------
   -- Canonical Huffman tables (RFC 1951 3.2.2).
@@ -304,24 +273,25 @@ module Text.Zlib where
 
   -- The code accumulates high bit first (RFC 1951 3.1.1: Huffman codes
   -- are packed most significant bit first), one bit per level.
-  huff-walk :: Bits -> List Level -> Nat -> Result ZlibError (Bits, Nat)
+  huff-walk :: using (seq :: ResultSequencing ZlibError) => Bits -> List Level -> Nat -> Result ZlibError (Bits, Nat)
   huff-walk b levels code = case levels of
     Nil -> Err InvalidCode
-    Cons lv rest -> case bit-read b of
-      Err e -> Err e
-      Ok (b1, bit) -> step-level b1 lv rest (code * 2 + bit)
+    Cons lv rest -> do
+      r <- bit-read b
+      case r of (b1, bit) -> step-level b1 lv rest (code * 2 + bit)
 
-  step-level :: Bits -> Level -> List Level -> Nat -> Result ZlibError (Bits, Nat)
+  step-level :: using (seq :: ResultSequencing ZlibError) => Bits -> Level -> List Level -> Nat -> Result ZlibError (Bits, Nat)
   step-level b lv rest code = case lv of
-    Level cnt first syms -> case code < first + cnt of
-      -- A canonical code at this length is at least the level's first
-      -- code (the codes grow with length); one below it is no symbol.
-      True -> case checked-sub code first of
-        None -> Err InvalidCode
-        Some k -> case nth k syms of
+    Level cnt first syms ->
+      if code < first + cnt then
+        -- A canonical code at this length is at least the level's first
+        -- code (the codes grow with length); one below it is no symbol.
+        case checked-sub code first of
           None -> Err InvalidCode
-          Some sym -> Ok (b, sym)
-      False -> huff-walk b rest code
+          Some k -> case nth k syms of
+            None -> Err InvalidCode
+            Some sym -> Ok (b, sym)
+      else huff-walk b rest code
 
   -- ---------------------------------------------------------------------
   -- The length and distance code tables (RFC 1951 3.2.5).
@@ -342,25 +312,22 @@ module Text.Zlib where
   -- The base length and extra-bit count of length code `c`: 257..285
   -- name a length, 286 and 287 name none.
   length-info :: Nat -> Option (Nat, Nat)
-  length-info c = case c < 257 of
-    True -> None
-    False -> case c > 285 of
-      True -> None
-      False -> pair-nth len-base len-extra (c - 257)
+  length-info c =
+    if c < 257 || c > 285 then None
+    else pair-nth len-base len-extra (c - 257)
 
   -- The base distance and extra-bit count of distance code `c`: 0..29
   -- name a distance, 30 and 31 name none.
   distance-info :: Nat -> Option (Nat, Nat)
-  distance-info c = case c > 29 of
-    True -> None
-    False -> pair-nth dist-base dist-extra c
+  distance-info c =
+    if c > 29 then None
+    else pair-nth dist-base dist-extra c
 
-  pair-nth :: List Nat -> List Nat -> Nat -> Option (Nat, Nat)
-  pair-nth bs es k = case nth k bs of
-    None -> None
-    Some b -> case nth k es of
-      None -> None
-      Some e -> Some (b, e)
+  pair-nth :: using (seq :: OptionSequencing) => List Nat -> List Nat -> Nat -> Option (Nat, Nat)
+  pair-nth bs es k = do
+    b <- nth k bs
+    e <- nth k es
+    Some (b, e)
 
   -- ---------------------------------------------------------------------
   -- The growing output.
@@ -383,22 +350,23 @@ module Text.Zlib where
 
   out-push :: Sink -> InRange 0 255 Nat -> Sink
   out-push o v = case o of
-    Sink buf len -> case len < bytes-len buf of
-      True ->
-        let u = bytes-set buf len v in
+    Sink buf len ->
+      if len < bytes-len buf then do
+        bytes-set buf len v
         Sink buf (len + 1)
-      False -> grow-push buf v
+      else grow-push buf v
 
   -- A push into a full sink: the written count never passes the
   -- capacity (the `Sink` invariant above), so a sink with no room has
   -- written exactly `bytes-len buf` bytes, and that is both how much
   -- the doubled buffer takes over and where the new byte goes.
   grow-push :: Bytes -> InRange 0 255 Nat -> Sink
-  grow-push buf v =
-    let cap2 = double-cap (bytes-len buf) in
-    let buf2 = bytes-new cap2 in
-    let u = bytes-move buf2 0 buf 0 (bytes-len buf) in
-    let w = bytes-set buf2 (bytes-len buf) v in
+  grow-push buf v = do
+    let
+      cap2 = double-cap (bytes-len buf)
+      buf2 = bytes-new cap2
+    bytes-move buf2 0 buf 0 (bytes-len buf)
+    bytes-set buf2 (bytes-len buf) v
     Sink buf2 (bytes-len buf + 1)
 
   -- The doubled capacity, and 1 for a sink grown off nothing (a fresh
@@ -414,14 +382,12 @@ module Text.Zlib where
   -- below the length is the length).
   out-bytes :: Sink -> Bytes
   out-bytes o = case o of
-    Sink buf len -> case len < bytes-len buf of
-      True -> out-slice buf len
-      False -> buf
+    Sink buf len -> if len < bytes-len buf then out-slice buf len else buf
 
   out-slice :: using (len <= bytes-len buf) => (buf :: Bytes) -> (len :: Nat) -> Bytes
-  out-slice buf len =
-    let b2 = bytes-new len in
-    let u = bytes-move b2 0 buf 0 len in
+  out-slice buf len = do
+    let b2 = bytes-new len
+    bytes-move b2 0 buf 0 len
     b2
 
   -- The byte `dist` positions back from the write head (the LZ77 copy
@@ -457,29 +423,33 @@ module Text.Zlib where
 
   -- The whole stream: header, blocks, trailing Adler-32.
   inflate :: Bytes -> Result ZlibError Bytes
-  inflate src = case check-header src of
-    Err e -> Err e
-    Ok o -> case blocks (St (bits-at src 2) o) of
-      Err e -> Err e
-      Ok st -> check-adler (st-bits st) (st-sink st)
+  inflate src = inflate-stream src
+
+  inflate-stream :: using (seq :: ResultSequencing ZlibError) => Bytes -> Result ZlibError Bytes
+  inflate-stream src = do
+    o <- check-header src
+    st <- blocks (St (bits-at src 2) o)
+    check-adler (st-bits st) (st-sink st)
 
   -- | Decode one raw DEFLATE stream at a byte offset. Return its bytes and the
   -- absolute offset following the final padded block. Leave trailing bytes unread.
   inflate-raw-at :: Bytes -> Nat -> Result ZlibError (Bytes, Nat)
-  inflate-raw-at src start = case blocks (St (bits-at src start) (out-new 1024)) of
-    Err error -> Err error
-    Ok st -> Ok (out-bytes (st-sink st), bits-align (st-bits st))
+  inflate-raw-at src start = inflate-raw-stream src start
+
+  inflate-raw-stream :: using (seq :: ResultSequencing ZlibError) => Bytes -> Nat -> Result ZlibError (Bytes, Nat)
+  inflate-raw-stream src start = do
+    st <- blocks (St (bits-at src start) (out-new 1024))
+    Ok (out-bytes (st-sink st), bits-align (st-bits st))
 
   -- The header (RFC 1950 2.2): CM is DEFLATE, CINFO's window is at
   -- most 32K, FDICT is clear, and CMF/FLG is a multiple of 31 (FCHECK,
   -- which is what makes a non-zlib byte pair refuse rather than
   -- decode).
   check-header :: Bytes -> Result ZlibError Sink
-  check-header src = case bytes-len src >= 2 of
-    False -> Err TruncatedStream
-    True -> case header-ok (bytes-get src 0) (bytes-get src 1) of
-      False -> Err BadHeader
-      True -> Ok (out-new 1024)
+  check-header src =
+    if bytes-len src < 2 then Err TruncatedStream
+    else if header-ok (bytes-get src 0) (bytes-get src 1) then Ok (out-new 1024)
+    else Err BadHeader
 
   header-ok :: Nat -> Nat -> Bool
   header-ok cmf flg =
@@ -488,114 +458,115 @@ module Text.Zlib where
   -- The trailing Adler-32 (four bytes big-endian) against the decoded
   -- bytes; the reader is aligned to the byte boundary the checksum
   -- starts on.
-  check-adler :: Bits -> Sink -> Result ZlibError Bytes
-  check-adler b o =
-    let got = out-bytes o in
-    case be32-at (bits-src b) (bits-align b) of
-      Err e -> Err e
-      Ok want -> case adler-nat got == want of
-        True -> Ok got
-        False -> Err BadChecksum
+  check-adler :: using (seq :: ResultSequencing ZlibError) => Bits -> Sink -> Result ZlibError Bytes
+  check-adler b o = do
+    let got = out-bytes o
+    want <- be32-at (bits-src b) (bits-align b)
+    if adler-nat got == want then Ok got
+      else Err BadChecksum
 
   -- One block: BFINAL and BTYPE share three bits, then the block
   -- itself. BTYPE 3 is reserved and refuses.
-  blocks :: St -> Result ZlibError St
-  blocks st = case bits-read (st-bits st) 3 of
-    Err e -> Err e
-    Ok (b1, hdr) -> block-at (St b1 (st-sink st)) hdr
+  blocks :: using (seq :: ResultSequencing ZlibError) => St -> Result ZlibError St
+  blocks st = do
+    r <- bits-read (st-bits st) 3
+    case r of (b1, hdr) -> block-at (St b1 (st-sink st)) hdr
 
-  block-at :: St -> Nat -> Result ZlibError St
+  block-at :: using (seq :: ResultSequencing ZlibError) => St -> Nat -> Result ZlibError St
   block-at st hdr =
-    let final = nat-rem hdr 2 in
-    let btype = nat-rem (nat-div hdr 2) 4 in
-    if btype == 0 then stored-block st final
+    let
+      final = nat-rem hdr 2
+      btype = nat-rem (nat-div hdr 2) 4
+    in if btype == 0 then stored-block st final
     else if btype == 1 then huff-block st final fixed-lit-table fixed-dist-table
     else if btype == 2 then dynamic-block st final
     else Err InvalidCode
 
   -- A stored block (RFC 1951 3.2.4): skip to the byte boundary, take
   -- LEN and its complement NLEN, then LEN literal bytes.
-  stored-block :: St -> Nat -> Result ZlibError St
+  stored-block :: using (seq :: ResultSequencing ZlibError) => St -> Nat -> Result ZlibError St
   stored-block st final = stored-read (st-bits st) (st-sink st) final
 
-  stored-read :: Bits -> Sink -> Nat -> Result ZlibError St
-  stored-read b o final = case stored-length b of
-    Err e -> Err e
-    Ok (data-at, len) -> case stored-copy (bits-src b) o data-at len of
-      Err e -> Err e
-      Ok o2 -> next-block (St (bits-at (bits-src b) (data-at + len)) o2) final
+  stored-read :: using (seq :: ResultSequencing ZlibError) => Bits -> Sink -> Nat -> Result ZlibError St
+  stored-read b o final = do
+    hdr <- stored-length b
+    case hdr of
+      (data-at, len) -> do
+        o2 <- stored-copy (bits-src b) o data-at len
+        next-block (St (bits-at (bits-src b) (data-at + len)) o2) final
 
   -- LEN and NLEN at the next byte boundary: the index of the first
   -- data byte and LEN. A pair that is not complementary is
   -- InvalidCode; fewer than four bytes is TruncatedStream.
   stored-length :: Bits -> Result ZlibError (Nat, Nat)
   stored-length b =
-    let p = bits-align b in
-    let src = bits-src b in
-    case p + 4 <= bytes-len src of
-      False -> Err TruncatedStream
-      True ->
-        let len = le16-at src p in
-        let nlen = le16-at src (p + 2) in
-        case len + nlen == 65535 of
-          True -> Ok (p + 4, len)
-          False -> Err InvalidCode
+    let
+      p = bits-align b
+      src = bits-src b
+    in if p + 4 <= bytes-len src then
+      let
+        len = le16-at src p
+        nlen = le16-at src (p + 2)
+      in if len + nlen == 65535 then Ok (p + 4, len)
+      else Err InvalidCode
+    else Err TruncatedStream
 
   -- The literal bytes, copied from the input straight to the output
   -- (a stored block's bytes are already what the decoder owes).
   stored-copy :: Bytes -> Sink -> Nat -> Nat -> Result ZlibError Sink
-  stored-copy src o at n = case n == 0 of
-    True -> Ok o
-    False -> case at >= bytes-len src of
-      True -> Err TruncatedStream
-      False -> stored-copy src (out-push o (bytes-get src at)) (at + 1) (n - 1)
+  stored-copy src o at n =
+    if n == 0 then Ok o
+    else if at >= bytes-len src then Err TruncatedStream
+    else stored-copy src (out-push o (bytes-get src at)) (at + 1) (n - 1)
 
   -- The last block ends the stream; any other continues the block loop.
-  next-block :: St -> Nat -> Result ZlibError St
-  next-block st final = case final == 1 of
-    True -> Ok st
-    False -> blocks st
+  next-block :: using (seq :: ResultSequencing ZlibError) => St -> Nat -> Result ZlibError St
+  next-block st final = if final == 1 then Ok st else blocks st
 
   -- A Huffman block: symbols until the end-of-block code 256. Below
   -- 256 a symbol is a literal byte; above it a length, which the
   -- following distance symbol completes into a copy.
-  huff-block :: St -> Nat -> Table -> Table -> Result ZlibError St
-  huff-block st final ltab dtab = case huff-decode (st-bits st) ltab of
-    Err e -> Err e
-    Ok (b1, sym) -> huff-symbol (St b1 (st-sink st)) final ltab dtab sym
+  huff-block :: using (seq :: ResultSequencing ZlibError) => St -> Nat -> Table -> Table -> Result ZlibError St
+  huff-block st final ltab dtab = do
+    r <- huff-decode (st-bits st) ltab
+    case r of (b1, sym) -> huff-symbol (St b1 (st-sink st)) final ltab dtab sym
 
-  huff-symbol :: St -> Nat -> Table -> Table -> Nat -> Result ZlibError St
-  huff-symbol st final ltab dtab sym = case sym < 256 of
-    True -> huff-block (push-byte st sym) final ltab dtab
-    False -> case sym == 256 of
-      True -> next-block st final
-      False -> huff-match st final ltab dtab sym
+  huff-symbol :: using (seq :: ResultSequencing ZlibError) => St -> Nat -> Table -> Table -> Nat -> Result ZlibError St
+  huff-symbol st final ltab dtab sym =
+    if sym < 256 then huff-block (push-byte st sym) final ltab dtab
+    else if sym == 256 then next-block st final
+    else huff-match st final ltab dtab sym
 
   -- A length/distance pair: the length's extra bits fix the length, the
   -- distance symbol's extra bits fix the distance, and the copy runs
   -- backwards from the write head over the distance.
-  huff-match :: St -> Nat -> Table -> Table -> Nat -> Result ZlibError St
-  huff-match st final ltab dtab sym = case length-info sym of
-    None -> Err InvalidCode
-    Some (base, extra) -> case bits-read (st-bits st) extra of
-      Err e -> Err e
-      Ok (b1, x) -> case huff-decode b1 dtab of
-        Err e -> Err e
-        Ok (b2, dsym) -> case distance-info dsym of
-          None -> Err InvalidCode
-          Some (dbase, dextra) -> case bits-read b2 dextra of
-            Err e -> Err e
-            Ok (b3, y) -> case match-copy (St b3 (st-sink st)) (base + x) (dbase + y) of
-              Err e -> Err e
-              Ok st2 -> huff-block st2 final ltab dtab
+  huff-match :: using (seq :: ResultSequencing ZlibError) => St -> Nat -> Table -> Table -> Nat -> Result ZlibError St
+  huff-match st final ltab dtab sym = do
+    linfo <- case length-info sym of None -> Err InvalidCode; Some p -> Ok p
+    case linfo of
+      (base, extra) -> do
+        r1 <- bits-read (st-bits st) extra
+        case r1 of
+          (b1, x) -> do
+            r2 <- huff-decode b1 dtab
+            case r2 of
+              (b2, dsym) -> do
+                dinfo <- case distance-info dsym of None -> Err InvalidCode; Some p -> Ok p
+                case dinfo of
+                  (dbase, dextra) -> do
+                    r3 <- bits-read b2 dextra
+                    case r3 of
+                      (b3, y) -> do
+                        st2 <- match-copy (St b3 (st-sink st)) (base + x) (dbase + y)
+                        huff-block st2 final ltab dtab
 
   -- The copy: one byte at a time, so an overlapping match (a distance
   -- shorter than the length) reads back bytes it has just written,
   -- which is exactly what a run of one byte is.
   match-copy :: St -> Nat -> Nat -> Result ZlibError St
-  match-copy st len dist = case len == 0 of
-    True -> Ok st
-    False -> case out-back (st-sink st) dist of
+  match-copy st len dist =
+    if len == 0 then Ok st
+    else case out-back (st-sink st) dist of
       None -> Err InvalidCode
       Some v -> match-copy (push-byte st v) (len - 1) dist
 
@@ -607,46 +578,47 @@ module Text.Zlib where
   -- code-length count, the code-length alphabet's own lengths in their
   -- transmitted order, then HLIT + HDIST lengths under that table with
   -- the repeat codes expanded.
-  dynamic-block :: St -> Nat -> Result ZlibError St
-  dynamic-block st final = case dyn-tables st of
-    Err e -> Err e
-    Ok t -> case t of
-      Tables st1 ltab dtab -> huff-block st1 final ltab dtab
+  dynamic-block :: using (seq :: ResultSequencing ZlibError) => St -> Nat -> Result ZlibError St
+  dynamic-block st final = do
+    t <- dyn-tables st
+    case t of Tables st1 ltab dtab -> huff-block st1 final ltab dtab
 
   -- The code-length alphabet's transmission order (RFC 1951 3.2.7):
   -- symbol 16 first, symbol 0 last.
   cl-order :: List Nat
   cl-order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15]
 
-  dyn-tables :: St -> Result ZlibError Tables
-  dyn-tables st = case bits-read (st-bits st) 5 of
-    Err e -> Err e
-    Ok (b1, hlit0) ->
-      let hlit = hlit0 + 257 in
-      case bits-read b1 5 of
-        Err e -> Err e
-        Ok (b2, hdist0) ->
-          let hdist = hdist0 + 1 in
-          case bits-read b2 4 of
-            Err e -> Err e
-            Ok (b3, hclen0) ->
-              let hclen = hclen0 + 4 in
-              case cl-read b3 hclen Nil of
-                Err e -> Err e
-                Ok (b4, vals) ->
-                  let cltab = table-build (cl-slot-lens (cl-pairs cl-order vals)) in
-                  case lens-read b4 cltab (hlit + hdist) 0 None Nil of
-                    Err e -> Err e
-                    Ok (b5, lens) -> Ok (Tables (St b5 (st-sink st)) (table-build (take hlit lens)) (table-build (drop hlit lens)))
+  dyn-tables :: using (seq :: ResultSequencing ZlibError) => St -> Result ZlibError Tables
+  dyn-tables st = do
+    r1 <- bits-read (st-bits st) 5
+    case r1 of
+      (b1, hlit0) -> do
+        r2 <- bits-read b1 5
+        case r2 of
+          (b2, hdist0) -> do
+            r3 <- bits-read b2 4
+            case r3 of
+              (b3, hclen0) -> do
+                let
+                  hlit = hlit0 + 257
+                  hdist = hdist0 + 1
+                  hclen = hclen0 + 4
+                r4 <- cl-read b3 hclen Nil
+                case r4 of
+                  (b4, vals) -> do
+                    let cltab = table-build (cl-slot-lens (cl-pairs cl-order vals))
+                    r5 <- lens-read b4 cltab (hlit + hdist) 0 None Nil
+                    case r5 of
+                      (b5, lens) -> Ok (Tables (St b5 (st-sink st)) (table-build (take hlit lens)) (table-build (drop hlit lens)))
 
   -- The code-length alphabet's own lengths: `n` three-bit values in
   -- the transmitted order above; the symbols after them stay zero.
-  cl-read :: Bits -> Nat -> List Nat -> Result ZlibError (Bits, List Nat)
-  cl-read b n acc = case n == 0 of
-    True -> Ok (b, reverse acc)
-    False -> case bits-read b 3 of
-      Err e -> Err e
-      Ok (b1, v) -> cl-read b1 (n - 1) (Cons v acc)
+  cl-read :: using (seq :: ResultSequencing ZlibError) => Bits -> Nat -> List Nat -> Result ZlibError (Bits, List Nat)
+  cl-read b n acc =
+    if n == 0 then Ok (b, reverse acc)
+    else do
+      r <- bits-read b 3
+      case r of (b1, v) -> cl-read b1 (n - 1) (Cons v acc)
 
   cl-pairs :: List Nat -> List Nat -> List (Nat, Nat)
   cl-pairs order vals = case order of
@@ -661,58 +633,55 @@ module Text.Zlib where
   cl-slot-lens pairs = cl-slots pairs 0 19
 
   cl-slots :: List (Nat, Nat) -> Nat -> Nat -> List Nat
-  cl-slots pairs slot n = case slot == n of
-    True -> Nil
-    False -> Cons (pair-lookup pairs slot) (cl-slots pairs (slot + 1) n)
+  cl-slots pairs slot n =
+    if slot == n then Nil
+    else Cons (pair-lookup pairs slot) (cl-slots pairs (slot + 1) n)
 
   pair-lookup :: List (Nat, Nat) -> Nat -> Nat
   pair-lookup pairs slot = case pairs of
     Nil -> 0
-    Cons p rest -> case p of
-      (sym, v) -> case sym == slot of
-        True -> v
-        False -> pair-lookup rest slot
+    Cons (sym, v) rest -> if sym == slot then v else pair-lookup rest slot
 
   -- The HLIT + HDIST code lengths, the repeat codes expanded: 16
   -- repeats the previous length 3..6 times, 17 repeats zero 3..10
   -- times, 18 zero 11..138 times. Overrunning the two arrays, or a 16
   -- with no previous length, is InvalidCode.
-  lens-read :: Bits -> Table -> Nat -> Nat -> Option Nat -> List Nat -> Result ZlibError (Bits, List Nat)
-  lens-read b cltab n k prev acc = case k == n of
-    True -> Ok (b, reverse acc)
-    False -> case huff-decode b cltab of
-      Err e -> Err e
-      Ok (b1, sym) -> case cl-expand b1 sym prev of
-        Err e -> Err e
-        Ok (b2, len, reps) -> case k + reps > n of
-          True -> Err InvalidCode
-          False -> lens-read b2 cltab n (k + reps) (Some len) (replicate reps len <> acc)
+  lens-read :: using (seq :: ResultSequencing ZlibError) => Bits -> Table -> Nat -> Nat -> Option Nat -> List Nat -> Result ZlibError (Bits, List Nat)
+  lens-read b cltab n k prev acc =
+    if k == n then Ok (b, reverse acc)
+    else do
+      r1 <- huff-decode b cltab
+      case r1 of
+        (b1, sym) -> do
+          r2 <- cl-expand b1 sym prev
+          case r2 of
+            (b2, len, reps) ->
+              if k + reps > n then Err InvalidCode
+              else lens-read b2 cltab n (k + reps) (Some len) (replicate reps len <> acc)
 
   -- One code-length symbol expanded into the length it contributes and
   -- how many times; `prev` is None until a literal length has been
   -- read, which is what makes a leading 16 invalid.
-  cl-expand :: Bits -> Nat -> Option Nat -> Result ZlibError (Bits, Nat, Nat)
-  cl-expand b sym prev = case sym < 16 of
-    True -> Ok (b, sym, 1)
-    False -> case sym == 16 of
-      True -> repeat-prev b prev
-      False -> case sym == 17 of
-        True -> repeat-zero b 3 3
-        False -> repeat-zero b 7 11
+  cl-expand :: using (seq :: ResultSequencing ZlibError) => Bits -> Nat -> Option Nat -> Result ZlibError (Bits, Nat, Nat)
+  cl-expand b sym prev =
+    if sym < 16 then Ok (b, sym, 1)
+    else if sym == 16 then repeat-prev b prev
+    else if sym == 17 then repeat-zero b 3 3
+    else repeat-zero b 7 11
 
-  repeat-prev :: Bits -> Option Nat -> Result ZlibError (Bits, Nat, Nat)
+  repeat-prev :: using (seq :: ResultSequencing ZlibError) => Bits -> Option Nat -> Result ZlibError (Bits, Nat, Nat)
   repeat-prev b prev = case prev of
     None -> Err InvalidCode
-    Some p -> case bits-read b 2 of
-      Err e -> Err e
-      Ok (b1, x) -> Ok (b1, p, 3 + x)
+    Some p -> do
+      r <- bits-read b 2
+      case r of (b1, x) -> Ok (b1, p, 3 + x)
 
   -- 17 repeats zero 3..10 times (three extra bits) and 18 zero 11..138
   -- times (seven), so the extra-bit count is a parameter too.
-  repeat-zero :: Bits -> Nat -> Nat -> Result ZlibError (Bits, Nat, Nat)
-  repeat-zero b extra low = case bits-read b extra of
-    Err e -> Err e
-    Ok (b1, x) -> Ok (b1, 0, low + x)
+  repeat-zero :: using (seq :: ResultSequencing ZlibError) => Bits -> Nat -> Nat -> Result ZlibError (Bits, Nat, Nat)
+  repeat-zero b extra low = do
+    r <- bits-read b extra
+    case r of (b1, x) -> Ok (b1, 0, low + x)
 
   -- ---------------------------------------------------------------------
   -- The fixed Huffman block's tables (RFC 1951 3.2.6): literals 0..143
@@ -754,13 +723,14 @@ module Text.Zlib where
   -- | Wrap a raw DEFLATE payload in the 2-byte zlib header and trailing
   -- big-endian Adler-32 checksum of the uncompressed input.
   zlib-wrap :: InRange 0 255 Nat -> Bytes -> Bytes -> Bytes
-  zlib-wrap flg src payload =
-    let plen = bytes-len payload in
-    let out = bytes-new (plen + 6) in
-    let u0 = bytes-set out 0 120 in
-    let u1 = bytes-set out 1 flg in
-    let u2 = bytes-move out 2 payload 0 plen in
-    let u3 = write-be32 out (plen + 2) (adler-nat src) in
+  zlib-wrap flg src payload = do
+    let
+      plen = bytes-len payload
+      out = bytes-new (plen + 6)
+    bytes-set out 0 120
+    bytes-set out 1 flg
+    bytes-move out 2 payload 0 plen
+    write-be32 out (plen + 2) (adler-nat src)
     out
 
   -- | Encode a zlib stream (RFC 1950) using default DEFLATE compression.
@@ -780,10 +750,10 @@ module Text.Zlib where
   -- | Encode a zlib stream (RFC 1950) using uncompressed stored blocks
   -- (header 0x78 0x01, one stored block per 65535-byte chunk, trailing Adler-32).
   deflate-stored :: Bytes -> Bytes
-  deflate-stored src =
-    let out = write-blocks 2 src 0 (Some (adler-nat src)) in
-    let u = bytes-set out 0 120 in
-    let v = bytes-set out 1 1 in
+  deflate-stored src = do
+    let out = write-blocks 2 src 0 (Some (adler-nat src))
+    bytes-set out 0 120
+    bytes-set out 1 1
     out
 
   -- | Encode a raw DEFLATE stream (RFC 1951) using default compression.
@@ -808,37 +778,42 @@ module Text.Zlib where
   -- runs of up to 258 bytes. Choose stored blocks when they would be smaller.
   deflate-raw-rle :: Bytes -> Bytes
   deflate-raw-rle src =
-    let n = bytes-len src in
-    -- Three header bits, at most nine bits per literal, seven end bits.
-    let out = bytes-new (nat-div (9 * n + 17) 8) in
-    let last = encode-runs src 0 out (put-field out 0 3 3) in
-    let end = put-symbol out last 256 in
-    let size = nat-div (end + 7) 8 in
-    let blocks = if n == 0 then (1 :: Nat) else nat-div (n + 65534) 65535 in
-    if size <= n + 5 * blocks && size <= bytes-len out then out-slice out size
+    let
+      n = bytes-len src
+      -- Three header bits, at most nine bits per literal, seven end bits.
+      out = bytes-new (nat-div (9 * n + 17) 8)
+      last = encode-runs src 0 out (put-field out 0 3 3)
+      end = put-symbol out last 256
+      size = nat-div (end + 7) 8
+      blocks = if n == 0 then (1 :: Nat) else nat-div (n + 65534) 65535
+    in if size <= n + 5 * blocks && size <= bytes-len out then out-slice out size
     else deflate-raw-stored src
 
   -- | Add up to nine low-first bits at a bit offset. Existing low bits in
   -- the first byte are preserved; subsequent bytes have not yet been written.
   put-field :: Bytes -> Nat -> Nat -> Nat -> Nat
   put-field out bit width value =
-    let at = nat-div bit 8 in let shift = nat-rem bit 8 in
-    let packed = wrapping-shl-u32 (byte-u32 value) (byte-u32 shift) in
-    if at < bytes-len out then
-      let low = bit-or-u32 (byte-u32 (bytes-get out at)) packed in
-      let first = bytes-set out at (u8-to-nat (wrapping-u32-to-u8 low)) in
-      if shift + width > 8 && at + 1 < bytes-len out then
-        let high = bytes-set out (at + 1) (u8-to-nat (wrapping-u32-to-u8 (wrapping-shr-u32 packed 8))) in bit + width
-      else bit + width
+    let
+      at = nat-div bit 8
+      shift = nat-rem bit 8
+      packed = byte-u32 value << byte-u32 shift
+    in if at < bytes-len out then do
+      let low = byte-u32 (bytes-get out at) | packed
+      bytes-set out at (u8-to-nat (wrapping-u32-to-u8 low))
+      if shift + width > 8 && at + 1 < bytes-len out then do
+          bytes-set out (at + 1) (u8-to-nat (wrapping-u32-to-u8 (packed >> 8)))
+          bit + width
+        else bit + width
     else bit + width
 
   -- | Fixed Huffman codewords are transmitted high bit first. Reverse just
   -- the declared code width before passing them to the low-first field writer.
   put-code :: Bytes -> Nat -> Nat -> Nat -> Nat
-  put-code out bit width code =
-    let reversed = reverse-bits-u32 (byte-u32 code) in
-    let low = wrapping-shr-u32 reversed (wrapping-sub-u32 32 (byte-u32 width)) in
-    put-field out bit width (u32-to-nat low)
+  put-code out bit width code = with (sub = WrappingSubU32) in
+    let
+      reversed = reverse-bits-u32 (byte-u32 code)
+      low = reversed >> (32 - byte-u32 width)
+    in put-field out bit width (u32-to-nat low)
 
   put-symbol :: Bytes -> Nat -> Nat -> Nat
   put-symbol out bit symbol =
@@ -849,17 +824,19 @@ module Text.Zlib where
 
   -- | Count a distance-one match against the preceding decoded byte.
   run-length :: Bytes -> Nat -> Nat -> Nat -> Nat
-  run-length src at previous n = if n < 258 && at + n < bytes-len src then
-    if bytes-get src (at + n) == previous then run-length src at previous (n + 1) else n
+  run-length src at previous n =
+    if n < 258 && at + n < bytes-len src then
+      if bytes-get src (at + n) == previous then run-length src at previous (n + 1) else n
     else n
 
   encode-runs :: Bytes -> Nat -> Bytes -> Nat -> Nat
-  encode-runs src at out bit = if at < bytes-len src then
-    let n = if 0 < at then run-length src at (bytes-get src (at - 1)) 0 else 0 in
-    if n >= 3 then
-      let after-length = put-length out bit n 257 len-base len-extra in
-      encode-runs src (at + n) out (put-field out after-length 5 0)
-    else encode-runs src (at + 1) out (put-symbol out bit (bytes-get src at))
+  encode-runs src at out bit =
+    if at < bytes-len src then
+      let n = if 0 < at then run-length src at (bytes-get src (at - 1)) 0 else 0 in
+      if n >= 3 then
+        let after-length = put-length out bit n 257 len-base len-extra in
+        encode-runs src (at + n) out (put-field out after-length 5 0)
+      else encode-runs src (at + 1) out (put-symbol out bit (bytes-get src at))
     else bit
 
   -- | Locate the length's canonical base and emit its low-first extra bits.
@@ -876,8 +853,11 @@ module Text.Zlib where
   allocate-stream :: (end :: Nat) -> Option Nat -> refined (end <= bytes-len out) Bytes
   allocate-stream end trailer = case trailer of
     None -> bytes-new end
-    Some checksum -> let out = bytes-new (end + 4) in
-      let written = write-be32 out end checksum in out
+    Some checksum ->
+      let
+        out = bytes-new (end + 4)
+        written = write-be32 out end checksum
+      in out
 
   -- The stream from the stored block for `src[from..]` on, written at
   -- `at`: a header byte carrying BFINAL and BTYPE 00, LEN little-endian,
@@ -892,28 +872,30 @@ module Text.Zlib where
   write-blocks :: using (from <= bytes-len src) => (at :: Nat) -> (src :: Bytes) -> (from :: Nat) -> Option Nat -> refined (at + 5 <= bytes-len out) Bytes
   write-blocks at src from adler =
     if from + 65535 < bytes-len src then
-      let out = write-blocks (at + 65540) src (from + 65535) adler in
-      let u = bytes-set out at 0 in
-      let v = write-le16 out (at + 1) 65535 in
-      let w = write-le16 out (at + 3) 0 in
-      let x = bytes-move out (at + 5) src from 65535 in
-      out
+      let
+        out = write-blocks (at + 65540) src (from + 65535) adler
+        u = bytes-set out at 0
+        v = write-le16 out (at + 1) 65535
+        w = write-le16 out (at + 3) 0
+        x = bytes-move out (at + 5) src from 65535
+      in out
     else
-      let out = allocate-stream (at + 5 + (bytes-len src - from)) adler in
-      let u = bytes-set out at 1 in
-      let v = write-le16 out (at + 1) (bytes-len src - from) in
-      let w = write-le16 out (at + 3) (65535 - (bytes-len src - from)) in
-      let x = bytes-move out (at + 5) src from (bytes-len src - from) in
-      out
+      let
+        out = allocate-stream (at + 5 + (bytes-len src - from)) adler
+        u = bytes-set out at 1
+        v = write-le16 out (at + 1) (bytes-len src - from)
+        w = write-le16 out (at + 3) (65535 - (bytes-len src - from))
+        x = bytes-move out (at + 5) src from (bytes-len src - from)
+      in out
 
   write-le16 :: using (at + 1 < bytes-len out) => (out :: Bytes) -> (at :: Nat) -> Nat -> Unit
-  write-le16 out at v =
-    let u = bytes-set out at (nat-rem v 256) in
+  write-le16 out at v = do
+    bytes-set out at (nat-rem v 256)
     bytes-set out (at + 1) (nat-rem (nat-div v 256) 256)
 
   write-be32 :: using (at + 3 < bytes-len out) => (out :: Bytes) -> (at :: Nat) -> Nat -> Unit
-  write-be32 out at v =
-    let u = bytes-set out at (nat-rem (nat-div v 16777216) 256) in
-    let w = bytes-set out (at + 1) (nat-rem (nat-div v 65536) 256) in
-    let x = bytes-set out (at + 2) (nat-rem (nat-div v 256) 256) in
+  write-be32 out at v = do
+    bytes-set out at (nat-rem (nat-div v 16777216) 256)
+    bytes-set out (at + 1) (nat-rem (nat-div v 65536) 256)
+    bytes-set out (at + 2) (nat-rem (nat-div v 256) 256)
     bytes-set out (at + 3) (nat-rem v 256)

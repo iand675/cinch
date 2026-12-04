@@ -12,9 +12,11 @@ fn run_batch(rows: &[String]) {
     let dir = common::project("p256", &[
         ("Crypto.Ecdsa.cinch", include_str!("../prelude/Crypto/Ecdsa.cinch")),
         ("Crypto.P256.cinch", include_str!("../prelude/Crypto/P256.cinch")),
+        ("Crypto.P384.cinch", include_str!("../prelude/Crypto/P384.cinch")),
         ("Crypto.Hmac.cinch", include_str!("../prelude/Crypto/Hmac.cinch")),
         ("Crypto.ConstantTime.cinch", include_str!("../prelude/Crypto/ConstantTime.cinch")),
         ("Text.Digest.cinch", include_str!("../prelude/Text/Digest.cinch")),
+        ("Text.Sha512.cinch", include_str!("../prelude/Text/Sha512.cinch")),
         ("Data.Bytes.Build.cinch", include_str!("../prelude/Data/Bytes/Build.cinch")),
         ("Data.Bytes.Word.cinch", include_str!("../prelude/Data/Bytes/Word.cinch")),
         ("Text.Hex.cinch", include_str!("../prelude/Text/Hex.cinch")),
@@ -83,9 +85,11 @@ fn p256_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         for (name, text) in [
             ("Crypto.Ecdsa", include_str!("../prelude/Crypto/Ecdsa.cinch")),
             ("Crypto.P256", include_str!("../prelude/Crypto/P256.cinch")),
+            ("Crypto.P384", include_str!("../prelude/Crypto/P384.cinch")),
             ("Crypto.Hmac", include_str!("../prelude/Crypto/Hmac.cinch")),
             ("Crypto.ConstantTime", include_str!("../prelude/Crypto/ConstantTime.cinch")),
             ("Text.Digest", include_str!("../prelude/Text/Digest.cinch")),
+            ("Text.Sha512", include_str!("../prelude/Text/Sha512.cinch")),
             ("Data.Bytes.Build", include_str!("../prelude/Data/Bytes/Build.cinch")),
             ("Data.Bytes.Word", include_str!("../prelude/Data/Bytes/Word.cinch")),
         ] {

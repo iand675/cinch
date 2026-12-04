@@ -10,13 +10,15 @@
 -- compared in constant time and nothing is decrypted before the tag verifies. Every returned buffer is fresh.
 module Crypto.ChaCha20Poly1305 where
 
+  import Algebra.Arithmetic
+  import Algebra.Bits
   import Data.Bytes
   import Data.List
   import Data.Machine
   import Data.Nat
   import Data.Result
   import Data.String
-  import Data.Wide (bit-or-u128, bit-xor-u128, eq-u128, simd-u32x4-add, simd-u32x4-pack, simd-u32x4-rotl, simd-u32x4-splat, simd-u64x2-add, simd-u64x2-pack, simd-u64x2-shl, simd-u64x2-shr, u64-to-u128, u8-to-u128, wrapping-add-u128, wrapping-mul-u128, wrapping-shl-u128, wrapping-shr-u128, wrapping-u128-to-u32, wrapping-u128-to-u64)
+  import Data.Wide (WrappingAddU128, WrappingMulU128, bit-or-u128, bit-xor-u128, simd-u32x4-add, simd-u32x4-pack, simd-u32x4-rotl, simd-u32x4-splat, simd-u64x2-add, simd-u64x2-pack, simd-u64x2-shl, simd-u64x2-shr, u64-to-u128, u8-to-u128, wrapping-shl-u128, wrapping-shr-u128, wrapping-u128-to-u32, wrapping-u128-to-u64)
   import Crypto.ConstantTime (constant-bytes-equal)
 
   export ChaChaError, ChaChaKeySize, ChaChaNonceSize, ChaChaTooLarge, ChaChaAuthentication, chacha-error-message
@@ -77,15 +79,20 @@ module Crypto.ChaCha20Poly1305 where
   -- These contracts say nothing about whole-CPU timing: constant-time control
   -- and address traces additionally require a checked trace contract and
   -- explicit fixed-latency hardware assumptions.
+
+  -- | Functional contract for lane-wise XOR on a 4-lane U32 ChaCha20 row.
   spec chacha-xor-v4-spec :: U128 -> U128 -> U128
   chacha-xor-v4-spec a b = bit-xor-u128 a b
 
+  -- | Functional contract for rotating a 4-lane U32 ChaCha20 row by 1 lane.
   spec chacha-rot-l1-spec :: U128 -> U128
   chacha-rot-l1-spec v = bit-or-u128 (wrapping-shl-u128 v 96) (wrapping-shr-u128 v 32)
 
+  -- | Functional contract for rotating a 4-lane U32 ChaCha20 row by 2 lanes.
   spec chacha-rot-l2-spec :: U128 -> U128
   chacha-rot-l2-spec v = bit-or-u128 (wrapping-shl-u128 v 64) (wrapping-shr-u128 v 64)
 
+  -- | Functional contract for rotating a 4-lane U32 ChaCha20 row by 3 lanes.
   spec chacha-rot-l3-spec :: U128 -> U128
   chacha-rot-l3-spec v = bit-or-u128 (wrapping-shl-u128 v 32) (wrapping-shr-u128 v 96)
 
@@ -158,7 +165,7 @@ module Crypto.ChaCha20Poly1305 where
   tail128 :: Bytes -> Nat -> Nat -> U128 -> U128
   tail128 b o i acc =
     if i >= 16 || o + i >= bytes-len b then acc
-    else tail128 b o (i + 1) (bit-or-u128 acc (wrapping-shl-u128 (u8-to-u128 (bytes-get-u8 b (o + i))) (word (8 * i))))
+    else tail128 b o (i + 1) (acc | (u8-to-u128 (bytes-get-u8 b (o + i)) << word (8 * i)))
 
   -- | A value below 2^32 as a 32-bit word.
   #[inline(always)]
@@ -174,17 +181,23 @@ module Crypto.ChaCha20Poly1305 where
   -- | Store bytes i onwards (below n) of a U128 one at a time.
   put-bytes :: Bytes -> Nat -> U128 -> Nat -> Nat -> Unit
   put-bytes b o v i n = if i >= n || i >= 16 then ()
-    else
-      let s = if o + i < bytes-len b then bytes-set-u8 b (o + i) (wrapping-u64-to-u8 (wrapping-u128-to-u64 (wrapping-shr-u128 v (word (8 * i))))) else () in
+    else do
+      if o + i < bytes-len b then bytes-set-u8 b (o + i) (wrapping-u64-to-u8 (wrapping-u128-to-u64 (v >> word (8 * i)))) else ()
       put-bytes b o v (i + 1) n
 
   -- | A U128 as sixteen fresh bytes.
   bytes-of128 :: U128 -> Bytes
-  bytes-of128 v = let out = bytes-new 16 in let s = bytes-store-u128 out 0 v in out
+  bytes-of128 v = do
+    let out = bytes-new 16
+    bytes-store-u128 out 0 v
+    out
 
   -- | Copy a range into a fresh buffer.
   slice :: Bytes -> Nat -> Nat -> Bytes
-  slice b o n = let out = bytes-new n in let c = (if o + n <= bytes-len b then bytes-copy-range out b 0 o n else ()) in out
+  slice b o n = do
+    let out = bytes-new n
+    if o + n <= bytes-len b then bytes-copy-range out b 0 o n else ()
+    out
 
   -- | Saturating subtraction.
   #[inline(always)]
@@ -195,11 +208,11 @@ module Crypto.ChaCha20Poly1305 where
   #[inline(never)]
   counter-row :: Nat -> Bytes -> Nat -> U128
   counter-row counter nonce o =
-    let w0 = word counter in
-    let n0 = if o + 4 <= bytes-len nonce then bytes-load-le32 nonce o else 0 in
-    let n1 = if o + 8 <= bytes-len nonce then bytes-load-le32 nonce (o + 4) else 0 in
-    let n2 = if o + 12 <= bytes-len nonce then bytes-load-le32 nonce (o + 8) else 0 in
-    simd-u32x4-pack w0 n0 n1 n2
+    let w0 = word counter
+        n0 = if o + 4 <= bytes-len nonce then bytes-load-le32 nonce o else 0
+        n1 = if o + 8 <= bytes-len nonce then bytes-load-le32 nonce (o + 4) else 0
+        n2 = if o + 12 <= bytes-len nonce then bytes-load-le32 nonce (o + 8) else 0
+    in simd-u32x4-pack w0 n0 n1 n2
 
   -- | The next block counter (lane 0 incremented modulo 2^32 without carrying into lane 1).
   #[inline(always)]
@@ -220,10 +233,10 @@ module Crypto.ChaCha20Poly1305 where
 
   -- | XOR with the keystream of the key halves and the nonce at an offset, from a block counter.
   keystream-xor :: U128 -> U128 -> Bytes -> Nat -> Nat -> Bytes -> Bytes
-  keystream-xor k0 k1 nonce no counter input =
-    let n = bytes-len input in
-    let out = bytes-new n in
-    let done = keystream-xor-prefix-into k0 k1 nonce no counter input n out in
+  keystream-xor k0 k1 nonce no counter input = do
+    let n = bytes-len input
+        out = bytes-new n
+    keystream-xor-prefix-into k0 k1 nonce no counter input n out
     out
 
   -- | XOR `input` with the ChaCha20 keystream directly into the prefix `out[0..bytes-len input]`.
@@ -236,23 +249,23 @@ module Crypto.ChaCha20Poly1305 where
   keystream-xor-prefix-into k0 k1 nonce no counter input len out =
     let end = nat-to-i64 len in
     if 512 <= len then
-      let lim16-n = len - 16 in
-      let lim16 = nat-to-i64 lim16-n in
-      let lim512-n = len - 512 in
-      let lim512 = nat-to-i64 lim512-n in
-      let n0 = if no + 4 <= bytes-len nonce then bytes-load-le32 nonce no else 0 in
-      let n1 = if no + 8 <= bytes-len nonce then bytes-load-le32 nonce (no + 4) else 0 in
-      let n2 = if no + 12 <= bytes-len nonce then bytes-load-le32 nonce (no + 8) else 0 in
-      let k0l = wrapping-u128-to-u64 k0 in
-      let k0h = wrapping-u128-to-u64 (wrapping-shr-u128 k0 64) in
-      let k1l = wrapping-u128-to-u64 k1 in
-      let k1h = wrapping-u128-to-u64 (wrapping-shr-u128 k1 64) in
-      xor-blocks-x8 k0l k0h k1l k1h n0 n1 n2 (word counter) input out lim16-n lim16 lim512 0 end
+      let lim16-n = len - 16
+          lim16 = nat-to-i64 lim16-n
+          lim512-n = len - 512
+          lim512 = nat-to-i64 lim512-n
+          n0 = if no + 4 <= bytes-len nonce then bytes-load-le32 nonce no else 0
+          n1 = if no + 8 <= bytes-len nonce then bytes-load-le32 nonce (no + 4) else 0
+          n2 = if no + 12 <= bytes-len nonce then bytes-load-le32 nonce (no + 8) else 0
+          k0l = wrapping-u128-to-u64 k0
+          k0h = wrapping-u128-to-u64 (k0 >> 64)
+          k1l = wrapping-u128-to-u64 k1
+          k1h = wrapping-u128-to-u64 (k1 >> 64)
+      in xor-blocks-x8 k0l k0h k1l k1h n0 n1 n2 (word counter) input out lim16-n lim16 lim512 0 end
     else if 64 <= len then
-      let lim16-n = len - 16 in
-      let lim16 = nat-to-i64 lim16-n in
-      let row3 = counter-row counter nonce no in
-      xor-blocks-fast k0 k1 row3 input out lim16-n lim16 0 end
+      let lim16-n = len - 16
+          lim16 = nat-to-i64 lim16-n
+          row3 = counter-row counter nonce no
+      in xor-blocks-fast k0 k1 row3 input out lim16-n lim16 0 end
     else if 0 < len then
       let row3 = counter-row counter nonce no in
       chacha-xor-tail k0 k1 row3 input out 0 end
@@ -606,23 +619,25 @@ module Crypto.ChaCha20Poly1305 where
   #[inline(never)]
   chacha-xor-tail-write :: Bytes -> Bytes -> I64 -> I64 -> U128 -> U128 -> U128 -> U128 -> Unit
   chacha-xor-tail-write input out o end s0 s1 s2 s3 =
-    let w0 = xor-row-i64 input out o end s0 0 in
-    let w1 = xor-row-i64 input out (wrapping-add-i64 o 16) end s1 0 in
-    let w2 = xor-row-i64 input out (wrapping-add-i64 o 32) end s2 0 in
-    xor-row-i64 input out (wrapping-add-i64 o 48) end s3 0
+    with (add = WrappingAddI64) in do
+      xor-row-i64 input out o end s0 0
+      xor-row-i64 input out (o + 16) end s1 0
+      xor-row-i64 input out (o + 32) end s2 0
+      xor-row-i64 input out (o + 48) end s3 0
 
   -- | XOR up to 16 bytes of one keystream row into `out` at unboxed I64 offset `o`.
   xor-row-i64 :: Bytes -> Bytes -> I64 -> I64 -> U128 -> I64 -> Unit
   xor-row-i64 input out o end ks i =
-    if ge-i64 i 16 then ()
+    if i >= 16 then ()
     else
-      let pos = wrapping-add-i64 o i in
-      if lt-i64 pos end && 0 <= pos && pos < bytes-len-i64 input && pos < bytes-len-i64 out then
-        let shift = wrapping-i64-to-u32 (wrapping-shl-i64 i 3) in
-        let kb = wrapping-u64-to-u8 (wrapping-u128-to-u64 (wrapping-shr-u128 ks shift)) in
-        let b = bit-xor-u8 (bytes-get-u8-at input pos) kb in
-        let s = bytes-set-u8-at out pos b in
-        xor-row-i64 input out o end ks (wrapping-add-i64 i 1)
+      let pos = with (add = WrappingAddI64) in o + i in
+      if pos < end && 0 <= pos && pos < bytes-len-i64 input && pos < bytes-len-i64 out then
+        with (add = WrappingAddI64) in do
+          let shift = wrapping-i64-to-u32 (i << 3)
+              kb = wrapping-u64-to-u8 (wrapping-u128-to-u64 (ks >> shift))
+              b = bytes-get-u8-at input pos ^ kb
+          bytes-set-u8-at out pos b
+          xor-row-i64 input out o end ks (i + 1)
       else ()
 
   -- | HChaCha20 of a 32-byte key and the first 16 bytes of a nonce: rows 0 and 3 of the state after twenty
@@ -635,41 +650,42 @@ module Crypto.ChaCha20Poly1305 where
 
   -- | The HChaCha20 subkey for a valid key and nonce.
   subkey :: Bytes -> Bytes -> Bytes
-  subkey key nonce =
-    let out = bytes-new 32 in
-    let done = hchacha-rounds 10 sigma-row (get128 key 0) (get128 key 16) (get128 nonce 0) out in
+  subkey key nonce = do
+    let out = bytes-new 32
+    hchacha-rounds 10 sigma-row (get128 key 0) (get128 key 16) (get128 nonce 0) out
     out
 
   -- | Run remaining ChaCha20 double-rounds for HChaCha20 and store rows 0 and 3 into a 32-byte subkey.
   hchacha-rounds :: using (bytes-len out == 32) => I64 -> U128 -> U128 -> U128 -> U128 -> (out :: Bytes) -> Unit
   hchacha-rounds rem a b c d out =
-    if eq-i64 rem 0 then
-      let w0 = bytes-store-u128-at out 0 a in
+    if rem == 0 then do
+      bytes-store-u128-at out 0 a
       bytes-store-u128-at out 16 d
     else
-      let a1 = simd-u32x4-add a b in
-      let d1 = simd-u32x4-rotl (chacha-xor-v4 d a1) 16 in
-      let c1 = simd-u32x4-add c d1 in
-      let b1 = simd-u32x4-rotl (chacha-xor-v4 b c1) 12 in
-      let a2 = simd-u32x4-add a1 b1 in
-      let d2 = simd-u32x4-rotl (chacha-xor-v4 d1 a2) 8 in
-      let c2 = simd-u32x4-add c1 d2 in
-      let b2 = simd-u32x4-rotl (chacha-xor-v4 b1 c2) 7 in
-      let b3 = chacha-rot-l1 b2 in
-      let c3 = chacha-rot-l2 c2 in
-      let d3 = chacha-rot-l3 d2 in
-      let a4 = simd-u32x4-add a2 b3 in
-      let d4 = simd-u32x4-rotl (chacha-xor-v4 d3 a4) 16 in
-      let c4 = simd-u32x4-add c3 d4 in
-      let b4 = simd-u32x4-rotl (chacha-xor-v4 b3 c4) 12 in
-      let a5 = simd-u32x4-add a4 b4 in
-      let d5 = simd-u32x4-rotl (chacha-xor-v4 d4 a5) 8 in
-      let c5 = simd-u32x4-add c4 d5 in
-      let b5 = simd-u32x4-rotl (chacha-xor-v4 b4 c5) 7 in
-      let b6 = chacha-rot-l3 b5 in
-      let c6 = chacha-rot-l2 c5 in
-      let d6 = chacha-rot-l1 d5 in
-      hchacha-rounds (wrapping-sub-i64 rem 1) a5 b6 c6 d6 out
+      with (sub = WrappingSubI64) in
+      let a1 = simd-u32x4-add a b
+          d1 = simd-u32x4-rotl (chacha-xor-v4 d a1) 16
+          c1 = simd-u32x4-add c d1
+          b1 = simd-u32x4-rotl (chacha-xor-v4 b c1) 12
+          a2 = simd-u32x4-add a1 b1
+          d2 = simd-u32x4-rotl (chacha-xor-v4 d1 a2) 8
+          c2 = simd-u32x4-add c1 d2
+          b2 = simd-u32x4-rotl (chacha-xor-v4 b1 c2) 7
+          b3 = chacha-rot-l1 b2
+          c3 = chacha-rot-l2 c2
+          d3 = chacha-rot-l3 d2
+          a4 = simd-u32x4-add a2 b3
+          d4 = simd-u32x4-rotl (chacha-xor-v4 d3 a4) 16
+          c4 = simd-u32x4-add c3 d4
+          b4 = simd-u32x4-rotl (chacha-xor-v4 b3 c4) 12
+          a5 = simd-u32x4-add a4 b4
+          d5 = simd-u32x4-rotl (chacha-xor-v4 d4 a5) 8
+          c5 = simd-u32x4-add c4 d5
+          b5 = simd-u32x4-rotl (chacha-xor-v4 b4 c5) 7
+          b6 = chacha-rot-l3 b5
+          c6 = chacha-rot-l2 c5
+          d6 = chacha-rot-l1 d5
+      in hchacha-rounds (rem - 1) a5 b6 c6 d6 out
 
   -- | XOR with the XChaCha20 keystream of a 32-byte key and 24-byte nonce: ChaCha20 under the HChaCha20 subkey of
   -- the first sixteen nonce bytes, with four zero bytes and the last eight nonce bytes as its nonce.
@@ -681,7 +697,10 @@ module Crypto.ChaCha20Poly1305 where
 
   -- | Four zero bytes then the last eight bytes of an extended nonce.
   short-nonce :: Bytes -> Bytes
-  short-nonce nonce = let out = bytes-new 12 in let c = (if bytes-len nonce == 24 then bytes-copy-range out nonce 4 16 8 else ()) in out
+  short-nonce nonce = do
+    let out = bytes-new 12
+    if bytes-len nonce == 24 then bytes-copy-range out nonce 4 16 8 else ()
+    out
 
   -- ---------------------------------------------------------------------
   -- Poly1305.
@@ -722,7 +741,7 @@ module Crypto.ChaCha20Poly1305 where
     && Eq (lt-u64 (poly-s1 (clamp-r1 rk)) 0x1400000000000000) True
   poly1305-clamp-invariants rk = by bv_decide
 
-  -- RFC 8439 section 2.5.1: r[3,7,11,15] &= 15 and r[4,8,12] &= 252.
+  -- | RFC 8439 section 2.5.1: r[3,7,11,15] &= 15 and r[4,8,12] &= 252.
   -- Equality of both complete runtime limbs checks the required clears and
   -- preservation of every other key bit. The range invariants alone would
   -- also admit an accidentally over-clamped key, including the all-zero key.
@@ -737,69 +756,79 @@ module Crypto.ChaCha20Poly1305 where
   #[inline(always)]
   poly-reduce-wide :: U128 -> U128 -> U128 -> U128 -> U64 -> PolyAcc
   poly-reduce-wide s0 s1 s2 s3 s4 =
-    let w0 = wrapping-u128-to-u64 s0 in
-    let t1 = wrapping-add-u128 s1 (wrapping-shr-u128 s0 64) in
-    let w1 = wrapping-u128-to-u64 t1 in
-    let t2 = wrapping-add-u128 s2 (wrapping-shr-u128 t1 64) in
-    let w2 = wrapping-u128-to-u64 t2 in
-    let t3 = wrapping-add-u128 s3 (wrapping-shr-u128 t2 64) in
-    let w3 = wrapping-u128-to-u64 t3 in
-    let w4 = wrapping-add-u64 s4 (wrapping-u128-to-u64 (wrapping-shr-u128 t3 64)) in
-    let rem2 = bit-and-u64 w2 3 in
-    let q0 = bit-or-u64 (wrapping-shr-u64 w2 2) (wrapping-shl-u64 w3 62) in
-    let q1 = bit-or-u64 (wrapping-shr-u64 w3 2) (wrapping-shl-u64 w4 62) in
-    let q2 = wrapping-shr-u64 w4 2 in
-    let z0 = wrapping-add-u128 (u64-to-u128 w0) (wrapping-mul-u128 (u64-to-u128 q0) 5) in
-    let z1 = wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 w1) (wrapping-shr-u128 z0 64)) (wrapping-mul-u128 (u64-to-u128 q1) 5) in
-    let z2 = wrapping-add-u64 (wrapping-add-u64 rem2 (wrapping-u128-to-u64 (wrapping-shr-u128 z1 64))) (wrapping-mul-u64 q2 5) in
-    let c = wrapping-shr-u64 z2 2 in
-    let fivec = wrapping-add-u64 c (wrapping-shl-u64 c 2) in
-    let f0 = wrapping-add-u128 (u64-to-u128 (wrapping-u128-to-u64 z0)) (u64-to-u128 fivec) in
-    let f1 = wrapping-add-u128 (u64-to-u128 (wrapping-u128-to-u64 z1)) (wrapping-shr-u128 f0 64) in
-    let f2 = wrapping-add-u64 (bit-and-u64 z2 3) (wrapping-u128-to-u64 (wrapping-shr-u128 f1 64)) in
-    PolyAcc (wrapping-u128-to-u64 f0) (wrapping-u128-to-u64 f1) f2
+    with (add128 = WrappingAddU128) in
+    with (mul128 = WrappingMulU128) in
+    with (add64 = WrappingAddU64) in
+    with (mul64 = WrappingMulU64) in
+    let w0 = wrapping-u128-to-u64 s0
+        t1 = s1 + (s0 >> 64)
+        w1 = wrapping-u128-to-u64 t1
+        t2 = s2 + (t1 >> 64)
+        w2 = wrapping-u128-to-u64 t2
+        t3 = s3 + (t2 >> 64)
+        w3 = wrapping-u128-to-u64 t3
+        w4 = s4 + wrapping-u128-to-u64 (t3 >> 64)
+        rem2 = w2 & 3
+        q0 = (w2 >> 2) | (w3 << 62)
+        q1 = (w3 >> 2) | (w4 << 62)
+        q2 = w4 >> 2
+        z0 = u64-to-u128 w0 + u64-to-u128 q0 * 5
+        z1 = u64-to-u128 w1 + (z0 >> 64) + u64-to-u128 q1 * 5
+        z2 = rem2 + wrapping-u128-to-u64 (z1 >> 64) + q2 * 5
+        c = z2 >> 2
+        fivec = c + (c << 2)
+        f0 = u64-to-u128 (wrapping-u128-to-u64 z0) + u64-to-u128 fivec
+        f1 = u64-to-u128 (wrapping-u128-to-u64 z1) + (f0 >> 64)
+        f2 = (z2 & 3) + wrapping-u128-to-u64 (f1 >> 64)
+    in PolyAcc (wrapping-u128-to-u64 f0) (wrapping-u128-to-u64 f1) f2
 
   -- | Canonically reduce a 3-limb Poly1305 value into [0, 2^130 - 5) in constant time.
   #[inline(always)]
   poly-canon :: U64 -> U64 -> U64 -> PolyAcc
   poly-canon h0 h1 h2 =
-    let c = wrapping-shr-u64 h2 2 in
-    let fivec = wrapping-add-u64 c (wrapping-shl-u64 c 2) in
-    let u0w = wrapping-add-u128 (u64-to-u128 h0) (u64-to-u128 fivec) in
-    let u0 = wrapping-u128-to-u64 u0w in
-    let u1w = wrapping-add-u128 (u64-to-u128 h1) (wrapping-shr-u128 u0w 64) in
-    let u1 = wrapping-u128-to-u64 u1w in
-    let u2 = wrapping-add-u64 (bit-and-u64 h2 3) (wrapping-u128-to-u64 (wrapping-shr-u128 u1w 64)) in
-    let g0w = wrapping-add-u128 (u64-to-u128 u0) 5 in
-    let g0 = wrapping-u128-to-u64 g0w in
-    let g1w = wrapping-add-u128 (u64-to-u128 u1) (wrapping-shr-u128 g0w 64) in
-    let g1 = wrapping-u128-to-u64 g1w in
-    let g2 = wrapping-add-u64 u2 (wrapping-u128-to-u64 (wrapping-shr-u128 g1w 64)) in
-    let mask = wrapping-neg-u64 (wrapping-shr-u64 g2 2) in
-    let nmask = bit-not-u64 mask in
-    let r0 = bit-or-u64 (bit-and-u64 g0 mask) (bit-and-u64 u0 nmask) in
-    let r1 = bit-or-u64 (bit-and-u64 g1 mask) (bit-and-u64 u1 nmask) in
-    let r2 = bit-or-u64 (bit-and-u64 (bit-and-u64 g2 3) mask) (bit-and-u64 u2 nmask) in
-    PolyAcc r0 r1 r2
+    with (add128 = WrappingAddU128) in
+    with (add64 = WrappingAddU64) in
+    with (neg64 = WrappingNegU64) in
+    let c = h2 >> 2
+        fivec = c + (c << 2)
+        u0w = u64-to-u128 h0 + u64-to-u128 fivec
+        u0 = wrapping-u128-to-u64 u0w
+        u1w = u64-to-u128 h1 + (u0w >> 64)
+        u1 = wrapping-u128-to-u64 u1w
+        u2 = (h2 & 3) + wrapping-u128-to-u64 (u1w >> 64)
+        g0w = u64-to-u128 u0 + 5
+        g0 = wrapping-u128-to-u64 g0w
+        g1w = u64-to-u128 u1 + (g0w >> 64)
+        g1 = wrapping-u128-to-u64 g1w
+        g2 = u2 + wrapping-u128-to-u64 (g1w >> 64)
+        mask = negate (g2 >> 2)
+        nmask = bit-not mask
+        r0 = (g0 & mask) | (u0 & nmask)
+        r1 = (g1 & mask) | (u1 & nmask)
+        r2 = ((g2 & 3) & mask) | (u2 & nmask)
+    in PolyAcc r0 r1 r2
 
   -- | Multiply two canonical 3-limb Poly1305 values modulo 2^130 - 5.
   #[inline(always)]
   poly-mul-norm :: U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> PolyAcc
   poly-mul-norm a0 a1 a2 b0 b1 b2 =
-    let p00 = wrapping-mul-u128 (u64-to-u128 a0) (u64-to-u128 b0) in
-    let p01 = wrapping-mul-u128 (u64-to-u128 a0) (u64-to-u128 b1) in
-    let p10 = wrapping-mul-u128 (u64-to-u128 a1) (u64-to-u128 b0) in
-    let p11 = wrapping-mul-u128 (u64-to-u128 a1) (u64-to-u128 b1) in
-    let p02 = wrapping-mul-u128 (u64-to-u128 a0) (u64-to-u128 b2) in
-    let p20 = wrapping-mul-u128 (u64-to-u128 a2) (u64-to-u128 b0) in
-    let p12 = wrapping-mul-u128 (u64-to-u128 a1) (u64-to-u128 b2) in
-    let p21 = wrapping-mul-u128 (u64-to-u128 a2) (u64-to-u128 b1) in
-    let s0 = u64-to-u128 (wrapping-u128-to-u64 p00) in
-    let s1 = wrapping-add-u128 (wrapping-add-u128 (wrapping-shr-u128 p00 64) (u64-to-u128 (wrapping-u128-to-u64 p01))) (u64-to-u128 (wrapping-u128-to-u64 p10)) in
-    let s2 = wrapping-add-u128 (wrapping-add-u128 (wrapping-add-u128 (wrapping-add-u128 (wrapping-shr-u128 p01 64) (wrapping-shr-u128 p10 64)) (u64-to-u128 (wrapping-u128-to-u64 p11))) p02) p20 in
-    let s3 = wrapping-add-u128 (wrapping-add-u128 (wrapping-shr-u128 p11 64) p12) p21 in
-    let s4 = wrapping-mul-u64 a2 b2 in
-    case poly-reduce-wide s0 s1 s2 s3 s4 of
+    with (add128 = WrappingAddU128) in
+    with (mul128 = WrappingMulU128) in
+    with (mul64 = WrappingMulU64) in
+    let p00 = u64-to-u128 a0 * u64-to-u128 b0
+        p01 = u64-to-u128 a0 * u64-to-u128 b1
+        p10 = u64-to-u128 a1 * u64-to-u128 b0
+        p11 = u64-to-u128 a1 * u64-to-u128 b1
+        p02 = u64-to-u128 a0 * u64-to-u128 b2
+        p20 = u64-to-u128 a2 * u64-to-u128 b0
+        p12 = u64-to-u128 a1 * u64-to-u128 b2
+        p21 = u64-to-u128 a2 * u64-to-u128 b1
+        s0 = u64-to-u128 (wrapping-u128-to-u64 p00)
+        s1 = (p00 >> 64) + u64-to-u128 (wrapping-u128-to-u64 p01) + u64-to-u128 (wrapping-u128-to-u64 p10)
+        s2 = (p01 >> 64) + (p10 >> 64) + u64-to-u128 (wrapping-u128-to-u64 p11) + p02 + p20
+        s3 = (p11 >> 64) + p12 + p21
+        s4 = a2 * b2
+    in case poly-reduce-wide s0 s1 s2 s3 s4 of
       PolyAcc x0 x1 x2 -> poly-canon x0 x1 x2
 
   -- | Precompute Poly1305 key powers (r^4, r^3, r^2, r^1, and T = r^3 + r^2 + r) for 4-way absorption.
@@ -811,100 +840,111 @@ module Crypto.ChaCha20Poly1305 where
           PolyAcc r30 r31 r32 ->
             case poly-mul-norm r20 r21 r22 r20 r21 r22 of
               PolyAcc r40 r41 r42 ->
-                let t0w = wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 r30) (u64-to-u128 r20)) (u64-to-u128 r10) in
-                let t1w = wrapping-add-u128 (wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 r31) (u64-to-u128 r21)) (u64-to-u128 r11)) (wrapping-shr-u128 t0w 64) in
-                let t2w = wrapping-add-u64 (wrapping-add-u64 r32 r22) (wrapping-u128-to-u64 (wrapping-shr-u128 t1w 64)) in
-                case poly-canon (wrapping-u128-to-u64 t0w) (wrapping-u128-to-u64 t1w) t2w of
+                with (add128 = WrappingAddU128) in
+                with (add64 = WrappingAddU64) in
+                let t0w = u64-to-u128 r30 + u64-to-u128 r20 + u64-to-u128 r10
+                    t1w = u64-to-u128 r31 + u64-to-u128 r21 + u64-to-u128 r11 + (t0w >> 64)
+                    t2w = r32 + r22 + wrapping-u128-to-u64 (t1w >> 64)
+                in case poly-canon (wrapping-u128-to-u64 t0w) (wrapping-u128-to-u64 t1w) t2w of
                   PolyAcc t0 t1 t2 -> PolyPowers r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 t0 t1 t2
 
   -- | Final stage of 4-block (64B) tree-reduced Poly1305 absorption: merge `(h + m0)*r^4 + T` with `(u0..u3)` and reduce once.
   #[inline(always)]
   poly-step4-merge :: U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U128 -> U128 -> U128 -> U128 -> PolyAcc
   poly-step4-merge r40 r41 r42 tlo thi t2 h0 h1 h2 m0l m0h u0 u1 u2 u3 =
-    let a0w = wrapping-add-u128 (u64-to-u128 h0) (u64-to-u128 m0l) in
-    let a0 = wrapping-u128-to-u64 a0w in
-    let a1w = wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 h1) (u64-to-u128 m0h)) (wrapping-shr-u128 a0w 64) in
-    let a1 = wrapping-u128-to-u64 a1w in
-    let a2 = wrapping-add-u64 (wrapping-add-u64 h2 1) (wrapping-u128-to-u64 (wrapping-shr-u128 a1w 64)) in
-    let p00 = wrapping-mul-u128 (u64-to-u128 a0) (u64-to-u128 r40) in
-    let p01 = wrapping-mul-u128 (u64-to-u128 a0) (u64-to-u128 r41) in
-    let p10 = wrapping-mul-u128 (u64-to-u128 a1) (u64-to-u128 r40) in
-    let p11 = wrapping-mul-u128 (u64-to-u128 a1) (u64-to-u128 r41) in
-    let p02 = wrapping-mul-u128 (u64-to-u128 a0) (u64-to-u128 r42) in
-    let p12 = wrapping-mul-u128 (u64-to-u128 a1) (u64-to-u128 r42) in
-    let b00 = u64-to-u128 (wrapping-u128-to-u64 p00) in
-    let b01 = wrapping-add-u128 (wrapping-shr-u128 p00 64) (wrapping-add-u128 (u64-to-u128 (wrapping-u128-to-u64 p01)) (u64-to-u128 (wrapping-u128-to-u64 p10))) in
-    let b02a = wrapping-add-u128 (u64-to-u128 tlo) (wrapping-mul-u128 (u64-to-u128 a2) (u64-to-u128 r40)) in
-    let b02b = wrapping-add-u128 (wrapping-shr-u128 p01 64) (wrapping-shr-u128 p10 64) in
-    let b02c = wrapping-add-u128 (u64-to-u128 (wrapping-u128-to-u64 p11)) p02 in
-    let b02 = wrapping-add-u128 (wrapping-add-u128 b02a b02b) b02c in
-    let b03a = wrapping-add-u128 (u64-to-u128 thi) (wrapping-mul-u128 (u64-to-u128 a2) (u64-to-u128 r41)) in
-    let b03 = wrapping-add-u128 b03a (wrapping-add-u128 (wrapping-shr-u128 p11 64) p12) in
-    let s4 = wrapping-add-u64 t2 (wrapping-mul-u64 a2 r42) in
-    poly-reduce-wide (wrapping-add-u128 u0 b00) (wrapping-add-u128 u1 b01) (wrapping-add-u128 u2 b02) (wrapping-add-u128 u3 b03) s4
+    with (add128 = WrappingAddU128) in
+    with (mul128 = WrappingMulU128) in
+    with (add64 = WrappingAddU64) in
+    with (mul64 = WrappingMulU64) in
+    let a0w = u64-to-u128 h0 + u64-to-u128 m0l
+        a0 = wrapping-u128-to-u64 a0w
+        a1w = u64-to-u128 h1 + u64-to-u128 m0h + (a0w >> 64)
+        a1 = wrapping-u128-to-u64 a1w
+        a2 = h2 + 1 + wrapping-u128-to-u64 (a1w >> 64)
+        p00 = u64-to-u128 a0 * u64-to-u128 r40
+        p01 = u64-to-u128 a0 * u64-to-u128 r41
+        p10 = u64-to-u128 a1 * u64-to-u128 r40
+        p11 = u64-to-u128 a1 * u64-to-u128 r41
+        p02 = u64-to-u128 a0 * u64-to-u128 r42
+        p12 = u64-to-u128 a1 * u64-to-u128 r42
+        b00 = u64-to-u128 (wrapping-u128-to-u64 p00)
+        b01 = (p00 >> 64) + (u64-to-u128 (wrapping-u128-to-u64 p01) + u64-to-u128 (wrapping-u128-to-u64 p10))
+        b02a = u64-to-u128 tlo + u64-to-u128 a2 * u64-to-u128 r40
+        b02b = (p01 >> 64) + (p10 >> 64)
+        b02c = u64-to-u128 (wrapping-u128-to-u64 p11) + p02
+        b02 = b02a + b02b + b02c
+        b03a = u64-to-u128 thi + u64-to-u128 a2 * u64-to-u128 r41
+        b03 = b03a + ((p11 >> 64) + p12)
+        s4 = t2 + a2 * r42
+    in poly-reduce-wide (u0 + b00) (u1 + b01) (u2 + b02) (u3 + b03) s4
 
   -- | Middle stage of 4-block (64B) Poly1305 absorption: accumulate `m2*r^2 + m3*r^1` off the carry chain.
   #[inline(always)]
   poly-step4-b23 :: U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U128 -> U128 -> U128 -> U128 -> PolyAcc
   poly-step4-b23 r40 r41 r42 r20 r21 r22 r10 r11 tlo thi t2 h0 h1 h2 m0l m0h m2l m2h m3l m3h b10 b11 b12 b13 =
-    let p00 = wrapping-mul-u128 (u64-to-u128 m2l) (u64-to-u128 r20) in
-    let p01 = wrapping-mul-u128 (u64-to-u128 m2l) (u64-to-u128 r21) in
-    let p10 = wrapping-mul-u128 (u64-to-u128 m2h) (u64-to-u128 r20) in
-    let p11 = wrapping-mul-u128 (u64-to-u128 m2h) (u64-to-u128 r21) in
-    let p02 = wrapping-mul-u128 (u64-to-u128 m2l) (u64-to-u128 r22) in
-    let p12 = wrapping-mul-u128 (u64-to-u128 m2h) (u64-to-u128 r22) in
-    let b20 = u64-to-u128 (wrapping-u128-to-u64 p00) in
-    let b21 = wrapping-add-u128 (wrapping-shr-u128 p00 64) (wrapping-add-u128 (u64-to-u128 (wrapping-u128-to-u64 p01)) (u64-to-u128 (wrapping-u128-to-u64 p10))) in
-    let b22 = wrapping-add-u128 (wrapping-add-u128 (wrapping-shr-u128 p01 64) (wrapping-shr-u128 p10 64)) (wrapping-add-u128 (u64-to-u128 (wrapping-u128-to-u64 p11)) p02) in
-    let b23 = wrapping-add-u128 (wrapping-shr-u128 p11 64) p12 in
-    let q00 = wrapping-mul-u128 (u64-to-u128 m3l) (u64-to-u128 r10) in
-    let q01 = wrapping-mul-u128 (u64-to-u128 m3l) (u64-to-u128 r11) in
-    let q10 = wrapping-mul-u128 (u64-to-u128 m3h) (u64-to-u128 r10) in
-    let q11 = wrapping-mul-u128 (u64-to-u128 m3h) (u64-to-u128 r11) in
-    let b30 = u64-to-u128 (wrapping-u128-to-u64 q00) in
-    let b31 = wrapping-add-u128 (wrapping-shr-u128 q00 64) (wrapping-add-u128 (u64-to-u128 (wrapping-u128-to-u64 q01)) (u64-to-u128 (wrapping-u128-to-u64 q10))) in
-    let b32 = wrapping-add-u128 (wrapping-add-u128 (wrapping-shr-u128 q01 64) (wrapping-shr-u128 q10 64)) (u64-to-u128 (wrapping-u128-to-u64 q11)) in
-    let b33 = wrapping-shr-u128 q11 64 in
-    let u0 = wrapping-add-u128 b10 (wrapping-add-u128 b20 b30) in
-    let u1 = wrapping-add-u128 b11 (wrapping-add-u128 b21 b31) in
-    let u2 = wrapping-add-u128 b12 (wrapping-add-u128 b22 b32) in
-    let u3 = wrapping-add-u128 b13 (wrapping-add-u128 b23 b33) in
-    poly-step4-merge r40 r41 r42 tlo thi t2 h0 h1 h2 m0l m0h u0 u1 u2 u3
+    with (add128 = WrappingAddU128) in
+    with (mul128 = WrappingMulU128) in
+    let p00 = u64-to-u128 m2l * u64-to-u128 r20
+        p01 = u64-to-u128 m2l * u64-to-u128 r21
+        p10 = u64-to-u128 m2h * u64-to-u128 r20
+        p11 = u64-to-u128 m2h * u64-to-u128 r21
+        p02 = u64-to-u128 m2l * u64-to-u128 r22
+        p12 = u64-to-u128 m2h * u64-to-u128 r22
+        b20 = u64-to-u128 (wrapping-u128-to-u64 p00)
+        b21 = (p00 >> 64) + (u64-to-u128 (wrapping-u128-to-u64 p01) + u64-to-u128 (wrapping-u128-to-u64 p10))
+        b22 = ((p01 >> 64) + (p10 >> 64)) + (u64-to-u128 (wrapping-u128-to-u64 p11) + p02)
+        b23 = (p11 >> 64) + p12
+        q00 = u64-to-u128 m3l * u64-to-u128 r10
+        q01 = u64-to-u128 m3l * u64-to-u128 r11
+        q10 = u64-to-u128 m3h * u64-to-u128 r10
+        q11 = u64-to-u128 m3h * u64-to-u128 r11
+        b30 = u64-to-u128 (wrapping-u128-to-u64 q00)
+        b31 = (q00 >> 64) + (u64-to-u128 (wrapping-u128-to-u64 q01) + u64-to-u128 (wrapping-u128-to-u64 q10))
+        b32 = ((q01 >> 64) + (q10 >> 64)) + u64-to-u128 (wrapping-u128-to-u64 q11)
+        b33 = q11 >> 64
+        u0 = b10 + (b20 + b30)
+        u1 = b11 + (b21 + b31)
+        u2 = b12 + (b22 + b32)
+        u3 = b13 + (b23 + b33)
+    in poly-step4-merge r40 r41 r42 tlo thi t2 h0 h1 h2 m0l m0h u0 u1 u2 u3
 
   -- | Absorb four 16-byte blocks (64 bytes) with one deferred reduction modulo 2^130 - 5.
   #[inline(always)]
   poly-step4 :: U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U128 -> U128 -> U128 -> U128 -> PolyAcc
   poly-step4 r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 tlo thi t2 h0 h1 h2 m0 m1 m2 m3 =
-    let m1l = wrapping-u128-to-u64 m1 in
-    let m1h = wrapping-u128-to-u64 (wrapping-shr-u128 m1 64) in
-    let p00 = wrapping-mul-u128 (u64-to-u128 m1l) (u64-to-u128 r30) in
-    let p01 = wrapping-mul-u128 (u64-to-u128 m1l) (u64-to-u128 r31) in
-    let p10 = wrapping-mul-u128 (u64-to-u128 m1h) (u64-to-u128 r30) in
-    let p11 = wrapping-mul-u128 (u64-to-u128 m1h) (u64-to-u128 r31) in
-    let p02 = wrapping-mul-u128 (u64-to-u128 m1l) (u64-to-u128 r32) in
-    let p12 = wrapping-mul-u128 (u64-to-u128 m1h) (u64-to-u128 r32) in
-    let b10 = u64-to-u128 (wrapping-u128-to-u64 p00) in
-    let b11 = wrapping-add-u128 (wrapping-shr-u128 p00 64) (wrapping-add-u128 (u64-to-u128 (wrapping-u128-to-u64 p01)) (u64-to-u128 (wrapping-u128-to-u64 p10))) in
-    let b12 = wrapping-add-u128 (wrapping-add-u128 (wrapping-shr-u128 p01 64) (wrapping-shr-u128 p10 64)) (wrapping-add-u128 (u64-to-u128 (wrapping-u128-to-u64 p11)) p02) in
-    let b13 = wrapping-add-u128 (wrapping-shr-u128 p11 64) p12 in
-    poly-step4-b23 r40 r41 r42 r20 r21 r22 r10 r11 tlo thi t2 h0 h1 h2 (wrapping-u128-to-u64 m0) (wrapping-u128-to-u64 (wrapping-shr-u128 m0 64)) (wrapping-u128-to-u64 m2) (wrapping-u128-to-u64 (wrapping-shr-u128 m2 64)) (wrapping-u128-to-u64 m3) (wrapping-u128-to-u64 (wrapping-shr-u128 m3 64)) b10 b11 b12 b13
+    with (add128 = WrappingAddU128) in
+    with (mul128 = WrappingMulU128) in
+    let m1l = wrapping-u128-to-u64 m1
+        m1h = wrapping-u128-to-u64 (m1 >> 64)
+        p00 = u64-to-u128 m1l * u64-to-u128 r30
+        p01 = u64-to-u128 m1l * u64-to-u128 r31
+        p10 = u64-to-u128 m1h * u64-to-u128 r30
+        p11 = u64-to-u128 m1h * u64-to-u128 r31
+        p02 = u64-to-u128 m1l * u64-to-u128 r32
+        p12 = u64-to-u128 m1h * u64-to-u128 r32
+        b10 = u64-to-u128 (wrapping-u128-to-u64 p00)
+        b11 = (p00 >> 64) + (u64-to-u128 (wrapping-u128-to-u64 p01) + u64-to-u128 (wrapping-u128-to-u64 p10))
+        b12 = ((p01 >> 64) + (p10 >> 64)) + (u64-to-u128 (wrapping-u128-to-u64 p11) + p02)
+        b13 = (p11 >> 64) + p12
+    in poly-step4-b23 r40 r41 r42 r20 r21 r22 r10 r11 tlo thi t2 h0 h1 h2 (wrapping-u128-to-u64 m0) (wrapping-u128-to-u64 (m0 >> 64)) (wrapping-u128-to-u64 m2) (wrapping-u128-to-u64 (m2 >> 64)) (wrapping-u128-to-u64 m3) (wrapping-u128-to-u64 (m3 >> 64)) b10 b11 b12 b13
 
   -- | Absorb all complete 64-byte chunks via 4-way radix-2^64 Poly1305, then finish remaining 16-byte blocks for `mac`.
   #[inline(never)]
   #[unroll(0)]
   absorb-mac-x4 :: using (lim16-n + 16 <= bytes-len message) => U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U128 -> (message :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> I64 -> U64 -> U64 -> U64 -> U128
   absorb-mac-x4 r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 tlo thi t2 s1 s message lim16-n lim16 o end h0 h1 h2 =
-    let o1 = wrapping-add-i64 o 16 in
-    let o2 = wrapping-add-i64 o 32 in
-    let o3 = wrapping-add-i64 o 48 in
-    if 0 <= o && o <= lim16 && 0 <= o1 && o1 <= lim16 && 0 <= o2 && o2 <= lim16 && 0 <= o3 && o3 <= lim16 then
-      let m0 = bytes-load-u128-at message o in
-      let m1 = bytes-load-u128-at message o1 in
-      let m2 = bytes-load-u128-at message o2 in
-      let m3 = bytes-load-u128-at message o3 in
-      case poly-step4 r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 tlo thi t2 h0 h1 h2 m0 m1 m2 m3 of
+    let o1 = with (add = WrappingAddI64) in o + 16
+        o2 = with (add = WrappingAddI64) in o + 32
+        o3 = with (add = WrappingAddI64) in o + 48
+    in if 0 <= o && o <= lim16 && 0 <= o1 && o1 <= lim16 && 0 <= o2 && o2 <= lim16 && 0 <= o3 && o3 <= lim16 then
+      let m0 = bytes-load-u128-at message o
+          m1 = bytes-load-u128-at message o1
+          m2 = bytes-load-u128-at message o2
+          m3 = bytes-load-u128-at message o3
+          next-o = with (add = WrappingAddI64) in o + 64
+      in case poly-step4 r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 tlo thi t2 h0 h1 h2 m0 m1 m2 m3 of
         PolyAcc nh0 nh1 nh2 ->
-          absorb-mac-x4 r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 tlo thi t2 s1 s message lim16-n lim16 (wrapping-add-i64 o 64) end nh0 nh1 nh2
+          absorb-mac-x4 r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 tlo thi t2 s1 s message lim16-n lim16 next-o end nh0 nh1 nh2
     else absorb-mac-blocks r10 r11 s1 s message lim16-n lim16 o end h0 h1 h2
 
   -- | Absorb all complete 64-byte chunks via 4-way radix-2^64 Poly1305, then finish remaining padded blocks for AEAD.
@@ -912,39 +952,40 @@ module Crypto.ChaCha20Poly1305 where
   #[unroll(0)]
   absorb-padded-x4 :: using (lim16-n + 16 <= bytes-len msg) => U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> (msg :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> I64 -> U64 -> U64 -> U64 -> PolyAcc
   absorb-padded-x4 r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 tlo thi t2 s1 msg lim16-n lim16 o end h0 h1 h2 =
-    let o1 = wrapping-add-i64 o 16 in
-    let o2 = wrapping-add-i64 o 32 in
-    let o3 = wrapping-add-i64 o 48 in
-    if 0 <= o && o <= lim16 && 0 <= o1 && o1 <= lim16 && 0 <= o2 && o2 <= lim16 && 0 <= o3 && o3 <= lim16 then
-      let m0 = bytes-load-u128-at msg o in
-      let m1 = bytes-load-u128-at msg o1 in
-      let m2 = bytes-load-u128-at msg o2 in
-      let m3 = bytes-load-u128-at msg o3 in
-      case poly-step4 r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 tlo thi t2 h0 h1 h2 m0 m1 m2 m3 of
+    let o1 = with (add = WrappingAddI64) in o + 16
+        o2 = with (add = WrappingAddI64) in o + 32
+        o3 = with (add = WrappingAddI64) in o + 48
+    in if 0 <= o && o <= lim16 && 0 <= o1 && o1 <= lim16 && 0 <= o2 && o2 <= lim16 && 0 <= o3 && o3 <= lim16 then
+      let m0 = bytes-load-u128-at msg o
+          m1 = bytes-load-u128-at msg o1
+          m2 = bytes-load-u128-at msg o2
+          m3 = bytes-load-u128-at msg o3
+          next-o = with (add = WrappingAddI64) in o + 64
+      in case poly-step4 r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 tlo thi t2 h0 h1 h2 m0 m1 m2 m3 of
         PolyAcc nh0 nh1 nh2 ->
-          absorb-padded-x4 r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 tlo thi t2 s1 msg lim16-n lim16 (wrapping-add-i64 o 64) end nh0 nh1 nh2
+          absorb-padded-x4 r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 tlo thi t2 s1 msg lim16-n lim16 next-o end nh0 nh1 nh2
     else absorb-padded-blocks r10 r11 s1 msg lim16-n lim16 o end h0 h1 h2
 
   -- | The tag of a message: full sixteen-byte blocks with the 2^128 bit, the final partial block with a 0x01 after it.
   mac :: Bytes -> Bytes -> U128
   mac key message =
-    let rk = get128 key 0 in
-    let r0 = clamp-r0 rk in
-    let r1 = clamp-r1 rk in
-    let s1 = poly-s1 r1 in
-    let s = get128 key 16 in
-    let n = bytes-len message in
-    let end = bytes-len-i64 message in
-    if 64 <= n then
-      let lim16-n = n - 16 in
-      let lim16 = nat-to-i64 lim16-n in
-      case poly-init-powers r0 r1 of
+    let rk = get128 key 0
+        r0 = clamp-r0 rk
+        r1 = clamp-r1 rk
+        s1 = poly-s1 r1
+        s = get128 key 16
+        n = bytes-len message
+        end = bytes-len-i64 message
+    in if 64 <= n then
+      let lim16-n = n - 16
+          lim16 = nat-to-i64 lim16-n
+      in case poly-init-powers r0 r1 of
         PolyPowers r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 tlo thi t2 ->
           absorb-mac-x4 r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 tlo thi t2 s1 s message lim16-n lim16 0 end 0 0 0
     else if 16 <= n then
-      let lim16-n = n - 16 in
-      let lim16 = nat-to-i64 lim16-n in
-      absorb-mac-blocks r0 r1 s1 s message lim16-n lim16 0 end 0 0 0
+      let lim16-n = n - 16
+          lim16 = nat-to-i64 lim16-n
+      in absorb-mac-blocks r0 r1 s1 s message lim16-n lim16 0 end 0 0 0
     else absorb-mac-tail r0 r1 s1 s message 0 0 0 0
 
   -- | Absorb all complete 16-byte blocks with unboxed I64 offsets (zero Nat ops), then finalize with any partial tail.
@@ -952,33 +993,14 @@ module Crypto.ChaCha20Poly1305 where
   absorb-mac-blocks :: using (lim16-n + 16 <= bytes-len message) => U64 -> U64 -> U64 -> U128 -> (message :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> I64 -> U64 -> U64 -> U64 -> U128
   absorb-mac-blocks r0 r1 s1 s message lim16-n lim16 o end h0 h1 h2 =
     if 0 <= o && o <= lim16 then
-      let m = bytes-load-u128-at message o in
-      let m0 = wrapping-u128-to-u64 m in
-      let m1 = wrapping-u128-to-u64 (wrapping-shr-u128 m 64) in
-      let t0 = wrapping-add-u128 (u64-to-u128 h0) (u64-to-u128 m0) in
-      let a0 = wrapping-u128-to-u64 t0 in
-      let t1 = wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 h1) (u64-to-u128 m1)) (wrapping-shr-u128 t0 64) in
-      let a1 = wrapping-u128-to-u64 t1 in
-      let a2 = wrapping-add-u64 (wrapping-add-u64 h2 1) (wrapping-u128-to-u64 (wrapping-shr-u128 t1 64)) in
-      let ua0 = u64-to-u128 a0 in
-      let ua1 = u64-to-u128 a1 in
-      let d0 = wrapping-add-u128 (wrapping-mul-u128 ua0 (u64-to-u128 r0)) (wrapping-mul-u128 ua1 (u64-to-u128 s1)) in
-      let p0 = wrapping-u128-to-u64 d0 in
-      let d1a = wrapping-add-u128 (wrapping-mul-u128 ua0 (u64-to-u128 r1)) (wrapping-mul-u128 ua1 (u64-to-u128 r0)) in
-      let d1b = wrapping-add-u128 (u64-to-u128 (wrapping-mul-u64 a2 s1)) (wrapping-shr-u128 d0 64) in
-      let d1 = wrapping-add-u128 d1a d1b in
-      let p1 = wrapping-u128-to-u64 d1 in
-      let d2 = wrapping-add-u64 (wrapping-mul-u64 a2 r0) (wrapping-u128-to-u64 (wrapping-shr-u128 d1 64)) in
-      let h2lo = bit-and-u64 d2 3 in
-      let c = wrapping-shr-u64 d2 2 in
-      let fivec = wrapping-add-u64 c (wrapping-shl-u64 c 2) in
-      let u0 = wrapping-add-u128 (u64-to-u128 p0) (u64-to-u128 fivec) in
-      let nh0 = wrapping-u128-to-u64 u0 in
-      let u1 = wrapping-add-u128 (u64-to-u128 p1) (wrapping-shr-u128 u0 64) in
-      let nh1 = wrapping-u128-to-u64 u1 in
-      let nh2 = wrapping-add-u64 h2lo (wrapping-u128-to-u64 (wrapping-shr-u128 u1 64)) in
-      absorb-mac-blocks r0 r1 s1 s message lim16-n lim16 (wrapping-add-i64 o 16) end nh0 nh1 nh2
-    else if lt-i64 o end && 0 <= o then
+      let m = bytes-load-u128-at message o
+          m0 = wrapping-u128-to-u64 m
+          m1 = wrapping-u128-to-u64 (m >> 64)
+          next-o = with (add = WrappingAddI64) in o + 16
+      in case poly-step r0 r1 s1 h0 h1 h2 m0 m1 1 of
+        PolyAcc nh0 nh1 nh2 ->
+          absorb-mac-blocks r0 r1 s1 s message lim16-n lim16 next-o end nh0 nh1 nh2
+    else if o < end && 0 <= o then
       absorb-mac-tail r0 r1 s1 s message (nat-from-i64 o) h0 h1 h2
     else poly-finish h0 h1 h2 s
 
@@ -988,71 +1010,76 @@ module Crypto.ChaCha20Poly1305 where
   absorb-mac-tail r0 r1 s1 s message o h0 h1 h2 =
     if o >= bytes-len message then poly-finish h0 h1 h2 s
     else
-      let n = minus (bytes-len message) o in
-      let m = bit-or-u128 (get128 message o) (wrapping-shl-u128 (u64-to-u128 1) (word (8 * n))) in
-      let m0 = wrapping-u128-to-u64 m in
-      let m1 = wrapping-u128-to-u64 (wrapping-shr-u128 m 64) in
-      case poly-step r0 r1 s1 h0 h1 h2 m0 m1 0 of
+      let n = minus (bytes-len message) o
+          m = get128 message o | (u64-to-u128 1 << word (8 * n))
+          m0 = wrapping-u128-to-u64 m
+          m1 = wrapping-u128-to-u64 (m >> 64)
+      in case poly-step r0 r1 s1 h0 h1 h2 m0 m1 0 of
         PolyAcc nh0 nh1 nh2 -> poly-finish nh0 nh1 nh2 s
 
   -- | Absorb one 16-byte block (m0, m1, hibit) into (h0, h1, h2), reducing once modulo 2^130 - 5.
   #[inline(always)]
   poly-step :: U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> PolyAcc
   poly-step r0 r1 s1 h0 h1 h2 m0 m1 hibit =
-    let t0 = wrapping-add-u128 (u64-to-u128 h0) (u64-to-u128 m0) in
-    let a0 = wrapping-u128-to-u64 t0 in
-    let t1 = wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 h1) (u64-to-u128 m1)) (wrapping-shr-u128 t0 64) in
-    let a1 = wrapping-u128-to-u64 t1 in
-    let a2 = wrapping-add-u64 (wrapping-add-u64 h2 hibit) (wrapping-u128-to-u64 (wrapping-shr-u128 t1 64)) in
-    let ua0 = u64-to-u128 a0 in
-    let ua1 = u64-to-u128 a1 in
-    let d0 = wrapping-add-u128 (wrapping-mul-u128 ua0 (u64-to-u128 r0)) (wrapping-mul-u128 ua1 (u64-to-u128 s1)) in
-    let p0 = wrapping-u128-to-u64 d0 in
-    let d1a = wrapping-add-u128 (wrapping-mul-u128 ua0 (u64-to-u128 r1)) (wrapping-mul-u128 ua1 (u64-to-u128 r0)) in
-    let d1b = wrapping-add-u128 (u64-to-u128 (wrapping-mul-u64 a2 s1)) (wrapping-shr-u128 d0 64) in
-    let d1 = wrapping-add-u128 d1a d1b in
-    let p1 = wrapping-u128-to-u64 d1 in
-    let d2 = wrapping-add-u64 (wrapping-mul-u64 a2 r0) (wrapping-u128-to-u64 (wrapping-shr-u128 d1 64)) in
-    let h2lo = bit-and-u64 d2 3 in
-    let c = wrapping-shr-u64 d2 2 in
-    let fivec = wrapping-add-u64 c (wrapping-shl-u64 c 2) in
-    let u0 = wrapping-add-u128 (u64-to-u128 p0) (u64-to-u128 fivec) in
-    let nh0 = wrapping-u128-to-u64 u0 in
-    let u1 = wrapping-add-u128 (u64-to-u128 p1) (wrapping-shr-u128 u0 64) in
-    let nh1 = wrapping-u128-to-u64 u1 in
-    let nh2 = wrapping-add-u64 h2lo (wrapping-u128-to-u64 (wrapping-shr-u128 u1 64)) in
-    PolyAcc nh0 nh1 nh2
+    with (add128 = WrappingAddU128) in
+    with (mul128 = WrappingMulU128) in
+    with (add64 = WrappingAddU64) in
+    with (mul64 = WrappingMulU64) in
+    let t0 = u64-to-u128 h0 + u64-to-u128 m0
+        a0 = wrapping-u128-to-u64 t0
+        t1 = u64-to-u128 h1 + u64-to-u128 m1 + (t0 >> 64)
+        a1 = wrapping-u128-to-u64 t1
+        a2 = h2 + hibit + wrapping-u128-to-u64 (t1 >> 64)
+        ua0 = u64-to-u128 a0
+        ua1 = u64-to-u128 a1
+        d0 = ua0 * u64-to-u128 r0 + ua1 * u64-to-u128 s1
+        p0 = wrapping-u128-to-u64 d0
+        d1a = ua0 * u64-to-u128 r1 + ua1 * u64-to-u128 r0
+        d1b = u64-to-u128 (a2 * s1) + (d0 >> 64)
+        d1 = d1a + d1b
+        p1 = wrapping-u128-to-u64 d1
+        d2 = a2 * r0 + wrapping-u128-to-u64 (d1 >> 64)
+        h2lo = d2 & 3
+        c = d2 >> 2
+        fivec = c + (c << 2)
+        u0 = u64-to-u128 p0 + u64-to-u128 fivec
+        nh0 = wrapping-u128-to-u64 u0
+        u1 = u64-to-u128 p1 + (u0 >> 64)
+        nh1 = wrapping-u128-to-u64 u1
+        nh2 = h2lo + wrapping-u128-to-u64 (u1 >> 64)
+    in PolyAcc nh0 nh1 nh2
 
   -- | Read a partial 1..15 byte prefix tail `msg[o..end)` as a zero-padded U128 using pure I64.
   tail128-end :: Bytes -> I64 -> I64 -> I64 -> U128 -> U128
   tail128-end b o end i acc =
-    if ge-i64 i 16 then acc
+    if i >= 16 then acc
     else
-      let pos = wrapping-add-i64 o i in
-      if lt-i64 pos end && 0 <= pos && pos < bytes-len-i64 b then
-        let shift = wrapping-i64-to-u32 (wrapping-shl-i64 i 3) in
-        tail128-end b o end (wrapping-add-i64 i 1) (bit-or-u128 acc (wrapping-shl-u128 (u8-to-u128 (bytes-get-u8-at b pos)) shift))
+      let pos = with (add = WrappingAddI64) in o + i in
+      if pos < end && 0 <= pos && pos < bytes-len-i64 b then
+        let shift = wrapping-i64-to-u32 (i << 3)
+            next-i = with (add = WrappingAddI64) in i + 1
+        in tail128-end b o end next-i (acc | (u8-to-u128 (bytes-get-u8-at b pos) << shift))
       else acc
 
   -- | Absorb a prefix `msg[0..len)` as zero-padded sixteen-byte blocks, all with the 2^128 bit.
   absorb-padded-prefix :: using (len <= bytes-len msg) => U64 -> U64 -> U64 -> (msg :: Bytes) -> (len :: Nat) -> U64 -> U64 -> U64 -> PolyAcc
   absorb-padded-prefix r0 r1 s1 msg len h0 h1 h2 =
     if 64 <= len then
-      let lim16-n = len - 16 in
-      let lim16 = nat-to-i64 lim16-n in
-      let end = nat-to-i64 len in
-      case poly-init-powers r0 r1 of
+      let lim16-n = len - 16
+          lim16 = nat-to-i64 lim16-n
+          end = nat-to-i64 len
+      in case poly-init-powers r0 r1 of
         PolyPowers r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 tlo thi t2 ->
           absorb-padded-x4 r40 r41 r42 r30 r31 r32 r20 r21 r22 r10 r11 tlo thi t2 s1 msg lim16-n lim16 0 end h0 h1 h2
     else if 16 <= len then
-      let lim16-n = len - 16 in
-      let lim16 = nat-to-i64 lim16-n in
-      let end = nat-to-i64 len in
-      absorb-padded-blocks r0 r1 s1 msg lim16-n lim16 0 end h0 h1 h2
+      let lim16-n = len - 16
+          lim16 = nat-to-i64 lim16-n
+          end = nat-to-i64 len
+      in absorb-padded-blocks r0 r1 s1 msg lim16-n lim16 0 end h0 h1 h2
     else if 0 < len then
-      let end = nat-to-i64 len in
-      let m = tail128-end msg 0 end 0 (0 :: U128) in
-      poly-step r0 r1 s1 h0 h1 h2 (wrapping-u128-to-u64 m) (wrapping-u128-to-u64 (wrapping-shr-u128 m 64)) 1
+      let end = nat-to-i64 len
+          m = tail128-end msg 0 end 0 (0 :: U128)
+      in poly-step r0 r1 s1 h0 h1 h2 (wrapping-u128-to-u64 m) (wrapping-u128-to-u64 (m >> 64)) 1
     else PolyAcc h0 h1 h2
 
   -- | Absorb complete 16-byte blocks with unboxed I64 offsets (zero Nat ops), then one zero-padded tail if present.
@@ -1060,33 +1087,14 @@ module Crypto.ChaCha20Poly1305 where
   absorb-padded-blocks :: using (lim16-n + 16 <= bytes-len msg) => U64 -> U64 -> U64 -> (msg :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> I64 -> U64 -> U64 -> U64 -> PolyAcc
   absorb-padded-blocks r0 r1 s1 msg lim16-n lim16 o end h0 h1 h2 =
     if 0 <= o && o <= lim16 then
-      let m = bytes-load-u128-at msg o in
-      let m0 = wrapping-u128-to-u64 m in
-      let m1 = wrapping-u128-to-u64 (wrapping-shr-u128 m 64) in
-      let t0 = wrapping-add-u128 (u64-to-u128 h0) (u64-to-u128 m0) in
-      let a0 = wrapping-u128-to-u64 t0 in
-      let t1 = wrapping-add-u128 (wrapping-add-u128 (u64-to-u128 h1) (u64-to-u128 m1)) (wrapping-shr-u128 t0 64) in
-      let a1 = wrapping-u128-to-u64 t1 in
-      let a2 = wrapping-add-u64 (wrapping-add-u64 h2 1) (wrapping-u128-to-u64 (wrapping-shr-u128 t1 64)) in
-      let ua0 = u64-to-u128 a0 in
-      let ua1 = u64-to-u128 a1 in
-      let d0 = wrapping-add-u128 (wrapping-mul-u128 ua0 (u64-to-u128 r0)) (wrapping-mul-u128 ua1 (u64-to-u128 s1)) in
-      let p0 = wrapping-u128-to-u64 d0 in
-      let d1a = wrapping-add-u128 (wrapping-mul-u128 ua0 (u64-to-u128 r1)) (wrapping-mul-u128 ua1 (u64-to-u128 r0)) in
-      let d1b = wrapping-add-u128 (u64-to-u128 (wrapping-mul-u64 a2 s1)) (wrapping-shr-u128 d0 64) in
-      let d1 = wrapping-add-u128 d1a d1b in
-      let p1 = wrapping-u128-to-u64 d1 in
-      let d2 = wrapping-add-u64 (wrapping-mul-u64 a2 r0) (wrapping-u128-to-u64 (wrapping-shr-u128 d1 64)) in
-      let h2lo = bit-and-u64 d2 3 in
-      let c = wrapping-shr-u64 d2 2 in
-      let fivec = wrapping-add-u64 c (wrapping-shl-u64 c 2) in
-      let u0 = wrapping-add-u128 (u64-to-u128 p0) (u64-to-u128 fivec) in
-      let nh0 = wrapping-u128-to-u64 u0 in
-      let u1 = wrapping-add-u128 (u64-to-u128 p1) (wrapping-shr-u128 u0 64) in
-      let nh1 = wrapping-u128-to-u64 u1 in
-      let nh2 = wrapping-add-u64 h2lo (wrapping-u128-to-u64 (wrapping-shr-u128 u1 64)) in
-      absorb-padded-blocks r0 r1 s1 msg lim16-n lim16 (wrapping-add-i64 o 16) end nh0 nh1 nh2
-    else if lt-i64 o end && 0 <= o then
+      let m = bytes-load-u128-at msg o
+          m0 = wrapping-u128-to-u64 m
+          m1 = wrapping-u128-to-u64 (m >> 64)
+          next-o = with (add = WrappingAddI64) in o + 16
+      in case poly-step r0 r1 s1 h0 h1 h2 m0 m1 1 of
+        PolyAcc nh0 nh1 nh2 ->
+          absorb-padded-blocks r0 r1 s1 msg lim16-n lim16 next-o end nh0 nh1 nh2
+    else if o < end && 0 <= o then
       absorb-padded-tail r0 r1 s1 msg o end h0 h1 h2
     else PolyAcc h0 h1 h2
 
@@ -1095,29 +1103,32 @@ module Crypto.ChaCha20Poly1305 where
   absorb-padded-tail :: U64 -> U64 -> U64 -> Bytes -> I64 -> I64 -> U64 -> U64 -> U64 -> PolyAcc
   absorb-padded-tail r0 r1 s1 msg o end h0 h1 h2 =
     let m = tail128-end msg o end 0 (0 :: U128) in
-    poly-step r0 r1 s1 h0 h1 h2 (wrapping-u128-to-u64 m) (wrapping-u128-to-u64 (wrapping-shr-u128 m 64)) 1
+    poly-step r0 r1 s1 h0 h1 h2 (wrapping-u128-to-u64 m) (wrapping-u128-to-u64 (m >> 64)) 1
 
   -- | Fully reduce (h0, h1, h2) modulo 2^130 - 5 in constant time and add s modulo 2^128.
   poly-finish :: U64 -> U64 -> U64 -> U128 -> U128
   poly-finish h0 h1 h2 s =
-    let c = wrapping-shr-u64 h2 2 in
-    let f2lo = bit-and-u64 h2 3 in
-    let fivec = wrapping-add-u64 c (wrapping-shl-u64 c 2) in
-    let t0 = wrapping-add-u128 (u64-to-u128 h0) (u64-to-u128 fivec) in
-    let f0 = wrapping-u128-to-u64 t0 in
-    let t1 = wrapping-add-u128 (u64-to-u128 h1) (wrapping-shr-u128 t0 64) in
-    let f1 = wrapping-u128-to-u64 t1 in
-    let f2 = wrapping-add-u64 f2lo (wrapping-u128-to-u64 (wrapping-shr-u128 t1 64)) in
-    let g0t = wrapping-add-u128 (u64-to-u128 f0) (u64-to-u128 5) in
-    let g0 = wrapping-u128-to-u64 g0t in
-    let g1t = wrapping-add-u128 (u64-to-u128 f1) (wrapping-shr-u128 g0t 64) in
-    let g1 = wrapping-u128-to-u64 g1t in
-    let g2 = wrapping-add-u64 f2 (wrapping-u128-to-u64 (wrapping-shr-u128 g1t 64)) in
-    let mask = wrapping-neg-u64 (wrapping-shr-u64 g2 2) in
-    let nmask = bit-not-u64 mask in
-    let o0 = bit-or-u64 (bit-and-u64 g0 mask) (bit-and-u64 f0 nmask) in
-    let o1 = bit-or-u64 (bit-and-u64 g1 mask) (bit-and-u64 f1 nmask) in
-    wrapping-add-u128 (simd-u64x2-pack o0 o1) s
+    with (add128 = WrappingAddU128) in
+    with (add64 = WrappingAddU64) in
+    with (neg64 = WrappingNegU64) in
+    let c = h2 >> 2
+        f2lo = h2 & 3
+        fivec = c + (c << 2)
+        t0 = u64-to-u128 h0 + u64-to-u128 fivec
+        f0 = wrapping-u128-to-u64 t0
+        t1 = u64-to-u128 h1 + (t0 >> 64)
+        f1 = wrapping-u128-to-u64 t1
+        f2 = f2lo + wrapping-u128-to-u64 (t1 >> 64)
+        g0t = u64-to-u128 f0 + u64-to-u128 5
+        g0 = wrapping-u128-to-u64 g0t
+        g1t = u64-to-u128 f1 + (g0t >> 64)
+        g1 = wrapping-u128-to-u64 g1t
+        g2 = f2 + wrapping-u128-to-u64 (g1t >> 64)
+        mask = negate (g2 >> 2)
+        nmask = bit-not mask
+        o0 = (g0 & mask) | (f0 & nmask)
+        o1 = (g1 & mask) | (f1 & nmask)
+    in simd-u64x2-pack o0 o1 + s
 
   -- ---------------------------------------------------------------------
   -- ChaCha20-Poly1305.
@@ -1132,40 +1143,41 @@ module Crypto.ChaCha20Poly1305 where
   -- | Run remaining ChaCha20 double-rounds for AEAD block 0, derive one-time Poly1305 key (r, s), and compute tag.
   aead-otk-rounds :: using (ct-len <= bytes-len ct) => I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Bytes -> (ct :: Bytes) -> (ct-len :: Nat) -> U128
   aead-otk-rounds rem i0 i1 i2 i3 a b c d aad ct ct-len =
-    if eq-i64 rem 0 then
-      let rk = simd-u32x4-add a i0 in
-      let s = simd-u32x4-add b i1 in
-      let r0 = clamp-r0 rk in
-      let r1 = clamp-r1 rk in
-      let s1 = poly-s1 r1 in
-      case absorb-padded-prefix r0 r1 s1 aad (bytes-len aad) 0 0 0 of
+    if rem == 0 then
+      let rk = simd-u32x4-add a i0
+          s = simd-u32x4-add b i1
+          r0 = clamp-r0 rk
+          r1 = clamp-r1 rk
+          s1 = poly-s1 r1
+      in case absorb-padded-prefix r0 r1 s1 aad (bytes-len aad) 0 0 0 of
         PolyAcc h0 h1 h2 -> case absorb-padded-prefix r0 r1 s1 ct ct-len h0 h1 h2 of
           PolyAcc l0 l1 l2 -> case poly-step r0 r1 s1 l0 l1 l2 (u64-of (bytes-len aad)) (u64-of ct-len) 1 of
             PolyAcc f0 f1 f2 -> poly-finish f0 f1 f2 s
     else
-      let a1 = simd-u32x4-add a b in
-      let d1 = simd-u32x4-rotl (chacha-xor-v4 d a1) 16 in
-      let c1 = simd-u32x4-add c d1 in
-      let b1 = simd-u32x4-rotl (chacha-xor-v4 b c1) 12 in
-      let a2 = simd-u32x4-add a1 b1 in
-      let d2 = simd-u32x4-rotl (chacha-xor-v4 d1 a2) 8 in
-      let c2 = simd-u32x4-add c1 d2 in
-      let b2 = simd-u32x4-rotl (chacha-xor-v4 b1 c2) 7 in
-      let b3 = chacha-rot-l1 b2 in
-      let c3 = chacha-rot-l2 c2 in
-      let d3 = chacha-rot-l3 d2 in
-      let a4 = simd-u32x4-add a2 b3 in
-      let d4 = simd-u32x4-rotl (chacha-xor-v4 d3 a4) 16 in
-      let c4 = simd-u32x4-add c3 d4 in
-      let b4 = simd-u32x4-rotl (chacha-xor-v4 b3 c4) 12 in
-      let a5 = simd-u32x4-add a4 b4 in
-      let d5 = simd-u32x4-rotl (chacha-xor-v4 d4 a5) 8 in
-      let c5 = simd-u32x4-add c4 d5 in
-      let b5 = simd-u32x4-rotl (chacha-xor-v4 b4 c5) 7 in
-      let b6 = chacha-rot-l3 b5 in
-      let c6 = chacha-rot-l2 c5 in
-      let d6 = chacha-rot-l1 d5 in
-      aead-otk-rounds (wrapping-sub-i64 rem 1) i0 i1 i2 i3 a5 b6 c6 d6 aad ct ct-len
+      with (sub = WrappingSubI64) in
+      let a1 = simd-u32x4-add a b
+          d1 = simd-u32x4-rotl (chacha-xor-v4 d a1) 16
+          c1 = simd-u32x4-add c d1
+          b1 = simd-u32x4-rotl (chacha-xor-v4 b c1) 12
+          a2 = simd-u32x4-add a1 b1
+          d2 = simd-u32x4-rotl (chacha-xor-v4 d1 a2) 8
+          c2 = simd-u32x4-add c1 d2
+          b2 = simd-u32x4-rotl (chacha-xor-v4 b1 c2) 7
+          b3 = chacha-rot-l1 b2
+          c3 = chacha-rot-l2 c2
+          d3 = chacha-rot-l3 d2
+          a4 = simd-u32x4-add a2 b3
+          d4 = simd-u32x4-rotl (chacha-xor-v4 d3 a4) 16
+          c4 = simd-u32x4-add c3 d4
+          b4 = simd-u32x4-rotl (chacha-xor-v4 b3 c4) 12
+          a5 = simd-u32x4-add a4 b4
+          d5 = simd-u32x4-rotl (chacha-xor-v4 d4 a5) 8
+          c5 = simd-u32x4-add c4 d5
+          b5 = simd-u32x4-rotl (chacha-xor-v4 b4 c5) 7
+          b6 = chacha-rot-l3 b5
+          c6 = chacha-rot-l2 c5
+          d6 = chacha-rot-l1 d5
+      in aead-otk-rounds (rem - 1) i0 i1 i2 i3 a5 b6 c6 d6 aad ct ct-len
 
   -- | A number below 2^63 as a 64-bit word (zero otherwise; larger lengths are refused before this is reached).
   u64-of :: Nat -> U64
@@ -1181,12 +1193,12 @@ module Crypto.ChaCha20Poly1305 where
 
   -- | Seal under key halves and the nonce at an offset in one allocation (no ciphertext copy).
   seal-with :: U128 -> U128 -> Bytes -> Nat -> Bytes -> Bytes -> Bytes
-  seal-with k0 k1 nonce no plaintext aad =
-    let n = bytes-len plaintext in
-    let out = bytes-new (n + 16) in
-    let enc = keystream-xor-into k0 k1 nonce no 1 plaintext out in
-    let tag = aead-tag-prefix k0 k1 nonce no aad out n in
-    let t = bytes-store-u128 out n tag in
+  seal-with k0 k1 nonce no plaintext aad = do
+    let n = bytes-len plaintext
+        out = bytes-new (n + 16)
+    keystream-xor-into k0 k1 nonce no 1 plaintext out
+    let tag = aead-tag-prefix k0 k1 nonce no aad out n
+    bytes-store-u128 out n tag
     out
 
   -- | Verify and decrypt a sealed message; nothing is decrypted unless the tag verifies.
@@ -1201,9 +1213,9 @@ module Crypto.ChaCha20Poly1305 where
   open-with :: U128 -> U128 -> Bytes -> Nat -> Bytes -> Bytes -> Result ChaChaError Bytes
   open-with k0 k1 nonce no sealed aad =
     let n = minus (bytes-len sealed) 16 in
-    if n + 16 <= bytes-len sealed && eq-u128 (bit-xor-u128 (aead-tag-prefix k0 k1 nonce no aad sealed n) (bytes-load-u128 sealed n)) 0 then
-      let out = bytes-new n in
-      let done = keystream-xor-prefix-into k0 k1 nonce no 1 sealed n out in
+    if n + 16 <= bytes-len sealed && (aead-tag-prefix k0 k1 nonce no aad sealed n ^ bytes-load-u128 sealed n) == 0 then do
+      let out = bytes-new n
+      keystream-xor-prefix-into k0 k1 nonce no 1 sealed n out
       Ok out
     else Err ChaChaAuthentication
 

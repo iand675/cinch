@@ -18137,14 +18137,15 @@ module Cinch.Infer where
   register-instance-rows :: HashMap String Json -> List (String, Kind) -> TypeContext -> Span -> Json -> List CheckedBinding -> Option (HashMap String CheckedBinding) -> Store -> (List CheckedBinding, Option (HashMap String CheckedBinding), Store)
   register-instance-rows transitions classes kinds sp rows env indexed st = case rows of
     JArr row rest -> if native-transition-instance transitions row then register-instance-rows transitions classes kinds sp rest env indexed st else case (field "implicit" row, resolved-text row, field "id" row) of
-      (JBool True, Some text, JStr identity) -> case imported-scheme sp classes kinds (TUnmodeled sp "missing resolved instance") row st of
+      (JBool flag, Some text, JStr identity) -> case imported-scheme sp classes kinds (TUnmodeled sp "missing resolved instance") row st of
         (sc, checked) -> if checked-class-type classes (scheme-body sc) then
           (let name = interface-global identity in
+          let role = if flag then "implicit-instance" else "instance" in
           -- This is the module environment before its body-context seal.
           -- Only build the name table when an imported instance needs it.
           let names = (case indexed of Some known -> known; None -> registration-index env) in
           case hash-map-lookup name names of
-            None -> let binding = MkCheckedBinding name sc "implicit-instance" in
+            None -> let binding = MkCheckedBinding name sc role in
               register-instance-rows transitions classes kinds sp rest (binding : env) (Some (hash-map-insert name binding names)) checked
             Some prior -> register-instance-rows transitions classes kinds sp rest env (Some names) (add-error sp "duplicate implicit instance identity or mismatched rechecked native header" checked))
           else register-instance-rows transitions classes kinds sp rest env indexed (add-error sp "implicit instance needs a saturated checked signature target" checked)

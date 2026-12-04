@@ -9,6 +9,8 @@
 -- inputs are never retained or mutated.
 module Crypto.Des where
 
+  import Algebra.Arithmetic
+  import Algebra.Bits
   import Data.Bytes
   import Data.Machine
   import Data.Nat
@@ -65,19 +67,23 @@ module Crypto.Des where
 
   -- | Rotate a 28-bit key half left by n bits.
   rot28 :: U64 -> U32 -> U64
-  rot28 h n = bit-and-u64 (bit-or-u64 (wrapping-shl-u64 h n) (wrapping-shr-u64 h (wrapping-sub-u32 28 n))) 268435455
+  rot28 h n =
+    with (sub = WrappingSubU32) in
+    ((h << n) | (h >> ((28 :: U32) - n))) & 268435455
 
   -- | Derive one 48-bit round subkey from the PC-1 halves and a cumulative left rotation.
   subkey-at :: U64 -> U64 -> U32 -> U64
-  subkey-at c d shift = pc2-permute (bit-or-u64 (wrapping-shl-u64 (rot28 c shift) 28) (rot28 d shift))
+  subkey-at c d shift = pc2-permute ((rot28 c shift << (28 :: U32)) | rot28 d shift)
 
   -- | Build the sixteen round subkeys from the 8 key bytes at an offset.
   schedule :: Bytes -> Nat -> DesSchedule
   schedule key at =
-    let word = if at + 8 <= bytes-len key then swap-bytes-u64 (bytes-load-le64 key at) else 0 in
-    let cd = pc1-permute word in
-    let c = wrapping-shr-u64 cd 28 in
-    let d = bit-and-u64 cd 268435455 in
+    let
+      word = if at + 8 <= bytes-len key then swap-bytes-u64 (bytes-load-le64 key at) else 0
+      cd = pc1-permute word
+      c = cd >> (28 :: U32)
+      d = cd & 268435455
+    in
     DesSchedule
       (subkey-at c d 1) (subkey-at c d 2) (subkey-at c d 4) (subkey-at c d 6)
       (subkey-at c d 8) (subkey-at c d 10) (subkey-at c d 12) (subkey-at c d 14)
@@ -95,84 +101,92 @@ module Crypto.Des where
   -- | Apply the DES initial permutation via five delta-swap butterfly steps, returning (L0, R0).
   ip-permute :: U32 -> U32 -> (U32, U32)
   ip-permute l0 r0 =
-    let t0 = bit-and-u32 (bit-xor-u32 (wrapping-shr-u32 l0 4) r0) 252645135 in
-    let r1 = bit-xor-u32 r0 t0 in
-    let l1 = bit-xor-u32 l0 (wrapping-shl-u32 t0 4) in
-    let t1 = bit-and-u32 (bit-xor-u32 (wrapping-shr-u32 l1 16) r1) 65535 in
-    let r2 = bit-xor-u32 r1 t1 in
-    let l2 = bit-xor-u32 l1 (wrapping-shl-u32 t1 16) in
-    let t2 = bit-and-u32 (bit-xor-u32 (wrapping-shr-u32 r2 2) l2) 858993459 in
-    let l3 = bit-xor-u32 l2 t2 in
-    let r3 = bit-xor-u32 r2 (wrapping-shl-u32 t2 2) in
-    let t3 = bit-and-u32 (bit-xor-u32 (wrapping-shr-u32 r3 8) l3) 16711935 in
-    let l4 = bit-xor-u32 l3 t3 in
-    let r4 = bit-xor-u32 r3 (wrapping-shl-u32 t3 8) in
-    let t4 = bit-and-u32 (bit-xor-u32 (wrapping-shr-u32 l4 1) r4) 1431655765 in
-    let r5 = bit-xor-u32 r4 t4 in
-    let l5 = bit-xor-u32 l4 (wrapping-shl-u32 t4 1) in
+    let
+      t0 = ((l0 >> (4 :: U32)) ^ r0) & 252645135
+      r1 = r0 ^ t0
+      l1 = l0 ^ (t0 << (4 :: U32))
+      t1 = ((l1 >> (16 :: U32)) ^ r1) & 65535
+      r2 = r1 ^ t1
+      l2 = l1 ^ (t1 << (16 :: U32))
+      t2 = ((r2 >> (2 :: U32)) ^ l2) & 858993459
+      l3 = l2 ^ t2
+      r3 = r2 ^ (t2 << (2 :: U32))
+      t3 = ((r3 >> (8 :: U32)) ^ l3) & 16711935
+      l4 = l3 ^ t3
+      r4 = r3 ^ (t3 << (8 :: U32))
+      t4 = ((l4 >> (1 :: U32)) ^ r4) & 1431655765
+      r5 = r4 ^ t4
+      l5 = l4 ^ (t4 << (1 :: U32))
+    in
     (l5, r5)
 
   -- | Apply the DES final permutation via the inverse five butterfly steps, packing into a big-endian U64.
   fp-permute :: U32 -> U32 -> U64
   fp-permute l0 r0 =
-    let t0 = bit-and-u32 (bit-xor-u32 (wrapping-shr-u32 l0 1) r0) 1431655765 in
-    let r1 = bit-xor-u32 r0 t0 in
-    let l1 = bit-xor-u32 l0 (wrapping-shl-u32 t0 1) in
-    let t1 = bit-and-u32 (bit-xor-u32 (wrapping-shr-u32 r1 8) l1) 16711935 in
-    let l2 = bit-xor-u32 l1 t1 in
-    let r2 = bit-xor-u32 r1 (wrapping-shl-u32 t1 8) in
-    let t2 = bit-and-u32 (bit-xor-u32 (wrapping-shr-u32 r2 2) l2) 858993459 in
-    let l3 = bit-xor-u32 l2 t2 in
-    let r3 = bit-xor-u32 r2 (wrapping-shl-u32 t2 2) in
-    let t3 = bit-and-u32 (bit-xor-u32 (wrapping-shr-u32 l3 16) r3) 65535 in
-    let r4 = bit-xor-u32 r3 t3 in
-    let l4 = bit-xor-u32 l3 (wrapping-shl-u32 t3 16) in
-    let t4 = bit-and-u32 (bit-xor-u32 (wrapping-shr-u32 l4 4) r4) 252645135 in
-    let r5 = bit-xor-u32 r4 t4 in
-    let l5 = bit-xor-u32 l4 (wrapping-shl-u32 t4 4) in
-    bit-or-u64 (wrapping-shl-u64 (u32-to-u64 l5) 32) (u32-to-u64 r5)
+    let
+      t0 = ((l0 >> (1 :: U32)) ^ r0) & 1431655765
+      r1 = r0 ^ t0
+      l1 = l0 ^ (t0 << (1 :: U32))
+      t1 = ((r1 >> (8 :: U32)) ^ l1) & 16711935
+      l2 = l1 ^ t1
+      r2 = r1 ^ (t1 << (8 :: U32))
+      t2 = ((r2 >> (2 :: U32)) ^ l2) & 858993459
+      l3 = l2 ^ t2
+      r3 = r2 ^ (t2 << (2 :: U32))
+      t3 = ((l3 >> (16 :: U32)) ^ r3) & 65535
+      r4 = r3 ^ t3
+      l4 = l3 ^ (t3 << (16 :: U32))
+      t4 = ((l4 >> (4 :: U32)) ^ r4) & 252645135
+      r5 = r4 ^ t4
+      l5 = l4 ^ (t4 << (4 :: U32))
+    in
+    (u32-to-u64 l5 << (32 :: U32)) | u32-to-u64 r5
 
   -- | One DES Feistel round function: expansion E, XOR with 48-bit subkey, and combined S-box + P lookups.
   feistel :: U32 -> U64 -> U32
   feistel r k =
-    let r1 = rotate-right-u32 r 1 in
-    let r2 = rotate-left-u32 r 1 in
-    let x0 = bit-xor-u32 (bit-and-u32 (wrapping-shr-u32 r1 26) 63) (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 k 42)) 63) in
-    let x1 = bit-xor-u32 (bit-and-u32 (wrapping-shr-u32 r1 22) 63) (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 k 36)) 63) in
-    let x2 = bit-xor-u32 (bit-and-u32 (wrapping-shr-u32 r1 18) 63) (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 k 30)) 63) in
-    let x3 = bit-xor-u32 (bit-and-u32 (wrapping-shr-u32 r1 14) 63) (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 k 24)) 63) in
-    let x4 = bit-xor-u32 (bit-and-u32 (wrapping-shr-u32 r1 10) 63) (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 k 18)) 63) in
-    let x5 = bit-xor-u32 (bit-and-u32 (wrapping-shr-u32 r1 6) 63) (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 k 12)) 63) in
-    let x6 = bit-xor-u32 (bit-and-u32 (wrapping-shr-u32 r1 2) 63) (bit-and-u32 (wrapping-u64-to-u32 (wrapping-shr-u64 k 6)) 63) in
-    let x7 = bit-xor-u32 (bit-and-u32 r2 63) (bit-and-u32 (wrapping-u64-to-u32 k) 63) in
-    let p01 = bit-xor-u32 (sp0 x0) (sp1 x1) in
-    let p23 = bit-xor-u32 (sp2 x2) (sp3 x3) in
-    let p45 = bit-xor-u32 (sp4 x4) (sp5 x5) in
-    let p67 = bit-xor-u32 (sp6 x6) (sp7 x7) in
-    bit-xor-u32 (bit-xor-u32 p01 p23) (bit-xor-u32 p45 p67)
+    let
+      r1 = rotate-right r 1
+      r2 = rotate-left r 1
+      x0 = ((r1 >> (26 :: U32)) & 63) ^ (wrapping-u64-to-u32 (k >> (42 :: U32)) & 63)
+      x1 = ((r1 >> (22 :: U32)) & 63) ^ (wrapping-u64-to-u32 (k >> (36 :: U32)) & 63)
+      x2 = ((r1 >> (18 :: U32)) & 63) ^ (wrapping-u64-to-u32 (k >> (30 :: U32)) & 63)
+      x3 = ((r1 >> (14 :: U32)) & 63) ^ (wrapping-u64-to-u32 (k >> (24 :: U32)) & 63)
+      x4 = ((r1 >> (10 :: U32)) & 63) ^ (wrapping-u64-to-u32 (k >> (18 :: U32)) & 63)
+      x5 = ((r1 >> (6 :: U32)) & 63) ^ (wrapping-u64-to-u32 (k >> (12 :: U32)) & 63)
+      x6 = ((r1 >> (2 :: U32)) & 63) ^ (wrapping-u64-to-u32 (k >> (6 :: U32)) & 63)
+      x7 = (r2 & 63) ^ (wrapping-u64-to-u32 k & 63)
+      p01 = sp0 x0 ^ sp1 x1
+      p23 = sp2 x2 ^ sp3 x3
+      p45 = sp4 x4 ^ sp5 x5
+      p67 = sp6 x6 ^ sp7 x7
+    in
+    (p01 ^ p23) ^ (p45 ^ p67)
 
   -- | Execute sixteen DES rounds on a little-endian block word using the sixteen round subkeys in order.
   des-apply :: U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64
   des-apply k0 k1 k2 k3 k4 k5 k6 k7 k8 k9 k10 k11 k12 k13 k14 k15 block =
     let b = swap-bytes-u64 block in
-    case ip-permute (wrapping-u64-to-u32 (wrapping-shr-u64 b 32)) (wrapping-u64-to-u32 b) of
+    case ip-permute (wrapping-u64-to-u32 (b >> (32 :: U32))) (wrapping-u64-to-u32 b) of
       (l0, r0) ->
-        let r1 = bit-xor-u32 l0 (feistel r0 k0) in
-        let r2 = bit-xor-u32 r0 (feistel r1 k1) in
-        let r3 = bit-xor-u32 r1 (feistel r2 k2) in
-        let r4 = bit-xor-u32 r2 (feistel r3 k3) in
-        let r5 = bit-xor-u32 r3 (feistel r4 k4) in
-        let r6 = bit-xor-u32 r4 (feistel r5 k5) in
-        let r7 = bit-xor-u32 r5 (feistel r6 k6) in
-        let r8 = bit-xor-u32 r6 (feistel r7 k7) in
-        let r9 = bit-xor-u32 r7 (feistel r8 k8) in
-        let r10 = bit-xor-u32 r8 (feistel r9 k9) in
-        let r11 = bit-xor-u32 r9 (feistel r10 k10) in
-        let r12 = bit-xor-u32 r10 (feistel r11 k11) in
-        let r13 = bit-xor-u32 r11 (feistel r12 k12) in
-        let r14 = bit-xor-u32 r12 (feistel r13 k13) in
-        let r15 = bit-xor-u32 r13 (feistel r14 k14) in
-        let r16 = bit-xor-u32 r14 (feistel r15 k15) in
+        let
+          r1 = l0 ^ feistel r0 k0
+          r2 = r0 ^ feistel r1 k1
+          r3 = r1 ^ feistel r2 k2
+          r4 = r2 ^ feistel r3 k3
+          r5 = r3 ^ feistel r4 k4
+          r6 = r4 ^ feistel r5 k5
+          r7 = r5 ^ feistel r6 k6
+          r8 = r6 ^ feistel r7 k7
+          r9 = r7 ^ feistel r8 k8
+          r10 = r8 ^ feistel r9 k9
+          r11 = r9 ^ feistel r10 k10
+          r12 = r10 ^ feistel r11 k11
+          r13 = r11 ^ feistel r12 k12
+          r14 = r12 ^ feistel r13 k13
+          r15 = r13 ^ feistel r14 k14
+          r16 = r14 ^ feistel r15 k15
+        in
         swap-bytes-u64 (fp-permute r16 r15)
 
   -- | Run the round kernel over a schedule; forward encrypts, otherwise decrypts.
@@ -204,15 +218,24 @@ module Crypto.Des where
 
   -- | A word as 8 fresh bytes.
   word-bytes :: U64 -> Bytes
-  word-bytes w = let out = bytes-new 8 in let s = store out 0 w in out
+  word-bytes w = do
+    let out = bytes-new 8
+    store out 0 w
+    out
 
   -- | Encrypt each block independently.
   des-encrypt-ecb :: DesCipher -> Bytes -> Result DesError Bytes
-  des-encrypt-ecb c input = whole input (let out = bytes-new (bytes-len input) in let done = ecb c True input out 0 in out)
+  des-encrypt-ecb c input = whole input (do
+    let out = bytes-new (bytes-len input)
+    ecb c True input out 0
+    out)
 
   -- | Decrypt each block independently.
   des-decrypt-ecb :: DesCipher -> Bytes -> Result DesError Bytes
-  des-decrypt-ecb c input = whole input (let out = bytes-new (bytes-len input) in let done = ecb c False input out 0 in out)
+  des-decrypt-ecb c input = whole input (do
+    let out = bytes-new (bytes-len input)
+    ecb c False input out 0
+    out)
 
   -- | The result when the input is a whole number of blocks.
   whole :: Bytes -> Bytes -> Result DesError Bytes
@@ -222,60 +245,69 @@ module Crypto.Des where
   ecb :: DesCipher -> Bool -> Bytes -> Bytes -> Nat -> Unit
   ecb c enc input out at =
     if at + 8 > bytes-len input then ()
-    else
-      let w = load input at in
-      let s = store out at (if enc then forward c w else backward c w) in
+    else do
+      let w = load input at
+      store out at (if enc then forward c w else backward c w)
       ecb c enc input out (at + 8)
 
   -- | CBC encryption: each plaintext block is XORed with the previous ciphertext block (the IV first).
   des-cbc-encrypt :: DesCipher -> Bytes -> Bytes -> Result DesError Bytes
   des-cbc-encrypt c iv input =
-    if not (bytes-len iv == 8) then Err (DesInvalidIvSize (bytes-len iv))
-    else whole input (let out = bytes-new (bytes-len input) in let done = cbc-enc c input out 0 (load iv 0) in out)
+    if bytes-len iv /= 8 then Err (DesInvalidIvSize (bytes-len iv))
+    else whole input (do
+      let out = bytes-new (bytes-len input)
+      cbc-enc c input out 0 (load iv 0)
+      out)
 
   -- | CBC encryption from an offset with the chaining word.
   cbc-enc :: DesCipher -> Bytes -> Bytes -> Nat -> U64 -> Unit
   cbc-enc c input out at chain =
     if at + 8 > bytes-len input then ()
-    else
-      let e = forward c (bit-xor-u64 (load input at) chain) in
-      let s = store out at e in
+    else do
+      let e = forward c (load input at ^ chain)
+      store out at e
       cbc-enc c input out (at + 8) e
 
   -- | CBC decryption.
   des-cbc-decrypt :: DesCipher -> Bytes -> Bytes -> Result DesError Bytes
   des-cbc-decrypt c iv input =
-    if not (bytes-len iv == 8) then Err (DesInvalidIvSize (bytes-len iv))
-    else whole input (let out = bytes-new (bytes-len input) in let done = cbc-dec c input out 0 (load iv 0) in out)
+    if bytes-len iv /= 8 then Err (DesInvalidIvSize (bytes-len iv))
+    else whole input (do
+      let out = bytes-new (bytes-len input)
+      cbc-dec c input out 0 (load iv 0)
+      out)
 
   -- | CBC decryption from an offset with the chaining word.
   cbc-dec :: DesCipher -> Bytes -> Bytes -> Nat -> U64 -> Unit
   cbc-dec c input out at chain =
     if at + 8 > bytes-len input then ()
-    else
-      let w = load input at in
-      let s = store out at (bit-xor-u64 (backward c w) chain) in
+    else do
+      let w = load input at
+      store out at (backward c w ^ chain)
       cbc-dec c input out (at + 8) w
 
   -- | CTR mode: XOR the input (any length) with encryptions of the counter block, which increments as a
   -- big-endian 64-bit integer. Encryption and decryption are the same operation.
   des-ctr-xor :: DesCipher -> Bytes -> Bytes -> Result DesError Bytes
   des-ctr-xor c iv input =
-    if not (bytes-len iv == 8) then Err (DesInvalidIvSize (bytes-len iv))
-    else
-      let out = bytes-new (bytes-len input) in
-      let done = ctr c input out 0 (swap-bytes-u64 (load iv 0)) in
+    if bytes-len iv /= 8 then Err (DesInvalidIvSize (bytes-len iv))
+    else do
+      let out = bytes-new (bytes-len input)
+      ctr c input out 0 (swap-bytes-u64 (load iv 0))
       Ok out
 
   -- | CTR from an offset; the counter is held as its big-endian value.
   ctr :: DesCipher -> Bytes -> Bytes -> Nat -> U64 -> Unit
   ctr c input out at counter =
+    with (add = WrappingAddU64) in
     if at >= bytes-len input then ()
     else
-      let pad = forward c (swap-bytes-u64 counter) in
-      let next = wrapping-add-u64 counter 1 in
-      if at + 8 <= bytes-len input then
-        let s = store out at (bit-xor-u64 (load input at) pad) in
+      let
+        pad = forward c (swap-bytes-u64 counter)
+        next = counter + 1
+      in
+      if at + 8 <= bytes-len input then do
+        store out at (load input at ^ pad)
         ctr c input out (at + 8) next
       else tail-xor input out at (word-bytes pad) 0
 
@@ -283,162 +315,118 @@ module Crypto.Des where
   tail-xor :: Bytes -> Bytes -> Nat -> Bytes -> Nat -> Unit
   tail-xor input out at pad i =
     if at + i >= bytes-len input || i >= bytes-len pad || at + i >= bytes-len out then ()
-    else
-      let v = u8-to-nat (bit-xor-u8 (bytes-get-u8 input (at + i)) (bytes-get-u8 pad i)) in
-      let w = if v < 256 then bytes-set out (at + i) v else () in
+    else do
+      let v = u8-to-nat (bytes-get-u8 input (at + i) ^ bytes-get-u8 pad i)
+      if v < 256 then bytes-set out (at + i) v
+        else ()
       tail-xor input out at pad (i + 1)
 
   -- | Apply DES PC-1 (64-bit key to 56 key-schedule bits).
   pc1-permute :: U64 -> U64
   pc1-permute x =
-    let t0 = wrapping-shr-u64 (bit-and-u64 x 1152921504606846976) 60 in
-    let t1 = wrapping-shr-u64 (bit-and-u64 x 576460752303423488) 55 in
-    let t2 = wrapping-shr-u64 (bit-and-u64 x 4503599627370496) 51 in
-    let t3 = wrapping-shr-u64 (bit-and-u64 x 290482175965396992) 46 in
-    let t4 = wrapping-shr-u64 (bit-and-u64 x 17592186044416) 42 in
-    let t5 = wrapping-shr-u64 (bit-and-u64 x 145249884075720704) 37 in
-    let t6 = wrapping-shr-u64 (bit-and-u64 x 68719476736) 33 in
-    let t7 = wrapping-shr-u64 (bit-and-u64 x 2305843009213693952) 29 in
-    let t8 = wrapping-shr-u64 (bit-and-u64 x 567382359670784) 28 in
-    let t9 = wrapping-shr-u64 (bit-and-u64 x 4611686018427387904) 22 in
-    let t10 = wrapping-shr-u64 (bit-and-u64 x 9007199254740992) 20 in
-    let t11 = wrapping-shr-u64 (bit-and-u64 x 2216337342464) 19 in
-    let t12 = wrapping-shr-u64 (bit-and-u64 x 9223372036854775808) 15 in
-    let t13 = wrapping-shr-u64 (bit-and-u64 x 18014398509481984) 13 in
-    let t14 = wrapping-shr-u64 (bit-and-u64 x 35184372088832) 11 in
-    let t15 = wrapping-shr-u64 (bit-and-u64 x 8657567744) 10 in
-    let t16 = wrapping-shr-u64 (bit-and-u64 x 36028797018963968) 6 in
-    let t17 = wrapping-shr-u64 (bit-and-u64 x 70368744177664) 4 in
-    let t18 = wrapping-shr-u64 (bit-and-u64 x 137438953472) 2 in
-    let t19 = wrapping-shr-u64 (bit-and-u64 x 33818624) 1 in
-    let t20 = bit-and-u64 x 268435456 in
-    let t21 = wrapping-shl-u64 (bit-and-u64 x 140737488355328) 3 in
-    let t22 = wrapping-shl-u64 (bit-and-u64 x 274877906944) 5 in
-    let t23 = wrapping-shl-u64 (bit-and-u64 x 536870912) 7 in
-    let t24 = wrapping-shl-u64 (bit-and-u64 x 132104) 8 in
-    let t25 = wrapping-shl-u64 (bit-and-u64 x 1048576) 9 in
-    let t26 = wrapping-shl-u64 (bit-and-u64 x 549755813888) 12 in
-    let t27 = wrapping-shl-u64 (bit-and-u64 x 1073741824) 14 in
-    let t28 = wrapping-shl-u64 (bit-and-u64 x 2097152) 16 in
-    let t29 = wrapping-shl-u64 (bit-and-u64 x 516) 17 in
-    let t30 = wrapping-shl-u64 (bit-and-u64 x 4096) 18 in
-    let t31 = wrapping-shl-u64 (bit-and-u64 x 2147483648) 21 in
-    let t32 = wrapping-shl-u64 (bit-and-u64 x 4194304) 23 in
-    let t33 = wrapping-shl-u64 (bit-and-u64 x 8192) 25 in
-    let t34 = wrapping-shl-u64 (bit-and-u64 x 2) 26 in
-    let t35 = wrapping-shl-u64 (bit-and-u64 x 16) 27 in
-    let t36 = wrapping-shl-u64 (bit-and-u64 x 8388608) 30 in
-    let t37 = wrapping-shl-u64 (bit-and-u64 x 16384) 32 in
-    let t38 = wrapping-shl-u64 (bit-and-u64 x 32) 34 in
-    let t39 = wrapping-shl-u64 (bit-and-u64 x 32768) 39 in
-    let t40 = wrapping-shl-u64 (bit-and-u64 x 64) 41 in
-    let t41 = wrapping-shl-u64 (bit-and-u64 x 128) 48 in
-    let u0 = bit-or-u64 t0 t1 in
-    let u1 = bit-or-u64 t2 t3 in
-    let u2 = bit-or-u64 t4 t5 in
-    let u3 = bit-or-u64 t6 t7 in
-    let u4 = bit-or-u64 t8 t9 in
-    let u5 = bit-or-u64 t10 t11 in
-    let u6 = bit-or-u64 t12 t13 in
-    let u7 = bit-or-u64 t14 t15 in
-    let u8 = bit-or-u64 t16 t17 in
-    let u9 = bit-or-u64 t18 t19 in
-    let u10 = bit-or-u64 t20 t21 in
-    let u11 = bit-or-u64 t22 t23 in
-    let u12 = bit-or-u64 t24 t25 in
-    let u13 = bit-or-u64 t26 t27 in
-    let u14 = bit-or-u64 t28 t29 in
-    let u15 = bit-or-u64 t30 t31 in
-    let u16 = bit-or-u64 t32 t33 in
-    let u17 = bit-or-u64 t34 t35 in
-    let u18 = bit-or-u64 t36 t37 in
-    let u19 = bit-or-u64 t38 t39 in
-    let u20 = bit-or-u64 t40 t41 in
-    let u21 = bit-or-u64 u0 u1 in
-    let u22 = bit-or-u64 u2 u3 in
-    let u23 = bit-or-u64 u4 u5 in
-    let u24 = bit-or-u64 u6 u7 in
-    let u25 = bit-or-u64 u8 u9 in
-    let u26 = bit-or-u64 u10 u11 in
-    let u27 = bit-or-u64 u12 u13 in
-    let u28 = bit-or-u64 u14 u15 in
-    let u29 = bit-or-u64 u16 u17 in
-    let u30 = bit-or-u64 u18 u19 in
-    let u31 = bit-or-u64 u21 u22 in
-    let u32 = bit-or-u64 u23 u24 in
-    let u33 = bit-or-u64 u25 u26 in
-    let u34 = bit-or-u64 u27 u28 in
-    let u35 = bit-or-u64 u29 u30 in
-    let u36 = bit-or-u64 u31 u32 in
-    let u37 = bit-or-u64 u33 u34 in
-    let u38 = bit-or-u64 u35 u20 in
-    let u39 = bit-or-u64 u36 u37 in
-    bit-or-u64 u39 u38
+    let
+      t0 = (x & 1152921504606846976) >> (60 :: U32)
+      t1 = (x & 576460752303423488) >> (55 :: U32)
+      t2 = (x & 4503599627370496) >> (51 :: U32)
+      t3 = (x & 290482175965396992) >> (46 :: U32)
+      t4 = (x & 17592186044416) >> (42 :: U32)
+      t5 = (x & 145249884075720704) >> (37 :: U32)
+      t6 = (x & 68719476736) >> (33 :: U32)
+      t7 = (x & 2305843009213693952) >> (29 :: U32)
+      t8 = (x & 567382359670784) >> (28 :: U32)
+      t9 = (x & 4611686018427387904) >> (22 :: U32)
+      t10 = (x & 9007199254740992) >> (20 :: U32)
+      t11 = (x & 2216337342464) >> (19 :: U32)
+      t12 = (x & 9223372036854775808) >> (15 :: U32)
+      t13 = (x & 18014398509481984) >> (13 :: U32)
+      t14 = (x & 35184372088832) >> (11 :: U32)
+      t15 = (x & 8657567744) >> (10 :: U32)
+      t16 = (x & 36028797018963968) >> (6 :: U32)
+      t17 = (x & 70368744177664) >> (4 :: U32)
+      t18 = (x & 137438953472) >> (2 :: U32)
+      t19 = (x & 33818624) >> (1 :: U32)
+      t20 = x & 268435456
+      t21 = (x & 140737488355328) << (3 :: U32)
+      t22 = (x & 274877906944) << (5 :: U32)
+      t23 = (x & 536870912) << (7 :: U32)
+      t24 = (x & 132104) << (8 :: U32)
+      t25 = (x & 1048576) << (9 :: U32)
+      t26 = (x & 549755813888) << (12 :: U32)
+      t27 = (x & 1073741824) << (14 :: U32)
+      t28 = (x & 2097152) << (16 :: U32)
+      t29 = (x & 516) << (17 :: U32)
+      t30 = (x & 4096) << (18 :: U32)
+      t31 = (x & 2147483648) << (21 :: U32)
+      t32 = (x & 4194304) << (23 :: U32)
+      t33 = (x & 8192) << (25 :: U32)
+      t34 = (x & 2) << (26 :: U32)
+      t35 = (x & 16) << (27 :: U32)
+      t36 = (x & 8388608) << (30 :: U32)
+      t37 = (x & 16384) << (32 :: U32)
+      t38 = (x & 32) << (34 :: U32)
+      t39 = (x & 32768) << (39 :: U32)
+      t40 = (x & 64) << (41 :: U32)
+      t41 = (x & 128) << (48 :: U32)
+      u0 = t0 | t1 | t2 | t3
+      u1 = t4 | t5 | t6 | t7
+      u2 = t8 | t9 | t10 | t11
+      u3 = t12 | t13 | t14 | t15
+      u4 = t16 | t17 | t18 | t19
+      u5 = t20 | t21 | t22 | t23
+      u6 = t24 | t25 | t26 | t27
+      u7 = t28 | t29 | t30 | t31
+      u8 = t32 | t33 | t34 | t35
+      u9 = t36 | t37 | t38 | t39
+      u10 = t40 | t41
+    in
+    (u0 | u1 | u2 | u3) | (u4 | u5 | u6 | u7) | (u8 | u9 | u10)
 
   -- | Apply DES PC-2 (56 rotated key-schedule bits to a 48-bit round subkey).
   pc2-permute :: U64 -> U64
   pc2-permute x =
-    let t0 = wrapping-shr-u64 (bit-and-u64 x 18014398509481984) 30 in
-    let t1 = wrapping-shr-u64 (bit-and-u64 x 134217728) 26 in
-    let t2 = wrapping-shr-u64 (bit-and-u64 x 16777216) 24 in
-    let t3 = wrapping-shr-u64 (bit-and-u64 x 562949953421312) 21 in
-    let t4 = wrapping-shr-u64 (bit-and-u64 x 4503599627370496) 20 in
-    let t5 = wrapping-shr-u64 (bit-and-u64 x 290271070781440) 18 in
-    let t6 = wrapping-shr-u64 (bit-and-u64 x 4194304) 15 in
-    let t7 = wrapping-shr-u64 (bit-and-u64 x 46161896180547584) 12 in
-    let t8 = wrapping-shr-u64 (bit-and-u64 x 18691697672192) 11 in
-    let t9 = wrapping-shr-u64 (bit-and-u64 x 70437472059392) 10 in
-    let t10 = wrapping-shr-u64 (bit-and-u64 x 2251799880794112) 9 in
-    let t11 = wrapping-shr-u64 (bit-and-u64 x 131072) 8 in
-    let t12 = wrapping-shr-u64 (bit-and-u64 x 1024) 5 in
-    let t13 = wrapping-shr-u64 (bit-and-u64 x 33554432) 4 in
-    let t14 = wrapping-shr-u64 (bit-and-u64 x 137438953536) 3 in
-    let t15 = wrapping-shr-u64 (bit-and-u64 x 2199560126464) 2 in
-    let t16 = wrapping-shr-u64 (bit-and-u64 x 4096) 1 in
-    let t17 = bit-and-u64 x 35184372154368 in
-    let t18 = wrapping-shl-u64 (bit-and-u64 x 1074266112) 1 in
-    let t19 = wrapping-shl-u64 (bit-and-u64 x 42949672960) 2 in
-    let t20 = wrapping-shl-u64 (bit-and-u64 x 2184) 3 in
-    let t21 = wrapping-shl-u64 (bit-and-u64 x 256) 4 in
-    let t22 = wrapping-shl-u64 (bit-and-u64 x 4398046511104) 5 in
-    let t23 = wrapping-shl-u64 (bit-and-u64 x 549755813888) 7 in
-    let t24 = wrapping-shl-u64 (bit-and-u64 x 32769) 8 in
-    let t25 = wrapping-shl-u64 (bit-and-u64 x 544) 10 in
-    let t26 = wrapping-shl-u64 (bit-and-u64 x 4563402752) 12 in
-    let t27 = wrapping-shl-u64 (bit-and-u64 x 2) 17 in
-    let t28 = wrapping-shl-u64 (bit-and-u64 x 16) 18 in
-    let u0 = bit-or-u64 t0 t1 in
-    let u1 = bit-or-u64 t2 t3 in
-    let u2 = bit-or-u64 t4 t5 in
-    let u3 = bit-or-u64 t6 t7 in
-    let u4 = bit-or-u64 t8 t9 in
-    let u5 = bit-or-u64 t10 t11 in
-    let u6 = bit-or-u64 t12 t13 in
-    let u7 = bit-or-u64 t14 t15 in
-    let u8 = bit-or-u64 t16 t17 in
-    let u9 = bit-or-u64 t18 t19 in
-    let u10 = bit-or-u64 t20 t21 in
-    let u11 = bit-or-u64 t22 t23 in
-    let u12 = bit-or-u64 t24 t25 in
-    let u13 = bit-or-u64 t26 t27 in
-    let u14 = bit-or-u64 u0 u1 in
-    let u15 = bit-or-u64 u2 u3 in
-    let u16 = bit-or-u64 u4 u5 in
-    let u17 = bit-or-u64 u6 u7 in
-    let u18 = bit-or-u64 u8 u9 in
-    let u19 = bit-or-u64 u10 u11 in
-    let u20 = bit-or-u64 u12 u13 in
-    let u21 = bit-or-u64 u14 u15 in
-    let u22 = bit-or-u64 u16 u17 in
-    let u23 = bit-or-u64 u18 u19 in
-    let u24 = bit-or-u64 u20 t28 in
-    let u25 = bit-or-u64 u21 u22 in
-    let u26 = bit-or-u64 u23 u24 in
-    bit-or-u64 u25 u26
+    let
+      t0 = (x & 18014398509481984) >> (30 :: U32)
+      t1 = (x & 134217728) >> (26 :: U32)
+      t2 = (x & 16777216) >> (24 :: U32)
+      t3 = (x & 562949953421312) >> (21 :: U32)
+      t4 = (x & 4503599627370496) >> (20 :: U32)
+      t5 = (x & 290271070781440) >> (18 :: U32)
+      t6 = (x & 4194304) >> (15 :: U32)
+      t7 = (x & 46161896180547584) >> (12 :: U32)
+      t8 = (x & 18691697672192) >> (11 :: U32)
+      t9 = (x & 70437472059392) >> (10 :: U32)
+      t10 = (x & 2251799880794112) >> (9 :: U32)
+      t11 = (x & 131072) >> (8 :: U32)
+      t12 = (x & 1024) >> (5 :: U32)
+      t13 = (x & 33554432) >> (4 :: U32)
+      t14 = (x & 137438953536) >> (3 :: U32)
+      t15 = (x & 2199560126464) >> (2 :: U32)
+      t16 = (x & 4096) >> (1 :: U32)
+      t17 = x & 35184372154368
+      t18 = (x & 1074266112) << (1 :: U32)
+      t19 = (x & 42949672960) << (2 :: U32)
+      t20 = (x & 2184) << (3 :: U32)
+      t21 = (x & 256) << (4 :: U32)
+      t22 = (x & 4398046511104) << (5 :: U32)
+      t23 = (x & 549755813888) << (7 :: U32)
+      t24 = (x & 32769) << (8 :: U32)
+      t25 = (x & 544) << (10 :: U32)
+      t26 = (x & 4563402752) << (12 :: U32)
+      t27 = (x & 2) << (17 :: U32)
+      t28 = (x & 16) << (18 :: U32)
+      u0 = t0 | t1 | t2 | t3
+      u1 = t4 | t5 | t6 | t7
+      u2 = t8 | t9 | t10 | t11
+      u3 = t12 | t13 | t14 | t15
+      u4 = t16 | t17 | t18 | t19
+      u5 = t20 | t21 | t22 | t23
+      u6 = t24 | t25 | t26 | t27 | t28
+    in
+    (u0 | u1 | u2 | u3) | (u4 | u5 | u6)
 
   -- | Map a 6-bit S-box input to FIPS 46-3 row-major index (row in bits 5..4, col in bits 3..0).
   sbox-index :: U32 -> U32
-  sbox-index x = bit-or-u32 (bit-or-u32 (bit-and-u32 x 32) (wrapping-shl-u32 (bit-and-u32 x 1) 4)) (bit-and-u32 (wrapping-shr-u32 x 1) 15)
+  sbox-index x = (x & 32) | ((x & 1) << (4 :: U32)) | ((x >> (1 :: U32)) & 15)
 
 
   -- | Combined S-box 1 and P-permutation table in row-major order (64 entries, single .rodata lookup table).

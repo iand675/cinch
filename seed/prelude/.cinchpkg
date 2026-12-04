@@ -337,8 +337,20 @@
       "path": "Crypto/Hmac.cinch"
     },
     {
+      "name": "Text.Binary",
+      "path": "Text/Binary.cinch"
+    },
+    {
+      "name": "Text.Sha512",
+      "path": "Text/Sha512.cinch"
+    },
+    {
       "name": "Crypto.P256",
       "path": "Crypto/P256.cinch"
+    },
+    {
+      "name": "Crypto.P384",
+      "path": "Crypto/P384.cinch"
     },
     {
       "name": "Crypto.Ecdsa",
@@ -347,14 +359,6 @@
     {
       "name": "Crypto.Field25519",
       "path": "Crypto/Field25519.cinch"
-    },
-    {
-      "name": "Text.Binary",
-      "path": "Text/Binary.cinch"
-    },
-    {
-      "name": "Text.Sha512",
-      "path": "Text/Sha512.cinch"
     },
     {
       "name": "Crypto.Ed25519",
@@ -369,16 +373,16 @@
       "path": "Crypto/X25519.cinch"
     },
     {
-      "name": "Crypto.Hpke",
-      "path": "Crypto/Hpke.cinch"
-    },
-    {
       "name": "Text.Sha3",
       "path": "Text/Sha3.cinch"
     },
     {
       "name": "Crypto.MlKem",
       "path": "Crypto/MlKem.cinch"
+    },
+    {
+      "name": "Crypto.Hpke",
+      "path": "Crypto/Hpke.cinch"
     },
     {
       "name": "Crypto.Rc4",
@@ -1925,17 +1929,18 @@
     "Data.Bytes.Build",
     "Text.Digest",
     "Crypto.Hmac",
-    "Crypto.P256",
-    "Crypto.Ecdsa",
-    "Crypto.Field25519",
     "Text.Binary",
     "Text.Sha512",
+    "Crypto.P256",
+    "Crypto.P384",
+    "Crypto.Ecdsa",
+    "Crypto.Field25519",
     "Crypto.Ed25519",
     "Crypto.Kdf",
     "Crypto.X25519",
-    "Crypto.Hpke",
     "Text.Sha3",
     "Crypto.MlKem",
+    "Crypto.Hpke",
     "Crypto.Rc4",
     "Data.Array",
     "Data.Array.Edit",

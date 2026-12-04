@@ -7,6 +7,8 @@
 -- polynomials use an unrolled shift register. These checksums do not authenticate messages.
 module Text.Checksum where
 
+  import Algebra.Arithmetic
+  import Algebra.Bits
   import Text.Adler32 as Adler
   import Text.Crc64 as Crc
   import Data.Bytes
@@ -57,40 +59,43 @@ module Text.Checksum where
   -- | Continue a finished CRC-32 with another chunk. Arguments are reflected polynomial, previous checksum, and bytes; initial/final complementing is internal.
   crc32-update :: U32 -> U32 -> Bytes -> U32
   crc32-update poly previous b =
-    let seed = bit-not-u32 previous in
-    if eq-u32 poly crc32-ieee then
-      bit-not-u32 (crc32-ieee-blocks b 0 seed)
-    else if eq-u32 poly crc32-castagnoli then
-      bit-not-u32 (crc32-cast-blocks b 0 seed)
-    else if eq-u32 poly crc32-koopman then
-      bit-not-u32 (crc32-koop-tail b 0 seed)
+    let seed = bit-not previous in
+    if poly == crc32-ieee then
+      bit-not (crc32-ieee-blocks b 0 seed)
+    else if poly == crc32-castagnoli then
+      bit-not (crc32-cast-blocks b 0 seed)
+    else if poly == crc32-koopman then
+      bit-not (crc32-koop-tail b 0 seed)
     else
-      bit-not-u32 (crc32-blocks poly b 0 seed)
+      bit-not (crc32-blocks poly b 0 seed)
 
   -- | Consume four bytes per iteration using static IEEE slicing-by-four tables.
   crc32-ieee-blocks :: Bytes -> I64 -> U32 -> U32
   crc32-ieee-blocks b pos acc =
     let n = bytes-len-i64 b in
     if 4 <= n then
-      let nn = nat-from-i64 n in
-      let lim = nn - 4 in
-      if 0 <= pos && pos <= wrapping-sub-i64 n 4 && nat-from-i64 pos <= lim then
-        let w = bit-xor-u32 acc (bytes-load-le32-at b pos) in
-        let b0 = wrapping-u32-to-u8 w in
-        let b1 = wrapping-u32-to-u8 (wrapping-shr-u32 w 8) in
-        let b2 = wrapping-u32-to-u8 (wrapping-shr-u32 w 16) in
-        let b3 = wrapping-u32-to-u8 (wrapping-shr-u32 w 24) in
-        let next = bit-xor-u32 (bit-xor-u32 (ieee-t3 b0) (ieee-t2 b1)) (bit-xor-u32 (ieee-t1 b2) (ieee-t0 b3)) in
-        crc32-ieee-blocks b (wrapping-add-i64 pos 4) next
+      let
+        nn = nat-from-i64 n
+        lim = nn - 4
+      in if 0 <= pos && pos <= (with (sub = WrappingSubI64) in n - 4) && nat-from-i64 pos <= lim then
+        with (add = WrappingAddI64) in
+        let
+          w = acc ^ bytes-load-le32-at b pos
+          b0 = wrapping-u32-to-u8 w
+          b1 = wrapping-u32-to-u8 (w >> 8)
+          b2 = wrapping-u32-to-u8 (w >> 16)
+          b3 = wrapping-u32-to-u8 (w >> 24)
+          next = (ieee-t3 b0 ^ ieee-t2 b1) ^ (ieee-t1 b2 ^ ieee-t0 b3)
+        in crc32-ieee-blocks b (pos + 4) next
       else crc32-ieee-tail b pos acc
     else crc32-ieee-tail b pos acc
 
   -- | Finish remaining bytes with the static IEEE CRC-32 byte table.
   crc32-ieee-tail :: Bytes -> I64 -> U32 -> U32
-  crc32-ieee-tail b pos acc =
+  crc32-ieee-tail b pos acc = with (add = WrappingAddI64) in
     if 0 <= pos && pos < bytes-len-i64 b then
-      let idx = bit-xor-u8 (wrapping-u32-to-u8 acc) (bytes-get-u8-at b pos) in
-      crc32-ieee-tail b (wrapping-add-i64 pos 1) (bit-xor-u32 (ieee-t0 idx) (wrapping-shr-u32 acc 8))
+      let idx = wrapping-u32-to-u8 acc ^ bytes-get-u8-at b pos in
+      crc32-ieee-tail b (pos + 1) (ieee-t0 idx ^ (acc >> 8))
     else acc
 
   -- | Consume four bytes per iteration using static Castagnoli slicing-by-four tables.
@@ -98,33 +103,36 @@ module Text.Checksum where
   crc32-cast-blocks b pos acc =
     let n = bytes-len-i64 b in
     if 4 <= n then
-      let nn = nat-from-i64 n in
-      let lim = nn - 4 in
-      if 0 <= pos && pos <= wrapping-sub-i64 n 4 && nat-from-i64 pos <= lim then
-        let w = bit-xor-u32 acc (bytes-load-le32-at b pos) in
-        let b0 = wrapping-u32-to-u8 w in
-        let b1 = wrapping-u32-to-u8 (wrapping-shr-u32 w 8) in
-        let b2 = wrapping-u32-to-u8 (wrapping-shr-u32 w 16) in
-        let b3 = wrapping-u32-to-u8 (wrapping-shr-u32 w 24) in
-        let next = bit-xor-u32 (bit-xor-u32 (cast-t3 b0) (cast-t2 b1)) (bit-xor-u32 (cast-t1 b2) (cast-t0 b3)) in
-        crc32-cast-blocks b (wrapping-add-i64 pos 4) next
+      let
+        nn = nat-from-i64 n
+        lim = nn - 4
+      in if 0 <= pos && pos <= (with (sub = WrappingSubI64) in n - 4) && nat-from-i64 pos <= lim then
+        with (add = WrappingAddI64) in
+        let
+          w = acc ^ bytes-load-le32-at b pos
+          b0 = wrapping-u32-to-u8 w
+          b1 = wrapping-u32-to-u8 (w >> 8)
+          b2 = wrapping-u32-to-u8 (w >> 16)
+          b3 = wrapping-u32-to-u8 (w >> 24)
+          next = (cast-t3 b0 ^ cast-t2 b1) ^ (cast-t1 b2 ^ cast-t0 b3)
+        in crc32-cast-blocks b (pos + 4) next
       else crc32-cast-tail b pos acc
     else crc32-cast-tail b pos acc
 
   -- | Finish remaining bytes with the static Castagnoli CRC-32C byte table.
   crc32-cast-tail :: Bytes -> I64 -> U32 -> U32
-  crc32-cast-tail b pos acc =
+  crc32-cast-tail b pos acc = with (add = WrappingAddI64) in
     if 0 <= pos && pos < bytes-len-i64 b then
-      let idx = bit-xor-u8 (wrapping-u32-to-u8 acc) (bytes-get-u8-at b pos) in
-      crc32-cast-tail b (wrapping-add-i64 pos 1) (bit-xor-u32 (cast-t0 idx) (wrapping-shr-u32 acc 8))
+      let idx = wrapping-u32-to-u8 acc ^ bytes-get-u8-at b pos in
+      crc32-cast-tail b (pos + 1) (cast-t0 idx ^ (acc >> 8))
     else acc
 
   -- | Compute Koopman CRC-32 with a static lookup table over unboxed I64 indices.
   crc32-koop-tail :: Bytes -> I64 -> U32 -> U32
-  crc32-koop-tail b pos acc =
+  crc32-koop-tail b pos acc = with (add = WrappingAddI64) in
     if 0 <= pos && pos < bytes-len-i64 b then
-      let idx = bit-xor-u8 (wrapping-u32-to-u8 acc) (bytes-get-u8-at b pos) in
-      crc32-koop-tail b (wrapping-add-i64 pos 1) (bit-xor-u32 (koop-t0 idx) (wrapping-shr-u32 acc 8))
+      let idx = wrapping-u32-to-u8 acc ^ bytes-get-u8-at b pos in
+      crc32-koop-tail b (pos + 1) (koop-t0 idx ^ (acc >> 8))
     else acc
 
   -- | Consume complete eight-byte shift-register blocks without per-iteration Nat boxing.
@@ -132,59 +140,75 @@ module Text.Checksum where
   crc32-blocks poly b pos acc =
     let n = bytes-len-i64 b in
     if 8 <= n then
-      let nn = nat-from-i64 n in
-      let lim = nn - 8 in
-      if 0 <= pos && pos <= wrapping-sub-i64 n 8 && nat-from-i64 pos <= lim then
+      let
+        nn = nat-from-i64 n
+        lim = nn - 8
+      in if 0 <= pos && pos <= (with (sub = WrappingSubI64) in n - 8) && nat-from-i64 pos <= lim then
+        with (add = WrappingAddI64) in
         let w = bytes-load-le64-at b pos in
-        crc32-blocks poly b (wrapping-add-i64 pos 8) (crc32-word acc w poly)
+        crc32-blocks poly b (pos + 8) (crc32-word acc w poly)
       else crc32-tail poly b pos acc
     else crc32-tail poly b pos acc
 
   -- | Finish remaining bytes after the final complete eight-byte shift-register block.
   crc32-tail :: U32 -> Bytes -> I64 -> U32 -> U32
-  crc32-tail poly b pos acc =
+  crc32-tail poly b pos acc = with (add = WrappingAddI64) in
     if 0 <= pos && pos < bytes-len-i64 b then
       let v = u8-to-u32 (bytes-get-u8-at b pos) in
-      crc32-tail poly b (wrapping-add-i64 pos 1) (crc32-byte32 (bit-xor-u32 acc v) poly)
+      crc32-tail poly b (pos + 1) (crc32-byte32 (acc ^ v) poly)
     else acc
 
   -- | Advance a reflected 32-bit CRC register by one bit using branchless masking.
   crc32-bit32 :: U32 -> U32 -> U32
-  crc32-bit32 acc poly =
-    let mask = wrapping-sub-u32 0 (bit-and-u32 acc 1) in
-    bit-xor-u32 (wrapping-shr-u32 acc 1) (bit-and-u32 poly mask)
+  crc32-bit32 acc poly = with (sub = WrappingSubU32) in
+    let mask = 0 - (acc & 1) in
+    (acc >> 1) ^ (poly & mask)
 
   -- | Advance a reflected 32-bit CRC register by eight bits.
   crc32-byte32 :: U32 -> U32 -> U32
   crc32-byte32 acc poly =
-    let a1 = crc32-bit32 acc poly in let a2 = crc32-bit32 a1 poly in
-    let a3 = crc32-bit32 a2 poly in let a4 = crc32-bit32 a3 poly in
-    let a5 = crc32-bit32 a4 poly in let a6 = crc32-bit32 a5 poly in
-    let a7 = crc32-bit32 a6 poly in crc32-bit32 a7 poly
+    let
+      a1 = crc32-bit32 acc poly
+      a2 = crc32-bit32 a1 poly
+      a3 = crc32-bit32 a2 poly
+      a4 = crc32-bit32 a3 poly
+      a5 = crc32-bit32 a4 poly
+      a6 = crc32-bit32 a5 poly
+      a7 = crc32-bit32 a6 poly
+    in crc32-bit32 a7 poly
 
   -- | Advance a reflected CRC-32 register inside a 64-bit word by one bit.
   crc32-bit64 :: U64 -> U64 -> U64
-  crc32-bit64 acc poly =
-    let mask = wrapping-sub-u64 0 (bit-and-u64 acc 1) in
-    bit-xor-u64 (wrapping-shr-u64 acc 1) (bit-and-u64 poly mask)
+  crc32-bit64 acc poly = with (sub = WrappingSubU64) in
+    let mask = 0 - (acc & 1) in
+    (acc >> 1) ^ (poly & mask)
 
   -- | Advance a reflected CRC-32 register inside a 64-bit word by eight bits.
   crc32-byte64 :: U64 -> U64 -> U64
   crc32-byte64 acc poly =
-    let a1 = crc32-bit64 acc poly in let a2 = crc32-bit64 a1 poly in
-    let a3 = crc32-bit64 a2 poly in let a4 = crc32-bit64 a3 poly in
-    let a5 = crc32-bit64 a4 poly in let a6 = crc32-bit64 a5 poly in
-    let a7 = crc32-bit64 a6 poly in crc32-bit64 a7 poly
+    let
+      a1 = crc32-bit64 acc poly
+      a2 = crc32-bit64 a1 poly
+      a3 = crc32-bit64 a2 poly
+      a4 = crc32-bit64 a3 poly
+      a5 = crc32-bit64 a4 poly
+      a6 = crc32-bit64 a5 poly
+      a7 = crc32-bit64 a6 poly
+    in crc32-bit64 a7 poly
 
   -- | Advance a reflected CRC through eight packed bytes using an unrolled shift register.
   crc32-word :: U32 -> U64 -> U32 -> U32
   crc32-word seed word poly =
-    let p = u32-to-u64 poly in
-    let a1 = crc32-byte64 (bit-xor-u64 (u32-to-u64 seed) word) p in
-    let a2 = crc32-byte64 a1 p in let a3 = crc32-byte64 a2 p in
-    let a4 = crc32-byte64 a3 p in let a5 = crc32-byte64 a4 p in
-    let a6 = crc32-byte64 a5 p in let a7 = crc32-byte64 a6 p in
-    wrapping-u64-to-u32 (crc32-byte64 a7 p)
+    let
+      p = u32-to-u64 poly
+      a1 = crc32-byte64 (u32-to-u64 seed ^ word) p
+      a2 = crc32-byte64 a1 p
+      a3 = crc32-byte64 a2 p
+      a4 = crc32-byte64 a3 p
+      a5 = crc32-byte64 a4 p
+      a6 = crc32-byte64 a5 p
+      a7 = crc32-byte64 a6 p
+    in wrapping-u64-to-u32 (crc32-byte64 a7 p)
 
   -- | The reflected ISO CRC-64 polynomial, 0xD800000000000000.
   crc64-iso :: U64

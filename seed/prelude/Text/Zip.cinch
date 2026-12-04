@@ -164,8 +164,10 @@ module Text.Zip where
   -- | Copy an interval.
   slice :: Bytes -> Nat -> Nat -> Bytes
   slice input start stop =
-    if start <= stop && stop <= bytes-len input then
-      let out = bytes-new (stop - start) in let copied = bytes-copy-range out input 0 start (stop - start) in out
+    if start <= stop && stop <= bytes-len input then do
+      let out = bytes-new (stop - start)
+      bytes-copy-range out input 0 start (stop - start)
+      out
     else bytes-new 0
 
   -- | Search backwards for the end-of-central-directory signature within the last 65557 bytes.
@@ -181,18 +183,21 @@ module Text.Zip where
     if bytes-len input < 22 then Err ZipNotFound
     else case find-end input (bytes-len input - 22) (minus (bytes-len input) 65557) of
       None -> Err ZipNotFound
-      Some end ->
-        let comment = slice input (end + 22) (minus (end + 22 + u16 input (end + 20)) 0) in
-        let count32 = u16 input (end + 10) in
-        let size32 = u32 input (end + 12) in
-        let offset32 = u32 input (end + 16) in
-        let zip64 = count32 == 65535 || size32 == 4294967295 || offset32 == 4294967295 in
-        let located = if zip64 && end >= 20 && u32 input (end - 20) == 117853008 then zip64-directory input (u64 input (end - 12)) else None in
-        let directory = case located of Some found -> found; None -> (count32, offset32) in
-        case directory of
-          (count, offset) -> case read-directory input offset count Nil of
-            Err error -> Err error
-            Ok entries -> Ok (Archive entries comment)
+      Some end -> zip-read-at input end
+
+  -- | Sequence central directory parsing once the end-of-central-directory record is located.
+  zip-read-at :: using (seq :: ResultSequencing ZipError) => Bytes -> Nat -> Result ZipError ZipArchive
+  zip-read-at input end = do
+    let
+      comment = slice input (end + 22) (minus (end + 22 + u16 input (end + 20)) 0)
+      count32 = u16 input (end + 10)
+      size32 = u32 input (end + 12)
+      offset32 = u32 input (end + 16)
+      zip64 = count32 == 65535 || size32 == 4294967295 || offset32 == 4294967295
+      located = if zip64 && end >= 20 && u32 input (end - 20) == 117853008 then zip64-directory input (u64 input (end - 12)) else None
+      (count, offset) = case located of Some found -> found; None -> (count32, offset32)
+    entries <- read-directory input offset count Nil
+    Ok (Archive entries comment)
 
   -- | Entry count and directory offset from a Zip64 end record at the given offset.
   zip64-directory :: Bytes -> Nat -> Option (Nat, Nat)
@@ -203,31 +208,33 @@ module Text.Zip where
   read-directory input offset count acc =
     if count == 0 then Ok (reverse acc)
     else if offset + 46 > bytes-len input then Err (ZipTruncated offset)
-    else if not (u32 input offset == 33639248) then Err (ZipBadEntry offset)
+    else if u32 input offset /= 33639248 then Err (ZipBadEntry offset)
     else
-      let name-length = u16 input (offset + 28) in
-      let extra-length = u16 input (offset + 30) in
-      let comment-length = u16 input (offset + 32) in
-      let name-start = offset + 46 in
-      let extra-start = name-start + name-length in
-      let comment-start = extra-start + extra-length in
-      let next = comment-start + comment-length in
-      if next > bytes-len input then Err (ZipTruncated offset)
+      let
+        name-length = u16 input (offset + 28)
+        extra-length = u16 input (offset + 30)
+        comment-length = u16 input (offset + 32)
+        name-start = offset + 46
+        extra-start = name-start + name-length
+        comment-start = extra-start + extra-length
+        next = comment-start + comment-length
+      in if next > bytes-len input then Err (ZipTruncated offset)
       else read-directory input next (count - 1) (Cons (entry-at input offset name-start extra-start comment-start next) acc)
 
   -- | Assemble one entry, applying Zip64 sizes and offsets and the extended timestamp from its extra fields.
   entry-at :: Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> ZipEntry
   entry-at input offset name-start extra-start comment-start next =
-    let extra = slice input extra-start comment-start in
-    let compressed32 = u32 input (offset + 20) in
-    let size32 = u32 input (offset + 24) in
-    let local32 = u32 input (offset + 42) in
-    let wide = zip64-fields extra 0 in
-    let sizes = wide-values wide size32 compressed32 local32 in
-    let time = u16 input (offset + 12) in
-    let date = u16 input (offset + 14) in
-    let modified = case extended-time extra 0 of Some t -> t; None -> dos-time date time in
-    case sizes of
+    let
+      extra = slice input extra-start comment-start
+      compressed32 = u32 input (offset + 20)
+      size32 = u32 input (offset + 24)
+      local32 = u32 input (offset + 42)
+      wide = zip64-fields extra 0
+      sizes = wide-values wide size32 compressed32 local32
+      time = u16 input (offset + 12)
+      date = u16 input (offset + 14)
+      modified = case extended-time extra 0 of Some t -> t; None -> dos-time date time
+    in case sizes of
       (size, compressed, local) ->
         Entry (slice input name-start extra-start) (slice input comment-start next) extra (u16 input (offset + 4)) (u16 input (offset + 8))
           (u16 input (offset + 10)) time date (word32 (u32 input (offset + 16))) compressed size (u32 input (offset + 38)) local modified
@@ -236,29 +243,30 @@ module Text.Zip where
   zip64-fields :: Bytes -> Nat -> Option (Bytes, Nat)
   zip64-fields extra i =
     if i + 4 <= bytes-len extra then
-      let id = u16 extra i in let size = u16 extra (i + 2) in
-      if id == 1 then Some (slice extra (i + 4) (i + 4 + size), 0) else zip64-fields extra (i + 4 + size)
+      let
+        id = u16 extra i
+        size = u16 extra (i + 2)
+      in if id == 1 then Some (slice extra (i + 4) (i + 4 + size), 0) else zip64-fields extra (i + 4 + size)
     else None
 
   -- | Replace saturated 32-bit fields by successive Zip64 values (uncompressed, compressed, offset).
   wide-values :: Option (Bytes, Nat) -> Nat -> Nat -> Nat -> (Nat, Nat, Nat)
   wide-values wide size compressed local = case wide of
     None -> (size, compressed, local)
-    Some field -> case field of
-      (payload, start) ->
-        let a = if size == 4294967295 then (u64 payload start, start + 8) else (size, start) in
-        case a of
-          (s, p1) ->
-            let b = if compressed == 4294967295 then (u64 payload p1, p1 + 8) else (compressed, p1) in
-            case b of
-              (c, p2) -> (s, c, if local == 4294967295 then u64 payload p2 else local)
+    Some (payload, start) ->
+      let
+        (s, p1) = if size == 4294967295 then (u64 payload start, start + 8) else (size, start)
+        (c, p2) = if compressed == 4294967295 then (u64 payload p1, p1 + 8) else (compressed, p1)
+      in (s, c, if local == 4294967295 then u64 payload p2 else local)
 
   -- | The modification time from an extended timestamp field (identifier 0x5455) with its flag bit 0 set.
   extended-time :: Bytes -> Nat -> Option Int
   extended-time extra i =
     if i + 4 <= bytes-len extra then
-      let id = u16 extra i in let size = u16 extra (i + 2) in
-      if id == 21589 && size >= 5 && nat-rem (at extra (i + 4)) 2 == 1 then Some (signed32 (u32 extra (i + 5)))
+      let
+        id = u16 extra i
+        size = u16 extra (i + 2)
+      in if id == 21589 && size >= 5 && nat-rem (at extra (i + 4)) 2 == 1 then Some (signed32 (u32 extra (i + 5)))
       else extended-time extra (i + 4 + size)
     else None
 
@@ -269,40 +277,45 @@ module Text.Zip where
   -- | Unix seconds for MS-DOS date and time fields read as UTC (two-second resolution).
   dos-time :: Nat -> Nat -> Int
   dos-time date time =
-    let year = 1980 + nat-div date 512 in
-    let month = nat-rem (nat-div date 32) 16 in
-    let day = nat-rem date 32 in
-    let days = days-from-civil (nat-to-int year) (nat-to-int month) (nat-to-int day) in
-    days * 86400 + nat-to-int (nat-div time 2048) * 3600 + nat-to-int (nat-rem (nat-div time 32) 64) * 60 + nat-to-int (2 * nat-rem time 32)
+    let
+      year = 1980 + nat-div date 512
+      month = nat-rem (nat-div date 32) 16
+      day = nat-rem date 32
+      days = days-from-civil (nat-to-int year) (nat-to-int month) (nat-to-int day)
+    in days * 86400 + nat-to-int (nat-div time 2048) * 3600 + nat-to-int (nat-rem (nat-div time 32) 64) * 60 + nat-to-int (2 * nat-rem time 32)
 
   -- | Days since 1970-01-01 for a proleptic Gregorian date (month 1-12) in a year from 1 onward.
   days-from-civil :: Int -> Int -> Int -> Int
   days-from-civil y m d =
-    let shifted = if m <= 2 then y - 1 else y in
-    let era = int-div shifted 400 in
-    let yoe = shifted - era * 400 in
-    let mp = if m > 2 then m - 3 else m + 9 in
-    let doy = int-div (153 * mp + 2) 5 + d - 1 in
-    let doe = yoe * 365 + int-div yoe 4 - int-div yoe 100 + doy in
-    era * 146097 + doe - 719468
+    let
+      shifted = if m <= 2 then y - 1 else y
+      era = int-div shifted 400
+      yoe = shifted - era * 400
+      mp = if m > 2 then m - 3 else m + 9
+      doy = int-div (153 * mp + 2) 5 + d - 1
+      doe = yoe * 365 + int-div yoe 4 - int-div yoe 100 + doy
+    in era * 146097 + doe - 719468
 
   -- | Read and verify an entry's data: stored bytes are copied, DEFLATE data is inflated, and the CRC-32
   -- and uncompressed size must match the directory.
   zip-open :: Bytes -> ZipEntry -> Result ZipError Bytes
-  zip-open input entry = case entry of
+  zip-open input entry = zip-open-entry input entry
+
+  -- | Sequence decompression and integrity checks for one archive entry.
+  zip-open-entry :: using (seq :: ResultSequencing ZipError) => Bytes -> ZipEntry -> Result ZipError Bytes
+  zip-open-entry input entry = case entry of
     Entry name comment extra creator flags method time date crc compressed size attrs local modified ->
       if local + 30 > bytes-len input then Err (ZipTruncated local)
-      else if not (u32 input local == 67324752) then Err (ZipBadEntry local)
+      else if u32 input local /= 67324752 then Err (ZipBadEntry local)
       else
         let start = local + 30 + u16 input (local + 26) + u16 input (local + 28) in
         if start + compressed > bytes-len input then Err (ZipTruncated local)
-        else case decompress input start compressed method of
-          Err error -> Err error
-          Ok contents ->
-            if not (bytes-len contents == size) then Err (ZipSizeMismatch size (bytes-len contents))
+        else do
+          contents <- decompress input start compressed method
+          if bytes-len contents /= size then Err (ZipSizeMismatch size (bytes-len contents))
             else
               let actual = crc32-sum contents in
-              if eq-u32 actual crc then Ok contents else Err (ZipChecksumMismatch crc actual)
+              if actual == crc then Ok contents else Err (ZipChecksumMismatch crc actual)
 
   -- | Copy stored data or inflate DEFLATE data.
   decompress :: Bytes -> Nat -> Nat -> Nat -> Result ZipError Bytes
@@ -314,7 +327,7 @@ module Text.Zip where
   -- | Inflate a raw DEFLATE stream.
   inflate-entry :: Bytes -> Result ZipError Bytes
   inflate-entry packed = case inflate-raw-at packed 0 of
-    Ok result -> (case result of (contents, used) -> Ok contents)
+    Ok (contents, used) -> Ok contents
     Err error -> Err ZipBadDeflate
 
   -- | A file to write: name, comment, method, compression level, Unix mode (zero for none), modification time and data.
@@ -349,14 +362,14 @@ module Text.Zip where
   zip-write files comment = write-files files 0 Nil Nil comment
 
   -- | One written file: its central directory record and the archive bytes it occupies.
-  write-files :: List ZipFile -> Nat -> List Bytes -> List Bytes -> Bytes -> Result ZipError Bytes
+  write-files :: using (seq :: ResultSequencing ZipError) => List ZipFile -> Nat -> List Bytes -> List Bytes -> Bytes -> Result ZipError Bytes
   write-files files offset body directory comment = case files of
     Nil ->
       let central = bytes-concat (reverse directory) in
       Ok (bytes-concat (reverse (Cons (end-record (list-length directory) (bytes-len central) offset comment) (Cons central body))))
-    Cons file rest -> case encode-file file offset of
-      Err error -> Err error
-      Ok pieces -> case pieces of
+    Cons file rest -> do
+      pieces <- encode-file file offset
+      case pieces of
         (local, central) -> write-files rest (offset + bytes-len local) (Cons local body) (Cons central directory) comment
 
   -- | Compress an entry's payload with raw DEFLATE at the requested level, falling back to stored blocks on invalid levels.
@@ -369,23 +382,25 @@ module Text.Zip where
   encode-file :: ZipFile -> Nat -> Result ZipError (Bytes, Bytes)
   encode-file file offset = case file of
     File name comment method level mode has-time time contents ->
-      let directory = 0 < bytes-len name && at name (minus (bytes-len name) 1) == 47 in
-      let used = if directory then (0 :: Nat) else method in
-      if not (used == 0 || used == 8) then Err (ZipUnsupportedMethod used)
+      let
+        directory = 0 < bytes-len name && at name (minus (bytes-len name) 1) == 47
+        used = if directory then (0 :: Nat) else method
+      in if not (used == 0 || used == 8) then Err (ZipUnsupportedMethod used)
       else
-        let payload = file-data directory contents in
-        let packed = if used == 8 then deflate-payload level payload else payload in
-        let crc = crc32-sum payload in
-        let big = bytes-len packed >= 4294967295 || bytes-len payload >= 4294967295 in
-        let flags = (if directory then (0 :: Nat) else 8) + (if needs-utf8 name comment then 2048 else 0) in
-        let dos = dos-fields has-time time in
-        let extra = if has-time then time-extra time else empty in
-        let version = if big then (45 :: Nat) else 20 in
-        let creator = (if mode > 0 then (768 :: Nat) else 0) + version in
-        let attrs = if mode > 0 then unix-attrs mode directory else (0 :: Nat) in
-        let trailer = if directory then empty else descriptor crc (bytes-len packed) (bytes-len payload) big in
-        let local = bytes-concat [local-header version flags used dos name extra, packed, trailer] in
-        Ok (local, central-record creator version flags used dos crc (bytes-len packed) (bytes-len payload) name extra comment attrs offset)
+        let
+          payload = file-data directory contents
+          packed = if used == 8 then deflate-payload level payload else payload
+          crc = crc32-sum payload
+          big = bytes-len packed >= 4294967295 || bytes-len payload >= 4294967295
+          flags = (if directory then (0 :: Nat) else 8) + (if needs-utf8 name comment then 2048 else 0)
+          dos = dos-fields has-time time
+          extra = if has-time then time-extra time else empty
+          version = if big then (45 :: Nat) else 20
+          creator = (if mode > 0 then (768 :: Nat) else 0) + version
+          attrs = if mode > 0 then unix-attrs mode directory else (0 :: Nat)
+          trailer = if directory then empty else descriptor crc (bytes-len packed) (bytes-len payload) big
+          local = bytes-concat [local-header version flags used dos name extra, packed, trailer]
+        in Ok (local, central-record creator version flags used dos crc (bytes-len packed) (bytes-len payload) name extra comment attrs offset)
 
   -- | A file's data, or nothing for a directory.
   file-data :: Bool -> Bytes -> Bytes
@@ -414,15 +429,17 @@ module Text.Zip where
   dos-fields has-time time =
     if not has-time then (0, 0)
     else
-      let clamped = if time >= 315532800 then time else 315532800 in
-      let days = int-div clamped 86400 in
-      let seconds = clamped - days * 86400 in
-      case civil-from-days days of
+      let
+        clamped = if time >= 315532800 then time else 315532800
+        days = int-div clamped 86400
+        seconds = clamped - days * 86400
+      in case civil-from-days days of
         (y, m, d) ->
-          let year = to-nat (y - 1980) in
-          let clock = to-nat seconds in
-          (nat-div clock 3600 * 2048 + nat-rem (nat-div clock 60) 60 * 32 + nat-div (nat-rem clock 60) 2,
-           nat-rem year 128 * 512 + to-nat m * 32 + to-nat d)
+          let
+            year = to-nat (y - 1980)
+            clock = to-nat seconds
+          in (nat-div clock 3600 * 2048 + nat-rem (nat-div clock 60) 60 * 32 + nat-div (nat-rem clock 60) 2,
+              nat-rem year 128 * 512 + to-nat m * 32 + to-nat d)
 
   -- | A non-negative integer as a natural number; negative values become zero.
   to-nat :: Int -> Nat
@@ -431,15 +448,16 @@ module Text.Zip where
   -- | The proleptic Gregorian date of a non-negative day count since 1970-01-01.
   civil-from-days :: Int -> (Int, Int, Int)
   civil-from-days z0 =
-    let z = z0 + 719468 in
-    let era = int-div z 146097 in
-    let doe = z - era * 146097 in
-    let yoe = int-div (doe - int-div doe 1460 + int-div doe 36524 - int-div doe 146096) 365 in
-    let doy = doe - (365 * yoe + int-div yoe 4 - int-div yoe 100) in
-    let mp = int-div (5 * doy + 2) 153 in
-    let d = doy - int-div (153 * mp + 2) 5 + 1 in
-    let m = if mp < 10 then mp + 3 else mp - 9 in
-    (yoe + era * 400 + (if m <= 2 then 1 else 0), m, d)
+    let
+      z = z0 + 719468
+      era = int-div z 146097
+      doe = z - era * 146097
+      yoe = int-div (doe - int-div doe 1460 + int-div doe 36524 - int-div doe 146096) 365
+      doy = doe - (365 * yoe + int-div yoe 4 - int-div yoe 100)
+      mp = int-div (5 * doy + 2) 153
+      d = doy - int-div (153 * mp + 2) 5 + 1
+      m = if mp < 10 then mp + 3 else mp - 9
+    in (yoe + era * 400 + (if m <= 2 then 1 else 0), m, d)
 
   -- | The extended timestamp extra field with the modification time only.
   time-extra :: Int -> Bytes
@@ -453,10 +471,11 @@ module Text.Zip where
   -- read-only bits as Unix archivers set them.
   unix-attrs :: Nat -> Bool -> Nat
   unix-attrs mode directory =
-    let type-bits = if nat-rem (nat-div mode 4096) 16 == 0 then (if directory then (16384 :: Nat) else 32768) else 0 in
-    let dos-dir = if directory then (16 :: Nat) else 0 in
-    let read-only = if nat-rem (nat-div mode 128) 2 == 0 then (1 :: Nat) else 0 in
-    (mode + type-bits) * 65536 + dos-dir + read-only
+    let
+      type-bits = if nat-rem (nat-div mode 4096) 16 == 0 then (if directory then (16384 :: Nat) else 32768) else 0
+      dos-dir = if directory then (16 :: Nat) else 0
+      read-only = if nat-rem (nat-div mode 128) 2 == 0 then (1 :: Nat) else 0
+    in (mode + type-bits) * 65536 + dos-dir + read-only
 
   -- | The Zip64 end-of-central-directory record and its locator, which follow the central directory.
   zip64-end :: Nat -> Nat -> Nat -> Bytes
@@ -495,9 +514,10 @@ module Text.Zip where
   central-record :: Nat -> Nat -> Nat -> Nat -> (Nat, Nat) -> U32 -> Nat -> Nat -> Bytes -> Bytes -> Bytes -> Nat -> Nat -> Bytes
   central-record creator version flags method dos crc compressed size name extra comment attrs offset = case dos of
     (time, date) ->
-      let big = compressed >= 4294967295 || size >= 4294967295 || offset >= 4294967295 in
-      let all-extra = if big then bytes-concat [extra, le16 1, le16 24, le64 size, le64 compressed, le64 offset] else extra in
-      bytes-concat [le32 33639248, le16 creator, le16 version, le16 flags, le16 method, le16 time, le16 date, le32 (word-nat crc),
+      let
+        big = compressed >= 4294967295 || size >= 4294967295 || offset >= 4294967295
+        all-extra = if big then bytes-concat [extra, le16 1, le16 24, le64 size, le64 compressed, le64 offset] else extra
+      in bytes-concat [le32 33639248, le16 creator, le16 version, le16 flags, le16 method, le16 time, le16 date, le32 (word-nat crc),
         le32 (if big then 4294967295 else compressed), le32 (if big then 4294967295 else size),
         le16 (bytes-len name), le16 (bytes-len all-extra), le16 (bytes-len comment), le16 0, le16 0, le32 attrs,
         le32 (if offset >= 4294967295 then 4294967295 else offset), name, all-extra, comment]

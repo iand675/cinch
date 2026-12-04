@@ -2775,7 +2775,12 @@ module Cinch.PartialEval where
           Some hit -> hit
           None -> dom-folded)
       CWith sp ty given val body ->
-        CWith sp ty given (pe-term tables env (fuel - 1) val) (pe-term tables env (fuel - 1) body)
+        let v = pe-term tables env (fuel - 1) val in
+        case v of
+          CUse usp uty factory role actuals | role == "instance" || role == "implicit-instance" ->
+            let repl = CEInstance usp uty factory actuals (CEArgumentsEnd usp) in
+            pe-term tables env (fuel - 1) (pe-subst-given-term (given.symbol) v repl body)
+          other -> CWith sp ty given v (pe-term tables env (fuel - 1) body)
       CRecursiveFunctions sp ty ms body ->
         CRecursiveFunctions sp ty (pe-rec-bindings tables env (fuel - 1) ms) (pe-term tables env (fuel - 1) body)
       CRecursiveValues sp ty reg ms body ->
@@ -2831,24 +2836,28 @@ module Cinch.PartialEval where
   pe-app tables env fuel sp ty row-opt f x =
     let f2 = pe-term tables env fuel f in
     let x2 = pe-term tables env fuel x in
-    -- 1. Beta-reduction of an immediately applied lambda (pure CApply only).
-    case (row-opt, f2) of
-      (None, CLambda lsp lty (CPVar psp pty pid pname) lbody) ->
-        if not (pe-has-usage-arrow lty) then
-          pe-term tables env fuel (CLet sp ty pid pname (mono pty) x2 lbody)
-        else CApply sp ty f2 x2
-      (None, CLambda lsp lty (CPWild psp pty) lbody) ->
-        if not (pe-has-usage-arrow lty) && pe-discardable-with (tables.ctors) (tables.arities) x2 then
-          pe-term tables env fuel lbody
-        else CApply sp ty f2 x2
+    -- 1. Beta-reduction of an immediately applied lambda, for both pure `CApply`
+    -- and effect-polymorphic `CApplyEff` (any yielding calls inside `lbody`
+    -- carry their own `CApplyEff`, while pure continuations such as specialized
+    -- `SeqResult.bind`/`SeqOption.bind` eliminate dead yield checks).
+    case f2 of
+      CLambda lsp lty (CPVar psp pty pid pname) lbody | not (pe-has-usage-arrow lty) ->
+        pe-term tables env fuel (CLet sp ty pid pname (mono pty) x2 lbody)
+      CLambda lsp lty (CPWild psp pty) lbody | not (pe-has-usage-arrow lty) && pe-discardable-with (tables.ctors) (tables.arities) x2 ->
+        pe-term tables env fuel lbody
       other ->
+        let effective-row = case row-opt of
+              None -> None
+              Some row -> case arrow-shape (pe-base (core-type f2)) of
+                UFun _ _ -> None
+                other-arrow -> Some row in
         -- 1b. Known partial application bound to a local in call-head position
         -- (`let f = g c in f x` -> `g c x`): saturates without duplicating
         -- closures at non-call uses.
-        let f-call = case (row-opt, pe-resolve-partial-head tables env f2) of
+        let f-call = case (effective-row, pe-resolve-partial-head tables env f2) of
               (None, Some resolved) -> resolved
               other2 -> f2 in
-        let rebuilt = case row-opt of
+        let rebuilt = case effective-row of
               None -> CApply sp ty f-call x2
               Some row -> CApplyEff sp ty row f-call x2 in
         case pe-spine rebuilt [] of
@@ -2947,6 +2956,70 @@ module Cinch.PartialEval where
     CHandlerOperation sp slot openings row cl rest ->
       CHandlerOperation sp slot openings row (pe-term tables env fuel cl) (pe-handler-ops tables env fuel rest)
     other -> ops
+
+  pe-given-in :: String -> List CoreGiven -> Bool
+  pe-given-in sym givens = case givens of
+    [] -> False
+    first : rest -> sym == first.symbol || pe-given-in sym rest
+
+  pe-subst-given-ev :: String -> CoreEvidence -> CoreEvidence -> CoreEvidence
+  pe-subst-given-ev sym repl ev = case ev of
+    CEGiven sp ty name | name == sym -> repl
+    CEInstance sp ty name actuals args -> CEInstance sp ty name actuals (pe-subst-given-ev sym repl args)
+    CEArgument sp first rest -> CEArgument sp (pe-subst-given-ev sym repl first) (pe-subst-given-ev sym repl rest)
+    other -> ev
+
+  pe-subst-given-evs :: String -> CoreEvidence -> List CoreEvidence -> List CoreEvidence
+  pe-subst-given-evs sym repl evs = case evs of
+    [] -> []
+    first : rest -> (pe-subst-given-ev sym repl first) : (pe-subst-given-evs sym repl rest)
+
+  pe-subst-given-term :: String -> CoreTerm -> CoreEvidence -> CoreTerm -> CoreTerm
+  pe-subst-given-term sym val repl term = case term of
+    CUse sp ty name role actuals | role == "dictionary" && name == sym -> val
+    CQualifiedUse sp ty name role actuals evs -> CQualifiedUse sp ty name role actuals (pe-subst-given-evs sym repl evs)
+    CMethod sp ty name owner slot actuals evs -> CMethod sp ty name owner slot actuals (pe-subst-given-evs sym repl evs)
+    CApply sp ty f x -> CApply sp ty (pe-subst-given-term sym val repl f) (pe-subst-given-term sym val repl x)
+    CApplyEff sp ty row f x -> CApplyEff sp ty row (pe-subst-given-term sym val repl f) (pe-subst-given-term sym val repl x)
+    CErasedApply sp ty row f w -> CErasedApply sp ty row (pe-subst-given-term sym val repl f) (pe-subst-given-term sym val repl w)
+    CLambda sp ty p body -> CLambda sp ty p (pe-subst-given-term sym val repl body)
+    CLet sp ty id name sc rhs body -> CLet sp ty id name sc (pe-subst-given-term sym val repl rhs) (pe-subst-given-term sym val repl body)
+    CRecursiveFunctions sp ty ms body -> CRecursiveFunctions sp ty (pe-subst-given-term sym val repl ms) (pe-subst-given-term sym val repl body)
+    CRecursiveValues sp ty reg ms body -> CRecursiveValues sp ty reg (pe-subst-given-term sym val repl ms) (pe-subst-given-term sym val repl body)
+    CRecursiveBinding id name rhs rest -> CRecursiveBinding id name (pe-subst-given-term sym val repl rhs) (pe-subst-given-term sym val repl rest)
+    CScope sp ty reg ev cb -> CScope sp ty reg (pe-subst-given-ev sym repl ev) (pe-subst-given-term sym val repl cb)
+    CMemoScope sp ty reg body -> CMemoScope sp ty reg (pe-subst-given-term sym val repl body)
+    CSpawn sp ty t body -> CSpawn sp ty (pe-subst-given-term sym val repl t) (pe-subst-given-term sym val repl body)
+    CJoin sp ty t h -> CJoin sp ty (pe-subst-given-term sym val repl t) (pe-subst-given-term sym val repl h)
+    CWith sp ty g v b ->
+      let v2 = pe-subst-given-term sym val repl v in
+      if sym == g.symbol then CWith sp ty g v2 b
+      else CWith sp ty g v2 (pe-subst-given-term sym val repl b)
+    CHandler sp ty ret ops -> CHandler sp ty (pe-subst-given-term sym val repl ret) (pe-subst-given-term sym val repl ops)
+    CHandlerOperation sp slot openings row cl rest -> CHandlerOperation sp slot openings row (pe-subst-given-term sym val repl cl) (pe-subst-given-term sym val repl rest)
+    CHandle sp ty lbl res body h -> CHandle sp ty lbl res (pe-subst-given-term sym val repl body) (pe-subst-given-term sym val repl h)
+    CIf sp ty c t f -> CIf sp ty (pe-subst-given-term sym val repl c) (pe-subst-given-term sym val repl t) (pe-subst-given-term sym val repl f)
+    CCase sp ty v alts -> CCase sp ty (pe-subst-given-term sym val repl v) (pe-subst-given-term sym val repl alts)
+    CAlternative sp pat body rest -> CAlternative sp pat (pe-subst-given-term sym val repl body) (pe-subst-given-term sym val repl rest)
+    CGuard sp ty g body -> CGuard sp ty (pe-subst-given-term sym val repl g) (pe-subst-given-term sym val repl body)
+    CTuple sp ty fs -> CTuple sp ty (pe-subst-given-term sym val repl fs)
+    CPolyIntro sp ty ids body -> CPolyIntro sp ty ids (pe-subst-given-term sym val repl body)
+    CPolyElim sp ty body args -> CPolyElim sp ty (pe-subst-given-term sym val repl body) args
+    CQualIntro sp ty givens body ->
+      if pe-given-in sym givens then term
+      else CQualIntro sp ty givens (pe-subst-given-term sym val repl body)
+    CQualElim sp ty body evs -> CQualElim sp ty (pe-subst-given-term sym val repl body) (pe-subst-given-evs sym repl evs)
+    CPrimitive sp ty op args -> CPrimitive sp ty op (pe-subst-given-term sym val repl args)
+    CArgument sp first rest -> CArgument sp (pe-subst-given-term sym val repl first) (pe-subst-given-term sym val repl rest)
+    CProved sp ty ev body -> CProved sp ty ev (pe-subst-given-term sym val repl body)
+    CRefine sp ty ev body -> CRefine sp ty ev (pe-subst-given-term sym val repl body)
+    CRefineProof sp ty w body -> CRefineProof sp ty (pe-subst-given-term sym val repl w) (pe-subst-given-term sym val repl body)
+    CForget sp ty body -> CForget sp ty (pe-subst-given-term sym val repl body)
+    CCast sp ty body -> CCast sp ty (pe-subst-given-term sym val repl body)
+    CRequire sp ty body -> CRequire sp ty (pe-subst-given-term sym val repl body)
+    CDischarge sp ty ev flag body -> CDischarge sp ty ev flag (pe-subst-given-term sym val repl body)
+    CDecision sp ty pred cond -> CDecision sp ty pred (pe-subst-given-term sym val repl cond)
+    other -> term
 
   pe-online-clauses :: PeTables -> List CoreClause -> List CoreClause
   pe-online-clauses tables clauses = case clauses of

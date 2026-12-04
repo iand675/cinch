@@ -234,7 +234,15 @@
       "symbol": "Algebra.Bits.&"
     },
     {
+      "classes": "W",
+      "symbol": "Algebra.Bits.&"
+    },
+    {
       "classes": "R",
+      "symbol": "Algebra.Bits.<<"
+    },
+    {
+      "classes": "W",
       "symbol": "Algebra.Bits.<<"
     },
     {
@@ -242,11 +250,23 @@
       "symbol": "Algebra.Bits.>>"
     },
     {
+      "classes": "W",
+      "symbol": "Algebra.Bits.>>"
+    },
+    {
       "classes": "R",
       "symbol": "Algebra.Bits.^"
     },
     {
+      "classes": "W",
+      "symbol": "Algebra.Bits.^"
+    },
+    {
       "classes": "R",
+      "symbol": "Algebra.Bits.|"
+    },
+    {
+      "classes": "W",
       "symbol": "Algebra.Bits.|"
     },
     {

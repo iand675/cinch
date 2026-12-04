@@ -1,5 +1,5 @@
 -- | Key generation and randomized encryption over the operating system's cryptographic random source.
--- The pure modules Crypto.Ed25519, Crypto.X25519, Crypto.P256, Crypto.Ecdsa, Crypto.MlKem, Crypto.Hpke, Crypto.Aes and Crypto.Cipher take
+-- The pure modules Crypto.Ed25519, Crypto.X25519, Crypto.P256, Crypto.P384, Crypto.Ecdsa, Crypto.MlKem, Crypto.MlDsa, Crypto.Hpke, Crypto.Aes and Crypto.Cipher take
 -- their secret material as arguments; this module draws it from Effect.Random so
 -- callers never construct keys or nonces from predictable values. Random-nonce
 -- GCM prepends a fresh nonce to every sealed message, which makes nonce reuse
@@ -10,8 +10,10 @@ module Effect.Crypto where
   import Crypto.Aes
   import Crypto.Cipher
   import Crypto.Ed25519
+  import Crypto.MlDsa
   import Crypto.MlKem
   import Crypto.P256
+  import Crypto.P384
   import Crypto.Ecdsa
   import Crypto.X25519
   import Crypto.Hpke
@@ -19,7 +21,7 @@ module Effect.Crypto where
   import Data.Bytes.Build
   import Data.Result
 
-  export ed25519-generate, x25519-generate, p256-generate, ecdsa-sign-random, hpke-generate, hpke-setup-sender-random, hpke-seal-random, mlkem-generate, mlkem-encapsulate, aes-generate-key, gcm-seal-random, gcm-open-random
+  export ed25519-generate, x25519-generate, p256-generate, p384-generate, ecdsa-sign-random, ecdsa-p384-sign-random, hpke-generate, hpke-setup-sender-random, hpke-seal-random, mlkem-generate, mlkem-encapsulate, mldsa-generate, mldsa-sign, aes-generate-key, gcm-seal-random, gcm-open-random
 
   -- | A new Ed25519 private key from a fresh 32-byte random seed.
   ed25519-generate :: forall r. using (io :: Io r) => Unit ->{IO r} Ed25519PrivateKey
@@ -39,13 +41,31 @@ module Effect.Crypto where
     Ok key -> key
     Err error -> p256-generate ()
 
+  -- | A new P-384 private key: 48 random bytes, drawn again until they encode a value in [1, n - 1].
+  p384-generate :: forall r. using (io :: Io r) => Unit ->{IO r} P384PrivateKey
+  p384-generate unit = case p384-private-key (random-bytes 48) of
+    Ok key -> key
+    Err error -> p384-generate ()
+
   -- | Sign a digest with an RFC 6979 nonce hedged by 32 fresh random bytes (DER encoding).
   ecdsa-sign-random :: forall r. using (io :: Io r) => P256PrivateKey -> Bytes ->{IO r} Result EcdsaError Bytes
   ecdsa-sign-random key digest = ecdsa-sign-der-hedged key digest (random-bytes 32)
 
-  -- | A new HPKE key pair for a KEM, derived from 32 fresh random bytes.
+  -- | Sign a digest with P-384 ECDSA and an RFC 6979 HMAC-SHA-384 nonce hedged by 48 fresh random bytes (DER encoding).
+  ecdsa-p384-sign-random :: forall r. using (io :: Io r) => P384PrivateKey -> Bytes ->{IO r} Result EcdsaError Bytes
+  ecdsa-p384-sign-random key digest = ecdsa-p384-sign-der-hedged key digest (random-bytes 48)
+
+  -- | Seed length in bytes for `hpke-generate` per KEM.
+  hpke-seed-len :: HpkeKem -> Nat
+  hpke-seed-len kem = case kem of
+    HpkeDhkemP384 -> 48
+    HpkeMlKem768 -> 64
+    HpkeMlKem1024 -> 64
+    other -> 32
+
+  -- | A new HPKE key pair for a KEM, derived from fresh random bytes sized to the KEM's security level.
   hpke-generate :: forall r. using (io :: Io r) => HpkeKem ->{IO r} HpkePrivateKey
-  hpke-generate kem = case hpke-derive-key-pair kem (random-bytes 32) of
+  hpke-generate kem = case hpke-derive-key-pair kem (random-bytes (hpke-seed-len kem)) of
     Ok key -> key
     Err error -> hpke-generate kem
 
@@ -68,6 +88,16 @@ module Effect.Crypto where
   mlkem-encapsulate ek = case mlkem-encapsulate-with ek (random-bytes 32) of
     Ok result -> result
     Err error -> mlkem-encapsulate ek
+
+  -- | A new ML-DSA private key from a fresh 32-byte random seed (FIPS 204).
+  mldsa-generate :: forall r. using (io :: Io r) => MlDsaParameters ->{IO r} MlDsaPrivateKey
+  mldsa-generate p = case mldsa-key-from-seed p (random-bytes 32) of
+    Ok key -> key
+    Err error -> mldsa-generate p
+
+  -- | Sign a message and context string with ML-DSA hedged by 32 fresh random bytes (FIPS 204).
+  mldsa-sign :: forall r. using (io :: Io r) => MlDsaPrivateKey -> Bytes -> Bytes ->{IO r} Result MlDsaError Bytes
+  mldsa-sign key message context = mldsa-sign-with key message context (random-bytes 32)
 
   -- | A new AES key of 16, 24 or 32 random bytes; other sizes are rejected.
   aes-generate-key :: forall r. using (io :: Io r) => Nat ->{IO r} Result AesKeyError AesKey
