@@ -1754,6 +1754,11 @@ impl<'a> Parser<'a> {
     fn parse_modifier(&mut self) -> Result<Option<Name>> {
         let span = self.peek().span;
         match modifier_name(self.peek_tok()) {
+            Some("corec") if matches!(self.peek_tok_at(1), Some(Tok::Proof)) => {
+                self.bump();
+                self.bump();
+                Ok(Some(Name::new("corec proof", span)))
+            }
             Some(m) => {
                 self.bump();
                 Ok(Some(Name::new(m, span)))
@@ -4824,6 +4829,22 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_type_atom(&mut self) -> Result<Type> {
+        let mut atom = self.parse_type_atom_base()?;
+        while self.at(&Tok::Dot) {
+            if let Some(Tok::VarId(field)) = self.peek_tok_at(1).cloned() {
+                let fspan = self.toks[self.pos + 1].span;
+                self.bump();
+                self.bump();
+                let span = atom.span();
+                atom = Type::Proj(Box::new(atom), Name::new(field, fspan), span);
+            } else {
+                break;
+            }
+        }
+        Ok(atom)
+    }
+
+    fn parse_type_atom_base(&mut self) -> Result<Type> {
         let span = self.peek().span;
         match self.peek_tok().clone() {
             Tok::Backslash => {
@@ -5873,7 +5894,7 @@ fn resolve_type(t: &mut Type, fix: &FixityTable) -> Result<()> {
             resolve_type(f, fix)?;
             resolve_type(a, fix)?;
         }
-        Type::AppRow(f, _, _) | Type::Via(f, _, _) => resolve_type(f, fix)?,
+        Type::AppRow(f, _, _) | Type::Via(f, _, _) | Type::Proj(f, _, _) => resolve_type(f, fix)?,
         Type::Fun { arg, res, .. } => {
             resolve_type(arg, fix)?;
             resolve_type(res, fix)?;

@@ -170,6 +170,12 @@ module Cinch.Typing where
     ISubtract l r -> add-index-rigids carrier r (add-index-rigids carrier l scope)
     IMultiply l r -> add-index-rigids carrier r (add-index-rigids carrier l scope)
     IApply f x -> add-index-rigids carrier x (add-index-rigids carrier f scope)
+    ILambda _ _ body -> add-index-rigids carrier body scope
+    IProj base _ -> add-index-rigids carrier base scope
+    IForce inner -> add-index-rigids carrier inner scope
+    IDelay inner -> add-index-rigids carrier inner scope
+    ICodata _ fields -> add-index-rigids carrier fields scope
+    ICodataField _ val rest -> add-index-rigids carrier rest (add-index-rigids carrier val scope)
     other -> scope
   add-types-rigids :: List UType -> TypeScope -> TypeScope
   add-types-rigids types scope = case types of

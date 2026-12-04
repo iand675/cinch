@@ -655,6 +655,14 @@ pub enum ITerm {
     /// Application of a `Nat`/index-returning type family (e.g. `Rank sh`, `Size sh`).
     /// Reduces via `Unifier::resolve_idx` once its type/index arguments match an equation.
     TyFamily(Interned, Vec<Ty>),
+    /// Observation / field projection (`xs.head`, `(from n).tail`).
+    Proj(Box<ITerm>, Interned),
+    /// Forcing a pure `Later` observation (`force xs.tail`).
+    Force(Box<ITerm>),
+    /// Suspended pure `Later` thunk (`delay (\() -> e)`), reduced only when forced.
+    Delay(Box<ITerm>),
+    /// Unfolded codata observation layer (`Stream { head = e1, tail = e2 }`).
+    Codata(Interned, Vec<(Interned, ITerm)>),
     MVar(usize),
 }
 
@@ -810,7 +818,8 @@ impl ITerm {
             Self::Inst(call) => matches!(call.head, IndexHead::DeclarationPending(_))
                 || call.embedded_types().any(|ty| ty.has_declaration_pending())
                 || call.terms().any(Self::has_declaration_pending),
-            Self::Lam(_, body) => body.has_declaration_pending(),
+            Self::Lam(_, body) | Self::Proj(body, _) | Self::Force(body) | Self::Delay(body) => body.has_declaration_pending(),
+            Self::Codata(_, fields) => fields.iter().any(|(_, v)| v.has_declaration_pending()),
             Self::App(head, arguments) => head.has_declaration_pending() || arguments.iter().any(Self::has_declaration_pending),
             Self::Bin(_, left, right) => left.has_declaration_pending() || right.has_declaration_pending(),
             _ => false,
@@ -827,7 +836,8 @@ impl ITerm {
                 head.visit_types(visit);
                 for arg in args { arg.visit_types(visit); }
             }
-            ITerm::Lam(_, body) => body.visit_types(visit),
+            ITerm::Lam(_, body) | ITerm::Proj(body, _) | ITerm::Force(body) | ITerm::Delay(body) => body.visit_types(visit),
+            ITerm::Codata(_, fields) => { for (_, v) in fields { v.visit_types(visit); } }
             ITerm::Bin(_, a, b) => { a.visit_types(visit); b.visit_types(visit); }
             ITerm::TyFamily(_, args) => { for ty in args { visit(ty); } }
             _ => {}
@@ -844,6 +854,10 @@ impl ITerm {
             }
             ITerm::App(head, args) => ITerm::App(Box::new(head.map_types(map)), args.iter().map(|arg| arg.map_types(map)).collect()),
             ITerm::Lam(name, body) => ITerm::Lam(name.clone(), Box::new(body.map_types(map))),
+            ITerm::Proj(base, field) => ITerm::Proj(Box::new(base.map_types(map)), field.clone()),
+            ITerm::Force(inner) => ITerm::Force(Box::new(inner.map_types(map))),
+            ITerm::Delay(body) => ITerm::Delay(Box::new(body.map_types(map))),
+            ITerm::Codata(name, fields) => ITerm::Codata(name.clone(), fields.iter().map(|(k, v)| (k.clone(), v.map_types(map))).collect()),
             ITerm::Bin(op, a, b) => ITerm::Bin(*op, Box::new(a.map_types(map)), Box::new(b.map_types(map))),
             ITerm::TyFamily(name, args) => ITerm::TyFamily(name.clone(), args.iter().map(&mut *map).collect()),
             _ => self.clone(),
@@ -889,6 +903,12 @@ impl ITerm {
                     }
                 }
             }
+            ITerm::Proj(base, _) | ITerm::Force(base) | ITerm::Delay(base) => base.free_vars(out),
+            ITerm::Codata(_, fields) => {
+                for (_, v) in fields {
+                    v.free_vars(out);
+                }
+            }
             ITerm::App(f, args) => {
                 f.free_vars(out);
                 for a in args {
@@ -925,7 +945,12 @@ impl ITerm {
                 for ty in call.embedded_types() { ty.free_idx_metas(out); }
                 for term in call.terms() { term.free_mvars(out); }
             }
-            ITerm::Lam(_, body) => body.free_mvars(out),
+            ITerm::Lam(_, body) | ITerm::Proj(body, _) | ITerm::Force(body) | ITerm::Delay(body) => body.free_mvars(out),
+            ITerm::Codata(_, fields) => {
+                for (_, v) in fields {
+                    v.free_mvars(out);
+                }
+            }
             ITerm::App(f, args) => {
                 f.free_mvars(out);
                 for a in args {
@@ -966,7 +991,8 @@ impl ITerm {
                 for ty in call.embedded_types() { ty.local_values(out); }
                 for term in call.terms() { term.local_values(out); }
             }
-            Self::Lam(_, body) => body.local_values(out),
+            Self::Lam(_, body) | Self::Proj(body, _) | Self::Force(body) | Self::Delay(body) => body.local_values(out),
+            Self::Codata(_, fields) => { for (_, v) in fields { v.local_values(out); } }
             Self::App(head, args) => { head.local_values(out); for arg in args { arg.local_values(out); } }
             Self::Bin(_, left, right) => { left.local_values(out); right.local_values(out); }
             Self::TyFamily(_, args) => { for ty in args { ty.local_values(out); } }
@@ -995,6 +1021,13 @@ impl ITerm {
                     ITerm::Lam(name.clone(), Box::new(body.substitute(substitution)))
                 }
             }
+            ITerm::Proj(base, field) => ITerm::Proj(Box::new(base.substitute(substitution)), field.clone()),
+            ITerm::Force(inner) => ITerm::Force(Box::new(inner.substitute(substitution))),
+            ITerm::Delay(body) => ITerm::Delay(Box::new(body.substitute(substitution))),
+            ITerm::Codata(name, fields) => ITerm::Codata(
+                name.clone(),
+                fields.iter().map(|(k, v)| (k.clone(), v.substitute(substitution))).collect(),
+            ),
             ITerm::App(head, args) => ITerm::App(Box::new(head.substitute(substitution)), args.iter().map(|arg| arg.substitute(substitution)).collect()),
             ITerm::Bin(op, a, b) => ITerm::Bin(*op, Box::new(a.substitute(substitution)), Box::new(b.substitute(substitution))),
             ITerm::TyFamily(name, args) => ITerm::TyFamily(
@@ -1057,6 +1090,27 @@ impl ITerm {
                 }
             }
             ITerm::Lam(x, body) => ITerm::Lam(x.clone(), Box::new(body.normalize_fuel(fuel - 1))),
+            ITerm::Proj(base, field) => {
+                let base = base.normalize_fuel(fuel - 1);
+                if let ITerm::Codata(_, ref fields) = base {
+                    if let Some((_, val)) = fields.iter().find(|(k, _)| k == field) {
+                        return val.normalize_fuel(fuel - 1);
+                    }
+                }
+                ITerm::Proj(Box::new(base), field.clone())
+            }
+            ITerm::Force(inner) => {
+                let inner = inner.normalize_fuel(fuel - 1);
+                if let ITerm::Delay(body) = inner {
+                    return body.normalize_fuel(fuel - 1);
+                }
+                ITerm::Force(Box::new(inner))
+            }
+            ITerm::Delay(body) => ITerm::Delay(Box::new(body.normalize_fuel(fuel - 1))),
+            ITerm::Codata(name, fields) => ITerm::Codata(
+                name.clone(),
+                fields.iter().map(|(k, v)| (k.clone(), v.normalize_fuel(fuel - 1))).collect(),
+            ),
             ITerm::Inst(call) => ITerm::Inst(Box::new(call.map(
                 &mut |ty| ty.clone(), &mut |term| term.normalize_fuel(fuel - 1),
             ))),
@@ -1097,6 +1151,14 @@ impl ITerm {
             }
             (ITerm::TyFamily(f1, a1), ITerm::TyFamily(f2, a2)) => {
                 f1 == f2 && a1.len() == a2.len() && a1.iter().zip(a2.iter()).all(|(x, y)| ty_eq(x, y))
+            }
+            (ITerm::Proj(a, f1), ITerm::Proj(b, f2)) => f1 == f2 && a.eq(&b),
+            (ITerm::Force(a), ITerm::Force(b)) => a.eq(&b),
+            (ITerm::Delay(a), ITerm::Delay(b)) => a.eq(&b),
+            (ITerm::Codata(n1, fs1), ITerm::Codata(n2, fs2)) => {
+                n1 == n2
+                    && fs1.len() == fs2.len()
+                    && fs1.iter().zip(fs2.iter()).all(|((k1, v1), (k2, v2))| k1 == k2 && v1.eq(v2))
             }
             _ => false,
         }
@@ -1169,6 +1231,17 @@ impl Spell for ITerm {
                     write!(f, ")")
                 }
             }
+            ITerm::Proj(base, field) => write!(f, "{}.{field}", s.of(&**base)),
+            ITerm::Force(inner) => write!(f, "(force {})", s.of(&**inner)),
+            ITerm::Delay(body) => write!(f, "(delay (\\() -> {}))", s.of(&**body)),
+            ITerm::Codata(name, fields) => {
+                write!(f, "{name} {{ ")?;
+                for (i, (k, v)) in fields.iter().enumerate() {
+                    if i > 0 { write!(f, ", ")?; }
+                    write!(f, "{k} = {}", s.of(v))?;
+                }
+                write!(f, " }}")
+            }
         }
     }
 }
@@ -1183,6 +1256,10 @@ pub enum PTerm {
     Lit(bool),
     Cmp(IdxCmp, Box<ITerm>, Box<ITerm>),
     Eq(Box<ITerm>, Box<ITerm>),
+    /// Coinductive bisimilarity over a `codata` type: `Bisim x y` carries
+    /// the resolved codata carrier type `Ty` alongside its two operands.
+    /// Never part of definitional equality.
+    Bisim(Box<Ty>, Box<ITerm>, Box<ITerm>),
     Not(Box<PTerm>),
     /// `p && q` (refinement types design, "compound predicates"): the
     /// conjunction of two admissible predicates; the lattice meet.
@@ -2162,7 +2239,7 @@ impl Sorts {
             },
             ITerm::Bin(_, a, b) => self.term(a).or_else(|| self.term(b)),
             ITerm::TyFamily(h, args) => self.fun(h, args.len()).or(Some(IntSort::Nat)),
-            ITerm::Num(_) | ITerm::Evidence(_) | ITerm::Lam(..) | ITerm::MVar(_) => None,
+            ITerm::Num(_) | ITerm::Evidence(_) | ITerm::Lam(..) | ITerm::Proj(..) | ITerm::Force(_) | ITerm::Delay(_) | ITerm::Codata(..) | ITerm::MVar(_) => None,
         }
     }
 
@@ -3380,6 +3457,7 @@ impl PTerm {
     pub fn has_declaration_pending(&self) -> bool {
         match self {
             Self::Eq(left, right) | Self::Cmp(_, left, right) => left.has_declaration_pending() || right.has_declaration_pending(),
+            Self::Bisim(ty, left, right) => ty.has_declaration_pending() || left.has_declaration_pending() || right.has_declaration_pending(),
             Self::Pred(_, argument) => argument.has_declaration_pending(),
             Self::Not(body) => body.has_declaration_pending(),
             Self::And(left, right) | Self::Or(left, right) => left.has_declaration_pending() || right.has_declaration_pending(),
@@ -3389,6 +3467,7 @@ impl PTerm {
     pub fn visit_types(&self, visit: &mut impl FnMut(&Ty)) {
         match self {
             PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) => { a.visit_types(visit); b.visit_types(visit); }
+            PTerm::Bisim(ty, a, b) => { visit(ty); a.visit_types(visit); b.visit_types(visit); }
             PTerm::Not(prop) => prop.visit_types(visit),
             PTerm::And(a, b) | PTerm::Or(a, b) => { a.visit_types(visit); b.visit_types(visit); }
             PTerm::Pred(_, term) => term.visit_types(visit),
@@ -3400,6 +3479,7 @@ impl PTerm {
         match self {
             PTerm::Cmp(op, a, b) => PTerm::Cmp(*op, Box::new(a.map_types(map)), Box::new(b.map_types(map))),
             PTerm::Eq(a, b) => PTerm::Eq(Box::new(a.map_types(map)), Box::new(b.map_types(map))),
+            PTerm::Bisim(ty, a, b) => PTerm::Bisim(Box::new(map(ty)), Box::new(a.map_types(map)), Box::new(b.map_types(map))),
             PTerm::Not(prop) => PTerm::Not(Box::new(prop.map_types(map))),
             PTerm::And(a, b) => PTerm::And(Box::new(a.map_types(map)), Box::new(b.map_types(map))),
             PTerm::Or(a, b) => PTerm::Or(Box::new(a.map_types(map)), Box::new(b.map_types(map))),
@@ -3415,6 +3495,11 @@ impl PTerm {
                 b.free_vars(out);
             }
             PTerm::Eq(a, b) => {
+                a.free_vars(out);
+                b.free_vars(out);
+            }
+            PTerm::Bisim(ty, a, b) => {
+                ty.free_index_vars(out);
                 a.free_vars(out);
                 b.free_vars(out);
             }
@@ -3450,6 +3535,11 @@ impl PTerm {
                 a.free_mvars(out);
                 b.free_mvars(out);
             }
+            PTerm::Bisim(ty, a, b) => {
+                ty.free_idx_metas(out);
+                a.free_mvars(out);
+                b.free_mvars(out);
+            }
             PTerm::Not(p) => p.free_mvars(out),
             PTerm::And(a, b) | PTerm::Or(a, b) => {
                 a.free_mvars(out);
@@ -3474,6 +3564,7 @@ impl PTerm {
     pub fn local_values(&self, out: &mut Vec<crate::core::LocalId>) {
         match self {
             Self::Cmp(_, left, right) | Self::Eq(left, right) => { left.local_values(out); right.local_values(out); }
+            Self::Bisim(ty, left, right) => { ty.local_values(out); left.local_values(out); right.local_values(out); }
             Self::Not(body) => body.local_values(out),
             Self::And(left, right) | Self::Or(left, right) => { left.local_values(out); right.local_values(out); }
             Self::Pred(_, value) => value.local_values(out),
@@ -3491,6 +3582,11 @@ impl PTerm {
             PTerm::Eq(a, b) => {
                 PTerm::Eq(Box::new(a.substitute(substitution)), Box::new(b.substitute(substitution)))
             }
+            PTerm::Bisim(ty, a, b) => PTerm::Bisim(
+                Box::new(ty.substitute_index(substitution)),
+                Box::new(a.substitute(substitution)),
+                Box::new(b.substitute(substitution)),
+            ),
             PTerm::Not(p) => PTerm::Not(Box::new(p.substitute(substitution))),
             PTerm::And(a, b) => PTerm::And(
                 Box::new(a.substitute(substitution)),
@@ -3513,6 +3609,7 @@ impl PTerm {
                 Box::new(b.normalize()),
             ),
             PTerm::Eq(a, b) => PTerm::Eq(Box::new(a.normalize()), Box::new(b.normalize())),
+            PTerm::Bisim(ty, a, b) => PTerm::Bisim(ty.clone(), Box::new(a.normalize()), Box::new(b.normalize())),
             PTerm::Not(p) => PTerm::Not(Box::new(p.normalize())),
             PTerm::And(a, b) => PTerm::And(Box::new(a.normalize()), Box::new(b.normalize())),
             PTerm::Or(a, b) => PTerm::Or(Box::new(a.normalize()), Box::new(b.normalize())),
@@ -3527,6 +3624,9 @@ impl PTerm {
                 op == op2 && (*a).eq(&*c) && (*b).eq(&*d)
             }
             (PTerm::Eq(a, b), PTerm::Eq(c, d)) => (*a).eq(&*c) && (*b).eq(&*d),
+            (PTerm::Bisim(t1, a, b), PTerm::Bisim(t2, c, d)) => {
+                ty_eq(&t1, &t2) && (*a).eq(&*c) && (*b).eq(&*d)
+            }
             (PTerm::Not(a), PTerm::Not(b)) => (*a).eq(&*b),
             (PTerm::And(a, b), PTerm::And(c, d)) | (PTerm::Or(a, b), PTerm::Or(c, d)) => {
                 (*a).eq(&*c) && (*b).eq(&*d)
@@ -3551,6 +3651,7 @@ impl Spell for PTerm {
         match self {
             PTerm::Cmp(op, a, b) => write!(f, "{} {op} {}", s.of(a), s.of(b)),
             PTerm::Eq(a, b) => write!(f, "Eq {} {}", s.of(a), s.of(b)),
+            PTerm::Bisim(_, a, b) => write!(f, "Bisim {} {}", s.of(a), s.of(b)),
             PTerm::Not(p) => write!(f, "Not ({})", s.of(p)),
             PTerm::And(a, b) => write!(f, "({} && {})", s.of(a), s.of(b)),
             PTerm::Or(a, b) => write!(f, "({} || {})", s.of(a), s.of(b)),
@@ -5463,6 +5564,13 @@ fn subst_family_idx(term: &ITerm, ty_env: &HashMap<String, Ty>, idx_env: &HashMa
             name.clone(),
             args.iter().map(|a| subst_family_ty(a, ty_env, idx_env)).collect(),
         ),
+        ITerm::Proj(base, field) => ITerm::Proj(Box::new(subst_family_idx(base, ty_env, idx_env)), field.clone()),
+        ITerm::Force(inner) => ITerm::Force(Box::new(subst_family_idx(inner, ty_env, idx_env))),
+        ITerm::Delay(body) => ITerm::Delay(Box::new(subst_family_idx(body, ty_env, idx_env))),
+        ITerm::Codata(name, fields) => ITerm::Codata(
+            name.clone(),
+            fields.iter().map(|(k, v)| (k.clone(), subst_family_idx(v, ty_env, idx_env))).collect(),
+        ),
         _ => term.clone(),
     }
 }
@@ -5475,6 +5583,11 @@ fn subst_family_prop(prop: &PTerm, ty_env: &HashMap<String, Ty>, idx_env: &HashM
             Box::new(subst_family_idx(b, ty_env, idx_env)),
         ),
         PTerm::Eq(a, b) => PTerm::Eq(
+            Box::new(subst_family_idx(a, ty_env, idx_env)),
+            Box::new(subst_family_idx(b, ty_env, idx_env)),
+        ),
+        PTerm::Bisim(ty, a, b) => PTerm::Bisim(
+            Box::new(subst_family_ty(ty, ty_env, idx_env)),
             Box::new(subst_family_idx(a, ty_env, idx_env)),
             Box::new(subst_family_idx(b, ty_env, idx_env)),
         ),
@@ -6021,6 +6134,13 @@ impl Unifier {
                 let zargs: Vec<Ty> = args.iter().map(&mut *map).collect();
                 self.reduce_idx_family_fuel(name, zargs, map, TYPE_FAMILY_FUEL)
             }
+            ITerm::Proj(base, field) => ITerm::Proj(Box::new(self.resolve_idx_types(base, map)), field.clone()),
+            ITerm::Force(inner) => ITerm::Force(Box::new(self.resolve_idx_types(inner, map))),
+            ITerm::Delay(body) => ITerm::Delay(Box::new(self.resolve_idx_types(body, map))),
+            ITerm::Codata(name, fields) => ITerm::Codata(
+                name.clone(),
+                fields.iter().map(|(k, v)| (k.clone(), self.resolve_idx_types(v, map))).collect(),
+            ),
             other => other.clone(),
         }
     }
@@ -6076,6 +6196,13 @@ impl Unifier {
                 Box::new(self.resolve_idx_types_fuel(f, map, fuel)),
                 args.iter().map(|a| self.resolve_idx_types_fuel(a, map, fuel)).collect(),
             ),
+            ITerm::Proj(base, field) => ITerm::Proj(Box::new(self.resolve_idx_types_fuel(base, map, fuel)), field.clone()),
+            ITerm::Force(inner) => ITerm::Force(Box::new(self.resolve_idx_types_fuel(inner, map, fuel))),
+            ITerm::Delay(body) => ITerm::Delay(Box::new(self.resolve_idx_types_fuel(body, map, fuel))),
+            ITerm::Codata(name, fields) => ITerm::Codata(
+                name.clone(),
+                fields.iter().map(|(k, v)| (k.clone(), self.resolve_idx_types_fuel(v, map, fuel))).collect(),
+            ),
             _ => self.resolve_idx_types(t, map),
         }
     }
@@ -6099,6 +6226,11 @@ impl Unifier {
             PTerm::Eq(a, b) => {
                 PTerm::Eq(Box::new(self.resolve_idx_types(a, map)), Box::new(self.resolve_idx_types(b, map)))
             }
+            PTerm::Bisim(ty, a, b) => PTerm::Bisim(
+                Box::new(map(ty)),
+                Box::new(self.resolve_idx_types(a, map)),
+                Box::new(self.resolve_idx_types(b, map)),
+            ),
             PTerm::Not(q) => PTerm::Not(Box::new(self.resolve_prop_types(q, map))),
             PTerm::And(a, b) => PTerm::And(
                 Box::new(self.resolve_prop_types(a, map)),
@@ -6120,7 +6252,8 @@ impl Unifier {
                 for ty in call.embedded_types() { ty.free_idx_metas(&mut metas); }
                 metas.contains(&id) || call.terms().any(|term| self.idx_occurs(id, term))
             }
-            ITerm::Lam(_, body) => self.idx_occurs(id, &body),
+            ITerm::Lam(_, body) | ITerm::Proj(body, _) | ITerm::Force(body) | ITerm::Delay(body) => self.idx_occurs(id, &body),
+            ITerm::Codata(_, fields) => fields.iter().any(|(_, v)| self.idx_occurs(id, v)),
             ITerm::MVar(m) => m == id,
             ITerm::App(f, args) => {
                 self.idx_occurs(id, &f) || args.iter().any(|a| self.idx_occurs(id, a))
@@ -6142,6 +6275,9 @@ impl Unifier {
             PTerm::MVar(m) => m == id,
             PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) => {
                 self.prop_occurs_index(id, &a) || self.prop_occurs_index(id, &b)
+            }
+            PTerm::Bisim(ty, a, b) => {
+                self.prop_occurs_type(id, &ty) || self.prop_occurs_index(id, &a) || self.prop_occurs_index(id, &b)
             }
             PTerm::Pred(_, term) => self.prop_occurs_index(id, &term),
             PTerm::Not(q) => self.prop_occurs(id, &q),
@@ -6271,6 +6407,17 @@ impl Unifier {
                 }
                 Ok(())
             }
+            (ITerm::Proj(x, f1), ITerm::Proj(y, f2)) if f1 == f2 => self.unify_idx_raw(x, y),
+            (ITerm::Force(x), ITerm::Force(y)) => self.unify_idx_raw(x, y),
+            (ITerm::Delay(x), ITerm::Delay(y)) => self.unify_idx_raw(x, y),
+            (ITerm::Codata(n1, fs1), ITerm::Codata(n2, fs2))
+                if n1 == n2 && fs1.len() == fs2.len() && fs1.iter().zip(fs2.iter()).all(|((k1, _), (k2, _))| k1 == k2) =>
+            {
+                for ((_, v1), (_, v2)) in fs1.iter().zip(fs2.iter()) {
+                    self.unify_idx_raw(v1, v2)?;
+                }
+                Ok(())
+            }
             _ => {
                 // Inversion heuristics: arithmetic with one unknown
                 // reduces to the other side (validated by conversion).
@@ -6326,6 +6473,11 @@ impl Unifier {
                 self.unify_idx(y, v)
             }
             (PTerm::Eq(x, y), PTerm::Eq(u, v)) => {
+                self.unify_idx(x, u)?;
+                self.unify_idx(y, v)
+            }
+            (PTerm::Bisim(t1, x, y), PTerm::Bisim(t2, u, v)) => {
+                self.unify(t1, t2)?;
                 self.unify_idx(x, u)?;
                 self.unify_idx(y, v)
             }
@@ -6450,7 +6602,8 @@ impl Unifier {
             ITerm::MVar(id) => *id < wm.idx_subst,
             ITerm::Inst(call) => call.embedded_types().all(|ty| self.owns_value_metas_in_type_before(&ty, wm)) && call.terms().all(|term| self.owns_index_metas_before(term, wm)),
             ITerm::App(head, args) => self.owns_index_metas_before(head, wm) && args.iter().all(|term| self.owns_index_metas_before(term, wm)),
-            ITerm::Lam(_, body) => self.owns_index_metas_before(body, wm),
+            ITerm::Lam(_, body) | ITerm::Proj(body, _) | ITerm::Force(body) | ITerm::Delay(body) => self.owns_index_metas_before(body, wm),
+            ITerm::Codata(_, fields) => fields.iter().all(|(_, v)| self.owns_index_metas_before(v, wm)),
             ITerm::Bin(_, a, b) => self.owns_index_metas_before(a, wm) && self.owns_index_metas_before(b, wm),
             ITerm::TyFamily(_, args) => args.iter().all(|ty| self.owns_value_metas_in_type_before(ty, wm)),
             _ => true,
@@ -6461,6 +6614,7 @@ impl Unifier {
         match prop {
             PTerm::MVar(id) => *id < wm.prop_subst,
             PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) => self.owns_index_metas_before(a, wm) && self.owns_index_metas_before(b, wm),
+            PTerm::Bisim(ty, a, b) => self.owns_value_metas_in_type_before(ty, wm) && self.owns_index_metas_before(a, wm) && self.owns_index_metas_before(b, wm),
             PTerm::Pred(_, term) => self.owns_index_metas_before(term, wm),
             PTerm::Not(prop) => self.owns_proposition_metas_before(prop, wm),
             PTerm::And(a, b) | PTerm::Or(a, b) => self.owns_proposition_metas_before(a, wm) && self.owns_proposition_metas_before(b, wm),

@@ -342,6 +342,8 @@ pub enum Type {
     StrLit(String, Span),
     /// Explicit representation selection (`List Bool via Dense`).
     Via(Box<Type>, ConPath, Span),
+    /// Field/observation projection in index or proposition position (`xs.head`, `(from n).head`).
+    Proj(Box<Type>, Name, Span),
 }
 
 impl Type {
@@ -366,7 +368,8 @@ impl Type {
             | Type::Infix(_, _, s)
             | Type::Num(_, s)
             | Type::StrLit(_, s)
-            | Type::Via(_, _, s) => *s,
+            | Type::Via(_, _, s)
+            | Type::Proj(_, _, s) => *s,
         }
     }
 }
@@ -795,7 +798,7 @@ impl Type {
                 arg.visit_mut(visit);
                 res.visit_mut(visit);
             }
-            Type::AppRow(body, _, _) | Type::Lam(_, body, _) | Type::Via(body, _, _) => body.visit_mut(visit),
+            Type::AppRow(body, _, _) | Type::Lam(_, body, _) | Type::Via(body, _, _) | Type::Proj(body, _, _) => body.visit_mut(visit),
             Type::Forall(binders, body, _) => {
                 visit_binder_types(binders, visit);
                 body.visit_mut(visit);
@@ -2332,6 +2335,7 @@ pub fn collect_type_refs(t: &Type, out: &mut Vec<RefSite>) {
             collect_type_refs(a, out);
             out.push(ref_of_path(RefKind::Value, &inst.segments, inst.span()));
         }
+        Type::Proj(a, _, _) => collect_type_refs(a, out),
         Type::Fun { arg, res, .. } => {
             collect_type_refs(arg, out);
             collect_type_refs(res, out);
@@ -2807,6 +2811,7 @@ fn hyg_type_scoped(t: &Type, cx: &mut HygCx, sc: &mut HygScope) -> Result<Type> 
         }
         Type::AppRow(a, r, s) => Type::AppRow(Box::new(hyg_type(a, cx, sc)?), hyg_effect_row(r, cx, sc)?, *s),
         Type::Via(a, inst, s) => Type::Via(Box::new(hyg_type(a, cx, sc)?), inst.clone(), *s),
+        Type::Proj(a, field, s) => Type::Proj(Box::new(hyg_type(a, cx, sc)?), field.clone(), *s),
         Type::Lam(n, b, s) => {
             let binder = fresh_value_name(cx, sc, n);
             sc.bind_value(n, &binder);

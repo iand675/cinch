@@ -2157,7 +2157,11 @@ module Cinch.Parse where
     else if w == "macro" then parse-compile-time-declaration False toks src fix
     else if w == "proof" then parse-marked-decl DProof toks src fix
     else if w == "spec" then parse-marked-decl DSpec toks src fix
-    else if w == "corec" then parse-marked-decl DCorec toks src fix
+    else if w == "corec" then (case toks of
+      kw : next : more | is-word-t (lt-token next) "proof" -> (case parse-marked-decl DProof (next : more) src fix of
+        POk inner tail -> POk (DCorec (span-join (sp-of kw) (decl-span inner)) inner) tail
+        PBad -> PBad)
+      other -> parse-marked-decl DCorec toks src fix)
     else if w == "generate" then parse-generate-decl toks src fix
     else if w == "contract" then parse-contract toks src fix
     else if w == "upgrade" then parse-upgrade toks src fix
@@ -5528,11 +5532,32 @@ module Cinch.Parse where
     _ -> POk (TApp (type-expr-span head) head (type-arg-spine (type-expr-span head) (reverse acc))) toks
 
   parse-type-atom :: List LToken -> Bytes -> Ps TypeExpr
-  parse-type-atom toks src = case toks of
+  parse-type-atom toks src = case parse-type-atom-base toks src of
+    POk base rest -> parse-type-projections base rest
+    PBad -> PBad
+
+  parse-type-projections :: TypeExpr -> List LToken -> Ps TypeExpr
+  parse-type-projections base toks = case toks of
+    dot : field : rest | is-punct-t (lt-token dot) "." -> case lt-token field of
+      TVar name -> parse-type-projections (TProj (span-join (type-expr-span base) (sp-of field)) base name) rest
+      other -> POk base toks
+    other -> POk base toks
+
+  is-builtin-type-dot :: List LToken -> Bool
+  is-builtin-type-dot toks = case toks of
+    dot : field : rest | is-punct-t (lt-token dot) "." -> case lt-token field of
+      TCon _ -> True
+      TVar name -> name == "bytesLen" || name == "toNat" || name == "length" || name == "represent-to" || name == "represent-from"
+      other -> False
+    other -> False
+
+  parse-type-atom-base :: List LToken -> Bytes -> Ps TypeExpr
+  parse-type-atom-base toks src = case toks of
     t : rest -> case lt-token t of
       TVar s ->
         if s == "refined" then parse-refined-type (sp-of t) rest src
-        else type-name-atom (sp-of t) rest ([s])
+        else if s == "b" && is-builtin-type-dot rest then type-name-atom (sp-of t) rest ([s])
+        else POk (TName (sp-of t) s) rest
       TCon s -> type-name-atom (sp-of t) rest ([s])
       TTickName name -> POk (TUnmodeled (sp-of t) "type-level symbols are deferred") rest
       TTickType name -> POk (TUnmodeled (sp-of t) "a type name quote belongs in a staging or macro name position; type-level symbols are deferred") rest

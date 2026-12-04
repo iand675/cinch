@@ -153,6 +153,12 @@ module Cinch.CoreBody where
     IAdd a b -> dense-mix 271 (dense-index-digest a) (dense-index-digest b)
     ISubtract a b -> dense-mix 277 (dense-index-digest a) (dense-index-digest b)
     IMultiply a b -> dense-mix 281 (dense-index-digest a) (dense-index-digest b)
+    IProj base field -> dense-mix 293 (dense-index-digest base) (string-length field)
+    IForce inner -> dense-mix 307 (dense-index-digest inner) 0
+    IDelay inner -> dense-mix 311 (dense-index-digest inner) 0
+    ICodata name fields -> dense-mix 313 (string-length name) (dense-index-digest fields)
+    ICodataField field val rest -> dense-mix 317 (string-length field + dense-index-digest val) (dense-index-digest rest)
+    ICodataEnd -> 331
 
   -- The table is oldest first, so an index means the same thing for the
   -- whole document even as new types are appended.

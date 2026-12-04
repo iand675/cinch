@@ -20,7 +20,7 @@ module Cinch.Lsp where
   import Algebra.Semigroup
   import Cinch.Ast (Program, Module, Decl, TypeExpr, TypeParam, module-decls, module-name-index, decls-of, type-args-of, type-bounds-of,
                     DSig, DFun, DData, DRecord, DCodata, DEffect, DClass, DInstance, DForeign, DPrim, DOpaque, DRefine, DTypeFamily, DDataFamily, DDataInstance, DProof, DSpec, DCorec, DMachine, DContract, DMethod, DLaw,
-                    TName, TIndex, TNegate, TIndexLambda, TInfix, TRefined, TApp, TFun, TFunEff, TUsageArrow, TRow, TTuple, TList, TStrLit, TSigma, TForall, TQuantifier, TQuantifiersEnd, TNoKind, TUsing, TUnmodeled)
+                    TName, TIndex, TNegate, TIndexLambda, TProj, TInfix, TRefined, TApp, TFun, TFunEff, TUsageArrow, TRow, TTuple, TList, TStrLit, TSigma, TForall, TQuantifier, TQuantifiersEnd, TNoKind, TUsing, TUnmodeled)
   import Cinch.Contracts (interface-headers, interface-fixity-headers)
   import Cinch.Document (Json, JObj, JObjEnd, JArr, JArrEnd, JStr, JNum, JFloat, JBool, JNull, parse-json, canonical-bytes)
   import Cinch.ExportType (diagnostic-member-name)
@@ -632,6 +632,7 @@ module Cinch.Lsp where
     TIndex _ n -> n
     TNegate _ x -> "-" <> render-type-expr x
     TIndexLambda _ v b -> string-concat-all ["\\", v, " -> ", render-type-expr b]
+    TProj _ b f -> string-concat-all [render-type-expr b, ".", f]
     TInfix _ op a b -> string-concat-all [render-type-expr a, " ", op, " ", render-type-expr b]
     TRefined _ p c -> string-concat-all ["refine ", render-type-expr c, " with ", render-type-expr p]
     TApp _ h args ->
