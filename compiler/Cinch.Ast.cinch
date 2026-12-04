@@ -1505,8 +1505,8 @@ module Cinch.Ast where
     PLitStr part0 part1 -> JArr (JStr "PLitStr") (JArr (JStr part1) (JArrEnd))
     PLitChar part0 part1 -> JArr (JStr "PLitChar") (JArr (JStr part1) (JArrEnd))
     PLitSym part0 part1 -> JArr (JStr "PLitSym") (JArr (JStr part1) (JArrEnd))
-    PTuple part0 part1 -> JArr (JStr "PTuple") (JArr (source-identity-pat part1) (JArrEnd))
-    PList part0 part1 -> JArr (JStr "PList") (JArr (source-identity-pat part1) (JArrEnd))
+    PTuple part0 part1 -> JArr (JStr "PTuple") (JArr (source-identity-pat-list part1) (JArrEnd))
+    PList part0 part1 -> JArr (JStr "PList") (JArr (source-identity-pat-list part1) (JArrEnd))
     PCons part0 part1 part2 -> JArr (JStr "PCons") (JArr (source-identity-pat part1) (JArr (source-identity-pat part2) (JArrEnd)))
     PAs part0 part1 part2 -> JArr (JStr "PAs") (JArr (JStr part1) (JArr (source-identity-pat part2) (JArrEnd)))
     PAnn part0 part1 part2 -> JArr (JStr "PAnn") (JArr (source-identity-pat part1) (JArr (source-identity-type part2) (JArrEnd)))
@@ -1514,12 +1514,56 @@ module Cinch.Ast where
     PArgsEnd part0 -> JArr (JStr "PArgsEnd") (JArrEnd)
     PUnmodeled part0 part1 -> JArr (JStr "PUnmodeled") (JArr (JStr part1) (JArrEnd))
 
+  source-identity-pat-list :: Pat -> Json
+  source-identity-pat-list value = case value of
+    PArgsEnd sp -> JArrEnd
+    PArg sp first rest -> JArr (source-identity-pat first) (source-identity-pat-list rest)
+    other -> source-identity-pat other
+
+  source-identity-arg-list :: Expr -> Json
+  source-identity-arg-list value = case value of
+    EArgsEnd sp -> JArrEnd
+    EArg sp first rest -> JArr (source-identity-expr first) (source-identity-arg-list rest)
+    other -> source-identity-expr other
+
+  source-identity-alt-list :: Expr -> Json
+  source-identity-alt-list value = case value of
+    EAltsEnd sp -> JArrEnd
+    EAlt sp pat body rest ->
+      JArr (JArr (JStr "EAlt") (JArr (source-identity-pat pat) (JArr (source-identity-expr body) JArrEnd))) (source-identity-alt-list rest)
+    other -> source-identity-expr other
+
+  source-identity-record-fields :: Expr -> Json
+  source-identity-record-fields value = case value of
+    EArgsEnd sp -> JArrEnd
+    ERecordField sp label val rest ->
+      JArr (JArr (JStr "ERecordField") (JArr (JStr label) (JArr (source-identity-expr val) JArrEnd))) (source-identity-record-fields rest)
+    other -> source-identity-expr other
+
+  source-identity-local-list :: Expr -> Json
+  source-identity-local-list value = case value of
+    ELocalEnd sp -> JArrEnd
+    ELocalStrict sp pattern rhs rest ->
+      JArr (JArr (JStr "ELocalStrict") (JArr (source-identity-pat pattern) (JArr (source-identity-expr rhs) JArrEnd))) (source-identity-local-list rest)
+    ELocalSignature sp name ty rest ->
+      JArr (JArr (JStr "ELocalSignature") (JArr (JStr name) (JArr (source-identity-type ty) JArrEnd))) (source-identity-local-list rest)
+    ELocalMemo sp name rhs rest ->
+      JArr (JArr (JStr "ELocalMemo") (JArr (JStr name) (JArr (source-identity-expr rhs) JArrEnd))) (source-identity-local-list rest)
+    other -> source-identity-expr other
+
+  source-identity-binding-list :: Expr -> Json
+  source-identity-binding-list value = case value of
+    EBindingsEnd sp -> JArrEnd
+    EBinding sp name rhs rest ->
+      JArr (JArr (JStr "EBinding") (JArr (JStr name) (JArr (source-identity-expr rhs) JArrEnd))) (source-identity-binding-list rest)
+    other -> source-identity-expr other
+
   source-identity-expr :: Expr -> Json
   source-identity-expr value = case value of
     EVar part0 part1 -> JArr (JStr "EVar") (JArr (JStr part1) (JArrEnd))
     EFamilyCon sp fallback candidate args -> JArr (JStr "EFamilyCon") (JArr (JStr fallback) (JArr (JStr candidate) (JArr (source-identity-expr args) JArrEnd)))
     ECon part0 part1 part2 -> JArr (JStr "ECon") (JArr (JStr part1) (JArr (source-identity-expr part2) (JArrEnd)))
-    ERecord part0 part1 part2 -> JArr (JStr "ERecord") (JArr (JStr part1) (JArr (source-identity-expr part2) (JArrEnd)))
+    ERecord part0 part1 part2 -> JArr (JStr "ERecord") (JArr (JStr part1) (JArr (source-identity-record-fields part2) (JArrEnd)))
     ERecordField part0 part1 part2 part3 -> JArr (JStr "ERecordField") (JArr (JStr part1) (JArr (source-identity-expr part2) (JArr (source-identity-expr part3) (JArrEnd))))
     EProject part0 part1 part2 -> JArr (JStr "EProject") (JArr (source-identity-expr part1) (JArr (JStr part2) (JArrEnd)))
     ELitInt part0 part1 -> JArr (JStr "ELitInt") (JArr (JStr part1) (JArrEnd))
@@ -1528,24 +1572,24 @@ module Cinch.Ast where
     ELitChar part0 part1 -> JArr (JStr "ELitChar") (JArr (JStr part1) (JArrEnd))
     ELitSym part0 part1 -> JArr (JStr "ELitSym") (JArr (JStr part1) (JArrEnd))
     EUnit part0 -> JArr (JStr "EUnit") (JArrEnd)
-    ETuple part0 part1 -> JArr (JStr "ETuple") (JArr (source-identity-expr part1) (JArrEnd))
-    EList part0 part1 -> JArr (JStr "EList") (JArr (source-identity-expr part1) (JArrEnd))
-    ERange part0 part1 -> JArr (JStr "ERange") (JArr (source-identity-expr part1) (JArrEnd))
-    EMap part0 part1 -> JArr (JStr "EMap") (JArr (source-identity-expr part1) (JArrEnd))
+    ETuple part0 part1 -> JArr (JStr "ETuple") (JArr (source-identity-arg-list part1) (JArrEnd))
+    EList part0 part1 -> JArr (JStr "EList") (JArr (source-identity-arg-list part1) (JArrEnd))
+    ERange part0 part1 -> JArr (JStr "ERange") (JArr (source-identity-arg-list part1) (JArrEnd))
+    EMap part0 part1 -> JArr (JStr "EMap") (JArr (source-identity-arg-list part1) (JArrEnd))
     EApp part0 part1 part2 -> JArr (JStr "EApp") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArrEnd)))
     EBin part0 part1 part2 part3 -> JArr (JStr "EBin") (JArr (JStr part1) (JArr (source-identity-expr part2) (JArr (source-identity-expr part3) (JArrEnd))))
     ENeg part0 part1 -> JArr (JStr "ENeg") (JArr (source-identity-expr part1) (JArrEnd))
     ELam part0 part1 part2 -> JArr (JStr "ELam") (JArr (source-identity-pats part1) (JArr (source-identity-expr part2) (JArrEnd)))
-    ELet part0 part1 part2 -> JArr (JStr "ELet") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArrEnd)))
+    ELet part0 part1 part2 -> JArr (JStr "ELet") (JArr (source-identity-binding-list part1) (JArr (source-identity-expr part2) (JArrEnd)))
     ELetScope sp body -> source-identity-expr body
-    ELocalGroup sp bindings body -> JArr (JStr "ELocalGroup") (JArr (source-identity-expr bindings) (JArr (source-identity-expr body) JArrEnd))
-    ELetRec sp bindings body -> JArr (JStr "ELetRec") (JArr (source-identity-expr bindings) (JArr (source-identity-expr body) JArrEnd))
+    ELocalGroup sp bindings body -> JArr (JStr "ELocalGroup") (JArr (source-identity-local-list bindings) (JArr (source-identity-expr body) JArrEnd))
+    ELetRec sp bindings body -> JArr (JStr "ELetRec") (JArr (source-identity-local-list bindings) (JArr (source-identity-expr body) JArrEnd))
     ELocalStrict sp pattern value rest -> JArr (JStr "ELocalStrict") (JArr (source-identity-pat pattern) (JArr (source-identity-expr value) (JArr (source-identity-expr rest) JArrEnd)))
     ELocalSignature sp name ty rest -> JArr (JStr "ELocalSignature") (JArr (JStr name) (JArr (source-identity-type ty) (JArr (source-identity-expr rest) JArrEnd)))
     ELocalMemo sp name value rest -> JArr (JStr "ELocalMemo") (JArr (JStr name) (JArr (source-identity-expr value) (JArr (source-identity-expr rest) JArrEnd)))
     ELocalEnd sp -> JArr (JStr "ELocalEnd") JArrEnd
     EIf part0 part1 part2 part3 -> JArr (JStr "EIf") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArr (source-identity-expr part3) (JArrEnd))))
-    ECase part0 part1 part2 -> JArr (JStr "ECase") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArrEnd)))
+    ECase part0 part1 part2 -> JArr (JStr "ECase") (JArr (source-identity-expr part1) (JArr (source-identity-alt-list part2) (JArrEnd)))
     EGuarded part0 part1 part2 -> JArr (JStr "EGuarded") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArrEnd)))
     EForget s atoms x -> JArr (JStr "EForget") (JArr (source-identity-type atoms) (JArr (source-identity-expr x) JArrEnd))
     EAnn part0 part1 part2 -> JArr (JStr "EAnn") (JArr (source-identity-expr part1) (JArr (source-identity-type part2) (JArrEnd)))
@@ -1713,14 +1757,14 @@ module Cinch.Ast where
       else if default-tag tag "PLitChar" then Some (PLitChar sp name, [])
       else if default-tag tag "PLitStr" then Some (PLitStr sp name, [])
       else None
-    JArr (JStr tag) (JArr body JArrEnd) -> case default-pattern sp globals body of
-      Some (pattern, bound) -> if default-tag tag "PTuple" then Some (PTuple sp pattern, bound)
-        else if default-tag tag "PList" then
-          (case (globals "Data.Core.Nil", globals "Data.Core.Cons") of
-            (Some nil-name, Some cons-name) -> Some (lower-list-pattern sp nil-name cons-name pattern, bound)
-            other -> None)
-          else None
-      None -> None
+    JArr (JStr tag) (JArr body JArrEnd) ->
+      if default-tag tag "PTuple" then
+        (case default-pat-list sp globals body of Some (pattern, bound) -> Some (PTuple sp pattern, bound); None -> None)
+      else if default-tag tag "PList" then
+        (case (globals "Data.Core.Nil", globals "Data.Core.Cons", default-pat-list sp globals body) of
+          (Some nil-name, Some cons-name, Some (pattern, bound)) -> Some (lower-list-pattern sp nil-name cons-name pattern, bound)
+          other -> None)
+      else None
     JArr (JStr tag) (JArr (JStr name) (JArr (JStr candidate) (JArr fields JArrEnd))) | default-tag tag "PFamilyCon" && default-vector-pair name candidate ->
       (case (globals name, default-pattern sp globals fields) of
         (Some identity, Some (args, bound)) -> Some (PFamilyCon sp identity candidate args, bound)
@@ -1746,6 +1790,24 @@ module Cinch.Ast where
           (Some cons-name, Some (head, b1), Some (tail, b2)) -> Some (lower-cons-pattern sp cons-name head tail, b1 <> b2)
           other -> None)
       else None
+    other -> None
+
+  default-pat-list :: Span -> (String -> Option String) -> Json -> Option (Pat, List String)
+  default-pat-list sp globals syntax = case syntax of
+    JArr (JStr tag) JArrEnd | default-tag tag "PArgsEnd" -> Some (PArgsEnd sp, [])
+    JArr (JStr tag) (JArr first (JArr rest JArrEnd)) | default-tag tag "PArg" ->
+      (case (default-pattern sp globals first, default-pattern sp globals rest) of
+        (Some (pattern, bound), Some (more, bindings)) -> Some (PArg sp pattern more, bound <> bindings)
+        other -> None)
+    other -> default-pat-list-flat sp globals syntax
+
+  default-pat-list-flat :: Span -> (String -> Option String) -> Json -> Option (Pat, List String)
+  default-pat-list-flat sp globals syntax = case syntax of
+    JArrEnd -> Some (PArgsEnd sp, [])
+    JArr first rest ->
+      (case (default-pattern sp globals first, default-pat-list-flat sp globals rest) of
+        (Some (pattern, bound), Some (more, bindings)) -> Some (PArg sp pattern more, bound <> bindings)
+        other -> None)
     other -> None
 
   default-patterns :: Span -> (String -> Option String) -> Json -> Option (List Pat, List String)
@@ -1854,21 +1916,31 @@ module Cinch.Ast where
       else None
     JArr (JStr tag) (JArr body (JArr (JStr label) JArrEnd)) | tag == "EProject" ->
       (case default-expression sp globals bound body of Some value -> Some (EProject sp value label); None -> None)
-    JArr (JStr tag) (JArr value JArrEnd) -> case default-expression sp globals bound value of
-      Some body -> if default-tag tag "ETuple" then Some (ETuple sp body)
-        else if default-tag tag "EList" then Some (EList sp body)
-        else if default-tag tag "ERange" then Some (ERange sp body)
-        else if default-tag tag "EMap" then Some (EMap sp body)
-        else if default-tag tag "ENeg" then Some (ENeg sp body) else None
-      None -> None
+    JArr (JStr tag) (JArr value JArrEnd) ->
+      if default-tag tag "ENeg" then
+        (case default-expression sp globals bound value of Some body -> Some (ENeg sp body); None -> None)
+      else if default-tag tag "ETuple" || default-tag tag "EList" || default-tag tag "ERange" || default-tag tag "EMap" then
+        (case default-arg-list sp globals bound value of
+          Some body -> if default-tag tag "ETuple" then Some (ETuple sp body)
+            else if default-tag tag "EList" then Some (EList sp body)
+            else if default-tag tag "ERange" then Some (ERange sp body)
+            else Some (EMap sp body)
+          None -> None)
+      else None
     JArr (JStr tag) (JArr (JStr name) (JArr (JStr candidate) (JArr fields JArrEnd))) | default-tag tag "EFamilyCon" && default-vector-pair name candidate ->
       (case (globals name, default-expression sp globals bound fields) of
         (Some identity, Some args) -> Some (EFamilyCon sp identity candidate args)
         other -> None)
-    JArr (JStr tag) (JArr (JStr name) (JArr arguments JArrEnd)) -> if tag /= "ECon" && tag /= "ERecord" then None else
-      (case (globals name, default-expression sp globals bound arguments) of
-        (Some identity, Some args) -> Some (if tag == "ECon" then ECon sp identity args else ERecord sp identity args)
-        other -> None)
+    JArr (JStr tag) (JArr (JStr name) (JArr arguments JArrEnd)) ->
+      if tag == "ECon" then
+        (case (globals name, default-expression sp globals bound arguments) of
+          (Some identity, Some args) -> Some (ECon sp identity args)
+          other -> None)
+      else if tag == "ERecord" then
+        (case (globals name, default-record-fields sp globals bound arguments) of
+          (Some identity, Some args) -> Some (ERecord sp identity args)
+          other -> None)
+      else None
     JArr (JStr tag) (JArr first (JArr second JArrEnd)) ->
       if default-tag tag "ELam" then
         (case default-patterns sp globals first of
@@ -1912,9 +1984,12 @@ module Cinch.Ast where
               Some input -> Some (EApp sp head input)
               None -> None)
           None -> None)
+      else if default-tag tag "ECase" then
+        (case (default-expression sp globals bound first, default-alt-list sp globals bound second) of
+          (Some a, Some b) -> Some (ECase sp a b)
+          other -> None)
       else case (default-expression sp globals bound first, default-expression sp globals bound second) of
-        (Some a, Some b) -> if default-tag tag "ECase" then Some (ECase sp a b)
-          else if default-tag tag "EArg" then Some (EArg sp a b)
+        (Some a, Some b) -> if default-tag tag "EArg" then Some (EArg sp a b)
           else if default-tag tag "EGuarded" then Some (EGuarded sp a b)
           else None
         other -> None
@@ -1940,6 +2015,64 @@ module Cinch.Ast where
       else None
     other -> None
 
+  default-arg-list :: Span -> (String -> Option String) -> List String -> Json -> Option Expr
+  default-arg-list sp globals bound syntax = case syntax of
+    JArr (JStr tag) JArrEnd | default-tag tag "EArgsEnd" -> Some (EArgsEnd sp)
+    JArr (JStr tag) (JArr first (JArr rest JArrEnd)) | default-tag tag "EArg" ->
+      (case (default-expression sp globals bound first, default-expression sp globals bound rest) of
+        (Some a, Some b) -> Some (EArg sp a b)
+        other -> None)
+    other -> default-arg-list-flat sp globals bound syntax
+
+  default-arg-list-flat :: Span -> (String -> Option String) -> List String -> Json -> Option Expr
+  default-arg-list-flat sp globals bound syntax = case syntax of
+    JArrEnd -> Some (EArgsEnd sp)
+    JArr first rest ->
+      (case (default-expression sp globals bound first, default-arg-list-flat sp globals bound rest) of
+        (Some a, Some b) -> Some (EArg sp a b)
+        other -> None)
+    other -> None
+
+  default-alt-list :: Span -> (String -> Option String) -> List String -> Json -> Option Expr
+  default-alt-list sp globals bound syntax = case syntax of
+    JArr (JStr tag) JArrEnd | default-tag tag "EAltsEnd" -> Some (EAltsEnd sp)
+    JArr (JStr tag) (JArr first (JArr second (JArr third JArrEnd))) | default-tag tag "EAlt" ->
+      (case default-pattern sp globals first of
+        Some (pattern, locals) -> (case (default-expression sp globals (locals <> bound) second, default-expression sp globals bound third) of
+          (Some body, Some rest) -> Some (EAlt sp pattern body rest)
+          other -> None)
+        None -> None)
+    other -> default-alt-list-flat sp globals bound syntax
+
+  default-alt-list-flat :: Span -> (String -> Option String) -> List String -> Json -> Option Expr
+  default-alt-list-flat sp globals bound syntax = case syntax of
+    JArrEnd -> Some (EAltsEnd sp)
+    JArr (JArr (JStr tag) (JArr first (JArr second JArrEnd))) rest | default-tag tag "EAlt" ->
+      (case default-pattern sp globals first of
+        Some (pattern, locals) -> (case (default-expression sp globals (locals <> bound) second, default-alt-list-flat sp globals bound rest) of
+          (Some body, Some more) -> Some (EAlt sp pattern body more)
+          other -> None)
+        None -> None)
+    other -> None
+
+  default-record-fields :: Span -> (String -> Option String) -> List String -> Json -> Option Expr
+  default-record-fields sp globals bound syntax = case syntax of
+    JArr (JStr tag) JArrEnd | default-tag tag "EArgsEnd" -> Some (EArgsEnd sp)
+    JArr (JStr tag) (JArr (JStr label) (JArr val (JArr rest JArrEnd))) | tag == "ERecordField" ->
+      (case (default-expression sp globals bound val, default-expression sp globals bound rest) of
+        (Some value, Some more) -> Some (ERecordField sp label value more)
+        other -> None)
+    other -> default-record-fields-flat sp globals bound syntax
+
+  default-record-fields-flat :: Span -> (String -> Option String) -> List String -> Json -> Option Expr
+  default-record-fields-flat sp globals bound syntax = case syntax of
+    JArrEnd -> Some (EArgsEnd sp)
+    JArr (JArr (JStr tag) (JArr (JStr label) (JArr val JArrEnd))) rest | tag == "ERecordField" ->
+      (case (default-expression sp globals bound val, default-record-fields-flat sp globals bound rest) of
+        (Some value, Some more) -> Some (ERecordField sp label value more)
+        other -> None)
+    other -> None
+
   default-name-list :: Json -> Option (List String)
   default-name-list syntax = case syntax of
     JArrEnd -> Some []
@@ -1961,7 +2094,20 @@ module Cinch.Ast where
     JArr (JStr tag) (JArr (JStr name) (JArr value (JArr rest JArrEnd))) | tag == "ELocalMemo" || tag == "ELocalSignature" ->
       if not (default-local name) then None else
       (case default-local-names sp globals rest of Some names -> Some (name : names); None -> None)
+    other -> default-local-names-flat sp globals syntax
+
+  default-local-names-flat :: Span -> (String -> Option String) -> Json -> Option (List String)
+  default-local-names-flat sp globals syntax = case syntax of
+    JArrEnd -> Some []
+    JArr (JArr (JStr tag) (JArr pattern (JArr value JArrEnd))) rest | tag == "ELocalStrict" ->
+      (case (default-pattern sp globals pattern, default-local-names-flat sp globals rest) of
+        (Some (body, bound), Some names) -> Some (bound <> names)
+        other -> None)
+    JArr (JArr (JStr tag) (JArr (JStr name) (JArr value JArrEnd))) rest | tag == "ELocalMemo" || tag == "ELocalSignature" ->
+      if not (default-local name) then None else
+      (case default-local-names-flat sp globals rest of Some names -> Some (name : names); None -> None)
     other -> None
+
   default-local-declarations :: Span -> (String -> Option String) -> List String -> Json -> Option Expr
   default-local-declarations sp globals bound syntax = case syntax of
     JArr (JStr tag) JArrEnd | tag == "ELocalEnd" -> Some (ELocalEnd sp)
@@ -1977,6 +2123,23 @@ module Cinch.Ast where
       (case (default-type sp globals annotation, default-local-declarations sp globals bound rest) of
         (Some ty, Some more) -> Some (ELocalSignature sp name ty more)
         other -> None)
+    other -> default-local-declarations-flat sp globals bound syntax
+
+  default-local-declarations-flat :: Span -> (String -> Option String) -> List String -> Json -> Option Expr
+  default-local-declarations-flat sp globals bound syntax = case syntax of
+    JArrEnd -> Some (ELocalEnd sp)
+    JArr (JArr (JStr tag) (JArr pattern (JArr value JArrEnd))) rest | tag == "ELocalStrict" ->
+      (case (default-pattern sp globals pattern, default-expression sp globals bound value, default-local-declarations-flat sp globals bound rest) of
+        (Some (pat, names), Some rhs, Some more) -> Some (ELocalStrict sp pat rhs more)
+        other -> None)
+    JArr (JArr (JStr tag) (JArr (JStr name) (JArr value JArrEnd))) rest | tag == "ELocalMemo" && default-local name ->
+      (case (default-expression sp globals bound value, default-local-declarations-flat sp globals bound rest) of
+        (Some rhs, Some more) -> Some (ELocalMemo sp name rhs more)
+        other -> None)
+    JArr (JArr (JStr tag) (JArr (JStr name) (JArr annotation JArrEnd))) rest | tag == "ELocalSignature" && default-local name ->
+      (case (default-type sp globals annotation, default-local-declarations-flat sp globals bound rest) of
+        (Some ty, Some more) -> Some (ELocalSignature sp name ty more)
+        other -> None)
     other -> None
 
   default-bindings :: Span -> (String -> Option String) -> List String -> Json -> Option (Expr, List String)
@@ -1985,6 +2148,16 @@ module Cinch.Ast where
     JArr (JStr tag) (JArr (JStr name) (JArr value (JArr rest JArrEnd))) ->
       if not (default-tag tag "EBinding" && default-local name) then None else
         (case (default-expression sp globals bound value, default-bindings sp globals (name : bound) rest) of
+          (Some rhs, Some (more, locals)) -> Some (EBinding sp name rhs more, locals)
+          other -> None)
+    other -> default-bindings-flat sp globals bound syntax
+
+  default-bindings-flat :: Span -> (String -> Option String) -> List String -> Json -> Option (Expr, List String)
+  default-bindings-flat sp globals bound syntax = case syntax of
+    JArrEnd -> Some (EBindingsEnd sp, bound)
+    JArr (JArr (JStr tag) (JArr (JStr name) (JArr value JArrEnd))) rest ->
+      if not (default-tag tag "EBinding" && default-local name) then None else
+        (case (default-expression sp globals bound value, default-bindings-flat sp globals (name : bound) rest) of
           (Some rhs, Some (more, locals)) -> Some (EBinding sp name rhs more, locals)
           other -> None)
     other -> None
