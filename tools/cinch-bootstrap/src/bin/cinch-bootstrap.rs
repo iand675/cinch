@@ -6,10 +6,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use cinch_bootstrap::bootstrap::{self, BootstrapContext, DEV_SHARDS};
+use cinch_bootstrap::bootstrap::{self, BootstrapContext, DEFAULT_STABLE_SHARDS, DEV_SHARDS};
 use cinch_bootstrap::build_slots;
 use cinch_bootstrap::json::Json;
 use cinch_bootstrap::pack_interfaces::{self, PackedInterfaces};
+use cinch_bootstrap::roots_merge;
+use cinch_bootstrap::shared_cache;
 use cinch_bootstrap::stdlib_closure;
 use cinch_bootstrap::sys;
 
@@ -22,6 +24,9 @@ fn main() -> ExitCode {
             "inspect-package" => return run_inspect_package(&args[1..]),
             "pack-interfaces" => return run_pack_interfaces(&args[1..]),
             "set-opt-iface-hash" => return run_set_opt_iface_hash(&args[1..]),
+            "merge-roots" => return run_merge_roots(&args[1..]),
+            "add-roots" => return run_add_roots(&args[1..]),
+            "cache" => return run_cache(&args[1..]),
             _ => {}
         }
     }
@@ -29,6 +34,215 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(msg) => {
             eprintln!("bootstrap: {msg}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_cache(args: &[String]) -> ExitCode {
+    let sub = args.first().map(String::as_str).unwrap_or("status");
+    if matches!(sub, "-h" | "--help") {
+        println!(
+            "usage: cinch-bootstrap cache <status|gc|clear> [options]\n\n\
+             commands:\n  \
+               status                   show CINCH_SHARED_CACHE disk usage by bucket\n  \
+               gc [options]             prune old/over-budget entries (protects active pins & stage3-seed)\n  \
+               clear                    delete the entire shared cache directory\n\n\
+             gc options:\n  \
+               --max-gb N               size cap in GiB (default: 8)\n  \
+               --max-mb N               size cap in MiB\n  \
+               --max-age-days D         evict entries older than D days (default: 14)\n  \
+               --dry-run                show what would be removed without deleting"
+        );
+        return ExitCode::SUCCESS;
+    }
+    let Some(cache_root) = bootstrap::resolve_shared_cache() else {
+        eprintln!("cache: shared cache is disabled (CINCH_SHARED_CACHE=0 or HOME unset)");
+        return ExitCode::from(1);
+    };
+    let rest = if args.is_empty() { &[][..] } else { &args[1..] };
+    let res: Result<(), String> = (|| match sub {
+        "status" => {
+            if !rest.is_empty() {
+                Err(format!("cache status: unexpected arguments: {}", rest.join(" ")))
+            } else {
+                shared_cache::print_status(&cache_root);
+                Ok(())
+            }
+        }
+        "clear" => {
+            if !rest.is_empty() {
+                Err(format!("cache clear: unexpected arguments: {}", rest.join(" ")))
+            } else {
+                let freed = shared_cache::clear(&cache_root)?;
+                println!(
+                    "cache clear: removed {} ({} freed)",
+                    cache_root.display(),
+                    bootstrap::format_bytes(freed)
+                );
+                Ok(())
+            }
+        }
+        "gc" => {
+            let mut max_bytes: Option<u64> = None;
+            let mut max_age_days: Option<u64> = None;
+            let mut dry_run = false;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--dry-run" => dry_run = true,
+                    "--max-gb" => {
+                        i += 1;
+                        let gb = rest
+                            .get(i)
+                            .and_then(|s| s.parse::<u64>().ok())
+                            .ok_or("--max-gb requires a non-negative integer")?;
+                        max_bytes = Some(gb.saturating_mul(1024 * 1024 * 1024));
+                    }
+                    s if s.starts_with("--max-gb=") => {
+                        let gb = s["--max-gb=".len()..]
+                            .parse::<u64>()
+                            .map_err(|_| "--max-gb requires a non-negative integer")?;
+                        max_bytes = Some(gb.saturating_mul(1024 * 1024 * 1024));
+                    }
+                    "--max-mb" => {
+                        i += 1;
+                        let mb = rest
+                            .get(i)
+                            .and_then(|s| s.parse::<u64>().ok())
+                            .ok_or("--max-mb requires a non-negative integer")?;
+                        max_bytes = Some(mb.saturating_mul(1024 * 1024));
+                    }
+                    s if s.starts_with("--max-mb=") => {
+                        let mb = s["--max-mb=".len()..]
+                            .parse::<u64>()
+                            .map_err(|_| "--max-mb requires a non-negative integer")?;
+                        max_bytes = Some(mb.saturating_mul(1024 * 1024));
+                    }
+                    "--max-age-days" => {
+                        i += 1;
+                        let d = rest
+                            .get(i)
+                            .and_then(|s| s.parse::<u64>().ok())
+                            .ok_or("--max-age-days requires a non-negative integer")?;
+                        max_age_days = Some(d);
+                    }
+                    s if s.starts_with("--max-age-days=") => {
+                        let d = s["--max-age-days=".len()..]
+                            .parse::<u64>()
+                            .map_err(|_| "--max-age-days requires a non-negative integer")?;
+                        max_age_days = Some(d);
+                    }
+                    other => {
+                        return Err(format!("cache gc: unrecognized argument: {other}"));
+                    }
+                }
+                i += 1;
+            }
+            let opts = if max_bytes.is_none() && max_age_days.is_none() {
+                shared_cache::GcOptions {
+                    dry_run,
+                    ..shared_cache::GcOptions::default()
+                }
+            } else {
+                shared_cache::GcOptions {
+                    max_bytes,
+                    max_age_days,
+                    dry_run,
+                }
+            };
+            let ctx = BootstrapContext::from_env();
+            let report = shared_cache::gc(&ctx, &cache_root, &opts)?;
+            let verb = if report.dry_run { "would remove" } else { "removed" };
+            println!(
+                "cache gc: {verb} {} entries ({}), {} -> {} in {}",
+                report.removed_entries,
+                bootstrap::format_bytes(report.removed_bytes),
+                bootstrap::format_bytes(report.before_bytes),
+                bootstrap::format_bytes(report.after_bytes),
+                cache_root.display()
+            );
+            Ok(())
+        }
+        other => Err(format!(
+            "unsupported cache subcommand: {other} (expected status, gc, or clear)"
+        )),
+    })();
+    match res {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("bootstrap: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_merge_roots(args: &[String]) -> ExitCode {
+    if args.len() != 3 {
+        eprintln!("usage: cinch-bootstrap merge-roots <base> <ours> <theirs>");
+        return ExitCode::from(2);
+    }
+    match roots_merge::merge_roots_files(
+        Path::new(&args[0]),
+        Path::new(&args[1]),
+        Path::new(&args[2]),
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("merge-roots: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run_add_roots(args: &[String]) -> ExitCode {
+    let mut additions: Option<PathBuf> = None;
+    let mut target: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--into" => {
+                i += 1;
+                let Some(val) = args.get(i) else {
+                    eprintln!("add-roots: --into requires a path");
+                    return ExitCode::from(2);
+                };
+                target = Some(PathBuf::from(val));
+            }
+            s if s.starts_with("--into=") => {
+                target = Some(PathBuf::from(&s["--into=".len()..]));
+            }
+            s if s.starts_with('-') => {
+                eprintln!("add-roots: unknown option: {s}");
+                return ExitCode::from(2);
+            }
+            pos => {
+                if additions.is_some() {
+                    eprintln!("add-roots: unexpected extra argument: {pos}");
+                    return ExitCode::from(2);
+                }
+                additions = Some(PathBuf::from(pos));
+            }
+        }
+        i += 1;
+    }
+    let Some(add_path) = additions else {
+        eprintln!("usage: cinch-bootstrap add-roots <requested-roots.json> [--into <roots.json>]");
+        return ExitCode::from(2);
+    };
+    let target_path = target.unwrap_or_else(|| {
+        sys::find_repo_root().join("compiler/pins/library-object-roots.json")
+    });
+    match roots_merge::add_roots_file(&target_path, &add_path) {
+        Ok(added) => {
+            println!(
+                "add-roots: merged {added} new root(s) into {}",
+                target_path.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("add-roots: {e}");
             ExitCode::from(1)
         }
     }
@@ -240,15 +454,19 @@ fn run_set_opt_iface_hash(args: &[String]) -> ExitCode {
 fn print_help() {
     println!(
         "usage: cinch-bootstrap [options] <command>\n\n\
-         commands: build, smoke, check, status, pins, hydrate, clean\n\n\
+         commands: build, smoke, check, status, pins, hydrate, clean, cache, merge-roots, add-roots\n\n\
          options:\n  \
            --from DIR               hydrate: prebuilt bootstrap tree\n  \
            --stage {{0,1,2,3}}        stage to build or smoke (default: 1)\n  \
+           --seed-stage3 PATH|auto  bootstrap from an existing Stage 3 binary (skips stages 0/1)\n  \
            -j, --jobs N             parallel clang shard jobs\n  \
            --dev                    development build (no PGO, stable {DEV_SHARDS} shards, object cache)\n  \
-           --shards N               shard count (CINCH_BOOTSTRAP_SHARDS)\n  \
+           --shards N               shard count (CINCH_BOOTSTRAP_SHARDS; default {DEFAULT_STABLE_SHARDS} stable)\n  \
+           --balanced-shards        use balanced IR sharding instead of stable sharding\n  \
            --pgo / --no-pgo         enable or disable PGO\n  \
+           --retrain-pgo            retrain PGO profile instead of reusing cached profile\n  \
            --pgo-seed               also link Stage 1 with PGO\n  \
+           --no-shared-cache        disable cross-lane shared cache (CINCH_SHARED_CACHE=0)\n  \
            --library-artifact PATH  verified current-source base receipt for stages 2/3\n  \
            --all                    clean: remove entire bootstrap build directory"
     );
@@ -261,8 +479,12 @@ fn run_main(args: &[String]) -> Result<(), String> {
     let mut jobs_flag: Option<i64> = None;
     let mut dev = false;
     let mut shards_flag: Option<i64> = None;
+    let mut balanced_shards = false;
     let mut pgo_flag: Option<bool> = None;
+    let mut retrain_pgo = false;
     let mut pgo_seed_flag = false;
+    let mut no_shared_cache = false;
+    let mut seed_stage3_spec: Option<String> = None;
     let mut library_artifact: Option<PathBuf> = None;
     let mut clean_all = false;
 
@@ -290,6 +512,13 @@ fn run_main(args: &[String]) -> Result<(), String> {
                 }
                 stage = v;
             }
+            "--seed-stage3" => {
+                i += 1;
+                let val = args
+                    .get(i)
+                    .ok_or("--seed-stage3 requires a path or 'auto'")?;
+                seed_stage3_spec = Some(val.clone());
+            }
             "-j" | "--jobs" => {
                 i += 1;
                 let v: i64 = args
@@ -309,9 +538,12 @@ fn run_main(args: &[String]) -> Result<(), String> {
                     .map_err(|_| "--shards must be an integer")?;
                 shards_flag = Some(v);
             }
+            "--balanced-shards" => balanced_shards = true,
             "--pgo" => pgo_flag = Some(true),
             "--no-pgo" => pgo_flag = Some(false),
+            "--retrain-pgo" => retrain_pgo = true,
             "--pgo-seed" => pgo_seed_flag = true,
+            "--no-shared-cache" => no_shared_cache = true,
             "--library-artifact" => {
                 i += 1;
                 library_artifact = Some(PathBuf::from(
@@ -330,6 +562,9 @@ fn run_main(args: &[String]) -> Result<(), String> {
                     return Err("--stage must be 0, 1, 2, or 3".into());
                 }
                 stage = v;
+            }
+            s if s.starts_with("--seed-stage3=") => {
+                seed_stage3_spec = Some(s["--seed-stage3=".len()..].to_string());
             }
             s if s.starts_with("--jobs=") => {
                 let v: i64 = s["--jobs=".len()..]
@@ -375,14 +610,30 @@ fn run_main(args: &[String]) -> Result<(), String> {
 
     let mut ctx = BootstrapContext::from_env();
     ctx.library_artifact = library_artifact.as_deref().map(sys::resolve_path);
+    ctx.shared_cache = if no_shared_cache {
+        None
+    } else {
+        bootstrap::resolve_shared_cache()
+    };
     ctx.jobs = bootstrap::resolve_jobs(jobs_flag)?;
     ctx.pgo = bootstrap::resolve_pgo(pgo_flag)?;
+    ctx.pgo_reuse = bootstrap::resolve_pgo_reuse(retrain_pgo)?;
     let env_pgo_seed = env::var("CINCH_BOOTSTRAP_PGO_SEED")
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
     ctx.pgo_seed =
         pgo_seed_flag || matches!(env_pgo_seed.as_str(), "1" | "yes" | "on" | "true");
+
+    let resolved_seed_spec = seed_stage3_spec.or_else(|| {
+        env::var("CINCH_SEED_STAGE3")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    });
+    if let Some(ref spec) = resolved_seed_spec {
+        ctx.seed_stage3 = Some(ctx.resolve_seed_stage3(spec)?);
+    }
 
     let requested_shards: Option<i64> = match shards_flag {
         Some(v) => Some(v),
@@ -394,23 +645,29 @@ fn run_main(args: &[String]) -> Result<(), String> {
             _ => None,
         },
     };
-    let mut shards_val: i64 = requested_shards.unwrap_or(ctx.jobs as i64);
-    ctx.stable_shards = env::var("CINCH_SHARD_PARTITION").ok().as_deref() == Some("stable");
-    if dev {
+    let env_partition = env::var("CINCH_SHARD_PARTITION").unwrap_or_default();
+    let force_balanced = balanced_shards || env_partition == "balanced";
+    let shards_val: i64 = if dev {
         if pgo_flag == Some(true) {
             return Err("--dev builds without a profile; drop --pgo".into());
         }
         ctx.pgo = false;
         ctx.stable_shards = true;
-        shards_val = requested_shards.unwrap_or(DEV_SHARDS as i64);
-        if env::var("CINCH_SHARD_CACHE").map_or(true, |s| s.is_empty()) {
-            env::set_var("CINCH_SHARD_CACHE", ctx.build.join("shard-cache"));
-        }
-    }
+        requested_shards.unwrap_or(DEV_SHARDS as i64)
+    } else if force_balanced || requested_shards == Some(1) {
+        ctx.stable_shards = false;
+        requested_shards.unwrap_or(ctx.jobs as i64)
+    } else {
+        ctx.stable_shards = true;
+        requested_shards.unwrap_or(DEFAULT_STABLE_SHARDS as i64)
+    };
     if !(1..=4096).contains(&shards_val) || (ctx.stable_shards && shards_val < 2) {
         return Err("--shards must be between 1 and 4096, and at least 2 for a stable partition".into());
     }
     ctx.shards = shards_val as usize;
+    if env::var("CINCH_SHARD_CACHE").map_or(true, |s| s.is_empty()) {
+        env::set_var("CINCH_SHARD_CACHE", ctx.shard_cache_dir());
+    }
 
     bootstrap::environment()?;
     fs::create_dir_all(&ctx.build)
@@ -420,6 +677,7 @@ fn run_main(args: &[String]) -> Result<(), String> {
         build_slots::hold(&format!("{cmd} stage{stage} {}", ctx.build.display()))?;
         let lock = bootstrap::lock_bootstrap_tree(&ctx.build)?;
         if !matches!(cmd.as_str(), "pins" | "hydrate" | "clean") {
+            ctx.hydrate_from_shared_cache()?;
             let candidate = ctx.runtime_provider()?;
             let selected = cinch_bootstrap::base_artifact::selected_provider(
                 &ctx, &candidate.configuration, &candidate.identity,

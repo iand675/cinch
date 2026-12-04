@@ -151,6 +151,60 @@ pub fn load(
     Some(record)
 }
 
+/// Find the newest valid cached profile for `(family, workload_sha256, tool_version)`,
+/// regardless of `source_sha256`, so small compiler edits can reuse an existing profile
+/// instead of paying the instrumented rebuild on every edit.
+pub fn load_latest(
+    root: &Path,
+    family: &str,
+    workload_sha256: &str,
+    tool_version: &str,
+) -> Option<Json> {
+    let suffix = format!("-{family}.json");
+    let entries = fs::read_dir(root).ok()?;
+    let mut best: Option<(std::time::SystemTime, String, Json)> = None;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.ends_with(&suffix) || !path.is_file() {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(record) = json::parse(&text) else {
+            continue;
+        };
+        let Some(src) = record.get_str("source_sha256") else {
+            continue;
+        };
+        if record.get_i64("schema") != Some(SCHEMA)
+            || record.get_str("family") != Some(family)
+            || record.get_str("workload_sha256") != Some(workload_sha256)
+            || record.get_str("profdata_tool") != Some(tool_version)
+        {
+            continue;
+        }
+        let data_path = profile_path(root, src, family);
+        if !data_path.is_file()
+            || file_digest(&data_path).ok().as_deref() != record.get_str("profdata_sha256")
+        {
+            continue;
+        }
+        let mtime = fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::UNIX_EPOCH);
+        let replace = match &best {
+            None => true,
+            Some((best_mtime, best_name, _)) => (mtime, &name) > (*best_mtime, best_name),
+        };
+        if replace {
+            best = Some((mtime, name, record));
+        }
+    }
+    best.map(|(_, _, record)| record)
+}
+
 pub fn train(
     compiler: &Path,
     workload: &Path,
@@ -282,32 +336,16 @@ pub fn store(
     train_seconds: f64,
 ) -> Result<Json, String> {
     fs::create_dir_all(root).map_err(|e| format!("create {}: {e}", root.display()))?;
+    let pid = std::process::id();
     let path = profile_path(root, source_sha256, family);
     let temporary = path.with_file_name(format!(
-        "{}.preparing",
+        "{}.{pid}.preparing",
         path.file_name().unwrap().to_string_lossy()
     ));
     fs::copy(profdata, &temporary)
         .map_err(|e| format!("copy {} -> {}: {e}", profdata.display(), temporary.display()))?;
     fs::rename(&temporary, &path)
         .map_err(|e| format!("rename {} -> {}: {e}", temporary.display(), path.display()))?;
-
-    let suffix = format!("-{family}.profdata");
-    let keep_data = path.file_name().unwrap().to_string_lossy().into_owned();
-    let keep_json = path
-        .with_extension("json")
-        .file_name()
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    if let Ok(entries) = fs::read_dir(root) {
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if name.contains(&suffix) && name != keep_data && name != keep_json {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
-    }
 
     let profdata_sha = file_digest(&path)?;
     let profdata_bytes = fs::metadata(&path)
@@ -336,13 +374,45 @@ pub fn store(
 
     let record_path = path.with_extension("json");
     let staged = record_path.with_file_name(format!(
-        "{}.preparing",
+        "{}.{pid}.preparing",
         record_path.file_name().unwrap().to_string_lossy()
     ));
     fs::write(&staged, format!("{}\n", record.to_pretty()))
         .map_err(|e| format!("write {}: {e}", staged.display()))?;
     fs::rename(&staged, &record_path)
         .map_err(|e| format!("rename {} -> {}: {e}", staged.display(), record_path.display()))?;
+
+    // Retain the newest 4 profiles per family so concurrent lanes sharing a cache
+    // do not delete each other's active profdata mid-link.
+    const KEEP_PER_FAMILY: usize = 4;
+    let json_suffix = format!("-{family}.json");
+    let keep_json = record_path
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    if let Ok(entries) = fs::read_dir(root) {
+        let mut family_records: Vec<(std::time::SystemTime, String, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if !name.ends_with(&json_suffix) || name == keep_json {
+                    return None;
+                }
+                let p = e.path();
+                let mtime = fs::metadata(&p)
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                Some((mtime, name, p))
+            })
+            .collect();
+        family_records.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+        for (_, _, old_json) in family_records.into_iter().skip(KEEP_PER_FAMILY - 1) {
+            let old_data = old_json.with_extension("profdata");
+            let _ = fs::remove_file(&old_json);
+            let _ = fs::remove_file(&old_data);
+        }
+    }
     Ok(record)
 }
 

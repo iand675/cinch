@@ -295,8 +295,8 @@ fn selected_epoch_re_admits_retained_sources_without_rebinding_to_the_checkout()
     let selected = cinch_bootstrap::base_artifact::selected_provider(
         &f.ctx, &bootstrap::read_json(&stage.join("base-objects.json")), &original,
     ).unwrap();
-    assert_eq!(selected.identity, original);
-    assert_eq!(selected.object, f.directory.join("library.o"));
+    assert_eq!(selected.identity(), &original);
+    assert_eq!(selected.provider().object, f.directory.join("library.o"));
 }
 
 #[test]
@@ -395,6 +395,6 @@ fn selected_pinned_provider_keeps_its_recorded_epoch_and_llvm_authority() {
         ("artifacts", identity.get("artifacts").unwrap().clone()),
     ])).unwrap();
     let selected = cinch_bootstrap::base_artifact::selected_provider(&f.ctx, &provider.configuration, &identity).unwrap();
-    assert_eq!(selected.identity, identity);
-    assert_eq!(cinch_bootstrap::base_artifact::library_ir(&selected).unwrap().sha256, sha256::digest(b"LLVM"));
+    assert_eq!(selected.identity(), &identity);
+    assert_eq!(cinch_bootstrap::base_artifact::library_ir(selected.provider()).unwrap().sha256, sha256::digest(b"LLVM"));
 }

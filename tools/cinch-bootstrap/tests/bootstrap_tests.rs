@@ -305,13 +305,13 @@ fn test_compiler_snapshot_excludes_neighboring_reproduction_clients() {
     .unwrap();
 
     let ctx = ctx_in(root.to_path_buf(), temp.path().join("build"));
-    let before = ctx.collect_compiler_sources().unwrap();
+    let before = ctx.collect_compiler_sources(None).unwrap();
     fs::write(
         root.join("compiler/regression-client.cinch"),
         "module Main where\n  main :: Int\n  main = 0\n",
     )
     .unwrap();
-    let after = ctx.collect_compiler_sources().unwrap();
+    let after = ctx.collect_compiler_sources(None).unwrap();
     assert_eq!(before, after);
     assert!(!String::from_utf8_lossy(&after["Main.cinch"]).contains("regression-client"));
 }
@@ -460,25 +460,13 @@ fn test_stage1_releases_seed_ir_after_verified_link() {
 }
 
 #[test]
-fn test_seed_stage_imports_every_bundled_compiler_module_and_parmap_prelude() {
+fn test_compiler_sources_keep_main_verbatim_without_synthetic_imports() {
     let ctx = BootstrapContext::from_env();
-    let files = ctx.collect_compiler_sources().unwrap();
+    let files = ctx.collect_compiler_sources(None).unwrap();
     let entry = String::from_utf8(files["Main.cinch"].clone()).unwrap();
-    let modules: Vec<String> = files
-        .keys()
-        .filter(|k| k.ends_with(".cinch") && k.as_str() != "Main.cinch")
-        .map(|k| k[..k.len() - 6].to_string())
-        .collect();
-    for (index, module) in modules.iter().enumerate() {
-        let needle = format!("  import {module} as CompilerSource{index}\n");
-        assert_eq!(entry.matches(&needle).count(), 1, "missing {needle}");
-    }
     let original = fs::read_to_string(ctx.root.join("compiler/programs/Run.Pipeline.cinch")).unwrap();
-    let without_imports: String = entry
-        .split_inclusive('\n')
-        .filter(|line| !(line.starts_with("  import ") && line.contains(" as CompilerSource")))
-        .collect();
-    assert_eq!(without_imports, original);
+    assert_eq!(entry, original);
+    assert!(!entry.contains(" as CompilerSource"));
 
     assert!(COMPILER_PRELUDE.contains(&"Data.Array"));
     let array_src = fs::read(ctx.root.join("seed/prelude/Data/Array.cinch")).unwrap();
@@ -579,7 +567,7 @@ fn test_runtime_abi_preparation_and_source_identity() {
         let mut lock_m = lock.as_object().unwrap().clone();
         lock_m.insert("runtime_abi".into(), Json::Int(abi as i128));
         custom.override_library_lock = Some(Json::Object(lock_m));
-        let prep = custom.collect_compiler_sources().unwrap();
+        let prep = custom.collect_compiler_sources(None).unwrap();
         assert_eq!(prep["Cinch.RuntimeAbi.cinch"], runtime_abi_source(abi).unwrap());
         hashes.insert(source_hash(&prep));
     }
@@ -761,34 +749,34 @@ fn test_typed_self_build_and_cache_invalidation_and_error_paths() {
         Ok(1)
     }));
 
-    ctx.build_self(&builder, &files, &directory, 1, None, None, 2, true)
+    ctx.build_self(&builder, &files, &directory, 1, None, None, 2, true, None)
         .unwrap();
     assert_eq!(calls.lock().unwrap().len(), 3);
     assert_eq!(
         fs::read_to_string(directory.join("link-report.txt")).unwrap(),
         "clang-exit: 0\nartifact-exit: 1\n"
     );
-    ctx.build_self(&builder, &files, &directory, 1, None, None, 2, true)
+    ctx.build_self(&builder, &files, &directory, 1, None, None, 2, true, None)
         .unwrap();
     assert_eq!(calls.lock().unwrap().len(), 3);
 
     fs::write(&runtime, b"different runtime object").unwrap();
-    ctx.build_self(&builder, &files, &directory, 1, None, None, 2, true)
+    ctx.build_self(&builder, &files, &directory, 1, None, None, 2, true, None)
         .unwrap();
     assert_eq!(calls.lock().unwrap().len(), 6);
 
     fs::write(root.join("library.o"), b"different native library object").unwrap();
-    ctx.build_self(&builder, &files, &directory, 1, None, None, 2, true)
+    ctx.build_self(&builder, &files, &directory, 1, None, None, 2, true, None)
         .unwrap();
     assert_eq!(calls.lock().unwrap().len(), 9);
 
     fs::write(directory.join("base-objects.json"), "corrupted").unwrap();
-    ctx.build_self(&builder, &files, &directory, 1, None, None, 2, true)
+    ctx.build_self(&builder, &files, &directory, 1, None, None, 2, true, None)
         .unwrap();
     assert_eq!(calls.lock().unwrap().len(), 12);
 
     fs::write(directory.join("base.cpk"), "corrupted").unwrap();
-    ctx.build_self(&builder, &files, &directory, 1, None, None, 2, true)
+    ctx.build_self(&builder, &files, &directory, 1, None, None, 2, true, None)
         .unwrap();
     assert_eq!(calls.lock().unwrap().len(), 15);
 
@@ -808,7 +796,7 @@ fn test_typed_self_build_and_cache_invalidation_and_error_paths() {
         Ok(5)
     }));
     let err = ctx
-        .build_self(&builder, &files, &dir2, 1, None, None, 2, true)
+        .build_self(&builder, &files, &dir2, 1, None, None, 2, true, None)
         .unwrap_err();
     assert!(err.contains("unavailable layout"), "{err}");
     assert_eq!(*refused_calls.lock().unwrap(), 1);
@@ -830,7 +818,7 @@ fn test_typed_self_build_and_cache_invalidation_and_error_paths() {
         }
     }));
     let err = ctx
-        .build_self(&builder, &files, &dir3, 1, None, None, 2, true)
+        .build_self(&builder, &files, &dir3, 1, None, None, 2, true, None)
         .unwrap_err();
     assert!(err.contains("linker rejected"), "{err}");
     assert_eq!(
@@ -881,7 +869,7 @@ fn test_nix_and_workflow_cover_all_compiler_prelude_sources_and_prebuilt_distinc
     let workflow_text = fs::read_to_string(root.join(".github/workflows/ladder-cache.yml")).unwrap();
     assert!(workflow_text.contains("compiler/Cinch.*.cinch"));
     let ctx = BootstrapContext::from_env();
-    for name in ctx.collect_compiler_sources().unwrap().keys() {
+    for name in ctx.collect_compiler_sources(None).unwrap().keys() {
         if name.starts_with("Cinch.") || name == "Main.cinch" || !name.ends_with(".cinch") {
             continue;
         }

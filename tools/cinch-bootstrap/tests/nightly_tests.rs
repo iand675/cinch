@@ -452,3 +452,32 @@ fn test_validate_repo_slug() {
     assert!(!nightly::validate_repo_slug("a/b/c"));
     assert!(!nightly::validate_repo_slug("/cinch"));
 }
+
+#[test]
+fn test_collect_stage_link_objects_supports_per_module_and_legacy_shards() {
+    let dir = TempDir::new("nightly-link-objs-").unwrap();
+    let stage_mod = dir.path().join("stage3-mod");
+    fs::create_dir_all(stage_mod.join("modules/Main")).unwrap();
+    fs::create_dir_all(stage_mod.join("modules/Cinch.A/objects.bk1")).unwrap();
+    let main_o = stage_mod.join("modules/Main/main.o");
+    let a_o = stage_mod.join("modules/Cinch.A/objects.bk1/unit.shard0.o");
+    fs::write(&main_o, b"main-obj").unwrap();
+    fs::write(&a_o, b"a-obj").unwrap();
+    fs::write(
+        stage_mod.join("link-objects.json"),
+        "{\"schema\":1,\"objects\":[\"modules/Main/main.o\",\"modules/Cinch.A/objects.bk1/unit.shard0.o\"]}\n",
+    )
+    .unwrap();
+    let objs = nightly::collect_stage_link_objects(&stage_mod).unwrap();
+    assert_eq!(objs, vec![main_o, a_o]);
+
+    // Legacy fallback: compiler.shard*.o
+    let stage_legacy = dir.path().join("stage3-legacy");
+    fs::create_dir_all(&stage_legacy).unwrap();
+    let s0 = stage_legacy.join("compiler.shard0.o");
+    let s1 = stage_legacy.join("compiler.shard1.o");
+    fs::write(&s0, b"0").unwrap();
+    fs::write(&s1, b"1").unwrap();
+    let legacy_objs = nightly::collect_stage_link_objects(&stage_legacy).unwrap();
+    assert_eq!(legacy_objs, vec![s0, s1]);
+}

@@ -715,7 +715,11 @@ pub fn external_declaration(unit: &Unit) -> Result<String, String> {
     };
     let words: Vec<&str> = rhs.split_whitespace().collect();
     let mut idx = 0;
+    let mut is_thread_local = false;
     while idx < words.len() && is_global_skip_token(words[idx]) {
+        if words[idx] == "thread_local" || words[idx].starts_with("thread_local(") {
+            is_thread_local = true;
+        }
         idx += 1;
     }
     let mut kind = words.get(idx).copied().unwrap_or("global");
@@ -735,7 +739,8 @@ pub fn external_declaration(unit: &Unit) -> Result<String, String> {
         let preview: String = unit.text.chars().take(60).collect();
         return Err(format!("global has no type: {preview:?}"));
     }
-    Ok(format!("{} = external {kind} {value_type}\n", unit.symbol))
+    let tl = if is_thread_local { "thread_local " } else { "" };
+    Ok(format!("{} = external {tl}{kind} {value_type}\n", unit.symbol))
 }
 
 fn balanced_assignment(module: &Module, count: usize) -> Vec<usize> {
@@ -1023,6 +1028,207 @@ pub fn write_shards(
     Ok(paths)
 }
 
+/// Extract the owning Cinch module name for an LLVM symbol, returning `"Main"`
+/// for entry-point, runtime, primitive, or unattributed symbols.
+pub fn module_name_of(name: &str) -> String {
+    let base = strip_generated_suffix(name);
+    // Strip specialization suffixes after `@` or `#` (e.g. `Data.List.map@Int`).
+    let clean = base
+        .split_once('@')
+        .map(|(l, _)| l)
+        .unwrap_or(base);
+    let clean = clean
+        .split_once('#')
+        .map(|(l, _)| l)
+        .unwrap_or(clean);
+    let mut segs = Vec::new();
+    for part in clean.split('.') {
+        if !part.is_empty()
+            && part.as_bytes()[0].is_ascii_uppercase()
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            segs.push(part);
+        } else {
+            break;
+        }
+    }
+    // A symbol like `Data.List.Nil` has its constructor capitalized as the last
+    // segment, whereas `Data.List.map` stops before `map`. If every segment
+    // matched and there are >= 2 segments, drop the trailing constructor unless
+    // the whole name is a single capitalized token like `Main`.
+    if segs.is_empty() {
+        return "Main".into();
+    }
+    let consumed_all = segs.len() == clean.split('.').count();
+    if consumed_all && segs.len() > 1 {
+        segs.pop();
+    }
+    if segs.is_empty() {
+        "Main".into()
+    } else {
+        segs.join(".")
+    }
+}
+
+fn promote_mutable_internal_globals(module: &mut Module) {
+    for unit in &mut module.globals {
+        if (unit.linkage == "internal" || unit.linkage == "private")
+            && unit.body_kind == "global"
+        {
+            let needle = format!(" = {} ", unit.linkage);
+            if unit.text.contains(&needle) {
+                unit.text = unit.text.replacen(&needle, " = ", 1);
+                unit.linkage.clear();
+            }
+        }
+    }
+}
+
+fn per_module_parts(module: &Module) -> Result<BTreeMap<String, Vec<String>>, String> {
+    let mut definitions: HashMap<&str, &Unit> = HashMap::new();
+    for unit in &module.functions {
+        definitions.insert(unit.name.as_str(), unit);
+    }
+    for unit in &module.globals {
+        definitions.insert(unit.name.as_str(), unit);
+    }
+    let mut grouped: BTreeMap<String, Vec<&Unit>> = BTreeMap::new();
+    grouped.entry("Main".into()).or_default();
+    for unit in &module.functions {
+        let mod_name = module_name_of(&unit.name);
+        grouped.entry(mod_name).or_default().push(unit);
+    }
+
+    let mut out = BTreeMap::new();
+    for (mod_name, units) in grouped {
+        let is_main = mod_name == "Main";
+        let mut parts = module.header.clone();
+        let mut defined: BTreeSet<String> = units.iter().map(|u| u.name.clone()).collect();
+        if is_main {
+            if !module.has_metadata_attachments {
+                parts.extend(module.metadata.iter().cloned());
+            }
+            parts.extend(module.globals.iter().map(|u| u.text.clone()));
+            parts.extend(module.other.iter().cloned());
+            defined.extend(module.globals.iter().map(|u| u.name.clone()));
+        }
+        if module.has_metadata_attachments {
+            parts.extend(module.metadata.iter().cloned());
+        }
+        parts.extend(units.iter().map(|u| u.text.clone()));
+
+        let mut all_refs = BTreeSet::new();
+        for p in &parts {
+            all_refs.extend(references(p));
+        }
+        let mut pending: BinaryHeap<Reverse<String>> = BinaryHeap::new();
+        let mut discovered = defined.clone();
+        for sym in all_refs {
+            if !defined.contains(&sym) {
+                discovered.insert(sym.clone());
+                pending.push(Reverse(sym));
+            }
+        }
+
+        let mut declarations: BTreeMap<String, String> = BTreeMap::new();
+        let mut copies: BTreeMap<String, String> = BTreeMap::new();
+        while let Some(Reverse(symbol)) = pending.pop() {
+            match definitions.get(symbol.as_str()) {
+                None => {
+                    if let Some(decl) = module.declares.get(&symbol) {
+                        declarations.insert(symbol, decl.clone());
+                    } else if symbol.starts_with("llvm.") {
+                        continue;
+                    } else {
+                        return Err(format!("reference to undefined symbol {symbol}"));
+                    }
+                }
+                Some(unit) => {
+                    if unit.linkage == "internal" || unit.linkage == "private" {
+                        copies.insert(symbol, unit.text.clone());
+                        for dep in references(&unit.text) {
+                            if discovered.insert(dep.clone()) {
+                                pending.push(Reverse(dep));
+                            }
+                        }
+                    } else if unit.kind == "function" {
+                        declarations.insert(symbol, declaration_for(&unit.text)?);
+                    } else {
+                        declarations.insert(symbol, external_declaration(unit)?);
+                    }
+                }
+            }
+        }
+        parts.extend(copies.into_values());
+        parts.extend(declarations.into_values());
+        out.insert(mod_name, parts);
+    }
+    Ok(out)
+}
+
+/// Split a whole-program LLVM IR text into one self-contained `.ll` string per
+/// Cinch module (with `Main` owning `main`, globals, and unattributed helpers).
+pub fn split_per_module(text: &str) -> Result<BTreeMap<String, String>, String> {
+    let normalized = text.replace("\r\n", "\n");
+    let mut module = parse_module(&normalized)?;
+    promote_mutable_internal_globals(&mut module);
+    let parts = per_module_parts(&module)?;
+    Ok(parts
+        .into_iter()
+        .map(|(name, chunks)| (name, chunks.concat()))
+        .collect())
+}
+
+/// Write one `<Module>.ll` file per Cinch module into `directory`, returning
+/// `(module_name, ll_path)` pairs in deterministic sorted order.
+pub fn write_per_module_text(
+    text: &str,
+    directory: &Path,
+    promote: Option<&str>,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    fs::create_dir_all(directory)
+        .map_err(|e| format!("create {}: {e}", directory.display()))?;
+    let normalized = text.replace("\r\n", "\n");
+    let mut module = parse_module(&normalized)?;
+    promote_mutable_internal_globals(&mut module);
+    if let Some(tag) = promote {
+        promote_locals(&mut module, tag);
+    }
+    let all_parts = per_module_parts(&module)?;
+    let temp = sys::TempDir::new_in(directory, ".modules-tmp-")
+        .map_err(|e| format!("tempdir in {}: {e}", directory.display()))?;
+    let mut out = Vec::with_capacity(all_parts.len());
+    for (mod_name, parts) in &all_parts {
+        let filename = format!("{mod_name}.ll");
+        let dest = temp.path().join(&filename);
+        let mut f =
+            fs::File::create(&dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
+        for part in parts {
+            f.write_all(part.as_bytes())
+                .map_err(|e| format!("write {}: {e}", dest.display()))?;
+        }
+        out.push((mod_name.clone(), directory.join(&filename)));
+    }
+    for (_, path) in &out {
+        let src = temp.path().join(path.file_name().unwrap());
+        fs::rename(&src, path)
+            .map_err(|e| format!("rename {} -> {}: {e}", src.display(), path.display()))?;
+    }
+    Ok(out)
+}
+
+/// Read an LLVM IR file from disk and write one `<Module>.ll` per Cinch module
+/// into `directory`.
+pub fn write_per_module(
+    ir_path: &Path,
+    directory: &Path,
+    promote: Option<&str>,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    let raw = fs::read_to_string(ir_path)
+        .map_err(|e| format!("read {}: {e}", ir_path.display()))?;
+    write_per_module_text(&raw, directory, promote)
+}
+
 pub fn object_paths(directory: &Path, count: usize, stem: &str) -> Vec<PathBuf> {
     (0..count)
         .map(|k| directory.join(format!("{stem}.shard{k}.o")))
@@ -1123,11 +1329,22 @@ impl ObjectCache {
         })
     }
 
+    fn profile_use_path(flag: &str) -> Option<&Path> {
+        flag.strip_prefix("-fprofile-use=")
+            .or_else(|| flag.strip_prefix("-fprofile-instr-use="))
+            .filter(|p| !p.is_empty())
+            .map(Path::new)
+    }
+
     pub fn admits(flags: &[String]) -> bool {
-        !flags.iter().any(|w| {
-            w.starts_with("-fprofile")
-                || w.starts_with("-fcs-profile")
-                || w.starts_with("-fcoverage")
+        flags.iter().all(|w| {
+            if let Some(path) = Self::profile_use_path(w) {
+                path.is_file()
+            } else {
+                !(w.starts_with("-fprofile")
+                    || w.starts_with("-fcs-profile")
+                    || w.starts_with("-fcoverage"))
+            }
         })
     }
 
@@ -1135,7 +1352,15 @@ impl ObjectCache {
         let mut parts = Vec::with_capacity(2 + flags.len());
         parts.push(self.toolchain.clone());
         parts.push(sha256::file_hash(shard).map_err(|e| format!("hash {}: {e}", shard.display()))?);
-        parts.extend(flags.iter().cloned());
+        for flag in flags {
+            if let Some(path) = Self::profile_use_path(flag) {
+                let digest = sha256::file_hash(path)
+                    .map_err(|e| format!("hash profile {}: {e}", path.display()))?;
+                parts.push(format!("-fprofile-use-sha256={digest}"));
+            } else {
+                parts.push(flag.clone());
+            }
+        }
         let identity = parts.join("\0");
         Ok(self
             .directory
@@ -1152,6 +1377,7 @@ impl ObjectCache {
             self.misses += 1;
             return false;
         }
+        crate::shared_cache::touch_mtime(entry);
         self.hits += 1;
         true
     }
@@ -1172,10 +1398,17 @@ impl ObjectCache {
 
 pub fn object_cache(clang: &str, flags: &[String]) -> Result<Option<ObjectCache>, String> {
     let dir = env::var("CINCH_SHARD_CACHE").unwrap_or_default();
-    if dir.is_empty() || !ObjectCache::admits(flags) {
+    let trimmed = dir.trim();
+    if trimmed.is_empty()
+        || matches!(
+            trimmed.to_ascii_lowercase().as_str(),
+            "0" | "off" | "false" | "none"
+        )
+        || !ObjectCache::admits(flags)
+    {
         return Ok(None);
     }
-    Ok(Some(ObjectCache::new(PathBuf::from(dir), clang)?))
+    Ok(Some(ObjectCache::new(PathBuf::from(trimmed), clang)?))
 }
 
 #[allow(clippy::too_many_arguments)]

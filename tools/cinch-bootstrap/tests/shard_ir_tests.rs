@@ -5,8 +5,9 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use cinch_bootstrap::shard_ir::{
-    self, compile_shards, declaration_for, object_cache, parse_module, promote_locals,
-    should_passthrough, split_module, stable_assignment, write_shards,
+    self, compile_shards, declaration_for, module_name_of, object_cache, parse_module,
+    promote_locals, should_passthrough, split_module, split_per_module, stable_assignment,
+    write_per_module_text, write_shards,
 };
 use cinch_bootstrap::sys::{self, TempDir};
 
@@ -168,19 +169,28 @@ fn compile_with_fake_clang(
     flags: &[String],
 ) -> (usize, Vec<String>) {
     let clang = dir.join("clang");
-    fs::write(
-        &clang,
-        format!(
-            "#!/bin/sh\n\
-             if [ \"$1\" = --version ]; then echo fake clang 1; exit 0; fi\n\
-             echo run >> \"{}/calls\"\n\
-             while [ \"$1\" != -c ]; do shift; done\n\
-             cp \"$2\" \"$4\"\n",
-            dir.display()
-        ),
-    )
-    .unwrap();
-    sys::set_mode(&clang, 0o755).unwrap();
+    let mut cache = {
+        let _guard = ENV_LOCK.lock().unwrap();
+        if !clang.exists() {
+            fs::write(
+                &clang,
+                format!(
+                    "#!/bin/sh\n\
+                     if [ \"$1\" = --version ]; then echo fake clang 1; exit 0; fi\n\
+                     echo run >> \"{}/calls\"\n\
+                     while [ \"$1\" != -c ]; do shift; done\n\
+                     cp \"$2\" \"$4\"\n",
+                    dir.display()
+                ),
+            )
+            .unwrap();
+            sys::set_mode(&clang, 0o755).unwrap();
+        }
+        env::set_var("CINCH_SHARD_CACHE", cache_dir);
+        let c = object_cache(&clang.to_string_lossy(), flags).unwrap();
+        env::remove_var("CINCH_SHARD_CACHE");
+        c
+    };
     let mut shards: Vec<PathBuf> = Vec::new();
     let mut objects: Vec<PathBuf> = Vec::new();
     for (k, text) in texts.iter().enumerate() {
@@ -191,13 +201,6 @@ fn compile_with_fake_clang(
         shards.push(s);
         objects.push(o);
     }
-    let mut cache = {
-        let _guard = ENV_LOCK.lock().unwrap();
-        env::set_var("CINCH_SHARD_CACHE", cache_dir);
-        let c = object_cache(&clang.to_string_lossy(), flags).unwrap();
-        env::remove_var("CINCH_SHARD_CACHE");
-        c
-    };
     let (code, log) = compile_shards(
         &shards,
         &objects,
@@ -256,6 +259,31 @@ fn test_profile_compiles_never_use_the_cache() {
     assert_eq!(compile_with_fake_clang(dir.path(), &["a"], &cache, &flags).0, 1);
     assert_eq!(compile_with_fake_clang(dir.path(), &["a"], &cache, &flags).0, 1);
     assert!(!cache.exists());
+
+    let gen_flags = vec!["-fprofile-generate=/tmp/raw".into()];
+    assert_eq!(compile_with_fake_clang(dir.path(), &["a"], &cache, &gen_flags).0, 1);
+    assert!(!cache.exists());
+}
+
+#[test]
+fn test_profile_use_caches_by_profdata_contents_across_paths() {
+    let dir = TempDir::new("shard-pgo-use-cache-").unwrap();
+    let cache = dir.path().join("cache");
+    let prof_a = dir.path().join("lane-a.profdata");
+    let prof_b = dir.path().join("lane-b.profdata");
+    fs::write(&prof_a, b"profdata-v1").unwrap();
+    fs::write(&prof_b, b"profdata-v1").unwrap();
+
+    let flags_a = vec![format!("-fprofile-use={}", prof_a.display())];
+    let flags_b = vec![format!("-fprofile-use={}", prof_b.display())];
+
+    // First compile populates cache.
+    assert_eq!(compile_with_fake_clang(dir.path(), &["a", "b"], &cache, &flags_a).0, 2);
+    // Identical profdata bytes at a different workspace path hit the cache (0 compiles).
+    assert_eq!(compile_with_fake_clang(dir.path(), &["a", "b"], &cache, &flags_b).0, 0);
+    // Updating profdata bytes at the same path invalidates the cache key.
+    fs::write(&prof_b, b"profdata-v2").unwrap();
+    assert_eq!(compile_with_fake_clang(dir.path(), &["a", "b"], &cache, &flags_b).0, 2);
 }
 
 const LIBRARY_IR: &str = concat!(
@@ -305,4 +333,64 @@ fn test_a_promoted_worker_is_declared_and_not_copied() {
         .sum();
     assert_eq!(w_count, 1);
     assert_eq!(v_count, 1);
+}
+
+#[test]
+fn test_split_per_module_partitions_by_cinch_module_and_promotes_thread_local_globals() {
+    assert_eq!(module_name_of("Cinch.Infer.check-expr"), "Cinch.Infer");
+    assert_eq!(module_name_of("Cinch.Infer.check-expr#tail"), "Cinch.Infer");
+    assert_eq!(module_name_of("Data.List.map@Int"), "Data.List");
+    assert_eq!(module_name_of("Data.List.Cons"), "Data.List");
+    assert_eq!(module_name_of("Main.main"), "Main");
+    assert_eq!(module_name_of("main"), "Main");
+    assert_eq!(module_name_of("__apply"), "Main");
+
+    let ir = concat!(
+        "target triple = \"x86_64-unknown-linux-gnu\"\n",
+        "@cinch.tail.argv = internal thread_local global [8 x i64] zeroinitializer\n",
+        "@msg = private constant [2 x i8] c\"hi\"\n",
+        "define i64 @\"Data.Math.add\"(i64 %a, i64 %b) {\n",
+        "  %p = getelementptr [8 x i64], ptr @cinch.tail.argv, i64 0, i64 0\n",
+        "  store i64 %a, ptr %p\n",
+        "  %s = add i64 %a, %b\n",
+        "  ret i64 %s\n",
+        "}\n",
+        "define i64 @\"Main.main\"() {\n",
+        "  %r = call i64 @\"Data.Math.add\"(i64 2, i64 3)\n",
+        "  ret i64 %r\n",
+        "}\n",
+        "define i32 @main() {\n",
+        "  %r = call i64 @\"Main.main\"()\n",
+        "  %c = trunc i64 %r to i32\n",
+        "  ret i32 %c\n",
+        "}\n",
+    );
+
+    let per_mod = split_per_module(ir).unwrap();
+    assert_eq!(
+        per_mod.keys().cloned().collect::<Vec<_>>(),
+        vec!["Data.Math".to_string(), "Main".to_string()]
+    );
+    let math_ir = &per_mod["Data.Math"];
+    assert!(math_ir.contains("define i64 @\"Data.Math.add\""));
+    assert!(!math_ir.contains("define i64 @\"Main.main\""));
+    // Mutable internal thread_local global must be declared external, not duplicated.
+    assert!(
+        math_ir.contains("@cinch.tail.argv = external thread_local global [8 x i64]"),
+        "expected external thread_local declaration in Data.Math:\n{math_ir}"
+    );
+    let main_ir = &per_mod["Main"];
+    assert!(main_ir.contains("define i64 @\"Main.main\""));
+    assert!(main_ir.contains("define i32 @main()"));
+    assert!(main_ir.contains("declare i64 @\"Data.Math.add\"(i64 %a, i64 %b)"));
+    assert!(
+        main_ir.contains("@cinch.tail.argv = thread_local global [8 x i64] zeroinitializer"),
+        "expected promoted external thread_local definition in Main:\n{main_ir}"
+    );
+
+    let dir = TempDir::new("per-mod-write-").unwrap();
+    let written = write_per_module_text(ir, dir.path(), None).unwrap();
+    assert_eq!(written.len(), 2);
+    assert!(dir.path().join("Data.Math.ll").is_file());
+    assert!(dir.path().join("Main.ll").is_file());
 }

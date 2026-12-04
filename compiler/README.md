@@ -44,23 +44,26 @@ final unified context; this does not add implicit floating-point conversions.
 
 Self-hosting builds progress through four isolated stages under `build/bootstrap/stageN/`:
 
-1. **Stage 0 (pinned Rust seed):** built from the revision, patch, and hashes pinned in `pins/stage0.lock.json`. Local edits to `seed/` do not silently alter Stage 0.
-2. **Stage 1 (Cinch built by Stage 0):** compiles the frozen `Cinch.*.cinch` snapshot with Stage 0 and links against the pinned `--release` `cinchruntime`.
-3. **Stage 2 (Cinch built by Stage 1):** compiles the same frozen snapshot using Stage 1 as the sole frontend (`--emit-ir-with-interfaces`), linking with the prebuilt base library object from `pins/library-provider.lock.json` (which provides base library units only, never `Cinch.*`).
-4. **Stage 3 (fixed-point verification):** compiles the frozen snapshot again with Stage 2 and asserts byte-identical LLVM IR, compiled interfaces, and linked executables between Stage 2 and Stage 3, followed by a changed-source diagnostic probe.
+1. **Stage 0 (pinned Rust seed):** built from the revision, patch, and hashes pinned in `pins/stage0.lock.json`, loading `seed/prelude/cinch-base.cinchpkg` from disk at runtime (`CINCH_BASE` / sysroot / repo tree). Local edits to `seed/` do not silently alter Stage 0.
+2. **Stage 1 (Cinch built by Stage 0):** compiles the frozen `Cinch.*.cinch` snapshot into per-module LLVM IR (`emit-ir --per-module`) and parallel `.o` files, links against the pinned `--release` `cinchruntime`, and keys its cache on `base_prelude_sha256` as well as compiler sources.
+3. **Stage 2 (Cinch built by Stage 1):** compiles each `Cinch.*.cinch` module in parallel via `--emit-object` (`cinch_bootstrap::module_build`) with decoupled frontend/backend caching, linking with the prebuilt base library object from `pins/library-provider.lock.json` (which provides base library units only, never `Cinch.*`).
+4. **Stage 3 (fixed-point verification):** compiles the frozen snapshot again with Stage 2, asserts byte-identical per-module LLVM IR (`modules.json`), compiled interfaces (`compiler.ll.cpk`), and linked executables between Stage 2 and Stage 3 (failing fast before Clang link on any module divergence), followed by a changed-source diagnostic probe.
 
-Run the ladder via `tooling/bootstrap.sh`:
+Run the ladder via `tooling/bootstrap.sh` (or iterate with `tooling/module-build.sh`):
 
 ```sh
-tooling/bootstrap.sh build --stage 0   # build pinned Rust seed
-tooling/bootstrap.sh build --stage 1   # build Stage 1 Cinch compiler
-tooling/bootstrap.sh build --stage 2   # build Stage 2 with Stage 1
-tooling/bootstrap.sh smoke --stage 1   # run positive + refusal smoke programs
-tooling/bootstrap.sh check             # build Stage 3, verify fixed point and changed-source probe
-tooling/bootstrap.sh status            # print current stage build status
+tooling/bootstrap.sh build --stage 0         # build pinned Rust seed
+tooling/bootstrap.sh build --stage 1         # build Stage 1 Cinch compiler
+tooling/bootstrap.sh build --stage 2         # build Stage 2 with Stage 1
+tooling/bootstrap.sh smoke --stage 1         # run positive + refusal smoke programs
+tooling/bootstrap.sh check                   # full cold Stage 0 -> 3 fixed-point verification
+tooling/bootstrap.sh --seed-stage3 auto check  # fast lane check using cached N-1 Stage 3 seed
+tooling/bootstrap.sh status                  # print current stage build & shared cache status
+tooling/bootstrap.sh cache gc                # prune old entries from CINCH_SHARED_CACHE
+tooling/module-build.sh [--fixpoint]         # fast incremental per-module compiler build
 ```
 
-Each invocation freezes its compiler source snapshot up front so concurrent edits cannot mix versions mid-chain. Missing base-library specialization variants are reported in `requested-roots.json`.
+Each invocation freezes its compiler source snapshot up front so concurrent edits cannot mix versions mid-chain. Missing base-library or module specialization variants are reported in `requested-roots.json` / `discovered-roots.json` and can be merged via `tooling/bootstrap.sh add-roots` (see [`tooling/README.md`](../tooling/README.md)).
 
 ## Self-hosted driver CLI modes
 
