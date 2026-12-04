@@ -30250,6 +30250,38 @@ impl Checker {
                     arity,
                 }
             }
+            Core::ClosureIs { closure, fn_id, env_len } => {
+                let cv = self.eval_core(cx, closure, frame)?;
+                let ok = match cv {
+                    Value::Clos { fn_id: got, env, args, .. } => {
+                        got == *fn_id && env.len() + args.len() == *env_len
+                    }
+                    _ => false,
+                };
+                Value::Bool(ok)
+            }
+            Core::ClosureEnv { closure, index, .. } => {
+                let cv = self.eval_core(cx, closure, frame)?;
+                match cv {
+                    Value::Clos { env, args, .. } => {
+                        if *index < env.len() {
+                            env[*index].clone()
+                        } else if *index - env.len() < args.len() {
+                            args[*index - env.len()].clone()
+                        } else {
+                            return Err(Error::plain(format!(
+                                "internal error: closure-env index {} out of bounds",
+                                index
+                            )));
+                        }
+                    }
+                    _ => {
+                        return Err(Error::plain(
+                            "internal error: closure-env applied to a non-closure value",
+                        ))
+                    }
+                }
+            }
             Core::Let(l, _, v, body) => {
                 let val = self.eval_core(cx, v, frame)?;
                 let saved_len = frame.len();

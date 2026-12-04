@@ -438,7 +438,12 @@ fn count_uses(expr: &Core, id: LocalId) -> usize {
         Core::App(f, args) => count_uses(f, id) + args.iter().map(|a| count_uses(a, id)).sum::<usize>(),
         Core::Lam { env, .. } => env.iter().map(|e| count_uses(e, id)).sum(),
         Core::InstDict(_, args, _) => args.iter().map(|a| count_uses(a, id)).sum(),
-        Core::DictProj(e, _, _, _) | Core::Proj(e, _) | Core::Demand(e, _) | Core::BoxGet(e, _) => {
+        Core::DictProj(e, _, _, _)
+        | Core::Proj(e, _)
+        | Core::ClosureIs { closure: e, .. }
+        | Core::ClosureEnv { closure: e, .. }
+        | Core::Demand(e, _)
+        | Core::BoxGet(e, _) => {
             count_uses(e, id)
         }
         Core::LazyInit(l, e) | Core::BoxInit(l, e, _) | Core::RefSet(l, e, _) => {

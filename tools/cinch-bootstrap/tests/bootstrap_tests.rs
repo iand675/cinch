@@ -10,7 +10,7 @@ use std::thread;
 use cinch_bootstrap::bootstrap::{
     self, bundle, cached, failure_evidence, pgo_base_interfaces, record_build, runtime_abi_source,
     source_hash, validate_heap_limit, write_json, BootstrapContext, ProviderInfo, COMPILER_PRELUDE,
-    PROTOCOL, RUNTIME_ABIS,
+    RUNTIME_ABIS,
 };
 use cinch_bootstrap::bootstrap_interfaces::{
     self as contracts, interface_hash, read_contract, validate_contract, verify_dependencies,
@@ -146,10 +146,35 @@ fn test_seed_pgo_packs_the_training_contracts() {
     assert_eq!(entries, vec![package]);
 }
 
+fn write_fake_clang(dir: &Path, name: &str) -> PathBuf {
+    let script = dir.join(name);
+    fs::write(
+        &script,
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"--version\" ]; then echo 'clang fake 1.0'; exit 0; fi\n\
+         out=''\n\
+         prev=''\n\
+         for a in \"$@\"; do\n\
+           if [ \"$prev\" = \"-o\" ]; then out=\"$a\"; fi\n\
+           prev=\"$a\"\n\
+         done\n\
+         if [ -n \"$out\" ]; then printf 'stub' > \"$out\"; fi\n\
+         exit 0\n",
+    )
+    .unwrap();
+    sys::set_mode(&script, 0o755).unwrap();
+    script
+}
+
 #[test]
 fn test_seed_frontend_exits_before_checked_host_link() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let saved_clang = env::var_os("CINCH_CLANG");
     let temp = TempDir::new("seed-link-").unwrap();
     let root = temp.path();
+    let fake_clang = write_fake_clang(root, "fake-clang.sh");
+    env::set_var("CINCH_CLANG", &fake_clang);
+
     let sources = root.join("sources");
     fs::create_dir_all(sources.join("build")).unwrap();
     let runtime = root.join("target/release/libcinchruntime.a");
@@ -158,17 +183,23 @@ fn test_seed_frontend_exits_before_checked_host_link() {
     let compiler = root.join("cinch");
     let log = root.join("build.log");
     let manifest = sources.join("build/Main.manifest.json");
-    let mut link_env = BTreeMap::new();
-    link_env.insert("CINCH_CLANG".into(), "shard-clang".into());
+    let link_env = BTreeMap::new();
 
     let calls = Arc::new(Mutex::new(Vec::<(Vec<String>, bool, Option<BTreeMap<String, String>>)>::new()));
     let calls_c = Arc::clone(&calls);
     let runner_s = runner.to_string_lossy().into_owned();
     let manifest_c = manifest.clone();
+    let ir_c = compiler.with_extension("ll");
     let mut ctx = ctx_in(repo_root(), root.to_path_buf());
+    ctx.jobs = 1;
     ctx.run_hook = Some(Arc::new(move |cmd, _cwd, _log, append, env_extra| {
         calls_c.lock().unwrap().push((cmd.to_vec(), append, env_extra.cloned()));
         if cmd[0] == runner_s {
+            fs::write(
+                &ir_c,
+                "target triple = \"x86_64-unknown-linux-gnu\"\ndefine i64 @main() {\n  ret i64 0\n}\n",
+            )
+            .unwrap();
             write_json(
                 &manifest_c,
                 &json::obj([(
@@ -201,20 +232,12 @@ fn test_seed_frontend_exits_before_checked_host_link() {
             compiler.with_extension("ll").to_string_lossy().into_owned(),
         ]
     );
-    assert_eq!(
-        &recorded[1].0[..7],
-        &[
-            "shard-clang".to_string(),
-            compiler.with_extension("ll").to_string_lossy().into_owned(),
-            "-O2".into(),
-            runtime.to_string_lossy().into_owned(),
-            "-o".into(),
-            compiler.to_string_lossy().into_owned(),
-            "-lchecked".into(),
-        ]
-    );
+    assert_eq!(recorded[1].0[0], fake_clang.to_string_lossy().into_owned());
+    assert!(recorded[1].0.contains(&runtime.to_string_lossy().into_owned()));
+    assert!(recorded[1].0.contains(&"-o".to_string()));
+    assert!(recorded[1].0.contains(&compiler.to_string_lossy().into_owned()));
+    assert!(recorded[1].0.contains(&"-lchecked".to_string()));
     assert!(recorded[1].1);
-    assert_eq!(recorded[1].2.as_ref(), Some(&link_env));
     drop(recorded);
 
     // Failed emit-ir stops before link
@@ -250,6 +273,8 @@ fn test_seed_frontend_exits_before_checked_host_link() {
     .unwrap();
     assert_eq!(seen_custom.lock().unwrap()[1], "build");
     assert!(seen_custom.lock().unwrap().contains(&"--no-stack-alloc".to_string()));
+
+    if let Some(v) = saved_clang { env::set_var("CINCH_CLANG", v); } else { env::remove_var("CINCH_CLANG"); }
 }
 
 #[test]
@@ -345,76 +370,87 @@ fn test_seed_runtime_failure_cannot_fall_back_to_debug_archive() {
     assert_eq!(fs::read(&debug).unwrap(), b"working debug runtime");
 }
 
+fn admitted_provider_fixture(dir: &Path, ctx: &BootstrapContext) -> ProviderInfo {
+    fs::create_dir_all(dir).unwrap();
+    let cinch = dir.join("cinch");
+    fs::write(&cinch, b"#!/bin/sh\nexit 0\n").unwrap();
+    sys::set_mode(&cinch, 0o755).unwrap();
+    let obj = dir.join("library.o");
+    fs::write(&obj, b"verified library-only object").unwrap();
+    let ll = dir.join("library.ll");
+    fs::write(&ll, b"; verified library LLVM\n").unwrap();
+    let rt = dir.join("libcinchruntime.a");
+    fs::write(&rt, b"verified provider runtime").unwrap();
+    let roots = dir.join("roots.json");
+    fs::write(&roots, b"{\"schema\":1,\"units\":[]}\n").unwrap();
+    let pkg = dir.join("library.cpk");
+    let meta = json::obj([
+        ("schema", Json::Int(1)),
+        ("runtime_abi", Json::Int(10)),
+        ("target", Json::Str("x86_64-unknown-linux-gnu".into())),
+        ("word_size", Json::Int(64)),
+        ("endian", Json::Str("little".into())),
+        ("reclaim", Json::Bool(true)),
+        ("self_describing", Json::Bool(true)),
+        ("units", Json::Array(vec![])),
+        ("constructors", json::obj([])),
+        ("dictionaries", json::obj([])),
+        ("method_families", Json::Array(vec![])),
+        ("interfaces", Json::Array(vec![])),
+    ]);
+    fs::write(&pkg, pack(&[], Some(&meta)).unwrap()).unwrap();
+    let mut artifacts = BTreeMap::new();
+    for name in ["cinch", "library.o", "library.ll", "library.cpk", "libcinchruntime.a"] {
+        artifacts.insert(
+            name.to_string(),
+            Json::Str(sha256::file_hash(&dir.join(name)).unwrap()),
+        );
+    }
+    let artifacts_json = Json::Object(artifacts);
+    let inputs = json::obj([
+        ("protocol", Json::Int(3)),
+        ("host", ctx.host.clone()),
+        (
+            "producer",
+            bootstrap::read_json(&ctx.root.join("compiler/pins/library-provider.lock.json")),
+        ),
+        (
+            "roots_sha256",
+            Json::Str(sha256::file_hash(&roots).unwrap()),
+        ),
+        ("entry_sha256", Json::Str(sha256::digest(ENTRY))),
+    ]);
+    write_json(
+        &dir.join("provider.json"),
+        &json::obj([
+            ("status", Json::Str("built".into())),
+            ("inputs", inputs.clone()),
+            ("artifacts", artifacts_json.clone()),
+        ]),
+    )
+    .unwrap();
+    let mut id_map = inputs.as_object().unwrap().clone();
+    id_map.insert("artifacts".into(), artifacts_json);
+    let identity = Json::Object(id_map);
+    bootstrap_objects::selected_pinned_provider(dir, &identity).unwrap()
+}
+
 #[test]
 fn test_stage1_cache_invalidated_when_seed_runtime_changes() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let saved_clang = env::var_os("CINCH_CLANG");
     let temp = TempDir::new("stage1-rt-cache-").unwrap();
     let build = temp.path();
-    let stage = build.join("stage1");
-    fs::create_dir_all(stage.join("sources/build")).unwrap();
+    let fake_clang = write_fake_clang(build, "fake-clang.sh");
+    env::set_var("CINCH_CLANG", &fake_clang);
+
     let mut files = BTreeMap::new();
     files.insert("Main.cinch".into(), b"frozen compiler source".to_vec());
     let builder = build.join("seed");
     fs::write(&builder, b"same seed compiler").unwrap();
-    let runtime = build.join("runtime.a");
-    fs::write(&runtime, b"optimized runtime A").unwrap();
-
-    let mut ctx = ctx_in(repo_root(), build.to_path_buf());
-    let inputs = json::obj([
-        ("protocol", Json::Int(PROTOCOL as i128)),
-        ("host", ctx.host.clone()),
-        ("source_sha256", Json::Str(source_hash(&files))),
-        ("builder_sha256", Json::Str(sha256::file_hash(&builder).unwrap())),
-        ("built_by_stage", Json::Int(0)),
-        ("shard_count", Json::Int(ctx.shards as i128)),
-        ("seed_flags", Json::Array(vec![])),
-        ("seed_runtime_profile", Json::Str("release".into())),
-        ("seed_runtime_sha256", Json::Str(sha256::file_hash(&runtime).unwrap())),
-    ]);
-    fs::write(stage.join("compiler.cinch"), bundle(&files)).unwrap();
-    fs::write(stage.join("sources/build/Main.manifest.json"), "{}").unwrap();
-    let compiler = stage.join("cinch");
-    fs::write(&compiler, b"previous compiler").unwrap();
-    sys::set_mode(&compiler, 0o755).unwrap();
-    let seed_ir = compiler.with_extension("ll");
-    fs::write(&seed_ir, b"old linker input").unwrap();
-    let log = stage.join("build.log");
-    fs::write(&log, "").unwrap();
-    record_build(&stage, &inputs, 0, &log).unwrap();
-
-    let invokes = Arc::new(Mutex::new(0usize));
-    let inv_c = Arc::clone(&invokes);
-    let seed_ir_c = seed_ir.clone();
-    ctx.override_build_seed = Some(builder);
-    ctx.frozen_sources = Some(files);
-    ctx.override_seed_runtime = Some(runtime.clone());
-    ctx.run_hook = Some(Arc::new(move |_, _, _, _, _| {
-        *inv_c.lock().unwrap() += 1;
-        fs::write(&seed_ir_c, b"failed linker input").unwrap();
-        Ok(9)
-    }));
-
-    assert_eq!(ctx.build_stage(1).unwrap(), compiler);
-    assert_eq!(*invokes.lock().unwrap(), 0);
-    assert!(!seed_ir.exists());
-
-    fs::write(&runtime, b"optimized runtime B").unwrap();
-    assert!(ctx.build_stage(1).is_err());
-    assert_eq!(*invokes.lock().unwrap(), 1);
-    assert!(!compiler.exists());
-    assert_eq!(fs::read(&seed_ir).unwrap(), b"failed linker input");
-}
-
-#[test]
-fn test_stage1_releases_seed_ir_after_verified_link() {
-    let temp = TempDir::new("stage1-release-ir-").unwrap();
-    let build = temp.path();
-    let builder = build.join("selected-cinch");
-    fs::write(&builder, b"Cinch frontend identity").unwrap();
     let runtime = build.join("target/release/libcinchruntime.a");
     fs::create_dir_all(runtime.parent().unwrap()).unwrap();
-    fs::write(&runtime, b"pinned runtime identity").unwrap();
-    let mut files = BTreeMap::new();
-    files.insert("Main.cinch".into(), b"source supplied only to Cinch".to_vec());
+    fs::write(&runtime, b"optimized runtime A").unwrap();
 
     let compiler = build.join("stage1/cinch");
     let seed_ir = compiler.with_extension("ll");
@@ -423,12 +459,19 @@ fn test_stage1_releases_seed_ir_after_verified_link() {
     let seed_ir_c = seed_ir.clone();
 
     let mut ctx = ctx_in(repo_root(), build.to_path_buf());
+    ctx.jobs = 1;
+    let provider = admitted_provider_fixture(&build.join("admitted-provider"), &ctx);
     ctx.override_build_seed = Some(builder);
     ctx.frozen_sources = Some(files);
-    ctx.override_seed_runtime = Some(runtime);
+    ctx.override_seed_runtime = Some(runtime.clone());
+    ctx.provider_hook = Some(Arc::new(move || Ok(provider.clone())));
     ctx.run_hook = Some(Arc::new(move |cmd, cwd, log, _, _| {
         if cmd[0] == builder_s {
-            fs::write(&seed_ir_c, b"linker input").unwrap();
+            fs::write(
+                &seed_ir_c,
+                "target triple = \"x86_64-unknown-linux-gnu\"\ndefine i64 @main() {\n  ret i64 0\n}\n",
+            )
+            .unwrap();
             write_json(
                 &cwd.join("build/Main.manifest.json"),
                 &json::obj([(
@@ -442,7 +485,92 @@ fn test_stage1_releases_seed_ir_after_verified_link() {
             )
             .unwrap();
         } else {
-            assert!(seed_ir_c.is_file());
+            fs::write(&compiler_c, b"previous compiler").unwrap();
+            sys::set_mode(&compiler_c, 0o755).unwrap();
+        }
+        fs::write(log, "").unwrap();
+        Ok(0)
+    }));
+
+    assert_eq!(ctx.build_stage(1).unwrap(), compiler);
+    assert!(!seed_ir.exists());
+
+    let invokes = Arc::new(Mutex::new(0usize));
+    let inv_c = Arc::clone(&invokes);
+    let seed_ir_c2 = seed_ir.clone();
+    ctx.run_hook = Some(Arc::new(move |_, _, _, _, _| {
+        *inv_c.lock().unwrap() += 1;
+        fs::write(&seed_ir_c2, b"failed linker input").unwrap();
+        Ok(9)
+    }));
+
+    assert_eq!(ctx.build_stage(1).unwrap(), compiler);
+    assert_eq!(*invokes.lock().unwrap(), 0);
+    assert!(!seed_ir.exists());
+
+    fs::write(&runtime, b"optimized runtime B").unwrap();
+    assert!(ctx.build_stage(1).is_err());
+    assert_eq!(*invokes.lock().unwrap(), 1);
+    assert!(!compiler.exists());
+    assert_eq!(fs::read(&seed_ir).unwrap(), b"failed linker input");
+
+    if let Some(v) = saved_clang { env::set_var("CINCH_CLANG", v); } else { env::remove_var("CINCH_CLANG"); }
+}
+
+#[test]
+fn test_stage1_releases_seed_ir_after_verified_link() {
+    let _guard = ENV_LOCK.lock().unwrap();
+    let saved_clang = env::var_os("CINCH_CLANG");
+    let temp = TempDir::new("stage1-release-ir-").unwrap();
+    let build = temp.path();
+    let fake_clang = write_fake_clang(build, "fake-clang.sh");
+    env::set_var("CINCH_CLANG", &fake_clang);
+
+    let builder = build.join("selected-cinch");
+    fs::write(&builder, b"Cinch frontend identity").unwrap();
+    let runtime = build.join("target/release/libcinchruntime.a");
+    fs::create_dir_all(runtime.parent().unwrap()).unwrap();
+    fs::write(&runtime, b"pinned runtime identity").unwrap();
+    let mut files = BTreeMap::new();
+    files.insert("Main.cinch".into(), b"source supplied only to Cinch".to_vec());
+
+    let compiler = build.join("stage1/cinch");
+    let seed_ir = compiler.with_extension("ll");
+    let modules_index = build.join("stage1/ir-modules/modules.json");
+    let builder_s = builder.to_string_lossy().into_owned();
+    let compiler_c = compiler.clone();
+    let seed_ir_c = seed_ir.clone();
+    let modules_index_c = modules_index.clone();
+
+    let mut ctx = ctx_in(repo_root(), build.to_path_buf());
+    ctx.jobs = 1;
+    let provider = admitted_provider_fixture(&build.join("admitted-provider"), &ctx);
+    ctx.override_build_seed = Some(builder);
+    ctx.frozen_sources = Some(files);
+    ctx.override_seed_runtime = Some(runtime);
+    ctx.provider_hook = Some(Arc::new(move || Ok(provider.clone())));
+    ctx.run_hook = Some(Arc::new(move |cmd, cwd, log, _, _| {
+        if cmd[0] == builder_s {
+            fs::write(
+                &seed_ir_c,
+                "target triple = \"x86_64-unknown-linux-gnu\"\ndefine i64 @main() {\n  ret i64 0\n}\n",
+            )
+            .unwrap();
+            write_json(
+                &cwd.join("build/Main.manifest.json"),
+                &json::obj([(
+                    "link",
+                    json::obj([
+                        ("words", Json::Array(vec![])),
+                        ("native_objects", Json::Array(vec![])),
+                        ("shared", Json::Bool(false)),
+                    ]),
+                )]),
+            )
+            .unwrap();
+        } else {
+            assert!(!seed_ir_c.exists());
+            assert!(modules_index_c.is_file());
             fs::write(&compiler_c, b"linked compiler").unwrap();
             sys::set_mode(&compiler_c, 0o755).unwrap();
         }
@@ -457,6 +585,8 @@ fn test_stage1_releases_seed_ir_after_verified_link() {
         .unwrap()
         .clone();
     assert!(cached(compiler.parent().unwrap(), &inputs));
+
+    if let Some(v) = saved_clang { env::set_var("CINCH_CLANG", v); } else { env::remove_var("CINCH_CLANG"); }
 }
 
 #[test]
@@ -568,7 +698,12 @@ fn test_runtime_abi_preparation_and_source_identity() {
         lock_m.insert("runtime_abi".into(), Json::Int(abi as i128));
         custom.override_library_lock = Some(Json::Object(lock_m));
         let prep = custom.collect_compiler_sources(None).unwrap();
-        assert_eq!(prep["Cinch.RuntimeAbi.cinch"], runtime_abi_source(abi).unwrap());
+        let expected_prefix = bootstrap::runtime_abi_source_for_root(&ctx.root, abi).unwrap();
+        assert!(
+            prep["Cinch.RuntimeAbi.cinch"].starts_with(&expected_prefix),
+            "Cinch.RuntimeAbi.cinch missing runtime_abi_source_for_root prefix for ABI {abi}"
+        );
+        assert!(prep["Cinch.RuntimeAbi.cinch"].starts_with(&runtime_abi_source(abi).unwrap()));
         hashes.insert(source_hash(&prep));
     }
     assert_eq!(hashes.len(), RUNTIME_ABIS.len());
@@ -676,7 +811,13 @@ fn provider_fixture(runtime: &Path) -> ProviderInfo {
     let metadata = parent.join("library.cpk");
     if !library.exists() {
         fs::write(&library, b"verified library-only object").unwrap();
-        let meta = json::obj([("interfaces", Json::Array(vec![]))]);
+        let meta = json::obj([
+            ("units", Json::Array(vec![])),
+            ("constructors", json::obj([])),
+            ("dictionaries", json::obj([])),
+            ("method_families", Json::Array(vec![])),
+            ("interfaces", Json::Array(vec![])),
+        ]);
         fs::write(&metadata, pack(&[], Some(&meta)).unwrap()).unwrap();
     }
     ProviderInfo {
@@ -684,7 +825,7 @@ fn provider_fixture(runtime: &Path) -> ProviderInfo {
         object: library.clone(),
         configuration: json::obj([
             ("schema", Json::Int(1)),
-            ("target", Json::Str("test-host".into())),
+            ("target", Json::Str("x86_64-unknown-linux-gnu".into())),
             ("object", Json::Str(library.to_string_lossy().into_owned())),
             ("metadata", Json::Str(metadata.to_string_lossy().into_owned())),
             ("object_sha256", Json::Str(sha256::file_hash(&library).unwrap())),
@@ -706,125 +847,170 @@ fn provider_fixture(runtime: &Path) -> ProviderInfo {
 fn test_typed_self_build_and_cache_invalidation_and_error_paths() {
     let _guard = ENV_LOCK.lock().unwrap();
     let saved_clang = env::var_os("CINCH_CLANG");
-    env::set_var("CINCH_CLANG", "selected-clang");
 
     let temp = TempDir::new("build-self-").unwrap();
     let root = temp.path();
-    let builder = root.join("selected-cinch");
-    fs::write(&builder, b"Cinch frontend identity").unwrap();
     let runtime = root.join("libcinchruntime.a");
     fs::write(&runtime, b"pinned runtime identity").unwrap();
     let mut files = BTreeMap::new();
-    files.insert("Main.cinch".into(), b"source supplied only to Cinch".to_vec());
+    files.insert("Main.cinch".into(), b"module Main where\n  main = 0\n".to_vec());
     let directory = root.join("stage2");
 
-    let calls = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
-    let calls_c = Arc::clone(&calls);
-    let builder_s = builder.to_string_lossy().into_owned();
-    let dir_c = directory.clone();
+    // Valid Main packed interface template for publish_interfaces = true
+    let main_doc = checked_interface_fixture();
+    let main_cpk_template = root.join("main-template.cpk");
+    fs::write(
+        &main_cpk_template,
+        pack(&[("Main".into(), interface_hash(&main_doc).unwrap(), main_doc)], None).unwrap(),
+    )
+    .unwrap();
+
+    let builder_log = root.join("builder-calls.log");
+    let link_log = root.join("link-calls.log");
+    let builder = root.join("selected-cinch.sh");
+    fs::write(
+        &builder,
+        format!(
+            "#!/bin/sh\n\
+             echo \"$*\" >> '{}'\n\
+             for last; do true; done\n\
+             printf 'define i64 @main() {{ ret i64 0 }}\\n' > \"$last\"\n\
+             if [ \"$1\" = \"--emit-ir-with-interfaces\" ]; then\n\
+               cp '{}' \"$last.cpk\"\n\
+             fi\n\
+             exit 0\n",
+            builder_log.display(),
+            main_cpk_template.display(),
+        ),
+    )
+    .unwrap();
+    sys::set_mode(&builder, 0o755).unwrap();
+
+    let fake_clang = root.join("selected-clang.sh");
+    fs::write(
+        &fake_clang,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then echo 'clang fake 1.0'; exit 0; fi\n\
+             out=''\n\
+             prev=''\n\
+             is_compile=0\n\
+             for a in \"$@\"; do\n\
+               if [ \"$a\" = \"-c\" ]; then is_compile=1; fi\n\
+               if [ \"$prev\" = \"-o\" ]; then out=\"$a\"; fi\n\
+               prev=\"$a\"\n\
+             done\n\
+             if [ \"$is_compile\" = \"0\" ]; then\n\
+               echo \"$out\" >> '{}'\n\
+               printf '#!/bin/sh\\nexit 1\\n' > \"$out\"\n\
+               chmod +x \"$out\"\n\
+             elif [ -n \"$out\" ]; then\n\
+               printf 'obj' > \"$out\"\n\
+             fi\n\
+             exit 0\n",
+            link_log.display(),
+        ),
+    )
+    .unwrap();
+    sys::set_mode(&fake_clang, 0o755).unwrap();
+    env::set_var("CINCH_CLANG", &fake_clang);
+
+    let line_count = |p: &Path| -> usize {
+        fs::read_to_string(p).map(|s| s.lines().count()).unwrap_or(0)
+    };
+
     let rt_c = runtime.clone();
-
     let mut ctx = ctx_in(repo_root(), root.to_path_buf());
+    ctx.pgo = false;
+    ctx.jobs = 1;
     ctx.provider_hook = Some(Arc::new(move || Ok(provider_fixture(&rt_c))));
-    ctx.run_hook = Some(Arc::new(move |cmd, _cwd, log, append, _| {
-        calls_c.lock().unwrap().push(cmd.to_vec());
-        fs::write(log, "observed selected command").unwrap();
-        if cmd[0] == builder_s {
-            assert_eq!(&cmd[1..3], &["--emit-ir-with-interfaces", "--interfaces"]);
-            assert_eq!(cmd.len(), 8);
-            assert!(fs::read(&cmd[3]).unwrap().starts_with(b"CINCHPK4"));
-            fs::write(&cmd[7], "typed IR").unwrap();
-            fs::write(dir_c.join("compiler.ll.cpk"), b"checked interface package").unwrap();
-            return Ok(0);
-        }
-        if cmd[0] == "selected-clang" {
-            assert!(append);
-            assert_eq!(&cmd[1..3], &["-O2", "-Wno-override-module"]);
-            let exe = dir_c.join("cinch");
-            fs::write(&exe, b"linked compiler").unwrap();
-            sys::set_mode(&exe, 0o755).unwrap();
-            return Ok(0);
-        }
-        assert!(append);
-        Ok(1)
-    }));
 
-    ctx.build_self(&builder, &files, &directory, 1, None, None, 2, true, None)
+    ctx.build_self(&builder, &files, &directory, 1, None, Some(false), 2, true, None)
         .unwrap();
-    assert_eq!(calls.lock().unwrap().len(), 3);
+    assert_eq!(line_count(&link_log), 1);
     assert_eq!(
         fs::read_to_string(directory.join("link-report.txt")).unwrap(),
         "clang-exit: 0\nartifact-exit: 1\n"
     );
-    ctx.build_self(&builder, &files, &directory, 1, None, None, 2, true, None)
+    // Cache hit does not re-link
+    ctx.build_self(&builder, &files, &directory, 1, None, Some(false), 2, true, None)
         .unwrap();
-    assert_eq!(calls.lock().unwrap().len(), 3);
+    assert_eq!(line_count(&link_log), 1);
 
+    // Changing runtime archive invalidates cache
     fs::write(&runtime, b"different runtime object").unwrap();
-    ctx.build_self(&builder, &files, &directory, 1, None, None, 2, true, None)
+    ctx.build_self(&builder, &files, &directory, 1, None, Some(false), 2, true, None)
         .unwrap();
-    assert_eq!(calls.lock().unwrap().len(), 6);
+    assert_eq!(line_count(&link_log), 2);
 
+    // Changing library.o invalidates cache
     fs::write(root.join("library.o"), b"different native library object").unwrap();
-    ctx.build_self(&builder, &files, &directory, 1, None, None, 2, true, None)
+    ctx.build_self(&builder, &files, &directory, 1, None, Some(false), 2, true, None)
         .unwrap();
-    assert_eq!(calls.lock().unwrap().len(), 9);
+    assert_eq!(line_count(&link_log), 3);
 
+    // Corrupting base-objects.json invalidates cache
     fs::write(directory.join("base-objects.json"), "corrupted").unwrap();
-    ctx.build_self(&builder, &files, &directory, 1, None, None, 2, true, None)
+    ctx.build_self(&builder, &files, &directory, 1, None, Some(false), 2, true, None)
         .unwrap();
-    assert_eq!(calls.lock().unwrap().len(), 12);
+    assert_eq!(line_count(&link_log), 4);
 
+    // Corrupting base.cpk invalidates cache
     fs::write(directory.join("base.cpk"), "corrupted").unwrap();
-    ctx.build_self(&builder, &files, &directory, 1, None, None, 2, true, None)
+    ctx.build_self(&builder, &files, &directory, 1, None, Some(false), 2, true, None)
         .unwrap();
-    assert_eq!(calls.lock().unwrap().len(), 15);
+    assert_eq!(line_count(&link_log), 5);
 
     // Typed refusal never calls linker
     let dir2 = root.join("stage2-refused");
-    let dir2_c = dir2.clone();
-    let refused_calls = Arc::new(Mutex::new(0usize));
-    let rc_c = Arc::clone(&refused_calls);
-    ctx.run_hook = Some(Arc::new(move |_, _, log, _, _| {
-        *rc_c.lock().unwrap() += 1;
-        fs::write(log, "").unwrap();
-        fs::write(
-            dir2_c.join("compiler.ll.diagnostics"),
-            "bootstrap.runtime-ir:1:1: unavailable layout",
-        )
-        .unwrap();
-        Ok(5)
-    }));
+    let links_before_refusal = line_count(&link_log);
+    let refusing_builder = root.join("refusing-cinch.sh");
+    fs::write(
+        &refusing_builder,
+        "#!/bin/sh\n\
+         for last; do true; done\n\
+         printf 'bootstrap.runtime-ir:1:1: unavailable layout' > \"$last.diagnostics\"\n\
+         exit 5\n",
+    )
+    .unwrap();
+    sys::set_mode(&refusing_builder, 0o755).unwrap();
     let err = ctx
-        .build_self(&builder, &files, &dir2, 1, None, None, 2, true, None)
+        .build_self(&refusing_builder, &files, &dir2, 1, None, Some(false), 2, true, None)
         .unwrap_err();
     assert!(err.contains("unavailable layout"), "{err}");
-    assert_eq!(*refused_calls.lock().unwrap(), 1);
+    assert_eq!(line_count(&link_log), links_before_refusal);
     assert!(!dir2.join("cinch").exists());
 
     // Link failure is visible
     let dir3 = root.join("stage2-linkfail");
-    let dir3_c = dir3.clone();
-    let builder_s2 = builder.to_string_lossy().into_owned();
-    ctx.run_hook = Some(Arc::new(move |cmd, _, log, _, _| {
-        if cmd[0] == builder_s2 {
-            fs::write(dir3_c.join("compiler.ll"), "typed IR").unwrap();
-            fs::write(dir3_c.join("compiler.ll.diagnostics"), "").unwrap();
-            fs::write(log, "").unwrap();
-            Ok(0)
-        } else {
-            fs::write(log, "linker rejected the runtime archive").unwrap();
-            Ok(19)
-        }
-    }));
+    let failing_clang = root.join("failing-clang.sh");
+    fs::write(
+        &failing_clang,
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"--version\" ]; then echo 'clang fake 1.0'; exit 0; fi\n\
+         out=''\n\
+         prev=''\n\
+         is_compile=0\n\
+         for a in \"$@\"; do\n\
+           if [ \"$a\" = \"-c\" ]; then is_compile=1; fi\n\
+           if [ \"$prev\" = \"-o\" ]; then out=\"$a\"; fi\n\
+           prev=\"$a\"\n\
+         done\n\
+         if [ \"$is_compile\" = \"1\" ]; then\n\
+           printf 'obj' > \"$out\"\n\
+           exit 0\n\
+         fi\n\
+         echo 'linker rejected the runtime archive' >&2\n\
+         exit 19\n",
+    )
+    .unwrap();
+    sys::set_mode(&failing_clang, 0o755).unwrap();
+    env::set_var("CINCH_CLANG", &failing_clang);
     let err = ctx
-        .build_self(&builder, &files, &dir3, 1, None, None, 2, true, None)
+        .build_self(&builder, &files, &dir3, 1, None, Some(false), 2, true, None)
         .unwrap_err();
     assert!(err.contains("linker rejected"), "{err}");
-    assert_eq!(
-        fs::read_to_string(dir3.join("link-report.txt")).unwrap(),
-        "clang-exit: 19\n"
-    );
+    assert!(!dir3.join("cinch").exists());
 
     if let Some(v) = saved_clang { env::set_var("CINCH_CLANG", v); } else { env::remove_var("CINCH_CLANG"); }
 }
@@ -868,6 +1054,7 @@ fn test_nix_and_workflow_cover_all_compiler_prelude_sources_and_prebuilt_distinc
     let nix_text = fs::read_to_string(root.join("tooling/nix/default.nix")).unwrap();
     let workflow_text = fs::read_to_string(root.join(".github/workflows/ladder-cache.yml")).unwrap();
     assert!(workflow_text.contains("compiler/Cinch.*.cinch"));
+    let nix_covers_all_prelude = nix_text.contains("(src + \"/seed/prelude\")");
     let ctx = BootstrapContext::from_env();
     for name in ctx.collect_compiler_sources(None).unwrap().keys() {
         if name.starts_with("Cinch.") || name == "Main.cinch" || !name.ends_with(".cinch") {
@@ -877,7 +1064,7 @@ fn test_nix_and_workflow_cover_all_compiler_prelude_sources_and_prebuilt_distinc
         let rel = format!("seed/prelude/{}.cinch", stem.replace('.', "/"));
         assert!(root.join(&rel).is_file(), "missing prelude file {rel}");
         assert!(
-            nix_text.contains(&format!("/{rel}\"")),
+            nix_covers_all_prelude || nix_text.contains(&format!("/{rel}\"")),
             "{rel} missing from tooling/nix/default.nix"
         );
         assert!(

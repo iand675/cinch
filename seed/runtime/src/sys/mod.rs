@@ -154,10 +154,11 @@ pub(crate) const EWOULDBLOCK: i64 = back::EWOULDBLOCK;
 pub(crate) const EINPROGRESS: i64 = back::EINPROGRESS;
 
 #[repr(C)]
-struct PollFd {
-    fd: i32,
-    events: i16,
-    revents: i16,
+#[derive(Copy, Clone)]
+pub(crate) struct PollFd {
+    pub fd: i32,
+    pub events: i16,
+    pub revents: i16,
 }
 
 /// One nonblocking, close-on-exec TCP socket, owned by the caller.
@@ -523,9 +524,6 @@ pub(crate) fn sysctl_flag_nul(name_nul: &[u8]) -> bool {
 pub(crate) fn getauxval(kind: usize) -> usize {
     back::getauxval(kind)
 }
-
-#[cfg(target_os = "linux")]
-pub(crate) use back::PollFd;
 
 #[cfg(target_os = "linux")]
 pub(crate) fn inotify_init_nonblock() -> (i64, i64) {

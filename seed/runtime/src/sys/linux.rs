@@ -90,7 +90,6 @@ mod nr {
     pub(super) const INOTIFY_ADD_WATCH: i64 = 254;
     pub(super) const INOTIFY_RM_WATCH: i64 = 255;
     pub(super) const OPENAT: i64 = 257;
-    pub(super) const PPOLL: i64 = 271;
     pub(super) const PIPE2: i64 = 293;
     pub(super) const INOTIFY_INIT1: i64 = 294;
 }
@@ -121,7 +120,6 @@ mod nr {
     pub(super) const RECVFROM: i64 = 207;
     pub(super) const SETSOCKOPT: i64 = 208;
     pub(super) const GETSOCKOPT: i64 = 209;
-    pub(super) const PPOLL: i64 = 73;
     pub(super) const MUNMAP: i64 = 215;
     pub(super) const MMAP: i64 = 222;
     pub(super) const MPROTECT: i64 = 226;
@@ -642,15 +640,6 @@ pub(crate) fn getauxval(kind: usize) -> usize {
 /// `O_NONBLOCK` on Linux (`x86_64`, `aarch64`, `x86`).
 const O_NONBLOCK: i32 = 0o0004000;
 
-/// Kernel `struct pollfd`.
-#[repr(C)]
-#[derive(Copy, Clone)]
-pub(crate) struct PollFd {
-    pub fd: i32,
-    pub events: i16,
-    pub revents: i16,
-}
-
 /// Kernel `struct timespec` for `ppoll`.
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -700,7 +689,7 @@ pub(crate) fn pipe_nonblock() -> Result<(i64, i64), i64> {
 }
 
 /// Wait on `fds` with an optional millisecond timeout (`None` = wait forever).
-pub(crate) fn ppoll_fds(fds: &mut [PollFd], timeout_ms: Option<u64>) -> (i64, i64) {
+pub(crate) fn ppoll_fds(fds: &mut [super::PollFd], timeout_ms: Option<u64>) -> (i64, i64) {
     let ts = timeout_ms.map(|ms| Timespec {
         tv_sec: (ms / 1000) as isize,
         tv_nsec: ((ms % 1000) * 1_000_000) as isize,

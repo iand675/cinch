@@ -376,12 +376,23 @@ function generate(ifaces, compiler) {
   writeFileSync(SEARCH_INDEX, asciiJson({ schema: 2, package: 'cinch/stdlib', moduleCount: entries.length, typeLinks, entries: searchEntries }) + '\n');
   const widget = `<form class="doc-hoogle-box" action="${SEARCH_URL}" method="get" role="search">\n<label for="lib-index-search">Search by symbol name or type signature</label>\n<div class="doc-hoogle-row">\n<input id="lib-index-search" name="q" type="search" placeholder="e.g. (a -> b) -> List a -> List b, Result e a -> Option a, or +Data.Map" autocomplete="off" />\n<button type="submit">Search API</button>\n</div>\n<div class="doc-hoogle-chips">\n<a href="${SEARCH_URL}?q=%28a+-%3E+b%29+-%3E+List+a+-%3E+List+b">(a -&gt; b) -&gt; List a -&gt; List b</a>\n<a href="${SEARCH_URL}?q=Result+e+a+-%3E+Option+a">Result e a -&gt; Option a</a>\n<a href="${SEARCH_URL}?q=Ord+a+%3D%3E+List+a+-%3E+List+a">Ord a =&gt; List a -&gt; List a</a>\n<a href="${SEARCH_URL}?q=Bytes+-%3E+Result">Bytes -&gt; Result</a>\n<a href="${SEARCH_URL}?q=is%3Aclass">is:class</a>\n</div>\n</form>`;
   const index = ['# Standard library (`cinch/stdlib`)', '', `Standard library API reference extracted from checked \`.cinchif\` compiler interfaces across **${entries.length} modules** and **${searchEntries.length.toLocaleString('en-US')} indexed declarations**. Published under [\`/packages/stdlib/\`](/packages/stdlib/) alongside the [package catalogue](/packages/).`, '', widget, '', '# Using `cinch/stdlib`', '', '- Every module in `cinch/stdlib` resolves directly through the toolchain package manifest (`import Data.Rational`, `import Text.Json`, `import Crypto.Aes`) and checks against its `.cinchif`/`.cpk` interface closure.', '- `Prelude` is implicitly in scope unless a package sets `"prelude": "none"` or names a custom prelude in `.cinchpkg`. Compiler-installed special forms live in [compiler vocabulary](../reference/20-compiler-vocabulary.md).', '- Inspect the resolved target surface with `cinch pkg info cinch/stdlib`, or link precompiled package objects via `cinch emit-object` and `--package-object` (see [packages, manifests, and the registry](../reference/29-package-management.md)).', '', '# Module directory', ''];
-  for (const group of ['Prelude', 'Algebra', 'Category', 'Relation', 'Function', 'Crypto', 'Data', 'Text', 'Effect', 'Image', 'Prim']) {
+  for (const group of ['Prelude', 'Algebra', 'Category', 'Relation', 'Function', 'Consensus', 'Crypto', 'Data', 'Text', 'Effect', 'Engine', 'Image', 'Net', 'Store', 'Stream', 'Prim']) {
     const subset = entries.filter((entry) => entry.module.split('.')[0] === group);
     if (!subset.length) continue;
     index.push(`## ${group}`, '', '| Module | Exports | Purpose |', '| --- | --- | --- |');
     for (const entry of subset) index.push(`| [${entry.module}](${entry.module}.md) | ${entry.types + entry.values + entry.public_methods} | ${markdown_text(describe(entry.module))} |`);
     index.push('');
+  }
+  const activeNames = new Set(entries.map((entry) => entry.module));
+  for (const file of readdirSync(OUTPUT)) {
+    if (file.endsWith('.md') && file !== '00-index.md' && !activeNames.has(file.slice(0, -3))) {
+      rmSync(path.join(OUTPUT, file));
+    }
+  }
+  for (const file of readdirSync(downloads)) {
+    if (file.endsWith('.cinch') && !activeNames.has(file.slice(0, -6))) {
+      rmSync(path.join(downloads, file));
+    }
   }
   index.push('# Regeneration and verification', '', 'Every module page is generated from checked `.cinchif` interfaces and source comments, with clickable type links, cross-module instance indices, and line-numbered source views. Regenerate after changing `seed/prelude/` with `node website/scripts/generate-library-reference.mjs --compiler /path/to/cinch` and check for drift with `--check`.', '');
   writeFileSync(path.join(OUTPUT, '00-index.md'), index.join('\n'));

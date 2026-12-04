@@ -151,8 +151,19 @@ fn test_named_variant_limit_keeps_its_actual_emission_phase() {
 
 #[test]
 fn test_builder_uses_fresh_embedded_producer_without_source_shadow() {
+    use std::process::Command;
     use std::sync::{Arc, Mutex};
     let mut f = Fixture::new();
+    let real_root = sys::find_repo_root();
+    let host_triple = String::from_utf8(
+        Command::new("rustc").arg("-vV").output().unwrap().stdout,
+    )
+    .unwrap()
+    .lines()
+    .find_map(|line| line.strip_prefix("host: ").map(str::to_owned))
+    .expect("rustc -vV host triple");
+    set(&mut f.metadata, "target", text(&host_triple));
+    f.ctx.host = BootstrapContext::from_env().host;
     let output = f.directory.join("new-artifact");
     let cargo = f.directory.join("cargo");
     let commands = Arc::new(Mutex::new(Vec::new()));
@@ -160,10 +171,22 @@ fn test_builder_uses_fresh_embedded_producer_without_source_shadow() {
     let metadata = f.metadata.clone();
     let rows = f.package();
     let built_output = output.clone();
-    f.ctx.override_seed_sources = Some(BTreeMap::from([
-        ("compiler/src/driver.rs".into(), b"embedded producer source".to_vec()),
-        ("compiler/runtime/src/lib.rs".into(), b"runtime source".to_vec()),
-    ]));
+    let mut seed_sources = BTreeMap::from([(
+        "compiler/src/driver.rs".into(),
+        b"embedded producer source".to_vec(),
+    )]);
+    let rt_root = real_root.join("seed/runtime");
+    for path in sys::walk_files(&rt_root.join("src")).unwrap() {
+        let rel = path.strip_prefix(&rt_root).unwrap().to_string_lossy().replace('\\', "/");
+        seed_sources.insert(format!("compiler/runtime/{rel}"), fs::read(&path).unwrap());
+    }
+    for name in ["Cargo.toml", "Cargo.lock", "build.rs", "abi_source_manifest.rs"] {
+        let p = rt_root.join(name);
+        if p.is_file() {
+            seed_sources.insert(format!("compiler/runtime/{name}"), fs::read(&p).unwrap());
+        }
+    }
+    f.ctx.override_seed_sources = Some(seed_sources);
     f.ctx.run_hook = Some(Arc::new(move |command, _cwd, log, _append, env| {
         assert_eq!(env.unwrap().get("RUST_MIN_STACK").map(String::as_str), Some("67108864"));
         captured.lock().unwrap().push(command.to_vec());
@@ -189,7 +212,7 @@ fn test_builder_uses_fresh_embedded_producer_without_source_shadow() {
     }));
     let receipt = cinch_bootstrap::base_artifact::build(&f.ctx, &output, &cargo).unwrap();
     let provider = bootstrap_objects::artifact_provider(&f.ctx, &receipt).unwrap();
-    assert_eq!(commands.lock().unwrap().len(), 3);
+    assert_eq!(commands.lock().unwrap().len(), 2);
     assert_eq!(provider.identity.get("producer").unwrap().get_str("mode"), Some("fresh-embedded"));
     assert_eq!(provider.interface_package, output.join("library.cpk"));
     assert_eq!(fs::read(output.join("base/Data/String.cinch")).unwrap(), fs::read(f.ctx.root.join("seed/prelude/Data/String.cinch")).unwrap());
@@ -250,11 +273,20 @@ fn test_default_provider_and_stage3_selection_remain_explicit() {
     // A normal pinned epoch is still selectable without opting into an explicit receipt.
     let receipt_path = f.ctx.build.join("stage3/stage.json");
     let mut receipt = bootstrap::read_json(&receipt_path);
-    let identity = json::obj([
+    let pinned_inputs = json::obj([
+        ("protocol", Json::Int(3)),
+        ("host", f.ctx.host.clone()),
         ("producer", bootstrap::read_json(&f.ctx.root.join("compiler/pins/library-provider.lock.json"))),
         ("roots_sha256", text(sha256::file_hash(&f.ctx.root.join("compiler/pins/library-object-roots.json")).unwrap())),
-        ("artifacts", f.receipt.get("artifacts").unwrap().clone()),
+        ("entry_sha256", text(sha256::digest(bootstrap_objects::ENTRY))),
     ]);
+    let mut identity = pinned_inputs.clone();
+    set(&mut identity, "artifacts", f.receipt.get("artifacts").unwrap().clone());
+    bootstrap::write_json(&f.directory.join("provider.json"), &json::obj([
+        ("status", text("built")),
+        ("inputs", pinned_inputs),
+        ("artifacts", f.receipt.get("artifacts").unwrap().clone()),
+    ])).unwrap();
     set(receipt.as_object_mut().unwrap().get_mut("inputs").unwrap(), "library_provider", identity);
     bootstrap::write_json(&receipt_path, &receipt).unwrap();
     assert!(stage3_artifacts(&f.ctx).is_ok());

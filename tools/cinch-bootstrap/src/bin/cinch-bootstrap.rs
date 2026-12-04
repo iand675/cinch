@@ -360,8 +360,10 @@ fn run_inspect_package(args: &[String]) -> ExitCode {
                     )
                     .map_err(|e| format!("write {name}.cinchif: {e}"))?;
                 }
+                pkg.full_metadata().unwrap_or_else(|_| Json::Object(BTreeMap::new()))
+            } else {
+                pkg.full_metadata()?
             }
-            pkg.full_metadata()?
         };
         Ok(pack_interfaces::canonical(&doc))
     })();

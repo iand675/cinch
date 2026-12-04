@@ -12,7 +12,7 @@ module Cinch.RuntimeIr where
   import Cinch.Object (RuntimeObject, RuntimeUnit, LentContract, object-unit, object-variant, object-dictionary, object-family, object-conditional-unit, object-closed-method-unit, object-specialized-method-unit, object-string-layout, object-lent-fns, object-lent-methods, llvm-object-symbol, llvm-data-bytes)
   import Cinch.UnpackMatch (lower-unpacked-patterns, lower-unpacked-patterns-with-source, needs-unpacked-patterns)
   import Cinch.Ad (lower-ad-program, lower-ad-program-with-source)
-  import Cinch.PartialEval (partial-eval-program, partial-eval-program-with-source)
+  import Cinch.PartialEval (partial-eval-program, partial-eval-program-with-roots, partial-eval-program-with-source, partial-eval-program-with-roots-and-source)
   import Cinch.Core
   import Cinch.Foreign
   import Cinch.SourceEmission
@@ -10788,6 +10788,57 @@ module Cinch.RuntimeIr where
           (count-op False (core-type proxy) sv w5, c)
     other -> unsupported w sp "malformed view-proxy primitive"
 
+  closure-primitive :: List CoreDefinition -> List Local -> Writer -> Span -> UType -> String -> CoreTerm -> (Writer, String)
+  closure-primitive definitions locals w sp ty op args = case args of
+    CArgument _ clo (CArgument _ (CUse _ _ fn-name "value" _) (CArgument _ (CInt _ _ env-text) (CArgumentsEnd _))) | op == "#closure-is" ->
+      case worker-definition fn-name w of
+        Some d -> case definition-context d [] w of
+          Some context ->
+            let all-types = pattern-types (definition-parameters d) in
+            let target-name = specialized-name (d.name) [] in
+            let def-ret-class = (case d.clauses of
+              (CoreClause _ pats body) : _ -> (case proof-stage-arities pats 0 of
+                [_] -> (case word-class context (core-type body) of Some c -> c; None -> 0)
+                other -> 0)
+              [] -> 0) in
+            (case class-vector context all-types of
+              Some param-classes ->
+                let w1 = request-demand (StubDemand target-name param-classes def-ret-class) (demand-worker (d.name) [] w) in
+                (case borrowed-operand definitions locals w1 clo of
+                  (w2, clo-word, clo-drop) ->
+                    let (w3, ptr-reg) = fresh w2 "%clop" in
+                    let w4 = insn5 w3 "  " ptr-reg " = inttoptr i64 " clo-word " to ptr" in
+                    (case load-word w4 ptr-reg "0" of
+                      (w5, code-word) ->
+                        let (w6, want-word) = fresh w5 "%clow" in
+                        let w7 = insn5 w6 "  " want-word " = ptrtoint ptr " (symbol (cat [target-name, ".app"])) " to i64" in
+                        let (w8, eq-code) = fresh w7 "%cloeq" in
+                        let w9 = insn6 w8 "  " eq-code " = icmp eq i64 " code-word ", " want-word in
+                        (case load-word w9 ptr-reg "2" of
+                          (w10, nf-word) ->
+                            let (w11, eq-nf) = fresh w10 "%clonf" in
+                            let w12 = insn6 w11 "  " eq-nf " = icmp eq i64 " nf-word ", " env-text in
+                            let (w13, both) = fresh w12 "%clob" in
+                            let w14 = insn6 w13 "  " both " = and i1 " eq-code ", " eq-nf in
+                            let (w15, res) = fresh w14 "%clor" in
+                            let w16 = insn5 w15 "  " res " = zext i1 " both " to i64" in
+                            (drop-if clo-drop (core-type clo) clo-word w16, res))))
+              None -> unsupported w sp "closure-is target needs known closure parameter classes")
+          None -> unsupported w sp "closure-is target has no monomorphic context"
+        None -> unsupported w sp "closure-is target definition not found"
+    CArgument _ clo (CArgument _ (CInt _ _ slot-text) (CArgumentsEnd _)) | op == "#closure-env" ->
+      if wide-type (w.context) ty then unsupported w sp wide-refusal
+      else if is-value-type (w.context) ty then unsupported w sp val-refusal
+      else case borrowed-operand definitions locals w clo of
+        (w1, clo-word, clo-drop) ->
+          let (w2, ptr-reg) = fresh w1 "%clop" in
+          let w3 = insn5 w2 "  " ptr-reg " = inttoptr i64 " clo-word " to ptr" in
+          (case load-word w3 ptr-reg slot-text of
+            (w4, field-word) ->
+              let w5 = count-op True ty field-word w4 in
+              (drop-if clo-drop (core-type clo) clo-word w5, field-word))
+    other -> unsupported w sp "malformed closure primitive"
+
   float-nonzero-word :: Writer -> Span -> UType -> String -> (Writer, String)
   float-nonzero-word w sp ty value =
     let is-f32 = named (base ty) "F32" in
@@ -10850,6 +10901,7 @@ module Cinch.RuntimeIr where
   primitive definitions locals w sp ty op args =
     if string-starts-with "val-" op then value-primitive definitions locals w sp ty op args
     else if string-starts-with "view-proxy-" op then view-proxy-primitive definitions locals w sp ty op args
+    else if op == "#closure-is" || op == "#closure-env" then closure-primitive definitions locals w sp ty op args
     else case args of
     CArgumentsEnd at | (op == "#unhandled-operation") -> let (ready, dead) = fresh w "afterfault" in
       (line (line (line ready "  call void @cinch_blackhole()") "  unreachable") (dead <> ":"), "poison")
@@ -15598,6 +15650,9 @@ module Cinch.RuntimeIr where
     case emit-runtime-program-for-caps-cached default-tuning header (target-caps-of-wasm wasm32) inlining debug reclaim checked provider empty-unit-ir-cache hash-map-empty of
       Err errors -> Err errors
       Ok (ir, cache, emitted-n, reused-n) -> Ok ir
+  definition-name :: CoreDefinition -> String
+  definition-name d = d.name
+
   emit-runtime-program-for-caps-cached :: CompileTuning -> String -> TargetCaps -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> UnitIrCache -> HashMap String Nat -> Result (List Diagnostic) (String, UnitIrCache, Nat, Nat)
   emit-runtime-program-for-caps-cached tuning header caps inlining debug reclaim checked provider cache dirty-names =
     case emit-runtime-program-for-caps-cached-with-source None tuning header caps inlining debug reclaim checked provider cache dirty-names of
@@ -15619,13 +15674,15 @@ module Cinch.RuntimeIr where
   emit-runtime-program-for-caps-cached-with-source source-request tuning header caps inlining debug reclaim checked provider cache dirty-names =
     let wasm32 = caps.caps-arch == "wasm32" in
     let typed = checked.elaboration in
-    let raw-definitions = elaboration-core typed <> instance-definitions (elaboration-instances typed) in
+    let inst-defs = instance-definitions (elaboration-instances typed) in
+    let raw-definitions = elaboration-core typed <> inst-defs in
     let datas = elaboration-data typed in
     let binding-names = map checked-name (elaboration-bindings typed) in
     let (ad-definitions, ad-source) = lower-ad-program-with-source source-request datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
-    let (definitions, final-source) = partial-eval-program-with-source ad-source datas ad-definitions in
-    let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) final-source in
     let exports = checked-c-exports (elaboration-bindings typed) in
+    let opaque-roots = map definition-name inst-defs <> map (\pair -> case pair of (n, _) -> n) exports in
+    let (definitions, final-source) = partial-eval-program-with-roots-and-source ad-source datas opaque-roots ad-definitions in
+    let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) final-source in
     let roots = foreign-export-roots exports in
     let plan = inline-plan inlining definitions info in
     let concurrent = program-uses-concurrency definitions in
@@ -16145,11 +16202,13 @@ module Cinch.RuntimeIr where
         let caps = target-caps-of-profile profile in
         let wasm32 = caps.caps-arch == "wasm32" in
         let typed = checked.elaboration in
-        let raw-definitions = elaboration-core typed <> instance-definitions (elaboration-instances typed) in
+        let inst-defs = instance-definitions (elaboration-instances typed) in
+        let raw-definitions = elaboration-core typed <> inst-defs in
         let datas = elaboration-data typed in
         let binding-names = map checked-name (elaboration-bindings typed) in
         let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
-        let definitions = partial-eval-program datas ad-definitions in
+        let opaque-roots = map definition-name inst-defs <> map test-core-name tests in
+        let definitions = partial-eval-program-with-roots datas opaque-roots ad-definitions in
         let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
         let roots = test-worker-roots tests in
         let plan = inline-plan inlining definitions info in
@@ -16813,11 +16872,13 @@ module Cinch.RuntimeIr where
         let caps = target-caps-of-profile profile in
         let wasm32 = caps.caps-arch == "wasm32" in
         let typed = checked.elaboration in
-        let raw-definitions = elaboration-core typed <> instance-definitions (elaboration-instances typed) in
+        let inst-defs = instance-definitions (elaboration-instances typed) in
+        let raw-definitions = elaboration-core typed <> inst-defs in
         let datas = elaboration-data typed in
         let binding-names = map checked-name (elaboration-bindings typed) in
         let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
-        let definitions = partial-eval-program datas ad-definitions in
+        let opaque-roots = map definition-name inst-defs <> map bench-core-name benches in
+        let definitions = partial-eval-program-with-roots datas opaque-roots ad-definitions in
         let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
         let roots = bench-worker-roots benches definitions in
         let plan = inline-plan inlining definitions info in
