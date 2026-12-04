@@ -34,6 +34,9 @@ const MAX_LAM_SET: usize = 8;
 const MAX_CTOR_SET: usize = 32;
 /// Maximum closed lambda-set cardinality to devirtualize into a dispatch cascade.
 const MAX_DEVIRT: usize = 4;
+/// Maximum known targets for guarded devirtualization when an open/external
+/// source also flows to the call site (`exhaustive: false`).
+const MAX_GUARDED_DEVIRT: usize = 2;
 /// Maximum fixed-point iterations over the program.
 const MAX_FIXPOINT_ITERS: usize = 24;
 
@@ -47,12 +50,19 @@ struct ClosureTarget {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum LamSet {
     Finite(BTreeSet<ClosureTarget>),
+    /// External/unknown closures may flow here alongside up to `MAX_LAM_SET`
+    /// explicitly observed local targets (enables guarded devirtualization).
+    OpenWith(BTreeSet<ClosureTarget>),
     Unknown,
 }
 
 impl LamSet {
     fn bottom() -> Self {
         LamSet::Finite(BTreeSet::new())
+    }
+
+    fn open_empty() -> Self {
+        LamSet::OpenWith(BTreeSet::new())
     }
 
     fn singleton(t: ClosureTarget) -> Self {
@@ -64,7 +74,7 @@ impl LamSet {
     fn insert(&mut self, t: ClosureTarget) -> bool {
         match self {
             LamSet::Unknown => false,
-            LamSet::Finite(s) => {
+            LamSet::Finite(s) | LamSet::OpenWith(s) => {
                 if s.contains(&t) {
                     return false;
                 }
@@ -96,6 +106,34 @@ impl LamSet {
                     }
                 }
                 a.len() != before
+            }
+            (LamSet::OpenWith(a), LamSet::Finite(b))
+            | (LamSet::OpenWith(a), LamSet::OpenWith(b)) => {
+                let before = a.len();
+                for t in b {
+                    if !a.contains(t) {
+                        if a.len() + 1 > MAX_LAM_SET {
+                            *self = LamSet::Unknown;
+                            return true;
+                        }
+                        a.insert(t.clone());
+                    }
+                }
+                a.len() != before
+            }
+            (LamSet::Finite(a), LamSet::OpenWith(b)) => {
+                let mut merged = std::mem::take(a);
+                for t in b {
+                    if !merged.contains(t) {
+                        if merged.len() + 1 > MAX_LAM_SET {
+                            *self = LamSet::Unknown;
+                            return true;
+                        }
+                        merged.insert(t.clone());
+                    }
+                }
+                *self = LamSet::OpenWith(merged);
+                true
             }
         }
     }
@@ -157,7 +195,7 @@ impl AbsVal {
     }
 
     fn top() -> Self {
-        AbsVal { lams: LamSet::Unknown, ctors: CtorSet::Unknown }
+        AbsVal { lams: LamSet::open_empty(), ctors: CtorSet::Unknown }
     }
 
     fn lam(t: ClosureTarget) -> Self {
@@ -384,28 +422,32 @@ impl Analyzer {
 
     fn seed_boundaries(&mut self, program: &Program) {
         let open_program = program.main.is_none();
+        let private_modules: HashSet<&str> =
+            program.private_modules.iter().map(String::as_str).collect();
         let mut top_units: HashSet<String> = HashSet::new();
         if open_program {
             for f in &program.fns {
-                top_units.insert(f.id.0.clone());
-            }
-        } else {
-            if let Some(m) = &program.main {
-                top_units.insert(m.0.clone());
-            }
-            for inst in &program.instances {
-                for m in &inst.methods {
-                    top_units.insert(m.0.clone());
+                if private_modules.is_empty()
+                    || !crate::core::symbol_in_modules(&f.id.0, &private_modules)
+                {
+                    top_units.insert(f.id.0.clone());
                 }
             }
-            for name in program.foreigns.keys() {
-                top_units.insert(name.clone());
+        } else if let Some(m) = &program.main {
+            top_units.insert(m.0.clone());
+        }
+        for inst in &program.instances {
+            for m in &inst.methods {
+                top_units.insert(m.0.clone());
             }
-            // Any unit whose closure/name is referenced inside a quotation or
-            // retained as a top-level export boundary starts at Top.
-            for f in &program.fns {
-                collect_quoted_units(&f.body, &mut top_units);
-            }
+        }
+        for name in program.foreigns.keys() {
+            top_units.insert(name.clone());
+        }
+        // Any unit whose closure/name is referenced inside a quotation or
+        // retained as a top-level export boundary starts at Top.
+        for f in &program.fns {
+            collect_quoted_units(&f.body, &mut top_units);
         }
         for name in top_units {
             if let Some(info) = self.fns.get(&name) {
@@ -481,7 +523,7 @@ impl Analyzer {
     /// primitive/foreign, mutable cell, dictionary, quotation). Any closure
     /// reachable from `val` may be invoked externally with unknown arguments.
     fn mark_escape(&mut self, val: &AbsVal) {
-        if let LamSet::Finite(targets) = &val.lams {
+        if let LamSet::Finite(targets) | LamSet::OpenWith(targets) = &val.lams {
             let targets: Vec<ClosureTarget> = targets.iter().cloned().collect();
             for t in targets {
                 if self.escaped_lams.insert((t.fn_id.clone(), t.env_len)) {
@@ -520,6 +562,41 @@ impl Analyzer {
                     self.mark_escape(a);
                 }
                 return AbsVal::top();
+            }
+            LamSet::OpenWith(set) => {
+                for a in arg_vals {
+                    self.mark_escape(a);
+                }
+                let mut res = AbsVal::top();
+                for t in set {
+                    if let Some(info) = self.fns.get(&t.fn_id) {
+                        if info.definable && t.env_len <= info.arity {
+                            let ar = info.arity;
+                            let total = t.env_len + arg_vals.len();
+                            if total <= ar {
+                                for (k, a) in arg_vals.iter().enumerate() {
+                                    self.join_local(&t.fn_id, LocalId(t.env_len + k), a);
+                                }
+                                if total == ar {
+                                    let ret = self.get_return(&t.fn_id);
+                                    res.join_from(&ret);
+                                } else {
+                                    res.lams.insert(ClosureTarget {
+                                        fn_id: t.fn_id.clone(),
+                                        env_len: total,
+                                        classes: t.classes.clone(),
+                                    });
+                                }
+                            } else {
+                                let need = ar - t.env_len;
+                                for (k, a) in arg_vals[..need].iter().enumerate() {
+                                    self.join_local(&t.fn_id, LocalId(t.env_len + k), a);
+                                }
+                            }
+                        }
+                    }
+                }
+                return res;
             }
             LamSet::Finite(set) => set.iter().cloned().collect::<Vec<_>>(),
         };
@@ -1134,6 +1211,7 @@ fn build_direct_call(
             closure: Box::new(Core::Var(clo_var)),
             index: j,
             class: info.params[j],
+            borrowed: false,
         });
     }
     all_args.extend(arg_exprs.iter().cloned());
@@ -1143,12 +1221,20 @@ fn build_direct_call(
     )
 }
 
+fn all_distinct_fn_ids(targets: &[ClosureTarget]) -> bool {
+    let mut seen: HashSet<&str> = HashSet::with_capacity(targets.len());
+    targets.iter().all(|t| seen.insert(t.fn_id.as_str()))
+}
+
 struct Plan {
     targets: Vec<ClosureTarget>,
     arg_classes: Vec<Class>,
     /// True if all targets in the closed lambda set matched cleanly (no
     /// fallback to `@__apply` needed on the final arm).
     exhaustive: bool,
+    /// False when all targets in `targets` have distinct `fn_id`s, allowing
+    /// `ClosureIs` to compare only the word-0 `.app` pointer.
+    check_env_len: bool,
 }
 
 fn plan_devirt(
@@ -1157,10 +1243,12 @@ fn plan_devirt(
     hv: &AbsVal,
     argc: usize,
 ) -> Option<Plan> {
-    let LamSet::Finite(set) = &hv.lams else {
-        return None;
+    let (set, exhaustive, cap) = match &hv.lams {
+        LamSet::Finite(set) => (set, true, MAX_DEVIRT),
+        LamSet::OpenWith(set) => (set, false, MAX_GUARDED_DEVIRT),
+        LamSet::Unknown => return None,
     };
-    if set.is_empty() || set.len() > MAX_DEVIRT {
+    if set.is_empty() || set.len() > cap {
         return None;
     }
     let mut targets: Vec<ClosureTarget> = Vec::with_capacity(set.len());
@@ -1204,10 +1292,12 @@ fn plan_devirt(
         }
         targets.push(t.clone());
     }
+    let check_env_len = !all_distinct_fn_ids(&targets);
     Some(Plan {
         targets,
         arg_classes: common_arg_classes?,
-        exhaustive: true,
+        exhaustive,
+        check_env_len,
     })
 }
 
@@ -1216,13 +1306,14 @@ fn collect_plans(
     e: &Core,
     analyzer: &Analyzer,
     main_id: Option<&str>,
+    excluded: &mut HashMap<LocalId, Vec<(String, Option<usize>)>>,
     out: &mut HashMap<usize, Plan>,
 ) {
     match e {
         Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
             // Never emit `ClosureIs` inside a quotation's retained body.
             for h in holes {
-                collect_plans(unit, h, analyzer, main_id, out);
+                collect_plans(unit, h, analyzer, main_id, excluded, out);
             }
             return;
         }
@@ -1236,44 +1327,80 @@ fn collect_plans(
                     | Core::Lam { .. }
             );
             if !direct_head && !args.is_empty() {
-                let hv = analyzer.eval_readonly(unit, head);
+                let mut hv = analyzer.eval_readonly(unit, head);
+                if let (Core::Var(v), LamSet::OpenWith(set)) = (&**head, &mut hv.lams) {
+                    if let Some(ex) = excluded.get(v) {
+                        set.retain(|t| {
+                            !ex.iter().any(|(fid, elen)| {
+                                *fid == t.fn_id && elen.is_none_or(|n| n == t.env_len)
+                            })
+                        });
+                    }
+                }
                 if let Some(plan) = plan_devirt(analyzer, main_id, &hv, args.len()) {
                     out.insert(e as *const Core as usize, plan);
                 }
             }
-            collect_plans(unit, head, analyzer, main_id, out);
+            collect_plans(unit, head, analyzer, main_id, excluded, out);
             for a in args {
-                collect_plans(unit, a, analyzer, main_id, out);
+                collect_plans(unit, a, analyzer, main_id, excluded, out);
             }
             return;
         }
         Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
             for a in env {
-                collect_plans(unit, a, analyzer, main_id, out);
+                collect_plans(unit, a, analyzer, main_id, excluded, out);
             }
         }
-        Core::Let(_, _, v, b) => {
-            collect_plans(unit, v, analyzer, main_id, out);
-            collect_plans(unit, b, analyzer, main_id, out);
+        Core::Let(lhs, _, v, b) => {
+            collect_plans(unit, v, analyzer, main_id, excluded, out);
+            let aliased = match &**v {
+                Core::Var(src) => excluded.get(src).cloned(),
+                _ => None,
+            };
+            if let Some(prev) = aliased {
+                let saved = excluded.insert(*lhs, prev);
+                collect_plans(unit, b, analyzer, main_id, excluded, out);
+                match saved {
+                    Some(old) => { excluded.insert(*lhs, old); }
+                    None => { excluded.remove(lhs); }
+                }
+            } else {
+                collect_plans(unit, b, analyzer, main_id, excluded, out);
+            }
         }
         Core::Join { body, rest, .. } => {
-            collect_plans(unit, body, analyzer, main_id, out);
-            collect_plans(unit, rest, analyzer, main_id, out);
+            collect_plans(unit, body, analyzer, main_id, excluded, out);
+            collect_plans(unit, rest, analyzer, main_id, excluded, out);
         }
         Core::Jump { args, .. } => {
             for a in args {
-                collect_plans(unit, a, analyzer, main_id, out);
+                collect_plans(unit, a, analyzer, main_id, excluded, out);
             }
         }
         Core::If(c, t, f) => {
-            collect_plans(unit, c, analyzer, main_id, out);
-            collect_plans(unit, &t.body, analyzer, main_id, out);
-            collect_plans(unit, &f.body, analyzer, main_id, out);
+            collect_plans(unit, c, analyzer, main_id, excluded, out);
+            collect_plans(unit, &t.body, analyzer, main_id, excluded, out);
+            if let Core::ClosureIs { closure, fn_id, env_len, check_env_len } = &**c {
+                if let Core::Var(v) = &**closure {
+                    let entry = (fn_id.0.clone(), check_env_len.then_some(*env_len));
+                    excluded.entry(*v).or_default().push(entry);
+                    collect_plans(unit, &f.body, analyzer, main_id, excluded, out);
+                    if let Some(list) = excluded.get_mut(v) {
+                        list.pop();
+                        if list.is_empty() {
+                            excluded.remove(v);
+                        }
+                    }
+                    return;
+                }
+            }
+            collect_plans(unit, &f.body, analyzer, main_id, excluded, out);
         }
         Core::Case { scrut, alts } => {
-            collect_plans(unit, scrut, analyzer, main_id, out);
+            collect_plans(unit, scrut, analyzer, main_id, excluded, out);
             for a in alts {
-                collect_plans(unit, &a.body, analyzer, main_id, out);
+                collect_plans(unit, &a.body, analyzer, main_id, excluded, out);
             }
         }
         Core::DictProj(d, ..)
@@ -1288,7 +1415,7 @@ fn collect_plans(
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
         | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => collect_plans(unit, d, analyzer, main_id, out),
+        | Core::Release { body: d, .. } => collect_plans(unit, d, analyzer, main_id, excluded, out),
         _ => {}
     }
 }
@@ -1351,6 +1478,7 @@ fn rewrite_plans(
                             closure: Box::new(Core::Var(clo_var)),
                             fn_id: GlobalId(t.fn_id.clone()),
                             env_len: t.env_len,
+                            check_env_len: plan.check_env_len,
                         };
                         acc = Core::If(
                             Box::new(cond),
@@ -1368,6 +1496,7 @@ fn rewrite_plans(
                             closure: Box::new(Core::Var(clo_var)),
                             fn_id: GlobalId(t.fn_id.clone()),
                             env_len: t.env_len,
+                            check_env_len: plan.check_env_len,
                         };
                         acc = Core::If(
                             Box::new(cond),
@@ -1445,7 +1574,8 @@ pub fn devirtualize(program: &mut Program, next_local: &mut usize) -> usize {
     for f in &program.fns {
         let mut plans = HashMap::new();
         if f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body {
-            collect_plans(&f.id.0, &f.body, &analyzer, main_id, &mut plans);
+            let mut excluded = HashMap::new();
+            collect_plans(&f.id.0, &f.body, &analyzer, main_id, &mut excluded, &mut plans);
         }
         total_planned += plans.len();
         per_fn_plans.push(plans);

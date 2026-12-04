@@ -1330,6 +1330,9 @@ fn cand_of(e: &Core, facts: &Facts) -> Option<Cand> {
             Some(Cand { site: Some(site), blocked: None, bytes })
         }
         Core::Lam { fn_id, env, .. } => {
+            if env.is_empty() {
+                return None;
+            }
             // The closure's size is its three uncounted header words plus
             // the saved ones, which is known even when the unit the closure
             // calls does not exist: the census's `form` column still

@@ -2919,14 +2919,18 @@ pub enum Core {
         closure: Box<Core>,
         fn_id: GlobalId,
         env_len: usize,
+        check_env_len: bool,
     },
     /// Borrowed projection of captured word `index` (block word `3 + index`)
     /// from a `KIND_CLOSURE` block, duplicating it by `class` to return an owned
-    /// value. Same ownership contract as `DictProj` and `Proj`.
+    /// value unless `borrowed` is set (when passed directly to a borrowed
+    /// callee parameter while the closure stays live). Same ownership contract
+    /// as `DictProj` and `Proj`.
     ClosureEnv {
         closure: Box<Core>,
         index: usize,
         class: Class,
+        borrowed: bool,
     },
     /// Instance dictionary construction: call the instance's `mk` unit,
     /// with the class vector of the instance's own type parameters.
@@ -6239,11 +6243,11 @@ fn core_eq(a: &Core, b: &Core) -> bool {
         (Core::DictProj(d1, i1, s1, c1), Core::DictProj(d2, i2, s2, c2)) => {
             i1 == i2 && s1 == s2 && c1 == c2 && core_eq(d1, d2)
         }
-        (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2 }) => {
-            f1 == f2 && n1 == n2 && core_eq(d1, d2)
+        (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1, check_env_len: k1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2, check_env_len: k2 }) => {
+            f1 == f2 && n1 == n2 && k1 == k2 && core_eq(d1, d2)
         }
-        (Core::ClosureEnv { closure: d1, index: i1, class: c1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2 }) => {
-            i1 == i2 && c1 == c2 && core_eq(d1, d2)
+        (Core::ClosureEnv { closure: d1, index: i1, class: c1, borrowed: b1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2, borrowed: b2 }) => {
+            i1 == i2 && c1 == c2 && b1 == b2 && core_eq(d1, d2)
         }
         (Core::Proj(d1, i1), Core::Proj(d2, i2)) => i1 == i2 && core_eq(d1, d2),
         (Core::InstDict(g1, a1, v1), Core::InstDict(g2, a2, v2)) => {
@@ -6695,8 +6699,8 @@ pub(crate) fn rename_core_locals(e: &Core, map: &HashMap<LocalId, LocalId>) -> C
         Core::SyntaxLit(t, scope) => Core::SyntaxLit(t.clone(), scope.clone()),
         Core::StrLit(s) => Core::StrLit(s.clone()),
         Core::DictProj(d, i, s, c) => Core::DictProj(Box::new(rw(d)), *i, s.clone(), *c),
-        Core::ClosureIs { closure, fn_id, env_len } => Core::ClosureIs { closure: Box::new(rw(closure)), fn_id: fn_id.clone(), env_len: *env_len },
-        Core::ClosureEnv { closure, index, class } => Core::ClosureEnv { closure: Box::new(rw(closure)), index: *index, class: *class },
+        Core::ClosureIs { closure, fn_id, env_len, check_env_len } => Core::ClosureIs { closure: Box::new(rw(closure)), fn_id: fn_id.clone(), env_len: *env_len, check_env_len: *check_env_len },
+        Core::ClosureEnv { closure, index, class, borrowed } => Core::ClosureEnv { closure: Box::new(rw(closure)), index: *index, class: *class, borrowed: *borrowed },
         Core::Proj(d, f) => Core::Proj(Box::new(rw(d)), f.clone()),
         Core::Demand(d, c) => Core::Demand(Box::new(rw(d)), *c),
         Core::InstDict(g, args, v) => Core::InstDict(g.clone(), args.iter().map(rw).collect(), v.clone()),
@@ -6893,11 +6897,11 @@ fn instantiate_projected(
             Core::DictProj(d, i, s, c) => {
                 Core::DictProj(Box::new(go(d, holes, binds, ren, next, joins, trace)), *i, s.clone(), *c)
             }
-            Core::ClosureIs { closure, fn_id, env_len } => {
-                Core::ClosureIs { closure: Box::new(go(closure, holes, binds, ren, next, joins, trace)), fn_id: fn_id.clone(), env_len: *env_len }
+            Core::ClosureIs { closure, fn_id, env_len, check_env_len } => {
+                Core::ClosureIs { closure: Box::new(go(closure, holes, binds, ren, next, joins, trace)), fn_id: fn_id.clone(), env_len: *env_len, check_env_len: *check_env_len }
             }
-            Core::ClosureEnv { closure, index, class } => {
-                Core::ClosureEnv { closure: Box::new(go(closure, holes, binds, ren, next, joins, trace)), index: *index, class: *class }
+            Core::ClosureEnv { closure, index, class, borrowed } => {
+                Core::ClosureEnv { closure: Box::new(go(closure, holes, binds, ren, next, joins, trace)), index: *index, class: *class, borrowed: *borrowed }
             }
             Core::Proj(d, f) => Core::Proj(Box::new(go(d, holes, binds, ren, next, joins, trace)), f.clone()),
             Core::Demand(d, c) => Core::Demand(Box::new(go(d, holes, binds, ren, next, joins, trace)), *c),
@@ -7103,11 +7107,11 @@ fn match_pat(
         (Core::Proj(d1, i1), Core::Proj(d2, i2)) => {
             i1 == i2 && match_pat(d1, holes, d2, binds, cb)
         }
-        (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2 }) => {
-            f1 == f2 && n1 == n2 && match_pat(d1, holes, d2, binds, cb)
+        (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1, check_env_len: k1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2, check_env_len: k2 }) => {
+            f1 == f2 && n1 == n2 && k1 == k2 && match_pat(d1, holes, d2, binds, cb)
         }
-        (Core::ClosureEnv { closure: d1, index: i1, class: c1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2 }) => {
-            i1 == i2 && match_class(*c1, *c2, cb) && match_pat(d1, holes, d2, binds, cb)
+        (Core::ClosureEnv { closure: d1, index: i1, class: c1, borrowed: b1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2, borrowed: b2 }) => {
+            i1 == i2 && b1 == b2 && match_class(*c1, *c2, cb) && match_pat(d1, holes, d2, binds, cb)
         }
         (Core::InstDict(g1, a1, v1), Core::InstDict(g2, a2, v2)) => {
             g1 == g2
@@ -9269,11 +9273,11 @@ pub(crate) fn alpha_eq(a: &Core, b: &Core) -> bool {
             (Core::DictProj(d1, i1, s1, c1), Core::DictProj(d2, i2, s2, c2)) => {
                 i1 == i2 && s1 == s2 && c1 == c2 && go(d1, d2, map)
             }
-            (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2 }) => {
-                f1 == f2 && n1 == n2 && go(d1, d2, map)
+            (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1, check_env_len: k1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2, check_env_len: k2 }) => {
+                f1 == f2 && n1 == n2 && k1 == k2 && go(d1, d2, map)
             }
-            (Core::ClosureEnv { closure: d1, index: i1, class: c1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2 }) => {
-                i1 == i2 && c1 == c2 && go(d1, d2, map)
+            (Core::ClosureEnv { closure: d1, index: i1, class: c1, borrowed: b1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2, borrowed: b2 }) => {
+                i1 == i2 && c1 == c2 && b1 == b2 && go(d1, d2, map)
             }
             (Core::Proj(d1, i1), Core::Proj(d2, i2)) => i1 == i2 && go(d1, d2, map),
             (Core::InstDict(g1, a1, v1), Core::InstDict(g2, a2, v2)) => {
@@ -10160,8 +10164,8 @@ fn share_head(e: &Core, h: &mut impl std::hash::Hasher) {
         Core::Global(id, cs) | Core::Ctor(id, cs) => (id, cs).hash(h),
         Core::Prim(op) => op.hash(h),
         Core::DictProj(_, i, site, c) => (i, format!("{site:?}"), c).hash(h),
-        Core::ClosureIs { fn_id, env_len, .. } => (fn_id, env_len).hash(h),
-        Core::ClosureEnv { index, class, .. } => (index, class).hash(h),
+        Core::ClosureIs { fn_id, env_len, check_env_len, .. } => (fn_id, env_len, check_env_len).hash(h),
+        Core::ClosureEnv { index, class, borrowed, .. } => (index, class, borrowed).hash(h),
         Core::Proj(_, field) => format!("{field:?}").hash(h),
         Core::InstDict(id, args, cs) => (id, args.len(), cs).hash(h),
         Core::App(_, args) => args.len().hash(h),
@@ -10393,8 +10397,8 @@ fn share_match(a: &Core, b: &Core, classes: &HashMap<usize, Class>) -> Option<Ha
                 (Core::Global(i1, c1), Core::Global(i2, c2)) | (Core::Ctor(i1, c1), Core::Ctor(i2, c2)) => i1 == i2 && c1 == c2,
                 (Core::Prim(x), Core::Prim(y)) => x == y,
                 (Core::DictProj(d1, i1, s1, c1), Core::DictProj(d2, i2, s2, c2)) => i1 == i2 && s1 == s2 && c1 == c2 && self.go(d1, d2),
-                (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2 }) => f1 == f2 && n1 == n2 && self.go(d1, d2),
-                (Core::ClosureEnv { closure: d1, index: i1, class: c1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2 }) => i1 == i2 && c1 == c2 && self.go(d1, d2),
+                (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1, check_env_len: k1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2, check_env_len: k2 }) => f1 == f2 && n1 == n2 && k1 == k2 && self.go(d1, d2),
+                (Core::ClosureEnv { closure: d1, index: i1, class: c1, borrowed: b1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2, borrowed: b2 }) => i1 == i2 && c1 == c2 && b1 == b2 && self.go(d1, d2),
                 (Core::Proj(d1, f1), Core::Proj(d2, f2)) => f1 == f2 && self.go(d1, d2),
                 (Core::InstDict(i1, a1, c1), Core::InstDict(i2, a2, c2)) => i1 == i2 && c1 == c2 && self.all(a1, a2),
                 (Core::App(h1, a1), Core::App(h2, a2)) => self.go(h1, h2) && self.all(a1, a2),

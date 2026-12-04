@@ -31238,11 +31238,11 @@ impl Checker {
                     arity,
                 }
             }
-            Core::ClosureIs { closure, fn_id, env_len } => {
+            Core::ClosureIs { closure, fn_id, env_len, check_env_len } => {
                 let cv = self.eval_core(cx, closure, frame)?;
                 let ok = match cv {
                     Value::Clos { fn_id: got, env, args, .. } => {
-                        got == *fn_id && env.len() + args.len() == *env_len
+                        got == *fn_id && (!*check_env_len || env.len() + args.len() == *env_len)
                     }
                     _ => false,
                 };

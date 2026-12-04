@@ -247,6 +247,15 @@ module Cinch.Borrow where
       clause-param-bindings rest more (index + 1) next
     other -> acc
 
+  -- Unwrap `#closure-env` over a simple local variable.
+  closure-env-var-id :: CoreTerm -> Option Nat
+  closure-env-var-id term = case term of
+    CForget sp ty inner -> closure-env-var-id inner
+    CCast sp ty inner -> closure-env-var-id inner
+    CPrimitive sp ty op (CArgument _ clo (CArgument _ _ (CArgumentsEnd _))) | same-text op "#closure-env" ->
+      local-var-id clo
+    other -> None
+
   -- Check if an argument expression in a self-tail call is guaranteed borrowed
   -- (never a freshly allocated temporary) so a self-loop can overwrite the
   -- slot without dropping the previous iteration's value.
@@ -255,6 +264,8 @@ module Cinch.Borrow where
     CLocal sp ty id name [] -> has-nat id borrowed-vars
     CForget sp ty inner -> is-safe-loop-arg inner borrowed-vars
     CCast sp ty inner -> is-safe-loop-arg inner borrowed-vars
+    CPrimitive sp ty op (CArgument _ clo (CArgument _ _ (CArgumentsEnd _))) | same-text op "#closure-env" ->
+      (case local-var-id clo of Some id -> has-nat id borrowed-vars; None -> False)
     CUnit sp ty -> True
     CChar sp ty txt -> True
     CSymbol sp ty txt -> True
@@ -326,6 +337,10 @@ module Cinch.Borrow where
     CApply sp ty f x -> analyze-application self arity self-mask modes imported in-tail pids bvars term owned
     CApplyEff sp ty row f x -> analyze-application self arity self-mask modes imported in-tail pids bvars term owned
     CErasedApply sp ty row f x -> analyze-application self arity self-mask modes imported in-tail pids bvars term owned
+    CPrimitive sp ty op (CArgument _ clo rest) | same-text op "#closure-is" || same-text op "#closure-is-fn" || same-text op "#closure-env" ->
+      (case local-var-id clo of
+        Some _ -> owned
+        None -> analyze-term self arity self-mask modes imported False pids bvars clo owned)
     other -> analyze-term-list self arity self-mask modes imported False pids bvars (runtime-term-children term) owned
 
   analyze-alts :: String -> Nat -> List Bool -> HashMap String (List Bool) -> ImportedBorrows -> Bool -> List (Nat, Nat) -> List Nat -> Option Nat -> Bool -> CoreTerm -> List Nat -> List Nat
@@ -391,7 +406,9 @@ module Cinch.Borrow where
       let o1 = (if is-borrowed then
             (case local-var-id arg of
               Some id -> owned
-              None -> analyze-term self arity self-mask modes imported False pids bvars arg owned)
+              None -> case closure-env-var-id arg of
+                Some id -> owned
+                None -> analyze-term self arity self-mask modes imported False pids bvars arg owned)
           else analyze-term self arity self-mask modes imported False pids bvars arg owned) in
       analyze-call-args self arity self-mask modes imported pids bvars rest more o1
     (arg : rest, []) ->

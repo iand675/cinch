@@ -9,7 +9,7 @@ module Cinch.RuntimeIr where
   import Cinch.Promote (PromotedFn, is-promoted-fn-name)
   import Cinch.BodyContract (binding-name, binding-native, binding-function, ForeignBoundary, ForeignParameter, PrimUseContract, PrimitiveFragment, RuntimePrimVariant, InlinePrimitive)
   import Cinch.Total (TotalFunction, TotalTerm, TotalArguments, total-term, total-parameters, total-result, term-node, argument-node, LocalTerm, NumberTerm, PrimitiveTerm, NextArgument, NoArguments)
-  import Cinch.Object (RuntimeObject, RuntimeUnit, LentContract, object-unit, object-variant, object-dictionary, object-family, object-conditional-unit, object-closed-method-unit, object-specialized-method-unit, object-string-layout, object-lent-fns, object-lent-methods, llvm-object-symbol, llvm-data-bytes)
+  import Cinch.Object (RuntimeObject, RuntimeUnit, LentContract, object-unit, object-variant, object-dictionary, object-family, object-conditional-unit, object-closed-method-unit, object-specialized-method-unit, object-string-layout, object-constructor-layout, object-lent-fns, object-lent-methods, llvm-object-symbol, llvm-data-bytes)
   import Cinch.UnpackMatch (lower-unpacked-patterns, lower-unpacked-patterns-with-source, needs-unpacked-patterns)
   import Cinch.Ad (lower-ad-program, lower-ad-program-with-source)
   import Cinch.PartialEval (partial-eval-program, partial-eval-program-with-roots, partial-eval-program-with-source, partial-eval-program-with-roots-and-source)
@@ -572,7 +572,7 @@ module Cinch.RuntimeIr where
         let role = checked-role binding in
         let name = checked-name binding in
         let next-methods = if role == "method" then prepend-binding name binding methods else methods in
-        let next-externals = if role == "external" then hash-map-insert name binding externals else externals in
+        let next-externals = if role == "external" || (role == "constructor" && string-starts-with "i." name) then hash-map-insert name binding externals else externals in
         let next-instances = if role == "instance" || role == "implicit-instance" then hash-map-insert name binding instances else instances in
         case checked-body-binding binding of
           Some body -> let function = binding-function body in
@@ -6662,14 +6662,32 @@ module Cinch.RuntimeIr where
               other -> inline-known-unit definitions locals w (unit.symbol) args)
             None -> inline-known-unit definitions locals w (unit.symbol) args))
     other -> None
+  -- Borrow `#closure-env` on a live borrowed/local closure without dup/drop.
+  borrowed-closure-env-word :: List Local -> Writer -> CoreTerm -> Option (Writer, String)
+  borrowed-closure-env-word locals w term = case term of
+    CForget sp ty inner -> borrowed-closure-env-word locals w inner
+    CCast sp ty inner -> borrowed-closure-env-word locals w inner
+    CPrimitive sp ty op (CArgument _ clo (CArgument _ (CInt _ _ slot-text) (CArgumentsEnd _))) | op == "#closure-env" ->
+      if wide-type (w.context) ty || is-value-type (w.context) ty then None
+      else case borrowed-local-word locals clo of
+        None -> None
+        Some clo-word ->
+          let (w1, ptr-reg) = fresh w "%clop" in
+          let w2 = insn5 w1 "  " ptr-reg " = inttoptr i64 " clo-word " to ptr" in
+          (case load-word w2 ptr-reg slot-text of
+            (w3, field-word) -> Some (w3, field-word))
+    other -> None
+
   -- Borrow local variables and immortal string literals without emitting a
   -- redundant dup/drop pair around borrowing inline operations.
   borrowed-operand :: List CoreDefinition -> List Local -> Writer -> CoreTerm -> (Writer, String, Bool)
   borrowed-operand definitions locals w term = case borrowed-local-word locals term of
     Some word -> (w, word, False)
-    None -> case term of
-      CString _ _ _ -> case expression definitions locals w term of (w1, word) -> (w1, word, False)
-      other -> case expression definitions locals w term of (w1, word) -> (w1, word, True)
+    None -> case borrowed-closure-env-word locals w term of
+      Some (w1, word) -> (w1, word, False)
+      None -> case term of
+        CString _ _ _ -> case expression definitions locals w term of (w1, word) -> (w1, word, False)
+        other -> case expression definitions locals w term of (w1, word) -> (w1, word, True)
   borrowed-operands :: List CoreDefinition -> List Local -> Writer -> List CoreTerm -> (Writer, List (String, Bool))
   borrowed-operands definitions locals w terms = case terms of
     [] -> (w, [])
@@ -7765,11 +7783,14 @@ module Cinch.RuntimeIr where
       True : more -> case borrowed-local-word locals arg of
         Some word -> case eval-borrow-args definitions locals w rest more of
           (done, vals, drops) -> (done, word : vals, drops)
-        None -> case expression definitions locals w arg of
-          (ready, val) -> case eval-borrow-args definitions locals ready rest more of
-            (done, vals, drops) ->
-              let next-drops = if is-immortal-borrow-arg arg then drops else (Discard (core-type arg) val) : drops in
-              (done, val : vals, next-drops)
+        None -> case borrowed-closure-env-word locals w arg of
+          Some (w1, word) -> case eval-borrow-args definitions locals w1 rest more of
+            (done, vals, drops) -> (done, word : vals, drops)
+          None -> case expression definitions locals w arg of
+            (ready, val) -> case eval-borrow-args definitions locals ready rest more of
+              (done, vals, drops) ->
+                let next-drops = if is-immortal-borrow-arg arg then drops else (Discard (core-type arg) val) : drops in
+                (done, val : vals, next-drops)
       False : more -> case expression definitions locals w arg of
         (ready, val) -> case eval-borrow-args definitions locals ready rest more of
           (done, vals, drops) -> (done, val : vals, drops)
@@ -9129,7 +9150,8 @@ module Cinch.RuntimeIr where
           Some d ->
             (case core-data-layout d of
               UniformData ->
-                list-length (core-data-constructors d) < 255
+                not (list-null (core-data-constructors d))
+                && list-length (core-data-constructors d) < 255
                 && all-single-word-types (w.context) (type-arg-list carrier [])
                 && all-ctors-inline-tag (w.context) d (core-data-constructors d)
               other -> False)
@@ -9314,7 +9336,22 @@ module Cinch.RuntimeIr where
                          other -> match-fields-for body-opt fields pointer 0 failed pointed))
                     else (refuse w sp "constructor pattern needs a specialized runtime representation", [])
             None -> (refuse w sp "constructor pattern has no defining runtime declaration", []))
-          None -> (refuse w sp "constructor pattern has no defining runtime declaration", [])
+          None -> (case ((writer-program w).object, external-binding name (writer-program w)) of
+            (Some provider, Some binding) -> (case source-scheme-classes (w.context) (scheme-params (checked-scheme binding)) actuals of
+              Some codes -> (case object-constructor-layout name codes provider of
+                Some (tag, arity, descriptor, escaped) | tag < 16777216 ->
+                  let (loaded, actual) = (case hoisted of
+                        Some t -> (w, t)
+                        None -> constructor-tag-for w ty value) in
+                  let checked = continue-if-cmp loaded "i64" "eq" actual (nat-to-string tag) failed in
+                  if fields-are-dead body-opt fields then (checked, [])
+                  else
+                    let (ready, pointer) = fresh checked "%ptr" in
+                    let pointed = insn5 ready "  " pointer " = inttoptr i64 " value " to ptr" in
+                    match-fields-for body-opt fields pointer 0 failed pointed
+                other -> (refuse w sp "constructor pattern has no defining runtime declaration", []))
+              None -> (refuse w sp "constructor pattern has no defining runtime declaration", []))
+            other -> (refuse w sp "constructor pattern has no defining runtime declaration", []))
       CPInt sp ty text -> if number ty then
         (case immediate-literal (named ty "Nat") text of
           Some imm -> (continue-if-cmp w "i64" "eq" value imm failed, [])
@@ -11758,44 +11795,56 @@ module Cinch.RuntimeIr where
           (count-op False (core-type proxy) sv w5, c)
     other -> unsupported w sp "malformed view-proxy primitive"
 
+  closure-is-impl :: List CoreDefinition -> List Local -> Writer -> Span -> CoreTerm -> String -> Option String -> (Writer, String)
+  closure-is-impl definitions locals w sp clo fn-name env-opt =
+    case worker-definition fn-name w of
+      Some d -> case definition-context d [] w of
+        Some context ->
+          let all-types = pattern-types (definition-parameters d) in
+          let target-name = specialized-name (d.name) [] in
+          let def-ret-class = (case d.clauses of
+            (CoreClause _ pats body) : _ -> (case proof-stage-arities pats 0 of
+              [_] -> (case word-class context (core-type body) of Some c -> c; None -> 0)
+              other -> 0)
+            [] -> 0) in
+          (case class-vector context all-types of
+            Some param-classes ->
+              let w1 = request-demand (StubDemand target-name param-classes def-ret-class) (demand-worker (d.name) [] w) in
+              (case borrowed-operand definitions locals w1 clo of
+                (w2, clo-word, clo-drop) ->
+                  let (w3, ptr-reg) = fresh w2 "%clop" in
+                  let w4 = insn5 w3 "  " ptr-reg " = inttoptr i64 " clo-word " to ptr" in
+                  (case load-word w4 ptr-reg "0" of
+                    (w5, code-word) ->
+                      let (w6, want-word) = fresh w5 "%clow" in
+                      let w7 = insn5 w6 "  " want-word " = ptrtoint ptr " (symbol (cat [target-name, ".app"])) " to i64" in
+                      let (w8, eq-code) = fresh w7 "%cloeq" in
+                      let w9 = insn6 w8 "  " eq-code " = icmp eq i64 " code-word ", " want-word in
+                      (case env-opt of
+                        None ->
+                          let (w10, res) = fresh w9 "%clor" in
+                          let w11 = insn5 w10 "  " res " = zext i1 " eq-code " to i64" in
+                          (drop-if clo-drop (core-type clo) clo-word w11, res)
+                        Some env-text ->
+                          (case load-word w9 ptr-reg "2" of
+                            (w10, nf-word) ->
+                              let (w11, eq-nf) = fresh w10 "%clonf" in
+                              let w12 = insn6 w11 "  " eq-nf " = icmp eq i64 " nf-word ", " env-text in
+                              let (w13, both) = fresh w12 "%clob" in
+                              let w14 = insn6 w13 "  " both " = and i1 " eq-code ", " eq-nf in
+                              let (w15, res) = fresh w14 "%clor" in
+                              let w16 = insn5 w15 "  " res " = zext i1 " both " to i64" in
+                              (drop-if clo-drop (core-type clo) clo-word w16, res)))))
+            None -> unsupported w sp "closure-is target needs known closure parameter classes")
+        None -> unsupported w sp "closure-is target has no monomorphic context"
+      None -> unsupported w sp "closure-is target definition not found"
+
   closure-primitive :: List CoreDefinition -> List Local -> Writer -> Span -> UType -> String -> CoreTerm -> (Writer, String)
   closure-primitive definitions locals w sp ty op args = case args of
     CArgument _ clo (CArgument _ (CUse _ _ fn-name "value" _) (CArgument _ (CInt _ _ env-text) (CArgumentsEnd _))) | op == "#closure-is" ->
-      case worker-definition fn-name w of
-        Some d -> case definition-context d [] w of
-          Some context ->
-            let all-types = pattern-types (definition-parameters d) in
-            let target-name = specialized-name (d.name) [] in
-            let def-ret-class = (case d.clauses of
-              (CoreClause _ pats body) : _ -> (case proof-stage-arities pats 0 of
-                [_] -> (case word-class context (core-type body) of Some c -> c; None -> 0)
-                other -> 0)
-              [] -> 0) in
-            (case class-vector context all-types of
-              Some param-classes ->
-                let w1 = request-demand (StubDemand target-name param-classes def-ret-class) (demand-worker (d.name) [] w) in
-                (case borrowed-operand definitions locals w1 clo of
-                  (w2, clo-word, clo-drop) ->
-                    let (w3, ptr-reg) = fresh w2 "%clop" in
-                    let w4 = insn5 w3 "  " ptr-reg " = inttoptr i64 " clo-word " to ptr" in
-                    (case load-word w4 ptr-reg "0" of
-                      (w5, code-word) ->
-                        let (w6, want-word) = fresh w5 "%clow" in
-                        let w7 = insn5 w6 "  " want-word " = ptrtoint ptr " (symbol (cat [target-name, ".app"])) " to i64" in
-                        let (w8, eq-code) = fresh w7 "%cloeq" in
-                        let w9 = insn6 w8 "  " eq-code " = icmp eq i64 " code-word ", " want-word in
-                        (case load-word w9 ptr-reg "2" of
-                          (w10, nf-word) ->
-                            let (w11, eq-nf) = fresh w10 "%clonf" in
-                            let w12 = insn6 w11 "  " eq-nf " = icmp eq i64 " nf-word ", " env-text in
-                            let (w13, both) = fresh w12 "%clob" in
-                            let w14 = insn6 w13 "  " both " = and i1 " eq-code ", " eq-nf in
-                            let (w15, res) = fresh w14 "%clor" in
-                            let w16 = insn5 w15 "  " res " = zext i1 " both " to i64" in
-                            (drop-if clo-drop (core-type clo) clo-word w16, res))))
-              None -> unsupported w sp "closure-is target needs known closure parameter classes")
-          None -> unsupported w sp "closure-is target has no monomorphic context"
-        None -> unsupported w sp "closure-is target definition not found"
+      closure-is-impl definitions locals w sp clo fn-name (Some env-text)
+    CArgument _ clo (CArgument _ (CUse _ _ fn-name "value" _) (CArgumentsEnd _)) | op == "#closure-is-fn" ->
+      closure-is-impl definitions locals w sp clo fn-name None
     CArgument _ clo (CArgument _ (CInt _ _ slot-text) (CArgumentsEnd _)) | op == "#closure-env" ->
       if wide-type (w.context) ty then unsupported w sp wide-refusal
       else if is-value-type (w.context) ty then unsupported w sp val-refusal
@@ -11871,7 +11920,7 @@ module Cinch.RuntimeIr where
   primitive definitions locals w sp ty op args =
     if string-starts-with "val-" op then value-primitive definitions locals w sp ty op args
     else if string-starts-with "view-proxy-" op then view-proxy-primitive definitions locals w sp ty op args
-    else if op == "#closure-is" || op == "#closure-env" then closure-primitive definitions locals w sp ty op args
+    else if op == "#closure-is" || op == "#closure-is-fn" || op == "#closure-env" then closure-primitive definitions locals w sp ty op args
     else case args of
     CArgumentsEnd at | (op == "#unhandled-operation") -> let (ready, dead) = fresh w "afterfault" in
       (line (line (line ready "  call void @cinch_blackhole()") "  unreachable") (dead <> ":"), "poison")
@@ -15795,7 +15844,7 @@ module Cinch.RuntimeIr where
       -- Between units nothing is in scope, so a later name is the module's.
       [] -> Writer next globals code errors layouts (RuntimeContext datas bounds rigids (WorkerQueue [] keys dictionaries "" serial unit-mode) inlining) blk
       demand : rest ->
-        let emitted-dictionary = dictionaries || (case plain-demand demand of DictionaryDemand name classes -> True; other -> False) in
+        let emitted-dictionary = dictionaries || (case plain-demand demand of DictionaryDemand name classes -> not (is-published-monomorphic-dict datas name classes); other -> False) in
         -- A unit starts its own numbering and names what it lifts by its
         -- demand key, which is what makes the unit unique in the queue.
         let claimed = Writer 0 globals code errors layouts (RuntimeContext datas [] [] (WorkerQueue rest keys emitted-dictionary (llvm-data-bytes (demand-key demand)) serial unit-mode) inlining) "entry" in
@@ -15944,7 +15993,7 @@ module Cinch.RuntimeIr where
   emit-one-demand definitions info plan demand =
     let key = demand-key demand in
     let base-version-count = list-length (info.versions) in
-    let emitted-dict = case plain-demand demand of DictionaryDemand name classes -> True; other -> False in
+    let emitted-dict = case plain-demand demand of DictionaryDemand name classes -> not (is-published-monomorphic-dict info name classes); other -> False in
     let unit-writer = Writer 0 (GlobalOutput (sb-with-capacity 256) hash-map-empty [] (runtime-source-trace info)) (sb-with-capacity 512) [] (LayoutPlan [])
           (RuntimeContext info [] [] (WorkerQueue [] hash-map-empty emitted-dict (llvm-data-bytes key) 0 True) plan) "entry" in
     case dispatch-demand definitions demand unit-writer of
@@ -16840,8 +16889,9 @@ module Cinch.RuntimeIr where
         let result = (case proof-stage-arities patterns 0 of first : second : more -> Some 1; other -> word-class context (core-type body)) in
         case class-vector context types of
           Some params -> case result of
-            -- A library bridge and its object closure are word entries.
-            Some returned -> if wide-code (returned : params) then None else Some (params, returned)
+            -- A library bridge may carry Wide scalars (typed ABI); only value aggregates are excluded here,
+            -- while an object closure still requires word-sized non-wide slots.
+            Some returned -> if val-code (returned : params) then None else Some (params, returned)
             None -> None
           None -> None
   library-class :: Nat -> Json
@@ -16892,13 +16942,15 @@ module Cinch.RuntimeIr where
       index < bytes-len name && bytes-get name index == bytes-get prefix index && library-typed-prefix name (index + 1)
   library-selected-roots :: List (String, List Nat, String) -> List (String, List Nat)
   library-selected-roots roots = case roots of [] -> []; (name, classes, public) : rest -> (name, classes) : (library-selected-roots rest)
-  library-bridge :: String -> String -> List Nat -> Option (String, List Nat, List Bool) -> Writer -> Writer
-  library-bridge public worker params lent-opt w =
+  library-bridge :: String -> String -> List Nat -> Nat -> Option (String, List Nat, List Bool) -> Writer -> Writer
+  library-bridge public worker params result lent-opt w =
+    let ret-llvm = class-llvm result in
     let arguments = value-parameters (list-length params) 0 in
-    let started = line (line w (cat ["define i64 ", llvm-object-symbol public, "(", join (argument-words arguments), ")", worker-open w])) "entry:" in
-    case call started (symbol worker) arguments of
+    let arg-pairs = typed-values (external-param-types params) arguments in
+    let started = line (line w (cat ["define ", ret-llvm, " ", llvm-object-symbol public, "(", join (typed-arguments arg-pairs), ")", worker-open w])) "entry:" in
+    case typed-call started ret-llvm (symbol worker) arg-pairs of
       (called, value) ->
-        let returned = line (insn2 called "  ret i64 " value) "}" in
+        let returned = line (insn4 called "  ret " ret-llvm " " value) "}" in
         let with-lent = (case lent-opt of
           None -> returned
           Some (def-name, classes, modes) ->
@@ -16908,12 +16960,9 @@ module Cinch.RuntimeIr where
               (lcalled, lval) -> line (insn2 lcalled "  ret i64 " lval) "}") in
         let accessor = line (line with-lent (cat ["define i64 ", llvm-object-symbol (cat [public, ".object-closure"]), "()", worker-open w])) "entry:" in
         -- A closure's description covers at most thirteen parameter classes
-        -- (`request-shape`). A root with more is still a root: it can be
-        -- called, and a client that would take it as a value is refused
-        -- when it is compiled (`external-call-unit`), as the same use is in
-        -- a whole program. Its accessor exists because every unit names
-        -- one, and nothing reaches it.
-        if list-length params > 13 then line (line accessor "  unreachable") "}" else
+        -- (`request-shape`). Wide roots or >13 params cannot build a closure;
+        -- their accessor exists for symbol parity and nothing reaches it.
+        if wide-code (result : params) || list-length params > 13 then line (line accessor "  unreachable") "}" else
         case closure (Span 0 0 1 1) worker params [] accessor of
           (ready, closure-value) -> line (insn2 ready "  ret i64 " closure-value) "}"
   library-checked-shape :: List CoreDefinition -> Writer -> String -> List Nat -> Option (List Nat, Nat)
@@ -16941,7 +16990,7 @@ module Cinch.RuntimeIr where
             Some (params, result) ->
               let lent-mask = library-lent-mask w name classes params result in
               let lent-bridge = (case lent-mask of Some modes -> Some (name, classes, modes); None -> None) in
-              let bridged = library-bridge public (specialized-name name classes) params lent-bridge w in
+              let bridged = library-bridge public (specialized-name name classes) params result lent-bridge w in
               case library-bridges definitions rest ((name, classes, public) : seen) bridged of
                 (done, units) -> (done, JArr (library-unit public params result lent-mask) units)
   -- Filter default library roots to exported definitions when every module in
@@ -17237,16 +17286,17 @@ module Cinch.RuntimeIr where
     let plan = inline-plan inlining definitions info in
     let exports = checked-c-exports (elaboration-bindings typed) in
     case library-bridges definitions roots [] (foreign-export-bridges exports (settled-workers-with-plan-tuned tuning plan definitions (selected <> foreign-export-roots exports) info)) of
-      (bridged, units) -> case workers definitions bridged of
-        Writer next globals code [] layouts context blk ->
-          let facts = if artifact then JObjEnd else library-object-facts (Writer next globals (sb-new ()) [] layouts context blk) in
-          let has-vp = program-uses-view-proxies definitions in
-          let ir = assemble-ir-module header (declarations-counting-vp-arch (caps.caps-arch) False True True has-vp) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm "internal ") code "" in
-          let emission = case (source-request, globals.source-trace) of
-                (Some request, Some trace) -> Some (source-emission-finish request trace ir)
-                other -> None in
-          Ok (ir, units, facts, emission)
-        Writer next globals code errors layouts context blk -> Err errors
+      (bridged, base-units) -> case library-dictionary-bridges (elaboration-instances typed) bridged base-units of
+        (dict-bridged, units) -> case workers definitions dict-bridged of
+          Writer next globals code [] layouts context blk ->
+            let facts = if artifact then JObjEnd else library-object-facts (Writer next globals (sb-new ()) [] layouts context blk) in
+            let has-vp = program-uses-view-proxies definitions in
+            let ir = assemble-ir-module header (declarations-counting-vp-arch (caps.caps-arch) False True True has-vp) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm "internal ") code "" in
+            let emission = case (source-request, globals.source-trace) of
+                  (Some request, Some trace) -> Some (source-emission-finish request trace ir)
+                  other -> None in
+            Ok (ir, units, facts, emission)
+          Writer next globals code errors layouts context blk -> Err errors
   emit-runtime-program :: CheckedProgram -> Result (List Diagnostic) String
   emit-runtime-program checked = emit-runtime-program-with-object checked None
   emit-runtime-program-mode :: Bool -> Bool -> CheckedProgram -> Result (List Diagnostic) String
