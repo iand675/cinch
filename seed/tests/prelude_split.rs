@@ -37,7 +37,7 @@
 
 mod common;
 
-use cinch::driver::{prelude_sources, Mode, PRELUDE_FACADE};
+use cinch::driver::{prelude_facade, prelude_sources, Mode};
 use common::source_frontend::{check_source_interfaces, check_sources, run_source};
 use cinch::interface::Iface;
 use std::collections::{BTreeMap, BTreeSet};
@@ -128,8 +128,9 @@ fn home_sources() -> BTreeMap<String, &'static str> {
 /// items plus every name of each re-exported home's export list.
 fn facade_export_names() -> BTreeSet<String> {
     let homes = home_sources();
-    let mut names = export_names(PRELUDE_FACADE);
-    for module in reexported_modules(PRELUDE_FACADE) {
+    let facade = prelude_facade();
+    let mut names = export_names(facade);
+    for module in reexported_modules(facade) {
         if module == "Prelude.Generated" {
             // The generated WIT adapter vocabulary: its names come
             // from the `.wit` adapters beside the entry, and these

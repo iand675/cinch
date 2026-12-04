@@ -30,333 +30,145 @@ pub enum Mode {
     Run,
 }
 
-/// The prelude facade: the curated re-export surface (the prelude
-/// split's implicit base layer). Its fixity table is the base table
-/// every module parses against.
-pub const PRELUDE_FACADE: &str = include_str!("../prelude/Prelude.cinch");
+/// Locate the `cinch-base` prelude directory on disk (the directory containing
+/// `cinch-base.cinchpkg` and the base `.cinch` module tree).
+///
+/// Search order:
+/// 1. `CINCH_BASE` environment variable when set and containing `cinch-base.cinchpkg`.
+/// 2. `CINCH_STDLIB` environment variable when set and containing `cinch-base.cinchpkg`.
+/// 3. Toolchain-adjacent sysroot (`<exe>/../share/cinch/base`, `<exe>/../share/cinch/stdlib`,
+///    `<exe>/base`, `<exe>/stdlib`, `<exe>/../prelude`).
+/// 4. Ancestor search from `current_exe()` and `current_dir()` for `seed/prelude/cinch-base.cinchpkg`
+///    or `prelude/cinch-base.cinchpkg`.
+/// 5. Source-tree fallback (`<CARGO_MANIFEST_DIR>/prelude`) for development builds.
+pub fn base_dir() -> Option<PathBuf> {
+    fn has_base_manifest(dir: &Path) -> bool {
+        dir.join("cinch-base.cinchpkg").is_file()
+    }
+    for var in ["CINCH_BASE", "CINCH_STDLIB"] {
+        if let Some(env_dir) = std::env::var_os(var) {
+            let path = PathBuf::from(env_dir);
+            if has_base_manifest(&path) {
+                return Some(path);
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            for candidate in [
+                exe_dir.join("../share/cinch/base"),
+                exe_dir.join("../share/cinch/stdlib"),
+                exe_dir.join("base"),
+                exe_dir.join("stdlib"),
+                exe_dir.join("../prelude"),
+            ] {
+                if has_base_manifest(&candidate) {
+                    return Some(candidate);
+                }
+            }
+            for ancestor in exe_dir.ancestors() {
+                for rel in ["seed/prelude", "prelude"] {
+                    let candidate = ancestor.join(rel);
+                    if has_base_manifest(&candidate) {
+                        return Some(candidate);
+                    }
+                }
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        for ancestor in cwd.ancestors() {
+            for rel in ["seed/prelude", "prelude"] {
+                let candidate = ancestor.join(rel);
+                if has_base_manifest(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    let dev = Path::new(env!("CARGO_MANIFEST_DIR")).join("prelude");
+    if has_base_manifest(&dev) {
+        return Some(dev);
+    }
+    None
+}
 
-/// The base package's manifest: module names, source paths, imports,
-/// the facade flag and the check ORDER (design/base-library.md,
-/// "Packages and the manifest"). Resolution order is data, so no order
-/// is written into this code; [`EMBEDDED_SOURCES`] carries the bytes
-/// (`include_str!`, so the family stays embedded and hash-stable per
-/// D161-D174) keyed by the manifest's paths, and is deliberately
-/// UNORDERED.
-pub const BASE_PACKAGE: &str = include_str!("../prelude/cinch-base.cinchpkg");
+struct LoadedBase {
+    manifest_text: &'static str,
+    package: Package,
+    sources: Vec<(&'static str, &'static str)>,
+    by_path: HashMap<&'static str, &'static str>,
+    facade: &'static str,
+}
 
-/// Every embedded prelude source, keyed by its manifest path. The
-/// manifest's `order` is the truth about the order; this table only
-/// answers "what are the bytes of this path".
-pub const EMBEDDED_SOURCES: &[(&str, &str)] = &[
-    // The facade is listed here too, so the manifest's paths and this
-    // table agree name for name; `parse_prelude` parses the facade from
-    // `PRELUDE_FACADE` (with the generated vocabulary appended) rather
-    // than through this entry.
-    ("Prelude.cinch", PRELUDE_FACADE),
-    (
-        "Data/Core.cinch",
-        include_str!("../prelude/Data/Core.cinch"),
-    ),
-    (
-        "Relation/Eq.cinch",
-        include_str!("../prelude/Relation/Eq.cinch"),
-    ),
-    (
-        "Relation/Ord.cinch",
-        include_str!("../prelude/Relation/Ord.cinch"),
-    ),
-    (
-        "Algebra/Arithmetic.cinch",
-        include_str!("../prelude/Algebra/Arithmetic.cinch"),
-    ),
-    (
-        "Algebra/Bits.cinch",
-        include_str!("../prelude/Algebra/Bits.cinch"),
-    ),
-    (
-        "Function/Combinators.cinch",
-        include_str!("../prelude/Function/Combinators.cinch"),
-    ),
-    ("Data/Nat.cinch", include_str!("../prelude/Data/Nat.cinch")),
-    ("Data/Int.cinch", include_str!("../prelude/Data/Int.cinch")),
-    (
-        "Data/Option.cinch",
-        include_str!("../prelude/Data/Option.cinch"),
-    ),
-    (
-        "Data/Result.cinch",
-        include_str!("../prelude/Data/Result.cinch"),
-    ),
-    (
-        "Data/List.cinch",
-        include_str!("../prelude/Data/List.cinch"),
-    ),
-    // The enumeration class behind the range literals collects after
-    // `Data.List` (its `List` type); its instances live with their
-    // types in `Data.Nat`/`Data.Int`.
-    (
-        "Data/Enum.cinch",
-        include_str!("../prelude/Data/Enum.cinch"),
-    ),
-    (
-        "Data/Ordering.cinch",
-        include_str!("../prelude/Data/Ordering.cinch"),
-    ),
-    (
-        "Prim/Machine.cinch",
-        include_str!("../prelude/Prim/Machine.cinch"),
-    ),
-    (
-        "Data/Char.cinch",
-        include_str!("../prelude/Data/Char.cinch"),
-    ),
-    (
-        "Data/Bool.cinch",
-        include_str!("../prelude/Data/Bool.cinch"),
-    ),
-    (
-        "Data/Machine.cinch",
-        include_str!("../prelude/Data/Machine.cinch"),
-    ),
-    (
-        "Data/Bytes.cinch",
-        include_str!("../prelude/Data/Bytes.cinch"),
-    ),
-    (
-        "Data/BytesBuilder.cinch",
-        include_str!("../prelude/Data/BytesBuilder.cinch"),
-    ),
-    ("Data/Map.cinch", include_str!("../prelude/Data/Map.cinch")),
-    (
-        "Prim/Wide.cinch",
-        include_str!("../prelude/Prim/Wide.cinch"),
-    ),
-    (
-        "Data/String.cinch",
-        include_str!("../prelude/Data/String.cinch"),
-    ),
-    (
-        "Data/Json.cinch",
-        include_str!("../prelude/Data/Json.cinch"),
-    ),
-    (
-        "Data/Producer.cinch",
-        include_str!("../prelude/Data/Producer.cinch"),
-    ),
-    (
-        "Data/Target.cinch",
-        include_str!("../prelude/Data/Target.cinch"),
-    ),
-    (
-        "Data/Path.cinch",
-        include_str!("../prelude/Data/Path.cinch"),
-    ),
-    (
-        "Effect/Sequencing.cinch",
-        include_str!("../prelude/Effect/Sequencing.cinch"),
-    ),
-    (
-        "Effect/Concurrent.cinch",
-        include_str!("../prelude/Effect/Concurrent.cinch"),
-    ),
-    (
-        "Effect/Concurrent/MVar.cinch",
-        include_str!("../prelude/Effect/Concurrent/MVar.cinch"),
-    ),
-    (
-        "Effect/Concurrent/Atomic.cinch",
-        include_str!("../prelude/Effect/Concurrent/Atomic.cinch"),
-    ),
-    (
-        "Effect/Concurrent/RwLock.cinch",
-        include_str!("../prelude/Effect/Concurrent/RwLock.cinch"),
-    ),
-    (
-        "Effect/Channel.cinch",
-        include_str!("../prelude/Effect/Channel.cinch"),
-    ),
-    (
-        "Effect/Clock.cinch",
-        include_str!("../prelude/Effect/Clock.cinch"),
-    ),
-    (
-        "Prim/Sys/Darwin.cinch",
-        include_str!("../prelude/Prim/Sys/Darwin.cinch"),
-    ),
-    (
-        "Prim/Sys/Linux.cinch",
-        include_str!("../prelude/Prim/Sys/Linux.cinch"),
-    ),
-    (
-        "Prim/Sys/Portable.cinch",
-        include_str!("../prelude/Prim/Sys/Portable.cinch"),
-    ),
-    (
-        "Prim/Sys.cinch",
-        include_str!("../prelude/Prim/Sys.cinch"),
-    ),
-    (
-        "Effect/Fs.cinch",
-        include_str!("../prelude/Effect/Fs.cinch"),
-    ),
-    (
-        "Effect/Process.cinch",
-        include_str!("../prelude/Effect/Process.cinch"),
-    ),
-    (
-        "Effect/Io.cinch",
-        include_str!("../prelude/Effect/Io.cinch"),
-    ),
-    (
-        "Effect/Reader.cinch",
-        include_str!("../prelude/Effect/Reader.cinch"),
-    ),
-    (
-        "Effect/Arena.cinch",
-        include_str!("../prelude/Effect/Arena.cinch"),
-    ),
-    (
-        "Effect/Allocator.cinch",
-        include_str!("../prelude/Effect/Allocator.cinch"),
-    ),
-    (
-        "Effect/Throw.cinch",
-        include_str!("../prelude/Effect/Throw.cinch"),
-    ),
-    (
-        "Data/FromList.cinch",
-        include_str!("../prelude/Data/FromList.cinch"),
-    ),
-    (
-        "Data/FromMap.cinch",
-        include_str!("../prelude/Data/FromMap.cinch"),
-    ),
-    (
-        "Text/Show.cinch",
-        include_str!("../prelude/Text/Show.cinch"),
-    ),
-    // `Data.Sym` collects after `Text.Show` (its `Show` instance) and
-    // `Data.String` (its name conversions); the facade collects after
-    // the whole family.
-    ("Data/Sym.cinch", include_str!("../prelude/Data/Sym.cinch")),
-    // The class modules and the newer families continue here; the
-    // manifest's order, not this table's, decides where each is checked.
-    (
-        "Algebra/Semigroup.cinch",
-        include_str!("../prelude/Algebra/Semigroup.cinch"),
-    ),
-    (
-        "Algebra/Commutative.cinch",
-        include_str!("../prelude/Algebra/Commutative.cinch"),
-    ),
-    ("Data/Finite.cinch", include_str!("../prelude/Data/Finite.cinch")),
-    (
-        "Effect/Test/Property.cinch",
-        include_str!("../prelude/Effect/Test/Property.cinch"),
-    ),
-    (
-        "Effect/Test/Mutate.cinch",
-        include_str!("../prelude/Effect/Test/Mutate.cinch"),
-    ),
-    (
-        "Algebra/Group.cinch",
-        include_str!("../prelude/Algebra/Group.cinch"),
-    ),
-    (
-        "Algebra/Semiring.cinch",
-        include_str!("../prelude/Algebra/Semiring.cinch"),
-    ),
-    (
-        "Algebra/Monoid.cinch",
-        include_str!("../prelude/Algebra/Monoid.cinch"),
-    ),
-    (
-        "Category/Functor.cinch",
-        include_str!("../prelude/Category/Functor.cinch"),
-    ),
-    (
-        "Category/Applicative.cinch",
-        include_str!("../prelude/Category/Applicative.cinch"),
-    ),
-    (
-        "Category/Monad.cinch",
-        include_str!("../prelude/Category/Monad.cinch"),
-    ),
-    (
-        "Category/Alternative.cinch",
-        include_str!("../prelude/Category/Alternative.cinch"),
-    ),
-    (
-        "Category/Foldable.cinch",
-        include_str!("../prelude/Category/Foldable.cinch"),
-    ),
-    (
-        "Category/Traversable.cinch",
-        include_str!("../prelude/Category/Traversable.cinch"),
-    ),
-    (
-        "Data/Identity.cinch",
-        include_str!("../prelude/Data/Identity.cinch"),
-    ),
-    (
-        "Data/Const.cinch",
-        include_str!("../prelude/Data/Const.cinch"),
-    ),
-    (
-        "Data/Compose.cinch",
-        include_str!("../prelude/Data/Compose.cinch"),
-    ),
-    (
-        "Data/NonEmpty.cinch",
-        include_str!("../prelude/Data/NonEmpty.cinch"),
-    ),
-    (
-        "Data/Sorted.cinch",
-        include_str!("../prelude/Data/Sorted.cinch"),
-    ),
-    (
-        "Data/NonZero.cinch",
-        include_str!("../prelude/Data/NonZero.cinch"),
-    ),
-    (
-        "Data/Ascii.cinch",
-        include_str!("../prelude/Data/Ascii.cinch"),
-    ),
-    ("Data/Set.cinch", include_str!("../prelude/Data/Set.cinch")),
-    ("Data/Wide.cinch", include_str!("../prelude/Data/Wide.cinch")),
-    (
-        "Data/Hash.cinch",
-        include_str!("../prelude/Data/Hash.cinch"),
-    ),
-    (
-        "Text/Codec.cinch",
-        include_str!("../prelude/Text/Codec.cinch"),
-    ),
-    (
-        "Data/HashMap.cinch",
-        include_str!("../prelude/Data/HashMap.cinch"),
-    ),
-    (
-        "Effect/Stm.cinch",
-        include_str!("../prelude/Effect/Stm.cinch"),
-    ),
-    (
-        "Effect/Stm/TMVar.cinch",
-        include_str!("../prelude/Effect/Stm/TMVar.cinch"),
-    ),
-    (
-        "Effect/Stm/TQueue.cinch",
-        include_str!("../prelude/Effect/Stm/TQueue.cinch"),
-    ),
-    (
-        "Effect/Stm/TBQueue.cinch",
-        include_str!("../prelude/Effect/Stm/TBQueue.cinch"),
-    ),
-    (
-        "Effect/Stm/TSem.cinch",
-        include_str!("../prelude/Effect/Stm/TSem.cinch"),
-    ),
-];
+fn leak_str(s: String) -> &'static str {
+    Box::leak(s.into_boxed_str())
+}
+
+fn loaded_base() -> &'static LoadedBase {
+    static LOADED: std::sync::LazyLock<LoadedBase> = std::sync::LazyLock::new(|| {
+        let dir = base_dir().unwrap_or_else(|| {
+            panic!(
+                "could not locate cinch-base.cinchpkg on disk; set CINCH_BASE to the prelude directory"
+            )
+        });
+        let manifest_path = dir.join("cinch-base.cinchpkg");
+        let manifest_text = leak_str(std::fs::read_to_string(&manifest_path).unwrap_or_else(|e| {
+            panic!("failed to read {}: {e}", manifest_path.display())
+        }));
+        let package = Package::parse(manifest_text).unwrap_or_else(|e| {
+            panic!("failed to parse {}: {e}", manifest_path.display())
+        });
+        let mut sources = Vec::with_capacity(package.modules.len());
+        let mut by_path = HashMap::with_capacity(package.modules.len());
+        let mut facade: Option<&'static str> = None;
+        for m in &package.modules {
+            let file_path = dir.join(&m.path);
+            let contents = leak_str(std::fs::read_to_string(&file_path).unwrap_or_else(|e| {
+                panic!(
+                    "base package module `{}` missing at {}: {e}",
+                    m.name,
+                    file_path.display()
+                )
+            }));
+            let rel = leak_str(m.path.clone());
+            if m.facade {
+                facade = Some(contents);
+            }
+            sources.push((rel, contents));
+            by_path.entry(rel).or_insert(contents);
+        }
+        let facade = facade.unwrap_or_else(|| {
+            let facade_path = dir.join("Prelude.cinch");
+            leak_str(std::fs::read_to_string(&facade_path).unwrap_or_else(|e| {
+                panic!("failed to read {}: {e}", facade_path.display())
+            }))
+        });
+        LoadedBase {
+            manifest_text,
+            package,
+            sources,
+            by_path,
+            facade,
+        }
+    });
+    &LOADED
+}
+
+/// The base package manifest JSON loaded from `cinch-base.cinchpkg` on disk.
+pub fn base_package_manifest() -> &'static str {
+    loaded_base().manifest_text
+}
+
+/// The prelude facade source loaded from disk (`Prelude.cinch`).
+pub fn prelude_facade() -> &'static str {
+    loaded_base().facade
+}
+
+/// All base package `(path, source)` entries loaded from disk.
+pub fn base_sources() -> &'static [(&'static str, &'static str)] {
+    &loaded_base().sources
+}
 
 /// One module of a package manifest: the name, the source path, and
 /// whether it is the re-export facade. The module's IMPORTS are not
@@ -386,7 +198,7 @@ pub fn family_source_hashes() -> Vec<(String, String)> {
             .modules
             .iter()
             .filter_map(|m| {
-                embedded_source(&m.path)
+                base_source(&m.path)
                     .map(|(_, src)| (m.name.clone(), crate::interface::content_hash(src)))
             })
             .collect()
@@ -561,9 +373,9 @@ impl Package {
                             "package manifest: `{name}` is in `order` but has no module entry"
                         ))
                     })?;
-                embedded_source(&m.path).ok_or_else(|| {
+                base_source(&m.path).ok_or_else(|| {
                     Error::plain(format!(
-                        "package manifest: no embedded source for `{}`",
+                        "package manifest: no base source for `{}`",
                         m.path
                     ))
                 })
@@ -1318,29 +1130,17 @@ fn str_of(v: &crate::interface::JsonValue, what: &str) -> Result<String> {
         .map_err(|e| Error::plain(format!("package manifest: {what}: {e}")))
 }
 
-/// The embedded `(path, source)` entry for a manifest path (the
-/// `include_str!` table).
-pub fn embedded_source(path: &str) -> Option<(&'static str, &'static str)> {
-    static BY_PATH: std::sync::LazyLock<HashMap<&'static str, &'static str>> =
-        std::sync::LazyLock::new(|| {
-            let mut sources = HashMap::with_capacity(EMBEDDED_SOURCES.len());
-            for &(path, source) in EMBEDDED_SOURCES {
-                sources.entry(path).or_insert(source);
-            }
-            sources
-        });
-    BY_PATH.get_key_value(path).map(|(&path, &source)| (path, source))
+/// The disk-loaded `(path, source)` entry for a `cinch-base` manifest path.
+pub fn base_source(path: &str) -> Option<(&'static str, &'static str)> {
+    loaded_base()
+        .by_path
+        .get_key_value(path)
+        .map(|(&path, &source)| (path, source))
 }
 
-/// The base package, parsed once from its embedded manifest.
-pub static BASE: std::sync::LazyLock<Package> = std::sync::LazyLock::new(|| {
-    Package::parse(BASE_PACKAGE)
-        .unwrap_or_else(|e| panic!("the embedded base package manifest must parse: {e}"))
-});
-
-/// The base package (see [`BASE`]).
+/// The base package, parsed once from `cinch-base.cinchpkg` on disk.
 pub fn base_package() -> &'static Package {
-    &BASE
+    &loaded_base().package
 }
 
 /// The embedded family's sources in manifest order. Infallible at the
@@ -3722,7 +3522,7 @@ pub fn wit_for_source(file: &Path) -> Result<Vec<crate::interface::WitAdapter>> 
 /// like the sketch types of earlier chapters; the surface rule names
 /// every one of its declarations).
 fn prelude_source_with(adapters: &[crate::interface::WitAdapter]) -> String {
-    let mut src = PRELUDE_FACADE.to_string();
+    let mut src = prelude_facade().to_string();
     for a in adapters {
         src.push('\n');
         src.push_str(&a.vocab);
@@ -5011,6 +4811,10 @@ pub struct DriverOptions {
     /// `Effect.Process`'s `process-args` (`word 0` of that capture is
     /// the program itself, not one of these). Empty for a library
     /// caller, which is every test: only the CLI has words to forward.
+    /// `--per-module` (for `emit-ir`): emit one `<Module>.ll` file per Cinch
+    /// module plus a `modules.json` index inside `-o <dir>` instead of a single
+    /// monolithic `.ll` file.
+    pub per_module: bool,
     pub program_args: Vec<String>,
 }
 
@@ -7003,6 +6807,36 @@ fn driver_with_profile_opts_impl(
     match mode {
         Mode::Check | Mode::EmitObject => unreachable!(),
         Mode::EmitIr => {
+            if opts.per_module {
+                let dir = out.ok_or_else(|| {
+                    Error::plain("emit-ir --per-module requires `-o <out-dir>`")
+                })?;
+                let written = cinch_bootstrap::shard_ir::write_per_module_text(&ir, dir, None)
+                    .map_err(Error::plain)?;
+                let mut modules_json = Vec::with_capacity(written.len());
+                for (name, ll_path) in &written {
+                    let sha = cinch_bootstrap::sha256::file_hash(ll_path)
+                        .map_err(|e| Error::plain(format!("hash {}: {e}", ll_path.display())))?;
+                    let file_name = ll_path
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    modules_json.push(cinch_bootstrap::json::obj([
+                        ("name", cinch_bootstrap::json::Json::Str(name.clone())),
+                        ("ir", cinch_bootstrap::json::Json::Str(file_name)),
+                        ("sha256", cinch_bootstrap::json::Json::Str(sha)),
+                    ]));
+                }
+                let index = cinch_bootstrap::json::obj([
+                    ("schema", cinch_bootstrap::json::Json::Int(1)),
+                    ("modules", cinch_bootstrap::json::Json::Array(modules_json)),
+                ]);
+                let index_path = dir.join("modules.json");
+                std::fs::write(&index_path, format!("{}\n", index.to_pretty()))
+                    .map_err(|e| Error::plain(format!("{}: {e}", index_path.display())))?;
+                return Ok(0);
+            }
             match out {
                 Some(out) => {
                     std::fs::write(out, &ir)

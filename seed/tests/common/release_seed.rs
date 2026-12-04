@@ -88,7 +88,7 @@ pub(super) fn drive(compiler: &Path, mode: Mode, stage: StageMode, dir: &Path,
         no_stack_alloc, stack_frame_limit, escape_report, array_report, array_report_json,
         array_target, array_report_out, array_kernels_out, no_reclaim, prim_verify,
         proof_cache, replay_only, model_fail_on_capped, target_cpu_native,
-        no_runtime_dispatch, program_args, jpl, deny_todo,
+        no_runtime_dispatch, per_module, program_args, jpl, deny_todo,
     } = opts;
     for (field, requested) in [
         ("runtime_archive outside executable build", !linking && runtime_archive.is_some()),
@@ -116,7 +116,8 @@ pub(super) fn drive(compiler: &Path, mode: Mode, stage: StageMode, dir: &Path,
         ("no_reclaim", *no_reclaim), ("prim_verify", prim_verify.is_some()),
         ("proof_cache", proof_cache.is_some()), ("replay_only", *replay_only),
         ("model_fail_on_capped", *model_fail_on_capped), ("target_cpu_native", *target_cpu_native),
-        ("no_runtime_dispatch", *no_runtime_dispatch), ("program_args outside run", mode != Mode::Run && !program_args.is_empty()),
+        ("no_runtime_dispatch", *no_runtime_dispatch), ("per_module", *per_module),
+        ("program_args outside run", mode != Mode::Run && !program_args.is_empty()),
         ("jpl", *jpl), ("deny_todo", *deny_todo),
     ] {
         if requested { lacking.push(field); }
@@ -129,6 +130,8 @@ pub(super) fn drive(compiler: &Path, mode: Mode, stage: StageMode, dir: &Path,
     if !entry.starts_with(&dir) { return Err("release seed entry leaves its project".into()); }
     let mut process = Command::new(compiler);
     process.current_dir(&dir).arg(command).arg(&entry);
+    process.env("CINCH_BASE", env::var_os("CINCH_BASE")
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("prelude").into_os_string()));
     process.env("CINCH_STDLIB", env::var_os("CINCH_STDLIB")
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("prelude").into_os_string()));
     if !native_default { process.args(["--target", triple]); }

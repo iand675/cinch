@@ -6,8 +6,8 @@
 //! still checks end to end with the order coming from the data.
 
 use cinch::driver::{
-    base_package, check_sources, embedded_source, prelude_module_names, prelude_sources, scan_file,
-    BASE_PACKAGE, EMBEDDED_SOURCES,
+    base_package, base_package_manifest, base_source, base_sources, check_sources,
+    prelude_module_names, prelude_sources, scan_file,
 };
 use std::collections::BTreeSet;
 
@@ -22,14 +22,14 @@ fn manifest_parses_and_names_match_the_embedded_sources() {
     assert!(!pkg.version.is_empty(), "the manifest names its version");
 
     let listed: BTreeSet<&str> = pkg.modules.iter().map(|m| m.path.as_str()).collect();
-    let embedded: BTreeSet<&str> = EMBEDDED_SOURCES.iter().map(|(p, _)| *p).collect();
+    let loaded: BTreeSet<&str> = base_sources().iter().map(|(p, _)| *p).collect();
     assert_eq!(
-        listed, embedded,
-        "every manifest path needs an embedded source and every source needs a manifest entry"
+        listed, loaded,
+        "every manifest path needs a source file on disk and every loaded source needs a manifest entry"
     );
     assert_eq!(
         pkg.modules.len(),
-        EMBEDDED_SOURCES.len(),
+        base_sources().len(),
         "and exactly once each: a duplicate path would make the source table ambiguous"
     );
 }
@@ -78,7 +78,7 @@ fn the_driver_reads_the_manifest() {
     let sources = prelude_sources();
     assert_eq!(sources.len(), pkg.order.len());
     for (i, (path, src)) in sources.iter().enumerate() {
-        let entry = embedded_source(path).expect("a manifest path has embedded bytes");
+        let entry = base_source(path).expect("a manifest path has source bytes on disk");
         assert_eq!(*src, entry.1, "entry {i} ({path}) is the manifest's own source");
     }
     // The manifest lists the facade too; its source is the facade file.
@@ -95,7 +95,7 @@ fn every_import_has_a_home_or_is_generated() {
     let names: BTreeSet<&str> = pkg.modules.iter().map(|m| m.name.as_str()).collect();
     let mut missing: Vec<String> = Vec::new();
     for m in &pkg.modules {
-        let (path, src) = embedded_source(&m.path).expect("a manifest path has embedded bytes");
+        let (path, src) = base_source(&m.path).expect("a manifest path has source bytes on disk");
         let scanned = scan_file(src, path).expect("the family lexes and lays out");
         let declared: Vec<&(String, Vec<(String, bool)>)> = scanned
             .modules
@@ -143,8 +143,8 @@ fn the_family_still_checks_with_the_manifest_order() {
         Err(e) => panic!("the manifest-ordered family must still check: {e}"),
     }
     assert!(
-        BASE_PACKAGE.contains("\"schema\": 1"),
-        "the embedded manifest is the canonical JSON document itself"
+        base_package_manifest().contains("\"schema\": 1"),
+        "the base manifest is the canonical JSON document itself"
     );
 }
 
@@ -371,7 +371,7 @@ fn prelude_takes_a_module_default_or_none() {
 
 #[test]
 fn a_schema_one_manifest_keeps_its_meaning() {
-    let pkg = Package::parse(&format!("{BASE_PACKAGE}")).expect("the base manifest parses");
+    let pkg = Package::parse(base_package_manifest()).expect("the base manifest parses");
     assert_eq!(pkg.schema, 1);
     assert_eq!(pkg.prelude, PreludeSpec::Default);
     assert!(pkg.select.is_empty());
@@ -457,4 +457,85 @@ module Main where
 fn pkg_info_reports_cinch_stdlib() {
     let args = vec!["info".to_string(), "cinch/stdlib".to_string()];
     assert_eq!(cinch::pkg::cli(&args), 0, "cinch pkg info cinch/stdlib should succeed");
+}
+
+#[test]
+fn emit_ir_per_module_emits_and_assembles_separate_module_objects() {
+    let dir = std::env::temp_dir().join(format!(
+        "cinch-seed-per-mod-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    std::fs::write(
+        dir.join("Helper.cinch"),
+        "module Helper where\n  export sum-to\n  sum-to :: Int -> Int\n  sum-to n = if n <= 0 then 0 else n + sum-to (n - 1)\n",
+    )
+    .expect("write Helper.cinch");
+    let entry = dir.join("Main.cinch");
+    std::fs::write(
+        &entry,
+        "module Main where\n  import Helper\n  main :: Int\n  main = sum-to 9\n",
+    )
+    .expect("write Main.cinch");
+    let ir_dir = dir.join("ir-modules");
+    let opts = cinch::driver::DriverOptions {
+        per_module: true,
+        ..cinch::driver::DriverOptions::default()
+    };
+    let code = cinch::driver::driver_opts(
+        cinch::driver::Mode::EmitIr,
+        &entry,
+        Some(&ir_dir),
+        &opts,
+    )
+    .expect("emit-ir --per-module should succeed");
+    assert_eq!(code, 0);
+    assert!(ir_dir.join("modules.json").is_file(), "missing modules.json");
+    assert!(ir_dir.join("Helper.ll").is_file(), "missing Helper.ll");
+    assert!(ir_dir.join("Main.ll").is_file(), "missing Main.ll");
+
+    let helper_ir = std::fs::read_to_string(ir_dir.join("Helper.ll")).unwrap();
+    let main_ir = std::fs::read_to_string(ir_dir.join("Main.ll")).unwrap();
+    assert!(helper_ir.contains("define ") && helper_ir.contains("\"Helper.sum-to\""));
+    assert!(!helper_ir.contains("define i32 @main("));
+    assert!(main_ir.contains("define i32 @main("));
+    assert!(main_ir.contains("declare ") && main_ir.contains("\"Helper.sum-to\""));
+
+    let index_text = std::fs::read_to_string(ir_dir.join("modules.json")).unwrap();
+    let index = cinch_bootstrap::json::parse(&index_text).unwrap();
+    let mods = index.get("modules").unwrap().as_array().unwrap();
+    assert!(mods.len() >= 2);
+
+    // Assemble every emitted module .ll into an object file when LLVM >= 19 is available
+    // (Cinch IR uses LLVM 19+ `range(i64 ...)` return attributes).
+    let clang_major = std::process::Command::new("clang")
+        .arg("--version")
+        .output()
+        .ok()
+        .and_then(|out| {
+            let s = String::from_utf8_lossy(&out.stdout);
+            s.split("version ")
+                .nth(1)
+                .and_then(|rest| rest.split('.').next())
+                .and_then(|maj| maj.parse::<u32>().ok())
+        })
+        .unwrap_or(0);
+    if clang_major >= 19 {
+        for item in mods {
+            let ir_name = item.get_str("ir").unwrap();
+            let ll_path = ir_dir.join(ir_name);
+            let o_path = ll_path.with_extension("o");
+            let status = std::process::Command::new("clang")
+                .args(["-O1", "-Wno-override-module", "-c"])
+                .arg(&ll_path)
+                .arg("-o")
+                .arg(&o_path)
+                .status()
+                .expect("spawn clang");
+            assert!(status.success(), "clang failed to assemble {}", ll_path.display());
+            assert!(o_path.is_file());
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
