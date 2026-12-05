@@ -12,7 +12,7 @@ module Cinch.RuntimeIr where
   import Cinch.Object (RuntimeObject, RuntimeUnit, LentContract, LssTarget, LssUnitSummary, object-unit, object-variant, object-dictionary, object-family, object-conditional-unit, object-closed-method-unit, object-specialized-method-unit, object-string-layout, object-constructor-layout, object-lent-fns, object-lent-methods, object-non-escape-fns, object-lss-summaries, object-exported-units, llvm-object-symbol, llvm-data-bytes)
   import Cinch.UnpackMatch (lower-unpacked-patterns, lower-unpacked-patterns-with-source, needs-unpacked-patterns)
   import Cinch.Ad (lower-ad-program, lower-ad-program-with-source)
-  import Cinch.PartialEval (partial-eval-program, partial-eval-program-with-roots, partial-eval-program-with-source, partial-eval-program-with-roots-and-source, partial-eval-program-with-instances, partial-eval-program-with-instances-and-source, partial-eval-program-with-instances-and-datas, partial-eval-program-with-instances-datas-and-source, LssStats, lss-empty-stats, lss-stats-summary, partial-eval-program-with-instances-datas-stats-and-source, partial-eval-program-with-object-stats-and-source, lss-compute-export-summaries)
+  import Cinch.PartialEval (partial-eval-program, partial-eval-program-with-roots, partial-eval-program-with-source, partial-eval-program-with-roots-and-source, partial-eval-program-with-instances, partial-eval-program-with-instances-and-source, partial-eval-program-with-instances-and-datas, partial-eval-program-with-instances-datas-and-source, LssStats, lss-empty-stats, lss-stats-summary, partial-eval-program-with-instances-datas-stats-and-source, partial-eval-program-with-object-stats-and-source, partial-eval-program-with-object-hints-stats-and-source, lss-compute-export-summaries)
   import Cinch.Core
   import Cinch.Foreign
   import Cinch.SourceEmission
@@ -589,13 +589,33 @@ module Cinch.RuntimeIr where
   index-function-hints ds hints = case ds of
     [] -> hints
     (DInlineHint sp name (Ok hint)) : rest ->
-      if hint == "simp" || hint == "no-alloc" || hint == "no-raw-ptr" || hint == "byval" || hint == "sret" || hint == "trust-contract" || string-starts-with "trust-contract:" hint || string-starts-with "alloc=" hint || string-starts-with "global-allocator=" hint then index-function-hints rest hints
+      if hint == "simp" || hint == "no-alloc" || hint == "no-raw-ptr" || hint == "byval" || hint == "sret" || hint == "trust-contract" || string-starts-with "trust-contract:" hint || string-starts-with "alloc=" hint || string-starts-with "global-allocator=" hint || string-starts-with "specialize=" hint then index-function-hints rest hints
       else let table = (case hints of Some entries -> entries; None -> hash-map-empty) in (case lookup-hints name table of
         FunctionHints inline cold loop mv -> let updated = if hint == "cold" then FunctionHints inline True loop mv else if hint == "multiversion" then FunctionHints inline cold loop True else FunctionHints hint cold loop mv in
           index-function-hints rest (Some (hash-map-insert name updated table)))
     (DUnrollHint sp name (Ok count)) : rest -> let table = (case hints of Some entries -> entries; None -> hash-map-empty) in (case lookup-hints name table of
       FunctionHints inline cold loop mv -> index-function-hints rest (Some (hash-map-insert name (FunctionHints inline cold (Some count) mv) table)))
     other : rest -> index-function-hints rest hints
+  parse-specialize-depth :: String -> Option Nat
+  parse-specialize-depth hint =
+    if hint == "specialize=1" then Some 1
+    else if hint == "specialize=2" then Some 2
+    else if hint == "specialize=3" then Some 3
+    else if hint == "specialize=4" then Some 4
+    else None
+  collect-specialize-hints-decls :: List Decl -> HashMap String Nat -> HashMap String Nat
+  collect-specialize-hints-decls ds acc = case ds of
+    [] -> acc
+    (DInlineHint _ name (Ok hint)) : rest ->
+      let next = case parse-specialize-depth hint of
+            Some depth -> hash-map-insert name depth acc
+            None -> acc in
+      collect-specialize-hints-decls rest next
+    other : rest -> collect-specialize-hints-decls rest acc
+  collect-specialize-hints :: List Module -> HashMap String Nat -> HashMap String Nat
+  collect-specialize-hints modules acc = case modules of
+    [] -> acc
+    m : rest -> collect-specialize-hints rest (collect-specialize-hints-decls (module-decls m) acc)
   function-hints :: ProgramInfo -> String -> FunctionHints
   function-hints info name = case info of
     ProgramInfo datas descriptions instances (BindingIndex callable foreigns (Some hints) definitions borrows) versions provider exposed effects tail-groups reclaim wasm32 families promoted source-request -> lookup-hints name hints
@@ -17579,7 +17599,8 @@ module Cinch.RuntimeIr where
     let (ad-definitions, ad-source) = lower-ad-program-with-source source-request datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
     let exports = checked-c-exports (elaboration-bindings typed) in
     let opaque-roots = map definition-name inst-defs <> map (\pair -> case pair of (n, _) -> n) exports in
-    let (extra-datas, definitions, lss-stats, final-source) = partial-eval-program-with-object-stats-and-source provider ad-source datas (elaboration-instances typed) opaque-roots ad-definitions in
+    let spec-depths = collect-specialize-hints (checked.surface.modules) hash-map-empty in
+    let (extra-datas, definitions, lss-stats, final-source) = partial-eval-program-with-object-hints-stats-and-source spec-depths provider ad-source datas (elaboration-instances typed) opaque-roots ad-definitions in
     let all-datas = datas <> extra-datas in
     let info = ProgramInfo (index-data all-datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) final-source in
     let roots = foreign-export-roots exports in
@@ -18110,7 +18131,8 @@ module Cinch.RuntimeIr where
         let binding-names = map checked-name (elaboration-bindings typed) in
         let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
         let opaque-roots = map definition-name inst-defs <> map test-core-name tests in
-        let (extra-datas, definitions, _, _) = partial-eval-program-with-object-stats-and-source provider None datas (elaboration-instances typed) opaque-roots ad-definitions in
+        let spec-depths = collect-specialize-hints (checked.surface.modules) hash-map-empty in
+        let (extra-datas, definitions, _, _) = partial-eval-program-with-object-hints-stats-and-source spec-depths provider None datas (elaboration-instances typed) opaque-roots ad-definitions in
         let all-datas = datas <> extra-datas in
         let info = ProgramInfo (index-data all-datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
         let roots = test-worker-roots tests in
@@ -18781,7 +18803,8 @@ module Cinch.RuntimeIr where
         let binding-names = map checked-name (elaboration-bindings typed) in
         let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
         let opaque-roots = map definition-name inst-defs <> map bench-core-name benches in
-        let (extra-datas, definitions, _, _) = partial-eval-program-with-object-stats-and-source provider None datas (elaboration-instances typed) opaque-roots ad-definitions in
+        let spec-depths = collect-specialize-hints (checked.surface.modules) hash-map-empty in
+        let (extra-datas, definitions, _, _) = partial-eval-program-with-object-hints-stats-and-source spec-depths provider None datas (elaboration-instances typed) opaque-roots ad-definitions in
         let all-datas = datas <> extra-datas in
         let info = ProgramInfo (index-data all-datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
         let roots = bench-worker-roots benches definitions in
