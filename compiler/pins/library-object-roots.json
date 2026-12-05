@@ -1190,6 +1190,10 @@
       "symbol": "Data.Result.map-err"
     },
     {
+      "classes": "ORO",
+      "symbol": "Data.Result.map-err"
+    },
+    {
       "classes": "RRO",
       "symbol": "Data.Result.map-err"
     },

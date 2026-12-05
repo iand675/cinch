@@ -858,6 +858,8 @@ module Cinch.RuntimeIr where
   val-needs-sret-apply sz al = sz > 8 || al > 16
   val-code-needs-sret-apply :: Nat -> Bool
   val-code-needs-sret-apply code = is-val-class code && val-needs-sret-apply (val-class-size code) (val-class-align code)
+  apply-ret-needs-sret :: Nat -> Bool
+  apply-ret-needs-sret code = code == 3 || val-code-needs-sret-apply code
   val-code :: List Nat -> Bool
   val-code classes = case classes of [] -> False; code : rest -> is-val-class code || val-code rest
   val-refusal :: String
@@ -2081,6 +2083,16 @@ module Cinch.RuntimeIr where
     other ->
       combine-scoped-count (scoped-call-single-saturated id remaining f) (scoped-call-single-saturated id remaining x)
 
+  scoped-call-alts-saturated :: Nat -> Nat -> CoreTerm -> Option Nat
+  scoped-call-alts-saturated id remaining alts = case alts of
+    CAlternativesEnd sp -> Some 0
+    CAlternative sp pat body rest ->
+      let here = if pattern-binds id pat then Some 0 else scoped-call-single-saturated id remaining body in
+      (case (here, scoped-call-alts-saturated id remaining rest) of
+        (Some a, Some b) -> Some (if a > b then a else b)
+        other -> None)
+    other -> None
+
   scoped-call-single-saturated :: Nat -> Nat -> CoreTerm -> Option Nat
   scoped-call-single-saturated id remaining term = case term of
     CLocal sp ty key name actuals -> if key == id then None else Some 0
@@ -2103,6 +2115,16 @@ module Cinch.RuntimeIr where
     CPrimitive sp ty op args -> scoped-call-single-saturated id remaining args
     CArgument sp first rest ->
       combine-scoped-count (scoped-call-single-saturated id remaining first) (scoped-call-single-saturated id remaining rest)
+    CIf sp ty test yes no ->
+      (case (scoped-call-single-saturated id remaining test, scoped-call-single-saturated id remaining yes, scoped-call-single-saturated id remaining no) of
+        (Some t, Some y, Some n) ->
+          let branch = if y > n then y else n in
+          if t + branch <= 1 then Some (t + branch) else None
+        other -> None)
+    CCase sp ty scrut alts ->
+      (case (scoped-call-single-saturated id remaining scrut, scoped-call-alts-saturated id remaining alts) of
+        (Some s, Some a) | s + a <= 1 -> Some (s + a)
+        other -> None)
     CInt sp ty text -> Some 0
     CString sp ty text -> Some 0
     CChar sp ty text -> Some 0
@@ -2296,12 +2318,36 @@ module Cinch.RuntimeIr where
           other -> None
     other -> None
 
+  foreign-call-type :: UType -> Bool
+  foreign-call-type ty = case base ty of
+    UFun domain result -> foreign-call-type result
+    UFunEff domain row result -> foreign-call-type result
+    UPi id name domain row result -> foreign-call-type result
+    URequire predicates result -> foreign-call-type result
+    UProofFun predicate row result -> False
+    UUsageArrow usage arrow -> False
+    other -> True
+
+  foreign-term-arity :: Writer -> CoreTerm -> Option Nat
+  foreign-term-arity w rhs = case head rhs of
+    CUse at function symbol role [] ->
+      if role == "foreign" && foreign-call-type function && (case core-effects rhs of URow UEnd -> True; other -> False) then
+        (case program-foreign-binding symbol (writer-program w) of
+          Some plan ->
+            let count = list-length ((plan.boundary).parameters) in
+            if count > 0 && scheme-equivalent (mono function) ((plan.boundary).scheme) then Some count else None
+          None -> None)
+      else None
+    other -> None
+
   scoped-callable-arity :: Writer -> CoreTerm -> Option Nat
   scoped-callable-arity w rhs = case inline-external-term-arity rhs of
     Some arity -> Some arity
-    None -> case external-unit-arity w rhs of
+    None -> case foreign-term-arity w rhs of
       Some arity -> Some arity
-      None -> method-term-arity w rhs
+      None -> case external-unit-arity w rhs of
+        Some arity -> Some arity
+        None -> method-term-arity w rhs
 
   scoped-call-let-chain :: Writer -> CoreTerm -> Bool
   scoped-call-let-chain w term = case term of
@@ -2889,7 +2935,7 @@ module Cinch.RuntimeIr where
       if erased-pattern param then None else
       let (peeled-pats, peeled-body) = lambda-parameters [param] lbody in
       let arity = list-length peeled-pats in
-      if arity == 0 || wide-type (w.context) (final-result (core-type peeled-body)) then None else
+      if arity == 0 then None else
       let saved = captures-from-patterns peeled-pats peeled-body locals locals in
       let cap-tys = capture-types saved in
       let param-tys = pattern-types peeled-pats in
@@ -2900,8 +2946,8 @@ module Cinch.RuntimeIr where
         Some classes ->
           let needs-clo = rec-needs-closure id arity body || term-uses-ev body in
           let wclasses = closure-word-classes classes ret-class in
-          let has-val = val-code classes || val-code-needs-sret-apply ret-class in
-          if needs-clo && (wide-code classes || (not has-val && list-length wclasses > 13)) then None
+          let has-special = val-code classes || wide-code classes || apply-ret-needs-sret ret-class in
+          if needs-clo && not has-special && list-length wclasses > 13 then None
           else
             let (named, name) = fresh-scoped w ".lambda" in
             (case named.context of
@@ -4271,12 +4317,12 @@ module Cinch.RuntimeIr where
     Some (name, actuals, args) -> direct-call definitions locals w sp name actuals args
     None -> erased-application definitions locals w function
   indirect-application :: List CoreDefinition -> List Local -> Writer -> CoreTerm -> CoreTerm -> (Writer, String)
-  indirect-application definitions locals w f x = if wide-type (w.context) (core-type x) || wide-type (w.context) (final-result (core-type f)) then unsupported w (Span 0 0 1 1) wide-refusal else
+  indirect-application definitions locals w f x =
+    let ret-class = (case word-class (w.context) (peel-arrows 1 (core-type f)) of Some c -> c; None -> 0) in
     case expression definitions locals w f of
-    (callee, function) -> apply-terms-class definitions locals callee function [x] 0
+      (callee, function) -> apply-terms-class definitions locals callee function [x] ret-class
   indirect-spine :: List CoreDefinition -> List Local -> Writer -> Span -> CoreTerm -> List CoreTerm -> UType -> (Writer, String)
   indirect-spine definitions locals w sp callee-term args result-ty =
-    if wide-type (w.context) result-ty then unsupported w sp wide-refusal else
     let ret-class = (case word-class (w.context) result-ty of Some c -> c; None -> 0) in
     case expression definitions locals w callee-term of
       (callee, function) -> apply-terms-class definitions locals callee function args ret-class
@@ -4366,13 +4412,12 @@ module Cinch.RuntimeIr where
   -- fields follow the three raw prefix words (code, arity, filled count).
   closure-word-classes :: List Nat -> Nat -> List Nat
   closure-word-classes params ret-class =
-    word-codes params <> (if val-code-needs-sret-apply ret-class then [0] else [])
+    word-codes params <> (if apply-ret-needs-sret ret-class then [0] else [])
   request-shape-for :: Span -> List Nat -> Nat -> Writer -> (Writer, Nat)
   request-shape-for sp classes ret-class w =
     let wclasses = closure-word-classes classes ret-class in
-    let has-val = val-code classes || val-code-needs-sret-apply ret-class in
-    if wide-code classes then (refuse w sp wide-refusal, 0)
-    else if not has-val && list-length wclasses > 13 then (refuse w sp "closure shape needs an extended runtime descriptor", 0)
+    let has-special = val-code classes || wide-code classes || apply-ret-needs-sret ret-class in
+    if not has-special && list-length wclasses > 13 then (refuse w sp "closure shape needs an extended runtime descriptor", 0)
     else (w, shape-description 2 0 wclasses)
   request-shape :: Span -> List Nat -> Writer -> (Writer, Nat)
   request-shape sp classes w = request-shape-for sp classes 0 w
@@ -4443,20 +4488,27 @@ module Cinch.RuntimeIr where
   apply-terms-class definitions locals w function terms ret-class = case terms of
     [] -> (w, function)
     other ->
-      if any-wide-term (w.context) terms then unsupported w (Span 0 0 1 1) wide-refusal
-      else if not (any-val-term (w.context) terms) && not (val-code-needs-sret-apply ret-class) then
+      if not (any-val-term (w.context) terms) && not (any-wide-term (w.context) terms) && not (apply-ret-needs-sret ret-class) then
         apply-terms definitions locals w function terms
       else
         case expressions definitions ((Discard (UFun (UCon "Int" KType) (UCon "Int" KType)) function) : locals) w terms of
           (evaluated, values) ->
             let arg-tys = term-types terms in
             let arg-words = payload-words (evaluated.context) arg-tys in
-            let needs-sret = val-code-needs-sret-apply ret-class in
+            let needs-sret = apply-ret-needs-sret ret-class in
             let total-words = arg-words + (if needs-sret then 1 else 0) in
             let (w1, argv) = fresh evaluated "%argv" in
             let w2 = insn5 w1 "  " argv " = alloca [" (nat-to-string total-words) " x i64], align 8" in
             let w3 = store-typed-slots w2 argv 0 arg-tys values in
-            if needs-sret then
+            if ret-class == 3 then
+              let (w4, retbuf) = fresh w3 "%retbuf" in
+              let (w5, outw) = fresh w4 "%outw" in
+              let (w6, outslot) = fresh w5 "%ptr" in
+              let (w7, ignored) = fresh w6 "%v" in
+              let (w8, wide-res) = fresh w7 "%v" in
+              let called = insn-parts (insn4 (insn6 (insn5 (insn3 w8 "  " retbuf " = alloca i128, align 8") "  " outw " = ptrtoint ptr " retbuf " to i64") "  " outslot " = getelementptr i64, ptr " argv ", i64 " (nat-to-string arg-words)) "  store i64 " outw ", ptr " outslot) ["  ", ignored, " = call i64 @__apply(i64 ", function, ", i64 ", nat-to-string total-words, ", ptr ", argv, ")"] in
+              (insn5 called "  " wide-res " = load i128, ptr " retbuf ", align 8", wide-res)
+            else if needs-sret then
               let sz = val-class-size ret-class in
               let al = val-class-align ret-class in
               let (w4, retbuf) = fresh w3 "%retbuf" in
@@ -7121,8 +7173,7 @@ module Cinch.RuntimeIr where
                   other -> 0)
                 [] -> 0) in
               if list-length givens < list-length required || list-length args < count then
-              (if wide-type context (final-result (scheme-body (d.scheme))) then unsupported indexed sp wide-refusal else
-              case class-vector context all-types of
+              (case class-vector context all-types of
                 Some parameter-classes -> case expressions definitions locals (request-fn indexed) args of
                   (ready, values) ->
                     let saved-vals = saved <> givens <> witnesses <> values in
@@ -7995,13 +8046,12 @@ module Cinch.RuntimeIr where
     let ret-peeled = (case word-class (w.context) (core-type peeled-body) of Some c -> c; None -> 0) in
     let use-peeled = not (erased-pattern parameter) && (case class-vector (w.context) (capture-types saved-peeled <> params-peeled) of
       Some cls -> let wcls = closure-word-classes cls ret-peeled in
-        not (wide-code cls) && (val-code cls || val-code-needs-sret-apply ret-peeled || list-length wcls <= 13)
+        val-code cls || wide-code cls || apply-ret-needs-sret ret-peeled || list-length wcls <= 13
       None -> False) in
     let patterns = if use-peeled then peeled-pats else [parameter] in
     let actual-body = if use-peeled then peeled-body else body in
     let saved = if use-peeled then saved-peeled else captures-from parameter body locals locals in
     let parameters = if erased-pattern parameter then [] else pattern-types patterns in
-    if wide-type (w.context) (final-result (core-type actual-body)) then unsupported w sp wide-refusal else
     let ret-class = (case word-class (w.context) (core-type actual-body) of Some c -> c; None -> 0) in
     case class-vector (w.context) (capture-types saved <> parameters) of
       None -> unsupported w sp "lambda parameters need known runtime representations"
@@ -8069,7 +8119,6 @@ module Cinch.RuntimeIr where
       let arity = if is-erased then 0 else list-length rparams in
       if not (term-uses id used) || not (rec-needs-closure id arity used) then
         recursive-locals sp captures saved rest used w
-      else if wide-type (w.context) (final-result ty) then (refuse w sp wide-refusal, [])
       else let ret-class = (case word-class (w.context) (core-type body) of Some c -> c; None -> 0) in
         (case class-vector (w.context) (captures <> pattern-types rparams) of
         None -> (refuse w sp "recursive closure needs checked runtime representations", [])
@@ -8207,6 +8256,12 @@ module Cinch.RuntimeIr where
           case load-word w frame (nat-to-string index) of
             (loaded, word) -> case unpack-app-arguments rest (index + 1) frame loaded of
               (done, more, next-idx) -> (done, ("i64", word) : more, next-idx)
+      else if code == 3 then
+        let (w1, slot) = fresh w "%ptr" in
+        let (w2, wide) = fresh w1 "%v" in
+        let w3 = (insn5 (insn6 w2 "  " slot " = getelementptr i64, ptr " frame ", i64 " (nat-to-string index)) "  " wide " = load i128, ptr " slot ", align 8") in
+        case unpack-app-arguments rest (index + 2) frame w3 of
+          (done, more, next-idx) -> (done, ("i128", wide) : more, next-idx)
       else
         case load-word w frame (nat-to-string index) of
           (loaded, word) -> case unpack-app-arguments rest (index + 1) frame loaded of
@@ -8216,10 +8271,18 @@ module Cinch.RuntimeIr where
   -- `argv + (arity - filled)` words, inside argv whenever there is one.
   app-saturate :: String -> List Nat -> Nat -> Nat -> String -> String -> String -> String -> Writer -> Writer
   app-saturate name param-classes ret-class arity frame filled saved-bytes total w =
-    if val-code param-classes || val-code-needs-sret-apply ret-class then
+    if val-code param-classes || wide-code param-classes || apply-ret-needs-sret ret-class then
       case unpack-app-arguments param-classes 0 frame w of
         (ready, args, out-index) ->
-          if val-code-needs-sret-apply ret-class then
+          if ret-class == 3 then
+            case load-word ready frame (nat-to-string out-index) of
+              (loaded, outw) ->
+                let (w1, outp) = fresh loaded "%outp" in
+                let w2 = insn5 w1 "  " outp " = inttoptr i64 " outw " to ptr" in
+                case typed-call w2 "i128" (symbol name) args of
+                  (called, wide-res) ->
+                    line (line (insn5 called "  store i128 " wide-res ", ptr " outp ", align 8") "  ret i64 0") "}"
+          else if val-code-needs-sret-apply ret-class then
             let sz = val-class-size ret-class in
             let al = val-class-align ret-class in
             case load-word ready frame (nat-to-string out-index) of
