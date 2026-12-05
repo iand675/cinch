@@ -2863,6 +2863,8 @@ module Cinch.RuntimeIr where
 
   frame-rhs-shape :: Writer -> CoreTerm -> Option (Writer, Nat, List CoreTerm)
   frame-rhs-shape w rhs = case rhs of
+    CForget _ _ inner -> frame-rhs-shape w inner
+    CCast _ _ inner -> frame-rhs-shape w inner
     CTuple tsp tty fields -> (case term-fields fields of
       Some actual ->
         let n = list-length actual in
