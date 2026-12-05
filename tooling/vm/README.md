@@ -4,23 +4,22 @@ This directory provides reproducible, Nix/devenv-managed QEMU and Lima virtualiz
 
 ## Quickstart
 
-Enter the `devenv` shell (which installs `qemu` full-system emulators, `qemu-img`, UEFI/OpenSBI firmware via `CINCH_QEMU_SHARE`, `xorriso`, `swtpm`, `socat`, `jq`, `xz`, `zstd`, plus `lima` on macOS and `qemu-user` + `OVMF` on Linux):
+You can either run the flake's runnable `vm-test` / `cinch-vm` packages directly or enter `devenv shell`:
 
 ```sh
+# Check host/QEMU readiness and verify live command execution across all configured targets
+nix run .#vm-test
+
+# Auto-provision and live-test specific cloud-init targets (e.g. FreeBSD arm64 + illumos)
+nix run .#vm-test -- --provision freebsd-arm64 illumos-amd64
+
+# Require every target in the selection to be provisioned and passing (fail on skipped targets)
+nix run .#vm-test -- --strict freebsd-arm64 darwin-arm64 darwin-amd64
+
+# Or run the CLI directly via Nix or inside devenv shell
+nix run .#cinch-vm -- list
 devenv shell
-
-# Inspect host acceleration (HVF on Apple Silicon / KVM on Linux), QEMU binaries, and firmware
 cinch-vm doctor
-
-# List the full 39-target matrix
-cinch-vm list
-cinch-vm list --os freebsd
-cinch-vm list --os openbsd
-
-# Inspect a target's LLVM triple, firmware, and exact QEMU command
-cinch-vm info freebsd-arm64
-cinch-vm info illumos-amd64
-cinch-vm info windows-arm64
 ```
 
 All downloaded base images, copy-on-write `qcow2` overlays, ephemeral SSH keys, and UEFI NVRAM files are stored outside the repo in `$CINCH_VM_CACHE` (default: `~/.cache/cinch-vm`), so they are shared across `jj` lanes and never pollute git/jj status.

@@ -366,7 +366,7 @@
       "ssh_user": "freebsd",
       "cloud_init": true,
       "tpm": false,
-      "image_url": "https://download.freebsd.org/releases/VM-IMAGES/14.2-RELEASE/aarch64/Latest/FreeBSD-14.2-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
+      "image_url": "https://download.freebsd.org/releases/VM-IMAGES/14.5-RELEASE/aarch64/Latest/FreeBSD-14.5-RELEASE-arm64-aarch64-BASIC-CLOUDINIT-ufs.qcow2.xz",
       "image_format": "qcow2.xz",
       "notes": "HVF-accelerated on Apple Silicon macOS. Official FreeBSD BASIC-CLOUDINIT image auto-provisions SSH key."
     },
@@ -389,7 +389,7 @@
       "ssh_user": "freebsd",
       "cloud_init": true,
       "tpm": false,
-      "image_url": "https://download.freebsd.org/releases/VM-IMAGES/14.2-RELEASE/amd64/Latest/FreeBSD-14.2-RELEASE-amd64-BASIC-CLOUDINIT-ufs.qcow2.xz",
+      "image_url": "https://download.freebsd.org/releases/VM-IMAGES/14.5-RELEASE/amd64/Latest/FreeBSD-14.5-RELEASE-amd64-BASIC-CLOUDINIT-ufs.qcow2.xz",
       "image_format": "qcow2.xz",
       "notes": "KVM-accelerated on x86_64 Linux, TCG on Apple Silicon. Official BASIC-CLOUDINIT image."
     },
@@ -412,7 +412,7 @@
       "ssh_user": "root",
       "cloud_init": false,
       "tpm": false,
-      "image_url": "https://download.freebsd.org/releases/VM-IMAGES/14.2-RELEASE/i386/Latest/FreeBSD-14.2-RELEASE-i386.qcow2.xz",
+      "image_url": "https://download.freebsd.org/releases/VM-IMAGES/14.5-RELEASE/i386/Latest/FreeBSD-14.5-RELEASE-i386.qcow2.xz",
       "image_format": "qcow2.xz",
       "notes": "32-bit FreeBSD VM image (no cloud-init; configure sshd via serial console on first boot)."
     },
@@ -435,7 +435,7 @@
       "ssh_user": "freebsd",
       "cloud_init": false,
       "tpm": false,
-      "image_url": "https://download.freebsd.org/releases/ISO-IMAGES/14.2/FreeBSD-14.2-RELEASE-arm-armv7-GENERICSD.img.xz",
+      "image_url": "https://download.freebsd.org/releases/ISO-IMAGES/14.5/FreeBSD-14.5-RELEASE-arm-armv7-GENERICSD.img.xz",
       "image_format": "raw.xz",
       "notes": "FreeBSD armv7 GENERICSD image booted via QEMU virt + arm UEFI."
     },
@@ -711,8 +711,8 @@
       "ssh_user": "omnios",
       "cloud_init": true,
       "tpm": false,
-      "image_url": "https://downloads.omnios.org/media/r151052/omnios-r151052.cloud.raw.zst",
-      "image_format": "raw.zst",
+      "image_url": "https://downloads.omnios.org/media/r151058/omnios-r151058.cloud.qcow2",
+      "image_format": "qcow2",
       "notes": "OmniOS CE (illumos) official cloud image with cloud-init support; supports virtio disk & net."
     },
     "solaris-amd64": {

@@ -250,6 +250,8 @@ EOF
 
   cat > "$tmpdir/user-data" <<EOF
 #cloud-config
+ssh_authorized_keys:
+  - $pubkey
 users:
   - name: $ssh_user
     sudo: ALL=(ALL) NOPASSWD:ALL
@@ -283,6 +285,7 @@ init_uefi_vars() {
       else
         dd if=/dev/zero of="$vars_dst" bs=1m count=64 2>/dev/null || dd if=/dev/zero of="$vars_dst" bs=1048576 count=64 2>/dev/null
       fi
+      chmod u+w "$vars_dst"
       ;;
     uefi-x86_64)
       if [[ -n "$qshare" && -f "$qshare/edk2-i386-vars.fd" ]]; then
@@ -290,6 +293,7 @@ init_uefi_vars() {
       else
         dd if=/dev/zero of="$vars_dst" bs=1m count=2 2>/dev/null || dd if=/dev/zero of="$vars_dst" bs=1048576 count=2 2>/dev/null
       fi
+      chmod u+w "$vars_dst"
       ;;
   esac
 }
@@ -347,7 +351,10 @@ cmd_init() {
     local dl_path="$IMAGES_DIR/$fname"
     if [[ ! -f "$dl_path" ]]; then
       echo "Downloading $url -> $dl_path ..."
-      curl -fL --progress-bar -o "$dl_path.part" "$url"
+      if ! curl -fL --progress-bar -o "$dl_path.part" "$url"; then
+        rm -f "$dl_path.part"
+        return 1
+      fi
       mv "$dl_path.part" "$dl_path"
     else
       echo "Using cached download: $dl_path"
@@ -662,7 +669,12 @@ cmd_start() {
         daemon_args+=("$a")
       fi
     done
-    "${daemon_args[@]}"
+    if [[ -f "$vm_dir/efi-vars.fd" ]]; then
+      chmod u+w "$vm_dir/efi-vars.fd"
+    fi
+    if ! "${daemon_args[@]}"; then
+      return 1
+    fi
     echo "Started $target (pid $(cat "$vm_dir/qemu.pid"), accel=$accel, ssh=127.0.0.1:$ssh_port)"
     echo "Console log: $vm_dir/console.log"
   fi
@@ -746,6 +758,7 @@ cmd_ssh() {
   ensure_ssh_key
 
   exec ssh \
+    -F /dev/null \
     -i "$SSH_KEY" \
     -p "$port" \
     -o StrictHostKeyChecking=no \
@@ -807,11 +820,11 @@ cmd_exec() {
   remote_bin="/tmp/cinch-run-$$-$(basename "$bin")"
   ensure_ssh_key
 
-  scp -i "$SSH_KEY" -P "$port" \
+  scp -F /dev/null -i "$SSH_KEY" -P "$port" \
     -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
     "$bin" "${user}@127.0.0.1:${remote_bin}" >/dev/null
 
-  ssh -i "$SSH_KEY" -p "$port" \
+  ssh -F /dev/null -i "$SSH_KEY" -p "$port" \
     -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
     "${user}@127.0.0.1" "chmod +x '$remote_bin' && '$remote_bin' $(printf '%q ' "$@"); rc=\$?; rm -f '$remote_bin'; exit \$rc"
 }
@@ -825,6 +838,290 @@ cmd_lima_init() {
     echo "Creating Lima instance '$LIMA_INSTANCE' from $SCRIPT_DIR/lima-linux-cross.yaml ..."
     limactl start --yes --name="$LIMA_INSTANCE" "$SCRIPT_DIR/lima-linux-cross.yaml"
   fi
+}
+
+ssh_probe() {
+  local target="$1"
+  local probe_cmd="$2"
+  local port user
+  port="$(tfield "$target" ssh_port)"
+  user="$(tfield "$target" ssh_user)"
+  ensure_ssh_key
+  local -a cmd=(
+    ssh
+    -F /dev/null
+    -i "$SSH_KEY"
+    -p "$port"
+    -o StrictHostKeyChecking=no
+    -o UserKnownHostsFile=/dev/null
+    -o LogLevel=ERROR
+    -o BatchMode=yes
+    -o ConnectTimeout=5
+    -o ServerAliveInterval=3
+    -o ServerAliveCountMax=2
+    "${user}@127.0.0.1" "$probe_cmd"
+  )
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 10 "${cmd[@]}"
+  else
+    "${cmd[@]}"
+  fi
+}
+
+cmd_wait_ssh() {
+  need_cmd jq
+  need_cmd ssh
+  local target="${1:-}"
+  [[ -n "$target" ]] || die "usage: cinch-vm wait-ssh <target> [--timeout SEC]"
+  shift
+  target_exists "$target" || die "unknown target '$target'"
+  local timeout=180
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --timeout) timeout="$2"; shift 2 ;;
+      *) die "unknown option for wait-ssh: $1" ;;
+    esac
+  done
+
+  local os probe_cmd
+  os="$(tfield "$target" os)"
+  if [[ "$os" == "windows" ]]; then
+    probe_cmd="cmd /c ver"
+  else
+    probe_cmd="uname -a"
+  fi
+
+  local start_ts now_ts out
+  start_ts="$(date +%s)"
+  while true; do
+    if ! vm_is_running "$target"; then
+      echo "VM '$target' exited before SSH became ready (see $VMS_DIR/$target/console.log)" >&2
+      return 1
+    fi
+    if out="$(ssh_probe "$target" "$probe_cmd" 2>/dev/null)" && [[ -n "$out" ]]; then
+      echo "$out" | tr -d '\r' | head -n1
+      return 0
+    fi
+    now_ts="$(date +%s)"
+    if (( now_ts - start_ts >= timeout )); then
+      echo "Timed out after ${timeout}s waiting for SSH on '$target' (see $VMS_DIR/$target/console.log)" >&2
+      return 1
+    fi
+    sleep 3
+  done
+}
+
+cmd_test() {
+  need_cmd jq
+  local do_provision=0 strict=0 keep_running=0 full_vm=0 timeout=180 select_all=0
+  local -a targets=()
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --all)          select_all=1; shift ;;
+      --provision)    do_provision=1; shift ;;
+      --strict)       strict=1; shift ;;
+      --keep-running) keep_running=1; shift ;;
+      --full-vm)      full_vm=1; shift ;;
+      --timeout)      timeout="$2"; shift 2 ;;
+      -h|--help)
+        cat <<'EOF'
+Usage: cinch-vm test [options] [target...]
+
+Verifies that targets are set up and usable by executing a live command in each.
+If no targets are passed, tests all currently initialized VMs plus host/Lima targets.
+Pass --all to iterate over the entire 39-target matrix.
+
+Options:
+  --all             Test all 39 targets in matrix.json
+  --provision       Auto-download & initialize cloud-init targets (and Lima on macOS)
+  --strict          Fail if any requested target is skipped/unprovisioned
+  --keep-running    Do not stop VMs that this test started
+  --full-vm         For linux-* targets, boot full QEMU VMs instead of Lima/qemu-user
+  --timeout <sec>   SSH readiness timeout per VM (default: 180)
+EOF
+        return 0
+        ;;
+      -*) die "unknown option for test: $1" ;;
+      *)  targets+=("$1"); shift ;;
+    esac
+  done
+
+  if [[ "$select_all" == "1" ]]; then
+    while IFS= read -r t; do
+      targets+=("$t")
+    done < <(jq -r '.targets | keys_unsorted[]' "$MATRIX_FILE")
+  elif [[ ${#targets[@]} -eq 0 ]]; then
+    # Default: host targets + any already-initialized VMs + Lima Linux targets if available
+    while IFS=$'\t' read -r name os mode; do
+      if [[ "$mode" == "native" || "$mode" == "rosetta" ]]; then
+        targets+=("$name")
+      elif [[ -f "$VMS_DIR/$name/disk.qcow2" ]]; then
+        targets+=("$name")
+      elif [[ "$os" == "linux" && "$HOST_OS" == "Darwin" ]] && command -v limactl >/dev/null 2>&1 && limactl list -q 2>/dev/null | grep -qx "$LIMA_INSTANCE"; then
+        targets+=("$name")
+      elif [[ "$os" == "linux" && "$HOST_OS" == "Linux" ]]; then
+        targets+=("$name")
+      fi
+    done < <(jq -r '.targets | to_entries[] | [.key, .value.os, .value.mode] | @tsv' "$MATRIX_FILE")
+  fi
+
+  local passed=0 failed=0 skipped=0
+  local -a report_lines=()
+
+  for target in "${targets[@]}"; do
+    if ! target_exists "$target"; then
+      report_lines+=("$(printf "%-18s %-6s %-6s %s" "$target" "FAIL" "0s" "unknown target")")
+      failed=$((failed + 1))
+      continue
+    fi
+
+    local os arch mode quser cloud_init url
+    os="$(tfield "$target" os)"
+    arch="$(tfield "$target" arch)"
+    mode="$(tfield "$target" mode)"
+    quser="$(tfield "$target" qemu_user_bin)"
+    cloud_init="$(tfield "$target" cloud_init)"
+    url="$(tfield "$target" image_url)"
+
+    local t0 t1 dt out
+    t0="$(date +%s)"
+
+    # 1. Hardware-only
+    if [[ "$mode" == "hardware-only" ]]; then
+      report_lines+=("$(printf "%-18s %-6s %-6s %s" "$target" "SKIP" "0s" "hardware-only (requires IBM PowerVS/LPAR)")")
+      skipped=$((skipped + 1))
+      continue
+    fi
+
+    # 2. Native / Rosetta
+    if [[ "$mode" == "native" ]]; then
+      if [[ "$HOST_OS" == "Darwin" && "$(host_arch_norm)" == "$arch" ]]; then
+        out="$(uname -smr)"
+        t1="$(date +%s)"; dt=$((t1 - t0))
+        report_lines+=("$(printf "%-18s %-6s %-6s %s" "$target" "PASS" "${dt}s" "native: $out")")
+        passed=$((passed + 1))
+      else
+        report_lines+=("$(printf "%-18s %-6s %-6s %s" "$target" "SKIP" "0s" "requires $os/$arch host")")
+        skipped=$((skipped + 1))
+      fi
+      continue
+    fi
+
+    if [[ "$mode" == "rosetta" ]]; then
+      if [[ "$HOST_OS" == "Darwin" ]] && out="$(/usr/bin/arch -x86_64 /usr/bin/uname -smr 2>/dev/null)"; then
+        t1="$(date +%s)"; dt=$((t1 - t0))
+        report_lines+=("$(printf "%-18s %-6s %-6s %s" "$target" "PASS" "${dt}s" "rosetta: $out")")
+        passed=$((passed + 1))
+      else
+        report_lines+=("$(printf "%-18s %-6s %-6s %s" "$target" "SKIP" "0s" "Rosetta 2 unavailable on this host")")
+        skipped=$((skipped + 1))
+      fi
+      continue
+    fi
+
+    # 3. Linux user-mode fast path (unless --full-vm)
+    if [[ "$os" == "linux" && "$full_vm" == "0" ]]; then
+      if [[ "$HOST_OS" == "Linux" ]]; then
+        if [[ "$(host_arch_norm)" == "$arch" ]]; then
+          out="$(uname -smr)"
+          t1="$(date +%s)"; dt=$((t1 - t0))
+          report_lines+=("$(printf "%-18s %-6s %-6s %s" "$target" "PASS" "${dt}s" "native: $out")")
+          passed=$((passed + 1))
+          continue
+        elif [[ -n "$quser" ]] && command -v "$quser" >/dev/null 2>&1; then
+          out="$("$quser" --version | head -n1)"
+          t1="$(date +%s)"; dt=$((t1 - t0))
+          report_lines+=("$(printf "%-18s %-6s %-6s %s" "$target" "PASS" "${dt}s" "qemu-user: $out")")
+          passed=$((passed + 1))
+          continue
+        fi
+      elif [[ "$HOST_OS" == "Darwin" ]] && command -v limactl >/dev/null 2>&1; then
+        if [[ "$do_provision" == "1" ]] && ! limactl list -q 2>/dev/null | grep -qx "$LIMA_INSTANCE"; then
+          cmd_lima_init || true
+        fi
+        if limactl list -q 2>/dev/null | grep -qx "$LIMA_INSTANCE"; then
+          if [[ -n "$quser" ]] && out="$(limactl shell "$LIMA_INSTANCE" -- "${quser}-static" --version 2>/dev/null | head -n1)"; then
+            t1="$(date +%s)"; dt=$((t1 - t0))
+            report_lines+=("$(printf "%-18s %-6s %-6s %s" "$target" "PASS" "${dt}s" "lima/$quser: $out")")
+            passed=$((passed + 1))
+            continue
+          fi
+        fi
+      fi
+    fi
+
+    # 4. Full-system QEMU VM
+    local vm_dir="$VMS_DIR/$target"
+    if [[ ! -f "$vm_dir/disk.qcow2" ]]; then
+      if [[ "$do_provision" == "1" && "$cloud_init" == "true" && -n "$url" ]]; then
+        echo "==> Provisioning $target via --download ..."
+        if ! cmd_init "$target" --download; then
+          t1="$(date +%s)"; dt=$((t1 - t0))
+          report_lines+=("$(printf "%-18s %-6s %-6s %s" "$target" "FAIL" "${dt}s" "auto-provision failed")")
+          failed=$((failed + 1))
+          continue
+        fi
+      else
+        local hint="cinch-vm init $target --download"
+        if [[ "$os" == "linux" && "$HOST_OS" == "Darwin" ]]; then
+          hint="cinch-vm lima-init (all Linux arches) or cinch-vm init $target --download"
+        elif [[ -z "$url" ]]; then
+          hint="cinch-vm init $target --iso <path>"
+        fi
+        report_lines+=("$(printf "%-18s %-6s %-6s %s" "$target" "SKIP" "0s" "not provisioned (run: $hint)")")
+        skipped=$((skipped + 1))
+        continue
+      fi
+    fi
+
+    local started_here=0
+    if ! vm_is_running "$target"; then
+      echo "==> Starting VM $target ..."
+      if ! cmd_start "$target"; then
+        t1="$(date +%s)"; dt=$((t1 - t0))
+        report_lines+=("$(printf "%-18s %-6s %-6s %s" "$target" "FAIL" "${dt}s" "failed to start QEMU")")
+        failed=$((failed + 1))
+        continue
+      fi
+      started_here=1
+    fi
+
+    echo "==> Waiting for SSH command execution on $target (timeout ${timeout}s) ..."
+    if out="$(cmd_wait_ssh "$target" --timeout "$timeout")"; then
+      t1="$(date +%s)"; dt=$((t1 - t0))
+      report_lines+=("$(printf "%-18s %-6s %-6s %s" "$target" "PASS" "${dt}s" "$out")")
+      passed=$((passed + 1))
+    else
+      t1="$(date +%s)"; dt=$((t1 - t0))
+      report_lines+=("$(printf "%-18s %-6s %-6s %s" "$target" "FAIL" "${dt}s" "SSH command check failed (see $vm_dir/console.log)")")
+      failed=$((failed + 1))
+    fi
+
+    if [[ "$started_here" == "1" && "$keep_running" == "0" ]]; then
+      cmd_stop "$target" || true
+    fi
+  done
+
+  echo ""
+  echo "Cinch VM Test Summary"
+  echo "====================="
+  printf "%-18s %-6s %-6s %s\n" "TARGET" "RESULT" "TIME" "DETAIL"
+  printf "%-18s %-6s %-6s %s\n" "------" "------" "----" "------"
+  for line in "${report_lines[@]}"; do
+    echo "$line"
+  done
+  echo ""
+  echo "Totals: $passed passed, $skipped skipped, $failed failed"
+
+  if (( failed > 0 )); then
+    return 1
+  fi
+  if [[ "$strict" == "1" ]] && (( skipped > 0 )); then
+    echo "cinch-vm test: failing due to --strict with $skipped skipped target(s)" >&2
+    return 1
+  fi
+  return 0
 }
 
 usage() {
@@ -851,8 +1148,10 @@ Commands:
       --dry-run                   Print the QEMU command without starting
   stop <target> [--force]         Gracefully shut down (QMP ACPI) or force-kill a VM
   status                          List currently running VMs
+  wait-ssh <target> [--timeout S] Wait for SSH and run a probe command in the VM
   ssh <target> [-- <cmd...>]      SSH into a running VM using the managed key
   exec <target> <bin> [-- args]   Run a compiled binary on target (native/Rosetta/Lima/QEMU)
+  test [options] [target...]      Verify targets are usable by running live commands in them
   lima-init                       Provision the macOS Lima VM with qemu-user-static for Linux
 EOF
 }
@@ -868,8 +1167,10 @@ main() {
     start)     cmd_start "$@" ;;
     stop)      cmd_stop "$@" ;;
     status)    cmd_status "$@" ;;
+    wait-ssh)  cmd_wait_ssh "$@" ;;
     ssh)       cmd_ssh "$@" ;;
     exec)      cmd_exec "$@" ;;
+    test)      cmd_test "$@" ;;
     lima-init) cmd_lima_init "$@" ;;
     help|-h|--help) usage ;;
     *) die "unknown command '$cmd' (run 'cinch-vm help')" ;;
