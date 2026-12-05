@@ -2903,20 +2903,98 @@ module Cinch.RuntimeIr where
   -- binding outside loops. Mode 1 (borrowed-only uses) emits zero-FFI inline
   -- reverse-order field release; mode 2 (single callee-consumed use) calls
   -- `@cinch_frame_release` on exit.
+  all-plain-captures :: List Local -> Bool
+  all-plain-captures xs = case xs of
+    [] -> True
+    (Local _ _ _) : rest -> all-plain-captures rest
+    (Borrowed _ _ _) : rest -> all-plain-captures rest
+    (GivenLocal _ _ _) : rest -> all-plain-captures rest
+    (SelfValue _ _ _ _) : rest -> all-plain-captures rest
+    other : _ -> False
+
+  unwrap-rhs-casts :: CoreTerm -> CoreTerm
+  unwrap-rhs-casts rhs = case rhs of
+    CForget _ _ inner -> unwrap-rhs-casts inner
+    CCast _ _ inner -> unwrap-rhs-casts inner
+    other -> rhs
+
+  alloc-frame-closure :: List CoreDefinition -> List Local -> Writer -> Span -> Nat -> UType -> String -> List Nat -> Nat -> List UType -> List String -> Nat -> List Local -> CoreTerm -> Option (Writer, String)
+  alloc-frame-closure definitions locals w sp id ty name classes ret-class saved-tys values mode extra-locals body =
+    let saved-words = payload-words (w.context) saved-tys in
+    if saved-words == 0 || saved-words > 8 || not (all-i64-llvms (value-llvms (w.context) saved-tys)) then None
+    else case request-shape-for sp classes ret-class (request-demand (StubDemand name classes ret-class) w) of
+      (planned, descriptor) ->
+        if description-escaped descriptor then None
+        else
+          let arity-words = list-length (closure-word-classes classes ret-class) in
+          let hdr-live = runtime-header-format runtime-header-frame-rc 2 (description-field descriptor) in
+          let hdr-dead = runtime-header-format runtime-header-frame-released-rc 2 (description-field descriptor) in
+          let (w1, fslot) = fresh planned "%fslot" in
+          let (w2, fptr) = fresh w1 "%fptr" in
+          let (w3, fword) = fresh w2 "%fword" in
+          let arr-ty = cat ["[", nat-to-string (4 + saved-words), " x i64]"] in
+          let allocated = insn5 (insn5 (insn5 w3 "  " fslot " = alloca " arr-ty ", align 8") "  store i64 " (nat-to-string hdr-live) ", ptr " fslot ", align 8") "  " fptr " = getelementptr inbounds i64, ptr " fslot ", i64 1" in
+          let prefix = [cat ["ptrtoint (ptr ", symbol (cat [name, ".app"]), " to i64)"], nat-to-string arity-words, nat-to-string saved-words] in
+          let filled = store-typed-slots (store-fields allocated fptr 0 prefix) fptr 3 saved-tys values in
+          let boxed = insn5 filled "  " fword " = ptrtoint ptr " fptr " to i64" in
+          let tracked = runtime-source-closure fword name saved-tys values boxed in
+          let binding = if mode == 1 then Borrowed id ty fword else Local id ty fword in
+          case expression definitions (extra-locals <> (binding : locals)) tracked body of
+            (done, result) ->
+              let released = (if mode == 1 then (
+                    let marked = insn5 done "  store i64 " (nat-to-string hdr-dead) ", ptr " fslot ", align 8" in
+                    drop-typed-fields-rev saved-tys values marked)
+                  else insn3 done "  call void @cinch_frame_release(i64 " fword ")") in
+              Some (released, result)
+
+  try-frame-partial-closure :: List CoreDefinition -> List Local -> Writer -> Span -> Nat -> UType -> CoreTerm -> CoreTerm -> Nat -> Option (Writer, String)
+  try-frame-partial-closure definitions locals w sp id ty rhs body mode =
+    let inner = unwrap-rhs-casts rhs in
+    case head inner of
+      CUse _ _ name "value" actuals ->
+        (case worker-definition name w of
+          Some d ->
+            let has-givens = (case scheme-requirements (d.scheme) of [] -> False; other -> True) in
+            if has-givens || definition-has-poly-ev d || definition-uses-ev d || wide-type (w.context) (final-result (scheme-body (d.scheme))) then None
+            else
+              let params = runtime-prefix (definition-parameters d) in
+              let count = list-length params in
+              let args = arguments inner [] in
+              let n-args = list-length args in
+              if n-args == 0 || n-args >= count then None
+              else
+                let all-types = pattern-types params in
+                let saved-tys = take-types n-args all-types in
+                let saved-words = payload-words (w.context) saved-tys in
+                if saved-words == 0 || saved-words > 8 || not (all-i64-llvms (value-llvms (w.context) saved-tys)) then None
+                else case (source-scheme-classes (w.context) (scheme-params (d.scheme)) actuals, class-vector (w.context) all-types) of
+                  (Some classes, Some param-classes) ->
+                    let def-ret-class = (case d.clauses of
+                          (CoreClause _ pats cbody) : _ -> (case proof-stage-arities pats 0 of
+                            [_] -> (case word-class (w.context) (core-type cbody) of Some c -> c; None -> 0)
+                            other -> 0)
+                          [] -> 0) in
+                    let target-name = specialized-name (d.name) classes in
+                    (case request-shape-for sp param-classes def-ret-class w of
+                      (_, desc) ->
+                        if description-escaped desc then None
+                        else case expressions definitions locals (demand-worker (d.name) classes w) args of
+                          (ready, values) -> alloc-frame-closure definitions locals ready sp id ty target-name param-classes def-ret-class saved-tys values mode [] body)
+                  other -> None
+          None -> None)
+      other -> None
+
   try-frame-let :: List CoreDefinition -> List Local -> Writer -> Span -> Nat -> UType -> CoreTerm -> CoreTerm -> Option (Writer, String)
   try-frame-let definitions locals w sp id ty rhs body =
-    if not ((writer-program w).reclaim) then None
+    if not ((writer-program w).reclaim) || term-uses-ev body then None
     else case word-class (w.context) ty of
       Some 1 ->
-        (case frame-rhs-shape w rhs of
-          None -> None
+        let info = writer-program w in
+        let mode = frame-let-mode id body (program-frame-borrows info) (program-consumed-params info) empty-imported-borrows False in
+        if mode == 0 then None
+        else (case frame-rhs-shape w rhs of
+          None -> try-frame-partial-closure definitions locals w sp id ty rhs body mode
           Some (planned, desc, args) ->
-            if term-uses-ev body then None
-            else
-              let info = writer-program w in
-              let mode = frame-let-mode id body (program-frame-borrows info) (program-consumed-params info) empty-imported-borrows False in
-              if mode == 0 then None
-              else
                 let n = list-length args in
                 let field-tys = term-types args in
                 case expressions definitions locals planned args of
@@ -3030,7 +3108,14 @@ module Cinch.RuntimeIr where
         None ->
           let has-params = (case scheme-params sc of [] -> False; other -> True) in
           let no-reqs = (case scheme-requirements sc of [] -> True; other -> False) in
-          if (has-params && local-function-value rhs && no-reqs) || deferred-let w id sc rhs body || term-can-yield rhs then None
+          let is-frame = (case word-class (w.context) (scheme-body sc) of
+                Some 1 ->
+                  let info = writer-program w in
+                  (info.reclaim)
+                    && not (term-uses-ev body)
+                    && frame-let-mode id body (program-frame-borrows info) (program-consumed-params info) empty-imported-borrows False /= 0
+                other -> False) in
+          if (has-params && local-function-value rhs && no-reqs) || is-frame || deferred-let w id sc rhs body || term-can-yield rhs then None
           else if erased-region-parameters (scheme-params sc) && scheme-supported (w.context) sc && word-type (w.context) (scheme-body sc) then
             Some (sp, id, scheme-body sc, rhs, body)
           else None)
@@ -3160,9 +3245,20 @@ module Cinch.RuntimeIr where
                   Some (expression definitions (kw : locals) planned body)
                 else
                   (case capture-values saved planned of
-                    (captured, cap-vals) -> case closure-with lsp name classes ret-class cap-tys cap-vals captured of
-                      (ready, clo-word) -> case expression definitions (kw : (Local id ty clo-word) : locals) ready body of
-                        (done, result) -> Some (count-op False ty clo-word done, result))))
+                    (captured, cap-vals) ->
+                      let mode = (if not ((writer-program captured).reclaim) || in-loop-locals locals || not (all-plain-captures saved) then 0
+                            else (
+                              let pinfo = writer-program captured in
+                              frame-let-mode id body (program-frame-borrows pinfo) (program-consumed-params pinfo) empty-imported-borrows False)) in
+                      let frame-res =
+                            if mode == 0 then None
+                            else alloc-frame-closure definitions locals captured lsp id ty name classes ret-class cap-tys cap-vals mode [kw] body in
+                      (case frame-res of
+                        Some done -> Some done
+                        None ->
+                          (case closure-with lsp name classes ret-class cap-tys cap-vals captured of
+                            (ready, clo-word) -> case expression definitions (kw : (Local id ty clo-word) : locals) ready body of
+                              (done, result) -> Some (count-op False ty clo-word done, result))))))
     other -> None
 
   emit-let :: List CoreDefinition -> List Local -> Writer -> Span -> Nat -> UType -> CoreTerm -> CoreTerm -> (Writer, String)

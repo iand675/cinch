@@ -564,6 +564,14 @@ module Cinch.Ownership where
     CApply sp ty f x -> frame-borrow-app pids fborrows in-case-scrut term unsafe
     CApplyEff sp ty row f x -> frame-borrow-app pids fborrows in-case-scrut term unsafe
     CErasedApply sp ty row f x -> frame-borrow-app pids fborrows in-case-scrut term unsafe
+    CPrimitive sp ty op args | op == "#closure-is" || op == "#closure-is-fn" || op == "#closure-env" ->
+      (case args of
+        CArgument _ clo rest ->
+          let u1 = (case unwrap-var-id clo of
+                Some _ -> unsafe
+                None -> frame-borrow-term pids fborrows False clo unsafe) in
+          frame-borrow-list pids fborrows (runtime-term-children rest) u1
+        other -> frame-borrow-list pids fborrows (runtime-term-children args) unsafe)
     CLambda sp ty pat body ->
       frame-borrow-term (filter-pattern-pids pat pids) fborrows False body unsafe
     CRecursiveFunctions sp ty members body ->
@@ -718,6 +726,14 @@ module Cinch.Ownership where
     CApply sp ty f x -> escape-app pids singles borrows consumed imported in-tail in-case-scrut term escaped
     CApplyEff sp ty row f x -> escape-app pids singles borrows consumed imported in-tail in-case-scrut term escaped
     CErasedApply sp ty row f x -> escape-app pids singles borrows consumed imported in-tail in-case-scrut term escaped
+    CPrimitive sp ty op args | op == "#closure-is" || op == "#closure-is-fn" || op == "#closure-env" ->
+      (case args of
+        CArgument _ clo rest ->
+          let e1 = (case unwrap-var-id clo of
+                Some _ -> escaped
+                None -> escape-term pids singles borrows consumed imported False False clo escaped) in
+          escape-list pids singles borrows consumed imported False (runtime-term-children rest) e1
+        other -> escape-list pids singles borrows consumed imported False (runtime-term-children args) escaped)
     CLambda sp ty pat body ->
       escape-term (filter-pattern-pids pat pids) singles borrows consumed imported False False body escaped
     CRecursiveFunctions sp ty members body ->
@@ -767,8 +783,12 @@ module Cinch.Ownership where
       CMethod sp ty name owner slot actuals evidence ->
         escape-list pids singles borrows consumed imported False args escaped
       other ->
-        let e1 = escape-term pids singles borrows consumed imported False False h escaped in
-        escape-list pids singles borrows consumed imported False args e1
+        case unwrap-var-id h of
+          Some sid | not in-tail && has-id sid singles ->
+            escape-list pids singles borrows consumed imported False args escaped
+          other2 ->
+            let e1 = escape-term pids singles borrows consumed imported False False h escaped in
+            escape-list pids singles borrows consumed imported False args e1
 
   escape-readonly-args :: List (Nat, Nat) -> List Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> List CoreTerm -> List Nat -> List Nat
   escape-readonly-args pids singles borrows consumed imported args escaped = case args of
@@ -1003,9 +1023,14 @@ module Cinch.Ownership where
         if in-tail && terms-use-id needle args then 0
         else frame-use-call-args needle borrows consumed imported args None None 0
       other ->
-        -- Direct `needle` passed to a constructor/foreign/indirect call escapes (CLocal -> 0),
-        -- while a sub-expression like `Cons (read-pair p) Nil` recurses into `read-pair p`.
-        combine-frame-mode (frame-use-term needle borrows consumed imported False False h) (frame-use-list needle borrows consumed imported args)
+        case unwrap-var-id h of
+          Some sid | sid == needle ->
+            if in-tail || terms-use-id needle args then 0
+            else combine-frame-mode 2 (frame-use-list needle borrows consumed imported args)
+          other2 ->
+            -- Direct `needle` passed to a constructor/foreign/indirect call escapes (CLocal -> 0),
+            -- while a sub-expression like `Cons (read-pair p) Nil` recurses into `read-pair p`.
+            combine-frame-mode (frame-use-term needle borrows consumed imported False False h) (frame-use-list needle borrows consumed imported args)
 
   frame-use-readonly-args :: Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> List CoreTerm -> Nat
   frame-use-readonly-args needle borrows consumed imported args = case args of
