@@ -344,3 +344,63 @@ fn semicolon_free_layout_by_calc_have_assert() {
     by nlinarith
 "#);
 }
+
+#[test]
+fn stdlib_and_crypto_verified_laws() {
+    // When running against live `seed/prelude/` (before `main` bumps
+    // `library-provider.lock.json`), verify callers can directly invoke the
+    // newly exported stdlib proofs and `saturating-sub` return refinement.
+    if common::external_frontend::configured().ok().flatten().is_none() {
+        checks(r#"
+  import Data.Bool
+  import Data.Option
+  import Data.Result
+  import Data.Nat
+  import Data.Int
+  import Data.List
+
+  proof use-bool-laws :: (b :: Bool) -> not (not b) == b
+  proof use-bool-laws b = not-not b
+
+  proof use-option-laws :: (x :: Int) -> from-option 0 (Some x) == x
+  proof use-option-laws x = from-option-some 0 x
+
+  proof use-result-laws :: (x :: Int) -> from-result x (Err 1) == x
+  proof use-result-laws x = from-result-err x 1
+
+  bounded-decrement :: (a :: Nat) -> (b :: Nat) -> refined (r <= a) Nat
+  bounded-decrement a b = saturating-sub a b
+
+  proof use-int-laws :: (x :: Int) -> 0 <= x^2
+  proof use-int-laws x = int-square-nonneg x
+
+  proof use-list-laws :: (xs :: List Int) -> append-list xs Nil == xs
+  proof use-list-laws xs = append-list-right-identity xs
+"#);
+    }
+
+    // Verify `Crypto.ConstantTime` bit-level `bv_decide` proofs directly over
+    // shipped code on both Rust seed and Stage 3 (renaming the module so Stage 3
+    // checks the live working-tree definitions rather than the pinned `base.cpk`).
+    let ct_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("prelude/Crypto/ConstantTime.cinch");
+    let ct_src = std::fs::read_to_string(&ct_path)
+        .expect("read Crypto/ConstantTime.cinch")
+        .replacen("module Crypto.ConstantTime where", "module Crypto.ConstantTimeCheck where", 1);
+    if let Err(e) = check_sources(&ct_src, "seed/prelude/Crypto/ConstantTime.cinch") {
+        panic!("Crypto.ConstantTime failed verification:\n{e}");
+    }
+
+    // Negative mutation test: breaking the constant-time bitmask inversion guard
+    // (`right & mask` instead of `right & bit-not mask`) MUST fail `by bv_decide`.
+    refuses(r#"
+  import Algebra.Bits
+  import Data.Machine
+
+  broken-select :: U64 -> U64 -> U64 -> U64
+  broken-select mask l r = bit-or-u64 (bit-and-u64 l mask) (bit-and-u64 r mask)
+
+  proof broken-select-zero :: (l :: U64) -> (r :: U64) -> broken-select 0 l r == r
+  proof broken-select-zero l r = by bv_decide
+"#, "");
+}

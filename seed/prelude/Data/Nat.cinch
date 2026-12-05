@@ -31,6 +31,7 @@ module Data.Nat where
 
   export nat-add, nat-sub, nat-mul, nat-div, nat-rem, nat-cmp, nat-from-i64, nat-to-i64, nat-from-int, nat-to-int
   export checked-div, checked-rem, saturating-sub, checked-sub, checked-nat-from-i64, checked-nat-to-i64
+  export nat-add-comm, nat-add-assoc, nat-add-zero-right, nat-mul-comm, nat-mul-assoc, nat-mul-one-right, nat-mul-distrib
 
 
   -- The mathematical `Nat` and `Int` (primitive types specification,
@@ -71,12 +72,6 @@ module Data.Nat where
     Yes w -> Some (nat-rem n (NonZero d w))
     No _ -> None
 
-  -- Truncated subtraction ("monus", Rust's `saturating_sub`): `a - b`
-  -- when `b <= a`, else `0`. Use it where clamping at zero is what the
-  -- code means, not to silence the obligation of `-`.
-  saturating-sub :: Nat -> Nat -> Nat
-  saturating-sub a b = if b <= a then nat-sub a b else 0
-
   -- Subtraction where `b > a` is an ordinary input the caller handles:
   -- `None` exactly then. The test is the subtraction's evidence.
   checked-sub :: Nat -> Nat -> Option Nat
@@ -113,6 +108,11 @@ module Data.Nat where
     (-) :: using (y <= x) => (x :: Nat) -> (y :: Nat) -> Nat
     (-) x y = nat-sub x y
 
+  -- Truncated subtraction ("monus", Rust's `saturating_sub`): `a - b`
+  -- when `b <= a`, else `0`, with machine-checked bound `r <= a`.
+  saturating-sub :: (a :: Nat) -> (b :: Nat) -> refined (r <= a) Nat
+  saturating-sub a b = if b <= a then a - b else 0
+
   implicit instance Mul_Nat :: Mul Nat where
     (*) x y = nat-mul x y
 
@@ -143,3 +143,30 @@ module Data.Nat where
     pred n = checked-sub n 1
     to-enum n = if n < 0 then None else Some (nat-from-int n)
     from-enum n = nat-to-int n
+
+  -- ---------------------------------------------------------------------
+  -- Machine-checked Nat semiring and monus laws (erased at runtime).
+  -- ---------------------------------------------------------------------
+
+  proof nat-add-comm :: (a :: Nat) -> (b :: Nat) -> a + b == b + a
+  proof nat-add-comm a b = by ring
+
+  proof nat-add-assoc :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (a + b) + c == a + (b + c)
+  proof nat-add-assoc a b c = by ring
+
+  #[simp]
+  proof nat-add-zero-right :: (a :: Nat) -> a + 0 == a
+  proof nat-add-zero-right a = by ring
+
+  proof nat-mul-comm :: (a :: Nat) -> (b :: Nat) -> a * b == b * a
+  proof nat-mul-comm a b = by ring
+
+  proof nat-mul-assoc :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (a * b) * c == a * (b * c)
+  proof nat-mul-assoc a b c = by ring
+
+  #[simp]
+  proof nat-mul-one-right :: (a :: Nat) -> a * 1 == a
+  proof nat-mul-one-right a = by ring
+
+  proof nat-mul-distrib :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> a * (b + c) == a * b + a * c
+  proof nat-mul-distrib a b c = by ring

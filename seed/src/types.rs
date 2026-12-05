@@ -3746,7 +3746,9 @@ impl PTerm {
             (PTerm::Cmp(op, a, b), PTerm::Cmp(op2, c, d)) => {
                 op == op2 && (*a).eq(&*c) && (*b).eq(&*d)
             }
-            (PTerm::Eq(a, b), PTerm::Eq(c, d)) => (*a).eq(&*c) && (*b).eq(&*d),
+            (PTerm::Eq(a, b), PTerm::Eq(c, d))
+            | (PTerm::Eq(a, b), PTerm::Cmp(IdxCmp::Eq, c, d))
+            | (PTerm::Cmp(IdxCmp::Eq, a, b), PTerm::Eq(c, d)) => (*a).eq(&*c) && (*b).eq(&*d),
             (PTerm::Bisim(t1, a, b), PTerm::Bisim(t2, c, d)) => {
                 ty_eq(&t1, &t2) && (*a).eq(&*c) && (*b).eq(&*d)
             }
@@ -6676,7 +6678,9 @@ impl Unifier {
                 self.unify_idx(x, u)?;
                 self.unify_idx(y, v)
             }
-            (PTerm::Eq(x, y), PTerm::Eq(u, v)) => {
+            (PTerm::Eq(x, y), PTerm::Eq(u, v))
+            | (PTerm::Eq(x, y), PTerm::Cmp(IdxCmp::Eq, u, v))
+            | (PTerm::Cmp(IdxCmp::Eq, x, y), PTerm::Eq(u, v)) => {
                 self.unify_idx(x, u)?;
                 self.unify_idx(y, v)
             }

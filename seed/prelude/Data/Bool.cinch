@@ -18,6 +18,9 @@ module Data.Bool where
   infixr 1 ||
 
   export prim-eq-bool, prim-ne-bool, prim-not-bool, prim-and-bool, prim-or-bool, not, and, or, xor, bool, (&&), (||)
+  export not-not, and-true-left, and-true-right, and-false-left, and-false-right, and-comm, and-assoc
+  export or-true-left, or-true-right, or-false-left, or-false-right, or-comm, or-assoc
+  export xor-self, xor-false-right, xor-comm, de-morgan-and, de-morgan-or
 
 
   prim-eq-bool :: Bool -> Bool -> Bool
@@ -75,7 +78,9 @@ module Data.Bool where
   -- otherwise (`Data.Bool.bool`), the elimination form matching the
   -- constructors' order.
   bool :: forall a. a -> a -> Bool -> a
-  bool f t b = if b then t else f
+  bool f t b = case b of
+    True -> t
+    False -> f
 
   implicit instance Eq_Bool :: Eq Bool where
     (==) x y = prim-eq-bool x y
@@ -115,3 +120,153 @@ module Data.Bool where
   -- Two buckets (instances live with their type).
   implicit instance Hash_Bool :: Hash Bool where
     hash b = if b then 1 else 0
+
+  -- ---------------------------------------------------------------------
+  -- Machine-checked Boolean algebra laws (erased at runtime, exported as
+  -- `#[simp]` rewrite lemmas for downstream proofs).
+  -- ---------------------------------------------------------------------
+
+  #[simp]
+  proof not-not :: (b :: Bool) -> not (not b) == b
+  proof not-not b = case b of
+    True -> by simp
+    False -> by simp
+
+  #[simp]
+  proof and-true-left :: (b :: Bool) -> and True b == b
+  proof and-true-left b = case b of
+    True -> by simp
+    False -> by simp
+
+  #[simp]
+  proof and-true-right :: (b :: Bool) -> and b True == b
+  proof and-true-right b = case b of
+    True -> by simp
+    False -> by simp
+
+  #[simp]
+  proof and-false-left :: (b :: Bool) -> and False b == False
+  proof and-false-left b = case b of
+    True -> by simp
+    False -> by simp
+
+  #[simp]
+  proof and-false-right :: (b :: Bool) -> and b False == False
+  proof and-false-right b = case b of
+    True -> by simp
+    False -> by simp
+
+  proof and-comm :: (a :: Bool) -> (b :: Bool) -> and a b == and b a
+  proof and-comm a b = case a of
+    True -> case b of
+      True -> by simp
+      False -> by simp
+    False -> case b of
+      True -> by simp
+      False -> by simp
+
+  proof and-assoc :: (a :: Bool) -> (b :: Bool) -> (c :: Bool) -> and (and a b) c == and a (and b c)
+  proof and-assoc a b c = case a of
+    True -> case b of
+      True -> case c of
+        True -> by simp
+        False -> by simp
+      False -> case c of
+        True -> by simp
+        False -> by simp
+    False -> case b of
+      True -> case c of
+        True -> by simp
+        False -> by simp
+      False -> case c of
+        True -> by simp
+        False -> by simp
+
+  #[simp]
+  proof or-true-left :: (b :: Bool) -> or True b == True
+  proof or-true-left b = case b of
+    True -> by simp
+    False -> by simp
+
+  #[simp]
+  proof or-true-right :: (b :: Bool) -> or b True == True
+  proof or-true-right b = case b of
+    True -> by simp
+    False -> by simp
+
+  #[simp]
+  proof or-false-left :: (b :: Bool) -> or False b == b
+  proof or-false-left b = case b of
+    True -> by simp
+    False -> by simp
+
+  #[simp]
+  proof or-false-right :: (b :: Bool) -> or b False == b
+  proof or-false-right b = case b of
+    True -> by simp
+    False -> by simp
+
+  proof or-comm :: (a :: Bool) -> (b :: Bool) -> or a b == or b a
+  proof or-comm a b = case a of
+    True -> case b of
+      True -> by simp
+      False -> by simp
+    False -> case b of
+      True -> by simp
+      False -> by simp
+
+  proof or-assoc :: (a :: Bool) -> (b :: Bool) -> (c :: Bool) -> or (or a b) c == or a (or b c)
+  proof or-assoc a b c = case a of
+    True -> case b of
+      True -> case c of
+        True -> by simp
+        False -> by simp
+      False -> case c of
+        True -> by simp
+        False -> by simp
+    False -> case b of
+      True -> case c of
+        True -> by simp
+        False -> by simp
+      False -> case c of
+        True -> by simp
+        False -> by simp
+
+  #[simp]
+  proof xor-self :: (b :: Bool) -> xor b b == False
+  proof xor-self b = case b of
+    True -> by simp
+    False -> by simp
+
+  #[simp]
+  proof xor-false-right :: (b :: Bool) -> xor b False == b
+  proof xor-false-right b = case b of
+    True -> by simp
+    False -> by simp
+
+  proof xor-comm :: (a :: Bool) -> (b :: Bool) -> xor a b == xor b a
+  proof xor-comm a b = case a of
+    True -> case b of
+      True -> by simp
+      False -> by simp
+    False -> case b of
+      True -> by simp
+      False -> by simp
+
+  proof de-morgan-and :: (a :: Bool) -> (b :: Bool) -> not (and a b) == or (not a) (not b)
+  proof de-morgan-and a b = case a of
+    True -> case b of
+      True -> by simp
+      False -> by simp
+    False -> case b of
+      True -> by simp
+      False -> by simp
+
+  proof de-morgan-or :: (a :: Bool) -> (b :: Bool) -> not (or a b) == and (not a) (not b)
+  proof de-morgan-or a b = case a of
+    True -> case b of
+      True -> by simp
+      False -> by simp
+    False -> case b of
+      True -> by simp
+      False -> by simp

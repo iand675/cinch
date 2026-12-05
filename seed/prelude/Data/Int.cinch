@@ -21,6 +21,7 @@ module Data.Int where
   import Data.Hash
 
   export int-add, int-sub, int-mul, int-div, int-rem, int-neg, int-cmp, int-from-i64, int-to-i64, checked-int-to-i64, int-mod-nat
+  export int-add-comm, int-add-assoc, int-add-zero-right, int-add-neg-right, int-mul-comm, int-mul-assoc, int-mul-one-right, int-mul-distrib, int-square-nonneg
 
   foreign import ccall "cinch.runtime.intAdd" int-add :: Int -> Int -> Int
   foreign import ccall "cinch.runtime.intSub" int-sub :: Int -> Int -> Int
@@ -119,3 +120,38 @@ module Data.Int where
     pred n = Some (int-sub n 1)
     to-enum n = Some n
     from-enum n = n
+
+  -- ---------------------------------------------------------------------
+  -- Machine-checked Int ring, additive group, and positivity laws (erased
+  -- at runtime).
+  -- ---------------------------------------------------------------------
+
+  proof int-add-comm :: (a :: Int) -> (b :: Int) -> a + b == b + a
+  proof int-add-comm a b = by ring
+
+  proof int-add-assoc :: (a :: Int) -> (b :: Int) -> (c :: Int) -> (a + b) + c == a + (b + c)
+  proof int-add-assoc a b c = by ring
+
+  #[simp]
+  proof int-add-zero-right :: (a :: Int) -> a + 0 == a
+  proof int-add-zero-right a = by ring
+
+  #[simp]
+  proof int-add-neg-right :: (a :: Int) -> a + (0 - a) == 0
+  proof int-add-neg-right a = by ring
+
+  proof int-mul-comm :: (a :: Int) -> (b :: Int) -> a * b == b * a
+  proof int-mul-comm a b = by ring
+
+  proof int-mul-assoc :: (a :: Int) -> (b :: Int) -> (c :: Int) -> (a * b) * c == a * (b * c)
+  proof int-mul-assoc a b c = by ring
+
+  #[simp]
+  proof int-mul-one-right :: (a :: Int) -> a * 1 == a
+  proof int-mul-one-right a = by ring
+
+  proof int-mul-distrib :: (a :: Int) -> (b :: Int) -> (c :: Int) -> a * (b + c) == a * b + a * c
+  proof int-mul-distrib a b c = by ring
+
+  proof int-square-nonneg :: (a :: Int) -> 0 <= a^2
+  proof int-square-nonneg a = by positivity
