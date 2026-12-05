@@ -950,8 +950,29 @@ module Cinch.Simp where
         None -> None
       other -> None
 
-  simplify-scmp :: Comparison -> STerm -> STerm -> SProp
-  simplify-scmp op0 a0 b0 =
+  is-nonneg-sterm :: SSorts -> STerm -> Bool
+  is-nonneg-sterm sorts t =
+    if is-nat-sterm sorts t then True
+    else case t of
+      SAdd a b -> is-nonneg-sterm sorts a && is-nonneg-sterm sorts b
+      SMul a b -> sterm-equal a b || (is-nonneg-sterm sorts a && is-nonneg-sterm sorts b)
+      other -> False
+
+  is-pos-sterm :: SSorts -> STerm -> Bool
+  is-pos-sterm sorts t = case t of
+    SInt n -> n > 0
+    SAdd a b -> (is-pos-sterm sorts a && is-nonneg-sterm sorts b)
+      || (is-nonneg-sterm sorts a && is-pos-sterm sorts b)
+    SMul a b -> is-pos-sterm sorts a && is-pos-sterm sorts b
+    other -> False
+
+  is-zero-sterm :: STerm -> Bool
+  is-zero-sterm t = case t of
+    SInt n -> n == 0
+    other -> False
+
+  simplify-scmp :: SSorts -> Comparison -> STerm -> STerm -> SProp
+  simplify-scmp sorts op0 a0 b0 =
     let (op, a1, b1) = (case op0 of
       Greater -> (Less, b0, a0)
       AtLeast -> (AtMost, b0, a0)
@@ -963,9 +984,81 @@ module Cinch.Simp where
         case eval-cmp-from-diff op a2 b2 of
           Some val -> SLit val
           None ->
-            if (comparison-equal op Equal || comparison-equal op Unequal) && sterm-compare a2 b2 > 0 then
-              SCmp op b2 a2
-            else SCmp op a2 b2
+            case op of
+              AtMost ->
+                if is-zero-sterm a2 && is-nonneg-sterm sorts b2 then SLit True
+                else if is-zero-sterm b2 && is-pos-sterm sorts a2 then SLit False
+                else if is-zero-sterm b2 && is-nonneg-sterm sorts a2 then simplify-scmp sorts Equal a2 (SInt 0)
+                else SCmp op a2 b2
+              Less ->
+                if is-zero-sterm b2 && is-nonneg-sterm sorts a2 then SLit False
+                else if is-zero-sterm a2 && is-pos-sterm sorts b2 then SLit True
+                else SCmp op a2 b2
+              Equal ->
+                if (is-zero-sterm a2 && is-pos-sterm sorts b2) || (is-zero-sterm b2 && is-pos-sterm sorts a2) then SLit False
+                else if sterm-compare a2 b2 > 0 then SCmp op b2 a2
+                else SCmp op a2 b2
+              Unequal ->
+                if (is-zero-sterm a2 && is-pos-sterm sorts b2) || (is-zero-sterm b2 && is-pos-sterm sorts a2) then SLit True
+                else if sterm-compare a2 b2 > 0 then SCmp op b2 a2
+                else SCmp op a2 b2
+              other -> SCmp op a2 b2
+
+  simplify-and-pair :: (String -> List STerm -> Option STerm) -> SMap (List SRule) -> List SLemma -> SSorts -> SProp -> SProp -> SProp
+  simplify-and-pair unfold rule-map lemmas sorts sa sb =
+    case (sa, sb) of
+      (SLit True, _) -> sb
+      (_, SLit True) -> sa
+      (_, SLit False) -> SLit False
+      (_, SOr x y) ->
+        if sprop-equal x sa || sprop-equal y sa then sa
+        else if is-complementary sa x then simplify-sprop-once unfold rule-map lemmas sorts (SAnd sa y)
+        else if is-complementary sa y then simplify-sprop-once unfold rule-map lemmas sorts (SAnd sa x)
+        else if sprop-equal sa sb then sa
+        else if is-complementary sa sb then SLit False
+        else if sprop-compare sa sb > 0 then SAnd sb sa
+        else SAnd sa sb
+      (SOr x y, _) ->
+        if sprop-equal x sb || sprop-equal y sb then sb
+        else if is-complementary sb x then simplify-sprop-once unfold rule-map lemmas sorts (SAnd y sb)
+        else if is-complementary sb y then simplify-sprop-once unfold rule-map lemmas sorts (SAnd x sb)
+        else if sprop-equal sa sb then sa
+        else if is-complementary sa sb then SLit False
+        else if sprop-compare sa sb > 0 then SAnd sb sa
+        else SAnd sa sb
+      pair ->
+        if sprop-equal sa sb then sa
+        else if is-complementary sa sb then SLit False
+        else if sprop-compare sa sb > 0 then SAnd sb sa
+        else SAnd sa sb
+
+  simplify-or-pair :: (String -> List STerm -> Option STerm) -> SMap (List SRule) -> List SLemma -> SSorts -> SProp -> SProp -> SProp
+  simplify-or-pair unfold rule-map lemmas sorts sa sb =
+    case (sa, sb) of
+      (SLit False, _) -> sb
+      (_, SLit False) -> sa
+      (_, SLit True) -> SLit True
+      (_, SAnd x y) ->
+        if sprop-equal x sa || sprop-equal y sa then sa
+        else if is-complementary sa x then simplify-sprop-once unfold rule-map lemmas sorts (SOr sa y)
+        else if is-complementary sa y then simplify-sprop-once unfold rule-map lemmas sorts (SOr sa x)
+        else if sprop-equal sa sb then sa
+        else if is-complementary sa sb then SLit True
+        else if sprop-compare sa sb > 0 then SOr sb sa
+        else SOr sa sb
+      (SAnd x y, _) ->
+        if sprop-equal x sb || sprop-equal y sb then sb
+        else if is-complementary sb x then simplify-sprop-once unfold rule-map lemmas sorts (SOr y sb)
+        else if is-complementary sb y then simplify-sprop-once unfold rule-map lemmas sorts (SOr x sb)
+        else if sprop-equal sa sb then sa
+        else if is-complementary sa sb then SLit True
+        else if sprop-compare sa sb > 0 then SOr sb sa
+        else SOr sa sb
+      pair ->
+        if sprop-equal sa sb then sa
+        else if is-complementary sa sb then SLit True
+        else if sprop-compare sa sb > 0 then SOr sb sa
+        else SOr sa sb
 
   simplify-sprop-once :: (String -> List STerm -> Option STerm) -> SMap (List SRule) -> List SLemma -> SSorts -> SProp -> SProp
   simplify-sprop-once unfold rule-map lemmas sorts prop =
@@ -975,10 +1068,10 @@ module Cinch.Simp where
       SCmp op a b ->
         let sa = simplify-sterm unfold rule-map lemmas sorts 32 a in
         let sb = simplify-sterm unfold rule-map lemmas sorts 32 b in
-        simplify-scmp op sa sb
+        simplify-scmp sorts op sa sb
       SPred name a ->
         let sa = simplify-sterm unfold rule-map lemmas sorts 32 a in
-        if name == "NonZero" then simplify-scmp Unequal sa (SInt 0)
+        if name == "NonZero" then simplify-scmp sorts Unequal sa (SInt 0)
         else SPred name sa
       SNot inner ->
         let s = simplify-sprop-once unfold rule-map lemmas sorts inner in
@@ -993,30 +1086,14 @@ module Cinch.Simp where
           SLit False -> SLit False
           other ->
             let sb = simplify-sprop-once unfold rule-map lemmas sorts b in
-            (case (sa, sb) of
-              (SLit True, _) -> sb
-              (_, SLit True) -> sa
-              (_, SLit False) -> SLit False
-              pair ->
-                if sprop-equal sa sb then sa
-                else if is-complementary sa sb then SLit False
-                else if sprop-compare sa sb > 0 then SAnd sb sa
-                else SAnd sa sb))
+            simplify-and-pair unfold rule-map lemmas sorts sa sb)
       SOr a b ->
         let sa = simplify-sprop-once unfold rule-map lemmas sorts a in
         (case sa of
           SLit True -> SLit True
           other ->
             let sb = simplify-sprop-once unfold rule-map lemmas sorts b in
-            (case (sa, sb) of
-              (SLit False, _) -> sb
-              (_, SLit False) -> sa
-              (_, SLit True) -> SLit True
-              pair ->
-                if sprop-equal sa sb then sa
-                else if is-complementary sa sb then SLit True
-                else if sprop-compare sa sb > 0 then SOr sb sa
-                else SOr sa sb))) in
+            simplify-or-pair unfold rule-map lemmas sorts sa sb)) in
     case res of
       SLit _ -> res
       other -> if match-prop-lemma sorts res lemmas then SLit True else res

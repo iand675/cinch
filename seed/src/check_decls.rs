@@ -6935,15 +6935,15 @@ impl Checker {
                     }
                     out.multiversion = true;
                 }
-                "simp" => {
+                "simp" | "simplify" => {
                     if site != AttrSite::FnDecl {
                         return Err(Error::at(
                             a.span,
-                            "`#[simp]` attaches only to a `proof` declaration",
+                            format!("`#[{name}]` attaches only to a `proof` declaration"),
                         ));
                     }
                     if !arg_text(args).is_empty() {
-                        return Err(Error::at(a.span, "`#[simp]` takes no arguments"));
+                        return Err(Error::at(a.span, format!("`#[{name}]` takes no arguments")));
                     }
                     out.simp = true;
                 }

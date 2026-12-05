@@ -8713,7 +8713,7 @@ impl Checker {
             "refl" => return Ok(ParsedTacticStep::Refl),
             "decide" => return Ok(ParsedTacticStep::Decide),
             "omega" => return Ok(ParsedTacticStep::Omega),
-            "simp" => return Ok(ParsedTacticStep::Simp(Vec::new())),
+            "simp" | "simplify" => return Ok(ParsedTacticStep::Simp(Vec::new())),
             "grind" => return Ok(ParsedTacticStep::Grind),
             "bv_decide" => return Ok(ParsedTacticStep::BvDecide),
             "split" => return Ok(ParsedTacticStep::Split),

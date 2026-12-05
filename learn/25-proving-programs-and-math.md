@@ -327,7 +327,7 @@ When an arithmetic or logic tactic fails, Cinch runs a fast bounded small-domain
 
 While prototyping, you can also climb the **gradual verification ladder**:
 - `by fuzz` and `by bounded` evaluate the property over a small domain at compile time. If any sample falsifies the goal, **compilation fails immediately with the concrete counterexample**. If all samples pass, Cinch records an honest gradual-verification entry in the build manifest (and refuses under `--deny-todo` or `#[profile "jpl"]` so tested properties are never confused with universal proofs).
-- Marking a lemma `#[simp]` also propagates it automatically into normal refinement-type obligations (`refine (x :: Nat) with ...`), so everyday callers inherit your proven invariants without writing explicit `by` blocks.
+- Marking a lemma `#[simplify]` (or its Lean-compatible shorthand `#[simp]`) registers it as an automatic rewrite rule for `by simplify` / `by simp` **and** propagates it automatically into normal refinement-type obligations (`refine (x :: Nat) with ...`), so everyday callers inherit your proven invariants without writing explicit `by` blocks. Built-in `simplify` rules cover arithmetic/algebraic cancellation, `Nat` non-negativity & positivity (`0 <= n`, `0 < n + 1`, `n + 1 /= 0`, `n <= 0 -> n == 0`), squares (`0 <= x * x`), propositional logic (De Morgan, absorption, unit resolution), and one-point quantifier elimination (`forall x. x == e ==> P x`, `exists x. x == e && P x`).
 
 ---
 

@@ -1264,8 +1264,8 @@ module Cinch.Parse where
       Some (family, if open == end then Ok "cold" else Err "`#[cold]` takes no arguments")
     else if family == "multiversion" then
       Some (family, if open == end then Ok "multiversion" else Err "`#[multiversion]` takes no arguments")
-    else if family == "simp" then
-      Some (family, if open == end then Ok "simp" else Err "`#[simp]` takes no arguments")
+    else if family == "simp" || family == "simplify" then
+      Some ("simp", if open == end then Ok "simp" else Err ("`#[" <> family <> "]` takes no arguments"))
     else if family == "no-alloc" then
       Some (family, if open == end then Ok "no-alloc" else Err "`#[no-alloc]` takes no arguments")
     else if family == "alloc" then
@@ -4266,7 +4266,7 @@ module Cinch.Parse where
   is-builtin-tactic-name :: String -> Bool
   is-builtin-tactic-name name =
     name == "assumption" || name == "linear" || name == "refl" || name == "decide" || name == "omega"
-      || name == "simp" || name == "grind" || name == "bv_decide" || name == "split"
+      || name == "simp" || name == "simplify" || name == "grind" || name == "bv_decide" || name == "split"
       || name == "ring" || name == "ring_nf" || name == "positivity" || name == "linarith"
       || name == "nlinarith" || name == "norm_num" || name == "intro" || name == "intros"
       || name == "constructor" || name == "left" || name == "right" || name == "contradiction"
@@ -4474,18 +4474,20 @@ module Cinch.Parse where
                 TStr reason -> POk (ByTodo (prefix <> bytes-to-string reason) sp) after
                 other -> PBad)
               other -> PBad)
-          else if name == "simp" || name == "rw" then
-            let mode = if name == "simp" then "simp" else "rewrite" in
+          else if name == "simp" || name == "simplify" || name == "rw" then
+            let is-simp-name = name == "simp" || name == "simplify" in
+            let mode = if is-simp-name then "simp" else "rewrite" in
+            let canonical = if is-simp-name then "simp" else "rw" in
             let continuation = case after of
                   kw : _ -> is-word-t (lt-token kw) "then" || (case lt-token kw of TOp op -> op == "|>"; _ -> False)
                   [] -> False in
             if continuation then parse-by-rewrite-step mode sp rest src fix
             else (case groups of
-              [] -> if name == "simp" then POk (ByBuiltIn "simp" sp False) after else PBad
-              [group] -> (case parse-tactic-lemma-list name group of
+              [] -> if is-simp-name then POk (ByBuiltIn "simp" sp False) after else PBad
+              [group] -> (case parse-tactic-lemma-list canonical group of
                 Some items ->
-                  let encoded = if name == "simp" && list-length items == 0 then "simp"
-                                else string-concat-all [name, "[", join-strings-with "," items, "]"] in
+                  let encoded = if is-simp-name && list-length items == 0 then "simp"
+                                else string-concat-all [canonical, "[", join-strings-with "," items, "]"] in
                   POk (ByBuiltIn encoded sp False) after
                 None -> parse-by-rewrite-step mode sp rest src fix)
               other -> PBad)

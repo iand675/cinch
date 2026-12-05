@@ -54,7 +54,7 @@ module Data.List where
   export transpose, sort, sort-by, group-by
   export intersperse, intercalate, nub, subsequences
   export append-list, append-list-left-identity, append-list-right-identity, append-list-associative, join-lists-append
-  export is-empty-cons
+  export is-empty-cons, append-list-cons, head-cons, tail-cons
 
 
   -- `List`, `Nil` and `Cons` are declared in `Data.Core` and re-exported
@@ -551,6 +551,19 @@ module Data.List where
   #[simp]
   proof is-empty-cons :: forall a. (x :: a) -> (xs :: List a) -> is-empty (Cons x xs) == False
   proof is-empty-cons x xs = refl
+
+  #[simplify]
+  proof append-list-cons :: forall a. (x :: a) -> (xs :: List a) -> (ys :: List a) ->
+    append-list (Cons x xs) ys == Cons x (append-list xs ys)
+  proof append-list-cons x xs ys = refl
+
+  #[simplify]
+  proof head-cons :: forall a. (x :: a) -> (xs :: List a) -> head (Cons x xs) == Some x
+  proof head-cons x xs = refl
+
+  #[simplify]
+  proof tail-cons :: forall a. (x :: a) -> (xs :: List a) -> tail (Cons x xs) == Some xs
+  proof tail-cons x xs = refl
 
   -- Semigroup under append: associative because list concatenation is
   -- (moved from Algebra.Semigroup at the prelude split).

@@ -541,3 +541,51 @@ fn auto_simp_in_refinements_and_memoization() {
     by assumption
 "#);
 }
+
+#[test]
+fn simplify_alias_and_comprehensive_rules() {
+    checks(r#"
+  g :: Nat -> Nat
+  g n = n + 2
+
+  -- Plain-English `#[simplify]` attribute + `by simplify` tactic.
+  #[simplify]
+  proof g-pos :: (n :: Nat) -> g n > 0
+  proof g-pos n = by simplify
+
+  type PosNat = refine (x :: Nat) with x > 0
+
+  call-g :: (n :: Nat) -> PosNat
+  call-g n = g n
+
+  -- Built-in Nat / non-negativity / positivity rules in `by simplify`:
+  proof nat-zero-le-simp :: (n :: Nat) -> 0 <= n
+  proof nat-zero-le-simp n = by simplify
+
+  proof nat-not-lt-zero-simp :: (n :: Nat) -> Not (n < 0)
+  proof nat-not-lt-zero-simp n = by simplify
+
+  proof nat-succ-pos-simp :: (n :: Nat) -> 0 < n + 1
+  proof nat-succ-pos-simp n = by simplify
+
+  proof nat-succ-ne-zero-simp :: (n :: Nat) -> n + 1 /= 0
+  proof nat-succ-ne-zero-simp n = by simplify
+
+  proof sq-nonneg-simp :: (x :: Int) -> 0 <= x * x
+  proof sq-nonneg-simp x = by simplify
+
+  -- Propositional absorption & unit resolution in `by simplify`:
+  proof prop-absorption :: (a :: Int) -> (b :: Int) -> (a == 0) -> ((a == 0) && ((a == 0) || (b == 1)))
+  proof prop-absorption a b h = by simplify
+
+  proof prop-unit-res :: (a :: Int) -> (b :: Int) -> (a == 0) -> (Not (a == 0) || (b == 1)) -> (b == 1)
+  proof prop-unit-res a b h1 h2 = by simplify
+
+  -- Bracketed `by simplify [lem]`:
+  proof g-eq :: (n :: Nat) -> g n == n + 2
+  proof g-eq n = by omega
+
+  proof g-pos-explicit :: (n :: Nat) -> g n + 1 == n + 3
+  proof g-pos-explicit n = by simplify [g-eq]
+"#);
+}

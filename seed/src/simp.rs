@@ -1310,7 +1310,36 @@ fn eval_cmp_from_diff(op: IdxCmp, a: &ITerm, b: &ITerm) -> Option<bool> {
     })
 }
 
-fn simplify_cmp(op: IdxCmp, a: ITerm, b: ITerm) -> PTerm {
+fn is_nonneg_term(t: &ITerm, sorts: &SimpSorts) -> bool {
+    if sorts.is_nat_term(t) {
+        return true;
+    }
+    match t {
+        ITerm::Bin(IdxOp::Add, a, b) => is_nonneg_term(a, sorts) && is_nonneg_term(b, sorts),
+        ITerm::Bin(IdxOp::Mul, a, b) => {
+            a.eq(b) || (is_nonneg_term(a, sorts) && is_nonneg_term(b, sorts))
+        }
+        _ => false,
+    }
+}
+
+fn is_pos_term(t: &ITerm, sorts: &SimpSorts) -> bool {
+    match t {
+        ITerm::Num(s) => s.as_str().parse::<i128>().is_ok_and(|n| n > 0),
+        ITerm::Bin(IdxOp::Add, a, b) => {
+            (is_pos_term(a, sorts) && is_nonneg_term(b, sorts))
+                || (is_nonneg_term(a, sorts) && is_pos_term(b, sorts))
+        }
+        ITerm::Bin(IdxOp::Mul, a, b) => is_pos_term(a, sorts) && is_pos_term(b, sorts),
+        _ => false,
+    }
+}
+
+fn is_zero_iterm(t: &ITerm) -> bool {
+    matches!(t, ITerm::Num(s) if s.as_str() == "0")
+}
+
+fn simplify_cmp(op: IdxCmp, a: ITerm, b: ITerm, sorts: &SimpSorts) -> PTerm {
     // Canonicalize `>` to `<` and `>=` to `<=`.
     let (op, a, b) = match op {
         IdxCmp::Gt => (IdxCmp::Lt, b, a),
@@ -1323,6 +1352,44 @@ fn simplify_cmp(op: IdxCmp, a: ITerm, b: ITerm) -> PTerm {
     let (a, b) = cancel_common_additive(&a, &b);
     if let Some(val) = eval_cmp_from_diff(op, &a, &b) {
         return PTerm::Lit(val);
+    }
+    // Built-in Nat / non-negativity / positivity comparison rules
+    // (Lean's `Nat.zero_le`, `Nat.not_lt_zero`, `Nat.le_zero`, `Nat.succ_pos`, `Nat.succ_ne_zero`, `sq_nonneg`).
+    match op {
+        IdxCmp::Le => {
+            if is_zero_iterm(&a) && is_nonneg_term(&b, sorts) {
+                return PTerm::Lit(true);
+            }
+            if is_zero_iterm(&b) && is_pos_term(&a, sorts) {
+                return PTerm::Lit(false);
+            }
+            if is_zero_iterm(&b) && is_nonneg_term(&a, sorts) {
+                return simplify_cmp(IdxCmp::Eq, a, ITerm::num(0), sorts);
+            }
+        }
+        IdxCmp::Lt => {
+            if is_zero_iterm(&b) && is_nonneg_term(&a, sorts) {
+                return PTerm::Lit(false);
+            }
+            if is_zero_iterm(&a) && is_pos_term(&b, sorts) {
+                return PTerm::Lit(true);
+            }
+        }
+        IdxCmp::Eq => {
+            if (is_zero_iterm(&a) && is_pos_term(&b, sorts))
+                || (is_zero_iterm(&b) && is_pos_term(&a, sorts))
+            {
+                return PTerm::Lit(false);
+            }
+        }
+        IdxCmp::Ne => {
+            if (is_zero_iterm(&a) && is_pos_term(&b, sorts))
+                || (is_zero_iterm(&b) && is_pos_term(&a, sorts))
+            {
+                return PTerm::Lit(true);
+            }
+        }
+        _ => {}
     }
     // Canonicalize symmetric comparison operand order so `a == b` and `b == a`
     // (and `a /= b` and `b /= a`) share one representation.
@@ -1359,7 +1426,7 @@ where
         PTerm::Eq(a, b) => {
             let sa = simplify_iterm(a, rules, rule_index, &mut bound, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
             let sb = simplify_iterm(b, rules, rule_index, &mut bound, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
-            simplify_cmp(IdxCmp::Eq, sa, sb)
+            simplify_cmp(IdxCmp::Eq, sa, sb, sorts)
         }
         PTerm::Bisim(ty, a, b) => {
             let sa = simplify_iterm(a, rules, rule_index, &mut bound, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
@@ -1369,11 +1436,11 @@ where
         PTerm::Cmp(op, a, b) => {
             let sa = simplify_iterm(a, rules, rule_index, &mut bound, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
             let sb = simplify_iterm(b, rules, rule_index, &mut bound, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
-            simplify_cmp(*op, sa, sb)
+            simplify_cmp(*op, sa, sb, sorts)
         }
         PTerm::Pred(PredFn::NonZero, a) => {
             let sa = simplify_iterm(a, rules, rule_index, &mut bound, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
-            simplify_cmp(IdxCmp::Ne, sa, ITerm::num(0))
+            simplify_cmp(IdxCmp::Ne, sa, ITerm::num(0), sorts)
         }
         PTerm::Pred(pf, a) => {
             let sa = simplify_iterm(a, rules, rule_index, &mut bound, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL);
@@ -1399,6 +1466,26 @@ where
                 (_, PTerm::Lit(false)) => PTerm::Lit(false),
                 _ if sa == sb => sa,
                 _ if is_complementary(&sa, &sb) => PTerm::Lit(false),
+                // Propositional absorption: `p && (p || q) -> p`
+                (_, PTerm::Or(x, y)) if **x == sa || **y == sa => sa,
+                (PTerm::Or(x, y), _) if **x == sb || **y == sb => sb,
+                // Unit resolution: `p && (Not p || q) -> p && q`
+                (_, PTerm::Or(x, y)) if is_complementary(&sa, x) => {
+                    let y = (**y).clone();
+                    simplify_prop_once(&PTerm::And(Box::new(sa), Box::new(y)), rules, rule_index, lemmas, sorts, reduce_idx, used)
+                }
+                (_, PTerm::Or(x, y)) if is_complementary(&sa, y) => {
+                    let x = (**x).clone();
+                    simplify_prop_once(&PTerm::And(Box::new(sa), Box::new(x)), rules, rule_index, lemmas, sorts, reduce_idx, used)
+                }
+                (PTerm::Or(x, y), _) if is_complementary(&sb, x) => {
+                    let y = (**y).clone();
+                    simplify_prop_once(&PTerm::And(Box::new(y), Box::new(sb)), rules, rule_index, lemmas, sorts, reduce_idx, used)
+                }
+                (PTerm::Or(x, y), _) if is_complementary(&sb, y) => {
+                    let x = (**x).clone();
+                    simplify_prop_once(&PTerm::And(Box::new(x), Box::new(sb)), rules, rule_index, lemmas, sorts, reduce_idx, used)
+                }
                 _ => {
                     if cmp_pterm(&sa, &sb) == Ordering::Greater {
                         PTerm::And(Box::new(sb), Box::new(sa))
@@ -1420,6 +1507,26 @@ where
                 (_, PTerm::Lit(true)) => PTerm::Lit(true),
                 _ if sa == sb => sa,
                 _ if is_complementary(&sa, &sb) => PTerm::Lit(true),
+                // Propositional absorption: `p || (p && q) -> p`
+                (_, PTerm::And(x, y)) if **x == sa || **y == sa => sa,
+                (PTerm::And(x, y), _) if **x == sb || **y == sb => sb,
+                // Dual unit resolution: `p || (Not p && q) -> p || q`
+                (_, PTerm::And(x, y)) if is_complementary(&sa, x) => {
+                    let y = (**y).clone();
+                    simplify_prop_once(&PTerm::Or(Box::new(sa), Box::new(y)), rules, rule_index, lemmas, sorts, reduce_idx, used)
+                }
+                (_, PTerm::And(x, y)) if is_complementary(&sa, y) => {
+                    let x = (**x).clone();
+                    simplify_prop_once(&PTerm::Or(Box::new(sa), Box::new(x)), rules, rule_index, lemmas, sorts, reduce_idx, used)
+                }
+                (PTerm::And(x, y), _) if is_complementary(&sb, x) => {
+                    let y = (**y).clone();
+                    simplify_prop_once(&PTerm::Or(Box::new(y), Box::new(sb)), rules, rule_index, lemmas, sorts, reduce_idx, used)
+                }
+                (PTerm::And(x, y), _) if is_complementary(&sb, y) => {
+                    let x = (**x).clone();
+                    simplify_prop_once(&PTerm::Or(Box::new(x), Box::new(sb)), rules, rule_index, lemmas, sorts, reduce_idx, used)
+                }
                 _ => {
                     if cmp_pterm(&sa, &sb) == Ordering::Greater {
                         PTerm::Or(Box::new(sb), Box::new(sa))
@@ -1440,6 +1547,7 @@ where
                 (_, PTerm::Lit(true)) => PTerm::Lit(true),
                 (_, PTerm::Lit(false)) => negate_prop(sa),
                 _ if sa == sb => PTerm::Lit(true),
+                _ if is_complementary(&sa, &sb) => sb,
                 _ => PTerm::Implies(Box::new(sa), Box::new(sb)),
             }
         }
@@ -1460,6 +1568,32 @@ where
             let sb = simplify_prop_once(body, rules, rule_index, lemmas, sorts, reduce_idx, used);
             if sb == PTerm::Lit(true) {
                 PTerm::Lit(true)
+            } else if sb == PTerm::Lit(false) && matches!(ty.as_ref(), crate::types::Ty::Nat | crate::types::Ty::Int) {
+                PTerm::Lit(false)
+            } else if let PTerm::Implies(lhs, rhs) = &sb {
+                // One-point rule: `forall x. x == e ==> P x` simplifies to `P e`.
+                let eq_rhs = match lhs.as_ref() {
+                    PTerm::Eq(u, v) | PTerm::Cmp(IdxCmp::Eq, u, v) => {
+                        if matches!(u.as_ref(), ITerm::Var(n) if n.as_str() == x.as_str())
+                            && !iterm_mentions_var(v, x)
+                        {
+                            Some(v.as_ref())
+                        } else if matches!(v.as_ref(), ITerm::Var(n) if n.as_str() == x.as_str())
+                            && !iterm_mentions_var(u, x)
+                        {
+                            Some(u.as_ref())
+                        } else {
+                            None
+                        }
+                    }
+                    _ => None,
+                };
+                if let Some(e) = eq_rhs {
+                    let inst = rhs.subst(x, e);
+                    simplify_prop_once(&inst, rules, rule_index, lemmas, sorts, reduce_idx, used)
+                } else {
+                    PTerm::Forall(x.clone(), ty.clone(), Box::new(sb))
+                }
             } else {
                 PTerm::Forall(x.clone(), ty.clone(), Box::new(sb))
             }
@@ -1468,8 +1602,43 @@ where
             let sb = simplify_prop_once(body, rules, rule_index, lemmas, sorts, reduce_idx, used);
             if sb == PTerm::Lit(false) {
                 PTerm::Lit(false)
+            } else if sb == PTerm::Lit(true) && matches!(ty.as_ref(), crate::types::Ty::Nat | crate::types::Ty::Int) {
+                PTerm::Lit(true)
             } else {
-                PTerm::Exists(x.clone(), ty.clone(), Box::new(sb))
+                // One-point rules: `exists x. x == e` -> `True`, `exists x. x == e && P x` -> `P e`.
+                fn extract_eq<'a>(p: &'a PTerm, x: &str) -> Option<&'a ITerm> {
+                    match p {
+                        PTerm::Eq(u, v) | PTerm::Cmp(IdxCmp::Eq, u, v) => {
+                            if matches!(u.as_ref(), ITerm::Var(n) if n.as_str() == x)
+                                && !iterm_mentions_var(v, x)
+                            {
+                                Some(v.as_ref())
+                            } else if matches!(v.as_ref(), ITerm::Var(n) if n.as_str() == x)
+                                && !iterm_mentions_var(u, x)
+                            {
+                                Some(u.as_ref())
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    }
+                }
+                if extract_eq(&sb, x).is_some() {
+                    PTerm::Lit(true)
+                } else if let PTerm::And(l, r) = &sb {
+                    if let Some(e) = extract_eq(l, x) {
+                        let inst = r.subst(x, e);
+                        simplify_prop_once(&inst, rules, rule_index, lemmas, sorts, reduce_idx, used)
+                    } else if let Some(e) = extract_eq(r, x) {
+                        let inst = l.subst(x, e);
+                        simplify_prop_once(&inst, rules, rule_index, lemmas, sorts, reduce_idx, used)
+                    } else {
+                        PTerm::Exists(x.clone(), ty.clone(), Box::new(sb))
+                    }
+                } else {
+                    PTerm::Exists(x.clone(), ty.clone(), Box::new(sb))
+                }
             }
         }
         PTerm::App(name, args) => {

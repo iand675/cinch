@@ -3770,6 +3770,7 @@ impl<'a> Parser<'a> {
                 | "decide"
                 | "omega"
                 | "simp"
+                | "simplify"
                 | "grind"
                 | "bv_decide"
                 | "split"
@@ -4093,8 +4094,10 @@ impl<'a> Parser<'a> {
                 arg_groups.push(self.parse_tactic_arg_tokens()?);
             }
             let is_rewrite = path.quals.is_empty() && path.name.text == "rewrite";
-            let is_simp_or_rw = path.quals.is_empty()
-                && matches!(path.name.text.as_str(), "simp" | "rw");
+            let is_simp_name = path.quals.is_empty()
+                && matches!(path.name.text.as_str(), "simp" | "simplify");
+            let is_simp_or_rw = is_simp_name
+                || (path.quals.is_empty() && path.name.text == "rw");
             let named_items = if is_simp_or_rw && arg_groups.len() == 1
                 && matches!(arg_groups[0].first().map(|t| &t.tok), Some(Tok::LBracket))
             {
@@ -4106,7 +4109,7 @@ impl<'a> Parser<'a> {
                 || self.at(&Tok::Then);
             if is_rewrite || (is_simp_or_rw && (has_pipe || matches!(&named_items, Some(Err(_))))) {
                 self.pos = args_start;
-                let mode = if path.name.text == "simp" { "simp" } else { "rewrite" };
+                let mode = if is_simp_name { "simp" } else { "rewrite" };
                 let lemmas = self.parse_by_lemma_list()?;
                 let has_pipe = matches!(self.peek_tok(), Tok::Op(op) if op == "|>") || self.at(&Tok::Then);
                 let mut args = Vec::with_capacity(lemmas.len() + if has_pipe { 2 } else { 1 });
@@ -4152,17 +4155,18 @@ impl<'a> Parser<'a> {
                     ));
                 }
             } else if is_simp_or_rw {
-                let name = if path.name.text == "simp" && arg_groups.is_empty() {
+                let canonical = if is_simp_name { "simp" } else { "rw" };
+                let name = if is_simp_name && arg_groups.is_empty() {
                     "simp".to_string()
                 } else if let Some(items) = named_items {
                     let items = items?;
-                    if path.name.text == "simp" && items.is_empty() {
+                    if is_simp_name && items.is_empty() {
                         "simp".to_string()
                     } else {
-                        format!("{}[{}]", path.name.text, items.join(","))
+                        format!("{canonical}[{}]", items.join(","))
                     }
                 } else {
-                    return Err(Error::at(step_span, "`simp`/`rw` expects a bracketed lemma list"));
+                    return Err(Error::at(step_span, "`simp`/`simplify`/`rw` expects a bracketed lemma list"));
                 };
                 steps.push(TacticStep::BuiltIn(name, step_span, StepSep::None));
             } else if path.quals.is_empty() && path.name.text == "split" {

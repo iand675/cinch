@@ -31,7 +31,7 @@ module Data.Nat where
 
   export nat-add, nat-sub, nat-mul, nat-div, nat-rem, nat-cmp, nat-from-i64, nat-to-i64, nat-from-int, nat-to-int
   export checked-div, checked-rem, saturating-sub, checked-sub, checked-nat-from-i64, checked-nat-to-i64
-  export nat-add-comm, nat-add-assoc, nat-add-zero-right, nat-mul-comm, nat-mul-assoc, nat-mul-one-right, nat-mul-distrib
+  export nat-add-comm, nat-add-assoc, nat-add-zero-left, nat-add-zero-right, nat-mul-comm, nat-mul-assoc, nat-mul-one-left, nat-mul-one-right, nat-mul-zero-left, nat-mul-zero-right, nat-mul-distrib, nat-zero-le, nat-succ-pos, nat-succ-ne-zero
 
 
   -- The mathematical `Nat` and `Int` (primitive types specification,
@@ -154,6 +154,10 @@ module Data.Nat where
   proof nat-add-assoc :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (a + b) + c == a + (b + c)
   proof nat-add-assoc a b c = by ring
 
+  #[simplify]
+  proof nat-add-zero-left :: (a :: Nat) -> 0 + a == a
+  proof nat-add-zero-left a = by ring
+
   #[simp]
   proof nat-add-zero-right :: (a :: Nat) -> a + 0 == a
   proof nat-add-zero-right a = by ring
@@ -164,9 +168,33 @@ module Data.Nat where
   proof nat-mul-assoc :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (a * b) * c == a * (b * c)
   proof nat-mul-assoc a b c = by ring
 
+  #[simplify]
+  proof nat-mul-one-left :: (a :: Nat) -> 1 * a == a
+  proof nat-mul-one-left a = by ring
+
   #[simp]
   proof nat-mul-one-right :: (a :: Nat) -> a * 1 == a
   proof nat-mul-one-right a = by ring
 
+  #[simplify]
+  proof nat-mul-zero-left :: (a :: Nat) -> 0 * a == 0
+  proof nat-mul-zero-left a = by ring
+
+  #[simplify]
+  proof nat-mul-zero-right :: (a :: Nat) -> a * 0 == 0
+  proof nat-mul-zero-right a = by ring
+
   proof nat-mul-distrib :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> a * (b + c) == a * b + a * c
   proof nat-mul-distrib a b c = by ring
+
+  #[simplify]
+  proof nat-zero-le :: (a :: Nat) -> 0 <= a
+  proof nat-zero-le a = by simplify
+
+  #[simplify]
+  proof nat-succ-pos :: (a :: Nat) -> 0 < a + 1
+  proof nat-succ-pos a = by simplify
+
+  #[simplify]
+  proof nat-succ-ne-zero :: (a :: Nat) -> a + 1 /= 0
+  proof nat-succ-ne-zero a = by simplify

@@ -19,7 +19,7 @@ module Data.Result where
 
   export Result, Err, Ok
   export either, is-ok, is-err, map-result, map-err, from-result, partition-results, results, errors, result-to-option, option-to-result
-  export either-err, either-ok, from-result-err, is-ok-ok
+  export either-err, either-ok, from-result-err, from-result-ok, is-ok-ok
 
 
   -- `Result`, `Err` and `Ok` are declared in `Data.Core` and re-exported
@@ -178,6 +178,10 @@ module Data.Result where
   #[simp]
   proof from-result-err :: forall e a. (d :: a) -> (err :: e) -> from-result d (Err err) == d
   proof from-result-err d err = refl
+
+  #[simplify]
+  proof from-result-ok :: forall e a. (d :: a) -> (err :: e) -> (x :: a) -> from-result d (option-to-result err (Some x)) == x
+  proof from-result-ok d err x = refl
 
   #[simp]
   proof is-ok-ok :: forall e a. (err :: e) -> (x :: a) -> is-ok (option-to-result err (Some x)) == True
