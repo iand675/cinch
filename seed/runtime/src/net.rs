@@ -659,7 +659,9 @@ mod deadline_tests {
             i64::from(listener.local_addr().unwrap().port()), deadline(1000), 1) };
         assert!(h > 0, "connect: {h}");
         let (mut peer, _) = listener.accept().unwrap();
-        let stream = dup(h).unwrap();
+        let LiveStream::Tcp(stream) = dup(h).unwrap() else {
+            panic!("expected tcp stream");
+        };
         assert_eq!(crate::sys::tcp_buffer(i64::from(stream.as_raw_fd()), true, 4096), (0, 0));
         drop(stream);
         let payload = vec![0x5au8; 1024 * 1024];
@@ -683,7 +685,9 @@ mod deadline_tests {
         // Hold an actual dup and synchronize on its WouldBlock/readiness
         // wait before closing. A raw nonblocking read alone would return
         // EAGAIN immediately and would not test the legacy blocking API.
-        let stream = dup(h).unwrap();
+        let LiveStream::Tcp(stream) = dup(h).unwrap() else {
+            panic!("expected tcp stream");
+        };
         let (entered_tx, entered_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
         WAITING.lock().unwrap().insert(h, entered_tx);
@@ -798,7 +802,9 @@ mod deadline_tests {
             i64::from(listener.local_addr().unwrap().port()), deadline(1000), 1) };
         assert!(h > 0, "connect: {h}");
         let (_held_peer, _) = listener.accept().unwrap();
-        let stream = dup(h).unwrap();
+        let LiveStream::Tcp(stream) = dup(h).unwrap() else {
+            panic!("expected tcp stream");
+        };
         assert_eq!(crate::sys::tcp_buffer(i64::from(stream.as_raw_fd()), true, 4096), (0, 0));
         drop(stream);
         let (ready_tx, ready_rx) = mpsc::channel();
@@ -830,7 +836,9 @@ mod deadline_tests {
             i64::from(listener.local_addr().unwrap().port())) };
         assert!(h > 0, "legacy connect: {h}");
         let (mut peer, _) = listener.accept().unwrap();
-        let stream = dup(h).unwrap();
+        let LiveStream::Tcp(stream) = dup(h).unwrap() else {
+            panic!("expected tcp stream");
+        };
         assert_eq!(crate::sys::tcp_buffer(i64::from(stream.as_raw_fd()), true, 4096), (0, 0));
         drop(stream);
         let payload = crate::abi::box_bytes(crate::bytes::Bytes::from(vec![0x5au8; LEN]));
