@@ -903,7 +903,17 @@ module Cinch.Ownership where
     CApply sp ty f x -> frame-use-app needle borrows consumed imported in-tail in-case-scrut term
     CApplyEff sp ty row f x -> frame-use-app needle borrows consumed imported in-tail in-case-scrut term
     CErasedApply sp ty row f x -> frame-use-app needle borrows consumed imported in-tail in-case-scrut term
-    CPrimitive sp ty op args -> frame-use-args-chain needle borrows consumed imported args
+    CPrimitive sp ty op args ->
+      if op == "#closure-is" || op == "#closure-is-fn" || op == "#closure-env" then
+        (case args of
+          CArgument _ first rest ->
+            let m1 = (case unwrap-var-id first of
+                  Some sid | sid == needle -> (1 :: Nat)
+                  other -> frame-use-term needle borrows consumed imported False False first) in
+            combine-frame-mode m1 (frame-use-args-chain needle borrows consumed imported rest)
+          other -> frame-use-args-chain needle borrows consumed imported args)
+      else
+        frame-use-args-chain needle borrows consumed imported args
     CTuple sp ty fields -> frame-use-args-chain needle borrows consumed imported fields
     CDecision sp ty pred cond -> frame-use-term needle borrows consumed imported False False cond
     CLambda sp ty pat body ->

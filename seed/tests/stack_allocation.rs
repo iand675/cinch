@@ -267,7 +267,9 @@ fn a_disabled_pass_emits_the_ir_the_compiler_had_before_it() {
 fn a_program_with_no_candidate_keeps_byte_identical_ir() {
     // Nothing here is a `let`-bound allocation, so the pass decides nothing
     // and the two runs must agree byte for byte (the oracle the design note
-    // asks for, at the scale a test can check).
+    // asks for, at the scale a test can check). Note: runs without
+    // `CINCH_NO_PRUNE=1` because uncalled stdlib modules kept by `NO_PRUNE`
+    // contain defunctionalized blocks that legitimately stack-allocate.
     const PLAIN: &str = r#"
 module Main where
   import Data.List
@@ -283,8 +285,29 @@ module Main where
     False -> 1
 "#;
     let dir = dir("oracle");
-    let on = emit_ir(&dir, PLAIN, &[]);
-    let off = emit_ir(&dir, PLAIN, &["--no-stack-alloc"]);
+    let emit = |flags: &[&str]| -> String {
+        let entry = source(&dir, PLAIN);
+        let out = dir.join("prog.ll");
+        let mut args: Vec<String> = vec!["emit-ir".into(), "--no-inline".into()];
+        args.extend(flags.iter().map(|f| f.to_string()));
+        args.push(entry.display().to_string());
+        args.push("-o".into());
+        args.push(out.display().to_string());
+        let output = Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(&dir)
+            .env("CINCH_NO_CPR", "1")
+            .args(&args)
+            .output()
+            .expect("run cinch");
+        assert!(
+            output.status.success(),
+            "emit-ir {flags:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::read_to_string(&out).expect("emitted IR")
+    };
+    let on = emit(&[]);
+    let off = emit(&["--no-stack-alloc"]);
     assert_eq!(on, off, "the pass changed a module it decided nothing about");
     assert_eq!(slots(&stack_of(&dir)), 0);
     let _ = std::fs::remove_dir_all(&dir);
