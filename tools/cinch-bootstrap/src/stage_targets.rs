@@ -500,7 +500,6 @@ pub fn test_target_inputs(
         "x86_64-unknown-dragonfly",
         "x86_64-unknown-illumos", "x86_64-pc-solaris",
         "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "i686-pc-windows-msvc",
-        "x86_64-unknown-plan9", "i386-unknown-plan9", "armv7-unknown-plan9",
         "powerpc64-ibm-aix",
         "wasm32-unknown-unknown", "wasm64-unknown-unknown",
     ];
@@ -526,11 +525,13 @@ pub fn test_target_inputs(
     let roots = native.join("roots.json");
     let current = identity.get_str("kind") == Some("current-base-artifact");
     let entry = if current { bootstrap_objects::ARTIFACT_ENTRY } else { bootstrap_objects::ENTRY };
-    let package = if current {
-        checked_json(&native.join("base/cinch-base.cinchpkg"))?
+    let (package, producer_base) = if current {
+        let base_dir = native.join("base");
+        (checked_json(&base_dir.join("cinch-base.cinchpkg"))?, base_dir)
     } else {
         let snapshot = bootstrap_objects::source_snapshot(ctx, identity.get("producer").ok_or("missing producer lock")?)?;
-        checked_json(&bootstrap::seed_source_root(&snapshot).join("prelude/cinch-base.cinchpkg"))?
+        let prelude_dir = bootstrap::seed_source_root(&snapshot).join("prelude");
+        (checked_json(&prelude_dir.join("cinch-base.cinchpkg"))?, prelude_dir)
     };
     let clang_name = env::var("CINCH_CLANG").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "clang".into());
     let clang = sys::which(&clang_name).ok_or("missing clang for the requested target")?;
@@ -574,7 +575,10 @@ pub fn test_target_inputs(
         if !reclaim { command.push("--no-reclaim".into()); }
         command.extend(["--object-roots".into(), roots.to_string_lossy().into_owned(),
             "-o".into(), output.join("library.o").to_string_lossy().into_owned()]);
-        let environment = BTreeMap::from([("CINCH_CLANG".into(), clang.to_string_lossy().into_owned())]);
+        let environment = BTreeMap::from([
+            ("CINCH_CLANG".into(), clang.to_string_lossy().into_owned()),
+            ("CINCH_BASE".into(), producer_base.to_string_lossy().into_owned()),
+        ]);
         let code = ctx.run_cmd(&command, &project, &output.join("build.log"), false, Some(&environment))?;
         if code != 0 { return Err(format!("building {triple} base library failed (exit {code}): {}", output.join("build.log").display())); }
         validate_target_library(&output, &package, &provider, triple, reclaim, entry)?;

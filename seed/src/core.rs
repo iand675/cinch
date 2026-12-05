@@ -5425,7 +5425,6 @@ fn host_target_components() -> (&'static str, &'static str, &'static str) {
         "linux" => "glibc",
         "windows" => "msvcrt",
         "freebsd" | "openbsd" | "netbsd" | "dragonfly" | "illumos" | "solaris" | "aix" => "libc",
-        "plan9" => "plan9",
         _ => "none",
     };
     (os, arch, libc)

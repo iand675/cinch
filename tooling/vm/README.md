@@ -1,8 +1,8 @@
 # Cross-OS & Cross-Architecture Virtualization (`tooling/vm/`)
 
-This directory provides reproducible, Nix/devenv-managed QEMU and Lima virtualization for testing Cinch across the 39-target OS and architecture matrix (modeled on the Go 1.27.4 port matrix).
+This directory provides reproducible, Nix/devenv-managed QEMU and Lima virtualization for testing Cinch across the 36-target OS and architecture matrix (modeled on the Go 1.27.4 port matrix, excluding Plan 9).
 
-For the per-target codegen, syscall (`Prim.Sys` / `Prim.Sys.Io`), runtime, and live-execution verification status across all 41 triples (including `wasm32-unknown-unknown` and `wasm64-unknown-unknown`), see the [Platform compatibility matrix](../../reference/19-targets-and-components.md#platform-compatibility-matrix).
+For the per-target codegen, syscall (`Prim.Sys` / `Prim.Sys.Io`), runtime, and live-execution verification status across all 38 triples (including `wasm32-unknown-unknown` and `wasm64-unknown-unknown`), see the [Platform compatibility matrix](../../reference/19-targets-and-components.md#platform-compatibility-matrix).
 
 ## Quickstart
 
@@ -38,8 +38,7 @@ All downloaded base images, copy-on-write `qcow2` overlays, ephemeral SSH keys, 
 | **DragonFlyBSD** | `amd64` | QEMU TCG on Apple Silicon / KVM on x86_64 Linux | `cinch-vm init dragonfly-amd64 --download && cinch-vm start dragonfly-amd64 --install` |
 | **illumos** | `amd64` | OmniOS CE official cloud-init image (`virtio` disk + net) | `cinch-vm init illumos-amd64 --download && cinch-vm start illumos-amd64` |
 | **Solaris** | `amd64` | Manual Oracle Solaris 11.4 CBE ISO (Oracle license gate) | `cinch-vm init solaris-amd64 --iso /path/to/sol-11_4-cbe-x86.iso && cinch-vm start solaris-amd64 --install` |
-| **Windows** | `arm64`, `amd64`, `386` | `windows-arm64` is HVF-accelerated on Apple Silicon with `swtpm` TPM 2.0 + UEFI; `windows-amd64` also runs `windows-386` via WoW64 | `cinch-vm init windows-arm64 --iso /path/to/Win11_ARM64.iso --virtio-iso /path/to/virtio-win.iso && cinch-vm start windows-arm64 --install --gui` |
-| **Plan 9** | `amd64`, `386`, `arm` | 9front live/install ISOs | `cinch-vm init plan9-amd64 --download && cinch-vm start plan9-amd64 --install` |
+| **Windows** | `arm64`, `amd64`, `386` | `windows-arm64` is HVF-accelerated on Apple Silicon with `swtpm` TPM 2.0 + UEFI + auto `autounattend.iso` + auto `virtio-win.iso`; `windows-amd64` also runs `windows-386` via WoW64 | `cinch-vm init windows-arm64 --iso /path/to/Win11_Eval_ARM64.iso && cinch-vm start windows-arm64 --install --background` |
 | **AIX** | `ppc64` | Hardware/cloud only (IBM PowerVS or GCC Compile Farm `cfarm119`) | Proprietary PowerVM/LPAR; not bootable on QEMU `pseries` without IBM hardware |
 
 ## Common Workflows

@@ -198,7 +198,6 @@ module Cinch.Target where
     "x86_64-unknown-dragonfly",
     "x86_64-unknown-illumos", "x86_64-pc-solaris",
     "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "i686-pc-windows-msvc",
-    "x86_64-unknown-plan9", "i386-unknown-plan9", "armv7-unknown-plan9",
     "powerpc64-ibm-aix",
     "wasm32-unknown-unknown", "wasm64-unknown-unknown"]
 
@@ -254,9 +253,6 @@ module Cinch.Target where
     "x86_64-pc-windows-msvc" -> Some ("x86_64", "windows", "msvcrt")
     "aarch64-pc-windows-msvc" -> Some ("aarch64", "windows", "msvcrt")
     "i686-pc-windows-msvc" -> Some ("i686", "windows", "msvcrt")
-    "x86_64-unknown-plan9" -> Some ("x86_64", "plan9", "plan9")
-    "i386-unknown-plan9" -> Some ("i386", "plan9", "plan9")
-    "armv7-unknown-plan9" -> Some ("armv7", "plan9", "plan9")
     "powerpc64-ibm-aix" -> Some ("powerpc64", "aix", "libc")
     "wasm32-unknown-unknown" -> Some ("wasm32", "unknown", "none")
     "wasm64-unknown-unknown" -> Some ("wasm64", "unknown", "none")

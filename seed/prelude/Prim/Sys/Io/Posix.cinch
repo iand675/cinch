@@ -24,6 +24,8 @@ module Prim.Sys.Io.Posix where
   export eintr, eagain, einprogress, enosys
   export sys-errno, io-is-err, io-errno
   export io-is-would-block, io-is-in-progress, io-is-interrupted
+  export evfilt-read, evfilt-write, ev-add, ev-delete, ev-enable, ev-clear, ev-eof
+  export sys-kqueue, sys-kevent
   export sys-socket, sys-bind, sys-listen, sys-accept, sys-connect
   export sys-setsockopt, sys-getsockopt, sys-getsockname, sys-close, sys-fcntl
   export sys-read, sys-write, sys-readv, sys-writev
@@ -363,3 +365,51 @@ module Prim.Sys.Io.Posix where
   sys-held :: forall a. Bytes -> a -> a
   sys-held b x = case bytes-len b of
     _ -> x
+
+  -- ------------------------------------------------------------------
+  -- BSD kqueue / kevent (`freebsd`, `openbsd`, `netbsd`, `dragonfly`)
+  -- ------------------------------------------------------------------
+  -- On NetBSD, `<sys/event.h>` exports the 64-bit `timespec` ABI as `__kevent50`
+  -- (or `kevent` via libc compat); FreeBSD, OpenBSD, and DragonFlyBSD export `kevent`.
+
+  evfilt-read :: I64
+  evfilt-read = -1
+
+  evfilt-write :: I64
+  evfilt-write = -2
+
+  ev-add :: I64
+  ev-add = 0x0001
+
+  ev-delete :: I64
+  ev-delete = 0x0002
+
+  ev-enable :: I64
+  ev-enable = 0x0004
+
+  ev-clear :: I64
+  ev-clear = 0x0020
+
+  ev-eof :: I64
+  ev-eof = 0x8000
+
+  when os freebsd foreign import ccall "kqueue" c-kqueue :: forall r. Unit ->{IO r} I64
+  when os openbsd foreign import ccall "kqueue" c-kqueue :: forall r. Unit ->{IO r} I64
+  when os netbsd foreign import ccall "kqueue" c-kqueue :: forall r. Unit ->{IO r} I64
+  when os dragonfly foreign import ccall "kqueue" c-kqueue :: forall r. Unit ->{IO r} I64
+  when not (os freebsd) when not (os openbsd) when not (os netbsd) when not (os dragonfly) c-kqueue :: forall r. Unit ->{IO r} I64
+  when not (os freebsd) when not (os openbsd) when not (os netbsd) when not (os dragonfly) c-kqueue u = -1
+
+  when os freebsd foreign import ccall "kevent" c-kevent :: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  when os openbsd foreign import ccall "kevent" c-kevent :: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  when os netbsd foreign import ccall "__kevent50" c-kevent :: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  when os dragonfly foreign import ccall "kevent" c-kevent :: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  when not (os freebsd) when not (os openbsd) when not (os netbsd) when not (os dragonfly) c-kevent :: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  when not (os freebsd) when not (os openbsd) when not (os netbsd) when not (os dragonfly) c-kevent kq ch nch ev nev ts = -1
+
+  sys-kqueue :: forall r. using (io :: Io r) => Unit ->{IO r} I64
+  sys-kqueue u = wrap-ret (c-kqueue ())
+
+  sys-kevent :: forall r. using (io :: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  sys-kevent kq changelist nchanges eventlist nevents timeout =
+    wrap-ret (c-kevent kq changelist nchanges eventlist nevents timeout)

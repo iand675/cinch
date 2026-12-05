@@ -453,7 +453,7 @@ fn emit_module(
         // on PowerPC64LE, AIX, MIPS, SystemZ, LoongArch, RISC-V, or 32-bit x86/ARM.
         reg.elfv1_tail_groups = Some(HashMap::new());
     }
-    reg.tail_apply = tail_conv && !shared && !matches!(profile.os.as_str(), "darwin" | "windows" | "aix" | "plan9");
+    reg.tail_apply = tail_conv && !shared && !matches!(profile.os.as_str(), "darwin" | "windows" | "aix");
     reg.tail_regs = tail_regs(&profile.arch);
     if tail_conv {
         // The ordinary function units this module defines. A unit another

@@ -51,9 +51,9 @@ module Main where
 
 # Target triples and cross-compilation
 
-Pass `--target <triple>` to `check`, `emit-ir`, `emit-object`, `build`, or `run` to select any of the **41 supported target triples** (all 39 OS/architecture targets from the Go 1.27.4 port matrix plus `wasm32-unknown-unknown` and `wasm64-unknown-unknown`).
+Pass `--target <triple>` to `check`, `emit-ir`, `emit-object`, `build`, or `run` to select any of the **38 supported target triples** (36 OS/architecture targets from the Go 1.27.4 port matrix — excluding Plan 9 — plus `wasm32-unknown-unknown` and `wasm64-unknown-unknown`).
 
-`check`, `emit-ir`, and `emit-object` (including `llc -filetype=obj` native object assembly) are implemented with **Rust seed (`seed/`) and Stage 3 self-hosted (`compiler/`) parity** across all 41 triples from any host. Type widths, `when` branch selection, and the emitted LLVM `target triple` and `target datalayout` are derived exclusively from `--target`.
+`check`, `emit-ir`, and `emit-object` (including `llc -filetype=obj` native object assembly) are implemented with **Rust seed (`seed/`) and Stage 3 self-hosted (`compiler/`) parity** across all 38 triples from any host. Type widths, `when` branch selection, and the emitted LLVM `target triple` and `target datalayout` are derived exclusively from `--target`.
 
 ## Platform compatibility matrix
 
@@ -77,23 +77,23 @@ Pass `--target <triple>` to `check`, `emit-ir`, `emit-object`, `build`, or `run`
 | `mips64el-unknown-linux-gnuabi64` | 64 / LE | Seed + Stage 3 | `Linux` (inline asm) | `Linux` (`io_uring`/`epoll`) | `linux.rs` | Not yet run (`qemu-user`) |
 | `loongarch64-unknown-linux-gnu` | 64 / LE | Seed + Stage 3 | `Linux` (inline asm) | `Linux` (`io_uring`/`epoll`) | `linux.rs` | Not yet run (`qemu-user`) |
 | **FreeBSD & DragonFlyBSD** | | | | | | |
-| `aarch64-unknown-freebsd` | 64 / LE | Seed + Stage 3 | `Posix` (`__error`) | `Posix` | `unix_libc.rs` | Verified (HVF VM, FreeBSD 14.5) |
-| `x86_64-unknown-freebsd` | 64 / LE | Seed + Stage 3 | `Posix` (`__error`) | `Posix` | `unix_libc.rs` | Not yet run (QEMU cloud-init) |
-| `i386-unknown-freebsd` | 32 / LE | Seed + Stage 3 | `Posix` (`__error`) | `Posix` | `unix_libc.rs` | Not yet run (QEMU) |
-| `armv7-unknown-freebsd-eabihf` | 32 / LE | Seed + Stage 3 | `Posix` (`__error`) | `Posix` | `unix_libc.rs` | Not yet run (QEMU) |
-| `x86_64-unknown-dragonfly` | 64 / LE | Seed + Stage 3 | `Posix` (`__error`) | `Posix` | `unix_libc.rs` | Not yet run (QEMU ISO) |
+| `aarch64-unknown-freebsd` | 64 / LE | Seed + Stage 3 | `Bsd` (direct `svc #0`) | `Posix` (`kqueue`) | `unix_libc.rs` | Verified (HVF VM, FreeBSD 14.5) |
+| `x86_64-unknown-freebsd` | 64 / LE | Seed + Stage 3 | `Bsd` (direct `syscall`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU cloud-init) |
+| `i386-unknown-freebsd` | 32 / LE | Seed + Stage 3 | `Bsd` (direct `int 0x80`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU) |
+| `armv7-unknown-freebsd-eabihf` | 32 / LE | Seed + Stage 3 | `Bsd` (direct `svc #0`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU) |
+| `x86_64-unknown-dragonfly` | 64 / LE | Seed + Stage 3 | `Bsd` (direct `syscall`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU ISO) |
 | **OpenBSD** | | | | | | |
-| `x86_64-unknown-openbsd` | 64 / LE | Seed + Stage 3 | `Posix` (`__errno`) | `Posix` | `unix_libc.rs` | Not yet run (QEMU ISO) |
-| `aarch64-unknown-openbsd` | 64 / LE | Seed + Stage 3 | `Posix` (`__errno`) | `Posix` | `unix_libc.rs` | Not yet run (HVF VM ISO) |
-| `i386-unknown-openbsd` | 32 / LE | Seed + Stage 3 | `Posix` (`__errno`) | `Posix` | `unix_libc.rs` | Not yet run (QEMU ISO) |
-| `armv7-unknown-openbsd-eabihf` | 32 / LE | Seed + Stage 3 | `Posix` (`__errno`) | `Posix` | `unix_libc.rs` | Not yet run (QEMU) |
-| `powerpc64-unknown-openbsd` | 64 / BE | Seed + Stage 3 | `Posix` (`__errno`) | `Posix` | `unix_libc.rs` | Not yet run (QEMU) |
-| `riscv64-unknown-openbsd` | 64 / LE | Seed + Stage 3 | `Posix` (`__errno`) | `Posix` | `unix_libc.rs` | Not yet run (QEMU) |
+| `x86_64-unknown-openbsd` | 64 / LE | Seed + Stage 3 | `Posix` (`libc`/`__errno`, `pinsyscalls`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU ISO) |
+| `aarch64-unknown-openbsd` | 64 / LE | Seed + Stage 3 | `Posix` (`libc`/`__errno`, `pinsyscalls`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (HVF VM ISO) |
+| `i386-unknown-openbsd` | 32 / LE | Seed + Stage 3 | `Posix` (`libc`/`__errno`, `pinsyscalls`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU ISO) |
+| `armv7-unknown-openbsd-eabihf` | 32 / LE | Seed + Stage 3 | `Posix` (`libc`/`__errno`, `pinsyscalls`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU) |
+| `powerpc64-unknown-openbsd` | 64 / BE | Seed + Stage 3 | `Posix` (`libc`/`__errno`, `pinsyscalls`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU) |
+| `riscv64-unknown-openbsd` | 64 / LE | Seed + Stage 3 | `Posix` (`libc`/`__errno`, `pinsyscalls`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU) |
 | **NetBSD** | | | | | | |
-| `x86_64-unknown-netbsd` | 64 / LE | Seed + Stage 3 | `Posix` (`__errno`) | `Posix` | `unix_libc.rs` | Not yet run (QEMU) |
-| `aarch64-unknown-netbsd` | 64 / LE | Seed + Stage 3 | `Posix` (`__errno`) | `Posix` | `unix_libc.rs` | Not yet run (HVF VM) |
-| `i386-unknown-netbsd` | 32 / LE | Seed + Stage 3 | `Posix` (`__errno`) | `Posix` | `unix_libc.rs` | Not yet run (QEMU) |
-| `armv7-unknown-netbsd-eabihf` | 32 / LE | Seed + Stage 3 | `Posix` (`__errno`) | `Posix` | `unix_libc.rs` | Not yet run (QEMU) |
+| `x86_64-unknown-netbsd` | 64 / LE | Seed + Stage 3 | `Bsd` (direct `syscall`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU) |
+| `aarch64-unknown-netbsd` | 64 / LE | Seed + Stage 3 | `Bsd` (direct `svc #0`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (HVF VM) |
+| `i386-unknown-netbsd` | 32 / LE | Seed + Stage 3 | `Bsd` (direct `int 0x80`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU) |
+| `armv7-unknown-netbsd-eabihf` | 32 / LE | Seed + Stage 3 | `Bsd` (direct `svc #0`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU) |
 | **illumos & Solaris** | | | | | | |
 | `x86_64-unknown-illumos` | 64 / LE | Seed + Stage 3 | `Posix` (`___errno`) | `Posix` | `unix_libc.rs` | Not yet run (OmniOS cloud-init) |
 | `x86_64-pc-solaris` | 64 / LE | Seed + Stage 3 | `Posix` (`___errno`) | `Posix` | `unix_libc.rs` | Not yet run (manual Oracle ISO) |
@@ -101,10 +101,6 @@ Pass `--target <triple>` to `check`, `emit-ir`, `emit-object`, `build`, or `run`
 | `x86_64-pc-windows-msvc` | 64 / LE | Seed + Stage 3 | `Windows` (UCRT) | `Portable` (Winsock2 TODO) | `windows.rs` (FS/mem/TLS; `tcp_*` `-ENOSYS`) | Not yet run (manual ISO / Wine) |
 | `aarch64-pc-windows-msvc` | 64 / LE | Seed + Stage 3 | `Windows` (UCRT) | `Portable` (Winsock2 TODO) | `windows.rs` (FS/mem/TLS; `tcp_*` `-ENOSYS`) | Not yet run (HVF VM + manual ISO) |
 | `i686-pc-windows-msvc` | 32 / LE | Seed + Stage 3 | `Windows` (UCRT) | `Portable` (Winsock2 TODO) | `windows.rs` (FS/mem/TLS; `tcp_*` `-ENOSYS`) | Not yet run (WoW64 / Wine) |
-| **Plan 9** | | | | | | |
-| `x86_64-unknown-plan9` | 64 / LE | Seed + Stage 3 | `Plan9` (Plan 9 libc) | `Portable` | None (no Rust `std` target) | Not yet run (9front ISO) |
-| `i386-unknown-plan9` | 32 / LE | Seed + Stage 3 | `Plan9` (Plan 9 libc) | `Portable` | None (no Rust `std` target) | Not yet run (9front ISO) |
-| `armv7-unknown-plan9` | 32 / LE | Seed + Stage 3 | `Plan9` (Plan 9 libc) | `Portable` | None (no Rust `std` target) | Not yet run (9front) |
 | **AIX** | | | | | | |
 | `powerpc64-ibm-aix` | 64 / BE | Seed + Stage 3 | `Posix` (`_Errno`) | `Posix` | `unix_libc.rs` | Not yet run (IBM PowerVS / hardware only) |
 | **WebAssembly** | | | | | | |
@@ -114,8 +110,9 @@ Pass `--target <triple>` to `check`, `emit-ir`, `emit-object`, `build`, or `run`
 ### Current gaps and follow-ups
 
 - **Windows networking & linking:** `Prim.Sys.Windows` covers UCRT file/PID syscalls and `seed/runtime/src/sys/windows.rs` covers filesystem, memory, TLS, and dynamic loading, but `Prim.Sys.Io.Windows` (Winsock2 / `WSAPoll`) and runtime `tcp_*` sockets remain to be implemented (`-ENOSYS`), along with Windows `import_libs`/`dll_dirs` in native link plans.
-- **Plan 9 & `wasm64` runtime archives:** Codegen, `.o` assembly, and `Prim.Sys` work for both Plan 9 and `wasm64-unknown-unknown` (including `wasm-ld -mwasm64` wiring and 64-bit `Usize`/pointers). Building `libcinchruntime.a` for `wasm64-unknown-unknown` requires a Rust nightly `-Z build-std` archive (Tier 3 Rust target) passed via `--runtime-archive`; Plan 9 requires a `no_std` or C/Plan 9 runtime port (Rust `std` does not target Plan 9).
-- **Live execution coverage:** 8 of 41 targets have been executed end-to-end (`darwin-arm64`, `freebsd-arm64`, `linux-{arm64,amd64,riscv64,ppc64le,s390x}`, and `wasm32-unknown-unknown`). Virtualization recipes for the remaining OS/arch targets live in [`tooling/vm/`](../tooling/vm/README.md) (`nix run .#vm-test` / `cinch-vm`), noting that Windows and Oracle Solaris require manually supplied ISOs and AIX requires IBM Power hardware/PowerVS.
+- **`wasm64` runtime archive:** Codegen, `.o` assembly, `wasm-ld -mwasm64` wiring, and 64-bit `Usize`/pointers work for `wasm64-unknown-unknown`, while building `libcinchruntime.a` requires a Rust nightly `-Z build-std` archive (Tier 3 Rust target) passed via `--runtime-archive`.
+- **OpenBSD `pinsyscalls(2)`:** FreeBSD, NetBSD, and DragonFlyBSD use direct inline-assembly syscalls (`Prim.Sys.Bsd`); OpenBSD intentionally routes through `libc` (`Prim.Sys.Posix`) because OpenBSD 7.5+ kills processes that issue raw syscall instructions outside `libc.so`.
+- **Live execution coverage:** 8 of 38 targets have been executed end-to-end (`darwin-arm64`, `freebsd-arm64`, `linux-{arm64,amd64,riscv64,ppc64le,s390x}`, and `wasm32-unknown-unknown`). Virtualization recipes for the remaining OS/arch targets live in [`tooling/vm/`](../tooling/vm/README.md) (`nix run .#vm-test` / `cinch-vm`), noting that Windows (unattended `autounattend.iso` ready) and Oracle Solaris require manually supplied ISOs and AIX requires IBM Power hardware/PowerVS.
 
 Because the target profile governs typechecking, width-dependent errors fire before code generation. Under `--target wasm32-unknown-unknown`, `Usize` is 32 bits wide, so a 64-bit literal is rejected during `check`:
 

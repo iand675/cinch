@@ -5498,10 +5498,6 @@ pub const SUPPORTED_TARGETS: &[&str] = &[
     "x86_64-pc-windows-msvc",
     "aarch64-pc-windows-msvc",
     "i686-pc-windows-msvc",
-    // Plan 9
-    "x86_64-unknown-plan9",
-    "i386-unknown-plan9",
-    "armv7-unknown-plan9",
     // AIX
     "powerpc64-ibm-aix",
     // WebAssembly
@@ -5549,9 +5545,6 @@ fn triple_components(triple: &str) -> Option<(&'static str, &'static str, &'stat
         "x86_64-pc-windows-msvc" => ("x86_64", "windows", "msvcrt"),
         "aarch64-pc-windows-msvc" => ("aarch64", "windows", "msvcrt"),
         "i686-pc-windows-msvc" => ("i686", "windows", "msvcrt"),
-        "x86_64-unknown-plan9" => ("x86_64", "plan9", "plan9"),
-        "i386-unknown-plan9" => ("i386", "plan9", "plan9"),
-        "armv7-unknown-plan9" => ("armv7", "plan9", "plan9"),
         "powerpc64-ibm-aix" => ("powerpc64", "aix", "libc"),
         "wasm32-unknown-unknown" => ("wasm32", "unknown", "none"),
         "wasm64-unknown-unknown" => ("wasm64", "unknown", "none"),

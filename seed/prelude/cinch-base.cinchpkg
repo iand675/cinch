@@ -185,8 +185,8 @@
       "embedded": true
     },
     {
-      "name": "Prim.Sys.Plan9",
-      "path": "Prim/Sys/Plan9.cinch",
+      "name": "Prim.Sys.Bsd",
+      "path": "Prim/Sys/Bsd.cinch",
       "embedded": true
     },
     {
@@ -458,7 +458,7 @@
     "Prim.Sys.Linux",
     "Prim.Sys.Posix",
     "Prim.Sys.Windows",
-    "Prim.Sys.Plan9",
+    "Prim.Sys.Bsd",
     "Prim.Sys.Portable",
     "Prim.Sys",
     "Effect.Fs",

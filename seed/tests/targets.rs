@@ -138,7 +138,7 @@ fn archive_with(object: &[u8]) -> Vec<u8> {
 
 #[test]
 fn every_supported_triple_builds_a_profile_from_the_triple_alone() {
-    assert_eq!(SUPPORTED_TARGETS.len(), 41, "all 39 Go-matrix targets + wasm32 + wasm64");
+    assert_eq!(SUPPORTED_TARGETS.len(), 38, "all 36 Go-matrix targets (excl. Plan 9) + wasm32 + wasm64");
     for triple in SUPPORTED_TARGETS {
         let p = profile(triple);
         assert_eq!(&p.triple, triple, "the profile carries the requested triple");
@@ -175,8 +175,6 @@ fn every_supported_triple_builds_a_profile_from_the_triple_alone() {
     assert_eq!((solaris.os.as_str(), solaris.arch.as_str(), solaris.libc.as_str()), ("solaris", "x86_64", "libc"));
     let win = profile("aarch64-pc-windows-msvc");
     assert_eq!((win.os.as_str(), win.arch.as_str(), win.libc.as_str()), ("windows", "aarch64", "msvcrt"));
-    let plan9 = profile("x86_64-unknown-plan9");
-    assert_eq!((plan9.os.as_str(), plan9.arch.as_str(), plan9.libc.as_str()), ("plan9", "x86_64", "plan9"));
     let aix = profile("powerpc64-ibm-aix");
     assert_eq!((aix.os.as_str(), aix.arch.as_str(), aix.libc.as_str()), ("aix", "powerpc64", "libc"));
 }
@@ -467,12 +465,17 @@ fn every_supported_triple_emits_prim_sys_ir_and_assembles_to_object() {
         // Verify target-specific syscall lowering per OS/arch family.
         match p.os.as_str() {
             "darwin" => assert!(ir.contains("@\"__error\""), "{triple}: missing Darwin __error"),
-            "freebsd" | "dragonfly" => assert!(ir.contains("@\"__error\""), "{triple}: missing BSD __error"),
-            "openbsd" | "netbsd" => assert!(ir.contains("@\"__errno\""), "{triple}: missing OpenBSD/NetBSD __errno"),
+            "freebsd" | "netbsd" | "dragonfly" => match p.arch.as_str() {
+                "x86_64" => assert!(ir.contains("syscall\\0A jnc 1f"), "{triple}: missing direct BSD x86_64 syscall"),
+                "aarch64" => assert!(ir.contains("svc #0\\0A b.cc 1f"), "{triple}: missing direct BSD aarch64 svc #0"),
+                "i386" => assert!(ir.contains("int $$0x80"), "{triple}: missing direct BSD i386 int 0x80"),
+                "armv7" => assert!(ir.contains("rsbcs r0, r0, #0"), "{triple}: missing direct BSD armv7 svc #0"),
+                other => panic!("unexpected direct BSD arch {other}"),
+            },
+            "openbsd" => assert!(ir.contains("@\"__errno\""), "{triple}: missing OpenBSD libc __errno"),
             "illumos" | "solaris" => assert!(ir.contains("@\"___errno\""), "{triple}: missing illumos/Solaris ___errno"),
             "aix" => assert!(ir.contains("@\"_Errno\""), "{triple}: missing AIX _Errno"),
             "windows" => assert!(ir.contains("@\"_open\"") && ir.contains("@\"_errno\""), "{triple}: missing Windows _open/_errno"),
-            "plan9" => assert!(ir.contains("@\"open\""), "{triple}: missing Plan 9 open"),
             "linux" => match p.arch.as_str() {
                 "x86_64" => assert!(ir.contains("mov rax, 257"), "{triple}: missing x86_64 openat"),
                 "aarch64" => assert!(ir.contains("mov x8, #56"), "{triple}: missing aarch64 openat"),
