@@ -1,9 +1,9 @@
 {
-  "commit": "6bca50d7914f2a445c0acfdcd39cbac21382443b",
-  "description": "ABI 10 packed provider with Phase 4 stdlib-next-wave (OS/Env/File/FilePath/Net/Syslog/Process, slog, streaming adapters, Image wave, List.map[TR]/take[O] roots, and Stage 3 parity).",
-  "revision": "6bca50d7914f2a445c0acfdcd39cbac21382443b",
+  "commit": "1ad41a99c6290981d928fdecc3694f33b81e2b50",
+  "description": "ABI 10 packed provider with Phase 4 stdlib-next-wave, 40-target/POSIX/BSD sys prelude, and static-tls landing.",
+  "revision": "1ad41a99c6290981d928fdecc3694f33b81e2b50",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "4bc2f3315c2a81f74de276cc06bbd0fbdae2b04c8f7664f459a61a108ffa26ea",
-  "source_sha256": "4bc2f3315c2a81f74de276cc06bbd0fbdae2b04c8f7664f459a61a108ffa26ea"
+  "source_hash": "b212a9ed92623e48df5fe79ba133d3ea765bd88dc1cc1fe4842801acc872d3cd",
+  "source_sha256": "b212a9ed92623e48df5fe79ba133d3ea765bd88dc1cc1fe4842801acc872d3cd"
 }
