@@ -735,3 +735,164 @@ fn opt_phase5_stack_allocated_closure_and_defunc_adt() {
     let ir = build_run_and_check_ir("cid-p5-stack", source);
     assert_no_indirect_apply("cid-p5-stack", &ir);
 }
+
+#[test]
+fn opt_phase6_high_cardinality_switch_web() {
+    let source = r#"module Main where
+  build-six :: I64 -> I64 -> List (I64 -> I64)
+  build-six n k =
+    if n <= 0 then Nil
+    else
+      let rem = wrapping-sub-i64 n 1 in
+      let fn-n = (if n == 1 then (\x -> wrapping-add-i64 x k) else if n == 2 then (\x -> wrapping-add-i64 (wrapping-mul-i64 x 2) k) else if n == 3 then (\x -> wrapping-sub-i64 x k) else if n == 4 then (\x -> wrapping-add-i64 x (wrapping-mul-i64 k 2)) else if n == 5 then (\x -> wrapping-add-i64 x 5) else (\x -> wrapping-add-i64 x 7)) in
+      Cons fn-n (build-six rem k)
+  apply-all :: List (I64 -> I64) -> I64 -> I64
+  apply-all fs acc = case fs of
+    Nil -> acc
+    Cons f rest -> apply-all rest (wrapping-add-i64 acc (f 1))
+  main :: Int
+  main = int-from-i64 (wrapping-add-i64 (apply-all (build-six 6 3) 0) 14)
+"#;
+    // (1+3) + (2+3) + (1-3) + (1+6) + (1+5) + (1+7) + 14 = 28 + 14 = 42
+    let ir = build_run_and_check_ir("cid-p6-high-card", source);
+    assert_no_indirect_apply("cid-p6-high-card", &ir);
+}
+
+#[test]
+fn opt_phase6_const_and_dead_obj_capture_pruning() {
+    let source = r#"module Main where
+  import Data.String (string-compare, string-byte-length, pack)
+  build :: I64 -> String -> String -> List (I64 -> I64)
+  build n live-s dead-s =
+    if n <= 0 then Nil
+    else if n == 2 then
+      Cons (\x -> wrapping-add-i64 (wrapping-mul-i64 0 (if string-compare dead-s "x" == 0 then 1 else 2)) (wrapping-add-i64 x (wrapping-add-i64 n (if string-byte-length live-s == 5 then 5 else 0)))) (build (wrapping-sub-i64 n 1) live-s dead-s)
+    else
+      Cons (\x -> wrapping-sub-i64 x n) (build (wrapping-sub-i64 n 1) live-s dead-s)
+  eval :: List (I64 -> I64) -> I64 -> I64
+  eval fs acc = case fs of
+    Nil -> acc
+    Cons f rest -> eval rest (wrapping-add-i64 acc (f 10))
+  main :: Int
+  main =
+    let live-s = "hello" in
+    let dead-s = pack ['a', 'b', 'c'] in
+    int-from-i64 (wrapping-add-i64 (eval (build 2 live-s dead-s) 0) 16)
+"#;
+    // (10 + 2 + 5) + (10 - 1) + 16 = 17 + 9 + 16 = 42
+    let ir = build_run_and_check_ir("cid-p6-const-dead-obj", source);
+    assert_no_indirect_apply("cid-p6-const-dead-obj", &ir);
+}
+
+#[test]
+fn opt_phase6_duplicate_capture_dedup() {
+    let source = r#"module Main where
+  use-dup :: I64 -> I64 -> I64 -> I64
+  use-dup a b x = wrapping-add-i64 x (wrapping-add-i64 a b)
+  build :: I64 -> I64 -> List (I64 -> I64)
+  build n v =
+    if n <= 0 then Nil
+    else if n == 1 then Cons (use-dup v v) (build 0 v)
+    else Cons (\x -> wrapping-add-i64 x v) (build (wrapping-sub-i64 n 1) v)
+  eval :: List (I64 -> I64) -> I64 -> I64
+  eval fs acc = case fs of
+    Nil -> acc
+    Cons f rest -> eval rest (wrapping-add-i64 acc (f 5))
+  main :: Int
+  main = int-from-i64 (eval (build 2 11) (wrapping-sub-i64 0 1))
+"#;
+    // -1 + (5 + 11) + (5 + 11 + 11) = -1 + 16 + 27 = 42
+    let ir = build_run_and_check_ir("cid-p6-dup", source);
+    assert_no_indirect_apply("cid-p6-dup", &ir);
+}
+
+#[test]
+fn opt_phase6_nested_product_flattening() {
+    let source = r#"module Main where
+  data Pair where
+    MkPair :: I64 -> I64 -> Pair
+  add-pair :: Pair -> I64 -> I64
+  add-pair p x = case p of
+    MkPair a b -> wrapping-add-i64 x (wrapping-add-i64 a b)
+  build :: I64 -> Pair -> List (I64 -> I64)
+  build n p =
+    if n <= 0 then Nil
+    else if n == 1 then Cons (add-pair p) (build 0 p)
+    else Cons (\x -> wrapping-sub-i64 x 1) (build (wrapping-sub-i64 n 1) p)
+  eval :: List (I64 -> I64) -> I64 -> I64
+  eval fs acc = case fs of
+    Nil -> acc
+    Cons f rest -> eval rest (wrapping-add-i64 acc (f 10))
+  main :: Int
+  main =
+    let p = MkPair 12 11 in
+    int-from-i64 (eval (build 2 p) 0)
+"#;
+    // (10 - 1) + (10 + 12 + 11) = 9 + 33 = 42
+    let ir = build_run_and_check_ir("cid-p6-flat", source);
+    assert_no_indirect_apply("cid-p6-flat", &ir);
+}
+
+#[test]
+fn opt_phase6_lss_stats_manifest() {
+    let source = r#"module Main where
+  build :: I64 -> I64 -> List (I64 -> I64)
+  build n k =
+    if n <= 0 then Nil
+    else if n == 1 then Cons (\x -> wrapping-add-i64 x k) (build 0 k)
+    else if n == 2 then Cons (\x -> wrapping-add-i64 x (wrapping-mul-i64 k 2)) (build 1 k)
+    else Cons (\x -> wrapping-sub-i64 x k) (build (wrapping-sub-i64 n 1) k)
+  eval :: List (I64 -> I64) -> I64 -> I64
+  eval fs acc = case fs of
+    Nil -> acc
+    Cons f rest -> eval rest (wrapping-add-i64 acc (f 10))
+  main :: Int
+  main = int-from-i64 (wrapping-add-i64 (eval (build 3 3) 0) 6)
+"#;
+    // (10 - 3) + (10 + 6) + (10 + 3) + 6 = 7 + 16 + 13 + 6 = 42
+    let dir = common::project("cid-p6-stats", &[("Main.cinch", source)]);
+    let exe = dir.join("main");
+    let code = common::drive(Mode::Build, &dir, "Main.cinch", Some(exe.clone()))
+        .unwrap_or_else(|e| panic!("cid-p6-stats: build failed: {e}"));
+    assert_eq!(code, 0, "cid-p6-stats: build exit code");
+    let out = Command::new(&exe)
+        .env("CINCH_LEAK_CHECK", "1")
+        .env("CINCH_HEAP_LIMIT", "2G")
+        .output()
+        .expect("run built program");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(42), "cid-p6-stats: exit status; stderr:\n{stderr}");
+    assert!(stderr.contains("cinch-leak: live=0 immortal=0 leaked=0"), "cid-p6-stats: leaks:\n{stderr}");
+
+    if let Some(fe) = common::external_frontend::configured().expect("frontend check") {
+        let out_ll = dir.join("lss-stats.ll");
+        let mut cmd = Command::new(&fe.compiler);
+        cmd.arg("--emit-ir").arg("--lss-stats")
+            .arg("--interfaces").arg(&fe.interfaces);
+        if let Some(objects) = std::env::var_os("CINCH_TEST_OBJECTS") {
+            cmd.arg("--objects").arg(objects);
+        }
+        cmd.arg(dir.join("Main.cinch")).arg(&out_ll);
+        let stats_out = cmd.output().expect("run stage3 --lss-stats");
+        let stdout = String::from_utf8_lossy(&stats_out.stdout);
+        let serr = String::from_utf8_lossy(&stats_out.stderr);
+        assert!(stats_out.status.success(), "cid-p6-stats: --lss-stats failed: stdout={stdout}\nstderr={serr}");
+        assert!(
+            stdout.contains("lss stats: devirt=1")
+                && stdout.contains("adt=1")
+                && stdout.contains("remaining_apply="),
+            "cid-p6-stats: expected Stage 3 --lss-stats summary, got:\n{stdout}"
+        );
+        let ir = std::fs::read_to_string(&out_ll).expect("read --lss-stats IR");
+        assert_no_indirect_apply("cid-p6-stats", &ir);
+    } else {
+        let manifest_path = dir.join("build").join("Main.manifest.json");
+        let manifest = std::fs::read_to_string(&manifest_path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", manifest_path.display()));
+        assert!(
+            manifest.contains("\"lss\"") && manifest.contains("\"devirtualized_calls\"") && manifest.contains("\"remaining_indirect_apply\":0"),
+            "cid-p6-stats: expected simplifier.lss telemetry in manifest:\n{manifest}"
+        );
+    }
+    common::cleanup(&dir);
+}

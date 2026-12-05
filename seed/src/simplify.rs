@@ -2925,6 +2925,7 @@ struct Ticks {
     pre_inline: usize,
     dead_binder: usize,
     prim_fold: usize,
+    lss: crate::core::LssStats,
     changed: bool,
 }
 
@@ -7206,7 +7207,8 @@ pub(crate) fn simplify_with_foreign_and_projection(
             f.body = body;
         }
         if opts.specialise_arguments {
-            let devirt = crate::lambda_set::devirtualize(program, &mut fresh.local);
+            let (devirt, lss_stats) = crate::lambda_set::devirtualize(program, &mut fresh.local);
+            ticks.lss.merge_from(&lss_stats);
             if devirt > 0 {
                 ticks.closure_calls += devirt;
                 ticks.ticks += devirt;
@@ -7243,6 +7245,7 @@ pub(crate) fn simplify_with_foreign_and_projection(
         InlineModel::Benefit => "benefit",
     };
     report.benefit = benefit;
+    report.lss = ticks.lss;
     let mut units: Vec<String> = facts.keys().cloned().collect();
     units.sort();
     report.inlined_units = units;
