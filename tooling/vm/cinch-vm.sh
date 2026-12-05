@@ -1,0 +1,879 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+MATRIX_FILE="${CINCH_VM_MATRIX:-$SCRIPT_DIR/matrix.json}"
+VM_CACHE="${CINCH_VM_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/cinch-vm}"
+IMAGES_DIR="$VM_CACHE/images"
+VMS_DIR="$VM_CACHE/vms"
+SSH_DIR="$VM_CACHE/ssh"
+SSH_KEY="$SSH_DIR/id_ed25519"
+LIMA_INSTANCE="${CINCH_LIMA_INSTANCE:-cinch-linux-cross}"
+
+HOST_OS="$(uname -s)"
+HOST_ARCH="$(uname -m)"
+
+die() {
+  echo "cinch-vm: error: $*" >&2
+  exit 1
+}
+
+need_cmd() {
+  command -v "$1" >/dev/null 2>&1 || die "required command '$1' not found (run inside 'devenv shell')"
+}
+
+find_qemu_share() {
+  if [[ -n "${CINCH_QEMU_SHARE:-}" && -d "$CINCH_QEMU_SHARE" ]]; then
+    echo "$CINCH_QEMU_SHARE"
+    return 0
+  fi
+  local qbin
+  qbin="$(command -v qemu-system-x86_64 2>/dev/null || command -v qemu-system-aarch64 2>/dev/null || true)"
+  if [[ -n "$qbin" ]]; then
+    local candidate
+    candidate="$(cd "$(dirname "$qbin")/.." && pwd)/share/qemu"
+    if [[ -d "$candidate" ]]; then
+      echo "$candidate"
+      return 0
+    fi
+  fi
+  echo ""
+}
+
+host_arch_norm() {
+  case "$HOST_ARCH" in
+    arm64|aarch64) echo "arm64" ;;
+    x86_64|amd64)  echo "amd64" ;;
+    *)             echo "$HOST_ARCH" ;;
+  esac
+}
+
+detect_accel() {
+  local target_arch="$1"
+  local force_tcg="${2:-0}"
+  if [[ "$force_tcg" == "1" ]]; then
+    echo "tcg"
+    return 0
+  fi
+  local harch
+  harch="$(host_arch_norm)"
+  if [[ "$HOST_OS" == "Darwin" ]]; then
+    if [[ "$harch" == "$target_arch" ]] || [[ "$harch" == "amd64" && "$target_arch" == "386" ]]; then
+      echo "hvf"
+      return 0
+    fi
+  elif [[ "$HOST_OS" == "Linux" && -r /dev/kvm && -w /dev/kvm ]]; then
+    if [[ "$harch" == "$target_arch" ]] || [[ "$harch" == "amd64" && "$target_arch" == "386" ]]; then
+      echo "kvm"
+      return 0
+    fi
+  fi
+  echo "tcg"
+}
+
+target_exists() {
+  jq -e --arg t "$1" '.targets[$t] != null' "$MATRIX_FILE" >/dev/null 2>&1
+}
+
+tfield() {
+  jq -r --arg t "$1" --arg f "$2" '.targets[$t][$f] // ""' "$MATRIX_FILE"
+}
+
+ensure_ssh_key() {
+  mkdir -p "$SSH_DIR"
+  chmod 700 "$SSH_DIR"
+  if [[ ! -f "$SSH_KEY" ]]; then
+    need_cmd ssh-keygen
+    ssh-keygen -t ed25519 -N "" -C "cinch-vm" -f "$SSH_KEY" >/dev/null
+  fi
+}
+
+vm_is_running() {
+  local target="$1"
+  local pidfile="$VMS_DIR/$target/qemu.pid"
+  if [[ -f "$pidfile" ]]; then
+    local pid
+    pid="$(cat "$pidfile" 2>/dev/null || true)"
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      return 0
+    fi
+  fi
+  return 1
+}
+
+cmd_doctor() {
+  echo "Cinch VM Host & Virtualization Diagnostics"
+  echo "=========================================="
+  echo "Host OS:        $HOST_OS ($HOST_ARCH)"
+  echo "Matrix file:    $MATRIX_FILE"
+  echo "VM cache dir:   $VM_CACHE"
+  local qshare
+  qshare="$(find_qemu_share)"
+  echo "QEMU share dir: ${qshare:-<not found>}"
+
+  if [[ "$HOST_OS" == "Darwin" ]]; then
+    local hv_support
+    hv_support="$(sysctl -n kern.hv_support 2>/dev/null || echo 0)"
+    echo "Apple HVF:      $( [[ "$hv_support" == "1" ]] && echo "available (arm64 guests accelerated)" || echo "unavailable" )"
+  elif [[ "$HOST_OS" == "Linux" ]]; then
+    echo "Linux KVM:      $( [[ -r /dev/kvm && -w /dev/kvm ]] && echo "available (/dev/kvm)" || echo "unavailable" )"
+  fi
+
+  echo ""
+  echo "Tools:"
+  for tool in qemu-img jq xorriso swtpm socat ssh scp xz zstd limactl; do
+    if command -v "$tool" >/dev/null 2>&1; then
+      printf "  %-16s %s\n" "$tool" "$(command -v "$tool")"
+    else
+      printf "  %-16s MISSING\n" "$tool"
+    fi
+  done
+
+  echo ""
+  echo "QEMU System Emulators:"
+  for qbin in \
+    qemu-system-x86_64 qemu-system-aarch64 qemu-system-i386 qemu-system-arm \
+    qemu-system-riscv64 qemu-system-ppc64 qemu-system-s390x \
+    qemu-system-mips qemu-system-mipsel qemu-system-mips64 qemu-system-mips64el \
+    qemu-system-loongarch64; do
+    if command -v "$qbin" >/dev/null 2>&1; then
+      local ver
+      ver="$("$qbin" --version | head -n1 | awk '{print $4}')"
+      printf "  %-26s OK (%s)\n" "$qbin" "$ver"
+    else
+      printf "  %-26s MISSING\n" "$qbin"
+    fi
+  done
+
+  echo ""
+  echo "Firmware blobs (in ${qshare:-<none>}):"
+  for fw in edk2-aarch64-code.fd edk2-arm-vars.fd edk2-x86_64-code.fd edk2-i386-vars.fd edk2-arm-code.fd opensbi-riscv64-generic-fw_dynamic.bin; do
+    if [[ -n "$qshare" && -f "$qshare/$fw" ]]; then
+      printf "  %-42s OK\n" "$fw"
+    else
+      printf "  %-42s MISSING\n" "$fw"
+    fi
+  done
+
+  if [[ -d "$VM_CACHE" ]]; then
+    echo ""
+    echo "Cache usage:"
+    du -sh "$VM_CACHE" 2>/dev/null | sed 's/^/  /'
+  fi
+}
+
+cmd_list() {
+  need_cmd jq
+  local filter_os="" filter_arch="" filter_tier=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --os)   filter_os="$2"; shift 2 ;;
+      --arch) filter_arch="$2"; shift 2 ;;
+      --tier) filter_tier="$2"; shift 2 ;;
+      *) die "unknown option for list: $1" ;;
+    esac
+  done
+
+  printf "%-18s %-4s %-16s %-24s %-6s %-6s %-10s\n" \
+    "TARGET" "TIER" "MODE" "QEMU_BIN" "ACCEL" "SSH" "STATE"
+  printf "%-18s %-4s %-16s %-24s %-6s %-6s %-10s\n" \
+    "------" "----" "----" "--------" "-----" "---" "-----"
+
+  while IFS=$'\t' read -r name os arch tier mode qbin port; do
+    [[ -n "$filter_os" && "$os" != "$filter_os" ]] && continue
+    [[ -n "$filter_arch" && "$arch" != "$filter_arch" ]] && continue
+    [[ -n "$filter_tier" && "$tier" != "$filter_tier" ]] && continue
+
+    local accel="-"
+    if [[ "$mode" == "qemu-system" || "$mode" == "qemu-user-or-vm" ]]; then
+      accel="$(detect_accel "$arch" 0)"
+    elif [[ "$mode" == "native" || "$mode" == "rosetta" ]]; then
+      accel="$mode"
+    fi
+
+    local state="uninit"
+    if [[ "$mode" == "native" || "$mode" == "rosetta" ]]; then
+      state="host"
+    elif [[ "$mode" == "hardware-only" ]]; then
+      state="hw-only"
+    elif vm_is_running "$name"; then
+      state="running"
+    elif [[ -f "$VMS_DIR/$name/disk.qcow2" ]]; then
+      state="ready"
+    fi
+
+    local port_disp="-"
+    [[ "$port" != "0" && -n "$port" ]] && port_disp="$port"
+    local qbin_disp="${qbin:-"-"}"
+
+    printf "%-18s %-4s %-16s %-24s %-6s %-6s %-10s\n" \
+      "$name" "$tier" "$mode" "$qbin_disp" "$accel" "$port_disp" "$state"
+  done < <(jq -r '.targets | to_entries[] | [.key, .value.os, .value.arch, (.value.tier|tostring), .value.mode, (.value.qemu_bin // "-"), (.value.ssh_port|tostring)] | @tsv' "$MATRIX_FILE")
+}
+
+cmd_info() {
+  need_cmd jq
+  local target="${1:-}"
+  [[ -n "$target" ]] || die "usage: cinch-vm info <target>"
+  target_exists "$target" || die "unknown target '$target' (run 'cinch-vm list')"
+
+  jq --arg t "$target" '.targets[$t]' "$MATRIX_FILE"
+  local arch mode
+  arch="$(tfield "$target" arch)"
+  mode="$(tfield "$target" mode)"
+  echo ""
+  echo "Detected host accel: $(detect_accel "$arch" 0)"
+  echo "VM directory:        $VMS_DIR/$target"
+  if [[ "$mode" == "qemu-system" || "$mode" == "qemu-user-or-vm" ]]; then
+    echo ""
+    echo "Dry-run QEMU command:"
+    cmd_start "$target" --dry-run || true
+  fi
+}
+
+create_cidata_iso() {
+  local target="$1"
+  local vm_dir="$VMS_DIR/$target"
+  local ssh_user pubkey
+  ssh_user="$(tfield "$target" ssh_user)"
+  ensure_ssh_key
+  pubkey="$(cat "$SSH_KEY.pub")"
+
+  need_cmd xorriso
+  local tmpdir="$vm_dir/cidata"
+  mkdir -p "$tmpdir"
+
+  cat > "$tmpdir/meta-data" <<EOF
+instance-id: cinch-$target
+local-hostname: cinch-$target
+EOF
+
+  cat > "$tmpdir/user-data" <<EOF
+#cloud-config
+users:
+  - name: $ssh_user
+    sudo: ALL=(ALL) NOPASSWD:ALL
+    shell: /bin/sh
+    ssh_authorized_keys:
+      - $pubkey
+ssh_pwauth: false
+package_update: false
+EOF
+
+  rm -f "$vm_dir/cidata.iso"
+  xorriso -as genisoimage \
+    -output "$vm_dir/cidata.iso" \
+    -volid cidata -joliet -rock \
+    "$tmpdir/user-data" "$tmpdir/meta-data" >/dev/null 2>&1
+}
+
+init_uefi_vars() {
+  local target="$1"
+  local fw="$2"
+  local vm_dir="$VMS_DIR/$target"
+  local qshare
+  qshare="$(find_qemu_share)"
+  local vars_dst="$vm_dir/efi-vars.fd"
+  [[ -f "$vars_dst" ]] && return 0
+
+  case "$fw" in
+    uefi-aarch64|uefi-arm)
+      if [[ -n "$qshare" && -f "$qshare/edk2-arm-vars.fd" ]]; then
+        cp "$qshare/edk2-arm-vars.fd" "$vars_dst"
+      else
+        dd if=/dev/zero of="$vars_dst" bs=1m count=64 2>/dev/null || dd if=/dev/zero of="$vars_dst" bs=1048576 count=64 2>/dev/null
+      fi
+      ;;
+    uefi-x86_64)
+      if [[ -n "$qshare" && -f "$qshare/edk2-i386-vars.fd" ]]; then
+        cp "$qshare/edk2-i386-vars.fd" "$vars_dst"
+      else
+        dd if=/dev/zero of="$vars_dst" bs=1m count=2 2>/dev/null || dd if=/dev/zero of="$vars_dst" bs=1048576 count=2 2>/dev/null
+      fi
+      ;;
+  esac
+}
+
+cmd_init() {
+  need_cmd jq
+  need_cmd qemu-img
+  local target="${1:-}"
+  [[ -n "$target" ]] || die "usage: cinch-vm init <target> [--download | --image <path> | --iso <path>] [--virtio-iso <path>] [--disk-size 20G]"
+  shift
+  target_exists "$target" || die "unknown target '$target'"
+
+  local mode
+  mode="$(tfield "$target" mode)"
+  if [[ "$mode" == "native" || "$mode" == "rosetta" || "$mode" == "hardware-only" ]]; then
+    die "target '$target' has mode '$mode' and does not use a QEMU VM"
+  fi
+
+  local do_download=0 image_path="" iso_path="" virtio_iso="" disk_size=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --download)   do_download=1; shift ;;
+      --image)      image_path="$2"; shift 2 ;;
+      --iso)        iso_path="$2"; shift 2 ;;
+      --virtio-iso) virtio_iso="$2"; shift 2 ;;
+      --disk-size)  disk_size="$2"; shift 2 ;;
+      *) die "unknown option for init: $1" ;;
+    esac
+  done
+
+  local os fw cloud_init url fmt
+  os="$(tfield "$target" os)"
+  fw="$(tfield "$target" firmware)"
+  cloud_init="$(tfield "$target" cloud_init)"
+  url="$(tfield "$target" image_url)"
+  fmt="$(tfield "$target" image_format)"
+
+  if [[ -z "$disk_size" ]]; then
+    if [[ "$os" == "windows" ]]; then
+      disk_size="40G"
+    else
+      disk_size="20G"
+    fi
+  fi
+
+  local vm_dir="$VMS_DIR/$target"
+  mkdir -p "$IMAGES_DIR" "$vm_dir"
+  ensure_ssh_key
+
+  if [[ "$do_download" == "1" ]]; then
+    [[ -n "$url" ]] || die "target '$target' has no direct download URL (notes: $(tfield "$target" notes))"
+    need_cmd curl
+    local fname
+    fname="$(basename "$url")"
+    local dl_path="$IMAGES_DIR/$fname"
+    if [[ ! -f "$dl_path" ]]; then
+      echo "Downloading $url -> $dl_path ..."
+      curl -fL --progress-bar -o "$dl_path.part" "$url"
+      mv "$dl_path.part" "$dl_path"
+    else
+      echo "Using cached download: $dl_path"
+    fi
+
+    case "$fmt" in
+      qcow2)
+        image_path="$dl_path"
+        ;;
+      qcow2.xz)
+        local out="${dl_path%.xz}"
+        if [[ ! -f "$out" ]]; then
+          need_cmd xz
+          echo "Decompressing $dl_path ..."
+          xz -dk "$dl_path"
+        fi
+        image_path="$out"
+        ;;
+      raw.xz)
+        local out="${dl_path%.xz}"
+        if [[ ! -f "$out" ]]; then
+          need_cmd xz
+          echo "Decompressing $dl_path ..."
+          xz -dk "$dl_path"
+        fi
+        image_path="$out"
+        ;;
+      raw.zst)
+        local out="${dl_path%.zst}"
+        if [[ ! -f "$out" ]]; then
+          need_cmd zstd
+          echo "Decompressing $dl_path ..."
+          zstd -dk "$dl_path" -o "$out"
+        fi
+        image_path="$out"
+        ;;
+      raw.gz)
+        local out="${dl_path%.gz}"
+        if [[ ! -f "$out" ]]; then
+          echo "Decompressing $dl_path ..."
+          gzip -dk "$dl_path"
+        fi
+        image_path="$out"
+        ;;
+      iso)
+        iso_path="$dl_path"
+        ;;
+      iso.gz)
+        local out="${dl_path%.gz}"
+        if [[ ! -f "$out" ]]; then
+          echo "Decompressing $dl_path ..."
+          gzip -dk "$dl_path"
+        fi
+        iso_path="$out"
+        ;;
+      iso.bz2)
+        local out="${dl_path%.bz2}"
+        if [[ ! -f "$out" ]]; then
+          echo "Decompressing $dl_path ..."
+          bzip2 -dk "$dl_path"
+        fi
+        iso_path="$out"
+        ;;
+      install-img)
+        iso_path="$dl_path"
+        ;;
+      *)
+        die "unsupported image_format '$fmt' for $target"
+        ;;
+    esac
+  fi
+
+  if [[ -n "$image_path" ]]; then
+    [[ -f "$image_path" ]] || die "image not found: $image_path"
+    local abs_img
+    abs_img="$(cd "$(dirname "$image_path")" && pwd)/$(basename "$image_path")"
+    local backing_fmt="qcow2"
+    case "$abs_img" in
+      *.raw|*.img) backing_fmt="raw" ;;
+    esac
+    echo "Creating copy-on-write overlay $vm_dir/disk.qcow2 (backing: $abs_img, $backing_fmt) ..."
+    qemu-img create -f qcow2 -F "$backing_fmt" -b "$abs_img" "$vm_dir/disk.qcow2" "$disk_size" >/dev/null
+    echo "$abs_img" > "$vm_dir/backing.path"
+  else
+    if [[ ! -f "$vm_dir/disk.qcow2" ]]; then
+      echo "Creating blank $disk_size disk at $vm_dir/disk.qcow2 ..."
+      qemu-img create -f qcow2 "$vm_dir/disk.qcow2" "$disk_size" >/dev/null
+    fi
+  fi
+
+  if [[ -n "$iso_path" ]]; then
+    [[ -f "$iso_path" ]] || die "ISO/install image not found: $iso_path"
+    local abs_iso
+    abs_iso="$(cd "$(dirname "$iso_path")" && pwd)/$(basename "$iso_path")"
+    ln -sf "$abs_iso" "$vm_dir/install.media"
+    echo "Linked install media: $vm_dir/install.media -> $abs_iso"
+  fi
+
+  if [[ -n "$virtio_iso" ]]; then
+    [[ -f "$virtio_iso" ]] || die "VirtIO ISO not found: $virtio_iso"
+    local abs_vio
+    abs_vio="$(cd "$(dirname "$virtio_iso")" && pwd)/$(basename "$virtio_iso")"
+    ln -sf "$abs_vio" "$vm_dir/virtio-win.iso"
+    echo "Linked VirtIO drivers ISO: $vm_dir/virtio-win.iso -> $abs_vio"
+  fi
+
+  if [[ "$fw" == uefi-* ]]; then
+    init_uefi_vars "$target" "$fw"
+  fi
+
+  if [[ "$cloud_init" == "true" ]]; then
+    echo "Generating cloud-init seed ISO ($vm_dir/cidata.iso) ..."
+    create_cidata_iso "$target"
+  fi
+
+  echo "Initialized VM '$target' in $vm_dir"
+  if [[ -n "$iso_path" ]]; then
+    echo "Next: cinch-vm start $target --install"
+  else
+    echo "Next: cinch-vm start $target"
+  fi
+}
+
+cmd_start() {
+  need_cmd jq
+  local target="${1:-}"
+  [[ -n "$target" ]] || die "usage: cinch-vm start <target> [--install] [--gui] [--foreground] [--tcg] [--memory MB] [--cpus N] [--dry-run]"
+  shift
+  target_exists "$target" || die "unknown target '$target'"
+
+  local install_mode=0 gui_mode=0 fg_mode=0 force_tcg=0 dry_run=0
+  local mem_override="" cpu_override=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --install)    install_mode=1; fg_mode=1; shift ;;
+      --gui)        gui_mode=1; shift ;;
+      --foreground) fg_mode=1; shift ;;
+      --tcg)        force_tcg=1; shift ;;
+      --memory)     mem_override="$2"; shift 2 ;;
+      --cpus)       cpu_override="$2"; shift 2 ;;
+      --dry-run)    dry_run=1; shift ;;
+      *) die "unknown option for start: $1" ;;
+    esac
+  done
+
+  local mode qbin arch machine cpu_cfg fw nic disk_bus mem cpus ssh_port tpm
+  mode="$(tfield "$target" mode)"
+  qbin="$(tfield "$target" qemu_bin)"
+  arch="$(tfield "$target" arch)"
+  machine="$(tfield "$target" machine)"
+  cpu_cfg="$(tfield "$target" cpu)"
+  fw="$(tfield "$target" firmware)"
+  nic="$(tfield "$target" nic)"
+  disk_bus="$(tfield "$target" disk_bus)"
+  mem="${mem_override:-$(tfield "$target" memory_mb)}"
+  cpus="${cpu_override:-$(tfield "$target" cpus)}"
+  ssh_port="$(tfield "$target" ssh_port)"
+  tpm="$(tfield "$target" tpm)"
+
+  [[ -n "$qbin" ]] || die "target '$target' does not use QEMU"
+  if [[ "$dry_run" == "0" ]]; then
+    need_cmd "$qbin"
+  fi
+
+  local vm_dir="$VMS_DIR/$target"
+  if [[ "$dry_run" == "0" ]]; then
+    [[ -f "$vm_dir/disk.qcow2" ]] || die "VM '$target' is not initialized (run: cinch-vm init $target ...)"
+    if vm_is_running "$target"; then
+      die "VM '$target' is already running (pid $(cat "$vm_dir/qemu.pid"))"
+    fi
+  fi
+
+  local accel
+  accel="$(detect_accel "$arch" "$force_tcg")"
+
+  local cpu_arg="$cpu_cfg"
+  if [[ "$cpu_cfg" == "host-or-max" ]]; then
+    if [[ "$accel" == "hvf" || "$accel" == "kvm" ]]; then
+      cpu_arg="host"
+    else
+      cpu_arg="max"
+    fi
+  elif [[ "$accel" == "hvf" || "$accel" == "kvm" ]]; then
+    cpu_arg="host"
+  fi
+
+  local -a args=()
+  args+=("$qbin")
+  args+=(-name "cinch-$target")
+  args+=(-machine "$machine")
+  args+=(-accel "$accel")
+  args+=(-cpu "$cpu_arg")
+  args+=(-smp "$cpus")
+  args+=(-m "${mem}M")
+
+  local qshare
+  qshare="$(find_qemu_share)"
+  case "$fw" in
+    uefi-aarch64)
+      local code="${qshare}/edk2-aarch64-code.fd"
+      args+=(-drive "if=pflash,format=raw,readonly=on,file=$code")
+      args+=(-drive "if=pflash,format=raw,file=$vm_dir/efi-vars.fd")
+      ;;
+    uefi-x86_64)
+      local code="${qshare}/edk2-x86_64-code.fd"
+      args+=(-drive "if=pflash,format=raw,readonly=on,file=$code")
+      args+=(-drive "if=pflash,format=raw,file=$vm_dir/efi-vars.fd")
+      ;;
+    uefi-arm)
+      local code="${qshare}/edk2-arm-code.fd"
+      args+=(-drive "if=pflash,format=raw,readonly=on,file=$code")
+      args+=(-drive "if=pflash,format=raw,file=$vm_dir/efi-vars.fd")
+      ;;
+    opensbi-riscv64)
+      if [[ -n "$qshare" && -f "$qshare/opensbi-riscv64-generic-fw_dynamic.bin" ]]; then
+        args+=(-bios "$qshare/opensbi-riscv64-generic-fw_dynamic.bin")
+      fi
+      ;;
+  esac
+
+  case "$disk_bus" in
+    virtio)
+      args+=(-drive "file=$vm_dir/disk.qcow2,format=qcow2,if=virtio,cache=writeback")
+      ;;
+    ahci)
+      args+=(-device ahci,id=ahci0)
+      args+=(-drive "id=disk0,file=$vm_dir/disk.qcow2,format=qcow2,if=none")
+      args+=(-device ide-hd,drive=disk0,bus=ahci0.0)
+      ;;
+    ide)
+      args+=(-drive "file=$vm_dir/disk.qcow2,format=qcow2,if=ide")
+      ;;
+    sd)
+      args+=(-drive "file=$vm_dir/disk.qcow2,format=qcow2,if=sd")
+      ;;
+  esac
+
+  if [[ -f "$vm_dir/cidata.iso" ]]; then
+    args+=(-drive "file=$vm_dir/cidata.iso,format=raw,media=cdrom,readonly=on")
+  fi
+
+  if [[ "$install_mode" == "1" ]]; then
+    [[ -e "$vm_dir/install.media" ]] || die "no install media linked for '$target' (run 'cinch-vm init $target --iso <path>')"
+    local fmt
+    fmt="$(tfield "$target" image_format)"
+    if [[ "$fmt" == "install-img" ]]; then
+      args+=(-drive "file=$vm_dir/install.media,format=raw,if=virtio,readonly=on")
+    else
+      args+=(-cdrom "$vm_dir/install.media")
+      args+=(-boot "order=d,once=d")
+    fi
+    if [[ -e "$vm_dir/virtio-win.iso" ]]; then
+      args+=(-drive "file=$vm_dir/virtio-win.iso,media=cdrom,readonly=on")
+    fi
+  fi
+
+  if [[ -n "$nic" && "$ssh_port" != "0" ]]; then
+    args+=(-netdev "user,id=net0,hostfwd=tcp:127.0.0.1:${ssh_port}-:22")
+    args+=(-device "${nic},netdev=net0")
+  fi
+
+  if [[ "$tpm" == "true" ]]; then
+    if [[ "$dry_run" == "0" ]]; then
+      need_cmd swtpm
+      mkdir -p "$vm_dir/tpm"
+      rm -f "$vm_dir/tpm.sock" "$vm_dir/swtpm.pid"
+      swtpm socket \
+        --tpmstate "dir=$vm_dir/tpm" \
+        --ctrl "type=unixio,path=$vm_dir/tpm.sock" \
+        --pid "file=$vm_dir/swtpm.pid" \
+        --tpm2 --daemon
+    fi
+    args+=(-chardev "socket,id=chrtpm,path=$vm_dir/tpm.sock")
+    args+=(-tpmdev "emulator,id=tpm0,chardev=chrtpm")
+    if [[ "$machine" == "virt" ]]; then
+      args+=(-device "tpm-tis-device,tpmdev=tpm0")
+    else
+      args+=(-device "tpm-tis,tpmdev=tpm0")
+    fi
+  fi
+
+  args+=(-qmp "unix:$vm_dir/qmp.sock,server=on,wait=off")
+
+  if [[ "$gui_mode" == "1" ]]; then
+    if [[ "$machine" == "virt" ]]; then
+      args+=(-device ramfb -device qemu-xhci -device usb-kbd -device usb-tablet)
+    fi
+  else
+    args+=(-nographic)
+  fi
+
+  if [[ "$dry_run" == "1" ]]; then
+    printf '%q ' "${args[@]}"
+    echo ""
+    return 0
+  fi
+
+  if [[ "$fg_mode" == "1" || "$gui_mode" == "1" ]]; then
+    echo "Starting $target in foreground (SSH port: $ssh_port, accel: $accel)..."
+    echo "Tip: press Ctrl-A then X to exit QEMU serial console."
+    exec "${args[@]}"
+  else
+    args+=(-pidfile "$vm_dir/qemu.pid")
+    args+=(-serial "file:$vm_dir/console.log")
+    args+=(-daemonize)
+    # Remove -nographic when daemonizing with -serial file:... and use -display none
+    local -a daemon_args=()
+    for a in "${args[@]}"; do
+      if [[ "$a" == "-nographic" ]]; then
+        daemon_args+=(-display none)
+      else
+        daemon_args+=("$a")
+      fi
+    done
+    "${daemon_args[@]}"
+    echo "Started $target (pid $(cat "$vm_dir/qemu.pid"), accel=$accel, ssh=127.0.0.1:$ssh_port)"
+    echo "Console log: $vm_dir/console.log"
+  fi
+}
+
+cmd_stop() {
+  local target="${1:-}"
+  [[ -n "$target" ]] || die "usage: cinch-vm stop <target> [--force]"
+  shift
+  local force=0
+  [[ "${1:-}" == "--force" ]] && force=1
+
+  local vm_dir="$VMS_DIR/$target"
+  if ! vm_is_running "$target"; then
+    echo "VM '$target' is not running."
+    return 0
+  fi
+
+  local pid
+  pid="$(cat "$vm_dir/qemu.pid")"
+  if [[ "$force" == "0" && -S "$vm_dir/qmp.sock" ]] && command -v socat >/dev/null 2>&1; then
+    echo "Sending ACPI powerdown to $target (pid $pid)..."
+    printf '{"execute":"qmp_capabilities"}\n{"execute":"system_powerdown"}\n' \
+      | socat - "UNIX-CONNECT:$vm_dir/qmp.sock" >/dev/null 2>&1 || true
+    for _ in $(seq 1 15); do
+      if ! kill -0 "$pid" 2>/dev/null; then
+        echo "Stopped $target."
+        rm -f "$vm_dir/qemu.pid"
+        return 0
+      fi
+      sleep 1
+    done
+  fi
+
+  echo "Terminating $target (pid $pid)..."
+  kill "$pid" 2>/dev/null || true
+  rm -f "$vm_dir/qemu.pid"
+  if [[ -f "$vm_dir/swtpm.pid" ]]; then
+    kill "$(cat "$vm_dir/swtpm.pid")" 2>/dev/null || true
+    rm -f "$vm_dir/swtpm.pid"
+  fi
+}
+
+cmd_status() {
+  need_cmd jq
+  printf "%-18s %-8s %-8s %-10s\n" "TARGET" "PID" "SSH_PORT" "STATUS"
+  printf "%-18s %-8s %-8s %-10s\n" "------" "---" "--------" "------"
+  local found=0
+  if [[ -d "$VMS_DIR" ]]; then
+    for d in "$VMS_DIR"/*; do
+      [[ -d "$d" ]] || continue
+      local target
+      target="$(basename "$d")"
+      if vm_is_running "$target"; then
+        local pid port
+        pid="$(cat "$d/qemu.pid")"
+        port="$(tfield "$target" ssh_port)"
+        printf "%-18s %-8s %-8s %-10s\n" "$target" "$pid" "$port" "running"
+        found=1
+      fi
+    done
+  fi
+  if [[ "$found" == "0" ]]; then
+    echo "(no running QEMU VMs)"
+  fi
+}
+
+cmd_ssh() {
+  need_cmd jq
+  need_cmd ssh
+  local target="${1:-}"
+  [[ -n "$target" ]] || die "usage: cinch-vm ssh <target> [-- <cmd...>]"
+  shift
+  target_exists "$target" || die "unknown target '$target'"
+  [[ "${1:-}" == "--" ]] && shift
+
+  local port user
+  port="$(tfield "$target" ssh_port)"
+  user="$(tfield "$target" ssh_user)"
+  [[ "$port" != "0" ]] || die "target '$target' has no SSH port"
+  ensure_ssh_key
+
+  exec ssh \
+    -i "$SSH_KEY" \
+    -p "$port" \
+    -o StrictHostKeyChecking=no \
+    -o UserKnownHostsFile=/dev/null \
+    -o LogLevel=ERROR \
+    "${user}@127.0.0.1" "$@"
+}
+
+cmd_exec() {
+  need_cmd jq
+  local target="${1:-}"
+  local bin="${2:-}"
+  [[ -n "$target" && -n "$bin" ]] || die "usage: cinch-vm exec <target> <binary> [-- <args...>]"
+  shift 2
+  [[ "${1:-}" == "--" ]] && shift
+  [[ -f "$bin" ]] || die "binary not found: $bin"
+  target_exists "$target" || die "unknown target '$target'"
+
+  local os arch mode quser
+  os="$(tfield "$target" os)"
+  arch="$(tfield "$target" arch)"
+  mode="$(tfield "$target" mode)"
+  quser="$(tfield "$target" qemu_user_bin)"
+
+  # 1. Native / Rosetta on macOS
+  if [[ "$mode" == "native" && "$HOST_OS" == "Darwin" && "$(host_arch_norm)" == "$arch" ]]; then
+    exec "$bin" "$@"
+  fi
+  if [[ "$mode" == "rosetta" && "$HOST_OS" == "Darwin" ]]; then
+    exec arch -x86_64 "$bin" "$@"
+  fi
+
+  # 2. Linux targets via host qemu-user (on Linux) or Lima cinch-linux-cross (on macOS)
+  if [[ "$os" == "linux" ]]; then
+    if [[ "$HOST_OS" == "Linux" ]]; then
+      if [[ "$(host_arch_norm)" == "$arch" ]]; then
+        exec "$bin" "$@"
+      elif [[ -n "$quser" ]] && command -v "$quser" >/dev/null 2>&1; then
+        exec "$quser" "$bin" "$@"
+      fi
+    elif [[ "$HOST_OS" == "Darwin" ]] && command -v limactl >/dev/null 2>&1; then
+      if limactl list -q 2>/dev/null | grep -qx "$LIMA_INSTANCE"; then
+        local abs_bin
+        abs_bin="$(cd "$(dirname "$bin")" && pwd)/$(basename "$bin")"
+        if [[ -n "$quser" ]]; then
+          exec limactl shell "$LIMA_INSTANCE" -- "${quser}-static" "$abs_bin" "$@"
+        else
+          exec limactl shell "$LIMA_INSTANCE" -- "$abs_bin" "$@"
+        fi
+      fi
+    fi
+  fi
+
+  # 3. Full-system VM via SCP + SSH
+  vm_is_running "$target" || die "VM '$target' is not running (start with: cinch-vm start $target)"
+  local port user remote_bin
+  port="$(tfield "$target" ssh_port)"
+  user="$(tfield "$target" ssh_user)"
+  remote_bin="/tmp/cinch-run-$$-$(basename "$bin")"
+  ensure_ssh_key
+
+  scp -i "$SSH_KEY" -P "$port" \
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+    "$bin" "${user}@127.0.0.1:${remote_bin}" >/dev/null
+
+  ssh -i "$SSH_KEY" -p "$port" \
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+    "${user}@127.0.0.1" "chmod +x '$remote_bin' && '$remote_bin' $(printf '%q ' "$@"); rc=\$?; rm -f '$remote_bin'; exit \$rc"
+}
+
+cmd_lima_init() {
+  need_cmd limactl
+  if limactl list -q 2>/dev/null | grep -qx "$LIMA_INSTANCE"; then
+    echo "Lima instance '$LIMA_INSTANCE' already exists; ensuring it is started..."
+    limactl start "$LIMA_INSTANCE"
+  else
+    echo "Creating Lima instance '$LIMA_INSTANCE' from $SCRIPT_DIR/lima-linux-cross.yaml ..."
+    limactl start --yes --name="$LIMA_INSTANCE" "$SCRIPT_DIR/lima-linux-cross.yaml"
+  fi
+}
+
+usage() {
+  cat <<'EOF'
+Usage: cinch-vm <command> [args...]
+
+Commands:
+  doctor                          Check host HVF/KVM, QEMU binaries, firmware, and tools
+  list [--os OS] [--arch ARCH]    List all 39 cross-OS/arch targets in the matrix
+  info <target>                   Show target config, LLVM triple, and QEMU command preview
+  init <target> [options]         Initialize a target VM overlay in $CINCH_VM_CACHE
+      --download                  Download official cloud/VM/install image (when available)
+      --image <path>              Use an existing .qcow2 or .raw/.img backing image
+      --iso <path>                Attach an install ISO (e.g. Windows, Solaris, OpenBSD)
+      --virtio-iso <path>         Attach VirtIO Windows driver ISO
+      --disk-size <size>          Overlay/disk size (default: 20G, 40G for Windows)
+  start <target> [options]        Start a target VM
+      --install                   Boot from linked install ISO in foreground
+      --gui                       Launch with graphical display
+      --foreground                Run in foreground with serial console attached
+      --tcg                       Force software TCG emulation (disable HVF/KVM)
+      --memory <MB>               Override guest RAM
+      --cpus <N>                  Override guest vCPUs
+      --dry-run                   Print the QEMU command without starting
+  stop <target> [--force]         Gracefully shut down (QMP ACPI) or force-kill a VM
+  status                          List currently running VMs
+  ssh <target> [-- <cmd...>]      SSH into a running VM using the managed key
+  exec <target> <bin> [-- args]   Run a compiled binary on target (native/Rosetta/Lima/QEMU)
+  lima-init                       Provision the macOS Lima VM with qemu-user-static for Linux
+EOF
+}
+
+main() {
+  local cmd="${1:-help}"
+  shift || true
+  case "$cmd" in
+    doctor)    cmd_doctor "$@" ;;
+    list)      cmd_list "$@" ;;
+    info)      cmd_info "$@" ;;
+    init)      cmd_init "$@" ;;
+    start)     cmd_start "$@" ;;
+    stop)      cmd_stop "$@" ;;
+    status)    cmd_status "$@" ;;
+    ssh)       cmd_ssh "$@" ;;
+    exec)      cmd_exec "$@" ;;
+    lima-init) cmd_lima_init "$@" ;;
+    help|-h|--help) usage ;;
+    *) die "unknown command '$cmd' (run 'cinch-vm help')" ;;
+  esac
+}
+
+main "$@"

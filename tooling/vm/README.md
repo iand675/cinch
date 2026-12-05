@@ -1,0 +1,82 @@
+# Cross-OS & Cross-Architecture Virtualization (`tooling/vm/`)
+
+This directory provides reproducible, Nix/devenv-managed QEMU and Lima virtualization for testing Cinch across the 39-target OS and architecture matrix (modeled on the Go 1.27.4 port matrix).
+
+## Quickstart
+
+Enter the `devenv` shell (which installs `qemu` full-system emulators, `qemu-img`, UEFI/OpenSBI firmware via `CINCH_QEMU_SHARE`, `xorriso`, `swtpm`, `socat`, `jq`, `xz`, `zstd`, plus `lima` on macOS and `qemu-user` + `OVMF` on Linux):
+
+```sh
+devenv shell
+
+# Inspect host acceleration (HVF on Apple Silicon / KVM on Linux), QEMU binaries, and firmware
+cinch-vm doctor
+
+# List the full 39-target matrix
+cinch-vm list
+cinch-vm list --os freebsd
+cinch-vm list --os openbsd
+
+# Inspect a target's LLVM triple, firmware, and exact QEMU command
+cinch-vm info freebsd-arm64
+cinch-vm info illumos-amd64
+cinch-vm info windows-arm64
+```
+
+All downloaded base images, copy-on-write `qcow2` overlays, ephemeral SSH keys, and UEFI NVRAM files are stored outside the repo in `$CINCH_VM_CACHE` (default: `~/.cache/cinch-vm`), so they are shared across `jj` lanes and never pollute git/jj status.
+
+## Execution Strategy by Platform
+
+| Family | Targets | Fast Path | Full-System VM |
+| --- | --- | --- | --- |
+| **macOS** | `darwin-arm64`, `darwin-amd64` | Native (`arm64`) / Rosetta 2 (`amd64`) | N/A |
+| **Linux (12 arches)** | `amd64`, `arm64`, `386`, `armv6l`, `riscv64`, `ppc64`, `ppc64le`, `s390x`, `mips`, `mipsle`, `mips64`, `mips64le`, `loong64` | `qemu-user` on Linux, or `cinch-vm lima-init` on macOS (`aarch64-linux` VZ VM + `qemu-user-static` + `binfmt_misc`) | `cinch-vm init linux-arm64 --download` (HVF/KVM-accelerated) |
+| **FreeBSD** | `arm64`, `amd64`, `386`, `arm` | `freebsd-arm64` is HVF-accelerated on Apple Silicon; official `BASIC-CLOUDINIT` images auto-configure SSH | `cinch-vm init freebsd-arm64 --download && cinch-vm start freebsd-arm64` |
+| **OpenBSD** | `arm64`, `amd64`, `386`, `arm`, `ppc64`, `riscv64` | `openbsd-arm64` is HVF-accelerated on Apple Silicon | `cinch-vm init openbsd-arm64 --download && cinch-vm start openbsd-arm64 --install` |
+| **NetBSD** | `arm64`, `amd64`, `386`, `arm` | `netbsd-arm64` is HVF-accelerated on Apple Silicon | `cinch-vm init netbsd-arm64 --download && cinch-vm start netbsd-arm64` |
+| **DragonFlyBSD** | `amd64` | QEMU TCG on Apple Silicon / KVM on x86_64 Linux | `cinch-vm init dragonfly-amd64 --download && cinch-vm start dragonfly-amd64 --install` |
+| **illumos** | `amd64` | OmniOS CE official cloud-init image (`virtio` disk + net) | `cinch-vm init illumos-amd64 --download && cinch-vm start illumos-amd64` |
+| **Solaris** | `amd64` | Manual Oracle Solaris 11.4 CBE ISO (Oracle license gate) | `cinch-vm init solaris-amd64 --iso /path/to/sol-11_4-cbe-x86.iso && cinch-vm start solaris-amd64 --install` |
+| **Windows** | `arm64`, `amd64`, `386` | `windows-arm64` is HVF-accelerated on Apple Silicon with `swtpm` TPM 2.0 + UEFI; `windows-amd64` also runs `windows-386` via WoW64 | `cinch-vm init windows-arm64 --iso /path/to/Win11_ARM64.iso --virtio-iso /path/to/virtio-win.iso && cinch-vm start windows-arm64 --install --gui` |
+| **Plan 9** | `amd64`, `386`, `arm` | 9front live/install ISOs | `cinch-vm init plan9-amd64 --download && cinch-vm start plan9-amd64 --install` |
+| **AIX** | `ppc64` | Hardware/cloud only (IBM PowerVS or GCC Compile Farm `cfarm119`) | Proprietary PowerVM/LPAR; not bootable on QEMU `pseries` without IBM hardware |
+
+## Common Workflows
+
+### 1. Fast user-mode testing for all 12 Linux architectures (from macOS)
+
+```sh
+# One-time setup: boots an Apple Silicon VZ Linux VM with qemu-user-static
+cinch-vm lima-init
+
+# Run cross-compiled Linux binaries directly
+cinch-vm exec linux-riscv64 ./build/hello-riscv64
+cinch-vm exec linux-s390x ./build/hello-s390x
+cinch-vm exec linux-loong64 ./build/hello-loong64
+```
+
+### 2. Cloud-init VMs (FreeBSD, illumos OmniOS, Linux)
+
+```sh
+cinch-vm init freebsd-arm64 --download
+cinch-vm start freebsd-arm64
+cinch-vm ssh freebsd-arm64 -- uname -a
+cinch-vm exec freebsd-arm64 ./build/hello-freebsd-arm64
+cinch-vm stop freebsd-arm64
+```
+
+### 3. ISO-installed VMs (OpenBSD, Windows, Solaris)
+
+```sh
+# OpenBSD arm64 (serial console install; set tty com0 if prompted)
+cinch-vm init openbsd-arm64 --download
+cinch-vm start openbsd-arm64 --install
+
+# Windows 11 ARM64 (GUI + swtpm TPM 2.0 + UEFI + HVF)
+cinch-vm init windows-arm64 --iso ~/Downloads/Win11_ARM64.iso --virtio-iso ~/Downloads/virtio-win.iso
+cinch-vm start windows-arm64 --install --gui
+
+# Oracle Solaris 11.4 CBE x86-64
+cinch-vm init solaris-amd64 --iso ~/Downloads/sol-11_4-cbe-x86.iso
+cinch-vm start solaris-amd64 --install
+```

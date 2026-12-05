@@ -98,6 +98,13 @@
               pkgs.llvmPackages.bintools
               pkgs.vulkan-headers
               pkgs.vulkan-loader
+              pkgs.qemu
+              pkgs.jq
+              pkgs.xorriso
+              pkgs.swtpm
+              pkgs.socat
+              pkgs.xz
+              pkgs.zstd
               gfx.gfxGen
               gfx.genVulkan
               gfx.genOpengl
@@ -106,12 +113,17 @@
               pkgs.libGL
               pkgs.libGL.dev
               pkgs.SDL2
+              pkgs.qemu-user
+              pkgs.OVMF
+            ] ++ pkgs.lib.optionals pkgs.stdenv.isDarwin [
+              pkgs.lima
             ];
             CINCH_VK_XML = gfx.vkXml;
             CINCH_GL_HEADER = gfx.glHeader;
             CINCH_CLANG = "${pkgs.clang}/bin/clang";
+            CINCH_QEMU_SHARE = "${pkgs.qemu}/share/qemu";
             shellHook = ''
-              echo "cinch devShell: cinch-gfx-gen, cinch-gen-vulkan, cinch-gen-opengl, cinch-gen-gfx ready"
+              echo "cinch devShell: cinch-gfx-gen, qemu $(qemu-system-x86_64 --version | head -n1 | awk '{print $4}'), tooling/vm/cinch-vm.sh ready"
             '';
           };
         });

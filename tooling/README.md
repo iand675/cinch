@@ -24,6 +24,7 @@
 | `audit-stdlib-surface.sh` | Audits `design/stdlib-surface.json` against a reference Go SDK |
 | `cinch-nightly`, `nightly-release.md` | Native Stage 3 nightly binary verification and GitHub prerelease publisher |
 | `nix/` | Offline Rust tool packages and cacheable compiler ladder derivations; see [`nix/README.md`](nix/README.md) |
+| `vm/` | Cross-OS and cross-architecture QEMU/Lima VM matrix and `cinch-vm` launcher; see [`vm/README.md`](vm/README.md) |
 | `tree-sitter-cinch/` | Tree-sitter grammar and external scanner (`src/scanner.c`) for `.cinch` surface syntax |
 | `tree-sitter-cinch-core/` | Tree-sitter grammar for textual `.core` files (`design/core-output.md` section 10) |
 | `editors/` | Integrations for Vim/Neovim, Emacs, Sublime Text, VS Code/Cursor, and Zed |

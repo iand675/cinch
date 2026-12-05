@@ -1,0 +1,55 @@
+# Lima VM for running all 12 Linux target architectures via qemu-user + binfmt_misc
+# on macOS (Apple Silicon uses Apple Virtualization.framework / VZ at near-native speed).
+#
+# Provision via:
+#   cinch-vm lima-init
+# Or directly:
+#   limactl start --name=cinch-linux-cross tooling/vm/lima-linux-cross.yaml
+
+vmType: "vz"
+rosetta:
+  enabled: true
+  binfmt: true
+
+images:
+  - location: "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-generic-arm64.qcow2"
+    arch: "aarch64"
+  - location: "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-generic-amd64.qcow2"
+    arch: "x86_64"
+
+cpus: 4
+memory: "4GiB"
+disk: "30GiB"
+
+mounts:
+  - location: "~"
+    writable: true
+  - location: "/tmp"
+    writable: true
+
+provision:
+  - mode: system
+    script: |
+      #!/bin/bash
+      set -eux
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update
+      apt-get install -y --no-install-recommends \
+        qemu-user-static \
+        binfmt-support \
+        file \
+        ca-certificates
+      update-binfmts --enable || true
+
+probes:
+  - description: "qemu-user-static binaries available"
+    script: |
+      #!/bin/bash
+      set -eu
+      command -v qemu-riscv64-static >/dev/null
+      command -v qemu-s390x-static >/dev/null
+      command -v qemu-ppc64le-static >/dev/null
+      command -v qemu-mips-static >/dev/null
+      command -v qemu-loongarch64-static >/dev/null
+    hint: |
+      Check provisioning logs with: limactl shell cinch-linux-cross cat /var/log/cloud-init-output.log
