@@ -13,7 +13,7 @@ fn core_typing_rechecks_annotations_with_actual_declarations_and_scopes() {
         ("Cinch.Typing.cinch", include_str!("../../compiler/Cinch.Typing.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.CoreTyping.cinch")),
     ]);
-    let exe = common::build(&dir, "Main.cinch", "core-typing")
+    let exe = common::build_executable(&dir, "Main.cinch", "core-typing")
         .expect("build independent Core type checker");
     for size in [0, 1, 17, 129, 4096] {
         std::fs::write(dir.join("nonce.txt"), vec![b'x'; size]).unwrap();
@@ -31,7 +31,7 @@ fn core_tactic_replay_preserves_strict_identity_and_rounded_float_evidence() {
         ("Cinch.Typing.cinch", include_str!("../../compiler/Cinch.Typing.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.TacticReplay.cinch")),
     ]);
-    let exe = common::build(&dir, "Main.cinch", "core-tactic-replay")
+    let exe = common::build_executable(&dir, "Main.cinch", "core-tactic-replay")
         .expect("build actual Core tactic and Float consumers");
     for size in [0, 17] {
         std::fs::write(dir.join("nonce.txt"), vec![b'x'; size]).unwrap();
