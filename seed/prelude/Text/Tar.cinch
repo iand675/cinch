@@ -815,11 +815,14 @@ module Text.Tar where
     let v = if value < octal-limit width then value else 0 in
     octal-digits out at (minus width 1) v
 
+  -- | Write one byte when both offset and byte value are in range.
+  set-byte-checked :: Bytes -> Nat -> Nat -> Unit
+  set-byte-checked out i v = if i < bytes-len out && v < 256 then bytes-set out i v else ()
+
   -- | Fill digits from the right.
   octal-digits :: Bytes -> Nat -> Nat -> Nat -> Unit
   octal-digits out at count value =
     if count == 0 then ()
     else
-      let idx = at + minus count 1 in
-      let w = if idx < bytes-len out then bytes-set out idx (48 + nat-rem value 8) else () in
+      let w = set-byte-checked out (at + minus count 1) (48 + nat-rem value 8) in
       octal-digits out at (minus count 1) (nat-div value 8)

@@ -135,7 +135,8 @@ module Text.Path where
       let nl = nat-from-i64 limit in
       let nb = nat-from-i64 n in
       if 16 <= nl && nl <= nb then
-        let chunk = bytes-load-u128 input (nl - 16) in
+        let off = nl - 16 in
+        let chunk = bytes-load-u128 input off in
         let mask = bit-xor-u32 (simd-u8x16-movemask (simd-u8x16-cmpeq chunk (simd-u8x16-splat 47))) 65535 in
         if eq-u32 mask 0 then trim-backward input (wrapping-sub-i64 limit 16)
         else wrapping-add-i64 (wrapping-sub-i64 limit 16) (u32-to-i64 (wrapping-sub-u32 32 (leading-zeros-u32 mask)))
@@ -151,7 +152,8 @@ module Text.Path where
       let nl = nat-from-i64 limit in
       let nb = nat-from-i64 n in
       if 16 <= nl && nl <= nb then
-        let chunk = bytes-load-u128 input (nl - 16) in
+        let off = nl - 16 in
+        let chunk = bytes-load-u128 input off in
         let mask = simd-u8x16-movemask (simd-u8x16-cmpeq chunk (simd-u8x16-splat 47)) in
         if eq-u32 mask 0 then seek-backward input (wrapping-sub-i64 limit 16)
         else wrapping-add-i64 (wrapping-sub-i64 limit 16) (u32-to-i64 (wrapping-sub-u32 32 (leading-zeros-u32 mask)))
@@ -167,7 +169,8 @@ module Text.Path where
       let nl = nat-from-i64 limit in
       let nb = nat-from-i64 n in
       if 16 <= nl && nl <= nb then
-        let chunk = bytes-load-u128 input (nl - 16) in
+        let off = nl - 16 in
+        let chunk = bytes-load-u128 input off in
         let both = bit-or-u128 (simd-u8x16-cmpeq chunk (simd-u8x16-splat 47)) (simd-u8x16-cmpeq chunk (simd-u8x16-splat 46)) in
         if eq-u32 (simd-u8x16-movemask both) 0 then extension-backward input (wrapping-sub-i64 limit 16) original
         else backward-tail input limit original 2
