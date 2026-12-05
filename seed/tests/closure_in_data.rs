@@ -896,3 +896,104 @@ fn opt_phase6_lss_stats_manifest() {
     }
     common::cleanup(&dir);
 }
+
+#[test]
+fn opt_phase7_unboxed_raw_passthrough_web() {
+    let source = r#"module Main where
+  step-loop :: I64 -> I64 -> (I64 -> I64)
+  step-loop n k =
+    if n == 0 then (\x -> wrapping-add-i64 x k)
+    else step-loop (wrapping-sub-i64 n 1) (wrapping-add-i64 k n)
+  apply-twice :: (I64 -> I64) -> I64 -> I64
+  apply-twice f x = f (f x)
+  main :: Int
+  main =
+    let f = step-loop 4 11 in
+    int-from-i64 (apply-twice f 0)
+"#;
+    let ir = build_run_and_check_ir("cid-p7-raw-pass", source);
+    assert_no_indirect_apply("cid-p7-raw-pass", &ir);
+    for unit in program_units(&ir) {
+        let header = unit.lines().next().unwrap_or("");
+        if !header.contains(".app\"(") && !header.contains(".tapp\"(") {
+            assert!(
+                !unit.contains("@cinch_alloc") && !unit.contains(".app\"") && !unit.contains("#Defunc$"),
+                "cid-p7-raw-pass: monomorphic raw passthrough web must eliminate allocs, .app, and #Defunc$:\n{unit}"
+            );
+        }
+    }
+}
+
+#[test]
+fn opt_phase7_unboxed_raw_enum_tag_web() {
+    let source = r#"module Main where
+  pick :: I64 -> (I64 -> I64)
+  pick k =
+    if k == 0 then (\x -> wrapping-add-i64 x 6)
+    else if k == 1 then (\x -> wrapping-mul-i64 x 3)
+    else (\x -> wrapping-add-i64 x 2)
+  loop-pick :: I64 -> I64 -> I64
+  loop-pick n acc =
+    if n == 0 then acc
+    else
+      let f = pick (wrapping-sub-i64 n 1) in
+      loop-pick (wrapping-sub-i64 n 1) (f acc)
+  main :: Int
+  main = int-from-i64 (loop-pick 3 10)
+"#;
+    let ir = build_run_and_check_ir("cid-p7-raw-enum", source);
+    assert_no_indirect_apply("cid-p7-raw-enum", &ir);
+    for unit in program_units(&ir) {
+        let header = unit.lines().next().unwrap_or("");
+        if !header.contains(".app\"(") && !header.contains(".tapp\"(") {
+            assert!(
+                !unit.contains("@cinch_alloc") && !unit.contains(".app\"") && !unit.contains("#Defunc$"),
+                "cid-p7-raw-enum: monomorphic enum tag web must lower to raw i64 tags without #Defunc$ or allocs:\n{unit}"
+            );
+        }
+    }
+}
+
+#[test]
+fn opt_phase7_frame_stack_allocated_raw_closure() {
+    let source = r#"module Main where
+  foreign import ccall "cinch.runtime.arrayReplicate"
+    arr-fill :: forall a. Nat -> a -> Array a
+  foreign import ccall "cinch.runtime.arrayGet"
+    arr-get :: forall a. Array a -> Nat -> Option a
+  apply-mixed :: I64 -> (I64 -> I64) -> I64 -> I64
+  apply-mixed n f x =
+    if n <= 0 then x
+    else
+      let res = f x in
+      wrapping-add-i64 0 (apply-mixed (wrapping-sub-i64 n 1) (\z -> z) res)
+  call-with-msg :: I64 -> String -> I64 -> I64 -> I64
+  call-with-msg steps msg extra k =
+    if steps <= 0 then 0
+    else
+      let slen = string-length msg in
+      let g = (\y -> wrapping-add-i64 y (wrapping-add-i64 (if slen <= 1000 then nat-to-i64 slen else 0) extra)) in
+      let r = apply-mixed steps g k in
+      wrapping-add-i64 (wrapping-add-i64 r 1) (call-with-msg (wrapping-sub-i64 steps 1) msg extra k)
+  main :: Int
+  main =
+    let dyn = case arr-get (arr-fill 1 (1 :: I64)) 0 of Some v -> v; None -> 0 in
+    let arr = arr-fill 1 (\y -> wrapping-add-i64 y 5) in
+    let fallback = case arr-get arr 0 of Some h -> apply-mixed dyn h 5; None -> 0 in
+    let s = string-concat "hello" "world!" in
+    int-from-i64 (wrapping-add-i64 (call-with-msg dyn s 10 10) fallback)
+"#;
+    let ir = build_run_and_check_ir("cid-p7-frame-clo", source);
+    let caller = program_units(&ir)
+        .into_iter()
+        .find(|u| {
+            u.lines().next().is_some_and(|h| {
+                h.contains("call-with-msg") || h.contains("call$2dwith$2dmsg")
+            })
+        })
+        .unwrap_or_else(|| panic!("Main.call-with-msg emitted; units:\n{}", program_units(&ir).iter().filter_map(|u| u.lines().next()).collect::<Vec<_>>().join("\n")));
+    assert!(
+        !caller.contains("@cinch_alloc") && (caller.contains("@cinch_frame_release") || caller.contains("alloca")),
+        "cid-p7-frame-clo: non-escaping single-use raw closure must be frame-stack allocated instead of @cinch_alloc:\n{caller}"
+    );
+}

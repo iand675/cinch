@@ -26,7 +26,11 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::core::{CAlt, CPat, Class, Core, FnDef, FnHints, FnMeta, GlobalId, JoinId, LocalId, LssStats, PrimOp, Program, UnitRepr};
+use crate::core::{
+    CAlt, CBranch, CPat, Class, CmpOp, Core, FnDef, FnHints, FnMeta, GlobalId, JoinId, LocalId,
+    LssStats, ParamContract, PrimOp, Program, UnitRepr,
+};
+use crate::types::Scalar;
 
 /// Maximum finite lambda set tracked before widening to `Unknown` (Top).
 const MAX_LAM_SET: usize = 16;
@@ -2767,6 +2771,20 @@ enum WebLowering {
     /// Single-capture `Class::Obj` passthrough: closure represented directly
     /// as the captured `Obj` word (no header, no allocation).
     ObjPassthrough { target: TargetKey },
+    /// Single-member monomorphic web keeping a single `Class::Raw` word:
+    /// represented directly as an unboxed `Class::Raw` scalar (`i64`), zero
+    /// heap allocation and zero RC operations.
+    RawPassthrough {
+        target: TargetKey,
+        variant: WebAdtVariant,
+    },
+    /// Monomorphic web with zero kept fields (all captureless or pruned):
+    /// represented directly as a `Class::Raw` discriminant `Core::Int(tag)`
+    /// switched via `icmp eq`, zero heap/static blocks and zero RC.
+    RawEnumTag {
+        variants: HashMap<TargetKey, WebAdtVariant>,
+        ordered: Vec<(TargetKey, WebAdtVariant)>,
+    },
     /// Captureless multi-lambda enum or compact `#Defunc$W` ADT carrying only
     /// retained/flattened captured fields `(fn_id, env_len)` -> `WebAdtVariant`.
     Adt {
@@ -2774,6 +2792,380 @@ enum WebLowering {
         variants: HashMap<TargetKey, WebAdtVariant>,
         ordered: Vec<(TargetKey, WebAdtVariant)>,
     },
+}
+
+#[derive(Default)]
+struct MonoUnboxCarriers {
+    fn_params: HashMap<String, Vec<usize>>,
+    fn_results: HashSet<String>,
+    lets: HashMap<String, HashSet<LocalId>>,
+    join_params: HashMap<String, HashSet<(JoinId, usize)>>,
+    pat_vars: HashMap<String, HashSet<LocalId>>,
+}
+
+impl MonoUnboxCarriers {
+    fn merge_from(&mut self, other: MonoUnboxCarriers) {
+        for (u, ps) in other.fn_params {
+            self.fn_params.entry(u).or_default().extend(ps);
+        }
+        self.fn_results.extend(other.fn_results);
+        for (u, ls) in other.lets {
+            self.lets.entry(u).or_default().extend(ls);
+        }
+        for (u, js) in other.join_params {
+            self.join_params.entry(u).or_default().extend(js);
+        }
+        for (u, pvs) in other.pat_vars {
+            self.pat_vars.entry(u).or_default().extend(pvs);
+        }
+    }
+}
+
+fn lamset_intersects(lams: &LamSet, member_set: &HashSet<TargetKey>) -> bool {
+    match lams {
+        LamSet::Finite(set) | LamSet::OpenWith(set) => set
+            .iter()
+            .any(|t| member_set.contains(&(t.fn_id.clone(), t.env_len))),
+        LamSet::Unknown => false,
+    }
+}
+
+fn lamset_subset_of(lams: &LamSet, member_set: &HashSet<TargetKey>) -> bool {
+    match lams {
+        LamSet::Finite(set) => set
+            .iter()
+            .all(|t| member_set.contains(&(t.fn_id.clone(), t.env_len))),
+        LamSet::OpenWith(_) | LamSet::Unknown => false,
+    }
+}
+
+fn expr_intersects_web(e: &Core, unit: &str, analyzer: &Analyzer, member_set: &HashSet<TargetKey>) -> bool {
+    let av = analyzer.eval_readonly(unit, e);
+    lamset_intersects(&av.lams, member_set)
+}
+
+fn check_mono_unbox_expr(
+    e: &Core,
+    unit: &str,
+    analyzer: &Analyzer,
+    member_set: &HashSet<TargetKey>,
+    carriers: &mut MonoUnboxCarriers,
+) -> bool {
+    match e {
+        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+            !holes.iter().any(|h| expr_intersects_web(h, unit, analyzer, member_set))
+        }
+        Core::Let(lhs, cls, v, b) => {
+            if !check_mono_unbox_expr(v, unit, analyzer, member_set, carriers)
+                || !check_mono_unbox_expr(b, unit, analyzer, member_set, carriers)
+            {
+                return false;
+            }
+            let lv = analyzer.get_local(unit, *lhs);
+            let rv = analyzer.eval_readonly(unit, v);
+            let touches = lamset_intersects(&lv.lams, member_set) || lamset_intersects(&rv.lams, member_set);
+            if touches {
+                if *cls != Class::Obj
+                    || !lamset_subset_of(&lv.lams, member_set)
+                    || !lamset_subset_of(&rv.lams, member_set)
+                {
+                    return false;
+                }
+                carriers.lets.entry(unit.to_string()).or_default().insert(*lhs);
+            }
+            true
+        }
+        Core::Join {
+            id,
+            params,
+            body,
+            rest,
+        } => {
+            for (idx, (pid, cls)) in params.iter().enumerate() {
+                let pv = analyzer.get_local(unit, *pid);
+                let jv = analyzer
+                    .join_params
+                    .get(unit)
+                    .and_then(|m| m.get(&(*id, idx)));
+                let touches = lamset_intersects(&pv.lams, member_set)
+                    || jv.is_some_and(|v| lamset_intersects(&v.lams, member_set));
+                if touches {
+                    if *cls != Class::Obj
+                        || !lamset_subset_of(&pv.lams, member_set)
+                        || jv.is_some_and(|v| !lamset_subset_of(&v.lams, member_set))
+                    {
+                        return false;
+                    }
+                    carriers
+                        .join_params
+                        .entry(unit.to_string())
+                        .or_default()
+                        .insert((*id, idx));
+                }
+            }
+            check_mono_unbox_expr(body, unit, analyzer, member_set, carriers)
+                && check_mono_unbox_expr(rest, unit, analyzer, member_set, carriers)
+        }
+        Core::Jump { args, .. } => args
+            .iter()
+            .all(|a| check_mono_unbox_expr(a, unit, analyzer, member_set, carriers)),
+        Core::If(c, t, fe) => {
+            if expr_intersects_web(c, unit, analyzer, member_set) {
+                return false;
+            }
+            check_mono_unbox_expr(c, unit, analyzer, member_set, carriers)
+                && check_mono_unbox_expr(&t.body, unit, analyzer, member_set, carriers)
+                && check_mono_unbox_expr(&fe.body, unit, analyzer, member_set, carriers)
+        }
+        Core::Case { scrut, alts } => {
+            if !check_mono_unbox_expr(scrut, unit, analyzer, member_set, carriers) {
+                return false;
+            }
+            for alt in alts {
+                match &alt.pat {
+                    CPat::Con { fields, .. } => {
+                        for fid in fields {
+                            let fv = analyzer.get_local(unit, *fid);
+                            if lamset_intersects(&fv.lams, member_set) {
+                                return false;
+                            }
+                        }
+                    }
+                    CPat::Var(l, cls) => {
+                        let lv = analyzer.get_local(unit, *l);
+                        if lamset_intersects(&lv.lams, member_set) {
+                            if *cls != Class::Obj || !lamset_subset_of(&lv.lams, member_set) {
+                                return false;
+                            }
+                            carriers
+                                .pat_vars
+                                .entry(unit.to_string())
+                                .or_default()
+                                .insert(*l);
+                        }
+                    }
+                    CPat::Wild => {}
+                }
+                if !check_mono_unbox_expr(&alt.body, unit, analyzer, member_set, carriers) {
+                    return false;
+                }
+            }
+            true
+        }
+        Core::Lam { env, .. } => {
+            for a in env {
+                if expr_intersects_web(a, unit, analyzer, member_set)
+                    || !check_mono_unbox_expr(a, unit, analyzer, member_set, carriers)
+                {
+                    return false;
+                }
+            }
+            true
+        }
+        Core::InstDict(_, args, _) | Core::Reuse { args, .. } => {
+            !args.iter().any(|a| expr_intersects_web(a, unit, analyzer, member_set))
+                && args
+                    .iter()
+                    .all(|a| check_mono_unbox_expr(a, unit, analyzer, member_set, carriers))
+        }
+        Core::App(head, args) => {
+            for a in args {
+                if !check_mono_unbox_expr(a, unit, analyzer, member_set, carriers) {
+                    return false;
+                }
+            }
+            let any_arg_touches = args
+                .iter()
+                .any(|a| expr_intersects_web(a, unit, analyzer, member_set));
+            match &**head {
+                Core::Global(gid, classes) => {
+                    if any_arg_touches {
+                        if !classes.is_empty() {
+                            return false;
+                        }
+                        let Some(info) = analyzer.fns.get(&gid.0) else {
+                            return false;
+                        };
+                        if !info.definable || args.len() != info.arity {
+                            return false;
+                        }
+                    }
+                    true
+                }
+                _ => {
+                    if any_arg_touches || expr_intersects_web(head, unit, analyzer, member_set) {
+                        return false;
+                    }
+                    check_mono_unbox_expr(head, unit, analyzer, member_set, carriers)
+                }
+            }
+        }
+        Core::ClosureIs { closure, .. } | Core::ClosureEnv { closure, .. } => {
+            check_mono_unbox_expr(closure, unit, analyzer, member_set, carriers)
+        }
+        Core::DictProj(d, ..)
+        | Core::Proj(d, _)
+        | Core::Demand(d, _)
+        | Core::BoxGet(d, _)
+        | Core::BoxClear(d, _)
+        | Core::LazyInit(_, d)
+        | Core::BoxInit(_, d, _)
+        | Core::RefSet(_, d, _)
+        | Core::Dup(_, _, d)
+        | Core::Drop(_, _, d) => {
+            !expr_intersects_web(d, unit, analyzer, member_set)
+                && check_mono_unbox_expr(d, unit, analyzer, member_set, carriers)
+        }
+        Core::Release { body, .. } => {
+            check_mono_unbox_expr(body, unit, analyzer, member_set, carriers)
+        }
+        _ => true,
+    }
+}
+
+fn check_mono_unboxable(
+    program: &Program,
+    analyzer: &Analyzer,
+    members: &[TargetKey],
+    closure_targets: &HashSet<&str>,
+    main_id: Option<&str>,
+) -> Option<MonoUnboxCarriers> {
+    let member_set: HashSet<TargetKey> = members.iter().cloned().collect();
+    for site in &analyzer.sites {
+        for fv in &site.fields {
+            if lamset_intersects(&fv.lams, &member_set) {
+                return None;
+            }
+        }
+    }
+    let mut foreign_units: HashSet<&str> = HashSet::new();
+    for (k, p) in &program.foreigns {
+        foreign_units.insert(k.as_str());
+        foreign_units.insert(p.unit.as_str());
+    }
+    let mut carriers = MonoUnboxCarriers::default();
+    for f in &program.fns {
+        if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
+            continue;
+        }
+        let mut fn_touched = false;
+        for i in 0..f.params.len() {
+            let av = analyzer.get_local(&f.id.0, LocalId(i));
+            if lamset_intersects(&av.lams, &member_set) {
+                if !lamset_subset_of(&av.lams, &member_set)
+                    || f.repr.params.get(i).copied() != Some(Class::Obj)
+                {
+                    return None;
+                }
+                carriers.fn_params.entry(f.id.0.clone()).or_default().push(i);
+                fn_touched = true;
+            }
+        }
+        let rv = analyzer.get_return(&f.id.0);
+        if lamset_intersects(&rv.lams, &member_set) {
+            if !lamset_subset_of(&rv.lams, &member_set) || f.repr.result != Some(Class::Obj) {
+                return None;
+            }
+            carriers.fn_results.insert(f.id.0.clone());
+            fn_touched = true;
+        }
+        if fn_touched {
+            if f.repr.tparams > 0
+                || main_id == Some(f.id.0.as_str())
+                || analyzer.top_units.contains(&f.id.0)
+                || foreign_units.contains(f.id.0.as_str())
+                || closure_targets.contains(f.id.0.as_str())
+            {
+                return None;
+            }
+        }
+        if !check_mono_unbox_expr(&f.body, &f.id.0, analyzer, &member_set, &mut carriers) {
+            return None;
+        }
+    }
+    Some(carriers)
+}
+
+fn apply_mono_unbox_to_expr(
+    e: &mut Core,
+    lets: Option<&HashSet<LocalId>>,
+    joins: Option<&HashSet<(JoinId, usize)>>,
+    pat_vars: Option<&HashSet<LocalId>>,
+) {
+    match e {
+        Core::Let(lhs, cls, v, b) => {
+            if lets.is_some_and(|s| s.contains(lhs)) {
+                *cls = Class::Raw;
+            }
+            apply_mono_unbox_to_expr(v, lets, joins, pat_vars);
+            apply_mono_unbox_to_expr(b, lets, joins, pat_vars);
+        }
+        Core::Join {
+            id,
+            params,
+            body,
+            rest,
+        } => {
+            for (idx, (_, cls)) in params.iter_mut().enumerate() {
+                if joins.is_some_and(|s| s.contains(&(*id, idx))) {
+                    *cls = Class::Raw;
+                }
+            }
+            apply_mono_unbox_to_expr(body, lets, joins, pat_vars);
+            apply_mono_unbox_to_expr(rest, lets, joins, pat_vars);
+        }
+        Core::Case { scrut, alts } => {
+            apply_mono_unbox_to_expr(scrut, lets, joins, pat_vars);
+            for alt in alts {
+                if let CPat::Var(l, cls) = &mut alt.pat {
+                    if pat_vars.is_some_and(|s| s.contains(l)) {
+                        *cls = Class::Raw;
+                    }
+                }
+                apply_mono_unbox_to_expr(&mut alt.body, lets, joins, pat_vars);
+            }
+        }
+        Core::If(c, t, fe) => {
+            apply_mono_unbox_to_expr(c, lets, joins, pat_vars);
+            apply_mono_unbox_to_expr(&mut t.body, lets, joins, pat_vars);
+            apply_mono_unbox_to_expr(&mut fe.body, lets, joins, pat_vars);
+        }
+        Core::App(h, args) => {
+            apply_mono_unbox_to_expr(h, lets, joins, pat_vars);
+            for a in args {
+                apply_mono_unbox_to_expr(a, lets, joins, pat_vars);
+            }
+        }
+        Core::Lam { env, .. }
+        | Core::Jump { args: env, .. }
+        | Core::InstDict(_, env, _)
+        | Core::Reuse { args: env, .. } => {
+            for a in env {
+                apply_mono_unbox_to_expr(a, lets, joins, pat_vars);
+            }
+        }
+        Core::DictProj(d, ..)
+        | Core::Proj(d, _)
+        | Core::ClosureIs { closure: d, .. }
+        | Core::ClosureEnv { closure: d, .. }
+        | Core::Demand(d, _)
+        | Core::BoxGet(d, _)
+        | Core::BoxClear(d, _)
+        | Core::LazyInit(_, d)
+        | Core::BoxInit(_, d, _)
+        | Core::RefSet(_, d, _)
+        | Core::Dup(_, _, d)
+        | Core::Drop(_, _, d)
+        | Core::Release { body: d, .. } => {
+            apply_mono_unbox_to_expr(d, lets, joins, pat_vars);
+        }
+        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+            for h in holes {
+                apply_mono_unbox_to_expr(h, lets, joins, pat_vars);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -4513,78 +4905,127 @@ fn rewrite_webs_expr(
         Core::If(..) => {
             if let Some((clo_var, raw_branches)) = match_exhaustive_cascade(e, unit, analyzer) {
                 if let Some(&wi) = raw_branches.first().and_then(|(k, _)| key_to_web.get(k)) {
-                    if let WebLowering::Adt {
-                        variants, ordered, ..
-                    } = &webs[wi]
-                    {
-                        let branch_info: Vec<(TargetKey, Core)> = raw_branches
-                            .into_iter()
-                            .map(|(k, b)| (k, b.clone()))
-                            .collect();
-                        let mut covered_keys: HashSet<TargetKey> = HashSet::new();
-                        let mut alts: Vec<CAlt<Core>> = Vec::with_capacity(ordered.len());
-                        for (k, mut body) in branch_info {
-                            covered_keys.insert(k.clone());
-                            rewrite_webs_expr(
-                                &mut body,
-                                unit,
-                                ctx,
-                                known_web_envs,
-                                known_ctors,
-                                next_local,
-                                rewritten,
-                            );
-                            let variant = &variants[&k];
-                            let (field_vars, replacements) =
-                                build_variant_replacements(k.1, variant, next_local);
-                            if let Some(flat_fn) = &variant.flat_fn {
-                                rewrite_arm_flat_calls(
+                    match &webs[wi] {
+                        WebLowering::RawEnumTag { variants, .. } => {
+                            let branch_info: Vec<(TargetKey, Core)> = raw_branches
+                                .into_iter()
+                                .map(|(k, b)| (k, b.clone()))
+                                .collect();
+                            let mut built_arms: Vec<(usize, Core)> = Vec::with_capacity(branch_info.len());
+                            for (k, mut body) in branch_info {
+                                rewrite_webs_expr(
                                     &mut body,
-                                    clo_var,
-                                    &k.0,
-                                    flat_fn,
-                                    &variant.slot_replacements,
-                                    &field_vars,
+                                    unit,
+                                    ctx,
+                                    known_web_envs,
+                                    known_ctors,
+                                    next_local,
+                                    rewritten,
+                                );
+                                let variant = &variants[&k];
+                                let replacements: Vec<Core> = variant
+                                    .slot_replacements
+                                    .iter()
+                                    .map(|r| match r {
+                                        SlotRepl::Const(c) => c.clone(),
+                                        _ => Core::Int(0),
+                                    })
+                                    .collect();
+                                subst_closure_envs_with_replacements(&mut body, clo_var, &replacements);
+                                built_arms.push((variant.tag, body));
+                            }
+                            let mut acc = built_arms.pop().map(|(_, b)| b).unwrap_or(Core::Unit);
+                            for (tag, body) in built_arms.into_iter().rev() {
+                                let cond = Core::App(
+                                    Box::new(Core::Prim(PrimOp::Cmp {
+                                        ty: Scalar::I64,
+                                        op: CmpOp::Eq,
+                                    })),
+                                    vec![Core::Var(clo_var), Core::Int(tag as i64)],
+                                );
+                                acc = Core::If(
+                                    Box::new(cond),
+                                    CBranch::new(body),
+                                    CBranch::new(acc),
                                 );
                             }
-                            subst_closure_envs_with_replacements(&mut body, clo_var, &replacements);
-                            alts.push(CAlt::new(
-                                CPat::Con {
-                                    tag: variant.tag,
-                                    fields: field_vars,
-                                    classes: variant.field_classes.clone(),
-                                },
-                                body,
-                            ));
+                            *e = acc;
+                            *rewritten += 1;
+                            return;
                         }
-                        if covered_keys.len() < ordered.len() {
-                            let missing_first =
-                                alts.last().map(|a| (*a.body).clone()).unwrap_or(Core::Unit);
-                            for (mk, mv) in ordered {
-                                if !covered_keys.contains(mk) {
-                                    let (field_vars, _) =
-                                        build_variant_replacements(mk.1, mv, next_local);
-                                    alts.push(CAlt::new(
-                                        CPat::Con {
-                                            tag: mv.tag,
-                                            fields: field_vars,
-                                            classes: mv.field_classes.clone(),
-                                        },
-                                        missing_first.clone(),
-                                    ));
+                        WebLowering::Adt {
+                            variants, ordered, ..
+                        } => {
+                            let branch_info: Vec<(TargetKey, Core)> = raw_branches
+                                .into_iter()
+                                .map(|(k, b)| (k, b.clone()))
+                                .collect();
+                            let mut covered_keys: HashSet<TargetKey> = HashSet::new();
+                            let mut alts: Vec<CAlt<Core>> = Vec::with_capacity(ordered.len());
+                            for (k, mut body) in branch_info {
+                                covered_keys.insert(k.clone());
+                                rewrite_webs_expr(
+                                    &mut body,
+                                    unit,
+                                    ctx,
+                                    known_web_envs,
+                                    known_ctors,
+                                    next_local,
+                                    rewritten,
+                                );
+                                let variant = &variants[&k];
+                                let (field_vars, replacements) =
+                                    build_variant_replacements(k.1, variant, next_local);
+                                if let Some(flat_fn) = &variant.flat_fn {
+                                    rewrite_arm_flat_calls(
+                                        &mut body,
+                                        clo_var,
+                                        &k.0,
+                                        flat_fn,
+                                        &variant.slot_replacements,
+                                        &field_vars,
+                                    );
+                                }
+                                subst_closure_envs_with_replacements(&mut body, clo_var, &replacements);
+                                alts.push(CAlt::new(
+                                    CPat::Con {
+                                        tag: variant.tag,
+                                        fields: field_vars,
+                                        classes: variant.field_classes.clone(),
+                                    },
+                                    body,
+                                ));
+                            }
+                            if covered_keys.len() < ordered.len() {
+                                let missing_first =
+                                    alts.last().map(|a| (*a.body).clone()).unwrap_or(Core::Unit);
+                                for (mk, mv) in ordered {
+                                    if !covered_keys.contains(mk) {
+                                        let (field_vars, _) =
+                                            build_variant_replacements(mk.1, mv, next_local);
+                                        alts.push(CAlt::new(
+                                            CPat::Con {
+                                                tag: mv.tag,
+                                                fields: field_vars,
+                                                classes: mv.field_classes.clone(),
+                                            },
+                                            missing_first.clone(),
+                                        ));
+                                    }
                                 }
                             }
+                            alts.sort_by_key(|a| match &a.pat {
+                                CPat::Con { tag, .. } => *tag,
+                                _ => usize::MAX,
+                            });
+                            *e = Core::Case {
+                                scrut: Box::new(Core::Var(clo_var)),
+                                alts,
+                            };
+                            *rewritten += 1;
+                            return;
                         }
-                        alts.sort_by_key(|a| match &a.pat {
-                            CPat::Con { tag, .. } => *tag,
-                            _ => usize::MAX,
-                        });
-                        *e = Core::Case {
-                            scrut: Box::new(Core::Var(clo_var)),
-                            alts,
-                        };
-                        *rewritten += 1;
-                        return;
+                        _ => {}
                     }
                 }
             }
@@ -4680,6 +5121,24 @@ fn rewrite_webs_expr(
                                         *rewritten += 1;
                                         return;
                                     }
+                                    WebLowering::RawPassthrough { variant, .. } => {
+                                        let kept_args = build_web_ctor_args(
+                                            moved_args,
+                                            variant,
+                                            ctx.nullary_ctors,
+                                            ctx.single_ctors,
+                                            known_ctors,
+                                        );
+                                        *e = kept_args.into_iter().next().unwrap();
+                                        *rewritten += 1;
+                                        return;
+                                    }
+                                    WebLowering::RawEnumTag { variants, .. } => {
+                                        let variant = &variants[&k];
+                                        *e = Core::Int(variant.tag as i64);
+                                        *rewritten += 1;
+                                        return;
+                                    }
                                     WebLowering::Adt { variants, .. } => {
                                         let variant = &variants[&k];
                                         let kept_args = build_web_ctor_args(
@@ -4734,6 +5193,24 @@ fn rewrite_webs_expr(
                             *rewritten += 1;
                             return;
                         }
+                        WebLowering::RawPassthrough { variant, .. } => {
+                            let kept_args = build_web_ctor_args(
+                                moved_env,
+                                variant,
+                                ctx.nullary_ctors,
+                                ctx.single_ctors,
+                                known_ctors,
+                            );
+                            *e = kept_args.into_iter().next().unwrap();
+                            *rewritten += 1;
+                            return;
+                        }
+                        WebLowering::RawEnumTag { variants, .. } => {
+                            let variant = &variants[&k];
+                            *e = Core::Int(variant.tag as i64);
+                            *rewritten += 1;
+                            return;
+                        }
                         WebLowering::Adt { variants, .. } => {
                             let variant = &variants[&k];
                             let kept_args = build_web_ctor_args(
@@ -4765,11 +5242,20 @@ fn rewrite_webs_expr(
             if classes.is_empty() {
                 let k = (gid.0.clone(), 0);
                 if let Some(&wi) = key_to_web.get(&k) {
-                    if let WebLowering::Adt { variants, .. } = &webs[wi] {
-                        let variant = &variants[&k];
-                        *e = Core::Ctor(GlobalId(variant.ctor_name.clone()), Vec::new());
-                        *rewritten += 1;
-                        return;
+                    match &webs[wi] {
+                        WebLowering::RawEnumTag { variants, .. } => {
+                            let variant = &variants[&k];
+                            *e = Core::Int(variant.tag as i64);
+                            *rewritten += 1;
+                            return;
+                        }
+                        WebLowering::Adt { variants, .. } => {
+                            let variant = &variants[&k];
+                            *e = Core::Ctor(GlobalId(variant.ctor_name.clone()), Vec::new());
+                            *rewritten += 1;
+                            return;
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -4796,6 +5282,26 @@ fn rewrite_webs_expr(
                                     *e = *clo_clone;
                                     *rewritten += 1;
                                     return;
+                                }
+                                WebLowering::RawPassthrough { variant, .. } => {
+                                    if let Some(repl) = variant.slot_replacements.get(idx) {
+                                        if let SlotRepl::Const(rep) = repl {
+                                            *e = rep.clone();
+                                        } else {
+                                            *e = *clo_clone;
+                                        }
+                                        *rewritten += 1;
+                                        return;
+                                    }
+                                }
+                                WebLowering::RawEnumTag { variants, .. } => {
+                                    if let Some(variant) = variants.get(&k) {
+                                        if let Some(SlotRepl::Const(rep)) = variant.slot_replacements.get(idx) {
+                                            *e = rep.clone();
+                                            *rewritten += 1;
+                                            return;
+                                        }
+                                    }
                                 }
                                 WebLowering::Adt {
                                     variants, ordered, ..
@@ -4878,9 +5384,72 @@ fn rewrite_webs_expr(
                 rewrite_webs_expr(&mut a.body, unit, ctx, &alt_envs, &alt_ctors, next_local, rewritten);
             }
         }
+        Core::ClosureIs {
+            closure,
+            fn_id,
+            env_len,
+            check_env_len,
+        } => {
+            let cv = analyzer.eval_readonly(unit, closure);
+            if let LamSet::Finite(set) = &cv.lams {
+                let mut raw_enum_wi: Option<usize> = None;
+                let mut all_in_enum = !set.is_empty();
+                for t in set {
+                    let tk = (t.fn_id.clone(), t.env_len);
+                    if let Some(&wi) = key_to_web.get(&tk) {
+                        if matches!(webs[wi], WebLowering::RawEnumTag { .. }) {
+                            if let Some(prev) = raw_enum_wi {
+                                if prev != wi {
+                                    all_in_enum = false;
+                                    break;
+                                }
+                            } else {
+                                raw_enum_wi = Some(wi);
+                            }
+                            continue;
+                        }
+                    }
+                    all_in_enum = false;
+                    break;
+                }
+                if all_in_enum {
+                    if let Some(wi) = raw_enum_wi {
+                        if let WebLowering::RawEnumTag { ordered, .. } = &webs[wi] {
+                            let matched_tag = ordered.iter().find_map(|(k, v)| {
+                                if k.0 == fn_id.0 && (!*check_env_len || k.1 == *env_len) {
+                                    Some(v.tag)
+                                } else {
+                                    None
+                                }
+                            });
+                            if let Some(tag) = matched_tag {
+                                rewrite_webs_expr(
+                                    closure,
+                                    unit,
+                                    ctx,
+                                    known_web_envs,
+                                    known_ctors,
+                                    next_local,
+                                    rewritten,
+                                );
+                                *e = Core::App(
+                                    Box::new(Core::Prim(PrimOp::Cmp {
+                                        ty: Scalar::I64,
+                                        op: CmpOp::Eq,
+                                    })),
+                                    vec![(**closure).clone(), Core::Int(tag as i64)],
+                                );
+                                *rewritten += 1;
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+            rewrite_webs_expr(closure, unit, ctx, known_web_envs, known_ctors, next_local, rewritten);
+        }
         Core::DictProj(d, ..)
         | Core::Proj(d, _)
-        | Core::ClosureIs { closure: d, .. }
         | Core::Demand(d, _)
         | Core::BoxGet(d, _)
         | Core::BoxClear(d, _)
@@ -4963,6 +5532,16 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
     let mut next_web_idx = 0usize;
     let mut flat_idx = 0usize;
 
+    let mut closure_targets_owned: HashSet<String> = HashSet::new();
+    for idx in 0..uf.keys.len() {
+        let r = uf.find(idx);
+        if uf.has_create[r] {
+            closure_targets_owned.insert(uf.keys[idx].0.clone());
+        }
+    }
+    let closure_targets: HashSet<&str> = closure_targets_owned.iter().map(String::as_str).collect();
+    let mut mono_carriers = MonoUnboxCarriers::default();
+
     for r in roots {
         let mut members = by_root.remove(&r).unwrap();
         members.sort();
@@ -4973,7 +5552,7 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
         if members.len() == 1 && members[0].1 == 0 {
             continue;
         }
-        // Tier 2: single-capture Class::Obj passthrough.
+        // Tier 2a: single-capture Class::Obj passthrough.
         if members.len() == 1 && members[0].1 == 1 {
             let info = &analyzer.fns[&members[0].0];
             if info.params[0] == Class::Obj {
@@ -4986,27 +5565,24 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
                 continue;
             }
         }
-        // Tier 3 & Tier 4: enum or compact `#Defunc$W` ADT with richer capture
-        // pruning (Raw + immortal/dead Obj), deduplication, and product flattening.
-        let adt_name = loop {
-            let cand = format!("#Defunc${next_web_idx}");
-            next_web_idx += 1;
-            if !existing_datas.contains(&cand) {
-                existing_datas.insert(cand.clone());
-                break cand;
-            }
-        };
-        let wi = webs.len();
-        let mut variants: HashMap<TargetKey, WebAdtVariant> = HashMap::new();
-        let mut ordered: Vec<(TargetKey, WebAdtVariant)> = Vec::with_capacity(members.len());
+
+        // Compute pruned / deduped / flattened slot plans for every member before
+        // choosing Tier 2b (`RawPassthrough`), Tier 3a (`RawEnumTag`), or Tier 3b/4 (`Adt`).
+        let mut prepared: Vec<(TargetKey, Vec<Class>, Vec<SlotRepl>, bool)> =
+            Vec::with_capacity(members.len());
         let mut all_empty = true;
-        for (tag, k) in members.into_iter().enumerate() {
+        let mut any_flat = false;
+        let mut local_pruned = 0usize;
+        let mut local_deduped = 0usize;
+        let mut local_flattened = 0usize;
+
+        for k in &members {
             let info = &analyzer.fns[&k.0];
             let orig_fn = program.fns.iter().find(|f| f.id.0 == k.0);
             let fn_body = orig_fn.map(|f| &f.body);
-            let slot_stats = uf.env_stats.get(&k);
-            let same_as = uf.env_same_as.get(&k);
-            let flat_ctors = uf.env_flat_ctor.get(&k);
+            let slot_stats = uf.env_stats.get(k);
+            let same_as = uf.env_same_as.get(k);
+            let flat_ctors = uf.env_flat_ctor.get(k);
 
             let mut field_classes: Vec<Class> = Vec::new();
             let mut slot_replacements: Vec<SlotRepl> = Vec::with_capacity(k.1);
@@ -5039,13 +5615,13 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
                     }
                 }
                 if let Some(rep) = pruned {
-                    stats.pruned_slots += 1;
+                    local_pruned += 1;
                     slot_replacements.push(SlotRepl::Const(rep));
                     continue;
                 }
                 if let Some(Some(prev_i)) = same_as.and_then(|v| v.get(j)) {
                     if let Some(pos_i) = orig_to_kept_pos[*prev_i] {
-                        stats.deduped_slots += 1;
+                        local_deduped += 1;
                         slot_replacements.push(SlotRepl::DupOf(pos_i));
                         continue;
                     }
@@ -5065,7 +5641,7 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
                                     classes: cinfo.classes.clone(),
                                     start_pos,
                                 });
-                                stats.flattened_slots += 1;
+                                local_flattened += 1;
                                 has_flat = true;
                                 continue;
                             }
@@ -5077,10 +5653,93 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
                 field_classes.push(info.params[j]);
                 slot_replacements.push(SlotRepl::Kept(pos));
             }
-
             if !field_classes.is_empty() {
                 all_empty = false;
             }
+            if has_flat {
+                any_flat = true;
+            }
+            prepared.push((k.clone(), field_classes, slot_replacements, has_flat));
+        }
+
+        // Tier 2b: single-member monomorphic web keeping 1 `Class::Raw` word.
+        if prepared.len() == 1 && !any_flat && prepared[0].1 == [Class::Raw] {
+            if let Some(carriers) =
+                check_mono_unboxable(program, &analyzer, &members, &closure_targets, main_id)
+            {
+                let (k, field_classes, slot_replacements, _) = prepared.into_iter().next().unwrap();
+                stats.pruned_slots += local_pruned;
+                stats.deduped_slots += local_deduped;
+                stats.flattened_slots += local_flattened;
+                stats.webs_raw += 1;
+                mono_carriers.merge_from(carriers);
+                let wi = webs.len();
+                key_to_web.insert(k.clone(), wi);
+                let variant = WebAdtVariant {
+                    ctor_name: String::new(),
+                    tag: 0,
+                    field_classes,
+                    slot_replacements,
+                    flat_fn: None,
+                };
+                webs.push(WebLowering::RawPassthrough { target: k, variant });
+                continue;
+            }
+        }
+
+        // Tier 3a: monomorphic web with 0 kept fields lowered to bare `i64` tags.
+        if all_empty {
+            if let Some(carriers) =
+                check_mono_unboxable(program, &analyzer, &members, &closure_targets, main_id)
+            {
+                stats.pruned_slots += local_pruned;
+                stats.deduped_slots += local_deduped;
+                stats.flattened_slots += local_flattened;
+                stats.webs_enum += 1;
+                mono_carriers.merge_from(carriers);
+                let wi = webs.len();
+                let mut variants: HashMap<TargetKey, WebAdtVariant> = HashMap::new();
+                let mut ordered: Vec<(TargetKey, WebAdtVariant)> =
+                    Vec::with_capacity(prepared.len());
+                for (tag, (k, field_classes, slot_replacements, _)) in
+                    prepared.into_iter().enumerate()
+                {
+                    let variant = WebAdtVariant {
+                        ctor_name: String::new(),
+                        tag,
+                        field_classes,
+                        slot_replacements,
+                        flat_fn: None,
+                    };
+                    key_to_web.insert(k.clone(), wi);
+                    variants.insert(k.clone(), variant.clone());
+                    ordered.push((k, variant));
+                }
+                webs.push(WebLowering::RawEnumTag { variants, ordered });
+                continue;
+            }
+        }
+
+        // Tier 3b & Tier 4: enum or compact `#Defunc$W` ADT with richer capture
+        // pruning (Raw + immortal/dead Obj), deduplication, and product flattening.
+        stats.pruned_slots += local_pruned;
+        stats.deduped_slots += local_deduped;
+        stats.flattened_slots += local_flattened;
+        let adt_name = loop {
+            let cand = format!("#Defunc${next_web_idx}");
+            next_web_idx += 1;
+            if !existing_datas.contains(&cand) {
+                existing_datas.insert(cand.clone());
+                break cand;
+            }
+        };
+        let wi = webs.len();
+        let mut variants: HashMap<TargetKey, WebAdtVariant> = HashMap::new();
+        let mut ordered: Vec<(TargetKey, WebAdtVariant)> = Vec::with_capacity(prepared.len());
+        for (tag, (k, field_classes, slot_replacements, has_flat)) in
+            prepared.into_iter().enumerate()
+        {
+            let orig_fn = program.fns.iter().find(|f| f.id.0 == k.0);
             let flat_fn = if has_flat {
                 orig_fn.map(|orig| {
                     let fname = loop {
@@ -5169,6 +5828,29 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
         );
     }
     if rewritten > 0 {
+        for f in &mut program.fns {
+            if let Some(param_idxs) = mono_carriers.fn_params.get(&f.id.0) {
+                for &pi in param_idxs {
+                    if let Some(c) = f.repr.params.get_mut(pi) {
+                        *c = Class::Raw;
+                    }
+                    f.meta.unique_params.retain(|&u| u != pi);
+                    f.meta.immortal_params.retain(|&u| u != pi);
+                    if let Some(pc) = f.meta.contract.params.get_mut(pi) {
+                        *pc = ParamContract::default();
+                    }
+                }
+            }
+            if mono_carriers.fn_results.contains(&f.id.0) {
+                f.repr.result = Some(Class::Raw);
+            }
+            let lets = mono_carriers.lets.get(&f.id.0);
+            let joins = mono_carriers.join_params.get(&f.id.0);
+            let pat_vars = mono_carriers.pat_vars.get(&f.id.0);
+            if lets.is_some() || joins.is_some() || pat_vars.is_some() {
+                apply_mono_unbox_to_expr(&mut f.body, lets, joins, pat_vars);
+            }
+        }
         program.fns.extend(new_ctor_fns);
         program.fns.extend(new_flat_fns);
     }
