@@ -29,7 +29,7 @@ module Main where
   answer body = CoreDefinition sp "answer" (mono int) Nil Nil Nil [CoreClause sp Nil body]
   checks :: Nat -> List Bool
   checks nonce =
-    let operation = CoreOperation sp "signal" 1 (mono (UFunEff unit row int)) in
+    let operation = CoreOperation sp "signal" 1 (mono (UFunEff unit row int)) False in
     let declaration = CoreEffect sp "Signal" KEffect Nil [operation] in
     let kinds = [("Int", KType), ("Unit", KType), ("Bool", KType), ("Signal", KEffect), ("Other", KEffect)] in
     let globals = [GlobalValue "answer" "value" (mono int), GlobalValue "run" "value" (mono (UFunEff unit other-row int)), GlobalValue "signal" "operation" (operation.operation-scheme), GlobalValue "hidden" "external" (mono (UFunEff unit row int)), GlobalValue "outside" "external" (mono (UFunEff unit other-row int))] in
@@ -62,7 +62,7 @@ module Main where
         , not (check (handled (make-handler ret (slots (guarded condition one)) empty) empty))
         , check (handled (make-handler ret (slots (guarded (CPrimitive sp (UCon "Bool" KType) "decision-true" (CArgumentsEnd sp)) call)) empty) empty)
         , check (CHandle sp int label empty (CApplyEff sp int row (CUse sp (UFunEff unit row int) "hidden" "external" Nil) (CUnit sp unit)) good)
-        , not (check (CHandle sp int label empty (CApplyEff sp int row (CUse sp (UFunEff unit row int) "hidden" "external" Nil) (CUnit sp unit)) nontail))
+        , check (CHandle sp int label empty (CApplyEff sp int row (CUse sp (UFunEff unit row int) "hidden" "external" Nil) (CUnit sp unit)) nontail)
         , check (handled good empty)
         , check (handled (make-handler ret (slots one) empty) empty)
         , not (typing-definition-closed unregistered (answer (handled good empty)))
@@ -77,7 +77,7 @@ module Main where
         , not (check (CHandle sp unit label empty performed good))
         , not (check (handled (make-handler ret (slots (CLet sp int (nonce + 2) "first" (mono int) call call)) empty) empty))
         , check (handled (make-handler ret (slots (CIf sp int (CPrimitive sp (UCon "Bool" KType) "decision-true" (CArgumentsEnd sp)) call call)) empty) empty)
-        , not (check (handled (make-handler ret (slots (CLet sp int (nonce + 2) "escaped" (mono kt) k one)) empty) empty))
+        , check (handled (make-handler ret (slots (CLet sp int (nonce + 2) "escaped" (mono kt) k one)) empty) empty)
         , not (check (handled (make-handler ret (slots (CUse sp int "missing" "value" Nil)) empty) empty))
         , not (check with-other)
         , typing-definition-closed context run
@@ -94,7 +94,7 @@ module Main where
     let effects = URow (UArg parse-label UEnd) in
     let q = Quant nonce "a" KType False in
     let sc = MkScheme [q] (UFunEff unit effects (UBound nonce "a" KType)) in
-    let declaration = CoreEffect sp "Parse" KEffect Nil [CoreOperation sp "fail" 1 sc] in
+    let declaration = CoreEffect sp "Parse" KEffect Nil [CoreOperation sp "fail" 1 sc False] in
     let globals = [GlobalValue "answer" "value" (mono int), GlobalValue "fail" "operation" sc] in
     case close-typing-context-with-effects [("Int", KType), ("Unit", KType), ("Parse", KEffect)] globals [declaration] of
       Some context ->

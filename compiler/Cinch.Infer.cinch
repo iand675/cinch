@@ -9827,7 +9827,7 @@ module Cinch.Infer where
         case fresh-id (restore-level level st) of
           (id, fresh) -> case let-binding at env name scheme id level value fresh of
             (binding, prepared) -> case check-refined-let classes kinds families (proof-abort-narrowing at (kinds.effects) (proof-let-env env binding id scheme value prepared) value prepared) locals sp rest body expected prepared of
-              (result, done) -> (CLet at expected id name scheme (abstract-term st pairs value) result, done)
+              (result, done) -> (bind-local-term at expected id name scheme (abstract-term st pairs value) result, done)
   infer-arguments :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> CoreTerm -> Expr -> Store -> (CoreTerm, Store)
   infer-arguments classes kinds families env locals term args st = case args of
     EArgsEnd s -> (term, st)
@@ -12118,7 +12118,7 @@ module Cinch.Infer where
         case fresh-id (restore-level level st) of
           (id, fresh) -> case let-binding at env name scheme id level value fresh of
             (binding, prepared) -> case infer-let-with-expected classes kinds families (proof-abort-narrowing at (kinds.effects) (proof-let-env env binding id scheme value prepared) value prepared) locals sp rest body wanted prepared of
-              (result, done) -> (CLet at (core-type result) id name scheme (abstract-term st pairs value) result, done)
+              (result, done) -> (bind-local-term at (core-type result) id name scheme (abstract-term st pairs value) result, done)
   memo-demand-head :: List CheckedBinding -> Expr -> Bool
   memo-demand-head env expression = case expression of
     EVar sp name -> name == "b.demand" && (case lookup-binding name env of
@@ -12245,12 +12245,19 @@ module Cinch.Infer where
       (case bind-pattern classes kinds families written locals pattern ty (restore-level level st) of
         (bound, checked, ready) -> (proof-abort-narrowing sp (kinds.effects) (proof-case-env sp bound value checked True ready) value ready, StrictPatternStep sp checked value,
           ensure-coverage sp families env [ty] [[pattern]] ready))
+  bind-local-term :: Span -> UType -> Nat -> String -> Scheme -> CoreTerm -> CoreTerm -> CoreTerm
+  bind-local-term sp expected id name scheme value body =
+    let ty = scheme-body scheme in
+    if kind-equal (type-kind ty) KProp then
+      let row = core-effects body in
+      CErasedApply sp expected row (CLambda sp (UProofFun ty row expected) (CPProof sp ty id name) body) value
+    else CLet sp expected id name scheme value body
   local-step-terms :: List LocalStep -> CoreTerm -> CoreTerm
   local-step-terms steps result = case steps of
     [] -> result
     first : rest -> let inside = local-step-terms rest result in
       (case first of
-        StrictValueStep sp id name scheme value -> CLet sp (core-type inside) id name scheme value inside
+        StrictValueStep sp id name scheme value -> bind-local-term sp (core-type inside) id name scheme value inside
         StrictPatternStep sp pattern value -> CCase sp (core-type inside) value (CAlternative sp pattern inside (CAlternativesEnd sp)))
   memo-allocation-terms :: List MemoLocal -> CoreTerm -> CoreTerm
   memo-allocation-terms cells result = case cells of

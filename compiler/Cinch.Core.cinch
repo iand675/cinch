@@ -2446,7 +2446,7 @@ module Cinch.Core where
     CHandlerOperation s slot openings row closure rest -> closed-type row && handler-openings-closed openings && valid-term closure && valid-term rest
     CHandlerEnd s -> True
     CLambda s ty p body -> closed-declaration-type ty && valid-pattern p && valid-term body
-    CLet s ty id name sc rhs body -> closed-declaration-type ty && declaration-scheme-closed sc && valid-term rhs && valid-term body
+    CLet s ty id name sc rhs body -> closed-declaration-type ty && scheme-closed sc && valid-term rhs && valid-term body
     CRecursiveFunctions s ty members body -> closed-declaration-type ty && valid-recursive-functions members && valid-term body
     CRecursiveValues s ty region members body -> closed-declaration-type ty && closed-type region
       && scope-region-closed region ty && scope-region-closed region (core-effects term)
@@ -2916,9 +2916,7 @@ module Cinch.Core where
     CRecursiveBinding id name value rest -> recursive-proof-scope (scope-local id (core-type value) scope) rest
     other -> scope
   scope-let :: ProofScope -> List Proposition -> Nat -> Scheme -> CoreTerm -> ProofScope
-  scope-let scope facts id scheme rhs =
-    let base = if kind-equal (type-kind (scheme-body scheme)) KProp then scope-erased id (scheme-body scheme) (scope-local id (scheme-body scheme) scope) else scope-local id (scheme-body scheme) scope in
-    let bound = core-observations-let scope facts id scheme rhs base in
+  scope-let scope facts id scheme rhs = let bound = core-observations-let scope facts id scheme rhs (scope-local id (scheme-body scheme) scope) in
     case scheme-params scheme of
       [] -> case scheme-requirements scheme of
         [] -> if is-refinement (scheme-body scheme) || not (stable-index-source rhs && contract-equal (scheme-body scheme) (core-type rhs)) then bound else case actual-index scope facts rhs of

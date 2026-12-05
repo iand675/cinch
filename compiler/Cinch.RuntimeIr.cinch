@@ -4206,6 +4206,7 @@ module Cinch.RuntimeIr where
         let fid = ev-fresh-id locals term in
         expression definitions locals w (CLet sp ty fid "#evea" (mono (core-type f)) f (CErasedApply sp ty row (CLocal sp (core-type f) fid "#evea" []) witness))
       else case f of
+        CLambda _ _ (CPProof _ _ _ _) body -> expression definitions locals w body
         CUse at function name role actuals ->
           if role == "constructor" && decision-word-type ty && (name == "b.Yes" || name == "b.No") then
             decision-constructor sp (name == "b.Yes") w
