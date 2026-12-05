@@ -5250,7 +5250,11 @@ impl TargetProfile {
             libc: libc.to_string(),
             os_version: None,
             word_size: 64,
-            endian: "little".to_string(),
+            endian: if cfg!(target_endian = "big") {
+                "big".to_string()
+            } else {
+                "little".to_string()
+            },
             vector_shape: VectorShape::Fixed(8),
             features: vec!["u32.wrappingAdd".to_string()],
             fuel: 8,

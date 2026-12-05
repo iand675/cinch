@@ -6,7 +6,7 @@ module Prim.Machine where
 
   import Algebra.Arithmetic
 
-  export word-size32, usize-to-u64, isize-to-i64, u64-to-usize, i64-to-isize, wrapping-u64-to-usize, wrapping-i64-to-isize, wrapping-usize-to-u32, wrapping-isize-to-i32, i8-to-isize, i16-to-isize, i32-to-isize
+  export word-size32, target-big-endian, usize-to-u64, isize-to-i64, u64-to-usize, i64-to-isize, wrapping-u64-to-usize, wrapping-i64-to-isize, wrapping-usize-to-u32, wrapping-isize-to-i32, i8-to-isize, i16-to-isize, i32-to-isize
   export u8-to-usize, u8-to-isize, u16-to-usize, u16-to-isize, u32-to-usize, u32-to-isize, wrapping-add-i8, wrapping-sub-i8, wrapping-mul-i8, wrapping-neg-i8, saturating-add-i8, saturating-sub-i8
   export saturating-mul-i8, ov-add-i8, ov-sub-i8, ov-mul-i8, raw-sdiv-i8, raw-srem-i8, bit-and-i8, bit-or-i8, bit-xor-i8, bit-not-i8, wrapping-shl-i8, wrapping-shr-i8
   export rotate-left-i8, rotate-right-i8, count-ones-i8, leading-zeros-i8, trailing-zeros-i8, reverse-bits-i8, eq-i8, ne-i8, lt-i8, le-i8, gt-i8, ge-i8
@@ -41,6 +41,13 @@ module Prim.Machine where
     llvm {
       ret i8 1
     } when word-size 32 justify verify
+    llvm {
+      ret i8 0
+    } justify verify
+  prim target-big-endian :: U32 -> Bool where
+    llvm {
+      ret i8 1
+    } when endian big justify verify
     llvm {
       ret i8 0
     } justify verify

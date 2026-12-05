@@ -7,8 +7,14 @@ module Prim.Wide where
 
   import Prim.Machine
 
-  export ArmAes, ArmPmull, ArmCrc32, ArmSha2, ArmSha3, ArmSve, ArmSve2, ArmSme, ArmSme2, ArmSmeFa64
-  export Sse42, AesNi, Clmul, Avx2, Avx512F, Avx512Bw, Avx512Vl, Vaes, Vpclmulqdq, ShaNi
+  export ArmAes, ArmPmull, ArmCrc32, ArmSha2, ArmSha3, ArmDotProd, ArmI8mm, ArmSve, ArmSve2, ArmSme, ArmSme2, ArmSmeFa64
+  export ArmSha512, ArmSm3, ArmSm4, ArmLse, ArmLse2, ArmRcpc, ArmRcpc2, ArmRcpc3, ArmFp16, ArmFhm, ArmBf16, ArmFcma, ArmJscvt, ArmFrintts
+  export ArmFlagm, ArmFlagm2, ArmRdm, ArmDit, ArmSb, ArmRand, ArmBti, ArmPaca, ArmMte, ArmMops, ArmCssc, ArmDgh
+  export ArmSve2Aes, ArmSve2Pmull, ArmSve2BitPerm, ArmSve2Sha3, ArmSve2Sm4, ArmSmeI16i64, ArmSmeF64f64, ArmSme2p1, ArmSve2p1
+  export Sse3, Ssse3, Sse41, Sse42, Popcnt, AesNi, Clmul, Avx, Avx2, Fma, F16c, Bmi1, Bmi2, Lzcnt, Movbe, Adx, Rdrand, Rdseed, Fsgsbase
+  export ShaNi, Gfni, Vaes, Vpclmulqdq, Avx512F, Avx512Dq, Avx512Ifma, Avx512Cd, Avx512Bw, Avx512Vl
+  export Avx512Vbmi, Avx512Vbmi2, Avx512Vnni, Avx512Bitalg, Avx512Vpopcntdq, Avx512Bf16, Avx512Fp16
+  export AvxVnni, AvxIfma, AvxNeConvert, AvxVnniInt8, AvxVnniInt16, Sha512Ni, Sm3Ni, Sm4Ni, AmxTile, AmxInt8, AmxBf16, Avx10_1
   export bit-and-u128
   export simd-bitselect, simd-eor3-u128, simd-xar-u64x2
   export simd-u8x16-splat, simd-u8x16-add, simd-u8x16-sub, simd-u8x16-cmpeq, simd-u8x16-cmplt, simd-u8x16-cmpgt, simd-u8x16-movemask
@@ -18,11 +24,11 @@ module Prim.Wide where
   export aes-enc-round, aes-enc-last, aes-dec-round, aes-dec-last
   export clmul-u64, clmul-u64-hi, clmul-u64-lo-hi
   export sha256-h-u128, sha256-h2-u128, sha256-su0-u128, sha256-su1-u128, sha256-rnds2-u128
-  export cpu-has-aes, cpu-has-clmul, cpu-has-sha2, cpu-has-sha3, cpu-has-sve, cpu-has-sve2, cpu-has-sme, cpu-has-sme2
+  export cpu-has-aes, cpu-has-clmul, cpu-has-sha2, cpu-has-sha3, cpu-has-sve, cpu-has-sve2, cpu-has-sme, cpu-has-sme2, cpu-has-sme-fa64
   export cpu-has-avx2, cpu-has-avx512, cpu-has-vaes, cpu-has-vpclmul, cpu-has-shani
   export wide-xor-mask-dma, wide-find-byte-dma, wide-chacha20-xor-blocks-dma, wide-vaes4x-round, wide-vpclmul4x
 
-  -- | Target-profile evidence that the ARMv8 AES and PMULL instructions may execute.
+  -- | Target-profile evidence that the ARMv8 AES instructions may execute.
   -- Only profiles that guarantee the cryptography extension should name this capability.
   signature ArmAes where
     -- | Marker carried by target evidence; callers need no dictionary.
@@ -39,6 +45,12 @@ module Prim.Wide where
 
   signature ArmSha3 where
     arm-sha3-evidence :: Unit -> Unit
+
+  signature ArmDotProd where
+    arm-dotprod-evidence :: Unit -> Unit
+
+  signature ArmI8mm where
+    arm-i8mm-evidence :: Unit -> Unit
 
   signature ArmSve where
     arm-sve-evidence :: Unit -> Unit
@@ -58,8 +70,125 @@ module Prim.Wide where
   signature ArmSmeFa64 where
     arm-sme-fa64-evidence :: Unit -> Unit
 
+  signature ArmSha512 where
+    arm-sha512-evidence :: Unit -> Unit
+
+  signature ArmSm3 where
+    arm-sm3-evidence :: Unit -> Unit
+
+  signature ArmSm4 where
+    arm-sm4-evidence :: Unit -> Unit
+
+  signature ArmLse where
+    arm-lse-evidence :: Unit -> Unit
+
+  signature ArmLse2 where
+    arm-lse2-evidence :: Unit -> Unit
+
+  signature ArmRcpc where
+    arm-rcpc-evidence :: Unit -> Unit
+
+  signature ArmRcpc2 where
+    arm-rcpc2-evidence :: Unit -> Unit
+
+  signature ArmRcpc3 where
+    arm-rcpc3-evidence :: Unit -> Unit
+
+  signature ArmFp16 where
+    arm-fp16-evidence :: Unit -> Unit
+
+  signature ArmFhm where
+    arm-fhm-evidence :: Unit -> Unit
+
+  signature ArmBf16 where
+    arm-bf16-evidence :: Unit -> Unit
+
+  signature ArmFcma where
+    arm-fcma-evidence :: Unit -> Unit
+
+  signature ArmJscvt where
+    arm-jscvt-evidence :: Unit -> Unit
+
+  signature ArmFrintts where
+    arm-frintts-evidence :: Unit -> Unit
+
+  signature ArmFlagm where
+    arm-flagm-evidence :: Unit -> Unit
+
+  signature ArmFlagm2 where
+    arm-flagm2-evidence :: Unit -> Unit
+
+  signature ArmRdm where
+    arm-rdm-evidence :: Unit -> Unit
+
+  signature ArmDit where
+    arm-dit-evidence :: Unit -> Unit
+
+  signature ArmSb where
+    arm-sb-evidence :: Unit -> Unit
+
+  signature ArmRand where
+    arm-rand-evidence :: Unit -> Unit
+
+  signature ArmBti where
+    arm-bti-evidence :: Unit -> Unit
+
+  signature ArmPaca where
+    arm-paca-evidence :: Unit -> Unit
+
+  signature ArmMte where
+    arm-mte-evidence :: Unit -> Unit
+
+  signature ArmMops where
+    arm-mops-evidence :: Unit -> Unit
+
+  signature ArmCssc where
+    arm-cssc-evidence :: Unit -> Unit
+
+  signature ArmDgh where
+    arm-dgh-evidence :: Unit -> Unit
+
+  signature ArmSve2Aes where
+    arm-sve2-aes-evidence :: Unit -> Unit
+
+  signature ArmSve2Pmull where
+    arm-sve2-pmull-evidence :: Unit -> Unit
+
+  signature ArmSve2BitPerm where
+    arm-sve2-bitperm-evidence :: Unit -> Unit
+
+  signature ArmSve2Sha3 where
+    arm-sve2-sha3-evidence :: Unit -> Unit
+
+  signature ArmSve2Sm4 where
+    arm-sve2-sm4-evidence :: Unit -> Unit
+
+  signature ArmSmeI16i64 where
+    arm-sme-i16i64-evidence :: Unit -> Unit
+
+  signature ArmSmeF64f64 where
+    arm-sme-f64f64-evidence :: Unit -> Unit
+
+  signature ArmSme2p1 where
+    arm-sme2p1-evidence :: Unit -> Unit
+
+  signature ArmSve2p1 where
+    arm-sve2p1-evidence :: Unit -> Unit
+
+  signature Sse3 where
+    sse3-evidence :: Unit -> Unit
+
+  signature Ssse3 where
+    ssse3-evidence :: Unit -> Unit
+
+  signature Sse41 where
+    sse41-evidence :: Unit -> Unit
+
   signature Sse42 where
     sse42-evidence :: Unit -> Unit
+
+  signature Popcnt where
+    popcnt-evidence :: Unit -> Unit
 
   signature AesNi where
     aes-ni-evidence :: Unit -> Unit
@@ -67,17 +196,47 @@ module Prim.Wide where
   signature Clmul where
     clmul-evidence :: Unit -> Unit
 
+  signature Avx where
+    avx-evidence :: Unit -> Unit
+
   signature Avx2 where
     avx2-evidence :: Unit -> Unit
 
-  signature Avx512F where
-    avx512f-evidence :: Unit -> Unit
+  signature Fma where
+    fma-evidence :: Unit -> Unit
 
-  signature Avx512Bw where
-    avx512bw-evidence :: Unit -> Unit
+  signature F16c where
+    f16c-evidence :: Unit -> Unit
 
-  signature Avx512Vl where
-    avx512vl-evidence :: Unit -> Unit
+  signature Bmi1 where
+    bmi1-evidence :: Unit -> Unit
+
+  signature Bmi2 where
+    bmi2-evidence :: Unit -> Unit
+
+  signature Lzcnt where
+    lzcnt-evidence :: Unit -> Unit
+
+  signature Movbe where
+    movbe-evidence :: Unit -> Unit
+
+  signature Adx where
+    adx-evidence :: Unit -> Unit
+
+  signature Rdrand where
+    rdrand-evidence :: Unit -> Unit
+
+  signature Rdseed where
+    rdseed-evidence :: Unit -> Unit
+
+  signature Fsgsbase where
+    fsgsbase-evidence :: Unit -> Unit
+
+  signature ShaNi where
+    sha-ni-evidence :: Unit -> Unit
+
+  signature Gfni where
+    gfni-evidence :: Unit -> Unit
 
   signature Vaes where
     vaes-evidence :: Unit -> Unit
@@ -85,8 +244,80 @@ module Prim.Wide where
   signature Vpclmulqdq where
     vpclmulqdq-evidence :: Unit -> Unit
 
-  signature ShaNi where
-    sha-ni-evidence :: Unit -> Unit
+  signature Avx512F where
+    avx512f-evidence :: Unit -> Unit
+
+  signature Avx512Dq where
+    avx512dq-evidence :: Unit -> Unit
+
+  signature Avx512Ifma where
+    avx512ifma-evidence :: Unit -> Unit
+
+  signature Avx512Cd where
+    avx512cd-evidence :: Unit -> Unit
+
+  signature Avx512Bw where
+    avx512bw-evidence :: Unit -> Unit
+
+  signature Avx512Vl where
+    avx512vl-evidence :: Unit -> Unit
+
+  signature Avx512Vbmi where
+    avx512vbmi-evidence :: Unit -> Unit
+
+  signature Avx512Vbmi2 where
+    avx512vbmi2-evidence :: Unit -> Unit
+
+  signature Avx512Vnni where
+    avx512vnni-evidence :: Unit -> Unit
+
+  signature Avx512Bitalg where
+    avx512bitalg-evidence :: Unit -> Unit
+
+  signature Avx512Vpopcntdq where
+    avx512vpopcntdq-evidence :: Unit -> Unit
+
+  signature Avx512Bf16 where
+    avx512bf16-evidence :: Unit -> Unit
+
+  signature Avx512Fp16 where
+    avx512fp16-evidence :: Unit -> Unit
+
+  signature AvxVnni where
+    avx-vnni-evidence :: Unit -> Unit
+
+  signature AvxIfma where
+    avx-ifma-evidence :: Unit -> Unit
+
+  signature AvxNeConvert where
+    avx-ne-convert-evidence :: Unit -> Unit
+
+  signature AvxVnniInt8 where
+    avx-vnni-int8-evidence :: Unit -> Unit
+
+  signature AvxVnniInt16 where
+    avx-vnni-int16-evidence :: Unit -> Unit
+
+  signature Sha512Ni where
+    sha512-ni-evidence :: Unit -> Unit
+
+  signature Sm3Ni where
+    sm3-ni-evidence :: Unit -> Unit
+
+  signature Sm4Ni where
+    sm4-ni-evidence :: Unit -> Unit
+
+  signature AmxTile where
+    amx-tile-evidence :: Unit -> Unit
+
+  signature AmxInt8 where
+    amx-int8-evidence :: Unit -> Unit
+
+  signature AmxBf16 where
+    amx-bf16-evidence :: Unit -> Unit
+
+  signature Avx10_1 where
+    avx10v1-evidence :: Unit -> Unit
 
   -- | Bitwise AND over two U128 values.
   prim bit-and-u128 :: U128 -> U128 -> U128 where
@@ -670,7 +901,7 @@ module Prim.Wide where
       %vr = call <16 x i8> asm ".arch_extension aes\0Apmull $0.1q, $1.1d, $2.1d", "=w,w,w"(<1 x i64> %va, <1 x i64> %vb)
       %r = bitcast <16 x i8> %vr to i128
       ret i128 %r
-    } when arch aarch64 when Available ArmAes justify verify
+    } when arch aarch64 when Available ArmPmull justify verify
     llvm {
       %a = zext i64 %0 to i128
       %b = zext i64 %1 to i128
@@ -1078,7 +1309,7 @@ module Prim.Wide where
       %vr = call <16 x i8> asm ".arch_extension aes\0Apmull $0.1q, $1.1d, $2.1d", "=w,w,w"(<1 x i64> %va, <1 x i64> %vb)
       %r = bitcast <16 x i8> %vr to i128
       ret i128 %r
-    } when arch aarch64 when Available ArmAes justify verify
+    } when arch aarch64 when Available ArmPmull justify verify
     llvm {
       %a = lshr i128 %0, 64
       %b = lshr i128 %1, 64
@@ -1486,7 +1717,7 @@ module Prim.Wide where
       %vr = call <16 x i8> asm ".arch_extension aes\0Apmull $0.1q, $1.1d, $2.1d", "=w,w,w"(<1 x i64> %va, <1 x i64> %vb)
       %r = bitcast <16 x i8> %vr to i128
       ret i128 %r
-    } when arch aarch64 when Available ArmAes justify verify
+    } when arch aarch64 when Available ArmPmull justify verify
     llvm {
       %a = and i128 %0, 18446744073709551615
       %b = lshr i128 %1, 64
@@ -2446,7 +2677,7 @@ module Prim.Wide where
     } when arch x86_64 when Available Clmul
     llvm {
       ret i32 1
-    } when arch aarch64 when Available ArmAes
+    } when arch aarch64 when Available ArmPmull
     llvm {
       ret i32 0
     }
@@ -2501,6 +2732,15 @@ module Prim.Wide where
     llvm {
       ret i32 1
     } when arch aarch64 when Available ArmSme2
+    llvm {
+      ret i32 0
+    }
+
+  -- | Report non-zero when ARM FEAT_SME_FA64 (full A64 ISA in streaming mode) is supported.
+  prim cpu-has-sme-fa64 :: U32 -> U32 where
+    llvm {
+      ret i32 1
+    } when arch aarch64 when Available ArmSmeFa64
     llvm {
       ret i32 0
     }

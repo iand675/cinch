@@ -191,6 +191,18 @@ module Cinch.Target where
     ["unknown target `", triple, "`: cross compilation supports exactly these triples: ",
     join-with ", " supported-targets]
 
+  -- | Byte order implied by a target architecture name.
+  arch-endian :: String -> String
+  arch-endian arch = case arch of
+    "powerpc64" -> "big"
+    "powerpc" -> "big"
+    "s390x" -> "big"
+    "aarch64_be" -> "big"
+    "mips" -> "big"
+    "mips64" -> "big"
+    "sparc64" -> "big"
+    _ -> "little"
+
   -- The profile of one supported triple. The operating system,
   -- architecture, C library, word size and byte order come from the triple,
   -- never from the build host, so a cross compile cannot inherit the
@@ -203,14 +215,14 @@ module Cinch.Target where
       -- The freestanding Wasm target is the one 32-bit entry in the table.
       if arch == "wasm32" then
         Ok (TargetProfile triple triple os arch libc 32 "little" False [] [] "default" False None False False)
-      else Ok (TargetProfile triple triple os arch libc 64 (if arch == "powerpc64" then "big" else "little") False [] ["u32.wrappingAdd"] "default" False None False False)
+      else Ok (TargetProfile triple triple os arch libc 64 (arch-endian arch) False [] ["u32.wrappingAdd"] "default" False None False False)
 
   -- The profile of the machine this compiler runs on. `Cinch.Host` is
   -- rendered from the build host before the sources are hashed, the same
   -- way `Cinch.RuntimeAbi` is, because a compiled program cannot ask
   -- Rust for its own triple.
   host-profile :: TargetProfile
-  host-profile = TargetProfile host-triple host-triple host-os host-arch host-libc 64 "little" False [] ["u32.wrappingAdd"] "default" False None False False
+  host-profile = TargetProfile host-triple host-triple host-os host-arch host-libc 64 (arch-endian host-arch) False [] ["u32.wrappingAdd"] "default" False None False False
 
   -- The profile a caller asked for: the host's own target, or the profile of
   -- one supported triple. `--target` defaults to the host, so a compile that
@@ -423,8 +435,48 @@ module Cinch.Target where
     atoms <- condition-atoms clauses
     Ok (render-atoms atoms)
 
-  -- Canonical 64-bit ISA capability registry (1:1 parity with seed/src/isa.rs
-  -- and seed/runtime/src/cpu_features.rs).
+  -- Canonical per-architecture ISA capability registry (1:1 parity with
+  -- seed/src/isa.rs and seed/runtime/src/cpu_features.rs). Each architecture
+  -- owns its own contiguous bitspace starting at bit 0 (mask = 1, 2, 4, ...).
+  aarch64-isa-table :: List (String, String)
+  aarch64-isa-table =
+    [ ("ArmAes", "+aes"), ("ArmPmull", "+aes"), ("ArmCrc32", "+crc"), ("ArmSha2", "+sha2"),
+      ("ArmSha3", "+sha3"), ("ArmDotProd", "+dotprod"), ("ArmI8mm", "+i8mm"), ("ArmSve", "+sve"),
+      ("ArmSve2", "+sve2"), ("ArmSme", "+sme"), ("ArmSme2", "+sme2"), ("ArmSmeFa64", "+sme-fa64"),
+      ("ArmSha512", "+sha3"), ("ArmSm3", "+sm4"), ("ArmSm4", "+sm4"), ("ArmLse", "+lse"),
+      ("ArmLse2", "+lse2"), ("ArmRcpc", "+rcpc"), ("ArmRcpc2", "+rcpc"), ("ArmRcpc3", "+rcpc3"),
+      ("ArmFp16", "+fullfp16"), ("ArmFhm", "+fp16fml"), ("ArmBf16", "+bf16"), ("ArmFcma", "+complxnum"),
+      ("ArmJscvt", "+jsconv"), ("ArmFrintts", "+fptoint"), ("ArmFlagm", "+flagm"), ("ArmFlagm2", "+flagm2"),
+      ("ArmRdm", "+rdm"), ("ArmDit", "+dit"), ("ArmSb", "+sb"), ("ArmRand", "+rand"),
+      ("ArmBti", "+bti"), ("ArmPaca", "+pauth"), ("ArmMte", "+mte"), ("ArmMops", "+mops"),
+      ("ArmCssc", "+cssc"), ("ArmDgh", "+dgh"), ("ArmSve2Aes", "+sve2-aes"), ("ArmSve2Pmull", "+sve2-aes"),
+      ("ArmSve2BitPerm", "+sve2-bitperm"), ("ArmSve2Sha3", "+sve2-sha3"), ("ArmSve2Sm4", "+sve2-sm4"),
+      ("ArmSmeI16i64", "+sme-i16i64"), ("ArmSmeF64f64", "+sme-f64f64"), ("ArmSme2p1", "+sme2p1"),
+      ("ArmSve2p1", "+sve2p1") ]
+
+  amd64-isa-table :: List (String, String)
+  amd64-isa-table =
+    [ ("Sse3", "+sse3"), ("Ssse3", "+ssse3"), ("Sse41", "+sse4.1"), ("Sse42", "+sse4.2"),
+      ("Popcnt", "+popcnt"), ("AesNi", "+aes"), ("Clmul", "+pclmul"), ("Avx", "+avx"),
+      ("Avx2", "+avx2"), ("Fma", "+fma"), ("F16c", "+f16c"), ("Bmi1", "+bmi"),
+      ("Bmi2", "+bmi2"), ("Lzcnt", "+lzcnt"), ("Movbe", "+movbe"), ("Adx", "+adx"),
+      ("Rdrand", "+rdrnd"), ("Rdseed", "+rdseed"), ("Fsgsbase", "+fsgsbase"), ("ShaNi", "+sha"),
+      ("Gfni", "+gfni"), ("Vaes", "+vaes"), ("Vpclmulqdq", "+vpclmulqdq"), ("Avx512F", "+avx512f"),
+      ("Avx512Dq", "+avx512dq"), ("Avx512Ifma", "+avx512ifma"), ("Avx512Cd", "+avx512cd"),
+      ("Avx512Bw", "+avx512bw"), ("Avx512Vl", "+avx512vl"), ("Avx512Vbmi", "+avx512vbmi"),
+      ("Avx512Vbmi2", "+avx512vbmi2"), ("Avx512Vnni", "+avx512vnni"), ("Avx512Bitalg", "+avx512bitalg"),
+      ("Avx512Vpopcntdq", "+avx512vpopcntdq"), ("Avx512Bf16", "+avx512bf16"), ("Avx512Fp16", "+avx512fp16"),
+      ("AvxVnni", "+avxvnni"), ("AvxIfma", "+avxifma"), ("AvxNeConvert", "+avxneconvert"),
+      ("AvxVnniInt8", "+avxvnniint8"), ("AvxVnniInt16", "+avxvnniint16"), ("Sha512Ni", "+sha512"),
+      ("Sm3Ni", "+sm3"), ("Sm4Ni", "+sm4"), ("AmxTile", "+amx-tile"), ("AmxInt8", "+amx-int8"),
+      ("AmxBf16", "+amx-bf16"), ("Avx10_1", "+avx10.1") ]
+
+  isa-table-for-arch :: String -> List (String, String)
+  isa-table-for-arch arch =
+    if arch == "aarch64" || arch == "arm64" then aarch64-isa-table
+    else if arch == "x86_64" || arch == "amd64" then amd64-isa-table
+    else []
+
   isa-short-name :: String -> String
   isa-short-name name = isa-short-loop (unpack name) []
 
@@ -433,40 +485,16 @@ module Cinch.Target where
     [] -> pack (reverse acc)
     c : rest -> if c == '.' then isa-short-loop rest [] else isa-short-loop rest (c : acc)
 
+  isa-lookup-bit :: String -> List (String, String) -> Nat -> Nat
+  isa-lookup-bit name entries bit = case entries of
+    [] -> 0
+    (cap, _) : rest ->
+      if cap == name then bit
+      else isa-lookup-bit name rest (bit * 2)
+
   isa-capability-bit :: String -> String -> Nat
   isa-capability-bit arch raw =
-    let name = isa-short-name raw in
-    if arch == "aarch64" || arch == "arm64" then
-      case name of
-        "ArmAes" -> 1
-        "ArmPmull" -> 2
-        "ArmCrc32" -> 4
-        "ArmSha2" -> 8
-        "ArmSha3" -> 16
-        "ArmDotProd" -> 32
-        "ArmI8mm" -> 64
-        "ArmSve" -> 128
-        "ArmSme" -> 65536
-        "ArmSme2" -> 131072
-        "ArmSve2" -> 262144
-        "ArmSmeFa64" -> 8388608
-        _ -> 0
-    else if arch == "x86_64" || arch == "amd64" then
-      case name of
-        "Sse42" -> 256
-        "AesNi" -> 512
-        "Clmul" -> 1024
-        "Avx2" -> 2048
-        "Bmi2" -> 4096
-        "Fma" -> 8192
-        "Avx512F" -> 16384
-        "Vaes" -> 32768
-        "Avx512Bw" -> 524288
-        "Avx512Vl" -> 1048576
-        "Vpclmulqdq" -> 2097152
-        "ShaNi" -> 4194304
-        _ -> 0
-    else 0
+    isa-lookup-bit (isa-short-name raw) (isa-table-for-arch arch) 1
 
   isa-bit-set :: Nat -> Nat -> Bool
   isa-bit-set mask bit = bit /= 0 && ((mask / bit) % 2) == 1
@@ -477,37 +505,17 @@ module Cinch.Target where
   isa-add-feat :: String -> List String -> List String
   isa-add-feat feat acc = if has-triple feat acc then acc else acc <> [feat]
 
+  isa-collect-features :: Nat -> List (String, String) -> Nat -> List String -> List String
+  isa-collect-features mask entries bit acc = case entries of
+    [] -> acc
+    (_, feat) : rest ->
+      let next = if isa-bit-set mask bit then isa-add-feat feat acc else acc in
+      isa-collect-features mask rest (bit * 2) next
+
   isa-llvm-features :: String -> Nat -> String
   isa-llvm-features arch mask =
     if mask == 0 then ""
-    else if arch == "aarch64" || arch == "arm64" then
-      let f0 = if isa-bit-set mask 1 || isa-bit-set mask 2 then ["+aes"] else [] in
-      let f1 = if isa-bit-set mask 4 then isa-add-feat "+crc" f0 else f0 in
-      let f2 = if isa-bit-set mask 8 then isa-add-feat "+sha2" f1 else f1 in
-      let f3 = if isa-bit-set mask 16 then isa-add-feat "+sha3" f2 else f2 in
-      let f4 = if isa-bit-set mask 32 then isa-add-feat "+dotprod" f3 else f3 in
-      let f5 = if isa-bit-set mask 64 then isa-add-feat "+i8mm" f4 else f4 in
-      let f6 = if isa-bit-set mask 128 then isa-add-feat "+sve" f5 else f5 in
-      let f7 = if isa-bit-set mask 65536 then isa-add-feat "+sme" f6 else f6 in
-      let f8 = if isa-bit-set mask 131072 then isa-add-feat "+sme2" f7 else f7 in
-      let f9 = if isa-bit-set mask 262144 then isa-add-feat "+sve2" f8 else f8 in
-      let f10 = if isa-bit-set mask 8388608 then isa-add-feat "+sme-fa64" f9 else f9 in
-      join-with "," f10
-    else if arch == "x86_64" || arch == "amd64" then
-      let f0 = if isa-bit-set mask 256 then ["+sse4.2"] else [] in
-      let f1 = if isa-bit-set mask 512 then isa-add-feat "+aes" f0 else f0 in
-      let f2 = if isa-bit-set mask 1024 then isa-add-feat "+pclmul" f1 else f1 in
-      let f3 = if isa-bit-set mask 2048 then isa-add-feat "+avx2" f2 else f2 in
-      let f4 = if isa-bit-set mask 4096 then isa-add-feat "+bmi2" f3 else f3 in
-      let f5 = if isa-bit-set mask 8192 then isa-add-feat "+fma" f4 else f4 in
-      let f6 = if isa-bit-set mask 16384 then isa-add-feat "+avx512f" f5 else f5 in
-      let f7 = if isa-bit-set mask 32768 then isa-add-feat "+vaes" f6 else f6 in
-      let f8 = if isa-bit-set mask 524288 then isa-add-feat "+avx512bw" f7 else f7 in
-      let f9 = if isa-bit-set mask 1048576 then isa-add-feat "+avx512vl" f8 else f8 in
-      let f10 = if isa-bit-set mask 2097152 then isa-add-feat "+vpclmulqdq" f9 else f9 in
-      let f11 = if isa-bit-set mask 4194304 then isa-add-feat "+sha" f10 else f10 in
-      join-with "," f11
-    else ""
+    else join-with "," (isa-collect-features mask (isa-table-for-arch arch) 1 [])
 
   atoms-runtime-isa-loop :: List WhenAtom -> TargetProfile -> Nat -> Option Nat
   atoms-runtime-isa-loop atoms profile acc = case atoms of
