@@ -482,8 +482,27 @@ pub fn test_target_inputs(
     stage_receipt: Option<&Path>,
 ) -> Result<i32, String> {
     let supported = [
-        "aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu",
-        "aarch64-unknown-linux-gnu", "powerpc64-unknown-linux-gnu", "wasm32-unknown-unknown",
+        "aarch64-apple-darwin", "x86_64-apple-darwin",
+        "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
+        "i686-unknown-linux-gnu", "armv6-unknown-linux-gnueabihf",
+        "riscv64-unknown-linux-gnu", "powerpc64le-unknown-linux-gnu",
+        "powerpc64-unknown-linux-gnu", "s390x-unknown-linux-gnu",
+        "mips-unknown-linux-gnu", "mipsel-unknown-linux-gnu",
+        "mips64-unknown-linux-gnuabi64", "mips64el-unknown-linux-gnuabi64",
+        "loongarch64-unknown-linux-gnu",
+        "x86_64-unknown-freebsd", "aarch64-unknown-freebsd",
+        "i386-unknown-freebsd", "armv7-unknown-freebsd-eabihf",
+        "x86_64-unknown-openbsd", "aarch64-unknown-openbsd",
+        "i386-unknown-openbsd", "armv7-unknown-openbsd-eabihf",
+        "powerpc64-unknown-openbsd", "riscv64-unknown-openbsd",
+        "x86_64-unknown-netbsd", "aarch64-unknown-netbsd",
+        "i386-unknown-netbsd", "armv7-unknown-netbsd-eabihf",
+        "x86_64-unknown-dragonfly",
+        "x86_64-unknown-illumos", "x86_64-pc-solaris",
+        "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "i686-pc-windows-msvc",
+        "x86_64-unknown-plan9", "i386-unknown-plan9", "armv7-unknown-plan9",
+        "powerpc64-ibm-aix",
+        "wasm32-unknown-unknown", "wasm64-unknown-unknown",
     ];
     let configuration = checked_json(objects)?;
     let triple = if triple_arg == "native" {

@@ -138,7 +138,7 @@ fn archive_with(object: &[u8]) -> Vec<u8> {
 
 #[test]
 fn every_supported_triple_builds_a_profile_from_the_triple_alone() {
-    assert_eq!(SUPPORTED_TARGETS.len(), 40, "all 39 Go-matrix targets + wasm32");
+    assert_eq!(SUPPORTED_TARGETS.len(), 41, "all 39 Go-matrix targets + wasm32 + wasm64");
     for triple in SUPPORTED_TARGETS {
         let p = profile(triple);
         assert_eq!(&p.triple, triple, "the profile carries the requested triple");
@@ -524,4 +524,54 @@ fn every_supported_triple_emits_prim_sys_ir_and_assembles_to_object() {
             let _ = std::fs::remove_dir_all(&dir);
         }
     }
+}
+
+/// `wasm64-unknown-unknown` combines 64-bit pointer/Usize widths (`p:64:64`,
+/// `memcpy(..., i64)`) with the freestanding WebAssembly ABI (`define i32 @main()`,
+/// `+tail-call`, no host argv).
+#[test]
+fn wasm64_uses_64bit_usize_and_freestanding_entry() {
+    let src = "\
+module Main where
+  big :: Usize
+  big = 4294967296
+
+  main :: Int
+  main = if big > 0 then 0 else 1
+";
+    let ir = if std::env::var_os("CINCH_TEST_RUNTIME_ARCHIVE").is_some() {
+        // Under Stage 3 with a pre-matrix pinned `library-provider`, cross base-library
+        // materialisation is limited to the pinned provider's triples; exercise whole-program
+        // check + IR emission + llc assembly directly.
+        emit("wasm64-usize", src, &profile("wasm64-unknown-unknown"))
+    } else {
+        let dir = write_project("wasm64-usize", src);
+        let out_ll = dir.join("Main.ll");
+        let opts = DriverOptions {
+            target: Some("wasm64-unknown-unknown".to_string()),
+            ..DriverOptions::default()
+        };
+        common::drive_opts(Mode::EmitIr, &dir, "Main.cinch", Some(out_ll.clone()), &opts)
+            .expect("wasm64-unknown-unknown accepts 64-bit Usize literal");
+        let ir = std::fs::read_to_string(&out_ll).expect("read wasm64 IR");
+        let _ = std::fs::remove_dir_all(&dir);
+        ir
+    };
+    assert!(
+        ir.contains("target triple = \"wasm64-unknown-unknown\""),
+        "missing wasm64 target triple"
+    );
+    assert!(
+        ir.contains("target datalayout = \"e-m:e-p:64:64-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20\""),
+        "missing wasm64 p:64:64 datalayout"
+    );
+    assert!(
+        ir.contains("define i32 @main()"),
+        "wasm64 should emit 0-arg freestanding main()"
+    );
+    assert!(
+        !ir.contains("declare ptr @memcpy(ptr, ptr, i32)"),
+        "wasm64 should use 64-bit size_t for memcpy, not i32"
+    );
+    assemble_llc("llc-wasm64-usize", &ir, "wasm64-unknown-unknown");
 }

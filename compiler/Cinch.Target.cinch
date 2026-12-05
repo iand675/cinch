@@ -143,6 +143,7 @@ module Cinch.Target where
   target-layout :: String -> String -> String
   target-layout machine system = case machine of
     "wasm32" -> "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
+    "wasm64" -> "e-m:e-p:64:64-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
     "powerpc64" ->
       if system == "aix" then "E-m:a-Fi64-i64:64-i128:128-n32:64-S128-v256:256:256-v512:512:512"
       else if system == "openbsd" then "E-m:e-Fn32-i64:64-i128:128-n32:64"
@@ -199,7 +200,7 @@ module Cinch.Target where
     "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "i686-pc-windows-msvc",
     "x86_64-unknown-plan9", "i386-unknown-plan9", "armv7-unknown-plan9",
     "powerpc64-ibm-aix",
-    "wasm32-unknown-unknown"]
+    "wasm32-unknown-unknown", "wasm64-unknown-unknown"]
 
   has-triple :: String -> List String -> Bool
   has-triple triple triples = case triples of
@@ -258,6 +259,7 @@ module Cinch.Target where
     "armv7-unknown-plan9" -> Some ("armv7", "plan9", "plan9")
     "powerpc64-ibm-aix" -> Some ("powerpc64", "aix", "libc")
     "wasm32-unknown-unknown" -> Some ("wasm32", "unknown", "none")
+    "wasm64-unknown-unknown" -> Some ("wasm64", "unknown", "none")
     _ -> None
 
   -- The refusal an unrecognised triple gets, naming the whole supported set.
@@ -302,6 +304,8 @@ module Cinch.Target where
     Some (arch, os, libc) ->
       if arch == "wasm32" then
         Ok (TargetProfile triple triple os arch libc 32 "little" False [] [] "default" False None False False)
+      else if arch == "wasm64" then
+        Ok (TargetProfile triple triple os arch libc 64 "little" False [] [] "default" False None False False)
       else Ok (TargetProfile triple triple os arch libc (arch-word-size arch) (arch-endian arch) False [] ["u32.wrappingAdd"] "default" False None False False)
 
   -- The profile of the machine this compiler runs on. `Cinch.Host` is
@@ -617,7 +621,7 @@ module Cinch.Target where
 
   condition-runtime-isa :: List Expr -> TargetProfile -> Result String (Option Nat)
   condition-runtime-isa clauses profile =
-    if profile.portable || profile.arch == "wasm32" then Ok None
+    if profile.portable || profile.arch == "wasm32" || profile.arch == "wasm64" then Ok None
     else case condition-atoms clauses of
       Err message -> Err message
       Ok atoms -> Ok (atoms-runtime-isa-loop atoms profile 0)

@@ -1265,7 +1265,7 @@ module Cinch.PrimVerify where
           if not (same primitive.chosen "llvm") then Err "Source selected assembly primitive requires its actual assembly semantics"
           else case primitive.llvm of
             None -> Err "Source selected LLVM primitive has no retained fallback payload"
-            Some fallback -> tv-source-variants bits reach event values (if same profile.arch "wasm32" then Nil else primitive.variants)
+            Some fallback -> tv-source-variants bits reach event values (if same profile.arch "wasm32" || same profile.arch "wasm64" then Nil else primitive.variants)
               (isa-llvm-features profile.arch primitive.required-isa) fallback memory graph
         ForeignPrimitiveBody boundary -> case runtime-builtin-operation boundary.symbol of
           Some operation -> tv-source-builtin-call operation reach event values memory graph

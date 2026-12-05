@@ -2,7 +2,7 @@
 
 This directory provides reproducible, Nix/devenv-managed QEMU and Lima virtualization for testing Cinch across the 39-target OS and architecture matrix (modeled on the Go 1.27.4 port matrix).
 
-For the per-target codegen, syscall (`Prim.Sys` / `Prim.Sys.Io`), runtime, and live-execution verification status across all 40 triples (including `wasm32-unknown-unknown`), see the [Platform compatibility matrix](../../reference/19-targets-and-components.md#platform-compatibility-matrix).
+For the per-target codegen, syscall (`Prim.Sys` / `Prim.Sys.Io`), runtime, and live-execution verification status across all 41 triples (including `wasm32-unknown-unknown` and `wasm64-unknown-unknown`), see the [Platform compatibility matrix](../../reference/19-targets-and-components.md#platform-compatibility-matrix).
 
 ## Quickstart
 

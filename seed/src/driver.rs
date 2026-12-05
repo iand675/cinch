@@ -4001,7 +4001,7 @@ struct LinkTarget<'a> {
 /// last step is to find the C runtime, and the honest report of that
 /// absence is a different link rather than an error about `crt1.o`.
 fn is_freestanding(profile: &crate::core::TargetProfile) -> bool {
-    profile.arch == "wasm32" && profile.libc == "none"
+    matches!(profile.arch.as_str(), "wasm32" | "wasm64") && profile.libc == "none"
 }
 
 /// The link inputs one compile needs: a foreign target hands clang its
@@ -4298,6 +4298,9 @@ fn link_freestanding(
     // A freestanding module has no `_start`, so the linker must not look
     // for one, and nothing else exports the program's entry points, so
     // the module exports them all.
+    if triple_components(triple).is_some_and(|(arch, _, _)| arch == "wasm64") {
+        link.arg("-mwasm64");
+    }
     link.arg("--no-entry").arg("--export-all");
     link.arg(&object);
     for o in objects {
@@ -4493,7 +4496,7 @@ fn cross_runtime(triple: &str, archive: Option<&Path>) -> Result<PathBuf> {
     let built;
     let path = match archive {
         Some(path) => path,
-        None if triple_components(triple).is_some_and(|(arch, _, libc)| arch == "wasm32" && libc == "none") => {
+        None if triple_components(triple).is_some_and(|(arch, _, libc)| matches!(arch, "wasm32" | "wasm64") && libc == "none") => {
             built = ensure_freestanding_runtime(triple)?;
             &built
         }
@@ -4522,7 +4525,8 @@ fn cross_runtime(triple: &str, archive: Option<&Path>) -> Result<PathBuf> {
     }
     let expected = triple_components(triple).map(|(arch, _, _)| arch);
     if let (Some(expected), Some(found)) = (expected, first_object_arch(&bytes)) {
-        if found != expected {
+        let wasm_match = found == "wasm" && matches!(expected, "wasm32" | "wasm64");
+        if found != expected && !wasm_match {
             return Err(Error::plain(format!(
                 "--runtime-archive {}: its objects are {found}, not {expected}; a cross build \
                  for `{triple}` needs the runtime archive built for that target (cargo build \
@@ -4576,9 +4580,9 @@ fn first_object_arch(bytes: &[u8]) -> Option<&'static str> {
 /// Read the machine type and byte order from the object header.
 fn object_arch(object: &[u8]) -> Option<&'static str> {
     // A Wasm module: the magic, the version, and nothing else that varies
-    // by target. `wasm32` is the only architecture the format has.
+    // by target (`wasm32` and `wasm64` share the `\0asm` header).
     if object.starts_with(b"\0asm") {
-        return Some("wasm32");
+        return Some("wasm");
     }
     if object.starts_with(b"\x7fELF") && object.len() >= 20 {
         let class = object[4];
@@ -5502,6 +5506,7 @@ pub const SUPPORTED_TARGETS: &[&str] = &[
     "powerpc64-ibm-aix",
     // WebAssembly
     "wasm32-unknown-unknown",
+    "wasm64-unknown-unknown",
 ];
 
 /// The components one supported triple names: architecture, operating
@@ -5549,6 +5554,7 @@ fn triple_components(triple: &str) -> Option<(&'static str, &'static str, &'stat
         "armv7-unknown-plan9" => ("armv7", "plan9", "plan9"),
         "powerpc64-ibm-aix" => ("powerpc64", "aix", "libc"),
         "wasm32-unknown-unknown" => ("wasm32", "unknown", "none"),
+        "wasm64-unknown-unknown" => ("wasm64", "unknown", "none"),
         _ => return None,
     })
 }
@@ -5587,6 +5593,11 @@ fn profile_of_triple(triple: &str) -> Result<crate::core::TargetProfile> {
         // The freestanding Wasm target: its own constructor already sets
         // the 32-bit word, the Wasm triple and the artifact shape.
         let mut profile = crate::core::TargetProfile::wasm32(crate::core::ArtifactProfile::CoreWasm);
+        profile.name = triple.to_string();
+        return Ok(profile);
+    }
+    if arch == "wasm64" {
+        let mut profile = crate::core::TargetProfile::wasm64(crate::core::ArtifactProfile::CoreWasm);
         profile.name = triple.to_string();
         return Ok(profile);
     }

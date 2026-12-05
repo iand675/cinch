@@ -1116,6 +1116,8 @@ pub fn cli_verify_codegen(args: &[String]) -> i32 {
             let arch = triple.split('-').next().unwrap_or(triple);
             if arch == "wasm32" {
                 crate::core::TargetProfile::wasm32(crate::core::ArtifactProfile::CoreWasm)
+            } else if arch == "wasm64" {
+                crate::core::TargetProfile::wasm64(crate::core::ArtifactProfile::CoreWasm)
             } else if matches!(arch, "i386" | "i686" | "arm" | "armv7" | "riscv32" | "mips") {
                 let mut p = crate::core::TargetProfile::native();
                 p.triple = triple.to_string();

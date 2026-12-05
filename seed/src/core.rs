@@ -5559,6 +5559,18 @@ impl TargetProfile {
             runtime_dispatch: false,
         }
     }
+
+    /// A wasm64 target (WebAssembly Memory64): `Usize`/`Isize` and pointers
+    /// are 64 bits, with the same freestanding/component artifact shapes as
+    /// `wasm32`.
+    pub fn wasm64(artifact: ArtifactProfile) -> Self {
+        let mut profile = Self::wasm32(artifact);
+        profile.name = format!("wasm64-{}", artifact.spelling());
+        profile.triple = format!("wasm64-unknown-{}", wasm_os(artifact));
+        profile.arch = "wasm64".to_string();
+        profile.word_size = 64;
+        profile
+    }
 }
 
 /// Runtime CPU ISA dispatch is enabled on native builds unless

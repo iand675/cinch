@@ -337,9 +337,12 @@ pub(crate) fn target_datalayout(profile: &crate::core::TargetProfile) -> Option<
         ("mips64", _) => "E-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128",
         ("mips64el", _) => "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128",
         ("loongarch64", _) => "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128",
-        // wasm32 (WebAssembly and WASI specification sections 2 and 8)
+        // wasm32 / wasm64 (WebAssembly and WASI specification sections 2 and 8)
         ("wasm32", _) => {
             "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
+        }
+        ("wasm64", _) => {
+            "e-m:e-p:64:64-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
         }
         _ => return None,
     })
@@ -445,7 +448,7 @@ fn emit_module(
             }
         }
         reg.elfv1_tail_groups = Some(groups);
-    } else if !matches!(profile.arch.as_str(), "x86_64" | "aarch64" | "wasm32") {
+    } else if !matches!(profile.arch.as_str(), "x86_64" | "aarch64" | "wasm32" | "wasm64") {
         // LLVM's `musttail` on C calling convention is not universally supported
         // on PowerPC64LE, AIX, MIPS, SystemZ, LoongArch, RISC-V, or 32-bit x86/ARM.
         reg.elfv1_tail_groups = Some(HashMap::new());
@@ -1326,7 +1329,7 @@ fn emit_module(
             &u.lang_facts,
             &classes[&u.name],
             cx.native,
-            profile.arch == "wasm32",
+            matches!(profile.arch.as_str(), "wasm32" | "wasm64"),
             &profile.arch,
         );
         assemble_unit(

@@ -5377,7 +5377,7 @@ module Cinch.RuntimeIr where
   platform-worker w external codes result = platform-worker-ex w external codes result True
   platform-worker-ex :: Writer -> String -> List Nat -> Nat -> Bool -> (Writer, String)
   platform-worker-ex w external codes result drop-args =
-    if program-wasm32 (writer-program w) && (external == "cinch_net_tcp_connect_until" || external == "cinch_net_read_until" || external == "cinch_net_write_until") then
+    if program-wasm (writer-program w) && (external == "cinch_net_tcp_connect_until" || external == "cinch_net_read_until" || external == "cinch_net_write_until") then
       unsupported w (Span 0 0 1 1) "bounded TCP requires a native target"
     else case platform-arguments w codes 0 of
       (converted, values) -> case call converted (cat ["@", external]) values of
@@ -5891,7 +5891,7 @@ module Cinch.RuntimeIr where
               Some (PrimitiveFragment fragment symbols indices contracts) ->
                 primitive-worker-isa (cat [owner, ".llvm"]) result arguments fragment indices "alwaysinline" base-feats (primitive-uses contracts (primitive-intrinsics symbols w)) in
         let with-variants =
-              if program-wasm32 (writer-program defined) then defined
+              if program-wasm (writer-program defined) then defined
               else emit-prim-runtime-variants owner result arguments variants (emit-prim-runtime-dispatcher owner result arguments variants defined) in
         case assembly of
           None -> with-variants
@@ -6274,9 +6274,9 @@ module Cinch.RuntimeIr where
         (evaluated, values) -> let boundary = (case foreign-inline plan of None -> True; Some body -> False) in
           case foreign-marshal boundary evaluated ((plan.boundary).parameters) values of
           (ready, arguments) -> let result = (plan.boundary).result in let ty = foreign-llvm-type result in
-            let blocking = boundary && not (program-wasm32 (writer-program ready)) && foreign-blocking plan in
+            let blocking = boundary && not (program-wasm (writer-program ready)) && foreign-blocking plan in
             let entered = if blocking then line ready "  call i64 @cinch_sched_blocking_enter()" else ready in
-            let call-target = resolve-foreign-target locals (program-wasm32 (writer-program entered)) plan in
+            let call-target = resolve-foreign-target locals (program-wasm (writer-program entered)) plan in
             let (called, value) =
                   if boundary && result.class == "aggregate" && result.width > 16 then
                     let (w1, sret) = fresh entered "%sret" in
@@ -11552,9 +11552,13 @@ module Cinch.RuntimeIr where
   -- Every class here is an immediate baked into the body, so the emission
   -- depends only on the checked program, never on a schedule.
   par-prefix :: ProgramInfo -> String
-  par-prefix info = if program-wasm32 info then "@cinch_coop_" else "@cinch_"
+  is-wasm-arch :: String -> Bool
+  is-wasm-arch arch = arch == "wasm32" || arch == "wasm64"
+  par-prefix info = if program-wasm info then "@cinch_coop_" else "@cinch_"
   program-wasm32 :: ProgramInfo -> Bool
   program-wasm32 info = info.caps.caps-arch == "wasm32"
+  program-wasm :: ProgramInfo -> Bool
+  program-wasm info = is-wasm-arch (info.caps.caps-arch)
   program-arch :: ProgramInfo -> String
   program-arch info = info.caps.caps-arch
   program-arm-aes :: ProgramInfo -> Bool
@@ -12276,7 +12280,7 @@ module Cinch.RuntimeIr where
   worker-uses-arena :: String -> Writer -> Bool
   worker-uses-arena name w =
     let info = writer-program w in
-    info.reclaim && not (program-wasm32 info) && (case hash-map-lookup name (program-arena-phases info) of Some True -> True; other -> False)
+    info.reclaim && not (program-wasm info) && (case hash-map-lookup name (program-arena-phases info) of Some True -> True; other -> False)
   ev-lookup-opening :: Nat -> List (Nat, UType) -> Option UType
   ev-lookup-opening id openings = case openings of
     [] -> None
@@ -12404,7 +12408,7 @@ module Cinch.RuntimeIr where
     None -> 0
   def-isa-mask :: ProgramInfo -> List CoreDefinition -> CoreDefinition -> Nat
   def-isa-mask info definitions d =
-    if program-wasm32 info then 0
+    if program-wasm info then 0
     else case info of
       ProgramInfo datas descriptions instances (BindingIndex callable (ForeignBindings names symbols pointers isa-masks) hints defs borrows) versions provider exposed effects tail-groups reclaim wasm32 families promoted source-request ->
         case hash-map-lookup (d.name) isa-masks of
@@ -12415,7 +12419,7 @@ module Cinch.RuntimeIr where
     if mask == 0 then worker-open w
     else let feats = isa-llvm-features (program-arch (writer-program w)) mask in
       if string-length feats == 0 then worker-open w
-      else if program-wasm32 (writer-program w) then cat [" \"target-features\"=\"+tail-call,", feats, "\" {"]
+      else if program-wasm (writer-program w) then cat [" \"target-features\"=\"+tail-call,", feats, "\" {"]
       else cat [" \"target-features\"=\"", feats, "\" {"]
   -- | Emit a typed wrapper + private SSA self-tail loop worker for functions with i64 or i128 parameters.
   -- When the loop reaches runtime-detectable ISA primitives, emits HW (`target-features`) and Base loop clones
@@ -14991,7 +14995,7 @@ module Cinch.RuntimeIr where
     SourceDemand actual source -> dispatch-demand definitions demand claimed
     Demand name classes -> case worker-definition name claimed of
       Some d ->
-        if display-global-name name == "Effect.Benchmark.black-box" && not (program-wasm32 (writer-program claimed)) && not (wide-code classes) then
+        if display-global-name name == "Effect.Benchmark.black-box" && not (program-wasm (writer-program claimed)) && not (wide-code classes) then
           let spec-name = specialized-name name classes in
           (line (line (line (line (line claimed (cat ["define ", worker-linkage claimed spec-name, "i64 ", symbol spec-name, "(i64 %arg0) noinline", worker-open claimed])) "entry:") "  %bb = call i64 asm sideeffect \"\", \"=r,0\"(i64 %arg0)") "  ret i64 %bb") "}")
         else worker definitions classes (runtime-source-enter d classes claimed) d
@@ -15304,21 +15308,27 @@ module Cinch.RuntimeIr where
   function-open :: Bool -> String
   function-open wasm32 = if wasm32 then " \"target-features\"=\"+tail-call\" {" else " {"
   worker-open :: Writer -> String
-  worker-open w = function-open (program-wasm32 (writer-program w))
+  worker-open w = function-open (program-wasm (writer-program w))
   declarations-counting :: Bool -> Bool -> Bool -> String
   declarations-counting wasm32 debug reclaim = declarations-counting-vp wasm32 debug reclaim True False
   declarations-counting-mt :: Bool -> Bool -> Bool -> Bool -> String
   declarations-counting-mt wasm32 debug reclaim concurrent = declarations-counting-vp wasm32 debug reclaim concurrent False
   declarations-counting-vp :: Bool -> Bool -> Bool -> Bool -> Bool -> String
-  declarations-counting-vp wasm32 debug reclaim concurrent has-vp = cat [
+  declarations-counting-vp wasm32 debug reclaim concurrent has-vp =
+    declarations-counting-vp-arch (if wasm32 then "wasm32" else "") debug reclaim concurrent has-vp
+  declarations-counting-vp-arch :: String -> Bool -> Bool -> Bool -> Bool -> String
+  declarations-counting-vp-arch arch debug reclaim concurrent has-vp =
+    let wasm = is-wasm-arch arch in
+    let ptr32 = arch == "wasm32" in
+    cat [
     "declare i64 @cinch_alloc(i64, i64) nounwind\ndeclare void @cinch_blackhole() noreturn\n",
     canonical-runtime-declarations,
-    if wasm32 then "" else "declare i64 @cinch_sched_blocking_enter()\ndeclare i64 @cinch_sched_blocking_exit()\n",
-    if wasm32 then "declare ptr @memcpy(ptr, ptr, i32) nounwind\ndeclare i32 @memcmp(ptr nocapture, ptr nocapture, i32) nounwind willreturn memory(argmem: read)\n" else "declare ptr @memcpy(ptr, ptr, i64) nounwind\ndeclare i32 @memcmp(ptr nocapture, ptr nocapture, i64) nounwind willreturn memory(argmem: read)\n",
+    if wasm then "" else "declare i64 @cinch_sched_blocking_enter()\ndeclare i64 @cinch_sched_blocking_exit()\n",
+    if ptr32 then "declare ptr @memcpy(ptr, ptr, i32) nounwind\ndeclare i32 @memcmp(ptr nocapture, ptr nocapture, i32) nounwind willreturn memory(argmem: read)\n" else "declare ptr @memcpy(ptr, ptr, i64) nounwind\ndeclare i32 @memcmp(ptr nocapture, ptr nocapture, i64) nounwind willreturn memory(argmem: read)\n",
     "declare void @cinch_reclaim_enable() nounwind\ndeclare i64 @cinch_exit_check(i64)\n",
-    if wasm32 then "" else "declare i64 @cinch_cpu_features() nounwind readonly willreturn\n",
-    if not reclaim then "" else if debug then debug-count-helpers wasm32 else count-helpers-mt-vp wasm32 concurrent has-vp,
-    if has-vp then view-force-helper wasm32 reclaim debug else "",
+    if wasm then "" else "declare i64 @cinch_cpu_features() nounwind readonly willreturn\n",
+    if not reclaim then "" else if debug then debug-count-helpers wasm else count-helpers-mt-vp wasm concurrent has-vp,
+    if has-vp then view-force-helper wasm reclaim debug else "",
     "declare i64 @cinch_int_from_nat(i64) nounwind\ndeclare i64 @cinch_bytes_copy(i64, i64, i64, i64, i64) nounwind\ndeclare i64 @cinch_bytes_data(i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_sym_intern(i64, i64) nounwind\ndeclare noundef range(i64 -1, 2) i64 @cinch_bytes_compare(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_utf8_validate(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_utf8_count_chars(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_io_write(i64)\ndeclare i64 @cinch_io_sleep(i64)\ndeclare i64 @cinch_task_poll_cancel()\ndeclare i64 @cinch_scope_open()\ndeclare i64 @cinch_scope_close(i64)\ndeclare i64 @cinch_task_spawn(i64, i64)\ndeclare i64 @cinch_task_join_all_or_cancel(i64, i64, i64, i64)\n",
     "declare i64 @cinch_array_from_list(i64, i64)\ndeclare i64 @cinch_array_replicate(i64, i64, i64)\ndeclare noundef range(i64 0, 9223372036854775807) i64 @cinch_array_len(i64) nounwind\ndeclare i64 @cinch_array_has(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_array_get(i64, i64)\ndeclare i64 @cinch_array_set(i64, i64, i64)\ndeclare i64 @cinch_array_slice(i64, i64, i64)\ndeclare i64 @cinch_array_append(i64, i64)\ndeclare i64 @cinch_array_tabulate_packed(i64, i64, i64)\ndeclare i64 @cinch_array_map_packed(i64, i64, i64)\ndeclare i64 @cinch_array_zip_with_packed(i64, i64, i64, i64)\ndeclare i64 @cinch_array_foldl_packed(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_f32(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_f64(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_i32(i64, i64, i64)\ndeclare i64 @cinch_array_map_unary_f32(i64, i64, i64)\ndeclare i64 @cinch_array_reduce_f32(i64, i64)\ndeclare i64 @cinch_array_reduce_f64(i64, i64)\ndeclare i64 @cinch_array_reduce_i32(i64, i64)\ndeclare i64 @cinch_array_reduce_u32(i64, i64)\ndeclare i64 @cinch_array_reduce_i64(i64, i64)\ndeclare i64 @cinch_array_dot_f32(i64, i64, i64)\ndeclare i64 @cinch_array_dot_f64(i64, i64, i64)\ndeclare i64 @cinch_array_dot_i32(i64, i64)\ndeclare i64 @cinch_array_strided_dot_f32(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_fused_map_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_row_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_row_reduce_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_scan_i32(i64, i64, i64)\ndeclare i64 @cinch_array_scan_u32(i64, i64, i64)\ndeclare i64 @cinch_array_filter_i32_gt(i64, i64)\ndeclare i64 @cinch_array_filter_packed(i64, i64)\ndeclare i64 @cinch_array_gather_f32(i64, i64, i64)\ndeclare i64 @cinch_array_gather_i32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_unique_u32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_combine_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_histogram_u8(i64, i64)\ndeclare i64 @cinch_array_histogram_u32(i64, i64)\ndeclare i64 @cinch_array_histogram_batch_u8(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_u8(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_f32(i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_segmented_reduce_f32(i64, i64, i64)\ndeclare i64 @cinch_array_spmv_csr_f32(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_pack_strided_1d(i64, i64, i64, i64)\ndeclare i64 @cinch_array_pack_strided_2d(i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_set_exec_mode(i64)\ndeclare i64 @cinch_array_last_report_bytes()\ndeclare i64 @cinch_array_fill_f32(i64, i64)\ndeclare i64 @cinch_array_fill_f64(i64, i64)\ndeclare i64 @cinch_array_scale_f64(i64, i64)\ndeclare i64 @cinch_array_row_broadcast_f32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_add_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_adjoint_f32(i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_open(i64)\ndeclare i64 @cinch_device_close(i64)\ndeclare i64 @cinch_device_reset_telemetry(i64)\ndeclare i64 @cinch_device_upload_array(i64, i64)\ndeclare i64 @cinch_device_download_array(i64, i64, i64)\ndeclare i64 @cinch_device_buffer_free(i64)\ndeclare i64 @cinch_device_buffer_bytes(i64)\ndeclare i64 @cinch_device_dot_f32_bits(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_scan_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_device_filter_i32_gt_handle(i64, i64, i64, i64)\ndeclare i64 @cinch_device_row_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_device_stencil_histogram_u8_arr(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_stencil2d_f32_arr(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_spmv_csr_f32(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_report_bytes(i64)\ndeclare i64 @cinch_tensor_reshape(i64, i64)\ndeclare i64 @cinch_tensor_shape(i64)\ndeclare i64 @cinch_tensor_data(i64)\ndeclare i64 @cinch_tensor_index(i64, i64)\ndeclare i64 @cinch_tensor_get(i64, i64)\ndeclare i64 @cinch_tensor_set(i64, i64, i64)\ndeclare i64 @cinch_columnar_column(i64)\ndeclare i64 @cinch_columnar_zip(i64, i64, i64)\ndeclare i64 @cinch_columnar_rows(i64)\ndeclare i64 @cinch_columnar_columns(i64)\ndeclare i64 @cinch_columnar_get(i64, i64)\ndeclare i64 @cinch_columnar_child(i64, i64)\ndeclare i64 @cinch_columnar_array(i64)\n",
     "declare i64 @cinch_text_f64_to_decimal(double)\ndeclare double @cinch_text_f64_from_decimal(i64)\ndeclare i64 @cinch_text_nat_to_decimal(i64)\ndeclare i64 @cinch_text_int_to_decimal(i64)\n",
@@ -16202,7 +16212,7 @@ module Cinch.RuntimeIr where
         Ok _ -> Err [Diagnostic "bootstrap.runtime-ir" (Span 0 0 1 1) "actual emitter did not preserve its source event transport"]
   emit-runtime-library-artifact-for-caps-with-source :: Option SourceEmissionRequest -> CompileTuning -> String -> TargetCaps -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> List (String, List Nat, String) -> Result (List Diagnostic) (String, Json, Json, Option SourceEmission)
   emit-runtime-library-artifact-for-caps-with-source source-request tuning header caps artifact inlining checked provider roots =
-    let wasm32 = caps.caps-arch == "wasm32" in
+    let wasm = is-wasm-arch (caps.caps-arch) in
     let typed = checked.elaboration in
     let definitions = elaboration-core typed <> library-intrinsic-definitions (elaboration-bindings typed) <> instance-definitions (elaboration-instances typed) in
     let selected = library-selected-roots roots in
@@ -16214,7 +16224,7 @@ module Cinch.RuntimeIr where
         Writer next globals code [] layouts context blk ->
           let facts = if artifact then JObjEnd else library-object-facts (Writer next globals (sb-new ()) [] layouts context blk) in
           let has-vp = program-uses-view-proxies definitions in
-          let ir = assemble-ir-module header (declarations-counting-vp wasm32 False True True has-vp) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm32 "internal ") code "" in
+          let ir = assemble-ir-module header (declarations-counting-vp-arch (caps.caps-arch) False True True has-vp) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm "internal ") code "" in
           let emission = case (source-request, globals.source-trace) of
                 (Some request, Some trace) -> Some (source-emission-finish request trace ir)
                 other -> None in
@@ -16263,11 +16273,11 @@ module Cinch.RuntimeIr where
       Ok (ir, next-cache, emitted, reused, emission) -> Ok (ir, next-cache, emitted, reused)
   finish-runtime-program-with-source :: String -> Bool -> Bool -> ProgramInfo -> List CoreDefinition -> List (String, ForeignPlan) -> Writer -> UnitIrCache -> Nat -> Nat -> String -> Result (List Diagnostic) (String, UnitIrCache, Nat, Nat, Option SourceEmission)
   finish-runtime-program-with-source header debug concurrent info definitions exports writer next-cache emitted-n reused-n suffix =
-    let wasm32 = (info.caps).caps-arch == "wasm32" in
+    let wasm = is-wasm-arch ((info.caps).caps-arch) in
     case workers definitions (foreign-export-bridges exports writer) of
       Writer next globals code [] layouts context blk ->
         let has-vp = program-uses-view-proxies definitions in
-        let ir = assemble-ir-module header (declarations-counting-vp wasm32 debug (info.reclaim) concurrent has-vp) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm32 "") code suffix in
+        let ir = assemble-ir-module header (declarations-counting-vp-arch ((info.caps).caps-arch) debug (info.reclaim) concurrent has-vp) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm "") code suffix in
         let emission = case (info.source-emission, globals.source-trace) of
               (Some request, Some trace) -> Some (source-emission-finish request trace ir)
               other -> None in
@@ -16275,7 +16285,7 @@ module Cinch.RuntimeIr where
       Writer next globals code errors layouts context blk -> Err errors
   emit-runtime-program-for-caps-cached-with-source :: Option SourceEmissionRequest -> CompileTuning -> String -> TargetCaps -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> UnitIrCache -> HashMap String Nat -> Result (List Diagnostic) (String, UnitIrCache, Nat, Nat, Option SourceEmission)
   emit-runtime-program-for-caps-cached-with-source source-request tuning header caps inlining debug reclaim checked provider cache dirty-names =
-    let wasm32 = caps.caps-arch == "wasm32" in
+    let wasm = is-wasm-arch (caps.caps-arch) in
     let typed = checked.elaboration in
     let inst-defs = instance-definitions (elaboration-instances typed) in
     let raw-definitions = elaboration-core typed <> inst-defs in
@@ -16302,7 +16312,7 @@ module Cinch.RuntimeIr where
           case settled-workers-with-plan-cached tuning plan definitions (((name, []) : hook-roots) <> roots) info cache dirty-names of
             (settled, next-cache, emitted-n, reused-n) ->
               let ready = case constructor name info of Some found -> workers definitions (demand-worker name [] settled); None -> settled in
-              finish-runtime-program-with-source header debug concurrent info definitions exports (runtime-source-entry d mode ready) next-cache emitted-n reused-n (entry-with-alloc wasm32 name mode reclaim alloc-init is-pool)
+              finish-runtime-program-with-source header debug concurrent info definitions exports (runtime-source-entry d mode ready) next-cache emitted-n reused-n (entry-with-alloc wasm name mode reclaim alloc-init is-pool)
 
   -- ------------------------------------------------------------------
   -- Test pragmas: boundary enforcement, discovery, and single-binary
@@ -16803,7 +16813,7 @@ module Cinch.RuntimeIr where
       Ok tests ->
         let header = target-ir-header profile in
         let caps = target-caps-of-profile profile in
-        let wasm32 = caps.caps-arch == "wasm32" in
+        let wasm = is-wasm-arch (caps.caps-arch) in
         let typed = checked.elaboration in
         let inst-defs = instance-definitions (elaboration-instances typed) in
         let raw-definitions = elaboration-core typed <> inst-defs in
@@ -16821,7 +16831,7 @@ module Cinch.RuntimeIr where
           (settled, _, _, _) ->
             case settled of
               Writer next globals code [] layouts context blk ->
-                Ok (assemble-ir-module header (declarations-counting-vp wasm32 debug reclaim concurrent has-vp) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm32 "") code (test-harness-entry wasm32 tests reclaim), tests)
+                Ok (assemble-ir-module header (declarations-counting-vp-arch (caps.caps-arch) debug reclaim concurrent has-vp) (par-preamble info definitions) (render-globals globals) (apply-entry-with-linkage wasm "") code (test-harness-entry wasm tests reclaim), tests)
               Writer next globals code errors layouts context blk -> Err errors
 
   -- ------------------------------------------------------------------
@@ -17473,7 +17483,7 @@ module Cinch.RuntimeIr where
       Ok benches ->
         let header = target-ir-header profile in
         let caps = target-caps-of-profile profile in
-        let wasm32 = caps.caps-arch == "wasm32" in
+        let wasm = is-wasm-arch (caps.caps-arch) in
         let typed = checked.elaboration in
         let inst-defs = instance-definitions (elaboration-instances typed) in
         let raw-definitions = elaboration-core typed <> inst-defs in
@@ -17493,7 +17503,7 @@ module Cinch.RuntimeIr where
               Writer next globals code [] layouts context blk ->
                 let rendered-globals = render-globals globals in
                 let need-clock-decl = not (string-contains "@cinch_clock_monotonic_ns(" rendered-globals) in
-                Ok (assemble-ir-module header (declarations-counting-vp wasm32 debug reclaim concurrent has-vp) (par-preamble info definitions) rendered-globals (apply-entry-with-linkage wasm32 "") code (bench-harness-entry wasm32 need-clock-decl benches definitions reclaim), benches)
+                Ok (assemble-ir-module header (declarations-counting-vp-arch (caps.caps-arch) debug reclaim concurrent has-vp) (par-preamble info definitions) rendered-globals (apply-entry-with-linkage wasm "") code (bench-harness-entry wasm need-clock-decl benches definitions reclaim), benches)
               Writer next globals code errors layouts context blk -> Err errors
 
   -- This extracts only the exact residual LLVM identifier emitted on this
