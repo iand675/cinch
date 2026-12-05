@@ -5796,6 +5796,19 @@ module Cinch.PartialEval where
         (st1, sid1, v1) -> case lss-eval-list ctx env gdicts st1 sid1 rest of
           (st2, sid2, vs) -> (st2, sid2, v1 : vs)
 
+  lss-ty-has-arrow :: UType -> Bool
+  lss-ty-has-arrow ty = case ty of
+    UFun _ _ -> True
+    UFunEff _ _ _ -> True
+    UPi _ _ _ _ _ -> True
+    UApp a b -> lss-ty-has-arrow a || lss-ty-has-arrow b
+    other -> False
+
+  lss-tys-have-arrow :: List UType -> Bool
+  lss-tys-have-arrow xs = case xs of
+    [] -> False
+    t : rest -> lss-ty-has-arrow t || lss-tys-have-arrow rest
+
   lss-eval :: LssCtx -> HashMap Nat LssVal -> HashMap String LssDictSet -> LssState -> Nat -> CoreTerm -> (LssState, Nat, LssVal)
   lss-eval ctx env gdicts st sid term = case term of
     CLocal _ _ id _ [] ->
@@ -5827,9 +5840,13 @@ module Cinch.PartialEval where
         None ->
           if string-starts-with "cinch.prim." gname || string-starts-with "cinch.runtime." gname then (st, sid, lss-bot)
           else (st, sid, lss-top)
-    CUse _ _ cname "constructor" _ ->
+    CUse _ ty cname "constructor" actuals ->
       case hash-map-lookup cname (ctx.ctors) of
-        Some 0 -> (st, sid, lss-bot)
+        Some 0 ->
+          if lss-ty-has-arrow ty || lss-tys-have-arrow actuals then
+            let st1 = lss-record-ctor sid cname [] st in
+            (st1, sid + 1, LssVal (LssLamKnown []) (LssCtorKnown [sid]) (LssDictKnown []))
+          else (st, sid, lss-bot)
         other -> (st, sid, lss-top)
     CUse _ _ dname "dictionary" [] -> (st, sid, lss-eval-dict-use ctx gdicts dname)
     CUse _ _ _ _ _ -> (st, sid, lss-top)
@@ -6357,9 +6374,16 @@ module Cinch.PartialEval where
               if string-starts-with "cinch.prim." gname || string-starts-with "cinch.runtime." gname then lss-bot
               else lss-top in
       (term, v, nid, sid, lss-no-rw)
-    CUse _ _ cname "constructor" _ ->
-      let v = case hash-map-lookup cname (ctx.ctors) of Some 0 -> lss-bot; other -> lss-top in
-      (term, v, nid, sid, lss-no-rw)
+    CUse _ ty cname "constructor" actuals ->
+      case hash-map-lookup cname (ctx.ctors) of
+        Some 0 ->
+          if lss-ty-has-arrow ty || lss-tys-have-arrow actuals then
+            let v = case hash-map-lookup sid (st.ctor-tag) of
+                  Some _ -> LssVal (LssLamKnown []) (LssCtorKnown [sid]) (LssDictKnown [])
+                  None -> lss-bot in
+            (term, v, nid, sid + 1, lss-no-rw)
+          else (term, lss-bot, nid, sid, lss-no-rw)
+        other -> (term, lss-top, nid, sid, lss-no-rw)
     CUse _ _ dname "dictionary" [] ->
       (term, lss-eval-dict-use ctx gdicts dname, nid, sid, lss-no-rw)
     CUse _ _ _ _ _ -> (term, lss-top, nid, sid, lss-no-rw)
@@ -8490,13 +8514,32 @@ module Cinch.PartialEval where
     LssWebObj :: String -> UType -> LssWebTargetPlan
     LssWebCtor :: String -> UType -> String -> Nat -> List UType -> List LssSlotPlan -> Option (String, UType) -> List (String, String, Nat, List UType) -> Bool -> LssWebTargetPlan
 
+  record LssCtorUnboxSite where
+    cus-new-ctor :: String
+    cus-new-ty :: UType
+    cus-new-actuals :: List UType
+
+  record LssContainerPlan where
+    cp-sids :: HashMap Nat Nat
+    cp-poly :: HashMap String (List (Nat, UType))
+    cp-mono-data :: HashMap String String
+    cp-mono-ctors :: HashMap String String
+    cp-mono-slots :: HashMap String (HashMap Nat Nat)
+    cp-new-datas :: List CoreData
+
   record LssUnboxMaps where
     um-lets :: HashMap String UType
     um-params :: HashMap String UType
     um-schemes :: HashMap String UType
+    um-ctor-rewrites :: HashMap Nat LssCtorUnboxSite
+    um-sid-plans :: HashMap Nat (UType, LssContainerPlan)
+    um-claimed-sids :: HashMap Nat Nat
+
+  lss-empty-container-plan :: LssContainerPlan
+  lss-empty-container-plan = LssContainerPlan hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty []
 
   lss-empty-unbox-maps :: LssUnboxMaps
-  lss-empty-unbox-maps = LssUnboxMaps hash-map-empty hash-map-empty hash-map-empty
+  lss-empty-unbox-maps = LssUnboxMaps hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty
 
   record LssWebGraph where
     wg-keys :: List String
@@ -8701,6 +8744,11 @@ module Cinch.PartialEval where
   lss-eval-ro ctx st env gdicts term =
     case lss-rw-term ctx st env gdicts hash-map-empty hash-map-empty False 0 0 term of
       (_, v, _, _, _) -> v
+
+  lss-eval-ro-at :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> Nat -> CoreTerm -> (LssVal, Nat)
+  lss-eval-ro-at ctx st env gdicts sid term =
+    case lss-rw-term ctx st env gdicts hash-map-empty hash-map-empty False 0 sid term of
+      (_, v, _, sid1, _) -> (v, sid1)
 
   lss-eval-ro-list :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> List CoreTerm -> List LssVal
   lss-eval-ro-list ctx st env gdicts xs = case xs of
@@ -9487,6 +9535,434 @@ module Cinch.PartialEval where
           else acc) in
       lss-collect-closure-target-set wg rest next
 
+  record LssCtorOwner where
+    co-data :: CoreData
+    co-ctor :: CoreConstructor
+    co-tag :: Nat
+
+  lss-index-data-ctor-owners :: CoreData -> Nat -> List CoreConstructor -> HashMap String LssCtorOwner -> HashMap String LssCtorOwner
+  lss-index-data-ctor-owners dd tag ctors acc = case ctors of
+    [] -> acc
+    c : rest ->
+      let next = hash-map-insert (c.constructor-name) (LssCtorOwner dd c tag) acc in
+      lss-index-data-ctor-owners dd (tag + 1) rest next
+
+  pe-in-nat-set :: Nat -> HashMap Nat Nat -> Bool
+  pe-in-nat-set k s = case hash-map-lookup k s of Some _ -> True; None -> False
+
+  lss-index-ctor-owners :: List CoreData -> HashMap String LssCtorOwner -> HashMap String LssCtorOwner
+  lss-index-ctor-owners datas acc = case datas of
+    [] -> acc
+    dd : rest -> lss-index-ctor-owners rest (lss-index-data-ctor-owners dd 0 (core-data-constructors dd) acc)
+
+  lss-sids-intersect :: HashMap Nat Nat -> List Nat -> Bool
+  lss-sids-intersect sid-map sids = case sids of
+    [] -> False
+    sid : rest -> pe-in-nat-set sid sid-map || lss-sids-intersect sid-map rest
+
+  lss-sids-subset :: HashMap Nat Nat -> List Nat -> Bool
+  lss-sids-subset sid-map sids = case sids of
+    [] -> True
+    sid : rest -> pe-in-nat-set sid sid-map && lss-sids-subset sid-map rest
+
+  lss-val-ctor-intersects :: HashMap Nat Nat -> LssVal -> Bool
+  lss-val-ctor-intersects sid-map v = case v.ctors of
+    LssCtorKnown sids -> lss-sids-intersect sid-map sids
+    LssCtorTop -> False
+
+  lss-val-ctor-subset :: HashMap Nat Nat -> LssVal -> Bool
+  lss-val-ctor-subset sid-map v = case v.ctors of
+    LssCtorKnown sids -> lss-sids-subset sid-map sids
+    LssCtorTop -> False
+
+  lss-vals-ctor-intersect :: HashMap Nat Nat -> List LssVal -> Bool
+  lss-vals-ctor-intersect sid-map xs = case xs of
+    [] -> False
+    v : rest -> lss-val-ctor-intersects sid-map v || lss-vals-ctor-intersect sid-map rest
+
+  lss-terms-ctor-intersect :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap Nat Nat -> List CoreTerm -> Bool
+  lss-terms-ctor-intersect ctx st env gdicts sid-map xs = case xs of
+    [] -> False
+    t : rest -> lss-val-ctor-intersects sid-map (lss-eval-ro ctx st env gdicts t) || lss-terms-ctor-intersect ctx st env gdicts sid-map rest
+
+  lss-split-uapp-rev :: UType -> List UType -> (UType, List UType)
+  lss-split-uapp-rev ty acc = case ty of
+    UApp f a -> lss-split-uapp-rev f (a : acc)
+    other -> (ty, acc)
+
+  lss-rebuild-uapp :: UType -> List UType -> UType
+  lss-rebuild-uapp head args = case args of
+    [] -> head
+    a : rest -> lss-rebuild-uapp (UApp head a) rest
+
+  lss-assoc-nat-utype :: Nat -> List (Nat, UType) -> Option UType
+  lss-assoc-nat-utype idx xs = case xs of
+    [] -> None
+    (k, t) : rest -> if idx == k then Some t else lss-assoc-nat-utype idx rest
+
+  lss-has-nat-utype :: Nat -> List (Nat, UType) -> Bool
+  lss-has-nat-utype idx xs = case lss-assoc-nat-utype idx xs of
+    Some _ -> True
+    None -> False
+
+  lss-replace-type-args :: Nat -> List UType -> List (Nat, UType) -> LssContainerPlan -> UType -> List UType
+  lss-replace-type-args idx args reps cplan adt-ty = case args of
+    [] -> []
+    a : rest ->
+      let a1 = case lss-assoc-nat-utype idx reps of
+            Some rep-ty -> rep-ty
+            None -> lss-rewrite-container-ty cplan adt-ty a in
+      a1 : lss-replace-type-args (idx + 1) rest reps cplan adt-ty
+
+  lss-rewrite-container-ty :: LssContainerPlan -> UType -> UType -> UType
+  lss-rewrite-container-ty cplan adt-ty ty = case ty of
+    UApp _ _ ->
+      (case lss-split-uapp-rev ty [] of
+        (UCon dname dk, targs) ->
+          (case hash-map-lookup dname (cplan.cp-poly) of
+            Some reps -> lss-rebuild-uapp (UCon dname dk) (lss-replace-type-args 0 targs reps cplan adt-ty)
+            None ->
+              let targs1 = map (lss-rewrite-container-ty cplan adt-ty) targs in
+              lss-rebuild-uapp (UCon dname dk) targs1)
+        (h, targs) ->
+          let h1 = lss-rewrite-container-ty cplan adt-ty h in
+          let targs1 = map (lss-rewrite-container-ty cplan adt-ty) targs in
+          lss-rebuild-uapp h1 targs1)
+    UCon dname dk ->
+      (case hash-map-lookup dname (cplan.cp-mono-data) of
+        Some new-dname -> UCon new-dname dk
+        None -> ty)
+    UFun a b -> UFun (lss-rewrite-container-ty cplan adt-ty a) (lss-rewrite-container-ty cplan adt-ty b)
+    UFunEff a row b -> UFunEff (lss-rewrite-container-ty cplan adt-ty a) row (lss-rewrite-container-ty cplan adt-ty b)
+    URefine id ref carrier prop -> URefine id ref (lss-rewrite-container-ty cplan adt-ty carrier) prop
+    URequire pred body -> URequire pred (lss-rewrite-container-ty cplan adt-ty body)
+    UTuple fs -> UTuple (lss-rewrite-container-ty cplan adt-ty fs)
+    UArg a rest -> UArg (lss-rewrite-container-ty cplan adt-ty a) (lss-rewrite-container-ty cplan adt-ty rest)
+    other -> ty
+
+  lss-subst-bound-ty :: List (Nat, UType) -> UType -> UType
+  lss-subst-bound-ty subs ty = case ty of
+    UBound id _ _ ->
+      (case lss-assoc-nat-utype id subs of
+        Some rep -> rep
+        None -> ty)
+    UApp f a -> UApp (lss-subst-bound-ty subs f) (lss-subst-bound-ty subs a)
+    UFun a b -> UFun (lss-subst-bound-ty subs a) (lss-subst-bound-ty subs b)
+    UFunEff a row b -> UFunEff (lss-subst-bound-ty subs a) row (lss-subst-bound-ty subs b)
+    URefine id ref c p -> URefine id ref (lss-subst-bound-ty subs c) p
+    URequire p b -> URequire p (lss-subst-bound-ty subs b)
+    UTuple fs -> UTuple (lss-subst-bound-ty subs fs)
+    UArg a rest -> UArg (lss-subst-bound-ty subs a) (lss-subst-bound-ty subs rest)
+    other -> ty
+
+  lss-zip-quant-subs :: List Quant -> List UType -> List (Nat, UType)
+  lss-zip-quant-subs qs actuals = case (qs, actuals) of
+    (q : qrest, t : trest) -> (q.id, t) : lss-zip-quant-subs qrest trest
+    other -> []
+
+  lss-find-quant-idx :: Nat -> List Quant -> Nat -> Option Nat
+  lss-find-quant-idx qid qs idx = case qs of
+    [] -> None
+    q : rest -> if q.id == qid then Some idx else lss-find-quant-idx qid rest (idx + 1)
+
+  lss-utype-mentions-bound :: List Quant -> List (Nat, UType) -> UType -> Bool
+  lss-utype-mentions-bound qs reps ty = case ty of
+    UBound id _ _ ->
+      (case lss-find-quant-idx id qs 0 of
+        Some idx -> lss-has-nat-utype idx reps
+        None -> False)
+    UApp f a -> lss-utype-mentions-bound qs reps f || lss-utype-mentions-bound qs reps a
+    UFun a b -> lss-utype-mentions-bound qs reps a || lss-utype-mentions-bound qs reps b
+    UFunEff a _ b -> lss-utype-mentions-bound qs reps a || lss-utype-mentions-bound qs reps b
+    URefine _ _ c _ -> lss-utype-mentions-bound qs reps c
+    URequire _ b -> lss-utype-mentions-bound qs reps b
+    other -> False
+
+  lss-container-layout-ok :: DataLayout -> Bool
+  lss-container-layout-ok lay = case lay of
+    UniformData -> True
+    PolyNicheData _ _ -> True
+    other -> False
+
+  lss-insert-nat-set :: List Nat -> HashMap Nat Nat -> HashMap Nat Nat
+  lss-insert-nat-set xs acc = case xs of
+    [] -> acc
+    k : rest -> lss-insert-nat-set rest (hash-map-insert k 1 acc)
+
+  lss-add-poly-rep :: String -> Nat -> UType -> HashMap String (List (Nat, UType)) -> HashMap String (List (Nat, UType))
+  lss-add-poly-rep dname idx adt-ty poly-map =
+    let prev = case hash-map-lookup dname poly-map of Some xs -> xs; None -> [] in
+    if lss-has-nat-utype idx prev then poly-map
+    else hash-map-insert dname ((idx, adt-ty) : prev) poly-map
+
+  lss-seed-poly-fields :: CoreData -> CoreConstructor -> List UType -> List LssVal -> HashMap String Bool -> UType -> HashMap String (List (Nat, UType)) -> Option (HashMap String (List (Nat, UType)))
+  lss-seed-poly-fields dd cc ftys fvals comp-map adt-ty poly-map =
+    let qs = scheme-params (cc.constructor-scheme) in
+    if list-length qs /= list-length (core-data-params dd) then None
+    else lss-seed-poly-fields-go (core-data-name dd) qs ftys fvals comp-map adt-ty poly-map
+
+  lss-seed-poly-fields-go :: String -> List Quant -> List UType -> List LssVal -> HashMap String Bool -> UType -> HashMap String (List (Nat, UType)) -> Option (HashMap String (List (Nat, UType)))
+  lss-seed-poly-fields-go dname qs ftys fvals comp-map adt-ty poly-map = case (ftys, fvals) of
+    ([], []) -> Some poly-map
+    (fty : trest, fv : vrest) ->
+      if lss-val-intersects comp-map fv then
+        (if not (lss-val-subset comp-map fv) then None
+        else case pe-base fty of
+          UBound qid _ _ ->
+            (case lss-find-quant-idx qid qs 0 of
+              Some pidx ->
+                let next = lss-add-poly-rep dname pidx adt-ty poly-map in
+                lss-seed-poly-fields-go dname qs trest vrest comp-map adt-ty next
+              None -> None)
+          other -> None)
+      else lss-seed-poly-fields-go dname qs trest vrest comp-map adt-ty poly-map
+    other -> None
+
+  lss-add-mono-slot :: String -> Nat -> HashMap String (HashMap Nat Nat) -> HashMap String (HashMap Nat Nat)
+  lss-add-mono-slot cname slot slots-map =
+    let prev = case hash-map-lookup cname slots-map of Some m -> m; None -> hash-map-empty in
+    hash-map-insert cname (hash-map-insert slot 1 prev) slots-map
+
+  lss-seed-mono-fields :: String -> Nat -> List LssVal -> HashMap String Bool -> HashMap String (HashMap Nat Nat) -> Option (HashMap String (HashMap Nat Nat))
+  lss-seed-mono-fields cname idx fvals comp-map slots-map = case fvals of
+    [] -> Some slots-map
+    fv : rest ->
+      if lss-val-intersects comp-map fv then
+        (if not (lss-val-subset comp-map fv) then None
+        else lss-seed-mono-fields cname (idx + 1) rest comp-map (lss-add-mono-slot cname idx slots-map))
+      else lss-seed-mono-fields cname (idx + 1) rest comp-map slots-map
+
+  lss-seed-container-sites :: LssState -> HashMap String LssCtorOwner -> HashMap String Bool -> HashMap Nat Nat -> HashMap String Bool -> UType -> Nat -> Nat -> HashMap Nat Nat -> HashMap String (List (Nat, UType)) -> HashMap String Bool -> HashMap String (HashMap Nat Nat) -> Option (HashMap Nat Nat, HashMap String (List (Nat, UType)), HashMap String Bool, HashMap String (HashMap Nat Nat))
+  lss-seed-container-sites st ctor-owners comp-map claimed-sids flattened-ctors adt-ty idx limit sids poly-map mono-dnames mono-slots =
+    if idx >= limit then Some (sids, poly-map, mono-dnames, mono-slots)
+    else case hash-map-lookup idx (st.ctor-fields) of
+      None -> lss-seed-container-sites st ctor-owners comp-map claimed-sids flattened-ctors adt-ty (idx + 1) limit sids poly-map mono-dnames mono-slots
+      Some fvals ->
+        if not (lss-vals-intersect comp-map fvals) then
+          lss-seed-container-sites st ctor-owners comp-map claimed-sids flattened-ctors adt-ty (idx + 1) limit sids poly-map mono-dnames mono-slots
+        else case hash-map-lookup idx (st.escaped-sites) of
+          Some _ -> None
+          None -> if pe-in-nat-set idx claimed-sids then None
+            else case hash-map-lookup idx (st.ctor-tag) of
+              None -> None
+              Some cname ->
+                if cname == "#tuple" || pe-in-string-set cname flattened-ctors then None
+                else case hash-map-lookup cname ctor-owners of
+                  None -> None
+                  Some (LssCtorOwner dd cc _) ->
+                    let dname = core-data-name dd in
+                    let lay-ok = lss-container-layout-ok (core-data-layout dd) in
+                    if string-starts-with "#Defunc$" dname || not lay-ok then None
+                    else
+                      let sids1 = hash-map-insert idx 1 sids in
+                      (case core-data-params dd of
+                        [] ->
+                          (case core-data-layout dd of
+                            UniformData ->
+                              (case lss-seed-mono-fields cname 0 fvals comp-map mono-slots of
+                                Some ms1 ->
+                                  lss-seed-container-sites st ctor-owners comp-map claimed-sids flattened-ctors adt-ty (idx + 1) limit sids1 poly-map (hash-map-insert dname True mono-dnames) ms1
+                                None -> None)
+                            other -> None)
+                        qs ->
+                          (case lss-seed-poly-fields dd cc (core-constructor-fields cc) fvals comp-map adt-ty poly-map of
+                            Some pm1 -> lss-seed-container-sites st ctor-owners comp-map claimed-sids flattened-ctors adt-ty (idx + 1) limit sids1 pm1 mono-dnames mono-slots
+                            None -> None))
+
+  lss-check-site-expected-slots :: LssState -> HashMap String LssCtorOwner -> HashMap String Bool -> HashMap String (List (Nat, UType)) -> HashMap String (HashMap Nat Nat) -> Nat -> String -> Option String
+  lss-check-site-expected-slots st ctor-owners comp-map poly-map mono-slots sid expect-dname =
+    case hash-map-lookup sid (st.ctor-tag) of
+      None -> None
+      Some cname ->
+        if cname == "#tuple" then None
+        else case hash-map-lookup cname ctor-owners of
+          None -> None
+          Some (LssCtorOwner dd cc _) ->
+            let dname = core-data-name dd in
+            if expect-dname /= "" && dname /= expect-dname then None
+            else
+              let fvals = case hash-map-lookup sid (st.ctor-fields) of Some vs -> vs; None -> [] in
+              let ok = (case core-data-params dd of
+                    [] ->
+                      let slot-map = case hash-map-lookup cname mono-slots of Some m -> m; None -> hash-map-empty in
+                      lss-check-mono-site-fields slot-map comp-map 0 fvals
+                    qs ->
+                      let cqs = scheme-params (cc.constructor-scheme) in
+                      let reps = case hash-map-lookup dname poly-map of Some xs -> xs; None -> [] in
+                      list-length cqs == list-length qs && lss-check-poly-site-fields cqs reps comp-map (core-constructor-fields cc) fvals) in
+              if ok then Some dname else None
+
+  lss-check-mono-site-fields :: HashMap Nat Nat -> HashMap String Bool -> Nat -> List LssVal -> Bool
+  lss-check-mono-site-fields slot-map comp-map idx fvals = case fvals of
+    [] -> True
+    fv : rest ->
+      let must-have = pe-in-nat-set idx slot-map in
+      let ok = if must-have then lss-val-intersects comp-map fv && lss-val-subset comp-map fv else True in
+      ok && lss-check-mono-site-fields slot-map comp-map (idx + 1) rest
+
+  lss-check-poly-site-fields :: List Quant -> List (Nat, UType) -> HashMap String Bool -> List UType -> List LssVal -> Bool
+  lss-check-poly-site-fields qs reps comp-map ftys fvals = case (ftys, fvals) of
+    ([], []) -> True
+    (fty : trest, fv : vrest) ->
+      let direct-param = case pe-base fty of
+            UBound qid _ _ ->
+              (case lss-find-quant-idx qid qs 0 of
+                Some pidx -> lss-has-nat-utype pidx reps
+                None -> False)
+            other -> False in
+      let ok = if direct-param then lss-val-intersects comp-map fv && lss-val-subset comp-map fv else True in
+      ok && lss-check-poly-site-fields qs reps comp-map trest vrest
+    other -> False
+
+  lss-find-intersecting-dname :: HashMap Nat Nat -> HashMap Nat String -> List Nat -> Option String
+  lss-find-intersecting-dname sids sid-dnames xs = case xs of
+    [] -> None
+    sid : rest ->
+      if pe-in-nat-set sid sids then hash-map-lookup sid sid-dnames
+      else lss-find-intersecting-dname sids sid-dnames rest
+
+  lss-close-cset-sids :: LssState -> HashMap String LssCtorOwner -> HashMap String Bool -> HashMap Nat Nat -> HashMap String Bool -> HashMap String (List (Nat, UType)) -> HashMap String (HashMap Nat Nat) -> String -> List Nat -> HashMap Nat Nat -> HashMap Nat String -> Bool -> Option (HashMap Nat Nat, HashMap Nat String, Bool)
+  lss-close-cset-sids st ctor-owners comp-map claimed-sids flattened-ctors poly-map mono-slots expect-dname xs sids sid-dnames changed = case xs of
+    [] -> Some (sids, sid-dnames, changed)
+    sid : rest ->
+      case hash-map-lookup sid (st.escaped-sites) of
+        Some _ -> None
+        None -> if pe-in-nat-set sid claimed-sids then None
+          else case lss-check-site-expected-slots st ctor-owners comp-map poly-map mono-slots sid expect-dname of
+            None -> None
+            Some dname ->
+              let is-new = not (pe-in-nat-set sid sids) in
+              let ok-flat = case hash-map-lookup sid (st.ctor-tag) of
+                    Some cn -> not (pe-in-string-set cn flattened-ctors)
+                    None -> False in
+              if not ok-flat then None
+              else
+                let sids1 = if is-new then hash-map-insert sid 1 sids else sids in
+                let sd1 = if is-new then hash-map-insert sid dname sid-dnames else sid-dnames in
+                lss-close-cset-sids st ctor-owners comp-map claimed-sids flattened-ctors poly-map mono-slots expect-dname rest sids1 sd1 (changed || is-new)
+
+  lss-close-val-list :: LssState -> HashMap String LssCtorOwner -> HashMap String Bool -> HashMap Nat Nat -> HashMap String Bool -> HashMap String (List (Nat, UType)) -> HashMap String (HashMap Nat Nat) -> List LssVal -> HashMap Nat Nat -> HashMap Nat String -> Bool -> Option (HashMap Nat Nat, HashMap Nat String, Bool)
+  lss-close-val-list st ctor-owners comp-map claimed-sids flattened-ctors poly-map mono-slots vals sids sid-dnames changed = case vals of
+    [] -> Some (sids, sid-dnames, changed)
+    v : rest ->
+      case v.ctors of
+        LssCtorKnown xs ->
+          (case lss-find-intersecting-dname sids sid-dnames xs of
+            Some dn ->
+              (case lss-close-cset-sids st ctor-owners comp-map claimed-sids flattened-ctors poly-map mono-slots dn xs sids sid-dnames changed of
+                Some (sids1, sd1, ch1) -> lss-close-val-list st ctor-owners comp-map claimed-sids flattened-ctors poly-map mono-slots rest sids1 sd1 ch1
+                None -> None)
+            None -> lss-close-val-list st ctor-owners comp-map claimed-sids flattened-ctors poly-map mono-slots rest sids sid-dnames changed)
+        LssCtorTop -> lss-close-val-list st ctor-owners comp-map claimed-sids flattened-ctors poly-map mono-slots rest sids sid-dnames changed
+
+  lss-collect-all-state-vals :: LssState -> List CoreDefinition -> Nat -> Nat -> List LssVal -> List LssVal
+  lss-collect-all-state-vals st defs sid limit acc =
+    if sid >= limit then
+      (case defs of
+        [] -> acc
+        d : rest ->
+          let pvals = case hash-map-lookup (d.name) (st.fn-params) of Some vs -> vs; None -> [] in
+          let rval = case hash-map-lookup (d.name) (st.fn-ret) of Some rv -> rv; None -> lss-bot in
+          lss-collect-all-state-vals st rest sid limit (rval : (pvals <> acc)))
+    else
+      let acc1 = case hash-map-lookup sid (st.ctor-fields) of Some fvals -> fvals <> acc; None -> acc in
+      lss-collect-all-state-vals st defs (sid + 1) limit acc1
+
+  lss-init-sid-dnames :: LssState -> HashMap String LssCtorOwner -> Nat -> Nat -> HashMap Nat Nat -> HashMap Nat String -> Option (HashMap Nat String)
+  lss-init-sid-dnames st ctor-owners idx limit sids acc =
+    if idx >= limit then Some acc
+    else if pe-in-nat-set idx sids then
+      case hash-map-lookup idx (st.ctor-tag) of
+        None -> None
+        Some cname -> case hash-map-lookup cname ctor-owners of
+          None -> None
+          Some (LssCtorOwner dd _ _) -> lss-init-sid-dnames st ctor-owners (idx + 1) limit sids (hash-map-insert idx (core-data-name dd) acc)
+    else lss-init-sid-dnames st ctor-owners (idx + 1) limit sids acc
+
+  lss-close-container-loop :: LssState -> HashMap String LssCtorOwner -> HashMap String Bool -> HashMap Nat Nat -> HashMap String Bool -> HashMap String (List (Nat, UType)) -> HashMap String (HashMap Nat Nat) -> List LssVal -> HashMap Nat Nat -> HashMap Nat String -> Option (HashMap Nat Nat, HashMap Nat String)
+  lss-close-container-loop st ctor-owners comp-map claimed-sids flattened-ctors poly-map mono-slots all-vals sids sid-dnames =
+    case lss-close-val-list st ctor-owners comp-map claimed-sids flattened-ctors poly-map mono-slots all-vals sids sid-dnames False of
+      None -> None
+      Some (sids1, sd1, ch) ->
+        if not ch then Some (sids1, sd1)
+        else lss-close-container-loop st ctor-owners comp-map claimed-sids flattened-ctors poly-map mono-slots all-vals sids1 sd1
+
+  lss-fresh-unbox-dname :: HashMap String CoreData -> HashMap String String -> Nat -> (String, Nat)
+  lss-fresh-unbox-dname data-map mono-data idx =
+    let cand = string-concat "#Defunc$u" (nat-to-string idx) in
+    case hash-map-lookup cand data-map of
+      Some _ -> lss-fresh-unbox-dname data-map mono-data (idx + 1)
+      None -> (cand, idx + 1)
+
+  lss-clone-mono-ctors :: List CoreConstructor -> HashMap String (HashMap Nat Nat) -> String -> String -> Nat -> UType -> HashMap String String -> (List CoreConstructor, HashMap String String)
+  lss-clone-mono-ctors ctors mono-slots orig-dname new-dname tag adt-ty cmap-acc = case ctors of
+    [] -> ([], cmap-acc)
+    c : rest ->
+      let cname = c.constructor-name in
+      let new-cname = string-concat new-dname (string-concat "$" (nat-to-string tag)) in
+      let slot-map = case hash-map-lookup cname mono-slots of Some m -> m; None -> hash-map-empty in
+      let old-fields = core-constructor-fields c in
+      let new-fields = lss-clone-mono-fields 0 slot-map old-fields adt-ty in
+      let new-sc = mono (lss-fun-chain new-fields (UCon new-dname KType)) in
+      let new-ctor = CoreConstructor (c.s) new-cname new-sc in
+      case lss-clone-mono-ctors rest mono-slots orig-dname new-dname (tag + 1) adt-ty (hash-map-insert cname new-cname cmap-acc) of
+        (more-cs, more-map) -> (new-ctor : more-cs, more-map)
+
+  lss-clone-mono-fields :: Nat -> HashMap Nat Nat -> List UType -> UType -> List UType
+  lss-clone-mono-fields idx slot-map fs adt-ty = case fs of
+    [] -> []
+    f : rest ->
+      let f1 = if pe-in-nat-set idx slot-map then adt-ty else f in
+      f1 : lss-clone-mono-fields (idx + 1) slot-map rest adt-ty
+
+  lss-build-mono-clones :: List CoreData -> HashMap String Bool -> HashMap String (HashMap Nat Nat) -> HashMap String CoreData -> Nat -> UType -> (HashMap String String, HashMap String String, List CoreData)
+  lss-build-mono-clones datas mono-dnames mono-slots data-map next-idx adt-ty = case datas of
+    [] -> (hash-map-empty, hash-map-empty, [])
+    dd : rest ->
+      let dname = core-data-name dd in
+      if pe-in-string-set dname mono-dnames then
+        case lss-fresh-unbox-dname data-map hash-map-empty next-idx of
+          (new-dname, next-idx1) ->
+            let new-dd = MkCoreData (pe-span) new-dname (core-data-kind dd) [] [] in
+            case lss-build-mono-clones rest mono-dnames mono-slots (hash-map-insert new-dname new-dd data-map) next-idx1 adt-ty of
+              (dmap-more, cmap-more, dlist-more) ->
+                case lss-clone-mono-ctors (core-data-constructors dd) mono-slots dname new-dname 0 adt-ty cmap-more of
+                  (new-ctors, cmap-out) ->
+                    let built-dd = MkCoreData (pe-span) new-dname (core-data-kind dd) [] new-ctors in
+                    (hash-map-insert dname new-dname dmap-more, cmap-out, built-dd : dlist-more)
+      else lss-build-mono-clones rest mono-dnames mono-slots data-map next-idx adt-ty
+
+  lss-record-sid-plans :: List Nat -> UType -> LssContainerPlan -> HashMap Nat (UType, LssContainerPlan) -> HashMap Nat (UType, LssContainerPlan)
+  lss-record-sid-plans keys adt-ty cplan acc = case keys of
+    [] -> acc
+    k : rest -> lss-record-sid-plans rest adt-ty cplan (hash-map-insert k (adt-ty, cplan) acc)
+
+  lss-nat-set-keys :: Nat -> Nat -> HashMap Nat Nat -> List Nat
+  lss-nat-set-keys idx limit sids =
+    if idx >= limit then []
+    else if pe-in-nat-set idx sids then idx : lss-nat-set-keys (idx + 1) limit sids
+    else lss-nat-set-keys (idx + 1) limit sids
+
+  lss-build-ctor-site-rewrite :: HashMap String LssCtorOwner -> LssContainerPlan -> UType -> String -> UType -> List UType -> Option LssCtorUnboxSite
+  lss-build-ctor-site-rewrite ctor-owners cplan adt-ty cname orig-ty actuals =
+    case hash-map-lookup cname ctor-owners of
+      None -> None
+      Some (LssCtorOwner dd cc _) ->
+        let dname = core-data-name dd in
+        case hash-map-lookup dname (cplan.cp-mono-data) of
+          Some new-dname ->
+            let new-cname = case hash-map-lookup cname (cplan.cp-mono-ctors) of Some mc -> mc; None -> cname in
+            let slot-map = case hash-map-lookup cname (cplan.cp-mono-slots) of Some m -> m; None -> hash-map-empty in
+            let new-fields = lss-clone-mono-fields 0 slot-map (core-constructor-fields cc) adt-ty in
+            let new-ty = lss-fun-chain new-fields (UCon new-dname KType) in
+            Some (LssCtorUnboxSite new-cname new-ty [])
+          None ->
+            let reps = case hash-map-lookup dname (cplan.cp-poly) of Some xs -> xs; None -> [] in
+            let new-actuals = lss-replace-type-args 0 actuals reps cplan adt-ty in
+            let subs = lss-zip-quant-subs (scheme-params (cc.constructor-scheme)) new-actuals in
+            let new-ty = lss-subst-bound-ty subs (scheme-body (cc.constructor-scheme)) in
+            Some (LssCtorUnboxSite cname new-ty new-actuals)
+
   lss-lams-intersect :: HashMap String Bool -> List LssLam -> Bool
   lss-lams-intersect comp-map xs = case xs of
     [] -> False
@@ -9519,197 +9995,369 @@ module Cinch.PartialEval where
     [] -> False
     t : rest -> lss-val-intersects comp-map (lss-eval-ro ctx st env gdicts t) || lss-terms-intersect ctx st env gdicts comp-map rest
 
-  lss-unbox-check-ctor-fields :: LssState -> HashMap String Bool -> Nat -> Nat -> Bool
-  lss-unbox-check-ctor-fields st comp-map idx limit =
-    if idx >= limit then True
-    else case hash-map-lookup idx (st.ctor-fields) of
-      Some fvals -> not (lss-vals-intersect comp-map fvals) && lss-unbox-check-ctor-fields st comp-map (idx + 1) limit
-      None -> lss-unbox-check-ctor-fields st comp-map (idx + 1) limit
-
-  lss-unbox-check-simple-pats :: HashMap String Bool -> List CorePattern -> List LssVal -> Bool
-  lss-unbox-check-simple-pats comp-map pats pvals = case (pats, pvals) of
+  lss-unbox-check-simple-pats :: HashMap String Bool -> LssContainerPlan -> List CorePattern -> List LssVal -> Bool
+  lss-unbox-check-simple-pats comp-map cplan pats pvals = case (pats, pvals) of
     ([], []) -> True
     (p : prest, pv : vrest) ->
-      let touches = lss-val-intersects comp-map pv in
+      let touches-lam = lss-val-intersects comp-map pv in
+      let touches-ctr = lss-val-ctor-intersects (cplan.cp-sids) pv in
       let ok-here = case p of
-            CPVar _ _ _ _ -> not touches || lss-val-subset comp-map pv
-            CPWild _ _ -> not touches
+            CPVar _ _ _ _ -> (not touches-lam || lss-val-subset comp-map pv) && (not touches-ctr || lss-val-ctor-subset (cplan.cp-sids) pv)
+            CPWild _ _ -> not touches-lam && not touches-ctr
             other -> False in
-      ok-here && lss-unbox-check-simple-pats comp-map prest vrest
+      ok-here && lss-unbox-check-simple-pats comp-map cplan prest vrest
     other -> False
 
-  lss-unbox-update-ptys :: String -> Nat -> HashMap String Bool -> List LssVal -> List UType -> UType -> HashMap String UType -> (List UType, Bool, HashMap String UType)
-  lss-unbox-update-ptys fname idx comp-map pvals ptys adt-ty pacc = case (pvals, ptys) of
+  lss-unbox-update-ptys :: String -> Nat -> HashMap String Bool -> LssContainerPlan -> List LssVal -> List UType -> UType -> HashMap String UType -> (List UType, Bool, HashMap String UType)
+  lss-unbox-update-ptys fname idx comp-map cplan pvals ptys adt-ty pacc = case (pvals, ptys) of
     (pv : vrest, pty : trest) ->
-      let touches = lss-val-intersects comp-map pv in
-      let pacc1 = if touches then hash-map-insert (string-concat fname (string-concat "|" (nat-to-string idx))) adt-ty pacc else pacc in
-      let pty1 = if touches then adt-ty else pty in
-      case lss-unbox-update-ptys fname (idx + 1) comp-map vrest trest adt-ty pacc1 of
-        (tmore, touched-rest, pacc2) -> (pty1 : tmore, touches || touched-rest, pacc2)
+      let touches-lam = lss-val-intersects comp-map pv in
+      let touches-ctr = lss-val-ctor-intersects (cplan.cp-sids) pv in
+      let new-pty = if touches-lam then adt-ty else if touches-ctr then lss-rewrite-container-ty cplan adt-ty pty else pty in
+      let touches = touches-lam || touches-ctr in
+      let pacc1 = if touches then hash-map-insert (string-concat fname (string-concat "|" (nat-to-string idx))) new-pty pacc else pacc in
+      case lss-unbox-update-ptys fname (idx + 1) comp-map cplan vrest trest adt-ty pacc1 of
+        (tmore, touched-rest, pacc2) -> (new-pty : tmore, touches || touched-rest, pacc2)
     other -> (ptys, False, pacc)
 
-  lss-unbox-check-pats-clean :: HashMap String Bool -> LssVal -> CorePattern -> Bool
-  lss-unbox-check-pats-clean comp-map scrut pat = case pat of
-    CPVar _ _ _ _ -> not (lss-val-intersects comp-map scrut)
-    CPWild _ _ -> True
-    CPDone _ -> True
-    CPField _ p rest -> lss-unbox-check-pats-clean comp-map scrut p && lss-unbox-check-pats-clean comp-map scrut rest
-    CPConstructor _ _ _ _ _ fields -> not (lss-val-intersects comp-map scrut) && lss-unbox-check-pats-clean comp-map scrut fields
-    other -> True
+  lss-unbox-check-pats-clean :: HashMap String Bool -> LssContainerPlan -> String -> UType -> LssVal -> LssState -> HashMap Nat LssVal -> CorePattern -> HashMap String UType -> Option (HashMap String UType)
+  lss-unbox-check-pats-clean comp-map cplan fname adt-ty scrut st env pat lets-map = case pat of
+    CPVar _ pty fid _ ->
+      let fv = case hash-map-lookup fid env of Some v -> v; None -> scrut in
+      if lss-val-intersects comp-map fv then
+        if lss-val-subset comp-map fv then Some (hash-map-insert (fname <> "|" <> nat-to-string fid) adt-ty lets-map)
+        else None
+      else if lss-val-ctor-intersects (cplan.cp-sids) fv then
+        if lss-val-ctor-subset (cplan.cp-sids) fv then Some (hash-map-insert (fname <> "|" <> nat-to-string fid) (lss-rewrite-container-ty cplan adt-ty pty) lets-map)
+        else None
+      else Some lets-map
+    CPWild _ _ -> Some lets-map
+    CPDone _ -> Some lets-map
+    CPField _ p rest ->
+      (case lss-unbox-check-pats-clean comp-map cplan fname adt-ty scrut st env p lets-map of
+        Some lm1 -> lss-unbox-check-pats-clean comp-map cplan fname adt-ty scrut st env rest lm1
+        None -> None)
+    CPConstructor _ _ _ _ _ fields ->
+      if lss-val-intersects comp-map scrut then None
+      else if lss-val-ctor-intersects (cplan.cp-sids) scrut then
+        if not (lss-val-ctor-subset (cplan.cp-sids) scrut) then None
+        else lss-unbox-check-pats-clean comp-map cplan fname adt-ty scrut st env fields lets-map
+      else lss-unbox-check-pats-clean-no-ctr comp-map cplan scrut fields lets-map
+    other -> Some lets-map
 
-  lss-unbox-check-term-list :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String Bool -> String -> UType -> List CoreTerm -> LssUnboxMaps -> Option LssUnboxMaps
-  lss-unbox-check-term-list ctx st env gdicts comp-map fname adt-ty xs umaps = case xs of
-    [] -> Some umaps
-    first : rest -> case lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty first umaps of
-      Some umaps1 -> lss-unbox-check-term-list ctx st env gdicts comp-map fname adt-ty rest umaps1
+  lss-unbox-check-pats-clean-no-ctr :: HashMap String Bool -> LssContainerPlan -> LssVal -> CorePattern -> HashMap String UType -> Option (HashMap String UType)
+  lss-unbox-check-pats-clean-no-ctr comp-map cplan scrut pat lets-map = case pat of
+    CPVar _ _ _ _ -> if lss-val-intersects comp-map scrut || lss-val-ctor-intersects (cplan.cp-sids) scrut then None else Some lets-map
+    CPWild _ _ -> Some lets-map
+    CPDone _ -> Some lets-map
+    CPField _ p rest ->
+      (case lss-unbox-check-pats-clean-no-ctr comp-map cplan scrut p lets-map of
+        Some lm1 -> lss-unbox-check-pats-clean-no-ctr comp-map cplan scrut rest lm1
+        None -> None)
+    CPConstructor _ _ _ _ _ fields ->
+      if lss-val-intersects comp-map scrut || lss-val-ctor-intersects (cplan.cp-sids) scrut then None
+      else lss-unbox-check-pats-clean-no-ctr comp-map cplan scrut fields lets-map
+    other -> Some lets-map
+
+  lss-unbox-check-term-list :: LssCtx -> LssState -> HashMap String LssCtorOwner -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String Bool -> LssContainerPlan -> String -> UType -> Nat -> List CoreTerm -> LssUnboxMaps -> Option (LssUnboxMaps, Nat)
+  lss-unbox-check-term-list ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid xs umaps = case xs of
+    [] -> Some (umaps, sid)
+    first : rest -> case lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid first umaps of
+      Some (umaps1, sid1) -> lss-unbox-check-term-list ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid1 rest umaps1
       None -> None
 
-  lss-unbox-check-alts :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String Bool -> String -> UType -> LssVal -> CoreTerm -> LssUnboxMaps -> Option LssUnboxMaps
-  lss-unbox-check-alts ctx st env gdicts comp-map fname adt-ty scrut alts umaps = case alts of
-    CAlternativesEnd _ -> Some umaps
+  lss-unbox-check-alts :: LssCtx -> LssState -> HashMap String LssCtorOwner -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String Bool -> LssContainerPlan -> String -> UType -> Nat -> LssVal -> CoreTerm -> LssUnboxMaps -> Option (LssUnboxMaps, Nat)
+  lss-unbox-check-alts ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid scrut alts umaps = case alts of
+    CAlternativesEnd _ -> Some (umaps, sid)
     CAlternative _ pat body rest ->
-      if not (lss-unbox-check-pats-clean comp-map scrut pat) then None
-      else
-        let arm-env = lss-bind-pat pat scrut st env in
-        let next = case body of
-              CGuard _ _ g inner ->
-                (case lss-unbox-check-term ctx st arm-env gdicts comp-map fname adt-ty g umaps of
-                  Some u1 -> lss-unbox-check-term ctx st arm-env gdicts comp-map fname adt-ty inner u1
-                  None -> None)
-              other -> lss-unbox-check-term ctx st arm-env gdicts comp-map fname adt-ty body umaps in
-        (case next of
-          Some u1 -> lss-unbox-check-alts ctx st env gdicts comp-map fname adt-ty scrut rest u1
-          None -> None)
-    other -> Some umaps
+      let arm-env = lss-bind-pat pat scrut st env in
+      (case lss-unbox-check-pats-clean comp-map cplan fname adt-ty scrut st arm-env pat (umaps.um-lets) of
+        None -> None
+        Some lets1 ->
+          let u0 = LssUnboxMaps lets1 (umaps.um-params) (umaps.um-schemes) (umaps.um-ctor-rewrites) (umaps.um-sid-plans) (umaps.um-claimed-sids) in
+          let next = case body of
+                CGuard _ _ g inner ->
+                  (case lss-unbox-check-term ctx st ctor-owners arm-env gdicts comp-map cplan fname adt-ty sid g u0 of
+                    Some (u1, sid1) -> lss-unbox-check-term ctx st ctor-owners arm-env gdicts comp-map cplan fname adt-ty sid1 inner u1
+                    None -> None)
+                other -> lss-unbox-check-term ctx st ctor-owners arm-env gdicts comp-map cplan fname adt-ty sid body u0 in
+          (case next of
+            Some (u1, sid1) -> lss-unbox-check-alts ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid1 scrut rest u1
+            None -> None))
+    other -> Some (umaps, sid)
 
-  lss-unbox-check-term :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String Bool -> String -> UType -> CoreTerm -> LssUnboxMaps -> Option LssUnboxMaps
-  lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty term umaps = case term of
-    CApply _ _ _ _ -> lss-unbox-check-app ctx st env gdicts comp-map fname adt-ty term umaps
-    CApplyEff _ _ _ _ _ -> lss-unbox-check-app ctx st env gdicts comp-map fname adt-ty term umaps
+  lss-unbox-check-recs :: LssCtx -> LssState -> HashMap String LssCtorOwner -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String Bool -> LssContainerPlan -> String -> UType -> Nat -> CoreTerm -> LssUnboxMaps -> Option (LssUnboxMaps, Nat)
+  lss-unbox-check-recs ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid ms umaps = case ms of
+    CRecursiveBinding _ _ val rest ->
+      case lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid val umaps of
+        Some (u1, sid1) -> lss-unbox-check-recs ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid1 rest u1
+        None -> None
+    other -> Some (umaps, sid)
+
+  lss-unbox-check-h-ops :: LssCtx -> LssState -> HashMap String LssCtorOwner -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String Bool -> LssContainerPlan -> String -> UType -> Nat -> CoreTerm -> LssUnboxMaps -> Option (LssUnboxMaps, Nat)
+  lss-unbox-check-h-ops ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid ops umaps = case ops of
+    CHandlerOperation _ _ _ _ cl rest ->
+      case lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid cl umaps of
+        Some (u1, sid1) -> lss-unbox-check-h-ops ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid1 rest u1
+        None -> None
+    other -> Some (umaps, sid)
+
+  lss-unbox-check-term :: LssCtx -> LssState -> HashMap String LssCtorOwner -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String Bool -> LssContainerPlan -> String -> UType -> Nat -> CoreTerm -> LssUnboxMaps -> Option (LssUnboxMaps, Nat)
+  lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid term umaps = case term of
+    CApply _ _ _ _ -> lss-unbox-check-app ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid term umaps
+    CApplyEff _ _ _ _ _ -> lss-unbox-check-app ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid term umaps
+    CUse _ cty cname "constructor" actuals ->
+      (case hash-map-lookup cname (ctx.ctors) of
+        Some 0 ->
+          if lss-ty-has-arrow cty || lss-tys-have-arrow actuals then
+            let u1 = (if pe-in-nat-set sid (cplan.cp-sids) then
+                  (case lss-build-ctor-site-rewrite ctor-owners cplan adt-ty cname cty actuals of
+                    Some site -> Some (LssUnboxMaps (umaps.um-lets) (umaps.um-params) (umaps.um-schemes) (hash-map-insert sid site (umaps.um-ctor-rewrites)) (umaps.um-sid-plans) (umaps.um-claimed-sids))
+                    None -> None)
+                else Some umaps) in
+            (case u1 of Some u2 -> Some (u2, sid + 1); None -> None)
+          else Some (umaps, sid)
+        other -> Some (umaps, sid))
     CIf _ _ c y n ->
+      let (cv, _) = lss-eval-ro-at ctx st env gdicts sid c in
       let c-ok = case c of
-            CPrimitive _ _ op _ -> op == "#closure-is" || op == "#closure-is-fn" || not (lss-val-intersects comp-map (lss-eval-ro ctx st env gdicts c))
-            other -> not (lss-val-intersects comp-map (lss-eval-ro ctx st env gdicts c)) in
+            CPrimitive _ _ op _ -> (op == "#closure-is" || op == "#closure-is-fn" || not (lss-val-intersects comp-map cv)) && not (lss-val-ctor-intersects (cplan.cp-sids) cv)
+            other -> not (lss-val-intersects comp-map cv) && not (lss-val-ctor-intersects (cplan.cp-sids) cv) in
       if not c-ok then None
-      else case lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty c umaps of
+      else case lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid c umaps of
         None -> None
-        Some u1 -> case lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty y u1 of
+        Some (u1, sid1) -> case lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid1 y u1 of
           None -> None
-          Some u2 -> lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty n u2
+          Some (u2, sid2) -> lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid2 n u2
     CLet _ _ id _ sc rhs body ->
-      case lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty rhs umaps of
+      let (rv, _) = lss-eval-ro-at ctx st env gdicts sid rhs in
+      case lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid rhs umaps of
         None -> None
-        Some u1 ->
+        Some (u1, sid1) ->
           let is-mono = (case (scheme-params sc, scheme-requirements sc) of ([], []) -> True; other -> False) in
-          let rv = lss-eval-ro ctx st env gdicts rhs in
-          let touches = lss-val-intersects comp-map rv in
-          if touches && (not is-mono || not (lss-val-subset comp-map rv)) then None
+          let touches-lam = lss-val-intersects comp-map rv in
+          let touches-ctr = lss-val-ctor-intersects (cplan.cp-sids) rv in
+          if touches-lam && (not is-mono || not (lss-val-subset comp-map rv)) then None
+          else if touches-ctr && (not is-mono || not (lss-val-ctor-subset (cplan.cp-sids) rv)) then None
           else
-            let u2 = if touches then LssUnboxMaps (hash-map-insert (string-concat fname (string-concat "|" (nat-to-string id))) adt-ty (u1.um-lets)) (u1.um-params) (u1.um-schemes) else u1 in
+            let u2 = if touches-lam then LssUnboxMaps (hash-map-insert (string-concat fname (string-concat "|" (nat-to-string id))) adt-ty (u1.um-lets)) (u1.um-params) (u1.um-schemes) (u1.um-ctor-rewrites) (u1.um-sid-plans) (u1.um-claimed-sids)
+                  else if touches-ctr then LssUnboxMaps (hash-map-insert (string-concat fname (string-concat "|" (nat-to-string id))) (lss-rewrite-container-ty cplan adt-ty (scheme-body sc)) (u1.um-lets)) (u1.um-params) (u1.um-schemes) (u1.um-ctor-rewrites) (u1.um-sid-plans) (u1.um-claimed-sids)
+                  else u1 in
             let env2 = lss-env-set id (if is-mono then rv else lss-top) env in
-            lss-unbox-check-term ctx st env2 gdicts comp-map fname adt-ty body u2
+            lss-unbox-check-term ctx st ctor-owners env2 gdicts comp-map cplan fname adt-ty sid1 body u2
     CCase _ _ s alts ->
-      let sv = lss-eval-ro ctx st env gdicts s in
+      let (sv, _) = lss-eval-ro-at ctx st env gdicts sid s in
       if lss-val-intersects comp-map sv then None
-      else case lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty s umaps of
-        Some u1 -> lss-unbox-check-alts ctx st env gdicts comp-map fname adt-ty sv alts u1
+      else case lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid s umaps of
+        Some (u1, sid1) -> lss-unbox-check-alts ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid1 sv alts u1
         None -> None
     CLambda _ _ p b ->
-      if lss-val-intersects comp-map (lss-eval-ro ctx st env gdicts term) then None
-      else lss-unbox-check-term ctx st (lss-bind-all-top p env) gdicts comp-map fname adt-ty b umaps
+      let (lv, _) = lss-eval-ro-at ctx st env gdicts sid term in
+      if lss-val-intersects comp-map lv then None
+      else lss-unbox-check-term ctx st ctor-owners (lss-bind-all-top p env) gdicts comp-map cplan fname adt-ty sid b umaps
     CPrimitive _ _ op args ->
       if op == "#closure-is" || op == "#closure-is-fn" || op == "#closure-env" then
-        Some umaps
-      else if lss-val-intersects comp-map (lss-eval-ro ctx st env gdicts args) then None
-      else lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty args umaps
+        Some (umaps, sid)
+      else
+        let (av, _) = lss-eval-ro-at ctx st env gdicts sid args in
+        if lss-val-intersects comp-map av || lss-val-ctor-intersects (cplan.cp-sids) av then None
+        else lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid args umaps
     CArgument _ a r ->
-      if lss-val-intersects comp-map (lss-eval-ro ctx st env gdicts a) then None
-      else case lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty a umaps of
-        Some u1 -> lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty r u1
+      let (av, _) = lss-eval-ro-at ctx st env gdicts sid a in
+      if lss-val-intersects comp-map av || lss-val-ctor-intersects (cplan.cp-sids) av then None
+      else case lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid a umaps of
+        Some (u1, sid1) -> lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid1 r u1
         None -> None
     CTuple _ _ fs ->
-      if lss-val-intersects comp-map (lss-eval-ro ctx st env gdicts fs) then None
-      else lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty fs umaps
-    CWith _ _ g v b ->
-      if lss-val-intersects comp-map (lss-eval-ro ctx st env gdicts v) then None
-      else case lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty v umaps of
+      let (fv, _) = lss-eval-ro-at ctx st env gdicts sid fs in
+      if lss-val-intersects comp-map fv || lss-val-ctor-intersects (cplan.cp-sids) fv then None
+      else case lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid fs umaps of
+        Some (u1, sid1) -> Some (u1, sid1 + 1)
         None -> None
-        Some u1 ->
-          let gv = (lss-eval-ro ctx st env gdicts v).dicts in
-          let gdicts2 = hash-map-insert (g.symbol) gv gdicts in
-          lss-unbox-check-term ctx st env gdicts2 comp-map fname adt-ty b u1
+    CWith _ _ g v b ->
+      let (vv, _) = lss-eval-ro-at ctx st env gdicts sid v in
+      if lss-val-intersects comp-map vv || lss-val-ctor-intersects (cplan.cp-sids) vv then None
+      else case lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid v umaps of
+        None -> None
+        Some (u1, sid1) ->
+          let gdicts2 = hash-map-insert (g.symbol) (vv.dicts) gdicts in
+          lss-unbox-check-term ctx st ctor-owners env gdicts2 comp-map cplan fname adt-ty sid1 b u1
     CHandle _ _ _ _ b h ->
-      if lss-val-intersects comp-map (lss-eval-ro ctx st env gdicts b) || lss-val-intersects comp-map (lss-eval-ro ctx st env gdicts h) then None
-      else case lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty b umaps of
-        Some u1 -> lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty h u1
+      let (bv, _) = lss-eval-ro-at ctx st env gdicts sid b in
+      let (hv, _) = lss-eval-ro-at ctx st env gdicts sid h in
+      if lss-val-intersects comp-map bv || lss-val-intersects comp-map hv || lss-val-ctor-intersects (cplan.cp-sids) bv || lss-val-ctor-intersects (cplan.cp-sids) hv then None
+      else case lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid b umaps of
+        Some (u1, sid1) -> lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid1 h u1
+        None -> None
+    CHandler _ _ ret ops ->
+      case lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid ret umaps of
+        Some (u1, sid1) -> lss-unbox-check-h-ops ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid1 ops u1
+        None -> None
+    CRecursiveFunctions _ _ ms b ->
+      let env2 = lss-rec-env ms env in
+      case lss-unbox-check-recs ctx st ctor-owners env2 gdicts comp-map cplan fname adt-ty sid ms umaps of
+        Some (u1, sid1) -> lss-unbox-check-term ctx st ctor-owners env2 gdicts comp-map cplan fname adt-ty sid1 b u1
+        None -> None
+    CRecursiveValues _ _ _ ms b ->
+      let env2 = lss-rec-env ms env in
+      case lss-unbox-check-recs ctx st ctor-owners env2 gdicts comp-map cplan fname adt-ty sid ms umaps of
+        Some (u1, sid1) -> lss-unbox-check-term ctx st ctor-owners env2 gdicts comp-map cplan fname adt-ty sid1 b u1
         None -> None
     CSpawn _ _ t b ->
-      if lss-val-intersects comp-map (lss-eval-ro ctx st env gdicts t) || lss-val-intersects comp-map (lss-eval-ro ctx st env gdicts b) then None
-      else case lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty t umaps of
-        Some u1 -> lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty b u1
-        None -> None
+      let (bv, _) = lss-eval-ro-at ctx st env gdicts sid b in
+      if lss-val-intersects comp-map bv || lss-val-ctor-intersects (cplan.cp-sids) bv then None
+      else lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid b umaps
     CJoin _ _ t h ->
-      if lss-val-intersects comp-map (lss-eval-ro ctx st env gdicts t) || lss-val-intersects comp-map (lss-eval-ro ctx st env gdicts h) then None
-      else case lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty t umaps of
-        Some u1 -> lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty h u1
+      let (hv, _) = lss-eval-ro-at ctx st env gdicts sid h in
+      if lss-val-intersects comp-map hv || lss-val-ctor-intersects (cplan.cp-sids) hv then None
+      else lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid h umaps
+    CScope _ _ _ _ cb -> lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid cb umaps
+    CMemoScope _ _ _ b -> lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid b umaps
+    CErasedApply _ _ _ f w ->
+      case lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid f umaps of
+        Some (u1, sid1) -> lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid1 w u1
         None -> None
-    CProved _ _ _ b -> lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty b umaps
-    CRefine _ _ _ b -> lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty b umaps
-    CForget _ _ b -> lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty b umaps
-    CCast _ _ b -> lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty b umaps
-    CRequire _ _ b -> lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty b umaps
-    CDischarge _ _ _ _ b -> lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty b umaps
-    other -> Some umaps
+    CProved _ _ _ b -> lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid b umaps
+    CRefine _ _ _ b -> lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid b umaps
+    CForget _ _ b -> lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid b umaps
+    CCast _ _ b -> lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid b umaps
+    CRequire _ _ b -> lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid b umaps
+    CDischarge _ _ _ _ b -> lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid b umaps
+    CPolyIntro _ _ _ b -> lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid b umaps
+    CPolyElim _ _ b _ ->
+      let (bv, _) = lss-eval-ro-at ctx st env gdicts sid b in
+      if lss-val-intersects comp-map bv || lss-val-ctor-intersects (cplan.cp-sids) bv then None
+      else lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid b umaps
+    CQualIntro _ _ _ b -> lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid b umaps
+    CQualElim _ _ b _ ->
+      let (bv, _) = lss-eval-ro-at ctx st env gdicts sid b in
+      if lss-val-intersects comp-map bv || lss-val-ctor-intersects (cplan.cp-sids) bv then None
+      else lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid b umaps
+    other -> Some (umaps, sid)
 
-  lss-unbox-check-app :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String Bool -> String -> UType -> CoreTerm -> LssUnboxMaps -> Option LssUnboxMaps
-  lss-unbox-check-app ctx st env gdicts comp-map fname adt-ty term umaps = case pe-spine term [] of
+  lss-unbox-eval-args-ro :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> Nat -> List CoreTerm -> List LssVal
+  lss-unbox-eval-args-ro ctx st env gdicts sid xs = case xs of
+    [] -> []
+    first : rest ->
+      case lss-eval-ro-at ctx st env gdicts sid first of
+        (v1, sid1) -> v1 : lss-unbox-eval-args-ro ctx st env gdicts sid1 rest
+
+  lss-unbox-check-ctor-args :: LssContainerPlan -> HashMap String Bool -> String -> CoreData -> CoreConstructor -> Nat -> List LssVal -> List UType -> Bool
+  lss-unbox-check-ctor-args cplan comp-map cname dd cc idx avals ftys = case (avals, ftys) of
+    ([], []) -> True
+    (av : vrest, fty : trest) ->
+      let ok = (case core-data-params dd of
+            [] ->
+              let slot-map = case hash-map-lookup cname (cplan.cp-mono-slots) of Some m -> m; None -> hash-map-empty in
+              if pe-in-nat-set idx slot-map then lss-val-subset comp-map av
+              else not (lss-val-intersects comp-map av)
+            qs ->
+              let cqs = scheme-params (cc.constructor-scheme) in
+              let reps = case hash-map-lookup (core-data-name dd) (cplan.cp-poly) of Some xs -> xs; None -> [] in
+              let direct-p = case pe-base fty of
+                    UBound qid _ _ -> (case lss-find-quant-idx qid cqs 0 of Some pi -> lss-has-nat-utype pi reps; None -> False)
+                    other -> False in
+              let rec-ctr = lss-utype-mentions-bound cqs reps fty in
+              if direct-p then lss-val-subset comp-map av
+              else if rec-ctr then lss-val-ctor-subset (cplan.cp-sids) av && not (lss-val-intersects comp-map av)
+              else not (lss-val-intersects comp-map av) && not (lss-val-ctor-intersects (cplan.cp-sids) av)) in
+      ok && lss-unbox-check-ctor-args cplan comp-map cname dd cc (idx + 1) vrest trest
+    other -> False
+
+  lss-unbox-check-app :: LssCtx -> LssState -> HashMap String LssCtorOwner -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String Bool -> LssContainerPlan -> String -> UType -> Nat -> CoreTerm -> LssUnboxMaps -> Option (LssUnboxMaps, Nat)
+  lss-unbox-check-app ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid term umaps = case pe-spine term [] of
     (head, args) ->
-      case lss-unbox-check-term-list ctx st env gdicts comp-map fname adt-ty args umaps of
-        None -> None
-        Some u1 ->
-          let any-arg = lss-terms-intersect ctx st env gdicts comp-map args in
-          case head of
-            CUse _ _ gname "value" [] ->
-              if any-arg then
-                case hash-map-lookup gname (ctx.defs-info) of
-                  Some info | info.eligible-target && list-length args == info.arity -> Some u1
-                  other -> None
-              else Some u1
-            other ->
-              if any-arg || lss-val-intersects comp-map (lss-eval-ro ctx st env gdicts head) then None
-              else lss-unbox-check-term ctx st env gdicts comp-map fname adt-ty head u1
+      let check-head-first = case head of
+            CUse _ _ _ "constructor" _ -> False
+            CUse _ _ _ "value" _ -> False
+            CMethod _ _ _ _ _ _ _ -> False
+            CQualifiedUse _ _ _ _ _ _ -> False
+            other -> True in
+      let prep = if check-head-first then (
+            let (hv, sid-h) = lss-eval-ro-at ctx st env gdicts sid head in
+            let avals = lss-unbox-eval-args-ro ctx st env gdicts sid-h args in
+            if lss-val-intersects comp-map hv || lss-val-ctor-intersects (cplan.cp-sids) hv || lss-vals-intersect comp-map avals || lss-vals-ctor-intersect (cplan.cp-sids) avals then None
+            else case lss-unbox-check-term ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid head umaps of
+              Some (u1, sid1) -> lss-unbox-check-term-list ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid1 args u1
+              None -> None
+          ) else (
+            let avals = lss-unbox-eval-args-ro ctx st env gdicts sid args in
+            case lss-unbox-check-term-list ctx st ctor-owners env gdicts comp-map cplan fname adt-ty sid args umaps of
+              None -> None
+              Some (u1, sid1) ->
+                (case head of
+                  CUse _ cty cname "constructor" actuals ->
+                    (case hash-map-lookup cname (ctx.ctors) of
+                      Some ar | list-length args == ar ->
+                        if ar == 0 then Some (u1, sid1)
+                        else
+                          let next-sid = sid1 + 1 in
+                          if pe-in-nat-set sid1 (cplan.cp-sids) then
+                            (case hash-map-lookup cname ctor-owners of
+                              Some (LssCtorOwner dd cc _) | lss-unbox-check-ctor-args cplan comp-map cname dd cc 0 avals (core-constructor-fields cc) ->
+                                (case lss-build-ctor-site-rewrite ctor-owners cplan adt-ty cname cty actuals of
+                                  Some site ->
+                                    let u2 = LssUnboxMaps (u1.um-lets) (u1.um-params) (u1.um-schemes) (hash-map-insert sid1 site (u1.um-ctor-rewrites)) (u1.um-sid-plans) (u1.um-claimed-sids) in
+                                    Some (u2, next-sid)
+                                  None -> None)
+                              other -> None)
+                          else if lss-vals-intersect comp-map avals || lss-vals-ctor-intersect (cplan.cp-sids) avals then None
+                          else Some (u1, next-sid)
+                      other ->
+                        if lss-vals-intersect comp-map avals || lss-vals-ctor-intersect (cplan.cp-sids) avals then None
+                        else Some (u1, sid1))
+                  CUse _ _ gname "value" gactuals ->
+                    let any-arg-lam = lss-vals-intersect comp-map avals in
+                    let any-arg-ctr = lss-vals-ctor-intersect (cplan.cp-sids) avals in
+                    if string-starts-with "cinch.prim." gname || string-starts-with "cinch.runtime." gname then
+                      (if any-arg-lam || any-arg-ctr then None else Some (u1, sid1))
+                    else if any-arg-lam || any-arg-ctr then
+                      (case gactuals of
+                        [] ->
+                          (case hash-map-lookup gname (ctx.defs-info) of
+                            Some info | info.eligible-target && not (info.is-external) && list-length args == info.arity -> Some (u1, sid1)
+                            other -> None)
+                        other -> None)
+                    else Some (u1, sid1)
+                  other ->
+                    if lss-vals-intersect comp-map avals || lss-vals-ctor-intersect (cplan.cp-sids) avals then None
+                    else Some (u1, sid1))
+          ) in
+      prep
 
-  lss-unbox-check-clauses :: LssCtx -> LssState -> HashMap String Bool -> String -> UType -> List LssVal -> List CoreClause -> LssUnboxMaps -> Option LssUnboxMaps
-  lss-unbox-check-clauses ctx st comp-map fname adt-ty pvals cls umaps = case cls of
-    [] -> Some umaps
+  lss-unbox-check-clauses :: LssCtx -> LssState -> HashMap String LssCtorOwner -> HashMap String Bool -> LssContainerPlan -> String -> UType -> List LssVal -> Nat -> List CoreClause -> LssUnboxMaps -> Option (LssUnboxMaps, Nat)
+  lss-unbox-check-clauses ctx st ctor-owners comp-map cplan fname adt-ty pvals sid cls umaps = case cls of
+    [] -> Some (umaps, sid)
     (CoreClause _ pats body) : rest ->
       let env = lss-bind-pat-list pats pvals st hash-map-empty in
-      case lss-unbox-check-term ctx st env hash-map-empty comp-map fname adt-ty body umaps of
-        Some u1 -> lss-unbox-check-clauses ctx st comp-map fname adt-ty pvals rest u1
+      case lss-unbox-check-term ctx st ctor-owners env hash-map-empty comp-map cplan fname adt-ty sid body umaps of
+        Some (u1, sid1) -> lss-unbox-check-clauses ctx st ctor-owners comp-map cplan fname adt-ty pvals sid1 rest u1
         None -> None
 
-  lss-unbox-check-defs :: LssCtx -> LssState -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool -> UType -> List CoreDefinition -> LssUnboxMaps -> Option LssUnboxMaps
-  lss-unbox-check-defs ctx st comp-map closure-target-set opaque-set inst-method-set adt-ty defs umaps = case defs of
+  lss-unbox-check-defs :: LssCtx -> LssState -> HashMap String LssCtorOwner -> HashMap String Bool -> LssContainerPlan -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool -> UType -> Nat -> List CoreDefinition -> LssUnboxMaps -> Option LssUnboxMaps
+  lss-unbox-check-defs ctx st ctor-owners comp-map cplan closure-target-set opaque-set inst-method-set adt-ty sid defs umaps = case defs of
     [] -> Some umaps
     d : rest ->
       let pvals = case hash-map-lookup (d.name) (st.fn-params) of Some vs -> vs; None -> [] in
       let rval = case hash-map-lookup (d.name) (st.fn-ret) of Some v -> v; None -> lss-bot in
-      let rtouch = lss-val-intersects comp-map rval in
+      let rtouch-lam = lss-val-intersects comp-map rval in
+      let rtouch-ctr = lss-val-ctor-intersects (cplan.cp-sids) rval in
       let info-opt = hash-map-lookup (d.name) (ctx.defs-info) in
       let (new-ptys, ptouch, next-pmap) = case info-opt of
-            Some info -> lss-unbox-update-ptys (d.name) 0 comp-map pvals (info.param-tys) adt-ty (umaps.um-params)
+            Some info -> lss-unbox-update-ptys (d.name) 0 comp-map cplan pvals (info.param-tys) adt-ty (umaps.um-params)
             None -> ([], False, umaps.um-params) in
-      let def-touches = ptouch || rtouch in
+      let def-touches = ptouch || rtouch-lam || rtouch-ctr in
       let def-ok =
             if not def-touches then True
             else
               let is-mono = (case (scheme-params (d.scheme), scheme-requirements (d.scheme)) of ([], []) -> True; other -> False) in
               let clauses-ok = case d.clauses of
                     [] -> False
-                    cs -> lss-unbox-clauses-pats-ok comp-map cs pvals in
+                    cs -> lss-unbox-clauses-pats-ok comp-map cplan cs pvals in
               is-mono
                 && clauses-ok
-                && (not rtouch || lss-val-subset comp-map rval)
+                && (not rtouch-lam || lss-val-subset comp-map rval)
+                && (not rtouch-ctr || lss-val-ctor-subset (cplan.cp-sids) rval)
                 && (d.name) /= "main"
                 && (d.name) /= "Main.main"
                 && not (pe-in-string-set (d.name) opaque-set)
@@ -9719,24 +10367,43 @@ module Cinch.PartialEval where
       else
         let next-smap = case (def-touches, info-opt) of
               (True, Some info) ->
-                let new-rty = if rtouch then adt-ty else info.ret-ty in
+                let new-rty = if rtouch-lam then adt-ty else if rtouch-ctr then lss-rewrite-container-ty cplan adt-ty (info.ret-ty) else info.ret-ty in
                 hash-map-insert (d.name) (lss-fun-chain new-ptys new-rty) (umaps.um-schemes)
               other -> umaps.um-schemes in
-        let umaps1 = LssUnboxMaps (umaps.um-lets) next-pmap next-smap in
-        case lss-unbox-check-clauses ctx st comp-map (d.name) adt-ty pvals (d.clauses) umaps1 of
-          Some u2 -> lss-unbox-check-defs ctx st comp-map closure-target-set opaque-set inst-method-set adt-ty rest u2
+        let umaps1 = LssUnboxMaps (umaps.um-lets) next-pmap next-smap (umaps.um-ctor-rewrites) (umaps.um-sid-plans) (umaps.um-claimed-sids) in
+        case lss-unbox-check-clauses ctx st ctor-owners comp-map cplan (d.name) adt-ty pvals sid (d.clauses) umaps1 of
+          Some (u2, sid1) -> lss-unbox-check-defs ctx st ctor-owners comp-map cplan closure-target-set opaque-set inst-method-set adt-ty sid1 rest u2
           None -> None
 
-  lss-unbox-clauses-pats-ok :: HashMap String Bool -> List CoreClause -> List LssVal -> Bool
-  lss-unbox-clauses-pats-ok comp-map cs pvals = case cs of
+  lss-unbox-clauses-pats-ok :: HashMap String Bool -> LssContainerPlan -> List CoreClause -> List LssVal -> Bool
+  lss-unbox-clauses-pats-ok comp-map cplan cs pvals = case cs of
     [] -> True
-    (CoreClause _ pats _) : rest -> lss-unbox-check-simple-pats comp-map pats pvals && lss-unbox-clauses-pats-ok comp-map rest pvals
+    (CoreClause _ pats _) : rest -> lss-unbox-check-simple-pats comp-map cplan pats pvals && lss-unbox-clauses-pats-ok comp-map cplan rest pvals
 
-  lss-web-mono-unboxable :: LssCtx -> LssState -> Nat -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool -> List LssLam -> UType -> List CoreDefinition -> LssUnboxMaps -> Option LssUnboxMaps
-  lss-web-mono-unboxable ctx st sid-limit opaque-set inst-method-set closure-target-set raw-lams adt-ty defs umaps =
+  lss-web-mono-unboxable :: LssCtx -> LssState -> Nat -> List CoreData -> HashMap String CoreData -> HashMap String LssCtorOwner -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool -> List LssLam -> UType -> Nat -> List CoreDefinition -> LssUnboxMaps -> Option (LssUnboxMaps, List CoreData, Nat)
+  lss-web-mono-unboxable ctx st sid-limit datas data-map ctor-owners flattened-ctors opaque-set inst-method-set closure-target-set raw-lams adt-ty next-unbox-idx defs umaps =
     let comp-map = lss-collect-comp-map raw-lams hash-map-empty in
-    if not (lss-unbox-check-ctor-fields st comp-map 0 sid-limit) then None
-    else lss-unbox-check-defs ctx st comp-map closure-target-set opaque-set inst-method-set adt-ty defs umaps
+    case lss-seed-container-sites st ctor-owners comp-map (umaps.um-claimed-sids) flattened-ctors adt-ty 0 sid-limit hash-map-empty hash-map-empty hash-map-empty hash-map-empty of
+      None -> None
+      Some (seed-sids, poly-map, mono-dnames, mono-slots) ->
+        let all-vals = lss-collect-all-state-vals st defs 0 sid-limit [] in
+        let closed-res = case lss-init-sid-dnames st ctor-owners 0 sid-limit seed-sids hash-map-empty of
+              None -> None
+              Some init-sd -> lss-close-container-loop st ctor-owners comp-map (umaps.um-claimed-sids) flattened-ctors poly-map mono-slots all-vals seed-sids init-sd in
+        case closed-res of
+          None -> None
+          Some (closed-sids, _) ->
+            let (mono-data-map, mono-ctor-map, mono-new-datas) = lss-build-mono-clones datas mono-dnames mono-slots data-map next-unbox-idx adt-ty in
+            let next-unbox-idx1 = next-unbox-idx + list-length mono-new-datas in
+            let cplan = LssContainerPlan closed-sids poly-map mono-data-map mono-ctor-map mono-slots mono-new-datas in
+            case lss-unbox-check-defs ctx st ctor-owners comp-map cplan closure-target-set opaque-set inst-method-set adt-ty 0 defs umaps of
+              None -> None
+              Some u-next ->
+                let sid-list = lss-nat-set-keys 0 sid-limit closed-sids in
+                let sid-plans1 = lss-record-sid-plans sid-list adt-ty cplan (u-next.um-sid-plans) in
+                let claimed1 = lss-insert-nat-set sid-list (u-next.um-claimed-sids) in
+                let u-final = LssUnboxMaps (u-next.um-lets) (u-next.um-params) (u-next.um-schemes) (u-next.um-ctor-rewrites) sid-plans1 claimed1 in
+                Some (u-final, mono-new-datas, next-unbox-idx1)
 
   lss-fresh-adt-name :: HashMap String CoreData -> Nat -> (String, Nat)
   lss-fresh-adt-name data-map idx =
@@ -9745,19 +10412,52 @@ module Cinch.PartialEval where
       Some _ -> lss-fresh-adt-name data-map (idx + 1)
       None -> (cand, idx + 1)
 
-  lss-build-web-plans :: LssCtx -> LssState -> Nat -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool -> List CoreDefinition -> HashMap String CoreDefinition -> LssWebGraph -> HashMap String CoreData -> List (List String) -> Nat -> Nat -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> List CoreData -> List CoreDefinition -> LssStats -> (HashMap String LssWebTargetPlan, LssUnboxMaps, List CoreData, List CoreDefinition, Nat, LssStats)
-  lss-build-web-plans ctx st sid-limit opaque-set inst-method-set closure-target-set defs def-map wg data-map comps next-idx nid plans umaps extra-datas extra-workers stats-acc = case comps of
+  lss-collect-item-flattened :: List (String, String, Nat, List UType, List LssSlotPlan, Option (String, UType)) -> HashMap String Bool -> HashMap String Bool
+  lss-collect-item-flattened items acc = case items of
+    [] -> acc
+    (_, _, _, _, splans, _) : rest -> lss-collect-item-flattened rest (lss-collect-splans-flattened splans acc)
+
+  lss-collect-splans-flattened :: List LssSlotPlan -> HashMap String Bool -> HashMap String Bool
+  lss-collect-splans-flattened ps acc = case ps of
+    [] -> acc
+    (LssSpFlat sctor _) : rest -> lss-collect-splans-flattened rest (hash-map-insert sctor True acc)
+    _ : rest -> lss-collect-splans-flattened rest acc
+
+  lss-precollect-flattened-ctors :: LssCtx -> HashMap String CoreDefinition -> LssWebGraph -> HashMap String CoreData -> List (List String) -> HashMap String Bool -> HashMap String Bool
+  lss-precollect-flattened-ctors ctx def-map wg data-map comps acc = case comps of
+    [] -> acc
+    comp : rest ->
+      case lss-comp-stats wg comp (False, False, False) of
+        (tainted, has-cr, has-co) ->
+          if tainted || not has-cr || not has-co then
+            lss-precollect-flattened-ctors ctx def-map wg data-map rest acc
+          else
+            let raw-lams = lss-sort-lams (lss-comp-lams wg comp) [] in
+            let n = list-length raw-lams in
+            if n == 0 || n > 12 then lss-precollect-flattened-ctors ctx def-map wg data-map rest acc
+            else
+              let next = case lss-make-adt-ctors ctx def-map wg data-map "#FlatTmp" (UCon "#FlatTmp" KType) 0 raw-lams 0 [] [] [] 0 0 0 of
+                    (items, _, _, _, _, _, _) -> lss-collect-item-flattened items acc in
+              lss-precollect-flattened-ctors ctx def-map wg data-map rest next
+
+  lss-insert-datas-map :: List CoreData -> HashMap String CoreData -> HashMap String CoreData
+  lss-insert-datas-map ds dmap = case ds of
+    [] -> dmap
+    d : rest -> lss-insert-datas-map rest (hash-map-insert (core-data-name d) d dmap)
+
+  lss-build-web-plans :: LssCtx -> LssState -> Nat -> List CoreData -> HashMap String LssCtorOwner -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool -> List CoreDefinition -> HashMap String CoreDefinition -> LssWebGraph -> HashMap String CoreData -> List (List String) -> Nat -> Nat -> Nat -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> List CoreData -> List CoreDefinition -> LssStats -> (HashMap String LssWebTargetPlan, LssUnboxMaps, List CoreData, List CoreDefinition, Nat, LssStats)
+  lss-build-web-plans ctx st sid-limit datas ctor-owners flattened-ctors opaque-set inst-method-set closure-target-set defs def-map wg data-map comps next-idx next-uid nid plans umaps extra-datas extra-workers stats-acc = case comps of
     [] -> (plans, umaps, extra-datas, extra-workers, nid, stats-acc)
     comp : rest ->
       case lss-comp-stats wg comp (False, False, False) of
         (tainted, has-cr, has-co) ->
           if tainted || not has-cr || not has-co then
-            lss-build-web-plans ctx st sid-limit opaque-set inst-method-set closure-target-set defs def-map wg data-map rest next-idx nid plans umaps extra-datas extra-workers stats-acc
+            lss-build-web-plans ctx st sid-limit datas ctor-owners flattened-ctors opaque-set inst-method-set closure-target-set defs def-map wg data-map rest next-idx next-uid nid plans umaps extra-datas extra-workers stats-acc
           else
             let raw-lams = lss-sort-lams (lss-comp-lams wg comp) [] in
             let n = list-length raw-lams in
             if n == 0 || n > 12 then
-              lss-build-web-plans ctx st sid-limit opaque-set inst-method-set closure-target-set defs def-map wg data-map rest next-idx nid plans umaps extra-datas extra-workers stats-acc
+              lss-build-web-plans ctx st sid-limit datas ctor-owners flattened-ctors opaque-set inst-method-set closure-target-set defs def-map wg data-map rest next-idx next-uid nid plans umaps extra-datas extra-workers stats-acc
             else
               let handled-obj = case raw-lams of
                     [single] | single.env-len == 1 ->
@@ -9768,13 +10468,13 @@ module Cinch.PartialEval where
                     other -> None in
               case raw-lams of
                 [single] | single.env-len == 0 ->
-                  lss-build-web-plans ctx st sid-limit opaque-set inst-method-set closure-target-set defs def-map wg data-map rest next-idx nid plans umaps extra-datas extra-workers stats-acc
+                  lss-build-web-plans ctx st sid-limit datas ctor-owners flattened-ctors opaque-set inst-method-set closure-target-set defs def-map wg data-map rest next-idx next-uid nid plans umaps extra-datas extra-workers stats-acc
                 other -> case handled-obj of
                   Some cty ->
                     let single-fn = case raw-lams of s : _ -> s.fn-name; [] -> "" in
                     let k = lss-tkey single-fn 1 in
                     let st1 = LssStats 0 0 0 0 0 1 0 0 0 0 0 0 0 0 in
-                    lss-build-web-plans ctx st sid-limit opaque-set inst-method-set closure-target-set defs def-map wg data-map rest next-idx nid (hash-map-insert k (LssWebObj single-fn cty) plans) umaps extra-datas extra-workers (lss-stats-add stats-acc st1)
+                    lss-build-web-plans ctx st sid-limit datas ctor-owners flattened-ctors opaque-set inst-method-set closure-target-set defs def-map wg data-map rest next-idx next-uid nid (hash-map-insert k (LssWebObj single-fn cty) plans) umaps extra-datas extra-workers (lss-stats-add stats-acc st1)
                   None ->
                     case lss-fresh-adt-name data-map next-idx of
                       (adt-name, next-idx1) ->
@@ -9787,18 +10487,21 @@ module Cinch.PartialEval where
                                   [(_, _, _, [cty], splans, None)] -> not (lss-has-flat-plan splans) && lss-is-raw-word-type data-map cty
                                   other2 -> False in
                             let is-enum = lss-all-empty-fields ctors in
-                            let unbox-res = (if is-raw-cand || is-enum then lss-web-mono-unboxable ctx st sid-limit opaque-set inst-method-set closure-target-set raw-lams adt-ty defs umaps else None) in
-                            let (dd, is-unboxed, umaps1, st1) = case unbox-res of
-                                  Some u-next ->
+                            let unbox-res = (if is-raw-cand || is-enum then lss-web-mono-unboxable ctx st sid-limit datas data-map ctor-owners flattened-ctors opaque-set inst-method-set closure-target-set raw-lams adt-ty next-uid defs umaps else None) in
+                            let (dd, is-unboxed, umaps1, mono-datas, next-uid1, st1) = case unbox-res of
+                                  Some (u-next, m-datas, uid1) ->
                                     if is-raw-cand then
-                                      (with-data-layout (UnboxedData "val" 0 8 8) bare-dd, True, u-next, LssStats 0 0 0 0 0 0 1 0 0 np nd nf 0 0)
+                                      (with-data-layout (UnboxedData "val" 0 8 8) bare-dd, True, u-next, m-datas, uid1, LssStats 0 0 0 0 0 0 1 0 0 np nd nf 0 0)
                                     else
                                       let nctors = lss-make-raw-niche-ctors 0 ctors in
-                                      (with-data-layout (NicheData 0 nctors) bare-dd, True, u-next, LssStats 0 0 0 0 0 0 0 1 0 np nd nf 0 0)
+                                      (with-data-layout (NicheData 0 nctors) bare-dd, True, u-next, m-datas, uid1, LssStats 0 0 0 0 0 0 0 1 0 np nd nf 0 0)
                                   None ->
-                                    (bare-dd, False, umaps, LssStats 0 0 0 0 0 0 0 (if is-enum then 1 else 0) (if is-enum then 0 else 1) np nd nf 0 0) in
+                                    (bare-dd, False, umaps, [], next-uid, LssStats 0 0 0 0 0 0 0 (if is-enum then 1 else 0) (if is-enum then 0 else 1) np nd nf 0 0) in
                             let plans1 = lss-insert-web-variants items adt-name adt-ty ordered is-unboxed plans in
-                            lss-build-web-plans ctx st sid-limit opaque-set inst-method-set closure-target-set defs def-map wg (hash-map-insert adt-name dd data-map) rest next-idx1 nid1 plans1 umaps1 (extra-datas <> [dd]) extra-workers1 (lss-stats-add stats-acc st1)
+                            let data-map1 = lss-insert-datas-map mono-datas (hash-map-insert adt-name dd data-map) in
+                            let datas1 = datas <> mono-datas in
+                            let ctor-owners1 = lss-index-ctor-owners mono-datas ctor-owners in
+                            lss-build-web-plans ctx st sid-limit datas1 ctor-owners1 flattened-ctors opaque-set inst-method-set closure-target-set defs def-map wg data-map1 rest next-idx1 next-uid1 nid1 plans1 umaps1 (extra-datas <> [dd] <> mono-datas) extra-workers1 (lss-stats-add stats-acc st1)
 
   lss-subst-clo-envs :: Nat -> List CoreTerm -> CoreTerm -> CoreTerm
   lss-subst-clo-envs cid fvars term = case lss-closure-env-info term of
@@ -10022,6 +10725,88 @@ module Cinch.PartialEval where
         None -> fallback)
     other -> fallback
 
+  lss-find-cplan-in-sids :: HashMap Nat (UType, LssContainerPlan) -> List Nat -> Option (UType, LssContainerPlan)
+  lss-find-cplan-in-sids sid-plans sids = case sids of
+    [] -> None
+    sid : rest -> case hash-map-lookup sid sid-plans of
+      Some pair -> Some pair
+      None -> lss-find-cplan-in-sids sid-plans rest
+
+  lss-find-cplan-for-val :: HashMap Nat (UType, LssContainerPlan) -> LssVal -> Option (UType, LssContainerPlan)
+  lss-find-cplan-for-val sid-plans val = case val.ctors of
+    LssCtorKnown sids -> lss-find-cplan-in-sids sid-plans sids
+    LssCtorTop -> None
+
+  lss-unbox-ty-for-ctors :: HashMap Nat (UType, LssContainerPlan) -> LssVal -> UType -> UType
+  lss-unbox-ty-for-ctors sid-plans val fallback = case lss-find-cplan-for-val sid-plans val of
+    Some (adt-ty, cplan) -> lss-rewrite-container-ty cplan adt-ty fallback
+    None -> fallback
+
+  lss-ctor-pat-fields-info :: HashMap String LssCtorOwner -> LssContainerPlan -> UType -> String -> UType -> List UType -> Option (String, UType, List UType, UType, List UType)
+  lss-ctor-pat-fields-info ctor-owners cplan adt-ty cname orig-ty actuals =
+    case hash-map-lookup cname ctor-owners of
+      None -> None
+      Some (LssCtorOwner dd cc _) ->
+        let dname = core-data-name dd in
+        case hash-map-lookup dname (cplan.cp-mono-data) of
+          Some new-dname ->
+            let new-cname = case hash-map-lookup cname (cplan.cp-mono-ctors) of Some mc -> mc; None -> cname in
+            let slot-map = case hash-map-lookup cname (cplan.cp-mono-slots) of Some m -> m; None -> hash-map-empty in
+            let new-ftys = lss-clone-mono-fields 0 slot-map (core-constructor-fields cc) adt-ty in
+            let new-res = UCon new-dname KType in
+            let new-cty = lss-fun-chain new-ftys new-res in
+            Some (new-cname, new-res, [], new-cty, new-ftys)
+          None ->
+            let reps = case hash-map-lookup dname (cplan.cp-poly) of Some xs -> xs; None -> [] in
+            let new-actuals = lss-replace-type-args 0 actuals reps cplan adt-ty in
+            let subs = lss-zip-quant-subs (scheme-params (cc.constructor-scheme)) new-actuals in
+            let new-ftys = map (lss-subst-bound-ty subs) (core-constructor-fields cc) in
+            let new-cty = lss-subst-bound-ty subs (scheme-body (cc.constructor-scheme)) in
+            let new-res = lss-rewrite-container-ty cplan adt-ty orig-ty in
+            Some (cname, new-res, new-actuals, new-cty, new-ftys)
+
+  lss-rw-pat-fields :: HashMap String LssCtorOwner -> LssUnboxMaps -> String -> Option (UType, LssContainerPlan) -> List UType -> CorePattern -> (CorePattern, Bool)
+  lss-rw-pat-fields ctor-owners umaps fname cplan-opt ftys pat = case pat of
+    CPField sp field rest ->
+      let (fexpect, frest) = case ftys of f : fs -> (Some f, fs); [] -> (None, []) in
+      let (f1, ch1) = lss-rw-unboxed-pat ctor-owners umaps fname fexpect cplan-opt field in
+      let (r1, ch2) = lss-rw-pat-fields ctor-owners umaps fname cplan-opt frest rest in
+      if ch1 || ch2 then (CPField sp f1 r1, True) else (pat, False)
+    other -> (pat, False)
+
+  lss-rw-unboxed-pat :: HashMap String LssCtorOwner -> LssUnboxMaps -> String -> Option UType -> Option (UType, LssContainerPlan) -> CorePattern -> (CorePattern, Bool)
+  lss-rw-unboxed-pat ctor-owners umaps fname expect-ty cplan-opt pat = case pat of
+    CPVar sp pty pid pname ->
+      (case hash-map-lookup (string-concat fname (string-concat "|" (nat-to-string pid))) (umaps.um-lets) of
+        Some new-ty -> (CPVar sp new-ty pid pname, True)
+        None -> case expect-ty of
+          Some ety -> (CPVar sp ety pid pname, True)
+          None -> (pat, False))
+    CPWild sp pty ->
+      (case expect-ty of
+        Some ety -> (CPWild sp ety, True)
+        None -> (pat, False))
+    CPAs sp pty pid pname inner ->
+      let (inner1, ch1) = lss-rw-unboxed-pat ctor-owners umaps fname expect-ty cplan-opt inner in
+      let (pty1, ch2) = case hash-map-lookup (string-concat fname (string-concat "|" (nat-to-string pid))) (umaps.um-lets) of
+            Some new-ty -> (new-ty, True)
+            None -> case expect-ty of Some ety -> (ety, True); None -> (pty, False) in
+      if ch1 || ch2 then (CPAs sp pty1 pid pname inner1, True) else (pat, False)
+    CPConstructor sp pty cname actuals cty fields ->
+      (case cplan-opt of
+        Some (adt-ty, cplan) ->
+          (case lss-ctor-pat-fields-info ctor-owners cplan adt-ty cname pty actuals of
+            Some (ncname, npty, nactuals, ncty, nftys) ->
+              let (fields1, _) = lss-rw-pat-fields ctor-owners umaps fname cplan-opt nftys fields in
+              (CPConstructor sp npty ncname nactuals ncty fields1, True)
+            None ->
+              let (fields1, ch) = lss-rw-pat-fields ctor-owners umaps fname cplan-opt [] fields in
+              if ch then (CPConstructor sp pty cname actuals cty fields1, True) else (pat, False))
+        None ->
+          let (fields1, ch) = lss-rw-pat-fields ctor-owners umaps fname None [] fields in
+          if ch then (CPConstructor sp pty cname actuals cty fields1, True) else (pat, False))
+    other -> (pat, False)
+
   lss-unbox-head-use :: LssUnboxMaps -> CoreTerm -> (CoreTerm, Bool)
   lss-unbox-head-use umaps head = case head of
     CUse sp _ gname "value" [] ->
@@ -10030,14 +10815,14 @@ module Cinch.PartialEval where
         None -> (head, False))
     other -> (head, False)
 
-  lss-build-web-alts :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> String -> HashMap Nat (List CoreTerm) -> Span -> Nat -> Nat -> UType -> List (LssLam, CoreTerm) -> (CoreTerm, Nat, Bool)
-  lss-build-web-alts ctx st env gdicts plans umaps fname known-wenv sp nid cid adt-ty branches = case branches of
-    [] -> (CAlternativesEnd sp, nid, False)
+  lss-build-web-alts :: LssCtx -> LssState -> HashMap String LssCtorOwner -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> String -> HashMap Nat (List CoreTerm) -> Span -> Nat -> Nat -> Nat -> UType -> List (LssLam, CoreTerm) -> (CoreTerm, Nat, Nat, Bool)
+  lss-build-web-alts ctx st ctor-owners env gdicts plans umaps fname known-wenv sp nid osid cid adt-ty branches = case branches of
+    [] -> (CAlternativesEnd sp, nid, osid, False)
     (lam, body) : rest ->
       case hash-map-lookup (lss-tkey (lam.fn-name) (lam.env-len)) plans of
         Some (LssWebCtor _ _ cname _ kept-ftys splans wopt _ _) ->
-          case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid body of
-            (body1, _, nid1, rw1) ->
+          case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid body of
+            (body1, _, nid1, osid1, rw1) ->
               case lss-alloc-pat-vars sp nid1 kept-ftys of
                 (fvars, pat-fields, nid2) ->
                   case lss-resolve-plan-reps-go sp 0 [] splans fvars of
@@ -10047,9 +10832,9 @@ module Cinch.PartialEval where
                             None -> body1 in
                       let body2 = lss-subst-clo-envs cid reps body-flat in
                       let pat = CPConstructor sp adt-ty cname [] adt-ty pat-fields in
-                      case lss-build-web-alts ctx st env gdicts plans umaps fname known-wenv sp nid2 cid adt-ty rest of
-                        (more-alts, nid3, _) -> (CAlternative sp pat body2 more-alts, nid3, True)
-        other -> (CAlternativesEnd sp, nid, False)
+                      case lss-build-web-alts ctx st ctor-owners env gdicts plans umaps fname known-wenv sp nid2 osid1 cid adt-ty rest of
+                        (more-alts, nid3, osid2, _) -> (CAlternative sp pat body2 more-alts, nid3, osid2, True)
+        other -> (CAlternativesEnd sp, nid, osid, False)
 
   lss-find-singleton-env-in-terms :: LssCtx -> HashMap Nat LssVal -> HashMap String LssWebTargetPlan -> HashMap Nat (List CoreTerm) -> List CoreTerm -> Option (Nat, String, UType, String, List UType, List LssSlotPlan, Option (String, UType), Bool, Bool)
   lss-find-singleton-env-in-terms ctx env plans known-wenv terms = case terms of
@@ -10074,46 +10859,86 @@ module Cinch.PartialEval where
               other -> lss-find-singleton-env-in-terms ctx env plans known-wenv rest))
       None -> lss-find-singleton-env-in-terms ctx env plans known-wenv rest
 
-  lss-rw-web-list :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> String -> HashMap Nat (List CoreTerm) -> Nat -> List CoreTerm -> (List CoreTerm, List LssVal, Nat, Bool)
-  lss-rw-web-list ctx st env gdicts plans umaps fname known-wenv nid xs = case xs of
-    [] -> ([], [], nid, False)
+  lss-rw-web-list :: LssCtx -> LssState -> HashMap String LssCtorOwner -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> String -> HashMap Nat (List CoreTerm) -> Nat -> Nat -> List CoreTerm -> (List CoreTerm, List LssVal, Nat, Nat, Bool)
+  lss-rw-web-list ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid xs = case xs of
+    [] -> ([], [], nid, osid, False)
     first : rest ->
-      case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid first of
-        (t1, v1, nid1, rw1) ->
-          case lss-rw-web-list ctx st env gdicts plans umaps fname known-wenv nid1 rest of
-            (ts, vs, nid2, rw2) -> (t1 : ts, v1 : vs, nid2, rw1 || rw2)
+      case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid first of
+        (t1, v1, nid1, osid1, rw1) ->
+          case lss-rw-web-list ctx st ctor-owners env gdicts plans umaps fname known-wenv nid1 osid1 rest of
+            (ts, vs, nid2, osid2, rw2) -> (t1 : ts, v1 : vs, nid2, osid2, rw1 || rw2)
 
-  lss-rw-web-alts :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> String -> HashMap Nat (List CoreTerm) -> LssVal -> Nat -> CoreTerm -> (CoreTerm, LssVal, Nat, Bool)
-  lss-rw-web-alts ctx st env gdicts plans umaps fname known-wenv scrut nid alts = case alts of
+  lss-rw-web-alts :: LssCtx -> LssState -> HashMap String LssCtorOwner -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> String -> HashMap Nat (List CoreTerm) -> LssVal -> Nat -> Nat -> CoreTerm -> (CoreTerm, LssVal, Nat, Nat, Bool)
+  lss-rw-web-alts ctx st ctor-owners env gdicts plans umaps fname known-wenv scrut nid osid alts = case alts of
     CAlternative sp pat body rest ->
       let arm-env = lss-bind-pat pat scrut st env in
+      let cplan-opt = lss-find-cplan-for-val (umaps.um-sid-plans) scrut in
+      let (pat1, rw-p) = lss-rw-unboxed-pat ctor-owners umaps fname None cplan-opt pat in
       let next = case body of
             CGuard gsp gty g inner ->
-              case lss-rw-web-term ctx st arm-env gdicts plans umaps fname known-wenv nid g of
-                (g1, _, nid1, rw1) -> case lss-rw-web-term ctx st arm-env gdicts plans umaps fname known-wenv nid1 inner of
-                  (i1, iv, nid2, rw2) -> (CGuard gsp gty g1 i1, iv, nid2, rw1 || rw2)
-            other -> lss-rw-web-term ctx st arm-env gdicts plans umaps fname known-wenv nid body in
+              case lss-rw-web-term ctx st ctor-owners arm-env gdicts plans umaps fname known-wenv nid osid g of
+                (g1, _, nid1, osid1, rw1) -> case lss-rw-web-term ctx st ctor-owners arm-env gdicts plans umaps fname known-wenv nid1 osid1 inner of
+                  (i1, iv, nid2, osid2, rw2) -> (CGuard gsp gty g1 i1, iv, nid2, osid2, rw1 || rw2)
+            other -> lss-rw-web-term ctx st ctor-owners arm-env gdicts plans umaps fname known-wenv nid osid body in
       case next of
-        (b1, bv, nid1, rw1) ->
-          case lss-rw-web-alts ctx st env gdicts plans umaps fname known-wenv scrut nid1 rest of
-            (r1, rv, nid2, rw2) -> (CAlternative sp pat b1 r1, lss-join bv rv, nid2, rw1 || rw2)
-    other -> (alts, lss-bot, nid, False)
+        (b1, bv, nid1, osid1, rw1) ->
+          case lss-rw-web-alts ctx st ctor-owners env gdicts plans umaps fname known-wenv scrut nid1 osid1 rest of
+            (r1, rv, nid2, osid2, rw2) -> (CAlternative sp pat1 b1 r1, lss-join bv rv, nid2, osid2, rw-p || rw1 || rw2)
+    other -> (alts, lss-bot, nid, osid, False)
 
-  lss-rw-web-app :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> String -> HashMap Nat (List CoreTerm) -> Nat -> CoreTerm -> (CoreTerm, LssVal, Nat, Bool)
-  lss-rw-web-app ctx st env gdicts plans umaps fname known-wenv nid term = case pe-spine term [] of
+  lss-rw-web-recs :: LssCtx -> LssState -> HashMap String LssCtorOwner -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> String -> HashMap Nat (List CoreTerm) -> Nat -> Nat -> CoreTerm -> (CoreTerm, Nat, Nat, Bool)
+  lss-rw-web-recs ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid ms = case ms of
+    CRecursiveBinding sp bname val rest ->
+      case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid val of
+        (v1, _, nid1, osid1, rw1) ->
+          case lss-rw-web-recs ctx st ctor-owners env gdicts plans umaps fname known-wenv nid1 osid1 rest of
+            (r1, nid2, osid2, rw2) -> (CRecursiveBinding sp bname v1 r1, nid2, osid2, rw1 || rw2)
+    other -> (ms, nid, osid, False)
+
+  lss-rw-web-h-ops :: LssCtx -> LssState -> HashMap String LssCtorOwner -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> String -> HashMap Nat (List CoreTerm) -> Nat -> Nat -> CoreTerm -> (CoreTerm, Nat, Nat, Bool)
+  lss-rw-web-h-ops ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid ops = case ops of
+    CHandlerOperation sp slot opgs row cl rest ->
+      case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid cl of
+        (cl1, _, nid1, osid1, rw1) ->
+          case lss-rw-web-h-ops ctx st ctor-owners env gdicts plans umaps fname known-wenv nid1 osid1 rest of
+            (r1, nid2, osid2, rw2) -> (CHandlerOperation sp slot opgs row cl1 r1, nid2, osid2, rw1 || rw2)
+    other -> (ops, nid, osid, False)
+
+  lss-rw-web-app :: LssCtx -> LssState -> HashMap String LssCtorOwner -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> String -> HashMap Nat (List CoreTerm) -> Nat -> Nat -> CoreTerm -> (CoreTerm, LssVal, Nat, Nat, Bool)
+  lss-rw-web-app ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid term = case pe-spine term [] of
     (head, args) -> case head of
+      CUse sp _ cname "constructor" _ ->
+        let (orig-val, _) = lss-eval-ro-at ctx st env gdicts osid term in
+        case lss-rw-web-list ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid args of
+          (args1, _, nid1, osid1, rw1) ->
+            (case hash-map-lookup cname (ctx.ctors) of
+              Some ar | list-length args == ar && ar > 0 ->
+                let next-osid = osid1 + 1 in
+                (case hash-map-lookup osid1 (umaps.um-ctor-rewrites) of
+                  Some (LssCtorUnboxSite new-cname new-ty new-actuals) ->
+                    let new-head = CUse sp new-ty new-cname "constructor" new-actuals in
+                    let rebuilt = case pe-rebuild-spine sp new-head args1 of
+                          Some r -> r
+                          None -> lss-rebuild-app-fallback term new-head args1 in
+                    (rebuilt, orig-val, nid1, next-osid, True)
+                  None ->
+                    let rebuilt = if rw1 then lss-rebuild-app-fallback term head args1 else term in
+                    (rebuilt, orig-val, nid1, next-osid, rw1))
+              other ->
+                let rebuilt = if rw1 then lss-rebuild-app-fallback term head args1 else term in
+                (rebuilt, orig-val, nid1, osid1, rw1))
       CUse sp _ gname "value" [] ->
-        let orig-val = lss-eval-ro ctx st env gdicts term in
+        let (orig-val, _) = lss-eval-ro-at ctx st env gdicts osid term in
         let n = list-length args in
         let k = lss-tkey gname n in
         (case hash-map-lookup k plans of
           Some (LssWebObj _ _) ->
-            case lss-rw-web-list ctx st env gdicts plans umaps fname known-wenv nid args of
-              ([cap1], _, nid1, _) -> (CCast sp (core-type term) cap1, orig-val, nid1, True)
-              other -> (term, orig-val, nid, False)
+            case lss-rw-web-list ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid args of
+              ([cap1], _, nid1, osid1, _) -> (CCast sp (core-type term) cap1, orig-val, nid1, osid1, True)
+              other -> (term, orig-val, nid, osid, False)
           Some (LssWebCtor _ adt-ty cname _ kept-ftys splans _ _ is-unboxed) ->
-            case lss-rw-web-list ctx st env gdicts plans umaps fname known-wenv nid args of
-              (args1, _, nid1, _) ->
+            case lss-rw-web-list ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid args of
+              (args1, _, nid1, osid1, _) ->
                 case lss-pack-flat-args sp splans args1 nid1 of
                   (kept-args, wraps, nid2) ->
                     let ctor-use = CUse sp (lss-fun-chain kept-ftys adt-ty) cname "constructor" [] in
@@ -10121,11 +10946,11 @@ module Cinch.PartialEval where
                       Some built ->
                         let out-ty = if is-unboxed then adt-ty else core-type term in
                         let inner = if is-unboxed then built else CCast sp out-ty built in
-                        (lss-wrap-flat-unpacks sp out-ty wraps inner, orig-val, nid2, True)
-                      None -> (term, orig-val, nid, False))
+                        (lss-wrap-flat-unpacks sp out-ty wraps inner, orig-val, nid2, osid1, True)
+                      None -> (term, orig-val, nid, osid1, False))
           None ->
-            case lss-rw-web-list ctx st env gdicts plans umaps fname known-wenv nid args of
-              (args1, _, nid1, rw1) ->
+            case lss-rw-web-list ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid args of
+              (args1, _, nid1, osid1, rw1) ->
                 let (head1, h-ch) = lss-unbox-head-use umaps head in
                 let rebuilt = if rw1 || h-ch then lss-rebuild-app-fallback term head1 args1 else term in
                 (case lss-find-singleton-env-in-terms ctx env plans known-wenv args1 of
@@ -10140,56 +10965,79 @@ module Cinch.PartialEval where
                             let inner = lss-subst-clo-envs cid reps inner0 in
                             let pat = CPConstructor sp adt-ty cname [] adt-ty pat-fields in
                             let scrut-node = if is-unboxed then CLocal sp adt-ty cid "#wclo" [] else CCast sp adt-ty (CLocal sp adt-ty cid "#wclo" []) in
-                            let out-ty = if is-unboxed then lss-unbox-ty-for-val plans orig-val (core-type term) else core-type term in
+                            let out-ty0 = if is-unboxed then lss-unbox-ty-for-val plans orig-val (core-type term) else core-type term in
+                            let out-ty = lss-unbox-ty-for-ctors (umaps.um-sid-plans) orig-val out-ty0 in
                             let wrapped = CCase sp out-ty scrut-node (CAlternative sp pat inner (CAlternativesEnd sp)) in
-                            (wrapped, orig-val, nid2, True)
-                  None -> (rebuilt, orig-val, nid1, rw1 || h-ch)))
+                            (wrapped, orig-val, nid2, osid1, True)
+                  None -> (rebuilt, orig-val, nid1, osid1, rw1 || h-ch)))
       other ->
-        let orig-val = lss-eval-ro ctx st env gdicts term in
-        case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid head of
-          (head1, _, nid1, rw1) ->
-            case lss-rw-web-list ctx st env gdicts plans umaps fname known-wenv nid1 args of
-              (args1, _, nid2, rw2) ->
-                let rebuilt = if rw1 || rw2 then lss-rebuild-app-fallback term head1 args1 else term in
-                (rebuilt, orig-val, nid2, rw1 || rw2)
+        let (orig-val, _) = lss-eval-ro-at ctx st env gdicts osid term in
+        let head-is-atom = case head of
+              CUse _ _ _ _ _ -> True
+              CMethod _ _ _ _ _ _ _ -> True
+              CQualifiedUse _ _ _ _ _ _ -> True
+              other2 -> False in
+        if head-is-atom then
+          case lss-rw-web-list ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid args of
+            (args1, _, nid1, osid1, rw2) ->
+              let rebuilt = if rw2 then lss-rebuild-app-fallback term head args1 else term in
+              (rebuilt, orig-val, nid1, osid1, rw2)
+        else
+          case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid head of
+            (head1, _, nid1, osid1, rw1) ->
+              case lss-rw-web-list ctx st ctor-owners env gdicts plans umaps fname known-wenv nid1 osid1 args of
+                (args1, _, nid2, osid2, rw2) ->
+                  let rebuilt = if rw1 || rw2 then lss-rebuild-app-fallback term head1 args1 else term in
+                  (rebuilt, orig-val, nid2, osid2, rw1 || rw2)
 
-  lss-rw-web-term :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> String -> HashMap Nat (List CoreTerm) -> Nat -> CoreTerm -> (CoreTerm, LssVal, Nat, Bool)
-  lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid term =
-    let orig-val = lss-eval-ro ctx st env gdicts term in
+  lss-rw-web-term :: LssCtx -> LssState -> HashMap String LssCtorOwner -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> String -> HashMap Nat (List CoreTerm) -> Nat -> Nat -> CoreTerm -> (CoreTerm, LssVal, Nat, Nat, Bool)
+  lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid term =
+    let (orig-val, _) = lss-eval-ro-at ctx st env gdicts osid term in
     case term of
-      CApply _ _ _ _ -> lss-rw-web-app ctx st env gdicts plans umaps fname known-wenv nid term
-      CApplyEff _ _ _ _ _ -> lss-rw-web-app ctx st env gdicts plans umaps fname known-wenv nid term
+      CApply _ _ _ _ -> lss-rw-web-app ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid term
+      CApplyEff _ _ _ _ _ -> lss-rw-web-app ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid term
+      CUse sp cty cname "constructor" actuals ->
+        (case hash-map-lookup cname (ctx.ctors) of
+          Some 0 ->
+            if lss-ty-has-arrow cty || lss-tys-have-arrow actuals then
+              let next-osid = osid + 1 in
+              (case hash-map-lookup osid (umaps.um-ctor-rewrites) of
+                Some (LssCtorUnboxSite new-cname new-ty new-actuals) ->
+                  (CUse sp new-ty new-cname "constructor" new-actuals, orig-val, nid, next-osid, True)
+                None -> (term, orig-val, nid, next-osid, False))
+            else (term, orig-val, nid, osid, False)
+          other -> (term, orig-val, nid, osid, False))
       CUse sp _ gname "value" [] ->
         let k = lss-tkey gname 0 in
         (case hash-map-lookup k plans of
           Some (LssWebCtor _ adt-ty cname _ _ _ _ _ is-unboxed) ->
             let ctor-use = CUse sp adt-ty cname "constructor" [] in
             let built = if is-unboxed then ctor-use else CCast sp (core-type term) ctor-use in
-            (built, orig-val, nid, True)
+            (built, orig-val, nid, osid, True)
           other ->
             case hash-map-lookup gname (umaps.um-schemes) of
-              Some new-ty -> (CUse sp new-ty gname "value" [], orig-val, nid, True)
-              None -> (term, orig-val, nid, False))
+              Some new-ty -> (CUse sp new-ty gname "value" [], orig-val, nid, osid, True)
+              None -> (term, orig-val, nid, osid, False))
       CLocal sp _ lid lname [] ->
         (case hash-map-lookup (string-concat fname (string-concat "|" (nat-to-string lid))) (umaps.um-lets) of
-          Some adt-ty -> (CLocal sp adt-ty lid lname [], orig-val, nid, True)
-          None -> (term, orig-val, nid, False))
+          Some adt-ty -> (CLocal sp adt-ty lid lname [], orig-val, nid, osid, True)
+          None -> (term, orig-val, nid, osid, False))
       CPrimitive sp ety "#closure-env" (CArgument _ clo-term (CArgument _ (CInt _ _ slot-text) (CArgumentsEnd _))) ->
         (case (clo-term, lss-parse-slot-idx slot-text) of
           (CLocal _ _ cid cname [], Some idx) ->
             (case (case hash-map-lookup cid known-wenv of Some kenv -> pe-nth-term idx kenv; None -> None) of
-              Some krep -> (krep, orig-val, nid, True)
+              Some krep -> (krep, orig-val, nid, osid, True)
               None ->
                 let cv = case hash-map-lookup cid env of Some v -> v; None -> lss-bot in
                 (case cv.lams of
                   LssLamKnown [lam] ->
                     (case hash-map-lookup (lss-tkey (lam.fn-name) (lam.env-len)) plans of
                       Some (LssWebObj _ _) | idx == 0 ->
-                        (CCast sp ety clo-term, orig-val, nid, True)
+                        (CCast sp ety clo-term, orig-val, nid, osid, True)
                       Some (LssWebCtor _ adt-ty cname0 _ kept-ftys splans _ _ is-unboxed) ->
                         (case lss-nth-plan idx splans of
-                          Some (LssSpConst rep) -> (rep, orig-val, nid, True)
-                          Some (LssSpDead rep) -> (rep, orig-val, nid, True)
+                          Some (LssSpConst rep) -> (rep, orig-val, nid, osid, True)
+                          Some (LssSpDead rep) -> (rep, orig-val, nid, osid, True)
                           other2 ->
                             case lss-alloc-pat-vars sp nid kept-ftys of
                               (fvars, pat-fields, nid1) ->
@@ -10200,83 +11048,123 @@ module Cinch.PartialEval where
                                         let pat = CPConstructor sp adt-ty cname0 [] adt-ty pat-fields in
                                         let scrut-node = if is-unboxed then CLocal sp adt-ty cid cname [] else CCast sp adt-ty (CLocal sp adt-ty cid cname []) in
                                         let wrapped = CCase sp ety scrut-node (CAlternative sp pat chosen (CAlternativesEnd sp)) in
-                                        (wrapped, orig-val, nid1, True)
-                                      None -> (term, orig-val, nid, False)))
-                      other -> (term, orig-val, nid, False))
-                  other -> (term, orig-val, nid, False)))
-          other -> (term, orig-val, nid, False))
+                                        (wrapped, orig-val, nid1, osid, True)
+                                      None -> (term, orig-val, nid, osid, False)))
+                      other -> (term, orig-val, nid, osid, False))
+                  other -> (term, orig-val, nid, osid, False)))
+          other -> (term, orig-val, nid, osid, False))
       CIf sp ty c y n ->
         (case lss-match-cascade ctx env term of
           Some (cid, branches, _) ->
             let first-lam = case branches of (fl, _) : _ -> fl; [] -> LssLam "" 0 in
             (case hash-map-lookup (lss-tkey (first-lam.fn-name) (first-lam.env-len)) plans of
               Some (LssWebCtor _ adt-ty _ _ _ _ _ _ is-unboxed) ->
-                case lss-build-web-alts ctx st env gdicts plans umaps fname known-wenv sp nid cid adt-ty branches of
-                  (alts, nid1, True) ->
-                    let out-ty = if is-unboxed then lss-unbox-ty-for-val plans orig-val ty else ty in
+                case lss-build-web-alts ctx st ctor-owners env gdicts plans umaps fname known-wenv sp nid osid cid adt-ty branches of
+                  (alts, nid1, osid1, True) ->
+                    let out-ty0 = if is-unboxed then lss-unbox-ty-for-val plans orig-val ty else ty in
+                    let out-ty = lss-unbox-ty-for-ctors (umaps.um-sid-plans) orig-val out-ty0 in
                     let scrut-node = if is-unboxed then CLocal sp adt-ty cid "#wclo" [] else CCast sp adt-ty (CLocal sp adt-ty cid "#wclo" []) in
-                    (CCase sp out-ty scrut-node alts, orig-val, nid1, True)
+                    (CCase sp out-ty scrut-node alts, orig-val, nid1, osid1, True)
                   other ->
-                    let out-ty = lss-unbox-ty-for-val plans orig-val ty in
-                    case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid c of
-                      (c1, _, nid1, rw1) -> case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid1 y of
-                        (y1, _, nid2, rw2) -> case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid2 n of
-                          (n1, _, nid3, rw3) -> (CIf sp out-ty c1 y1 n1, orig-val, nid3, rw1 || rw2 || rw3)
+                    let out-ty0 = lss-unbox-ty-for-val plans orig-val ty in
+                    let out-ty = lss-unbox-ty-for-ctors (umaps.um-sid-plans) orig-val out-ty0 in
+                    case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid c of
+                      (c1, _, nid1, osid1, rw1) -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid1 osid1 y of
+                        (y1, _, nid2, osid2, rw2) -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid2 osid2 n of
+                          (n1, _, nid3, osid3, rw3) -> (CIf sp out-ty c1 y1 n1, orig-val, nid3, osid3, rw1 || rw2 || rw3)
               other ->
-                let out-ty = lss-unbox-ty-for-val plans orig-val ty in
-                case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid c of
-                  (c1, _, nid1, rw1) -> case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid1 y of
-                    (y1, _, nid2, rw2) -> case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid2 n of
-                      (n1, _, nid3, rw3) -> (CIf sp out-ty c1 y1 n1, orig-val, nid3, rw1 || rw2 || rw3))
+                let out-ty0 = lss-unbox-ty-for-val plans orig-val ty in
+                let out-ty = lss-unbox-ty-for-ctors (umaps.um-sid-plans) orig-val out-ty0 in
+                case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid c of
+                  (c1, _, nid1, osid1, rw1) -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid1 osid1 y of
+                    (y1, _, nid2, osid2, rw2) -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid2 osid2 n of
+                      (n1, _, nid3, osid3, rw3) -> (CIf sp out-ty c1 y1 n1, orig-val, nid3, osid3, rw1 || rw2 || rw3))
           None ->
-            let out-ty = lss-unbox-ty-for-val plans orig-val ty in
-            case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid c of
-              (c1, _, nid1, rw1) -> case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid1 y of
-                (y1, _, nid2, rw2) -> case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid2 n of
-                  (n1, _, nid3, rw3) -> (CIf sp out-ty c1 y1 n1, orig-val, nid3, rw1 || rw2 || rw3))
+            let out-ty0 = lss-unbox-ty-for-val plans orig-val ty in
+            let out-ty = lss-unbox-ty-for-ctors (umaps.um-sid-plans) orig-val out-ty0 in
+            case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid c of
+              (c1, _, nid1, osid1, rw1) -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid1 osid1 y of
+                (y1, _, nid2, osid2, rw2) -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid2 osid2 n of
+                  (n1, _, nid3, osid3, rw3) -> (CIf sp out-ty c1 y1 n1, orig-val, nid3, osid3, rw1 || rw2 || rw3))
       CLet sp ty id name sc rhs body ->
         let is-mono = (case (scheme-params sc, scheme-requirements sc) of ([], []) -> True; other -> False) in
         let known2 = if is-mono then (case lss-extract-trivial-web-env plans rhs of Some wenv -> hash-map-insert id wenv known-wenv; None -> known-wenv) else known-wenv in
-        case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid rhs of
-          (r1, rv, nid1, rw1) ->
+        case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid rhs of
+          (r1, rv, nid1, osid1, rw1) ->
             let env2 = lss-env-set id (if is-mono then rv else lss-top) env in
-            let (ty1, sc1, rw-u) = case hash-map-lookup (string-concat fname (string-concat "|" (nat-to-string id))) (umaps.um-lets) of
-                  Some adt-ty -> (adt-ty, mono adt-ty, True)
-                  None -> (ty, sc, False) in
-            case lss-rw-web-term ctx st env2 gdicts plans umaps fname known2 nid1 body of
-              (b1, _, nid2, rw2) -> (CLet sp ty1 id name sc1 r1 b1, orig-val, nid2, rw1 || rw2 || rw-u)
+            let (sc1, rw-u) = case hash-map-lookup (string-concat fname (string-concat "|" (nat-to-string id))) (umaps.um-lets) of
+                  Some new-ty -> (mono new-ty, True)
+                  None -> (sc, False) in
+            case lss-rw-web-term ctx st ctor-owners env2 gdicts plans umaps fname known2 nid1 osid1 body of
+              (b1, _, nid2, osid2, rw2) ->
+                let ty1 = if rw2 then core-type b1 else ty in
+                (CLet sp ty1 id name sc1 r1 b1, orig-val, nid2, osid2, rw1 || rw2 || rw-u)
       CCase sp ty s alts ->
-        let out-ty = lss-unbox-ty-for-val plans orig-val ty in
-        case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid s of
-          (s1, sv, nid1, rw1) -> case lss-rw-web-alts ctx st env gdicts plans umaps fname known-wenv sv nid1 alts of
-            (a1, _, nid2, rw2) -> (CCase sp out-ty s1 a1, orig-val, nid2, rw1 || rw2)
+        let out-ty0 = lss-unbox-ty-for-val plans orig-val ty in
+        let out-ty = lss-unbox-ty-for-ctors (umaps.um-sid-plans) orig-val out-ty0 in
+        case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid s of
+          (s1, sv, nid1, osid1, rw1) -> case lss-rw-web-alts ctx st ctor-owners env gdicts plans umaps fname known-wenv sv nid1 osid1 alts of
+            (a1, _, nid2, osid2, rw2) -> (CCase sp out-ty s1 a1, orig-val, nid2, osid2, rw1 || rw2)
       CLambda sp ty p b ->
         let env2 = lss-bind-all-top p env in
-        case lss-rw-web-term ctx st env2 gdicts plans umaps fname known-wenv nid b of
-          (b1, _, nid1, rw1) -> (CLambda sp ty p b1, orig-val, nid1, rw1)
+        case lss-rw-web-term ctx st ctor-owners env2 gdicts plans umaps fname known-wenv nid osid b of
+          (b1, _, nid1, osid1, rw1) -> (CLambda sp ty p b1, orig-val, nid1, osid1, rw1)
       CPrimitive sp ty op args ->
-        case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid args of
-          (a1, _, nid1, rw1) -> (CPrimitive sp ty op a1, orig-val, nid1, rw1)
+        if op == "#closure-is" || op == "#closure-is-fn" || op == "#closure-env" then
+          (term, orig-val, nid, osid, False)
+        else
+          case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid args of
+            (a1, _, nid1, osid1, rw1) -> (CPrimitive sp ty op a1, orig-val, nid1, osid1, rw1)
       CArgument sp a r ->
-        case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid a of
-          (a1, _, nid1, rw1) -> case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid1 r of
-            (r1, _, nid2, rw2) -> (CArgument sp a1 r1, orig-val, nid2, rw1 || rw2)
+        case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid a of
+          (a1, _, nid1, osid1, rw1) -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid1 osid1 r of
+            (r1, _, nid2, osid2, rw2) -> (CArgument sp a1 r1, orig-val, nid2, osid2, rw1 || rw2)
       CTuple sp ty fs ->
-        case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid fs of
-          (f1, _, nid1, rw1) -> (CTuple sp ty f1, orig-val, nid1, rw1)
+        case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid fs of
+          (f1, _, nid1, osid1, rw1) -> (CTuple sp ty f1, orig-val, nid1, osid1 + 1, rw1)
       CWith sp ty g v b ->
-        case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid v of
-          (v1, rv, nid1, rw1) ->
+        case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid v of
+          (v1, rv, nid1, osid1, rw1) ->
             let gdicts2 = hash-map-insert (g.symbol) (rv.dicts) gdicts in
-            case lss-rw-web-term ctx st env gdicts2 plans umaps fname known-wenv nid1 b of
-              (b1, _, nid2, rw2) -> (CWith sp ty g v1 b1, orig-val, nid2, rw1 || rw2)
-      CProved sp ty ev b -> case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid b of (b1, _, nid1, rw1) -> (CProved sp ty ev b1, orig-val, nid1, rw1)
-      CRefine sp ty ev b -> case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid b of (b1, _, nid1, rw1) -> (CRefine sp ty ev b1, orig-val, nid1, rw1)
-      CForget sp ty b -> case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid b of (b1, _, nid1, rw1) -> (CForget sp ty b1, orig-val, nid1, rw1)
-      CCast sp ty b -> case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid b of (b1, _, nid1, rw1) -> (CCast sp ty b1, orig-val, nid1, rw1)
-      CRequire sp ty b -> case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid b of (b1, _, nid1, rw1) -> (CRequire sp ty b1, orig-val, nid1, rw1)
-      CDischarge sp ty ev fl b -> case lss-rw-web-term ctx st env gdicts plans umaps fname known-wenv nid b of (b1, _, nid1, rw1) -> (CDischarge sp ty ev fl b1, orig-val, nid1, rw1)
-      other -> (term, orig-val, nid, False)
+            case lss-rw-web-term ctx st ctor-owners env gdicts2 plans umaps fname known-wenv nid1 osid1 b of
+              (b1, _, nid2, osid2, rw2) -> (CWith sp ty g v1 b1, orig-val, nid2, osid2, rw1 || rw2)
+      CHandle sp ty lbl res b h ->
+        case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid b of
+          (b1, _, nid1, osid1, rw1) -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid1 osid1 h of
+            (h1, _, nid2, osid2, rw2) -> (CHandle sp ty lbl res b1 h1, orig-val, nid2, osid2, rw1 || rw2)
+      CHandler sp ty ret ops ->
+        case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid ret of
+          (ret1, _, nid1, osid1, rw1) -> case lss-rw-web-h-ops ctx st ctor-owners env gdicts plans umaps fname known-wenv nid1 osid1 ops of
+            (ops1, nid2, osid2, rw2) -> (CHandler sp ty ret1 ops1, orig-val, nid2, osid2, rw1 || rw2)
+      CRecursiveFunctions sp ty ms b ->
+        let env2 = lss-rec-env ms env in
+        case lss-rw-web-recs ctx st ctor-owners env2 gdicts plans umaps fname known-wenv nid osid ms of
+          (ms1, nid1, osid1, rw1) -> case lss-rw-web-term ctx st ctor-owners env2 gdicts plans umaps fname known-wenv nid1 osid1 b of
+            (b1, _, nid2, osid2, rw2) -> (CRecursiveFunctions sp ty ms1 b1, orig-val, nid2, osid2, rw1 || rw2)
+      CRecursiveValues sp ty vs ms b ->
+        let env2 = lss-rec-env ms env in
+        case lss-rw-web-recs ctx st ctor-owners env2 gdicts plans umaps fname known-wenv nid osid ms of
+          (ms1, nid1, osid1, rw1) -> case lss-rw-web-term ctx st ctor-owners env2 gdicts plans umaps fname known-wenv nid1 osid1 b of
+            (b1, _, nid2, osid2, rw2) -> (CRecursiveValues sp ty vs ms1 b1, orig-val, nid2, osid2, rw1 || rw2)
+      CSpawn sp ty t b -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid b of (b1, _, nid1, osid1, rw1) -> (CSpawn sp ty t b1, orig-val, nid1, osid1, rw1)
+      CJoin sp ty t h -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid h of (h1, _, nid1, osid1, rw1) -> (CJoin sp ty t h1, orig-val, nid1, osid1, rw1)
+      CScope sp ty a row cb -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid cb of (cb1, _, nid1, osid1, rw1) -> (CScope sp ty a row cb1, orig-val, nid1, osid1, rw1)
+      CMemoScope sp ty a b -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid b of (b1, _, nid1, osid1, rw1) -> (CMemoScope sp ty a b1, orig-val, nid1, osid1, rw1)
+      CErasedApply sp ty row f w ->
+        case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid f of
+          (f1, _, nid1, osid1, rw1) -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid1 osid1 w of
+            (w1, _, nid2, osid2, rw2) -> (CErasedApply sp ty row f1 w1, orig-val, nid2, osid2, rw1 || rw2)
+      CPolyIntro sp ty qs b -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid b of (b1, _, nid1, osid1, rw1) -> (CPolyIntro sp ty qs b1, orig-val, nid1, osid1, rw1)
+      CPolyElim sp ty b ts -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid b of (b1, _, nid1, osid1, rw1) -> (CPolyElim sp ty b1 ts, orig-val, nid1, osid1, rw1)
+      CQualIntro sp ty qs b -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid b of (b1, _, nid1, osid1, rw1) -> (CQualIntro sp ty qs b1, orig-val, nid1, osid1, rw1)
+      CQualElim sp ty b ws -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid b of (b1, _, nid1, osid1, rw1) -> (CQualElim sp ty b1 ws, orig-val, nid1, osid1, rw1)
+      CProved sp ty ev b -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid b of (b1, _, nid1, osid1, rw1) -> (CProved sp ty ev b1, orig-val, nid1, osid1, rw1)
+      CRefine sp ty ev b -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid b of (b1, _, nid1, osid1, rw1) -> (CRefine sp ty ev b1, orig-val, nid1, osid1, rw1)
+      CForget sp ty b -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid b of (b1, _, nid1, osid1, rw1) -> (CForget sp ty b1, orig-val, nid1, osid1, rw1)
+      CCast sp ty b -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid b of (b1, _, nid1, osid1, rw1) -> (CCast sp ty b1, orig-val, nid1, osid1, rw1)
+      CRequire sp ty b -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid b of (b1, _, nid1, osid1, rw1) -> (CRequire sp ty b1, orig-val, nid1, osid1, rw1)
+      CDischarge sp ty ev fl b -> case lss-rw-web-term ctx st ctor-owners env gdicts plans umaps fname known-wenv nid osid b of (b1, _, nid1, osid1, rw1) -> (CDischarge sp ty ev fl b1, orig-val, nid1, osid1, rw1)
+      other -> (term, orig-val, nid, osid, False)
 
   lss-unbox-rewrite-pats :: String -> Nat -> HashMap String UType -> List CorePattern -> HashMap String UType -> (List CorePattern, HashMap String UType, Bool)
   lss-unbox-rewrite-pats fname idx pm pats lacc = case pats of
@@ -10295,31 +11183,31 @@ module Cinch.PartialEval where
           case lss-unbox-rewrite-pats fname (idx + 1) pm rest lacc of
             (more, lacc1, ch) -> (p : more, lacc1, ch)
 
-  lss-rw-web-clauses :: LssCtx -> LssState -> List LssVal -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> String -> Nat -> List CoreClause -> (List CoreClause, Nat, Bool)
-  lss-rw-web-clauses ctx st pvals plans umaps fname nid cls = case cls of
-    [] -> ([], nid, False)
+  lss-rw-web-clauses :: LssCtx -> LssState -> HashMap String LssCtorOwner -> List LssVal -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> String -> Nat -> Nat -> List CoreClause -> (List CoreClause, Nat, Nat, Bool)
+  lss-rw-web-clauses ctx st ctor-owners pvals plans umaps fname nid osid cls = case cls of
+    [] -> ([], nid, osid, False)
     (CoreClause sp pats body) : rest ->
       case lss-unbox-rewrite-pats fname 0 (umaps.um-params) pats (umaps.um-lets) of
         (pats1, lets1, rw-p) ->
-          let umaps1 = LssUnboxMaps lets1 (umaps.um-params) (umaps.um-schemes) in
+          let umaps1 = LssUnboxMaps lets1 (umaps.um-params) (umaps.um-schemes) (umaps.um-ctor-rewrites) (umaps.um-sid-plans) (umaps.um-claimed-sids) in
           let env = lss-bind-pat-list pats pvals st hash-map-empty in
-          case lss-rw-web-term ctx st env hash-map-empty plans umaps1 fname hash-map-empty nid body of
-            (b1, _, nid1, rw1) ->
-              case lss-rw-web-clauses ctx st pvals plans umaps fname nid1 rest of
-                (more, nid2, rw2) -> ((CoreClause sp pats1 b1) : more, nid2, rw-p || rw1 || rw2)
+          case lss-rw-web-term ctx st ctor-owners env hash-map-empty plans umaps1 fname hash-map-empty nid osid body of
+            (b1, _, nid1, osid1, rw1) ->
+              case lss-rw-web-clauses ctx st ctor-owners pvals plans umaps fname nid1 osid1 rest of
+                (more, nid2, osid2, rw2) -> ((CoreClause sp pats1 b1) : more, nid2, osid2, rw-p || rw1 || rw2)
 
-  lss-rw-web-defs :: LssCtx -> LssState -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> Nat -> List CoreDefinition -> (List CoreDefinition, Bool)
-  lss-rw-web-defs ctx st plans umaps nid defs = case defs of
+  lss-rw-web-defs :: LssCtx -> LssState -> HashMap String LssCtorOwner -> HashMap String LssWebTargetPlan -> LssUnboxMaps -> Nat -> Nat -> List CoreDefinition -> (List CoreDefinition, Bool)
+  lss-rw-web-defs ctx st ctor-owners plans umaps nid osid defs = case defs of
     [] -> ([], False)
     d : rest ->
       let pvals = case hash-map-lookup (d.name) (st.fn-params) of Some vs -> vs; None -> [] in
-      case lss-rw-web-clauses ctx st pvals plans umaps (d.name) nid (d.clauses) of
-        (cls, nid1, rw1) ->
+      case lss-rw-web-clauses ctx st ctor-owners pvals plans umaps (d.name) nid osid (d.clauses) of
+        (cls, nid1, osid1, rw1) ->
           let (sc1, rw-sc) = case hash-map-lookup (d.name) (umaps.um-schemes) of
                 Some new-ty -> (mono new-ty, True)
                 None -> (d.scheme, False) in
           let d1 = if rw1 || rw-sc then CoreDefinition (d.s) (d.name) sc1 (d.openings) (d.givens) (d.private-types) cls else d in
-          case lss-rw-web-defs ctx st plans umaps nid1 rest of
+          case lss-rw-web-defs ctx st ctor-owners plans umaps nid1 osid1 rest of
             (more, rw2) -> (d1 : more, rw1 || rw-sc || rw2)
 
   lss-run-webs :: List CoreData -> HashMap String Bool -> HashMap String Bool -> HashMap String Nat -> HashMap String Bool -> HashMap String (List (Nat, String)) -> HashMap String Bool -> HashMap String LssSingleCtor -> List CoreDefinition -> Bool -> (List CoreData, List CoreDefinition, Bool, LssStats)
@@ -10328,6 +11216,7 @@ module Cinch.PartialEval where
     else
       let defs-info = lss-index-defs-info non-words opaque-set inst-method-set defs hash-map-empty in
       let def-map = lss-index-defs defs hash-map-empty in
+      let ctor-owners = lss-index-ctor-owners datas hash-map-empty in
       let ctx = LssCtx ctors defs-info non-words inst-methods nullary-ctors single-ctors (hash-map-insert "__web_run" True hash-map-empty) hash-map-empty in
       let empty-st = LssState hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty False in
       let init-st = lss-init-state opaque-set defs-info defs empty-st in
@@ -10339,18 +11228,19 @@ module Cinch.PartialEval where
       let comps = lss-all-comps wg2 (wg2.wg-keys) hash-map-empty in
       let closure-target-set = lss-collect-closure-target-set wg2 (wg2.wg-keys) hash-map-empty in
       let data-map = lss-index-datas datas hash-map-empty in
+      let flattened-ctors = lss-precollect-flattened-ctors ctx def-map wg2 data-map comps hash-map-empty in
       let start-nid = pe-defs-max-id defs + 1 in
-      case lss-build-web-plans ctx settled sid-limit opaque-set inst-method-set closure-target-set defs def-map wg2 data-map comps 0 start-nid hash-map-empty lss-empty-unbox-maps [] [] lss-empty-stats of
+      case lss-build-web-plans ctx settled sid-limit datas ctor-owners flattened-ctors opaque-set inst-method-set closure-target-set defs def-map wg2 data-map comps 0 0 start-nid hash-map-empty lss-empty-unbox-maps [] [] lss-empty-stats of
         (plans, umaps, extra-datas, extra-workers, nid-after, web-stats) ->
           (case extra-datas of
             [] ->
               -- Still could have Tier 2 ObjPassthrough plans!
-              (case lss-rw-web-defs ctx settled plans umaps nid-after defs of
+              (case lss-rw-web-defs ctx settled ctor-owners plans umaps nid-after 0 defs of
                 (defs4, did-web) ->
                   let final-defs = if did-web && not (lss-list-null extra-workers) then defs4 <> extra-workers else defs4 in
                   ([], final-defs, did-prev || did-web, if did-web then web-stats else lss-empty-stats))
             other ->
-              (case lss-rw-web-defs ctx settled plans umaps nid-after defs of
+              (case lss-rw-web-defs ctx settled ctor-owners plans umaps nid-after 0 defs of
                 (defs4, did-web) ->
                   if did-web then
                     let final-defs = if lss-list-null extra-workers then defs4 else defs4 <> extra-workers in

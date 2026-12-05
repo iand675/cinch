@@ -1160,3 +1160,110 @@ fn opt_phase9_mutual_recursive_contification() {
         "cid-p9-mutual-cont: expected BOTH cps-even$cont and cps-odd$cont in IR:\n{ir}"
     );
 }
+
+#[test]
+fn opt_phase11_unboxed_closures_in_containers() {
+    let source = r#"module Main where
+  foreign import ccall "cinch.runtime.arrayReplicate"
+    arr-fill :: forall a. Nat -> a -> Array a
+  foreign import ccall "cinch.runtime.arrayGet"
+    arr-get :: forall a. Array a -> Nat -> Option a
+
+  data Box a where
+    Box :: a -> Box a
+
+  data FnPair where
+    FnPair :: I64 -> (I64 -> I64) -> FnPair
+
+  #[inline(never)]
+  pick-opt :: I64 -> Option (I64 -> I64)
+  pick-opt mode =
+    if mode == 0 then Some (\x -> wrapping-add-i64 x 1)
+    else if mode == 1 then Some (\x -> wrapping-mul-i64 x 2)
+    else None
+
+  #[inline(never)]
+  eval-opt :: Option (I64 -> I64) -> I64 -> I64
+  eval-opt opt x = case opt of
+    Some f -> f x
+    None -> 0
+
+  #[inline(never)]
+  mk-adder :: I64 -> (I64 -> I64)
+  mk-adder delta = \x -> wrapping-add-i64 x delta
+
+  #[inline(never)]
+  sum-fns :: List (I64 -> I64) -> I64 -> I64
+  sum-fns xs x = case xs of
+    Nil -> 0
+    Cons f rest -> wrapping-add-i64 (f x) (sum-fns rest x)
+
+  #[inline(never)]
+  apply-box :: Box (I64 -> I64) -> I64 -> I64
+  apply-box b x = case b of
+    Box f -> f x
+
+  #[inline(never)]
+  apply-pair :: FnPair -> I64 -> I64
+  apply-pair p x = case p of
+    FnPair n f -> wrapping-add-i64 n (f x)
+
+  #[inline(never)]
+  opt-str-flag :: Option String -> I64
+  opt-str-flag o = case o of
+    Some _ -> 0
+    None -> 1
+
+  #[inline(never)]
+  list-str-flag :: List String -> I64
+  list-str-flag xs = case xs of
+    Nil -> 1
+    Cons _ _ -> 0
+
+  #[inline(never)]
+  box-str-flag :: Box String -> I64
+  box-str-flag b = case b of
+    Box _ -> 0
+
+  main :: Int
+  main =
+    let dyn = case arr-get (arr-fill 1 (5 :: I64)) 0 of Some v -> v; None -> 0 in
+    let r-opt0 = eval-opt (pick-opt (wrapping-sub-i64 dyn 5)) 10 in
+    let r-opt1 = eval-opt (pick-opt (wrapping-sub-i64 dyn 4)) 4 in
+    let r-opt2 = eval-opt (pick-opt (wrapping-add-i64 dyn 4)) 10 in
+    let r-list = sum-fns (Cons (mk-adder dyn) (Cons (mk-adder (wrapping-sub-i64 dyn 2)) Nil)) 2 in
+    let r-box = apply-box (Box (mk-adder (wrapping-sub-i64 dyn 1))) 1 in
+    let r-pair = apply-pair (FnPair 4 (mk-adder (wrapping-sub-i64 dyn 3))) 0 in
+    let r-str = wrapping-add-i64 (opt-str-flag (Some "hi")) (wrapping-add-i64 (list-str-flag (Cons "a" Nil)) (box-str-flag (Box "ok"))) in
+    let total = wrapping-add-i64 (wrapping-add-i64 r-opt0 r-opt1) (wrapping-add-i64 r-opt2 (wrapping-add-i64 r-list (wrapping-add-i64 r-box (wrapping-add-i64 r-pair r-str)))) in
+    int-from-i64 total
+"#;
+    let ir = build_run_and_check_ir("cid-p11-container-unbox", source);
+    assert_no_indirect_apply("cid-p11-container-unbox", &ir);
+    let mut checked_pick_opt = false;
+    let mut checked_mk_adder = false;
+    for unit in program_units(&ir) {
+        let header = unit.lines().next().unwrap_or("");
+        if header.contains(".app\"(") || header.contains(".tapp\"(") || header.contains(".lam") {
+            continue;
+        }
+        if header.contains("pick$2dopt") || header.contains("pick-opt") {
+            checked_pick_opt = true;
+            assert!(
+                !unit.contains("@__apply"),
+                "cid-p11-container-unbox: pick-opt must not invoke @__apply:\n{unit}"
+            );
+        }
+        if header.contains("mk$2dadder") || header.contains("mk-adder") {
+            checked_mk_adder = true;
+            assert!(
+                !unit.contains("@cinch_alloc") && !unit.contains("@__apply"),
+                "cid-p11-container-unbox: mk-adder raw-capture unboxed closure must not allocate a closure block:\n{unit}"
+            );
+        }
+    }
+    assert!(
+        checked_pick_opt && checked_mk_adder,
+        "cid-p11-container-unbox: expected pick-opt and mk-adder units in IR:\n{ir}"
+    );
+}
