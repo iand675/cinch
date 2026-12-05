@@ -17284,6 +17284,55 @@ impl CoreEmitter<'_, '_> {
         Ok(r)
     }
 
+    fn emit_con_fields(
+        &mut self,
+        sp: &str,
+        tag: usize,
+        fields: &[LocalId],
+        con_classes: &HashMap<usize, &Vec<Class>>,
+    ) -> Result<()> {
+        let classes = con_classes.get(&tag).filter(|c| c.len() == fields.len());
+        let offsets = match classes {
+            Some(c) => field_offsets(c),
+            None => (0..fields.len()).map(|i| i * 8).collect(),
+        };
+        for (i, x) in fields.iter().enumerate() {
+            if !self.bound.contains(x) {
+                return err(format!("pattern binds unknown local {}", x.0));
+            }
+            if let Some((sz, al)) = classes.and_then(|c| c[i].val_layout()) {
+                let buf = self.b.alloca_bytes(val_alloc_size(sz, al), al.max(8));
+                self.has_local_alloca = true;
+                let src = if offsets[i] == 0 {
+                    sp.to_string()
+                } else {
+                    self.b.gep(sp, offsets[i])
+                };
+                emit_val_memcpy(self.b, &buf, &src, sz, 1);
+                self.val_slots.insert(*x, (buf, (sz, al)));
+                continue;
+            }
+            let ty = self.local_ty(*x);
+            if (ty == "i128") != classes.is_some_and(|c| c[i] == Class::Wide) {
+                return err(format!(
+                    "{}: a pattern binder's width disagrees with its field's class (design/wide-scalars.md)",
+                    self.unit
+                ));
+            }
+            let w = if ty == "i128" {
+                let at = self.b.gep(sp, offsets[i]);
+                let r = self.b.reg();
+                self.b.line(&format!("{r} = load i128, ptr {at}, align 8"));
+                r
+            } else {
+                self.b.load_at(sp, offsets[i])
+            };
+            let s = self.slot(*x);
+            self.b.line(&format!("store {ty} {w}, ptr {s}"));
+        }
+        Ok(())
+    }
+
     fn emit_case_to(&mut self, scrut: &Core, alts: &[CAlt<Core>], dest: &Dest) -> Result<()> {
         // A product result that was never boxed: one alternative, whose
         // binders take the field values ([`CoreEmitter::virtual_let`]
@@ -17423,12 +17472,7 @@ impl CoreEmitter<'_, '_> {
             }
         }
 
-        let ldefault = self.b.label();
-        if cons.is_empty() {
-            // Defaults alone never read the scrutinee: it may be an
-            // immediate, which has no header to read a tag from.
-            self.b.line(&format!("br label %{ldefault}"));
-        }
+        let single_irrefutable_con = cons.len() == 1 && default.is_none();
         let (sp, tagv) = if cons.is_empty() {
             (sp, String::new())
         } else if scrut_raw {
@@ -17465,10 +17509,25 @@ impl CoreEmitter<'_, '_> {
                 "{tag_phi} = phi i64 [ {tag_forced}, %{lforced_end} ], [ {tag0}, %{lreal} ]"
             ));
             (sp_phi, tag_phi)
+        } else if single_irrefutable_con {
+            // Single irrefutable constructor arm with no default: skip loading
+            // the constructor tag and elide the switch/default block.
+            (sp, String::new())
         } else {
             let tag = ctor_tag(&mut self.b, &sp, self.reg.escapes());
             (sp, tag)
         };
+        if single_irrefutable_con {
+            let (tag, fields, rhs, _) = cons[0];
+            self.emit_con_fields(&sp, tag, fields, &con_classes)?;
+            return self.emit_to(rhs, dest);
+        }
+        let ldefault = self.b.label();
+        if cons.is_empty() {
+            // Defaults alone never read the scrutinee: it may be an
+            // immediate, which has no header to read a tag from.
+            self.b.line(&format!("br label %{ldefault}"));
+        }
         let mut alt_labels = Vec::with_capacity(cons.len());
         let mut sw = format!("switch i64 {tagv}, label %{ldefault} [");
         for (tag, _, _, _) in &cons {
@@ -17500,45 +17559,7 @@ impl CoreEmitter<'_, '_> {
 
         for ((tag, fields, rhs, _), l) in cons.iter().zip(&alt_labels) {
             self.b.start(l);
-            let classes = con_classes.get(tag).filter(|c| c.len() == fields.len());
-            let offsets = match classes {
-                Some(c) => field_offsets(c),
-                None => (0..fields.len()).map(|i| i * 8).collect(),
-            };
-            for (i, x) in fields.iter().enumerate() {
-                if !self.bound.contains(x) {
-                    return err(format!("pattern binds unknown local {}", x.0));
-                }
-                if let Some((sz, al)) = classes.and_then(|c| c[i].val_layout()) {
-                    let buf = self.b.alloca_bytes(val_alloc_size(sz, al), al.max(8));
-                    self.has_local_alloca = true;
-                    let src = if offsets[i] == 0 {
-                        sp.clone()
-                    } else {
-                        self.b.gep(&sp, offsets[i])
-                    };
-                    emit_val_memcpy(self.b, &buf, &src, sz, 1);
-                    self.val_slots.insert(*x, (buf, (sz, al)));
-                    continue;
-                }
-                let ty = self.local_ty(*x);
-                if (ty == "i128") != classes.is_some_and(|c| c[i] == Class::Wide) {
-                    return err(format!(
-                        "{}: a pattern binder's width disagrees with its field's class (design/wide-scalars.md)",
-                        self.unit
-                    ));
-                }
-                let w = if ty == "i128" {
-                    let at = self.b.gep(&sp, offsets[i]);
-                    let r = self.b.reg();
-                    self.b.line(&format!("{r} = load i128, ptr {at}, align 8"));
-                    r
-                } else {
-                    self.b.load_at(&sp, offsets[i])
-                };
-                let s = self.slot(*x);
-                self.b.line(&format!("store {ty} {w}, ptr {s}"));
-            }
+            self.emit_con_fields(&sp, *tag, fields, &con_classes)?;
             self.emit_to(rhs, dest)?;
         }
 
@@ -17562,24 +17583,10 @@ impl CoreEmitter<'_, '_> {
                 self.emit_to(rhs, dest)?;
             }
             None => {
-                // The checker enforces coverage; an unmatched tag has no
-                // continuation, so the enclosing function returns 0 (or
-                // unreachable for a `ValSlot`). The return leaves every
-                // `Release` in scope, so it settles their tokens first.
-                self.settle_tokens(dest.base());
-                match dest {
-                    Dest::ValSlot { .. } => self.b.line("unreachable"),
-                    _ => match (&self.cpr, &self.csr, self.val_ret) {
-                        (Some(cpr), _, _) => self.b.line(&format!("ret {} zeroinitializer", cpr.ty())),
-                        (None, Some(csr), _) => self.b.line(&format!("ret {} zeroinitializer", csr.ty())),
-                        (None, None, Some((sz, al))) => match ValueAbi::of_size_align(sz, al) {
-                            ValueAbi::Zero | ValueAbi::SmallWord => self.b.line("ret i64 0"),
-                            ValueAbi::SmallPair => self.b.line("ret { i64, i64 } zeroinitializer"),
-                            ValueAbi::Indirect { .. } => self.b.line("ret void"),
-                        },
-                        (None, None, None) => self.b.line(&format!("ret {} 0", self.ret.ty())),
-                    },
-                }
+                // The checker enforces coverage; an unmatched tag is statically
+                // unreachable (matching Stage 3's `switchmiss: unreachable`),
+                // letting LLVM fold subset switches into simple compares.
+                self.b.line("unreachable");
             }
         }
 

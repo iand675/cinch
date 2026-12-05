@@ -1445,3 +1445,111 @@ fn opt_phase12b_specialize_annotation_kcfa() {
         "module Main where\n  #[specialize]\n  data Box where\n    Box :: I64 -> Box\n  main :: Int\n  main = 0\n",
     );
 }
+
+#[test]
+fn web_adt_partial_subset_callsite_rc_valid() {
+    // Three capturing closures share one closed ADT web because a dispatch helper
+    // merges subsets; each call site only sees 2 of 3 variants (`covered_keys < ordered`).
+    let source = r#"module Main where
+  foreign import ccall "cinch.runtime.arrayReplicate"
+    arr-fill :: forall a. Nat -> a -> Array a
+  foreign import ccall "cinch.runtime.arrayGet"
+    arr-get :: forall a. Array a -> Nat -> Option a
+
+  #[inline(never)]
+  str-len-i64 :: String -> I64
+  str-len-i64 s =
+    let n = string-length s in
+    if n <= 1000 then nat-to-i64 n else 0
+
+  #[inline(never)]
+  pick-ab :: I64 -> String -> String -> (I64 -> I64)
+  pick-ab b sa sb =
+    if b == 0 then (\x -> wrapping-add-i64 x (str-len-i64 sa))
+    else (\x -> wrapping-add-i64 x (wrapping-mul-i64 (str-len-i64 sb) 2))
+
+  #[inline(never)]
+  pick-bc :: I64 -> String -> String -> (I64 -> I64)
+  pick-bc b sb sc =
+    if b == 0 then (\x -> wrapping-add-i64 x (str-len-i64 sb))
+    else (\x -> wrapping-add-i64 x (wrapping-mul-i64 (str-len-i64 sc) 3))
+
+  #[inline(never)]
+  apply-f :: (I64 -> I64) -> I64 -> I64
+  apply-f f x = f x
+
+  main :: Int
+  main =
+    let dyn = case arr-get (arr-fill 1 (0 :: I64)) 0 of Some v -> v; None -> 1 in
+    let f1 = pick-ab dyn "alpha" "beta12" in
+    let f2 = pick-bc (wrapping-add-i64 dyn 1) "hi" "abcdef" in
+    let r1 = if dyn == 0 then f1 10 else apply-f f1 10 in
+    let r2 = if dyn == 0 then f2 9 else apply-f f2 9 in
+    int-from-i64 (wrapping-add-i64 r1 r2)
+"#;
+    let ir = build_run_and_check_ir("cid-web-subset-rc", source);
+    assert_no_indirect_apply("cid-web-subset-rc", &ir);
+    for unit in program_units(&ir) {
+        let header = unit.lines().next().unwrap_or("");
+        if !header.contains(".app\"(") && !header.contains(".tapp\"(") {
+            assert!(
+                !unit.contains("__cinch_blackhole"),
+                "cid-web-subset-rc: subset ADT web must not emit wildcard __cinch_blackhole traps:\n{unit}"
+            );
+        }
+    }
+}
+
+#[test]
+fn opt_phase12c_alpha_equiv_lambda_dedup_and_no_wildcard() {
+    // Four separate source lambdas with alpha-equivalent capturing bodies
+    // flow into a single consumer (`apply-f`). Deduplicating them collapses
+    // what would be a 4-tag `#Defunc$` switch into a single passthrough target.
+    let source = r#"module Main where
+  foreign import ccall "cinch.runtime.arrayReplicate"
+    arr-fill :: forall a. Nat -> a -> Array a
+  foreign import ccall "cinch.runtime.arrayGet"
+    arr-get :: forall a. Array a -> Nat -> Option a
+
+  #[inline(never)]
+  str-len-i64 :: String -> I64
+  str-len-i64 s =
+    let n = string-length s in
+    if n <= 1000 then nat-to-i64 n else 0
+
+  #[inline(never)]
+  apply-f :: (I64 -> I64) -> I64 -> I64
+  apply-f f x = f x
+
+  #[inline(never)]
+  choose-lam :: I64 -> String -> String -> String -> String -> (I64 -> I64)
+  choose-lam k s1 s2 s3 s4 =
+    if k == 0 then (\x -> wrapping-add-i64 x (wrapping-mul-i64 (str-len-i64 s1) 2))
+    else if k == 1 then (\y -> wrapping-add-i64 y (wrapping-mul-i64 (str-len-i64 s2) 2))
+    else if k == 2 then (\z -> wrapping-add-i64 z (wrapping-mul-i64 (str-len-i64 s3) 2))
+    else (\w -> wrapping-add-i64 w (wrapping-mul-i64 (str-len-i64 s4) 2))
+
+  main :: Int
+  main =
+    let dyn = case arr-get (arr-fill 1 (2 :: I64)) 0 of Some v -> v; None -> 0 in
+    let f = choose-lam dyn "a" "bb" "ccc" "dddd" in
+    int-from-i64 (apply-f f 36)
+"#;
+    let ir = build_run_and_check_ir("cid-p12c-alpha-dedup", source);
+    assert_no_indirect_apply("cid-p12c-alpha-dedup", &ir);
+    for unit in program_units(&ir) {
+        let header = unit.lines().next().unwrap_or("");
+        if !header.contains(".app\"(") && !header.contains(".tapp\"(") {
+            assert!(
+                !unit.contains("#Defunc$") && !unit.contains("__cinch_blackhole"),
+                "cid-p12c-alpha-dedup: alpha-equivalent lambdas should merge into a single passthrough without #Defunc$ ADTs or wildcard traps:\n{unit}"
+            );
+            if header.contains("apply$2df") || header.contains("apply-f") || header.contains("choose$2dlam") || header.contains("choose-lam") {
+                assert!(
+                    !unit.contains("switch i64"),
+                    "cid-p12c-alpha-dedup: merged lambda consumer/producer must not emit switch i64:\n{unit}"
+                );
+            }
+        }
+    }
+}
