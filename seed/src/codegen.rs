@@ -13118,6 +13118,12 @@ impl CoreEmitter<'_, '_> {
                 self.b.start(&label);
                 Ok(())
             }
+            Core::Zero(_) => {
+                // A zero-initialized aggregate (e.g. the unreachable arm of a
+                // `Val`-returning branch after an inlined failure path).
+                emit_val_memset_zero(self.b, dst, size, align);
+                Ok(())
+            }
             Core::Fault => {
                 let _ = self.emit_expr(e)?;
                 Ok(())

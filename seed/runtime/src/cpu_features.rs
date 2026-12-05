@@ -30,6 +30,7 @@
 //! - bit 20 (0x100000): `Avx512Vl`  (x86_64 `+avx512vl`)
 //! - bit 21 (0x200000): `Vpclmulqdq` (x86_64 `+vpclmulqdq`)
 //! - bit 22 (0x400000): `ShaNi`     (x86_64 `+sha`)
+//! - bit 23 (0x800000): `ArmSmeFa64` (aarch64 `+sme-fa64`; full A64 ISA legal in streaming mode)
 //!
 //! Environment override (`CINCH_CPU_FEATURES`):
 //! - unset / `"auto"` : live host hardware probe
@@ -64,6 +65,7 @@ pub const ISA_AVX512BW: u64 = 1 << 19;
 pub const ISA_AVX512VL: u64 = 1 << 20;
 pub const ISA_VPCLMULQDQ: u64 = 1 << 21;
 pub const ISA_SHA_NI: u64 = 1 << 22;
+pub const ISA_ARM_SME_FA64: u64 = 1 << 23;
 
 /// Sentinel bit indicating the cache has been initialized (bit 63 is never an ISA feature).
 const INITIALIZED_BIT: u64 = 1u64 << 63;
@@ -126,6 +128,9 @@ fn probe_macos_aarch64() -> u64 {
     if crate::sys::sysctl_flag_nul(b"hw.optional.arm.FEAT_SME2\0") {
         mask |= ISA_ARM_SME2;
     }
+    if crate::sys::sysctl_flag_nul(b"hw.optional.arm.FEAT_SME_FA64\0") {
+        mask |= ISA_ARM_SME_FA64;
+    }
     mask
 }
 
@@ -146,6 +151,7 @@ fn probe_linux_aarch64() -> u64 {
     const HWCAP2_I8MM: u64 = 1 << 13;
     const HWCAP2_SME: u64 = 1 << 23;
     const HWCAP2_SME2: u64 = 1 << 37;
+    const HWCAP2_SME_FA64: u64 = 1 << 30;
 
     let hwcap = crate::sys::getauxval(AT_HWCAP) as u64;
     let hwcap2 = crate::sys::getauxval(AT_HWCAP2) as u64;
@@ -182,6 +188,9 @@ fn probe_linux_aarch64() -> u64 {
     }
     if hwcap2 & HWCAP2_SME2 != 0 {
         mask |= ISA_ARM_SME2;
+    }
+    if hwcap2 & HWCAP2_SME_FA64 != 0 {
+        mask |= ISA_ARM_SME_FA64;
     }
     mask
 }
@@ -274,6 +283,7 @@ fn parse_feature_token(tok: &str) -> u64 {
         "avx512vl" | "avx-512vl" | "avx512_vl" | "+avx512vl" => ISA_AVX512VL,
         "vpclmulqdq" | "vpclmul" | "+vpclmulqdq" => ISA_VPCLMULQDQ,
         "shani" | "sha-ni" | "sha_ni" | "sha" | "+sha" => ISA_SHA_NI,
+        "armsmefa64" | "arm-sme-fa64" | "arm_sme_fa64" | "smefa64" | "sme-fa64" | "sme_fa64" | "+sme-fa64" => ISA_ARM_SME_FA64,
         _ => 0,
     }
 }
@@ -389,8 +399,9 @@ mod tests {
             ("Avx512Vl", ISA_AVX512VL),
             ("Vpclmulqdq", ISA_VPCLMULQDQ),
             ("ShaNi", ISA_SHA_NI),
+            ("ArmSmeFa64", ISA_ARM_SME_FA64),
         ];
-        assert_eq!(cases.len(), 23);
+        assert_eq!(cases.len(), 24);
         for &(name, bit) in cases {
             assert_eq!(parse_feature_token(name), bit, "name={name}");
             assert_eq!(parse_feature_token(&name.to_ascii_lowercase()), bit);

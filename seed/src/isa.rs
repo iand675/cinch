@@ -43,6 +43,7 @@ pub const ISA_AVX512BW: u64 = 1 << 19;
 pub const ISA_AVX512VL: u64 = 1 << 20;
 pub const ISA_VPCLMULQDQ: u64 = 1 << 21;
 pub const ISA_SHA_NI: u64 = 1 << 22;
+pub const ISA_ARM_SME_FA64: u64 = 1 << 23;
 
 pub const CAPABILITIES: &[IsaCapability] = &[
     IsaCapability { name: "ArmAes", arch: "aarch64", bit: ISA_ARM_AES, llvm_feature: "+aes" },
@@ -68,6 +69,7 @@ pub const CAPABILITIES: &[IsaCapability] = &[
     IsaCapability { name: "Avx512Vl", arch: "x86_64", bit: ISA_AVX512VL, llvm_feature: "+avx512vl" },
     IsaCapability { name: "Vpclmulqdq", arch: "x86_64", bit: ISA_VPCLMULQDQ, llvm_feature: "+vpclmulqdq" },
     IsaCapability { name: "ShaNi", arch: "x86_64", bit: ISA_SHA_NI, llvm_feature: "+sha" },
+    IsaCapability { name: "ArmSmeFa64", arch: "aarch64", bit: ISA_ARM_SME_FA64, llvm_feature: "+sme-fa64" },
 ];
 
 /// Normalize architecture spellings (`arm64` -> `aarch64`, `amd64` -> `x86_64`).
@@ -185,6 +187,9 @@ pub fn detect_host_mask() -> u64 {
         if sysctl_flag(c"hw.optional.arm.FEAT_SME2") {
             mask |= ISA_ARM_SME2;
         }
+        if sysctl_flag(c"hw.optional.arm.FEAT_SME_FA64") {
+            mask |= ISA_ARM_SME_FA64;
+        }
         mask
     }
     #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
@@ -224,6 +229,9 @@ pub fn detect_host_mask() -> u64 {
         }
         if hwcap2 & (1u64 << 37) != 0 {
             mask |= ISA_ARM_SME2;
+        }
+        if hwcap2 & (1u64 << 30) != 0 {
+            mask |= ISA_ARM_SME_FA64;
         }
         mask
     }
@@ -325,6 +333,7 @@ pub fn parse_feature_token(tok: &str) -> u64 {
         "avx512vl" | "avx-512vl" | "avx512_vl" | "+avx512vl" => ISA_AVX512VL,
         "vpclmulqdq" | "vpclmul" | "+vpclmulqdq" => ISA_VPCLMULQDQ,
         "shani" | "sha-ni" | "sha_ni" | "sha" | "+sha" => ISA_SHA_NI,
+        "armsmefa64" | "arm-sme-fa64" | "arm_sme_fa64" | "smefa64" | "sme-fa64" | "sme_fa64" | "+sme-fa64" => ISA_ARM_SME_FA64,
         _ => 0,
     }
 }
@@ -403,8 +412,8 @@ mod tests {
     }
 
     #[test]
-    fn all_23_capabilities_parse_case_insensitively_and_force() {
-        assert_eq!(CAPABILITIES.len(), 23);
+    fn all_24_capabilities_parse_case_insensitively_and_force() {
+        assert_eq!(CAPABILITIES.len(), 24);
         let mut all_bits = 0u64;
         for (idx, cap) in CAPABILITIES.iter().enumerate() {
             assert_eq!(cap.bit, 1u64 << idx, "bit mismatch for {}", cap.name);
@@ -425,7 +434,7 @@ mod tests {
             );
             all_bits |= cap.bit;
         }
-        assert_eq!(all_bits, (1u64 << 23) - 1);
+        assert_eq!(all_bits, (1u64 << 24) - 1);
         assert_eq!(
             llvm_target_features("aarch64", ISA_ARM_SME | ISA_ARM_SME2 | ISA_ARM_SVE2).as_deref(),
             Some("+sme,+sme2,+sve2")
