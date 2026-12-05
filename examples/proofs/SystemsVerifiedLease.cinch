@@ -22,7 +22,7 @@ module SystemsVerifiedLease where
   -- Compute a renewed lease expiration timestamp from `now` and positive `duration`.
   renew-expiry :: (now :: Nat) -> (duration :: Nat) -> (h :: 0 < duration) -> PosNat
   renew-expiry now duration h =
-    assert 0 < now + duration by omega;
+    assert 0 < now + duration by omega
     now + duration
 
   -- -------------------------------------------------------- 2. Safety & Monotonicity Proofs
@@ -30,25 +30,23 @@ module SystemsVerifiedLease where
   -- Safety invariant 1: if a lease can serve with any safety margin, it is strictly unexpired.
   proof serving-implies-unexpired :: (now :: Nat) -> (expires-at :: Nat) -> (margin :: Nat) ->
     now + margin < expires-at ==> now < expires-at
-  proof serving-implies-unexpired now expires-at margin = by {
-    intro;
+  proof serving-implies-unexpired now expires-at margin = by
+    intro
     omega
-  }
 
   -- Safety invariant 2: renewing a lease with duration > margin guarantees immediate serviceability.
   proof renewal-enables-serving :: (now :: Nat) -> (duration :: Nat) -> (margin :: Nat) ->
     margin < duration ==> now + margin < now + duration
-  proof renewal-enables-serving now duration margin = by {
-    intro;
+  proof renewal-enables-serving now duration margin = by
+    intro
     omega
-  }
 
   -- Safety invariant 3: clock advance monotonically reduces remaining margin before expiry.
   proof clock-advance-reduces-budget :: (t1 :: Int) -> (t2 :: Int) -> (expires-at :: Int) ->
     (h0 :: 0 <= t1) -> (h1 :: t1 <= t2) -> (h2 :: t2 <= expires-at) ->
     expires-at - t2 <= expires-at - t1
   proof clock-advance-reduces-budget t1 t2 expires-at h0 h1 h2 =
-    have bound :: t1 <= expires-at by omega;
+    have bound :: t1 <= expires-at by omega
     by omega
 
   -- Safe executable request handler that checks the lease guard and uses
@@ -57,7 +55,7 @@ module SystemsVerifiedLease where
     Option PosNat
   safe-remaining-budget now expires-at margin =
     if now + margin < expires-at then
-      assert now < expires-at by omega;
+      assert now < expires-at by omega
       Some (expires-at - now)
     else
       None

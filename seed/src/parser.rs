@@ -3452,7 +3452,7 @@ impl<'a> Parser<'a> {
             Tok::VarId(s) if s == "forget" => self.parse_forget(),
             Tok::VarId(s) if s == "narrow" => self.parse_narrow(),
             Tok::VarId(s) if s == "by" && self.starts_by_tactic() => self.parse_by_tactic(),
-            Tok::VarId(s) if s == "calc" && matches!(self.peek_tok_at(1), Some(Tok::LBrace)) => {
+            Tok::VarId(s) if s == "calc" && self.starts_calc() => {
                 self.parse_calc()
             }
             Tok::VarId(s) if s == "assert" && self.starts_assert_by() => self.parse_assert_by(),
@@ -3551,10 +3551,15 @@ impl<'a> Parser<'a> {
             return Err(self.err("expected `by <tactic>` after `assert <Prop>`"));
         }
         let proof = self.parse_by_tactic()?;
-        if self.at(&Tok::Semicolon) || self.at(&Tok::Then) {
+        let after_proof_line = self.toks.get(self.pos.saturating_sub(1)).map(|t| t.span.line()).unwrap_or(span.line());
+        if self.at(&Tok::Semicolon) || self.at(&Tok::Then) || self.at(&Tok::In) {
             self.bump();
+        } else if self.peek().span.line() > after_proof_line
+            && !matches!(self.peek_tok(), Tok::Eof | Tok::RBrace | Tok::RParen | Tok::RBracket)
+        {
+            // Layout-separated body on the next line (no semicolon required).
         } else {
-            return Err(self.err("expected `;` or `then` after `assert <Prop> by <tactic>`"));
+            return Err(self.err("expected a newline, `;`, `then`, or `in` after `assert <Prop> by <tactic>`"));
         }
         let body = self.parse_term()?;
         let name = Name::new("_assert", span);
@@ -3593,10 +3598,15 @@ impl<'a> Parser<'a> {
             return Err(self.err("expected `by <tactic>` after `have <name> :: <Prop>`"));
         }
         let proof = self.parse_by_tactic()?;
-        if self.at(&Tok::Semicolon) || self.at(&Tok::Then) {
+        let after_proof_line = self.toks.get(self.pos.saturating_sub(1)).map(|t| t.span.line()).unwrap_or(span.line());
+        if self.at(&Tok::Semicolon) || self.at(&Tok::Then) || self.at(&Tok::In) {
             self.bump();
+        } else if self.peek().span.line() > after_proof_line
+            && !matches!(self.peek_tok(), Tok::Eof | Tok::RBrace | Tok::RParen | Tok::RBracket)
+        {
+            // Layout-separated body on the next line (no semicolon required).
         } else {
-            return Err(self.err("expected `;` or `then` after `have <name> :: <Prop> by <tactic>`"));
+            return Err(self.err("expected a newline, `;`, `then`, or `in` after `have <name> :: <Prop> by <tactic>`"));
         }
         let body = self.parse_term()?;
         Ok(Term::Let(
@@ -3609,19 +3619,40 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    /// `calc { a <= b by t1; _ == c by t2; ... }` (calculational proof chain).
+    fn starts_calc(&self) -> bool {
+        let cur = self.peek();
+        let Some(next) = self.toks.get(self.pos + 1) else {
+            return false;
+        };
+        (matches!(next.tok, Tok::LBrace) && !next.virtual_)
+            || (!next.virtual_ && next.span.line() > cur.span.line() && !matches!(next.tok, Tok::Eof | Tok::RBrace))
+    }
+
+    /// `calc` (braced or indentation-laid-out calculational proof chain, no semicolons required).
     fn parse_calc(&mut self) -> Result<Term> {
         let span = self.bump().span;
-        self.expect(&Tok::LBrace, "`{` after `calc`")?;
+        let in_braces = matches!(self.peek_tok(), Tok::LBrace) && !self.peek().virtual_;
+        let layout_col = if in_braces {
+            self.bump();
+            None
+        } else {
+            Some(self.peek().span.col())
+        };
         let mut decls: Vec<LocalDecl> = Vec::new();
         let mut prev_rhs: Option<Type> = None;
         let mut step_idx = 0usize;
         while !self.at(&Tok::RBrace) && !self.at(&Tok::Eof) {
-            while self.at(&Tok::Semicolon) {
-                self.bump();
-            }
-            if self.at(&Tok::RBrace) {
-                break;
+            if in_braces {
+                while self.at(&Tok::Semicolon) {
+                    self.bump();
+                }
+                if self.at(&Tok::RBrace) {
+                    break;
+                }
+            } else if let Some(col) = layout_col {
+                if self.peek().virtual_ || self.peek().span.col() != col {
+                    break;
+                }
             }
             let step_span = self.peek().span;
             // Parse step proposition `<lhs> <rel> <rhs>` up to `by`.
@@ -3662,11 +3693,13 @@ impl<'a> Parser<'a> {
             decls.push(LocalDecl::Eq { name, pats: Vec::new(), body: proof, span: step_span });
             prev_rhs = Some(rhs);
             step_idx += 1;
-            if self.at(&Tok::Semicolon) {
+            if in_braces && self.at(&Tok::Semicolon) {
                 self.bump();
             }
         }
-        self.expect(&Tok::RBrace, "`}` closing `calc` block")?;
+        if in_braces {
+            self.expect(&Tok::RBrace, "`}` closing `calc` block")?;
+        }
         if decls.is_empty() {
             return Err(Error::at(span, "`calc` block requires at least one step"));
         }
@@ -4004,6 +4037,14 @@ impl<'a> Parser<'a> {
         if in_braces {
             self.bump();
         }
+        let layout_col = if !in_braces
+            && !self.peek().virtual_
+            && self.peek().span.line() > by_span.line()
+        {
+            Some(self.peek().span.col())
+        } else {
+            None
+        };
 
         let mut steps: Vec<TacticStep> = Vec::new();
         loop {
@@ -4048,7 +4089,7 @@ impl<'a> Parser<'a> {
 
             let args_start = self.pos;
             let mut arg_groups: Vec<Vec<Token>> = Vec::new();
-            while self.starts_tactic_arg_atom() {
+            while self.peek().span.line() == step_span.line() && self.starts_tactic_arg_atom() {
                 arg_groups.push(self.parse_tactic_arg_tokens()?);
             }
             let is_rewrite = path.quals.is_empty() && path.name.text == "rewrite";
@@ -4137,15 +4178,40 @@ impl<'a> Parser<'a> {
             }
 
             let is_alt_op = (allow_alt || in_braces) && matches!(self.peek_tok(), Tok::Op(op) if op == "<|>");
-            let is_brace_sep = in_braces && matches!(self.peek_tok(), Tok::Semicolon) && !self.peek().virtual_;
+            let is_brace_semi = in_braces && matches!(self.peek_tok(), Tok::Semicolon) && !self.peek().virtual_;
+            let is_brace_newline = in_braces
+                && !is_alt_op
+                && !is_brace_semi
+                && !matches!(self.peek_tok(), Tok::RBrace | Tok::Eof)
+                && self.peek().span.line() > step_span.line();
+            let is_layout_next = !in_braces
+                && !is_alt_op
+                && layout_col.is_some_and(|col| {
+                    let next = self.peek();
+                    !next.virtual_
+                        && next.span.line() > step_span.line()
+                        && next.span.col() == col
+                        && (matches!(
+                            &next.tok,
+                            Tok::VarId(s) if !matches!(s.as_str(), "have" | "assert" | "calc" | "by")
+                        ) || matches!(&next.tok, Tok::ConId(_) | Tok::Rewrite))
+                });
             if let Some(TacticStep::BuiltIn(_, _, sep)) = steps.last_mut() {
-                *sep = if is_alt_op { StepSep::Alt } else if is_brace_sep { StepSep::Seq } else { StepSep::None };
+                *sep = if is_alt_op {
+                    StepSep::Alt
+                } else if is_brace_semi || is_brace_newline || is_layout_next {
+                    StepSep::Seq
+                } else {
+                    StepSep::None
+                };
             }
-            if is_alt_op || is_brace_sep {
+            if is_alt_op || is_brace_semi {
                 self.bump();
                 if in_braces && matches!(self.peek_tok(), Tok::RBrace) && !self.peek().virtual_ {
                     break;
                 }
+            } else if is_brace_newline || is_layout_next {
+                continue;
             } else {
                 break;
             }

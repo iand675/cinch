@@ -4405,10 +4405,10 @@ module Cinch.Parse where
       other -> POk [t] rest
     [] -> PBad
 
-  parse-tactic-arg-groups :: List LToken -> List (List LToken) -> Ps (List (List LToken))
-  parse-tactic-arg-groups toks acc = case toks of
-    t : rest | starts-tactic-arg-tok t -> case parse-tactic-arg-group toks of
-      POk group after -> parse-tactic-arg-groups after (group : acc)
+  parse-tactic-arg-groups :: Nat -> List LToken -> List (List LToken) -> Ps (List (List LToken))
+  parse-tactic-arg-groups step-line toks acc = case toks of
+    t : rest | span-line (sp-of t) == step-line && starts-tactic-arg-tok t -> case parse-tactic-arg-group toks of
+      POk group after -> parse-tactic-arg-groups step-line after (group : acc)
       PBad -> POk (reverse acc) toks
     other -> POk (reverse acc) toks
 
@@ -4464,7 +4464,7 @@ module Cinch.Parse where
   parse-by-step toks src fix = case toks of
     t : rest -> let sp = sp-of t in case lt-token t of
       TWord "rewrite" -> parse-by-rewrite-step "rewrite" sp rest src fix
-      TVar name -> case parse-tactic-arg-groups rest [] of
+      TVar name -> case parse-tactic-arg-groups (span-line sp) rest [] of
         POk groups after ->
           if name == "todo" then (case groups of
             [] -> POk (ByTodo "" sp) after
@@ -4498,7 +4498,7 @@ module Cinch.Parse where
           else POk (ByMacro name groups sp) after
         PBad -> PBad
       TCon seg -> case parse-tactic-head-path [seg] rest of
-        POk path after-head -> case parse-tactic-arg-groups after-head [] of
+        POk path after-head -> case parse-tactic-arg-groups (span-line sp) after-head [] of
           POk groups after -> POk (ByMacro path groups sp) after
           PBad -> PBad
         PBad -> PBad
@@ -4510,23 +4510,43 @@ module Cinch.Parse where
     ByBuiltIn name sp _ -> ByBuiltIn name sp True
     other -> other
 
-  parse-by-steps :: Bool -> Bool -> List LToken -> Bytes -> List (String, Fix) -> List ByTacticStep -> Ps (List ByTacticStep)
-  parse-by-steps in-braces allow-alt toks src fix acc = case toks of
+  starts-layout-tactic-tok :: LToken -> Bool
+  starts-layout-tactic-tok t =
+    if lt-virtual t then False
+    else case lt-token t of
+      TVar s -> s /= "have" && s /= "assert" && s /= "calc" && s /= "by"
+      TCon _ -> True
+      TWord "rewrite" -> True
+      other -> False
+
+  parse-by-steps :: Bool -> Bool -> Option Nat -> List LToken -> Bytes -> List (String, Fix) -> List ByTacticStep -> Ps (List ByTacticStep)
+  parse-by-steps in-braces allow-alt layout-col toks src fix acc = case toks of
     t : rest | in-braces && is-punct-t (lt-token t) "}" && not (lt-virtual t) ->
       POk (reverse acc) rest
-    other -> case parse-by-step toks src fix of
-      PBad -> PBad
-      POk step after -> case after of
-        sep : more ->
-          let is-alt = (allow-alt || in-braces) && (case lt-token sep of TOp op -> op == "<|>"; _ -> False) in
-          let is-semi = in-braces && is-punct-t (lt-token sep) ";" && not (lt-virtual sep) in
-          if is-alt then parse-by-steps in-braces allow-alt more src fix ((mark-step-alt step) : acc)
-          else if is-semi then parse-by-steps in-braces allow-alt more src fix (step : acc)
-          else if in-braces then (case lt-token sep of
-            TPunct "}" | not (lt-virtual sep) -> POk (reverse (step : acc)) more
-            _ -> PBad)
-          else POk (reverse (step : acc)) after
-        [] -> if in-braces then PBad else POk (reverse (step : acc)) []
+    other ->
+      let step-line = case toks of t : _ -> span-line (sp-of t); [] -> 0 in
+      case parse-by-step toks src fix of
+        PBad -> PBad
+        POk step after -> case after of
+          sep : more ->
+            let is-alt = (allow-alt || in-braces) && (case lt-token sep of TOp op -> op == "<|>"; _ -> False) in
+            let is-semi = in-braces && is-punct-t (lt-token sep) ";" && not (lt-virtual sep) in
+            let is-brace-close = in-braces && is-punct-t (lt-token sep) "}" && not (lt-virtual sep) in
+            let is-brace-nl = in-braces && not is-alt && not is-semi && not is-brace-close
+                  && not (case lt-token sep of TEOF -> True; _ -> False)
+                  && span-line (sp-of sep) > step-line in
+            let is-layout-next = not in-braces && not is-alt && (case layout-col of
+                  Some col -> starts-layout-tactic-tok sep
+                    && span-line (sp-of sep) > step-line
+                    && span-col (sp-of sep) == col
+                  None -> False) in
+            if is-alt then parse-by-steps in-braces allow-alt layout-col more src fix ((mark-step-alt step) : acc)
+            else if is-semi then parse-by-steps in-braces allow-alt layout-col more src fix (step : acc)
+            else if is-brace-nl || is-layout-next then parse-by-steps in-braces allow-alt layout-col after src fix (step : acc)
+            else if is-brace-close then POk (reverse (step : acc)) more
+            else if in-braces then PBad
+            else POk (reverse (step : acc)) after
+          [] -> if in-braces then PBad else POk (reverse (step : acc)) []
 
   join-tactic-arg-tokens :: Span -> List (List LToken) -> List LToken
   join-tactic-arg-tokens sp groups = case groups of
@@ -4603,7 +4623,11 @@ module Cinch.Parse where
     next : rest ->
       let in-braces = is-punct-t (lt-token next) "{" && not (lt-virtual next) in
       let body-toks = if in-braces then rest else next : rest in
-      case parse-by-steps in-braces allow-alt body-toks src fix [] of
+      let layout-col =
+            if not in-braces && not (lt-virtual next) && span-line (sp-of next) > span-line by-sp then
+              Some (span-col (sp-of next))
+            else None in
+      case parse-by-steps in-braces allow-alt layout-col body-toks src fix [] of
         POk steps after -> case fold-by-terms by-sp (lower-by-steps by-sp steps [] by-sp []) of
           Some expr -> POk expr after
           None -> PBad
@@ -4629,29 +4653,41 @@ module Cinch.Parse where
       TVar "by" | depth == 0 -> Some (reverse acc, toks)
       other -> split-before-by rest depth (t : acc)
 
-  -- `assert <Prop> by <tactic>; <rest>`
+  after-have-assert-body :: Span -> List LToken -> Option (List LToken)
+  after-have-assert-body kw-sp toks = case toks of
+    sep : more ->
+      if is-punct-t (lt-token sep) ";" || is-word-t (lt-token sep) "then" || is-word-t (lt-token sep) "in" then
+        Some more
+      else if span-line (sp-of sep) > span-line kw-sp
+        && not (is-punct-t (lt-token sep) "}" || is-punct-t (lt-token sep) ")" || is-punct-t (lt-token sep) "]")
+        && not (case lt-token sep of TEOF -> True; _ -> False) then
+        Some toks
+      else None
+    [] -> None
+
+  -- `assert <Prop> by <tactic>` followed by newline, `;`, `then`, or `in`
   parse-assert-by :: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
   parse-assert-by toks src fix = case toks of
     kw : rest -> case lt-token kw of
       TVar "assert" -> (case split-before-by rest 0 [] of
         Some (prop-toks, by-toks) -> case parse-type prop-toks src of
           POk prop [] -> case parse-by-tactic by-toks src fix of
-            POk prf after-by -> (case after-by of
-              sep : more | is-punct-t (lt-token sep) ";" || is-word-t (lt-token sep) "then" ->
-                (case parse-expr more src fix of
+            POk prf after-by -> (case after-have-assert-body (sp-of kw) after-by of
+              Some body-toks ->
+                (case parse-expr body-toks src fix of
                   POk body tail ->
                     let sp = sp-of kw in
                     let binds = ELocalSignature sp "_assert" prop (ELocalStrict sp (PVar sp "_assert") prf (ELocalEnd sp)) in
                     POk (ELetScope sp (ELocalGroup sp binds body)) tail
                   PBad -> PBad)
-              other -> PBad)
+              None -> PBad)
             PBad -> PBad
           other -> PBad
         None -> PBad)
       other -> PBad
     [] -> PBad
 
-  -- `have <name> :: <Prop> by <tactic>; <rest>`
+  -- `have <name> :: <Prop> by <tactic>` followed by newline, `;`, `then`, or `in`
   parse-have-by :: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
   parse-have-by toks src fix = case toks of
     kw : v : colon : rest -> case lt-token kw of
@@ -4659,15 +4695,15 @@ module Cinch.Parse where
         TVar name -> (case split-before-by rest 0 [] of
           Some (prop-toks, by-toks) -> case parse-type prop-toks src of
             POk prop [] -> case parse-by-tactic by-toks src fix of
-              POk prf after-by -> (case after-by of
-                sep : more | is-punct-t (lt-token sep) ";" || is-word-t (lt-token sep) "then" ->
-                  (case parse-expr more src fix of
+              POk prf after-by -> (case after-have-assert-body (sp-of kw) after-by of
+                Some body-toks ->
+                  (case parse-expr body-toks src fix of
                     POk body tail ->
                       let sp = sp-of kw in
                       let binds = ELocalSignature sp name prop (ELocalStrict sp (PVar sp name) prf (ELocalEnd sp)) in
                       POk (ELetScope sp (ELocalGroup sp binds body)) tail
                     PBad -> PBad)
-                other -> PBad)
+                None -> PBad)
               PBad -> PBad
             other -> PBad
           None -> PBad)
@@ -4689,44 +4725,63 @@ module Cinch.Parse where
       TOp op | depth == 0 && is-calc-rel-op op -> Some (reverse acc, op, rest)
       other -> split-calc-rel rest depth (t : acc)
 
-  parse-calc-steps :: Span -> List LToken -> Bytes -> List (String, Fix) -> Option TypeExpr -> Nat -> List LocalSyntax -> Ps (List LocalSyntax)
-  parse-calc-steps sp toks src fix prev-rhs idx acc = case toks of
-    t : rest | is-punct-t (lt-token t) ";" -> parse-calc-steps sp rest src fix prev-rhs idx acc
-    t : rest | is-punct-t (lt-token t) "}" -> POk (reverse acc) rest
-    [] -> PBad
-    other -> case split-before-by toks 0 [] of
-      None -> PBad
-      Some (prop-toks, by-toks) -> case split-calc-rel prop-toks 0 [] of
-        None -> PBad
-        Some (lhs-toks, rel, rhs-toks) ->
-          let step-sp = sp-of (case toks of t : _ -> t; [] -> mk-ltoken sp False TEOF) in
-          let lhs-res = case lhs-toks of
-                [u] | (case lt-token u of TVar "_" -> True; _ -> False) ->
-                  (case prev-rhs of Some pr -> POk pr []; None -> PBad)
-                _ -> parse-type lhs-toks src in
-          case lhs-res of
-            POk lhs [] -> case parse-type rhs-toks src of
-              POk rhs [] -> case parse-by-tactic by-toks src fix of
-                POk prf after ->
-                  let step-prop = TInfix step-sp rel lhs rhs in
-                  let cname = "_calc_" <> nat-to-string idx in
-                  let acc2 = LocalStrict (PVar step-sp cname) prf : (LocalSignature step-sp cname step-prop : acc) in
-                  parse-calc-steps sp after src fix (Some rhs) (idx + 1) acc2
-                PBad -> PBad
+  parse-calc-steps :: Span -> Bool -> Option Nat -> List LToken -> Bytes -> List (String, Fix) -> Option TypeExpr -> Nat -> List LocalSyntax -> Ps (List LocalSyntax)
+  parse-calc-steps sp in-braces layout-col toks src fix prev-rhs idx acc = case toks of
+    t : rest | in-braces && is-punct-t (lt-token t) ";" -> parse-calc-steps sp in-braces layout-col rest src fix prev-rhs idx acc
+    t : rest | in-braces && is-punct-t (lt-token t) "}" -> POk (reverse acc) rest
+    [] -> if in-braces then PBad else POk (reverse acc) []
+    t : _ ->
+      let stop-layout = not in-braces && (case layout-col of
+            Some col -> lt-virtual t || is-punct-t (lt-token t) "}"
+              || (case lt-token t of TEOF -> True; _ -> False)
+              || span-col (sp-of t) /= col
+            None -> True) in
+      if stop-layout then POk (reverse acc) toks
+      else case split-before-by toks 0 [] of
+        None -> if in-braces then PBad else POk (reverse acc) toks
+        Some (prop-toks, by-toks) -> case split-calc-rel prop-toks 0 [] of
+          None -> if in-braces then PBad else POk (reverse acc) toks
+          Some (lhs-toks, rel, rhs-toks) ->
+            let step-sp = sp-of t in
+            let lhs-res = case lhs-toks of
+                  [u] | (case lt-token u of TVar "_" -> True; _ -> False) ->
+                    (case prev-rhs of Some pr -> POk pr []; None -> PBad)
+                  _ -> parse-type lhs-toks src in
+            case lhs-res of
+              POk lhs [] -> case parse-type rhs-toks src of
+                POk rhs [] -> case parse-by-tactic by-toks src fix of
+                  POk prf after ->
+                    let step-prop = TInfix step-sp rel lhs rhs in
+                    let cname = "_calc_" <> nat-to-string idx in
+                    let acc2 = LocalStrict (PVar step-sp cname) prf : (LocalSignature step-sp cname step-prop : acc) in
+                    parse-calc-steps sp in-braces layout-col after src fix (Some rhs) (idx + 1) acc2
+                  PBad -> PBad
+                other -> PBad
               other -> PBad
-            other -> PBad
 
-  -- `calc { lhs rel rhs by t1; _ rel rhs2 by t2 }`
+  -- `calc` (braced or layout-indented, no semicolons required)
   parse-calc :: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
   parse-calc toks src fix = case toks of
-    kw : lb : rest -> case lt-token kw of
-      TVar "calc" | is-punct-t (lt-token lb) "{" ->
+    kw : next : rest -> case lt-token kw of
+      TVar "calc" ->
         let sp = sp-of kw in
-        case parse-calc-steps sp rest src fix None 0 [] of
-          POk bindings tail | list-length bindings > 0 ->
-            let close = EApp sp (EVar sp "Proof.search") (ELitStr sp "omega linarith grind simp ring positivity") in
-            POk (ELetScope sp (ELocalGroup sp (local-spine sp bindings) close)) tail
-          other -> PBad
+        let is-braced = is-punct-t (lt-token next) "{" && not (lt-virtual next) in
+        let is-layout = not is-braced && not (lt-virtual next)
+              && span-line (sp-of next) > span-line sp
+              && not (is-punct-t (lt-token next) "}" || (case lt-token next of TEOF -> True; _ -> False)) in
+        if is-braced then
+          case parse-calc-steps sp True None rest src fix None 0 [] of
+            POk bindings tail | list-length bindings > 0 ->
+              let close = EApp sp (EVar sp "Proof.search") (ELitStr sp "omega linarith grind simp ring positivity") in
+              POk (ELetScope sp (ELocalGroup sp (local-spine sp bindings) close)) tail
+            other -> PBad
+        else if is-layout then
+          case parse-calc-steps sp False (Some (span-col (sp-of next))) (next : rest) src fix None 0 [] of
+            POk bindings tail | list-length bindings > 0 ->
+              let close = EApp sp (EVar sp "Proof.search") (ELitStr sp "omega linarith grind simp ring positivity") in
+              POk (ELetScope sp (ELocalGroup sp (local-spine sp bindings) close)) tail
+            other -> PBad
+        else PBad
       other -> PBad
     other -> PBad
 

@@ -12,11 +12,10 @@ module PhysicsMechanics where
   -- Torricelli's equation (v^2 - v0^2 = 2 * a * dx) holds algebraically for all (v0, a, t):
   proof torricelli-identity :: (v0 :: Int) -> (a :: Int) -> (t :: Int) ->
     (v0 + a * t)^2 - v0^2 == a * (2 * v0 * t + a * t^2)
-  proof torricelli-identity v0 a t = calc {
-    (v0 + a * t)^2 - v0^2 == v0^2 + 2 * v0 * a * t + a^2 * t^2 - v0^2 by ring;
-    _ == 2 * v0 * a * t + a^2 * t^2 by ring;
+  proof torricelli-identity v0 a t = calc
+    (v0 + a * t)^2 - v0^2 == v0^2 + 2 * v0 * a * t + a^2 * t^2 - v0^2 by ring
+    _ == 2 * v0 * a * t + a^2 * t^2 by ring
     _ == a * (2 * v0 * t + a * t^2) by ring
-  }
 
   -- Average-velocity displacement identity:
   --   (v0 + (v0 + a*t)) * t = 2 * v0 * t + a * t^2
@@ -61,6 +60,6 @@ module PhysicsMechanics where
   proof koenig-lower-bound :: (v1 :: Int) -> (v2 :: Int) ->
     (v1 + v2)^2 <= 2 * (v1^2 + v2^2)
   proof koenig-lower-bound v1 v2 =
-    have diff :: 2 * (v1^2 + v2^2) - (v1 + v2)^2 == (v1 - v2)^2 by ring;
-    have rel-nonneg :: 0 <= (v1 - v2)^2 by positivity;
+    have diff :: 2 * (v1^2 + v2^2) - (v1 + v2)^2 == (v1 - v2)^2 by ring
+    have rel-nonneg :: 0 <= (v1 - v2)^2 by positivity
     by nlinarith

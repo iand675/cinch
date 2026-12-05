@@ -43,18 +43,17 @@ module MathAlgebra where
   proof cauchy-schwarz-dim2 :: (a :: Int) -> (b :: Int) -> (c :: Int) -> (d :: Int) ->
     (a * c + b * d)^2 <= (a^2 + b^2) * (c^2 + d^2)
   proof cauchy-schwarz-dim2 a b c d =
-    have lagrange :: (a^2 + b^2) * (c^2 + d^2) - (a * c + b * d)^2 == (a * d - b * c)^2 by ring;
-    have sq-nonneg :: 0 <= (a * d - b * c)^2 by positivity;
+    have lagrange :: (a^2 + b^2) * (c^2 + d^2) - (a * c + b * d)^2 == (a * d - b * c)^2 by ring
+    have sq-nonneg :: 0 <= (a * d - b * c)^2 by positivity
     by nlinarith
 
-  -- Multi-step equational reasoning with `calc`
+  -- Multi-step equational reasoning with layout `calc`
   proof square-chain :: (x :: Int) ->
     (x + 1)^2 - 1 == x * (x + 2)
-  proof square-chain x = calc {
-    (x + 1)^2 - 1 == x^2 + 2 * x + 1 - 1 by ring;
-    _ == x^2 + 2 * x by ring;
+  proof square-chain x = calc
+    (x + 1)^2 - 1 == x^2 + 2 * x + 1 - 1 by ring
+    _ == x^2 + 2 * x by ring
     _ == x * (x + 2) by ring
-  }
 
   -- Ground arithmetic evaluation with `norm_num`
   proof fermat-small :: 3^2 + 4^2 == 5^2
@@ -64,29 +63,46 @@ module MathAlgebra where
 
   -- Infix divisibility: `d %| n` (pure ASCII) or `d ∣ n` (optional Unicode)
   proof six-is-even :: 2 %| 6
-  proof six-is-even = by { use 3; norm_num }
+  proof six-is-even = by
+    use 3
+    norm_num
 
   proof three-divides-twelve :: 3 ∣ 12
-  proof three-divides-twelve = by { use 4; norm_num }
+  proof three-divides-twelve = by
+    use 4
+    norm_num
 
   -- Named predicates still work whenever you want custom definitions
   prop IsEven (n :: Int) = exists (k :: Int). n == 2 * k
 
   proof ten-is-even :: IsEven 10
-  proof ten-is-even = by { unfold IsEven; use 5; norm_num }
+  proof ten-is-even = by
+    unfold IsEven
+    use 5
+    norm_num
 
   -- Logical equivalence (`<->` or optional Unicode `↔`, `≤`, `∧`)
   proof and-comm-iff :: (a :: Int) → (b :: Int) →
     (a ≤ b ∧ 0 ≤ a) ↔ (0 ≤ a ∧ a ≤ b)
-  proof and-comm-iff a b = by {
-    split;
-    intro h; cases h; split; assumption; assumption;
-    intro h; cases h; split; assumption; assumption
-  }
+  proof and-comm-iff a b = by
+    split
+    intro h
+    cases h
+    split
+    assumption
+    assumption
+    intro h
+    cases h
+    split
+    assumption
+    assumption
 
   -- Universal proposition with `intro` (works with `forall`/`==>` or `∀`/`⇒`)
   proof forall-refl-demo :: (a :: Nat) -> (0 <= a) ==> (forall (n :: Nat). n <= n + 1)
-  proof forall-refl-demo a = by { intro h; intro n; positivity }
+  proof forall-refl-demo a = by
+    intro h
+    intro n
+    positivity
 
   -- -------------------------------------------------------- 4. Inductive Prop & Axioms
 

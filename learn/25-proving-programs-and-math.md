@@ -79,32 +79,31 @@ A `calc` block chains steps where each line justifies one hop and `_` repeats th
   -- Torricelli's kinematics identity: v^2 - v0^2 = 2 * a * dx (scaled by 2)
   proof torricelli :: (v0 :: Int) -> (a :: Int) -> (t :: Int) ->
     (v0 + a * t)^2 - v0^2 == a * (2 * v0 * t + a * t^2)
-  proof torricelli v0 a t = calc {
-    (v0 + a * t)^2 - v0^2 == v0^2 + 2 * v0 * a * t + a^2 * t^2 - v0^2 by ring;
-    _ == 2 * v0 * a * t + a^2 * t^2 by ring;
+  proof torricelli v0 a t = calc
+    (v0 + a * t)^2 - v0^2 == v0^2 + 2 * v0 * a * t + a^2 * t^2 - v0^2 by ring
+    _ == 2 * v0 * a * t + a^2 * t^2 by ring
     _ == a * (2 * v0 * t + a * t^2) by ring
-  }
 ```
 
 `calc` works with `==`, `<=`, `<`, `>=`, and `>`, and automatically combines transitive relations (for example, `a <= b` followed by `b < c` proves `a < c`).
 
 ### Local helper facts with `have ... by`
 
-Use `have name :: Prop by tactic;` to introduce an intermediate lemma in scope for the rest of the proof:
+Use `have name :: Prop by tactic` on its own line to introduce an intermediate lemma in scope for the rest of the proof:
 
 ```cinch
   -- 2D Cauchy-Schwarz inequality: (a*c + b*d)^2 <= (a^2 + b^2)*(c^2 + d^2)
   proof cauchy-schwarz-dim2 :: (a :: Int) -> (b :: Int) -> (c :: Int) -> (d :: Int) ->
     (a * c + b * d)^2 <= (a^2 + b^2) * (c^2 + d^2)
   proof cauchy-schwarz-dim2 a b c d =
-    have lagrange :: (a^2 + b^2) * (c^2 + d^2) - (a * c + b * d)^2 == (a * d - b * c)^2 by ring;
-    have sq-nonneg :: 0 <= (a * d - b * c)^2 by positivity;
+    have lagrange :: (a^2 + b^2) * (c^2 + d^2) - (a * c + b * d)^2 == (a * d - b * c)^2 by ring
+    have sq-nonneg :: 0 <= (a * d - b * c)^2 by positivity
     by nlinarith
 ```
 
 ### Verus-style inline `assert ... by` inside executable code
 
-Inside ordinary runtime functions, `assert Prop by tactic;` checks a fact at compile time, puts it into scope for subsequent refinement checks (like `Fin` array bounds), and **erases completely at runtime**:
+Inside ordinary runtime functions, `assert Prop by tactic` checks a fact at compile time, puts it into scope for subsequent refinement checks (like `Fin` array bounds), and **erases completely at runtime**:
 
 ```cinch
   -- Verified lease helper: prove the remaining lease budget is strictly positive.
@@ -114,19 +113,19 @@ Inside ordinary runtime functions, `assert Prop by tactic;` checks a fact at com
     Option PosNat
   safe-remaining-budget now expires-at margin =
     if now + margin < expires-at then
-      assert 0 < expires-at - now by omega;
+      assert 0 < expires-at - now by omega
       Some (expires-at - now)
     else
       None
 ```
 
-Notice the semicolon `;` after `assert ... by ...;` and `have ... by ...;` — just like Rust or Verus, there is no `in` keyword to juggle.
+No semicolons or `in` keywords needed — just write the next line underneath (like Lean 4 or ordinary Cinch layout).
 
 ---
 
-## 4. Structured Logic Tactics (`by { ... }`)
+## 4. Structured Logic Tactics (`by` blocks)
 
-When a goal involves `==>`, `<->`, `&&`, `||`, `forall`, `exists`, or `Not`, chain small readable steps inside `by { ... }`:
+When a goal involves `==>`, `<->`, `&&`, `||`, `forall`, `exists`, or `Not`, put each step on its own indented line after `by` (no braces or semicolons needed):
 
 | Step | What it does |
 | --- | --- |
@@ -149,11 +148,18 @@ When a goal involves `==>`, `<->`, `&&`, `||`, `forall`, `exists`, or `Not`, cha
 ```cinch
   proof and-comm-iff :: (a :: Int) -> (b :: Int) ->
     (a <= b && 0 <= a) <-> (0 <= a && a <= b)
-  proof and-comm-iff a b = by {
-    split;
-    intro h; cases h; split; assumption; assumption;
-    intro h; cases h; split; assumption; assumption
-  }
+  proof and-comm-iff a b = by
+    split
+    intro h
+    cases h
+    split
+    assumption
+    assumption
+    intro h
+    cases h
+    split
+    assumption
+    assumption
 ```
 
 ---
@@ -162,17 +168,21 @@ When a goal involves `==>`, `<->`, `&&`, `||`, `forall`, `exists`, or `Not`, cha
 
 ### Named predicates with `prop`
 
-Use `prop` to name reusable mathematical definitions:
+Use `prop` to name reusable mathematical definitions (or use built-in infix `%|` / `∣` for divisibility):
 
 ```cinch
-  prop IsEven (n :: Int) = exists (k :: Int). Eq n (2 * k)
-  prop Dvd (d :: Int) (n :: Int) = exists (k :: Int). Eq n (d * k)
+  prop IsEven (n :: Int) = exists (k :: Int). n == 2 * k
 
   proof six-is-even :: IsEven 6
-  proof six-is-even = by { unfold IsEven; use 3; norm_num }
+  proof six-is-even = by
+    unfold IsEven
+    use 3
+    norm_num
 
-  proof three-divides-twelve :: Dvd 3 12
-  proof three-divides-twelve = by { unfold Dvd; use 4; norm_num }
+  proof three-divides-twelve :: 3 %| 12
+  proof three-divides-twelve = by
+    use 4
+    norm_num
 ```
 
 ### Inductive propositions with `data ... :: Prop`
@@ -253,8 +263,8 @@ If you (or an AI assistant) are porting a library from **Lean 4** (Mathlib, phys
 | `def IsEven (n : Int) : Prop := ...` | `spec fn is_even(n: int) -> bool` | `prop IsEven (n :: Int) = ...` |
 | `inductive Even : Nat → Prop` | *(encoded via spec predicates)* | `data Even (n :: Nat) :: Prop where ...` |
 | `axiom em : ∀ p, p ∨ ¬p` | `#[verifier::external_body]` | `axiom em :: (p :: Prop) -> p \|\| Not p` |
-| `have h : P := by t` | `assert(P) by { ... };` | `have h :: P by t;` / `assert P by t;` |
-| `calc a = b := by t1; _ = c := by t2` | `calc! { (==) a; == { ... } b; == { ... } c; }` | `calc { a == b by t1; _ == c by t2 }` |
+| `have h : P := by t` | `assert(P) by { ... };` | `have h :: P by t` / `assert P by t` |
+| `calc a = b := by t1; _ = c := by t2` | `calc! { (==) a; == { ... } b; == { ... } c; }` | `calc` (indented steps, no semicolons) |
 | `by ring` / `by positivity` / `by norm_num` | `by (nonlinear_arith)` / `by (compute)` | `by ring` / `by positivity` / `by norm_num` |
 | `by omega` / `by linarith` / `by nlinarith` | `by (linear_arith)` / `by (nonlinear_arith)` | `by omega` / `by linarith` / `by nlinarith` |
 | `by grind` / `by bv_decide` | `by (bit_vector)` | `by grind` / `by bv_decide` |
@@ -290,9 +300,9 @@ See the complete runnable showcase libraries in the repository:
 ## 10. Exercises
 
 1. **Algebra (`ring`)**: Prove the difference-of-cubes identity for all `a, b :: Int`:
-   `Eq (a * a * a - b * b * b) ((a - b) * (a * a + a * b + b * b))`.
-2. **Inequality (`positivity`)**: Prove `0 < (x - y) * (x - y) + 1` for all `x, y :: Int`.
-3. **Predicate (`prop` + `use`)**: Define `prop IsMultipleOf5 (n :: Int) = exists (k :: Int). Eq n (5 * k)` and prove `IsMultipleOf5 35`.
+   `a^3 - b^3 == (a - b) * (a^2 + a * b + b^2)`.
+2. **Inequality (`positivity`)**: Prove `0 < (x - y)^2 + 1` for all `x, y :: Int`.
+3. **Divisibility (`%|` + `use`)**: Prove `5 %| 35`.
 4. **Executable assertion (`assert ... by`)**: Write `clamp-above :: (x :: Nat) -> (y :: Nat) -> (h :: x <= y) -> Nat` that asserts `0 <= y - x by omega` and returns `y - x`.
 
 <details>
@@ -302,20 +312,20 @@ See the complete runnable showcase libraries in the repository:
 module Exercises25 where
 
   proof diff-of-cubes :: (a :: Int) -> (b :: Int) ->
-    Eq (a * a * a - b * b * b) ((a - b) * (a * a + a * b + b * b))
+    a^3 - b^3 == (a - b) * (a^2 + a * b + b^2)
   proof diff-of-cubes a b = by ring
 
-  proof shifted-diff-sq :: (x :: Int) -> (y :: Int) -> 0 < (x - y) * (x - y) + 1
+  proof shifted-diff-sq :: (x :: Int) -> (y :: Int) -> 0 < (x - y)^2 + 1
   proof shifted-diff-sq x y = by positivity
 
-  prop IsMultipleOf5 (n :: Int) = exists (k :: Int). Eq n (5 * k)
-
-  proof thirty-five-mult-5 :: IsMultipleOf5 35
-  proof thirty-five-mult-5 = by { unfold IsMultipleOf5; use 7; norm_num }
+  proof thirty-five-mult-5 :: 5 %| 35
+  proof thirty-five-mult-5 = by
+    use 7
+    norm_num
 
   clamp-above :: (x :: Nat) -> (y :: Nat) -> (h :: x <= y) -> Nat
   clamp-above x y h =
-    assert 0 <= y - x by omega;
+    assert 0 <= y - x by omega
     y - x
 ```
 

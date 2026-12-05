@@ -304,3 +304,43 @@ fn unicode_aliases_math_operators_and_long_tactic_plans() {
   }
 "#);
 }
+
+#[test]
+fn semicolon_free_layout_by_calc_have_assert() {
+    checks(r#"
+  proof layout-by :: (a :: Nat) -> (0 <= a) ==> (forall (n :: Nat). n <= n + 1)
+  proof layout-by a = by
+    intro h
+    intro n
+    positivity
+
+  proof braced-no-semi :: (a :: Int) -> (b :: Int) -> (a <= b && 0 <= a) <-> (0 <= a && a <= b)
+  proof braced-no-semi a b = by {
+    split
+    intro h
+    cases h
+    split
+    assumption
+    assumption
+    intro h
+    cases h
+    split
+    assumption
+    assumption
+  }
+
+  proof layout-calc :: (x :: Int) -> (x + 1)^2 - 1 == x * (x + 2)
+  proof layout-calc x = calc
+    (x + 1)^2 - 1 == x^2 + 2 * x + 1 - 1 by ring
+    _ == x^2 + 2 * x by ring
+    _ == x * (x + 2) by ring
+
+  proof layout-have-assert :: (a :: Int) -> (b :: Int) -> (a >= 0) -> (b >= 0) ->
+    (a + 1) * (b + 1) >= 1
+  proof layout-have-assert a b ha hb =
+    have h1 :: a + 1 >= 1 by omega
+    have h2 :: b + 1 >= 1 by omega
+    assert (a + 1) * (b + 1) >= 1 by nlinarith
+    by nlinarith
+"#);
+}
