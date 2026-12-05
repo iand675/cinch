@@ -624,3 +624,114 @@ fn web_tier4_capturing_multi_lambda_compact_adt() {
         "cid-web-tier4: compact ADT closure web should not emit .app closure allocations:\n{build}"
     );
 }
+
+#[test]
+fn opt_phase5_dead_and_const_capture_pruning() {
+    let source = r#"module Main where
+  apply-add :: I64 -> I64 -> I64 -> I64 -> I64
+  apply-add a dead-b const-c x =
+    if a < 0 then 0 else wrapping-add-i64 (wrapping-add-i64 a const-c) x
+  build-ops :: I64 -> I64 -> List (I64 -> I64)
+  build-ops n k =
+    if n == 0 then Nil
+    else if n == 1 then Cons (apply-add k n 10) (build-ops 0 k)
+    else Cons (\x -> wrapping-mul-i64 x 2) (build-ops 1 k)
+  apply-all :: List (I64 -> I64) -> I64 -> I64
+  apply-all fs acc = case fs of
+    Nil -> acc
+    Cons f rest -> apply-all rest (f acc)
+  main :: Int
+  main = int-from-i64 (apply-all (build-ops 2 6) 13)
+"#;
+    // n=2: 13*2 = 26; n=1: 26 + (6 + 10) = 42
+    let ir = build_run_and_check_ir("cid-p5-prune", source);
+    assert_no_indirect_apply("cid-p5-prune", &ir);
+    for unit in program_units(&ir) {
+        let header = unit.lines().next().unwrap_or("");
+        if !header.contains(".app\"(") && !header.contains(".tapp\"(") {
+            assert!(
+                !unit.contains(".app\""),
+                "cid-p5-prune: specialized web must not reference .app\":\n{unit}"
+            );
+        }
+    }
+}
+
+#[test]
+fn opt_phase5_caller_provided_env() {
+    let source = r#"module Main where
+  add-step :: I64 -> I64 -> I64 -> I64
+  add-step k scale x = wrapping-add-i64 (wrapping-mul-i64 k scale) x
+  apply-twice :: (I64 -> I64) -> I64 -> I64
+  apply-twice f x = f (f x)
+  main :: Int
+  main =
+    let k = 8 in
+    let step = add-step k 2 in
+    let res1 = step 4 in
+    int-from-i64 (apply-twice step (wrapping-sub-i64 res1 10))
+"#;
+    // k=8, scale=2 => +16. res1 = 4+16 = 20. res1-10 = 10. apply-twice step 10 = 10+16+16 = 42
+    let ir = build_run_and_check_ir("cid-p5-caller-env", source);
+    assert_no_indirect_apply("cid-p5-caller-env", &ir);
+    for unit in program_units(&ir) {
+        let header = unit.lines().next().unwrap_or("");
+        if !header.contains(".app\"(") && !header.contains(".tapp\"(") {
+            assert!(
+                !unit.contains(".app\""),
+                "cid-p5-caller-env: caller-provided env substitution must not leave .app\":\n{unit}"
+            );
+        }
+    }
+}
+
+#[test]
+fn opt_phase5_curried_over_and_under_applied() {
+    let source = r#"module Main where
+  add3 :: I64 -> I64 -> I64 -> I64
+  add3 a b c = wrapping-add-i64 a (wrapping-add-i64 b c)
+  make-curried :: I64 -> (I64 -> I64 -> I64)
+  make-curried k = \x -> (\y -> wrapping-add-i64 k (wrapping-add-i64 x y))
+  build-partial :: I64 -> I64 -> List (I64 -> I64 -> I64)
+  build-partial n a =
+    if n == 0 then Nil
+    else Cons (add3 a) (build-partial (wrapping-sub-i64 n 1) a)
+  build-over :: I64 -> I64 -> List (I64 -> I64 -> I64)
+  build-over n k =
+    if n == 0 then Nil
+    else if n <= 2 then Cons (make-curried k) (build-over (wrapping-sub-i64 n 1) k)
+    else Cons (\a b -> wrapping-add-i64 k (wrapping-add-i64 a b)) (build-over (wrapping-sub-i64 n 1) k)
+  step-under :: List (I64 -> I64 -> I64) -> I64 -> (I64 -> I64)
+  step-under fs b = case fs of
+    Nil -> \c -> c
+    Cons f _ -> f b
+  run-over :: List (I64 -> I64 -> I64) -> I64 -> I64 -> I64
+  run-over fs a b = case fs of
+    Nil -> 0
+    Cons f rest -> wrapping-add-i64 (f a b) (run-over rest 0 0)
+  main :: Int
+  main =
+    let g = step-under (build-partial 1 6) 12 in
+    let part1 = g 8 in
+    let part2 = run-over (build-over 4 2) 5 3 in
+    int-from-i64 (wrapping-add-i64 part1 part2)
+"#;
+    // part1 = 6 + 12 + 8 = 26. part2 = (2 + 5 + 3) + 3*(2 + 0 + 0) = 16. 26 + 16 = 42
+    let ir = build_run_and_check_ir("cid-p5-curry", source);
+    assert_no_indirect_apply("cid-p5-curry", &ir);
+}
+
+#[test]
+fn opt_phase5_stack_allocated_closure_and_defunc_adt() {
+    let source = r#"module Main where
+  use-local :: I64 -> I64 -> I64 -> I64
+  use-local flag a b =
+    let f = if flag == 0 then (\x -> wrapping-add-i64 x a) else (\x -> wrapping-mul-i64 x b) in
+    wrapping-add-i64 (f 10) (f 11)
+  main :: Int
+  main = int-from-i64 (wrapping-add-i64 (use-local 0 10 3) 1)
+"#;
+    // (10 + 10) + (11 + 10) + 1 = 42
+    let ir = build_run_and_check_ir("cid-p5-stack", source);
+    assert_no_indirect_apply("cid-p5-stack", &ir);
+}
