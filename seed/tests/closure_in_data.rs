@@ -997,3 +997,98 @@ fn opt_phase7_frame_stack_allocated_raw_closure() {
         "cid-p7-frame-clo: non-escaping single-use raw closure must be frame-stack allocated instead of @cinch_alloc:\n{caller}"
     );
 }
+
+#[test]
+fn opt_phase8_continuation_contification() {
+    let source = r#"module Main where
+  foreign import ccall "cinch.runtime.arrayReplicate"
+    arr-fill :: forall a. Nat -> a -> Array a
+  foreign import ccall "cinch.runtime.arrayGet"
+    arr-get :: forall a. Array a -> Nat -> Option a
+  cps-sum :: I64 -> I64 -> (I64 -> I64) -> I64
+  cps-sum n acc k =
+    if n <= 0 then k acc
+    else cps-sum (wrapping-sub-i64 n 1) (wrapping-add-i64 acc n) k
+  #[inline(never)]
+  pick-k :: I64 -> I64 -> (I64 -> I64)
+  pick-k mode offset =
+    if mode == 0 then (\res -> wrapping-add-i64 res offset)
+    else if mode == 1 then (\res -> wrapping-mul-i64 res 2)
+    else (\res -> wrapping-add-i64 res 1)
+  run-both :: I64 -> I64 -> I64 -> I64
+  run-both mode n offset = cps-sum n 0 (pick-k mode offset)
+  main :: Int
+  main =
+    let dyn = case arr-get (arr-fill 1 (4 :: I64)) 0 of Some v -> v; None -> 0 in
+    let m0 = wrapping-sub-i64 dyn 4 in
+    let m1 = wrapping-sub-i64 dyn 3 in
+    int-from-i64 (wrapping-add-i64 (run-both m0 dyn 12) (run-both m1 dyn 12))
+"#;
+    let ir = build_run_and_check_ir("cid-p8-contify", source);
+    assert_no_indirect_apply("cid-p8-contify", &ir);
+    assert!(
+        ir.contains("$24cont") || ir.contains("$cont"),
+        "cid-p8-contify: expected contified direct-return helper `$cont` in IR:\n{ir}"
+    );
+    for unit in program_units(&ir) {
+        let header = unit.lines().next().unwrap_or("");
+        if header.contains("$cont") || header.contains("$24cont") {
+            assert!(
+                !unit.contains("@cinch_alloc") && !unit.contains("@__apply"),
+                "cid-p8-contify: contified helper must run as direct scalar loop:\n{unit}"
+            );
+        }
+    }
+}
+
+#[test]
+fn opt_phase8_factory_1cfa_cloning() {
+    let source = r#"module Main where
+  foreign import ccall "cinch.runtime.arrayReplicate"
+    arr-fill :: forall a. Nat -> a -> Array a
+  foreign import ccall "cinch.runtime.arrayGet"
+    arr-get :: forall a. Array a -> Nat -> Option a
+  #[inline(never)]
+  wrap-op :: (I64 -> I64) -> I64 -> (I64 -> I64)
+  wrap-op inner bias = (\x -> wrapping-add-i64 (inner x) bias)
+  use-a :: I64 -> I64 -> I64
+  use-a a x =
+    let f = wrap-op (\z -> wrapping-add-i64 z 10) a in
+    f x
+  use-b :: I64 -> I64 -> I64
+  use-b b x =
+    let f = wrap-op (\z -> wrapping-mul-i64 z 2) b in
+    f x
+  main :: Int
+  main =
+    let dyn = case arr-get (arr-fill 1 (1 :: I64)) 0 of Some v -> v; None -> 0 in
+    let a = wrapping-add-i64 dyn 14 in
+    let b = wrapping-add-i64 dyn 4 in
+    let x = wrapping-add-i64 dyn 3 in
+    int-from-i64 (wrapping-add-i64 (use-a a x) (use-b b x))
+"#;
+    let ir = build_run_and_check_ir("cid-p8-factory-1cfa", source);
+    assert_no_indirect_apply("cid-p8-factory-1cfa", &ir);
+    assert!(
+        ir.contains("$24fac") || ir.contains("$fac"),
+        "cid-p8-factory-1cfa: expected 1-CFA factory clone `$fac` in IR:\n{ir}"
+    );
+    for unit in program_units(&ir) {
+        let header = unit.lines().next().unwrap_or("");
+        if header.contains(".app\"(") || header.contains(".tapp\"(") || header.contains(".lam") {
+            continue;
+        }
+        if header.contains("use$2da")
+            || header.contains("use$2db")
+            || header.contains("use-a")
+            || header.contains("use-b")
+            || header.contains("wrap$2dop$24fac")
+            || header.contains("wrap-op$fac")
+        {
+            assert!(
+                !unit.contains("@cinch_alloc") && !unit.contains("@__apply"),
+                "cid-p8-factory-1cfa: 1-CFA factory cloning must separate static call sites so consumers eliminate closures:\n{unit}"
+            );
+        }
+    }
+}

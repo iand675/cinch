@@ -3466,7 +3466,9 @@ mod tests {
         };
         assert_eq!(unit("Base.count")["lent"], json!([true, false]), "{}", unit("Base.count"));
         assert_eq!(unit("Base.count")["lent_entry"], json!("Base.count#tail"));
+        assert_eq!(unit("Base.count")["non_escape"], json!([true, false]), "{}", unit("Base.count"));
         assert_eq!(unit("Base.total")["lent"], json!([true]), "{}", unit("Base.total"));
+        assert_eq!(unit("Base.total")["non_escape"], json!([true]), "{}", unit("Base.total"));
         let options = DriverOptions {
             package_objects: vec![top.object.clone(), base.object.clone()],
             ..DriverOptions::default()
@@ -3519,6 +3521,97 @@ mod tests {
             .expect_err("a changed lent convention must be refused");
         assert!(error.to_string().contains("lent convention for Base.count"), "{error}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn package_objects_share_non_escape_for_frame_alloc() {
+        let tmp = temp_dir("cinch-pkg-non-escape-frame");
+        let dir = tmp.path();
+        let base_manifest = json!({
+            "schema": 2,
+            "name": "acme/base-ne",
+            "version": "0.1.0",
+            "modules": [{"name": "Base", "path": "Base.cinch"}],
+            "order": ["Base"],
+        });
+        let base_src = b"module Base where\n  data BoxVal where\n    OneVal :: Int -> BoxVal\n    TwoVal :: Int -> Int -> BoxVal\n  #[inline(never)]\n  sum-box :: BoxVal -> Int\n  sum-box p = case p of\n    OneVal a -> a\n    TwoVal a b -> a + b\n";
+        let mut files = BTreeMap::new();
+        files.insert("Base.cinch".to_string(), base_src.to_vec());
+        let id = package_identity(&base_manifest, &files).expect("identity");
+        let bundle = json!({
+            "schema": 1,
+            "manifest": base_manifest,
+            "files": {"Base.cinch": base64_encode(base_src)},
+            "visibility": "public",
+        });
+        let base = install_bundle(dir, "http://registry.local", &id, &bundle, None, None)
+            .expect("install base");
+        let base_exec = read_package_execution(&base.object).expect("base exec");
+        let sum_box_unit = base_exec["units"]
+            .as_array()
+            .and_then(|us| us.iter().find(|u| u["symbol"] == "Base.sum-box"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        assert_eq!(sum_box_unit["lent"], json!([true]), "{sum_box_unit}");
+        assert_eq!(sum_box_unit["non_escape"], json!([true]), "{sum_box_unit}");
+
+        std::fs::write(
+            dir.join("Main.cinch"),
+            "module Main where\n  import Base\n  #[inline(never)]\n  use-box :: Int -> Int\n  use-box x =\n    let p = TwoVal x (x + 1) in\n    sum-box p + 1\n  main :: Int\n  main = if use-box 20 == 42 then 0 else 1\n",
+        )
+        .expect("main");
+        let options = DriverOptions {
+            package_objects: vec![base.object.clone()],
+            ..DriverOptions::default()
+        };
+        let exe = dir.join("main-ne");
+        driver_opts(Mode::Build, &dir.join("Main.cinch"), Some(&exe), &options)
+            .expect("build with package non_escape");
+        let manifest: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("build/Main.manifest.json")).expect("read manifest"),
+        )
+        .expect("parse manifest");
+        assert!(
+            manifest["stack"]["slots"].as_u64().unwrap_or(0) >= 1,
+            "imported non_escape summary must allow frame allocation in client; manifest={manifest}"
+        );
+        let out = Command::new(&exe)
+            .env("CINCH_LEAK_CHECK", "1")
+            .env("CINCH_RC_DEBUG", "1")
+            .output()
+            .expect("run");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "stderr:\n{err}");
+        assert!(err.contains("leaked=0"), "stderr:\n{err}");
+
+        // Negative control: strip `"non_escape"` from Base.sum-pair (simulating an
+        // older artifact without `"non_escape"`), rebuild, and verify missing
+        // summaries safely fall back to heap allocation (`stack.slots == 0`).
+        let base_abi_path = package_execution_path(&base.object);
+        crate::package_interfaces::rewrite_abi(&base_abi_path, |abi| {
+            use crate::interface::JsonValue as J;
+            let J::Obj(fields) = abi else { panic!("package ABI object") };
+            let Some(J::Arr(units)) = fields.get_mut("units") else { panic!("package ABI units") };
+            for unit in units {
+                let J::Obj(fields) = unit else { panic!("package ABI unit") };
+                if fields.get("symbol").and_then(|name| name.as_str().ok()) == Some("Base.sum-box") {
+                    fields.remove("non_escape");
+                }
+            }
+        })
+        .expect("strip non_escape from base ABI");
+        let _ = std::fs::remove_dir_all(dir.join("build"));
+        driver_opts(Mode::Build, &dir.join("Main.cinch"), Some(&exe), &options)
+            .expect("rebuild without non_escape");
+        let manifest_without: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("build/Main.manifest.json")).expect("read manifest without"),
+        )
+        .expect("parse manifest without");
+        assert_eq!(
+            manifest_without["stack"]["slots"].as_u64().unwrap_or(0),
+            0,
+            "missing non_escape summary must fall back to heap allocation; manifest={manifest_without}"
+        );
     }
 
     /// Prelude code crosses package objects. Base and Top use lists, `Int`
