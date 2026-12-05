@@ -1,9 +1,9 @@
 {
-  "commit": "b24f4584a0843f9713bf4c8d023ef8432650bc16",
-  "description": "ABI 10 packed provider with Wave 0F recovery, Perf Rounds 1-2, PR #24-#31 integration, algebraic constructors, sort-aware simp, grindpoly SWAR/SoA/SIMD optimizations, and Stage 3 per-module parity.",
-  "revision": "b24f4584a0843f9713bf4c8d023ef8432650bc16",
+  "commit": "4c824161042c095dbc6a1ce2eae4aaeb4c57b5fd",
+  "description": "ABI 10 packed provider with Phase 3 Stage 3 parity (negative/mutation testing, coverage diagnostics, executable-only fixtures), ISA 47/48-bit registry & SHA-512/LSE acceleration, and PE/codegen updates.",
+  "revision": "4c824161042c095dbc6a1ce2eae4aaeb4c57b5fd",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "41391533fa7852ab30032489e1f915f1d9e9cff130b3a35a24028ab397bc51cf",
-  "source_sha256": "41391533fa7852ab30032489e1f915f1d9e9cff130b3a35a24028ab397bc51cf"
+  "source_hash": "4592d3882272345de735775cf35fdf3768aa45668fa8fa3b54083835e26865be",
+  "source_sha256": "4592d3882272345de735775cf35fdf3768aa45668fa8fa3b54083835e26865be"
 }
