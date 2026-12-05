@@ -5002,10 +5002,169 @@ module Cinch.PartialEval where
     [] -> []
     (_, _, fty) : rest -> fty : (pe-fv-tys rest)
 
+  pe-len-str :: String -> String
+  pe-len-str s = string-concat (nat-to-string (string-length s)) (string-concat ":" s)
+
+  pe-exact-ty-key :: UType -> Option String
+  pe-exact-ty-key ty = case ty of
+    UCon name KType -> Some (string-concat "C(" (string-concat (pe-len-str name) ")"))
+    UCon name KEffect -> Some (string-concat "E(" (string-concat (pe-len-str name) ")"))
+    UCon name KRow -> Some (string-concat "R(" (string-concat (pe-len-str name) ")"))
+    UApp a b -> (case (pe-exact-ty-key a, pe-exact-ty-key b) of
+      (Some ka, Some kb) -> Some (string-concat "A(" (string-concat ka (string-concat "," (string-concat kb ")"))))
+      other -> None)
+    UFun a b -> (case (pe-exact-ty-key a, pe-exact-ty-key b) of
+      (Some ka, Some kb) -> Some (string-concat "F(" (string-concat ka (string-concat "," (string-concat kb ")"))))
+      other -> None)
+    UFunEff a r b -> (case (pe-exact-ty-key a, pe-exact-ty-key r, pe-exact-ty-key b) of
+      (Some ka, Some kr, Some kb) -> Some (string-concat "G(" (string-concat ka (string-concat "," (string-concat kr (string-concat "," (string-concat kb ")"))))))
+      other -> None)
+    UTuple fs -> (case pe-exact-ty-key fs of
+      Some kfs -> Some (string-concat "T(" (string-concat kfs ")"))
+      None -> None)
+    UArg a r -> (case (pe-exact-ty-key a, pe-exact-ty-key r) of
+      (Some ka, Some kr) -> Some (string-concat "P(" (string-concat ka (string-concat "," (string-concat kr ")"))))
+      other -> None)
+    URow ls -> (case pe-exact-ty-key ls of
+      Some kls -> Some (string-concat "W(" (string-concat kls ")"))
+      None -> None)
+    URowJoin a b -> (case (pe-exact-ty-key a, pe-exact-ty-key b) of
+      (Some ka, Some kb) -> Some (string-concat "J(" (string-concat ka (string-concat "," (string-concat kb ")"))))
+      other -> None)
+    UEnd -> Some "Z"
+    other -> None
+
+  pe-alpha-pat-key :: HashMap Nat Nat -> Nat -> CorePattern -> Option (String, HashMap Nat Nat, Nat)
+  pe-alpha-pat-key env nxt pat = case pat of
+    CPWild _ ty -> (case pe-exact-ty-key ty of
+      Some kt -> Some (string-concat "_(" (string-concat kt ")"), env, nxt)
+      None -> None)
+    CPVar _ ty id _ -> (case pe-exact-ty-key ty of
+      Some kt -> Some (string-concat "V(" (string-concat kt ")"), hash-map-insert id nxt env, nxt + 1)
+      None -> None)
+    CPConstructor _ ty name [] rty fields -> (case (pe-exact-ty-key ty, pe-exact-ty-key rty) of
+      (Some kt, Some krt) -> (case pe-alpha-pat-key env nxt fields of
+        Some (kf, env1, nxt1) ->
+          Some (string-concat "K(" (string-concat kt (string-concat "," (string-concat (pe-len-str name) (string-concat "," (string-concat krt (string-concat "," (string-concat kf ")"))))))) , env1, nxt1)
+        None -> None)
+      other -> None)
+    CPInt _ ty txt -> (case pe-exact-ty-key ty of
+      Some kt -> Some (string-concat "I(" (string-concat kt (string-concat "," (string-concat (pe-len-str txt) ")"))), env, nxt)
+      None -> None)
+    CPString _ ty txt -> (case pe-exact-ty-key ty of
+      Some kt -> Some (string-concat "S(" (string-concat kt (string-concat "," (string-concat (pe-len-str txt) ")"))), env, nxt)
+      None -> None)
+    CPChar _ ty txt -> (case pe-exact-ty-key ty of
+      Some kt -> Some (string-concat "H(" (string-concat kt (string-concat "," (string-concat (pe-len-str txt) ")"))), env, nxt)
+      None -> None)
+    CPSymbol _ ty txt -> (case pe-exact-ty-key ty of
+      Some kt -> Some (string-concat "Y(" (string-concat kt (string-concat "," (string-concat (pe-len-str txt) ")"))), env, nxt)
+      None -> None)
+    CPTuple _ ty fields -> (case pe-exact-ty-key ty of
+      Some kt -> (case pe-alpha-pat-key env nxt fields of
+        Some (kf, env1, nxt1) -> Some (string-concat "T(" (string-concat kt (string-concat "," (string-concat kf ")"))), env1, nxt1)
+        None -> None)
+      None -> None)
+    CPField _ a b -> (case pe-alpha-pat-key env nxt a of
+      Some (ka, env1, nxt1) -> (case pe-alpha-pat-key env1 nxt1 b of
+        Some (kb, env2, nxt2) -> Some (string-concat "F(" (string-concat ka (string-concat "," (string-concat kb ")"))), env2, nxt2)
+        None -> None)
+      None -> None)
+    CPDone _ -> Some ("D", env, nxt)
+    other -> None
+
+  pe-alpha-pats-key :: HashMap Nat Nat -> Nat -> List CorePattern -> Option (String, HashMap Nat Nat, Nat)
+  pe-alpha-pats-key env nxt ps = case ps of
+    [] -> Some ("[]", env, nxt)
+    first : rest -> (case pe-alpha-pat-key env nxt first of
+      Some (kf, env1, nxt1) -> (case pe-alpha-pats-key env1 nxt1 rest of
+        Some (kr, env2, nxt2) -> Some (string-concat kf (string-concat ";" kr), env2, nxt2)
+        None -> None)
+      None -> None)
+
+  pe-alpha-term-key :: HashMap Nat Nat -> Nat -> CoreTerm -> Option String
+  pe-alpha-term-key env nxt term = case term of
+    CLocal _ ty id _ [] -> (case (hash-map-lookup id env, pe-exact-ty-key ty) of
+      (Some idx, Some kt) -> Some (string-concat "L(" (string-concat (nat-to-string idx) (string-concat "," (string-concat kt ")"))))
+      other -> None)
+    CUse _ ty gname role [] -> (case pe-exact-ty-key ty of
+      Some kt -> Some (string-concat "U(" (string-concat kt (string-concat "," (string-concat (pe-len-str gname) (string-concat "," (string-concat (pe-len-str role) ")"))))))
+      None -> None)
+    CInt _ ty txt -> (case pe-exact-ty-key ty of
+      Some kt -> Some (string-concat "I(" (string-concat kt (string-concat "," (string-concat (pe-len-str txt) ")"))))
+      None -> None)
+    CString _ ty txt -> (case pe-exact-ty-key ty of
+      Some kt -> Some (string-concat "S(" (string-concat kt (string-concat "," (string-concat (pe-len-str txt) ")"))))
+      None -> None)
+    CChar _ ty txt -> (case pe-exact-ty-key ty of
+      Some kt -> Some (string-concat "H(" (string-concat kt (string-concat "," (string-concat (pe-len-str txt) ")"))))
+      None -> None)
+    CSymbol _ ty txt -> (case pe-exact-ty-key ty of
+      Some kt -> Some (string-concat "Y(" (string-concat kt (string-concat "," (string-concat (pe-len-str txt) ")"))))
+      None -> None)
+    CUnit _ ty -> (case pe-exact-ty-key ty of
+      Some kt -> Some (string-concat "0(" (string-concat kt ")"))
+      None -> None)
+    CApply _ ty f x -> (case (pe-exact-ty-key ty, pe-alpha-term-key env nxt f, pe-alpha-term-key env nxt x) of
+      (Some kt, Some kf, Some kx) -> Some (string-concat "A(" (string-concat kt (string-concat "," (string-concat kf (string-concat "," (string-concat kx ")"))))))
+      other -> None)
+    CApplyEff _ ty row f x -> (case (pe-exact-ty-key ty, pe-exact-ty-key row, pe-alpha-term-key env nxt f, pe-alpha-term-key env nxt x) of
+      (Some kt, Some kr, Some kf, Some kx) -> Some (string-concat "E(" (string-concat kt (string-concat "," (string-concat kr (string-concat "," (string-concat kf (string-concat "," (string-concat kx ")"))))))))
+      other -> None)
+    CLet _ ty id _ sc rhs body ->
+      (case (scheme-params sc, scheme-requirements sc) of
+        ([], []) -> (case (pe-exact-ty-key ty, pe-exact-ty-key (scheme-body sc), pe-alpha-term-key env nxt rhs) of
+          (Some kt, Some ks, Some kr) ->
+            let env1 = hash-map-insert id nxt env in
+            (case pe-alpha-term-key env1 (nxt + 1) body of
+              Some kb -> Some (string-concat "B(" (string-concat kt (string-concat "," (string-concat ks (string-concat "," (string-concat kr (string-concat "," (string-concat kb ")"))))))))
+              None -> None)
+          other -> None)
+        other -> None)
+    CIf _ ty c y n -> (case (pe-exact-ty-key ty, pe-alpha-term-key env nxt c, pe-alpha-term-key env nxt y, pe-alpha-term-key env nxt n) of
+      (Some kt, Some kc, Some ky, Some kn) -> Some (string-concat "F(" (string-concat kt (string-concat "," (string-concat kc (string-concat "," (string-concat ky (string-concat "," (string-concat kn ")"))))))))
+      other -> None)
+    CCase _ ty s alts -> (case (pe-exact-ty-key ty, pe-alpha-term-key env nxt s, pe-alpha-term-key env nxt alts) of
+      (Some kt, Some ks, Some ka) -> Some (string-concat "C(" (string-concat kt (string-concat "," (string-concat ks (string-concat "," (string-concat ka ")"))))))
+      other -> None)
+    CAlternative _ pat body rest -> (case pe-alpha-pat-key env nxt pat of
+      Some (kp, env1, nxt1) -> (case (pe-alpha-term-key env1 nxt1 body, pe-alpha-term-key env nxt rest) of
+        (Some kb, Some kr) -> Some (string-concat "R(" (string-concat kp (string-concat "," (string-concat kb (string-concat "," (string-concat kr ")"))))))
+        other -> None)
+      None -> None)
+    CAlternativesEnd _ -> Some "RE"
+    CGuard _ ty g b -> (case (pe-exact-ty-key ty, pe-alpha-term-key env nxt g, pe-alpha-term-key env nxt b) of
+      (Some kt, Some kg, Some kb) -> Some (string-concat "G(" (string-concat kt (string-concat "," (string-concat kg (string-concat "," (string-concat kb ")"))))))
+      other -> None)
+    CTuple _ ty fs -> (case (pe-exact-ty-key ty, pe-alpha-term-key env nxt fs) of
+      (Some kt, Some kfs) -> Some (string-concat "T(" (string-concat kt (string-concat "," (string-concat kfs ")"))))
+      other -> None)
+    CPrimitive _ ty op args -> (case (pe-exact-ty-key ty, pe-alpha-term-key env nxt args) of
+      (Some kt, Some ka) -> Some (string-concat "P(" (string-concat kt (string-concat "," (string-concat (pe-len-str op) (string-concat "," (string-concat ka ")"))))))
+      other -> None)
+    CArgument _ a r -> (case (pe-alpha-term-key env nxt a, pe-alpha-term-key env nxt r) of
+      (Some ka, Some kr) -> Some (string-concat "X(" (string-concat ka (string-concat "," (string-concat kr ")"))))
+      other -> None)
+    CArgumentsEnd _ -> Some "XE"
+    CForget _ ty b -> (case (pe-exact-ty-key ty, pe-alpha-term-key env nxt b) of (Some kt, Some kb) -> Some (string-concat "O(" (string-concat kt (string-concat "," (string-concat kb ")")))); other -> None)
+    CCast _ ty b -> (case (pe-exact-ty-key ty, pe-alpha-term-key env nxt b) of (Some kt, Some kb) -> Some (string-concat "Q(" (string-concat kt (string-concat "," (string-concat kb ")")))); other -> None)
+    CRequire _ ty b -> (case (pe-exact-ty-key ty, pe-alpha-term-key env nxt b) of (Some kt, Some kb) -> Some (string-concat "N(" (string-concat kt (string-concat "," (string-concat kb ")")))); other -> None)
+    other -> None
+
+  pe-alpha-lifted-key :: UType -> List CorePattern -> CoreTerm -> Option String
+  pe-alpha-lifted-key ty pats body = case pe-exact-ty-key ty of
+    None -> None
+    Some kt -> case pe-alpha-pats-key hash-map-empty 0 pats of
+      None -> None
+      Some (kp, env1, nxt1) -> case pe-alpha-term-key env1 nxt1 body of
+        None -> None
+        Some kb -> Some (string-concat kt (string-concat "|" (string-concat kp (string-concat "|" kb))))
+
   record PeLiftState where
     existing :: HashMap String Bool
     next-idx :: Nat
     lifted :: List CoreDefinition
+    dedup :: HashMap String String
 
   pe-lift-term :: HashMap String Bool -> String -> List (Nat, String, UType) -> Bool -> PeLiftState -> CoreTerm -> (PeLiftState, CoreTerm)
   pe-lift-term non-words caller scope in-call-head st term = case term of
@@ -5031,21 +5190,36 @@ module Cinch.PartialEval where
                 else case pe-collect-free non-words scope (pe-pats-bound-ids pats []) inner [] of
                   None -> (st1, pe-rewrap-lambdas sp ty pats inner)
                   Some fvs ->
-                    let lname = caller <> "$ll" <> nat-to-string (st1.next-idx) in
-                    if pe-in-string-set lname (st1.existing) then (st1, pe-rewrap-lambdas sp ty pats inner)
-                    else
-                      let lifted-ty = pe-prepend-arrows (pe-fv-tys fvs) ty in
-                      let head-use = CUse sp lifted-ty lname "value" [] in
-                      case pe-rebuild-spine sp head-use (pe-fv-locals fvs) of
-                        None -> (st1, pe-rewrap-lambdas sp ty pats inner)
-                        Some replacement ->
-                          let all-pats = pe-fv-pats fvs <> pats in
-                          let ldef = CoreDefinition sp lname (mono lifted-ty) [] [] [] [CoreClause sp all-pats inner] in
-                          let st2 = PeLiftState
-                                (hash-map-insert lname True (st1.existing))
-                                (st1.next-idx + 1)
-                                (ldef : (st1.lifted)) in
-                          (st2, replacement)
+                    let lifted-ty = pe-prepend-arrows (pe-fv-tys fvs) ty in
+                    let all-pats = pe-fv-pats fvs <> pats in
+                    let akey-opt = pe-alpha-lifted-key lifted-ty all-pats inner in
+                    let dedup-hit = case akey-opt of
+                          Some akey -> hash-map-lookup akey (st1.dedup)
+                          None -> None in
+                    (case dedup-hit of
+                      Some canon ->
+                        let head-use = CUse sp lifted-ty canon "value" [] in
+                        (case pe-rebuild-spine sp head-use (pe-fv-locals fvs) of
+                          None -> (st1, pe-rewrap-lambdas sp ty pats inner)
+                          Some replacement -> (st1, replacement))
+                      None ->
+                        let lname = caller <> "$ll" <> nat-to-string (st1.next-idx) in
+                        if pe-in-string-set lname (st1.existing) then (st1, pe-rewrap-lambdas sp ty pats inner)
+                        else
+                          let head-use = CUse sp lifted-ty lname "value" [] in
+                          case pe-rebuild-spine sp head-use (pe-fv-locals fvs) of
+                            None -> (st1, pe-rewrap-lambdas sp ty pats inner)
+                            Some replacement ->
+                              let ldef = CoreDefinition sp lname (mono lifted-ty) [] [] [] [CoreClause sp all-pats inner] in
+                              let next-dedup = case akey-opt of
+                                    Some akey -> hash-map-insert akey lname (st1.dedup)
+                                    None -> st1.dedup in
+                              let st2 = PeLiftState
+                                    (hash-map-insert lname True (st1.existing))
+                                    (st1.next-idx + 1)
+                                    (ldef : (st1.lifted))
+                                    next-dedup in
+                              (st2, replacement))
     CApply sp ty f x ->
       case pe-lift-term non-words caller scope True st f of
         (st1, f1) -> case pe-lift-term non-words caller scope False st1 x of
@@ -5142,7 +5316,7 @@ module Cinch.PartialEval where
         case pe-lift-defs non-words opaque-set st rest of
           (st1, more) -> (st1, d : more)
       else
-        let st-cur = PeLiftState (st.existing) 0 (st.lifted) in
+        let st-cur = PeLiftState (st.existing) 0 (st.lifted) (st.dedup) in
         case pe-lift-clauses non-words (d.name) st-cur (d.clauses) of
           (st1, cls) ->
             let d1 = CoreDefinition (d.s) (d.name) (d.scheme) (d.openings) (d.givens) (d.private-types) cls in
@@ -5153,7 +5327,7 @@ module Cinch.PartialEval where
   pe-lift-lambdas-program datas opaque-set defs =
     let non-words = pe-index-non-word-datas datas hash-map-empty in
     let existing = pe-index-def-names defs hash-map-empty in
-    let init-st = PeLiftState existing 0 [] in
+    let init-st = PeLiftState existing 0 [] hash-map-empty in
     case pe-lift-defs non-words opaque-set init-st defs of
       (st, rewritten) ->
         case st.lifted of
