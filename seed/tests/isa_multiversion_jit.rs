@@ -875,7 +875,7 @@ fn stage3_direct_multi_tier_wide_isa_ir_and_execution_parity() {
         let out = cmd.output().expect("run stage3-wide-run");
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        assert_eq!(out.status.code(), Some(0), "{label} failed:\n{stderr}");
+        assert_eq!(out.status.code(), Some(0), "{label} failed (status={:?}):\n{stderr}", out.status);
         assert!(!stdout.is_empty(), "{label} empty output");
         outs.push((label, stdout));
     }
@@ -946,4 +946,72 @@ fn endianness_api_and_per_arch_cpu_features_parity() {
         ir.contains("define ") && ir.contains("ret i8 1"),
         "expected big-endian IR to select `when endian big` (`ret i8 1`)"
     );
+}
+
+#[test]
+fn live_arm_sha512_and_lse_atomics_bit_exact_parity() {
+    let src = r#"module Main where
+  import Data.Bytes
+  import Data.Machine
+  import Data.Nat
+  import Data.String (string-concat, string-to-bytes)
+  import Engine.Types (engine-dma-alloc, engine-dma-free)
+  import Prim.Atomic
+  import Text.Hex (hex-encode)
+  import Text.Sha512 (sha512-sum, sha384-sum, sha512t256-sum)
+  import Text.Show (nat-to-string)
+
+  run-test :: forall r. using (io :: Io r) => Unit ->{IO r, IO, MVar} Int
+  run-test _ =
+    let msg = string-to-bytes "The quick brown fox jumps over the lazy dog. 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" in
+    let d512 = hex-encode (sha512-sum msg) in
+    let d384 = hex-encode (sha384-sum msg) in
+    let d256 = hex-encode (sha512t256-sum msg) in
+    let dma = engine-dma-alloc 4096 4096 in
+    let addr = wrapping-u64-to-i64 dma in
+    let _ = atomic-store-release-i64 addr 10 in
+    let prev1 = atomic-fetch-add-acqrel-i64 addr 5 in
+    let ok1 = atomic-cas-acqrel-i64 addr 15 42 in
+    let prev2 = atomic-swap-acqrel-i64 addr 99 in
+    let final-v = atomic-load-acquire-i64 addr in
+    let _ = engine-dma-free dma 4096 in
+    let a-ok = if prev1 == 10 && ok1 && prev2 == 42 && final-v == 99 then 1 else 0 in
+    let line = string-concat d512 (string-concat ":" (string-concat d384 (string-concat ":" (string-concat d256 (string-concat ":" (string-concat (nat-to-string a-ok) "\n")))))) in
+    let _ = ioWrite (string-to-bytes line) in
+    if a-ok == 1 then 0 else 1
+
+  main :: Unit ->{IO r, IO, MVar} Int
+  main _ = with (io = newIO ()) in run-test ()
+"#;
+
+    let ir = emit_ir_with_profile("sha512-lse-ir", src, &TargetProfile::native());
+    #[cfg(target_arch = "aarch64")]
+    {
+        assert!(
+            ir.contains("sha512h ") && ir.contains("sha512h2 ") && ir.contains("sha512su0 ") && ir.contains("sha512su1 "),
+            "expected ARMv8.2 SHA-512 hardware instructions in aarch64 IR"
+        );
+        assert!(
+            ir.contains("+lse"),
+            "expected ARMv8.1 LSE `+lse` target-feature for atomic RMW/CAS clones in aarch64 IR"
+        );
+    }
+
+    let (dir, exe) = build_portable("sha512-lse-run", src);
+    let mut outs = Vec::new();
+    for (label, env_val) in [("auto", None), ("baseline", Some("baseline"))] {
+        let mut cmd = Command::new(&exe);
+        cmd.env("CINCH_RC_DEBUG", "1").env("CINCH_LEAK_CHECK", "1");
+        if let Some(v) = env_val {
+            cmd.env("CINCH_CPU_FEATURES", v);
+        }
+        let out = cmd.output().expect("run sha512-lse-run");
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert_eq!(out.status.code(), Some(0), "{label} failed (status={:?}):\n{stderr}", out.status);
+        assert!(stdout.ends_with(":1"), "{label} atomic check failed: {stdout}");
+        outs.push((label, stdout));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(outs[0].1, outs[1].1, "ArmSha512/ArmLse auto != baseline");
 }

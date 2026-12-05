@@ -24,7 +24,8 @@ module Prim.Wide where
   export aes-enc-round, aes-enc-last, aes-dec-round, aes-dec-last
   export clmul-u64, clmul-u64-hi, clmul-u64-lo-hi
   export sha256-h-u128, sha256-h2-u128, sha256-su0-u128, sha256-su1-u128, sha256-rnds2-u128
-  export cpu-has-aes, cpu-has-clmul, cpu-has-sha2, cpu-has-sha3, cpu-has-sve, cpu-has-sve2, cpu-has-sme, cpu-has-sme2, cpu-has-sme-fa64
+  export sha512-h-u128, sha512-h2-u128, sha512-su0-u128, sha512-su1-u128
+  export cpu-has-aes, cpu-has-clmul, cpu-has-sha2, cpu-has-sha3, cpu-has-sha512, cpu-has-sve, cpu-has-sve2, cpu-has-sme, cpu-has-sme2, cpu-has-sme-fa64
   export cpu-has-avx2, cpu-has-avx512, cpu-has-vaes, cpu-has-vpclmul, cpu-has-shani
   export wide-xor-mask-dma, wide-find-byte-dma, wide-chacha20-xor-blocks-dma, wide-vaes4x-round, wide-vpclmul4x
 
@@ -2698,6 +2699,188 @@ module Prim.Wide where
     } when arch aarch64 when Available ArmSha3
     llvm {
       ret i32 0
+    }
+
+  -- | Report non-zero when hardware ARMv8.2 SHA-512 (`sha512h`/`sha512h2`/`sha512su0`/`sha512su1`) instructions may execute.
+  prim cpu-has-sha512 :: U32 -> U32 where
+    llvm {
+      ret i32 1
+    } when arch aarch64 when Available ArmSha512
+    llvm {
+      ret i32 0
+    }
+
+  -- | Hardware ARMv8.2 SHA-512 first-half 2-round update (`sha512h`), with bit-exact portable fallback.
+  -- Inputs: `qd = (g+W1+K1, h+W0+K0)`, `qn = (f, g)`, `vm = (d, e)`.
+  -- Returns `(T1_1, T1_0)`.
+  prim sha512-h-u128 :: U128 -> U128 -> U128 -> U128 where
+    unsafe llvm {
+      %va = bitcast i128 %0 to <2 x i64>
+      %vb = bitcast i128 %1 to <2 x i64>
+      %vc = bitcast i128 %2 to <2 x i64>
+      %vr = call <2 x i64> asm ".arch_extension sha3\0Asha512h ${0:q}, ${2:q}, $3.2d", "=w,0,w,w"(<2 x i64> %va, <2 x i64> %vb, <2 x i64> %vc)
+      %r = bitcast <2 x i64> %vr to i128
+      ret i128 %r
+    } when arch aarch64 when Available ArmSha512
+    unsafe llvm {
+      %vd = bitcast i128 %0 to <2 x i64>
+      %vn = bitcast i128 %1 to <2 x i64>
+      %vm = bitcast i128 %2 to <2 x i64>
+      %d0 = extractelement <2 x i64> %vd, i64 0
+      %d1 = extractelement <2 x i64> %vd, i64 1
+      %n0 = extractelement <2 x i64> %vn, i64 0
+      %n1 = extractelement <2 x i64> %vn, i64 1
+      %m0 = extractelement <2 x i64> %vm, i64 0
+      %m1 = extractelement <2 x i64> %vm, i64 1
+      %r14a = call i64 @llvm.fshr.i64(i64 %m1, i64 %m1, i64 14)
+      %r18a = call i64 @llvm.fshr.i64(i64 %m1, i64 %m1, i64 18)
+      %r41a = call i64 @llvm.fshr.i64(i64 %m1, i64 %m1, i64 41)
+      %s1a0 = xor i64 %r14a, %r18a
+      %s1a = xor i64 %s1a0, %r41a
+      %ch1x = xor i64 %n0, %n1
+      %ch1a = and i64 %ch1x, %m1
+      %ch1 = xor i64 %ch1a, %n1
+      %t1a = add i64 %d1, %s1a
+      %o1 = add i64 %t1a, %ch1
+      %e1 = add i64 %o1, %m0
+      %r14b = call i64 @llvm.fshr.i64(i64 %e1, i64 %e1, i64 14)
+      %r18b = call i64 @llvm.fshr.i64(i64 %e1, i64 %e1, i64 18)
+      %r41b = call i64 @llvm.fshr.i64(i64 %e1, i64 %e1, i64 41)
+      %s1b0 = xor i64 %r14b, %r18b
+      %s1b = xor i64 %s1b0, %r41b
+      %ch0x = xor i64 %m1, %n0
+      %ch0a = and i64 %ch0x, %e1
+      %ch0 = xor i64 %ch0a, %n0
+      %t0a = add i64 %d0, %s1b
+      %o0 = add i64 %t0a, %ch0
+      %v0 = insertelement <2 x i64> poison, i64 %o0, i64 0
+      %v1 = insertelement <2 x i64> %v0, i64 %o1, i64 1
+      %r = bitcast <2 x i64> %v1 to i128
+      ret i128 %r
+    }
+
+  -- | Hardware ARMv8.2 SHA-512 second-half 2-round update (`sha512h2`), with bit-exact portable fallback.
+  -- Inputs: `qd = (T1_1, T1_0)`, `qn = (c, b)`, `vm = (a, _)`.
+  -- Returns `(a'', a')`.
+  prim sha512-h2-u128 :: U128 -> U128 -> U128 -> U128 where
+    unsafe llvm {
+      %va = bitcast i128 %0 to <2 x i64>
+      %vb = bitcast i128 %1 to <2 x i64>
+      %vc = bitcast i128 %2 to <2 x i64>
+      %vr = call <2 x i64> asm ".arch_extension sha3\0Asha512h2 ${0:q}, ${2:q}, $3.2d", "=w,0,w,w"(<2 x i64> %va, <2 x i64> %vb, <2 x i64> %vc)
+      %r = bitcast <2 x i64> %vr to i128
+      ret i128 %r
+    } when arch aarch64 when Available ArmSha512
+    unsafe llvm {
+      %vd = bitcast i128 %0 to <2 x i64>
+      %vn = bitcast i128 %1 to <2 x i64>
+      %vm = bitcast i128 %2 to <2 x i64>
+      %d0 = extractelement <2 x i64> %vd, i64 0
+      %d1 = extractelement <2 x i64> %vd, i64 1
+      %n0 = extractelement <2 x i64> %vn, i64 0
+      %n1 = extractelement <2 x i64> %vn, i64 1
+      %m0 = extractelement <2 x i64> %vm, i64 0
+      %r28a = call i64 @llvm.fshr.i64(i64 %m0, i64 %m0, i64 28)
+      %r34a = call i64 @llvm.fshr.i64(i64 %m0, i64 %m0, i64 34)
+      %r39a = call i64 @llvm.fshr.i64(i64 %m0, i64 %m0, i64 39)
+      %s0a0 = xor i64 %r28a, %r34a
+      %s0a = xor i64 %s0a0, %r39a
+      %ma1 = and i64 %m0, %n1
+      %ma2 = and i64 %m0, %n0
+      %ma3 = and i64 %n1, %n0
+      %ma4 = xor i64 %ma1, %ma2
+      %mj1 = xor i64 %ma4, %ma3
+      %t1a = add i64 %d1, %s0a
+      %o1 = add i64 %t1a, %mj1
+      %r28b = call i64 @llvm.fshr.i64(i64 %o1, i64 %o1, i64 28)
+      %r34b = call i64 @llvm.fshr.i64(i64 %o1, i64 %o1, i64 34)
+      %r39b = call i64 @llvm.fshr.i64(i64 %o1, i64 %o1, i64 39)
+      %s0b0 = xor i64 %r28b, %r34b
+      %s0b = xor i64 %s0b0, %r39b
+      %mb1 = and i64 %o1, %m0
+      %mb2 = and i64 %o1, %n1
+      %mb3 = and i64 %m0, %n1
+      %mb4 = xor i64 %mb1, %mb2
+      %mj0 = xor i64 %mb4, %mb3
+      %t0a = add i64 %d0, %s0b
+      %o0 = add i64 %t0a, %mj0
+      %v0 = insertelement <2 x i64> poison, i64 %o0, i64 0
+      %v1 = insertelement <2 x i64> %v0, i64 %o1, i64 1
+      %r = bitcast <2 x i64> %v1 to i128
+      ret i128 %r
+    }
+
+  -- | Hardware ARMv8.2 SHA-512 schedule update part 0 (`sha512su0`), with bit-exact portable fallback.
+  prim sha512-su0-u128 :: U128 -> U128 -> U128 where
+    unsafe llvm {
+      %va = bitcast i128 %0 to <2 x i64>
+      %vb = bitcast i128 %1 to <2 x i64>
+      %vr = call <2 x i64> asm ".arch_extension sha3\0Asha512su0 $0.2d, $2.2d", "=w,0,w"(<2 x i64> %va, <2 x i64> %vb)
+      %r = bitcast <2 x i64> %vr to i128
+      ret i128 %r
+    } when arch aarch64 when Available ArmSha512
+    unsafe llvm {
+      %vd = bitcast i128 %0 to <2 x i64>
+      %vn = bitcast i128 %1 to <2 x i64>
+      %d0 = extractelement <2 x i64> %vd, i64 0
+      %d1 = extractelement <2 x i64> %vd, i64 1
+      %n0 = extractelement <2 x i64> %vn, i64 0
+      %a0 = call i64 @llvm.fshr.i64(i64 %d1, i64 %d1, i64 1)
+      %b0 = call i64 @llvm.fshr.i64(i64 %d1, i64 %d1, i64 8)
+      %c0 = lshr i64 %d1, 7
+      %x0 = xor i64 %a0, %b0
+      %s0 = xor i64 %x0, %c0
+      %o0 = add i64 %d0, %s0
+      %a1 = call i64 @llvm.fshr.i64(i64 %n0, i64 %n0, i64 1)
+      %b1 = call i64 @llvm.fshr.i64(i64 %n0, i64 %n0, i64 8)
+      %c1 = lshr i64 %n0, 7
+      %x1 = xor i64 %a1, %b1
+      %s1 = xor i64 %x1, %c1
+      %o1 = add i64 %d1, %s1
+      %v0 = insertelement <2 x i64> poison, i64 %o0, i64 0
+      %v1 = insertelement <2 x i64> %v0, i64 %o1, i64 1
+      %r = bitcast <2 x i64> %v1 to i128
+      ret i128 %r
+    }
+
+  -- | Hardware ARMv8.2 SHA-512 schedule update part 1 (`sha512su1`), with bit-exact portable fallback.
+  prim sha512-su1-u128 :: U128 -> U128 -> U128 -> U128 where
+    unsafe llvm {
+      %va = bitcast i128 %0 to <2 x i64>
+      %vb = bitcast i128 %1 to <2 x i64>
+      %vc = bitcast i128 %2 to <2 x i64>
+      %vr = call <2 x i64> asm ".arch_extension sha3\0Asha512su1 $0.2d, $2.2d, $3.2d", "=w,0,w,w"(<2 x i64> %va, <2 x i64> %vb, <2 x i64> %vc)
+      %r = bitcast <2 x i64> %vr to i128
+      ret i128 %r
+    } when arch aarch64 when Available ArmSha512
+    unsafe llvm {
+      %vd = bitcast i128 %0 to <2 x i64>
+      %vn = bitcast i128 %1 to <2 x i64>
+      %vm = bitcast i128 %2 to <2 x i64>
+      %d0 = extractelement <2 x i64> %vd, i64 0
+      %d1 = extractelement <2 x i64> %vd, i64 1
+      %n0 = extractelement <2 x i64> %vn, i64 0
+      %n1 = extractelement <2 x i64> %vn, i64 1
+      %m0 = extractelement <2 x i64> %vm, i64 0
+      %m1 = extractelement <2 x i64> %vm, i64 1
+      %a0 = call i64 @llvm.fshr.i64(i64 %n0, i64 %n0, i64 19)
+      %b0 = call i64 @llvm.fshr.i64(i64 %n0, i64 %n0, i64 61)
+      %c0 = lshr i64 %n0, 6
+      %x0 = xor i64 %a0, %b0
+      %s0 = xor i64 %x0, %c0
+      %p0 = add i64 %d0, %s0
+      %o0 = add i64 %p0, %m0
+      %a1 = call i64 @llvm.fshr.i64(i64 %n1, i64 %n1, i64 19)
+      %b1 = call i64 @llvm.fshr.i64(i64 %n1, i64 %n1, i64 61)
+      %c1 = lshr i64 %n1, 6
+      %x1 = xor i64 %a1, %b1
+      %s1 = xor i64 %x1, %c1
+      %p1 = add i64 %d1, %s1
+      %o1 = add i64 %p1, %m1
+      %v0 = insertelement <2 x i64> poison, i64 %o0, i64 0
+      %v1 = insertelement <2 x i64> %v0, i64 %o1, i64 1
+      %r = bitcast <2 x i64> %v1 to i128
+      ret i128 %r
     }
 
   -- | Report non-zero when ARM SVE instructions may execute.
