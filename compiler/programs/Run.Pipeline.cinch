@@ -24,7 +24,7 @@ module Main where
   import Cinch.Report (render-diagnostic)
   import Cinch.Parallel (CompileStrategy, Latency, Throughput, Release, CompileTuning, tuning-with-proof-cache, parse-compile-strategy, parse-nat-word, apply-worker-budget)
   import Cinch.Pipeline (PipelineMode, TypesOnly, CheckOnly, BodiesOnly, IrOnly, EmitOnly, EmitWithInterfaces, InterfacesOnly, ObjectOnly, compile-source-library-object, CompileOnly, CompileAndRun, compile-source-profile-mode-tuned, compile-manifest-profile-mode-tuned, compile-source-with-object, compile-source-with-object-interfaces, four-words, pipeline-bad-args)
-  import Cinch.Pipeline (ServeIr, ServeStream, link-source-with-object-tuned, compile-object-profile-mode-tuned, compile-source-library-object-at-tuned, compile-requested-library-object-tuned, report-target-refusal, test-source-with-object-tuned, test-source-standalone-tuned, bench-source-with-object-tuned, bench-source-standalone-tuned, verify-codegen-source-tuned, mutate-source-tuned)
+  import Cinch.Pipeline (ServeIr, ServeStream, link-source-with-object-tuned, compile-object-profile-mode-tuned, compile-object-lss-stats-tuned, compile-source-lss-stats-tuned, compile-source-library-object-at-tuned, compile-requested-library-object-tuned, report-target-refusal, test-source-with-object-tuned, test-source-standalone-tuned, bench-source-with-object-tuned, bench-source-standalone-tuned, verify-codegen-source-tuned, mutate-source-tuned)
   import Cinch.TestRunner (parse-test-cli-args)
   import Cinch.BenchRunner (parse-bench-cli-args)
   import Cinch.Lsp (run-lsp, run-proof-state-cli)
@@ -444,8 +444,25 @@ module Main where
       Some next -> apply-options rest next
       None -> None
 
+  has-lss-stats-flag :: List String -> Bool
+  has-lss-stats-flag ws = case ws of
+    [] -> False
+    "--lss-stats" : _ -> True
+    w : rest -> if w == "--" then False else has-lss-stats-flag rest
+
+  strip-lss-stats-flag :: List String -> List String
+  strip-lss-stats-flag ws = case ws of
+    [] -> []
+    w : rest ->
+      if w == "--" then w : rest
+      else if w == "--lss-stats" then strip-lss-stats-flag rest
+      else w : strip-lss-stats-flag rest
+
   run-words :: forall r. using (io :: Io r) => List String ->{IO r, Diverge} Int
-  run-words ws = case split-cli ws [] None of
+  run-words raw-ws =
+    let print-lss-stats = has-lss-stats-flag raw-ws in
+    let ws = strip-lss-stats-flag raw-ws in
+    case split-cli ws [] None of
     None -> pipeline-bad-args
     Some (flag-words, check-plat, sub) -> case parse-args pipeline-specs flag-words of
       Err _ -> pipeline-bad-args
@@ -499,7 +516,7 @@ module Main where
                     run-model-cli opts.manifest rest
                   SubNone words -> case (opts.roots, opts.mode, opts.rc-debug, opts.reclaim, opts.manifest, opts.object-config, words) of
                     (None, _, _, _, _, _, _) ->
-                      run-selected tuning opts.mode opts.manifest opts.object-config wanted opts.rc-debug opts.reclaim opts.inlining words
+                      run-selected tuning opts.mode opts.manifest opts.object-config wanted opts.rc-debug opts.reclaim opts.inlining print-lss-stats words
                     (Some path, ObjectOnly, False, True, Some contracts, Some provider, [source, ir, object, abi]) ->
                       case wanted of
                         Err message -> report-target-refusal (path-from-string ir) message
@@ -778,8 +795,8 @@ module Main where
   -- Debug counting changes only the typed runtime emission. Checking emits
   -- no count operations, so it ignores the flag; a mode that emits code
   -- without a runtime object refuses it.
-  run-selected :: forall r. using (io :: Io r) => CompileTuning -> PipelineMode -> Option String -> Option String -> Result String TargetProfile -> Bool -> Bool -> Bool -> List String ->{IO r, Diverge} Int
-  run-selected tuning mode manifest object-config wanted debug reclaim inlining ws = case mode of
+  run-selected :: forall r. using (io :: Io r) => CompileTuning -> PipelineMode -> Option String -> Option String -> Result String TargetProfile -> Bool -> Bool -> Bool -> Bool -> List String ->{IO r, Diverge} Int
+  run-selected tuning mode manifest object-config wanted debug reclaim inlining lss-stats ws = case mode of
     ObjectOnly -> case (debug, reclaim, manifest, object-config, ws) of
       (False, True, Some contracts, Some provider, [source, ir, object, abi]) ->
         case wanted of
@@ -787,50 +804,57 @@ module Main where
           Ok profile -> compile-source-library-object-at-tuned tuning inlining profile contracts provider source (path-from-string ir) (path-from-string object) (path-from-string abi)
       _ -> pipeline-bad-args
     IrOnly -> case ws of
-      [source, ir] -> run-source tuning mode manifest object-config wanted debug reclaim inlining source ir ir ir
+      [source, ir] -> run-source tuning mode manifest object-config wanted debug reclaim inlining lss-stats source ir ir ir
       _ -> pipeline-bad-args
     ServeIr -> case ws of
-      [source, ir] -> run-source tuning mode manifest object-config wanted debug reclaim inlining source ir ir ir
+      [source, ir] -> run-source tuning mode manifest object-config wanted debug reclaim inlining lss-stats source ir ir ir
       _ -> pipeline-bad-args
     ServeStream -> case ws of
-      [source, ir] -> run-source tuning mode manifest object-config wanted debug reclaim inlining source ir ir ir
+      [source, ir] -> run-source tuning mode manifest object-config wanted debug reclaim inlining lss-stats source ir ir ir
       _ -> pipeline-bad-args
     EmitOnly -> case ws of
-      [source, ir] -> run-source tuning mode manifest object-config wanted debug reclaim inlining source ir ir ir
+      [source, ir] -> run-source tuning mode manifest object-config wanted debug reclaim inlining lss-stats source ir ir ir
       _ -> pipeline-bad-args
     EmitWithInterfaces -> case ws of
-      [source, ir] -> run-source tuning mode manifest object-config wanted debug reclaim inlining source ir ir ir
+      [source, ir] -> run-source tuning mode manifest object-config wanted debug reclaim inlining lss-stats source ir ir ir
       _ -> pipeline-bad-args
     InterfacesOnly -> case ws of
-      [source, prefix] -> run-source tuning mode manifest object-config wanted debug reclaim inlining source prefix prefix prefix
+      [source, prefix] -> run-source tuning mode manifest object-config wanted debug reclaim inlining lss-stats source prefix prefix prefix
       _ -> pipeline-bad-args
     TypesOnly -> case ws of
-      [source, diagnostics] -> run-source tuning mode manifest object-config wanted debug reclaim inlining source diagnostics diagnostics diagnostics
+      [source, diagnostics] -> run-source tuning mode manifest object-config wanted debug reclaim inlining lss-stats source diagnostics diagnostics diagnostics
       _ -> pipeline-bad-args
     CheckOnly -> case ws of
-      [source, diagnostics] -> run-source tuning mode manifest object-config wanted debug reclaim inlining source diagnostics diagnostics diagnostics
+      [source, diagnostics] -> run-source tuning mode manifest object-config wanted debug reclaim inlining lss-stats source diagnostics diagnostics diagnostics
       _ -> pipeline-bad-args
     BodiesOnly -> case (debug, ws) of
-      (False, [source, out]) -> run-source tuning mode manifest object-config wanted debug reclaim inlining source out out out
+      (False, [source, out]) -> run-source tuning mode manifest object-config wanted debug reclaim inlining lss-stats source out out out
       _ -> pipeline-bad-args
     _ -> case four-words ws of
       None -> pipeline-bad-args
-      Some (source, ir, exe, report) -> run-source tuning mode manifest object-config wanted debug reclaim inlining source ir exe report
+      Some (source, ir, exe, report) -> run-source tuning mode manifest object-config wanted debug reclaim inlining lss-stats source ir exe report
 
-  run-source :: forall r. using (io :: Io r) => CompileTuning -> PipelineMode -> Option String -> Option String -> Result String TargetProfile -> Bool -> Bool -> Bool -> String -> String -> String -> String ->{IO r, Diverge} Int
-  run-source tuning mode manifest object-config wanted debug reclaim inlining source ir exe report = case object-config of
+  run-source :: forall r. using (io :: Io r) => CompileTuning -> PipelineMode -> Option String -> Option String -> Result String TargetProfile -> Bool -> Bool -> Bool -> Bool -> String -> String -> String -> String ->{IO r, Diverge} Int
+  run-source tuning mode manifest object-config wanted debug reclaim inlining lss-stats source ir exe report = case object-config of
     Some configuration -> case (mode, manifest) of
-      (IrOnly, Some file) -> compile-object-profile-mode-tuned tuning inlining debug reclaim wanted mode file configuration source (path-from-string ir)
+      (IrOnly, Some file) ->
+        if lss-stats then compile-object-lss-stats-tuned tuning inlining debug reclaim wanted mode file configuration source (path-from-string ir)
+        else compile-object-profile-mode-tuned tuning inlining debug reclaim wanted mode file configuration source (path-from-string ir)
       (ServeIr, Some file) -> compile-object-profile-mode-tuned tuning inlining debug reclaim wanted mode file configuration source (path-from-string ir)
       (ServeStream, Some file) -> compile-object-profile-mode-tuned tuning inlining debug reclaim wanted mode file configuration source (path-from-string ir)
-      (EmitOnly, Some file) -> compile-object-profile-mode-tuned tuning inlining debug reclaim wanted mode file configuration source (path-from-string ir)
+      (EmitOnly, Some file) ->
+        if lss-stats then compile-object-lss-stats-tuned tuning inlining debug reclaim wanted mode file configuration source (path-from-string ir)
+        else compile-object-profile-mode-tuned tuning inlining debug reclaim wanted mode file configuration source (path-from-string ir)
       (EmitWithInterfaces, Some file) -> compile-object-profile-mode-tuned tuning inlining debug reclaim wanted mode file configuration source (path-from-string ir)
       _ -> pipeline-bad-args
     None -> case mode of
       ServeIr -> pipeline-bad-args
       ServeStream -> pipeline-bad-args
       _ -> if debug && emits-code mode then pipeline-bad-args else case manifest of
-        None -> compile-source-profile-mode-tuned tuning inlining reclaim wanted mode source (path-from-string ir) (path-from-string exe) (path-from-string report)
+        None ->
+          if lss-stats && (mode == IrOnly || mode == EmitOnly) then
+            compile-source-lss-stats-tuned tuning inlining reclaim wanted source (path-from-string ir)
+          else compile-source-profile-mode-tuned tuning inlining reclaim wanted mode source (path-from-string ir) (path-from-string exe) (path-from-string report)
         Some file -> compile-manifest-profile-mode-tuned tuning inlining reclaim wanted mode file source (path-from-string ir) (path-from-string exe) (path-from-string report)
 
   emits-code :: PipelineMode -> Bool
