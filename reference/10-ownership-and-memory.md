@@ -536,6 +536,30 @@ Compiled executables honor runtime environment variables for allocation accounti
 
 See [allocators and heap customization](25-allocators.md#environment-variables) for exact formats, examples, and measurement caveats (debug poisoning intentionally retains quarantined memory).
 
+# Copy-on-write sequences and scoped mutation
+
+Perceus reference counting also enables pure value-semantic sequences that mutate their backing storage in place when uniquely owned (`rc == 1`) and copy cleanly when shared (`rc > 1`):
+
+- **`Data.ArrayList`** is a contiguous copy-on-write dynamic array with `O(1)` zero-copy slicing, zero-RC-traffic move-growth when unique, counted-hole nested updates (`arraylist-update-at`), and zero-copy Rank-2 scoped mutation (`arraylist-with-mut`).
+- **`Data.Vector`** is an RC-native Root-is-Leaf 32-way persistent RRB-Vector with lazy `#[repr(niche)]` nullable (`i64 0`) double-ended buffers: `Empty` allocates `0` bytes, `SmallLeaf` (`1 ..= 32`) uses a single flat slab leaf, and `Tree` (`> 32`) keeps unused front/back buffers literally NULL while serving 280-byte 32-way nodes out of `small.rs` (`<= 512` byte slabs).
+- **`Data.Mutable.run-mut`** (`forall a. (forall (r :: Region). Unit ->{Mut r} a) -> a`) encapsulates local `{Mut r}` mutation into a pure value in `O(1)`, preventing region handles from escaping and powering zero-copy thaw/freeze helpers (`arraylist-with-mut`, `bytes-with-mut`).
+
+| Operation | `Data.List` | `Data.Array` | `Data.ArrayList` (Unique / Shared) | `Data.Vector` (Unique / Shared) |
+| --- | --- | --- | --- | --- |
+| `length` | `O(n)` | `O(1)` | `O(1)` / `O(1)` | `O(1)` / `O(1)` |
+| `get` | `O(i)` | `O(1)` | `O(1)` / `O(1)` | `O(1)` ends & `<= 32`; `O(log_32 n)` |
+| `set` / `update-at` | `O(i)` | `O(1)` / `O(n)` | `O(1)` / `O(n)` | `O(1)` ends; `O(log_32 n)` in-place / path-copy |
+| Back `push` / `pop` | `O(n)` | `O(n)` | Amort. `O(1)` / `O(n)` | Amort. `O(1)` / Amort. `O(1)` + `O(log_32 n)` flush |
+| Front `prepend` / `pop-front` | `O(1)` | `O(n)` | `O(n)` | Amort. `O(1)` / Amort. `O(1)` + `O(log_32 n)` flush |
+| `slice` / `take` / `drop` | `O(k)` | `O(k)` | `O(1)` zero-copy | `O(log_32 n)` |
+| `append` (`<>`) | `O(n)` | `O(n + m)` | `O(m)` amort. / `O(n + m)` | `O(log_32 min(n, m))` |
+| `foldl` / `foldr` | `O(n)` | `O(n)` | `O(n)` contiguous | `O(n)` 32-elem chunks |
+| `map-in-place` / `reverse` | `O(n)` | `O(n)` | `O(n)`, `O(1)` extra / `O(n)` | `O(n)`, `O(1)` extra / `O(n)` |
+| `sort` | `O(n log n)` | — | `O(n log n)` in-place / `O(n)` copy | — |
+| `with-mut` | — | — | `O(1)` thaw+freeze / `O(n)` entry | — |
+
+Inside `#[alloc("in-place")]` functions, consuming COW container updates (`array-set`, `array-update-at`, `arraylist-set`, `vector-set`, etc.) are statically verified to receive non-aliased inputs so they cannot silently fall back to copying.
+
 # Allocators and proven allocation bounds
 
 Region-delimited bump arenas with `O(1)` escape (`Effect.Arena`), Zig-style explicit `Allocator r` capabilities (`Effect.Allocator`), replaceable `#[global-allocator]` policies and hooks, proven-bound startup pools (`#[global-allocator("pool")]`), functional-in-place reuse checks (`#[alloc("in-place")]`), and static allocation bounds (`#[alloc("bounded(n)")]`) are documented in [allocators](25-allocators.md). For layout attributes and safety assertions, see [type layout](24-type-layout.md) and [safety assertions](22-safety-assertions-and-llvm.md).

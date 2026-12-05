@@ -14,9 +14,11 @@ module Data.Array.Edit where
   foreign import ccall "cinch.runtime.arrayTakeSlot" array-take-slot :: forall a. Array a -> Nat -> Option a
   foreign import ccall "cinch.runtime.arrayPutSlot" array-put-slot :: forall a. Array a -> Nat -> a -> Option (Array a)
 
-  -- | Update the element at `i` by applying `f`. When the array is uniquely
-  -- owned, the element is moved out (leaving a counted hole) so nested
-  -- containers keep `rc == 1` and mutate in place inside `f`.
+  -- | Update the element at `i` by applying `f`.
+  --
+  -- Complexity: O(1) time and O(1) extra space when the array is uniquely owned
+  -- (`rc == 1`), moving the element out via a counted hole so nested containers
+  -- keep `rc == 1` and mutate in place inside `f`; O(n) copy when shared.
   array-update-at :: forall a. Array a -> Nat -> (a -> a) -> Option (Array a)
   array-update-at a i f =
     if i < array-length a then
