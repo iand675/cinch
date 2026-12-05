@@ -13195,6 +13195,9 @@ module Cinch.Core where
       other -> False
     CLambda sp ty pattern body ->
       core-proof-term-total (proof-pattern pattern gamma) facts self arity origins body
+    CProofComb sp ty rule args ->
+      if rule == "bv_decide" then valid-bv-certificate-spine args
+      else core-proof-term-total gamma facts self arity origins args
     other -> core-proof-terms-total gamma facts self arity origins (term-children term)
   core-proof-call-total :: ProofScope -> List Proposition -> String -> Nat -> List (Nat, (Nat, Nat)) -> CoreTerm -> Bool
   core-proof-call-total gamma facts self arity origins term =

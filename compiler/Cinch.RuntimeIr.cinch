@@ -2069,6 +2069,56 @@ module Cinch.RuntimeIr where
       CLocal sp ty key name [] -> key == id && list-length (arguments term []) == remaining && not (scoped-argument-uses id (arguments term []))
       other -> False
 
+  combine-scoped-count :: Option Nat -> Option Nat -> Option Nat
+  combine-scoped-count first second = case (first, second) of
+    (Some a, Some b) | a + b <= 1 -> Some (a + b)
+    other -> None
+
+  scoped-call-single-app :: Nat -> Nat -> CoreTerm -> CoreTerm -> CoreTerm -> Option Nat
+  scoped-call-single-app id remaining term f x = case head term of
+    CLocal _ _ key _ [] | key == id ->
+      if list-length (arguments term []) == remaining && not (scoped-argument-uses id (arguments term [])) then Some 1 else None
+    other ->
+      combine-scoped-count (scoped-call-single-saturated id remaining f) (scoped-call-single-saturated id remaining x)
+
+  scoped-call-single-saturated :: Nat -> Nat -> CoreTerm -> Option Nat
+  scoped-call-single-saturated id remaining term = case term of
+    CLocal sp ty key name actuals -> if key == id then None else Some 0
+    CLet sp ty key name sc rhs body ->
+      combine-scoped-count (scoped-call-single-saturated id remaining rhs)
+        (if key == id then Some 0 else scoped-call-single-saturated id remaining body)
+    CApply sp ty f x -> scoped-call-single-app id remaining term f x
+    CApplyEff sp ty row f x -> scoped-call-single-app id remaining term f x
+    CErasedApply sp ty row f x ->
+      if term-uses id x then None else scoped-call-single-saturated id remaining f
+    CRequire sp ty body -> scoped-call-single-saturated id remaining body
+    CProved sp ty evidence body -> scoped-call-single-saturated id remaining body
+    CRefine sp ty evidence body -> scoped-call-single-saturated id remaining body
+    CRefineProof sp ty witness body ->
+      if term-uses id witness then None else scoped-call-single-saturated id remaining body
+    CDischarge sp ty evidence _ body -> scoped-call-single-saturated id remaining body
+    CForget sp ty body -> scoped-call-single-saturated id remaining body
+    CCast sp ty body -> scoped-call-single-saturated id remaining body
+    CTuple sp ty fields -> scoped-call-single-saturated id remaining fields
+    CPrimitive sp ty op args -> scoped-call-single-saturated id remaining args
+    CArgument sp first rest ->
+      combine-scoped-count (scoped-call-single-saturated id remaining first) (scoped-call-single-saturated id remaining rest)
+    CInt sp ty text -> Some 0
+    CString sp ty text -> Some 0
+    CChar sp ty text -> Some 0
+    CSymbol sp ty text -> Some 0
+    CUnit sp ty -> Some 0
+    CUse sp ty name role actuals -> Some 0
+    CQualifiedUse sp ty name role actuals evidence -> Some 0
+    CMethod sp ty name owner slot actuals evidence -> Some 0
+    CArgumentsEnd sp -> Some 0
+    CProofRef sp ty pid name -> Some 0
+    CProofRefl sp ty -> Some 0
+    CProofSearch sp ty assumption evidence -> Some 0
+    CProofComb sp ty rule args -> Some 0
+    CProofTodo sp ty reason -> Some 0
+    other -> if term-uses id term then None else Some 0
+
   -- | Reject a function alias that is also passed as one of its own positional arguments.
   scoped-argument-uses :: Nat -> List CoreTerm -> Bool
   scoped-argument-uses id args = case args of [] -> False; first : rest -> term-uses id first || scoped-argument-uses id rest
@@ -2131,7 +2181,7 @@ module Cinch.RuntimeIr where
   fuse-scoped-arity arity term = case term of
     CLet sp ty id name sc rhs body ->
       let supplied = list-length (arguments rhs []) in
-      if supplied < arity && scoped-call-saturated id (arity - supplied) body then
+      if supplied < arity && (scoped-call-saturated id (arity - supplied) body || (case scoped-call-single-saturated id (arity - supplied) body of Some 1 -> True; other -> False)) then
         (case scoped-prefix-values rhs (scoped-next-local term) of
           (callee, saved, fresh) -> Some (scoped-prefix-lets sp saved (specialize-local id sc callee body)))
       else None
@@ -2197,11 +2247,67 @@ module Cinch.RuntimeIr where
     CQualifiedUse at function symbol role actuals evidence -> inline-external-arity symbol
     other -> None
 
-  inline-external-let-chain :: CoreTerm -> Bool
-  inline-external-let-chain term = case term of
+  external-binding-arity :: Writer -> RuntimeObject -> String -> List UType -> Nat -> Option Nat
+  external-binding-arity w provider symbol actuals ev-count = case external-binding symbol (writer-program w) of
+    Some binding ->
+      let sc = concrete-scheme (checked-scheme binding) actuals in
+      if list-length (scheme-requirements sc) /= ev-count then None
+      else (case scheme-classes (w.context) (scheme-params (checked-scheme binding)) actuals of
+        Some codes ->
+          let variant = (case checked-conditional-target binding of
+            Some (owner, dictionary, slot) -> object-conditional-unit owner dictionary slot symbol codes provider
+            None -> object-variant symbol codes provider) in
+          (case variant of
+            Some unit ->
+              let native-count = list-length (unit.params) in
+              if native-count > ev-count && external-call-compatible w unit sc then Some (native-count - ev-count) else None
+            None -> None)
+        None -> None)
+    None -> None
+
+  external-unit-arity :: Writer -> CoreTerm -> Option Nat
+  external-unit-arity w rhs = case (writer-program w).object of
+    None -> None
+    Some provider -> case head rhs of
+      CUse at function symbol role actuals ->
+        if role == "constructor" || role == "operation" || role == "dictionary" then None
+        else external-binding-arity w provider symbol actuals 0
+      CQualifiedUse at function symbol role actuals evidence ->
+        if role == "constructor" || role == "operation" then None
+        else external-binding-arity w provider symbol actuals (list-length evidence)
+      other -> None
+
+  method-term-arity :: Writer -> CoreTerm -> Option Nat
+  method-term-arity w rhs = case head rhs of
+    CMethod at function name owner slot actuals evidence ->
+      case static-instance-method-call w name owner slot actuals evidence of
+        Some (codes, own-codes, d, subdicts, extra) ->
+          let count = list-length (definition-parameters d) in
+          if count > 0 && count == list-length (definition-all-parameters d) then Some count else None
+        None -> case evidence of
+          [CEInstance location receiver factory factory-actuals subdicts] ->
+            (case imported-method-unit w name owner slot actuals factory factory-actuals of
+              Some (unit, own-codes, inst-sc) ->
+                let ctx-arity = list-length (scheme-requirements inst-sc) in
+                let ulen = list-length (unit.params) in
+                let method-sc = qualified [] (scheme-requirements inst-sc) function in
+                if ulen > ctx-arity && external-call-compatible w unit method-sc then Some (ulen - ctx-arity) else None
+              None -> None)
+          other -> None
+    other -> None
+
+  scoped-callable-arity :: Writer -> CoreTerm -> Option Nat
+  scoped-callable-arity w rhs = case inline-external-term-arity rhs of
+    Some arity -> Some arity
+    None -> case external-unit-arity w rhs of
+      Some arity -> Some arity
+      None -> method-term-arity w rhs
+
+  scoped-call-let-chain :: Writer -> CoreTerm -> Bool
+  scoped-call-let-chain w term = case term of
     CLet sp ty id name sc rhs body ->
-      (name == "#argument-function" && list-null (scheme-params sc) && (case inline-external-term-arity rhs of Some _ -> True; None -> False))
-      || inline-external-let-chain body
+      (name == "#argument-function" && list-null (scheme-params sc) && (case scoped-callable-arity w rhs of Some _ -> True; None -> False))
+      || scoped-call-let-chain w body
     other -> False
 
   push-app-into-lets :: Span -> UType -> Option UType -> CoreTerm -> CoreTerm -> CoreTerm
@@ -2212,19 +2318,33 @@ module Cinch.RuntimeIr where
       Some r -> CApplyEff sp ty r callee arg
       None -> CApply sp ty callee arg
 
-  fuse-scoped-inline-external :: CoreTerm -> Option CoreTerm
-  fuse-scoped-inline-external term = case term of
+  float-app-let-chain-step :: Writer -> Span -> UType -> Option UType -> CoreTerm -> CoreTerm -> Option CoreTerm
+  float-app-let-chain-step w sp ty row f x = case float-app-let-chain w f of
+    Some floated ->
+      Some (if scoped-call-let-chain w floated then push-app-into-lets sp ty row floated x
+        else (case row of Some r -> CApplyEff sp ty r floated x; None -> CApply sp ty floated x))
+    None ->
+      if scoped-call-let-chain w f then Some (push-app-into-lets sp ty row f x) else None
+
+  float-app-let-chain :: Writer -> CoreTerm -> Option CoreTerm
+  float-app-let-chain w term = case term of
+    CApply sp ty f x -> float-app-let-chain-step w sp ty None f x
+    CApplyEff sp ty row f x -> float-app-let-chain-step w sp ty (Some row) f x
+    other -> None
+
+  fuse-scoped-callable :: Writer -> CoreTerm -> Option CoreTerm
+  fuse-scoped-callable w term = case term of
     CLet sp ty id name sc rhs body ->
       if name == "#argument-function" && list-null (scheme-params sc) then
-        (case inline-external-term-arity rhs of
+        (case scoped-callable-arity w rhs of
           Some arity -> fuse-scoped-arity arity term
           None -> None)
       else None
     other -> None
 
-  -- | Select a guarded static foreign alias, an inline external alias, or the existing proper source-call fusion.
+  -- | Select a guarded static foreign alias, a scoped external/method/inline-external alias, or the existing proper source-call fusion.
   fuse-scoped-call :: List CoreDefinition -> Writer -> CoreTerm -> Option CoreTerm
-  fuse-scoped-call definitions w term = case fuse-scoped-inline-external term of
+  fuse-scoped-call definitions w term = case fuse-scoped-callable w term of
     Some fused -> Some fused
     None -> case fuse-scoped-foreign w term of
       Some fused -> Some fused
@@ -3876,17 +3996,15 @@ module Cinch.RuntimeIr where
       else case lower-handler ((writer-program w).effects) locals sp ty label body handled-by of
         Ok lowered -> expression definitions locals w lowered
         Err message -> unsupported w sp message
-    CApplyEff sp ty row f x ->
-      if inline-external-let-chain f then
-        expression definitions locals w (push-app-into-lets sp ty (Some row) f x)
-      else case (if ev-in-ev-function locals then ev-lift-app locals sp term else None) of
+    CApplyEff sp ty row f x -> case float-app-let-chain w term of
+      Some floated -> expression definitions locals w floated
+      None -> case (if ev-in-ev-function locals then ev-lift-app locals sp term else None) of
         Some lifted -> expression definitions locals w lifted
         None -> case application definitions locals w sp term f x of
           (ready, res) -> if row-can-yield row then emit-yield-guard locals ty res ready else (ready, res)
-    CApply sp ty f x ->
-      if inline-external-let-chain f then
-        expression definitions locals w (push-app-into-lets sp ty None f x)
-      else case (if ev-in-ev-function locals then ev-lift-app locals sp term else None) of
+    CApply sp ty f x -> case float-app-let-chain w term of
+      Some floated -> expression definitions locals w floated
+      None -> case (if ev-in-ev-function locals then ev-lift-app locals sp term else None) of
         Some lifted -> expression definitions locals w lifted
         None -> application definitions locals w sp term f x
     CLambda sp ty pattern body -> lambda definitions locals w sp pattern body

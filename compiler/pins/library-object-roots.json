@@ -1190,6 +1190,10 @@
       "symbol": "Data.Result.map-err"
     },
     {
+      "classes": "RRO",
+      "symbol": "Data.Result.map-err"
+    },
+    {
       "classes": "TTT",
       "symbol": "Data.Result.map-err"
     },
@@ -1198,11 +1202,19 @@
       "symbol": "Data.Result.map-result"
     },
     {
+      "classes": "ROO",
+      "symbol": "Data.Result.map-result"
+    },
+    {
       "classes": "TTT",
       "symbol": "Data.Result.map-result"
     },
     {
       "classes": "OO",
+      "symbol": "Data.Result.option-to-result"
+    },
+    {
+      "classes": "RO",
       "symbol": "Data.Result.option-to-result"
     },
     {
