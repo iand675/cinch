@@ -237,9 +237,16 @@ fn insert_with_projection_impl(
             program.lent_entries.insert(unit.clone(), entry);
         }
     }
-    let results: HashMap<String, Class> = program.fns.iter()
-        .filter_map(|f| f.repr.result.map(|c| (f.id.0.clone(), concrete(c))))
+    let mut results: HashMap<String, Class> = program
+        .imported_units
+        .iter()
+        .filter_map(|(k, u)| u.result.map(|c| (k.clone(), concrete(c))))
         .collect();
+    for f in &program.fns {
+        if let Some(c) = f.repr.result {
+            results.insert(f.id.0.clone(), concrete(c));
+        }
+    }
     for f in &mut program.fns {
         if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
             continue;
@@ -289,8 +296,15 @@ pub fn verify_program(program: &Program) -> crate::Result<()> {
             continue;
         }
         let borrowed = borrowed_params(&modes, f);
-        verify_body(&param_classes(f), &f.body, &modes, &borrowed, Some(&globals))
-            .map_err(|m| crate::Error::plain(format!("compiler bug: ownership verifier rejected {}: {m}", f.id)))?;
+        verify_body(
+            &param_classes(f),
+            &f.body,
+            &modes,
+            &borrowed,
+            Some(&globals),
+            Some(&program.imported_units),
+        )
+        .map_err(|m| crate::Error::plain(format!("compiler bug: ownership verifier rejected {}: {m}", f.id)))?;
     }
     Ok(())
 }
@@ -2464,14 +2478,20 @@ fn pat_binders(p: &CPat) -> Vec<usize> {
 /// `Dup` adds one, a borrowed read needs one, and every path that returns
 /// ends with none held.
 pub fn verify(f: &FnDef, body: &Core, modes: &Modes, borrowed: &Set) -> Result<(), String> {
-    verify_body(&param_classes(f), body, modes, borrowed, None)
+    verify_body(&param_classes(f), body, modes, borrowed, None, None)
 }
 
 /// [`verify`] for a body whose parameters have the classes `params`, of
 /// which those in `lent` are borrowed: alive throughout, holding no
 /// reference of their own.
-fn verify_body(params: &[Class], body: &Core, modes: &Modes, lent: &Set,
-    globals: Option<&HashMap<&str, &FnDef>>) -> Result<(), String> {
+fn verify_body(
+    params: &[Class],
+    body: &Core,
+    modes: &Modes,
+    lent: &Set,
+    globals: Option<&HashMap<&str, &FnDef>>,
+    imported_units: Option<&std::collections::BTreeMap<String, crate::core::ImportedUnitAbi>>,
+) -> Result<(), String> {
     let class = binder_classes(params, body);
     let mut st = State { cnt: HashMap::new(), parent: HashMap::new() };
     for i in 0..params.len() {
@@ -2479,7 +2499,7 @@ fn verify_body(params: &[Class], body: &Core, modes: &Modes, lent: &Set,
             st.cnt.insert(i, 1);
         }
     }
-    let mut v = Verifier { class, modes, lent: lent.clone(), globals };
+    let mut v = Verifier { class, modes, lent: lent.clone(), globals, imported_units };
     if v.value(body, &mut st)? {
         v.ended(&st)?;
     }
@@ -2499,6 +2519,7 @@ struct Verifier<'m, 'g, 'p> {
     /// Borrowed parameters.
     lent: Set,
     globals: Option<&'g HashMap<&'p str, &'p FnDef>>,
+    imported_units: Option<&'p std::collections::BTreeMap<String, crate::core::ImportedUnitAbi>>,
 }
 
 impl Verifier<'_, '_, '_> {
@@ -2508,7 +2529,27 @@ impl Verifier<'_, '_, '_> {
     fn safe_borrow_argument(&self, head: &Core, index: usize, arg: &Core) -> bool {
         let globals = self.globals.expect("program verification has unit metadata");
         let raw = |class: Class| matches!(class, Class::Raw | Class::Wide | Class::Val { .. });
-        let result = |name: &str| globals.get(name).and_then(|f| f.repr.result);
+        let arity_of = |name: &str| {
+            globals
+                .get(name)
+                .map(|f| f.arity())
+                .or_else(|| self.imported_units.and_then(|m| m.get(name).map(|u| u.params.len())))
+        };
+        let result = |name: &str| {
+            globals
+                .get(name)
+                .and_then(|f| f.repr.result)
+                .or_else(|| self.imported_units.and_then(|m| m.get(name).and_then(|u| u.result)))
+        };
+        let param_class = |name: &str, idx: usize| {
+            globals
+                .get(name)
+                .and_then(|f| f.repr.params.get(idx).copied())
+                .or_else(|| {
+                    self.imported_units
+                        .and_then(|m| m.get(name).and_then(|u| u.params.get(idx).copied()))
+                })
+        };
         match arg {
             Core::Let(_, _, _, body) => return self.safe_borrow_argument(head, index, body),
             Core::If(_, yes, no) => return self.safe_borrow_argument(head, index, &yes.body)
@@ -2519,7 +2560,7 @@ impl Verifier<'_, '_, '_> {
         }
         let immortal = match arg {
             Core::Int(_) | Core::Bool(_) | Core::Unit | Core::ConstSym(_) | Core::Ctor(..) => true,
-            Core::Global(g, _) => globals.get(g.0.as_str()).is_some_and(|f| f.arity() > 0),
+            Core::Global(g, _) => arity_of(&g.0).is_some_and(|a| a > 0),
             Core::Prim(op) => op.arity() > 0,
             Core::ConstBig { digits, .. } => digits.parse::<i64>()
                 .is_ok_and(|v| v.unsigned_abs() < 1 << 29),
@@ -2531,7 +2572,7 @@ impl Verifier<'_, '_, '_> {
             Core::Global(g, _) => result(&g.0),
             Core::Prim(op) => crate::codegen::prim_result_class(*op),
             Core::App(h, args) => match &**h {
-                Core::Global(g, _) if globals.get(g.0.as_str()).is_some_and(|f| f.arity() == args.len()) => result(&g.0),
+                Core::Global(g, _) if arity_of(&g.0).is_some_and(|a| a == args.len()) => result(&g.0),
                 Core::Prim(op) if op.arity() == args.len() => crate::codegen::prim_result_class(*op),
                 Core::Ctor(..) => Some(Class::Obj),
                 _ => None,
@@ -2559,8 +2600,7 @@ impl Verifier<'_, '_, '_> {
         // A typed raw parameter also proves the result of a computed
         // application raw when its head does not expose a result class.
         match head {
-            Core::Global(g, _) => globals.get(g.0.as_str())
-                .and_then(|f| f.repr.params.get(index)).copied().is_some_and(raw),
+            Core::Global(g, _) => param_class(&g.0, index).is_some_and(raw),
             Core::Prim(op) => crate::codegen::prim_param_classes(*op).get(index).copied().is_some_and(raw),
             _ => false,
         }
@@ -2731,7 +2771,8 @@ impl Verifier<'_, '_, '_> {
             Core::Reuse { args, .. } => self.all(args, st),
             Core::Quote { holes, body, .. } => {
                 if let Some(b) = body {
-                    verify_body(&[], b, self.modes, &Set::new(), self.globals).map_err(|m| format!("in a quotation body: {m}"))?;
+                    verify_body(&[], b, self.modes, &Set::new(), self.globals, self.imported_units)
+                        .map_err(|m| format!("in a quotation body: {m}"))?;
                 }
                 self.all(holes, st)
             }
@@ -2900,24 +2941,42 @@ fn short(e: &Core) -> String {
 /// it every argument after it. Values (locals, immediate constants and
 /// static closures of positive-arity units) need no name.
 fn name_call_arguments(program: &mut Program) {
-    let results: HashMap<String, Class> = program
-        .fns
+    let mut results: HashMap<String, Class> = program
+        .imported_units
         .iter()
-        .filter_map(|f| f.repr.result.map(|c| (f.id.0.clone(), c)))
+        .filter_map(|(k, u)| u.result.map(|c| (k.clone(), c)))
         .filter(|(_, c)| !c.is_param())
         .collect();
-    let arity: HashMap<String, usize> = program.fns.iter().map(|f| (f.id.0.clone(), f.params.len())).collect();
+    for f in &program.fns {
+        if let Some(c) = f.repr.result {
+            if !c.is_param() {
+                results.insert(f.id.0.clone(), c);
+            }
+        }
+    }
+    let mut arity: HashMap<String, usize> = program
+        .imported_units
+        .iter()
+        .map(|(k, u)| (k.clone(), u.params.len()))
+        .collect();
+    for f in &program.fns {
+        arity.insert(f.id.0.clone(), f.params.len());
+    }
     // A saturated call's argument has the callee's parameter class, which
     // names an argument whose own form does not fix one. A callee with
     // fixed modes (another object's unit) needs that: no call here can
     // withdraw its lent mode, so every counted computed argument must
     // reach it as a local the caller releases.
-    let params: HashMap<String, Vec<Class>> = program
-        .fns
+    let mut params: HashMap<String, Vec<Class>> = program
+        .imported_units
         .iter()
-        .filter(|f| f.ctor.is_none())
-        .map(|f| (f.id.0.clone(), f.repr.params.clone()))
+        .map(|(k, u)| (k.clone(), u.params.clone()))
         .collect();
+    for f in &program.fns {
+        if f.ctor.is_none() {
+            params.insert(f.id.0.clone(), f.repr.params.clone());
+        }
+    }
     let cx = Callees { results: &results, arity: &arity, params: &params };
     for f in program.fns.iter_mut() {
         if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {

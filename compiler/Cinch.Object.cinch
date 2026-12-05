@@ -32,6 +32,7 @@ module Cinch.Object where
   export admit-runtime-object-package-client
   export PackedClient, read-packed-client, packed-client-key, admit-packed-client
   export object-unit, object-lent-fns, object-lent-methods, object-non-escape-fns
+  export LssTarget, LssUnitSummary, object-lss-summaries, object-exported-units
   export read-object-unit-roots
   export llvm-object-symbol
   export object-variant, object-dictionary, object-family, object-conditional-unit, object-closed-method-unit, object-specialized-method-unit
@@ -45,6 +46,15 @@ module Cinch.Object where
     modes :: List Bool
     entry :: String
     width :: Nat
+  record LssTarget where
+    fn-symbol :: String
+    env-len :: Nat
+    arity :: Nat
+  record LssUnitSummary where
+    ret-closed :: Bool
+    ret-params :: List Nat
+    ret-targets :: List LssTarget
+    called-params :: List Bool
   record RuntimeUnit where
     symbol :: String
     closure :: String
@@ -62,12 +72,18 @@ module Cinch.Object where
     lent-fns :: HashMap String (List Bool)
     lent-methods :: HashMap String (List Bool)
     non-escape-fns :: HashMap String (List Bool)
+    lss-summaries :: HashMap String LssUnitSummary
+    exported-unit-list :: List RuntimeUnit
   object-lent-fns :: RuntimeObject -> HashMap String (List Bool)
   object-lent-fns value = value.lent-fns
   object-lent-methods :: RuntimeObject -> HashMap String (List Bool)
   object-lent-methods value = value.lent-methods
   object-non-escape-fns :: RuntimeObject -> HashMap String (List Bool)
   object-non-escape-fns value = value.non-escape-fns
+  object-lss-summaries :: RuntimeObject -> HashMap String LssUnitSummary
+  object-lss-summaries value = value.lss-summaries
+  object-exported-units :: RuntimeObject -> List RuntimeUnit
+  object-exported-units value = value.exported-unit-list
   -- Keep output collision checks separate from source export authorization.
   object-has-unit-symbol :: String -> RuntimeObject -> Bool
   object-has-unit-symbol symbol value = case hash-map-lookup symbol value.units of
@@ -87,7 +103,7 @@ module Cinch.Object where
   variant-name name codes = case codes of [] -> name; other -> name <> "@" <> variant-classes codes
   object-variant :: String -> List Nat -> RuntimeObject -> Option RuntimeUnit
   object-variant name codes value = case (raw-interface-global name, value) of
-    (Some raw, RuntimeObject units exports instances dictionaries families constructors lent-fns lent-methods non-escape-fns) ->
+    (Some raw, RuntimeObject units exports instances dictionaries families constructors lent-fns lent-methods non-escape-fns lss-sums exp-units) ->
       if has raw exports then hash-map-lookup (variant-name raw codes) units else None
     other -> None
   instance-symbols :: Json -> HashMap String () -> HashMap String ()
@@ -104,7 +120,7 @@ module Cinch.Object where
   -- a checked instance export and its actual selected native inventory row.
   object-dictionary :: String -> List Nat -> RuntimeObject -> Option (RuntimeUnit, String, Nat, List Nat)
   object-dictionary name codes value = case (raw-interface-global name, value) of
-    (Some raw, RuntimeObject units exports instances dictionaries families constructors lent-fns lent-methods non-escape-fns) -> if not (has raw instances) then None else
+    (Some raw, RuntimeObject units exports instances dictionaries families constructors lent-fns lent-methods non-escape-fns lss-sums exp-units) -> if not (has raw instances) then None else
       (let key = variant-name raw codes in case hash-map-lookup key dictionaries of
         Some row -> (case (field "class" row, field "context_arity" row, classes (field "fields" row), hash-map-lookup (key <> ".mk") units) of
           (JStr owner, JNum count, Some fields, Some unit) -> if count < 0 then None else Some (unit, interface-global owner, nat-from-int count, fields)
@@ -119,7 +135,7 @@ module Cinch.Object where
   -- instance and checked declaring slot, never through ordinary value scope.
   object-conditional-unit :: String -> String -> Nat -> String -> List Nat -> RuntimeObject -> Option RuntimeUnit
   object-conditional-unit owner dictionary slot name codes value = case (codes, raw-interface-global dictionary, value) of
-    ([], Some raw, RuntimeObject units exports instances dictionaries families constructors lent-fns lent-methods non-escape-fns) -> if not (has raw instances) then None else
+    ([], Some raw, RuntimeObject units exports instances dictionaries families constructors lent-fns lent-methods non-escape-fns lss-sums exp-units) -> if not (has raw instances) then None else
       (case hash-map-lookup raw dictionaries of
         Some row -> (case (field "class" row, field "context_arity" row, conditional-method-at slot (field "methods" row)) of
           (JStr actual-owner, JNum 0, Some method) -> if owner == interface-global actual-owner && name == interface-global method then hash-map-lookup method units else None
@@ -155,7 +171,7 @@ module Cinch.Object where
       else family-physical-slot wanted own-codes rest
   object-specialized-method-unit :: String -> String -> List Nat -> Nat -> List Nat -> Nat -> RuntimeObject -> Option RuntimeUnit
   object-specialized-method-unit owner factory factory-codes slot own-codes context-arity value = case (raw-interface-global factory, value) of
-    (Some raw, RuntimeObject units exports instances dictionaries families constructors lent-fns lent-methods non-escape-fns) -> if not (has raw instances) then None else
+    (Some raw, RuntimeObject units exports instances dictionaries families constructors lent-fns lent-methods non-escape-fns lss-sums exp-units) -> if not (has raw instances) then None else
       (let key = variant-name raw factory-codes in
        case hash-map-lookup key dictionaries of
         Some row -> (case (field "class" row, field "context_arity" row, classes (field "fields" row)) of
@@ -227,7 +243,7 @@ module Cinch.Object where
     other -> None
   object-family :: String -> RuntimeObject -> Option (Nat, List (Nat, Nat, List Nat))
   object-family owner value = case (raw-interface-global owner, value) of
-    (Some raw, RuntimeObject units exports instances dictionaries families constructors lent-fns lent-methods non-escape-fns) -> (case hash-map-lookup raw families of
+    (Some raw, RuntimeObject units exports instances dictionaries families constructors lent-fns lent-methods non-escape-fns lss-sums exp-units) -> (case hash-map-lookup raw families of
       Some row -> (case field "declared_methods" row of
         JNum count | count >= 0 -> (case family-slots (field "slots" row) (nat-from-int count) 0 of
           Some slots -> Some (nat-from-int count, slots)
@@ -241,13 +257,13 @@ module Cinch.Object where
   -- in source.
   object-string-layout :: String -> RuntimeObject -> Option Nat
   object-string-layout name value = case value of
-    RuntimeObject units exports instances dictionaries families constructors lent-fns lent-methods non-escape-fns -> if name /= global-data-string-string then None else
+    RuntimeObject units exports instances dictionaries families constructors lent-fns lent-methods non-escape-fns lss-sums exp-units -> if name /= global-data-string-string then None else
       (case (field "descriptor" (field "Data.String.StrBuf" constructors), field "escaped" (field "Data.String.StrBuf" constructors), field "arity" (field "Data.String.StrBuf" constructors), field "tag" (field "Data.String.StrBuf" constructors)) of
         (JNum descriptor, JBool False, JNum 1, JNum 0) -> if descriptor == 256 then Some (nat-from-int descriptor) else None
         other -> None)
   object-constructor-layout :: String -> List Nat -> RuntimeObject -> Option (Nat, Nat, Nat, Bool)
   object-constructor-layout name codes value = case (raw-interface-global name, value) of
-    (Some raw, RuntimeObject units exports instances dictionaries families constructors lent-fns lent-methods non-escape-fns) ->
+    (Some raw, RuntimeObject units exports instances dictionaries families constructors lent-fns lent-methods non-escape-fns lss-sums exp-units) ->
       if not (has raw exports) then None
       else let row = field (variant-name raw codes) constructors in
         (case (field "tag" row, field "arity" row, field "descriptor" row, field "escaped" row) of
@@ -270,26 +286,32 @@ module Cinch.Object where
   -- Packed objects put keys in byte order. Recognize both common unit
   -- shapes (with and without `lent`/`lent_entry`/`lent_width`/`non_escape`)
   -- and use ordinary field lookup for legacy rows.
-  unit-fields :: Json -> (Json, Json, Json, Json, Json, Json, Json, Json, Json)
+  unit-fields :: Json -> (Json, Json, Json, Json, Json, Json, Json, Json, Json, Json)
   unit-fields row =
     let fields = (case row of
       JObj a arity (JObj c closure tail) | (a == "arity") && c == "closure_entry" ->
         (case split-lent-fields tail of
           (lent, lent-entry, lent-width, after-lent) ->
-            (case split-non-escape-field after-lent of
-              (non-esc, body-tail) ->
-                (case unit-body-fields body-tail of
-                  Some (name, params, result) -> Some (name, closure, arity, params, result, lent, lent-entry, lent-width, non-esc)
-                  None -> None)))
+            (case split-lss-field after-lent of
+              (lss-doc, after-lss) ->
+                (case split-non-escape-field after-lss of
+                  (non-esc, body-tail) ->
+                    (case unit-body-fields body-tail of
+                      Some (name, params, result) -> Some (name, closure, arity, params, result, lent, lent-entry, lent-width, lss-doc, non-esc)
+                      None -> None))))
       other -> None) in
     case fields of
       Some ordered -> ordered
-      None -> (field "symbol" row, field "closure_entry" row, field "arity" row, field "params" row, field "result" row, field "lent" row, field "lent_entry" row, field "lent_width" row, field "non_escape" row)
+      None -> (field "symbol" row, field "closure_entry" row, field "arity" row, field "params" row, field "result" row, field "lent" row, field "lent_entry" row, field "lent_width" row, field "lss" row, field "non_escape" row)
   split-lent-fields :: Json -> (Json, Json, Json, Json)
   split-lent-fields row = case row of
     JObj key lent (JObj entry name (JObj width count rest))
       | (key == "lent") && entry == "lent_entry" && width == "lent_width" -> (lent, name, count, rest)
     other -> (JNull, JNull, JNull, row)
+  split-lss-field :: Json -> (Json, Json)
+  split-lss-field row = case row of
+    JObj key lss-doc rest | key == "lss" -> (lss-doc, rest)
+    other -> (JNull, row)
   split-non-escape-field :: Json -> (Json, Json)
   split-non-escape-field row = case row of
     JObj key non-esc rest | key == "non_escape" -> (non-esc, rest)
@@ -342,7 +364,7 @@ module Cinch.Object where
   units :: Json -> HashMap String RuntimeUnit -> Result String (HashMap String RuntimeUnit)
   units doc table = case doc of
     JArr row rest -> (case unit-fields row of
-      (JStr name, JStr closure, JNum arity, arguments, result, lent-doc, lent-entry-doc, lent-width-doc, non-esc-doc) ->
+      (JStr name, JStr closure, JNum arity, arguments, result, lent-doc, lent-entry-doc, lent-width-doc, lss-doc, non-esc-doc) ->
         (case classes arguments of
           None -> Err "malformed runtime object unit"
           Some params ->
@@ -463,7 +485,7 @@ module Cinch.Object where
   collect-lent-fns rows units-map exports state = case rows of
     JArr row rest ->
       let next = (case unit-fields row of
-            (JStr name, _, _, _, _, _, _, _, _) ->
+            (JStr name, _, _, _, _, _, _, _, _, _) ->
               let base = base-unit-symbol name in
               if has base exports then
                 (case hash-map-lookup name units-map of
@@ -529,7 +551,7 @@ module Cinch.Object where
   collect-non-esc-fns rows units-map exports state = case rows of
     JArr row rest ->
       let next = (case unit-fields row of
-            (JStr name, _, _, _, _, _, _, _, _) ->
+            (JStr name, _, _, _, _, _, _, _, _, _) ->
               let base = base-unit-symbol name in
               if has base exports then
                 (case hash-map-lookup name units-map of
@@ -544,6 +566,67 @@ module Cinch.Object where
   index-non-escape-fns units-doc units-map exports =
     case collect-non-esc-fns units-doc units-map exports ([], hash-map-empty) of
       (keys, accums) -> finalize-lent-table keys accums hash-map-empty
+
+  parse-nats :: Json -> Option (List Nat)
+  parse-nats doc = case doc of
+    JArr (JNum n) rest | n >= 0 ->
+      (case parse-nats rest of
+        Some more -> Some (nat-from-int n : more)
+        None -> None)
+    JArrEnd -> Some []
+    other -> None
+
+  parse-lss-targets :: Json -> Option (List LssTarget)
+  parse-lss-targets doc = case doc of
+    JArr (JArr (JStr sym) (JArr (JNum elen) (JArr (JNum ar) JArrEnd))) rest | elen >= 0 && ar >= 0 ->
+      (case parse-lss-targets rest of
+        Some more -> Some (LssTarget sym (nat-from-int elen) (nat-from-int ar) : more)
+        None -> None)
+    JArrEnd -> Some []
+    other -> None
+
+  parse-lss-summary :: List Nat -> Json -> Result String (Option LssUnitSummary)
+  parse-lss-summary params doc = case doc of
+    JNull -> Ok None
+    other ->
+      let rc-opt = case field "ret_closed" doc of JBool b -> Some b; other2 -> None in
+      let rp-opt = case field "ret_params" doc of JNull -> Some []; arr -> parse-nats arr in
+      let rt-opt = case field "ret_targets" doc of JNull -> Some []; arr -> parse-lss-targets arr in
+      let cp-opt = case field "called_params" doc of JNull -> Some []; arr -> parse-bools arr in
+      case (rc-opt, rp-opt, rt-opt, cp-opt) of
+        (Some rc, Some rp, Some rt, Some cp) ->
+          Ok (Some (LssUnitSummary rc rp rt cp))
+        other2 -> Err "malformed runtime object lss summary"
+
+  index-lss-summaries :: Json -> HashMap String RuntimeUnit -> HashMap String () -> HashMap String LssUnitSummary -> Result String (HashMap String LssUnitSummary)
+  index-lss-summaries rows units-map exports acc = case rows of
+    JArr row rest -> (case unit-fields row of
+      (JStr name, _, _, _, _, _, _, _, lss-doc, _) ->
+        let base = base-unit-symbol name in
+        if not (has base exports) then index-lss-summaries rest units-map exports acc
+        else case hash-map-lookup name units-map of
+          None -> index-lss-summaries rest units-map exports acc
+          Some unit -> case parse-lss-summary (unit.params) lss-doc of
+            Err message -> Err message
+            Ok None -> index-lss-summaries rest units-map exports acc
+            Ok (Some sum) ->
+              let acc1 = hash-map-insert name sum (hash-map-insert (interface-global name) sum acc) in
+              index-lss-summaries rest units-map exports acc1
+      other -> index-lss-summaries rest units-map exports acc)
+    other -> Ok acc
+
+  collect-exported-units :: Json -> HashMap String RuntimeUnit -> HashMap String () -> List RuntimeUnit -> List RuntimeUnit
+  collect-exported-units rows units-map exports acc = case rows of
+    JArr row rest -> (case unit-fields row of
+      (JStr name, _, _, _, _, _, _, _, _, _) ->
+        let base = base-unit-symbol name in
+        if base == name && has name exports then
+          (case hash-map-lookup name units-map of
+            Some unit -> collect-exported-units rest units-map exports (unit : acc)
+            None -> collect-exported-units rest units-map exports acc)
+        else collect-exported-units rest units-map exports acc
+      other -> collect-exported-units rest units-map exports acc)
+    other -> acc
 
   family-logical-slot :: Nat -> List (Nat, Nat, List Nat) -> Option Nat
   family-logical-slot phys slots = case slots of
@@ -760,7 +843,11 @@ module Cinch.Object where
                 let lent-fns = index-lent-fns units-doc functions exports in
                 let lent-methods = index-lent-methods dicts-doc functions instances families in
                 let non-esc-fns = index-non-escape-fns units-doc functions exports in
-                Ok (RuntimeObject functions exports instances (index-dictionaries dicts-doc) families (field "constructors" doc) lent-fns lent-methods non-esc-fns)
+                case index-lss-summaries units-doc functions exports hash-map-empty of
+                  Err message -> Err message
+                  Ok lss-sums ->
+                    let exp-units = collect-exported-units units-doc functions exports [] in
+                    Ok (RuntimeObject functions exports instances (index-dictionaries dicts-doc) families (field "constructors" doc) lent-fns lent-methods non-esc-fns lss-sums exp-units)
               else Err "runtime object checked interface identity mismatch"
             (Err message, other-files) -> Err message
             (other-units, Err message) -> Err message)
