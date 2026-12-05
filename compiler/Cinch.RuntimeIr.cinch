@@ -17196,6 +17196,34 @@ module Cinch.RuntimeIr where
     UPi pid pname domain row result -> let name = "$arg" <> nat-to-string id in
       library-intrinsic-clause sp (id + 1) result (CApply sp result function (CLocal sp domain id name [])) ((CPVar sp domain id name) : patterns)
     other -> CoreClause sp (reverse patterns) function
+  library-monomorphic-instance :: CoreInstance -> Bool
+  library-monomorphic-instance inst =
+    library-source-name (inst.name)
+      && type-param-count (scheme-params (inst.scheme)) == 0
+      && list-null (scheme-requirements (inst.scheme))
+  is-published-monomorphic-dict :: ProgramInfo -> String -> List Nat -> Bool
+  is-published-monomorphic-dict info name classes = case classes of
+    [] -> (case instance-named name (info.instances) of
+      Some inst -> library-monomorphic-instance inst
+      None -> False)
+    other -> False
+  library-dictionary-bridges :: List CoreInstance -> Writer -> Json -> (Writer, Json)
+  library-dictionary-bridges instances w units = case instances of
+    [] -> (w, units)
+    inst : rest ->
+      if not (library-monomorphic-instance inst) then library-dictionary-bridges rest w units
+      else case export-global (inst.name) of
+        Err _ -> library-dictionary-bridges rest w units
+        Ok public ->
+          let pub-mk = public <> ".mk" in
+          let w1 = request-demand (DictionaryDemand (inst.name) []) w in
+          let started = line (line w1 (cat ["define i64 ", llvm-object-symbol pub-mk, "()", worker-open w1])) "entry:" in
+          case call started (symbol-for-dictionary (inst.name) []) [] of
+            (called, value) ->
+              let returned = line (insn2 called "  ret i64 " value) "}" in
+              let accessor = line (line (line returned (cat ["define i64 ", llvm-object-symbol (pub-mk <> ".object-closure"), "()", worker-open returned])) "entry:") "  unreachable" in
+              let w2 = line accessor "}" in
+              library-dictionary-bridges rest w2 (JArr (library-unit pub-mk [] 1 None) units)
   library-default-instance-fields :: Writer -> String -> List CoreClassMethod -> List CoreDictionaryField -> List (String, List Nat, String) -> List (String, List Nat, String)
   library-default-instance-fields w identity methods fields more = case (methods, fields) of
     (member : rest, implementation : tail) ->
