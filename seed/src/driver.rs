@@ -6066,6 +6066,101 @@ fn package_non_escape_modes(objects: &[PathBuf]) -> Result<std::collections::BTr
     Ok(out)
 }
 
+fn parse_abi_class(val: &serde_json::Value) -> Option<crate::core::Class> {
+    match val.as_str()? {
+        "R" => Some(crate::core::Class::Raw),
+        "O" => Some(crate::core::Class::Obj),
+        "T" => Some(crate::core::Class::TObj),
+        "W" => Some(crate::core::Class::Wide),
+        _ => None,
+    }
+}
+
+/// Optional per-unit higher-order / lambda-set summaries (`"lss"`) and
+/// physical unit signatures published by `.cpk` package objects.
+fn package_lss_and_units(
+    objects: &[PathBuf],
+) -> Result<(
+    std::collections::BTreeMap<String, crate::core::ImportedLssSummary>,
+    std::collections::BTreeMap<String, crate::core::ImportedUnitAbi>,
+)> {
+    let mut lss_out = std::collections::BTreeMap::new();
+    let mut unit_out = std::collections::BTreeMap::new();
+    for object in objects {
+        let abi = read_package_execution(object)?;
+        for unit in abi.get("units").and_then(serde_json::Value::as_array).into_iter().flatten() {
+            let Some(symbol) = unit.get("symbol").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            if let Some(params_arr) = unit.get("params").and_then(serde_json::Value::as_array) {
+                if let Some(params) = params_arr.iter().map(parse_abi_class).collect::<Option<Vec<_>>>() {
+                    let result = match unit.get("result") {
+                        None | Some(serde_json::Value::Null) => None,
+                        Some(v) => parse_abi_class(v),
+                    };
+                    unit_out.insert(symbol.to_string(), crate::core::ImportedUnitAbi { params, result });
+                }
+            }
+            let Some(lss) = unit.get("lss").and_then(serde_json::Value::as_object) else {
+                continue;
+            };
+            let ret_closed = lss
+                .get("ret_closed")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let ret_params = lss
+                .get("ret_params")
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .map(|v| v.as_u64().map(|n| n as usize))
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(|| Error::plain(format!("{}: malformed lss.ret_params for {symbol}", object.display())))
+                })
+                .transpose()?
+                .unwrap_or_default();
+            let ret_targets = lss
+                .get("ret_targets")
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .map(|row| {
+                            let items = row.as_array()?;
+                            let sym = items.first()?.as_str()?.to_string();
+                            let env_len = items.get(1)?.as_u64()? as usize;
+                            let arity = items.get(2)?.as_u64()? as usize;
+                            Some((sym, env_len, arity))
+                        })
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(|| Error::plain(format!("{}: malformed lss.ret_targets for {symbol}", object.display())))
+                })
+                .transpose()?
+                .unwrap_or_default();
+            let called_params = lss
+                .get("called_params")
+                .and_then(serde_json::Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .map(serde_json::Value::as_bool)
+                        .collect::<Option<Vec<_>>>()
+                        .ok_or_else(|| Error::plain(format!("{}: malformed lss.called_params for {symbol}", object.display())))
+                })
+                .transpose()?
+                .unwrap_or_default();
+            lss_out.insert(
+                symbol.to_string(),
+                crate::core::ImportedLssSummary {
+                    ret_closed,
+                    ret_params,
+                    ret_targets,
+                    called_params,
+                },
+            );
+        }
+    }
+    Ok((lss_out, unit_out))
+}
+
 /// The lent conventions the package objects publish: each unit row with a
 /// `lent` vector (its worker only borrows those parameters) and the width
 /// of the worker that takes them (`lent_width`). A row without them is a
@@ -6618,6 +6713,24 @@ fn driver_with_profile_opts_impl(
         (program, Vec::new())
     };
     trace_driver_phase(phase_trace, "interface_bodies.end");
+    if !opts.package_objects.is_empty() || !opts.lent_objects.is_empty() {
+        let sources: Vec<PathBuf> = opts
+            .package_objects
+            .iter()
+            .chain(&opts.lent_objects)
+            .cloned()
+            .collect();
+        let (imported_lss, imported_units) = package_lss_and_units(&sources)?;
+        let mut ext_mods = HashSet::new();
+        for object in &opts.package_objects {
+            ext_mods.extend(package_object_modules(object)?);
+        }
+        let mut ext_list: Vec<String> = ext_mods.into_iter().collect();
+        ext_list.sort();
+        program.imported_lss = imported_lss;
+        program.imported_units = imported_units;
+        program.external_modules = ext_list;
+    }
     // Core dumps (design/core-output.md section 2): the checked program
     // prints here, and the ownership stage prints the count pass applied to
     // that same program, which is why the two are target independent.

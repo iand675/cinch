@@ -1180,6 +1180,24 @@ fn emit_module(
                 quote(&format!("{}.object-closure", f.id.0))
             ));
         }
+        for (sym, u) in &program.imported_units {
+            if emitted_symbol(sym, emit_modules)
+                || primitive_symbols.contains(sym.as_str())
+                || !declared.insert(sym.clone())
+            {
+                continue;
+            }
+            let params = vec!["i64"; u.params.len()].join(", ");
+            out.push_str(&format!("declare i64 @{}({params})\n", quote(sym)));
+            if let Some(&width) = reg.tail_width.get(sym.as_str()) {
+                let words = vec!["i64"; width].join(", ");
+                out.push_str(&format!("declare i64 @{}({words})\n", quote(&tail_worker(sym))));
+            }
+            out.push_str(&format!(
+                "declare i64 @{}()\n",
+                quote(&format!("{sym}.object-closure"))
+            ));
+        }
         for inst in &program.instances {
             let name = format!("{}.mk", inst.id.0);
             if emitted_symbol(&name, emit_modules) || !declared.insert(name.clone()) {
@@ -1830,6 +1848,8 @@ struct Registry {
     frame_receivers: BTreeSet<String>,
     /// Per unit, `Core::Release` block locals statically proven unique (`rc == 1`).
     unique_releases: BTreeMap<String, BTreeSet<usize>>,
+    /// External units imported from `.cpk` package objects without local definitions.
+    external_units: HashSet<String>,
 }
 
 impl Registry {
@@ -1952,6 +1972,16 @@ impl Registry {
             }
         }
         let non_escape = crate::stack::compute_non_escape_summaries(p);
+        let exported_lss_units: HashSet<&str> = names
+            .iter()
+            .filter(|name| {
+                !self.ctors.contains_key(name.as_str())
+                    && !primitives.contains_key(name.as_str())
+                    && !name.ends_with(".mk")
+            })
+            .map(|name| name.as_str())
+            .collect();
+        let lss_summaries = crate::lambda_set::compute_lss_summaries(p, &exported_lss_units);
         let mut units = Vec::new();
         for name in names {
             let params = self.unit_params.get(name).ok_or_else(|| {
@@ -1993,6 +2023,39 @@ impl Registry {
                 if ne.len() == params.len() && ne.iter().any(|&b| b) {
                     row.push(("non_escape", J::Arr(ne.iter().map(|b| J::from(*b)).collect())));
                 }
+            }
+            if let Some(lss) = lss_summaries.get(name.as_str()) {
+                let lss_obj = J::Obj(
+                    [
+                        (
+                            "called_params".to_string(),
+                            J::Arr(lss.called_params.iter().map(|b| J::from(*b)).collect()),
+                        ),
+                        ("ret_closed".to_string(), J::from(lss.ret_closed)),
+                        (
+                            "ret_params".to_string(),
+                            J::Arr(lss.ret_params.iter().map(|i| J::from(*i as u64)).collect()),
+                        ),
+                        (
+                            "ret_targets".to_string(),
+                            J::Arr(
+                                lss.ret_targets
+                                    .iter()
+                                    .map(|(sym, env_len, arity)| {
+                                        J::Arr(vec![
+                                            J::from(sym.as_str()),
+                                            J::from(*env_len as u64),
+                                            J::from(*arity as u64),
+                                        ])
+                                    })
+                                    .collect(),
+                            ),
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                );
+                row.push(("lss", lss_obj));
             }
             units.push(J::Obj(row.into_iter().map(|(k, v)| (k.to_string(), v)).collect()));
         }
@@ -2362,6 +2425,15 @@ impl Registry {
         for (name, plan) in &p.foreigns {
             if !plan.export {
                 reg.add_unit(name, plan.arity())?;
+            }
+        }
+        for (sym, u) in &p.imported_units {
+            if !fn_definitions.contains_key(sym.as_str())
+                && !sym.ends_with(".mk")
+                && !reg.arity.contains_key(sym.as_str())
+            {
+                reg.add_unit(sym, u.params.len())?;
+                reg.external_units.insert(sym.clone());
             }
         }
         // The `!range`/`range` facts: primitive units by their result
@@ -3143,6 +3215,10 @@ fn unit_param_classes(p: &Program, reg: &Registry) -> HashMap<String, Vec<Class>
             format!("{}.mk", inst.id.0),
             vec![Class::Obj; inst.subdict_count],
         );
+    }
+    for (sym, u) in &p.imported_units {
+        out.entry(sym.clone())
+            .or_insert_with(|| fit(&u.params, u.params.len()));
     }
     out
 }
@@ -14836,9 +14912,25 @@ impl CoreEmitter<'_, '_> {
                 let p = self.b.reg();
                 self.b.line(&format!("{p} = inttoptr i64 {cv} to ptr"));
                 let code = self.b.load_at(&p, 0);
-                let want = self.b.reg();
-                let app = quote(&format!("{}.app", fn_id.0));
-                self.b.line(&format!("{want} = ptrtoint ptr @{app} to i64"));
+                let is_external = self.reg.external_units.contains(&fn_id.0)
+                    || (!self.reg.emit_modules.is_empty()
+                        && !emitted_symbol(&fn_id.0, &self.reg.emit_modules)
+                        && !self.reg.prims.iter().any(|op| op.symbol() == fn_id.0));
+                let want = if is_external {
+                    let ext_clo = self.b.reg();
+                    self.b.line(&format!(
+                        "{ext_clo} = call i64 @{}()",
+                        quote(&format!("{}.object-closure", fn_id.0))
+                    ));
+                    let ep = self.b.reg();
+                    self.b.line(&format!("{ep} = inttoptr i64 {ext_clo} to ptr"));
+                    self.b.load_at(&ep, 0)
+                } else {
+                    let r = self.b.reg();
+                    let app = quote(&format!("{}.app", fn_id.0));
+                    self.b.line(&format!("{r} = ptrtoint ptr @{app} to i64"));
+                    r
+                };
                 let eq_code = self.b.reg();
                 self.b.line(&format!("{eq_code} = icmp eq i64 {code}, {want}"));
                 let cond = if *check_env_len {

@@ -31,7 +31,8 @@ module Cinch.PartialEval where
   import Cinch.Instance (CoreInstance, CoreDictionaryField)
   import Cinch.SourceEmission (SourceEmissionRequest, source-emission-transform, source-emission-specialize)
   import Cinch.Type
-  import Cinch.Nominal (raw-interface-global)
+  import Cinch.Nominal (interface-global, raw-interface-global)
+  import Cinch.Object (RuntimeObject, RuntimeUnit, LssTarget, LssUnitSummary, object-lss-summaries, object-exported-units)
   import Cinch.Ownership (term-uses-id, terms-use-id)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Data.List (list-length, reverse)
@@ -51,6 +52,7 @@ module Cinch.PartialEval where
   export partial-eval-program-with-instances, partial-eval-program-with-instances-and-source
   export partial-eval-program-with-instances-and-datas, partial-eval-program-with-instances-datas-and-source
   export LssStats, lss-empty-stats, lss-stats-add, lss-stats-summary, partial-eval-program-with-instances-datas-stats-and-source
+  export partial-eval-program-with-object-stats-and-source, lss-compute-export-summaries
 
   pe-span :: Span
   pe-span = Span 0 0 1 1
@@ -5195,6 +5197,7 @@ module Cinch.PartialEval where
     ret-ty :: UType
     eligible-target :: Bool
     is-mono-plain :: Bool
+    is-external :: Bool
 
   record LssStats where
     st-devirt-calls :: Nat
@@ -5263,6 +5266,7 @@ module Cinch.PartialEval where
     nullary-ctors :: HashMap String Bool
     single-ctors :: HashMap String LssSingleCtor
     closed-web-keys :: HashMap String Bool
+    imported-lss :: HashMap String LssUnitSummary
 
   record LssState where
     fn-params :: HashMap String (List LssVal)
@@ -5552,9 +5556,61 @@ module Cinch.PartialEval where
                     && pe-all-var-or-wild pats
                     && pe-all-word-types non-words ptys
                     && pe-is-word-type non-words rty in
-              let info = LssDefInfo (d.name) (scheme-body (d.scheme)) ar ptys rty elig is-mono-plain in
+              let info = LssDefInfo (d.name) (scheme-body (d.scheme)) ar ptys rty elig is-mono-plain False in
               hash-map-insert (d.name) info acc in
       lss-index-defs-info non-words opaque-set inst-method-set rest next
+
+  lss-ext-single-word-code :: Nat -> Bool
+  lss-ext-single-word-code code = code == 0 || code == 1 || code == 2
+
+  lss-ext-all-word-codes :: List Nat -> Bool
+  lss-ext-all-word-codes xs = case xs of
+    [] -> True
+    c : rest -> lss-ext-single-word-code c && lss-ext-all-word-codes rest
+
+  lss-ext-synth-param-ty :: Nat -> UType
+  lss-ext-synth-param-ty code =
+    if code == 0 then UCon "I64" KType
+    else if code == 1 then UCon "String" KType
+    else UCon "Int" KType
+
+  lss-ext-synth-param-tys :: List Nat -> List UType
+  lss-ext-synth-param-tys codes = case codes of
+    [] -> []
+    c : rest -> lss-ext-synth-param-ty c : lss-ext-synth-param-tys rest
+
+  lss-ext-synth-ret-ty :: Option Nat -> UType
+  lss-ext-synth-ret-ty res-opt = case res-opt of
+    Some 0 -> UCon "I64" KType
+    Some 2 -> UCon "Int" KType
+    other -> UFun (UCon "I64" KType) (UCon "I64" KType)
+
+  lss-index-ext-units :: List RuntimeUnit -> HashMap String LssDefInfo -> HashMap String LssDefInfo
+  lss-index-ext-units units acc = case units of
+    [] -> acc
+    u : rest ->
+      let i-name = interface-global (u.symbol) in
+      let next = case hash-map-lookup i-name acc of
+            Some _ -> acc
+            None ->
+              let ok-res = case u.result of Some c -> lss-ext-single-word-code c; None -> True in
+              if ok-res && lss-ext-all-word-codes (u.params) then
+                let ptys = lss-ext-synth-param-tys (u.params) in
+                let rty = lss-ext-synth-ret-ty (u.result) in
+                let fty = lss-fun-chain ptys rty in
+                hash-map-insert i-name (LssDefInfo i-name fty (list-length (u.params)) ptys rty True False True) acc
+              else acc in
+      lss-index-ext-units rest next
+
+  lss-ext-defs-info :: Option RuntimeObject -> HashMap String LssDefInfo -> HashMap String LssDefInfo
+  lss-ext-defs-info provider defs-info = case provider of
+    None -> defs-info
+    Some obj -> lss-index-ext-units (object-exported-units obj) defs-info
+
+  lss-provider-lss :: Option RuntimeObject -> HashMap String LssUnitSummary
+  lss-provider-lss provider = case provider of
+    None -> hash-map-empty
+    Some obj -> object-lss-summaries obj
 
   -- Fast pre-check: skip 0-CFA entirely if no monomorphic def has any indirect `CApply`.
   lss-is-pure-spine :: CoreTerm -> Bool
@@ -5807,6 +5863,50 @@ module Cinch.PartialEval where
       || string-starts-with "cinch.prim." op
       || string-starts-with "cinch.runtime." op
 
+  lss-escape-uncalled-args :: LssCtx -> List LssVal -> List Bool -> LssState -> LssState
+  lss-escape-uncalled-args ctx avals called-mask st = case avals of
+    [] -> st
+    av : arest -> case called-mask of
+      [] -> lss-escape-list ctx avals st
+      is-called : mrest ->
+        let st1 = if is-called then lss-mark-escape ctx av st else st in
+        lss-escape-uncalled-args ctx arest mrest st1
+
+  lss-nth-lss-val :: Nat -> List LssVal -> Option LssVal
+  lss-nth-lss-val idx xs = case xs of
+    [] -> None
+    first : rest -> if idx == 0 then Some first else lss-nth-lss-val (idx - 1) rest
+
+  lss-summary-targets-to-lams :: List LssTarget -> LssLamSet
+  lss-summary-targets-to-lams ts = case ts of
+    [] -> LssLamKnown []
+    t : rest ->
+      let rest-set = lss-summary-targets-to-lams rest in
+      let one = LssLamKnown [LssLam (interface-global (t.fn-symbol)) (t.env-len)] in
+      lss-join-lams one rest-set
+
+  lss-summary-params-lams :: List Nat -> List LssVal -> LssLamSet -> LssLamSet
+  lss-summary-params-lams idxs avals acc = case idxs of
+    [] -> acc
+    idx : rest ->
+      let next = case lss-nth-lss-val idx avals of
+            Some av -> lss-join-lams acc (av.lams)
+            None -> LssLamTop in
+      lss-summary-params-lams rest avals next
+
+  lss-ro-imported-summary :: LssUnitSummary -> List LssVal -> LssVal
+  lss-ro-imported-summary sum avals =
+    if not (sum.ret-closed) then lss-top
+    else
+      let base-lams = lss-summary-targets-to-lams (sum.ret-targets) in
+      let joined-lams = lss-summary-params-lams (sum.ret-params) avals base-lams in
+      LssVal joined-lams LssCtorTop LssDictTop
+
+  lss-eval-imported-summary :: LssCtx -> LssUnitSummary -> List LssVal -> LssState -> (LssState, LssVal)
+  lss-eval-imported-summary ctx sum avals st =
+    let st1 = lss-escape-uncalled-args ctx avals (sum.called-params) st in
+    (st1, lss-ro-imported-summary sum avals)
+
   -- Abstract indirect call transfer
   lss-apply-indirect :: LssCtx -> LssVal -> List LssVal -> LssState -> (LssState, LssVal)
   lss-apply-indirect ctx hval avals st =
@@ -5825,7 +5925,18 @@ module Cinch.PartialEval where
         None -> lss-apply-lams ctx rest avals k (lss-escape-list ctx avals st) lss-top
         Some info ->
           let ar = info.arity in
-          if ar < env-len then
+          if info.is-external then
+            if env-len == 0 && k >= ar then
+              (case hash-map-lookup fname (ctx.imported-lss) of
+                Some sum ->
+                  let (st1, ret-v) = lss-eval-imported-summary ctx sum (lss-take-vals ar avals) st in
+                  if k == ar then lss-apply-lams ctx rest avals k st1 (lss-join acc ret-v)
+                  else
+                    let st2 = lss-escape-list ctx (lss-drop-vals ar avals) st1 in
+                    lss-apply-lams ctx rest avals k st2 lss-top
+                None -> lss-apply-lams ctx rest avals k (lss-escape-list ctx avals st) lss-top)
+            else lss-apply-lams ctx rest avals k (lss-escape-list ctx avals st) lss-top
+          else if ar < env-len then
             lss-apply-lams ctx rest avals k (lss-escape-list ctx avals st) lss-top
           else
             let rem = ar - env-len in
@@ -5910,7 +6021,15 @@ module Cinch.PartialEval where
     CUse _ _ gname "value" [] ->
       case hash-map-lookup gname (ctx.defs-info) of
         Some info ->
-          if info.arity == 0 then
+          if info.is-external then
+            (if info.arity == 0 then
+              (case hash-map-lookup gname (ctx.imported-lss) of
+                Some sum -> (st, sid, lss-ro-imported-summary sum [])
+                None -> (st, sid, lss-top))
+            else if info.eligible-target then
+              (st, sid, LssVal (LssLamKnown [LssLam gname 0]) (LssCtorKnown []) (LssDictKnown []))
+            else (st, sid, lss-top))
+          else if info.arity == 0 then
             let rv = case hash-map-lookup gname (st.fn-ret) of Some v -> v; None -> lss-bot in
             (st, sid, rv)
           else if info.eligible-target then
@@ -6044,7 +6163,20 @@ module Cinch.PartialEval where
             Some info ->
               let n = list-length args in
               let ar = info.arity in
-              if n == ar then
+              if info.is-external then
+                (case hash-map-lookup gname (ctx.imported-lss) of
+                  Some sum ->
+                    if n == ar then
+                      case lss-eval-imported-summary ctx sum avals st1 of
+                        (st2, rv) -> (st2, sid1, rv)
+                    else if n > ar then
+                      case lss-eval-imported-summary ctx sum (lss-take-vals ar avals) st1 of
+                        (st2, rv) ->
+                          case lss-apply-indirect ctx rv (lss-drop-vals ar avals) st2 of
+                            (st3, res) -> (st3, sid1, res)
+                    else (lss-escape-list ctx avals st1, sid1, lss-top)
+                  None -> (lss-escape-list ctx avals st1, sid1, lss-top))
+              else if n == ar then
                 let st2 = lss-join-fn-params gname 0 avals st1 in
                 let rv = case hash-map-lookup gname (st2.fn-ret) of Some v -> v; None -> lss-bot in
                 (st2, sid1, rv)
@@ -6181,6 +6313,9 @@ module Cinch.PartialEval where
         Some sat -> pe-rebuild-spine sp sat (lss-drop-terms total-arity call-args)
         None -> None
 
+  lss-ext-overapply-ok :: LssDefInfo -> Bool
+  lss-ext-overapply-ok info = lss-is-fun-ty (info.ret-ty) || (info.is-external && pe-named (info.ret-ty) "Int")
+
   lss-targets-valid :: LssCtx -> List LssLam -> Nat -> Nat -> Bool -> Bool
   lss-targets-valid ctx targets nargs ntargets exhaustive = case targets of
     [] -> True
@@ -6189,10 +6324,11 @@ module Cinch.PartialEval where
         Some info ->
           info.eligible-target
             && env-len < info.arity
+            && (if info.is-external then env-len == 0 && (env-len + nargs >= info.arity) else True)
             && (let total = env-len + nargs in
                 total == info.arity
                   || (exhaustive && ntargets == 1 && total < info.arity)
-                  || (exhaustive && total > info.arity && lss-is-fun-ty (info.ret-ty)))
+                  || (exhaustive && total > info.arity && lss-ext-overapply-ok info))
         None -> False)
       && lss-targets-valid ctx rest nargs ntargets exhaustive
 
@@ -6417,7 +6553,14 @@ module Cinch.PartialEval where
     CUse _ _ gname "value" [] ->
       let v = case hash-map-lookup gname (ctx.defs-info) of
             Some info ->
-              if info.arity == 0 then
+              if info.is-external then
+                (if info.arity == 0 then
+                  (case hash-map-lookup gname (ctx.imported-lss) of
+                    Some sum -> lss-ro-imported-summary sum []
+                    None -> lss-top)
+                else if info.eligible-target then LssVal (LssLamKnown [LssLam gname 0]) (LssCtorKnown []) (LssDictKnown [])
+                else lss-top)
+              else if info.arity == 0 then
                 (case hash-map-lookup gname (st.fn-ret) of Some rv -> rv; None -> lss-bot)
               else if info.eligible-target then LssVal (LssLamKnown [LssLam gname 0]) (LssCtorKnown []) (LssDictKnown [])
               else lss-top
@@ -6562,17 +6705,40 @@ module Cinch.PartialEval where
                 let n = list-length args in
                 let ar = info.arity in
                 if n == ar then
-                  let rv = case hash-map-lookup gname (st.fn-ret) of Some v -> v; None -> lss-bot in
+                  let rv =
+                        (if info.is-external then
+                          (case hash-map-lookup gname (ctx.imported-lss) of
+                            Some sum -> lss-ro-imported-summary sum avals
+                            None -> lss-top)
+                        else case hash-map-lookup gname (st.fn-ret) of Some v -> v; None -> lss-bot) in
                   (rebuilt, rv, nid1, sid1, rw1)
                 else if n < ar then
                   let is-mono-use = (case gactuals of [] -> True; other -> False) in
-                  if is-mono-use && info.eligible-target then
+                  if not (info.is-external) && is-mono-use && info.eligible-target then
                     (rebuilt, LssVal (LssLamKnown [LssLam gname n]) (LssCtorKnown []) (LssDictKnown []), nid1, sid1, rw1)
                   else (rebuilt, lss-top, nid1, sid1, rw1)
                 else
-                  let rv = case hash-map-lookup gname (st.fn-ret) of Some v -> v; None -> lss-bot in
-                  let res = lss-apply-indirect-ro ctx st rv (lss-drop-vals ar avals) in
-                  (rebuilt, res, nid1, sid1, rw1)
+                  let rv =
+                        (if info.is-external then
+                          (case hash-map-lookup gname (ctx.imported-lss) of
+                            Some sum -> lss-ro-imported-summary sum (lss-take-vals ar avals)
+                            None -> lss-top)
+                        else case hash-map-lookup gname (st.fn-ret) of Some v -> v; None -> lss-bot) in
+                  let extra-avals = lss-drop-vals ar avals in
+                  let res = lss-apply-indirect-ro ctx st rv extra-avals in
+                  let sp = case term of CApply s _ _ _ -> s; other2 -> pe-span in
+                  let devirt-opt =
+                        (if can-rw && lss-is-pure-spine term && lss-ext-overapply-ok info then
+                          (case pe-rebuild-spine sp head (lss-take-terms ar args1) of
+                            Some sat ->
+                              lss-try-devirt ctx known-envs sp (core-type term) sat (lss-drop-terms ar args1) rv excluded nid1
+                            None -> None)
+                        else None) in
+                  case devirt-opt of
+                    Some (devirt, nid2, is-guarded) ->
+                      let add-tally = LssRwTally True 1 (if is-guarded then 1 else 0) 0 in
+                      (devirt, res, nid2, sid1, lss-join-rw rw1 add-tally)
+                    None -> (rebuilt, res, nid1, sid1, rw1)
       CMethod _ _ _ _ slot _ [ev] ->
         case lss-rw-list ctx st env gdicts excluded known-envs can-rw nid sid args of
           (args1, avals, nid1, sid1, rw1) ->
@@ -8464,14 +8630,20 @@ module Cinch.PartialEval where
 
   pe-devirt-closures-with-instances-datas-and-stats :: List CoreData -> HashMap String Bool -> List CoreInstance -> List CoreDefinition -> (List CoreData, List CoreDefinition, Bool, LssStats)
   pe-devirt-closures-with-instances-datas-and-stats datas opaque-set instances defs =
+    pe-devirt-closures-with-object-datas-and-stats None datas opaque-set instances defs
+
+  pe-devirt-closures-with-object-datas-and-stats :: Option RuntimeObject -> List CoreData -> HashMap String Bool -> List CoreInstance -> List CoreDefinition -> (List CoreData, List CoreDefinition, Bool, LssStats)
+  pe-devirt-closures-with-object-datas-and-stats provider datas opaque-set instances defs =
     let ctors = pe-index-ctors datas hash-map-empty in
     let non-words = pe-index-non-word-datas datas hash-map-empty in
     let (nullary-ctors, single-ctors) = lss-collect-ctor-catalog datas hash-map-empty hash-map-empty in
     let (inst-methods, inst-method-set) = lss-index-instances instances (hash-map-empty, hash-map-empty) in
-    let defs-info = lss-index-defs-info non-words opaque-set inst-method-set defs hash-map-empty in
+    let local-defs-info = lss-index-defs-info non-words opaque-set inst-method-set defs hash-map-empty in
+    let defs-info = lss-ext-defs-info provider local-defs-info in
+    let ext-lss = lss-provider-lss provider in
     if not (lss-program-has-indirect ctors defs-info defs) then ([], defs, False, lss-empty-stats)
     else
-      let ctx0 = LssCtx ctors defs-info non-words inst-methods nullary-ctors single-ctors hash-map-empty in
+      let ctx0 = LssCtx ctors defs-info non-words inst-methods nullary-ctors single-ctors hash-map-empty ext-lss in
       let empty-st = LssState hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty False in
       let init-st0 = lss-init-state opaque-set defs-info defs empty-st in
       let settled0 = lss-fixpoint ctx0 defs init-st0 8 in
@@ -8479,8 +8651,8 @@ module Cinch.PartialEval where
       case lss-factory-specialize datas ctx0 opaque-set inst-method-set settled0 start-nid0 defs of
         (defs1, did-fac, fac-cnt) ->
           let (defs-info1, ctx1-base, settled1, start-nid1) = if did-fac then (
-                let di1 = lss-index-defs-info non-words opaque-set inst-method-set defs1 hash-map-empty in
-                let cb1 = LssCtx ctors di1 non-words inst-methods nullary-ctors single-ctors hash-map-empty in
+                let di1 = lss-ext-defs-info provider (lss-index-defs-info non-words opaque-set inst-method-set defs1 hash-map-empty) in
+                let cb1 = LssCtx ctors di1 non-words inst-methods nullary-ctors single-ctors hash-map-empty ext-lss in
                 let is1 = lss-init-state opaque-set di1 defs1 empty-st in
                 let st1 = lss-fixpoint cb1 defs1 is1 8 in
                 (di1, cb1, st1, pe-defs-max-id defs1 + 1)
@@ -8488,8 +8660,8 @@ module Cinch.PartialEval where
           case lss-poly-specialize ctx1-base opaque-set settled1 start-nid1 defs1 of
             (defs2, did-poly, poly-cnt) ->
               let (defs-info2, ctx2-base, settled2, start-nid2) = if did-poly then (
-                    let di2 = lss-index-defs-info non-words opaque-set inst-method-set defs2 hash-map-empty in
-                    let cb2 = LssCtx ctors di2 non-words inst-methods nullary-ctors single-ctors hash-map-empty in
+                    let di2 = lss-ext-defs-info provider (lss-index-defs-info non-words opaque-set inst-method-set defs2 hash-map-empty) in
+                    let cb2 = LssCtx ctors di2 non-words inst-methods nullary-ctors single-ctors hash-map-empty ext-lss in
                     let is2 = lss-init-state opaque-set di2 defs2 empty-st in
                     let st2 = lss-fixpoint cb2 defs2 is2 8 in
                     (di2, cb2, st2, pe-defs-max-id defs2 + 1)
@@ -8497,20 +8669,20 @@ module Cinch.PartialEval where
               case lss-contify-defs ctx2-base non-words opaque-set inst-method-set settled2 start-nid2 defs2 of
                 (defs2b, did-cont, cont-cnt) ->
                   let (defs-info3, ctx3-base, settled3, start-nid3) = if did-cont then (
-                        let di3 = lss-index-defs-info non-words opaque-set inst-method-set defs2b hash-map-empty in
-                        let cb3 = LssCtx ctors di3 non-words inst-methods nullary-ctors single-ctors hash-map-empty in
+                        let di3 = lss-ext-defs-info provider (lss-index-defs-info non-words opaque-set inst-method-set defs2b hash-map-empty) in
+                        let cb3 = LssCtx ctors di3 non-words inst-methods nullary-ctors single-ctors hash-map-empty ext-lss in
                         let is3 = lss-init-state opaque-set di3 defs2b empty-st in
                         let st3 = lss-fixpoint cb3 defs2b is3 8 in
                         (di3, cb3, st3, pe-defs-max-id defs2b + 1)
                       ) else (defs-info2, ctx2-base, settled2, start-nid2) in
                   let closed-keys = lss-compute-closed-web-keys opaque-set inst-method-set ctx3-base settled3 defs2b in
-                  let ctx3 = LssCtx ctors defs-info3 non-words inst-methods nullary-ctors single-ctors closed-keys in
+                  let ctx3 = LssCtx ctors defs-info3 non-words inst-methods nullary-ctors single-ctors closed-keys ext-lss in
                   case lss-rw-defs ctx3 settled3 start-nid3 0 defs2b of
                     (defs3, tally) ->
                       let did-any = did-fac || did-poly || did-cont || tally.rw-changed in
                       case lss-run-webs datas opaque-set inst-method-set ctors non-words inst-methods nullary-ctors single-ctors defs3 did-any of
                         (extra-datas, defs4, did-web, web-stats) ->
-                          let rem = lss-count-remaining-apply (lss-index-defs-info non-words opaque-set inst-method-set defs4 hash-map-empty) defs4 in
+                          let rem = lss-count-remaining-apply (lss-ext-defs-info provider (lss-index-defs-info non-words opaque-set inst-method-set defs4 hash-map-empty)) defs4 in
                           let st-rw = LssStats (tally.rw-devirt) (tally.rw-guarded) poly-cnt fac-cnt (tally.rw-dicts) 0 0 0 0 0 0 0 cont-cnt rem in
                           (extra-datas, defs4, did-web, lss-stats-add st-rw web-stats)
 
@@ -9201,6 +9373,7 @@ module Cinch.PartialEval where
                 None -> False
                 Some info ->
                   info.eligible-target
+                    && not (info.is-external)
                     && (lam.fn-name) /= "main"
                     && (lam.fn-name) /= "Main.main"
                     && lam.env-len <= info.arity
@@ -10366,7 +10539,7 @@ module Cinch.PartialEval where
     else
       let defs-info = lss-index-defs-info non-words opaque-set inst-method-set defs hash-map-empty in
       let def-map = lss-index-defs defs hash-map-empty in
-      let ctx = LssCtx ctors defs-info non-words inst-methods nullary-ctors single-ctors (hash-map-insert "__web_run" True hash-map-empty) in
+      let ctx = LssCtx ctors defs-info non-words inst-methods nullary-ctors single-ctors (hash-map-insert "__web_run" True hash-map-empty) hash-map-empty in
       let empty-st = LssState hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty False in
       let init-st = lss-init-state opaque-set defs-info defs empty-st in
       let settled = lss-fixpoint ctx defs init-st 8 in
@@ -10449,7 +10622,11 @@ module Cinch.PartialEval where
       (extra-datas, out-defs, _, next-source) -> (extra-datas, out-defs, next-source)
 
   partial-eval-program-with-instances-datas-stats-and-source :: Option SourceEmissionRequest -> List CoreData -> List CoreInstance -> List String -> List CoreDefinition -> (List CoreData, List CoreDefinition, LssStats, Option SourceEmissionRequest)
-  partial-eval-program-with-instances-datas-stats-and-source source datas instances opaque-roots definitions = case source of
+  partial-eval-program-with-instances-datas-stats-and-source source datas instances opaque-roots definitions =
+    partial-eval-program-with-object-stats-and-source None source datas instances opaque-roots definitions
+
+  partial-eval-program-with-object-stats-and-source :: Option RuntimeObject -> Option SourceEmissionRequest -> List CoreData -> List CoreInstance -> List String -> List CoreDefinition -> (List CoreData, List CoreDefinition, LssStats, Option SourceEmissionRequest)
+  partial-eval-program-with-object-stats-and-source provider source datas instances opaque-roots definitions = case source of
     None ->
       let opaque-set = pe-index-string-set opaque-roots hash-map-empty in
       let lifted = pe-lift-lambdas-program datas opaque-set definitions in
@@ -10457,7 +10634,7 @@ module Cinch.PartialEval where
       case pe-specialize-round datas init-st lifted of
         (st1, after1) -> case pe-specialize-round datas st1 after1 of
           (st2, after2) ->
-            case pe-devirt-closures-with-instances-datas-and-stats datas opaque-set instances after2 of
+            case pe-devirt-closures-with-object-datas-and-stats provider datas opaque-set instances after2 of
               (extra-datas, after3, did-devirt, stats) ->
                 let all-datas = datas <> extra-datas in
                 if did-devirt then (
@@ -10469,3 +10646,402 @@ module Cinch.PartialEval where
       case pe-specialize-round datas (PeSpecState hash-map-empty hash-map-empty 0 [] start-id source) definitions of
         (first, after-first) -> case pe-specialize-round datas first after-first of
           (second, after-second) -> ([], after-second, lss-empty-stats, second.source-request)
+
+  -- Modular parametric higher-order summaries for exported `.cpk` library roots.
+  record LssSumVal where
+    sum-closed :: Bool
+    sum-params :: List Nat
+    sum-pairs :: List (String, Nat)
+
+  record LssFnSum where
+    fn-ret :: LssSumVal
+    fn-called :: List Bool
+
+  lss-sum-bot :: LssSumVal
+  lss-sum-bot = LssSumVal True [] []
+
+  lss-sum-top :: LssSumVal
+  lss-sum-top = LssSumVal False [] []
+
+  lss-sum-insert-nat :: Nat -> List Nat -> List Nat
+  lss-sum-insert-nat x xs = case xs of
+    [] -> [x]
+    first : rest ->
+      if x == first then xs
+      else if x < first then x : xs
+      else first : lss-sum-insert-nat x rest
+
+  lss-sum-merge-nats :: List Nat -> List Nat -> List Nat
+  lss-sum-merge-nats acc xs = case xs of
+    [] -> acc
+    first : rest -> lss-sum-merge-nats (lss-sum-insert-nat first acc) rest
+
+  lss-sum-insert-pair :: (String, Nat) -> List (String, Nat) -> List (String, Nat)
+  lss-sum-insert-pair p xs = case (p, xs) of
+    (_, []) -> [p]
+    ((fn1, e1), (fn2, e2) : rest) ->
+      let cmp = string-compare fn1 fn2 in
+      if cmp == 0 then
+        (if e1 == e2 then xs
+        else if e1 < e2 then p : xs
+        else (fn2, e2) : lss-sum-insert-pair p rest)
+      else if cmp < 0 then p : xs
+      else (fn2, e2) : lss-sum-insert-pair p rest
+
+  lss-sum-merge-pairs :: List (String, Nat) -> List (String, Nat) -> List (String, Nat)
+  lss-sum-merge-pairs acc xs = case xs of
+    [] -> acc
+    first : rest -> lss-sum-merge-pairs (lss-sum-insert-pair first acc) rest
+
+  lss-sum-pair-list-eq :: List (String, Nat) -> List (String, Nat) -> Bool
+  lss-sum-pair-list-eq a b = case (a, b) of
+    ([], []) -> True
+    ((f1, e1) : xs, (f2, e2) : ys) -> f1 == f2 && e1 == e2 && lss-sum-pair-list-eq xs ys
+    other -> False
+
+  lss-sum-val-eq :: LssSumVal -> LssSumVal -> Bool
+  lss-sum-val-eq a b =
+    a.sum-closed == b.sum-closed
+      && lss-nat-list-eq (a.sum-params) (b.sum-params)
+      && lss-sum-pair-list-eq (a.sum-pairs) (b.sum-pairs)
+
+  lss-sum-join :: LssSumVal -> LssSumVal -> LssSumVal
+  lss-sum-join a b =
+    if not (a.sum-closed) || not (b.sum-closed) then lss-sum-top
+    else
+      let ps = lss-sum-merge-nats (a.sum-params) (b.sum-params) in
+      let ts = lss-sum-merge-pairs (a.sum-pairs) (b.sum-pairs) in
+      if list-length ts > 16 then lss-sum-top
+      else LssSumVal True ps ts
+
+  lss-sum-repeat-false :: Nat -> List Bool
+  lss-sum-repeat-false n = if n == 0 then [] else False : lss-sum-repeat-false (n - 1)
+
+  lss-sum-set-called :: List Nat -> Nat -> List Bool -> (List Bool, Bool)
+  lss-sum-set-called mark-idxs cur mask = case mask of
+    [] -> ([], False)
+    b : rest ->
+      let mark-here = not b && lss-nat-in-list cur mark-idxs in
+      let next-b = b || mark-here in
+      case lss-sum-set-called mark-idxs (cur + 1) rest of
+        (more, ch) -> (next-b : more, mark-here || ch)
+
+  lss-sum-mark-called :: String -> LssSumVal -> HashMap String LssFnSum -> Bool -> (HashMap String LssFnSum, Bool)
+  lss-sum-mark-called unit v states ch = case (v.sum-params, hash-map-lookup unit states) of
+    ([], _) -> (states, ch)
+    (_, None) -> (states, ch)
+    (idxs, Some fst) ->
+      case lss-sum-set-called idxs 0 (fst.fn-called) of
+        (next-called, ch1) ->
+          if ch1 then (hash-map-insert unit (LssFnSum (fst.fn-ret) next-called) states, True)
+          else (states, ch)
+
+  lss-sum-mark-list-called :: String -> List LssSumVal -> HashMap String LssFnSum -> Bool -> (HashMap String LssFnSum, Bool)
+  lss-sum-mark-list-called unit xs states ch = case xs of
+    [] -> (states, ch)
+    first : rest -> case lss-sum-mark-called unit first states ch of
+      (s1, c1) -> lss-sum-mark-list-called unit rest s1 c1
+
+  lss-sum-nth-val :: Nat -> List LssSumVal -> Option LssSumVal
+  lss-sum-nth-val idx xs = case xs of
+    [] -> None
+    first : rest -> if idx == 0 then Some first else lss-sum-nth-val (idx - 1) rest
+
+  lss-sum-mark-mask :: String -> List LssSumVal -> List Bool -> HashMap String LssFnSum -> Bool -> (HashMap String LssFnSum, Bool)
+  lss-sum-mark-mask unit avals mask states ch = case avals of
+    [] -> (states, ch)
+    av : arest -> case mask of
+      [] -> lss-sum-mark-list-called unit avals states ch
+      c : crest ->
+        let (s1, c1) = if c then lss-sum-mark-called unit av states ch else (states, ch) in
+        lss-sum-mark-mask unit arest crest s1 c1
+
+  lss-sum-inst-params :: List Nat -> List LssSumVal -> LssSumVal -> LssSumVal
+  lss-sum-inst-params pxs avals acc = case pxs of
+    [] -> acc
+    p : rest ->
+      let pv = case lss-sum-nth-val p avals of Some v -> v; None -> lss-sum-top in
+      lss-sum-inst-params rest avals (lss-sum-join acc pv)
+
+  lss-sum-inst-callee :: String -> String -> List LssSumVal -> HashMap String LssFnSum -> Bool -> (HashMap String LssFnSum, LssSumVal, Bool)
+  lss-sum-inst-callee unit callee avals states ch = case hash-map-lookup callee states of
+    None -> case lss-sum-mark-list-called unit avals states ch of
+      (s1, c1) -> (s1, lss-sum-top, c1)
+    Some cst -> case lss-sum-mark-mask unit avals (cst.fn-called) states ch of
+      (s1, c1) ->
+        let cret = cst.fn-ret in
+        if not (cret.sum-closed) then (s1, lss-sum-top, c1)
+        else
+          let base = LssSumVal True [] (cret.sum-pairs) in
+          (s1, lss-sum-inst-params (cret.sum-params) avals base, c1)
+
+  lss-sum-inst-imported :: String -> LssUnitSummary -> List LssSumVal -> HashMap String LssFnSum -> Bool -> (HashMap String LssFnSum, LssSumVal, Bool)
+  lss-sum-inst-imported unit sum avals states ch =
+    case lss-sum-mark-mask unit avals (sum.called-params) states ch of
+      (s1, c1) ->
+        if not (sum.ret-closed) || not (lss-list-null (sum.ret-targets)) then (s1, lss-sum-top, c1)
+        else (s1, lss-sum-inst-params (sum.ret-params) avals lss-sum-bot, c1)
+
+  lss-sum-bind-pats :: List CorePattern -> Nat -> HashMap Nat LssSumVal -> String -> HashMap String LssFnSum -> Bool -> (HashMap Nat LssSumVal, HashMap String LssFnSum, Bool)
+  lss-sum-bind-pats pats idx env unit states ch = case pats of
+    [] -> (env, states, ch)
+    p : rest -> case p of
+      CPWild _ _ -> lss-sum-bind-pats rest (idx + 1) env unit states ch
+      CPVar _ _ id _ -> lss-sum-bind-pats rest (idx + 1) (hash-map-insert id (LssSumVal True [idx] []) env) unit states ch
+      other ->
+        case lss-sum-set-called [idx] 0 (case hash-map-lookup unit states of Some fs -> fs.fn-called; None -> []) of
+          (mc, ch1) ->
+            let s1 = if ch1 then (case hash-map-lookup unit states of Some fs -> hash-map-insert unit (LssFnSum (fs.fn-ret) mc) states; None -> states) else states in
+            lss-sum-bind-pats rest (idx + 1) env unit s1 (ch || ch1)
+
+  lss-sum-bind-pat-scrut :: CorePattern -> LssSumVal -> HashMap Nat LssSumVal -> String -> HashMap String LssFnSum -> Bool -> (HashMap Nat LssSumVal, HashMap String LssFnSum, Bool)
+  lss-sum-bind-pat-scrut pat sv env unit states ch = case pat of
+    CPWild _ _ -> (env, states, ch)
+    CPVar _ _ id _ -> (hash-map-insert id sv env, states, ch)
+    CPAs _ _ id _ inner -> lss-sum-bind-pat-scrut inner sv (hash-map-insert id sv env) unit states ch
+    other -> case lss-sum-mark-called unit sv states ch of
+      (s1, c1) -> (env, s1, c1)
+
+  lss-sum-eval-list :: HashMap String LssDefInfo -> HashMap String LssUnitSummary -> String -> HashMap Nat LssSumVal -> HashMap String LssFnSum -> Bool -> List CoreTerm -> (HashMap String LssFnSum, List LssSumVal, Bool)
+  lss-sum-eval-list defs-info ext-lss unit env states ch xs = case xs of
+    [] -> (states, [], ch)
+    first : rest -> case lss-sum-eval defs-info ext-lss unit env states ch first of
+      (s1, v1, c1) -> case lss-sum-eval-list defs-info ext-lss unit env s1 c1 rest of
+        (s2, vs, c2) -> (s2, v1 : vs, c2)
+
+  lss-sum-eval-alts :: HashMap String LssDefInfo -> HashMap String LssUnitSummary -> String -> HashMap Nat LssSumVal -> LssSumVal -> HashMap String LssFnSum -> Bool -> CoreTerm -> LssSumVal -> (HashMap String LssFnSum, LssSumVal, Bool)
+  lss-sum-eval-alts defs-info ext-lss unit env sv states ch alts acc = case alts of
+    CAlternative _ pat body rest ->
+      case lss-sum-bind-pat-scrut pat sv env unit states ch of
+        (env1, s1, c1) ->
+          let next = case body of
+                CGuard _ _ g inner ->
+                  case lss-sum-eval defs-info ext-lss unit env1 s1 c1 g of
+                    (s2, gv, c2) -> case lss-sum-mark-called unit gv s2 c2 of
+                      (s3, c3) -> lss-sum-eval defs-info ext-lss unit env1 s3 c3 inner
+                other -> lss-sum-eval defs-info ext-lss unit env1 s1 c1 body in
+          case next of
+            (s2, bv, c2) -> lss-sum-eval-alts defs-info ext-lss unit env sv s2 c2 rest (lss-sum-join acc bv)
+    other -> (states, acc, ch)
+
+  lss-sum-eval :: HashMap String LssDefInfo -> HashMap String LssUnitSummary -> String -> HashMap Nat LssSumVal -> HashMap String LssFnSum -> Bool -> CoreTerm -> (HashMap String LssFnSum, LssSumVal, Bool)
+  lss-sum-eval defs-info ext-lss unit env states ch term = case term of
+    CLocal _ _ id _ [] ->
+      let v = case hash-map-lookup id env of Some hit -> hit; None -> lss-sum-bot in
+      (states, v, ch)
+    CInt _ _ _ -> (states, lss-sum-bot, ch)
+    CString _ _ _ -> (states, lss-sum-bot, ch)
+    CChar _ _ _ -> (states, lss-sum-bot, ch)
+    CSymbol _ _ _ -> (states, lss-sum-bot, ch)
+    CUnit _ _ -> (states, lss-sum-bot, ch)
+    CUse _ _ gname "value" [] ->
+      case hash-map-lookup gname defs-info of
+        Some info | not (info.is-external) && info.is-mono-plain ->
+          if info.arity == 0 then
+            (states, (case hash-map-lookup gname states of Some fs -> fs.fn-ret; None -> lss-sum-bot), ch)
+          else if info.eligible-target then
+            (states, LssSumVal True [] [(gname, 0)], ch)
+          else (states, lss-sum-top, ch)
+        other ->
+          if string-starts-with "cinch.prim." gname || string-starts-with "cinch.runtime." gname then (states, lss-sum-bot, ch)
+          else (states, lss-sum-top, ch)
+    CLet _ _ id _ sc rhs body ->
+      case lss-sum-eval defs-info ext-lss unit env states ch rhs of
+        (s1, rv, c1) ->
+          let is-mono = (case (scheme-params sc, scheme-requirements sc) of ([], []) -> True; other -> False) in
+          let env1 = hash-map-insert id (if is-mono then rv else lss-sum-top) env in
+          lss-sum-eval defs-info ext-lss unit env1 s1 c1 body
+    CIf _ _ c y n ->
+      case lss-sum-eval defs-info ext-lss unit env states ch c of
+        (s1, _, c1) -> case lss-sum-eval defs-info ext-lss unit env s1 c1 y of
+          (s2, yv, c2) -> case lss-sum-eval defs-info ext-lss unit env s2 c2 n of
+            (s3, nv, c3) -> (s3, lss-sum-join yv nv, c3)
+    CCase _ _ s alts ->
+      case lss-sum-eval defs-info ext-lss unit env states ch s of
+        (s1, sv, c1) -> lss-sum-eval-alts defs-info ext-lss unit env sv s1 c1 alts lss-sum-bot
+    CProved _ _ _ b -> lss-sum-eval defs-info ext-lss unit env states ch b
+    CRefine _ _ _ b -> lss-sum-eval defs-info ext-lss unit env states ch b
+    CForget _ _ b -> lss-sum-eval defs-info ext-lss unit env states ch b
+    CCast _ _ b -> lss-sum-eval defs-info ext-lss unit env states ch b
+    CRequire _ _ b -> lss-sum-eval defs-info ext-lss unit env states ch b
+    CDischarge _ _ _ _ b -> lss-sum-eval defs-info ext-lss unit env states ch b
+    CPolyIntro _ _ _ b -> lss-sum-eval defs-info ext-lss unit env states ch b
+    CQualIntro _ _ _ b -> lss-sum-eval defs-info ext-lss unit env states ch b
+    CMemoScope _ _ _ b -> lss-sum-eval defs-info ext-lss unit env states ch b
+    CApply _ _ _ _ -> case pe-spine term [] of
+      (CUse _ _ gname "value" gactuals, args) ->
+        case lss-sum-eval-list defs-info ext-lss unit env states ch args of
+          (s1, avals, c1) ->
+            if string-starts-with "cinch.prim." gname || string-starts-with "cinch.runtime." gname then (s1, lss-sum-bot, c1)
+            else case hash-map-lookup gname defs-info of
+              Some info ->
+                let n = list-length args in
+                let ar = info.arity in
+                if info.is-external then
+                  (case hash-map-lookup gname ext-lss of
+                    Some esum | n == ar -> lss-sum-inst-imported unit esum avals s1 c1
+                    other -> case lss-sum-mark-list-called unit avals s1 c1 of (s2, c2) -> (s2, lss-sum-top, c2))
+                else if not (info.is-mono-plain) then
+                  case lss-sum-mark-list-called unit avals s1 c1 of (s2, c2) -> (s2, lss-sum-top, c2)
+                else if n == ar then
+                  lss-sum-inst-callee unit gname avals s1 c1
+                else if n < ar then
+                  case lss-sum-mark-list-called unit avals s1 c1 of
+                    (s2, c2) ->
+                      let is-mono-use = (case gactuals of [] -> True; other -> False) in
+                      if is-mono-use && info.eligible-target then (s2, LssSumVal True [] [(gname, n)], c2)
+                      else (s2, lss-sum-top, c2)
+                else case lss-sum-mark-list-called unit avals s1 c1 of (s2, c2) -> (s2, lss-sum-top, c2)
+              None -> case lss-sum-mark-list-called unit avals s1 c1 of (s2, c2) -> (s2, lss-sum-top, c2)
+      (CUse _ _ cname "constructor" _, args) ->
+        case lss-sum-eval-list defs-info ext-lss unit env states ch args of
+          (s1, avals, c1) -> case lss-sum-mark-list-called unit avals s1 c1 of (s2, c2) -> (s2, lss-sum-top, c2)
+      (head, args) ->
+        case lss-sum-eval defs-info ext-lss unit env states ch head of
+          (s1, hv, c1) -> case lss-sum-mark-called unit hv s1 c1 of
+            (s2, c2) -> case lss-sum-eval-list defs-info ext-lss unit env s2 c2 args of
+              (s3, avals, c3) -> case lss-sum-mark-list-called unit avals s3 c3 of (s4, c4) -> (s4, lss-sum-top, c4)
+    other ->
+      case lss-sum-escape-term env unit states ch term of
+        (s1, c1) -> (s1, lss-sum-top, c1)
+
+  lss-sum-escape-term :: HashMap Nat LssSumVal -> String -> HashMap String LssFnSum -> Bool -> CoreTerm -> (HashMap String LssFnSum, Bool)
+  lss-sum-escape-term env unit states ch term = case term of
+    CLocal _ _ id _ [] ->
+      (case hash-map-lookup id env of
+        Some v -> lss-sum-mark-called unit v states ch
+        None -> (states, ch))
+    CApply _ _ f x -> case lss-sum-escape-term env unit states ch f of (s1, c1) -> lss-sum-escape-term env unit s1 c1 x
+    CApplyEff _ _ _ f x -> case lss-sum-escape-term env unit states ch f of (s1, c1) -> lss-sum-escape-term env unit s1 c1 x
+    CLet _ _ _ _ _ r b -> case lss-sum-escape-term env unit states ch r of (s1, c1) -> lss-sum-escape-term env unit s1 c1 b
+    CLambda _ _ _ b -> lss-sum-escape-term env unit states ch b
+    CIf _ _ c y n -> case lss-sum-escape-term env unit states ch c of (s1, c1) -> case lss-sum-escape-term env unit s1 c1 y of (s2, c2) -> lss-sum-escape-term env unit s2 c2 n
+    CCase _ _ s alts -> case lss-sum-escape-term env unit states ch s of (s1, c1) -> lss-sum-escape-term env unit s1 c1 alts
+    CAlternative _ _ b r -> case lss-sum-escape-term env unit states ch b of (s1, c1) -> lss-sum-escape-term env unit s1 c1 r
+    CGuard _ _ g b -> case lss-sum-escape-term env unit states ch g of (s1, c1) -> lss-sum-escape-term env unit s1 c1 b
+    CTuple _ _ fs -> lss-sum-escape-term env unit states ch fs
+    CPrimitive _ _ _ args -> lss-sum-escape-term env unit states ch args
+    CArgument _ a r -> case lss-sum-escape-term env unit states ch a of (s1, c1) -> lss-sum-escape-term env unit s1 c1 r
+    CProved _ _ _ b -> lss-sum-escape-term env unit states ch b
+    CRefine _ _ _ b -> lss-sum-escape-term env unit states ch b
+    CForget _ _ b -> lss-sum-escape-term env unit states ch b
+    CCast _ _ b -> lss-sum-escape-term env unit states ch b
+    CRequire _ _ b -> lss-sum-escape-term env unit states ch b
+    CDischarge _ _ _ _ b -> lss-sum-escape-term env unit states ch b
+    CWith _ _ _ v b -> case lss-sum-escape-term env unit states ch v of (s1, c1) -> lss-sum-escape-term env unit s1 c1 b
+    CHandle _ _ _ _ b h -> case lss-sum-escape-term env unit states ch b of (s1, c1) -> lss-sum-escape-term env unit s1 c1 h
+    CHandler _ _ r ops -> case lss-sum-escape-term env unit states ch r of (s1, c1) -> lss-sum-escape-term env unit s1 c1 ops
+    CHandlerOperation _ _ _ _ cl r -> case lss-sum-escape-term env unit states ch cl of (s1, c1) -> lss-sum-escape-term env unit s1 c1 r
+    CRecursiveFunctions _ _ ms b -> case lss-sum-escape-term env unit states ch ms of (s1, c1) -> lss-sum-escape-term env unit s1 c1 b
+    CRecursiveValues _ _ _ ms b -> case lss-sum-escape-term env unit states ch ms of (s1, c1) -> lss-sum-escape-term env unit s1 c1 b
+    CRecursiveBinding _ _ v r -> case lss-sum-escape-term env unit states ch v of (s1, c1) -> lss-sum-escape-term env unit s1 c1 r
+    CPolyIntro _ _ _ b -> lss-sum-escape-term env unit states ch b
+    CPolyElim _ _ b _ -> lss-sum-escape-term env unit states ch b
+    CQualIntro _ _ _ b -> lss-sum-escape-term env unit states ch b
+    CQualElim _ _ b _ -> lss-sum-escape-term env unit states ch b
+    CScope _ _ _ _ b -> lss-sum-escape-term env unit states ch b
+    CMemoScope _ _ _ b -> lss-sum-escape-term env unit states ch b
+    CSpawn _ _ _ b -> lss-sum-escape-term env unit states ch b
+    CJoin _ _ _ b -> lss-sum-escape-term env unit states ch b
+    CErasedApply _ _ _ f w -> case lss-sum-escape-term env unit states ch f of (s1, c1) -> lss-sum-escape-term env unit s1 c1 w
+    other -> (states, ch)
+
+  lss-sum-init-states :: HashMap String LssDefInfo -> List CoreDefinition -> HashMap String LssFnSum -> HashMap String LssFnSum
+  lss-sum-init-states defs-info defs acc = case defs of
+    [] -> acc
+    d : rest ->
+      let next = case hash-map-lookup (d.name) defs-info of
+            Some info | not (info.is-external) && info.is-mono-plain ->
+              hash-map-insert (d.name) (LssFnSum lss-sum-bot (lss-sum-repeat-false (info.arity))) acc
+            other -> acc in
+      lss-sum-init-states defs-info rest next
+
+  lss-sum-eval-defs :: HashMap String LssDefInfo -> HashMap String LssUnitSummary -> List CoreDefinition -> HashMap String LssFnSum -> Bool -> (HashMap String LssFnSum, Bool)
+  lss-sum-eval-defs defs-info ext-lss defs states ch = case defs of
+    [] -> (states, ch)
+    d : rest ->
+      let (s2, c2) = case (hash-map-lookup (d.name) defs-info, d.clauses) of
+            (Some info, [CoreClause _ pats body]) | not (info.is-external) && info.is-mono-plain ->
+              case lss-sum-bind-pats pats 0 hash-map-empty (d.name) states ch of
+                (env, s0, c0) ->
+                  case lss-sum-eval defs-info ext-lss (d.name) env s0 c0 body of
+                    (s1, rv, c1) ->
+                      (case hash-map-lookup (d.name) s1 of
+                        Some fst ->
+                          let joined = lss-sum-join (fst.fn-ret) rv in
+                          if lss-sum-val-eq (fst.fn-ret) joined then (s1, c1)
+                          else (hash-map-insert (d.name) (LssFnSum joined (fst.fn-called)) s1, True)
+                        None -> (s1, c1))
+            other -> (states, ch) in
+      lss-sum-eval-defs defs-info ext-lss rest s2 c2
+
+  lss-sum-fixpoint :: HashMap String LssDefInfo -> HashMap String LssUnitSummary -> List CoreDefinition -> HashMap String LssFnSum -> Nat -> HashMap String LssFnSum
+  lss-sum-fixpoint defs-info ext-lss defs states fuel =
+    if fuel == 0 then states
+    else case lss-sum-eval-defs defs-info ext-lss defs states False of
+      (s1, True) -> lss-sum-fixpoint defs-info ext-lss defs s1 (fuel - 1)
+      (s1, False) -> s1
+
+  lss-sum-insert-tgt :: LssTarget -> List LssTarget -> List LssTarget
+  lss-sum-insert-tgt t xs = case xs of
+    [] -> [t]
+    first : rest ->
+      let cmp = string-compare (t.fn-symbol) (first.fn-symbol) in
+      if cmp == 0 then
+        (if t.env-len == first.env-len then xs
+        else if t.env-len < first.env-len then t : xs
+        else first : lss-sum-insert-tgt t rest)
+      else if cmp < 0 then t : xs
+      else first : lss-sum-insert-tgt t rest
+
+  lss-sum-export-targets :: HashMap String LssDefInfo -> HashMap String String -> List (String, Nat) -> List LssTarget -> Option (List LssTarget)
+  lss-sum-export-targets defs-info root-map pairs acc = case pairs of
+    [] -> Some acc
+    (tfn, elen) : rest ->
+      if elen /= 0 then None
+      else case (hash-map-lookup tfn root-map, hash-map-lookup tfn defs-info) of
+        (Some tpub, Some info) | info.eligible-target && info.arity > 0 ->
+          lss-sum-export-targets defs-info root-map rest (lss-sum-insert-tgt (LssTarget tpub 0 (info.arity)) acc)
+        other -> None
+
+  lss-sum-root-map :: List (String, List Nat, String) -> HashMap String String -> HashMap String String
+  lss-sum-root-map roots acc = case roots of
+    [] -> acc
+    (iname, [], pub) : rest -> lss-sum-root-map rest (hash-map-insert iname pub acc)
+    _ : rest -> lss-sum-root-map rest acc
+
+  lss-sum-has-uncalled-obj :: HashMap String Bool -> List UType -> List Bool -> Bool
+  lss-sum-has-uncalled-obj non-words ptys called = case (ptys, called) of
+    (pty : prest, c : crest) ->
+      (not c && not (pe-is-scalar-gvn-ty pty) && not (pe-in-string-set (case pe-type-head-name (pe-base pty) of Some tn -> tn; None -> "") non-words))
+        || lss-sum-has-uncalled-obj non-words prest crest
+    other -> False
+
+  lss-sum-collect-exports :: HashMap String LssDefInfo -> HashMap String Bool -> HashMap String String -> HashMap String LssFnSum -> List (String, List Nat, String) -> HashMap String LssUnitSummary -> HashMap String LssUnitSummary
+  lss-sum-collect-exports defs-info non-words root-map states roots acc = case roots of
+    [] -> acc
+    (iname, [], pub) : rest ->
+      let next = case (hash-map-lookup iname defs-info, hash-map-lookup iname states) of
+            (Some info, Some fst) | info.eligible-target ->
+              let rv = fst.fn-ret in
+              let (rc, rps, rts) = if not (rv.sum-closed) then (False, [], [])
+                    else (case lss-sum-export-targets defs-info root-map (rv.sum-pairs) [] of
+                      Some ets -> (True, rv.sum-params, ets)
+                      None -> (False, [], [])) in
+              let has-ret = rc && (not (lss-list-null rps) || not (lss-list-null rts)) in
+              let has-uncalled = lss-sum-has-uncalled-obj non-words (info.param-tys) (fst.fn-called) in
+              if has-ret || has-uncalled then hash-map-insert pub (LssUnitSummary rc rps rts (fst.fn-called)) acc else acc
+            other -> acc in
+      lss-sum-collect-exports defs-info non-words root-map states rest next
+    _ : rest -> lss-sum-collect-exports defs-info non-words root-map states rest acc
+
+  lss-compute-export-summaries :: List CoreData -> List (String, List Nat, String) -> Option RuntimeObject -> List CoreDefinition -> HashMap String LssUnitSummary
+  lss-compute-export-summaries datas roots provider defs =
+    let non-words = pe-index-non-word-datas datas hash-map-empty in
+    let local-info = lss-index-defs-info non-words hash-map-empty hash-map-empty defs hash-map-empty in
+    let defs-info = lss-ext-defs-info provider local-info in
+    let ext-lss = lss-provider-lss provider in
+    let root-map = lss-sum-root-map roots hash-map-empty in
+    let init-st = lss-sum-init-states defs-info defs hash-map-empty in
+    let settled = lss-sum-fixpoint defs-info ext-lss defs init-st 8 in
+    lss-sum-collect-exports defs-info non-words root-map settled roots hash-map-empty
