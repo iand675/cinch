@@ -1,7 +1,8 @@
--- Data.ArrayList: pure copy-on-write dynamic array with O(1) seamless slices
+-- | Pure copy-on-write contiguous dynamic array with O(1) seamless slices
 -- and zero-copy scoped mutation (`arraylist-with-mut`).
 --
--- Layout:
+-- ## Layout
+--
 --   `MkArrayList store offset len cap`
 --   - `store`: word-format `KIND_ARRAY` slot block (`slotsNew` / `slots*`).
 --   - `offset`: starting slot of the active view (`0` for owned growable
@@ -11,24 +12,30 @@
 --     (`offset == 0`, `cap == slotsLen store`); `0` when empty or a
 --     seamless zero-copy slice viewing `store[offset .. offset + len)`.
 --
--- Mechanical sympathy & costs:
---   - When uniquely owned (`rc == RC_FRESH`):
---     * `arraylist-push` / `arraylist-pop`: amortized O(1); 2x growth MOVES
---       elements without touching element refcounts.
---     * `arraylist-set` / `arraylist-swap`: O(1), 0 allocations (4-instruction
---       inline `slots-ensure-unique` fast path).
---     * `arraylist-update-at`: O(1), 0 allocations, moves element out via hole
---       so nested containers (`ArrayList (ArrayList a)`) keep `rc == 1` and
---       mutate in place.
---     * `arraylist-reverse` / `arraylist-filter` / `arraylist-map-in-place` /
---       `arraylist-sort`: in-place, 0 extra buffers.
---     * `arraylist-with-mut`: zero-copy thaw into `Data.Mutable.Vec r a`,
---       zero RC checks inside the `{Mut r}` block, zero-copy freeze on exit.
---   - Slicing (`arraylist-slice`, `arraylist-take`, `arraylist-drop`,
---     `arraylist-tail`, `arraylist-init`, `arraylist-split-at`): always O(1)
---     with zero element copying.
---   - When shared (`rc > 1`): mutating operations copy-on-write cleanly,
---     leaving all snapshots completely untouched.
+-- ## Asymptotic Complexity
+--
+-- Let `n` be the length of the `ArrayList` (`m` for a second argument).
+--
+-- | Operation | Unique (`rc == 1`, in-place COW) | Shared (`rc > 1`, persistent) | Notes |
+-- | --- | --- | --- | --- |
+-- | `arraylist-length`, `arraylist-capacity`, `arraylist-is-empty` | O(1) | O(1) | Direct header field read |
+-- | `arraylist-get`, `arraylist-first`, `arraylist-last` | O(1) | O(1) | Single contiguous array deref |
+-- | `arraylist-set`, `arraylist-swap` | O(1), 0 allocs | O(n) copy | 4-instruction inline RC fast path |
+-- | `arraylist-update-at` | O(1), 0 allocs | O(n) copy | Hole-move keeps inner `rc == 1` |
+-- | `arraylist-push`, `arraylist-pop` | Amortized O(1) | O(n) copy | Unique 2x growth moves with 0 RC traffic |
+-- | `arraylist-reserve` | O(1) if `cap >= need`, else O(n) move | O(n) copy | Pre-sizes backing buffer |
+-- | `arraylist-slice`, `arraylist-take`, `arraylist-drop`, `arraylist-tail`, `arraylist-init`, `arraylist-split-at` | O(1), 0 element copy | O(1), 0 element copy | Seamless slice view (`cap == 0`) |
+-- | `arraylist-insert`, `arraylist-remove` | O(n) shift in place | O(n) copy | Preserves element order |
+-- | `arraylist-swap-remove` | O(1) | O(n) copy | Unordered removal at index |
+-- | `arraylist-append` (`<>`) | O(m) amortized (O(n + m) on grow) | O(n + m) | Reuses left buffer if unique |
+-- | `arraylist-reverse`, `arraylist-filter`, `arraylist-map-in-place` | O(n) time, O(1) extra space | O(n) time, O(n) space | Mutates unique buffer in place |
+-- | `arraylist-sort`, `arraylist-sort-by` | O(n log n) time, O(1) extra space | O(n log n) time, O(n) space | In-place introsort via `Vec` |
+-- | `arraylist-foldl`, `arraylist-foldr`, `arraylist-map`, `arraylist-zip-with` | O(n) | O(n) | Contiguous cache-linear scan |
+-- | `arraylist-with-mut`, `arraylist-with-mut-result` | O(1) thaw + O(1) freeze | O(n) entry copy + O(1) freeze | Zero RC checks inside `{Mut r}` |
+--
+-- Prefer `Data.ArrayList` for linear / uniquely-owned workloads, tight numeric
+-- loops, sorting, and O(1) slicing. Prefer `Data.Vector` when persistent
+-- snapshots, O(1) front/back deque updates, or O(log32 n) concat/split are needed.
 module Data.ArrayList where
 
   import Data.Machine

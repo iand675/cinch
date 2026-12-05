@@ -1,15 +1,19 @@
--- Data.Vector.Kernel: pure radix, relative-indexing, double-ended buffer, and
--- RRB balance kernel shared by `Data.Vector` and its formal verification tests.
+-- | Pure O(1) `#[inline(always)]` `#[no-alloc]` radix, relative-indexing,
+-- double-ended buffer, and RRB balance kernel shared by `Data.Vector` and its
+-- `by bv_decide` formal verification suite.
 --
--- Branching factor B = 32 (5 bits per level):
+-- ## Branching & Memory Layout
+--
+-- Branching factor `B = 32` (5 bits per level):
 --   - A 32-word `KIND_ARRAY` block is 280 bytes, fitting cleanly inside
 --     `small.rs`'s `MAX_SMALL = 512` lock-free thread-local slab pages.
---   - Depth 1 (SmallLeaf): up to 32 elements (1 deref, contiguous).
+--   - Depth 1 (`SmallLeaf`): up to 32 elements (1 deref, contiguous).
 --   - Depth 2: up to 1,024 elements.
 --   - Depth 3: up to 32,768 elements.
 --   - Depth 4: up to 1,048,576 elements.
 --
--- Double-ended lazy nullable buffers (`OptBuf a`, `NoBuf` = NULL `0`):
+-- ## Double-Ended Lazy Nullable Buffers (`OptBuf a`, `NoBuf` = NULL `0`)
+--
 --   - Back buffer (`tail`, `0 <= tlen <= 32`): left-aligned at `[0 .. tlen)`.
 --   - Front buffer (`head`, `0 <= hlen <= 32`): right-aligned at `[32 - hlen .. 32)`.
 --     Prepend writes `31 - hlen` in O(1); pop-front reads `32 - hlen` in O(1);

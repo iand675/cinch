@@ -14,16 +14,41 @@ Cinch's standard library lives under `seed/prelude/` (331 `.cinch` modules acros
 
 ---
 
-## 2. Arrays and mutable containers
+## 2. Arrays, copy-on-write sequences, and mutable containers
+
+### Choosing a sequence type (asymptotic complexity)
+
+Cinch provides two first-class pure copy-on-write (COW) sequence types alongside linked `List`, fixed `Array`, and region-scoped mutable containers. Both COW types use Perceus reference counting (`cinch_slots_ensure_unique`'s 4-instruction inline uniqueness fast path and counted-hole `slots-take`) to mutate in place when uniquely owned (`rc == 1`) and copy cleanly when shared (`rc > 1`):
+
+| Operation | `Data.List` | `Data.Array` | `Data.ArrayList` (Unique / Shared) | `Data.Vector` (Unique / Shared) | `Data.Mutable.Vec` (`{Mut r}`) |
+| --- | --- | --- | --- | --- | --- |
+| `length` | $O(n)$ | $O(1)$ | $O(1)$ / $O(1)$ | $O(1)$ / $O(1)$ | $O(1)$ |
+| Index (`get`) | $O(i)$ | $O(1)$ | $O(1)$ / $O(1)$ | $O(1)$ ends & $\le 32$; $O(\log_{32} n)$ | $O(1)$ |
+| Point update (`set` / `update-at`) | $O(i)$ | $O(1)$ / $O(n)$ | $O(1)$ / $O(n)$ | $O(1)$ ends; $O(\log_{32} n)$ in-place / path-copy | $O(1)$ |
+| Back `push` / `pop` | $O(n)$ | $O(n)$ | Amort. $O(1)$ / $O(n)$ | Amort. $O(1)$ / Amort. $O(1)$ + $O(\log_{32} n)$ flush | Amort. $O(1)$ |
+| Front `prepend` / `pop-front` | $O(1)$ | $O(n)$ | $O(n)$ | Amort. $O(1)$ / Amort. $O(1)$ + $O(\log_{32} n)$ flush | $O(n)$ |
+| `slice` / `take` / `drop` / `split-at` | $O(k)$ | $O(k)$ | $O(1)$ zero-copy slice | $O(\log_{32} n)$ | $O(k)$ |
+| `append` (`<>`) | $O(n)$ | $O(n + m)$ | $O(m)$ amort. / $O(n + m)$ | $O(\log_{32} \min(n, m))$ (RRB) | $O(m)$ amort. |
+| `foldl` / `foldr` | $O(n)$ (pointer chase) | $O(n)$ contiguous | $O(n)$ contiguous | $O(n)$ chunked 32-elem leaves | $O(n)$ contiguous |
+| `map-in-place` / `reverse` | $O(n)$ alloc | $O(n)$ alloc | $O(n)$, $O(1)$ extra / $O(n)$ | $O(n)$, $O(1)$ extra / $O(n)$ | $O(n)$, $O(1)$ extra |
+| `sort` | $O(n \log n)$ | — | $O(n \log n)$ in-place / $O(n)$ copy | — | $O(n \log n)$ in-place |
+| Scoped batch mutation (`with-mut`) | — | — | $O(1)$ thaw+freeze / $O(n)$ entry | — | Native `{Mut r}` |
+
+- **`Data.ArrayList`:** contiguous COW dynamic array (`store`, `offset`, `len`, `cap`) with $O(1)$ zero-copy slicing, zero-RC-traffic move-growth when unique, hole-based `arraylist-update-at` for nested containers, and zero-copy Rank-2 `arraylist-with-mut` thawing into `Data.Mutable.Vec r a`. Best for linear / uniquely owned workloads, tight numeric loops, sorting, and $O(1)$ slicing.
+- **`Data.Vector` + `Data.Vector.Kernel`:** RC-native Root-is-Leaf 32-way persistent RRB-Vector with amortized $O(1)$ double-ended nullable buffers:
+  - `Empty` is an immortal 0-field singleton (`0` bytes allocated).
+  - `SmallLeaf` (`1 <= len <= 32`) is a single flat slab leaf (`4 -> 8 -> 16 -> 32`, 1 deref).
+  - `Tree` (`len > 32`) is a 64-byte root with `#[repr(niche)]` `OptBuf a` (`NoBuf` = literal NULL `i64 0` until an end is used, freed back to NULL on drain), right-aligned `head` (`[32 - hlen .. 32)` for shift-free `push-front`/`pop-front` and zero-copy leaf flushes), left-aligned `tail`, and 280B 32-way nodes served by `small.rs`'s lock-free `MAX_SMALL = 512` slab pages. Radix, balance, and double-ended partition invariants in `Data.Vector.Kernel` are proved via `by bv_decide`.
+  - Best for persistent snapshots, double-ended queues, structural sharing, and $O(\log_{32} n)$ concat/split.
 
 ### Immutable arrays, tensors, and columnar tables
-- **`Data.Array` / `Data.Array.Packed`:** native contiguous arrays backed by runtime array blocks, supporting bounds-checked indexing, slicing, binary search (`Data.Array.Search`), edits (`Data.Array.Edit`), and copy-on-write growable builders (`ArrayList`).
+- **`Data.Array` / `Data.Array.Packed`:** native contiguous arrays backed by runtime array blocks, supporting bounds-checked indexing, COW `array-set` ($O(1)$ unique, $O(n)$ shared), hole-based `array-update-at` (`Data.Array.Edit`), binary search (`Data.Array.Search`), and range edits.
 - **`Data.Tensor` / `Data.Array.Compute`:** multi-dimensional tensors and zero-copy shape-indexed views (`View1`, `View2`, `View3`) powering parallel CPU and Metal GPU pipelines (see [`effects-and-concurrency.md`](effects-and-concurrency.md)).
 - **`Data.Columnar`:** structure-of-arrays (SoA) columnar storage for cache-friendly bulk processing.
 
-### Scoped mutable containers (`Data.Mutable.*`)
-Mutable data structures are built over a small trusted region-scoped slot core (`Data.Mutable.Var`, `Data.Mutable.Array`) so mutation is lexically scoped, cannot escape its region, and respects reference-counting mark-on-publish invariants:
-- Sequence & buffer structures: `Data.Mutable.Vec`, `Data.Mutable.Deque`, `Data.Mutable.Ring`, `Data.Mutable.LinkedList`, `Data.Mutable.BitSet`.
+### Scoped mutable containers (`Data.Mutable.*`) and Rank-2 `run-mut`
+Mutable data structures are built over a small trusted region-scoped slot core (`Data.Mutable.Var`, `Data.Mutable.Array`) so mutation is lexically scoped, cannot escape its region, and respects reference-counting mark-on-publish invariants. `Data.Mutable.run-mut :: forall a. (forall (r :: Region). Unit ->{Mut r} a) -> a` encapsulates local `{Mut r}` mutation into a pure value in $O(1)$ without leaking region handles, and `Data.Mutable.Bytes` (`bytes-with-mut`) / `Data.ArrayList` (`arraylist-with-mut`) expose zero-copy COW thaw/freeze on top of `run-mut`:
+- Sequence & buffer structures: `Data.Mutable.Vec`, `Data.Mutable.Bytes`, `Data.Mutable.Deque`, `Data.Mutable.Ring`, `Data.Mutable.LinkedList`, `Data.Mutable.BitSet`.
 - Associative & priority structures: `Data.Mutable.Map`, `Data.Mutable.HashTable`, `Data.Mutable.HashSet`, `Data.Mutable.IndexMap`, `Data.Mutable.BTree`, `Data.Mutable.BTreeSet`, `Data.Mutable.Heap`, `Data.Mutable.HeapView`, `Data.Mutable.LruCache`, `Data.Mutable.UnionFind`.
 
 ---

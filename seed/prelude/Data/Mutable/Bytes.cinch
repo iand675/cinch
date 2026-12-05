@@ -1,15 +1,17 @@
--- Data.Mutable.Bytes: region-indexed mutable byte buffers with zero-copy
--- copy-on-write thaw/freeze (`bytes-with-mut`).
+-- | Region-indexed mutable byte buffers with zero-copy copy-on-write
+-- thaw/freeze (`bytes-with-mut`).
 --
--- `bytes-with-mut` consumes a `Bytes` buffer and runs a Rank-2 `{Mut r}`
--- callback over a region-indexed `MutBytes r` handle:
---   - When `b` is uniquely owned (`RC_FRESH`) and mutable (`KIND_BYTES`),
---     `bytes-ensure-unique` returns `b` in O(1) with ZERO allocation and
---     ZERO copy; the callback mutates bytes directly in place and returns
---     the same block with zero freeze copy.
---   - When `b` is shared, static read-only, or a view, `bytes-ensure-unique`
---     copies once on entry, mutates the fresh buffer in place, and freezes
---     with zero copy on exit.
+-- ## Asymptotic Complexity
+--
+-- Let `n` be the byte length of the buffer (`k` for range operations).
+--
+-- | Operation | Unique (`rc == 1`, heap `Bytes`) | Shared / static / view | Notes |
+-- | --- | --- | --- | --- |
+-- | `bytes-with-mut`, `bytes-with-mut-result` | O(1) thaw + O(1) freeze | O(n) entry copy + O(1) freeze | Pure Rank-2 `{Mut r}` scope |
+-- | `mut-bytes-new` | O(n) zero-filled alloc | — | Fresh mutable buffer in `r` |
+-- | `mut-bytes-len`, `mut-bytes-get`, `mut-bytes-set` | O(1) | — | Direct bounds-checked byte access |
+-- | `mut-bytes-fill` | O(n) | — | In-place byte fill |
+-- | `mut-bytes-copy` | O(k) | — | Bulk range copy |
 module Data.Mutable.Bytes where
 
   import Data.Bytes

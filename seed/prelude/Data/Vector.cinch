@@ -1,10 +1,11 @@
--- Data.Vector: RC-native Root-is-Leaf 32-way Persistent RRB-Vector with
--- amortized O(1) double-ended nullable buffers.
+-- | RC-native Root-is-Leaf 32-way Persistent RRB-Vector with amortized O(1)
+-- double-ended nullable buffers.
 --
--- Representation:
+-- ## Representation
+--
 --   - `Empty`: immortal 0-field singleton (`0` bytes allocated).
 --   - `SmallLeaf elems len` (`1 <= len <= 32`):
---     Small vectors live in a single flat growable leaf (capacity 4 -> 8 -> 16 -> 32
+--     Small vectors live in a single flat growable leaf (capacity `4 -> 8 -> 16 -> 32`
 --     in `small.rs`'s lock-free slab pages). Zero tree overhead, 1 deref, contiguous
 --     cache layout identical to a flat dynamic array.
 --   - `Tree len shift head head-len root tail tail-len` (`len > 32`):
@@ -20,13 +21,35 @@
 --         `tail-len == 0`, zero allocation until needed; when present, left-aligned
 --         at `[0 .. tail-len)` for O(1) `push`/`pop` and zero-copy leaf flush).
 --
--- Automatic copy-on-write via Perceus RC + `slots-ensure-unique` + `slots-take`:
+-- ## Asymptotic Complexity
+--
+-- Let `n` be the number of elements and `log32 n = ceil(log_32 n)` (at most 4
+-- levels up to 1M elements, 7 levels up to 34B elements). For `n <= 32`,
+-- `SmallLeaf` keeps every indexed operation O(1) with a single dereference.
+--
+-- | Operation | Unique (`rc == 1`, in-place COW) | Shared (`rc > 1`, persistent) | Notes |
+-- | --- | --- | --- | --- |
+-- | `vector-length`, `vector-is-empty` | O(1) | O(1) | Reads root `len` word |
+-- | `vector-first`, `vector-last` | O(1) in buffer; O(log32 n) if NULL | O(1) in buffer; O(log32 n) if NULL | End buffers stay NULL until used |
+-- | `vector-get` | O(1) in ends / SmallLeaf; O(log32 n) | O(1) in ends / SmallLeaf; O(log32 n) | Dense bit-shift fast path |
+-- | `vector-set`, `vector-update-at` | O(1) ends / O(log32 n), 0 allocs | O(log32 n) path copy (~280B/level) | `update-at` keeps inner `rc == 1` |
+-- | `vector-push`, `vector-pop` | Amortized O(1) | Amortized O(1) + O(log32 n) flush | Draining tail frees back to NULL |
+-- | `vector-prepend`, `vector-push-front`, `vector-pop-front`, `vector-uncons` | Amortized O(1) | Amortized O(1) + O(log32 n) flush | Right-aligned head; zero-copy flush |
+-- | `vector-append` (`<>`) | O(log32(min(n, m))) | O(log32(min(n, m))) | RRB balanced branch merge |
+-- | `vector-take`, `vector-drop`, `vector-slice`, `vector-split-at` | O(log32 n) | O(log32 n) | Demotes to `SmallLeaf` when `<= 32` |
+-- | `vector-foldl`, `vector-foldr` | O(n) | O(n) | Chunked 32-element leaf loops |
+-- | `vector-map` | O(n) time, O(n) space | O(n) time, O(n) space | Preserves trie structure & NULL ends |
+-- | `vector-map-in-place` | O(n) time, O(1) extra space | O(n) time, O(n) space | Mutates unique leaves in place |
+-- | `vector-filter`, `vector-reverse`, `vector-to-array`, `vector-from-list` | O(n) | O(n) | `reverse` on `SmallLeaf` is O(n) in-place |
+--
+-- ## Copy-on-Write Behavior
+--
 --   - When the root-to-leaf spine is uniquely owned (`rc == RC_FRESH`), `vector-set`,
 --     `vector-update-at`, `vector-push`, `vector-pop`, `vector-push-front`,
 --     `vector-pop-front`, and `vector-map-in-place` mutate in place with zero
 --     allocations and zero sibling RC traffic.
 --   - When aliased/shared (`rc > 1`), Perceus automatically propagates sharedness down
---     the visited spine and path-copies only O(log_32 N) nodes (~280B each).
+--     the visited spine and path-copies only O(log32 n) nodes (~280B each).
 module Data.Vector where
 
   import Data.Machine
