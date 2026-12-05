@@ -641,7 +641,7 @@ fn emit_module(
         "declare i64 @cinch_int_from_decimal(ptr, i64) nounwind",
         "declare i64 @cinch_array_from_list(i64, i64)",
         "declare i64 @cinch_array_replicate(i64, i64, i64)",
-        "declare noundef range(i64 0, 9223372036854775807) i64 @cinch_array_len(i64) nounwind",
+        "declare noundef range(i64 0, 9223372036854775807) i64 @cinch_array_len(i64) nounwind willreturn memory(read)",
         "declare i64 @cinch_array_has(i64, i64) nounwind willreturn memory(read)",
         "declare i64 @cinch_array_get(i64, i64)",
         "declare i64 @cinch_array_set(i64, i64, i64)",
@@ -9207,7 +9207,7 @@ fn rc_helpers(frame: bool, concurrent: bool, has_view_proxies: bool, units: &str
             b.reclaim = true;
             rc_inline(&mut b, drop, "%w", class, frame, concurrent);
             b.line("ret void");
-            out.push_str(&format!("define internal void @{}(i64 %w) {{\n{}}}\n", name, b.code));
+            out.push_str(&format!("define internal void @{}(i64 %w) alwaysinline {{\n{}}}\n", name, b.code));
         }
     }
     // A drop specialisation's test (`Core::Release`): a nonzero word whose
@@ -9237,7 +9237,7 @@ fn rc_helpers(frame: bool, concurrent: bool, has_view_proxies: bool, units: &str
     }
     b.start(&lno);
     b.line("ret i1 false");
-    out.push_str(&format!("define internal i1 @{RC_UNIQUE}(i64 %w) {{\n{}}}\n", b.code));
+    out.push_str(&format!("define internal i1 @{RC_UNIQUE}(i64 %w) alwaysinline {{\n{}}}\n", b.code));
     out
 }
 

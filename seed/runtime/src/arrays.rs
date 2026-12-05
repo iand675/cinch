@@ -42,6 +42,14 @@ unsafe fn keep(word: i64, format: i64) -> i64 {
 }
 
 pub(crate) unsafe fn array(len: i64, format: i64) -> i64 {
+    unsafe { array_alloc(len, format, true) }
+}
+
+unsafe fn array_uninit(len: i64, format: i64) -> i64 {
+    unsafe { array_alloc(len, format, false) }
+}
+
+unsafe fn array_alloc(len: i64, format: i64, zeroed: bool) -> i64 {
     if len < 0
         || !(0..=2).contains(&format)
             && !(format & 0x100 != 0 && matches!(width(format), 1 | 2 | 4 | 8))
@@ -53,7 +61,7 @@ pub(crate) unsafe fn array(len: i64, format: i64) -> i64 {
         .and_then(|n| n.checked_add(16))
         .unwrap_or_else(|| crate::heap::request_too_large(usize::MAX));
     let p =
-        unsafe { block::allocate(bytes, block::KIND_ARRAY, block::RC_FRESH, true) }.cast::<i64>();
+        unsafe { block::allocate(bytes, block::KIND_ARRAY, block::RC_FRESH, zeroed) }.cast::<i64>();
     unsafe {
         p.write(format);
         p.add(1).write(len);
@@ -184,54 +192,112 @@ pub unsafe extern "C" fn cinch_array_has(a: i64, i: i64) -> i64 {
     i64::from(i >= 0 && i < unsafe { cinch_array_len(a) })
 }
 
+/// Read one element directly from a validated array payload pointer `base`
+/// (pointing to `[format, len, data...]`) with known format `f`.
+#[inline(always)]
+unsafe fn read_raw(base: *const i64, f: i64, i: usize) -> i64 {
+    let w = width(f);
+    let p = unsafe { base.add(2).cast::<u8>().add(i * w) };
+    let v = match w {
+        1 => unsafe { p.read() as u64 },
+        2 => unsafe { p.cast::<u16>().read_unaligned() as u64 },
+        4 => unsafe { p.cast::<u32>().read_unaligned() as u64 },
+        8 => unsafe { p.cast::<u64>().read_unaligned() },
+        _ => corrupt(),
+    };
+    if f > 2 && f & 0x80 != 0 {
+        let shift = 64 - w * 8;
+        ((v << shift) as i64) >> shift
+    } else {
+        v as i64
+    }
+}
+
+/// Write one element directly into a validated array payload pointer `base`
+/// with known format `f`.
+#[inline(always)]
+unsafe fn write_raw(base: *mut i64, f: i64, i: usize, value: i64) {
+    let w = width(f);
+    let p = unsafe { base.add(2).cast::<u8>().add(i * w) };
+    match w {
+        1 => unsafe { p.write(value as u8) },
+        2 => unsafe { p.cast::<u16>().write_unaligned(value as u16) },
+        4 => unsafe { p.cast::<u32>().write_unaligned(value as u32) },
+        8 => unsafe { p.cast::<i64>().write_unaligned(value) },
+        _ => corrupt(),
+    }
+}
+
+/// Bulk-copy `count` elements from `src_base[src_start..]` to `dst_base[dst_start..]`
+/// for arrays sharing format `f`, duping copied words when `counted(f)`.
+#[inline]
+unsafe fn copy_elements_same_format(
+    dst_base: *mut i64,
+    dst_start: usize,
+    src_base: *const i64,
+    src_start: usize,
+    count: usize,
+    f: i64,
+) {
+    if count == 0 {
+        return;
+    }
+    let w = width(f);
+    let dst = unsafe { dst_base.add(2).cast::<u8>().add(dst_start * w) };
+    let src = unsafe { src_base.add(2).cast::<u8>().add(src_start * w) };
+    unsafe { std::ptr::copy_nonoverlapping(src, dst, count * w) };
+    if counted(f) {
+        let words = unsafe { dst_base.add(2 + dst_start) };
+        for i in 0..count {
+            unsafe { rc::cinch_dup(words.add(i).read()) };
+        }
+    }
+}
+
 /// An owned element, after a separate successful bounds check.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_array_get(a: i64, i: i64) -> i64 {
-    if unsafe { cinch_array_has(a, i) } == 0 {
+    let base = unsafe { payload(a, block::KIND_ARRAY) };
+    let n = unsafe { base.add(1).read() };
+    if i < 0 || i >= n {
         corrupt();
     }
-    unsafe { keep(read(a, i), format(a)) }
+    let f = unsafe { base.read() };
+    unsafe { keep(read_raw(base, f, i as usize), f) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_array_slice(a: i64, start: i64, n: i64) -> i64 {
-    if start < 0
-        || n < 0
-        || start
-            .checked_add(n)
-            .is_none_or(|end| end > unsafe { cinch_array_len(a) })
-    {
+    let src_base = unsafe { payload(a, block::KIND_ARRAY) };
+    let len = unsafe { src_base.add(1).read() };
+    if start < 0 || n < 0 || start.checked_add(n).is_none_or(|end| end > len) {
         return 0;
     }
-    let f = unsafe { format(a) };
-    let out = unsafe { array(n, f) };
-    for i in 0..n {
-        unsafe { write(out, i, keep(read(a, start + i), f)) };
+    let f = unsafe { src_base.read() };
+    let out = unsafe { array_uninit(n, f) };
+    let dst_base = out as usize as *mut i64;
+    unsafe {
+        copy_elements_same_format(dst_base, 0, src_base, start as usize, n as usize, f);
     }
     out
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_array_set(a: i64, i: i64, value: i64) -> i64 {
-    if unsafe { cinch_array_has(a, i) } == 0 {
+    let src_base = unsafe { payload(a, block::KIND_ARRAY) };
+    let n = unsafe { src_base.add(1).read() };
+    if i < 0 || i >= n {
         return 0;
     }
-    let f = unsafe { format(a) };
-    let n = unsafe { cinch_array_len(a) };
-    let out = unsafe { array(n, f) };
-    if !counted(f) {
-        let bytes = n as usize * width(f);
-        if bytes > 0 {
-            let src = unsafe { payload(a, block::KIND_ARRAY).add(2).cast::<u8>() };
-            let dst = unsafe { payload(out, block::KIND_ARRAY).add(2).cast::<u8>() };
-            unsafe { std::ptr::copy_nonoverlapping(src, dst, bytes) };
-        }
-        unsafe { write(out, i, value) };
-        return out;
-    }
-    for j in 0..n {
-        let v = if i == j { value } else { unsafe { read(a, j) } };
-        unsafe { write(out, j, keep(v, f)) };
+    let f = unsafe { src_base.read() };
+    let out = unsafe { array_uninit(n, f) };
+    let dst_base = out as usize as *mut i64;
+    let idx = i as usize;
+    let total = n as usize;
+    unsafe {
+        copy_elements_same_format(dst_base, 0, src_base, 0, idx, f);
+        write_raw(dst_base, f, idx, keep(value, f));
+        copy_elements_same_format(dst_base, idx + 1, src_base, idx + 1, total - idx - 1, f);
     }
     out
 }
@@ -278,34 +344,29 @@ unsafe fn exclusive(word: i64) -> bool {
 /// reference is taken with `cinch_dup`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_array_set_inplace(a: i64, i: i64, value: i64) -> i64 {
-    if unsafe { cinch_array_has(a, i) } == 0 {
+    let base = unsafe { payload(a, block::KIND_ARRAY) };
+    let n = unsafe { base.add(1).read() };
+    if i < 0 || i >= n {
         return 0;
     }
-    let f = unsafe { format(a) };
+    let f = unsafe { base.read() };
+    let idx = i as usize;
     if exclusive(a) {
-        let old = unsafe { read(a, i) };
-        unsafe { write(a, i, keep(value, f)) };
+        let old = unsafe { read_raw(base, f, idx) };
+        unsafe { write_raw(base, f, idx, keep(value, f)) };
         if counted(f) {
             unsafe { rc::cinch_drop(old) };
         }
         unsafe { rc::cinch_dup(a) };
         return a;
     }
-    let n = unsafe { cinch_array_len(a) };
-    let out = unsafe { array(n, f) };
-    if !counted(f) {
-        let bytes = n as usize * width(f);
-        if bytes > 0 {
-            let src = unsafe { payload(a, block::KIND_ARRAY).add(2).cast::<u8>() };
-            let dst = unsafe { payload(out, block::KIND_ARRAY).add(2).cast::<u8>() };
-            unsafe { std::ptr::copy_nonoverlapping(src, dst, bytes) };
-        }
-        unsafe { write(out, i, value) };
-        return out;
-    }
-    for j in 0..n {
-        let v = if i == j { value } else { unsafe { read(a, j) } };
-        unsafe { write(out, j, keep(v, f)) };
+    let out = unsafe { array_uninit(n, f) };
+    let dst_base = out as usize as *mut i64;
+    let total = n as usize;
+    unsafe {
+        copy_elements_same_format(dst_base, 0, base, 0, idx, f);
+        write_raw(dst_base, f, idx, keep(value, f));
+        copy_elements_same_format(dst_base, idx + 1, base, idx + 1, total - idx - 1, f);
     }
     out
 }
@@ -387,12 +448,14 @@ pub unsafe extern "C" fn cinch_array_put_slot(a: i64, i: i64, value: i64) -> i64
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_array_append(a: i64, b: i64) -> i64 {
-    let an = unsafe { cinch_array_len(a) };
-    let bn = unsafe { cinch_array_len(b) };
+    let a_base = unsafe { payload(a, block::KIND_ARRAY) };
+    let b_base = unsafe { payload(b, block::KIND_ARRAY) };
+    let an = unsafe { a_base.add(1).read() };
+    let bn = unsafe { b_base.add(1).read() };
     // A word representation is a common, lossless format, including when
     // either input uses packed scalar storage.
-    let af = unsafe { format(a) };
-    let bf = unsafe { format(b) };
+    let af = unsafe { a_base.read() };
+    let bf = unsafe { b_base.read() };
     if counted(af) != counted(bf) || counted(af) && af != bf {
         corrupt();
     }
@@ -400,12 +463,20 @@ pub unsafe extern "C" fn cinch_array_append(a: i64, b: i64) -> i64 {
     let n = an
         .checked_add(bn)
         .unwrap_or_else(|| crate::heap::request_too_large(usize::MAX));
-    let out = unsafe { array(n, f) };
-    for i in 0..an {
-        unsafe { write(out, i, keep(read(a, i), f)) };
-    }
-    for i in 0..bn {
-        unsafe { write(out, an + i, keep(read(b, i), f)) };
+    let out = unsafe { array_uninit(n, f) };
+    let dst_base = out as usize as *mut i64;
+    if af == bf {
+        unsafe {
+            copy_elements_same_format(dst_base, 0, a_base, 0, an as usize, f);
+            copy_elements_same_format(dst_base, an as usize, b_base, 0, bn as usize, f);
+        }
+    } else {
+        for i in 0..an as usize {
+            unsafe { write_raw(dst_base, f, i, keep(read_raw(a_base, af, i), f)) };
+        }
+        for i in 0..bn as usize {
+            unsafe { write_raw(dst_base, f, an as usize + i, keep(read_raw(b_base, bf, i), f)) };
+        }
     }
     out
 }

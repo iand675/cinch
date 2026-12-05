@@ -7810,13 +7810,17 @@ module Cinch.Infer where
     other -> env
   proof-case-env :: Span -> List CheckedBinding -> CoreTerm -> CorePattern -> Bool -> Store -> List CheckedBinding
   proof-case-env origin env value pattern positive st =
-    let term = normalize-term-types st value in
-    let checked-pattern = normalize-pattern-types st pattern in
-    let bound = if positive then proof-case-alias env term checked-pattern st else env in
-    if not (case-pattern-may-prove pattern positive) then proof-env-after-term bound value st
-    else let facts = scoped-core-case-facts (proof-context env st) (proof-facts env) term checked-pattern positive in
-      let introduced = prepend-proof-facts origin facts bound in
-      if proof-env-invalidatable introduced then live-proof-env-after-writes introduced (core-mutable-writes term) st else introduced
+    let is-local = case value of CLocal _ _ _ _ [] -> True; other -> False in
+    if not (positive && is-local) && not (case-pattern-may-prove pattern positive) then
+      proof-env-after-term env value st
+    else
+      let term = normalize-term-types st value in
+      let checked-pattern = normalize-pattern-types st pattern in
+      let bound = if positive then proof-case-alias env term checked-pattern st else env in
+      if not (case-pattern-may-prove pattern positive) then proof-env-after-term bound value st
+      else let facts = scoped-core-case-facts (proof-context env st) (proof-facts env) term checked-pattern positive in
+        let introduced = prepend-proof-facts origin facts bound in
+        if proof-env-invalidatable introduced then live-proof-env-after-writes introduced (core-mutable-writes term) st else introduced
   proof-case-rest-env :: Span -> List CheckedBinding -> CoreTerm -> CorePattern -> CoreTerm -> Store -> List CheckedBinding
   proof-case-rest-env origin env value pattern body st =
     let candidate = (case body of CGuard sp ty guard rhs -> True; other -> case-pattern-may-prove pattern False) in
@@ -8518,6 +8522,7 @@ module Cinch.Infer where
   find-sing-witness-in-env :: List CheckedBinding -> UType -> Store -> Option (CoreTerm, UType)
   find-sing-witness-in-env env wanted-val st = case env of
     [] -> None
+    (MkBodyContext _ _ _ _) : _ -> None
     (MkLocalBinding name sc id level) : rest ->
       case sing-type-parts (normalize st (scheme-body sc)) of
         Some (c, v) ->
@@ -11637,6 +11642,7 @@ module Cinch.Infer where
   checked-erased-plan-ref :: List CheckedBinding -> String -> Result String String
   checked-erased-plan-ref env reference = case env of
     [] -> Err "tactic citation is not an actual scoped proof"
+    (MkBodyContext _ _ _ _) : _ -> Err "tactic citation is not an actual scoped proof"
     (MkErasedBinding display predicate id origin invalidated) : rest ->
       if reference /= "#erased:" <> nat-to-string id then checked-erased-plan-ref rest reference
       else case invalidated of Some write -> Err (stale-evidence-message origin write); None -> Ok reference
@@ -13628,7 +13634,9 @@ module Cinch.Infer where
             case rest of
               EAltsEnd end -> (CAlternative s pattern rhs (CAlternativesEnd end), sr)
               other ->
-                let next-priors = extend-case-guards (proof-context branch-env sr) (proof-facts branch-env) (normalize-pattern-types sr pattern) (normalize-term-types sr rhs) (normalize-case-guards sr priors) in
+                let next-priors =
+                      if alternative-covers-using (normalize sr) rhs then priors
+                      else extend-case-guards (proof-context branch-env sr) (proof-facts branch-env) (normalize-pattern-types sr pattern) (normalize-term-types sr rhs) (normalize-case-guards sr priors) in
                 case check-alternatives-with classes kinds families (proof-case-rest-env s env scrut pattern rhs sr) locals scrut result next-priors rest sr of
                   (more, ss) -> (CAlternative s pattern rhs more, ss)
     other -> term-error (expr-span alts) "malformed alternative spine" st
@@ -14038,9 +14046,13 @@ module Cinch.Infer where
             else env) in
           let norm-pats = normalize-patterns sr patterns in
           let norm-earlier = normalize-prior-clauses sr earlier in
-          let eq-gamma = proof-patterns norm-pats (proof-context env sr) in
-          let eq-facts = scoped-prior-equation-facts eq-gamma norm-earlier norm-pats in
-          let next-earlier = extend-equation-prefix-with eq-gamma eq-facts norm-pats (normalize-term-types sr rhs) norm-earlier in
+          let next-earlier =
+                if alternative-covers-using (normalize sr) rhs then
+                  extend-equation-prefix-with (make-proof-scope [] []) [] norm-pats (CUnit zero (UCon "Unit" KType)) norm-earlier
+                else
+                  let eq-gamma = proof-patterns norm-pats (proof-context env sr) in
+                  let eq-facts = scoped-prior-equation-facts eq-gamma norm-earlier norm-pats in
+                  extend-equation-prefix-with eq-gamma eq-facts norm-pats (normalize-term-types sr rhs) norm-earlier in
           case check-clauses classes kinds families remaining locals ty next-earlier rest sr of
             (clauses, ss) -> ((CoreClause (expr-span body) patterns rhs) : clauses, ss)
   bind-value-parameters :: List Quant -> List (Nat, UType) -> List CheckedBinding -> Store -> (List CheckedBinding, Store)

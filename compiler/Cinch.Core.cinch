@@ -38,7 +38,7 @@ module Cinch.Core where
   export core-builtin-constructor-value
   export scoped-finite-expression-total
   export checked-native-scalar-reference, checked-native-scalar-call, checked-native-runtime-primitive
-  export scoped-core-case-facts, scoped-core-case-rest-facts, normalized-case-rest-facts, case-pattern-may-prove, core-alternative-covers, opening-value-types, opening-value-patterns
+  export scoped-core-case-facts, scoped-core-case-rest-facts, normalized-case-rest-facts, case-pattern-may-prove, core-alternative-covers, alternative-covers-using, opening-value-types, opening-value-patterns
   export CorePattern, CPWild, CPProof, CPErasedValue, CPVar, erased-pattern, CPAs, CPConstructor, CPInt, CPString, CPChar, CPSymbol, CPTuple, CPField, CPDone
   export CoreTerm, CUse, CLocal, CInt, CString, CChar, CSymbol, CUnit, CApply, CLambda, CPolyIntro, CPolyElim, CQualIntro, CQualElim, CLet, CIf, CCase, CTuple, CPrimitive, CGuard, CCast
   export CRecursiveFunctions, CRecursiveValues, CRecursiveBinding, CRecursiveBindingsEnd
@@ -3802,7 +3802,9 @@ module Cinch.Core where
     other -> True
   case-branch-facts :: ProofScope -> List Proposition -> CoreTerm -> CorePattern -> Bool -> List Proposition
   case-branch-facts gamma facts value pattern positive =
-    facts-after-writes gamma (scoped-core-case-facts gamma facts value pattern positive) (core-mutable-writes value) <> facts
+    case scoped-core-case-facts gamma facts value pattern positive of
+      [] -> facts
+      cf -> facts-after-writes gamma cf (core-mutable-writes value) <> facts
   -- A pure guard on a pattern that always matches can fail only when the
   -- guard is false. Read it in the outer scope so no row binding escapes.
   scoped-core-case-rest-facts :: ProofScope -> List Proposition -> CoreTerm -> CorePattern -> CoreTerm -> List Proposition
@@ -4685,18 +4687,25 @@ module Cinch.Core where
     CLambda s ty pattern body -> let writes = [(s, (None :: Option UType))] in
       CLambda s ty pattern (refresh-certificates (proof-pattern pattern (proof-after-writes gamma writes)) (facts-after-writes gamma facts writes) body)
     CLet s ty id name sc rhs body -> let value = refresh-certificates gamma facts rhs in
-      let writes = core-mutable-writes value in
       let base = case scoped-core-let-fact gamma facts id sc value of Some p -> p : facts; None -> facts in
       let more = let-abort-narrowing-facts gamma base value in
-      CLet s ty id name sc value (refresh-certificates (proof-after-writes (scope-let gamma facts id sc value) writes) (facts-after-writes gamma more writes) body)
+      let next-gamma = scope-let gamma facts id sc value in
+      if writes-move-nothing next-gamma more then
+        CLet s ty id name sc value (refresh-certificates next-gamma more body)
+      else
+        let writes = core-mutable-writes value in
+        CLet s ty id name sc value (refresh-certificates (proof-after-writes next-gamma writes) (facts-after-writes gamma more writes) body)
     CRecursiveFunctions s ty members body -> let bound = recursive-proof-scope gamma members in
       CRecursiveFunctions s ty (map-recursive-functions (refresh-certificates bound facts) members) (refresh-certificates bound facts body)
     CRecursiveValues s ty region members body ->
       let (bound, live) = recursive-value-proof-scope gamma facts members in
       CRecursiveValues s ty region (map-recursive-functions (refresh-certificates bound live) members) (refresh-certificates bound live body)
     CIf s ty condition yes no -> let c = refresh-certificates gamma facts condition in
-      CIf s ty c (refresh-certificates (proof-after-writes gamma (scoped-branch-writes c True)) (scoped-branch-facts gamma facts c True) yes)
-        (refresh-certificates (proof-after-writes gamma (scoped-branch-writes c False)) (scoped-branch-facts gamma facts c False) no)
+      let no-proofs = case gamma.proofs of [] -> True; other -> False in
+      let yes-gamma = if no-proofs then gamma else proof-after-writes gamma (scoped-branch-writes c True) in
+      let no-gamma = if no-proofs then gamma else proof-after-writes gamma (scoped-branch-writes c False) in
+      CIf s ty c (refresh-certificates yes-gamma (scoped-branch-facts gamma facts c True) yes)
+        (refresh-certificates no-gamma (scoped-branch-facts gamma facts c False) no)
     CCase s ty value alts -> let scrutinee = refresh-certificates gamma facts value in
       let (scope, live) = term-scope gamma facts scrutinee in
       CCase s ty scrutinee (refresh-case-alternatives scope live scrutinee alts)
@@ -4707,7 +4716,8 @@ module Cinch.Core where
     CQualElim s ty value evidence -> CQualElim s ty (refresh-certificates gamma facts value) evidence
     CPrimitive s ty op args -> CPrimitive s ty op (refresh-certificates gamma facts args)
     CGuard s ty condition body -> let c = refresh-certificates gamma facts condition in
-      CGuard s ty c (refresh-certificates (proof-after-writes gamma (scoped-branch-writes c True)) (scoped-branch-facts gamma facts c True) body)
+      let guard-gamma = case gamma.proofs of [] -> gamma; other -> proof-after-writes gamma (scoped-branch-writes c True) in
+      CGuard s ty c (refresh-certificates guard-gamma (scoped-branch-facts gamma facts c True) body)
     CArgument s value rest -> CArgument s (refresh-certificates gamma facts value) (refresh-after-term gamma facts value rest)
     CAlternative s pattern body rest -> CAlternative s pattern (refresh-certificates (proof-pattern pattern gamma) facts body) (refresh-certificates gamma facts rest)
     other -> term

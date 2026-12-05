@@ -469,6 +469,7 @@ pub(crate) unsafe fn new_escape(
     escape: *mut crate::escape::EscapeFrame,
 ) -> *mut Arena {
     ESCAPE_ACTIVE.fetch_add(1, Relaxed);
+    crate::heap::mark_slow_free_hooks();
     unsafe { new_with(bytes, budget, escape) }
 }
 

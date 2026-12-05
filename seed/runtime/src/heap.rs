@@ -243,14 +243,29 @@ fn configured_limit(setting: Option<&[u8]>) -> u64 {
     limit.min(crate::block::HEAP_LIMIT_MAX)
 }
 
+static RC_DEBUG_CACHE: AtomicU8 = AtomicU8::new(0);
+
+#[cold]
+#[inline(never)]
+fn init_rc_debug_cache() -> bool {
+    let val = CONFIG.rc_debug;
+    RC_DEBUG_CACHE.store(if val { 2 } else { 1 }, Relaxed);
+    val
+}
+
 /// Whether `CINCH_RC_DEBUG=1`: freed blocks are poisoned and kept, and the
 /// count entry points validate headers ([`crate::rc`]).
+#[inline(always)]
 pub fn rc_debug() -> bool {
     #[cfg(test)]
     if FORCE_RC_DEBUG.with(std::cell::Cell::get) {
         return true;
     }
-    CONFIG.rc_debug
+    match RC_DEBUG_CACHE.load(Relaxed) {
+        1 => false,
+        2 => true,
+        _ => init_rc_debug_cache(),
+    }
 }
 
 #[cfg(test)]
@@ -595,6 +610,21 @@ unsafe fn call_custom_free(ptr: *mut u8, size: usize, align: usize) {
     f(ptr as usize as u64, size as u64, align.max(8) as u64);
 }
 
+/// Fast default-mode allocation from `local` small heap, falling back to OS system.
+#[inline(always)]
+unsafe fn place_default(local: Option<&Heap>, layout: Layout, zeroed: bool) -> *mut u8 {
+    if let (Some(heap), Some(class)) = (local, small::class_of(layout.size(), layout.align())) {
+        let p = unsafe { heap.alloc(class) };
+        if !p.is_null() {
+            if zeroed {
+                unsafe { p.write_bytes(0, layout.size()) };
+            }
+            return p;
+        }
+    }
+    unsafe { place_system(layout, zeroed) }
+}
+
 /// Memory for `layout`, already accounted: startup pool if active, else
 /// custom/system global allocator if installed, else small block from `local`,
 /// otherwise OS system allocator. Never null.
@@ -608,16 +638,7 @@ unsafe fn place(local: Option<&Heap>, layout: Layout, zeroed: bool) -> *mut u8 {
         MODE_SYSTEM => return unsafe { place_system(layout, zeroed) },
         _ => {}
     }
-    if let (Some(heap), Some(class)) = (local, small::class_of(layout.size(), layout.align())) {
-        let p = unsafe { heap.alloc(class) };
-        if !p.is_null() {
-            if zeroed {
-                unsafe { p.write_bytes(0, layout.size()) };
-            }
-            return p;
-        }
-    }
-    unsafe { place_system(layout, zeroed) }
+    unsafe { place_default(local, layout, zeroed) }
 }
 
 /// [`place`] from the system allocator.
@@ -675,7 +696,7 @@ pub(crate) unsafe fn alloc_block(layout: Layout, immortal: bool, zeroed: bool) -
         }
         return base;
     }
-    unsafe { place(local, layout, zeroed) }
+    unsafe { place_default(local, layout, zeroed) }
 }
 
 /// Allocate raw zeroed memory directly from the OS system allocator (bypassing

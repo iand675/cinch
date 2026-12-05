@@ -1510,23 +1510,30 @@ module Cinch.RuntimeIr where
     Writer next (GlobalOutput output defined shared trace) code errors layouts context block -> case trace of
       None -> writer
       Some actual -> Writer next (GlobalOutput output defined shared (Some (source-emission-invocation block result definition actuals arguments actual))) code errors layouts context block
-  count-line-class :: Option Nat -> Bool -> Bool -> String -> Writer -> Writer
-  count-line-class class duplicate local value writer =
+  count-line-class-obj :: Option Nat -> Bool -> Bool -> Bool -> String -> Writer -> Writer
+  count-line-class-obj class is-obj duplicate local value writer =
     let reclaim = (writer-program writer).reclaim in
     let counted = runtime-source-count duplicate local reclaim class value writer in
     if not reclaim then counted
-    else insn3 counted (if duplicate then (if local then "  call void @cinch.typed.rc.dup.local(i64 " else "  call void @cinch.typed.rc.dup(i64 ")
-      else (if local then "  call void @cinch.typed.rc.drop.local(i64 " else "  call void @cinch.typed.rc.drop(i64 ")) value ")"
+    else
+      let suffix = if is-obj then ".obj(i64 " else "(i64 " in
+      let base-fn = if duplicate then (if local then "  call void @cinch.typed.rc.dup.local" else "  call void @cinch.typed.rc.dup") else (if local then "  call void @cinch.typed.rc.drop.local" else "  call void @cinch.typed.rc.drop") in
+      insn4 counted base-fn suffix value ")"
+  count-line-class :: Option Nat -> Bool -> Bool -> String -> Writer -> Writer
+  count-line-class class duplicate local value writer = count-line-class-obj class False duplicate local value writer
   count-line :: Bool -> String -> Writer -> Writer
   count-line duplicate value w = count-line-class None duplicate False value w
   count-line-local :: Bool -> String -> Writer -> Writer
   count-line-local duplicate value w = count-line-class None duplicate True value w
-  count-line-leaf :: Option Nat -> Bool -> String -> Writer -> Writer
-  count-line-leaf class local value writer =
+  count-line-leaf :: Option Nat -> Bool -> Bool -> String -> Writer -> Writer
+  count-line-leaf class is-obj local value writer =
     let reclaim = (writer-program writer).reclaim in
     let counted = runtime-source-count False local reclaim class value writer in
     if not reclaim then counted
-    else insn3 counted (if local then "  call void @cinch.typed.rc.drop.leaf.local(i64 " else "  call void @cinch.typed.rc.drop.leaf(i64 ") value ")"
+    else
+      let suffix = if is-obj then ".obj(i64 " else "(i64 " in
+      let base-fn = if local then "  call void @cinch.typed.rc.drop.leaf.local" else "  call void @cinch.typed.rc.drop.leaf" in
+      insn4 counted base-fn suffix value ")"
   count-op :: Bool -> UType -> String -> Writer -> Writer
   count-op duplicate ty value w = case word-class (w.context) ty of
     Some 0 -> runtime-source-count duplicate False False (runtime-source-class 0 w) value w
@@ -1534,8 +1541,8 @@ module Cinch.RuntimeIr where
     Some code | is-val-class code -> runtime-source-count duplicate False False (runtime-source-class code w) value w
     Some code ->
       if immortal-word value || is-immortal-enum-type (w.context) ty then runtime-source-count duplicate False False (runtime-source-class code w) value w
-      else if not duplicate && is-leaf-drop-type (w.context) ty then count-line-leaf (runtime-source-class code w) False value w
-      else count-line-class (runtime-source-class code w) duplicate False value w
+      else if not duplicate && is-leaf-drop-type (w.context) ty then count-line-leaf (runtime-source-class code w) (code == 1) False value w
+      else count-line-class-obj (runtime-source-class code w) (code == 1) duplicate False value w
     None -> refuse w (Span 0 0 1 1) "reference operation needs a checked runtime representation"
   count-op-local :: Bool -> UType -> String -> Writer -> Writer
   count-op-local duplicate ty value w = case word-class (w.context) ty of
@@ -1544,8 +1551,8 @@ module Cinch.RuntimeIr where
     Some code | is-val-class code -> runtime-source-count duplicate True False (runtime-source-class code w) value w
     Some code ->
       if immortal-word value || is-immortal-enum-type (w.context) ty then runtime-source-count duplicate True False (runtime-source-class code w) value w
-      else if not duplicate && is-leaf-drop-type (w.context) ty then count-line-leaf (runtime-source-class code w) True value w
-      else count-line-class (runtime-source-class code w) duplicate True value w
+      else if not duplicate && is-leaf-drop-type (w.context) ty then count-line-leaf (runtime-source-class code w) (code == 1) True value w
+      else count-line-class-obj (runtime-source-class code w) (code == 1) duplicate True value w
     None -> refuse w (Span 0 0 1 1) "reference operation needs a checked runtime representation"
   drop-locals :: List Local -> Writer -> Writer
   drop-locals locals w = case locals of
@@ -3062,7 +3069,7 @@ module Cinch.RuntimeIr where
     case unwrap-let-var body of
       Some lid | lid == id -> (w, value)
       other -> case simple-word-let definitions w body of
-        Some (sp2, id2, ty2, rhs2, body2) | id2 /= id && not (term-uses-id id body2) ->
+        Some (sp2, id2, ty2, rhs2, body2) | id2 /= id && term-uses-id id rhs2 && not (term-uses-id id body2) ->
           (let uniq2 = term-is-unique-alloc (program-returns-unique (w.context.info)) [] rhs2 in
            case eval-let-body-u definitions locals w id ty value is-uniq rhs2 of
             (ready, val2) -> eval-let-body-u definitions locals ready id2 ty2 val2 uniq2 body2)
@@ -3084,7 +3091,7 @@ module Cinch.RuntimeIr where
   try-sink-partial-escape :: List CoreDefinition -> List Local -> Writer -> Span -> Nat -> String -> Scheme -> CoreTerm -> CoreTerm -> Option (Writer, String)
   try-sink-partial-escape definitions locals w sp id name sc rhs body =
     case (scheme-params sc, scheme-requirements sc, deferred-value (writer-program w) rhs, body) of
-      ([], [], Some plan, CIf isp ity cond yes no) | not (term-uses-id id cond) ->
+      ([], [], Some plan, CIf isp ity cond yes no) | not (term-uses-id id cond) && not (term-can-yield rhs) ->
         let in-yes = term-uses-id id yes in
         let in-no = term-uses-id id no in
         let should-sink =
@@ -4215,7 +4222,7 @@ module Cinch.RuntimeIr where
       case static-with-instance w value of
         Some (isp, vty, factory, actuals) ->
           expression definitions locals w (subst-given-term (given.symbol) (CEInstance isp vty factory actuals (CEArgumentsEnd isp)) value body)
-        None -> if term-can-yield value && ev-in-ev-function locals then
+        None -> if ev-in-ev-function locals && term-can-yield value then
             let fid = ev-fresh-id locals term in
             expression definitions locals w (CLet sp ty fid "#evw" (mono (core-type value)) value (CWith sp ty given (CLocal sp (core-type value) fid "#evw" []) body))
           else case expression definitions locals w value of
@@ -4248,10 +4255,10 @@ module Cinch.RuntimeIr where
       Some fused -> expression definitions locals w fused
       None -> if (case scheme-params sc of [] -> False; other -> True) && local-function-value rhs && (case scheme-requirements sc of [] -> True; other -> False) then
         expression definitions locals w (specialize-local id sc rhs body)
-        else if not (term-can-yield rhs) && not (term-can-yield body) && deferred-let w id sc rhs body then (case deferred-value (writer-program w) rhs of
+        else if deferred-let w id sc rhs body && not (term-can-yield rhs) && not (term-can-yield body) then (case deferred-value (writer-program w) rhs of
           Some (ctor, actuals, args) -> expression definitions ((DeferredConstructor id (scheme-body sc) ctor actuals args) : locals) w body
           None -> unsupported w sp "deferred constructor let failed its checked representation")
-        else (case (if term-can-yield rhs then None else try-sink-partial-escape definitions locals w sp id name sc rhs body) of
+        else (case try-sink-partial-escape definitions locals w sp id name sc rhs body of
           Some sunk -> sunk
           None -> (if erased-region-parameters (scheme-params sc) && scheme-supported (w.context) sc && word-type (w.context) (scheme-body sc) then
               emit-let definitions locals w sp id (scheme-body sc) rhs body
@@ -4259,7 +4266,7 @@ module Cinch.RuntimeIr where
               Some bundled -> expression definitions locals w bundled
               None -> unsupported w sp "polymorphic or aggregate let needs runtime lowering")))
     CIf sp ty test yes no ->
-      if term-can-yield test && ev-in-ev-function locals then
+      if ev-in-ev-function locals && term-can-yield test then
         let fid = ev-fresh-id locals term in
         expression definitions locals w (CLet sp ty fid "#evc" (mono (core-type test)) test (CIf sp ty (CLocal sp (core-type test) fid "#evc" []) yes no))
       else branch definitions locals w sp test yes no
@@ -4272,18 +4279,18 @@ module Cinch.RuntimeIr where
       else tuple definitions locals w sp fields
     CPolyIntro sp ty ids body -> poly-bundle definitions locals w sp ty ids body
     CPolyElim sp ty value args ->
-      if term-can-yield value && ev-in-ev-function locals then
+      if ev-in-ev-function locals && term-can-yield value then
         let fid = ev-fresh-id locals term in
         expression definitions locals w (CLet sp ty fid "#evpe" (mono (core-type value)) value (CPolyElim sp ty (CLocal sp (core-type value) fid "#evpe" []) args))
       else poly-project definitions locals w sp ty value args
     CQualIntro sp ty givens body -> qual-intro definitions locals w sp givens body
     CQualElim sp ty value evs ->
-      if term-can-yield value && ev-in-ev-function locals then
+      if ev-in-ev-function locals && term-can-yield value then
         let fid = ev-fresh-id locals term in
         expression definitions locals w (CLet sp ty fid "#evqe" (mono (core-type value)) value (CQualElim sp ty (CLocal sp (core-type value) fid "#evqe" []) evs))
       else qual-elim definitions locals w sp value evs
     CCase sp ty value alternatives ->
-      if term-can-yield value && ev-in-ev-function locals then
+      if ev-in-ev-function locals && term-can-yield value then
         let fid = ev-fresh-id locals term in
         expression definitions locals w (CLet sp ty fid "#evs" (mono (core-type value)) value (CCase sp ty (CLocal sp (core-type value) fid "#evs" []) alternatives))
       else case fold-known-case definitions locals w value alternatives of
@@ -4312,7 +4319,7 @@ module Cinch.RuntimeIr where
     CDischarge sp ty evidence _ body -> expression definitions locals w body
     CDecision sp ty predicate condition -> if decision-word-type ty then decision-expression definitions locals w sp condition else unsupported w sp "decision has no checked kernel result type"
     CErasedApply sp ty row f witness ->
-      if term-can-yield f && ev-in-ev-function locals then
+      if ev-in-ev-function locals && term-can-yield f then
         let fid = ev-fresh-id locals term in
         expression definitions locals w (CLet sp ty fid "#evea" (mono (core-type f)) f (CErasedApply sp ty row (CLocal sp (core-type f) fid "#evea" []) witness))
       else case f of
@@ -10970,7 +10977,7 @@ module Cinch.RuntimeIr where
                   (insn-parts done ["  ", phi-v, " = phi ", result-ty, " [ ", yval, ", %", yes-out, " ], [ ", nval, ", %", no-out, " ]"], phi-v)
     CCase sp ty scrut alts
       | not (term-uses-ev alts)
-        && not (term-can-yield scrut && ev-in-ev-function locals)
+        && not (ev-in-ev-function locals && term-can-yield scrut)
         && not (wide-type (w.context) (core-type scrut) || is-value-type (w.context) (core-type scrut))
         && not (program-has-view-proxies (writer-program w) && count-boxed-ctor-arms w alts > 0)
         && not (any-arm-guarded alts)
@@ -11188,7 +11195,7 @@ module Cinch.RuntimeIr where
                   (insn-parts done ["  ", phi-v, " = phi ", result-ty, " [ ", yval, ", %", yes-out, " ], [ ", nval, ", %", no-out, " ]"], phi-v)
     CCase sp rty scrut alts
       | not (term-uses-ev alts)
-        && not (term-can-yield scrut && ev-in-ev-function locals)
+        && not (ev-in-ev-function locals && term-can-yield scrut)
         && not (wide-type (w.context) (core-type scrut) || is-value-type (w.context) (core-type scrut))
         && not (program-has-view-proxies (writer-program w) && count-boxed-ctor-arms w alts > 0)
         && not (any-arm-guarded alts) ->
@@ -14682,7 +14689,7 @@ module Cinch.RuntimeIr where
       not (term-is-field-id (flat-field-ids flat) scrut)
         && not (value-live-in-body locals value scrut)
         && not (term-uses-ev alts)
-        && not (term-can-yield scrut && ev-in-ev-function locals)
+        && not (ev-in-ev-function locals && term-can-yield scrut)
         && not (wide-type (w.context) (core-type scrut) || is-value-type (w.context) (core-type scrut))
         && not (program-has-view-proxies (writer-program w) && count-boxed-ctor-arms w alts > 0)
         && not (any-arm-guarded alts)
@@ -14695,31 +14702,36 @@ module Cinch.RuntimeIr where
         && trmc-can-sink-reset-reuse w self classes arity locals flat value old-arity body
     other -> False
 
-  emit-trmc-reset-reuse :: List CoreDefinition -> List Local -> List Local -> String -> List Nat -> Nat -> Option (String, String) -> List Bool -> String -> String -> Writer -> UType -> String -> String -> Nat -> Nat -> List (Option Nat, UType, String) -> String -> CoreTerm -> Writer
-  emit-trmc-reset-reuse definitions locals roots self-name self-classes arity loop mask root-slot hole-slot w ty value pointer old-arity old-desc fvals missed body =
+  emit-trmc-reset-reuse :: List CoreDefinition -> List Local -> List Local -> String -> List Nat -> Nat -> Option (String, String) -> List Bool -> String -> String -> Writer -> UType -> String -> String -> Bool -> Nat -> Nat -> List (Option Nat, UType, String) -> String -> CoreTerm -> Writer
+  emit-trmc-reset-reuse definitions locals roots self-name self-classes arity loop mask root-slot hole-slot w ty value pointer is-uniq old-arity old-desc fvals missed body =
     case reset-partition-fields body fvals of
       (used-locals, unused-fields) ->
         let next-locals = used-locals <> locals in
         let next-roots = reset-discards used-locals <> roots in
-        let (w1, uniq) = fresh w "%runiq" in
-        let (w2, uniq-l) = fresh w1 "resetuniq" in
-        let (w3, shared-l) = fresh w2 "resetshared" in
-        let (w4, join-l) = fresh w3 "resetjoin" in
-        let (w5, tok) = fresh w4 "%rtok" in
-        let checked = (line-label (insn6 (insn5 w5 "  " uniq " = call i1 @cinch.typed.rc.unique(ptr " pointer ")") "  br i1 " uniq ", label %" uniq-l ", label %" shared-l) uniq-l) in
-        let after-uniq = insn2 (drop-unused-reset-fields unused-fields checked) "  br label %" join-l in
-        let shared-start = line-label after-uniq shared-l in
-        let after-shared = insn2 (count-op False ty value (dup-used-reset-fields used-locals shared-start)) "  br label %" join-l in
-        let joined = (insn-parts (line-label after-shared join-l) ["  ", tok, " = phi i64 [ ", value, ", %", uniq-l, " ], [ 0, %", shared-l, " ]"]) in
-        let next-ctx = TrmcTail self-name self-classes arity loop mask root-slot hole-slot (Some (tok, False, old-arity, old-desc, fvals)) in
-        tail-result definitions next-locals next-roots next-ctx joined missed body
+        if is-uniq then
+          let after-uniq = drop-unused-reset-fields unused-fields w in
+          let next-ctx = TrmcTail self-name self-classes arity loop mask root-slot hole-slot (Some (value, True, old-arity, old-desc, fvals)) in
+          tail-result definitions next-locals next-roots next-ctx after-uniq missed body
+        else
+          let (w1, uniq) = fresh w "%runiq" in
+          let (w2, uniq-l) = fresh w1 "resetuniq" in
+          let (w3, shared-l) = fresh w2 "resetshared" in
+          let (w4, join-l) = fresh w3 "resetjoin" in
+          let (w5, tok) = fresh w4 "%rtok" in
+          let checked = (line-label (insn6 (insn5 w5 "  " uniq " = call i1 @cinch.typed.rc.unique(ptr " pointer ")") "  br i1 " uniq ", label %" uniq-l ", label %" shared-l) uniq-l) in
+          let after-uniq = insn2 (drop-unused-reset-fields unused-fields checked) "  br label %" join-l in
+          let shared-start = line-label after-uniq shared-l in
+          let after-shared = insn2 (count-op False ty value (dup-used-reset-fields used-locals shared-start)) "  br label %" join-l in
+          let joined = (insn-parts (line-label after-shared join-l) ["  ", tok, " = phi i64 [ ", value, ", %", uniq-l, " ], [ 0, %", shared-l, " ]"]) in
+          let next-ctx = TrmcTail self-name self-classes arity loop mask root-slot hole-slot (Some (tok, False, old-arity, old-desc, fvals)) in
+          tail-result definitions next-locals next-roots next-ctx joined missed body
 
   tail-sink-trmc-branch :: List CoreDefinition -> List Local -> List (Option Nat, UType, Nat) -> List Local -> TailContext -> Writer -> UType -> String -> String -> Nat -> Nat -> List (Option Nat, UType, String) -> String -> CoreTerm -> Writer
   tail-sink-trmc-branch definitions locals flat roots context w ty value pointer old-arity old-desc fvals missed branch =
     case context of
       TrmcTail self-name self-classes arity loop mask root-slot hole-slot None ->
         if not (value-live-in-body locals value branch) && trmc-step-ok w self-name self-classes arity old-arity branch then
-          emit-trmc-reset-reuse definitions locals roots self-name self-classes arity loop mask root-slot hole-slot w ty value pointer old-arity old-desc fvals missed branch
+          emit-trmc-reset-reuse definitions locals roots self-name self-classes arity loop mask root-slot hole-slot w ty value pointer False old-arity old-desc fvals missed branch
         else if not (value-live-in-body locals value branch) && arm-has-reuse-alloc old-arity branch then
           (case emit-reset-reuse definitions locals w ty value pointer False (Some old-desc) fvals old-arity branch of
             (done, res) -> tail-finish-ret context (drop-locals roots done) res)
@@ -14811,7 +14823,7 @@ module Cinch.RuntimeIr where
                                   else if not (value-live-in-body locals value body) && trmc-step-ok planned self-name self-classes arity old-arity body then
                                     (case load-reset-fields planned pointer flat of
                                       (loaded, fvals) ->
-                                        Some (emit-trmc-reset-reuse definitions locals roots self-name self-classes arity loop mask root-slot hole-slot loaded ty value pointer old-arity old-desc fvals missed body))
+                                        Some (emit-trmc-reset-reuse definitions locals roots self-name self-classes arity loop mask root-slot hole-slot loaded ty value pointer False old-arity old-desc fvals missed body))
                                   else if trmc-can-sink-reset-reuse planned self-name self-classes arity locals flat value old-arity body then
                                     (case load-reset-fields planned pointer flat of
                                       (loaded, fvals) ->
@@ -16050,7 +16062,7 @@ module Cinch.RuntimeIr where
     if not reclaim then "" else if debug then debug-count-helpers wasm else count-helpers-mt-vp wasm concurrent has-vp,
     if has-vp then view-force-helper wasm reclaim debug else "",
     "declare i64 @cinch_int_from_nat(i64) nounwind\ndeclare i64 @cinch_bytes_copy(i64, i64, i64, i64, i64) nounwind\ndeclare i64 @cinch_bytes_data(i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_sym_intern(i64, i64) nounwind\ndeclare noundef range(i64 -1, 2) i64 @cinch_bytes_compare(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_utf8_validate(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_utf8_count_chars(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_io_write(i64)\ndeclare i64 @cinch_io_sleep(i64)\ndeclare i64 @cinch_task_poll_cancel()\ndeclare i64 @cinch_scope_open()\ndeclare i64 @cinch_scope_close(i64)\ndeclare i64 @cinch_task_spawn(i64, i64)\ndeclare i64 @cinch_task_join_all_or_cancel(i64, i64, i64, i64)\n",
-    "declare i64 @cinch_array_from_list(i64, i64)\ndeclare i64 @cinch_array_replicate(i64, i64, i64)\ndeclare noundef range(i64 0, 9223372036854775807) i64 @cinch_array_len(i64) nounwind\ndeclare i64 @cinch_array_has(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_array_get(i64, i64)\ndeclare i64 @cinch_array_set(i64, i64, i64)\ndeclare i64 @cinch_array_set_inplace(i64, i64, i64)\ndeclare i64 @cinch_array_set_cow(i64, i64, i64)\ndeclare i64 @cinch_array_ensure_unique(i64)\ndeclare i64 @cinch_array_take_slot(i64, i64)\ndeclare i64 @cinch_array_put_slot(i64, i64, i64)\ndeclare i64 @cinch_array_slice(i64, i64, i64)\ndeclare i64 @cinch_array_append(i64, i64)\ndeclare i64 @cinch_array_tabulate_packed(i64, i64, i64)\ndeclare i64 @cinch_array_map_packed(i64, i64, i64)\ndeclare i64 @cinch_array_zip_with_packed(i64, i64, i64, i64)\ndeclare i64 @cinch_array_foldl_packed(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_f32(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_f64(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_i32(i64, i64, i64)\ndeclare i64 @cinch_array_map_unary_f32(i64, i64, i64)\ndeclare i64 @cinch_array_reduce_f32(i64, i64)\ndeclare i64 @cinch_array_reduce_f64(i64, i64)\ndeclare i64 @cinch_array_reduce_i32(i64, i64)\ndeclare i64 @cinch_array_reduce_u32(i64, i64)\ndeclare i64 @cinch_array_reduce_i64(i64, i64)\ndeclare i64 @cinch_array_dot_f32(i64, i64, i64)\ndeclare i64 @cinch_array_dot_f64(i64, i64, i64)\ndeclare i64 @cinch_array_dot_i32(i64, i64)\ndeclare i64 @cinch_array_strided_dot_f32(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_fused_map_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_row_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_row_reduce_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_scan_i32(i64, i64, i64)\ndeclare i64 @cinch_array_scan_u32(i64, i64, i64)\ndeclare i64 @cinch_array_filter_i32_gt(i64, i64)\ndeclare i64 @cinch_array_filter_packed(i64, i64)\ndeclare i64 @cinch_array_gather_f32(i64, i64, i64)\ndeclare i64 @cinch_array_gather_i32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_unique_u32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_combine_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_histogram_u8(i64, i64)\ndeclare i64 @cinch_array_histogram_u32(i64, i64)\ndeclare i64 @cinch_array_histogram_batch_u8(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_u8(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_f32(i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_segmented_reduce_f32(i64, i64, i64)\ndeclare i64 @cinch_array_spmv_csr_f32(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_pack_strided_1d(i64, i64, i64, i64)\ndeclare i64 @cinch_array_pack_strided_2d(i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_set_exec_mode(i64)\ndeclare i64 @cinch_array_last_report_bytes()\ndeclare i64 @cinch_array_fill_f32(i64, i64)\ndeclare i64 @cinch_array_fill_f64(i64, i64)\ndeclare i64 @cinch_array_scale_f64(i64, i64)\ndeclare i64 @cinch_array_row_broadcast_f32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_add_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_adjoint_f32(i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_open(i64)\ndeclare i64 @cinch_device_close(i64)\ndeclare i64 @cinch_device_reset_telemetry(i64)\ndeclare i64 @cinch_device_upload_array(i64, i64)\ndeclare i64 @cinch_device_download_array(i64, i64, i64)\ndeclare i64 @cinch_device_buffer_free(i64)\ndeclare i64 @cinch_device_buffer_bytes(i64)\ndeclare i64 @cinch_device_dot_f32_bits(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_scan_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_device_filter_i32_gt_handle(i64, i64, i64, i64)\ndeclare i64 @cinch_device_row_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_device_stencil_histogram_u8_arr(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_stencil2d_f32_arr(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_spmv_csr_f32(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_report_bytes(i64)\ndeclare i64 @cinch_tensor_reshape(i64, i64)\ndeclare i64 @cinch_tensor_shape(i64)\ndeclare i64 @cinch_tensor_data(i64)\ndeclare i64 @cinch_tensor_index(i64, i64)\ndeclare i64 @cinch_tensor_get(i64, i64)\ndeclare i64 @cinch_tensor_set(i64, i64, i64)\ndeclare i64 @cinch_columnar_column(i64)\ndeclare i64 @cinch_columnar_zip(i64, i64, i64)\ndeclare i64 @cinch_columnar_rows(i64)\ndeclare i64 @cinch_columnar_columns(i64)\ndeclare i64 @cinch_columnar_get(i64, i64)\ndeclare i64 @cinch_columnar_child(i64, i64)\ndeclare i64 @cinch_columnar_array(i64)\n",
+    "declare i64 @cinch_array_from_list(i64, i64)\ndeclare i64 @cinch_array_replicate(i64, i64, i64)\ndeclare noundef range(i64 0, 9223372036854775807) i64 @cinch_array_len(i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_array_has(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_array_get(i64, i64)\ndeclare i64 @cinch_array_set(i64, i64, i64)\ndeclare i64 @cinch_array_set_inplace(i64, i64, i64)\ndeclare i64 @cinch_array_set_cow(i64, i64, i64)\ndeclare i64 @cinch_array_ensure_unique(i64)\ndeclare i64 @cinch_array_take_slot(i64, i64)\ndeclare i64 @cinch_array_put_slot(i64, i64, i64)\ndeclare i64 @cinch_array_slice(i64, i64, i64)\ndeclare i64 @cinch_array_append(i64, i64)\ndeclare i64 @cinch_array_tabulate_packed(i64, i64, i64)\ndeclare i64 @cinch_array_map_packed(i64, i64, i64)\ndeclare i64 @cinch_array_zip_with_packed(i64, i64, i64, i64)\ndeclare i64 @cinch_array_foldl_packed(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_f32(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_f64(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_i32(i64, i64, i64)\ndeclare i64 @cinch_array_map_unary_f32(i64, i64, i64)\ndeclare i64 @cinch_array_reduce_f32(i64, i64)\ndeclare i64 @cinch_array_reduce_f64(i64, i64)\ndeclare i64 @cinch_array_reduce_i32(i64, i64)\ndeclare i64 @cinch_array_reduce_u32(i64, i64)\ndeclare i64 @cinch_array_reduce_i64(i64, i64)\ndeclare i64 @cinch_array_dot_f32(i64, i64, i64)\ndeclare i64 @cinch_array_dot_f64(i64, i64, i64)\ndeclare i64 @cinch_array_dot_i32(i64, i64)\ndeclare i64 @cinch_array_strided_dot_f32(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_fused_map_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_row_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_row_reduce_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_scan_i32(i64, i64, i64)\ndeclare i64 @cinch_array_scan_u32(i64, i64, i64)\ndeclare i64 @cinch_array_filter_i32_gt(i64, i64)\ndeclare i64 @cinch_array_filter_packed(i64, i64)\ndeclare i64 @cinch_array_gather_f32(i64, i64, i64)\ndeclare i64 @cinch_array_gather_i32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_unique_u32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_combine_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_histogram_u8(i64, i64)\ndeclare i64 @cinch_array_histogram_u32(i64, i64)\ndeclare i64 @cinch_array_histogram_batch_u8(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_u8(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_f32(i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_segmented_reduce_f32(i64, i64, i64)\ndeclare i64 @cinch_array_spmv_csr_f32(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_pack_strided_1d(i64, i64, i64, i64)\ndeclare i64 @cinch_array_pack_strided_2d(i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_set_exec_mode(i64)\ndeclare i64 @cinch_array_last_report_bytes()\ndeclare i64 @cinch_array_fill_f32(i64, i64)\ndeclare i64 @cinch_array_fill_f64(i64, i64)\ndeclare i64 @cinch_array_scale_f64(i64, i64)\ndeclare i64 @cinch_array_row_broadcast_f32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_add_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_adjoint_f32(i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_open(i64)\ndeclare i64 @cinch_device_close(i64)\ndeclare i64 @cinch_device_reset_telemetry(i64)\ndeclare i64 @cinch_device_upload_array(i64, i64)\ndeclare i64 @cinch_device_download_array(i64, i64, i64)\ndeclare i64 @cinch_device_buffer_free(i64)\ndeclare i64 @cinch_device_buffer_bytes(i64)\ndeclare i64 @cinch_device_dot_f32_bits(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_scan_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_device_filter_i32_gt_handle(i64, i64, i64, i64)\ndeclare i64 @cinch_device_row_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_device_stencil_histogram_u8_arr(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_stencil2d_f32_arr(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_spmv_csr_f32(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_report_bytes(i64)\ndeclare i64 @cinch_tensor_reshape(i64, i64)\ndeclare i64 @cinch_tensor_shape(i64)\ndeclare i64 @cinch_tensor_data(i64)\ndeclare i64 @cinch_tensor_index(i64, i64)\ndeclare i64 @cinch_tensor_get(i64, i64)\ndeclare i64 @cinch_tensor_set(i64, i64, i64)\ndeclare i64 @cinch_columnar_column(i64)\ndeclare i64 @cinch_columnar_zip(i64, i64, i64)\ndeclare i64 @cinch_columnar_rows(i64)\ndeclare i64 @cinch_columnar_columns(i64)\ndeclare i64 @cinch_columnar_get(i64, i64)\ndeclare i64 @cinch_columnar_child(i64, i64)\ndeclare i64 @cinch_columnar_array(i64)\n",
     "declare i64 @cinch_text_f64_to_decimal(double)\ndeclare double @cinch_text_f64_from_decimal(i64)\ndeclare i64 @cinch_text_nat_to_decimal(i64)\ndeclare i64 @cinch_text_int_to_decimal(i64)\n",
     "declare i64 @cinch_stm_state(i64)\ndeclare i64 @cinch_stm_publish(i64, i64)\ndeclare i64 @cinch_stm_wait_begin(i64)\ndeclare i64 @cinch_stm_wait_park(i64)\ndeclare i64 @cinch_stm_wait_cancel(i64)\ndeclare i64 @cinch_stm_wake(i64)\ndeclare i64 @cinch_stm_yield(i64)\n",
     "declare i64 @cinch_mvar_new(i64, i64, i64)\ndeclare i64 @cinch_mvar_access(i64, i64, i64, i64, ptr)\ndeclare i64 @cinch_atomic_new(i64)\ndeclare i64 @cinch_atomic_load(i64, i64)\ndeclare i64 @cinch_atomic_store(i64, i64, i64)\ndeclare i64 @cinch_atomic_swap(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_add(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_sub(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_and(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_or(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_xor(i64, i64, i64)\ndeclare i64 @cinch_atomic_cas(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_atomic_fence(i64)\ndeclare i64 @cinch_rwlock_new(i64, i64)\ndeclare i64 @cinch_rwlock_access(i64, i64, i64, ptr)\ndeclare i64 @cinch_channel_new(i64, i64)\ndeclare i64 @cinch_channel_close(i64)\ndeclare i64 @cinch_channel_len(i64)\ndeclare i64 @cinch_channel_is_closed(i64)\ndeclare i64 @cinch_channel_send(i64, i64, ptr)\ndeclare i64 @cinch_channel_recv(i64, ptr)\ndeclare i64 @cinch_select_new()\ndeclare i64 @cinch_select_add_recv(i64, i64)\ndeclare i64 @cinch_select_add_send(i64, i64, i64)\ndeclare i64 @cinch_select_wait(i64, i64, i64)\ndeclare i64 @cinch_select_try_wait(i64)\ndeclare i64 @cinch_select_take_recv(i64, i64, ptr)\ndeclare i64 @cinch_select_take_send(i64, i64, ptr)\ndeclare i64 @cinch_select_take_send_must(i64, i64)\n",
@@ -16146,7 +16158,61 @@ module Cinch.RuntimeIr where
       "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %gt1 = icmp sgt i64 %top, 536870912\n  %plain = and i1 %gt1, %nf\n",
       "  br i1 %plain, label %dec, label %other\ndec:\n  %h1 = sub i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
       "other:\n  switch i64 %top, label %done [\n    i64 536870912, label %slow\n    i64 9223372036317904896, label %frame\n  ]\n",
-      "slow:\n  call void @cinch_free(i64 %u)\n  br label %done\nframe:\n  call void @cinch_frame_release(i64 %u)\n  br label %done\ndone:\n  ret void\n}\n"]
+      "slow:\n  call void @cinch_free(i64 %u)\n  br label %done\nframe:\n  call void @cinch_frame_release(i64 %u)\n  br label %done\ndone:\n  ret void\n}\n",
+      "define internal void @cinch.typed.rc.dup.obj(i64 %w) alwaysinline", function-open wasm32, "\nentry:\n",
+      "  %null = icmp eq i64 %w, 0\n  br i1 %null, label %done, label %block\nblock:\n",
+      "  %p = inttoptr i64 %w to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
+      "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %pos = icmp sgt i64 %top, 0\n  %plain = and i1 %pos, %nf\n",
+      "  br i1 %plain, label %inc, label %other\ninc:\n  %h1 = add i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
+      if concurrent && not wasm32 then
+        "other:\n  %nz = icmp ne i64 %top, 0\n  %shared = and i1 %nz, %nf\n  br i1 %shared, label %mt, label %done\nmt:\n  %_mt = atomicrmw sub ptr %hp, i64 1 monotonic, align 8\n  br label %done\ndone:\n  ret void\n}\n"
+      else if concurrent then
+        "other:\n  %nz = icmp ne i64 %top, 0\n  %shared = and i1 %nz, %nf\n  br i1 %shared, label %mt, label %done\nmt:\n  call void @cinch_dup_mt(i64 %w)\n  br label %done\ndone:\n  ret void\n}\n"
+      else
+        "other:\n  br label %done\ndone:\n  ret void\n}\n",
+      "define internal void @cinch.typed.rc.drop.obj(i64 %w) alwaysinline", function-open wasm32, "\nentry:\n",
+      "  %null = icmp eq i64 %w, 0\n  br i1 %null, label %done, label %block\nblock:\n",
+      "  %p = inttoptr i64 %w to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
+      "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %gt1 = icmp sgt i64 %top, 536870912\n  %plain = and i1 %gt1, %nf\n",
+      "  br i1 %plain, label %dec, label %other\ndec:\n  %h1 = sub i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
+      "other:\n  switch i64 %top, label %", if concurrent then "mt" else "done", " [\n    i64 0, label %done\n    i64 536870912, label %slow\n    i64 9223372036317904896, label %frame\n    i64 9223372035781033984, label %done\n  ]\n",
+      "slow:\n  call void @cinch_drop_slow(i64 %w)\n  br label %done\nframe:\n  call void @cinch_frame_release(i64 %w)\n  br label %done\n",
+      if concurrent && not wasm32 then
+        "mt:\n  %mt_old = atomicrmw add ptr %hp, i64 1 release, align 8\n  %mt_top = shl i64 %mt_old, 29\n  %mt_last = icmp eq i64 %mt_top, -536870912\n  br i1 %mt_last, label %mt_rel, label %done\nmt_rel:\n  fence acquire\n  %mt_hi = and i64 %mt_old, -34359738368\n  %mt_fresh = or i64 %mt_hi, 1\n  store i64 %mt_fresh, ptr %hp, align 8, !tbaa !10\n  br label %slow\n"
+      else if concurrent then "mt:\n  call void @cinch_drop_mt(i64 %w)\n  br label %done\n"
+      else "",
+      "done:\n  ret void\n}\n",
+      "define internal void @cinch.typed.rc.dup.local.obj(i64 %w) alwaysinline", function-open wasm32, "\nentry:\n",
+      "  %null = icmp eq i64 %w, 0\n  br i1 %null, label %done, label %block\nblock:\n",
+      "  %p = inttoptr i64 %w to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n  %h = load i64, ptr %hp, align 8, !tbaa !10\n",
+      "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %pos = icmp sgt i64 %top, 0\n  %plain = and i1 %pos, %nf\n",
+      "  br i1 %plain, label %inc, label %done\ninc:\n  %h1 = add i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\ndone:\n  ret void\n}\n",
+      "define internal void @cinch.typed.rc.drop.local.obj(i64 %w) alwaysinline", function-open wasm32, "\nentry:\n",
+      "  %null = icmp eq i64 %w, 0\n  br i1 %null, label %done, label %block\nblock:\n",
+      "  %p = inttoptr i64 %w to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n  %h = load i64, ptr %hp, align 8, !tbaa !10\n",
+      "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %gt1 = icmp sgt i64 %top, 536870912\n  %plain = and i1 %gt1, %nf\n",
+      "  br i1 %plain, label %dec, label %other\ndec:\n  %h1 = sub i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
+      "other:\n  switch i64 %top, label %done [\n    i64 536870912, label %slow\n    i64 9223372036317904896, label %frame\n  ]\n",
+      "slow:\n  call void @cinch_drop_slow(i64 %w)\n  br label %done\nframe:\n  call void @cinch_frame_release(i64 %w)\n  br label %done\ndone:\n  ret void\n}\n",
+      "define internal void @cinch.typed.rc.drop.leaf.obj(i64 %w) alwaysinline", function-open wasm32, "\nentry:\n",
+      "  %null = icmp eq i64 %w, 0\n  br i1 %null, label %done, label %block\nblock:\n",
+      "  %p = inttoptr i64 %w to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
+      "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %gt1 = icmp sgt i64 %top, 536870912\n  %plain = and i1 %gt1, %nf\n",
+      "  br i1 %plain, label %dec, label %other\ndec:\n  %h1 = sub i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
+      "other:\n  switch i64 %top, label %", if concurrent then "mt" else "done", " [\n    i64 0, label %done\n    i64 536870912, label %slow\n    i64 9223372036317904896, label %frame\n    i64 9223372035781033984, label %done\n  ]\n",
+      "slow:\n  call void @cinch_free(i64 %w)\n  br label %done\nframe:\n  call void @cinch_frame_release(i64 %w)\n  br label %done\n",
+      if concurrent && not wasm32 then
+        "mt:\n  %mt_old = atomicrmw add ptr %hp, i64 1 release, align 8\n  %mt_top = shl i64 %mt_old, 29\n  %mt_last = icmp eq i64 %mt_top, -536870912\n  br i1 %mt_last, label %mt_rel, label %done\nmt_rel:\n  fence acquire\n  %mt_hi = and i64 %mt_old, -34359738368\n  %mt_fresh = or i64 %mt_hi, 1\n  store i64 %mt_fresh, ptr %hp, align 8, !tbaa !10\n  br label %slow\n"
+      else if concurrent then "mt:\n  call void @cinch_drop_mt(i64 %w)\n  br label %done\n"
+      else "",
+      "done:\n  ret void\n}\n",
+      "define internal void @cinch.typed.rc.drop.leaf.local.obj(i64 %w) alwaysinline", function-open wasm32, "\nentry:\n",
+      "  %null = icmp eq i64 %w, 0\n  br i1 %null, label %done, label %block\nblock:\n",
+      "  %p = inttoptr i64 %w to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n  %h = load i64, ptr %hp, align 8, !tbaa !10\n",
+      "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %gt1 = icmp sgt i64 %top, 536870912\n  %plain = and i1 %gt1, %nf\n",
+      "  br i1 %plain, label %dec, label %other\ndec:\n  %h1 = sub i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
+      "other:\n  switch i64 %top, label %done [\n    i64 536870912, label %slow\n    i64 9223372036317904896, label %frame\n  ]\n",
+      "slow:\n  call void @cinch_free(i64 %w)\n  br label %done\nframe:\n  call void @cinch_frame_release(i64 %w)\n  br label %done\ndone:\n  ret void\n}\n"]
   -- The reference count debugging build (TargetProfile::rc_debug in
   -- seed/src/core.rs): all helpers call the runtime's out-of-line
   -- cinch_dup and cinch_drop, so CINCH_RC_DEBUG=1 checks every count
@@ -16159,7 +16225,13 @@ module Cinch.RuntimeIr where
     "define internal void @cinch.typed.rc.dup.local(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_dup(i64 %w)\n  ret void\n}\n",
     "define internal void @cinch.typed.rc.drop.local(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_drop(i64 %w)\n  ret void\n}\n",
     "define internal void @cinch.typed.rc.drop.leaf(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_drop(i64 %w)\n  ret void\n}\n",
-    "define internal void @cinch.typed.rc.drop.leaf.local(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_drop(i64 %w)\n  ret void\n}\n"]
+    "define internal void @cinch.typed.rc.drop.leaf.local(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_drop(i64 %w)\n  ret void\n}\n",
+    "define internal void @cinch.typed.rc.dup.obj(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_dup(i64 %w)\n  ret void\n}\n",
+    "define internal void @cinch.typed.rc.drop.obj(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_drop(i64 %w)\n  ret void\n}\n",
+    "define internal void @cinch.typed.rc.dup.local.obj(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_dup(i64 %w)\n  ret void\n}\n",
+    "define internal void @cinch.typed.rc.drop.local.obj(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_drop(i64 %w)\n  ret void\n}\n",
+    "define internal void @cinch.typed.rc.drop.leaf.obj(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_drop(i64 %w)\n  ret void\n}\n",
+    "define internal void @cinch.typed.rc.drop.leaf.local.obj(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_drop(i64 %w)\n  ret void\n}\n"]
 
   view-force-helper :: Bool -> Bool -> Bool -> String
   view-force-helper wasm32 reclaim debug = cat [

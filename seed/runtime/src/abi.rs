@@ -871,6 +871,12 @@ pub unsafe extern "C" fn cinch_nat_from_decimal(ptr: *const u8, len: usize) -> i
 /// Render a borrowed `Nat` word as fresh ASCII decimal bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_text_nat_to_decimal(word: i64) -> i64 {
+    if is_immediate(word) {
+        let mut buf = [0u8; 24];
+        let n = crate::nat::write_u64_decimal(nat_immediate_value(word), false, &mut buf)
+            .unwrap_or_else(|e| raise(e));
+        return box_bytes_copy_slice(&buf[..n]);
+    }
     let mut scratch = [0; 2];
     let limbs = unsafe { nat_limbs(word, &mut scratch) };
     box_bytes(crate::bytes::Bytes::from(crate::nat::decimal_bytes(limbs, false)))
@@ -977,6 +983,12 @@ pub unsafe extern "C" fn cinch_int_from_nat(word: i64) -> i64 {
 /// is a compiler-bug trap.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_int_to_nat(word: i64) -> i64 {
+    if is_immediate(word) {
+        if word < 0 {
+            raise(Error::NegativeInput);
+        }
+        return word;
+    }
     let mut scratch = [0u32; 2];
     let (negative, limbs) = unsafe { int_parts(word, &mut scratch) };
     if negative {
@@ -1092,6 +1104,13 @@ pub unsafe extern "C" fn cinch_int_from_decimal(ptr: *const u8, len: usize) -> i
 /// Render a borrowed `Int` word as fresh ASCII decimal bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_text_int_to_decimal(word: i64) -> i64 {
+    if is_immediate(word) {
+        let v = int_immediate_value(word);
+        let mut buf = [0u8; 24];
+        let n = crate::nat::write_u64_decimal(v.unsigned_abs(), v < 0, &mut buf)
+            .unwrap_or_else(|e| raise(e));
+        return box_bytes_copy_slice(&buf[..n]);
+    }
     let mut scratch = [0; 2];
     let (negative, limbs) = unsafe { int_parts(word, &mut scratch) };
     box_bytes(crate::bytes::Bytes::from(crate::nat::decimal_bytes(limbs, negative)))
