@@ -781,6 +781,8 @@ pub enum PlatformOp {
     ArenaEscapeRun,
     /// `arenaEscapeAbort :: forall e a. I64 -> e -> a`
     ArenaEscapeAbort,
+    /// `bytesEnsureUnique :: Bytes -> Bytes` (consumes input; zero-copy when unique `KIND_BYTES`)
+    BytesEnsureUnique,
 }
 
 impl PlatformOp {
@@ -819,6 +821,7 @@ impl PlatformOp {
             PlatformOp::ArenaExitPhase => "arenaExitPhase",
             PlatformOp::ArenaEscapeRun => "arenaEscapeRun",
             PlatformOp::ArenaEscapeAbort => "arenaEscapeAbort",
+            PlatformOp::BytesEnsureUnique => "bytesEnsureUnique",
         }
     }
 
@@ -862,6 +865,7 @@ impl PlatformOp {
             PlatformOp::ArenaExitPhase => "cinch_arena_exit_phase",
             PlatformOp::ArenaEscapeRun => "cinch_arena_escape_run",
             PlatformOp::ArenaEscapeAbort => "cinch_arena_escape_abort",
+            PlatformOp::BytesEnsureUnique => "cinch_bytes_ensure_unique",
         }
     }
 }
@@ -2004,6 +2008,7 @@ impl PrimOp {
                 "arenaExitPhase" => Platform(PlatformOp::ArenaExitPhase),
                 "arenaEscapeRun" => Platform(PlatformOp::ArenaEscapeRun),
                 "arenaEscapeAbort" => Platform(PlatformOp::ArenaEscapeAbort),
+                "bytesEnsureUnique" => Platform(PlatformOp::BytesEnsureUnique),
                 "netTcpConnect" => Net(NetOp::TcpConnect),
                 "netTcpConnectUntil" => Net(NetOp::TcpConnectUntil),
                 "netTcpConnectTimeout" => Net(NetOp::TcpConnectTimeout),
@@ -2481,6 +2486,7 @@ impl PrimOp {
                 let a = Ty::Param("a".into());
                 (vec![i64t, e], a)
             }
+            Platform(PlatformOp::BytesEnsureUnique) => (vec![Ty::Bytes], Ty::Bytes),
             Net(NetOp::TcpConnect | NetOp::TcpListen | NetOp::UdpBind) => {
                 (vec![Ty::Bytes, i64t.clone()], res(i64t.clone()))
             }

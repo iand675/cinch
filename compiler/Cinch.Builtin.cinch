@@ -287,6 +287,7 @@ module Cinch.Builtin where
     "cinch.runtime.arenaEnterPhase" -> Some ("I64 -> I64", "cinch_arena_enter_phase", [0], 0)
     "cinch.runtime.arenaExitPhase" -> Some ("I64 -> I64", "cinch_arena_exit_phase", [0], 0)
     "cinch.runtime.arenaEscapeRun" -> Some ("forall e a r. I64 -> (I64 -> a) -> (a -> r) -> (e -> r) -> (Unit -> r) -> r", "cinch_arena_escape_run", [0, 1, 1, 1, 1], 0)
+    "cinch.runtime.bytesEnsureUnique" -> Some ("Bytes -> Bytes", "cinch_bytes_ensure_unique", [1], 0)
     "cinch.runtime.arenaEscapeAbort" -> Some ("forall e a. I64 -> e -> a", "cinch_arena_escape_abort", [0, 0], 0)
     "cinch.runtime.netTcpConnect" -> Some ("Bytes -> I64 -> Result I64 I64", "cinch_net_tcp_connect", [1, 0], 2)
     "cinch.runtime.netTcpConnectUntil" -> Some ("Bytes -> I64 -> I64 -> I64 -> Result I64 I64", "cinch_net_tcp_connect_until", [1, 0, 0, 0], 2)
@@ -716,6 +717,8 @@ module Cinch.Builtin where
     "cinch.runtime.slotsMove" -> Some (25, 0, "forall a. Array a -> U64 -> Array a -> U64 -> U64 -> Unit")
     "cinch.runtime.slotsClear" -> Some (26, 0, "forall a. Array a -> U64 -> U64 -> Unit")
     "cinch.runtime.slotsPrefetch" -> Some (27, 0, "forall a. Array a -> U64 -> Unit")
+    "cinch.runtime.slotsEnsureUnique" -> Some (28, 0, "forall a. Array a -> U64 -> U64 -> U64 -> Array a")
+    "cinch.runtime.slotsCopy" -> Some (29, 0, "forall a. Array a -> U64 -> Array a -> U64 -> U64 -> Unit")
     "cinch.runtime.columnarColumns" -> Some (15, 0, "forall a. Columnar a -> Nat")
     "cinch.runtime.columnarGet" -> Some (16, 0, "forall a. Columnar a -> Nat -> Option a")
     "cinch.runtime.columnarLeft" -> Some (17, 0, "forall a b. Columnar (a, b) -> Option (Columnar a)")
@@ -807,6 +810,10 @@ module Cinch.Builtin where
     "cinch.runtime.arrayRowBroadcastF32" -> Some (100, 260, "Array F32 -> Nat -> Nat -> Array F32")
     "cinch.runtime.arrayScatterAddF32" -> Some (101, 260, "Nat -> Array I32 -> Array F32 -> I64 -> Array F32")
     "cinch.runtime.arrayStencil2DAdjointF32" -> Some (102, 260, "Array F32 -> Nat -> Nat -> Nat -> Array F32 -> I64 -> Nat -> Option (Array F32)")
+    "cinch.runtime.arrayEnsureUnique" -> Some (103, 0, "forall a. Array a -> Array a")
+    "cinch.runtime.arrayTakeSlot" -> Some (104, 0, "forall a. Array a -> Nat -> Option a")
+    "cinch.runtime.arrayPutSlot" -> Some (105, 0, "forall a. Array a -> Nat -> a -> Option (Array a)")
+    "cinch.runtime.runMut" -> Some (106, 0, "forall (r :: Region) a. (Unit ->{Mut r} a) -> a")
     _ -> None
   array-extern :: Nat -> String
   array-extern operation =
@@ -833,6 +840,8 @@ module Cinch.Builtin where
     else if operation == 20 then "cinch_slots_new"
     else if operation == 25 then "cinch_slots_move"
     else if operation == 26 then "cinch_slots_clear"
+    else if operation == 28 then "cinch_slots_ensure_unique"
+    else if operation == 29 then "cinch_slots_copy"
     else if operation == 30 || operation == 31 || operation == 32 || operation == 33 then "cinch_array_tabulate_packed"
     else if operation == 34 then "cinch_array_zip_binop_f32"
     else if operation == 35 then "cinch_array_zip_binop_i32"
@@ -894,6 +903,10 @@ module Cinch.Builtin where
     else if operation == 100 then "cinch_array_row_broadcast_f32"
     else if operation == 101 then "cinch_array_scatter_add_f32"
     else if operation == 102 then "cinch_array_stencil2d_adjoint_f32"
+    else if operation == 103 then "cinch_array_ensure_unique"
+    else if operation == 104 then "cinch_array_take_slot"
+    else if operation == 105 then "cinch_array_put_slot"
+    else if operation == 106 then "cinch_run_mut"
     else ""
 
   builtin-syntax-metadata :: String -> Option Json

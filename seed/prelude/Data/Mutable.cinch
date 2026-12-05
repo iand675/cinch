@@ -35,20 +35,22 @@
 --   Data.Mutable.BitSet     word-wide dynamic bitset        (boost::dynamic_bitset)
 --   Data.Mutable.UnionFind  disjoint sets                   (union by size, path halving)
 --
+-- `run-mut` discharges a fresh Rank-2 region `r` into a pure value:
+--
+--   run-mut :: forall a. (forall (r :: Region). Unit ->{Mut r} a) -> a
+--
+-- Because `r` is universally quantified inside the callback argument, no
+-- container indexed by `r` can escape in the result type `a`, and the closed
+-- `{Mut r}` row prevents ambient `IO`/`Throw`/`Async` effects inside the
+-- region.
+--
 -- Named refusals (boundaries the family deliberately does not cross):
---   a pure runner: `run-mut :: (forall r. Unit ->{Mut r} a) -> a` (the
---     `ST` runner) needs a rank-2 argument, which the checker refuses
---     ("quantifiers are only supported at the outermost position"), and a
---     handler cannot stand in for it, because a handler only dispatches
---     operations its handled expression performs directly (decision D23),
---     never ones a called container operation performs. Without the
---     quantifier a runner would let a container escape the scope that ran
---     it and be mutated under a pure type, so none is offered;
 --   cross-task sharing: a container is not synchronized, so it must stay
 --     with the task that made it (`Effect.Stm`'s `TVar` is the shared
 --     mutable cell);
 --   aliasing views: no container hands out an `Array` that aliases its
---     storage; `vec-freeze` and `mut-array-freeze` copy.
+--     storage; `vec-freeze` and `mut-array-freeze` copy (zero-copy scoped
+--     thaw/freeze is provided via `Data.ArrayList.arraylist-with-mut`).
 module Data.Mutable where
 
   import Data.Mutable.Vec
@@ -64,7 +66,9 @@ module Data.Mutable where
   import Data.Mutable.LruCache
   import Data.Mutable.BitSet
   import Data.Mutable.UnionFind
+  import Data.Mutable.Bytes
 
+  export run-mut
   export module Data.Mutable.Vec
   export module Data.Mutable.HashTable
   export module Data.Mutable.HashSet
@@ -78,3 +82,13 @@ module Data.Mutable where
   export module Data.Mutable.LruCache
   export module Data.Mutable.BitSet
   export module Data.Mutable.UnionFind
+  export module Data.Mutable.Bytes
+
+  foreign import ccall "cinch.runtime.runMut" prim-run-mut
+    :: forall (r :: Region) a. (Unit ->{Mut r} a) -> a
+
+  -- | Execute a locally mutable `{Mut r}` computation and return its pure
+  -- result. Rank-2 quantification of `r` prevents any mutable container from
+  -- escaping the scope.
+  run-mut :: forall a. (forall (r :: Region). Unit ->{Mut r} a) -> a
+  run-mut body = prim-run-mut (\u -> body u)

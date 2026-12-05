@@ -63,10 +63,13 @@ pub enum SlotOp {
     Clear,
     FoldNat,
     Prefetch,
+    EnsureUnique,
+    Copy,
+    RunMut,
 }
 
 impl SlotOp {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 12] = [
         Self::New,
         Self::Len,
         Self::Read,
@@ -76,6 +79,9 @@ impl SlotOp {
         Self::Clear,
         Self::FoldNat,
         Self::Prefetch,
+        Self::EnsureUnique,
+        Self::Copy,
+        Self::RunMut,
     ];
 
     /// The operation part of the intrinsic symbol (`cinch.runtime.<name>`).
@@ -90,6 +96,9 @@ impl SlotOp {
             Self::Clear => "slotsClear",
             Self::FoldNat => "slotsFoldNat",
             Self::Prefetch => "slotsPrefetch",
+            Self::EnsureUnique => "slotsEnsureUnique",
+            Self::Copy => "slotsCopy",
+            Self::RunMut => "runMut",
         }
     }
 
@@ -110,25 +119,32 @@ impl SlotOp {
             Self::Len => (vec![slots()], word()),
             Self::Read | Self::Take => (vec![slots(), word()], a),
             Self::Write => (vec![slots(), word(), a], Ty::Unit),
-            Self::Move => (vec![slots(), word(), slots(), word(), word()], Ty::Unit),
+            Self::Move | Self::Copy => (vec![slots(), word(), slots(), word(), word()], Ty::Unit),
             Self::Clear => (vec![slots(), word(), word()], Ty::Unit),
             Self::Prefetch => (vec![slots(), word()], Ty::Unit),
             Self::FoldNat => (vec![Ty::Nat], word()),
+            Self::EnsureUnique => (vec![slots(), word(), word(), word()], slots()),
+            Self::RunMut => {
+                let row = crate::types::EffRow::closed(vec![crate::types::EffLabel::with_arg("Mut", "r")]);
+                (vec![Ty::fun_eff(Ty::Unit, row, a.clone())], a)
+            }
         }
     }
 
     /// Whether the unit takes over parameter `i`'s reference: the value a
-    /// write stores.
+    /// write stores, or the backing block `slotsEnsureUnique` reuses/replaces.
     pub fn consumes(self, i: usize) -> bool {
-        self == Self::Write && i == 2
+        (self == Self::Write && i == 2) || (self == Self::EnsureUnique && i == 0)
     }
 }
 
 /// The runtime entries the emitted units call, as module declarations.
-pub const DECLARES: [&str; 6] = [
+pub const DECLARES: [&str; 8] = [
     "declare void @llvm.prefetch.p0(ptr, i32, i32, i32)",
     "declare i64 @cinch_slots_new(i64, i64)",
     "declare i64 @cinch_slots_move(i64, i64, i64, i64, i64)",
+    "declare i64 @cinch_slots_copy(i64, i64, i64, i64, i64)",
+    "declare i64 @cinch_slots_ensure_unique(i64, i64, i64, i64)",
     "declare i64 @cinch_slots_clear(i64, i64, i64)",
     "declare i64 @cinch_slots_fault(i64)",
     "declare i64 @cinch_nat_low_word(i64)",

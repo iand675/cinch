@@ -133,6 +133,124 @@ pub unsafe extern "C" fn cinch_slots_clear(a: i64, i: i64, n: i64) -> i64 {
     0
 }
 
+/// Copy `n` words from `src[si..]` to `dst[di..]` without consuming `src`,
+/// with `memmove` semantics when `dst == src`. Counted source references are
+/// duplicated before overwritten destination references are dropped, so
+/// overlapping and aliased copies are always sound.
+///
+/// # Safety
+///
+/// `dst` and `src` are word-format slot arrays of the same element format.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_slots_copy(dst: i64, di: i64, src: i64, si: i64, n: i64) -> i64 {
+    let (dp, dlen, df) = unsafe { words(dst) };
+    let (sp, slen, sf) = unsafe { words(src) };
+    if df != sf || !in_range(di, n, dlen) || !in_range(si, n, slen) {
+        corrupt();
+    }
+    if n == 0 {
+        return 0;
+    }
+    if arrays::counted(df) {
+        for k in si..si + n {
+            unsafe { rc::cinch_dup(sp.add(k as usize).read()) };
+        }
+        for k in di..di + n {
+            unsafe { rc::cinch_drop(dp.add(k as usize).read()) };
+        }
+    }
+    unsafe { std::ptr::copy(sp.add(si as usize), dp.add(di as usize), n as usize) };
+    0
+}
+
+/// Ensure a slot array holds a uniquely owned (`RC_FRESH`) backing block of at
+/// least `max(len, min_cap)` slots with the active slice `[offset..offset+len)`
+/// relocated to `[0..len)`.
+///
+/// **Ownership:** Consumes the caller's reference to `store` and returns an
+/// owned reference to the unique result block.
+///
+/// - When `store` is already uniquely owned (`RC_FRESH`) and `cap >= new_cap`:
+///   returns `store` in place (compacting `[offset..offset+len)` to `[0..len)`
+///   without touching element refcounts if `offset > 0`).
+/// - When `store` is uniquely owned (`RC_FRESH`) and `cap < new_cap`: allocates
+///   `new_cap` slots, **moves** `[offset..offset+len)` without touching element
+///   refcounts, zeroes the moved source range, and drops `store`.
+/// - When `store` is shared (`rc != RC_FRESH`, atomic, or immortal): allocates
+///   `new_cap` slots, copies `[offset..offset+len)` (duping counted elements),
+///   and drops the caller's reference to `store`.
+///
+/// # Safety
+///
+/// `store` is an owned word-format slot array and `offset + len <= cap`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_slots_ensure_unique(
+    store: i64,
+    offset: i64,
+    len: i64,
+    min_cap: i64,
+) -> i64 {
+    let (sp, cap, f) = unsafe { words(store) };
+    if offset < 0 || len < 0 || min_cap < 0 || !in_range(offset, len, cap) {
+        corrupt();
+    }
+    let new_cap = if min_cap > len { min_cap } else { len };
+    let exclusive = block::rc(unsafe { block::read_header(store as usize as *const u8) }) == block::RC_FRESH;
+    if exclusive {
+        if cap >= new_cap {
+            if offset == 0 {
+                return store;
+            }
+            let end = offset + len;
+            if arrays::counted(f) {
+                for k in 0..offset {
+                    let slot = unsafe { sp.add(k as usize) };
+                    let w = unsafe { slot.read() };
+                    unsafe { slot.write(0) };
+                    unsafe { rc::cinch_drop(w) };
+                }
+                for k in end..cap {
+                    let slot = unsafe { sp.add(k as usize) };
+                    let w = unsafe { slot.read() };
+                    unsafe { slot.write(0) };
+                    unsafe { rc::cinch_drop(w) };
+                }
+            }
+            if len > 0 {
+                unsafe { std::ptr::copy(sp.add(offset as usize), sp, len as usize) };
+            }
+            for k in len..cap {
+                unsafe { sp.add(k as usize).write(0) };
+            }
+            return store;
+        }
+        // Uniquely owned grow: move active elements with zero RC traffic.
+        let out = unsafe { arrays::array(new_cap, f) };
+        let (dp, _, _) = unsafe { words(out) };
+        if len > 0 {
+            unsafe { std::ptr::copy_nonoverlapping(sp.add(offset as usize), dp, len as usize) };
+            for k in offset..offset + len {
+                unsafe { sp.add(k as usize).write(0) };
+            }
+        }
+        unsafe { rc::cinch_drop(store) };
+        return out;
+    }
+    // Shared (or atomic / immortal): allocate a fresh block and copy active range.
+    let out = unsafe { arrays::array(new_cap, f) };
+    let (dp, _, _) = unsafe { words(out) };
+    if len > 0 {
+        unsafe { std::ptr::copy_nonoverlapping(sp.add(offset as usize), dp, len as usize) };
+        if arrays::counted(f) {
+            for k in 0..len {
+                unsafe { rc::cinch_dup(dp.add(k as usize).read()) };
+            }
+        }
+    }
+    unsafe { rc::cinch_drop(store) };
+    out
+}
+
 /// The trap behind the compiler's inline slot paths: an index at or past
 /// the length (`code` 1) or a read or take of a counted hole (`code` 2).
 /// Either is a bug in the container that issued it, never in its caller.
@@ -216,6 +334,66 @@ mod tests {
             for k in 0..4 {
                 assert_eq!(get(a, k), 0);
             }
+            rc::cinch_drop(a);
+        }
+    }
+
+    #[test]
+    fn ensure_unique_reuses_compacts_moves_and_clones_cleanly() {
+        unsafe {
+            // 1. Unique + enough cap + offset 0 -> same pointer, 0 element dup.
+            let a = cinch_slots_new(4, 1);
+            let e0 = cinch_slots_new(1, 0);
+            let e1 = cinch_slots_new(1, 0);
+            put(a, 0, e0);
+            put(a, 1, e1);
+            let same = cinch_slots_ensure_unique(a, 0, 2, 4);
+            assert_eq!(same, a);
+            assert_eq!(block::rc(block::read_header(e0 as usize as *const u8)), block::RC_FRESH);
+
+            // 2. Unique grow -> new pointer, elements MOVED (rc stays RC_FRESH!).
+            let grown = cinch_slots_ensure_unique(same, 0, 2, 8);
+            assert_ne!(grown, a);
+            assert_eq!(arrays::cinch_array_len(grown), 8);
+            assert_eq!((get(grown, 0), get(grown, 1), get(grown, 2)), (e0, e1, 0));
+            assert_eq!(block::rc(block::read_header(e0 as usize as *const u8)), block::RC_FRESH);
+            assert_eq!(block::rc(block::read_header(e1 as usize as *const u8)), block::RC_FRESH);
+
+            // 3. Unique slice compaction (offset 1, len 1, cap 8 -> same pointer, e0 dropped!).
+            let e2 = cinch_slots_new(1, 0);
+            put(grown, 2, e2);
+            let compacted = cinch_slots_ensure_unique(grown, 1, 1, 4);
+            assert_eq!(compacted, grown);
+            assert_eq!((get(compacted, 0), get(compacted, 1), get(compacted, 2)), (e1, 0, 0));
+            assert_eq!(block::rc(block::read_header(e1 as usize as *const u8)), block::RC_FRESH);
+
+            // 4. Shared -> fresh clone, original untouched, e1 rc becomes 2.
+            rc::cinch_dup(compacted);
+            let cloned = cinch_slots_ensure_unique(compacted, 0, 1, 4);
+            assert_ne!(cloned, compacted);
+            assert_eq!(get(cloned, 0), e1);
+            assert_eq!(block::rc(block::read_header(e1 as usize as *const u8)), 2);
+            rc::cinch_drop(cloned);
+            assert_eq!(block::rc(block::read_header(e1 as usize as *const u8)), block::RC_FRESH);
+            rc::cinch_drop(compacted);
+        }
+    }
+
+    #[test]
+    fn copy_handles_overlapping_counted_ranges() {
+        unsafe {
+            let a = cinch_slots_new(4, 1);
+            let e0 = cinch_slots_new(1, 0);
+            let e1 = cinch_slots_new(1, 0);
+            let e2 = cinch_slots_new(1, 0);
+            put(a, 0, e0);
+            put(a, 1, e1);
+            put(a, 2, e2);
+            // Copy [0..2) -> [1..3): [e0, e0, e1, 0] (e2 dropped, e0 rc=2, e1 rc=1).
+            cinch_slots_copy(a, 1, a, 0, 2);
+            assert_eq!((get(a, 0), get(a, 1), get(a, 2), get(a, 3)), (e0, e0, e1, 0));
+            assert_eq!(block::rc(block::read_header(e0 as usize as *const u8)), 2);
+            assert_eq!(block::rc(block::read_header(e1 as usize as *const u8)), block::RC_FRESH);
             rc::cinch_drop(a);
         }
     }

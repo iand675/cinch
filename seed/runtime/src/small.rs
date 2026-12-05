@@ -6,7 +6,7 @@
 //! # Size classes and pages
 //!
 //! A request is rounded up to whole 8-byte words, so the [`CLASSES`]
-//! classes are 8, 16, 24, ..., 256 bytes. A request for 16-byte
+//! classes are 8, 16, 24, ..., 512 bytes. A request for 16-byte
 //! alignment is rounded to a multiple of 16 first, and every block of a
 //! class whose size is a multiple of 16 is 16-aligned. A Cinch value
 //! block (a header word plus whole payload words) therefore lands in the
@@ -66,7 +66,10 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::{Acquire, Relaxed, Release}};
 
 /// The largest request served here; larger ones are the system's.
-pub(crate) const MAX_SMALL: usize = 256;
+/// Sized at 512 bytes so 32-way persistent vector nodes (`KIND_ARRAY` of 32
+/// words = 280 bytes) and small `ArrayList` buffers stay in the lock-free
+/// thread-local slab pages.
+pub(crate) const MAX_SMALL: usize = 512;
 /// The size classes: every multiple of 8 up to [`MAX_SMALL`].
 const CLASSES: usize = MAX_SMALL / 8;
 /// Bytes per page, and the alignment of every page.
@@ -206,8 +209,8 @@ pub(crate) fn class_of(size: usize, align: usize) -> Option<usize> {
     if (size > MAX_SMALL) | (align > 16) {
         return None;
     }
-    // `size <= MAX_SMALL` (256) and `align <= 16` (power of two), so rounding
-    // up to 16 never overflows or exceeds 256; for `align > 8 && size > 0` it
+    // `size <= MAX_SMALL` (512) and `align <= 16` (power of two), so rounding
+    // up to 16 never overflows or exceeds 512; for `align > 8 && size > 0` it
     // simply sets bit 0 of the 8-byte word class index.
     Some((size.saturating_sub(1) >> 3) | usize::from((align > 8) & (size > 0)))
 }
@@ -872,12 +875,14 @@ mod tests {
         assert_eq!(class_of(8, 8), Some(0));
         assert_eq!(class_of(24, 8), Some(2));
         assert_eq!(class_of(24, 16), Some(3));
-        assert_eq!(class_of(256, 8), Some(CLASSES - 1));
-        assert_eq!(class_of(257, 8), None);
+        assert_eq!(class_of(256, 8), Some(31));
+        assert_eq!(class_of(280, 8), Some(34));
+        assert_eq!(class_of(512, 8), Some(CLASSES - 1));
+        assert_eq!(class_of(513, 8), None);
         assert_eq!(class_of(16, 32), None);
         // Exhaustively verify branchless `class_of` against the reference formula.
         for align in [1usize, 2, 4, 8, 16, 32, 64] {
-            for size in 0..=300 {
+            for size in 0..=560 {
                 let want = if align > 16 {
                     None
                 } else {

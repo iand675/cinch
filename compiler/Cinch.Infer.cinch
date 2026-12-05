@@ -6789,7 +6789,7 @@ module Cinch.Infer where
   array-quantifiers-match :: List Quant -> List Quant -> Bool
   array-quantifiers-match actual expected = case (actual, expected) of
     ([], []) -> True
-    (a : rest, b : more) -> a.id == b.id && kind-equal (a.kind) KType && kind-equal (b.kind) KType && array-quantifiers-match rest more
+    (a : rest, b : more) -> a.id == b.id && kind-equal (a.kind) (b.kind) && (kind-equal (a.kind) KType || kind-equal (a.kind) KRegion) && array-quantifiers-match rest more
     other -> False
   register-array-intrinsic :: Span -> String -> String -> TypeExpr -> String -> List (String, Kind) -> TypeContext -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
   register-array-intrinsic sp name symbol syntax canonical classes kinds env st = case make-scheme False classes kinds [] syntax st of
@@ -17757,6 +17757,78 @@ module Cinch.Infer where
       || ends-with-text name ".nat-to-int" || ends-with-text name ".int-to-nat"
       || ends-with-text name ".nat-sub" || ends-with-text name ".nat-cmp"
       || ends-with-text name ".decide" || ends-with-text name ".ignore"
+      || ends-with-text name ".array-length" || ends-with-text name ".array-get"
+      || ends-with-text name ".arraylist-length" || ends-with-text name ".arraylist-is-empty" || ends-with-text name ".arraylist-get"
+      || ends-with-text name ".vector-length" || ends-with-text name ".vector-is-empty" || ends-with-text name ".vector-get"
+      || ends-with-text name ".slots-len" || ends-with-text name ".slots-read" || ends-with-text name ".slots-write"
+      || ends-with-text name ".slots-take" || ends-with-text name ".slots-prefetch"
+      || name == "array-length" || name == "array-get"
+      || name == "arraylist-length" || name == "arraylist-is-empty" || name == "arraylist-get"
+      || name == "vector-length" || name == "vector-is-empty" || name == "vector-get"
+      || name == "cinch.runtime.arrayLen" || name == "cinch.runtime.arrayGet"
+      || name == "cinch.runtime.slotsLen" || name == "cinch.runtime.slotsRead"
+      || name == "cinch.runtime.slotsWrite" || name == "cinch.runtime.slotsTake"
+      || name == "cinch.runtime.slotsPrefetch"
+
+  core-cow-inplace-callee :: String -> Bool
+  core-cow-inplace-callee name =
+    let plain = (case ends-with-text name ".array-set" || ends-with-text name ".array-update-at"
+      || ends-with-text name ".arraylist-set" || ends-with-text name ".arraylist-swap"
+      || ends-with-text name ".arraylist-update-at" || ends-with-text name ".arraylist-with-mut"
+      || ends-with-text name ".bytes-with-mut"
+      || ends-with-text name ".vector-set" || ends-with-text name ".vector-update-at" of
+      True -> True
+      False -> name == "array-set" || name == "array-update-at"
+        || name == "arraylist-set" || name == "arraylist-swap"
+        || name == "arraylist-update-at" || name == "arraylist-with-mut"
+        || name == "bytes-with-mut"
+        || name == "vector-set" || name == "vector-update-at"
+        || name == "cinch.runtime.arraySet" || name == "cinch.runtime.arrayEnsureUnique"
+        || name == "cinch.runtime.arrayTakeSlot" || name == "cinch.runtime.arrayPutSlot"
+        || name == "cinch.runtime.slotsEnsureUnique" || name == "cinch.runtime.bytesEnsureUnique"
+        || ends-with-text name "$2earray$2dset" || ends-with-text name "$2earray$2dupdate$2dat"
+        || ends-with-text name "$2earraylist$2dset" || ends-with-text name "$2earraylist$2dswap"
+        || ends-with-text name "$2earraylist$2dupdate$2dat" || ends-with-text name "$2earraylist$2dwith$2dmut"
+        || ends-with-text name "$2ebytes$2dwith$2dmut"
+        || ends-with-text name "$2evector$2dset" || ends-with-text name "$2evector$2dupdate$2dat") in
+    plain
+
+  core-cow-callback-index :: String -> Option Nat
+  core-cow-callback-index name =
+    if ends-with-text name ".array-update-at" || ends-with-text name ".arraylist-update-at" || ends-with-text name ".vector-update-at"
+      || name == "array-update-at" || name == "arraylist-update-at" || name == "vector-update-at"
+      || ends-with-text name "$2earray$2dupdate$2dat" || ends-with-text name "$2earraylist$2dupdate$2dat" || ends-with-text name "$2evector$2dupdate$2dat"
+      then Some 2
+    else if ends-with-text name ".arraylist-with-mut" || ends-with-text name ".bytes-with-mut"
+      || name == "arraylist-with-mut" || name == "bytes-with-mut"
+      || ends-with-text name "$2earraylist$2dwith$2dmut" || ends-with-text name "$2ebytes$2dwith$2dmut"
+      then Some 1
+    else None
+
+  cow-call-target-local :: CoreTerm -> Option (Span, String, Nat, String)
+  cow-call-target-local term =
+    let (head, args) = unwrap-core-app term [] in
+    let callee-info = (case head of
+      CUse hsp _ callee role _ -> if role /= "constructor" && core-cow-inplace-callee callee then Some (hsp, callee) else None
+      CQualifiedUse hsp _ callee role _ _ -> if role /= "constructor" && core-cow-inplace-callee callee then Some (hsp, callee) else None
+      other -> None) in
+    case (callee-info, args) of
+      (Some (hsp, callee), first : _) -> (case first of
+        CLocal _ _ cid cname _ -> Some (hsp, callee, cid, cname)
+        other -> None)
+      other -> None
+
+  check-in-place-cow-args :: String -> List Decl -> List CoreData -> Option Nat -> Nat -> List CoreTerm -> List Nat -> Store -> (List Nat, Store)
+  check-in-place-cow-args def-name ds datas cb-idx idx args credits st = case args of
+    [] -> (credits, st)
+    first : rest ->
+      let (c1, s1) = (case cb-idx of
+        Some wanted -> if wanted == idx then (case first of
+          CLambda lsp lty lpat lbody -> check-in-place-term def-name ds datas lbody credits st
+          other -> check-in-place-term def-name ds datas first credits st)
+          else check-in-place-term def-name ds datas first credits st
+        None -> check-in-place-term def-name ds datas first credits st) in
+      check-in-place-cow-args def-name ds datas cb-idx (idx + 1) rest c1 s1
 
   core-allocating-prim :: String -> Bool
   core-allocating-prim op =
@@ -17961,7 +18033,13 @@ module Cinch.Infer where
         other -> let (cs, ss) = check-in-place-term def-name ds datas scrut credits st in (None, cs, ss)) in
       ([], check-in-place-alts def-name ds datas scrut-id alts c1 s1)
     CLet sp ty id name sc rhs body ->
-      let (c1, s1) = check-in-place-term def-name ds datas rhs credits st in
+      let s0 = (case cow-call-target-local rhs of
+        Some (hsp, callee, cid, cname) ->
+          if recursive-member-use cid body then
+            add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: copy-on-write call `" <> callee <> "` on aliased container `" <> cname <> "` forces a copy instead of in-place update") st
+          else st
+        None -> st) in
+      let (c1, s1) = check-in-place-term def-name ds datas rhs credits s0 in
       check-in-place-term def-name ds datas body c1 s1
     CGuard sp ty g body ->
       let (c1, s1) = check-in-place-term def-name ds datas g credits st in
@@ -17991,31 +18069,42 @@ module Cinch.Infer where
   check-in-place-app :: Span -> String -> List Decl -> List CoreData -> CoreTerm -> List Nat -> Store -> (List Nat, Store)
   check-in-place-app sp def-name ds datas term credits st =
     let (head, args) = unwrap-core-app term [] in
-    let (c1, s1) = check-in-place-terms def-name ds datas args credits st in
-    let arity = list-length args in
     case head of
-      CUse hsp hty cname "constructor" actuals ->
-        if arity == 0 || is-elided-ctor-in-datas datas cname then (c1, s1)
-        else case consume-in-place-credit arity c1 of
-          Some c2 -> (c2, s1)
-          None -> (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: constructor `" <> cname <> "` requires a matching in-place reuse credit") s1)
-      CQualifiedUse hsp hty cname "constructor" actuals evs ->
-        if arity == 0 || is-elided-ctor-in-datas datas cname then (c1, s1)
-        else case consume-in-place-credit arity c1 of
-          Some c2 -> (c2, s1)
-          None -> (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: constructor `" <> cname <> "` requires a matching in-place reuse credit") s1)
       CUse hsp hty callee role actuals ->
-        if callee == def-name || core-zero-alloc-callee callee || decl-is-in-place-or-no-alloc callee ds then (c1, s1)
-        else (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: callee `" <> callee <> "` is not verified `#[no-alloc]` or `#[alloc(\"in-place\")]`") s1)
+        if role /= "constructor" && core-cow-inplace-callee callee then
+          check-in-place-cow-args def-name ds datas (core-cow-callback-index callee) 0 args credits st
+        else
+          let (c1, s1) = check-in-place-terms def-name ds datas args credits st in
+          let arity = list-length args in
+          if role == "constructor" then
+            if arity == 0 || is-elided-ctor-in-datas datas callee then (c1, s1)
+            else case consume-in-place-credit arity c1 of
+              Some c2 -> (c2, s1)
+              None -> (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: constructor `" <> callee <> "` requires a matching in-place reuse credit") s1)
+          else if callee == def-name || core-zero-alloc-callee callee || decl-is-in-place-or-no-alloc callee ds then (c1, s1)
+          else (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: callee `" <> callee <> "` is not verified `#[no-alloc]` or `#[alloc(\"in-place\")]`") s1)
       CQualifiedUse hsp hty callee role actuals evs ->
-        if callee == def-name || core-zero-alloc-callee callee || decl-is-in-place-or-no-alloc callee ds then (c1, s1)
-        else (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: callee `" <> callee <> "` is not verified `#[no-alloc]` or `#[alloc(\"in-place\")]`") s1)
-      CMethod hsp hty mname owner slot actuals evs ->
-        if core-zero-alloc-callee mname || decl-is-in-place-or-no-alloc mname ds then (c1, s1)
-        else (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: method `" <> mname <> "` is not verified `#[no-alloc]` or `#[alloc(\"in-place\")]`") s1)
-      CLocal hsp hty id lname actuals ->
-        (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: indirect call to `" <> lname <> "` is not verified `#[no-alloc]` or `#[alloc(\"in-place\")]`") s1)
-      other -> check-in-place-term def-name ds datas head c1 s1
+        if role /= "constructor" && core-cow-inplace-callee callee then
+          check-in-place-cow-args def-name ds datas (core-cow-callback-index callee) 0 args credits st
+        else
+          let (c1, s1) = check-in-place-terms def-name ds datas args credits st in
+          let arity = list-length args in
+          if role == "constructor" then
+            if arity == 0 || is-elided-ctor-in-datas datas callee then (c1, s1)
+            else case consume-in-place-credit arity c1 of
+              Some c2 -> (c2, s1)
+              None -> (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: constructor `" <> callee <> "` requires a matching in-place reuse credit") s1)
+          else if callee == def-name || core-zero-alloc-callee callee || decl-is-in-place-or-no-alloc callee ds then (c1, s1)
+          else (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: callee `" <> callee <> "` is not verified `#[no-alloc]` or `#[alloc(\"in-place\")]`") s1)
+      other ->
+        let (c1, s1) = check-in-place-terms def-name ds datas args credits st in
+        case head of
+          CMethod hsp hty mname owner slot actuals evs ->
+            if core-zero-alloc-callee mname || decl-is-in-place-or-no-alloc mname ds then (c1, s1)
+            else (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: method `" <> mname <> "` is not verified `#[no-alloc]` or `#[alloc(\"in-place\")]`") s1)
+          CLocal hsp hty id lname actuals ->
+            (c1, add-error hsp ("`#[alloc(\"in-place\")]` on " <> def-name <> " asserts in-place execution: indirect call to `" <> lname <> "` is not verified `#[no-alloc]` or `#[alloc(\"in-place\")]`") s1)
+          other2 -> check-in-place-term def-name ds datas head c1 s1
 
   check-in-place-clauses :: String -> List Decl -> List CoreData -> List CoreClause -> Store -> Store
   check-in-place-clauses def-name ds datas clauses st = case clauses of

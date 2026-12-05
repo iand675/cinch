@@ -646,6 +646,10 @@ fn emit_module(
         "declare i64 @cinch_array_get(i64, i64)",
         "declare i64 @cinch_array_set(i64, i64, i64)",
         "declare i64 @cinch_array_set_inplace(i64, i64, i64)",
+        "declare i64 @cinch_array_set_cow(i64, i64, i64)",
+        "declare i64 @cinch_array_ensure_unique(i64)",
+        "declare i64 @cinch_array_take_slot(i64, i64)",
+        "declare i64 @cinch_array_put_slot(i64, i64, i64)",
         "declare i64 @cinch_array_slice(i64, i64, i64)",
         "declare i64 @cinch_array_append(i64, i64)",
         "declare i64 @cinch_stm_cell_new(i64, i64)",
@@ -691,6 +695,8 @@ fn emit_module(
         crate::slots::DECLARES[3],
         crate::slots::DECLARES[4],
         crate::slots::DECLARES[5],
+        crate::slots::DECLARES[6],
+        crate::slots::DECLARES[7],
         "declare i64 @cinch_tensor_reshape(i64, i64)",
         "declare i64 @cinch_tensor_shape(i64)",
         "declare i64 @cinch_tensor_data(i64)",
@@ -784,6 +790,8 @@ fn emit_module(
         "declare i64 @cinch_arena_exit_phase(i64)",
         "declare i64 @cinch_arena_escape_run(i64, i64, i64, i64, i64)",
         "declare i64 @cinch_arena_escape_abort(i64, i64)",
+        "declare i64 @cinch_run_mut(i64)",
+        "declare i64 @cinch_bytes_ensure_unique(i64)",
         // Cross-call algebraic effect evidence & cooperative bubbling (`seed/runtime/src/effects.rs`).
         "declare i64 @cinch_ev_push(ptr, i64, i64, i64)",
         "declare i64 @cinch_ev_push_ex(ptr, i64, i64, i64, i64)",
@@ -2967,6 +2975,13 @@ pub(crate) fn prim_consumes(op: PrimOp, i: usize) -> bool {
         PrimOp::Channel { op, .. } => op.consumes(i),
         PrimOp::Select(op) => op.consumes(i),
         PrimOp::Slots { op, .. } => op.consumes(i),
+        PrimOp::Array {
+            op: crate::arrays::ArrayOp::Set
+                | crate::arrays::ArrayOp::EnsureUnique
+                | crate::arrays::ArrayOp::PutSlot,
+            ..
+        } => i == 0,
+        PrimOp::Platform(crate::core::PlatformOp::BytesEnsureUnique) => i == 0,
         PrimOp::Conc(operation) => operation.consumes(i),
         PrimOp::Ev { op: crate::core::EvOp::Abort | crate::core::EvOp::Capture, .. } => i == 2,
         PrimOp::Ev { op: crate::core::EvOp::YieldExtend, .. } => i == 0,
@@ -10138,6 +10153,10 @@ fn prim_body(b: &mut Builder, cx: &LowerCx, reg: &Registry, name: &str, op: Prim
                         k.extern_name(),
                         &["i64 %p0".to_string(), "i64 %p1".to_string()],
                     );
+                    ret(b, &r);
+                }
+                BytesEnsureUnique => {
+                    let r = rt_call(b, k.extern_name(), &["i64 %p0".to_string()]);
                     ret(b, &r);
                 }
                 MapPackageBytes | PackageText => {

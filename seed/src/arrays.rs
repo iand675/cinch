@@ -25,10 +25,13 @@ pub enum ArrayOp {
     Left,
     Right,
     Leaf,
+    EnsureUnique,
+    TakeSlot,
+    PutSlot,
 }
 
 impl ArrayOp {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 23] = [
         Self::FromList,
         Self::Replicate,
         Self::Len,
@@ -49,6 +52,9 @@ impl ArrayOp {
         Self::Left,
         Self::Right,
         Self::Leaf,
+        Self::EnsureUnique,
+        Self::TakeSlot,
+        Self::PutSlot,
     ];
 
     pub fn name(self) -> &'static str {
@@ -73,6 +79,9 @@ impl ArrayOp {
             Self::Left => "columnarLeft",
             Self::Right => "columnarRight",
             Self::Leaf => "columnarArray",
+            Self::EnsureUnique => "arrayEnsureUnique",
+            Self::TakeSlot => "arrayTakeSlot",
+            Self::PutSlot => "arrayPutSlot",
         }
     }
 
@@ -119,6 +128,9 @@ impl ArrayOp {
             Self::Left => (vec![col(Ty::Tuple(vec![a.clone(), b]))], opt(col(a))),
             Self::Right => (vec![col(Ty::Tuple(vec![a, b.clone()]))], opt(col(b))),
             Self::Leaf => (vec![col(a.clone())], opt(array(a))),
+            Self::EnsureUnique => (vec![array(a.clone())], array(a)),
+            Self::TakeSlot => (vec![array(a.clone()), Ty::Nat], opt(a)),
+            Self::PutSlot => (vec![array(a.clone()), Ty::Nat, a.clone()], opt(array(a))),
         }
     }
 
@@ -136,11 +148,13 @@ impl ArrayOp {
                 | Self::Left
                 | Self::Right
                 | Self::Leaf
+                | Self::TakeSlot
+                | Self::PutSlot
         )
     }
 
     pub fn result_class(self, classes: [Class; 2]) -> Class {
-        if matches!(self, Self::Get | Self::TensorGet | Self::Row) {
+        if matches!(self, Self::Get | Self::TensorGet | Self::Row | Self::TakeSlot) {
             classes[0]
         } else {
             Class::Obj

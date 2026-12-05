@@ -1743,7 +1743,9 @@ module Cinch.Core where
         || name == "cinch.runtime.bytesCopy" || name == "cinch.runtime.bytesNew"
         || name == "cinch.runtime.slotsWrite" || name == "cinch.runtime.slotsTake"
         || name == "cinch.runtime.slotsMove" || name == "cinch.runtime.slotsClear"
-        || name == "cinch.runtime.slotsNew"))
+        || name == "cinch.runtime.slotsNew" || name == "cinch.runtime.slotsEnsureUnique"
+        || name == "cinch.runtime.slotsCopy" || name == "cinch.runtime.arrayEnsureUnique"
+        || name == "cinch.runtime.arrayTakeSlot" || name == "cinch.runtime.arrayPutSlot"))
       || name == bytes-set-global
       || name == bytes-copy-range-global
       || name == bytes-new-global then [(sp, None)] else []

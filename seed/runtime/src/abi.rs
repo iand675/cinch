@@ -1107,6 +1107,34 @@ pub unsafe extern "C" fn cinch_bytes_new(len: i64) -> i64 {
     }
 }
 
+/// Ensure a `Bytes` value is backed by a uniquely owned (`RC_FRESH`) mutable
+/// `KIND_BYTES` heap block, consuming `b`.
+/// - If `b` is already `KIND_BYTES` with `rc == RC_FRESH`: returns `b` with zero copy.
+/// - Otherwise (shared, static read-only, mapped, or view): allocates a fresh
+///   `KIND_BYTES` buffer, copies the bytes, drops `b`, and returns the fresh buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_bytes_ensure_unique(b: i64) -> i64 {
+    let p = b as usize as *const u8;
+    let hdr = unsafe { crate::block::read_header(p) };
+    if crate::block::kind(hdr) == crate::block::KIND_BYTES
+        && crate::block::rc(hdr) == crate::block::RC_FRESH
+    {
+        return b;
+    }
+    let src = unsafe { as_bytes(b) };
+    let n = src.len();
+    let fresh = match crate::bytes::Bytes::new(n) {
+        Ok(buf) => buf,
+        Err(e) => raise(e),
+    };
+    if n > 0 {
+        unsafe { std::ptr::copy_nonoverlapping(src.data, fresh.data, n as usize) };
+    }
+    let out = box_bytes(fresh);
+    unsafe { crate::rc::cinch_drop(b) };
+    out
+}
+
 /// A `Nat` word as a buffer length or read count: its value, or
 /// `i64::MAX` for a bignum. No buffer that large can be allocated, so the
 /// request it feeds takes the heap `Exhausted` exit, the outcome a

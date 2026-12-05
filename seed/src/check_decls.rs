@@ -51,7 +51,12 @@ fn prim_scheme(op: PrimOp) -> Scheme {
         PrimOp::MVar { op, .. } => scheme.params = op.params(),
         PrimOp::RwLock { op, .. } => scheme.params = op.params(),
         PrimOp::Channel { op, .. } => scheme.params = op.params(),
-        PrimOp::Slots { op, .. } => scheme.params = op.params(),
+        PrimOp::Slots { op, .. } => {
+            scheme.params = op.params();
+            if op == crate::slots::SlotOp::RunMut {
+                scheme.region_params = vec!["r".into()];
+            }
+        }
         PrimOp::Alloc { op, .. } => scheme.params = op.params(),
         PrimOp::Platform(crate::core::PlatformOp::ArenaEscapeRun) => {
             scheme.params = vec!["e".into(), "a".into(), "r".into()];
@@ -4458,7 +4463,8 @@ impl Checker {
                         if s.params.len() != expected.params.len() || !s.ctx.is_empty()
                             || !s.con_params.is_empty() || !s.idx_params.is_empty()
                             || !s.val_params.is_empty() || !s.prop_params.is_empty()
-                            || !s.row_params.is_empty() || !s.region_params.is_empty() {
+                            || !s.row_params.is_empty()
+                            || s.region_params.len() != expected.region_params.len() {
                             return Err(Error::at(f.span, "intrinsic quantifiers do not match its checked signature"));
                         }
                         // A declaration may refine an intrinsic's
@@ -18205,6 +18211,19 @@ fn is_zero_alloc_builtin(name: &str) -> bool {
             | "rem"
             | "compare"
             | "decide"
+            | "array-length"
+            | "array-get"
+            | "arraylist-length"
+            | "arraylist-is-empty"
+            | "arraylist-get"
+            | "vector-length"
+            | "vector-is-empty"
+            | "vector-get"
+            | "slots-len"
+            | "slots-read"
+            | "slots-write"
+            | "slots-take"
+            | "slots-prefetch"
             | "ignore"
             | "id"
             | "const"
@@ -19258,6 +19277,62 @@ impl<'a> FipWalk<'a> {
                             self.scopes.truncate(depth);
                             return FipNode::Seq(vec![init, b]);
                         }
+                    }
+                    let cow_op = p.name.text.as_str();
+                    if !self.is_local(cow_op)
+                        && matches!(
+                            cow_op,
+                            "array-set"
+                                | "array-update-at"
+                                | "arraylist-set"
+                                | "arraylist-swap"
+                                | "arraylist-update-at"
+                                | "arraylist-with-mut"
+                                | "bytes-with-mut"
+                                | "vector-set"
+                                | "vector-update-at"
+                        )
+                        && !args.is_empty()
+                    {
+                        let aliased_arg = match &args[0] {
+                            ast::Term::Var(vp)
+                                if vp.quals.is_empty()
+                                    && self.is_local(&vp.name.text)
+                                    && self.used_before.contains(&vp.name.text) =>
+                            {
+                                Some(vp.name.text.clone())
+                            }
+                            _ => None,
+                        };
+                        let mut seq = Vec::new();
+                        if let Some(var) = aliased_arg {
+                            seq.push(FipNode::ForbiddenAlloc {
+                                what: format!(
+                                    "copy-on-write call `{cow_op}` on aliased container `{var}` (previously referenced, so it cannot mutate in place)"
+                                ),
+                                span: p.span(),
+                            });
+                        }
+                        let cb_idx = match cow_op {
+                            "array-update-at" | "arraylist-update-at" | "vector-update-at" => Some(2),
+                            "arraylist-with-mut" | "bytes-with-mut" => Some(1),
+                            _ => None,
+                        };
+                        for (idx, a) in args.iter().enumerate() {
+                            if cb_idx == Some(idx) {
+                                if let ast::Term::Lam(pats, body, _) = a {
+                                    let depth = self.scopes.len();
+                                    for pat in pats {
+                                        self.push_pat(pat);
+                                    }
+                                    seq.push(self.walk_term(body));
+                                    self.scopes.truncate(depth);
+                                    continue;
+                                }
+                            }
+                            seq.push(self.walk_term(a));
+                        }
+                        return FipNode::Seq(seq);
                     }
                 }
                 let mut seq: Vec<FipNode> = args.iter().map(|a| self.walk_term(a)).collect();

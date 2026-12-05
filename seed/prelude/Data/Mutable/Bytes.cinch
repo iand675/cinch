@@ -1,0 +1,88 @@
+-- Data.Mutable.Bytes: region-indexed mutable byte buffers with zero-copy
+-- copy-on-write thaw/freeze (`bytes-with-mut`).
+--
+-- `bytes-with-mut` consumes a `Bytes` buffer and runs a Rank-2 `{Mut r}`
+-- callback over a region-indexed `MutBytes r` handle:
+--   - When `b` is uniquely owned (`RC_FRESH`) and mutable (`KIND_BYTES`),
+--     `bytes-ensure-unique` returns `b` in O(1) with ZERO allocation and
+--     ZERO copy; the callback mutates bytes directly in place and returns
+--     the same block with zero freeze copy.
+--   - When `b` is shared, static read-only, or a view, `bytes-ensure-unique`
+--     copies once on entry, mutates the fresh buffer in place, and freezes
+--     with zero copy on exit.
+module Data.Mutable.Bytes where
+
+  import Data.Bytes
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Algebra.Arithmetic
+  import Relation.Ord
+
+  export MutBytes, mut-bytes-new, mut-bytes-len, mut-bytes-get, mut-bytes-set
+  export mut-bytes-fill, mut-bytes-copy, bytes-with-mut, bytes-with-mut-result
+
+  foreign import ccall "cinch.runtime.runMut" prim-run-mut
+    :: forall (r :: Region) a. (Unit ->{Mut r} a) -> a
+
+  foreign import ccall "cinch.runtime.bytesEnsureUnique" bytes-ensure-unique
+    :: Bytes -> Bytes
+
+  data MutBytes (r :: Region) where
+    MkMutBytes :: Bytes -> MutBytes r
+
+  mut-bytes-new :: forall (r :: Region). Nat ->{Mut r} MutBytes r
+  mut-bytes-new n = MkMutBytes (bytes-new n)
+
+  mut-bytes-len :: forall (r :: Region). MutBytes r ->{Mut r} Nat
+  mut-bytes-len mb = case mb of
+    MkMutBytes b -> bytes-len b
+
+  mut-bytes-get :: forall (r :: Region). MutBytes r -> Nat ->{Mut r} Option U8
+  mut-bytes-get mb i = case mb of
+    MkMutBytes b ->
+      if i < bytes-len b then Some (bytes-get-u8 b i) else None
+
+  mut-bytes-set :: forall (r :: Region). MutBytes r -> Nat -> U8 ->{Mut r} Bool
+  mut-bytes-set mb i v = case mb of
+    MkMutBytes b ->
+      if i < bytes-len b then
+        let u = bytes-set-u8 b i v in
+        True
+      else False
+
+  mut-bytes-fill :: forall (r :: Region). MutBytes r -> U8 ->{Mut r} Unit
+  mut-bytes-fill mb v = case mb of
+    MkMutBytes b -> fill-loop b 0 (bytes-len b) v
+
+  fill-loop :: Bytes -> Nat -> Nat -> U8 -> Unit
+  fill-loop b i n v =
+    if i < bytes-len b && i < n then
+      let u = bytes-set-u8 b i v in
+      fill-loop b (i + 1) n v
+    else ()
+
+  mut-bytes-copy :: forall (r :: Region). MutBytes r -> Nat -> Bytes -> Nat -> Nat ->{Mut r} Bool
+  mut-bytes-copy dst di src si n = case dst of
+    MkMutBytes b ->
+      if di + n <= bytes-len b && si + n <= bytes-len src then
+        let u = bytes-copy-range b src di si n in
+        True
+      else False
+
+  -- | Mutate a `Bytes` buffer inside a Rank-2 `{Mut r}` scope. Zero-copy when
+  -- the input is uniquely owned and heap-backed; clones once on entry when
+  -- shared or read-only.
+  bytes-with-mut :: Bytes -> (forall (r :: Region). MutBytes r ->{Mut r} Unit) -> Bytes
+  bytes-with-mut b body =
+    let u = bytes-ensure-unique b in
+    let done = prim-run-mut (\z -> body (MkMutBytes u)) in
+    u
+
+  -- | Like `bytes-with-mut`, also returning a pure result computed inside the
+  -- mutable scope.
+  bytes-with-mut-result :: forall a. Bytes -> (forall (r :: Region). MutBytes r ->{Mut r} a) -> (Bytes, a)
+  bytes-with-mut-result b body =
+    let u = bytes-ensure-unique b in
+    let res = prim-run-mut (\z -> body (MkMutBytes u)) in
+    (u, res)

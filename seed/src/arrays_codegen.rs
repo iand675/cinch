@@ -40,9 +40,9 @@ pub(super) fn emit(
             let out = rt_call(b, "cinch_nat_from_i64", &[format!("i64 {n}")]);
             ret(b, &out);
         }
-        Get | Row => {
+        Get | Row | TakeSlot => {
             let i = nat(b, 1);
-            let valid = if op == Get {
+            let valid = if op == Get || op == TakeSlot {
                 let has = rt_call(b, "cinch_array_has", &[arg(0), format!("i64 {i}")]);
                 let bad = b.reg();
                 b.line(&format!("{bad} = icmp eq i64 {has}, 0"));
@@ -56,10 +56,10 @@ pub(super) fn emit(
             ret_option(b, reg, prim, name, &valid, |b| {
                 rt_call(
                     b,
-                    if op == Get {
-                        "cinch_array_get"
-                    } else {
-                        "cinch_columnar_get"
+                    match op {
+                        Get => "cinch_array_get",
+                        TakeSlot => "cinch_array_take_slot",
+                        _ => "cinch_columnar_get",
                     },
                     &[arg(0), format!("i64 {i}")],
                 )
@@ -85,19 +85,14 @@ pub(super) fn emit(
                 )
             });
         }
-        Set | Slice | Reshape | Zip => {
+        Set | PutSlot | Slice | Reshape | Zip => {
             let (sym, args) = match op {
                 Set => {
                     let i = nat(b, 1);
-                    // The entries differ only in whether the write may happen
-                    // in place, and the borrow inference already decided that
-                    // per unit: `Program::lent` holds an entry only for a unit
-                    // with at least one borrowed parameter, and its bool is
-                    // true for borrowed. A unit that does not borrow its array
-                    // parameter is one whose callers hand the reference over,
-                    // so it takes the in-place entry; a borrowing unit keeps
-                    // the copying one. Both entries share the same count
-                    // contract, so this choice is invisible to source.
+                    // `Set` consumes arg 0 (via `prim_consumes`) when owned so
+                    // `cinch_array_set_cow` mutates uniquely owned blocks in
+                    // place with zero dup/drop; borrowed sites stay on copying
+                    // `cinch_array_set`.
                     let borrowed = reg
                         .lent
                         .get(name)
@@ -106,9 +101,13 @@ pub(super) fn emit(
                     let sym = if borrowed {
                         "cinch_array_set"
                     } else {
-                        "cinch_array_set_inplace"
+                        "cinch_array_set_cow"
                     };
                     (sym, vec![arg(0), format!("i64 {i}"), arg(2)])
+                }
+                PutSlot => {
+                    let i = nat(b, 1);
+                    ("cinch_array_put_slot", vec![arg(0), format!("i64 {i}"), arg(2)])
                 }
                 Slice => {
                     let i = nat(b, 1);
@@ -150,12 +149,13 @@ pub(super) fn emit(
             b.line(&format!("{bad} = icmp eq i64 {out}, 0"));
             ret_option(b, reg, prim, name, &bad, |_| out);
         }
-        Append | Shape | Data | Column => {
+        Append | Shape | Data | Column | EnsureUnique => {
             let (sym, args) = match op {
                 Append => ("cinch_array_append", vec![arg(0), arg(1)]),
                 Shape => ("cinch_tensor_shape", vec![arg(0)]),
                 Data => ("cinch_tensor_data", vec![arg(0)]),
                 Column => ("cinch_columnar_column", vec![arg(0)]),
+                EnsureUnique => ("cinch_array_ensure_unique", vec![arg(0)]),
                 _ => unreachable!(),
             };
             let out = rt_call(b, sym, &args);
@@ -192,7 +192,7 @@ pub(super) fn emit_generic_wide(
             rc_op(b, reg.rc_debug, true, &value, Class::Obj);
             ret(b, &out);
         }
-        Get | Row | TensorGet => {
+        Get | Row | TensorGet | TakeSlot => {
             let (index, bad, sym) = if op == TensorGet {
                 let i = rt_call(b, "cinch_tensor_index", &[arg(0), arg(1)]);
                 let bad = b.reg();
@@ -201,14 +201,22 @@ pub(super) fn emit_generic_wide(
             } else {
                 let i = nat(b, 1);
                 let bad = b.reg();
-                if op == Get {
+                if op == Get || op == TakeSlot {
                     let valid = rt_call(b, "cinch_array_has", &[arg(0), format!("i64 {i}")]);
                     b.line(&format!("{bad} = icmp eq i64 {valid}, 0"));
                 } else {
                     let len = rt_call(b, "cinch_columnar_rows", &[arg(0)]);
                     b.line(&format!("{bad} = icmp uge i64 {i}, {len}"));
                 }
-                (i, bad, if op == Get { "cinch_array_get" } else { "cinch_columnar_get" })
+                (
+                    i,
+                    bad,
+                    match op {
+                        Get => "cinch_array_get",
+                        TakeSlot => "cinch_array_take_slot",
+                        _ => "cinch_columnar_get",
+                    },
+                )
             };
             ret_option_wide_with(b, reg, name, &bad, |b| {
                 let boxed = rt_call(b, sym, &[arg(0), format!("i64 {index}")]);
@@ -216,15 +224,19 @@ pub(super) fn emit_generic_wide(
                 wide_unbox(b, reg, &boxed)
             });
         }
-        Set | TensorSet => {
-            let i = if op == Set { nat(b, 1) } else {
+        Set | PutSlot | TensorSet => {
+            let i = if op == Set || op == PutSlot { nat(b, 1) } else {
                 rt_call(b, "cinch_tensor_index", &[arg(0), arg(1)])
             };
             let value = wide_box(b, reg, "%p2");
-            let sym = if op == TensorSet { "cinch_tensor_set" } else {
+            let sym = if op == TensorSet {
+                "cinch_tensor_set"
+            } else if op == PutSlot {
+                "cinch_array_put_slot"
+            } else {
                 let borrowed = reg.lent.get(name)
                     .and_then(|m| m.first().copied()).unwrap_or(false);
-                if borrowed { "cinch_array_set" } else { "cinch_array_set_inplace" }
+                if borrowed { "cinch_array_set" } else { "cinch_array_set_cow" }
             };
             // Tensor index -1 is rejected by the array entry before accessing
             // storage. No source value or box is leaked on a failed update.
@@ -237,7 +249,7 @@ pub(super) fn emit_generic_wide(
         // These entries only retain/copy container references or copy owned
         // storage words. The runtime preserves the actual object format.
         Len | Slice | Append | Reshape | Shape | Data | Column | Rows | Columns
-        | Left | Right | Leaf => emit(b, reg, name, prim, op, classes, None),
+        | Left | Right | Leaf | EnsureUnique => emit(b, reg, name, prim, op, classes, None),
         Zip => unreachable!("wide columnar zip is refused before emission"),
     }
 }
