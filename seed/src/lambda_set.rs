@@ -388,9 +388,14 @@ struct Analyzer {
     escaped_sites: HashSet<CtorSiteId>,
     /// Entry/export/method/foreign/quoted roots seeded at Top.
     top_units: HashSet<String>,
+    /// Closure targets stored in evidence-handler vtables (`EvOp::Push`/`PushEx`),
+    /// which must retain their closure-block ABI for runtime `VtableSlot` dispatch.
+    ev_vtable_targets: HashSet<(String, usize)>,
     /// Higher-order summaries imported from external `.cpk` package objects.
     imported_lss: BTreeMap<String, ImportedLssSummary>,
 }
+
+const EV_ID_TARGET: &str = "#ev$id";
 
 impl Analyzer {
     fn new(program: &Program) -> Self {
@@ -458,8 +463,100 @@ impl Analyzer {
             escaped_lams: HashSet::new(),
             escaped_sites: HashSet::new(),
             top_units: HashSet::new(),
+            ev_vtable_targets: HashSet::new(),
             imported_lss: program.imported_lss.clone(),
         }
+    }
+
+    fn eval_ev_prim_readonly(&self, unit: &str, op: crate::core::EvOp, args: &[Core]) -> AbsVal {
+        use crate::core::EvOp;
+        match op {
+            EvOp::EntryMarker
+            | EvOp::EntrySlotAborts
+            | EvOp::EntrySlotMode
+            | EvOp::IsYielding
+            | EvOp::IsCaught
+            | EvOp::YieldSlot
+            | EvOp::Push
+            | EvOp::PushEx
+            | EvOp::Pop
+            | EvOp::Lookup
+            | EvOp::Abort
+            | EvOp::Capture
+            | EvOp::YieldRehandle => AbsVal::bottom(),
+            EvOp::IdClosure => AbsVal::lam(ClosureTarget {
+                fn_id: EV_ID_TARGET.to_string(),
+                env_len: 0,
+                classes: Vec::new(),
+            }),
+            EvOp::VtableSlot
+            | EvOp::TakeYieldArg
+            | EvOp::YieldExtend
+            | EvOp::TakeYieldCont => {
+                let _ = (unit, args);
+                AbsVal::top()
+            }
+        }
+    }
+
+    fn mark_ev_vtable_push(&mut self, h_val: &AbsVal, capture_mask: Option<u64>) {
+        if let CtorSet::Finite(sids) = &h_val.ctors {
+            let sids: Vec<CtorSiteId> = sids.iter().copied().collect();
+            for sid in sids {
+                self.escaped_sites.insert(sid);
+                let fields = self.sites[sid.0].fields.clone();
+                for (slot_idx, fv) in fields.iter().enumerate() {
+                    if let LamSet::Finite(targets) | LamSet::OpenWith(targets) = &fv.lams {
+                        let targets: Vec<ClosureTarget> = targets.iter().cloned().collect();
+                        for t in targets {
+                            self.ev_vtable_targets.insert((t.fn_id.clone(), t.env_len));
+                            if self.escaped_lams.insert((t.fn_id.clone(), t.env_len)) {
+                                if let Some(arity) = self.fns.get(&t.fn_id).map(|i| i.arity) {
+                                    if slot_idx == 0 {
+                                        if capture_mask != Some(0) {
+                                            for j in t.env_len..arity {
+                                                self.join_local(&t.fn_id, LocalId(j), &AbsVal::top());
+                                            }
+                                        }
+                                    } else {
+                                        let captures_k = slot_idx >= 64
+                                            || capture_mask.is_none_or(|m| (m & (1u64 << slot_idx)) != 0);
+                                        if t.env_len < arity {
+                                            let last_param = arity - 1;
+                                            for j in t.env_len..last_param {
+                                                self.join_local(&t.fn_id, LocalId(j), &AbsVal::top());
+                                            }
+                                            let k_val = if captures_k {
+                                                AbsVal::top()
+                                            } else {
+                                                AbsVal::lam(ClosureTarget {
+                                                    fn_id: EV_ID_TARGET.to_string(),
+                                                    env_len: 0,
+                                                    classes: Vec::new(),
+                                                })
+                                            };
+                                            self.join_local(&t.fn_id, LocalId(last_param), &k_val);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let non_lam = AbsVal {
+                        lams: LamSet::bottom(),
+                        ctors: fv.ctors.clone(),
+                        dicts: fv.dicts.clone(),
+                    };
+                    self.mark_escape(&non_lam);
+                }
+            }
+        }
+        let direct = AbsVal {
+            lams: h_val.lams.clone(),
+            ctors: CtorSet::bottom(),
+            dicts: h_val.dicts.clone(),
+        };
+        self.mark_escape(&direct);
     }
 
     fn is_local_definable(&self, id: &str) -> bool {
@@ -1017,6 +1114,48 @@ impl Analyzer {
                             }
                         ) {
                             arg_vals.first().cloned().unwrap_or_else(AbsVal::top)
+                        } else if let PrimOp::Ev { op: ev_op, .. } = op {
+                            use crate::core::EvOp;
+                            match ev_op {
+                                EvOp::EntryMarker
+                                | EvOp::EntrySlotAborts
+                                | EvOp::EntrySlotMode
+                                | EvOp::IsYielding
+                                | EvOp::IsCaught
+                                | EvOp::YieldSlot
+                                | EvOp::IdClosure
+                                | EvOp::VtableSlot => {}
+                                EvOp::Push | EvOp::PushEx => {
+                                    let cap_mask = if *ev_op == EvOp::Push {
+                                        Some(0)
+                                    } else {
+                                        match args.get(4) {
+                                            Some(Core::Int(m)) if *m >= 0 => Some(*m as u64),
+                                            _ => None,
+                                        }
+                                    };
+                                    for (idx, v) in arg_vals.iter().enumerate() {
+                                        if idx == 2 {
+                                            self.mark_ev_vtable_push(v, cap_mask);
+                                        } else {
+                                            self.mark_escape(v);
+                                        }
+                                    }
+                                }
+                                EvOp::Pop
+                                | EvOp::Lookup
+                                | EvOp::Abort
+                                | EvOp::Capture
+                                | EvOp::YieldRehandle
+                                | EvOp::TakeYieldArg
+                                | EvOp::YieldExtend
+                                | EvOp::TakeYieldCont => {
+                                    for v in &arg_vals {
+                                        self.mark_escape(v);
+                                    }
+                                }
+                            }
+                            self.eval_ev_prim_readonly(unit, *ev_op, args)
                         } else if is_pure_scalar_prim(*op) {
                             AbsVal::bottom()
                         } else {
@@ -1347,6 +1486,7 @@ impl Analyzer {
                     .first()
                     .map(|a| self.eval_readonly(unit, a))
                     .unwrap_or_else(AbsVal::top),
+                Core::Prim(PrimOp::Ev { op: ev_op, .. }) => self.eval_ev_prim_readonly(unit, *ev_op, args),
                 _ => AbsVal::top(),
             },
             Core::Let(_, _, _, body)
@@ -1552,7 +1692,8 @@ fn approx_word_class(e: &Core, fns: &HashMap<String, FnInfo>) -> Option<Class> {
         Core::App(h, _) => match &**h {
             Core::Ctor(..) => Some(Class::Obj),
             Core::Global(gid, _) => fns.get(&gid.0).and_then(|info| info.result),
-            Core::Prim(op) => Some(if is_pure_scalar_prim(*op) { Class::Raw } else { Class::Obj }),
+            Core::Prim(PrimOp::Ev { class, .. }) => Some(*class),
+        Core::Prim(op) => Some(if is_pure_scalar_prim(*op) { Class::Raw } else { Class::Obj }),
             _ => None,
         },
         Core::Global(gid, _) => fns.get(&gid.0).and_then(|info| info.result),
@@ -1642,6 +1783,9 @@ struct Plan {
     /// over-applied (`args.len() > ar`), and the cascade devirtualizes the
     /// result of applying the first `ar` arguments to the remaining arguments.
     overapply_prefix: Option<usize>,
+    /// True when the callee's lambda set is strictly `{ EV_ID_TARGET }`,
+    /// allowing `Apply(k, [arg])` to rewrite directly to `arg`.
+    identity_resumption: bool,
 }
 
 fn plan_devirt(
@@ -1757,6 +1901,7 @@ fn plan_devirt_inner(
         check_env_len,
         skip_dict_proj: false,
         overapply_prefix: None,
+        identity_resumption: false,
     })
 }
 
@@ -1797,7 +1942,26 @@ fn collect_plans(
                         });
                     }
                 }
-                if let Some(mut plan) = plan_devirt(analyzer, main_id, &hv, args, closed_web_keys) {
+                let ev_id_only = matches!(
+                    &hv.lams,
+                    LamSet::Finite(set)
+                        if set.len() == 1
+                            && set.iter().next().is_some_and(|t| t.fn_id == EV_ID_TARGET && t.env_len == 0)
+                ) && args.len() == 1;
+                if ev_id_only {
+                    out.insert(
+                        e as *const Core as usize,
+                        Plan {
+                            targets: Vec::new(),
+                            arg_classes: Vec::new(),
+                            exhaustive: true,
+                            check_env_len: false,
+                            skip_dict_proj: false,
+                            overapply_prefix: None,
+                            identity_resumption: true,
+                        },
+                    );
+                } else if let Some(mut plan) = plan_devirt(analyzer, main_id, &hv, args, closed_web_keys) {
                     if matches!(&**head, Core::DictProj(..))
                         && plan.exhaustive
                         && plan.targets.len() == 1
@@ -1826,6 +1990,7 @@ fn collect_plans(
                                                 check_env_len: false,
                                                 skip_dict_proj: true,
                                                 overapply_prefix: None,
+                                                identity_resumption: false,
                                             },
                                         );
                                     }
@@ -2009,6 +2174,12 @@ fn rewrite_plans(
                 let Core::App(mut head, mut args) = std::mem::replace(e, Core::Unit) else {
                     unreachable!()
                 };
+                if plan.identity_resumption {
+                    *e = args.into_iter().next().unwrap_or(Core::Unit);
+                    stats.devirtualized_calls += 1;
+                    *rewritten += 1;
+                    return;
+                }
                 if let Some(ar) = plan.overapply_prefix {
                     let extra = args.split_off(ar);
                     let sat = Core::App(head, args);
@@ -6941,6 +7112,16 @@ fn build_web_disjoint_set(
         let r = uf.find(id);
         uf.tainted[r] = true;
     }
+    for (fid, elen) in &analyzer.ev_vtable_targets {
+        let id = uf.intern((fid.clone(), *elen));
+        let r = uf.find(id);
+        uf.tainted[r] = true;
+    }
+    {
+        let id = uf.intern((EV_ID_TARGET.to_string(), 0));
+        let r = uf.find(id);
+        uf.tainted[r] = true;
+    }
 
     let mut handled_ptrs: HashSet<usize> = HashSet::new();
     let empty_ctors = HashMap::new();
@@ -8440,6 +8621,37 @@ impl<'a> SumAnalyzer<'a> {
                             }
                         ) {
                             arg_vals.first().cloned().unwrap_or_else(SumAbsVal::top)
+                        } else if let PrimOp::Ev { op: ev_op, .. } = op {
+                            use crate::core::EvOp;
+                            match ev_op {
+                                EvOp::EntryMarker
+                                | EvOp::EntrySlotAborts
+                                | EvOp::EntrySlotMode
+                                | EvOp::IsYielding
+                                | EvOp::IsCaught
+                                | EvOp::YieldSlot => SumAbsVal::bottom(),
+                                EvOp::Push
+                                | EvOp::PushEx
+                                | EvOp::Pop
+                                | EvOp::Lookup
+                                | EvOp::Abort
+                                | EvOp::Capture
+                                | EvOp::YieldRehandle => {
+                                    for av in &arg_vals {
+                                        self.mark_called(unit, av);
+                                    }
+                                    SumAbsVal::bottom()
+                                }
+                                EvOp::VtableSlot | EvOp::IdClosure => SumAbsVal::top(),
+                                EvOp::TakeYieldArg
+                                | EvOp::YieldExtend
+                                | EvOp::TakeYieldCont => {
+                                    for av in &arg_vals {
+                                        self.mark_called(unit, av);
+                                    }
+                                    SumAbsVal::top()
+                                }
+                            }
                         } else if is_pure_scalar_prim(*op) {
                             SumAbsVal::bottom()
                         } else {

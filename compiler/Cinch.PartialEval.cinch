@@ -4871,6 +4871,9 @@ module Cinch.PartialEval where
     CCast sp ty b -> case pe-lift-term non-words caller scope False st b of (st1, b1) -> (st1, CCast sp ty b1)
     CRequire sp ty b -> case pe-lift-term non-words caller scope False st b of (st1, b1) -> (st1, CRequire sp ty b1)
     CDischarge sp ty ev fl b -> case pe-lift-term non-words caller scope False st b of (st1, b1) -> (st1, CDischarge sp ty ev fl b1)
+    CHandle sp ty lbl res b h ->
+      case pe-lift-term non-words caller scope False st b of
+        (st1, b1) -> (st1, CHandle sp ty lbl res b1 h)
     other -> (st, term)
 
   pe-rewrap-lambdas :: Span -> UType -> List CorePattern -> CoreTerm -> CoreTerm
@@ -4919,7 +4922,7 @@ module Cinch.PartialEval where
   pe-lift-defs non-words opaque-set st defs = case defs of
     [] -> (st, [])
     d : rest ->
-      let can-lift = not (pe-in-string-set (d.name) opaque-set)
+      let can-lift = (not (pe-in-string-set (d.name) opaque-set) || d.name == "main" || d.name == "Main.main")
             && not (pe-has-usage-arrow (scheme-body (d.scheme)))
             && (case (scheme-params (d.scheme), scheme-requirements (d.scheme), d.givens, d.openings, d.private-types) of
                   ([], [], [], [], []) -> True
@@ -5447,6 +5450,18 @@ module Cinch.PartialEval where
     CCast _ _ b -> lss-term-has-indirect ctors defs-info b
     CRequire _ _ b -> lss-term-has-indirect ctors defs-info b
     CDischarge _ _ _ _ b -> lss-term-has-indirect ctors defs-info b
+    CWith _ _ _ v b -> lss-term-has-indirect ctors defs-info v || lss-term-has-indirect ctors defs-info b
+    CRecursiveFunctions _ _ ms b -> lss-term-has-indirect ctors defs-info ms || lss-term-has-indirect ctors defs-info b
+    CRecursiveValues _ _ _ ms b -> lss-term-has-indirect ctors defs-info ms || lss-term-has-indirect ctors defs-info b
+    CRecursiveBinding _ _ val rest -> lss-term-has-indirect ctors defs-info val || lss-term-has-indirect ctors defs-info rest
+    CHandle _ _ _ _ b h -> lss-term-has-indirect ctors defs-info b || lss-term-has-indirect ctors defs-info h
+    CHandler _ _ r ops -> lss-term-has-indirect ctors defs-info r || lss-term-has-indirect ctors defs-info ops
+    CHandlerOperation _ _ _ _ cl rest -> lss-term-has-indirect ctors defs-info cl || lss-term-has-indirect ctors defs-info rest
+    CScope _ _ _ _ cb -> lss-term-has-indirect ctors defs-info cb
+    CMemoScope _ _ _ b -> lss-term-has-indirect ctors defs-info b
+    CSpawn _ _ _ b -> lss-term-has-indirect ctors defs-info b
+    CJoin _ _ _ h -> lss-term-has-indirect ctors defs-info h
+    CErasedApply _ _ _ f w -> lss-term-has-indirect ctors defs-info f || lss-term-has-indirect ctors defs-info w
     other -> False
 
   lss-list-has-indirect :: HashMap String Nat -> HashMap String LssDefInfo -> List CoreTerm -> Bool
@@ -5921,8 +5936,15 @@ module Cinch.PartialEval where
         (st1, sid1, bv) -> (lss-mark-escape ctx bv st1, sid1, lss-top)
     CHandle _ _ _ _ b h ->
       case lss-eval ctx env gdicts st sid b of
-        (st1, sid1, bv) -> case lss-eval ctx env gdicts (lss-mark-escape ctx bv st1) sid1 h of
-          (st2, sid2, hv) -> (lss-mark-escape ctx hv st2, sid2, lss-top)
+        (st1, sid1, bv) ->
+          case h of
+            CHandler _ _ (CLambda _ _ pat rbody) ops | handler-abort-mask h == 0 && handler-capture-mask h == 0 ->
+              let arm-env = lss-bind-pat pat bv st1 env in
+              (case lss-eval ctx arm-env gdicts st1 sid1 rbody of
+                (st2, sid2, rv) -> case lss-eval-handler-ops ctx env gdicts st2 sid2 ops of
+                  (st3, sid3) -> (st3, sid3, rv))
+            other -> case lss-eval ctx env gdicts (lss-mark-escape ctx bv st1) sid1 h of
+              (st2, sid2, hv) -> (lss-mark-escape ctx hv st2, sid2, lss-top)
     CHandler _ _ ret ops ->
       case lss-eval ctx env gdicts st sid ret of
         (st1, sid1, rv) -> case lss-eval-handler-ops ctx env gdicts (lss-mark-escape ctx rv st1) sid1 ops of
@@ -6467,8 +6489,16 @@ module Cinch.PartialEval where
     CQualElim sp ty b evs -> case lss-rw-term ctx st env gdicts excluded known-envs can-rw nid sid b of (b1, _, nid1, sid1, rw) -> (CQualElim sp ty b1 evs, lss-top, nid1, sid1, rw)
     CHandle sp ty lbl res b h ->
       case lss-rw-term ctx st env gdicts excluded known-envs can-rw nid sid b of
-        (b1, _, nid1, sid1, rw1) -> case lss-rw-term ctx st env gdicts excluded known-envs can-rw nid1 sid1 h of
-          (h1, _, nid2, sid2, rw2) -> (CHandle sp ty lbl res b1 h1, lss-top, nid2, sid2, lss-join-rw rw1 rw2)
+        (b1, bv, nid1, sid1, rw1) ->
+          (case h of
+            CHandler hsp hty (CLambda lsp lty pat rbody) ops | handler-abort-mask h == 0 && handler-capture-mask h == 0 ->
+              let arm-env = lss-bind-pat pat bv st env in
+              (case lss-rw-term ctx st arm-env gdicts hash-map-empty hash-map-empty can-rw nid1 sid1 rbody of
+                (rb1, rv, nid2, sid2, rw2) -> case lss-rw-handler-ops ctx st env gdicts excluded known-envs can-rw nid2 sid2 ops of
+                  (ops1, nid3, sid3, rw3) ->
+                    (CHandle sp ty lbl res b1 (CHandler hsp hty (CLambda lsp lty pat rb1) ops1), rv, nid3, sid3, lss-join-rw rw1 (lss-join-rw rw2 rw3)))
+            other -> case lss-rw-term ctx st env gdicts excluded known-envs can-rw nid1 sid1 h of
+              (h1, _, nid2, sid2, rw2) -> (CHandle sp ty lbl res b1 h1, lss-top, nid2, sid2, lss-join-rw rw1 rw2))
     CHandler sp ty ret ops ->
       case lss-rw-term ctx st env gdicts excluded known-envs can-rw nid sid ret of
         (r1, _, nid1, sid1, rw1) -> case lss-rw-handler-ops ctx st env gdicts excluded known-envs can-rw nid1 sid1 ops of
@@ -9081,7 +9111,17 @@ module Cinch.PartialEval where
       CCast _ _ b -> lss-scan-web-term ctx st caller env gdicts in-tail skip-env b wg1
       CRequire _ _ b -> lss-scan-web-term ctx st caller env gdicts in-tail skip-env b wg1
       CDischarge _ _ _ _ b -> lss-scan-web-term ctx st caller env gdicts in-tail skip-env b wg1
-      CHandle _ _ _ _ b h -> lss-taint-args-list ctx st env gdicts [b, h] wg1
+      CHandle _ _ _ _ b h ->
+        let wg2 = lss-scan-web-term ctx st caller env gdicts False skip-env b wg1 in
+        lss-scan-web-term ctx st caller env gdicts False skip-env h wg2
+      CHandler _ _ ret ops ->
+        let wg2 = lss-taint-args-list ctx st env gdicts [ret] wg1 in
+        let wg3 = lss-scan-web-term ctx st caller env gdicts False skip-env ret wg2 in
+        lss-scan-web-term ctx st caller env gdicts False skip-env ops wg3
+      CHandlerOperation _ _ _ _ cl rest ->
+        let wg2 = lss-taint-args-list ctx st env gdicts [cl] wg1 in
+        let wg3 = lss-scan-web-term ctx st caller env gdicts False skip-env cl wg2 in
+        lss-scan-web-term ctx st caller env gdicts False skip-env rest wg3
       CSpawn _ _ _ b -> lss-taint-args-list ctx st env gdicts [b] wg1
       CJoin _ _ _ h -> lss-taint-args-list ctx st env gdicts [h] wg1
       CRecursiveFunctions _ _ ms b ->
