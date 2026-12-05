@@ -1,91 +1,90 @@
 -- MathAlgebra: Lean 4 Mathlib-style algebraic and number-theory proofs in Cinch.
--- Pure ASCII syntax: `forall`, `exists`, `==>`, `<->`, `<=`, `>=`, `&&`, `||`.
+-- Pure ASCII by default (`==`, `^`, `%|`, `forall`, `exists`, `==>`, `<->`),
+-- with optional Unicode math aliases (`∀`, `∃`, `→`, `⇒`, `↔`, `≤`, `≥`, `≠`, `∧`, `∨`, `¬`, `←`, `∣`, `×`).
 module MathAlgebra where
 
   -- -------------------------------------------------------- 1. Polynomial rings
 
   proof binomial-square :: (a :: Int) -> (b :: Int) ->
-    Eq ((a + b) * (a + b)) (a * a + 2 * a * b + b * b)
+    (a + b)^2 == a^2 + 2 * a * b + b^2
   proof binomial-square a b = by ring
 
   proof diff-of-squares :: (a :: Int) -> (b :: Int) ->
-    Eq ((a - b) * (a + b)) (a * a - b * b)
+    (a - b) * (a + b) == a^2 - b^2
   proof diff-of-squares a b = by ring
 
   proof cube-expansion :: (a :: Int) -> (b :: Int) ->
-    Eq ((a + b) * (a + b) * (a + b))
-       (a * a * a + 3 * a * a * b + 3 * a * b * b + b * b * b)
+    (a + b)^3 == a^3 + 3 * a^2 * b + 3 * a * b^2 + b^3
   proof cube-expansion a b = by ring
 
-  -- Sophie Germain identity: a^4 + 4*b^4 = (a^2 + 2*b^2 + 2*a*b) * (a^2 + 2*b^2 - 2*a*b)
+  -- Sophie Germain identity
   proof sophie-germain :: (a :: Int) -> (b :: Int) ->
-    Eq (a * a * a * a + 4 * b * b * b * b)
-       ((a * a + 2 * b * b + 2 * a * b) * (a * a + 2 * b * b - 2 * a * b))
+    a^4 + 4 * b^4 == (a^2 + 2 * b^2 + 2 * a * b) * (a^2 + 2 * b^2 - 2 * a * b)
   proof sophie-germain a b = by ring
 
   -- Brahmagupta-Fibonacci identity: product of two sums of two squares is a sum of two squares
   proof brahmagupta-fibonacci :: (a :: Int) -> (b :: Int) -> (c :: Int) -> (d :: Int) ->
-    Eq ((a * a + b * b) * (c * c + d * d))
-       ((a * c - b * d) * (a * c - b * d) + (a * d + b * c) * (a * d + b * c))
+    (a^2 + b^2) * (c^2 + d^2) == (a * c - b * d)^2 + (a * d + b * c)^2
   proof brahmagupta-fibonacci a b c d = by ring
 
   -- -------------------------------------------------------- 2. Inequalities
 
   -- AM-GM in integer form: 2*a*b <= a^2 + b^2
   proof am-gm-int :: (a :: Int) -> (b :: Int) ->
-    2 * a * b <= a * a + b * b
+    2 * a * b <= a^2 + b^2
   proof am-gm-int a b = by positivity
 
   -- Strict positivity of a shifted sum of squares
   proof sum-squares-strict-pos :: (x :: Int) -> (y :: Int) ->
-    0 < x * x + y * y + 1
+    0 < x^2 + y^2 + 1
   proof sum-squares-strict-pos x y = by positivity
 
-  -- Cauchy-Schwarz inequality in 2D via `have`, `ring`, and `positivity`:
-  --   (a*c + b*d)^2 <= (a^2 + b^2) * (c^2 + d^2)
+  -- Cauchy-Schwarz inequality in 2D via `have`, `ring`, and `positivity`
   proof cauchy-schwarz-dim2 :: (a :: Int) -> (b :: Int) -> (c :: Int) -> (d :: Int) ->
-    (a * c + b * d) * (a * c + b * d) <= (a * a + b * b) * (c * c + d * d)
+    (a * c + b * d)^2 <= (a^2 + b^2) * (c^2 + d^2)
   proof cauchy-schwarz-dim2 a b c d =
-    have lagrange :: Eq ((a * a + b * b) * (c * c + d * d) - (a * c + b * d) * (a * c + b * d))
-                        ((a * d - b * c) * (a * d - b * c)) by ring;
-    have sq-nonneg :: 0 <= (a * d - b * c) * (a * d - b * c) by positivity;
+    have lagrange :: (a^2 + b^2) * (c^2 + d^2) - (a * c + b * d)^2 == (a * d - b * c)^2 by ring;
+    have sq-nonneg :: 0 <= (a * d - b * c)^2 by positivity;
     by nlinarith
 
   -- Multi-step equational reasoning with `calc`
   proof square-chain :: (x :: Int) ->
-    Eq ((x + 1) * (x + 1) - 1) (x * (x + 2))
+    (x + 1)^2 - 1 == x * (x + 2)
   proof square-chain x = calc {
-    (x + 1) * (x + 1) - 1 == x * x + 2 * x + 1 - 1 by ring;
-    _ == x * x + 2 * x by ring;
+    (x + 1)^2 - 1 == x^2 + 2 * x + 1 - 1 by ring;
+    _ == x^2 + 2 * x by ring;
     _ == x * (x + 2) by ring
   }
 
   -- Ground arithmetic evaluation with `norm_num`
-  proof fermat-small :: Eq (3 * 3 + 4 * 4) (5 * 5)
+  proof fermat-small :: 3^2 + 4^2 == 5^2
   proof fermat-small = by norm_num
 
-  -- -------------------------------------------------------- 3. Predicates & Quantifiers
+  -- -------------------------------------------------------- 3. Divisibility, Predicates & Optional Unicode
 
-  prop IsEven (n :: Int) = exists (k :: Int). Eq n (2 * k)
+  -- Infix divisibility: `d %| n` (pure ASCII) or `d ∣ n` (optional Unicode)
+  proof six-is-even :: 2 %| 6
+  proof six-is-even = by { use 3; norm_num }
 
-  prop Dvd (d :: Int) (n :: Int) = exists (k :: Int). Eq n (d * k)
+  proof three-divides-twelve :: 3 ∣ 12
+  proof three-divides-twelve = by { use 4; norm_num }
 
-  proof six-is-even :: IsEven 6
-  proof six-is-even = by { unfold IsEven; use 3; norm_num }
+  -- Named predicates still work whenever you want custom definitions
+  prop IsEven (n :: Int) = exists (k :: Int). n == 2 * k
 
-  proof three-divides-twelve :: Dvd 3 12
-  proof three-divides-twelve = by { unfold Dvd; use 4; norm_num }
+  proof ten-is-even :: IsEven 10
+  proof ten-is-even = by { unfold IsEven; use 5; norm_num }
 
-  -- Logical equivalence (<->) with `split` / `constructor`
-  proof and-comm-iff :: (a :: Int) -> (b :: Int) ->
-    (a <= b && 0 <= a) <-> (0 <= a && a <= b)
+  -- Logical equivalence (`<->` or optional Unicode `↔`, `≤`, `∧`)
+  proof and-comm-iff :: (a :: Int) → (b :: Int) →
+    (a ≤ b ∧ 0 ≤ a) ↔ (0 ≤ a ∧ a ≤ b)
   proof and-comm-iff a b = by {
     split;
     intro h; cases h; split; assumption; assumption;
     intro h; cases h; split; assumption; assumption
   }
 
-  -- Universal proposition with `intro`
+  -- Universal proposition with `intro` (works with `forall`/`==>` or `∀`/`⇒`)
   proof forall-refl-demo :: (a :: Nat) -> (0 <= a) ==> (forall (n :: Nat). n <= n + 1)
   proof forall-refl-demo a = by { intro h; intro n; positivity }
 

@@ -6105,15 +6105,13 @@ module Cinch.Core where
 
   run-tactic-plan :: List PromotedFn -> List (String, Bool, Scheme) -> ProofScope -> List Proposition -> UType -> String -> Result String Bool
   run-tactic-plan proms all-lemmas gamma facts expected plan =
-    if bytes-len (string-to-bytes plan) > 4096 then Err "tactic plan exceeds 4096 bytes"
-    else
       let is-seq = string-contains ";" plan in
       let stripped = string-strip plan in
       let steps = if is-seq then string-split-on ";" plan
                   else if string-contains "(" stripped then [stripped]
                   else string-words plan in
-      if list-length steps == 0 || list-length steps > 32 then
-        Err "tactic plan needs 1–32 valid steps"
+      if list-length steps == 0 then
+        Err "tactic plan needs at least 1 valid step"
       else if utype-has-open-prop expected || plan-uses-extended-tactic plan || stripped == "grind" then
         let hyps = scope-hyp-utypes gamma in
         let open-res =

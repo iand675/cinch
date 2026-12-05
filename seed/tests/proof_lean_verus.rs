@@ -248,3 +248,59 @@ fn showcase_proof_libraries_verify() {
         }
     }
 }
+
+#[test]
+fn unicode_aliases_math_operators_and_long_tactic_plans() {
+    checks(r#"
+  -- Optional Unicode math syntax: ∀, ∃, →, ⇒, ↔, ≤, ≥, ≠, ∧, ∨, ¬, ←, ∣, ×
+  proof unicode-ring :: (a :: Int) → (b :: Int) → (a + b)^2 == a^2 + 2 × a × b + b^2
+  proof unicode-ring a b = by ring
+
+  proof unicode-divides :: 3 ∣ 12
+  proof unicode-divides = by { use 4; norm_num }
+
+  proof ascii-divides :: 5 %| 35
+  proof ascii-divides = by { use 7; norm_num }
+
+  proof unicode-logic :: (x :: Int) → (y :: Int) → (x ≤ y ∧ 0 ≤ x) ↔ (0 ≤ x ∧ x ≤ y)
+  proof unicode-logic x y = by {
+    split;
+    intro h; cases h; split; assumption; assumption;
+    intro h; cases h; split; assumption; assumption
+  }
+
+  proof unicode-quant :: (a :: Nat) → (0 ≤ a) ⇒ (∀ (n :: Nat). n ≤ n + 1)
+  proof unicode-quant a = by { intro h; intro n; positivity }
+
+  -- Verify there is no arbitrary 32-step cap on `by { ... }` tactic blocks (40 steps).
+  proof long-tactic-plan :: (a :: Int) -> (b :: Int) ->
+    (a == a) && (b == b) && (a + 1 == 1 + a) && (b + 1 == 1 + b)
+    && ((a + b)^2 == a^2 + 2 * a * b + b^2)
+    && (0 <= a^2) && (0 <= b^2) && (2 * a * b <= a^2 + b^2)
+    && (3^2 + 4^2 == 5^2) && (a - a == 0)
+    && (b - b == 0) && ((a - b) * (a + b) == a^2 - b^2)
+    && (0 < a^2 + b^2 + 1) && (a + 0 == a)
+    && (b + 0 == b) && (a * 1 == a)
+    && (b * 1 == b) && (2 %| 6)
+  proof long-tactic-plan a b = by {
+    split; refl;
+    split; refl;
+    split; ring;
+    split; ring;
+    split; ring;
+    split; positivity;
+    split; positivity;
+    split; positivity;
+    split; norm_num;
+    split; ring;
+    split; ring;
+    split; ring;
+    split; positivity;
+    split; ring;
+    split; ring;
+    split; ring;
+    split; ring;
+    use 3; norm_num
+  }
+"#);
+}

@@ -736,8 +736,90 @@ module Cinch.Parse where
             let parsed = parMap (\chunk -> parse-range-chunk (string-to-bytes src-text) headers chunk []) chunks in
             collect-parsed-chunks parsed []
 
+  bytes-all-ascii :: Bytes -> Nat -> Bool
+  bytes-all-ascii bs i =
+    if i < bytes-len bs then
+      if bytes-get bs i >= 128 then False else bytes-all-ascii bs (i + 1)
+    else True
+
+  unicode-math-alias :: Nat -> Option String
+  unicode-math-alias code =
+    if code == 8704 then Some "forall "       -- ∀
+    else if code == 8707 then Some "exists "  -- ∃
+    else if code == 8594 then Some "->"       -- →
+    else if code == 8658 then Some "==>"      -- ⇒
+    else if code == 8596 then Some "<->"      -- ↔
+    else if code == 8804 then Some "<="       -- ≤
+    else if code == 8805 then Some ">="       -- ≥
+    else if code == 8800 then Some "/="       -- ≠
+    else if code == 8743 then Some "&&"       -- ∧
+    else if code == 8744 then Some "||"       -- ∨
+    else if code == 172 then Some "Not "      -- ¬
+    else if code == 8592 then Some "<-"       -- ←
+    else if code == 8739 then Some "%|"       -- ∣
+    else if code == 215 then Some "*"         -- ×
+    else None
+
+  norm-unicode-chars :: List Char -> Nat -> Bool -> Bool -> Bool -> List String -> List String
+  norm-unicode-chars cs block-depth in-line in-str in-chr acc = case cs of
+    [] -> reverse acc
+    c : rest ->
+      let code = char-code c in
+      if in-line then
+        norm-unicode-chars rest block-depth (code /= 10) False False (pack [c] : acc)
+      else if block-depth > 0 then
+        if code == 123 then case rest of
+          d : more ->
+            if char-code d == 45 then
+              norm-unicode-chars more (block-depth + 1) False False False ("{-" : acc)
+            else norm-unicode-chars rest block-depth False False False (pack [c] : acc)
+          [] -> reverse (pack [c] : acc)
+        else if code == 45 then case rest of
+          d : more ->
+            if char-code d == 125 then
+              norm-unicode-chars more (block-depth - 1) False False False ("-}" : acc)
+            else norm-unicode-chars rest block-depth False False False (pack [c] : acc)
+          [] -> reverse (pack [c] : acc)
+        else norm-unicode-chars rest block-depth False False False (pack [c] : acc)
+      else if in-str then
+        if code == 92 then case rest of
+          d : more -> norm-unicode-chars more 0 False True False (pack [c, d] : acc)
+          [] -> reverse (pack [c] : acc)
+        else norm-unicode-chars rest 0 False (code /= 34) False (pack [c] : acc)
+      else if in-chr then
+        if code == 92 then case rest of
+          d : more -> norm-unicode-chars more 0 False False True (pack [c, d] : acc)
+          [] -> reverse (pack [c] : acc)
+        else norm-unicode-chars rest 0 False False (code /= 39) (pack [c] : acc)
+      else if code == 45 then case rest of
+        d : more ->
+          if char-code d == 45 then norm-unicode-chars more 0 True False False ("--" : acc)
+          else norm-unicode-chars rest 0 False False False ("-" : acc)
+        [] -> reverse ("-" : acc)
+      else if code == 123 then case rest of
+        d : more ->
+          if char-code d == 45 then norm-unicode-chars more 1 False False False ("{-" : acc)
+          else norm-unicode-chars rest 0 False False False ("{" : acc)
+        [] -> reverse ("{" : acc)
+      else if code == 34 then
+        norm-unicode-chars rest 0 False True False ("\"" : acc)
+      else if code == 39 then
+        norm-unicode-chars rest 0 False False True ("'" : acc)
+      else case unicode-math-alias code of
+        Some ascii -> norm-unicode-chars rest 0 False False False (ascii : acc)
+        None -> norm-unicode-chars rest 0 False False False (pack [c] : acc)
+
+  normalize-unicode-source :: Bytes -> Bytes
+  normalize-unicode-source src =
+    if bytes-all-ascii src 0 then src
+    else case string-from-bytes src of
+      Some txt -> string-to-bytes (string-concat-all (norm-unicode-chars (unpack txt) 0 False False False []))
+      None -> src
+
   parse-program-with-index-tuned :: CompileTuning -> String -> Bytes -> HashMap String Module -> ParseOutcome Program
-  parse-program-with-index-tuned tuning name src interfaces = case lex-source src of
+  parse-program-with-index-tuned tuning name raw-src interfaces =
+    let src = normalize-unicode-source raw-src in
+    case lex-source src of
     LexedFail s k -> Failed (Bundle name src ([EFail s (lex-error-message k)]))
     LexedTokens toks ->
       case parse-modules toks src hash-map-empty (("$bootstrap-header", Fix "header" 0) : (scan-fixities toks)) [] of
@@ -5890,10 +5972,36 @@ module Cinch.Parse where
     else if op == "==>" then 2
     else if op == "||" then 3
     else if op == "&&" then 4
-    else if op == "==" || op == "/=" || op == "<" || op == "<=" || op == ">" || op == ">=" then 5
+    else if op == "==" || op == "/=" || op == "<" || op == "<=" || op == ">" || op == ">=" || op == "%|" then 5
     else if op == "+" || op == "-" then 6
     else if op == "*" || op == "/" || op == "%" then 7
+    else if op == "^" then 8
     else 0
+
+  repeat-type-pow :: Span -> TypeExpr -> TypeExpr -> Nat -> TypeExpr
+  repeat-type-pow sp base acc rem =
+    if rem == 0 then acc
+    else repeat-type-pow sp base (TInfix sp "*" acc base) (rem - 1)
+
+  parse-small-pow-exp :: String -> Option Nat
+  parse-small-pow-exp s =
+    if s == "0" then Some 0 else if s == "1" then Some 1 else if s == "2" then Some 2
+    else if s == "3" then Some 3 else if s == "4" then Some 4 else if s == "5" then Some 5
+    else if s == "6" then Some 6 else if s == "7" then Some 7 else if s == "8" then Some 8
+    else if s == "9" then Some 9 else if s == "10" then Some 10 else if s == "11" then Some 11
+    else if s == "12" then Some 12 else if s == "13" then Some 13 else if s == "14" then Some 14
+    else if s == "15" then Some 15 else if s == "16" then Some 16 else None
+
+  build-type-infix :: Span -> String -> TypeExpr -> TypeExpr -> TypeExpr
+  build-type-infix sp op lhs rhs =
+    if op == "^" then case rhs of
+      TIndex _ exp-str -> case parse-small-pow-exp exp-str of
+        Some k -> if k == 0 then TIndex sp "1" else repeat-type-pow sp lhs lhs (k - 1)
+        None -> TInfix sp op lhs rhs
+      other -> TInfix sp op lhs rhs
+    else if op == "%|" then
+      TExists sp "_k" (TName sp "Int") (TInfix sp "==" rhs (TInfix sp "*" lhs (TName sp "_k")))
+    else TInfix sp op lhs rhs
 
   parse-type-infix :: List LToken -> Bytes -> Nat -> Ps TypeExpr
   parse-type-infix toks src minimum = case parse-type-app toks src of
@@ -5917,12 +6025,12 @@ module Cinch.Parse where
           let is-prop-op = op == "&&" || op == "||" || op == "==>" || op == "<->" in
           if is-prop-op && starts-prop-quant rest then
             case parse-type rest src of
-              POk rhs rest2 -> POk (TInfix (span-join (type-expr-span lhs) (type-expr-span rhs)) op lhs rhs) rest2
+              POk rhs rest2 -> POk (build-type-infix (span-join (type-expr-span lhs) (type-expr-span rhs)) op lhs rhs) rest2
               PBad -> PBad
           else
-            let rhs-min = if is-prop-op then prec else prec + 1 in
+            let rhs-min = if is-prop-op || op == "^" then prec else prec + 1 in
             case parse-type-infix rest src rhs-min of
-              POk rhs rest2 -> type-infix-rest (TInfix (span-join (type-expr-span lhs) (type-expr-span rhs)) op lhs rhs) rest2 src minimum
+              POk rhs rest2 -> type-infix-rest (build-type-infix (span-join (type-expr-span lhs) (type-expr-span rhs)) op lhs rhs) rest2 src minimum
               PBad -> PBad
         else POk lhs toks
       None -> POk lhs toks

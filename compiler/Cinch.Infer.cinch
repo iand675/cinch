@@ -11788,7 +11788,7 @@ module Cinch.Infer where
     let is-seq = string-contains ";" plan in
     let stripped = string-strip plan in
     let raw-steps = if is-seq then string-split-on ";" plan else if is-extended-tactic-step stripped then [stripped] else string-words plan in
-    if list-length raw-steps == 0 || list-length raw-steps > 32 then search-proof-certified at env expected plan st
+    if list-length raw-steps == 0 then search-proof-certified at env expected plan st
     else case elaborate-plan-steps env raw-steps of
       Err message -> search-proof-certified at env expected plan st
       Ok steps -> let canonical = if is-seq then string-join ";" steps else string-join " " steps in
@@ -11798,8 +11798,8 @@ module Cinch.Infer where
     let is-seq = string-contains ";" plan in
     let stripped = string-strip plan in
     let raw-steps = if is-seq then string-split-on ";" plan else if is-extended-tactic-step stripped then [stripped] else string-words plan in
-    if list-length raw-steps == 0 || list-length raw-steps > 32 then
-      let msg = "tactic plan needs 1-32 valid steps" in
+    if list-length raw-steps == 0 then
+      let msg = "tactic plan needs at least 1 valid step" in
       let s1 = snapshot-proof-goal at SiteTactic env expected (Some plan) [] (GoalFailed msg) st in
       term-error at msg s1
     else case elaborate-plan-steps env raw-steps of
@@ -11837,8 +11837,8 @@ module Cinch.Infer where
 
   search-proof :: Span -> List CheckedBinding -> UType -> Expr -> Store -> (CoreTerm, Store)
   search-proof at env expected argument st = case argument of
-    ELitStr sp plan -> if bytes-len (string-to-bytes plan) > 4096 then term-error at "tactic plan exceeds 4096 bytes" st
-      else if string-contains ";" plan || string-contains "[" plan || string-contains "(" plan
+    ELitStr sp plan ->
+      if string-contains ";" plan || string-contains "[" plan || string-contains "(" plan
         || string-contains "simp" plan || string-strip plan == "split" || string-strip plan == "decide"
         || string-strip plan == "ring" || string-strip plan == "ring_nf" || string-strip plan == "positivity"
         || string-strip plan == "linarith" || string-strip plan == "nlinarith" || string-strip plan == "norm_num"

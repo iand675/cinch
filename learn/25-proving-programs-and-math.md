@@ -8,22 +8,26 @@ This chapter takes you from a one-line arithmetic proof to verifying real system
 
 ---
 
-## 1. Pure ASCII Logical Vocabulary
+## 1. Logical Vocabulary (Pure ASCII + Optional Unicode)
 
-Cinch deliberately avoids mandatory Unicode symbols so you can read, write, search, and diff proofs in any editor or terminal:
+Cinch never requires Unicode symbols — every proof can be written in **100% pure ASCII** — and also accepts standard Unicode math aliases whenever you prefer them (or are pasting directly from Lean 4 / Mathlib):
 
-| Concept | Pure ASCII in Cinch | Read aloud as |
-| --- | --- | --- |
-| Equality | `Eq a b` or `a == b` | "`a` equals `b`" |
-| Inequality | `a /= b`, `a <= b`, `a < b`, `a >= b`, `a > b` | "not equal", "at most", "less than", ... |
-| Logical AND | `p && q` | "`p` and `q`" |
-| Logical OR | `p || q` | "`p` or `q`" |
-| Logical NOT | `Not p` | "not `p`" |
-| Implication | `p ==> q` | "if `p`, then `q`" |
-| Equivalence (iff) | `p <-> q` | "`p` if and only if `q`" |
-| Universal quantifier | `forall (x :: T). p` | "for every `x` of type `T`, `p` holds" |
-| Existential quantifier | `exists (x :: T). p` | "there exists some `x` of type `T` such that `p` holds" |
-| Reverse rewrite | `<- h` | "rewrite right-to-left using `h`" |
+| Concept | Pure ASCII (primary) | Optional Unicode | Read aloud as |
+| --- | --- | --- | --- |
+| Equality | `a == b` (or `Eq a b`) | `a == b` | "`a` equals `b`" |
+| Inequality | `a /= b`, `a <= b`, `a < b`, `a >= b`, `a > b` | `≠`, `≤`, `<`, `≥`, `>` | "not equal", "at most", ... |
+| Power (exponent) | `x^2`, `(a + b)^3` | `x^2` | "`x` squared", "`(a + b)` cubed" |
+| Divisibility | `d %\| n` | `d ∣ n` | "`d` divides `n`" |
+| Multiplication | `a * b` | `a × b` | "`a` times `b`" |
+| Logical AND | `p && q` | `p ∧ q` | "`p` and `q`" |
+| Logical OR | `p \|\| q` | `p ∨ q` | "`p` or `q`" |
+| Logical NOT | `Not p` | `¬p` | "not `p`" |
+| Function / arrow | `A -> B` | `A → B` | "`A` to `B`" |
+| Implication | `p ==> q` | `p ⇒ q` | "if `p`, then `q`" |
+| Equivalence (iff) | `p <-> q` | `p ↔ q` | "`p` if and only if `q`" |
+| Universal quantifier | `forall (x :: T). p` | `∀ (x :: T). p` | "for every `x` of type `T`, `p` holds" |
+| Existential quantifier | `exists (x :: T). p` | `∃ (x :: T). p` | "there exists some `x` of type `T` such that `p` holds" |
+| Reverse rewrite | `<- h` | `← h` | "rewrite right-to-left using `h`" |
 
 ---
 
@@ -35,16 +39,16 @@ A theorem in Cinch is declared with `proof`. Its type states the mathematical cl
 module FirstProofs where
 
   -- 1. Concrete arithmetic facts: `norm_num` evaluates ground expressions exactly.
-  proof pythagorean-triple :: Eq (3 * 3 + 4 * 4) (5 * 5)
+  proof pythagorean-triple :: 3^2 + 4^2 == 5^2
   proof pythagorean-triple = by norm_num
 
   -- 2. Linear integer/natural arithmetic: `omega` solves linear inequalities & equalities.
   proof triangle-step :: (x :: Nat) -> (y :: Nat) -> (h :: x <= y) -> x + 1 <= y + 2
   proof triangle-step x y h = by omega
 
-  -- 3. Polynomial algebra: `ring` normalizes any expression built from +, -, *.
+  -- 3. Polynomial algebra: `ring` normalizes any expression built from +, -, *, ^.
   proof binomial-square :: (a :: Int) -> (b :: Int) ->
-    Eq ((a + b) * (a + b)) (a * a + 2 * a * b + b * b)
+    (a + b)^2 == a^2 + 2 * a * b + b^2
   proof binomial-square a b = by ring
 ```
 
@@ -74,12 +78,11 @@ A `calc` block chains steps where each line justifies one hop and `_` repeats th
 ```cinch
   -- Torricelli's kinematics identity: v^2 - v0^2 = 2 * a * dx (scaled by 2)
   proof torricelli :: (v0 :: Int) -> (a :: Int) -> (t :: Int) ->
-    Eq ((v0 + a * t) * (v0 + a * t) - v0 * v0)
-       (a * (2 * v0 * t + a * t * t))
+    (v0 + a * t)^2 - v0^2 == a * (2 * v0 * t + a * t^2)
   proof torricelli v0 a t = calc {
-    (v0 + a * t) * (v0 + a * t) - v0 * v0 == v0 * v0 + 2 * v0 * a * t + a * a * t * t - v0 * v0 by ring;
-    _ == 2 * v0 * a * t + a * a * t * t by ring;
-    _ == a * (2 * v0 * t + a * t * t) by ring
+    (v0 + a * t)^2 - v0^2 == v0^2 + 2 * v0 * a * t + a^2 * t^2 - v0^2 by ring;
+    _ == 2 * v0 * a * t + a^2 * t^2 by ring;
+    _ == a * (2 * v0 * t + a * t^2) by ring
   }
 ```
 
@@ -92,11 +95,10 @@ Use `have name :: Prop by tactic;` to introduce an intermediate lemma in scope f
 ```cinch
   -- 2D Cauchy-Schwarz inequality: (a*c + b*d)^2 <= (a^2 + b^2)*(c^2 + d^2)
   proof cauchy-schwarz-dim2 :: (a :: Int) -> (b :: Int) -> (c :: Int) -> (d :: Int) ->
-    (a * c + b * d) * (a * c + b * d) <= (a * a + b * b) * (c * c + d * d)
+    (a * c + b * d)^2 <= (a^2 + b^2) * (c^2 + d^2)
   proof cauchy-schwarz-dim2 a b c d =
-    have lagrange :: Eq ((a * a + b * b) * (c * c + d * d) - (a * c + b * d) * (a * c + b * d))
-                        ((a * d - b * c) * (a * d - b * c)) by ring;
-    have sq-nonneg :: 0 <= (a * d - b * c) * (a * d - b * c) by positivity;
+    have lagrange :: (a^2 + b^2) * (c^2 + d^2) - (a * c + b * d)^2 == (a * d - b * c)^2 by ring;
+    have sq-nonneg :: 0 <= (a * d - b * c)^2 by positivity;
     by nlinarith
 ```
 
@@ -274,8 +276,7 @@ Porting it to Cinch is nearly 1-to-1:
 
 ```cinch
   proof brahmagupta-fibonacci :: (a :: Int) -> (b :: Int) -> (c :: Int) -> (d :: Int) ->
-    Eq ((a * a + b * b) * (c * c + d * d))
-       ((a * c - b * d) * (a * c - b * d) + (a * d + b * c) * (a * d + b * c))
+    (a^2 + b^2) * (c^2 + d^2) == (a * c - b * d)^2 + (a * d + b * c)^2
   proof brahmagupta-fibonacci a b c d = by ring
 ```
 

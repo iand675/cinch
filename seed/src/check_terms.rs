@@ -9244,20 +9244,16 @@ impl Checker {
         let [ast::Term::Str(plan, _)] = args else {
             return Err(Error::at(span, "Proof.search expects one literal tactic plan"));
         };
-        if plan.len() > 4096 {
-            return Err(Error::at(span, "tactic plan exceeds 4096 bytes"));
-        }
         let is_seq = plan.contains(';');
         let raw_steps: Vec<&str> = if is_seq {
-            plan.split(';').map(str::trim).collect()
+            plan.split(';').map(str::trim).filter(|s| !s.is_empty()).collect()
         } else if Self::parse_tactic_step_str(plan.trim()).is_ok() {
             vec![plan.trim()]
         } else {
             plan.split_whitespace().collect()
         };
         let mut steps: Vec<ParsedTacticStep> = Vec::with_capacity(raw_steps.len());
-        let valid_len = !raw_steps.is_empty() && raw_steps.len() <= 32;
-        if valid_len {
+        if !raw_steps.is_empty() {
             for s in &raw_steps {
                 match Self::parse_tactic_step_str(s) {
                     Ok(parsed) => steps.push(parsed),
@@ -9271,7 +9267,7 @@ impl Checker {
         if steps.is_empty() {
             return Err(Error::at(
                 span,
-                "tactic plan needs 1–32 valid steps (e.g. assumption, linear, refl, decide, omega, simp, rw, split, constructor, intro, intros, left, right, use, unfold, cases, ring, ring_nf, positivity, linarith, nlinarith, norm_num, contradiction, exfalso, by_contra, congr, exact, apply, grind, bv_decide)",
+                "tactic plan needs at least 1 valid step (e.g. assumption, linear, refl, decide, omega, simp, rw, split, constructor, intro, intros, left, right, use, unfold, cases, ring, ring_nf, positivity, linarith, nlinarith, norm_num, contradiction, exfalso, by_contra, congr, exact, apply, grind, bv_decide)",
             ));
         }
 

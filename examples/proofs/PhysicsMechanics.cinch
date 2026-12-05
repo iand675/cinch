@@ -11,37 +11,36 @@ module PhysicsMechanics where
   --   v = v0 + a * t
   -- Torricelli's equation (v^2 - v0^2 = 2 * a * dx) holds algebraically for all (v0, a, t):
   proof torricelli-identity :: (v0 :: Int) -> (a :: Int) -> (t :: Int) ->
-    Eq ((v0 + a * t) * (v0 + a * t) - v0 * v0)
-       (a * (2 * v0 * t + a * t * t))
+    (v0 + a * t)^2 - v0^2 == a * (2 * v0 * t + a * t^2)
   proof torricelli-identity v0 a t = calc {
-    (v0 + a * t) * (v0 + a * t) - v0 * v0 == v0 * v0 + 2 * v0 * a * t + a * a * t * t - v0 * v0 by ring;
-    _ == 2 * v0 * a * t + a * a * t * t by ring;
-    _ == a * (2 * v0 * t + a * t * t) by ring
+    (v0 + a * t)^2 - v0^2 == v0^2 + 2 * v0 * a * t + a^2 * t^2 - v0^2 by ring;
+    _ == 2 * v0 * a * t + a^2 * t^2 by ring;
+    _ == a * (2 * v0 * t + a * t^2) by ring
   }
 
   -- Average-velocity displacement identity:
   --   (v0 + (v0 + a*t)) * t = 2 * v0 * t + a * t^2
   proof avg-velocity-displacement :: (v0 :: Int) -> (a :: Int) -> (t :: Int) ->
-    Eq ((v0 + (v0 + a * t)) * t) (2 * v0 * t + a * t * t)
+    (v0 + (v0 + a * t)) * t == 2 * v0 * t + a * t^2
   proof avg-velocity-displacement v0 a t = by ring
 
   -- -------------------------------------------------------- 2. Energy & Non-Negativity
 
   -- Twice kinetic energy (2*KE = m * v^2) is always non-negative for non-negative mass `0 <= m`.
   proof kinetic-energy-nonneg :: (m :: Int) -> (v :: Int) -> (hm :: 0 <= m) ->
-    0 <= m * (v * v)
+    0 <= m * v^2
   proof kinetic-energy-nonneg m v hm = by positivity
 
   -- Twice elastic potential energy (2*PE = k * x^2) is always non-negative for `0 <= k`.
   proof spring-energy-nonneg :: (k :: Int) -> (x :: Int) -> (hk :: 0 <= k) ->
-    0 <= k * (x * x)
+    0 <= k * x^2
   proof spring-energy-nonneg k x hk = by positivity
 
   -- Total mechanical energy (scaled by 2) is strictly positive whenever mass and spring
   -- energy are non-negative and there is a positive rest offset.
   proof total-energy-positive :: (m :: Int) -> (v :: Int) -> (k :: Int) -> (x :: Int) ->
     (hm :: 0 <= m) -> (hk :: 0 <= k) ->
-    0 < m * (v * v) + k * (x * x) + 1
+    0 < m * v^2 + k * x^2 + 1
   proof total-energy-positive m v k x hm hk = by positivity
 
   -- -------------------------------------------------------- 3. Work-Energy & Collisions
@@ -49,21 +48,19 @@ module PhysicsMechanics where
   -- Work-energy algebraic decomposition for a body accelerating from v1 to v2:
   --   m * v2^2 - m * v1^2 = m * (v2 - v1) * (v2 + v1)
   proof work-energy-factorization :: (m :: Int) -> (v1 :: Int) -> (v2 :: Int) ->
-    Eq (m * v2 * v2 - m * v1 * v1) (m * (v2 - v1) * (v2 + v1))
+    m * v2^2 - m * v1^2 == m * (v2 - v1) * (v2 + v1)
   proof work-energy-factorization m v1 v2 = by ring
 
   -- Center-of-mass kinetic energy decomposition (Koenig's theorem for 2 equal-mass particles):
   --   2 * (v1^2 + v2^2) = (v1 + v2)^2 + (v1 - v2)^2
   proof koenig-two-body :: (v1 :: Int) -> (v2 :: Int) ->
-    Eq (2 * (v1 * v1 + v2 * v2))
-       ((v1 + v2) * (v1 + v2) + (v1 - v2) * (v1 - v2))
+    2 * (v1^2 + v2^2) == (v1 + v2)^2 + (v1 - v2)^2
   proof koenig-two-body v1 v2 = by ring
 
   -- Corollary: total kinetic energy of two equal-mass bodies is always >= their center-of-mass KE
   proof koenig-lower-bound :: (v1 :: Int) -> (v2 :: Int) ->
-    (v1 + v2) * (v1 + v2) <= 2 * (v1 * v1 + v2 * v2)
+    (v1 + v2)^2 <= 2 * (v1^2 + v2^2)
   proof koenig-lower-bound v1 v2 =
-    have diff :: Eq (2 * (v1 * v1 + v2 * v2) - (v1 + v2) * (v1 + v2))
-                    ((v1 - v2) * (v1 - v2)) by ring;
-    have rel-nonneg :: 0 <= (v1 - v2) * (v1 - v2) by positivity;
+    have diff :: 2 * (v1^2 + v2^2) - (v1 + v2)^2 == (v1 - v2)^2 by ring;
+    have rel-nonneg :: 0 <= (v1 - v2)^2 by positivity;
     by nlinarith

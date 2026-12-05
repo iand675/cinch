@@ -6249,6 +6249,52 @@ fn reduce_ty(vals: &mut Vec<Type>, op: Name, span: Span) -> Result<()> {
     let lhs = vals.pop().expect("left operand");
     let t = if op.text == "$" {
         Type::App(Box::new(lhs), Box::new(rhs), span)
+    } else if op.text == "^" {
+        if let Type::Num(ref exp_str, _) = rhs {
+            let exp: usize = exp_str.parse().map_err(|_| {
+                Error::at(op.span, "type-level exponent `^` must be an integer literal in 0..=16")
+            })?;
+            if exp == 0 {
+                Type::Num("1".into(), span)
+            } else if exp <= 16 {
+                let mut acc = lhs.clone();
+                for _ in 1..exp {
+                    let f = Type::Var(Name::new("*", op.span), op.span);
+                    acc = Type::App(
+                        Box::new(Type::App(Box::new(f), Box::new(acc), span)),
+                        Box::new(lhs.clone()),
+                        span,
+                    );
+                }
+                acc
+            } else {
+                return Err(Error::at(op.span, "type-level exponent `^` must be an integer literal in 0..=16"));
+            }
+        } else {
+            return Err(Error::at(op.span, "type-level exponent `^` requires a non-negative integer literal exponent"));
+        }
+    } else if op.text == "%|" {
+        let k_name = Name::new("_k", op.span);
+        let int_ty = Type::Con(ConPath { segments: vec![Name::new("Int", op.span)] }, op.span);
+        let mul = Type::App(
+            Box::new(Type::App(
+                Box::new(Type::Var(Name::new("*", op.span), op.span)),
+                Box::new(lhs),
+                span,
+            )),
+            Box::new(Type::Var(k_name.clone(), op.span)),
+            span,
+        );
+        let eq = Type::App(
+            Box::new(Type::App(
+                Box::new(Type::Var(Name::new("==", op.span), op.span)),
+                Box::new(rhs),
+                span,
+            )),
+            Box::new(mul),
+            span,
+        );
+        Type::Exists(k_name, Box::new(int_ty), Box::new(eq), span)
     } else {
         let f = Type::Var(op.clone(), op.span);
         Type::App(
@@ -6267,13 +6313,20 @@ fn reduce_ty(vals: &mut Vec<Type>, op: Name, span: Span) -> Result<()> {
 /// refinement like `length bytes <= limit` needs no fixity declaration;
 /// these spellings mean the mathematical operations in index position).
 fn type_op_fixity(op: &Name, fix: &FixityTable) -> Result<(i8, Assoc)> {
+    if op.text == "^" {
+        return Ok((10, Assoc::Right));
+    }
+    if op.text == "%|" {
+        return Ok((4, Assoc::None));
+    }
     if let Some((assoc, prec)) = fix.get(&op.text) {
         return Ok((prec as i8, assoc));
     }
     Ok(match op.text.as_str() {
+        "^" => (8, Assoc::Right),
         "*" => (7, Assoc::Left),
         "+" | "-" => (6, Assoc::Left),
-        "<" | "<=" | ">" | ">=" | "==" | "=" | "/=" | "!=" => (4, Assoc::None),
+        "<" | "<=" | ">" | ">=" | "==" | "=" | "/=" | "!=" | "%|" => (4, Assoc::None),
         "&&" => (3, Assoc::Right),
         "||" => (2, Assoc::Right),
         "==>" => (1, Assoc::Right),

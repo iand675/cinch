@@ -478,8 +478,127 @@ fn canon_dec(s: &str) -> String {
     }
 }
 
+/// Normalize optional Unicode math/logic aliases to their canonical pure-ASCII
+/// tokens outside of string literals, character literals, and comments.
+/// Pure-ASCII files take an O(n) zero-allocation fast path.
+fn normalize_unicode_math(src: &str) -> std::borrow::Cow<'_, str> {
+    if src.is_ascii() {
+        return std::borrow::Cow::Borrowed(src);
+    }
+    let chars: Vec<char> = src.chars().collect();
+    let n = chars.len();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0;
+    let mut block_depth: usize = 0;
+    let mut in_line_comment = false;
+    let mut in_string = false;
+    let mut in_char = false;
+    while i < n {
+        let c = chars[i];
+        if in_line_comment {
+            out.push(c);
+            if c == '\n' {
+                in_line_comment = false;
+            }
+            i += 1;
+            continue;
+        }
+        if block_depth > 0 {
+            if c == '{' && i + 1 < n && chars[i + 1] == '-' {
+                block_depth += 1;
+                out.push('{');
+                out.push('-');
+                i += 2;
+                continue;
+            }
+            if c == '-' && i + 1 < n && chars[i + 1] == '}' {
+                block_depth -= 1;
+                out.push('-');
+                out.push('}');
+                i += 2;
+                continue;
+            }
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if in_string {
+            out.push(c);
+            if c == '\\' && i + 1 < n {
+                out.push(chars[i + 1]);
+                i += 2;
+                continue;
+            }
+            if c == '"' {
+                in_string = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_char {
+            out.push(c);
+            if c == '\\' && i + 1 < n {
+                out.push(chars[i + 1]);
+                i += 2;
+                continue;
+            }
+            if c == '\'' {
+                in_char = false;
+            }
+            i += 1;
+            continue;
+        }
+        if c == '-' && i + 1 < n && chars[i + 1] == '-' {
+            in_line_comment = true;
+            out.push('-');
+            out.push('-');
+            i += 2;
+            continue;
+        }
+        if c == '{' && i + 1 < n && chars[i + 1] == '-' {
+            block_depth = 1;
+            out.push('{');
+            out.push('-');
+            i += 2;
+            continue;
+        }
+        if c == '"' {
+            in_string = true;
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        if c == '\'' {
+            in_char = true;
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        match c {
+            '∀' => out.push_str("forall "),
+            '∃' => out.push_str("exists "),
+            '→' => out.push_str("->"),
+            '⇒' => out.push_str("==>"),
+            '↔' => out.push_str("<->"),
+            '≤' => out.push_str("<="),
+            '≥' => out.push_str(">="),
+            '≠' => out.push_str("/="),
+            '∧' => out.push_str("&&"),
+            '∨' => out.push_str("||"),
+            '¬' => out.push_str("Not "),
+            '←' => out.push_str("<-"),
+            '∣' => out.push_str("%|"),
+            '×' => out.push('*'),
+            _ => out.push(c),
+        }
+        i += 1;
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 pub fn lex(src: &str) -> Result<Vec<Token>> {
-    Lexer::new(src).run()
+    let normalized = normalize_unicode_math(src);
+    Lexer::new(&normalized).run()
 }
 
 struct Lexer {
