@@ -2100,8 +2100,11 @@ module Cinch.RuntimeIr where
   scoped-call-single-saturated id remaining term = case term of
     CLocal sp ty key name actuals -> if key == id then None else Some 0
     CLet sp ty key name sc rhs body ->
-      combine-scoped-count (scoped-call-single-saturated id remaining rhs)
-        (if key == id then Some 0 else scoped-call-single-saturated id remaining body)
+      if (case rhs of CLocal _ _ src _ [] -> src == id; other -> False) && scoped-function-alias name && list-null (scheme-params sc) && key /= id then
+        combine-scoped-count (scoped-call-single-saturated id remaining body) (scoped-call-single-saturated key remaining body)
+      else
+        combine-scoped-count (scoped-call-single-saturated id remaining rhs)
+          (if key == id then Some 0 else scoped-call-single-saturated id remaining body)
     CApply sp ty f x -> scoped-call-single-app id remaining term f x
     CApplyEff sp ty row f x -> scoped-call-single-app id remaining term f x
     CErasedApply sp ty row f x ->
