@@ -1216,6 +1216,55 @@ module Main where
 }
 
 #[test]
+fn returning_multi_arm_switch_and_partial_noreturn_never_claim_noreturn() {
+    let ir = ir_of(
+        "noreturn-switch-and-partial",
+        r#"
+module Main where
+  data Chain where
+    End :: Chain
+    Link :: Int -> Chain -> Chain
+
+  count :: Chain -> Int -> Int
+  count xs acc = case xs of
+    End -> acc
+    Link _ rest -> count rest (acc + 1)
+
+  spin :: forall a b. a ->{Diverge} b
+  spin x = spin x
+
+  maybeDie :: Bool -> I64 ->{Diverge} I64
+  maybeDie die x = if die then spin x else x
+
+  main :: Int
+  main = count (Link 1 End) 0
+"#,
+    );
+    let count_attrs = attrs_of(&ir, "Main.count");
+    assert!(
+        !count_attrs.contains("noreturn"),
+        "Main.count: exhaustive multi-arm switch must not claim noreturn, got {count_attrs:?}\n{ir}"
+    );
+    if ir.contains("@\"Main.count#tail\"(") {
+        let count_tail_attrs = attrs_of(&ir, "Main.count#tail");
+        assert!(
+            !count_tail_attrs.contains("noreturn"),
+            "Main.count#tail: exhaustive multi-arm switch must not claim noreturn, got {count_tail_attrs:?}\n{ir}"
+        );
+    }
+    let spin_attrs = attrs_of(&ir, "Main.spin");
+    assert!(
+        spin_attrs.contains("noreturn"),
+        "Main.spin: diverging unit must still claim noreturn, got {spin_attrs:?}\n{ir}"
+    );
+    let maybe_die_attrs = attrs_of(&ir, "Main.maybeDie");
+    assert!(
+        !maybe_die_attrs.contains("noreturn"),
+        "Main.maybeDie: returning branch must prevent noreturn, got {maybe_die_attrs:?}\n{ir}"
+    );
+}
+
+#[test]
 fn foreign_scalar_declarations_preserve_the_c_abi_parameter_types() {
     let ir = ir_of("foreign-scalars", r#"
 module Main where
