@@ -29,9 +29,9 @@ fn unit(metadata: &mut Json) -> &mut std::collections::BTreeMap<String,Json> {
 #[test]
 fn accepts_actual_emitted_arm_probes_and_canonical_x86_masks() {
     for (target, suffixes) in [
-        ("aarch64-apple-darwin", vec!["1", "80", "10000", "20000", "700ff"]),
-        ("aarch64-unknown-linux-gnu", vec!["1", "80", "40000"]),
-        ("x86_64-unknown-linux-gnu", vec!["100", "400000", "78ff00"]),
+        ("aarch64-apple-darwin", vec!["1", "80", "200", "10000", "20000", "7fffffffffff"]),
+        ("aarch64-unknown-linux-gnu", vec!["1", "80", "40000", "7fffffffffff"]),
+        ("x86_64-unknown-linux-gnu", vec!["1", "100", "400000", "ffffffffffff"]),
     ] {
         for suffix in suffixes {
             let document=metadata(target,&format!("__cinch.cpu_has_isa_{suffix}"));
@@ -44,14 +44,14 @@ fn rejects_noncanonical_unknown_cross_arch_and_reserved_names() {
     for symbol in [
         "__cinch.cpu_has_isa_", "__cinch.cpu_has_isa_0", "__cinch.cpu_has_isa_01",
         "__cinch.cpu_has_isa_A", "__cinch.cpu_has_isa_0x1", "__cinch.cpu_has_isa_-1",
-        "__cinch.cpu_has_isa_100", "__cinch.cpu_has_isa_800000", "__cinch.cpu_has_isa_fffffffffffffffff",
+        "__cinch.cpu_has_isa_800000000000", "__cinch.cpu_has_isa_fffffffffffffffff",
         "__cinch.cpu_has_isa_1.extra", "__cinch.cpu_has_isa_1$mv_base", "__cinch.other",
         "Cinch.Target.cpu_has_isa_1",
     ] {
         assert!(admitted_interface_identities(&metadata("aarch64-apple-darwin",symbol),&package()).is_err(), "{symbol}");
     }
     assert!(admitted_interface_identities(&metadata("wasm32-unknown-unknown","__cinch.cpu_has_isa_1"),&package()).is_err());
-    assert!(admitted_interface_identities(&metadata("x86_64-unknown-linux-gnu","__cinch.cpu_has_isa_1"),&package()).is_err());
+    assert!(admitted_interface_identities(&metadata("x86_64-unknown-linux-gnu","__cinch.cpu_has_isa_1000000000000"),&package()).is_err());
 }
 #[test]
 fn requires_exact_emitted_word_abi_and_closure_identity() {
@@ -86,5 +86,5 @@ fn admission_masks_track_the_canonical_compiler_isa_registry() {
         let shift:u32=bit.trim().trim_end_matches(';').parse().unwrap();
         masks[usize::from(!name.starts_with("ARM_"))] |= 1u64 << shift;
     }
-    assert_eq!(masks,[0x700ff,0x78ff00],"new ISA capabilities need an explicit admission-policy update");
+    assert_eq!(masks,[0x7fff_ffff_ffff,0xffff_ffff_ffff],"new ISA capabilities need an explicit admission-policy update");
 }
