@@ -1370,6 +1370,13 @@ module Cinch.Parse where
       Some (family, if open == end then Ok "cold" else Err "`#[cold]` takes no arguments")
     else if family == "multiversion" then
       Some (family, if open == end then Ok "multiversion" else Err "`#[multiversion]` takes no arguments")
+    else if family == "specialize" then
+      Some (family,
+        if open == end then Ok "specialize=2"
+        else if string-ends-with ")" (string-strip text) then parsed-specialize arg
+        else Err "`#[specialize]` takes no arguments or one integer depth in `1..=4`")
+    else if string-starts-with "specialize " (string-strip text) || string-starts-with "specialize=" (string-strip text) then
+      Some ("specialize", Err "`#[specialize]` takes no arguments or one integer depth in `1..=4`")
     else if family == "simp" || family == "simplify" then
       Some ("simp", if open == end then Ok "simp" else Err ("`#[" <> family <> "]` takes no arguments"))
     else if family == "no-alloc" then
@@ -1415,6 +1422,24 @@ module Cinch.Parse where
     case (if string-length arg == 0 then Err "" else unroll-count (unpack arg) 0) of
       Ok count -> Ok count
       Err reason -> Err ("`" <> arg <> "` is not an unroll hint: expected a natural number of iterations or `disable` (`#[unroll(4)]`). " <> reason)
+  specialize-digits :: List Char -> Nat -> Result String Nat
+  specialize-digits digits n = case digits of
+    [] -> Ok n
+    ch : rest -> let code = char-code ch in
+      if code < 48 || code > 57 then Err "`#[specialize]` takes an integer depth in `1..=4`"
+      else let next = n * 10 + (code - 48) in
+        if next > 4 then Err "expected an integer depth in `1..=4`"
+        else specialize-digits rest next
+  parsed-specialize :: String -> Result String String
+  parsed-specialize arg =
+    let s = string-strip arg in
+    if string-length s == 0 then
+      Err "`#[specialize]` depth cannot be empty: expected an integer in `1..=4`"
+    else case specialize-digits (unpack s) 0 of
+      Err reason -> Err reason
+      Ok depth ->
+        if 1 <= depth && depth <= 4 then Ok ("specialize=" <> nat-to-string depth)
+        else Err ("`" <> s <> "` is not a valid `#[specialize]` depth: expected an integer in `1..=4`")
   alloc-bound-digits :: List Char -> Nat -> Result String String
   alloc-bound-digits digits n = case digits of
     [] -> Ok (nat-to-string n)
@@ -1477,6 +1502,7 @@ module Cinch.Parse where
         Ok value | string-starts-with "trust-contract:" value -> "trust-contract"
         Ok value | string-starts-with "alloc=" value -> "alloc"
         Ok value | string-starts-with "global-allocator=" value -> "global-allocator"
+        Ok value | string-starts-with "specialize=" value -> "specialize"
         other -> "inline") in
       (name == owner && family == category) || prior-function-hint name family rest
     other : rest -> prior-function-hint name family rest
@@ -1534,6 +1560,7 @@ module Cinch.Parse where
           (if category == "unroll" then Err "function carries two unroll hints: one hint family"
            else if category == "cold" then Err "two `cold` attributes on one construct"
            else if category == "multiversion" then Err "two `multiversion` attributes on one construct"
+           else if category == "specialize" then Err "two `specialize` attributes on one construct"
            else if category == "alloc" || category == "no-alloc" then Err ("two `" <> category <> "` attributes on one construct")
            else Err "one function carries one inline hint")
           else value) in

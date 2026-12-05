@@ -3409,6 +3409,7 @@ impl Checker {
             set.unroll,
             set.fn_cold,
             set.multiversion,
+            set.specialize,
             *span,
         )?;
         self.record_fn_safety(
@@ -4376,6 +4377,7 @@ impl Checker {
                         set.unroll,
                         set.fn_cold,
                         set.multiversion,
+                        set.specialize,
                         eq.span,
                     )?;
                     self.record_fn_safety(
@@ -4837,7 +4839,7 @@ impl Checker {
                     // (primitive operations and inline target IR
                     // specification section 7).
                     let unit = fn_id(&module, &p.name.text).0;
-                    self.record_fn_hints(&unit, set.inline, set.unroll, set.fn_cold, set.multiversion, p.span)?;
+                    self.record_fn_hints(&unit, set.inline, set.unroll, set.fn_cold, set.multiversion, set.specialize, p.span)?;
                     if unit.starts_with("cinch.prim.") || unit.starts_with("cinch.runtime.") {
                         return Err(Error::at(
                             p.name.span,
@@ -7096,6 +7098,19 @@ impl Checker {
                         ));
                     }
                     out.multiversion = true;
+                }
+                "specialize" => {
+                    if site != AttrSite::FnDecl {
+                        return Err(Error::at(a.span, site.placement_error("specialize")));
+                    }
+                    let depth = specialize_arg(a)?;
+                    if out.specialize.is_some() {
+                        return Err(Error::at(
+                            a.span,
+                            "one function carries one `#[specialize]` hint",
+                        ));
+                    }
+                    out.specialize = Some(depth);
                 }
                 "simp" | "simplify" => {
                     if site != AttrSite::FnDecl {
@@ -16706,6 +16721,8 @@ pub(crate) struct AttrSet {
     /// `#[multiversion]` at a function declaration: clone-then-inline ISA
     /// specialization boundary.
     pub multiversion: bool,
+    /// `#[specialize]` / `#[specialize(k)]`: opt-in k-CFA specialization depth.
+    pub specialize: Option<u8>,
     pub repr: Option<ReprSpec>,
     pub capability: bool,
     pub hotpatch: Option<HotpatchAttr>,
@@ -17529,6 +17546,26 @@ fn unroll_arg(a: &crate::ast::Attribute) -> Result<UnrollHint> {
         ));
     }
     Ok(if count == 0 { UnrollHint::Disable } else { UnrollHint::Count(count) })
+}
+
+/// Depth argument for `#[specialize]` / `#[specialize(k)]`: omitted args
+/// default to `2`; an explicit depth must be an integer in `1..=4`.
+fn specialize_arg(a: &crate::ast::Attribute) -> Result<u8> {
+    let Some(raw_opt) = a.args.as_deref() else {
+        return Ok(2);
+    };
+    let raw = arg_text(raw_opt);
+    if !raw.is_empty() && raw.bytes().all(|b| b.is_ascii_digit()) {
+        if let Ok(k) = raw.parse::<u8>() {
+            if (1..=4).contains(&k) {
+                return Ok(k);
+            }
+        }
+    }
+    Err(Error::at(
+        a.span,
+        format!("`{raw}` is not a valid `#[specialize]` depth: expected an integer in `1..=4` (e.g. `#[specialize]` or `#[specialize(2)]`)"),
+    ))
 }
 
 /// A no-argument assertion: reject any argument.
@@ -23435,9 +23472,15 @@ impl Checker {
         unroll: Option<UnrollHint>,
         cold: bool,
         multiversion: bool,
+        specialize: Option<u8>,
         span: ast::Span,
     ) -> Result<()> {
-        if inline.is_none() && unroll.is_none() && !cold && !multiversion {
+        if inline.is_none()
+            && unroll.is_none()
+            && !cold
+            && !multiversion
+            && specialize.is_none()
+        {
             return Ok(());
         }
         let entry = self.fn_hints.entry(key.to_string()).or_default();
@@ -23482,6 +23525,15 @@ impl Checker {
                 ));
             }
             entry.multiversion = true;
+        }
+        if let Some(depth) = specialize {
+            if entry.specialize.is_some() {
+                return Err(Error::at(
+                    span,
+                    format!("{key} carries two `#[specialize]` hints"),
+                ));
+            }
+            entry.specialize = Some(depth);
         }
         Ok(())
     }
