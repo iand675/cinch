@@ -840,6 +840,14 @@ impl BootstrapContext {
     pub fn collect_compiler_sources(
         &self, selected: Option<&crate::runtime_build::RuntimeArtifactAuthority>,
     ) -> Result<BTreeMap<String, Vec<u8>>, String> {
+        self.collect_compiler_sources_for_target(selected, None)
+    }
+
+    pub fn collect_compiler_sources_for_target(
+        &self,
+        selected: Option<&crate::runtime_build::RuntimeArtifactAuthority>,
+        target_triple: Option<&str>,
+    ) -> Result<BTreeMap<String, Vec<u8>>, String> {
         let lock = self.library_provider_lock()?;
         let abi = lock.get_i64("runtime_abi").ok_or("missing runtime_abi")?;
         let mut files = BTreeMap::new();
@@ -873,7 +881,11 @@ impl BootstrapContext {
             runtime_identity, runtime_record.as_deref(),
         ).as_bytes());
         files.insert("Cinch.RuntimeAbi.cinch".into(), abi_source);
-        files.insert("Cinch.Host.cinch".into(), host_source(&self.host)?);
+        let host_cinch = match target_triple {
+            Some(triple) => host_source_for_triple(triple)?,
+            None => host_source(&self.host)?,
+        };
+        files.insert("Cinch.Host.cinch".into(), host_cinch);
         for &module in TOOLKIT {
             let p = self.root.join(format!("seed/prelude/Text/{module}.cinch"));
             let data = fs::read(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
@@ -2012,6 +2024,9 @@ impl BootstrapContext {
                 extra_roots: extra_roots.clone(),
                 compare_modules: None,
                 compare_main_ir: None,
+                target_triple: None,
+                skip_link: false,
+                link_flags: Vec::new(),
             };
             match crate::module_build::run_pass(
                 self,
@@ -2081,6 +2096,9 @@ impl BootstrapContext {
                 extra_roots,
                 compare_modules,
                 compare_main_ir,
+                target_triple: None,
+                skip_link: false,
+                link_flags: Vec::new(),
             };
             match crate::module_build::run_pass(
                 self,
@@ -3525,6 +3543,64 @@ pub fn host_source(host: &Json) -> Result<Vec<u8>, String> {
          \x20 export host-triple, host-os, host-arch, host-libc\n\
          \x20 host-triple :: String\n\
          \x20 host-triple = \"{arch}-{vendor}-{family}\"\n\
+         \x20 host-os :: String\n\
+         \x20 host-os = \"{os}\"\n\
+         \x20 host-arch :: String\n\
+         \x20 host-arch = \"{arch}\"\n\
+         \x20 host-libc :: String\n\
+         \x20 host-libc = \"{libc}\"\n"
+    )
+    .into_bytes())
+}
+
+pub fn host_source_for_triple(triple: &str) -> Result<Vec<u8>, String> {
+    let (arch, os, libc) = match triple {
+        "aarch64-apple-darwin" => ("aarch64", "darwin", "libSystem"),
+        "x86_64-apple-darwin" => ("x86_64", "darwin", "libSystem"),
+        "x86_64-unknown-linux-gnu" => ("x86_64", "linux", "glibc"),
+        "aarch64-unknown-linux-gnu" => ("aarch64", "linux", "glibc"),
+        "i686-unknown-linux-gnu" => ("i686", "linux", "glibc"),
+        "armv6-unknown-linux-gnueabihf" => ("armv6", "linux", "glibc"),
+        "riscv64-unknown-linux-gnu" => ("riscv64", "linux", "glibc"),
+        "powerpc64le-unknown-linux-gnu" => ("powerpc64le", "linux", "glibc"),
+        "powerpc64-unknown-linux-gnu" => ("powerpc64", "linux", "glibc"),
+        "s390x-unknown-linux-gnu" => ("s390x", "linux", "glibc"),
+        "mips-unknown-linux-gnu" => ("mips", "linux", "glibc"),
+        "mipsel-unknown-linux-gnu" => ("mipsel", "linux", "glibc"),
+        "mips64-unknown-linux-gnuabi64" => ("mips64", "linux", "glibc"),
+        "mips64el-unknown-linux-gnuabi64" => ("mips64el", "linux", "glibc"),
+        "loongarch64-unknown-linux-gnu" => ("loongarch64", "linux", "glibc"),
+        "x86_64-unknown-freebsd" => ("x86_64", "freebsd", "libc"),
+        "aarch64-unknown-freebsd" => ("aarch64", "freebsd", "libc"),
+        "i386-unknown-freebsd" => ("i386", "freebsd", "libc"),
+        "armv7-unknown-freebsd-eabihf" => ("armv7", "freebsd", "libc"),
+        "x86_64-unknown-openbsd" => ("x86_64", "openbsd", "libc"),
+        "aarch64-unknown-openbsd" => ("aarch64", "openbsd", "libc"),
+        "i386-unknown-openbsd" => ("i386", "openbsd", "libc"),
+        "armv7-unknown-openbsd-eabihf" => ("armv7", "openbsd", "libc"),
+        "powerpc64-unknown-openbsd" => ("powerpc64", "openbsd", "libc"),
+        "riscv64-unknown-openbsd" => ("riscv64", "openbsd", "libc"),
+        "x86_64-unknown-netbsd" => ("x86_64", "netbsd", "libc"),
+        "aarch64-unknown-netbsd" => ("aarch64", "netbsd", "libc"),
+        "i386-unknown-netbsd" => ("i386", "netbsd", "libc"),
+        "armv7-unknown-netbsd-eabihf" => ("armv7", "netbsd", "libc"),
+        "x86_64-unknown-dragonfly" => ("x86_64", "dragonfly", "libc"),
+        "x86_64-unknown-illumos" => ("x86_64", "illumos", "libc"),
+        "x86_64-pc-solaris" => ("x86_64", "solaris", "libc"),
+        "x86_64-pc-windows-msvc" => ("x86_64", "windows", "msvcrt"),
+        "aarch64-pc-windows-msvc" => ("aarch64", "windows", "msvcrt"),
+        "i686-pc-windows-msvc" => ("i686", "windows", "msvcrt"),
+        "powerpc64-ibm-aix" => ("powerpc64", "aix", "libc"),
+        "wasm32-unknown-unknown" => ("wasm32", "unknown", "none"),
+        "wasm64-unknown-unknown" => ("wasm64", "unknown", "none"),
+        other => return Err(format!("unsupported target triple for Cinch.Host: {other}")),
+    };
+    Ok(format!(
+        "-- The machine this compiler was built for (cross-compiled target host).\n\
+         module Cinch.Host where\n\
+         \x20 export host-triple, host-os, host-arch, host-libc\n\
+         \x20 host-triple :: String\n\
+         \x20 host-triple = \"{triple}\"\n\
          \x20 host-os :: String\n\
          \x20 host-os = \"{os}\"\n\
          \x20 host-arch :: String\n\

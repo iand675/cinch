@@ -144,6 +144,25 @@ CINCH_WASM_LD="$(nix-shell -p llvmPackages.bintools --run 'which wasm-ld')" \
 - **`wasm32-unknown-unknown`:** invokes Node.js (overridable via `CINCH_NODE`) to instantiate the module, call the exported `main`, and return its exit code. Because a freestanding Wasm module has no command line, passing program arguments to `cinch run --target wasm32-unknown-unknown` is refused rather than silently dropped.
 - **Other foreign native targets:** refused, because the host cannot execute the resulting binary.
 
+## Cross-compiling the self-hosted `cinch` compiler
+
+`tooling/cross-build.sh` cross-compiles the self-hosted `cinch` compiler binary itself (`compiler/`, `base.o`, `base.cpk`, and `libcinchruntime.a`) for any supported native target triple in the matrix:
+
+```sh
+# 1. Emit native target .o bundle + base.o/base.cpk on host (no target linker required):
+tooling/cross-build.sh --target aarch64-unknown-freebsd --skip-link
+
+# 2. Cross-compile objects on host, link inside a QEMU guest VM, and live smoke-test:
+tooling/cross-build.sh --target x86_64-unknown-linux-gnu --vm linux-arm64
+
+# 3. Link directly on host with a cross-linker/sysroot + prebuilt libcinchruntime.a:
+CINCH_CLANG=clang tooling/cross-build.sh --target aarch64-unknown-linux-gnu \
+  --runtime-archive /path/to/libcinchruntime.a \
+  --link-arg --sysroot=/path/to/sysroot
+```
+
+Under the hood, `tooling/module-build.sh --target <triple>` renders `Cinch.Host` for `<triple>`, compiles all 111 compiler modules plus `Main` into target `.o` files in parallel on the host, records the link manifest in `build/cross/<triple>/link-objects.json`, and builds `libcinchruntime.a` via `cargo rustc --release --target <triple> --crate-type staticlib` (or inside `--vm` when a host `rust-std` target is not installed).
+
 # Platform proof obligations and trust boundary
 
 A capability required by an artifact that the selected target profile does not supply is refused at artifact admission, before any output is emitted:

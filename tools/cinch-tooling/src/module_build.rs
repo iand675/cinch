@@ -23,16 +23,23 @@ pub fn main(argv: &[String]) -> Result<i32> {
     if args.flag("--help") {
         println!(
             "module-build [--builder CINCH|auto] [--out DIR] [-j N] [--opt-level 0..3] \
-             [--library-artifact PATH] [--no-shared-cache] [--keep-inputs] [--fixpoint]"
+             [--target TRIPLE] [--base-object PATH] [--base-interfaces PATH] [--runtime-archive PATH] \
+             [--skip-link] [--link-arg ARG] [--library-artifact PATH] [--no-shared-cache] [--keep-inputs] [--fixpoint]"
         );
         return Ok(0);
     }
     let fixpoint = args.flag("--fixpoint");
     let no_shared_cache = args.flag("--no-shared-cache");
+    let skip_link = args.flag("--skip-link");
     let builder_spec = args
         .value("--builder")?
         .unwrap_or_else(|| "auto".to_string());
     let out_opt = args.value("--out")?.map(abs);
+    let target_triple = args.value("--target")?;
+    let base_object = args.value("--base-object")?.map(abs);
+    let base_interfaces = args.value("--base-interfaces")?.map(abs);
+    let runtime_archive = args.value("--runtime-archive")?.map(abs);
+    let link_arg = args.value("--link-arg")?;
     let library_artifact = args.value("--library-artifact")?.map(abs);
     let jobs = args
         .value("-j")?
@@ -83,8 +90,35 @@ pub fn main(argv: &[String]) -> Result<i32> {
     let candidate = ctx.runtime_provider()?;
     let selected =
         base_artifact::selected_provider(&ctx, &candidate.configuration, &candidate.identity)?;
-    let base = Base::from_provider(selected.provider(), &out, &clang)?;
-    let graph = module_graph(ctx.collect_compiler_sources(selected.runtime_artifact())?)?;
+    let base = if let Some(ref triple) = target_triple {
+        let obj = base_object
+            .as_deref()
+            .ok_or("--target requires --base-object PATH (target base.o)")?;
+        let cpk = base_interfaces
+            .as_deref()
+            .ok_or("--target requires --base-interfaces PATH (target base.cpk)")?;
+        let rt = runtime_archive
+            .as_deref()
+            .unwrap_or_else(|| Path::new(""));
+        if !skip_link && rt.as_os_str().is_empty() {
+            return Err("--target without --skip-link requires --runtime-archive PATH".into());
+        }
+        Base::from_files(triple, cpk, obj, rt, &out, &clang)?
+    } else {
+        Base::from_provider(selected.provider(), &out, &clang)?
+    };
+    let graph = module_graph(ctx.collect_compiler_sources_for_target(
+        selected.runtime_artifact(),
+        target_triple.as_deref(),
+    )?)?;
+    let mut clang_flags: Vec<String> = Vec::new();
+    if let Some(ref triple) = target_triple {
+        clang_flags.extend(["-target".into(), triple.clone()]);
+    }
+    let mut link_flags: Vec<String> = Vec::new();
+    if let Some(arg) = link_arg {
+        link_flags.push(arg);
+    }
     let obj_cache_dir = ctx
         .shared_cache
         .as_ref()
@@ -119,6 +153,9 @@ pub fn main(argv: &[String]) -> Result<i32> {
                 extra_roots: Vec::new(),
                 compare_modules: None,
                 compare_main_ir: None,
+                target_triple: None,
+                skip_link: false,
+                link_flags: Vec::new(),
             },
         )?;
         println!(
@@ -152,6 +189,9 @@ pub fn main(argv: &[String]) -> Result<i32> {
                 extra_roots: vec![pass1_dir.join("discovered-roots.json")],
                 compare_modules: None,
                 compare_main_ir: None,
+                target_triple: None,
+                skip_link: false,
+                link_flags: Vec::new(),
             },
         )?;
         println!(
@@ -197,6 +237,9 @@ pub fn main(argv: &[String]) -> Result<i32> {
                     ],
                     compare_modules: Some(pass2.module_digests.clone()),
                     compare_main_ir: Some(pass2.main_ll_sha256.clone()),
+                    target_triple: None,
+                    skip_link: false,
+                    link_flags: Vec::new(),
                 },
             )?;
             println!(
@@ -243,11 +286,14 @@ pub fn main(argv: &[String]) -> Result<i32> {
                 keep,
                 publish_interfaces: false,
                 clang,
-                clang_flags: Vec::new(),
+                clang_flags,
                 output_bin: None,
                 extra_roots: Vec::new(),
                 compare_modules: None,
                 compare_main_ir: None,
+                target_triple,
+                skip_link,
+                link_flags,
             },
         )?;
         println!(

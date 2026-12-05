@@ -104,3 +104,12 @@ cinch-vm start openbsd-arm64 --install
 cinch-vm init solaris-amd64 --iso ~/Downloads/sol-11_4-cbe-x86.iso
 cinch-vm start solaris-amd64 --install
 ```
+
+### 5. Cross-compiling & smoke-testing the self-hosted `cinch` compiler
+
+Use `tooling/cross-build.sh --target <triple> --vm <vm-name>` to compile all 111 `compiler/` modules + `base.o` on the host in parallel, stream the target `.o` bundle into the guest VM to link the native `cinch` binary, and execute a live `Fib.cinch` smoke test inside the guest:
+
+```sh
+tooling/cross-build.sh --target x86_64-unknown-linux-gnu --vm linux-arm64
+tooling/cross-build.sh --target aarch64-unknown-freebsd   --vm freebsd-arm64
+```
