@@ -60,7 +60,7 @@ module Cinch.Infer where
   import Cinch.Represent (ReprSpec, prepare-represent-decls, verify-represent-justifications, lower-represent-program, repr-spec-implicit-pairs)
   import Cinch.MutationCore (CheckedMutationLaw, MutationSymbols, MutationGlobal, defining-identity, reflected-core, quotation-representation, closed-mutation-code, concrete-law-givens, finite-domain)
   import Cinch.MutationSamples (run-sampled-law)
-  import Cinch.NativeMutation (native-definition-roots, native-core-demands, native-materialized-type-contracts, native-referenced-roots, native-materialized-value-contracts)
+  import Cinch.NativeMutation (native-definition-roots, native-mutation-definition-roots, native-core-demands, native-materialized-type-contracts, native-referenced-roots, native-materialized-value-contracts)
   import Cinch.Positivity (nested-positive)
   import Cinch.ClosedMutation (ClosedMutationQuote, quotation-key, quotation-handle, quotation-sites, quotation-source-present, same-quotation-span)
   import Cinch.NativePrimitive (checked-native-primitive)
@@ -12190,11 +12190,21 @@ module Cinch.Infer where
   -- All components already have checked Core in the original scope. Splitting
   -- a pure tuple literal here therefore cannot capture a sibling's new name.
   bind-group-values :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Pat -> Nat -> Bool -> CoreTerm -> Store -> (List CheckedBinding, List LocalStep, Store)
-  bind-group-values classes kinds families env locals sp pattern level eligible value st = case (pattern, value) of
-    (PTuple at patterns, CTuple site ty fields) | eligible && strict-value-pure value st && tuple-value-patterns patterns fields ->
-      bind-tuple-values classes kinds families env locals level patterns fields (duplicate-names at (pattern-names pattern) [] st)
-    other -> case bind-group-value classes kinds families env locals sp pattern level eligible value st of
-      (bound, step, ready) -> (bound, [step], ready)
+  bind-group-values classes kinds families env locals sp pattern level eligible value st =
+    if let-result-escapes value then (case value of
+      CLet s ty id display sc rhs inner ->
+        let hidden = string-concat "#group-witness:" (int-to-string (nat-to-int id)) in
+        let binding = MkLocalBinding hidden sc id level in
+        let bound = proof-let-env env binding id sc rhs st in
+        let relocated = map-term-types (relocate-local-index id level) (normalize-term-types st inner) in
+        case bind-group-values classes kinds families bound locals sp pattern level (eligible && strict-value-pure value st) relocated st of
+          (finished, steps, done) -> (finished, (StrictValueStep s id display sc rhs) : steps, done)
+      other -> (env, [], add-error sp "dependent let result has no retained witness scope" st))
+    else case (pattern, value) of
+      (PTuple at patterns, CTuple site ty fields) | eligible && strict-value-pure value st && tuple-value-patterns patterns fields ->
+        bind-tuple-values classes kinds families env locals level patterns fields (duplicate-names at (pattern-names pattern) [] st)
+      other -> case bind-group-value classes kinds families env locals sp pattern level eligible value st of
+        (bound, step, ready) -> (bound, [step], ready)
   tuple-value-patterns :: Pat -> CoreTerm -> Bool
   tuple-value-patterns patterns fields = case (patterns, fields) of
     (PArgsEnd sp, CArgumentsEnd at) -> True
@@ -14799,13 +14809,18 @@ module Cinch.Infer where
     let declarations = current.module-declarations in
     let definitions = if retain && store-error-count (run.run-store) == 0 then source-module-core current else [] in
     let explicit-roots = if retain && store-error-count (run.run-store) == 0 then native-definition-roots declarations else [] in
-    let roots = case explicit-roots of
+    let mutation-roots = if retain && store-error-count (run.run-store) == 0 then native-mutation-definition-roots declarations else [] in
+    let has-mutation = (case mutation-roots of [] -> False; first : rest -> True) in
+    let roots = (case explicit-roots of
           [] -> []
-          other -> explicit-roots
-            <> source-attached-value-roots (env-body-bindings (run.run-bindings))
-            <> map (\definition -> case definition of CoreDefinition _ name _ _ _ _ _ -> name) definitions in
+          other -> if has-mutation then
+              explicit-roots
+                <> source-attached-value-roots (env-body-bindings (run.run-bindings))
+                <> map (\definition -> case definition of CoreDefinition _ name _ _ _ _ _ -> name) definitions
+            else explicit-roots) in
     if (case roots of [] -> True; first : rest -> False) || store-error-count (run.run-store) /= 0 then current else
-      case materialize-native-instance-extension (native-core-demands roots definitions (reverse (run.run-instances))) declarations of
+      let demands = native-core-demands roots definitions (reverse (run.run-instances)) in
+      case (if has-mutation then materialize-native-instance-extension demands declarations else materialize-native-proof-extension demands declarations) of
         (materialized, added, retired, changed, errors) ->
           let diagnosed = add-diagnostics errors (run.run-store) in
           let (refinements, admitted) = if changed then check-imported-refinements added (run.run-refinements) diagnosed else (run.run-refinements, diagnosed) in

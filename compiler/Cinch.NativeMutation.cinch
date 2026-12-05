@@ -15,7 +15,7 @@ module Cinch.NativeMutation where
   import Text.Lex (Span)
 
   export native-expansion, native-expansion-partition, native-proof-expansion-partition, native-root-requested, native-declaration-names
-  export native-mutation-targets, native-definition-roots
+  export native-mutation-targets, native-definition-roots, native-mutation-definition-roots
   export native-core-demands
   export native-materialized-type-contracts
   export native-referenced-roots
@@ -619,7 +619,7 @@ module Cinch.NativeMutation where
               Ok (added, dependencies) ->
                 let owned = bool-index (native-concat-map native-declaration-names added) hash-map-empty in
                 let (retained, retired) = native-retention owned declarations in
-                let requested = DSource (Span 0 0 1 1) "#mutation-plugin-roots" (JObj "symbols" (strings-document selected) JObjEnd) in
+                let requested = DSource (Span 0 0 1 1) "#native-proof-roots" (JObj "symbols" (strings-document selected) JObjEnd) in
                 case contract-declarations pool added of
                   Err errors -> Err errors
                   Ok contracts -> Ok (added <> contracts <> native-type-claims pool added <> native-value-claims pool added <> [requested], retained, retired, selected <> dependencies, case added of [] -> False; other -> True)
@@ -671,7 +671,7 @@ module Cinch.NativeMutation where
     DSource sp "#mutation-targets" metadata : rest -> strings (field "symbols" metadata) <> native-mutation-targets rest
     other : rest -> native-mutation-targets rest
   root-metadata :: Decl -> Bool
-  root-metadata declaration = case declaration of DSource sp "#mutation-plugin-roots" metadata -> True; other -> False
+  root-metadata declaration = case declaration of DSource sp tag metadata -> tag == "#mutation-plugin-roots" || tag == "#native-proof-roots"; other -> False
   strings-document :: List String -> Json
   strings-document names = case names of [] -> JArrEnd; name : rest -> JArr (JStr name) (strings-document rest)
   strings :: Json -> List String
@@ -683,8 +683,17 @@ module Cinch.NativeMutation where
     [] -> []
     DExternal sp name "native-contract" syntax metadata : rest -> name : definition-roots rest
     DSource sp "#mutation-plugin-roots" metadata : rest -> strings (field "symbols" metadata) <> definition-roots rest
+    DSource sp "#native-proof-roots" metadata : rest -> strings (field "symbols" metadata) <> definition-roots rest
     DInstance sp flag name params subject members : rest -> (if sample-target subject then [name] else []) <> definition-roots rest
     other : rest -> definition-roots rest
+  native-mutation-definition-roots :: List Decl -> List String
+  native-mutation-definition-roots declarations = native-mutation-targets declarations <> mutation-definition-roots declarations
+  mutation-definition-roots :: List Decl -> List String
+  mutation-definition-roots declarations = case declarations of
+    [] -> []
+    DSource sp "#mutation-plugin-roots" metadata : rest -> strings (field "symbols" metadata) <> mutation-definition-roots rest
+    DInstance sp flag name params subject members : rest -> (if sample-target subject then [name] else []) <> mutation-definition-roots rest
+    other : rest -> mutation-definition-roots rest
 
   -- Follow checked callees and concrete dictionary evidence, not class names.
   native-core-demands :: List String -> List CoreDefinition -> List CoreInstance -> List String

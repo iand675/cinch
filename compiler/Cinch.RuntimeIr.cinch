@@ -2283,6 +2283,70 @@ module Cinch.RuntimeIr where
     CArgument sp first rest -> CArgument sp (specialize-local id scheme value first) (specialize-local id scheme value rest)
     CAlternative sp pattern body rest -> CAlternative sp pattern (if pattern-binds id pattern then body else specialize-local id scheme value body) (specialize-local id scheme value rest)
     other -> term
+
+  subst-given-ev :: String -> CoreEvidence -> CoreEvidence -> CoreEvidence
+  subst-given-ev sym replacement evidence = case evidence of
+    CEGiven _ _ s | s == sym -> replacement
+    CEInstance sp ty name actuals args -> CEInstance sp ty name actuals (subst-given-ev-args sym replacement args)
+    other -> other
+  subst-given-evs :: String -> CoreEvidence -> List CoreEvidence -> List CoreEvidence
+  subst-given-evs sym replacement evs = case evs of
+    [] -> []
+    first : rest -> subst-given-ev sym replacement first : subst-given-evs sym replacement rest
+  subst-given-ev-args :: String -> CoreEvidence -> CoreEvidence -> CoreEvidence
+  subst-given-ev-args sym replacement args = case args of
+    CEArgument sp first rest -> CEArgument sp (subst-given-ev sym replacement first) (subst-given-ev-args sym replacement rest)
+    other -> other
+  subst-given-term :: String -> CoreEvidence -> CoreTerm -> CoreTerm -> CoreTerm
+  subst-given-term sym replacement fallback term = case term of
+    CUse sp ty name role actuals -> if role == "dictionary" && name == sym then fallback else term
+    CQualifiedUse sp ty name role actuals evs -> CQualifiedUse sp ty name role actuals (subst-given-evs sym replacement evs)
+    CMethod sp ty name owner slot actuals evs -> CMethod sp ty name owner slot actuals (subst-given-evs sym replacement evs)
+    CApply sp ty f x -> CApply sp ty (subst-given-term sym replacement fallback f) (subst-given-term sym replacement fallback x)
+    CApplyEff sp ty row f x -> CApplyEff sp ty row (subst-given-term sym replacement fallback f) (subst-given-term sym replacement fallback x)
+    CErasedApply sp ty row f x -> CErasedApply sp ty row (subst-given-term sym replacement fallback f) (subst-given-term sym replacement fallback x)
+    CDecision sp ty predicate condition -> CDecision sp ty predicate (subst-given-term sym replacement fallback condition)
+    CScope sp ty region ev cb -> CScope sp ty region (subst-given-ev sym replacement ev) (subst-given-term sym replacement fallback cb)
+    CMemoScope sp ty region body -> CMemoScope sp ty region (subst-given-term sym replacement fallback body)
+    CSpawn sp ty token body -> CSpawn sp ty (subst-given-term sym replacement fallback token) (subst-given-term sym replacement fallback body)
+    CJoin sp ty token body -> CJoin sp ty (subst-given-term sym replacement fallback token) (subst-given-term sym replacement fallback body)
+    CWith sp ty given rhs body -> CWith sp ty given (subst-given-term sym replacement fallback rhs) (if given.symbol == sym then body else subst-given-term sym replacement fallback body)
+    CHandler sp ty returned operations -> CHandler sp ty (subst-given-term sym replacement fallback returned) (subst-given-term sym replacement fallback operations)
+    CHandle sp ty label residual body handled-by -> CHandle sp ty label residual (subst-given-term sym replacement fallback body) (subst-given-term sym replacement fallback handled-by)
+    CHandlerOperation sp slot openings row closure rest -> CHandlerOperation sp slot openings row (subst-given-term sym replacement fallback closure) (subst-given-term sym replacement fallback rest)
+    CLambda sp ty pattern body -> CLambda sp ty pattern (subst-given-term sym replacement fallback body)
+    CLet sp ty key name sc rhs body -> CLet sp ty key name sc (subst-given-term sym replacement fallback rhs) (subst-given-term sym replacement fallback body)
+    CRecursiveFunctions sp ty members body -> CRecursiveFunctions sp ty (map-recursive-functions (subst-given-term sym replacement fallback) members) (subst-given-term sym replacement fallback body)
+    CRecursiveValues sp ty region members body -> CRecursiveValues sp ty region (map-recursive-functions (subst-given-term sym replacement fallback) members) (subst-given-term sym replacement fallback body)
+    CRecursiveBinding id name value rest -> CRecursiveBinding id name (subst-given-term sym replacement fallback value) (subst-given-term sym replacement fallback rest)
+    CIf sp ty condition yes no -> CIf sp ty (subst-given-term sym replacement fallback condition) (subst-given-term sym replacement fallback yes) (subst-given-term sym replacement fallback no)
+    CCase sp ty input alternatives -> CCase sp ty (subst-given-term sym replacement fallback input) (subst-given-term sym replacement fallback alternatives)
+    CTuple sp ty fields -> CTuple sp ty (subst-given-term sym replacement fallback fields)
+    CPolyIntro sp ty ids body -> CPolyIntro sp ty ids (subst-given-term sym replacement fallback body)
+    CPolyElim sp ty input args -> CPolyElim sp ty (subst-given-term sym replacement fallback input) args
+    CQualIntro sp ty givens body -> CQualIntro sp ty givens (subst-given-term sym replacement fallback body)
+    CQualElim sp ty val evs -> CQualElim sp ty (subst-given-term sym replacement fallback val) (subst-given-evs sym replacement evs)
+    CPrimitive sp ty name args -> CPrimitive sp ty name (subst-given-term sym replacement fallback args)
+    CProved sp ty certificate body -> CProved sp ty certificate (subst-given-term sym replacement fallback body)
+    CRefine sp ty certificate body -> CRefine sp ty certificate (subst-given-term sym replacement fallback body)
+    CRefineProof sp ty witness body -> CRefineProof sp ty (subst-given-term sym replacement fallback witness) (subst-given-term sym replacement fallback body)
+    CForget sp ty body -> CForget sp ty (subst-given-term sym replacement fallback body)
+    CCast sp ty body -> CCast sp ty (subst-given-term sym replacement fallback body)
+    CRequire sp ty body -> CRequire sp ty (subst-given-term sym replacement fallback body)
+    CDischarge sp ty evidence _ body -> CDischarge sp ty evidence False (subst-given-term sym replacement fallback body)
+    CGuard sp ty condition body -> CGuard sp ty (subst-given-term sym replacement fallback condition) (subst-given-term sym replacement fallback body)
+    CArgument sp first rest -> CArgument sp (subst-given-term sym replacement fallback first) (subst-given-term sym replacement fallback rest)
+    CAlternative sp pattern body rest -> CAlternative sp pattern (subst-given-term sym replacement fallback body) (subst-given-term sym replacement fallback rest)
+    other -> term
+  static-with-instance :: Writer -> CoreTerm -> Option (Span, UType, String, List UType)
+  static-with-instance w value = case value of
+    CUse sp vty factory role actuals | role == "instance" || role == "implicit-instance" ->
+      (case instance-named factory ((writer-program w).instances) of
+        Some inst -> if list-null (scheme-requirements (inst.scheme)) && not (has-strict-values w inst (inst.fields)) then Some (sp, vty, factory, actuals) else None
+        None -> case instance-binding factory (writer-program w) of
+          Some binding -> if list-null (scheme-requirements (checked-scheme binding)) then Some (sp, vty, factory, actuals) else None
+          None -> None)
+    other -> None
   -- The checked effect declaration numbers operation slots from one.
   -- The handler stores its return closure in slot zero.
   handler-fields :: CoreTerm -> Nat -> Option CoreTerm
@@ -3794,12 +3858,15 @@ module Cinch.RuntimeIr where
     CSpawn sp ty token body -> if task-result-abi w then (case expressions definitions locals w [token, body] of (ready, [scope, closure]) -> call ready "@cinch_task_spawn" [scope, closure]; other -> unsupported w sp "malformed task spawn") else unsupported w sp "tasks require the canonical checked Result error/success ABI"
     CJoin sp ty token body -> if task-result-abi w then join-expression definitions locals w sp ty token body else unsupported w sp "tasks require the canonical checked Result error/success ABI"
     CWith sp ty given value body ->
-      if term-can-yield value && ev-in-ev-function locals then
-        let fid = ev-fresh-id locals term in
-        expression definitions locals w (CLet sp ty fid "#evw" (mono (core-type value)) value (CWith sp ty given (CLocal sp (core-type value) fid "#evw" []) body))
-      else case expression definitions locals w value of
-        (ready, word) -> case expression definitions ((Discard (given.ty) word) : (GivenLocal (given.symbol) (given.ty) word) : locals) ready body of
-          (done, result) -> (count-op False (given.ty) word done, result)
+      case static-with-instance w value of
+        Some (isp, vty, factory, actuals) ->
+          expression definitions locals w (subst-given-term (given.symbol) (CEInstance isp vty factory actuals (CEArgumentsEnd isp)) value body)
+        None -> if term-can-yield value && ev-in-ev-function locals then
+            let fid = ev-fresh-id locals term in
+            expression definitions locals w (CLet sp ty fid "#evw" (mono (core-type value)) value (CWith sp ty given (CLocal sp (core-type value) fid "#evw" []) body))
+          else case expression definitions locals w value of
+            (ready, word) -> case expression definitions ((Discard (given.ty) word) : (GivenLocal (given.symbol) (given.ty) word) : locals) ready body of
+              (done, result) -> (count-op False (given.ty) word done, result)
     CHandler sp ty returned operations -> case handler-fields operations 1 of
       Some fields -> tuple definitions locals w sp (CArgument sp returned fields)
       None -> unsupported w sp "handler fields need their checked declaration order and runtime representations"
@@ -13283,10 +13350,14 @@ module Cinch.RuntimeIr where
               else (case bundled-let sp id sc rhs body of
                 Some bundled -> tail-result definitions locals roots context w failed bundled
                 None -> tail-return-ctx definitions locals roots context w failed term))
-    CWith sp ty given value body -> case expression definitions locals w value of
-      (ready, word) ->
-        let bound = GivenLocal (given.symbol) (given.ty) word in
-        tail-binding definitions locals roots context ready failed bound (given.ty) word body
+    CWith sp ty given value body ->
+      case static-with-instance w value of
+        Some (isp, vty, factory, actuals) ->
+          tail-result definitions locals roots context w failed (subst-given-term (given.symbol) (CEInstance isp vty factory actuals (CEArgumentsEnd isp)) value body)
+        None -> case expression definitions locals w value of
+          (ready, word) ->
+            let bound = GivenLocal (given.symbol) (given.ty) word in
+            tail-binding definitions locals roots context ready failed bound (given.ty) word body
     CRequire sp ty body -> tail-result definitions locals roots context w failed body
     CProved sp ty evidence body -> tail-result definitions locals roots context w failed body
     CRefine sp ty evidence body -> tail-result definitions locals roots context w failed body

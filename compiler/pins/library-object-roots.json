@@ -1194,6 +1194,10 @@
       "symbol": "Data.Result.map-err"
     },
     {
+      "classes": "OOO",
+      "symbol": "Data.Result.map-result"
+    },
+    {
       "classes": "TTT",
       "symbol": "Data.Result.map-result"
     },
