@@ -49,6 +49,7 @@ module Cinch.PartialEval where
 
   export partial-eval-program, partial-eval-program-with-roots, partial-eval-program-with-source, partial-eval-program-with-roots-and-source
   export partial-eval-program-with-instances, partial-eval-program-with-instances-and-source
+  export partial-eval-program-with-instances-and-datas, partial-eval-program-with-instances-datas-and-source
 
   pe-span :: Span
   pe-span = Span 0 0 1 1
@@ -5670,7 +5671,8 @@ module Cinch.PartialEval where
         Some xs ->
           case lss-eval-list ctx env gdicts st sid xs of
             (st1, sid1, avals) ->
-              if lss-is-scalar-prim-op op then (st1, sid1, lss-bot)
+              if lss-is-scalar-prim-op op || op == "#closure-is" || op == "#closure-is-fn" then (st1, sid1, lss-bot)
+              else if op == "#closure-env" then (st1, sid1, lss-top)
               else (lss-escape-list ctx avals st1, sid1, lss-top)
         None -> (st, sid, lss-top)
     CProved _ _ _ b -> lss-eval ctx env gdicts st sid b
@@ -6843,13 +6845,22 @@ module Cinch.PartialEval where
   pe-devirt-closures datas opaque-set defs =
     pe-devirt-closures-with-instances datas opaque-set [] defs
 
+  -- ---------------------------------------------------------------------------
+  -- Phase 4: Web-Local Closure Representation Specialization
+  -- ---------------------------------------------------------------------------
+
   pe-devirt-closures-with-instances :: List CoreData -> HashMap String Bool -> List CoreInstance -> List CoreDefinition -> (List CoreDefinition, Bool)
   pe-devirt-closures-with-instances datas opaque-set instances defs =
+    case pe-devirt-closures-with-instances-and-datas datas opaque-set instances defs of
+      (_, out-defs, did-devirt) -> (out-defs, did-devirt)
+
+  pe-devirt-closures-with-instances-and-datas :: List CoreData -> HashMap String Bool -> List CoreInstance -> List CoreDefinition -> (List CoreData, List CoreDefinition, Bool)
+  pe-devirt-closures-with-instances-and-datas datas opaque-set instances defs =
     let ctors = pe-index-ctors datas hash-map-empty in
     let non-words = pe-index-non-word-datas datas hash-map-empty in
     let (inst-methods, inst-method-set) = lss-index-instances instances (hash-map-empty, hash-map-empty) in
     let defs-info = lss-index-defs-info non-words opaque-set inst-method-set defs hash-map-empty in
-    if not (lss-program-has-indirect ctors defs-info defs) then (defs, False)
+    if not (lss-program-has-indirect ctors defs-info defs) then ([], defs, False)
     else
       let ctx = LssCtx ctors defs-info non-words inst-methods in
       let empty-st = LssState hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty False in
@@ -6865,9 +6876,1003 @@ module Cinch.PartialEval where
             let settled2 = lss-fixpoint ctx2 defs2 init-st2 8 in
             let start-nid2 = pe-defs-max-id defs2 + 1 in
             case lss-rw-defs ctx2 settled2 start-nid2 0 defs2 of
-              (defs3, _) -> (defs3, True)
+              (defs3, _) -> lss-run-webs datas opaque-set inst-method-set ctors non-words inst-methods defs3 True
           ) else
-            lss-rw-defs ctx settled1 start-nid1 0 defs
+            case lss-rw-defs ctx settled1 start-nid1 0 defs of
+              (defs3, did-rw) -> lss-run-webs datas opaque-set inst-method-set ctors non-words inst-methods defs3 did-rw
+
+  data LssWebTargetPlan where
+    LssWebObj :: String -> UType -> LssWebTargetPlan
+    LssWebCtor :: String -> UType -> String -> Nat -> List UType -> List (String, String, Nat, List UType) -> LssWebTargetPlan
+
+  record LssWebGraph where
+    wg-keys :: List String
+    wg-lam :: HashMap String LssLam
+    wg-adj :: HashMap String (List String)
+    wg-tainted :: HashMap String Bool
+    wg-create :: HashMap String Bool
+    wg-consume :: HashMap String Bool
+
+  lss-wg-empty :: LssWebGraph
+  lss-wg-empty = LssWebGraph [] hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty
+
+  lss-tkey :: String -> Nat -> String
+  lss-tkey fname elen = string-concat fname (string-concat "|" (nat-to-string elen))
+
+  lss-wg-intern :: LssLam -> LssWebGraph -> (String, LssWebGraph)
+  lss-wg-intern lam wg =
+    let k = lss-tkey (lam.fn-name) (lam.env-len) in
+    case hash-map-lookup k (wg.wg-lam) of
+      Some _ -> (k, wg)
+      None ->
+        let next = LssWebGraph (k : wg.wg-keys) (hash-map-insert k lam (wg.wg-lam)) (wg.wg-adj) (wg.wg-tainted) (wg.wg-create) (wg.wg-consume) in
+        (k, next)
+
+  lss-wg-add-edge1 :: String -> String -> HashMap String (List String) -> HashMap String (List String)
+  lss-wg-add-edge1 a b adj =
+    let cur = case hash-map-lookup a adj of Some xs -> xs; None -> [] in
+    if lss-str-in b cur then adj else hash-map-insert a (b : cur) adj
+
+  lss-wg-union :: String -> String -> LssWebGraph -> LssWebGraph
+  lss-wg-union a b wg =
+    if a == b then wg
+    else
+      let adj1 = lss-wg-add-edge1 a b (wg.wg-adj) in
+      let adj2 = lss-wg-add-edge1 b a adj1 in
+      LssWebGraph (wg.wg-keys) (wg.wg-lam) adj2 (wg.wg-tainted) (wg.wg-create) (wg.wg-consume)
+
+  lss-wg-mark-taint :: String -> LssWebGraph -> LssWebGraph
+  lss-wg-mark-taint k wg =
+    LssWebGraph (wg.wg-keys) (wg.wg-lam) (wg.wg-adj) (hash-map-insert k True (wg.wg-tainted)) (wg.wg-create) (wg.wg-consume)
+
+  lss-wg-mark-create :: String -> LssWebGraph -> LssWebGraph
+  lss-wg-mark-create k wg =
+    LssWebGraph (wg.wg-keys) (wg.wg-lam) (wg.wg-adj) (wg.wg-tainted) (hash-map-insert k True (wg.wg-create)) (wg.wg-consume)
+
+  lss-wg-mark-consume :: String -> LssWebGraph -> LssWebGraph
+  lss-wg-mark-consume k wg =
+    LssWebGraph (wg.wg-keys) (wg.wg-lam) (wg.wg-adj) (wg.wg-tainted) (wg.wg-create) (hash-map-insert k True (wg.wg-consume))
+
+  lss-wg-absorb-lams :: List LssLam -> Option String -> Bool -> LssWebGraph -> LssWebGraph
+  lss-wg-absorb-lams lams first-opt taint wg = case lams of
+    [] -> wg
+    first : rest ->
+      case lss-wg-intern first wg of
+        (k, wg1) ->
+          let wg2 = if taint then lss-wg-mark-taint k wg1 else wg1 in
+          let wg3 = case first-opt of
+                Some fk -> lss-wg-union fk k wg2
+                None -> wg2 in
+          let next-first = case first-opt of Some _ -> first-opt; None -> Some k in
+          lss-wg-absorb-lams rest next-first taint wg3
+
+  lss-wg-taint-lamset :: LssLamSet -> LssWebGraph -> LssWebGraph
+  lss-wg-taint-lamset ls wg = case ls of
+    LssLamTop -> wg
+    LssLamKnown ts -> lss-wg-absorb-lams ts None True wg
+    LssLamOpen ts -> lss-wg-absorb-lams ts None True wg
+
+  lss-wg-absorb-val :: LssVal -> LssWebGraph -> LssWebGraph
+  lss-wg-absorb-val v wg =
+    let has-ctor = case v.ctors of LssCtorTop -> True; LssCtorKnown (_ : _) -> True; other -> False in
+    let has-dict = case v.dicts of LssDictTop -> True; LssDictKnown (_ : _) -> True; other -> False in
+    let mixed = has-ctor || has-dict in
+    case v.lams of
+      LssLamTop -> wg
+      LssLamKnown [] -> wg
+      LssLamKnown ts -> lss-wg-absorb-lams ts None mixed wg
+      LssLamOpen ts -> lss-wg-absorb-lams ts None True wg
+
+  lss-wg-absorb-vals :: List LssVal -> LssWebGraph -> LssWebGraph
+  lss-wg-absorb-vals vs wg = case vs of
+    [] -> wg
+    first : rest -> lss-wg-absorb-vals rest (lss-wg-absorb-val first wg)
+
+  lss-term-has-closure-work :: CoreTerm -> Bool
+  lss-term-has-closure-work term = case term of
+    CUse _ _ _ "value" _ -> True
+    CLambda _ _ _ _ -> True
+    CPrimitive _ _ op args ->
+      op == "#closure-is" || op == "#closure-is-fn" || op == "#closure-env" || lss-term-has-closure-work args
+    CApply _ _ f x -> lss-term-has-closure-work f || lss-term-has-closure-work x
+    CApplyEff _ _ _ f x -> lss-term-has-closure-work f || lss-term-has-closure-work x
+    CLet _ _ _ _ _ r b -> lss-term-has-closure-work r || lss-term-has-closure-work b
+    CIf _ _ c y n -> lss-term-has-closure-work c || lss-term-has-closure-work y || lss-term-has-closure-work n
+    CCase _ _ s alts -> lss-term-has-closure-work s || lss-term-has-closure-work alts
+    CAlternative _ _ b r -> lss-term-has-closure-work b || lss-term-has-closure-work r
+    CGuard _ _ g b -> lss-term-has-closure-work g || lss-term-has-closure-work b
+    CTuple _ _ fs -> lss-term-has-closure-work fs
+    CArgument _ a r -> lss-term-has-closure-work a || lss-term-has-closure-work r
+    CProved _ _ _ b -> lss-term-has-closure-work b
+    CRefine _ _ _ b -> lss-term-has-closure-work b
+    CForget _ _ b -> lss-term-has-closure-work b
+    CCast _ _ b -> lss-term-has-closure-work b
+    CRequire _ _ b -> lss-term-has-closure-work b
+    CDischarge _ _ _ _ b -> lss-term-has-closure-work b
+    other -> False
+
+  lss-defs-have-closure-work :: List CoreDefinition -> Bool
+  lss-defs-have-closure-work defs = case defs of
+    [] -> False
+    d : rest -> lss-clauses-have-closure-work (d.clauses) || lss-defs-have-closure-work rest
+
+  lss-clauses-have-closure-work :: List CoreClause -> Bool
+  lss-clauses-have-closure-work cls = case cls of
+    [] -> False
+    (CoreClause _ _ body) : rest -> lss-term-has-closure-work body || lss-clauses-have-closure-work rest
+
+  lss-eval-ro :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> CoreTerm -> LssVal
+  lss-eval-ro ctx st env gdicts term =
+    case lss-rw-term ctx st env gdicts hash-map-empty False 0 0 term of
+      (_, v, _, _, _) -> v
+
+  lss-eval-ro-list :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> List CoreTerm -> List LssVal
+  lss-eval-ro-list ctx st env gdicts xs = case xs of
+    [] -> []
+    first : rest -> (lss-eval-ro ctx st env gdicts first) : (lss-eval-ro-list ctx st env gdicts rest)
+
+  lss-is-lamset-unsafe :: LssLamSet -> Bool
+  lss-is-lamset-unsafe ls = case ls of
+    LssLamTop -> True
+    LssLamOpen _ -> True
+    other -> False
+
+  lss-parse-slot-idx :: String -> Option Nat
+  lss-parse-slot-idx slot-text = case pe-parse-int slot-text of
+    Some iv ->
+      if iv >= 3 then Some (nat-from-int (iv - 3))
+      else None
+    None -> None
+
+  lss-closure-env-info :: CoreTerm -> Option (Nat, Nat)
+  lss-closure-env-info term = case term of
+    CPrimitive _ _ "#closure-env" (CArgument _ (CLocal _ _ cid _ []) (CArgument _ (CInt _ _ slot-text) (CArgumentsEnd _))) ->
+      (case lss-parse-slot-idx slot-text of
+        Some idx -> Some (cid, idx)
+        None -> None)
+    other -> None
+
+  lss-closure-is-info :: CoreTerm -> Option (Nat, String, Option Nat)
+  lss-closure-is-info cond = case cond of
+    CPrimitive _ _ op (CArgument _ (CLocal _ _ cid _ []) (CArgument _ (CUse _ _ fname "value" []) rest)) ->
+      if op == "#closure-is-fn" then Some (cid, fname, None)
+      else if op == "#closure-is" then case rest of
+        CArgument _ (CInt _ _ env-text) (CArgumentsEnd _) ->
+          (case pe-parse-int env-text of
+            Some iv | iv >= 0 -> Some (cid, fname, Some (nat-from-int iv))
+            other -> None)
+        other -> None
+      else None
+    other -> None
+
+  lss-lam-in-key-set :: LssLam -> List (String, Nat) -> Bool
+  lss-lam-in-key-set lam ks = case ks of
+    [] -> False
+    (f, e) : rest -> (f == lam.fn-name && e == lam.env-len) || lss-lam-in-key-set lam rest
+
+  lss-remaining-lams :: List LssLam -> List (String, Nat) -> List LssLam
+  lss-remaining-lams lams seen = case lams of
+    [] -> []
+    first : rest ->
+      if lss-lam-in-key-set first seen then lss-remaining-lams rest seen
+      else first : lss-remaining-lams rest seen
+
+  lss-count-leading-clo-envs :: Nat -> List CoreTerm -> Nat
+  lss-count-leading-clo-envs cid args = case args of
+    [] -> 0
+    first : rest -> case lss-closure-env-info first of
+      Some (ecid, _) | ecid == cid -> 1 + lss-count-leading-clo-envs cid rest
+      other -> 0
+
+  lss-recover-else-lam :: LssCtx -> Nat -> List LssLam -> List (String, Nat) -> CoreTerm -> Option LssLam
+  lss-recover-else-lam ctx cid scrut-lams seen else-term =
+    case lss-remaining-lams scrut-lams seen of
+      [single] -> Some single
+      other -> case pe-spine else-term [] of
+        (CUse _ _ gname "value" _, args) ->
+          (case hash-map-lookup gname (ctx.defs-info) of
+            Some info ->
+              let n-env = lss-count-leading-clo-envs cid args in
+              if n-env <= info.arity then Some (LssLam gname n-env) else None
+            None -> None)
+        other2 -> None
+
+  lss-collect-cascade-steps :: Nat -> CoreTerm -> List ((String, Nat), CoreTerm) -> (List ((String, Nat), CoreTerm), CoreTerm, Bool)
+  lss-collect-cascade-steps cid term acc = case term of
+    CIf _ _ cond yes no ->
+      (case lss-closure-is-info cond of
+        Some (ccid, fname, Some elen) | ccid == cid ->
+          lss-collect-cascade-steps cid no (acc <> [((fname, elen), yes)])
+        other -> (acc, term, False))
+    other -> (acc, term, True)
+
+  lss-count-matching-fn :: String -> List LssLam -> Option LssLam
+  lss-count-matching-fn fname ts = case ts of
+    [] -> None
+    first : rest ->
+      if first.fn-name == fname then
+        (case lss-count-matching-fn fname rest of
+          Some _ -> None
+          None -> Some first)
+      else lss-count-matching-fn fname rest
+
+  lss-collect-cascade-steps-flex :: Nat -> List LssLam -> CoreTerm -> List ((String, Nat), CoreTerm) -> (List ((String, Nat), CoreTerm), CoreTerm, Bool)
+  lss-collect-cascade-steps-flex cid scrut-lams term acc = case term of
+    CIf _ _ cond yes no ->
+      (case lss-closure-is-info cond of
+        Some (ccid, fname, Some elen) | ccid == cid ->
+          lss-collect-cascade-steps-flex cid scrut-lams no (acc <> [((fname, elen), yes)])
+        Some (ccid, fname, None) | ccid == cid ->
+          (case lss-count-matching-fn fname scrut-lams of
+            Some matched -> lss-collect-cascade-steps-flex cid scrut-lams no (acc <> [((fname, matched.env-len), yes)])
+            None -> (acc, term, False))
+        other -> (acc, term, True))
+    other -> (acc, term, True)
+
+  lss-else-is-indirect-var :: Nat -> CoreTerm -> Bool
+  lss-else-is-indirect-var cid term = case pe-spine term [] of
+    (CLocal _ _ v _ _, _) -> v == cid
+    other -> False
+
+  lss-verify-branch-envs :: Nat -> Nat -> CoreTerm -> Bool
+  lss-verify-branch-envs cid elen term = case term of
+    CPrimitive _ _ "#closure-env" (CArgument _ (CLocal _ _ v _ []) (CArgument _ (CInt _ _ slot-text) (CArgumentsEnd _))) ->
+      if v == cid then
+        (case lss-parse-slot-idx slot-text of
+          Some idx -> idx < elen
+          None -> False)
+      else True
+    CApply _ _ f x -> lss-verify-branch-envs cid elen f && lss-verify-branch-envs cid elen x
+    CApplyEff _ _ _ f x -> lss-verify-branch-envs cid elen f && lss-verify-branch-envs cid elen x
+    CLet _ _ _ _ _ r b -> lss-verify-branch-envs cid elen r && lss-verify-branch-envs cid elen b
+    CLambda _ _ _ b -> lss-verify-branch-envs cid elen b
+    CIf _ _ c y n -> lss-verify-branch-envs cid elen c && lss-verify-branch-envs cid elen y && lss-verify-branch-envs cid elen n
+    CCase _ _ s alts -> lss-verify-branch-envs cid elen s && lss-verify-branch-envs cid elen alts
+    CAlternative _ _ b r -> lss-verify-branch-envs cid elen b && lss-verify-branch-envs cid elen r
+    CGuard _ _ g b -> lss-verify-branch-envs cid elen g && lss-verify-branch-envs cid elen b
+    CTuple _ _ fs -> lss-verify-branch-envs cid elen fs
+    CPrimitive _ _ _ args -> lss-verify-branch-envs cid elen args
+    CArgument _ a r -> lss-verify-branch-envs cid elen a && lss-verify-branch-envs cid elen r
+    CProved _ _ _ b -> lss-verify-branch-envs cid elen b
+    CRefine _ _ _ b -> lss-verify-branch-envs cid elen b
+    CForget _ _ b -> lss-verify-branch-envs cid elen b
+    CCast _ _ b -> lss-verify-branch-envs cid elen b
+    CRequire _ _ b -> lss-verify-branch-envs cid elen b
+    CDischarge _ _ _ _ b -> lss-verify-branch-envs cid elen b
+    other -> True
+
+  lss-match-cascade :: LssCtx -> HashMap Nat LssVal -> CoreTerm -> Option (Nat, List (LssLam, CoreTerm), List LssLam)
+  lss-match-cascade ctx env term = case term of
+    CIf _ _ cond _ _ ->
+      (case lss-closure-is-info cond of
+        Some (cid, _, _) ->
+          (case (case hash-map-lookup cid env of Some v -> v.lams; None -> LssLamKnown []) of
+            LssLamKnown ts ->
+              case lss-collect-cascade-steps-flex cid ts term [] of
+                (pairs, else-term, True) ->
+                  if lss-else-is-indirect-var cid else-term then None
+                  else
+                    let seen = map (\p -> case p of (k, _) -> k) pairs in
+                    (case lss-recover-else-lam ctx cid ts seen else-term of
+                      Some last-lam ->
+                        let all-branches = (map (\p -> case p of ((fn, el), b) -> (LssLam fn el, b)) pairs) <> [(last-lam, else-term)] in
+                        Some (cid, all-branches, ts)
+                      None -> None)
+                other -> None
+            other -> None)
+        None -> None)
+    other -> None
+
+  lss-scan-web-branches :: LssCtx -> LssState -> String -> HashMap Nat LssVal -> HashMap String LssDictSet -> Bool -> Nat -> List (LssLam, CoreTerm) -> LssWebGraph -> LssWebGraph
+  lss-scan-web-branches ctx st caller env gdicts in-tail cid branches wg = case branches of
+    [] -> wg
+    (lam, body) : rest ->
+      let k = lss-tkey (lam.fn-name) (lam.env-len) in
+      let wg1 = case lss-wg-intern lam wg of (_, w1) -> lss-wg-mark-consume k w1 in
+      let wg2 = if lss-verify-branch-envs cid (lam.env-len) body then wg1 else lss-wg-mark-taint k wg1 in
+      let wg3 = lss-scan-web-term ctx st caller env gdicts in-tail (Some cid) body wg2 in
+      lss-scan-web-branches ctx st caller env gdicts in-tail cid rest wg3
+
+  lss-scan-web-list :: LssCtx -> LssState -> String -> HashMap Nat LssVal -> HashMap String LssDictSet -> Option Nat -> List CoreTerm -> LssWebGraph -> LssWebGraph
+  lss-scan-web-list ctx st caller env gdicts skip-env xs wg = case xs of
+    [] -> wg
+    first : rest -> lss-scan-web-list ctx st caller env gdicts skip-env rest (lss-scan-web-term ctx st caller env gdicts False skip-env first wg)
+
+  lss-taint-matching-site-field :: LssState -> String -> Nat -> List Nat -> LssWebGraph -> LssWebGraph
+  lss-taint-matching-site-field st tag j sids wg = case sids of
+    [] -> wg
+    sid : rest ->
+      let next = case hash-map-lookup sid (st.ctor-tag) of
+            Some stag | stag == tag ->
+              (case hash-map-lookup sid (st.ctor-fields) of
+                Some fs -> case lss-val-at j fs of
+                  Some fv -> lss-wg-taint-lamset (fv.lams) wg
+                  None -> wg
+                None -> wg)
+            other -> wg in
+      lss-taint-matching-site-field st tag j rest next
+
+  lss-taint-ctor-pat-fields :: LssState -> String -> List Nat -> CorePattern -> Nat -> LssWebGraph -> LssWebGraph
+  lss-taint-ctor-pat-fields st tag sids pfields j wg = case pfields of
+    CPField _ (CPVar _ _ _ _) rest ->
+      lss-taint-ctor-pat-fields st tag sids rest (j + 1) (lss-taint-matching-site-field st tag j sids wg)
+    CPField _ _ rest ->
+      lss-taint-ctor-pat-fields st tag sids rest (j + 1) wg
+    other -> wg
+
+  lss-val-at :: Nat -> List LssVal -> Option LssVal
+  lss-val-at idx vs = case vs of
+    [] -> None
+    first : rest -> if idx == 0 then Some first else lss-val-at (idx - 1) rest
+
+  lss-scan-web-alts :: LssCtx -> LssState -> String -> HashMap Nat LssVal -> HashMap String LssDictSet -> Bool -> Option Nat -> LssVal -> Bool -> CoreTerm -> LssWebGraph -> LssWebGraph
+  lss-scan-web-alts ctx st caller env gdicts in-tail skip-env scrut-val parent-unsafe alts wg = case alts of
+    CAlternative _ pat body rest ->
+      let wg0 = case (pat, scrut-val.ctors) of
+            (CPConstructor _ _ cname _ _ pfields, LssCtorKnown sids) ->
+              let fvals = lss-join-matching-sites cname sids st [] in
+              lss-scan-check-joined-ctor-fields st cname sids fvals 0 wg
+            other -> wg in
+      let arm-env = lss-bind-pat pat scrut-val st env in
+      let wg1 = if parent-unsafe then lss-wg-taint-lamset ((lss-eval-ro ctx st arm-env gdicts body).lams) wg0 else wg0 in
+      let wg2 = case body of
+            CGuard _ _ g inner ->
+              lss-scan-web-term ctx st caller arm-env gdicts in-tail skip-env inner
+                (lss-scan-web-term ctx st caller arm-env gdicts False skip-env g wg1)
+            other -> lss-scan-web-term ctx st caller arm-env gdicts in-tail skip-env body wg1 in
+      lss-scan-web-alts ctx st caller env gdicts in-tail skip-env scrut-val parent-unsafe rest wg2
+    other -> wg
+
+  lss-scan-check-joined-ctor-fields :: LssState -> String -> List Nat -> List LssVal -> Nat -> LssWebGraph -> LssWebGraph
+  lss-scan-check-joined-ctor-fields st cname sids fvals j wg = case fvals of
+    [] -> wg
+    fv : rest ->
+      let next = if lss-is-lamset-unsafe (fv.lams) then lss-taint-matching-site-field st cname j sids wg else wg in
+      lss-scan-check-joined-ctor-fields st cname sids rest (j + 1) next
+
+  lss-scan-param-mismatches :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> List LssVal -> List CoreTerm -> LssWebGraph -> LssWebGraph
+  lss-scan-param-mismatches ctx st env gdicts pvals args wg = case (pvals, args) of
+    (pv : pvs, a : arest) ->
+      let next = if lss-is-lamset-unsafe (pv.lams) then lss-wg-taint-lamset ((lss-eval-ro ctx st env gdicts a).lams) wg else wg in
+      lss-scan-param-mismatches ctx st env gdicts pvs arest next
+    other -> wg
+
+  lss-taint-args-list :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> List CoreTerm -> LssWebGraph -> LssWebGraph
+  lss-taint-args-list ctx st env gdicts xs wg = case xs of
+    [] -> wg
+    first : rest -> lss-taint-args-list ctx st env gdicts rest (lss-wg-taint-lamset ((lss-eval-ro ctx st env gdicts first).lams) wg)
+
+  lss-scan-web-term :: LssCtx -> LssState -> String -> HashMap Nat LssVal -> HashMap String LssDictSet -> Bool -> Option Nat -> CoreTerm -> LssWebGraph -> LssWebGraph
+  lss-scan-web-term ctx st caller env gdicts in-tail skip-env term wg =
+    let val = lss-eval-ro ctx st env gdicts term in
+    let wg0 = lss-wg-absorb-val val wg in
+    let wg1 = if in-tail then (
+          let ret-v = case hash-map-lookup caller (st.fn-ret) of Some rv -> rv; None -> lss-bot in
+          if lss-is-lamset-unsafe (ret-v.lams) then lss-wg-taint-lamset (val.lams) wg0 else wg0
+        ) else wg0 in
+    case term of
+      CApply _ _ _ _ -> lss-scan-web-app ctx st caller env gdicts in-tail skip-env term wg1
+      CApplyEff _ _ _ _ _ -> lss-scan-web-app ctx st caller env gdicts in-tail skip-env term wg1
+      CLambda _ _ _ b -> lss-wg-taint-lamset (val.lams) (lss-scan-web-term ctx st caller env gdicts False skip-env b wg1)
+      CUse _ _ gname "value" gactuals ->
+        (case hash-map-lookup gname (ctx.defs-info) of
+          Some info | info.arity > 0 ->
+            let lam = LssLam gname 0 in
+            let k = lss-tkey gname 0 in
+            (case lss-wg-intern lam wg1 of
+              (_, w1) ->
+                let w2 = lss-wg-mark-create k w1 in
+                let bad-actuals = case gactuals of [] -> False; other -> True in
+                if bad-actuals || not (info.eligible-target) then lss-wg-mark-taint k w2 else w2)
+          other -> wg1)
+      CMethod _ _ _ _ slot _ [ev] ->
+        (case pe-method-op term of
+          Some _ -> wg1
+          None -> lss-wg-taint-lamset ((lss-eval-method ctx gdicts slot ev).lams) wg1)
+      CLet _ _ id _ sc rhs body ->
+        let is-mono = (case (scheme-params sc, scheme-requirements sc) of ([], []) -> True; other -> False) in
+        let rv = lss-eval-ro ctx st env gdicts rhs in
+        let w1 = if is-mono then wg1 else lss-wg-taint-lamset (rv.lams) wg1 in
+        let env2 = lss-env-set id (if is-mono then rv else lss-top) env in
+        lss-scan-web-term ctx st caller env2 gdicts in-tail skip-env body
+          (lss-scan-web-term ctx st caller env gdicts False skip-env rhs w1)
+      CIf _ _ c y n ->
+        (case lss-match-cascade ctx env term of
+          Some (cid, branches, scrut-lams) ->
+            let w1 = lss-wg-absorb-lams scrut-lams None False wg1 in
+            lss-scan-web-branches ctx st caller env gdicts in-tail cid branches w1
+          None ->
+            let w1 = (if lss-is-lamset-unsafe (val.lams) then
+                  lss-wg-taint-lamset ((lss-eval-ro ctx st env gdicts n).lams)
+                    (lss-wg-taint-lamset ((lss-eval-ro ctx st env gdicts y).lams) wg1)
+                else wg1) in
+            lss-scan-web-term ctx st caller env gdicts in-tail skip-env n
+              (lss-scan-web-term ctx st caller env gdicts in-tail skip-env y
+                (lss-scan-web-term ctx st caller env gdicts False skip-env c w1)))
+      CCase _ _ s alts ->
+        let sv = lss-eval-ro ctx st env gdicts s in
+        let unsafe = lss-is-lamset-unsafe (val.lams) in
+        lss-scan-web-alts ctx st caller env gdicts in-tail skip-env sv unsafe alts
+          (lss-scan-web-term ctx st caller env gdicts False skip-env s wg1)
+      CPrimitive _ _ op args ->
+        if op == "#closure-env" then
+          (case lss-closure-env-info term of
+            Some (cid, idx) ->
+              let is-skipped = case skip-env of Some scid -> scid == cid; None -> False in
+              if is-skipped then wg1
+              else
+                let cv = case hash-map-lookup cid env of Some v -> v; None -> lss-bot in
+                (case cv.lams of
+                  LssLamKnown [lam] ->
+                    let k = lss-tkey (lam.fn-name) (lam.env-len) in
+                    (case lss-wg-intern lam wg1 of
+                      (_, w1) ->
+                        let w2 = lss-wg-mark-consume k w1 in
+                        if idx < lam.env-len then w2 else lss-wg-mark-taint k w2)
+                  other -> lss-wg-taint-lamset (cv.lams) wg1)
+            None -> lss-scan-web-term ctx st caller env gdicts False skip-env args wg1)
+        else if op == "#closure-is" || op == "#closure-is-fn" then
+          let w1 = case lss-closure-is-info term of
+                Some (cid, fname, elen-opt) ->
+                  let cv = case hash-map-lookup cid env of Some v -> v; None -> lss-bot in
+                  let w0 = lss-wg-taint-lamset (cv.lams) wg1 in
+                  (case elen-opt of
+                    Some elen -> lss-wg-mark-taint (lss-tkey fname elen) (case lss-wg-intern (LssLam fname elen) w0 of (_, wx) -> wx)
+                    None -> w0)
+                None -> wg1 in
+          lss-scan-web-term ctx st caller env gdicts False skip-env args w1
+        else lss-scan-web-term ctx st caller env gdicts False skip-env args wg1
+      CArgument _ a r ->
+        lss-scan-web-term ctx st caller env gdicts False skip-env r
+          (lss-scan-web-term ctx st caller env gdicts False skip-env a wg1)
+      CTuple _ _ fs -> lss-scan-web-term ctx st caller env gdicts False skip-env fs wg1
+      CWith _ _ g v b ->
+        let gv = (lss-eval-ro ctx st env gdicts v).dicts in
+        let gdicts2 = hash-map-insert (g.symbol) gv gdicts in
+        lss-scan-web-term ctx st caller env gdicts2 in-tail skip-env b
+          (lss-scan-web-term ctx st caller env gdicts False skip-env v wg1)
+      CProved _ _ _ b -> lss-scan-web-term ctx st caller env gdicts in-tail skip-env b wg1
+      CRefine _ _ _ b -> lss-scan-web-term ctx st caller env gdicts in-tail skip-env b wg1
+      CForget _ _ b -> lss-scan-web-term ctx st caller env gdicts in-tail skip-env b wg1
+      CCast _ _ b -> lss-scan-web-term ctx st caller env gdicts in-tail skip-env b wg1
+      CRequire _ _ b -> lss-scan-web-term ctx st caller env gdicts in-tail skip-env b wg1
+      CDischarge _ _ _ _ b -> lss-scan-web-term ctx st caller env gdicts in-tail skip-env b wg1
+      CHandle _ _ _ _ b h -> lss-taint-args-list ctx st env gdicts [b, h] wg1
+      CSpawn _ _ _ b -> lss-taint-args-list ctx st env gdicts [b] wg1
+      CJoin _ _ _ h -> lss-taint-args-list ctx st env gdicts [h] wg1
+      CRecursiveFunctions _ _ ms b ->
+        let env2 = lss-rec-env ms env in
+        lss-scan-web-term ctx st caller env2 gdicts in-tail skip-env b (lss-scan-web-term ctx st caller env2 gdicts False skip-env ms wg1)
+      CRecursiveValues _ _ _ ms b ->
+        let env2 = lss-rec-env ms env in
+        lss-scan-web-term ctx st caller env2 gdicts in-tail skip-env b (lss-scan-web-term ctx st caller env2 gdicts False skip-env ms wg1)
+      CRecursiveBinding _ _ v rest ->
+        lss-scan-web-term ctx st caller env gdicts False skip-env rest (lss-scan-web-term ctx st caller env gdicts False skip-env v wg1)
+      other -> wg1
+
+  lss-scan-web-app :: LssCtx -> LssState -> String -> HashMap Nat LssVal -> HashMap String LssDictSet -> Bool -> Option Nat -> CoreTerm -> LssWebGraph -> LssWebGraph
+  lss-scan-web-app ctx st caller env gdicts in-tail skip-env term wg = case pe-spine term [] of
+    (head, args) -> case head of
+      CUse _ _ cname "constructor" _ ->
+        lss-scan-web-list ctx st caller env gdicts skip-env args wg
+      CUse _ _ gname "value" gactuals ->
+        let w1 = (if string-starts-with "cinch.prim." gname || string-starts-with "cinch.runtime." gname then wg
+              else case hash-map-lookup gname (ctx.defs-info) of
+                None -> lss-taint-args-list ctx st env gdicts args wg
+                Some info ->
+                  let n = list-length args in
+                  let ar = info.arity in
+                  if n < ar then (
+                    let lam = LssLam gname n in
+                    let k = lss-tkey gname n in
+                    case lss-wg-intern lam wg of
+                      (_, wx) ->
+                        let wy = lss-wg-mark-create k wx in
+                        let bad = (case gactuals of [] -> False; other -> True) || not (info.eligible-target) in
+                        if bad then lss-wg-mark-taint k wy else wy
+                  ) else if n == ar then (
+                    let pvals = case hash-map-lookup gname (st.fn-params) of Some vs -> vs; None -> [] in
+                    lss-scan-param-mismatches ctx st env gdicts pvals args wg
+                  ) else (
+                    let rv = case hash-map-lookup gname (st.fn-ret) of Some v -> v; None -> lss-bot in
+                    lss-taint-args-list ctx st env gdicts args (lss-wg-taint-lamset (rv.lams) wg)
+                  )) in
+        lss-scan-web-list ctx st caller env gdicts skip-env args w1
+      CMethod _ _ _ _ slot _ [ev] ->
+        let w1 = case pe-method-op head of
+              Some _ -> wg
+              None -> lss-taint-args-list ctx st env gdicts args (lss-wg-taint-lamset ((lss-eval-method ctx gdicts slot ev).lams) wg) in
+        lss-scan-web-list ctx st caller env gdicts skip-env args w1
+      other ->
+        let hv = lss-eval-ro ctx st env gdicts head in
+        let w1 = lss-taint-args-list ctx st env gdicts args (lss-wg-taint-lamset (hv.lams) wg) in
+        lss-scan-web-list ctx st caller env gdicts skip-env args (lss-scan-web-term ctx st caller env gdicts False skip-env head w1)
+
+  lss-wg-seed-vals :: List LssVal -> LssWebGraph -> LssWebGraph
+  lss-wg-seed-vals vs wg = case vs of
+    [] -> wg
+    first : rest -> lss-wg-seed-vals rest (lss-wg-absorb-val first wg)
+
+  lss-wg-seed-defs :: LssCtx -> LssState -> List CoreDefinition -> LssWebGraph -> LssWebGraph
+  lss-wg-seed-defs ctx st defs wg = case defs of
+    [] -> wg
+    d : rest ->
+      let pvals = case hash-map-lookup (d.name) (st.fn-params) of Some vs -> vs; None -> [] in
+      let rval = case hash-map-lookup (d.name) (st.fn-ret) of Some rv -> rv; None -> lss-bot in
+      let wg1 = lss-wg-seed-vals (rval : pvals) wg in
+      let wg2 = lss-scan-web-clauses ctx st (d.name) pvals (d.clauses) wg1 in
+      lss-wg-seed-defs ctx st rest wg2
+
+  lss-scan-web-clauses :: LssCtx -> LssState -> String -> List LssVal -> List CoreClause -> LssWebGraph -> LssWebGraph
+  lss-scan-web-clauses ctx st caller pvals cls wg = case cls of
+    [] -> wg
+    (CoreClause _ pats body) : rest ->
+      let env = lss-bind-pat-list pats pvals st hash-map-empty in
+      let wg1 = lss-scan-web-term ctx st caller env hash-map-empty True None body wg in
+      lss-scan-web-clauses ctx st caller pvals rest wg1
+
+  lss-wg-seed-sites :: LssState -> Nat -> Nat -> LssWebGraph -> LssWebGraph
+  lss-wg-seed-sites st idx limit wg =
+    if idx >= limit then wg
+    else case hash-map-lookup idx (st.ctor-fields) of
+      None -> lss-wg-seed-sites st (idx + 1) limit wg
+      Some fvals -> lss-wg-seed-sites st (idx + 1) limit (lss-wg-absorb-vals fvals wg)
+
+  lss-wg-parse-escaped-key :: Bytes -> Nat -> Nat -> Option (String, String)
+  lss-wg-parse-escaped-key bs idx len = None
+
+  lss-wg-taint-ineligible :: HashMap String Bool -> HashMap String Bool -> LssCtx -> LssState -> List String -> LssWebGraph -> LssWebGraph
+  lss-wg-taint-ineligible opaque-set inst-method-set ctx st keys wg = case keys of
+    [] -> wg
+    k : rest ->
+      let ok = case hash-map-lookup k (wg.wg-lam) of
+            None -> False
+            Some lam ->
+              let esc-key = (lam.fn-name) <> "/" <> nat-to-string (lam.env-len) in
+              let is-esc = pe-in-string-set esc-key (st.escaped-lams) in
+              if is-esc then False
+              else case hash-map-lookup (lam.fn-name) (ctx.defs-info) of
+                None -> False
+                Some info ->
+                  info.eligible-target
+                    && (lam.fn-name) /= "main"
+                    && (lam.fn-name) /= "Main.main"
+                    && lam.env-len <= info.arity
+                    && (not (pe-in-string-set (lam.fn-name) opaque-set) || pe-in-string-set (lam.fn-name) inst-method-set) in
+      let next = if ok then wg else lss-wg-mark-taint k wg in
+      lss-wg-taint-ineligible opaque-set inst-method-set ctx st rest next
+
+  lss-dfs-comp :: LssWebGraph -> List String -> HashMap String Bool -> List String -> (List String, HashMap String Bool)
+  lss-dfs-comp wg queue visited acc = case queue of
+    [] -> (acc, visited)
+    k : rest ->
+      if pe-in-string-set k visited then lss-dfs-comp wg rest visited acc
+      else
+        let visited1 = hash-map-insert k True visited in
+        let nbrs = case hash-map-lookup k (wg.wg-adj) of Some xs -> xs; None -> [] in
+        lss-dfs-comp wg (nbrs <> rest) visited1 (k : acc)
+
+  lss-all-comps :: LssWebGraph -> List String -> HashMap String Bool -> List (List String)
+  lss-all-comps wg keys visited = case keys of
+    [] -> []
+    k : rest ->
+      if pe-in-string-set k visited then lss-all-comps wg rest visited
+      else case lss-dfs-comp wg [k] visited [] of
+        (comp, visited1) -> comp : (lss-all-comps wg rest visited1)
+
+  lss-comp-stats :: LssWebGraph -> List String -> (Bool, Bool, Bool) -> (Bool, Bool, Bool)
+  lss-comp-stats wg comp (taint, cr, co) = case comp of
+    [] -> (taint, cr, co)
+    k : rest ->
+      let t1 = taint || pe-in-string-set k (wg.wg-tainted) in
+      let c1 = cr || pe-in-string-set k (wg.wg-create) in
+      let c2 = co || pe-in-string-set k (wg.wg-consume) in
+      lss-comp-stats wg rest (t1, c1, c2)
+
+  lss-comp-lams :: LssWebGraph -> List String -> List LssLam
+  lss-comp-lams wg comp = case comp of
+    [] -> []
+    k : rest -> case hash-map-lookup k (wg.wg-lam) of
+      Some lam -> lam : (lss-comp-lams wg rest)
+      None -> lss-comp-lams wg rest
+
+  lss-insert-sorted-lam :: LssLam -> List LssLam -> List LssLam
+  lss-insert-sorted-lam lam xs = case xs of
+    [] -> [lam]
+    first : rest ->
+      let cmp = string-compare (lss-tkey (lam.fn-name) (lam.env-len)) (lss-tkey (first.fn-name) (first.env-len)) in
+      if cmp < 0 then lam : xs
+      else if cmp == 0 then xs
+      else first : (lss-insert-sorted-lam lam rest)
+
+  lss-sort-lams :: List LssLam -> List LssLam -> List LssLam
+  lss-sort-lams xs acc = case xs of
+    [] -> acc
+    first : rest -> lss-sort-lams rest (lss-insert-sorted-lam first acc)
+
+  lss-index-datas :: List CoreData -> HashMap String CoreData -> HashMap String CoreData
+  lss-index-datas datas acc = case datas of
+    [] -> acc
+    d : rest -> lss-index-datas rest (hash-map-insert (core-data-name d) d acc)
+
+  lss-is-obj-capture-type :: HashMap String CoreData -> UType -> Bool
+  lss-is-obj-capture-type data-map ty =
+    let b = pe-base ty in
+    case b of
+      UFun _ _ -> True
+      UFunEff _ _ _ -> True
+      other -> case pe-type-head-name b of
+        None -> False
+        Some name ->
+          if name == "String" || name == "Bytes" || name == "Data.String.String" || name == "Data.Bytes.Bytes" then True
+          else case hash-map-lookup name data-map of
+            None -> False
+            Some d -> case (core-data-layout d, core-data-params d) of
+              (UniformData, []) -> True
+              other2 -> False
+
+  lss-take-tys :: Nat -> List UType -> List UType
+  lss-take-tys n tys = if n == 0 then [] else case tys of
+    [] -> []
+    first : rest -> first : (lss-take-tys (n - 1) rest)
+
+  lss-fun-chain :: List UType -> UType -> UType
+  lss-fun-chain ftys ret = case ftys of
+    [] -> ret
+    first : rest -> UFun first (lss-fun-chain rest ret)
+
+  lss-make-adt-ctors :: LssCtx -> String -> UType -> Nat -> List LssLam -> List (String, String, Nat, List UType) -> List CoreConstructor -> (List (String, String, Nat, List UType), List CoreConstructor)
+  lss-make-adt-ctors ctx adt-name adt-ty tag members vacc cacc = case members of
+    [] -> (vacc, cacc)
+    lam : rest ->
+      let ftys = case hash-map-lookup (lam.fn-name) (ctx.defs-info) of
+            Some info -> lss-take-tys (lam.env-len) (info.param-tys)
+            None -> [] in
+      let cname = string-concat adt-name (string-concat "$" (nat-to-string tag)) in
+      let ctor-ty = lss-fun-chain ftys adt-ty in
+      let ctor = CoreConstructor pe-span cname (mono ctor-ty) in
+      let k = lss-tkey (lam.fn-name) (lam.env-len) in
+      lss-make-adt-ctors ctx adt-name adt-ty (tag + 1) rest (vacc <> [(k, cname, tag, ftys)]) (cacc <> [ctor])
+
+  lss-insert-web-variants :: List (String, String, Nat, List UType) -> String -> UType -> List (String, String, Nat, List UType) -> HashMap String LssWebTargetPlan -> HashMap String LssWebTargetPlan
+  lss-insert-web-variants items adt-name adt-ty ordered acc = case items of
+    [] -> acc
+    (k, cname, tag, ftys) : rest ->
+      let plan = LssWebCtor adt-name adt-ty cname tag ftys ordered in
+      lss-insert-web-variants rest adt-name adt-ty ordered (hash-map-insert k plan acc)
+
+  lss-fresh-adt-name :: HashMap String CoreData -> Nat -> (String, Nat)
+  lss-fresh-adt-name data-map idx =
+    let cand = string-concat "#Defunc$" (nat-to-string idx) in
+    case hash-map-lookup cand data-map of
+      Some _ -> lss-fresh-adt-name data-map (idx + 1)
+      None -> (cand, idx + 1)
+
+  lss-build-web-plans :: LssCtx -> LssWebGraph -> HashMap String CoreData -> List (List String) -> Nat -> HashMap String LssWebTargetPlan -> List CoreData -> (HashMap String LssWebTargetPlan, List CoreData)
+  lss-build-web-plans ctx wg data-map comps next-idx plans extra-datas = case comps of
+    [] -> (plans, extra-datas)
+    comp : rest ->
+      case lss-comp-stats wg comp (False, False, False) of
+        (tainted, has-cr, has-co) ->
+          if tainted || not has-cr || not has-co then
+            lss-build-web-plans ctx wg data-map rest next-idx plans extra-datas
+          else
+            let raw-lams = lss-sort-lams (lss-comp-lams wg comp) [] in
+            let n = list-length raw-lams in
+            if n == 0 || n > 4 then
+              lss-build-web-plans ctx wg data-map rest next-idx plans extra-datas
+            else case raw-lams of
+              [single] | single.env-len == 0 ->
+                lss-build-web-plans ctx wg data-map rest next-idx plans extra-datas
+              [single] | single.env-len == 1 ->
+                (case hash-map-lookup (single.fn-name) (ctx.defs-info) of
+                  Some info | (case lss-ty-at 0 (info.param-tys) of Some cty -> lss-is-obj-capture-type data-map cty; None -> False) ->
+                    (case lss-ty-at 0 (info.param-tys) of
+                      Some cty ->
+                        let k = lss-tkey (single.fn-name) 1 in
+                        lss-build-web-plans ctx wg data-map rest next-idx (hash-map-insert k (LssWebObj (single.fn-name) cty) plans) extra-datas
+                      None -> lss-build-web-plans ctx wg data-map rest next-idx plans extra-datas)
+                  other ->
+                    (case lss-fresh-adt-name data-map next-idx of
+                      (adt-name, next-idx1) ->
+                        let adt-ty = UCon adt-name KType in
+                        case lss-make-adt-ctors ctx adt-name adt-ty 0 raw-lams [] [] of
+                          (ordered, ctors) ->
+                            let dd = MkCoreData pe-span adt-name KType [] ctors in
+                            let plans1 = lss-insert-web-variants ordered adt-name adt-ty ordered plans in
+                            lss-build-web-plans ctx wg (hash-map-insert adt-name dd data-map) rest next-idx1 plans1 (extra-datas <> [dd])))
+              other ->
+                (case lss-fresh-adt-name data-map next-idx of
+                  (adt-name, next-idx1) ->
+                    let adt-ty = UCon adt-name KType in
+                    case lss-make-adt-ctors ctx adt-name adt-ty 0 raw-lams [] [] of
+                      (ordered, ctors) ->
+                        let dd = MkCoreData pe-span adt-name KType [] ctors in
+                        let plans1 = lss-insert-web-variants ordered adt-name adt-ty ordered plans in
+                        lss-build-web-plans ctx wg (hash-map-insert adt-name dd data-map) rest next-idx1 plans1 (extra-datas <> [dd]))
+
+  lss-subst-clo-envs :: Nat -> List CoreTerm -> CoreTerm -> CoreTerm
+  lss-subst-clo-envs cid fvars term = case lss-closure-env-info term of
+    Some (tcid, idx) | tcid == cid ->
+      (case pe-nth-term idx fvars of
+        Some fv -> fv
+        None -> term)
+    other -> case term of
+      CApply sp ty f x -> CApply sp ty (lss-subst-clo-envs cid fvars f) (lss-subst-clo-envs cid fvars x)
+      CApplyEff sp ty row f x -> CApplyEff sp ty row (lss-subst-clo-envs cid fvars f) (lss-subst-clo-envs cid fvars x)
+      CLet sp ty id name sc rhs body -> CLet sp ty id name sc (lss-subst-clo-envs cid fvars rhs) (lss-subst-clo-envs cid fvars body)
+      CLambda sp ty p b -> CLambda sp ty p (lss-subst-clo-envs cid fvars b)
+      CIf sp ty c y n -> CIf sp ty (lss-subst-clo-envs cid fvars c) (lss-subst-clo-envs cid fvars y) (lss-subst-clo-envs cid fvars n)
+      CCase sp ty s alts -> CCase sp ty (lss-subst-clo-envs cid fvars s) (lss-subst-clo-envs cid fvars alts)
+      CAlternative sp pat b rest -> CAlternative sp pat (lss-subst-clo-envs cid fvars b) (lss-subst-clo-envs cid fvars rest)
+      CGuard sp ty g b -> CGuard sp ty (lss-subst-clo-envs cid fvars g) (lss-subst-clo-envs cid fvars b)
+      CTuple sp ty fs -> CTuple sp ty (lss-subst-clo-envs cid fvars fs)
+      CPrimitive sp ty op args -> CPrimitive sp ty op (lss-subst-clo-envs cid fvars args)
+      CArgument sp a r -> CArgument sp (lss-subst-clo-envs cid fvars a) (lss-subst-clo-envs cid fvars r)
+      CProved sp ty ev b -> CProved sp ty ev (lss-subst-clo-envs cid fvars b)
+      CRefine sp ty ev b -> CRefine sp ty ev (lss-subst-clo-envs cid fvars b)
+      CForget sp ty b -> CForget sp ty (lss-subst-clo-envs cid fvars b)
+      CCast sp ty b -> CCast sp ty (lss-subst-clo-envs cid fvars b)
+      CRequire sp ty b -> CRequire sp ty (lss-subst-clo-envs cid fvars b)
+      CDischarge sp ty ev fl b -> CDischarge sp ty ev fl (lss-subst-clo-envs cid fvars b)
+      other2 -> term
+
+  pe-nth-term :: Nat -> List CoreTerm -> Option CoreTerm
+  pe-nth-term idx xs = case xs of
+    [] -> None
+    first : rest -> if idx == 0 then Some first else pe-nth-term (idx - 1) rest
+
+  lss-alloc-pat-vars :: Span -> Nat -> List UType -> (List CoreTerm, CorePattern, Nat)
+  lss-alloc-pat-vars sp nid ftys = case ftys of
+    [] -> ([], CPDone sp, nid)
+    fty : rest ->
+      let fv = CLocal sp fty nid "#w" [] in
+      case lss-alloc-pat-vars sp (nid + 1) rest of
+        (more-vars, more-pats, nid1) ->
+          (fv : more-vars, CPField sp (CPVar sp fty nid "#w") more-pats, nid1)
+
+  lss-build-web-alts :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String LssWebTargetPlan -> Span -> Nat -> Nat -> UType -> List (LssLam, CoreTerm) -> (CoreTerm, Nat, Bool)
+  lss-build-web-alts ctx st env gdicts plans sp nid cid adt-ty branches = case branches of
+    [] -> (CAlternativesEnd sp, nid, False)
+    (lam, body) : rest ->
+      case hash-map-lookup (lss-tkey (lam.fn-name) (lam.env-len)) plans of
+        Some (LssWebCtor _ _ cname _ ftys _) ->
+          case lss-rw-web-term ctx st env gdicts plans nid body of
+            (body1, _, nid1, rw1) ->
+              case lss-alloc-pat-vars sp nid1 ftys of
+                (fvars, pat-fields, nid2) ->
+                  let body2 = lss-subst-clo-envs cid fvars body1 in
+                  let pat = CPConstructor sp adt-ty cname [] adt-ty pat-fields in
+                  case lss-build-web-alts ctx st env gdicts plans sp nid2 cid adt-ty rest of
+                    (more-alts, nid3, _) -> (CAlternative sp pat body2 more-alts, nid3, True)
+        other -> (CAlternativesEnd sp, nid, False)
+
+  lss-find-singleton-env-in-terms :: LssCtx -> HashMap Nat LssVal -> HashMap String LssWebTargetPlan -> List CoreTerm -> Option (Nat, String, UType, String, List UType)
+  lss-find-singleton-env-in-terms ctx env plans terms = case terms of
+    [] -> None
+    first : rest -> case lss-closure-env-info first of
+      Some (cid, _) ->
+        let cv = case hash-map-lookup cid env of Some v -> v; None -> lss-bot in
+        (case cv.lams of
+          LssLamKnown [lam] ->
+            (case hash-map-lookup (lss-tkey (lam.fn-name) (lam.env-len)) plans of
+              Some (LssWebCtor _ adt-ty cname _ ftys _) -> Some (cid, lss-tkey (lam.fn-name) (lam.env-len), adt-ty, cname, ftys)
+              other -> lss-find-singleton-env-in-terms ctx env plans rest)
+          other -> lss-find-singleton-env-in-terms ctx env plans rest)
+      None -> lss-find-singleton-env-in-terms ctx env plans rest
+
+  lss-rw-web-list :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String LssWebTargetPlan -> Nat -> List CoreTerm -> (List CoreTerm, List LssVal, Nat, Bool)
+  lss-rw-web-list ctx st env gdicts plans nid xs = case xs of
+    [] -> ([], [], nid, False)
+    first : rest ->
+      case lss-rw-web-term ctx st env gdicts plans nid first of
+        (t1, v1, nid1, rw1) ->
+          case lss-rw-web-list ctx st env gdicts plans nid1 rest of
+            (ts, vs, nid2, rw2) -> (t1 : ts, v1 : vs, nid2, rw1 || rw2)
+
+  lss-rw-web-alts :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String LssWebTargetPlan -> LssVal -> Nat -> CoreTerm -> (CoreTerm, LssVal, Nat, Bool)
+  lss-rw-web-alts ctx st env gdicts plans scrut nid alts = case alts of
+    CAlternative sp pat body rest ->
+      let arm-env = lss-bind-pat pat scrut st env in
+      let next = case body of
+            CGuard gsp gty g inner ->
+              case lss-rw-web-term ctx st arm-env gdicts plans nid g of
+                (g1, _, nid1, rw1) -> case lss-rw-web-term ctx st arm-env gdicts plans nid1 inner of
+                  (i1, iv, nid2, rw2) -> (CGuard gsp gty g1 i1, iv, nid2, rw1 || rw2)
+            other -> lss-rw-web-term ctx st arm-env gdicts plans nid body in
+      case next of
+        (b1, bv, nid1, rw1) ->
+          case lss-rw-web-alts ctx st env gdicts plans scrut nid1 rest of
+            (r1, rv, nid2, rw2) -> (CAlternative sp pat b1 r1, lss-join bv rv, nid2, rw1 || rw2)
+    other -> (alts, lss-bot, nid, False)
+
+  lss-rw-web-app :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String LssWebTargetPlan -> Nat -> CoreTerm -> (CoreTerm, LssVal, Nat, Bool)
+  lss-rw-web-app ctx st env gdicts plans nid term = case pe-spine term [] of
+    (head, args) -> case head of
+      CUse sp _ gname "value" [] ->
+        let orig-val = lss-eval-ro ctx st env gdicts term in
+        let n = list-length args in
+        let k = lss-tkey gname n in
+        (case hash-map-lookup k plans of
+          Some (LssWebObj _ _) ->
+            case lss-rw-web-list ctx st env gdicts plans nid args of
+              ([cap1], _, nid1, _) -> (CCast sp (core-type term) cap1, orig-val, nid1, True)
+              other -> (term, orig-val, nid, False)
+          Some (LssWebCtor _ adt-ty cname _ ftys _) ->
+            case lss-rw-web-list ctx st env gdicts plans nid args of
+              (args1, _, nid1, _) ->
+                let ctor-use = CUse sp (lss-fun-chain ftys adt-ty) cname "constructor" [] in
+                (case pe-rebuild-spine sp ctor-use args1 of
+                  Some built -> (CCast sp (core-type term) built, orig-val, nid1, True)
+                  None -> (term, orig-val, nid, False))
+          None ->
+            case lss-rw-web-list ctx st env gdicts plans nid args of
+              (args1, _, nid1, rw1) ->
+                let rebuilt = if rw1 then lss-rebuild-app-fallback term head args1 else term in
+                (case lss-find-singleton-env-in-terms ctx env plans args1 of
+                  Some (cid, _, adt-ty, cname, ftys) ->
+                    case lss-alloc-pat-vars sp nid1 ftys of
+                      (fvars, pat-fields, nid2) ->
+                        let inner = lss-subst-clo-envs cid fvars rebuilt in
+                        let pat = CPConstructor sp adt-ty cname [] adt-ty pat-fields in
+                        let wrapped = CCase sp (core-type term) (CCast sp adt-ty (CLocal sp adt-ty cid "#wclo" [])) (CAlternative sp pat inner (CAlternativesEnd sp)) in
+                        (wrapped, orig-val, nid2, True)
+                  None -> (rebuilt, orig-val, nid1, rw1)))
+      other ->
+        let orig-val = lss-eval-ro ctx st env gdicts term in
+        case lss-rw-web-term ctx st env gdicts plans nid head of
+          (head1, _, nid1, rw1) ->
+            case lss-rw-web-list ctx st env gdicts plans nid1 args of
+              (args1, _, nid2, rw2) ->
+                let rebuilt = if rw1 || rw2 then lss-rebuild-app-fallback term head1 args1 else term in
+                (rebuilt, orig-val, nid2, rw1 || rw2)
+
+  lss-rw-web-term :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> HashMap String LssWebTargetPlan -> Nat -> CoreTerm -> (CoreTerm, LssVal, Nat, Bool)
+  lss-rw-web-term ctx st env gdicts plans nid term =
+    let orig-val = lss-eval-ro ctx st env gdicts term in
+    case term of
+      CApply _ _ _ _ -> lss-rw-web-app ctx st env gdicts plans nid term
+      CApplyEff _ _ _ _ _ -> lss-rw-web-app ctx st env gdicts plans nid term
+      CUse sp _ gname "value" [] ->
+        let k = lss-tkey gname 0 in
+        (case hash-map-lookup k plans of
+          Some (LssWebCtor _ adt-ty cname _ _ _) ->
+            (CCast sp (core-type term) (CUse sp adt-ty cname "constructor" []), orig-val, nid, True)
+          other -> (term, orig-val, nid, False))
+      CPrimitive sp ety "#closure-env" (CArgument _ clo-term (CArgument _ (CInt _ _ slot-text) (CArgumentsEnd _))) ->
+        (case (clo-term, lss-parse-slot-idx slot-text) of
+          (CLocal _ _ cid cname [], Some idx) ->
+            let cv = case hash-map-lookup cid env of Some v -> v; None -> lss-bot in
+            (case cv.lams of
+              LssLamKnown [lam] ->
+                (case hash-map-lookup (lss-tkey (lam.fn-name) (lam.env-len)) plans of
+                  Some (LssWebObj _ _) | idx == 0 ->
+                    (CCast sp ety clo-term, orig-val, nid, True)
+                  Some (LssWebCtor _ adt-ty cname0 _ ftys _) ->
+                    case lss-alloc-pat-vars sp nid ftys of
+                      (fvars, pat-fields, nid1) ->
+                        (case pe-nth-term idx fvars of
+                          Some chosen ->
+                            let pat = CPConstructor sp adt-ty cname0 [] adt-ty pat-fields in
+                            let wrapped = CCase sp ety (CCast sp adt-ty (CLocal sp adt-ty cid cname [])) (CAlternative sp pat chosen (CAlternativesEnd sp)) in
+                            (wrapped, orig-val, nid1, True)
+                          None -> (term, orig-val, nid, False))
+                  other -> (term, orig-val, nid, False))
+              other -> (term, orig-val, nid, False))
+          other -> (term, orig-val, nid, False))
+      CIf sp ty c y n ->
+        (case lss-match-cascade ctx env term of
+          Some (cid, branches, _) ->
+            let first-lam = case branches of (fl, _) : _ -> fl; [] -> LssLam "" 0 in
+            (case hash-map-lookup (lss-tkey (first-lam.fn-name) (first-lam.env-len)) plans of
+              Some (LssWebCtor _ adt-ty _ _ _ _) ->
+                case lss-build-web-alts ctx st env gdicts plans sp nid cid adt-ty branches of
+                  (alts, nid1, True) ->
+                    (CCase sp ty (CCast sp adt-ty (CLocal sp adt-ty cid "#wclo" [])) alts, orig-val, nid1, True)
+                  other ->
+                    case lss-rw-web-term ctx st env gdicts plans nid c of
+                      (c1, _, nid1, rw1) -> case lss-rw-web-term ctx st env gdicts plans nid1 y of
+                        (y1, _, nid2, rw2) -> case lss-rw-web-term ctx st env gdicts plans nid2 n of
+                          (n1, _, nid3, rw3) -> (CIf sp ty c1 y1 n1, orig-val, nid3, rw1 || rw2 || rw3)
+              other ->
+                case lss-rw-web-term ctx st env gdicts plans nid c of
+                  (c1, _, nid1, rw1) -> case lss-rw-web-term ctx st env gdicts plans nid1 y of
+                    (y1, _, nid2, rw2) -> case lss-rw-web-term ctx st env gdicts plans nid2 n of
+                      (n1, _, nid3, rw3) -> (CIf sp ty c1 y1 n1, orig-val, nid3, rw1 || rw2 || rw3))
+          None ->
+            case lss-rw-web-term ctx st env gdicts plans nid c of
+              (c1, _, nid1, rw1) -> case lss-rw-web-term ctx st env gdicts plans nid1 y of
+                (y1, _, nid2, rw2) -> case lss-rw-web-term ctx st env gdicts plans nid2 n of
+                  (n1, _, nid3, rw3) -> (CIf sp ty c1 y1 n1, orig-val, nid3, rw1 || rw2 || rw3))
+      CLet sp ty id name sc rhs body ->
+        case lss-rw-web-term ctx st env gdicts plans nid rhs of
+          (r1, rv, nid1, rw1) ->
+            let is-mono = (case (scheme-params sc, scheme-requirements sc) of ([], []) -> True; other -> False) in
+            let env2 = lss-env-set id (if is-mono then rv else lss-top) env in
+            case lss-rw-web-term ctx st env2 gdicts plans nid1 body of
+              (b1, _, nid2, rw2) -> (CLet sp ty id name sc r1 b1, orig-val, nid2, rw1 || rw2)
+      CCase sp ty s alts ->
+        case lss-rw-web-term ctx st env gdicts plans nid s of
+          (s1, sv, nid1, rw1) -> case lss-rw-web-alts ctx st env gdicts plans sv nid1 alts of
+            (a1, _, nid2, rw2) -> (CCase sp ty s1 a1, orig-val, nid2, rw1 || rw2)
+      CLambda sp ty p b ->
+        let env2 = lss-bind-all-top p env in
+        case lss-rw-web-term ctx st env2 gdicts plans nid b of
+          (b1, _, nid1, rw1) -> (CLambda sp ty p b1, orig-val, nid1, rw1)
+      CPrimitive sp ty op args ->
+        case lss-rw-web-term ctx st env gdicts plans nid args of
+          (a1, _, nid1, rw1) -> (CPrimitive sp ty op a1, orig-val, nid1, rw1)
+      CArgument sp a r ->
+        case lss-rw-web-term ctx st env gdicts plans nid a of
+          (a1, _, nid1, rw1) -> case lss-rw-web-term ctx st env gdicts plans nid1 r of
+            (r1, _, nid2, rw2) -> (CArgument sp a1 r1, orig-val, nid2, rw1 || rw2)
+      CTuple sp ty fs ->
+        case lss-rw-web-term ctx st env gdicts plans nid fs of
+          (f1, _, nid1, rw1) -> (CTuple sp ty f1, orig-val, nid1, rw1)
+      CWith sp ty g v b ->
+        case lss-rw-web-term ctx st env gdicts plans nid v of
+          (v1, rv, nid1, rw1) ->
+            let gdicts2 = hash-map-insert (g.symbol) (rv.dicts) gdicts in
+            case lss-rw-web-term ctx st env gdicts2 plans nid1 b of
+              (b1, _, nid2, rw2) -> (CWith sp ty g v1 b1, orig-val, nid2, rw1 || rw2)
+      CProved sp ty ev b -> case lss-rw-web-term ctx st env gdicts plans nid b of (b1, _, nid1, rw1) -> (CProved sp ty ev b1, orig-val, nid1, rw1)
+      CRefine sp ty ev b -> case lss-rw-web-term ctx st env gdicts plans nid b of (b1, _, nid1, rw1) -> (CRefine sp ty ev b1, orig-val, nid1, rw1)
+      CForget sp ty b -> case lss-rw-web-term ctx st env gdicts plans nid b of (b1, _, nid1, rw1) -> (CForget sp ty b1, orig-val, nid1, rw1)
+      CCast sp ty b -> case lss-rw-web-term ctx st env gdicts plans nid b of (b1, _, nid1, rw1) -> (CCast sp ty b1, orig-val, nid1, rw1)
+      CRequire sp ty b -> case lss-rw-web-term ctx st env gdicts plans nid b of (b1, _, nid1, rw1) -> (CRequire sp ty b1, orig-val, nid1, rw1)
+      CDischarge sp ty ev fl b -> case lss-rw-web-term ctx st env gdicts plans nid b of (b1, _, nid1, rw1) -> (CDischarge sp ty ev fl b1, orig-val, nid1, rw1)
+      other -> (term, orig-val, nid, False)
+
+  lss-rw-web-clauses :: LssCtx -> LssState -> List LssVal -> HashMap String LssWebTargetPlan -> Nat -> List CoreClause -> (List CoreClause, Nat, Bool)
+  lss-rw-web-clauses ctx st pvals plans nid cls = case cls of
+    [] -> ([], nid, False)
+    (CoreClause sp pats body) : rest ->
+      let env = lss-bind-pat-list pats pvals st hash-map-empty in
+      case lss-rw-web-term ctx st env hash-map-empty plans nid body of
+        (b1, _, nid1, rw1) ->
+          case lss-rw-web-clauses ctx st pvals plans nid1 rest of
+            (more, nid2, rw2) -> ((CoreClause sp pats b1) : more, nid2, rw1 || rw2)
+
+  lss-rw-web-defs :: LssCtx -> LssState -> HashMap String LssWebTargetPlan -> Nat -> List CoreDefinition -> (List CoreDefinition, Bool)
+  lss-rw-web-defs ctx st plans nid defs = case defs of
+    [] -> ([], False)
+    d : rest ->
+      let pvals = case hash-map-lookup (d.name) (st.fn-params) of Some vs -> vs; None -> [] in
+      case lss-rw-web-clauses ctx st pvals plans nid (d.clauses) of
+        (cls, nid1, rw1) ->
+          let d1 = if rw1 then CoreDefinition (d.s) (d.name) (d.scheme) (d.openings) (d.givens) (d.private-types) cls else d in
+          case lss-rw-web-defs ctx st plans nid1 rest of
+            (more, rw2) -> (d1 : more, rw1 || rw2)
+
+  lss-run-webs :: List CoreData -> HashMap String Bool -> HashMap String Bool -> HashMap String Nat -> HashMap String Bool -> HashMap String (List (Nat, String)) -> List CoreDefinition -> Bool -> (List CoreData, List CoreDefinition, Bool)
+  lss-run-webs datas opaque-set inst-method-set ctors non-words inst-methods defs did-prev =
+    if not (lss-defs-have-closure-work defs) then ([], defs, did-prev)
+    else
+      let defs-info = lss-index-defs-info non-words opaque-set inst-method-set defs hash-map-empty in
+      let ctx = LssCtx ctors defs-info non-words inst-methods in
+      let empty-st = LssState hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty False in
+      let init-st = lss-init-state opaque-set defs-info defs empty-st in
+      let settled = lss-fixpoint ctx defs init-st 8 in
+      let sid-limit = case lss-eval-defs ctx defs (LssState (settled.fn-params) (settled.fn-ret) (settled.ctor-tag) (settled.ctor-fields) hash-map-empty hash-map-empty False) 0 of (_, n) -> n in
+      let wg0 = lss-wg-seed-sites settled 0 sid-limit lss-wg-empty in
+      let wg1 = lss-wg-seed-defs ctx settled defs wg0 in
+      let wg2 = lss-wg-taint-ineligible opaque-set inst-method-set ctx settled (wg1.wg-keys) wg1 in
+      let comps = lss-all-comps wg2 (wg2.wg-keys) hash-map-empty in
+      let data-map = lss-index-datas datas hash-map-empty in
+      case lss-build-web-plans ctx wg2 data-map comps 0 hash-map-empty [] of
+        (plans, extra-datas) ->
+          (case extra-datas of
+            [] ->
+              -- Still could have Tier 2 ObjPassthrough plans!
+              let start-nid = pe-defs-max-id defs + 1 in
+              (case lss-rw-web-defs ctx settled plans start-nid defs of
+                (defs4, did-web) -> ([], defs4, did-prev || did-web))
+            other ->
+              let start-nid = pe-defs-max-id defs + 1 in
+              (case lss-rw-web-defs ctx settled plans start-nid defs of
+                (defs4, did-web) ->
+                  if did-web then (extra-datas, defs4, True)
+                  else ([], defs, did-prev)))
 
   -- ---------------------------------------------------------------------------
   -- Entry point
@@ -6883,18 +7888,24 @@ module Cinch.PartialEval where
 
   partial-eval-program-with-instances :: List CoreData -> List CoreInstance -> List String -> List CoreDefinition -> List CoreDefinition
   partial-eval-program-with-instances datas instances opaque-roots definitions =
+    case partial-eval-program-with-instances-and-datas datas instances opaque-roots definitions of
+      (_, out-defs) -> out-defs
+
+  partial-eval-program-with-instances-and-datas :: List CoreData -> List CoreInstance -> List String -> List CoreDefinition -> (List CoreData, List CoreDefinition)
+  partial-eval-program-with-instances-and-datas datas instances opaque-roots definitions =
     let opaque-set = pe-index-string-set opaque-roots hash-map-empty in
     let lifted = pe-lift-lambdas-program datas opaque-set definitions in
     let init-st = pe-empty-spec-state (pe-defs-max-id lifted + 1) in
     case pe-specialize-round datas init-st lifted of
       (st1, after1) -> case pe-specialize-round datas st1 after1 of
         (st2, after2) ->
-          case pe-devirt-closures-with-instances datas opaque-set instances after2 of
-            (after3, did-devirt) ->
-              if did-devirt then
-                let tables = pe-build-tables datas after3 in
-                pe-online-defs tables after3
-              else after3
+          case pe-devirt-closures-with-instances-and-datas datas opaque-set instances after2 of
+            (extra-datas, after3, did-devirt) ->
+              let all-datas = datas <> extra-datas in
+              if did-devirt then (
+                let tables = pe-build-tables all-datas after3 in
+                (extra-datas, pe-online-defs tables after3)
+              ) else (extra-datas, after3)
 
   pe-with-source :: Option SourceEmissionRequest -> PeSpecState -> PeSpecState
   pe-with-source source (PeSpecState memo per-callee made clones next-id previous) = PeSpecState memo per-callee made clones next-id source
@@ -6918,10 +7929,17 @@ module Cinch.PartialEval where
     partial-eval-program-with-instances-and-source source datas [] opaque-roots definitions
 
   partial-eval-program-with-instances-and-source :: Option SourceEmissionRequest -> List CoreData -> List CoreInstance -> List String -> List CoreDefinition -> (List CoreDefinition, Option SourceEmissionRequest)
-  partial-eval-program-with-instances-and-source source datas instances opaque-roots definitions = case source of
-    None -> (partial-eval-program-with-instances datas instances opaque-roots definitions, None)
+  partial-eval-program-with-instances-and-source source datas instances opaque-roots definitions =
+    case partial-eval-program-with-instances-datas-and-source source datas instances opaque-roots definitions of
+      (_, out-defs, next-source) -> (out-defs, next-source)
+
+  partial-eval-program-with-instances-datas-and-source :: Option SourceEmissionRequest -> List CoreData -> List CoreInstance -> List String -> List CoreDefinition -> (List CoreData, List CoreDefinition, Option SourceEmissionRequest)
+  partial-eval-program-with-instances-datas-and-source source datas instances opaque-roots definitions = case source of
+    None ->
+      case partial-eval-program-with-instances-and-datas datas instances opaque-roots definitions of
+        (extra-datas, out-defs) -> (extra-datas, out-defs, None)
     Some request ->
       let start-id = pe-defs-max-id definitions + 1 in
       case pe-specialize-round datas (PeSpecState hash-map-empty hash-map-empty 0 [] start-id source) definitions of
         (first, after-first) -> case pe-specialize-round datas first after-first of
-          (second, after-second) -> (after-second, second.source-request)
+          (second, after-second) -> ([], after-second, second.source-request)

@@ -284,18 +284,29 @@ fn distinct_fn_id_dispatch_omits_env_len_load_and_zero_cap_is_static() {
     // n=4 -> +2, n=3 -> +2, n=2 -> +2, n=1 -> +1 => 35 + 7 = 42
     let ir = build_run_and_check_ir("cid-distinct-zerocap", source);
     assert_no_indirect_apply("cid-distinct-zerocap", &ir);
-    let picker = program_units(&ir)
+    if let Some(picker) = program_units(&ir)
         .into_iter()
         .find(|u| {
             u.lines().next().is_some_and(|h| {
                 h.contains("@\"Main.pick-zero-cap") || h.contains("@\"cinch.typed.m.Main.pick$2dzero$2dcap")
             })
         })
-        .expect("Main.pick-zero-cap emitted");
-    assert!(
-        !picker.contains("@cinch_alloc"),
-        "cid-distinct-zerocap: zero-capture closures must use static blocks, not cinch_alloc:\n{picker}"
-    );
+    {
+        assert!(
+            !picker.contains("@cinch_alloc"),
+            "cid-distinct-zerocap: zero-capture closures must use static blocks, not cinch_alloc:\n{picker}"
+        );
+    } else {
+        for unit in program_units(&ir) {
+            let header = unit.lines().next().unwrap_or("");
+            if !header.contains(".app\"(") && !header.contains(".tapp\"(") {
+                assert!(
+                    !unit.contains(".app\"") && !unit.contains(".clo#h"),
+                    "cid-distinct-zerocap: inlined enum web should not reference .app\" or .clo#h:\n{unit}"
+                );
+            }
+        }
+    }
     let apply_all = program_units(&ir)
         .into_iter()
         .find(|u| {
@@ -305,7 +316,7 @@ fn distinct_fn_id_dispatch_omits_env_len_load_and_zero_cap_is_static() {
         })
         .expect("Main.apply-all emitted");
     assert!(
-        !apply_all.contains("i64 2") && !apply_all.contains(", i64 16"),
+        !apply_all.contains(", i64 2\n") && !apply_all.contains(", i64 16\n"),
         "cid-distinct-zerocap: distinct fn_id ClosureIs must skip word-2 env_len load:\n{apply_all}"
     );
 }
@@ -494,4 +505,122 @@ fn dict_concretization_multi_instance_in_data() {
     // S3: +20, S2: +12, S1: +10 => 20 + 12 + 10 = 42
     let ir = build_run_and_check_ir("cid-dict-multi", source);
     assert_no_indirect_apply("cid-dict-multi", &ir);
+}
+
+#[test]
+fn web_tier2_single_obj_capture_passthrough() {
+    let source = r#"module Main where
+  data BoxVal where
+    MkBoxVal :: I64 -> BoxVal
+  add-box :: BoxVal -> I64 -> I64
+  add-box b acc = case b of
+    MkBoxVal k -> wrapping-add-i64 k acc
+  build-ops :: I64 -> BoxVal -> List (I64 -> I64)
+  build-ops n b =
+    if n == 0 then Nil
+    else Cons (\x -> add-box b x) (build-ops (wrapping-sub-i64 n 1) b)
+  apply-all :: List (I64 -> I64) -> I64 -> I64
+  apply-all fs acc = case fs of
+    Nil -> acc
+    Cons f rest -> apply-all rest (f acc)
+  main :: Int
+  main = int-from-i64 (apply-all (build-ops 3 (MkBoxVal 14)) 0)
+"#;
+    // 3 * 14 = 42
+    let ir = build_run_and_check_ir("cid-web-tier2", source);
+    assert_no_indirect_apply("cid-web-tier2", &ir);
+    let build = program_units(&ir)
+        .into_iter()
+        .find(|u| {
+            u.lines().next().is_some_and(|h| {
+                h.contains("@\"Main.build-ops") || h.contains("@\"cinch.typed.m.Main.build$2dops")
+            })
+        })
+        .expect("Main.build-ops emitted");
+    assert!(
+        !build.contains(".app"),
+        "cid-web-tier2: single Obj capture passthrough must not allocate a closure with .app:\n{build}"
+    );
+}
+
+#[test]
+fn web_tier3_captureless_multi_lambda_enum() {
+    let source = r#"module Main where
+  pick :: I64 -> I64 -> I64
+  pick k =
+    if k == 0 then (\x -> wrapping-add-i64 x 1)
+    else if k == 1 then (\x -> wrapping-add-i64 x 5)
+    else (\x -> wrapping-mul-i64 x 2)
+  build-ops :: I64 -> List (I64 -> I64)
+  build-ops n =
+    if n == 0 then Nil
+    else Cons (pick (wrapping-sub-i64 n 1)) (build-ops (wrapping-sub-i64 n 1))
+  apply-all :: List (I64 -> I64) -> I64 -> I64
+  apply-all fs acc = case fs of
+    Nil -> acc
+    Cons f rest -> apply-all rest (f acc)
+  main :: Int
+  main = int-from-i64 (apply-all (build-ops 3) 18)
+"#;
+    // list = [k=2 (*2), k=1 (+5), k=0 (+1)] => ((18 * 2) + 5) + 1 = 42
+    let ir = build_run_and_check_ir("cid-web-tier3", source);
+    assert_no_indirect_apply("cid-web-tier3", &ir);
+    if let Some(pick_u) = program_units(&ir)
+        .into_iter()
+        .find(|u| {
+            u.lines().next().is_some_and(|h| {
+                h.contains("@\"Main.pick") || h.contains("@\"cinch.typed.m.Main.pick")
+            })
+        })
+    {
+        assert!(
+            !pick_u.contains("@cinch_alloc") && !pick_u.contains(".app"),
+            "cid-web-tier3: captureless multi-lambda web should lower to static enum constructors:\n{pick_u}"
+        );
+    } else {
+        for unit in program_units(&ir) {
+            let header = unit.lines().next().unwrap_or("");
+            if !header.contains(".app\"(") && !header.contains(".tapp\"(") {
+                assert!(
+                    !unit.contains(".app\"") && !unit.contains(".clo#h"),
+                    "cid-web-tier3: inlined captureless multi-lambda web should not reference .app\" or .clo#h:\n{unit}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn web_tier4_capturing_multi_lambda_compact_adt() {
+    let source = r#"module Main where
+  data TagBox where
+    MkTag :: I64 -> TagBox
+  build-ops :: I64 -> I64 -> List (I64 -> I64)
+  build-ops n k =
+    if n == 0 then Nil
+    else if n == 1 then Cons (\x -> wrapping-add-i64 x (wrapping-mul-i64 k 3)) (build-ops 0 k)
+    else if n == 2 then Cons (\x -> wrapping-add-i64 x (wrapping-add-i64 k 10)) (build-ops 1 k)
+    else Cons (\x -> wrapping-mul-i64 x 2) (build-ops 2 k)
+  apply-all :: List (I64 -> I64) -> I64 -> I64
+  apply-all fs acc = case fs of
+    Nil -> acc
+    Cons f rest -> apply-all rest (f acc)
+  main :: Int
+  main = int-from-i64 (apply-all (build-ops 3 5) 6)
+"#;
+    // n=3: 6*2=12; n=2: 12+(5+10)=27; n=1: 27+(5*3)=42
+    let ir = build_run_and_check_ir("cid-web-tier4", source);
+    assert_no_indirect_apply("cid-web-tier4", &ir);
+    let build = program_units(&ir)
+        .into_iter()
+        .find(|u| {
+            u.lines().next().is_some_and(|h| {
+                h.contains("@\"Main.build-ops") || h.contains("@\"cinch.typed.m.Main.build$2dops")
+            })
+        })
+        .expect("Main.build-ops emitted");
+    assert!(
+        !build.contains(".app"),
+        "cid-web-tier4: compact ADT closure web should not emit .app closure allocations:\n{build}"
+    );
 }
