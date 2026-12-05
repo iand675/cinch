@@ -2829,7 +2829,7 @@ module Cinch.RuntimeIr where
   -- `@cinch_frame_release` on exit.
   try-frame-let :: List CoreDefinition -> List Local -> Writer -> Span -> Nat -> UType -> CoreTerm -> CoreTerm -> Option (Writer, String)
   try-frame-let definitions locals w sp id ty rhs body =
-    if not ((writer-program w).reclaim) || in-loop-locals locals then None
+    if not ((writer-program w).reclaim) then None
     else case word-class (w.context) ty of
       Some 1 ->
         (case frame-rhs-shape w rhs of
@@ -2983,6 +2983,37 @@ module Cinch.RuntimeIr where
       expression definitions locals (count-op False ty value w) body
     else eval-let-body-live-inner definitions locals w id ty value is-uniq body
 
+  bool-at-slot :: Nat -> List Bool -> Bool
+  bool-at-slot idx mask = case mask of
+    [] -> False
+    b : rest -> if idx == 0 then b else bool-at-slot (idx - 1) rest
+
+  -- | Last-use move of an owned `let`-bound local directly into an owned
+  -- argument slot of a direct function call (0 dup, 0 drop, preserving
+  -- rc == 1 uniqueness across the call boundary).
+  try-move-into-call :: List CoreDefinition -> List Local -> Writer -> Nat -> UType -> String -> CoreTerm -> Option (Writer, String)
+  try-move-into-call definitions locals w id ty value body =
+    if not (value-llvm (w.context) ty == "i64") then None
+    else case head body of
+      CUse at cty cname role actuals | role /= "constructor" ->
+        let args = arguments body [] in
+        (case single-direct-move-slot id args 0 of
+          None -> None
+          Some slot ->
+            if term-uses-ev body then None
+            else case worker-definition cname w of
+              None -> None
+              Some d ->
+                let count = list-length (runtime-parameters (definition-parameters d)) in
+                if list-length args /= count || list-length (proof-stage-arities (definition-parameters d) 0) /= 1 then None
+                else
+                  let is-borrowed = (case hash-map-lookup (d.name) (program-borrow-modes (writer-program w)) of
+                        Some mask -> list-length mask == count && any-borrowed mask && bool-at-slot slot mask
+                        None -> False) in
+                  if is-borrowed then None
+                  else Some (expression definitions ((MovedLocal id ty value) : locals) w body))
+      other -> None
+
   eval-let-body-live-inner :: List CoreDefinition -> List Local -> Writer -> Nat -> UType -> String -> Bool -> CoreTerm -> (Writer, String)
   eval-let-body-live-inner definitions locals w id ty value is-uniq body =
     case unwrap-let-var body of
@@ -2997,8 +3028,10 @@ module Cinch.RuntimeIr where
             case-value-mode-u definitions locals w ty value True is-uniq alts
           other -> case try-move-into-alloc definitions locals w id ty value body of
             Some moved -> moved
-            None -> case expression definitions ((Local id ty value) : locals) w body of
-              (done, result) -> (count-op False ty value done, result)
+            None -> case try-move-into-call definitions locals w id ty value body of
+              Some moved -> moved
+              None -> case expression definitions ((Local id ty value) : locals) w body of
+                (done, result) -> (count-op False ty value done, result)
 
   -- | Partial escape split: when a let-bound constructor with trivial arguments
   -- sits above an `if` whose condition does not mention it, sink the `let` into
@@ -13470,8 +13503,8 @@ module Cinch.RuntimeIr where
               let prefix = self-binding scoped d classes in
               let (blocs, broots) = ww-bind-params wparams 0 in
               let started = runtime-source-bindings blocs (line (line scoped (cat ["define private ", res-llvm, " ", symbol ww-name, "(", join params, ")", llvm-hint scoped name, worker-open scoped])) "entry:") in
-              case expression definitions (blocs <> prefix) started inner-body of
-                (done, res) -> line (insn4 (drop-locals broots done) "  ret " res-llvm " " res) "}"
+              case worker-result definitions (blocs <> prefix) broots started "wwfail" inner-body of
+                (done, res) -> line (insn4 done "  ret " res-llvm " " res) "}"
 
   cpr-ww-worker :: List CoreDefinition -> String -> List Nat -> Writer -> Writer
   cpr-ww-worker definitions name classes w = case worker-definition name w of
@@ -14750,17 +14783,39 @@ module Cinch.RuntimeIr where
           other -> None)
       other -> None
 
-  trmc-eval-fields :: List CoreDefinition -> List Local -> Writer -> Nat -> Nat -> List CoreTerm -> (Writer, List String)
-  trmc-eval-fields definitions locals w idx hole-idx args = case args of
-    [] -> (w, [])
+  trmc-remaining-terms :: Nat -> Nat -> List CoreTerm -> List CoreTerm -> List CoreTerm
+  trmc-remaining-terms idx hole-idx cargs next-args = case cargs of
+    [] -> next-args
+    first : rest ->
+      if idx == hole-idx then trmc-remaining-terms (idx + 1) hole-idx rest next-args
+      else first : (trmc-remaining-terms (idx + 1) hole-idx rest next-args)
+
+  trmc-eval-fields :: List CoreDefinition -> List Local -> List Local -> Writer -> Nat -> Nat -> List CoreTerm -> List CoreTerm -> (Writer, List String, List Local)
+  trmc-eval-fields definitions locals roots w idx hole-idx args next-args = case args of
+    [] -> (w, [], roots)
     first : rest ->
       if idx == hole-idx then
-        case trmc-eval-fields definitions locals w (idx + 1) hole-idx rest of
-          (done, more) -> (done, "0" : more)
+        case trmc-eval-fields definitions locals roots w (idx + 1) hole-idx rest next-args of
+          (done, more, rem) -> (done, "0" : more, rem)
       else
-        case expression definitions locals w first of
-          (w1, val) -> case trmc-eval-fields definitions locals w1 (idx + 1) hole-idx rest of
-            (done, more) -> (done, val : more)
+        let future = trmc-remaining-terms (idx + 1) hole-idx rest next-args in
+        let moved = (case first of
+              CLocal sp ty id name [] -> case local id locals of
+                Some (decl, word) -> if word-aliases-unused word locals future then
+                  (case take-parameter-root word roots of
+                    Some remaining -> Some (word, remaining)
+                    None -> None)
+                  else None
+                None -> None
+              other -> None) in
+        case moved of
+          Some (word, rem1) ->
+            case trmc-eval-fields definitions locals rem1 w (idx + 1) hole-idx rest next-args of
+              (done, more, rem2) -> (done, word : more, rem2)
+          None ->
+            case expression definitions locals w first of
+              (w1, val) -> case trmc-eval-fields definitions locals roots w1 (idx + 1) hole-idx rest next-args of
+                (done, more, rem2) -> (done, val : more, rem2)
 
   trmc-emit-reuse-or-alloc :: Writer -> CoreData -> List Nat -> Nat -> List (String, String) -> Option (String, Bool, Nat, Nat, List (Option Nat, UType, String)) -> (Writer, String)
   trmc-emit-reuse-or-alloc w d classes tag words reuse-tok =
@@ -14794,10 +14849,10 @@ module Cinch.RuntimeIr where
   emit-tail-trmc-step :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> TrmcStep -> Writer
   emit-tail-trmc-step definitions locals roots context w step = case context of
     TrmcTail self-name self-classes arity loop mask root-slot hole-slot reuse-tok ->
-      case trmc-eval-fields definitions locals w 0 (step.trmc-hole-idx) (step.trmc-cargs) of
-        (w-fields, field-vals) ->
-          let evaled = if any-borrowed mask then tail-borrow-operands definitions locals roots w-fields (step.trmc-next-args) mask
-                else tail-operands definitions locals roots [] w-fields (step.trmc-next-args) in
+      case trmc-eval-fields definitions locals roots w 0 (step.trmc-hole-idx) (step.trmc-cargs) (step.trmc-next-args) of
+        (w-fields, field-vals, roots1) ->
+          let evaled = if any-borrowed mask then tail-borrow-operands definitions locals roots1 w-fields (step.trmc-next-args) mask
+                else tail-operands definitions locals roots1 [] w-fields (step.trmc-next-args) in
           case evaled of
             (evaluated, next-vals, remaining) ->
               let word-pairs = typed-words field-vals in
@@ -15601,6 +15656,107 @@ module Cinch.RuntimeIr where
       [] -> []
       first : rest -> drop-prefix-versions (n - 1) rest
 
+  -- | Per-unit IR post-pass:
+  --   1. Hoist `RC_FRAME` `%fslot = alloca ...` lines into each function's
+  --      `entry:` block so loop-interior `try-frame-let` reuses one fixed
+  --      stack slot per iteration with zero stack growth.
+  --   2. Attach sound LLVM function attributes (`nofree`, `willreturn`,
+  --      `memory(none)` / `memory(read)`) to call-free leaf workers.
+  is-fslot-alloca :: String -> Bool
+  is-fslot-alloca l = string-starts-with "  %fslot" l && string-contains " = alloca " l
+
+  collect-fn-lines :: List String -> List String -> (List String, List String)
+  collect-fn-lines ls acc = case ls of
+    [] -> (reverse acc, [])
+    l : rest ->
+      if l == "}" then (reverse (l : acc), rest)
+      else collect-fn-lines rest (l : acc)
+
+  split-fslots :: List String -> List String -> List String -> (List String, List String)
+  split-fslots ls fslots kept = case ls of
+    [] -> (reverse fslots, reverse kept)
+    l : rest ->
+      if is-fslot-alloca l then split-fslots rest (l : fslots) kept
+      else split-fslots rest fslots (l : kept)
+
+  insert-after-entry :: List String -> List String -> List String
+  insert-after-entry ls fslots = case ls of
+    [] -> []
+    l : rest ->
+      if l == "entry:" then l : (fslots <> rest)
+      else l : (insert-after-entry rest fslots)
+
+  hoist-fn-fslots :: List String -> List String
+  hoist-fn-fslots fn-lines =
+    case split-fslots fn-lines [] [] of
+      ([], _) -> fn-lines
+      (fslots, kept) -> insert-after-entry kept fslots
+
+  scan-leaf-body :: List String -> Bool -> Bool -> Bool -> Bool -> (Bool, Bool, Bool, Bool)
+  scan-leaf-body ls has-call has-loop has-store has-load = case ls of
+    [] -> (has-call, has-loop, has-store, has-load)
+    l : rest ->
+      let c = has-call || string-contains "call " l || string-contains "invoke " l in
+      if c then (True, has-loop, has-store, has-load)
+      else
+        let lp = has-loop || string-contains "self.loop" l || string-contains "%tail." l || string-contains "%trmc" l || string-contains "unreachable" l in
+        let st = has-store || string-starts-with "  store " l || string-contains "atomicrmw" l || string-contains "cmpxchg" l || string-contains "fence" l || string-contains " asm " l in
+        let ld = has-load || string-contains " = load " l in
+        scan-leaf-body rest c lp st ld
+
+  attach-fn-leaf-attrs :: List String -> List String
+  attach-fn-leaf-attrs fn-lines = case fn-lines of
+    hdr : body ->
+      let hlen = string-length hdr in
+      if hlen >= 2 && string-starts-with "define " hdr && string-ends-with " {" hdr && not (string-contains "nofree" hdr) && not (string-contains "memory(" hdr) then
+        case scan-leaf-body body False False False False of
+          (True, _, _, _) -> fn-lines
+          (False, has-loop, has-store, has-load) ->
+            let a-ret = if has-loop then "" else " willreturn" in
+            let a-mem = if not has-store && not has-load then " memory(none)" else if not has-store then " memory(read)" else "" in
+            let prefix = string-slice hdr 0 (hlen - 2) in
+            let new-hdr = cat [prefix, " nofree", a-ret, a-mem, " {"] in
+            new-hdr : body
+      else fn-lines
+    [] -> []
+
+  process-unit-lines :: List String -> Bool -> StringBuilder %1 -> StringBuilder
+  process-unit-lines ls do-hoist sb = case ls of
+    [] -> sb
+    l : rest ->
+      if string-starts-with "define " l then
+        case collect-fn-lines rest [l] of
+          (fn-lines, after) ->
+            let hoisted = if do-hoist then hoist-fn-fslots fn-lines else fn-lines in
+            let final-fn = attach-fn-leaf-attrs hoisted in
+            process-unit-lines after do-hoist (push-ir-lines final-fn sb)
+      else
+        process-unit-lines rest do-hoist (sb-push-str (sb-push-str sb l) "\n")
+
+  push-ir-lines :: List String -> StringBuilder %1 -> StringBuilder
+  push-ir-lines ls sb = case ls of
+    [] -> sb
+    l : rest -> push-ir-lines rest (sb-push-str (sb-push-str sb l) "\n")
+
+  finalize-unit-ir :: String -> String
+  finalize-unit-ir ir =
+    if ir == "" then ir
+    else
+      let do-hoist = string-contains "%fslot" ir in
+      let has-def = string-contains "define " ir in
+      if not do-hoist && not has-def then ir
+      else
+        let ls = string-split-on "\n" ir in
+        -- Preserve trailing newline semantics: drop final empty element from split
+        let trimmed = drop-trailing-empty ls in
+        sb-finish (process-unit-lines trimmed do-hoist (sb-with-capacity (nat-to-i64-clamped (string-byte-length ir + 64))))
+
+  drop-trailing-empty :: List String -> List String
+  drop-trailing-empty ls = case ls of
+    [] -> []
+    [""] -> []
+    x : rest -> x : (drop-trailing-empty rest)
+
   emit-one-demand :: List CoreDefinition -> ProgramInfo -> InlinePlan -> Demand -> EmittedUnit
   emit-one-demand definitions info plan demand =
     let key = demand-key demand in
@@ -15611,7 +15767,7 @@ module Cinch.RuntimeIr where
     case dispatch-demand definitions demand unit-writer of
       Writer next (GlobalOutput own-globals defined shared source-trace) code errors (LayoutPlan layouts) (RuntimeContext after-info bounds rigids (WorkerQueue pending keys dict scope serial unit-mode) after-plan) blk ->
         let new-versions = drop-prefix-versions base-version-count (after-info.versions) in
-        EmittedUnit key (sb-finish own-globals) (reverse shared) (sb-finish code) serial (reverse errors) (reverse layouts) (reverse pending) new-versions dict source-trace
+        EmittedUnit key (sb-finish own-globals) (reverse shared) (finalize-unit-ir (sb-finish code)) serial (reverse errors) (reverse layouts) (reverse pending) new-versions dict source-trace
 
   emit-demand-batch :: List CoreDefinition -> ProgramInfo -> InlinePlan -> List Demand -> List EmittedUnit -> List EmittedUnit
   emit-demand-batch definitions info plan demands backwards = case demands of
