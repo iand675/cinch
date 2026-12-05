@@ -56,6 +56,12 @@ const MAX_TOTAL_POLY_CLONES: usize = 32;
 const MAX_POLY_BODY_NODES: usize = 200;
 /// Maximum constructor nesting depth in polyvariant call-site signatures.
 const MAX_SIG_DEPTH: usize = 2;
+/// Maximum factory clones per source factory function.
+const MAX_FACTORY_CLONES_PER_FN: usize = 4;
+/// Maximum total factory clones created in one pass.
+const MAX_TOTAL_FACTORY_CLONES: usize = 16;
+/// Maximum Core AST node count for a function eligible for 1-CFA factory cloning.
+const MAX_FACTORY_BODY_NODES: usize = 80;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct ClosureTarget {
@@ -2138,9 +2144,23 @@ pub fn devirtualize(program: &mut Program, next_local: &mut usize) -> (usize, Ls
     let mut analyzer = Analyzer::new(program);
     analyzer.run_fixpoint(program);
     let mut cloned = false;
+    let fac_count = factory_specialize(program, &analyzer);
+    if fac_count > 0 {
+        stats.factory_clones += fac_count;
+        cloned = true;
+        analyzer = Analyzer::new(program);
+        analyzer.run_fixpoint(program);
+    }
     let poly_count = polyvariant_specialize(program, &analyzer);
     if poly_count > 0 {
         stats.poly_clones += poly_count;
+        cloned = true;
+        analyzer = Analyzer::new(program);
+        analyzer.run_fixpoint(program);
+    }
+    let cont_count = contify_continuations(program, &analyzer, next_local);
+    if cont_count > 0 {
+        stats.contified_webs += cont_count;
         cloned = true;
         analyzer = Analyzer::new(program);
         analyzer.run_fixpoint(program);
@@ -2730,6 +2750,1217 @@ fn polyvariant_specialize(program: &mut Program, analyzer: &Analyzer) -> usize {
     let count = new_fns.len();
     program.fns.extend(new_fns);
     count
+}
+
+// =========================================================================
+// Phase 8: Multi-Target Continuation Contification (#5)
+// =========================================================================
+
+fn collect_non_saturated_globals(e: &Core, arities: &HashMap<String, usize>, out: &mut HashSet<String>) {
+    match e {
+        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+            for h in holes {
+                collect_non_saturated_globals(h, arities, out);
+            }
+        }
+        Core::Global(id, _) => {
+            if arities.get(&id.0).copied().unwrap_or(0) > 0 {
+                out.insert(id.0.clone());
+            }
+        }
+        Core::Lam { fn_id, env, .. } => {
+            out.insert(fn_id.0.clone());
+            for a in env {
+                collect_non_saturated_globals(a, arities, out);
+            }
+        }
+        Core::App(head, args) => {
+            let sat_mono = match &**head {
+                Core::Global(id, classes)
+                    if classes.is_empty() && arities.get(&id.0).copied() == Some(args.len()) =>
+                {
+                    true
+                }
+                _ => false,
+            };
+            if !sat_mono {
+                collect_non_saturated_globals(head, arities, out);
+            }
+            for a in args {
+                collect_non_saturated_globals(a, arities, out);
+            }
+        }
+        Core::InstDict(_, args, _) | Core::Reuse { args, .. } | Core::Jump { args, .. } => {
+            for a in args {
+                collect_non_saturated_globals(a, arities, out);
+            }
+        }
+        Core::Let(_, _, v, b) => {
+            collect_non_saturated_globals(v, arities, out);
+            collect_non_saturated_globals(b, arities, out);
+        }
+        Core::Join { body, rest, .. } => {
+            collect_non_saturated_globals(body, arities, out);
+            collect_non_saturated_globals(rest, arities, out);
+        }
+        Core::If(c, t, f) => {
+            collect_non_saturated_globals(c, arities, out);
+            collect_non_saturated_globals(&t.body, arities, out);
+            collect_non_saturated_globals(&f.body, arities, out);
+        }
+        Core::Case { scrut, alts } => {
+            collect_non_saturated_globals(scrut, arities, out);
+            for a in alts {
+                collect_non_saturated_globals(&a.body, arities, out);
+            }
+        }
+        Core::DictProj(d, ..)
+        | Core::Proj(d, _)
+        | Core::ClosureIs { closure: d, .. }
+        | Core::ClosureEnv { closure: d, .. }
+        | Core::Demand(d, _)
+        | Core::BoxGet(d, _)
+        | Core::BoxClear(d, _)
+        | Core::LazyInit(_, d)
+        | Core::BoxInit(_, d, _)
+        | Core::RefSet(_, d, _)
+        | Core::Dup(_, _, d)
+        | Core::Drop(_, _, d)
+        | Core::Release { body: d, .. } => collect_non_saturated_globals(d, arities, out),
+        _ => {}
+    }
+}
+
+fn check_cont_tail_uses(
+    e: &Core,
+    fn_name: &str,
+    arity: usize,
+    k_id: LocalId,
+    in_tail: bool,
+    has_k_call: &mut bool,
+) -> bool {
+    match e {
+        Core::Let(lhs, _, v, b) => {
+            if *lhs == k_id || local_id_used(k_id, v) {
+                return false;
+            }
+            check_cont_tail_uses(b, fn_name, arity, k_id, in_tail, has_k_call)
+        }
+        Core::If(c, t, f) => {
+            if local_id_used(k_id, c) {
+                return false;
+            }
+            check_cont_tail_uses(&t.body, fn_name, arity, k_id, in_tail, has_k_call)
+                && check_cont_tail_uses(&f.body, fn_name, arity, k_id, in_tail, has_k_call)
+        }
+        Core::Case { scrut, alts } => {
+            if local_id_used(k_id, scrut) {
+                return false;
+            }
+            alts.iter().all(|a| {
+                !pat_binds_local(&a.pat, k_id)
+                    && check_cont_tail_uses(&a.body, fn_name, arity, k_id, in_tail, has_k_call)
+            })
+        }
+        Core::Join {
+            params, body, rest, ..
+        } => {
+            if !in_tail || params.iter().any(|(id, _)| *id == k_id) {
+                return !local_id_used(k_id, e);
+            }
+            check_cont_tail_uses(body, fn_name, arity, k_id, true, has_k_call)
+                && check_cont_tail_uses(rest, fn_name, arity, k_id, true, has_k_call)
+        }
+        Core::Jump { args, .. } => in_tail && !args.iter().any(|a| local_id_used(k_id, a)),
+        Core::App(h, args) if in_tail => match &**h {
+            Core::Var(v) if *v == k_id && args.len() == 1 && !local_id_used(k_id, &args[0]) => {
+                *has_k_call = true;
+                true
+            }
+            Core::Global(g, classes)
+                if classes.is_empty()
+                    && g.0 == fn_name
+                    && args.len() == arity
+                    && matches!(args[k_id.0], Core::Var(v) if v == k_id)
+                    && args
+                        .iter()
+                        .enumerate()
+                        .all(|(j, a)| j == k_id.0 || !local_id_used(k_id, a)) =>
+            {
+                true
+            }
+            _ => false,
+        },
+        Core::Fault => in_tail,
+        _ => !in_tail && !local_id_used(k_id, e),
+    }
+}
+
+fn rewrite_cont_tail(e: &mut Core, fn_name: &str, cont_name: &str, arity: usize, k_idx: usize) {
+    match e {
+        Core::Let(_, _, _, b) => rewrite_cont_tail(b, fn_name, cont_name, arity, k_idx),
+        Core::If(_, t, f) => {
+            rewrite_cont_tail(&mut t.body, fn_name, cont_name, arity, k_idx);
+            rewrite_cont_tail(&mut f.body, fn_name, cont_name, arity, k_idx);
+        }
+        Core::Case { alts, .. } => {
+            for a in alts {
+                rewrite_cont_tail(&mut a.body, fn_name, cont_name, arity, k_idx);
+            }
+        }
+        Core::Join { body, rest, .. } => {
+            rewrite_cont_tail(body, fn_name, cont_name, arity, k_idx);
+            rewrite_cont_tail(rest, fn_name, cont_name, arity, k_idx);
+        }
+        Core::App(h, args) => {
+            if matches!(&**h, Core::Var(v) if v.0 == k_idx) && args.len() == 1 {
+                let inner = std::mem::replace(&mut args[0], Core::Unit);
+                *e = inner;
+                return;
+            }
+            if matches!(&**h, Core::Global(g, classes) if classes.is_empty() && g.0 == fn_name)
+                && args.len() == arity
+            {
+                let mut orig_args = std::mem::take(args);
+                orig_args.remove(k_idx);
+                if orig_args.is_empty() {
+                    *e = Core::Global(GlobalId(cont_name.to_string()), vec![]);
+                } else {
+                    if let Core::Global(g, _) = &mut **h {
+                        g.0 = cont_name.to_string();
+                    }
+                    *args = orig_args;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn shift_local_id(l: &mut LocalId, dropped: usize) {
+    if l.0 > dropped {
+        l.0 -= 1;
+    }
+}
+
+fn shift_pat_locals(pat: &mut CPat, dropped: usize) {
+    match pat {
+        CPat::Wild => {}
+        CPat::Var(l, _) => shift_local_id(l, dropped),
+        CPat::Con { fields, .. } => {
+            for l in fields {
+                shift_local_id(l, dropped);
+            }
+        }
+    }
+}
+
+fn shift_locals_after_drop(e: &mut Core, dropped: usize) {
+    match e {
+        Core::Var(l) => shift_local_id(l, dropped),
+        Core::Let(lhs, _, v, b) => {
+            shift_local_id(lhs, dropped);
+            shift_locals_after_drop(v, dropped);
+            shift_locals_after_drop(b, dropped);
+        }
+        Core::Join {
+            params, body, rest, ..
+        } => {
+            for (l, _) in params {
+                shift_local_id(l, dropped);
+            }
+            shift_locals_after_drop(body, dropped);
+            shift_locals_after_drop(rest, dropped);
+        }
+        Core::Case { scrut, alts } => {
+            shift_locals_after_drop(scrut, dropped);
+            for a in alts {
+                shift_pat_locals(&mut a.pat, dropped);
+                shift_locals_after_drop(&mut a.body, dropped);
+            }
+        }
+        Core::If(c, t, f) => {
+            shift_locals_after_drop(c, dropped);
+            shift_locals_after_drop(&mut t.body, dropped);
+            shift_locals_after_drop(&mut f.body, dropped);
+        }
+        Core::App(h, args) => {
+            shift_locals_after_drop(h, dropped);
+            for a in args {
+                shift_locals_after_drop(a, dropped);
+            }
+        }
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Jump { args: env, .. } => {
+            for a in env {
+                shift_locals_after_drop(a, dropped);
+            }
+        }
+        Core::Reuse { token, args, .. } => {
+            shift_local_id(token, dropped);
+            for a in args {
+                shift_locals_after_drop(a, dropped);
+            }
+        }
+        Core::LazyInit(l, d)
+        | Core::BoxInit(l, d, _)
+        | Core::RefSet(l, d, _)
+        | Core::Dup(l, _, d)
+        | Core::Drop(l, _, d) => {
+            shift_local_id(l, dropped);
+            shift_locals_after_drop(d, dropped);
+        }
+        Core::Release {
+            block,
+            moved,
+            rest,
+            token,
+            body,
+        } => {
+            shift_local_id(block, dropped);
+            for (l, _) in moved.iter_mut().chain(rest.iter_mut()) {
+                shift_local_id(l, dropped);
+            }
+            if let Some(t) = token {
+                shift_local_id(t, dropped);
+            }
+            shift_locals_after_drop(body, dropped);
+        }
+        Core::DictProj(d, ..)
+        | Core::Proj(d, _)
+        | Core::ClosureIs { closure: d, .. }
+        | Core::ClosureEnv { closure: d, .. }
+        | Core::Demand(d, _)
+        | Core::BoxGet(d, _)
+        | Core::BoxClear(d, _) => shift_locals_after_drop(d, dropped),
+        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+            for h in holes {
+                shift_locals_after_drop(h, dropped);
+            }
+        }
+        _ => {}
+    }
+}
+
+struct ContifySpec {
+    cont_name: String,
+    k_idx: usize,
+    orig_params: Vec<Class>,
+    arg_class: Class,
+}
+
+fn rewrite_cont_callers(
+    e: &mut Core,
+    specs: &HashMap<String, ContifySpec>,
+    next_local: &mut usize,
+) {
+    match e {
+        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+            for h in holes {
+                rewrite_cont_callers(h, specs, next_local);
+            }
+        }
+        Core::App(head, args) => {
+            rewrite_cont_callers(head, specs, next_local);
+            for a in args.iter_mut() {
+                rewrite_cont_callers(a, specs, next_local);
+            }
+            let matched = match &**head {
+                Core::Global(id, classes) if classes.is_empty() => {
+                    specs.get(&id.0).filter(|s| args.len() == s.orig_params.len())
+                }
+                _ => None,
+            };
+            if let Some(spec) = matched {
+                let mut orig_args = std::mem::take(args);
+                let mut bindings: Vec<(LocalId, Class, Core)> = Vec::new();
+                let mut rem_args: Vec<Core> = Vec::with_capacity(orig_args.len() - 1);
+                let mut k_expr = Core::Unit;
+                for (j, a) in orig_args.drain(..).enumerate() {
+                    if j == spec.k_idx {
+                        if is_trivial_arg(&a) {
+                            k_expr = a;
+                        } else {
+                            let tmp = LocalId(*next_local);
+                            *next_local += 1;
+                            bindings.push((tmp, Class::Obj, a));
+                            k_expr = Core::Var(tmp);
+                        }
+                    } else if is_trivial_arg(&a) {
+                        rem_args.push(a);
+                    } else {
+                        let tmp = LocalId(*next_local);
+                        *next_local += 1;
+                        let cls = spec.orig_params.get(j).copied().unwrap_or(Class::Obj);
+                        bindings.push((tmp, cls, a));
+                        rem_args.push(Core::Var(tmp));
+                    }
+                }
+                let direct_call = if rem_args.is_empty() {
+                    Core::Global(GlobalId(spec.cont_name.clone()), vec![])
+                } else {
+                    Core::App(
+                        Box::new(Core::Global(GlobalId(spec.cont_name.clone()), vec![])),
+                        rem_args,
+                    )
+                };
+                let res_id = LocalId(*next_local);
+                *next_local += 1;
+                let k_apply = Core::App(Box::new(k_expr), vec![Core::Var(res_id)]);
+                let mut out = Core::Let(res_id, spec.arg_class, Box::new(direct_call), Box::new(k_apply));
+                for (bid, bcls, brhs) in bindings.into_iter().rev() {
+                    out = Core::Let(bid, bcls, Box::new(brhs), Box::new(out));
+                }
+                *e = out;
+            }
+        }
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } | Core::Jump { args: env, .. } => {
+            for a in env {
+                rewrite_cont_callers(a, specs, next_local);
+            }
+        }
+        Core::Let(_, _, v, b) => {
+            rewrite_cont_callers(v, specs, next_local);
+            rewrite_cont_callers(b, specs, next_local);
+        }
+        Core::Join { body, rest, .. } => {
+            rewrite_cont_callers(body, specs, next_local);
+            rewrite_cont_callers(rest, specs, next_local);
+        }
+        Core::If(c, t, f) => {
+            rewrite_cont_callers(c, specs, next_local);
+            rewrite_cont_callers(&mut t.body, specs, next_local);
+            rewrite_cont_callers(&mut f.body, specs, next_local);
+        }
+        Core::Case { scrut, alts } => {
+            rewrite_cont_callers(scrut, specs, next_local);
+            for a in alts {
+                rewrite_cont_callers(&mut a.body, specs, next_local);
+            }
+        }
+        Core::DictProj(d, ..)
+        | Core::Proj(d, _)
+        | Core::ClosureIs { closure: d, .. }
+        | Core::ClosureEnv { closure: d, .. }
+        | Core::Demand(d, _)
+        | Core::BoxGet(d, _)
+        | Core::BoxClear(d, _)
+        | Core::LazyInit(_, d)
+        | Core::BoxInit(_, d, _)
+        | Core::RefSet(_, d, _)
+        | Core::Dup(_, _, d)
+        | Core::Drop(_, _, d)
+        | Core::Release { body: d, .. } => rewrite_cont_callers(d, specs, next_local),
+        _ => {}
+    }
+}
+
+fn contify_continuations(program: &mut Program, analyzer: &Analyzer, next_local: &mut usize) -> usize {
+    let mut arities: HashMap<String, usize> = HashMap::new();
+    let mut fn_by_name: HashMap<String, usize> = HashMap::new();
+    let mut existing_names: HashSet<String> = HashSet::new();
+    for (idx, f) in program.fns.iter().enumerate() {
+        existing_names.insert(f.id.0.clone());
+        if f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body {
+            arities.insert(f.id.0.clone(), f.params.len());
+            fn_by_name.insert(f.id.0.clone(), idx);
+        }
+    }
+    let mut non_saturated: HashSet<String> = HashSet::new();
+    for f in &program.fns {
+        if f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body {
+            collect_non_saturated_globals(&f.body, &arities, &mut non_saturated);
+        }
+    }
+    let main_id = program.main.as_ref().map(|m| m.0.as_str());
+    let mut specs: HashMap<String, ContifySpec> = HashMap::new();
+    let mut new_cont_fns: Vec<crate::core::FnDef> = Vec::new();
+
+    for f in &program.fns {
+        let Some(info) = analyzer.fns.get(&f.id.0) else { continue };
+        if !info.definable
+            || f.params.is_empty()
+            || f.repr.value_result.is_some()
+            || !f.repr.value_params.is_empty()
+            || f.repr.result == Some(Class::Wide)
+            || analyzer.top_units.contains(&f.id.0)
+            || main_id == Some(f.id.0.as_str())
+            || f.id.0.contains("$cont")
+            || non_saturated.contains(&f.id.0)
+            || analyzer.escaped_lams.iter().any(|(fid, _)| fid == &f.id.0)
+        {
+            continue;
+        }
+        let mut chosen: Option<(usize, Class)> = None;
+        for ki in 0..f.params.len() {
+            if f.repr.params.get(ki).copied() != Some(Class::Obj) {
+                continue;
+            }
+            let kv = analyzer.get_local(&f.id.0, LocalId(ki));
+            let LamSet::Finite(targets) = &kv.lams else { continue };
+            if targets.is_empty() || targets.len() > MAX_WEB_DEVIRT {
+                continue;
+            }
+            let mut common_cls: Option<Class> = None;
+            let mut targets_ok = true;
+            for t in targets {
+                let Some(ti) = analyzer.fns.get(&t.fn_id) else {
+                    targets_ok = false;
+                    break;
+                };
+                if !ti.definable || ti.arity != t.env_len + 1 {
+                    targets_ok = false;
+                    break;
+                }
+                let Some(tfn_idx) = fn_by_name.get(&t.fn_id).copied() else {
+                    targets_ok = false;
+                    break;
+                };
+                let tfn = &program.fns[tfn_idx];
+                if !tfn.repr.value_params.is_empty() {
+                    targets_ok = false;
+                    break;
+                }
+                let Some(&acls) = tfn.repr.params.get(t.env_len) else {
+                    targets_ok = false;
+                    break;
+                };
+                if matches!(acls, Class::Wide) || acls.is_val() {
+                    targets_ok = false;
+                    break;
+                }
+                match common_cls {
+                    None => common_cls = Some(acls),
+                    Some(prev) if prev == acls => {}
+                    Some(_) => {
+                        targets_ok = false;
+                        break;
+                    }
+                }
+            }
+            let Some(arg_cls) = common_cls else { continue };
+            if !targets_ok {
+                continue;
+            }
+            let mut has_k_call = false;
+            if check_cont_tail_uses(&f.body, &f.id.0, f.params.len(), LocalId(ki), true, &mut has_k_call)
+                && has_k_call
+            {
+                chosen = Some((ki, arg_cls));
+                break;
+            }
+        }
+        let Some((ki, arg_cls)) = chosen else { continue };
+
+        let mut k = 0usize;
+        let cont_name = loop {
+            let cand = if k == 0 {
+                format!("{}$cont", f.id.0)
+            } else {
+                format!("{}$cont{k}", f.id.0)
+            };
+            if existing_names.insert(cand.clone()) {
+                break cand;
+            }
+            k += 1;
+        };
+        let orig_params = f.repr.params.clone();
+        let mut cf = f.clone();
+        cf.id = GlobalId(cont_name.clone());
+        cf.params.remove(ki);
+        if ki < cf.repr.params.len() {
+            cf.repr.params.remove(ki);
+        }
+        if ki < cf.repr.value_params.len() {
+            cf.repr.value_params.remove(ki);
+        }
+        if ki < cf.meta.contract.params.len() {
+            cf.meta.contract.params.remove(ki);
+        }
+        cf.meta.contract.result_range = None;
+        cf.meta.contract.result_narrow = None;
+        cf.repr.result = Some(arg_cls);
+        cf.repr.value_result = None;
+        cf.meta.unique_params = cf
+            .meta
+            .unique_params
+            .iter()
+            .filter_map(|&idx| {
+                if idx == ki {
+                    None
+                } else if idx > ki {
+                    Some(idx - 1)
+                } else {
+                    Some(idx)
+                }
+            })
+            .collect();
+        cf.meta.immortal_params = cf
+            .meta
+            .immortal_params
+            .iter()
+            .filter_map(|&idx| {
+                if idx == ki {
+                    None
+                } else if idx > ki {
+                    Some(idx - 1)
+                } else {
+                    Some(idx)
+                }
+            })
+            .collect();
+        rewrite_cont_tail(&mut cf.body, &f.id.0, &cont_name, orig_params.len(), ki);
+        shift_locals_after_drop(&mut cf.body, ki);
+        new_cont_fns.push(cf);
+        specs.insert(
+            f.id.0.clone(),
+            ContifySpec {
+                cont_name,
+                k_idx: ki,
+                orig_params,
+                arg_class: arg_cls,
+            },
+        );
+    }
+
+    if new_cont_fns.is_empty() {
+        return 0;
+    }
+    for f in &mut program.fns {
+        if f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body {
+            rewrite_cont_callers(&mut f.body, &specs, next_local);
+        }
+    }
+    for f in &mut new_cont_fns {
+        rewrite_cont_callers(&mut f.body, &specs, next_local);
+    }
+    let count = new_cont_fns.len();
+    program.fns.extend(new_cont_fns);
+    count
+}
+
+// =========================================================================
+// Phase 8: 1-CFA Factory-Site Cloning (#7a)
+// =========================================================================
+
+fn collect_global_and_lam_refs(e: &Core, out: &mut HashSet<String>) {
+    match e {
+        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+            for h in holes {
+                collect_global_and_lam_refs(h, out);
+            }
+        }
+        Core::Global(id, classes) if classes.is_empty() => {
+            out.insert(id.0.clone());
+        }
+        Core::Lam { fn_id, env, .. } => {
+            out.insert(fn_id.0.clone());
+            for a in env {
+                collect_global_and_lam_refs(a, out);
+            }
+        }
+        Core::App(h, args) => {
+            collect_global_and_lam_refs(h, out);
+            for a in args {
+                collect_global_and_lam_refs(a, out);
+            }
+        }
+        Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } | Core::Jump { args: env, .. } => {
+            for a in env {
+                collect_global_and_lam_refs(a, out);
+            }
+        }
+        Core::Let(_, _, v, b) => {
+            collect_global_and_lam_refs(v, out);
+            collect_global_and_lam_refs(b, out);
+        }
+        Core::Join { body, rest, .. } => {
+            collect_global_and_lam_refs(body, out);
+            collect_global_and_lam_refs(rest, out);
+        }
+        Core::If(c, t, f) => {
+            collect_global_and_lam_refs(c, out);
+            collect_global_and_lam_refs(&t.body, out);
+            collect_global_and_lam_refs(&f.body, out);
+        }
+        Core::Case { scrut, alts } => {
+            collect_global_and_lam_refs(scrut, out);
+            for a in alts {
+                collect_global_and_lam_refs(&a.body, out);
+            }
+        }
+        Core::DictProj(d, ..)
+        | Core::Proj(d, _)
+        | Core::ClosureIs { closure: d, .. }
+        | Core::ClosureEnv { closure: d, .. }
+        | Core::Demand(d, _)
+        | Core::BoxGet(d, _)
+        | Core::BoxClear(d, _)
+        | Core::LazyInit(_, d)
+        | Core::BoxInit(_, d, _)
+        | Core::RefSet(_, d, _)
+        | Core::Dup(_, _, d)
+        | Core::Drop(_, _, d)
+        | Core::Release { body: d, .. } => collect_global_and_lam_refs(d, out),
+        _ => {}
+    }
+}
+
+fn rewrite_global_and_lam_refs(e: &mut Core, renames: &HashMap<String, String>) {
+    match e {
+        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+            for h in holes {
+                rewrite_global_and_lam_refs(h, renames);
+            }
+        }
+        Core::Global(id, classes) if classes.is_empty() => {
+            if let Some(to) = renames.get(&id.0) {
+                id.0 = to.clone();
+            }
+        }
+        Core::Lam { fn_id, env, .. } => {
+            if let Some(to) = renames.get(&fn_id.0) {
+                fn_id.0 = to.clone();
+            }
+            for a in env {
+                rewrite_global_and_lam_refs(a, renames);
+            }
+        }
+        Core::App(h, args) => {
+            rewrite_global_and_lam_refs(h, renames);
+            for a in args {
+                rewrite_global_and_lam_refs(a, renames);
+            }
+        }
+        Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } | Core::Jump { args: env, .. } => {
+            for a in env {
+                rewrite_global_and_lam_refs(a, renames);
+            }
+        }
+        Core::Let(_, _, v, b) => {
+            rewrite_global_and_lam_refs(v, renames);
+            rewrite_global_and_lam_refs(b, renames);
+        }
+        Core::Join { body, rest, .. } => {
+            rewrite_global_and_lam_refs(body, renames);
+            rewrite_global_and_lam_refs(rest, renames);
+        }
+        Core::If(c, t, f) => {
+            rewrite_global_and_lam_refs(c, renames);
+            rewrite_global_and_lam_refs(&mut t.body, renames);
+            rewrite_global_and_lam_refs(&mut f.body, renames);
+        }
+        Core::Case { scrut, alts } => {
+            rewrite_global_and_lam_refs(scrut, renames);
+            for a in alts {
+                rewrite_global_and_lam_refs(&mut a.body, renames);
+            }
+        }
+        Core::DictProj(d, ..)
+        | Core::Proj(d, _)
+        | Core::ClosureIs { closure: d, .. }
+        | Core::ClosureEnv { closure: d, .. }
+        | Core::Demand(d, _)
+        | Core::BoxGet(d, _)
+        | Core::BoxClear(d, _)
+        | Core::LazyInit(_, d)
+        | Core::BoxInit(_, d, _)
+        | Core::RefSet(_, d, _)
+        | Core::Dup(_, _, d)
+        | Core::Drop(_, _, d)
+        | Core::Release { body: d, .. } => rewrite_global_and_lam_refs(d, renames),
+        _ => {}
+    }
+}
+
+fn subst_const_params(e: &mut Core, substs: &HashMap<LocalId, Core>) {
+    if substs.is_empty() {
+        return;
+    }
+    match e {
+        Core::Var(l) => {
+            if let Some(repl) = substs.get(l) {
+                *e = repl.clone();
+            }
+        }
+        Core::Let(lhs, _, v, b) => {
+            subst_const_params(v, substs);
+            if substs.contains_key(lhs) {
+                let mut inner = substs.clone();
+                inner.remove(lhs);
+                subst_const_params(b, &inner);
+            } else {
+                subst_const_params(b, substs);
+            }
+        }
+        Core::Join {
+            params, body, rest, ..
+        } => {
+            subst_const_params(rest, substs);
+            let mut inner = substs.clone();
+            for (l, _) in params {
+                inner.remove(l);
+            }
+            subst_const_params(body, &inner);
+        }
+        Core::Case { scrut, alts } => {
+            subst_const_params(scrut, substs);
+            for a in alts {
+                let mut inner = substs.clone();
+                inner.retain(|k, _| !pat_binds_local(&a.pat, *k));
+                subst_const_params(&mut a.body, &inner);
+            }
+        }
+        Core::If(c, t, f) => {
+            subst_const_params(c, substs);
+            subst_const_params(&mut t.body, substs);
+            subst_const_params(&mut f.body, substs);
+        }
+        Core::App(h, args) => {
+            subst_const_params(h, substs);
+            for a in args {
+                subst_const_params(a, substs);
+            }
+        }
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } | Core::Jump { args: env, .. } => {
+            for a in env {
+                subst_const_params(a, substs);
+            }
+        }
+        Core::DictProj(d, ..)
+        | Core::Proj(d, _)
+        | Core::ClosureIs { closure: d, .. }
+        | Core::ClosureEnv { closure: d, .. }
+        | Core::Demand(d, _)
+        | Core::BoxGet(d, _)
+        | Core::BoxClear(d, _)
+        | Core::LazyInit(_, d)
+        | Core::BoxInit(_, d, _)
+        | Core::RefSet(_, d, _)
+        | Core::Dup(_, _, d)
+        | Core::Drop(_, _, d)
+        | Core::Release { body: d, .. } => subst_const_params(d, substs),
+        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+            for h in holes {
+                subst_const_params(h, substs);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn fold_trivial_factory_consts(e: &mut Core, ctors: &HashMap<String, (usize, usize)>) {
+    match e {
+        Core::Let(_, _, v, b) => {
+            fold_trivial_factory_consts(v, ctors);
+            fold_trivial_factory_consts(b, ctors);
+        }
+        Core::Join { body, rest, .. } => {
+            fold_trivial_factory_consts(body, ctors);
+            fold_trivial_factory_consts(rest, ctors);
+        }
+        Core::App(h, args) => {
+            fold_trivial_factory_consts(h, ctors);
+            for a in args.iter_mut() {
+                fold_trivial_factory_consts(a, ctors);
+            }
+            if args.len() == 2 {
+                if let (Core::Prim(PrimOp::Cmp { ty, op }), Core::Int(a), Core::Int(b)) =
+                    (&**h, &args[0], &args[1])
+                {
+                    if matches!(ty, Scalar::I64 | Scalar::I32 | Scalar::I16 | Scalar::I8 | Scalar::U64 | Scalar::U32 | Scalar::U16 | Scalar::U8) {
+                        let res = match op {
+                            CmpOp::Eq => a == b,
+                            CmpOp::Ne => a != b,
+                            CmpOp::Lt => a < b,
+                            CmpOp::Le => a <= b,
+                            CmpOp::Gt => a > b,
+                            CmpOp::Ge => a >= b,
+                        };
+                        *e = Core::Bool(res);
+                    }
+                } else if let (Core::Prim(op), Core::Bool(a), Core::Bool(b)) =
+                    (&**h, &args[0], &args[1])
+                {
+                    let res = match op {
+                        PrimOp::AndBool => Some(*a && *b),
+                        PrimOp::OrBool => Some(*a || *b),
+                        PrimOp::EqBool => Some(*a == *b),
+                        PrimOp::NeBool => Some(*a != *b),
+                        _ => None,
+                    };
+                    if let Some(val) = res {
+                        *e = Core::Bool(val);
+                    }
+                }
+            } else if args.len() == 1 {
+                if let (Core::Prim(PrimOp::NotBool), Core::Bool(a)) = (&**h, &args[0]) {
+                    *e = Core::Bool(!*a);
+                }
+            }
+        }
+        Core::If(c, t, f) => {
+            fold_trivial_factory_consts(c, ctors);
+            fold_trivial_factory_consts(&mut t.body, ctors);
+            fold_trivial_factory_consts(&mut f.body, ctors);
+            match &**c {
+                Core::Bool(true) => {
+                    let chosen = *std::mem::replace(&mut t.body, Box::new(Core::Unit));
+                    *e = chosen;
+                }
+                Core::Bool(false) => {
+                    let chosen = *std::mem::replace(&mut f.body, Box::new(Core::Unit));
+                    *e = chosen;
+                }
+                _ => {}
+            }
+        }
+        Core::Case { scrut, alts } => {
+            fold_trivial_factory_consts(scrut, ctors);
+            for a in alts.iter_mut() {
+                fold_trivial_factory_consts(&mut a.body, ctors);
+            }
+            if let Core::Ctor(cname, _) = &**scrut {
+                if let Some(&(ctag, 0)) = ctors.get(&cname.0) {
+                    let mut chosen: Option<Core> = None;
+                    for a in alts.iter_mut() {
+                        match &a.pat {
+                            CPat::Con { tag, fields, .. } if *tag == ctag && fields.is_empty() => {
+                                chosen = Some(std::mem::replace(&mut a.body, Core::Unit));
+                                break;
+                            }
+                            CPat::Wild => {
+                                chosen = Some(std::mem::replace(&mut a.body, Core::Unit));
+                                break;
+                            }
+                            _ => {}
+                        }
+                    }
+                    if let Some(body) = chosen {
+                        *e = body;
+                    }
+                }
+            }
+        }
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } | Core::Jump { args: env, .. } => {
+            for a in env {
+                fold_trivial_factory_consts(a, ctors);
+            }
+        }
+        _ => {}
+    }
+}
+
+struct FactorySite {
+    ptr: usize,
+    callee: String,
+    sigs: Vec<String>,
+    const_args: Vec<Option<Core>>,
+}
+
+fn collect_factory_sites(
+    caller: &str,
+    e: &Core,
+    analyzer: &Analyzer,
+    eligible: &HashSet<String>,
+    out: &mut Vec<FactorySite>,
+) {
+    match e {
+        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+            for h in holes {
+                collect_factory_sites(caller, h, analyzer, eligible, out);
+            }
+        }
+        Core::App(head, args) => {
+            if let Core::Global(callee, classes) = &**head {
+                if classes.is_empty() && callee.0 != caller && eligible.contains(&callee.0) {
+                    if let Some(info) = analyzer.fns.get(&callee.0) {
+                        if args.len() == info.arity {
+                            let mut sigs = Vec::with_capacity(args.len());
+                            let mut const_args = Vec::with_capacity(args.len());
+                            let mut any_useful = false;
+                            for a in args {
+                                match a {
+                                    Core::Int(n) => {
+                                        sigs.push(format!("I:{n}"));
+                                        const_args.push(Some(Core::Int(*n)));
+                                        any_useful = true;
+                                    }
+                                    Core::Bool(b) => {
+                                        sigs.push(format!("B:{b}"));
+                                        const_args.push(Some(Core::Bool(*b)));
+                                        any_useful = true;
+                                    }
+                                    Core::Ctor(c, cs) if cs.is_empty() => {
+                                        sigs.push(format!("K:{}", c.0));
+                                        const_args.push(Some(Core::Ctor(c.clone(), vec![])));
+                                        any_useful = true;
+                                    }
+                                    _ => {
+                                        let v = analyzer.eval_readonly(caller, a);
+                                        let s = abs_sig(analyzer, &v, MAX_SIG_DEPTH);
+                                        if sig_is_useful(&s) {
+                                            sigs.push(s);
+                                            any_useful = true;
+                                        } else {
+                                            sigs.push("*".to_string());
+                                        }
+                                        const_args.push(None);
+                                    }
+                                }
+                            }
+                            if any_useful {
+                                out.push(FactorySite {
+                                    ptr: e as *const Core as usize,
+                                    callee: callee.0.clone(),
+                                    sigs,
+                                    const_args,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            collect_factory_sites(caller, head, analyzer, eligible, out);
+            for a in args {
+                collect_factory_sites(caller, a, analyzer, eligible, out);
+            }
+        }
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } | Core::Jump { args: env, .. } => {
+            for a in env {
+                collect_factory_sites(caller, a, analyzer, eligible, out);
+            }
+        }
+        Core::Let(_, _, v, b) => {
+            collect_factory_sites(caller, v, analyzer, eligible, out);
+            collect_factory_sites(caller, b, analyzer, eligible, out);
+        }
+        Core::Join { body, rest, .. } => {
+            collect_factory_sites(caller, body, analyzer, eligible, out);
+            collect_factory_sites(caller, rest, analyzer, eligible, out);
+        }
+        Core::If(c, t, f) => {
+            collect_factory_sites(caller, c, analyzer, eligible, out);
+            collect_factory_sites(caller, &t.body, analyzer, eligible, out);
+            collect_factory_sites(caller, &f.body, analyzer, eligible, out);
+        }
+        Core::Case { scrut, alts } => {
+            collect_factory_sites(caller, scrut, analyzer, eligible, out);
+            for a in alts {
+                collect_factory_sites(caller, &a.body, analyzer, eligible, out);
+            }
+        }
+        Core::DictProj(d, ..)
+        | Core::Proj(d, _)
+        | Core::ClosureIs { closure: d, .. }
+        | Core::ClosureEnv { closure: d, .. }
+        | Core::Demand(d, _)
+        | Core::BoxGet(d, _)
+        | Core::BoxClear(d, _)
+        | Core::LazyInit(_, d)
+        | Core::BoxInit(_, d, _)
+        | Core::RefSet(_, d, _)
+        | Core::Dup(_, _, d)
+        | Core::Drop(_, _, d)
+        | Core::Release { body: d, .. } => collect_factory_sites(caller, d, analyzer, eligible, out),
+        _ => {}
+    }
+}
+
+fn factory_specialize(program: &mut Program, analyzer: &Analyzer) -> usize {
+    let mut fn_idx: HashMap<String, usize> = HashMap::new();
+    let mut existing_names: HashSet<String> = HashSet::new();
+    let mut referrers: HashMap<String, HashSet<String>> = HashMap::new();
+    let mut refs_by_fn: HashMap<String, HashSet<String>> = HashMap::new();
+    for (idx, f) in program.fns.iter().enumerate() {
+        existing_names.insert(f.id.0.clone());
+        fn_idx.insert(f.id.0.clone(), idx);
+        if f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body {
+            let mut refs = HashSet::new();
+            collect_global_and_lam_refs(&f.body, &mut refs);
+            for r in &refs {
+                referrers.entry(r.clone()).or_default().insert(f.id.0.clone());
+            }
+            refs_by_fn.insert(f.id.0.clone(), refs);
+        }
+    }
+
+    let main_id = program.main.as_ref().map(|m| m.0.as_str());
+    let mut eligible: HashSet<String> = HashSet::new();
+    for f in &program.fns {
+        let Some(info) = analyzer.fns.get(&f.id.0) else { continue };
+        let returns_lam = matches!(
+            analyzer.returns.get(&f.id.0).map(|v| &v.lams),
+            Some(LamSet::Finite(set)) if !set.is_empty()
+        );
+        let is_self_rec = referrers
+            .get(&f.id.0)
+            .is_some_and(|rs| rs.contains(&f.id.0));
+        if info.definable
+            && returns_lam
+            && !is_self_rec
+            && !f.params.is_empty()
+            && !analyzer.top_units.contains(&f.id.0)
+            && main_id != Some(f.id.0.as_str())
+            && !f.id.0.contains("$fac")
+            && !f.id.0.contains("$lss")
+            && !f.id.0.contains("$cont")
+            && !analyzer.escaped_lams.iter().any(|(fid, _)| fid == &f.id.0)
+            && core_node_count(&f.body, MAX_FACTORY_BODY_NODES) <= MAX_FACTORY_BODY_NODES
+        {
+            eligible.insert(f.id.0.clone());
+        }
+    }
+    if eligible.is_empty() {
+        return 0;
+    }
+
+    let mut raw_sites: Vec<FactorySite> = Vec::new();
+    for f in &program.fns {
+        if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
+            continue;
+        }
+        collect_factory_sites(&f.id.0, &f.body, analyzer, &eligible, &mut raw_sites);
+    }
+    if raw_sites.is_empty() {
+        return 0;
+    }
+
+    let mut distinct_by_fn: HashMap<String, HashSet<Vec<String>>> = HashMap::new();
+    for s in &raw_sites {
+        distinct_by_fn
+            .entry(s.callee.clone())
+            .or_default()
+            .insert(s.sigs.clone());
+    }
+
+    let mut per_fn_counts: HashMap<String, usize> = HashMap::new();
+    let mut sig_to_clone: HashMap<(String, Vec<String>), String> = HashMap::new();
+    let mut redirects: HashMap<usize, String> = HashMap::new();
+    struct FacSpec {
+        callee: String,
+        fac_name: String,
+        suffix_idx: usize,
+        const_args: Vec<Option<Core>>,
+    }
+    let mut fac_specs: Vec<FacSpec> = Vec::new();
+
+    for site in raw_sites {
+        if distinct_by_fn
+            .get(&site.callee)
+            .map_or(0, |s| s.len())
+            < 2
+        {
+            continue;
+        }
+        let key = (site.callee.clone(), site.sigs);
+        let fac_name = if let Some(existing) = sig_to_clone.get(&key) {
+            existing.clone()
+        } else {
+            if fac_specs.len() >= MAX_TOTAL_FACTORY_CLONES {
+                continue;
+            }
+            let cnt = per_fn_counts.get(&site.callee).copied().unwrap_or(0);
+            if cnt >= MAX_FACTORY_CLONES_PER_FN {
+                continue;
+            }
+            let mut k = cnt;
+            let name = loop {
+                let cand = format!("{}$fac{k}", site.callee);
+                if existing_names.insert(cand.clone()) {
+                    break cand;
+                }
+                k += 1;
+            };
+            per_fn_counts.insert(site.callee.clone(), k + 1);
+            sig_to_clone.insert(key, name.clone());
+            fac_specs.push(FacSpec {
+                callee: site.callee,
+                fac_name: name.clone(),
+                suffix_idx: k,
+                const_args: site.const_args,
+            });
+            name
+        };
+        redirects.insert(site.ptr, fac_name);
+    }
+
+    if fac_specs.is_empty() {
+        return 0;
+    }
+
+    let mut private_lams_cache: HashMap<String, Vec<String>> = HashMap::new();
+    let mut new_fns: Vec<crate::core::FnDef> = Vec::new();
+    let cloned_fac_count = fac_specs.len();
+
+    for spec in fac_specs {
+        let priv_lams = private_lams_cache
+            .entry(spec.callee.clone())
+            .or_insert_with(|| {
+                let mut found = Vec::new();
+                if let Some(refs) = refs_by_fn.get(&spec.callee) {
+                    let mut sorted: Vec<&String> = refs.iter().collect();
+                    sorted.sort();
+                    for r in sorted {
+                        if r == &spec.callee
+                            || analyzer.top_units.contains(r.as_str())
+                            || main_id == Some(r.as_str())
+                            || !analyzer.fns.get(r.as_str()).is_some_and(|i| i.definable)
+                        {
+                            continue;
+                        }
+                        if let Some(rs) = referrers.get(r.as_str()) {
+                            let only_callee = rs.contains(&spec.callee)
+                                && rs.iter().all(|u| u == &spec.callee || u == r);
+                            if only_callee {
+                                found.push(r.clone());
+                            }
+                        }
+                    }
+                }
+                found
+            });
+
+        let mut lam_renames: HashMap<String, String> = HashMap::new();
+        for l_name in priv_lams.iter() {
+            let mut m = spec.suffix_idx;
+            let l_clone = loop {
+                let cand = format!("{l_name}$fac{m}");
+                if existing_names.insert(cand.clone()) {
+                    break cand;
+                }
+                m += 1;
+            };
+            lam_renames.insert(l_name.clone(), l_clone);
+        }
+
+        for (l_name, l_clone) in &lam_renames {
+            let mut ldef = program.fns[fn_idx[l_name]].clone();
+            ldef.id = GlobalId(l_clone.clone());
+            rewrite_global_and_lam_refs(&mut ldef.body, &lam_renames);
+            new_fns.push(ldef);
+        }
+
+        let mut fdef = program.fns[fn_idx[&spec.callee]].clone();
+        fdef.id = GlobalId(spec.fac_name);
+        let mut substs = HashMap::new();
+        for (j, opt_c) in spec.const_args.into_iter().enumerate() {
+            if let Some(c) = opt_c {
+                substs.insert(LocalId(j), c);
+            }
+        }
+        subst_const_params(&mut fdef.body, &substs);
+        fold_trivial_factory_consts(&mut fdef.body, &analyzer.ctors);
+        rewrite_global_and_lam_refs(&mut fdef.body, &lam_renames);
+        new_fns.push(fdef);
+    }
+
+    for f in &mut program.fns {
+        if f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body {
+            rewrite_poly_redirects(&mut f.body, &redirects);
+        }
+    }
+    program.fns.extend(new_fns);
+    cloned_fac_count
 }
 
 // =========================================================================

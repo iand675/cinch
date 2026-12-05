@@ -5880,20 +5880,50 @@ fn count_program_impl(
     } else {
         let sources: Vec<PathBuf> = opts.package_objects.iter().chain(&opts.lent_objects).cloned().collect();
         let imported = package_lent_modes(&sources)?;
+        let imported_non_escape = package_non_escape_modes(&sources)?;
         check_lent_imports(&opts.package_objects, &imported)?;
         let boundary = crate::rc::Boundary { modules, imported: &imported, closed: false };
         match attachment {
             Some((origins, source_header, attachment)) => {
-                let program = crate::rc::insert_open_with_projection(
+                let mut program = crate::rc::insert_open_with_projection(
                     program, profile, &boundary, origins.projection_mut())?;
+                program.imported_non_escape = imported_non_escape;
                 attachment.after_count(CountedProgramView {
                     program: &program, profile, origins, boundary: Some(&boundary), source_header, emit_modules: &opts.emit_modules,
                 })?;
                 Ok(program)
             }
-            None => crate::rc::insert_open(program, profile, &boundary),
+            None => {
+                let mut program = crate::rc::insert_open(program, profile, &boundary)?;
+                program.imported_non_escape = imported_non_escape;
+                Ok(program)
+            }
         }
     }
+}
+
+/// Optional per-unit non-escape parameter summaries published by package objects
+/// (`"non_escape": [bool, ...]`). Missing summaries default to absent so older/
+/// pinned prebuilt base `.cpk` artifacts remain readable without lockfile churn.
+fn package_non_escape_modes(objects: &[PathBuf]) -> Result<std::collections::BTreeMap<String, Vec<bool>>> {
+    let mut out = std::collections::BTreeMap::new();
+    for object in objects {
+        let abi = read_package_execution(object)?;
+        for unit in abi.get("units").and_then(serde_json::Value::as_array).into_iter().flatten() {
+            let (Some(symbol), Some(non_esc)) = (
+                unit.get("symbol").and_then(serde_json::Value::as_str),
+                unit.get("non_escape").and_then(serde_json::Value::as_array),
+            ) else {
+                continue;
+            };
+            let modes: Option<Vec<bool>> = non_esc.iter().map(serde_json::Value::as_bool).collect();
+            let Some(modes) = modes else {
+                return Err(Error::plain(format!("{}: malformed non_escape modes for {symbol}", object.display())));
+            };
+            out.insert(symbol.to_string(), modes);
+        }
+    }
+    Ok(out)
 }
 
 /// The lent conventions the package objects publish: each unit row with a

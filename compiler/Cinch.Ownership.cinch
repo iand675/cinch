@@ -39,9 +39,33 @@ module Cinch.Ownership where
   record ImportedBorrows where
     imported-fns :: HashMap String (List Bool)
     imported-methods :: HashMap String (List Bool)
+    imported-non-escape :: HashMap String (List Bool)
 
   empty-imported-borrows :: ImportedBorrows
-  empty-imported-borrows = ImportedBorrows hash-map-empty hash-map-empty
+  empty-imported-borrows = ImportedBorrows hash-map-empty hash-map-empty hash-map-empty
+
+  any-true-flag :: List Bool -> Bool
+  any-true-flag xs = case xs of
+    [] -> False
+    b : rest -> b || any-true-flag rest
+
+  split-non-escape-with-lent :: List Bool -> Option (List Bool) -> Nat -> (List Bool, List Bool)
+  split-non-escape-with-lent ne lent-opt idx = case ne of
+    [] -> ([], [])
+    flag : rest ->
+      let lflag = case lent-opt of Some lm -> nth-bool lm idx; None -> False in
+      case split-non-escape-with-lent rest lent-opt (idx + 1) of
+        (bm, cm) -> ((flag && lflag) : bm, (flag && not lflag) : cm)
+
+  imported-frame-masks :: String -> Nat -> ImportedBorrows -> (Option (List Bool), Option (List Bool))
+  imported-frame-masks name n-args imported =
+    case lookup-exact-mask name n-args (imported.imported-non-escape) of
+      None -> (None, None)
+      Some ne ->
+        let lent-opt = lookup-exact-mask name n-args (imported.imported-fns) in
+        case split-non-escape-with-lent ne lent-opt 0 of
+          (bm, cm) ->
+            (if any-true-flag bm then Some bm else None, if any-true-flag cm then Some cm else None)
 
   drop-bools :: Nat -> List Bool -> List Bool
   drop-bools n xs =
@@ -735,12 +759,13 @@ module Cinch.Ownership where
         if is-readonly-builtin-name name then
           escape-readonly-args pids singles borrows consumed imported args escaped
         else
+          let (imp-b, imp-c) = imported-frame-masks name n-args imported in
           let bmask = if in-case-scrut then None else (case hash-map-lookup name borrows of
                 Some bm | list-length bm == n-args -> Some bm
-                other -> None) in
+                other -> imp-b) in
           let cmask = (case hash-map-lookup name consumed of
                 Some cm | list-length cm == n-args -> Some cm
-                other -> None) in
+                other -> imp-c) in
           (case (bmask, cmask) of
             (None, None) -> escape-list pids singles borrows consumed imported False args escaped
             other -> escape-call-args pids singles borrows consumed imported args bmask cmask escaped)
@@ -977,12 +1002,13 @@ module Cinch.Ownership where
         else if is-readonly-builtin-name name then
           frame-use-readonly-args needle borrows consumed imported args
         else
+          let (imp-b, imp-c) = imported-frame-masks name n-args imported in
           let bmask = if in-case-scrut then None else (case hash-map-lookup name borrows of
                 Some bm | list-length bm == n-args -> Some bm
-                other -> None) in
+                other -> imp-b) in
           let cmask = (case hash-map-lookup name consumed of
                 Some cm | list-length cm == n-args -> Some cm
-                other -> None) in
+                other -> imp-c) in
           frame-use-call-args needle borrows consumed imported args bmask cmask 0
       CQualifiedUse sp ty name role actuals evidence | not (same-str role "foreign") && not (same-str role "constructor") ->
         if in-tail && terms-use-id needle args then 0

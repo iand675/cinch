@@ -1875,6 +1875,7 @@ impl Registry {
                 ));
             }
         }
+        let non_escape = crate::stack::compute_non_escape_summaries(p);
         let mut units = Vec::new();
         for name in names {
             let params = self.unit_params.get(name).ok_or_else(|| {
@@ -1910,6 +1911,11 @@ impl Registry {
                     row.push(("lent", J::Arr(modes.iter().map(|b| J::from(*b)).collect())));
                     row.push(("lent_entry", tail_worker(name).into()));
                     row.push(("lent_width", (width as u64).into()));
+                }
+            }
+            if let Some(ne) = non_escape.get(name.as_str()) {
+                if ne.len() == params.len() && ne.iter().any(|&b| b) {
+                    row.push(("non_escape", J::Arr(ne.iter().map(|b| J::from(*b)).collect())));
                 }
             }
             units.push(J::Obj(row.into_iter().map(|(k, v)| (k.to_string(), v)).collect()));
