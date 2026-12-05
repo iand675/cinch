@@ -1372,6 +1372,37 @@ module Cinch.RuntimeIr where
       Some d -> is-immortal-enum-data d
       None -> False)
     other -> False
+
+  all-raw-fields :: RuntimeContext -> List UType -> Bool
+  all-raw-fields context fields = case fields of
+    [] -> True
+    fty : rest -> (case word-class context fty of Some 0 -> True; other -> False) && all-raw-fields context rest
+
+  all-leaf-ctors :: RuntimeContext -> List CoreConstructor -> Bool
+  all-leaf-ctors context ctors = case ctors of
+    [] -> True
+    c : rest ->
+      (case scheme-params (c.constructor-scheme) of [] -> True; other -> False)
+      && all-raw-fields context (core-constructor-fields c)
+      && all-leaf-ctors context rest
+
+  -- | True for types whose heap blocks never own counted children (`Nat`, `Int`,
+  -- and monomorphic `UniformData` ADTs whose constructors only hold raw fields),
+  -- allowing `rc == 1` drops to call `@cinch_free` directly instead of
+  -- `@cinch_drop_slow` + `Scan::of`.
+  is-leaf-drop-type :: RuntimeContext -> UType -> Bool
+  is-leaf-drop-type context ty =
+    let b = base ty in
+    if named b "Nat" || named b "Int" then True
+    else case b of
+      UCon name kind -> (case data-declaration name (context.info) of
+        Some d -> (case core-data-layout d of
+          UniformData -> (case core-data-constructors d of
+            [] -> False
+            ctors -> all-leaf-ctors context ctors)
+          other -> False)
+        None -> False)
+      other -> False
   -- One count operation as a line, or nothing under an emission that does
   -- not reclaim. Every direct call site goes through here, so the switch
   -- reaches the array, platform, builtin, stub and memo paths as well as
@@ -1490,19 +1521,31 @@ module Cinch.RuntimeIr where
   count-line duplicate value w = count-line-class None duplicate False value w
   count-line-local :: Bool -> String -> Writer -> Writer
   count-line-local duplicate value w = count-line-class None duplicate True value w
+  count-line-leaf :: Option Nat -> Bool -> String -> Writer -> Writer
+  count-line-leaf class local value writer =
+    let reclaim = (writer-program writer).reclaim in
+    let counted = runtime-source-count False local reclaim class value writer in
+    if not reclaim then counted
+    else insn3 counted (if local then "  call void @cinch.typed.rc.drop.leaf.local(i64 " else "  call void @cinch.typed.rc.drop.leaf(i64 ") value ")"
   count-op :: Bool -> UType -> String -> Writer -> Writer
   count-op duplicate ty value w = case word-class (w.context) ty of
     Some 0 -> runtime-source-count duplicate False False (runtime-source-class 0 w) value w
     Some 3 -> runtime-source-count duplicate False False (runtime-source-class 3 w) value w
     Some code | is-val-class code -> runtime-source-count duplicate False False (runtime-source-class code w) value w
-    Some code -> if immortal-word value || is-immortal-enum-type (w.context) ty then runtime-source-count duplicate False False (runtime-source-class code w) value w else count-line-class (runtime-source-class code w) duplicate False value w
+    Some code ->
+      if immortal-word value || is-immortal-enum-type (w.context) ty then runtime-source-count duplicate False False (runtime-source-class code w) value w
+      else if not duplicate && is-leaf-drop-type (w.context) ty then count-line-leaf (runtime-source-class code w) False value w
+      else count-line-class (runtime-source-class code w) duplicate False value w
     None -> refuse w (Span 0 0 1 1) "reference operation needs a checked runtime representation"
   count-op-local :: Bool -> UType -> String -> Writer -> Writer
   count-op-local duplicate ty value w = case word-class (w.context) ty of
     Some 0 -> runtime-source-count duplicate True False (runtime-source-class 0 w) value w
     Some 3 -> runtime-source-count duplicate True False (runtime-source-class 3 w) value w
     Some code | is-val-class code -> runtime-source-count duplicate True False (runtime-source-class code w) value w
-    Some code -> if immortal-word value || is-immortal-enum-type (w.context) ty then runtime-source-count duplicate True False (runtime-source-class code w) value w else count-line-class (runtime-source-class code w) duplicate True value w
+    Some code ->
+      if immortal-word value || is-immortal-enum-type (w.context) ty then runtime-source-count duplicate True False (runtime-source-class code w) value w
+      else if not duplicate && is-leaf-drop-type (w.context) ty then count-line-leaf (runtime-source-class code w) True value w
+      else count-line-class (runtime-source-class code w) duplicate True value w
     None -> refuse w (Span 0 0 1 1) "reference operation needs a checked runtime representation"
   drop-locals :: List Local -> Writer -> Writer
   drop-locals locals w = case locals of
@@ -15006,7 +15049,7 @@ module Cinch.RuntimeIr where
           (matched, bindings, rebuilt) ->
             let owned = if drop-scrut then (Discard ty value) : roots else roots in
             let done = tail-result definitions (bindings <> locals) owned context matched missed rebuilt in
-            if row-guarded body then line (line-label done missed) "  unreachable" else done
+            line (line-label done missed) "  unreachable"
 
   tail-emit-tag-group-rows :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> String -> String -> List (CorePattern, CoreTerm) -> Writer
   tail-emit-tag-group-rows definitions locals roots context w ty value drop-scrut tag-reg fallback items = case items of
@@ -16084,7 +16127,26 @@ module Cinch.RuntimeIr where
       "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %gt1 = icmp sgt i64 %top, 536870912\n  %plain = and i1 %gt1, %nf\n",
       "  br i1 %plain, label %dec, label %other\ndec:\n  %h1 = sub i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
       "other:\n  switch i64 %top, label %done [\n    i64 536870912, label %slow\n    i64 9223372036317904896, label %frame\n  ]\n",
-      "slow:\n  call void @cinch_drop_slow(i64 %u)\n  br label %done\nframe:\n  call void @cinch_frame_release(i64 %u)\n  br label %done\ndone:\n  ret void\n}\n"]
+      "slow:\n  call void @cinch_drop_slow(i64 %u)\n  br label %done\nframe:\n  call void @cinch_frame_release(i64 %u)\n  br label %done\ndone:\n  ret void\n}\n",
+      "define internal void @cinch.typed.rc.drop.leaf(i64 %w) alwaysinline", function-open wasm32, "\nentry:\n",
+      "  %u = and i64 %w, -7\n  %lo = and i64 %w, 1\n  %null = icmp eq i64 %u, 0\n  %imm = icmp ne i64 %lo, 0\n  %skip = or i1 %null, %imm\n  br i1 %skip, label %done, label %block\nblock:\n",
+      "  %p = inttoptr i64 %u to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
+      "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %gt1 = icmp sgt i64 %top, 536870912\n  %plain = and i1 %gt1, %nf\n",
+      "  br i1 %plain, label %dec, label %other\ndec:\n  %h1 = sub i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
+      "other:\n  switch i64 %top, label %", if concurrent then "mt" else "done", " [\n    i64 0, label %done\n    i64 536870912, label %slow\n    i64 9223372036317904896, label %frame\n    i64 9223372035781033984, label %done\n  ]\n",
+      "slow:\n  call void @cinch_free(i64 %u)\n  br label %done\nframe:\n  call void @cinch_frame_release(i64 %u)\n  br label %done\n",
+      if concurrent && not wasm32 then
+        "mt:\n  %mt_old = atomicrmw add ptr %hp, i64 1 release, align 8\n  %mt_top = shl i64 %mt_old, 29\n  %mt_last = icmp eq i64 %mt_top, -536870912\n  br i1 %mt_last, label %mt_rel, label %done\nmt_rel:\n  fence acquire\n  %mt_hi = and i64 %mt_old, -34359738368\n  %mt_fresh = or i64 %mt_hi, 1\n  store i64 %mt_fresh, ptr %hp, align 8, !tbaa !10\n  br label %slow\n"
+      else if concurrent then "mt:\n  call void @cinch_drop_mt(i64 %u)\n  br label %done\n"
+      else "",
+      "done:\n  ret void\n}\n",
+      "define internal void @cinch.typed.rc.drop.leaf.local(i64 %w) alwaysinline", function-open wasm32, "\nentry:\n",
+      "  %u = and i64 %w, -7\n  %lo = and i64 %w, 1\n  %null = icmp eq i64 %u, 0\n  %imm = icmp ne i64 %lo, 0\n  %skip = or i1 %null, %imm\n  br i1 %skip, label %done, label %block\nblock:\n",
+      "  %p = inttoptr i64 %u to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n  %h = load i64, ptr %hp, align 8, !tbaa !10\n",
+      "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %gt1 = icmp sgt i64 %top, 536870912\n  %plain = and i1 %gt1, %nf\n",
+      "  br i1 %plain, label %dec, label %other\ndec:\n  %h1 = sub i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
+      "other:\n  switch i64 %top, label %done [\n    i64 536870912, label %slow\n    i64 9223372036317904896, label %frame\n  ]\n",
+      "slow:\n  call void @cinch_free(i64 %u)\n  br label %done\nframe:\n  call void @cinch_frame_release(i64 %u)\n  br label %done\ndone:\n  ret void\n}\n"]
   -- The reference count debugging build (TargetProfile::rc_debug in
   -- seed/src/core.rs): all helpers call the runtime's out-of-line
   -- cinch_dup and cinch_drop, so CINCH_RC_DEBUG=1 checks every count
@@ -16095,7 +16157,9 @@ module Cinch.RuntimeIr where
     "define internal void @cinch.typed.rc.dup(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_dup(i64 %w)\n  ret void\n}\n",
     "define internal void @cinch.typed.rc.drop(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_drop(i64 %w)\n  ret void\n}\n",
     "define internal void @cinch.typed.rc.dup.local(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_dup(i64 %w)\n  ret void\n}\n",
-    "define internal void @cinch.typed.rc.drop.local(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_drop(i64 %w)\n  ret void\n}\n"]
+    "define internal void @cinch.typed.rc.drop.local(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_drop(i64 %w)\n  ret void\n}\n",
+    "define internal void @cinch.typed.rc.drop.leaf(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_drop(i64 %w)\n  ret void\n}\n",
+    "define internal void @cinch.typed.rc.drop.leaf.local(i64 %w)", function-open wasm32, "\nentry:\n  call void @cinch_drop(i64 %w)\n  ret void\n}\n"]
 
   view-force-helper :: Bool -> Bool -> Bool -> String
   view-force-helper wasm32 reclaim debug = cat [

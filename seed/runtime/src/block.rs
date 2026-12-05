@@ -257,6 +257,18 @@ pub unsafe fn allocate_ctor(size: usize, field: u32, zeroed: bool) -> *mut u8 {
 pub unsafe fn allocate_ctor_fixed<const PAYLOAD: usize>(field: u32) -> *mut u8 {
     let hdr = header(RC_FRESH, KIND_CTOR, field);
     let total = PAYLOAD + HEADER_BYTES;
+    if crate::heap::fast_alloc_enabled() {
+        if let Some(base) = unsafe { crate::heap::alloc_block_fast_small(total) } {
+            let p = unsafe { base.add(HEADER_BYTES) };
+            unsafe { write_header(p, hdr) };
+            return p;
+        }
+    }
+    unsafe { allocate_ctor_fixed_slow::<PAYLOAD>(field, hdr, total) }
+}
+
+#[inline(never)]
+unsafe fn allocate_ctor_fixed_slow<const PAYLOAD: usize>(field: u32, hdr: u64, total: usize) -> *mut u8 {
     if let Some(p) = unsafe { crate::arena::serve(total, HEADER_BYTES) } {
         unsafe { write_header(p, crate::arena::arena_header(KIND_CTOR, field)) };
         crate::alloc_kinds::note_arena(KIND_CTOR, total);

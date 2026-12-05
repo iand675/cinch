@@ -3238,6 +3238,52 @@ module Cinch.PartialEval where
         other -> None
     else None
 
+  pe-case-arm-folds :: PeTables -> CoreTerm -> CoreTerm -> Bool
+  pe-case-arm-folds tables arm alts = case pe-match-alts tables arm alts of
+    Some _ -> True
+    None -> False
+
+  pe-alts-count :: CoreTerm -> Nat
+  pe-alts-count alts = case alts of
+    CAlternative _ _ _ rest -> 1 + pe-alts-count rest
+    other -> 0
+
+  pe-inner-alts-fold :: PeTables -> CoreTerm -> CoreTerm -> Bool
+  pe-inner-alts-fold tables ialts outer-alts = case ialts of
+    CAlternative _ _ body rest -> pe-case-arm-folds tables body outer-alts || pe-inner-alts-fold tables rest outer-alts
+    other -> False
+
+  pe-push-case-into-alts :: Span -> UType -> CoreTerm -> CoreTerm -> CoreTerm
+  pe-push-case-into-alts sp ty outer-alts ialts = case ialts of
+    CAlternative asp pat body rest ->
+      CAlternative asp pat (CCase sp ty body outer-alts) (pe-push-case-into-alts sp ty outer-alts rest)
+    other -> ialts
+
+  pe-case-after-scrut :: PeTables -> PeEnv -> Nat -> Span -> UType -> CoreTerm -> CoreTerm -> CoreTerm
+  pe-case-after-scrut tables env fuel sp ty s alts =
+    let coc = (case s of
+          CIf isp ity ic it ie ->
+            if not (pe-has-usage-arrow ity) && not (pe-has-usage-arrow ty) && pe-term-nodes alts <= 24 && (pe-case-arm-folds tables it alts || pe-case-arm-folds tables ie alts) then
+              Some (CIf isp ty ic (CCase sp ty it alts) (CCase sp ty ie alts))
+            else None
+          CCase isp ity iscrut ialts ->
+            if not (pe-has-usage-arrow ity) && not (pe-has-usage-arrow ty) && pe-alts-count ialts <= 4 && pe-term-nodes alts <= 24 && pe-inner-alts-fold tables ialts alts then
+              Some (CCase isp ty iscrut (pe-push-case-into-alts sp ty alts ialts))
+            else None
+          other -> None) in
+    case coc of
+      Some pushed -> pe-term tables env fuel pushed
+      None ->
+        let resolved = pe-env-resolve 8 (env.vals) s in
+        (case pe-match-alts tables resolved alts of
+          Some (binds, chosen) ->
+            pe-term tables env fuel (pe-wrap-lets sp binds chosen)
+          None ->
+            let scrut-id = case resolved of
+                  CLocal _ sty sid _ [] | not (pe-has-usage-arrow sty) -> Some sid
+                  other2 -> None in
+            CCase sp ty s (pe-alts tables env fuel scrut-id alts))
+
   pe-term :: PeTables -> PeEnv -> Nat -> CoreTerm -> CoreTerm
   pe-term tables env fuel term =
     if fuel == 0 then term
@@ -3279,16 +3325,7 @@ module Cinch.PartialEval where
         (case s of
           CLet lsp lty lid lname lsc lrhs lbody | not (pe-has-usage-arrow lty) && not (term-uses-id lid alts) ->
             pe-term tables env (fuel - 1) (CLet lsp ty lid lname lsc lrhs (CCase sp ty lbody alts))
-          other ->
-            let resolved = pe-env-resolve 8 (env.vals) s in
-            (case pe-match-alts tables resolved alts of
-              Some (binds, chosen) ->
-                pe-term tables env (fuel - 1) (pe-wrap-lets sp binds chosen)
-              None ->
-                let scrut-id = case resolved of
-                      CLocal _ sty sid _ [] | not (pe-has-usage-arrow sty) -> Some sid
-                      other2 -> None in
-                CCase sp ty s (pe-alts tables env (fuel - 1) scrut-id alts)))
+          other -> pe-case-after-scrut tables env (fuel - 1) sp ty s alts)
       CLet sp ty id name sc rhs body ->
         let r0 = pe-term tables env (fuel - 1) rhs in
         let is-mono = (case (scheme-params sc, scheme-requirements sc) of ([], []) -> True; other -> False) in

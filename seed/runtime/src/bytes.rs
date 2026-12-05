@@ -125,16 +125,27 @@ impl Bytes {
         self.data
     }
 
+    /// Construct a `Bytes` header pointing at an inline or external buffer.
+    ///
+    /// # Safety
+    ///
+    /// `data` must be valid for `len` bytes for the lifetime of the `Bytes`
+    /// block (or dangling when `len == 0`).
+    #[inline(always)]
+    pub(crate) const unsafe fn from_raw_parts(len: i64, data: *mut u8) -> Self {
+        Bytes { len, data }
+    }
+
     /// Free an owned region (a heap buffer's data, never a read-only
-    /// constant one). [`From<Vec<u8>>`] is the only constructor of an owned
-    /// region, so a non-empty one is exactly a boxed slice of `len` bytes.
+    /// constant one or an inline single-allocation `KIND_BYTES` buffer).
     ///
     /// # Safety
     ///
     /// `self` owns its region (its block kind is `KIND_BYTES`) and is not
     /// used again.
     pub(crate) unsafe fn release(&mut self) {
-        if self.len > 0 {
+        let inline_ptr = unsafe { (self as *mut Bytes as *mut u8).add(std::mem::size_of::<Bytes>()) };
+        if self.len > 0 && self.data != inline_ptr {
             let region = std::ptr::slice_from_raw_parts_mut(self.data, self.len as usize);
             drop(unsafe { Box::from_raw(region) });
         }

@@ -139,6 +139,43 @@ pub(crate) fn box_bytes(v: crate::bytes::Bytes) -> i64 {
     boxed(crate::block::KIND_BYTES, crate::block::RC_FRESH, v)
 }
 
+/// Allocate a `KIND_BYTES` block with `len` bytes stored inline immediately
+/// after the `{ len, data }` `Bytes` header (16 bytes), in a single runtime
+/// block allocation (ABI 10 compatible; small buffers `<= 232 B` fit in
+/// `small::Heap` with zero secondary `Box<[u8]>` allocation or free).
+pub(crate) fn box_bytes_inline(len: usize, zeroed: bool) -> i64 {
+    let payload = match std::mem::size_of::<crate::bytes::Bytes>().checked_add(len) {
+        Some(n) => n,
+        None => crate::heap::request_too_large(len),
+    };
+    let p = unsafe {
+        crate::block::allocate(payload, crate::block::KIND_BYTES, crate::block::RC_FRESH, zeroed)
+    };
+    let data = if len == 0 {
+        std::ptr::NonNull::<u8>::dangling().as_ptr()
+    } else {
+        unsafe { p.add(std::mem::size_of::<crate::bytes::Bytes>()) }
+    };
+    unsafe {
+        p.cast::<crate::bytes::Bytes>()
+            .write(crate::bytes::Bytes::from_raw_parts(len as i64, data));
+    }
+    p as usize as i64
+}
+
+/// Allocate a single-block inline `KIND_BYTES` initialized with a copy of `slice`.
+pub(crate) fn box_bytes_copy_slice(slice: &[u8]) -> i64 {
+    let word = box_bytes_inline(slice.len(), false);
+    if !slice.is_empty() {
+        let p = word as usize as *mut u8;
+        unsafe {
+            let dst = p.add(std::mem::size_of::<crate::bytes::Bytes>());
+            std::ptr::copy_nonoverlapping(slice.as_ptr(), dst, slice.len());
+        }
+    }
+    word
+}
+
 /// Map a verified file extent as an owned read-only `Bytes` word.
 /// A negative error signals an unavailable mapping. The descriptor remains
 /// open at its original position so the compiler can read through it.
@@ -199,7 +236,7 @@ pub unsafe extern "C" fn cinch_package_text(owner: i64, offset: i64, length: i64
     {
         boxed(KIND_BYTES_VIEW, RC_FRESH, unsafe { crate::bytes::ByteView::new(span, owner) })
     } else {
-        box_bytes(span.to_vec().into())
+        box_bytes_copy_slice(span)
     };
     // Data.String.StrBuf is the sole constructor, with a counted Bytes field.
     let string = unsafe { crate::block::allocate_ctor(8, crate::block::shape_field(0, 1), false) };
@@ -1101,10 +1138,26 @@ pub unsafe extern "C" fn cinch_int_decimal_len(word: i64) -> usize {
 /// `Exhausted` exit, through the allocator.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_bytes_new(len: i64) -> i64 {
-    match crate::bytes::Bytes::new(len) {
-        Ok(b) => box_bytes(b),
-        Err(e) => raise(e),
+    if len < 0 {
+        raise(Error::OutOfBounds);
     }
+    let Ok(n) = usize::try_from(len) else {
+        raise(Error::OutOfBounds);
+    };
+    box_bytes_inline(n, true)
+}
+
+/// An uninitialized single-allocation `Bytes` block of `len` bytes for
+/// builders/concatenation that immediately overwrite all `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_bytes_new_uninit(len: i64) -> i64 {
+    if len < 0 {
+        raise(Error::OutOfBounds);
+    }
+    let Ok(n) = usize::try_from(len) else {
+        raise(Error::OutOfBounds);
+    };
+    box_bytes_inline(n, false)
 }
 
 /// Ensure a `Bytes` value is backed by a uniquely owned (`RC_FRESH`) mutable
@@ -1501,7 +1554,7 @@ pub unsafe extern "C" fn cinch_bytes_from_data(ptr: *const u8, len: i64) -> i64 
     } else {
         unsafe { std::slice::from_raw_parts(ptr, n) }
     };
-    box_bytes(crate::bytes::Bytes::from(slice.to_vec()))
+    box_bytes_copy_slice(slice)
 }
 
 // ------------------------------------------------------------ structured concurrency (P12)

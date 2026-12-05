@@ -15179,7 +15179,7 @@ impl Checker {
                 let mut rest_w = default_weight;
                 let scrut_bytes = self.fresh_local();
                 self.note_local_ty(scrut_bytes, &Ty::Bytes);
-                let wide_string_match = literals.len() >= 16;
+                let wide_string_match = literals.len() >= 3;
                 let string_ctor = self.string_ctor_id();
                 let mut strings = Vec::new();
                 for (i, (v, branch)) in literals.into_iter().enumerate().rev() {
@@ -15214,7 +15214,23 @@ impl Checker {
                 let dispatch = if wide_string_match {
                     let selected = self.fresh_local();
                     self.note_local_ty(selected, &Ty::Prim(Scalar::I64));
-                    compile_string_dispatch(ECore::Var(scrut_bytes), selected, strings, chain, default_weight, &string_ctor)
+                    let len_local = self.fresh_local();
+                    self.note_local_ty(len_local, &Ty::Prim(Scalar::I64));
+                    let mut alloc_u8_local = || {
+                        let id = self.fresh_local();
+                        self.note_local_ty(id, &Ty::Prim(Scalar::U8));
+                        id
+                    };
+                    compile_string_dispatch(
+                        ECore::Var(scrut_bytes),
+                        selected,
+                        len_local,
+                        &mut alloc_u8_local,
+                        strings,
+                        chain,
+                        default_weight,
+                        &string_ctor,
+                    )
                 } else {
                     chain
                 };
@@ -20478,6 +20494,8 @@ fn string_bytes_eq_cond(col_bytes: ECore, lit_bytes: ECore) -> ECore {
 fn compile_string_dispatch(
     value_bytes: ECore,
     selected: LocalId,
+    len_local: LocalId,
+    alloc_u8_local: &mut impl FnMut() -> LocalId,
     mut branches: Vec<SymbolBranch>,
     fallback: ECore,
     fallback_weight: Option<u32>,
@@ -20490,27 +20508,129 @@ fn compile_string_dispatch(
         )
     }
 
-    fn search(value_bytes: &ECore, branches: &[SymbolBranch], base: i64, ctor: &crate::core::GlobalId) -> ECore {
-        let middle = branches.len() / 2;
-        let literal = string_pattern_bytes(ctor, &branches[middle].name);
-        if branches.len() == 1 {
+    fn eq_scalar(ty: Scalar, left: ECore, right: i64) -> ECore {
+        app_spine(
+            ECore::Prim(PrimOp::Cmp { ty, op: CmpOp::Eq }),
+            vec![left, ECore::Int(right)],
+        )
+    }
+
+    fn linear_eq_chain(
+        value_bytes: &ECore,
+        items: &[(i64, &str)],
+        ctor: &crate::core::GlobalId,
+    ) -> ECore {
+        let mut acc = ECore::Int(-1);
+        for &(ord, name) in items.iter().rev() {
+            let literal = string_pattern_bytes(ctor, name);
             let equal = string_bytes_eq_cond(value_bytes.clone(), literal);
-            return ECore::If(
+            acc = ECore::If(
                 Box::new(equal),
-                CBranch::new(ECore::Int(base)),
-                CBranch::new(ECore::Int(-1)),
+                CBranch::new(ECore::Int(ord)),
+                CBranch::new(acc),
             );
         }
-        let order = app_spine(
-            ECore::Prim(PrimOp::Bytes(BytesOp::Compare)),
-            vec![value_bytes.clone(), literal],
+        acc
+    }
+
+    fn best_discriminating_pos(len: usize, items: &[(i64, &str)]) -> (usize, usize) {
+        let limit = len.min(32);
+        let mut best_pos = 0usize;
+        let mut best_distinct = 0usize;
+        for pos in 0..limit {
+            let mut seen = [false; 256];
+            let mut distinct = 0usize;
+            for &(_, s) in items {
+                let b = s.as_bytes()[pos] as usize;
+                if !seen[b] {
+                    seen[b] = true;
+                    distinct += 1;
+                }
+            }
+            if distinct > best_distinct {
+                best_distinct = distinct;
+                best_pos = pos;
+                if distinct == items.len() {
+                    break;
+                }
+            }
+        }
+        (best_pos, best_distinct)
+    }
+
+    fn dispatch_bucket(
+        value_bytes: &ECore,
+        len: usize,
+        items: &[(i64, &str)],
+        alloc_u8_local: &mut impl FnMut() -> LocalId,
+        ctor: &crate::core::GlobalId,
+    ) -> ECore {
+        if len == 0 {
+            return ECore::Int(items[0].0);
+        }
+        let (best_pos, best_distinct) = if len == 1 {
+            (0, items.len())
+        } else {
+            best_discriminating_pos(len, items)
+        };
+        if len == 1 || best_distinct >= 2 {
+            let mut by_byte: std::collections::BTreeMap<u8, Vec<(i64, &str)>> =
+                std::collections::BTreeMap::new();
+            for &(ord, name) in items {
+                by_byte.entry(name.as_bytes()[best_pos]).or_default().push((ord, name));
+            }
+            let byte_local = alloc_u8_local();
+            let load_byte = app_spine(
+                ECore::Prim(PrimOp::Bytes(BytesOp::GetU8At)),
+                vec![value_bytes.clone(), ECore::Int(best_pos as i64)],
+            );
+            let mut body = ECore::Int(-1);
+            for (b, sub) in by_byte.into_iter().rev() {
+                let arm = if len == 1 {
+                    ECore::Int(sub[0].0)
+                } else {
+                    linear_eq_chain(value_bytes, &sub, ctor)
+                };
+                body = ECore::If(
+                    Box::new(eq_scalar(Scalar::U8, ECore::Var(byte_local), i64::from(b))),
+                    CBranch::new(arm),
+                    CBranch::new(body),
+                );
+            }
+            ECore::Let(byte_local, Box::new(load_byte), Box::new(body))
+        } else {
+            linear_eq_chain(value_bytes, items, ctor)
+        }
+    }
+
+    fn search(
+        value_bytes: &ECore,
+        len_local: LocalId,
+        alloc_u8_local: &mut impl FnMut() -> LocalId,
+        branches: &[SymbolBranch],
+        ctor: &crate::core::GlobalId,
+    ) -> ECore {
+        // Two-level length + discriminating-byte dispatch (mirrors Stage 3's
+        // `string-switch-value` in Cinch.RuntimeIr.cinch).
+        let mut by_len: std::collections::BTreeMap<usize, Vec<(i64, &str)>> =
+            std::collections::BTreeMap::new();
+        for (i, b) in branches.iter().enumerate() {
+            by_len.entry(b.name.len()).or_default().push((i as i64, b.name.as_str()));
+        }
+        let load_len = app_spine(
+            ECore::Prim(PrimOp::Bytes(BytesOp::LenI64)),
+            vec![value_bytes.clone()],
         );
-        let (left, right) = branches.split_at(middle);
-        ECore::If(
-            Box::new(less(order, 0)),
-            CBranch::new(search(value_bytes, left, base, ctor)),
-            CBranch::new(search(value_bytes, right, base + middle as i64, ctor)),
-        )
+        let mut body = ECore::Int(-1);
+        for (len, items) in by_len.into_iter().rev() {
+            let arm = dispatch_bucket(value_bytes, len, &items, alloc_u8_local, ctor);
+            body = ECore::If(
+                Box::new(eq_scalar(Scalar::I64, ECore::Var(len_local), len as i64)),
+                CBranch::new(arm),
+                CBranch::new(body),
+            );
+        }
+        ECore::Let(len_local, Box::new(load_len), Box::new(body))
     }
 
     fn select(
@@ -20540,7 +20660,7 @@ fn compile_string_dispatch(
     }
 
     branches.sort_unstable_by(|left, right| left.name.as_bytes().cmp(right.name.as_bytes()));
-    let ordinal = search(&value_bytes, &branches, 0, string_ctor);
+    let ordinal = search(&value_bytes, len_local, alloc_u8_local, &branches, string_ctor);
     let (body, body_weight) = select(selected, 0, branches.len(), &mut branches.into_iter());
     let (fallback_weight, body_weight) = pair_weights(fallback_weight, body_weight);
     ECore::Let(

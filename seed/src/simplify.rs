@@ -3312,7 +3312,7 @@ fn pass(
             }
             *e = repl;
             Some(Rule::PrimFold)
-        } else if opts.case_of_case && case_of_case(e, classes, opts, fresh, t) {
+        } else if case_of_case(e, classes, opts, tables, fresh, t) {
             Some(Rule::CaseOfCase)
         } else if sink_partial_escape(e, tables, fresh) {
             Some(Rule::KnownConstructor)
@@ -4709,10 +4709,26 @@ fn rename_pat(pat: &mut CPat, fresh: &mut Fresh, renames: &mut Vec<(LocalId, Loc
 /// there makes the two reads of one value visible to each other), and when
 /// the inner scrutinee is not a local (a computed scrutinee would be
 /// evaluated again per copy).
+fn body_ends_in_known_ctor(mut e: &Core, tables: &Tables) -> bool {
+    while let Core::Let(_, _, _, body) = e {
+        e = body;
+    }
+    let mut head = e;
+    while let Core::App(f, _) = head {
+        head = f;
+    }
+    match head {
+        Core::Global(id, _) => tables.ctors.contains_key(id.0.as_str()),
+        Core::Bool(_) | Core::Int(_) | Core::Unit => true,
+        _ => false,
+    }
+}
+
 fn case_of_case(
     e: &mut Core,
     classes: &HashMap<LocalId, Class>,
     opts: &SimplifyOptions,
+    tables: &Tables,
     fresh: &mut Fresh,
     t: &mut Ticks,
 ) -> bool {
@@ -4755,6 +4771,22 @@ fn case_of_case(
     let s = *s;
     if inner_alts.is_empty() || outer_alts.is_empty() {
         return false;
+    }
+    // When `--case-of-case` is not explicitly forced, guard commuting so it
+    // only fires when at least one inner arm returns a statically known
+    // constructor/literal (immediately folding the outer `Case`) and outer
+    // alternatives are small enough to avoid code-size blowup.
+    if !opts.case_of_case {
+        if inner_alts.len() > 4 || outer_alts.len() > 4 {
+            return false;
+        }
+        if !inner_alts.iter().any(|a| body_ends_in_known_ctor(&a.body, tables)) {
+            return false;
+        }
+        let outer_nodes: usize = outer_alts.iter().map(|a| nodes(&a.body)).sum();
+        if outer_nodes > 24 {
+            return false;
+        }
     }
     if inner_alts.iter().any(|a| a.weight.is_some()) {
         return false;

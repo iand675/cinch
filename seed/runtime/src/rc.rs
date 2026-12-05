@@ -891,7 +891,7 @@ unsafe fn release_graph(
     let mut parent: *mut u8 = std::ptr::null_mut();
     // The slots of `cur` still to visit, or `None` on a fresh visit.
     let mut resume: Option<usize> = None;
-    loop {
+    'outer: loop {
         let scan = unsafe { Scan::of(cur, h) };
         let mut next = resume.take().unwrap_or_else(|| scan.words());
         let mut child: Option<(*mut u8, u64)> = None;
@@ -942,6 +942,17 @@ unsafe fn release_graph(
                 }
                 if !live_kind(block::kind(ch)) {
                     corrupt();
+                }
+                // Tail-free: when `cur` has no remaining counted fields below
+                // `at`, dispose `cur` immediately and descend into `c` without
+                // parking `cur` or writing `parent` (single forward pass on
+                // lists and right-leaning spines). Disabled under `RC_DEBUG`
+                // and when test-only disposal-order logging (`freed_by`) is active.
+                if !debug && !recording_disposal_order() && scan.counted_below(at).is_none() {
+                    unsafe { dispose(cur, h, debug, local) };
+                    cur = c;
+                    h = ch;
+                    continue 'outer;
                 }
                 // `c` dies and may have children: park `cur` (its cursor in
                 // its count field, its parent in the vacated slot) and descend.
@@ -1013,6 +1024,18 @@ thread_local! {
     /// The blocks this thread's releases freed, in order, while a test
     /// records them.
     static FREE_LOG: std::cell::RefCell<Option<Vec<usize>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+#[inline(always)]
+fn recording_disposal_order() -> bool {
+    FREE_LOG.with(|cell| cell.borrow().is_some())
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+const fn recording_disposal_order() -> bool {
+    false
 }
 
 /// The leak check at program exit: under `CINCH_LEAK_CHECK=1`, write

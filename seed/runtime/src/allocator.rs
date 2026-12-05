@@ -150,9 +150,12 @@ fn enter_scoped(alloc: *mut ScopedAllocator) -> *mut ScopedAllocator {
     match (prev.is_null(), alloc.is_null()) {
         (true, false) => {
             SCOPED_ACTIVE.fetch_add(1, Release);
+            crate::heap::inc_slow_alloc_hooks();
+            crate::heap::mark_slow_free_hooks();
         }
         (false, true) => {
             SCOPED_ACTIVE.fetch_sub(1, Release);
+            crate::heap::dec_slow_alloc_hooks();
         }
         _ => {}
     }
@@ -577,6 +580,7 @@ impl ScopedAllocator {
                     IN_CUSTOM_HOOK.with(|f| f.set(false));
                 }
                 CUSTOM_SCOPED_ACTIVE.fetch_sub(1, Release);
+                crate::heap::dec_slow_alloc_hooks();
             }
             AllocatorKind::Global => {}
         }
@@ -1374,6 +1378,8 @@ pub unsafe extern "C" fn cinch_alloc_with_custom(
     body_clo: i64,
 ) -> i64 {
     CUSTOM_SCOPED_ACTIVE.fetch_add(1, Release);
+    crate::heap::inc_slow_alloc_hooks();
+    crate::heap::mark_slow_free_hooks();
     let mut alloc = ScopedAllocator {
         prev: null_mut(),
         kind: AllocatorKind::Custom {

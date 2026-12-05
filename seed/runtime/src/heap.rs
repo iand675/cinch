@@ -447,6 +447,60 @@ const MODE_SYSTEM: u8 = 1;
 const MODE_CUSTOM: u8 = 2;
 
 static GLOBAL_ALLOC_MODE: AtomicU8 = AtomicU8::new(MODE_DEFAULT);
+/// Active optional allocation hooks (arena phase, scoped allocator, startup pool,
+/// non-default global allocator, alloc_kinds census, thread alloc counters).
+/// Zero in the common case so `allocate_ctor_fixed` executes a single check.
+static SLOW_ALLOC_HOOKS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// Sticky flag set once any custom/scoped/startup pool has been activated so
+/// `free_block` never skips pool ownership checks for blocks allocated before
+/// a pool deactivated, while staying zero on the default hot path.
+static SLOW_FREE_HOOKS: AtomicBool = AtomicBool::new(false);
+
+#[inline(always)]
+pub(crate) fn fast_alloc_enabled() -> bool {
+    SLOW_ALLOC_HOOKS.load(Relaxed) == 0
+}
+
+#[inline(always)]
+pub(crate) fn fast_free_enabled() -> bool {
+    !SLOW_FREE_HOOKS.load(Relaxed)
+}
+
+#[inline]
+pub(crate) fn inc_slow_alloc_hooks() {
+    SLOW_ALLOC_HOOKS.fetch_add(1, std::sync::atomic::Ordering::Release);
+}
+
+#[inline]
+pub(crate) fn dec_slow_alloc_hooks() {
+    SLOW_ALLOC_HOOKS.fetch_sub(1, std::sync::atomic::Ordering::Release);
+}
+
+#[inline]
+pub(crate) fn mark_slow_free_hooks() {
+    SLOW_FREE_HOOKS.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Fast path for small header-block allocation when no optional hooks are active.
+/// Returns `Some(base)` served directly from the thread-local `small::Heap`
+/// (already accounted against `Tally` and `CINCH_HEAP_LIMIT`), or `None` to
+/// fall back to the general path.
+#[inline(always)]
+pub(crate) unsafe fn alloc_block_fast_small(total: usize) -> Option<*mut u8> {
+    let local = small::local()?;
+    let class = small::class_of(total, 8)?;
+    let base = unsafe { local.alloc(class) };
+    if base.is_null() {
+        return None;
+    }
+    let count = Counter::of(Some(local));
+    count.add(|t| &t.blocks, 1);
+    count.add(|t| &t.bytes, total as u64);
+    count.add(|t| &t.header_blocks, 1);
+    count.add(|t| &t.header_bytes, total as u64);
+    charge(Some(local), total);
+    Some(base)
+}
 static CUSTOM_ALLOC_FN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static CUSTOM_FREE_FN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static CUSTOM_REALLOC_FN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -459,7 +513,11 @@ type CustomReallocFn = extern "C" fn(u64, u64, u64, u64) -> u64;
 /// bypassing the small-object allocator (`#[global-allocator("system")]`).
 #[unsafe(no_mangle)]
 pub extern "C" fn cinch_global_allocator_set_system() {
-    GLOBAL_ALLOC_MODE.store(MODE_SYSTEM, std::sync::atomic::Ordering::Release);
+    let prev = GLOBAL_ALLOC_MODE.swap(MODE_SYSTEM, std::sync::atomic::Ordering::AcqRel);
+    if prev == MODE_DEFAULT {
+        inc_slow_alloc_hooks();
+    }
+    mark_slow_free_hooks();
 }
 
 /// Install custom global allocator hooks (`alloc`, `free`, optional `realloc`
@@ -480,7 +538,11 @@ pub extern "C" fn cinch_global_allocator_install(
     CUSTOM_ALLOC_FN.store(alloc_addr, std::sync::atomic::Ordering::Release);
     CUSTOM_FREE_FN.store(free_addr, std::sync::atomic::Ordering::Release);
     CUSTOM_REALLOC_FN.store(realloc_addr, std::sync::atomic::Ordering::Release);
-    GLOBAL_ALLOC_MODE.store(MODE_CUSTOM, std::sync::atomic::Ordering::Release);
+    let prev = GLOBAL_ALLOC_MODE.swap(MODE_CUSTOM, std::sync::atomic::Ordering::AcqRel);
+    if prev == MODE_DEFAULT {
+        inc_slow_alloc_hooks();
+    }
+    mark_slow_free_hooks();
 }
 
 /// Inspect the installed global allocator mode (`0=default`, `1=system`, `2=custom`, `3=pool`).
@@ -646,6 +708,15 @@ pub(crate) unsafe fn free_raw_system(ptr: *mut u8, layout: Layout) {
 #[inline(always)]
 pub(crate) unsafe fn free_block(local: Option<&Heap>, base: *mut u8, layout: impl FnOnce() -> Layout) {
     count_freed(local);
+    if fast_free_enabled() {
+        if small::owns(base) {
+            discharge(local, unsafe { small::block_size(base) });
+            unsafe { small::free(base, local) };
+        } else {
+            unsafe { free_system(local, base, layout()) };
+        }
+        return;
+    }
     if let Some(freed) = unsafe { crate::allocator::try_free_custom(base) } {
         discharge(local, freed);
     } else if small::owns(base) {
@@ -717,7 +788,9 @@ pub(crate) static THREAD_COUNTERS_ENABLED: AtomicBool = AtomicBool::new(false);
 
 #[inline]
 pub(crate) fn enable_thread_counters() {
-    THREAD_COUNTERS_ENABLED.store(true, Relaxed);
+    if !THREAD_COUNTERS_ENABLED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        inc_slow_alloc_hooks();
+    }
 }
 
 thread_local! {

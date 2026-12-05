@@ -477,6 +477,7 @@ unsafe fn new_with(
     budget: usize,
     escape: *mut crate::escape::EscapeFrame,
 ) -> *mut Arena {
+    crate::heap::inc_slow_alloc_hooks();
     let arena = unsafe { crate::heap::alloc_block(Layout::new::<Arena>(), false, true) }.cast::<Arena>();
     LIVE_CHUNKS.fetch_add(1, Relaxed);
     LIVE_CHUNK_BYTES.fetch_add(Layout::new::<Arena>().size() as u64, Relaxed);
@@ -531,6 +532,7 @@ pub(crate) unsafe fn leave_escape_to(target: *mut Arena, aborted: bool) {
 }
 
 unsafe fn leave_inner(arena: *mut Arena, aborted: bool) {
+    crate::heap::dec_slow_alloc_hooks();
     let local = small::local();
     let is_escape = unsafe { !(*arena).escape.is_null() };
     // Every word an arena block owns first: move `served` out so no `&Arena`
