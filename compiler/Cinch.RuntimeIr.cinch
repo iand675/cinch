@@ -2035,11 +2035,14 @@ module Cinch.RuntimeIr where
     [] -> True
     argument : rest -> kind-equal (type-kind argument) KRegion && erased-region-arguments rest
 
+  scoped-function-alias :: String -> Bool
+  scoped-function-alias name = name == "#argument-function" || name == "#dependent-function"
+
   -- | Recognize only the strict function aliases introduced while opening argument witness lets.
   -- Ordinary source aliases, evidence applications and dependent function types keep their existing lowering.
   scoped-partial-name :: CoreTerm -> Option String
   scoped-partial-name term = case term of
-    CLet sp ty id name sc rhs body -> if name == "#argument-function" && list-null (scheme-params sc) then
+    CLet sp ty id name sc rhs body -> if scoped-function-alias name && list-null (scheme-params sc) then
       (case head rhs of
         CUse at function symbol role [] -> if role == "constructor" || not (ordinary-call-type function) then None else Some symbol
         other -> None)
@@ -2215,7 +2218,7 @@ module Cinch.RuntimeIr where
   fuse-scoped-foreign-plan binding plan term = case term of
     CLet sp ty id name sc rhs body -> case rhs of
       CUse at function symbol role [] ->
-        if name == "#argument-function" && role == "foreign" && symbol == binding
+        if scoped-function-alias name && role == "foreign" && symbol == binding
           && list-null (scheme-params sc) && list-null (scheme-requirements sc)
           && ordinary-call-type function && scheme-equivalent sc (mono function)
           && scheme-equivalent sc ((plan.boundary).scheme)
@@ -2352,7 +2355,7 @@ module Cinch.RuntimeIr where
   scoped-call-let-chain :: Writer -> CoreTerm -> Bool
   scoped-call-let-chain w term = case term of
     CLet sp ty id name sc rhs body ->
-      (name == "#argument-function" && list-null (scheme-params sc) && (case scoped-callable-arity w rhs of Some _ -> True; None -> False))
+      (scoped-function-alias name && list-null (scheme-params sc) && (case scoped-callable-arity w rhs of Some _ -> True; None -> False))
       || scoped-call-let-chain w body
     other -> False
 
@@ -2381,7 +2384,7 @@ module Cinch.RuntimeIr where
   fuse-scoped-callable :: Writer -> CoreTerm -> Option CoreTerm
   fuse-scoped-callable w term = case term of
     CLet sp ty id name sc rhs body ->
-      if name == "#argument-function" && list-null (scheme-params sc) then
+      if scoped-function-alias name && list-null (scheme-params sc) then
         (case scoped-callable-arity w rhs of
           Some arity -> fuse-scoped-arity arity term
           None -> None)
