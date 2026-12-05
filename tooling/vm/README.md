@@ -2,6 +2,8 @@
 
 This directory provides reproducible, Nix/devenv-managed QEMU and Lima virtualization for testing Cinch across the 39-target OS and architecture matrix (modeled on the Go 1.27.4 port matrix).
 
+For the per-target codegen, syscall (`Prim.Sys` / `Prim.Sys.Io`), runtime, and live-execution verification status across all 40 triples (including `wasm32-unknown-unknown`), see the [Platform compatibility matrix](../../reference/19-targets-and-components.md#platform-compatibility-matrix).
+
 ## Quickstart
 
 You can either run the flake's runnable `vm-test` / `cinch-vm` packages directly or enter `devenv shell`:
@@ -29,7 +31,7 @@ All downloaded base images, copy-on-write `qcow2` overlays, ephemeral SSH keys, 
 | Family | Targets | Fast Path | Full-System VM |
 | --- | --- | --- | --- |
 | **macOS** | `darwin-arm64`, `darwin-amd64` | Native (`arm64`) / Rosetta 2 (`amd64`) | N/A |
-| **Linux (12 arches)** | `amd64`, `arm64`, `386`, `armv6l`, `riscv64`, `ppc64`, `ppc64le`, `s390x`, `mips`, `mipsle`, `mips64`, `mips64le`, `loong64` | `qemu-user` on Linux, or `cinch-vm lima-init` on macOS (`aarch64-linux` VZ VM + `qemu-user-static` + `binfmt_misc`) | `cinch-vm init linux-arm64 --download` (HVF/KVM-accelerated) |
+| **Linux (13 arches)** | `amd64`, `arm64`, `386`, `armv6l`, `riscv64`, `ppc64`, `ppc64le`, `s390x`, `mips`, `mipsle`, `mips64`, `mips64le`, `loong64` | `qemu-user` on Linux, or `cinch-vm lima-init` on macOS (`aarch64-linux` VZ VM + `qemu-user-static` + `binfmt_misc`) | `cinch-vm init linux-arm64 --download` (HVF/KVM-accelerated) |
 | **FreeBSD** | `arm64`, `amd64`, `386`, `arm` | `freebsd-arm64` is HVF-accelerated on Apple Silicon; official `BASIC-CLOUDINIT` images auto-configure SSH | `cinch-vm init freebsd-arm64 --download && cinch-vm start freebsd-arm64` |
 | **OpenBSD** | `arm64`, `amd64`, `386`, `arm`, `ppc64`, `riscv64` | `openbsd-arm64` is HVF-accelerated on Apple Silicon | `cinch-vm init openbsd-arm64 --download && cinch-vm start openbsd-arm64 --install` |
 | **NetBSD** | `arm64`, `amd64`, `386`, `arm` | `netbsd-arm64` is HVF-accelerated on Apple Silicon | `cinch-vm init netbsd-arm64 --download && cinch-vm start netbsd-arm64` |
@@ -42,7 +44,7 @@ All downloaded base images, copy-on-write `qcow2` overlays, ephemeral SSH keys, 
 
 ## Common Workflows
 
-### 1. Fast user-mode testing for all 12 Linux architectures (from macOS)
+### 1. Fast user-mode testing for all 13 Linux architectures (from macOS)
 
 ```sh
 # One-time setup: boots an Apple Silicon VZ Linux VM with qemu-user-static
