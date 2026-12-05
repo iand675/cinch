@@ -320,6 +320,8 @@ pub enum Type {
     DepFun(Name, Box<Type>, Option<Name>, Option<EffectRow>, Box<Type>, Span),
     /// Dependent pair `Sigma (n :: A). B`.
     Sigma(Name, Box<Type>, Box<Type>, Span),
+    /// Existential proposition `exists (n :: A). P` in `Prop`.
+    Exists(Name, Box<Type>, Box<Type>, Span),
     /// `\x -> t` in an index position: an index-level function value
     /// (`List.map (\x -> f (g x)) xs`), a lambda over index values.
     Lam(Name, Box<Type>, Span),
@@ -361,6 +363,7 @@ impl Type {
             | Type::Using(_, _, s)
             | Type::DepFun(_, _, _, _, _, s)
             | Type::Sigma(_, _, _, s)
+            | Type::Exists(_, _, _, s)
             | Type::Lam(_, _, s)
             | Type::Unit(s)
             | Type::Tuple(_, s)
@@ -790,7 +793,7 @@ impl Term {
 impl Type {
     pub fn visit_mut(&mut self, visit: &mut impl FnMut(&mut Type)) {
         match self {
-            Type::App(a, b, _) | Type::IndexAnnotated(a, b, _) | Type::DepFun(_, a, _, _, b, _) | Type::Sigma(_, a, b, _) => {
+            Type::App(a, b, _) | Type::IndexAnnotated(a, b, _) | Type::DepFun(_, a, _, _, b, _) | Type::Sigma(_, a, b, _) | Type::Exists(_, a, b, _) => {
                 a.visit_mut(visit);
                 b.visit_mut(visit);
             }
@@ -993,6 +996,10 @@ impl Decl {
                 visit_binder_types(&mut refinement.params, visit);
                 refinement.base.visit_mut(visit);
                 refinement.pred.visit_mut(visit);
+            }
+            Decl::Prop(prop) => {
+                visit_binder_types(&mut prop.params, visit);
+                prop.body.visit_mut(visit);
             }
             Decl::TypeFamily(tf) => {
                 visit_binder_types(&mut tf.params, visit);
@@ -1314,7 +1321,19 @@ pub struct DataDecl {
     /// `data Vec (n :: Nat) (a :: Type) where`; an annotated parameter's
     /// kind decides whether it is a type parameter or an index value.
     pub params: Vec<TypeBinder>,
+    /// True when declared with `:: Prop` (an inductive proposition family).
+    pub is_prop: bool,
     pub ctors: Vec<CtorDecl>,
+    pub span: Span,
+}
+
+/// `prop Name (x :: T) ... = P`: a named proposition / predicate definition
+/// in `Prop`, unfoldable in proofs via `unfold` / `simp`.
+#[derive(Clone, Debug)]
+pub struct PropDecl {
+    pub name: Name,
+    pub params: Vec<TypeBinder>,
+    pub body: Type,
     pub span: Span,
 }
 
@@ -1724,6 +1743,8 @@ pub enum Decl {
     /// `type R params = refine (x :: T) with p` (refinement types
     /// design): a refinement of a container by a decidable predicate.
     Refine(RefineDecl),
+    /// `prop Name (x :: T) ... = P`: a named user-defined proposition.
+    Prop(PropDecl),
     /// `type family F params [:: Kind] [where { ... } | = rhs]`.
     TypeFamily(TypeFamilyDecl),
     /// `type instance F pat1 ... = rhs`.
@@ -2250,6 +2271,14 @@ pub fn collect_decl_refs(d: &Decl, out: &mut Vec<RefSite>) {
             collect_type_refs(&r.base, out);
             collect_type_refs(&r.pred, out);
         }
+        Decl::Prop(p) => {
+            for b in &p.params {
+                if let Some(ann) = &b.ann {
+                    collect_type_refs(ann, out);
+                }
+            }
+            collect_type_refs(&p.body, out);
+        }
         Decl::TypeFamily(tf) => {
             for b in &tf.params {
                 if let Some(ann) = &b.ann {
@@ -2361,7 +2390,7 @@ pub fn collect_type_refs(t: &Type, out: &mut Vec<RefSite>) {
             collect_type_refs(a, out);
             collect_type_refs(b, out);
         }
-        Type::Sigma(_, a, b, _) => {
+        Type::Sigma(_, a, b, _) | Type::Exists(_, a, b, _) => {
             collect_type_refs(a, out);
             collect_type_refs(b, out);
         }
@@ -2886,6 +2915,14 @@ fn hyg_type_scoped(t: &Type, cx: &mut HygCx, sc: &mut HygScope) -> Result<Type> 
             let b = hyg_type(b, cx, sc)?;
             sc.types.pop();
             Type::Sigma(Name::new(f, n.span), Box::new(a), Box::new(b), *s)
+        }
+        Type::Exists(n, a, b, s) => {
+            let a = hyg_type(a, cx, sc)?;
+            let f = fresh_name(cx, &n.text);
+            sc.types.push((n.text.clone(), f.clone()));
+            let b = hyg_type(b, cx, sc)?;
+            sc.types.pop();
+            Type::Exists(Name::new(f, n.span), Box::new(a), Box::new(b), *s)
         }
         Type::Unit(s) => Type::Unit(*s),
         Type::Tuple(ts, s) => {
@@ -3707,6 +3744,20 @@ fn hyg_decl_scoped(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> 
             r.params = params;
             Decl::Refine(r)
         }
+        Decl::Prop(p) => {
+            let mut p = p.clone();
+            let mut params = Vec::new();
+            for b in &p.params {
+                let mut b = b.clone();
+                if let Some(ann) = &b.ann {
+                    b.ann = Some(hyg_type(ann, cx, sc)?);
+                }
+                params.push(b);
+            }
+            p.params = params;
+            p.body = hyg_type(&p.body, cx, sc)?;
+            Decl::Prop(p)
+        }
         Decl::TypeFamily(tf) => {
             let mut tf = tf.clone();
             let mut params = Vec::new();
@@ -4023,7 +4074,7 @@ pub fn subst_holes_decl(d: &Decl, vals: &[Term]) -> Decl {
         }
         Decl::Import(_) | Decl::ImportData(_) | Decl::Export(_) | Decl::Fixity(_)
         | Decl::Foreign(_) | Decl::OpaqueType(_)
-        | Decl::Data(_) | Decl::Refine(_) | Decl::TypeFamily(_) | Decl::TypeInstance(_)
+        | Decl::Data(_) | Decl::Refine(_) | Decl::Prop(_) | Decl::TypeFamily(_) | Decl::TypeInstance(_)
         | Decl::DataFamily(_) | Decl::DataInstance(_) | Decl::Record(_) | Decl::Codata(_) | Decl::Effect(_)
         | Decl::ValueSig { .. } | Decl::Generate { .. } => d.clone(),
         Decl::Attributed { attrs, inner } => Decl::Attributed {
@@ -4306,6 +4357,7 @@ fn collect_decl_holes(d: &mut Decl, holes: &mut Vec<HoleExpr>) {
         | Decl::Foreign(_)
         | Decl::OpaqueType(_)
         | Decl::Refine(_)
+        | Decl::Prop(_)
         | Decl::TypeFamily(_)
         | Decl::TypeInstance(_)
         | Decl::DataFamily(_)

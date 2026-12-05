@@ -507,6 +507,11 @@ fn prop_tag(p: &PTerm) -> u8 {
         PTerm::And(_, _) => 7,
         PTerm::Or(_, _) => 8,
         PTerm::Bisim(_, _, _) => 9,
+        PTerm::Implies(_, _) => 10,
+        PTerm::Iff(_, _) => 11,
+        PTerm::Forall(_, _, _) => 12,
+        PTerm::Exists(_, _, _) => 13,
+        PTerm::App(_, _) => 14,
     }
 }
 
@@ -972,6 +977,29 @@ fn hash_pterm(p: &PTerm) -> u64 {
             let h = hash_mix_u64(hash_mix_u64(h, 19), hash_pterm(a));
             hash_mix_u64(h, hash_pterm(b))
         }
+        PTerm::Implies(a, b) => {
+            let h = hash_mix_u64(hash_mix_u64(h, 21), hash_pterm(a));
+            hash_mix_u64(h, hash_pterm(b))
+        }
+        PTerm::Iff(a, b) => {
+            let h = hash_mix_u64(hash_mix_u64(h, 22), hash_pterm(a));
+            hash_mix_u64(h, hash_pterm(b))
+        }
+        PTerm::Forall(x, _, body) => {
+            let h = hash_bytes_u64(hash_mix_u64(h, 23), x.as_bytes());
+            hash_mix_u64(h, hash_pterm(body))
+        }
+        PTerm::Exists(x, _, body) => {
+            let h = hash_bytes_u64(hash_mix_u64(h, 24), x.as_bytes());
+            hash_mix_u64(h, hash_pterm(body))
+        }
+        PTerm::App(name, args) => {
+            let mut h = hash_bytes_u64(hash_mix_u64(h, 25), name.as_bytes());
+            for a in args {
+                h = hash_mix_u64(h, hash_iterm(a));
+            }
+            h
+        }
     }
 }
 
@@ -1400,6 +1428,56 @@ where
                     }
                 }
             }
+        }
+        PTerm::Implies(a, b) => {
+            let sa = simplify_prop_once(a, rules, rule_index, lemmas, sorts, reduce_idx, used);
+            if sa == PTerm::Lit(false) {
+                return PTerm::Lit(true);
+            }
+            let sb = simplify_prop_once(b, rules, rule_index, lemmas, sorts, reduce_idx, used);
+            match (&sa, &sb) {
+                (PTerm::Lit(true), _) => sb,
+                (_, PTerm::Lit(true)) => PTerm::Lit(true),
+                (_, PTerm::Lit(false)) => negate_prop(sa),
+                _ if sa == sb => PTerm::Lit(true),
+                _ => PTerm::Implies(Box::new(sa), Box::new(sb)),
+            }
+        }
+        PTerm::Iff(a, b) => {
+            let sa = simplify_prop_once(a, rules, rule_index, lemmas, sorts, reduce_idx, used);
+            let sb = simplify_prop_once(b, rules, rule_index, lemmas, sorts, reduce_idx, used);
+            match (&sa, &sb) {
+                (PTerm::Lit(true), _) => sb,
+                (_, PTerm::Lit(true)) => sa,
+                (PTerm::Lit(false), _) => negate_prop(sb),
+                (_, PTerm::Lit(false)) => negate_prop(sa),
+                _ if sa == sb => PTerm::Lit(true),
+                _ if is_complementary(&sa, &sb) => PTerm::Lit(false),
+                _ => PTerm::Iff(Box::new(sa), Box::new(sb)),
+            }
+        }
+        PTerm::Forall(x, ty, body) => {
+            let sb = simplify_prop_once(body, rules, rule_index, lemmas, sorts, reduce_idx, used);
+            if sb == PTerm::Lit(true) {
+                PTerm::Lit(true)
+            } else {
+                PTerm::Forall(x.clone(), ty.clone(), Box::new(sb))
+            }
+        }
+        PTerm::Exists(x, ty, body) => {
+            let sb = simplify_prop_once(body, rules, rule_index, lemmas, sorts, reduce_idx, used);
+            if sb == PTerm::Lit(false) {
+                PTerm::Lit(false)
+            } else {
+                PTerm::Exists(x.clone(), ty.clone(), Box::new(sb))
+            }
+        }
+        PTerm::App(name, args) => {
+            let sargs = args
+                .iter()
+                .map(|a| simplify_iterm(a, rules, rule_index, &mut bound, lemmas, sorts, reduce_idx, used, MAX_TERM_FUEL))
+                .collect();
+            PTerm::App(name.clone(), sargs)
         }
     };
     if !matches!(res, PTerm::Lit(_)) {
@@ -1952,6 +2030,42 @@ fn rw_pterm_single(
         PTerm::Or(a, b) => PTerm::Or(
             Box::new(rw_pterm_single(a, params, lhs, rhs, sorts, changed)),
             Box::new(rw_pterm_single(b, params, lhs, rhs, sorts, changed)),
+        ),
+        PTerm::Implies(a, b) => PTerm::Implies(
+            Box::new(rw_pterm_single(a, params, lhs, rhs, sorts, changed)),
+            Box::new(rw_pterm_single(b, params, lhs, rhs, sorts, changed)),
+        ),
+        PTerm::Iff(a, b) => PTerm::Iff(
+            Box::new(rw_pterm_single(a, params, lhs, rhs, sorts, changed)),
+            Box::new(rw_pterm_single(b, params, lhs, rhs, sorts, changed)),
+        ),
+        PTerm::Forall(x, ty, body) => {
+            if params.iter().any(|(p, _)| p == x) {
+                prop.clone()
+            } else {
+                PTerm::Forall(
+                    x.clone(),
+                    ty.clone(),
+                    Box::new(rw_pterm_single(body, params, lhs, rhs, sorts, changed)),
+                )
+            }
+        }
+        PTerm::Exists(x, ty, body) => {
+            if params.iter().any(|(p, _)| p == x) {
+                prop.clone()
+            } else {
+                PTerm::Exists(
+                    x.clone(),
+                    ty.clone(),
+                    Box::new(rw_pterm_single(body, params, lhs, rhs, sorts, changed)),
+                )
+            }
+        }
+        PTerm::App(name, args) => PTerm::App(
+            name.clone(),
+            args.iter()
+                .map(|a| rw_iterm_single(a, params, lhs, rhs, sorts, changed))
+                .collect(),
         ),
     }
 }

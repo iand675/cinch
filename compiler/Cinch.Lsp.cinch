@@ -19,8 +19,8 @@ module Cinch.Lsp where
 
   import Algebra.Semigroup
   import Cinch.Ast (Program, Module, Decl, TypeExpr, TypeParam, module-decls, module-name-index, decls-of, type-args-of, type-bounds-of,
-                    DSig, DFun, DData, DRecord, DCodata, DEffect, DClass, DInstance, DForeign, DPrim, DOpaque, DRefine, DTypeFamily, DDataFamily, DDataInstance, DProof, DSpec, DCorec, DMachine, DContract, DMethod, DLaw,
-                    TName, TIndex, TNegate, TIndexLambda, TProj, TInfix, TRefined, TApp, TFun, TFunEff, TUsageArrow, TRow, TTuple, TList, TStrLit, TSigma, TForall, TQuantifier, TQuantifiersEnd, TNoKind, TUsing, TUnmodeled)
+                    DSig, DFun, DData, DRecord, DCodata, DEffect, DClass, DInstance, DForeign, DPrim, DOpaque, DRefine, DProp, DTypeFamily, DDataFamily, DDataInstance, DProof, DSpec, DCorec, DMachine, DContract, DMethod, DLaw,
+                    TName, TIndex, TNegate, TIndexLambda, TProj, TInfix, TRefined, TApp, TFun, TFunEff, TUsageArrow, TRow, TTuple, TList, TStrLit, TSigma, TExists, TForall, TQuantifier, TQuantifiersEnd, TNoKind, TUsing, TUnmodeled)
   import Cinch.Contracts (interface-headers, interface-fixity-headers)
   import Cinch.Document (Json, JObj, JObjEnd, JArr, JArrEnd, JStr, JNum, JFloat, JBool, JNull, parse-json, canonical-bytes)
   import Cinch.ExportType (diagnostic-member-name)
@@ -48,6 +48,7 @@ module Cinch.Lsp where
   import Data.Path (path-from-string)
   import Data.Result (Result, Ok, Err)
   import Data.String (empty-string, pack, string-char-at, string-compare, string-concat, string-concat-all, string-from-bytes, string-length, string-slice, string-to-bytes, unpack)
+  import Effect.Fs (fs-read)
   import Prim.Machine (lt-i64)
   import Text.Lex (Span, span-start, span-end, span-line, span-col, LToken, lt-span, lt-token, lt-virtual,
                    Token, TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TWord, TPunct, TAttr, TPrimFrag, TTickName, TTickType, TEOF,
@@ -56,7 +57,7 @@ module Cinch.Lsp where
   import Text.Scan (string-contains, string-downcase-ascii, string-drop, string-ends-with, string-lines, string-starts-with, string-strip, string-take)
   import Text.Show (int-to-string, nat-to-string)
 
-  export run-lsp
+  export run-lsp, run-proof-state-cli
 
   -- ------------------------------------------------------------ data model
 
@@ -651,6 +652,7 @@ module Cinch.Lsp where
     TList _ xs -> string-concat-all ["[", join-commas (map render-type-expr (type-args-of xs)), "]"]
     TStrLit _ s -> string-concat-all ["\"", s, "\""]
     TSigma _ v d b -> string-concat-all ["Sigma (", v, " :: ", render-type-expr d, "). ", render-type-expr b]
+    TExists _ v d b -> string-concat-all ["exists (", v, " :: ", render-type-expr d, "). ", render-type-expr b]
     TForall _ vs b -> string-concat-all ["forall ", render-quant-spine vs, ". ", render-type-expr b]
     TUsing _ bs b -> string-concat-all ["using (", render-bound-pairs (type-bounds-of bs), ") => ", render-type-expr b]
     TUnmodeled _ t -> t
@@ -722,6 +724,7 @@ module Cinch.Lsp where
     DPrim sp name ty _ _ -> push-def sp mod-name name 3 "function" (render-type-expr ty) bands acc
     DOpaque sp name _ k -> push-def sp mod-name name 25 "type" (render-type-expr k) bands acc
     DRefine sp name _ _ _ -> push-def sp mod-name name 25 "type" "Type" bands acc
+    DProp sp name _ _ -> push-def sp mod-name name 25 "type" "Prop" bands acc
     DTypeFamily sp name _ _ _ _ -> push-def sp mod-name name 25 "type" "Type" bands acc
     DDataFamily sp name _ -> push-def sp mod-name name 25 "type" "Type" bands acc
     DDataInstance sp _ _ ctors -> index-ctors sp mod-name ctors bands acc
@@ -1407,3 +1410,71 @@ module Cinch.Lsp where
           None -> ([], False) in
     let st = empty-lsp-state ifaces explicit in
     lsp-loop (string-to-bytes "\n") (string-to-bytes "\r") st
+
+  record ProofStateArgs where
+    ps-file :: Option String
+    ps-line :: Option Nat
+    ps-json :: Bool
+    ps-ifaces :: Option String
+
+  parse-ps-args :: List String -> ProofStateArgs -> ProofStateArgs
+  parse-ps-args ws acc = case ws of
+    [] -> acc
+    "--json" : rest -> parse-ps-args rest (ProofStateArgs (acc.ps-file) (acc.ps-line) True (acc.ps-ifaces))
+    "--line" : n : rest -> parse-ps-args rest (ProofStateArgs (acc.ps-file) (parse-nat-word n) (acc.ps-json) (acc.ps-ifaces))
+    "--interfaces" : p : rest -> parse-ps-args rest (ProofStateArgs (acc.ps-file) (acc.ps-line) (acc.ps-json) (Some p))
+    w : rest ->
+      if string-starts-with "--" w then parse-ps-args rest acc
+      else parse-ps-args rest (ProofStateArgs (Some w) (acc.ps-line) (acc.ps-json) (acc.ps-ifaces))
+
+  filter-goals-line :: Option Nat -> List LocatedGoal -> List LocatedGoal
+  filter-goals-line line-opt gs = case line-opt of
+    None -> gs
+    Some ln -> case gs of
+      [] -> []
+      g : rest ->
+        let more = filter-goals-line line-opt rest in
+        if g.loc-start-line <= ln && ln <= g.loc-end-line then g : more else more
+
+  render-goals-text :: List LocatedGoal -> String
+  render-goals-text gs = case gs of
+    [] -> "No proof goals found.\n"
+    g : rest ->
+      let header = string-concat-all
+            [ g.loc-file, ":", nat-to-string (g.loc-start-line), ":", nat-to-string (g.loc-start-col), "\n"
+            , format-goal-markdown (g.loc-snapshot), "\n" ] in
+      case rest of
+        [] -> header
+        _ : _ -> string-concat-all [header, "---\n", render-goals-text rest]
+
+  run-proof-state-cli :: forall r. using (io :: Io r) => Option String -> List String ->{IO r, Diverge} Int
+  run-proof-state-cli manifest-opt extra-args =
+    let parsed = parse-ps-args extra-args (ProofStateArgs None None False manifest-opt) in
+    case parsed.ps-file of
+      None -> do
+        _ <- ioWrite (string-to-bytes "usage: cinch proof-state <file.cinch> [--line N] [--json] [--interfaces MANIFEST]\n")
+        1
+      Some file-path -> case fs-read (path-from-string file-path) of
+        Err _ -> do
+          _ <- ioWrite (string-to-bytes (string-concat-all ["proof-state: cannot read ", file-path, "\n"]))
+          1
+        Ok bs -> case string-from-bytes bs of
+          None -> do
+            _ <- ioWrite (string-to-bytes (string-concat-all ["proof-state: invalid utf-8 in ", file-path, "\n"]))
+            1
+          Some src ->
+            let (ifaces, explicit) = case parsed.ps-ifaces of
+                  Some path -> case read-interfaces path of
+                    Ok loaded -> (loaded, True)
+                    Err _ -> ([], False)
+                  None -> ([], False) in
+            let st0 = LspState "" "" ifaces explicit [(file-path, src)] [] [] [] hash-map-empty False in
+            let st1 = reanalyze st0 in
+            let matched = filter-goals-line (parsed.ps-line) (st1.lsp-goals) in
+            if parsed.ps-json then do
+              _ <- ioWrite (canonical-bytes (located-goals-json matched))
+              _ <- ioWrite (string-to-bytes "\n")
+              0
+            else do
+              _ <- ioWrite (string-to-bytes (render-goals-text matched))
+              0

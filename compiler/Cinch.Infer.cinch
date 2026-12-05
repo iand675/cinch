@@ -239,6 +239,7 @@ module Cinch.Infer where
     DCodata sp name parameters observations -> Some name
     DOpaque sp name parameters representation -> Some name
     DRefine sp name parameters binder predicate -> Some name
+    DProp sp name parameters body -> Some name
     DTypeFamily sp name parameters rkind closed equations -> Some name
     DDataFamily sp name parameters -> Some name
     DClass sp name parameters methods -> Some name
@@ -279,7 +280,10 @@ module Cinch.Infer where
   context-add-alias :: Decl -> TypeContext -> TypeContext
   context-add-alias alias context = case context of
     TypeContext handling kinds (aliases, refinements, parsed, foreign-rows, records) active observers effects source-classes payloads fams ->
-      let indexed = (case alias of DRefine site name parameters binder predicate -> hash-map-insert name alias refinements; other -> refinements) in
+      let indexed = (case alias of
+            DRefine site name parameters binder predicate -> hash-map-insert name alias refinements
+            DProp site name parameters body -> hash-map-insert name alias refinements
+            other -> refinements) in
       TypeContext handling kinds (alias : aliases, indexed, parsed, foreign-rows, update-record-index alias records)
         active observers effects source-classes (declaration-payloads alias payloads) fams
 
@@ -1514,7 +1518,9 @@ module Cinch.Infer where
       convert-predicate external kinds locals ty st
     TApp s (TName at name) (TArg first a (TArgsEnd end)) | is-nonzero-name name && is-nonzero-predicate-arg kinds locals a ->
       convert-predicate external kinds locals ty st
-    TInfix s op a b | has op ["<", "<=", "==", "/=", ">=", ">", "&&", "||"] ->
+    TInfix s op a b | has op ["<", "<=", "==", "/=", ">=", ">", "&&", "||", "==>", "<->"] ->
+      convert-predicate external kinds locals ty st
+    TExists s name dom body ->
       convert-predicate external kinds locals ty st
     TApp s (TName at name) (TArg first arg (TArgsEnd end)) | (name == "Sing") ->
       case convert-promoted external kinds locals None arg st of
@@ -1531,6 +1537,8 @@ module Cinch.Infer where
         (ta, s1) -> case convert-promoted external kinds locals None b s1 of
           (tb, s2) -> (make-same-type (normalize s2 ta) (normalize s2 tb), s2)
     TApp s head args -> case source-type-application head args of
+      (TName at name, actuals) | (case find-refinement name kinds of Some (DProp _ _ _ _) -> True; other -> False) ->
+        convert-predicate external kinds locals ty st
       (TName at name, actuals) | is-promoted-cons-name name ->
         convert-promoted external kinds locals None ty st
       (TName at name, actuals) | (case lookup-promoted-rejection kinds name of Some _ -> True; None -> False) ->
@@ -1599,9 +1607,20 @@ module Cinch.Infer where
         Some name -> bad sp (string-concat-all ["the nested forall binder `", name, "` shadows a type variable already in scope; rename it"]) st
         None -> case parameters external kinds locals params (next-bound-id locals) [] st of
           (qs, checked) -> case nested-value-binder qs of
-            Some name -> bad sp (string-concat-all ["the nested forall binder `", name, "` is a value or proposition; a nested quantifier binds only types, effect rows and regions"]) checked
+            Some name ->
+              case convert external kinds (quant-locals qs <> locals) body checked of
+                (converted, done) | kind-equal (type-kind converted) KProp ->
+                  (wrap-prop-forall qs converted, done)
+                other ->
+                  bad sp (string-concat-all ["the nested forall binder `", name, "` is a value or proposition; a nested quantifier binds only types, effect rows and regions"]) checked
             None -> case convert external kinds (quant-locals qs <> locals) body checked of
               (converted, done) -> (nested-forall-type qs converted, done)
+  wrap-prop-forall :: List Quant -> UType -> UType
+  wrap-prop-forall qs body = case qs of
+    [] -> body
+    q : rest ->
+      let dom = case q.kind of KValue c -> c; other -> UCon "Nat" KType in
+      UPropForall (q.name) dom (wrap-prop-forall rest body)
   nested-forall-type :: List Quant -> UType -> UType
   nested-forall-type qs body = case qs of [] -> body; more -> UForall (quants-of qs) body
   shadowed-parameter :: List (String, UType) -> List TypeParam -> Option String
@@ -2895,6 +2914,12 @@ module Cinch.Infer where
         else if valid-type ty then (ty, checked) else bad sp "a multiplicity needs a computational arrow" checked
   convert-arrow :: Bool -> TypeContext -> List (String, UType) -> Span -> TypeExpr -> Option TypeExpr -> TypeExpr -> Store -> (UType, Store)
   convert-arrow external kinds locals sp argument row result st = case argument of
+    TBound s name (TName _ "Prop") (TBoundsEnd end) ->
+      case fresh-for-types (local-types locals) st of
+        (id, fresh) ->
+          let bound = (name, UBound id name KProp) : locals in
+          case convert-codomain external kinds bound result fresh of
+            (out, done) -> (UForall (quants-of [Quant id name KProp False]) out, done)
     TBound s name carrier (TBoundsEnd end) -> case convert-domain external kinds locals carrier st of
       (domain, checked) -> if kind-equal (type-kind domain) KProp then convert-proof-arrow external kinds locals sp domain row result checked else
         (case fresh-for-types (domain : (local-types locals)) (expect-type s domain checked) of
@@ -3830,6 +3855,9 @@ module Cinch.Infer where
           (ks, sk) -> collect-kinds-in contracts rest (context-add-alias d ks) sk
       DRefine s name ps binder predicate -> case parameters False kinds [] ps 0 [] st of
         (qs, sq) -> case add-kind s name (kind-arrow qs) kinds (declaration-kind-errors s qs sq) of
+          (ks, sk) -> collect-kinds-in contracts rest (context-add-alias d ks) sk
+      DProp s name ps body -> case parameters False kinds [] ps 0 [] st of
+        (qs, sq) -> case add-kind s name (kind-arrow-to qs KProp) kinds (declaration-kind-errors s qs sq) of
           (ks, sk) -> collect-kinds-in contracts rest (context-add-alias d ks) sk
       DTypeFamily s name ps rkind closed equations -> case parameters False kinds [] ps 0 [] st of
         (qs, sq) -> case (case rkind of None -> (KType, sq); Some rk -> kind-of False kinds [] rk sq) of
@@ -6126,6 +6154,7 @@ module Cinch.Infer where
     -- An opaque type introduces no value binding or closed family.
     DOpaque s name params kind -> (env, st)
     DRefine s name params binder predicate -> (env, st)
+    DProp s name params body -> (env, st)
     DExport s text items -> (env, st)
     DWrapperLayout s name repr label -> (env, st)
     DCapability s name -> ((MkCapabilityBinding name) : env, st)
@@ -7682,6 +7711,10 @@ module Cinch.Infer where
     (MkBodyContext context names index cache) : rest -> gamma
     [] -> gamma
     (MkErasedBinding name predicate id origin None) : rest -> scope-erased id (proof-normalize st predicate) (proof-erased rest st gamma)
+    (MkLocalBinding name sc id level) : rest ->
+      let ty = proof-normalize st (scheme-body sc) in
+      if kind-equal (type-kind ty) KProp then scope-erased id ty (proof-erased rest st gamma)
+      else proof-erased rest st gamma
     other : rest -> proof-erased rest st gamma
   proof-values :: List CheckedBinding -> Store -> List (Nat, UType)
   proof-values env st = case env of
@@ -7808,7 +7841,12 @@ module Cinch.Infer where
       [] -> (case scheme-requirements sc of
         [] ->
           let ty = normalize st (scheme-body sc) in
-          if let-type-may-prove ty then
+          if kind-equal (type-kind ty) KProp then
+            let gamma = proof-context env st in
+            (case scoped-core-predicates gamma ty of
+              Some ps -> prepend-proof-facts zero ps extended
+              None -> extended)
+          else if let-type-may-prove ty then
             let term = normalize-term-types st value in
             let gamma = proof-context env st in
             let facts = proof-facts env in
@@ -11562,6 +11600,7 @@ module Cinch.Infer where
           else if first == "grind" then
             (if reflexive-equality goal then Some (CProofRefl at goal)
              else if prove-grind-check-with (st.promoted) scope facts goal then Some (CProofComb at goal "grind" (CArgumentsEnd at))
+             else if verify-tactic-plan (st.promoted) [] scope facts goal "grind" then Some (CProofComb at goal "plan:grind" (CArgumentsEnd at))
              else None)
           else if first == "omega" then
             (case prove-omega-erased-goal scope facts goal of
@@ -11636,6 +11675,23 @@ module Cinch.Infer where
         Err msg -> Err msg
         Ok more -> Ok (item : more)
 
+  is-extended-tactic-step :: String -> Bool
+  is-extended-tactic-step s =
+    s == "assumption" || s == "linear" || s == "refl" || s == "decide" || s == "omega"
+      || s == "simp" || s == "grind" || s == "split" || s == "bv_decide"
+      || s == "ring" || s == "ring_nf" || s == "positivity" || s == "linarith"
+      || s == "nlinarith" || s == "norm_num" || s == "intro" || s == "intros"
+      || s == "constructor" || s == "left" || s == "right" || s == "contradiction"
+      || s == "exfalso" || s == "by_contra" || s == "congr"
+      || (string-starts-with "intro(" s && string-ends-with ")" s)
+      || (string-starts-with "intros(" s && string-ends-with ")" s)
+      || (string-starts-with "use(" s && string-ends-with ")" s)
+      || (string-starts-with "witness(" s && string-ends-with ")" s)
+      || (string-starts-with "unfold(" s && string-ends-with ")" s)
+      || (string-starts-with "cases(" s && string-ends-with ")" s)
+      || (string-starts-with "exact(" s && string-ends-with ")" s)
+      || (string-starts-with "apply(" s && string-ends-with ")" s)
+
   elaborate-plan-step :: List CheckedBinding -> String -> Result String String
   elaborate-plan-step env raw =
     let s = string-strip raw in
@@ -11649,13 +11705,13 @@ module Cinch.Infer where
     else if string-starts-with "rw[" s && string-ends-with "]" s && n >= 4 then
       let inner = string-strip (string-take (n - 4) (string-drop 3 s)) in
       if string-length inner == 0 then
-        Err "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, rw, split, grind, or bv_decide"
+        Err "tactic plan needs 1–32 valid steps"
       else case elaborate-lemma-refs env "rw" (string-split-on "," inner) of
         Err msg -> Err msg
         Ok items -> Ok (string-concat-all ["rw[", string-join "," items, "]"])
-    else if s == "assumption" || s == "linear" || s == "refl" || s == "decide" || s == "omega" || s == "simp" || s == "grind" || s == "split" || s == "bv_decide" then
+    else if is-extended-tactic-step s then
       Ok s
-    else Err "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, rw, split, grind, or bv_decide"
+    else Err "tactic plan needs 1–32 valid steps"
 
   elaborate-plan-steps :: List CheckedBinding -> List String -> Result String (List String)
   elaborate-plan-steps env steps = case steps of
@@ -11730,8 +11786,9 @@ module Cinch.Infer where
   search-proof-extended-raw :: Span -> List CheckedBinding -> UType -> String -> Store -> (CoreTerm, Store)
   search-proof-extended-raw at env expected plan st =
     let is-seq = string-contains ";" plan in
-    let raw-steps = if is-seq then string-split-on ";" plan else string-words plan in
-    if list-length raw-steps == 0 || list-length raw-steps > 8 then search-proof-certified at env expected plan st
+    let stripped = string-strip plan in
+    let raw-steps = if is-seq then string-split-on ";" plan else if is-extended-tactic-step stripped then [stripped] else string-words plan in
+    if list-length raw-steps == 0 || list-length raw-steps > 32 then search-proof-certified at env expected plan st
     else case elaborate-plan-steps env raw-steps of
       Err message -> search-proof-certified at env expected plan st
       Ok steps -> let canonical = if is-seq then string-join ";" steps else string-join " " steps in
@@ -11739,9 +11796,10 @@ module Cinch.Infer where
   search-proof-certified :: Span -> List CheckedBinding -> UType -> String -> Store -> (CoreTerm, Store)
   search-proof-certified at env expected plan st =
     let is-seq = string-contains ";" plan in
-    let raw-steps = if is-seq then string-split-on ";" plan else string-words plan in
-    if list-length raw-steps == 0 || list-length raw-steps > 8 then
-      let msg = "tactic plan needs 1-8 steps: assumption, linear, refl, decide, omega, simp, rw, split, grind, or bv_decide" in
+    let stripped = string-strip plan in
+    let raw-steps = if is-seq then string-split-on ";" plan else if is-extended-tactic-step stripped then [stripped] else string-words plan in
+    if list-length raw-steps == 0 || list-length raw-steps > 32 then
+      let msg = "tactic plan needs 1-32 valid steps" in
       let s1 = snapshot-proof-goal at SiteTactic env expected (Some plan) [] (GoalFailed msg) st in
       term-error at msg s1
     else case elaborate-plan-steps env raw-steps of
@@ -11754,7 +11812,7 @@ module Cinch.Infer where
         -- checked application which a cited theorem is meant to rewrite.
         let goal = normalize st expected in
         let gamma = proof-context env st in
-        case run-tactic-plan (st.promoted) [] gamma (proof-facts env) goal core-plan of
+        case run-tactic-plan (st.promoted) (env-proof-lemmas env) gamma (proof-facts env) goal core-plan of
           Ok True ->
             let witness = CProofComb at goal ("plan:" <> core-plan) (CArgumentsEnd at) in
             if store-collect-goals st then
@@ -11766,7 +11824,7 @@ module Cinch.Infer where
             let s1 = snapshot-proof-goal at SiteTactic env expected (Some plan) [TacticStepOutcome plan StepFailed (Some msg)] (GoalFailed msg) st in
             term-error at msg s1
           Ok False ->
-            case stale-proof-message env st (\prior -> verify-tactic-plan (st.promoted) [] gamma prior goal core-plan) of
+            case stale-proof-message env st (\prior -> verify-tactic-plan (st.promoted) (env-proof-lemmas env) gamma prior goal core-plan) of
               Some message ->
                 let s1 = snapshot-proof-goal at SiteTactic env expected (Some plan) [TacticStepOutcome plan StepFailed (Some message)] (GoalFailed message) st in
                 term-error at message s1
@@ -11779,8 +11837,15 @@ module Cinch.Infer where
 
   search-proof :: Span -> List CheckedBinding -> UType -> Expr -> Store -> (CoreTerm, Store)
   search-proof at env expected argument st = case argument of
-    ELitStr sp plan -> if bytes-len (string-to-bytes plan) > 512 then term-error at "tactic plan exceeds 512 bytes" st
-      else if string-contains ";" plan || string-contains "[" plan || string-contains "simp" plan || string-strip plan == "split" || string-strip plan == "decide" then
+    ELitStr sp plan -> if bytes-len (string-to-bytes plan) > 4096 then term-error at "tactic plan exceeds 4096 bytes" st
+      else if string-contains ";" plan || string-contains "[" plan || string-contains "(" plan
+        || string-contains "simp" plan || string-strip plan == "split" || string-strip plan == "decide"
+        || string-strip plan == "ring" || string-strip plan == "ring_nf" || string-strip plan == "positivity"
+        || string-strip plan == "linarith" || string-strip plan == "nlinarith" || string-strip plan == "norm_num"
+        || string-strip plan == "intro" || string-strip plan == "intros" || string-strip plan == "constructor"
+        || string-strip plan == "left" || string-strip plan == "right" || string-strip plan == "contradiction"
+        || string-strip plan == "exfalso" || string-strip plan == "by_contra" || string-strip plan == "congr"
+        || string-contains "ring" plan || string-contains "positivity" plan || string-contains "linarith" plan then
         search-proof-extended at env expected plan st
       else
       let steps = string-words plan in
@@ -12151,8 +12216,13 @@ module Cinch.Infer where
     [] -> None
     (name, ty) : rest -> if wanted == name then Some ty else group-signature wanted rest
   checked-local-signature :: TypeContext -> List CheckedBinding -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
-  checked-local-signature kinds env locals syntax st = case convert False kinds (value-locals env locals) syntax st of
-    (ty, checked) -> (ty, expect-type (type-expr-span syntax) ty checked)
+  checked-local-signature kinds env locals syntax st =
+    let vlocals = value-locals env locals in
+    if proof-domain vlocals syntax then convert-predicate False kinds vlocals syntax st
+    else case convert False kinds vlocals syntax st of
+      (ty, checked) ->
+        if kind-equal (type-kind ty) KProp then (ty, checked)
+        else (ty, expect-type (type-expr-span syntax) ty checked)
   open-memo-locals :: TypeContext -> List CheckedBinding -> List (String, UType) -> List (String, TypeExpr) -> UType -> Expr -> Store -> (List CheckedBinding, List MemoLocal, Store)
   open-memo-locals kinds env locals signatures region bindings st = case bindings of
     ELocalMemo sp name value rest -> case fresh-meta KRow st of
@@ -15100,13 +15170,21 @@ module Cinch.Infer where
   check-global-core-tuned :: CompileTuning -> TypeContext -> List CheckedBinding -> List CoreInstance -> List CoreData -> List CoreDefinition -> List UsageShape -> Store -> Store
   check-global-core-tuned tuning kinds bindings instances datas definitions usage st =
     case check-global-core-retaining tuning kinds bindings instances datas definitions usage st of (checked, context) -> checked
+  backed-proof-lemmas :: List CoreDefinition -> List (String, Bool, Scheme) -> List (String, Bool, Scheme)
+  backed-proof-lemmas definitions lemmas = case lemmas of
+    [] -> []
+    item : rest ->
+      let more = backed-proof-lemmas definitions rest in
+      if core-proof-schemes-backed definitions [item] then item : more else more
+
   check-global-core-retaining :: CompileTuning -> TypeContext -> List CheckedBinding -> List CoreInstance -> List CoreData -> List CoreDefinition -> List UsageShape -> Store -> (Store, Option TypingContext)
   check-global-core-retaining tuning kinds bindings instances datas definitions usage st =
     let headers = kinds.kind-declarations in
     let globals = instance-globals instances (global-bindings st bindings empty-global-declarations) in
+    let lemmas = backed-proof-lemmas definitions (env-proof-lemmas bindings) in
     case close-typing-context-with-indexes (tuning.target-profile) headers globals (kinds.effects) datas definitions usage of
-      Some closed | core-proof-schemes-backed definitions (env-proof-lemmas bindings) ->
-        let typed = with-typing-proof-lemmas (env-proof-lemmas bindings) (with-typing-promoted (context-promoted-fns kinds) (with-typing-type-families (context-type-families kinds) closed)) in
+      Some closed | core-proof-schemes-backed definitions lemmas ->
+        let typed = with-typing-proof-lemmas lemmas (with-typing-promoted (context-promoted-fns kinds) (with-typing-type-families (context-type-families kinds) closed)) in
         let checked = check-instance-globals typed instances (check-core-closed-tuned tuning typed definitions st) in
         (checked, if store-error-count checked == 0 then Some typed else None)
       Some closed -> (add-error zero "a tactic lemma lacks its exact checked theorem definition" st, None)
@@ -16763,7 +16841,7 @@ module Cinch.Infer where
             let bound = if not (is-corec-proof-name kinds name) && has name (expr-references body) then
                   (MkCheckedBinding name sc "closed-proof") : bound0
                   else bound0 in
-            if not (kind-equal (type-kind goal) KProp) then
+            if not (kind-equal (type-kind goal) KProp || is-prop-data-conclusion kinds goal) then
               (None, [], restore-level level (add-error at "a `proof` declaration must conclude with a proposition" sb))
             else
               let before = store-error-count sb in
@@ -16805,9 +16883,26 @@ module Cinch.Infer where
           [] -> (None, [], add-error at "a proof declaration needs a defining equation" structural)
           other -> check-source-proof-definition classes kinds families env name at scheme clauses [] structural) in
     (definition, dependencies, with-current-decl previous done)
+  type-head-con-name :: UType -> Option String
+  type-head-con-name ty = case ty of
+    UCon name _ -> Some name
+    UApp f _ -> type-head-con-name f
+    UForall _ b -> type-head-con-name b
+    UQual _ b -> type-head-con-name b
+    UFun _ b -> type-head-con-name b
+    UFunEff _ _ b -> type-head-con-name b
+    UPi _ _ _ _ b -> type-head-con-name b
+    UProofFun _ _ b -> type-head-con-name b
+    other -> None
+
+  is-prop-data-conclusion :: TypeContext -> UType -> Bool
+  is-prop-data-conclusion kinds ty = case type-head-con-name ty of
+    Some name -> (case find-refinement (name <> "PropMarker") kinds of Some _ -> True; None -> False)
+    None -> False
+
   check-source-proof-definition :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> String -> Span -> Scheme -> List (List Pat, Expr) -> List CoreDefinition -> Store -> (Option CoreDefinition, List CoreDefinition, Store)
   check-source-proof-definition classes kinds families env name at scheme clauses dependencies st =
-    if not (scheme-concludes-prop scheme) then
+    if not (scheme-concludes-prop scheme || is-prop-data-conclusion kinds (scheme-body scheme)) then
       (None, dependencies, add-error at "a `proof` declaration must conclude with a proposition" st)
     else case prepend-proof-definitions dependencies env of
       Err message -> (None, dependencies, add-error at message st)
@@ -19580,7 +19675,21 @@ module Cinch.Infer where
     Some (DRefine at owner parameters binder predicate) -> (case context-enter-alias owner kinds of
       Some scoped -> predicate-parameters external scoped locals sp parameters binder predicate [] arguments st
       None -> bad sp "recursive refinement predicate expansion" st)
+    Some (DProp at owner parameters body) -> (case context-enter-alias owner kinds of
+      Some scoped -> prop-def-parameters external scoped locals sp parameters body [] arguments st
+      None -> bad sp "recursive proposition definition expansion" st)
     other -> bad sp "unsupported proof predicate former" st
+
+  prop-def-parameters :: Bool -> TypeContext -> List (String, UType) -> Span -> List TypeParam -> TypeExpr -> List (String, UType) -> List TypeExpr -> Store -> (UType, Store)
+  prop-def-parameters external kinds locals sp parameters body bound arguments st = case (parameters, arguments) of
+    ([], []) -> convert-predicate False kinds bound body st
+    (param : more-params, arg : more-args) ->
+      let (dom, s1) = case param.kind of
+            Some k -> convert False kinds bound k st
+            None -> (UCon "Nat" KType, st) in
+      case convert-predicate-index external kinds locals (normalize s1 dom) arg s1 of
+        (val, s2) -> prop-def-parameters external kinds locals sp more-params body ((param.name, val) : bound) more-args s2
+    other -> bad sp "wrong number of arguments to proposition definition" st
   predicate-parameters :: Bool -> TypeContext -> List (String, UType) -> Span -> List TypeParam -> TypeParam -> TypeExpr -> List (String, UType) -> List TypeExpr -> Store -> (UType, Store)
   predicate-parameters external kinds locals sp parameters binder predicate bound arguments st = case parameters of
     [] -> (case (arguments, binder.kind) of
@@ -19605,6 +19714,18 @@ module Cinch.Infer where
           (actual, ready) -> predicate-parameters external kinds locals sp rest binder predicate ((parameter.name, actual) : bound) arguments ready))
   convert-predicate :: Bool -> TypeContext -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
   convert-predicate external kinds locals syntax st = case syntax of
+    TExists s name dom body ->
+      case convert external kinds locals dom st of
+        (dom-ty, s1) ->
+          let id = next-bound-id locals in
+          let locals2 = (name, UBound id name (KValue dom-ty)) : locals in
+          case convert-predicate external kinds locals2 body s1 of
+            (body-prop, s2) -> (UPropExists name dom-ty body-prop, s2)
+    TForall s binders body ->
+      let params = forall-params-of binders in
+      case parameters external kinds locals params (next-bound-id locals) [] st of
+        (qs, s1) -> case convert-predicate external kinds (quant-locals qs <> locals) body s1 of
+          (body-prop, s2) -> (wrap-prop-forall qs body-prop, s2)
     TName s name -> if name == "True" || name == "False" then (UPropLit (name == "True"), st) else
       (case lookup-local name locals of Some predicate -> if kind-equal (type-kind predicate) KProp && valid-type predicate then (predicate, st) else bad s "predicate variable must have kind Prop" st; None -> bad s "unsupported proof predicate" st)
     TApp sp (TName at name) (TArg first a (TArg second b (TArgsEnd end))) | (name == "Eq") ->
@@ -19654,10 +19775,15 @@ module Cinch.Infer where
               (predicate, if valid-type predicate then checked else add-error sp "ill-sorted abstract NonZero predicate" checked))
         else bad sp (string-concat-all ["`NonZero` decides numeric values (`Nat`, `Int`, machine integers, `F32`, `F64`), not `", display-type-text carrier, "` (a wrong predicate for this refinement's container is refused naming the predicate)"]) st
     TApp sp (TName at name) args -> named-predicate external kinds locals sp name (type-args-of args) st
-    TInfix s op a b -> if op == "&&" || op == "||" then
+    TInfix s op a b -> if op == "&&" || op == "||" || op == "==>" || op == "<->" then
       (case convert-predicate external kinds locals a st of
         (left, sa) -> case convert-predicate external kinds locals b sa of
-          (right, sb) -> (if op == "&&" then UPropAnd left right else UPropOr left right, sb))
+          (right, sb) ->
+            let out = if op == "&&" then UPropAnd left right
+                      else if op == "||" then UPropOr left right
+                      else if op == "==>" then UPropImplies left right
+                      else UPropIff left right in
+            (out, sb))
       -- `Eq x y` is propositional equality over any checked carrier, not a
       -- numeric comparison: the seed gives it its own arm and never asks for
       -- a mathematical carrier, so `Eq value value` at `Bool`, `Nat` or an

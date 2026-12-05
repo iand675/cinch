@@ -1267,6 +1267,16 @@ pub enum PTerm {
     /// `p || q` (refinement types design, "compound predicates"): the
     /// disjunction of two admissible predicates; the lattice join.
     Or(Box<PTerm>, Box<PTerm>),
+    /// Logical implication `p ==> q` in `Prop`.
+    Implies(Box<PTerm>, Box<PTerm>),
+    /// Logical equivalence `p <-> q` in `Prop`.
+    Iff(Box<PTerm>, Box<PTerm>),
+    /// Universal quantification `forall (x :: A). p` in `Prop`.
+    Forall(String, Box<Ty>, Box<PTerm>),
+    /// Existential quantification `exists (x :: A). p` in `Prop`.
+    Exists(String, Box<Ty>, Box<PTerm>),
+    /// Open user-defined `spec` predicate or inductive `Prop` family application.
+    App(String, Vec<ITerm>),
     /// A structural decidable predicate of the refinement vocabulary
     /// (refinement types design, "shape"): `NotNull xs`, `NonZero n`,
     /// `Ascii s`, `Ordered xs`. These decide by structural evaluation
@@ -1479,7 +1489,10 @@ pub fn pred_measure_bounds(p: &PTerm, measure: &ITerm) -> (Option<i128>, Option<
 pub fn pred_has_float_pred(p: &PTerm) -> bool {
     match p {
         PTerm::Pred(pf, _) => pf.is_float_only(),
-        PTerm::And(a, b) | PTerm::Or(a, b) => pred_has_float_pred(a) || pred_has_float_pred(b),
+        PTerm::And(a, b) | PTerm::Or(a, b) | PTerm::Implies(a, b) | PTerm::Iff(a, b) => {
+            pred_has_float_pred(a) || pred_has_float_pred(b)
+        }
+        PTerm::Forall(_, _, a) | PTerm::Exists(_, _, a) => pred_has_float_pred(a),
         PTerm::Not(a) => pred_has_float_pred(a),
         _ => false,
     }
@@ -3460,7 +3473,13 @@ impl PTerm {
             Self::Bisim(ty, left, right) => ty.has_declaration_pending() || left.has_declaration_pending() || right.has_declaration_pending(),
             Self::Pred(_, argument) => argument.has_declaration_pending(),
             Self::Not(body) => body.has_declaration_pending(),
-            Self::And(left, right) | Self::Or(left, right) => left.has_declaration_pending() || right.has_declaration_pending(),
+            Self::And(left, right) | Self::Or(left, right) | Self::Implies(left, right) | Self::Iff(left, right) => {
+                left.has_declaration_pending() || right.has_declaration_pending()
+            }
+            Self::Forall(_, ty, body) | Self::Exists(_, ty, body) => {
+                ty.has_declaration_pending() || body.has_declaration_pending()
+            }
+            Self::App(_, args) => args.iter().any(|a| a.has_declaration_pending()),
             _ => false,
         }
     }
@@ -3469,7 +3488,19 @@ impl PTerm {
             PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) => { a.visit_types(visit); b.visit_types(visit); }
             PTerm::Bisim(ty, a, b) => { visit(ty); a.visit_types(visit); b.visit_types(visit); }
             PTerm::Not(prop) => prop.visit_types(visit),
-            PTerm::And(a, b) | PTerm::Or(a, b) => { a.visit_types(visit); b.visit_types(visit); }
+            PTerm::And(a, b) | PTerm::Or(a, b) | PTerm::Implies(a, b) | PTerm::Iff(a, b) => {
+                a.visit_types(visit);
+                b.visit_types(visit);
+            }
+            PTerm::Forall(_, ty, body) | PTerm::Exists(_, ty, body) => {
+                visit(ty);
+                body.visit_types(visit);
+            }
+            PTerm::App(_, args) => {
+                for a in args {
+                    a.visit_types(visit);
+                }
+            }
             PTerm::Pred(_, term) => term.visit_types(visit),
             PTerm::Lit(_) | PTerm::Var(_) | PTerm::MVar(_) => {}
         }
@@ -3483,6 +3514,11 @@ impl PTerm {
             PTerm::Not(prop) => PTerm::Not(Box::new(prop.map_types(map))),
             PTerm::And(a, b) => PTerm::And(Box::new(a.map_types(map)), Box::new(b.map_types(map))),
             PTerm::Or(a, b) => PTerm::Or(Box::new(a.map_types(map)), Box::new(b.map_types(map))),
+            PTerm::Implies(a, b) => PTerm::Implies(Box::new(a.map_types(map)), Box::new(b.map_types(map))),
+            PTerm::Iff(a, b) => PTerm::Iff(Box::new(a.map_types(map)), Box::new(b.map_types(map))),
+            PTerm::Forall(x, ty, body) => PTerm::Forall(x.clone(), Box::new(map(ty)), Box::new(body.map_types(map))),
+            PTerm::Exists(x, ty, body) => PTerm::Exists(x.clone(), Box::new(map(ty)), Box::new(body.map_types(map))),
+            PTerm::App(name, args) => PTerm::App(name.clone(), args.iter().map(|a| a.map_types(map)).collect()),
             PTerm::Pred(pred, term) => PTerm::Pred(*pred, Box::new(term.map_types(map))),
             _ => self.clone(),
         }
@@ -3504,9 +3540,24 @@ impl PTerm {
                 b.free_vars(out);
             }
             PTerm::Not(p) => p.free_vars(out),
-            PTerm::And(a, b) | PTerm::Or(a, b) => {
+            PTerm::And(a, b) | PTerm::Or(a, b) | PTerm::Implies(a, b) | PTerm::Iff(a, b) => {
                 a.free_vars(out);
                 b.free_vars(out);
+            }
+            PTerm::Forall(x, ty, body) | PTerm::Exists(x, ty, body) => {
+                ty.free_index_vars(out);
+                let mut inner = Vec::new();
+                body.free_vars(&mut inner);
+                for v in inner {
+                    if v != *x && !out.contains(&v) {
+                        out.push(v);
+                    }
+                }
+            }
+            PTerm::App(_, args) => {
+                for a in args {
+                    a.free_vars(out);
+                }
             }
             PTerm::Pred(_, a) => {
                 a.free_vars(out);
@@ -3541,9 +3592,18 @@ impl PTerm {
                 b.free_mvars(out);
             }
             PTerm::Not(p) => p.free_mvars(out),
-            PTerm::And(a, b) | PTerm::Or(a, b) => {
+            PTerm::And(a, b) | PTerm::Or(a, b) | PTerm::Implies(a, b) | PTerm::Iff(a, b) => {
                 a.free_mvars(out);
                 b.free_mvars(out);
+            }
+            PTerm::Forall(_, ty, body) | PTerm::Exists(_, ty, body) => {
+                ty.free_idx_metas(out);
+                body.free_mvars(out);
+            }
+            PTerm::App(_, args) => {
+                for a in args {
+                    a.free_mvars(out);
+                }
             }
             PTerm::Pred(_, a) => a.free_mvars(out),
         }
@@ -3566,7 +3626,19 @@ impl PTerm {
             Self::Cmp(_, left, right) | Self::Eq(left, right) => { left.local_values(out); right.local_values(out); }
             Self::Bisim(ty, left, right) => { ty.local_values(out); left.local_values(out); right.local_values(out); }
             Self::Not(body) => body.local_values(out),
-            Self::And(left, right) | Self::Or(left, right) => { left.local_values(out); right.local_values(out); }
+            Self::And(left, right) | Self::Or(left, right) | Self::Implies(left, right) | Self::Iff(left, right) => {
+                left.local_values(out);
+                right.local_values(out);
+            }
+            Self::Forall(_, ty, body) | Self::Exists(_, ty, body) => {
+                ty.local_values(out);
+                body.local_values(out);
+            }
+            Self::App(_, args) => {
+                for a in args {
+                    a.local_values(out);
+                }
+            }
             Self::Pred(_, value) => value.local_values(out),
             Self::Lit(_) | Self::Var(_) | Self::MVar(_) => {}
         }
@@ -3596,6 +3668,52 @@ impl PTerm {
                 Box::new(a.substitute(substitution)),
                 Box::new(b.substitute(substitution)),
             ),
+            PTerm::Implies(a, b) => PTerm::Implies(
+                Box::new(a.substitute(substitution)),
+                Box::new(b.substitute(substitution)),
+            ),
+            PTerm::Iff(a, b) => PTerm::Iff(
+                Box::new(a.substitute(substitution)),
+                Box::new(b.substitute(substitution)),
+            ),
+            PTerm::Forall(x, ty, body) => {
+                let new_ty = Box::new(ty.substitute_index(substitution));
+                match substitution {
+                    IndexSubstitution::Value(name, _) if name == x => {
+                        PTerm::Forall(x.clone(), new_ty, body.clone())
+                    }
+                    IndexSubstitution::Value(_, by) if by.mentions(x) => {
+                        let mut fresh = format!("{x}$");
+                        while body.mentions(&fresh) || by.mentions(&fresh) {
+                            fresh.push('$');
+                        }
+                        let renamed = body.subst(x, &ITerm::Var(fresh.clone().into()));
+                        PTerm::Forall(fresh, new_ty, Box::new(renamed.substitute(substitution)))
+                    }
+                    _ => PTerm::Forall(x.clone(), new_ty, Box::new(body.substitute(substitution))),
+                }
+            }
+            PTerm::Exists(x, ty, body) => {
+                let new_ty = Box::new(ty.substitute_index(substitution));
+                match substitution {
+                    IndexSubstitution::Value(name, _) if name == x => {
+                        PTerm::Exists(x.clone(), new_ty, body.clone())
+                    }
+                    IndexSubstitution::Value(_, by) if by.mentions(x) => {
+                        let mut fresh = format!("{x}$");
+                        while body.mentions(&fresh) || by.mentions(&fresh) {
+                            fresh.push('$');
+                        }
+                        let renamed = body.subst(x, &ITerm::Var(fresh.clone().into()));
+                        PTerm::Exists(fresh, new_ty, Box::new(renamed.substitute(substitution)))
+                    }
+                    _ => PTerm::Exists(x.clone(), new_ty, Box::new(body.substitute(substitution))),
+                }
+            }
+            PTerm::App(name, args) => PTerm::App(
+                name.clone(),
+                args.iter().map(|a| a.substitute(substitution)).collect(),
+            ),
             PTerm::Pred(pf, a) => PTerm::Pred(*pf, Box::new(a.substitute(substitution))),
             PTerm::Lit(_) | PTerm::Var(_) | PTerm::MVar(_) => self.clone(),
         }
@@ -3613,6 +3731,11 @@ impl PTerm {
             PTerm::Not(p) => PTerm::Not(Box::new(p.normalize())),
             PTerm::And(a, b) => PTerm::And(Box::new(a.normalize()), Box::new(b.normalize())),
             PTerm::Or(a, b) => PTerm::Or(Box::new(a.normalize()), Box::new(b.normalize())),
+            PTerm::Implies(a, b) => PTerm::Implies(Box::new(a.normalize()), Box::new(b.normalize())),
+            PTerm::Iff(a, b) => PTerm::Iff(Box::new(a.normalize()), Box::new(b.normalize())),
+            PTerm::Forall(x, ty, body) => PTerm::Forall(x.clone(), ty.clone(), Box::new(body.normalize())),
+            PTerm::Exists(x, ty, body) => PTerm::Exists(x.clone(), ty.clone(), Box::new(body.normalize())),
+            PTerm::App(name, args) => PTerm::App(name.clone(), args.iter().map(|a| a.normalize()).collect()),
             PTerm::Pred(pf, a) => PTerm::Pred(*pf, Box::new(a.normalize())),
             other => other.clone(),
         }
@@ -3628,8 +3751,26 @@ impl PTerm {
                 ty_eq(&t1, &t2) && (*a).eq(&*c) && (*b).eq(&*d)
             }
             (PTerm::Not(a), PTerm::Not(b)) => (*a).eq(&*b),
-            (PTerm::And(a, b), PTerm::And(c, d)) | (PTerm::Or(a, b), PTerm::Or(c, d)) => {
+            (PTerm::And(a, b), PTerm::And(c, d))
+            | (PTerm::Or(a, b), PTerm::Or(c, d))
+            | (PTerm::Implies(a, b), PTerm::Implies(c, d))
+            | (PTerm::Iff(a, b), PTerm::Iff(c, d)) => {
                 (*a).eq(&*c) && (*b).eq(&*d)
+            }
+            (PTerm::Forall(x1, t1, b1), PTerm::Forall(x2, t2, b2))
+            | (PTerm::Exists(x1, t1, b1), PTerm::Exists(x2, t2, b2)) => {
+                if !ty_eq(&t1, &t2) {
+                    return false;
+                }
+                let mut name = "$q".to_string();
+                while b1.mentions(&name) || b2.mentions(&name) || name == x1 || name == x2 {
+                    name.push('$');
+                }
+                let fresh = ITerm::Var(name.into());
+                b1.subst(&x1, &fresh).eq(&b2.subst(&x2, &fresh))
+            }
+            (PTerm::App(f1, a1), PTerm::App(f2, a2)) => {
+                f1 == f2 && a1.len() == a2.len() && a1.iter().zip(a2.iter()).all(|(x, y)| x.eq(y))
             }
             (PTerm::Pred(pf, a), PTerm::Pred(pf2, b)) => pf == pf2 && (*a).eq(&*b),
             (PTerm::Lit(x), PTerm::Lit(y)) => x == y,
@@ -3655,6 +3796,21 @@ impl Spell for PTerm {
             PTerm::Not(p) => write!(f, "Not ({})", s.of(p)),
             PTerm::And(a, b) => write!(f, "({} && {})", s.of(a), s.of(b)),
             PTerm::Or(a, b) => write!(f, "({} || {})", s.of(a), s.of(b)),
+            PTerm::Implies(a, b) => write!(f, "({} ==> {})", s.of(a), s.of(b)),
+            PTerm::Iff(a, b) => write!(f, "({} <-> {})", s.of(a), s.of(b)),
+            PTerm::Forall(x, ty, body) => write!(f, "(forall ({x} :: {}). {})", s.of(ty), s.of(body)),
+            PTerm::Exists(x, ty, body) => write!(f, "(exists ({x} :: {}). {})", s.of(ty), s.of(body)),
+            PTerm::App(name, args) => {
+                if args.is_empty() {
+                    write!(f, "{name}")
+                } else {
+                    write!(f, "({name}")?;
+                    for a in args {
+                        write!(f, " {}", s.of(a))?;
+                    }
+                    write!(f, ")")
+                }
+            }
             PTerm::Pred(pf, a) => write!(f, "{pf} {}", s.of(a)),
             PTerm::Lit(value) => f.write_str(if *value { "True" } else { "False" }),
             PTerm::Var(n) => write!(f, "{n}"),
@@ -5600,6 +5756,28 @@ fn subst_family_prop(prop: &PTerm, ty_env: &HashMap<String, Ty>, idx_env: &HashM
             Box::new(subst_family_prop(a, ty_env, idx_env)),
             Box::new(subst_family_prop(b, ty_env, idx_env)),
         ),
+        PTerm::Implies(a, b) => PTerm::Implies(
+            Box::new(subst_family_prop(a, ty_env, idx_env)),
+            Box::new(subst_family_prop(b, ty_env, idx_env)),
+        ),
+        PTerm::Iff(a, b) => PTerm::Iff(
+            Box::new(subst_family_prop(a, ty_env, idx_env)),
+            Box::new(subst_family_prop(b, ty_env, idx_env)),
+        ),
+        PTerm::Forall(x, ty, body) => PTerm::Forall(
+            x.clone(),
+            Box::new(subst_family_ty(ty, ty_env, idx_env)),
+            Box::new(subst_family_prop(body, ty_env, idx_env)),
+        ),
+        PTerm::Exists(x, ty, body) => PTerm::Exists(
+            x.clone(),
+            Box::new(subst_family_ty(ty, ty_env, idx_env)),
+            Box::new(subst_family_prop(body, ty_env, idx_env)),
+        ),
+        PTerm::App(name, args) => PTerm::App(
+            name.clone(),
+            args.iter().map(|a| subst_family_idx(a, ty_env, idx_env)).collect(),
+        ),
         PTerm::Pred(pf, a) => PTerm::Pred(*pf, Box::new(subst_family_idx(a, ty_env, idx_env))),
         _ => prop.clone(),
     }
@@ -6240,6 +6418,28 @@ impl Unifier {
                 Box::new(self.resolve_prop_types(a, map)),
                 Box::new(self.resolve_prop_types(b, map)),
             ),
+            PTerm::Implies(a, b) => PTerm::Implies(
+                Box::new(self.resolve_prop_types(a, map)),
+                Box::new(self.resolve_prop_types(b, map)),
+            ),
+            PTerm::Iff(a, b) => PTerm::Iff(
+                Box::new(self.resolve_prop_types(a, map)),
+                Box::new(self.resolve_prop_types(b, map)),
+            ),
+            PTerm::Forall(x, ty, body) => PTerm::Forall(
+                x.clone(),
+                Box::new(map(ty)),
+                Box::new(self.resolve_prop_types(body, map)),
+            ),
+            PTerm::Exists(x, ty, body) => PTerm::Exists(
+                x.clone(),
+                Box::new(map(ty)),
+                Box::new(self.resolve_prop_types(body, map)),
+            ),
+            PTerm::App(name, args) => PTerm::App(
+                name.clone(),
+                args.iter().map(|a| self.resolve_idx_types(a, map)).collect(),
+            ),
             PTerm::Pred(pf, a) => PTerm::Pred(*pf, Box::new(self.resolve_idx_types(a, map))),
             other => other.clone(),
         }
@@ -6281,9 +6481,13 @@ impl Unifier {
             }
             PTerm::Pred(_, term) => self.prop_occurs_index(id, &term),
             PTerm::Not(q) => self.prop_occurs(id, &q),
-            PTerm::And(a, b) | PTerm::Or(a, b) => {
+            PTerm::And(a, b) | PTerm::Or(a, b) | PTerm::Implies(a, b) | PTerm::Iff(a, b) => {
                 self.prop_occurs(id, &a) || self.prop_occurs(id, &b)
             }
+            PTerm::Forall(_, ty, body) | PTerm::Exists(_, ty, body) => {
+                self.prop_occurs_type(id, &ty) || self.prop_occurs(id, &body)
+            }
+            PTerm::App(_, args) => args.iter().any(|a| self.prop_occurs_index(id, a)),
             _ => false,
         }
     }
@@ -6482,9 +6686,28 @@ impl Unifier {
                 self.unify_idx(y, v)
             }
             (PTerm::Not(x), PTerm::Not(y)) => self.unify_prop(x, y),
-            (PTerm::And(x, y), PTerm::And(u, v)) | (PTerm::Or(x, y), PTerm::Or(u, v)) => {
+            (PTerm::And(x, y), PTerm::And(u, v))
+            | (PTerm::Or(x, y), PTerm::Or(u, v))
+            | (PTerm::Implies(x, y), PTerm::Implies(u, v))
+            | (PTerm::Iff(x, y), PTerm::Iff(u, v)) => {
                 self.unify_prop(x, u)?;
                 self.unify_prop(y, v)
+            }
+            (PTerm::Forall(x1, t1, b1), PTerm::Forall(x2, t2, b2))
+            | (PTerm::Exists(x1, t1, b1), PTerm::Exists(x2, t2, b2)) => {
+                self.unify(t1, t2)?;
+                let mut name = "$q".to_string();
+                while b1.mentions(&name) || b2.mentions(&name) || name == *x1 || name == *x2 {
+                    name.push('$');
+                }
+                let fresh = ITerm::Var(name.into());
+                self.unify_prop(&b1.subst(x1, &fresh), &b2.subst(x2, &fresh))
+            }
+            (PTerm::App(f1, a1), PTerm::App(f2, a2)) if f1 == f2 && a1.len() == a2.len() => {
+                for (x, y) in a1.iter().zip(a2.iter()) {
+                    self.unify_idx(x, y)?;
+                }
+                Ok(())
             }
             (PTerm::Pred(pf, x), PTerm::Pred(pf2, y)) if pf == pf2 => self.unify_idx(x, y),
             _ => {
@@ -6617,7 +6840,13 @@ impl Unifier {
             PTerm::Bisim(ty, a, b) => self.owns_value_metas_in_type_before(ty, wm) && self.owns_index_metas_before(a, wm) && self.owns_index_metas_before(b, wm),
             PTerm::Pred(_, term) => self.owns_index_metas_before(term, wm),
             PTerm::Not(prop) => self.owns_proposition_metas_before(prop, wm),
-            PTerm::And(a, b) | PTerm::Or(a, b) => self.owns_proposition_metas_before(a, wm) && self.owns_proposition_metas_before(b, wm),
+            PTerm::And(a, b) | PTerm::Or(a, b) | PTerm::Implies(a, b) | PTerm::Iff(a, b) => {
+                self.owns_proposition_metas_before(a, wm) && self.owns_proposition_metas_before(b, wm)
+            }
+            PTerm::Forall(_, ty, body) | PTerm::Exists(_, ty, body) => {
+                self.owns_value_metas_in_type_before(ty, wm) && self.owns_proposition_metas_before(body, wm)
+            }
+            PTerm::App(_, args) => args.iter().all(|a| self.owns_index_metas_before(a, wm)),
             PTerm::Lit(_) | PTerm::Var(_) => true,
         }
     }

@@ -799,6 +799,7 @@ module Cinch.Resolve where
     TList s args -> TList s (rename-type visible locals args)
     TStrLit s text -> t
     TSigma s name dom body -> TSigma s name (rename-type visible locals dom) (rename-type visible (name : locals) body)
+    TExists s name dom body -> TExists s name (rename-type visible locals dom) (rename-predicate visible (name : locals) body)
     TForall s binders body -> TForall s (rename-type visible locals binders) (rename-type visible (bound-names binders <> locals) body)
     TQuantifier s name only kind rest -> TQuantifier s name only (rename-type visible locals kind) (rename-type visible (name : locals) rest)
     TUsing s bounds body -> TUsing s (rename-proof-bounds visible (argument-names body <> locals) bounds) (rename-type visible (bound-names bounds <> locals) body)
@@ -1420,6 +1421,9 @@ module Cinch.Resolve where
       let renamed-binder = case binder of TypeParam at local kind only -> TypeParam at local (case kind of None -> None; Some carrier -> Some (rename-type visible names carrier)) only in
       ([DRefine s (global-name home name) (rename-params visible [] params) renamed-binder
         (rename-predicate visible ((binder.name) : names) predicate)], [])
+    DProp s name params body ->
+      ([DProp s (global-name home name) (rename-params visible [] params)
+        (rename-predicate visible (parameter-names params) body)], [])
     DEffect s name params ops -> ([DEffect s (source-effect-name home name) (rename-params visible [] params)
       (rename-ctors home visible (parameter-names params) ops)], [])
     DInstance s only name params class-app members -> if structural-class-head class-app then
