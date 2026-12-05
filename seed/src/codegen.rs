@@ -3445,6 +3445,33 @@ fn reclaim_init(reclaim: bool) -> String {
         .to_string()
 }
 
+/// Whether a dying constructor `(old_tag, old_classes)` has the exact same
+/// inline header descriptor as `new_desc`, allowing same-constructor reuse
+/// to skip rewriting the `-8` header word (since the block is already
+/// `KIND_CTOR` with `RC_FRESH == 1`).
+fn same_inline_ctor_desc(old_tag: usize, old_classes: &[Class], new_desc: u64) -> bool {
+    if desc_escaped(new_desc) || old_tag as u64 >= block::SHAPE_ESCAPED {
+        return false;
+    }
+    if old_classes.iter().any(|c| *c == Class::Wide || c.is_val()) {
+        return false;
+    }
+    let words = block::shape_prefix_words(block::KIND_CTOR) + old_classes.len() as u64;
+    if words > block::SHAPED_SMALL_WORDS {
+        return false;
+    }
+    let mut mask = 0u64;
+    for (i, c) in old_classes.iter().enumerate() {
+        if counted_class(concrete(*c)) {
+            if i as u32 >= block::SHAPE_MASK_BITS {
+                return false;
+            }
+            mask |= 1u64 << i;
+        }
+    }
+    u64::from(block::shape_field(old_tag as u64, mask)) == new_desc
+}
+
 /// The call that allocates a constructor block of `bytes` payload bytes
 /// with description `desc` into `dst`: its layout field inline, or its
 /// static descriptor when it is escaped.
@@ -12919,6 +12946,8 @@ fn core_body(b: &mut Builder, reg: &Registry, f: &FnDef, width: usize) -> Result
         virt_sum: HashMap::new(),
         unique_releases: reg.unique_releases.get(&f.id.0),
         unique_tokens: HashSet::new(),
+        case_ctors: HashMap::new(),
+        token_ctors: HashMap::new(),
         immortal: f.meta.immortal_params.iter().copied().map(LocalId).collect(),
         trmc: None,
     };
@@ -13345,6 +13374,11 @@ struct CoreEmitter<'a, 'b> {
     /// Reuse token locals whose owning `Release` was statically unique, so
     /// `emit_reuse` can overwrite the cell unconditionally without a fallback.
     unique_tokens: HashSet<LocalId>,
+    /// Constructor `(tag, field_classes)` of each scrutinized `Core::Case`
+    /// local, used to elide redundant header stores on same-layout `Core::Reuse`.
+    case_ctors: HashMap<LocalId, (usize, Vec<Class>)>,
+    /// Matched `(tag, field_classes)` carried by each `Core::Release` token.
+    token_ctors: HashMap<LocalId, (usize, Vec<Class>)>,
     /// Locals statically known to hold an immortal nullary-enum static block.
     immortal: HashSet<LocalId>,
     /// Destination-passing Tail Recursion Modulo Cons (TRMC) state:
@@ -14479,6 +14513,33 @@ impl CoreEmitter<'_, '_> {
 
     /// Run `f` with `slot` in the `Release` scope: the body of the release
     /// that bound it. Every exit from the body settles it.
+    fn with_release<T>(
+        &mut self,
+        block: LocalId,
+        moved: &[(LocalId, Class)],
+        rest: &[(LocalId, Class)],
+        token: Option<LocalId>,
+        f: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let prev_tok = token.and_then(|t| {
+            let shape = self.case_ctors.get(&block).cloned()?;
+            Some((t, self.token_ctors.insert(t, shape)))
+        });
+        let slot = self.emit_release(block, moved, rest, token)?;
+        let res = self.in_release(slot, f);
+        if let Some((t, old)) = prev_tok {
+            match old {
+                Some(v) => {
+                    self.token_ctors.insert(t, v);
+                }
+                None => {
+                    self.token_ctors.remove(&t);
+                }
+            }
+        }
+        res
+    }
+
     fn in_release<T>(&mut self, slot: Option<String>, f: impl FnOnce(&mut Self) -> T) -> T {
         let depth = self.pending.len();
         if let Some(slot) = slot {
@@ -15122,13 +15183,12 @@ impl CoreEmitter<'_, '_> {
                 self.emit_reuse(*token, &ctor.0, args, already_set)
             }
             Core::Release { block, moved, rest, token, body } => {
-                let slot = self.emit_release(*block, moved, rest, *token)?;
                 let depth = self.pending.len();
                 // The body produced its word, so the release is over: the
                 // cell it kept is freed here unless a `Reuse` took it. The
                 // word the body computed is a register, so freeing the cell
                 // it came from does not disturb it.
-                self.in_release(slot, |this| {
+                self.with_release(*block, moved, rest, *token, |this| {
                     let v = this.emit_expr(body)?;
                     this.settle_tokens(depth);
                     Ok(v)
@@ -15390,6 +15450,9 @@ impl CoreEmitter<'_, '_> {
             ));
         }
         let desc = self.reg.ctor_desc(ctor)?;
+        let same_header = self.token_ctors.get(&token).is_some_and(|(old_tag, old_classes)| {
+            same_inline_ctor_desc(*old_tag, old_classes, desc)
+        });
         let slot = self.slot(token);
         let t = self.b.reg();
         self.b.line(&format!("{t} = load i64, ptr {slot}"));
@@ -15399,13 +15462,15 @@ impl CoreEmitter<'_, '_> {
             self.b.line(&format!("store i64 0, ptr {slot}"));
             let cell = self.b.reg();
             self.b.line(&format!("{cell} = inttoptr i64 {t} to ptr"));
-            let field = desc_field(desc);
-            let h = block::header(block::RC_FRESH, block::KIND_CTOR, field) as i64;
-            let hp = self.b.gep_dyn(&cell, "-8");
-            self.b.line(&format!("store i64 {h}, ptr {hp}"));
-            if desc_escaped(desc) {
-                let ep = self.b.gep_dyn(&cell, "-16");
-                self.b.line(&format!("store ptr {}, ptr {ep}", desc_symbol(desc)));
+            if !same_header {
+                let field = desc_field(desc);
+                let h = block::header(block::RC_FRESH, block::KIND_CTOR, field) as i64;
+                let hp = self.b.gep_dyn(&cell, "-8");
+                self.b.line(&format!("store i64 {h}, ptr {hp}"));
+                if desc_escaped(desc) {
+                    let ep = self.b.gep_dyn(&cell, "-16");
+                    self.b.line(&format!("store ptr {}, ptr {ep}", desc_symbol(desc)));
+                }
             }
             for (i, v) in vals.iter().enumerate() {
                 if !already_set.contains(&(i as u32)) {
@@ -15442,17 +15507,19 @@ impl CoreEmitter<'_, '_> {
         self.b.line(&format!("store i64 0, ptr {slot}"));
         let cell = self.b.reg();
         self.b.line(&format!("{cell} = inttoptr i64 {t} to ptr"));
-        let field = desc_field(desc);
-        let h = block::header(block::RC_FRESH, block::KIND_CTOR, field) as i64;
-        // The header sits one word before the payload (and the escaped
-        // descriptor's own word one word before that).
-        let hp = self.b.gep_dyn(&cell, "-8");
-        self.b.line(&format!("store i64 {h}, ptr {hp}"));
-        if desc_escaped(desc) {
-            // The descriptor word describes the payload; it is rewritten
-            // with the cell's new constructor.
-            let ep = self.b.gep_dyn(&cell, "-16");
-            self.b.line(&format!("store ptr {}, ptr {ep}", desc_symbol(desc)));
+        if !same_header {
+            let field = desc_field(desc);
+            let h = block::header(block::RC_FRESH, block::KIND_CTOR, field) as i64;
+            // The header sits one word before the payload (and the escaped
+            // descriptor's own word one word before that).
+            let hp = self.b.gep_dyn(&cell, "-8");
+            self.b.line(&format!("store i64 {h}, ptr {hp}"));
+            if desc_escaped(desc) {
+                // The descriptor word describes the payload; it is rewritten
+                // with the cell's new constructor.
+                let ep = self.b.gep_dyn(&cell, "-16");
+                self.b.line(&format!("store ptr {}, ptr {ep}", desc_symbol(desc)));
+            }
         }
         for (i, v) in vals.iter().enumerate() {
             if !already_set.contains(&(i as u32)) {
@@ -16230,8 +16297,7 @@ impl CoreEmitter<'_, '_> {
                 Ok(())
             }
             Core::Release { block, moved, rest, token, body } => {
-                let slot = self.emit_release(*block, moved, rest, *token)?;
-                self.in_release(slot, |this| this.emit_to(body, dest))
+                self.with_release(*block, moved, rest, *token, |this| this.emit_to(body, dest))
             }
             Core::If(c, t, f) => {
                 if matches!(dest, Dest::Slot { .. })
@@ -17526,7 +17592,24 @@ impl CoreEmitter<'_, '_> {
                 let s = self.slot(*x);
                 self.b.line(&format!("store {ty} {w}, ptr {s}"));
             }
-            self.emit_to(rhs, dest)?;
+            let prev_ctor = match (scrut, classes) {
+                (Core::Var(sid), Some(c)) if !scrut_raw && !scrut_wide => {
+                    Some((*sid, self.case_ctors.insert(*sid, (*tag, (*c).clone()))))
+                }
+                _ => None,
+            };
+            let arm_res = self.emit_to(rhs, dest);
+            if let Some((sid, old)) = prev_ctor {
+                match old {
+                    Some(v) => {
+                        self.case_ctors.insert(sid, v);
+                    }
+                    None => {
+                        self.case_ctors.remove(&sid);
+                    }
+                }
+            }
+            arm_res?;
         }
 
         self.b.start(&ldefault);
@@ -21920,5 +22003,70 @@ mod counted_primitive_occurrence_tests {
             assert!(probe.rejected_clones >= 9);
             assert!(std::fs::metadata(output).unwrap().len() > 0);
         }).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn same_constructor_reuse_elides_header_and_already_set_stores() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("Main.cinch");
+        let ll = dir.path().join("Main.ll");
+        std::fs::write(&src, r#"module Main where
+  export main, bump-left
+
+  data Tree a where
+    Leaf :: Tree a
+    Node :: Tree a -> Int -> Tree a -> Tree a
+
+  bump-left :: Int -> Tree Int -> Tree Int
+  bump-left d t = case t of
+    Leaf -> Leaf
+    Node l k r -> Node (bump-left d l) (k + d) r
+
+  build-tree :: Int -> Tree Int
+  build-tree n =
+    if n <= 0 then Leaf
+    else Node (build-tree (n - 1)) n (build-tree (n - 1))
+
+  main :: Unit -> Int
+  main () = case bump-left 1 (build-tree 3) of
+    Leaf -> 0
+    Node _ k _ -> k
+"#).unwrap();
+        let mut profile = crate::core::TargetProfile::native();
+        profile.reclaim = true;
+        let status = crate::driver::driver_with_profile_opts(
+            Mode::EmitIr,
+            crate::check::StageMode::Live,
+            &src,
+            Some(&ll),
+            &profile,
+            &DriverOptions::default(),
+        ).unwrap();
+        assert_eq!(status, 0);
+        let ir = std::fs::read_to_string(&ll).unwrap();
+        let start = ir.find("define i64 @\"Main.bump-left\"").or_else(|| ir.find("Main$2ebump$2dleft"))
+            .expect("bump-left definition in emitted IR");
+        let fn_slice = &ir[start..];
+        let fn_end = fn_slice.find("\n}\n").expect("end of bump-left fn");
+        let body = &fn_slice[..fn_end];
+        // On the reuse-hit path, `Node -> Node` must skip storing `-8` header
+        // and skip storing field 2 (`r`, offset 16).
+        assert!(
+            !body.contains("i64 -8\n  store i64 "),
+            "same-constructor reuse must elide header store on reuse hit:\n{body}"
+        );
+        let hot_start = body.find("\nbb11:\n").or_else(|| {
+            // Find the second target of the `br i1 ..., label %lhot, label %lcold` after `cinch_alloc_ctor_24`.
+            body.find("@cinch_alloc_ctor_24").and_then(|alloc_pos| {
+                let after_alloc = &body[alloc_pos..];
+                after_alloc.find("br label %").and_then(|br| after_alloc[br..].find(":\n").map(|c| alloc_pos + br + c))
+            })
+        }).expect("reuse-hit block after cold alloc");
+        let hot_end = body[hot_start + 2..].find("\nbb").map(|e| hot_start + 2 + e).unwrap_or(body.len());
+        let hot_block = &body[hot_start..hot_end];
+        assert!(
+            !hot_block.contains("i64 16\n  store i64 "),
+            "already_set must elide field 2 (r) store on reuse hit:\n{hot_block}"
+        );
     }
 }

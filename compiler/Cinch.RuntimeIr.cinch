@@ -38,7 +38,7 @@ module Cinch.RuntimeIr where
   import Data.Array
   import Cinch.Parallel (CompileTuning, default-tuning, tuning-chunk-size, chunk-list, flatten-lists)
   import Cinch.Borrow (ImportedBorrows, empty-imported-borrows, compute-borrow-modes, same-borrow-modes, any-borrowed)
-  import Cinch.Ownership (term-uses-id, terms-use-id, term-use-count, arm-has-reuse-alloc, compute-frame-borrows, compute-consumed-params, same-bool-maps, frame-let-mode, compute-arena-phases, same-arena-phases, program-uses-concurrency, is-immortal-enum-data, compute-returns-unique, term-is-unique-alloc)
+  import Cinch.Ownership (term-uses-id, terms-use-id, term-use-count, arm-has-reuse-alloc, alts-have-reuse-alloc, compute-frame-borrows, compute-consumed-params, same-bool-maps, frame-let-mode, compute-arena-phases, same-arena-phases, program-uses-concurrency, is-immortal-enum-data, compute-returns-unique, term-is-unique-alloc)
   import Cinch.Document
   import Cinch.Target (TargetProfile, host-profile, selection-arch, target-ir-header, isa-llvm-features)
   import Data.List (split-at)
@@ -71,6 +71,7 @@ module Cinch.RuntimeIr where
     field0 :: List (String, List Nat)
   data Local where
     Local :: Nat -> UType -> String -> Local
+    MovedLocal :: Nat -> UType -> String -> Local
     Discard :: UType -> String -> Local
     Borrowed :: Nat -> UType -> String -> Local
     KnotLocal :: Nat -> UType -> UType -> String -> Local
@@ -112,8 +113,9 @@ module Cinch.RuntimeIr where
     -- self-name, self-classes, orig-arity, param-idx, ctor-name, field-count, new-width, loop
     UnboxedAccTail :: String -> List Nat -> Nat -> Nat -> String -> Nat -> Nat -> Option (String, String) -> TailContext
     -- Tail Recursion Modulo Cons (Bour, Bas, Scherer POPL 2023; Leijen & Lorenzen ICFP 2023):
-    -- self-name, self-classes, arity, loop, mask, root-slot, hole-slot, reuse-tok
-    TrmcTail :: String -> List Nat -> Nat -> Option (String, String) -> List Bool -> String -> String -> Option (String, Bool, Nat) -> TailContext
+    -- self-name, self-classes, arity, loop, mask, root-slot, hole-slot,
+    -- reuse-tok `(tok, is-uniq, old-arity, old-desc, fvals)`
+    TrmcTail :: String -> List Nat -> Nat -> Option (String, String) -> List Bool -> String -> String -> Option (String, Bool, Nat, Nat, List (Option Nat, UType, String)) -> TailContext
 
   data Demand where
     SourceDemand :: Demand -> SourceWorker -> Demand
@@ -1418,6 +1420,7 @@ module Cinch.RuntimeIr where
   runtime-source-slots locals = case locals of
     [] -> []
     Local id ty value : rest -> source-slot "local" (Some id) None ty value : runtime-source-slots rest
+    MovedLocal id ty value : rest -> source-slot "moved" (Some id) None ty value : runtime-source-slots rest
     Borrowed id ty value : rest -> source-slot "borrowed" (Some id) None ty value : runtime-source-slots rest
     KnotLocal id region ty value : rest -> source-slot "knot" (Some id) None (knot-slot-type region ty) value : runtime-source-slots rest
     GivenLocal name ty value : rest -> source-slot "given" None (Some name) ty value : runtime-source-slots rest
@@ -1505,6 +1508,7 @@ module Cinch.RuntimeIr where
   drop-locals locals w = case locals of
     [] -> w
     (Local id ty value) : rest -> count-op False ty value (drop-locals rest w)
+    (MovedLocal id ty value) : rest -> drop-locals rest w
     (Discard ty value) : rest -> count-op False ty value (drop-locals rest w)
     (Borrowed id ty value) : rest -> runtime-source-count False False False None value (drop-locals rest w)
     (KnotLocal id region ty value) : rest -> runtime-source-count False False False None value (drop-locals rest w)
@@ -1532,6 +1536,7 @@ module Cinch.RuntimeIr where
   local id locals = case locals of
     [] -> None
     (Local key ty value) : rest -> if key == id then Some (ty, value) else local id rest
+    (MovedLocal key ty value) : rest -> local id rest
     (Discard ty value) : rest -> local id rest
     (Borrowed key ty value) : rest -> if key == id then Some (ty, value) else local id rest
     (KnotLocal key region ty value) : rest -> local id rest
@@ -1551,6 +1556,7 @@ module Cinch.RuntimeIr where
     (KnownWorker key name caps param-tys ret-ty) : rest ->
       if key == id then Some (name, caps, param-tys, ret-ty) else lookup-known-worker id rest
     (Local key ty value) : rest -> if key == id then None else lookup-known-worker id rest
+    (MovedLocal key ty value) : rest -> if key == id then None else lookup-known-worker id rest
     (Borrowed key ty value) : rest -> if key == id then None else lookup-known-worker id rest
     (KnotLocal key region ty value) : rest -> if key == id then None else lookup-known-worker id rest
     (DeferredConstructor key ty name actuals args) : rest -> if key == id then None else lookup-known-worker id rest
@@ -3064,6 +3070,12 @@ module Cinch.RuntimeIr where
     (StackCell key ty ptr-reg) : rest -> if id == key then Some (ty, ptr-reg) else stack-cell-local id rest
     other : rest -> stack-cell-local id rest
 
+  moved-local :: Nat -> List Local -> Option (UType, String)
+  moved-local id locals = case locals of
+    [] -> None
+    (MovedLocal key ty value) : rest -> if id == key then Some (ty, value) else moved-local id rest
+    other : rest -> moved-local id rest
+
   -- Koka-style evidence-passing and cooperative bubbling helpers.
   ev-label-key :: UType -> String
   ev-label-key ty = case ty of
@@ -4096,9 +4108,11 @@ module Cinch.RuntimeIr where
           else let (next, word) = fresh w "%v" in (insn5 next "  " word " = ptrtoint ptr " ptr-reg " to i64", word)
         None -> case knot-local id locals of
           Some (declared, slot) -> knot-read w declared slot
-          None -> case local id locals of
-            Some (declared, value) -> (count-op True declared value w, value)
-            None -> unsupported w sp "runtime local is absent from its lexical scope"
+          None -> case moved-local id locals of
+            Some (declared, value) -> (w, value)
+            None -> case local id locals of
+              Some (declared, value) -> (count-op True declared value w, value)
+              None -> unsupported w sp "runtime local is absent from its lexical scope"
     CUse sp ty name role actuals ->
       if role == "dictionary" then evidence-value definitions locals w (CEGiven sp ty name)
       else if role == "operation" then expression definitions locals w (ev-operation-closure sp ty ty name actuals (1 + handler-local-id locals) [])
@@ -8276,6 +8290,7 @@ module Cinch.RuntimeIr where
   captures-from parameter body all locals = case locals of
     [] -> []
     (Local id ty value) : rest -> if not (pattern-binds id parameter) && term-uses id body then (Local id ty value) : (captures-from parameter body all rest) else captures-from parameter body all rest
+    (MovedLocal id ty value) : rest -> captures-from parameter body all rest
     (Borrowed id ty value) : rest -> if not (pattern-binds id parameter) && term-uses id body then (Local id ty value) : (captures-from parameter body all rest) else captures-from parameter body all rest
     (KnotLocal id region ty slot) : rest -> if not (pattern-binds id parameter) && recursive-member-use id body then
       (KnotLocal id region ty slot) : (captures-from parameter body all rest)
@@ -10647,13 +10662,24 @@ module Cinch.RuntimeIr where
           [] -> None)
       other -> None
     other -> None
+  store-rebuilt-fields :: Writer -> String -> Nat -> List (String, String) -> List FieldMove -> Writer
+  store-rebuilt-fields w pointer index words moves = case (words, moves) of
+    ((ty, value) : more-words, (FieldMove id _ _ worker) : more-moves) ->
+      let next-w = case worker of
+            None -> w
+            Some _ ->
+              let (pointed, slot) = gep-i64-slot w pointer index in
+              insn-parts pointed ["  store ", ty, " ", value, ", ptr ", slot, ", align 8, !tbaa !12"] in
+      store-rebuilt-fields next-w pointer (index + (if ty == "i128" then 2 else 1)) more-words more-moves
+    other -> w
+
   emit-rebuilt-cell :: Writer -> UType -> String -> String -> Bool -> Nat -> List String -> List FieldMove -> (Writer, String)
   emit-rebuilt-cell w ty value pointer is-uniq descriptor types moves =
     if is-uniq then
       (case evaluate-fields moves w of
         (ready, values) ->
           let words = typed-values types values in
-          (store-typed ready pointer 0 words, value))
+          (store-rebuilt-fields ready pointer 0 words moves, value))
     else
       let (one, unique) = fresh w "%unique" in
       let (two, shared) = fresh one "shared" in
@@ -10668,7 +10694,7 @@ module Cinch.RuntimeIr where
           let (five, create) = fresh four "allocate" in
           let (six, join) = fresh five "rebuilt" in
           let branched = insn6 six "  br i1 " unique ", label %" reuse ", label %" create in
-          let filled = store-typed (line-label branched reuse) pointer 0 words in
+          let filled = store-rebuilt-fields (line-label branched reuse) pointer 0 words moves in
           let left = insn2 filled "  br label %" join in
           (case allocate-typed (line-label left create) descriptor words of
             (allocated, result) -> let both = line-label (insn2 allocated "  br label %" join) join in
@@ -10720,48 +10746,125 @@ module Cinch.RuntimeIr where
   free-reuse-token :: String -> Writer -> Writer
   free-reuse-token tok w = insn3 w "  call void @cinch_free(i64 " tok ")"
 
-  matching-reuse-ctor :: Writer -> Nat -> CoreTerm -> Option (Writer, Nat, List CoreTerm)
-  matching-reuse-ctor w arity term = case term of
-    CTuple sp ty fields ->
-      case term-fields fields of
-        Some actual | list-length actual == arity && arity > 0 && arity <= 16
-          && field-words (w.context) actual
-          && all-i64-llvms (value-llvms (w.context) (term-types actual)) ->
-          let (planned, desc) = request-layout sp actual w in
-          if description-escaped desc then None else Some (planned, desc, actual)
-        other -> None
-    other -> case head term of
-      CUse at cty name role actuals | (role == "constructor") ->
-        let args = arguments term [] in
-        if list-length args /= arity then None
-        else (case constructor name (writer-program w) of
-          Some (owner, tag, c) | list-length (core-constructor-fields c) == arity ->
-            (case data-declaration owner (writer-program w) of
-              Some d -> (case core-data-layout d of
-                UniformData -> (case source-scheme-classes (w.context) (scheme-params (c.constructor-scheme)) actuals of
-                  Some classes -> (case constructor-context d classes w of
-                    Some ctx ->
-                      if not (all-i64-llvms (value-llvms (w.context) (term-types args))) then None
-                      else (case request-data at d classes w of
-                        (planned, descriptors) ->
-                          let desc = data-descriptor descriptors tag in
-                          if description-escaped desc then None else Some (planned, desc, args))
+  matching-reuse-ctor :: Writer -> Nat -> Option Nat -> CoreTerm -> Option (Writer, Nat, List CoreTerm)
+  matching-reuse-ctor w arity old-desc-opt term =
+    let old-escaped = case old-desc-opt of Some od -> description-escaped od; None -> False in
+    case term of
+      CTuple sp ty fields ->
+        case term-fields fields of
+          Some actual | list-length actual == arity && arity > 0 && arity <= 16
+            && field-words (w.context) actual
+            && all-i64-llvms (value-llvms (w.context) (term-types actual)) ->
+            let (planned, desc) = request-layout sp actual w in
+            if description-escaped desc /= old-escaped then None else Some (planned, desc, actual)
+          other -> None
+      other -> case head term of
+        CUse at cty name role actuals | (role == "constructor") ->
+          let args = arguments term [] in
+          if list-length args /= arity then None
+          else (case constructor name (writer-program w) of
+            Some (owner, tag, c) | list-length (core-constructor-fields c) == arity ->
+              (case data-declaration owner (writer-program w) of
+                Some d -> (case core-data-layout d of
+                  UniformData -> (case source-scheme-classes (w.context) (scheme-params (c.constructor-scheme)) actuals of
+                    Some classes -> (case constructor-context d classes w of
+                      Some ctx ->
+                        if not (all-i64-llvms (value-llvms (w.context) (term-types args))) then None
+                        else (case request-data at d classes w of
+                          (planned, descriptors) ->
+                            let desc = data-descriptor descriptors tag in
+                            if description-escaped desc /= old-escaped then None else Some (planned, desc, args))
+                      None -> None)
                     None -> None)
-                  None -> None)
-                other -> None)
-              None -> None)
-          other -> None)
-      other -> None
+                  other -> None)
+                None -> None)
+            other -> None)
+        other -> None
 
-  expression-with-reuse :: List CoreDefinition -> List Local -> Writer -> Bool -> Nat -> String -> CoreTerm -> (Writer, String)
-  expression-with-reuse definitions locals w is-uniq arity tok term = case term of
-    CProved sp ty ev body -> expression-with-reuse definitions locals w is-uniq arity tok body
-    CRefine sp ty ev body -> expression-with-reuse definitions locals w is-uniq arity tok body
-    CRefineProof sp ty witness body -> expression-with-reuse definitions locals w is-uniq arity tok body
-    CForget sp ty body -> expression-with-reuse definitions locals w is-uniq arity tok body
-    CCast sp ty body -> expression-with-reuse definitions locals w is-uniq arity tok body
-    CRequire sp ty body -> expression-with-reuse definitions locals w is-uniq arity tok body
-    CDischarge sp ty ev _ body -> expression-with-reuse definitions locals w is-uniq arity tok body
+  -- Elide `-8` header (and `-16` escaped descriptor) stores when reusing a
+  -- uniquely-held cell whose constructor descriptor is identical (`old == new`).
+  stamp-reuse-header :: Writer -> String -> Option Nat -> Nat -> Writer
+  stamp-reuse-header w rptr old-desc-opt new-desc =
+    let same-hdr = case old-desc-opt of Some od -> od == new-desc; None -> False in
+    if same-hdr then w
+    else
+      let new-hdr = runtime-header-format runtime-header-fresh-rc 1 (description-field new-desc) in
+      let (w1, rhdr) = fresh w "%rhdr" in
+      let w2 = insn5 (insn5 w1 "  " rhdr " = getelementptr inbounds i8, ptr " rptr ", i64 -8") "  store i64 " (nat-to-string new-hdr) ", ptr " rhdr ", align 8" in
+      if description-escaped new-desc then
+        let w3 = with-descriptor w2 new-desc in
+        let (w4, rep) = fresh w3 "%rep" in
+        insn5 (insn5 w4 "  " rep " = getelementptr inbounds i8, ptr " rptr ", i64 -16") "  store ptr " (descriptor-symbol new-desc) ", ptr " rep ", align 8"
+      else w2
+
+  -- Perceus `partitionSelfSets` / `already_set` (Reinking et al., PLDI 2021):
+  -- skip storing payload word `i` on the reuse-hit path when slot `i` already
+  -- holds the exact loaded word from the dying block.
+  store-reuse-words :: Writer -> String -> Nat -> List (Option Nat, UType, String) -> List (String, String) -> Writer
+  store-reuse-words w pointer index old-fvals words = case words of
+    [] -> w
+    (ty, value) : rest ->
+      let skip = case old-fvals of
+            (Some _, _, old-val) : _ -> old-val == value
+            other -> False in
+      let rest-old = case old-fvals of _ : more -> more; [] -> [] in
+      let next-w = if skip then w else
+            let (pointed, slot) = gep-i64-slot w pointer index in
+            insn-parts pointed ["  store ", ty, " ", value, ", ptr ", slot, ", align 8, !tbaa !12"] in
+      store-reuse-words next-w pointer (index + (if ty == "i128" then 2 else 1)) rest-old rest
+
+  any-arm-guarded :: CoreTerm -> Bool
+  any-arm-guarded alts = case alts of
+    CAlternative sp pat body rest -> row-guarded body || any-arm-guarded rest
+    other -> False
+
+  reuse-case-rows :: Option String -> List CoreDefinition -> List Local -> Writer -> UType -> String -> Bool -> String -> Bool -> Nat -> Option Nat -> List (Option Nat, UType, String) -> String -> CoreTerm -> List (String, String) -> (Writer, List (String, String))
+  reuse-case-rows hoisted definitions locals w ty value owned joined is-uniq arity old-desc-opt old-fvals tok alternatives incoming = case alternatives of
+    CAlternativesEnd end -> (line w "  unreachable", incoming)
+    CAlternative sp pattern body rest ->
+      let (one, failed) = fresh w "nextalt" in
+      case match-alternative-with-tag hoisted pattern body locals value failed one of
+        (matched, bindings, rebuilt) ->
+          let arm-locals = if owned then bindings <> ((Discard ty value) : locals) else bindings <> locals in
+          case (if arm-has-reuse-alloc arity rebuilt then
+                  expression-with-reuse definitions arm-locals matched is-uniq arity old-desc-opt old-fvals tok rebuilt
+                else
+                  expression definitions arm-locals (free-reuse-token tok matched) rebuilt) of
+            (done, result) ->
+              let cleaned = if owned then count-op False ty value done else done in
+              let pred-blk = cleaned.block in
+              let jumped = insn2 cleaned "  br label %" joined in
+              let next-in = (result, pred-blk) : incoming in
+              let last-irref = (case rest of CAlternativesEnd _ -> clause-pattern-irrefutable cleaned pattern; other -> False) in
+              if last-irref then (jumped, next-in)
+              else reuse-case-rows hoisted definitions locals (line-label jumped failed) ty value owned joined is-uniq arity old-desc-opt old-fvals tok rest next-in
+    other -> (line (refuse w (Span 0 0 1 1) "malformed case alternative spine") "  unreachable", incoming)
+
+  reuse-case :: List CoreDefinition -> List Local -> Writer -> Bool -> Nat -> Option Nat -> List (Option Nat, UType, String) -> String -> CoreTerm -> CoreTerm -> (Writer, String)
+  reuse-case definitions locals w is-uniq arity old-desc-opt old-fvals tok scrut alts =
+    let scrut-ty = core-type scrut in
+    case (case borrowed-local-word locals scrut of
+            Some bword -> (w, bword, False)
+            None -> case expression definitions locals w scrut of (ready, sword) -> (ready, sword, True)) of
+      (w0, sval, sowned) ->
+        let result-ty = alternatives-llvm w0 alts in
+        let (w1, joined) = fresh w0 "rcasejoin" in
+        case (if count-boxed-ctor-arms w1 alts >= 2 then
+                (case constructor-tag-for w1 scrut-ty sval of (loaded, tag) -> (loaded, Some tag))
+              else (w1, None)) of
+          (ready-w, hoisted) ->
+            case reuse-case-rows hoisted definitions locals ready-w scrut-ty sval sowned joined is-uniq arity old-desc-opt old-fvals tok alts [] of
+              (finished, incoming) -> emit-phi-join finished joined result-ty incoming
+
+  expression-with-reuse :: List CoreDefinition -> List Local -> Writer -> Bool -> Nat -> Option Nat -> List (Option Nat, UType, String) -> String -> CoreTerm -> (Writer, String)
+  expression-with-reuse definitions locals w is-uniq arity old-desc-opt old-fvals tok term = case term of
+    CProved sp ty ev body -> expression-with-reuse definitions locals w is-uniq arity old-desc-opt old-fvals tok body
+    CRefine sp ty ev body -> expression-with-reuse definitions locals w is-uniq arity old-desc-opt old-fvals tok body
+    CRefineProof sp ty witness body -> expression-with-reuse definitions locals w is-uniq arity old-desc-opt old-fvals tok body
+    CForget sp ty body -> expression-with-reuse definitions locals w is-uniq arity old-desc-opt old-fvals tok body
+    CCast sp ty body -> expression-with-reuse definitions locals w is-uniq arity old-desc-opt old-fvals tok body
+    CRequire sp ty body -> expression-with-reuse definitions locals w is-uniq arity old-desc-opt old-fvals tok body
+    CDischarge sp ty ev _ body -> expression-with-reuse definitions locals w is-uniq arity old-desc-opt old-fvals tok body
     CIf sp ty test yes no ->
       let result-ty = value-llvm (w.context) ty in
       case expression definitions locals w test of
@@ -10773,48 +10876,56 @@ module Cinch.RuntimeIr where
           let (w5, yes-out) = fresh w4 "ryesout" in
           let (w6, no-out) = fresh w5 "rnoout" in
           let branched = (line-label (insn6 (insn5 w6 "  " zero " = icmp ne i64 " cond ", 0") "  br i1 " zero ", label %" yes-l ", label %" no-l) yes-l) in
-          case expression-with-reuse definitions locals branched is-uniq arity tok yes of
+          case expression-with-reuse definitions locals branched is-uniq arity old-desc-opt old-fvals tok yes of
             (left, yval) ->
               let after-yes = (line-label (insn2 (line-label (insn2 left "  br label %" yes-out) yes-out) "  br label %" end-l) no-l) in
-              case expression-with-reuse definitions locals after-yes is-uniq arity tok no of
+              case expression-with-reuse definitions locals after-yes is-uniq arity old-desc-opt old-fvals tok no of
                 (right, nval) ->
                   let joined = (line-label (insn2 (line-label (insn2 right "  br label %" no-out) no-out) "  br label %" end-l) end-l) in
                   let (done, phi-v) = fresh joined "%v" in
                   (insn-parts done ["  ", phi-v, " = phi ", result-ty, " [ ", yval, ", %", yes-out, " ], [ ", nval, ", %", no-out, " ]"], phi-v)
+    CCase sp ty scrut alts
+      | not (term-uses-ev alts)
+        && not (term-can-yield scrut && ev-in-ev-function locals)
+        && not (wide-type (w.context) (core-type scrut) || is-value-type (w.context) (core-type scrut))
+        && not (program-has-view-proxies (writer-program w) && count-boxed-ctor-arms w alts > 0)
+        && not (any-arm-guarded alts)
+        && alts-have-reuse-alloc arity alts ->
+      reuse-case definitions locals w is-uniq arity old-desc-opt old-fvals tok scrut alts
     other -> case simple-word-let definitions w term of
       Some (sp, id, lty, rhs, body) ->
         if arm-has-reuse-alloc arity rhs then
-          (case expression-with-reuse definitions locals w is-uniq arity tok rhs of
+          (case expression-with-reuse definitions locals w is-uniq arity old-desc-opt old-fvals tok rhs of
             (bound, val) -> eval-let-body definitions locals bound id lty val body)
         else if arm-has-reuse-alloc arity body then
           (case expression definitions locals w rhs of
             (bound, val) ->
               if not (term-uses-id id body) then
-                expression-with-reuse definitions locals (count-op False lty val bound) is-uniq arity tok body
-              else case expression-with-reuse definitions ((Local id lty val) : locals) bound is-uniq arity tok body of
+                expression-with-reuse definitions locals (count-op False lty val bound) is-uniq arity old-desc-opt old-fvals tok body
+              else case expression-with-reuse definitions ((Local id lty val) : locals) bound is-uniq arity old-desc-opt old-fvals tok body of
                 (done, res) -> (count-op False lty val done, res))
         else expression definitions locals (free-reuse-token tok w) term
-      None -> case matching-reuse-ctor w arity term of
+      None -> case matching-reuse-ctor w arity old-desc-opt term of
         Some (planned, new-desc, args) ->
           case expressions definitions locals planned args of
             (ready, vals) ->
-              let new-hdr = runtime-header-format runtime-header-fresh-rc 1 (description-field new-desc) in
+              let w-words = typed-words vals in
               if is-uniq then
                 let (w1, rptr) = fresh ready "%rptr" in
-                let (w2, rhdr) = fresh w1 "%rhdr" in
-                let stamped = (insn5 (insn5 (insn5 w2 "  " rptr " = inttoptr i64 " tok " to ptr") "  " rhdr " = getelementptr inbounds i8, ptr " rptr ", i64 -8") "  store i64 " (nat-to-string new-hdr) ", ptr " rhdr ", align 8") in
-                (store-typed stamped rptr 0 (typed-words vals), tok)
+                let w2 = insn5 w1 "  " rptr " = inttoptr i64 " tok " to ptr" in
+                let stamped = stamp-reuse-header w2 rptr old-desc-opt new-desc in
+                (store-reuse-words stamped rptr 0 old-fvals w-words, tok)
               else
                 let (w1, can-r) = fresh ready "%canreuse" in
                 let (w2, hit-l) = fresh w1 "reusehit" in
                 let (w3, miss-l) = fresh w2 "reusemiss" in
                 let (w4, done-l) = fresh w3 "reusedone" in
                 let (w5, rptr) = fresh w4 "%rptr" in
-                let (w6, rhdr) = fresh w5 "%rhdr" in
-                let split = (insn5 (insn5 (insn5 (line-label (insn6 (insn5 w6 "  " can-r " = icmp ne i64 " tok ", 0") "  br i1 " can-r ", label %" hit-l ", label %" miss-l) hit-l) "  " rptr " = inttoptr i64 " tok " to ptr") "  " rhdr " = getelementptr inbounds i8, ptr " rptr ", i64 -8") "  store i64 " (nat-to-string new-hdr) ", ptr " rhdr ", align 8") in
-                let filled = insn2 (store-typed split rptr 0 (typed-words vals)) "  br label %" done-l in
+                let hit-entry = insn5 (line-label (insn6 (insn5 w5 "  " can-r " = icmp ne i64 " tok ", 0") "  br i1 " can-r ", label %" hit-l ", label %" miss-l) hit-l) "  " rptr " = inttoptr i64 " tok " to ptr" in
+                let split = stamp-reuse-header hit-entry rptr old-desc-opt new-desc in
+                let filled = insn2 (store-reuse-words split rptr 0 old-fvals w-words) "  br label %" done-l in
                 let miss-start = line-label filled miss-l in
-                case allocate-typed miss-start new-desc (typed-words vals) of
+                case allocate-typed miss-start new-desc w-words of
                   (allocated, fresh-val) ->
                     let merged = (line-label (insn2 allocated "  br label %" done-l) done-l) in
                     let (done, out-v) = fresh merged "%v" in
@@ -10839,14 +10950,66 @@ module Cinch.RuntimeIr where
     (Some id, fty, val) : rest -> (Borrowed id fty val) : fvals-as-borrowed rest
     (None, _, _) : rest -> fvals-as-borrowed rest
 
-  can-sink-reset-reuse :: List Local -> String -> Nat -> CoreTerm -> Bool
-  can-sink-reset-reuse locals value arity term = case term of
+  nat-in-list :: Nat -> List Nat -> Bool
+  nat-in-list wanted xs = case xs of
+    [] -> False
+    first : rest -> (first == wanted) || nat-in-list wanted rest
+
+  flat-field-ids :: List (Option Nat, UType, Nat) -> List Nat
+  flat-field-ids flat = case flat of
+    [] -> []
+    first : rest -> (case first of
+      (Some fid, fty, foff) -> fid : flat-field-ids rest
+      (None, fty, foff) -> flat-field-ids rest)
+
+  fval-field-ids :: List (Option Nat, UType, String) -> List Nat
+  fval-field-ids fvals = case fvals of
+    [] -> []
+    first : rest -> (case first of
+      (Some fid, fty, fval) -> fid : fval-field-ids rest
+      (None, fty, fval) -> fval-field-ids rest)
+
+  term-is-field-id :: List Nat -> CoreTerm -> Bool
+  term-is-field-id fids term = case term of
+    CLocal _ _ lid _ args -> list-null args && nat-in-list lid fids
+    CForget _ _ inner -> term-is-field-id fids inner
+    CCast _ _ inner -> term-is-field-id fids inner
+    other -> False
+
+  alts-can-sink-reset-reuse :: List Local -> List Nat -> String -> Nat -> CoreTerm -> Bool
+  alts-can-sink-reset-reuse locals fids value arity alts = case alts of
+    CAlternative sp pat body rest ->
+      ((not (value-live-in-body locals value body) && arm-has-reuse-alloc arity body)
+        || can-sink-reset-reuse locals fids value arity body)
+        || alts-can-sink-reset-reuse locals fids value arity rest
+    other -> False
+
+  can-sink-reset-reuse :: List Local -> List Nat -> String -> Nat -> CoreTerm -> Bool
+  can-sink-reset-reuse locals fids value arity term = case term of
+    CProved sp ty ev body -> can-sink-reset-reuse locals fids value arity body
+    CRefine sp ty ev body -> can-sink-reset-reuse locals fids value arity body
+    CRefineProof sp ty w body -> can-sink-reset-reuse locals fids value arity body
+    CForget sp ty body -> can-sink-reset-reuse locals fids value arity body
+    CCast sp ty body -> can-sink-reset-reuse locals fids value arity body
+    CRequire sp ty body -> can-sink-reset-reuse locals fids value arity body
+    CDischarge sp ty ev _ body -> can-sink-reset-reuse locals fids value arity body
     CIf sp ty test yes no ->
       not (value-live-in-body locals value test)
         && ((not (value-live-in-body locals value yes) && arm-has-reuse-alloc arity yes)
             || (not (value-live-in-body locals value no) && arm-has-reuse-alloc arity no)
-            || can-sink-reset-reuse locals value arity yes
-            || can-sink-reset-reuse locals value arity no)
+            || can-sink-reset-reuse locals fids value arity yes
+            || can-sink-reset-reuse locals fids value arity no)
+    CCase sp ty scrut alts ->
+      not (term-is-field-id fids scrut)
+        && not (value-live-in-body locals value scrut)
+        && not (any-arm-guarded alts)
+        && alts-can-sink-reset-reuse locals fids value arity alts
+    CLet sp ty id name sc rhs body ->
+      (case scheme-params sc of [] -> True; other -> False)
+        && (case scheme-requirements sc of [] -> True; other -> False)
+        && not (term-can-yield rhs)
+        && not (value-live-in-body locals value rhs)
+        && can-sink-reset-reuse locals fids value arity body
     other -> False
 
   is-bare-value-local :: List Local -> String -> CoreTerm -> Bool
@@ -10854,15 +11017,17 @@ module Cinch.RuntimeIr where
     CLocal sp ty id name [] -> (case local id locals of
       Some (_, w) -> w == value
       None -> False)
+    CForget _ _ inner -> is-bare-value-local locals value inner
+    CCast _ _ inner -> is-bare-value-local locals value inner
     other -> False
 
-  emit-reset-reuse :: List CoreDefinition -> List Local -> Writer -> UType -> String -> String -> Bool -> List (Option Nat, UType, String) -> Nat -> CoreTerm -> (Writer, String)
-  emit-reset-reuse definitions locals w ty value pointer is-uniq fvals arity body =
+  emit-reset-reuse :: List CoreDefinition -> List Local -> Writer -> UType -> String -> String -> Bool -> Option Nat -> List (Option Nat, UType, String) -> Nat -> CoreTerm -> (Writer, String)
+  emit-reset-reuse definitions locals w ty value pointer is-uniq old-desc-opt fvals arity body =
     case reset-partition-fields body fvals of
       (used-locals, unused-fields) ->
         if is-uniq then
           let dropped = drop-unused-reset-fields unused-fields w in
-          (case expression-with-reuse definitions (used-locals <> locals) dropped True arity value body of
+          (case expression-with-reuse definitions (used-locals <> locals) dropped True arity old-desc-opt fvals value body of
             (done, result) -> (drop-locals used-locals done, result))
         else
           let (w1, uniq) = fresh w "%runiq" in
@@ -10875,22 +11040,49 @@ module Cinch.RuntimeIr where
           let shared-start = line-label after-uniq shared-l in
           let after-shared = insn2 (count-op False ty value (dup-used-reset-fields used-locals shared-start)) "  br label %" join-l in
           let joined = (insn-parts (line-label after-shared join-l) ["  ", tok, " = phi i64 [ ", value, ", %", uniq-l, " ], [ 0, %", shared-l, " ]"]) in
-          case expression-with-reuse definitions (used-locals <> locals) joined False arity tok body of
+          case expression-with-reuse definitions (used-locals <> locals) joined False arity old-desc-opt fvals tok body of
             (done, result) -> (drop-locals used-locals done, result)
 
-  sink-reset-reuse-branch :: List CoreDefinition -> List Local -> List Local -> Writer -> UType -> String -> String -> Bool -> List (Option Nat, UType, String) -> Nat -> CoreTerm -> (Writer, String)
-  sink-reset-reuse-branch definitions locals borrowed-fvals w ty value pointer is-uniq fvals arity branch =
+  sink-reset-reuse-branch :: List CoreDefinition -> List Local -> List Local -> Writer -> UType -> String -> String -> Bool -> Option Nat -> List (Option Nat, UType, String) -> Nat -> CoreTerm -> (Writer, String)
+  sink-reset-reuse-branch definitions locals borrowed-fvals w ty value pointer is-uniq old-desc-opt fvals arity branch =
     if not (value-live-in-body locals value branch) && arm-has-reuse-alloc arity branch then
-      emit-reset-reuse definitions locals w ty value pointer is-uniq fvals arity branch
-    else if can-sink-reset-reuse locals value arity branch then
-      sink-reset-reuse-arm definitions locals borrowed-fvals w ty value pointer is-uniq fvals arity branch
+      emit-reset-reuse definitions locals w ty value pointer is-uniq old-desc-opt fvals arity branch
+    else if can-sink-reset-reuse locals (fval-field-ids fvals) value arity branch then
+      sink-reset-reuse-arm definitions locals borrowed-fvals w ty value pointer is-uniq old-desc-opt fvals arity branch
     else if is-bare-value-local locals value branch then
       (w, value)
     else case expression definitions (borrowed-fvals <> locals) w branch of
       (done, res) -> (count-op False ty value done, res)
 
-  sink-reset-reuse-arm :: List CoreDefinition -> List Local -> List Local -> Writer -> UType -> String -> String -> Bool -> List (Option Nat, UType, String) -> Nat -> CoreTerm -> (Writer, String)
-  sink-reset-reuse-arm definitions locals borrowed-fvals w ty value pointer is-uniq fvals arity term = case term of
+  sink-reset-case-rows :: Option String -> List CoreDefinition -> List Local -> List Local -> Writer -> UType -> String -> Bool -> String -> UType -> String -> String -> Bool -> Option Nat -> List (Option Nat, UType, String) -> Nat -> CoreTerm -> List (String, String) -> (Writer, List (String, String))
+  sink-reset-case-rows hoisted definitions locals borrowed-fvals w sty sval sowned joined ty value pointer is-uniq old-desc-opt fvals arity alternatives incoming = case alternatives of
+    CAlternativesEnd end -> (line w "  unreachable", incoming)
+    CAlternative sp pattern body rest ->
+      let (one, failed) = fresh w "nextalt" in
+      let eval-locals = borrowed-fvals <> locals in
+      case match-alternative-with-tag hoisted pattern body eval-locals sval failed one of
+        (matched, bindings, rebuilt) ->
+          let arm-locals = if sowned then bindings <> ((Discard sty sval) : locals) else bindings <> locals in
+          case sink-reset-reuse-branch definitions arm-locals borrowed-fvals matched ty value pointer is-uniq old-desc-opt fvals arity rebuilt of
+            (done, result) ->
+              let cleaned = if sowned then count-op False sty sval done else done in
+              let pred-blk = cleaned.block in
+              let jumped = insn2 cleaned "  br label %" joined in
+              let next-in = (result, pred-blk) : incoming in
+              let last-irref = (case rest of CAlternativesEnd _ -> clause-pattern-irrefutable cleaned pattern; other -> False) in
+              if last-irref then (jumped, next-in)
+              else sink-reset-case-rows hoisted definitions locals borrowed-fvals (line-label jumped failed) sty sval sowned joined ty value pointer is-uniq old-desc-opt fvals arity rest next-in
+    other -> (line (refuse w (Span 0 0 1 1) "malformed case alternative spine") "  unreachable", incoming)
+
+  sink-reset-reuse-arm :: List CoreDefinition -> List Local -> List Local -> Writer -> UType -> String -> String -> Bool -> Option Nat -> List (Option Nat, UType, String) -> Nat -> CoreTerm -> (Writer, String)
+  sink-reset-reuse-arm definitions locals borrowed-fvals w ty value pointer is-uniq old-desc-opt fvals arity term = case term of
+    CProved sp rty ev body -> sink-reset-reuse-arm definitions locals borrowed-fvals w ty value pointer is-uniq old-desc-opt fvals arity body
+    CRefine sp rty ev body -> sink-reset-reuse-arm definitions locals borrowed-fvals w ty value pointer is-uniq old-desc-opt fvals arity body
+    CRefineProof sp rty witness body -> sink-reset-reuse-arm definitions locals borrowed-fvals w ty value pointer is-uniq old-desc-opt fvals arity body
+    CForget sp rty body -> sink-reset-reuse-arm definitions locals borrowed-fvals w ty value pointer is-uniq old-desc-opt fvals arity body
+    CCast sp rty body -> sink-reset-reuse-arm definitions locals borrowed-fvals w ty value pointer is-uniq old-desc-opt fvals arity body
+    CRequire sp rty body -> sink-reset-reuse-arm definitions locals borrowed-fvals w ty value pointer is-uniq old-desc-opt fvals arity body
+    CDischarge sp rty ev _ body -> sink-reset-reuse-arm definitions locals borrowed-fvals w ty value pointer is-uniq old-desc-opt fvals arity body
     CIf sp rty test yes no ->
       let result-ty = value-llvm (w.context) rty in
       case expression definitions (borrowed-fvals <> locals) w test of
@@ -10902,17 +11094,44 @@ module Cinch.RuntimeIr where
           let (w5, yes-out) = fresh w4 "sryesout" in
           let (w6, no-out) = fresh w5 "srnoout" in
           let branched = (line-label (insn6 (insn5 w6 "  " zero " = icmp ne i64 " cond ", 0") "  br i1 " zero ", label %" yes-l ", label %" no-l) yes-l) in
-          case sink-reset-reuse-branch definitions locals borrowed-fvals branched ty value pointer is-uniq fvals arity yes of
+          case sink-reset-reuse-branch definitions locals borrowed-fvals branched ty value pointer is-uniq old-desc-opt fvals arity yes of
             (left, yval) ->
               let after-yes = (line-label (insn2 (line-label (insn2 left "  br label %" yes-out) yes-out) "  br label %" end-l) no-l) in
-              case sink-reset-reuse-branch definitions locals borrowed-fvals after-yes ty value pointer is-uniq fvals arity no of
+              case sink-reset-reuse-branch definitions locals borrowed-fvals after-yes ty value pointer is-uniq old-desc-opt fvals arity no of
                 (right, nval) ->
                   let joined = (line-label (insn2 (line-label (insn2 right "  br label %" no-out) no-out) "  br label %" end-l) end-l) in
                   let (done, phi-v) = fresh joined "%v" in
                   (insn-parts done ["  ", phi-v, " = phi ", result-ty, " [ ", yval, ", %", yes-out, " ], [ ", nval, ", %", no-out, " ]"], phi-v)
-    other ->
-      case expression definitions (borrowed-fvals <> locals) w term of
-        (done, res) -> (count-op False ty value done, res)
+    CCase sp rty scrut alts
+      | not (term-uses-ev alts)
+        && not (term-can-yield scrut && ev-in-ev-function locals)
+        && not (wide-type (w.context) (core-type scrut) || is-value-type (w.context) (core-type scrut))
+        && not (program-has-view-proxies (writer-program w) && count-boxed-ctor-arms w alts > 0)
+        && not (any-arm-guarded alts) ->
+      let eval-locals = borrowed-fvals <> locals in
+      let sty = core-type scrut in
+      (case (case borrowed-local-word eval-locals scrut of
+              Some bword -> (w, bword, False)
+              None -> case expression definitions eval-locals w scrut of (ready, sword) -> (ready, sword, True)) of
+        (w0, sval, sowned) ->
+          let result-ty = alternatives-llvm w0 alts in
+          let (w1, joined) = fresh w0 "srcasejoin" in
+          case (if count-boxed-ctor-arms w1 alts >= 2 then
+                  (case constructor-tag-for w1 sty sval of (loaded, tag) -> (loaded, Some tag))
+                else (w1, None)) of
+            (ready-w, hoisted) ->
+              case sink-reset-case-rows hoisted definitions locals borrowed-fvals ready-w sty sval sowned joined ty value pointer is-uniq old-desc-opt fvals arity alts [] of
+                (finished, incoming) -> emit-phi-join finished joined result-ty incoming)
+    other -> case simple-word-let definitions w term of
+      Some (sp, id, lty, rhs, body) ->
+        case expression definitions (borrowed-fvals <> locals) w rhs of
+          (bound, val) ->
+            let locals2 = (Local id lty val) : locals in
+            case sink-reset-reuse-branch definitions locals2 borrowed-fvals bound ty value pointer is-uniq old-desc-opt fvals arity body of
+              (done, res) -> (count-op False lty val done, res)
+      None ->
+        case expression definitions (borrowed-fvals <> locals) w term of
+          (done, res) -> (count-op False ty value done, res)
 
   flat-field-types :: List (Option Nat, UType, Nat) -> List UType
   flat-field-types fields = case fields of
@@ -10929,21 +11148,21 @@ module Cinch.RuntimeIr where
           Some flat ->
             let arity = list-length flat in
             let live-val = value-live-in-body locals value body in
-            let eligible = if arity == 0 || arity > 16 then False else if not live-val then arm-has-reuse-alloc arity body else can-sink-reset-reuse locals value arity body in
+            let eligible = if arity == 0 || arity > 16 then False else if not live-val then arm-has-reuse-alloc arity body else can-sink-reset-reuse locals (flat-field-ids flat) value arity body in
             if not eligible || not (all-i64-llvms (value-llvms (w.context) (flat-field-types flat))) then None
             else case load-reset-fields w pointer flat of
               (loaded, fvals) ->
                 if not live-val then
-                  Some (emit-reset-reuse definitions locals loaded ty value pointer is-uniq fvals arity body)
+                  Some (emit-reset-reuse definitions locals loaded ty value pointer is-uniq None fvals arity body)
                 else
-                  Some (sink-reset-reuse-arm definitions locals (fvals-as-borrowed fvals) loaded ty value pointer is-uniq fvals arity body))
+                  Some (sink-reset-reuse-arm definitions locals (fvals-as-borrowed fvals) loaded ty value pointer is-uniq None fvals arity body))
       CPConstructor sp aty name actuals sc fields ->
         (case flat-pattern-fields fields 0 of
           None -> None
           Some flat ->
             let arity = list-length flat in
             let live-val = value-live-in-body locals value body in
-            let eligible = if arity == 0 then False else if not live-val then arm-has-reuse-alloc arity body else can-sink-reset-reuse locals value arity body in
+            let eligible = if arity == 0 then False else if not live-val then arm-has-reuse-alloc arity body else can-sink-reset-reuse locals (flat-field-ids flat) value arity body in
             if not eligible then None
             else (case constructor name (writer-program w) of
               Some (owner, tag, c) | list-length (core-constructor-fields c) == arity ->
@@ -10956,14 +11175,12 @@ module Cinch.RuntimeIr where
                           else (case request-data sp d classes w of
                             (planned, descriptors) ->
                               let old-desc = data-descriptor descriptors tag in
-                              if description-escaped old-desc then None
-                              else
-                                case load-reset-fields planned pointer flat of
-                                  (loaded, fvals) ->
-                                    if not live-val then
-                                      Some (emit-reset-reuse definitions locals loaded ty value pointer is-uniq fvals arity body)
-                                    else
-                                      Some (sink-reset-reuse-arm definitions locals (fvals-as-borrowed fvals) loaded ty value pointer is-uniq fvals arity body))
+                              case load-reset-fields planned pointer flat of
+                                (loaded, fvals) ->
+                                  if not live-val then
+                                    Some (emit-reset-reuse definitions locals loaded ty value pointer is-uniq (Some old-desc) fvals arity body)
+                                  else
+                                    Some (sink-reset-reuse-arm definitions locals (fvals-as-borrowed fvals) loaded ty value pointer is-uniq (Some old-desc) fvals arity body))
                         None -> None)
                       None -> None)
                     other -> None)
@@ -13560,6 +13777,84 @@ module Cinch.RuntimeIr where
     (Local id ty w) : rest -> (w /= word || not (term-local-use-any id terms)) && word-aliases-unused word rest terms
     (Borrowed id ty w) : rest -> (w /= word || not (term-local-use-any id terms)) && word-aliases-unused word rest terms
     other : rest -> word-aliases-unused word rest terms
+  bool-at :: Nat -> List Bool -> Bool
+  bool-at wanted-idx flags = case flags of
+    [] -> False
+    first : rest -> if wanted-idx == 0 then first else bool-at (wanted-idx - 1) rest
+
+  other-aliases-unused :: String -> Nat -> List Local -> List CoreTerm -> Bool
+  other-aliases-unused word self-id locals terms = case locals of
+    [] -> True
+    (Local id ty w) : rest -> (id == self-id || w /= word || not (term-local-use-any id terms)) && other-aliases-unused word self-id rest terms
+    (Borrowed id ty w) : rest -> (id == self-id || w /= word || not (term-local-use-any id terms)) && other-aliases-unused word self-id rest terms
+    other : rest -> other-aliases-unused word self-id rest terms
+
+  terms-skipping :: Nat -> Nat -> List CoreTerm -> List CoreTerm
+  terms-skipping skip idx args = case args of
+    [] -> []
+    first : rest -> if idx == skip then terms-skipping skip (idx + 1) rest else first : terms-skipping skip (idx + 1) rest
+
+  replace-local-moved :: Nat -> UType -> String -> List Local -> List Local
+  replace-local-moved wanted-id mty mword locals = case locals of
+    [] -> []
+    (Local key ty value) : rest | key == wanted-id -> (MovedLocal key mty mword) : rest
+    (Borrowed key ty value) : rest | key == wanted-id -> (MovedLocal key mty mword) : rest
+    first : rest -> first : replace-local-moved wanted-id mty mword rest
+
+  tail-move-call-args :: List Local -> List Local -> List CoreTerm -> List CoreTerm -> List Bool -> Bool -> Nat -> (List Local, List Local)
+  tail-move-call-args locals roots all-args cur-args mask has-borrow idx = case cur-args of
+    [] -> (locals, roots)
+    first : rest ->
+      let next = tail-move-call-args locals roots all-args rest mask has-borrow (idx + 1) in
+      let next-locals = (case next of (ls, _) -> ls) in
+      let next-roots = (case next of (_, rs) -> rs) in
+      if has-borrow && bool-at idx mask then next
+      else (case first of
+        CLocal sp ty id name args2 | list-null args2 ->
+          (case local id next-locals of
+            Some (decl, word) ->
+              let other-args = terms-skipping idx 0 all-args in
+              if other-aliases-unused word id next-locals all-args && not (term-local-use-any id other-args) then
+                (case take-parameter-root word next-roots of
+                  Some rem-roots -> (replace-local-moved id decl word next-locals, rem-roots)
+                  None -> next)
+              else next
+            None -> next)
+        other -> next)
+
+  tail-move-call :: List CoreDefinition -> List Local -> List Local -> Writer -> CoreTerm -> Option (List Local, List Local)
+  tail-move-call definitions locals roots w term =
+    if ev-in-ev-function locals || term-can-yield term then None
+    else (case head term of
+      CUse sp ty name role actuals | role /= "foreign" && role /= "dictionary" && role /= "operation" ->
+        let args = arguments term [] in
+        let arity = list-length args in
+        if arity < 2 then None
+        else (case constructor name (writer-program w) of
+          Some (owner, tag, c) ->
+            if arity == list-length (core-constructor-fields c) then
+              Some (tail-move-call-args locals roots args args [] False 0)
+            else None
+          None -> (case worker-definition name w of
+            Some d ->
+              if arity /= list-length (definition-parameters d)
+                || not (list-null (scheme-requirements (d.scheme)))
+                || not (list-null (d.givens))
+                || not (list-null (d.openings))
+                || not (list-null (definition-value-dependencies w d))
+                || definition-uses-ev d then None
+              else (case source-scheme-classes (w.context) (scheme-params (d.scheme)) actuals of
+                Some classes ->
+                  if (case ww-plan w d classes of Some _ -> True; None -> False) then None
+                  else
+                    let (mask, has-borrow) = (case hash-map-lookup (d.name) (program-borrow-modes (writer-program w)) of
+                          Some m | list-length m == arity && any-borrowed m -> (m, True)
+                          other -> ([], False)) in
+                    Some (tail-move-call-args locals roots args args mask has-borrow 0)
+                None -> None)
+            None -> None))
+      other -> None)
+
   tail-operands :: List CoreDefinition -> List Local -> List Local -> List Local -> Writer -> List CoreTerm -> (Writer, List String, List Local)
   tail-operands definitions locals roots saved w args = case args of
     [] -> (w, [], roots)
@@ -13569,7 +13864,9 @@ module Cinch.RuntimeIr where
           Some input -> (case take-parameter-root (input.word) roots of
             Some remaining -> (case evaluate-move input w of (done, value) -> (done, [value], remaining))
             None -> (case expression definitions locals w arg of (done, value) -> (done, [value], roots)))
-          None -> (case expression definitions locals w arg of (done, value) -> (done, [value], roots)))
+          None -> (case tail-move-call definitions locals roots w arg of
+            Some (next-locals, rem-roots) -> (case expression definitions next-locals w arg of (done, value) -> (done, [value], rem-roots))
+            None -> (case expression definitions locals w arg of (done, value) -> (done, [value], roots))))
         more -> (case arg of
           CLocal sp ty id name [] -> case local id locals of
             Some (decl, word) -> if word-aliases-unused word locals more then
@@ -14252,17 +14549,169 @@ module Cinch.RuntimeIr where
       let desc = data-descriptor descriptor (step.trmc-tag) in
       if description-escaped desc then None else Some desc
 
+  trmc-direct-reuse-step :: Writer -> String -> List Nat -> Nat -> Nat -> CoreTerm -> Option TrmcStep
+  trmc-direct-reuse-step w self classes arity old-arity term =
+    case trmc-arm-direct-step w self classes arity term of
+      Some step ->
+        let ok-desc = (case trmc-step-non-escaped-desc w step of Some _ -> True; None -> False) in
+        if old-arity == list-length (step.trmc-cargs) && ok-desc then
+          Some step
+        else None
+      None -> None
+
+  trmc-step-ok :: Writer -> String -> List Nat -> Nat -> Nat -> CoreTerm -> Bool
+  trmc-step-ok w self classes arity old-arity term =
+    case trmc-direct-reuse-step w self classes arity old-arity term of
+      Some _ -> True
+      None -> False
+
+  trmc-alts-can-sink-reset-reuse :: Writer -> String -> List Nat -> Nat -> List Local -> List (Option Nat, UType, Nat) -> String -> Nat -> CoreTerm -> Bool
+  trmc-alts-can-sink-reset-reuse w self classes arity locals flat value old-arity alts = case alts of
+    CAlternative sp pat body rest ->
+      let direct = not (value-live-in-body locals value body)
+            && (trmc-step-ok w self classes arity old-arity body
+                || arm-has-reuse-alloc old-arity body) in
+      (direct || trmc-can-sink-reset-reuse w self classes arity locals flat value old-arity body)
+        || trmc-alts-can-sink-reset-reuse w self classes arity locals flat value old-arity rest
+    other -> False
+
+  trmc-can-sink-reset-reuse :: Writer -> String -> List Nat -> Nat -> List Local -> List (Option Nat, UType, Nat) -> String -> Nat -> CoreTerm -> Bool
+  trmc-can-sink-reset-reuse w self classes arity locals flat value old-arity term = case term of
+    CProved sp ty ev body -> trmc-can-sink-reset-reuse w self classes arity locals flat value old-arity body
+    CRefine sp ty ev body -> trmc-can-sink-reset-reuse w self classes arity locals flat value old-arity body
+    CRefineProof sp ty wit body -> trmc-can-sink-reset-reuse w self classes arity locals flat value old-arity body
+    CForget sp ty body -> trmc-can-sink-reset-reuse w self classes arity locals flat value old-arity body
+    CCast sp ty body -> trmc-can-sink-reset-reuse w self classes arity locals flat value old-arity body
+    CRequire sp ty body -> trmc-can-sink-reset-reuse w self classes arity locals flat value old-arity body
+    CDischarge sp ty ev _ body -> trmc-can-sink-reset-reuse w self classes arity locals flat value old-arity body
+    CIf sp ty test yes no ->
+      not (value-live-in-body locals value test)
+        && ((not (value-live-in-body locals value yes)
+              && (trmc-step-ok w self classes arity old-arity yes
+                  || arm-has-reuse-alloc old-arity yes))
+            || (not (value-live-in-body locals value no)
+                && (trmc-step-ok w self classes arity old-arity no
+                    || arm-has-reuse-alloc old-arity no))
+            || trmc-can-sink-reset-reuse w self classes arity locals flat value old-arity yes
+            || trmc-can-sink-reset-reuse w self classes arity locals flat value old-arity no)
+    CCase sp ty scrut alts ->
+      not (term-is-field-id (flat-field-ids flat) scrut)
+        && not (value-live-in-body locals value scrut)
+        && not (term-uses-ev alts)
+        && not (term-can-yield scrut && ev-in-ev-function locals)
+        && not (wide-type (w.context) (core-type scrut) || is-value-type (w.context) (core-type scrut))
+        && not (program-has-view-proxies (writer-program w) && count-boxed-ctor-arms w alts > 0)
+        && not (any-arm-guarded alts)
+        && trmc-alts-can-sink-reset-reuse w self classes arity locals flat value old-arity alts
+    CLet sp ty id name sc rhs body ->
+      (case scheme-params sc of [] -> True; other -> False)
+        && (case scheme-requirements sc of [] -> True; other -> False)
+        && not (term-can-yield rhs)
+        && not (value-live-in-body locals value rhs)
+        && trmc-can-sink-reset-reuse w self classes arity locals flat value old-arity body
+    other -> False
+
+  emit-trmc-reset-reuse :: List CoreDefinition -> List Local -> List Local -> String -> List Nat -> Nat -> Option (String, String) -> List Bool -> String -> String -> Writer -> UType -> String -> String -> Nat -> Nat -> List (Option Nat, UType, String) -> String -> CoreTerm -> Writer
+  emit-trmc-reset-reuse definitions locals roots self-name self-classes arity loop mask root-slot hole-slot w ty value pointer old-arity old-desc fvals missed body =
+    case reset-partition-fields body fvals of
+      (used-locals, unused-fields) ->
+        let next-locals = used-locals <> locals in
+        let next-roots = reset-discards used-locals <> roots in
+        let (w1, uniq) = fresh w "%runiq" in
+        let (w2, uniq-l) = fresh w1 "resetuniq" in
+        let (w3, shared-l) = fresh w2 "resetshared" in
+        let (w4, join-l) = fresh w3 "resetjoin" in
+        let (w5, tok) = fresh w4 "%rtok" in
+        let checked = (line-label (insn6 (insn5 w5 "  " uniq " = call i1 @cinch.typed.rc.unique(ptr " pointer ")") "  br i1 " uniq ", label %" uniq-l ", label %" shared-l) uniq-l) in
+        let after-uniq = insn2 (drop-unused-reset-fields unused-fields checked) "  br label %" join-l in
+        let shared-start = line-label after-uniq shared-l in
+        let after-shared = insn2 (count-op False ty value (dup-used-reset-fields used-locals shared-start)) "  br label %" join-l in
+        let joined = (insn-parts (line-label after-shared join-l) ["  ", tok, " = phi i64 [ ", value, ", %", uniq-l, " ], [ 0, %", shared-l, " ]"]) in
+        let next-ctx = TrmcTail self-name self-classes arity loop mask root-slot hole-slot (Some (tok, False, old-arity, old-desc, fvals)) in
+        tail-result definitions next-locals next-roots next-ctx joined missed body
+
+  tail-sink-trmc-branch :: List CoreDefinition -> List Local -> List (Option Nat, UType, Nat) -> List Local -> TailContext -> Writer -> UType -> String -> String -> Nat -> Nat -> List (Option Nat, UType, String) -> String -> CoreTerm -> Writer
+  tail-sink-trmc-branch definitions locals flat roots context w ty value pointer old-arity old-desc fvals missed branch =
+    case context of
+      TrmcTail self-name self-classes arity loop mask root-slot hole-slot None ->
+        if not (value-live-in-body locals value branch) && trmc-step-ok w self-name self-classes arity old-arity branch then
+          emit-trmc-reset-reuse definitions locals roots self-name self-classes arity loop mask root-slot hole-slot w ty value pointer old-arity old-desc fvals missed branch
+        else if not (value-live-in-body locals value branch) && arm-has-reuse-alloc old-arity branch then
+          (case emit-reset-reuse definitions locals w ty value pointer False (Some old-desc) fvals old-arity branch of
+            (done, res) -> tail-finish-ret context (drop-locals roots done) res)
+        else if trmc-can-sink-reset-reuse w self-name self-classes arity locals flat value old-arity branch then
+          tail-sink-trmc-arm definitions locals flat roots context w ty value pointer old-arity old-desc fvals missed branch
+        else if is-bare-value-local locals value branch then
+          tail-finish-ret context (drop-locals roots w) value
+        else
+          (case expression definitions ((fvals-as-borrowed fvals) <> locals) w branch of
+            (done, res) -> tail-finish-ret context (count-op False ty value (drop-locals roots done)) res)
+      other -> line (refuse w (Span 0 0 1 1) "tail-sink-trmc-branch outside TRMC tail context") "  unreachable"
+
+  tail-sink-trmc-case-rows :: Option String -> List CoreDefinition -> List Local -> List (Option Nat, UType, Nat) -> List Local -> TailContext -> Writer -> UType -> String -> Bool -> UType -> String -> String -> Nat -> Nat -> List (Option Nat, UType, String) -> String -> CoreTerm -> Writer
+  tail-sink-trmc-case-rows hoisted definitions locals flat roots context w sty sval sowned ty value pointer old-arity old-desc fvals missed alternatives = case alternatives of
+    CAlternativesEnd end -> line w "  unreachable"
+    CAlternative sp pattern body rest ->
+      let (one, failed) = fresh w "trmcsralt" in
+      let eval-locals = (fvals-as-borrowed fvals) <> locals in
+      case match-alternative-with-tag hoisted pattern body eval-locals sval failed one of
+        (matched, bindings, rebuilt) ->
+          let arm-locals = bindings <> locals in
+          let next-roots = if sowned then (Discard sty sval) : roots else roots in
+          let done = tail-sink-trmc-branch definitions arm-locals flat next-roots context matched ty value pointer old-arity old-desc fvals failed rebuilt in
+          tail-sink-trmc-case-rows hoisted definitions locals flat roots context (line-label done failed) sty sval sowned ty value pointer old-arity old-desc fvals missed rest
+    other -> line (refuse w (Span 0 0 1 1) "malformed case alternative spine") "  unreachable"
+
+  tail-sink-trmc-arm :: List CoreDefinition -> List Local -> List (Option Nat, UType, Nat) -> List Local -> TailContext -> Writer -> UType -> String -> String -> Nat -> Nat -> List (Option Nat, UType, String) -> String -> CoreTerm -> Writer
+  tail-sink-trmc-arm definitions locals flat roots context w ty value pointer old-arity old-desc fvals missed term = case term of
+    CProved sp rty ev body -> tail-sink-trmc-arm definitions locals flat roots context w ty value pointer old-arity old-desc fvals missed body
+    CRefine sp rty ev body -> tail-sink-trmc-arm definitions locals flat roots context w ty value pointer old-arity old-desc fvals missed body
+    CRefineProof sp rty witness body -> tail-sink-trmc-arm definitions locals flat roots context w ty value pointer old-arity old-desc fvals missed body
+    CForget sp rty body -> tail-sink-trmc-arm definitions locals flat roots context w ty value pointer old-arity old-desc fvals missed body
+    CCast sp rty body -> tail-sink-trmc-arm definitions locals flat roots context w ty value pointer old-arity old-desc fvals missed body
+    CRequire sp rty body -> tail-sink-trmc-arm definitions locals flat roots context w ty value pointer old-arity old-desc fvals missed body
+    CDischarge sp rty ev _ body -> tail-sink-trmc-arm definitions locals flat roots context w ty value pointer old-arity old-desc fvals missed body
+    CIf sp rty test yes no ->
+      (case expression definitions ((fvals-as-borrowed fvals) <> locals) w test of
+        (tested, cond) ->
+          let (one, otherwise) = fresh tested "trmcsrno" in
+          let selected = continue-if one cond otherwise in
+          let first = tail-sink-trmc-branch definitions locals flat roots context selected ty value pointer old-arity old-desc fvals otherwise yes in
+          tail-sink-trmc-branch definitions locals flat roots context (line-label first otherwise) ty value pointer old-arity old-desc fvals missed no)
+    CCase sp rty scrut alts ->
+      let eval-locals = (fvals-as-borrowed fvals) <> locals in
+      let sty = core-type scrut in
+      (case (case borrowed-local-word eval-locals scrut of
+              Some bword -> (w, bword, False)
+              None -> case expression definitions eval-locals w scrut of (ready, sword) -> (ready, sword, True)) of
+        (w0, sval, sowned) ->
+          (case (if count-boxed-ctor-arms w0 alts >= 2 then
+                  (case constructor-tag-for w0 sty sval of (loaded, tag) -> (loaded, Some tag))
+                else (w0, None)) of
+            (ready-w, hoisted) ->
+              tail-sink-trmc-case-rows hoisted definitions locals flat roots context ready-w sty sval sowned ty value pointer old-arity old-desc fvals missed alts))
+    other -> (case simple-word-let definitions w term of
+      Some (sp, id, lty, rhs, body) ->
+        (case expression definitions ((fvals-as-borrowed fvals) <> locals) w rhs of
+          (bound, val) ->
+            let locals2 = (Local id lty val) : locals in
+            let roots2 = (Discard lty val) : roots in
+            tail-sink-trmc-branch definitions locals2 flat roots2 context bound ty value pointer old-arity old-desc fvals missed body)
+      None ->
+        (case expression definitions ((fvals-as-borrowed fvals) <> locals) w term of
+          (done, res) -> tail-finish-ret context (count-op False ty value (drop-locals roots done)) res))
+
   try-tail-trmc-reset-reuse :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> UType -> String -> String -> Bool -> CorePattern -> CoreTerm -> String -> Option Writer
   try-tail-trmc-reset-reuse definitions locals roots context w ty value pointer drop-scrut pattern body missed =
-    if not drop-scrut || not ((writer-program w).reclaim) || row-guarded body || value-live-in-body locals value body then None
+    if not drop-scrut || not ((writer-program w).reclaim) || row-guarded body then None
     else case context of
       TrmcTail self-name self-classes arity loop mask root-slot hole-slot None ->
-        (case (pattern, trmc-arm-direct-step w self-name self-classes arity body) of
-          (CPConstructor sp aty cname actuals sc fields, Some step) ->
-            (case (flat-pattern-fields fields 0, trmc-step-non-escaped-desc w step) of
-              (Some flat, Some _) ->
+        (case pattern of
+          CPConstructor sp aty cname actuals sc fields ->
+            (case flat-pattern-fields fields 0 of
+              Some flat ->
                 let old-arity = list-length flat in
-                if old-arity == 0 || old-arity /= list-length (step.trmc-cargs) then None
+                if old-arity == 0 then None
                 else (case constructor cname (writer-program w) of
                   Some (owner, tag, c) | list-length (core-constructor-fields c) == old-arity ->
                     (case data-declaration owner (writer-program w) of
@@ -14275,31 +14724,21 @@ module Cinch.RuntimeIr where
                                 (planned, descriptors) ->
                                   let old-desc = data-descriptor descriptors tag in
                                   if description-escaped old-desc then None
-                                  else
-                                    case load-reset-fields planned pointer flat of
+                                  else if not (value-live-in-body locals value body) && trmc-step-ok planned self-name self-classes arity old-arity body then
+                                    (case load-reset-fields planned pointer flat of
                                       (loaded, fvals) ->
-                                        case reset-partition-fields body fvals of
-                                          (used-locals, unused-fields) ->
-                                            let next-locals = used-locals <> locals in
-                                            let next-roots = reset-discards used-locals <> roots in
-                                            let (w1, uniq) = fresh loaded "%runiq" in
-                                            let (w2, uniq-l) = fresh w1 "resetuniq" in
-                                            let (w3, shared-l) = fresh w2 "resetshared" in
-                                            let (w4, join-l) = fresh w3 "resetjoin" in
-                                            let (w5, tok) = fresh w4 "%rtok" in
-                                            let checked = (line-label (insn6 (insn5 w5 "  " uniq " = call i1 @cinch.typed.rc.unique(ptr " pointer ")") "  br i1 " uniq ", label %" uniq-l ", label %" shared-l) uniq-l) in
-                                            let after-uniq = insn2 (drop-unused-reset-fields unused-fields checked) "  br label %" join-l in
-                                            let shared-start = line-label after-uniq shared-l in
-                                            let after-shared = insn2 (count-op False ty value (dup-used-reset-fields used-locals shared-start)) "  br label %" join-l in
-                                            let joined = (insn-parts (line-label after-shared join-l) ["  ", tok, " = phi i64 [ ", value, ", %", uniq-l, " ], [ 0, %", shared-l, " ]"]) in
-                                            let next-ctx = TrmcTail self-name self-classes arity loop mask root-slot hole-slot (Some (tok, False, old-arity)) in
-                                            Some (tail-result definitions next-locals next-roots next-ctx joined missed body))
+                                        Some (emit-trmc-reset-reuse definitions locals roots self-name self-classes arity loop mask root-slot hole-slot loaded ty value pointer old-arity old-desc fvals missed body))
+                                  else if trmc-can-sink-reset-reuse planned self-name self-classes arity locals flat value old-arity body then
+                                    (case load-reset-fields planned pointer flat of
+                                      (loaded, fvals) ->
+                                        Some (tail-sink-trmc-arm definitions locals flat roots context loaded ty value pointer old-arity old-desc fvals missed body))
+                                  else None)
                             None -> None)
                           None -> None)
                         other -> None)
                       None -> None)
                   other -> None)
-              other -> None)
+              None -> None)
           other -> None)
       other -> None
 
@@ -14315,28 +14754,27 @@ module Cinch.RuntimeIr where
           (w1, val) -> case trmc-eval-fields definitions locals w1 (idx + 1) hole-idx rest of
             (done, more) -> (done, val : more)
 
-  trmc-emit-reuse-or-alloc :: Writer -> CoreData -> List Nat -> Nat -> List (String, String) -> Option (String, Bool, Nat) -> (Writer, String)
+  trmc-emit-reuse-or-alloc :: Writer -> CoreData -> List Nat -> Nat -> List (String, String) -> Option (String, Bool, Nat, Nat, List (Option Nat, UType, String)) -> (Writer, String)
   trmc-emit-reuse-or-alloc w d classes tag words reuse-tok =
     case request-data (Span 0 0 1 1) d classes w of
       (planned, descriptor) ->
         let desc = data-descriptor descriptor tag in
         case reuse-tok of
-          Some (tok, is-uniq, old-arity) | old-arity == list-length words && not (description-escaped desc) ->
-            let new-hdr = runtime-header-format runtime-header-fresh-rc 1 (description-field desc) in
+          Some (tok, is-uniq, old-arity, old-desc, old-fvals) | old-arity == list-length words && not (description-escaped desc) ->
             if is-uniq then
               let (w1, rptr) = fresh planned "%rptr" in
-              let (w2, rhdr) = fresh w1 "%rhdr" in
-              let stamped = (insn5 (insn5 (insn5 w2 "  " rptr " = inttoptr i64 " tok " to ptr") "  " rhdr " = getelementptr inbounds i8, ptr " rptr ", i64 -8") "  store i64 " (nat-to-string new-hdr) ", ptr " rhdr ", align 8") in
-              (store-typed stamped rptr 0 words, tok)
+              let w2 = insn5 w1 "  " rptr " = inttoptr i64 " tok " to ptr" in
+              let stamped = stamp-reuse-header w2 rptr (Some old-desc) desc in
+              (store-reuse-words stamped rptr 0 old-fvals words, tok)
             else
               let (w1, can-r) = fresh planned "%canreuse" in
               let (w2, hit-l) = fresh w1 "reusehit" in
               let (w3, miss-l) = fresh w2 "reusemiss" in
               let (w4, done-l) = fresh w3 "reusedone" in
               let (w5, rptr) = fresh w4 "%rptr" in
-              let (w6, rhdr) = fresh w5 "%rhdr" in
-              let split = (insn5 (insn5 (insn5 (line-label (insn6 (insn5 w6 "  " can-r " = icmp ne i64 " tok ", 0") "  br i1 " can-r ", label %" hit-l ", label %" miss-l) hit-l) "  " rptr " = inttoptr i64 " tok " to ptr") "  " rhdr " = getelementptr inbounds i8, ptr " rptr ", i64 -8") "  store i64 " (nat-to-string new-hdr) ", ptr " rhdr ", align 8") in
-              let filled = insn2 (store-typed split rptr 0 words) "  br label %" done-l in
+              let hit-entry = insn5 (line-label (insn6 (insn5 w5 "  " can-r " = icmp ne i64 " tok ", 0") "  br i1 " can-r ", label %" hit-l ", label %" miss-l) hit-l) "  " rptr " = inttoptr i64 " tok " to ptr" in
+              let split = stamp-reuse-header hit-entry rptr (Some old-desc) desc in
+              let filled = insn2 (store-reuse-words split rptr 0 old-fvals words) "  br label %" done-l in
               let miss-start = line-label filled miss-l in
               (case allocate-typed miss-start desc words of
                 (allocated, fresh-val) ->
