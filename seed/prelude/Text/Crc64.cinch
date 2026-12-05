@@ -813,13 +813,21 @@ module Text.Crc64 where
       p5 = pos + 80
       p6 = pos + 96
       p7 = pos + 112
-    in if 0 <= pos && pos <= lim16 && 0 <= p1 && p1 <= lim16 && 0 <= p2 && p2 <= lim16 && 0 <= p3 && p3 <= lim16
-       && 0 <= p4 && p4 <= lim16 && 0 <= p5 && p5 <= lim16 && 0 <= p6 && p6 <= lim16 && 0 <= p7 && p7 <= lim16 then
+    in if 0 <= pos && pos <= lim16 && 0 <= p1 && p1 <= lim16 && 0 <= p2 && p2 <= lim16 && 0 <= p3 && p3 <= lim16 then
       let
         m0 = bytes-load-u128-at b pos
         m1 = bytes-load-u128-at b p1
         m2 = bytes-load-u128-at b p2
         m3 = bytes-load-u128-at b p3
+      in clmul-loop128-hi b lim16-n lim16 pos p4 p5 p6 p7 x0 x1 x2 x3 x4 x5 x6 x7 m0 m1 m2 m3 k1024l-v k1024h-v k512l k512h k128l k128h mu-lo poly
+    else clmul-loop128-finish b lim16-n lim16 pos x0 x1 x2 x3 x4 x5 x6 x7 k512l k512h k128l k128h mu-lo poly
+
+  -- | Second half of the 128-byte CLMUL + EOR3 loop bounds check and fold step.
+  clmul-loop128-hi :: using (lim16-n + 16 <= bytes-len b) => (b :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> I64 -> I64 -> I64 -> I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64
+  clmul-loop128-hi b lim16-n lim16 pos p4 p5 p6 p7 x0 x1 x2 x3 x4 x5 x6 x7 m0 m1 m2 m3 k1024l-v k1024h-v k512l k512h k128l k128h mu-lo poly =
+    with (add = WrappingAddI64) in
+    if 0 <= p4 && p4 <= lim16 && 0 <= p5 && p5 <= lim16 && 0 <= p6 && p6 <= lim16 && 0 <= p7 && p7 <= lim16 then
+      let
         m4 = bytes-load-u128-at b p4
         m5 = bytes-load-u128-at b p5
         m6 = bytes-load-u128-at b p6
@@ -833,15 +841,19 @@ module Text.Crc64 where
         d6 = clmul-fold-xor x6 k1024l-v k1024h-v m6
         d7 = clmul-fold-xor x7 k1024l-v k1024h-v m7
       in clmul-loop128 b lim16-n lim16 (pos + 128) d0 d1 d2 d3 d4 d5 d6 d7 k1024l-v k1024h-v k512l k512h k128l k128h mu-lo poly
-    else
-      let
-        k512l-v = simd-u64x2-splat k512l
-        k512h-v = simd-u64x2-splat k512h
-        y0 = clmul-fold-xor x0 k512l-v k512h-v x4
-        y1 = clmul-fold-xor x1 k512l-v k512h-v x5
-        y2 = clmul-fold-xor x2 k512l-v k512h-v x6
-        y3 = clmul-fold-xor x3 k512l-v k512h-v x7
-      in clmul-loop64 b lim16-n lim16 pos y0 y1 y2 y3 k512l-v k512h-v (simd-u64x2-splat k128l) (simd-u64x2-splat k128h) k128h mu-lo poly
+    else clmul-loop128-finish b lim16-n lim16 pos x0 x1 x2 x3 x4 x5 x6 x7 k512l k512h k128l k128h mu-lo poly
+
+  -- | Fold the 8-lane CLMUL accumulators down to 4 lanes and hand off to the 64-byte loop.
+  clmul-loop128-finish :: using (lim16-n + 16 <= bytes-len b) => (b :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64
+  clmul-loop128-finish b lim16-n lim16 pos x0 x1 x2 x3 x4 x5 x6 x7 k512l k512h k128l k128h mu-lo poly =
+    let
+      k512l-v = simd-u64x2-splat k512l
+      k512h-v = simd-u64x2-splat k512h
+      y0 = clmul-fold-xor x0 k512l-v k512h-v x4
+      y1 = clmul-fold-xor x1 k512l-v k512h-v x5
+      y2 = clmul-fold-xor x2 k512l-v k512h-v x6
+      y3 = clmul-fold-xor x3 k512l-v k512h-v x7
+    in clmul-loop64 b lim16-n lim16 pos y0 y1 y2 y3 k512l-v k512h-v (simd-u64x2-splat k128l) (simd-u64x2-splat k128h) k128h mu-lo poly
 
   -- | Four-way 64-byte hardware CLMUL + EOR3 loop with unboxed U128 lanes and pure I64 hoisted bound.
   clmul-loop64 :: using (lim16-n + 16 <= bytes-len b) => (b :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U64 -> U64 -> U64 -> U64

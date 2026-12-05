@@ -34,13 +34,6 @@ module Effect.Log.Slog where
     -- | JSON Lines output.
     SlogJsonFmt :: SlogFormatKind
 
-  -- | Direct recursive spine for multi-handler children (matches `WriterChain` positivity discipline).
-  data SlogHandlerChain r where
-    -- | Empty handler chain.
-    SlogHandlerEnd :: SlogHandlerChain r
-    -- | One handler followed by remaining handlers.
-    SlogHandlerCons :: SlogHandler r -> SlogHandlerChain r -> SlogHandlerChain r
-
   -- | An effectful log handler that returns its advanced state after each record.
   data SlogHandler r where
     -- | Built-in text or JSON handler writing to a `ByteWriter r` with pre-bound attrs and open groups.
@@ -49,6 +42,13 @@ module Effect.Log.Slog where
     CustomHandler :: (SlogLevel -> Bool) -> (SlogRecord ->{IO r} (Result StreamError Unit, SlogHandler r)) -> (List SlogAttr -> SlogHandler r) -> (String -> SlogHandler r) -> SlogHandler r
     -- | Fan-out handler forwarding each record to multiple child handlers in order.
     MultiHandler :: SlogHandlerChain r -> SlogHandler r
+
+  -- | Direct recursive spine for multi-handler children (matches `WriterChain` positivity discipline).
+  data SlogHandlerChain r where
+    -- | Empty handler chain.
+    SlogHandlerEnd :: SlogHandlerChain r
+    -- | One handler followed by remaining handlers.
+    SlogHandlerCons :: SlogHandler r -> SlogHandlerChain r -> SlogHandlerChain r
 
   -- | Convert a list of handlers to a direct `SlogHandlerChain r`.
   handler-chain-from-list :: forall r. List (SlogHandler r) -> SlogHandlerChain r

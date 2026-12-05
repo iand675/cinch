@@ -523,7 +523,9 @@ module Image.Png where
     else
       let bit = index * depth in
       let byte = at raw (row + nat-div bit 8) in
-      nat-rem (nat-div byte (pow2 (minus 8 (nat-rem bit 8 + depth)))) (pow2 depth)
+      let sh = pow2 (minus 8 (nat-rem bit 8 + depth)) in
+      let md = pow2 depth in
+      nat-rem (nat-div byte sh) md
 
   -- | Write one output sample at eight or sixteen bits.
   emit :: Bytes -> Nat -> Nat -> Bool -> Unit

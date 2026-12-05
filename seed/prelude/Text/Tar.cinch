@@ -820,5 +820,6 @@ module Text.Tar where
   octal-digits out at count value =
     if count == 0 then ()
     else
-      let w = if at + minus count 1 < bytes-len out then bytes-set out (at + minus count 1) (48 + nat-rem value 8) else () in
+      let idx = at + minus count 1 in
+      let w = if idx < bytes-len out then bytes-set out idx (48 + nat-rem value 8) else () in
       octal-digits out at (minus count 1) (nat-div value 8)

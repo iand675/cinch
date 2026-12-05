@@ -380,7 +380,8 @@ module Effect.Syslog where
     let yoe = nat-div (if doe-sub <= doe-adj then doe-adj - doe-sub else 0) 365 in
     let y = yoe + era * 400 in
     let yoe-days-base = 365 * yoe + nat-div yoe 4 in
-    let yoe-days = if nat-div yoe 100 <= yoe-days-base then yoe-days-base - nat-div yoe 100 else 0 in
+    let yoe-centuries = nat-div yoe 100 in
+    let yoe-days = if yoe-centuries <= yoe-days-base then yoe-days-base - yoe-centuries else 0 in
     let doy = if yoe-days <= doe then doe - yoe-days else 0 in
     let mp = nat-div (5 * doy + 2) 153 in
     let mp-days = nat-div (153 * mp + 2) 5 in
