@@ -1,9 +1,9 @@
 {
-  "commit": "4c824161042c095dbc6a1ce2eae4aaeb4c57b5fd",
-  "description": "ABI 10 packed provider with Phase 3 Stage 3 parity (negative/mutation testing, coverage diagnostics, executable-only fixtures), ISA 47/48-bit registry & SHA-512/LSE acceleration, and PE/codegen updates.",
-  "revision": "4c824161042c095dbc6a1ce2eae4aaeb4c57b5fd",
+  "commit": "6bca50d7914f2a445c0acfdcd39cbac21382443b",
+  "description": "ABI 10 packed provider with Phase 4 stdlib-next-wave (OS/Env/File/FilePath/Net/Syslog/Process, slog, streaming adapters, Image wave, List.map[TR]/take[O] roots, and Stage 3 parity).",
+  "revision": "6bca50d7914f2a445c0acfdcd39cbac21382443b",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "4592d3882272345de735775cf35fdf3768aa45668fa8fa3b54083835e26865be",
-  "source_sha256": "4592d3882272345de735775cf35fdf3768aa45668fa8fa3b54083835e26865be"
+  "source_hash": "4bc2f3315c2a81f74de276cc06bbd0fbdae2b04c8f7664f459a61a108ffa26ea",
+  "source_sha256": "4bc2f3315c2a81f74de276cc06bbd0fbdae2b04c8f7664f459a61a108ffa26ea"
 }
