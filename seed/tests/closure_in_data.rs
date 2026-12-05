@@ -1267,3 +1267,72 @@ fn opt_phase11_unboxed_closures_in_containers() {
         "cid-p11-container-unbox: expected pick-opt and mk-adder units in IR:\n{ir}"
     );
 }
+
+#[test]
+fn opt_phase12_effect_handler_closures_and_resumptions() {
+    let source = r#"module Main where
+  foreign import ccall "cinch.runtime.arrayReplicate"
+    arr-fill :: forall a. Nat -> a -> Array a
+  foreign import ccall "cinch.runtime.arrayGet"
+    arr-get :: forall a. Array a -> Nat -> Option a
+
+  effect Ask where
+    ask :: I64 ->{Ask} I64
+
+  effect Abort where
+    fail :: I64 ->{Abort} I64
+
+  #[inline(never)]
+  invoke-asks :: I64 ->{Ask} I64
+  invoke-asks base = wrapping-add-i64 (ask base) (ask (wrapping-add-i64 base 1))
+
+  #[inline(never)]
+  run-tail :: I64 -> (I64 -> I64) -> I64
+  run-tail offset f =
+    handle invoke-asks 3 with (handler Ask where
+      return x -> wrapping-add-i64 x 1
+      ask n resume k -> k (f (wrapping-add-i64 n offset)))
+
+  #[inline(never)]
+  run-abort :: I64 -> I64
+  run-abort d =
+    handle wrapping-add-i64 (fail d) 100 with (handler Abort where
+      return x -> x
+      fail n resume k -> wrapping-add-i64 n 1)
+
+  #[inline(never)]
+  run-capture :: I64 -> I64
+  run-capture d =
+    handle ask d with (handler Ask where
+      return x -> x
+      ask n resume k -> wrapping-add-i64 (k n) 0)
+
+  main :: Int
+  main =
+    let dyn = case arr-get (arr-fill 1 (5 :: I64)) 0 of Some v -> v; None -> 0 in
+    let dbl = \y -> wrapping-mul-i64 y 2 in
+    let r0 = run-tail dyn dbl in
+    let r1 = run-abort (wrapping-sub-i64 dyn 1) in
+    let r2 = run-capture (wrapping-sub-i64 dyn 3) in
+    int-from-i64 (wrapping-add-i64 r0 (wrapping-add-i64 r1 r2))
+"#;
+    let ir = build_run_and_check_ir("cid-p12-effect-resumption", source);
+    let mut checked_tail_unit = false;
+    for unit in program_units(&ir) {
+        let header = unit.lines().next().unwrap_or("");
+        if header.contains(".app\"(") || header.contains(".tapp\"(") {
+            continue;
+        }
+        if header.contains("run$2dtail") || header.contains("run-tail") {
+            checked_tail_unit = true;
+            assert!(
+                !unit.contains("@__apply"),
+                "cid-p12-effect-resumption: tail-resumptive handler/return clause must not call @__apply:\n{unit}"
+            );
+        }
+    }
+    assert!(
+        checked_tail_unit,
+        "cid-p12-effect-resumption: expected Main.run-tail units in IR:\n{ir}"
+    );
+}
