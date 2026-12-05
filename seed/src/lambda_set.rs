@@ -290,6 +290,8 @@ impl AbsVal {
 }
 
 struct CtorSite {
+    ctor_name: String,
+    data_name: Option<String>,
     tag: usize,
     arity: usize,
     fields: Vec<AbsVal>,
@@ -366,6 +368,8 @@ struct Analyzer {
     instances: HashMap<String, InstInfo>,
     /// Constructor metadata: ctor unit name -> (tag, arity).
     ctors: HashMap<String, (usize, usize)>,
+    /// Constructor owner data type: ctor unit name -> data name.
+    ctor_data: HashMap<String, String>,
     /// Constructor allocation sites indexed by AST pointer address during the
     /// read-only analysis pass.
     site_by_ptr: HashMap<usize, CtorSiteId>,
@@ -392,9 +396,13 @@ impl Analyzer {
     fn new(program: &Program) -> Self {
         let mut fns = HashMap::new();
         let mut ctors = HashMap::new();
+        let mut ctor_data = HashMap::new();
         for f in &program.fns {
             if let Some((tag, arity)) = f.ctor {
                 ctors.insert(f.id.0.clone(), (tag, arity));
+                if let Some(d) = &f.repr.data {
+                    ctor_data.insert(f.id.0.clone(), d.clone());
+                }
             }
             let is_ext = symbol_in_external_modules(&f.id.0, &program.external_modules)
                 || program.imported_units.contains_key(&f.id.0);
@@ -440,6 +448,7 @@ impl Analyzer {
             fns,
             instances,
             ctors,
+            ctor_data,
             site_by_ptr: HashMap::new(),
             sites: Vec::new(),
             locals: HashMap::new(),
@@ -491,7 +500,13 @@ impl Analyzer {
             Core::Ctor(id, _) | Core::Global(id, _) => {
                 if let Some(&(tag, 0)) = self.ctors.get(&id.0) {
                     let sid = CtorSiteId(self.sites.len());
-                    self.sites.push(CtorSite { tag, arity: 0, fields: Vec::new() });
+                    self.sites.push(CtorSite {
+                        ctor_name: id.0.clone(),
+                        data_name: self.ctor_data.get(&id.0).cloned(),
+                        tag,
+                        arity: 0,
+                        fields: Vec::new(),
+                    });
                     self.site_by_ptr.insert(ptr, sid);
                 }
             }
@@ -501,6 +516,8 @@ impl Analyzer {
                         if args.len() == arity {
                             let sid = CtorSiteId(self.sites.len());
                             self.sites.push(CtorSite {
+                                ctor_name: id.0.clone(),
+                                data_name: self.ctor_data.get(&id.0).cloned(),
                                 tag,
                                 arity,
                                 fields: vec![AbsVal::bottom(); arity],
@@ -519,6 +536,8 @@ impl Analyzer {
                     if args.len() == arity {
                         let sid = CtorSiteId(self.sites.len());
                         self.sites.push(CtorSite {
+                            ctor_name: ctor.0.clone(),
+                            data_name: self.ctor_data.get(&ctor.0).cloned(),
                             tag,
                             arity,
                             fields: vec![AbsVal::bottom(); arity],
@@ -4318,6 +4337,13 @@ struct MonoUnboxCarriers {
     lets: HashMap<String, HashSet<LocalId>>,
     join_params: HashMap<String, HashSet<(JoinId, usize)>>,
     pat_vars: HashMap<String, HashSet<LocalId>>,
+    claimed_sites: HashSet<CtorSiteId>,
+    ctor_site_rewrites: HashMap<usize, String>,
+    case_con_slots: HashMap<usize, Vec<(usize, usize)>>,
+    proj_ptrs: HashSet<usize>,
+    cloned_ctor_fns: Vec<FnDef>,
+    saw_niche_obj: bool,
+    max_sentinel: Option<i64>,
 }
 
 impl MonoUnboxCarriers {
@@ -4335,6 +4361,100 @@ impl MonoUnboxCarriers {
         for (u, pvs) in other.pat_vars {
             self.pat_vars.entry(u).or_default().extend(pvs);
         }
+        self.claimed_sites.extend(other.claimed_sites);
+        self.ctor_site_rewrites.extend(other.ctor_site_rewrites);
+        for (ptr, entries) in other.case_con_slots {
+            self.case_con_slots.entry(ptr).or_default().extend(entries);
+        }
+        self.proj_ptrs.extend(other.proj_ptrs);
+        self.cloned_ctor_fns.extend(other.cloned_ctor_fns);
+        self.saw_niche_obj |= other.saw_niche_obj;
+        if let Some(s) = other.max_sentinel {
+            self.max_sentinel = Some(self.max_sentinel.map_or(s, |m| m.max(s)));
+        }
+    }
+}
+
+struct ContainerUnboxPlan {
+    sites: HashSet<CtorSiteId>,
+    // (dname, suffix, tag) -> unboxed field slot indices
+    slots: HashMap<(String, String, usize), BTreeSet<usize>>,
+    // (dname, suffix) -> new_dname
+    new_datas: HashMap<(String, String), String>,
+    // (dname, suffix, tag) -> new_ctor_name
+    new_ctors: HashMap<(String, String, usize), String>,
+    // sid -> (dname, suffix)
+    site_families: HashMap<CtorSiteId, (String, String)>,
+}
+
+fn ctor_intersects(ctors: &CtorSet, set: &HashSet<CtorSiteId>) -> bool {
+    match ctors {
+        CtorSet::Finite(s) => s.iter().any(|id| set.contains(id)),
+        CtorSet::Unknown => false,
+    }
+}
+
+fn ctor_subset_of(ctors: &CtorSet, set: &HashSet<CtorSiteId>) -> bool {
+    match ctors {
+        CtorSet::Finite(s) => s.iter().all(|id| set.contains(id)),
+        CtorSet::Unknown => false,
+    }
+}
+
+fn ctor_suffix(name: &str) -> &str {
+    let base_len = crate::repr::base_unit(name).len();
+    &name[base_len..]
+}
+
+fn absval_ctor_family(
+    ctors: &CtorSet,
+    plan: &ContainerUnboxPlan,
+) -> Option<(String, String)> {
+    let CtorSet::Finite(sids) = ctors else {
+        return None;
+    };
+    let mut found: Option<(String, String)> = None;
+    for sid in sids {
+        let fk = plan.site_families.get(sid)?;
+        if let Some(prev) = &found {
+            if prev != fk {
+                return None;
+            }
+        } else {
+            found = Some(fk.clone());
+        }
+    }
+    found
+}
+
+fn accept_unboxed_carrier_class(cls: Class, allow_niche_obj: bool, carriers: &mut MonoUnboxCarriers) -> bool {
+    if cls == Class::Obj {
+        true
+    } else if allow_niche_obj && cls == Class::TObj {
+        carriers.saw_niche_obj = true;
+        true
+    } else {
+        false
+    }
+}
+
+fn match_wordcmp_sentinel<'a>(
+    op: PrimOp,
+    args: &'a [Core],
+) -> Option<(i64, &'a Core)> {
+    if !matches!(
+        op,
+        PrimOp::WordCmp {
+            op: CmpOp::Eq | CmpOp::Ne,
+            ..
+        }
+    ) || args.len() != 2
+    {
+        return None;
+    }
+    match (&args[0], &args[1]) {
+        (Core::Int(s), other) | (other, Core::Int(s)) if *s >= 0 && *s < 16 => Some((*s, other)),
+        _ => None,
     }
 }
 
@@ -4366,15 +4486,22 @@ fn check_mono_unbox_expr(
     unit: &str,
     analyzer: &Analyzer,
     member_set: &HashSet<TargetKey>,
+    allow_niche_obj: bool,
+    container: Option<&ContainerUnboxPlan>,
     carriers: &mut MonoUnboxCarriers,
 ) -> bool {
+    let ptr = e as *const Core as usize;
+    let c_intersects = |ctors: &CtorSet| container.is_some_and(|c| ctor_intersects(ctors, &c.sites));
+    let expr_ctor_intersects = |ex: &Core| {
+        container.is_some_and(|c| ctor_intersects(&analyzer.eval_readonly(unit, ex).ctors, &c.sites))
+    };
     match e {
         Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
-            !holes.iter().any(|h| expr_intersects_web(h, unit, analyzer, member_set))
+            !holes.iter().any(|h| expr_intersects_web(h, unit, analyzer, member_set) || expr_ctor_intersects(h))
         }
         Core::Let(lhs, cls, v, b) => {
-            if !check_mono_unbox_expr(v, unit, analyzer, member_set, carriers)
-                || !check_mono_unbox_expr(b, unit, analyzer, member_set, carriers)
+            if !check_mono_unbox_expr(v, unit, analyzer, member_set, allow_niche_obj, container, carriers)
+                || !check_mono_unbox_expr(b, unit, analyzer, member_set, allow_niche_obj, container, carriers)
             {
                 return false;
             }
@@ -4382,13 +4509,20 @@ fn check_mono_unbox_expr(
             let rv = analyzer.eval_readonly(unit, v);
             let touches = lamset_intersects(&lv.lams, member_set) || lamset_intersects(&rv.lams, member_set);
             if touches {
-                if *cls != Class::Obj
+                if !accept_unboxed_carrier_class(*cls, allow_niche_obj, carriers)
                     || !lamset_subset_of(&lv.lams, member_set)
                     || !lamset_subset_of(&rv.lams, member_set)
                 {
                     return false;
                 }
                 carriers.lets.entry(unit.to_string()).or_default().insert(*lhs);
+            }
+            if c_intersects(&lv.ctors) || c_intersects(&rv.ctors) {
+                if *cls != Class::Obj
+                    || container.is_some_and(|c| !ctor_subset_of(&lv.ctors, &c.sites) || !ctor_subset_of(&rv.ctors, &c.sites))
+                {
+                    return false;
+                }
             }
             true
         }
@@ -4407,7 +4541,7 @@ fn check_mono_unbox_expr(
                 let touches = lamset_intersects(&pv.lams, member_set)
                     || jv.is_some_and(|v| lamset_intersects(&v.lams, member_set));
                 if touches {
-                    if *cls != Class::Obj
+                    if !accept_unboxed_carrier_class(*cls, allow_niche_obj, carriers)
                         || !lamset_subset_of(&pv.lams, member_set)
                         || jv.is_some_and(|v| !lamset_subset_of(&v.lams, member_set))
                     {
@@ -4419,39 +4553,91 @@ fn check_mono_unbox_expr(
                         .or_default()
                         .insert((*id, idx));
                 }
+                if c_intersects(&pv.ctors) || jv.is_some_and(|v| c_intersects(&v.ctors)) {
+                    if *cls != Class::Obj
+                        || container.is_some_and(|c| {
+                            !ctor_subset_of(&pv.ctors, &c.sites)
+                                || jv.is_some_and(|v| !ctor_subset_of(&v.ctors, &c.sites))
+                        })
+                    {
+                        return false;
+                    }
+                }
             }
-            check_mono_unbox_expr(body, unit, analyzer, member_set, carriers)
-                && check_mono_unbox_expr(rest, unit, analyzer, member_set, carriers)
+            check_mono_unbox_expr(body, unit, analyzer, member_set, allow_niche_obj, container, carriers)
+                && check_mono_unbox_expr(rest, unit, analyzer, member_set, allow_niche_obj, container, carriers)
         }
         Core::Jump { args, .. } => args
             .iter()
-            .all(|a| check_mono_unbox_expr(a, unit, analyzer, member_set, carriers)),
+            .all(|a| check_mono_unbox_expr(a, unit, analyzer, member_set, allow_niche_obj, container, carriers)),
         Core::If(c, t, fe) => {
-            if expr_intersects_web(c, unit, analyzer, member_set) {
+            if expr_intersects_web(c, unit, analyzer, member_set) || expr_ctor_intersects(c) {
                 return false;
             }
-            check_mono_unbox_expr(c, unit, analyzer, member_set, carriers)
-                && check_mono_unbox_expr(&t.body, unit, analyzer, member_set, carriers)
-                && check_mono_unbox_expr(&fe.body, unit, analyzer, member_set, carriers)
+            check_mono_unbox_expr(c, unit, analyzer, member_set, allow_niche_obj, container, carriers)
+                && check_mono_unbox_expr(&t.body, unit, analyzer, member_set, allow_niche_obj, container, carriers)
+                && check_mono_unbox_expr(&fe.body, unit, analyzer, member_set, allow_niche_obj, container, carriers)
         }
         Core::Case { scrut, alts } => {
-            if !check_mono_unbox_expr(scrut, unit, analyzer, member_set, carriers) {
+            if !check_mono_unbox_expr(scrut, unit, analyzer, member_set, allow_niche_obj, container, carriers) {
                 return false;
             }
-            for alt in alts {
+            let sv = analyzer.eval_readonly(unit, scrut);
+            if lamset_intersects(&sv.lams, member_set) {
+                return false;
+            }
+            let scrut_ctr = c_intersects(&sv.ctors);
+            let scrut_fk = if scrut_ctr {
+                let Some(c) = container else {
+                    return false;
+                };
+                if !ctor_subset_of(&sv.ctors, &c.sites) {
+                    return false;
+                }
+                let Some(fk) = absval_ctor_family(&sv.ctors, c) else {
+                    return false;
+                };
+                Some((c, fk))
+            } else {
+                None
+            };
+            for (alt_idx, alt) in alts.iter().enumerate() {
                 match &alt.pat {
-                    CPat::Con { fields, .. } => {
-                        for fid in fields {
-                            let fv = analyzer.get_local(unit, *fid);
-                            if lamset_intersects(&fv.lams, member_set) {
-                                return false;
+                    CPat::Con { tag, fields, classes } => {
+                        if let Some((c, ref fk)) = scrut_fk {
+                            let tag_slots = c.slots.get(&(fk.0.clone(), fk.1.clone(), *tag));
+                            for (slot_idx, fid) in fields.iter().enumerate() {
+                                let fv = analyzer.get_local(unit, *fid);
+                                if tag_slots.is_some_and(|s| s.contains(&slot_idx)) {
+                                    if classes.get(slot_idx).copied() != Some(Class::Obj)
+                                        || !lamset_subset_of(&fv.lams, member_set)
+                                    {
+                                        return false;
+                                    }
+                                    carriers
+                                        .case_con_slots
+                                        .entry(ptr)
+                                        .or_default()
+                                        .push((alt_idx, slot_idx));
+                                } else if lamset_intersects(&fv.lams, member_set) {
+                                    return false;
+                                }
+                            }
+                        } else {
+                            for fid in fields {
+                                let fv = analyzer.get_local(unit, *fid);
+                                if lamset_intersects(&fv.lams, member_set) || c_intersects(&fv.ctors) {
+                                    return false;
+                                }
                             }
                         }
                     }
                     CPat::Var(l, cls) => {
                         let lv = analyzer.get_local(unit, *l);
                         if lamset_intersects(&lv.lams, member_set) {
-                            if *cls != Class::Obj || !lamset_subset_of(&lv.lams, member_set) {
+                            if !accept_unboxed_carrier_class(*cls, allow_niche_obj, carriers)
+                                || !lamset_subset_of(&lv.lams, member_set)
+                            {
                                 return false;
                             }
                             carriers
@@ -4460,10 +4646,16 @@ fn check_mono_unbox_expr(
                                 .or_default()
                                 .insert(*l);
                         }
+                        if c_intersects(&lv.ctors)
+                            && (*cls != Class::Obj
+                                || container.is_some_and(|c| !ctor_subset_of(&lv.ctors, &c.sites)))
+                        {
+                            return false;
+                        }
                     }
                     CPat::Wild => {}
                 }
-                if !check_mono_unbox_expr(&alt.body, unit, analyzer, member_set, carriers) {
+                if !check_mono_unbox_expr(&alt.body, unit, analyzer, member_set, allow_niche_obj, container, carriers) {
                     return false;
                 }
             }
@@ -4472,31 +4664,116 @@ fn check_mono_unbox_expr(
         Core::Lam { env, .. } => {
             for a in env {
                 if expr_intersects_web(a, unit, analyzer, member_set)
-                    || !check_mono_unbox_expr(a, unit, analyzer, member_set, carriers)
+                    || expr_ctor_intersects(a)
+                    || !check_mono_unbox_expr(a, unit, analyzer, member_set, allow_niche_obj, container, carriers)
                 {
                     return false;
                 }
             }
             true
         }
-        Core::InstDict(_, args, _) | Core::Reuse { args, .. } => {
-            !args.iter().any(|a| expr_intersects_web(a, unit, analyzer, member_set))
+        Core::InstDict(_, args, _) => {
+            !args
+                .iter()
+                .any(|a| expr_intersects_web(a, unit, analyzer, member_set) || expr_ctor_intersects(a))
                 && args
                     .iter()
-                    .all(|a| check_mono_unbox_expr(a, unit, analyzer, member_set, carriers))
+                    .all(|a| check_mono_unbox_expr(a, unit, analyzer, member_set, allow_niche_obj, container, carriers))
+        }
+        Core::Reuse { args, .. } => {
+            for a in args {
+                if !check_mono_unbox_expr(a, unit, analyzer, member_set, allow_niche_obj, container, carriers) {
+                    return false;
+                }
+            }
+            if let Some(c) = container {
+                if let Some(&sid) = analyzer.site_by_ptr.get(&ptr) {
+                    if c.sites.contains(&sid) {
+                        let fk = c.site_families[&sid].clone();
+                        let tag = analyzer.sites[sid.0].tag;
+                        let tag_slots = c.slots.get(&(fk.0.clone(), fk.1.clone(), tag));
+                        for (j, a) in args.iter().enumerate() {
+                            let av = analyzer.eval_readonly(unit, a);
+                            if tag_slots.is_some_and(|s| s.contains(&j)) {
+                                if !lamset_subset_of(&av.lams, member_set) {
+                                    return false;
+                                }
+                            } else if lamset_intersects(&av.lams, member_set) {
+                                return false;
+                            }
+                        }
+                        if let Some(new_cname) = c.new_ctors.get(&(fk.0, fk.1, tag)) {
+                            carriers.ctor_site_rewrites.insert(ptr, new_cname.clone());
+                            return true;
+                        }
+                        return false;
+                    }
+                }
+            }
+            !args
+                .iter()
+                .any(|a| expr_intersects_web(a, unit, analyzer, member_set))
+        }
+        Core::Ctor(_, _classes) | Core::Global(_, _classes) => {
+            if let Some(c) = container {
+                if let Some(&sid) = analyzer.site_by_ptr.get(&ptr) {
+                    if c.sites.contains(&sid) {
+                        let fk = c.site_families[&sid].clone();
+                        let tag = analyzer.sites[sid.0].tag;
+                        if let Some(new_cname) = c.new_ctors.get(&(fk.0, fk.1, tag)) {
+                            carriers.ctor_site_rewrites.insert(ptr, new_cname.clone());
+                            return true;
+                        }
+                        return false;
+                    }
+                }
+            }
+            true
         }
         Core::App(head, args) => {
             for a in args {
-                if !check_mono_unbox_expr(a, unit, analyzer, member_set, carriers) {
+                if !check_mono_unbox_expr(a, unit, analyzer, member_set, allow_niche_obj, container, carriers) {
                     return false;
+                }
+            }
+            if let Some(c) = container {
+                if let Some(&sid) = analyzer.site_by_ptr.get(&ptr) {
+                    if c.sites.contains(&sid) {
+                        if !matches!(&**head, Core::Ctor(..) | Core::Global(..)) {
+                            return false;
+                        }
+                        let fk = c.site_families[&sid].clone();
+                        let tag = analyzer.sites[sid.0].tag;
+                        let tag_slots = c.slots.get(&(fk.0.clone(), fk.1.clone(), tag));
+                        for (j, a) in args.iter().enumerate() {
+                            let av = analyzer.eval_readonly(unit, a);
+                            if tag_slots.is_some_and(|s| s.contains(&j)) {
+                                if !lamset_subset_of(&av.lams, member_set) {
+                                    return false;
+                                }
+                            } else if lamset_intersects(&av.lams, member_set) {
+                                return false;
+                            }
+                        }
+                        if let Some(new_cname) = c.new_ctors.get(&(fk.0, fk.1, tag)) {
+                            carriers.ctor_site_rewrites.insert(ptr, new_cname.clone());
+                            return true;
+                        }
+                        return false;
+                    }
                 }
             }
             let any_arg_touches = args
                 .iter()
                 .any(|a| expr_intersects_web(a, unit, analyzer, member_set));
+            let any_arg_ctr = args.iter().any(expr_ctor_intersects);
             match &**head {
+                Core::Ctor(_, classes) => !any_arg_touches && (!any_arg_ctr || classes.is_empty()),
                 Core::Global(gid, classes) => {
-                    if any_arg_touches {
+                    if analyzer.ctors.contains_key(&gid.0) {
+                        return !any_arg_touches && (!any_arg_ctr || classes.is_empty());
+                    }
+                    if any_arg_touches || any_arg_ctr {
                         if !classes.is_empty() {
                             return false;
                         }
@@ -4509,19 +4786,86 @@ fn check_mono_unbox_expr(
                     }
                     true
                 }
+                Core::Prim(op) => {
+                    if !any_arg_ctr && allow_niche_obj {
+                        if let Some((sentinel, clo_arg)) = match_wordcmp_sentinel(*op, args) {
+                            let cv = analyzer.eval_readonly(unit, clo_arg);
+                            if lamset_intersects(&cv.lams, member_set) {
+                                if !lamset_subset_of(&cv.lams, member_set) {
+                                    return false;
+                                }
+                                carriers.saw_niche_obj = true;
+                                carriers.max_sentinel =
+                                    Some(carriers.max_sentinel.map_or(sentinel, |m| m.max(sentinel)));
+                                return true;
+                            }
+                        }
+                    }
+                    !any_arg_touches && !any_arg_ctr
+                }
                 _ => {
-                    if any_arg_touches || expr_intersects_web(head, unit, analyzer, member_set) {
+                    if any_arg_touches
+                        || any_arg_ctr
+                        || expr_intersects_web(head, unit, analyzer, member_set)
+                        || expr_ctor_intersects(head)
+                    {
                         return false;
                     }
-                    check_mono_unbox_expr(head, unit, analyzer, member_set, carriers)
+                    check_mono_unbox_expr(head, unit, analyzer, member_set, allow_niche_obj, container, carriers)
                 }
             }
         }
         Core::ClosureIs { closure, .. } | Core::ClosureEnv { closure, .. } => {
-            check_mono_unbox_expr(closure, unit, analyzer, member_set, carriers)
+            check_mono_unbox_expr(closure, unit, analyzer, member_set, allow_niche_obj, container, carriers)
+        }
+        Core::Proj(d, field) => {
+            if !check_mono_unbox_expr(d, unit, analyzer, member_set, allow_niche_obj, container, carriers) {
+                return false;
+            }
+            if expr_intersects_web(d, unit, analyzer, member_set) {
+                return false;
+            }
+            let dv = analyzer.eval_readonly(unit, d);
+            if c_intersects(&dv.ctors) {
+                let Some(c) = container else {
+                    return false;
+                };
+                if field.mutable || field.access.is_some() || !ctor_subset_of(&dv.ctors, &c.sites) {
+                    return false;
+                }
+                let Some(fk) = absval_ctor_family(&dv.ctors, c) else {
+                    return false;
+                };
+                let CtorSet::Finite(sids) = &dv.ctors else {
+                    return false;
+                };
+                let mut any_unboxed = false;
+                let mut any_non_unboxed = false;
+                for sid in sids {
+                    let tag = analyzer.sites[sid.0].tag;
+                    let is_u = c
+                        .slots
+                        .get(&(fk.0.clone(), fk.1.clone(), tag))
+                        .is_some_and(|s| s.contains(&field.slot));
+                    if is_u {
+                        any_unboxed = true;
+                    } else {
+                        any_non_unboxed = true;
+                    }
+                }
+                if any_unboxed && any_non_unboxed {
+                    return false;
+                }
+                if any_unboxed {
+                    if field.class != Class::Obj {
+                        return false;
+                    }
+                    carriers.proj_ptrs.insert(ptr);
+                }
+            }
+            true
         }
         Core::DictProj(d, ..)
-        | Core::Proj(d, _)
         | Core::Demand(d, _)
         | Core::BoxGet(d, _)
         | Core::BoxClear(d, _)
@@ -4531,10 +4875,11 @@ fn check_mono_unbox_expr(
         | Core::Dup(_, _, d)
         | Core::Drop(_, _, d) => {
             !expr_intersects_web(d, unit, analyzer, member_set)
-                && check_mono_unbox_expr(d, unit, analyzer, member_set, carriers)
+                && !expr_ctor_intersects(d)
+                && check_mono_unbox_expr(d, unit, analyzer, member_set, allow_niche_obj, container, carriers)
         }
         Core::Release { body, .. } => {
-            check_mono_unbox_expr(body, unit, analyzer, member_set, carriers)
+            check_mono_unbox_expr(body, unit, analyzer, member_set, allow_niche_obj, container, carriers)
         }
         _ => true,
     }
@@ -4546,15 +4891,203 @@ fn check_mono_unboxable(
     members: &[TargetKey],
     closure_targets: &HashSet<&str>,
     main_id: Option<&str>,
+    allow_niche_obj: bool,
+    already_claimed: &HashSet<CtorSiteId>,
+    flattened_ctors: &HashSet<String>,
+    existing_datas: &mut HashSet<String>,
+    next_unbox_idx: &mut usize,
 ) -> Option<MonoUnboxCarriers> {
     let member_set: HashSet<TargetKey> = members.iter().cloned().collect();
-    for site in &analyzer.sites {
-        for fv in &site.fields {
+    let ctor_fns: HashMap<&str, &FnDef> = program
+        .fns
+        .iter()
+        .filter(|f| f.ctor.is_some())
+        .map(|f| (f.id.0.as_str(), f))
+        .collect();
+
+    // Seed container sites whose fields hold closures in this web.
+    let mut unboxed_sites: HashSet<CtorSiteId> = HashSet::new();
+    let mut unboxed_slots: HashMap<(String, String, usize), BTreeSet<usize>> = HashMap::new();
+    let mut site_families: HashMap<CtorSiteId, (String, String)> = HashMap::new();
+
+    for (sid_idx, site) in analyzer.sites.iter().enumerate() {
+        let sid = CtorSiteId(sid_idx);
+        for (slot_idx, fv) in site.fields.iter().enumerate() {
             if lamset_intersects(&fv.lams, &member_set) {
-                return None;
+                if analyzer.escaped_sites.contains(&sid)
+                    || already_claimed.contains(&sid)
+                    || flattened_ctors.contains(&site.ctor_name)
+                    || !lamset_subset_of(&fv.lams, &member_set)
+                {
+                    return None;
+                }
+                let Some(dname) = site.data_name.as_ref() else {
+                    return None;
+                };
+                if dname.starts_with("#Defunc$")
+                    || program.plans.contains_key(&site.ctor_name)
+                    || program.plans.contains_key(crate::repr::base_unit(&site.ctor_name).as_ref())
+                    || program.poly_niche.contains_key(dname)
+                    || program.poly_niche_ctors.contains_key(&site.ctor_name)
+                {
+                    return None;
+                }
+                let Some(cf) = ctor_fns.get(site.ctor_name.as_str()) else {
+                    return None;
+                };
+                if cf.repr.tparams > 0 || cf.repr.fields.get(slot_idx).copied() != Some(Class::Obj) {
+                    return None;
+                }
+                let fk = (dname.clone(), ctor_suffix(&site.ctor_name).to_string());
+                site_families.insert(sid, fk.clone());
+                unboxed_sites.insert(sid);
+                unboxed_slots
+                    .entry((fk.0, fk.1, site.tag))
+                    .or_default()
+                    .insert(slot_idx);
             }
         }
     }
+
+    let container_plan = if unboxed_sites.is_empty() {
+        None
+    } else {
+        // Compute transitive closure over every CtorSet in the program so sibling
+        // constructors (e.g. Nil alongside Cons) join safely while mixing with
+        // differently-typed sites (e.g. List String) fails and aborts cleanly.
+        let mut all_csets: Vec<&CtorSet> = Vec::new();
+        for lmap in analyzer.locals.values() {
+            for lv in lmap.values() {
+                all_csets.push(&lv.ctors);
+            }
+        }
+        for jmap in analyzer.join_params.values() {
+            for jv in jmap.values() {
+                all_csets.push(&jv.ctors);
+            }
+        }
+        for rv in analyzer.returns.values() {
+            all_csets.push(&rv.ctors);
+        }
+        for site in &analyzer.sites {
+            for fv in &site.fields {
+                all_csets.push(&fv.ctors);
+            }
+        }
+
+        loop {
+            let mut changed = false;
+            for cs in &all_csets {
+                let CtorSet::Finite(sids) = cs else {
+                    continue;
+                };
+                let mut seed_fk: Option<(String, String)> = None;
+                for sid in sids {
+                    if unboxed_sites.contains(sid) {
+                        seed_fk = site_families.get(sid).cloned();
+                        break;
+                    }
+                }
+                let Some(fk) = seed_fk else {
+                    continue;
+                };
+                for &other_sid in sids {
+                    if analyzer.escaped_sites.contains(&other_sid)
+                        || already_claimed.contains(&other_sid)
+                    {
+                        return None;
+                    }
+                    let site = &analyzer.sites[other_sid.0];
+                    if flattened_ctors.contains(&site.ctor_name) {
+                        return None;
+                    }
+                    let Some(dname) = site.data_name.as_ref() else {
+                        return None;
+                    };
+                    let other_fk = (dname.clone(), fk.1.clone());
+                    let suffix_ok = if site.fields.is_empty() {
+                        ctor_suffix(&site.ctor_name) == fk.1.as_str()
+                            || ctor_suffix(&site.ctor_name).is_empty()
+                    } else {
+                        ctor_suffix(&site.ctor_name) == fk.1.as_str()
+                    };
+                    if dname != &fk.0 || !suffix_ok {
+                        return None;
+                    }
+                    let Some(cf) = ctor_fns.get(site.ctor_name.as_str()) else {
+                        return None;
+                    };
+                    if cf.repr.tparams > 0 && !site.fields.is_empty() {
+                        return None;
+                    }
+                    if let Some(slots) = unboxed_slots.get(&(fk.0.clone(), fk.1.clone(), site.tag)) {
+                        for &slot_idx in slots {
+                            let Some(fv) = site.fields.get(slot_idx) else {
+                                return None;
+                            };
+                            if !lamset_intersects(&fv.lams, &member_set)
+                                || !lamset_subset_of(&fv.lams, &member_set)
+                            {
+                                return None;
+                            }
+                        }
+                    }
+                    if unboxed_sites.insert(other_sid) {
+                        site_families.insert(other_sid, other_fk);
+                        changed = true;
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        let mut families: BTreeSet<(String, String)> = site_families.values().cloned().collect();
+        let families: Vec<(String, String)> = std::mem::take(&mut families).into_iter().collect();
+        let mut new_datas: HashMap<(String, String), String> = HashMap::new();
+        let mut new_ctors: HashMap<(String, String, usize), String> = HashMap::new();
+        let mut temp_existing = existing_datas.clone();
+        let mut temp_idx = *next_unbox_idx;
+        for fk in families {
+            let new_dname = loop {
+                let cand = format!("#Defunc$u{temp_idx}");
+                temp_idx += 1;
+                if !temp_existing.contains(&cand) {
+                    temp_existing.insert(cand.clone());
+                    break cand;
+                }
+            };
+            new_datas.insert(fk.clone(), new_dname);
+        }
+        for ((dname, suffix), new_dname) in &new_datas {
+            let mut found_any = false;
+            for f in &program.fns {
+                let Some((tag, _)) = f.ctor else { continue };
+                if f.repr.data.as_deref() == Some(dname.as_str())
+                    && ((f.repr.tparams == 0 && ctor_suffix(&f.id.0) == suffix.as_str())
+                        || (f.repr.fields.is_empty() && ctor_suffix(&f.id.0).is_empty()))
+                {
+                    found_any = true;
+                    let key = (dname.clone(), suffix.clone(), tag);
+                    new_ctors
+                        .entry(key)
+                        .or_insert_with(|| format!("{new_dname}${tag}"));
+                }
+            }
+            if !found_any {
+                return None;
+            }
+        }
+        Some(ContainerUnboxPlan {
+            sites: unboxed_sites,
+            slots: unboxed_slots,
+            new_datas,
+            new_ctors,
+            site_families,
+        })
+    };
+
     let mut foreign_units: HashSet<&str> = HashSet::new();
     for (k, p) in &program.foreigns {
         foreign_units.insert(k.as_str());
@@ -4566,27 +5099,45 @@ fn check_mono_unboxable(
             continue;
         }
         let mut fn_touched = false;
+        let mut fn_ctr_touched = false;
         for i in 0..f.params.len() {
             let av = analyzer.get_local(&f.id.0, LocalId(i));
             if lamset_intersects(&av.lams, &member_set) {
+                let pcls = f.repr.params.get(i).copied();
                 if !lamset_subset_of(&av.lams, &member_set)
-                    || f.repr.params.get(i).copied() != Some(Class::Obj)
+                    || !pcls.is_some_and(|c| accept_unboxed_carrier_class(c, allow_niche_obj, &mut carriers))
                 {
                     return None;
                 }
                 carriers.fn_params.entry(f.id.0.clone()).or_default().push(i);
                 fn_touched = true;
             }
+            if container_plan.as_ref().is_some_and(|c| ctor_intersects(&av.ctors, &c.sites)) {
+                let c = container_plan.as_ref().unwrap();
+                if !ctor_subset_of(&av.ctors, &c.sites) || f.repr.params.get(i).copied() != Some(Class::Obj) {
+                    return None;
+                }
+                fn_ctr_touched = true;
+            }
         }
         let rv = analyzer.get_return(&f.id.0);
         if lamset_intersects(&rv.lams, &member_set) {
-            if !lamset_subset_of(&rv.lams, &member_set) || f.repr.result != Some(Class::Obj) {
+            if !lamset_subset_of(&rv.lams, &member_set)
+                || !f.repr.result.is_some_and(|c| accept_unboxed_carrier_class(c, allow_niche_obj, &mut carriers))
+            {
                 return None;
             }
             carriers.fn_results.insert(f.id.0.clone());
             fn_touched = true;
         }
-        if fn_touched {
+        if container_plan.as_ref().is_some_and(|c| ctor_intersects(&rv.ctors, &c.sites)) {
+            let c = container_plan.as_ref().unwrap();
+            if !ctor_subset_of(&rv.ctors, &c.sites) || f.repr.result != Some(Class::Obj) {
+                return None;
+            }
+            fn_ctr_touched = true;
+        }
+        if fn_touched || fn_ctr_touched {
             if f.repr.tparams > 0
                 || main_id == Some(f.id.0.as_str())
                 || analyzer.top_units.contains(&f.id.0)
@@ -4596,11 +5147,155 @@ fn check_mono_unboxable(
                 return None;
             }
         }
-        if !check_mono_unbox_expr(&f.body, &f.id.0, analyzer, &member_set, &mut carriers) {
+        if !check_mono_unbox_expr(
+            &f.body,
+            &f.id.0,
+            analyzer,
+            &member_set,
+            allow_niche_obj,
+            container_plan.as_ref(),
+            &mut carriers,
+        ) {
             return None;
         }
     }
+
+    if let Some(c) = container_plan {
+        for ((dname, suffix), new_dname) in &c.new_datas {
+            existing_datas.insert(new_dname.clone());
+            let mut cloned_tags: HashSet<usize> = HashSet::new();
+            for f in &program.fns {
+                let Some((tag, _)) = f.ctor else { continue };
+                if f.repr.data.as_deref() == Some(dname.as_str())
+                    && ((f.repr.tparams == 0 && ctor_suffix(&f.id.0) == suffix.as_str())
+                        || (f.repr.fields.is_empty() && ctor_suffix(&f.id.0).is_empty()))
+                {
+                    if !cloned_tags.insert(tag) {
+                        continue;
+                    }
+                    let mut cloned = f.clone();
+                    cloned.id = GlobalId(c.new_ctors[&(dname.clone(), suffix.clone(), tag)].clone());
+                    cloned.repr.data = Some(new_dname.clone());
+                    cloned.repr.tparams = 0;
+                    if cloned.repr.fields.is_empty() {
+                        cloned.repr.params.clear();
+                    }
+                    if let Some(slots) = c.slots.get(&(dname.clone(), suffix.clone(), tag)) {
+                        for &slot_idx in slots {
+                            if let Some(cl) = cloned.repr.fields.get_mut(slot_idx) {
+                                *cl = Class::Raw;
+                            }
+                            if let Some(cl) = cloned.repr.params.get_mut(slot_idx) {
+                                *cl = Class::Raw;
+                            }
+                        }
+                    }
+                    carriers.cloned_ctor_fns.push(cloned);
+                }
+            }
+        }
+        *next_unbox_idx += c.new_datas.len();
+        carriers.claimed_sites.extend(c.sites);
+    }
+
     Some(carriers)
+}
+
+fn apply_container_unbox_in_place_expr(e: &mut Core, carriers: &MonoUnboxCarriers) {
+    let ptr = e as *const Core as usize;
+    match e {
+        Core::App(head, args) => {
+            if let Some(new_name) = carriers.ctor_site_rewrites.get(&ptr) {
+                match &mut **head {
+                    Core::Ctor(gid, classes) | Core::Global(gid, classes) => {
+                        gid.0 = new_name.clone();
+                        classes.clear();
+                    }
+                    _ => {}
+                }
+            } else {
+                apply_container_unbox_in_place_expr(head, carriers);
+            }
+            for a in args {
+                apply_container_unbox_in_place_expr(a, carriers);
+            }
+        }
+        Core::Ctor(gid, classes) | Core::Global(gid, classes) => {
+            if let Some(new_name) = carriers.ctor_site_rewrites.get(&ptr) {
+                gid.0 = new_name.clone();
+                classes.clear();
+            }
+        }
+        Core::Reuse { ctor, args, .. } => {
+            if let Some(new_name) = carriers.ctor_site_rewrites.get(&ptr) {
+                ctor.0 = new_name.clone();
+            }
+            for a in args {
+                apply_container_unbox_in_place_expr(a, carriers);
+            }
+        }
+        Core::Case { scrut, alts } => {
+            if let Some(slots) = carriers.case_con_slots.get(&ptr) {
+                for &(alt_idx, slot) in slots {
+                    if let Some(alt) = alts.get_mut(alt_idx) {
+                        if let CPat::Con { classes, .. } = &mut alt.pat {
+                            if let Some(c) = classes.get_mut(slot) {
+                                *c = Class::Raw;
+                            }
+                        }
+                    }
+                }
+            }
+            apply_container_unbox_in_place_expr(scrut, carriers);
+            for a in alts {
+                apply_container_unbox_in_place_expr(&mut a.body, carriers);
+            }
+        }
+        Core::Proj(d, field) => {
+            if carriers.proj_ptrs.contains(&ptr) {
+                field.class = Class::Raw;
+            }
+            apply_container_unbox_in_place_expr(d, carriers);
+        }
+        Core::Let(_, _, v, b) => {
+            apply_container_unbox_in_place_expr(v, carriers);
+            apply_container_unbox_in_place_expr(b, carriers);
+        }
+        Core::Join { body, rest, .. } => {
+            apply_container_unbox_in_place_expr(body, carriers);
+            apply_container_unbox_in_place_expr(rest, carriers);
+        }
+        Core::If(c, t, fe) => {
+            apply_container_unbox_in_place_expr(c, carriers);
+            apply_container_unbox_in_place_expr(&mut t.body, carriers);
+            apply_container_unbox_in_place_expr(&mut fe.body, carriers);
+        }
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Jump { args: env, .. } => {
+            for a in env {
+                apply_container_unbox_in_place_expr(a, carriers);
+            }
+        }
+        Core::DictProj(d, ..)
+        | Core::ClosureIs { closure: d, .. }
+        | Core::ClosureEnv { closure: d, .. }
+        | Core::Demand(d, _)
+        | Core::BoxGet(d, _)
+        | Core::BoxClear(d, _)
+        | Core::LazyInit(_, d)
+        | Core::BoxInit(_, d, _)
+        | Core::RefSet(_, d, _)
+        | Core::Dup(_, _, d)
+        | Core::Drop(_, _, d)
+        | Core::Release { body: d, .. } => {
+            apply_container_unbox_in_place_expr(d, carriers);
+        }
+        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+            for h in holes {
+                apply_container_unbox_in_place_expr(h, carriers);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn apply_mono_unbox_to_expr(
@@ -7057,7 +7752,15 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
         }
     }
     let closure_targets: HashSet<&str> = closure_targets_owned.iter().map(String::as_str).collect();
+    let flattened_ctors: HashSet<String> = uf
+        .env_flat_ctor
+        .values()
+        .flatten()
+        .flatten()
+        .cloned()
+        .collect();
     let mut mono_carriers = MonoUnboxCarriers::default();
+    let mut next_unbox_idx = 0usize;
 
     for r in roots {
         let mut members = by_root.remove(&r).unwrap();
@@ -7181,9 +7884,18 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
 
         // Tier 2b: single-member monomorphic web keeping 1 `Class::Raw` word.
         if prepared.len() == 1 && !any_flat && prepared[0].1 == [Class::Raw] {
-            if let Some(carriers) =
-                check_mono_unboxable(program, &analyzer, &members, &closure_targets, main_id)
-            {
+            if let Some(carriers) = check_mono_unboxable(
+                program,
+                &analyzer,
+                &members,
+                &closure_targets,
+                main_id,
+                false,
+                &mono_carriers.claimed_sites,
+                &flattened_ctors,
+                &mut existing_datas,
+                &mut next_unbox_idx,
+            ) {
                 let (k, field_classes, slot_replacements, _) = prepared.into_iter().next().unwrap();
                 stats.pruned_slots += local_pruned;
                 stats.deduped_slots += local_deduped;
@@ -7206,9 +7918,23 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
 
         // Tier 3a: monomorphic web with 0 kept fields lowered to bare `i64` tags.
         if all_empty {
-            if let Some(carriers) =
-                check_mono_unboxable(program, &analyzer, &members, &closure_targets, main_id)
-            {
+            if let Some(carriers) = check_mono_unboxable(
+                program,
+                &analyzer,
+                &members,
+                &closure_targets,
+                main_id,
+                true,
+                &mono_carriers.claimed_sites,
+                &flattened_ctors,
+                &mut existing_datas,
+                &mut next_unbox_idx,
+            ) {
+                let tag_offset = if carriers.saw_niche_obj {
+                    carriers.max_sentinel.map_or(1, |s| (s as usize) + 1).max(1)
+                } else {
+                    0
+                };
                 stats.pruned_slots += local_pruned;
                 stats.deduped_slots += local_deduped;
                 stats.flattened_slots += local_flattened;
@@ -7218,12 +7944,12 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
                 let mut variants: HashMap<TargetKey, WebAdtVariant> = HashMap::new();
                 let mut ordered: Vec<(TargetKey, WebAdtVariant)> =
                     Vec::with_capacity(prepared.len());
-                for (tag, (k, field_classes, slot_replacements, _)) in
+                for (tag_idx, (k, field_classes, slot_replacements, _)) in
                     prepared.into_iter().enumerate()
                 {
                     let variant = WebAdtVariant {
                         ctor_name: String::new(),
-                        tag,
+                        tag: tag_offset + tag_idx,
                         field_classes,
                         slot_replacements,
                         flat_fn: None,
@@ -7320,6 +8046,20 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
         return 0;
     }
 
+    // Apply container constructor/case/proj rewrites in place while AST node
+    // pointer addresses still match `analyzer.site_by_ptr` and `case`/`proj` ptrs.
+    if !mono_carriers.ctor_site_rewrites.is_empty()
+        || !mono_carriers.case_con_slots.is_empty()
+        || !mono_carriers.proj_ptrs.is_empty()
+    {
+        for f in &mut program.fns {
+            if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
+                continue;
+            }
+            apply_container_unbox_in_place_expr(&mut f.body, &mono_carriers);
+        }
+    }
+
     let rw_ctx = WebRewriteCtx {
         analyzer: &analyzer,
         key_to_web: &key_to_web,
@@ -7344,7 +8084,7 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
             &mut rewritten,
         );
     }
-    if rewritten > 0 {
+    if rewritten > 0 || !mono_carriers.cloned_ctor_fns.is_empty() {
         for f in &mut program.fns {
             if let Some(param_idxs) = mono_carriers.fn_params.get(&f.id.0) {
                 for &pi in param_idxs {
@@ -7368,6 +8108,8 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
                 apply_mono_unbox_to_expr(&mut f.body, lets, joins, pat_vars);
             }
         }
+        let cloned_ctors = std::mem::take(&mut mono_carriers.cloned_ctor_fns);
+        program.fns.extend(cloned_ctors);
         program.fns.extend(new_ctor_fns);
         program.fns.extend(new_flat_fns);
     }
