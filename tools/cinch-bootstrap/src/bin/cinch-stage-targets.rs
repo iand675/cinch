@@ -196,6 +196,7 @@ fn run_targets_cli(args: &[String]) -> Result<i32, String> {
     let mut all = false;
     let mut all_integration = false;
     let mut allow_dirty = false;
+    let mut library_artifact: Option<PathBuf> = None;
     let mut targets = Vec::new();
     let mut test_filter = None;
 
@@ -204,7 +205,7 @@ fn run_targets_cli(args: &[String]) -> Result<i32, String> {
         match args[i].as_str() {
             "-h" | "--help" => {
                 println!(
-                    "usage: cinch-stage-targets --stage N --out DIR [--jobs 4] [--filter TEST] [--all | --all-integration | target...]\n       \
+                    "usage: cinch-stage-targets --stage N --out DIR [--jobs 4] [--filter TEST] [--library-artifact PATH] [--all | --all-integration | target...]\n       \
                      cinch-stage-targets verify --evidence DIR --cargo-target DIR [-j N]"
                 );
                 return Ok(0);
@@ -256,6 +257,12 @@ fn run_targets_cli(args: &[String]) -> Result<i32, String> {
             "--all" => all = true,
             "--all-integration" => all_integration = true,
             "--allow-dirty" => allow_dirty = true,
+            "--library-artifact" => {
+                i += 1;
+                library_artifact = Some(PathBuf::from(
+                    args.get(i).ok_or("--library-artifact requires a path")?,
+                ));
+            }
             s if s.starts_with("--stage=") => {
                 stage = s["--stage=".len()..]
                     .parse()
@@ -278,6 +285,9 @@ fn run_targets_cli(args: &[String]) -> Result<i32, String> {
             s if s.starts_with("--compiler=") => {
                 compiler = Some(PathBuf::from(&s["--compiler=".len()..]));
             }
+            s if s.starts_with("--library-artifact=") => {
+                library_artifact = Some(PathBuf::from(&s["--library-artifact=".len()..]));
+            }
             s if s.starts_with('-') => return Err(format!("unrecognized option: {s}")),
             target => targets.push(target.to_string()),
         }
@@ -288,7 +298,8 @@ fn run_targets_cli(args: &[String]) -> Result<i32, String> {
         return Err("--all and --all-integration are mutually exclusive".into());
     }
     let out = out.ok_or("--out is required")?;
-    let ctx = BootstrapContext::from_env();
+    let mut ctx = BootstrapContext::from_env();
+    ctx.library_artifact = library_artifact.as_deref().map(sys::resolve_path);
     stage_targets::run_targets(
         &ctx,
         RunTargetsArgs {
