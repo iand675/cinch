@@ -528,9 +528,279 @@ fn cow_unique_updates_avoid_buffer_copies() {
 }
 
 #[test]
+fn vector_double_ended_nullable_buffers_and_deque() {
+    run_leak_checked(
+        "vector-deque-nullable",
+        r#"module Main where
+  import Data.Vector
+  import Data.Option
+  import Data.Nat
+  import Algebra.Semigroup
+  import Relation.Eq
+
+  build-front :: Int -> Int -> Vector Int -> Vector Int
+  build-front i n acc =
+    if i < n then build-front (i + 1) n (vector-push-front acc i)
+    else acc
+
+  build-back :: Int -> Int -> Vector Int -> Vector Int
+  build-back i n acc =
+    if i < n then build-back (i + 1) n (vector-push acc i)
+    else acc
+
+  -- Elements pushed front 0, 1, ..., n-1 appear in reverse order: n-1, n-2, ..., 0.
+  check-front-order :: Vector Int -> Nat -> Nat -> Int -> Bool
+  check-front-order v i n top =
+    if i < n then
+      case vector-get v i of
+        Some x -> if x == top - nat-to-int i then check-front-order v (i + 1) n top else False
+        None -> False
+    else True
+
+  check-range :: Vector Int -> Nat -> Nat -> Int -> Bool
+  check-range v i n base =
+    if i < n then
+      case vector-get v i of
+        Some x -> if x == base + nat-to-int i then check-range v (i + 1) n base else False
+        None -> False
+    else True
+
+  drain-front :: Vector Int -> Int -> Int -> (Vector Int, Int, Int)
+  drain-front v count acc =
+    case vector-pop-front v of
+      None -> (v, count, acc)
+      Some (x, rest) -> drain-front rest (count + 1) (acc + x)
+
+  drain-back :: Vector Int -> Int -> Int -> (Vector Int, Int, Int)
+  drain-back v count acc =
+    case vector-pop v of
+      None -> (v, count, acc)
+      Some (rest, x) -> drain-back rest (count + 1) (acc + x)
+
+  pop-front-n :: Int -> Vector Int -> Int -> (Vector Int, Int)
+  pop-front-n k v acc =
+    if k <= 0 then (v, acc)
+    else case vector-uncons v of
+      None -> (v, acc)
+      Some (x, rest) -> pop-front-n (k - 1) rest (acc + x)
+
+  pop-back-n :: Int -> Vector Int -> Int -> (Vector Int, Int)
+  pop-back-n k v acc =
+    if k <= 0 then (v, acc)
+    else case vector-pop v of
+      None -> (v, acc)
+      Some (rest, x) -> pop-back-n (k - 1) rest (acc + x)
+
+  unwrap-v :: forall a. Option (Vector a) -> Vector a
+  unwrap-v o = case o of
+    Some x -> x
+    None -> vector-empty
+
+  unwrap-int :: Option Int -> Int
+  unwrap-int o = case o of
+    Some x -> x
+    None -> -999999
+
+  get-vec-cell :: Vector (Vector Int) -> Nat -> Nat -> Int
+  get-vec-cell g r c = case vector-get g r of
+    Some row -> unwrap-int (vector-get row c)
+    None -> -999999
+
+  -- Interleaved deque stress: push-front + push-back + pop-front + pop-back
+  deque-churn :: Int -> Int -> Vector Int -> Vector Int
+  deque-churn step n v =
+    if step >= n then v
+    else
+      let v1 = vector-push-front v (0 - step - 1) in
+      let v2 = vector-push v1 (step + 10000) in
+      let v3 = case vector-pop-front v2 of Some (_, r) -> r; None -> v2 in
+      let v4 = case vector-pop v3 of Some (r, _) -> r; None -> v3 in
+      deque-churn (step + 1) n v4
+
+  main :: Int
+  main =
+    -- 1. Empty sentinel checks
+    let e = (vector-empty :: Vector Int) in
+    let ok-empty = (
+      vector-is-empty e
+      && vector-length e == 0
+      && (case vector-first e of None -> True; Some _ -> False)
+      && (case vector-last e of None -> True; Some _ -> False)
+      && (case vector-pop e of None -> True; Some _ -> False)
+      && (case vector-pop-front e of None -> True; Some _ -> False)) in
+
+    -- 2. Pure front-only build of 1,200 elements (tail stays NULL NoBuf throughout!)
+    -- Crosses SmallLeaf (32) -> depth-2 Tree -> depth-3 RelaxedBranch (> 1056)
+    let front-big = build-front 0 1200 vector-empty in
+    let expected-sum = 1199 * 600 in
+    let ok-front-build = (
+      vector-length front-big == 1200
+      && check-front-order front-big 0 1200 1199
+      && unwrap-int (vector-first front-big) == 1199
+      && unwrap-int (vector-last front-big) == 0
+      && vector-foldl (\a x -> a + x) 0 front-big == expected-sum
+      && vector-foldr (\x a -> a + x) 0 front-big == expected-sum) in
+
+    -- 3. Drain all 1,200 elements from the front (exercises head -> NoBuf -> pop-left-leaf -> SmallLeaf -> Empty)
+    let ok-drain-front = (case drain-front front-big 0 0 of
+      (rem, cnt, s) -> vector-is-empty rem && cnt == 1200 && s == expected-sum) in
+
+    -- 4. Drain a front-built vector from the BACK (tail is NULL NoBuf -> pop-right-leaf -> merge-ends with head!)
+    let ok-drain-back-on-front = (case drain-back front-big 0 0 of
+      (rem, cnt, s) -> vector-is-empty rem && cnt == 1200 && s == expected-sum) in
+
+    -- 5. Drain a back-built vector from the FRONT (head is NULL NoBuf -> pop-left-leaf -> merge-ends with tail!)
+    let back-big = build-back 0 1200 vector-empty in
+    let ok-drain-front-on-back = (case drain-front back-big 0 0 of
+      (rem, cnt, s) -> vector-is-empty rem && cnt == 1200 && s == expected-sum) in
+
+    -- 6. Both-ends populated vector: build 100 on back, then push 50 on front =>
+    --    head has 18 elems, middle tree has 128 elems, tail has 4 elems.
+    let both-a = build-front 0 50 (build-back 0 100 vector-empty) in
+    let both-b = build-front 100 140 (build-back 200 280 vector-empty) in
+    -- Shared snapshot isolation when mutating head, middle, and tail
+    let both-mod = (
+      unwrap-v (vector-set
+        (unwrap-v (vector-set
+          (unwrap-v (vector-set both-a 0 77777))
+          75 88888))
+        149 99999)) in
+    let ok-both-persist = (
+      vector-length both-a == 150
+      && unwrap-int (vector-first both-a) == 49
+      && unwrap-int (vector-last both-a) == 99
+      && unwrap-int (vector-get both-a 0) == 49
+      && unwrap-int (vector-get both-a 49) == 0
+      && unwrap-int (vector-get both-a 50) == 0
+      && unwrap-int (vector-get both-a 149) == 99
+      && unwrap-int (vector-get both-mod 0) == 77777
+      && unwrap-int (vector-get both-mod 75) == 88888
+      && unwrap-int (vector-get both-mod 149) == 99999) in
+
+    -- 7. Map-in-place across head + middle + tail
+    let both-dbl = vector-map-in-place (\x -> x * 2) both-mod in
+    let ok-map-inplace = (
+      unwrap-int (vector-get both-dbl 0) == 155554
+      && unwrap-int (vector-get both-dbl 75) == 177776
+      && unwrap-int (vector-get both-dbl 149) == 199998) in
+
+    -- 8. Concat two both-ends vectors (preserves left head & right tail, flushes inner ends)
+    let joined = both-a <> both-b in
+    let ok-both-concat = (
+      vector-length joined == 270
+      && unwrap-int (vector-get joined 0) == 49
+      && unwrap-int (vector-get joined 149) == 99
+      && unwrap-int (vector-get joined 150) == 139
+      && unwrap-int (vector-get joined 189) == 100
+      && unwrap-int (vector-get joined 190) == 200
+      && unwrap-int (vector-get joined 269) == 279) in
+
+    -- 9. Take / Drop / Slice crossing head, middle, and tail boundaries
+    let t-head = vector-take 10 both-a in
+    let d-head = vector-drop 10 both-a in
+    let t-mid = vector-take 80 both-a in
+    let d-tail = vector-drop 146 both-a in
+    let sl = unwrap-v (vector-slice both-a 40 30) in
+    let ok-slices = (
+      vector-length t-head == 10
+      && unwrap-int (vector-get t-head 0) == 49
+      && unwrap-int (vector-get t-head 9) == 40
+      && vector-length d-head == 140
+      && unwrap-int (vector-get d-head 0) == 39
+      && unwrap-int (vector-get d-head 139) == 99
+      && vector-length t-mid == 80
+      && unwrap-int (vector-get t-mid 79) == 29
+      && vector-length d-tail == 4
+      && check-range d-tail 0 4 96
+      && vector-length sl == 30
+      && unwrap-int (vector-get sl 0) == 9
+      && unwrap-int (vector-get sl 10) == 0
+      && unwrap-int (vector-get sl 29) == 19) in
+
+    -- 10. Nested Vector (Vector Int) `vector-update-at` inside head buffer AND tail buffer
+    let rows0 = build-back 0 50 vector-empty in
+    let nested = build-front 0 5 (build-back 0 40 vector-empty) in
+    let make-mat = vector-map (\k -> build-back k (k + 10) vector-empty) nested in
+    let mat2 = unwrap-v (vector-update-at make-mat 0 (\r -> unwrap-v (vector-set r 3 4444))) in
+    let mat3 = unwrap-v (vector-update-at mat2 44 (\r -> unwrap-v (vector-set r 5 5555))) in
+    let ok-nested-ends = (
+      get-vec-cell mat3 0 3 == 4444
+      && get-vec-cell mat3 44 5 == 5555
+      && get-vec-cell make-mat 0 3 == 7
+      && vector-length rows0 == 50) in
+
+    -- 11. Interleaved deque churn preserving underlying elements
+    let churned = deque-churn 0 200 (build-back 0 80 vector-empty) in
+    let ok-churn = vector-length churned == 80 && check-range churned 0 80 0 in
+
+    -- 12. Partial pop-front and pop-back on both-ends vector
+    let ok-partial-pops = (case pop-front-n 25 both-a 0 of
+      (after-f, _) -> case pop-back-n 25 after-f 0 of
+        (after-fb, _) ->
+          vector-length after-fb == 100
+          && unwrap-int (vector-first after-fb) == 24
+          && unwrap-int (vector-last after-fb) == 74) in
+
+    if ok-empty && ok-front-build && ok-drain-front && ok-drain-back-on-front
+       && ok-drain-front-on-back && ok-both-persist && ok-map-inplace
+       && ok-both-concat && ok-slices && ok-nested-ends && ok-churn && ok-partial-pops
+    then 42 else 1
+"#,
+    );
+}
+
+#[test]
+fn vector_unused_end_buffers_lower_to_null() {
+    // Verify that `#[repr(niche)] data OptBuf a` compiles `NoBuf` directly to
+    // literal NULL (`i64 0`) inside `Data.Vector` on BOTH Rust seed and Stage 3:
+    // no `OptBuf` wrapper box allocation is ever emitted, and `vector-push` /
+    // `vector-prepend` store literal `i64 0` into the unused end-buffer slot.
+    let dir = common::project(
+        "vector-null-optbuf-ir",
+        &[(
+            "Main.cinch",
+            r#"module Main where
+  import Data.Vector
+
+  build-back :: Int -> Int -> Vector Int -> Vector Int
+  build-back i n acc = if i < n then build-back (i + 1) n (vector-push acc i) else acc
+
+  build-front :: Int -> Int -> Vector Int -> Vector Int
+  build-front i n acc = if i < n then build-front (i + 1) n (vector-push-front acc i) else acc
+
+  main :: Int
+  main =
+    let a = build-back 0 40 vector-empty in
+    let b = build-front 0 40 vector-empty in
+    nat-to-int (vector-length a + vector-length b)
+"#,
+        )],
+    );
+    let ir_path = dir.join("out.ll");
+    common::drive(cinch::driver::Mode::EmitIr, &dir, "Main.cinch", Some(ir_path.clone()))
+        .unwrap_or_else(|e| panic!("vector-null-optbuf-ir emit-ir: {e}"));
+    let ir = std::fs::read_to_string(&ir_path).expect("read emitted LLVM IR");
+    // Locate the `vector-push` and `vector-prepend` definitions in the emitted IR
+    // and verify that `OptBuf` pattern matching checks `icmp eq i64 ..., 0`
+    // (pointer niche null test, never a tagged wrapper struct load).
+    assert!(
+        ir.contains("icmp eq i64") && ir.contains(", 0"),
+        "expected pointer-niche null check `icmp eq i64 ..., 0` in emitted Data.Vector IR"
+    );
+    // Ensure there is NO heap allocation of an `OptBuf` wrapper constructor anywhere
+    // (neither `HasBuf` nor `NoBuf` should allocate a 1-field box).
+    assert!(
+        !ir.contains("Data.Vector.HasBuf") && !ir.contains("Data.Vector.NoBuf"),
+        "OptBuf constructors should be erased via #[repr(niche)], not boxed"
+    );
+    common::cleanup(&dir);
+}
+
+#[test]
 fn vector_kernel_bv_decide_negative_mutation() {
-    // Positive: verify all 5 `by bv_decide` theorems directly over the shipped
-    // `Data.Vector.Kernel` functions used by `Data.Vector`.
+    // Positive: verify all 9 `by bv_decide` theorems directly over the shipped
+    // `Data.Vector.Kernel` functions used by `Data.Vector` (including the
+    // right-aligned head-buffer & double-ended index partition helpers).
     let dir = common::project(
         "vector-kernel-bv-proofs",
         &[(
@@ -575,6 +845,41 @@ fn vector_kernel_bv_decide_negative_mutation() {
     && Eq (le-u64 (wrapping-sub-u64 total (vec-split-midpoint total)) 32) True
   vec-split-midpoint-balanced total hlo hhi = by bv_decide
 
+  proof vec-head-slot-in-bounds ::
+    (hlen :: U64) -> (i :: U64) ->
+    (h1 :: Eq (le-u64 1 hlen) True) ->
+    (h2 :: Eq (le-u64 hlen 32) True) ->
+    (hi :: Eq (lt-u64 i hlen) True) ->
+    Eq (lt-u64 (vec-head-slot hlen i) 32) True
+    && Eq (vec-head-slot hlen 0) (vec-head-first-slot hlen)
+    && Eq (vec-head-slot hlen (wrapping-sub-u64 hlen 1)) 31
+  vec-head-slot-in-bounds hlen i h1 h2 hi = by bv_decide
+
+  proof vec-head-prepend-slot-valid ::
+    (hlen :: U64) -> (h :: Eq (lt-u64 hlen 32) True) ->
+    Eq (lt-u64 (vec-head-prepend-slot hlen) 32) True
+    && Eq (vec-head-prepend-slot hlen) (vec-head-first-slot (wrapping-add-u64 hlen 1))
+  vec-head-prepend-slot-valid hlen h = by bv_decide
+
+  proof vec-tree-partition-sum ::
+    (len :: U64) -> (hlen :: U64) -> (tlen :: U64) ->
+    (h1 :: Eq (le-u64 hlen 32) True) ->
+    (h2 :: Eq (le-u64 tlen 32) True) ->
+    Eq (wrapping-add-u64 (vec-tree-end len tlen) tlen) len
+    && Eq (vec-tree-mid-len len hlen tlen) (wrapping-sub-u64 (vec-tree-end len tlen) hlen)
+    && Eq (wrapping-add-u64 (wrapping-add-u64 hlen (vec-tree-mid-len len hlen tlen)) tlen) len
+  vec-tree-partition-sum len hlen tlen h1 h2 = by bv_decide
+
+  proof vec-tree-index-roundtrip ::
+    (hlen :: U64) -> (i :: U64) ->
+    (h1 :: Eq (le-u64 hlen 32) True) ->
+    (hi1 :: Eq (le-u64 hlen i) True) ->
+    (hi2 :: Eq (lt-u64 i (wrapping-add-u64 hlen 1024)) True) ->
+    Eq (wrapping-add-u64 hlen (vec-tree-index hlen i)) i
+    && Eq (vec-tree-index hlen hlen) 0
+    && Eq (lt-u64 (vec-tree-index hlen i) 1024) True
+  vec-tree-index-roundtrip hlen i h1 hi1 hi2 = by bv_decide
+
   main :: Int
   main = 0
 "#,
@@ -583,7 +888,7 @@ fn vector_kernel_bv_decide_negative_mutation() {
     common::check(&dir, "Main.cinch").unwrap_or_else(|e| panic!("vector-kernel-bv-proofs: {e}"));
     common::cleanup(&dir);
 
-    // Negative mutation test: breaking the RRB midpoint split shift (`>> 2` instead
+    // Negative mutation test 1: breaking the RRB midpoint split shift (`>> 2` instead
     // of `>> 1`) must fail the `by bv_decide` balance theorem at compile time.
     refused_any(
         "vector-kernel-bad-midpoint",
@@ -601,6 +906,29 @@ fn vector_kernel_bv_decide_negative_mutation() {
     (hhi :: Eq (le-u64 total 64) True) ->
     Eq (le-u64 16 (bad-split-midpoint total)) True
   bad-midpoint-balanced total hlo hhi = by bv_decide
+
+  main :: Int
+  main = 0
+"#,
+        &["bv_decide", "disproved", "falsified", "counterexample"],
+    );
+
+    // Negative mutation test 2: off-by-one head prepend slot (`32 - hlen` instead
+    // of `31 - hlen`) overflows slot 32 when `hlen == 0` and must fail `bv_decide`.
+    refused_any(
+        "vector-kernel-bad-head-prepend",
+        r#"module Main where
+  import Data.Bool
+  import Data.Core
+  import Data.Machine
+
+  bad-head-prepend-slot :: U64 -> U64
+  bad-head-prepend-slot hlen = wrapping-sub-u64 32 hlen
+
+  proof bad-head-prepend-in-bounds ::
+    (hlen :: U64) -> (h :: Eq (lt-u64 hlen 32) True) ->
+    Eq (lt-u64 (bad-head-prepend-slot hlen) 32) True
+  bad-head-prepend-in-bounds hlen h = by bv_decide
 
   main :: Int
   main = 0

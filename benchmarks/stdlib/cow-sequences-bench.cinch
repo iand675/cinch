@@ -1,7 +1,7 @@
 -- | Comparative benchmark driver for Cinch's pure COW sequence types:
 --   * `Data.List` (linked list baseline)
 --   * `Data.ArrayList` (contiguous COW dynamic array + O(1) slices + `with-mut`)
---   * `Data.Vector` (Root-is-Leaf 32-way persistent RRB-Vector with tail buffer)
+--   * `Data.Vector` (Root-is-Leaf 32-way persistent RRB-Vector with nullable double-ended buffers)
 --
 -- Compiles cleanly on both Rust seed and Stage 3 self-hosted compiler.
 -- Run with `CINCH_ALLOC_STATS=1` to inspect allocation counts alongside timings.
@@ -168,6 +168,26 @@ module Main where
       (l, r) -> vec-split-concat (k - 1) mid (r <> l)
 
   -- ------------------------------------------------------------------
+  -- Workload 7: Front-end prepend & deque drain (nullable double-ended buffers)
+  -- ------------------------------------------------------------------
+
+  build-list-front :: Int -> Int -> List Int -> List Int
+  build-list-front i n acc =
+    if i < n then build-list-front (i + 1) n (Cons i acc)
+    else acc
+
+  build-vec-front :: Int -> Int -> Vector Int -> Vector Int
+  build-vec-front i n acc =
+    if i < n then build-vec-front (i + 1) n (vector-push-front acc i)
+    else acc
+
+  drain-vec-front :: Vector Int -> Int -> Int
+  drain-vec-front v acc =
+    case vector-pop-front v of
+      None -> acc
+      Some (x, rest) -> drain-vec-front rest (acc + x)
+
+  -- ------------------------------------------------------------------
   -- Reporting helper
   -- ------------------------------------------------------------------
 
@@ -251,4 +271,16 @@ module Main where
     let t20 = clock-monotonic-ns () in
     let _ = emit-line "split_concat_1k_of_4k/ArrayList  " (saturating-sub t19 t18) (unwrap-int (arraylist-get sc-al2 0)) in
     let _ = emit-line "split_concat_1k_of_4k/Vector     " (saturating-sub t20 t19) (unwrap-int (vector-get sc-vec2 0)) in
+
+    -- 7. Front-end build (100,000 prepends) & front-end deque drain
+    let t21 = clock-monotonic-ns () in
+    let fl = build-list-front 0 100000 Nil in
+    let t22 = clock-monotonic-ns () in
+    let fv = build-vec-front 0 100000 vector-empty in
+    let t23 = clock-monotonic-ns () in
+    let fsum = drain-vec-front fv 0 in
+    let t24 = clock-monotonic-ns () in
+    let _ = emit-line "build_front_100k/List            " (saturating-sub t22 t21) (sum-list fl 0) in
+    let _ = emit-line "build_front_100k/Vector          " (saturating-sub t23 t22) fsum in
+    let _ = emit-line "drain_front_100k/Vector          " (saturating-sub t24 t23) fsum in
     0
