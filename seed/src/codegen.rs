@@ -4200,7 +4200,7 @@ fn scan_body(text: &str, units: &HashSet<String>, extra: Option<&str>) -> UnitSc
 /// terminator), so a successor set is complete: a `br` names all of its
 /// targets, a `switch` names every case and its default, and a `ret` or
 /// `unreachable` names none.
-fn body_never_returns(text: &str) -> bool {
+fn body_never_returns(text: &str, noreturn_callees: &HashSet<&str>) -> bool {
     use std::collections::HashMap;
     // One entry per block: the successors its terminator names, and
     // whether that terminator is a return.
@@ -4211,6 +4211,8 @@ fn body_never_returns(text: &str) -> bool {
     // so `entry` is the current block from the first line: an
     // instruction before any label belongs to it.
     let mut current: &str = "entry";
+    let mut dead = false;
+    let mut in_switch = false;
     succ.entry("entry").or_default();
     returns.entry("entry").or_insert(false);
     for line in text.lines() {
@@ -4220,24 +4222,53 @@ fn body_never_returns(text: &str) -> bool {
             // terminator, so a branch to it cannot be mistaken for a
             // missing block.
             current = label;
+            dead = false;
+            in_switch = false;
             succ.entry(label).or_default();
             returns.entry(label).or_insert(false);
             continue;
         }
+        if dead {
+            continue;
+        }
         let block = current;
+        if line == "unreachable" {
+            dead = true;
+            continue;
+        }
+        if line.contains("call ") {
+            if let Some(sym) = callee_symbol(line) {
+                if matches!(
+                    sym.as_str(),
+                    "cinch_panic" | "exit" | "__cinch_blackhole"
+                ) || noreturn_callees.contains(sym.as_str())
+                {
+                    dead = true;
+                    continue;
+                }
+            }
+        }
         if line.starts_with("ret ") || line == "ret void" {
             returns.insert(block, true);
         }
-        if line.starts_with("br label %") {
-            if let Some((_, target)) = line.split_once("label %") {
-                succ.entry(block).or_default().push(target);
-            }
-        } else if line.starts_with("br i1") || line.starts_with("switch ") {
+        if in_switch
+            || line.starts_with("br label %")
+            || line.starts_with("br i1")
+            || line.starts_with("switch ")
+        {
             for part in line.split("label %").skip(1) {
-                let target = part.split(|c: char| c == ',' || c.is_whitespace()).next();
-                if let Some(target) = target {
+                if let Some(target) = part
+                    .split(|c: char| c == ',' || c == ']' || c.is_whitespace())
+                    .next()
+                    .filter(|t| !t.is_empty())
+                {
                     succ.entry(block).or_default().push(target);
                 }
+            }
+            if line.starts_with("switch ") && line.contains('[') && !line.contains(']') {
+                in_switch = true;
+            } else if in_switch && line.contains(']') {
+                in_switch = false;
             }
         }
     }
@@ -4346,13 +4377,28 @@ fn recursive_units(units: &[EmittedUnit]) -> HashSet<String> {
 fn classify_units(units: &[EmittedUnit]) -> HashMap<String, UnitClass> {
     let mut out: HashMap<String, UnitClass> = HashMap::new();
     let recursive = recursive_units(units);
-    // A unit whose body has no returning path at all. This is the local
-    // half of `noreturn`; the call-graph half is a call to a callee that
-    // itself never returns, which the fixed point below folds in.
-    let local_noreturn: HashMap<&str, bool> = units
+    // Compute `noreturn` as a control-flow-sensitive interprocedural fixed
+    // point: a unit never returns only when every reachable path in its
+    // body hits `unreachable` or a callee already proven `noreturn`.
+    let bodies: Vec<String> = units
         .iter()
-        .map(|u| (u.name.as_str(), body_never_returns(&format!("{}{}", u.allocas, u.code))))
+        .map(|u| format!("{}{}", u.allocas, u.code))
         .collect();
+    let mut noreturn_units: HashSet<&str> = HashSet::new();
+    loop {
+        let mut added = false;
+        for (u, body) in units.iter().zip(&bodies) {
+            if !noreturn_units.contains(u.name.as_str())
+                && body_never_returns(body, &noreturn_units)
+            {
+                noreturn_units.insert(u.name.as_str());
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
     for u in units {
         let mem = if u.scan.writes {
             MemClass::ReadWrite
@@ -4366,7 +4412,8 @@ fn classify_units(units: &[EmittedUnit]) -> HashMap<String, UnitClass> {
         // not return, so `willreturn` is false, and `speculatable` is
         // false too because executing it is not a finite, side-effect
         // free step the optimizer may repeat or sink.
-        let returns = !local_noreturn[u.name.as_str()];
+        let is_noreturn = noreturn_units.contains(u.name.as_str());
+        let returns = !is_noreturn;
         out.insert(
             u.name.clone(),
             UnitClass {
@@ -4379,7 +4426,7 @@ fn classify_units(units: &[EmittedUnit]) -> HashMap<String, UnitClass> {
                 // fault path's `noreturn` never frees observably: only
                 // a body free of both can claim `nofree`.
                 nofree: !u.scan.frees && !u.scan.faults && !u.scan.externs && !u.scan.indirect,
-                noreturn: local_noreturn[u.name.as_str()],
+                noreturn: is_noreturn,
             },
         );
     }
@@ -4396,18 +4443,12 @@ fn classify_units(units: &[EmittedUnit]) -> HashMap<String, UnitClass> {
                 c.speculatable = c.speculatable && gc.speculatable;
                 c.willreturn = c.willreturn && (g == &u.name || gc.willreturn);
                 c.nofree = c.nofree && gc.nofree;
-                // A body that would return only after a callee returns
-                // never returns when that callee never does. This is the
-                // one direction the local walk cannot see: the walk stops
-                // at the call, so the callee's answer has to fold in.
-                c.noreturn = c.noreturn || gc.noreturn;
             }
             if c.mem != out[&u.name].mem
                 || c.externs != out[&u.name].externs
                 || c.speculatable != out[&u.name].speculatable
                 || c.willreturn != out[&u.name].willreturn
                 || c.nofree != out[&u.name].nofree
-                || c.noreturn != out[&u.name].noreturn
             {
                 out.insert(u.name.clone(), c);
                 changed = true;
