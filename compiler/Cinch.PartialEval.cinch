@@ -52,7 +52,7 @@ module Cinch.PartialEval where
   export partial-eval-program-with-instances, partial-eval-program-with-instances-and-source
   export partial-eval-program-with-instances-and-datas, partial-eval-program-with-instances-datas-and-source
   export LssStats, lss-empty-stats, lss-stats-add, lss-stats-summary, partial-eval-program-with-instances-datas-stats-and-source
-  export partial-eval-program-with-object-stats-and-source, lss-compute-export-summaries
+  export partial-eval-program-with-object-stats-and-source, partial-eval-program-with-object-hints-stats-and-source, lss-compute-export-summaries
 
   pe-span :: Span
   pe-span = Span 0 0 1 1
@@ -6902,6 +6902,9 @@ module Cinch.PartialEval where
 
   record LssPolyState where
     eligible :: HashMap String Bool
+    spec-eligible :: HashMap String Bool
+    budgets :: HashMap String Nat
+    poly-round :: Nat
     defs-by-name :: HashMap String CoreDefinition
     memo :: HashMap String (List (List String, String))
     counts :: HashMap String Nat
@@ -6921,14 +6924,27 @@ module Cinch.PartialEval where
     if not taken then (cand, k + 1)
     else lss-fresh-poly-name base (k + 1) defs-info entries
 
-  lss-poly-get-or-make :: LssCtx -> String -> List String -> LssPolyState -> (Option String, LssPolyState)
-  lss-poly-get-or-make ctx callee sigs pst =
+  lss-poly-update-budget :: String -> Nat -> HashMap String Nat -> HashMap String Nat
+  lss-poly-update-budget cname next-b budgets =
+    if next-b == 0 then budgets
+    else
+      let old-b = case hash-map-lookup cname budgets of Some n -> n; None -> 0 in
+      if next-b > old-b then hash-map-insert cname next-b budgets else budgets
+
+  lss-poly-get-or-make :: LssCtx -> String -> List String -> Nat -> LssPolyState -> (Option String, LssPolyState)
+  lss-poly-get-or-make ctx callee sigs eff-b pst =
+    let next-b = if eff-b > 1 then eff-b - 1 else 0 in
     let entries = case hash-map-lookup callee (pst.memo) of Some xs -> xs; None -> [] in
     case lss-poly-lookup-memo sigs entries of
-      Some existing -> (Some existing, pst)
+      Some existing ->
+        let next-budgets = lss-poly-update-budget existing next-b (pst.budgets) in
+        let next-pst = LssPolyState (pst.eligible) (pst.spec-eligible) next-budgets (pst.poly-round) (pst.defs-by-name) (pst.memo) (pst.counts) (pst.total) (pst.nid) (pst.clones) in
+        (Some existing, next-pst)
       None ->
         let cnt = case hash-map-lookup callee (pst.counts) of Some n -> n; None -> 0 in
-        if pst.total >= 32 || cnt >= 4 then (None, pst)
+        let total-cap = if eff-b > 0 then 128 else 32 in
+        let per-fn-cap = if eff-b > 0 then 16 else 4 in
+        if pst.total >= total-cap || cnt >= per-fn-cap then (None, pst)
         else case hash-map-lookup callee (pst.defs-by-name) of
           None -> (None, pst)
           Some cdef ->
@@ -6939,9 +6955,10 @@ module Cinch.PartialEval where
                 case lss-freshen-clauses (pst.nid) tied of
                   (freshened, next-nid) ->
                     let cloned-def = CoreDefinition (cdef.s) cname (cdef.scheme) (cdef.openings) (cdef.givens) (cdef.private-types) freshened in
+                    let next-budgets = lss-poly-update-budget cname next-b (pst.budgets) in
                     let next-memo = hash-map-insert callee ((sigs, cname) : entries) (pst.memo) in
                     let next-counts = hash-map-insert callee next-k (pst.counts) in
-                    let next-pst = LssPolyState (pst.eligible) (pst.defs-by-name) next-memo next-counts (pst.total + 1) next-nid (cloned-def : pst.clones) in
+                    let next-pst = LssPolyState (pst.eligible) (pst.spec-eligible) next-budgets (pst.poly-round) (pst.defs-by-name) next-memo next-counts (pst.total + 1) next-nid (cloned-def : pst.clones) in
                     (Some cname, next-pst)
 
   lss-poly-terms :: LssCtx -> LssState -> String -> HashMap Nat LssVal -> HashMap String LssDictSet -> Nat -> LssPolyState -> List CoreTerm -> (List CoreTerm, List LssVal, Nat, LssPolyState, Bool)
@@ -6999,7 +7016,12 @@ module Cinch.PartialEval where
         case lss-poly-terms ctx st caller env gdicts sid pst args of
           (args1, avals, sid1, pst1, rw1) ->
             let n = list-length args in
-            let is-elig = gname /= caller && (case hash-map-lookup gname (pst1.eligible) of Some True -> True; other -> False) in
+            let caller-b = case hash-map-lookup caller (pst1.budgets) of Some b -> b; None -> 0 in
+            let callee-b = case hash-map-lookup gname (pst1.budgets) of Some b -> b; None -> 0 in
+            let eff-b = if caller-b > callee-b then caller-b else callee-b in
+            let g-ok = if eff-b > 0 then (case hash-map-lookup gname (pst1.spec-eligible) of Some True -> True; other -> False)
+                  else (pst1.poly-round == 0 && (case hash-map-lookup gname (pst1.eligible) of Some True -> True; other -> False)) in
+            let is-elig = gname /= caller && g-ok in
             let (head1, pst2, rw-call) = if is-elig then
                   (case hash-map-lookup gname (ctx.defs-info) of
                     Some info | n == info.arity ->
@@ -7007,7 +7029,7 @@ module Cinch.PartialEval where
                       let callee-pvals = case hash-map-lookup gname (st.fn-params) of Some vs -> vs; None -> [] in
                       let callee-sigs = lss-val-sigs st 2 callee-pvals in
                       if lss-sigs-sharpen site-sigs callee-sigs then
-                        (case lss-poly-get-or-make ctx gname site-sigs pst1 of
+                        (case lss-poly-get-or-make ctx gname site-sigs eff-b pst1 of
                           (Some cname, next-pst) -> (CUse gsp gty cname "value" [], next-pst, True)
                           (None, next-pst) -> (head, next-pst, False))
                       else (head, pst1, False)
@@ -7213,6 +7235,24 @@ module Cinch.PartialEval where
               && lss-clauses-have-indirect (ctx.ctors) (ctx.defs-info) (d.clauses)) in
       lss-poly-eligible ctx opaque-set st rest (if ok then hash-map-insert (d.name) True acc else acc)
 
+  lss-poly-spec-eligible :: LssCtx -> HashMap String Bool -> LssState -> HashMap String Nat -> List CoreDefinition -> HashMap String Bool -> HashMap String Bool
+  lss-poly-spec-eligible ctx opaque-set st budgets defs acc = case defs of
+    [] -> acc
+    d : rest ->
+      let has-budget = case hash-map-lookup (d.name) budgets of Some b -> b > 0; None -> False in
+      let ok = (case hash-map-lookup (d.name) (ctx.defs-info) of
+            None -> False
+            Some info ->
+              info.is-mono-plain
+              && info.arity > 0
+              && d.name /= "main"
+              && d.name /= "Main.main"
+              && not (pe-in-string-set (d.name) opaque-set)
+              && (not (string-contains "$lss" (d.name)) || has-budget)
+              && not (lss-is-escaped-lam (d.name) (info.arity) (st.escaped-lams))
+              && lss-clauses-size (d.clauses) 0 600 <= 600) in
+      lss-poly-spec-eligible ctx opaque-set st budgets rest (if ok then hash-map-insert (d.name) True acc else acc)
+
   lss-poly-defs :: LssCtx -> LssState -> Nat -> LssPolyState -> List CoreDefinition -> (List CoreDefinition, Nat, LssPolyState)
   lss-poly-defs ctx st sid pst defs = case defs of
     [] -> ([], sid, pst)
@@ -7224,16 +7264,17 @@ module Cinch.PartialEval where
           case lss-poly-defs ctx st sid1 pst1 rest of
             (more, sid2, pst2) -> (d1 : more, sid2, pst2)
 
-  lss-poly-specialize :: LssCtx -> HashMap String Bool -> LssState -> Nat -> List CoreDefinition -> (List CoreDefinition, Bool, Nat)
-  lss-poly-specialize ctx opaque-set st start-nid defs =
-    let elig = lss-poly-eligible ctx opaque-set st defs hash-map-empty in
+  lss-poly-specialize :: LssCtx -> HashMap String Bool -> LssState -> Nat -> Nat -> HashMap String Nat -> List CoreDefinition -> (List CoreDefinition, Bool, Nat, HashMap String Nat)
+  lss-poly-specialize ctx opaque-set st round start-nid budgets defs =
+    let elig = if round == 0 then lss-poly-eligible ctx opaque-set st defs hash-map-empty else hash-map-empty in
+    let spec-elig = lss-poly-spec-eligible ctx opaque-set st budgets defs hash-map-empty in
     let defs-by-name = lss-index-defs defs hash-map-empty in
-    let pst0 = LssPolyState elig defs-by-name hash-map-empty hash-map-empty 0 start-nid [] in
+    let pst0 = LssPolyState elig spec-elig budgets round defs-by-name hash-map-empty hash-map-empty 0 start-nid [] in
     case lss-poly-defs ctx st 0 pst0 defs of
       (defs1, _, pst1) ->
         case pst1.clones of
-          [] -> (defs, False, 0)
-          new-clones -> (defs1 <> reverse new-clones, True, list-length new-clones)
+          [] -> (defs, False, 0, pst1.budgets)
+          new-clones -> (defs1 <> reverse new-clones, True, list-length new-clones, pst1.budgets)
 
   -- ---------------------------------------------------------------------------
   -- Phase 8: 1-CFA Factory-Site Cloning (`lss-factory-specialize`)
@@ -8475,8 +8516,35 @@ module Cinch.PartialEval where
   pe-devirt-closures-with-instances-datas-and-stats datas opaque-set instances defs =
     pe-devirt-closures-with-object-datas-and-stats None datas opaque-set instances defs
 
+  lss-max-spec-depth :: HashMap String Nat -> List CoreDefinition -> Nat -> Nat
+  lss-max-spec-depth spec-depths defs acc = case defs of
+    [] -> acc
+    d : rest ->
+      let b = case hash-map-lookup (d.name) spec-depths of Some n -> n; None -> 0 in
+      lss-max-spec-depth spec-depths rest (if b > acc then b else acc)
+
+  lss-poly-rounds :: Option RuntimeObject -> HashMap String Nat -> HashMap String Bool -> HashMap String (List (Nat, String)) -> HashMap String Bool -> HashMap String LssSingleCtor -> HashMap String Bool -> HashMap String Bool -> HashMap String LssUnitSummary -> LssState -> Nat -> Nat -> HashMap String Nat -> HashMap String LssDefInfo -> LssCtx -> LssState -> Nat -> List CoreDefinition -> Nat -> Bool -> (List CoreDefinition, HashMap String LssDefInfo, LssCtx, LssState, Nat, Bool, Nat)
+  lss-poly-rounds provider ctors non-words inst-methods nullary-ctors single-ctors opaque-set inst-method-set ext-lss empty-st round max-rounds budgets defs-info ctx-base settled start-nid defs total-cnt did-any =
+    if round >= max-rounds then (defs, defs-info, ctx-base, settled, start-nid, did-any, total-cnt)
+    else
+      case lss-poly-specialize ctx-base opaque-set settled round start-nid budgets defs of
+        (defs1, did-poly, poly-cnt, next-budgets) ->
+          if not did-poly then
+            (defs1, defs-info, ctx-base, settled, start-nid, did-any, total-cnt)
+          else
+            let di1 = lss-ext-defs-info provider (lss-index-defs-info non-words opaque-set inst-method-set defs1 hash-map-empty) in
+            let cb1 = LssCtx ctors di1 non-words inst-methods nullary-ctors single-ctors hash-map-empty ext-lss in
+            let is1 = lss-init-state opaque-set di1 defs1 empty-st in
+            let st1 = lss-fixpoint cb1 defs1 is1 8 in
+            let nid1 = pe-defs-max-id defs1 + 1 in
+            lss-poly-rounds provider ctors non-words inst-methods nullary-ctors single-ctors opaque-set inst-method-set ext-lss empty-st (round + 1) max-rounds next-budgets di1 cb1 st1 nid1 defs1 (total-cnt + poly-cnt) True
+
   pe-devirt-closures-with-object-datas-and-stats :: Option RuntimeObject -> List CoreData -> HashMap String Bool -> List CoreInstance -> List CoreDefinition -> (List CoreData, List CoreDefinition, Bool, LssStats)
   pe-devirt-closures-with-object-datas-and-stats provider datas opaque-set instances defs =
+    pe-devirt-closures-with-object-hints-datas-and-stats hash-map-empty provider datas opaque-set instances defs
+
+  pe-devirt-closures-with-object-hints-datas-and-stats :: HashMap String Nat -> Option RuntimeObject -> List CoreData -> HashMap String Bool -> List CoreInstance -> List CoreDefinition -> (List CoreData, List CoreDefinition, Bool, LssStats)
+  pe-devirt-closures-with-object-hints-datas-and-stats spec-depths provider datas opaque-set instances defs =
     let ctors = pe-index-ctors datas hash-map-empty in
     let non-words = pe-index-non-word-datas datas hash-map-empty in
     let (nullary-ctors, single-ctors) = lss-collect-ctor-catalog datas hash-map-empty hash-map-empty in
@@ -8500,15 +8568,9 @@ module Cinch.PartialEval where
                 let st1 = lss-fixpoint cb1 defs1 is1 8 in
                 (di1, cb1, st1, pe-defs-max-id defs1 + 1)
               ) else (defs-info, ctx0, settled0, start-nid0) in
-          case lss-poly-specialize ctx1-base opaque-set settled1 start-nid1 defs1 of
-            (defs2, did-poly, poly-cnt) ->
-              let (defs-info2, ctx2-base, settled2, start-nid2) = if did-poly then (
-                    let di2 = lss-ext-defs-info provider (lss-index-defs-info non-words opaque-set inst-method-set defs2 hash-map-empty) in
-                    let cb2 = LssCtx ctors di2 non-words inst-methods nullary-ctors single-ctors hash-map-empty ext-lss in
-                    let is2 = lss-init-state opaque-set di2 defs2 empty-st in
-                    let st2 = lss-fixpoint cb2 defs2 is2 8 in
-                    (di2, cb2, st2, pe-defs-max-id defs2 + 1)
-                  ) else (defs-info1, ctx1-base, settled1, start-nid1) in
+          let max-rounds = let m = lss-max-spec-depth spec-depths defs1 0 in if m > 1 then m else 1 in
+          case lss-poly-rounds provider ctors non-words inst-methods nullary-ctors single-ctors opaque-set inst-method-set ext-lss empty-st 0 max-rounds spec-depths defs-info1 ctx1-base settled1 start-nid1 defs1 0 False of
+            (defs2, defs-info2, ctx2-base, settled2, start-nid2, did-poly, poly-cnt) ->
               case lss-contify-defs ctx2-base non-words opaque-set inst-method-set settled2 start-nid2 defs2 of
                 (defs2b, did-cont, cont-cnt) ->
                   let (defs-info3, ctx3-base, settled3, start-nid3) = if did-cont then (
@@ -11345,7 +11407,11 @@ module Cinch.PartialEval where
     partial-eval-program-with-object-stats-and-source None source datas instances opaque-roots definitions
 
   partial-eval-program-with-object-stats-and-source :: Option RuntimeObject -> Option SourceEmissionRequest -> List CoreData -> List CoreInstance -> List String -> List CoreDefinition -> (List CoreData, List CoreDefinition, LssStats, Option SourceEmissionRequest)
-  partial-eval-program-with-object-stats-and-source provider source datas instances opaque-roots definitions = case source of
+  partial-eval-program-with-object-stats-and-source provider source datas instances opaque-roots definitions =
+    partial-eval-program-with-object-hints-stats-and-source hash-map-empty provider source datas instances opaque-roots definitions
+
+  partial-eval-program-with-object-hints-stats-and-source :: HashMap String Nat -> Option RuntimeObject -> Option SourceEmissionRequest -> List CoreData -> List CoreInstance -> List String -> List CoreDefinition -> (List CoreData, List CoreDefinition, LssStats, Option SourceEmissionRequest)
+  partial-eval-program-with-object-hints-stats-and-source spec-depths provider source datas instances opaque-roots definitions = case source of
     None ->
       let opaque-set = pe-index-string-set opaque-roots hash-map-empty in
       let lifted = pe-lift-lambdas-program datas opaque-set definitions in
@@ -11353,7 +11419,7 @@ module Cinch.PartialEval where
       case pe-specialize-round datas init-st lifted of
         (st1, after1) -> case pe-specialize-round datas st1 after1 of
           (st2, after2) ->
-            case pe-devirt-closures-with-object-datas-and-stats provider datas opaque-set instances after2 of
+            case pe-devirt-closures-with-object-hints-datas-and-stats spec-depths provider datas opaque-set instances after2 of
               (extra-datas, after3, did-devirt, stats) ->
                 let all-datas = datas <> extra-datas in
                 if did-devirt then (

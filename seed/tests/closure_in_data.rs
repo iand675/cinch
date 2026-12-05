@@ -1336,3 +1336,112 @@ fn opt_phase12_effect_handler_closures_and_resumptions() {
         "cid-p12-effect-resumption: expected Main.run-tail units in IR:\n{ir}"
     );
 }
+
+fn assert_specialize_compile_fails(tag: &str, source: &str) {
+    let dir = common::project(tag, &[("Main.cinch", source)]);
+    let res = common::drive(Mode::Check, &dir, "Main.cinch", None);
+    common::cleanup(&dir);
+    assert!(
+        !matches!(res, Ok(0)),
+        "{tag}: expected compile failure, got Ok(0)"
+    );
+}
+
+#[test]
+fn opt_phase12b_specialize_annotation_kcfa() {
+    // 1. Default `#[specialize]` (= depth 2): clones 2-level `outer -> mid`.
+    let src_depth2 = r#"module Main where
+  foreign import ccall "cinch.runtime.arrayReplicate"
+    arr-fill :: forall a. Nat -> a -> Array a
+  foreign import ccall "cinch.runtime.arrayGet"
+    arr-get :: forall a. Array a -> Nat -> Option a
+
+  #[inline(never)]
+  mid :: (I64 -> I64) -> I64 -> I64
+  mid g y = g y
+
+  #[inline(never)]
+  #[specialize]
+  outer :: (I64 -> I64) -> I64 -> I64
+  outer f x = mid f x
+
+  main :: Int
+  main =
+    let dyn = case arr-get (arr-fill 1 (2 :: I64)) 0 of Some v -> v; None -> 0 in
+    let s1 = outer (\y -> wrapping-add-i64 y 1) dyn in
+    let s2 = outer (\y -> wrapping-add-i64 y 2) dyn in
+    let s3 = outer (\y -> wrapping-add-i64 y 3) dyn in
+    let s4 = outer (\y -> wrapping-mul-i64 y 5) dyn in
+    let s5 = outer (\y -> wrapping-mul-i64 y 10) dyn in
+    int-from-i64 (wrapping-add-i64 s1 (wrapping-add-i64 s2 (wrapping-add-i64 s3 (wrapping-add-i64 s4 s5))))
+"#;
+    let ir2 = build_run_and_check_ir("cid-p12b-spec-d2", src_depth2);
+    assert_no_indirect_apply("cid-p12b-spec-d2", &ir2);
+    assert!(
+        ir2.contains("mid$24lss") || ir2.contains("mid$lss"),
+        "cid-p12b-spec-d2: expected 2-CFA specialization clones of `mid`:\n{ir2}"
+    );
+
+    // 2. Explicit `#[specialize(3)]`: propagates across 3-level `p1 -> p2 -> p3`.
+    let src_depth3 = r#"module Main where
+  foreign import ccall "cinch.runtime.arrayReplicate"
+    arr-fill :: forall a. Nat -> a -> Array a
+  foreign import ccall "cinch.runtime.arrayGet"
+    arr-get :: forall a. Array a -> Nat -> Option a
+
+  #[inline(never)]
+  p3 :: (I64 -> I64) -> I64 -> I64
+  p3 h z = h z
+
+  #[inline(never)]
+  p2 :: (I64 -> I64) -> I64 -> I64
+  p2 g y = p3 g y
+
+  #[inline(never)]
+  #[specialize(3)]
+  p1 :: (I64 -> I64) -> I64 -> I64
+  p1 f x = p2 f x
+
+  main :: Int
+  main =
+    let dyn = case arr-get (arr-fill 1 (2 :: I64)) 0 of Some v -> v; None -> 0 in
+    let s1 = p1 (\y -> wrapping-add-i64 y 1) dyn in
+    let s2 = p1 (\y -> wrapping-add-i64 y 2) dyn in
+    let s3 = p1 (\y -> wrapping-add-i64 y 3) dyn in
+    let s4 = p1 (\y -> wrapping-mul-i64 y 5) dyn in
+    let s5 = p1 (\y -> wrapping-mul-i64 y 10) dyn in
+    int-from-i64 (wrapping-add-i64 s1 (wrapping-add-i64 s2 (wrapping-add-i64 s3 (wrapping-add-i64 s4 s5))))
+"#;
+    let ir3 = build_run_and_check_ir("cid-p12b-spec-d3", src_depth3);
+    assert_no_indirect_apply("cid-p12b-spec-d3", &ir3);
+    assert!(
+        ir3.contains("p3$24lss") || ir3.contains("p3$lss"),
+        "cid-p12b-spec-d3: expected 3-CFA specialization clones of `p3`:\n{ir3}"
+    );
+
+    // 3. Negative compile-fail checks for invalid `#[specialize]` syntax/bounds/placement.
+    assert_specialize_compile_fails(
+        "cid-p12b-bad-zero",
+        "module Main where\n  #[specialize(0)]\n  f :: I64 -> I64\n  f x = x\n  main :: Int\n  main = 0\n",
+    );
+    assert_specialize_compile_fails(
+        "cid-p12b-bad-five",
+        "module Main where\n  #[specialize(5)]\n  f :: I64 -> I64\n  f x = x\n  main :: Int\n  main = 0\n",
+    );
+    assert_specialize_compile_fails(
+        "cid-p12b-bad-str",
+        "module Main where\n  #[specialize(foo)]\n  f :: I64 -> I64\n  f x = x\n  main :: Int\n  main = 0\n",
+    );
+    assert_specialize_compile_fails(
+        "cid-p12b-bad-empty",
+        "module Main where\n  #[specialize()]\n  f :: I64 -> I64\n  f x = x\n  main :: Int\n  main = 0\n",
+    );
+    assert_specialize_compile_fails(
+        "cid-p12b-bad-dup",
+        "module Main where\n  #[specialize]\n  #[specialize(2)]\n  f :: I64 -> I64\n  f x = x\n  main :: Int\n  main = 0\n",
+    );
+    assert_specialize_compile_fails(
+        "cid-p12b-bad-data",
+        "module Main where\n  #[specialize]\n  data Box where\n    Box :: I64 -> Box\n  main :: Int\n  main = 0\n",
+    );
+}

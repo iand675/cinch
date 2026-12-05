@@ -54,6 +54,12 @@ const MAX_POLY_CLONES_PER_FN: usize = 4;
 const MAX_TOTAL_POLY_CLONES: usize = 32;
 /// Maximum Core AST node count for a function eligible for polyvariant cloning.
 const MAX_POLY_BODY_NODES: usize = 200;
+/// Maximum opt-in `#[specialize]` clones per source function.
+const MAX_SPEC_CLONES_PER_FN: usize = 16;
+/// Maximum total opt-in `#[specialize]` clones created in one round.
+const MAX_TOTAL_SPEC_CLONES: usize = 128;
+/// Maximum Core AST node count for an opt-in `#[specialize]` target function.
+const MAX_SPEC_BODY_NODES: usize = 600;
 /// Maximum constructor nesting depth in polyvariant call-site signatures.
 const MAX_SIG_DEPTH: usize = 2;
 /// Maximum factory clones per source factory function.
@@ -2515,8 +2521,17 @@ pub fn devirtualize(program: &mut Program, next_local: &mut usize) -> (usize, Ls
         analyzer = Analyzer::new(program);
         analyzer.run_fixpoint(program);
     }
-    let poly_count = polyvariant_specialize(program, &analyzer);
-    if poly_count > 0 {
+    let mut spec_budgets: HashMap<String, u8> = program
+        .fns
+        .iter()
+        .filter_map(|f| f.hints.specialize.map(|k| (f.id.0.clone(), k)))
+        .collect();
+    let max_rounds: usize = spec_budgets.values().copied().max().unwrap_or(1).max(1) as usize;
+    for round in 0..max_rounds {
+        let poly_count = polyvariant_specialize(program, &analyzer, &mut spec_budgets, round);
+        if poly_count == 0 {
+            break;
+        }
         stats.poly_clones += poly_count;
         cloned = true;
         analyzer = Analyzer::new(program);
@@ -2816,76 +2831,89 @@ fn collect_poly_sites(
     caller: &str,
     e: &Core,
     analyzer: &Analyzer,
-    eligible: &HashSet<String>,
-    out: &mut Vec<(usize, String, Vec<String>)>,
+    default_eligible: &HashSet<String>,
+    spec_eligible: &HashSet<String>,
+    spec_budgets: &HashMap<String, u8>,
+    round: usize,
+    out: &mut Vec<(usize, String, Vec<String>, u8)>,
 ) {
     match e {
         Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
             for h in holes {
-                collect_poly_sites(caller, h, analyzer, eligible, out);
+                collect_poly_sites(caller, h, analyzer, default_eligible, spec_eligible, spec_budgets, round, out);
             }
         }
         Core::App(head, args) => {
             if let Core::Global(callee, classes) = &**head {
-                if classes.is_empty() && callee.0 != caller && eligible.contains(&callee.0) {
-                    if let Some(info) = analyzer.fns.get(&callee.0) {
-                        if args.len() == info.arity {
-                            let site_sigs: Vec<String> = args
-                                .iter()
-                                .map(|a| {
-                                    let v = analyzer.eval_readonly(caller, a);
-                                    abs_sig(analyzer, &v, MAX_SIG_DEPTH)
-                                })
-                                .collect();
-                            let callee_sigs: Vec<String> = (0..info.arity)
-                                .map(|i| {
-                                    let v = analyzer.get_local(&callee.0, LocalId(i));
-                                    abs_sig(analyzer, &v, MAX_SIG_DEPTH)
-                                })
-                                .collect();
-                            let sharpens = site_sigs
-                                .iter()
-                                .zip(callee_sigs.iter())
-                                .any(|(s, c)| sig_is_useful(s) && s != c);
-                            if sharpens {
-                                out.push((e as *const Core as usize, callee.0.clone(), site_sigs));
+                if classes.is_empty() && callee.0 != caller {
+                    let caller_b = spec_budgets.get(caller).copied().unwrap_or(0);
+                    let callee_b = spec_budgets.get(&callee.0).copied().unwrap_or(0);
+                    let eff_b = caller_b.max(callee_b);
+                    let allowed = if eff_b > 0 {
+                        spec_eligible.contains(&callee.0)
+                    } else {
+                        round == 0 && default_eligible.contains(&callee.0)
+                    };
+                    if allowed {
+                        if let Some(info) = analyzer.fns.get(&callee.0) {
+                            if args.len() == info.arity {
+                                let site_sigs: Vec<String> = args
+                                    .iter()
+                                    .map(|a| {
+                                        let v = analyzer.eval_readonly(caller, a);
+                                        abs_sig(analyzer, &v, MAX_SIG_DEPTH)
+                                    })
+                                    .collect();
+                                let callee_sigs: Vec<String> = (0..info.arity)
+                                    .map(|i| {
+                                        let v = analyzer.get_local(&callee.0, LocalId(i));
+                                        abs_sig(analyzer, &v, MAX_SIG_DEPTH)
+                                    })
+                                    .collect();
+                                let sharpens = site_sigs
+                                    .iter()
+                                    .zip(callee_sigs.iter())
+                                    .any(|(s, c)| sig_is_useful(s) && s != c);
+                                if sharpens {
+                                    out.push((e as *const Core as usize, callee.0.clone(), site_sigs, eff_b));
+                                }
                             }
                         }
                     }
                 }
             }
-            collect_poly_sites(caller, head, analyzer, eligible, out);
+            collect_poly_sites(caller, head, analyzer, default_eligible, spec_eligible, spec_budgets, round, out);
             for a in args {
-                collect_poly_sites(caller, a, analyzer, eligible, out);
+                collect_poly_sites(caller, a, analyzer, default_eligible, spec_eligible, spec_budgets, round, out);
             }
         }
         Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
             for a in env {
-                collect_poly_sites(caller, a, analyzer, eligible, out);
+                collect_poly_sites(caller, a, analyzer, default_eligible, spec_eligible, spec_budgets, round, out);
             }
         }
         Core::Let(_, _, v, b) => {
-            collect_poly_sites(caller, v, analyzer, eligible, out);
-            collect_poly_sites(caller, b, analyzer, eligible, out);
+            collect_poly_sites(caller, v, analyzer, default_eligible, spec_eligible, spec_budgets, round, out);
+            collect_poly_sites(caller, b, analyzer, default_eligible, spec_eligible, spec_budgets, round, out);
         }
         Core::Join { body, rest, .. } => {
-            collect_poly_sites(caller, body, analyzer, eligible, out);
-            collect_poly_sites(caller, rest, analyzer, eligible, out);
+            collect_poly_sites(caller, body, analyzer, default_eligible, spec_eligible, spec_budgets, round, out);
+            collect_poly_sites(caller, rest, analyzer, default_eligible, spec_eligible, spec_budgets, round, out);
         }
         Core::Jump { args, .. } => {
             for a in args {
-                collect_poly_sites(caller, a, analyzer, eligible, out);
+                collect_poly_sites(caller, a, analyzer, default_eligible, spec_eligible, spec_budgets, round, out);
             }
         }
         Core::If(c, t, f) => {
-            collect_poly_sites(caller, c, analyzer, eligible, out);
-            collect_poly_sites(caller, &t.body, analyzer, eligible, out);
-            collect_poly_sites(caller, &f.body, analyzer, eligible, out);
+            collect_poly_sites(caller, c, analyzer, default_eligible, spec_eligible, spec_budgets, round, out);
+            collect_poly_sites(caller, &t.body, analyzer, default_eligible, spec_eligible, spec_budgets, round, out);
+            collect_poly_sites(caller, &f.body, analyzer, default_eligible, spec_eligible, spec_budgets, round, out);
         }
         Core::Case { scrut, alts } => {
-            collect_poly_sites(caller, scrut, analyzer, eligible, out);
+            collect_poly_sites(caller, scrut, analyzer, default_eligible, spec_eligible, spec_budgets, round, out);
             for a in alts {
-                collect_poly_sites(caller, &a.body, analyzer, eligible, out);
+                collect_poly_sites(caller, &a.body, analyzer, default_eligible, spec_eligible, spec_budgets, round, out);
             }
         }
         Core::DictProj(d, ..)
@@ -2901,7 +2929,7 @@ fn collect_poly_sites(
         | Core::Dup(_, _, d)
         | Core::Drop(_, _, d)
         | Core::Release { body: d, .. } => {
-            collect_poly_sites(caller, d, analyzer, eligible, out);
+            collect_poly_sites(caller, d, analyzer, default_eligible, spec_eligible, spec_budgets, round, out);
         }
         _ => {}
     }
@@ -3028,8 +3056,14 @@ fn rewrite_poly_redirects(e: &mut Core, redirects: &HashMap<usize, String>) {
     }
 }
 
-fn polyvariant_specialize(program: &mut Program, analyzer: &Analyzer) -> usize {
-    let mut eligible: HashSet<String> = HashSet::new();
+fn polyvariant_specialize(
+    program: &mut Program,
+    analyzer: &Analyzer,
+    spec_budgets: &mut HashMap<String, u8>,
+    round: usize,
+) -> usize {
+    let mut default_eligible: HashSet<String> = HashSet::new();
+    let mut spec_eligible: HashSet<String> = HashSet::new();
     let mut fn_idx: HashMap<String, usize> = HashMap::new();
     for (idx, f) in program.fns.iter().enumerate() {
         fn_idx.insert(f.id.0.clone(), idx);
@@ -3037,25 +3071,41 @@ fn polyvariant_specialize(program: &mut Program, analyzer: &Analyzer) -> usize {
         if !info.definable
             || f.params.is_empty()
             || analyzer.top_units.contains(&f.id.0)
-            || f.id.0.contains("$lss")
             || analyzer.escaped_lams.iter().any(|(fid, _)| fid == &f.id.0)
-            || core_node_count(&f.body, MAX_POLY_BODY_NODES) > MAX_POLY_BODY_NODES
-            || !has_indirect_app(&f.body)
         {
             continue;
         }
-        eligible.insert(f.id.0.clone());
+        let is_clone = f.id.0.contains("$lss");
+        let has_budget = spec_budgets.get(&f.id.0).copied().unwrap_or(0) > 0;
+        let nodes = core_node_count(&f.body, MAX_SPEC_BODY_NODES);
+        if !is_clone && nodes <= MAX_POLY_BODY_NODES && has_indirect_app(&f.body) {
+            default_eligible.insert(f.id.0.clone());
+        }
+        if (!is_clone || has_budget) && nodes <= MAX_SPEC_BODY_NODES {
+            spec_eligible.insert(f.id.0.clone());
+        }
     }
-    if eligible.is_empty() {
+    if (round == 0 && default_eligible.is_empty() && spec_eligible.is_empty())
+        || (round > 0 && (spec_budgets.is_empty() || spec_eligible.is_empty()))
+    {
         return 0;
     }
 
-    let mut raw_sites: Vec<(usize, String, Vec<String>)> = Vec::new();
+    let mut raw_sites: Vec<(usize, String, Vec<String>, u8)> = Vec::new();
     for f in &program.fns {
         if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
             continue;
         }
-        collect_poly_sites(&f.id.0, &f.body, analyzer, &eligible, &mut raw_sites);
+        collect_poly_sites(
+            &f.id.0,
+            &f.body,
+            analyzer,
+            &default_eligible,
+            &spec_eligible,
+            spec_budgets,
+            round,
+            &mut raw_sites,
+        );
     }
     if raw_sites.is_empty() {
         return 0;
@@ -3065,17 +3115,25 @@ fn polyvariant_specialize(program: &mut Program, analyzer: &Analyzer) -> usize {
     let mut sig_to_clone: HashMap<(String, Vec<String>), String> = HashMap::new();
     let mut redirects: HashMap<usize, String> = HashMap::new();
     let mut clone_specs: Vec<(String, String)> = Vec::new();
+    let mut clone_budgets: HashMap<String, u8> = HashMap::new();
 
-    for (ptr, callee, sigs) in raw_sites {
+    for (ptr, callee, sigs, eff_b) in raw_sites {
+        let next_b = eff_b.saturating_sub(1);
         let key = (callee.clone(), sigs);
         let clone_name = if let Some(existing) = sig_to_clone.get(&key) {
+            if next_b > 0 {
+                let entry = clone_budgets.entry(existing.clone()).or_insert(0);
+                *entry = (*entry).max(next_b);
+            }
             existing.clone()
         } else {
-            if clone_specs.len() >= MAX_TOTAL_POLY_CLONES {
+            let total_cap = if eff_b > 0 { MAX_TOTAL_SPEC_CLONES } else { MAX_TOTAL_POLY_CLONES };
+            let per_fn_cap = if eff_b > 0 { MAX_SPEC_CLONES_PER_FN } else { MAX_POLY_CLONES_PER_FN };
+            if clone_specs.len() >= total_cap {
                 continue;
             }
             let cnt = per_fn_counts.get(&callee).copied().unwrap_or(0);
-            if cnt >= MAX_POLY_CLONES_PER_FN {
+            if cnt >= per_fn_cap {
                 continue;
             }
             let mut k = cnt;
@@ -3089,6 +3147,9 @@ fn polyvariant_specialize(program: &mut Program, analyzer: &Analyzer) -> usize {
             per_fn_counts.insert(callee.clone(), k + 1);
             sig_to_clone.insert(key, name.clone());
             clone_specs.push((callee, name.clone()));
+            if next_b > 0 {
+                clone_budgets.insert(name.clone(), next_b);
+            }
             name
         };
         redirects.insert(ptr, clone_name);
@@ -3100,6 +3161,13 @@ fn polyvariant_specialize(program: &mut Program, analyzer: &Analyzer) -> usize {
     let mut new_fns: Vec<crate::core::FnDef> = Vec::with_capacity(clone_specs.len());
     for (callee, clone_name) in clone_specs {
         let mut cloned = program.fns[fn_idx[&callee]].clone();
+        let next_b = clone_budgets.get(&clone_name).copied().unwrap_or(0);
+        if next_b > 0 {
+            spec_budgets.insert(clone_name.clone(), next_b);
+            cloned.hints.specialize = Some(next_b);
+        } else {
+            cloned.hints.specialize = None;
+        }
         cloned.id = GlobalId(clone_name.clone());
         rewrite_self_calls(&mut cloned.body, &callee, &clone_name, cloned.params.len());
         new_fns.push(cloned);

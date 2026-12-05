@@ -3811,6 +3811,9 @@ pub struct FnHints {
     /// `#[multiversion]` on a function declaration: clone-then-inline ISA
     /// specialization boundary (`crate::multiversion`).
     pub multiversion: bool,
+    /// `#[specialize]` / `#[specialize(k)]` (default 2, range 1..=4): opt-in
+    /// k-CFA polyvariant specialization depth for multi-level HOF pipelines.
+    pub specialize: Option<u8>,
     /// Bitmask of CPU ISA extensions (`crate::isa`) required to execute this
     /// function safely. Non-zero values emit LLVM `"target-features"` and
     /// forbid inlining into callers lacking those bits (SIGILL guard).
