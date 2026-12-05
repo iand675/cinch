@@ -1092,3 +1092,71 @@ fn opt_phase8_factory_1cfa_cloning() {
         }
     }
 }
+
+#[test]
+fn opt_phase9_mutual_recursive_contification() {
+    let source = r#"module Main where
+  foreign import ccall "cinch.runtime.arrayReplicate"
+    arr-fill :: forall a. Nat -> a -> Array a
+  foreign import ccall "cinch.runtime.arrayGet"
+    arr-get :: forall a. Array a -> Nat -> Option a
+  #[inline(never)]
+  cps-even :: I64 -> I64 -> (I64 -> I64) -> I64
+  #[inline(never)]
+  cps-odd :: I64 -> I64 -> (I64 -> I64) -> I64
+  cps-even n acc k =
+    if n <= 0 then k acc
+    else cps-odd (wrapping-sub-i64 n 1) (wrapping-add-i64 acc n) k
+  cps-odd n acc k =
+    if n <= 0 then k (wrapping-add-i64 acc 100)
+    else cps-even (wrapping-sub-i64 n 1) (wrapping-add-i64 acc (wrapping-mul-i64 n 2)) k
+  #[inline(never)]
+  pick-k :: I64 -> I64 -> (I64 -> I64)
+  pick-k mode offset =
+    if mode == 0 then (\res -> wrapping-add-i64 res offset)
+    else if mode == 1 then (\res -> wrapping-mul-i64 res 2)
+    else (\res -> wrapping-add-i64 res 1)
+  run-k :: I64 -> I64 -> I64 -> I64
+  run-k mode n offset = cps-even n 0 (pick-k mode offset)
+  main :: Int
+  main =
+    let dyn = case arr-get (arr-fill 1 (5 :: I64)) 0 of Some v -> v; None -> 0 in
+    let m0 = wrapping-sub-i64 dyn 5 in
+    let m1 = wrapping-sub-i64 dyn 4 in
+    let r0 = run-k m0 dyn 7 in
+    let r1 = run-k m1 (wrapping-sub-i64 dyn 1) 7 in
+    int-from-i64 (wrapping-sub-i64 (wrapping-add-i64 r0 r1) 114)
+"#;
+    let ir = build_run_and_check_ir("cid-p9-mutual-cont", source);
+    assert_no_indirect_apply("cid-p9-mutual-cont", &ir);
+    let mut saw_even_cont = false;
+    let mut saw_odd_cont = false;
+    for unit in program_units(&ir) {
+        let header = unit.lines().next().unwrap_or("");
+        if header.contains(".app\"(") || header.contains(".tapp\"(") || header.contains(".lam") {
+            continue;
+        }
+        if (header.contains("cps$2deven") || header.contains("cps-even"))
+            && (header.contains("$24cont") || header.contains("$cont"))
+        {
+            saw_even_cont = true;
+            assert!(
+                !unit.contains("@cinch_alloc") && !unit.contains("@__apply"),
+                "cid-p9-mutual-cont: cps-even$cont must run without closure alloc or @__apply:\n{unit}"
+            );
+        }
+        if (header.contains("cps$2dodd") || header.contains("cps-odd"))
+            && (header.contains("$24cont") || header.contains("$cont"))
+        {
+            saw_odd_cont = true;
+            assert!(
+                !unit.contains("@cinch_alloc") && !unit.contains("@__apply"),
+                "cid-p9-mutual-cont: cps-odd$cont must run without closure alloc or @__apply:\n{unit}"
+            );
+        }
+    }
+    assert!(
+        saw_even_cont && saw_odd_cont,
+        "cid-p9-mutual-cont: expected BOTH cps-even$cont and cps-odd$cont in IR:\n{ir}"
+    );
+}
