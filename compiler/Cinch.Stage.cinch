@@ -9,7 +9,7 @@ module Cinch.Stage where
   import Cinch.Resolve (MacroNamespaces, macro-namespaces, lookup-macro, stage-operation-available, render-cycle, source-import-closure)
   import Cinch.Report (Diagnostic, render-position)
   import Cinch.StageEval
-  import Cinch.Nominal (stage-quotation-module, stage-code-type-name, global-stage-code, stage-declaration-type-name, stage-name-type-name, stage-name-operation, stage-rename-operation)
+  import Cinch.Nominal (stage-quotation-module, stage-code-type-name, global-stage-code, stage-declaration-type-name, stage-name-type-name, stage-name-operation, stage-name-to-sym-operation, stage-rename-operation, stage-reify-type-operation, stage-parse-declarations-operation, stage-append-declarations-operation, stage-empty-declarations-operation)
   import Cinch.Type (Scheme, UType, UApp, UCon, scheme-body)
   import Algebra.Semigroup
   import Data.HashMap (HashMap, hash-map-empty, hash-map-lookup, hash-map-insert)
@@ -82,6 +82,7 @@ module Cinch.Stage where
   record CheckedStage where
     program :: CheckedProgram
     quotations :: List StageDeclarationTemplate
+    fix :: List (String, Fix)
 
   stage-work :: List Decl -> Bool
   stage-work declarations = case declarations of
@@ -128,13 +129,37 @@ module Cinch.Stage where
   quotation-declarations site quotations =
     let declaration-type = TName site stage-declaration-type-name in
     let name-type = TName site stage-name-type-name in
+    let str-type = TName site "String" in
+    let nat-type = TName site "Nat" in
+    let bool-type = TName site "Bool" in
+    let rf-type = TName site "ReifiedField" in
+    let rc-type = TName site "ReifiedCtor" in
+    let rt-type = TName site "ReifiedType" in
+    let opt-str = TApp site (TName site "Option") (type-arg-spine site [str-type]) in
+    let list-str = TApp site (TName site "List") (type-arg-spine site [str-type]) in
+    let list-rf = TApp site (TName site "List") (type-arg-spine site [rf-type]) in
+    let list-rc = TApp site (TName site "List") (type-arg-spine site [rc-type]) in
     let constructors = map (\quoted -> (declaration-constructor (quoted.home) (quoted.origin), declaration-type)) quotations in
     [DExport site "" ([ExportName site [quote-type-name], ExportName site ["quoteNat"], ExportName site ["quoteInt"], ExportName site ["quoteBool"], ExportName site ["strNat"],
-        ExportName site [stage-declaration-type-name], ExportName site [stage-name-type-name], ExportName site [stage-name-operation], ExportName site [stage-rename-operation]]
+        ExportName site ["strAppend"], ExportName site ["natStr"], ExportName site ["strLen"],
+        ExportName site ["ReifiedField"], ExportName site ["ReifiedCtor"], ExportName site ["ReifiedType"],
+        ExportName site [stage-declaration-type-name], ExportName site [stage-name-type-name], ExportName site [stage-name-operation], ExportName site [stage-name-to-sym-operation], ExportName site [stage-rename-operation],
+        ExportName site [stage-reify-type-operation], ExportName site [stage-parse-declarations-operation], ExportName site [stage-append-declarations-operation], ExportName site [stage-empty-declarations-operation]]
         <> map (\entry -> case entry of (name, ty) -> ExportName site [name]) constructors),
-     DExternal site "strNat" "stage-primitive" (Some (TFun site (TName site "String") (TName site "Nat"))) JNull,
+     DExternal site "strNat" "stage-primitive" (Some (TFun site str-type nat-type)) JNull,
+     DExternal site "strAppend" "stage-primitive" (Some (TFun site str-type (TFun site str-type str-type))) JNull,
+     DExternal site "natStr" "stage-primitive" (Some (TFun site nat-type str-type)) JNull,
+     DExternal site "strLen" "stage-primitive" (Some (TFun site str-type nat-type)) JNull,
      DExternal site stage-name-operation "stage-primitive" (Some (TFun site (TName site "Sym") name-type)) JNull,
+     DExternal site stage-name-to-sym-operation "stage-primitive" (Some (TFun site name-type (TName site "Sym"))) JNull,
      DExternal site stage-rename-operation "stage-primitive" (Some (TFun site name-type (TFun site name-type (TFun site declaration-type declaration-type)))) JNull,
+     DExternal site stage-reify-type-operation "stage-primitive" (Some (TFun site name-type rt-type)) JNull,
+     DExternal site stage-parse-declarations-operation "stage-primitive" (Some (TFun site str-type declaration-type)) JNull,
+     DExternal site stage-append-declarations-operation "stage-primitive" (Some (TFun site declaration-type (TFun site declaration-type declaration-type))) JNull,
+     DExternal site stage-empty-declarations-operation "stage-primitive" (Some declaration-type) JNull,
+     DData site "ReifiedField" [] [("ReifiedField", TFun site opt-str (TFun site str-type (TFun site nat-type rf-type)))],
+     DData site "ReifiedCtor" [] [("ReifiedCtor", TFun site str-type (TFun site nat-type (TFun site bool-type (TFun site list-rf rc-type))))],
+     DData site "ReifiedType" [] [("ReifiedType", TFun site str-type (TFun site str-type (TFun site bool-type (TFun site bool-type (TFun site list-str (TFun site list-rc rt-type))))))],
      DData site stage-name-type-name [] [],
      DData site stage-declaration-type-name [] constructors,
      DData site quote-type-name [TypeParam site "a" None False]
@@ -436,8 +461,19 @@ module Cinch.Stage where
             other -> Ok (probes <> tail))) else Ok tail
         DSig site name ty -> Ok (if needed-helper home name helpers then first : tail else tail)
         DFun site name body -> Ok (if needed-helper home name helpers then first : tail else tail)
+        DClass site name params members ->
+          Ok ((if owner then first else DClass site name params (decl-spine site (stage-class-member-list (decls-of members)))) : tail)
+        DInstance site is-imp name params cls body -> Ok (if owner then first : tail else tail)
+        DTypeInstance site fam args rhs -> Ok (if owner then first : tail else tail)
         DExport site text items -> if owner then Ok tail else Ok ((DExport site text (stage-exports runtime items)) : tail)
         other -> Ok (first : tail)
+
+  stage-class-member-list :: List Decl -> List Decl
+  stage-class-member-list members = case members of
+    [] -> []
+    first : rest -> case first of
+      DFun _ _ _ -> stage-class-member-list rest
+      other -> first : stage-class-member-list rest
 
   stage-modules :: String -> List String -> List Module -> Result (List Diagnostic) (List Module)
   stage-modules owner reachable modules = case modules of
@@ -453,7 +489,7 @@ module Cinch.Stage where
         (other, Err errors) -> Err errors
 
   evaluate-probe :: CheckedStage -> String -> Span -> Nat -> Result (List Diagnostic) (StageValue, Nat)
-  evaluate-probe checked owner site fuel = evaluate-stage-with-declarations (checked.program) (checked.quotations) site (string-concat-all [owner, ".", probe-name site]) fuel
+  evaluate-probe checked owner site fuel = evaluate-stage-with-declarations-and-fixes (checked.program) (checked.quotations) (checked.fix) site (string-concat-all [owner, ".", probe-name site]) fuel
 
   literal :: Span -> String -> StageValue -> Result (List Diagnostic) Expr
   literal site carrier value = case value of
@@ -648,13 +684,14 @@ module Cinch.Stage where
       case evaluated of
         (StageDeclarations quoted, remaining) -> case quoted.producer of
           QuotedDeclarations template -> do
-            let destination = defining-scope (quoted.home) scope
-            exp-res <- expand-template checked (quoted.home) (scope-with-template (decls-of template) destination) remaining
+            let home = if quoted.home == "" then owner else quoted.home
+            let destination = defining-scope home scope
+            exp-res <- expand-template checked home (scope-with-template (decls-of template) destination) remaining
             case exp-res of
               (expanded, after) -> do
                 fill-res <- fill-declarations destination.site fix (MacroOperands [] []) expanded after
                 case fill-res of
-                  (filled, done) -> Ok ([DGeneratedGroup site (quoted.home) (quoted.home <> "." <> quoted.origin) (decl-spine (decl-span template) filled)], done)
+                  (filled, done) -> Ok ([DGeneratedGroup site home (home <> "." <> quoted.origin) (decl-spine (decl-span template) filled)], done)
           other -> stage-error site "emit requires an authenticated declaration quotation"
         other -> stage-error site "emit requires a stage value of type Declarations"
 
@@ -927,6 +964,10 @@ module Cinch.Stage where
     DRecord site name params fields -> Ok (declaration, fuel)
     DEffect site name params operations -> Ok (declaration, fuel)
     DRefine site name params binder predicate -> Ok (declaration, fuel)
+    DInstance site is-imp name params cls body -> Ok (declaration, fuel)
+    DTypeInstance site fam args rhs -> Ok (declaration, fuel)
+    DExport site text items -> Ok (declaration, fuel)
+    DImport site path quals alias members hidden args -> Ok (declaration, fuel)
     other -> expand-error (decl-span declaration) (if generated-phase-declaration declaration then "a generator cannot emit `generate`, `stage` or `macro`" else "unsupported declaration in a quoted group")
 
   fill-declared-clauses :: MacroSite -> List (String, Fix) -> MacroOperands -> List (List Pat, Expr) -> Nat -> Result (List Diagnostic) (List (List Pat, Expr), Nat)
@@ -1107,8 +1148,9 @@ module Cinch.Stage where
     let declarations = module-decls current in
     if not (stage-work declarations) then Ok (current, [], fuel) else
       let owner = current.name in
+      let owner-fixes = indexed-module-scope-fixes owner headers [] in
       let quotations = declaration-templates headers names (program.modules) in
-      let finish = \evaluator -> case expand-declarations evaluator (MacroSite owner (indexed-module-scope-fixes owner headers []) headers names RootCall) owner declarations declarations fuel of
+      let finish = \evaluator -> case expand-declarations evaluator (MacroSite owner owner-fixes headers names RootCall) owner declarations declarations fuel of
             Err errors -> Err errors
             Ok (body, emitted, remaining) -> let site = current.span in Ok (Module site owner (decl-spine site body), emitted, remaining) in
       if not (needs-stage-check declarations) then finish None else let modules = program.modules in case stage-modules owner (source-import-closure owner modules) modules of
@@ -1116,7 +1158,7 @@ module Cinch.Stage where
         Ok modules -> let site = program.span in case resolve (Program site ((quotation-scope site quotations) : modules)) of
           (resolved, []) -> case check-and-retain resolved of
             Err errors -> Err errors
-            Ok checked -> finish (Some (CheckedStage checked quotations))
+            Ok checked -> finish (Some (CheckedStage checked quotations owner-fixes))
           (resolved, errors) -> (case staged-cycle (stage-dependency-graph owner declarations) of
             [] -> Err errors
             cycle -> Err cycle)
@@ -1168,8 +1210,22 @@ module Cinch.Stage where
   stage-operation :: List Decl -> String -> Option String
   stage-operation declarations spelling =
     if spelling == "sym-to-name" then Some stage-name-operation
+    else if spelling == "name-to-sym" then Some stage-name-to-sym-operation
     else if spelling == "Syntax.renameDeclarations" then Some stage-rename-operation
+    else if spelling == "Syntax.reifyType" then Some stage-reify-type-operation
+    else if spelling == "Syntax.parseDeclarations" then Some stage-parse-declarations-operation
+    else if spelling == "Syntax.appendDeclarations" then Some stage-append-declarations-operation
+    else if spelling == "Syntax.emptyDeclarations" then Some stage-empty-declarations-operation
     else stage-import-operation declarations spelling
+
+  stage-syntax-member-op :: String -> Option String
+  stage-syntax-member-op member =
+    if member == "renameDeclarations" then Some stage-rename-operation
+    else if member == "reifyType" then Some stage-reify-type-operation
+    else if member == "parseDeclarations" then Some stage-parse-declarations-operation
+    else if member == "appendDeclarations" then Some stage-append-declarations-operation
+    else if member == "emptyDeclarations" then Some stage-empty-declarations-operation
+    else None
 
   stage-import-operation :: List Decl -> String -> Option String
   stage-import-operation declarations spelling = case declarations of
@@ -1177,10 +1233,16 @@ module Cinch.Stage where
     (DImport at "Syntax" qualifiers alias members hidden args) : rest ->
       let prefix = case alias of Some name -> name; None -> "Syntax" in
       if spelling == prefix <> ".renameDeclarations" then Some stage-rename-operation
+      else if spelling == prefix <> ".reifyType" then Some stage-reify-type-operation
+      else if spelling == prefix <> ".parseDeclarations" then Some stage-parse-declarations-operation
+      else if spelling == prefix <> ".appendDeclarations" then Some stage-append-declarations-operation
+      else if spelling == prefix <> ".emptyDeclarations" then Some stage-empty-declarations-operation
       else case foldr (\entry found -> case entry of
-        ("renameDeclarations", alias) -> let local = case alias of Some name -> name; None -> "renameDeclarations" in
-          if spelling == local then Some stage-rename-operation else found
-        other -> found) None members of
+        (mname, malias) -> case stage-syntax-member-op mname of
+          Some op ->
+            let local = case malias of Some name -> name; None -> mname in
+            if spelling == local then Some op else found
+          None -> found) None members of
           Some operation -> Some operation
           None -> stage-import-operation rest spelling
     other : rest -> stage-import-operation rest spelling

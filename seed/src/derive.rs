@@ -1,17 +1,17 @@
-//! AST desugaring for `deriving (...)` and `#[derive(...)]` on `data` and
-//! `record` declarations.
+//! Direct O(N) flat AST desugaring for `deriving (...)`, `#[derive(...)]`,
+//! and `#[json(...)]` attributes on `data` and `record` declarations.
 //!
-//! Expanding deriving clauses directly into ordinary Cinch declarations
-//! (`data` metadata tags, `type instance Rep ...`, and `implicit instance ...`)
-//! keeps Core IR, `.cinchif` interfaces, ownership, and codegen completely
-//! uniform between hand-written and derived instances.
+//! Instead of generating `GHC.Generics`-style `M1`/`Sum`/`Prod`/`K1`/`Rep`
+//! type-level trees and O(N) phantom metadata types (which cause quadratic+
+//! compile-time dictionary resolution), each derived class expands directly
+//! into a single flat `implicit instance` whose AST size, typechecking work,
+//! and runtime cost are strictly O(N) in the number of constructors and fields.
 
 use std::collections::HashSet;
 
 use crate::ast::{
-    Alt, Attribute, ConPath, Constraint, CtorDecl, DataDecl, Decl, Equation, ExportDecl,
-    ExportItem, Import, InstDecl, Name, Oblig, Pat, RecordDecl, Term, Type, TypeBinder,
-    TypeInstanceDecl, VarPath,
+    Alt, Attribute, ConPath, Constraint, CtorDecl, DataDecl, Decl, Equation, Import, InstDecl,
+    Name, Oblig, Pat, RecordDecl, Term, Type, VarPath,
 };
 use crate::lexer::Span;
 use crate::{Error, Result};
@@ -20,6 +20,7 @@ const GENERIC_ALIAS: &str = "__CinchGeneric";
 const JSON_TYPES_ALIAS: &str = "__CinchJsonTypes";
 const JSON_GENERIC_ALIAS: &str = "__CinchJsonGeneric";
 const SHOW_ALIAS: &str = "__CinchShow";
+const STRING_ALIAS: &str = "__CinchString";
 
 fn con_path(parts: &[&str], span: Span) -> ConPath {
     ConPath {
@@ -51,8 +52,8 @@ fn term_con(parts: &[&str], span: Span) -> Term {
     Term::Con(con_path(parts, span))
 }
 
-fn term_var(quals: &[&str], name: &str, span: Span) -> Term {
-    Term::Var(var_path(quals, name, span))
+fn term_var(quals: &[&str], name: &str) -> Term {
+    Term::Var(var_path(quals, name, Span::new(0, 0)))
 }
 
 fn term_app(f: Term, args: Vec<Term>, span: Span) -> Term {
@@ -61,6 +62,41 @@ fn term_app(f: Term, args: Vec<Term>, span: Span) -> Term {
     } else {
         Term::App(Box::new(f), args, span)
     }
+}
+
+fn term_lam(params: Vec<Pat>, body: Term, span: Span) -> Term {
+    Term::Lam(params, Box::new(body), span)
+}
+
+fn term_if(cond: Term, then: Term, els: Term, span: Span) -> Term {
+    Term::If {
+        cond: Box::new(cond),
+        then: Box::new(then),
+        els: Box::new(els),
+        cond_attrs: Vec::new(),
+        then_attrs: Vec::new(),
+        else_attrs: Vec::new(),
+        span,
+    }
+}
+
+fn term_str(s: impl Into<String>, span: Span) -> Term {
+    Term::Str(s.into(), span)
+}
+
+fn term_bool(b: bool, span: Span) -> Term {
+    term_con(&[if b { "True" } else { "False" }], span)
+}
+
+fn term_nat(n: usize, span: Span) -> Term {
+    Term::Int(n.to_string(), span)
+}
+
+fn term_list(items: Vec<Term>, span: Span) -> Term {
+    items.into_iter().rev().fold(
+        term_con(&["Nil"], span),
+        |acc, item| term_app(term_con(&["Cons"], span), vec![item, acc], span),
+    )
 }
 
 fn pat_con(parts: &[&str], args: Vec<Pat>, span: Span) -> Pat {
@@ -98,6 +134,316 @@ fn mk_import(module_parts: &[&str], alias: &str, span: Span) -> Decl {
         span,
     })
 }
+
+// ---------------------------------------------------------------------------
+// `#[json(...)]` attribute options & label casing
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Casing {
+    Identity,
+    SnakeCase,
+    CamelCase,
+    KebabCase,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SumMode {
+    TaggedObject,
+    Untagged,
+    ObjectWithSingleField,
+    TwoElemArray,
+}
+
+#[derive(Debug, Clone)]
+struct JsonDeriveOptions {
+    field_label: Casing,
+    drop_prefix: String,
+    constructor_tag: Casing,
+    sum_mode: SumMode,
+    tag_field: String,
+    contents_field: String,
+    omit_nothing: bool,
+    allow_omitted_fields: bool,
+    reject_unknown: bool,
+    unwrap_unary_records: bool,
+    tag_single_constructors: bool,
+    all_nullary_to_string_tag: bool,
+}
+
+impl Default for JsonDeriveOptions {
+    fn default() -> Self {
+        Self {
+            field_label: Casing::Identity,
+            drop_prefix: String::new(),
+            constructor_tag: Casing::Identity,
+            sum_mode: SumMode::TaggedObject,
+            tag_field: "tag".to_string(),
+            contents_field: "contents".to_string(),
+            omit_nothing: false,
+            allow_omitted_fields: true,
+            reject_unknown: false,
+            unwrap_unary_records: false,
+            tag_single_constructors: false,
+            all_nullary_to_string_tag: true,
+        }
+    }
+}
+
+fn split_attr_items(raw: &str) -> Vec<String> {
+    let mut items = Vec::new();
+    let mut cur = String::new();
+    let mut in_str = false;
+    let mut esc = false;
+    for ch in raw.chars() {
+        if in_str {
+            cur.push(ch);
+            if esc {
+                esc = false;
+            } else if ch == '\\' {
+                esc = true;
+            } else if ch == '"' {
+                in_str = false;
+            }
+        } else if ch == '"' {
+            in_str = true;
+            cur.push(ch);
+        } else if ch == ',' {
+            let trimmed = cur.trim().to_string();
+            if !trimmed.is_empty() {
+                items.push(trimmed);
+            }
+            cur.clear();
+        } else {
+            cur.push(ch);
+        }
+    }
+    let trimmed = cur.trim().to_string();
+    if !trimmed.is_empty() {
+        items.push(trimmed);
+    }
+    items
+}
+
+fn unquote_attr_string(raw: &str, span: Span, key: &str) -> Result<String> {
+    let s = raw.trim();
+    if s.len() < 2 || !s.starts_with('"') || !s.ends_with('"') {
+        return Err(Error::at(
+            span,
+            format!("`#[json({key} = ...)]` expects a quoted string literal"),
+        ));
+    }
+    let inner = &s[1..s.len() - 1];
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('"') => out.push('"'),
+                Some('\\') => out.push('\\'),
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some(other) => out.push(other),
+                None => return Err(Error::at(span, "unterminated escape in `#[json(...)]` string")),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
+fn parse_attr_bool(raw: Option<&str>, span: Span, key: &str) -> Result<bool> {
+    match raw {
+        None => Ok(true),
+        Some(v) => match v.trim() {
+            "true" | "True" => Ok(true),
+            "false" | "False" => Ok(false),
+            other => Err(Error::at(
+                span,
+                format!("`#[json({key} = {other})]` expects `true` or `false`"),
+            )),
+        },
+    }
+}
+
+fn parse_casing(raw: &str, span: Span, key: &str) -> Result<Casing> {
+    let s = unquote_attr_string(raw, span, key)?;
+    match s.as_str() {
+        "identity" => Ok(Casing::Identity),
+        "snake_case" => Ok(Casing::SnakeCase),
+        "camel_case" => Ok(Casing::CamelCase),
+        "kebab_case" => Ok(Casing::KebabCase),
+        other => Err(Error::at(
+            span,
+            format!(
+                "unknown `{key}` value `{other}` in `#[json(...)]` (expected `identity`, `snake_case`, `camel_case`, or `kebab_case`)"
+            ),
+        )),
+    }
+}
+
+fn parse_json_attr(attr: &Attribute, opts: &mut JsonDeriveOptions) -> Result<()> {
+    let Some(raw) = &attr.args else {
+        return Err(Error::at(
+            attr.span,
+            "`#[json(...)]` expects a parenthesized list of options",
+        ));
+    };
+    let items = split_attr_items(raw);
+    if items.is_empty() {
+        return Err(Error::at(
+            attr.span,
+            "`#[json(...)]` requires at least one option",
+        ));
+    }
+    for item in items {
+        let (key, val) = match item.find('=') {
+            Some(idx) => (item[..idx].trim(), Some(item[idx + 1..].trim())),
+            None => (item.as_str(), None),
+        };
+        match key {
+            "field_label" => {
+                let v = val.ok_or_else(|| Error::at(attr.span, "`#[json(field_label = \"...\")]` requires a value"))?;
+                opts.field_label = parse_casing(v, attr.span, "field_label")?;
+            }
+            "drop_prefix" => {
+                let v = val.ok_or_else(|| Error::at(attr.span, "`#[json(drop_prefix = \"...\")]` requires a value"))?;
+                opts.drop_prefix = unquote_attr_string(v, attr.span, "drop_prefix")?;
+            }
+            "constructor_tag" => {
+                let v = val.ok_or_else(|| Error::at(attr.span, "`#[json(constructor_tag = \"...\")]` requires a value"))?;
+                opts.constructor_tag = parse_casing(v, attr.span, "constructor_tag")?;
+            }
+            "sum" => {
+                let v = val.ok_or_else(|| Error::at(attr.span, "`#[json(sum = \"...\")]` requires a value"))?;
+                let s = unquote_attr_string(v, attr.span, "sum")?;
+                opts.sum_mode = match s.as_str() {
+                    "tagged_object" => SumMode::TaggedObject,
+                    "untagged" => SumMode::Untagged,
+                    "object_with_single_field" => SumMode::ObjectWithSingleField,
+                    "two_elem_array" => SumMode::TwoElemArray,
+                    other => {
+                        return Err(Error::at(
+                            attr.span,
+                            format!("unknown `sum` mode `{other}` in `#[json(...)]` (expected `tagged_object`, `untagged`, `object_with_single_field`, or `two_elem_array`)"),
+                        ));
+                    }
+                };
+            }
+            "tag_field" => {
+                let v = val.ok_or_else(|| Error::at(attr.span, "`#[json(tag_field = \"...\")]` requires a value"))?;
+                opts.tag_field = unquote_attr_string(v, attr.span, "tag_field")?;
+            }
+            "contents_field" => {
+                let v = val.ok_or_else(|| Error::at(attr.span, "`#[json(contents_field = \"...\")]` requires a value"))?;
+                opts.contents_field = unquote_attr_string(v, attr.span, "contents_field")?;
+            }
+            "omit_nothing" => {
+                opts.omit_nothing = parse_attr_bool(val, attr.span, "omit_nothing")?;
+            }
+            "allow_omitted_fields" => {
+                opts.allow_omitted_fields = parse_attr_bool(val, attr.span, "allow_omitted_fields")?;
+            }
+            "reject_unknown" => {
+                opts.reject_unknown = parse_attr_bool(val, attr.span, "reject_unknown")?;
+            }
+            "unwrap_unary_records" => {
+                opts.unwrap_unary_records = parse_attr_bool(val, attr.span, "unwrap_unary_records")?;
+            }
+            "tag_single_constructors" => {
+                opts.tag_single_constructors = parse_attr_bool(val, attr.span, "tag_single_constructors")?;
+            }
+            "all_nullary_to_string_tag" => {
+                opts.all_nullary_to_string_tag = parse_attr_bool(val, attr.span, "all_nullary_to_string_tag")?;
+            }
+            other => {
+                return Err(Error::at(
+                    attr.span,
+                    format!("unknown option `{other}` in `#[json(...)]`"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn convert_separated_case(s: &str, sep: char) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len() + 4);
+    let mut prev_lower_or_digit = false;
+    let mut prev_upper = false;
+    for (i, &c) in chars.iter().enumerate() {
+        if c == '-' || c == '_' {
+            out.push(sep);
+            prev_lower_or_digit = false;
+            prev_upper = false;
+        } else if c.is_ascii_uppercase() {
+            let next_lower = chars.get(i + 1).is_some_and(|n| n.is_ascii_lowercase());
+            if prev_lower_or_digit || (prev_upper && next_lower) {
+                out.push(sep);
+            }
+            out.push(c.to_ascii_lowercase());
+            prev_lower_or_digit = false;
+            prev_upper = true;
+        } else {
+            out.push(c);
+            prev_lower_or_digit = c.is_ascii_lowercase() || c.is_ascii_digit();
+            prev_upper = false;
+        }
+    }
+    out
+}
+
+fn convert_camel_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut cap_next = false;
+    let mut first = true;
+    for c in s.chars() {
+        if c == '-' || c == '_' {
+            if !first {
+                cap_next = true;
+            }
+        } else if first {
+            out.push(c.to_ascii_lowercase());
+            first = false;
+            cap_next = false;
+        } else if cap_next {
+            out.push(c.to_ascii_uppercase());
+            cap_next = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn apply_casing(casing: Casing, s: &str) -> String {
+    match casing {
+        Casing::Identity => s.to_string(),
+        Casing::SnakeCase => convert_separated_case(s, '_'),
+        Casing::KebabCase => convert_separated_case(s, '-'),
+        Casing::CamelCase => convert_camel_case(s),
+    }
+}
+
+fn transform_field_label(opts: &JsonDeriveOptions, raw: &str) -> String {
+    let stripped = if !opts.drop_prefix.is_empty() && raw.starts_with(&opts.drop_prefix) {
+        &raw[opts.drop_prefix.len()..]
+    } else {
+        raw
+    };
+    apply_casing(opts.field_label, stripped)
+}
+
+fn transform_ctor_tag(opts: &JsonDeriveOptions, raw: &str) -> String {
+    apply_casing(opts.constructor_tag, raw)
+}
+
+// ---------------------------------------------------------------------------
+// Derive attribute parsing & datatype shape extraction
+// ---------------------------------------------------------------------------
 
 fn parse_derive_attr_classes(attr: &Attribute) -> Result<Vec<ConPath>> {
     let Some(raw) = &attr.args else {
@@ -209,134 +555,294 @@ fn collect_free_type_vars(ty: &Type, bound: &HashSet<String>, out: &mut HashSet<
     }
 }
 
-fn build_prod_type(items: &[Type], span: Span) -> Type {
-    match items {
-        [] => ty_con(&[GENERIC_ALIAS, "U1"], span),
-        [one] => one.clone(),
-        many => {
-            let mid = many.len() / 2;
-            ty_app(
-                ty_con(&[GENERIC_ALIAS, "Prod"], span),
-                vec![
-                    build_prod_type(&many[..mid], span),
-                    build_prod_type(&many[mid..], span),
-                ],
-                span,
-            )
+fn is_option_type(ty: &Type) -> bool {
+    match ty {
+        Type::App(head, _, _) => match head.as_ref() {
+            Type::Con(path, _) => path.segments.last().is_some_and(|s| s.text == "Option"),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+pub(crate) fn format_type_text(ty: &Type) -> String {
+    match ty {
+        Type::Con(path, _) => path.parts().join("."),
+        Type::Var(n, _) => n.text.clone(),
+        Type::Unit(_) => "()".to_string(),
+        Type::App(f, a, _) => {
+            let a_str = format_type_text(a);
+            let a_wrapped = matches!(a.as_ref(), Type::App(..) | Type::Fun { .. } | Type::Forall(..));
+            if a_wrapped {
+                format!("{} ({})", format_type_text(f), a_str)
+            } else {
+                format!("{} {}", format_type_text(f), a_str)
+            }
+        }
+        Type::Fun { arg, res, .. } => {
+            let arg_str = format_type_text(arg);
+            let wrapped = matches!(arg.as_ref(), Type::Fun { .. });
+            if wrapped {
+                format!("({}) -> {}", arg_str, format_type_text(res))
+            } else {
+                format!("{} -> {}", arg_str, format_type_text(res))
+            }
+        }
+        Type::Tuple(ts, _) => {
+            let parts: Vec<String> = ts.iter().map(format_type_text).collect();
+            format!("({})", parts.join(", "))
+        }
+        Type::List(ts, _) => {
+            let parts: Vec<String> = ts.iter().map(format_type_text).collect();
+            format!("[{}]", parts.join(", "))
+        }
+        _ => "_".to_string(),
+    }
+}
+
+#[derive(Debug, Clone)]
+struct FieldShape {
+    name: Option<String>,
+    ty: Type,
+    ty_text: String,
+    is_option: bool,
+}
+
+#[derive(Debug, Clone)]
+struct CtorShape {
+    name: String,
+    is_record: bool,
+    fields: Vec<FieldShape>,
+    span: Span,
+}
+
+#[derive(Debug, Clone)]
+struct TypeShape {
+    name: String,
+    params: Vec<String>,
+    is_record: bool,
+    is_newtype: bool,
+    ctors: Vec<CtorShape>,
+    span: Span,
+}
+
+impl TypeShape {
+    fn applied_type(&self, span: Span) -> Type {
+        let head = ty_con(&[&self.name], span);
+        let args: Vec<Type> = self.params.iter().map(|p| ty_var(p, span)).collect();
+        ty_app(head, args, span)
+    }
+
+    fn param_names(&self, span: Span) -> Vec<Name> {
+        self.params
+            .iter()
+            .map(|p| Name::new(p.as_str(), span))
+            .collect()
+    }
+
+    fn used_type_params(&self) -> Vec<String> {
+        let mut used = HashSet::new();
+        let empty = HashSet::new();
+        for c in &self.ctors {
+            for f in &c.fields {
+                collect_free_type_vars(&f.ty, &empty, &mut used);
+            }
+        }
+        self.params
+            .iter()
+            .filter(|p| used.contains(p.as_str()))
+            .cloned()
+            .collect()
+    }
+
+    fn all_nullary(&self) -> bool {
+        !self.ctors.is_empty() && self.ctors.iter().all(|c| c.fields.is_empty())
+    }
+}
+
+fn peel_ctor_fields(
+    ctor: &CtorDecl,
+    type_name: &str,
+    params: &[String],
+) -> Result<Vec<FieldShape>> {
+    let mut fields = Vec::new();
+    let mut cur = &ctor.ty;
+    loop {
+        match cur {
+            Type::Fun {
+                arg, mult, res, span, ..
+            } => {
+                if let Some(m) = mult {
+                    if m.text == "0" {
+                        return Err(Error::at(
+                            *span,
+                            format!(
+                                "cannot derive for constructor `{}` with erased (`0`) field",
+                                ctor.name.text
+                            ),
+                        ));
+                    }
+                }
+                fields.push(FieldShape {
+                    name: None,
+                    ty: (**arg).clone(),
+                    ty_text: format_type_text(arg),
+                    is_option: is_option_type(arg),
+                });
+                cur = res;
+            }
+            Type::DepFun(_, dom, mult, _, cod, span) => {
+                if let Some(m) = mult {
+                    if m.text == "0" {
+                        return Err(Error::at(
+                            *span,
+                            format!(
+                                "cannot derive for constructor `{}` with erased (`0`) field",
+                                ctor.name.text
+                            ),
+                        ));
+                    }
+                }
+                fields.push(FieldShape {
+                    name: None,
+                    ty: (**dom).clone(),
+                    ty_text: format_type_text(dom),
+                    is_option: is_option_type(dom),
+                });
+                cur = cod;
+            }
+            Type::Forall(_, _, span) => {
+                return Err(Error::at(
+                    *span,
+                    format!(
+                        "cannot derive for constructor `{}` with existential or higher-rank quantifier",
+                        ctor.name.text
+                    ),
+                ));
+            }
+            _ => break,
         }
     }
-}
 
-fn build_prod_term(items: &[Term], span: Span) -> Term {
-    match items {
-        [] => term_con(&[GENERIC_ALIAS, "U1"], span),
-        [one] => one.clone(),
-        many => {
-            let mid = many.len() / 2;
-            term_app(
-                term_con(&[GENERIC_ALIAS, "Prod"], span),
-                vec![
-                    build_prod_term(&many[..mid], span),
-                    build_prod_term(&many[mid..], span),
-                ],
-                span,
-            )
+    let mut head = cur;
+    let mut actual_args = Vec::new();
+    while let Type::App(f, a, _) = head {
+        actual_args.push(a.as_ref());
+        head = f;
+    }
+    actual_args.reverse();
+
+    let head_ok = matches!(head, Type::Con(p, _) if p.segments.last().is_some_and(|s| s.text == type_name));
+    if !head_ok || actual_args.len() != params.len() {
+        return Err(Error::at(
+            ctor.span,
+            format!(
+                "cannot derive for GADT constructor `{}` whose return type differs from `{}`",
+                ctor.name.text, type_name
+            ),
+        ));
+    }
+    for (actual, expected) in actual_args.iter().zip(params.iter()) {
+        if !matches!(actual, Type::Var(n, _) if n.text == *expected) {
+            return Err(Error::at(
+                ctor.span,
+                format!(
+                    "cannot derive for GADT constructor `{}` with refined type index",
+                    ctor.name.text
+                ),
+            ));
         }
     }
+
+    Ok(fields)
 }
 
-fn build_prod_pat(items: &[Pat], span: Span) -> Pat {
-    match items {
-        [] => pat_con(&[GENERIC_ALIAS, "U1"], Vec::new(), span),
-        [one] => one.clone(),
-        many => {
-            let mid = many.len() / 2;
-            pat_con(
-                &[GENERIC_ALIAS, "Prod"],
-                vec![
-                    build_prod_pat(&many[..mid], span),
-                    build_prod_pat(&many[mid..], span),
-                ],
-                span,
-            )
-        }
+fn shape_from_data(d: &DataDecl, is_newtype: bool) -> Result<TypeShape> {
+    let params: Vec<String> = d.params.iter().map(|p| p.name.text.clone()).collect();
+    let mut ctors = Vec::with_capacity(d.ctors.len());
+    for c in &d.ctors {
+        let fields = peel_ctor_fields(c, &d.name.text, &params)?;
+        ctors.push(CtorShape {
+            name: c.name.text.clone(),
+            is_record: false,
+            fields,
+            span: c.span,
+        });
     }
-}
-
-fn build_sum_type(items: &[Type], span: Span) -> Type {
-    match items {
-        [] => ty_con(&[GENERIC_ALIAS, "V1"], span),
-        [one] => one.clone(),
-        many => {
-            let mid = many.len() / 2;
-            ty_app(
-                ty_con(&[GENERIC_ALIAS, "Sum"], span),
-                vec![
-                    build_sum_type(&many[..mid], span),
-                    build_sum_type(&many[mid..], span),
-                ],
-                span,
-            )
-        }
-    }
-}
-
-fn wrap_sum_term(idx: usize, total: usize, inner: Term, span: Span) -> Term {
-    if total <= 1 {
-        return inner;
-    }
-    let mid = total / 2;
-    if idx < mid {
-        term_app(
-            term_con(&[GENERIC_ALIAS, "L1"], span),
-            vec![wrap_sum_term(idx, mid, inner, span)],
-            span,
-        )
-    } else {
-        term_app(
-            term_con(&[GENERIC_ALIAS, "R1"], span),
-            vec![wrap_sum_term(idx - mid, total - mid, inner, span)],
-            span,
-        )
-    }
-}
-
-fn wrap_sum_pat(idx: usize, total: usize, inner: Pat, span: Span) -> Pat {
-    if total <= 1 {
-        return inner;
-    }
-    let mid = total / 2;
-    if idx < mid {
-        pat_con(
-            &[GENERIC_ALIAS, "L1"],
-            vec![wrap_sum_pat(idx, mid, inner, span)],
-            span,
-        )
-    } else {
-        pat_con(
-            &[GENERIC_ALIAS, "R1"],
-            vec![wrap_sum_pat(idx - mid, total - mid, inner, span)],
-            span,
-        )
-    }
-}
-
-fn mk_unit_tag_data(tag_name: &str, span: Span) -> Decl {
-    Decl::Data(DataDecl {
-        name: Name::new(tag_name, span),
-        params: Vec::new(),
-        ctors: vec![CtorDecl {
-            attrs: Vec::new(),
-            name: Name::new(tag_name, span),
-            ty: ty_con(&[tag_name], span),
-            span,
-        }],
-        deriving: Vec::new(),
-        span,
+    Ok(TypeShape {
+        name: d.name.text.clone(),
+        params,
+        is_record: false,
+        is_newtype: is_newtype && ctors.len() == 1 && ctors[0].fields.len() == 1,
+        ctors,
+        span: d.span,
     })
 }
 
-fn mk_eq(name: &str, pats: Vec<Pat>, body: Term, span: Span) -> Equation {
+fn shape_from_record(r: &RecordDecl, is_newtype: bool) -> Result<TypeShape> {
+    let params: Vec<String> = r.params.iter().map(|p| p.name.text.clone()).collect();
+    let mut fields = Vec::with_capacity(r.fields.len());
+    for f in &r.fields {
+        if f.erased {
+            return Err(Error::at(
+                f.span,
+                format!(
+                    "cannot derive for record `{}` with erased field `{}`",
+                    r.name.text, f.name.text
+                ),
+            ));
+        }
+        fields.push(FieldShape {
+            name: Some(f.name.text.clone()),
+            ty: f.ty.clone(),
+            ty_text: format_type_text(&f.ty),
+            is_option: is_option_type(&f.ty),
+        });
+    }
+    let ctor = CtorShape {
+        name: r.name.text.clone(),
+        is_record: true,
+        fields,
+        span: r.span,
+    };
+    Ok(TypeShape {
+        name: r.name.text.clone(),
+        params,
+        is_record: true,
+        is_newtype: is_newtype && ctor.fields.len() == 1,
+        ctors: vec![ctor],
+        span: r.span,
+    })
+}
+
+fn mk_param_constraints(shape: &TypeShape, class_path: &[&str], span: Span) -> Vec<Oblig> {
+    shape
+        .used_type_params()
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| {
+            Oblig::Class(Constraint {
+                name: Name::new(format!("__d{i}"), span),
+                class: con_path(class_path, span),
+                args: vec![ty_var(&p, span)],
+                span,
+            })
+        })
+        .collect()
+}
+
+fn mk_alt(pat: Pat, body: Term, span: Span) -> Alt {
+    Alt {
+        attrs: Vec::new(),
+        pat,
+        guard: None,
+        guard_attrs: Vec::new(),
+        body,
+        span,
+    }
+}
+
+fn mk_equation(name: &str, pats: Vec<Pat>, body: Term, span: Span) -> Equation {
     Equation {
         attrs: Vec::new(),
         name: Name::new(name, span),
@@ -348,20 +854,21 @@ fn mk_eq(name: &str, pats: Vec<Pat>, body: Term, span: Span) -> Equation {
     }
 }
 
-fn mk_simple_inst(
-    inst_name: &str,
+fn mk_inst(
+    name: String,
     params: Vec<Name>,
     ctx: Vec<Oblig>,
-    target: Type,
+    class: ConPath,
+    arg: Type,
     methods: Vec<Equation>,
     span: Span,
 ) -> Decl {
     Decl::Instance(InstDecl {
         implicit: true,
-        name: Name::new(inst_name, span),
+        name: Name::new(name, span),
         params,
         ctx,
-        target,
+        target: ty_app(Type::Con(class, span), vec![arg], span),
         methods,
         method_sigs: Vec::new(),
         repr_builders: Vec::new(),
@@ -371,648 +878,1157 @@ fn mk_simple_inst(
     })
 }
 
-/// Canonical shape of a derivable datatype (`data` or `record`).
-struct DerivableShape {
-    name: String,
-    params: Vec<Name>,
-    is_record: bool,
-    is_newtype: bool,
-    ctors: Vec<DerivableCtor>,
-    span: Span,
-}
+// ---------------------------------------------------------------------------
+// Direct O(N) `Generic` deriving (flat `DatatypeInfo` — 0 tag types, 0 `Rep`)
+// ---------------------------------------------------------------------------
 
-struct DerivableCtor {
-    name: String,
-    /// `(Some(field_name), ty)` for record fields, `(None, ty)` for positional args.
-    fields: Vec<(Option<String>, Type)>,
-}
-
-fn validate_type_params(type_name: &str, params: &[TypeBinder]) -> Result<Vec<Name>> {
-    let mut out = Vec::with_capacity(params.len());
-    for p in params {
-        if let Some(ann) = &p.ann {
-            match ann {
-                Type::Con(cp, _) if cp.parts().as_slice() == ["Type"] => {}
-                _ => {
-                    return Err(Error::at(
-                        p.name.span,
-                        format!(
-                            "`deriving` on `{type_name}` only supports `Type`-kinded parameters (parameter `{}` has a non-`Type` kind)",
-                            p.name.text
-                        ),
-                    ));
-                }
-            }
-        }
-        out.push(p.name.clone());
-    }
-    Ok(out)
-}
-
-fn decompose_ctor_type(
-    type_name: &str,
-    params: &[Name],
-    ctor: &CtorDecl,
-) -> Result<Vec<(Option<String>, Type)>> {
-    let mut fields = Vec::new();
-    let mut cur = &ctor.ty;
-    loop {
-        match cur {
-            Type::Fun { arg, res, .. } => {
-                fields.push((None, (**arg).clone()));
-                cur = res;
-            }
-            Type::Forall(_, _, sp) => {
-                return Err(Error::at(
-                    *sp,
-                    format!(
-                        "`deriving (Generic)` does not support existential/quantified constructor `{}` on `{type_name}`",
-                        ctor.name.text
-                    ),
-                ));
-            }
-            Type::Using(_, _, sp) => {
-                return Err(Error::at(
-                    *sp,
-                    format!(
-                        "`deriving (Generic)` does not support constrained constructor `{}` on `{type_name}`",
-                        ctor.name.text
-                    ),
-                ));
-            }
-            Type::DepFun(_, _, _, _, _, sp) => {
-                return Err(Error::at(
-                    *sp,
-                    format!(
-                        "`deriving (Generic)` does not support dependent constructor `{}` on `{type_name}`",
-                        ctor.name.text
-                    ),
-                ));
-            }
-            result => {
-                // Verify the constructor's return type is `TypeName p1 ... pn` (non-GADT).
-                let mut spine = Vec::new();
-                let mut head = result;
-                while let Type::App(f, a, _) = head {
-                    spine.push(a.as_ref());
-                    head = f;
-                }
-                spine.reverse();
-                let ok_head = matches!(head, Type::Con(cp, _) if cp.segments.last().map(|s| s.text.as_str()) == Some(type_name));
-                let ok_args = spine.len() == params.len()
-                    && spine.iter().zip(params.iter()).all(|(arg, param)| {
-                        matches!(arg, Type::Var(v, _) if v.text == param.text)
-                    });
-                if !ok_head || !ok_args {
-                    return Err(Error::at(
-                        ctor.span,
-                        format!(
-                            "`deriving (Generic)` requires ordinary ADT constructors returning `{type_name}` applied to its parameters (GADT constructor `{}` is unsupported)",
-                            ctor.name.text
-                        ),
-                    ));
-                }
-                break;
-            }
-        }
-    }
-    Ok(fields)
-}
-
-fn shape_from_data(d: &DataDecl, is_newtype: bool) -> Result<DerivableShape> {
-    let params = validate_type_params(&d.name.text, &d.params)?;
-    let mut ctors = Vec::with_capacity(d.ctors.len());
-    for c in &d.ctors {
-        let fields = decompose_ctor_type(&d.name.text, &params, c)?;
-        ctors.push(DerivableCtor {
-            name: c.name.text.clone(),
-            fields,
-        });
-    }
-    Ok(DerivableShape {
-        name: d.name.text.clone(),
-        params,
-        is_record: false,
-        is_newtype,
-        ctors,
-        span: d.span,
-    })
-}
-
-fn shape_from_record(r: &RecordDecl, is_newtype: bool) -> Result<DerivableShape> {
-    let params = validate_type_params(&r.name.text, &r.params)?;
-    let mut fields = Vec::with_capacity(r.fields.len());
-    for f in &r.fields {
-        if f.erased {
-            return Err(Error::at(
-                f.span,
-                format!(
-                    "`deriving (Generic)` does not support `erased` record field `{}` on `{}`",
-                    f.name.text, r.name.text
-                ),
-            ));
-        }
-        fields.push((Some(f.name.text.clone()), f.ty.clone()));
-    }
-    Ok(DerivableShape {
-        name: r.name.text.clone(),
-        params,
-        is_record: true,
-        is_newtype,
-        ctors: vec![DerivableCtor {
-            name: r.name.text.clone(),
-            fields,
-        }],
-        span: r.span,
-    })
-}
-
-fn applied_target_type(shape: &DerivableShape) -> Type {
+fn derive_generic(module_name: &str, shape: &TypeShape) -> Decl {
     let sp = shape.span;
-    let base = ty_con(&[&shape.name], sp);
-    let args = shape.params.iter().map(|p| ty_var(&p.text, sp)).collect();
-    ty_app(base, args, sp)
-}
-
-fn used_type_params(shape: &DerivableShape) -> Vec<Name> {
-    let empty = HashSet::new();
-    let mut free = HashSet::new();
-    for c in &shape.ctors {
-        for (_, ty) in &c.fields {
-            collect_free_type_vars(ty, &empty, &mut free);
-        }
-    }
-    shape
-        .params
-        .iter()
-        .filter(|p| free.contains(&p.text))
-        .cloned()
-        .collect()
-}
-
-fn derive_generic(
-    module_name: &str,
-    shape: &DerivableShape,
-    extra_exports: &mut Vec<String>,
-) -> Vec<Decl> {
-    let sp = shape.span;
-    let mut decls = Vec::new();
-
-    // 1. Datatype metadata tag + Datatype instance.
-    let d_tag = format!("{}__D", shape.name);
-    extra_exports.push(d_tag.clone());
-    decls.push(mk_unit_tag_data(&d_tag, sp));
-    decls.push(mk_simple_inst(
-        &format!("Datatype_{d_tag}"),
-        Vec::new(),
-        Vec::new(),
-        ty_app(
-            ty_con(&[GENERIC_ALIAS, "Datatype"], sp),
-            vec![ty_con(&[&d_tag], sp)],
-            sp,
-        ),
-        vec![
-            mk_eq(
-                "datatype-name",
-                vec![Pat::Wild(sp)],
-                Term::Str(shape.name.clone(), sp),
-                sp,
-            ),
-            mk_eq(
-                "module-name",
-                vec![Pat::Wild(sp)],
-                Term::Str(module_name.to_string(), sp),
-                sp,
-            ),
-            mk_eq(
-                "is-newtype",
-                vec![Pat::Wild(sp)],
-                term_con(&[if shape.is_newtype { "True" } else { "False" }], sp),
-                sp,
-            ),
-        ],
+    let params_term = term_list(
+        shape.params.iter().map(|p| term_str(p, sp)).collect(),
         sp,
-    ));
-
-    // 2. Constructor + Selector metadata tags and instances, plus Rep body.
-    let mut ctor_rep_tys = Vec::with_capacity(shape.ctors.len());
-    for ctor in &shape.ctors {
-        let c_san = sanitize_ident(&ctor.name);
-        let c_tag = format!("{}__C_{c_san}", shape.name);
-        extra_exports.push(c_tag.clone());
-        decls.push(mk_unit_tag_data(&c_tag, sp));
-        decls.push(mk_simple_inst(
-            &format!("Constructor_{c_tag}"),
-            Vec::new(),
-            Vec::new(),
-            ty_app(
-                ty_con(&[GENERIC_ALIAS, "Constructor"], sp),
-                vec![ty_con(&[&c_tag], sp)],
-                sp,
-            ),
-            vec![
-                mk_eq(
-                    "con-name",
-                    vec![Pat::Wild(sp)],
-                    Term::Str(ctor.name.clone(), sp),
-                    sp,
-                ),
-                mk_eq(
-                    "con-is-record",
-                    vec![Pat::Wild(sp)],
-                    term_con(&[if shape.is_record { "True" } else { "False" }], sp),
-                    sp,
-                ),
-            ],
-            sp,
-        ));
-
-        let mut field_rep_tys = Vec::with_capacity(ctor.fields.len());
-        for (fname_opt, fty) in &ctor.fields {
-            let s_ty = match fname_opt {
-                Some(fname) => {
-                    let f_san = sanitize_ident(fname);
-                    let s_tag = format!("{}__S_{c_san}_{f_san}", shape.name);
-                    extra_exports.push(s_tag.clone());
-                    decls.push(mk_unit_tag_data(&s_tag, sp));
-                    decls.push(mk_simple_inst(
-                        &format!("Selector_{s_tag}"),
-                        Vec::new(),
-                        Vec::new(),
-                        ty_app(
-                            ty_con(&[GENERIC_ALIAS, "Selector"], sp),
-                            vec![ty_con(&[&s_tag], sp)],
-                            sp,
-                        ),
-                        vec![mk_eq(
-                            "sel-name",
-                            vec![Pat::Wild(sp)],
+    );
+    let ctors_term = term_list(
+        shape
+            .ctors
+            .iter()
+            .enumerate()
+            .map(|(cidx, c)| {
+                let fields_term = term_list(
+                    c.fields
+                        .iter()
+                        .enumerate()
+                        .map(|(fidx, f)| {
+                            let fname = match &f.name {
+                                Some(n) => term_app(
+                                    term_con(&["Some"], sp),
+                                    vec![term_str(n, sp)],
+                                    sp,
+                                ),
+                                None => term_con(&["None"], sp),
+                            };
                             term_app(
-                                term_con(&["Some"], sp),
-                                vec![Term::Str(fname.clone(), sp)],
+                                term_con(&[GENERIC_ALIAS, "FieldInfo"], sp),
+                                vec![fname, term_str(&f.ty_text, sp), term_nat(fidx, sp)],
                                 sp,
-                            ),
-                            sp,
-                        )],
-                        sp,
-                    ));
-                    ty_con(&[&s_tag], sp)
-                }
-                None => ty_con(&[GENERIC_ALIAS, "NoSelector"], sp),
-            };
-            let k1_ty = ty_app(ty_con(&[GENERIC_ALIAS, "K1"], sp), vec![fty.clone()], sp);
-            let s1_ty = ty_app(
-                ty_con(&[GENERIC_ALIAS, "M1"], sp),
-                vec![ty_con(&[GENERIC_ALIAS, "S"], sp), s_ty, k1_ty],
-                sp,
-            );
-            field_rep_tys.push(s1_ty);
-        }
-
-        let fields_prod = build_prod_type(&field_rep_tys, sp);
-        let c1_ty = ty_app(
-            ty_con(&[GENERIC_ALIAS, "M1"], sp),
-            vec![
-                ty_con(&[GENERIC_ALIAS, "C"], sp),
-                ty_con(&[&c_tag], sp),
-                fields_prod,
-            ],
-            sp,
-        );
-        ctor_rep_tys.push(c1_ty);
-    }
-
-    let sum_ty = build_sum_type(&ctor_rep_tys, sp);
-    let rep_rhs = ty_app(
-        ty_con(&[GENERIC_ALIAS, "M1"], sp),
+                            )
+                        })
+                        .collect(),
+                    sp,
+                );
+                term_app(
+                    term_con(&[GENERIC_ALIAS, "CtorInfo"], sp),
+                    vec![
+                        term_str(&c.name, sp),
+                        term_nat(cidx, sp),
+                        term_bool(c.is_record, sp),
+                        fields_term,
+                    ],
+                    sp,
+                )
+            })
+            .collect(),
+        sp,
+    );
+    let info_term = term_app(
+        term_con(&[GENERIC_ALIAS, "DatatypeInfo"], sp),
         vec![
-            ty_con(&[GENERIC_ALIAS, "D"], sp),
-            ty_con(&[&d_tag], sp),
-            sum_ty,
+            term_str(&shape.name, sp),
+            term_str(module_name, sp),
+            term_bool(shape.is_record, sp),
+            term_bool(shape.is_newtype, sp),
+            params_term,
+            ctors_term,
         ],
         sp,
     );
 
-    let target_ty = applied_target_type(shape);
+    mk_inst(
+        format!("Generic_{}", sanitize_ident(&shape.name)),
+        shape.param_names(sp),
+        Vec::new(),
+        con_path(&[GENERIC_ALIAS, "Generic"], sp),
+        shape.applied_type(sp),
+        vec![mk_equation("datatype-info", vec![Pat::Wild(sp)], info_term, sp)],
+        sp,
+    )
+}
 
-    // 3. `type instance __CinchGeneric.Rep (T a1 ... an) = ...`
-    decls.push(Decl::TypeInstance(TypeInstanceDecl {
-        family: con_path(&[GENERIC_ALIAS, "Rep"], sp),
-        lhs_args: vec![target_ty.clone()],
-        rhs: rep_rhs,
-        span: sp,
-    }));
+// ---------------------------------------------------------------------------
+// Direct O(N) `Eq` deriving
+// ---------------------------------------------------------------------------
 
-    // 4. `implicit instance Generic_T a1 ... an :: __CinchGeneric.Generic (T a1 ... an)`
-    let from_body = if shape.ctors.is_empty() {
-        Term::Case(Box::new(term_var(&[], "__x", sp)), Vec::new(), sp)
+fn derive_eq(shape: &TypeShape) -> Decl {
+    let sp = shape.span;
+    let body = if shape.ctors.is_empty() {
+        term_bool(true, sp)
     } else {
-        let total = shape.ctors.len();
-        let mut alts = Vec::with_capacity(total);
-        for (ci, ctor) in shape.ctors.iter().enumerate() {
-            let mut field_terms = Vec::with_capacity(ctor.fields.len());
-            let lhs_pat = if shape.is_record && !ctor.fields.is_empty() {
-                let mut rec_pats = Vec::with_capacity(ctor.fields.len());
-                for (fi, (fname_opt, _)) in ctor.fields.iter().enumerate() {
-                    let v = format!("__g{fi}");
-                    rec_pats.push((
-                        Name::new(fname_opt.as_deref().unwrap_or(""), sp),
-                        pat_var(&v, sp),
-                    ));
-                    field_terms.push(term_app(
-                        term_con(&[GENERIC_ALIAS, "M1"], sp),
-                        vec![term_app(
-                            term_con(&[GENERIC_ALIAS, "K1"], sp),
-                            vec![term_var(&[], &v, sp)],
-                            sp,
-                        )],
-                        sp,
-                    ));
-                }
-                Pat::Record(con_path(&[&ctor.name], sp), rec_pats, sp)
-            } else {
-                let mut ctor_pats = Vec::with_capacity(ctor.fields.len());
-                for fi in 0..ctor.fields.len() {
-                    let v = format!("__g{fi}");
-                    ctor_pats.push(pat_var(&v, sp));
-                    field_terms.push(term_app(
-                        term_con(&[GENERIC_ALIAS, "M1"], sp),
-                        vec![term_app(
-                            term_con(&[GENERIC_ALIAS, "K1"], sp),
-                            vec![term_var(&[], &v, sp)],
-                            sp,
-                        )],
-                        sp,
-                    ));
-                }
-                pat_con(&[&ctor.name], ctor_pats, sp)
-            };
-
-            let prod_term = build_prod_term(&field_terms, sp);
-            let c1_term = term_app(term_con(&[GENERIC_ALIAS, "M1"], sp), vec![prod_term], sp);
-            let sum_term = wrap_sum_term(ci, total, c1_term, sp);
-            let d1_term = term_app(term_con(&[GENERIC_ALIAS, "M1"], sp), vec![sum_term], sp);
-
-            alts.push(Alt {
-                attrs: Vec::new(),
-                pat: lhs_pat,
-                guard: None,
-                guard_attrs: Vec::new(),
-                body: d1_term,
-                span: sp,
+        let mut alts = Vec::with_capacity(shape.ctors.len() + 1);
+        for c in &shape.ctors {
+            let mut lpats = Vec::with_capacity(c.fields.len());
+            let mut rpats = Vec::with_capacity(c.fields.len());
+            let mut checks = Vec::with_capacity(c.fields.len());
+            for i in 0..c.fields.len() {
+                let ln = format!("__a{i}");
+                let rn = format!("__b{i}");
+                lpats.push(pat_var(&ln, sp));
+                rpats.push(pat_var(&rn, sp));
+                checks.push(term_app(
+                    term_var(&[], "=="),
+                    vec![term_var(&[], &ln), term_var(&[], &rn)],
+                    sp,
+                ));
+            }
+            let rhs = checks.into_iter().rev().fold(term_bool(true, sp), |acc, eq| {
+                term_if(eq, acc, term_bool(false, sp), sp)
             });
-        }
-        Term::Case(Box::new(term_var(&[], "__x", sp)), alts, sp)
-    };
-
-    let to_body = if shape.ctors.is_empty() {
-        Term::Case(
-            Box::new(term_var(&[], "__r", sp)),
-            vec![Alt {
-                attrs: Vec::new(),
-                pat: pat_con(&[GENERIC_ALIAS, "M1"], vec![pat_var("__v", sp)], sp),
-                guard: None,
-                guard_attrs: Vec::new(),
-                body: term_app(
-                    term_var(&[GENERIC_ALIAS], "absurd-v1", sp),
-                    vec![term_var(&[], "__v", sp)],
+            alts.push(mk_alt(
+                Pat::Tuple(
+                    vec![pat_con(&[&c.name], lpats, sp), pat_con(&[&c.name], rpats, sp)],
                     sp,
                 ),
-                span: sp,
-            }],
+                rhs,
+                sp,
+            ));
+        }
+        if shape.ctors.len() > 1 {
+            alts.push(mk_alt(Pat::Wild(sp), term_bool(false, sp), sp));
+        }
+        Term::Case(
+            Box::new(Term::Tuple(
+                vec![term_var(&[], "__x"), term_var(&[], "__y")],
+                sp,
+            )),
+            alts,
+            sp,
+        )
+    };
+
+    let neq_body = term_if(
+        term_app(
+            term_var(&[], "=="),
+            vec![term_var(&[], "__x"), term_var(&[], "__y")],
+            sp,
+        ),
+        term_bool(false, sp),
+        term_bool(true, sp),
+        sp,
+    );
+
+    mk_inst(
+        format!("Eq_{}", sanitize_ident(&shape.name)),
+        shape.param_names(sp),
+        mk_param_constraints(shape, &["Eq"], sp),
+        con_path(&["Eq"], sp),
+        shape.applied_type(sp),
+        vec![
+            mk_equation("==", vec![pat_var("__x", sp), pat_var("__y", sp)], body, sp),
+            mk_equation("/=", vec![pat_var("__x", sp), pat_var("__y", sp)], neq_body, sp),
+        ],
+        sp,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Direct O(N) `Show` deriving
+// ---------------------------------------------------------------------------
+
+fn derive_show(shape: &TypeShape) -> Decl {
+    let sp = shape.span;
+    let alts: Vec<Alt> = shape
+        .ctors
+        .iter()
+        .map(|c| {
+            let mut pats = Vec::with_capacity(c.fields.len());
+            for i in 0..c.fields.len() {
+                pats.push(pat_var(&format!("__g{i}"), sp));
+            }
+            let rhs = if c.fields.is_empty() {
+                if c.is_record {
+                    term_str(format!("{} {{}}", c.name), sp)
+                } else {
+                    term_str(&c.name, sp)
+                }
+            } else if c.is_record {
+                let mut parts = Vec::with_capacity(c.fields.len() * 2 + 2);
+                parts.push(term_str(format!("{} {{ ", c.name), sp));
+                for (i, f) in c.fields.iter().enumerate() {
+                    let fname = f.name.as_deref().unwrap_or("_");
+                    if i > 0 {
+                        parts.push(term_str(format!(", {fname} = "), sp));
+                    } else {
+                        parts.push(term_str(format!("{fname} = "), sp));
+                    }
+                    parts.push(term_app(
+                        term_var(&[SHOW_ALIAS], "show"),
+                        vec![term_var(&[], &format!("__g{i}"))],
+                        sp,
+                    ));
+                }
+                parts.push(term_str(" }", sp));
+                term_app(
+                    term_var(&[STRING_ALIAS], "string-concat-all"),
+                    vec![term_list(parts, sp)],
+                    sp,
+                )
+            } else {
+                let mut parts = Vec::with_capacity(c.fields.len() * 2 + 2);
+                parts.push(term_str(format!("({}", c.name), sp));
+                for i in 0..c.fields.len() {
+                    parts.push(term_str(" ", sp));
+                    parts.push(term_app(
+                        term_var(&[SHOW_ALIAS], "show"),
+                        vec![term_var(&[], &format!("__g{i}"))],
+                        sp,
+                    ));
+                }
+                parts.push(term_str(")", sp));
+                term_app(
+                    term_var(&[STRING_ALIAS], "string-concat-all"),
+                    vec![term_list(parts, sp)],
+                    sp,
+                )
+            };
+            mk_alt(pat_con(&[&c.name], pats, sp), rhs, sp)
+        })
+        .collect();
+
+    mk_inst(
+        format!("Show_{}", sanitize_ident(&shape.name)),
+        shape.param_names(sp),
+        mk_param_constraints(shape, &[SHOW_ALIAS, "Show"], sp),
+        con_path(&[SHOW_ALIAS, "Show"], sp),
+        shape.applied_type(sp),
+        vec![mk_equation(
+            "show",
+            vec![pat_var("__x", sp)],
+            Term::Case(Box::new(term_var(&[], "__x")), alts, sp),
+            sp,
+        )],
+        sp,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Direct O(N) `ToJSON` deriving (both `to-json` AND streaming `to-encoding`)
+// ---------------------------------------------------------------------------
+
+fn json_val_array(elems: Vec<Term>, sp: Span) -> Term {
+    let arr = elems.into_iter().rev().fold(
+        term_con(&[JSON_TYPES_ALIAS, "ArrNil"], sp),
+        |acc, el| {
+            term_app(
+                term_con(&[JSON_TYPES_ALIAS, "ArrCons"], sp),
+                vec![el, acc],
+                sp,
+            )
+        },
+    );
+    term_app(term_con(&[JSON_TYPES_ALIAS, "VArray"], sp), vec![arr], sp)
+}
+
+fn json_enc_array(encs: Vec<Term>, sp: Span) -> Term {
+    if encs.is_empty() {
+        term_var(&[JSON_TYPES_ALIAS], "empty-array-encoding")
+    } else {
+        term_app(
+            term_var(&[JSON_GENERIC_ALIAS], "json-array-encoding"),
+            vec![term_list(encs, sp)],
+            sp,
+        )
+    }
+}
+
+fn record_pairs_term(fields: &[FieldShape], opts: &JsonDeriveOptions, sp: Span) -> Term {
+    fields
+        .iter()
+        .enumerate()
+        .rev()
+        .fold(term_con(&["Nil"], sp), |acc, (i, f)| {
+            let label = transform_field_label(opts, f.name.as_deref().unwrap_or("_"));
+            let var = term_var(&[], &format!("__g{i}"));
+            if opts.omit_nothing && f.is_option {
+                term_app(
+                    term_var(&[JSON_GENERIC_ALIAS], "json-opt-pair-cons"),
+                    vec![term_str(label, sp), var, acc],
+                    sp,
+                )
+            } else {
+                let pair = term_app(
+                    term_con(&[JSON_TYPES_ALIAS, "Pair"], sp),
+                    vec![
+                        term_str(label, sp),
+                        term_app(term_var(&[JSON_TYPES_ALIAS], "to-json"), vec![var], sp),
+                    ],
+                    sp,
+                );
+                term_app(term_con(&["Cons"], sp), vec![pair, acc], sp)
+            }
+        })
+}
+
+fn record_series_term(fields: &[FieldShape], opts: &JsonDeriveOptions, sp: Span) -> Term {
+    fields.iter().enumerate().rev().fold(
+        term_con(&[JSON_TYPES_ALIAS, "SeriesNil"], sp),
+        |acc, (i, f)| {
+            let label = transform_field_label(opts, f.name.as_deref().unwrap_or("_"));
+            let var = term_var(&[], &format!("__g{i}"));
+            if opts.omit_nothing && f.is_option {
+                term_app(
+                    term_var(&[JSON_GENERIC_ALIAS], "json-opt-series-cons"),
+                    vec![term_str(label, sp), var, acc],
+                    sp,
+                )
+            } else {
+                term_app(
+                    term_var(&[JSON_GENERIC_ALIAS], "json-series-cons"),
+                    vec![term_str(label, sp), var, acc],
+                    sp,
+                )
+            }
+        },
+    )
+}
+
+fn ctor_payload_to_json(c: &CtorShape, opts: &JsonDeriveOptions, sp: Span) -> Term {
+    if c.is_record {
+        term_app(
+            term_var(&[JSON_TYPES_ALIAS], "object"),
+            vec![record_pairs_term(&c.fields, opts, sp)],
+            sp,
+        )
+    } else if c.fields.is_empty() {
+        json_val_array(Vec::new(), sp)
+    } else if c.fields.len() == 1 {
+        term_app(
+            term_var(&[JSON_TYPES_ALIAS], "to-json"),
+            vec![term_var(&[], "__g0")],
             sp,
         )
     } else {
-        let total = shape.ctors.len();
-        let mut alts = Vec::with_capacity(total);
-        for (ci, ctor) in shape.ctors.iter().enumerate() {
-            let mut field_pats = Vec::with_capacity(ctor.fields.len());
-            for fi in 0..ctor.fields.len() {
-                let v = format!("__g{fi}");
-                field_pats.push(pat_con(
-                    &[GENERIC_ALIAS, "M1"],
-                    vec![pat_con(&[GENERIC_ALIAS, "K1"], vec![pat_var(&v, sp)], sp)],
+        let elems: Vec<Term> = (0..c.fields.len())
+            .map(|i| {
+                term_app(
+                    term_var(&[JSON_TYPES_ALIAS], "to-json"),
+                    vec![term_var(&[], &format!("__g{i}"))],
                     sp,
-                ));
-            }
-            let prod_pat = build_prod_pat(&field_pats, sp);
-            let c1_pat = pat_con(&[GENERIC_ALIAS, "M1"], vec![prod_pat], sp);
-            let sum_pat = wrap_sum_pat(ci, total, c1_pat, sp);
-            let d1_pat = pat_con(&[GENERIC_ALIAS, "M1"], vec![sum_pat], sp);
+                )
+            })
+            .collect();
+        json_val_array(elems, sp)
+    }
+}
 
-            let rhs_term = if shape.is_record && !ctor.fields.is_empty() {
-                let rec_fields = ctor
-                    .fields
+fn ctor_payload_to_encoding(c: &CtorShape, opts: &JsonDeriveOptions, sp: Span) -> Term {
+    if c.is_record {
+        if c.fields.is_empty() {
+            term_var(&[JSON_TYPES_ALIAS], "empty-object-encoding")
+        } else {
+            term_app(
+                term_var(&[JSON_TYPES_ALIAS], "pairs"),
+                vec![record_series_term(&c.fields, opts, sp)],
+                sp,
+            )
+        }
+    } else if c.fields.is_empty() {
+        term_var(&[JSON_TYPES_ALIAS], "empty-array-encoding")
+    } else if c.fields.len() == 1 {
+        term_app(
+            term_var(&[JSON_TYPES_ALIAS], "to-encoding"),
+            vec![term_var(&[], "__g0")],
+            sp,
+        )
+    } else {
+        let encs: Vec<Term> = (0..c.fields.len())
+            .map(|i| {
+                term_app(
+                    term_var(&[JSON_TYPES_ALIAS], "to-encoding"),
+                    vec![term_var(&[], &format!("__g{i}"))],
+                    sp,
+                )
+            })
+            .collect();
+        json_enc_array(encs, sp)
+    }
+}
+
+fn ctor_sum_to_json(c: &CtorShape, opts: &JsonDeriveOptions, sp: Span) -> Term {
+    let tag = transform_ctor_tag(opts, &c.name);
+    match opts.sum_mode {
+        SumMode::TaggedObject => {
+            let tag_pair = term_app(
+                term_con(&[JSON_TYPES_ALIAS, "Pair"], sp),
+                vec![
+                    term_str(&opts.tag_field, sp),
+                    term_app(
+                        term_con(&[JSON_TYPES_ALIAS, "VString"], sp),
+                        vec![term_str(&tag, sp)],
+                        sp,
+                    ),
+                ],
+                sp,
+            );
+            let pairs = if c.is_record {
+                term_app(
+                    term_con(&["Cons"], sp),
+                    vec![tag_pair, record_pairs_term(&c.fields, opts, sp)],
+                    sp,
+                )
+            } else if c.fields.is_empty() {
+                term_list(vec![tag_pair], sp)
+            } else {
+                let contents_pair = term_app(
+                    term_con(&[JSON_TYPES_ALIAS, "Pair"], sp),
+                    vec![
+                        term_str(&opts.contents_field, sp),
+                        ctor_payload_to_json(c, opts, sp),
+                    ],
+                    sp,
+                );
+                term_list(vec![tag_pair, contents_pair], sp)
+            };
+            term_app(term_var(&[JSON_TYPES_ALIAS], "object"), vec![pairs], sp)
+        }
+        SumMode::Untagged => ctor_payload_to_json(c, opts, sp),
+        SumMode::ObjectWithSingleField => {
+            let pair = term_app(
+                term_con(&[JSON_TYPES_ALIAS, "Pair"], sp),
+                vec![term_str(&tag, sp), ctor_payload_to_json(c, opts, sp)],
+                sp,
+            );
+            term_app(
+                term_var(&[JSON_TYPES_ALIAS], "object"),
+                vec![term_list(vec![pair], sp)],
+                sp,
+            )
+        }
+        SumMode::TwoElemArray => json_val_array(
+            vec![
+                term_app(
+                    term_con(&[JSON_TYPES_ALIAS, "VString"], sp),
+                    vec![term_str(&tag, sp)],
+                    sp,
+                ),
+                ctor_payload_to_json(c, opts, sp),
+            ],
+            sp,
+        ),
+    }
+}
+
+fn ctor_sum_to_encoding(c: &CtorShape, opts: &JsonDeriveOptions, sp: Span) -> Term {
+    let tag = transform_ctor_tag(opts, &c.name);
+    let tag_enc = term_app(
+        term_var(&[JSON_TYPES_ALIAS], "string-encoding"),
+        vec![term_str(&tag, sp)],
+        sp,
+    );
+    match opts.sum_mode {
+        SumMode::TaggedObject => {
+            let series = if c.is_record {
+                term_app(
+                    term_con(&[JSON_TYPES_ALIAS, "SeriesCons"], sp),
+                    vec![
+                        term_str(&opts.tag_field, sp),
+                        tag_enc,
+                        record_series_term(&c.fields, opts, sp),
+                    ],
+                    sp,
+                )
+            } else if c.fields.is_empty() {
+                term_app(
+                    term_con(&[JSON_TYPES_ALIAS, "SeriesCons"], sp),
+                    vec![
+                        term_str(&opts.tag_field, sp),
+                        tag_enc,
+                        term_con(&[JSON_TYPES_ALIAS, "SeriesNil"], sp),
+                    ],
+                    sp,
+                )
+            } else {
+                let tail = term_app(
+                    term_con(&[JSON_TYPES_ALIAS, "SeriesCons"], sp),
+                    vec![
+                        term_str(&opts.contents_field, sp),
+                        ctor_payload_to_encoding(c, opts, sp),
+                        term_con(&[JSON_TYPES_ALIAS, "SeriesNil"], sp),
+                    ],
+                    sp,
+                );
+                term_app(
+                    term_con(&[JSON_TYPES_ALIAS, "SeriesCons"], sp),
+                    vec![term_str(&opts.tag_field, sp), tag_enc, tail],
+                    sp,
+                )
+            };
+            term_app(term_var(&[JSON_TYPES_ALIAS], "pairs"), vec![series], sp)
+        }
+        SumMode::Untagged => ctor_payload_to_encoding(c, opts, sp),
+        SumMode::ObjectWithSingleField => {
+            let series = term_app(
+                term_con(&[JSON_TYPES_ALIAS, "SeriesCons"], sp),
+                vec![
+                    term_str(&tag, sp),
+                    ctor_payload_to_encoding(c, opts, sp),
+                    term_con(&[JSON_TYPES_ALIAS, "SeriesNil"], sp),
+                ],
+                sp,
+            );
+            term_app(term_var(&[JSON_TYPES_ALIAS], "pairs"), vec![series], sp)
+        }
+        SumMode::TwoElemArray => json_enc_array(
+            vec![tag_enc, ctor_payload_to_encoding(c, opts, sp)],
+            sp,
+        ),
+    }
+}
+
+fn is_unwrapped_single(shape: &TypeShape, opts: &JsonDeriveOptions) -> bool {
+    shape.is_newtype
+        || (shape.is_record
+            && shape.ctors.len() == 1
+            && shape.ctors[0].fields.len() == 1
+            && opts.unwrap_unary_records)
+}
+
+fn use_sum_encoding(shape: &TypeShape, opts: &JsonDeriveOptions) -> bool {
+    shape.ctors.len() > 1 || (shape.ctors.len() == 1 && opts.tag_single_constructors)
+}
+
+fn use_all_nullary_string_tag(shape: &TypeShape, opts: &JsonDeriveOptions) -> bool {
+    !shape.is_record && shape.all_nullary() && opts.all_nullary_to_string_tag
+}
+
+fn derive_to_json(shape: &TypeShape, opts: &JsonDeriveOptions) -> Decl {
+    let sp = shape.span;
+    let unwrap = is_unwrapped_single(shape, opts);
+    let as_string_tag = use_all_nullary_string_tag(shape, opts);
+    let as_sum = !unwrap && use_sum_encoding(shape, opts);
+
+    let mut json_alts = Vec::with_capacity(shape.ctors.len());
+    let mut enc_alts = Vec::with_capacity(shape.ctors.len());
+    for c in &shape.ctors {
+        let pats: Vec<Pat> = (0..c.fields.len())
+            .map(|i| pat_var(&format!("__g{i}"), sp))
+            .collect();
+        let (jbody, ebody) = if unwrap {
+            (
+                term_app(
+                    term_var(&[JSON_TYPES_ALIAS], "to-json"),
+                    vec![term_var(&[], "__g0")],
+                    sp,
+                ),
+                term_app(
+                    term_var(&[JSON_TYPES_ALIAS], "to-encoding"),
+                    vec![term_var(&[], "__g0")],
+                    sp,
+                ),
+            )
+        } else if as_string_tag {
+            let tag = transform_ctor_tag(opts, &c.name);
+            (
+                term_app(
+                    term_con(&[JSON_TYPES_ALIAS, "VString"], sp),
+                    vec![term_str(&tag, sp)],
+                    sp,
+                ),
+                term_app(
+                    term_var(&[JSON_TYPES_ALIAS], "string-encoding"),
+                    vec![term_str(&tag, sp)],
+                    sp,
+                ),
+            )
+        } else if as_sum {
+            (
+                ctor_sum_to_json(c, opts, sp),
+                ctor_sum_to_encoding(c, opts, sp),
+            )
+        } else {
+            (
+                ctor_payload_to_json(c, opts, sp),
+                ctor_payload_to_encoding(c, opts, sp),
+            )
+        };
+        json_alts.push(mk_alt(pat_con(&[&c.name], pats.clone(), sp), jbody, sp));
+        enc_alts.push(mk_alt(pat_con(&[&c.name], pats, sp), ebody, sp));
+    }
+
+    let to_json_body = Term::Case(Box::new(term_var(&[], "__x")), json_alts, sp);
+    let to_enc_body = Term::Case(Box::new(term_var(&[], "__x")), enc_alts, sp);
+
+    mk_inst(
+        format!("ToJSON_{}", sanitize_ident(&shape.name)),
+        shape.param_names(sp),
+        mk_param_constraints(shape, &[JSON_TYPES_ALIAS, "ToJSON"], sp),
+        con_path(&[JSON_TYPES_ALIAS, "ToJSON"], sp),
+        shape.applied_type(sp),
+        vec![
+            mk_equation("to-json", vec![pat_var("__x", sp)], to_json_body, sp),
+            mk_equation("to-encoding", vec![pat_var("__x", sp)], to_enc_body, sp),
+        ],
+        sp,
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Direct O(N) `FromJSON` deriving
+// ---------------------------------------------------------------------------
+
+fn parser_pure(t: Term, sp: Span) -> Term {
+    term_app(term_var(&[JSON_TYPES_ALIAS], "parser-pure"), vec![t], sp)
+}
+
+fn parser_bind(p: Term, pat: Pat, k: Term, sp: Span) -> Term {
+    term_app(
+        term_var(&[JSON_TYPES_ALIAS], "parser-bind"),
+        vec![p, term_lam(vec![pat], k, sp)],
+        sp,
+    )
+}
+
+fn parser_fail(msg: Term, sp: Span) -> Term {
+    term_app(term_var(&[JSON_TYPES_ALIAS], "parser-fail"), vec![msg], sp)
+}
+
+fn parser_step_in_path(p: Term, pat: Pat, cont: Term, sp: Span) -> Term {
+    let run = term_app(
+        term_var(&[JSON_TYPES_ALIAS], "run-parser"),
+        vec![p, term_var(&[], "__path")],
+        sp,
+    );
+    Term::Case(
+        Box::new(run),
+        vec![
+            mk_alt(
+                pat_con(&["Err"], vec![pat_var("__e", sp)], sp),
+                term_app(term_con(&["Err"], sp), vec![term_var(&[], "__e")], sp),
+                sp,
+            ),
+            mk_alt(pat_con(&["Ok"], vec![pat], sp), cont, sp),
+        ],
+        sp,
+    )
+}
+
+fn parse_record_fields_from_obj(
+    c: &CtorShape,
+    opts: &JsonDeriveOptions,
+    extra_allowed_key: Option<&str>,
+    obj_var: &str,
+    sp: Span,
+) -> Term {
+    let ctor_args: Vec<Term> = (0..c.fields.len())
+        .map(|i| term_var(&[], &format!("__g{i}")))
+        .collect();
+    let result = term_app(
+        term_con(&["Ok"], sp),
+        vec![term_app(term_con(&[&c.name], sp), ctor_args, sp)],
+        sp,
+    );
+
+    let parsed = c.fields.iter().enumerate().rev().fold(result, |acc, (i, f)| {
+        let label = transform_field_label(opts, f.name.as_deref().unwrap_or("_"));
+        let helper = if (opts.omit_nothing || opts.allow_omitted_fields) && f.is_option {
+            "explicit-parse-field-maybe"
+        } else {
+            "explicit-parse-field"
+        };
+        let field_parser = term_app(
+            term_var(&[JSON_TYPES_ALIAS], helper),
+            vec![
+                term_var(&[JSON_TYPES_ALIAS], "parse-json"),
+                term_var(&[], obj_var),
+                term_str(label, sp),
+            ],
+            sp,
+        );
+        parser_step_in_path(field_parser, pat_var(&format!("__g{i}"), sp), acc, sp)
+    });
+
+    let body = if opts.reject_unknown {
+        let mut allowed: Vec<Term> = Vec::with_capacity(c.fields.len() + 1);
+        if let Some(tag_key) = extra_allowed_key {
+            allowed.push(term_str(tag_key, sp));
+        }
+        for f in &c.fields {
+            allowed.push(term_str(
+                transform_field_label(opts, f.name.as_deref().unwrap_or("_")),
+                sp,
+            ));
+        }
+        let check = term_app(
+            term_var(&[JSON_GENERIC_ALIAS], "json-check-unknown-keys"),
+            vec![term_list(allowed, sp), term_var(&[], obj_var)],
+            sp,
+        );
+        parser_step_in_path(check, Pat::Wild(sp), parsed, sp)
+    } else {
+        parsed
+    };
+
+    term_app(
+        term_con(&[JSON_TYPES_ALIAS, "MkParser"], sp),
+        vec![term_lam(vec![pat_var("__path", sp)], body, sp)],
+        sp,
+    )
+}
+
+fn parse_ctor_payload_from_val(
+    c: &CtorShape,
+    opts: &JsonDeriveOptions,
+    val_term: Term,
+    sp: Span,
+) -> Term {
+    if c.is_record {
+        term_app(
+            term_var(&[JSON_TYPES_ALIAS], "with-object"),
+            vec![
+                term_str(&c.name, sp),
+                term_lam(
+                    vec![pat_var("__obj", sp)],
+                    parse_record_fields_from_obj(c, opts, None, "__obj", sp),
+                    sp,
+                ),
+                val_term,
+            ],
+            sp,
+        )
+    } else if c.fields.is_empty() {
+        term_app(
+            term_var(&[JSON_TYPES_ALIAS], "with-array"),
+            vec![
+                term_str(&c.name, sp),
+                term_lam(
+                    vec![pat_var("__arr", sp)],
+                    term_app(
+                        term_var(&[JSON_GENERIC_ALIAS], "json-expect-empty-array"),
+                        vec![term_con(&[&c.name], sp), term_var(&[], "__arr")],
+                        sp,
+                    ),
+                    sp,
+                ),
+                val_term,
+            ],
+            sp,
+        )
+    } else if c.fields.len() == 1 {
+        parser_bind(
+            term_app(
+                term_var(&[JSON_TYPES_ALIAS], "parse-json"),
+                vec![val_term],
+                sp,
+            ),
+            pat_var("__g0", sp),
+            parser_pure(
+                term_app(term_con(&[&c.name], sp), vec![term_var(&[], "__g0")], sp),
+                sp,
+            ),
+            sp,
+        )
+    } else {
+        let ctor_args: Vec<Term> = (0..c.fields.len())
+            .map(|i| term_var(&[], &format!("__g{i}")))
+            .collect();
+        let bind_body = (0..c.fields.len()).rev().fold(
+            term_app(
+                term_con(&["Ok"], sp),
+                vec![term_app(term_con(&[&c.name], sp), ctor_args, sp)],
+                sp,
+            ),
+            |acc, i| {
+                let p = term_app(
+                    term_var(&[JSON_TYPES_ALIAS], "parse-json"),
+                    vec![term_var(&[], &format!("__v{i}"))],
+                    sp,
+                );
+                parser_step_in_path(p, pat_var(&format!("__g{i}"), sp), acc, sp)
+            },
+        );
+        let arr_pat = (0..c.fields.len()).rev().fold(
+            pat_con(&[JSON_TYPES_ALIAS, "ArrNil"], Vec::new(), sp),
+            |acc, i| {
+                pat_con(
+                    &[JSON_TYPES_ALIAS, "ArrCons"],
+                    vec![pat_var(&format!("__v{i}"), sp), acc],
+                    sp,
+                )
+            },
+        );
+        let arr_case = Term::Case(
+            Box::new(term_var(&[], "__arr")),
+            vec![
+                mk_alt(arr_pat, bind_body, sp),
+                mk_alt(
+                    Pat::Wild(sp),
+                    term_app(
+                        term_var(&[JSON_TYPES_ALIAS], "run-parser"),
+                        vec![
+                            parser_fail(
+                                term_str(
+                                    format!("expected JSON array of length {} for {}", c.fields.len(), c.name),
+                                    sp,
+                                ),
+                                sp,
+                            ),
+                            term_var(&[], "__path"),
+                        ],
+                        sp,
+                    ),
+                    sp,
+                ),
+            ],
+            sp,
+        );
+        let arr_parser = term_app(
+            term_con(&[JSON_TYPES_ALIAS, "MkParser"], sp),
+            vec![term_lam(vec![pat_var("__path", sp)], arr_case, sp)],
+            sp,
+        );
+        term_app(
+            term_var(&[JSON_TYPES_ALIAS], "with-array"),
+            vec![
+                term_str(&c.name, sp),
+                term_lam(vec![pat_var("__arr", sp)], arr_parser, sp),
+                val_term,
+            ],
+            sp,
+        )
+    }
+}
+
+fn tag_dispatch_chain(
+    tag_var: &str,
+    type_name: &str,
+    branches: Vec<(String, Term)>,
+    sp: Span,
+) -> Term {
+    let fallback = parser_fail(
+        term_app(
+            term_var(&[STRING_ALIAS], "string-concat"),
+            vec![
+                term_str(format!("unknown constructor tag for {type_name}: "), sp),
+                term_var(&[], tag_var),
+            ],
+            sp,
+        ),
+        sp,
+    );
+    branches.into_iter().rev().fold(fallback, |els, (tag, then)| {
+        let cond = term_app(
+            term_var(&[JSON_GENERIC_ALIAS], "json-str-eq"),
+            vec![term_var(&[], tag_var), term_str(tag, sp)],
+            sp,
+        );
+        term_if(cond, then, els, sp)
+    })
+}
+
+fn derive_from_json(shape: &TypeShape, opts: &JsonDeriveOptions) -> Decl {
+    let sp = shape.span;
+    let unwrap = is_unwrapped_single(shape, opts);
+    let as_string_tag = use_all_nullary_string_tag(shape, opts);
+    let as_sum = !unwrap && use_sum_encoding(shape, opts);
+
+    let body = if shape.ctors.is_empty() {
+        parser_fail(
+            term_str(format!("cannot parse empty type {}", shape.name), sp),
+            sp,
+        )
+    } else if unwrap {
+        let c = &shape.ctors[0];
+        parser_bind(
+            term_app(
+                term_var(&[JSON_TYPES_ALIAS], "parse-json"),
+                vec![term_var(&[], "__v")],
+                sp,
+            ),
+            pat_var("__g0", sp),
+            parser_pure(
+                term_app(term_con(&[&c.name], sp), vec![term_var(&[], "__g0")], sp),
+                sp,
+            ),
+            sp,
+        )
+    } else if as_string_tag {
+        let branches: Vec<(String, Term)> = shape
+            .ctors
+            .iter()
+            .map(|c| {
+                (
+                    transform_ctor_tag(opts, &c.name),
+                    parser_pure(term_con(&[&c.name], sp), sp),
+                )
+            })
+            .collect();
+        let dispatch = tag_dispatch_chain("__tag", &shape.name, branches, sp);
+        term_app(
+            term_var(&[JSON_TYPES_ALIAS], "with-text"),
+            vec![
+                term_str(&shape.name, sp),
+                term_lam(vec![pat_var("__tag", sp)], dispatch, sp),
+                term_var(&[], "__v"),
+            ],
+            sp,
+        )
+    } else if !as_sum {
+        parse_ctor_payload_from_val(&shape.ctors[0], opts, term_var(&[], "__v"), sp)
+    } else {
+        match opts.sum_mode {
+            SumMode::TaggedObject => {
+                let branches: Vec<(String, Term)> = shape
+                    .ctors
                     .iter()
-                    .enumerate()
-                    .map(|(fi, (fname_opt, _))| {
+                    .map(|c| {
+                        let tag = transform_ctor_tag(opts, &c.name);
+                        let arm = if c.is_record {
+                            parse_record_fields_from_obj(
+                                c,
+                                opts,
+                                Some(&opts.tag_field),
+                                "__obj",
+                                sp,
+                            )
+                        } else if c.fields.is_empty() {
+                            let ok = parser_pure(term_con(&[&c.name], sp), sp);
+                            if opts.reject_unknown {
+                                let check = term_app(
+                                    term_var(&[JSON_GENERIC_ALIAS], "json-check-unknown-keys"),
+                                    vec![
+                                        term_list(vec![term_str(&opts.tag_field, sp)], sp),
+                                        term_var(&[], "__obj"),
+                                    ],
+                                    sp,
+                                );
+                                parser_bind(check, Pat::Wild(sp), ok, sp)
+                            } else {
+                                ok
+                            }
+                        } else {
+                            let contents_parser = term_app(
+                                term_var(&[JSON_TYPES_ALIAS], "explicit-parse-field"),
+                                vec![
+                                    term_var(&[JSON_TYPES_ALIAS], "parser-pure"),
+                                    term_var(&[], "__obj"),
+                                    term_str(&opts.contents_field, sp),
+                                ],
+                                sp,
+                            );
+                            let parsed = parser_bind(
+                                contents_parser,
+                                pat_var("__cv", sp),
+                                parse_ctor_payload_from_val(c, opts, term_var(&[], "__cv"), sp),
+                                sp,
+                            );
+                            if opts.reject_unknown {
+                                let check = term_app(
+                                    term_var(&[JSON_GENERIC_ALIAS], "json-check-unknown-keys"),
+                                    vec![
+                                        term_list(
+                                            vec![
+                                                term_str(&opts.tag_field, sp),
+                                                term_str(&opts.contents_field, sp),
+                                            ],
+                                            sp,
+                                        ),
+                                        term_var(&[], "__obj"),
+                                    ],
+                                    sp,
+                                );
+                                parser_bind(check, Pat::Wild(sp), parsed, sp)
+                            } else {
+                                parsed
+                            }
+                        };
+                        (tag, arm)
+                    })
+                    .collect();
+                let dispatch = tag_dispatch_chain("__tag", &shape.name, branches, sp);
+                let tag_parse = term_app(
+                    term_var(&[JSON_TYPES_ALIAS], "explicit-parse-field"),
+                    vec![
+                        term_var(&[JSON_TYPES_ALIAS], "parse-json"),
+                        term_var(&[], "__obj"),
+                        term_str(&opts.tag_field, sp),
+                    ],
+                    sp,
+                );
+                let inner = parser_bind(tag_parse, pat_var("__tag", sp), dispatch, sp);
+                term_app(
+                    term_var(&[JSON_TYPES_ALIAS], "with-object"),
+                    vec![
+                        term_str(&shape.name, sp),
+                        term_lam(vec![pat_var("__obj", sp)], inner, sp),
+                        term_var(&[], "__v"),
+                    ],
+                    sp,
+                )
+            }
+            SumMode::Untagged => {
+                let mut parsers = shape
+                    .ctors
+                    .iter()
+                    .map(|c| parse_ctor_payload_from_val(c, opts, term_var(&[], "__v"), sp))
+                    .collect::<Vec<_>>();
+                let last = parsers.pop().unwrap();
+                parsers.into_iter().rev().fold(last, |acc, p| {
+                    term_app(
+                        term_var(&[JSON_TYPES_ALIAS], "parser-alt"),
+                        vec![p, acc],
+                        sp,
+                    )
+                })
+            }
+            SumMode::ObjectWithSingleField => {
+                let branches: Vec<(String, Term)> = shape
+                    .ctors
+                    .iter()
+                    .map(|c| {
                         (
-                            Name::new(fname_opt.as_deref().unwrap_or(""), sp),
-                            term_var(&[], &format!("__g{fi}"), sp),
+                            transform_ctor_tag(opts, &c.name),
+                            parse_ctor_payload_from_val(c, opts, term_var(&[], "__val"), sp),
                         )
                     })
                     .collect();
-                Term::Record(con_path(&[&ctor.name], sp), rec_fields, sp)
-            } else {
-                let args = (0..ctor.fields.len())
-                    .map(|fi| term_var(&[], &format!("__g{fi}"), sp))
+                let dispatch = tag_dispatch_chain("__tag", &shape.name, branches, sp);
+                let inner = Term::Case(
+                    Box::new(term_app(
+                        term_var(&[JSON_GENERIC_ALIAS], "json-single-field"),
+                        vec![term_var(&[], "__obj")],
+                        sp,
+                    )),
+                    vec![
+                        mk_alt(
+                            pat_con(
+                                &["Some"],
+                                vec![Pat::Tuple(
+                                    vec![pat_var("__tag", sp), pat_var("__val", sp)],
+                                    sp,
+                                )],
+                                sp,
+                            ),
+                            dispatch,
+                            sp,
+                        ),
+                        mk_alt(
+                            Pat::Wild(sp),
+                            parser_fail(
+                                term_str(
+                                    format!("expected single-field JSON object for {}", shape.name),
+                                    sp,
+                                ),
+                                sp,
+                            ),
+                            sp,
+                        ),
+                    ],
+                    sp,
+                );
+                term_app(
+                    term_var(&[JSON_TYPES_ALIAS], "with-object"),
+                    vec![
+                        term_str(&shape.name, sp),
+                        term_lam(vec![pat_var("__obj", sp)], inner, sp),
+                        term_var(&[], "__v"),
+                    ],
+                    sp,
+                )
+            }
+            SumMode::TwoElemArray => {
+                let branches: Vec<(String, Term)> = shape
+                    .ctors
+                    .iter()
+                    .map(|c| {
+                        (
+                            transform_ctor_tag(opts, &c.name),
+                            parse_ctor_payload_from_val(c, opts, term_var(&[], "__val"), sp),
+                        )
+                    })
                     .collect();
-                term_app(term_con(&[&ctor.name], sp), args, sp)
-            };
-
-            alts.push(Alt {
-                attrs: Vec::new(),
-                pat: d1_pat,
-                guard: None,
-                guard_attrs: Vec::new(),
-                body: rhs_term,
-                span: sp,
-            });
+                let dispatch = tag_dispatch_chain("__tag", &shape.name, branches, sp);
+                let arr_pat = pat_con(
+                    &[JSON_TYPES_ALIAS, "ArrCons"],
+                    vec![
+                        pat_con(
+                            &[JSON_TYPES_ALIAS, "VString"],
+                            vec![pat_var("__tag", sp)],
+                            sp,
+                        ),
+                        pat_con(
+                            &[JSON_TYPES_ALIAS, "ArrCons"],
+                            vec![
+                                pat_var("__val", sp),
+                                pat_con(&[JSON_TYPES_ALIAS, "ArrNil"], Vec::new(), sp),
+                            ],
+                            sp,
+                        ),
+                    ],
+                    sp,
+                );
+                let inner = Term::Case(
+                    Box::new(term_var(&[], "__arr")),
+                    vec![
+                        mk_alt(arr_pat, dispatch, sp),
+                        mk_alt(
+                            Pat::Wild(sp),
+                            parser_fail(
+                                term_str(
+                                    format!("expected 2-element [tag, contents] JSON array for {}", shape.name),
+                                    sp,
+                                ),
+                                sp,
+                            ),
+                            sp,
+                        ),
+                    ],
+                    sp,
+                );
+                term_app(
+                    term_var(&[JSON_TYPES_ALIAS], "with-array"),
+                    vec![
+                        term_str(&shape.name, sp),
+                        term_lam(vec![pat_var("__arr", sp)], inner, sp),
+                        term_var(&[], "__v"),
+                    ],
+                    sp,
+                )
+            }
         }
-        Term::Case(Box::new(term_var(&[], "__r", sp)), alts, sp)
     };
 
-    decls.push(mk_simple_inst(
-        &format!("Generic_{}", shape.name),
-        shape.params.clone(),
-        Vec::new(),
-        ty_app(
-            ty_con(&[GENERIC_ALIAS, "Generic"], sp),
-            vec![target_ty],
-            sp,
-        ),
-        vec![
-            mk_eq("generic-from", vec![pat_var("__x", sp)], from_body, sp),
-            mk_eq("generic-to", vec![pat_var("__r", sp)], to_body, sp),
-        ],
-        sp,
-    ));
-
-    decls
-}
-
-fn param_constraints(shape: &DerivableShape, class_path: &ConPath) -> Vec<Oblig> {
-    let sp = shape.span;
-    used_type_params(shape)
-        .into_iter()
-        .enumerate()
-        .map(|(i, p)| {
-            Oblig::Class(Constraint {
-                name: Name::new(format!("__d{i}"), sp),
-                class: class_path.clone(),
-                args: vec![ty_var(&p.text, sp)],
-                span: sp,
-            })
-        })
-        .collect()
-}
-
-fn derive_to_json(shape: &DerivableShape) -> Decl {
-    let sp = shape.span;
-    let cls_path = con_path(&[JSON_TYPES_ALIAS, "ToJSON"], sp);
-    let target = ty_app(
-        Type::Con(cls_path.clone(), sp),
-        vec![applied_target_type(shape)],
-        sp,
-    );
-    let to_json_body = term_app(
-        term_var(&[JSON_GENERIC_ALIAS], "generic-to-json", sp),
-        vec![
-            term_var(&[JSON_GENERIC_ALIAS], "default-options", sp),
-            term_var(&[], "__x", sp),
-        ],
-        sp,
-    );
-    let to_enc_body = term_app(
-        term_var(&[JSON_GENERIC_ALIAS], "generic-to-encoding", sp),
-        vec![
-            term_var(&[JSON_GENERIC_ALIAS], "default-options", sp),
-            term_var(&[], "__x", sp),
-        ],
-        sp,
-    );
-    mk_simple_inst(
-        &format!("ToJSON_{}", shape.name),
-        shape.params.clone(),
-        param_constraints(shape, &cls_path),
-        target,
-        vec![
-            mk_eq("to-json", vec![pat_var("__x", sp)], to_json_body, sp),
-            mk_eq("to-encoding", vec![pat_var("__x", sp)], to_enc_body, sp),
-        ],
+    mk_inst(
+        format!("FromJSON_{}", sanitize_ident(&shape.name)),
+        shape.param_names(sp),
+        mk_param_constraints(shape, &[JSON_TYPES_ALIAS, "FromJSON"], sp),
+        con_path(&[JSON_TYPES_ALIAS, "FromJSON"], sp),
+        shape.applied_type(sp),
+        vec![mk_equation("parse-json", vec![pat_var("__v", sp)], body, sp)],
         sp,
     )
 }
 
-fn derive_from_json(shape: &DerivableShape) -> Decl {
+fn derive_anyclass(shape: &TypeShape, class_path: &ConPath) -> Decl {
     let sp = shape.span;
-    let cls_path = con_path(&[JSON_TYPES_ALIAS, "FromJSON"], sp);
-    let target = ty_app(
-        Type::Con(cls_path.clone(), sp),
-        vec![applied_target_type(shape)],
-        sp,
-    );
-    let parse_body = term_app(
-        term_var(&[JSON_GENERIC_ALIAS], "generic-parse-json", sp),
-        vec![
-            term_var(&[JSON_GENERIC_ALIAS], "default-options", sp),
-            term_var(&[], "__v", sp),
-        ],
-        sp,
-    );
-    mk_simple_inst(
-        &format!("FromJSON_{}", shape.name),
-        shape.params.clone(),
-        param_constraints(shape, &cls_path),
-        target,
-        vec![mk_eq("parse-json", vec![pat_var("__v", sp)], parse_body, sp)],
-        sp,
-    )
-}
-
-fn derive_eq(shape: &DerivableShape) -> Decl {
-    let sp = shape.span;
-    let cls_path = con_path(&["Eq"], sp);
-    let target = ty_app(
-        Type::Con(cls_path.clone(), sp),
-        vec![applied_target_type(shape)],
-        sp,
-    );
-    let eq_call = term_app(
-        term_var(&[GENERIC_ALIAS], "generic-eq", sp),
-        vec![term_var(&[], "__x", sp), term_var(&[], "__y", sp)],
-        sp,
-    );
-    let ne_call = term_app(term_var(&[], "not", sp), vec![eq_call.clone()], sp);
-    mk_simple_inst(
-        &format!("Eq_{}", shape.name),
-        shape.params.clone(),
-        param_constraints(shape, &cls_path),
-        target,
-        vec![
-            mk_eq(
-                "==",
-                vec![pat_var("__x", sp), pat_var("__y", sp)],
-                eq_call,
-                sp,
-            ),
-            mk_eq(
-                "/=",
-                vec![pat_var("__x", sp), pat_var("__y", sp)],
-                ne_call,
-                sp,
-            ),
-        ],
-        sp,
-    )
-}
-
-fn derive_show(shape: &DerivableShape) -> Decl {
-    let sp = shape.span;
-    let cls_path = con_path(&[SHOW_ALIAS, "Show"], sp);
-    let target = ty_app(
-        Type::Con(cls_path.clone(), sp),
-        vec![applied_target_type(shape)],
-        sp,
-    );
-    let show_call = term_app(
-        term_var(&[GENERIC_ALIAS], "generic-show", sp),
-        vec![term_var(&[], "__x", sp)],
-        sp,
-    );
-    mk_simple_inst(
-        &format!("Show_{}", shape.name),
-        shape.params.clone(),
-        param_constraints(shape, &cls_path),
-        target,
-        vec![mk_eq("show", vec![pat_var("__x", sp)], show_call, sp)],
-        sp,
-    )
-}
-
-fn derive_anyclass(shape: &DerivableShape, class_path: &ConPath) -> Decl {
-    let sp = shape.span;
-    let short = class_path
+    let class_leaf = class_path
         .segments
         .last()
-        .map(|s| s.text.as_str())
+        .map(|n| n.text.as_str())
         .unwrap_or("Class");
-    let target = ty_app(
-        Type::Con(class_path.clone(), sp),
-        vec![applied_target_type(shape)],
-        sp,
-    );
-    mk_simple_inst(
-        &format!("{short}_{}", shape.name),
-        shape.params.clone(),
-        param_constraints(shape, class_path),
-        target,
+    mk_inst(
+        format!(
+            "{}_{}",
+            sanitize_ident(class_leaf),
+            sanitize_ident(&shape.name)
+        ),
+        shape.param_names(sp),
+        Vec::new(),
+        class_path.clone(),
+        shape.applied_type(sp),
         Vec::new(),
         sp,
     )
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DeriveKind {
     Generic,
     ToJSON,
@@ -1023,61 +2039,47 @@ enum DeriveKind {
 }
 
 fn classify_derive_class(path: &ConPath) -> DeriveKind {
-    let parts = path.parts();
-    match parts.as_slice() {
-        ["Generic"] | ["Data", "Generic", "Generic"] => DeriveKind::Generic,
-        ["ToJSON"]
-        | ["Text", "Json", "ToJSON"]
-        | ["Text", "Json", "Types", "ToJSON"]
-        | ["Text", "Json", "Aeson", "ToJSON"] => DeriveKind::ToJSON,
-        ["FromJSON"]
-        | ["Text", "Json", "FromJSON"]
-        | ["Text", "Json", "Types", "FromJSON"]
-        | ["Text", "Json", "Aeson", "FromJSON"] => DeriveKind::FromJSON,
-        ["Eq"] | ["Relation", "Eq", "Eq"] => DeriveKind::Eq,
-        ["Show"] | ["Text", "Show", "Show"] => DeriveKind::Show,
+    match path.segments.last().map(|s| s.text.as_str()) {
+        Some("Generic") => DeriveKind::Generic,
+        Some("ToJSON") => DeriveKind::ToJSON,
+        Some("FromJSON") => DeriveKind::FromJSON,
+        Some("Eq") => DeriveKind::Eq,
+        Some("Show") => DeriveKind::Show,
         _ => DeriveKind::AnyClass,
     }
 }
 
-/// Expand all `deriving (...)` and `#[derive(...)]` declarations in `decls`.
+/// Expand all `deriving (...)`, `#[derive(...)]`, and `#[json(...)]` clauses
+/// on `data` and `record` declarations into direct O(N) flat `implicit instance`
+/// declarations.
 pub fn expand_deriving(module_name: &str, decls: Vec<Decl>) -> Result<Vec<Decl>> {
-    // Check if the module has an explicit export list and which names it exports.
-    let mut has_explicit_exports = false;
-    let mut exported_names: HashSet<String> = HashSet::new();
-    for d in &decls {
-        if let Decl::Export(e) = d {
-            has_explicit_exports = true;
-            for item in &e.items {
-                if let ExportItem::Name(n) = item {
-                    exported_names.insert(n.text.clone());
-                }
-            }
-        }
-    }
-
     let mut need_generic_import = false;
     let mut need_json_import = false;
     let mut need_show_import = false;
-    let mut extra_export_items: Vec<ExportItem> = Vec::new();
+    let mut need_string_import = false;
     let mut out = Vec::with_capacity(decls.len());
     let mut first_span: Option<Span> = None;
 
     for decl in decls {
-        // Unwrap `Attributed` to check for `#[derive(...)]` and `#[repr(transparent)]`.
         let (attrs_opt, inner) = match decl {
             Decl::Attributed { attrs, inner } => (Some(attrs), *inner),
             other => (None, other),
         };
 
         let mut derive_list: Vec<ConPath> = Vec::new();
+        let mut json_opts = JsonDeriveOptions::default();
+        let mut json_attr_span: Option<Span> = None;
         let mut kept_attrs: Vec<Attribute> = Vec::new();
         let mut is_newtype = false;
+
         if let Some(attrs) = attrs_opt {
             is_newtype = has_repr_transparent(&attrs);
             for attr in attrs {
                 if attr.name() == "derive" {
                     derive_list.extend(parse_derive_attr_classes(&attr)?);
+                } else if attr.name() == "json" {
+                    json_attr_span = Some(attr.span);
+                    parse_json_attr(&attr, &mut json_opts)?;
                 } else {
                     kept_attrs.push(attr);
                 }
@@ -1110,6 +2112,12 @@ pub fn expand_deriving(module_name: &str, decls: Vec<Decl>) -> Result<Vec<Decl>>
                         "`#[derive(...)]` is only supported on `data` and `record` declarations",
                     ));
                 }
+                if let Some(sp) = json_attr_span {
+                    return Err(Error::at(
+                        sp,
+                        "`#[json(...)]` is only supported on `data` and `record` declarations",
+                    ));
+                }
                 (other, None)
             }
         };
@@ -1131,53 +2139,33 @@ pub fn expand_deriving(module_name: &str, decls: Vec<Decl>) -> Result<Vec<Decl>>
             first_span = Some(shape.span);
         }
 
-        // Order `Generic` first so `Rep` is always declared before dependent derived instances.
-        let mut ordered: Vec<(DeriveKind, ConPath)> = derive_list
-            .into_iter()
-            .map(|p| (classify_derive_class(&p), p))
-            .collect();
-        ordered.sort_by_key(|(k, _)| if *k == DeriveKind::Generic { 0 } else { 1 });
-
-        let mut gen_tag_exports = Vec::new();
-        for (kind, path) in ordered {
-            match kind {
+        for path in derive_list {
+            match classify_derive_class(&path) {
                 DeriveKind::Generic => {
                     if module_name != "Data.Generic" {
                         need_generic_import = true;
                     }
-                    out.extend(derive_generic(module_name, &shape, &mut gen_tag_exports));
+                    out.push(derive_generic(module_name, &shape));
                 }
                 DeriveKind::ToJSON => {
                     need_json_import = true;
-                    out.push(derive_to_json(&shape));
+                    out.push(derive_to_json(&shape, &json_opts));
                 }
                 DeriveKind::FromJSON => {
                     need_json_import = true;
-                    out.push(derive_from_json(&shape));
+                    need_string_import = true;
+                    out.push(derive_from_json(&shape, &json_opts));
                 }
                 DeriveKind::Eq => {
-                    if module_name != "Data.Generic" {
-                        need_generic_import = true;
-                    }
                     out.push(derive_eq(&shape));
                 }
                 DeriveKind::Show => {
-                    if module_name != "Data.Generic" {
-                        need_generic_import = true;
-                    }
                     need_show_import = true;
+                    need_string_import = true;
                     out.push(derive_show(&shape));
                 }
                 DeriveKind::AnyClass => {
                     out.push(derive_anyclass(&shape, &path));
-                }
-            }
-        }
-
-        if has_explicit_exports && exported_names.contains(&shape.name) {
-            for tag in gen_tag_exports {
-                if exported_names.insert(tag.clone()) {
-                    extra_export_items.push(ExportItem::Name(Name::new(tag, shape.span)));
                 }
             }
         }
@@ -1195,11 +2183,8 @@ pub fn expand_deriving(module_name: &str, decls: Vec<Decl>) -> Result<Vec<Decl>>
         if need_show_import {
             injected.push(mk_import(&["Text", "Show"], SHOW_ALIAS, sp));
         }
-        if !extra_export_items.is_empty() {
-            out.push(Decl::Export(ExportDecl {
-                items: extra_export_items,
-                span: sp,
-            }));
+        if need_string_import {
+            injected.push(mk_import(&["Data", "String"], STRING_ALIAS, sp));
         }
         if !injected.is_empty() {
             injected.extend(out);

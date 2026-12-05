@@ -20,9 +20,12 @@ module Cinch.Nominal where
   export interface-global, raw-interface-global, valid-raw-interface-global, encode-identity, decode-identity, resolved-entry-valid, resolved-nominals
   export resolved-text, qualify-resolved, kernel-type-name, qualify-refinement-predicate, resolved-measures
   export global-data-core-nil, global-data-core-cons, global-data-core-list, global-data-core-result, global-data-core-option, global-data-core-some, global-data-core-none, global-data-core-ok, global-data-core-err, global-data-string-string, global-data-string-length, global-data-fromlist-fromlist, global-data-fromlist-fromlist-from-list, global-relation-ord-ord, global-data-ordering-ordering, global-data-ordering-lt, global-data-ordering-eq, global-data-ordering-gt, global-algebra-arithmetic-nonzero, global-data-bool-not
-  export stage-quotation-module, stage-code-type-name, global-stage-code, global-stage-str-nat
-  export stage-declaration-type-name, stage-name-type-name, stage-name-operation, stage-rename-operation
-  export global-stage-declarations, global-stage-name, global-stage-name-operation, global-stage-rename-operation, stage-private-owner
+  export stage-quotation-module, stage-code-type-name, global-stage-code, global-stage-str-nat, global-stage-str-append, global-stage-nat-str, global-stage-str-len
+  export stage-declaration-type-name, stage-name-type-name, stage-name-operation, stage-name-to-sym-operation, stage-rename-operation
+  export stage-reify-type-operation, stage-parse-declarations-operation, stage-append-declarations-operation, stage-empty-declarations-operation
+  export global-stage-declarations, global-stage-name, global-stage-name-operation, global-stage-name-to-sym-operation, global-stage-rename-operation, stage-private-owner
+  export global-stage-reify-type-operation, global-stage-parse-declarations-operation, global-stage-append-declarations-operation, global-stage-empty-declarations-operation
+  export global-stage-reified-field, global-stage-reified-ctor, global-stage-reified-type
   export nominal-entry-valid
 
   field :: String -> Json -> Json
@@ -338,6 +341,12 @@ module Cinch.Nominal where
   global-stage-code = "m.$23stage$2dquotation.$23StageCode"
   global-stage-str-nat :: String
   global-stage-str-nat = "m.$23stage$2dquotation.strNat"
+  global-stage-str-append :: String
+  global-stage-str-append = "m.$23stage$2dquotation.strAppend"
+  global-stage-nat-str :: String
+  global-stage-nat-str = "m.$23stage$2dquotation.natStr"
+  global-stage-str-len :: String
+  global-stage-str-len = "m.$23stage$2dquotation.strLen"
 
   -- Compile-time names have one definition-site identity. Interface slots
   -- do not gain access to this compiler-owned source namespace.
@@ -347,16 +356,42 @@ module Cinch.Nominal where
   stage-name-type-name = "#StageName"
   stage-name-operation :: String
   stage-name-operation = "#stage-sym-to-name"
+  stage-name-to-sym-operation :: String
+  stage-name-to-sym-operation = "#stage-name-to-sym"
   stage-rename-operation :: String
   stage-rename-operation = "#stage-rename-declarations"
+  stage-reify-type-operation :: String
+  stage-reify-type-operation = "#stage-reify-type"
+  stage-parse-declarations-operation :: String
+  stage-parse-declarations-operation = "#stage-parse-declarations"
+  stage-append-declarations-operation :: String
+  stage-append-declarations-operation = "#stage-append-declarations"
+  stage-empty-declarations-operation :: String
+  stage-empty-declarations-operation = "#stage-empty-declarations"
   global-stage-declarations :: String
   global-stage-declarations = "m.$23stage$2dquotation.$23StageDeclarations"
   global-stage-name :: String
   global-stage-name = "m.$23stage$2dquotation.$23StageName"
   global-stage-name-operation :: String
   global-stage-name-operation = "m.$23stage$2dquotation.$23stage$2dsym$2dto$2dname"
+  global-stage-name-to-sym-operation :: String
+  global-stage-name-to-sym-operation = "m.$23stage$2dquotation.$23stage$2dname$2dto$2dsym"
   global-stage-rename-operation :: String
   global-stage-rename-operation = "m.$23stage$2dquotation.$23stage$2drename$2ddeclarations"
+  global-stage-reify-type-operation :: String
+  global-stage-reify-type-operation = "m.$23stage$2dquotation.$23stage$2dreify$2dtype"
+  global-stage-parse-declarations-operation :: String
+  global-stage-parse-declarations-operation = "m.$23stage$2dquotation.$23stage$2dparse$2ddeclarations"
+  global-stage-append-declarations-operation :: String
+  global-stage-append-declarations-operation = "m.$23stage$2dquotation.$23stage$2dappend$2ddeclarations"
+  global-stage-empty-declarations-operation :: String
+  global-stage-empty-declarations-operation = "m.$23stage$2dquotation.$23stage$2dempty$2ddeclarations"
+  global-stage-reified-field :: String
+  global-stage-reified-field = "m.$23stage$2dquotation.ReifiedField"
+  global-stage-reified-ctor :: String
+  global-stage-reified-ctor = "m.$23stage$2dquotation.ReifiedCtor"
+  global-stage-reified-type :: String
+  global-stage-reified-type = "m.$23stage$2dquotation.ReifiedType"
   stage-private-owner :: String -> Bool
   stage-private-owner name = string-starts-with "m.$23stage$2dquotation." name
   kernel-type-name :: String -> Bool

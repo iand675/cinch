@@ -14335,10 +14335,11 @@ impl CoreEmitter<'_, '_> {
                 Ok("0".to_string())
             }
             Core::InstDict(id, subs, _) => {
+                let base = id.0.strip_suffix("#self").unwrap_or(&id.0);
                 let info = self
                     .reg
                     .insts
-                    .get(&id.0)
+                    .get(base)
                     .ok_or_else(|| crate::Error::plain(format!("unknown instance {id}")))?;
                 if subs.len() != info.subdict_count {
                     return err(format!(
@@ -14353,16 +14354,16 @@ impl CoreEmitter<'_, '_> {
                     args.push(format!("i64 {v}"));
                 }
                 let r = self.b.reg();
-                if self.reg.static_dict(&id.0) && emitted_symbol(&format!("{id}.mk"), &self.reg.emit_modules) {
+                if self.reg.static_dict(base) && emitted_symbol(&format!("{base}.mk"), &self.reg.emit_modules) {
                     // The factory is defined here, so its static block is
                     // too: no call, no allocation.
                     let desc = self.reg.dict_desc(info);
                     self.b.line(&format!("{r} = ptrtoint ptr {} to i64",
-                                         static_payload(&static_dict_name(&id.0), desc)));
+                                         static_payload(&static_dict_name(base), desc)));
                 } else {
                     self.b.line(&format!(
                         "{r} = call i64 @{}({})",
-                        quote(&format!("{id}.mk")),
+                        quote(&format!("{base}.mk")),
                         args.join(", ")
                     ));
                 }
@@ -19876,9 +19877,10 @@ fn reify(out: &mut Vec<QWord>, e: &Core, reg: &Registry) -> Result<()> {
             q_imm(out, q_counted(f.class));
         }
         Core::InstDict(id, subs, _) => {
+            let base = id.0.strip_suffix("#self").unwrap_or(&id.0);
             let info = reg
                 .insts
-                .get(&id.0)
+                .get(base)
                 .ok_or_else(|| crate::Error::plain(format!("unknown instance {id}")))?;
             if subs.len() != info.subdict_count {
                 return err(format!(
@@ -19889,8 +19891,8 @@ fn reify(out: &mut Vec<QWord>, e: &Core, reg: &Registry) -> Result<()> {
             }
             q_imm(out, quote_op::APP);
             q_imm(out, quote_op::UNITREF);
-            out.push(QWord::Addr(static_payload(&q_clo_name(&format!("{}.mk", id.0)),
-                                              reg.closure_desc(&format!("{}.mk", id.0)))));
+            out.push(QWord::Addr(static_payload(&q_clo_name(&format!("{base}.mk")),
+                                              reg.closure_desc(&format!("{base}.mk")))));
             q_imm(out, subs.len() as u64);
             for s in subs {
                 reify(out, s, reg)?;

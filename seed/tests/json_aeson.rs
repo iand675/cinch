@@ -416,16 +416,17 @@ module Main where
 }
 
 #[test]
-fn generic_options_and_all_sum_encodings_with_leak_check() {
+fn derived_json_attributes_and_all_sum_encodings_with_leak_check() {
     let main = r#"
 module Main where
   import Text.Json.Aeson
 
+  #[json(field_label = "camel_case", omit_nothing, reject_unknown)]
+  #[derive(ToJSON, FromJSON)]
   record Config where
     user-name :: String
     max-retries :: Int
     optional-tag :: Option String
-    deriving (Generic)
 
   cfg-eq :: Config -> Config -> Bool
   cfg-eq a b =
@@ -436,44 +437,93 @@ module Main where
       (Some x, Some y) -> x == y
       _ -> False)
 
+  #[json(drop_prefix = "usr-", field_label = "snake_case")]
+  record PrefixedUser where
+    usr-first-name :: String
+    usr-login-count :: Int
+    deriving (ToJSON, FromJSON, Eq)
+
+  #[json(unwrap_unary_records)]
   record Wrapper where
     inner-val :: Int
-    deriving (Generic, Eq)
+    deriving (ToJSON, FromJSON, Eq)
+
+  #[repr(transparent)]
+  record NewtypeId where
+    raw-id :: Int
+    deriving (ToJSON, FromJSON, Eq)
+
+  #[json(tag_single_constructors, tag_field = "type")]
+  record TaggedSingle where
+    amount :: Int
+    deriving (ToJSON, FromJSON, Eq)
 
   data Color where
     Red :: Color
     Green :: Color
     Blue :: Color
-    deriving (Generic, ToJSON, FromJSON, Eq)
+    deriving (ToJSON, FromJSON, Eq)
 
-  data Event where
-    Ping :: Event
-    Click :: Int -> Int -> Event
-    Message :: String -> Event
-    deriving (Generic, Eq)
+  #[json(all_nullary_to_string_tag = false, constructor_tag = "snake_case")]
+  data VerboseFlag where
+    FlagAlpha :: VerboseFlag
+    FlagBeta :: VerboseFlag
+    deriving (ToJSON, FromJSON, Eq)
+
+  data EventTagged where
+    ETPing :: EventTagged
+    ETClick :: Int -> Int -> EventTagged
+    ETMsg :: String -> EventTagged
+    deriving (ToJSON, FromJSON, Eq)
+
+  #[json(sum = "tagged_object", tag_field = "kind", contents_field = "payload", reject_unknown)]
+  data EventCustomTag where
+    ECPing :: EventCustomTag
+    ECClick :: Int -> Int -> EventCustomTag
+    ECMsg :: String -> EventCustomTag
+    deriving (ToJSON, FromJSON, Eq)
+
+  #[json(sum = "object_with_single_field")]
+  data EventSingleField where
+    ESPing :: EventSingleField
+    ESClick :: Int -> Int -> EventSingleField
+    ESMsg :: String -> EventSingleField
+    deriving (ToJSON, FromJSON, Eq)
+
+  #[json(sum = "two_elem_array")]
+  data EventTwoArr where
+    EAPing :: EventTwoArr
+    EAClick :: Int -> Int -> EventTwoArr
+    EAMsg :: String -> EventTwoArr
+    deriving (ToJSON, FromJSON, Eq)
+
+  #[json(sum = "untagged")]
+  data EventUntagged where
+    EUClick :: Int -> Int -> EventUntagged
+    EUMsg :: String -> EventUntagged
+    deriving (ToJSON, FromJSON, Eq)
 
   data Expr where
     Lit :: Int -> Expr
     Add :: Expr -> Expr -> Expr
-    deriving (Generic, ToJSON, FromJSON, Eq)
+    deriving (ToJSON, FromJSON, Eq)
 
   record Envelope a where
     req-id :: Int
     body :: a
-    deriving (Generic, ToJSON, FromJSON, Eq)
+    deriving (ToJSON, FromJSON, Eq)
 
-  check-sum-mode :: SumEncoding -> Event -> Bool
-  check-sum-mode mode ev =
-    let opts = with-sum-encoding mode default-options in
-    let enc = encoding-to-bytes (generic-to-encoding opts ev) in
-    let expected-val = generic-to-json opts ev in
+  check-rt :: forall a. using (tj :: ToJSON a, fj :: FromJSON a, eq :: Eq a) => a -> Bool
+  check-rt x =
+    let enc = encode x in
+    let expected = to-json x in
     case decode-value enc of
       Err _ -> False
       Ok jv ->
-        if jv /= expected-val then False
-        else case parse-either (generic-parse-json opts) jv of
-          Ok ev2 -> ev == ev2
-          Err _ -> False
+        if jv /= expected then False
+        else case from-json jv of
+          JsonSuccess y -> x == y
+          JsonError _ -> False
 
   main :: Int
   main =
@@ -483,89 +533,85 @@ module Main where
       Err _ -> 2
       Ok c ->
         if c /= Blue then 3
-        -- 2. Label modifiers: camel-to2, kebab-to-camel, kebab-to-snake, drop-prefix
+        -- 2. Label modifiers utilities still exported and accurate
         else if camel-to2 '_' "HTTPStatus" /= "http_status" then 4
         else if camel-to2 '_' "camelCase" /= "camel_case" then 5
         else if kebab-to-camel "user-name" /= "userName" then 6
         else if kebab-to-snake "max-retries" /= "max_retries" then 7
         else if drop-prefix "cfg-" "cfg-host" /= "host" then 8
-        -- 3. omit-nothing-fields + field-label-modifier + reject-unknown-fields
+        -- 3. `#[json(field_label = "camel_case", omit_nothing, reject_unknown)]`
         else
           let cfg = Config { user-name = "ian", max-retries = 3, optional-tag = None } in
-          let opts-camel = with-reject-unknown-fields True (with-omit-nothing-fields True (with-field-label-modifier kebab-to-camel default-options)) in
-          let cfg-json = encoding-to-string (generic-to-encoding opts-camel cfg) in
-          let cfg-val = generic-to-json opts-camel cfg in
-          -- Streaming encoding emits fields in declaration order while decoding to identical Value
+          let cfg-json = encode-string cfg in
+          let cfg-val = to-json cfg in
           if cfg-json /= "{\"userName\":\"ian\",\"maxRetries\":3}" then 9
           else case decode-value-string cfg-json of
             Err _ -> 10
             Ok jv ->
               if jv /= cfg-val then 24
-              -- Must omit "optionalTag" when None
               else case jv of
                 VObject o ->
                   if object-member "optionalTag" o then 11
-                  else case parse-either (generic-parse-json opts-camel) jv of
+                  else case (either-decode-string cfg-json :: Result String Config) of
                     Err _ -> 12
                     Ok cfg2 ->
                       if not (cfg-eq cfg cfg2) then 13
-                      -- reject-unknown-fields must reject extra key
-                      else case decode-value-string "{\"userName\":\"ian\",\"maxRetries\":3,\"extra\":1}" of
-                        Err _ -> 14
-                        Ok bad-jv ->
-                          case (parse-either (generic-parse-json opts-camel) bad-jv :: Result String Config) of
-                            Ok _ -> 15
-                            Err _ ->
-                              -- 4. unwrap-unary-records
-                              let w = Wrapper { inner-val = 77 } in
-                              let opts-unwrap = with-unwrap-unary-records True default-options in
-                              let w-str = encoding-to-string (generic-to-encoding opts-unwrap w) in
-                              if w-str /= "77" then 16
-                              else case decode-value-string w-str of
-                                Err _ -> 17
-                                Ok wv -> case parse-either (generic-parse-json opts-unwrap) wv of
-                                  Err _ -> 18
-                                  Ok w2 ->
-                                    if w /= w2 then 19
-                                    -- 5. All 4 SumEncoding strategies on Ping / Click / Message
-                                    else
-                                      let ok-all =
-                                            check-sum-mode (TaggedObject "tag" "contents") Ping
-                                            && check-sum-mode (TaggedObject "tag" "contents") (Click 10 20)
-                                            && check-sum-mode (TaggedObject "tag" "contents") (Message "hi")
-                                            && check-sum-mode (TaggedObject "kind" "payload") (Click 3 4)
-                                            && check-sum-mode ObjectWithSingleField Ping
-                                            && check-sum-mode ObjectWithSingleField (Click 5 6)
-                                            && check-sum-mode ObjectWithSingleField (Message "yo")
-                                            && check-sum-mode TwoElemArray Ping
-                                            && check-sum-mode TwoElemArray (Click 7 8)
-                                            && check-sum-mode TwoElemArray (Message "arr")
-                                            && check-sum-mode UntaggedValue (Click 9 10)
-                                            && check-sum-mode UntaggedValue (Message "bare")
-                                      in
-                                      if not ok-all then 20
-                                      -- 6. Recursive + polymorphic derived ToJSON/FromJSON
-                                      else
-                                        let expr = Add (Lit 10) (Add (Lit 20) (Lit 12)) in
-                                        let env = Envelope { req-id = 42, body = expr } in
-                                        case (either-decode (encode env) :: Result String (Envelope Expr)) of
-                                          Err _ -> 21
-                                          Ok env2 -> if env == env2 then 0 else 22
+                      else case (either-decode-string "{\"userName\":\"ian\",\"maxRetries\":3,\"extra\":1}" :: Result String Config) of
+                        Ok _ -> 15
+                        Err _ ->
+                          -- 4. `drop_prefix` + `snake_case`, `unwrap_unary_records`, `#[repr(transparent)]`, `tag_single_constructors`
+                          let pu = PrefixedUser { usr-first-name = "ada", usr-login-count = 5 } in
+                          if encode-string pu /= "{\"first_name\":\"ada\",\"login_count\":5}" then 16
+                          else if not (check-rt pu) then 17
+                          else if encode-string (Wrapper { inner-val = 77 }) /= "77" then 18
+                          else if not (check-rt (Wrapper { inner-val = 77 })) then 19
+                          else if encode-string (NewtypeId { raw-id = 42 }) /= "42" then 25
+                          else if not (check-rt (NewtypeId { raw-id = 42 })) then 26
+                          else if encode-string (TaggedSingle { amount = 9 }) /= "{\"type\":\"TaggedSingle\",\"amount\":9}" then 27
+                          else if not (check-rt (TaggedSingle { amount = 9 })) then 28
+                          else if encode-string FlagAlpha /= "{\"tag\":\"flag_alpha\"}" then 29
+                          else if not (check-rt FlagBeta) then 30
+                          -- 5. All 4 SumEncoding modes via `#[json(sum = "...")]`
+                          else
+                            let ok-all =
+                                  check-rt ETPing
+                                  && check-rt (ETClick 10 20)
+                                  && check-rt (ETMsg "hi")
+                                  && check-rt ECPing
+                                  && check-rt (ECClick 3 4)
+                                  && check-rt (ECMsg "cust")
+                                  && check-rt ESPing
+                                  && check-rt (ESClick 5 6)
+                                  && check-rt (ESMsg "yo")
+                                  && check-rt EAPing
+                                  && check-rt (EAClick 7 8)
+                                  && check-rt (EAMsg "arr")
+                                  && check-rt (EUClick 9 10)
+                                  && check-rt (EUMsg "bare")
+                            in
+                            if not ok-all then 20
+                            else
+                              -- 6. Recursive + polymorphic standalone derived ToJSON/FromJSON
+                              let expr = Add (Lit 10) (Add (Lit 20) (Lit 12)) in
+                              let env = Envelope { req-id = 42, body = expr } in
+                              case (either-decode (encode env) :: Result String (Envelope Expr)) of
+                                Err _ -> 21
+                                Ok env2 -> if env == env2 then 0 else 22
                 _ -> 23
 "#;
-    let dir = write_project("generic_options_and_sum_encodings", main);
-    let exe = common::build_executable(&dir, "main.cinch", "aeson_generic_exe")
+    let dir = write_project("derived_json_attributes_and_sum_encodings", main);
+    let exe = common::build_executable(&dir, "main.cinch", "aeson_derived_exe")
         .unwrap_or_else(|e| panic!("build failed: {e}"));
     let output = Command::new(&exe)
         .env("CINCH_RC_DEBUG", "1")
         .env("CINCH_LEAK_CHECK", "1")
         .output()
-        .expect("run aeson_generic_exe");
+        .expect("run aeson_derived_exe");
     let stderr = String::from_utf8_lossy(&output.stderr);
     let _ = std::fs::remove_dir_all(&dir);
     assert!(
         output.status.success(),
-        "generic_options_and_sum_encodings exited {:?}, stderr:\n{stderr}",
+        "derived_json_attributes_and_sum_encodings exited {:?}, stderr:\n{stderr}",
         output.status.code()
     );
     assert!(

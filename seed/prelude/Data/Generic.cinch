@@ -1,216 +1,81 @@
--- | Datatype-generic programming (GHC.Generics mirror).
+-- | Fast, flat O(1)-type-complexity datatype reflection (`Generic` / `DatatypeInfo`).
 --
--- Types deriving `Generic` map to and from a canonical sum-of-products
--- representation (`Rep a`) built from `V1`, `U1`, `K1`, `Sum`, `Prod`, and
--- `M1` metadata wrappers (`D`, `C`, `S`). Generic algorithms such as JSON
--- serialization (`Text.Json.Generic`), structural equality (`generic-eq`),
--- and structural formatting (`generic-show`) operate once on these building
--- blocks and work automatically for any type with a `Generic` instance.
+-- Unlike `GHC.Generics`'s `M1`/`Sum`/`Prod`/`K1` type-level trees (which generate
+-- O(N) phantom tag types and O(N^2)+ recursive dictionary resolution at compile time),
+-- `deriving Generic` emits a single flat `Generic` instance carrying constant
+-- `DatatypeInfo` metadata, while `deriving (ToJSON, FromJSON, Eq, Show)` emits
+-- direct flat O(N) code and `Syntax.reifyType` provides compile-time reflection
+-- for arbitrary user-written staged derivers.
 module Data.Generic where
 
-  import Algebra.Semigroup
   import Data.Bool
+  import Data.Core
   import Data.List
+  import Data.Nat
   import Data.Option
   import Data.String
-  import Relation.Eq
-  import Text.Show
 
   export Proxy
-  export D, C, S
-  export V1, absurd-v1
-  export U1
-  export K1, un-k1
-  export M1, un-m1, m1-proxy
-  export Sum, L1, R1
-  export Prod
-  export NoSelector
-  export Datatype, datatype-name, module-name, is-newtype
-  export Constructor, con-name, con-is-record
-  export Selector, sel-name
-  export Rep, Generic, generic-from, generic-to
-  export GEq, g-eq, generic-eq
-  export GShow, g-show, GShowFields, g-show-fields, generic-show
+  export FieldInfo, CtorInfo, DatatypeInfo
+  export Generic, datatype-info
+  export datatype-name, datatype-module, datatype-is-record, datatype-is-newtype
+  export datatype-params, datatype-ctors, ctor-count, field-count
 
-  -- | Phantom type witness carrying a compile-time type argument with zero payload.
   data Proxy a where
     Proxy :: Proxy a
 
-  -- | Metadata tag kinds for `M1`: datatype, constructor, and field selector.
-  data D where
-    D :: D
+  -- | Metadata for a single constructor or record field.
+  record FieldInfo where
+    field-name  :: Option String
+    field-type  :: String
+    field-index :: Nat
 
-  data C where
-    C :: C
+  -- | Metadata for a single data/record constructor.
+  record CtorInfo where
+    ctor-name      :: String
+    ctor-index     :: Nat
+    ctor-is-record :: Bool
+    ctor-fields    :: List FieldInfo
 
-  data S where
-    S :: S
+  -- | Flat metadata for an algebraic data type or record.
+  record DatatypeInfo where
+    dt-name       :: String
+    dt-module     :: String
+    dt-is-record  :: Bool
+    dt-is-newtype :: Bool
+    dt-params     :: List String
+    dt-ctors      :: List CtorInfo
 
-  -- | Empty representation for datatypes with zero constructors.
-  data V1 where {}
-
-  -- | Eliminate an uninhabited `V1` value.
-  absurd-v1 :: forall a. V1 -> a
-  absurd-v1 v = case v of {}
-
-  -- | Unit representation for constructors with zero fields.
-  data U1 where
-    U1 :: U1
-
-  -- | Constant / field payload wrapper.
-  data K1 c where
-    K1 :: c -> K1 c
-
-  -- | Unwrap a `K1` field payload.
-  un-k1 :: forall c. K1 c -> c
-  un-k1 k = case k of
-    K1 x -> x
-
-  -- | Metadata wrapper carrying datatype (`D`), constructor (`C`), or selector (`S`) info.
-  data M1 i c f where
-    M1 :: f -> M1 i c f
-
-  -- | Unwrap an `M1` metadata layer.
-  un-m1 :: forall i c f. M1 i c f -> f
-  un-m1 m = case m of
-    M1 x -> x
-
-  -- | Extract the metadata proxy from an `M1` value without needing scoped type annotations.
-  m1-proxy :: forall i c f. M1 i c f -> Proxy c
-  m1-proxy _ = Proxy
-
-  -- | Balanced sum of constructors (mirrors `:+:`).
-  data Sum l r where
-    L1 :: l -> Sum l r
-    R1 :: r -> Sum l r
-
-  -- | Balanced product of fields (mirrors `:*:`).
-  data Prod l r where
-    Prod :: l -> r -> Prod l r
-
-  -- | Shared selector metadata tag for positional (non-record) constructor arguments.
-  data NoSelector where
-    NoSelector :: NoSelector
-
-  -- | Datatype-level metadata.
-  signature Datatype d where
-    datatype-name :: Proxy d -> String
-    module-name   :: Proxy d -> String
-    is-newtype    :: Proxy d -> Bool
-
-  -- | Constructor-level metadata.
-  signature Constructor c where
-    con-name      :: Proxy c -> String
-    con-is-record :: Proxy c -> Bool
-
-  -- | Field-selector metadata (`Some "field"` for records, `None` for positional args).
-  signature Selector s where
-    sel-name :: Proxy s -> Option String
-
-  implicit instance Selector_NoSelector :: Selector NoSelector where
-    sel-name _ = None
-
-  -- | Open type family mapping each `Generic` type to its structural representation.
-  type family Rep a :: Type
-
-  -- | Isomorphism between a datatype `a` and its generic representation `Rep a`.
+  -- | Flat O(1)-type-complexity reflection class.
+  -- Derived automatically via `deriving Generic` or `#[derive(Generic)]`.
   signature Generic a where
-    generic-from :: a -> Rep a
-    generic-to   :: Rep a -> a
+    datatype-info :: Proxy a -> DatatypeInfo
 
-  -- ---------------------------------------------------------------------------
-  -- Generic structural equality (`deriving (Generic, Eq)`).
-  -- ---------------------------------------------------------------------------
+  datatype-name :: forall a. using (g :: Generic a) => Proxy a -> String
+  datatype-name p = (datatype-info p).dt-name
 
-  signature GEq f where
-    g-eq :: f -> f -> Bool
+  datatype-module :: forall a. using (g :: Generic a) => Proxy a -> String
+  datatype-module p = (datatype-info p).dt-module
 
-  implicit instance GEq_V1 :: GEq V1 where
-    g-eq x _ = absurd-v1 x
+  datatype-is-record :: forall a. using (g :: Generic a) => Proxy a -> Bool
+  datatype-is-record p = (datatype-info p).dt-is-record
 
-  implicit instance GEq_U1 :: GEq U1 where
-    g-eq _ _ = True
+  datatype-is-newtype :: forall a. using (g :: Generic a) => Proxy a -> Bool
+  datatype-is-newtype p = (datatype-info p).dt-is-newtype
 
-  implicit instance GEq_K1 c :: using (e :: Eq c) => GEq (K1 c) where
-    g-eq a b = case a of
-      K1 x -> case b of
-        K1 y -> x == y
+  datatype-params :: forall a. using (g :: Generic a) => Proxy a -> List String
+  datatype-params p = (datatype-info p).dt-params
 
-  implicit instance GEq_M1 i c f :: using (g :: GEq f) => GEq (M1 i c f) where
-    g-eq a b = case a of
-      M1 x -> case b of
-        M1 y -> g-eq x y
+  datatype-ctors :: forall a. using (g :: Generic a) => Proxy a -> List CtorInfo
+  datatype-ctors p = (datatype-info p).dt-ctors
 
-  implicit instance GEq_Sum l r :: using (gl :: GEq l, gr :: GEq r) => GEq (Sum l r) where
-    g-eq a b = case a of
-      L1 x -> case b of
-        L1 y -> g-eq x y
-        R1 _ -> False
-      R1 x -> case b of
-        L1 _ -> False
-        R1 y -> g-eq x y
+  count-list :: forall a. List a -> Nat
+  count-list xs = case xs of
+    Nil -> 0
+    Cons _ rest -> 1 + count-list rest
 
-  implicit instance GEq_Prod l r :: using (gl :: GEq l, gr :: GEq r) => GEq (Prod l r) where
-    g-eq a b = case a of
-      Prod x1 x2 -> case b of
-        Prod y1 y2 -> if g-eq x1 y1 then g-eq x2 y2 else False
+  ctor-count :: forall a. using (g :: Generic a) => Proxy a -> Nat
+  ctor-count p = count-list (datatype-info p).dt-ctors
 
-  -- | Structural equality via `Generic`.
-  generic-eq :: forall a. using (g :: Generic a, ge :: GEq (Rep a)) => a -> a -> Bool
-  generic-eq x y = g-eq (generic-from x) (generic-from y)
-
-  -- ---------------------------------------------------------------------------
-  -- Generic structural Show (`deriving (Generic, Show)`).
-  -- ---------------------------------------------------------------------------
-
-  signature GShow f where
-    g-show :: f -> String
-
-  signature GShowFields f where
-    g-show-fields :: f -> List String
-
-  join-sep :: String -> List String -> String
-  join-sep sep xs = case xs of
-    Nil -> ""
-    Cons x Nil -> x
-    Cons x rest -> string-concat x (string-concat sep (join-sep sep rest))
-
-  implicit instance GShowFields_U1 :: GShowFields U1 where
-    g-show-fields _ = Nil
-
-  implicit instance GShowFields_S s c :: using (sel :: Selector s, sh :: Show c) => GShowFields (M1 S s (K1 c)) where
-    g-show-fields m =
-      let rendered = show (un-k1 (un-m1 m)) in
-      case sel-name (m1-proxy m) of
-        Some field -> Cons (string-concat field (string-concat " = " rendered)) Nil
-        None -> Cons rendered Nil
-
-  implicit instance GShowFields_Prod l r :: using (gl :: GShowFields l, gr :: GShowFields r) => GShowFields (Prod l r) where
-    g-show-fields p = case p of
-      Prod l r -> g-show-fields l <> g-show-fields r
-
-  implicit instance GShow_V1 :: GShow V1 where
-    g-show x = absurd-v1 x
-
-  implicit instance GShow_D d f :: using (g :: GShow f) => GShow (M1 D d f) where
-    g-show m = g-show (un-m1 m)
-
-  implicit instance GShow_Sum l r :: using (gl :: GShow l, gr :: GShow r) => GShow (Sum l r) where
-    g-show s = case s of
-      L1 l -> g-show l
-      R1 r -> g-show r
-
-  implicit instance GShow_C c f :: using (con :: Constructor c, gf :: GShowFields f) => GShow (M1 C c f) where
-    g-show m =
-      let cname = con-name (m1-proxy m) in
-      let is-rec = con-is-record (m1-proxy m) in
-      let parts = g-show-fields (un-m1 m) in
-      if is-rec then
-        string-concat cname (string-concat " { " (string-concat (join-sep ", " parts) " }"))
-      else case parts of
-        Nil -> cname
-        _ -> string-concat cname (string-concat " " (join-sep " " parts))
-
-  -- | Structural string formatting via `Generic`.
-  generic-show :: forall a. using (g :: Generic a, gs :: GShow (Rep a)) => a -> String
-  generic-show x = g-show (generic-from x)
+  field-count :: CtorInfo -> Nat
+  field-count c = count-list c.ctor-fields

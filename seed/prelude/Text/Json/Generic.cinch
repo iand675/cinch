@@ -1,14 +1,12 @@
--- | Generic JSON serialization and deserialization (mirrors Haskell's `Data.Aeson.Types.Generic`).
+-- | JSON deriving options, label modifiers, and flat O(N) runtime helpers
+-- (mirrors Haskell's `Data.Aeson.Options` / `SumEncoding` + Rust serde attributes).
 --
--- Supports all aeson `Options` and `SumEncoding` modes (`TaggedObject`, `UntaggedValue`,
--- `ObjectWithSingleField`, `TwoElemArray`), field/constructor label modifiers,
--- `camel-to2`, `kebab-to-camel`, `kebab-to-snake`, `omit-nothing-fields`,
--- `allow-omitted-fields`, `reject-unknown-fields`, `unwrap-unary-records`,
--- `tag-single-constructors`, and `all-nullary-to-string-tag`.
+-- Direct `deriving (ToJSON, FromJSON)` with `#[json(...)]` attributes emits
+-- flat O(N) instances calling these compact helpers directly (zero `M1`/`Sum`/`Prod`/`K1`
+-- generic representation overhead). Programmatic `Options` and custom codecs can
+-- also be generated at compile time via `Syntax.reifyType` + `Syntax.parseDeclarations`.
 module Text.Json.Generic where
 
-  import Algebra.Monoid (Monoid, mempty)
-  import Algebra.Semigroup
   import Data.Bool
   import Data.Char
   import Data.Generic
@@ -24,17 +22,8 @@ module Text.Json.Generic where
   export with-all-nullary-to-string-tag, with-omit-nothing-fields, with-allow-omitted-fields
   export with-sum-encoding, with-unwrap-unary-records, with-tag-single-constructors, with-reject-unknown-fields
   export camel-to2, kebab-to-camel, kebab-to-snake, drop-prefix
-  export GAllNullary, g-all-nullary
-  export GIsSum, g-is-sum
-  export GFieldCount, g-field-count
-  export GFieldNames, g-field-names
-  export GToJSONProduct, g-to-pairs, g-to-series, g-to-elems, g-to-elem-encs
-  export GFromJSONProduct, g-parse-record-fields, g-parse-pos-fields
-  export SumParseResult, TagMissed, TagMatched
-  export GToJSONSum, g-to-json-sum, GToEncodingSum, g-to-encoding-sum
-  export GFromJSONSum, g-match-sum
-  export GToJSON, g-to-json, GToEncoding, g-to-encoding, GFromJSON, g-parse-json
-  export generic-to-json, generic-to-encoding, generic-parse-json
+  export json-opt-pair-cons, json-opt-series-cons, json-series-cons, json-array-encoding
+  export json-check-unknown-keys, json-single-field, json-expect-empty-array, json-str-eq
 
   -- ---------------------------------------------------------------------------
   -- Options & SumEncoding (exact mirror of Data.Aeson.Options)
@@ -268,487 +257,60 @@ module Text.Json.Generic where
     else s
 
   -- ---------------------------------------------------------------------------
-  -- Proxy projection helpers (zero runtime cost)
+  -- Flat O(N) runtime helpers used by direct compiler-derived instances
   -- ---------------------------------------------------------------------------
 
-  proxy-d :: forall d f. Proxy (M1 D d f) -> Proxy d
-  proxy-d _ = Proxy
+  -- | Cons a JSON `Pair` only when an `Option` field is `Some` (used by `#[json(omit_nothing)]`).
+  json-opt-pair-cons :: forall a. using (tj :: ToJSON a) => String -> Option a -> List Pair -> List Pair
+  json-opt-pair-cons key mv rest = case mv of
+    None -> rest
+    Some v -> Cons (Pair key (to-json v)) rest
 
-  proxy-c :: forall c f. Proxy (M1 C c f) -> Proxy c
-  proxy-c _ = Proxy
+  -- | Cons a streaming `Series` entry unconditionally.
+  json-series-cons :: forall a. using (tj :: ToJSON a) => String -> a -> Series -> Series
+  json-series-cons key v rest = SeriesCons key (to-encoding v) rest
 
-  proxy-s :: forall s f. Proxy (M1 S s f) -> Proxy s
-  proxy-s _ = Proxy
+  -- | Cons a streaming `Series` entry only when an `Option` field is `Some`.
+  json-opt-series-cons :: forall a. using (tj :: ToJSON a) => String -> Option a -> Series -> Series
+  json-opt-series-cons key mv rest = case mv of
+    None -> rest
+    Some v -> SeriesCons key (to-encoding v) rest
 
-  proxy-m1-inner :: forall i c f. Proxy (M1 i c f) -> Proxy f
-  proxy-m1-inner _ = Proxy
-
-  m1-inner-proxy :: forall i c f. M1 i c f -> Proxy f
-  m1-inner-proxy _ = Proxy
-
-  proxy-sum-l :: forall l r. Proxy (Sum l r) -> Proxy l
-  proxy-sum-l _ = Proxy
-
-  proxy-sum-r :: forall l r. Proxy (Sum l r) -> Proxy r
-  proxy-sum-r _ = Proxy
-
-  proxy-prod-l :: forall l r. Proxy (Prod l r) -> Proxy l
-  proxy-prod-l _ = Proxy
-
-  proxy-prod-r :: forall l r. Proxy (Prod l r) -> Proxy r
-  proxy-prod-r _ = Proxy
-
-  -- ---------------------------------------------------------------------------
-  -- Structural shape queries (disjoint instance heads, zero overlap)
-  -- ---------------------------------------------------------------------------
-
-  signature GAllNullary f where
-    g-all-nullary :: Proxy f -> Bool
-
-  implicit instance GAllNullary_V1 :: GAllNullary V1 where
-    g-all-nullary _ = True
-
-  implicit instance GAllNullary_Sum l r :: using (gl :: GAllNullary l, gr :: GAllNullary r) => GAllNullary (Sum l r) where
-    g-all-nullary p =
-      if g-all-nullary (proxy-sum-l p) then g-all-nullary (proxy-sum-r p) else False
-
-  implicit instance GAllNullary_C_U1 c :: GAllNullary (M1 C c U1) where
-    g-all-nullary _ = True
-
-  implicit instance GAllNullary_C_S c s a :: GAllNullary (M1 C c (M1 S s (K1 a))) where
-    g-all-nullary _ = False
-
-  implicit instance GAllNullary_C_Prod c l r :: GAllNullary (M1 C c (Prod l r)) where
-    g-all-nullary _ = False
-
-  signature GIsSum f where
-    g-is-sum :: Proxy f -> Bool
-
-  implicit instance GIsSum_V1 :: GIsSum V1 where
-    g-is-sum _ = False
-
-  implicit instance GIsSum_Sum l r :: GIsSum (Sum l r) where
-    g-is-sum _ = True
-
-  implicit instance GIsSum_C c f :: GIsSum (M1 C c f) where
-    g-is-sum _ = False
-
-  signature GFieldCount f where
-    g-field-count :: Proxy f -> Nat
-
-  implicit instance GFieldCount_U1 :: GFieldCount U1 where
-    g-field-count _ = 0
-
-  implicit instance GFieldCount_S s a :: GFieldCount (M1 S s (K1 a)) where
-    g-field-count _ = 1
-
-  implicit instance GFieldCount_Prod l r :: using (gl :: GFieldCount l, gr :: GFieldCount r) => GFieldCount (Prod l r) where
-    g-field-count p = g-field-count (proxy-prod-l p) + g-field-count (proxy-prod-r p)
-
-  signature GFieldNames f where
-    g-field-names :: Options -> Proxy f -> List String
-
-  implicit instance GFieldNames_U1 :: GFieldNames U1 where
-    g-field-names _ _ = Nil
-
-  implicit instance GFieldNames_S s a :: using (sel :: Selector s) => GFieldNames (M1 S s (K1 a)) where
-    g-field-names opts p = case sel-name (proxy-s p) of
-      Some name -> Cons (opts.field-label-modifier name) Nil
-      None -> Nil
-
-  implicit instance GFieldNames_Prod l r :: using (gl :: GFieldNames l, gr :: GFieldNames r) => GFieldNames (Prod l r) where
-    g-field-names opts p =
-      g-field-names opts (proxy-prod-l p) <> g-field-names opts (proxy-prod-r p)
-
-  -- ---------------------------------------------------------------------------
-  -- Product Encoding (`GToJSONProduct`)
-  -- ---------------------------------------------------------------------------
-
-  signature GToJSONProduct f where
-    g-to-pairs     :: Options -> f -> List Pair
-    g-to-series    :: Options -> f -> Series
-    g-to-elems     :: Options -> f -> List Value
-    g-to-elem-encs :: Options -> f -> List Encoding
-
-  implicit instance GToJSONProduct_U1 :: GToJSONProduct U1 where
-    g-to-pairs _ _ = Nil
-    g-to-series _ _ = SeriesNil
-    g-to-elems _ _ = Nil
-    g-to-elem-encs _ _ = Nil
-
-  is-null-encoding :: Encoding -> Bool
-  is-null-encoding e = e == null-encoding
-
-  implicit instance GToJSONProduct_S s a :: using (sel :: Selector s, tj :: ToJSON a) => GToJSONProduct (M1 S s (K1 a)) where
-    g-to-pairs opts m =
-      let x = un-k1 (un-m1 m) in
-      let v = to-json x in
-      case sel-name (m1-proxy m) of
-        Some raw-name ->
-          let key = opts.field-label-modifier raw-name in
-          if opts.omit-nothing-fields && (case v of VNull -> True; _ -> False) then Nil
-          else Cons (Pair key v) Nil
-        None -> Nil
-    g-to-series opts m =
-      let x = un-k1 (un-m1 m) in
-      let enc = to-encoding x in
-      case sel-name (m1-proxy m) of
-        Some raw-name ->
-          let key = opts.field-label-modifier raw-name in
-          if opts.omit-nothing-fields && is-null-encoding enc then SeriesNil
-          else pair-encoding key enc
-        None -> SeriesNil
-    g-to-elems _ m = Cons (to-json (un-k1 (un-m1 m))) Nil
-    g-to-elem-encs _ m = Cons (to-encoding (un-k1 (un-m1 m))) Nil
-
-  implicit instance GToJSONProduct_Prod l r :: using (gl :: GToJSONProduct l, gr :: GToJSONProduct r) => GToJSONProduct (Prod l r) where
-    g-to-pairs opts p = case p of
-      Prod l r -> g-to-pairs opts l <> g-to-pairs opts r
-    g-to-series opts p = case p of
-      Prod l r -> g-to-series opts l <> g-to-series opts r
-    g-to-elems opts p = case p of
-      Prod l r -> g-to-elems opts l <> g-to-elems opts r
-    g-to-elem-encs opts p = case p of
-      Prod l r -> g-to-elem-encs opts l <> g-to-elem-encs opts r
-
-  -- ---------------------------------------------------------------------------
-  -- Product Decoding (`GFromJSONProduct`)
-  -- ---------------------------------------------------------------------------
-
-  signature GFromJSONProduct f where
-    g-parse-record-fields :: Options -> Object -> Proxy f -> Parser f
-    g-parse-pos-fields    :: Options -> List Value -> Nat -> Proxy f -> Parser (f, List Value, Nat)
-
-  implicit instance GFromJSONProduct_U1 :: GFromJSONProduct U1 where
-    g-parse-record-fields _ _ _ = parser-pure U1
-    g-parse-pos-fields _ vs idx _ = parser-pure (U1, vs, idx)
-
-  implicit instance GFromJSONProduct_S s a :: using (sel :: Selector s, fj :: FromJSON a) => GFromJSONProduct (M1 S s (K1 a)) where
-    g-parse-record-fields opts o p =
-      let raw-name = case sel-name (proxy-s p) of Some n -> n; None -> "" in
-      let key = opts.field-label-modifier raw-name in
-      case object-lookup key o of
-        Some v ->
-          parser-in-path (KeyPath key) (parser-map (\x -> M1 (K1 x)) (parse-json v))
-        None ->
-          if opts.allow-omitted-fields then
-            parser-alt
-              (parser-map (\x -> M1 (K1 x)) (parse-json VNull))
-              (parser-fail (string-concat "key \"" (string-concat key "\" not found")))
-          else
-            parser-fail (string-concat "key \"" (string-concat key "\" not found"))
-    g-parse-pos-fields _ vs idx _ = case vs of
-      Nil -> parser-fail "not enough elements in JSON array for constructor"
-      Cons h rest ->
-        parser-map (\x -> (M1 (K1 x), rest, idx + 1)) (parser-in-path (IndexPath idx) (parse-json h))
-
-  implicit instance GFromJSONProduct_Prod l r :: using (gl :: GFromJSONProduct l, gr :: GFromJSONProduct r) => GFromJSONProduct (Prod l r) where
-    g-parse-record-fields opts o p =
-      parser-bind (g-parse-record-fields opts o (proxy-prod-l p)) (\l ->
-        parser-map (\r -> Prod l r) (g-parse-record-fields opts o (proxy-prod-r p)))
-    g-parse-pos-fields opts vs idx p =
-      parser-bind (g-parse-pos-fields opts vs idx (proxy-prod-l p)) (\res1 ->
-        case res1 of
-          (l, vs1, idx1) ->
-            parser-map (\res2 -> case res2 of (r, vs2, idx2) -> (Prod l r, vs2, idx2))
-              (g-parse-pos-fields opts vs1 idx1 (proxy-prod-r p)))
-
-  -- ---------------------------------------------------------------------------
-  -- Unknown-field validation helper (`reject-unknown-fields`)
-  -- ---------------------------------------------------------------------------
-
-  list-contains-str :: String -> List String -> Bool
-  list-contains-str needle xs = case xs of
+  -- | Membership test for a small list of allowed JSON object keys.
+  string-in-list :: String -> List String -> Bool
+  string-in-list needle xs = case xs of
     Nil -> False
-    Cons h rest -> if string-compare needle h == 0 then True else list-contains-str needle rest
+    Cons x rest ->
+      if string-compare needle x == 0 then True
+      else string-in-list needle rest
 
-  check-unknown-keys :: List String -> List String -> Parser Unit
-  check-unknown-keys allowed actual = case actual of
+  check-keys-loop :: List String -> List String -> Parser Unit
+  check-keys-loop allowed keys = case keys of
     Nil -> parser-pure ()
     Cons k rest ->
-      if list-contains-str k allowed then check-unknown-keys allowed rest
-      else parser-fail (string-concat "unknown field \"" (string-concat k "\""))
+      if string-in-list k allowed then check-keys-loop allowed rest
+      else parser-fail (string-concat "unknown field: \"" (string-concat k "\""))
 
-  -- ---------------------------------------------------------------------------
-  -- Sum & Constructor Encoding (`GToJSONSum` / `GToEncodingSum`)
-  -- ---------------------------------------------------------------------------
+  -- | Reject any JSON object key not present in `allowed` (used by `#[json(reject_unknown)]`).
+  json-check-unknown-keys :: List String -> Object -> Parser Unit
+  json-check-unknown-keys allowed obj = check-keys-loop allowed (object-keys obj)
 
-  signature GToJSONSum f where
-    g-to-json-sum :: Options -> Bool -> Bool -> f -> Value
+  -- | Extract the unique `(key, value)` entry of a single-field JSON object.
+  json-single-field :: Object -> Option (String, Value)
+  json-single-field obj = case object-to-list obj of
+    Cons kv Nil -> Some kv
+    _ -> None
 
-  signature GToEncodingSum f where
-    g-to-encoding-sum :: Options -> Bool -> Bool -> f -> Encoding
+  -- | Expect an empty JSON array and yield `v`.
+  json-expect-empty-array :: forall a. a -> JsonArray -> Parser a
+  json-expect-empty-array v arr = case arr of
+    ArrNil -> parser-pure v
+    ArrCons _ _ -> parser-fail "expected empty JSON array"
 
-  implicit instance GToJSONSum_V1 :: GToJSONSum V1 where
-    g-to-json-sum _ _ _ v = absurd-v1 v
+  -- | Monomorphic string equality for fast zero-dictionary tag dispatch.
+  json-str-eq :: String -> String -> Bool
+  json-str-eq a b = string-compare a b == 0
 
-  implicit instance GToEncodingSum_V1 :: GToEncodingSum V1 where
-    g-to-encoding-sum _ _ _ v = absurd-v1 v
-
-  implicit instance GToJSONSum_Sum l r :: using (gl :: GToJSONSum l, gr :: GToJSONSum r) => GToJSONSum (Sum l r) where
-    g-to-json-sum opts is-sum all-null s = case s of
-      L1 l -> g-to-json-sum opts is-sum all-null l
-      R1 r -> g-to-json-sum opts is-sum all-null r
-
-  implicit instance GToEncodingSum_Sum l r :: using (gl :: GToEncodingSum l, gr :: GToEncodingSum r) => GToEncodingSum (Sum l r) where
-    g-to-encoding-sum opts is-sum all-null s = case s of
-      L1 l -> g-to-encoding-sum opts is-sum all-null l
-      R1 r -> g-to-encoding-sum opts is-sum all-null r
-
-  ctor-payload-value :: forall f. using (gp :: GToJSONProduct f) => Options -> Bool -> Nat -> f -> Value
-  ctor-payload-value opts is-rec count inner =
-    if is-rec then
-      if count == 1 && opts.unwrap-unary-records then
-        case g-to-elems opts inner of
-          Cons v _ -> v
-          Nil -> object Nil
-      else object (g-to-pairs opts inner)
-    else
-      if count == 0 then array Nil
-      else if count == 1 then
-        case g-to-elems opts inner of
-          Cons v _ -> v
-          Nil -> array Nil
-      else array (g-to-elems opts inner)
-
-  ctor-payload-encoding :: forall f. using (gp :: GToJSONProduct f) => Options -> Bool -> Nat -> f -> Encoding
-  ctor-payload-encoding opts is-rec count inner =
-    if is-rec then
-      if count == 1 && opts.unwrap-unary-records then
-        case g-to-elem-encs opts inner of
-          Cons e _ -> e
-          Nil -> empty-object-encoding
-      else pairs (g-to-series opts inner)
-    else
-      if count == 0 then empty-array-encoding
-      else if count == 1 then
-        case g-to-elem-encs opts inner of
-          Cons e _ -> e
-          Nil -> empty-array-encoding
-      else list-encoding (\e -> e) (g-to-elem-encs opts inner)
-
-  implicit instance GToJSONSum_C c f ::
-    using (con :: Constructor c, fc :: GFieldCount f, gp :: GToJSONProduct f) =>
-    GToJSONSum (M1 C c f) where
-    g-to-json-sum opts is-sum all-null m =
-      let tag = opts.constructor-tag-modifier (con-name (m1-proxy m)) in
-      let is-rec = con-is-record (m1-proxy m) in
-      let inner = un-m1 m in
-      let count = g-field-count (m1-inner-proxy m) in
-      let tagged = is-sum || opts.tag-single-constructors in
-      if not tagged then
-        ctor-payload-value opts is-rec count inner
-      else if is-sum && all-null && opts.all-nullary-to-string-tag then
-        VString tag
-      else case opts.sum-encoding of
-        UntaggedValue ->
-          ctor-payload-value opts is-rec count inner
-        ObjectWithSingleField ->
-          object [Pair tag (ctor-payload-value opts is-rec count inner)]
-        TwoElemArray ->
-          array [VString tag, ctor-payload-value opts is-rec count inner]
-        TaggedObject tag-field contents-field ->
-          if is-rec then
-            object (Cons (Pair tag-field (VString tag)) (g-to-pairs opts inner))
-          else if count == 0 then
-            object [Pair tag-field (VString tag)]
-          else
-            object [Pair tag-field (VString tag), Pair contents-field (ctor-payload-value opts False count inner)]
-
-  implicit instance GToEncodingSum_C c f ::
-    using (con :: Constructor c, fc :: GFieldCount f, gp :: GToJSONProduct f) =>
-    GToEncodingSum (M1 C c f) where
-    g-to-encoding-sum opts is-sum all-null m =
-      let tag = opts.constructor-tag-modifier (con-name (m1-proxy m)) in
-      let is-rec = con-is-record (m1-proxy m) in
-      let inner = un-m1 m in
-      let count = g-field-count (m1-inner-proxy m) in
-      let tagged = is-sum || opts.tag-single-constructors in
-      if not tagged then
-        ctor-payload-encoding opts is-rec count inner
-      else if is-sum && all-null && opts.all-nullary-to-string-tag then
-        string-encoding tag
-      else case opts.sum-encoding of
-        UntaggedValue ->
-          ctor-payload-encoding opts is-rec count inner
-        ObjectWithSingleField ->
-          pairs (pair-encoding tag (ctor-payload-encoding opts is-rec count inner))
-        TwoElemArray ->
-          list-encoding (\e -> e) [string-encoding tag, ctor-payload-encoding opts is-rec count inner]
-        TaggedObject tag-field contents-field ->
-          if is-rec then
-            pairs (pair-encoding tag-field (string-encoding tag) <> g-to-series opts inner)
-          else if count == 0 then
-            pairs (pair-encoding tag-field (string-encoding tag))
-          else
-            pairs (pair-encoding tag-field (string-encoding tag) <> pair-encoding contents-field (ctor-payload-encoding opts False count inner))
-
-  -- ---------------------------------------------------------------------------
-  -- Sum & Constructor Decoding (`GFromJSONSum`)
-  -- ---------------------------------------------------------------------------
-
-  data SumParseResult a where
-    TagMissed  :: SumParseResult a
-    TagMatched :: Parser a -> SumParseResult a
-
-  signature GFromJSONSum f where
-    g-match-sum :: Options -> Bool -> Bool -> Value -> Proxy f -> SumParseResult f
-
-  implicit instance GFromJSONSum_V1 :: GFromJSONSum V1 where
-    g-match-sum _ _ _ _ _ = TagMissed
-
-  implicit instance GFromJSONSum_Sum l r :: using (gl :: GFromJSONSum l, gr :: GFromJSONSum r) => GFromJSONSum (Sum l r) where
-    g-match-sum opts is-sum all-null v p =
-      case opts.sum-encoding of
-        UntaggedValue ->
-          -- In UntaggedValue mode, try left parser and fall back to right parser on failure.
-          let lp = (case g-match-sum opts is-sum all-null v (proxy-sum-l p) of
-                TagMatched mp -> parser-map L1 mp
-                TagMissed -> parser-fail "untagged branch missed") in
-          let rp = (case g-match-sum opts is-sum all-null v (proxy-sum-r p) of
-                TagMatched mp -> parser-map R1 mp
-                TagMissed -> parser-fail "untagged branch missed") in
-          TagMatched (parser-alt lp rp)
-        _ ->
-          case g-match-sum opts is-sum all-null v (proxy-sum-l p) of
-            TagMatched lp -> TagMatched (parser-map L1 lp)
-            TagMissed -> case g-match-sum opts is-sum all-null v (proxy-sum-r p) of
-              TagMatched rp -> TagMatched (parser-map R1 rp)
-              TagMissed -> TagMissed
-
-  parse-ctor-payload :: forall f.
-    using (fc :: GFieldCount f, fn :: GFieldNames f, gp :: GFromJSONProduct f) =>
-    Options -> String -> Bool -> Value -> Proxy f -> Parser f
-  parse-ctor-payload opts cname is-rec v p =
-    let count = g-field-count p in
-    if is-rec then
-      if count == 1 && opts.unwrap-unary-records then
-        parser-bind (g-parse-pos-fields opts [v] 0 p) (\res -> case res of (inner, _, _) -> parser-pure inner)
-      else
-        with-object cname (\o ->
-          let check = (if opts.reject-unknown-fields then check-unknown-keys (g-field-names opts p) (object-keys o) else parser-pure ()) in
-          parser-bind check (\_ -> g-parse-record-fields opts o p)) v
-    else
-      if count == 0 then
-        with-array cname (\a ->
-          if array-null a then parser-bind (g-parse-pos-fields opts Nil 0 p) (\res -> case res of (inner, _, _) -> parser-pure inner)
-          else parser-fail "expected empty array for nullary constructor") v
-      else if count == 1 then
-        parser-bind (g-parse-pos-fields opts [v] 0 p) (\res -> case res of (inner, _, _) -> parser-pure inner)
-      else
-        with-array cname (\a ->
-          if array-length a /= count then
-            parser-fail "JSON array length does not match constructor arity"
-          else
-            parser-bind (g-parse-pos-fields opts (array-to-list a) 0 p) (\res -> case res of (inner, _, _) -> parser-pure inner)) v
-
-  parse-tagged-record-obj :: forall f.
-    using (fn :: GFieldNames f, gp :: GFromJSONProduct f) =>
-    Options -> String -> Object -> Proxy f -> Parser f
-  parse-tagged-record-obj opts tag-field o p =
-    let check = (if opts.reject-unknown-fields then check-unknown-keys (Cons tag-field (g-field-names opts p)) (object-keys o) else parser-pure ()) in
-    parser-bind check (\_ -> g-parse-record-fields opts o p)
-
-  implicit instance GFromJSONSum_C c f ::
-    using (con :: Constructor c, fc :: GFieldCount f, fn :: GFieldNames f, gp :: GFromJSONProduct f) =>
-    GFromJSONSum (M1 C c f) where
-    g-match-sum opts is-sum all-null v p =
-      let cp = proxy-c p in
-      let fp = proxy-m1-inner p in
-      let cname = con-name cp in
-      let tag = opts.constructor-tag-modifier cname in
-      let is-rec = con-is-record cp in
-      let count = g-field-count fp in
-      let tagged = is-sum || opts.tag-single-constructors in
-      if not tagged then
-        TagMatched (parser-map M1 (parse-ctor-payload opts cname is-rec v fp))
-      else if is-sum && all-null && opts.all-nullary-to-string-tag then
-        case v of
-          VString s | string-compare s tag == 0 ->
-            TagMatched (parser-map M1 (parser-bind (g-parse-pos-fields opts Nil 0 fp) (\res -> case res of (inner, _, _) -> parser-pure inner)))
-          _ -> TagMissed
-      else case opts.sum-encoding of
-        UntaggedValue ->
-          TagMatched (parser-map M1 (parse-ctor-payload opts cname is-rec v fp))
-        ObjectWithSingleField ->
-          case v of
-            VObject o | object-size o == 1 ->
-              case object-lookup tag o of
-                Some payload ->
-                  TagMatched (parser-in-path (KeyPath tag) (parser-map M1 (parse-ctor-payload opts cname is-rec payload fp)))
-                None -> TagMissed
-            _ -> TagMissed
-        TwoElemArray ->
-          case v of
-            VArray (ArrCons (VString s) (ArrCons payload ArrNil)) | string-compare s tag == 0 ->
-              TagMatched (parser-in-path (IndexPath 1) (parser-map M1 (parse-ctor-payload opts cname is-rec payload fp)))
-            _ -> TagMissed
-        TaggedObject tag-field contents-field ->
-          case v of
-            VObject o ->
-              case object-lookup tag-field o of
-                Some (VString s) | string-compare s tag == 0 ->
-                  if is-rec then
-                    TagMatched (parser-map M1 (parse-tagged-record-obj opts tag-field o fp))
-                  else if count == 0 then
-                    TagMatched (parser-map M1 (parser-bind (g-parse-pos-fields opts Nil 0 fp) (\res -> case res of (inner, _, _) -> parser-pure inner)))
-                  else
-                    TagMatched (case object-lookup contents-field o of
-                      Some payload ->
-                        parser-in-path (KeyPath contents-field) (parser-map M1 (parse-ctor-payload opts cname False payload fp))
-                      None ->
-                        parser-fail (string-concat "key \"" (string-concat contents-field "\" not found")))
-                _ -> TagMissed
-            _ -> TagMissed
-
-  -- ---------------------------------------------------------------------------
-  -- Top-Level Generic Classes (`GToJSON`, `GToEncoding`, `GFromJSON`)
-  -- ---------------------------------------------------------------------------
-
-  signature GToJSON f where
-    g-to-json :: Options -> f -> Value
-
-  signature GToEncoding f where
-    g-to-encoding :: Options -> f -> Encoding
-
-  signature GFromJSON f where
-    g-parse-json :: Options -> Value -> Proxy f -> Parser f
-
-  implicit instance GToJSON_D d f ::
-    using (dt :: Datatype d, is-s :: GIsSum f, an :: GAllNullary f, gs :: GToJSONSum f) =>
-    GToJSON (M1 D d f) where
-    g-to-json opts m =
-      let fp = m1-inner-proxy m in
-      g-to-json-sum opts (g-is-sum fp) (g-all-nullary fp) (un-m1 m)
-
-  implicit instance GToEncoding_D d f ::
-    using (dt :: Datatype d, is-s :: GIsSum f, an :: GAllNullary f, gs :: GToEncodingSum f) =>
-    GToEncoding (M1 D d f) where
-    g-to-encoding opts m =
-      let fp = m1-inner-proxy m in
-      g-to-encoding-sum opts (g-is-sum fp) (g-all-nullary fp) (un-m1 m)
-
-  implicit instance GFromJSON_D d f ::
-    using (dt :: Datatype d, is-s :: GIsSum f, an :: GAllNullary f, gs :: GFromJSONSum f) =>
-    GFromJSON (M1 D d f) where
-    g-parse-json opts v p =
-      let dname = datatype-name (proxy-d p) in
-      let fp = proxy-m1-inner p in
-      let is-sum = g-is-sum fp in
-      let all-null = g-all-nullary fp in
-      case g-match-sum opts is-sum all-null v fp of
-        TagMatched pf -> parser-map M1 pf
-        TagMissed ->
-          parser-fail (string-concat "parsing " (string-concat dname " failed, no matching constructor tag"))
-
-  -- | Encode any `Generic` value to a JSON `Value` using `Options`.
-  generic-to-json :: forall a. using (g :: Generic a, j :: GToJSON (Rep a)) => Options -> a -> Value
-  generic-to-json opts x = g-to-json opts (generic-from x)
-
-  -- | Encode any `Generic` value directly to a streaming JSON `Encoding` using `Options`.
-  generic-to-encoding :: forall a. using (g :: Generic a, j :: GToEncoding (Rep a)) => Options -> a -> Encoding
-  generic-to-encoding opts x = g-to-encoding opts (generic-from x)
-
-  -- | Decode a JSON `Value` into any `Generic` type using `Options`.
-  generic-parse-json :: forall a. using (g :: Generic a, j :: GFromJSON (Rep a)) => Options -> Value -> Parser a
-  generic-parse-json opts v = parser-map generic-to (g-parse-json opts v Proxy)
+  -- | Render a list of pre-built element `Encoding`s as a JSON array `Encoding`.
+  json-array-encoding :: List Encoding -> Encoding
+  json-array-encoding es = list-encoding (\e -> e) es

@@ -3,11 +3,11 @@
 -- Re-exports the complete `ToJSON`/`FromJSON`/`ToJSONKey`/`FromJSONKey` type classes,
 -- `Value`/`Object`/`JsonArray`/`Key`/`Scientific`, streaming `Encoding`/`Series`,
 -- JSONPath-tracked `Parser`/`JsonResult`, aeson operators (`:=`, `%=`, `@:`, `@:?`, `@:!`, `@!=`),
--- top-level `encode`/`decode`/`either-decode`/`from-json`, and generic deriving support
--- (`Generic`, `Options`, `SumEncoding`, `generic-to-json`, `generic-to-encoding`, `generic-parse-json`).
+-- top-level `encode`/`decode`/`either-decode`/`from-json`, flat `Generic`/`DatatypeInfo`
+-- reflection, and `Options`/`SumEncoding`/label-modifier utilities.
 module Text.Json.Aeson where
 
-  import Data.Generic (Generic, Rep, generic-from, generic-to)
+  import Data.Generic (Proxy, FieldInfo, CtorInfo, DatatypeInfo, Generic, datatype-info)
   import Data.Scientific
   import Text.Json.Types
   import Text.Json.Generic
@@ -15,4 +15,4 @@ module Text.Json.Aeson where
   export module Data.Scientific
   export module Text.Json.Types
   export module Text.Json.Generic
-  export Generic, Rep, generic-from, generic-to
+  export Proxy, FieldInfo, CtorInfo, DatatypeInfo, Generic, datatype-info

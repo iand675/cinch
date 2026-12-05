@@ -2974,6 +2974,8 @@ pub enum StageOp {
     SyntaxAddEquations,
     SyntaxPackCode,
     SyntaxTupleCode,
+    SyntaxReifyType,
+    SyntaxParseDeclarations,
 }
 
 impl StageOp {
@@ -3038,6 +3040,8 @@ impl StageOp {
             "syntax-add-equations" => SyntaxAddEquations,
             "syntax-pack-code" => SyntaxPackCode,
             "syntax-tuple-code" => SyntaxTupleCode,
+            "syntax-reify-type" => SyntaxReifyType,
+            "syntax-parse-declarations" => SyntaxParseDeclarations,
 
             _ => return None,
         })
@@ -3104,6 +3108,8 @@ impl StageOp {
             SyntaxAddEquations => "syntax-add-equations",
             SyntaxPackCode => "syntax-pack-code",
             SyntaxTupleCode => "syntax-tuple-code",
+            SyntaxReifyType => "syntax-reify-type",
+            SyntaxParseDeclarations => "syntax-parse-declarations",
 
         };
         GlobalId(format!("<builtin>.Stage.{n}"))
