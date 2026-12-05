@@ -4128,17 +4128,28 @@ impl<'a> Parser<'a> {
                     args,
                     step_span,
                 )));
-            } else if path.quals.is_empty() && path.name.text == "todo" {
+            } else if path.quals.is_empty()
+                && matches!(path.name.text.as_str(), "todo" | "fuzz" | "bounded")
+            {
+                let kind = path.name.text.as_str();
+                let prefix = match kind {
+                    "fuzz" => "__fuzz__:",
+                    "bounded" => "__bounded__:",
+                    _ => "",
+                };
                 if arg_groups.is_empty() {
-                    steps.push(TacticStep::Todo(String::new(), step_span));
+                    steps.push(TacticStep::Todo(prefix.to_string(), step_span));
                 } else if arg_groups.len() == 1
                     && arg_groups[0].len() == 1
                     && matches!(arg_groups[0][0].tok, Tok::StrLit(_))
                 {
                     let Tok::StrLit(reason) = arg_groups[0][0].tok.clone() else { unreachable!() };
-                    steps.push(TacticStep::Todo(reason, step_span));
+                    steps.push(TacticStep::Todo(format!("{prefix}{reason}"), step_span));
                 } else {
-                    return Err(Error::at(step_span, "`by todo` takes an optional string reason"));
+                    return Err(Error::at(
+                        step_span,
+                        format!("`by {kind}` takes an optional string reason"),
+                    ));
                 }
             } else if is_simp_or_rw {
                 let name = if path.name.text == "simp" && arg_groups.is_empty() {

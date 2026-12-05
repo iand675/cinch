@@ -6716,6 +6716,9 @@ struct Checker {
     /// Type conversion can share proof discharge without changing inference;
     /// its evidence uses enter this same deferred staleness journal.
     ev_uses: RefCell<Vec<(LocalId, Vec<String>, usize, ast::Span)>>,
+    /// Per-definition obligation memoization cache for pure tactic plans:
+    /// maps `(plan, goal, hyps)` -> evidence item indices used to discharge it.
+    tactic_memo: RefCell<HashMap<String, Vec<usize>>>,
     /// Proof-only value elaboration does not execute runtime calls.
     ev_erased_depth: usize,
     native_source_cohort: HashSet<GlobalId>,
@@ -7333,6 +7336,7 @@ impl Checker {
             ev_writes: Vec::new(),
             ev_derivs: HashMap::new(),
             ev_uses: RefCell::new(Vec::new()),
+            tactic_memo: RefCell::new(HashMap::new()),
             ev_erased_depth: 0,
             native_source_cohort: HashSet::new(),
             native_source_proofs: NativeSourceProofs::default(),
@@ -7536,6 +7540,7 @@ impl Checker {
         self.ev_writes.clear();
         self.ev_derivs.clear();
         self.ev_uses.get_mut().clear();
+        self.tactic_memo.get_mut().clear();
         self.ev_erased_depth = 0;
         self.ev_pre.clear();
         self.col_readings.clear();
@@ -8258,7 +8263,54 @@ impl Checker {
     /// that establishes a different fact is refused as forged evidence;
     /// no evidence is refused naming the obligation and its discharge
     /// paths.
+    fn is_ev_definitely_stale(&self, l: LocalId, muts: &[String], use_end: usize) -> bool {
+        if muts.is_empty() {
+            return false;
+        }
+        let Some(&(deriv_len, _)) = self.ev_derivs.get(&l) else {
+            return false;
+        };
+        let pre = self.ev_pre.get(&l).map(|&(a, b)| &self.ev_writes[a..b]).unwrap_or(&[]);
+        for w in pre.iter().chain(&self.ev_writes[deriv_len..use_end]) {
+            let hits = muts.iter().any(|location| location == BYTE_CONTENT_EPOCH)
+                || match &w.loc {
+                    None => muts.iter().any(|location| !location.starts_with(NATIVE_PENDING_BYTE_PREFIX)),
+                    Some(r) => {
+                        let r = self.uni.resolve_region(r);
+                        muts.iter().filter(|location| !location.starts_with(NATIVE_PENDING_BYTE_PREFIX))
+                            .any(|m| self.uni.resolve_region(m) == r)
+                    }
+                };
+            if hits {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn evidence_fresh_only(&self, evidence: &Evidence) -> Option<Evidence> {
+        let any_stale = evidence
+            .items
+            .iter()
+            .any(|(_, _, l, muts)| self.is_ev_definitely_stale(*l, muts, evidence.at));
+        if !any_stale {
+            return None;
+        }
+        let mut fresh = evidence.clone();
+        fresh.items.retain(|(_, _, l, muts)| !self.is_ev_definitely_stale(*l, muts, evidence.at));
+        Some(fresh)
+    }
+
     fn discharge_oblig(&self, evidence: &Evidence, obl: &PTerm, span: ast::Span) -> Result<()> {
+        if let Some(fresh) = self.evidence_fresh_only(evidence) {
+            if self.discharge_oblig_inner(&fresh, obl, span).is_ok() {
+                return Ok(());
+            }
+        }
+        self.discharge_oblig_inner(evidence, obl, span)
+    }
+
+    fn discharge_oblig_inner(&self, evidence: &Evidence, obl: &PTerm, span: ast::Span) -> Result<()> {
         self.note_pattern_scope_read();
         // Arguments have now solved the callee's actual instantiation. Resolve
         // its metadata before matching scoped facts; this never specializes
@@ -8357,6 +8409,29 @@ impl Checker {
                     used.iter().map(|i| &evidence.items[*i]).collect();
                 self.note_ev_used(&items, span, evidence.at);
                 return Ok(());
+            }
+            // Auto-`#[simp]` fallback for normal refinement obligations: if the module
+            // has `#[simp]` lemmas in scope, try rewriting `obl` with them before failing.
+            let auto_lemmas = self.module_simp_lemmas();
+            if !auto_lemmas.is_empty() {
+                let mut hyps: Vec<(Vec<usize>, PTerm)> =
+                    Vec::with_capacity(evidence.items.len() + evidence.refined.len());
+                for (idx, (_, q, _, _)) in evidence.items.iter().enumerate() {
+                    hyps.push((vec![idx], self.canonicalize_promoted_prop(q)));
+                }
+                for p in &evidence.refined {
+                    hyps.push((Vec::new(), self.canonicalize_promoted_prop(p)));
+                }
+                let sorts = self.build_simp_sorts(&Env::default(), evidence, &hyps, obl, &auto_lemmas);
+                let reduce = |t: &ITerm| self.reduce_idx(&self.canonicalize_promoted_idx(t));
+                if let crate::simp::SimpStepResult::Closed(used) =
+                    crate::simp::simp_step_with(&hyps, &auto_lemmas, &sorts, obl, &reduce)
+                {
+                    let items: Vec<&(String, PTerm, LocalId, Vec<String>)> =
+                        used.iter().map(|i| &evidence.items[*i]).collect();
+                    self.note_ev_used(&items, span, evidence.at);
+                    return Ok(());
+                }
             }
         }
         if let Some((name, q)) = forged {

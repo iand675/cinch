@@ -4466,12 +4466,14 @@ module Cinch.Parse where
       TWord "rewrite" -> parse-by-rewrite-step "rewrite" sp rest src fix
       TVar name -> case parse-tactic-arg-groups (span-line sp) rest [] of
         POk groups after ->
-          if name == "todo" then (case groups of
-            [] -> POk (ByTodo "" sp) after
-            [[arg-tok]] -> (case lt-token arg-tok of
-              TStr reason -> POk (ByTodo (bytes-to-string reason) sp) after
+          if name == "todo" || name == "fuzz" || name == "bounded" then
+            let prefix = if name == "fuzz" then "__fuzz__:" else if name == "bounded" then "__bounded__:" else "" in
+            (case groups of
+              [] -> POk (ByTodo prefix sp) after
+              [[arg-tok]] -> (case lt-token arg-tok of
+                TStr reason -> POk (ByTodo (prefix <> bytes-to-string reason) sp) after
+                other -> PBad)
               other -> PBad)
-            other -> PBad)
           else if name == "simp" || name == "rw" then
             let mode = if name == "simp" then "simp" else "rewrite" in
             let continuation = case after of

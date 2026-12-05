@@ -239,6 +239,7 @@ fn showcase_proof_libraries_verify() {
         "examples/proofs/MathAlgebra.cinch",
         "examples/proofs/PhysicsMechanics.cinch",
         "examples/proofs/SystemsVerifiedLease.cinch",
+        "examples/proofs/VerifiedMutableBuffer.cinch",
     ] {
         let path = repo_root.join(rel);
         let src = std::fs::read_to_string(&path)
@@ -403,4 +404,140 @@ fn stdlib_and_crypto_verified_laws() {
   proof broken-select-zero :: (l :: U64) -> (r :: U64) -> broken-select 0 l r == r
   proof broken-select-zero l r = by bv_decide
 "#, "");
+}
+
+#[test]
+fn carrying_proofs_through_mutations() {
+    // 1. Direct post-write equality, read-modify-write, disjoint region framing,
+    //    erased `Prop` invariant in a `record`, and linear typestate.
+    checks(r#"
+  data Fin (n :: Nat) where
+    Fin :: (i :: Nat) -> (i < n) -> Fin n
+
+  set-and-prove :: forall r. (m :: Mut r Nat) -> Fin 10
+  set-and-prove m =
+    let u = refSet m 3
+    in Fin (copyOut m) (by omega)
+
+  inc-bounded :: forall r. (m :: Mut r Nat) -> Option (Fin 10)
+  inc-bounded m =
+    let old = copyOut m
+    in if old < 9 then
+      let u = refSet m (old + 1)
+      in Some (Fin (copyOut m) (by omega))
+    else None
+
+  disjoint-frame :: forall r1 r2. (m1 :: Mut r1 Nat) -> (m2 :: Mut r2 Nat) -> Option (Fin 5)
+  disjoint-frame m1 m2 =
+    if copyOut m1 < 5 then
+      let u = refSet m2 99
+      in Some (Fin (copyOut m1) (by omega))
+    else None
+
+  data BoundedSpan where
+    MkSpan :: (start :: Nat) -> (end :: Nat) -> (start <= end) -> BoundedSpan
+
+  mk-span :: (a :: Nat) -> (b :: Nat) -> (a <= b) -> BoundedSpan
+  mk-span a b p = MkSpan a b p
+
+  data TxOpen where
+    TxOpen :: TxOpen
+
+  data TxCommitted where
+    TxCommitted :: TxCommitted
+
+  data Tx s where
+    MkTx :: Nat -> Tx s
+
+  commit-tx :: Tx TxOpen %1-> Tx TxCommitted
+  commit-tx tx = case tx of
+    MkTx id -> MkTx id
+"#);
+
+    // 2. Negative soundness test: a second write to the same region invalidates
+    //    the first write's post-condition (`copyOut m == 3` is overwritten by `99`).
+    refuses(r#"
+  data Fin (n :: Nat) where
+    Fin :: (i :: Nat) -> (i < n) -> Fin n
+
+  stale-after-second-write :: forall r. (m :: Mut r Nat) -> Fin 10
+  stale-after-second-write m =
+    let u1 = refSet m 3
+    in let u2 = refSet m 99
+    in Fin (copyOut m) (by omega)
+"#, "");
+
+    // 3. Negative soundness test: self-referential `refSet m (copyOut m + 1)`
+    //    must NEVER derive `copyOut m == copyOut m + 1` (which would prove anything).
+    refuses(r#"
+  data Fin (n :: Nat) where
+    Fin :: (i :: Nat) -> (i < n) -> Fin n
+
+  no-self-contradiction :: forall r. (m :: Mut r Nat) -> Fin 0
+  no-self-contradiction m =
+    let u = refSet m (copyOut m + 1)
+    in Fin 0 (by omega)
+"#, "");
+}
+
+#[test]
+fn counterexamples_and_gradual_verification_ladder() {
+    // 1. Bug-vs-proof: false arithmetic goal reports a concrete counterexample.
+    refuses(r#"
+  proof freshman-dream :: (x :: Int) -> (y :: Int) -> (x + y) * (x + y) == x * x + y * y
+  proof freshman-dream x y = by omega
+"#, "counterexample:");
+
+    // 2. Bug-vs-proof: true nonlinear goal with a linear tactic reports no small counterexample found.
+    refuses(r#"
+  proof sq-nonneg :: (x :: Int) -> x * x >= 0
+  proof sq-nonneg x = by omega
+"#, "no small counterexample found");
+
+    // 3. Gradual verification ladder: `by fuzz` and `by bounded` accept true properties
+    //    (after checking small-domain samples).
+    checks(r#"
+  proof fuzz-ok :: (a :: Int) -> (b :: Int) -> (a + b) * (a + b) == a * a + 2 * a * b + b * b
+  proof fuzz-ok a b = by fuzz
+
+  proof bounded-ok :: (x :: Int) -> x * x >= 0
+  proof bounded-ok x = by bounded "upgrade to positivity"
+"#);
+
+    // 4. `by fuzz` hard-fails compilation with a concrete counterexample on false goals.
+    refuses(r#"
+  proof fuzz-bad :: (a :: Int) -> (b :: Int) -> (a + b) * (a + b) == a * a + b * b
+  proof fuzz-bad a b = by fuzz
+"#, "counterexample:");
+
+    // 5. `by bounded` hard-fails compilation with a concrete counterexample on false goals.
+    refuses(r#"
+  proof bounded-bad :: (x :: Int) -> x + 1 < x
+  proof bounded-bad x = by bounded
+"#, "counterexample:");
+}
+
+#[test]
+fn auto_simp_in_refinements_and_memoization() {
+    // `#[simp]` lemma propagates automatically into normal refinement discharge,
+    // and repeated identical tactic obligations hit the per-definition memo cache.
+    checks(r#"
+  f :: Nat -> Nat
+  f n = n + 1
+
+  #[simp]
+  proof f-pos :: (n :: Nat) -> f n > 0
+  proof f-pos n = by omega
+
+  type PosNat = refine (x :: Nat) with x > 0
+
+  call-f-refined :: (n :: Nat) -> PosNat
+  call-f-refined n = f n
+
+  proof repeated-memo :: (a :: Int) -> (b :: Int) -> (a + b) * (a + b) == a * a + 2 * a * b + b * b
+  proof repeated-memo a b =
+    have h1 :: (a + b) * (a + b) == a * a + 2 * a * b + b * b by ring
+    have h2 :: (a + b) * (a + b) == a * a + 2 * a * b + b * b by ring
+    by assumption
+"#);
 }

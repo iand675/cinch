@@ -4605,6 +4605,55 @@ impl Checker {
         ))
     }
 
+    /// After a strict `refSet m v` write through an exclusive `Mut` borrow `m`
+    /// of an integer carrier, establish the fresh post-write equality
+    /// `copyOut m == v` (at the post-write epoch `self.ev_writes.len()`).
+    /// Soundness: only emitted when `v`'s index term reads no mutable borrow
+    /// (so `refSet m (copyOut m + 1)` never creates `m == m + 1`), and any
+    /// subsequent write to `m`'s region automatically invalidates this fact.
+    fn refset_post_write_fact(&self, env: &Env, body: &ast::Term, core: &ECore) -> Option<Fact> {
+        let ECore::RefSet(m_local, v_core, _) = core else {
+            return None;
+        };
+        let ast::Term::App(f, args, _) = body else {
+            return None;
+        };
+        if args.len() != 2 {
+            return None;
+        }
+        let ast::Term::Var(p) = &**f else {
+            return None;
+        };
+        if !p.quals.is_empty() || p.name.text != "refSet" || env.lookup("refSet").is_some() {
+            return None;
+        }
+        let ast::Term::Var(m_path) = &args[0] else {
+            return None;
+        };
+        if !m_path.quals.is_empty() {
+            return None;
+        }
+        let m_name = &m_path.name.text;
+        let (found_local, scheme) = env.lookup(m_name)?;
+        if found_local != *m_local {
+            return None;
+        }
+        let Ty::Mut(_, carrier) = self.uni.zonk(&scheme.ty) else {
+            return None;
+        };
+        if self.int_view(&carrier).is_none() {
+            return None;
+        }
+        let v_idx = self.idx_of_term(&args[1], env).ok()
+            .or_else(|| self.checked_nat_reading(env, v_core, 0))?;
+        let v_self_eq = PTerm::Eq(Box::new(v_idx.clone()), Box::new(v_idx.clone()));
+        if !self.ev_footprint(&v_self_eq, env).0.is_empty() {
+            return None;
+        }
+        let prop = PTerm::Eq(Box::new(ITerm::Var(m_name.clone().into())), Box::new(v_idx));
+        self.mk_fact(env, prop, self.ev_writes.len())
+    }
+
     /// `withLocal init (\m -> body)`: region-scoped stack allocation for any POD
     /// type (scalars, `Ptr`, `#[repr(value)]` structs, and `FixedArray n a`).
     /// The fresh rigid region `r` statically prevents stack references from escaping.
@@ -8489,10 +8538,62 @@ impl Checker {
         let caller = env.locals.iter().map(|(name, id, _)| (name.clone(), *id)).collect();
         let goal = self.canonicalize_promoted_prop(&self.proof_values_in_scope(prop, &caller, env));
         let prop_text = format!("{goal}");
-        let suffix = if reason.is_empty() {
+
+        // Gradual verification ladder: `by fuzz` and `by bounded` run bounded
+        // small-domain testing at check time and hard-fail with a concrete
+        // counterexample if any sample falsifies the goal.
+        let (gradual_kind, user_reason) = if let Some(rest) = reason.strip_prefix("__fuzz__:") {
+            (Some("fuzz"), rest)
+        } else if let Some(rest) = reason.strip_prefix("__bounded__:") {
+            (Some("bounded"), rest)
+        } else {
+            (None, reason.as_str())
+        };
+        let effective_reason = if let Some(kind) = gradual_kind {
+            let evidence = self.evidence_in(env);
+            let hyps_plain: Vec<PTerm> = evidence
+                .items
+                .iter()
+                .filter(|(_, _, local, muts)| !self.is_ev_definitely_stale(*local, muts, evidence.at))
+                .map(|(_, q, _, _)| self.canonicalize_promoted_prop(q))
+                .chain(evidence.refined.iter().map(|p| self.canonicalize_promoted_prop(p)))
+                .collect();
+            let nat_vars: Vec<String> = evidence
+                .sorts
+                .iter()
+                .filter_map(|(n, s)| matches!(s, IntSort::Nat).then(|| n.clone()))
+                .collect();
+            match crate::tactics_math::falsify_prop(&hyps_plain, &goal, &nat_vars, true) {
+                crate::tactics_math::FalsifyOutcome::Counterexample(assign) => {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "tactic `{kind}` disproved `{prop_text}`: counterexample: {assign} falsifies the goal"
+                        ),
+                    ));
+                }
+                crate::tactics_math::FalsifyOutcome::NoCounterexample { samples } => {
+                    if user_reason.is_empty() {
+                        format!("{kind}: passed {samples} samples")
+                    } else {
+                        format!("{kind}: {user_reason} (passed {samples} samples)")
+                    }
+                }
+                crate::tactics_math::FalsifyOutcome::Unsupported => {
+                    if user_reason.is_empty() {
+                        format!("{kind}: unchecked domain")
+                    } else {
+                        format!("{kind}: {user_reason}")
+                    }
+                }
+            }
+        } else {
+            user_reason.to_string()
+        };
+        let suffix = if effective_reason.is_empty() {
             String::new()
         } else {
-            format!(" ({reason})")
+            format!(" ({effective_reason})")
         };
         if self.jpl_for(&self.current_module) {
             return Err(Error::at(
@@ -9294,12 +9395,36 @@ impl Checker {
         let evidence = self.evidence_in(env);
         let mut initial_hyps: Vec<(Vec<usize>, PTerm)> =
             Vec::with_capacity(evidence.items.len() + evidence.refined.len());
-        for (idx, (_, q, _, _)) in evidence.items.iter().enumerate() {
+        let mut has_stale_ev = false;
+        for (idx, (_, q, local, muts)) in evidence.items.iter().enumerate() {
+            if self.is_ev_definitely_stale(*local, muts, evidence.at) {
+                has_stale_ev = true;
+                continue;
+            }
             initial_hyps.push((vec![idx], self.canonicalize_promoted_prop(q)));
         }
         for p in &evidence.refined {
             initial_hyps.push((Vec::new(), self.canonicalize_promoted_prop(p)));
         }
+
+        // Per-definition obligation memoization for pure tactic plans.
+        let memo_key = if !plan.contains("bv_decide") && initial_hyps.len() <= 24 {
+            let mut key = format!("{plan}\0{goal}");
+            for (_, h) in &initial_hyps {
+                key.push('\x1f');
+                key.push_str(&format!("{h}"));
+            }
+            if let Some(cached_used) = self.tactic_memo.borrow().get(&key).cloned() {
+                if cached_used.iter().all(|&i| i < evidence.items.len()) {
+                    let items: Vec<_> = cached_used.iter().map(|i| &evidence.items[*i]).collect();
+                    self.note_ev_used(&items, span, evidence.at);
+                    return Ok(ECore::Unit);
+                }
+            }
+            Some(key)
+        } else {
+            None
+        };
 
         let merge_into = |dst: &mut Vec<usize>, src: &[usize]| {
             for &i in src {
@@ -9791,6 +9916,9 @@ impl Checker {
             }
 
             if goals.is_empty() {
+                if let Some(key) = memo_key {
+                    self.tactic_memo.borrow_mut().insert(key, all_used.clone());
+                }
                 let items: Vec<_> = all_used.iter().map(|i| &evidence.items[*i]).collect();
                 self.note_ev_used(&items, span, evidence.at);
                 return Ok(ECore::Unit);
@@ -9815,6 +9943,31 @@ impl Checker {
                 return Ok(core);
             }
         }
+        if has_stale_ev {
+            let mut prior_hyps: Vec<(Vec<usize>, PTerm)> = Vec::new();
+            for (idx, (_, q, local, muts)) in evidence.items.iter().enumerate() {
+                if muts.is_empty() || self.is_ev_definitely_stale(*local, muts, evidence.at) {
+                    prior_hyps.push((vec![idx], self.canonicalize_promoted_prop(q)));
+                }
+            }
+            for p in &evidence.refined {
+                prior_hyps.push((Vec::new(), self.canonicalize_promoted_prop(p)));
+            }
+            for step in &steps {
+                let mut tmp_cex = None;
+                let mut tmp_open = None;
+                if let Ok(Some(used)) = self.try_close_step(
+                    env, &evidence, &prior_hyps, &goal, step, span, &mut tmp_cex, &mut tmp_open,
+                ) {
+                    let items: Vec<_> = used.iter().map(|i| &evidence.items[*i]).collect();
+                    self.note_ev_used(&items, span, evidence.at);
+                    return Ok(ECore::Unit);
+                }
+            }
+            if self.discharge_oblig_inner(&evidence, &goal, span).is_ok() {
+                return Ok(ECore::Unit);
+            }
+        }
         if matches!(self.static_obligation(prop), Ok(ObligStatus::Disproved)) {
             return Err(Error::at(
                 span,
@@ -9823,12 +9976,26 @@ impl Checker {
                 ),
             ));
         }
+        // Bug-vs-proof counterexample falsifier on arithmetic/logic tactic failure.
+        let hyps_plain: Vec<PTerm> = evidence
+            .items
+            .iter()
+            .filter(|(_, _, local, muts)| !self.is_ev_definitely_stale(*local, muts, evidence.at))
+            .map(|(_, q, _, _)| self.canonicalize_promoted_prop(q))
+            .chain(evidence.refined.iter().map(|p| self.canonicalize_promoted_prop(p)))
+            .collect();
+        let nat_vars: Vec<String> = evidence
+            .sorts
+            .iter()
+            .filter_map(|(n, s)| matches!(s, IntSort::Nat).then(|| n.clone()))
+            .collect();
+        let cex_suffix = crate::tactics_math::falsify_diagnostic_suffix(&hyps_plain, &goal, &nat_vars);
         // The scoped facts are a variable-length list, so they are one
         // `Spell` argument rather than a string built ahead of the
         // message: a name ambiguous across a fact and the goal is
         // written in full, exactly as in the rest of the message.
         Err(Error::at(span, crate::diagnostic!(
-            "tactic plan `{plan}` could not prove `{}`; scoped facts: [{}]",
+            "tactic plan `{plan}` could not prove `{}`; scoped facts: [{}]{cex_suffix}",
             prop,
             crate::spelling::Facts {
                 items: &evidence.items,
@@ -14279,6 +14446,9 @@ impl Checker {
                         if let Some(ffact) = self.float_let_fact(env, &name.text, l, &core, body, *span) {
                             self.bind_facts(env, &[ffact], self.ev_writes.len(), *span)?;
                         }
+                        if let Some(wfact) = self.refset_post_write_fact(env, body, &core) {
+                            self.bind_facts(env, &[wfact], self.ev_writes.len(), *span)?;
+                        }
                     }
                     // A let-generalized local's uses are copies of its
                     // definition, so the binding itself is never read.
@@ -14312,6 +14482,9 @@ impl Checker {
                                 }
                             }
                         }
+                    }
+                    if let Some(wfact) = self.refset_post_write_fact(env, body, &bc) {
+                        self.bind_facts(env, &[wfact], self.ev_writes.len(), *span)?;
                     }
                     match pat {
                         ast::Pat::Var(n, _) => {

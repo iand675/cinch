@@ -2520,7 +2520,7 @@ module Cinch.Typing where
                 None -> base)
             else base
           other -> base) in
-        checked-term context bound next (facts-after-writes gamma more writes) body
+        checked-term context bound next (prepend-ref-set-post-fact gamma facts rhs (facts-after-writes gamma more writes)) body
       None -> False)
   recursive-type-scope :: TypingContext -> TypeScope -> CoreTerm -> Option TypeScope
   recursive-type-scope context scope members = case members of

@@ -12,7 +12,7 @@ module Cinch.MathTactics where
   import Data.Ordering (Ordering, LT, EQ, GT)
   import Data.String (string-compare)
 
-  export ring-proves, ring-normalize-prop, positivity-proves, nlinarith-augment, norm-num-eval
+  export ring-proves, ring-normalize-prop, positivity-proves, nlinarith-augment, norm-num-eval, FalsifyOutcome, FalsifyCounterexample, FalsifyNoCounterexample, FalsifyUnsupported, falsify-prop, falsify-diagnostic-suffix
 
   -- A monomial is a sorted list of `(atom-key, exponent)` pairs (`exponent >= 1`).
   -- A polynomial is a sorted list of `(monomial, coefficient)` pairs (`coeff /= 0`),
@@ -451,3 +451,205 @@ module Cinch.MathTactics where
       (x, UPropLit False) -> UPropNot x
       (x, y) -> UPropIff x y
     other -> other
+
+  -- Bounded small-domain counterexample falsifier for arithmetic/logic goals.
+  data FalsifyOutcome where
+    FalsifyCounterexample :: String -> FalsifyOutcome
+    FalsifyNoCounterexample :: Nat -> FalsifyOutcome
+    FalsifyUnsupported :: FalsifyOutcome
+
+  add-unique-var :: (String, Bool) -> List (String, Bool) -> List (String, Bool)
+  add-unique-var item xs = case item of
+    (name, is-nat) -> case xs of
+      [] -> [item]
+      (k, kn) : rest -> if k == name then (k, kn || is-nat) : rest else (k, kn) : add-unique-var item rest
+
+  utype-is-nat-carrier :: UType -> Bool
+  utype-is-nat-carrier ty = case ty of
+    UCon name _ -> name == "Nat"
+    _ -> False
+
+  collect-eval-vars-index :: UType -> IndexTerm -> List (String, Bool) -> Option (List (String, Bool))
+  collect-eval-vars-index carrier t acc = case t of
+    IInteger _ -> Some acc
+    IRigid _ name _ ->
+      let next = add-unique-var (name, utype-is-nat-carrier carrier) acc in
+      if list-length next <= 4 then Some next else None
+    IBound _ name ->
+      let next = add-unique-var (name, utype-is-nat-carrier carrier) acc in
+      if list-length next <= 4 then Some next else None
+    IAdd a b -> case collect-eval-vars-index carrier a acc of
+      Some a1 -> collect-eval-vars-index carrier b a1
+      None -> None
+    ISubtract a b -> case collect-eval-vars-index carrier a acc of
+      Some a1 -> collect-eval-vars-index carrier b a1
+      None -> None
+    IMultiply a b -> case collect-eval-vars-index carrier a acc of
+      Some a1 -> collect-eval-vars-index carrier b a1
+      None -> None
+    other -> None
+
+  collect-eval-vars-utype :: UType -> List (String, Bool) -> Option (List (String, Bool))
+  collect-eval-vars-utype t acc = case t of
+    UIndex carrier term -> collect-eval-vars-index carrier term acc
+    UIndexPromote inner -> collect-eval-vars-utype inner acc
+    UIndexForget inner -> collect-eval-vars-utype inner acc
+    UIndexMath op a b ->
+      if op == "+" || op == "-" || op == "*" then
+        (case collect-eval-vars-utype a acc of
+          Some a1 -> collect-eval-vars-utype b a1
+          None -> None)
+      else None
+    other -> None
+
+  collect-eval-vars-prop :: UType -> List (String, Bool) -> Option (List (String, Bool))
+  collect-eval-vars-prop p acc = case p of
+    UPropLit _ -> Some acc
+    UCompare op a b ->
+      if op == "==" || op == "Eq" || op == "/=" || op == "<" || op == "<=" || op == ">" || op == ">=" then
+        (case collect-eval-vars-utype a acc of
+          Some a1 -> collect-eval-vars-utype b a1
+          None -> None)
+      else None
+    UPropNonZero a -> collect-eval-vars-utype a acc
+    UPropNot q -> collect-eval-vars-prop q acc
+    UPropAnd a b -> case collect-eval-vars-prop a acc of
+      Some a1 -> collect-eval-vars-prop b a1
+      None -> None
+    UPropOr a b -> case collect-eval-vars-prop a acc of
+      Some a1 -> collect-eval-vars-prop b a1
+      None -> None
+    UPropImplies a b -> case collect-eval-vars-prop a acc of
+      Some a1 -> collect-eval-vars-prop b a1
+      None -> None
+    UPropIff a b -> case collect-eval-vars-prop a acc of
+      Some a1 -> collect-eval-vars-prop b a1
+      None -> None
+    other -> None
+
+  lookup-eval-var :: String -> List (String, Int) -> Option Int
+  lookup-eval-var name env = case env of
+    [] -> None
+    (k, v) : rest -> if k == name then Some v else lookup-eval-var name rest
+
+  eval-index-env :: IndexTerm -> List (String, Int) -> Option Int
+  eval-index-env t env = case t of
+    IInteger n -> Some n
+    IRigid _ name _ -> lookup-eval-var name env
+    IBound _ name -> lookup-eval-var name env
+    IAdd a b -> case (eval-index-env a env, eval-index-env b env) of
+      (Some x, Some y) -> Some (x + y)
+      _ -> None
+    ISubtract a b -> case (eval-index-env a env, eval-index-env b env) of
+      (Some x, Some y) -> Some (x - y)
+      _ -> None
+    IMultiply a b -> case (eval-index-env a env, eval-index-env b env) of
+      (Some x, Some y) -> Some (x * y)
+      _ -> None
+    other -> None
+
+  eval-utype-env :: UType -> List (String, Int) -> Option Int
+  eval-utype-env t env = case t of
+    UIndex _ term -> eval-index-env term env
+    UIndexPromote inner -> eval-utype-env inner env
+    UIndexForget inner -> eval-utype-env inner env
+    UIndexMath op a b -> case (eval-utype-env a env, eval-utype-env b env) of
+      (Some x, Some y) ->
+        if op == "+" then Some (x + y)
+        else if op == "-" then Some (x - y)
+        else if op == "*" then Some (x * y)
+        else None
+      _ -> None
+    other -> None
+
+  eval-prop-env :: UType -> List (String, Int) -> Option Bool
+  eval-prop-env p env = case p of
+    UPropLit b -> Some b
+    UCompare op a b -> case (eval-utype-env a env, eval-utype-env b env) of
+      (Some x, Some y) ->
+        if op == "==" || op == "Eq" then Some (x == y)
+        else if op == "/=" then Some (x /= y)
+        else if op == "<" then Some (x < y)
+        else if op == "<=" then Some (x <= y)
+        else if op == ">" then Some (x > y)
+        else if op == ">=" then Some (x >= y)
+        else None
+      _ -> None
+    UPropNonZero a -> case eval-utype-env a env of
+      Some x -> Some (x /= 0)
+      None -> None
+    UPropNot q -> case eval-prop-env q env of
+      Some b -> Some (not b)
+      None -> None
+    UPropAnd a b -> case (eval-prop-env a env, eval-prop-env b env) of
+      (Some x, Some y) -> Some (x && y)
+      _ -> None
+    UPropOr a b -> case (eval-prop-env a env, eval-prop-env b env) of
+      (Some x, Some y) -> Some (x || y)
+      _ -> None
+    UPropImplies a b -> case (eval-prop-env a env, eval-prop-env b env) of
+      (Some x, Some y) -> Some ((not x) || y)
+      _ -> None
+    UPropIff a b -> case (eval-prop-env a env, eval-prop-env b env) of
+      (Some x, Some y) -> Some (x == y)
+      _ -> None
+    other -> None
+
+  hyps-hold-env :: List UType -> List (String, Int) -> Bool
+  hyps-hold-env hyps env = case hyps of
+    [] -> True
+    h : rest -> case eval-prop-env h env of
+      Some True -> hyps-hold-env rest env
+      _ -> False
+
+  format-eval-env :: List (String, Int) -> String
+  format-eval-env env = case env of
+    [] -> "ground formula evaluates to false"
+    [(k, v)] -> string-concat-all [k, " = ", int-to-string v]
+    (k, v) : rest -> string-concat-all [k, " = ", int-to-string v, ", ", format-eval-env rest]
+
+  filter-eval-hyps :: List UType -> List (String, Bool) -> List UType -> (List (String, Bool), List UType)
+  filter-eval-hyps hyps vars kept = case hyps of
+    [] -> (vars, kept)
+    h : rest -> case collect-eval-vars-prop h vars of
+      Some next-vars -> filter-eval-hyps rest next-vars (h : kept)
+      None -> filter-eval-hyps rest vars kept
+
+  falsify-search :: List (String, Bool) -> Bool -> List (String, Int) -> List UType -> UType -> Nat -> (Option String, Nat)
+  falsify-search remaining wider env hyps goal samples = case remaining of
+    [] ->
+      if hyps-hold-env hyps env then
+        (case eval-prop-env goal env of
+          Some True -> (None, samples + 1)
+          Some False -> (Some (format-eval-env env), samples + 1)
+          None -> (None, samples))
+      else (None, samples)
+    (name, is-nat) : rest ->
+      let dom = if is-nat then (if wider then [0, 1, 2, 3, 4, 5] else [0, 1, 2, 3])
+                else (if wider then [0, 1, -1, 2, -2, 3, -3] else [0, 1, -1, 2, -2]) in
+      falsify-try-domain name dom rest wider env hyps goal samples
+
+  falsify-try-domain :: String -> List Int -> List (String, Bool) -> Bool -> List (String, Int) -> List UType -> UType -> Nat -> (Option String, Nat)
+  falsify-try-domain name dom rest wider env hyps goal samples = case dom of
+    [] -> (None, samples)
+    v : more ->
+      case falsify-search rest wider (env <> [(name, v)]) hyps goal samples of
+        (Some cex, s1) -> (Some cex, s1)
+        (None, s1) -> falsify-try-domain name more rest wider env hyps goal s1
+
+  falsify-prop :: List UType -> UType -> Bool -> FalsifyOutcome
+  falsify-prop hyps goal wider =
+    case collect-eval-vars-prop goal [] of
+      None -> FalsifyUnsupported
+      Some gvars ->
+        let (all-vars, eval-hyps) = filter-eval-hyps hyps gvars [] in
+        case falsify-search all-vars wider [] eval-hyps goal 0 of
+          (Some cex, _) -> FalsifyCounterexample cex
+          (None, samples) -> if samples > 0 then FalsifyNoCounterexample samples else FalsifyUnsupported
+
+  falsify-diagnostic-suffix :: List UType -> UType -> String
+  falsify-diagnostic-suffix hyps goal = case falsify-prop hyps goal False of
+    FalsifyCounterexample assign -> string-concat-all ["; counterexample: ", assign, " falsifies the goal"]
+    FalsifyNoCounterexample samples ->
+      string-concat-all ["; no small counterexample found in ", int-to-string (nat-to-int samples), " samples (consider `by ring`, `by nlinarith`, `by positivity`, or `by simp`)"]
+    FalsifyUnsupported -> ""

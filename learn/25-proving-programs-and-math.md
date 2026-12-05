@@ -294,6 +294,40 @@ See the complete runnable showcase libraries in the repository:
 - [`examples/proofs/MathAlgebra.cinch`](../examples/proofs/MathAlgebra.cinch) — polynomial identities, AM-GM, Cauchy-Schwarz, `prop Dvd`, `data ... :: Prop`, `axiom`.
 - [`examples/proofs/PhysicsMechanics.cinch`](../examples/proofs/PhysicsMechanics.cinch) — Torricelli kinematics, kinetic/spring energy non-negativity, Koenig's two-body theorem.
 - [`examples/proofs/SystemsVerifiedLease.cinch`](../examples/proofs/SystemsVerifiedLease.cinch) — Verus-style verified lease kernel with `assert ... by`, `have ... by`, and refinement types.
+- [`examples/proofs/VerifiedMutableBuffer.cinch`](../examples/proofs/VerifiedMutableBuffer.cinch) — carrying proofs through `refSet` mutations, disjoint region framing, erased invariants, linear typestate, and auto-`#[simp]` refinements.
+
+---
+
+## 9a. Carrying Proofs Through Mutations
+
+Mutable cells (`Mut r Nat`) work seamlessly with Cinch's proof engine:
+
+- **Post-write facts**: `refSet m v` automatically establishes the fresh fact `copyOut m == v` at the post-write epoch, while invalidating any stale pre-write facts about `m`'s region `r`.
+- **Read-modify-write**: bind `let old = copyOut m` before writing `refSet m (old + 1)` — facts about the immutable local `old` survive the write, and combine with the fresh `copyOut m == old + 1`.
+- **Disjoint region framing**: writing to `m2 :: Mut r2 Nat` preserves every live fact about `m1 :: Mut r1 Nat`.
+- **Soundness**: a subsequent write to the same region invalidates earlier post-write facts, and self-referential writes like `refSet m (copyOut m + 1)` never fabricate `copyOut m == copyOut m + 1`.
+
+```cinch
+  advance-cursor :: forall r. (cursor :: Mut r Nat) -> Option (Fin 16)
+  advance-cursor cursor =
+    let old = copyOut cursor
+    in if old < 15 then
+      let u = refSet cursor (old + 1)
+      in Some (Fin (copyOut cursor) (by omega))
+    else None
+```
+
+---
+
+## 9b. Bug vs. Proof: Counterexamples & the Gradual Ladder
+
+When an arithmetic or logic tactic fails, Cinch runs a fast bounded small-domain evaluator over the goal and live hypotheses:
+- If a small assignment falsifies the goal, the compiler prints **`counterexample: x = 1, y = 1 falsifies the goal`** — immediately telling you the statement (or code) has a real bug.
+- If no small counterexample exists, it tells you **`no small counterexample found in N samples`** and suggests stronger tactics (`by ring`, `by nlinarith`, `by positivity`, `by simp`).
+
+While prototyping, you can also climb the **gradual verification ladder**:
+- `by fuzz` and `by bounded` evaluate the property over a small domain at compile time. If any sample falsifies the goal, **compilation fails immediately with the concrete counterexample**. If all samples pass, Cinch records an honest gradual-verification entry in the build manifest (and refuses under `--deny-todo` or `#[profile "jpl"]` so tested properties are never confused with universal proofs).
+- Marking a lemma `#[simp]` also propagates it automatically into normal refinement-type obligations (`refine (x :: Nat) with ...`), so everyday callers inherit your proven invariants without writing explicit `by` blocks.
 
 ---
 

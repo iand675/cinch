@@ -23,6 +23,7 @@ module Cinch.Infer where
   import Data.String (string-compare, string-byte-length, string-slice, string-utf8-first)
   import Prim.Machine (ge-i64, lt-i64)
   import Cinch.Core
+  import Cinch.MathTactics (FalsifyOutcome, FalsifyCounterexample, FalsifyNoCounterexample, FalsifyUnsupported, falsify-prop, falsify-diagnostic-suffix)
   import Cinch.Layout (check-layouts, check-layouts-for, is-value-repr, fixed-array-parts, pod-type-layout, value-layout-of)
   import Cinch.Logical (specification-names, split-specifications, check-specification, check-proof-source)
   import Cinch.Unpack (check-unpacked-records)
@@ -7766,9 +7767,18 @@ module Cinch.Infer where
   -- substitution walk that would compute the writes is not run at all.
   -- This is an identity, not an approximation: `invalidate-proof-bindings`
   -- rebuilds such an environment entry for entry.
+  is-ref-set-term :: CoreTerm -> Bool
+  is-ref-set-term term = case term of
+    CPrimitive _ _ op _ -> op == "ref-set"
+    other -> False
   proof-env-after-term :: List CheckedBinding -> CoreTerm -> Store -> List CheckedBinding
-  proof-env-after-term env term st = if proof-env-invalidatable env then
-    live-proof-env-after-writes env (core-mutable-writes (normalize-term-types st term)) st
+  proof-env-after-term env term st =
+    if proof-env-invalidatable env || is-ref-set-term term then
+      let normalized = normalize-term-types st term in
+      let after = (if proof-env-invalidatable env then live-proof-env-after-writes env (core-mutable-writes normalized) st else env) in
+      (case scoped-ref-set-post-fact (proof-context env st) (proof-facts env) normalized of
+        Some post -> (MkProofBinding zero None post) : after
+        None -> after)
     else env
   branch-has-let :: CoreTerm -> Bool
   branch-has-let term = case term of
@@ -7878,7 +7888,13 @@ module Cinch.Infer where
         other -> stale-proof-notes gamma rest st)
     other : rest -> stale-proof-notes gamma rest st
   stale-proof-message :: List CheckedBinding -> Store -> (List Proposition -> Bool) -> Option String
-  stale-proof-message env st proves = stale-proof-with (proof-facts env) proves (stale-proof-notes (proof-context env st) env st)
+  stale-proof-message env st proves =
+    let gamma = proof-context env st in
+    let live = proof-facts env in
+    let notes = stale-proof-notes gamma env st in
+    case stale-proof-with live proves notes of
+      Some msg -> Some msg
+      None -> stale-proof-with (facts-after-writes gamma live [(zero, (None :: Option UType))]) proves notes
   stale-proof-with :: List Proposition -> (List Proposition -> Bool) -> List (Span, Span, Proposition) -> Option String
   stale-proof-with live proves notes = case notes of
     [] -> None
@@ -9669,7 +9685,10 @@ module Cinch.Infer where
                       term-error sp (message <> " because integer literal " <> numeral <> " is not a NonZero " <> display-type-text carrier) st
                     (CInt at ty numeral, other) -> term-error sp (message <> " because its predicate `" <> obligation-text predicate <> "` is false for integer literal " <> numeral) st
                     other -> term-error sp (message <> " because the obligation `" <> obligation-text predicate <> "` is false for this value, so the discharge fails") st)
-                  else term-error sp (missing-obligation message predicate) st
+                  else
+                    (case run-tactic-plan (st.promoted) (env-proof-lemmas env) gamma facts predicate "simp" of
+                      Ok True -> (CRefineProof sp expected (CProofComb sp predicate "plan:simp" (CArgumentsEnd sp)) term, st)
+                      other -> term-error sp (missing-obligation message predicate) st)
                 None -> term-error sp message st)
 
   obligation-text :: UType -> String
@@ -11722,13 +11741,48 @@ module Cinch.Infer where
         Err msg -> Err msg
         Ok more -> Ok (s : more)
 
+  proof-utype-hyps :: List CheckedBinding -> Store -> List UType
+  proof-utype-hyps env st = case env of
+    (MkBodyContext _ _ _ _) : rest -> []
+    [] -> []
+    (MkErasedBinding _ predicate _ _ None) : rest ->
+      (normalize st predicate) : proof-utype-hyps rest st
+    (MkLocalBinding _ sc _ _) : rest ->
+      let ty = normalize st (scheme-body sc) in
+      if kind-equal (type-kind ty) KProp then ty : proof-utype-hyps rest st
+      else proof-utype-hyps rest st
+    other : rest -> proof-utype-hyps rest st
+
   todo-proof :: Span -> List CheckedBinding -> UType -> Expr -> Store -> (CoreTerm, Store)
   todo-proof at env expected argument st = case argument of
     ELitStr sp reason ->
-      let reason-opt = if reason == "" then None else Some reason in
-      let tactic-str = if reason == "" then "todo" else string-concat-all ["todo \"", reason, "\""] in
-      let s1 = snapshot-proof-goal at SiteProofTodo env expected (Some tactic-str) [TacticStepOutcome "todo" StepSucceeded reason-opt] (GoalTodo reason-opt) st in
-      (CProofTodo at (normalize st expected) reason, s1)
+      let goal = normalize-core-type (proof-context env st) (normalize st expected) in
+      let (gradual-kind, user-reason) =
+            if string-starts-with "__fuzz__:" reason then (Some "fuzz", string-drop 9 reason)
+            else if string-starts-with "__bounded__:" reason then (Some "bounded", string-drop 12 reason)
+            else (None, reason) in
+      (case gradual-kind of
+        Some kind ->
+          (case falsify-prop (proof-utype-hyps env st) goal True of
+            FalsifyCounterexample assign ->
+              let msg = string-concat-all ["tactic `", kind, "` disproved `", obligation-text goal, "`: counterexample: ", assign, " falsifies the goal"] in
+              let s1 = snapshot-proof-goal at SiteProofTodo env expected (Some kind) [TacticStepOutcome kind StepFailed (Some msg)] (GoalFailed msg) st in
+              term-error at msg s1
+            FalsifyNoCounterexample samples ->
+              let eff = if user-reason == "" then string-concat-all [kind, ": passed ", int-to-string (nat-to-int samples), " samples"]
+                        else string-concat-all [kind, ": ", user-reason, " (passed ", int-to-string (nat-to-int samples), " samples)"] in
+              let s1 = snapshot-proof-goal at SiteProofTodo env expected (Some kind) [TacticStepOutcome kind StepSucceeded (Some eff)] (GoalTodo (Some eff)) st in
+              (CProofTodo at (normalize st expected) eff, s1)
+            FalsifyUnsupported ->
+              let eff = if user-reason == "" then string-concat-all [kind, ": unchecked domain"]
+                        else string-concat-all [kind, ": ", user-reason] in
+              let s1 = snapshot-proof-goal at SiteProofTodo env expected (Some kind) [TacticStepOutcome kind StepSucceeded (Some eff)] (GoalTodo (Some eff)) st in
+              (CProofTodo at (normalize st expected) eff, s1))
+        None ->
+          let reason-opt = if reason == "" then None else Some reason in
+          let tactic-str = if reason == "" then "todo" else string-concat-all ["todo \"", reason, "\""] in
+          let s1 = snapshot-proof-goal at SiteProofTodo env expected (Some tactic-str) [TacticStepOutcome "todo" StepSucceeded reason-opt] (GoalTodo reason-opt) st in
+          (CProofTodo at (normalize st expected) reason, s1))
     other -> term-error at "Proof.todo expects one literal reason string" st
 
   plan-cites-lemma :: String -> String -> Bool
@@ -11830,7 +11884,7 @@ module Cinch.Infer where
                 term-error at message s1
               None ->
                 let msg = if disproved-predicate gamma goal then "obligation disproved: " <> obligation-text goal
-                      else string-concat-all ["tactic plan `", plan, "` could not prove `", obligation-text goal, "`"] in
+                      else string-concat-all ["tactic plan `", plan, "` could not prove `", obligation-text goal, "`", falsify-diagnostic-suffix (proof-utype-hyps env st) goal] in
                 let s1 = snapshot-proof-goal at SiteTactic env expected (Some plan) [TacticStepOutcome plan StepFailed (Some msg)] (GoalFailed msg) st in
                 term-error at msg s1
 
@@ -11867,7 +11921,7 @@ module Cinch.Infer where
               case try-proof-tactics at env st gamma prior goal steps None of (Some witness, _) -> True; other -> False) of
                 Some message -> term-error at message st
                 None -> if disproved-predicate gamma goal then term-error at ("obligation disproved: " <> obligation-text goal) st
-                  else term-error at (string-concat-all ["tactic plan `", plan, "` could not prove `", obligation-text goal, "`"]) st
+                  else term-error at (string-concat-all ["tactic plan `", plan, "` could not prove `", obligation-text goal, "`", falsify-diagnostic-suffix (proof-utype-hyps env st) goal]) st
         else
           case try-proof-tactics-traced at env st gamma (proof-facts env) goal steps None [] of
             (Some (winner, witness), _, traced) ->
@@ -11888,7 +11942,7 @@ module Cinch.Infer where
                   term-error at message s1
                 None ->
                   let msg = if disproved-predicate gamma goal then "obligation disproved: " <> obligation-text goal
-                        else string-concat-all ["tactic plan `", plan, "` could not prove `", obligation-text goal, "`"] in
+                        else string-concat-all ["tactic plan `", plan, "` could not prove `", obligation-text goal, "`", falsify-diagnostic-suffix (proof-utype-hyps env st) goal] in
                   let s1 = snapshot-proof-goal at SiteTactic env expected (Some plan) traced (GoalFailed msg) st in
                   term-error at msg s1
     other -> term-error at "Proof.search expects one literal tactic plan" st

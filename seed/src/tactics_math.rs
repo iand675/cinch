@@ -771,3 +771,192 @@ pub(crate) fn norm_num_eval(p: &PTerm) -> PTerm {
         other => other.clone(),
     }
 }
+
+/// Result of bounded small-domain counterexample search over an arithmetic/logic goal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FalsifyOutcome {
+    /// Found a concrete assignment satisfying all evaluable hypotheses and falsifying the goal.
+    Counterexample(String),
+    /// Evaluated `samples` satisfying assignments and none falsified the goal.
+    NoCounterexample { samples: usize },
+    /// Goal cannot be evaluated over a small integer grid (uninterpreted functions, quantifiers, >4 vars, or no satisfying samples).
+    Unsupported,
+}
+
+fn collect_eval_vars_iterm(t: &ITerm, out: &mut Vec<String>) -> bool {
+    match t.normalize() {
+        ITerm::Num(_) => true,
+        ITerm::Var(v) => {
+            let s = v.as_str().to_string();
+            if !out.contains(&s) {
+                out.push(s);
+            }
+            out.len() <= 4
+        }
+        ITerm::Bin(IdxOp::Add | IdxOp::Sub | IdxOp::Mul, a, b) => {
+            collect_eval_vars_iterm(&a, out) && collect_eval_vars_iterm(&b, out)
+        }
+        _ => false,
+    }
+}
+
+fn collect_eval_vars_prop(p: &PTerm, out: &mut Vec<String>) -> bool {
+    match p {
+        PTerm::Lit(_) => true,
+        PTerm::Eq(a, b) | PTerm::Cmp(_, a, b) => {
+            collect_eval_vars_iterm(a, out) && collect_eval_vars_iterm(b, out)
+        }
+        PTerm::Pred(PredFn::NonZero, a) => collect_eval_vars_iterm(a, out),
+        PTerm::Not(q) => collect_eval_vars_prop(q, out),
+        PTerm::And(a, b) | PTerm::Or(a, b) | PTerm::Implies(a, b) | PTerm::Iff(a, b) => {
+            collect_eval_vars_prop(a, out) && collect_eval_vars_prop(b, out)
+        }
+        _ => false,
+    }
+}
+
+fn eval_iterm_env(t: &ITerm, env: &[(String, i128)]) -> Option<i128> {
+    match t.normalize() {
+        ITerm::Num(s) => s.as_str().parse::<i128>().ok(),
+        ITerm::Var(v) => env.iter().find(|(k, _)| k == v.as_str()).map(|(_, val)| *val),
+        ITerm::Bin(IdxOp::Add, a, b) => eval_iterm_env(&a, env)?.checked_add(eval_iterm_env(&b, env)?),
+        ITerm::Bin(IdxOp::Sub, a, b) => eval_iterm_env(&a, env)?.checked_sub(eval_iterm_env(&b, env)?),
+        ITerm::Bin(IdxOp::Mul, a, b) => eval_iterm_env(&a, env)?.checked_mul(eval_iterm_env(&b, env)?),
+        _ => None,
+    }
+}
+
+fn eval_prop_env(p: &PTerm, env: &[(String, i128)]) -> Option<bool> {
+    match p {
+        PTerm::Lit(b) => Some(*b),
+        PTerm::Eq(a, b) => Some(eval_iterm_env(a, env)? == eval_iterm_env(b, env)?),
+        PTerm::Cmp(op, a, b) => {
+            let x = eval_iterm_env(a, env)?;
+            let y = eval_iterm_env(b, env)?;
+            Some(match op {
+                IdxCmp::Eq => x == y,
+                IdxCmp::Ne => x != y,
+                IdxCmp::Lt => x < y,
+                IdxCmp::Le => x <= y,
+                IdxCmp::Gt => x > y,
+                IdxCmp::Ge => x >= y,
+            })
+        }
+        PTerm::Pred(PredFn::NonZero, a) => Some(eval_iterm_env(a, env)? != 0),
+        PTerm::Not(q) => Some(!eval_prop_env(q, env)?),
+        PTerm::And(a, b) => Some(eval_prop_env(a, env)? && eval_prop_env(b, env)?),
+        PTerm::Or(a, b) => Some(eval_prop_env(a, env)? || eval_prop_env(b, env)?),
+        PTerm::Implies(a, b) => Some(!eval_prop_env(a, env)? || eval_prop_env(b, env)?),
+        PTerm::Iff(a, b) => Some(eval_prop_env(a, env)? == eval_prop_env(b, env)?),
+        _ => None,
+    }
+}
+
+/// Fast bounded small-domain counterexample search for arithmetic/logic goals.
+/// `wider` uses a slightly larger grid (for `by fuzz` / `by bounded`).
+pub(crate) fn falsify_prop(
+    hyps: &[PTerm],
+    goal: &PTerm,
+    nat_vars: &[String],
+    wider: bool,
+) -> FalsifyOutcome {
+    let mut vars: Vec<String> = Vec::new();
+    if !collect_eval_vars_prop(goal, &mut vars) {
+        return FalsifyOutcome::Unsupported;
+    }
+    // Keep only hypotheses that evaluate over the goal's variables (or add up to 4 total).
+    let mut eval_hyps: Vec<&PTerm> = Vec::new();
+    for h in hyps {
+        let mut trial = vars.clone();
+        if collect_eval_vars_prop(h, &mut trial) {
+            vars = trial;
+            eval_hyps.push(h);
+        }
+    }
+    let nat_dom: &[i128] = if wider { &[0, 1, 2, 3, 4, 5] } else { &[0, 1, 2, 3] };
+    let int_dom: &[i128] = if wider { &[0, 1, -1, 2, -2, 3, -3] } else { &[0, 1, -1, 2, -2] };
+    let domains: Vec<&[i128]> = vars
+        .iter()
+        .map(|v| if nat_vars.iter().any(|n| n == v) { nat_dom } else { int_dom })
+        .collect();
+
+    let max_points: usize = if wider { 1296 } else { 625 };
+    let mut env: Vec<(String, i128)> = vars.iter().map(|v| (v.clone(), 0)).collect();
+    let mut samples: usize = 0;
+    let mut visited: usize = 0;
+
+    fn search(
+        idx: usize,
+        domains: &[&[i128]],
+        env: &mut [(String, i128)],
+        hyps: &[&PTerm],
+        goal: &PTerm,
+        samples: &mut usize,
+        visited: &mut usize,
+        max_points: usize,
+    ) -> Option<String> {
+        if *visited >= max_points {
+            return None;
+        }
+        if idx == domains.len() {
+            *visited += 1;
+            for h in hyps {
+                if eval_prop_env(h, env) != Some(true) {
+                    return None;
+                }
+            }
+            if let Some(holds) = eval_prop_env(goal, env) {
+                *samples += 1;
+                if !holds {
+                    if env.is_empty() {
+                        return Some("ground formula evaluates to false".to_string());
+                    }
+                    let assign = env
+                        .iter()
+                        .map(|(k, v)| format!("{k} = {v}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return Some(assign);
+                }
+            }
+            return None;
+        }
+        for &val in domains[idx] {
+            env[idx].1 = val;
+            if let Some(cex) = search(idx + 1, domains, env, hyps, goal, samples, visited, max_points) {
+                return Some(cex);
+            }
+            if *visited >= max_points {
+                break;
+            }
+        }
+        None
+    }
+
+    if let Some(cex) = search(0, &domains, &mut env, &eval_hyps, goal, &mut samples, &mut visited, max_points) {
+        return FalsifyOutcome::Counterexample(cex);
+    }
+    if samples > 0 {
+        FalsifyOutcome::NoCounterexample { samples }
+    } else {
+        FalsifyOutcome::Unsupported
+    }
+}
+
+pub(crate) fn falsify_diagnostic_suffix(
+    hyps: &[PTerm],
+    goal: &PTerm,
+    nat_vars: &[String],
+) -> String {
+    match falsify_prop(hyps, goal, nat_vars, false) {
+        FalsifyOutcome::Counterexample(assign) => {
+            format!("; counterexample: {assign} falsifies the goal")
+        }
+        FalsifyOutcome::NoCounterexample { samples } => {
+            format!(
+                "; no small counterexample found in {samples} samples (consider `by ring`, `by nlinarith`, `by positivity`, or `by simp`)"
+            )
+        }
+        FalsifyOutcome::Unsupported => String::new(),
+    }
+}

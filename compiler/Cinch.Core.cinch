@@ -72,7 +72,7 @@ module Cinch.Core where
   export CRefine, CForget, forgotten-tuple-fields, prove-refinement, CRequire, CDischarge, core-predicates, prove-predicates, required-body, CProved, core-condition, core-let-fact, prove-subtraction, numeric-method-operation
   export with-guarded-bindings, guarded-call-spine, scoped-guarded-call-index, core-definition-contracts-closed, seal-definition-with-contracts
   export scoped-numeric-method-operation, numeric-method-for-types, scoped-numeric-method-comparison, numeric-comparison-for-types, selected-method-function
-  export ProofScope, make-proof-scope, refresh-certificates, scoped-prove-refinement, scoped-prove-predicates, scoped-core-predicates, scoped-core-condition, scoped-core-branch, scoped-core-let-fact, let-type-may-prove, scoped-prove-subtraction, scoped-prove-division
+  export ProofScope, make-proof-scope, refresh-certificates, scoped-prove-refinement, scoped-prove-predicates, scoped-core-predicates, scoped-core-condition, scoped-core-branch, scoped-core-let-fact, scoped-ref-set-post-fact, prepend-ref-set-post-fact, let-type-may-prove, scoped-prove-subtraction, scoped-prove-division
   export scoped-refinement-predicate
   export core-arithmetic, proof-variable, byte-length-variable, borrow-read-variable, number-sort, bool-type, same-number-sort
   export scoped-core-equation-facts, extend-equation-prefix, pattern-value
@@ -4302,6 +4302,32 @@ module Cinch.Core where
                    None -> None))
       other -> None
     other -> None
+  scoped-ref-set-post-fact :: ProofScope -> List Proposition -> CoreTerm -> Option Proposition
+  scoped-ref-set-post-fact gamma facts term = case term of
+    CPrimitive sp ty operation (CArgument at place (CArgument vsp value (CArgumentsEnd end))) ->
+      if operation == "ref-set" then
+        (case place of
+          CLocal lsp mty mid mname [] ->
+            (case mutable-borrow mty of
+              Some (region, carrier) ->
+                if integer-carrier carrier then
+                  let val-term = if is-refinement (core-type value) then CForget vsp carrier value else value in
+                  (case core-arithmetic gamma facts val-term of
+                    Some reading ->
+                      (case mutable-fact-write gamma [(sp, (None :: Option UType))] (PCompare Equal reading reading) of
+                        Some _ -> None
+                        None -> Some (PCompare Equal (borrow-read-variable mid) reading))
+                    None -> None)
+                else None
+              None -> None)
+          other -> None)
+      else None
+    other -> None
+  prepend-ref-set-post-fact :: ProofScope -> List Proposition -> CoreTerm -> List Proposition -> List Proposition
+  prepend-ref-set-post-fact gamma facts term live =
+    case scoped-ref-set-post-fact gamma facts term of
+      Some post -> post : live
+      None -> live
   proof-pattern :: CorePattern -> ProofScope -> ProofScope
   proof-pattern pattern gamma = case pattern of
     CPVar s ty id name -> scope-local id ty gamma
@@ -4374,7 +4400,7 @@ module Cinch.Core where
       let base = case scoped-core-let-fact gamma facts id sc rhs of Some p -> p : facts; None -> facts in
       let introduced = let-abort-narrowing-facts gamma base rhs in
       proof-term gamma facts rhs && proof-term (proof-after-writes (scope-let gamma facts id sc rhs) writes)
-        (facts-after-writes gamma introduced writes) body
+        (prepend-ref-set-post-fact gamma facts rhs (facts-after-writes gamma introduced writes)) body
     CRecursiveFunctions s ty members body -> let bound = recursive-proof-scope gamma members in
       recursive-proofs bound facts members && proof-term bound facts body
     CRecursiveValues s ty region members body ->
@@ -4586,7 +4612,7 @@ module Cinch.Core where
     CLet s ty id name sc rhs body -> let writes = core-mutable-writes rhs in
       let more = case scoped-core-let-fact gamma facts id sc rhs of Some p -> p : facts; None -> facts in
       proof-expected gamma facts (scheme-body sc) rhs &&
-        proof-expected (proof-after-writes (scope-let gamma facts id sc rhs) writes) (facts-after-writes gamma more writes) ty body
+        proof-expected (proof-after-writes (scope-let gamma facts id sc rhs) writes) (prepend-ref-set-post-fact gamma facts rhs (facts-after-writes gamma more writes)) ty body
     CRecursiveFunctions s ty members body -> let bound = recursive-proof-scope gamma members in
       recursive-proofs bound facts members && proof-expected bound facts ty body
     CRecursiveValues s ty region members body ->
@@ -4695,7 +4721,7 @@ module Cinch.Core where
       let writes = core-mutable-writes value in
       let base = case scoped-core-let-fact gamma facts id sc value of Some p -> p : facts; None -> facts in
       let more = let-abort-narrowing-facts gamma base value in
-      CLet s ty id name sc value (refresh-certificates (proof-after-writes (scope-let gamma facts id sc value) writes) (facts-after-writes gamma more writes) body)
+      CLet s ty id name sc value (refresh-certificates (proof-after-writes (scope-let gamma facts id sc value) writes) (prepend-ref-set-post-fact gamma facts value (facts-after-writes gamma more writes)) body)
     CRecursiveFunctions s ty members body -> let bound = recursive-proof-scope gamma members in
       CRecursiveFunctions s ty (map-recursive-functions (refresh-certificates bound facts) members) (refresh-certificates bound facts body)
     CRecursiveValues s ty region members body ->
@@ -6873,7 +6899,7 @@ module Cinch.Core where
       else let writes = core-mutable-writes rhs in
         let base = case scoped-core-let-fact gamma facts id sc rhs of Some fact -> fact : facts; None -> facts in
         let introduced = let-abort-narrowing-facts gamma base rhs in
-        proof-term-refusal (proof-after-writes (scope-let gamma facts id sc rhs) writes) (facts-after-writes gamma introduced writes) body
+        proof-term-refusal (proof-after-writes (scope-let gamma facts id sc rhs) writes) (prepend-ref-set-post-fact gamma facts rhs (facts-after-writes gamma introduced writes)) body
     CApply sp ty fun argument -> proof-application-refusal gamma facts ty (URow UEnd) fun argument
     CApplyEff sp ty row fun argument -> proof-application-refusal gamma facts ty row fun argument
     CDischarge sp ty evidence _ body -> if not (required-call gamma facts body) then "required call: " <> proof-term-refusal gamma facts body
@@ -16048,7 +16074,7 @@ module Cinch.Core where
       let base = case scoped-core-let-fact gamma facts id sc rhs of Some fact -> fact : facts; None -> facts in
       let introduced = let-abort-narrowing-facts gamma base rhs in
       contract-expected-in [] [] gamma facts (scheme-body sc) rhs
-        && contract-term (proof-after-writes (scope-let gamma facts id sc rhs) writes) (facts-after-writes gamma introduced writes) body
+        && contract-term (proof-after-writes (scope-let gamma facts id sc rhs) writes) (prepend-ref-set-post-fact gamma facts rhs (facts-after-writes gamma introduced writes)) body
     CRecursiveFunctions sp ty members body ->
       let bound = recursive-proof-scope gamma members in
       contract-recursive-terms bound facts members && contract-term bound facts body
