@@ -2102,12 +2102,28 @@ module Cinch.PartialEval where
   -- ---------------------------------------------------------------------------
 
   record PeEnv where
-    vals :: List (Nat, CoreTerm)
+    vals :: HashMap Nat CoreTerm
     gvn :: HashMap String CoreTerm
-    domains :: List (Nat, PeDomain)
+    domains :: HashMap Nat PeDomain
+    max-val-id :: Nat
 
   pe-empty-env :: PeEnv
-  pe-empty-env = PeEnv [] hash-map-empty []
+  pe-empty-env = PeEnv hash-map-empty hash-map-empty hash-map-empty 0
+
+  pe-insert-vals :: List (Nat, CoreTerm) -> HashMap Nat CoreTerm -> HashMap Nat CoreTerm
+  pe-insert-vals xs m = case xs of
+    [] -> m
+    (k, v) : rest -> pe-insert-vals rest (hash-map-insert k v m)
+
+  pe-max-vals-id :: List (Nat, CoreTerm) -> Nat -> Nat
+  pe-max-vals-id xs acc = case xs of
+    [] -> acc
+    (k, v) : rest -> pe-max-vals-id rest (pe-max-nat acc (pe-max-nat (k + 1) (pe-term-max-id v)))
+
+  pe-insert-doms :: List (Nat, PeDomain) -> HashMap Nat PeDomain -> HashMap Nat PeDomain
+  pe-insert-doms xs m = case xs of
+    [] -> m
+    (k, d) : rest -> pe-insert-doms rest (hash-map-insert k d m)
 
   pe-wild-marker :: UType -> CoreTerm
   pe-wild-marker ty = CPrimitive pe-span ty "#pe-wild" (CArgumentsEnd pe-span)
@@ -2117,12 +2133,10 @@ module Cinch.PartialEval where
     CPrimitive _ _ op _ -> op == "#pe-wild"
     other -> False
 
-  pe-env-lookup :: Nat -> List (Nat, CoreTerm) -> Option CoreTerm
-  pe-env-lookup id env = case env of
-    [] -> None
-    (key, val) : rest -> if key == id then Some val else pe-env-lookup id rest
+  pe-env-lookup :: Nat -> HashMap Nat CoreTerm -> Option CoreTerm
+  pe-env-lookup id env = hash-map-lookup id env
 
-  pe-env-resolve :: Nat -> List (Nat, CoreTerm) -> CoreTerm -> CoreTerm
+  pe-env-resolve :: Nat -> HashMap Nat CoreTerm -> CoreTerm -> CoreTerm
   pe-env-resolve fuel env term =
     if fuel == 0 then term
     else case term of
@@ -2131,7 +2145,7 @@ module Cinch.PartialEval where
         None -> term
       other -> term
 
-  pe-gvn-atom :: List (Nat, CoreTerm) -> CoreTerm -> Option String
+  pe-gvn-atom :: HashMap Nat CoreTerm -> CoreTerm -> Option String
   pe-gvn-atom env term =
     let resolved = pe-unwrap-identity-term (pe-env-resolve 8 env (pe-unwrap-identity-term term)) in
     case resolved of
@@ -2147,7 +2161,7 @@ module Cinch.PartialEval where
         else None
       other -> None
 
-  pe-gvn-atoms :: List (Nat, CoreTerm) -> List CoreTerm -> Option (List String)
+  pe-gvn-atoms :: HashMap Nat CoreTerm -> List CoreTerm -> Option (List String)
   pe-gvn-atoms env xs = case xs of
     [] -> Some []
     first : rest -> case pe-gvn-atom env first of
@@ -2391,7 +2405,7 @@ module Cinch.PartialEval where
       else tagged-op <> "(" <> a <> "," <> b <> ")"
     other -> tagged-op <> "(" <> pe-join-gvn-args atoms <> ")"
 
-  pe-gvn-key :: List (Nat, CoreTerm) -> Bool -> CoreTerm -> Option String
+  pe-gvn-key :: HashMap Nat CoreTerm -> Bool -> CoreTerm -> Option String
   pe-gvn-key env allow-let-only term = case term of
     CPrimitive _ ty op args ->
       if pe-is-pure-prim-op allow-let-only op then
@@ -2459,7 +2473,7 @@ module Cinch.PartialEval where
   pe-branch-gvn-insert sp raw-op tagged-op a b truth gvn =
     hash-map-insert (pe-build-gvn-key raw-op tagged-op [a, b]) (pe-bool-term sp truth) gvn
 
-  pe-branch-gvn-cmp :: Span -> List (Nat, CoreTerm) -> String -> String -> CoreTerm -> CoreTerm -> HashMap String CoreTerm -> HashMap String CoreTerm -> (HashMap String CoreTerm, HashMap String CoreTerm)
+  pe-branch-gvn-cmp :: Span -> HashMap Nat CoreTerm -> String -> String -> CoreTerm -> CoreTerm -> HashMap String CoreTerm -> HashMap String CoreTerm -> (HashMap String CoreTerm, HashMap String CoreTerm)
   pe-branch-gvn-cmp sp env op tag lhs rhs yes-gvn no-gvn =
     case (pe-gvn-atom env lhs, pe-gvn-atom env rhs) of
       (Some a, Some b) ->
@@ -2479,7 +2493,7 @@ module Cinch.PartialEval where
           None -> (y2, n2)
       other -> (yes-gvn, no-gvn)
 
-  pe-branch-gvn-call :: Span -> List (Nat, CoreTerm) -> CoreTerm -> List CoreTerm -> HashMap String CoreTerm -> HashMap String CoreTerm -> (HashMap String CoreTerm, HashMap String CoreTerm)
+  pe-branch-gvn-call :: Span -> HashMap Nat CoreTerm -> CoreTerm -> List CoreTerm -> HashMap String CoreTerm -> HashMap String CoreTerm -> (HashMap String CoreTerm, HashMap String CoreTerm)
   pe-branch-gvn-call sp env head args y0 n0 = case args of
     [lhs, rhs] -> case head of
       CUse _ _ gname role [] ->
@@ -2495,7 +2509,7 @@ module Cinch.PartialEval where
         None -> (y0, n0)
     other -> (y0, n0)
 
-  pe-branch-gvn-extend-one :: Span -> List (Nat, CoreTerm) -> CoreTerm -> HashMap String CoreTerm -> (HashMap String CoreTerm, HashMap String CoreTerm)
+  pe-branch-gvn-extend-one :: Span -> HashMap Nat CoreTerm -> CoreTerm -> HashMap String CoreTerm -> (HashMap String CoreTerm, HashMap String CoreTerm)
   pe-branch-gvn-extend-one sp env cond base-gvn =
     let (y0, n0) = case pe-gvn-key env False cond of
           Some ck -> (hash-map-insert ck (pe-bool-term sp True) base-gvn, hash-map-insert ck (pe-bool-term sp False) base-gvn)
@@ -2510,7 +2524,7 @@ module Cinch.PartialEval where
         (head, args) -> pe-branch-gvn-call sp env head args y0 n0
       other -> (y0, n0)
 
-  pe-branch-gvn-extend :: Span -> List (Nat, CoreTerm) -> CoreTerm -> HashMap String CoreTerm -> (HashMap String CoreTerm, HashMap String CoreTerm)
+  pe-branch-gvn-extend :: Span -> HashMap Nat CoreTerm -> CoreTerm -> HashMap String CoreTerm -> (HashMap String CoreTerm, HashMap String CoreTerm)
   pe-branch-gvn-extend sp env cond base-gvn = case cond of
     CIf _ _ c1 c2 c3 ->
       if pe-is-false c3 then
@@ -2524,14 +2538,14 @@ module Cinch.PartialEval where
       else pe-branch-gvn-extend-one sp env cond base-gvn
     other -> pe-branch-gvn-extend-one sp env cond base-gvn
 
-  pe-branch-facts-negated :: List (Nat, CoreTerm) -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
+  pe-branch-facts-negated :: HashMap Nat CoreTerm -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
   pe-branch-facts-negated env inner = case pe-env-resolve 8 env inner of
     CLocal sp ty id _ [] ->
       if pe-named ty "Bool" then ([(id, pe-bool-term sp False)], [(id, pe-bool-term sp True)])
       else ([], [])
     other -> ([], [])
 
-  pe-branch-facts-call :: List (Nat, CoreTerm) -> CoreTerm -> List CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
+  pe-branch-facts-call :: HashMap Nat CoreTerm -> CoreTerm -> List CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
   pe-branch-facts-call env head args = case args of
     [lhs, rhs] -> case head of
       CUse _ _ gname role [] ->
@@ -2542,7 +2556,7 @@ module Cinch.PartialEval where
         None -> ([], [])
     other -> ([], [])
 
-  pe-branch-facts-compound :: List (Nat, CoreTerm) -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
+  pe-branch-facts-compound :: HashMap Nat CoreTerm -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
   pe-branch-facts-compound env cond = case pe-unwrap-not cond of
     Some inner -> pe-branch-facts-negated env inner
     None -> case cond of
@@ -2553,28 +2567,28 @@ module Cinch.PartialEval where
         (head, args) -> pe-branch-facts-call env head args
       other -> ([], [])
 
-  pe-branch-facts-one :: List (Nat, CoreTerm) -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
+  pe-branch-facts-one :: HashMap Nat CoreTerm -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
   pe-branch-facts-one env cond = case pe-env-resolve 8 env cond of
     CLocal sp ty id _ [] ->
       if pe-named ty "Bool" then ([(id, pe-bool-term sp True)], [(id, pe-bool-term sp False)])
       else ([], [])
     other -> pe-branch-facts-compound env cond
 
-  pe-branch-facts :: List (Nat, CoreTerm) -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
+  pe-branch-facts :: HashMap Nat CoreTerm -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
   pe-branch-facts env cond = case cond of
     CIf _ _ c1 c2 c3 ->
       if pe-is-false c3 then
         let (y1, _) = pe-branch-facts-one env c1 in
-        let (y2, _) = pe-branch-facts-one (y1 <> env) c2 in
+        let (y2, _) = pe-branch-facts-one (pe-insert-vals y1 env) c2 in
         (y2 <> y1, [])
       else if pe-is-true c2 then
         let (_, n1) = pe-branch-facts-one env c1 in
-        let (_, n2) = pe-branch-facts-one (n1 <> env) c3 in
+        let (_, n2) = pe-branch-facts-one (pe-insert-vals n1 env) c3 in
         ([], n2 <> n1)
       else pe-branch-facts-one env cond
     other -> pe-branch-facts-one env cond
 
-  pe-branch-cmp-facts :: List (Nat, CoreTerm) -> String -> CoreTerm -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
+  pe-branch-cmp-facts :: HashMap Nat CoreTerm -> String -> CoreTerm -> CoreTerm -> (List (Nat, CoreTerm), List (Nat, CoreTerm))
   pe-branch-cmp-facts env op lhs rhs =
     let is-eq = op == "cinch.prim.eqI64" || op == "cinch.prim.eqBool" || op == "==" in
     let is-ne = op == "cinch.prim.neI64" || op == "cinch.prim.neBool" || op == "/=" in
@@ -2744,7 +2758,7 @@ module Cinch.PartialEval where
       Some (mop, _, _) | mop == "ne" || mop == "lt" || mop == "gt" -> Some (pe-bool-term sp False)
       other2 -> None
 
-  pe-gvn-self-fold-bin :: Span -> UType -> List (Nat, CoreTerm) -> String -> List CoreTerm -> Option CoreTerm
+  pe-gvn-self-fold-bin :: Span -> UType -> HashMap Nat CoreTerm -> String -> List CoreTerm -> Option CoreTerm
   pe-gvn-self-fold-bin sp ty vals op args = case args of
     [a, b] ->
       if pe-is-scalar-gvn-ty (core-type a) then
@@ -2754,7 +2768,7 @@ module Cinch.PartialEval where
       else None
     other -> None
 
-  pe-gvn-self-fold :: List (Nat, CoreTerm) -> UType -> CoreTerm -> Option CoreTerm
+  pe-gvn-self-fold :: HashMap Nat CoreTerm -> UType -> CoreTerm -> Option CoreTerm
   pe-gvn-self-fold vals ty term = case term of
     CPrimitive sp _ op args -> case pe-arg-list args of
       Some xs -> pe-gvn-self-fold-bin sp ty vals op xs
@@ -2769,7 +2783,7 @@ module Cinch.PartialEval where
           None -> None
     other -> None
 
-  pe-gvn-lookup :: HashMap String CoreTerm -> List (Nat, CoreTerm) -> Bool -> UType -> CoreTerm -> Option CoreTerm
+  pe-gvn-lookup :: HashMap String CoreTerm -> HashMap Nat CoreTerm -> Bool -> UType -> CoreTerm -> Option CoreTerm
   pe-gvn-lookup gvn vals direct ty term =
     if pe-has-usage-arrow ty then None
     else case pe-gvn-self-fold vals ty term of
@@ -2785,10 +2799,8 @@ module Cinch.PartialEval where
             else if pe-is-scalar-gvn-ty ty || pe-is-true hit || pe-is-false hit then Some hit
             else None
 
-  pe-lookup-domain :: Nat -> List (Nat, PeDomain) -> Option PeDomain
-  pe-lookup-domain id doms = case doms of
-    [] -> None
-    (key, d) : rest -> if key == id then Some d else pe-lookup-domain id rest
+  pe-lookup-domain :: Nat -> HashMap Nat PeDomain -> Option PeDomain
+  pe-lookup-domain id doms = hash-map-lookup id doms
 
   pe-prim-scalar-op :: String -> Option (String, String, String)
   pe-prim-scalar-op op = case op of
@@ -2803,7 +2815,7 @@ module Cinch.PartialEval where
     "cinch.prim.wrappingMulI64" -> Some ("wrapping-mul", "I64", "I64")
     other -> pe-parse-machine-global op
 
-  pe-eval-domain :: List (Nat, CoreTerm) -> List (Nat, PeDomain) -> Nat -> CoreTerm -> Option PeDomain
+  pe-eval-domain :: HashMap Nat CoreTerm -> HashMap Nat PeDomain -> Nat -> CoreTerm -> Option PeDomain
   pe-eval-domain vals doms depth term =
     if depth == 0 then None
     else
@@ -2866,7 +2878,7 @@ module Cinch.PartialEval where
             None -> None)
         other -> None
 
-  pe-eval-op-domain :: List (Nat, CoreTerm) -> List (Nat, PeDomain) -> Nat -> String -> UType -> List CoreTerm -> Option PeDomain
+  pe-eval-op-domain :: HashMap Nat CoreTerm -> HashMap Nat PeDomain -> Nat -> String -> UType -> List CoreTerm -> Option PeDomain
   pe-eval-op-domain vals doms depth op ty args = case pe-prim-scalar-op op of
     Some (mop, arg-sc, res-sc) -> pe-eval-call-domain vals doms depth mop arg-sc res-sc args
     None -> case pe-parse-machine-divrem-global op of
@@ -2877,7 +2889,7 @@ module Cinch.PartialEval where
           other -> None
         None -> None
 
-  pe-eval-call-domain :: List (Nat, CoreTerm) -> List (Nat, PeDomain) -> Nat -> String -> String -> String -> List CoreTerm -> Option PeDomain
+  pe-eval-call-domain :: HashMap Nat CoreTerm -> HashMap Nat PeDomain -> Nat -> String -> String -> String -> List CoreTerm -> Option PeDomain
   pe-eval-call-domain vals doms depth mop arg-sc res-sc args = case args of
     [a] ->
       let da = case pe-eval-domain vals doms depth a of
@@ -2969,7 +2981,7 @@ module Cinch.PartialEval where
         other -> None)
     other -> None
 
-  pe-branch-domains-one :: List (Nat, CoreTerm) -> List (Nat, PeDomain) -> CoreTerm -> (List (Nat, PeDomain), List (Nat, PeDomain))
+  pe-branch-domains-one :: HashMap Nat CoreTerm -> HashMap Nat PeDomain -> CoreTerm -> (List (Nat, PeDomain), List (Nat, PeDomain))
   pe-branch-domains-one vals doms cond = case pe-extract-cmp-parts cond of
     None -> ([], [])
     Some (op, sc, lhs, rhs) ->
@@ -3025,21 +3037,21 @@ module Cinch.PartialEval where
           None -> (y2, n2)
       else (y2, n2)
 
-  pe-branch-domains :: List (Nat, CoreTerm) -> List (Nat, PeDomain) -> CoreTerm -> (List (Nat, PeDomain), List (Nat, PeDomain))
+  pe-branch-domains :: HashMap Nat CoreTerm -> HashMap Nat PeDomain -> CoreTerm -> (List (Nat, PeDomain), List (Nat, PeDomain))
   pe-branch-domains vals doms cond = case cond of
     CIf _ _ c1 c2 c3 ->
       if pe-is-false c3 then
         let (y1, _) = pe-branch-domains-one vals doms c1 in
-        let (y2, _) = pe-branch-domains-one vals (y1 <> doms) c2 in
+        let (y2, _) = pe-branch-domains-one vals (pe-insert-doms y1 doms) c2 in
         (y2 <> y1, [])
       else if pe-is-true c2 then
         let (_, n1) = pe-branch-domains-one vals doms c1 in
-        let (_, n2) = pe-branch-domains-one vals (n1 <> doms) c3 in
+        let (_, n2) = pe-branch-domains-one vals (pe-insert-doms n1 doms) c3 in
         ([], n2 <> n1)
       else pe-branch-domains-one vals doms cond
     other -> pe-branch-domains-one vals doms cond
 
-  pe-divrem-safe-in-domain :: List (Nat, CoreTerm) -> List (Nat, PeDomain) -> String -> String -> CoreTerm -> CoreTerm -> Bool
+  pe-divrem-safe-in-domain :: HashMap Nat CoreTerm -> HashMap Nat PeDomain -> String -> String -> CoreTerm -> CoreTerm -> Bool
   pe-divrem-safe-in-domain vals doms op sc a b =
     case pe-dom-for-scalar sc of
       None -> False
@@ -3052,7 +3064,7 @@ module Cinch.PartialEval where
             && (int-from-i64 (db.dom-smin) > (0 - 1) || int-from-i64 (db.dom-smax) < (0 - 1) || gt-i64 (da.dom-smin) (fallback.dom-smin))
         else False
 
-  pe-discardable-in-domain :: HashMap String Nat -> List (Nat, CoreTerm) -> List (Nat, PeDomain) -> Nat -> CoreTerm -> Bool
+  pe-discardable-in-domain :: HashMap String Nat -> HashMap Nat CoreTerm -> HashMap Nat PeDomain -> Nat -> CoreTerm -> Bool
   pe-discardable-in-domain ctors vals doms depth term =
     if depth == 0 then False
     else if pe-discardable ctors term then True
@@ -3073,7 +3085,7 @@ module Cinch.PartialEval where
             None -> False)
         other2 -> False
 
-  pe-all-discardable-in-domain :: HashMap String Nat -> List (Nat, CoreTerm) -> List (Nat, PeDomain) -> Nat -> List CoreTerm -> Bool
+  pe-all-discardable-in-domain :: HashMap String Nat -> HashMap Nat CoreTerm -> HashMap Nat PeDomain -> Nat -> List CoreTerm -> Bool
   pe-all-discardable-in-domain ctors vals doms depth terms = case terms of
     [] -> True
     first : rest ->
@@ -3143,7 +3155,7 @@ module Cinch.PartialEval where
               other -> None))
       other -> None
 
-  pe-simplify-domain :: HashMap String Nat -> List (Nat, CoreTerm) -> List (Nat, PeDomain) -> Span -> UType -> CoreTerm -> Option CoreTerm
+  pe-simplify-domain :: HashMap String Nat -> HashMap Nat CoreTerm -> HashMap Nat PeDomain -> Span -> UType -> CoreTerm -> Option CoreTerm
   pe-simplify-domain ctors vals doms sp ty term =
     case pe-extract-cmp-parts term of
       Some (op, sc, lhs, rhs) ->
@@ -3215,7 +3227,7 @@ module Cinch.PartialEval where
               other -> pe-simplify-domain-const ctors vals doms sp ty term args)
           (head, args) -> pe-simplify-domain-const ctors vals doms sp ty term args
 
-  pe-simplify-domain-const :: HashMap String Nat -> List (Nat, CoreTerm) -> List (Nat, PeDomain) -> Span -> UType -> CoreTerm -> List CoreTerm -> Option CoreTerm
+  pe-simplify-domain-const :: HashMap String Nat -> HashMap Nat CoreTerm -> HashMap Nat PeDomain -> Span -> UType -> CoreTerm -> List CoreTerm -> Option CoreTerm
   pe-simplify-domain-const ctors vals doms sp ty term args =
     if pe-is-fixed-word-ty ty && pe-all-discardable-in-domain ctors vals doms 6 args && pe-discardable-in-domain ctors vals doms 6 term then
       case (pe-ty-scalar-bits ty, pe-eval-domain vals doms 8 term) of
@@ -3256,8 +3268,8 @@ module Cinch.PartialEval where
                 let (yes-facts, no-facts) = pe-branch-facts (env.vals) c in
                 let (yes-gvn, no-gvn) = pe-branch-gvn-extend sp (env.vals) c (env.gvn) in
                 let (yes-doms, no-doms) = pe-branch-domains (env.vals) (env.domains) c in
-                let yes-env = PeEnv (yes-facts <> (env.vals)) yes-gvn (yes-doms <> (env.domains)) in
-                let no-env = PeEnv (no-facts <> (env.vals)) no-gvn (no-doms <> (env.domains)) in
+                let yes-env = PeEnv (pe-insert-vals yes-facts (env.vals)) yes-gvn (pe-insert-doms yes-doms (env.domains)) (pe-max-vals-id yes-facts (env.max-val-id)) in
+                let no-env = PeEnv (pe-insert-vals no-facts (env.vals)) no-gvn (pe-insert-doms no-doms (env.domains)) (pe-max-vals-id no-facts (env.max-val-id)) in
                 let y2 = pe-term tables yes-env (fuel - 1) yes in
                 let n2 = pe-term tables no-env (fuel - 1) no in
                 if pe-same-local-or-lit y2 n2 && pe-discardable-with (tables.ctors) (tables.arities) c then y2
@@ -3288,7 +3300,9 @@ module Cinch.PartialEval where
                 None -> r0)
               else r0) in
         let rty = core-type r in
-        let vals2 = if is-mono && pe-is-pure-value-with (tables.ctors) (tables.arities) r then (id, r) : (env.vals) else env.vals in
+        let bind-val = is-mono && pe-is-pure-value-with (tables.ctors) (tables.arities) r in
+        let vals2 = if bind-val then hash-map-insert id r (env.vals) else env.vals in
+        let max-id2 = if bind-val then pe-max-nat (env.max-val-id) (pe-max-nat (id + 1) (pe-term-max-id r)) else env.max-val-id in
         let gvn2 = (if is-mono && not (pe-has-usage-arrow rty) then
               (case pe-gvn-key (env.vals) True r of
                 Some key -> hash-map-insert key (CLocal sp rty id name []) (env.gvn)
@@ -3296,12 +3310,12 @@ module Cinch.PartialEval where
               else env.gvn) in
         let doms2 = (if is-mono && pe-is-fixed-word-ty rty then
               (case pe-eval-domain (env.vals) (env.domains) 8 r of
-                Some d | not (pe-dom-is-top d) -> (id, d) : (env.domains)
+                Some d | not (pe-dom-is-top d) -> hash-map-insert id d (env.domains)
                 other -> env.domains)
               else env.domains) in
-        let env2 = PeEnv vals2 gvn2 doms2 in
+        let env2 = PeEnv vals2 gvn2 doms2 max-id2 in
         let b = pe-term tables env2 (fuel - 1) body in
-        if is-mono && not (term-uses-id id b) && pe-discardable-with (tables.ctors) (tables.arities) r then b
+        if is-mono && pe-leaf-avoids-id id b && pe-discardable-with (tables.ctors) (tables.arities) r then b
         else CLet sp ty id name sc r b
       CApply sp ty f x -> pe-app tables env (fuel - 1) sp ty None f x
       CApplyEff sp ty row f x -> pe-app tables env (fuel - 1) sp ty (Some row) f x
@@ -3368,10 +3382,8 @@ module Cinch.PartialEval where
       CHandle sp ty lbl res body h -> CHandle sp ty lbl res (pe-term tables env (fuel - 1) body) (pe-term tables env (fuel - 1) h)
       other -> term
 
-  pe-env-max-id :: List (Nat, CoreTerm) -> Nat
-  pe-env-max-id vals = case vals of
-    [] -> 0
-    (id, term) : rest -> pe-max-nat (pe-max-nat (id + 1) (pe-term-max-id term)) (pe-env-max-id rest)
+  pe-env-max-id :: PeEnv -> Nat
+  pe-env-max-id env = env.max-val-id
 
   pe-bind-factory-args :: Span -> Nat -> List (Nat, String, UType) -> List CoreTerm -> CoreTerm -> CoreTerm
   pe-bind-factory-args sp off params args body = case (params, args) of
@@ -3457,7 +3469,7 @@ module Cinch.PartialEval where
                             -- 5. Unfold small pure closure/record factories (`make-hooks d`).
                             case (row-opt, urole, uactuals, hash-map-lookup uname (tables.factories)) of
                               (None, "value", [], Some (PeFactory fparams fbody)) | fuel > 8 && list-length args == list-length fparams ->
-                                let off = pe-max-nat (pe-term-max-id rebuilt + 1) (pe-env-max-id (env.vals) + 1) in
+                                let off = pe-max-nat (pe-term-max-id rebuilt + 1) (pe-env-max-id env + 1) in
                                 let shifted = pe-shift-term off fbody in
                                 let unfolded = pe-bind-factory-args sp off fparams args shifted in
                                 pe-term tables env (fuel - 8) unfolded
@@ -3500,7 +3512,7 @@ module Cinch.PartialEval where
     CAlternative sp pat body rest ->
       let arm-env = case scrut-id of
             Some sid -> case pe-arm-pat-value pat of
-              Some pval -> PeEnv ((sid, pval) : (env.vals)) (env.gvn) (env.domains)
+              Some pval -> PeEnv (hash-map-insert sid pval (env.vals)) (env.gvn) (env.domains) (pe-max-nat (env.max-val-id) (pe-max-nat (sid + 1) (pe-term-max-id pval)))
               None -> env
             None -> env in
       CAlternative sp pat (pe-term tables arm-env fuel body) (pe-alts tables env fuel scrut-id rest)
@@ -3582,11 +3594,168 @@ module Cinch.PartialEval where
     CDecision sp ty pred cond -> CDecision sp ty pred (pe-subst-given-term sym val repl cond)
     other -> term
 
+  pe-leaf-avoids-id :: Nat -> CoreTerm -> Bool
+  pe-leaf-avoids-id id term = case term of
+    CLocal _ _ lid _ _ -> lid /= id
+    CProofRef _ _ lid _ -> lid /= id
+    CInt _ _ _ -> True
+    CString _ _ _ -> True
+    CChar _ _ _ -> True
+    CSymbol _ _ _ -> True
+    CUnit _ _ -> True
+    CUse _ _ _ _ _ -> True
+    other -> False
+
+  -- | Linear O(N) bottom-up dead-`CLet` elimination threading a single
+  -- `HashMap Nat Nat` of used local IDs (avoids O(N^2) `term-uses-id`
+  -- rescans on deep ANF let chains).
+  pe-dce-term :: PeTables -> CoreTerm -> CoreTerm
+  pe-dce-term tables term = case pe-dce-acc tables term hash-map-empty of
+    (out, _) -> out
+
+  pe-dce-acc :: PeTables -> CoreTerm -> HashMap Nat Nat -> (CoreTerm, HashMap Nat Nat)
+  pe-dce-acc tables term used = case term of
+    CLocal _ _ id _ _ -> (term, hash-map-insert id 1 used)
+    CProofRef _ _ id _ -> (term, hash-map-insert id 1 used)
+    CLet sp ty id name sc rhs body ->
+      case pe-dce-acc tables body used of
+        (b2, u1) ->
+          let is-mono = (case (scheme-params sc, scheme-requirements sc) of ([], []) -> True; other -> False) in
+          let dead = (case hash-map-lookup id u1 of None -> True; Some _ -> False) in
+          if is-mono && dead && pe-discardable-with (tables.ctors) (tables.arities) rhs then (b2, u1)
+          else case pe-dce-acc tables rhs u1 of
+            (r2, u2) -> (CLet sp ty id name sc r2 b2, u2)
+    CApply sp ty f x ->
+      case pe-dce-acc tables x used of
+        (x2, u1) -> case pe-dce-acc tables f u1 of
+          (f2, u2) -> (CApply sp ty f2 x2, u2)
+    CApplyEff sp ty row f x ->
+      case pe-dce-acc tables x used of
+        (x2, u1) -> case pe-dce-acc tables f u1 of
+          (f2, u2) -> (CApplyEff sp ty row f2 x2, u2)
+    CErasedApply sp ty row f w ->
+      case pe-dce-acc tables w used of
+        (w2, u1) -> case pe-dce-acc tables f u1 of
+          (f2, u2) -> (CErasedApply sp ty row f2 w2, u2)
+    CIf sp ty c t f ->
+      case pe-dce-acc tables f used of
+        (f2, u1) -> case pe-dce-acc tables t u1 of
+          (t2, u2) -> case pe-dce-acc tables c u2 of
+            (c2, u3) -> (CIf sp ty c2 t2 f2, u3)
+    CCase sp ty v alts ->
+      case pe-dce-acc tables alts used of
+        (a2, u1) -> case pe-dce-acc tables v u1 of
+          (v2, u2) -> (CCase sp ty v2 a2, u2)
+    CAlternative sp pat body rest ->
+      case pe-dce-acc tables rest used of
+        (r2, u1) -> case pe-dce-acc tables body u1 of
+          (b2, u2) -> (CAlternative sp pat b2 r2, u2)
+    CGuard sp ty g body ->
+      case pe-dce-acc tables body used of
+        (b2, u1) -> case pe-dce-acc tables g u1 of
+          (g2, u2) -> (CGuard sp ty g2 b2, u2)
+    CLambda sp ty p body ->
+      case pe-dce-acc tables body used of
+        (b2, u1) -> (CLambda sp ty p b2, u1)
+    CTuple sp ty fs ->
+      case pe-dce-acc tables fs used of
+        (fs2, u1) -> (CTuple sp ty fs2, u1)
+    CPolyIntro sp ty pids fs ->
+      case pe-dce-acc tables fs used of
+        (fs2, u1) -> (CPolyIntro sp ty pids fs2, u1)
+    CPolyElim sp ty fs pargs ->
+      case pe-dce-acc tables fs used of
+        (fs2, u1) -> (CPolyElim sp ty fs2 pargs, u1)
+    CQualIntro sp ty givens body ->
+      case pe-dce-acc tables body used of
+        (b2, u1) -> (CQualIntro sp ty givens b2, u1)
+    CQualElim sp ty val ev ->
+      case pe-dce-acc tables val used of
+        (v2, u1) -> (CQualElim sp ty v2 ev, u1)
+    CPrimitive sp ty op args ->
+      case pe-dce-acc tables args used of
+        (a2, u1) -> (CPrimitive sp ty op a2, u1)
+    CArgument sp first rest ->
+      case pe-dce-acc tables rest used of
+        (r2, u1) -> case pe-dce-acc tables first u1 of
+          (f2, u2) -> (CArgument sp f2 r2, u2)
+    CRecursiveFunctions sp ty ms body ->
+      case pe-dce-acc tables body used of
+        (b2, u1) -> case pe-dce-acc tables ms u1 of
+          (m2, u2) -> (CRecursiveFunctions sp ty m2 b2, u2)
+    CRecursiveValues sp ty reg ms body ->
+      case pe-dce-acc tables body used of
+        (b2, u1) -> case pe-dce-acc tables ms u1 of
+          (m2, u2) -> (CRecursiveValues sp ty reg m2 b2, u2)
+    CRecursiveBinding id name val rest ->
+      case pe-dce-acc tables rest used of
+        (r2, u1) -> case pe-dce-acc tables val u1 of
+          (v2, u2) -> (CRecursiveBinding id name v2 r2, u2)
+    CScope sp ty reg ev cb ->
+      case pe-dce-acc tables cb used of
+        (c2, u1) -> (CScope sp ty reg ev c2, u1)
+    CMemoScope sp ty reg body ->
+      case pe-dce-acc tables body used of
+        (b2, u1) -> (CMemoScope sp ty reg b2, u1)
+    CSpawn sp ty t body ->
+      case pe-dce-acc tables body used of
+        (b2, u1) -> case pe-dce-acc tables t u1 of
+          (t2, u2) -> (CSpawn sp ty t2 b2, u2)
+    CJoin sp ty t h ->
+      case pe-dce-acc tables h used of
+        (h2, u1) -> case pe-dce-acc tables t u1 of
+          (t2, u2) -> (CJoin sp ty t2 h2, u2)
+    CWith sp ty g v b ->
+      case pe-dce-acc tables b used of
+        (b2, u1) -> case pe-dce-acc tables v u1 of
+          (v2, u2) -> (CWith sp ty g v2 b2, u2)
+    CHandler sp ty ret ops ->
+      case pe-dce-acc tables ops used of
+        (o2, u1) -> case pe-dce-acc tables ret u1 of
+          (r2, u2) -> (CHandler sp ty r2 o2, u2)
+    CHandlerOperation sp slot openings row cl rest ->
+      case pe-dce-acc tables rest used of
+        (r2, u1) -> case pe-dce-acc tables cl u1 of
+          (c2, u2) -> (CHandlerOperation sp slot openings row c2 r2, u2)
+    CHandle sp ty lbl res body h ->
+      case pe-dce-acc tables h used of
+        (h2, u1) -> case pe-dce-acc tables body u1 of
+          (b2, u2) -> (CHandle sp ty lbl res b2 h2, u2)
+    CProofComb sp pred rule args ->
+      case pe-dce-acc tables args used of
+        (a2, u1) -> (CProofComb sp pred rule a2, u1)
+    CDecision sp ty pred cond ->
+      case pe-dce-acc tables cond used of
+        (c2, u1) -> (CDecision sp ty pred c2, u1)
+    CProved sp ty ev body ->
+      case pe-dce-acc tables body used of
+        (b2, u1) -> (CProved sp ty ev b2, u1)
+    CRefine sp ty ev body ->
+      case pe-dce-acc tables body used of
+        (b2, u1) -> (CRefine sp ty ev b2, u1)
+    CRefineProof sp ty w body ->
+      case pe-dce-acc tables body used of
+        (b2, u1) -> case pe-dce-acc tables w u1 of
+          (w2, u2) -> (CRefineProof sp ty w2 b2, u2)
+    CForget sp ty body ->
+      case pe-dce-acc tables body used of
+        (b2, u1) -> (CForget sp ty b2, u1)
+    CCast sp ty body ->
+      case pe-dce-acc tables body used of
+        (b2, u1) -> (CCast sp ty b2, u1)
+    CRequire sp ty body ->
+      case pe-dce-acc tables body used of
+        (b2, u1) -> (CRequire sp ty b2, u1)
+    CDischarge sp ty ev flag body ->
+      case pe-dce-acc tables body used of
+        (b2, u1) -> (CDischarge sp ty ev flag b2, u1)
+    other -> (term, used)
+
   pe-online-clauses :: PeTables -> List CoreClause -> List CoreClause
   pe-online-clauses tables clauses = case clauses of
     [] -> []
     (CoreClause sp pats body) : rest ->
-      (CoreClause sp pats (pe-term tables pe-empty-env 512 body)) : (pe-online-clauses tables rest)
+      (CoreClause sp pats (pe-dce-term tables (pe-term tables pe-empty-env 512 body))) : (pe-online-clauses tables rest)
 
   pe-online-def :: PeTables -> CoreDefinition -> CoreDefinition
   pe-online-def tables d =
@@ -3663,7 +3832,7 @@ module Cinch.PartialEval where
     [] -> True
     first : rest -> (pe-is-capture-val first || pe-is-bindable-shape tables first) && pe-all-bindable tables rest
 
-  pe-arg-shape :: PeTables -> List (Nat, CoreTerm) -> Nat -> CoreTerm -> Option PeShape
+  pe-arg-shape :: PeTables -> HashMap Nat CoreTerm -> Nat -> CoreTerm -> Option PeShape
   pe-arg-shape tables env base-id arg =
     case pe-shape-go tables env base-id 0 False [] [] [] False False arg of
       None -> None
@@ -3688,7 +3857,7 @@ module Cinch.PartialEval where
           None -> None
       else None
 
-  pe-shape-go :: PeTables -> List (Nat, CoreTerm) -> Nat -> Nat -> Bool -> List CoreTerm -> List UType -> List Nat -> Bool -> Bool -> CoreTerm -> Option (String, CoreTerm, List CoreTerm, List UType, List Nat, Bool, Bool)
+  pe-shape-go :: PeTables -> HashMap Nat CoreTerm -> Nat -> Nat -> Bool -> List CoreTerm -> List UType -> List Nat -> Bool -> Bool -> CoreTerm -> Option (String, CoreTerm, List CoreTerm, List UType, List Nat, Bool, Bool)
   pe-shape-go tables env base-id depth from-local free free-tys free-ids has-func has-computed term =
     if depth > pe-max-shape-depth || list-length free > pe-max-shape-free then None
     else
@@ -3744,7 +3913,7 @@ module Cinch.PartialEval where
             other -> None)
         other -> None
 
-  pe-shape-fields :: PeTables -> List (Nat, CoreTerm) -> Nat -> Nat -> Bool -> List CoreTerm -> List UType -> List Nat -> Bool -> Bool -> List CoreTerm -> Option (String, List CoreTerm, List CoreTerm, List UType, List Nat, Bool, Bool)
+  pe-shape-fields :: PeTables -> HashMap Nat CoreTerm -> Nat -> Nat -> Bool -> List CoreTerm -> List UType -> List Nat -> Bool -> Bool -> List CoreTerm -> Option (String, List CoreTerm, List CoreTerm, List UType, List Nat, Bool, Bool)
   pe-shape-fields tables env base-id depth from-local free free-tys free-ids has-func has-computed args = case args of
     [] -> Some ("", [], free, free-tys, free-ids, has-func, has-computed)
     first : rest ->
@@ -4030,7 +4199,7 @@ module Cinch.PartialEval where
       let next = if pe-spec-eligible d then hash-map-insert (d.name) d acc else acc in
       pe-index-eligible rest next
 
-  pe-find-best-arg :: PeTables -> List (Nat, CoreTerm) -> String -> CoreDefinition -> List CoreTerm -> Nat -> Nat -> Option (Nat, PeShape) -> PeSpecState -> Option (Nat, PeShape)
+  pe-find-best-arg :: PeTables -> HashMap Nat CoreTerm -> String -> CoreDefinition -> List CoreTerm -> Nat -> Nat -> Option (Nat, PeShape) -> PeSpecState -> Option (Nat, PeShape)
   pe-find-best-arg tables env caller-name callee-def args idx base-id best st = case args of
     [] -> best
     arg : rest ->
@@ -4074,7 +4243,7 @@ module Cinch.PartialEval where
                 let free-vars = pe-free-locals (shape.free-tys) (shape.free-ids) in
                 let redirected = pe-redirect-self callee arity pos pid cname new-ty free-vars body in
                 let wrapped = CLet csp (core-type redirected) pid pname (mono pty) (shape.template) redirected in
-                let simplified = pe-term tables pe-empty-env 512 wrapped in
+                let simplified = pe-dce-term tables (pe-term tables pe-empty-env 512 wrapped) in
                 let clone-def = CoreDefinition (def.s) cname (mono new-ty) [] [] [] [CoreClause csp new-pats simplified] in
                 let info = PeCloneInfo cname new-ty in
                 let next-st = PeSpecState
@@ -4223,7 +4392,7 @@ module Cinch.PartialEval where
     [] -> False
     first : rest -> pe-used-for-func-spec eligible target-id first || pe-used-for-func-spec-list eligible target-id rest
 
-  pe-has-func-shape :: PeTables -> List (Nat, CoreTerm) -> CoreTerm -> Bool
+  pe-has-func-shape :: PeTables -> HashMap Nat CoreTerm -> CoreTerm -> Bool
   pe-has-func-shape tables env term = case pe-arg-shape tables env 0 term of
     Some shape -> shape.kind == 0
     None -> False
@@ -4271,7 +4440,7 @@ module Cinch.PartialEval where
 
   -- Find the first call argument that is a `CIf` with `Func`-shaped branches
   -- whose target parameter in `def` benefits from `Func` specialization.
-  pe-find-splittable-if-arg :: PeTables -> List (Nat, CoreTerm) -> CoreDefinition -> List CoreTerm -> Nat -> Option (Nat, Span, UType, CoreTerm, CoreTerm, CoreTerm)
+  pe-find-splittable-if-arg :: PeTables -> HashMap Nat CoreTerm -> CoreDefinition -> List CoreTerm -> Nat -> Option (Nat, Span, UType, CoreTerm, CoreTerm, CoreTerm)
   pe-find-splittable-if-arg tables env def args idx = case args of
     [] -> None
     arg : rest ->
@@ -4289,7 +4458,7 @@ module Cinch.PartialEval where
         Some found -> Some found
         None -> pe-find-splittable-if-arg tables env def rest (idx + 1)
 
-  pe-spec-term :: PeTables -> HashMap String CoreDefinition -> String -> List (Nat, CoreTerm) -> PeSpecState -> CoreTerm -> (PeSpecState, CoreTerm)
+  pe-spec-term :: PeTables -> HashMap String CoreDefinition -> String -> HashMap Nat CoreTerm -> PeSpecState -> CoreTerm -> (PeSpecState, CoreTerm)
   pe-spec-term tables eligible caller env st term = case term of
     CLet sp ty id name sc rhs body ->
       case pe-spec-term tables eligible caller env st rhs of
@@ -4319,7 +4488,7 @@ module Cinch.PartialEval where
           (case split-opt of
             Some (st-split, split-term) -> pe-spec-term tables eligible caller env st-split split-term
             None ->
-              let env2 = if is-mono && pe-is-bindable-shape tables r1 then (id, r1) : env else env in
+              let env2 = if is-mono && pe-is-bindable-shape tables r1 then hash-map-insert id r1 env else env in
               case pe-spec-term tables eligible caller env2 st1 body of
                 (st2, b1) -> (st2, CLet sp ty id name sc r1 b1))
     CApply _ _ _ _ -> pe-spec-app tables eligible caller env st term
@@ -4362,7 +4531,7 @@ module Cinch.PartialEval where
     CDischarge sp ty ev fl b -> case pe-spec-term tables eligible caller env st b of (st1, b1) -> (st1, CDischarge sp ty ev fl b1)
     other -> (st, term)
 
-  pe-spec-app :: PeTables -> HashMap String CoreDefinition -> String -> List (Nat, CoreTerm) -> PeSpecState -> CoreTerm -> (PeSpecState, CoreTerm)
+  pe-spec-app :: PeTables -> HashMap String CoreDefinition -> String -> HashMap Nat CoreTerm -> PeSpecState -> CoreTerm -> (PeSpecState, CoreTerm)
   pe-spec-app tables eligible caller env st term =
     case pe-spine term [] of
       (CUse usp uty gname "value" [], args) ->
@@ -4427,7 +4596,7 @@ module Cinch.PartialEval where
               (st2, x1) -> (st2, CApplyEff sp ty row f1 x1)
         other2 -> (st, term)
 
-  pe-spec-list :: PeTables -> HashMap String CoreDefinition -> String -> List (Nat, CoreTerm) -> PeSpecState -> List CoreTerm -> (PeSpecState, List CoreTerm)
+  pe-spec-list :: PeTables -> HashMap String CoreDefinition -> String -> HashMap Nat CoreTerm -> PeSpecState -> List CoreTerm -> (PeSpecState, List CoreTerm)
   pe-spec-list tables eligible caller env st xs = case xs of
     [] -> (st, [])
     first : rest ->
@@ -4435,7 +4604,7 @@ module Cinch.PartialEval where
         (st1, a1) -> case pe-spec-list tables eligible caller env st1 rest of
           (st2, more) -> (st2, a1 : more)
 
-  pe-spec-args :: PeTables -> HashMap String CoreDefinition -> String -> List (Nat, CoreTerm) -> PeSpecState -> CoreTerm -> (PeSpecState, CoreTerm)
+  pe-spec-args :: PeTables -> HashMap String CoreDefinition -> String -> HashMap Nat CoreTerm -> PeSpecState -> CoreTerm -> (PeSpecState, CoreTerm)
   pe-spec-args tables eligible caller env st args = case args of
     CArgument sp first rest ->
       case pe-spec-term tables eligible caller env st first of
@@ -4443,7 +4612,7 @@ module Cinch.PartialEval where
           (st2, r1) -> (st2, CArgument sp a1 r1)
     other -> (st, args)
 
-  pe-spec-alts :: PeTables -> HashMap String CoreDefinition -> String -> List (Nat, CoreTerm) -> PeSpecState -> CoreTerm -> (PeSpecState, CoreTerm)
+  pe-spec-alts :: PeTables -> HashMap String CoreDefinition -> String -> HashMap Nat CoreTerm -> PeSpecState -> CoreTerm -> (PeSpecState, CoreTerm)
   pe-spec-alts tables eligible caller env st alts = case alts of
     CAlternative sp pat body rest ->
       case pe-spec-term tables eligible caller env st body of
@@ -4451,7 +4620,7 @@ module Cinch.PartialEval where
           (st2, r1) -> (st2, CAlternative sp pat b1 r1)
     other -> (st, alts)
 
-  pe-spec-recs :: PeTables -> HashMap String CoreDefinition -> String -> List (Nat, CoreTerm) -> PeSpecState -> CoreTerm -> (PeSpecState, CoreTerm)
+  pe-spec-recs :: PeTables -> HashMap String CoreDefinition -> String -> HashMap Nat CoreTerm -> PeSpecState -> CoreTerm -> (PeSpecState, CoreTerm)
   pe-spec-recs tables eligible caller env st ms = case ms of
     CRecursiveBinding id name val rest ->
       case pe-spec-term tables eligible caller env st val of
@@ -4463,7 +4632,7 @@ module Cinch.PartialEval where
   pe-spec-clauses tables eligible caller st clauses = case clauses of
     [] -> (st, [])
     (CoreClause sp pats body) : rest ->
-      case pe-spec-term tables eligible caller [] st body of
+      case pe-spec-term tables eligible caller hash-map-empty st body of
         (st1, b1) -> case pe-spec-clauses tables eligible caller st1 rest of
           (st2, more) -> (st2, (CoreClause sp pats b1) : more)
 

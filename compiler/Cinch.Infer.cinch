@@ -378,6 +378,7 @@ module Cinch.Infer where
     instances :: InstanceInventory
     guarded :: List GuardedBinding
     givens :: List CoreGiven
+    proof-core :: ProofScope
 
   data ConditionalOrigin where
     ImportedMethod :: ConditionalOrigin
@@ -2822,6 +2823,7 @@ module Cinch.Infer where
   active-borrow-conflict :: List (Bool, UType) -> List CheckedBinding -> Store -> Bool
   active-borrow-conflict loans env st = case env of
     [] -> False
+    (MkBodyContext _ _ _ _) : _ -> False
     binding : rest -> let ty = (case binding of
       MkLocalBinding name sc id level -> scheme-body sc
       MkValueBinding name sc id level value -> scheme-body sc
@@ -7608,8 +7610,17 @@ module Cinch.Infer where
         let ty = requirement.ty in
         case bind-requirements sp rest ((MkGivenBinding (requirement.name) ty symbol) : env) fresh of
           (bound, more, done) -> (bound, (CoreGiven sp symbol ty) : more, done)
+  prepend-nats :: List Nat -> List Nat -> List Nat
+  prepend-nats xs acc = case xs of
+    [] -> acc
+    x : rest -> prepend-nats rest (x : acc)
   env-metas :: List CheckedBinding -> Store -> List Nat
-  env-metas env st = case env of [] -> []; b : rest -> scheme-metas st (checked-scheme b) <> env-metas rest st
+  env-metas env st = env-metas-acc env st []
+  env-metas-acc :: List CheckedBinding -> Store -> List Nat -> List Nat
+  env-metas-acc env st acc = case env of
+    [] -> acc
+    (MkBodyContext _ _ _ _) : _ -> acc
+    b : rest -> env-metas-acc rest st (prepend-nats (scheme-metas st (checked-scheme b)) acc)
   proof-gamma :: List CheckedBinding -> Store -> List (Nat, UType)
   proof-gamma env st = case env of
     (MkBodyContext context names index cache) : rest -> []
@@ -7629,6 +7640,7 @@ module Cinch.Infer where
   env-proof-core-scope :: List CheckedBinding -> ProofScope
   env-proof-core-scope env = case env of
     [] -> make-proof-scope [] []
+    (MkBodyContext context names index cache) : rest -> cache.proof-core
     (MkCheckedBodies context) : rest -> context
     other : rest -> env-proof-core-scope rest
   env-body-context :: List CheckedBinding -> BodyBindings
@@ -7686,7 +7698,7 @@ module Cinch.Infer where
     b : rest -> hash-map-insert (checked-name b) position (binding-positions rest (position + 1))
   -- The projections of a whole environment, folded once at the seal.
   env-cache :: List CheckedBinding -> EnvCache
-  env-cache env = EnvCache (env-inventory env) (env-guarded-bindings env) (env-givens env)
+  env-cache env = EnvCache (env-inventory env) (env-guarded-bindings env) (env-givens env) (env-proof-core-scope env)
   env-body-bindings :: List CheckedBinding -> List BodyBinding
   env-body-bindings env = case env of [] -> []; (MkBodyBinding binding) : rest -> binding : (env-body-bindings rest); other : rest -> env-body-bindings rest
   proof-normalize :: Store -> UType -> UType
@@ -14392,7 +14404,7 @@ module Cinch.Infer where
       let next = case guarded-binding name newly of Some found -> Some found; None -> None in
       MkConditionalBinding (SourceMethod flag) name owner slot dictionary head sc next : source-upgrade-guarded-walk newly rest
     MkBodyContext context names index cache : rest ->
-      let updated = EnvCache (cache.instances) (newly <> cache.guarded) (cache.givens) in
+      let updated = EnvCache (cache.instances) (newly <> cache.guarded) (cache.givens) (cache.proof-core) in
       MkBodyContext context names index updated : source-upgrade-guarded-walk newly rest
     first : rest -> first : source-upgrade-guarded-walk newly rest
   strip-first-checked-bodies :: List CheckedBinding -> List CheckedBinding

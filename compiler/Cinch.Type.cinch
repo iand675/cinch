@@ -12,6 +12,7 @@ module Cinch.Type where
   import Data.String (string-compare, string-byte-length, string-slice)
   import Prim.Machine (ge-i64, lt-i64)
   import Cinch.Index
+  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Cinch.Nominal (interface-global, decode-identity, global-data-core-list, global-data-string-string, global-data-string-length)
   import Cinch.Promote
   import Cinch.Total (TotalFunction, read-total-function, total-identity, total-parameters, total-result, total-function-document, total-function-equal)
@@ -888,6 +889,7 @@ module Cinch.Type where
     promoted :: List PromotedFn
     solve-epoch :: Nat
     intrinsic-origins :: List IntrinsicOrigin
+    type-family-map :: HashMap String TypeFamilyRuleSet
 
   record IntrinsicOrigin where
     owner :: String
@@ -900,37 +902,42 @@ module Cinch.Type where
   store-intrinsic-origins st = st.intrinsic-origins
   record-intrinsic-origin :: Span -> String -> String -> UType -> Store -> Store
   record-intrinsic-origin sp runtime source ty st = case st of
-    Store label next level cells errors numbers in-law depth fams proms epoch origins ->
-      Store label next level cells errors numbers in-law depth fams proms epoch (IntrinsicOrigin (store-current-decl st) sp runtime source ty None : origins)
+    Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map ->
+      Store label next level cells errors numbers in-law depth fams proms epoch (IntrinsicOrigin (store-current-decl st) sp runtime source ty None : origins) fam-map
   append-intrinsic-origins :: List IntrinsicOrigin -> Store -> Store
   append-intrinsic-origins fresh st = case st of
-    Store label next level cells errors numbers in-law depth fams proms epoch origins ->
-      Store label next level cells errors numbers in-law depth fams proms epoch (fresh <> origins)
+    Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map ->
+      Store label next level cells errors numbers in-law depth fams proms epoch (fresh <> origins) fam-map
   record-closed-quote-origin :: Span -> String -> Expr -> UType -> Store -> Store
   record-closed-quote-origin sp key operand ty st = case st of
-    Store label next level cells errors numbers in-law depth fams proms epoch origins ->
-      Store label next level cells errors numbers in-law depth fams proms epoch (IntrinsicOrigin (store-current-decl st) sp "#compiler.closedquote" key ty (Some operand) : origins)
+    Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map ->
+      Store label next level cells errors numbers in-law depth fams proms epoch (IntrinsicOrigin (store-current-decl st) sp "#compiler.closedquote" key ty (Some operand) : origins) fam-map
 
   empty-store :: String -> Store
-  empty-store label = Store label 0 0 EmptyCells (ErrorLog 0 [] False "" [] []) [] False 0 [] [] 0 []
+  empty-store label = Store label 0 0 EmptyCells (ErrorLog 0 [] False "" [] []) [] False 0 [] [] 0 [] hash-map-empty
+  build-type-family-map :: List TypeFamilyRuleSet -> HashMap String TypeFamilyRuleSet
+  build-type-family-map fams = case fams of
+    [] -> hash-map-empty
+    first : rest -> hash-map-insert (first.identity) first (build-type-family-map rest)
+
   with-type-families :: List TypeFamilyRuleSet -> Store -> Store
   with-type-families fams st = case st of
-    Store label next level cells errors numbers in-law depth old proms epoch origins -> Store label next level cells errors numbers in-law depth fams proms epoch origins
+    Store label next level cells errors numbers in-law depth old proms epoch origins fam-map -> Store label next level cells errors numbers in-law depth fams proms epoch origins (build-type-family-map fams)
   with-promoted :: List PromotedFn -> Store -> Store
   with-promoted proms st = case st of
-    Store label next level cells errors numbers in-law depth fams old epoch origins -> Store label next level cells errors numbers in-law depth fams proms epoch origins
+    Store label next level cells errors numbers in-law depth fams old epoch origins fam-map -> Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map
   add-promoted-fn :: PromotedFn -> Store -> Store
   add-promoted-fn fn st = case st of
-    Store label next level cells errors numbers in-law depth fams proms epoch origins -> Store label next level cells errors numbers in-law depth fams (fn : proms) epoch origins
+    Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map -> Store label next level cells errors numbers in-law depth fams (fn : proms) epoch origins fam-map
   with-families-and-promoted :: List TypeFamilyRuleSet -> List PromotedFn -> Store -> Store
   with-families-and-promoted fams proms st = case st of
-    Store label next level cells errors numbers in-law depth old-f old-p epoch origins -> Store label next level cells errors numbers in-law depth fams proms epoch origins
+    Store label next level cells errors numbers in-law depth old-f old-p epoch origins fam-map -> Store label next level cells errors numbers in-law depth fams proms epoch origins (build-type-family-map fams)
   with-let-depth :: Nat -> Store -> Store
   with-let-depth depth st = case st of
-    Store label next level cells errors numbers in-law previous fams proms epoch origins -> Store label next level cells errors numbers in-law depth fams proms epoch origins
+    Store label next level cells errors numbers in-law previous fams proms epoch origins fam-map -> Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map
   with-law-scope :: Bool -> Store -> Store
   with-law-scope active st = case st of
-    Store label next level cells errors numbers in-law depth fams proms epoch origins -> Store label next level cells errors numbers active depth fams proms epoch origins
+    Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map -> Store label next level cells errors numbers active depth fams proms epoch origins fam-map
   render-store-error :: StoreError -> Diagnostic
   render-store-error entry = case entry of
     PlainError diagnostic -> diagnostic
@@ -940,85 +947,85 @@ module Cinch.Type where
     [] -> []
     entry : rest -> (render-store-error entry) : (render-store-errors rest)
   store-errors :: Store -> List Diagnostic
-  store-errors st = case st of Store label next level cells (ErrorLog count errors _ _ _ _) numbers in-law depth fams proms epoch origins -> render-store-errors (reverse errors)
+  store-errors st = case st of Store label next level cells (ErrorLog count errors _ _ _ _) numbers in-law depth fams proms epoch origins fam-map -> render-store-errors (reverse errors)
   store-error-count :: Store -> Nat
-  store-error-count st = case st of Store label next level cells (ErrorLog count errors _ _ _ _) numbers in-law depth fams proms epoch origins -> count
+  store-error-count st = case st of Store label next level cells (ErrorLog count errors _ _ _ _) numbers in-law depth fams proms epoch origins fam-map -> count
   prepend-error :: StoreError -> ErrorLog -> ErrorLog
   prepend-error diagnostic log = case log of ErrorLog count errors cg decl gs reprs -> ErrorLog (count + 1) (diagnostic : errors) cg decl gs reprs
   with-goal-collection :: Bool -> Store -> Store
   with-goal-collection active st = case st of
-    Store label next level cells (ErrorLog count errors _ decl gs reprs) numbers in-law depth fams proms epoch origins ->
-      Store label next level cells (ErrorLog count errors active decl gs reprs) numbers in-law depth fams proms epoch origins
+    Store label next level cells (ErrorLog count errors _ decl gs reprs) numbers in-law depth fams proms epoch origins fam-map ->
+      Store label next level cells (ErrorLog count errors active decl gs reprs) numbers in-law depth fams proms epoch origins fam-map
   with-current-decl :: String -> Store -> Store
   with-current-decl decl st = case st of
-    Store label next level cells (ErrorLog count errors cg _ gs reprs) numbers in-law depth fams proms epoch origins ->
-      Store label next level cells (ErrorLog count errors cg decl gs reprs) numbers in-law depth fams proms epoch origins
+    Store label next level cells (ErrorLog count errors cg _ gs reprs) numbers in-law depth fams proms epoch origins fam-map ->
+      Store label next level cells (ErrorLog count errors cg decl gs reprs) numbers in-law depth fams proms epoch origins fam-map
   store-collect-goals :: Store -> Bool
   store-collect-goals st = case st of
-    Store _ _ _ _ (ErrorLog _ _ cg _ _ _) _ _ _ _ _ _ _ -> cg
+    Store _ _ _ _ (ErrorLog _ _ cg _ _ _) _ _ _ _ _ _ _ _ -> cg
   store-current-decl :: Store -> String
   store-current-decl st = case st of
-    Store _ _ _ _ (ErrorLog _ _ _ decl _ _) _ _ _ _ _ _ _ -> decl
+    Store _ _ _ _ (ErrorLog _ _ _ decl _ _) _ _ _ _ _ _ _ _ -> decl
   store-active-reprs :: Store -> List (String, String)
   store-active-reprs st = case st of
-    Store _ _ _ _ (ErrorLog _ _ _ _ _ reprs) _ _ _ _ _ _ _ -> reprs
+    Store _ _ _ _ (ErrorLog _ _ _ _ _ reprs) _ _ _ _ _ _ _ _ -> reprs
   with-active-reprs :: List (String, String) -> Store -> Store
   with-active-reprs reprs st = case st of
-    Store label next level cells (ErrorLog count errors cg decl gs _) numbers in-law depth fams proms epoch origins ->
-      Store label next level cells (ErrorLog count errors cg decl gs reprs) numbers in-law depth fams proms epoch origins
+    Store label next level cells (ErrorLog count errors cg decl gs _) numbers in-law depth fams proms epoch origins fam-map ->
+      Store label next level cells (ErrorLog count errors cg decl gs reprs) numbers in-law depth fams proms epoch origins fam-map
   record-proof-goal :: ProofGoalSnapshot -> Store -> Store
   record-proof-goal snap st = case st of
-    Store label next level cells (ErrorLog count errors cg decl gs reprs) numbers in-law depth fams proms epoch origins ->
-      if cg then Store label next level cells (ErrorLog count errors cg decl (snap : gs) reprs) numbers in-law depth fams proms epoch origins
+    Store label next level cells (ErrorLog count errors cg decl gs reprs) numbers in-law depth fams proms epoch origins fam-map ->
+      if cg then Store label next level cells (ErrorLog count errors cg decl (snap : gs) reprs) numbers in-law depth fams proms epoch origins fam-map
       else st
   store-raw-goals :: Store -> List ProofGoalSnapshot
   store-raw-goals st = case st of
-    Store _ _ _ _ (ErrorLog _ _ _ _ gs _) _ _ _ _ _ _ _ -> gs
+    Store _ _ _ _ (ErrorLog _ _ _ _ gs _) _ _ _ _ _ _ _ _ -> gs
   store-proof-goals :: Store -> List ProofGoalSnapshot
   store-proof-goals st = reverse (store-raw-goals st)
   store-with-goals :: List ProofGoalSnapshot -> Store -> Store
   store-with-goals gs st = case st of
-    Store label next level cells (ErrorLog count errors cg decl _ reprs) numbers in-law depth fams proms epoch origins ->
-      Store label next level cells (ErrorLog count errors cg decl gs reprs) numbers in-law depth fams proms epoch origins
+    Store label next level cells (ErrorLog count errors cg decl _ reprs) numbers in-law depth fams proms epoch origins fam-map ->
+      Store label next level cells (ErrorLog count errors cg decl gs reprs) numbers in-law depth fams proms epoch origins fam-map
   append-proof-goals :: List ProofGoalSnapshot -> Store -> Store
   append-proof-goals more st = case st of
-    Store label next level cells (ErrorLog count errors cg decl gs reprs) numbers in-law depth fams proms epoch origins ->
-      if cg then Store label next level cells (ErrorLog count errors cg decl (reverse more <> gs) reprs) numbers in-law depth fams proms epoch origins
+    Store label next level cells (ErrorLog count errors cg decl gs reprs) numbers in-law depth fams proms epoch origins fam-map ->
+      if cg then Store label next level cells (ErrorLog count errors cg decl (reverse more <> gs) reprs) numbers in-law depth fams proms epoch origins fam-map
       else st
   store-clear-errors :: Store -> Store
   store-clear-errors st = case st of
-    Store label next level cells (ErrorLog _ _ cg decl gs reprs) numbers in-law depth fams proms epoch origins ->
-      Store label next level cells (ErrorLog 0 [] cg decl gs reprs) numbers in-law depth fams proms epoch origins
+    Store label next level cells (ErrorLog _ _ cg decl gs reprs) numbers in-law depth fams proms epoch origins fam-map ->
+      Store label next level cells (ErrorLog 0 [] cg decl gs reprs) numbers in-law depth fams proms epoch origins fam-map
   enter-level :: Store -> Store
-  enter-level st = case st of Store label next level cells errors numbers in-law depth fams proms epoch origins -> Store label next (level + 1) cells errors numbers in-law depth fams proms epoch origins
+  enter-level st = case st of Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map -> Store label next (level + 1) cells errors numbers in-law depth fams proms epoch origins fam-map
   restore-level :: Nat -> Store -> Store
-  restore-level level st = case st of Store label next old cells errors numbers in-law depth fams proms epoch origins -> Store label next level cells errors numbers in-law depth fams proms epoch origins
+  restore-level level st = case st of Store label next old cells errors numbers in-law depth fams proms epoch origins fam-map -> Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map
   add-error :: Span -> String -> Store -> Store
   add-error sp message st = case st of
-    Store label next level cells errors numbers in-law depth fams proms epoch origins -> Store label next level cells (prepend-error (PlainError (Diagnostic label sp message)) errors) numbers in-law depth fams proms epoch origins
+    Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map -> Store label next level cells (prepend-error (PlainError (Diagnostic label sp message)) errors) numbers in-law depth fams proms epoch origins fam-map
   add-diagnostics :: List Diagnostic -> Store -> Store
   add-diagnostics diagnostics st = case diagnostics of
     [] -> st
     d : rest -> case st of
-      Store label next level cells errors numbers in-law depth fams proms epoch origins ->
-        add-diagnostics rest (Store label next level cells (prepend-error (PlainError d) errors) numbers in-law depth fams proms epoch origins)
+      Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map ->
+        add-diagnostics rest (Store label next level cells (prepend-error (PlainError d) errors) numbers in-law depth fams proms epoch origins fam-map)
   add-mismatch-error :: Span -> UType -> UType -> Store -> Store
   add-mismatch-error sp a b st = case st of
-    Store label next level cells errors numbers in-law depth fams proms epoch origins -> Store label next level cells (prepend-error (MismatchError label sp a b) errors) numbers in-law depth fams proms epoch origins
+    Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map -> Store label next level cells (prepend-error (MismatchError label sp a b) errors) numbers in-law depth fams proms epoch origins fam-map
 
   fresh-meta :: Kind -> Store -> (UType, Store)
   fresh-meta k original =
     if kind-is-ground k then
       case original of
-        Store label next level cells errors numbers in-law depth fams proms epoch origins ->
-          (UMeta next k, Store label (next + 1) level (push-cell (Cell next level k None) cells) errors numbers in-law depth fams proms epoch origins)
+        Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map ->
+          (UMeta next k, Store label (next + 1) level (push-cell (Cell next level k None) cells) errors numbers in-law depth fams proms epoch origins fam-map)
     else
       let checked = validate-kind-indices (Span 0 0 1 1) k original in
       if store-error-count checked > store-error-count original then (UError, checked)
       else fresh-meta-checked k checked
   fresh-meta-checked :: Kind -> Store -> (UType, Store)
   fresh-meta-checked k st = case st of
-    Store label next level cells errors numbers in-law depth fams proms epoch origins ->
+    Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map ->
       let kind = normalize-kind st k in
       let dependencies = kind-metas st kind in
       if not (valid-kind kind) then (UError, add-error (Span 0 0 1 1) "invalid inference variable kind" st)
@@ -1026,11 +1033,11 @@ module Cinch.Type where
       else if not (known-metas dependencies st) then (UError, add-error (Span 0 0 1 1) "unknown inference variable in kind" st)
       else if kind-escapes level kind then (UError, add-error (Span 0 0 1 1) "an inference kind escapes its scope" st)
       else case lower level dependencies st of
-        Store label next level lowered errors numbers in-law depth fams2 proms2 epoch2 origins2 -> (UMeta next kind, Store label (next + 1) level (push-cell (Cell next level kind None) lowered) errors numbers in-law depth fams2 proms2 epoch2 origins2)
+        Store label next level lowered errors numbers in-law depth fams2 proms2 epoch2 origins2 fam-map2 -> (UMeta next kind, Store label (next + 1) level (push-cell (Cell next level kind None) lowered) errors numbers in-law depth fams2 proms2 epoch2 origins2 fam-map2)
   known-metas :: List Nat -> Store -> Bool
   known-metas ids st = case ids of [] -> True; id : rest -> (case find-cell id st of Some cell -> known-metas rest st; None -> False)
   fresh-id :: Store -> (Nat, Store)
-  fresh-id st = case st of Store label next level cells errors numbers in-law depth fams proms epoch origins -> (next, Store label (next + 1) level cells errors numbers in-law depth fams proms epoch origins)
+  fresh-id st = case st of Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map -> (next, Store label (next + 1) level cells errors numbers in-law depth fams proms epoch origins fam-map)
 
   cell-tree-first :: CellTree -> Nat
   cell-tree-first tree = case tree of
@@ -1062,7 +1069,7 @@ module Cinch.Type where
     EmptyCells -> None
     CellRun size tree rest -> if id < cell-tree-first tree then cell id rest else cell-in-tree id tree
   find-cell :: Nat -> Store -> Option Cell
-  find-cell id st = case st of Store label next level cells errors numbers in-law depth fams proms epoch origins -> cell id cells
+  find-cell id st = case st of Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map -> cell id cells
   replace-cell-in-tree :: Nat -> Cell -> CellTree -> CellTree
   replace-cell-in-tree id replacement tree = case tree of
     CellLeaf current -> CellLeaf replacement
@@ -1081,9 +1088,9 @@ module Cinch.Type where
   put-cell :: Cell -> Store -> Store
   put-cell c st = case c of
     Cell id lev kind solution -> case st of
-      Store label next level cells errors numbers in-law depth fams proms epoch origins ->
+      Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map ->
         let next-epoch = case solution of Some _ -> epoch + 1; None -> epoch in
-        Store label next level (replace-cell id c cells) errors numbers in-law depth fams proms next-epoch origins
+        Store label next level (replace-cell id c cells) errors numbers in-law depth fams proms next-epoch origins fam-map
 
   arrow-constructor-kind :: Kind
   arrow-constructor-kind = KFun KType (KFun KType KType)
@@ -1240,7 +1247,7 @@ module Cinch.Type where
         [] -> if kind-is-ground k then ty else normalized-variable st ty
         fams ->
           if fuel > 0 then
-            (case reduce-nullary-family fams name of
+            (case reduce-nullary-family-map (st.type-family-map) fams name of
               Some reduced -> normalize-with (fuel - 1) st reduced
               None -> if kind-is-ground k then ty else normalized-variable st ty)
           else if kind-is-ground k then ty else normalized-variable st ty
@@ -1259,7 +1266,7 @@ module Cinch.Type where
                 None -> applied)
             else applied
           fams ->
-            (case reduce-type-family-app fams applied of
+            (case reduce-type-family-app-map (st.type-family-map) fams applied of
               Some reduced -> normalize-with (fuel - 1) st reduced
               None ->
                 if is-promoted-fn-head applied then
@@ -1415,6 +1422,12 @@ module Cinch.Type where
     UApp f x -> is-type-family-head fams f
     other -> False
 
+  reduce-nullary-family-map :: HashMap String TypeFamilyRuleSet -> List TypeFamilyRuleSet -> String -> Option UType
+  reduce-nullary-family-map fmap fams name = case hash-map-lookup name fmap of
+    Some (TypeFamilyRuleSet id arity closed returns-idx rules) ->
+      if arity == 0 then try-family-rules fams closed rules UEnd else None
+    None -> None
+
   reduce-nullary-family :: List TypeFamilyRuleSet -> String -> Option UType
   reduce-nullary-family fams name = case fams of
     [] -> None
@@ -1446,6 +1459,28 @@ module Cinch.Type where
     UCon name k -> case lookup-type-family name fams of Some _ -> True; None -> False
     UApp f x -> has-type-family-head fams f
     other -> False
+
+  app-head-name :: UType -> Option String
+  app-head-name ty = case ty of
+    UCon name _ -> Some name
+    UApp f _ -> app-head-name f
+    other -> None
+
+  reduce-type-family-app-map :: HashMap String TypeFamilyRuleSet -> List TypeFamilyRuleSet -> UType -> Option UType
+  reduce-type-family-app-map fmap fams ty = case app-head-name ty of
+    None -> None
+    Some name -> case hash-map-lookup name fmap of
+      None -> None
+      Some (TypeFamilyRuleSet id arity closed returns-idx rules) ->
+        case unwrap-app-spine ty [] of
+          (UCon _ _, args) ->
+            if list-length args >= arity then
+              case split-args-at arity args of
+                (matched-args, excess) -> case try-family-rules fams closed rules matched-args of
+                  Some reduced -> Some (apply-app-spine reduced excess)
+                  None -> None
+            else None
+          other2 -> None
 
   reduce-type-family-app :: List TypeFamilyRuleSet -> UType -> Option UType
   reduce-type-family-app fams ty = case fams of
@@ -2853,9 +2888,9 @@ module Cinch.Type where
   instantiate-ordered rigid qs earlier st = case qs of
     [] -> ([], st)
     q : rest -> case st of
-      Store label next level cells errors numbers in-law depth fams proms epoch origins ->
+      Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map ->
         let kind = case earlier of [] -> q.kind; other -> if kind-is-ground (q.kind) then q.kind else transform-kind ReplaceBound earlier (q.kind) in
-        let (ty, next-store) = if rigid then (URigid next (q.name) level kind, Store label (next + 1) level cells errors numbers in-law depth fams proms epoch origins) else fresh-meta kind st in
+        let (ty, next-store) = if rigid then (URigid next (q.name) level kind, Store label (next + 1) level cells errors numbers in-law depth fams proms epoch origins fam-map) else fresh-meta kind st in
         case instantiate-ordered rigid rest ((q.id, ty) : earlier) next-store of
           (pairs, final-store) -> ((q.id, ty) : pairs, final-store)
   instantiate :: Scheme -> Store -> (UType, Store)
@@ -3910,15 +3945,15 @@ module Cinch.Type where
     other -> ty
   reserve-type-ids :: UType -> UType -> Store -> Store
   reserve-type-ids first second st = case st of
-    Store label next level cells errors numbers in-law depth fams proms epoch origins ->
+    Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map ->
       let highest = largest-id (merge-ids (type-all-ids first) (type-all-ids second)) in
-      Store label (if next > highest then next else highest + 1) level cells errors numbers in-law depth fams proms epoch origins
+      Store label (if next > highest then next else highest + 1) level cells errors numbers in-law depth fams proms epoch origins fam-map
   cells-level :: CellStore -> Nat
   cells-level cells = case cells of
     EmptyCells -> 0
     CellRun size tree rest -> max-cell-level (cell-tree-level tree) (cells-level rest)
   pi-level :: Store -> Nat
-  pi-level st = case st of Store label next level cells errors numbers in-law depth fams proms epoch origins -> let highest = cells-level cells in (if level > highest then level else highest) + 1
+  pi-level st = case st of Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map -> let highest = cells-level cells in (if level > highest then level else highest) + 1
   -- Two polytypes are equal when their binders agree in number and kind
   -- and their bodies unify over one shared set of rigid variables, opened
   -- one level deeper than every existing metavariable: `bind-other`'s
@@ -4163,15 +4198,15 @@ module Cinch.Type where
     other -> term
 
   pending-number :: Span -> UType -> Int -> Store -> Store
-  pending-number sp ty value st = case st of Store label next level cells errors numbers in-law depth fams proms epoch origins -> Store label next level cells errors ((PendingNumber sp ty value) : numbers) in-law depth fams proms epoch origins
+  pending-number sp ty value st = case st of Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map -> Store label next level cells errors ((PendingNumber sp ty value) : numbers) in-law depth fams proms epoch origins fam-map
   pending-float :: Span -> UType -> String -> Store -> Store
-  pending-float sp ty raw st = case st of Store label next level cells errors numbers in-law depth fams proms epoch origins -> Store label next level cells errors ((PendingFloat sp ty raw) : numbers) in-law depth fams proms epoch origins
+  pending-float sp ty raw st = case st of Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map -> Store label next level cells errors ((PendingFloat sp ty raw) : numbers) in-law depth fams proms epoch origins fam-map
   -- Primitive equality may see a literal's still-unsolved carrier through
   -- a generic call or constructor. Check it after ordinary constraints and
   -- numeric defaulting; never invent an Eq dictionary or default a skolem.
   pending-comparison :: Span -> UType -> List String -> Store -> Store
   pending-comparison sp ty allowed st = case st of
-    Store label next level cells errors numbers in-law depth fams proms epoch origins -> Store label next level cells errors ((PendingComparison sp ty allowed) : numbers) in-law depth fams proms epoch origins
+    Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map -> Store label next level cells errors ((PendingComparison sp ty allowed) : numbers) in-law depth fams proms epoch origins fam-map
   number-meta-ids :: List PendingNumber -> Store -> List Nat
   number-meta-ids checks st = case checks of
     [] -> []
@@ -4226,7 +4261,7 @@ module Cinch.Type where
   finish-numbers st = let checks = st.numbers in
     let floats = float-meta-ids checks st in
     let checked = check-number-checks floats checks st in
-    case checked of Store label next level cells errors numbers in-law depth fams proms epoch origins -> Store label next level cells errors [] in-law depth fams proms epoch origins
+    case checked of Store label next level cells errors numbers in-law depth fams proms epoch origins fam-map -> Store label next level cells errors [] in-law depth fams proms epoch origins fam-map
 
   checked-structural-function :: StructuralFunction UType -> StructuralFunction Json
   checked-structural-function function = map-structural-function carrier-tree function

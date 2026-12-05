@@ -2832,33 +2832,36 @@ module Cinch.RuntimeIr where
     if not ((writer-program w).reclaim) || in-loop-locals locals then None
     else case word-class (w.context) ty of
       Some 1 ->
-        let info = writer-program w in
-        let mode = frame-let-mode id body (program-frame-borrows info) (program-consumed-params info) empty-imported-borrows False in
-        if mode == 0 then None
-        else (case frame-rhs-shape w rhs of
+        (case frame-rhs-shape w rhs of
           None -> None
           Some (planned, desc, args) ->
-            let n = list-length args in
-            let field-tys = term-types args in
-            case expressions definitions locals planned args of
-              (ready, vals) ->
-                let (w1, fslot) = fresh ready "%fslot" in
-                let (w2, fptr) = fresh w1 "%fptr" in
-                let (w3, fword) = fresh w2 "%fword" in
-                let hdr-live = runtime-header-format runtime-header-frame-rc 1 (description-field desc) in
-                let hdr-dead = runtime-header-format runtime-header-frame-released-rc 1 (description-field desc) in
-                let arr-ty = cat ["[", nat-to-string (n + 1), " x i64]"] in
-                let allocated = (insn5 (insn5 (insn5 w3 "  " fslot " = alloca " arr-ty ", align 8") "  store i64 " (nat-to-string hdr-live) ", ptr " fslot ", align 8") "  " fptr " = getelementptr inbounds i64, ptr " fslot ", i64 1") in
-                let filled = store-typed allocated fptr 0 (typed-words vals) in
-                let boxed = insn5 filled "  " fword " = ptrtoint ptr " fptr " to i64" in
-                let binding = if mode == 1 then Borrowed id ty fword else Local id ty fword in
-                case expression definitions (binding : locals) boxed body of
-                  (done, result) ->
-                    let released = (if mode == 1 then
-                          let marked = insn5 done "  store i64 " (nat-to-string hdr-dead) ", ptr " fslot ", align 8" in
-                          drop-typed-fields-rev field-tys vals marked
-                        else insn3 done "  call void @cinch_frame_release(i64 " fword ")") in
-                    Some (released, result))
+            if term-uses-ev body then None
+            else
+              let info = writer-program w in
+              let mode = frame-let-mode id body (program-frame-borrows info) (program-consumed-params info) empty-imported-borrows False in
+              if mode == 0 then None
+              else
+                let n = list-length args in
+                let field-tys = term-types args in
+                case expressions definitions locals planned args of
+                  (ready, vals) ->
+                    let (w1, fslot) = fresh ready "%fslot" in
+                    let (w2, fptr) = fresh w1 "%fptr" in
+                    let (w3, fword) = fresh w2 "%fword" in
+                    let hdr-live = runtime-header-format runtime-header-frame-rc 1 (description-field desc) in
+                    let hdr-dead = runtime-header-format runtime-header-frame-released-rc 1 (description-field desc) in
+                    let arr-ty = cat ["[", nat-to-string (n + 1), " x i64]"] in
+                    let allocated = (insn5 (insn5 (insn5 w3 "  " fslot " = alloca " arr-ty ", align 8") "  store i64 " (nat-to-string hdr-live) ", ptr " fslot ", align 8") "  " fptr " = getelementptr inbounds i64, ptr " fslot ", i64 1") in
+                    let filled = store-typed allocated fptr 0 (typed-words vals) in
+                    let boxed = insn5 filled "  " fword " = ptrtoint ptr " fptr " to i64" in
+                    let binding = if mode == 1 then Borrowed id ty fword else Local id ty fword in
+                    case expression definitions (binding : locals) boxed body of
+                      (done, result) ->
+                        let released = (if mode == 1 then
+                              let marked = insn5 done "  store i64 " (nat-to-string hdr-dead) ", ptr " fslot ", align 8" in
+                              drop-typed-fields-rev field-tys vals marked
+                            else insn3 done "  call void @cinch_frame_release(i64 " fword ")") in
+                        Some (released, result))
       other -> None
 
   unwrap-let-var :: CoreTerm -> Option Nat
@@ -2911,7 +2914,7 @@ module Cinch.RuntimeIr where
     else case body of
       CTuple sp tty fields -> (case term-fields fields of
         Some actual ->
-          if list-length actual > 16 || not (field-words (w.context) actual) then None
+          if list-length actual > 16 || not (field-words (w.context) actual) || term-uses-ev body then None
           else (case single-direct-move-slot id actual 0 of
             Some slot ->
               (case eval-args-moving definitions locals w slot value 0 actual of
@@ -2925,7 +2928,7 @@ module Cinch.RuntimeIr where
           let args = arguments body [] in
           (case single-direct-move-slot id args 0 of
             None -> None
-            Some slot -> (case constructor cname (writer-program w) of
+            Some slot -> if term-uses-ev body then None else (case constructor cname (writer-program w) of
               Some (owner, tag, c) | list-length args == list-length (core-constructor-fields c) ->
                 (case data-declaration owner (writer-program w) of
                   Some d -> (case core-data-layout d of
@@ -2970,11 +2973,19 @@ module Cinch.RuntimeIr where
   eval-let-body-u :: List CoreDefinition -> List Local -> Writer -> Nat -> UType -> String -> Bool -> CoreTerm -> (Writer, String)
   eval-let-body-u definitions locals w id ty value is-uniq body =
     eval-let-body-inner definitions locals (runtime-source-let id ty value w) id ty value is-uniq body
+  eval-let-body-live :: List CoreDefinition -> List Local -> Writer -> Nat -> UType -> String -> Bool -> CoreTerm -> (Writer, String)
+  eval-let-body-live definitions locals w id ty value is-uniq body =
+    eval-let-body-live-inner definitions locals (runtime-source-let id ty value w) id ty value is-uniq body
+
   eval-let-body-inner :: List CoreDefinition -> List Local -> Writer -> Nat -> UType -> String -> Bool -> CoreTerm -> (Writer, String)
   eval-let-body-inner definitions locals w id ty value is-uniq body =
     if not (term-uses-id id body) then
       expression definitions locals (count-op False ty value w) body
-    else case unwrap-let-var body of
+    else eval-let-body-live-inner definitions locals w id ty value is-uniq body
+
+  eval-let-body-live-inner :: List CoreDefinition -> List Local -> Writer -> Nat -> UType -> String -> Bool -> CoreTerm -> (Writer, String)
+  eval-let-body-live-inner definitions locals w id ty value is-uniq body =
+    case unwrap-let-var body of
       Some lid | lid == id -> (w, value)
       other -> case simple-word-let definitions w body of
         Some (sp2, id2, ty2, rhs2, body2) | id2 /= id && not (term-uses-id id body2) ->
@@ -2984,13 +2995,10 @@ module Cinch.RuntimeIr where
         other -> case body of
           CCase sp2 cty scrut alts | (case unwrap-let-var scrut of Some sid -> sid == id; None -> False) && not (term-uses-id id alts) ->
             case-value-mode-u definitions locals w ty value True is-uniq alts
-          other -> if term-uses-ev body then
-              case expression definitions ((Local id ty value) : locals) w body of
-                (done, result) -> (count-op False ty value done, result)
-            else case try-move-into-alloc definitions locals w id ty value body of
-              Some moved -> moved
-              None -> case expression definitions ((Local id ty value) : locals) w body of
-                (done, result) -> (count-op False ty value done, result)
+          other -> case try-move-into-alloc definitions locals w id ty value body of
+            Some moved -> moved
+            None -> case expression definitions ((Local id ty value) : locals) w body of
+              (done, result) -> (count-op False ty value done, result)
 
   -- | Partial escape split: when a let-bound constructor with trivial arguments
   -- sits above an `if` whose condition does not mention it, sink the `let` into
@@ -3050,19 +3058,19 @@ module Cinch.RuntimeIr where
 
   emit-let :: List CoreDefinition -> List Local -> Writer -> Span -> Nat -> UType -> CoreTerm -> CoreTerm -> (Writer, String)
   emit-let definitions locals w sp id ty rhs body =
-    if term-can-yield rhs && ev-in-ev-function locals then
+    if ev-in-ev-function locals && term-can-yield rhs then
       ev-let-yielding definitions locals w sp id ty rhs body
     else if not (term-uses-id id body) then
       (case expression definitions locals w rhs of
         (bound, value) -> expression definitions locals (count-op False ty value bound) body)
     else case try-let-lambda definitions locals w sp id ty rhs body of
       Some lowered -> lowered
-      None -> case (if term-uses-ev body then None else try-frame-let definitions locals w sp id ty rhs body) of
+      None -> case try-frame-let definitions locals w sp id ty rhs body of
         Some framed -> framed
         None ->
           let is-uniq = term-is-unique-alloc (program-returns-unique (w.context.info)) [] rhs in
           (case expression definitions locals w rhs of
-            (bound, value) -> eval-let-body-u definitions locals bound id ty value is-uniq body)
+            (bound, value) -> eval-let-body-live definitions locals bound id ty value is-uniq body)
 
   stack-cell-local :: Nat -> List Local -> Option (UType, String)
   stack-cell-local id locals = case locals of
