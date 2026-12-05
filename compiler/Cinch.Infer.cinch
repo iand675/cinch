@@ -1412,32 +1412,37 @@ module Cinch.Infer where
       Some found -> case expected of
         Some PDKNat | not (is-nat-kind (type-kind found)) -> bad s (string-concat-all ["expected Nat index, found ", name]) st
         other -> (found, st)
-      None -> case lookup-promoted-rejection kinds name of
-        Some reason -> bad s reason st
-        None -> case expected of
-          Some PDKType -> convert external kinds locals ty st
-          Some PDKNat -> (case convert-index external kinds locals (UCon "Nat" KType) ty st of
-            (v, sv) -> if store-error-count sv > store-error-count st then
-              bad s (string-concat-all ["expected Nat index, found ", diagnostic-member-name name]) st
-              else (v, sv))
-          other -> case lookup-promoted-ctor kinds name of
-            Some info ->
-              if pdk-arity (info.ctor-fields) /= 0 then
-                bad s (string-concat-all ["promoted constructor ", diagnostic-member-name name, " requires arguments"]) st
-              else if promoted-ctor-ok-for-pdk info expected then
-                (UCon (info.ctor-symbol) KType, st)
-              else bad s (string-concat-all ["promoted constructor ", diagnostic-member-name name, " does not match expected kind ", case expected of Some e -> pdk-text e; None -> "Data"]) st
-            None -> case lookup-promoted-fn-in kinds name of
-              Some (canon, arity, ret-idx) -> (UCon ("fn:" <> canon) (promoted-fn-kind arity ret-idx), st)
-              None -> case expected of
-                None -> convert external kinds locals ty st
-                Some exp-pdk ->
-                  if is-type-family-in name (context-type-families kinds) then
-                    (case convert external kinds locals ty st of
-                      (raw, sr) -> let red = normalize sr raw in
-                        if reduced-fits-pdk red exp-pdk then (raw, sr)
-                        else bad s (string-concat-all [diagnostic-member-name name, " is not a promoted value of expected kind ", pdk-text exp-pdk]) sr)
-                  else bad s (string-concat-all [diagnostic-member-name name, " is not a promoted value of expected kind ", pdk-text exp-pdk]) st
+      None ->
+        let prefer-type = (case expected of
+          Some PDKType -> True
+          None -> (case context-kind name kinds of Some _ -> True; None -> False)
+          other -> False) in
+        if prefer-type then convert external kinds locals ty st
+        else case lookup-promoted-rejection kinds name of
+          Some reason -> bad s reason st
+          None -> case expected of
+            Some PDKNat -> (case convert-index external kinds locals (UCon "Nat" KType) ty st of
+              (v, sv) -> if store-error-count sv > store-error-count st then
+                bad s (string-concat-all ["expected Nat index, found ", diagnostic-member-name name]) st
+                else (v, sv))
+            other -> case lookup-promoted-ctor kinds name of
+              Some info ->
+                if pdk-arity (info.ctor-fields) /= 0 then
+                  bad s (string-concat-all ["promoted constructor ", diagnostic-member-name name, " requires arguments"]) st
+                else if promoted-ctor-ok-for-pdk info expected then
+                  (UCon (info.ctor-symbol) KType, st)
+                else bad s (string-concat-all ["promoted constructor ", diagnostic-member-name name, " does not match expected kind ", case expected of Some e -> pdk-text e; None -> "Data"]) st
+              None -> case lookup-promoted-fn-in kinds name of
+                Some (canon, arity, ret-idx) -> (UCon ("fn:" <> canon) (promoted-fn-kind arity ret-idx), st)
+                None -> case expected of
+                  None -> convert external kinds locals ty st
+                  Some exp-pdk ->
+                    if is-type-family-in name (context-type-families kinds) then
+                      (case convert external kinds locals ty st of
+                        (raw, sr) -> let red = normalize sr raw in
+                          if reduced-fits-pdk red exp-pdk then (raw, sr)
+                          else bad s (string-concat-all [diagnostic-member-name name, " is not a promoted value of expected kind ", pdk-text exp-pdk]) sr)
+                    else bad s (string-concat-all [diagnostic-member-name name, " is not a promoted value of expected kind ", pdk-text exp-pdk]) st
     TApp s head args -> case source-type-application head args of
       (TName at name, actuals) ->
         if is-promoted-cons-name name then
@@ -1455,18 +1460,24 @@ module Cinch.Infer where
                     (utl, s2) -> (UApp (UApp (UCon promoted-cons-name (KFun KType (KFun KType KType))) uhd) utl, s2)
               other -> bad s (string-concat-all ["promoted constructor Cons does not match expected kind ", pdk-text (PDKList elem-pdk)]) st)
             Some exp-pdk -> bad s (string-concat-all ["promoted constructor Cons does not match expected kind ", pdk-text exp-pdk]) st)
-        else case lookup-promoted-rejection kinds name of
-          Some reason -> bad s reason st
-          None -> case lookup-promoted-ctor kinds name of
-            Some info | (case expected of Some PDKType -> False; other -> True) ->
-              if not (promoted-ctor-ok-for-pdk info expected) then
-                bad s (string-concat-all ["promoted constructor ", diagnostic-member-name name, " does not match expected kind ", case expected of Some e -> pdk-text e; None -> "Data"]) st
-              else convert-promoted-ctor-args external kinds locals s (UCon (info.ctor-symbol) (pdk-ctor-kind (info.ctor-fields))) (info.ctor-fields) actuals st
-            other -> case lookup-promoted-fn-in kinds name of
-              Some (canon, arity, ret-idx) -> convert-promoted-fn-app external kinds locals s canon arity ret-idx actuals st
-              None -> case expected of
-                Some PDKNat -> convert-index external kinds locals (UCon "Nat" KType) ty st
-                other -> convert external kinds locals ty st
+        else
+          let prefer-type = (case expected of
+            Some PDKType -> True
+            None -> (case context-kind name kinds of Some _ -> True; None -> False)
+            other -> False) in
+          if prefer-type then convert external kinds locals ty st
+          else case lookup-promoted-rejection kinds name of
+            Some reason -> bad s reason st
+            None -> case lookup-promoted-ctor kinds name of
+              Some info ->
+                if not (promoted-ctor-ok-for-pdk info expected) then
+                  bad s (string-concat-all ["promoted constructor ", diagnostic-member-name name, " does not match expected kind ", case expected of Some e -> pdk-text e; None -> "Data"]) st
+                else convert-promoted-ctor-args external kinds locals s (UCon (info.ctor-symbol) (pdk-ctor-kind (info.ctor-fields))) (info.ctor-fields) actuals st
+              None -> case lookup-promoted-fn-in kinds name of
+                Some (canon, arity, ret-idx) -> convert-promoted-fn-app external kinds locals s canon arity ret-idx actuals st
+                None -> case expected of
+                  Some PDKNat -> convert-index external kinds locals (UCon "Nat" KType) ty st
+                  other -> convert external kinds locals ty st
       other -> convert external kinds locals ty st
     other -> case expected of
       Some PDKType -> convert external kinds locals ty st

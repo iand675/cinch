@@ -1,0 +1,18 @@
+-- | Aeson-style JSON serialization and deserialization facade (mirrors Haskell's `Data.Aeson`).
+--
+-- Re-exports the complete `ToJSON`/`FromJSON`/`ToJSONKey`/`FromJSONKey` type classes,
+-- `Value`/`Object`/`JsonArray`/`Key`/`Scientific`, streaming `Encoding`/`Series`,
+-- JSONPath-tracked `Parser`/`JsonResult`, aeson operators (`:=`, `%=`, `@:`, `@:?`, `@:!`, `@!=`),
+-- top-level `encode`/`decode`/`either-decode`/`from-json`, and generic deriving support
+-- (`Generic`, `Options`, `SumEncoding`, `generic-to-json`, `generic-to-encoding`, `generic-parse-json`).
+module Text.Json.Aeson where
+
+  import Data.Generic (Generic, Rep, generic-from, generic-to)
+  import Data.Scientific
+  import Text.Json.Types
+  import Text.Json.Generic
+
+  export module Data.Scientific
+  export module Text.Json.Types
+  export module Text.Json.Generic
+  export Generic, Rep, generic-from, generic-to

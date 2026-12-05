@@ -17,6 +17,7 @@ pub mod cinchdoc;
 pub mod coalesce;
 pub mod codegen;
 pub mod coretext;
+pub mod derive;
 pub mod doc_html;
 pub mod doc_search;
 pub mod grind;

@@ -1081,6 +1081,26 @@
       "path": "Text/Html/Rewriter.cinch"
     },
     {
+      "name": "Data.Generic",
+      "path": "Data/Generic.cinch"
+    },
+    {
+      "name": "Data.Scientific",
+      "path": "Data/Scientific.cinch"
+    },
+    {
+      "name": "Text.Json.Types",
+      "path": "Text/Json/Types.cinch"
+    },
+    {
+      "name": "Text.Json.Generic",
+      "path": "Text/Json/Generic.cinch"
+    },
+    {
+      "name": "Text.Json.Aeson",
+      "path": "Text/Json/Aeson.cinch"
+    },
+    {
       "name": "Text.Json",
       "path": "Text/Json.cinch"
     },
@@ -2115,6 +2135,11 @@
     "Text.Html.Document",
     "Text.Html.Selector",
     "Text.Html.Rewriter",
+    "Data.Generic",
+    "Data.Scientific",
+    "Text.Json.Types",
+    "Text.Json.Generic",
+    "Text.Json.Aeson",
     "Text.Json",
     "Text.Json.Binary32",
     "Text.Json.Value",

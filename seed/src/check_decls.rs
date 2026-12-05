@@ -7100,6 +7100,11 @@ impl Checker {
                         ));
                     }
                 }
+                "derive" => {
+                    if site != AttrSite::TypeDecl {
+                        return Err(Error::at(a.span, site.placement_error(&name)));
+                    }
+                }
                 _ => {
                     if !macro_owned {
                         return Err(Error::at(
@@ -7848,7 +7853,67 @@ impl Checker {
             // class's own methods, which exist at the refined type (this
             // instance) and not at the container, and composing them
             // preserves the predicate by construction.
-            let body_map: HashMap<String, Ty> = if transfer && !from_default {
+            fn ty_has_refinement(checker: &Checker, ty: &Ty) -> bool {
+                if checker.refine_base(ty).is_some() {
+                    return true;
+                }
+                match ty {
+                    Ty::Adt(_, args) | Ty::Tuple(args) => args.iter().any(|a| ty_has_refinement(checker, a)),
+                    Ty::App(f, args) => ty_has_refinement(checker, f) || args.iter().any(|a| ty_has_refinement(checker, a)),
+                    Ty::Fun(a, _, _, b) => ty_has_refinement(checker, a) || ty_has_refinement(checker, b),
+                    Ty::Pi { dom, cod, .. } => ty_has_refinement(checker, dom) || ty_has_refinement(checker, cod),
+                    _ => false,
+                }
+            }
+            fn term_uses_refinement_ops(checker: &Checker, t: &ast::Term) -> bool {
+                match t {
+                    ast::Term::Var(p) => {
+                        if p.quals.is_empty() && matches!(p.name.text.as_str(), "unrefine" | "decide") {
+                            return true;
+                        }
+                        let qual = if p.quals.is_empty() {
+                            None
+                        } else {
+                            Some(p.quals.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("."))
+                        };
+                        checker
+                            .lookup_value(qual.as_deref(), &p.name.text)
+                            .ok()
+                            .is_some_and(|v| ty_has_refinement(checker, &v.scheme.ty))
+                    }
+                    ast::Term::App(f, args, _) => {
+                        term_uses_refinement_ops(checker, f) || args.iter().any(|a| term_uses_refinement_ops(checker, a))
+                    }
+                    ast::Term::Lam(_, body, _) | ast::Term::Ann(body, _, _) | ast::Term::Neg(body, _) => {
+                        term_uses_refinement_ops(checker, body)
+                    }
+                    ast::Term::Let(ds, body, _) | ast::Term::Letrec(ds, body, _) => {
+                        term_uses_refinement_ops(checker, body)
+                            || ds.iter().any(|d| match d {
+                                ast::LocalDecl::Eq { body, .. } => term_uses_refinement_ops(checker, body),
+                                _ => false,
+                            })
+                    }
+                    ast::Term::If { cond, then, els, .. } => {
+                        term_uses_refinement_ops(checker, cond)
+                            || term_uses_refinement_ops(checker, then)
+                            || term_uses_refinement_ops(checker, els)
+                    }
+                    ast::Term::Case(scrut, alts, _) => {
+                        term_uses_refinement_ops(checker, scrut)
+                            || alts.iter().any(|a| {
+                                term_uses_refinement_ops(checker, &a.body)
+                                    || a.guard.as_ref().is_some_and(|g| term_uses_refinement_ops(checker, g))
+                            })
+                    }
+                    ast::Term::Infix(ts, _, _) | ast::Term::Tuple(ts, _) | ast::Term::List(ts, _) => {
+                        ts.iter().any(|x| term_uses_refinement_ops(checker, x))
+                    }
+                    _ => false,
+                }
+            }
+            let uses_refinement_ops = eqs.iter().any(|e| term_uses_refinement_ops(self, &e.body));
+            let body_map: HashMap<String, Ty> = if transfer && !from_default && !uses_refinement_ops {
                 let mut bmap = HashMap::new();
                 for p in &mscheme.params {
                     match sig.params.iter().position(|s| s == p) {
@@ -32502,7 +32567,7 @@ impl Checker {
                 // are already captured; ordinary collection checks their
                 // kinds, layout, duplicates and private-name authority.
                 let mut declarations = vec![ast::Decl::Record(ast::RecordDecl {
-                    name, params: Vec::new(), fields, span,
+                    name, params: Vec::new(), fields, deriving: Vec::new(), span,
                 })];
                 let members = crate::syntax::declarations::bind_group(&mut declarations);
                 crate::syntax::declarations::visit_names(&mut declarations, &mut |name, kind| {
@@ -32915,6 +32980,7 @@ impl Checker {
                 name: ast::Name::new(&tname, sp),
                 params: Vec::new(),
                 fields,
+                deriving: Vec::new(),
                 span: sp,
             }));
             // `encodeT row`: a fresh buffer of the fixed row width, each
