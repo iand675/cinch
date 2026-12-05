@@ -22,10 +22,16 @@ module Image.Png where
   import Data.String
   import Data.Wide (simd-u8x16-add, wrapping-shl-u128, wrapping-shr-u128, wrapping-u128-to-u64, u64-to-u128)
   import Text.Checksum
+  import Text.Flate
   import Text.Zlib
 
   export PngError, PngBadSignature, PngBadChunk, PngBadCrc, PngBadHeader, PngMissingData, PngBadData, png-error-message
-  export png-decode, png-encode, png-config
+  export PngPhys, png-phys, png-phys-x, png-phys-y, png-phys-unit
+  export PngMeta, png-meta-empty, png-meta-gamma, png-meta-phys, png-meta-texts
+  export png-meta-with-gamma, png-meta-with-phys, png-meta-with-text
+  export PngCompression, PngDefaultCompression, PngNoCompression, PngBestSpeed, PngBestCompression
+  export PngEncodeOptions, png-encode-options, png-encode-options-with-meta
+  export png-decode, png-decode-with-meta, png-encode, png-encode-with-options, png-config
 
   -- | A malformed or unsupported PNG file.
   data PngError where
@@ -52,15 +58,100 @@ module Image.Png where
     PngMissingData -> "png: missing image data or palette"
     PngBadData -> "png: invalid image data"
 
+  -- | Physical pixel dimensions from a `pHYs` chunk: pixels per unit X, Y, and unit specifier (0 = unknown, 1 = meter).
+  data PngPhys where
+    -- | X density, Y density, and unit specifier.
+    PngPhys :: Nat -> Nat -> Nat -> PngPhys
+
+  -- | Construct a `PngPhys` record.
+  png-phys :: Nat -> Nat -> Nat -> PngPhys
+  png-phys px py unit = PngPhys px py unit
+
+  -- | Horizontal pixels per unit.
+  png-phys-x :: PngPhys -> Nat
+  png-phys-x p = case p of PngPhys x _ _ -> x
+
+  -- | Vertical pixels per unit.
+  png-phys-y :: PngPhys -> Nat
+  png-phys-y p = case p of PngPhys _ y _ -> y
+
+  -- | Unit specifier (`0` = unknown aspect ratio, `1` = pixels per meter).
+  png-phys-unit :: PngPhys -> Nat
+  png-phys-unit p = case p of PngPhys _ _ u -> u
+
+  -- | Ancillary PNG metadata: optional `gAMA` (gamma * 100000), optional `pHYs`, and `tEXt` keyword/value pairs.
+  data PngMeta where
+    -- | Gamma, physical dimensions, and text entries in document order.
+    PngMeta :: Option Nat -> Option PngPhys -> List (String, String) -> PngMeta
+
+  -- | Empty ancillary metadata.
+  png-meta-empty :: PngMeta
+  png-meta-empty = PngMeta None None Nil
+
+  -- | Decoded `gAMA` value (gamma * 100000), if present.
+  png-meta-gamma :: PngMeta -> Option Nat
+  png-meta-gamma m = case m of PngMeta g _ _ -> g
+
+  -- | Decoded `pHYs` record, if present.
+  png-meta-phys :: PngMeta -> Option PngPhys
+  png-meta-phys m = case m of PngMeta _ p _ -> p
+
+  -- | Decoded `tEXt` `(keyword, text)` entries in archive order.
+  png-meta-texts :: PngMeta -> List (String, String)
+  png-meta-texts m = case m of PngMeta _ _ ts -> ts
+
+  -- | Set the `gAMA` value (gamma * 100000) on metadata.
+  png-meta-with-gamma :: PngMeta -> Nat -> PngMeta
+  png-meta-with-gamma m g = case m of PngMeta _ p ts -> PngMeta (Some g) p ts
+
+  -- | Set the `pHYs` physical pixel dimensions on metadata.
+  png-meta-with-phys :: PngMeta -> PngPhys -> PngMeta
+  png-meta-with-phys m p = case m of PngMeta g _ ts -> PngMeta g (Some p) ts
+
+  -- | Append a `tEXt` `(keyword, value)` chunk to metadata.
+  png-meta-with-text :: PngMeta -> String -> String -> PngMeta
+  png-meta-with-text m k v = case m of PngMeta g p ts -> PngMeta g p (append-text ts (k, v))
+
+  -- | Append one text pair to a list preserving order.
+  append-text :: List (String, String) -> (String, String) -> List (String, String)
+  append-text xs item = case xs of
+    Nil -> Cons item Nil
+    Cons x rest -> Cons x (append-text rest item)
+
+  -- | PNG encoder compression levels for DEFLATE stream encoding.
+  data PngCompression where
+    -- | Default DEFLATE compression.
+    PngDefaultCompression :: PngCompression
+    -- | Uncompressed stored zlib blocks.
+    PngNoCompression :: PngCompression
+    -- | Fast DEFLATE compression.
+    PngBestSpeed :: PngCompression
+    -- | Maximum DEFLATE compression.
+    PngBestCompression :: PngCompression
+
+  -- | PNG encoding options: compression level and optional ancillary metadata.
+  data PngEncodeOptions where
+    -- | Compression level and ancillary metadata to emit.
+    PngEncodeOptions :: PngCompression -> PngMeta -> PngEncodeOptions
+
+  -- | Construct encoding options with the given compression level and empty metadata.
+  png-encode-options :: PngCompression -> PngEncodeOptions
+  png-encode-options level = PngEncodeOptions level png-meta-empty
+
+  -- | Attach ancillary metadata to encoding options.
+  png-encode-options-with-meta :: PngEncodeOptions -> PngMeta -> PngEncodeOptions
+  png-encode-options-with-meta opts meta = case opts of PngEncodeOptions level _ -> PngEncodeOptions level meta
+
   -- | Image header fields: width, height, bit depth, color type and interlace method.
   data Ihdr where
     -- | Fields in the order listed above.
     Ihdr :: Nat -> Nat -> Nat -> Nat -> Nat -> Ihdr
 
-  -- | Chunks gathered while scanning: header, palette RGB bytes, transparency bytes and IDAT pieces (most recent first).
+  -- | Chunks gathered while scanning: header, palette RGB bytes, transparency bytes, IDAT pieces (reversed),
+  -- optional gAMA, optional pHYs, and tEXt entries (reversed).
   data Scan where
     -- | Fields in the order listed above.
-    Scan :: Option Ihdr -> Bytes -> Bytes -> List Bytes -> Scan
+    Scan :: Option Ihdr -> Bytes -> Bytes -> List Bytes -> Option Nat -> Option PngPhys -> List (String, String) -> Scan
 
   -- | A byte or zero past the end.
   at :: Bytes -> Nat -> Nat
@@ -87,16 +178,26 @@ module Image.Png where
     Nil -> True
     Cons b rest -> at input i == b && is-type input (i + 1) rest
 
-  -- | Decode a complete PNG file.
+  -- | Decode a complete PNG file into a `Raster`.
   png-decode :: Bytes -> Result PngError Raster
-  png-decode input =
+  png-decode input = case png-decode-with-meta input of
+    Err e -> Err e
+    Ok (r, _) -> Ok r
+
+  -- | Decode a complete PNG file together with its `gAMA`, `pHYs`, and `tEXt` ancillary metadata.
+  png-decode-with-meta :: Bytes -> Result PngError (Raster, PngMeta)
+  png-decode-with-meta input =
     if not (is-type input 0 [137, 80, 78, 71, 13, 10, 26, 10]) then Err PngBadSignature
-    else case scan-chunks input 8 (Scan None (bytes-new 0) (bytes-new 0) Nil) of
+    else case scan-chunks input 8 (Scan None (bytes-new 0) (bytes-new 0) Nil None None Nil) of
       Err error -> Err error
       Ok found -> case found of
-        Scan header palette trns idat -> case header of
+        Scan header palette trns idat gamma phys texts -> case header of
           None -> Err PngBadHeader
-          Some ihdr -> if is-empty idat then Err PngMissingData else decode-image ihdr palette trns (bytes-concat (reverse idat))
+          Some ihdr ->
+            if is-empty idat then Err PngMissingData
+            else case decode-image ihdr palette trns (bytes-concat (reverse idat)) of
+              Err e -> Err e
+              Ok r -> Ok (r, PngMeta gamma phys (reverse texts))
 
   -- | Read only the header: width, height and the raster format decoding would produce, without inflating
   -- image data. Transparency is taken into account when a tRNS chunk precedes the first IDAT.
@@ -121,7 +222,24 @@ module Image.Png where
     else if is-type input (i + 4) [73, 68, 65, 84] || is-type input (i + 4) [73, 69, 78, 68] then False
     else has-key input (i + 12 + be32 input i) ctype
 
-  -- | Read chunks until IEND, verifying each CRC.
+  -- | Find the first NUL byte in a buffer.
+  find-nul :: Bytes -> Nat -> Option Nat
+  find-nul b i =
+    if i >= bytes-len b then None
+    else if at b i == 0 then Some i
+    else find-nul b (i + 1)
+
+  -- | Parse a `tEXt` chunk (`keyword\0text`) when valid UTF-8.
+  parse-text-chunk :: Bytes -> Option (String, String)
+  parse-text-chunk body = case find-nul body 0 of
+    None -> None
+    Some sep ->
+      if sep == 0 then None
+      else case (string-from-bytes (slice body 0 sep), string-from-bytes (slice body (sep + 1) (bytes-len body))) of
+        (Some k, Some v) -> Some (k, v)
+        other -> None
+
+  -- | Read chunks until IEND, verifying each CRC and collecting ancillary gAMA, pHYs, and tEXt chunks.
   scan-chunks :: Bytes -> Nat -> Scan -> Result PngError Scan
   scan-chunks input i scan =
     if i + 12 > bytes-len input then Err (PngBadChunk i)
@@ -133,12 +251,17 @@ module Image.Png where
       else
         let body = slice input (i + 8) (i + 8 + length) in
         case scan of
-          Scan header palette trns idat ->
+          Scan header palette trns idat gamma phys texts ->
             if is-type input (i + 4) [73, 69, 78, 68] then Ok scan
-            else if is-type input (i + 4) [73, 72, 68, 82] then (case parse-ihdr body of Some h -> scan-chunks input end (Scan (Some h) palette trns idat); None -> Err PngBadHeader)
-            else if is-type input (i + 4) [80, 76, 84, 69] then scan-chunks input end (Scan header body trns idat)
-            else if is-type input (i + 4) [116, 82, 78, 83] then scan-chunks input end (Scan header palette body idat)
-            else if is-type input (i + 4) [73, 68, 65, 84] then scan-chunks input end (Scan header palette trns (Cons body idat))
+            else if is-type input (i + 4) [73, 72, 68, 82] then (case parse-ihdr body of Some h -> scan-chunks input end (Scan (Some h) palette trns idat gamma phys texts); None -> Err PngBadHeader)
+            else if is-type input (i + 4) [80, 76, 84, 69] then scan-chunks input end (Scan header body trns idat gamma phys texts)
+            else if is-type input (i + 4) [116, 82, 78, 83] then scan-chunks input end (Scan header palette body idat gamma phys texts)
+            else if is-type input (i + 4) [73, 68, 65, 84] then scan-chunks input end (Scan header palette trns (Cons body idat) gamma phys texts)
+            else if is-type input (i + 4) [103, 65, 77, 65] && length == 4 then scan-chunks input end (Scan header palette trns idat (Some (be32 body 0)) phys texts)
+            else if is-type input (i + 4) [112, 72, 89, 115] && length == 9 then scan-chunks input end (Scan header palette trns idat gamma (Some (PngPhys (be32 body 0) (be32 body 4) (at body 8))) texts)
+            else if is-type input (i + 4) [116, 69, 88, 116] then
+              let next-texts = case parse-text-chunk body of Some pair -> Cons pair texts; None -> texts in
+              scan-chunks input end (Scan header palette trns idat gamma phys next-texts)
             else scan-chunks input end scan
 
   -- | A natural number below 2^32 as a word.
@@ -388,6 +511,10 @@ module Image.Png where
       let done = place-pixel ihdr trns raw out row px (y * raster-stride out + (x0 + px * dx) * pixel-bytes (raster-format out)) in
       place-pixels ihdr trns raw out row pw y x0 dx (px + 1)
 
+  -- | 2^n.
+  pow2 :: Nat -> NonZero Nat
+  pow2 n = if n == 0 then 1 else if n == 1 then 2 else if n == 2 then 4 else if n == 3 then 8 else if n == 4 then 16 else if n == 5 then 32 else if n == 6 then 64 else if n == 7 then 128 else 256
+
   -- | Sample s of pixel px in a row at the image's bit depth (sixteen-bit samples as numbers).
   sample :: Bytes -> Nat -> Nat -> Nat -> Nat
   sample raw row index depth =
@@ -396,11 +523,9 @@ module Image.Png where
     else
       let bit = index * depth in
       let byte = at raw (row + nat-div bit 8) in
-      nat-rem (nat-div byte (pow2 (minus 8 (nat-rem bit 8 + depth)))) (pow2 depth)
-
-  -- | 2^n.
-  pow2 :: Nat -> NonZero Nat
-  pow2 n = if n == 0 then 1 else if n == 1 then 2 else if n == 2 then 4 else if n == 3 then 8 else if n == 4 then 16 else if n == 5 then 32 else if n == 6 then 64 else if n == 7 then 128 else 256
+      let sh = pow2 (minus 8 (nat-rem bit 8 + depth)) in
+      let md = pow2 depth in
+      nat-rem (nat-div byte sh) md
 
   -- | Write one output sample at eight or sixteen bits.
   emit :: Bytes -> Nat -> Nat -> Bool -> Unit
@@ -457,16 +582,47 @@ module Image.Png where
     if k >= n then ()
     else let w = emit pixels (o + k * step) (sample raw row (px * n + k) depth) (depth == 16) in copy-samples raw row px n depth pixels o step (k + 1)
 
-  -- | Encode a raster as a non-interlaced PNG.
+  -- | Encode a raster as a non-interlaced PNG using default compression and no ancillary chunks.
   png-encode :: Raster -> Bytes
-  png-encode r =
-    let format = raster-format r in
-    let ctype = color-type format in
-    let depth = if is-sixteen format then (16 :: Nat) else 8 in
-    let header = bytes-concat [be32-bytes (raster-width r), be32-bytes (raster-height r), bytes-from-u8s [byte depth, byte ctype, 0, 0, 0]] in
-    let palette-chunks = if ctype == 3 then palette-chunks-of (raster-palette r) else bytes-new 0 in
-    let compressed = deflate (filter-image r (pixel-bytes format)) in
-    bytes-concat [bytes-from-u8s [137, 80, 78, 71, 13, 10, 26, 10], chunk [73, 72, 68, 82] header, palette-chunks, chunk [73, 68, 65, 84] compressed, chunk [73, 69, 78, 68] (bytes-new 0)]
+  png-encode r = png-encode-with-options (png-encode-options PngDefaultCompression) r
+
+  -- | Map `PngCompression` to `FlateCompression`.
+  flate-of-png-compression :: PngCompression -> FlateCompression
+  flate-of-png-compression level = case level of
+    PngDefaultCompression -> FlateDefaultCompression
+    PngNoCompression -> FlateNoCompression
+    PngBestSpeed -> FlateBestSpeed
+    PngBestCompression -> FlateBestCompression
+
+  -- | Encode `tEXt` chunks from `(keyword, value)` pairs.
+  encode-text-chunks :: List (String, String) -> List Bytes
+  encode-text-chunks pairs = case pairs of
+    Nil -> Nil
+    Cons p rest -> case p of
+      (k, v) -> Cons (chunk [116, 69, 88, 116] (bytes-concat [string-to-bytes k, bytes-from-u8s [0], string-to-bytes v])) (encode-text-chunks rest)
+
+  -- | Encode ancillary `gAMA`, `pHYs`, and `tEXt` chunks from `PngMeta`.
+  meta-chunks-of :: PngMeta -> Bytes
+  meta-chunks-of meta = case meta of
+    PngMeta gamma phys texts ->
+      let g-chunk = case gamma of Some g -> chunk [103, 65, 77, 65] (be32-bytes g); None -> bytes-new 0 in
+      let p-chunk = case phys of Some (PngPhys px py u) -> chunk [112, 72, 89, 115] (bytes-concat [be32-bytes px, be32-bytes py, bytes-from-u8s [byte u]]); None -> bytes-new 0 in
+      let t-chunks = bytes-concat (encode-text-chunks texts) in
+      bytes-concat [g-chunk, p-chunk, t-chunks]
+
+  -- | Encode a raster as a non-interlaced PNG with explicit compression level and optional ancillary chunks.
+  png-encode-with-options :: PngEncodeOptions -> Raster -> Bytes
+  png-encode-with-options opts r = case opts of
+    PngEncodeOptions level meta ->
+      let format = raster-format r in
+      let ctype = color-type format in
+      let depth = if is-sixteen format then (16 :: Nat) else 8 in
+      let header = bytes-concat [be32-bytes (raster-width r), be32-bytes (raster-height r), bytes-from-u8s [byte depth, byte ctype, 0, 0, 0]] in
+      let palette-chunks = if ctype == 3 then palette-chunks-of (raster-palette r) else bytes-new 0 in
+      let meta-chunks = meta-chunks-of meta in
+      let filtered = filter-image r (pixel-bytes format) in
+      let compressed = (case level of PngDefaultCompression -> deflate filtered; other -> deflate-level (flate-of-png-compression level) filtered) in
+      bytes-concat [bytes-from-u8s [137, 80, 78, 71, 13, 10, 26, 10], chunk [73, 72, 68, 82] header, meta-chunks, palette-chunks, chunk [73, 68, 65, 84] compressed, chunk [73, 69, 78, 68] (bytes-new 0)]
 
   -- | PNG color type for a raster format.
   color-type :: PixelFormat -> Nat

@@ -136,7 +136,7 @@ impl Checker {
 
     fn compile_rows<'a>(
         &mut self, mut rows: Vec<Row<'a>>, cols: Vec<ECore>, types: Vec<Ty>,
-        expected: &Ty, span: ast::Span, uncovered: &str,
+        expected: &Ty, span: ast::Span, uncovered: &CoveragePath<'_>,
     ) -> Result<ECore> {
         for row in &rows { check_row_binders(&row.pats)?; }
         // A suffix can be reached from several constructor branches, but it
@@ -234,7 +234,7 @@ impl Checker {
     fn compile_matrix_fallback(
         &mut self, frame: &std::rc::Rc<RefCell<MatrixFallback<'_>>>,
         facts: &[MatrixFallbackFact], effects_dirty: bool,
-        expected: &Ty, span: ast::Span, uncovered: &str,
+        expected: &Ty, span: ast::Span, uncovered: &CoveragePath<'_>,
     ) -> Result<ECore> {
         {
             let frame = frame.borrow();

@@ -21,7 +21,7 @@ module Cinch.Contracts where
   import Algebra.Semigroup
 
   export interface-headers, interface-fixity-header, interface-fixity-headers, interface-declarations, public-global
-  export overload-candidates, overload-references, sequencing-providers, materialize-externals, reference-index, reference-index-from, referenced, declaration-references, expr-references, imported-class-references, kernel-references
+  export overload-candidates, overload-references, sequencing-providers, materialize-externals, reference-index, reference-index-from, referenced, declaration-references, param-references, type-references, expr-references, imported-class-references, kernel-references
   export ImportedClasses, imported-classes, imported-class-row
   export prepare-imported-class-methods, imported-class-methods
   export PreparedExternals, prepare-externals, select-externals
@@ -190,7 +190,7 @@ module Cinch.Contracts where
   native-interface-mentioned names = case names of
     [] -> False
     name : rest -> (case export-global name of
-      Ok identity -> has identity ["Effect.Test.Mutate.MutateCtx", "Effect.Test.Mutate.CoreExpr", "Effect.Test.Mutate.Mutant", "Effect.Test.Property.Sample"]
+      Ok identity -> has identity ["Effect.Test.Mutate.MutateCtx", "Effect.Test.Mutate.CoreExpr", "Effect.Test.Mutate.Mutant", "Effect.Test.Mutate.core-value", "Effect.Test.Property.Sample"]
       Err _ -> False) || native-interface-mentioned rest
 
   -- A source with a large reference list is cheaper to handle by scanning
@@ -219,8 +219,24 @@ module Cinch.Contracts where
   compare-external-position (first, a) (second, b) =
     if first < second then LT else if first == second then EQ else GT
 
+  core-value-abi-references :: HashMap String Bool -> List String
+  core-value-abi-references refs =
+    if referenced (interface-global "Effect.Test.Mutate.core-value") refs then
+      map interface-global
+        [ "Effect.Test.Mutate.CoreSymbol", "Effect.Test.Mutate.MkCoreSymbol"
+        , "Effect.Test.Mutate.CoreType", "Effect.Test.Mutate.CTBool", "Effect.Test.Mutate.CTNominal"
+        , "Effect.Test.Mutate.CTFunction", "Effect.Test.Mutate.CTTuple", "Effect.Test.Mutate.CTVariable", "Effect.Test.Mutate.CTOpaque"
+        , "Effect.Test.Mutate.CoreExpr", "Effect.Test.Mutate.CLocal", "Effect.Test.Mutate.CGlobal"
+        , "Effect.Test.Mutate.CInt", "Effect.Test.Mutate.CBool", "Effect.Test.Mutate.CCall"
+        , "Effect.Test.Mutate.CIf", "Effect.Test.Mutate.COpaque"
+        , "Data.Core.List", "Data.Core.Nil", "Data.Core.Cons"
+        ]
+    else []
+
   materialize-externals :: HashMap String Bool -> List Decl -> List (String, String) -> (List Decl, List Diagnostic)
-  materialize-externals references ds seen = case native-expansion (\name -> referenced name references) declaration-reference ds [] of
+  materialize-externals refs ds seen =
+    let references = reference-index-from (core-value-abi-references refs) refs in
+    case native-expansion (\name -> referenced name references) declaration-reference ds [] of
     Err errors -> (ds, errors)
     Ok (expanded, dependencies, changed) ->
       let needed = reference-index-from dependencies references in
@@ -244,7 +260,8 @@ module Cinch.Contracts where
   materialize-native-instance-extension :: List String -> List Decl -> (List Decl, List Decl, List Decl, Bool, List Diagnostic)
   materialize-native-instance-extension identities ds =
     let viewed = map restore-external ds in
-    let references = reference-index (declaration-references viewed) in
+    let base-refs = reference-index (declaration-references viewed) in
+    let references = reference-index-from (core-value-abi-references base-refs) base-refs in
     case native-expansion-partition restore-external (\name -> referenced name references) declaration-reference ds identities of
       Err errors -> (ds, [], [], False, errors)
       Ok (added, retained, retired, dependencies, changed) -> if not changed then (ds, [], [], False, []) else
@@ -253,7 +270,8 @@ module Cinch.Contracts where
   materialize-native-proof-extension :: List String -> List Decl -> (List Decl, List Decl, List Decl, Bool, List Diagnostic)
   materialize-native-proof-extension identities ds =
     let viewed = map restore-external ds in
-    let references = reference-index (declaration-references viewed) in
+    let base-refs = reference-index (declaration-references viewed) in
+    let references = reference-index-from (core-value-abi-references base-refs) base-refs in
     case native-proof-expansion-partition restore-external (\name -> referenced name references) declaration-reference ds identities of
       Err errors -> (ds, [], [], False, errors)
       Ok (added, retained, retired, dependencies, changed) -> if not changed then (ds, [], [], False, []) else
@@ -708,6 +726,7 @@ module Cinch.Contracts where
     DReprJustify s tgt pats pf -> patterns-references pats <> expr-references pf
     DReprSpecialize s tgt pats rhs jopt -> tgt : (patterns-references pats <> expr-references rhs <> (case jopt of Some pf -> expr-references pf; None -> []))
     DForeign s direction abi symbol name ty -> type-references ty <> (if direction == "export" then [name] else [])
+    DStatic s name ty tls align -> type-references ty
     DPrim s name ty spec-opt bodies -> type-references ty <> (case spec-opt of Some expr -> expr-references expr; None -> []) <> prim-body-references bodies
     -- A temporal contract's formulas are checked as ordinary terms over the
     -- definition's parameters (core specification section 10), so every

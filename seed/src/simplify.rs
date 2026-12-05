@@ -658,6 +658,99 @@ impl KnownBits {
         Self { zeros: (!min_diff) & !uncertain, ones: min_diff & !uncertain }
             .truncate_for_scalar(bits, signed)
     }
+
+    /// Sound `KnownBits` multiplication (`self * other` mod 2^bits).
+    ///
+    /// Generalized from Warren (*Hacker's Delight*) / Regehr (`blog.regehr.org`):
+    /// if `a` has `ua` known low bits (`tza` trailing zeros) and `b` has `ub`
+    /// known low bits (`tzb` trailing zeros), then all bits below
+    /// `k = min(ua + tzb, ub + tza)` of `a * b` depend solely on the known low
+    /// bits of `a` and `b` and equal `(a.ones * b.ones) & ((1 << k) - 1)`.
+    fn mul(self, other: Self, bits: u32, signed: bool) -> Self {
+        let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+        let ua = (!(self.zeros | self.ones) & wmask).trailing_zeros().min(bits);
+        let ub = (!(other.zeros | other.ones) & wmask).trailing_zeros().min(bits);
+        let tza = ((!self.zeros) & wmask).trailing_zeros().min(bits);
+        let tzb = ((!other.zeros) & wmask).trailing_zeros().min(bits);
+        let k = (ua + tzb).min(ub + tza).min(bits);
+        if k == 0 {
+            return Self::TOP.truncate_for_scalar(bits, signed);
+        }
+        let mask_k = if k >= 64 { u64::MAX } else { (1u64 << k) - 1 };
+        let prod = (self.ones & wmask).wrapping_mul(other.ones & wmask);
+        Self { zeros: (!prod) & mask_k, ones: prod & mask_k }.truncate_for_scalar(bits, signed)
+    }
+
+    /// Sound `KnownBits` bit-rotation by a constant count mod `bits`.
+    fn rot_const(self, shift: u32, right: bool, bits: u32, signed: bool) -> Self {
+        let s = shift % bits;
+        if s == 0 {
+            return self.truncate_for_scalar(bits, signed);
+        }
+        let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+        let z = self.zeros & wmask;
+        let o = self.ones & wmask;
+        let (rz, ro) = if right {
+            (((z >> s) | (z << (bits - s))) & wmask, ((o >> s) | (o << (bits - s))) & wmask)
+        } else {
+            (((z << s) | (z >> (bits - s))) & wmask, ((o << s) | (o >> (bits - s))) & wmask)
+        };
+        Self { zeros: rz, ones: ro }.truncate_for_scalar(bits, signed)
+    }
+
+    /// Sound `KnownBits` left shift across an exact shift range `[s_lo, s_hi]`.
+    fn shl_range(self, s_lo: u32, s_hi: u32, bits: u32, signed: bool) -> Self {
+        if s_hi - s_lo <= 32 {
+            let mut acc = self.shl_const(s_lo, bits, signed);
+            for s in (s_lo + 1)..=s_hi {
+                let next = self.shl_const(s, bits, signed);
+                acc.zeros &= next.zeros;
+                acc.ones &= next.ones;
+            }
+            return acc;
+        }
+        let low_mask = if s_lo == 0 {
+            0
+        } else if s_lo >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << s_lo) - 1
+        };
+        Self { zeros: low_mask, ones: 0 }.truncate_for_scalar(bits, signed)
+    }
+
+    /// Sound `KnownBits` right shift across an exact shift range `[s_lo, s_hi]`.
+    fn shr_range(self, s_lo: u32, s_hi: u32, bits: u32, signed: bool) -> Self {
+        if s_hi - s_lo <= 32 {
+            let mut acc = self.shr_const(s_lo, bits, signed);
+            for s in (s_lo + 1)..=s_hi {
+                let next = self.shr_const(s, bits, signed);
+                acc.zeros &= next.zeros;
+                acc.ones &= next.ones;
+            }
+            return acc;
+        }
+        let canonical = self.truncate_for_scalar(bits, signed);
+        let sign_bit = 1u64 << (bits - 1);
+        if signed {
+            if (canonical.zeros & sign_bit) != 0 {
+                Self { zeros: !0u64 << (bits - s_lo.min(bits)), ones: 0 }
+                    .truncate_for_scalar(bits, true)
+            } else if (canonical.ones & sign_bit) != 0 {
+                Self { zeros: 0, ones: !0u64 << (bits - s_lo.min(bits)) }
+                    .truncate_for_scalar(bits, true)
+            } else {
+                Self::TOP.truncate_for_scalar(bits, true)
+            }
+        } else if s_lo == 0 {
+            Self::TOP.truncate_for_scalar(bits, false)
+        } else {
+            let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            let low_keep = bits.saturating_sub(s_lo);
+            let keep_mask = if low_keep == 0 { 0 } else { (1u64 << low_keep) - 1 };
+            Self { zeros: wmask & !keep_mask, ones: 0 }.truncate_for_scalar(bits, false)
+        }
+    }
 }
 
 /// Reduced product of `KnownBits` and simultaneous signed/unsigned 64-bit
@@ -1044,6 +1137,9 @@ fn eval_domain_depth(e: &Core, scope: &Scope, tables: &Tables, depth: u8) -> Opt
                 return eval_prim_domain(op, args, scope, tables, depth - 1);
             }
             if let Core::Global(id, _) = &**head {
+                if let Some(op) = prim_machine_divrem_rot_op(&id.0) {
+                    return eval_prim_domain(op, args, scope, tables, depth - 1);
+                }
                 match id.0.as_str() {
                     "cinch.runtime.bytesLenI64"
                     | "cinch.runtime.arrayLenI64"
@@ -1143,11 +1239,57 @@ fn eval_prim_domain(
                 .unwrap_or(fallback)
                 .for_scalar_clamp(ty);
             let b = eval_domain_depth(&args[1], scope, tables, depth)?;
-            let sh = b.is_const()?;
-            let s = ((sh as u64) % (bits as u64)) as u32;
+            if let Some(sh) = b.is_const() {
+                let s = ((sh as u64) % (bits as u64)) as u32;
+                let kb = match sop {
+                    ShiftOp::Shl => a.bits.shl_const(s, bits, signed),
+                    ShiftOp::Shr => a.bits.shr_const(s, bits, signed),
+                };
+                let mut out = IntDomain {
+                    bits: kb,
+                    smin: fallback.smin,
+                    smax: fallback.smax,
+                    umin: fallback.umin,
+                    umax: fallback.umax,
+                };
+                match sop {
+                    ShiftOp::Shl => {
+                        let smin_shifted = (a.smin as i128).checked_shl(s);
+                        let smax_shifted = (a.smax as i128).checked_shl(s);
+                        if let (Some(lo), Some(hi)) = (smin_shifted, smax_shifted) {
+                            if lo >= fallback.smin as i128 && hi <= fallback.smax as i128 {
+                                out.smin = lo as i64;
+                                out.smax = hi as i64;
+                            }
+                        }
+                        let umax_shifted = (a.umax as u128).checked_shl(s);
+                        if let Some(uhi) = umax_shifted {
+                            if uhi <= fallback.umax as u128 {
+                                out.umin = a.umin << s;
+                                out.umax = uhi as u64;
+                            }
+                        }
+                    }
+                    ShiftOp::Shr => {
+                        if signed {
+                            out.smin = a.smin >> s;
+                            out.smax = a.smax >> s;
+                        } else {
+                            out.umin = a.umin >> s;
+                            out.umax = a.umax >> s;
+                        }
+                    }
+                }
+                return out.normalize();
+            }
+            if b.umax >= bits as u64 {
+                return Some(fallback);
+            }
+            let s_lo = b.umin as u32;
+            let s_hi = b.umax as u32;
             let kb = match sop {
-                ShiftOp::Shl => a.bits.shl_const(s, bits, signed),
-                ShiftOp::Shr => a.bits.shr_const(s, bits, signed),
+                ShiftOp::Shl => a.bits.shl_range(s_lo, s_hi, bits, signed),
+                ShiftOp::Shr => a.bits.shr_range(s_lo, s_hi, bits, signed),
             };
             let mut out = IntDomain {
                 bits: kb,
@@ -1158,33 +1300,130 @@ fn eval_prim_domain(
             };
             match sop {
                 ShiftOp::Shl => {
-                    let smin_shifted = (a.smin as i128).checked_shl(s);
-                    let smax_shifted = (a.smax as i128).checked_shl(s);
-                    if let (Some(lo), Some(hi)) = (smin_shifted, smax_shifted) {
-                        if lo >= fallback.smin as i128 && hi <= fallback.smax as i128 {
-                            out.smin = lo as i64;
-                            out.smax = hi as i64;
+                    if let Some(uhi) = (a.umax as u128).checked_shl(s_hi) {
+                        if uhi <= fallback.umax as u128 {
+                            out.umin = a.umin << s_lo;
+                            out.umax = uhi as u64;
                         }
                     }
-                    let umax_shifted = (a.umax as u128).checked_shl(s);
-                    if let Some(uhi) = umax_shifted {
-                        if uhi <= fallback.umax as u128 {
-                            out.umin = a.umin << s;
-                            out.umax = uhi as u64;
+                    if a.smin >= 0 {
+                        if let Some(shi) = (a.smax as i128).checked_shl(s_hi) {
+                            if shi <= fallback.smax as i128 {
+                                out.smin = a.smin << s_lo;
+                                out.smax = shi as i64;
+                            }
                         }
                     }
                 }
                 ShiftOp::Shr => {
                     if signed {
-                        out.smin = a.smin >> s;
-                        out.smax = a.smax >> s;
+                        let corners = [a.smin >> s_lo, a.smin >> s_hi, a.smax >> s_lo, a.smax >> s_hi];
+                        out.smin = *corners.iter().min().unwrap();
+                        out.smax = *corners.iter().max().unwrap();
                     } else {
-                        out.umin = a.umin >> s;
-                        out.umax = a.umax >> s;
+                        out.umin = a.umin >> s_hi;
+                        out.umax = a.umax >> s_lo;
                     }
                 }
             }
             out.normalize()
+        }
+        PrimOp::Rotate { ty, right } if args.len() == 2 => {
+            let (bits, signed) = fixed_scalar_bits(ty)?;
+            let fallback = IntDomain::for_scalar(ty)?;
+            let a = eval_domain_depth(&args[0], scope, tables, depth)
+                .unwrap_or(fallback)
+                .for_scalar_clamp(ty);
+            let Some(b) = eval_domain_depth(&args[1], scope, tables, depth) else {
+                return Some(fallback);
+            };
+            let Some(sh) = b.is_const() else {
+                return Some(fallback);
+            };
+            let s = ((sh as u64) % (bits as u64)) as u32;
+            if s == 0 {
+                return a.normalize();
+            }
+            let mut out = fallback;
+            out.bits = a.bits.rot_const(s, right, bits, signed);
+            out.normalize()
+        }
+        PrimOp::Div { ty } | PrimOp::Rem { ty } if args.len() == 2 => {
+            let (bits, signed) = fixed_scalar_bits(ty)?;
+            let fallback = IntDomain::for_scalar(ty)?;
+            let a = eval_domain_depth(&args[0], scope, tables, depth)
+                .unwrap_or(fallback)
+                .for_scalar_clamp(ty);
+            let b = eval_domain_depth(&args[1], scope, tables, depth)
+                .unwrap_or(fallback)
+                .for_scalar_clamp(ty);
+            let is_rem = matches!(op, PrimOp::Rem { .. });
+            if !signed {
+                if b.umin == 0 {
+                    return Some(fallback);
+                }
+                let mut out = fallback;
+                if is_rem {
+                    if a.umax < b.umin {
+                        return a.normalize();
+                    }
+                    out.umin = 0;
+                    out.umax = a.umax.min(b.umax - 1);
+                    if let Some(c) = b.is_const() {
+                        let cu = c as u64;
+                        if cu.is_power_of_two() {
+                            let mask = cu - 1;
+                            out.bits = a.bits.bit_and(KnownBits::from_const(mask)).truncate_for_scalar(bits, false);
+                        }
+                    }
+                } else {
+                    out.umin = a.umin / b.umax;
+                    out.umax = a.umax / b.umin;
+                    if let Some(c) = b.is_const() {
+                        let cu = c as u64;
+                        if cu.is_power_of_two() {
+                            out.bits = a.bits.shr_const(cu.trailing_zeros(), bits, false);
+                        }
+                    }
+                }
+                out.normalize()
+            } else {
+                let nonzero = b.smin > 0 || b.smax < 0;
+                let safe_min = b.smin > -1 || b.smax < -1 || a.smin > fallback.smin;
+                if !nonzero || !safe_min {
+                    return Some(fallback);
+                }
+                let mut out = fallback;
+                if is_rem {
+                    let max_abs_b = (b.smin as i128).abs().max((b.smax as i128).abs()) - 1;
+                    if a.smin >= 0 {
+                        out.smin = 0;
+                        out.smax = (a.smax as i128).min(max_abs_b) as i64;
+                    } else if a.smax <= 0 {
+                        out.smax = 0;
+                        out.smin = (-((-(a.smin as i128)).min(max_abs_b))) as i64;
+                    } else {
+                        let max_abs_a = (-(a.smin as i128)).max(a.smax as i128);
+                        let bound = max_abs_a.min(max_abs_b);
+                        out.smin = (-bound) as i64;
+                        out.smax = bound as i64;
+                    }
+                } else {
+                    let corners = [
+                        (a.smin as i128) / (b.smin as i128),
+                        (a.smin as i128) / (b.smax as i128),
+                        (a.smax as i128) / (b.smin as i128),
+                        (a.smax as i128) / (b.smax as i128),
+                    ];
+                    let slo = *corners.iter().min().unwrap();
+                    let shi = *corners.iter().max().unwrap();
+                    if slo >= fallback.smin as i128 && shi <= fallback.smax as i128 {
+                        out.smin = slo as i64;
+                        out.smax = shi as i64;
+                    }
+                }
+                out.normalize()
+            }
         }
         PrimOp::Arith { ty, op: aop, mode: ArithMode::Wrapping } if args.len() == 2 => {
             let (bits, signed) = fixed_scalar_bits(ty)?;
@@ -1226,11 +1465,7 @@ fn eval_prim_domain(
                     }
                 }
                 ArithOp::Mul => {
-                    let tz = (a.bits.zeros.trailing_ones() + b.bits.zeros.trailing_ones()).min(64);
-                    if tz > 0 {
-                        let mask = if tz >= 64 { u64::MAX } else { (1u64 << tz) - 1 };
-                        out.bits = KnownBits { zeros: mask, ones: 0 }.truncate_for_scalar(bits, signed);
-                    }
+                    out.bits = a.bits.mul(b.bits, bits, signed);
                     let corners = [
                         (a.smin as i128) * (b.smin as i128),
                         (a.smin as i128) * (b.smax as i128),
@@ -1457,18 +1692,197 @@ fn extract_branch_domains(
     (then_doms, else_doms)
 }
 
+fn droppable_in_domain(e: &Core, scope: &Scope, tables: &Tables, depth: u8) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    if droppable(e, tables) {
+        return true;
+    }
+    let Core::App(head, args) = e else { return false };
+    let op = resolve_prim_op(head, tables).or_else(|| {
+        if let Core::Global(id, _) = &**head {
+            prim_machine_divrem_rot_op(&id.0)
+        } else {
+            None
+        }
+    });
+    let Some(op) = op else { return false };
+    match (op, args.as_slice()) {
+        (PrimOp::Div { ty } | PrimOp::Rem { ty }, [a, b]) => {
+            let Some((bits, signed)) = fixed_scalar_bits(ty) else { return false };
+            let Some(fallback) = IntDomain::for_scalar(ty) else { return false };
+            if !droppable_in_domain(a, scope, tables, depth - 1)
+                || !droppable_in_domain(b, scope, tables, depth - 1)
+            {
+                return false;
+            }
+            let Some(db) = eval_domain(b, scope, tables).map(|d| d.for_scalar_clamp(ty)) else {
+                return false;
+            };
+            if !signed {
+                db.umin > 0
+            } else {
+                let da = eval_domain(a, scope, tables)
+                    .unwrap_or(fallback)
+                    .for_scalar_clamp(ty);
+                let _ = bits;
+                (db.smin > 0 || db.smax < 0)
+                    && (db.smin > -1 || db.smax < -1 || da.smin > fallback.smin)
+            }
+        }
+        (PrimOp::Rotate { .. }, [a, b]) => {
+            droppable_in_domain(a, scope, tables, depth - 1)
+                && droppable_in_domain(b, scope, tables, depth - 1)
+        }
+        _ if is_droppable_scalar_prim(op) => {
+            args.iter().all(|a| droppable_in_domain(a, scope, tables, depth - 1))
+        }
+        _ => false,
+    }
+}
+
+/// Lemire's direct divisibility check ("Faster Remainder by Direct Computation",
+/// `lemire.me`): rewrite unsigned `(x % C) == 0` / `!= 0` for constant `C > 1`
+/// (`C = 2^t * D`, `D` odd) into `(x & (C - 1)) == 0` when `D == 1`, or
+/// `rotr(x * inv_D, t) <= (wmask / C)` (resp. `>`) when `D > 1`.
+fn try_lemire_divisibility(
+    ty: Scalar,
+    cop: CmpOp,
+    args: &[Core],
+    tables: &Tables,
+) -> Option<Core> {
+    if !matches!(cop, CmpOp::Eq | CmpOp::Ne) || args.len() != 2 {
+        return None;
+    }
+    let (bits, false) = fixed_scalar_bits(ty)? else {
+        return None;
+    };
+    let inner = match (&args[0], &args[1]) {
+        (e, Core::Int(0)) | (Core::Int(0), e) => e,
+        _ => return None,
+    };
+    let Core::App(rh, rargs) = inner else { return None };
+    let rop = resolve_prim_op(rh, tables)?;
+    let (PrimOp::Rem { ty: rty }, [x, Core::Int(c_raw)]) = (rop, rargs.as_slice()) else {
+        return None;
+    };
+    if rty != ty {
+        return None;
+    }
+    let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+    let c = (fixed_val(*c_raw, bits, false) as u64) & wmask;
+    if c <= 1 {
+        return None;
+    }
+    let t = c.trailing_zeros();
+    let d = c >> t;
+    if d == 1 {
+        let mask = trunc_fixed((c - 1) as i128, bits, false);
+        let masked = Core::App(
+            Box::new(Core::Prim(PrimOp::Bit { ty, op: BitOp::And })),
+            vec![x.clone(), Core::Int(mask)],
+        );
+        return Some(Core::App(
+            Box::new(Core::Prim(PrimOp::Cmp { ty, op: cop })),
+            vec![masked, Core::Int(0)],
+        ));
+    }
+    // Newton-Hensel modular inverse of odd `d` mod 2^64, masked to `bits`.
+    let mut inv = 1u64;
+    for _ in 0..6 {
+        inv = inv.wrapping_mul(2u64.wrapping_sub(d.wrapping_mul(inv)));
+    }
+    inv &= wmask;
+    let limit = wmask / c;
+    let inv_i64 = trunc_fixed(inv as i128, bits, false);
+    let limit_i64 = trunc_fixed(limit as i128, bits, false);
+    let prod = Core::App(
+        Box::new(Core::Prim(PrimOp::Arith {
+            ty,
+            op: ArithOp::Mul,
+            mode: ArithMode::Wrapping,
+        })),
+        vec![x.clone(), Core::Int(inv_i64)],
+    );
+    let lhs = if t == 0 {
+        prod
+    } else {
+        Core::App(
+            Box::new(Core::Prim(PrimOp::Rotate { ty, right: true })),
+            vec![prod, Core::Int(t as i64)],
+        )
+    };
+    let out_cmp = if cop == CmpOp::Eq { CmpOp::Le } else { CmpOp::Gt };
+    Some(Core::App(
+        Box::new(Core::Prim(PrimOp::Cmp { ty, op: out_cmp })),
+        vec![lhs, Core::Int(limit_i64)],
+    ))
+}
+
 fn simplify_domain(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
     let Core::App(head, args) = &*e else { return false };
     let Some(op) = resolve_prim_op(head, tables) else { return false };
 
     match op {
         PrimOp::Cmp { ty, op: cop } if fixed_scalar_bits(ty).is_some() && args.len() == 2 => {
-            if droppable(&args[0], tables) && droppable(&args[1], tables) {
+            if droppable_in_domain(&args[0], scope, tables, 6)
+                && droppable_in_domain(&args[1], scope, tables, 6)
+            {
                 let da = eval_domain(&args[0], scope, tables).unwrap_or(IntDomain::TOP);
                 let db = eval_domain(&args[1], scope, tables).unwrap_or(IntDomain::TOP);
                 if let Some(res) = da.eval_cmp(db, ty, cop) {
                     *e = Core::Bool(res);
                     return true;
+                }
+            }
+            if let Some(rewritten) = try_lemire_divisibility(ty, cop, args, tables) {
+                *e = rewritten;
+                return true;
+            }
+            false
+        }
+        PrimOp::Div { ty } | PrimOp::Rem { ty }
+            if fixed_scalar_bits(ty).is_some() && args.len() == 2 =>
+        {
+            let (bits, signed) = fixed_scalar_bits(ty).unwrap();
+            let Some(fallback) = IntDomain::for_scalar(ty) else { return false };
+            let da = eval_domain(&args[0], scope, tables)
+                .unwrap_or(fallback)
+                .for_scalar_clamp(ty);
+            let db = eval_domain(&args[1], scope, tables)
+                .unwrap_or(fallback)
+                .for_scalar_clamp(ty);
+            let safe = if !signed {
+                db.umin > 0
+            } else {
+                (db.smin > 0 || db.smax < 0)
+                    && (db.smin > -1 || db.smax < -1 || da.smin > fallback.smin)
+            };
+            if !safe {
+                return false;
+            }
+            if !signed && da.umax < db.umin {
+                if matches!(op, PrimOp::Rem { .. }) {
+                    if droppable_in_domain(&args[1], scope, tables, 6) {
+                        *e = args[0].clone();
+                        return true;
+                    }
+                } else if droppable_in_domain(&args[0], scope, tables, 6)
+                    && droppable_in_domain(&args[1], scope, tables, 6)
+                {
+                    *e = Core::Int(0);
+                    return true;
+                }
+            }
+            if droppable_in_domain(&args[0], scope, tables, 6)
+                && droppable_in_domain(&args[1], scope, tables, 6)
+            {
+                if let Some(dom) = eval_domain(e, scope, tables) {
+                    if let Some(c) = dom.for_scalar_clamp(ty).is_const() {
+                        *e = Core::Int(trunc_fixed(c as i128, bits, signed));
+                        return true;
+                    }
                 }
             }
             false
@@ -1517,6 +1931,7 @@ fn simplify_domain(e: &mut Core, scope: &Scope, tables: &Tables) -> bool {
         | PrimOp::Bit { ty, .. }
         | PrimOp::BitNot { ty }
         | PrimOp::Shift { ty, checked: false, .. }
+        | PrimOp::Rotate { ty, .. }
         | PrimOp::BitScan { ty, .. }
         | PrimOp::Conv { to: ty, mode: ConvMode::Total | ConvMode::Wrapping, .. }
             if fixed_scalar_bits(ty).is_some() && args.iter().all(|a| droppable(a, tables)) =>
@@ -2897,7 +3312,7 @@ fn pass(
             }
             *e = repl;
             Some(Rule::PrimFold)
-        } else if opts.case_of_case && case_of_case(e, classes, opts, fresh, t) {
+        } else if case_of_case(e, classes, opts, tables, fresh, t) {
             Some(Rule::CaseOfCase)
         } else if sink_partial_escape(e, tables, fresh) {
             Some(Rule::KnownConstructor)
@@ -3069,6 +3484,22 @@ fn prim_machine_global_op(name: &str) -> Option<PrimOp> {
         "le" => Some(PrimOp::Cmp { ty, op: CmpOp::Le }),
         "gt" => Some(PrimOp::Cmp { ty, op: CmpOp::Gt }),
         "ge" => Some(PrimOp::Cmp { ty, op: CmpOp::Ge }),
+        _ => None,
+    }
+}
+
+/// Map `Prim.Machine` div/rem/rotate globals to their equivalent `PrimOp` for
+/// abstract-domain evaluation only. Trapping `raw-*div`/`raw-*rem` stay excluded
+/// from `prim_machine_global_op` so division by zero is never speculatively folded.
+fn prim_machine_divrem_rot_op(name: &str) -> Option<PrimOp> {
+    let rest = name.strip_prefix("Prim.Machine.")?;
+    let (op_name, ty_name) = rest.rsplit_once('-')?;
+    let ty = parse_fixed_scalar_token(ty_name)?;
+    match op_name {
+        "raw-div" | "raw-sdiv" => Some(PrimOp::Div { ty }),
+        "raw-rem" | "raw-srem" => Some(PrimOp::Rem { ty }),
+        "rotate-left" => Some(PrimOp::Rotate { ty, right: false }),
+        "rotate-right" => Some(PrimOp::Rotate { ty, right: true }),
         _ => None,
     }
 }
@@ -3578,6 +4009,122 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
             Some(Core::Int(0))
         }
 
+        // --- Rotations: constant folding and rotate-by-0 ---
+        (PrimOp::Rotate { ty, right }, [Core::Int(a), Core::Int(b)])
+            if fixed_scalar_bits(ty).is_some() =>
+        {
+            let (bits, signed) = fixed_scalar_bits(ty).unwrap();
+            let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            let pat = (fixed_val(*a, bits, signed) as u64) & wmask;
+            let sh = ((*b as u64) % (bits as u64)) as u32;
+            let r = if sh == 0 {
+                pat
+            } else if right {
+                ((pat >> sh) | (pat << (bits - sh))) & wmask
+            } else {
+                ((pat << sh) | (pat >> (bits - sh))) & wmask
+            };
+            Some(Core::Int(trunc_fixed(r as i128, bits, signed)))
+        }
+        (PrimOp::Rotate { ty, .. }, [x, Core::Int(0)]) if is_word_int_scalar(ty) => Some(x.clone()),
+
+        // --- Division & remainder: safe folding, identities, and power-of-2 strength reduction ---
+        (PrimOp::Div { ty }, [Core::Int(a), Core::Int(b)])
+            if fixed_scalar_bits(ty).is_some() =>
+        {
+            let (bits, signed) = fixed_scalar_bits(ty).unwrap();
+            if !signed {
+                let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+                let x = (fixed_val(*a, bits, false) as u64) & wmask;
+                let y = (fixed_val(*b, bits, false) as u64) & wmask;
+                if y == 0 {
+                    None
+                } else {
+                    Some(Core::Int(trunc_fixed((x / y) as i128, bits, false)))
+                }
+            } else {
+                let x = fixed_val(*a, bits, true);
+                let y = fixed_val(*b, bits, true);
+                let smin = -(1i128 << (bits - 1));
+                if y == 0 || (x == smin && y == -1) {
+                    None
+                } else {
+                    Some(Core::Int(trunc_fixed(x / y, bits, true)))
+                }
+            }
+        }
+        (PrimOp::Rem { ty }, [Core::Int(a), Core::Int(b)])
+            if fixed_scalar_bits(ty).is_some() =>
+        {
+            let (bits, signed) = fixed_scalar_bits(ty).unwrap();
+            if !signed {
+                let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+                let x = (fixed_val(*a, bits, false) as u64) & wmask;
+                let y = (fixed_val(*b, bits, false) as u64) & wmask;
+                if y == 0 {
+                    None
+                } else {
+                    Some(Core::Int(trunc_fixed((x % y) as i128, bits, false)))
+                }
+            } else {
+                let x = fixed_val(*a, bits, true);
+                let y = fixed_val(*b, bits, true);
+                let smin = -(1i128 << (bits - 1));
+                if y == 0 || (x == smin && y == -1) {
+                    None
+                } else {
+                    Some(Core::Int(trunc_fixed(x % y, bits, true)))
+                }
+            }
+        }
+        (PrimOp::Div { ty }, [x, Core::Int(1)]) if is_word_int_scalar(ty) => Some(x.clone()),
+        (PrimOp::Rem { ty }, [x, Core::Int(1)])
+            if is_word_int_scalar(ty) && droppable(x, tables) =>
+        {
+            Some(Core::Int(0))
+        }
+        (PrimOp::Div { ty }, [Core::Int(0), Core::Int(c)])
+            | (PrimOp::Rem { ty }, [Core::Int(0), Core::Int(c)])
+            if fixed_scalar_bits(ty).is_some_and(|(bits, signed)| {
+                let v = fixed_val(*c, bits, signed);
+                v != 0
+            }) =>
+        {
+            Some(Core::Int(0))
+        }
+        (PrimOp::Div { ty }, [x, Core::Int(c)])
+            if fixed_scalar_bits(ty).is_some_and(|(bits, signed)| !signed && bits <= 64 && {
+                let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+                let cu = (fixed_val(*c, bits, false) as u64) & wmask;
+                cu > 1 && cu.is_power_of_two()
+            }) =>
+        {
+            let (bits, _) = fixed_scalar_bits(ty).unwrap();
+            let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            let cu = (fixed_val(*c, bits, false) as u64) & wmask;
+            let shift = cu.trailing_zeros() as i64;
+            Some(Core::App(
+                Box::new(Core::Prim(PrimOp::Shift { ty, op: ShiftOp::Shr, checked: false })),
+                vec![x.clone(), Core::Int(shift)],
+            ))
+        }
+        (PrimOp::Rem { ty }, [x, Core::Int(c)])
+            if fixed_scalar_bits(ty).is_some_and(|(bits, signed)| !signed && bits <= 64 && {
+                let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+                let cu = (fixed_val(*c, bits, false) as u64) & wmask;
+                cu > 1 && cu.is_power_of_two()
+            }) =>
+        {
+            let (bits, _) = fixed_scalar_bits(ty).unwrap();
+            let wmask = if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 };
+            let cu = (fixed_val(*c, bits, false) as u64) & wmask;
+            let mask = trunc_fixed((cu - 1) as i128, bits, false);
+            Some(Core::App(
+                Box::new(Core::Prim(PrimOp::Bit { ty, op: BitOp::And })),
+                vec![x.clone(), Core::Int(mask)],
+            ))
+        }
+
         // --- Machine integer comparisons: constant folding, reflexive ops, and offset cancellation ---
         (PrimOp::Cmp { ty, op: cop }, [Core::Int(a), Core::Int(b)])
             if fixed_scalar_bits(ty).is_some() =>
@@ -3655,6 +4202,24 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
         {
             Some(Core::ConstBig { nat: true, digits: "0".into() })
         }
+        (PrimOp::Nat(NatOp::Div), [Core::ConstBig { nat: true, digits: a }, Core::ConstBig { nat: true, digits: b }]) => {
+            a.parse::<u128>().ok().zip(b.parse::<u128>().ok()).and_then(|(x, y)| x.checked_div(y)).map(|r| {
+                Core::ConstBig { nat: true, digits: r.to_string() }
+            })
+        }
+        (PrimOp::Nat(NatOp::Rem), [Core::ConstBig { nat: true, digits: a }, Core::ConstBig { nat: true, digits: b }]) => {
+            a.parse::<u128>().ok().zip(b.parse::<u128>().ok()).and_then(|(x, y)| x.checked_rem(y)).map(|r| {
+                Core::ConstBig { nat: true, digits: r.to_string() }
+            })
+        }
+        (PrimOp::Nat(NatOp::Div), [x, Core::ConstBig { nat: true, digits }]) if digits == "1" => {
+            Some(x.clone())
+        }
+        (PrimOp::Nat(NatOp::Rem), [x, Core::ConstBig { nat: true, digits }])
+            if digits == "1" && droppable(x, tables) =>
+        {
+            Some(Core::ConstBig { nat: true, digits: "0".into() })
+        }
         (PrimOp::Nat(NatOp::Cmp), [Core::ConstBig { nat: true, digits: a }, Core::ConstBig { nat: true, digits: b }]) => {
             a.parse::<u128>().ok().zip(b.parse::<u128>().ok()).map(|(x, y)| {
                 Core::Int(match x.cmp(&y) {
@@ -3705,6 +4270,24 @@ fn simplify_prim(e: &mut Core, tables: &Tables) -> bool {
         (PrimOp::Int(IntOp::Mul), [x, Core::ConstBig { nat: false, digits }])
         | (PrimOp::Int(IntOp::Mul), [Core::ConstBig { nat: false, digits }, x])
             if digits == "0" && droppable(x, tables) =>
+        {
+            Some(Core::ConstBig { nat: false, digits: "0".into() })
+        }
+        (PrimOp::Int(IntOp::Div), [Core::ConstBig { nat: false, digits: a }, Core::ConstBig { nat: false, digits: b }]) => {
+            a.parse::<i128>().ok().zip(b.parse::<i128>().ok()).and_then(|(x, y)| x.checked_div(y)).map(|r| {
+                Core::ConstBig { nat: false, digits: r.to_string() }
+            })
+        }
+        (PrimOp::Int(IntOp::Rem), [Core::ConstBig { nat: false, digits: a }, Core::ConstBig { nat: false, digits: b }]) => {
+            a.parse::<i128>().ok().zip(b.parse::<i128>().ok()).and_then(|(x, y)| x.checked_rem(y)).map(|r| {
+                Core::ConstBig { nat: false, digits: r.to_string() }
+            })
+        }
+        (PrimOp::Int(IntOp::Div), [x, Core::ConstBig { nat: false, digits }]) if digits == "1" => {
+            Some(x.clone())
+        }
+        (PrimOp::Int(IntOp::Rem), [x, Core::ConstBig { nat: false, digits }])
+            if digits == "1" && droppable(x, tables) =>
         {
             Some(Core::ConstBig { nat: false, digits: "0".into() })
         }
@@ -4126,10 +4709,26 @@ fn rename_pat(pat: &mut CPat, fresh: &mut Fresh, renames: &mut Vec<(LocalId, Loc
 /// there makes the two reads of one value visible to each other), and when
 /// the inner scrutinee is not a local (a computed scrutinee would be
 /// evaluated again per copy).
+fn body_ends_in_known_ctor(mut e: &Core, tables: &Tables) -> bool {
+    while let Core::Let(_, _, _, body) = e {
+        e = body;
+    }
+    let mut head = e;
+    while let Core::App(f, _) = head {
+        head = f;
+    }
+    match head {
+        Core::Global(id, _) => tables.ctors.contains_key(id.0.as_str()),
+        Core::Bool(_) | Core::Int(_) | Core::Unit => true,
+        _ => false,
+    }
+}
+
 fn case_of_case(
     e: &mut Core,
     classes: &HashMap<LocalId, Class>,
     opts: &SimplifyOptions,
+    tables: &Tables,
     fresh: &mut Fresh,
     t: &mut Ticks,
 ) -> bool {
@@ -4172,6 +4771,22 @@ fn case_of_case(
     let s = *s;
     if inner_alts.is_empty() || outer_alts.is_empty() {
         return false;
+    }
+    // When `--case-of-case` is not explicitly forced, guard commuting so it
+    // only fires when at least one inner arm returns a statically known
+    // constructor/literal (immediately folding the outer `Case`) and outer
+    // alternatives are small enough to avoid code-size blowup.
+    if !opts.case_of_case {
+        if inner_alts.len() > 4 || outer_alts.len() > 4 {
+            return false;
+        }
+        if !inner_alts.iter().any(|a| body_ends_in_known_ctor(&a.body, tables)) {
+            return false;
+        }
+        let outer_nodes: usize = outer_alts.iter().map(|a| nodes(&a.body)).sum();
+        if outer_nodes > 24 {
+            return false;
+        }
     }
     if inner_alts.iter().any(|a| a.weight.is_some()) {
         return false;
@@ -10298,6 +10913,292 @@ mod int_domain_tests {
         let wrap_i64_i8 = PrimOp::Conv { from: Scalar::I64, to: Scalar::I8, mode: ConvMode::Wrapping };
         assert!(alpha_eq(&run_pass_with_classes(prim_app(wrap_u64_u8, vec![Core::Int(257)]), classes.clone()), &Core::Int(1)));
         assert!(alpha_eq(&run_pass_with_classes(prim_app(wrap_i64_i8, vec![Core::Int(255)]), classes), &Core::Int(-1)));
+    }
+
+    #[test]
+    fn known_bits_mul_divrem_var_shift_lemire_and_soundness() {
+        // 1. KnownBits::mul low-bit soundness & precision (Regehr / Warren):
+        // Odd * odd preserves bit 0 = 1; (4*a) * (8*b) forces 5 trailing zeros.
+        let a = KnownBits { zeros: 0, ones: 1 }; // odd
+        let b = KnownBits { zeros: 0, ones: 1 }; // odd
+        let p_odd = a.mul(b, 64, false);
+        assert_eq!(p_odd.ones & 1, 1);
+        assert_eq!(p_odd.zeros & 1, 0);
+
+        let a4 = KnownBits { zeros: 0b11, ones: 0b100 }; // === 4 (mod 8)
+        let b8 = KnownBits { zeros: 0b111, ones: 0 }; // === 0 (mod 8)
+        let p32 = a4.mul(b8, 64, false);
+        assert_eq!(p32.zeros & 0x1f, 0x1f);
+        assert_eq!(p32.ones, 0);
+
+        let mod8_a = KnownBits { zeros: 0b100, ones: 0b011 }; // === 3 (mod 8)
+        let mod8_b = KnownBits { zeros: 0b010, ones: 0b101 }; // === 5 (mod 8)
+        let p_low3 = mod8_a.mul(mod8_b, 64, false);
+        assert_eq!(p_low3.ones & 7, 7);
+
+        // Exhaustive check on 8-bit values for KnownBits::mul soundness.
+        for mask in [0b0110u64, 0b1010, 0b1100, 0b0011] {
+            for v1 in 0u64..16 {
+                let kb1 = KnownBits { zeros: (!v1) & mask & 0xff, ones: v1 & mask & 0xff };
+                for v2 in 0u64..16 {
+                    let kb2 = KnownBits { zeros: (!v2) & 0x0f, ones: v2 & 0x0f };
+                    let pkb = kb1.mul(kb2, 8, false);
+                    assert_eq!(pkb.zeros & pkb.ones, 0);
+                    let prod = (v1.wrapping_mul(v2)) & 0xff;
+                    assert_eq!(prod & pkb.ones, pkb.ones, "ones unsound for {v1}*{v2}");
+                    assert_eq!((!prod) & pkb.zeros, pkb.zeros, "zeros unsound for {v1}*{v2}");
+                }
+            }
+        }
+
+        let x = LocalId(0);
+        let y = LocalId(1);
+        let n = LocalId(2);
+        let s = LocalId(3);
+        let mut classes = HashMap::new();
+        for id in [x, y, n, s] {
+            classes.insert(id, Class::Raw);
+        }
+
+        let and_u64 = PrimOp::Bit { ty: Scalar::U64, op: BitOp::And };
+        let or_u64 = PrimOp::Bit { ty: Scalar::U64, op: BitOp::Or };
+        let add_u64 = PrimOp::Arith { ty: Scalar::U64, op: ArithOp::Add, mode: ArithMode::Wrapping };
+        let mul_u64 = PrimOp::Arith { ty: Scalar::U64, op: ArithOp::Mul, mode: ArithMode::Wrapping };
+        let shl_u64 = PrimOp::Shift { ty: Scalar::U64, op: ShiftOp::Shl, checked: false };
+        let shr_u64 = PrimOp::Shift { ty: Scalar::U64, op: ShiftOp::Shr, checked: false };
+        let rotl_u64 = PrimOp::Rotate { ty: Scalar::U64, right: false };
+        let rotr_u64 = PrimOp::Rotate { ty: Scalar::U64, right: true };
+        let udiv_u64 = PrimOp::Div { ty: Scalar::U64 };
+        let urem_u64 = PrimOp::Rem { ty: Scalar::U64 };
+        let eq_u64 = PrimOp::Cmp { ty: Scalar::U64, op: CmpOp::Eq };
+        let ne_u64 = PrimOp::Cmp { ty: Scalar::U64, op: CmpOp::Ne };
+        let lt_u64 = PrimOp::Cmp { ty: Scalar::U64, op: CmpOp::Lt };
+        let ge_u64 = PrimOp::Cmp { ty: Scalar::U64, op: CmpOp::Ge };
+
+        // 2. Odd * Odd preserves LSB = 1, so `((x | 1) * (y | 1)) & 1 == 1 -> True`.
+        let odd_prod = prim_app(
+            mul_u64,
+            vec![
+                prim_app(or_u64, vec![Core::Var(x), Core::Int(1)]),
+                prim_app(or_u64, vec![Core::Var(y), Core::Int(1)]),
+            ],
+        );
+        let odd_check = prim_app(eq_u64, vec![prim_app(and_u64, vec![odd_prod, Core::Int(1)]), Core::Int(1)]);
+        assert!(alpha_eq(&run_pass_with_classes(odd_check, classes.clone()), &Core::Bool(true)));
+
+        // 3. Variable shift range & KnownBits intersection:
+        //    `let s = (n & 3) in ((y & 0xf) >> s) < 16` -> True,
+        //    `let s = (n & 3) in (((y & 0xff) | 1) << s) >= 1` -> True,
+        //    and `let s = (n & 3) in (((y << 4) << s) & 15) == 0` -> True.
+        let var_shr_lt = Core::Let(
+            s,
+            Class::Raw,
+            Box::new(prim_app(and_u64, vec![Core::Var(n), Core::Int(3)])),
+            Box::new(prim_app(
+                lt_u64,
+                vec![
+                    prim_app(shr_u64, vec![prim_app(and_u64, vec![Core::Var(y), Core::Int(15)]), Core::Var(s)]),
+                    Core::Int(16),
+                ],
+            )),
+        );
+        assert!(alpha_eq(&run_pass_with_classes(var_shr_lt, classes.clone()), &Core::Bool(true)));
+
+        let var_shl_ge = Core::Let(
+            s,
+            Class::Raw,
+            Box::new(prim_app(and_u64, vec![Core::Var(n), Core::Int(3)])),
+            Box::new(prim_app(
+                ge_u64,
+                vec![
+                    prim_app(
+                        shl_u64,
+                        vec![
+                            prim_app(or_u64, vec![prim_app(and_u64, vec![Core::Var(y), Core::Int(0xff)]), Core::Int(1)]),
+                            Core::Var(s),
+                        ],
+                    ),
+                    Core::Int(1),
+                ],
+            )),
+        );
+        assert!(alpha_eq(&run_pass_with_classes(var_shl_ge, classes.clone()), &Core::Bool(true)));
+
+        let var_shl_tz = Core::Let(
+            s,
+            Class::Raw,
+            Box::new(prim_app(and_u64, vec![Core::Var(n), Core::Int(3)])),
+            Box::new(prim_app(
+                eq_u64,
+                vec![
+                    prim_app(
+                        and_u64,
+                        vec![
+                            prim_app(shl_u64, vec![prim_app(shl_u64, vec![Core::Var(y), Core::Int(4)]), Core::Var(s)]),
+                            Core::Int(15),
+                        ],
+                    ),
+                    Core::Int(0),
+                ],
+            )),
+        );
+        assert!(alpha_eq(&run_pass_with_classes(var_shl_tz, classes.clone()), &Core::Bool(true)));
+
+        // 4. Rotate KnownBits: `((rotr (x & 0xff) 8) & 0x00ff_ffff_ffff_ffff) == 0`.
+        let rotr_masked = prim_app(
+            eq_u64,
+            vec![
+                prim_app(
+                    and_u64,
+                    vec![
+                        prim_app(rotr_u64, vec![prim_app(and_u64, vec![Core::Var(x), Core::Int(0xff)]), Core::Int(8)]),
+                        Core::Int(0x00ff_ffff_ffff_ffff_u64 as i64),
+                    ],
+                ),
+                Core::Int(0),
+            ],
+        );
+        assert!(alpha_eq(&run_pass_with_classes(rotr_masked, classes.clone()), &Core::Bool(true)));
+        let rotl_low = prim_app(
+            and_u64,
+            vec![prim_app(rotl_u64, vec![Core::Var(x), Core::Int(8)]), Core::Int(0xff)],
+        );
+        assert!(matches!(run_pass_with_classes(rotl_low, classes.clone()), Core::App(_, _)));
+
+        // 5. Power-of-2 reduction + safe div/rem domain proofs:
+        let p2_div = prim_app(udiv_u64, vec![Core::Var(x), Core::Int(8)]);
+        assert!(alpha_eq(
+            &run_pass_with_classes(p2_div, classes.clone()),
+            &prim_app(shr_u64, vec![Core::Var(x), Core::Int(3)])
+        ));
+        let p2_rem = prim_app(urem_u64, vec![Core::Var(x), Core::Int(8)]);
+        assert!(alpha_eq(
+            &run_pass_with_classes(p2_rem, classes.clone()),
+            &prim_app(and_u64, vec![Core::Var(x), Core::Int(7)])
+        ));
+
+        let nz_rem_lt = Core::Let(
+            y,
+            Class::Raw,
+            Box::new(prim_app(add_u64, vec![prim_app(and_u64, vec![Core::Var(n), Core::Int(7)]), Core::Int(1)])),
+            Box::new(prim_app(lt_u64, vec![prim_app(urem_u64, vec![Core::Var(x), Core::Var(y)]), Core::Int(8)])),
+        );
+        assert!(alpha_eq(&run_pass_with_classes(nz_rem_lt, classes.clone()), &Core::Bool(true)));
+
+        let small_div = prim_app(udiv_u64, vec![prim_app(and_u64, vec![Core::Var(x), Core::Int(3)]), Core::Int(8)]);
+        assert!(alpha_eq(&run_pass_with_classes(small_div, classes.clone()), &Core::Int(0)));
+
+        let small_rem = Core::Let(
+            s,
+            Class::Raw,
+            Box::new(prim_app(and_u64, vec![Core::Var(x), Core::Int(3)])),
+            Box::new(prim_app(urem_u64, vec![Core::Var(s), Core::Int(8)])),
+        );
+        let expected_small_rem = Core::Let(
+            s,
+            Class::Raw,
+            Box::new(prim_app(and_u64, vec![Core::Var(x), Core::Int(3)])),
+            Box::new(Core::Var(s)),
+        );
+        assert!(alpha_eq(&run_pass_with_classes(small_rem, classes.clone()), &expected_small_rem));
+
+        let unsafe_cmp = prim_app(lt_u64, vec![prim_app(urem_u64, vec![Core::Var(x), Core::Var(y)]), Core::Int(0)]);
+        assert!(!matches!(run_pass_with_classes(unsafe_cmp, classes.clone()), Core::Bool(_)));
+
+        // 6. Lemire direct divisibility: `(x % 10) == 0` and `(x % 8) /= 0`.
+        let div10_eq = prim_app(eq_u64, vec![prim_app(urem_u64, vec![Core::Var(x), Core::Int(10)]), Core::Int(0)]);
+        let rewritten_div10 = run_pass_with_classes(div10_eq, classes.clone());
+        let expected_inv5: i64 = 14757395258967641293u64 as i64;
+        let expected_lim10: i64 = (u64::MAX / 10) as i64;
+        let expected_div10 = prim_app(
+            PrimOp::Cmp { ty: Scalar::U64, op: CmpOp::Le },
+            vec![
+                prim_app(rotr_u64, vec![prim_app(mul_u64, vec![Core::Var(x), Core::Int(expected_inv5)]), Core::Int(1)]),
+                Core::Int(expected_lim10),
+            ],
+        );
+        assert!(alpha_eq(&rewritten_div10, &expected_div10), "got {rewritten_div10:?}");
+
+        let div8_ne = prim_app(ne_u64, vec![prim_app(urem_u64, vec![Core::Var(x), Core::Int(8)]), Core::Int(0)]);
+        let expected_div8 = prim_app(
+            ne_u64,
+            vec![prim_app(and_u64, vec![Core::Var(x), Core::Int(7)]), Core::Int(0)],
+        );
+        assert!(alpha_eq(&run_pass_with_classes(div8_ne, classes.clone()), &expected_div8));
+
+        // Exhaustive 8-bit verification of Lemire divisibility rewrite for all C in 2..=255.
+        for c in 2u64..=255 {
+            for cop in [CmpOp::Eq, CmpOp::Ne] {
+                let expr = prim_app(
+                    PrimOp::Cmp { ty: Scalar::U8, op: cop },
+                    vec![
+                        prim_app(PrimOp::Rem { ty: Scalar::U8 }, vec![Core::Var(x), Core::Int(c as i64)]),
+                        Core::Int(0),
+                    ],
+                );
+                let rw = run_pass_with_classes(expr, classes.clone());
+                for val in 0u8..=255 {
+                    let expected = if cop == CmpOp::Eq { (val as u64 % c) == 0 } else { (val as u64 % c) != 0 };
+                    let Core::App(cmp_head, cmp_args) = &rw else { panic!("expected Cmp") };
+                    let Core::Prim(PrimOp::Cmp { ty: Scalar::U8, op: rw_op }) = cmp_head.as_ref() else { panic!() };
+                    let Core::Int(limit) = cmp_args[1] else { panic!() };
+                    fn ev(t: &Core, xv: u8) -> u8 {
+                        match t {
+                            Core::Var(_) => xv,
+                            Core::Int(k) => *k as u8,
+                            Core::App(h, xs) => match h.as_ref() {
+                                Core::Prim(PrimOp::Bit { op: BitOp::And, .. }) => ev(&xs[0], xv) & ev(&xs[1], xv),
+                                Core::Prim(PrimOp::Arith { op: ArithOp::Mul, .. }) => ev(&xs[0], xv).wrapping_mul(ev(&xs[1], xv)),
+                                Core::Prim(PrimOp::Rotate { right: true, .. }) => ev(&xs[0], xv).rotate_right(ev(&xs[1], xv) as u32),
+                                other => panic!("unexpected op {other:?}"),
+                            },
+                            other => panic!("unexpected term {other:?}"),
+                        }
+                    }
+                    let lval = ev(&cmp_args[0], val);
+                    let rval = limit as u8;
+                    let actual = match rw_op {
+                        CmpOp::Eq => lval == rval,
+                        CmpOp::Ne => lval != rval,
+                        CmpOp::Le => lval <= rval,
+                        CmpOp::Gt => lval > rval,
+                        other => panic!("unexpected cmp {other:?}"),
+                    };
+                    assert_eq!(actual, expected, "Lemire mismatch for C={c}, val={val}, cop={cop:?}");
+                }
+            }
+        }
+
+        // 7. Nat/Int Div/Rem safe folding and zero guard:
+        let nat_div_const = prim_app(
+            PrimOp::Nat(NatOp::Div),
+            vec![Core::ConstBig { nat: true, digits: "17".into() }, Core::ConstBig { nat: true, digits: "5".into() }],
+        );
+        assert!(alpha_eq(
+            &run_pass_with_classes(nat_div_const, classes.clone()),
+            &Core::ConstBig { nat: true, digits: "3".into() }
+        ));
+        let int_div_neg = prim_app(
+            PrimOp::Int(IntOp::Div),
+            vec![Core::ConstBig { nat: false, digits: "-7".into() }, Core::ConstBig { nat: false, digits: "2".into() }],
+        );
+        assert!(alpha_eq(
+            &run_pass_with_classes(int_div_neg, classes.clone()),
+            &Core::ConstBig { nat: false, digits: "-3".into() }
+        ));
+        let int_rem_neg = prim_app(
+            PrimOp::Int(IntOp::Rem),
+            vec![Core::ConstBig { nat: false, digits: "-7".into() }, Core::ConstBig { nat: false, digits: "2".into() }],
+        );
+        assert!(alpha_eq(
+            &run_pass_with_classes(int_rem_neg, classes.clone()),
+            &Core::ConstBig { nat: false, digits: "-1".into() }
+        ));
+        let nat_div_zero = prim_app(
+            PrimOp::Nat(NatOp::Div),
+            vec![Core::ConstBig { nat: true, digits: "7".into() }, Core::ConstBig { nat: true, digits: "0".into() }],
+        );
+        assert!(!matches!(run_pass_with_classes(nat_div_zero, classes), Core::ConstBig { .. }));
     }
 }
 

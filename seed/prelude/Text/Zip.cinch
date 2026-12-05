@@ -26,8 +26,9 @@ module Text.Zip where
   export ZipArchive, ZipEntry, ZipFile, ZipError, ZipNotFound, ZipBadEntry, ZipTruncated, ZipUnsupportedMethod, ZipChecksumMismatch, ZipSizeMismatch, ZipBadDeflate, zip-error-message
   export zip-read, zip-entries, zip-comment, zip-open
   export zip-entry-name, zip-entry-comment, zip-entry-method, zip-entry-flags, zip-entry-crc32, zip-entry-compressed-size, zip-entry-size
-  export zip-entry-modified, zip-entry-mode, zip-entry-external-attrs, zip-entry-creator, zip-entry-extra, zip-entry-is-directory
+  export zip-entry-modified, zip-entry-mode, zip-entry-external-attrs, zip-entry-creator, zip-entry-extra, zip-entry-is-directory, zip-entry-local-offset
   export zip-store, zip-deflate, zip-file, zip-file-with-level, zip-file-with-mode, zip-file-with-modified, zip-file-with-comment, zip-write
+  export zip-encode-entry, zip-encode-end-record, zip-parse-directory, zip-decompress-payload
 
   -- | Method code for uncompressed data.
   zip-store :: Nat
@@ -528,3 +529,31 @@ module Text.Zip where
     let big = count >= 65535 || size >= 4294967295 || offset >= 4294967295 in
     bytes-concat [if big then zip64-end count size offset else empty, le32 101010256, le16 0, le16 0, le16 (if big then 65535 else count), le16 (if big then 65535 else count),
       le32 (if big then 4294967295 else size), le32 (if big then 4294967295 else offset), le16 (bytes-len comment), comment]
+
+  -- | Byte offset of an entry's local file header in the archive.
+  zip-entry-local-offset :: ZipEntry -> Nat
+  zip-entry-local-offset e = case e of Entry n c x v f m t d crc cs us ea off mt -> off
+
+  -- | Encode one `ZipFile` at `offset`, returning `(local-record-bytes, central-directory-record-bytes)`.
+  zip-encode-entry :: ZipFile -> Nat -> Result ZipError (Bytes, Bytes)
+  zip-encode-entry file offset = encode-file file offset
+
+  -- | Encode the EOCD (and Zip64 EOCD/locator when needed) for `count` entries, `dir-size`, `dir-offset`, and `comment`.
+  zip-encode-end-record :: Nat -> Nat -> Nat -> Bytes -> Bytes
+  zip-encode-end-record count dir-size dir-offset comment = end-record count dir-size dir-offset comment
+
+  -- | Parse `count` central directory entries starting at byte 0 of `dir-bytes`.
+  zip-parse-directory :: Bytes -> Nat -> Result ZipError (List ZipEntry)
+  zip-parse-directory dir-bytes count = read-directory dir-bytes 0 count Nil
+
+  -- | Decompress and verify a single entry's raw compressed payload against `method`, `expected-crc`, and `expected-size`.
+  zip-decompress-payload :: Bytes -> Nat -> U32 -> Nat -> Result ZipError Bytes
+  zip-decompress-payload payload method expected-crc expected-size =
+    case decompress payload 0 (bytes-len payload) method of
+      Err e -> Err e
+      Ok contents ->
+        if not (bytes-len contents == expected-size) then Err (ZipSizeMismatch expected-size (bytes-len contents))
+        else
+          let actual = crc32-sum contents in
+          if eq-u32 actual expected-crc then Ok contents else Err (ZipChecksumMismatch expected-crc actual)
+

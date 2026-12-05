@@ -94,9 +94,9 @@ mod nr {
     pub(super) const INOTIFY_INIT1: i64 = 294;
 }
 
-/// The syscall numbers, from the generic table Linux uses on aarch64
-/// (`include/uapi/asm-generic/unistd.h`).
-#[cfg(target_arch = "aarch64")]
+/// The syscall numbers, from the generic table Linux uses on aarch64,
+/// riscv64, and loongarch64 (`include/uapi/asm-generic/unistd.h`).
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "loongarch64"))]
 mod nr {
     pub(super) const INOTIFY_INIT1: i64 = 26;
     pub(super) const INOTIFY_ADD_WATCH: i64 = 27;
@@ -158,13 +158,160 @@ mod nr {
     pub(super) const PPOLL: i64 = 309;
 }
 
+#[cfg(target_arch = "arm")]
+mod nr {
+    pub(super) const READ: i64 = 3;
+    pub(super) const WRITE: i64 = 4;
+    pub(super) const CLOSE: i64 = 6;
+    pub(super) const GETRANDOM: i64 = 384;
+    pub(super) const MMAP: i64 = 192;
+    pub(super) const MPROTECT: i64 = 125;
+    pub(super) const MUNMAP: i64 = 91;
+    pub(super) const IOCTL: i64 = 54;
+    pub(super) const GETPID: i64 = 20;
+    pub(super) const KILL: i64 = 37;
+    pub(super) const RT_SIGSUSPEND: i64 = 179;
+    pub(super) const EXIT_GROUP: i64 = 248;
+    pub(super) const INOTIFY_ADD_WATCH: i64 = 317;
+    pub(super) const INOTIFY_RM_WATCH: i64 = 318;
+    pub(super) const OPENAT: i64 = 322;
+    pub(super) const PIPE2: i64 = 359;
+    pub(super) const INOTIFY_INIT1: i64 = 360;
+    pub(super) const SOCKET: i64 = 281;
+    pub(super) const CONNECT: i64 = 283;
+    pub(super) const SENDTO: i64 = 290;
+    pub(super) const RECVFROM: i64 = 292;
+    pub(super) const SETSOCKOPT: i64 = 294;
+    pub(super) const GETSOCKOPT: i64 = 295;
+    pub(super) const PPOLL: i64 = 336;
+}
+
+#[cfg(target_arch = "powerpc64")]
+mod nr {
+    pub(super) const READ: i64 = 3;
+    pub(super) const WRITE: i64 = 4;
+    pub(super) const CLOSE: i64 = 6;
+    pub(super) const GETRANDOM: i64 = 359;
+    pub(super) const MMAP: i64 = 90;
+    pub(super) const MPROTECT: i64 = 125;
+    pub(super) const MUNMAP: i64 = 91;
+    pub(super) const IOCTL: i64 = 54;
+    pub(super) const GETPID: i64 = 20;
+    pub(super) const KILL: i64 = 37;
+    pub(super) const RT_SIGSUSPEND: i64 = 178;
+    pub(super) const EXIT_GROUP: i64 = 234;
+    pub(super) const INOTIFY_ADD_WATCH: i64 = 276;
+    pub(super) const INOTIFY_RM_WATCH: i64 = 277;
+    pub(super) const OPENAT: i64 = 286;
+    pub(super) const PIPE2: i64 = 317;
+    pub(super) const INOTIFY_INIT1: i64 = 318;
+    pub(super) const SOCKET: i64 = 326;
+    pub(super) const CONNECT: i64 = 328;
+    pub(super) const SENDTO: i64 = 335;
+    pub(super) const RECVFROM: i64 = 337;
+    pub(super) const SETSOCKOPT: i64 = 339;
+    pub(super) const GETSOCKOPT: i64 = 340;
+    pub(super) const PPOLL: i64 = 281;
+}
+
+#[cfg(target_arch = "s390x")]
+mod nr {
+    pub(super) const READ: i64 = 3;
+    pub(super) const WRITE: i64 = 4;
+    pub(super) const CLOSE: i64 = 6;
+    pub(super) const GETRANDOM: i64 = 349;
+    pub(super) const MMAP: i64 = 90;
+    pub(super) const MPROTECT: i64 = 125;
+    pub(super) const MUNMAP: i64 = 91;
+    pub(super) const IOCTL: i64 = 54;
+    pub(super) const GETPID: i64 = 20;
+    pub(super) const KILL: i64 = 37;
+    pub(super) const RT_SIGSUSPEND: i64 = 179;
+    pub(super) const EXIT_GROUP: i64 = 248;
+    pub(super) const INOTIFY_ADD_WATCH: i64 = 285;
+    pub(super) const INOTIFY_RM_WATCH: i64 = 286;
+    pub(super) const OPENAT: i64 = 288;
+    pub(super) const PIPE2: i64 = 325;
+    pub(super) const INOTIFY_INIT1: i64 = 324;
+    pub(super) const SOCKET: i64 = 359;
+    pub(super) const CONNECT: i64 = 362;
+    pub(super) const SENDTO: i64 = 369;
+    pub(super) const RECVFROM: i64 = 371;
+    pub(super) const SETSOCKOPT: i64 = 366;
+    pub(super) const GETSOCKOPT: i64 = 365;
+    pub(super) const PPOLL: i64 = 302;
+}
+
+#[cfg(target_arch = "mips")]
+mod nr {
+    pub(super) const READ: i64 = 4003;
+    pub(super) const WRITE: i64 = 4004;
+    pub(super) const CLOSE: i64 = 4006;
+    pub(super) const GETRANDOM: i64 = 4353;
+    pub(super) const MMAP: i64 = 4210;
+    pub(super) const MPROTECT: i64 = 4125;
+    pub(super) const MUNMAP: i64 = 4091;
+    pub(super) const IOCTL: i64 = 4054;
+    pub(super) const GETPID: i64 = 4020;
+    pub(super) const KILL: i64 = 4037;
+    pub(super) const RT_SIGSUSPEND: i64 = 4199;
+    pub(super) const EXIT_GROUP: i64 = 4246;
+    pub(super) const INOTIFY_ADD_WATCH: i64 = 4285;
+    pub(super) const INOTIFY_RM_WATCH: i64 = 4286;
+    pub(super) const OPENAT: i64 = 4288;
+    pub(super) const PIPE2: i64 = 4328;
+    pub(super) const INOTIFY_INIT1: i64 = 4329;
+    pub(super) const SOCKET: i64 = 4183;
+    pub(super) const CONNECT: i64 = 4170;
+    pub(super) const SENDTO: i64 = 4180;
+    pub(super) const RECVFROM: i64 = 4176;
+    pub(super) const SETSOCKOPT: i64 = 4181;
+    pub(super) const GETSOCKOPT: i64 = 4172;
+    pub(super) const PPOLL: i64 = 4302;
+}
+
+#[cfg(target_arch = "mips64")]
+mod nr {
+    pub(super) const READ: i64 = 5000;
+    pub(super) const WRITE: i64 = 5001;
+    pub(super) const CLOSE: i64 = 5003;
+    pub(super) const GETRANDOM: i64 = 5313;
+    pub(super) const MMAP: i64 = 5009;
+    pub(super) const MPROTECT: i64 = 5010;
+    pub(super) const MUNMAP: i64 = 5011;
+    pub(super) const IOCTL: i64 = 5015;
+    pub(super) const GETPID: i64 = 5038;
+    pub(super) const KILL: i64 = 5060;
+    pub(super) const RT_SIGSUSPEND: i64 = 5128;
+    pub(super) const EXIT_GROUP: i64 = 5205;
+    pub(super) const INOTIFY_ADD_WATCH: i64 = 5244;
+    pub(super) const INOTIFY_RM_WATCH: i64 = 5245;
+    pub(super) const OPENAT: i64 = 5247;
+    pub(super) const PIPE2: i64 = 5287;
+    pub(super) const INOTIFY_INIT1: i64 = 5288;
+    pub(super) const SOCKET: i64 = 5040;
+    pub(super) const CONNECT: i64 = 5041;
+    pub(super) const SENDTO: i64 = 5043;
+    pub(super) const RECVFROM: i64 = 5044;
+    pub(super) const SETSOCKOPT: i64 = 5053;
+    pub(super) const GETSOCKOPT: i64 = 5054;
+    pub(super) const PPOLL: i64 = 5261;
+}
+
 #[cfg(not(any(
     target_arch = "x86_64",
     target_arch = "aarch64",
-    target_arch = "x86"
+    target_arch = "x86",
+    target_arch = "arm",
+    target_arch = "riscv64",
+    target_arch = "loongarch64",
+    target_arch = "powerpc64",
+    target_arch = "s390x",
+    target_arch = "mips",
+    target_arch = "mips64"
 )))]
 compile_error!(
-    "the Linux syscall numbers are pinned for x86_64, aarch64 and x86 only; \
+    "the Linux syscall numbers are pinned for x86_64, aarch64, x86, arm, riscv64, loongarch64, powerpc64, s390x, mips and mips64; \
      another architecture needs its own column in this table"
 );
 
@@ -270,6 +417,93 @@ unsafe fn syscall(n: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64) 
         );
     }
     i64::from(ret)
+}
+
+#[cfg(target_arch = "riscv64")]
+unsafe fn syscall(n: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64) -> i64 {
+    let ret: i64;
+    unsafe {
+        core::arch::asm!(
+            "ecall",
+            inlateout("a0") a1 => ret,
+            in("a1") a2,
+            in("a2") a3,
+            in("a3") a4,
+            in("a4") a5,
+            in("a5") a6,
+            in("a7") n,
+            options(nostack, preserves_flags)
+        );
+    }
+    ret
+}
+
+#[cfg(target_arch = "loongarch64")]
+unsafe fn syscall(n: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64) -> i64 {
+    let ret: i64;
+    unsafe {
+        core::arch::asm!(
+            "syscall 0",
+            inlateout("$a0") a1 => ret,
+            in("$a1") a2,
+            in("$a2") a3,
+            in("$a3") a4,
+            in("$a4") a5,
+            in("$a5") a6,
+            in("$a7") n,
+            options(nostack, preserves_flags)
+        );
+    }
+    ret
+}
+
+#[cfg(target_arch = "arm")]
+unsafe fn syscall(n: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64) -> i64 {
+    let ret: i32;
+    unsafe {
+        core::arch::asm!(
+            "svc 0",
+            inlateout("r0") a1 as i32 => ret,
+            in("r1") a2 as i32,
+            in("r2") a3 as i32,
+            in("r3") a4 as i32,
+            in("r4") a5 as i32,
+            in("r5") a6 as i32,
+            in("r7") n as i32,
+            options(nostack, preserves_flags)
+        );
+    }
+    i64::from(ret)
+}
+
+#[cfg(any(
+    target_arch = "powerpc64",
+    target_arch = "s390x",
+    target_arch = "mips",
+    target_arch = "mips64"
+))]
+unsafe fn syscall(n: i64, a1: i64, a2: i64, a3: i64, a4: i64, a5: i64, a6: i64) -> i64 {
+    unsafe extern "C" {
+        #[link_name = "syscall"]
+        fn libc_syscall(num: isize, ...) -> isize;
+        fn __errno_location() -> *mut i32;
+    }
+    let r = unsafe {
+        libc_syscall(
+            n as isize,
+            a1 as isize,
+            a2 as isize,
+            a3 as isize,
+            a4 as isize,
+            a5 as isize,
+            a6 as isize,
+        )
+    };
+    if r == -1 {
+        -i64::from(unsafe { *__errno_location() })
+    } else {
+        r as i64
+    }
 }
 
 /// The kernel's convention, made `sys`'s: a result in `-4095..=-1` is

@@ -517,7 +517,8 @@ fn hmac_sha256_portable(key: &[u8], message: &[u8]) -> [u8; 32] {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_text_sha256(word: i64) -> i64 {
     let buf = unsafe { crate::abi::as_bytes(word) };
-    crate::abi::box_bytes(crate::bytes::Bytes::from(sha256(buf.as_slice()).to_vec()))
+    let digest = sha256(buf.as_slice());
+    crate::abi::box_bytes_copy_slice(&digest)
 }
 
 /// `textSha512 :: Bytes -> Bytes`: the SHA-512 digest of a buffer as a
@@ -525,7 +526,8 @@ pub unsafe extern "C" fn cinch_text_sha256(word: i64) -> i64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_text_sha512(word: i64) -> i64 {
     let buf = unsafe { crate::abi::as_bytes(word) };
-    crate::abi::box_bytes(crate::bytes::Bytes::from(sha512(buf.as_slice()).to_vec()))
+    let digest = sha512(buf.as_slice());
+    crate::abi::box_bytes_copy_slice(&digest)
 }
 
 /// `textSha1 :: Bytes -> Bytes`: the SHA-1 digest of a buffer as a
@@ -533,7 +535,8 @@ pub unsafe extern "C" fn cinch_text_sha512(word: i64) -> i64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_text_sha1(word: i64) -> i64 {
     let buf = unsafe { crate::abi::as_bytes(word) };
-    crate::abi::box_bytes(crate::bytes::Bytes::from(sha1(buf.as_slice()).to_vec()))
+    let digest = sha1(buf.as_slice());
+    crate::abi::box_bytes_copy_slice(&digest)
 }
 
 /// `textMd5 :: Bytes -> Bytes`: the MD5 digest of a buffer as a fresh
@@ -541,7 +544,8 @@ pub unsafe extern "C" fn cinch_text_sha1(word: i64) -> i64 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_text_md5(word: i64) -> i64 {
     let buf = unsafe { crate::abi::as_bytes(word) };
-    crate::abi::box_bytes(crate::bytes::Bytes::from(md5(buf.as_slice()).to_vec()))
+    let digest = md5(buf.as_slice());
+    crate::abi::box_bytes_copy_slice(&digest)
 }
 
 /// `textHmacSha256 :: Bytes -> Bytes -> Bytes`: HMAC-SHA-256 of the
@@ -550,15 +554,21 @@ pub unsafe extern "C" fn cinch_text_md5(word: i64) -> i64 {
 pub unsafe extern "C" fn cinch_text_hmac_sha256(key: i64, message: i64) -> i64 {
     let key = unsafe { crate::abi::as_bytes(key) };
     let message = unsafe { crate::abi::as_bytes(message) };
-    crate::abi::box_bytes(crate::bytes::Bytes::from(
-        hmac_sha256(key.as_slice(), message.as_slice()).to_vec(),
-    ))
+    let digest = hmac_sha256(key.as_slice(), message.as_slice());
+    crate::abi::box_bytes_copy_slice(&digest)
 }
 
 /// `textF64ToDecimal :: F64 -> Bytes`: the shortest round-trip decimal
 /// text of one float (`{:e}` scientific form), as a fresh buffer.
 #[unsafe(no_mangle)]
 pub extern "C" fn cinch_text_f64_to_decimal(v: f64) -> i64 {
+    use std::io::Write as _;
+    let mut buf = [0u8; 64];
+    let mut cursor = std::io::Cursor::new(&mut buf[..]);
+    if write!(cursor, "{v:e}").is_ok() {
+        let len = cursor.position() as usize;
+        return crate::abi::box_bytes_copy_slice(&buf[..len]);
+    }
     crate::abi::box_bytes(crate::bytes::Bytes::from(format!("{v:e}").into_bytes()))
 }
 

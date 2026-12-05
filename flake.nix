@@ -42,12 +42,66 @@
         {
           inherit gfxGen vkXml glHeader genVulkan genOpengl genGfx;
         };
+      mkVmTools = pkgs:
+        let
+          vmRuntimeInputs = [
+            pkgs.bash
+            pkgs.coreutils
+            pkgs.curl
+            pkgs.gnugrep
+            pkgs.gawk
+            pkgs.gnused
+            pkgs.gzip
+            pkgs.bzip2
+            pkgs.xz
+            pkgs.zstd
+            pkgs.jq
+            pkgs.openssh
+            pkgs.qemu
+            pkgs.socat
+            pkgs.swtpm
+            pkgs.xorriso
+          ] ++ pkgs.lib.optionals pkgs.stdenv.isLinux [
+            pkgs.qemu-user
+          ] ++ pkgs.lib.optionals pkgs.stdenv.isDarwin [
+            pkgs.lima
+          ];
+          vmSrc = ./tooling/vm;
+          cinchVm = pkgs.writeShellApplication {
+            name = "cinch-vm";
+            runtimeInputs = vmRuntimeInputs;
+            runtimeEnv = {
+              CINCH_QEMU_SHARE = "${pkgs.qemu}/share/qemu";
+              CINCH_VM_MATRIX = "${vmSrc}/matrix.json";
+            };
+            text = ''
+              exec ${pkgs.bash}/bin/bash ${vmSrc}/cinch-vm.sh "$@"
+            '';
+          };
+          vmTest = pkgs.writeShellApplication {
+            name = "vm-test";
+            runtimeInputs = [ cinchVm ];
+            text = ''
+              cinch-vm doctor
+              echo ""
+              if [ "$#" -eq 0 ]; then
+                exec cinch-vm test --all
+              else
+                exec cinch-vm test "$@"
+              fi
+            '';
+          };
+        in
+        {
+          inherit cinchVm vmTest;
+        };
     in
     {
       packages = each (pkgs:
         let
           ladder = import ./tooling/nix { inherit pkgs; src = ./.; };
           gfx = mkGfxTools pkgs;
+          vm = mkVmTools pkgs;
         in
         {
           cinch-bootstrap-tools = ladder.cinch-bootstrap-tools;
@@ -62,11 +116,16 @@
           cinch-pins = ladder.pins;
           cinch-ladder = ladder.ladder;
           cinch-gfx-gen = gfx.gfxGen;
+          cinch-vm = vm.cinchVm;
+          vm-test = vm.vmTest;
           default = ladder.ladder;
         });
 
       apps = each (pkgs:
-        let gfx = mkGfxTools pkgs; in
+        let
+          gfx = mkGfxTools pkgs;
+          vm = mkVmTools pkgs;
+        in
         {
           cinch-gfx-gen = {
             type = "app";
@@ -84,6 +143,14 @@
             type = "app";
             program = "${gfx.genGfx}/bin/cinch-gen-gfx";
           };
+          cinch-vm = {
+            type = "app";
+            program = "${vm.cinchVm}/bin/cinch-vm";
+          };
+          vm-test = {
+            type = "app";
+            program = "${vm.vmTest}/bin/vm-test";
+          };
         });
 
       devShells = each (pkgs:
@@ -98,6 +165,13 @@
               pkgs.llvmPackages.bintools
               pkgs.vulkan-headers
               pkgs.vulkan-loader
+              pkgs.qemu
+              pkgs.jq
+              pkgs.xorriso
+              pkgs.swtpm
+              pkgs.socat
+              pkgs.xz
+              pkgs.zstd
               gfx.gfxGen
               gfx.genVulkan
               gfx.genOpengl
@@ -106,12 +180,17 @@
               pkgs.libGL
               pkgs.libGL.dev
               pkgs.SDL2
+              pkgs.qemu-user
+              pkgs.OVMF
+            ] ++ pkgs.lib.optionals pkgs.stdenv.isDarwin [
+              pkgs.lima
             ];
             CINCH_VK_XML = gfx.vkXml;
             CINCH_GL_HEADER = gfx.glHeader;
             CINCH_CLANG = "${pkgs.clang}/bin/clang";
+            CINCH_QEMU_SHARE = "${pkgs.qemu}/share/qemu";
             shellHook = ''
-              echo "cinch devShell: cinch-gfx-gen, cinch-gen-vulkan, cinch-gen-opengl, cinch-gen-gfx ready"
+              echo "cinch devShell: cinch-gfx-gen, qemu $(qemu-system-x86_64 --version | head -n1 | awk '{print $4}'), tooling/vm/cinch-vm.sh ready"
             '';
           };
         });

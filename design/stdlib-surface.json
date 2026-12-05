@@ -8,16 +8,17 @@
       "reference_package": "archive/tar",
       "status": "partial",
       "cinch_modules": [
+        "Effect.Tar",
         "Text.Tar"
       ],
       "remaining": [
-        "Incremental Reader/Writer over Effect.Stream for archives larger than memory",
         "Sparse files (GNU and PAX sparse formats)",
         "FileInfoHeader/AddFS filesystem integration",
         "Sub-second, access and change times"
       ],
       "reference_declarations": 85,
       "tests": [
+        "lib_stream_adapters",
         "lib_tar"
       ],
       "capability_mapping": {
@@ -27,20 +28,22 @@
         "Writer.WriteHeader/Write/Close": "tar-write emits USTAR (with prefix splitting) or a PAX extended header for fields USTAR cannot hold, and the two-block trailer",
         "ErrHeader/ErrWriteTooLong/ErrFieldTooLong": "TarBadHeader, TarBadChecksum, TarTruncated, TarBadPax and TarFieldTooLong with offsets"
       },
-      "review": "Thirteen archives written by the reference implementation (directories, links, devices, block-boundary sizes, prefix-split and over-long names, non-ASCII names and owners, large ids, negative times and extra PAX records) are reproduced byte for byte and read back field for field; GNU long-name/long-link/base-256, PAX global and V7 archives read correctly; truncation, checksum corruption, data after the end marker and unrepresentable modes are rejected precisely. Header checksums sum sixteen bytes per SIMD step, accumulating unsigned and signed sums together."
+      "review": "Thirteen archives written by the reference implementation (directories, links, devices, block-boundary sizes, prefix-split and over-long names, non-ASCII names and owners, large ids, negative times and extra PAX records) are reproduced byte for byte and read back field for field; GNU long-name/long-link/base-256, PAX global and V7 archives read correctly; truncation, checksum corruption, data after the end marker and unrepresentable modes are rejected precisely. Header checksums sum sixteen bytes per SIMD step, accumulating unsigned and signed sums together. Effect.Tar adds incremental TarStreamReader and TarStreamWriter over Effect.Stream (chunked body streaming, header/PAX/GNU long metadata parsing, automatic 512-byte padding and trailer emission) alongside pure Text.Tar."
     },
     {
       "reference_package": "archive/zip",
       "status": "partial",
       "cinch_modules": [
+        "Effect.Zip",
         "Text.Zip"
       ],
       "remaining": [
-        "Incremental Reader/Writer over Effect.Stream",
         "Compressor/decompressor registration for other methods"
       ],
       "reference_declarations": 78,
       "tests": [
+        "lib_os_wave",
+        "lib_stream_adapters",
         "lib_zip"
       ],
       "capability_mapping": {
@@ -51,17 +54,19 @@
         "Store/Deflate": "zip-store and zip-deflate",
         "ErrFormat/ErrChecksum/ErrAlgorithm": "ZipNotFound, ZipBadEntry, ZipTruncated, ZipChecksumMismatch, ZipSizeMismatch, ZipUnsupportedMethod and ZipBadDeflate"
       },
-      "review": "Four stored archives written by the reference implementation (directories, Unix modes, UTF-8 and legacy names with the UTF-8 flag, per-file and archive comments, extended timestamps and pre-2000 MS-DOS dates) are reproduced byte for byte and read back; deflated archives (including an empty deflated entry) and a Zip64-marked entry read, inflate and verify; zip-deflate and zip-file-with-level now compress with Text.Flate LZ77 + dynamic Huffman and interoperate with Python zipfile; missing directories, corrupted data and corrupted signatures are rejected precisely."
+      "review": "Four stored archives written by the reference implementation (directories, Unix modes, UTF-8 and legacy names with the UTF-8 flag, per-file and archive comments, extended timestamps and pre-2000 MS-DOS dates) are reproduced byte for byte and read back; deflated archives (including an empty deflated entry) and a Zip64-marked entry read, inflate and verify; zip-deflate and zip-file-with-level now compress with Text.Flate LZ77 + dynamic Huffman and interoperate with Python zipfile; missing directories, corrupted data and corrupted signatures are rejected precisely. Effect.Zip adds streaming ZipStreamWriter over Effect.Stream.ByteWriter and random-access ZipStreamReader over Effect.Stream.Section.ByteReaderAt (tested end-to-end against both in-memory buffers and real disk Effect.File handles)."
     },
     {
       "reference_package": "bufio",
       "status": "partial",
       "cinch_modules": [
-        "Effect.Stream",
-        "Effect.Buffered.Core"
+        "Effect.Buffered",
+        "Effect.Buffered.Core",
+        "Effect.Buffered.Reader",
+        "Effect.Buffered.Writer",
+        "Effect.Stream"
       ],
       "remaining": [
-        "buffered readers and writers",
         "scanner split functions and token limits",
         "peek/discard/unread contracts"
       ],
@@ -1291,26 +1296,27 @@
       "status": "partial",
       "cinch_modules": [
         "Data.Json",
+        "Effect.Json",
         "Text.Json",
         "Text.Json.Binary32",
         "Text.Json.Codec",
-        "Text.Json.Value",
         "Text.Json.Dynamic",
-        "Text.Json.Legacy"
+        "Text.Json.Legacy",
+        "Text.Json.Value"
       ],
       "remaining": [
         "Complete directional-kind, method, error and legacy-policy operation mappings",
-        "Effectful incremental encoder/decoder adapters, disabled-policy syntax partial mutation and complete streaming contracts",
-        "Full public-pipeline benchmarks and final92-record review"
+        "Full public-pipeline benchmarks and final 92-record review"
       ],
       "reference_declarations": 92,
       "tests": [
+        "lib_json_codec",
         "lib_json_value",
-        "lib_json_codec"
+        "lib_stream_adapters"
       ],
       "benchmarks": [],
       "capability_mapping": "compiler/evidence/stdlib/stdlib-json-capability-plan.json (all92 records remain in scope)",
-      "review": "Owned source/tape values, binary codecs, exact binary32/binary64 conversion, record policies, persistent maps and raw numeric adapters are implemented. Dynamic owned trees, opaque typed payloads, separate read/write descriptor capabilities and explicit legacy bridges now pass470 independent observations plus10 lifecycle/ownership controls on both frozen frontends.758 declarations have canonical documentation. Full92 mapping, complete methods/errors and policy semantics, bounded effectful streaming and public pipeline benchmarks remain open.",
+      "review": "Owned source/tape values, binary codecs, exact binary32/binary64 conversion, record policies, persistent maps and raw numeric adapters are implemented. Dynamic owned trees, opaque typed payloads, separate read/write descriptor capabilities and explicit legacy bridges now pass470 independent observations plus10 lifecycle/ownership controls on both frozen frontends.758 declarations have canonical documentation. Full92 mapping, complete methods/errors and policy semantics, bounded effectful streaming and public pipeline benchmarks remain open. Effect.Json adds incremental JsonStreamDecoder (chunked multi-value/NDJSON decoding with stream lookahead and byte offsets) and JsonStreamEncoder (compact/indented/HTML-escaped line emission) over Effect.Stream.",
       "raw_number_evidence": "compiler/evidence/stdlib/stdlib-json-raw-number-evidence.json",
       "dynamic_evidence": "compiler/evidence/stdlib/stdlib-json-dynamic-evidence.json"
     },
@@ -1736,14 +1742,18 @@
       "status": "partial",
       "cinch_modules": [
         "Image.Color",
+        "Image.Decode",
+        "Image.Geometry",
         "Image.Raster"
       ],
       "remaining": [
-        "Image/Rectangle/Point geometry, sub-images and the YCbCr, CMYK and alpha-mask image types",
-        "Registered format sniffing (image.Decode)"
+        "YCbCr and CMYK image types"
       ],
       "reference_declarations": 281,
-      "review": "Image.Raster provides gray, gray-alpha, RGB and RGBA rasters at eight and sixteen bits and paletted rasters, with bounds-checked pixel access and RGBA conversion; the broader image interface family remains unreviewed."
+      "review": "Image.Raster provides gray, gray-alpha, RGB and RGBA rasters at eight and sixteen bits and paletted rasters, with bounds-checked pixel access and RGBA conversion; the broader image interface family remains unreviewed. Image.Geometry adds Point, Rectangle, SubRaster, and Alpha8/Alpha16 alpha extraction; Image.Decode adds an extensible '?'-wildcard magic-byte format registry pre-registered for PNG, JPEG, and GIF.",
+      "tests": [
+        "lib_image_wave"
+      ]
     },
     {
       "reference_package": "image/color",
@@ -1817,13 +1827,13 @@
         "Image.Gif",
         "Image.Raster"
       ],
-      "remaining": [
-        "Quantization and dithering when encoding non-indexed rasters (Options.Quantizer, Options.Drawer, NumColors)"
-      ],
+      "remaining": [],
       "reference_declarations": 22,
       "tests": [
-        "lib_gif"
-      ]
+        "lib_gif",
+        "lib_image_wave"
+      ],
+      "review": "Image.Gif adds GifEncodeOptions, gif-quantize-raster (uniform 6x6x6 + grayscale palette quantization with optional Floyd-Steinberg dithering), and gif-encode-raster for non-indexed rasters."
     },
     {
       "reference_package": "image/jpeg",
@@ -1853,13 +1863,10 @@
         "Image.Png",
         "Image.Raster"
       ],
-      "remaining": [
-        "Encoder compression levels (the writer uses the existing DEFLATE encoder)",
-        "Access to ancillary chunks (gamma, text, physical size)",
-        "Integration with a general image interface once the image package is reviewed"
-      ],
+      "remaining": [],
       "reference_declarations": 24,
       "tests": [
+        "lib_image_wave",
         "lib_png"
       ],
       "capability_mapping": {
@@ -1868,7 +1875,7 @@
         "Encode/Encoder": "png-encode writes non-interlaced PNG with per-row adaptive filters",
         "FormatError/UnsupportedError": "PngError: PngBadSignature, PngBadChunk, PngBadCrc, PngBadHeader, PngMissingData, PngBadData"
       },
-      "review": "280 vectors decode exactly: an independent encoder written from the specification covers every color type and bit depth, every filter type and a per-row mix, Adam7 interlacing, gray/RGB/palette transparency and split IDAT chunks, and PIL-written files cover common modes; every decoded raster re-encodes and decodes back to the same pixels and palette, and png-config agrees with every header. Malformed signatures, truncation, CRC corruption and invalid headers are rejected. Up reconstruction adds eight bytes per SIMD step and Sub uses lane-shift prefix scans specialized for 1-8 byte pixels (with big-endian bodies); the kernels compile for AArch64, WebAssembly and big-endian PowerPC."
+      "review": "280 vectors decode exactly: an independent encoder written from the specification covers every color type and bit depth, every filter type and a per-row mix, Adam7 interlacing, gray/RGB/palette transparency and split IDAT chunks, and PIL-written files cover common modes; every decoded raster re-encodes and decodes back to the same pixels and palette, and png-config agrees with every header. Malformed signatures, truncation, CRC corruption and invalid headers are rejected. Up reconstruction adds eight bytes per SIMD step and Sub uses lane-shift prefix scans specialized for 1-8 byte pixels (with big-endian bodies); the kernels compile for AArch64, WebAssembly and big-endian PowerPC. Image.Png adds PngPhys, PngMeta, PngCompression, PngEncodeOptions, png-decode-with-meta (gAMA, pHYs, tEXt ancillary chunks), and png-encode-with-options (configurable DEFLATE compression levels)."
     },
     {
       "reference_package": "index/suffixarray",
@@ -1901,17 +1908,17 @@
       "reference_package": "io",
       "status": "partial",
       "cinch_modules": [
+        "Effect.File",
         "Effect.Stream",
         "Effect.Stream.Offset",
         "Effect.Stream.Section"
       ],
       "remaining": [
-        "seek/close/flush capabilities for additional backing devices",
-        "pipes and cancellation",
-        "stream adapters for codecs"
+        "pipes and cancellation"
       ],
       "reference_declarations": 107,
       "tests": [
+        "lib_os_wave",
         "lib_stream"
       ],
       "benchmarks": [
@@ -1924,6 +1931,7 @@
       "reference_package": "io/fs",
       "status": "partial",
       "cinch_modules": [
+        "Effect.File",
         "Effect.Find",
         "Effect.Fs"
       ],
@@ -1934,6 +1942,7 @@
       "reference_package": "io/ioutil",
       "status": "partial",
       "cinch_modules": [
+        "Effect.File",
         "Effect.Fs",
         "Effect.Stream"
       ],
@@ -1954,19 +1963,31 @@
       "reference_package": "log",
       "status": "partial",
       "cinch_modules": [
-        "Effect.Log"
+        "Effect.Log",
+        "Effect.Log.Slog",
+        "Text.Log.Slog"
       ],
       "remaining": [],
-      "reference_declarations": 51
+      "reference_declarations": 51,
+      "tests": [
+        "lib_slog"
+      ],
+      "review": "Text.Log.Slog and Effect.Log.Slog add classic line-logger flag formatting (StdLogger with Ldate/Ltime/Lmicroseconds/LUTC/Lmsgprefix) alongside structured logging."
     },
     {
       "reference_package": "log/slog",
       "status": "partial",
       "cinch_modules": [
-        "Effect.Log"
+        "Effect.Log",
+        "Effect.Log.Slog",
+        "Text.Log.Slog"
       ],
       "remaining": [],
-      "reference_declarations": 172
+      "reference_declarations": 172,
+      "tests": [
+        "lib_slog"
+      ],
+      "review": "Text.Log.Slog and Effect.Log.Slog provide SlogLevel (with offsets), SlogAttr/SlogValue/groups, TextHandler (logfmt), JSONHandler (JSON Lines), MultiHandler, ReplaceAttr, and an Effect.Log bridge."
     },
     {
       "reference_package": "log/syslog",
@@ -1974,12 +1995,11 @@
       "cinch_modules": [
         "Effect.Syslog"
       ],
-      "remaining": [
-        "Unix domain socket (/dev/log) transport (UDP and TCP loopback/network writers and custom sinks are supported)"
-      ],
+      "remaining": [],
       "reference_declarations": 71,
       "tests": [
-        "lib_expvar_syslog"
+        "lib_expvar_syslog",
+        "lib_net_wave"
       ],
       "benchmarks": [],
       "capability_mapping": {
@@ -1987,7 +2007,7 @@
         "RFC 3164 & RFC 5424 formatting": "syslog-format-rfc3164, syslog-format-rfc5424 with timestamp and structured-data formatting",
         "Dial / Writer / Emerg..Debug": "syslog-dial-udp, syslog-dial-tcp, syslog-new-sink, syslog-write, syslog-emerg..syslog-debug, syslog-log-sink bridge for Effect.Log"
       },
-      "review": "Pure RFC 3164 and RFC 5424 formatters, severity/facility priorities, custom sink, Effect.Log bridge, and live loopback UDP (net-udp-send) and TCP writers verified in lib_expvar_syslog with zero leaks."
+      "review": "Pure RFC 3164 and RFC 5424 formatters, severity/facility priorities, custom sink, Effect.Log bridge, and live loopback UDP (net-udp-send) and TCP writers verified in lib_expvar_syslog with zero leaks. Effect.Syslog now supports UDP, TCP, Unix domain datagram (syslog-dial-unix, e.g. /dev/log), Unix domain stream (syslog-dial-unix-stream), and custom sink transports."
     },
     {
       "reference_package": "maps",
@@ -2157,7 +2177,10 @@
     {
       "reference_package": "mime/multipart",
       "status": "partial",
-      "cinch_modules": [],
+      "cinch_modules": [
+        "Effect.Multipart",
+        "Text.Multipart"
+      ],
       "remaining": [
         "Current Native family qualification",
         "Performance improvements and optimized candidate review",
@@ -2226,7 +2249,11 @@
       ],
       "remaining": [],
       "reference_declarations": 381,
-      "review": "IP/CIDR parsing (Data.IpAddr), DNS resolution (Effect.Resolv), TCP client sockets, TCP listeners (net-listen, net-accept, net-listener-addr, net-listener-close), and UDP send (net-udp-send) backed by seed/runtime/src/net.rs."
+      "review": "IP/CIDR parsing (Data.IpAddr), DNS resolution (Effect.Resolv), TCP client sockets, TCP listeners (net-listen, net-accept, net-listener-addr, net-listener-close), and UDP send (net-udp-send) backed by seed/runtime/src/net.rs. Effect.Net adds bound UDP sockets (bind/recv-from/send-to/addr/close), Unix domain stream listeners/connectors and datagram send, and connect/read/write timeouts with explicit NetTimedOut reporting.",
+      "tests": [
+        "lib_net_wave",
+        "runtime_net_prims"
+      ]
     },
     {
       "reference_package": "net/http",
@@ -2439,14 +2466,16 @@
       "reference_package": "net/textproto",
       "status": "partial",
       "cinch_modules": [
+        "Effect.TextProto",
         "Text.TextProto"
       ],
       "remaining": [
-        "Conn, Pipeline and Writer.PrintfLine over Effect.Net connections",
-        "Incremental readers over Effect.Stream (current readers take a buffer and an offset)"
+        "Pipeline request/response ID sequencing helpers"
       ],
       "reference_declarations": 64,
       "tests": [
+        "lib_net_wave",
+        "lib_stream_adapters",
         "lib_textproto"
       ],
       "capability_mapping": {
@@ -2458,7 +2487,7 @@
         "TrimBytes/TrimString": "trim-bytes",
         "Error/ProtocolError": "TextProtoError with UnexpectedEnd, MalformedHeader, MalformedCode and UnexpectedCode"
       },
-      "review": "Sixty reference vectors match: twenty canonical keys (including invalid, empty and multibyte keys), eleven header blocks (continuations, repeated keys, keys with spaces, empty values, control bytes, missing terminators, leading whitespace), thirteen status lines and multi-line responses (prefix codes, mismatches, short and low codes, interleaved foreign lines), and sixteen dot decodings and encodings (stuffed dots, lone CR, missing terminators, empty bodies). The dot reader and writer are explicit state machines. Connection-level conveniences remain."
+      "review": "Sixty reference vectors match: twenty canonical keys (including invalid, empty and multibyte keys), eleven header blocks (continuations, repeated keys, keys with spaces, empty values, control bytes, missing terminators, leading whitespace), thirteen status lines and multi-line responses (prefix codes, mismatches, short and low codes, interleaved foreign lines), and sixteen dot decodings and encodings (stuffed dots, lone CR, missing terminators, empty bodies). The dot reader and writer are explicit state machines. Connection-level conveniences remain. Effect.TextProto adds streaming TextProtoReader, TextProtoWriter, and TextProtoConn (line, continued-line, MIME header, multi-line response, dot-encoded payload, and tp-dial over Effect.Net)."
     },
     {
       "reference_package": "net/url",
@@ -2561,12 +2590,18 @@
       "reference_package": "os",
       "status": "partial",
       "cinch_modules": [
+        "Effect.Env",
+        "Effect.File",
         "Effect.Fs",
         "Effect.Process",
         "Effect.Stream"
       ],
       "remaining": [],
-      "reference_declarations": 285
+      "reference_declarations": 285,
+      "tests": [
+        "lib_os_wave"
+      ],
+      "review": "Effect.Env (get/set/unset/environ/expand), Effect.File (streaming File handles, seek, read-at, flush, truncate, stat/lstat, symlink, readlink, chmod, getwd, chdir, canonicalize, and Effect.Stream/ByteReaderAt adapters) complement Effect.Fs and Effect.Process."
     },
     {
       "reference_package": "os/exec",
@@ -2575,7 +2610,11 @@
         "Effect.Process"
       ],
       "remaining": [],
-      "reference_declarations": 49
+      "reference_declarations": 49,
+      "tests": [
+        "lib_os_wave"
+      ],
+      "review": "Effect.Process adds child-pid and child-kill alongside process-run, process-args, and piped live-child management."
     },
     {
       "reference_package": "os/signal",
@@ -2641,18 +2680,19 @@
       "status": "partial",
       "cinch_modules": [
         "Data.Path",
+        "Effect.FilePath",
         "Effect.Find",
         "Text.FilePath"
       ],
       "remaining": [
-        "working-directory and symbolic-link resolution, filesystem globbing and traversal review",
         "Windows path semantics and operation-level review"
       ],
       "reference_declarations": 32,
       "tests": [
+        "lib_os_wave",
         "lib_path::posix_file_paths_preserve_relative_and_search_list_boundaries"
       ],
-      "review": "Text.FilePath implements POSIX lexical Rel, IsLocal, Localize and SplitList for UTF-8 paths."
+      "review": "Text.FilePath implements POSIX lexical Rel, IsLocal, Localize and SplitList for UTF-8 paths. Effect.FilePath adds filepath-abs, filepath-eval-symlinks, and filesystem filepath-glob over Effect.File, Effect.Fs, and Text.Path."
     },
     {
       "reference_package": "plugin",
@@ -2818,8 +2858,10 @@
       "reference_package": "sync",
       "status": "partial",
       "cinch_modules": [
+        "Effect.Concurrent.MVar",
+        "Effect.Concurrent.RwLock",
         "Effect.Stm",
-        "Effect.Concurrent.MVar"
+        "Effect.Stm.TMVar"
       ],
       "remaining": [],
       "reference_declarations": 46,
@@ -2829,7 +2871,9 @@
       "reference_package": "sync/atomic",
       "status": "partial",
       "cinch_modules": [
-        "Effect.Stm"
+        "Effect.Concurrent.Atomic",
+        "Effect.Stm",
+        "Prim.Atomic"
       ],
       "remaining": [],
       "reference_declarations": 94
@@ -2973,7 +3017,29 @@
       "cinch_modules": [
         "Data.Date",
         "Data.Time",
-        "Effect.Clock"
+        "Data.Time.Arithmetic",
+        "Data.Time.Date",
+        "Data.Time.DateTime",
+        "Data.Time.Duration",
+        "Data.Time.Monotonic",
+        "Data.Time.Offset",
+        "Data.Time.Span",
+        "Data.Time.TimeOfDay",
+        "Data.Time.Timestamp",
+        "Data.Time.Unit",
+        "Data.Time.Weekday",
+        "Data.Time.Zone",
+        "Data.Time.Zoned",
+        "Effect.Clock",
+        "Effect.Time",
+        "Effect.Time.Zone",
+        "Text.Time.Duration",
+        "Text.Time.Iso",
+        "Text.Time.Rfc2822",
+        "Text.Time.Rfc9557",
+        "Text.Time.Scan",
+        "Text.Time.Strtime",
+        "Text.Time.Zoned"
       ],
       "remaining": [],
       "reference_declarations": 189

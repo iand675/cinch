@@ -1,0 +1,286 @@
+-- | Comparative benchmark driver for Cinch's pure COW sequence types:
+--   * `Data.List` (linked list baseline)
+--   * `Data.ArrayList` (contiguous COW dynamic array + O(1) slices + `with-mut`)
+--   * `Data.Vector` (Root-is-Leaf 32-way persistent RRB-Vector with nullable double-ended buffers)
+--
+-- Compiles cleanly on both Rust seed and Stage 3 self-hosted compiler.
+-- Run with `CINCH_ALLOC_STATS=1` to inspect allocation counts alongside timings.
+module Main where
+  import Data.ArrayList
+  import Data.Vector
+  import Data.Mutable.Vec
+  import Data.List (List, Nil, Cons, reverse)
+  import Data.Option
+  import Data.Nat
+  import Data.String
+  import Text.Show
+  import Algebra.Arithmetic
+  import Algebra.Semigroup
+  import Relation.Ord
+  import Effect.Clock
+
+  -- ------------------------------------------------------------------
+  -- Workload 1: Sequential build (N elements)
+  -- ------------------------------------------------------------------
+
+  build-list :: Int -> Int -> List Int -> List Int
+  build-list i n acc =
+    if i < n then build-list (i + 1) n (Cons i acc)
+    else reverse acc
+
+  build-al :: Int -> Int -> ArrayList Int -> ArrayList Int
+  build-al i n acc =
+    if i < n then build-al (i + 1) n (arraylist-push acc i)
+    else acc
+
+  build-vec :: Int -> Int -> Vector Int -> Vector Int
+  build-vec i n acc =
+    if i < n then build-vec (i + 1) n (vector-push acc i)
+    else acc
+
+  -- ------------------------------------------------------------------
+  -- Workload 2: Fold/sum traversal (cache locality)
+  -- ------------------------------------------------------------------
+
+  sum-list :: List Int -> Int -> Int
+  sum-list xs acc = case xs of
+    Nil -> acc
+    Cons x rest -> sum-list rest (acc + x)
+
+  -- ------------------------------------------------------------------
+  -- Workload 3: Unique point updates (COW in-place specialization)
+  -- ------------------------------------------------------------------
+
+  unwrap-al :: forall a. Option (ArrayList a) -> ArrayList a
+  unwrap-al o = case o of
+    Some x -> x
+    None -> arraylist-empty
+
+  unwrap-vec :: forall a. Option (Vector a) -> Vector a
+  unwrap-vec o = case o of
+    Some x -> x
+    None -> vector-empty
+
+  unwrap-int :: Option Int -> Int
+  unwrap-int o = case o of
+    Some x -> x
+    None -> 0
+
+  al-unique-updates :: Nat -> Nat -> Nat -> ArrayList Int -> ArrayList Int
+  al-unique-updates k n idx xs =
+    if k == 0 then xs
+    else
+      let next-idx = if idx + 37 < n then idx + 37 else (idx + 37) - n in
+      let xs2 = unwrap-al (arraylist-set xs idx (nat-to-int k)) in
+      al-unique-updates (k - 1) n next-idx xs2
+
+  vec-unique-updates :: Nat -> Nat -> Nat -> Vector Int -> Vector Int
+  vec-unique-updates k n idx xs =
+    if k == 0 then xs
+    else
+      let next-idx = if idx + 37 < n then idx + 37 else (idx + 37) - n in
+      let xs2 = unwrap-vec (vector-set xs idx (nat-to-int k)) in
+      vec-unique-updates (k - 1) n next-idx xs2
+
+  mut-vec-updates :: forall (r :: Region). Nat -> Nat -> Nat -> Vec r Int ->{Mut r} Unit
+  mut-vec-updates k n idx v =
+    if k == 0 then ()
+    else
+      let next-idx = if idx + 37 < n then idx + 37 else (idx + 37) - n in
+      let _ = vec-set v idx (nat-to-int k) in
+      mut-vec-updates (k - 1) n next-idx v
+
+  al-with-mut-updates :: Nat -> Nat -> ArrayList Int -> ArrayList Int
+  al-with-mut-updates k n xs =
+    arraylist-with-mut xs (\v -> mut-vec-updates k n 0 v)
+
+  -- ------------------------------------------------------------------
+  -- Workload 4: Repeated persistent snapshots (structural sharing)
+  -- Each iteration forks a snapshot from the same shared base.
+  -- ------------------------------------------------------------------
+
+  al-fork-snapshots :: Nat -> Nat -> ArrayList Int -> Int -> Int
+  al-fork-snapshots k n base acc =
+    if k == 0 then acc
+    else
+      let idx = if k < n then k else 0 in
+      let forked = unwrap-al (arraylist-set base idx (nat-to-int k)) in
+      let v = unwrap-int (arraylist-get forked idx) in
+      al-fork-snapshots (k - 1) n base (acc + v)
+
+  vec-fork-snapshots :: Nat -> Nat -> Vector Int -> Int -> Int
+  vec-fork-snapshots k n base acc =
+    if k == 0 then acc
+    else
+      let idx = if k < n then k else 0 in
+      let forked = unwrap-vec (vector-set base idx (nat-to-int k)) in
+      let v = unwrap-int (vector-get forked idx) in
+      vec-fork-snapshots (k - 1) n base (acc + v)
+
+  -- ------------------------------------------------------------------
+  -- Workload 5: Nested 2D `update-at` (zero-copy inner mutation)
+  -- ------------------------------------------------------------------
+
+  build-al-grid :: Int -> Int -> Int -> ArrayList (ArrayList Int) -> ArrayList (ArrayList Int)
+  build-al-grid r rows cols acc =
+    if r < rows then build-al-grid (r + 1) rows cols (arraylist-push acc (build-al 0 cols arraylist-empty))
+    else acc
+
+  build-vec-grid :: Int -> Int -> Int -> Vector (Vector Int) -> Vector (Vector Int)
+  build-vec-grid r rows cols acc =
+    if r < rows then build-vec-grid (r + 1) rows cols (vector-push acc (build-vec 0 cols vector-empty))
+    else acc
+
+  al-grid-updates :: Nat -> Nat -> Nat -> Nat -> ArrayList (ArrayList Int) -> ArrayList (ArrayList Int)
+  al-grid-updates k rows cols pos g =
+    if k == 0 then g
+    else
+      let r = if pos < rows then pos else 0 in
+      let c = if pos + 13 < cols then pos + 13 else 0 in
+      let next-pos = if pos + 7 < rows then pos + 7 else 0 in
+      let g2 = unwrap-al (arraylist-update-at g r (\row -> unwrap-al (arraylist-set row c (nat-to-int k)))) in
+      al-grid-updates (k - 1) rows cols next-pos g2
+
+  vec-grid-updates :: Nat -> Nat -> Nat -> Nat -> Vector (Vector Int) -> Vector (Vector Int)
+  vec-grid-updates k rows cols pos g =
+    if k == 0 then g
+    else
+      let r = if pos < rows then pos else 0 in
+      let c = if pos + 13 < cols then pos + 13 else 0 in
+      let next-pos = if pos + 7 < rows then pos + 7 else 0 in
+      let g2 = unwrap-vec (vector-update-at g r (\row -> unwrap-vec (vector-set row c (nat-to-int k)))) in
+      vec-grid-updates (k - 1) rows cols next-pos g2
+
+  -- ------------------------------------------------------------------
+  -- Workload 6: Repeated split-at + concat (RRB vs contiguous copy)
+  -- ------------------------------------------------------------------
+
+  al-split-concat :: Nat -> Nat -> ArrayList Int -> ArrayList Int
+  al-split-concat k mid xs =
+    if k == 0 then xs
+    else case arraylist-split-at mid xs of
+      (l, r) -> al-split-concat (k - 1) mid (r <> l)
+
+  vec-split-concat :: Nat -> Nat -> Vector Int -> Vector Int
+  vec-split-concat k mid xs =
+    if k == 0 then xs
+    else case vector-split-at mid xs of
+      (l, r) -> vec-split-concat (k - 1) mid (r <> l)
+
+  -- ------------------------------------------------------------------
+  -- Workload 7: Front-end prepend & deque drain (nullable double-ended buffers)
+  -- ------------------------------------------------------------------
+
+  build-list-front :: Int -> Int -> List Int -> List Int
+  build-list-front i n acc =
+    if i < n then build-list-front (i + 1) n (Cons i acc)
+    else acc
+
+  build-vec-front :: Int -> Int -> Vector Int -> Vector Int
+  build-vec-front i n acc =
+    if i < n then build-vec-front (i + 1) n (vector-push-front acc i)
+    else acc
+
+  drain-vec-front :: Vector Int -> Int -> Int
+  drain-vec-front v acc =
+    case vector-pop-front v of
+      None -> acc
+      Some (x, rest) -> drain-vec-front rest (acc + x)
+
+  -- ------------------------------------------------------------------
+  -- Reporting helper
+  -- ------------------------------------------------------------------
+
+  emit-line :: forall (r :: Region). using (io :: Io r) => String -> Nat -> Int ->{IO r} Unit
+  emit-line label elapsed-ns checksum =
+    let us = elapsed-ns / 1000 in
+    let line = string-concat-all [label, ": ", nat-to-string us, " us (checksum=", show checksum, ")\n"] in
+    let _ = ioWrite (string-to-bytes line) in ()
+
+  main :: Unit ->{IO r} Int
+  main _ = with (io = newIO ()) in
+    -- 1. Build 100,000 elements
+    let t0 = clock-monotonic-ns () in
+    let xs-list = build-list 0 100000 Nil in
+    let t1 = clock-monotonic-ns () in
+    let xs-al = build-al 0 100000 arraylist-empty in
+    let t2 = clock-monotonic-ns () in
+    let xs-vec = build-vec 0 100000 vector-empty in
+    let t3 = clock-monotonic-ns () in
+
+    -- 2. Fold/sum 100,000 elements
+    let t4 = clock-monotonic-ns () in
+    let s-list = sum-list xs-list 0 in
+    let t5 = clock-monotonic-ns () in
+    let s-al = arraylist-foldl (\a x -> a + x) 0 xs-al in
+    let t6 = clock-monotonic-ns () in
+    let s-vec = vector-foldl (\a x -> a + x) 0 xs-vec in
+    let t7 = clock-monotonic-ns () in
+
+    let _ = emit-line "build_100k/List     " (saturating-sub t1 t0) s-list in
+    let _ = emit-line "build_100k/ArrayList" (saturating-sub t2 t1) s-al in
+    let _ = emit-line "build_100k/Vector   " (saturating-sub t3 t2) s-vec in
+    let _ = emit-line "fold_100k/List      " (saturating-sub t5 t4) s-list in
+    let _ = emit-line "fold_100k/ArrayList " (saturating-sub t6 t5) s-al in
+    let _ = emit-line "fold_100k/Vector    " (saturating-sub t7 t6) s-vec in
+
+    -- 3. 100,000 unique point updates on 10,000-element sequence
+    let base-al-tenk = build-al 0 10000 arraylist-empty in
+    let base-al-wm = build-al 0 10000 arraylist-empty in
+    let base-vec-tenk = build-vec 0 10000 vector-empty in
+    let t8 = clock-monotonic-ns () in
+    let u-al = al-unique-updates 100000 10000 0 base-al-tenk in
+    let t9 = clock-monotonic-ns () in
+    let u-wm = al-with-mut-updates 100000 10000 base-al-wm in
+    let t10 = clock-monotonic-ns () in
+    let u-vec = vec-unique-updates 100000 10000 0 base-vec-tenk in
+    let t11 = clock-monotonic-ns () in
+    let _ = emit-line "unique_upd_100k/ArrayList        " (saturating-sub t9 t8) (unwrap-int (arraylist-get u-al 0)) in
+    let _ = emit-line "unique_upd_100k/ArrayList.withMut" (saturating-sub t10 t9) (unwrap-int (arraylist-get u-wm 0)) in
+    let _ = emit-line "unique_upd_100k/Vector           " (saturating-sub t11 t10) (unwrap-int (vector-get u-vec 0)) in
+
+    -- 4. 2,000 persistent forks from a shared 10,000-element snapshot
+    let snap-al = build-al 0 10000 arraylist-empty in
+    let snap-vec = build-vec 0 10000 vector-empty in
+    let t12 = clock-monotonic-ns () in
+    let f-al = al-fork-snapshots 2000 10000 snap-al 0 in
+    let t13 = clock-monotonic-ns () in
+    let f-vec = vec-fork-snapshots 2000 10000 snap-vec 0 in
+    let t14 = clock-monotonic-ns () in
+    let _ = emit-line "shared_fork_2k_of_10k/ArrayList  " (saturating-sub t13 t12) f-al in
+    let _ = emit-line "shared_fork_2k_of_10k/Vector     " (saturating-sub t14 t13) f-vec in
+
+    -- 5. 20,000 nested 2D update-at mutations on 128x128 grid
+    let g-al = build-al-grid 0 128 128 arraylist-empty in
+    let g-vec = build-vec-grid 0 128 128 vector-empty in
+    let t15 = clock-monotonic-ns () in
+    let g-al2 = al-grid-updates 20000 128 128 0 g-al in
+    let t16 = clock-monotonic-ns () in
+    let g-vec2 = vec-grid-updates 20000 128 128 0 g-vec in
+    let t17 = clock-monotonic-ns () in
+    let _ = emit-line "nested_2d_20k/ArrayList          " (saturating-sub t16 t15) (nat-to-int (arraylist-length g-al2)) in
+    let _ = emit-line "nested_2d_20k/Vector             " (saturating-sub t17 t16) (nat-to-int (vector-length g-vec2)) in
+
+    -- 6. 1,000 split-at + concat rotations on 4,096 elements
+    let sc-al = build-al 0 4096 arraylist-empty in
+    let sc-vec = build-vec 0 4096 vector-empty in
+    let t18 = clock-monotonic-ns () in
+    let sc-al2 = al-split-concat 1000 2048 sc-al in
+    let t19 = clock-monotonic-ns () in
+    let sc-vec2 = vec-split-concat 1000 2048 sc-vec in
+    let t20 = clock-monotonic-ns () in
+    let _ = emit-line "split_concat_1k_of_4k/ArrayList  " (saturating-sub t19 t18) (unwrap-int (arraylist-get sc-al2 0)) in
+    let _ = emit-line "split_concat_1k_of_4k/Vector     " (saturating-sub t20 t19) (unwrap-int (vector-get sc-vec2 0)) in
+
+    -- 7. Front-end build (100,000 prepends) & front-end deque drain
+    let t21 = clock-monotonic-ns () in
+    let fl = build-list-front 0 100000 Nil in
+    let t22 = clock-monotonic-ns () in
+    let fv = build-vec-front 0 100000 vector-empty in
+    let t23 = clock-monotonic-ns () in
+    let fsum = drain-vec-front fv 0 in
+    let t24 = clock-monotonic-ns () in
+    let _ = emit-line "build_front_100k/List            " (saturating-sub t22 t21) (sum-list fl 0) in
+    let _ = emit-line "build_front_100k/Vector          " (saturating-sub t23 t22) fsum in
+    let _ = emit-line "drain_front_100k/Vector          " (saturating-sub t24 t23) fsum in
+    0

@@ -92,7 +92,7 @@ module Effect.Process where
   export process-run
   export process-args
   export Child, child-handle, Stream, Stdout, Stderr
-  export process-spawn, child-write-stdin, child-close-stdin, child-read, child-wait, child-close
+  export process-spawn, child-write-stdin, child-close-stdin, child-read, child-wait, child-close, child-pid, child-kill
 
 
   -- What went wrong before the child's own exit code could exist.
@@ -332,6 +332,8 @@ module Effect.Process where
   foreign import ccall "cinch.runtime.processRead" raw-process-read :: I64 -> I64 -> Nat -> Result I64 Bytes
   foreign import ccall "cinch.runtime.processWait" raw-process-wait :: I64 -> Result I64 Nat
   foreign import ccall "cinch.runtime.processClose" raw-process-close :: I64 -> Result I64 Unit
+  foreign import ccall "cinch.runtime.processPid" raw-process-pid :: I64 -> Result I64 I64
+  foreign import ccall "cinch.runtime.processKill" raw-process-kill :: I64 -> I64 -> Result I64 Unit
 
   -- The boundary code as the named vocabulary (the constructors the
   -- one-shot words use; only the sign of the code differs, and the
@@ -440,3 +442,19 @@ module Effect.Process where
     Child h -> case raw-process-close h of
       Err e -> Err (pipe-error-code e)
       Ok u -> Ok u
+
+  -- | Return the OS process ID of a live child process.
+  child-pid :: forall r. using (io :: Io r) => Child ->{IO r} Result ProcessError Nat
+  child-pid c = case c of
+    Child h -> case raw-process-pid h of
+      Err e -> Err (pipe-error-code e)
+      Ok pid -> if pid >= 0 then Ok (nat-from-i64 pid) else Err ProcessIoError
+
+  -- | Send a POSIX signal number (e.g. `9` for SIGKILL, `15` for SIGTERM) to a live child process.
+  child-kill :: forall r. using (io :: Io r) => Child -> Nat ->{IO r} Result ProcessError Unit
+  child-kill c sig = case c of
+    Child h -> case checked-nat-to-i64 sig of
+      None -> Err ProcessInvalidArgument
+      Some s -> case raw-process-kill h s of
+        Err e -> Err (pipe-error-code e)
+        Ok u -> Ok u

@@ -25,7 +25,7 @@ module Cinch.Ownership where
   import Cinch.Type
 
   export term-uses-id, terms-use-id, term-use-count, pattern-binds-id
-  export reuse-scrutinee-params, arm-has-reuse-alloc
+  export reuse-scrutinee-params, arm-has-reuse-alloc, alts-have-reuse-alloc
   export ImportedBorrows, empty-imported-borrows, lookup-imported-call-mask
   export compute-frame-borrows, compute-consumed-params, same-bool-maps, frame-let-mode
   export compute-arena-phases, same-arena-phases
@@ -297,8 +297,14 @@ module Cinch.Ownership where
     other -> 0
 
   -- Does `term` allocate a uniform `arity`-field constructor or tuple on its
-  -- evaluation spine (matching `expression-with-reuse`: `let`, `if`, proof
-  -- wrappers, direct constructor applications, and `CTuple`)?
+  -- evaluation spine (matching `expression-with-reuse`: `let`, `if`, `case`,
+  -- proof wrappers, direct constructor applications, and `CTuple`)?
+  alts-have-reuse-alloc :: Nat -> CoreTerm -> Bool
+  alts-have-reuse-alloc arity alts = case alts of
+    CAlternative sp pat body rest ->
+      arm-has-reuse-alloc arity body || alts-have-reuse-alloc arity rest
+    other -> False
+
   arm-has-reuse-alloc :: Nat -> CoreTerm -> Bool
   arm-has-reuse-alloc arity term =
     if arity == 0 then False
@@ -307,6 +313,8 @@ module Cinch.Ownership where
         arm-has-reuse-alloc arity rhs || arm-has-reuse-alloc arity body
       CIf sp ty cond yes no ->
         arm-has-reuse-alloc arity yes || arm-has-reuse-alloc arity no
+      CCase sp ty scrut alts ->
+        alts-have-reuse-alloc arity alts
       CProved sp ty ev body -> arm-has-reuse-alloc arity body
       CRefine sp ty ev body -> arm-has-reuse-alloc arity body
       CRefineProof sp ty w body -> arm-has-reuse-alloc arity body
@@ -333,7 +341,17 @@ module Cinch.Ownership where
 
   -- Check whether a decision-tree arm body has at least one branch where
   -- scrutinee `sid` is dead and a same-arity constructor is allocated
-  -- (branch-sunk Perceus reset/reuse for cold `else s` arms).
+  -- (branch-sunk Perceus reset/reuse for cold `else s` / `EQ -> t` arms;
+  -- Lorenzen & Leijen, "Reference Counting with Frame Limited Reuse", ICFP 2022).
+  alts-have-branch-reuse-alloc :: Nat -> Nat -> CoreTerm -> Bool
+  alts-have-branch-reuse-alloc sid arity alts = case alts of
+    CAlternative sp pat body rest ->
+      (not (pattern-binds-id sid pat)
+        && ((not (term-uses-id sid body) && arm-has-reuse-alloc arity body)
+            || arm-has-branch-reuse-alloc sid arity body))
+        || alts-have-branch-reuse-alloc sid arity rest
+    other -> False
+
   arm-has-branch-reuse-alloc :: Nat -> Nat -> CoreTerm -> Bool
   arm-has-branch-reuse-alloc sid arity term =
     if arity == 0 then False
@@ -344,6 +362,20 @@ module Cinch.Ownership where
               || (not (term-uses-id sid no) && arm-has-reuse-alloc arity no)
               || arm-has-branch-reuse-alloc sid arity yes
               || arm-has-branch-reuse-alloc sid arity no)
+      CCase sp ty scrut alts ->
+        not (term-uses-id sid scrut) && alts-have-branch-reuse-alloc sid arity alts
+      CLet sp ty id name sc rhs body ->
+        id /= sid
+          && not (term-uses-id sid rhs)
+          && ((not (term-uses-id sid body) && arm-has-reuse-alloc arity body)
+              || arm-has-branch-reuse-alloc sid arity body)
+      CProved sp ty ev body -> arm-has-branch-reuse-alloc sid arity body
+      CRefine sp ty ev body -> arm-has-branch-reuse-alloc sid arity body
+      CRefineProof sp ty w body -> arm-has-branch-reuse-alloc sid arity body
+      CForget sp ty body -> arm-has-branch-reuse-alloc sid arity body
+      CCast sp ty body -> arm-has-branch-reuse-alloc sid arity body
+      CRequire sp ty body -> arm-has-branch-reuse-alloc sid arity body
+      CDischarge sp ty ev _ body -> arm-has-branch-reuse-alloc sid arity body
       other -> False
 
   -- Check whether any constructor alternative of a `CCase` matches a

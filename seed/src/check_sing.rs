@@ -1581,7 +1581,7 @@ impl Checker {
         types: Vec<Ty>,
         expected: &Ty,
         ctx_span: ast::Span,
-        uncovered: &str,
+        uncovered: &CoveragePath<'_>,
         carrier: Ty,
         val: Ty,
     ) -> Result<ECore> {
@@ -1669,18 +1669,21 @@ impl Checker {
                 let rest_tys = types[1..].to_vec();
                 if known_bool == Some(true) {
                     if true_rows.is_empty() {
-                        return Err(Error::at(ctx_span, "non-exhaustive patterns: `True` is not covered"));
+                        return Err(uncovered.branch("True").missing(ctx_span));
                     }
-                    return self.compile_rows(true_rows, rest_cols, rest_tys, expected, ctx_span, "True");
+                    return self.compile_rows(true_rows, rest_cols, rest_tys, expected, ctx_span, &uncovered.branch("True"));
                 }
                 if known_bool == Some(false) {
                     if false_rows.is_empty() {
-                        return Err(Error::at(ctx_span, "non-exhaustive patterns: `False` is not covered"));
+                        return Err(uncovered.branch("False").missing(ctx_span));
                     }
-                    return self.compile_rows(false_rows, rest_cols, rest_tys, expected, ctx_span, "False");
+                    return self.compile_rows(false_rows, rest_cols, rest_tys, expected, ctx_span, &uncovered.branch("False"));
                 }
-                if true_rows.is_empty() || false_rows.is_empty() {
-                    return Err(Error::at(ctx_span, "non-exhaustive patterns: True and False must both be covered"));
+                if true_rows.is_empty() {
+                    return Err(uncovered.branch("True").missing(ctx_span));
+                }
+                if false_rows.is_empty() {
+                    return Err(uncovered.branch("False").missing(ctx_span));
                 }
                 let mut t_exp = expected.clone();
                 let mut t_tys = rest_tys.clone();
@@ -1694,7 +1697,7 @@ impl Checker {
                     );
                 }
                 let (t, tm) = self.isolate(|s| {
-                    s.compile_rows(true_rows, rest_cols.clone(), t_tys, &t_exp, ctx_span, "True")
+                    s.compile_rows(true_rows, rest_cols.clone(), t_tys, &t_exp, ctx_span, &uncovered.branch("True"))
                 })?;
                 let mut f_exp = expected.clone();
                 let mut f_tys = rest_tys;
@@ -1708,7 +1711,7 @@ impl Checker {
                     );
                 }
                 let (f, fm) = self.isolate(|s| {
-                    s.compile_rows(false_rows, rest_cols, f_tys, &f_exp, ctx_span, "False")
+                    s.compile_rows(false_rows, rest_cols, f_tys, &f_exp, ctx_span, &uncovered.branch("False"))
                 })?;
                 self.merge_branches(vec![tm, fm]);
                 Ok(ECore::If(Box::new(observed), CBranch::new(t), CBranch::new(f)))
@@ -1983,10 +1986,7 @@ impl Checker {
                     }
                     branch.sort_by_key(|r| r.idx);
                     if branch.is_empty() {
-                        return Err(Error::at(
-                            ctx_span,
-                            format!("non-exhaustive patterns: constructor {cname} is not covered"),
-                        ));
+                        return Err(uncovered.branch(&format!("constructor {cname}")).missing(ctx_span));
                     }
 
                     let mut field_vals = Vec::with_capacity(arity);
@@ -2030,7 +2030,7 @@ impl Checker {
                             branch_tys,
                             &branch_exp,
                             ctx_span,
-                            &format!("constructor {cname}"),
+                            &uncovered.branch(&format!("constructor {cname}")),
                         )
                     })?;
                     alt_maps.push(m);
@@ -2099,15 +2099,15 @@ impl Checker {
                         let mut branch = std::mem::take(&mut lit_rows[pos]);
                         branch.extend(default_rows);
                         branch.sort_by_key(|r| r.idx);
-                        return self.compile_rows(branch, rest_cols, rest_tys, expected, ctx_span, kl);
+                        return self.compile_rows(branch, rest_cols, rest_tys, expected, ctx_span, &uncovered.branch(kl));
                     }
                 }
                 if default_rows.is_empty() {
-                    return Err(Error::at(ctx_span, "non-exhaustive numeric patterns: add a default `_` arm"));
+                    return Err(uncovered.branch("a value other than the listed literals").missing(ctx_span));
                 }
                 let mut branch_maps = Vec::new();
                 let (mut chain, dm) = self.isolate(|s| {
-                    s.compile_rows(default_rows.clone(), rest_cols.clone(), rest_tys.clone(), expected, ctx_span, "default")
+                    s.compile_rows(default_rows.clone(), rest_cols.clone(), rest_tys.clone(), expected, ctx_span, &uncovered.branch("a value other than the listed literals"))
                 })?;
                 branch_maps.push(dm);
                 for (digits, mut lrows) in lit_values.into_iter().zip(lit_rows.into_iter()).rev() {
@@ -2127,7 +2127,7 @@ impl Checker {
                         );
                     }
                     let (body, bm) = self.isolate(|s| {
-                        s.compile_rows(lrows, rest_cols.clone(), l_tys, &l_exp, ctx_span, &digits)
+                        s.compile_rows(lrows, rest_cols.clone(), l_tys, &l_exp, ctx_span, &uncovered.branch(&digits))
                     })?;
                     branch_maps.push(bm);
                     let lit_core = self.literal_const(&zcarrier, &digits, ctx_span)?;

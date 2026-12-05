@@ -206,6 +206,8 @@ module Cinch.NativeMutation where
       JStr name -> case (hash-map-lookup name authority, hash-map-lookup name claims) of
         (Some expected, None) -> if json-eq expected (field "contract" metadata) then checked-native-type-claims rest authority (hash-map-insert name expected claims) (name : names)
           else Err "native type materialization conflicts with its full admitted declaration and nominal contract"
+        (Some expected, Some prior) -> if json-eq expected (field "contract" metadata) && json-eq expected prior then checked-native-type-claims rest authority claims names
+          else Err "native type materialization conflicts with its full admitted declaration and nominal contract"
         other -> Err "duplicate or unauthenticated native type materialization"
       other -> Err "native type materialization omitted its defining identity"
     other : rest -> checked-native-type-claims rest authority claims names
@@ -216,6 +218,8 @@ module Cinch.NativeMutation where
       None -> check-native-data rest claims seen
       Some admitted -> case (hash-map-lookup name seen, native-data-document (DData sp name params constructors)) of
         (None, Some source) -> if json-eq source (field "declaration" admitted) then check-native-data rest claims (hash-map-insert name True seen)
+          else Err "materialized native data differs from its admitted declaration"
+        (Some True, Some source) -> if json-eq source (field "declaration" admitted) then check-native-data rest claims seen
           else Err "materialized native data differs from its admitted declaration"
         other -> Err "duplicate native data declaration or unsupported native type contract"
     other : rest -> check-native-data rest claims seen

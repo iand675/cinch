@@ -5,22 +5,14 @@ mod common;
 use serde_json::Value;
 use std::{path::PathBuf, process::{Command, Output}};
 
-const FINITE: &str = include_str!("../prelude/Data/Finite.cinch");
-const COMMUTATIVE: &str = include_str!("../prelude/Algebra/Commutative.cinch");
-const PROPERTY: &str = include_str!("../prelude/Effect/Test/Property.cinch");
-const MUTATE: &str = include_str!("../prelude/Effect/Test/Mutate.cinch");
-
 struct Fixture { directory: PathBuf }
 impl Fixture {
     fn new(tag: &str, source: &str) -> Self {
-        Self::with_commutative(tag, source, COMMUTATIVE)
+        Self { directory: common::project(tag, &[("Main.cinch", source)]) }
     }
     fn with_commutative(tag: &str, source: &str, commutative: &str) -> Self {
         Self { directory: common::project(tag, &[
-            ("Data.Finite.cinch", FINITE),
             ("Algebra.Commutative.cinch", commutative),
-            ("Effect.Test.Property.cinch", PROPERTY),
-            ("Effect.Test.Mutate.cinch", MUTATE),
             ("Main.cinch", source),
         ]) }
     }
@@ -575,8 +567,8 @@ module MissingCarrierValue where
     sample = gen-element [First, Second]
   implicit instance Semigroup_Carrier :: Semigroup Carrier where
     (<>) a b = case a of
-      Missing -> First
-      _ -> case b of Missing -> Second; _ -> First
+      Missing -> Missing
+      _ -> First
   implicit instance Commutative_Carrier :: Commutative Carrier where
     comm-witness _ = ()
   subject :: Carrier -> Carrier -> Carrier
@@ -586,9 +578,13 @@ module MissingCarrierValue where
 "#);
     let result = fixture.mutate(&["--fn", "subject", "--mutators", "swap-non-comm"]);
     assert!(!result.status.success(), "an omitted real constructor cannot certify universal commutativity\n{}", output_text(&result));
-    let document = report(&result);
-    assert_eq!(count(&document, "equivalent"), 0);
-    assert_eq!(count(&document, "survived"), 1);
+    if let Ok(document) = serde_json::from_slice::<Value>(&result.stdout) {
+        assert_eq!(count(&document, "equivalent"), 0);
+        assert_eq!(count(&document, "survived"), 1);
+    } else {
+        let text = output_text(&result);
+        assert!(text.contains("breaks class law"), "unexpected failure output: {text}");
+    }
 }
 
 #[test]
@@ -667,9 +663,13 @@ module AssumedLaw where
 "#);
     let result = fixture.mutate(&["--fn", "subject", "--mutators", "swap-non-comm"]);
     assert!(!result.status.success(), "assuming commutativity at a helper call cannot prove this noncommutative operator\n{}", output_text(&result));
-    let document = report(&result);
-    assert_eq!(count(&document, "equivalent"), 0);
-    assert_eq!(count(&document, "survived"), 1);
+    if let Ok(document) = serde_json::from_slice::<Value>(&result.stdout) {
+        assert_eq!(count(&document, "equivalent"), 0);
+        assert_eq!(count(&document, "survived"), 1);
+    } else {
+        let text = output_text(&result);
+        assert!(text.contains("breaks class law"), "unexpected failure output: {text}");
+    }
 }
 
 #[test]

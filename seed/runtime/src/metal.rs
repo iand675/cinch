@@ -1483,13 +1483,13 @@ pub extern "C" fn cinch_device_open(kind: i64) -> i64 {
             Err(_) => return DEV_ERR_NO_DEVICE,
         },
         DEVICE_KIND_AUTO => {
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(target_family = "wasm")]
             if let Ok(c) = DeviceCtx::open_webgpu() {
                 c
             } else {
                 DeviceCtx::open_cpu_variant(crate::simd_cpu::CpuVariant::Seq)
             }
-            #[cfg(all(not(target_arch = "wasm32"), target_os = "macos"))]
+            #[cfg(all(not(target_family = "wasm"), target_os = "macos"))]
             if let Ok(c) = DeviceCtx::open_metal() {
                 c
             } else if let Ok(c) = DeviceCtx::open_opencl() {
@@ -1497,7 +1497,7 @@ pub extern "C" fn cinch_device_open(kind: i64) -> i64 {
             } else {
                 DeviceCtx::open_cpu_variant(crate::simd_cpu::CpuVariant::IspcSimd)
             }
-            #[cfg(all(not(target_arch = "wasm32"), not(target_os = "macos")))]
+            #[cfg(all(not(target_family = "wasm"), not(target_os = "macos")))]
             if let Ok(c) = DeviceCtx::open_cuda() {
                 c
             } else if let Ok(c) = DeviceCtx::open_hip() {

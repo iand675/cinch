@@ -2088,13 +2088,32 @@ impl Pass<'_> {
         owned: &Set,
         live: &Set,
     ) -> Core {
+        self.emit_release_body_with_sink(s, tag, fields, body_in, owned, live, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_release_body_with_sink(
+        &mut self,
+        s: usize,
+        tag: usize,
+        fields: &[LocalId],
+        body_in: &Core,
+        owned: &Set,
+        live: &Set,
+        sink: Option<(usize, usize, &[LocalId])>,
+    ) -> Core {
         let nb = self.need(body_in);
         let used: Vec<usize> =
             fields.iter().map(|x| x.0).filter(|x| self.counted(*x) && nb.contains(x)).collect();
         let mut o = owned.clone();
         o.remove(&s);
         o.extend(used.iter().copied());
-        let body = self.go(body_in, &o, live);
+        let body = match sink {
+            Some((sk_s, sk_tag, sk_fields)) => {
+                self.sink_release_branch(sk_s, sk_tag, sk_fields, body_in, &o, live)
+            }
+            None => self.go(body_in, &o, live),
+        };
         let with_class = |x: usize| (LocalId(x), self.class_of(x));
         let moved = used.iter().map(|x| with_class(*x)).collect();
         let rest = fields
@@ -2139,10 +2158,11 @@ impl Pass<'_> {
         }
     }
 
-    /// Whether `body` is a branch/let spine where scrutinee `s` stays dead on
-    /// at least one reachable branch (allowing `Core::Release` to sink there
-    /// while leaving `else s` branches free of premature field dups).
-    fn can_sink_release(&mut self, s: usize, body: &Core) -> bool {
+    /// Whether `body` is a branch/let/case spine where scrutinee `s` stays dead
+    /// on at least one reachable branch (allowing `Core::Release` to sink there
+    /// while leaving `else s` branches free of premature field dups; Lorenzen
+    /// & Leijen, "Reference Counting with Frame Limited Reuse", ICFP 2022).
+    fn can_sink_release(&mut self, s: usize, fields: &[LocalId], body: &Core) -> bool {
         match body {
             Core::If(c, t, f) => {
                 if self.need(c).contains(&s) {
@@ -2150,14 +2170,32 @@ impl Pass<'_> {
                 }
                 !self.need(&t.body).contains(&s)
                     || !self.need(&f.body).contains(&s)
-                    || self.can_sink_release(s, &t.body)
-                    || self.can_sink_release(s, &f.body)
+                    || self.can_sink_release(s, fields, &t.body)
+                    || self.can_sink_release(s, fields, &f.body)
+            }
+            Core::Case { scrut, alts } => {
+                // Do not sink past a match on a bare borrowed field of `s`:
+                // its inner pattern binders would inherit `s` as an ancestor
+                // and lose liveness if `s` is dropped before they are dupped.
+                if let Core::Var(c) = &**scrut {
+                    let c = self.resolve(c.0);
+                    if fields.iter().any(|f| f.0 == c) {
+                        return false;
+                    }
+                }
+                !alts.is_empty()
+                    && !self.need(scrut).contains(&s)
+                    && alts.iter().any(|a| {
+                        !pat_binders(&a.pat).contains(&s)
+                            && (!self.need(&a.body).contains(&s)
+                                || self.can_sink_release(s, fields, &a.body))
+                    })
             }
             Core::Let(x, c, v, b) => {
                 x.0 != s
                     && let_alias(*x, *c, v, &self.class, &self.written).is_none()
                     && !self.need(v).contains(&s)
-                    && self.can_sink_release(s, b)
+                    && self.can_sink_release(s, fields, b)
             }
             _ => false,
         }
@@ -2184,7 +2222,7 @@ impl Pass<'_> {
             } else {
                 self.go(br, after, live)
             }
-        } else if self.can_sink_release(s, br) {
+        } else if self.can_sink_release(s, fields, br) {
             let mut need = br_need;
             need.extend(live.iter().copied());
             let kept: Set = after.intersection(&need).copied().collect();
@@ -2232,6 +2270,28 @@ impl Pass<'_> {
                     CBranch { weight: f.weight, body: Box::new(f2) },
                 )
             }
+            Core::Case { scrut, alts } => {
+                if let Core::Var(c) = &**scrut {
+                    let c = self.resolve(c.0);
+                    return self.case_on_with_sink(c, alts, owned, live, Some((s, tag, fields)));
+                }
+                let mut na = live.clone();
+                na.insert(s);
+                for a in alts {
+                    let bound = pat_binders(&a.pat);
+                    na.extend(self.need(&a.body).into_iter().filter(|y| !bound.contains(y)));
+                }
+                let after: Set = owned.intersection(&na).copied().collect();
+                let s2 = self.go(scrut, owned, &after);
+                let tc = self.scrut_class(scrut, alts);
+                let t = self.fresh(tc);
+                let mut o2 = after;
+                if counted(tc) {
+                    o2.insert(t);
+                }
+                let case = self.case_on_with_sink(t, alts, &o2, live, Some((s, tag, fields)));
+                Core::Let(LocalId(t), tc, Box::new(s2), Box::new(case))
+            }
             Core::Let(x, c, v, b) => {
                 let mut fb = self.need(b);
                 fb.remove(&x.0);
@@ -2252,8 +2312,27 @@ impl Pass<'_> {
 
     /// The alternatives of a `case` on the owned-or-raw binder `s`.
     fn case_on(&mut self, s: usize, alts: &[CAlt<Core>], owned: &Set, live: &Set) -> Core {
+        self.case_on_with_sink(s, alts, owned, live, None)
+    }
+
+    fn case_on_with_sink(
+        &mut self,
+        s: usize,
+        alts: &[CAlt<Core>],
+        owned: &Set,
+        live: &Set,
+        sink: Option<(usize, usize, &[LocalId])>,
+    ) -> Core {
         let mut out = Vec::with_capacity(alts.len());
         for a in alts {
+            let eval_arm = |this: &mut Self, br: &Core, arm_owned: &Set| -> Core {
+                match sink {
+                    Some((sk_s, sk_tag, sk_fields)) => {
+                        this.sink_release_branch(sk_s, sk_tag, sk_fields, br, arm_owned, live)
+                    }
+                    None => this.go(br, arm_owned, live),
+                }
+            };
             let body = match &a.pat {
                 CPat::Con { tag, fields, .. } => {
                     let nb = self.need(&a.body);
@@ -2278,13 +2357,14 @@ impl Pass<'_> {
                         && !live.contains(&s)
                         && !nb.contains(&s)
                     {
-                        self.emit_release_body(s, *tag, fields, &a.body, owned, live)
+                        self.emit_release_body_with_sink(s, *tag, fields, &a.body, owned, live, sink)
                     } else if self.specialize
+                        && sink.is_none()
                         && reads_fields
                         && self.class_of(s) == Class::Obj
                         && owned.contains(&s)
                         && !live.contains(&s)
-                        && self.can_sink_release(s, &a.body)
+                        && self.can_sink_release(s, fields, &a.body)
                     {
                         // The scrutinee is live on at least one branch (e.g. a
                         // cold `else s` return), but dead on sibling branches.
@@ -2296,13 +2376,13 @@ impl Pass<'_> {
                         // A borrowed scrutinee (a borrowed parameter, or a
                         // field of one) lives for the whole call, so its
                         // fields stay borrowed: an owned use dups one there.
-                        self.go(&a.body, owned, live)
+                        eval_arm(self, &a.body, owned)
                     } else {
                         let mut o = owned.clone();
                         o.extend(used.iter().copied());
                         // The scrutinee's drop (when the body leaves it dead)
                         // sits inside, after the field dups.
-                        let mut body = self.go(&a.body, &o, live);
+                        let mut body = eval_arm(self, &a.body, &o);
                         for x in used.into_iter().rev() {
                             body = self.rc(false, x, body);
                         }
@@ -2313,7 +2393,7 @@ impl Pass<'_> {
                     let x = x.0;
                     let nb = self.need(&a.body);
                     if !self.counted(x) || !nb.contains(&x) {
-                        self.go(&a.body, owned, live)
+                        eval_arm(self, &a.body, owned)
                     } else if self.counted(s)
                         && self.class_of(s) == self.class_of(x)
                         && !owned.contains(&s)
@@ -2323,7 +2403,7 @@ impl Pass<'_> {
                         // the borrowed name, as for a let alias, and acquire
                         // a reference only at an owned use in the body.
                         self.alias.insert(x, s);
-                        let body = self.go(&a.body, owned, live);
+                        let body = eval_arm(self, &a.body, owned);
                         self.alias.remove(&x);
                         body
                     } else if self.counted(s)
@@ -2335,17 +2415,17 @@ impl Pass<'_> {
                         // The body never reads the scrutinee: its
                         // reference becomes the binder's.
                         self.alias.insert(x, s);
-                        let body = self.go(&a.body, owned, live);
+                        let body = eval_arm(self, &a.body, owned);
                         self.alias.remove(&x);
                         body
                     } else {
                         let mut o = owned.clone();
                         o.insert(x);
-                        let body = self.go(&a.body, &o, live);
+                        let body = eval_arm(self, &a.body, &o);
                         self.rc(false, x, body)
                     }
                 }
-                CPat::Wild => self.go(&a.body, owned, live),
+                CPat::Wild => eval_arm(self, &a.body, owned),
             };
             out.push(CAlt { pat: a.pat.clone(), weight: a.weight, body: Box::new(body) });
         }
@@ -3737,5 +3817,168 @@ mod owned_use_tests {
             "all three nested If/Let arms must reuse the released cell: {:?}",
             alts[0].body
         );
+    }
+
+    #[test]
+    fn branch_sunk_case_release_and_reuse_skips_unchanged_arm() {
+        // Tree node `T.Node l k r`:
+        // case t of
+        //   Node l k r -> case ord of
+        //     0 (EQ) -> t
+        //     1 (LT) -> Node (pass l) k r
+        //     2 (GT) -> Node l k (pass r)
+        // `t` stays live in EQ (so Release cannot sit above the inner Case),
+        // and sinks into LT and GT with `already_set` preserving unchanged fields!
+        let node = FnDef {
+            id: GlobalId("T.Node".into()),
+            params: vec!["l".into(), "k".into(), "r".into()],
+            body: Core::Unit,
+            prim: None,
+            ctor: Some((0, 3)),
+            hints: FnHints::default(),
+            meta: FnMeta::default(),
+            repr: UnitRepr {
+                data: Some("T.Tree".into()),
+                params: vec![Class::Obj, Class::Raw, Class::Obj],
+                fields: vec![Class::Obj, Class::Raw, Class::Obj],
+                result: Some(Class::Obj),
+                ..UnitRepr::default()
+            },
+        };
+        let eq_c = FnDef {
+            id: GlobalId("T.EQ".into()),
+            params: vec![],
+            body: Core::Unit,
+            prim: None,
+            ctor: Some((0, 0)),
+            hints: FnHints::default(),
+            meta: FnMeta::default(),
+            repr: UnitRepr { data: Some("T.Ord".into()), result: Some(Class::Raw), ..UnitRepr::default() },
+        };
+        let lt_c = FnDef {
+            id: GlobalId("T.LT".into()),
+            params: vec![],
+            body: Core::Unit,
+            prim: None,
+            ctor: Some((1, 0)),
+            hints: FnHints::default(),
+            meta: FnMeta::default(),
+            repr: UnitRepr { data: Some("T.Ord".into()), result: Some(Class::Raw), ..UnitRepr::default() },
+        };
+        let gt_c = FnDef {
+            id: GlobalId("T.GT".into()),
+            params: vec![],
+            body: Core::Unit,
+            prim: None,
+            ctor: Some((2, 0)),
+            hints: FnHints::default(),
+            meta: FnMeta::default(),
+            repr: UnitRepr { data: Some("T.Ord".into()), result: Some(Class::Raw), ..UnitRepr::default() },
+        };
+        let pass = FnDef {
+            id: GlobalId("T.pass".into()),
+            params: vec!["x".into()],
+            body: Core::Var(LocalId(0)),
+            prim: None,
+            ctor: None,
+            hints: FnHints::default(),
+            meta: FnMeta::default(),
+            repr: UnitRepr {
+                params: vec![Class::Obj],
+                result: Some(Class::Obj),
+                ..UnitRepr::default()
+            },
+        };
+        let upd = FnDef {
+            id: GlobalId("T.upd_ord".into()),
+            params: vec!["ord".into(), "t".into()],
+            body: Core::Case {
+                scrut: Box::new(Core::Var(LocalId(1))),
+                alts: vec![CAlt::new(
+                    CPat::Con {
+                        tag: 0,
+                        fields: vec![LocalId(2), LocalId(3), LocalId(4)],
+                        classes: vec![Class::Obj, Class::Raw, Class::Obj],
+                    },
+                    Core::Case {
+                        scrut: Box::new(Core::Var(LocalId(0))),
+                        alts: vec![
+                            CAlt::new(
+                                CPat::Con { tag: 0, fields: vec![], classes: vec![] },
+                                Core::Var(LocalId(1)),
+                            ),
+                            CAlt::new(
+                                CPat::Con { tag: 1, fields: vec![], classes: vec![] },
+                                Core::App(
+                                    Box::new(Core::Ctor(GlobalId("T.Node".into()), vec![])),
+                                    vec![
+                                        Core::App(
+                                            Box::new(Core::Global(GlobalId("T.pass".into()), vec![])),
+                                            vec![Core::Var(LocalId(2))],
+                                        ),
+                                        Core::Var(LocalId(3)),
+                                        Core::Var(LocalId(4)),
+                                    ],
+                                ),
+                            ),
+                            CAlt::new(
+                                CPat::Con { tag: 2, fields: vec![], classes: vec![] },
+                                Core::App(
+                                    Box::new(Core::Ctor(GlobalId("T.Node".into()), vec![])),
+                                    vec![
+                                        Core::Var(LocalId(2)),
+                                        Core::Var(LocalId(3)),
+                                        Core::App(
+                                            Box::new(Core::Global(GlobalId("T.pass".into()), vec![])),
+                                            vec![Core::Var(LocalId(4))],
+                                        ),
+                                    ],
+                                ),
+                            ),
+                        ],
+                    },
+                )],
+            },
+            prim: None,
+            ctor: None,
+            hints: FnHints::default(),
+            meta: FnMeta::default(),
+            repr: UnitRepr {
+                params: vec![Class::Raw, Class::Obj],
+                result: Some(Class::Obj),
+                ..UnitRepr::default()
+            },
+        };
+        let program = Program::from_functions(vec![node, eq_c, lt_c, gt_c, pass, upd]);
+        let profile = crate::core::TargetProfile { reclaim: true, ..crate::core::TargetProfile::native() };
+        let out = insert_closed(program, &profile).expect("rc insert_closed");
+        let f = out.fns.iter().find(|f| f.id.0 == "T.upd_ord").expect("T.upd_ord");
+        let Core::Case { alts, .. } = &f.body else { panic!("expected outer Case") };
+        let Core::Case { alts: inner_alts, .. } = &*alts[0].body else {
+            panic!("expected sunk inner Case without premature Release, got {:?}", alts[0].body);
+        };
+        assert!(
+            matches!(*inner_alts[0].body, Core::Var(LocalId(1))),
+            "EQ arm must return t untouched, got {:?}",
+            inner_alts[0].body
+        );
+        match &*inner_alts[1].body {
+            Core::Release { token: Some(_), body, .. } => {
+                let Core::Reuse { already_set, .. } = &**body else {
+                    panic!("expected Reuse in LT arm, got {:?}", body);
+                };
+                assert_eq!(already_set, &vec![1, 2], "LT arm must skip storing k and r");
+            }
+            other => panic!("expected Release+Reuse in LT arm, got {:?}", other),
+        }
+        match &*inner_alts[2].body {
+            Core::Release { token: Some(_), body, .. } => {
+                let Core::Reuse { already_set, .. } = &**body else {
+                    panic!("expected Reuse in GT arm, got {:?}", body);
+                };
+                assert_eq!(already_set, &vec![0, 1], "GT arm must skip storing l and k");
+            }
+            other => panic!("expected Release+Reuse in GT arm, got {:?}", other),
+        }
     }
 }

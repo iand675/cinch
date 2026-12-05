@@ -42,6 +42,14 @@ unsafe fn keep(word: i64, format: i64) -> i64 {
 }
 
 pub(crate) unsafe fn array(len: i64, format: i64) -> i64 {
+    unsafe { array_alloc(len, format, true) }
+}
+
+unsafe fn array_uninit(len: i64, format: i64) -> i64 {
+    unsafe { array_alloc(len, format, false) }
+}
+
+unsafe fn array_alloc(len: i64, format: i64, zeroed: bool) -> i64 {
     if len < 0
         || !(0..=2).contains(&format)
             && !(format & 0x100 != 0 && matches!(width(format), 1 | 2 | 4 | 8))
@@ -53,7 +61,7 @@ pub(crate) unsafe fn array(len: i64, format: i64) -> i64 {
         .and_then(|n| n.checked_add(16))
         .unwrap_or_else(|| crate::heap::request_too_large(usize::MAX));
     let p =
-        unsafe { block::allocate(bytes, block::KIND_ARRAY, block::RC_FRESH, true) }.cast::<i64>();
+        unsafe { block::allocate(bytes, block::KIND_ARRAY, block::RC_FRESH, zeroed) }.cast::<i64>();
     unsafe {
         p.write(format);
         p.add(1).write(len);
@@ -184,44 +192,112 @@ pub unsafe extern "C" fn cinch_array_has(a: i64, i: i64) -> i64 {
     i64::from(i >= 0 && i < unsafe { cinch_array_len(a) })
 }
 
+/// Read one element directly from a validated array payload pointer `base`
+/// (pointing to `[format, len, data...]`) with known format `f`.
+#[inline(always)]
+unsafe fn read_raw(base: *const i64, f: i64, i: usize) -> i64 {
+    let w = width(f);
+    let p = unsafe { base.add(2).cast::<u8>().add(i * w) };
+    let v = match w {
+        1 => unsafe { p.read() as u64 },
+        2 => unsafe { p.cast::<u16>().read_unaligned() as u64 },
+        4 => unsafe { p.cast::<u32>().read_unaligned() as u64 },
+        8 => unsafe { p.cast::<u64>().read_unaligned() },
+        _ => corrupt(),
+    };
+    if f > 2 && f & 0x80 != 0 {
+        let shift = 64 - w * 8;
+        ((v << shift) as i64) >> shift
+    } else {
+        v as i64
+    }
+}
+
+/// Write one element directly into a validated array payload pointer `base`
+/// with known format `f`.
+#[inline(always)]
+unsafe fn write_raw(base: *mut i64, f: i64, i: usize, value: i64) {
+    let w = width(f);
+    let p = unsafe { base.add(2).cast::<u8>().add(i * w) };
+    match w {
+        1 => unsafe { p.write(value as u8) },
+        2 => unsafe { p.cast::<u16>().write_unaligned(value as u16) },
+        4 => unsafe { p.cast::<u32>().write_unaligned(value as u32) },
+        8 => unsafe { p.cast::<i64>().write_unaligned(value) },
+        _ => corrupt(),
+    }
+}
+
+/// Bulk-copy `count` elements from `src_base[src_start..]` to `dst_base[dst_start..]`
+/// for arrays sharing format `f`, duping copied words when `counted(f)`.
+#[inline]
+unsafe fn copy_elements_same_format(
+    dst_base: *mut i64,
+    dst_start: usize,
+    src_base: *const i64,
+    src_start: usize,
+    count: usize,
+    f: i64,
+) {
+    if count == 0 {
+        return;
+    }
+    let w = width(f);
+    let dst = unsafe { dst_base.add(2).cast::<u8>().add(dst_start * w) };
+    let src = unsafe { src_base.add(2).cast::<u8>().add(src_start * w) };
+    unsafe { std::ptr::copy_nonoverlapping(src, dst, count * w) };
+    if counted(f) {
+        let words = unsafe { dst_base.add(2 + dst_start) };
+        for i in 0..count {
+            unsafe { rc::cinch_dup(words.add(i).read()) };
+        }
+    }
+}
+
 /// An owned element, after a separate successful bounds check.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_array_get(a: i64, i: i64) -> i64 {
-    if unsafe { cinch_array_has(a, i) } == 0 {
+    let base = unsafe { payload(a, block::KIND_ARRAY) };
+    let n = unsafe { base.add(1).read() };
+    if i < 0 || i >= n {
         corrupt();
     }
-    unsafe { keep(read(a, i), format(a)) }
+    let f = unsafe { base.read() };
+    unsafe { keep(read_raw(base, f, i as usize), f) }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_array_slice(a: i64, start: i64, n: i64) -> i64 {
-    if start < 0
-        || n < 0
-        || start
-            .checked_add(n)
-            .is_none_or(|end| end > unsafe { cinch_array_len(a) })
-    {
+    let src_base = unsafe { payload(a, block::KIND_ARRAY) };
+    let len = unsafe { src_base.add(1).read() };
+    if start < 0 || n < 0 || start.checked_add(n).is_none_or(|end| end > len) {
         return 0;
     }
-    let f = unsafe { format(a) };
-    let out = unsafe { array(n, f) };
-    for i in 0..n {
-        unsafe { write(out, i, keep(read(a, start + i), f)) };
+    let f = unsafe { src_base.read() };
+    let out = unsafe { array_uninit(n, f) };
+    let dst_base = out as usize as *mut i64;
+    unsafe {
+        copy_elements_same_format(dst_base, 0, src_base, start as usize, n as usize, f);
     }
     out
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_array_set(a: i64, i: i64, value: i64) -> i64 {
-    if unsafe { cinch_array_has(a, i) } == 0 {
+    let src_base = unsafe { payload(a, block::KIND_ARRAY) };
+    let n = unsafe { src_base.add(1).read() };
+    if i < 0 || i >= n {
         return 0;
     }
-    let f = unsafe { format(a) };
-    let n = unsafe { cinch_array_len(a) };
-    let out = unsafe { array(n, f) };
-    for j in 0..n {
-        let v = if i == j { value } else { unsafe { read(a, j) } };
-        unsafe { write(out, j, keep(v, f)) };
+    let f = unsafe { src_base.read() };
+    let out = unsafe { array_uninit(n, f) };
+    let dst_base = out as usize as *mut i64;
+    let idx = i as usize;
+    let total = n as usize;
+    unsafe {
+        copy_elements_same_format(dst_base, 0, src_base, 0, idx, f);
+        write_raw(dst_base, f, idx, keep(value, f));
+        copy_elements_same_format(dst_base, idx + 1, src_base, idx + 1, total - idx - 1, f);
     }
     out
 }
@@ -268,36 +344,118 @@ unsafe fn exclusive(word: i64) -> bool {
 /// reference is taken with `cinch_dup`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_array_set_inplace(a: i64, i: i64, value: i64) -> i64 {
-    if unsafe { cinch_array_has(a, i) } == 0 {
+    let base = unsafe { payload(a, block::KIND_ARRAY) };
+    let n = unsafe { base.add(1).read() };
+    if i < 0 || i >= n {
         return 0;
     }
-    let f = unsafe { format(a) };
+    let f = unsafe { base.read() };
+    let idx = i as usize;
     if exclusive(a) {
-        let old = unsafe { read(a, i) };
-        unsafe { write(a, i, keep(value, f)) };
+        let old = unsafe { read_raw(base, f, idx) };
+        unsafe { write_raw(base, f, idx, keep(value, f)) };
         if counted(f) {
             unsafe { rc::cinch_drop(old) };
         }
         unsafe { rc::cinch_dup(a) };
         return a;
     }
-    let n = unsafe { cinch_array_len(a) };
-    let out = unsafe { array(n, f) };
-    for j in 0..n {
-        let v = if i == j { value } else { unsafe { read(a, j) } };
-        unsafe { write(out, j, keep(v, f)) };
+    let out = unsafe { array_uninit(n, f) };
+    let dst_base = out as usize as *mut i64;
+    let total = n as usize;
+    unsafe {
+        copy_elements_same_format(dst_base, 0, base, 0, idx, f);
+        write_raw(dst_base, f, idx, keep(value, f));
+        copy_elements_same_format(dst_base, idx + 1, base, idx + 1, total - idx - 1, f);
     }
     out
 }
 
+/// Consuming copy-on-write array update: consumes `a` and borrows `value`.
+/// When `a` is uniquely owned (`RC_FRESH`), mutates `a[i]` in place and
+/// returns `a` directly with zero allocations and zero `dup`/`drop` on `a`.
+/// When shared, allocates a fresh copy and drops `a`. Returns 0 (`None`) and
+/// drops `a` when `i` is out of bounds.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_array_set_cow(a: i64, i: i64, value: i64) -> i64 {
+    if unsafe { cinch_array_has(a, i) } == 0 {
+        unsafe { rc::cinch_drop(a) };
+        return 0;
+    }
+    let f = unsafe { format(a) };
+    if unsafe { exclusive(a) } {
+        let old = unsafe { read(a, i) };
+        unsafe { write(a, i, keep(value, f)) };
+        if counted(f) {
+            unsafe { rc::cinch_drop(old) };
+        }
+        return a;
+    }
+    let out = unsafe { cinch_array_set(a, i, value) };
+    unsafe { rc::cinch_drop(a) };
+    out
+}
+
+/// Ensure an immutable `Array` is uniquely owned (`RC_FRESH`), consuming `a`.
+/// Preserves packed and word element formats identically.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_array_ensure_unique(a: i64) -> i64 {
+    if unsafe { exclusive(a) } {
+        return a;
+    }
+    let f = unsafe { format(a) };
+    let n = unsafe { cinch_array_len(a) };
+    let out = unsafe { array(n, f) };
+    if !counted(f) {
+        let bytes = n as usize * width(f);
+        if bytes > 0 {
+            let src = unsafe { payload(a, block::KIND_ARRAY).add(2).cast::<u8>() };
+            let dst = unsafe { payload(out, block::KIND_ARRAY).add(2).cast::<u8>() };
+            unsafe { std::ptr::copy_nonoverlapping(src, dst, bytes) };
+        }
+    } else {
+        for j in 0..n {
+            unsafe { write(out, j, keep(read(a, j), f)) };
+        }
+    }
+    unsafe { rc::cinch_drop(a) };
+    out
+}
+
+/// Move element `i` out of a uniquely owned counted array (leaving hole 0 so
+/// `rc(elem)` stays 1 during nested `update-at`), or read normally for packed /
+/// uncounted / shared arrays. Precondition: `0 <= i < len(a)`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_array_take_slot(a: i64, i: i64) -> i64 {
+    let f = unsafe { format(a) };
+    let v = unsafe { read(a, i) };
+    if counted(f) {
+        if unsafe { exclusive(a) } {
+            unsafe { write(a, i, 0) };
+            return v;
+        }
+        return unsafe { keep(v, f) };
+    }
+    v
+}
+
+/// Write `value` into `a[i]` (consuming `a`, borrowing `value`), pairing with
+/// [`cinch_array_take_slot`] after a nested `update-at` callback finishes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_array_put_slot(a: i64, i: i64, value: i64) -> i64 {
+    unsafe { cinch_array_set_cow(a, i, value) }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn cinch_array_append(a: i64, b: i64) -> i64 {
-    let an = unsafe { cinch_array_len(a) };
-    let bn = unsafe { cinch_array_len(b) };
+    let a_base = unsafe { payload(a, block::KIND_ARRAY) };
+    let b_base = unsafe { payload(b, block::KIND_ARRAY) };
+    let an = unsafe { a_base.add(1).read() };
+    let bn = unsafe { b_base.add(1).read() };
     // A word representation is a common, lossless format, including when
     // either input uses packed scalar storage.
-    let af = unsafe { format(a) };
-    let bf = unsafe { format(b) };
+    let af = unsafe { a_base.read() };
+    let bf = unsafe { b_base.read() };
     if counted(af) != counted(bf) || counted(af) && af != bf {
         corrupt();
     }
@@ -305,12 +463,20 @@ pub unsafe extern "C" fn cinch_array_append(a: i64, b: i64) -> i64 {
     let n = an
         .checked_add(bn)
         .unwrap_or_else(|| crate::heap::request_too_large(usize::MAX));
-    let out = unsafe { array(n, f) };
-    for i in 0..an {
-        unsafe { write(out, i, keep(read(a, i), f)) };
-    }
-    for i in 0..bn {
-        unsafe { write(out, an + i, keep(read(b, i), f)) };
+    let out = unsafe { array_uninit(n, f) };
+    let dst_base = out as usize as *mut i64;
+    if af == bf {
+        unsafe {
+            copy_elements_same_format(dst_base, 0, a_base, 0, an as usize, f);
+            copy_elements_same_format(dst_base, an as usize, b_base, 0, bn as usize, f);
+        }
+    } else {
+        for i in 0..an as usize {
+            unsafe { write_raw(dst_base, f, i, keep(read_raw(a_base, af, i), f)) };
+        }
+        for i in 0..bn as usize {
+            unsafe { write_raw(dst_base, f, an as usize + i, keep(read_raw(b_base, bf, i), f)) };
+        }
     }
     out
 }
@@ -771,6 +937,56 @@ mod tests {
             assert_eq!(abi::cinch_bytes_len(owned), 3);
             rc::cinch_drop(owned);
             rc::cinch_drop(child);
+        }
+    }
+
+    #[test]
+    fn nested_update_via_take_and_put_mutates_inner_in_place_when_unique_and_copies_when_shared() {
+        unsafe {
+            // 2D array: outer[0] = inner ([10, 20]), outer[1] = other ([30, 40]).
+            let inner = cinch_array_replicate(2, 10, 0);
+            let inner = cinch_array_set_cow(inner, 1, 20);
+            let other = cinch_array_replicate(2, 30, 0);
+            let outer = cinch_array_replicate(2, other, 1);
+            let outer = cinch_array_set_cow(outer, 0, inner);
+            // Drop caller refs so outer owns inner & other uniquely (rc == 1).
+            rc::cinch_drop(inner);
+            rc::cinch_drop(other);
+            assert_eq!(block::rc(block::read_header(inner as usize as *const u8)), block::RC_FRESH);
+
+            // Unique nested update: outer[0][1] = 99 -> ZERO allocations!
+            let u = cinch_array_ensure_unique(outer);
+            assert_eq!(u, outer);
+            let taken = cinch_array_take_slot(u, 0);
+            assert_eq!(taken, inner);
+            assert_eq!(block::rc(block::read_header(taken as usize as *const u8)), block::RC_FRESH);
+            let updated_inner = cinch_array_set_cow(taken, 1, 99);
+            assert_eq!(updated_inner, inner, "inner row mutated in place");
+            let u = cinch_array_put_slot(u, 0, updated_inner);
+            rc::cinch_drop(updated_inner);
+            assert_eq!(u, outer, "outer array mutated in place");
+            assert_eq!(cinch_array_get(inner, 1), 99);
+
+            // Shared nested update: bump outer RC to 2 -> inner MUST NOT mutate in place!
+            rc::cinch_dup(u);
+            let cloned_outer = cinch_array_ensure_unique(u);
+            assert_ne!(cloned_outer, u);
+            let taken2 = cinch_array_take_slot(cloned_outer, 0);
+            assert_eq!(block::rc(block::read_header(taken2 as usize as *const u8)), 2);
+            let copied_inner = cinch_array_set_cow(taken2, 1, 777);
+            assert_ne!(copied_inner, inner, "shared inner row copied instead of mutated");
+            let cloned_outer = cinch_array_put_slot(cloned_outer, 0, copied_inner);
+            rc::cinch_drop(copied_inner);
+
+            // Original snapshot still sees 99; new snapshot sees 777.
+            let orig_row = cinch_array_get(u, 0);
+            let new_row = cinch_array_get(cloned_outer, 0);
+            assert_eq!(cinch_array_get(orig_row, 1), 99);
+            assert_eq!(cinch_array_get(new_row, 1), 777);
+            rc::cinch_drop(orig_row);
+            rc::cinch_drop(new_row);
+            rc::cinch_drop(cloned_outer);
+            rc::cinch_drop(u);
         }
     }
 }

@@ -1,0 +1,731 @@
+-- | Pure structured logging (structured log records and classic line formatting).
+-- Provides signed `SlogLevel` values with offsets (`INFO+2`, `DEBUG-1`), typed
+-- `SlogValue` / `SlogAttr` pairs with nested groups, `SlogRecord`, RFC 3339
+-- timestamp rendering, logfmt (`slog-format-text`), JSON Lines (`slog-format-json`),
+-- and classic `log.Logger` flag formatting (`log-format-line`).
+module Text.Log.Slog where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.Char
+  import Data.Int
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.String
+  import Relation.Eq
+  import Text.Builder
+  import Text.Show
+
+  export SlogLevel, slog-level, slog-level-int, slog-level-debug, slog-level-info, slog-level-warn, slog-level-error
+  export slog-level-add, slog-level-ge, slog-level-string, slog-level-parse
+  export SlogValue, SlogString, SlogInt64, SlogUint64, SlogFloat64, SlogBool, SlogDuration, SlogTime, SlogGroup
+  export SlogAttr, slog-attr, slog-string, slog-int, slog-int64, slog-uint64, slog-float64, slog-bool, slog-duration, slog-time, slog-group
+  export slog-attr-key, slog-attr-value, slog-attr-is-empty
+  export SlogRecord, slog-record, slog-record-time, slog-record-level, slog-record-message, slog-record-attrs, slog-record-add-attrs
+  export SlogOptions, slog-default-options, slog-options-level, slog-options-with-level, slog-options-with-replace
+  export slog-format-rfc3339-ns, slog-format-duration-ns, slog-format-text, slog-format-json
+  export log-flag-date, log-flag-time, log-flag-microseconds, log-flag-utc, log-flag-msgprefix, log-flag-std
+  export log-format-line
+
+  -- | Signed severity level (`Debug = -4`, `Info = 0`, `Warn = 4`, `Error = 8`).
+  data SlogLevel where
+    -- | Wrap an arbitrary signed level value.
+    SlogLevel :: Int -> SlogLevel
+
+  -- | Construct a `SlogLevel` from a signed integer.
+  slog-level :: Int -> SlogLevel
+  slog-level n = SlogLevel n
+
+  -- | Extract the numeric severity value.
+  slog-level-int :: SlogLevel -> Int
+  slog-level-int l = case l of SlogLevel n -> n
+
+  -- | Standard debug level (`-4`).
+  slog-level-debug :: SlogLevel
+  slog-level-debug = SlogLevel (0 - 4)
+
+  -- | Standard info level (`0`).
+  slog-level-info :: SlogLevel
+  slog-level-info = SlogLevel 0
+
+  -- | Standard warning level (`4`).
+  slog-level-warn :: SlogLevel
+  slog-level-warn = SlogLevel 4
+
+  -- | Standard error level (`8`).
+  slog-level-error :: SlogLevel
+  slog-level-error = SlogLevel 8
+
+  -- | Offset a level by `delta` (e.g. `slog-level-add slog-level-info 2` -> `INFO+2`).
+  slog-level-add :: SlogLevel -> Int -> SlogLevel
+  slog-level-add l delta = SlogLevel (int-add (slog-level-int l) delta)
+
+  -- | Whether level `a` is at least as severe as `b`.
+  slog-level-ge :: SlogLevel -> SlogLevel -> Bool
+  slog-level-ge a b = slog-level-int a >= slog-level-int b
+
+  -- | Eq instance for `SlogLevel`.
+  implicit instance Eq_SlogLevel :: Eq SlogLevel where
+    (==) a b = slog-level-int a == slog-level-int b
+    (/=) a b = not (a == b)
+
+  -- | Render a level (`DEBUG`, `INFO`, `WARN`, `ERROR`, with optional `+N`/`-N`).
+  slog-level-string :: SlogLevel -> String
+  slog-level-string l =
+    let n = slog-level-int l in
+    if n < 0 then format-level-offset "DEBUG" (int-add n 4)
+    else if n < 4 then format-level-offset "INFO" n
+    else if n < 8 then format-level-offset "WARN" (int-sub n 4)
+    else format-level-offset "ERROR" (int-sub n 8)
+
+  -- | Format a base level name with an optional signed offset.
+  format-level-offset :: String -> Int -> String
+  format-level-offset base diff =
+    if diff == 0 then base
+    else if diff > 0 then string-concat base (string-concat "+" (int-to-string diff))
+    else string-concat base (int-to-string diff)
+
+  -- | Parse a case-insensitive level string such as `"info"`, `"WARN+2"`, or `"DEBUG-1"`.
+  slog-level-parse :: String -> Option SlogLevel
+  slog-level-parse text =
+    let upper = ascii-upper text in
+    case split-level-offset upper of
+      (base, off-opt) ->
+        case base-level-of base of
+          None -> None
+          Some b -> case off-opt of
+            None -> Some b
+            Some delta -> Some (slog-level-add b delta)
+
+  -- | Uppercase ASCII letters in a string.
+  ascii-upper :: String -> String
+  ascii-upper s = pack (map-upper (unpack s))
+
+  -- | Map ASCII lowercase characters to uppercase.
+  map-upper :: List Char -> List Char
+  map-upper cs = case cs of
+    Nil -> Nil
+    Cons c rest -> Cons (to-upper-ascii c) (map-upper rest)
+
+  -- | Split `"BASE+N"` or `"BASE-N"` into base name and optional offset.
+  split-level-offset :: String -> (String, Option Int)
+  split-level-offset s = split-offset-chars (unpack s) Nil
+
+  -- | Scan characters for `'+'` or `'-'` introducing a numeric offset.
+  split-offset-chars :: List Char -> List Char -> (String, Option Int)
+  split-offset-chars cs acc = case cs of
+    Nil -> (pack (reverse acc), None)
+    Cons c rest ->
+      if eq-char c '+' then
+        case parse-nat-chars rest 0 False of
+          Some n -> (pack (reverse acc), Some (nat-to-int n))
+          None -> ("", None)
+      else if eq-char c '-' then
+        case parse-nat-chars rest 0 False of
+          Some n -> (pack (reverse acc), Some (int-neg (nat-to-int n)))
+          None -> ("", None)
+      else split-offset-chars rest (Cons c acc)
+
+  -- | Parse non-empty ASCII decimal digits into a `Nat`.
+  parse-nat-chars :: List Char -> Nat -> Bool -> Option Nat
+  parse-nat-chars cs acc seen = case cs of
+    Nil -> if seen then Some acc else None
+    Cons c rest ->
+      let code = char-code c in
+      if code >= 48 && code <= 57 then parse-nat-chars rest (acc * 10 + (code - 48)) True
+      else None
+
+  -- | Look up a canonical uppercase base level name.
+  base-level-of :: String -> Option SlogLevel
+  base-level-of name =
+    if name == "DEBUG" then Some slog-level-debug
+    else if name == "INFO" then Some slog-level-info
+    else if name == "WARN" then Some slog-level-warn
+    else if name == "ERROR" then Some slog-level-error
+    else None
+
+  -- | Direct recursive spine for group attributes (satisfies strict positivity).
+  data SlogAttrChain where
+    -- | Empty group attribute chain.
+    SlogAttrEnd :: SlogAttrChain
+    -- | One attribute followed by the remaining attributes in the group.
+    SlogAttrCons :: SlogAttr -> SlogAttrChain -> SlogAttrChain
+
+  -- | Typed attribute value in a structured log record.
+  data SlogValue where
+    -- | UTF-8 text value.
+    SlogString :: String -> SlogValue
+    -- | Signed 64-bit integer value.
+    SlogInt64 :: I64 -> SlogValue
+    -- | Unsigned 64-bit integer value.
+    SlogUint64 :: U64 -> SlogValue
+    -- | 64-bit floating-point value.
+    SlogFloat64 :: F64 -> SlogValue
+    -- | Boolean value.
+    SlogBool :: Bool -> SlogValue
+    -- | Duration in nanoseconds.
+    SlogDuration :: Int -> SlogValue
+    -- | UTC timestamp in Unix nanoseconds.
+    SlogTime :: Int -> SlogValue
+    -- | Nested group of attributes.
+    SlogGroup :: SlogAttrChain -> SlogValue
+
+  -- | Key-value structured log attribute.
+  data SlogAttr where
+    -- | Attribute key and value.
+    SlogAttr :: String -> SlogValue -> SlogAttr
+
+  -- | Convert a `List SlogAttr` into a direct `SlogAttrChain`.
+  slog-chain-from-list :: List SlogAttr -> SlogAttrChain
+  slog-chain-from-list xs = case xs of
+    Nil -> SlogAttrEnd
+    Cons a rest -> SlogAttrCons a (slog-chain-from-list rest)
+
+  -- | Convert a `SlogAttrChain` back into a `List SlogAttr`.
+  slog-chain-to-list :: SlogAttrChain -> List SlogAttr
+  slog-chain-to-list xs = case xs of
+    SlogAttrEnd -> Nil
+    SlogAttrCons a rest -> Cons a (slog-chain-to-list rest)
+
+  -- | Construct a `SlogAttr`.
+  slog-attr :: String -> SlogValue -> SlogAttr
+  slog-attr k v = SlogAttr k v
+
+  -- | String attribute helper.
+  slog-string :: String -> String -> SlogAttr
+  slog-string k v = SlogAttr k (SlogString v)
+
+  -- | Clamp an unbounded `Int` into the signed 64-bit `I64` range.
+  clamp-i64 :: Int -> I64
+  clamp-i64 v =
+    if v < -9223372036854775808 then -9223372036854775808
+    else if v > 9223372036854775807 then 9223372036854775807
+    else int-to-i64 v
+
+  -- | Arbitrary-precision integer attribute helper (clamped to I64 range).
+  slog-int :: String -> Int -> SlogAttr
+  slog-int k v = SlogAttr k (SlogInt64 (clamp-i64 v))
+
+  -- | Signed 64-bit integer attribute helper.
+  slog-int64 :: String -> I64 -> SlogAttr
+  slog-int64 k v = SlogAttr k (SlogInt64 v)
+
+  -- | Unsigned 64-bit integer attribute helper.
+  slog-uint64 :: String -> U64 -> SlogAttr
+  slog-uint64 k v = SlogAttr k (SlogUint64 v)
+
+  -- | Floating-point attribute helper.
+  slog-float64 :: String -> F64 -> SlogAttr
+  slog-float64 k v = SlogAttr k (SlogFloat64 v)
+
+  -- | Boolean attribute helper.
+  slog-bool :: String -> Bool -> SlogAttr
+  slog-bool k v = SlogAttr k (SlogBool v)
+
+  -- | Nanosecond duration attribute helper.
+  slog-duration :: String -> Int -> SlogAttr
+  slog-duration k ns = SlogAttr k (SlogDuration ns)
+
+  -- | Unix nanosecond timestamp attribute helper.
+  slog-time :: String -> Int -> SlogAttr
+  slog-time k unix-ns = SlogAttr k (SlogTime unix-ns)
+
+  -- | Nested group attribute helper.
+  slog-group :: String -> List SlogAttr -> SlogAttr
+  slog-group k attrs = SlogAttr k (SlogGroup (slog-chain-from-list attrs))
+
+  -- | Attribute key.
+  slog-attr-key :: SlogAttr -> String
+  slog-attr-key a = case a of SlogAttr k _ -> k
+
+  -- | Attribute value.
+  slog-attr-value :: SlogAttr -> SlogValue
+  slog-attr-value a = case a of SlogAttr _ v -> v
+
+  -- | Whether an attribute is considered empty (empty key and empty value or empty group).
+  slog-attr-is-empty :: SlogAttr -> Bool
+  slog-attr-is-empty a = case a of
+    SlogAttr k v -> case v of
+      SlogGroup xs -> all-empty-chain xs
+      SlogString s -> k == "" && s == ""
+      other -> k == ""
+
+  -- | Whether every attribute in a chain is empty.
+  all-empty-chain :: SlogAttrChain -> Bool
+  all-empty-chain xs = case xs of
+    SlogAttrEnd -> True
+    SlogAttrCons a rest -> slog-attr-is-empty a && all-empty-chain rest
+
+  -- | One structured log event: optional Unix nanosecond timestamp, level, message, and attributes.
+  data SlogRecord where
+    -- | Timestamp (0 omits `time`), severity level, message, and attributes.
+    SlogRecord :: Int -> SlogLevel -> String -> List SlogAttr -> SlogRecord
+
+  -- | Construct a `SlogRecord`.
+  slog-record :: Int -> SlogLevel -> String -> List SlogAttr -> SlogRecord
+  slog-record time-ns level msg attrs = SlogRecord time-ns level msg attrs
+
+  -- | Timestamp in Unix nanoseconds (`0` means unset).
+  slog-record-time :: SlogRecord -> Int
+  slog-record-time rec = case rec of SlogRecord t _ _ _ -> t
+
+  -- | Severity level.
+  slog-record-level :: SlogRecord -> SlogLevel
+  slog-record-level rec = case rec of SlogRecord _ l _ _ -> l
+
+  -- | Log message text.
+  slog-record-message :: SlogRecord -> String
+  slog-record-message rec = case rec of SlogRecord _ _ m _ -> m
+
+  -- | Attributes attached to the record.
+  slog-record-attrs :: SlogRecord -> List SlogAttr
+  slog-record-attrs rec = case rec of SlogRecord _ _ _ xs -> xs
+
+  -- | Append additional attributes to a record.
+  slog-record-add-attrs :: SlogRecord -> List SlogAttr -> SlogRecord
+  slog-record-add-attrs rec extra = case rec of
+    SlogRecord t l m xs -> SlogRecord t l m (append-attrs xs extra)
+
+  -- | Concatenate two attribute lists.
+  append-attrs :: List SlogAttr -> List SlogAttr -> List SlogAttr
+  append-attrs a b = case a of
+    Nil -> b
+    Cons x rest -> Cons x (append-attrs rest b)
+
+  -- | Handler formatting options: minimum level and optional attribute replacement hook.
+  data SlogOptions where
+    -- | Minimum enabled level and optional `replace-attr(groups, attr) -> attr` transformer.
+    SlogOptions :: SlogLevel -> Option (List String -> SlogAttr -> SlogAttr) -> SlogOptions
+
+  -- | Default options (`INFO` minimum level, no replacement hook).
+  slog-default-options :: SlogOptions
+  slog-default-options = SlogOptions slog-level-info None
+
+  -- | Configured minimum level.
+  slog-options-level :: SlogOptions -> SlogLevel
+  slog-options-level opts = case opts of SlogOptions l _ -> l
+
+  -- | Set minimum level on `SlogOptions`.
+  slog-options-with-level :: SlogOptions -> SlogLevel -> SlogOptions
+  slog-options-with-level opts lvl = case opts of SlogOptions _ rep -> SlogOptions lvl rep
+
+  -- | Attach a `ReplaceAttr` hook `(groups -> attr -> attr)` to `SlogOptions`.
+  slog-options-with-replace :: SlogOptions -> (List String -> SlogAttr -> SlogAttr) -> SlogOptions
+  slog-options-with-replace opts f = case opts of SlogOptions lvl _ -> SlogOptions lvl (Some f)
+
+  -- | Apply the optional `ReplaceAttr` hook.
+  apply-replace :: SlogOptions -> List String -> SlogAttr -> SlogAttr
+  apply-replace opts groups a = case opts of
+    SlogOptions _ None -> a
+    SlogOptions _ (Some f) -> f groups a
+
+  -- ---------------------------------------------------------------------
+  -- Timestamps and durations.
+  -- ---------------------------------------------------------------------
+
+  -- | Convert a non-negative `Int` to `Nat`, clamping negatives to zero.
+  safe-nat :: Int -> Nat
+  safe-nat x = if x >= 0 then nat-from-int x else 0
+
+  -- | Format Unix nanoseconds as UTC RFC 3339 (`YYYY-MM-DDTHH:MM:SS.nnnnnnnnnZ`, trimming trailing fractional zeros).
+  slog-format-rfc3339-ns :: Int -> String
+  slog-format-rfc3339-ns unix-ns =
+    let ns-per-sec = (1000000000 :: Int) in
+    let secs = floor-div unix-ns ns-per-sec in
+    let frac = safe-nat (int-sub unix-ns (int-mul secs ns-per-sec)) in
+    let days = floor-div secs 86400 in
+    let sod = safe-nat (int-sub secs (int-mul days 86400)) in
+    let hh = nat-div sod 3600 in
+    let mm = nat-rem (nat-div sod 60) 60 in
+    let ss = nat-rem sod 60 in
+    case civil-from-days days of
+      (y, mo, d) ->
+        let date-part = string-concat (pad4-int y) (string-concat "-" (string-concat (pad2 (safe-nat mo)) (string-concat "-" (pad2 (safe-nat d))))) in
+        let time-part = string-concat (pad2 hh) (string-concat ":" (string-concat (pad2 mm) (string-concat ":" (pad2 ss)))) in
+        let frac-part = if frac == 0 then "" else string-concat "." (trim-trailing-zeros (pad9 frac)) in
+        string-concat date-part (string-concat "T" (string-concat time-part (string-concat frac-part "Z")))
+
+  -- | Floor division for signed integers (towards -infinity) with positive divisor `d > 0`.
+  floor-div :: Int -> Int -> Int
+  floor-div a d =
+    let ud = safe-nat d in
+    if ud == 0 then 0
+    else if a >= 0 then nat-to-int (nat-div (safe-nat a) ud)
+    else
+      let neg-a = safe-nat (int-neg a) in
+      let num = neg-a + ud - 1 in
+      int-neg (nat-to-int (nat-div num ud))
+
+  -- | Proleptic Gregorian civil date from days since 1970-01-01 (Howard Hinnant algorithm).
+  civil-from-days :: Int -> (Int, Int, Int)
+  civil-from-days z0 =
+    let z = int-add z0 719468 in
+    let era = floor-div z 146097 in
+    let doe = int-sub z (int-mul era 146097) in
+    let yoe = floor-div (int-sub (int-add (int-sub doe (floor-div doe 1460)) (floor-div doe 36524)) (floor-div doe 146096)) 365 in
+    let doy = int-sub doe (int-add (int-sub (int-mul 365 yoe) (floor-div yoe 100)) (floor-div yoe 4)) in
+    let mp = floor-div (int-add (int-mul 5 doy) 2) 153 in
+    let d = int-add (int-sub doy (floor-div (int-add (int-mul 153 mp) 2) 5)) 1 in
+    let m = if mp < 10 then int-add mp 3 else int-sub mp 9 in
+    (int-add (int-add yoe (int-mul era 400)) (if m <= 2 then 1 else 0), m, d)
+
+  -- | Zero-pad a natural number to 2 digits.
+  pad2 :: Nat -> String
+  pad2 n = if n < 10 then string-concat "0" (nat-to-string n) else nat-to-string n
+
+  -- | Zero-pad a year to 4 digits.
+  pad4-int :: Int -> String
+  pad4-int y =
+    if y < 0 then string-concat "-" (pad4-nat (safe-nat (int-neg y)))
+    else pad4-nat (safe-nat y)
+
+  -- | Zero-pad a natural number to 4 digits.
+  pad4-nat :: Nat -> String
+  pad4-nat n =
+    if n < 10 then string-concat "000" (nat-to-string n)
+    else if n < 100 then string-concat "00" (nat-to-string n)
+    else if n < 1000 then string-concat "0" (nat-to-string n)
+    else nat-to-string n
+
+  -- | Zero-pad a natural number to 6 digits (microseconds).
+  pad6 :: Nat -> String
+  pad6 n = pad-left (nat-to-string n) 6
+
+  -- | Zero-pad a natural number to 9 digits (nanoseconds).
+  pad9 :: Nat -> String
+  pad9 n = pad-left (nat-to-string n) 9
+
+  -- | Left-pad a decimal string with `'0'` to at least `width` characters.
+  pad-left :: String -> Nat -> String
+  pad-left s width =
+    if bytes-len (string-to-bytes s) >= width then s
+    else pad-left (string-concat "0" s) width
+
+  -- | Strip trailing `'0'` characters from a fractional digit string.
+  trim-trailing-zeros :: String -> String
+  trim-trailing-zeros s = pack (reverse (drop-zeros (reverse (unpack s))))
+
+  -- | Drop leading `'0'` characters from a reversed list.
+  drop-zeros :: List Char -> List Char
+  drop-zeros cs = case cs of
+    Nil -> Nil
+    Cons c rest -> if eq-char c '0' then drop-zeros rest else Cons c rest
+
+  -- | Format a duration in nanoseconds (human-readable duration units).
+  slog-format-duration-ns :: Int -> String
+  slog-format-duration-ns ns =
+    if ns == 0 then "0s"
+    else if ns < 0 then string-concat "-" (format-pos-duration (safe-nat (int-neg ns)))
+    else format-pos-duration (safe-nat ns)
+
+  -- | Format a positive duration in nanoseconds.
+  format-pos-duration :: Nat -> String
+  format-pos-duration ns =
+    if ns < 1000 then string-concat (nat-to-string ns) "ns"
+    else if ns < 1000000 then format-scaled ns 1000 3 "µs"
+    else if ns < 1000000000 then format-scaled ns 1000000 6 "ms"
+    else if ns < 60000000000 then format-scaled ns 1000000000 9 "s"
+    else
+      let total-sec = nat-div ns 1000000000 in
+      let rem-ns = nat-rem ns 1000000000 in
+      let h = nat-div total-sec 3600 in
+      let m = nat-rem (nat-div total-sec 60) 60 in
+      let s = nat-rem total-sec 60 in
+      let h-str = if h > 0 then string-concat (nat-to-string h) "h" else "" in
+      let m-str = string-concat (nat-to-string m) "m" in
+      let s-str = if rem-ns == 0 then string-concat (nat-to-string s) "s" else string-concat (nat-to-string s) (string-concat "." (string-concat (trim-trailing-zeros (pad9 rem-ns)) "s")) in
+      string-concat h-str (string-concat m-str s-str)
+
+  -- | Format `ns / unit` with optional fractional digits and suffix.
+  format-scaled :: Nat -> Nat -> Nat -> String -> String
+  format-scaled ns unit digits unit-str =
+    if unit == 0 then "0"
+    else
+      let whole = nat-div ns unit in
+      let frac = nat-rem ns unit in
+      if frac == 0 then string-concat (nat-to-string whole) unit-str
+      else string-concat (nat-to-string whole) (string-concat "." (string-concat (trim-trailing-zeros (pad-left (nat-to-string frac) digits)) unit-str))
+
+  -- | Render an `I64` as decimal text.
+  i64-to-string :: I64 -> String
+  i64-to-string v = int-to-string (int-from-i64 v)
+
+  -- | Render a `U64` as decimal text.
+  u64-to-string :: U64 -> String
+  u64-to-string v =
+    let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 v 32)) in
+    let lo = u32-to-nat (wrapping-u64-to-u32 v) in
+    nat-to-string (hi * 4294967296 + lo)
+
+  -- | Render an `F64` as decimal text via `Data.Machine.f64-to-decimal`.
+  f64-to-string :: F64 -> String
+  f64-to-string v = case string-from-bytes (f64-to-decimal v) of
+    Some s -> s
+    None -> "0"
+
+  -- ---------------------------------------------------------------------
+  -- TextHandler (logfmt) formatting.
+  -- ---------------------------------------------------------------------
+
+  -- | Whether a logfmt value or key requires double-quoting.
+  needs-quoting :: String -> Bool
+  needs-quoting s =
+    let bs = string-to-bytes s in
+    if bytes-len bs == 0 then True
+    else needs-quoting-loop bs 0 (bytes-len bs)
+
+  -- | Scan UTF-8 bytes for whitespace, quotes, equals, or control bytes.
+  needs-quoting-loop :: Bytes -> Nat -> Nat -> Bool
+  needs-quoting-loop bs i n =
+    if i >= n || i >= bytes-len bs then False
+    else
+      let b = bytes-get bs i in
+      if b <= 32 || b == 34 || b == 61 || b == 127 then True
+      else needs-quoting-loop bs (i + 1) n
+
+  -- | Escape a string in JSON/logfmt double-quoted syntax.
+  quote-string :: String -> String
+  quote-string s =
+    let b = builder-add-string "\"" builder-new in
+    let b2 = escape-bytes b (string-to-bytes s) 0 (bytes-len (string-to-bytes s)) in
+    let b3 = builder-add-string "\"" b2 in
+    builder-run b3
+
+  -- | Append one escaped byte to a `Builder`.
+  escape-byte :: Builder -> Nat -> Builder
+  escape-byte b c =
+    if c == 34 then builder-add-string "\\\"" b
+    else if c == 92 then builder-add-string "\\\\" b
+    else if c == 10 then builder-add-string "\\n" b
+    else if c == 13 then builder-add-string "\\r" b
+    else if c == 9 then builder-add-string "\\t" b
+    else if c < 32 then builder-add-string (unicode-escape-u4 c) b
+    else if c < 256 then builder-add-bytes (bytes-from-u8s [wrapping-i64-to-u8 (nat-to-i64 c)]) b
+    else b
+
+  -- | Append escaped bytes to a `Builder`.
+  escape-bytes :: Builder -> Bytes -> Nat -> Nat -> Builder
+  escape-bytes b src i n =
+    if i >= n || i >= bytes-len src then b
+    else escape-bytes (escape-byte b (bytes-get src i)) src (i + 1) n
+
+  -- | Render a control byte `< 32` as `\u00XX`.
+  unicode-escape-u4 :: Nat -> String
+  unicode-escape-u4 c =
+    string-concat "\\u00" (string-concat (hex-digit (nat-div c 16)) (hex-digit (nat-rem c 16)))
+
+  -- | Lowercase hex digit for `0..15`.
+  hex-digit :: Nat -> String
+  hex-digit d =
+    if d == 0 then "0" else if d == 1 then "1" else if d == 2 then "2" else if d == 3 then "3"
+    else if d == 4 then "4" else if d == 5 then "5" else if d == 6 then "6" else if d == 7 then "7"
+    else if d == 8 then "8" else if d == 9 then "9" else if d == 10 then "a" else if d == 11 then "b"
+    else if d == 12 then "c" else if d == 13 then "d" else if d == 14 then "e" else "f"
+
+  -- | Render a logfmt token, quoting only when needed.
+  logfmt-token :: String -> String
+  logfmt-token s = if needs-quoting s then quote-string s else s
+
+  -- | Append a space separator when `has-prev` is true.
+  add-space :: Builder -> Bool -> Builder
+  add-space b has-prev = if has-prev then builder-add-string " " b else b
+
+  -- | Format a `SlogRecord` with `SlogOptions` as a single newline-terminated logfmt line (logfmt text format).
+  slog-format-text :: SlogOptions -> SlogRecord -> String
+  slog-format-text opts rec = case rec of
+    SlogRecord time-ns level msg attrs ->
+      let b0 = builder-new in
+      let (b1, p1) = if time-ns == 0 then (b0, False) else append-text-attr opts Nil b0 False (slog-time "time" time-ns) in
+      let (b2, p2) = append-text-attr opts Nil b1 p1 (slog-string "level" (slog-level-string level)) in
+      let (b3, p3) = append-text-attr opts Nil b2 p2 (slog-string "msg" msg) in
+      let (b4, p4) = append-text-attrs opts Nil b3 p3 attrs in
+      let b5 = builder-add-string "\n" b4 in
+      builder-run b5
+
+  -- | Format a list of attributes in logfmt.
+  append-text-attrs :: SlogOptions -> List String -> Builder -> Bool -> List SlogAttr -> (Builder, Bool)
+  append-text-attrs opts groups b has-prev xs = case xs of
+    Nil -> (b, has-prev)
+    Cons a rest ->
+      case append-text-attr opts groups b has-prev a of
+        (b1, p1) -> append-text-attrs opts groups b1 p1 rest
+
+  -- | Format one attribute (flattening groups with dotted key prefixes) in logfmt.
+  append-text-attr :: SlogOptions -> List String -> Builder -> Bool -> SlogAttr -> (Builder, Bool)
+  append-text-attr opts groups b has-prev raw =
+    let a = apply-replace opts groups raw in
+    if slog-attr-is-empty a then (b, has-prev)
+    else case a of
+      SlogAttr k v -> case v of
+        SlogGroup children ->
+          let next-groups = if k == "" then groups else append-str groups k in
+          append-text-attrs opts next-groups b has-prev (slog-chain-to-list children)
+        other ->
+          let full-key = join-group-key groups k in
+          let rendered-val = format-text-value v in
+          let b1 = add-space b has-prev in
+          let b2 = builder-add-string (logfmt-token full-key) b1 in
+          let b3 = builder-add-string "=" b2 in
+          let b4 = builder-add-string rendered-val b3 in
+          (b4, True)
+
+  -- | Render a scalar `SlogValue` for logfmt.
+  format-text-value :: SlogValue -> String
+  format-text-value v = case v of
+    SlogString s -> logfmt-token s
+    SlogInt64 n -> i64-to-string n
+    SlogUint64 n -> u64-to-string n
+    SlogFloat64 f -> f64-to-string f
+    SlogBool flag -> if flag then "true" else "false"
+    SlogDuration ns -> logfmt-token (slog-format-duration-ns ns)
+    SlogTime ns -> slog-format-rfc3339-ns ns
+    SlogGroup _ -> ""
+
+  -- | Append a string to the end of a list.
+  append-str :: List String -> String -> List String
+  append-str xs s = case xs of
+    Nil -> Cons s Nil
+    Cons x rest -> Cons x (append-str rest s)
+
+  -- | Join group prefixes and leaf key with dots (`"a.b.c"`).
+  join-group-key :: List String -> String -> String
+  join-group-key groups k = case groups of
+    Nil -> k
+    Cons g rest -> string-concat g (string-concat "." (join-group-key rest k))
+
+  -- ---------------------------------------------------------------------
+  -- JSONHandler formatting.
+  -- ---------------------------------------------------------------------
+
+  -- | Format a `SlogRecord` with `SlogOptions` as a single newline-terminated JSON object (JSON Lines format).
+  slog-format-json :: SlogOptions -> SlogRecord -> String
+  slog-format-json opts rec = case rec of
+    SlogRecord time-ns level msg attrs ->
+      let b0 = builder-add-string "{" builder-new in
+      let (b1, p1) = if time-ns == 0 then (b0, False) else append-json-attr opts Nil b0 False (slog-time "time" time-ns) in
+      let (b2, p2) = append-json-attr opts Nil b1 p1 (slog-string "level" (slog-level-string level)) in
+      let (b3, p3) = append-json-attr opts Nil b2 p2 (slog-string "msg" msg) in
+      let (b4, p4) = append-json-attrs opts Nil b3 p3 attrs in
+      let b5 = builder-add-string "}\n" b4 in
+      builder-run b5
+
+  -- | Format a list of attributes as JSON object fields.
+  append-json-attrs :: SlogOptions -> List String -> Builder -> Bool -> List SlogAttr -> (Builder, Bool)
+  append-json-attrs opts groups b has-prev xs = case xs of
+    Nil -> (b, has-prev)
+    Cons a rest ->
+      case append-json-attr opts groups b has-prev a of
+        (b1, p1) -> append-json-attrs opts groups b1 p1 rest
+
+  -- | Format one attribute as a JSON key/value field (nested object for named groups, inlined for empty-key groups).
+  append-json-attr :: SlogOptions -> List String -> Builder -> Bool -> SlogAttr -> (Builder, Bool)
+  append-json-attr opts groups b has-prev raw =
+    let a = apply-replace opts groups raw in
+    if slog-attr-is-empty a then (b, has-prev)
+    else case a of
+      SlogAttr k v -> case v of
+        SlogGroup children ->
+          let child-list = slog-chain-to-list children in
+          if k == "" then append-json-attrs opts groups b has-prev child-list
+          else
+            let b1 = if has-prev then builder-add-string "," b else b in
+            let b2 = builder-add-string (quote-string k) b1 in
+            let b3 = builder-add-string ":{" b2 in
+            let (b4, _) = append-json-attrs opts (append-str groups k) b3 False child-list in
+            let b5 = builder-add-string "}" b4 in
+            (b5, True)
+        other ->
+          let b1 = if has-prev then builder-add-string "," b else b in
+          let b2 = builder-add-string (quote-string k) b1 in
+          let b3 = builder-add-string ":" b2 in
+          let b4 = builder-add-string (format-json-value v) b3 in
+          (b4, True)
+
+  -- | Render a scalar `SlogValue` as a JSON value token.
+  format-json-value :: SlogValue -> String
+  format-json-value v = case v of
+    SlogString s -> quote-string s
+    SlogInt64 n -> i64-to-string n
+    SlogUint64 n -> u64-to-string n
+    SlogFloat64 f -> f64-to-string f
+    SlogBool flag -> if flag then "true" else "false"
+    SlogDuration ns -> int-to-string ns
+    SlogTime ns -> quote-string (slog-format-rfc3339-ns ns)
+    SlogGroup _ -> "{}"
+
+  -- ---------------------------------------------------------------------
+  -- Classic line logger flag formatting.
+  -- ---------------------------------------------------------------------
+
+  -- | Bit flag: include date `YYYY/MM/DD` (`log.Ldate = 1`).
+  log-flag-date :: Nat
+  log-flag-date = 1
+
+  -- | Bit flag: include time `HH:MM:SS` (`log.Ltime = 2`).
+  log-flag-time :: Nat
+  log-flag-time = 2
+
+  -- | Bit flag: include `.uuuuuu` microseconds (`log.Lmicroseconds = 4`).
+  log-flag-microseconds :: Nat
+  log-flag-microseconds = 4
+
+  -- | Bit flag: UTC timestamp (`log.LUTC = 32`).
+  log-flag-utc :: Nat
+  log-flag-utc = 32
+
+  -- | Bit flag: place prefix immediately before message rather than at start of line (`log.Lmsgprefix = 64`).
+  log-flag-msgprefix :: Nat
+  log-flag-msgprefix = 64
+
+  -- | Standard line-logger flags (`date | time = 3`).
+  log-flag-std :: Nat
+  log-flag-std = 3
+
+  -- | Test whether bit `bit` (a power of two) is set in `flags`.
+  has-flag :: Nat -> Nat -> Bool
+  has-flag flags bit = if bit == 0 then False else nat-rem (nat-div flags bit) 2 == 1
+
+  -- | Format `YYYY/MM/DD ` for a day offset since Unix epoch.
+  log-date-prefix :: Int -> String
+  log-date-prefix days = case civil-from-days days of
+    (y, mo, d) -> string-concat (pad4-int y) (string-concat "/" (string-concat (pad2 (safe-nat mo)) (string-concat "/" (string-concat (pad2 (safe-nat d)) " "))))
+
+  -- | Format `HH:MM:SS[.uuuuuu] ` for a second-of-day and nanosecond fraction.
+  log-time-prefix :: Nat -> Nat -> Bool -> String
+  log-time-prefix sod frac want-micro =
+    let hh = nat-div sod 3600 in
+    let mm = nat-rem (nat-div sod 60) 60 in
+    let ss = nat-rem sod 60 in
+    let hms = string-concat (pad2 hh) (string-concat ":" (string-concat (pad2 mm) (string-concat ":" (pad2 ss)))) in
+    let with-us = if want-micro then string-concat hms (string-concat "." (pad6 (nat-div frac 1000))) else hms in
+    string-concat with-us " "
+
+  -- | Format a classic line-logger entry with prefix, bit flags, UTC nanosecond timestamp, and message.
+  log-format-line :: String -> Nat -> Int -> String -> String
+  log-format-line prefix flags unix-ns msg =
+    let msg-prefix = has-flag flags log-flag-msgprefix in
+    let want-date = has-flag flags log-flag-date in
+    let want-time = has-flag flags log-flag-time || has-flag flags log-flag-microseconds in
+    let want-micro = has-flag flags log-flag-microseconds in
+    let ns-per-sec = (1000000000 :: Int) in
+    let secs = floor-div unix-ns ns-per-sec in
+    let frac = safe-nat (int-sub unix-ns (int-mul secs ns-per-sec)) in
+    let days = floor-div secs 86400 in
+    let sod = safe-nat (int-sub secs (int-mul days 86400)) in
+    let b0 = builder-new in
+    let b1 = if not msg-prefix then builder-add-string prefix b0 else b0 in
+    let b2 = if want-date then builder-add-string (log-date-prefix days) b1 else b1 in
+    let b3 = if want-time then builder-add-string (log-time-prefix sod frac want-micro) b2 else b2 in
+    let b4 = if msg-prefix then builder-add-string prefix b3 else b3 in
+    let b5 = builder-add-string msg b4 in
+    let b6 = if ends-with-nl msg then b5 else builder-add-string "\n" b5 in
+    builder-run b6
+
+  -- | Whether a string already ends with a newline (`\n`).
+  ends-with-nl :: String -> Bool
+  ends-with-nl s =
+    let bs = string-to-bytes s in
+    let n = bytes-len bs in
+    n > 0 && bytes-get bs (n - 1) == 10

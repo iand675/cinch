@@ -291,5 +291,5 @@ Because `r :: Region` is Rank-2 universally quantified in every `with-*-allocato
 | `#[no-alloc]` | **Implemented.** Rejects any allocation site inside the definition. |
 | `#[alloc("once")]` | **Implemented.** Bounds the definition to at most one allocation site per call. |
 | `#[alloc("bounded(n)")]` | **Implemented.** Verifies that every execution path performs at most `n` allocations. |
-| `#[alloc("in-place")]` | **Implemented.** Functional-in-place reuse verification: requires every constructor allocation to be matched by a destructured input cell of compatible size, forbidding fresh allocations and unverified callees. |
+| `#[alloc("in-place")]` | **Implemented.** Functional-in-place reuse verification: requires every constructor allocation to be matched by a destructured input cell of compatible size and every consuming copy-on-write container update (`array-set`, `array-update-at`, `arraylist-set`, `vector-set`, etc.) to receive a uniquely owned (non-aliased) container, forbidding fresh allocations and unverified callees. |
 | Proven-bound startup pool | **Implemented.** `#[global-allocator("pool")]` pre-claims a fixed-capacity pool sized from `main`'s verified allocation bound. |

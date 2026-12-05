@@ -51,7 +51,7 @@ impl Convention {
             ("x86_64", "windows") => Some(Convention::Win64),
             ("x86_64", _) => Some(Convention::SysV64),
             ("aarch64", _) => Some(Convention::Aapcs64),
-            ("wasm32", _) => Some(Convention::Wasm32),
+            ("wasm32" | "wasm64", _) => Some(Convention::Wasm32),
             _ => None,
         }
     }

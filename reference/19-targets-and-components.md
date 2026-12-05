@@ -51,17 +51,68 @@ module Main where
 
 # Target triples and cross-compilation
 
-Pass `--target <triple>` to `check`, `emit-ir`, `emit-object`, `build`, or `run` to select one of the five supported triples:
+Pass `--target <triple>` to `check`, `emit-ir`, `emit-object`, `build`, or `run` to select any of the **38 supported target triples** (36 OS/architecture targets from the Go 1.27.4 port matrix — excluding Plan 9 — plus `wasm32-unknown-unknown` and `wasm64-unknown-unknown`).
 
-| Triple | `arch` | `os` | `libc` | Link pipeline |
-| --- | --- | --- | --- | --- |
-| `aarch64-apple-darwin` | `aarch64` | `darwin` | `libSystem` | `clang` driver |
-| `x86_64-apple-darwin` | `x86_64` | `darwin` | `libSystem` | `clang` driver |
-| `x86_64-unknown-linux-gnu` | `x86_64` | `linux` | `glibc` | `clang` driver |
-| `aarch64-unknown-linux-gnu` | `aarch64` | `linux` | `glibc` | `clang` driver |
-| `wasm32-unknown-unknown` | `wasm32` | `unknown` | `none` | `clang -c` then `wasm-ld` |
+`check`, `emit-ir`, and `emit-object` (including `llc -filetype=obj` native object assembly) are implemented with **Rust seed (`seed/`) and Stage 3 self-hosted (`compiler/`) parity** across all 38 triples from any host. Type widths, `when` branch selection, and the emitted LLVM `target triple` and `target datalayout` are derived exclusively from `--target`.
 
-`check`, `emit-ir`, and `emit-object` support all five triples from any host. Type widths, `when` branch selection, and the emitted LLVM `target triple` and `target datalayout` are derived exclusively from `--target`.
+## Platform compatibility matrix
+
+| Triple | Word / Endian | Codegen & `.o` | `Prim.Sys` (FS/PID) | `Prim.Sys.Io` (Net/Poll) | Runtime `sys/` | Live execution |
+| --- | --- | --- | --- | --- | --- | --- |
+| **macOS (Darwin)** | | | | | | |
+| `aarch64-apple-darwin` | 64 / LE | Seed + Stage 3 | `Darwin` (`libSystem`, `__error`) | `Darwin` (`kqueue`) | `darwin.rs` | Verified (host native) |
+| `x86_64-apple-darwin` | 64 / LE | Seed + Stage 3 | `Darwin` (`libSystem`, `__error`) | `Darwin` (`kqueue`) | `darwin.rs` | Not yet run (Rosetta 2 / Intel) |
+| **Linux (13 architectures)** | | | | | | |
+| `x86_64-unknown-linux-gnu` | 64 / LE | Seed + Stage 3 | `Linux` (inline asm) | `Linux` (`io_uring`/`epoll`) | `linux.rs` | Verified (`qemu-user` / VM) |
+| `aarch64-unknown-linux-gnu` | 64 / LE | Seed + Stage 3 | `Linux` (inline asm) | `Linux` (`io_uring`/`epoll`) | `linux.rs` | Verified (HVF VM) |
+| `riscv64-unknown-linux-gnu` | 64 / LE | Seed + Stage 3 | `Linux` (inline asm) | `Linux` (`io_uring`/`epoll`) | `linux.rs` | Verified (`qemu-user`) |
+| `powerpc64le-unknown-linux-gnu` | 64 / LE | Seed + Stage 3 | `Linux` (inline asm) | `Linux` (`io_uring`/`epoll`) | `linux.rs` | Verified (`qemu-user`) |
+| `s390x-unknown-linux-gnu` | 64 / BE | Seed + Stage 3 | `Linux` (inline asm) | `Linux` (`io_uring`/`epoll`) | `linux.rs` | Verified (`qemu-user`, big-endian) |
+| `i686-unknown-linux-gnu` | 32 / LE | Seed + Stage 3 | `Linux` (inline asm) | `Linux` (`io_uring`/`epoll`) | `linux.rs` | Not yet run (`qemu-user`) |
+| `armv6-unknown-linux-gnueabihf` | 32 / LE | Seed + Stage 3 | `Linux` (inline asm) | `Linux` (`io_uring`/`epoll`) | `linux.rs` | Not yet run (`qemu-user`) |
+| `powerpc64-unknown-linux-gnu` | 64 / BE | Seed + Stage 3 | `Linux` (inline asm) | `Linux` (`io_uring`/`epoll`) | `linux.rs` | Not yet run (`qemu-user`) |
+| `mips-unknown-linux-gnu` | 32 / BE | Seed + Stage 3 | `Linux` (inline asm) | `Linux` (`io_uring`/`epoll`) | `linux.rs` | Not yet run (`qemu-user`) |
+| `mipsel-unknown-linux-gnu` | 32 / LE | Seed + Stage 3 | `Linux` (inline asm) | `Linux` (`io_uring`/`epoll`) | `linux.rs` | Not yet run (`qemu-user`) |
+| `mips64-unknown-linux-gnuabi64` | 64 / BE | Seed + Stage 3 | `Linux` (inline asm) | `Linux` (`io_uring`/`epoll`) | `linux.rs` | Not yet run (`qemu-user`) |
+| `mips64el-unknown-linux-gnuabi64` | 64 / LE | Seed + Stage 3 | `Linux` (inline asm) | `Linux` (`io_uring`/`epoll`) | `linux.rs` | Not yet run (`qemu-user`) |
+| `loongarch64-unknown-linux-gnu` | 64 / LE | Seed + Stage 3 | `Linux` (inline asm) | `Linux` (`io_uring`/`epoll`) | `linux.rs` | Not yet run (`qemu-user`) |
+| **FreeBSD & DragonFlyBSD** | | | | | | |
+| `aarch64-unknown-freebsd` | 64 / LE | Seed + Stage 3 | `Bsd` (direct `svc #0`) | `Posix` (`kqueue`) | `unix_libc.rs` | Verified (HVF VM, FreeBSD 14.5) |
+| `x86_64-unknown-freebsd` | 64 / LE | Seed + Stage 3 | `Bsd` (direct `syscall`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU cloud-init) |
+| `i386-unknown-freebsd` | 32 / LE | Seed + Stage 3 | `Bsd` (direct `int 0x80`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU) |
+| `armv7-unknown-freebsd-eabihf` | 32 / LE | Seed + Stage 3 | `Bsd` (direct `svc #0`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU) |
+| `x86_64-unknown-dragonfly` | 64 / LE | Seed + Stage 3 | `Bsd` (direct `syscall`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU ISO) |
+| **OpenBSD** | | | | | | |
+| `x86_64-unknown-openbsd` | 64 / LE | Seed + Stage 3 | `Posix` (`libc`/`__errno`, `pinsyscalls`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU ISO) |
+| `aarch64-unknown-openbsd` | 64 / LE | Seed + Stage 3 | `Posix` (`libc`/`__errno`, `pinsyscalls`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (HVF VM ISO) |
+| `i386-unknown-openbsd` | 32 / LE | Seed + Stage 3 | `Posix` (`libc`/`__errno`, `pinsyscalls`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU ISO) |
+| `armv7-unknown-openbsd-eabihf` | 32 / LE | Seed + Stage 3 | `Posix` (`libc`/`__errno`, `pinsyscalls`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU) |
+| `powerpc64-unknown-openbsd` | 64 / BE | Seed + Stage 3 | `Posix` (`libc`/`__errno`, `pinsyscalls`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU) |
+| `riscv64-unknown-openbsd` | 64 / LE | Seed + Stage 3 | `Posix` (`libc`/`__errno`, `pinsyscalls`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU) |
+| **NetBSD** | | | | | | |
+| `x86_64-unknown-netbsd` | 64 / LE | Seed + Stage 3 | `Bsd` (direct `syscall`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU) |
+| `aarch64-unknown-netbsd` | 64 / LE | Seed + Stage 3 | `Bsd` (direct `svc #0`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (HVF VM) |
+| `i386-unknown-netbsd` | 32 / LE | Seed + Stage 3 | `Bsd` (direct `int 0x80`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU) |
+| `armv7-unknown-netbsd-eabihf` | 32 / LE | Seed + Stage 3 | `Bsd` (direct `svc #0`) | `Posix` (`kqueue`) | `unix_libc.rs` | Not yet run (QEMU) |
+| **illumos & Solaris** | | | | | | |
+| `x86_64-unknown-illumos` | 64 / LE | Seed + Stage 3 | `Posix` (`___errno`) | `Posix` | `unix_libc.rs` | Not yet run (OmniOS cloud-init) |
+| `x86_64-pc-solaris` | 64 / LE | Seed + Stage 3 | `Posix` (`___errno`) | `Posix` | `unix_libc.rs` | Not yet run (manual Oracle ISO) |
+| **Windows (MSVC / UCRT)** | | | | | | |
+| `x86_64-pc-windows-msvc` | 64 / LE | Seed + Stage 3 | `Windows` (UCRT) | `Portable` (Winsock2 TODO) | `windows.rs` (FS/mem/TLS; `tcp_*` `-ENOSYS`) | Not yet run (manual ISO / Wine) |
+| `aarch64-pc-windows-msvc` | 64 / LE | Seed + Stage 3 | `Windows` (UCRT) | `Portable` (Winsock2 TODO) | `windows.rs` (FS/mem/TLS; `tcp_*` `-ENOSYS`) | Not yet run (HVF VM + manual ISO) |
+| `i686-pc-windows-msvc` | 32 / LE | Seed + Stage 3 | `Windows` (UCRT) | `Portable` (Winsock2 TODO) | `windows.rs` (FS/mem/TLS; `tcp_*` `-ENOSYS`) | Not yet run (WoW64 / Wine) |
+| **AIX** | | | | | | |
+| `powerpc64-ibm-aix` | 64 / BE | Seed + Stage 3 | `Posix` (`_Errno`) | `Posix` | `unix_libc.rs` | Not yet run (IBM PowerVS / hardware only) |
+| **WebAssembly** | | | | | | |
+| `wasm32-unknown-unknown` | 32 / LE | Seed + Stage 3 | `Portable` | `Portable` | `wasm.rs` | Verified (Node.js via `cinch run`) |
+| `wasm64-unknown-unknown` | 64 / LE | Seed + Stage 3 | `Portable` | `Portable` | `wasm.rs` | Not yet run (Node.js / `wasm-ld -mwasm64`; Rust Tier 3 `-Z build-std`) |
+
+### Current gaps and follow-ups
+
+- **Windows networking & linking:** `Prim.Sys.Windows` covers UCRT file/PID syscalls and `seed/runtime/src/sys/windows.rs` covers filesystem, memory, TLS, and dynamic loading, but `Prim.Sys.Io.Windows` (Winsock2 / `WSAPoll`) and runtime `tcp_*` sockets remain to be implemented (`-ENOSYS`), along with Windows `import_libs`/`dll_dirs` in native link plans.
+- **`wasm64` runtime archive:** Codegen, `.o` assembly, `wasm-ld -mwasm64` wiring, and 64-bit `Usize`/pointers work for `wasm64-unknown-unknown`, while building `libcinchruntime.a` requires a Rust nightly `-Z build-std` archive (Tier 3 Rust target) passed via `--runtime-archive`.
+- **OpenBSD `pinsyscalls(2)`:** FreeBSD, NetBSD, and DragonFlyBSD use direct inline-assembly syscalls (`Prim.Sys.Bsd`); OpenBSD intentionally routes through `libc` (`Prim.Sys.Posix`) because OpenBSD 7.5+ kills processes that issue raw syscall instructions outside `libc.so`.
+- **Live execution coverage:** 8 of 38 targets have been executed end-to-end (`darwin-arm64`, `freebsd-arm64`, `linux-{arm64,amd64,riscv64,ppc64le,s390x}`, and `wasm32-unknown-unknown`). Virtualization recipes for the remaining OS/arch targets live in [`tooling/vm/`](../tooling/vm/README.md) (`nix run .#vm-test` / `cinch-vm`), noting that Windows (unattended `autounattend.iso` ready) and Oracle Solaris require manually supplied ISOs and AIX requires IBM Power hardware/PowerVS.
 
 Because the target profile governs typechecking, width-dependent errors fire before code generation. Under `--target wasm32-unknown-unknown`, `Usize` is 32 bits wide, so a 64-bit literal is rejected during `check`:
 
@@ -92,6 +143,25 @@ CINCH_WASM_LD="$(nix-shell -p llvmPackages.bintools --run 'which wasm-ld')" \
 - **Host native target:** executes the linked binary directly.
 - **`wasm32-unknown-unknown`:** invokes Node.js (overridable via `CINCH_NODE`) to instantiate the module, call the exported `main`, and return its exit code. Because a freestanding Wasm module has no command line, passing program arguments to `cinch run --target wasm32-unknown-unknown` is refused rather than silently dropped.
 - **Other foreign native targets:** refused, because the host cannot execute the resulting binary.
+
+## Cross-compiling the self-hosted `cinch` compiler
+
+`tooling/cross-build.sh` cross-compiles the self-hosted `cinch` compiler binary itself (`compiler/`, `base.o`, `base.cpk`, and `libcinchruntime.a`) for any supported native target triple in the matrix:
+
+```sh
+# 1. Emit native target .o bundle + base.o/base.cpk on host (no target linker required):
+tooling/cross-build.sh --target aarch64-unknown-freebsd --skip-link
+
+# 2. Cross-compile objects on host, link inside a QEMU guest VM, and live smoke-test:
+tooling/cross-build.sh --target x86_64-unknown-linux-gnu --vm linux-arm64
+
+# 3. Link directly on host with a cross-linker/sysroot + prebuilt libcinchruntime.a:
+CINCH_CLANG=clang tooling/cross-build.sh --target aarch64-unknown-linux-gnu \
+  --runtime-archive /path/to/libcinchruntime.a \
+  --link-arg --sysroot=/path/to/sysroot
+```
+
+Under the hood, `tooling/module-build.sh --target <triple>` renders `Cinch.Host` for `<triple>`, compiles all 111 compiler modules plus `Main` into target `.o` files in parallel on the host, records the link manifest in `build/cross/<triple>/link-objects.json`, and builds `libcinchruntime.a` via `cargo rustc --release --target <triple> --crate-type staticlib` (or inside `--vm` when a host `rust-std` target is not installed).
 
 # Platform proof obligations and trust boundary
 

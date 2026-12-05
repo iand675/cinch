@@ -17,7 +17,7 @@ module Cinch.MutationCore where
   import Cinch.Total (total-decimal-value)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-lookup, hash-map-insert)
   import Text.Lex (Span, span-start, span-end)
-  import Text.Show (int-to-string, nat-to-string)
+  import Text.Show (int-to-string, nat-to-string, show)
 
   export CheckedMutationLaw, checked-law-values, typed-clause-mutations
   export defining-identity, reflected-core
@@ -246,6 +246,7 @@ module Cinch.MutationCore where
     x : rest -> (case core-type fn of
       UFun domain codomain -> if exact-type types domain (core-type x) then checked-apply types sp result (CApply sp codomain fn x) rest else Err "mutator call argument type mismatch"
       UFunEff domain (URow UEnd) codomain -> if exact-type types domain (core-type x) then checked-apply types sp result (CApplyEff sp codomain (URow UEnd) fn x) rest else Err "mutator call argument type mismatch"
+      UFunEff domain row codomain -> Err "plugin candidate introduces an effectful call into a pure checked site"
       other -> Err "mutator attempted effectful, dependent or non-function application")
 
   -- Strict subterms containing effects cannot be dropped, duplicated or
@@ -982,7 +983,7 @@ module Cinch.MutationCore where
     if id < 0 then Err "mutator invented a negative opaque expression handle" else
     let opaque-id = nat-from-int id in
     if int-rem id 2 == 1 then case find-quotation-handle opaque-id (symbols.quotes) of
-      None -> Err "mutator invented or leaked a closed quotation handle"
+      None -> Err "mutator invented or leaked an opaque closed quotation handle"
       Some quote -> let pool = (URow UEnd) : type-table (terms (quote.term)) in
         if representation-equal ty (type-value pool (core-type (quote.term))) then Ok (quote.term) else Err "closed quotation checked type mismatch"
     else case (decode-type types ty, at (nat-div opaque-id 2) handles) of
@@ -1033,20 +1034,25 @@ module Cinch.MutationCore where
   opaque-type-handle :: List UType -> UType -> Nat
   opaque-type-handle pool ty = case ty of
     URow UEnd -> 0
+    URow row -> if closed-quotation-component ty then (case export-type (UFunEff (UCon "Unit" KType) ty (UCon "Unit" KType)) of
+      Ok key -> quotation-handle ("#checked-type\n#checked-row\n" <> key)
+      Err message -> 2 * (1 + type-handle ty pool 0))
+      else 2 * (1 + type-handle ty pool 0)
     other -> if closed-quotation-component ty then (case export-type ty of
       Ok key -> quotation-handle ("#checked-type\n" <> key)
-      Err message -> 2 * (1 + type-handle ty pool 0))
+      Err message -> quotation-handle ("#checked-type\n#checked-opaque\n" <> show ty))
       else 2 * (1 + type-handle ty pool 0)
   opaque-type-key :: UType -> Option (Result String String)
   opaque-type-key ty = case ty of
     UCon name kind -> None
-    UApp fn argument -> if nominal-type-root fn then None else if closed-quotation-component ty then Some (export-type ty) else None
+    UApp fn argument -> if nominal-type-root fn then None else if closed-quotation-component ty then Some (case export-type ty of Ok key -> Ok key; Err message -> Ok ("#checked-opaque\n" <> show ty)) else None
     UFun domain result -> None
     UFunEff domain row result -> None
     UTuple fields -> None
     UBound id name kind -> None
     URow UEnd -> None
-    other -> if closed-quotation-component ty then Some (export-type ty) else None
+    URow row -> if closed-quotation-component ty then Some (case export-type (UFunEff (UCon "Unit" KType) ty (UCon "Unit" KType)) of Ok key -> Ok ("#checked-row\n" <> key); Err message -> Ok ("#checked-opaque\n" <> show ty)) else None
+    other -> if closed-quotation-component ty then Some (case export-type ty of Ok key -> Ok key; Err message -> Ok ("#checked-opaque\n" <> show ty)) else None
   validate-opaque-types :: List UType -> HashMap Nat String -> Result String Unit
   validate-opaque-types types known = case types of
     [] -> Ok ()

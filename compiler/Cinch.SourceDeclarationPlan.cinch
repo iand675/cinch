@@ -1,7 +1,7 @@
 module Cinch.SourceDeclarationPlan where
 
   import Cinch.Ast
-  import Cinch.Contracts (declaration-references)
+  import Cinch.Contracts (declaration-references, param-references, type-references)
   import Cinch.SourceBodyOrder (source-body-order, source-body-waves)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Text.Lex (Span, span-start, span-end, span-line, span-col)
@@ -328,7 +328,7 @@ module Cinch.SourceDeclarationPlan where
     [] -> []
     declaration : rest -> (case declaration of
       DClass sp name params members -> plan-references [DClass sp name params (decl-spine sp (plan-class-headers (decls-of members)))]
-      DInstance sp flag name params head members -> plan-references [DInstance sp flag name params head (DDeclsEnd sp)]
+      DInstance sp flag name params head members -> param-references params <> type-references head
       other -> plan-references [declaration]) <> plan-header-references rest
   plan-class-headers :: List Decl -> List Decl
   plan-class-headers declarations = case declarations of

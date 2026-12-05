@@ -136,6 +136,56 @@ pub(super) fn emit(b: &mut Builder, reg: &Registry, op: SlotOp, classes: [Class;
             );
             ret(b, "0");
         }
+        SlotOp::Copy => {
+            let _ = rt_call(
+                b,
+                "cinch_slots_copy",
+                &(0..5).map(|i| format!("i64 %p{i}")).collect::<Vec<_>>(),
+            );
+            ret(b, "0");
+        }
+        SlotOp::RunMut => {
+            let out = rt_call(b, "cinch_run_mut", &["i64 %p0".to_string()]);
+            ret(b, &out);
+        }
+        SlotOp::EnsureUnique => {
+            // Inline fast path: when rc == RC_FRESH (1), offset == 0, and
+            // cap >= min_cap, return the consumed block directly with zero
+            // function call, zero allocation, and zero RC traffic.
+            let base = b.reg();
+            b.line(&format!("{base} = inttoptr i64 %p0 to ptr"));
+            let hdrp = b.reg();
+            b.line(&format!("{hdrp} = getelementptr inbounds i64, ptr {base}, i64 -1"));
+            let hdr = b.reg();
+            b.line(&format!("{hdr} = load atomic i64, ptr {hdrp} monotonic, align 8"));
+            let rc = b.reg();
+            b.line(&format!("{rc} = and i64 {hdr}, 34359738367"));
+            let uniq = b.reg();
+            b.line(&format!("{uniq} = icmp eq i64 {rc}, 1"));
+            let zoff = b.reg();
+            b.line(&format!("{zoff} = icmp eq i64 %p1, 0"));
+            let ok1 = b.reg();
+            b.line(&format!("{ok1} = and i1 {uniq}, {zoff}"));
+            let (lcap, lfast, lslow) = (b.label(), b.label(), b.label());
+            b.line(&format!("br i1 {ok1}, label %{lcap}, label %{lslow}"));
+            b.start(&lcap);
+            let lenp = b.reg();
+            b.line(&format!("{lenp} = getelementptr inbounds i64, ptr {base}, i64 1"));
+            let cap = b.reg();
+            b.line(&format!("{cap} = load i64, ptr {lenp}, align 8"));
+            let fit = b.reg();
+            b.line(&format!("{fit} = icmp uge i64 {cap}, %p3"));
+            b.line(&format!("br i1 {fit}, label %{lfast}, label %{lslow}"));
+            b.start(&lfast);
+            ret(b, "%p0");
+            b.start(&lslow);
+            let out = rt_call(
+                b,
+                "cinch_slots_ensure_unique",
+                &(0..4).map(|i| format!("i64 %p{i}")).collect::<Vec<_>>(),
+            );
+            ret(b, &out);
+        }
         SlotOp::Clear => {
             let _ = rt_call(b, "cinch_slots_clear", &(0..3).map(|i| format!("i64 %p{i}")).collect::<Vec<_>>());
             ret(b, "0");

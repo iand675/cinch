@@ -87,7 +87,9 @@ static ARENA_CLASS_BYTES: [AtomicU64; CLASSES] = [const { AtomicU64::new(0) }; C
 
 /// Turn the census on: the environment said so.
 pub(crate) fn enable() {
-    ENABLED.store(true, Relaxed);
+    if !ENABLED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        crate::heap::inc_slow_alloc_hooks();
+    }
 }
 
 /// The size class of a whole `bytes`-byte allocation: the first class that

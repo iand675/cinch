@@ -4001,7 +4001,7 @@ struct LinkTarget<'a> {
 /// last step is to find the C runtime, and the honest report of that
 /// absence is a different link rather than an error about `crt1.o`.
 fn is_freestanding(profile: &crate::core::TargetProfile) -> bool {
-    profile.arch == "wasm32" && profile.libc == "none"
+    matches!(profile.arch.as_str(), "wasm32" | "wasm64") && profile.libc == "none"
 }
 
 /// The link inputs one compile needs: a foreign target hands clang its
@@ -4108,6 +4108,21 @@ fn link_for(
 
     if target.opt_level > 0 {
         cmd.arg(format!("-O{}", target.opt_level));
+        if !target.shared {
+            let darwin = match target.flavor {
+                LinkFlavor::Cross(triple) => triple.contains("darwin"),
+                _ => cfg!(target_os = "macos"),
+            };
+            let linux_gc = match target.flavor {
+                LinkFlavor::Cross(triple) => triple_components(triple).is_some_and(|(_, os, _)| os == "linux"),
+                _ => cfg!(target_os = "linux"),
+            };
+            if darwin {
+                cmd.arg("-Wl,-dead_strip");
+            } else if linux_gc {
+                cmd.args(["-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]);
+            }
+        }
     }
     for o in objects {
         cmd.arg(o);
@@ -4298,6 +4313,9 @@ fn link_freestanding(
     // A freestanding module has no `_start`, so the linker must not look
     // for one, and nothing else exports the program's entry points, so
     // the module exports them all.
+    if triple_components(triple).is_some_and(|(arch, _, _)| arch == "wasm64") {
+        link.arg("-mwasm64");
+    }
     link.arg("--no-entry").arg("--export-all");
     link.arg(&object);
     for o in objects {
@@ -4493,7 +4511,7 @@ fn cross_runtime(triple: &str, archive: Option<&Path>) -> Result<PathBuf> {
     let built;
     let path = match archive {
         Some(path) => path,
-        None if triple_components(triple).is_some_and(|(arch, _, libc)| arch == "wasm32" && libc == "none") => {
+        None if triple_components(triple).is_some_and(|(arch, _, libc)| matches!(arch, "wasm32" | "wasm64") && libc == "none") => {
             built = ensure_freestanding_runtime(triple)?;
             &built
         }
@@ -4522,7 +4540,8 @@ fn cross_runtime(triple: &str, archive: Option<&Path>) -> Result<PathBuf> {
     }
     let expected = triple_components(triple).map(|(arch, _, _)| arch);
     if let (Some(expected), Some(found)) = (expected, first_object_arch(&bytes)) {
-        if found != expected {
+        let wasm_match = found == "wasm" && matches!(expected, "wasm32" | "wasm64");
+        if found != expected && !wasm_match {
             return Err(Error::plain(format!(
                 "--runtime-archive {}: its objects are {found}, not {expected}; a cross build \
                  for `{triple}` needs the runtime archive built for that target (cargo build \
@@ -4576,19 +4595,32 @@ fn first_object_arch(bytes: &[u8]) -> Option<&'static str> {
 /// Read the machine type and byte order from the object header.
 fn object_arch(object: &[u8]) -> Option<&'static str> {
     // A Wasm module: the magic, the version, and nothing else that varies
-    // by target. `wasm32` is the only architecture the format has.
+    // by target (`wasm32` and `wasm64` share the `\0asm` header).
     if object.starts_with(b"\0asm") {
-        return Some("wasm32");
+        return Some("wasm");
     }
     if object.starts_with(b"\x7fELF") && object.len() >= 20 {
-        if object[4] != 2 {
-            return None;
-        }
-        let machine = [object[18], object[19]];
-        return match (object[5], machine) {
-            (1, [62, 0]) => Some("x86_64"),
-            (1, [183, 0]) => Some("aarch64"),
-            (2, [0, 21]) => Some("powerpc64"),
+        let class = object[4];
+        let data = object[5];
+        let machine = if data == 2 {
+            u16::from_be_bytes([object[18], object[19]])
+        } else {
+            u16::from_le_bytes([object[18], object[19]])
+        };
+        return match (class, data, machine) {
+            (2, 1, 62) => Some("x86_64"),
+            (2, 1, 183) => Some("aarch64"),
+            (2, 2, 21) => Some("powerpc64"),
+            (2, 1, 21) => Some("powerpc64le"),
+            (2, 1, 243) => Some("riscv64"),
+            (2, 2, 22) => Some("s390x"),
+            (2, 2, 8) => Some("mips64"),
+            (2, 1, 8) => Some("mips64el"),
+            (2, 1, 258) => Some("loongarch64"),
+            (1, 1, 3) => Some("i386"),
+            (1, 1, 40) => Some("arm"),
+            (1, 2, 8) => Some("mips"),
+            (1, 1, 8) => Some("mipsel"),
             _ => None,
         };
     }
@@ -4599,6 +4631,19 @@ fn object_arch(object: &[u8]) -> Option<&'static str> {
             0x0100_000c => Some("aarch64"),
             _ => None,
         };
+    }
+    // COFF object file header (Windows MSVC): little-endian Machine field at bytes 0..2.
+    if object.len() >= 20 {
+        match u16::from_le_bytes([object[0], object[1]]) {
+            0x8664 => return Some("x86_64"),
+            0xaa64 => return Some("aarch64"),
+            0x014c => return Some("i686"),
+            _ => {}
+        }
+        // XCOFF64 (AIX powerpc64): big-endian magic 0x01f7.
+        if u16::from_be_bytes([object[0], object[1]]) == 0x01f7 {
+            return Some("powerpc64");
+        }
     }
     None
 }
@@ -5425,12 +5470,54 @@ fn core_diff(args: &[String]) -> i32 {
 /// `--runtime-archive` and a linker that produces the target's objects;
 /// `run` executes only a program built for the host's own target.
 pub const SUPPORTED_TARGETS: &[&str] = &[
+    // Darwin (macOS)
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
+    // Linux (12 architectures)
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
+    "i686-unknown-linux-gnu",
+    "armv6-unknown-linux-gnueabihf",
+    "riscv64-unknown-linux-gnu",
+    "powerpc64le-unknown-linux-gnu",
     "powerpc64-unknown-linux-gnu",
+    "s390x-unknown-linux-gnu",
+    "mips-unknown-linux-gnu",
+    "mipsel-unknown-linux-gnu",
+    "mips64-unknown-linux-gnuabi64",
+    "mips64el-unknown-linux-gnuabi64",
+    "loongarch64-unknown-linux-gnu",
+    // FreeBSD
+    "x86_64-unknown-freebsd",
+    "aarch64-unknown-freebsd",
+    "i386-unknown-freebsd",
+    "armv7-unknown-freebsd-eabihf",
+    // OpenBSD
+    "x86_64-unknown-openbsd",
+    "aarch64-unknown-openbsd",
+    "i386-unknown-openbsd",
+    "armv7-unknown-openbsd-eabihf",
+    "powerpc64-unknown-openbsd",
+    "riscv64-unknown-openbsd",
+    // NetBSD
+    "x86_64-unknown-netbsd",
+    "aarch64-unknown-netbsd",
+    "i386-unknown-netbsd",
+    "armv7-unknown-netbsd-eabihf",
+    // DragonFlyBSD
+    "x86_64-unknown-dragonfly",
+    // illumos & Solaris
+    "x86_64-unknown-illumos",
+    "x86_64-pc-solaris",
+    // Windows
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "i686-pc-windows-msvc",
+    // AIX
+    "powerpc64-ibm-aix",
+    // WebAssembly
     "wasm32-unknown-unknown",
+    "wasm64-unknown-unknown",
 ];
 
 /// The components one supported triple names: architecture, operating
@@ -5442,10 +5529,58 @@ fn triple_components(triple: &str) -> Option<(&'static str, &'static str, &'stat
         "x86_64-apple-darwin" => ("x86_64", "darwin", "libSystem"),
         "x86_64-unknown-linux-gnu" => ("x86_64", "linux", "glibc"),
         "aarch64-unknown-linux-gnu" => ("aarch64", "linux", "glibc"),
+        "i686-unknown-linux-gnu" => ("i686", "linux", "glibc"),
+        "armv6-unknown-linux-gnueabihf" => ("armv6", "linux", "glibc"),
+        "riscv64-unknown-linux-gnu" => ("riscv64", "linux", "glibc"),
+        "powerpc64le-unknown-linux-gnu" => ("powerpc64le", "linux", "glibc"),
         "powerpc64-unknown-linux-gnu" => ("powerpc64", "linux", "glibc"),
+        "s390x-unknown-linux-gnu" => ("s390x", "linux", "glibc"),
+        "mips-unknown-linux-gnu" => ("mips", "linux", "glibc"),
+        "mipsel-unknown-linux-gnu" => ("mipsel", "linux", "glibc"),
+        "mips64-unknown-linux-gnuabi64" => ("mips64", "linux", "glibc"),
+        "mips64el-unknown-linux-gnuabi64" => ("mips64el", "linux", "glibc"),
+        "loongarch64-unknown-linux-gnu" => ("loongarch64", "linux", "glibc"),
+        "x86_64-unknown-freebsd" => ("x86_64", "freebsd", "libc"),
+        "aarch64-unknown-freebsd" => ("aarch64", "freebsd", "libc"),
+        "i386-unknown-freebsd" => ("i386", "freebsd", "libc"),
+        "armv7-unknown-freebsd-eabihf" => ("armv7", "freebsd", "libc"),
+        "x86_64-unknown-openbsd" => ("x86_64", "openbsd", "libc"),
+        "aarch64-unknown-openbsd" => ("aarch64", "openbsd", "libc"),
+        "i386-unknown-openbsd" => ("i386", "openbsd", "libc"),
+        "armv7-unknown-openbsd-eabihf" => ("armv7", "openbsd", "libc"),
+        "powerpc64-unknown-openbsd" => ("powerpc64", "openbsd", "libc"),
+        "riscv64-unknown-openbsd" => ("riscv64", "openbsd", "libc"),
+        "x86_64-unknown-netbsd" => ("x86_64", "netbsd", "libc"),
+        "aarch64-unknown-netbsd" => ("aarch64", "netbsd", "libc"),
+        "i386-unknown-netbsd" => ("i386", "netbsd", "libc"),
+        "armv7-unknown-netbsd-eabihf" => ("armv7", "netbsd", "libc"),
+        "x86_64-unknown-dragonfly" => ("x86_64", "dragonfly", "libc"),
+        "x86_64-unknown-illumos" => ("x86_64", "illumos", "libc"),
+        "x86_64-pc-solaris" => ("x86_64", "solaris", "libc"),
+        "x86_64-pc-windows-msvc" => ("x86_64", "windows", "msvcrt"),
+        "aarch64-pc-windows-msvc" => ("aarch64", "windows", "msvcrt"),
+        "i686-pc-windows-msvc" => ("i686", "windows", "msvcrt"),
+        "powerpc64-ibm-aix" => ("powerpc64", "aix", "libc"),
         "wasm32-unknown-unknown" => ("wasm32", "unknown", "none"),
+        "wasm64-unknown-unknown" => ("wasm64", "unknown", "none"),
         _ => return None,
     })
+}
+
+/// Word size in bits implied by a target architecture name.
+fn arch_word_size(arch: &str) -> u32 {
+    match arch {
+        "wasm32" | "i386" | "i686" | "arm" | "armv6" | "armv7" | "mips" | "mipsel" => 32,
+        _ => 64,
+    }
+}
+
+/// Byte order implied by a target architecture name.
+fn arch_endian(arch: &str) -> &'static str {
+    match arch {
+        "powerpc64" | "powerpc" | "s390x" | "aarch64_be" | "mips" | "mips64" | "sparc64" => "big",
+        _ => "little",
+    }
 }
 
 /// The profile of one supported triple. The operating system,
@@ -5469,14 +5604,19 @@ fn profile_of_triple(triple: &str) -> Result<crate::core::TargetProfile> {
         profile.name = triple.to_string();
         return Ok(profile);
     }
+    if arch == "wasm64" {
+        let mut profile = crate::core::TargetProfile::wasm64(crate::core::ArtifactProfile::CoreWasm);
+        profile.name = triple.to_string();
+        return Ok(profile);
+    }
     let mut profile = crate::core::TargetProfile::native();
     profile.name = triple.to_string();
     profile.triple = triple.to_string();
     profile.os = os.to_string();
     profile.arch = arch.to_string();
     profile.libc = libc.to_string();
-    profile.word_size = 64;
-    profile.endian = if arch == "powerpc64" { "big" } else { "little" }.into();
+    profile.word_size = arch_word_size(arch);
+    profile.endian = arch_endian(arch).into();
     Ok(profile)
 }
 

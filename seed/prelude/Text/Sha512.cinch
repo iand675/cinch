@@ -16,6 +16,7 @@ module Text.Sha512 where
   import Data.Result
   import Data.String
   import Data.Wide
+  import Prim.Wide (cpu-has-sha512, sha512-h-u128, sha512-h2-u128, sha512-su0-u128, sha512-su1-u128)
   import Text.Binary
 
   export sha512-size, sha384-size, sha512t224-size, sha512t256-size, sha512-block-size
@@ -439,8 +440,91 @@ module Text.Sha512 where
     _ -> 0
 
   -- | Compress every complete 128-byte block starting at offset without allocating per block.
+  -- Automatically dispatches between ARMv8.2 hardware SHA-512 (`ArmSha512`) and the
+  -- portable 128-bit SIMD-schedule baseline via runtime ISA multiversioning.
+  #[multiversion]
   blocks-from :: Sha512Words -> Bytes -> I64 -> Sha512Words
-  blocks-from words input offset = case words of
+  blocks-from words input offset =
+    if cpu-has-sha512 0 /= 0 then
+      blocks-from-arm words input offset
+    else
+      blocks-from-portable words input offset
+
+  -- | Extract `(hi64 a, lo64 b)` as a packed U128 (equivalent to AArch64 `ext v, a, b, #8`).
+  #[inline(always)]
+  ext64-pair :: U128 -> U128 -> U128
+  ext64-pair a b =
+    simd-u64x2-pack (wrapping-u128-to-u64 (a >> 64)) (wrapping-u128-to-u64 b)
+
+  -- | Swap the two 64-bit lanes of a U128.
+  #[inline(always)]
+  swap64-pair :: U128 -> U128
+  swap64-pair a =
+    simd-u64x2-pack (wrapping-u128-to-u64 (a >> 64)) (wrapping-u128-to-u64 a)
+
+  -- | Hardware ARMv8.2 SHA-512 (`sha512h`/`sha512h2`/`sha512su0`/`sha512su1`) entry.
+  blocks-from-arm :: Sha512Words -> Bytes -> I64 -> Sha512Words
+  blocks-from-arm words input offset = case words of
+    Words512 h0 h1 h2 h3 h4 h5 h6 h7 ->
+      blocks-loop-arm input offset (bytes-len-i64 input)
+        (simd-u64x2-pack h0 h1)
+        (simd-u64x2-pack h2 h3)
+        (simd-u64x2-pack h4 h5)
+        (simd-u64x2-pack h6 h7)
+
+  -- | Outer multi-block hardware SHA-512 loop keeping the 8 chaining words in 4 vector registers.
+  blocks-loop-arm :: Bytes -> I64 -> I64 -> U128 -> U128 -> U128 -> U128 -> Sha512Words
+  blocks-loop-arm input offset len hab hcd hef hgh = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
+    if 0 <= offset && 128 <= len && offset <= len - 128 then
+      let
+        g0 = load-pair input offset
+        g1 = load-pair input (offset + 16)
+        g2 = load-pair input (offset + 32)
+        g3 = load-pair input (offset + 48)
+        g4 = load-pair input (offset + 64)
+        g5 = load-pair input (offset + 80)
+        g6 = load-pair input (offset + 96)
+        g7 = load-pair input (offset + 112)
+      in sha512-rounds-arm input (offset + 128) len 0
+        hab hcd hef hgh
+        hab hcd hef hgh
+        g0 g1 g2 g3 g4 g5 g6 g7
+    else
+      Words512
+        (wrapping-u128-to-u64 hab) (wrapping-u128-to-u64 (hab >> 64))
+        (wrapping-u128-to-u64 hcd) (wrapping-u128-to-u64 (hcd >> 64))
+        (wrapping-u128-to-u64 hef) (wrapping-u128-to-u64 (hef >> 64))
+        (wrapping-u128-to-u64 hgh) (wrapping-u128-to-u64 (hgh >> 64))
+
+  -- | Inner two-round hardware SHA-512 compression loop using `sha512h`/`sha512h2`/`sha512su0`/`sha512su1`.
+  sha512-rounds-arm :: Bytes -> I64 -> I64 -> U32 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Sha512Words
+  sha512-rounds-arm input next-off len r hab hcd hef hgh ab cd ef gh g0 g1 g2 g3 g4 g5 g6 g7 = with (add = WrappingAddU32) in
+    if r >= 80 then
+      blocks-loop-arm input next-off len
+        (simd-u64x2-add hab ab)
+        (simd-u64x2-add hcd cd)
+        (simd-u64x2-add hef ef)
+        (simd-u64x2-add hgh gh)
+    else
+      let
+        kpair = simd-u64x2-pack (sha512-k (r + 1)) (sha512-k r)
+        wk = simd-u64x2-add (swap64-pair g0) kpair
+        sum = simd-u64x2-add gh wk
+        fg = ext64-pair ef gh
+        de = ext64-pair cd ef
+        t1 = sha512-h-u128 sum fg de
+        cb = swap64-pair (ext64-pair ab cd)
+        ab1 = sha512-h2-u128 t1 cb ab
+        ef1 = simd-u64x2-add cd t1
+        g8 = if r < 64 then sha512-su1-u128 (sha512-su0-u128 g0 g1) g7 (ext64-pair g4 g5) else g0
+      in sha512-rounds-arm input next-off len (r + 2)
+        hab hcd hef hgh
+        ab1 ab ef1 ef
+        g1 g2 g3 g4 g5 g6 g7 g8
+
+  -- | Portable 128-bit SIMD-schedule SHA-512 baseline entry.
+  blocks-from-portable :: Sha512Words -> Bytes -> I64 -> Sha512Words
+  blocks-from-portable words input offset = case words of
     Words512 h0 h1 h2 h3 h4 h5 h6 h7 ->
       blocks-loop input offset (bytes-len-i64 input) h0 h1 h2 h3 h4 h5 h6 h7
 

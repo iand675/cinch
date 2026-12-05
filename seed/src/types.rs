@@ -4591,13 +4591,20 @@ impl Spell for Ty {
             // A result refinement naming arguments by position prints
             // with those arguments named (`(a0 :: I64) -> refined (r ==
             // a0) Nat`), the form it was written in.
-            Ty::Fun(..) if mentions_positional_result(self) => write!(f, "{}", s.of(&name_positional(self, 0))),
-            Ty::Fun(a, m, e, b) => match (m, e.is_pure()) {
-                (Mult::Many, true) => write!(f, "({} -> {})", s.of(a), s.of(b)),
-                (Mult::Many, false) => write!(f, "({} ->{e} {})", s.of(a), s.of(b)),
-                (_, true) => write!(f, "({} {m} -> {})", s.of(a), s.of(b)),
-                (_, false) => write!(f, "({} {m} ->{e} {})", s.of(a), s.of(b)),
-            },
+            Ty::Fun(a, m, e, b) => {
+                if mentions_positional_result(self, 0) {
+                    let named = name_positional(self, 0);
+                    if &named != self {
+                        return write!(f, "{}", s.of(&named));
+                    }
+                }
+                match (m, e.is_pure()) {
+                    (Mult::Many, true) => write!(f, "({} -> {})", s.of(a), s.of(b)),
+                    (Mult::Many, false) => write!(f, "({} ->{e} {})", s.of(a), s.of(b)),
+                    (_, true) => write!(f, "({} {m} -> {})", s.of(a), s.of(b)),
+                    (_, false) => write!(f, "({} {m} ->{e} {})", s.of(a), s.of(b)),
+                }
+            }
             Ty::Thunk { eff, inner } => write!(f, "Thunk {eff} {}", s.of(inner)),
             Ty::Later { clock: None, inner } => write!(f, "Later {}", s.of(inner)),
             Ty::Later { clock: Some(k), inner } => write!(f, "Later {k} {}", s.of(inner)),
@@ -4840,15 +4847,19 @@ impl Ty {
 }
 
 /// Whether an arrow chain's final result mentions a positional argument
-/// name (`$a{i}`).
-fn mentions_positional_result(t: &Ty) -> bool {
+/// name (`$a{i}`) whose index `i` falls within the `depth` arrows traversed.
+fn mentions_positional_result(t: &Ty, depth: usize) -> bool {
     match t {
-        Ty::Fun(_, _, _, c) | Ty::Pi { cod: c, .. } => mentions_positional_result(c),
+        Ty::Fun(_, _, _, c) | Ty::Pi { cod: c, .. } => mentions_positional_result(c, depth + 1),
         Ty::Adt(n, args) if n == "refined" => match args.as_slice() {
             [Ty::Prp(p), _] => {
                 let mut fv = Vec::new();
                 p.free_vars(&mut fv);
-                fv.iter().any(|v| is_positional_arg(v))
+                fv.iter().any(|v| {
+                    v.strip_prefix("$a")
+                        .and_then(|rest| rest.parse::<usize>().ok())
+                        .is_some_and(|idx| idx < depth)
+                })
             }
             _ => false,
         },
@@ -8752,5 +8763,23 @@ mod fourier_motzkin_tests {
         );
         let cert = last.expect("medium redundant system should prove");
         assert!(check_lin_cert(&facts, std::slice::from_ref(&goal), &cert, &sorts));
+    }
+
+    #[test]
+    fn spell_fun_with_unbound_positional_arg_terminates() {
+        let pred = PTerm::Cmp(
+            IdxCmp::Lt,
+            Box::new(ITerm::Var("$it".into())),
+            Box::new(ITerm::Var("$a1".into())),
+        );
+        let refined = Ty::Adt("refined".into(), vec![Ty::Prp(Box::new(pred)), Ty::Nat]);
+        let one_arrow = Ty::fun(Ty::Nat, refined.clone());
+        let formatted_one = format!("{one_arrow}");
+        assert!(formatted_one.contains("$a1"));
+
+        let two_arrows = Ty::fun(Ty::Nat, refined);
+        let two_arrows = Ty::fun(Ty::Nat, two_arrows);
+        let formatted_two = format!("{two_arrows}");
+        assert!(formatted_two.contains("a1 :: Nat"));
     }
 }

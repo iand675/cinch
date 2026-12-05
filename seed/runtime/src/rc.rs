@@ -292,7 +292,8 @@ pub unsafe extern "C" fn cinch_drop(word: i64) {
     let raw = untag_block(word);
     let p = raw as usize as *mut u8;
     let h = unsafe { block::read_header(p) };
-    if crate::heap::rc_debug() {
+    let debug = crate::heap::rc_debug();
+    if debug {
         check(raw, h);
     }
     match block::rc(h) {
@@ -301,13 +302,13 @@ pub unsafe extern "C" fn cinch_drop(word: i64) {
         // and never freed: the activation's frame owns its memory.
         block::RC_IMMORTAL | block::RC_FRAME_RELEASED => {}
         block::RC_FRAME => unsafe { cinch_frame_release(raw) },
-        block::RC_FRESH => unsafe { release(p, h) },
+        block::RC_FRESH => unsafe { release(p, h, debug) },
         n if n > 1 => {
             let next = h.wrapping_sub(1);
             debug_assert_eq!(next, block::header(n - 1, block::kind(h), block::layout(h)));
             unsafe { block::write_header(p, next) };
         }
-        _ => unsafe { drop_atomic(p) },
+        _ => unsafe { drop_atomic(p, debug) },
     }
 }
 
@@ -333,17 +334,18 @@ pub unsafe extern "C" fn cinch_drop_slow(word: i64) {
     let raw = untag_block(word);
     let p = raw as usize as *mut u8;
     let h = unsafe { block::read_header(p) };
-    if crate::heap::rc_debug() {
+    let debug = crate::heap::rc_debug();
+    if debug {
         check(raw, h);
     }
     match block::rc(h) {
         // A frame block under `CINCH_RC_DEBUG=1` is a compiler bug: the
         // debug paths call `cinch_drop`, which releases a frame payload
         // without a count, so this path should never see one.
-        block::RC_FRAME | block::RC_FRAME_RELEASED if crate::heap::rc_debug() => corrupt(),
+        block::RC_FRAME | block::RC_FRAME_RELEASED if debug => corrupt(),
         block::RC_FRAME => unsafe { cinch_frame_release(raw) },
         block::RC_FRAME_RELEASED => {}
-        block::RC_FRESH => unsafe { release(p, h) },
+        block::RC_FRESH => unsafe { release(p, h, debug) },
         _ => corrupt(),
     }
 }
@@ -399,7 +401,8 @@ pub unsafe extern "C" fn cinch_frame_release(word: i64) {
         // The marker: the payload's children have been dropped already.
         return;
     }
-    if crate::heap::rc_debug() {
+    let debug = crate::heap::rc_debug();
+    if debug {
         check(raw, h);
         // A frame release of a heap block is a compiler bug: the block's
         // count is live and `cinch_drop` owns its release.
@@ -419,7 +422,7 @@ pub unsafe extern "C" fn cinch_frame_release(word: i64) {
         block::header(block::RC_FRAME_RELEASED, block::kind(h), block::layout(h))
     );
     unsafe { block::write_header(p, released) };
-    unsafe { release_children(p, h, crate::heap::rc_debug()) };
+    unsafe { release_children(p, h, debug) };
 }
 
 /// Drop every counted child of the block at `p` whose header is `h`, and
@@ -483,14 +486,15 @@ pub unsafe extern "C" fn cinch_dup_mt(word: i64) {
 pub unsafe extern "C" fn cinch_drop_mt(word: i64) {
     let raw = untag_block(word);
     let p = raw as usize as *mut u8;
-    if crate::heap::rc_debug() {
+    let debug = crate::heap::rc_debug();
+    if debug {
         let h = unsafe { block::read_header(p) };
         check(raw, h);
         if block::rc(h) >= 0 {
             corrupt();
         }
     }
-    unsafe { drop_atomic(p) }
+    unsafe { drop_atomic(p, debug) }
 }
 
 thread_local! {
@@ -540,9 +544,9 @@ unsafe fn dup_atomic(p: *mut u8) {
 /// `p` is a live block with a negative count; the caller owns one of its
 /// references and does not use it again.
 #[inline]
-unsafe fn drop_atomic(p: *mut u8) {
+unsafe fn drop_atomic(p: *mut u8, debug: bool) {
     if let Some(h) = unsafe { take_atomic(p) } {
-        unsafe { release(p, h) }
+        unsafe { release(p, h, debug) }
     }
 }
 
@@ -833,7 +837,7 @@ pub(crate) unsafe fn take_field(word: i64, slot: usize) -> i64 {
         // reference up, and 0 is a word the release skips.
         unsafe {
             at.write(0);
-            release(p, h);
+            release(p, h, crate::heap::rc_debug());
         }
     } else {
         if unsafe { field_counted(word, slot) } {
@@ -855,8 +859,7 @@ pub(crate) unsafe fn take_field(word: i64, slot: usize) -> i64 {
 /// `root` is a live mortal block whose header is `h` and whose last
 /// reference the caller holds.
 #[inline]
-unsafe fn release(root: *mut u8, h: u64) {
-    let debug = crate::heap::rc_debug();
+unsafe fn release(root: *mut u8, h: u64, debug: bool) {
     let local = crate::small::local();
     if unsafe { is_leaf_block(root, h) } {
         unsafe { dispose(root, h, debug, local) };
@@ -891,71 +894,152 @@ unsafe fn release_graph(
     let mut parent: *mut u8 = std::ptr::null_mut();
     // The slots of `cur` still to visit, or `None` on a fresh visit.
     let mut resume: Option<usize> = None;
-    loop {
-        let scan = unsafe { Scan::of(cur, h) };
-        let mut next = resume.take().unwrap_or_else(|| scan.words());
+    'outer: loop {
         let mut child: Option<(*mut u8, u64)> = None;
-        while let Some((at, code)) = scan.counted_below(next) {
-            next = at;
-            let slot = unsafe { cur.cast::<i64>().add(at) };
-            let w = unsafe { slot.read() };
-            if !is_block_word(w) {
-                // An `Obj` slot never holds an immediate.
-                if debug && code == SCAN_OBJ && w & 1 != 0 {
-                    corrupt();
+        if let Some(mut mask) = unsafe { block::inline_tobj_mask(cur, h) } {
+            // Fast path for inline shaped blocks (`CTOR`, `CLOSURE`, `DICT`
+            // with `!shape_escaped`): walk the 1-bit counted-slot mask directly
+            // without SWAR `counted_codes` expansion, and test `mask == 0` for
+            // tail-free descent.
+            if let Some(limit) = resume.take() {
+                if limit < 64 {
+                    mask &= (1u64 << limit) - 1;
                 }
-                continue;
             }
-            if debug && code == SCAN_OBJ && w & PTR_TAG_MASK != 0 {
-                // An `Obj` slot never holds a pointer-tagged `TObj`.
-                corrupt();
-            }
-            let c_raw = untag_block(w);
-            let c = c_raw as usize as *mut u8;
-            let ch = unsafe { block::read_header(c) };
-            if debug {
-                check(c_raw, ch);
-            }
-            let dying = match block::rc(ch) {
-                block::RC_IMMORTAL => None,
-                // A frame block is never freed by a release: its activation
-                // owns the memory, and `cinch_frame_release` owns its
-                // payload. The walk leaves both markers alone rather than
-                // decrementing one, which is not a count.
-                block::RC_FRAME | block::RC_FRAME_RELEASED => None,
-                block::RC_FRESH => Some(ch),
-                n if n > 1 => {
-                    let dec = ch.wrapping_sub(1);
-                    debug_assert_eq!(dec, block::header(n - 1, block::kind(ch), block::layout(ch)));
-                    unsafe { block::write_header(c, dec) };
-                    None
-                }
-                // Shared with other threads: whichever drop takes the last
-                // reference frees it, here or there.
-                _ => unsafe { take_atomic(c) },
-            };
-            if let Some(ch) = dying {
-                if unsafe { is_leaf_block(c, ch) } {
-                    // Leaf child: dispose directly without parking `cur`.
-                    unsafe { dispose(c, ch, debug, local) };
+            while mask != 0 {
+                let at = 63 - mask.leading_zeros() as usize;
+                mask ^= 1u64 << at;
+                let slot = unsafe { cur.cast::<i64>().add(at) };
+                let w = unsafe { slot.read() };
+                if !is_block_word(w) {
                     continue;
                 }
-                if !live_kind(block::kind(ch)) {
+                let c_raw = untag_block(w);
+                let c = c_raw as usize as *mut u8;
+                let ch = unsafe { block::read_header(c) };
+                if debug {
+                    check(c_raw, ch);
+                }
+                let dying = match block::rc(ch) {
+                    block::RC_IMMORTAL | block::RC_FRAME | block::RC_FRAME_RELEASED => None,
+                    block::RC_FRESH => Some(ch),
+                    n if n > 1 => {
+                        let dec = ch.wrapping_sub(1);
+                        debug_assert_eq!(
+                            dec,
+                            block::header(n - 1, block::kind(ch), block::layout(ch))
+                        );
+                        unsafe { block::write_header(c, dec) };
+                        None
+                    }
+                    _ => unsafe { take_atomic(c) },
+                };
+                if let Some(ch) = dying {
+                    if unsafe { is_leaf_block(c, ch) } {
+                        unsafe { dispose(c, ch, debug, local) };
+                        continue;
+                    }
+                    if !live_kind(block::kind(ch)) {
+                        corrupt();
+                    }
+                    if !debug && !recording_disposal_order() && mask == 0 {
+                        unsafe { dispose(cur, h, debug, local) };
+                        cur = c;
+                        h = ch;
+                        continue 'outer;
+                    }
+                    let parked = with_rc(h, at as i64);
+                    debug_assert_eq!(
+                        parked,
+                        block::header(at as i64, block::kind(h), block::layout(h))
+                    );
+                    unsafe {
+                        block::write_header(cur, parked);
+                        slot.write(parent as usize as i64);
+                    }
+                    child = Some((c, ch));
+                    break;
+                }
+            }
+        } else {
+            let scan = unsafe { Scan::of(cur, h) };
+            let mut next = resume.take().unwrap_or_else(|| scan.words());
+            while let Some((at, code)) = scan.counted_below(next) {
+                next = at;
+                let slot = unsafe { cur.cast::<i64>().add(at) };
+                let w = unsafe { slot.read() };
+                if !is_block_word(w) {
+                    // An `Obj` slot never holds an immediate.
+                    if debug && code == SCAN_OBJ && w & 1 != 0 {
+                        corrupt();
+                    }
+                    continue;
+                }
+                if debug && code == SCAN_OBJ && w & PTR_TAG_MASK != 0 {
+                    // An `Obj` slot never holds a pointer-tagged `TObj`.
                     corrupt();
                 }
-                // `c` dies and may have children: park `cur` (its cursor in
-                // its count field, its parent in the vacated slot) and descend.
-                let parked = with_rc(h, at as i64);
-                debug_assert_eq!(
-                    parked,
-                    block::header(at as i64, block::kind(h), block::layout(h))
-                );
-                unsafe {
-                    block::write_header(cur, parked);
-                    slot.write(parent as usize as i64);
+                let c_raw = untag_block(w);
+                let c = c_raw as usize as *mut u8;
+                let ch = unsafe { block::read_header(c) };
+                if debug {
+                    check(c_raw, ch);
                 }
-                child = Some((c, ch));
-                break;
+                let dying = match block::rc(ch) {
+                    block::RC_IMMORTAL => None,
+                    // A frame block is never freed by a release: its activation
+                    // owns the memory, and `cinch_frame_release` owns its
+                    // payload. The walk leaves both markers alone rather than
+                    // decrementing one, which is not a count.
+                    block::RC_FRAME | block::RC_FRAME_RELEASED => None,
+                    block::RC_FRESH => Some(ch),
+                    n if n > 1 => {
+                        let dec = ch.wrapping_sub(1);
+                        debug_assert_eq!(
+                            dec,
+                            block::header(n - 1, block::kind(ch), block::layout(ch))
+                        );
+                        unsafe { block::write_header(c, dec) };
+                        None
+                    }
+                    // Shared with other threads: whichever drop takes the last
+                    // reference frees it, here or there.
+                    _ => unsafe { take_atomic(c) },
+                };
+                if let Some(ch) = dying {
+                    if unsafe { is_leaf_block(c, ch) } {
+                        // Leaf child: dispose directly without parking `cur`.
+                        unsafe { dispose(c, ch, debug, local) };
+                        continue;
+                    }
+                    if !live_kind(block::kind(ch)) {
+                        corrupt();
+                    }
+                    // Tail-free: when `cur` has no remaining counted fields below
+                    // `at`, dispose `cur` immediately and descend into `c` without
+                    // parking `cur` or writing `parent` (single forward pass on
+                    // lists and right-leaning spines). Disabled under `RC_DEBUG`
+                    // and when test-only disposal-order logging (`freed_by`) is active.
+                    if !debug && !recording_disposal_order() && scan.counted_below(at).is_none() {
+                        unsafe { dispose(cur, h, debug, local) };
+                        cur = c;
+                        h = ch;
+                        continue 'outer;
+                    }
+                    // `c` dies and may have children: park `cur` (its cursor in
+                    // its count field, its parent in the vacated slot) and descend.
+                    let parked = with_rc(h, at as i64);
+                    debug_assert_eq!(
+                        parked,
+                        block::header(at as i64, block::kind(h), block::layout(h))
+                    );
+                    unsafe {
+                        block::write_header(cur, parked);
+                        slot.write(parent as usize as i64);
+                    }
+                    child = Some((c, ch));
+                    break;
+                }
             }
         }
         if let Some((c, ch)) = child {
@@ -1013,6 +1097,18 @@ thread_local! {
     /// The blocks this thread's releases freed, in order, while a test
     /// records them.
     static FREE_LOG: std::cell::RefCell<Option<Vec<usize>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+#[inline(always)]
+fn recording_disposal_order() -> bool {
+    FREE_LOG.with(|cell| cell.borrow().is_some())
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+const fn recording_disposal_order() -> bool {
+    false
 }
 
 /// The leak check at program exit: under `CINCH_LEAK_CHECK=1`, write

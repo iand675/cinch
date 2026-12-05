@@ -372,7 +372,10 @@ pub extern "C" fn cinch_startup_pool_configure(bytes: i64) {
 #[inline]
 pub(crate) fn activate_startup_pool() {
     if STARTUP_CONFIGURED.load(Acquire) != 0 && !STARTUP_POOL.load(Acquire).is_null() {
-        STARTUP_ACTIVE.store(true, Release);
+        if !STARTUP_ACTIVE.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            crate::heap::inc_slow_alloc_hooks();
+            crate::heap::mark_slow_free_hooks();
+        }
     }
 }
 
@@ -380,8 +383,8 @@ pub(crate) fn activate_startup_pool() {
 /// (`std::thread::join`, leak reporting, `atexit`) can finish cleanly.
 #[inline]
 pub(crate) fn deactivate_startup_pool() {
-    if STARTUP_ACTIVE.load(Acquire) {
-        STARTUP_ACTIVE.store(false, Release);
+    if STARTUP_ACTIVE.swap(false, std::sync::atomic::Ordering::AcqRel) {
+        crate::heap::dec_slow_alloc_hooks();
     }
 }
 
@@ -486,6 +489,7 @@ pub(crate) fn register_scoped(pool: *mut FixedPool) -> Option<usize> {
             .is_ok()
         {
             SCOPED_POOLS_ACTIVE.fetch_add(1, Release);
+            crate::heap::mark_slow_free_hooks();
             return Some(i);
         }
     }

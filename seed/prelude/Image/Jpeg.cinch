@@ -2587,12 +2587,13 @@ module Image.Jpeg where
   -- | Quantize one signed 32-bit coefficient by a positive 16-bit divisor, rounding halves away from zero.
   quant-one :: I32 -> U32 -> U16
   quant-one a d =
-    if d /= 0 then
-      let neg = lt-i32 a 0 in
-      let mag = wrapping-i32-to-u32 (if neg then wrapping-sub-i32 0 a else a) in
-      let q = div-u32 (wrapping-add-u32 mag (wrapping-shr-u32 d 1)) d in
-      wrapping-u32-to-u16 (if neg then wrapping-sub-u32 0 q else q)
-    else 0
+    case decide (d /= 0) of
+      Yes _ ->
+        let neg = lt-i32 a 0 in
+        let mag = wrapping-i32-to-u32 (if neg then wrapping-sub-i32 0 a else a) in
+        let q = div-u32 (wrapping-add-u32 mag (wrapping-shr-u32 d 1)) d in
+        wrapping-u32-to-u16 (if neg then wrapping-sub-u32 0 q else q)
+      No _ -> 0
 
   -- | Quantize four 32-bit column-pass outputs against four packed 16-bit divisors and pack into U64.
   quant-four :: U128 -> U64 -> U64

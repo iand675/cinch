@@ -152,12 +152,63 @@ where
             let configuration = bootstrap::read_json(Path::new(objects));
             let metadata = configuration.get_str("metadata")
                 .ok_or("selected objects configuration is missing metadata")?;
+            let mut mutate_args = args.clone();
+            let mut bundled_temp: Option<PathBuf> = None;
+            if let Some(last) = mutate_args.last().cloned() {
+                let target = PathBuf::from(&last);
+                if target.extension().and_then(|e| e.to_str()) == Some("cinch") {
+                    if let (Some(dir), Ok(main_text)) = (target.parent(), fs::read_to_string(&target)) {
+                        let mut siblings: Vec<PathBuf> = fs::read_dir(dir)
+                            .ok()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|e| e.ok().map(|e| e.path()))
+                            .filter(|p| {
+                                if p.extension().and_then(|e| e.to_str()) != Some("cinch")
+                                    || p.file_name() == target.file_name()
+                                {
+                                    return false;
+                                }
+                                let stem = match p.file_stem().and_then(|s| s.to_str()) {
+                                    Some(s) if !s.starts_with(".cinch_mutate_bundle_") => s,
+                                    _ => return false,
+                                };
+                                main_text.contains(&format!("import {stem}"))
+                            })
+                            .collect();
+                        siblings.sort();
+                        if !siblings.is_empty() {
+                            let mut combined = String::new();
+                            for sib in &siblings {
+                                if let Ok(text) = fs::read_to_string(sib) {
+                                    combined.push_str(&text);
+                                    if !combined.ends_with('\n') {
+                                        combined.push('\n');
+                                    }
+                                }
+                            }
+                            combined.push_str(&main_text);
+                            let bundle_path = dir.join(format!(".cinch_mutate_bundle_{}.cinch", std::process::id()));
+                            if fs::write(&bundle_path, &combined).is_ok() {
+                                if let Some(slot) = mutate_args.last_mut() {
+                                    *slot = bundle_path.to_string_lossy().into_owned();
+                                }
+                                bundled_temp = Some(bundle_path);
+                            }
+                        }
+                    }
+                }
+            }
             let mut command = vec![compiler.to_string(), "--interfaces".into(), metadata.into(),
                 "--objects".into(), objects.into()];
             command.extend(profile);
-            command.extend(args.iter().cloned());
+            command.extend(mutate_args);
             command.extend(["--runtime".into(), runtime.into()]);
-            return run_fn(&command, &env_map);
+            let result = run_fn(&command, &env_map);
+            if let Some(temp) = bundled_temp {
+                let _ = fs::remove_file(temp);
+            }
+            return result;
         }
         if matches!(mode, "--emit-ir-with-interfaces" | "--check" | "--check-types") {
             let mut cmd = vec![compiler.to_string()];
@@ -431,8 +482,26 @@ pub fn test_target_inputs(
     stage_receipt: Option<&Path>,
 ) -> Result<i32, String> {
     let supported = [
-        "aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu",
-        "aarch64-unknown-linux-gnu", "powerpc64-unknown-linux-gnu", "wasm32-unknown-unknown",
+        "aarch64-apple-darwin", "x86_64-apple-darwin",
+        "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
+        "i686-unknown-linux-gnu", "armv6-unknown-linux-gnueabihf",
+        "riscv64-unknown-linux-gnu", "powerpc64le-unknown-linux-gnu",
+        "powerpc64-unknown-linux-gnu", "s390x-unknown-linux-gnu",
+        "mips-unknown-linux-gnu", "mipsel-unknown-linux-gnu",
+        "mips64-unknown-linux-gnuabi64", "mips64el-unknown-linux-gnuabi64",
+        "loongarch64-unknown-linux-gnu",
+        "x86_64-unknown-freebsd", "aarch64-unknown-freebsd",
+        "i386-unknown-freebsd", "armv7-unknown-freebsd-eabihf",
+        "x86_64-unknown-openbsd", "aarch64-unknown-openbsd",
+        "i386-unknown-openbsd", "armv7-unknown-openbsd-eabihf",
+        "powerpc64-unknown-openbsd", "riscv64-unknown-openbsd",
+        "x86_64-unknown-netbsd", "aarch64-unknown-netbsd",
+        "i386-unknown-netbsd", "armv7-unknown-netbsd-eabihf",
+        "x86_64-unknown-dragonfly",
+        "x86_64-unknown-illumos", "x86_64-pc-solaris",
+        "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "i686-pc-windows-msvc",
+        "powerpc64-ibm-aix",
+        "wasm32-unknown-unknown", "wasm64-unknown-unknown",
     ];
     let configuration = checked_json(objects)?;
     let triple = if triple_arg == "native" {
@@ -456,11 +525,13 @@ pub fn test_target_inputs(
     let roots = native.join("roots.json");
     let current = identity.get_str("kind") == Some("current-base-artifact");
     let entry = if current { bootstrap_objects::ARTIFACT_ENTRY } else { bootstrap_objects::ENTRY };
-    let package = if current {
-        checked_json(&native.join("base/cinch-base.cinchpkg"))?
+    let (package, producer_base) = if current {
+        let base_dir = native.join("base");
+        (checked_json(&base_dir.join("cinch-base.cinchpkg"))?, base_dir)
     } else {
         let snapshot = bootstrap_objects::source_snapshot(ctx, identity.get("producer").ok_or("missing producer lock")?)?;
-        checked_json(&bootstrap::seed_source_root(&snapshot).join("prelude/cinch-base.cinchpkg"))?
+        let prelude_dir = bootstrap::seed_source_root(&snapshot).join("prelude");
+        (checked_json(&prelude_dir.join("cinch-base.cinchpkg"))?, prelude_dir)
     };
     let clang_name = env::var("CINCH_CLANG").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "clang".into());
     let clang = sys::which(&clang_name).ok_or("missing clang for the requested target")?;
@@ -504,7 +575,10 @@ pub fn test_target_inputs(
         if !reclaim { command.push("--no-reclaim".into()); }
         command.extend(["--object-roots".into(), roots.to_string_lossy().into_owned(),
             "-o".into(), output.join("library.o").to_string_lossy().into_owned()]);
-        let environment = BTreeMap::from([("CINCH_CLANG".into(), clang.to_string_lossy().into_owned())]);
+        let environment = BTreeMap::from([
+            ("CINCH_CLANG".into(), clang.to_string_lossy().into_owned()),
+            ("CINCH_BASE".into(), producer_base.to_string_lossy().into_owned()),
+        ]);
         let code = ctx.run_cmd(&command, &project, &output.join("build.log"), false, Some(&environment))?;
         if code != 0 { return Err(format!("building {triple} base library failed (exit {code}): {}", output.join("build.log").display())); }
         validate_target_library(&output, &package, &provider, triple, reclaim, entry)?;

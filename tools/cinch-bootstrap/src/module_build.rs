@@ -307,6 +307,8 @@ impl Base {
             let (code, log, _) = capture_measured(
                 &[
                     clang.into(),
+                    "-target".into(),
+                    target.clone(),
                     "-Wno-override-module".into(),
                     "-c".into(),
                     path_str(&ll),
@@ -324,6 +326,62 @@ impl Base {
             runtime: p.runtime.clone(),
             object: p.object.clone(),
             target,
+            manifest,
+            rows,
+            identity,
+            stub_sha: io(sha256::file_hash(&stub))?,
+            stub_fnv: fnv_decimal(&io(fs::read(&stub))?),
+            stub,
+        })
+    }
+
+    pub fn from_files(
+        target: &str,
+        interface_package: &Path,
+        object: &Path,
+        runtime: &Path,
+        out: &Path,
+        clang: &str,
+    ) -> Result<Self, String> {
+        io(fs::create_dir_all(out))?;
+        let bytes = io(fs::read(interface_package))?;
+        let mut package = PackedInterfaces::parse(&bytes)?;
+        let manifest = package.full_metadata()?;
+        let rows = package
+            .documents()?
+            .into_iter()
+            .map(|r| (r.0.clone(), r))
+            .collect();
+        let object_sha = io(sha256::file_hash(object))?;
+        let meta_sha = io(sha256::file_hash(interface_package))?;
+        let identity = hash(&array([s(&object_sha), s(&meta_sha), s(target)]));
+        let target_tag = &sha256::digest(target.as_bytes())[..12];
+        let stub = out.join(format!("provider-stub-{target_tag}.o"));
+        if !stub.is_file() {
+            let ll = out.join(format!("provider-stub-{target_tag}.ll"));
+            io(fs::write(&ll, format!("target triple = \"{target}\"\n")))?;
+            let (code, log, _) = capture_measured(
+                &[
+                    clang.into(),
+                    "-target".into(),
+                    target.into(),
+                    "-Wno-override-module".into(),
+                    "-c".into(),
+                    path_str(&ll),
+                    "-o".into(),
+                    path_str(&stub),
+                ],
+                out,
+                None,
+            )?;
+            if code != 0 {
+                return Err(format!("provider stub: {log}"));
+            }
+        }
+        Ok(Self {
+            runtime: runtime.to_path_buf(),
+            object: object.to_path_buf(),
+            target: target.to_owned(),
             manifest,
             rows,
             identity,
@@ -467,6 +525,9 @@ struct Config {
     shared_module_cache: Option<PathBuf>,
     compare_modules: Option<BTreeMap<String, (String, String)>>,
     compare_main_ir: Option<String>,
+    target_triple: Option<String>,
+    skip_link: bool,
+    link_flags: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -527,7 +588,7 @@ fn frontend_key(
     roots: &[Json],
     built: &BTreeMap<String, Arc<Built>>,
 ) -> Json {
-    array([
+    let mut items = vec![
         n(MODULE_CACHE_SCHEMA),
         s(&config.compiler_id),
         s(&config.base.identity),
@@ -540,7 +601,11 @@ fn frontend_key(
                 s(hash(&built[dep].delta)),
             ])
         })),
-    ])
+    ];
+    if let Some(ref triple) = config.target_triple {
+        items.push(s(triple));
+    }
+    array(items)
 }
 
 fn objects_subdir_name(backend_key: Option<&str>) -> String {
@@ -879,6 +944,9 @@ fn build_one(
     ))?;
     let previous = provider(config, &directory, &config.graph.closure[module], built)?;
     let mut argv = vec![path_str(&config.compiler), "--emit-object".into()];
+    if let Some(ref triple) = config.target_triple {
+        argv.extend(["--target".into(), triple.clone()]);
+    }
     if !roots.is_empty() {
         let requests = directory.join("roots.json");
         write_json_atomic(
@@ -1006,6 +1074,9 @@ pub struct PassOptions {
     pub extra_roots: Vec<PathBuf>,
     pub compare_modules: Option<BTreeMap<String, (String, String)>>,
     pub compare_main_ir: Option<String>,
+    pub target_triple: Option<String>,
+    pub skip_link: bool,
+    pub link_flags: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1263,6 +1334,9 @@ impl Builder {
             self.pool.submit(move || {
                 let result = (|| {
                     let mut flags = vec![format!("-O{}", config.opt), "-Wno-override-module".into()];
+                    if sys::host_system() == "Linux" {
+                        flags.extend(["-ffunction-sections".into(), "-fdata-sections".into()]);
+                    }
                     flags.extend(config.clang_flags.iter().cloned());
                     let entry = if cacheable && ObjectCache::admits(&flags) {
                         Some(cache.key(&shard, &flags)?)
@@ -1575,7 +1649,7 @@ impl Builder {
             let link_objects_path = c.out.join("link-objects.json");
             if cacheable
                 && fs::read_to_string(&link_stamp).ok().as_deref() == Some(&link_key)
-                && output.is_file()
+                && (c.skip_link || output.is_file())
                 && main_ll.is_file()
                 && main_o.is_file()
                 && link_objects_path.is_file()
@@ -1604,16 +1678,21 @@ impl Builder {
                 } else {
                     "--emit-ir-only"
                 };
-                let argv = vec![
+                let mut argv = vec![
                     path_str(&c.compiler),
                     mode.into(),
+                ];
+                if let Some(ref triple) = c.target_triple {
+                    argv.extend(["--target".into(), triple.clone()]);
+                }
+                argv.extend([
                     "--interfaces".into(),
                     path_str(&directory.join("provider.cpk")),
                     "--objects".into(),
                     path_str(&directory.join("objects.json")),
                     "Main.cinch".into(),
                     "main.ll".into(),
-                ];
+                ]);
                 let (code, log, f_usage) = capture_measured(&argv, &directory, Some(&c.env))?;
                 merge_usage(&mut self.frontend_usage, &f_usage);
                 if code != 0 {
@@ -1658,6 +1737,9 @@ impl Builder {
                 format!("-O{}", c.opt),
                 "-Wno-override-module".into(),
             ];
+            if sys::host_system() == "Linux" {
+                compile_main.extend(["-ffunction-sections".into(), "-fdata-sections".into()]);
+            }
             compile_main.extend(c.clang_flags.iter().cloned());
             compile_main.extend(["-c".into(), "main.ll".into(), "-o".into(), "main.o".into()]);
             let (cc_code, cc_log, cc_usage) = capture_measured(&compile_main, &directory, None)?;
@@ -1671,30 +1753,6 @@ impl Builder {
             for name in &modules {
                 link_objs.extend(self.built[name].objects.iter().cloned());
             }
-            let mut argv = vec![
-                c.clang.clone(),
-                format!("-O{}", c.opt),
-                "-Wno-override-module".into(),
-            ];
-            argv.extend(c.clang_flags.iter().cloned());
-            for obj in &link_objs {
-                argv.push(path_str(obj));
-            }
-            argv.extend([
-                path_str(&c.base.object),
-                path_str(&c.base.runtime),
-                "-o".into(),
-                path_str(output),
-            ]);
-            if sys::host_system() == "Linux" {
-                argv.extend(["-ldl".into(), "-lpthread".into(), "-lm".into()]);
-            }
-            let (code, log, l_usage) = capture_measured(&argv, &directory, None)?;
-            merge_usage(&mut self.link_usage, &l_usage);
-            self.pgo_mismatch_warnings += count_pgo_mismatch_warnings(&log);
-            if code != 0 {
-                return Err(format!("the link failed:\n{}", tail(&log, 3000)));
-            }
             let rel_objs: Vec<Json> = link_objs
                 .iter()
                 .map(|p| {
@@ -1704,13 +1762,60 @@ impl Builder {
                 .collect();
             write_json_atomic(
                 &link_objects_path,
-                &json::obj([("schema", n(1)), ("objects", Json::Array(rel_objs))]),
+                &json::obj([
+                    ("schema", n(1)),
+                    ("target", s(&c.base.target)),
+                    ("base_object", s(path_str(&c.base.object))),
+                    ("objects", Json::Array(rel_objs)),
+                ]),
             )?;
+            if !c.skip_link {
+                let mut argv = vec![
+                    c.clang.clone(),
+                    format!("-O{}", c.opt),
+                    "-Wno-override-module".into(),
+                ];
+                let tgt = c.target_triple.as_deref().unwrap_or(&c.base.target);
+                if tgt.contains("-apple-") || tgt.contains("-darwin") {
+                    argv.push("-Wl,-dead_strip".into());
+                } else if tgt.contains("-linux-") {
+                    argv.push("-Wl,--gc-sections".into());
+                }
+                argv.extend(c.clang_flags.iter().cloned());
+                for obj in &link_objs {
+                    argv.push(path_str(obj));
+                }
+                argv.extend([
+                    path_str(&c.base.object),
+                    path_str(&c.base.runtime),
+                    "-o".into(),
+                    path_str(output),
+                ]);
+                if tgt.contains("-linux-") {
+                    argv.extend(["-ldl".into(), "-lpthread".into(), "-lm".into()]);
+                } else if tgt.contains("-freebsd")
+                    || tgt.contains("-openbsd")
+                    || tgt.contains("-netbsd")
+                    || tgt.contains("-dragonfly")
+                {
+                    argv.extend(["-lpthread".into(), "-lm".into()]);
+                } else if tgt.contains("-illumos") || tgt.contains("-solaris") {
+                    argv.extend(["-lsocket".into(), "-lnsl".into(), "-lpthread".into(), "-lm".into()]);
+                }
+                argv.extend(c.link_flags.iter().cloned());
+                let (code, log, l_usage) = capture_measured(&argv, &directory, None)?;
+                merge_usage(&mut self.link_usage, &l_usage);
+                self.pgo_mismatch_warnings += count_pgo_mismatch_warnings(&log);
+                if code != 0 {
+                    return Err(format!("the link failed:\n{}", tail(&log, 3000)));
+                }
+            }
             if cacheable {
                 io(fs::write(&link_stamp, &link_key))?;
             }
             println!(
-                "entry: compiled and linked in {:.1} s",
+                "entry: compiled{} in {:.1} s",
+                if c.skip_link { " (link skipped)" } else { " and linked" },
                 started.elapsed().as_secs_f64()
             );
             return Ok((main_ll_sha, main_row));
@@ -1799,6 +1904,9 @@ pub fn run_pass(
         shared_module_cache,
         compare_modules: opts.compare_modules.clone(),
         compare_main_ir: opts.compare_main_ir.clone(),
+        target_triple: opts.target_triple.clone(),
+        skip_link: opts.skip_link,
+        link_flags: opts.link_flags.clone(),
     });
     let (tx, rx) = mpsc::channel();
     let mut builder = Builder {
@@ -1843,7 +1951,11 @@ pub fn run_pass(
         let packed = pack_interfaces::pack(&all_rows, None)?;
         pack_interfaces::publish(&pass_out.join("compiler.ll.cpk"), &packed)?;
     }
-    let executable_sha256 = io(sha256::file_hash(&executable))?;
+    let executable_sha256 = if opts.skip_link {
+        String::new()
+    } else {
+        io(sha256::file_hash(&executable))?
+    };
     let module_digests: BTreeMap<String, (String, String)> = builder
         .built
         .iter()
@@ -1992,6 +2104,9 @@ mod tests {
             shared_module_cache: None,
             compare_modules: None,
             compare_main_ir: None,
+            target_triple: None,
+            skip_link: false,
+            link_flags: Vec::new(),
         };
         let mut cfg_o2_pgo = cfg_o1.clone();
         cfg_o2_pgo.opt = 2;
@@ -2154,6 +2269,9 @@ mod tests {
             shared_module_cache: None,
             compare_modules: None,
             compare_main_ir: None,
+            target_triple: None,
+            skip_link: false,
+            link_flags: Vec::new(),
         };
         let delta = json::obj([("iface_hash", s("contract")), ("units", array([]))]);
         let mut built = BTreeMap::from([(

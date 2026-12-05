@@ -260,8 +260,8 @@ fn is_generated_cpu_probe(unit: &Json, metadata: &Json) -> bool {
     }
     let Ok(mask) = u64::from_str_radix(digits, 16) else { return false; };
     let allowed = match metadata.get_str("target").and_then(|target| target.split_once('-')) {
-        Some(("aarch64", _)) => 0x7_00ff,
-        Some(("x86_64", _)) => 0x78_ff00,
+        Some(("aarch64", _)) => 0x7fff_ffff_ffff,
+        Some(("x86_64", _)) => 0xffff_ffff_ffff,
         _ => return false,
     };
     mask != 0 && mask & !allowed == 0

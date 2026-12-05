@@ -143,12 +143,35 @@ module Cinch.Target where
   target-layout :: String -> String -> String
   target-layout machine system = case machine of
     "wasm32" -> "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
-    "powerpc64" -> "E-m:e-Fi64-i64:64-i128:128-n32:64-S128-v256:256:256-v512:512:512"
+    "wasm64" -> "e-m:e-p:64:64-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
+    "powerpc64" ->
+      if system == "aix" then "E-m:a-Fi64-i64:64-i128:128-n32:64-S128-v256:256:256-v512:512:512"
+      else if system == "openbsd" then "E-m:e-Fn32-i64:64-i128:128-n32:64"
+      else "E-m:e-Fi64-i64:64-i128:128-n32:64-S128-v256:256:256-v512:512:512"
+    "powerpc64le" -> "e-m:e-Fn32-i64:64-i128:128-n32:64-S128-v256:256:256-v512:512:512"
+    "riscv64" -> "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128"
+    "loongarch64" -> "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128"
+    "s390x" -> "E-m:e-i1:8:16-i8:8:16-i64:64-f128:64-v128:64-a:8:16-n32:64"
+    "mips" -> "E-m:m-p:32:32-i8:8:32-i16:16:32-i64:64-n32-S64"
+    "mipsel" -> "e-m:m-p:32:32-i8:8:32-i16:16:32-i64:64-n32-S64"
+    "mips64" -> "E-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+    "mips64el" -> "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+    "arm" -> "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"
+    "armv6" -> "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"
+    "armv7" -> "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"
+    "i386" ->
+      if system == "windows" then "e-m:x-p:32:32-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32-a:0:32-S32"
+      else "e-m:e-p:32:32-p270:32:32-p271:32:32-p272:64:64-i128:128-f64:32:64-f80:32-n8:16:32-S128"
+    "i686" ->
+      if system == "windows" then "e-m:x-p:32:32-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32-a:0:32-S32"
+      else "e-m:e-p:32:32-p270:32:32-p271:32:32-p272:64:64-i128:128-f64:32:64-f80:32-n8:16:32-S128"
     "aarch64" ->
       if system == "darwin" then "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128"
+      else if system == "windows" then "e-m:w-p270:32:32-p271:32:32-p272:64:64-p:64:64-i32:32-i64:64-i128:128-n32:64-S128"
       else "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
     _ ->
       if system == "darwin" then "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+      else if system == "windows" then "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
       else "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 
   -- The triples this compiler emits for, in the seed's order. `check` and
@@ -157,8 +180,26 @@ module Cinch.Target where
   -- target's objects; `run` executes only a program built for the host.
   supported-targets :: List String
   supported-targets =
-    ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu",
-    "aarch64-unknown-linux-gnu", "powerpc64-unknown-linux-gnu", "wasm32-unknown-unknown"]
+    ["aarch64-apple-darwin", "x86_64-apple-darwin",
+    "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
+    "i686-unknown-linux-gnu", "armv6-unknown-linux-gnueabihf",
+    "riscv64-unknown-linux-gnu", "powerpc64le-unknown-linux-gnu",
+    "powerpc64-unknown-linux-gnu", "s390x-unknown-linux-gnu",
+    "mips-unknown-linux-gnu", "mipsel-unknown-linux-gnu",
+    "mips64-unknown-linux-gnuabi64", "mips64el-unknown-linux-gnuabi64",
+    "loongarch64-unknown-linux-gnu",
+    "x86_64-unknown-freebsd", "aarch64-unknown-freebsd",
+    "i386-unknown-freebsd", "armv7-unknown-freebsd-eabihf",
+    "x86_64-unknown-openbsd", "aarch64-unknown-openbsd",
+    "i386-unknown-openbsd", "armv7-unknown-openbsd-eabihf",
+    "powerpc64-unknown-openbsd", "riscv64-unknown-openbsd",
+    "x86_64-unknown-netbsd", "aarch64-unknown-netbsd",
+    "i386-unknown-netbsd", "armv7-unknown-netbsd-eabihf",
+    "x86_64-unknown-dragonfly",
+    "x86_64-unknown-illumos", "x86_64-pc-solaris",
+    "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "i686-pc-windows-msvc",
+    "powerpc64-ibm-aix",
+    "wasm32-unknown-unknown", "wasm64-unknown-unknown"]
 
   has-triple :: String -> List String -> Bool
   has-triple triple triples = case triples of
@@ -181,8 +222,40 @@ module Cinch.Target where
     "x86_64-apple-darwin" -> Some ("x86_64", "darwin", "libSystem")
     "x86_64-unknown-linux-gnu" -> Some ("x86_64", "linux", "glibc")
     "aarch64-unknown-linux-gnu" -> Some ("aarch64", "linux", "glibc")
+    "i686-unknown-linux-gnu" -> Some ("i686", "linux", "glibc")
+    "armv6-unknown-linux-gnueabihf" -> Some ("armv6", "linux", "glibc")
+    "riscv64-unknown-linux-gnu" -> Some ("riscv64", "linux", "glibc")
+    "powerpc64le-unknown-linux-gnu" -> Some ("powerpc64le", "linux", "glibc")
     "powerpc64-unknown-linux-gnu" -> Some ("powerpc64", "linux", "glibc")
+    "s390x-unknown-linux-gnu" -> Some ("s390x", "linux", "glibc")
+    "mips-unknown-linux-gnu" -> Some ("mips", "linux", "glibc")
+    "mipsel-unknown-linux-gnu" -> Some ("mipsel", "linux", "glibc")
+    "mips64-unknown-linux-gnuabi64" -> Some ("mips64", "linux", "glibc")
+    "mips64el-unknown-linux-gnuabi64" -> Some ("mips64el", "linux", "glibc")
+    "loongarch64-unknown-linux-gnu" -> Some ("loongarch64", "linux", "glibc")
+    "x86_64-unknown-freebsd" -> Some ("x86_64", "freebsd", "libc")
+    "aarch64-unknown-freebsd" -> Some ("aarch64", "freebsd", "libc")
+    "i386-unknown-freebsd" -> Some ("i386", "freebsd", "libc")
+    "armv7-unknown-freebsd-eabihf" -> Some ("armv7", "freebsd", "libc")
+    "x86_64-unknown-openbsd" -> Some ("x86_64", "openbsd", "libc")
+    "aarch64-unknown-openbsd" -> Some ("aarch64", "openbsd", "libc")
+    "i386-unknown-openbsd" -> Some ("i386", "openbsd", "libc")
+    "armv7-unknown-openbsd-eabihf" -> Some ("armv7", "openbsd", "libc")
+    "powerpc64-unknown-openbsd" -> Some ("powerpc64", "openbsd", "libc")
+    "riscv64-unknown-openbsd" -> Some ("riscv64", "openbsd", "libc")
+    "x86_64-unknown-netbsd" -> Some ("x86_64", "netbsd", "libc")
+    "aarch64-unknown-netbsd" -> Some ("aarch64", "netbsd", "libc")
+    "i386-unknown-netbsd" -> Some ("i386", "netbsd", "libc")
+    "armv7-unknown-netbsd-eabihf" -> Some ("armv7", "netbsd", "libc")
+    "x86_64-unknown-dragonfly" -> Some ("x86_64", "dragonfly", "libc")
+    "x86_64-unknown-illumos" -> Some ("x86_64", "illumos", "libc")
+    "x86_64-pc-solaris" -> Some ("x86_64", "solaris", "libc")
+    "x86_64-pc-windows-msvc" -> Some ("x86_64", "windows", "msvcrt")
+    "aarch64-pc-windows-msvc" -> Some ("aarch64", "windows", "msvcrt")
+    "i686-pc-windows-msvc" -> Some ("i686", "windows", "msvcrt")
+    "powerpc64-ibm-aix" -> Some ("powerpc64", "aix", "libc")
     "wasm32-unknown-unknown" -> Some ("wasm32", "unknown", "none")
+    "wasm64-unknown-unknown" -> Some ("wasm64", "unknown", "none")
     _ -> None
 
   -- The refusal an unrecognised triple gets, naming the whole supported set.
@@ -190,6 +263,31 @@ module Cinch.Target where
   unsupported-target triple = string-concat-all
     ["unknown target `", triple, "`: cross compilation supports exactly these triples: ",
     join-with ", " supported-targets]
+
+  -- | Word size in bits implied by a target architecture name.
+  arch-word-size :: String -> Nat
+  arch-word-size arch = case arch of
+    "wasm32" -> 32
+    "i386" -> 32
+    "i686" -> 32
+    "arm" -> 32
+    "armv6" -> 32
+    "armv7" -> 32
+    "mips" -> 32
+    "mipsel" -> 32
+    _ -> 64
+
+  -- | Byte order implied by a target architecture name.
+  arch-endian :: String -> String
+  arch-endian arch = case arch of
+    "powerpc64" -> "big"
+    "powerpc" -> "big"
+    "s390x" -> "big"
+    "aarch64_be" -> "big"
+    "mips" -> "big"
+    "mips64" -> "big"
+    "sparc64" -> "big"
+    _ -> "little"
 
   -- The profile of one supported triple. The operating system,
   -- architecture, C library, word size and byte order come from the triple,
@@ -200,17 +298,18 @@ module Cinch.Target where
   profile-of-triple triple = case triple-components triple of
     None -> Err (unsupported-target triple)
     Some (arch, os, libc) ->
-      -- The freestanding Wasm target is the one 32-bit entry in the table.
       if arch == "wasm32" then
         Ok (TargetProfile triple triple os arch libc 32 "little" False [] [] "default" False None False False)
-      else Ok (TargetProfile triple triple os arch libc 64 (if arch == "powerpc64" then "big" else "little") False [] ["u32.wrappingAdd"] "default" False None False False)
+      else if arch == "wasm64" then
+        Ok (TargetProfile triple triple os arch libc 64 "little" False [] [] "default" False None False False)
+      else Ok (TargetProfile triple triple os arch libc (arch-word-size arch) (arch-endian arch) False [] ["u32.wrappingAdd"] "default" False None False False)
 
   -- The profile of the machine this compiler runs on. `Cinch.Host` is
   -- rendered from the build host before the sources are hashed, the same
   -- way `Cinch.RuntimeAbi` is, because a compiled program cannot ask
   -- Rust for its own triple.
   host-profile :: TargetProfile
-  host-profile = TargetProfile host-triple host-triple host-os host-arch host-libc 64 "little" False [] ["u32.wrappingAdd"] "default" False None False False
+  host-profile = TargetProfile host-triple host-triple host-os host-arch host-libc 64 (arch-endian host-arch) False [] ["u32.wrappingAdd"] "default" False None False False
 
   -- The profile a caller asked for: the host's own target, or the profile of
   -- one supported triple. `--target` defaults to the host, so a compile that
@@ -423,8 +522,48 @@ module Cinch.Target where
     atoms <- condition-atoms clauses
     Ok (render-atoms atoms)
 
-  -- Canonical 64-bit ISA capability registry (1:1 parity with seed/src/isa.rs
-  -- and seed/runtime/src/cpu_features.rs).
+  -- Canonical per-architecture ISA capability registry (1:1 parity with
+  -- seed/src/isa.rs and seed/runtime/src/cpu_features.rs). Each architecture
+  -- owns its own contiguous bitspace starting at bit 0 (mask = 1, 2, 4, ...).
+  aarch64-isa-table :: List (String, String)
+  aarch64-isa-table =
+    [ ("ArmAes", "+aes"), ("ArmPmull", "+aes"), ("ArmCrc32", "+crc"), ("ArmSha2", "+sha2"),
+      ("ArmSha3", "+sha3"), ("ArmDotProd", "+dotprod"), ("ArmI8mm", "+i8mm"), ("ArmSve", "+sve"),
+      ("ArmSve2", "+sve2"), ("ArmSme", "+sme"), ("ArmSme2", "+sme2"), ("ArmSmeFa64", "+sme-fa64"),
+      ("ArmSha512", "+sha3"), ("ArmSm3", "+sm4"), ("ArmSm4", "+sm4"), ("ArmLse", "+lse"),
+      ("ArmLse2", "+lse2"), ("ArmRcpc", "+rcpc"), ("ArmRcpc2", "+rcpc"), ("ArmRcpc3", "+rcpc3"),
+      ("ArmFp16", "+fullfp16"), ("ArmFhm", "+fp16fml"), ("ArmBf16", "+bf16"), ("ArmFcma", "+complxnum"),
+      ("ArmJscvt", "+jsconv"), ("ArmFrintts", "+fptoint"), ("ArmFlagm", "+flagm"), ("ArmFlagm2", "+flagm2"),
+      ("ArmRdm", "+rdm"), ("ArmDit", "+dit"), ("ArmSb", "+sb"), ("ArmRand", "+rand"),
+      ("ArmBti", "+bti"), ("ArmPaca", "+pauth"), ("ArmMte", "+mte"), ("ArmMops", "+mops"),
+      ("ArmCssc", "+cssc"), ("ArmDgh", "+dgh"), ("ArmSve2Aes", "+sve2-aes"), ("ArmSve2Pmull", "+sve2-aes"),
+      ("ArmSve2BitPerm", "+sve2-bitperm"), ("ArmSve2Sha3", "+sve2-sha3"), ("ArmSve2Sm4", "+sve2-sm4"),
+      ("ArmSmeI16i64", "+sme-i16i64"), ("ArmSmeF64f64", "+sme-f64f64"), ("ArmSme2p1", "+sme2p1"),
+      ("ArmSve2p1", "+sve2p1") ]
+
+  amd64-isa-table :: List (String, String)
+  amd64-isa-table =
+    [ ("Sse3", "+sse3"), ("Ssse3", "+ssse3"), ("Sse41", "+sse4.1"), ("Sse42", "+sse4.2"),
+      ("Popcnt", "+popcnt"), ("AesNi", "+aes"), ("Clmul", "+pclmul"), ("Avx", "+avx"),
+      ("Avx2", "+avx2"), ("Fma", "+fma"), ("F16c", "+f16c"), ("Bmi1", "+bmi"),
+      ("Bmi2", "+bmi2"), ("Lzcnt", "+lzcnt"), ("Movbe", "+movbe"), ("Adx", "+adx"),
+      ("Rdrand", "+rdrnd"), ("Rdseed", "+rdseed"), ("Fsgsbase", "+fsgsbase"), ("ShaNi", "+sha"),
+      ("Gfni", "+gfni"), ("Vaes", "+vaes"), ("Vpclmulqdq", "+vpclmulqdq"), ("Avx512F", "+avx512f"),
+      ("Avx512Dq", "+avx512dq"), ("Avx512Ifma", "+avx512ifma"), ("Avx512Cd", "+avx512cd"),
+      ("Avx512Bw", "+avx512bw"), ("Avx512Vl", "+avx512vl"), ("Avx512Vbmi", "+avx512vbmi"),
+      ("Avx512Vbmi2", "+avx512vbmi2"), ("Avx512Vnni", "+avx512vnni"), ("Avx512Bitalg", "+avx512bitalg"),
+      ("Avx512Vpopcntdq", "+avx512vpopcntdq"), ("Avx512Bf16", "+avx512bf16"), ("Avx512Fp16", "+avx512fp16"),
+      ("AvxVnni", "+avxvnni"), ("AvxIfma", "+avxifma"), ("AvxNeConvert", "+avxneconvert"),
+      ("AvxVnniInt8", "+avxvnniint8"), ("AvxVnniInt16", "+avxvnniint16"), ("Sha512Ni", "+sha512"),
+      ("Sm3Ni", "+sm3"), ("Sm4Ni", "+sm4"), ("AmxTile", "+amx-tile"), ("AmxInt8", "+amx-int8"),
+      ("AmxBf16", "+amx-bf16"), ("Avx10_1", "+avx10.1") ]
+
+  isa-table-for-arch :: String -> List (String, String)
+  isa-table-for-arch arch =
+    if arch == "aarch64" || arch == "arm64" then aarch64-isa-table
+    else if arch == "x86_64" || arch == "amd64" then amd64-isa-table
+    else []
+
   isa-short-name :: String -> String
   isa-short-name name = isa-short-loop (unpack name) []
 
@@ -433,39 +572,16 @@ module Cinch.Target where
     [] -> pack (reverse acc)
     c : rest -> if c == '.' then isa-short-loop rest [] else isa-short-loop rest (c : acc)
 
+  isa-lookup-bit :: String -> List (String, String) -> Nat -> Nat
+  isa-lookup-bit name entries bit = case entries of
+    [] -> 0
+    (cap, _) : rest ->
+      if cap == name then bit
+      else isa-lookup-bit name rest (bit * 2)
+
   isa-capability-bit :: String -> String -> Nat
   isa-capability-bit arch raw =
-    let name = isa-short-name raw in
-    if arch == "aarch64" || arch == "arm64" then
-      case name of
-        "ArmAes" -> 1
-        "ArmPmull" -> 2
-        "ArmCrc32" -> 4
-        "ArmSha2" -> 8
-        "ArmSha3" -> 16
-        "ArmDotProd" -> 32
-        "ArmI8mm" -> 64
-        "ArmSve" -> 128
-        "ArmSme" -> 65536
-        "ArmSme2" -> 131072
-        "ArmSve2" -> 262144
-        _ -> 0
-    else if arch == "x86_64" || arch == "amd64" then
-      case name of
-        "Sse42" -> 256
-        "AesNi" -> 512
-        "Clmul" -> 1024
-        "Avx2" -> 2048
-        "Bmi2" -> 4096
-        "Fma" -> 8192
-        "Avx512F" -> 16384
-        "Vaes" -> 32768
-        "Avx512Bw" -> 524288
-        "Avx512Vl" -> 1048576
-        "Vpclmulqdq" -> 2097152
-        "ShaNi" -> 4194304
-        _ -> 0
-    else 0
+    isa-lookup-bit (isa-short-name raw) (isa-table-for-arch arch) 1
 
   isa-bit-set :: Nat -> Nat -> Bool
   isa-bit-set mask bit = bit /= 0 && ((mask / bit) % 2) == 1
@@ -476,36 +592,17 @@ module Cinch.Target where
   isa-add-feat :: String -> List String -> List String
   isa-add-feat feat acc = if has-triple feat acc then acc else acc <> [feat]
 
+  isa-collect-features :: Nat -> List (String, String) -> Nat -> List String -> List String
+  isa-collect-features mask entries bit acc = case entries of
+    [] -> acc
+    (_, feat) : rest ->
+      let next = if isa-bit-set mask bit then isa-add-feat feat acc else acc in
+      isa-collect-features mask rest (bit * 2) next
+
   isa-llvm-features :: String -> Nat -> String
   isa-llvm-features arch mask =
     if mask == 0 then ""
-    else if arch == "aarch64" || arch == "arm64" then
-      let f0 = if isa-bit-set mask 1 || isa-bit-set mask 2 then ["+aes"] else [] in
-      let f1 = if isa-bit-set mask 4 then isa-add-feat "+crc" f0 else f0 in
-      let f2 = if isa-bit-set mask 8 then isa-add-feat "+sha2" f1 else f1 in
-      let f3 = if isa-bit-set mask 16 then isa-add-feat "+sha3" f2 else f2 in
-      let f4 = if isa-bit-set mask 32 then isa-add-feat "+dotprod" f3 else f3 in
-      let f5 = if isa-bit-set mask 64 then isa-add-feat "+i8mm" f4 else f4 in
-      let f6 = if isa-bit-set mask 128 then isa-add-feat "+sve" f5 else f5 in
-      let f7 = if isa-bit-set mask 65536 then isa-add-feat "+sme" f6 else f6 in
-      let f8 = if isa-bit-set mask 131072 then isa-add-feat "+sme2" f7 else f7 in
-      let f9 = if isa-bit-set mask 262144 then isa-add-feat "+sve2" f8 else f8 in
-      join-with "," f9
-    else if arch == "x86_64" || arch == "amd64" then
-      let f0 = if isa-bit-set mask 256 then ["+sse4.2"] else [] in
-      let f1 = if isa-bit-set mask 512 then isa-add-feat "+aes" f0 else f0 in
-      let f2 = if isa-bit-set mask 1024 then isa-add-feat "+pclmul" f1 else f1 in
-      let f3 = if isa-bit-set mask 2048 then isa-add-feat "+avx2" f2 else f2 in
-      let f4 = if isa-bit-set mask 4096 then isa-add-feat "+bmi2" f3 else f3 in
-      let f5 = if isa-bit-set mask 8192 then isa-add-feat "+fma" f4 else f4 in
-      let f6 = if isa-bit-set mask 16384 then isa-add-feat "+avx512f" f5 else f5 in
-      let f7 = if isa-bit-set mask 32768 then isa-add-feat "+vaes" f6 else f6 in
-      let f8 = if isa-bit-set mask 524288 then isa-add-feat "+avx512bw" f7 else f7 in
-      let f9 = if isa-bit-set mask 1048576 then isa-add-feat "+avx512vl" f8 else f8 in
-      let f10 = if isa-bit-set mask 2097152 then isa-add-feat "+vpclmulqdq" f9 else f9 in
-      let f11 = if isa-bit-set mask 4194304 then isa-add-feat "+sha" f10 else f10 in
-      join-with "," f11
-    else ""
+    else join-with "," (isa-collect-features mask (isa-table-for-arch arch) 1 [])
 
   atoms-runtime-isa-loop :: List WhenAtom -> TargetProfile -> Nat -> Option Nat
   atoms-runtime-isa-loop atoms profile acc = case atoms of
@@ -520,7 +617,7 @@ module Cinch.Target where
 
   condition-runtime-isa :: List Expr -> TargetProfile -> Result String (Option Nat)
   condition-runtime-isa clauses profile =
-    if profile.portable || profile.arch == "wasm32" then Ok None
+    if profile.portable || profile.arch == "wasm32" || profile.arch == "wasm64" then Ok None
     else case condition-atoms clauses of
       Err message -> Err message
       Ok atoms -> Ok (atoms-runtime-isa-loop atoms profile 0)
@@ -624,6 +721,7 @@ module Cinch.Target where
     -- definition of the same name is published under.
     DForeign s direction abi symbol name ty ->
       if direction == "import" then Some name else None
+    DStatic s name ty tls align -> Some name
     other -> None
 
   -- The module names an import contributes, which is what an export that

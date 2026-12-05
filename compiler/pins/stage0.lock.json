@@ -1,11 +1,11 @@
 {
-  "commit": "b24f4584a0843f9713bf4c8d023ef8432650bc16",
-  "description": "ABI 10 seed with Wave 0F recovery, Perf Rounds 1-2, PR #24-#31 integration, algebraic constructors, sort-aware simp, grindpoly SWAR/SoA/SIMD optimizations, and Stage 3 per-module parity.",
+  "commit": "6bca50d7914f2a445c0acfdcd39cbac21382443b",
+  "description": "ABI 10 seed with Phase 4 stdlib-next-wave (OS/Env/File/FilePath/Net/Syslog/Process, slog, streaming adapters, Image wave, and List.map[TR]/take[O] roots).",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "b24f4584a0843f9713bf4c8d023ef8432650bc16",
+  "revision": "6bca50d7914f2a445c0acfdcd39cbac21382443b",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "dfd49a4a0edb15a8076413c667d3242dd038525e8266598b64d97f223c4f551a",
-  "source_sha256": "dfd49a4a0edb15a8076413c667d3242dd038525e8266598b64d97f223c4f551a"
+  "source_hash": "99dcc3d2691ac80d78a9f8f74fb0a1fa9dbf3fd88c2668486984246cab2a373e",
+  "source_sha256": "99dcc3d2691ac80d78a9f8f74fb0a1fa9dbf3fd88c2668486984246cab2a373e"
 }

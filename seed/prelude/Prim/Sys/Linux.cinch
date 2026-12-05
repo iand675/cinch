@@ -123,7 +123,6 @@ module Prim.Sys.Linux where
   -- The syscalls, one prim per call shape.
   -- ------------------------------------------------------------------
 
-  -- `openat(dirfd, path, flags, mode)`: 257 on x86_64, 56 on aarch64.
   prim linux-openat :: I64 -> I64 -> I64 -> I64 -> I64 where
     unsafe llvm {
       %r = call i64 asm sideeffect "mov x8, #56\0A svc #0", "={x0},{x0},{x1},{x2},{x3},~{x8},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
@@ -133,11 +132,74 @@ module Prim.Sys.Linux where
       %r = call i64 asm sideeffect inteldialect "mov rax, 257\0A mov rdi, $1\0A mov rsi, $2\0A mov rdx, $3\0A mov r10, $4\0A syscall\0A mov $0, rax", "={rax},{rdi},{rsi},{rdx},{r10},~{rcx},~{r11},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
       ret i64 %r
     } when arch x86_64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li a7, 56\0A ecall", "={x10},{x10},{x11},{x12},{x13},~{x17},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch riscv64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li.d $$r11, 56\0A syscall 0", "={$r4},{$r4},{$r5},{$r6},{$r7},~{$r11},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch loongarch64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 286\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},{r4},{r5},{r6},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch powerpc64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 286\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},{r4},{r5},{r6},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch powerpc64le
+    unsafe llvm {
+      %r = call i64 asm sideeffect "lghi %r1, 288\0A svc 0", "={r2},{r2},{r3},{r4},{r5},~{r1},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch s390x
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %a3 = trunc i64 %3 to i32
+      %r32 = call i32 asm sideeffect "movl $$295, %eax\0A int $$0x80", "={eax},{ebx},{ecx},{edx},{esi},~{memory}"(i32 %a0, i32 %a1, i32 %a2, i32 %a3)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch i686
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %a3 = trunc i64 %3 to i32
+      %r32 = call i32 asm sideeffect "svc #0", "={r0},{r7},{r0},{r1},{r2},{r3},~{memory}"(i32 322, i32 %a0, i32 %a1, i32 %a2, i32 %a3)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch armv6
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %a3 = trunc i64 %3 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4288\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0, i32 %a1, i32 %a2, i32 %a3)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mips
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %a3 = trunc i64 %3 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4288\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0, i32 %a1, i32 %a2, i32 %a3)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mipsel
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5247\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch mips64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5247\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch mips64el
     llvm {
       ret i64 -38
     }
 
-  -- `read(fd, buf, count)`: 0 on x86_64, 63 on aarch64.
   prim linux-read :: I64 -> I64 -> I64 -> I64 where
     unsafe llvm {
       %r = call i64 asm sideeffect "mov x8, #63\0A svc #0", "={x0},{x0},{x1},{x2},~{x8},~{memory}"(i64 %0, i64 %1, i64 %2)
@@ -147,11 +209,70 @@ module Prim.Sys.Linux where
       %r = call i64 asm sideeffect inteldialect "mov rax, 0\0A mov rdi, $1\0A mov rsi, $2\0A mov rdx, $3\0A syscall\0A mov $0, rax", "={rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 %0, i64 %1, i64 %2)
       ret i64 %r
     } when arch x86_64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li a7, 63\0A ecall", "={x10},{x10},{x11},{x12},~{x17},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch riscv64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li.d $$r11, 63\0A syscall 0", "={$r4},{$r4},{$r5},{$r6},~{$r11},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch loongarch64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 3\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},{r4},{r5},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch powerpc64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 3\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},{r4},{r5},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch powerpc64le
+    unsafe llvm {
+      %r = call i64 asm sideeffect "lghi %r1, 3\0A svc 0", "={r2},{r2},{r3},{r4},~{r1},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch s390x
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "movl $$3, %eax\0A int $$0x80", "={eax},{ebx},{ecx},{edx},~{memory}"(i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch i686
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "svc #0", "={r0},{r7},{r0},{r1},{r2},~{memory}"(i32 3, i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch armv6
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4003\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mips
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4003\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mipsel
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5000\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch mips64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5000\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch mips64el
     llvm {
       ret i64 -38
     }
 
-  -- `write(fd, buf, count)`: 1 on x86_64, 64 on aarch64.
   prim linux-write :: I64 -> I64 -> I64 -> I64 where
     unsafe llvm {
       %r = call i64 asm sideeffect "mov x8, #64\0A svc #0", "={x0},{x0},{x1},{x2},~{x8},~{memory}"(i64 %0, i64 %1, i64 %2)
@@ -161,11 +282,70 @@ module Prim.Sys.Linux where
       %r = call i64 asm sideeffect inteldialect "mov rax, 1\0A mov rdi, $1\0A mov rsi, $2\0A mov rdx, $3\0A syscall\0A mov $0, rax", "={rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 %0, i64 %1, i64 %2)
       ret i64 %r
     } when arch x86_64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li a7, 64\0A ecall", "={x10},{x10},{x11},{x12},~{x17},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch riscv64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li.d $$r11, 64\0A syscall 0", "={$r4},{$r4},{$r5},{$r6},~{$r11},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch loongarch64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 4\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},{r4},{r5},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch powerpc64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 4\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},{r4},{r5},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch powerpc64le
+    unsafe llvm {
+      %r = call i64 asm sideeffect "lghi %r1, 4\0A svc 0", "={r2},{r2},{r3},{r4},~{r1},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch s390x
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "movl $$4, %eax\0A int $$0x80", "={eax},{ebx},{ecx},{edx},~{memory}"(i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch i686
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "svc #0", "={r0},{r7},{r0},{r1},{r2},~{memory}"(i32 4, i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch armv6
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4004\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mips
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4004\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mipsel
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5001\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch mips64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5001\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch mips64el
     llvm {
       ret i64 -38
     }
 
-  -- `close(fd)`: 3 on x86_64, 57 on aarch64.
   prim linux-close :: I64 -> I64 where
     unsafe llvm {
       %r = call i64 asm sideeffect "mov x8, #57\0A svc #0", "={x0},{x0},~{x8},~{memory}"(i64 %0)
@@ -175,11 +355,62 @@ module Prim.Sys.Linux where
       %r = call i64 asm sideeffect inteldialect "mov rax, 3\0A mov rdi, $1\0A syscall\0A mov $0, rax", "={rax},{rdi},~{rcx},~{r11},~{memory}"(i64 %0)
       ret i64 %r
     } when arch x86_64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li a7, 57\0A ecall", "={x10},{x10},~{x17},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch riscv64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li.d $$r11, 57\0A syscall 0", "={$r4},{$r4},~{$r11},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch loongarch64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 6\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch powerpc64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 6\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch powerpc64le
+    unsafe llvm {
+      %r = call i64 asm sideeffect "lghi %r1, 6\0A svc 0", "={r2},{r2},~{r1},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch s390x
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %r32 = call i32 asm sideeffect "movl $$6, %eax\0A int $$0x80", "={eax},{ebx},~{memory}"(i32 %a0)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch i686
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %r32 = call i32 asm sideeffect "svc #0", "={r0},{r7},{r0},~{memory}"(i32 6, i32 %a0)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch armv6
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4006\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mips
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4006\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mipsel
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5003\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch mips64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5003\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch mips64el
     llvm {
       ret i64 -38
     }
 
-  -- `lseek(fd, offset, whence)`: 8 on x86_64, 62 on aarch64.
   prim linux-lseek :: I64 -> I64 -> I64 -> I64 where
     unsafe llvm {
       %r = call i64 asm sideeffect "mov x8, #62\0A svc #0", "={x0},{x0},{x1},{x2},~{x8},~{memory}"(i64 %0, i64 %1, i64 %2)
@@ -189,12 +420,70 @@ module Prim.Sys.Linux where
       %r = call i64 asm sideeffect inteldialect "mov rax, 8\0A mov rdi, $1\0A mov rsi, $2\0A mov rdx, $3\0A syscall\0A mov $0, rax", "={rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 %0, i64 %1, i64 %2)
       ret i64 %r
     } when arch x86_64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li a7, 62\0A ecall", "={x10},{x10},{x11},{x12},~{x17},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch riscv64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li.d $$r11, 62\0A syscall 0", "={$r4},{$r4},{$r5},{$r6},~{$r11},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch loongarch64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 19\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},{r4},{r5},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch powerpc64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 19\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},{r4},{r5},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch powerpc64le
+    unsafe llvm {
+      %r = call i64 asm sideeffect "lghi %r1, 19\0A svc 0", "={r2},{r2},{r3},{r4},~{r1},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch s390x
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "movl $$19, %eax\0A int $$0x80", "={eax},{ebx},{ecx},{edx},~{memory}"(i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch i686
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "svc #0", "={r0},{r7},{r0},{r1},{r2},~{memory}"(i32 19, i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch armv6
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4019\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mips
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4019\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mipsel
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5008\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch mips64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5008\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch mips64el
     llvm {
       ret i64 -38
     }
 
-  -- `renameat(olddirfd, oldpath, newdirfd, newpath)`: 264 on x86_64, 38
-  -- on aarch64.
   prim linux-renameat :: I64 -> I64 -> I64 -> I64 -> I64 where
     unsafe llvm {
       %r = call i64 asm sideeffect "mov x8, #38\0A svc #0", "={x0},{x0},{x1},{x2},{x3},~{x8},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
@@ -204,11 +493,74 @@ module Prim.Sys.Linux where
       %r = call i64 asm sideeffect inteldialect "mov rax, 264\0A mov rdi, $1\0A mov rsi, $2\0A mov rdx, $3\0A mov r10, $4\0A syscall\0A mov $0, rax", "={rax},{rdi},{rsi},{rdx},{r10},~{rcx},~{r11},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
       ret i64 %r
     } when arch x86_64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li a7, 38\0A ecall", "={x10},{x10},{x11},{x12},{x13},~{x17},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch riscv64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li.d $$r11, 38\0A syscall 0", "={$r4},{$r4},{$r5},{$r6},{$r7},~{$r11},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch loongarch64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 293\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},{r4},{r5},{r6},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch powerpc64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 293\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},{r4},{r5},{r6},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch powerpc64le
+    unsafe llvm {
+      %r = call i64 asm sideeffect "lghi %r1, 295\0A svc 0", "={r2},{r2},{r3},{r4},{r5},~{r1},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch s390x
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %a3 = trunc i64 %3 to i32
+      %r32 = call i32 asm sideeffect "movl $$302, %eax\0A int $$0x80", "={eax},{ebx},{ecx},{edx},{esi},~{memory}"(i32 %a0, i32 %a1, i32 %a2, i32 %a3)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch i686
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %a3 = trunc i64 %3 to i32
+      %r32 = call i32 asm sideeffect "svc #0", "={r0},{r7},{r0},{r1},{r2},{r3},~{memory}"(i32 329, i32 %a0, i32 %a1, i32 %a2, i32 %a3)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch armv6
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %a3 = trunc i64 %3 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4295\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0, i32 %a1, i32 %a2, i32 %a3)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mips
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %a3 = trunc i64 %3 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4295\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0, i32 %a1, i32 %a2, i32 %a3)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mipsel
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5254\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch mips64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5254\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch mips64el
     llvm {
       ret i64 -38
     }
 
-  -- `mkdirat(dirfd, path, mode)`: 258 on x86_64, 34 on aarch64.
   prim linux-mkdirat :: I64 -> I64 -> I64 -> I64 where
     unsafe llvm {
       %r = call i64 asm sideeffect "mov x8, #34\0A svc #0", "={x0},{x0},{x1},{x2},~{x8},~{memory}"(i64 %0, i64 %1, i64 %2)
@@ -218,11 +570,70 @@ module Prim.Sys.Linux where
       %r = call i64 asm sideeffect inteldialect "mov rax, 258\0A mov rdi, $1\0A mov rsi, $2\0A mov rdx, $3\0A syscall\0A mov $0, rax", "={rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 %0, i64 %1, i64 %2)
       ret i64 %r
     } when arch x86_64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li a7, 34\0A ecall", "={x10},{x10},{x11},{x12},~{x17},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch riscv64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li.d $$r11, 34\0A syscall 0", "={$r4},{$r4},{$r5},{$r6},~{$r11},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch loongarch64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 287\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},{r4},{r5},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch powerpc64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 287\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},{r4},{r5},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch powerpc64le
+    unsafe llvm {
+      %r = call i64 asm sideeffect "lghi %r1, 289\0A svc 0", "={r2},{r2},{r3},{r4},~{r1},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch s390x
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "movl $$296, %eax\0A int $$0x80", "={eax},{ebx},{ecx},{edx},~{memory}"(i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch i686
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "svc #0", "={r0},{r7},{r0},{r1},{r2},~{memory}"(i32 323, i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch armv6
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4289\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mips
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4289\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mipsel
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5248\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch mips64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5248\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch mips64el
     llvm {
       ret i64 -38
     }
 
-  -- `unlinkat(dirfd, path, flags)`: 263 on x86_64, 35 on aarch64.
   prim linux-unlinkat :: I64 -> I64 -> I64 -> I64 where
     unsafe llvm {
       %r = call i64 asm sideeffect "mov x8, #35\0A svc #0", "={x0},{x0},{x1},{x2},~{x8},~{memory}"(i64 %0, i64 %1, i64 %2)
@@ -232,11 +643,70 @@ module Prim.Sys.Linux where
       %r = call i64 asm sideeffect inteldialect "mov rax, 263\0A mov rdi, $1\0A mov rsi, $2\0A mov rdx, $3\0A syscall\0A mov $0, rax", "={rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 %0, i64 %1, i64 %2)
       ret i64 %r
     } when arch x86_64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li a7, 35\0A ecall", "={x10},{x10},{x11},{x12},~{x17},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch riscv64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li.d $$r11, 35\0A syscall 0", "={$r4},{$r4},{$r5},{$r6},~{$r11},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch loongarch64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 292\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},{r4},{r5},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch powerpc64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 292\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},{r4},{r5},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch powerpc64le
+    unsafe llvm {
+      %r = call i64 asm sideeffect "lghi %r1, 294\0A svc 0", "={r2},{r2},{r3},{r4},~{r1},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch s390x
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "movl $$301, %eax\0A int $$0x80", "={eax},{ebx},{ecx},{edx},~{memory}"(i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch i686
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "svc #0", "={r0},{r7},{r0},{r1},{r2},~{memory}"(i32 328, i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch armv6
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4294\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mips
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4294\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0, i32 %a1, i32 %a2)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mipsel
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5253\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch mips64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5253\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0, i64 %1, i64 %2)
+      ret i64 %r
+    } when arch mips64el
     llvm {
       ret i64 -38
     }
 
-  -- `newfstatat(dirfd, path, buf, flags)`: 262 on x86_64, 79 on aarch64.
   prim linux-newfstatat :: I64 -> I64 -> I64 -> I64 -> I64 where
     unsafe llvm {
       %r = call i64 asm sideeffect "mov x8, #79\0A svc #0", "={x0},{x0},{x1},{x2},{x3},~{x8},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
@@ -246,11 +716,74 @@ module Prim.Sys.Linux where
       %r = call i64 asm sideeffect inteldialect "mov rax, 262\0A mov rdi, $1\0A mov rsi, $2\0A mov rdx, $3\0A mov r10, $4\0A syscall\0A mov $0, rax", "={rax},{rdi},{rsi},{rdx},{r10},~{rcx},~{r11},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
       ret i64 %r
     } when arch x86_64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li a7, 79\0A ecall", "={x10},{x10},{x11},{x12},{x13},~{x17},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch riscv64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li.d $$r11, 79\0A syscall 0", "={$r4},{$r4},{$r5},{$r6},{$r7},~{$r11},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch loongarch64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 291\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},{r4},{r5},{r6},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch powerpc64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 291\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},{r4},{r5},{r6},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch powerpc64le
+    unsafe llvm {
+      %r = call i64 asm sideeffect "lghi %r1, 293\0A svc 0", "={r2},{r2},{r3},{r4},{r5},~{r1},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch s390x
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %a3 = trunc i64 %3 to i32
+      %r32 = call i32 asm sideeffect "movl $$300, %eax\0A int $$0x80", "={eax},{ebx},{ecx},{edx},{esi},~{memory}"(i32 %a0, i32 %a1, i32 %a2, i32 %a3)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch i686
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %a3 = trunc i64 %3 to i32
+      %r32 = call i32 asm sideeffect "svc #0", "={r0},{r7},{r0},{r1},{r2},{r3},~{memory}"(i32 327, i32 %a0, i32 %a1, i32 %a2, i32 %a3)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch armv6
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %a3 = trunc i64 %3 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4293\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0, i32 %a1, i32 %a2, i32 %a3)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mips
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %a1 = trunc i64 %1 to i32
+      %a2 = trunc i64 %2 to i32
+      %a3 = trunc i64 %3 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4293\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0, i32 %a1, i32 %a2, i32 %a3)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mipsel
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5252\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch mips64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5252\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},{$5},{$6},{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0, i64 %1, i64 %2, i64 %3)
+      ret i64 %r
+    } when arch mips64el
     llvm {
       ret i64 -38
     }
 
-  -- `fsync(fd)`: 74 on x86_64, 82 on aarch64.
   prim linux-fsync :: I64 -> I64 where
     unsafe llvm {
       %r = call i64 asm sideeffect "mov x8, #82\0A svc #0", "={x0},{x0},~{x8},~{memory}"(i64 %0)
@@ -260,12 +793,62 @@ module Prim.Sys.Linux where
       %r = call i64 asm sideeffect inteldialect "mov rax, 74\0A mov rdi, $1\0A syscall\0A mov $0, rax", "={rax},{rdi},~{rcx},~{r11},~{memory}"(i64 %0)
       ret i64 %r
     } when arch x86_64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li a7, 82\0A ecall", "={x10},{x10},~{x17},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch riscv64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li.d $$r11, 82\0A syscall 0", "={$r4},{$r4},~{$r11},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch loongarch64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 118\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch powerpc64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 118\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},{r3},~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch powerpc64le
+    unsafe llvm {
+      %r = call i64 asm sideeffect "lghi %r1, 118\0A svc 0", "={r2},{r2},~{r1},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch s390x
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %r32 = call i32 asm sideeffect "movl $$118, %eax\0A int $$0x80", "={eax},{ebx},~{memory}"(i32 %a0)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch i686
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %r32 = call i32 asm sideeffect "svc #0", "={r0},{r7},{r0},~{memory}"(i32 118, i32 %a0)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch armv6
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4118\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mips
+    unsafe llvm {
+      %a0 = trunc i64 %0 to i32
+      %r32 = call i32 asm sideeffect "li $$2, 4118\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},{$4},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i32 %a0)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mipsel
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5072\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch mips64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5072\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},{$4},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch mips64el
     llvm {
       ret i64 -38
     }
 
-  -- `getpid()`: 39 on x86_64, 172 on aarch64. The argument is unused (a
-  -- prim body receives machine scalars, and `Unit` is not one).
   prim linux-getpid :: I64 -> I64 where
     unsafe llvm {
       %r = call i64 asm sideeffect "mov x8, #172\0A svc #0", "={x0},r,~{x8},~{memory}"(i64 %0)
@@ -275,6 +858,54 @@ module Prim.Sys.Linux where
       %r = call i64 asm sideeffect inteldialect "mov rax, 39\0A syscall\0A mov $0, rax", "={rax},r,~{rcx},~{r11},~{memory}"(i64 %0)
       ret i64 %r
     } when arch x86_64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li a7, 172\0A ecall", "={x10},r,~{x17},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch riscv64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li.d $$r11, 172\0A syscall 0", "={$r4},r,~{$r11},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch loongarch64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 20\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},r,~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch powerpc64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li 0, 20\0A sc\0A bns+ 1f\0A neg 3, 3\0A 1:", "={r3},r,~{r0},~{cr0},~{xer},~{ctr},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch powerpc64le
+    unsafe llvm {
+      %r = call i64 asm sideeffect "lghi %r1, 20\0A svc 0", "={r2},r,~{r1},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch s390x
+    unsafe llvm {
+      %r32 = call i32 asm sideeffect "movl $$20, %eax\0A int $$0x80", "={eax},~{memory}"()
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch i686
+    unsafe llvm {
+      %r32 = call i32 asm sideeffect "svc #0", "={r0},{r7},~{memory}"(i32 20)
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch armv6
+    unsafe llvm {
+      %r32 = call i32 asm sideeffect "li $$2, 4020\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"()
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mips
+    unsafe llvm {
+      %r32 = call i32 asm sideeffect "li $$2, 4020\0A syscall\0A beqz $$7, 1f\0A nop\0A subu $$2, $$0, $$2\0A 1:", "={$2},~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"()
+      %r = sext i32 %r32 to i64
+      ret i64 %r
+    } when arch mipsel
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5038\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},r,~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch mips64
+    unsafe llvm {
+      %r = call i64 asm sideeffect "li $$2, 5038\0A syscall\0A beqz $$7, 1f\0A nop\0A dsubu $$2, $$0, $$2\0A 1:", "={$2},r,~{$7},~{$1},~{$3},~{$8},~{$9},~{$10},~{$11},~{$12},~{$13},~{$14},~{$15},~{$24},~{$25},~{memory}"(i64 %0)
+      ret i64 %r
+    } when arch mips64el
     llvm {
       ret i64 -38
     }

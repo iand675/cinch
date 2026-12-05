@@ -75,10 +75,15 @@ module Effect.Net where
   export NetTimedOut, NetCancelled
   export Socket, socket-handle
   export Listener, listener-handle
-  export net-connect, net-read, net-write, net-close, net-resolve
+  export UdpSocket, udp-socket-handle
+  export net-connect, net-connect-timeout, net-read, net-read-timeout, net-write, net-close, net-resolve
   export net-connect-until, net-read-until, net-write-until
   export net-connect-deadline, net-read-deadline, net-write-deadline
+  export net-set-read-timeout, net-set-write-timeout
   export net-listen, net-accept, net-listener-addr, net-listener-close, net-udp-send
+  export net-udp-bind, net-udp-recv-from, net-udp-recv-from-timeout, net-udp-send-to
+  export net-udp-addr, net-udp-close, net-udp-set-read-timeout, net-udp-set-write-timeout
+  export net-unix-connect, net-unix-listen, net-unix-dgram-send
   export TypedSocket, TypedSocketClosed, TypedSocketListening, TypedSocketConnected
   export net-typed-connect, net-typed-listen, net-typed-accept
   export net-typed-read, net-typed-write, net-typed-close, net-typed-listener-close, net-typed-phase
@@ -93,7 +98,7 @@ module Effect.Net where
     NetTimedOut :: NetError
     NetCancelled :: NetError
 
-  -- An open TCP connection, as the runtime's socket handle word (kept
+  -- An open TCP or Unix stream connection, as the runtime's socket handle word (kept
   -- as the runtime's `I64`: it only ever goes back to the runtime).
   data Socket where
     Socket :: I64 -> Socket
@@ -103,26 +108,47 @@ module Effect.Net where
   socket-handle s = case s of
     Socket h -> h
 
-  -- | A bound TCP listener handle owned by the runtime handle table.
+  -- | A bound TCP or Unix stream listener handle owned by the runtime handle table.
   data Listener where
     -- | Wrap the runtime listener handle word.
     Listener :: I64 -> Listener
 
-  -- | Return the underlying runtime handle word of a TCP listener.
+  -- | Return the underlying runtime handle word of a listener.
   listener-handle :: Listener -> I64
   listener-handle l = case l of
     Listener h -> h
+
+  -- | A bound UDP socket handle owned by the runtime handle table.
+  data UdpSocket where
+    -- | Wrap the runtime UDP socket handle word.
+    UdpSocket :: I64 -> UdpSocket
+
+  -- | Return the underlying runtime handle word of a bound UDP socket.
+  udp-socket-handle :: UdpSocket -> I64
+  udp-socket-handle u = case u of
+    UdpSocket h -> h
 
   -- The runtime words (see this module's header for why they are
   -- pure-typed). Each result is the boundary's word as a `Result`: the
   -- `Err` payload is the named code's own number.
   foreign import ccall "cinch.runtime.netTcpConnect" raw-net-connect :: Bytes -> I64 -> Result I64 I64
   foreign import ccall "cinch.runtime.netTcpConnectUntil" raw-net-connect-until :: Bytes -> I64 -> I64 -> I64 -> Result I64 I64
+  foreign import ccall "cinch.runtime.netTcpConnectTimeout" raw-net-connect-timeout :: Bytes -> I64 -> I64 -> Result I64 I64
+  foreign import ccall "cinch.runtime.netSetReadTimeout" raw-net-set-read-timeout :: I64 -> I64 -> Result I64 Unit
+  foreign import ccall "cinch.runtime.netSetWriteTimeout" raw-net-set-write-timeout :: I64 -> I64 -> Result I64 Unit
   foreign import ccall "cinch.runtime.netTcpListen" raw-net-listen :: Bytes -> I64 -> Result I64 I64
   foreign import ccall "cinch.runtime.netTcpAccept" raw-net-accept :: I64 -> Result I64 I64
   foreign import ccall "cinch.runtime.netListenerAddr" raw-net-listener-addr :: I64 -> Result I64 Bytes
   foreign import ccall "cinch.runtime.netListenerClose" raw-net-listener-close :: I64 -> Result I64 Unit
   foreign import ccall "cinch.runtime.netUdpSend" raw-net-udp-send :: Bytes -> I64 -> Bytes -> Result I64 Nat
+  foreign import ccall "cinch.runtime.netUdpBind" raw-net-udp-bind :: Bytes -> I64 -> Result I64 I64
+  foreign import ccall "cinch.runtime.netUdpRecvFrom" raw-net-udp-recv-from :: I64 -> Nat -> Result I64 Bytes
+  foreign import ccall "cinch.runtime.netUdpSendTo" raw-net-udp-send-to :: I64 -> Bytes -> I64 -> Bytes -> Result I64 Nat
+  foreign import ccall "cinch.runtime.netUdpAddr" raw-net-udp-addr :: I64 -> Result I64 Bytes
+  foreign import ccall "cinch.runtime.netUdpClose" raw-net-udp-close :: I64 -> Result I64 Unit
+  foreign import ccall "cinch.runtime.netUnixConnect" raw-net-unix-connect :: Bytes -> Result I64 I64
+  foreign import ccall "cinch.runtime.netUnixListen" raw-net-unix-listen :: Bytes -> Result I64 I64
+  foreign import ccall "cinch.runtime.netUnixDgramSend" raw-net-unix-dgram-send :: Bytes -> Bytes -> Result I64 Nat
   foreign import ccall "cinch.runtime.netRead" raw-net-read :: I64 -> Nat -> Result I64 Bytes
   foreign import ccall "cinch.runtime.netReadUntil" raw-net-read-until :: I64 -> Nat -> I64 -> I64 -> Result I64 Bytes
   foreign import ccall "cinch.runtime.netWrite" raw-net-write :: I64 -> Bytes -> Result I64 Nat
@@ -172,6 +198,31 @@ module Effect.Net where
       Err c -> Err (net-error-code c)
       Ok h -> Ok (Socket h)
 
+  -- | Connect to `(host, port)` over TCP with a timeout in milliseconds (`0` disables timeout).
+  net-connect-timeout :: forall r. using (io :: Io r) => String -> Nat -> Nat ->{IO r} Result NetError Socket
+  net-connect-timeout host port timeout-ms = case (checked-nat-to-i64 port, checked-nat-to-i64 timeout-ms) of
+    (Some p, Some ms) -> case raw-net-connect-timeout (string-to-bytes host) p ms of
+      Err c -> Err (net-error-code c)
+      Ok h -> Ok (Socket h)
+    other -> Err NetInvalidArgument
+
+  -- | Configure a read timeout in milliseconds (`0` clears) on a TCP or Unix stream socket.
+  net-set-read-timeout :: forall r. using (io :: Io r) => Socket -> Nat ->{IO r} Result NetError Unit
+  net-set-read-timeout s timeout-ms = case s of
+    Socket h -> case checked-nat-to-i64 timeout-ms of
+      None -> Err NetInvalidArgument
+      Some ms -> case raw-net-set-read-timeout h ms of
+        Err c -> Err (net-error-code c)
+        Ok u -> Ok u
+
+  -- | Configure a write timeout in milliseconds (`0` clears) on a TCP or Unix stream socket.
+  net-set-write-timeout :: forall r. using (io :: Io r) => Socket -> Nat ->{IO r} Result NetError Unit
+  net-set-write-timeout s timeout-ms = case s of
+    Socket h -> case checked-nat-to-i64 timeout-ms of
+      None -> Err NetInvalidArgument
+      Some ms -> case raw-net-set-write-timeout h ms of
+        Err c -> Err (net-error-code c)
+        Ok u -> Ok u
   -- | Bind a TCP listener on `host` (UTF-8 host text) and `port` (`0` for an
   -- OS-assigned ephemeral port). Returns the bound `Listener` or a named error.
   net-listen :: forall r. using (io :: Io r) => String -> Nat ->{IO r} Result NetError Listener
@@ -181,14 +232,14 @@ module Effect.Net where
       Err c -> Err (net-error-code c)
       Ok h -> Ok (Listener h)
 
-  -- | Accept one incoming TCP connection on `listener`, returning a connected `Socket`.
+  -- | Accept one incoming TCP or Unix stream connection on `listener`, returning a connected `Socket`.
   net-accept :: forall r. using (io :: Io r) => Listener ->{IO r} Result NetError Socket
   net-accept l = case l of
     Listener h -> case raw-net-accept h of
       Err c -> Err (net-error-code c)
       Ok s -> Ok (Socket s)
 
-  -- | Return the bound local address (`<ip>:<port>`) of `listener` as UTF-8 text.
+  -- | Return the bound local address (`<ip>:<port>` or Unix socket path) of `listener` as UTF-8 text.
   net-listener-addr :: forall r. using (io :: Io r) => Listener ->{IO r} Result NetError String
   net-listener-addr l = case l of
     Listener h -> case raw-net-listener-addr h of
@@ -197,7 +248,7 @@ module Effect.Net where
         Some s -> Ok s
         None -> Err NetIoError
 
-  -- | Close a TCP listener; subsequent operations on it return `Err NetInvalidArgument`.
+  -- | Close a TCP or Unix listener; subsequent operations on it return `Err NetInvalidArgument`.
   net-listener-close :: forall r. using (io :: Io r) => Listener ->{IO r} Result NetError Unit
   net-listener-close l = case l of
     Listener h -> case raw-net-listener-close h of
@@ -211,6 +262,108 @@ module Effect.Net where
     Some p -> case raw-net-udp-send (string-to-bytes host) p payload of
       Err c -> Err (net-error-code c)
       Ok n -> Ok n
+
+  -- | Bind a UDP socket on `(host, port)` (`0` requests an ephemeral port).
+  net-udp-bind :: forall r. using (io :: Io r) => String -> Nat ->{IO r} Result NetError UdpSocket
+  net-udp-bind host port = case checked-nat-to-i64 port of
+    None -> Err NetInvalidArgument
+    Some p -> case raw-net-udp-bind (string-to-bytes host) p of
+      Err c -> Err (net-error-code c)
+      Ok h -> Ok (UdpSocket h)
+
+  -- | Split `<peer>\n<payload>` bytes returned by `cinch_net_udp_recv_from`.
+  split-udp-packet :: Bytes -> Result NetError (String, Bytes)
+  split-udp-packet raw = split-udp-at raw 0 (bytes-len raw)
+
+  -- | Locate the first newline byte separating peer address and datagram payload.
+  split-udp-at :: Bytes -> Nat -> Nat -> Result NetError (String, Bytes)
+  split-udp-at raw i n =
+    if i >= n || i >= bytes-len raw then Err NetIoError
+    else if bytes-get raw i == 10 then
+      let peer-bytes = bytes-new i in
+      let d1 = if i > 0 then bytes-copy-range peer-bytes raw 0 0 i else () in
+      let body-len = bytes-len raw - (i + 1) in
+      let body-bytes = bytes-new body-len in
+      let d2 = if body-len > 0 && i + 1 + body-len <= bytes-len raw then bytes-copy-range body-bytes raw 0 (i + 1) body-len else () in
+      case string-from-bytes peer-bytes of
+        Some peer -> Ok (peer, body-bytes)
+        None -> Err NetIoError
+    else split-udp-at raw (i + 1) n
+
+  -- | Receive one UDP datagram (up to `max` bytes), returning `(peer-addr, payload)`.
+  net-udp-recv-from :: forall r. using (io :: Io r) => UdpSocket -> Nat ->{IO r} Result NetError (String, Bytes)
+  net-udp-recv-from u max = case u of
+    UdpSocket h -> case raw-net-udp-recv-from h max of
+      Err c -> Err (net-error-code c)
+      Ok raw -> split-udp-packet raw
+
+  -- | Receive one UDP datagram distinguishing read timeouts as `Err NetTimedOut`.
+  net-udp-recv-from-timeout :: forall r. using (io :: Io r) => UdpSocket -> Nat ->{IO r} Result NetError (String, Bytes)
+  net-udp-recv-from-timeout u max = case u of
+    UdpSocket h -> case raw-net-udp-recv-from h max of
+      Err c -> Err (net-error-code c)
+      Ok raw -> split-udp-packet raw
+
+  -- | Send a UDP datagram from a bound `UdpSocket` to `(host, port)`.
+  net-udp-send-to :: forall r. using (io :: Io r) => UdpSocket -> String -> Nat -> Bytes ->{IO r} Result NetError Nat
+  net-udp-send-to u host port payload = case u of
+    UdpSocket h -> case checked-nat-to-i64 port of
+      None -> Err NetInvalidArgument
+      Some p -> case raw-net-udp-send-to h (string-to-bytes host) p payload of
+        Err c -> Err (net-error-code c)
+        Ok n -> Ok n
+
+  -- | Return the bound local `<ip>:<port>` address of a `UdpSocket`.
+  net-udp-addr :: forall r. using (io :: Io r) => UdpSocket ->{IO r} Result NetError String
+  net-udp-addr u = case u of
+    UdpSocket h -> case raw-net-udp-addr h of
+      Err c -> Err (net-error-code c)
+      Ok bs -> case string-from-bytes bs of
+        Some s -> Ok s
+        None -> Err NetIoError
+
+  -- | Configure a read timeout in milliseconds (`0` clears) on a bound `UdpSocket`.
+  net-udp-set-read-timeout :: forall r. using (io :: Io r) => UdpSocket -> Nat ->{IO r} Result NetError Unit
+  net-udp-set-read-timeout u timeout-ms = case u of
+    UdpSocket h -> case checked-nat-to-i64 timeout-ms of
+      None -> Err NetInvalidArgument
+      Some ms -> case raw-net-set-read-timeout h ms of
+        Err c -> Err (net-error-code c)
+        Ok ok -> Ok ok
+
+  -- | Configure a write timeout in milliseconds (`0` clears) on a bound `UdpSocket`.
+  net-udp-set-write-timeout :: forall r. using (io :: Io r) => UdpSocket -> Nat ->{IO r} Result NetError Unit
+  net-udp-set-write-timeout u timeout-ms = case u of
+    UdpSocket h -> case checked-nat-to-i64 timeout-ms of
+      None -> Err NetInvalidArgument
+      Some ms -> case raw-net-set-write-timeout h ms of
+        Err c -> Err (net-error-code c)
+        Ok ok -> Ok ok
+
+  -- | Close a bound `UdpSocket`.
+  net-udp-close :: forall r. using (io :: Io r) => UdpSocket ->{IO r} Result NetError Unit
+  net-udp-close u = case u of
+    UdpSocket h -> case raw-net-udp-close h of
+      Err c -> Err (net-error-code c)
+      Ok ok -> Ok ok
+
+  -- | Connect to a Unix domain stream socket at `socket-path`.
+  net-unix-connect :: forall r. using (io :: Io r) => String ->{IO r} Result NetError Socket
+  net-unix-connect socket-path = case raw-net-unix-connect (string-to-bytes socket-path) of
+    Err c -> Err (net-error-code c)
+    Ok h -> Ok (Socket h)
+
+  -- | Bind a Unix domain stream listener at `socket-path` (accept with `net-accept`).
+  net-unix-listen :: forall r. using (io :: Io r) => String ->{IO r} Result NetError Listener
+  net-unix-listen socket-path = case raw-net-unix-listen (string-to-bytes socket-path) of
+    Err c -> Err (net-error-code c)
+    Ok h -> Ok (Listener h)
+
+  -- | Send one Unix domain datagram to `socket-path` (e.g. `/dev/log`).
+  net-unix-dgram-send :: forall r. using (io :: Io r) => String -> Bytes ->{IO r} Result NetError Nat
+  net-unix-dgram-send socket-path payload = case raw-net-unix-dgram-send (string-to-bytes socket-path) payload of
+    Err c -> Err (net-error-code c)
+    Ok n -> Ok n
 
   -- Read up to `max` bytes of the socket: `Ok` of what one platform
   -- call produced (empty at the end of the stream), or the named error.
@@ -235,6 +388,12 @@ module Effect.Net where
       Err c -> Err (net-error-code c)
       Ok b -> Ok b
 
+  -- | Read up to `max` bytes of a socket, distinguishing read timeouts as `Err NetTimedOut`.
+  net-read-timeout :: forall r. using (io :: Io r) => Socket -> Nat ->{IO r} Result NetError Bytes
+  net-read-timeout s max = case s of
+    Socket h -> case raw-net-read h max of
+      Err c -> Err (net-error-code c)
+      Ok b -> Ok b
   -- Write `bs` to the socket: the byte count (the whole buffer goes),
   -- or the named error.
   net-write :: forall r. using (io :: Io r) => Socket -> Bytes ->{IO r} Result NetError Nat

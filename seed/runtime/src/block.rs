@@ -10,7 +10,7 @@
 //! [`allocate_block`] and [`free`] are the only functions that touch the
 //! backing allocator, through [`crate::heap::alloc_block`] and
 //! [`crate::heap::free_block`] (the small-object heap of [`crate::small`]
-//! for every block of up to 256 bytes, the system allocator above that).
+//! for every block of up to 512 bytes, the system allocator above that).
 //!
 //! A shaped block (a constructor, closure or dictionary) describes
 //! itself (design/self-describing-blocks.md): its header's layout field is
@@ -116,6 +116,18 @@ fn plan(payload: usize, ext: bool) -> Option<Layout> {
 /// counting global allocator ([`crate::heap`]) never answers null, so a
 /// refused allocation never returns here either.
 unsafe fn allocate_block(payload: usize, header: u64, ext: Option<u64>, immortal: bool, zeroed: bool) -> *mut u8 {
+    if !immortal && ext.is_none() && crate::heap::fast_alloc_enabled() {
+        if let Some(total) = payload.checked_add(HEADER_BYTES) {
+            if let Some(base) = unsafe { crate::heap::alloc_block_fast_small(total) } {
+                let p = unsafe { base.add(HEADER_BYTES) };
+                if zeroed {
+                    unsafe { p.write_bytes(0, payload) };
+                }
+                unsafe { write_header(p, header) };
+                return p;
+            }
+        }
+    }
     let Some(layout) = plan(payload, ext.is_some()) else {
         crate::heap::request_too_large(payload);
     };
@@ -257,6 +269,18 @@ pub unsafe fn allocate_ctor(size: usize, field: u32, zeroed: bool) -> *mut u8 {
 pub unsafe fn allocate_ctor_fixed<const PAYLOAD: usize>(field: u32) -> *mut u8 {
     let hdr = header(RC_FRESH, KIND_CTOR, field);
     let total = PAYLOAD + HEADER_BYTES;
+    if crate::heap::fast_alloc_enabled() {
+        if let Some(base) = unsafe { crate::heap::alloc_block_fast_small(total) } {
+            let p = unsafe { base.add(HEADER_BYTES) };
+            unsafe { write_header(p, hdr) };
+            return p;
+        }
+    }
+    unsafe { allocate_ctor_fixed_slow::<PAYLOAD>(field, hdr, total) }
+}
+
+#[inline(never)]
+unsafe fn allocate_ctor_fixed_slow<const PAYLOAD: usize>(field: u32, hdr: u64, total: usize) -> *mut u8 {
     if let Some(p) = unsafe { crate::arena::serve(total, HEADER_BYTES) } {
         unsafe { write_header(p, crate::arena::arena_header(KIND_CTOR, field)) };
         crate::alloc_kinds::note_arena(KIND_CTOR, total);
@@ -480,6 +504,30 @@ const fn slots_below(words: usize) -> u64 {
 const CODE_LOW_BITS: u64 = 0x5555_5555_5555_5555;
 const _: () = assert!(SCAN_BITS == 2 && SCAN_TOBJ == 2 && SCAN_CODE_MASK == 3);
 
+/// Fast 1-bit counted-slot mask for inline shaped blocks (`CTOR`, `CLOSURE`,
+/// `DICT` with `!shape_escaped(layout)`), bypassing the 2-bit-per-slot SWAR
+/// `counted_codes` expansion in [`Scan::of`]. Every set bit represents a
+/// `SCAN_TOBJ` slot. Returns `None` for non-shaped or escaped blocks.
+#[inline(always)]
+pub unsafe fn inline_tobj_mask(p: *const u8, h: u64) -> Option<u64> {
+    let k = kind(h);
+    if !kind_has_shape(k) {
+        return None;
+    }
+    let l = layout(h);
+    if shape_escaped(l) {
+        return None;
+    }
+    let mut mask = shape_field_mask(l) << (shape_prefix_words(k) as usize);
+    if k == KIND_CLOSURE {
+        let words = unsafe { closure_words(p) };
+        if words < 64 {
+            mask &= (1u64 << words) - 1;
+        }
+    }
+    Some(mask)
+}
+
 impl Scan {
     /// The scan of the live heap or static block at `p` whose header is
     /// `h`. A closure filled past its description, an invalid pointer map
@@ -667,8 +715,10 @@ pub unsafe fn free(p: *mut u8) {
 /// As for [`free`]; `local` is the calling thread's heap, or `None`.
 #[inline(always)]
 pub(crate) unsafe fn free_in(p: *mut u8, h: u64, debug: bool, local: Option<&crate::small::Heap>) {
-    crate::arena::note_escape_heap_free(p);
-    crate::allocator::note_mortal_free(p);
+    if !crate::heap::fast_free_enabled() {
+        crate::arena::note_escape_heap_free(p);
+        crate::allocator::note_mortal_free(p);
+    }
     #[cfg(test)]
     if kind(h) == KIND_ARRAY {
         crate::cycle::retire_array(p as usize);

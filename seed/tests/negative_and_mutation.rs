@@ -14,22 +14,8 @@ mod common;
 use common::source_frontend::{check_sources as check_source, run_source};
 use std::process::Command;
 
-const DATA_FINITE: &str = include_str!("../prelude/Data/Finite.cinch");
-const ALGEBRA_COMMUTATIVE: &str = include_str!("../prelude/Algebra/Commutative.cinch");
-const EFFECT_TEST_PROPERTY: &str = include_str!("../prelude/Effect/Test/Property.cinch");
-const EFFECT_TEST_MUTATE: &str = include_str!("../prelude/Effect/Test/Mutate.cinch");
-
 fn check_with_testing_stdlib(tag: &str, main_src: &str) -> Result<(), String> {
-    let dir = common::project(
-        tag,
-        &[
-            ("Data.Finite.cinch", DATA_FINITE),
-            ("Algebra.Commutative.cinch", ALGEBRA_COMMUTATIVE),
-            ("Effect.Test.Property.cinch", EFFECT_TEST_PROPERTY),
-            ("Effect.Test.Mutate.cinch", EFFECT_TEST_MUTATE),
-            ("Main.cinch", main_src),
-        ],
-    );
+    let dir = common::project(tag, &[("Main.cinch", main_src)]);
     common::drive_with_profile(
         cinch::driver::Mode::Check,
         cinch::check::StageMode::Refresh,
@@ -42,16 +28,7 @@ fn check_with_testing_stdlib(tag: &str, main_src: &str) -> Result<(), String> {
 }
 
 fn run_with_testing_stdlib(tag: &str, main_src: &str) -> Result<i32, String> {
-    let dir = common::project(
-        tag,
-        &[
-            ("Data.Finite.cinch", DATA_FINITE),
-            ("Algebra.Commutative.cinch", ALGEBRA_COMMUTATIVE),
-            ("Effect.Test.Property.cinch", EFFECT_TEST_PROPERTY),
-            ("Effect.Test.Mutate.cinch", EFFECT_TEST_MUTATE),
-            ("Main.cinch", main_src),
-        ],
-    );
+    let dir = common::project(tag, &[("Main.cinch", main_src)]);
     common::drive_with_profile(
         cinch::driver::Mode::Run,
         cinch::check::StageMode::Refresh,
@@ -578,7 +555,7 @@ module RuntimeSchemataTarget where
 
     // Imported, aliased identifiers execute the same checked plugin in the CLI.
     let plugin_file = tmp.join("PluginTarget.cinch");
-    std::fs::write(&plugin_file, format!("{DATA_FINITE}\n{ALGEBRA_COMMUTATIVE}\n{EFFECT_TEST_PROPERTY}\n{EFFECT_TEST_MUTATE}\n{}", r#"
+    std::fs::write(&plugin_file, r#"
 module DomainPlugins where
   import Data.Bool
   import Data.Finite
@@ -625,7 +602,7 @@ module PluginTarget where
   default-colour _ = Red
   main :: Unit -> Int
   main _ = if Domain.colour-law () then (case default-colour () of Red -> 0; Blue -> 1) else 2
-"#)).unwrap();
+"#).unwrap();
     let plugin = Command::new(&bin)
         .args(["mutate", "--verify", "--json", plugin_file.to_str().unwrap()])
         .output().expect("invoke imported mutator plugin");

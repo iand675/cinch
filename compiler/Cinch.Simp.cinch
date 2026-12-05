@@ -11,7 +11,7 @@ module Cinch.Simp where
   import Data.Bytes (bytes-len, bytes-get)
   import Data.Int (int-div, int-rem, int-to-i64)
   import Data.Nat (nat-to-i64)
-  import Data.String (string-compare, string-to-bytes)
+  import Data.String (string-byte-length, string-compare, string-slice, string-to-bytes)
   import Prim.Machine (wrapping-i64-to-u32, wrapping-i64-to-u64, wrapping-add-u32, wrapping-mul-u64, bit-and-u64, bit-or-u64, bit-xor-u64, wrapping-shl-u64, wrapping-shr-u64, eq-u64, ne-u64)
 
   export STerm, SInt, SVar, SAdd, SSub, SMul, SApp, SArg, SArgsEnd, sapp, sargs-from-list, sargs-to-list
@@ -208,6 +208,18 @@ module Cinch.Simp where
   sapp name args = SApp name (sargs-from-list args)
 
   -- Conversions between Cinch.Proof and STerm/SProp.
+  simp-arith-call-name :: String -> String
+  simp-arith-call-name name =
+    if string-compare name "#tf:fn:" >= 0 && string-compare name "#tf:fn;" < 0 then
+      string-slice name 4 (string-byte-length name)
+    else name
+
+  simp-sterm-call-name :: String -> String
+  simp-sterm-call-name name =
+    if string-compare name "fn:" >= 0 && string-compare name "fn;" < 0 then
+      "#tf:" <> name
+    else name
+
   sterm-from-arith :: Arithmetic -> STerm
   sterm-from-arith a = case a of
     AInteger n -> SInt n
@@ -215,7 +227,7 @@ module Cinch.Simp where
     APlus x y -> SAdd (sterm-from-arith x) (sterm-from-arith y)
     AMinus x y -> SSub (sterm-from-arith x) (sterm-from-arith y)
     ATimes x y -> SMul (sterm-from-arith x) (sterm-from-arith y)
-    ACall name args -> SApp name (sterm-from-arith args)
+    ACall name args -> SApp (simp-arith-call-name name) (sterm-from-arith args)
     AArgument x xs -> SArg (sterm-from-arith x) (sterm-from-arith xs)
     AArgumentsEnd -> SArgsEnd
 
@@ -242,7 +254,7 @@ module Cinch.Simp where
       Some x -> case sterm-to-arith b of Some y -> Some (ATimes x y); None -> None
       None -> None
     SApp name args -> case sterm-to-arith args of
-      Some aargs -> Some (ACall name aargs)
+      Some aargs -> Some (ACall (simp-sterm-call-name name) aargs)
       None -> None
     SArg x xs -> case sterm-to-arith x of
       Some a -> case sterm-to-arith xs of Some more -> Some (AArgument a more); None -> None

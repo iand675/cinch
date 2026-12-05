@@ -35,6 +35,7 @@
 module Data.Mutable.Vec where
 
   import Data.Machine
+  import Data.Mutable.Internal.Vec
   import Data.Option
   import Data.Nat
   import Data.Ordering
@@ -58,11 +59,6 @@ module Data.Mutable.Vec where
   foreign import ccall "cinch.runtime.slotsMove" slots-move :: forall a. Array a -> U64 -> Array a -> U64 -> U64 -> Unit
   foreign import ccall "cinch.runtime.slotsClear" slots-clear :: forall a. Array a -> U64 -> U64 -> Unit
   foreign import ccall "cinch.runtime.slotsFoldNat" fold-nat :: Nat -> U64
-
-  -- The header: one raw word (the length) and one cell holding the
-  -- current storage, replaced when the vector reallocates.
-  data Vec r a where
-    MkVec :: Array U64 -> Array (Array a) -> Vec r a
 
   -- ------------------------------------------------------------------
   -- Words

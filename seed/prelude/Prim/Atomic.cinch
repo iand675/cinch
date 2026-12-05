@@ -15,6 +15,7 @@
 module Prim.Atomic where
 
   import Data.Machine
+  import Prim.Wide (ArmLse)
 
   export atomic-load-relaxed-i64, atomic-load-acquire-i64, atomic-load-seqcst-i64
   export atomic-store-relaxed-i64, atomic-store-release-i64, atomic-store-seqcst-i64
@@ -96,7 +97,15 @@ module Prim.Atomic where
 
   -- | Strong atomic compare-and-exchange (`acq_rel` success, `acquire` failure).
   -- Returns `True` if `*addr == expected` and `desired` was stored.
+  -- Uses single-instruction ARMv8.1 LSE `casal` when `ArmLse` is available.
   prim atomic-cas-acqrel-i64 :: I64 -> I64 -> I64 ->{MVar} Bool where
+    unsafe llvm {
+      %p = inttoptr i64 %0 to ptr
+      %r = cmpxchg ptr %p, i64 %1, i64 %2 acq_rel acquire, align 8
+      %ok = extractvalue { i64, i1 } %r, 1
+      %z = zext i1 %ok to i8
+      ret i8 %z
+    } when arch aarch64 when Available ArmLse
     unsafe llvm {
       %p = inttoptr i64 %0 to ptr
       %r = cmpxchg ptr %p, i64 %1, i64 %2 acq_rel acquire, align 8
@@ -107,7 +116,15 @@ module Prim.Atomic where
 
   -- | Strong atomic compare-and-exchange (`seq_cst` success and failure).
   -- Returns `True` if `*addr == expected` and `desired` was stored.
+  -- Uses single-instruction ARMv8.1 LSE `casal` when `ArmLse` is available.
   prim atomic-cas-seqcst-i64 :: I64 -> I64 -> I64 ->{MVar} Bool where
+    unsafe llvm {
+      %p = inttoptr i64 %0 to ptr
+      %r = cmpxchg ptr %p, i64 %1, i64 %2 seq_cst seq_cst, align 8
+      %ok = extractvalue { i64, i1 } %r, 1
+      %z = zext i1 %ok to i8
+      ret i8 %z
+    } when arch aarch64 when Available ArmLse
     unsafe llvm {
       %p = inttoptr i64 %0 to ptr
       %r = cmpxchg ptr %p, i64 %1, i64 %2 seq_cst seq_cst, align 8
@@ -117,7 +134,13 @@ module Prim.Atomic where
     }
 
   -- | Atomic fetch-and-add (`acq_rel`), returning the previous value.
+  -- Uses single-instruction ARMv8.1 LSE `ldaddal` when `ArmLse` is available.
   prim atomic-fetch-add-acqrel-i64 :: I64 -> I64 ->{MVar} I64 where
+    unsafe llvm {
+      %p = inttoptr i64 %0 to ptr
+      %old = atomicrmw add ptr %p, i64 %1 acq_rel, align 8
+      ret i64 %old
+    } when arch aarch64 when Available ArmLse
     unsafe llvm {
       %p = inttoptr i64 %0 to ptr
       %old = atomicrmw add ptr %p, i64 %1 acq_rel, align 8
@@ -125,7 +148,13 @@ module Prim.Atomic where
     }
 
   -- | Atomic fetch-and-add (`monotonic`), returning the previous value.
+  -- Uses single-instruction ARMv8.1 LSE `ldadd` when `ArmLse` is available.
   prim atomic-fetch-add-relaxed-i64 :: I64 -> I64 ->{MVar} I64 where
+    unsafe llvm {
+      %p = inttoptr i64 %0 to ptr
+      %old = atomicrmw add ptr %p, i64 %1 monotonic, align 8
+      ret i64 %old
+    } when arch aarch64 when Available ArmLse
     unsafe llvm {
       %p = inttoptr i64 %0 to ptr
       %old = atomicrmw add ptr %p, i64 %1 monotonic, align 8
@@ -133,7 +162,13 @@ module Prim.Atomic where
     }
 
   -- | Atomic swap (`acq_rel`), returning the previous value.
+  -- Uses single-instruction ARMv8.1 LSE `swpal` when `ArmLse` is available.
   prim atomic-swap-acqrel-i64 :: I64 -> I64 ->{MVar} I64 where
+    unsafe llvm {
+      %p = inttoptr i64 %0 to ptr
+      %old = atomicrmw xchg ptr %p, i64 %1 acq_rel, align 8
+      ret i64 %old
+    } when arch aarch64 when Available ArmLse
     unsafe llvm {
       %p = inttoptr i64 %0 to ptr
       %old = atomicrmw xchg ptr %p, i64 %1 acq_rel, align 8

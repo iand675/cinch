@@ -37,8 +37,8 @@ module Cinch.Core where
   export bv-goal-refusal
   export core-builtin-constructor-value
   export scoped-finite-expression-total
-  export checked-native-scalar-reference, checked-native-scalar-call
-  export scoped-core-case-facts, scoped-core-case-rest-facts, normalized-case-rest-facts, case-pattern-may-prove, core-alternative-covers, opening-value-types, opening-value-patterns
+  export checked-native-scalar-reference, checked-native-scalar-call, checked-native-runtime-primitive
+  export scoped-core-case-facts, scoped-core-case-rest-facts, normalized-case-rest-facts, case-pattern-may-prove, core-alternative-covers, alternative-covers-using, opening-value-types, opening-value-patterns
   export CorePattern, CPWild, CPProof, CPErasedValue, CPVar, erased-pattern, CPAs, CPConstructor, CPInt, CPString, CPChar, CPSymbol, CPTuple, CPField, CPDone
   export CoreTerm, CUse, CLocal, CInt, CString, CChar, CSymbol, CUnit, CApply, CLambda, CPolyIntro, CPolyElim, CQualIntro, CQualElim, CLet, CIf, CCase, CTuple, CPrimitive, CGuard, CCast
   export CRecursiveFunctions, CRecursiveValues, CRecursiveBinding, CRecursiveBindingsEnd
@@ -1495,6 +1495,7 @@ module Cinch.Core where
             && rewrite-types-equal actuals supplied && rewrite-evidences-equal evidence proofs
         other -> False
       CApply sp ty f x -> case second of CApply at other g y -> typed && equal f g && equal x y; other -> False
+      CApplyEff sp ty row f x -> case second of CApplyEff at other other-row g y -> typed && rewrite-type-equal row other-row && equal f g && equal x y; other -> False
       CLambda sp ty (CPVar site domain id name) body -> case second of
         CLambda at other (CPVar source carrier key display) rhs ->
           typed && rewrite-type-equal domain carrier && rewrite-equal arguments ((id, key) : binders) body rhs
@@ -1742,7 +1743,9 @@ module Cinch.Core where
         || name == "cinch.runtime.bytesCopy" || name == "cinch.runtime.bytesNew"
         || name == "cinch.runtime.slotsWrite" || name == "cinch.runtime.slotsTake"
         || name == "cinch.runtime.slotsMove" || name == "cinch.runtime.slotsClear"
-        || name == "cinch.runtime.slotsNew"))
+        || name == "cinch.runtime.slotsNew" || name == "cinch.runtime.slotsEnsureUnique"
+        || name == "cinch.runtime.slotsCopy" || name == "cinch.runtime.arrayEnsureUnique"
+        || name == "cinch.runtime.arrayTakeSlot" || name == "cinch.runtime.arrayPutSlot"))
       || name == bytes-set-global
       || name == bytes-copy-range-global
       || name == bytes-new-global then [(sp, None)] else []
@@ -2129,98 +2132,126 @@ module Cinch.Core where
     KValue carrier -> collect-type-metas st carrier tail
     KFun a b -> collect-kind-type-metas st a (collect-kind-type-metas st b tail)
     other -> tail
+  collect-norm-type-metas :: Store -> UType -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-norm-type-metas st ty tail = collect-type-metas st (normalize st ty) tail
+  collect-types-metas :: Store -> List UType -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-types-metas st types tail = case types of [] -> tail; ty : rest -> collect-norm-type-metas st ty (collect-types-metas st rest tail)
+  collect-given-metas :: Store -> List CoreGiven -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-given-metas st givens tail = case givens of [] -> tail; given : rest -> collect-norm-type-metas st (given.ty) (collect-given-metas st rest tail)
+  collect-evidence-metas :: Store -> CoreEvidence -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-evidence-metas st evidence tail = case evidence of
+    CENeeded s ty scope -> collect-norm-type-metas st ty (collect-given-metas st scope tail)
+    CEGiven s ty name -> collect-norm-type-metas st ty tail
+    CECopy s carrier -> collect-norm-type-metas st carrier tail
+    CEKernel s carrier -> collect-norm-type-metas st carrier tail
+    CEBoxed s carrier -> collect-norm-type-metas st carrier tail
+    CEInstance s ty name actuals args -> collect-norm-type-metas st ty (collect-types-metas st actuals (collect-evidence-metas st args tail))
+    CEArgument s arg rest -> collect-evidence-metas st arg (collect-evidence-metas st rest tail)
+    CEArgumentsEnd s -> tail
+  collect-evidences-metas :: Store -> List CoreEvidence -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-evidences-metas st evidences tail = case evidences of [] -> tail; evidence : rest -> collect-evidence-metas st evidence (collect-evidences-metas st rest tail)
+  collect-requirements-metas :: Store -> List Requirement -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-requirements-metas st rs tail = case rs of [] -> tail; r : rest -> collect-norm-type-metas st (r.ty) (collect-requirements-metas st rest tail)
+  collect-pattern-metas :: Store -> CorePattern -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-pattern-metas st p tail = case p of
+    CPWild s ty -> collect-norm-type-metas st ty tail
+    CPVar s ty id name -> collect-norm-type-metas st ty tail
+    CPProof s ty id name -> collect-norm-type-metas st ty tail
+    CPErasedValue s ty id name -> collect-norm-type-metas st ty tail
+    CPAs s ty id name inner -> collect-norm-type-metas st ty (collect-pattern-metas st inner tail)
+    CPConstructor s ty name actuals constructor fields -> collect-norm-type-metas st ty (collect-types-metas st actuals (collect-norm-type-metas st constructor (collect-pattern-metas st fields tail)))
+    CPInt s ty text -> collect-norm-type-metas st ty tail
+    CPString s ty text -> collect-norm-type-metas st ty tail
+    CPChar s ty text -> collect-norm-type-metas st ty tail
+    CPSymbol s ty text -> collect-norm-type-metas st ty tail
+    CPTuple s ty fields -> collect-norm-type-metas st ty (collect-pattern-metas st fields tail)
+    CPField s x rest -> collect-pattern-metas st x (collect-pattern-metas st rest tail)
+    CPDone s -> tail
+  collect-term-metas :: Store -> CoreTerm -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-term-metas st term tail = case term of
+    CUse s ty name role actuals -> collect-norm-type-metas st ty (collect-types-metas st actuals tail)
+    CLocal s ty id name actuals -> collect-norm-type-metas st ty (collect-types-metas st actuals tail)
+    CProofRef s ty id name -> collect-norm-type-metas st ty tail
+    CProofRefl s predicate -> collect-norm-type-metas st predicate tail
+    CProofSearch s predicate assumption evidence -> collect-norm-type-metas st predicate tail
+    CProofComb s predicate rule args -> collect-norm-type-metas st predicate (collect-term-metas st args tail)
+    CProofTodo s predicate reason -> collect-norm-type-metas st predicate tail
+    CQualifiedUse s ty name role actuals evidence -> collect-norm-type-metas st ty (collect-types-metas st actuals (collect-evidences-metas st evidence tail))
+    CMethod s ty name owner slot actuals evidence -> collect-norm-type-metas st ty (collect-types-metas st actuals (collect-evidences-metas st evidence tail))
+    CInt s ty text -> collect-norm-type-metas st ty tail
+    CString s ty text -> collect-norm-type-metas st ty tail
+    CChar s ty text -> collect-norm-type-metas st ty tail
+    CSymbol s ty text -> collect-norm-type-metas st ty tail
+    CUnit s ty -> collect-norm-type-metas st ty tail
+    CApply s ty f x -> collect-norm-type-metas st ty (collect-term-metas st f (collect-term-metas st x tail))
+    CApplyEff s ty row f x -> collect-norm-type-metas st ty (collect-norm-type-metas st row (collect-term-metas st f (collect-term-metas st x tail)))
+    CErasedApply s ty row f witness -> collect-norm-type-metas st ty (collect-norm-type-metas st row (collect-term-metas st f (collect-term-metas st witness tail)))
+    CDecision s ty predicate condition -> collect-norm-type-metas st ty (collect-norm-type-metas st predicate (collect-term-metas st condition tail))
+    CScope s ty region evidence callback -> collect-norm-type-metas st ty (collect-norm-type-metas st region (collect-evidence-metas st evidence (collect-term-metas st callback tail)))
+    CMemoScope s ty region body -> collect-norm-type-metas st ty (collect-norm-type-metas st region (collect-term-metas st body tail))
+    CSpawn s ty token body -> collect-norm-type-metas st ty (collect-term-metas st token (collect-term-metas st body tail))
+    CJoin s ty token body -> collect-norm-type-metas st ty (collect-term-metas st token (collect-term-metas st body tail))
+    CWith s ty given value body -> collect-norm-type-metas st ty (collect-norm-type-metas st (given.ty) (collect-term-metas st value (collect-term-metas st body tail)))
+    CHandler s ty returned operations -> collect-norm-type-metas st ty (collect-term-metas st returned (collect-term-metas st operations tail))
+    CHandle s ty label residual body handled-by -> collect-norm-type-metas st ty (collect-norm-type-metas st label (collect-norm-type-metas st residual (collect-term-metas st body (collect-term-metas st handled-by tail))))
+    CHandlerOperation s slot openings row closure rest -> handler-opening-metas st openings <> collect-norm-type-metas st row (collect-term-metas st closure (collect-term-metas st rest tail))
+    CLambda s ty p body -> collect-norm-type-metas st ty (collect-pattern-metas st p (collect-term-metas st body tail))
+    CLet s ty id name sc rhs body -> collect-norm-type-metas st ty (collect-norm-type-metas st (scheme-body sc) (collect-requirements-metas st (scheme-requirements sc) (collect-term-metas st rhs (collect-term-metas st body tail))))
+    CRecursiveFunctions s ty members body -> collect-norm-type-metas st ty (recursive-function-metas st members <> collect-term-metas st body tail)
+    CRecursiveValues s ty region members body -> collect-norm-type-metas st ty (collect-norm-type-metas st region (recursive-function-metas st members <> collect-term-metas st body tail))
+    CIf s ty condition yes no -> collect-norm-type-metas st ty (collect-term-metas st condition (collect-term-metas st yes (collect-term-metas st no tail)))
+    CCase s ty value alts -> collect-norm-type-metas st ty (collect-term-metas st value (collect-term-metas st alts tail))
+    CTuple s ty fields -> collect-norm-type-metas st ty (collect-term-metas st fields tail)
+    CPolyIntro s ty poly-ids fields -> collect-norm-type-metas st ty (collect-term-metas st fields tail)
+    CPolyElim s ty fields poly-args -> collect-norm-type-metas st ty (collect-term-metas st fields tail)
+    CQualIntro s ty givens body -> collect-norm-type-metas st ty (collect-given-metas st givens (collect-term-metas st body tail))
+    CQualElim s ty value evidence -> collect-norm-type-metas st ty (collect-term-metas st value (collect-evidences-metas st evidence tail))
+    CPrimitive s ty name args -> collect-norm-type-metas st ty (collect-term-metas st args tail)
+    CProved s ty evidence body -> collect-norm-type-metas st ty (collect-term-metas st body tail)
+    CRefine s ty evidence body -> collect-norm-type-metas st ty (collect-term-metas st body tail)
+    CRefineProof s ty witness body -> collect-norm-type-metas st ty (collect-term-metas st witness (collect-term-metas st body tail))
+    CForget s ty body -> collect-norm-type-metas st ty (collect-term-metas st body tail)
+    CCast s ty body -> collect-norm-type-metas st ty (collect-term-metas st body tail)
+    CRequire s ty body -> collect-norm-type-metas st ty (collect-term-metas st body tail)
+    CDischarge s ty evidence _ body -> collect-norm-type-metas st ty (collect-term-metas st body tail)
+    CGuard s ty guard rhs -> collect-norm-type-metas st ty (collect-term-metas st guard (collect-term-metas st rhs tail))
+    CArgument s x rest -> collect-term-metas st x (collect-term-metas st rest tail)
+    CAlternative s p body rest -> collect-pattern-metas st p (collect-term-metas st body (collect-term-metas st rest tail))
+    other -> tail
+  collect-patterns-metas :: Store -> List CorePattern -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-patterns-metas st patterns tail = case patterns of [] -> tail; p : rest -> collect-pattern-metas st p (collect-patterns-metas st rest tail)
+  collect-clauses-metas :: Store -> List CoreClause -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-clauses-metas st clauses tail = case clauses of [] -> tail; (CoreClause s ps body) : rest -> collect-patterns-metas st ps (collect-term-metas st body (collect-clauses-metas st rest tail))
   types-metas :: Store -> List UType -> List (Nat, Kind)
-  types-metas st types = case types of [] -> []; ty : rest -> type-metas st ty <> types-metas st rest
+  types-metas st types = collect-types-metas st types []
   given-metas :: Store -> List CoreGiven -> List (Nat, Kind)
-  given-metas st givens = case givens of [] -> []; given : rest -> type-metas st (given.ty) <> given-metas st rest
+  given-metas st givens = collect-given-metas st givens []
   evidence-metas :: Store -> CoreEvidence -> List (Nat, Kind)
-  evidence-metas st evidence = case evidence of
-    CENeeded s ty scope -> type-metas st ty <> given-metas st scope
-    CEGiven s ty name -> type-metas st ty
-    CECopy s carrier -> type-metas st carrier
-    CEKernel s carrier -> type-metas st carrier
-    CEBoxed s carrier -> type-metas st carrier
-    CEInstance s ty name actuals args -> type-metas st ty <> types-metas st actuals <> evidence-metas st args
-    CEArgument s arg rest -> evidence-metas st arg <> evidence-metas st rest
-    CEArgumentsEnd s -> []
+  evidence-metas st evidence = collect-evidence-metas st evidence []
   evidences-metas :: Store -> List CoreEvidence -> List (Nat, Kind)
-  evidences-metas st evidences = case evidences of [] -> []; evidence : rest -> evidence-metas st evidence <> evidences-metas st rest
+  evidences-metas st evidences = collect-evidences-metas st evidences []
   requirements-metas :: Store -> List Requirement -> List (Nat, Kind)
-  requirements-metas st rs = case rs of [] -> []; r : rest -> type-metas st (r.ty) <> requirements-metas st rest
+  requirements-metas st rs = collect-requirements-metas st rs []
   pattern-metas :: Store -> CorePattern -> List (Nat, Kind)
-  pattern-metas st p = case p of
-    CPWild s ty -> type-metas st ty
-    CPVar s ty id name -> type-metas st ty
-    CPProof s ty id name -> type-metas st ty
-    CPErasedValue s ty id name -> type-metas st ty
-    CPAs s ty id name inner -> type-metas st ty <> pattern-metas st inner
-    CPConstructor s ty name actuals constructor fields -> type-metas st ty <> types-metas st actuals <> type-metas st constructor <> pattern-metas st fields
-    CPInt s ty text -> type-metas st ty
-    CPString s ty text -> type-metas st ty
-    CPChar s ty text -> type-metas st ty
-    CPSymbol s ty text -> type-metas st ty
-    CPTuple s ty fields -> type-metas st ty <> pattern-metas st fields
-    CPField s x rest -> pattern-metas st x <> pattern-metas st rest
-    CPDone s -> []
+  pattern-metas st p = collect-pattern-metas st p []
   term-metas :: Store -> CoreTerm -> List (Nat, Kind)
-  term-metas st term = case term of
-    CUse s ty name role actuals -> type-metas st ty <> types-metas st actuals
-    CLocal s ty id name actuals -> type-metas st ty <> types-metas st actuals
-    CProofRef s ty id name -> type-metas st ty
-    CProofRefl s predicate -> type-metas st predicate
-    CProofSearch s predicate assumption evidence -> type-metas st predicate
-    CProofComb s predicate rule args -> type-metas st predicate <> term-metas st args
-    CProofTodo s predicate reason -> type-metas st predicate
-    CQualifiedUse s ty name role actuals evidence -> type-metas st ty <> types-metas st actuals <> evidences-metas st evidence
-    CMethod s ty name owner slot actuals evidence -> type-metas st ty <> types-metas st actuals <> evidences-metas st evidence
-    CInt s ty text -> type-metas st ty
-    CString s ty text -> type-metas st ty
-    CChar s ty text -> type-metas st ty
-    CSymbol s ty text -> type-metas st ty
-    CUnit s ty -> type-metas st ty
-    CApply s ty f x -> type-metas st ty <> term-metas st f <> term-metas st x
-    CApplyEff s ty row f x -> type-metas st ty <> type-metas st row <> term-metas st f <> term-metas st x
-    CErasedApply s ty row f witness -> type-metas st ty <> type-metas st row <> term-metas st f <> term-metas st witness
-    CDecision s ty predicate condition -> type-metas st ty <> type-metas st predicate <> term-metas st condition
-    CScope s ty region evidence callback -> type-metas st ty <> type-metas st region <> evidence-metas st evidence <> term-metas st callback
-    CMemoScope s ty region body -> type-metas st ty <> type-metas st region <> term-metas st body
-    CSpawn s ty token body -> type-metas st ty <> term-metas st token <> term-metas st body
-    CJoin s ty token body -> type-metas st ty <> term-metas st token <> term-metas st body
-    CWith s ty given value body -> type-metas st ty <> type-metas st (given.ty) <> term-metas st value <> term-metas st body
-    CHandler s ty returned operations -> type-metas st ty <> term-metas st returned <> term-metas st operations
-    CHandle s ty label residual body handled-by -> type-metas st ty <> type-metas st label <> type-metas st residual <> term-metas st body <> term-metas st handled-by
-    CHandlerOperation s slot openings row closure rest -> handler-opening-metas st openings <> type-metas st row <> term-metas st closure <> term-metas st rest
-    CLambda s ty p body -> type-metas st ty <> pattern-metas st p <> term-metas st body
-    CLet s ty id name sc rhs body -> type-metas st ty <> type-metas st (scheme-body sc) <> requirements-metas st (scheme-requirements sc) <> term-metas st rhs <> term-metas st body
-    CRecursiveFunctions s ty members body -> type-metas st ty <> recursive-function-metas st members <> term-metas st body
-    CRecursiveValues s ty region members body -> type-metas st ty <> type-metas st region <> recursive-function-metas st members <> term-metas st body
-    CIf s ty condition yes no -> type-metas st ty <> term-metas st condition <> term-metas st yes <> term-metas st no
-    CCase s ty value alts -> type-metas st ty <> term-metas st value <> term-metas st alts
-    CTuple s ty fields -> type-metas st ty <> term-metas st fields
-    CPolyIntro s ty poly-ids fields -> type-metas st ty <> term-metas st fields
-    CPolyElim s ty fields poly-args -> type-metas st ty <> term-metas st fields
-    CQualIntro s ty givens body -> type-metas st ty <> given-metas st givens <> term-metas st body
-    CQualElim s ty value evidence -> type-metas st ty <> term-metas st value <> evidences-metas st evidence
-    CPrimitive s ty name args -> type-metas st ty <> term-metas st args
-    CProved s ty evidence body -> type-metas st ty <> term-metas st body
-    CRefine s ty evidence body -> type-metas st ty <> term-metas st body
-    CRefineProof s ty witness body -> type-metas st ty <> term-metas st witness <> term-metas st body
-    CForget s ty body -> type-metas st ty <> term-metas st body
-    CCast s ty body -> type-metas st ty <> term-metas st body
-    CRequire s ty body -> type-metas st ty <> term-metas st body
-    CDischarge s ty evidence _ body -> type-metas st ty <> term-metas st body
-    CGuard s ty guard rhs -> type-metas st ty <> term-metas st guard <> term-metas st rhs
-    CArgument s x rest -> term-metas st x <> term-metas st rest
-    CAlternative s p body rest -> pattern-metas st p <> term-metas st body <> term-metas st rest
-    other -> []
+  term-metas st term = collect-term-metas st term []
   patterns-metas :: Store -> List CorePattern -> List (Nat, Kind)
-  patterns-metas st patterns = case patterns of [] -> []; p : rest -> pattern-metas st p <> patterns-metas st rest
+  patterns-metas st patterns = collect-patterns-metas st patterns []
   clauses-metas :: Store -> List CoreClause -> List (Nat, Kind)
-  clauses-metas st clauses = case clauses of [] -> []; (CoreClause s ps body) : rest -> patterns-metas st ps <> term-metas st body <> clauses-metas st rest
-  has-id :: Nat -> List (Nat, Kind) -> Bool
-  has-id id entries = case entries of [] -> False; (n, k) : rest -> id == n || has-id id rest
+  clauses-metas st clauses = collect-clauses-metas st clauses []
+  unique-map :: List (Nat, Kind) -> HashMap Nat Nat -> List (Nat, Kind)
+  unique-map entries seen = case entries of
+    [] -> []
+    (id, k) : rest -> case hash-map-lookup id seen of
+      Some _ -> unique-map rest seen
+      None -> (id, k) : unique-map rest (hash-map-insert id 1 seen)
   unique :: List (Nat, Kind) -> List (Nat, Kind) -> List (Nat, Kind)
-  unique entries seen = case entries of [] -> []; (id, k) : rest -> if has-id id seen then unique rest seen else (id, k) : unique rest ((id, k) : seen)
+  unique entries seen = unique-map entries (seed-seen-map seen hash-map-empty)
+  seed-seen-map :: List (Nat, Kind) -> HashMap Nat Nat -> HashMap Nat Nat
+  seed-seen-map entries acc = case entries of
+    [] -> acc
+    (id, _) : rest -> seed-seen-map rest (hash-map-insert id 1 acc)
   seal-patterns :: Store -> List CorePattern -> List CorePattern
   seal-patterns st ps = case ps of [] -> []; p : rest -> (map-pattern-types (freeze-type st) p) : (seal-patterns st rest)
   seal-clauses :: BodyBindings -> List GuardedBinding -> List CoreEffect -> Option TotalCoreSources -> List (Nat, UType) -> Store -> List PriorClause -> List CoreClause -> List CoreClause
@@ -3771,7 +3802,9 @@ module Cinch.Core where
     other -> True
   case-branch-facts :: ProofScope -> List Proposition -> CoreTerm -> CorePattern -> Bool -> List Proposition
   case-branch-facts gamma facts value pattern positive =
-    facts-after-writes gamma (scoped-core-case-facts gamma facts value pattern positive) (core-mutable-writes value) <> facts
+    case scoped-core-case-facts gamma facts value pattern positive of
+      [] -> facts
+      cf -> facts-after-writes gamma cf (core-mutable-writes value) <> facts
   -- A pure guard on a pattern that always matches can fail only when the
   -- guard is false. Read it in the outer scope so no row binding escapes.
   scoped-core-case-rest-facts :: ProofScope -> List Proposition -> CoreTerm -> CorePattern -> CoreTerm -> List Proposition
@@ -4654,18 +4687,25 @@ module Cinch.Core where
     CLambda s ty pattern body -> let writes = [(s, (None :: Option UType))] in
       CLambda s ty pattern (refresh-certificates (proof-pattern pattern (proof-after-writes gamma writes)) (facts-after-writes gamma facts writes) body)
     CLet s ty id name sc rhs body -> let value = refresh-certificates gamma facts rhs in
-      let writes = core-mutable-writes value in
       let base = case scoped-core-let-fact gamma facts id sc value of Some p -> p : facts; None -> facts in
       let more = let-abort-narrowing-facts gamma base value in
-      CLet s ty id name sc value (refresh-certificates (proof-after-writes (scope-let gamma facts id sc value) writes) (facts-after-writes gamma more writes) body)
+      let next-gamma = scope-let gamma facts id sc value in
+      if writes-move-nothing next-gamma more then
+        CLet s ty id name sc value (refresh-certificates next-gamma more body)
+      else
+        let writes = core-mutable-writes value in
+        CLet s ty id name sc value (refresh-certificates (proof-after-writes next-gamma writes) (facts-after-writes gamma more writes) body)
     CRecursiveFunctions s ty members body -> let bound = recursive-proof-scope gamma members in
       CRecursiveFunctions s ty (map-recursive-functions (refresh-certificates bound facts) members) (refresh-certificates bound facts body)
     CRecursiveValues s ty region members body ->
       let (bound, live) = recursive-value-proof-scope gamma facts members in
       CRecursiveValues s ty region (map-recursive-functions (refresh-certificates bound live) members) (refresh-certificates bound live body)
     CIf s ty condition yes no -> let c = refresh-certificates gamma facts condition in
-      CIf s ty c (refresh-certificates (proof-after-writes gamma (scoped-branch-writes c True)) (scoped-branch-facts gamma facts c True) yes)
-        (refresh-certificates (proof-after-writes gamma (scoped-branch-writes c False)) (scoped-branch-facts gamma facts c False) no)
+      let no-proofs = case gamma.proofs of [] -> True; other -> False in
+      let yes-gamma = if no-proofs then gamma else proof-after-writes gamma (scoped-branch-writes c True) in
+      let no-gamma = if no-proofs then gamma else proof-after-writes gamma (scoped-branch-writes c False) in
+      CIf s ty c (refresh-certificates yes-gamma (scoped-branch-facts gamma facts c True) yes)
+        (refresh-certificates no-gamma (scoped-branch-facts gamma facts c False) no)
     CCase s ty value alts -> let scrutinee = refresh-certificates gamma facts value in
       let (scope, live) = term-scope gamma facts scrutinee in
       CCase s ty scrutinee (refresh-case-alternatives scope live scrutinee alts)
@@ -4676,7 +4716,8 @@ module Cinch.Core where
     CQualElim s ty value evidence -> CQualElim s ty (refresh-certificates gamma facts value) evidence
     CPrimitive s ty op args -> CPrimitive s ty op (refresh-certificates gamma facts args)
     CGuard s ty condition body -> let c = refresh-certificates gamma facts condition in
-      CGuard s ty c (refresh-certificates (proof-after-writes gamma (scoped-branch-writes c True)) (scoped-branch-facts gamma facts c True) body)
+      let guard-gamma = case gamma.proofs of [] -> gamma; other -> proof-after-writes gamma (scoped-branch-writes c True) in
+      CGuard s ty c (refresh-certificates guard-gamma (scoped-branch-facts gamma facts c True) body)
     CArgument s value rest -> CArgument s (refresh-certificates gamma facts value) (refresh-after-term gamma facts value rest)
     CAlternative s pattern body rest -> CAlternative s pattern (refresh-certificates (proof-pattern pattern gamma) facts body) (refresh-certificates gamma facts rest)
     other -> term
@@ -4862,7 +4903,11 @@ module Cinch.Core where
         (case (float-compare-operand gamma left, float-compare-operand gamma right) of
           (Some x, Some y) -> float-compare-prop relation x y
           other -> None)
-      else core-byte-or-numeric-predicate gamma relation left right
+      else case core-byte-or-numeric-predicate gamma relation left right of
+        Some p -> Some p
+        None -> if relation == "Eq" && valid-type predicate && kind-equal (type-kind predicate) KProp && type-index-scope [] (map (\(id, _) -> id) (gamma.types)) predicate then
+          Some (PCompare Equal (AVariable ("#typed-proposition:" <> simp-type-key predicate)) (AInteger 1))
+          else None
     UPropAnd a b -> case core-predicate gamma a of Some x -> (case core-predicate gamma b of Some y -> Some (PBoth x y); None -> None); None -> None
     UPropOr a b -> case core-predicate gamma a of Some x -> (case core-predicate gamma b of Some y -> Some (PEither x y); None -> None); None -> None
     UPropNot a -> case core-predicate gamma a of Some p -> Some (PNegate p); None -> None
@@ -6347,7 +6392,7 @@ module Cinch.Core where
   checked-core-method-body :: ProofScope -> CoreTerm -> Option BodyBinding
   checked-core-method-body gamma method = case method of
     CMethod sp ty name owner slot actuals [CEInstance at factory dictionary [] (CEArgumentsEnd end)] -> case selected-method-body dictionary slot (scope-bodies gamma) of
-      Some binding -> if method-selection-matches dictionary slot name owner actuals factory binding && binding-matches (binding-name binding) "external" (mono ty) binding then Some binding else None
+      Some binding -> if method-selection-matches dictionary slot name owner actuals factory binding && (binding-matches (binding-name binding) "external" (mono ty) binding || binding-matches (binding-name binding) "instance-method" (mono ty) binding || binding-matches (binding-name binding) "value" (mono ty) binding) then Some binding else None
       None -> None
     other -> None
   selected-method-function :: ProofScope -> CoreTerm -> UType -> UType -> Option TotalFunction
@@ -14144,10 +14189,22 @@ module Cinch.Core where
       Some (goal, CBWorld next ledger roots False) -> Some (BvBinary 1 BvOr (BvNot 1 premises) goal)
       other -> None
     None -> None
+  core-bv-premises-vacuous :: ProofScope -> List Proposition -> UType -> Bool
+  core-bv-premises-vacuous gamma facts expected = case expected of
+    UPropLit False -> False
+    other -> case gamma.proofs of
+      [] -> False
+      _ : _ -> case core-bv-premises gamma facts (gamma.proofs) (core-bytes-observed-world gamma) (core-bv-read-premises (core-bytes-word-equalities gamma facts)) of
+        Some (premises, _) -> case prove-equality 2000000 premises (BvConstant 1 0) of
+          Some certificate -> check-equality 2000000 premises (BvConstant 1 0) certificate
+          None -> False
+        None -> False
   prove-bv-erased-goal :: Span -> ProofScope -> List Proposition -> UType -> Option CoreTerm
   prove-bv-erased-goal sp gamma facts expected = if not (valid-type expected && kind-equal (type-kind expected) KProp) then None else
     let scope = core-bytes-proof-scope gamma facts in
-    case core-bv-goal scope (core-bytes-live-facts scope facts) expected of
+    let live = core-bytes-live-facts scope facts in
+    if core-bv-premises-vacuous scope live expected then None else
+    case core-bv-goal scope live expected of
       Some goal -> case prove-equality 2000000 goal (BvConstant 1 1) of
         Some certificate -> if check-equality 2000000 goal (BvConstant 1 1) certificate then
           Some (CProofComb sp expected "bv_decide" (CArgument sp (CString sp (UCon "String" KType) (canonical-json (certificate-to-json certificate))) (CArgumentsEnd sp))) else None
@@ -14157,8 +14214,11 @@ module Cinch.Core where
   bv-goal-refusal :: ProofScope -> List Proposition -> UType -> String
   bv-goal-refusal gamma facts expected =
     let scope = core-bytes-proof-scope gamma facts in
-    case core-bv-goal scope (core-bytes-live-facts scope facts) expected of
-      Some goal -> "actual Core projection succeeded; the checked bitvector certificate was not derived"
+    let live = core-bytes-live-facts scope facts in
+    if core-bv-premises-vacuous scope live expected then
+      "vacuous proof hypothesis: preconditions are unsatisfiable (use conclusion `False` for an intentional contradiction proof)"
+    else case core-bv-goal scope live expected of
+      Some goal -> "disproved: actual Core projection succeeded; the checked bitvector certificate was not derived"
       None -> "actual Core/primitive projection declined"
   core-bv-replay :: ProofScope -> List Proposition -> UType -> String -> Bool
   core-bv-replay gamma facts expected text = let scope = core-bytes-proof-scope gamma facts in case (core-bv-goal scope (core-bytes-live-facts scope facts) expected, parse-json "bv_decide certificate" (string-to-bytes text)) of
@@ -14891,6 +14951,15 @@ module Cinch.Core where
   -- This admits a registered function value, not universal body totality.
   checked-native-scalar-reference :: ProofScope -> CoreTerm -> Bool
   checked-native-scalar-reference gamma head = case checked-native-scalar-implementation gamma head of Some actual -> True; None -> False
+  checked-native-runtime-primitive :: ProofScope -> CoreTerm -> Option String
+  checked-native-runtime-primitive gamma head = case (gamma.core-sources, head) of
+    (Some sources, CUse sp function name role []) -> if not (valid-type function && closed-type function) then None else
+      case core-reduction-definition gamma name of
+        Some definition -> None
+        None -> case core-bv-reference-primitive sources name function of
+          Some (RuntimePrimitive payload) -> if string-starts-with "runtime:" payload then Some (string-drop 8 payload) else None
+          other -> None
+    other -> None
   checked-native-scalar-argument :: CoreTerm -> Option CoreBytesValue
   checked-native-scalar-argument term = if not (checked-native-scalar-carrier (core-type term)) then None else case term of
     CInt sp ty text -> if bool-type ty then None else case decimal-value text of

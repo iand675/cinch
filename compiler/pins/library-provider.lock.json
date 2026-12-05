@@ -1,9 +1,9 @@
 {
-  "commit": "b24f4584a0843f9713bf4c8d023ef8432650bc16",
-  "description": "ABI 10 packed provider with Wave 0F recovery, Perf Rounds 1-2, PR #24-#31 integration, algebraic constructors, sort-aware simp, grindpoly SWAR/SoA/SIMD optimizations, and Stage 3 per-module parity.",
-  "revision": "b24f4584a0843f9713bf4c8d023ef8432650bc16",
+  "commit": "90d1481964052f3c71866d8e4c2c565c3c003257",
+  "description": "ABI 10 packed provider with COW slot specialization, 512B small-object slabs, Rank-2 run-mut/with-mut, Data.ArrayList, and double-ended nullable Data.Vector.",
+  "revision": "90d1481964052f3c71866d8e4c2c565c3c003257",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "41391533fa7852ab30032489e1f915f1d9e9cff130b3a35a24028ab397bc51cf",
-  "source_sha256": "41391533fa7852ab30032489e1f915f1d9e9cff130b3a35a24028ab397bc51cf"
+  "source_hash": "3a398b95c722b51c9491e2c7cbb551b92bb16edb94dc7293de4ef9553835585d",
+  "source_sha256": "3a398b95c722b51c9491e2c7cbb551b92bb16edb94dc7293de4ef9553835585d"
 }

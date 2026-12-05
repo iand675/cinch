@@ -1,0 +1,415 @@
+-- Prim.Sys.Io.Posix: POSIX OS I/O bindings over libc for BSDs, illumos,
+-- Solaris, and AIX (`freebsd`, `openbsd`, `netbsd`, `dragonfly`, `illumos`,
+-- `solaris`, `aix`).
+--
+-- Return convention (matching `Prim.Sys.Io.Linux` and `Prim.Sys.Io.Darwin`):
+--   * Non-negative `I64` (or mapped address for `sys-mmap`): success value.
+--   * Negative `I64`: negated platform `errno` read from the OS thread-local slot.
+module Prim.Sys.Io.Posix where
+
+  import Algebra.Arithmetic
+  import Data.Bytes
+  import Data.Machine
+  import Data.Nat
+
+  export Iovec, SockAddrIn, Timespec
+  export af-inet, af-inet6, sock-stream, sock-dgram
+  export sol-socket, so-reuseaddr, so-reuseport
+  export ipproto-tcp, tcp-nodelay
+  export f-getfl, f-setfl
+  export o-rdonly, o-wronly, o-rdwr, o-creat, o-trunc, o-nonblock
+  export clock-realtime, clock-monotonic
+  export prot-none, prot-read, prot-write
+  export map-shared, map-private, map-anon
+  export eintr, eagain, einprogress, enosys
+  export sys-errno, io-is-err, io-errno
+  export io-is-would-block, io-is-in-progress, io-is-interrupted
+  export evfilt-read, evfilt-write, ev-add, ev-delete, ev-enable, ev-clear, ev-eof
+  export sys-kqueue, sys-kevent
+  export sys-socket, sys-bind, sys-listen, sys-accept, sys-connect
+  export sys-setsockopt, sys-getsockopt, sys-getsockname, sys-close, sys-fcntl
+  export sys-read, sys-write, sys-readv, sys-writev
+  export sys-pread, sys-pwrite
+  export sys-sendto, sys-recvfrom, sys-sendmsg, sys-recvmsg
+  export sys-mmap, sys-munmap, sys-clock-gettime
+  export sys-set-nonblocking, sys-sockaddr-in-loopback, sys-sockaddr-in-port, sys-held
+
+  #[repr(C)]
+  record Iovec where
+    iov-base :: U64
+    iov-len :: U64
+
+  #[repr(C)]
+  record SockAddrIn where
+    sin-family :: U16
+    sin-port :: U16
+    sin-addr :: U32
+    sin-zero-lo :: U32
+    sin-zero-hi :: U32
+
+  #[repr(C)]
+  record Timespec where
+    tv-sec :: I64
+    tv-nsec :: I64
+
+  af-inet :: I64
+  af-inet = 2
+
+  -- AF_INET6: FreeBSD/DragonFly=28, OpenBSD/NetBSD=24, illumos/Solaris=26, AIX=24.
+  when os freebsd af-inet6 :: I64
+  when os freebsd af-inet6 = 28
+  when os dragonfly af-inet6 :: I64
+  when os dragonfly af-inet6 = 28
+  when os openbsd af-inet6 :: I64
+  when os openbsd af-inet6 = 24
+  when os netbsd af-inet6 :: I64
+  when os netbsd af-inet6 = 24
+  when os illumos af-inet6 :: I64
+  when os illumos af-inet6 = 26
+  when os solaris af-inet6 :: I64
+  when os solaris af-inet6 = 26
+  when os aix af-inet6 :: I64
+  when os aix af-inet6 = 24
+  when not (os freebsd) when not (os dragonfly) when not (os openbsd) when not (os netbsd) when not (os illumos) when not (os solaris) when not (os aix) af-inet6 :: I64
+  when not (os freebsd) when not (os dragonfly) when not (os openbsd) when not (os netbsd) when not (os illumos) when not (os solaris) when not (os aix) af-inet6 = 10
+
+  sock-stream :: I64
+  sock-stream = 1
+
+  sock-dgram :: I64
+  sock-dgram = 2
+
+  -- SOL_SOCKET = 0xffff on BSDs, illumos, Solaris, and AIX.
+  sol-socket :: I64
+  sol-socket = 0xffff
+
+  so-reuseaddr :: I64
+  so-reuseaddr = 0x0004
+
+  so-reuseport :: I64
+  so-reuseport = 0x0200
+
+  ipproto-tcp :: I64
+  ipproto-tcp = 6
+
+  tcp-nodelay :: I64
+  tcp-nodelay = 1
+
+  f-getfl :: I64
+  f-getfl = 3
+
+  f-setfl :: I64
+  f-setfl = 4
+
+  o-rdonly :: I64
+  o-rdonly = 0
+
+  o-wronly :: I64
+  o-wronly = 1
+
+  o-rdwr :: I64
+  o-rdwr = 2
+
+  o-creat :: I64
+  o-creat = 0x0200
+
+  o-trunc :: I64
+  o-trunc = 0x0400
+
+  -- O_NONBLOCK: 0x0004 on BSDs and AIX, 0x0080 on illumos/Solaris.
+  when os illumos o-nonblock :: I64
+  when os illumos o-nonblock = 0x0080
+  when os solaris o-nonblock :: I64
+  when os solaris o-nonblock = 0x0080
+  when not (os illumos) when not (os solaris) o-nonblock :: I64
+  when not (os illumos) when not (os solaris) o-nonblock = 0x0004
+
+  clock-realtime :: I64
+  clock-realtime = 0
+
+  -- CLOCK_MONOTONIC: FreeBSD/DragonFly=4, OpenBSD/NetBSD=3, illumos/Solaris=4, AIX=10.
+  when os openbsd clock-monotonic :: I64
+  when os openbsd clock-monotonic = 3
+  when os netbsd clock-monotonic :: I64
+  when os netbsd clock-monotonic = 3
+  when os aix clock-monotonic :: I64
+  when os aix clock-monotonic = 10
+  when not (os openbsd) when not (os netbsd) when not (os aix) clock-monotonic :: I64
+  when not (os openbsd) when not (os netbsd) when not (os aix) clock-monotonic = 4
+
+  prot-none :: I64
+  prot-none = 0
+
+  prot-read :: I64
+  prot-read = 1
+
+  prot-write :: I64
+  prot-write = 2
+
+  map-shared :: I64
+  map-shared = 1
+
+  map-private :: I64
+  map-private = 2
+
+  -- MAP_ANON: 0x1000 on BSDs, 0x0100 on illumos/Solaris, 0x0010 on AIX.
+  when os illumos map-anon :: I64
+  when os illumos map-anon = 0x0100
+  when os solaris map-anon :: I64
+  when os solaris map-anon = 0x0100
+  when os aix map-anon :: I64
+  when os aix map-anon = 0x0010
+  when not (os illumos) when not (os solaris) when not (os aix) map-anon :: I64
+  when not (os illumos) when not (os solaris) when not (os aix) map-anon = 0x1000
+
+  eintr :: I64
+  eintr = 4
+
+  -- EAGAIN: 35 on BSDs, 11 on illumos/Solaris/AIX.
+  when os illumos eagain :: I64
+  when os illumos eagain = 11
+  when os solaris eagain :: I64
+  when os solaris eagain = 11
+  when os aix eagain :: I64
+  when os aix eagain = 11
+  when not (os illumos) when not (os solaris) when not (os aix) eagain :: I64
+  when not (os illumos) when not (os solaris) when not (os aix) eagain = 35
+
+  -- EINPROGRESS: 36 on BSDs, 150 on illumos/Solaris, 55 on AIX.
+  when os illumos einprogress :: I64
+  when os illumos einprogress = 150
+  when os solaris einprogress :: I64
+  when os solaris einprogress = 150
+  when os aix einprogress :: I64
+  when os aix einprogress = 55
+  when not (os illumos) when not (os solaris) when not (os aix) einprogress :: I64
+  when not (os illumos) when not (os solaris) when not (os aix) einprogress = 36
+
+  -- ENOSYS: 78 on BSDs, 89 on illumos/Solaris, 109 on AIX.
+  when os illumos enosys :: I64
+  when os illumos enosys = 89
+  when os solaris enosys :: I64
+  when os solaris enosys = 89
+  when os aix enosys :: I64
+  when os aix enosys = 109
+  when not (os illumos) when not (os solaris) when not (os aix) enosys :: I64
+  when not (os illumos) when not (os solaris) when not (os aix) enosys = 78
+
+  -- Thread-local errno accessor symbol per POSIX OS ABI.
+  when os freebsd foreign import ccall "__error" c-errno-slot :: forall r. Unit ->{IO r} I64
+  when os dragonfly foreign import ccall "__error" c-errno-slot :: forall r. Unit ->{IO r} I64
+  when os openbsd foreign import ccall "__errno" c-errno-slot :: forall r. Unit ->{IO r} I64
+  when os netbsd foreign import ccall "__errno" c-errno-slot :: forall r. Unit ->{IO r} I64
+  when os illumos foreign import ccall "___errno" c-errno-slot :: forall r. Unit ->{IO r} I64
+  when os solaris foreign import ccall "___errno" c-errno-slot :: forall r. Unit ->{IO r} I64
+  when os aix foreign import ccall "_Errno" c-errno-slot :: forall r. Unit ->{IO r} I64
+  when not (os freebsd) when not (os dragonfly) when not (os openbsd) when not (os netbsd) when not (os illumos) when not (os solaris) when not (os aix) c-errno-slot :: forall r. Unit ->{IO r} I64
+  when not (os freebsd) when not (os dragonfly) when not (os openbsd) when not (os netbsd) when not (os illumos) when not (os solaris) when not (os aix) c-errno-slot u = 0
+
+  foreign import ccall "socket" c-socket :: forall r. I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "bind" c-bind :: forall r. I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "listen" c-listen :: forall r. I64 -> I64 ->{IO r} I64
+  foreign import ccall "accept" c-accept :: forall r. I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "connect" c-connect :: forall r. I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "setsockopt" c-setsockopt :: forall r. I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "getsockopt" c-getsockopt :: forall r. I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "getsockname" c-getsockname :: forall r. I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "close" c-close :: forall r. I64 ->{IO r} I64
+  foreign import ccall "fcntl" c-fcntl :: forall r. I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "read" c-read :: forall r. I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "write" c-write :: forall r. I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "readv" c-readv :: forall r. I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "writev" c-writev :: forall r. I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "pread" c-pread :: forall r. I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "pwrite" c-pwrite :: forall r. I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "sendto" c-sendto :: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "recvfrom" c-recvfrom :: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "sendmsg" c-sendmsg :: forall r. I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "recvmsg" c-recvmsg :: forall r. I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "mmap" c-mmap :: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "munmap" c-munmap :: forall r. I64 -> I64 ->{IO r} I64
+  foreign import ccall "clock_gettime" c-clock-gettime :: forall r. I64 -> I64 ->{IO r} I64
+
+  prim load-i32 :: I64 -> I32 where
+    unsafe llvm {
+      %p = inttoptr i64 %0 to ptr
+      %v = load i32, ptr %p, align 4
+      ret i32 %v
+    }
+
+  sys-errno :: forall r. Unit ->{IO r} I64
+  sys-errno u =
+    let slot = c-errno-slot () in
+    case slot == 0 of
+      True -> 5
+      False -> i32-to-i64 (load-i32 slot)
+
+  wrap-ret :: forall r. I64 ->{IO r} I64
+  wrap-ret r = if lt-i64 r 0 then wrapping-neg-i64 (sys-errno ()) else r
+
+  io-is-err :: I64 -> Bool
+  io-is-err r = lt-i64 r 0 && le-i64 -4095 r
+
+  io-errno :: I64 -> I64
+  io-errno r = if io-is-err r then wrapping-neg-i64 r else 0
+
+  io-is-would-block :: I64 -> Bool
+  io-is-would-block r = eq-i64 (io-errno r) eagain
+
+  io-is-in-progress :: I64 -> Bool
+  io-is-in-progress r = eq-i64 (io-errno r) einprogress
+
+  io-is-interrupted :: I64 -> Bool
+  io-is-interrupted r = eq-i64 (io-errno r) eintr
+
+  sys-socket :: forall r. using (io :: Io r) => I64 -> I64 -> I64 ->{IO r} I64
+  sys-socket domain ty proto = wrap-ret (c-socket domain ty proto)
+
+  sys-bind :: forall r. using (io :: Io r) => I64 -> I64 -> I64 ->{IO r} I64
+  sys-bind fd addr addrlen = wrap-ret (c-bind fd addr addrlen)
+
+  sys-listen :: forall r. using (io :: Io r) => I64 -> I64 ->{IO r} I64
+  sys-listen fd backlog = wrap-ret (c-listen fd backlog)
+
+  sys-accept :: forall r. using (io :: Io r) => I64 -> I64 -> I64 ->{IO r} I64
+  sys-accept fd addr addrlen = wrap-ret (c-accept fd addr addrlen)
+
+  sys-connect :: forall r. using (io :: Io r) => I64 -> I64 -> I64 ->{IO r} I64
+  sys-connect fd addr addrlen = wrap-ret (c-connect fd addr addrlen)
+
+  sys-setsockopt :: forall r. using (io :: Io r) => I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  sys-setsockopt fd level optname optval optlen = wrap-ret (c-setsockopt fd level optname optval optlen)
+
+  sys-getsockopt :: forall r. using (io :: Io r) => I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  sys-getsockopt fd level optname optval optlen = wrap-ret (c-getsockopt fd level optname optval optlen)
+
+  sys-getsockname :: forall r. using (io :: Io r) => I64 -> I64 -> I64 ->{IO r} I64
+  sys-getsockname fd addr addrlen = wrap-ret (c-getsockname fd addr addrlen)
+
+  sys-close :: forall r. using (io :: Io r) => I64 ->{IO r} I64
+  sys-close fd = wrap-ret (c-close fd)
+
+  sys-fcntl :: forall r. using (io :: Io r) => I64 -> I64 -> I64 ->{IO r} I64
+  sys-fcntl fd cmd arg = wrap-ret (c-fcntl fd cmd arg)
+
+  sys-read :: forall r. using (io :: Io r) => I64 -> I64 -> I64 ->{IO r} I64
+  sys-read fd buf count = wrap-ret (c-read fd buf count)
+
+  sys-write :: forall r. using (io :: Io r) => I64 -> I64 -> I64 ->{IO r} I64
+  sys-write fd buf count = wrap-ret (c-write fd buf count)
+
+  sys-readv :: forall r. using (io :: Io r) => I64 -> I64 -> I64 ->{IO r} I64
+  sys-readv fd iov iovcnt = wrap-ret (c-readv fd iov iovcnt)
+
+  sys-writev :: forall r. using (io :: Io r) => I64 -> I64 -> I64 ->{IO r} I64
+  sys-writev fd iov iovcnt = wrap-ret (c-writev fd iov iovcnt)
+
+  sys-pread :: forall r. using (io :: Io r) => I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  sys-pread fd buf count offset = wrap-ret (c-pread fd buf count offset)
+
+  sys-pwrite :: forall r. using (io :: Io r) => I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  sys-pwrite fd buf count offset = wrap-ret (c-pwrite fd buf count offset)
+
+  sys-sendto :: forall r. using (io :: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  sys-sendto fd buf len flags dest-addr addrlen = wrap-ret (c-sendto fd buf len flags dest-addr addrlen)
+
+  sys-recvfrom :: forall r. using (io :: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  sys-recvfrom fd buf len flags src-addr addrlen = wrap-ret (c-recvfrom fd buf len flags src-addr addrlen)
+
+  sys-sendmsg :: forall r. using (io :: Io r) => I64 -> I64 -> I64 ->{IO r} I64
+  sys-sendmsg fd msg flags = wrap-ret (c-sendmsg fd msg flags)
+
+  sys-recvmsg :: forall r. using (io :: Io r) => I64 -> I64 -> I64 ->{IO r} I64
+  sys-recvmsg fd msg flags = wrap-ret (c-recvmsg fd msg flags)
+
+  sys-mmap :: forall r. using (io :: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  sys-mmap addr len prot flags fd offset =
+    let r = c-mmap addr len prot flags fd offset in
+    if eq-i64 r -1 then wrapping-neg-i64 (sys-errno ()) else r
+
+  sys-munmap :: forall r. using (io :: Io r) => I64 -> I64 ->{IO r} I64
+  sys-munmap addr len = wrap-ret (c-munmap addr len)
+
+  sys-clock-gettime :: forall r. using (io :: Io r) => I64 -> I64 ->{IO r} I64
+  sys-clock-gettime clock-id tp = wrap-ret (c-clock-gettime clock-id tp)
+
+  sys-set-nonblocking :: forall r. using (io :: Io r) => I64 ->{IO r} I64
+  sys-set-nonblocking fd =
+    let flags = sys-fcntl fd f-getfl 0 in
+    if io-is-err flags then flags
+    else sys-fcntl fd f-setfl (bit-or-i64 flags o-nonblock)
+
+  sys-sockaddr-in-loopback :: U16 -> Bytes
+  sys-sockaddr-in-loopback port =
+    let buf = bytes-new 16 in
+    let p-hi = wrapping-u16-to-u8 (wrapping-shr-u16 port 8) in
+    let p-lo = wrapping-u16-to-u8 port in
+    let w0 = bytes-set-u8 buf 0 2 in
+    let w1 = bytes-set-u8 buf 1 0 in
+    let w2 = bytes-set-u8 buf 2 p-hi in
+    let w3 = bytes-set-u8 buf 3 p-lo in
+    let w4 = bytes-set-u8 buf 4 127 in
+    let w5 = bytes-set-u8 buf 5 0 in
+    let w6 = bytes-set-u8 buf 6 0 in
+    let w7 = bytes-set-u8 buf 7 1 in
+    buf
+
+  sys-sockaddr-in-port :: Bytes -> U16
+  sys-sockaddr-in-port buf =
+    if 4 <= bytes-len buf then
+      let hi = u8-to-u16 (bytes-get-u8 buf 2) in
+      let lo = u8-to-u16 (bytes-get-u8 buf 3) in
+      bit-or-u16 (wrapping-shl-u16 hi 8) lo
+    else 0
+
+  sys-held :: forall a. Bytes -> a -> a
+  sys-held b x = case bytes-len b of
+    _ -> x
+
+  -- ------------------------------------------------------------------
+  -- BSD kqueue / kevent (`freebsd`, `openbsd`, `netbsd`, `dragonfly`)
+  -- ------------------------------------------------------------------
+  -- On NetBSD, `<sys/event.h>` exports the 64-bit `timespec` ABI as `__kevent50`
+  -- (or `kevent` via libc compat); FreeBSD, OpenBSD, and DragonFlyBSD export `kevent`.
+
+  evfilt-read :: I64
+  evfilt-read = -1
+
+  evfilt-write :: I64
+  evfilt-write = -2
+
+  ev-add :: I64
+  ev-add = 0x0001
+
+  ev-delete :: I64
+  ev-delete = 0x0002
+
+  ev-enable :: I64
+  ev-enable = 0x0004
+
+  ev-clear :: I64
+  ev-clear = 0x0020
+
+  ev-eof :: I64
+  ev-eof = 0x8000
+
+  when os freebsd foreign import ccall "kqueue" c-kqueue :: forall r. Unit ->{IO r} I64
+  when os openbsd foreign import ccall "kqueue" c-kqueue :: forall r. Unit ->{IO r} I64
+  when os netbsd foreign import ccall "kqueue" c-kqueue :: forall r. Unit ->{IO r} I64
+  when os dragonfly foreign import ccall "kqueue" c-kqueue :: forall r. Unit ->{IO r} I64
+  when not (os freebsd) when not (os openbsd) when not (os netbsd) when not (os dragonfly) c-kqueue :: forall r. Unit ->{IO r} I64
+  when not (os freebsd) when not (os openbsd) when not (os netbsd) when not (os dragonfly) c-kqueue u = -1
+
+  when os freebsd foreign import ccall "kevent" c-kevent :: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  when os openbsd foreign import ccall "kevent" c-kevent :: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  when os netbsd foreign import ccall "__kevent50" c-kevent :: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  when os dragonfly foreign import ccall "kevent" c-kevent :: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  when not (os freebsd) when not (os openbsd) when not (os netbsd) when not (os dragonfly) c-kevent :: forall r. I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  when not (os freebsd) when not (os openbsd) when not (os netbsd) when not (os dragonfly) c-kevent kq ch nch ev nev ts = -1
+
+  sys-kqueue :: forall r. using (io :: Io r) => Unit ->{IO r} I64
+  sys-kqueue u = wrap-ret (c-kqueue ())
+
+  sys-kevent :: forall r. using (io :: Io r) => I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{IO r} I64
+  sys-kevent kq changelist nchanges eventlist nevents timeout =
+    wrap-ret (c-kevent kq changelist nchanges eventlist nevents timeout)

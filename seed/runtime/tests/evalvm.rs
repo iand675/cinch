@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use cinchruntime::abi::{cinch_int_to_i64, cinch_nat_to_i64};
-use cinchruntime::block::{ctor_escaped, ctor_id, static_header, KIND_CTOR};
+use cinchruntime::block::{inline_description, shape_field, static_header, KIND_CTOR};
 use cinchruntime::eval::{run, KIND_CODE, MAX_NESTING};
 use cinchruntime::Error;
 
@@ -46,8 +46,8 @@ fn words_block(ws: &[i64]) -> i64 {
 
 /// A leaked constructor block over `fields`: an immortal header whose
 /// layout field is `layout` (the tag is in it), then the field words.
-fn ctor_block(layout: u64, fields: &[i64]) -> i64 {
-    let mut ws = vec![static_header(KIND_CTOR, layout as u16) as i64];
+fn ctor_block(layout: u32, fields: &[i64]) -> i64 {
+    let mut ws = vec![static_header(KIND_CTOR, layout) as i64];
     ws.extend_from_slice(fields);
     words_block(&ws) + 8
 }
@@ -170,7 +170,8 @@ unsafe extern "C" fn stub_env_add(self_word: i64, argc: i64, argv: *mut i64) -> 
 fn lam_builds_a_closure_record_over_its_saved_words() {
     // (lam with env [10, 20]) applied to [1, 2]: the stub reads the
     // saved words from the record and folds in the arguments.
-    let prog = [APP, LAM, stub_env_add as usize as i64, 0, 2, 2, INT, 10, INT, 20, 2, INT, 1, INT, 2];
+    let shape = inline_description(shape_field(0, 0)) as i64;
+    let prog = [APP, LAM, stub_env_add as usize as i64, shape, 2, 2, INT, 10, INT, 20, 2, INT, 1, INT, 2];
     assert_eq!(run(quote_block(&prog, &[])), Ok(12012));
 }
 
@@ -199,7 +200,7 @@ fn case_selects_the_matching_arm_and_binds_its_fields() {
     let clo_u = closure(stub_untaken, 0, &[]);
     let clo_a = closure(stub_add_fields, 2, &[]);
     // Scrutinee block { 7; 8 } of tag 1, injected through UNITREF.
-    let blk = ctor_block(ctor_id(0, 1), &[7, 8]);
+    let blk = ctor_block(shape_field(1, 0), &[7, 8]);
     let prog = [
         CASE, UNITREF, blk,
         2,
@@ -214,14 +215,14 @@ fn case_selects_the_matching_arm_and_binds_its_fields() {
 
 #[test]
 fn case_wildcard_default_when_no_tag_matches() {
-    let blk = ctor_block(ctor_id(3, 9), &[0]);
+    let blk = ctor_block(shape_field(9, 0), &[0]);
     let prog = [CASE, UNITREF, blk, 0, 1, INT, 42];
     assert_eq!(run(quote_block(&prog, &[])), Ok(42));
 }
 
 #[test]
 fn case_variable_default_binds_the_scrutinee() {
-    let blk = ctor_block(ctor_id(3, 9), &[0]);
+    let blk = ctor_block(shape_field(9, 0), &[0]);
     let prog = [CASE, UNITREF, blk, 0, 2, 33, LOCAL, 33];
     assert_eq!(run(quote_block(&prog, &[])), Ok(blk));
 }
@@ -236,17 +237,17 @@ fn case_with_defaults_only_never_reads_an_immediate_scrutinee() {
 
 #[test]
 fn ctor_allocates_a_block_case_can_consume() {
-    // ctor of layout id 2 (group 0, tag 2) [5, 6], then case on it
-    // reading the field words back.
-    let id = ctor_id(0, 2) as i64;
+    // ctor of tag 2, raw fields [5, 6], then case on it reading the field words back.
+    let id = inline_description(shape_field(2, 0)) as i64;
     let prog = [
         LET, 1, CTOR, id, 2, INT, 5, INT, 6,
         CASE, LOCAL, 1, 1, 2, 2, 10, 11, LOCAL, 11, 0,
     ];
     assert_eq!(run(quote_block(&prog, &[])), Ok(6));
-    // An escaped descriptor keeps its tag (70, beyond a group) in the
-    // word before the header, and `case` reads it from there.
-    let esc = ctor_escaped(4, 70) as i64;
+    // An escaped descriptor keeps its tag (70, beyond a group) in its static
+    // descriptor `[tag, words, mask]`, and `case` reads it from there.
+    static ESC_DESC: [u64; 3] = [70, 1, 0];
+    let esc = ESC_DESC.as_ptr() as usize as i64;
     let prog = [
         LET, 1, CTOR, esc, 1, INT, 9,
         CASE, LOCAL, 1, 2, 6, 0, INT, 1, 70, 1, 10, LOCAL, 10, 0,
@@ -358,7 +359,7 @@ fn demand_moves_the_thunk_out_of_its_cell() {
 
 #[test]
 fn set_replaces_the_payload_seen_through_an_alias() {
-    let cell = ctor_block(ctor_id(0, 0), &[3]);
+    let cell = ctor_block(shape_field(0, 0), &[3]);
     let prog = [
         LET, 1, UNITREF, cell,
         LET, 2, LOCAL, 1,
