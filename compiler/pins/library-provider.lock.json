@@ -1,9 +1,9 @@
 {
-  "commit": "90d1481964052f3c71866d8e4c2c565c3c003257",
-  "description": "ABI 10 packed provider with COW slot specialization, 512B small-object slabs, Rank-2 run-mut/with-mut, Data.ArrayList, and double-ended nullable Data.Vector.",
-  "revision": "90d1481964052f3c71866d8e4c2c565c3c003257",
+  "commit": "b6f62d5461ab61d3ba85a83c5d83144f866ca439",
+  "description": "ABI 10 packed provider with inline sole-heap freelist (CINCH_FAST_SOLE_HEAP), cross-module #b lent ABI, export-filtered roots, fast-path small allocator/drops, and COW array specialization.",
+  "revision": "b6f62d5461ab61d3ba85a83c5d83144f866ca439",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "3a398b95c722b51c9491e2c7cbb551b92bb16edb94dc7293de4ef9553835585d",
-  "source_sha256": "3a398b95c722b51c9491e2c7cbb551b92bb16edb94dc7293de4ef9553835585d"
+  "source_hash": "0f62701e1651767e42f6c1a553bbcd71c7c3ebacbd6c7e226b1ecf9a7d9f7cc9",
+  "source_sha256": "0f62701e1651767e42f6c1a553bbcd71c7c3ebacbd6c7e226b1ecf9a7d9f7cc9"
 }
