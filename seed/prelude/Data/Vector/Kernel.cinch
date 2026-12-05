@@ -1,5 +1,5 @@
--- Data.Vector.Kernel: pure radix, relative-indexing, and RRB balance kernel
--- shared by `Data.Vector` and its formal verification tests.
+-- Data.Vector.Kernel: pure radix, relative-indexing, double-ended buffer, and
+-- RRB balance kernel shared by `Data.Vector` and its formal verification tests.
 --
 -- Branching factor B = 32 (5 bits per level):
 --   - A 32-word `KIND_ARRAY` block is 280 bytes, fitting cleanly inside
@@ -8,6 +8,12 @@
 --   - Depth 2: up to 1,024 elements.
 --   - Depth 3: up to 32,768 elements.
 --   - Depth 4: up to 1,048,576 elements.
+--
+-- Double-ended lazy nullable buffers (`OptBuf a`, `NoBuf` = NULL `0`):
+--   - Back buffer (`tail`, `0 <= tlen <= 32`): left-aligned at `[0 .. tlen)`.
+--   - Front buffer (`head`, `0 <= hlen <= 32`): right-aligned at `[32 - hlen .. 32)`.
+--     Prepend writes `31 - hlen` in O(1); pop-front reads `32 - hlen` in O(1);
+--     when `hlen == 32`, `head[0..32)` is already left-aligned as a full tree Leaf.
 module Data.Vector.Kernel where
 
   import Data.Machine
@@ -20,6 +26,8 @@ module Data.Vector.Kernel where
   export vec-dense-slot, vec-dense-sub-index
   export vec-grown-leaf-cap, vec-split-midpoint
   export vec-relaxed-sub-index, vec-tree-len
+  export vec-head-first-slot, vec-head-slot, vec-head-prepend-slot
+  export vec-tree-end, vec-tree-mid-len, vec-tree-index
 
   #[inline(always)]
   #[no-alloc]
@@ -88,8 +96,49 @@ module Data.Vector.Kernel where
   vec-relaxed-sub-index :: U64 -> U64 -> U64
   vec-relaxed-sub-index idx prev-size = wrapping-sub-u64 idx prev-size
 
-  -- | Number of elements stored in the tree (excluding the right-end tail buffer).
+  -- | Number of elements before the right-end tail buffer (`total - tail-len`).
   #[inline(always)]
   #[no-alloc]
   vec-tree-len :: U64 -> U64 -> U64
   vec-tree-len total-len tail-len = wrapping-sub-u64 total-len tail-len
+
+  -- | Starting slot of a right-aligned front buffer of length `hlen` (`1 <= hlen <= 32`):
+  -- `32 - hlen`.
+  #[inline(always)]
+  #[no-alloc]
+  vec-head-first-slot :: U64 -> U64
+  vec-head-first-slot hlen = wrapping-sub-u64 32 hlen
+
+  -- | Physical slot in a right-aligned front buffer of length `hlen` for logical
+  -- index `i < hlen`: `(32 - hlen) + i`.
+  #[inline(always)]
+  #[no-alloc]
+  vec-head-slot :: U64 -> U64 -> U64
+  vec-head-slot hlen i = wrapping-add-u64 (wrapping-sub-u64 32 hlen) i
+
+  -- | Physical slot written by `prepend` into a right-aligned front buffer of
+  -- current length `hlen < 32`: `31 - hlen`.
+  #[inline(always)]
+  #[no-alloc]
+  vec-head-prepend-slot :: U64 -> U64
+  vec-head-prepend-slot hlen = wrapping-sub-u64 31 hlen
+
+  -- | Logical index where the right-end tail buffer begins (`total - tlen`).
+  #[inline(always)]
+  #[no-alloc]
+  vec-tree-end :: U64 -> U64 -> U64
+  vec-tree-end total-len tlen = wrapping-sub-u64 total-len tlen
+
+  -- | Number of elements stored strictly inside the middle RRB tree:
+  -- `total - hlen - tlen`.
+  #[inline(always)]
+  #[no-alloc]
+  vec-tree-mid-len :: U64 -> U64 -> U64 -> U64
+  vec-tree-mid-len total-len hlen tlen = wrapping-sub-u64 (wrapping-sub-u64 total-len hlen) tlen
+
+  -- | Tree-relative index for logical index `i` (`hlen <= i < total - tlen`):
+  -- `i - hlen`.
+  #[inline(always)]
+  #[no-alloc]
+  vec-tree-index :: U64 -> U64 -> U64
+  vec-tree-index hlen i = wrapping-sub-u64 i hlen

@@ -1,25 +1,30 @@
--- Data.Vector: RC-native Root-is-Leaf 32-way Persistent RRB-Vector.
+-- Data.Vector: RC-native Root-is-Leaf 32-way Persistent RRB-Vector with
+-- amortized O(1) double-ended nullable buffers.
 --
 -- Representation:
---   - `SmallLeaf elems len` (`len <= 32`):
+--   - `Empty`: immortal 0-field singleton (`0` bytes allocated).
+--   - `SmallLeaf elems len` (`1 <= len <= 32`):
 --     Small vectors live in a single flat growable leaf (capacity 4 -> 8 -> 16 -> 32
 --     in `small.rs`'s lock-free slab pages). Zero tree overhead, 1 deref, contiguous
 --     cache layout identical to a flat dynamic array.
---   - `Tree len shift root tail tail-len` (`len > 32`, `1 <= tail-len <= 32`):
---     32-way bit-partitioned trie (every 32-word node is 280B, served by `small.rs`
---     with `MAX_SMALL = 512`) plus a 32-element right tail buffer for amortized O(1)
---     `push`/`pop`.
---   - Lazy RRB relaxation:
---     * `DenseBranch children count`: unrelaxed internal node using pure bit-shifts
---       `(i >> shift) & 31` with zero size-table overhead.
---     * `RelaxedBranch sizes children count`: created lazily only by `concat`,
---       `slice`, `drop`, `split-at`, or `prepend`, giving O(log_32 N) structural
---       sharing while keeping `get`/`set`/`push`/`pop` fast.
+--   - `Tree len shift head head-len root tail tail-len` (`len > 32`):
+--     64-byte (single cache line) root holding:
+--       * `head :: OptBuf a` (`#[repr(niche)]`: `NoBuf` = literal NULL `0` when
+--         `head-len == 0`, zero allocation until the first front-end op; when
+--         present, right-aligned at `[32 - head-len .. 32)` for O(1) shift-free
+--         `push-front`/`pop-front` and zero-copy leaf flush when full).
+--       * `root :: Node a`: 32-way bit-partitioned RRB trie (`DenseBranch` bit-shift
+--         fast path, lazy `RelaxedBranch` only on structural splits/concats). Every
+--         32-word node is 280B, served by `small.rs` (`MAX_SMALL = 512`).
+--       * `tail :: OptBuf a` (`#[repr(niche)]`: `NoBuf` = literal NULL `0` when
+--         `tail-len == 0`, zero allocation until needed; when present, left-aligned
+--         at `[0 .. tail-len)` for O(1) `push`/`pop` and zero-copy leaf flush).
 --
 -- Automatic copy-on-write via Perceus RC + `slots-ensure-unique` + `slots-take`:
 --   - When the root-to-leaf spine is uniquely owned (`rc == RC_FRESH`), `vector-set`,
---     `vector-update-at`, `vector-push`, `vector-pop`, and `vector-map-in-place`
---     mutate leaves directly in place with zero allocations and zero sibling RC traffic.
+--     `vector-update-at`, `vector-push`, `vector-pop`, `vector-push-front`,
+--     `vector-pop-front`, and `vector-map-in-place` mutate in place with zero
+--     allocations and zero sibling RC traffic.
 --   - When aliased/shared (`rc > 1`), Perceus automatically propagates sharedness down
 --     the visited spine and path-copies only O(log_32 N) nodes (~280B each).
 module Data.Vector where
@@ -47,7 +52,7 @@ module Data.Vector where
   export vector-length, vector-is-empty
   export vector-get, vector-first, vector-last
   export vector-set, vector-update-at
-  export vector-push, vector-pop, vector-prepend
+  export vector-push, vector-pop, vector-prepend, vector-push-front, vector-pop-front, vector-uncons
   export vector-append, vector-concat
   export vector-take, vector-drop, vector-slice, vector-tail, vector-init, vector-split-at
   export vector-foldl, vector-foldr, vector-map, vector-map-in-place, vector-filter
@@ -72,14 +77,22 @@ module Data.Vector where
   -- Data types
   -- ------------------------------------------------------------------
 
+  -- | Nullable 32-slot end buffer: `NoBuf` lowers to literal `i64 0` (NULL)
+  -- and `HasBuf arr` lowers directly to the raw `Array a` pointer.
+  #[repr(niche)]
+  data OptBuf a where
+    NoBuf :: OptBuf a
+    HasBuf :: Array a -> OptBuf a
+
   data Node a where
     Leaf :: Array a -> U64 -> Node a
     DenseBranch :: Array (Node a) -> U64 -> Node a
     RelaxedBranch :: Array U64 -> Array (Node a) -> U64 -> Node a
 
   data Vector a where
+    Empty :: Vector a
     SmallLeaf :: Array a -> U64 -> Vector a
-    Tree :: U64 -> U64 -> Node a -> Array a -> U64 -> Vector a
+    Tree :: U64 -> U64 -> OptBuf a -> U64 -> Node a -> OptBuf a -> U64 -> Vector a
 
   data PushLeafResult a where
     PushOk :: Node a -> PushLeafResult a
@@ -155,33 +168,73 @@ module Data.Vector where
     RelaxedBranch _ ch _ -> ch
     Leaf _ _ -> slots-new 0
 
-  -- Collapse single-child top branches so the tree never keeps redundant depth.
-  collapse-tree :: forall a. U64 -> U64 -> Node a -> Array a -> U64 -> Vector a
-  collapse-tree len shift root tail tail-len =
-    if le-u64 len vec-branch then
-      demote-to-small-leaf len shift root tail tail-len
+  -- Collapse single-child top branches and demote `<= 32` trees back to SmallLeaf.
+  collapse-tree :: forall a. U64 -> U64 -> OptBuf a -> U64 -> Node a -> OptBuf a -> U64 -> Vector a
+  collapse-tree len shift head hlen root tail tlen =
+    if eq-u64 len 0 then Empty
+    else if le-u64 len vec-branch then
+      demote-to-small-leaf len head hlen root tail tlen
     else if lt-u64 vec-bits shift then
       case root of
         DenseBranch ch count ->
           if eq-u64 count 1 then
-            collapse-tree len (wrapping-sub-u64 shift vec-bits) (slots-read ch 0) tail tail-len
-          else Tree len shift root tail tail-len
+            collapse-tree len (wrapping-sub-u64 shift vec-bits) head hlen (slots-read ch 0) tail tlen
+          else Tree len shift head hlen root tail tlen
         RelaxedBranch _ ch count ->
           if eq-u64 count 1 then
-            collapse-tree len (wrapping-sub-u64 shift vec-bits) (slots-read ch 0) tail tail-len
-          else Tree len shift root tail tail-len
-        Leaf _ _ -> Tree len shift root tail tail-len
-    else Tree len shift root tail tail-len
+            collapse-tree len (wrapping-sub-u64 shift vec-bits) head hlen (slots-read ch 0) tail tlen
+          else Tree len shift head hlen root tail tlen
+        Leaf _ _ -> Tree len shift head hlen root tail tlen
+    else Tree len shift head hlen root tail tlen
 
-  demote-to-small-leaf :: forall a. U64 -> U64 -> Node a -> Array a -> U64 -> Vector a
-  demote-to-small-leaf len shift root tail tail-len =
-    if eq-u64 len 0 then vector-empty
+  demote-to-small-leaf :: forall a. U64 -> OptBuf a -> U64 -> Node a -> OptBuf a -> U64 -> Vector a
+  demote-to-small-leaf len head hlen root tail tlen =
+    if eq-u64 len 0 then Empty
     else
       let cap = vec-grown-leaf-cap 0 len in
       let out = slots-new cap in
-      let written = copy-node-into out 0 root in
-      let u = if lt-u64 0 tail-len then slots-copy out written tail 0 tail-len else () in
+      let at1 = (case head of
+        NoBuf -> 0
+        HasBuf h ->
+          let u = if lt-u64 0 hlen then slots-copy out 0 h (vec-head-first-slot hlen) hlen else () in
+          hlen) in
+      let at2 = copy-node-into out at1 root in
+      let u2 = (case tail of
+        NoBuf -> ()
+        HasBuf t -> if lt-u64 0 tlen then slots-copy out at2 t 0 tlen else ()) in
       SmallLeaf out len
+
+  -- Combine two end buffers when the middle tree becomes empty (e.g. after popping).
+  merge-ends :: forall a. OptBuf a -> U64 -> OptBuf a -> U64 -> Vector a
+  merge-ends head hlen tail tlen =
+    let total = wrapping-add-u64 hlen tlen in
+    if eq-u64 total 0 then Empty
+    else if le-u64 total vec-branch then
+      let cap = vec-grown-leaf-cap 0 total in
+      let out = slots-new cap in
+      let at1 = (case head of
+        NoBuf -> 0
+        HasBuf h ->
+          let u = if lt-u64 0 hlen then slots-copy out 0 h (vec-head-first-slot hlen) hlen else () in
+          hlen) in
+      let u2 = (case tail of
+        NoBuf -> ()
+        HasBuf t -> if lt-u64 0 tlen then slots-copy out at1 t 0 tlen else ()) in
+      SmallLeaf out total
+    else
+      -- Both buffers are non-empty and together exceed 32: promote `head` to a
+      -- single-leaf depth-2 root and keep `tail` as the right buffer (`head = NoBuf`).
+      case head of
+        HasBuf h ->
+          let left-arr = slots-ensure-unique h (vec-head-first-slot hlen) hlen vec-branch in
+          let ch = slots-new vec-branch in
+          let u = slots-write ch 0 (Leaf left-arr hlen) in
+          let root = if eq-u64 hlen vec-branch then DenseBranch ch 1 else make-relaxed ch 1 vec-bits in
+          Tree total vec-bits NoBuf 0 root tail tlen
+        NoBuf ->
+          case tail of
+            HasBuf t -> SmallLeaf t tlen
+            NoBuf -> Empty
 
   copy-node-into :: forall a. Array a -> U64 -> Node a -> U64
   copy-node-into dst at node = case node of
@@ -203,7 +256,7 @@ module Data.Vector where
   -- ------------------------------------------------------------------
 
   vector-empty :: forall a. Vector a
-  vector-empty = SmallLeaf (slots-new 0) 0
+  vector-empty = Empty
 
   vector-singleton :: forall a. a -> Vector a
   vector-singleton x =
@@ -214,12 +267,13 @@ module Data.Vector where
   vector-replicate :: forall a. Nat -> a -> Vector a
   vector-replicate n x =
     let count = fold-nat n in
-    if le-u64 count vec-branch then
+    if eq-u64 count 0 then Empty
+    else if le-u64 count vec-branch then
       let s = slots-new count in
       let u = fill-leaf-rep s 0 count x in
       SmallLeaf s count
     else
-      push-rep-loop vector-empty 0 count x
+      push-rep-loop Empty 0 count x
 
   fill-leaf-rep :: forall a. Array a -> U64 -> U64 -> a -> Unit
   fill-leaf-rep s i n x =
@@ -236,12 +290,13 @@ module Data.Vector where
   vector-tabulate :: forall a. Nat -> (Nat -> a) -> Vector a
   vector-tabulate n f =
     let count = fold-nat n in
-    if le-u64 count vec-branch then
+    if eq-u64 count 0 then Empty
+    else if le-u64 count vec-branch then
       let s = slots-new count in
       let u = fill-leaf-tab s 0 count f in
       SmallLeaf s count
     else
-      push-tab-loop vector-empty 0 count f
+      push-tab-loop Empty 0 count f
 
   fill-leaf-tab :: forall a. Array a -> U64 -> U64 -> (Nat -> a) -> Unit
   fill-leaf-tab s i n f =
@@ -256,7 +311,7 @@ module Data.Vector where
     else acc
 
   vector-from-list :: forall a. List a -> Vector a
-  vector-from-list xs = push-list-loop vector-empty xs
+  vector-from-list xs = push-list-loop Empty xs
 
   push-list-loop :: forall a. Vector a -> List a -> Vector a
   push-list-loop acc xs = case xs of
@@ -269,7 +324,7 @@ module Data.Vector where
   vector-from-array :: forall a. Array a -> Vector a
   vector-from-array a =
     let count = fold-nat (array-length a) in
-    push-array-loop vector-empty a 0 count
+    push-array-loop Empty a 0 count
 
   push-array-loop :: forall a. Vector a -> Array a -> U64 -> U64 -> Vector a
   push-array-loop acc a i n =
@@ -281,44 +336,66 @@ module Data.Vector where
 
   vector-to-array :: forall a. Vector a -> Array a
   vector-to-array v = case v of
+    Empty -> slots-new 0
     SmallLeaf elems len ->
       let out = slots-new len in
       let u = if lt-u64 0 len then slots-copy out 0 elems 0 len else () in
       out
-    Tree len _ root tail tail-len ->
+    Tree len _ head hlen root tail tlen ->
       let out = slots-new len in
-      let written = copy-node-into out 0 root in
-      let u = if lt-u64 0 tail-len then slots-copy out written tail 0 tail-len else () in
+      let at1 = (case head of
+        NoBuf -> 0
+        HasBuf h ->
+          let u = if lt-u64 0 hlen then slots-copy out 0 h (vec-head-first-slot hlen) hlen else () in
+          hlen) in
+      let at2 = copy-node-into out at1 root in
+      let u2 = (case tail of
+        NoBuf -> ()
+        HasBuf t -> if lt-u64 0 tlen then slots-copy out at2 t 0 tlen else ()) in
       out
 
   -- ------------------------------------------------------------------
-  -- Queries (O(1) on SmallLeaf, O(log_32 N) on Tree)
+  -- Queries (O(1) on Empty/SmallLeaf/end buffers, O(log_32 N) on Tree)
   -- ------------------------------------------------------------------
 
   vector-length :: forall a. Vector a -> Nat
   vector-length v = case v of
+    Empty -> 0
     SmallLeaf _ len -> to-nat len
-    Tree len _ _ _ _ -> to-nat len
+    Tree len _ _ _ _ _ _ -> to-nat len
 
   vector-len-u64 :: forall a. Vector a -> U64
   vector-len-u64 v = case v of
+    Empty -> 0
     SmallLeaf _ len -> len
-    Tree len _ _ _ _ -> len
+    Tree len _ _ _ _ _ _ -> len
 
   vector-is-empty :: forall a. Vector a -> Bool
-  vector-is-empty v = eq-u64 (vector-len-u64 v) 0
+  vector-is-empty v = case v of
+    Empty -> True
+    _ -> False
 
   vector-get :: forall a. Vector a -> Nat -> Option a
   vector-get v idx =
     let i = fold-nat idx in
     case v of
+      Empty -> None
       SmallLeaf elems len ->
         if lt-u64 i len then Some (slots-read elems i) else None
-      Tree len shift root tail tail-len ->
+      Tree len shift head hlen root tail tlen ->
         if lt-u64 i len then
-          let tlen = vec-tree-len len tail-len in
-          if ge-u64 i tlen then Some (slots-read tail (wrapping-sub-u64 i tlen))
-          else Some (node-get root shift i)
+          if lt-u64 i hlen then
+            case head of
+              HasBuf h -> Some (slots-read h (vec-head-slot hlen i))
+              NoBuf -> None
+          else
+            let tend = vec-tree-end len tlen in
+            if ge-u64 i tend then
+              case tail of
+                HasBuf t -> Some (slots-read t (wrapping-sub-u64 i tend))
+                NoBuf -> None
+            else
+              Some (node-get root shift (vec-tree-index hlen i))
         else None
 
   node-get :: forall a. Node a -> U64 -> U64 -> a
@@ -335,14 +412,20 @@ module Data.Vector where
       node-get (slots-read children slot) (wrapping-sub-u64 shift vec-bits) sub
 
   vector-first :: forall a. Vector a -> Option a
-  vector-first v = vector-get v 0
+  vector-first v = case v of
+    Empty -> None
+    SmallLeaf elems _ -> Some (slots-read elems 0)
+    Tree _ shift head hlen root _ _ -> case head of
+      HasBuf h -> Some (slots-read h (vec-head-first-slot hlen))
+      NoBuf -> Some (node-get root shift 0)
 
   vector-last :: forall a. Vector a -> Option a
   vector-last v = case v of
-    SmallLeaf elems len ->
-      if eq-u64 len 0 then None else Some (slots-read elems (dec len))
-    Tree _ _ _ tail tail-len ->
-      if eq-u64 tail-len 0 then None else Some (slots-read tail (dec tail-len))
+    Empty -> None
+    SmallLeaf elems len -> Some (slots-read elems (dec len))
+    Tree len shift _ hlen root tail tlen -> case tail of
+      HasBuf t -> Some (slots-read t (dec tlen))
+      NoBuf -> Some (node-get root shift (dec (vec-tree-mid-len len hlen 0)))
 
   -- ------------------------------------------------------------------
   -- Copy-on-write point update (`vector-set` & nested `vector-update-at`)
@@ -352,21 +435,33 @@ module Data.Vector where
   vector-set v idx val =
     let i = fold-nat idx in
     case v of
+      Empty -> None
       SmallLeaf elems len ->
         if lt-u64 i len then
           let s = slots-ensure-unique elems 0 len (slots-len elems) in
           let u = slots-write s i val in
           Some (SmallLeaf s len)
         else None
-      Tree len shift root tail tail-len ->
+      Tree len shift head hlen root tail tlen ->
         if lt-u64 i len then
-          let tlen = vec-tree-len len tail-len in
-          if ge-u64 i tlen then
-            let t = slots-ensure-unique tail 0 tail-len vec-branch in
-            let u = slots-write t (wrapping-sub-u64 i tlen) val in
-            Some (Tree len shift root t tail-len)
+          if lt-u64 i hlen then
+            case head of
+              HasBuf h ->
+                let h2 = slots-ensure-unique h 0 vec-branch vec-branch in
+                let u = slots-write h2 (vec-head-slot hlen i) val in
+                Some (Tree len shift (HasBuf h2) hlen root tail tlen)
+              NoBuf -> None
           else
-            Some (Tree len shift (node-set root shift i val) tail tail-len)
+            let tend = vec-tree-end len tlen in
+            if ge-u64 i tend then
+              case tail of
+                HasBuf t ->
+                  let t2 = slots-ensure-unique t 0 tlen vec-branch in
+                  let u = slots-write t2 (wrapping-sub-u64 i tend) val in
+                  Some (Tree len shift head hlen root (HasBuf t2) tlen)
+                NoBuf -> None
+            else
+              Some (Tree len shift head hlen (node-set root shift (vec-tree-index hlen i) val) tail tlen)
         else None
 
   node-set :: forall a. Node a -> U64 -> U64 -> a -> Node a
@@ -400,6 +495,7 @@ module Data.Vector where
   vector-update-at v idx f =
     let i = fold-nat idx in
     case v of
+      Empty -> None
       SmallLeaf elems len ->
         if lt-u64 i len then
           let s = slots-ensure-unique elems 0 len (slots-len elems) in
@@ -408,18 +504,32 @@ module Data.Vector where
           let u = slots-write s i next in
           Some (SmallLeaf s len)
         else None
-      Tree len shift root tail tail-len ->
+      Tree len shift head hlen root tail tlen ->
         if lt-u64 i len then
-          let tlen = vec-tree-len len tail-len in
-          if ge-u64 i tlen then
-            let t = slots-ensure-unique tail 0 tail-len vec-branch in
-            let ti = wrapping-sub-u64 i tlen in
-            let old = slots-take t ti in
-            let next = f old in
-            let u = slots-write t ti next in
-            Some (Tree len shift root t tail-len)
+          if lt-u64 i hlen then
+            case head of
+              HasBuf h ->
+                let h2 = slots-ensure-unique h 0 vec-branch vec-branch in
+                let hi = vec-head-slot hlen i in
+                let old = slots-take h2 hi in
+                let next = f old in
+                let u = slots-write h2 hi next in
+                Some (Tree len shift (HasBuf h2) hlen root tail tlen)
+              NoBuf -> None
           else
-            Some (Tree len shift (node-update-at root shift i f) tail tail-len)
+            let tend = vec-tree-end len tlen in
+            if ge-u64 i tend then
+              case tail of
+                HasBuf t ->
+                  let t2 = slots-ensure-unique t 0 tlen vec-branch in
+                  let ti = wrapping-sub-u64 i tend in
+                  let old = slots-take t2 ti in
+                  let next = f old in
+                  let u = slots-write t2 ti next in
+                  Some (Tree len shift head hlen root (HasBuf t2) tlen)
+                NoBuf -> None
+            else
+              Some (Tree len shift head hlen (node-update-at root shift (vec-tree-index hlen i) f) tail tlen)
         else None
 
   node-update-at :: forall a. Node a -> U64 -> U64 -> (a -> a) -> Node a
@@ -449,18 +559,10 @@ module Data.Vector where
       RelaxedBranch sizes ch count
 
   -- ------------------------------------------------------------------
-  -- Amortized O(1) push / pop
+  -- Amortized O(1) push / pop on BOTH ends (lazy NULL buffers)
   -- ------------------------------------------------------------------
 
-  make-singleton-path :: forall a. U64 -> Node a -> Node a
-  make-singleton-path shift leaf =
-    if eq-u64 shift 0 then leaf
-    else
-      let ch = slots-new vec-branch in
-      let u = slots-write ch 0 (make-singleton-path (wrapping-sub-u64 shift vec-bits) leaf) in
-      DenseBranch ch 1
-
-  -- Append a full (or non-empty) leaf onto the right edge of `node` at `shift`.
+  -- Append a non-empty leaf onto the right edge of `node` at `shift`.
   push-leaf-into :: forall a. Node a -> U64 -> Node a -> PushLeafResult a
   push-leaf-into node shift leaf =
     if eq-u64 shift vec-bits then
@@ -469,7 +571,6 @@ module Data.Vector where
           if lt-u64 count vec-branch then
             let ch = slots-ensure-unique children 0 count vec-branch in
             let u = slots-write ch count leaf in
-            -- Maintain dense invariant: every non-last child must have size 32.
             let prev-full = eq-u64 count 0 || eq-u64 (node-size (slots-read ch (dec count)) 0) vec-branch in
             if prev-full then PushOk (DenseBranch ch (inc count))
             else PushOk (make-relaxed ch (inc count) shift)
@@ -549,8 +650,92 @@ module Data.Vector where
       if left-full then (DenseBranch ch 2, next-shift)
       else (make-relaxed ch 2 next-shift, next-shift)
 
+  -- Prepend a non-empty leaf onto the left edge of `node` at `shift`.
+  push-leaf-front-into :: forall a. Node a -> U64 -> Node a -> PushLeafResult a
+  push-leaf-front-into node shift leaf =
+    if eq-u64 shift vec-bits then
+      case node of
+        DenseBranch children count ->
+          if lt-u64 count vec-branch then
+            let ch = slots-ensure-unique children 0 count vec-branch in
+            let u1 = if lt-u64 0 count then slots-move ch 1 ch 0 count else () in
+            let u2 = slots-write ch 0 leaf in
+            if eq-u64 (node-size leaf 0) vec-branch then
+              PushOk (DenseBranch ch (inc count))
+            else
+              PushOk (make-relaxed ch (inc count) shift)
+          else
+            let ch2 = slots-new vec-branch in
+            let u = slots-write ch2 0 leaf in
+            PushOverflow (DenseBranch ch2 1) (DenseBranch children count)
+        RelaxedBranch _ children count ->
+          if lt-u64 count vec-branch then
+            let ch = slots-ensure-unique children 0 count vec-branch in
+            let u1 = if lt-u64 0 count then slots-move ch 1 ch 0 count else () in
+            let u2 = slots-write ch 0 leaf in
+            PushOk (make-relaxed ch (inc count) shift)
+          else
+            let ch2 = slots-new vec-branch in
+            let u = slots-write ch2 0 leaf in
+            PushOverflow (DenseBranch ch2 1) (make-relaxed children count shift)
+        Leaf _ _ -> PushOverflow leaf node
+    else
+      let child-shift = wrapping-sub-u64 shift vec-bits in
+      case node of
+        DenseBranch children count ->
+          let ch = slots-ensure-unique children 0 count vec-branch in
+          let first-c = slots-take ch 0 in
+          case push-leaf-front-into first-c child-shift leaf of
+            PushOk updated ->
+              let u = slots-write ch 0 updated in
+              if eq-u64 count 1 then PushOk (DenseBranch ch 1)
+              else PushOk (make-relaxed ch count shift)
+            PushOverflow left-c right-c ->
+              let u1 = slots-write ch 0 right-c in
+              if lt-u64 count vec-branch then
+                let u2 = slots-move ch 1 ch 0 count in
+                let u3 = slots-write ch 0 left-c in
+                PushOk (make-relaxed ch (inc count) shift)
+              else
+                let ch2 = slots-new vec-branch in
+                let u2 = slots-write ch2 0 left-c in
+                PushOverflow (make-relaxed ch2 1 shift) (make-relaxed ch count shift)
+        RelaxedBranch _ children count ->
+          let ch = slots-ensure-unique children 0 count vec-branch in
+          let first-c = slots-take ch 0 in
+          case push-leaf-front-into first-c child-shift leaf of
+            PushOk updated ->
+              let u = slots-write ch 0 updated in
+              PushOk (make-relaxed ch count shift)
+            PushOverflow left-c right-c ->
+              let u1 = slots-write ch 0 right-c in
+              if lt-u64 count vec-branch then
+                let u2 = slots-move ch 1 ch 0 count in
+                let u3 = slots-write ch 0 left-c in
+                PushOk (make-relaxed ch (inc count) shift)
+              else
+                let ch2 = slots-new vec-branch in
+                let u2 = slots-write ch2 0 left-c in
+                PushOverflow (make-relaxed ch2 1 shift) (make-relaxed ch count shift)
+        Leaf _ _ -> PushOverflow leaf node
+
+  flush-leaf-front-to-root :: forall a. Node a -> U64 -> Node a -> (Node a, U64)
+  flush-leaf-front-to-root root shift leaf = case push-leaf-front-into root shift leaf of
+    PushOk next-root -> (next-root, shift)
+    PushOverflow left right ->
+      let next-shift = wrapping-add-u64 shift vec-bits in
+      let ch = slots-new vec-branch in
+      let u1 = slots-write ch 0 left in
+      let u2 = slots-write ch 1 right in
+      let left-full = eq-u64 (node-size left shift) (vec-dense-capacity shift) in
+      if left-full then (DenseBranch ch 2, next-shift)
+      else (make-relaxed ch 2 next-shift, next-shift)
+
+  -- | Amortized O(1) push onto the back end. Leaves `head` untouched (`NoBuf` = NULL
+  -- if unused).
   vector-push :: forall a. Vector a -> a -> Vector a
   vector-push v val = case v of
+    Empty -> vector-singleton val
     SmallLeaf elems len ->
       if lt-u64 len vec-branch then
         let cap = slots-len elems in
@@ -560,23 +745,73 @@ module Data.Vector where
         let u = slots-write s len val in
         SmallLeaf s need
       else
-        -- Promote 32-element SmallLeaf into a depth-2 Tree!
+        -- Promote 32-element SmallLeaf into a depth-2 Tree (`head = NoBuf` = NULL!).
         let ch = slots-new vec-branch in
         let u1 = slots-write ch 0 (Leaf elems vec-branch) in
         let tail = slots-new vec-branch in
         let u2 = slots-write tail 0 val in
-        Tree (inc vec-branch) vec-bits (DenseBranch ch 1) tail 1
-    Tree len shift root tail tail-len ->
-      if lt-u64 tail-len vec-branch then
-        let t = slots-ensure-unique tail 0 tail-len vec-branch in
-        let u = slots-write t tail-len val in
-        Tree (inc len) shift root t (inc tail-len)
+        Tree (inc vec-branch) vec-bits NoBuf 0 (DenseBranch ch 1) (HasBuf tail) 1
+    Tree len shift head hlen root tail tlen ->
+      case tail of
+        NoBuf ->
+          let new-tail = slots-new vec-branch in
+          let u = slots-write new-tail 0 val in
+          Tree (inc len) shift head hlen root (HasBuf new-tail) 1
+        HasBuf tbuf ->
+          if lt-u64 tlen vec-branch then
+            let t = slots-ensure-unique tbuf 0 tlen vec-branch in
+            let u = slots-write t tlen val in
+            Tree (inc len) shift head hlen root (HasBuf t) (inc tlen)
+          else
+            case flush-leaf-to-root root shift (Leaf tbuf vec-branch) of
+              (next-root, next-shift) ->
+                let new-tail = slots-new vec-branch in
+                let u = slots-write new-tail 0 val in
+                Tree (inc len) next-shift head hlen next-root (HasBuf new-tail) 1
+
+  -- | Amortized O(1) push onto the front end. Leaves `tail` untouched (`NoBuf` = NULL
+  -- if unused).
+  vector-prepend :: forall a. a -> Vector a -> Vector a
+  vector-prepend val v = case v of
+    Empty -> vector-singleton val
+    SmallLeaf elems len ->
+      if lt-u64 len vec-branch then
+        let cap = slots-len elems in
+        let need = inc len in
+        let next-cap = if ge-u64 cap need then cap else vec-grown-leaf-cap cap need in
+        let s = slots-ensure-unique elems 0 len next-cap in
+        let u1 = slots-move s 1 s 0 len in
+        let u2 = slots-write s 0 val in
+        SmallLeaf s need
       else
-        case flush-leaf-to-root root shift (Leaf tail vec-branch) of
-          (next-root, next-shift) ->
-            let new-tail = slots-new vec-branch in
-            let u = slots-write new-tail 0 val in
-            Tree (inc len) next-shift next-root new-tail 1
+        -- Promote 32-element SmallLeaf into a depth-2 Tree (`tail = NoBuf` = NULL!).
+        let ch = slots-new vec-branch in
+        let u1 = slots-write ch 0 (Leaf elems vec-branch) in
+        let hbuf = slots-new vec-branch in
+        let u2 = slots-write hbuf (vec-head-prepend-slot 0) val in
+        Tree (inc vec-branch) vec-bits (HasBuf hbuf) 1 (DenseBranch ch 1) NoBuf 0
+    Tree len shift head hlen root tail tlen ->
+      case head of
+        NoBuf ->
+          let hbuf = slots-new vec-branch in
+          let u = slots-write hbuf (vec-head-prepend-slot 0) val in
+          Tree (inc len) shift (HasBuf hbuf) 1 root tail tlen
+        HasBuf hbuf ->
+          if lt-u64 hlen vec-branch then
+            let h = slots-ensure-unique hbuf 0 vec-branch vec-branch in
+            let u = slots-write h (vec-head-prepend-slot hlen) val in
+            Tree (inc len) shift (HasBuf h) (inc hlen) root tail tlen
+          else
+            -- `hbuf` has 32 elements right-aligned = `[0..32)` full Leaf: zero-copy flush!
+            case flush-leaf-front-to-root root shift (Leaf hbuf vec-branch) of
+              (next-root, next-shift) ->
+                let new-head = slots-new vec-branch in
+                let u = slots-write new-head (vec-head-prepend-slot 0) val in
+                Tree (inc len) next-shift (HasBuf new-head) 1 next-root tail tlen
+
+  -- | Symmetric alias for `vector-prepend` with container-first argument order.
+  vector-push-front :: forall a. Vector a -> a -> Vector a
+  vector-push-front v val = vector-prepend val v
 
   -- Pop the rightmost leaf from `node` at `shift`.
   pop-right-leaf :: forall a. Node a -> U64 -> PopLeafResult a
@@ -632,36 +867,171 @@ module Data.Vector where
               PopRem (RelaxedBranch sz ch count) elems n
         Leaf elems n -> PopEmpty elems n
 
+  -- Pop the leftmost leaf from `node` at `shift`.
+  pop-left-leaf :: forall a. Node a -> U64 -> PopLeafResult a
+  pop-left-leaf node shift =
+    if eq-u64 shift vec-bits then
+      case node of
+        DenseBranch children count ->
+          let rem-count = dec count in
+          let ch = slots-ensure-unique children 0 count vec-branch in
+          case slots-take ch 0 of
+            Leaf elems n ->
+              if eq-u64 rem-count 0 then PopEmpty elems n
+              else
+                let u = slots-move ch 0 ch 1 rem-count in
+                PopRem (DenseBranch ch rem-count) elems n
+            _ -> PopEmpty (slots-new 0) 0
+        RelaxedBranch _ children count ->
+          let rem-count = dec count in
+          let ch = slots-ensure-unique children 0 count vec-branch in
+          case slots-take ch 0 of
+            Leaf elems n ->
+              if eq-u64 rem-count 0 then PopEmpty elems n
+              else
+                let u = slots-move ch 0 ch 1 rem-count in
+                PopRem (make-relaxed ch rem-count shift) elems n
+            _ -> PopEmpty (slots-new 0) 0
+        Leaf elems n -> PopEmpty elems n
+    else
+      let child-shift = wrapping-sub-u64 shift vec-bits in
+      case node of
+        DenseBranch children count ->
+          let rem-count = dec count in
+          let ch = slots-ensure-unique children 0 count vec-branch in
+          let first-c = slots-take ch 0 in
+          case pop-left-leaf first-c child-shift of
+            PopEmpty elems n ->
+              if eq-u64 rem-count 0 then PopEmpty elems n
+              else
+                let u = slots-move ch 0 ch 1 rem-count in
+                PopRem (DenseBranch ch rem-count) elems n
+            PopRem rem-c elems n ->
+              let u = slots-write ch 0 rem-c in
+              if eq-u64 count 1 then PopRem (DenseBranch ch 1) elems n
+              else PopRem (make-relaxed ch count shift) elems n
+        RelaxedBranch _ children count ->
+          let rem-count = dec count in
+          let ch = slots-ensure-unique children 0 count vec-branch in
+          let first-c = slots-take ch 0 in
+          case pop-left-leaf first-c child-shift of
+            PopEmpty elems n ->
+              if eq-u64 rem-count 0 then PopEmpty elems n
+              else
+                let u = slots-move ch 0 ch 1 rem-count in
+                PopRem (make-relaxed ch rem-count shift) elems n
+            PopRem rem-c elems n ->
+              let u = slots-write ch 0 rem-c in
+              PopRem (make-relaxed ch count shift) elems n
+        Leaf elems n -> PopEmpty elems n
+
+  -- | Amortized O(1) pop from the back end. Frees the tail buffer (`NoBuf` = NULL)
+  -- as soon as it drains to 0 elements.
   vector-pop :: forall a. Vector a -> Option (Vector a, a)
   vector-pop v = case v of
+    Empty -> None
     SmallLeaf elems len ->
-      if eq-u64 len 0 then None
+      if eq-u64 len 1 then
+        let s = slots-ensure-unique elems 0 1 (slots-len elems) in
+        let x = slots-take s 0 in
+        Some (Empty, x)
       else
         let s = slots-ensure-unique elems 0 len (slots-len elems) in
         let last-i = dec len in
         let x = slots-take s last-i in
         Some (SmallLeaf s last-i, x)
-    Tree len shift root tail tail-len ->
+    Tree len shift head hlen root tail tlen ->
       let next-len = dec len in
-      if lt-u64 1 tail-len then
-        let t = slots-ensure-unique tail 0 tail-len vec-branch in
-        let last-i = dec tail-len in
-        let x = slots-take t last-i in
-        Some (Tree next-len shift root t last-i, x)
+      case tail of
+        HasBuf tbuf ->
+          if lt-u64 1 tlen then
+            let t = slots-ensure-unique tbuf 0 tlen vec-branch in
+            let last-i = dec tlen in
+            let x = slots-take t last-i in
+            Some (collapse-tree next-len shift head hlen root (HasBuf t) last-i, x)
+          else
+            -- Draining the last element of `tail`: return `tail` to `NoBuf` (NULL)!
+            let t = slots-ensure-unique tbuf 0 1 vec-branch in
+            let x = slots-take t 0 in
+            Some (collapse-tree next-len shift head hlen root NoBuf 0, x)
+        NoBuf ->
+          -- `tail` is NULL: borrow the rightmost leaf from `root` as the new tail.
+          case pop-right-leaf root shift of
+            PopEmpty leaf-elems leaf-len ->
+              let s = slots-ensure-unique leaf-elems 0 leaf-len vec-branch in
+              let rem = dec leaf-len in
+              let x = slots-take s rem in
+              if eq-u64 rem 0 then Some (merge-ends head hlen NoBuf 0, x)
+              else Some (merge-ends head hlen (HasBuf s) rem, x)
+            PopRem next-root leaf-elems leaf-len ->
+              let s = slots-ensure-unique leaf-elems 0 leaf-len vec-branch in
+              let rem = dec leaf-len in
+              let x = slots-take s rem in
+              if eq-u64 rem 0 then
+                Some (collapse-tree next-len shift head hlen next-root NoBuf 0, x)
+              else
+                Some (collapse-tree next-len shift head hlen next-root (HasBuf s) rem, x)
+
+  -- | Amortized O(1) pop from the front end. Frees the head buffer (`NoBuf` = NULL)
+  -- as soon as it drains to 0 elements.
+  vector-pop-front :: forall a. Vector a -> Option (a, Vector a)
+  vector-pop-front v = case v of
+    Empty -> None
+    SmallLeaf elems len ->
+      if eq-u64 len 1 then
+        let s = slots-ensure-unique elems 0 1 (slots-len elems) in
+        let x = slots-take s 0 in
+        Some (x, Empty)
       else
-        let t = slots-ensure-unique tail 0 tail-len vec-branch in
-        let x = slots-take t 0 in
-        case pop-right-leaf root shift of
-          PopEmpty leaf-elems leaf-len ->
-            Some (SmallLeaf leaf-elems leaf-len, x)
-          PopRem next-root leaf-elems leaf-len ->
-            Some (collapse-tree next-len shift next-root leaf-elems leaf-len, x)
+        let s = slots-ensure-unique elems 0 len (slots-len elems) in
+        let x = slots-take s 0 in
+        let rem = dec len in
+        let u = slots-move s 0 s 1 rem in
+        Some (x, SmallLeaf s rem)
+    Tree len shift head hlen root tail tlen ->
+      let next-len = dec len in
+      case head of
+        HasBuf hbuf ->
+          if lt-u64 1 hlen then
+            let h = slots-ensure-unique hbuf 0 vec-branch vec-branch in
+            let x = slots-take h (vec-head-first-slot hlen) in
+            Some (x, collapse-tree next-len shift (HasBuf h) (dec hlen) root tail tlen)
+          else
+            -- Draining the last element of `head`: return `head` to `NoBuf` (NULL)!
+            let h = slots-ensure-unique hbuf 0 vec-branch vec-branch in
+            let x = slots-take h (vec-head-first-slot 1) in
+            Some (x, collapse-tree next-len shift NoBuf 0 root tail tlen)
+        NoBuf ->
+          -- `head` is NULL: borrow the leftmost leaf from `root`, take slot 0,
+          -- and right-align the remaining elements as the new `head` buffer.
+          case pop-left-leaf root shift of
+            PopEmpty leaf-elems leaf-len ->
+              let s = slots-ensure-unique leaf-elems 0 leaf-len vec-branch in
+              let x = slots-take s 0 in
+              let rem = dec leaf-len in
+              if eq-u64 rem 0 then Some (x, merge-ends NoBuf 0 tail tlen)
+              else
+                let u = slots-move s (vec-head-first-slot rem) s 1 rem in
+                Some (x, merge-ends (HasBuf s) rem tail tlen)
+            PopRem next-root leaf-elems leaf-len ->
+              let s = slots-ensure-unique leaf-elems 0 leaf-len vec-branch in
+              let x = slots-take s 0 in
+              let rem = dec leaf-len in
+              if eq-u64 rem 0 then
+                Some (x, collapse-tree next-len shift NoBuf 0 next-root tail tlen)
+              else
+                let u = slots-move s (vec-head-first-slot rem) s 1 rem in
+                Some (x, collapse-tree next-len shift (HasBuf s) rem next-root tail tlen)
+
+  -- | Alias for `vector-pop-front`.
+  vector-uncons :: forall a. Vector a -> Option (a, Vector a)
+  vector-uncons v = vector-pop-front v
 
   -- ------------------------------------------------------------------
-  -- O(log_32 N) RRB concatenation & prepend
+  -- O(log_32 N) RRB concatenation
   -- ------------------------------------------------------------------
 
-  -- Ensure a node at `shift` is wrapped up to `target-shift` (`target-shift >= shift`).
+  -- Ensure a node at `shift` is wrapped up to `goal-shift` (`goal-shift >= shift`).
   lift-node :: forall a. Node a -> U64 -> U64 -> Node a
   lift-node node shift goal-shift =
     if eq-u64 shift goal-shift then node
@@ -677,7 +1047,6 @@ module Data.Vector where
   concat-nodes :: forall a. Node a -> Node a -> U64 -> ConcatResult a
   concat-nodes left right shift =
     if eq-u64 shift vec-bits then
-      -- Children are leaves: merge child arrays directly, splitting at midpoint if > 32.
       let lch = node-children-array left in
       let lc = node-children-count left in
       let rch = node-children-array right in
@@ -746,8 +1115,6 @@ module Data.Vector where
       let u3 = if lt-u64 0 r-rem then slots-copy ch2 0 rch r-take r-rem else () in
       ()
 
-  -- Collect `lch[0..lkeep) ++ [mid] ++ rch[1..rc)` into a temporary 64-slot array
-  -- and split evenly at midpoint into two RelaxedBranch nodes.
   split-merged-with-one :: forall a. Array (Node a) -> U64 -> Node a -> Array (Node a) -> U64 -> U64 -> ConcatResult a
   split-merged-with-one lch lkeep mid rch rc shift =
     let rkeep = dec rc in
@@ -784,76 +1151,63 @@ module Data.Vector where
     if lt-u64 i n then push-small-leaf (vector-push acc (slots-read elems i)) elems (inc i) n
     else acc
 
+  prepend-small-leaf :: forall a. Array a -> U64 -> Vector a -> Vector a
+  prepend-small-leaf elems n acc =
+    if eq-u64 n 0 then acc
+    else
+      let i = dec n in
+      prepend-small-leaf elems i (vector-prepend (slots-read elems i) acc)
+
   vector-append :: forall a. Vector a -> Vector a -> Vector a
   vector-append a b = case (a, b) of
+    (Empty, other) -> other
+    (other, Empty) -> other
     (SmallLeaf ea la, SmallLeaf eb lb) ->
-      if eq-u64 la 0 then SmallLeaf eb lb
-      else if eq-u64 lb 0 then SmallLeaf ea la
+      let total = wrapping-add-u64 la lb in
+      if le-u64 total vec-branch then
+        let next-cap = vec-grown-leaf-cap (slots-len ea) total in
+        let s = slots-ensure-unique ea 0 la next-cap in
+        let u = slots-copy s la eb 0 lb in
+        SmallLeaf s total
       else
-        let total = wrapping-add-u64 la lb in
-        if le-u64 total vec-branch then
-          let next-cap = vec-grown-leaf-cap (slots-len ea) total in
-          let s = slots-ensure-unique ea 0 la next-cap in
-          let u = slots-copy s la eb 0 lb in
-          SmallLeaf s total
-        else
-          -- Promote `a` to tree root and copy `b` as tail!
+        -- Promote `a` to tree root and copy `b` as tail (`head = NoBuf` = NULL!).
+        let ch = slots-new vec-branch in
+        let leaf-a = Leaf ea la in
+        let u1 = slots-write ch 0 leaf-a in
+        let root = if eq-u64 la vec-branch then DenseBranch ch 1 else make-relaxed ch 1 vec-bits in
+        let tail = slots-new vec-branch in
+        let u2 = slots-copy tail 0 eb 0 lb in
+        Tree total vec-bits NoBuf 0 root (HasBuf tail) lb
+    (Tree la sa ha hla ra ta tla, SmallLeaf eb lb) ->
+      push-small-leaf (Tree la sa ha hla ra ta tla) eb 0 lb
+    (SmallLeaf ea la, Tree lb sb hb hlb rb tb tlb) ->
+      prepend-small-leaf ea la (Tree lb sb hb hlb rb tb tlb)
+    (Tree la sa ha hla ra ta tla, Tree lb sb hb hlb rb tb tlb) ->
+      -- Keep `a`'s head and `b`'s tail untouched; flush only `a`'s tail (if present)
+      -- and `b`'s head (if present) into the middle trees, then RRB-concat!
+      let (ra2, sa2) = (case ta of
+        NoBuf -> (ra, sa)
+        HasBuf tbuf -> flush-leaf-to-root ra sa (Leaf tbuf tla)) in
+      let (rb2, sb2) = (case hb of
+        NoBuf -> (rb, sb)
+        HasBuf hbuf ->
+          let left-arr = slots-ensure-unique hbuf (vec-head-first-slot hlb) hlb vec-branch in
+          flush-leaf-front-to-root rb sb (Leaf left-arr hlb)) in
+      let goal-shift = if ge-u64 sa2 sb2 then sa2 else sb2 in
+      let left-n = lift-node ra2 sa2 goal-shift in
+      let right-n = lift-node rb2 sb2 goal-shift in
+      let total = wrapping-add-u64 la lb in
+      case concat-nodes left-n right-n goal-shift of
+        ConcatOne merged -> Tree total goal-shift ha hla merged tb tlb
+        ConcatTwo n1 n2 ->
+          let next-shift = wrapping-add-u64 goal-shift vec-bits in
           let ch = slots-new vec-branch in
-          let leaf-a = Leaf ea la in
-          let u1 = slots-write ch 0 leaf-a in
-          let root = if eq-u64 la vec-branch then DenseBranch ch 1 else make-relaxed ch 1 vec-bits in
-          let tail = slots-new vec-branch in
-          let u2 = slots-copy tail 0 eb 0 lb in
-          Tree total vec-bits root tail lb
-    (Tree la sa ra ta tla, SmallLeaf eb lb) ->
-      if eq-u64 lb 0 then Tree la sa ra ta tla
-      else push-small-leaf (Tree la sa ra ta tla) eb 0 lb
-    (SmallLeaf ea la, Tree lb sb rb tb tlb) ->
-      if eq-u64 la 0 then Tree lb sb rb tb tlb
-      else
-        -- Wrap `SmallLeaf ea la` into a single-leaf tree at `sb` and RRB-concat!
-        let left-node = lift-node (Leaf ea la) 0 sb in
-        let total = wrapping-add-u64 la lb in
-        case concat-nodes left-node rb sb of
-          ConcatOne merged -> Tree total sb merged tb tlb
-          ConcatTwo n1 n2 ->
-            let next-shift = wrapping-add-u64 sb vec-bits in
-            let ch = slots-new vec-branch in
-            let u1 = slots-write ch 0 n1 in
-            let u2 = slots-write ch 1 n2 in
-            Tree total next-shift (make-relaxed ch 2 next-shift) tb tlb
-    (Tree la sa ra ta tla, Tree lb sb rb tb tlb) ->
-      -- Flush `a`'s tail into `a`'s root, lift shallower tree, and RRB-concat.
-      case flush-leaf-to-root ra sa (Leaf ta tla) of
-        (ra2, sa2) ->
-          let target-shift = if ge-u64 sa2 sb then sa2 else sb in
-          let left-n = lift-node ra2 sa2 target-shift in
-          let right-n = lift-node rb sb target-shift in
-          let total = wrapping-add-u64 la lb in
-          case concat-nodes left-n right-n target-shift of
-            ConcatOne merged -> Tree total target-shift merged tb tlb
-            ConcatTwo n1 n2 ->
-              let next-shift = wrapping-add-u64 target-shift vec-bits in
-              let ch = slots-new vec-branch in
-              let u1 = slots-write ch 0 n1 in
-              let u2 = slots-write ch 1 n2 in
-              Tree total next-shift (make-relaxed ch 2 next-shift) tb tlb
-
-  vector-prepend :: forall a. a -> Vector a -> Vector a
-  vector-prepend x v = case v of
-    SmallLeaf elems len ->
-      if lt-u64 len vec-branch then
-        let need = inc len in
-        let next-cap = vec-grown-leaf-cap (slots-len elems) need in
-        let s = slots-ensure-unique elems 0 len next-cap in
-        let u1 = if lt-u64 0 len then slots-move s 1 s 0 len else () in
-        let u2 = slots-write s 0 x in
-        SmallLeaf s need
-      else vector-append (vector-singleton x) (SmallLeaf elems len)
-    other -> vector-append (vector-singleton x) other
+          let u1 = slots-write ch 0 n1 in
+          let u2 = slots-write ch 1 n2 in
+          Tree total next-shift ha hla (make-relaxed ch 2 next-shift) tb tlb
 
   vector-concat :: forall a. List (Vector a) -> Vector a
-  vector-concat vs = concat-list-loop vector-empty vs
+  vector-concat vs = concat-list-loop Empty vs
 
   concat-list-loop :: forall a. Vector a -> List (Vector a) -> Vector a
   concat-list-loop acc vs = case vs of
@@ -930,58 +1284,80 @@ module Data.Vector where
   vector-take :: forall a. Nat -> Vector a -> Vector a
   vector-take count v =
     let n = fold-nat count in
-    if eq-u64 n 0 then vector-empty
+    if eq-u64 n 0 then Empty
     else case v of
+      Empty -> Empty
       SmallLeaf elems len ->
         if ge-u64 n len then SmallLeaf elems len
         else
           let s = slots-ensure-unique elems 0 n (vec-grown-leaf-cap 0 n) in
+          let slen = slots-len s in
+          let u = if lt-u64 n slen then slots-clear s n (wrapping-sub-u64 slen n) else () in
           SmallLeaf s n
-      Tree len shift root tail tail-len ->
-        if ge-u64 n len then Tree len shift root tail tail-len
-        else if le-u64 n vec-branch then
-          let trimmed = node-take root shift n in
-          let out = slots-new (vec-grown-leaf-cap 0 n) in
-          let u = copy-node-into out 0 trimmed in
-          SmallLeaf out n
+      Tree len shift head hlen root tail tlen ->
+        if ge-u64 n len then Tree len shift head hlen root tail tlen
+        else if le-u64 n hlen then
+          case head of
+            HasBuf h ->
+              let out = slots-new (vec-grown-leaf-cap 0 n) in
+              let u = slots-copy out 0 h (vec-head-first-slot hlen) n in
+              SmallLeaf out n
+            NoBuf -> Empty
         else
-          let tlen = vec-tree-len len tail-len in
-          if lt-u64 tlen n then
-            let new-tlen = wrapping-sub-u64 n tlen in
-            let t = slots-new vec-branch in
-            let u = slots-copy t 0 tail 0 new-tlen in
-            Tree n shift root t new-tlen
+          let tend = vec-tree-end len tlen in
+          if lt-u64 tend n then
+            case tail of
+              HasBuf t ->
+                let new-tlen = wrapping-sub-u64 n tend in
+                let new-t = slots-new vec-branch in
+                let u = slots-copy new-t 0 t 0 new-tlen in
+                collapse-tree n shift head hlen root (HasBuf new-t) new-tlen
+              NoBuf -> collapse-tree n shift head hlen root NoBuf 0
+          else if eq-u64 n tend then
+            collapse-tree n shift head hlen root NoBuf 0
           else
-            let trimmed = node-take root shift n in
-            case pop-right-leaf trimmed shift of
-              PopEmpty leaf-elems leaf-len -> SmallLeaf leaf-elems leaf-len
-              PopRem next-root leaf-elems leaf-len ->
-                collapse-tree n shift next-root leaf-elems leaf-len
+            let trimmed = node-take root shift (vec-tree-index hlen n) in
+            collapse-tree n shift head hlen trimmed NoBuf 0
 
   vector-drop :: forall a. Nat -> Vector a -> Vector a
   vector-drop count v =
     let n = fold-nat count in
     if eq-u64 n 0 then v
     else case v of
+      Empty -> Empty
       SmallLeaf elems len ->
-        if ge-u64 n len then vector-empty
+        if ge-u64 n len then Empty
         else
           let rem = wrapping-sub-u64 len n in
           let s = slots-ensure-unique elems n rem (vec-grown-leaf-cap 0 rem) in
           SmallLeaf s rem
-      Tree len shift root tail tail-len ->
-        if ge-u64 n len then vector-empty
+      Tree len shift head hlen root tail tlen ->
+        if ge-u64 n len then Empty
         else
           let rem = wrapping-sub-u64 len n in
-          let tlen = vec-tree-len len tail-len in
-          if ge-u64 n tlen then
-            let tail-off = wrapping-sub-u64 n tlen in
-            let out = slots-new (vec-grown-leaf-cap 0 rem) in
-            let u = slots-copy out 0 tail tail-off rem in
-            SmallLeaf out rem
+          if lt-u64 n hlen then
+            case head of
+              HasBuf h ->
+                let new-hlen = wrapping-sub-u64 hlen n in
+                let new-h = slots-new vec-branch in
+                let u = slots-copy new-h (vec-head-first-slot new-hlen) h (vec-head-slot hlen n) new-hlen in
+                collapse-tree rem shift (HasBuf new-h) new-hlen root tail tlen
+              NoBuf -> Empty
+          else if eq-u64 n hlen then
+            collapse-tree rem shift NoBuf 0 root tail tlen
           else
-            let next-root = node-drop root shift n in
-            collapse-tree rem shift next-root tail tail-len
+            let tend = vec-tree-end len tlen in
+            if ge-u64 n tend then
+              case tail of
+                HasBuf t ->
+                  let tail-off = wrapping-sub-u64 n tend in
+                  let out = slots-new (vec-grown-leaf-cap 0 rem) in
+                  let u = slots-copy out 0 t tail-off rem in
+                  SmallLeaf out rem
+                NoBuf -> Empty
+            else
+              let next-root = node-drop root shift (vec-tree-index hlen n) in
+              collapse-tree rem shift NoBuf 0 next-root tail tlen
 
   vector-slice :: forall a. Vector a -> Nat -> Nat -> Option (Vector a)
   vector-slice v start count =
@@ -991,8 +1367,9 @@ module Data.Vector where
     else None
 
   vector-tail :: forall a. Vector a -> Option (Vector a)
-  vector-tail v =
-    if vector-is-empty v then None else Some (vector-drop 1 v)
+  vector-tail v = case vector-pop-front v of
+    None -> None
+    Some (_, rest) -> Some rest
 
   vector-init :: forall a. Vector a -> Option (Vector a)
   vector-init v = case vector-pop v of
@@ -1008,14 +1385,20 @@ module Data.Vector where
 
   vector-foldl :: forall a b. (b -> a -> b) -> b -> Vector a -> b
   vector-foldl f acc v = case v of
+    Empty -> acc
     SmallLeaf elems len -> leaf-foldl f acc elems 0 len
-    Tree _ _ root tail tail-len ->
-      let acc1 = node-foldl f acc root in
-      leaf-foldl f acc1 tail 0 tail-len
+    Tree _ _ head hlen root tail tlen ->
+      let acc1 = (case head of
+        NoBuf -> acc
+        HasBuf h -> leaf-foldl f acc h (vec-head-first-slot hlen) vec-branch) in
+      let acc2 = node-foldl f acc1 root in
+      case tail of
+        NoBuf -> acc2
+        HasBuf t -> leaf-foldl f acc2 t 0 tlen
 
   leaf-foldl :: forall a b. (b -> a -> b) -> b -> Array a -> U64 -> U64 -> b
-  leaf-foldl f acc elems i n =
-    if lt-u64 i n then leaf-foldl f (f acc (slots-read elems i)) elems (inc i) n
+  leaf-foldl f acc elems i end =
+    if lt-u64 i end then leaf-foldl f (f acc (slots-read elems i)) elems (inc i) end
     else acc
 
   node-foldl :: forall a b. (b -> a -> b) -> b -> Node a -> b
@@ -1031,21 +1414,27 @@ module Data.Vector where
 
   vector-foldr :: forall a b. (a -> b -> b) -> b -> Vector a -> b
   vector-foldr f acc v = case v of
-    SmallLeaf elems len -> leaf-foldr f acc elems len
-    Tree _ _ root tail tail-len ->
-      let acc1 = leaf-foldr f acc tail tail-len in
-      node-foldr f acc1 root
+    Empty -> acc
+    SmallLeaf elems len -> leaf-foldr f acc elems 0 len
+    Tree _ _ head hlen root tail tlen ->
+      let acc1 = (case tail of
+        NoBuf -> acc
+        HasBuf t -> leaf-foldr f acc t 0 tlen) in
+      let acc2 = node-foldr f acc1 root in
+      case head of
+        NoBuf -> acc2
+        HasBuf h -> leaf-foldr f acc2 h (vec-head-first-slot hlen) vec-branch
 
-  leaf-foldr :: forall a b. (a -> b -> b) -> b -> Array a -> U64 -> b
-  leaf-foldr f acc elems n =
-    if eq-u64 n 0 then acc
+  leaf-foldr :: forall a b. (a -> b -> b) -> b -> Array a -> U64 -> U64 -> b
+  leaf-foldr f acc elems lo hi =
+    if le-u64 hi lo then acc
     else
-      let i = dec n in
-      leaf-foldr f (f (slots-read elems i) acc) elems i
+      let i = dec hi in
+      leaf-foldr f (f (slots-read elems i) acc) elems lo i
 
   node-foldr :: forall a b. (a -> b -> b) -> b -> Node a -> b
   node-foldr f acc node = case node of
-    Leaf elems n -> leaf-foldr f acc elems n
+    Leaf elems n -> leaf-foldr f acc elems 0 n
     DenseBranch ch count -> children-foldr f acc ch count
     RelaxedBranch _ ch count -> children-foldr f acc ch count
 
@@ -1058,21 +1447,32 @@ module Data.Vector where
 
   vector-map :: forall a b. (a -> b) -> Vector a -> Vector b
   vector-map f v = case v of
+    Empty -> Empty
     SmallLeaf elems len ->
       let cap = slots-len elems in
       let out = slots-new cap in
       let u = map-leaf f elems out 0 len in
       SmallLeaf out len
-    Tree len shift root tail tail-len ->
-      let out-tail = slots-new vec-branch in
-      let u = map-leaf f tail out-tail 0 tail-len in
-      Tree len shift (node-map f root) out-tail tail-len
+    Tree len shift head hlen root tail tlen ->
+      let out-head = (case head of
+        NoBuf -> NoBuf
+        HasBuf h ->
+          let oh = slots-new vec-branch in
+          let u = map-leaf f h oh (vec-head-first-slot hlen) vec-branch in
+          HasBuf oh) in
+      let out-tail = (case tail of
+        NoBuf -> NoBuf
+        HasBuf t ->
+          let ot = slots-new vec-branch in
+          let u = map-leaf f t ot 0 tlen in
+          HasBuf ot) in
+      Tree len shift out-head hlen (node-map f root) out-tail tlen
 
   map-leaf :: forall a b. (a -> b) -> Array a -> Array b -> U64 -> U64 -> Unit
-  map-leaf f src dst i n =
-    if lt-u64 i n then
+  map-leaf f src dst i end =
+    if lt-u64 i end then
       let u = slots-write dst i (f (slots-read src i)) in
-      map-leaf f src dst (inc i) n
+      map-leaf f src dst (inc i) end
     else ()
 
   node-map :: forall a b. (a -> b) -> Node a -> Node b
@@ -1099,24 +1499,35 @@ module Data.Vector where
 
   -- | Same-type map: when the tree is uniquely owned, mutates every leaf slot
   -- in place via `slots-ensure-unique` + `slots-take`/`slots-write` with zero
-  -- allocations across the entire trie.
+  -- allocations across the entire trie (keeping unused end buffers NULL).
   vector-map-in-place :: forall a. (a -> a) -> Vector a -> Vector a
   vector-map-in-place f v = case v of
+    Empty -> Empty
     SmallLeaf elems len ->
       let s = slots-ensure-unique elems 0 len (slots-len elems) in
       let u = map-leaf-inplace f s 0 len in
       SmallLeaf s len
-    Tree len shift root tail tail-len ->
-      let t = slots-ensure-unique tail 0 tail-len vec-branch in
-      let u = map-leaf-inplace f t 0 tail-len in
-      Tree len shift (node-map-inplace f root) t tail-len
+    Tree len shift head hlen root tail tlen ->
+      let out-head = (case head of
+        NoBuf -> NoBuf
+        HasBuf h ->
+          let h2 = slots-ensure-unique h 0 vec-branch vec-branch in
+          let u = map-leaf-inplace f h2 (vec-head-first-slot hlen) vec-branch in
+          HasBuf h2) in
+      let out-tail = (case tail of
+        NoBuf -> NoBuf
+        HasBuf t ->
+          let t2 = slots-ensure-unique t 0 tlen vec-branch in
+          let u = map-leaf-inplace f t2 0 tlen in
+          HasBuf t2) in
+      Tree len shift out-head hlen (node-map-inplace f root) out-tail tlen
 
   map-leaf-inplace :: forall a. (a -> a) -> Array a -> U64 -> U64 -> Unit
-  map-leaf-inplace f s i n =
-    if lt-u64 i n then
+  map-leaf-inplace f s i end =
+    if lt-u64 i end then
       let x = slots-take s i in
       let u = slots-write s i (f x) in
-      map-leaf-inplace f s (inc i) n
+      map-leaf-inplace f s (inc i) end
     else ()
 
   node-map-inplace :: forall a. (a -> a) -> Node a -> Node a
@@ -1144,10 +1555,11 @@ module Data.Vector where
 
   vector-filter :: forall a. (a -> Bool) -> Vector a -> Vector a
   vector-filter pred v =
-    vector-foldl (\acc x -> if pred x then vector-push acc x else acc) vector-empty v
+    vector-foldl (\acc x -> if pred x then vector-push acc x else acc) Empty v
 
   vector-reverse :: forall a. Vector a -> Vector a
   vector-reverse v = case v of
+    Empty -> Empty
     SmallLeaf elems len ->
       if lt-u64 len 2 then SmallLeaf elems len
       else
@@ -1155,7 +1567,7 @@ module Data.Vector where
         let u = rev-small-slots s 0 (dec len) in
         SmallLeaf s len
     other ->
-      vector-foldr (\x acc -> vector-push acc x) vector-empty other
+      vector-foldr (\x acc -> vector-push acc x) Empty other
 
   rev-small-slots :: forall a. Array a -> U64 -> U64 -> Unit
   rev-small-slots s lo hi =
@@ -1172,7 +1584,7 @@ module Data.Vector where
     let lx = vector-len-u64 xs in
     let ly = vector-len-u64 ys in
     let n = if lt-u64 lx ly then lx else ly in
-    zip-vec-loop f xs ys vector-empty 0 n
+    zip-vec-loop f xs ys Empty 0 n
 
   zip-vec-loop :: forall a b c. (a -> b -> c) -> Vector a -> Vector b -> Vector c -> U64 -> U64 -> Vector c
   zip-vec-loop f xs ys acc i n =
@@ -1235,8 +1647,8 @@ module Data.Vector where
     Cons first rest -> vector-mconcat rest (vector-append acc first)
 
   implicit instance Monoid_Vector a :: Monoid (Vector a) where
-    mempty = vector-empty
-    mconcat xs = vector-mconcat xs vector-empty
+    mempty = Empty
+    mconcat xs = vector-mconcat xs Empty
 
   implicit instance Functor_Vector :: Functor Vector where
     map f xs = vector-map f xs
