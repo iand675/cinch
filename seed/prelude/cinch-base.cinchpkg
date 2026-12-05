@@ -175,6 +175,21 @@
       "embedded": true
     },
     {
+      "name": "Prim.Sys.Posix",
+      "path": "Prim/Sys/Posix.cinch",
+      "embedded": true
+    },
+    {
+      "name": "Prim.Sys.Windows",
+      "path": "Prim/Sys/Windows.cinch",
+      "embedded": true
+    },
+    {
+      "name": "Prim.Sys.Plan9",
+      "path": "Prim/Sys/Plan9.cinch",
+      "embedded": true
+    },
+    {
       "name": "Prim.Sys.Portable",
       "path": "Prim/Sys/Portable.cinch",
       "embedded": true
@@ -441,6 +456,9 @@
     "Effect.Clock",
     "Prim.Sys.Darwin",
     "Prim.Sys.Linux",
+    "Prim.Sys.Posix",
+    "Prim.Sys.Windows",
+    "Prim.Sys.Plan9",
     "Prim.Sys.Portable",
     "Prim.Sys",
     "Effect.Fs",

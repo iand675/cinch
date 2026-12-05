@@ -9,8 +9,10 @@ module Prim.Sys.Io where
 
   import Prim.Sys.Io.Darwin when os darwin
   import Prim.Sys.Io.Linux when os linux
-  import Prim.Sys.Io.Portable when not (os darwin) when not (os linux)
+  import Prim.Sys.Io.Posix when libc libc
+  import Prim.Sys.Io.Portable when not (os darwin) when not (os linux) when not (libc libc)
 
   export module Prim.Sys.Io.Darwin
   export module Prim.Sys.Io.Linux
+  export module Prim.Sys.Io.Posix
   export module Prim.Sys.Io.Portable

@@ -282,31 +282,62 @@ pub(crate) fn emit_packed_object(
 /// triple, and the linker's own view of the target then decides layout.
 pub(crate) fn target_datalayout(profile: &crate::core::TargetProfile) -> Option<&'static str> {
     Some(match (profile.arch.as_str(), profile.os.as_str()) {
-        // arm64-apple-darwin: 64-bit pointers, 128-bit i128 alignment,
-        // 128-bit stack alignment, globals in address spaces 0, 4 and 5.
+        // Darwin (Mach-O)
         ("aarch64", "darwin") => {
             "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128"
         }
-        // x86_64-apple-darwin: the x87 register width and the 128-bit
-        // vector register make `f80` and `v128` part of the layout.
         ("x86_64", "darwin") => concat!(
             "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128",
             "-n8:16:32:64-S128"
         ),
-        ("x86_64", "linux") => concat!(
+        // Windows (COFF / MSVC)
+        ("x86_64", "windows") => concat!(
+            "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128",
+            "-n8:16:32:64-S128"
+        ),
+        ("aarch64", "windows") => {
+            "e-m:w-p270:32:32-p271:32:32-p272:64:64-p:64:64-i32:32-i64:64-i128:128-n32:64-S128"
+        }
+        ("i686" | "i386", "windows") => concat!(
+            "e-m:x-p:32:32-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128",
+            "-n8:16:32-a:0:32-S32"
+        ),
+        // AIX (XCOFF64)
+        ("powerpc64", "aix") => {
+            "E-m:a-Fi64-i64:64-i128:128-n32:64-S128-v256:256:256-v512:512:512"
+        }
+        // OpenBSD powerpc64 (ELFv2 big-endian)
+        ("powerpc64", "openbsd") => "E-m:e-Fn32-i64:64-i128:128-n32:64",
+        // ELF targets (Linux, FreeBSD, OpenBSD, NetBSD, DragonFly, illumos, Solaris, Plan 9)
+        ("x86_64", _) => concat!(
             "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128",
             "-n8:16:32:64-S128"
         ),
-        // aarch64-unknown-linux-gnu: AArch64's 32-bit-aligned i8 and
-        // 16-bit-aligned i16 are explicit where Darwin's are not.
-        ("aarch64", "linux") => concat!(
+        ("aarch64", _) => concat!(
             "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64",
             "-i128:128-n32:64-S128"
         ),
-        ("powerpc64", "linux") => "E-m:e-Fi64-i64:64-i128:128-n32:64-S128-v256:256:256-v512:512:512",
-        // wasm32 (WebAssembly and WASI specification sections 2 and 8):
-        // 32-bit pointers, and the funcref and externref address spaces
-        // at 8 bytes.
+        ("i386" | "i686", _) => concat!(
+            "e-m:e-p:32:32-p270:32:32-p271:32:32-p272:64:64-i128:128-f64:32:64-f80:32",
+            "-n8:16:32-S128"
+        ),
+        ("arm" | "armv6" | "armv7", _) => {
+            "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"
+        }
+        ("riscv64", _) => "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128",
+        ("powerpc64le", _) => {
+            "e-m:e-Fn32-i64:64-i128:128-n32:64-S128-v256:256:256-v512:512:512"
+        }
+        ("powerpc64", _) => {
+            "E-m:e-Fi64-i64:64-i128:128-n32:64-S128-v256:256:256-v512:512:512"
+        }
+        ("s390x", _) => "E-m:e-i1:8:16-i8:8:16-i64:64-f128:64-v128:64-a:8:16-n32:64",
+        ("mips", _) => "E-m:m-p:32:32-i8:8:32-i16:16:32-i64:64-n32-S64",
+        ("mipsel", _) => "e-m:m-p:32:32-i8:8:32-i16:16:32-i64:64-n32-S64",
+        ("mips64", _) => "E-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128",
+        ("mips64el", _) => "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128",
+        ("loongarch64", _) => "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128",
+        // wasm32 (WebAssembly and WASI specification sections 2 and 8)
         ("wasm32", _) => {
             "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
         }
@@ -402,7 +433,7 @@ fn emit_module(
     // must be position independent) keeps the ordinary call from the slow
     // path instead. Known tail calls under `tailcc` need no prefix data and
     // stay.
-    if profile.arch == "powerpc64" {
+    if profile.arch == "powerpc64" && profile.os == "linux" {
         // An ELFv1 tail branch must preserve this compilation unit's TOC.
         // Reserve musttail for the recursive calls that require constant stack.
         let mut groups = HashMap::new();
@@ -414,8 +445,12 @@ fn emit_module(
             }
         }
         reg.elfv1_tail_groups = Some(groups);
+    } else if !matches!(profile.arch.as_str(), "x86_64" | "aarch64" | "wasm32") {
+        // LLVM's `musttail` on C calling convention is not universally supported
+        // on PowerPC64LE, AIX, MIPS, SystemZ, LoongArch, RISC-V, or 32-bit x86/ARM.
+        reg.elfv1_tail_groups = Some(HashMap::new());
     }
-    reg.tail_apply = tail_conv && !shared && profile.os != "darwin";
+    reg.tail_apply = tail_conv && !shared && !matches!(profile.os.as_str(), "darwin" | "windows" | "aix" | "plan9");
     reg.tail_regs = tail_regs(&profile.arch);
     if tail_conv {
         // The ordinary function units this module defines. A unit another

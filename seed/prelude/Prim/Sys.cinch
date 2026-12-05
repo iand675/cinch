@@ -31,8 +31,14 @@ module Prim.Sys where
 
   import Prim.Sys.Darwin when os darwin
   import Prim.Sys.Linux when os linux
-  import Prim.Sys.Portable when not (os darwin) when not (os linux)
+  import Prim.Sys.Posix when libc libc
+  import Prim.Sys.Windows when os windows
+  import Prim.Sys.Plan9 when os plan9
+  import Prim.Sys.Portable when not (os darwin) when not (os linux) when not (libc libc) when not (os windows) when not (os plan9)
 
   export module Prim.Sys.Darwin
   export module Prim.Sys.Linux
+  export module Prim.Sys.Posix
+  export module Prim.Sys.Windows
+  export module Prim.Sys.Plan9
   export module Prim.Sys.Portable

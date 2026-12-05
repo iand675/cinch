@@ -4581,14 +4581,27 @@ fn object_arch(object: &[u8]) -> Option<&'static str> {
         return Some("wasm32");
     }
     if object.starts_with(b"\x7fELF") && object.len() >= 20 {
-        if object[4] != 2 {
-            return None;
-        }
-        let machine = [object[18], object[19]];
-        return match (object[5], machine) {
-            (1, [62, 0]) => Some("x86_64"),
-            (1, [183, 0]) => Some("aarch64"),
-            (2, [0, 21]) => Some("powerpc64"),
+        let class = object[4];
+        let data = object[5];
+        let machine = if data == 2 {
+            u16::from_be_bytes([object[18], object[19]])
+        } else {
+            u16::from_le_bytes([object[18], object[19]])
+        };
+        return match (class, data, machine) {
+            (2, 1, 62) => Some("x86_64"),
+            (2, 1, 183) => Some("aarch64"),
+            (2, 2, 21) => Some("powerpc64"),
+            (2, 1, 21) => Some("powerpc64le"),
+            (2, 1, 243) => Some("riscv64"),
+            (2, 2, 22) => Some("s390x"),
+            (2, 2, 8) => Some("mips64"),
+            (2, 1, 8) => Some("mips64el"),
+            (2, 1, 258) => Some("loongarch64"),
+            (1, 1, 3) => Some("i386"),
+            (1, 1, 40) => Some("arm"),
+            (1, 2, 8) => Some("mips"),
+            (1, 1, 8) => Some("mipsel"),
             _ => None,
         };
     }
@@ -4599,6 +4612,19 @@ fn object_arch(object: &[u8]) -> Option<&'static str> {
             0x0100_000c => Some("aarch64"),
             _ => None,
         };
+    }
+    // COFF object file header (Windows MSVC): little-endian Machine field at bytes 0..2.
+    if object.len() >= 20 {
+        match u16::from_le_bytes([object[0], object[1]]) {
+            0x8664 => return Some("x86_64"),
+            0xaa64 => return Some("aarch64"),
+            0x014c => return Some("i686"),
+            _ => {}
+        }
+        // XCOFF64 (AIX powerpc64): big-endian magic 0x01f7.
+        if u16::from_be_bytes([object[0], object[1]]) == 0x01f7 {
+            return Some("powerpc64");
+        }
     }
     None
 }
@@ -5425,11 +5451,56 @@ fn core_diff(args: &[String]) -> i32 {
 /// `--runtime-archive` and a linker that produces the target's objects;
 /// `run` executes only a program built for the host's own target.
 pub const SUPPORTED_TARGETS: &[&str] = &[
+    // Darwin (macOS)
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
+    // Linux (12 architectures)
     "x86_64-unknown-linux-gnu",
     "aarch64-unknown-linux-gnu",
+    "i686-unknown-linux-gnu",
+    "armv6-unknown-linux-gnueabihf",
+    "riscv64-unknown-linux-gnu",
+    "powerpc64le-unknown-linux-gnu",
     "powerpc64-unknown-linux-gnu",
+    "s390x-unknown-linux-gnu",
+    "mips-unknown-linux-gnu",
+    "mipsel-unknown-linux-gnu",
+    "mips64-unknown-linux-gnuabi64",
+    "mips64el-unknown-linux-gnuabi64",
+    "loongarch64-unknown-linux-gnu",
+    // FreeBSD
+    "x86_64-unknown-freebsd",
+    "aarch64-unknown-freebsd",
+    "i386-unknown-freebsd",
+    "armv7-unknown-freebsd-eabihf",
+    // OpenBSD
+    "x86_64-unknown-openbsd",
+    "aarch64-unknown-openbsd",
+    "i386-unknown-openbsd",
+    "armv7-unknown-openbsd-eabihf",
+    "powerpc64-unknown-openbsd",
+    "riscv64-unknown-openbsd",
+    // NetBSD
+    "x86_64-unknown-netbsd",
+    "aarch64-unknown-netbsd",
+    "i386-unknown-netbsd",
+    "armv7-unknown-netbsd-eabihf",
+    // DragonFlyBSD
+    "x86_64-unknown-dragonfly",
+    // illumos & Solaris
+    "x86_64-unknown-illumos",
+    "x86_64-pc-solaris",
+    // Windows
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+    "i686-pc-windows-msvc",
+    // Plan 9
+    "x86_64-unknown-plan9",
+    "i386-unknown-plan9",
+    "armv7-unknown-plan9",
+    // AIX
+    "powerpc64-ibm-aix",
+    // WebAssembly
     "wasm32-unknown-unknown",
 ];
 
@@ -5442,10 +5513,60 @@ fn triple_components(triple: &str) -> Option<(&'static str, &'static str, &'stat
         "x86_64-apple-darwin" => ("x86_64", "darwin", "libSystem"),
         "x86_64-unknown-linux-gnu" => ("x86_64", "linux", "glibc"),
         "aarch64-unknown-linux-gnu" => ("aarch64", "linux", "glibc"),
+        "i686-unknown-linux-gnu" => ("i686", "linux", "glibc"),
+        "armv6-unknown-linux-gnueabihf" => ("armv6", "linux", "glibc"),
+        "riscv64-unknown-linux-gnu" => ("riscv64", "linux", "glibc"),
+        "powerpc64le-unknown-linux-gnu" => ("powerpc64le", "linux", "glibc"),
         "powerpc64-unknown-linux-gnu" => ("powerpc64", "linux", "glibc"),
+        "s390x-unknown-linux-gnu" => ("s390x", "linux", "glibc"),
+        "mips-unknown-linux-gnu" => ("mips", "linux", "glibc"),
+        "mipsel-unknown-linux-gnu" => ("mipsel", "linux", "glibc"),
+        "mips64-unknown-linux-gnuabi64" => ("mips64", "linux", "glibc"),
+        "mips64el-unknown-linux-gnuabi64" => ("mips64el", "linux", "glibc"),
+        "loongarch64-unknown-linux-gnu" => ("loongarch64", "linux", "glibc"),
+        "x86_64-unknown-freebsd" => ("x86_64", "freebsd", "libc"),
+        "aarch64-unknown-freebsd" => ("aarch64", "freebsd", "libc"),
+        "i386-unknown-freebsd" => ("i386", "freebsd", "libc"),
+        "armv7-unknown-freebsd-eabihf" => ("armv7", "freebsd", "libc"),
+        "x86_64-unknown-openbsd" => ("x86_64", "openbsd", "libc"),
+        "aarch64-unknown-openbsd" => ("aarch64", "openbsd", "libc"),
+        "i386-unknown-openbsd" => ("i386", "openbsd", "libc"),
+        "armv7-unknown-openbsd-eabihf" => ("armv7", "openbsd", "libc"),
+        "powerpc64-unknown-openbsd" => ("powerpc64", "openbsd", "libc"),
+        "riscv64-unknown-openbsd" => ("riscv64", "openbsd", "libc"),
+        "x86_64-unknown-netbsd" => ("x86_64", "netbsd", "libc"),
+        "aarch64-unknown-netbsd" => ("aarch64", "netbsd", "libc"),
+        "i386-unknown-netbsd" => ("i386", "netbsd", "libc"),
+        "armv7-unknown-netbsd-eabihf" => ("armv7", "netbsd", "libc"),
+        "x86_64-unknown-dragonfly" => ("x86_64", "dragonfly", "libc"),
+        "x86_64-unknown-illumos" => ("x86_64", "illumos", "libc"),
+        "x86_64-pc-solaris" => ("x86_64", "solaris", "libc"),
+        "x86_64-pc-windows-msvc" => ("x86_64", "windows", "msvcrt"),
+        "aarch64-pc-windows-msvc" => ("aarch64", "windows", "msvcrt"),
+        "i686-pc-windows-msvc" => ("i686", "windows", "msvcrt"),
+        "x86_64-unknown-plan9" => ("x86_64", "plan9", "plan9"),
+        "i386-unknown-plan9" => ("i386", "plan9", "plan9"),
+        "armv7-unknown-plan9" => ("armv7", "plan9", "plan9"),
+        "powerpc64-ibm-aix" => ("powerpc64", "aix", "libc"),
         "wasm32-unknown-unknown" => ("wasm32", "unknown", "none"),
         _ => return None,
     })
+}
+
+/// Word size in bits implied by a target architecture name.
+fn arch_word_size(arch: &str) -> u32 {
+    match arch {
+        "wasm32" | "i386" | "i686" | "arm" | "armv6" | "armv7" | "mips" | "mipsel" => 32,
+        _ => 64,
+    }
+}
+
+/// Byte order implied by a target architecture name.
+fn arch_endian(arch: &str) -> &'static str {
+    match arch {
+        "powerpc64" | "powerpc" | "s390x" | "aarch64_be" | "mips" | "mips64" | "sparc64" => "big",
+        _ => "little",
+    }
 }
 
 /// The profile of one supported triple. The operating system,
@@ -5475,8 +5596,8 @@ fn profile_of_triple(triple: &str) -> Result<crate::core::TargetProfile> {
     profile.os = os.to_string();
     profile.arch = arch.to_string();
     profile.libc = libc.to_string();
-    profile.word_size = 64;
-    profile.endian = if arch == "powerpc64" { "big" } else { "little" }.into();
+    profile.word_size = arch_word_size(arch);
+    profile.endian = arch_endian(arch).into();
     Ok(profile)
 }
 

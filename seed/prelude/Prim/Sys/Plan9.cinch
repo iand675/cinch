@@ -1,0 +1,124 @@
+-- Prim.Sys.Plan9: Plan 9 / 9front filesystem calls via Plan 9 libc (`open`,
+-- `create`, `read`, `write`, `close`, `seek`, `remove`, `getpid`).
+module Prim.Sys.Plan9 where
+
+  import Algebra.Arithmetic
+  import Data.Bytes
+  import Data.Machine
+  import Data.Nat
+  import Data.Result
+  import Data.String
+
+  export SysError, SysNotFound, SysPermissionDenied, SysAlreadyExists
+  export SysNotADirectory, SysIsADirectory, SysInvalidName, SysIoError
+  export sys-error-of
+  export sys-cpath, sys-open-read, sys-create, sys-read, sys-write
+  export sys-close, sys-lseek, sys-seek-set, sys-seek-end, sys-o-rdonly
+  export sys-unlink, sys-getpid
+
+  data SysError where
+    SysNotFound :: SysError
+    SysPermissionDenied :: SysError
+    SysAlreadyExists :: SysError
+    SysNotADirectory :: SysError
+    SysIsADirectory :: SysError
+    SysInvalidName :: SysError
+    SysIoError :: SysError
+
+  foreign import ccall "open" c-open :: forall r. I64 -> I64 ->{IO r} I64
+  foreign import ccall "create" c-create :: forall r. I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "read" c-read :: forall r. I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "write" c-write :: forall r. I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "close" c-close :: forall r. I64 ->{IO r} I64
+  foreign import ccall "seek" c-seek :: forall r. I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "remove" c-remove :: forall r. I64 ->{IO r} I64
+  foreign import ccall "getpid" c-getpid :: forall r. Unit ->{IO r} I64
+
+  -- Plan 9 `OREAD = 0`, `OWRITE = 1`.
+  sys-o-rdonly :: I64
+  sys-o-rdonly = 0
+
+  sys-o-write :: I64
+  sys-o-write = 1
+
+  sys-seek-set :: I64
+  sys-seek-set = 0
+
+  sys-seek-end :: I64
+  sys-seek-end = 2
+
+  sys-create-mode :: I64
+  sys-create-mode = 438
+
+  -- Plan 9 uses errstr strings rather than numeric errno.
+  sys-error-of :: I64 -> SysError
+  sys-error-of r = SysIoError
+
+  sys-cpath :: String -> Bytes
+  sys-cpath s =
+    let src = string-to-bytes s in
+    let out = bytes-new (bytes-len src + 1) in
+    let copied = bytes-copy-range out src 0 0 (bytes-len src) in
+    case bytes-set out (bytes-len src) 0 of
+      _ -> out
+
+  sys-held :: forall a. Bytes -> a -> a
+  sys-held b x = case bytes-len b of
+    _ -> x
+
+  sys-open-read :: forall r. using (io :: Io r) => String ->{IO r} Result SysError I64
+  sys-open-read path =
+    let b = sys-cpath path in
+    let r = sys-held b (c-open (bytes-data b) sys-o-rdonly) in
+    case 0 <= r of
+      True -> Ok r
+      False -> Err SysIoError
+
+  sys-create :: forall r. using (io :: Io r) => String ->{IO r} Result SysError I64
+  sys-create path =
+    let b = sys-cpath path in
+    let r = sys-held b (c-create (bytes-data b) sys-o-write sys-create-mode) in
+    case 0 <= r of
+      True -> Ok r
+      False -> Err SysIoError
+
+  sys-read :: forall r. using (io :: Io r) => I64 -> Bytes -> I64 -> I64 ->{IO r} Result SysError I64
+  sys-read fd buf at count =
+    let addr = wrapping-add-i64 (bytes-data buf) at in
+    let r = sys-held buf (c-read fd addr count) in
+    case 0 <= r of
+      True -> Ok r
+      False -> Err SysIoError
+
+  sys-write :: forall r. using (io :: Io r) => I64 -> Bytes -> I64 -> I64 ->{IO r} Result SysError I64
+  sys-write fd buf at count =
+    let addr = wrapping-add-i64 (bytes-data buf) at in
+    let r = sys-held buf (c-write fd addr count) in
+    case 0 <= r of
+      True -> Ok r
+      False -> Err SysIoError
+
+  sys-close :: forall r. using (io :: Io r) => I64 ->{IO r} Result SysError Unit
+  sys-close fd =
+    let r = c-close fd in
+    case 0 <= r of
+      True -> Ok ()
+      False -> Err SysIoError
+
+  sys-lseek :: forall r. using (io :: Io r) => I64 -> I64 -> I64 ->{IO r} Result SysError I64
+  sys-lseek fd off whence =
+    let r = c-seek fd off whence in
+    case 0 <= r of
+      True -> Ok r
+      False -> Err SysIoError
+
+  sys-unlink :: forall r. using (io :: Io r) => String ->{IO r} Result SysError Unit
+  sys-unlink path =
+    let b = sys-cpath path in
+    let r = sys-held b (c-remove (bytes-data b)) in
+    case 0 <= r of
+      True -> Ok ()
+      False -> Err SysIoError
+
+  sys-getpid :: forall r. using (io :: Io r) => Unit ->{IO r} I64
+  sys-getpid u = c-getpid ()

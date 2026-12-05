@@ -1,0 +1,204 @@
+-- Prim.Sys.Posix: POSIX libc filesystem calls for BSDs, illumos, Solaris, and AIX.
+--
+-- Covers `freebsd`, `openbsd`, `netbsd`, `dragonfly`, `illumos`, `solaris`,
+-- and `aix`. All seven expose stable POSIX C library entry points (and OpenBSD
+-- enforces calling through libc via `pinsyscalls`/`msyscall`, forbidding raw
+-- userland `syscall` instructions).
+--
+-- Exports the exact same surface and `SysError` vocabulary as `Prim.Sys.Darwin`
+-- and `Prim.Sys.Linux`, so `Prim.Sys` and `Effect.Fs` work identically across
+-- every target in the matrix.
+module Prim.Sys.Posix where
+
+  import Algebra.Arithmetic
+  import Data.Bytes
+  import Data.Machine
+  import Data.Nat
+  import Data.Result
+  import Data.String
+
+  export SysError, SysNotFound, SysPermissionDenied, SysAlreadyExists
+  export SysNotADirectory, SysIsADirectory, SysInvalidName, SysIoError
+  export sys-error-of, sys-errno
+  export sys-cpath, sys-open-read, sys-create, sys-read, sys-write
+  export sys-close, sys-lseek, sys-seek-set, sys-seek-end, sys-o-rdonly
+  export sys-rename, sys-mkdir, sys-unlink, sys-fsync, sys-fstat-into
+  export sys-getpid
+
+  data SysError where
+    SysNotFound :: SysError
+    SysPermissionDenied :: SysError
+    SysAlreadyExists :: SysError
+    SysNotADirectory :: SysError
+    SysIsADirectory :: SysError
+    SysInvalidName :: SysError
+    SysIoError :: SysError
+
+  foreign import ccall "open" c-open :: forall r. I64 -> I64 ->{IO r} I64
+  foreign import ccall "creat" c-creat :: forall r. I64 -> I64 ->{IO r} I64
+  foreign import ccall "read" c-read :: forall r. I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "write" c-write :: forall r. I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "close" c-close :: forall r. I64 ->{IO r} I64
+  foreign import ccall "lseek" c-lseek :: forall r. I64 -> I64 -> I64 ->{IO r} I64
+  foreign import ccall "rename" c-rename :: forall r. I64 -> I64 ->{IO r} I64
+  foreign import ccall "mkdir" c-mkdir :: forall r. I64 -> I64 ->{IO r} I64
+  foreign import ccall "unlink" c-unlink :: forall r. I64 ->{IO r} I64
+  foreign import ccall "fsync" c-fsync :: forall r. I64 ->{IO r} I64
+  foreign import ccall "fstat" c-fstat :: forall r. I64 -> I64 ->{IO r} I64
+  foreign import ccall "getpid" c-getpid :: forall r. Unit ->{IO r} I64
+
+  -- Thread-local errno accessor symbol per POSIX OS ABI:
+  --   * FreeBSD, DragonFlyBSD: `__error`
+  --   * OpenBSD, NetBSD:       `__errno`
+  --   * illumos, Solaris:      `___errno`
+  --   * AIX:                   `_Errno`
+  when os freebsd foreign import ccall "__error" c-errno-slot :: forall r. Unit ->{IO r} I64
+  when os dragonfly foreign import ccall "__error" c-errno-slot :: forall r. Unit ->{IO r} I64
+  when os openbsd foreign import ccall "__errno" c-errno-slot :: forall r. Unit ->{IO r} I64
+  when os netbsd foreign import ccall "__errno" c-errno-slot :: forall r. Unit ->{IO r} I64
+  when os illumos foreign import ccall "___errno" c-errno-slot :: forall r. Unit ->{IO r} I64
+  when os solaris foreign import ccall "___errno" c-errno-slot :: forall r. Unit ->{IO r} I64
+  when os aix foreign import ccall "_Errno" c-errno-slot :: forall r. Unit ->{IO r} I64
+  when not (os freebsd) when not (os dragonfly) when not (os openbsd) when not (os netbsd) when not (os illumos) when not (os solaris) when not (os aix) c-errno-slot :: forall r. Unit ->{IO r} I64
+  when not (os freebsd) when not (os dragonfly) when not (os openbsd) when not (os netbsd) when not (os illumos) when not (os solaris) when not (os aix) c-errno-slot u = 0
+
+  prim load-i32 :: I64 -> I32 where
+    unsafe llvm {
+      %p = inttoptr i64 %0 to ptr
+      %v = load i32, ptr %p, align 4
+      ret i32 %v
+    }
+
+  sys-o-rdonly :: I64
+  sys-o-rdonly = 0
+
+  sys-seek-set :: I64
+  sys-seek-set = 0
+
+  sys-seek-end :: I64
+  sys-seek-end = 2
+
+  sys-create-mode :: I64
+  sys-create-mode = 438
+
+  sys-errno :: forall r. Unit ->{IO r} I32
+  sys-errno u =
+    let slot = c-errno-slot () in
+    case slot == 0 of
+      True -> 5
+      False -> load-i32 slot
+
+  sys-error-of :: I32 -> SysError
+  sys-error-of e = case e == 2 of
+    True -> SysNotFound
+    False -> case e == 13 of
+      True -> SysPermissionDenied
+      False -> case e == 17 of
+        True -> SysAlreadyExists
+        False -> case e == 20 of
+          True -> SysNotADirectory
+          False -> case e == 21 of
+            True -> SysIsADirectory
+            False -> case e == 22 of
+              True -> SysInvalidName
+              False -> SysIoError
+
+  sys-cpath :: String -> Bytes
+  sys-cpath s =
+    let src = string-to-bytes s in
+    let out = bytes-new (bytes-len src + 1) in
+    let copied = bytes-copy-range out src 0 0 (bytes-len src) in
+    case bytes-set out (bytes-len src) 0 of
+      _ -> out
+
+  sys-held :: forall a. Bytes -> a -> a
+  sys-held b x = case bytes-len b of
+    _ -> x
+
+  sys-open-read :: forall r. using (io :: Io r) => String ->{IO r} Result SysError I64
+  sys-open-read path =
+    let b = sys-cpath path in
+    let r = sys-held b (c-open (bytes-data b) sys-o-rdonly) in
+    case 0 <= r of
+      True -> Ok r
+      False -> Err (sys-error-of (sys-errno ()))
+
+  sys-create :: forall r. using (io :: Io r) => String ->{IO r} Result SysError I64
+  sys-create path =
+    let b = sys-cpath path in
+    let r = sys-held b (c-creat (bytes-data b) sys-create-mode) in
+    case 0 <= r of
+      True -> Ok r
+      False -> Err (sys-error-of (sys-errno ()))
+
+  sys-read :: forall r. using (io :: Io r) => I64 -> Bytes -> I64 -> I64 ->{IO r} Result SysError I64
+  sys-read fd buf at count =
+    let addr = wrapping-add-i64 (bytes-data buf) at in
+    let r = sys-held buf (c-read fd addr count) in
+    case 0 <= r of
+      True -> Ok r
+      False -> Err (sys-error-of (sys-errno ()))
+
+  sys-write :: forall r. using (io :: Io r) => I64 -> Bytes -> I64 -> I64 ->{IO r} Result SysError I64
+  sys-write fd buf at count =
+    let addr = wrapping-add-i64 (bytes-data buf) at in
+    let r = sys-held buf (c-write fd addr count) in
+    case 0 <= r of
+      True -> Ok r
+      False -> Err (sys-error-of (sys-errno ()))
+
+  sys-close :: forall r. using (io :: Io r) => I64 ->{IO r} Result SysError Unit
+  sys-close fd =
+    let r = c-close fd in
+    case 0 <= r of
+      True -> Ok ()
+      False -> Err (sys-error-of (sys-errno ()))
+
+  sys-lseek :: forall r. using (io :: Io r) => I64 -> I64 -> I64 ->{IO r} Result SysError I64
+  sys-lseek fd off whence =
+    let r = c-lseek fd off whence in
+    case 0 <= r of
+      True -> Ok r
+      False -> Err (sys-error-of (sys-errno ()))
+
+  sys-rename :: forall r. using (io :: Io r) => String -> String ->{IO r} Result SysError Unit
+  sys-rename from dst =
+    let f = sys-cpath from in
+    let t = sys-cpath dst in
+    let r = sys-held f (sys-held t (c-rename (bytes-data f) (bytes-data t))) in
+    case 0 <= r of
+      True -> Ok ()
+      False -> Err (sys-error-of (sys-errno ()))
+
+  sys-mkdir :: forall r. using (io :: Io r) => String -> I64 ->{IO r} Result SysError Unit
+  sys-mkdir path mode =
+    let b = sys-cpath path in
+    let r = sys-held b (c-mkdir (bytes-data b) mode) in
+    case 0 <= r of
+      True -> Ok ()
+      False -> Err (sys-error-of (sys-errno ()))
+
+  sys-unlink :: forall r. using (io :: Io r) => String ->{IO r} Result SysError Unit
+  sys-unlink path =
+    let b = sys-cpath path in
+    let r = sys-held b (c-unlink (bytes-data b)) in
+    case 0 <= r of
+      True -> Ok ()
+      False -> Err (sys-error-of (sys-errno ()))
+
+  sys-fsync :: forall r. using (io :: Io r) => I64 ->{IO r} Result SysError Unit
+  sys-fsync fd =
+    let r = c-fsync fd in
+    case 0 <= r of
+      True -> Ok ()
+      False -> Err (sys-error-of (sys-errno ()))
+
+  sys-fstat-into :: forall r. using (io :: Io r) => I64 -> Bytes ->{IO r} Result SysError Unit
+  sys-fstat-into fd buf =
+    let r = sys-held buf (c-fstat fd (bytes-data buf)) in
+    case 0 <= r of
+      True -> Ok ()
+      False -> Err (sys-error-of (sys-errno ()))
+
+  sys-getpid :: forall r. using (io :: Io r) => Unit ->{IO r} I64
+  sys-getpid u = c-getpid ()

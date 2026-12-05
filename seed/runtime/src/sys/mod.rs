@@ -73,16 +73,36 @@
 pub(crate) mod linux;
 #[cfg(target_os = "macos")]
 pub(crate) mod darwin;
+#[cfg(any(
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly",
+    target_os = "illumos",
+    target_os = "solaris",
+    target_os = "aix"
+))]
+pub(crate) mod unix_libc;
+#[cfg(target_os = "windows")]
+pub(crate) mod windows;
 #[cfg(target_os = "unknown")]
 pub(crate) mod wasm;
 
 #[cfg(not(any(
     target_os = "linux",
     target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly",
+    target_os = "illumos",
+    target_os = "solaris",
+    target_os = "aix",
+    target_os = "windows",
     target_os = "unknown"
 )))]
 compile_error!(
-    "the syscall layer has backends for linux, darwin and freestanding wasm; \
+    "the syscall layer has backends for linux, darwin, BSDs, illumos, solaris, aix, windows, and wasm; \
      another target needs its own module here (design/base-as-a-package.md section 5)"
 );
 
@@ -90,6 +110,18 @@ compile_error!(
 use linux as back;
 #[cfg(target_os = "macos")]
 use darwin as back;
+#[cfg(any(
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly",
+    target_os = "illumos",
+    target_os = "solaris",
+    target_os = "aix"
+))]
+use unix_libc as back;
+#[cfg(target_os = "windows")]
+use windows as back;
 #[cfg(target_os = "unknown")]
 use wasm as back;
 
@@ -174,13 +206,43 @@ pub(crate) fn tcp_connect(fd: i64, ip: &[u8], port: u16) -> (i64, i64) {
         _ => return (-1, EINVAL),
     };
     let mut addr = [0u8; 28];
-    #[cfg(target_os = "macos")]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "aix"
+    ))]
     {
         addr[0] = len as u8;
-        addr[1] = if ip.len() == 4 { 2 } else { 30 };
+        let af6: u8 = if cfg!(target_os = "macos") {
+            30
+        } else if cfg!(any(target_os = "freebsd", target_os = "dragonfly")) {
+            28
+        } else {
+            24
+        };
+        addr[1] = if ip.len() == 4 { 2 } else { af6 };
     }
-    #[cfg(not(target_os = "macos"))]
-    addr[..2].copy_from_slice(&(if ip.len() == 4 { 2u16 } else { 10u16 }).to_ne_bytes());
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        target_os = "aix"
+    )))]
+    {
+        let af6: u16 = if cfg!(any(target_os = "illumos", target_os = "solaris")) {
+            26
+        } else if cfg!(target_os = "windows") {
+            23
+        } else {
+            10
+        };
+        addr[..2].copy_from_slice(&(if ip.len() == 4 { 2u16 } else { af6 }).to_ne_bytes());
+    }
     addr[2..4].copy_from_slice(&port.to_be_bytes());
     let offset = if ip.len() == 4 { 4 } else { 8 };
     addr[offset..offset + ip.len()].copy_from_slice(ip);
@@ -574,7 +636,17 @@ pub(crate) fn open_evtonly(path: &[u8]) -> (i64, i64) {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(
+    target_os = "linux",
+    target_os = "macos",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly",
+    target_os = "illumos",
+    target_os = "solaris",
+    target_os = "aix"
+))]
 pub(crate) fn pipe_nonblock() -> Result<(i64, i64), i64> {
     back::pipe_nonblock()
 }

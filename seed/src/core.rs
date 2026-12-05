@@ -5405,19 +5405,27 @@ fn host_target_components() -> (&'static str, &'static str, &'static str) {
         "linux" => "linux",
         "windows" => "windows",
         "freebsd" => "freebsd",
+        "openbsd" => "openbsd",
+        "netbsd" => "netbsd",
+        "dragonfly" => "dragonfly",
+        "illumos" => "illumos",
+        "solaris" => "solaris",
+        "aix" => "aix",
         other => other,
     };
-    // Kept in the triple spelling (`aarch64`, `x86_64`) so `--target`
+    // Kept in the triple spelling (`aarch64`, `x86_64`, ...) so `--target`
     // compares against a real triple; manifest conditions normalise the
     // friendly `arm64` to it.
     let arch = match std::env::consts::ARCH {
-        "x86" => "x86_64",
+        "x86" => "i686",
         other => other,
     };
     let libc = match os {
         "darwin" => "libSystem",
         "linux" => "glibc",
         "windows" => "msvcrt",
+        "freebsd" | "openbsd" | "netbsd" | "dragonfly" | "illumos" | "solaris" | "aix" => "libc",
+        "plan9" => "plan9",
         _ => "none",
     };
     (os, arch, libc)
@@ -5427,7 +5435,8 @@ fn host_target_components() -> (&'static str, &'static str, &'static str) {
 fn host_vendor(os: &str) -> &'static str {
     match os {
         "darwin" => "apple",
-        "windows" => "pc",
+        "windows" | "solaris" => "pc",
+        "aix" => "ibm",
         _ => "unknown",
     }
 }

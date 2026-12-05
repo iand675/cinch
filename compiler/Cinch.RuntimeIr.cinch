@@ -13560,7 +13560,8 @@ module Cinch.RuntimeIr where
                 let back = if metadata == "" then "  br label %self.loop" else "  br label %self.loop, !llvm.loop " <> metadata in
                 line (store-loop-arguments passed 0 ready) back
               other -> let (next, result) = fresh ready "%v" in
-                let call-kind = if program-arch (writer-program ready) == "powerpc64" && list-length passed > 8 then "tail call" else "musttail call" in
+                let arch = program-arch (writer-program ready) in
+                let call-kind = if arch == "x86_64" || arch == "aarch64" then "musttail call" else "tail call" in
                 insn2 (insn-parts next ["  ", result, " = ", call-kind, " i64 ", symbol callee, "(", join (argument-words passed), ")"]) "  ret i64 " result)
           else refuse copied (Span 0 0 1 1) "tail call exceeds its checked worker width"
 

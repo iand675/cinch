@@ -24,8 +24,6 @@ disk: "30GiB"
 mounts:
   - location: "~"
     writable: true
-  - location: "/tmp"
-    writable: true
 
 provision:
   - mode: system

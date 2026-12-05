@@ -143,12 +143,34 @@ module Cinch.Target where
   target-layout :: String -> String -> String
   target-layout machine system = case machine of
     "wasm32" -> "e-m:e-p:32:32-p10:8:8-p20:8:8-i64:64-i128:128-n32:64-S128-ni:1:10:20"
-    "powerpc64" -> "E-m:e-Fi64-i64:64-i128:128-n32:64-S128-v256:256:256-v512:512:512"
+    "powerpc64" ->
+      if system == "aix" then "E-m:a-Fi64-i64:64-i128:128-n32:64-S128-v256:256:256-v512:512:512"
+      else if system == "openbsd" then "E-m:e-Fn32-i64:64-i128:128-n32:64"
+      else "E-m:e-Fi64-i64:64-i128:128-n32:64-S128-v256:256:256-v512:512:512"
+    "powerpc64le" -> "e-m:e-Fn32-i64:64-i128:128-n32:64-S128-v256:256:256-v512:512:512"
+    "riscv64" -> "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128"
+    "loongarch64" -> "e-m:e-p:64:64-i64:64-i128:128-n32:64-S128"
+    "s390x" -> "E-m:e-i1:8:16-i8:8:16-i64:64-f128:64-v128:64-a:8:16-n32:64"
+    "mips" -> "E-m:m-p:32:32-i8:8:32-i16:16:32-i64:64-n32-S64"
+    "mipsel" -> "e-m:m-p:32:32-i8:8:32-i16:16:32-i64:64-n32-S64"
+    "mips64" -> "E-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+    "mips64el" -> "e-m:e-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
+    "arm" -> "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"
+    "armv6" -> "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"
+    "armv7" -> "e-m:e-p:32:32-Fi8-i64:64-v128:64:128-a:0:32-n32-S64"
+    "i386" ->
+      if system == "windows" then "e-m:x-p:32:32-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32-a:0:32-S32"
+      else "e-m:e-p:32:32-p270:32:32-p271:32:32-p272:64:64-i128:128-f64:32:64-f80:32-n8:16:32-S128"
+    "i686" ->
+      if system == "windows" then "e-m:x-p:32:32-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32-a:0:32-S32"
+      else "e-m:e-p:32:32-p270:32:32-p271:32:32-p272:64:64-i128:128-f64:32:64-f80:32-n8:16:32-S128"
     "aarch64" ->
       if system == "darwin" then "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128"
+      else if system == "windows" then "e-m:w-p270:32:32-p271:32:32-p272:64:64-p:64:64-i32:32-i64:64-i128:128-n32:64-S128"
       else "e-m:e-p270:32:32-p271:32:32-p272:64:64-i8:8:32-i16:16:32-i64:64-i128:128-n32:64-S128"
     _ ->
       if system == "darwin" then "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+      else if system == "windows" then "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
       else "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
 
   -- The triples this compiler emits for, in the seed's order. `check` and
@@ -157,8 +179,27 @@ module Cinch.Target where
   -- target's objects; `run` executes only a program built for the host.
   supported-targets :: List String
   supported-targets =
-    ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu",
-    "aarch64-unknown-linux-gnu", "powerpc64-unknown-linux-gnu", "wasm32-unknown-unknown"]
+    ["aarch64-apple-darwin", "x86_64-apple-darwin",
+    "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu",
+    "i686-unknown-linux-gnu", "armv6-unknown-linux-gnueabihf",
+    "riscv64-unknown-linux-gnu", "powerpc64le-unknown-linux-gnu",
+    "powerpc64-unknown-linux-gnu", "s390x-unknown-linux-gnu",
+    "mips-unknown-linux-gnu", "mipsel-unknown-linux-gnu",
+    "mips64-unknown-linux-gnuabi64", "mips64el-unknown-linux-gnuabi64",
+    "loongarch64-unknown-linux-gnu",
+    "x86_64-unknown-freebsd", "aarch64-unknown-freebsd",
+    "i386-unknown-freebsd", "armv7-unknown-freebsd-eabihf",
+    "x86_64-unknown-openbsd", "aarch64-unknown-openbsd",
+    "i386-unknown-openbsd", "armv7-unknown-openbsd-eabihf",
+    "powerpc64-unknown-openbsd", "riscv64-unknown-openbsd",
+    "x86_64-unknown-netbsd", "aarch64-unknown-netbsd",
+    "i386-unknown-netbsd", "armv7-unknown-netbsd-eabihf",
+    "x86_64-unknown-dragonfly",
+    "x86_64-unknown-illumos", "x86_64-pc-solaris",
+    "x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "i686-pc-windows-msvc",
+    "x86_64-unknown-plan9", "i386-unknown-plan9", "armv7-unknown-plan9",
+    "powerpc64-ibm-aix",
+    "wasm32-unknown-unknown"]
 
   has-triple :: String -> List String -> Bool
   has-triple triple triples = case triples of
@@ -181,7 +222,41 @@ module Cinch.Target where
     "x86_64-apple-darwin" -> Some ("x86_64", "darwin", "libSystem")
     "x86_64-unknown-linux-gnu" -> Some ("x86_64", "linux", "glibc")
     "aarch64-unknown-linux-gnu" -> Some ("aarch64", "linux", "glibc")
+    "i686-unknown-linux-gnu" -> Some ("i686", "linux", "glibc")
+    "armv6-unknown-linux-gnueabihf" -> Some ("armv6", "linux", "glibc")
+    "riscv64-unknown-linux-gnu" -> Some ("riscv64", "linux", "glibc")
+    "powerpc64le-unknown-linux-gnu" -> Some ("powerpc64le", "linux", "glibc")
     "powerpc64-unknown-linux-gnu" -> Some ("powerpc64", "linux", "glibc")
+    "s390x-unknown-linux-gnu" -> Some ("s390x", "linux", "glibc")
+    "mips-unknown-linux-gnu" -> Some ("mips", "linux", "glibc")
+    "mipsel-unknown-linux-gnu" -> Some ("mipsel", "linux", "glibc")
+    "mips64-unknown-linux-gnuabi64" -> Some ("mips64", "linux", "glibc")
+    "mips64el-unknown-linux-gnuabi64" -> Some ("mips64el", "linux", "glibc")
+    "loongarch64-unknown-linux-gnu" -> Some ("loongarch64", "linux", "glibc")
+    "x86_64-unknown-freebsd" -> Some ("x86_64", "freebsd", "libc")
+    "aarch64-unknown-freebsd" -> Some ("aarch64", "freebsd", "libc")
+    "i386-unknown-freebsd" -> Some ("i386", "freebsd", "libc")
+    "armv7-unknown-freebsd-eabihf" -> Some ("armv7", "freebsd", "libc")
+    "x86_64-unknown-openbsd" -> Some ("x86_64", "openbsd", "libc")
+    "aarch64-unknown-openbsd" -> Some ("aarch64", "openbsd", "libc")
+    "i386-unknown-openbsd" -> Some ("i386", "openbsd", "libc")
+    "armv7-unknown-openbsd-eabihf" -> Some ("armv7", "openbsd", "libc")
+    "powerpc64-unknown-openbsd" -> Some ("powerpc64", "openbsd", "libc")
+    "riscv64-unknown-openbsd" -> Some ("riscv64", "openbsd", "libc")
+    "x86_64-unknown-netbsd" -> Some ("x86_64", "netbsd", "libc")
+    "aarch64-unknown-netbsd" -> Some ("aarch64", "netbsd", "libc")
+    "i386-unknown-netbsd" -> Some ("i386", "netbsd", "libc")
+    "armv7-unknown-netbsd-eabihf" -> Some ("armv7", "netbsd", "libc")
+    "x86_64-unknown-dragonfly" -> Some ("x86_64", "dragonfly", "libc")
+    "x86_64-unknown-illumos" -> Some ("x86_64", "illumos", "libc")
+    "x86_64-pc-solaris" -> Some ("x86_64", "solaris", "libc")
+    "x86_64-pc-windows-msvc" -> Some ("x86_64", "windows", "msvcrt")
+    "aarch64-pc-windows-msvc" -> Some ("aarch64", "windows", "msvcrt")
+    "i686-pc-windows-msvc" -> Some ("i686", "windows", "msvcrt")
+    "x86_64-unknown-plan9" -> Some ("x86_64", "plan9", "plan9")
+    "i386-unknown-plan9" -> Some ("i386", "plan9", "plan9")
+    "armv7-unknown-plan9" -> Some ("armv7", "plan9", "plan9")
+    "powerpc64-ibm-aix" -> Some ("powerpc64", "aix", "libc")
     "wasm32-unknown-unknown" -> Some ("wasm32", "unknown", "none")
     _ -> None
 
@@ -190,6 +265,19 @@ module Cinch.Target where
   unsupported-target triple = string-concat-all
     ["unknown target `", triple, "`: cross compilation supports exactly these triples: ",
     join-with ", " supported-targets]
+
+  -- | Word size in bits implied by a target architecture name.
+  arch-word-size :: String -> Nat
+  arch-word-size arch = case arch of
+    "wasm32" -> 32
+    "i386" -> 32
+    "i686" -> 32
+    "arm" -> 32
+    "armv6" -> 32
+    "armv7" -> 32
+    "mips" -> 32
+    "mipsel" -> 32
+    _ -> 64
 
   -- | Byte order implied by a target architecture name.
   arch-endian :: String -> String
@@ -212,10 +300,9 @@ module Cinch.Target where
   profile-of-triple triple = case triple-components triple of
     None -> Err (unsupported-target triple)
     Some (arch, os, libc) ->
-      -- The freestanding Wasm target is the one 32-bit entry in the table.
       if arch == "wasm32" then
         Ok (TargetProfile triple triple os arch libc 32 "little" False [] [] "default" False None False False)
-      else Ok (TargetProfile triple triple os arch libc 64 (arch-endian arch) False [] ["u32.wrappingAdd"] "default" False None False False)
+      else Ok (TargetProfile triple triple os arch libc (arch-word-size arch) (arch-endian arch) False [] ["u32.wrappingAdd"] "default" False None False False)
 
   -- The profile of the machine this compiler runs on. `Cinch.Host` is
   -- rendered from the build host before the sources are hashed, the same
