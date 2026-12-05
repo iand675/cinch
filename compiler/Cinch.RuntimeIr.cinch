@@ -3787,12 +3787,23 @@ module Cinch.RuntimeIr where
                 let (w13, yflag) = fresh w12 "%evyf" in
                 let (w14, is-y) = fresh w13 "%evyi" in
                 let w15 = (line-label (insn-parts (insn5 (insn3 (insn3 (line-label (insn2 (line-label (insn2 (insn6 w14 "  store " body-llvm " " body-val ", ptr " res-slot) "  br label %" after-l) bubble-l) "  br label %" after-l) after-l) "  call i64 @cinch_ev_pop(ptr " ev-ptr ")") "  " yflag " = call i64 @cinch_ev_is_yielding()") "  " is-y " = icmp ne i64 " yflag ", 0") ["  br i1 ", is-y, ", label %", yld-l, ", label %", norm-l, ", !prof !7"]) norm-l) in
-                let (w16, loaded-body) = fresh w15 "%evbv" in
-                let (w17, vptr) = fresh w16 "%evrp" in
-                let (w18, ret-clo) = fresh w17 "%evrc" in
-                let w19 = (insn4 (insn5 (insn6 w18 "  " loaded-body " = load " body-llvm ", ptr " res-slot) "  " vptr " = inttoptr i64 " vtable " to ptr") "  " ret-clo " = load i64, ptr " vptr) in
-                let w20 = count-line False vtable (count-line True ret-clo w19) in
-                case apply-one w20 ret-clo loaded-body of
+                let w22-norm = (case returned of
+                      CLambda _ _ (CPVar _ _ pid _) rbody ->
+                        let (w16, loaded-body) = fresh w15 "%evbv" in
+                        let w17 = count-line False vtable (insn6 w16 "  " loaded-body " = load " body-llvm ", ptr " res-slot) in
+                        eval-let-body definitions locals w17 pid (core-type body) loaded-body rbody
+                      CLambda _ _ (CPWild _ _) rbody ->
+                        let (w16, loaded-body) = fresh w15 "%evbv" in
+                        let w17 = count-op False (core-type body) loaded-body (count-line False vtable (insn6 w16 "  " loaded-body " = load " body-llvm ", ptr " res-slot)) in
+                        expression definitions locals w17 rbody
+                      other ->
+                        let (w16, loaded-body) = fresh w15 "%evbv" in
+                        let (w17, vptr) = fresh w16 "%evrp" in
+                        let (w18, ret-clo) = fresh w17 "%evrc" in
+                        let w19 = (insn4 (insn5 (insn6 w18 "  " loaded-body " = load " body-llvm ", ptr " res-slot) "  " vptr " = inttoptr i64 " vtable " to ptr") "  " ret-clo " = load i64, ptr " vptr) in
+                        let w20 = count-line False vtable (count-line True ret-clo w19) in
+                        apply-one w20 ret-clo loaded-body) in
+                case w22-norm of
                   (w21, norm-res) ->
                     let (w22, checked-norm) = if row-can-yield hrow then emit-yield-guard locals ty norm-res w21 else (w21, norm-res) in
                     let w23 = (line-label (insn2 (insn6 w22 "  store " out-llvm " " checked-norm ", ptr " out-slot) "  br label %" done-l) yld-l) in
