@@ -3038,6 +3038,22 @@ fn write_artifacts<'a>(
     // section 10): the cap it was given, the passes it ran, and the tick
     // count per rule, so a change in the pass's work is visible in the
     // artifact rather than inferred from IR size.
+    let lss = J::obj([
+        ("devirtualized_calls", (opt.simplify.lss.devirtualized_calls as u64).into()),
+        ("guarded_devirt_calls", (opt.simplify.lss.guarded_devirt_calls as u64).into()),
+        ("poly_clones", (opt.simplify.lss.poly_clones as u64).into()),
+        ("factory_clones", (opt.simplify.lss.factory_clones as u64).into()),
+        ("dicts_concretized", (opt.simplify.lss.dicts_concretized as u64).into()),
+        ("webs_obj", (opt.simplify.lss.webs_obj as u64).into()),
+        ("webs_raw", (opt.simplify.lss.webs_raw as u64).into()),
+        ("webs_enum", (opt.simplify.lss.webs_enum as u64).into()),
+        ("webs_adt", (opt.simplify.lss.webs_adt as u64).into()),
+        ("pruned_slots", (opt.simplify.lss.pruned_slots as u64).into()),
+        ("deduped_slots", (opt.simplify.lss.deduped_slots as u64).into()),
+        ("flattened_slots", (opt.simplify.lss.flattened_slots as u64).into()),
+        ("contified_webs", (opt.simplify.lss.contified_webs as u64).into()),
+        ("remaining_indirect_apply", (opt.simplify.lss.remaining_indirect_apply as u64).into()),
+    ]);
     let simplifier = J::obj([
         ("max_iterations", (opt.simplify.max_iterations as u64).into()),
         ("iterations", (opt.simplify.iterations as u64).into()),
@@ -3060,6 +3076,7 @@ fn write_artifacts<'a>(
         ("inlined_nodes", (opt.simplify.inlined_nodes as u64).into()),
         ("pruned", (opt.simplify.pruned as u64).into()),
         ("pruned_nodes", (opt.simplify.pruned_nodes as u64).into()),
+        ("lss", lss),
     ]);
     // The inlining decision's own verdict (crate::simplify, benefit model):
     // which model ran, the sites it inlined, and the sites it refused per

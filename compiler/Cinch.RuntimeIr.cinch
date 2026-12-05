@@ -12,7 +12,7 @@ module Cinch.RuntimeIr where
   import Cinch.Object (RuntimeObject, RuntimeUnit, LentContract, object-unit, object-variant, object-dictionary, object-family, object-conditional-unit, object-closed-method-unit, object-specialized-method-unit, object-string-layout, object-constructor-layout, object-lent-fns, object-lent-methods, llvm-object-symbol, llvm-data-bytes)
   import Cinch.UnpackMatch (lower-unpacked-patterns, lower-unpacked-patterns-with-source, needs-unpacked-patterns)
   import Cinch.Ad (lower-ad-program, lower-ad-program-with-source)
-  import Cinch.PartialEval (partial-eval-program, partial-eval-program-with-roots, partial-eval-program-with-source, partial-eval-program-with-roots-and-source, partial-eval-program-with-instances, partial-eval-program-with-instances-and-source, partial-eval-program-with-instances-and-datas, partial-eval-program-with-instances-datas-and-source)
+  import Cinch.PartialEval (partial-eval-program, partial-eval-program-with-roots, partial-eval-program-with-source, partial-eval-program-with-roots-and-source, partial-eval-program-with-instances, partial-eval-program-with-instances-and-source, partial-eval-program-with-instances-and-datas, partial-eval-program-with-instances-datas-and-source, LssStats, lss-empty-stats, lss-stats-summary, partial-eval-program-with-instances-datas-stats-and-source)
   import Cinch.Core
   import Cinch.Foreign
   import Cinch.SourceEmission
@@ -49,6 +49,7 @@ module Cinch.RuntimeIr where
   export emit-runtime-program-for-target, emit-runtime-library-artifact-for-target
   export emit-runtime-program-for-profile, emit-runtime-library-artifact-for-profile
   export emit-runtime-program-for-profile-tuned, emit-runtime-library-artifact-for-profile-tuned
+  export emit-runtime-program-for-profile-tuned-with-stats, LssStats, lss-stats-summary
   export emit-runtime-library-artifact-for-profile-tuned-with-source, emit-runtime-program-for-profile-tuned-with-source
   export EmittedUnit, UnitIrCache, empty-unit-ir-cache, emit-runtime-program-for-profile-cached
   export emit-runtime-library-with-object, emit-runtime-library-artifact-with-object
@@ -17324,6 +17325,13 @@ module Cinch.RuntimeIr where
     case emit-runtime-program-for-profile-cached tuning profile inlining debug reclaim checked provider empty-unit-ir-cache hash-map-empty of
       Err errors -> Err errors
       Ok (ir, cache, emitted-n, reused-n) -> Ok ir
+
+  emit-runtime-program-for-profile-tuned-with-stats :: CompileTuning -> TargetProfile -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> Result (List Diagnostic) (String, LssStats)
+  emit-runtime-program-for-profile-tuned-with-stats tuning profile inlining debug reclaim checked provider =
+    case emit-runtime-program-for-caps-cached-with-stats-and-source None tuning (target-ir-header profile) (target-caps-of-profile profile) inlining debug reclaim checked provider empty-unit-ir-cache hash-map-empty of
+      Err errors -> Err errors
+      Ok (ir, _, _, _, stats, _) -> Ok (ir, stats)
+
   emit-runtime-program-for-profile-cached :: CompileTuning -> TargetProfile -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> UnitIrCache -> HashMap String Nat -> Result (List Diagnostic) (String, UnitIrCache, Nat, Nat)
   emit-runtime-program-for-profile-cached tuning profile inlining debug reclaim checked provider cache dirty-names =
     emit-runtime-program-for-caps-cached tuning (target-ir-header profile) (target-caps-of-profile profile) inlining debug reclaim checked provider cache dirty-names
@@ -17354,6 +17362,12 @@ module Cinch.RuntimeIr where
       Writer next globals code errors layouts context blk -> Err errors
   emit-runtime-program-for-caps-cached-with-source :: Option SourceEmissionRequest -> CompileTuning -> String -> TargetCaps -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> UnitIrCache -> HashMap String Nat -> Result (List Diagnostic) (String, UnitIrCache, Nat, Nat, Option SourceEmission)
   emit-runtime-program-for-caps-cached-with-source source-request tuning header caps inlining debug reclaim checked provider cache dirty-names =
+    case emit-runtime-program-for-caps-cached-with-stats-and-source source-request tuning header caps inlining debug reclaim checked provider cache dirty-names of
+      Err errors -> Err errors
+      Ok (ir, next-cache, emitted-n, reused-n, _, emission) -> Ok (ir, next-cache, emitted-n, reused-n, emission)
+
+  emit-runtime-program-for-caps-cached-with-stats-and-source :: Option SourceEmissionRequest -> CompileTuning -> String -> TargetCaps -> Bool -> Bool -> Bool -> CheckedProgram -> Option RuntimeObject -> UnitIrCache -> HashMap String Nat -> Result (List Diagnostic) (String, UnitIrCache, Nat, Nat, LssStats, Option SourceEmission)
+  emit-runtime-program-for-caps-cached-with-stats-and-source source-request tuning header caps inlining debug reclaim checked provider cache dirty-names =
     let wasm = is-wasm-arch (caps.caps-arch) in
     let typed = checked.elaboration in
     let inst-defs = instance-definitions (elaboration-instances typed) in
@@ -17363,18 +17377,21 @@ module Cinch.RuntimeIr where
     let (ad-definitions, ad-source) = lower-ad-program-with-source source-request datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
     let exports = checked-c-exports (elaboration-bindings typed) in
     let opaque-roots = map definition-name inst-defs <> map (\pair -> case pair of (n, _) -> n) exports in
-    let (extra-datas, definitions, final-source) = partial-eval-program-with-instances-datas-and-source ad-source datas (elaboration-instances typed) opaque-roots ad-definitions in
+    let (extra-datas, definitions, lss-stats, final-source) = partial-eval-program-with-instances-datas-stats-and-source ad-source datas (elaboration-instances typed) opaque-roots ad-definitions in
     let all-datas = datas <> extra-datas in
     let info = ProgramInfo (index-data all-datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) final-source in
     let roots = foreign-export-roots exports in
     let plan = inline-plan inlining definitions info in
     let concurrent = program-uses-concurrency definitions in
+    let append-stats = (\res -> case res of
+          Err e -> Err e
+          Ok (ir, nc, em, ru, ems) -> Ok (ir, nc, em, ru, lss-stats, ems)) in
     case runtime-entry (elaboration-core typed) None of
       Err errors -> Err errors
       Ok None -> (case exports of
         [] -> Err [Diagnostic "bootstrap.runtime-ir" (Span 0 0 1 1) "runtime entry has no main definition"]
         other -> case settled-workers-with-plan-cached tuning plan definitions roots info cache dirty-names of
-          (settled, next-cache, emitted-n, reused-n) -> finish-runtime-program-with-source header debug concurrent info definitions exports settled next-cache emitted-n reused-n "")
+          (settled, next-cache, emitted-n, reused-n) -> append-stats (finish-runtime-program-with-source header debug concurrent info definitions exports settled next-cache emitted-n reused-n ""))
       Ok (Some d) -> case entry-mode d of
         None -> Err [Diagnostic "bootstrap.runtime-ir" (Span 0 0 1 1) "runtime entry must be main :: Int or Unit -> Int, optionally effectful, without external evidence"]
         Some mode -> let name = d.name in
@@ -17382,7 +17399,7 @@ module Cinch.RuntimeIr where
           case settled-workers-with-plan-cached tuning plan definitions (((name, []) : hook-roots) <> roots) info cache dirty-names of
             (settled, next-cache, emitted-n, reused-n) ->
               let ready = case constructor name info of Some found -> workers definitions (demand-worker name [] settled); None -> settled in
-              finish-runtime-program-with-source header debug concurrent info definitions exports (runtime-source-entry d mode ready) next-cache emitted-n reused-n (entry-with-alloc wasm name mode reclaim alloc-init is-pool)
+              append-stats (finish-runtime-program-with-source header debug concurrent info definitions exports (runtime-source-entry d mode ready) next-cache emitted-n reused-n (entry-with-alloc wasm name mode reclaim alloc-init is-pool))
 
   -- ------------------------------------------------------------------
   -- Test pragmas: boundary enforcement, discovery, and single-binary

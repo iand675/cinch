@@ -5759,6 +5759,47 @@ pub struct SimplifyReport {
     /// lands in exactly one bucket, so this is the rule's whole verdict on
     /// the program rather than the difference between two IR line counts.
     pub benefit: crate::simplify::BenefitTally,
+    /// Lambda-set specialization (LSS) and web-lowering counters.
+    pub lss: LssStats,
+}
+
+/// Telemetry counters recorded by closed lambda-set flow analysis and
+/// defunctionalization (`crate::lambda_set`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LssStats {
+    pub devirtualized_calls: usize,
+    pub guarded_devirt_calls: usize,
+    pub poly_clones: usize,
+    pub factory_clones: usize,
+    pub dicts_concretized: usize,
+    pub webs_obj: usize,
+    pub webs_raw: usize,
+    pub webs_enum: usize,
+    pub webs_adt: usize,
+    pub pruned_slots: usize,
+    pub deduped_slots: usize,
+    pub flattened_slots: usize,
+    pub contified_webs: usize,
+    pub remaining_indirect_apply: usize,
+}
+
+impl LssStats {
+    pub fn merge_from(&mut self, other: &LssStats) {
+        self.devirtualized_calls += other.devirtualized_calls;
+        self.guarded_devirt_calls += other.guarded_devirt_calls;
+        self.poly_clones += other.poly_clones;
+        self.factory_clones += other.factory_clones;
+        self.dicts_concretized += other.dicts_concretized;
+        self.webs_obj += other.webs_obj;
+        self.webs_raw += other.webs_raw;
+        self.webs_enum += other.webs_enum;
+        self.webs_adt += other.webs_adt;
+        self.pruned_slots += other.pruned_slots;
+        self.deduped_slots += other.deduped_slots;
+        self.flattened_slots += other.flattened_slots;
+        self.contified_webs += other.contified_webs;
+        self.remaining_indirect_apply = other.remaining_indirect_apply;
+    }
 }
 
 // -------------------------------------------------- target conditions (`when`)
