@@ -21,11 +21,13 @@ module Cinch.StageEval where
   import Cinch.Total (parse-decimal-value, total-decimal-value)
   import Cinch.Type (UType, UCon, KType, integer-literal-valid, mono, scheme-arity)
   import Data.List (list-length)
+  import Data.Bytes (bytes-new, bytes-len, bytes-get)
+  import Data.Nat (nat-from-int, nat-to-int)
   import Text.Show (nat-to-string)
   import Data.Int (int-add, int-sub, int-mul, int-neg)
   import Text.Lex (Span)
 
-  export StageValue, StageInteger, StageBoolean, StageString, StageUnit, StageQuoted, StageCode, evaluate-stage
+  export StageValue, StageInteger, StageBoolean, StageString, StageBytes, StageUnit, StageQuoted, StageCode, evaluate-stage
   export StageMachine, StageConversion, StageCallable, StageNominal, StageField, StageFieldsEnd
   export StageTemplate
   export stage-quotation-constructor
@@ -62,6 +64,7 @@ module Cinch.StageEval where
     StageConversion :: String -> String -> StageValue
     StageBoolean :: Bool -> StageValue
     StageString :: String -> StageValue
+    StageBytes :: Bytes -> StageValue
     StageCallable :: String -> String -> UType -> StageValue -> StageValue
     StageNominal :: String -> StageValue -> StageValue
     StageField :: StageValue -> StageValue -> StageValue
@@ -187,10 +190,10 @@ module Cinch.StageEval where
   evaluate-use definitions site ty name role values fuel =
     if role == "external" && private-stage-operation name then evaluate-stage-operation site ty name values fuel
     else
-    if role == "intrinsic" || role == "foreign" then
-      (case (if role == "intrinsic" then conversion-shape name else None) of
-        Some (source, result) -> apply-conversion site source result values fuel
-        None -> stage-error site (string-concat-all ["primitive `", name, "` is not available at compile time"]))
+    if role == "intrinsic" then
+      apply-stage-intrinsic site ty name name "intrinsic" values fuel
+    else if role == "foreign" then
+      stage-error site (string-concat-all ["primitive `", name, "` is not available at compile time"])
     else if role == "external" && name == global-stage-str-nat then (case values of
       [StageString text] -> case parse-decimal-value (string-strip text) of
         Some value | value >= 0 -> Ok (StageInteger value, fuel)
@@ -207,10 +210,41 @@ module Cinch.StageEval where
         other -> evaluate-definition definitions site definition values fuel)
       None -> case (definitions, export-global name) of
         (StageEnvironment core declarations scope instances self quotations, Ok identity) | (role == "external") ->
-          (case imported-conversion identity declarations of
-            Some (source, result) -> apply-conversion site source result values fuel
+          (case imported-intrinsic identity declarations of
+            Some symbol -> apply-stage-intrinsic site ty name symbol "external" values fuel
             None -> stage-error site (string-concat "definition is not available at compile time: " name))
         other -> stage-error site (string-concat "definition is not available at compile time: " name)
+
+  apply-stage-intrinsic :: Span -> UType -> String -> String -> String -> List StageValue -> Nat -> Result (List Diagnostic) (StageValue, Nat)
+  apply-stage-intrinsic site ty name symbol role values fuel =
+    case conversion-shape symbol of
+      Some (source, result) -> apply-conversion site source result values fuel
+      None -> if symbol == "cinch.runtime.bytesNew" then
+          (case values of
+            [] -> Ok (StageCallable name role ty StageFieldsEnd, fuel)
+            [StageInteger n] ->
+              if n >= 0 then Ok (StageBytes (bytes-new (nat-from-int n)), fuel)
+              else stage-error site "a `Bytes` length cannot be negative at compile time"
+            other -> stage-error site "compile-time `bytesNew` requires one `Nat` length")
+        else if symbol == "cinch.runtime.bytesLen" then
+          (case values of
+            [] -> Ok (StageCallable name role ty StageFieldsEnd, fuel)
+            [StageBytes b] -> Ok (StageInteger (nat-to-int (bytes-len b)), fuel)
+            other -> stage-error site "compile-time `bytesLen` requires one `Bytes` argument")
+        else if symbol == "cinch.runtime.bytesGet" then
+          (case values of
+            [StageBytes b, StageInteger i] ->
+              if i >= 0 then
+                let idx = nat-from-int i in
+                let len = bytes-len b in
+                if idx < len then Ok (StageInteger (nat-to-int (bytes-get b idx)), fuel)
+                else stage-error site "compile-time `bytesGet` index is out of bounds"
+              else stage-error site "compile-time `bytesGet` index cannot be negative"
+            other ->
+              if list-length values < 2 then Ok (StageCallable name role ty (stage-fields values), fuel)
+              else stage-error site "compile-time `bytesGet` requires `Bytes` and `Nat` arguments")
+        else if role == "intrinsic" then stage-error site (string-concat-all ["primitive `", symbol, "` is not available at compile time"])
+        else stage-error site (string-concat "definition is not available at compile time: " name)
 
   -- Widening preserves the mathematical value at both carrier boundaries.
   -- An imported binding is identified by its defining intrinsic declaration.
@@ -230,13 +264,13 @@ module Cinch.StageEval where
       Ok (if result == "Nat" || result == "Int" then StageInteger value else StageMachine result value, fuel)
     other -> stage-error site "invalid compile-time integer conversion"
 
-  imported-conversion :: String -> List Decl -> Option (String, String)
-  imported-conversion identity declarations = case declarations of
+  imported-intrinsic :: String -> List Decl -> Option String
+  imported-intrinsic identity declarations = case declarations of
     [] -> None
     (DInterface sp owner hash metadata) : rest -> (case contract-intrinsic identity owner metadata of
-      Some symbol -> conversion-shape symbol
-      None -> imported-conversion identity rest)
-    other : rest -> imported-conversion identity rest
+      Some symbol -> Some symbol
+      None -> imported-intrinsic identity rest)
+    other : rest -> imported-intrinsic identity rest
 
   private-stage-operation :: String -> Bool
   private-stage-operation name = name == global-stage-name-operation || name == global-stage-rename-operation

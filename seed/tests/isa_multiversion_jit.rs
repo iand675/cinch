@@ -987,10 +987,26 @@ fn live_arm_sha512_and_lse_atomics_bit_exact_parity() {
     let ir = emit_ir_with_profile("sha512-lse-ir", src, &TargetProfile::native());
     #[cfg(target_arch = "aarch64")]
     {
-        assert!(
-            ir.contains("sha512h ") && ir.contains("sha512h2 ") && ir.contains("sha512su0 ") && ir.contains("sha512su1 "),
-            "expected ARMv8.2 SHA-512 hardware instructions in aarch64 IR"
-        );
+        if std::env::var_os("CINCH_TEST_OBJECTS").is_some() {
+            // Stage 3 encodes `-` as `$2d` in local workers and `\XX` hex escapes
+            // in external `library.o` symbols (whose `$isa_1000` clones contain `sha512h`).
+            let has_sha512_h = ir.contains("Prim.Wide.sha512-h-u128")
+                || ir.contains(r"\50\72\69\6D\2E\57\69\64\65\2E\73\68\61\35\31\32\2D\68\2D\75\31\32\38");
+            let has_sha512_su0 = ir.contains("Prim.Wide.sha512-su0-u128")
+                || ir.contains(r"\50\72\69\6D\2E\57\69\64\65\2E\73\68\61\35\31\32\2D\73\75\30\2D\75\31\32\38");
+            assert!(
+                ir.contains("$mv_hw_4096")
+                    && ir.contains("\"target-features\"=\"+sha3\"")
+                    && has_sha512_h
+                    && has_sha512_su0,
+                "expected Stage 3 multiversion IR to emit ArmSha512 $mv_hw_4096 (+sha3) and call Prim.Wide SHA-512 symbols in library object"
+            );
+        } else {
+            assert!(
+                ir.contains("sha512h ") && ir.contains("sha512h2 ") && ir.contains("sha512su0 ") && ir.contains("sha512su1 "),
+                "expected ARMv8.2 SHA-512 hardware instructions in aarch64 IR"
+            );
+        }
         assert!(
             ir.contains("+lse"),
             "expected ARMv8.1 LSE `+lse` target-feature for atomic RMW/CAS clones in aarch64 IR"

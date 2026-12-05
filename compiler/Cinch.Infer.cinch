@@ -20055,7 +20055,12 @@ module Cinch.Infer where
     let (index, checked) = if utype-contains-bisim fun-ty then reify-bisim-argument sp env value st else reify-argument sp env value st in
     case store-errors checked of
       [] -> case open-pi sp (core-type fun) index checked of
-        (out, row, done) -> discharge-call classes sp env (applied-core sp out row fun value) done
+        (out, row, done) ->
+          if store-error-count done == store-error-count checked then
+            discharge-call classes sp env (applied-core sp out row fun value) done
+          else case materialize-dependent classes sp env fun value st of
+            (call, trial) -> if store-error-count trial == store-error-count st then (call, trial)
+              else discharge-call classes sp env (applied-core sp out row fun value) done
       other -> case value of
         -- A certified partial operation is a checked runtime value. Bind it
         -- once, retaining the operation certificate and its equality fact;
@@ -20100,7 +20105,7 @@ module Cinch.Infer where
     other -> False
   direct-dependent-callee :: CoreTerm -> Bool
   direct-dependent-callee term = case term of
-    CUse _ _ _ role [] -> role == "external" || role == "value"
+    CUse _ _ _ role [] -> role == "external" || role == "value" || role == "intrinsic"
     CApply _ _ f x -> direct-dependent-callee f && pure-dependent-arg x
     other -> False
   materialize-dependent-view :: List (String, Kind) -> Span -> List CheckedBinding -> CoreTerm -> CoreTerm -> Option UType -> Store -> (CoreTerm, Store)

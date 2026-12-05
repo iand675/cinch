@@ -20,13 +20,11 @@ use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 use cinchruntime::abi::{
-    cinch_alloc, cinch_alloc_ctor, cinch_alloc_shaped, cinch_layouts_register, cinch_panic, cinch_scope_close,
+    cinch_alloc, cinch_alloc_ctor, cinch_alloc_shaped, cinch_panic, cinch_scope_close,
     cinch_scope_open, cinch_task_join_all_or_cancel, cinch_task_spawn,
 };
 use cinchruntime::arrays::{cinch_array_from_list, cinch_array_len};
-use cinchruntime::block::{
-    ctor_id, layout_entry, read_header, scan_slot, static_header, KIND_CLOSURE, SCAN_OBJ, SCAN_RAW, SCAN_TOBJ,
-};
+use cinchruntime::block::{read_header, shape_field, static_header, KIND_CLOSURE};
 use cinchruntime::coop::{cinch_coop_par_both, cinch_coop_par_map_array, cinch_coop_par_tabulate};
 use cinchruntime::par::{cinch_par_both, cinch_par_map_array, cinch_par_set_workers, cinch_par_tabulate, stats};
 use cinchruntime::rc::{cinch_drop, cinch_dup, cinch_exit_check, cinch_reclaim_enable};
@@ -37,51 +35,21 @@ const SCENARIO: &str = "CINCH_PAR_SCENARIO";
 // Layouts and blocks
 // ---------------------------------------------------------------------------
 
-const R: u64 = SCAN_RAW;
-const O: u64 = SCAN_OBJ;
-const T: u64 = SCAN_TOBJ;
+/// Closure shapes: `{ code; arity; filled; saved... }` (mask over saved words).
+const CLO_LIST: u64 = shape_field(0, 0b1) as u64; // saved: the shared list
+const CLO_NODE: u64 = shape_field(0, 0b10) as u64; // saved: depth and path (raw), the shared list
+const CLO_NONE: u64 = shape_field(0, 0) as u64; // nothing saved
+/// Constructors: tag + counted-field mask.
+const NIL: u64 = shape_field(0, 0) as u64;
+const CONS: u64 = shape_field(1, 0b11) as u64; // { TObj head; Obj tail }
+const LEAF: u64 = shape_field(0, 0b11) as u64; // { TObj value; Obj shared cell }
+const BOXED: u64 = shape_field(1, 0b1) as u64; // { TObj value }
+const OK: u64 = shape_field(1, 0b1) as u64; // the prelude `Ok` tag, { TObj payload }
 
-/// Closure shapes: `{ code; arity; filled; saved... }`.
-const CLO_LIST: u64 = 1; // saved: the shared list
-const CLO_NODE: u64 = 2; // saved: depth and path (raw), the shared list
-const CLO_NONE: u64 = 3; // nothing saved
-/// Constructors: one group per type, the tag in the low bits.
-const NIL: u64 = ctor_id(1, 0);
-const CONS: u64 = ctor_id(1, 1); // { TObj head; Obj tail }
-const LEAF: u64 = ctor_id(2, 0); // { TObj value; Obj shared cell }
-const BOXED: u64 = ctor_id(2, 1); // { TObj value }
-const OK: u64 = ctor_id(3, 1); // the prelude `Ok` tag, { TObj payload }
-const TABLE_LEN: usize = 256;
-
-const fn entry(codes: &[u64]) -> u64 {
-    let mut map = 0;
-    let mut i = 0;
-    while i < codes.len() {
-        map |= scan_slot(codes[i], i as u64);
-        i += 1;
-    }
-    layout_entry(codes.len() as u64, map)
-}
-
-static TABLE: [u64; TABLE_LEN] = {
-    let mut t = [0u64; TABLE_LEN];
-    t[CLO_LIST as usize] = entry(&[R, R, R, O]);
-    t[CLO_NODE as usize] = entry(&[R, R, R, R, O]);
-    t[CLO_NONE as usize] = entry(&[R, R, R]);
-    t[NIL as usize] = entry(&[]);
-    t[CONS as usize] = entry(&[T, O]);
-    t[LEAF as usize] = entry(&[T, O]);
-    t[BOXED as usize] = entry(&[T]);
-    t[OK as usize] = entry(&[T]);
-    t
-};
-
-/// Register the layouts and count references, as a reclaiming program's
-/// global constructor does.
+/// Enable reference counting, as a reclaiming program's global constructor does.
 fn setup() {
     static ONCE: Once = Once::new();
-    ONCE.call_once(|| unsafe {
-        cinch_layouts_register(TABLE.as_ptr(), TABLE_LEN as i64);
+    ONCE.call_once(|| {
         cinch_reclaim_enable();
     });
 }
@@ -126,7 +94,7 @@ fn closure(shape: u64, code: Stub, saved: &[i64]) -> i64 {
 /// An immortal closure with nothing saved, like a global function's
 /// static `.clo` block: counting it is a no-op.
 fn static_closure(code: Stub) -> i64 {
-    let b = Box::new([static_header(KIND_CLOSURE, CLO_NONE as u16) as i64, code as usize as i64, 1, 0]);
+    let b = Box::new([static_header(KIND_CLOSURE, CLO_NONE as u32) as i64, code as usize as i64, 1, 0]);
     Box::into_raw(b) as usize as i64 + 8
 }
 

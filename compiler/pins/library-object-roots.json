@@ -2539,10 +2539,26 @@
     },
     {
       "classes": "O",
+      "symbol": "Effect.Concurrent.MVar.mvar-new-empty"
+    },
+    {
+      "classes": "R",
+      "symbol": "Effect.Concurrent.MVar.mvar-new-empty"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Concurrent.MVar.mvar-put"
+    },
+    {
+      "classes": "R",
       "symbol": "Effect.Concurrent.MVar.mvar-put"
     },
     {
       "classes": "O",
+      "symbol": "Effect.Concurrent.MVar.mvar-take"
+    },
+    {
+      "classes": "R",
       "symbol": "Effect.Concurrent.MVar.mvar-take"
     },
     {

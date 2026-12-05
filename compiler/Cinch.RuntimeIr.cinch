@@ -40,7 +40,7 @@ module Cinch.RuntimeIr where
   import Cinch.Borrow (ImportedBorrows, empty-imported-borrows, compute-borrow-modes, same-borrow-modes, any-borrowed)
   import Cinch.Ownership (term-uses-id, terms-use-id, term-use-count, arm-has-reuse-alloc, alts-have-reuse-alloc, compute-frame-borrows, compute-consumed-params, same-bool-maps, frame-let-mode, compute-arena-phases, same-arena-phases, program-uses-concurrency, is-immortal-enum-data, compute-returns-unique, term-is-unique-alloc)
   import Cinch.Document
-  import Cinch.Target (TargetProfile, host-profile, selection-arch, target-ir-header, isa-llvm-features)
+  import Cinch.Target (TargetProfile, host-profile, selection-arch, target-ir-header, isa-capability-bit, isa-llvm-features)
   import Data.List (split-at)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-is-empty, hash-map-to-list)
 
@@ -619,30 +619,42 @@ module Cinch.RuntimeIr where
     if arch == "aarch64" || arch == "arm64" then
       if sym == "Prim.Wide.aes-enc-round" || sym == "Prim.Wide.aes-enc-last"
           || sym == "Prim.Wide.aes-dec-round" || sym == "Prim.Wide.aes-dec-last"
-          || sym == "Prim.Wide.clmul-u64" || sym == "Prim.Wide.clmul-u64-hi" || sym == "Prim.Wide.clmul-u64-lo-hi"
-          || sym == "Prim.Wide.cpu-has-aes" || sym == "Prim.Wide.cpu-has-clmul" then 1
+          || sym == "Prim.Wide.cpu-has-aes"
+          || sym == "Prim.Wide.wide-vaes4x-round-hw" || sym == "Prim.Wide.wide-vpclmul4x-hw" then
+        isa-capability-bit arch "ArmAes"
+      else if sym == "Prim.Wide.clmul-u64" || sym == "Prim.Wide.clmul-u64-hi" || sym == "Prim.Wide.clmul-u64-lo-hi"
+          || sym == "Prim.Wide.cpu-has-clmul" then isa-capability-bit arch "ArmPmull"
       else if sym == "Prim.Wide.sha256-h-u128" || sym == "Prim.Wide.sha256-h2-u128"
           || sym == "Prim.Wide.sha256-su0-u128" || sym == "Prim.Wide.sha256-su1-u128"
-          || sym == "Prim.Wide.cpu-has-sha2" then 8
+          || sym == "Prim.Wide.cpu-has-sha2" then isa-capability-bit arch "ArmSha2"
       else if sym == "Prim.Wide.simd-eor3-u128" || sym == "Prim.Wide.simd-xar-u64x2"
-          || sym == "Prim.Wide.cpu-has-sha3" then 16
-      else if sym == "Prim.Wide.cpu-has-sve" then 128
-      else if sym == "Prim.Wide.cpu-has-sme" then 65536
-      else if sym == "Prim.Wide.cpu-has-sme2" then 131072
-      else if sym == "Prim.Wide.cpu-has-sve2" then 262144
+          || sym == "Prim.Wide.cpu-has-sha3" then isa-capability-bit arch "ArmSha3"
+      else if sym == "Prim.Wide.sha512-h-u128" || sym == "Prim.Wide.sha512-h2-u128"
+          || sym == "Prim.Wide.sha512-su0-u128" || sym == "Prim.Wide.sha512-su1-u128"
+          || sym == "Prim.Wide.cpu-has-sha512" then isa-capability-bit arch "ArmSha512"
+      else if sym == "Prim.Wide.cpu-has-sve" then isa-capability-bit arch "ArmSve"
+      else if sym == "Prim.Wide.cpu-has-sve2" then isa-capability-bit arch "ArmSve2"
+      else if sym == "Prim.Wide.cpu-has-sme" then isa-capability-bit arch "ArmSme"
+      else if sym == "Prim.Wide.cpu-has-sme2" then isa-capability-bit arch "ArmSme2"
+      else if sym == "Prim.Wide.cpu-has-sme-fa64" then isa-capability-bit arch "ArmSmeFa64"
+      else if sym == "Prim.Atomic.atomic-cas-acqrel-i64" || sym == "Prim.Atomic.atomic-cas-seqcst-i64"
+          || sym == "Prim.Atomic.atomic-fetch-add-acqrel-i64" || sym == "Prim.Atomic.atomic-fetch-add-relaxed-i64"
+          || sym == "Prim.Atomic.atomic-swap-acqrel-i64" then isa-capability-bit arch "ArmLse"
       else 0
     else if arch == "x86_64" || arch == "amd64" then
       if sym == "Prim.Wide.aes-enc-round" || sym == "Prim.Wide.aes-enc-last"
           || sym == "Prim.Wide.aes-dec-round" || sym == "Prim.Wide.aes-dec-last"
-          || sym == "Prim.Wide.cpu-has-aes" then 512
+          || sym == "Prim.Wide.cpu-has-aes" then isa-capability-bit arch "AesNi"
       else if sym == "Prim.Wide.clmul-u64" || sym == "Prim.Wide.clmul-u64-hi" || sym == "Prim.Wide.clmul-u64-lo-hi"
-          || sym == "Prim.Wide.cpu-has-clmul" then 1024
-      else if sym == "Prim.Wide.cpu-has-avx2" then 2048
-      else if sym == "Prim.Wide.cpu-has-avx512" then 16384
-      else if sym == "Prim.Wide.cpu-has-vaes" then 32768
-      else if sym == "Prim.Wide.simd-eor3-u128" then 1064960
-      else if sym == "Prim.Wide.cpu-has-vpclmul" then 2097152
-      else if sym == "Prim.Wide.sha256-rnds2-u128" || sym == "Prim.Wide.cpu-has-shani" then 4194304
+          || sym == "Prim.Wide.cpu-has-clmul" then isa-capability-bit arch "Clmul"
+      else if sym == "Prim.Wide.cpu-has-avx2" then isa-capability-bit arch "Avx2"
+      else if sym == "Prim.Wide.cpu-has-avx512" then isa-capability-bit arch "Avx512F"
+      else if sym == "Prim.Wide.cpu-has-vaes" then isa-capability-bit arch "Vaes"
+      else if sym == "Prim.Wide.simd-eor3-u128" then
+        isa-capability-bit arch "Avx512F" + isa-capability-bit arch "Avx512Vl"
+      else if sym == "Prim.Wide.cpu-has-vpclmul" then isa-capability-bit arch "Vpclmulqdq"
+      else if sym == "Prim.Wide.sha256-rnds2-u128" || sym == "Prim.Wide.cpu-has-shani" then
+        isa-capability-bit arch "ShaNi"
       else 0
     else 0
   index-foreign-with-isa :: List CheckedBinding -> ForeignBindings -> Bool -> (ForeignBindings, Bool)
@@ -5472,6 +5484,13 @@ module Cinch.RuntimeIr where
   builtin-result-llvm name = case fast-bytes-intrinsic name of
     Some (scheme, operation) -> if operation == "loadU128" || operation == "loadU128At" then "i128" else "i64"
     None -> "i64"
+  builtin-result-class :: String -> Nat
+  builtin-result-class name = if builtin-result-llvm name == "i128" then 3 else 0
+  builtin-saved-tys :: List Nat -> List String -> List UType
+  builtin-saved-tys classes values = case (classes, values) of
+    (c : cs, _ : vs) ->
+      (if c == 3 then UCon "U128" KType else UCon "Unit" KType) : builtin-saved-tys cs vs
+    other -> []
   builtin-arguments-by-class :: List Nat -> List String -> List (String, String)
   builtin-arguments-by-class classes values = case (classes, values) of
     (c : cs, v : vs) -> (if c == 3 then "i128" else "i64", v) : (builtin-arguments-by-class cs vs)
@@ -5630,7 +5649,7 @@ module Cinch.RuntimeIr where
     let missing = count - supplied in
     (case expressions definitions locals prepared (take-terms missing args) of
       (ready, values) -> let all = givens <> values in
-        if list-length all < list-length classes then closure sp name classes all ready else
+        if list-length all < list-length classes then closure-with sp name classes (builtin-result-class name) (builtin-saved-tys classes all) all ready else
           (case typed-call ready (builtin-result-llvm name) (symbol name) (builtin-arguments name all) of
             (done, result) -> apply-terms definitions locals done result (drop-terms missing args)))
   -- | Inline fast path for decoding a tagged immediate Nat to i64 (odd word >> 1), falling back to cinch_nat_to_len.
@@ -7521,7 +7540,7 @@ module Cinch.RuntimeIr where
                       let sym = cat [unit.symbol, "$base"] in
                       RuntimeUnit sym (cat [sym, ".object-closure"]) (unit.params) (unit.result) None
                     other -> unit) in
-                  let is-isa-probe = ext-isa /= 0 && (unit.symbol == "Prim.Wide.cpu-has-aes" || unit.symbol == "Prim.Wide.cpu-has-clmul" || unit.symbol == "Prim.Wide.cpu-has-sha2" || unit.symbol == "Prim.Wide.cpu-has-sha3" || unit.symbol == "Prim.Wide.cpu-has-sve" || unit.symbol == "Prim.Wide.cpu-has-sve2" || unit.symbol == "Prim.Wide.cpu-has-sme" || unit.symbol == "Prim.Wide.cpu-has-sme2" || unit.symbol == "Prim.Wide.cpu-has-avx2" || unit.symbol == "Prim.Wide.cpu-has-avx512" || unit.symbol == "Prim.Wide.cpu-has-vaes" || unit.symbol == "Prim.Wide.cpu-has-vpclmul" || unit.symbol == "Prim.Wide.cpu-has-shani") in
+                  let is-isa-probe = ext-isa /= 0 && (unit.symbol == "Prim.Wide.cpu-has-aes" || unit.symbol == "Prim.Wide.cpu-has-clmul" || unit.symbol == "Prim.Wide.cpu-has-sha2" || unit.symbol == "Prim.Wide.cpu-has-sha3" || unit.symbol == "Prim.Wide.cpu-has-sha512" || unit.symbol == "Prim.Wide.cpu-has-sve" || unit.symbol == "Prim.Wide.cpu-has-sve2" || unit.symbol == "Prim.Wide.cpu-has-sme" || unit.symbol == "Prim.Wide.cpu-has-sme2" || unit.symbol == "Prim.Wide.cpu-has-sme-fa64" || unit.symbol == "Prim.Wide.cpu-has-avx2" || unit.symbol == "Prim.Wide.cpu-has-avx512" || unit.symbol == "Prim.Wide.cpu-has-vaes" || unit.symbol == "Prim.Wide.cpu-has-vpclmul" || unit.symbol == "Prim.Wide.cpu-has-shani") in
                   let probe-const = if not is-isa-probe then None else (case local-isa-scope locals of
                     Some (cm, True) | isa-mask-covers cm ext-isa -> Some "1"
                     Some (cm, False) -> Some "0"
