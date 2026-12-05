@@ -770,13 +770,20 @@ module Cinch.Pipeline where
       Err error -> pipeline-write-failed
       Ok written -> link-object-client-tuned tuning ir executable object-copy runtime triple clang run
 
+  dead-strip-flags :: CompileTuning -> String -> List String
+  dead-strip-flags tuning triple =
+    if tuning-is-latency tuning then []
+    else if string-contains "-darwin" triple || string-contains "-apple" triple then ["-Wl,-dead_strip"]
+    else if string-contains "-linux" triple then ["-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]
+    else []
+
   link-object-client :: forall r. using (io :: Io r) => Path -> String -> String -> String -> String -> String -> Option (List String) ->{IO r, Diverge} Int
   link-object-client ir executable object-copy runtime triple clang run =
     link-object-client-tuned default-tuning ir executable object-copy runtime triple clang run
   link-object-client-tuned :: forall r. using (io :: Io r) => CompileTuning -> Path -> String -> String -> String -> String -> String -> Option (List String) ->{IO r, Diverge} Int
   link-object-client-tuned tuning ir executable object-copy runtime triple clang run =
     let opt-flag = if tuning-is-latency tuning then "-O0" else "-O2" in
-    let arguments = [opt-flag, "-Wno-override-module", path-to-string ir, object-copy, runtime, "-o", executable] in
+    let arguments = [opt-flag, "-Wno-override-module"] <> dead-strip-flags tuning triple <> [path-to-string ir, object-copy, runtime, "-o", executable] in
     let system-libs = if string-contains "-linux" triple then ["-ldl", "-lpthread", "-lm"] else [] in
     case process-run (command (path-from-string clang) (arguments <> system-libs)) "" of
       Ok (0, output) -> (case run of
@@ -1789,12 +1796,12 @@ module Cinch.Pipeline where
                           case refresh-resident-file (path-from-string object-copy) code code of
                             Err _ -> Err "bootstrap.test: cannot stage runtime library object"
                             Ok _ ->
-                              let args = [opt-flag, "-Wno-override-module", path-to-string ir, object-copy, runtime, "-o", executable] <> system-libs in
+                              let args = [opt-flag, "-Wno-override-module"] <> dead-strip-flags tuning triple <> [path-to-string ir, object-copy, runtime, "-o", executable] <> system-libs in
                               case process-run (command (path-from-string clang) args) "" of
                                 Ok (0, _) -> Ok ()
                                 other -> Err "bootstrap.test: clang failed to link test harness binary"
                         None ->
-                          let args = [opt-flag, "-Wno-override-module", path-to-string ir, runtime, "-o", executable] <> system-libs in
+                          let args = [opt-flag, "-Wno-override-module"] <> dead-strip-flags tuning triple <> [path-to-string ir, runtime, "-o", executable] <> system-libs in
                           case process-run (command (path-from-string clang) args) "" of
                             Ok (0, _) -> Ok ()
                             other -> Err "bootstrap.test: clang failed to link standalone test harness binary") of
@@ -1965,12 +1972,12 @@ module Cinch.Pipeline where
                           case refresh-resident-file (path-from-string object-copy) code code of
                             Err _ -> Err "bootstrap.bench: cannot stage runtime library object"
                             Ok _ ->
-                              let args = [opt-flag, "-Wno-override-module", path-to-string ir, object-copy, runtime, "-o", executable] <> system-libs in
+                              let args = [opt-flag, "-Wno-override-module"] <> dead-strip-flags tuning triple <> [path-to-string ir, object-copy, runtime, "-o", executable] <> system-libs in
                               case process-run (command (path-from-string clang) args) "" of
                                 Ok (0, _) -> Ok ()
                                 other -> Err "bootstrap.bench: clang failed to link benchmark harness binary"
                         None ->
-                          let args = [opt-flag, "-Wno-override-module", path-to-string ir, runtime, "-o", executable] <> system-libs in
+                          let args = [opt-flag, "-Wno-override-module"] <> dead-strip-flags tuning triple <> [path-to-string ir, runtime, "-o", executable] <> system-libs in
                           case process-run (command (path-from-string clang) args) "" of
                             Ok (0, _) -> Ok ()
                             other -> Err "bootstrap.bench: clang failed to link standalone benchmark harness binary") of

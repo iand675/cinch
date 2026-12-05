@@ -4108,6 +4108,21 @@ fn link_for(
 
     if target.opt_level > 0 {
         cmd.arg(format!("-O{}", target.opt_level));
+        if !target.shared {
+            let darwin = match target.flavor {
+                LinkFlavor::Cross(triple) => triple.contains("darwin"),
+                _ => cfg!(target_os = "macos"),
+            };
+            let linux_gc = match target.flavor {
+                LinkFlavor::Cross(triple) => triple_components(triple).is_some_and(|(_, os, _)| os == "linux"),
+                _ => cfg!(target_os = "linux"),
+            };
+            if darwin {
+                cmd.arg("-Wl,-dead_strip");
+            } else if linux_gc {
+                cmd.args(["-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]);
+            }
+        }
     }
     for o in objects {
         cmd.arg(o);

@@ -8804,7 +8804,7 @@ module Cinch.RuntimeIr where
     (planned, descriptor) ->
       let wclasses = closure-word-classes param-classes ret-class in
       let arity = list-length wclasses in
-      let header = line (line planned (cat ["define ", worker-linkage planned (cat [name, ".app"]), "i64 ", symbol (cat [name, ".app"]), "(ptr %self, i64 %argc, ptr %argv)", worker-open w])) "entry:" in
+      let header = line (line planned (cat ["define ", worker-linkage planned (cat [name, ".app"]), "i64 ", symbol (cat [name, ".app"]), "(ptr %self, i64 %argc, ptr %argv) optsize", worker-open w])) "entry:" in
       let (loaded, filled) = load-word header "%self" "2" in
       let (one, total) = fresh loaded "%v" in
       let total-line = insn5 one "  " total " = add i64 " filled ", %argc" in
@@ -12699,6 +12699,35 @@ module Cinch.RuntimeIr where
       let subst ty = substitute-rigid-types rpairs (substitute-bound bpairs ty) in
       let specialized = CoreDefinition (d.s) (d.name) (d.scheme) (d.openings) (d.givens) (d.private-types) (ev-subst-clauses subst (d.clauses)) in
       worker-named definitions classes (Some (ev-specialized-name name classes actuals)) w specialized
+  borrow-mask-any :: List Bool -> Bool
+  borrow-mask-any mask = case mask of
+    [] -> False
+    True : _ -> True
+    False : rest -> borrow-mask-any rest
+  drop-borrowed-params :: List UType -> List String -> List Bool -> Writer -> Writer
+  drop-borrowed-params types args mask w = case types of
+    [] -> w
+    ty : trest -> case args of
+      [] -> w
+      arg : arest -> case mask of
+        [] -> w
+        True : mrest -> drop-borrowed-params trest arest mrest (count-op False ty arg w)
+        False : mrest -> drop-borrowed-params trest arest mrest w
+  thin-borrow-owned-wrapper :: CoreDefinition -> List Nat -> List UType -> List Bool -> Writer -> Writer
+  thin-borrow-owned-wrapper d classes types mask w =
+    let name = specialized-name (d.name) classes in
+    let bname = cat [name, "#b"] in
+    let arity = list-length types in
+    let result = definition-result-llvm (w.context) d in
+    let args = value-parameters arity 0 in
+    let call-args = typed-values (value-llvms (w.context) types) args in
+    let params = typed-arguments call-args in
+    let demanded = request-demand (BorrowDemand (d.name) classes) w in
+    let head = line (line demanded (cat ["define ", worker-linkage demanded name, result, " ", symbol name, "(", join params, ")", llvm-hint demanded (d.name), worker-open demanded])) "entry:" in
+    case typed-call head result (symbol bname) call-args of
+      (called, res) ->
+        let dropped = drop-borrowed-params types args mask called in
+        line (insn-parts dropped ["  ret ", result, " ", res]) "}"
   worker :: List CoreDefinition -> List Nat -> Writer -> CoreDefinition -> Writer
   worker definitions classes w d = worker-named definitions classes None w d
   worker-named :: List CoreDefinition -> List Nat -> Option String -> Writer -> CoreDefinition -> Writer
@@ -12734,11 +12763,20 @@ module Cinch.RuntimeIr where
                   if trmc-ok && list-length parameters == width && tail-group-singleton group (hash-map-to-list ((writer-program scoped).tail-groups)) then
                     trmc-loop-worker definitions d classes prefix roots types (list-length parameters) True scoped
                   else global-tail-worker definitions d classes prefix roots scoped group width (list-length parameters)
-                None -> if trmc-ok then
-                    trmc-loop-worker definitions d classes prefix roots types (list-length parameters) False scoped
-                  else if not non-word && not uses-ev && offset == 0 && list-is-singleton (proof-stage-arities patterns offset) && self-tail-present name classes (list-length parameters) (d.clauses) then
-                    self-loop-worker definitions classes d prefix roots types (list-length parameters) scoped
-                  else proof-worker-stages-named definitions classes base-name d prefix roots offset types (proof-stage-arities patterns offset) 0 scoped
+                None ->
+                  let thin-borrow-mask =
+                        if is-trmc-override && offset == 0 && not non-word && not uses-ev && not (wide-code classes) && not (val-code classes) && name /= "main" && list-is-singleton (proof-stage-arities patterns offset) && not (worker-uses-arena name scoped) && def-isa-mask (writer-program scoped) definitions d == 0 && (case scoped.globals.source-trace of None -> True; Some _ -> False) then
+                          (case hash-map-lookup name (program-borrow-modes (writer-program scoped)) of
+                            Some mask | borrow-mask-any mask -> Some mask
+                            other -> None)
+                        else None in
+                  case thin-borrow-mask of
+                    Some mask -> thin-borrow-owned-wrapper d classes types mask scoped
+                    None -> if trmc-ok then
+                        trmc-loop-worker definitions d classes prefix roots types (list-length parameters) False scoped
+                      else if not non-word && not uses-ev && offset == 0 && list-is-singleton (proof-stage-arities patterns offset) && self-tail-present name classes (list-length parameters) (d.clauses) then
+                        self-loop-worker definitions classes d prefix roots types (list-length parameters) scoped
+                      else proof-worker-stages-named definitions classes base-name d prefix roots offset types (proof-stage-arities patterns offset) 0 scoped
             [] -> refuse scoped sp "runtime definition has no checked equations"
   -- | Check whether any clause contains a direct saturated self-tail call with the same class vector.
   self-tail-present :: String -> List Nat -> Nat -> List CoreClause -> Bool
@@ -16105,7 +16143,7 @@ module Cinch.RuntimeIr where
         "  %top = shl i64 %h, 29\n  %single = icmp eq i64 %top, 536870912\n  %l = lshr i64 %h, 40\n  %t = and i64 %l, 255\n  %notvp = icmp ne i64 %t, 254\n  %u = and i1 %single, %notvp\n  ret i1 %u\n}\n"
       else
         "  %top = shl i64 %h, 29\n  %single = icmp eq i64 %top, 536870912\n  ret i1 %single\n}\n",
-      "define internal void @cinch.typed.rc.dup(i64 %w) alwaysinline", function-open wasm32, "\nentry:\n",
+      "define internal void @cinch.typed.rc.dup(i64 %w) inlinehint", function-open wasm32, "\nentry:\n",
       "  %u = and i64 %w, -7\n  %lo = and i64 %w, 1\n  %null = icmp eq i64 %u, 0\n  %imm = icmp ne i64 %lo, 0\n  %skip = or i1 %null, %imm\n  br i1 %skip, label %done, label %block\nblock:\n",
       "  %p = inttoptr i64 %u to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
       "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %pos = icmp sgt i64 %top, 0\n  %plain = and i1 %pos, %nf\n",
@@ -16116,7 +16154,7 @@ module Cinch.RuntimeIr where
         "other:\n  %nz = icmp ne i64 %top, 0\n  %shared = and i1 %nz, %nf\n  br i1 %shared, label %mt, label %done\nmt:\n  call void @cinch_dup_mt(i64 %u)\n  br label %done\ndone:\n  ret void\n}\n"
       else
         "other:\n  br label %done\ndone:\n  ret void\n}\n",
-      "define internal void @cinch.typed.rc.drop(i64 %w) alwaysinline", function-open wasm32, "\nentry:\n",
+      "define internal void @cinch.typed.rc.drop(i64 %w) inlinehint", function-open wasm32, "\nentry:\n",
       "  %u = and i64 %w, -7\n  %lo = and i64 %w, 1\n  %null = icmp eq i64 %u, 0\n  %imm = icmp ne i64 %lo, 0\n  %skip = or i1 %null, %imm\n  br i1 %skip, label %done, label %block\nblock:\n",
       "  %p = inttoptr i64 %u to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
       "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %gt1 = icmp sgt i64 %top, 536870912\n  %plain = and i1 %gt1, %nf\n",
@@ -16140,7 +16178,7 @@ module Cinch.RuntimeIr where
       "  br i1 %plain, label %dec, label %other\ndec:\n  %h1 = sub i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
       "other:\n  switch i64 %top, label %done [\n    i64 536870912, label %slow\n    i64 9223372036317904896, label %frame\n  ]\n",
       "slow:\n  call void @cinch_drop_slow(i64 %u)\n  br label %done\nframe:\n  call void @cinch_frame_release(i64 %u)\n  br label %done\ndone:\n  ret void\n}\n",
-      "define internal void @cinch.typed.rc.drop.leaf(i64 %w) alwaysinline", function-open wasm32, "\nentry:\n",
+      "define internal void @cinch.typed.rc.drop.leaf(i64 %w) inlinehint", function-open wasm32, "\nentry:\n",
       "  %u = and i64 %w, -7\n  %lo = and i64 %w, 1\n  %null = icmp eq i64 %u, 0\n  %imm = icmp ne i64 %lo, 0\n  %skip = or i1 %null, %imm\n  br i1 %skip, label %done, label %block\nblock:\n",
       "  %p = inttoptr i64 %u to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
       "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %gt1 = icmp sgt i64 %top, 536870912\n  %plain = and i1 %gt1, %nf\n",
@@ -16159,7 +16197,7 @@ module Cinch.RuntimeIr where
       "  br i1 %plain, label %dec, label %other\ndec:\n  %h1 = sub i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
       "other:\n  switch i64 %top, label %done [\n    i64 536870912, label %slow\n    i64 9223372036317904896, label %frame\n  ]\n",
       "slow:\n  call void @cinch_free(i64 %u)\n  br label %done\nframe:\n  call void @cinch_frame_release(i64 %u)\n  br label %done\ndone:\n  ret void\n}\n",
-      "define internal void @cinch.typed.rc.dup.obj(i64 %w) alwaysinline", function-open wasm32, "\nentry:\n",
+      "define internal void @cinch.typed.rc.dup.obj(i64 %w) inlinehint", function-open wasm32, "\nentry:\n",
       "  %null = icmp eq i64 %w, 0\n  br i1 %null, label %done, label %block\nblock:\n",
       "  %p = inttoptr i64 %w to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
       "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %pos = icmp sgt i64 %top, 0\n  %plain = and i1 %pos, %nf\n",
@@ -16170,7 +16208,7 @@ module Cinch.RuntimeIr where
         "other:\n  %nz = icmp ne i64 %top, 0\n  %shared = and i1 %nz, %nf\n  br i1 %shared, label %mt, label %done\nmt:\n  call void @cinch_dup_mt(i64 %w)\n  br label %done\ndone:\n  ret void\n}\n"
       else
         "other:\n  br label %done\ndone:\n  ret void\n}\n",
-      "define internal void @cinch.typed.rc.drop.obj(i64 %w) alwaysinline", function-open wasm32, "\nentry:\n",
+      "define internal void @cinch.typed.rc.drop.obj(i64 %w) inlinehint", function-open wasm32, "\nentry:\n",
       "  %null = icmp eq i64 %w, 0\n  br i1 %null, label %done, label %block\nblock:\n",
       "  %p = inttoptr i64 %w to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
       "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %gt1 = icmp sgt i64 %top, 536870912\n  %plain = and i1 %gt1, %nf\n",
@@ -16194,7 +16232,7 @@ module Cinch.RuntimeIr where
       "  br i1 %plain, label %dec, label %other\ndec:\n  %h1 = sub i64 %h, 1\n  store i64 %h1, ptr %hp, align 8, !tbaa !10\n  br label %done\n",
       "other:\n  switch i64 %top, label %done [\n    i64 536870912, label %slow\n    i64 9223372036317904896, label %frame\n  ]\n",
       "slow:\n  call void @cinch_drop_slow(i64 %w)\n  br label %done\nframe:\n  call void @cinch_frame_release(i64 %w)\n  br label %done\ndone:\n  ret void\n}\n",
-      "define internal void @cinch.typed.rc.drop.leaf.obj(i64 %w) alwaysinline", function-open wasm32, "\nentry:\n",
+      "define internal void @cinch.typed.rc.drop.leaf.obj(i64 %w) inlinehint", function-open wasm32, "\nentry:\n",
       "  %null = icmp eq i64 %w, 0\n  br i1 %null, label %done, label %block\nblock:\n",
       "  %p = inttoptr i64 %w to ptr\n  %hp = getelementptr inbounds i8, ptr %p, i64 -8\n", hdr-load,
       "  %top = shl i64 %h, 29\n  %nf = icmp slt i64 %top, 9223372035781033984\n  %gt1 = icmp sgt i64 %top, 536870912\n  %plain = and i1 %gt1, %nf\n",

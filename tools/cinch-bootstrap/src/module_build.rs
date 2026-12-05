@@ -1334,6 +1334,9 @@ impl Builder {
             self.pool.submit(move || {
                 let result = (|| {
                     let mut flags = vec![format!("-O{}", config.opt), "-Wno-override-module".into()];
+                    if sys::host_system() == "Linux" {
+                        flags.extend(["-ffunction-sections".into(), "-fdata-sections".into()]);
+                    }
                     flags.extend(config.clang_flags.iter().cloned());
                     let entry = if cacheable && ObjectCache::admits(&flags) {
                         Some(cache.key(&shard, &flags)?)
@@ -1734,6 +1737,9 @@ impl Builder {
                 format!("-O{}", c.opt),
                 "-Wno-override-module".into(),
             ];
+            if sys::host_system() == "Linux" {
+                compile_main.extend(["-ffunction-sections".into(), "-fdata-sections".into()]);
+            }
             compile_main.extend(c.clang_flags.iter().cloned());
             compile_main.extend(["-c".into(), "main.ll".into(), "-o".into(), "main.o".into()]);
             let (cc_code, cc_log, cc_usage) = capture_measured(&compile_main, &directory, None)?;
@@ -1769,6 +1775,12 @@ impl Builder {
                     format!("-O{}", c.opt),
                     "-Wno-override-module".into(),
                 ];
+                let tgt = c.target_triple.as_deref().unwrap_or(&c.base.target);
+                if tgt.contains("-apple-") || tgt.contains("-darwin") {
+                    argv.push("-Wl,-dead_strip".into());
+                } else if tgt.contains("-linux-") {
+                    argv.push("-Wl,--gc-sections".into());
+                }
                 argv.extend(c.clang_flags.iter().cloned());
                 for obj in &link_objs {
                     argv.push(path_str(obj));
@@ -1779,7 +1791,6 @@ impl Builder {
                     "-o".into(),
                     path_str(output),
                 ]);
-                let tgt = c.target_triple.as_deref().unwrap_or(&c.base.target);
                 if tgt.contains("-linux-") {
                     argv.extend(["-ldl".into(), "-lpthread".into(), "-lm".into()]);
                 } else if tgt.contains("-freebsd")
