@@ -2694,7 +2694,7 @@ module Cinch.PartialEval where
         let c = pe-term tables env (fuel - 1) cond in
         (case c of
           CLet lsp lty lid lname lsc lrhs lbody | not (pe-has-usage-arrow lty) && not (term-uses-id lid yes) && not (term-uses-id lid no) ->
-            pe-term tables env (fuel - 1) (CLet lsp lty lid lname lsc lrhs (CIf sp ty lbody yes no))
+            pe-term tables env (fuel - 1) (CLet lsp ty lid lname lsc lrhs (CIf sp ty lbody yes no))
           other ->
             if pe-is-true c then pe-term tables env (fuel - 1) yes
             else if pe-is-false c then pe-term tables env (fuel - 1) no
@@ -2715,7 +2715,7 @@ module Cinch.PartialEval where
         let s = pe-term tables env (fuel - 1) scrut in
         (case s of
           CLet lsp lty lid lname lsc lrhs lbody | not (pe-has-usage-arrow lty) && not (term-uses-id lid alts) ->
-            pe-term tables env (fuel - 1) (CLet lsp lty lid lname lsc lrhs (CCase sp ty lbody alts))
+            pe-term tables env (fuel - 1) (CLet lsp ty lid lname lsc lrhs (CCase sp ty lbody alts))
           other ->
             let resolved = pe-env-resolve 8 (env.vals) s in
             (case pe-match-alts tables resolved alts of

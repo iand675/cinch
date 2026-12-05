@@ -3249,15 +3249,22 @@ module Cinch.Core where
     Some key -> Some (ACall global-data-string-length (AArgument key AArgumentsEnd))
     None -> None
 
+  core-carrier-matches :: ProofScope -> UType -> UType -> Bool
+  core-carrier-matches gamma carrier declared =
+    contract-equal carrier declared
+    || (case gamma.values of
+      [] -> False
+      other -> contract-equal carrier (normalize-core-type gamma declared))
+
   byte-observation-reading :: ProofScope -> UType -> Option Arithmetic
   byte-observation-reading gamma value = if not (typed-index-admissible (UIndexByteLength value)) then None else case value of
     UIndex carrier (IRigid id name level) -> case proof-local id gamma of
-      Some declared -> if not (contract-equal carrier declared) then None else case scope-value id gamma of
+      Some declared -> if not (core-carrier-matches gamma carrier declared) then None else case scope-value id gamma of
         Some value -> byte-observation-reading (scope-without-value id gamma) value
         None -> Some (byte-length-variable id)
       None -> None
     UIndexForget (UIndex carrier (IRigid id name level)) -> case proof-local id gamma of
-      Some declared -> if not (contract-equal carrier declared) then None else case scope-value id gamma of
+      Some declared -> if not (core-carrier-matches gamma carrier declared) then None else case scope-value id gamma of
         Some value -> byte-observation-reading (scope-without-value id gamma) (UIndexForget value)
         None -> Some (byte-length-variable id)
       None -> None
@@ -3276,12 +3283,12 @@ module Cinch.Core where
           Some n -> Some (APlus (AInteger 1) n)
           None -> None)
         UIndex actual (IRigid id name level) -> (case proof-local id gamma of
-          Some declared | contract-equal declared actual -> (case scope-value id gamma of
+          Some declared | core-carrier-matches gamma actual declared -> (case scope-value id gamma of
             Some value -> length-reading (scope-without-value id gamma) value
             None -> Some (AVariable ("#list-length:" <> nat-to-string id)))
           other -> None)
         UIndexForget (UIndex actual (IRigid id name level)) -> (case proof-local id gamma of
-          Some declared | contract-equal declared actual -> Some (AVariable ("#list-length:" <> nat-to-string id))
+          Some declared | core-carrier-matches gamma actual declared -> Some (AVariable ("#list-length:" <> nat-to-string id))
           other -> None)
         other -> None
     None -> None
@@ -4734,11 +4741,11 @@ module Cinch.Core where
     UIndexBorrowRead input -> borrow-observation-reading gamma input
     UIndex carrier index -> index-arithmetic gamma carrier index
     UIndexForget (UIndex carrier (IRigid id name level)) -> case proof-local id gamma of
-      Some declared -> if contract-equal carrier declared && (case refinement-view carrier of URefine key display base predicate -> integer-index-carrier base; other -> False) then Some (proof-variable id) else None
+      Some declared -> if core-carrier-matches gamma carrier declared && (case refinement-view carrier of URefine key display base predicate -> integer-index-carrier base; other -> False) then Some (proof-variable id) else None
       None -> None
     UIndexPromote (UIndex carrier (IInteger n)) -> if integer-literal-valid carrier n then Some (AInteger n) else None
     UIndexPromote (UIndex carrier (IRigid id name level)) -> case proof-local id gamma of
-      Some declared -> if contract-equal carrier declared then Some (proof-variable id) else None
+      Some declared -> if core-carrier-matches gamma carrier declared then Some (proof-variable id) else None
       None -> None
     UIndexPromote input -> typed-index-arithmetic gamma input
     UIndexMath op left right -> case typed-index-arithmetic gamma left of
@@ -4818,10 +4825,10 @@ module Cinch.Core where
   float-compare-operand gamma value = case value of
     UIndexPromote inner -> float-compare-operand gamma inner
     UIndexForget (UIndex refined (IRigid id name level)) -> case proof-local id gamma of
-      Some declared | contract-equal refined declared -> Some (AVariable ("#nominal-value:" <> nat-to-string id))
+      Some declared | core-carrier-matches gamma refined declared -> Some (AVariable ("#nominal-value:" <> nat-to-string id))
       other -> None
     UIndex carrier (IRigid id name level) | float-carrier carrier -> case proof-local id gamma of
-      Some declared | contract-equal carrier declared -> (case scope-value id gamma of
+      Some declared | core-carrier-matches gamma carrier declared -> (case scope-value id gamma of
         Some alias -> float-compare-operand (scope-without-value id gamma) alias
         None -> Some (AVariable ("#nominal-value:" <> nat-to-string id)))
       other -> None
@@ -4831,7 +4838,7 @@ module Cinch.Core where
   structural-local-predicate :: ProofScope -> UType -> UType -> String -> (ProofScope -> UType -> Option Proposition) -> Option Proposition
   structural-local-predicate gamma carrier value op recurse = case value of
     UIndexForget (UIndex refined (IRigid id name level)) -> (case proof-local id gamma of
-      Some declared | contract-equal refined declared ->
+      Some declared | core-carrier-matches gamma refined declared ->
         Some (PCompare Equal (ACall op (AArgument (AVariable ("#nominal-value:" <> nat-to-string id)) AArgumentsEnd)) (AInteger 1))
       other -> None)
     UIndex declared (IInteger n) | float-carrier carrier && contract-equal declared carrier && index-runtime-admissible carrier (IInteger n) ->
@@ -8056,7 +8063,7 @@ module Cinch.Core where
       else if string-length name > 0 then Some (AVariable (string-concat "#ctor:" name))
       else None
     UIndex carrier (IRigid id name level) -> case proof-local id gamma of
-      Some declared -> if not (contract-equal carrier declared) then None else
+      Some declared -> if not (core-carrier-matches gamma carrier declared) then None else
         (case scope-value id gamma of
           Some alias -> grind-any-index (scope-without-value id gamma) alias
           None -> Some (AVariable (string-concat "#nominal-value:" (nat-to-string id))))
@@ -12726,9 +12733,24 @@ module Cinch.Core where
     case rebuilt of
       UIndex carrier (IRigid id name level) -> case scope-value id gamma of
         Some value -> case proof-local id gamma of
-          Some declared -> if contract-equal carrier declared then normalize-core-type-with (fuel - 1) (scope-without-value id gamma) facts value else rebuilt
+          Some declared -> if contract-equal carrier declared || (case gamma.values of [] -> False; other -> contract-equal carrier (normalize-core-type-with (fuel - 1) gamma facts declared)) then normalize-core-type-with (fuel - 1) (scope-without-value id gamma) facts value else rebuilt
           None -> rebuilt
         None -> rebuilt
+      UIndex carrier (IAdd a b) | same-number-sort carrier carrier -> (case gamma.values of
+        [] -> rebuilt
+        other ->
+          let candidate = make-index-math "+" (normalize-core-type-with (fuel - 1) gamma facts (UIndex carrier a)) (normalize-core-type-with (fuel - 1) gamma facts (UIndex carrier b)) in
+          if valid-type candidate then candidate else rebuilt)
+      UIndex carrier (ISubtract a b) | same-number-sort carrier carrier -> (case gamma.values of
+        [] -> rebuilt
+        other ->
+          let candidate = make-index-math "-" (normalize-core-type-with (fuel - 1) gamma facts (UIndex carrier a)) (normalize-core-type-with (fuel - 1) gamma facts (UIndex carrier b)) in
+          if valid-type candidate then candidate else rebuilt)
+      UIndex carrier (IMultiply a b) | same-number-sort carrier carrier -> (case gamma.values of
+        [] -> rebuilt
+        other ->
+          let candidate = make-index-math "*" (normalize-core-type-with (fuel - 1) gamma facts (UIndex carrier a)) (normalize-core-type-with (fuel - 1) gamma facts (UIndex carrier b)) in
+          if valid-type candidate then candidate else rebuilt)
       UIndexStructural function actuals arguments -> if core-structural-guards gamma facts function actuals arguments then normalize-structural-call fuel function actuals arguments else UError
       UIndexPromote input -> normalize (empty-store "authorized mathematical promotion") rebuilt
       UIndexCall function arguments -> normalize (empty-store "authorized actual body") rebuilt
@@ -15209,9 +15231,12 @@ module Cinch.Core where
       let best = case candidate of Some reading -> if lt-i64 (string-compare (core-bytes-read-key reading) (core-bytes-read-key original)) 0 then reading else original; None -> original in
       core-bytes-canonical-read gamma facts ops source index best rest
   core-index-has-byte-input :: UType -> Bool
-  core-index-has-byte-input value = case typed-index-carrier value of
-    Some carrier -> byte-buffer-type carrier || core-indices-have-byte-input (proof-lemma-subterms value)
-    None -> core-indices-have-byte-input (proof-lemma-subterms value)
+  core-index-has-byte-input value = case value of
+    UIndexByteLength input -> core-index-byte-observer input
+    UIndexStringLength input -> core-index-byte-observer input
+    other -> case typed-index-carrier value of
+      Some carrier -> byte-buffer-type carrier || core-indices-have-byte-input (proof-lemma-subterms value)
+      None -> core-indices-have-byte-input (proof-lemma-subterms value)
   core-indices-have-byte-input :: List UType -> Bool
   core-indices-have-byte-input values = case values of [] -> False; first : rest -> core-index-has-byte-input first || core-indices-have-byte-input rest
   core-index-byte-observer :: UType -> Bool
