@@ -2260,6 +2260,7 @@ module Cinch.RuntimeIr where
     let dname = display-global-name name in
     if dname == "Effect.Throw.catch" || dname == "Effect.Throw.try-throw"
       || dname == "Effect.Arena.with-arena"
+      || dname == "Data.Mutable.run-mut"
       || dname == "Effect.Allocator.with-global-allocator"
       || dname == "Effect.Allocator.with-bump-allocator"
       || dname == "Effect.Allocator.alloc-used-bytes"
@@ -3828,6 +3829,16 @@ module Cinch.RuntimeIr where
                     (w8, exh-clo) -> case call w8 "@cinch_arena_escape_run" [budget-w, body-clo, ok-clo, err-clo, exh-clo] of
                       (w9, res-w) -> (count-line False exh-clo (count-line False err-clo (count-line False ok-clo (count-line False body-clo w9))), res-w)
 
+  ev-external-run-mut :: List CoreDefinition -> List Local -> Writer -> Span -> CoreTerm -> (Writer, String)
+  ev-external-run-mut definitions locals w sp body-arg =
+    case expression definitions locals w body-arg of
+      (w1, bundle-w) ->
+        let (w2, bptr) = fresh w1 "%rmp" in
+        case load-word (insn5 w2 "  " bptr " = inttoptr i64 " bundle-w " to ptr") bptr "0" of
+          (w3, body-fn) ->
+            case call w3 "@cinch_run_mut" [body-fn] of
+              (w4, res-w) -> (count-line False bundle-w w4, res-w)
+
   arena-helper-worker :: String -> Writer -> Writer
   arena-helper-worker key w =
     let fn-sym = symbol (arena-helper-symbol key) in
@@ -4719,9 +4730,10 @@ module Cinch.RuntimeIr where
     else if operation == 11 then [1, 1, element]
     else if operation == 20 then [0]
     else if operation == 22 || operation == 24 || operation == 27 then [1, 0]
-    else if operation == 23 then [1, 0, 0]
-    else if operation == 25 then [1, 0, 1, 0, 0]
+    else if operation == 23 then [1, 0, element]
+    else if operation == 25 || operation == 29 then [1, 0, 1, 0, 0]
     else if operation == 26 then [1, 0, 0]
+    else if operation == 28 then [1, 0, 0, 0]
     else if operation >= 30 && operation <= 33 then [2, 1]
     else if operation == 34 || operation == 35 || operation == 38 then [1, 1, 0]
     else if operation == 36 || operation == 37 || operation == 42 then [1, 0]
@@ -4760,12 +4772,25 @@ module Cinch.RuntimeIr where
     else if operation == 96 || operation == 97 then [2, 0]
     else if operation == 99 then [1, 0]
     else if operation == 100 then [1, 2, 2]
-    else if operation == 101 then [2, 1, 1, 0] else [1]
+    else if operation == 101 then [2, 1, 1, 0]
+    else if operation == 103 then [1]
+    else if operation == 104 then [1, 2]
+    else if operation == 105 then [1, 2, element]
+    else if operation == 106 then [1] else [1]
+  array-drop-classes :: Nat -> List Nat -> List Nat
+  array-drop-classes operation classes = let element = array-head-class classes in
+    if operation == 4 || operation == 105 then [0, 2, element]
+    else if operation == 23 then [1, 0, 0]
+    else if operation == 28 then [0, 0, 0, 0]
+    else if operation == 103 then [0]
+    else array-argument-classes operation classes
   array-symbol :: String -> List Nat -> String
   array-symbol name classes = specialized-name name classes
   array-call :: List CoreDefinition -> List Local -> Writer -> Span -> String -> List UType -> List String -> List CoreTerm -> (Writer, String)
   array-call definitions locals w sp name actuals givens args = case array-plan name of
-    Some (operation, format, scheme) -> case class-vector (w.context) actuals of
+    Some (operation, format, scheme) ->
+      let class-actuals = if operation == 106 then (case actuals of _ : tail -> tail; [] -> []) else actuals in
+      case class-vector (w.context) class-actuals of
       -- An array element is one scanned word.
       Some classes -> if wide-code classes then
         unsupported w sp (if operation == 13 then "`columnarZip` requires a wide tuple layout bridge for an I128/U128 tuple field" else wide-refusal)
@@ -4828,7 +4853,7 @@ module Cinch.RuntimeIr where
           else case call indexed "@cinch_columnar_rows" ["%arg0"] of (ready, count) -> compare-word ready "uge" index count) of
           (checked, invalid) -> array-option checked sp element invalid (if operation == 3 then "@cinch_array_get" else "@cinch_columnar_get") ["%arg0", index])
     else if operation == 4 then (case call w "@cinch_nat_to_len" ["%arg1"] of
-      (ready, index) -> array-null-option ready sp "@cinch_array_set" "" ["%arg0", index, "%arg2"])
+      (ready, index) -> array-null-option ready sp "@cinch_array_set_cow" "" ["%arg0", index, "%arg2"])
     else if operation == 5 then (case call w "@cinch_nat_to_len" ["%arg1"] of
       (indexed, index) -> case call indexed "@cinch_nat_to_len" ["%arg2"] of
         (ready, count) -> array-null-option ready sp "@cinch_array_slice" "" ["%arg0", index, count])
@@ -4846,6 +4871,15 @@ module Cinch.RuntimeIr where
         (described, word) -> array-null-option described sp "@cinch_columnar_zip" "" ["%arg0", "%arg1", word])
     else if operation == 17 || operation == 18 then array-null-option w sp "@cinch_columnar_child" "" ["%arg0", if operation == 18 then "1" else "0"]
     else if operation == 19 then array-null-option w sp "@cinch_columnar_array" "" ["%arg0"]
+    else if operation == 103 then call w "@cinch_array_ensure_unique" ["%arg0"]
+    else if operation == 104 then
+      (case call w "@cinch_nat_to_len" ["%arg1"] of
+        (indexed, index) -> case call indexed "@cinch_array_has" ["%arg0", index] of
+          (ready, valid) -> case compare-word ready "eq" valid "0" of
+            (checked, invalid) -> array-option checked sp element invalid "@cinch_array_take_slot" ["%arg0", index])
+    else if operation == 105 then (case call w "@cinch_nat_to_len" ["%arg1"] of
+      (ready, index) -> array-null-option ready sp "@cinch_array_put_slot" "" ["%arg0", index, "%arg2"])
+    else if operation == 106 then call w "@cinch_run_mut" ["%arg0"]
     else if operation >= 30 then array-compute-lower w sp operation storage
     else if operation >= 20 then slot-lower w operation element
     else unsupported w sp "unknown checked array operation"
@@ -5058,6 +5092,8 @@ module Cinch.RuntimeIr where
     else if operation == 25 then call w "@cinch_slots_move" ["%arg0", "%arg1", "%arg2", "%arg3", "%arg4"]
     else if operation == 26 then call w "@cinch_slots_clear" ["%arg0", "%arg1", "%arg2"]
     else if operation == 27 then slot-prefetch w
+    else if operation == 28 then slot-ensure-unique w
+    else if operation == 29 then call w "@cinch_slots_copy" ["%arg0", "%arg1", "%arg2", "%arg3", "%arg4"]
     else case slot-address w of
       (ready, address) ->
         if operation == 22 then (case slot-load ready address element of
@@ -5102,14 +5138,33 @@ module Cinch.RuntimeIr where
       let checked = insn6 (insn4 six "  " ok " = icmp ult i64 %arg1, " count) "  br i1 " ok ", label %" go ", label %" done in
       let issued = insn3 (insn6 (insn3 (insn3 (line-label checked go) "  " base " = inttoptr i64 %arg0 to ptr") "  " at " = add i64 %arg1, 2") "  " address " = getelementptr inbounds i64, ptr " base ", i64 " at) "  call void @llvm.prefetch.p0(ptr " address ", i32 0, i32 3, i32 1)" in
       (line-label (insn2 issued "  br label %" done) done, "0")
+  slot-ensure-unique :: Writer -> (Writer, String)
+  slot-ensure-unique w =
+    let (w1, base) = fresh w "%v" in let (w2, hdrp) = fresh w1 "%v" in let (w3, hdr) = fresh w2 "%v" in
+    let (w4, rc) = fresh w3 "%v" in let (w5, uniq) = fresh w4 "%v" in let (w6, zoff) = fresh w5 "%v" in
+    let (w7, ok1) = fresh w6 "%v" in let (w8, lenp) = fresh w7 "%v" in let (w9, cap) = fresh w8 "%v" in
+    let (w10, fit) = fresh w9 "%v" in let (w11, slot) = fresh w10 "%ptr" in let (w12, res) = fresh w11 "%v" in
+    let (w13, lcap) = fresh w12 "uniqcap" in let (w14, lfast) = fresh w13 "uniqfast" in
+    let (w15, lslow) = fresh w14 "uniqslow" in let (w16, ldone) = fresh w15 "uniqdone" in
+    let step1 = insn3 (insn3 w16 "  " slot " = alloca i64") "  " base " = inttoptr i64 %arg0 to ptr" in
+    let step2 = insn5 (insn5 step1 "  " hdrp " = getelementptr inbounds i64, ptr " base ", i64 -1") "  " hdr " = load atomic i64, ptr " hdrp " monotonic, align 8" in
+    let step3 = insn5 (insn5 step2 "  " rc " = and i64 " hdr ", 34359738367") "  " uniq " = icmp eq i64 " rc ", 1" in
+    let step4 = insn6 (insn6 (insn3 step3 "  " zoff " = icmp eq i64 %arg1, 0") "  " ok1 " = and i1 " uniq ", " zoff) "  br i1 " ok1 ", label %" lcap ", label %" lslow in
+    let capchk = insn6 (insn5 (insn5 (insn5 (line-label step4 lcap) "  " lenp " = getelementptr inbounds i64, ptr " base ", i64 1") "  " cap " = load i64, ptr " lenp ", align 8") "  " fit " = icmp uge i64 " cap ", %arg3") "  br i1 " fit ", label %" lfast ", label %" lslow in
+    let fastblk = insn2 (insn2 (line-label capchk lfast) "  store i64 %arg0, ptr " slot) "  br label %" ldone in
+    case call (line-label fastblk lslow) "@cinch_slots_ensure_unique" ["%arg0", "%arg1", "%arg2", "%arg3"] of
+      (slowed, out) ->
+        let joined = line-label (insn2 (insn4 slowed "  store i64 " out ", ptr " slot) "  br label %" ldone) ldone in
+        (insn4 joined "  " res " = load i64, ptr " slot, res)
   array-worker :: String -> List Nat -> Writer -> Writer
   array-worker name classes w = case array-plan name of
     None -> refuse w (Span 0 0 1 1) "array worker unavailable in selected ABI"
     Some (operation, format, scheme) ->
       let parameters = array-argument-classes operation classes in
+      let drop-params = array-drop-classes operation classes in
       let started = line (line w (cat ["define ", worker-linkage w (array-symbol name classes), "i64 ", symbol (array-symbol name classes), "(", join (argument-words (value-parameters (list-length parameters) 0)), ")", worker-open w])) "entry:" in
       case array-lower started operation format classes of
-        (made, result) -> let done = array-drop-arguments parameters 0 made in line (insn2 done "  ret i64 " result) "}"
+        (made, result) -> let done = array-drop-arguments drop-params 0 made in line (insn2 done "  ret i64 " result) "}"
 
   -- | Keep actual payload classes in partial closures; consumption is a separate worker rule.
   mvar-argument-classes :: Nat -> Nat -> List Nat
@@ -5618,6 +5673,7 @@ module Cinch.RuntimeIr where
       else if name == "cinch.runtime.bytesCopy" then (case platform-worker-ex started "cinch_bytes_copy" [1, 1, 2, 2, 2] 0 False of
         (copied, result) -> (platform-drops copied [0, 0, 2, 2, 2] 0, result))
       else if name == "cinch.runtime.natToI64" then call started "@cinch_nat_to_i64" ["%arg0"]
+      else if name == "cinch.runtime.bytesEnsureUnique" then call (count-line True "%arg0" started) "@cinch_bytes_ensure_unique" ["%arg0"]
       else case platform-intrinsic name of
         Some (scheme, external, arguments, result) -> platform-worker-ex started external arguments result False
         None -> if name == "cinch.runtime.natMul" then inline-nat-mul started "%arg0" False "%arg1" False
@@ -5672,6 +5728,7 @@ module Cinch.RuntimeIr where
          let decoded = insn3 one "  " value " = call double @cinch_text_f64_from_decimal(i64 %arg0)" in
          let (two, result) = fresh (count-line False "%arg0" decoded) "%v" in
          (insn5 two "  " result " = bitcast double " value " to i64", result))
+      else if name == "cinch.runtime.bytesEnsureUnique" then call started "@cinch_bytes_ensure_unique" ["%arg0"]
       else case platform-intrinsic name of
         Some (scheme, external, arguments, result) -> platform-worker started external arguments result
         None -> if name == "cinch.runtime.natMul" then inline-nat-mul started "%arg0" True "%arg1" True
@@ -5820,6 +5877,8 @@ module Cinch.RuntimeIr where
               (case args of [single] -> ev-external-try-throw definitions locals w sp actuals single; other -> external-call definitions locals w sp name actuals givens args)
             else if dname == "Effect.Arena.arena-abort" && (case (givens, args) of ([], [tok, err]) -> True; other -> False) then
               (case args of [tok, err] -> ev-external-arena-abort definitions locals w sp tok err; other -> external-call definitions locals w sp name actuals givens args)
+            else if dname == "Data.Mutable.run-mut" && (case (givens, args) of ([], [body]) -> True; other -> False) then
+              (case args of [body] -> ev-external-run-mut definitions locals w sp body; other -> external-call definitions locals w sp name actuals givens args)
             else if dname == "Effect.Arena.with-arena" && (case (givens, args) of ([], [body]) -> True; other -> False) then
               (case (actuals, args) of
                 (err-ty : ok-ty : _, [body]) -> case (word-class (w.context) err-ty, word-class (w.context) ok-ty) of
@@ -15346,13 +15405,13 @@ module Cinch.RuntimeIr where
     if not reclaim then "" else if debug then debug-count-helpers wasm else count-helpers-mt-vp wasm concurrent has-vp,
     if has-vp then view-force-helper wasm reclaim debug else "",
     "declare i64 @cinch_int_from_nat(i64) nounwind\ndeclare i64 @cinch_bytes_copy(i64, i64, i64, i64, i64) nounwind\ndeclare i64 @cinch_bytes_data(i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_sym_intern(i64, i64) nounwind\ndeclare noundef range(i64 -1, 2) i64 @cinch_bytes_compare(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_utf8_validate(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_utf8_count_chars(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_io_write(i64)\ndeclare i64 @cinch_io_sleep(i64)\ndeclare i64 @cinch_task_poll_cancel()\ndeclare i64 @cinch_scope_open()\ndeclare i64 @cinch_scope_close(i64)\ndeclare i64 @cinch_task_spawn(i64, i64)\ndeclare i64 @cinch_task_join_all_or_cancel(i64, i64, i64, i64)\n",
-    "declare i64 @cinch_array_from_list(i64, i64)\ndeclare i64 @cinch_array_replicate(i64, i64, i64)\ndeclare noundef range(i64 0, 9223372036854775807) i64 @cinch_array_len(i64) nounwind\ndeclare i64 @cinch_array_has(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_array_get(i64, i64)\ndeclare i64 @cinch_array_set(i64, i64, i64)\ndeclare i64 @cinch_array_slice(i64, i64, i64)\ndeclare i64 @cinch_array_append(i64, i64)\ndeclare i64 @cinch_array_tabulate_packed(i64, i64, i64)\ndeclare i64 @cinch_array_map_packed(i64, i64, i64)\ndeclare i64 @cinch_array_zip_with_packed(i64, i64, i64, i64)\ndeclare i64 @cinch_array_foldl_packed(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_f32(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_f64(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_i32(i64, i64, i64)\ndeclare i64 @cinch_array_map_unary_f32(i64, i64, i64)\ndeclare i64 @cinch_array_reduce_f32(i64, i64)\ndeclare i64 @cinch_array_reduce_f64(i64, i64)\ndeclare i64 @cinch_array_reduce_i32(i64, i64)\ndeclare i64 @cinch_array_reduce_u32(i64, i64)\ndeclare i64 @cinch_array_reduce_i64(i64, i64)\ndeclare i64 @cinch_array_dot_f32(i64, i64, i64)\ndeclare i64 @cinch_array_dot_f64(i64, i64, i64)\ndeclare i64 @cinch_array_dot_i32(i64, i64)\ndeclare i64 @cinch_array_strided_dot_f32(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_fused_map_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_row_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_row_reduce_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_scan_i32(i64, i64, i64)\ndeclare i64 @cinch_array_scan_u32(i64, i64, i64)\ndeclare i64 @cinch_array_filter_i32_gt(i64, i64)\ndeclare i64 @cinch_array_filter_packed(i64, i64)\ndeclare i64 @cinch_array_gather_f32(i64, i64, i64)\ndeclare i64 @cinch_array_gather_i32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_unique_u32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_combine_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_histogram_u8(i64, i64)\ndeclare i64 @cinch_array_histogram_u32(i64, i64)\ndeclare i64 @cinch_array_histogram_batch_u8(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_u8(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_f32(i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_segmented_reduce_f32(i64, i64, i64)\ndeclare i64 @cinch_array_spmv_csr_f32(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_pack_strided_1d(i64, i64, i64, i64)\ndeclare i64 @cinch_array_pack_strided_2d(i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_set_exec_mode(i64)\ndeclare i64 @cinch_array_last_report_bytes()\ndeclare i64 @cinch_array_fill_f32(i64, i64)\ndeclare i64 @cinch_array_fill_f64(i64, i64)\ndeclare i64 @cinch_array_scale_f64(i64, i64)\ndeclare i64 @cinch_array_row_broadcast_f32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_add_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_adjoint_f32(i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_open(i64)\ndeclare i64 @cinch_device_close(i64)\ndeclare i64 @cinch_device_reset_telemetry(i64)\ndeclare i64 @cinch_device_upload_array(i64, i64)\ndeclare i64 @cinch_device_download_array(i64, i64, i64)\ndeclare i64 @cinch_device_buffer_free(i64)\ndeclare i64 @cinch_device_buffer_bytes(i64)\ndeclare i64 @cinch_device_dot_f32_bits(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_scan_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_device_filter_i32_gt_handle(i64, i64, i64, i64)\ndeclare i64 @cinch_device_row_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_device_stencil_histogram_u8_arr(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_stencil2d_f32_arr(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_spmv_csr_f32(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_report_bytes(i64)\ndeclare i64 @cinch_tensor_reshape(i64, i64)\ndeclare i64 @cinch_tensor_shape(i64)\ndeclare i64 @cinch_tensor_data(i64)\ndeclare i64 @cinch_tensor_index(i64, i64)\ndeclare i64 @cinch_tensor_get(i64, i64)\ndeclare i64 @cinch_tensor_set(i64, i64, i64)\ndeclare i64 @cinch_columnar_column(i64)\ndeclare i64 @cinch_columnar_zip(i64, i64, i64)\ndeclare i64 @cinch_columnar_rows(i64)\ndeclare i64 @cinch_columnar_columns(i64)\ndeclare i64 @cinch_columnar_get(i64, i64)\ndeclare i64 @cinch_columnar_child(i64, i64)\ndeclare i64 @cinch_columnar_array(i64)\n",
+    "declare i64 @cinch_array_from_list(i64, i64)\ndeclare i64 @cinch_array_replicate(i64, i64, i64)\ndeclare noundef range(i64 0, 9223372036854775807) i64 @cinch_array_len(i64) nounwind\ndeclare i64 @cinch_array_has(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_array_get(i64, i64)\ndeclare i64 @cinch_array_set(i64, i64, i64)\ndeclare i64 @cinch_array_set_inplace(i64, i64, i64)\ndeclare i64 @cinch_array_set_cow(i64, i64, i64)\ndeclare i64 @cinch_array_ensure_unique(i64)\ndeclare i64 @cinch_array_take_slot(i64, i64)\ndeclare i64 @cinch_array_put_slot(i64, i64, i64)\ndeclare i64 @cinch_array_slice(i64, i64, i64)\ndeclare i64 @cinch_array_append(i64, i64)\ndeclare i64 @cinch_array_tabulate_packed(i64, i64, i64)\ndeclare i64 @cinch_array_map_packed(i64, i64, i64)\ndeclare i64 @cinch_array_zip_with_packed(i64, i64, i64, i64)\ndeclare i64 @cinch_array_foldl_packed(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_f32(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_f64(i64, i64, i64)\ndeclare i64 @cinch_array_zip_binop_i32(i64, i64, i64)\ndeclare i64 @cinch_array_map_unary_f32(i64, i64, i64)\ndeclare i64 @cinch_array_reduce_f32(i64, i64)\ndeclare i64 @cinch_array_reduce_f64(i64, i64)\ndeclare i64 @cinch_array_reduce_i32(i64, i64)\ndeclare i64 @cinch_array_reduce_u32(i64, i64)\ndeclare i64 @cinch_array_reduce_i64(i64, i64)\ndeclare i64 @cinch_array_dot_f32(i64, i64, i64)\ndeclare i64 @cinch_array_dot_f64(i64, i64, i64)\ndeclare i64 @cinch_array_dot_i32(i64, i64)\ndeclare i64 @cinch_array_strided_dot_f32(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_fused_map_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_row_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_row_reduce_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_scan_i32(i64, i64, i64)\ndeclare i64 @cinch_array_scan_u32(i64, i64, i64)\ndeclare i64 @cinch_array_filter_i32_gt(i64, i64)\ndeclare i64 @cinch_array_filter_packed(i64, i64)\ndeclare i64 @cinch_array_gather_f32(i64, i64, i64)\ndeclare i64 @cinch_array_gather_i32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_unique_u32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_combine_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_histogram_u8(i64, i64)\ndeclare i64 @cinch_array_histogram_u32(i64, i64)\ndeclare i64 @cinch_array_histogram_batch_u8(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_u8(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_f32(i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_segmented_reduce_f32(i64, i64, i64)\ndeclare i64 @cinch_array_spmv_csr_f32(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_pack_strided_1d(i64, i64, i64, i64)\ndeclare i64 @cinch_array_pack_strided_2d(i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_array_set_exec_mode(i64)\ndeclare i64 @cinch_array_last_report_bytes()\ndeclare i64 @cinch_array_fill_f32(i64, i64)\ndeclare i64 @cinch_array_fill_f64(i64, i64)\ndeclare i64 @cinch_array_scale_f64(i64, i64)\ndeclare i64 @cinch_array_row_broadcast_f32(i64, i64, i64)\ndeclare i64 @cinch_array_scatter_add_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_array_stencil2d_adjoint_f32(i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_open(i64)\ndeclare i64 @cinch_device_close(i64)\ndeclare i64 @cinch_device_reset_telemetry(i64)\ndeclare i64 @cinch_device_upload_array(i64, i64)\ndeclare i64 @cinch_device_download_array(i64, i64, i64)\ndeclare i64 @cinch_device_buffer_free(i64)\ndeclare i64 @cinch_device_buffer_bytes(i64)\ndeclare i64 @cinch_device_dot_f32_bits(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_scan_i32(i64, i64, i64, i64)\ndeclare i64 @cinch_device_filter_i32_gt_handle(i64, i64, i64, i64)\ndeclare i64 @cinch_device_row_reduce_f32(i64, i64, i64, i64)\ndeclare i64 @cinch_device_stencil_histogram_u8_arr(i64, i64, i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_stencil2d_f32_arr(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_spmv_csr_f32(i64, i64, i64, i64, i64, i64, i64, i64)\ndeclare i64 @cinch_device_report_bytes(i64)\ndeclare i64 @cinch_tensor_reshape(i64, i64)\ndeclare i64 @cinch_tensor_shape(i64)\ndeclare i64 @cinch_tensor_data(i64)\ndeclare i64 @cinch_tensor_index(i64, i64)\ndeclare i64 @cinch_tensor_get(i64, i64)\ndeclare i64 @cinch_tensor_set(i64, i64, i64)\ndeclare i64 @cinch_columnar_column(i64)\ndeclare i64 @cinch_columnar_zip(i64, i64, i64)\ndeclare i64 @cinch_columnar_rows(i64)\ndeclare i64 @cinch_columnar_columns(i64)\ndeclare i64 @cinch_columnar_get(i64, i64)\ndeclare i64 @cinch_columnar_child(i64, i64)\ndeclare i64 @cinch_columnar_array(i64)\n",
     "declare i64 @cinch_text_f64_to_decimal(double)\ndeclare double @cinch_text_f64_from_decimal(i64)\ndeclare i64 @cinch_text_nat_to_decimal(i64)\ndeclare i64 @cinch_text_int_to_decimal(i64)\n",
     "declare i64 @cinch_stm_state(i64)\ndeclare i64 @cinch_stm_publish(i64, i64)\ndeclare i64 @cinch_stm_wait_begin(i64)\ndeclare i64 @cinch_stm_wait_park(i64)\ndeclare i64 @cinch_stm_wait_cancel(i64)\ndeclare i64 @cinch_stm_wake(i64)\ndeclare i64 @cinch_stm_yield(i64)\n",
     "declare i64 @cinch_mvar_new(i64, i64, i64)\ndeclare i64 @cinch_mvar_access(i64, i64, i64, i64, ptr)\ndeclare i64 @cinch_atomic_new(i64)\ndeclare i64 @cinch_atomic_load(i64, i64)\ndeclare i64 @cinch_atomic_store(i64, i64, i64)\ndeclare i64 @cinch_atomic_swap(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_add(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_sub(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_and(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_or(i64, i64, i64)\ndeclare i64 @cinch_atomic_fetch_xor(i64, i64, i64)\ndeclare i64 @cinch_atomic_cas(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_atomic_fence(i64)\ndeclare i64 @cinch_rwlock_new(i64, i64)\ndeclare i64 @cinch_rwlock_access(i64, i64, i64, ptr)\ndeclare i64 @cinch_channel_new(i64, i64)\ndeclare i64 @cinch_channel_close(i64)\ndeclare i64 @cinch_channel_len(i64)\ndeclare i64 @cinch_channel_is_closed(i64)\ndeclare i64 @cinch_channel_send(i64, i64, ptr)\ndeclare i64 @cinch_channel_recv(i64, ptr)\ndeclare i64 @cinch_select_new()\ndeclare i64 @cinch_select_add_recv(i64, i64)\ndeclare i64 @cinch_select_add_send(i64, i64, i64)\ndeclare i64 @cinch_select_wait(i64, i64, i64)\ndeclare i64 @cinch_select_try_wait(i64)\ndeclare i64 @cinch_select_take_recv(i64, i64, ptr)\ndeclare i64 @cinch_select_take_send(i64, i64, ptr)\ndeclare i64 @cinch_select_take_send_must(i64, i64)\n",
-    "declare i64 @cinch_slots_new(i64, i64)\ndeclare i64 @cinch_slots_move(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_slots_clear(i64, i64, i64)\ndeclare i64 @cinch_slots_fault(i64)\ndeclare i64 @cinch_nat_low_word(i64) nounwind willreturn memory(read)\ndeclare void @llvm.prefetch.p0(ptr, i32, i32, i32)\n",
+    "declare i64 @cinch_slots_new(i64, i64)\ndeclare i64 @cinch_slots_move(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_slots_copy(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_slots_ensure_unique(i64, i64, i64, i64)\ndeclare i64 @cinch_slots_clear(i64, i64, i64)\ndeclare i64 @cinch_slots_fault(i64)\ndeclare i64 @cinch_nat_low_word(i64) nounwind willreturn memory(read)\ndeclare void @llvm.prefetch.p0(ptr, i32, i32, i32)\n",
     "declare i64 @cinch_io_read(i64)\ndeclare i64 @cinch_text_sha256(i64)\ndeclare i64 @cinch_text_sha512(i64)\ndeclare i64 @cinch_text_sha1(i64)\ndeclare i64 @cinch_text_md5(i64)\ndeclare i64 @cinch_text_hmac_sha256(i64, i64)\n",
-    "declare i64 @cinch_random_bytes(i64)\ndeclare i64 @cinch_fs_mkdir(i64, i64)\ndeclare i64 @cinch_fs_remove(i64, i64)\ndeclare i64 @cinch_fs_temp_dir()\ndeclare i64 @cinch_env_get(i64)\ndeclare i64 @cinch_env_set(i64, i64)\ndeclare i64 @cinch_env_unset(i64)\ndeclare i64 @cinch_env_list()\ndeclare i64 @cinch_fs_open(i64, i64, i64)\ndeclare i64 @cinch_fs_file_read(i64, i64)\ndeclare i64 @cinch_fs_file_write(i64, i64)\ndeclare i64 @cinch_fs_file_seek(i64, i64, i64)\ndeclare i64 @cinch_fs_file_read_at(i64, i64, i64)\ndeclare i64 @cinch_fs_file_flush(i64)\ndeclare i64 @cinch_fs_file_truncate(i64, i64)\ndeclare i64 @cinch_fs_file_close(i64)\ndeclare i64 @cinch_fs_stat_ext(i64, i64)\ndeclare i64 @cinch_fs_symlink(i64, i64)\ndeclare i64 @cinch_fs_readlink(i64)\ndeclare i64 @cinch_fs_chmod(i64, i64)\ndeclare i64 @cinch_fs_getwd()\ndeclare i64 @cinch_fs_chdir(i64)\ndeclare i64 @cinch_fs_canonicalize(i64)\ndeclare i64 @cinch_package_text(i64, i64, i64)\ndeclare i64 @cinch_signal_send(i64, i64)\ndeclare i64 @cinch_arena_new(i64)\ndeclare i64 @cinch_arena_leave(i64)\ndeclare i64 @cinch_arena_enter_phase(i64)\ndeclare i64 @cinch_arena_exit_phase(i64)\ndeclare i64 @cinch_arena_escape_run(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_arena_escape_abort(i64, i64)\ndeclare i64 @cinch_ev_push(ptr, i64, i64, i64)\ndeclare i64 @cinch_ev_push_ex(ptr, i64, i64, i64, i64)\ndeclare i64 @cinch_ev_pop(ptr)\ndeclare ptr @cinch_ev_lookup(i64)\ndeclare i64 @cinch_ev_entry_vtable(ptr)\ndeclare i64 @cinch_ev_vtable_slot(ptr, i64)\ndeclare i64 @cinch_ev_entry_marker(ptr)\ndeclare i64 @cinch_ev_entry_slot_aborts(ptr, i64)\ndeclare i64 @cinch_ev_entry_slot_mode(ptr, i64)\ndeclare i64 @cinch_ev_abort(i64, i64, i64)\ndeclare i64 @cinch_ev_capture(i64, i64, i64)\ndeclare i64 @cinch_ev_is_yielding()\ndeclare i64 @cinch_ev_is_caught(i64)\ndeclare i64 @cinch_ev_yield_slot()\ndeclare i64 @cinch_ev_take_yield_arg()\ndeclare i64 @cinch_ev_yield_extend(i64)\ndeclare i64 @cinch_ev_yield_rehandle(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_ev_take_yield_cont(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_ev_id_closure()\ndeclare i64 @cinch_argv_count()\n",
+    "declare i64 @cinch_random_bytes(i64)\ndeclare i64 @cinch_fs_mkdir(i64, i64)\ndeclare i64 @cinch_fs_remove(i64, i64)\ndeclare i64 @cinch_fs_temp_dir()\ndeclare i64 @cinch_env_get(i64)\ndeclare i64 @cinch_env_set(i64, i64)\ndeclare i64 @cinch_env_unset(i64)\ndeclare i64 @cinch_env_list()\ndeclare i64 @cinch_fs_open(i64, i64, i64)\ndeclare i64 @cinch_fs_file_read(i64, i64)\ndeclare i64 @cinch_fs_file_write(i64, i64)\ndeclare i64 @cinch_fs_file_seek(i64, i64, i64)\ndeclare i64 @cinch_fs_file_read_at(i64, i64, i64)\ndeclare i64 @cinch_fs_file_flush(i64)\ndeclare i64 @cinch_fs_file_truncate(i64, i64)\ndeclare i64 @cinch_fs_file_close(i64)\ndeclare i64 @cinch_fs_stat_ext(i64, i64)\ndeclare i64 @cinch_fs_symlink(i64, i64)\ndeclare i64 @cinch_fs_readlink(i64)\ndeclare i64 @cinch_fs_chmod(i64, i64)\ndeclare i64 @cinch_fs_getwd()\ndeclare i64 @cinch_fs_chdir(i64)\ndeclare i64 @cinch_fs_canonicalize(i64)\ndeclare i64 @cinch_package_text(i64, i64, i64)\ndeclare i64 @cinch_signal_send(i64, i64)\ndeclare i64 @cinch_arena_new(i64)\ndeclare i64 @cinch_arena_leave(i64)\ndeclare i64 @cinch_arena_enter_phase(i64)\ndeclare i64 @cinch_arena_exit_phase(i64)\ndeclare i64 @cinch_arena_escape_run(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_arena_escape_abort(i64, i64)\ndeclare i64 @cinch_run_mut(i64)\ndeclare i64 @cinch_bytes_ensure_unique(i64)\ndeclare i64 @cinch_ev_push(ptr, i64, i64, i64)\ndeclare i64 @cinch_ev_push_ex(ptr, i64, i64, i64, i64)\ndeclare i64 @cinch_ev_pop(ptr)\ndeclare ptr @cinch_ev_lookup(i64)\ndeclare i64 @cinch_ev_entry_vtable(ptr)\ndeclare i64 @cinch_ev_vtable_slot(ptr, i64)\ndeclare i64 @cinch_ev_entry_marker(ptr)\ndeclare i64 @cinch_ev_entry_slot_aborts(ptr, i64)\ndeclare i64 @cinch_ev_entry_slot_mode(ptr, i64)\ndeclare i64 @cinch_ev_abort(i64, i64, i64)\ndeclare i64 @cinch_ev_capture(i64, i64, i64)\ndeclare i64 @cinch_ev_is_yielding()\ndeclare i64 @cinch_ev_is_caught(i64)\ndeclare i64 @cinch_ev_yield_slot()\ndeclare i64 @cinch_ev_take_yield_arg()\ndeclare i64 @cinch_ev_yield_extend(i64)\ndeclare i64 @cinch_ev_yield_rehandle(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_ev_take_yield_cont(i64, i64, i64, i64, i64)\ndeclare i64 @cinch_ev_id_closure()\ndeclare i64 @cinch_argv_count()\n",
     "declare i64 @cinch_net_tcp_connect(i64, i64)\ndeclare i64 @cinch_net_tcp_connect_timeout(i64, i64, i64)\ndeclare i64 @cinch_net_set_read_timeout(i64, i64)\ndeclare i64 @cinch_net_set_write_timeout(i64, i64)\ndeclare i64 @cinch_net_tcp_listen(i64, i64)\ndeclare i64 @cinch_net_tcp_accept(i64)\ndeclare i64 @cinch_net_listener_addr(i64)\ndeclare i64 @cinch_net_listener_close(i64)\ndeclare i64 @cinch_net_udp_send(i64, i64, i64)\ndeclare i64 @cinch_net_udp_bind(i64, i64)\ndeclare i64 @cinch_net_udp_recv_from(i64, i64)\ndeclare i64 @cinch_net_udp_send_to(i64, i64, i64, i64)\ndeclare i64 @cinch_net_udp_addr(i64)\ndeclare i64 @cinch_net_udp_close(i64)\ndeclare i64 @cinch_net_unix_connect(i64)\ndeclare i64 @cinch_net_unix_listen(i64)\ndeclare i64 @cinch_net_unix_dgram_send(i64, i64)\ndeclare i64 @cinch_net_read(i64, i64)\ndeclare i64 @cinch_net_write(i64, i64)\ndeclare i64 @cinch_net_close(i64)\ndeclare i64 @cinch_net_resolve(i64, i64)\n",
     "declare i64 @cinch_net_tcp_connect_until(i64, i64, i64, i64)\ndeclare i64 @cinch_net_read_until(i64, i64, i64, i64)\ndeclare i64 @cinch_net_write_until(i64, i64, i64, i64)\n",
     "declare i64 @cinch_process_spawn(i64, i64, i64, i64)\ndeclare i64 @cinch_process_write_stdin(i64, i64)\ndeclare i64 @cinch_process_close_stdin(i64)\ndeclare i64 @cinch_process_read(i64, i64, i64)\ndeclare i64 @cinch_process_wait(i64)\ndeclare i64 @cinch_process_close(i64)\ndeclare i64 @cinch_process_pid(i64)\ndeclare i64 @cinch_process_kill(i64, i64)\n",

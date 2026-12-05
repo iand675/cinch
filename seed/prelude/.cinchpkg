@@ -573,12 +573,32 @@
       "path": "Data/Mutable/Var.cinch"
     },
     {
+      "name": "Data.Mutable.Internal.Vec",
+      "path": "Data/Mutable/Internal/Vec.cinch"
+    },
+    {
       "name": "Data.Mutable.Vec",
       "path": "Data/Mutable/Vec.cinch"
     },
     {
+      "name": "Data.Mutable.Bytes",
+      "path": "Data/Mutable/Bytes.cinch"
+    },
+    {
       "name": "Data.Mutable",
       "path": "Data/Mutable.cinch"
+    },
+    {
+      "name": "Data.ArrayList",
+      "path": "Data/ArrayList.cinch"
+    },
+    {
+      "name": "Data.Vector.Kernel",
+      "path": "Data/Vector/Kernel.cinch"
+    },
+    {
+      "name": "Data.Vector",
+      "path": "Data/Vector.cinch"
     },
     {
       "name": "Data.Mutable.HeapView",
@@ -1988,8 +2008,13 @@
     "Data.Mutable.LruCache",
     "Data.Mutable.UnionFind",
     "Data.Mutable.Var",
+    "Data.Mutable.Internal.Vec",
     "Data.Mutable.Vec",
+    "Data.Mutable.Bytes",
     "Data.Mutable",
+    "Data.ArrayList",
+    "Data.Vector.Kernel",
+    "Data.Vector",
     "Data.Mutable.HeapView",
     "Data.Mutable.LinkedList",
     "Data.Mutable.Map",

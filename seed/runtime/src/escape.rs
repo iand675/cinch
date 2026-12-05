@@ -337,6 +337,20 @@ pub unsafe extern "C" fn cinch_arena_escape_abort(handle: i64, err_word: i64) ->
     unsafe { cinch_escape_jump(frame, STATUS_ABORT, err_word) }
 }
 
+/// Invoke a borrowed `Unit ->{Mut r} a` closure, discharging the phantom
+/// `{Mut r}` region capability after Rank-2 region isolation has verified
+/// that no mutable container of region `r` can escape in `a`.
+///
+/// The closure's `.app` stub consumes its `self` argument, so we duplicate
+/// `body` before invoking `apply1` to uphold the borrowed ABI contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn cinch_run_mut(body: i64) -> i64 {
+    unsafe {
+        crate::rc::cinch_dup(body);
+        apply1(body, 0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

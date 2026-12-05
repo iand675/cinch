@@ -919,13 +919,14 @@ fn primitive_requires_heap_argument(op: PrimOp, position: usize) -> bool {
             ArrayOp::Replicate => position == 1,
             // The persistent element is retained; the optimizer's unique
             // array update may also return its input array identity.
-            ArrayOp::Set => position == 0 || position == 2,
+            ArrayOp::Set | ArrayOp::PutSlot => position == 0 || position == 2,
+            ArrayOp::EnsureUnique => position == 0,
             ArrayOp::TensorSet => position == 2,
             ArrayOp::Reshape | ArrayOp::Zip => position < 2,
             ArrayOp::Column => position == 0,
             // These operations read/copy element owners or return child
             // owners, but never retain the argument container itself.
-            ArrayOp::FromList | ArrayOp::Len | ArrayOp::Get | ArrayOp::Slice
+            ArrayOp::FromList | ArrayOp::Len | ArrayOp::Get | ArrayOp::TakeSlot | ArrayOp::Slice
             | ArrayOp::Append | ArrayOp::Shape | ArrayOp::Data | ArrayOp::TensorGet
             | ArrayOp::Rows | ArrayOp::Columns | ArrayOp::Row | ArrayOp::Left
             | ArrayOp::Right | ArrayOp::Leaf => false,
@@ -943,6 +944,8 @@ fn primitive_requires_heap_argument(op: PrimOp, position: usize) -> bool {
         PrimOp::Stm { op, .. } => matches!(op, crate::stm::StmOp::CellNew
             | crate::stm::StmOp::CellCast | crate::stm::StmOp::CellAddr) && position == 0,
         PrimOp::Slots { op: crate::slots::SlotOp::Write, .. } => position == 2,
+        PrimOp::Slots { op: crate::slots::SlotOp::EnsureUnique | crate::slots::SlotOp::RunMut, .. } => position == 0,
+        PrimOp::Platform(crate::core::PlatformOp::BytesEnsureUnique) => position == 0,
         PrimOp::Delay | PrimOp::Bytes(crate::core::BytesOp::Data) => position == 0,
         PrimOp::Conc(crate::core::ConcOp::Spawn) => true,
         PrimOp::Ev { op, .. } => matches!(

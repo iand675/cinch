@@ -1,0 +1,95 @@
+-- Data.Vector.Kernel: pure radix, relative-indexing, and RRB balance kernel
+-- shared by `Data.Vector` and its formal verification tests.
+--
+-- Branching factor B = 32 (5 bits per level):
+--   - A 32-word `KIND_ARRAY` block is 280 bytes, fitting cleanly inside
+--     `small.rs`'s `MAX_SMALL = 512` lock-free thread-local slab pages.
+--   - Depth 1 (SmallLeaf): up to 32 elements (1 deref, contiguous).
+--   - Depth 2: up to 1,024 elements.
+--   - Depth 3: up to 32,768 elements.
+--   - Depth 4: up to 1,048,576 elements.
+module Data.Vector.Kernel where
+
+  import Data.Machine
+  import Data.Nat
+  import Algebra.Arithmetic
+  import Relation.Ord
+
+  export vec-bits, vec-branch, vec-mask
+  export vec-child-capacity, vec-dense-capacity
+  export vec-dense-slot, vec-dense-sub-index
+  export vec-grown-leaf-cap, vec-split-midpoint
+  export vec-relaxed-sub-index, vec-tree-len
+
+  #[inline(always)]
+  #[no-alloc]
+  vec-bits :: U64
+  vec-bits = 5
+
+  #[inline(always)]
+  #[no-alloc]
+  vec-branch :: U64
+  vec-branch = 32
+
+  #[inline(always)]
+  #[no-alloc]
+  vec-mask :: U64
+  vec-mask = 31
+
+  -- | Maximum elements stored under a single child of a node at `shift`
+  -- (`shift == 5` => each child is a leaf of up to 32 elements).
+  #[inline(always)]
+  #[no-alloc]
+  vec-child-capacity :: U64 -> U64
+  vec-child-capacity shift = wrapping-shl-u64 1 (wrapping-u64-to-u32 shift)
+
+  -- | Maximum elements stored in a full dense node at `shift` (`32 << shift`).
+  #[inline(always)]
+  #[no-alloc]
+  vec-dense-capacity :: U64 -> U64
+  vec-dense-capacity shift = wrapping-shl-u64 32 (wrapping-u64-to-u32 shift)
+
+  -- | Child slot index for `idx` inside a dense node at `shift`:
+  -- `(idx >> shift) & 31`.
+  #[inline(always)]
+  #[no-alloc]
+  vec-dense-slot :: U64 -> U64 -> U64
+  vec-dense-slot shift idx = bit-and-u64 (wrapping-shr-u64 idx (wrapping-u64-to-u32 shift)) 31
+
+  -- | Relative index passed down into child `vec-dense-slot shift idx`:
+  -- `idx & ((1 << shift) - 1)`.
+  #[inline(always)]
+  #[no-alloc]
+  vec-dense-sub-index :: U64 -> U64 -> U64
+  vec-dense-sub-index shift idx =
+    bit-and-u64 idx (wrapping-sub-u64 (wrapping-shl-u64 1 (wrapping-u64-to-u32 shift)) 1)
+
+  -- | Capacity growth schedule for a SmallLeaf (`4 -> 8 -> 16 -> 32`, capped at 32,
+  -- overflow-safe across all 2^64 `U64` inputs).
+  #[inline(always)]
+  #[no-alloc]
+  vec-grown-leaf-cap :: U64 -> U64 -> U64
+  vec-grown-leaf-cap cap need =
+    let doubled = if lt-u64 cap 4 then (4 :: U64) else if ge-u64 cap 16 then (32 :: U64) else wrapping-add-u64 cap cap in
+    let base = if lt-u64 doubled need then need else doubled in
+    if lt-u64 32 base then (32 :: U64) else base
+
+  -- | Balanced split point for two overflowing RRB branches of total child count
+  -- `total` (`33 <= total <= 64`): keeps both halves in `[16, 32]`.
+  #[inline(always)]
+  #[no-alloc]
+  vec-split-midpoint :: U64 -> U64
+  vec-split-midpoint total = wrapping-shr-u64 total (1 :: U32)
+
+  -- | Relative index inside a relaxed child given the previous slot's cumulative
+  -- size (`0` when `slot == 0`).
+  #[inline(always)]
+  #[no-alloc]
+  vec-relaxed-sub-index :: U64 -> U64 -> U64
+  vec-relaxed-sub-index idx prev-size = wrapping-sub-u64 idx prev-size
+
+  -- | Number of elements stored in the tree (excluding the right-end tail buffer).
+  #[inline(always)]
+  #[no-alloc]
+  vec-tree-len :: U64 -> U64 -> U64
+  vec-tree-len total-len tail-len = wrapping-sub-u64 total-len tail-len

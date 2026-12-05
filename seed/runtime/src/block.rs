@@ -10,7 +10,7 @@
 //! [`allocate_block`] and [`free`] are the only functions that touch the
 //! backing allocator, through [`crate::heap::alloc_block`] and
 //! [`crate::heap::free_block`] (the small-object heap of [`crate::small`]
-//! for every block of up to 256 bytes, the system allocator above that).
+//! for every block of up to 512 bytes, the system allocator above that).
 //!
 //! A shaped block (a constructor, closure or dictionary) describes
 //! itself (design/self-describing-blocks.md): its header's layout field is
