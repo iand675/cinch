@@ -2205,15 +2205,18 @@ module Cinch.RuntimeIr where
 
   -- | Fuse one compiler-generated, single-use proper partial call while preserving evaluation order.
   -- Returned functions and overapplications are excluded by the checked source arity.
-  fuse-scoped-arity :: Nat -> CoreTerm -> Option CoreTerm
-  fuse-scoped-arity arity term = case term of
+  fuse-scoped-arity-with :: Nat -> Nat -> CoreTerm -> Option CoreTerm
+  fuse-scoped-arity-with arity next term = case term of
     CLet sp ty id name sc rhs body ->
       let supplied = list-length (arguments rhs []) in
       if supplied < arity && (scoped-call-saturated id (arity - supplied) body || (case scoped-call-single-saturated id (arity - supplied) body of Some 1 -> True; other -> False)) then
-        (case scoped-prefix-values rhs (scoped-next-local term) of
+        (case scoped-prefix-values rhs next of
           (callee, saved, fresh) -> Some (scoped-prefix-lets sp saved (specialize-local id sc callee body)))
       else None
     other -> None
+
+  fuse-scoped-arity :: Nat -> CoreTerm -> Option CoreTerm
+  fuse-scoped-arity arity term = fuse-scoped-arity-with arity (scoped-next-local term) term
 
   -- | Elide a pure bare foreign function alias only for one complete checked positional call.
   -- Argument witness lets remain in place; partial, escaping, branching and shadowed uses keep their existing lowering.
@@ -2384,13 +2387,69 @@ module Cinch.RuntimeIr where
     CApplyEff sp ty row f x -> float-app-let-chain-step w sp ty (Some row) f x
     other -> None
 
+  scoped-arity-lookup :: Nat -> List (Nat, Nat) -> Option Nat
+  scoped-arity-lookup key entries = case entries of
+    [] -> None
+    (id, arity) : rest -> if id == key then Some arity else scoped-arity-lookup key rest
+
+  scoped-arity-remove :: Nat -> List (Nat, Nat) -> List (Nat, Nat)
+  scoped-arity-remove key entries = case entries of
+    [] -> []
+    (id, arity) : rest -> if id == key then scoped-arity-remove key rest else (id, arity) : scoped-arity-remove key rest
+
+  scoped-let-chain-tail :: Writer -> Nat -> CoreTerm -> List (Nat, Nat) -> CoreTerm -> Option (Nat, CoreTerm)
+  scoped-let-chain-tail w outer-id outer-body arities term = case term of
+    CLet lsp lty lid lname lsc lrhs lbody ->
+      if lid == outer-id || term-uses lid outer-body then None
+      else
+        let next-arities =
+              if scoped-function-alias lname && list-null (scheme-params lsc) then
+                (case scoped-callable-arity w lrhs of
+                  Some a -> (lid, a) : scoped-arity-remove lid arities
+                  None -> (case lrhs of
+                    CLocal _ _ src _ [] -> (case scoped-arity-lookup src arities of
+                      Some a -> (lid, a) : scoped-arity-remove lid arities
+                      None -> scoped-arity-remove lid arities)
+                    other -> scoped-arity-remove lid arities))
+              else scoped-arity-remove lid arities in
+        scoped-let-chain-tail w outer-id outer-body next-arities lbody
+    other -> case head term of
+      CLocal _ _ callee-id _ [] -> (case scoped-arity-lookup callee-id arities of
+        Some a -> Some (a, term)
+        None -> None)
+      other2 -> None
+
+  rewrap-scoped-let-chain :: UType -> CoreTerm -> CoreTerm -> CoreTerm
+  rewrap-scoped-let-chain ty chain inner = case chain of
+    CLet lsp lty lid lname lsc lrhs lbody ->
+      CLet lsp ty lid lname lsc lrhs (rewrap-scoped-let-chain ty lbody inner)
+    other -> inner
+
+  fuse-scoped-nested-let :: Writer -> CoreTerm -> Option CoreTerm
+  fuse-scoped-nested-let w term = case term of
+    CLet sp ty id name sc rhs body ->
+      if scoped-function-alias name && list-null (scheme-params sc) then
+        (case rhs of
+          CLet _ _ _ _ _ _ _ ->
+            let flat-rhs = case fuse-scoped-nested-let w rhs of Some f -> f; None -> rhs in
+            (case scoped-let-chain-tail w id body [] flat-rhs of
+              Some (a, tail-term) ->
+                let next = scoped-next-local (CLet sp ty id name sc flat-rhs body) in
+                (case fuse-scoped-arity-with a next (CLet sp ty id name sc tail-term body) of
+                  Some fused-body -> Some (rewrap-scoped-let-chain ty flat-rhs fused-body)
+                  None -> None)
+              None -> None)
+          other -> None)
+      else None
+    other -> None
+
   fuse-scoped-callable :: Writer -> CoreTerm -> Option CoreTerm
   fuse-scoped-callable w term = case term of
     CLet sp ty id name sc rhs body ->
       if scoped-function-alias name && list-null (scheme-params sc) then
         (case scoped-callable-arity w rhs of
           Some arity -> fuse-scoped-arity arity term
-          None -> None)
+          None -> fuse-scoped-nested-let w term)
       else None
     other -> None
 
