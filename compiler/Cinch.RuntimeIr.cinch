@@ -3,7 +3,7 @@
 -- calls transfer arguments to the callee. Mathematical numbers remain
 -- runtime words throughout. Unsupported Core produces errors, never IR.
 module Cinch.RuntimeIr where
-  import Cinch.Ast (Module, module-decls, Decl, DInlineHint, DUnrollHint, DModuleProfile, DForeign, DTestAttr, TestSpec, declaration-test-attrs, test-spec-is-test, test-spec-is-test-only, test-spec-ignored, test-spec-ignore-reason, test-spec-should-fail, test-spec-fail-expected, test-spec-timeout-ms, test-spec-retries, test-spec-serial, test-spec-tags, DBenchAttr, BenchSpec, declaration-bench-attrs, bench-spec-is-bench, bench-spec-is-bench-only, bench-spec-ignored, bench-spec-ignore-reason, bench-spec-group, bench-spec-tags, bench-spec-warmup-ms, bench-spec-measurement-ms, bench-spec-sample-size, bench-spec-throughput-bytes, bench-spec-throughput-elements)
+  import Cinch.Ast (Module, module-decls, Decl, DExport, ExportItem, ExportName, ExportModule, DInlineHint, DUnrollHint, DModuleProfile, DForeign, DTestAttr, TestSpec, declaration-test-attrs, test-spec-is-test, test-spec-is-test-only, test-spec-ignored, test-spec-ignore-reason, test-spec-should-fail, test-spec-fail-expected, test-spec-timeout-ms, test-spec-retries, test-spec-serial, test-spec-tags, DBenchAttr, BenchSpec, declaration-bench-attrs, bench-spec-is-bench, bench-spec-is-bench-only, bench-spec-ignored, bench-spec-ignore-reason, bench-spec-group, bench-spec-tags, bench-spec-warmup-ms, bench-spec-measurement-ms, bench-spec-sample-size, bench-spec-throughput-bytes, bench-spec-throughput-elements)
   import Cinch.Check (CheckedProgram)
   import Cinch.Infer (elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-bindings, elaboration-type-families, elaboration-promoted-fns, CheckedBinding, checked-name, checked-scheme, checked-role, checked-method-matches, checked-conditional-target, checked-foreign-plan, checked-c-exports, checked-intrinsic-symbol, scalar-intrinsic-scheme, checked-body-binding)
   import Cinch.Promote (PromotedFn, is-promoted-fn-name)
@@ -1677,7 +1677,8 @@ module Cinch.RuntimeIr where
     if description-escaped description then
       insn-parts (runtime-source-allocation pointer bytes kind description entry 1 (with-descriptor w description)) ["  ", pointer, " = call ptr ", entry, "_desc(i64 ", bytes, kind-word, ", ptr ", descriptor-symbol description, ")"]
     else if kind == 1 && (bytes == "8" || bytes == "16" || bytes == "24") then
-      insn-parts (runtime-source-allocation pointer bytes kind description entry 2 w) ["  ", pointer, " = call ptr @cinch_alloc_ctor_", bytes, "(i64 ", nat-to-string description, ")"]
+      let alloc-prefix = if program-wasm32 (writer-program w) then "@cinch_alloc_ctor_" else "@cinch.typed.alloc.ctor." in
+      insn-parts (runtime-source-allocation pointer bytes kind description entry 2 w) ["  ", pointer, " = call ptr ", alloc-prefix, bytes, "(i64 ", nat-to-string description, ")"]
     else insn-parts (runtime-source-allocation pointer bytes kind description entry 0 w) ["  ", pointer, " = call ptr ", entry, "(i64 ", bytes, kind-word, ", i64 ", nat-to-string description, ")"]
   data StaticWord where
     StaticBits :: Nat -> StaticWord
@@ -4497,6 +4498,9 @@ module Cinch.RuntimeIr where
                       && external-call-compatible w unit method-sc then
                       (let noted = note-version owner slot own-codes w in
                        if ctx-arity == 0 && list-length args == ulen then
+                         if string-starts-with "Data.List.FromList_List.from-list" (unit.symbol) then
+                           (case args of [xs] -> expression definitions locals noted xs; other -> external-call-unit definitions locals noted sp unit method-sc [] args)
+                         else
                          (case inline-total definitions locals noted (imported-native-body (unit.symbol) (writer-program w)) unit method-sc [] args of
                            Some lowered -> lowered
                            None -> external-call-unit definitions locals noted sp unit method-sc [] args)
@@ -6609,7 +6613,11 @@ module Cinch.RuntimeIr where
   -- reaches.
   inline-external :: List CoreDefinition -> List Local -> Writer -> String -> RuntimeUnit -> Scheme -> List String -> List CoreTerm -> Option (Writer, String)
   inline-external definitions locals w name unit sc givens args =
-    inline-total definitions locals w (imported-total-body name (writer-program w)) unit sc givens args
+    if (name == "Data.List.FromList_List.from-list" || display-global-name name == "Data.List.FromList_List.from-list" || string-starts-with "Data.List.FromList_List.from-list" (unit.symbol)) && list-length givens == 0 then
+      (case args of
+        [xs] -> Some (expression definitions locals w xs)
+        other -> None)
+    else inline-total definitions locals w (imported-total-body name (writer-program w)) unit sc givens args
   -- The same for a unit whose body was found: a value's by its checked
   -- name, a closed instance method's by the unit it resolved to.
   --
@@ -14311,6 +14319,54 @@ module Cinch.RuntimeIr where
           other -> None)
       other -> None
 
+  -- Move owned locals that are passed directly as a single-use argument to a
+  -- CCase scrutinee call and never referenced in the case alternatives (e.g.
+  -- `case array-set arr idx val of ...` so `cinch_array_set_inplace` sees rc=1).
+  scrut-direct-arg-count :: Nat -> List CoreTerm -> Nat
+  scrut-direct-arg-count id args = case args of
+    [] -> 0
+    first : rest ->
+      let rest-n = scrut-direct-arg-count id rest in
+      case first of
+        CLocal _ _ lid _ _ | lid == id -> 1 + rest-n
+        other -> if term-uses-id id first then 2 + rest-n else rest-n
+  scrut-movable-id :: Nat -> CoreTerm -> CoreTerm -> Bool
+  scrut-movable-id id scrut alts =
+    if term-uses-id id alts then False
+    else case call-spine scrut [] of
+      Some (_, _, args) -> scrut-direct-arg-count id args == 1
+      None -> False
+  remove-discard-word :: String -> List Local -> List Local
+  remove-discard-word word roots = case roots of
+    [] -> []
+    (Discard ty w) : rest | w == word -> rest
+    first : rest -> first : remove-discard-word word rest
+  has-discard-word :: String -> List Local -> Bool
+  has-discard-word word roots = case roots of
+    [] -> False
+    (Discard _ w) : rest -> if w == word then True else has-discard-word word rest
+    _ : rest -> has-discard-word word rest
+  move-case-scrut-locals :: List Local -> List Local -> CoreTerm -> CoreTerm -> (List Local, List Local)
+  move-case-scrut-locals locals roots scrut alts = case locals of
+    [] -> ([], roots)
+    (Local id ty word) : rest ->
+      if has-discard-word word roots && scrut-movable-id id scrut alts then
+        let (rest-locals, rest-roots) = move-case-scrut-locals rest (remove-discard-word word roots) scrut alts in
+        ((MovedLocal id ty word) : rest-locals, rest-roots)
+      else
+        let (rest-locals, rest-roots) = move-case-scrut-locals rest roots scrut alts in
+        ((Local id ty word) : rest-locals, rest-roots)
+    (Borrowed id ty word) : rest ->
+      if has-discard-word word roots && scrut-movable-id id scrut alts then
+        let (rest-locals, rest-roots) = move-case-scrut-locals rest (remove-discard-word word roots) scrut alts in
+        ((MovedLocal id ty word) : rest-locals, rest-roots)
+      else
+        let (rest-locals, rest-roots) = move-case-scrut-locals rest roots scrut alts in
+        ((Borrowed id ty word) : rest-locals, rest-roots)
+    first : rest ->
+      let (rest-locals, rest-roots) = move-case-scrut-locals rest roots scrut alts in
+      (first : rest-locals, rest-roots)
+
   tail-result :: List CoreDefinition -> List Local -> List Local -> TailContext -> Writer -> String -> CoreTerm -> Writer
   tail-result definitions locals roots context w failed term = case term of
     CIf sp ty test yes no -> case expression definitions locals w test of
@@ -14325,8 +14381,10 @@ module Cinch.RuntimeIr where
         Some (word, remaining) -> tail-rows definitions locals remaining context w failed (core-type value) word True alternatives
         None -> case borrowed-local-word locals value of
           Some word -> tail-rows definitions locals roots context w failed (core-type value) word False alternatives
-          None -> case expression definitions locals w value of
-            (ready, word) -> tail-rows definitions locals roots context ready failed (core-type value) word True alternatives
+          None ->
+            let (locals2, roots2) = move-case-scrut-locals locals roots value alternatives in
+            case expression definitions locals2 w value of
+              (ready, word) -> tail-rows definitions locals2 roots2 context ready failed (core-type value) word True alternatives
     CGuard sp ty condition body -> if core-alternative-covers term then
       tail-result definitions locals roots context w failed body
       else (case expression definitions locals w condition of
@@ -16109,7 +16167,7 @@ module Cinch.RuntimeIr where
     if wasm then "" else "declare i64 @cinch_sched_blocking_enter()\ndeclare i64 @cinch_sched_blocking_exit()\n",
     if ptr32 then "declare ptr @memcpy(ptr, ptr, i32) nounwind\ndeclare i32 @memcmp(ptr nocapture, ptr nocapture, i32) nounwind willreturn memory(argmem: read)\n" else "declare ptr @memcpy(ptr, ptr, i64) nounwind\ndeclare i32 @memcmp(ptr nocapture, ptr nocapture, i64) nounwind willreturn memory(argmem: read)\n",
     "declare void @cinch_reclaim_enable() nounwind\ndeclare i64 @cinch_exit_check(i64)\n",
-    if wasm then "" else "declare i64 @cinch_cpu_features() nounwind readonly willreturn\ndefine internal noundef range(i64 0, 9223372036854775807) i64 @cinch.typed.bytes.len(i64 %w) alwaysinline nounwind willreturn memory(read) {\n  %p = inttoptr i64 %w to ptr\n  %l = load i64, ptr %p, align 8, !range !8\n  ret i64 %l\n}\ndefine internal i64 @cinch.typed.bytes.data(i64 %w) alwaysinline nounwind willreturn memory(read) {\n  %p = inttoptr i64 %w to ptr\n  %dp = getelementptr inbounds i8, ptr %p, i64 8\n  %d = load i64, ptr %dp, align 8\n  ret i64 %d\n}\n",
+    if wasm then "" else "declare i64 @cinch_cpu_features() nounwind readonly willreturn\n@CINCH_FAST_SOLE_HEAP = weak global ptr null\ndefine internal noundef range(i64 0, 9223372036854775807) i64 @cinch.typed.bytes.len(i64 %w) alwaysinline nounwind willreturn memory(read) {\n  %p = inttoptr i64 %w to ptr\n  %l = load i64, ptr %p, align 8, !range !8\n  ret i64 %l\n}\ndefine internal i64 @cinch.typed.bytes.data(i64 %w) alwaysinline nounwind willreturn memory(read) {\n  %p = inttoptr i64 %w to ptr\n  %dp = getelementptr inbounds i8, ptr %p, i64 8\n  %d = load i64, ptr %dp, align 8\n  ret i64 %d\n}\ndefine internal ptr @cinch.typed.alloc.ctor.8(i64 %shape) inlinehint {\nentry:\n  %h = load ptr, ptr @CINCH_FAST_SOLE_HEAP, align 8\n  %hok = icmp ne ptr %h, null\n  br i1 %hok, label %has_heap, label %slow, !prof !6\nhas_heap:\n  %pgp = getelementptr inbounds i8, ptr %h, i64 8\n  %pg = load ptr, ptr %pgp, align 8\n  %blk = load ptr, ptr %pg, align 8\n  %bok = icmp ne ptr %blk, null\n  br i1 %bok, label %pop, label %slow, !prof !6\npop:\n  %nxt = load ptr, ptr %blk, align 8\n  store ptr %nxt, ptr %pg, align 8\n  %up = getelementptr inbounds i8, ptr %pg, i64 24\n  %u = load i32, ptr %up, align 4\n  %u1 = add i32 %u, 1\n  store i32 %u1, ptr %up, align 4\n  %sh = shl i64 %shape, 40\n  %hdr = or i64 %sh, 34359738369\n  store i64 %hdr, ptr %blk, align 8, !tbaa !10\n  %res = getelementptr inbounds i8, ptr %blk, i64 8\n  ret ptr %res\nslow:\n  %fb = tail call ptr @cinch_alloc_ctor_8(i64 %shape)\n  ret ptr %fb\n}\ndefine internal ptr @cinch.typed.alloc.ctor.16(i64 %shape) inlinehint {\nentry:\n  %h = load ptr, ptr @CINCH_FAST_SOLE_HEAP, align 8\n  %hok = icmp ne ptr %h, null\n  br i1 %hok, label %has_heap, label %slow, !prof !6\nhas_heap:\n  %pgp = getelementptr inbounds i8, ptr %h, i64 16\n  %pg = load ptr, ptr %pgp, align 8\n  %blk = load ptr, ptr %pg, align 8\n  %bok = icmp ne ptr %blk, null\n  br i1 %bok, label %pop, label %slow, !prof !6\npop:\n  %nxt = load ptr, ptr %blk, align 8\n  store ptr %nxt, ptr %pg, align 8\n  %up = getelementptr inbounds i8, ptr %pg, i64 24\n  %u = load i32, ptr %up, align 4\n  %u1 = add i32 %u, 1\n  store i32 %u1, ptr %up, align 4\n  %sh = shl i64 %shape, 40\n  %hdr = or i64 %sh, 34359738369\n  store i64 %hdr, ptr %blk, align 8, !tbaa !10\n  %res = getelementptr inbounds i8, ptr %blk, i64 8\n  ret ptr %res\nslow:\n  %fb = tail call ptr @cinch_alloc_ctor_16(i64 %shape)\n  ret ptr %fb\n}\ndefine internal ptr @cinch.typed.alloc.ctor.24(i64 %shape) inlinehint {\nentry:\n  %h = load ptr, ptr @CINCH_FAST_SOLE_HEAP, align 8\n  %hok = icmp ne ptr %h, null\n  br i1 %hok, label %has_heap, label %slow, !prof !6\nhas_heap:\n  %pgp = getelementptr inbounds i8, ptr %h, i64 24\n  %pg = load ptr, ptr %pgp, align 8\n  %blk = load ptr, ptr %pg, align 8\n  %bok = icmp ne ptr %blk, null\n  br i1 %bok, label %pop, label %slow, !prof !6\npop:\n  %nxt = load ptr, ptr %blk, align 8\n  store ptr %nxt, ptr %pg, align 8\n  %up = getelementptr inbounds i8, ptr %pg, i64 24\n  %u = load i32, ptr %up, align 4\n  %u1 = add i32 %u, 1\n  store i32 %u1, ptr %up, align 4\n  %sh = shl i64 %shape, 40\n  %hdr = or i64 %sh, 34359738369\n  store i64 %hdr, ptr %blk, align 8, !tbaa !10\n  %res = getelementptr inbounds i8, ptr %blk, i64 8\n  ret ptr %res\nslow:\n  %fb = tail call ptr @cinch_alloc_ctor_24(i64 %shape)\n  ret ptr %fb\n}\n",
     if not reclaim then "" else if debug then debug-count-helpers wasm else count-helpers-mt-vp wasm concurrent has-vp,
     if has-vp then view-force-helper wasm reclaim debug else "",
     "declare i64 @cinch_int_from_nat(i64) nounwind\ndeclare i64 @cinch_bytes_copy(i64, i64, i64, i64, i64) nounwind\ndeclare i64 @cinch_bytes_data(i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_sym_intern(i64, i64) nounwind\ndeclare noundef range(i64 -1, 2) i64 @cinch_bytes_compare(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_utf8_validate(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_utf8_count_chars(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_io_write(i64)\ndeclare i64 @cinch_io_sleep(i64)\ndeclare i64 @cinch_task_poll_cancel()\ndeclare i64 @cinch_scope_open()\ndeclare i64 @cinch_scope_close(i64)\ndeclare i64 @cinch_task_spawn(i64, i64)\ndeclare i64 @cinch_task_join_all_or_cancel(i64, i64, i64, i64)\n",
@@ -16771,11 +16829,33 @@ module Cinch.RuntimeIr where
   library-class code = JStr (if code == 0 then "R" else if code == 1 then "O" else if code == 2 then "T" else "W")
   library-classes :: List Nat -> Json
   library-classes codes = case codes of [] -> JArrEnd; first : rest -> JArr (library-class first) (library-classes rest)
-  library-unit :: String -> List Nat -> Nat -> Json
-  library-unit name params result = JObj "symbol" (JStr name)
-    (JObj "closure_entry" (JStr (cat [name, ".object-closure"]))
-      (JObj "arity" (JNum (nat-to-int (list-length params)))
-        (JObj "params" (library-classes params) (JObj "result" (library-class result) JObjEnd))))
+  library-bools :: List Bool -> Json
+  library-bools bs = case bs of [] -> JArrEnd; first : rest -> JArr (JBool first) (library-bools rest)
+  library-unit :: String -> List Nat -> Nat -> Option (List Bool) -> Json
+  library-unit name params result lent =
+    let base = JObj "symbol" (JStr name)
+          (JObj "closure_entry" (JStr (cat [name, ".object-closure"]))
+            (JObj "arity" (JNum (nat-to-int (list-length params)))
+              (JObj "params" (library-classes params) (JObj "result" (library-class result) JObjEnd)))) in
+    case lent of
+      None -> base
+      Some modes ->
+        JObj "lent" (library-bools modes)
+          (JObj "lent_entry" (JStr (cat [name, ".lent"]))
+            (JObj "lent_width" (JNum (nat-to-int (list-length params))) base))
+  library-lent-mask :: Writer -> String -> List Nat -> List Nat -> Nat -> Option (List Bool)
+  library-lent-mask w name classes params result =
+    if wide-code (result : params) || val-code (result : params) then None
+    else case worker-definition name w of
+      None -> None
+      Some d ->
+        if not (list-null (definition-value-dependencies w d)) || not (list-null (runtime-givens w d)) || not (list-null (opening-value-types (d.openings))) then None
+        else case d.clauses of
+          (CoreClause _ pats _) : _ | list-is-singleton (proof-stage-arities pats 0) ->
+            (case hash-map-lookup name (program-borrow-modes (writer-program w)) of
+              Some mask | list-length mask == list-length params && any-borrowed mask -> Some mask
+              other -> None)
+          other -> None
   library-symbol-conflict :: String -> String -> Bool
   library-symbol-conflict a b = a == b || a == cat [b, ".object-closure"] || cat [a, ".object-closure"] == b
   library-root-seen :: String -> List Nat -> String -> List (String, List Nat, String) -> Option Bool
@@ -16793,14 +16873,21 @@ module Cinch.RuntimeIr where
       index < bytes-len name && bytes-get name index == bytes-get prefix index && library-typed-prefix name (index + 1)
   library-selected-roots :: List (String, List Nat, String) -> List (String, List Nat)
   library-selected-roots roots = case roots of [] -> []; (name, classes, public) : rest -> (name, classes) : (library-selected-roots rest)
-  library-bridge :: String -> String -> List Nat -> Writer -> Writer
-  library-bridge public worker params w =
+  library-bridge :: String -> String -> List Nat -> Option (String, List Nat, List Bool) -> Writer -> Writer
+  library-bridge public worker params lent-opt w =
     let arguments = value-parameters (list-length params) 0 in
     let started = line (line w (cat ["define i64 ", llvm-object-symbol public, "(", join (argument-words arguments), ")", worker-open w])) "entry:" in
     case call started (symbol worker) arguments of
       (called, value) ->
         let returned = line (insn2 called "  ret i64 " value) "}" in
-        let accessor = line (line returned (cat ["define i64 ", llvm-object-symbol (cat [public, ".object-closure"]), "()", worker-open w])) "entry:" in
+        let with-lent = (case lent-opt of
+          None -> returned
+          Some (def-name, classes, modes) ->
+            let demanded = request-demand (BorrowDemand def-name classes) returned in
+            let lhead = line (line demanded (cat ["define i64 ", llvm-object-symbol (cat [public, ".lent"]), "(", join (argument-words arguments), ")", worker-open demanded])) "entry:" in
+            case call-fastcc lhead (symbol (cat [worker, "#b"])) arguments of
+              (lcalled, lval) -> line (insn2 lcalled "  ret i64 " lval) "}") in
+        let accessor = line (line with-lent (cat ["define i64 ", llvm-object-symbol (cat [public, ".object-closure"]), "()", worker-open w])) "entry:" in
         -- A closure's description covers at most thirteen parameter classes
         -- (`request-shape`). A root with more is still a root: it can be
         -- called, and a client that would take it as a value is refused
@@ -16833,17 +16920,55 @@ module Cinch.RuntimeIr where
           case library-checked-shape definitions w name classes of
             None -> (refuse w (Span 0 0 1 1) "library ABI root has no checked physical parameter/result shape", JArrEnd)
             Some (params, result) ->
-              let bridged = library-bridge public (specialized-name name classes) params w in
+              let lent-mask = library-lent-mask w name classes params result in
+              let lent-bridge = (case lent-mask of Some modes -> Some (name, classes, modes); None -> None) in
+              let bridged = library-bridge public (specialized-name name classes) params lent-bridge w in
               case library-bridges definitions rest ((name, classes, public) : seen) bridged of
-                (done, units) -> (done, JArr (library-unit public params result) units)
-  -- Like the Native object collector, every non-generic checked definition
-  -- is a physical root. This inventory grants no source visibility: exports
-  -- remain in the independently checked interfaces. Do not synthesize a
-  -- Cartesian set of variants for generic definitions.
-  library-default-definitions :: List CoreDefinition -> Writer -> Result String (List (String, List Nat, String))
-  library-default-definitions definitions w = case definitions of
+                (done, units) -> (done, JArr (library-unit public params result lent-mask) units)
+  -- Filter default library roots to exported definitions when every module in
+  -- the unit has explicit `export` lists (without `export module` wildcards),
+  -- avoiding emitting thousands of dead `.object-closure` + `.app` stubs for
+  -- module-private helpers.
+  export-item-last :: List String -> Option String
+  export-item-last parts = case parts of
+    [] -> None
+    [x] -> Some x
+    _ : rest -> export-item-last rest
+  collect-export-items :: String -> List ExportItem -> HashMap String Nat -> Option (HashMap String Nat)
+  collect-export-items mod-name items acc = case items of
+    [] -> Some acc
+    (ExportModule _ _) : _ -> None
+    (ExportName _ parts) : rest -> case export-item-last parts of
+      Some n -> collect-export-items mod-name rest (hash-map-insert (cat [mod-name, ".", n]) 1 acc)
+      None -> collect-export-items mod-name rest acc
+  collect-module-exports :: String -> List Decl -> Bool -> HashMap String Nat -> Option (Bool, HashMap String Nat)
+  collect-module-exports mod-name decls saw acc = case decls of
+    [] -> Some (saw, acc)
+    (DExport _ _ items) : rest -> case collect-export-items mod-name items acc of
+      None -> None
+      Some next -> collect-module-exports mod-name rest True next
+    _ : rest -> collect-module-exports mod-name rest saw acc
+  symbol-module-prefix :: String -> String
+  symbol-module-prefix sym =
+    let bs = string-to-bytes sym in
+    let n = bytes-len bs in
+    let dot = find-last-dot bs n n in
+    if dot < n then string-slice sym 0 dot else ""
+  find-last-dot :: Bytes -> Nat -> Nat -> Nat
+  find-last-dot bs idx fallback =
+    if idx == 0 then fallback
+    else let p = idx - 1 in
+      if p < bytes-len bs && bytes-get bs p == 46 then p else find-last-dot bs p fallback
+  program-export-filter :: List Module -> HashMap String Nat -> HashMap String Nat -> (HashMap String Nat, HashMap String Nat)
+  program-export-filter mods restricted exported = case mods of
+    [] -> (restricted, exported)
+    m : rest -> case collect-module-exports (m.name) (module-decls m) False exported of
+      Some (True, next) -> program-export-filter rest (hash-map-insert (m.name) 1 restricted) next
+      other -> program-export-filter rest restricted exported
+  library-default-definitions :: (HashMap String Nat, HashMap String Nat) -> List CoreDefinition -> Writer -> Result String (List (String, List Nat, String))
+  library-default-definitions export-filter definitions w = case definitions of
     [] -> Ok []
-    d : rest -> case library-default-definitions rest w of
+    d : rest -> case library-default-definitions export-filter rest w of
       Err message -> Err message
       Ok more -> if type-param-count (scheme-params (d.scheme)) > 0 then Ok more else
         case library-root-shape w d [] of
@@ -16851,7 +16976,15 @@ module Cinch.RuntimeIr where
           Some _ ->
             (case export-global (d.name) of
               Err message -> Err message
-              Ok public -> if public == "Main.main" then Err "library objects cannot contain the process entry" else Ok ((d.name, [], public) : more))
+              Ok public ->
+                if public == "Main.main" then Err "library objects cannot contain the process entry"
+                else
+                  let (restricted, exported) = export-filter in
+                  let mod-name = symbol-module-prefix public in
+                  let allowed = (case hash-map-lookup mod-name restricted of
+                        None -> True
+                        Some _ -> case hash-map-lookup public exported of Some _ -> True; None -> False) in
+                  if allowed then Ok ((d.name, [], public) : more) else Ok more)
   -- The exported worker takes ordinary Cinch words. Its body calls the
   -- checked intrinsic or primitive through its own declared machine ABI.
   library-intrinsic-definitions :: List CheckedBinding -> List CoreDefinition
@@ -16911,7 +17044,8 @@ module Cinch.RuntimeIr where
     let info = ProgramInfo (index-data (elaboration-data typed)) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked all-definitions) [] None (Some []) (elaboration-effects typed) hash-map-empty True (target-caps-of-wasm False) (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
     let writer = empty-writer info in
     let instance-roots = library-default-instance-roots writer (elaboration-instances typed) in
-    case (library-default-definitions base-definitions writer, library-default-constructors (elaboration-data typed) writer) of
+    let export-filter = program-export-filter ((checked.surface).modules) hash-map-empty hash-map-empty in
+    case (library-default-definitions export-filter base-definitions writer, library-default-constructors (elaboration-data typed) writer) of
       (Ok ordinary, Ok constructors) -> case library-requested-units demands all-definitions (elaboration-data typed) of
         Ok requested -> Ok (ordinary <> instance-roots <> constructors <> requested)
         Err message -> Err message

@@ -560,7 +560,8 @@ impl Drop for Teardown {
         let h = CURRENT.with(|c| c.replace(GONE as *mut Heap));
         if HOT.sole_thread.load(Relaxed) == crate::sys::thread_word() {
             // A later thread may be given this thread's word.
-            HOT.sole_thread.store(SOLE_RETIRED, Relaxed);
+            HOT.sole_thread.store(SOLE_RETIRED, Release);
+            CINCH_FAST_SOLE_HEAP.store(null_mut(), Release);
         }
         if h as usize > GONE {
             unsafe {
@@ -604,6 +605,28 @@ const SOLE_UNCLAIMED: usize = 0;
 const SOLE_CLAIMING: usize = 2;
 const SOLE_RETIRED: usize = 4;
 
+/// Exported sole-thread heap pointer for generated code's inline freelist
+/// fast path (`@cinch.typed.alloc.ctor.{8,16,24}`). Non-null ONLY while the
+/// process is single-threaded with no active allocation hooks, heap limit,
+/// leak check, RC debug, or alloc stats.
+#[unsafe(no_mangle)]
+pub static CINCH_FAST_SOLE_HEAP: AtomicPtr<Heap> = AtomicPtr::new(null_mut());
+
+/// Synchronize [`CINCH_FAST_SOLE_HEAP`] with the current sole-thread and
+/// slow-hook state.
+pub(crate) fn sync_fast_sole_heap() {
+    let st = HOT.sole_thread.load(Acquire);
+    if st != SOLE_UNCLAIMED
+        && st != SOLE_CLAIMING
+        && st != SOLE_RETIRED
+        && crate::heap::inline_alloc_allowed()
+    {
+        CINCH_FAST_SOLE_HEAP.store(HOT.sole_heap.load(Relaxed), Release);
+    } else {
+        CINCH_FAST_SOLE_HEAP.store(null_mut(), Release);
+    }
+}
+
 /// Give the calling thread the sole heap's fast path, if no thread has
 /// had it.
 pub(crate) fn claim_sole() {
@@ -620,7 +643,8 @@ pub(crate) fn claim_sole() {
         .is_ok()
     {
         HOT.sole_heap.store(h as *const Heap as *mut Heap, Relaxed);
-        HOT.sole_thread.store(word, Relaxed);
+        HOT.sole_thread.store(word, Release);
+        sync_fast_sole_heap();
     }
 }
 
@@ -653,6 +677,13 @@ fn local_slow() -> Option<&'static Heap> {
 
 #[cold]
 fn start() -> Option<&'static Heap> {
+    // If another thread already claimed sole ownership, a second thread is now
+    // starting: permanently disable the single-threaded inline alloc fast path.
+    let st = HOT.sole_thread.load(Acquire);
+    if st != SOLE_UNCLAIMED && st != SOLE_CLAIMING && st != SOLE_RETIRED && st != crate::sys::thread_word() {
+        HOT.sole_thread.store(SOLE_RETIRED, Release);
+        CINCH_FAST_SOLE_HEAP.store(null_mut(), Release);
+    }
     CURRENT.with(|c| c.set(STARTING as *mut Heap));
     // Register the teardown first: registering may allocate, and those
     // allocations see STARTING. A thread already tearing down cannot

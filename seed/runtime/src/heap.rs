@@ -200,6 +200,8 @@ static LIMIT: AtomicU64 = AtomicU64::new(0);
 struct Config {
     /// 0 means uncapped.
     limit: u64,
+    /// Whether `CINCH_HEAP_LIMIT` was explicitly configured in the environment.
+    explicit_limit: bool,
     /// `CINCH_ALLOC_STATS=1`.
     stats: bool,
     /// `CINCH_RC_DEBUG=1`.
@@ -219,9 +221,12 @@ static CONFIG: LazyLock<Config> = LazyLock::new(|| {
         crate::alloc_kinds::enable();
         crate::sys::atexit(crate::alloc_kinds::print);
     }
-    let limit = configured_limit(env_bytes(c"CINCH_HEAP_LIMIT"));
+    let limit_env = env_bytes(c"CINCH_HEAP_LIMIT");
+    let explicit_limit = limit_env.is_some();
+    let limit = configured_limit(limit_env);
     Config {
         limit,
+        explicit_limit,
         stats,
         rc_debug: env_bytes(c"CINCH_RC_DEBUG") == Some(b"1"),
         leak_check: env_bytes(c"CINCH_LEAK_CHECK") == Some(b"1"),
@@ -476,6 +481,17 @@ pub(crate) fn fast_alloc_enabled() -> bool {
     SLOW_ALLOC_HOOKS.load(Relaxed) == 0
 }
 
+/// Whether generated code may pop directly from `CINCH_FAST_SOLE_HEAP`:
+/// requires zero active slow hooks AND no `CINCH_ALLOC_STATS`, `CINCH_LEAK_CHECK`,
+/// `CINCH_RC_DEBUG`, or `CINCH_HEAP_LIMIT`.
+pub(crate) fn inline_alloc_allowed() -> bool {
+    if !fast_alloc_enabled() {
+        return false;
+    }
+    let c = &*CONFIG;
+    !c.stats && !c.leak_check && !c.rc_debug && !c.explicit_limit
+}
+
 #[inline(always)]
 pub(crate) fn fast_free_enabled() -> bool {
     !SLOW_FREE_HOOKS.load(Relaxed)
@@ -484,11 +500,13 @@ pub(crate) fn fast_free_enabled() -> bool {
 #[inline]
 pub(crate) fn inc_slow_alloc_hooks() {
     SLOW_ALLOC_HOOKS.fetch_add(1, std::sync::atomic::Ordering::Release);
+    crate::small::sync_fast_sole_heap();
 }
 
 #[inline]
 pub(crate) fn dec_slow_alloc_hooks() {
     SLOW_ALLOC_HOOKS.fetch_sub(1, std::sync::atomic::Ordering::Release);
+    crate::small::sync_fast_sole_heap();
 }
 
 #[inline]
