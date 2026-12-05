@@ -1,9 +1,9 @@
 {
-  "commit": "1ad41a99c6290981d928fdecc3694f33b81e2b50",
-  "description": "ABI 10 packed provider with Phase 4 stdlib-next-wave, 40-target/POSIX/BSD sys prelude, and static-tls landing.",
-  "revision": "1ad41a99c6290981d928fdecc3694f33b81e2b50",
+  "commit": "90d1481964052f3c71866d8e4c2c565c3c003257",
+  "description": "ABI 10 packed provider with COW slot specialization, 512B small-object slabs, Rank-2 run-mut/with-mut, Data.ArrayList, and double-ended nullable Data.Vector.",
+  "revision": "90d1481964052f3c71866d8e4c2c565c3c003257",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "b212a9ed92623e48df5fe79ba133d3ea765bd88dc1cc1fe4842801acc872d3cd",
-  "source_sha256": "b212a9ed92623e48df5fe79ba133d3ea765bd88dc1cc1fe4842801acc872d3cd"
+  "source_hash": "3a398b95c722b51c9491e2c7cbb551b92bb16edb94dc7293de4ef9553835585d",
+  "source_sha256": "3a398b95c722b51c9491e2c7cbb551b92bb16edb94dc7293de4ef9553835585d"
 }
