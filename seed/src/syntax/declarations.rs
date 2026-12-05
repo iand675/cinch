@@ -706,7 +706,7 @@ mod owned_effect_tests {
     fn effect_and_type_names_with_the_same_spelling_have_distinct_handles() {
         let span = Span::new(1, 1);
         let mut declarations = vec![
-            Decl::Data(DataDecl { name: Name::new("Event", span), params: vec![], ctors: vec![], span }),
+            Decl::Data(DataDecl { name: Name::new("Event", span), params: vec![], ctors: vec![], deriving: vec![], span }),
             Decl::Effect(EffectDecl { name: Name::new("Event", span), params: vec![], param_kinds: vec![], ops: vec![], op_multishot: vec![], span }),
         ];
         let members = bind_group(&mut declarations);
