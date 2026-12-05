@@ -24,11 +24,11 @@
 //! simplifier iterations then inline the devirtualized lambda bodies directly
 //! into the consumer loop.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::core::{
-    CAlt, CBranch, CPat, Class, CmpOp, Core, FnDef, FnHints, FnMeta, GlobalId, JoinId, LocalId,
-    LssStats, ParamContract, PrimOp, Program, UnitRepr,
+    CAlt, CBranch, CPat, Class, CmpOp, Core, FnDef, FnHints, FnMeta, GlobalId, ImportedLssSummary,
+    JoinId, LocalId, LssStats, ParamContract, PrimOp, Program, UnitRepr,
 };
 use crate::types::Scalar;
 
@@ -337,11 +337,19 @@ fn is_single_word_concrete(c: Class) -> bool {
     matches!(c, Class::Raw | Class::Obj | Class::TObj)
 }
 
+fn symbol_in_external_modules(sym: &str, ext_mods: &[String]) -> bool {
+    ext_mods.iter().any(|m| {
+        sym.strip_prefix(m.as_str())
+            .is_some_and(|rest| rest.starts_with('.'))
+    })
+}
+
 struct FnInfo {
     arity: usize,
     params: Vec<Class>,
     result: Option<Class>,
     definable: bool,
+    external_callable: bool,
 }
 
 struct InstInfo {
@@ -376,6 +384,8 @@ struct Analyzer {
     escaped_sites: HashSet<CtorSiteId>,
     /// Entry/export/method/foreign/quoted roots seeded at Top.
     top_units: HashSet<String>,
+    /// Higher-order summaries imported from external `.cpk` package objects.
+    imported_lss: BTreeMap<String, ImportedLssSummary>,
 }
 
 impl Analyzer {
@@ -386,7 +396,11 @@ impl Analyzer {
             if let Some((tag, arity)) = f.ctor {
                 ctors.insert(f.id.0.clone(), (tag, arity));
             }
-            let definable = f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body;
+            let is_ext = symbol_in_external_modules(&f.id.0, &program.external_modules)
+                || program.imported_units.contains_key(&f.id.0);
+            let definable = f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body && !is_ext;
+            let external_callable =
+                f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body && is_ext;
             fns.insert(
                 f.id.0.clone(),
                 FnInfo {
@@ -394,8 +408,21 @@ impl Analyzer {
                     params: f.repr.params.clone(),
                     result: f.repr.result,
                     definable,
+                    external_callable,
                 },
             );
+        }
+        for (sym, u) in &program.imported_units {
+            if ctors.contains_key(sym) || sym.ends_with(".mk") {
+                continue;
+            }
+            fns.entry(sym.clone()).or_insert_with(|| FnInfo {
+                arity: u.params.len(),
+                params: u.params.clone(),
+                result: u.result,
+                definable: false,
+                external_callable: true,
+            });
         }
         let mut instances = HashMap::new();
         for inst in &program.instances {
@@ -422,7 +449,40 @@ impl Analyzer {
             escaped_lams: HashSet::new(),
             escaped_sites: HashSet::new(),
             top_units: HashSet::new(),
+            imported_lss: program.imported_lss.clone(),
         }
+    }
+
+    fn is_local_definable(&self, id: &str) -> bool {
+        self.fns.get(id).is_some_and(|i| i.definable)
+    }
+
+    fn eval_imported_summary_val(
+        &self,
+        sum: &ImportedLssSummary,
+        arg_vals: &[AbsVal],
+    ) -> AbsVal {
+        if !sum.ret_closed {
+            return AbsVal::top();
+        }
+        let mut res = AbsVal {
+            lams: LamSet::Finite(BTreeSet::new()),
+            ctors: CtorSet::Unknown,
+            dicts: DictSet::Unknown,
+        };
+        for (fn_id, env_len, _) in &sum.ret_targets {
+            res.lams.insert(ClosureTarget {
+                fn_id: fn_id.clone(),
+                env_len: *env_len,
+                classes: Vec::new(),
+            });
+        }
+        for &p_idx in &sum.ret_params {
+            if let Some(pv) = arg_vals.get(p_idx) {
+                res.lams.join_from(&pv.lams);
+            }
+        }
+        res
     }
 
     fn register_sites(&mut self, e: &Core) {
@@ -774,6 +834,24 @@ impl Analyzer {
                 continue;
             };
             if !info.definable || t.env_len > info.arity {
+                if !info.definable && t.env_len == 0 && arg_vals.len() >= info.arity {
+                    let ar = info.arity;
+                    if let Some(sum) = self.imported_lss.get(&t.fn_id).cloned() {
+                        for (k, a) in arg_vals[..ar].iter().enumerate() {
+                            if sum.called_params.get(k).copied().unwrap_or(true) {
+                                self.mark_escape(a);
+                            }
+                        }
+                        let ret = self.eval_imported_summary_val(&sum, &arg_vals[..ar]);
+                        if arg_vals.len() == ar {
+                            res.join_from(&ret);
+                        } else {
+                            let tail_res = self.eval_indirect_app(&ret, &arg_vals[ar..], depth + 1);
+                            res.join_from(&tail_res);
+                        }
+                        continue;
+                    }
+                }
                 for a in arg_vals {
                     self.mark_escape(a);
                 }
@@ -845,6 +923,18 @@ impl Analyzer {
                     if !info.definable {
                         if let Some(&sid) = self.site_by_ptr.get(&ptr) {
                             AbsVal::ctor(sid)
+                        } else if info.external_callable && info.arity > 0 {
+                            AbsVal::lam(ClosureTarget {
+                                fn_id: id.0.clone(),
+                                env_len: 0,
+                                classes: classes.clone(),
+                            })
+                        } else if info.external_callable && info.arity == 0 {
+                            if let Some(sum) = self.imported_lss.get(&id.0) {
+                                self.eval_imported_summary_val(sum, &[])
+                            } else {
+                                AbsVal::top()
+                            }
                         } else {
                             AbsVal::top()
                         }
@@ -937,6 +1027,26 @@ impl Analyzer {
                             return AbsVal::top();
                         };
                         if !info.definable {
+                            let ar = info.arity;
+                            if let Some(sum) = self.imported_lss.get(&id.0).cloned() {
+                                if args.len() == ar {
+                                    for (j, v) in arg_vals.iter().enumerate() {
+                                        if sum.called_params.get(j).copied().unwrap_or(true) {
+                                            self.mark_escape(v);
+                                        }
+                                    }
+                                    return self.eval_imported_summary_val(&sum, &arg_vals);
+                                } else if args.len() > ar {
+                                    for (j, v) in arg_vals[..ar].iter().enumerate() {
+                                        if sum.called_params.get(j).copied().unwrap_or(true) {
+                                            self.mark_escape(v);
+                                        }
+                                    }
+                                    let ret =
+                                        self.eval_imported_summary_val(&sum, &arg_vals[..ar]);
+                                    return self.eval_indirect_app(&ret, &arg_vals[ar..], 0);
+                                }
+                            }
                             for v in &arg_vals {
                                 self.mark_escape(v);
                             }
@@ -1124,11 +1234,19 @@ impl Analyzer {
             Core::Var(l) => self.get_local(unit, *l),
             Core::Global(id, classes) => match self.fns.get(&id.0) {
                 Some(info) if info.definable && info.arity == 0 => self.get_return(&id.0),
-                Some(info) if info.definable && info.arity > 0 => AbsVal::lam(ClosureTarget {
-                    fn_id: id.0.clone(),
-                    env_len: 0,
-                    classes: classes.clone(),
-                }),
+                Some(info) if (info.definable || info.external_callable) && info.arity > 0 => {
+                    AbsVal::lam(ClosureTarget {
+                        fn_id: id.0.clone(),
+                        env_len: 0,
+                        classes: classes.clone(),
+                    })
+                }
+                Some(info) if info.external_callable && info.arity == 0 => {
+                    match self.imported_lss.get(&id.0) {
+                        Some(sum) => self.eval_imported_summary_val(sum, &[]),
+                        None => AbsVal::top(),
+                    }
+                }
                 None if self.instances.contains_key(&id.0) => AbsVal::dict(DictTarget {
                     inst_id: id.0.clone(),
                     classes: classes.clone(),
@@ -1188,6 +1306,15 @@ impl Analyzer {
                             env_len: args.len(),
                             classes: classes.clone(),
                         }),
+                        Some(info) if !info.definable && args.len() == info.arity => {
+                            if let Some(sum) = self.imported_lss.get(&id.0) {
+                                let arg_vals: Vec<AbsVal> =
+                                    args.iter().map(|a| self.eval_readonly(unit, a)).collect();
+                                self.eval_imported_summary_val(sum, &arg_vals)
+                            } else {
+                                AbsVal::top()
+                            }
+                        }
                         _ => AbsVal::top(),
                     }
                 }
@@ -1225,7 +1352,7 @@ impl Analyzer {
 
     fn run_fixpoint(&mut self, program: &Program) {
         for f in &program.fns {
-            if f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body {
+            if self.is_local_definable(&f.id.0) {
                 self.register_sites(&f.body);
             }
         }
@@ -1233,7 +1360,7 @@ impl Analyzer {
         for _ in 0..MAX_FIXPOINT_ITERS {
             self.changed = false;
             for f in &program.fns {
-                if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
+                if !self.is_local_definable(&f.id.0) {
                     continue;
                 }
                 let rv = self.eval(&f.id.0, &f.body);
@@ -1492,6 +1619,10 @@ struct Plan {
     /// True when the head is `DictProj` of a closed singleton zero-subdict
     /// dictionary, allowing direct rewrite without projecting the dictionary.
     skip_dict_proj: bool,
+    /// When `Some(ar)`, the original `Core::App(Core::Global(..), args)` is
+    /// over-applied (`args.len() > ar`), and the cascade devirtualizes the
+    /// result of applying the first `ar` arguments to the remaining arguments.
+    overapply_prefix: Option<usize>,
 }
 
 fn plan_devirt(
@@ -1540,10 +1671,15 @@ fn plan_devirt_inner(
             return None;
         }
         let info = analyzer.fns.get(&t.fn_id)?;
-        if !info.definable || t.env_len >= info.arity {
+        if (!info.definable && !info.external_callable) || t.env_len >= info.arity {
             return None;
         }
         let rem = info.arity - t.env_len;
+        if !info.definable && argc < rem {
+            // Do not synthesize under-applied `Core::Lam` over an external
+            // function whose `.app` stub has internal linkage in its package.
+            return None;
+        }
         // Exact match is always valid; under- or over-applied currying requires a
         // closed finite lambda set (and under-applied requires a singleton target).
         if rem != argc {
@@ -1601,6 +1737,7 @@ fn plan_devirt_inner(
         exhaustive,
         check_env_len,
         skip_dict_proj: false,
+        overapply_prefix: None,
     })
 }
 
@@ -1669,11 +1806,42 @@ fn collect_plans(
                                                 exhaustive: true,
                                                 check_env_len: false,
                                                 skip_dict_proj: true,
+                                                overapply_prefix: None,
                                             },
                                         );
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+            if let Core::Global(id, _) = &**head {
+                if let Some(info) = analyzer.fns.get(&id.0) {
+                    if (info.definable || info.external_callable)
+                        && args.len() > info.arity
+                        && info.result.is_none_or(|c| matches!(c, Class::Obj | Class::TObj))
+                    {
+                        let hv = if info.definable {
+                            analyzer.get_return(&id.0)
+                        } else if let Some(sum) = analyzer.imported_lss.get(&id.0) {
+                            let arg_vals: Vec<AbsVal> = args[..info.arity]
+                                .iter()
+                                .map(|a| analyzer.eval_readonly(unit, a))
+                                .collect();
+                            analyzer.eval_imported_summary_val(sum, &arg_vals)
+                        } else {
+                            AbsVal::top()
+                        };
+                        if let Some(mut plan) = plan_devirt(
+                            analyzer,
+                            main_id,
+                            &hv,
+                            &args[info.arity..],
+                            closed_web_keys,
+                        ) {
+                            plan.overapply_prefix = Some(info.arity);
+                            out.insert(e as *const Core as usize, plan);
                         }
                     }
                 }
@@ -1819,9 +1987,15 @@ fn rewrite_plans(
                 rewrite_plans(a, plans, fns, known_envs, next_local, rewritten, stats);
             }
             if let Some(plan) = plans.get(&ptr) {
-                let Core::App(head, mut args) = std::mem::replace(e, Core::Unit) else {
+                let Core::App(mut head, mut args) = std::mem::replace(e, Core::Unit) else {
                     unreachable!()
                 };
+                if let Some(ar) = plan.overapply_prefix {
+                    let extra = args.split_off(ar);
+                    let sat = Core::App(head, args);
+                    head = Box::new(sat);
+                    args = extra;
+                }
                 if plan.skip_dict_proj {
                     if let Core::DictProj(dict, _, _, _) = *head {
                         let t = &plan.targets[0];
@@ -6076,7 +6250,7 @@ fn build_web_disjoint_set(
     let mut handled_ptrs: HashSet<usize> = HashSet::new();
     let empty_ctors = HashMap::new();
     for f in &program.fns {
-        if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
+        if !analyzer.is_local_definable(&f.id.0) {
             continue;
         }
         scan_webs_expr(&f.id.0, &f.body, false, true, ctx, &empty_ctors, &mut uf, &mut handled_ptrs);
@@ -7198,4 +7372,597 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
         program.fns.extend(new_flat_fns);
     }
     rewritten
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SumAbsVal {
+    ret_closed: bool,
+    ret_params: BTreeSet<usize>,
+    ret_targets: BTreeSet<(String, usize)>,
+}
+
+impl SumAbsVal {
+    fn bottom() -> Self {
+        SumAbsVal {
+            ret_closed: true,
+            ret_params: BTreeSet::new(),
+            ret_targets: BTreeSet::new(),
+        }
+    }
+
+    fn top() -> Self {
+        SumAbsVal {
+            ret_closed: false,
+            ret_params: BTreeSet::new(),
+            ret_targets: BTreeSet::new(),
+        }
+    }
+
+    fn param(idx: usize) -> Self {
+        let mut ret_params = BTreeSet::new();
+        ret_params.insert(idx);
+        SumAbsVal {
+            ret_closed: true,
+            ret_params,
+            ret_targets: BTreeSet::new(),
+        }
+    }
+
+    fn target(fn_id: String, env_len: usize) -> Self {
+        let mut ret_targets = BTreeSet::new();
+        ret_targets.insert((fn_id, env_len));
+        SumAbsVal {
+            ret_closed: true,
+            ret_params: BTreeSet::new(),
+            ret_targets,
+        }
+    }
+
+    fn join_from(&mut self, other: &Self) -> bool {
+        if !self.ret_closed {
+            return false;
+        }
+        if !other.ret_closed {
+            self.ret_closed = false;
+            self.ret_params.clear();
+            self.ret_targets.clear();
+            return true;
+        }
+        let mut changed = false;
+        for &p in &other.ret_params {
+            if self.ret_params.insert(p) {
+                changed = true;
+            }
+        }
+        for t in &other.ret_targets {
+            if self.ret_targets.insert(t.clone()) {
+                changed = true;
+            }
+        }
+        if self.ret_targets.len() > MAX_LAM_SET {
+            self.ret_closed = false;
+            self.ret_params.clear();
+            self.ret_targets.clear();
+            return true;
+        }
+        changed
+    }
+}
+
+#[derive(Clone, Debug)]
+struct FnSumState {
+    ret: SumAbsVal,
+    called_params: Vec<bool>,
+}
+
+struct SumAnalyzer<'a> {
+    program: &'a Program,
+    fns: HashMap<&'a str, &'a FnDef>,
+    locals: HashMap<&'a str, HashMap<LocalId, SumAbsVal>>,
+    join_params: HashMap<&'a str, HashMap<(JoinId, usize), SumAbsVal>>,
+    states: HashMap<&'a str, FnSumState>,
+    changed: bool,
+}
+
+impl<'a> SumAnalyzer<'a> {
+    fn is_definable(&self, f: &FnDef) -> bool {
+        f.prim.is_none()
+            && f.ctor.is_none()
+            && !f.meta.prim_body
+            && !symbol_in_external_modules(&f.id.0, &self.program.external_modules)
+            && !self.program.imported_units.contains_key(&f.id.0)
+    }
+
+    fn mark_called(&mut self, unit: &str, v: &SumAbsVal) {
+        if let Some(st) = self.states.get_mut(unit) {
+            for &p in &v.ret_params {
+                if let Some(slot) = st.called_params.get_mut(p) {
+                    if !*slot {
+                        *slot = true;
+                        self.changed = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn join_local(&mut self, unit: &'a str, l: LocalId, val: &SumAbsVal) {
+        let entry = self
+            .locals
+            .entry(unit)
+            .or_default()
+            .entry(l)
+            .or_insert_with(SumAbsVal::bottom);
+        if entry.join_from(val) {
+            self.changed = true;
+        }
+    }
+
+    fn get_local(&self, unit: &str, l: LocalId) -> SumAbsVal {
+        self.locals
+            .get(unit)
+            .and_then(|m| m.get(&l))
+            .cloned()
+            .unwrap_or_else(SumAbsVal::bottom)
+    }
+
+    fn join_join_param(&mut self, unit: &'a str, jid: JoinId, idx: usize, val: &SumAbsVal) {
+        let entry = self
+            .join_params
+            .entry(unit)
+            .or_default()
+            .entry((jid, idx))
+            .or_insert_with(SumAbsVal::bottom);
+        if entry.join_from(val) {
+            self.changed = true;
+        }
+    }
+
+    fn get_join_param(&self, unit: &str, jid: JoinId, idx: usize) -> SumAbsVal {
+        self.join_params
+            .get(unit)
+            .and_then(|m| m.get(&(jid, idx)))
+            .cloned()
+            .unwrap_or_else(SumAbsVal::bottom)
+    }
+
+    fn instantiate_imported(
+        &mut self,
+        unit: &str,
+        sum: &ImportedLssSummary,
+        arg_vals: &[SumAbsVal],
+    ) -> SumAbsVal {
+        for (j, av) in arg_vals.iter().enumerate() {
+            if sum.called_params.get(j).copied().unwrap_or(true) {
+                self.mark_called(unit, av);
+            }
+        }
+        if !sum.ret_closed {
+            return SumAbsVal::top();
+        }
+        let mut res = SumAbsVal::bottom();
+        for (fid, env_len, _) in &sum.ret_targets {
+            if !res.join_from(&SumAbsVal::target(fid.clone(), *env_len)) {
+                // Keep ret_targets updated even if join_from did not report change on fresh bottom.
+            }
+        }
+        for &p in &sum.ret_params {
+            if let Some(av) = arg_vals.get(p) {
+                res.join_from(av);
+            }
+        }
+        res
+    }
+
+    fn instantiate_local(
+        &mut self,
+        caller: &str,
+        callee: &str,
+        arg_vals: &[SumAbsVal],
+    ) -> SumAbsVal {
+        let Some(st) = self.states.get(callee).cloned() else {
+            for av in arg_vals {
+                self.mark_called(caller, av);
+            }
+            return SumAbsVal::top();
+        };
+        for (j, av) in arg_vals.iter().enumerate() {
+            if st.called_params.get(j).copied().unwrap_or(true) {
+                self.mark_called(caller, av);
+            }
+        }
+        if !st.ret.ret_closed {
+            return SumAbsVal::top();
+        }
+        let mut res = SumAbsVal::bottom();
+        for t in &st.ret.ret_targets {
+            res.join_from(&SumAbsVal::target(t.0.clone(), t.1));
+        }
+        for &p in &st.ret.ret_params {
+            if let Some(av) = arg_vals.get(p) {
+                res.join_from(av);
+            }
+        }
+        res
+    }
+
+    fn eval_indirect(
+        &mut self,
+        caller: &'a str,
+        hv: &SumAbsVal,
+        arg_vals: &[SumAbsVal],
+        depth: usize,
+    ) -> SumAbsVal {
+        if depth > 4 || !hv.ret_closed || !hv.ret_params.is_empty() {
+            for av in arg_vals {
+                self.mark_called(caller, av);
+            }
+            return SumAbsVal::top();
+        }
+        if hv.ret_targets.is_empty() {
+            return SumAbsVal::bottom();
+        }
+        let mut res = SumAbsVal::bottom();
+        for (fid, env_len) in &hv.ret_targets {
+            if *env_len == 0 {
+                if let Some(&cf) = self.fns.get(fid.as_str()) {
+                    if self.is_definable(cf) {
+                        let ar = cf.params.len();
+                        if arg_vals.len() == ar {
+                            let one = self.instantiate_local(caller, fid, arg_vals);
+                            res.join_from(&one);
+                            continue;
+                        } else if arg_vals.len() > ar {
+                            let sat = self.instantiate_local(caller, fid, &arg_vals[..ar]);
+                            let tail = self.eval_indirect(caller, &sat, &arg_vals[ar..], depth + 1);
+                            res.join_from(&tail);
+                            continue;
+                        }
+                    }
+                }
+            }
+            for av in arg_vals {
+                self.mark_called(caller, av);
+            }
+            res.join_from(&SumAbsVal::top());
+        }
+        res
+    }
+
+    fn eval(&mut self, unit: &'a str, e: &Core) -> SumAbsVal {
+        match e {
+            Core::Int(_)
+            | Core::Wide(_)
+            | Core::ConstBig { .. }
+            | Core::ConstBytes(_)
+            | Core::ConstString { .. }
+            | Core::ConstSym(_)
+            | Core::Bool(_)
+            | Core::Unit
+            | Core::Fault
+            | Core::EvAllocEntry
+            | Core::Bubble
+            | Core::Zero(_)
+            | Core::SyntaxLit(..)
+            | Core::StrLit(_)
+            | Core::LazyAlloc
+            | Core::BoxAlloc => SumAbsVal::bottom(),
+            Core::SpliceVal(_) | Core::Prim(_) | Core::Foreign(_) | Core::Ctor(..) => {
+                SumAbsVal::top()
+            }
+            Core::Var(l) => self.get_local(unit, *l),
+            Core::Global(id, classes) => {
+                if let Some(&cf) = self.fns.get(id.0.as_str()) {
+                    if self.is_definable(cf) {
+                        if cf.params.is_empty() {
+                            return self
+                                .states
+                                .get(id.0.as_str())
+                                .map(|s| s.ret.clone())
+                                .unwrap_or_else(SumAbsVal::bottom);
+                        } else if classes.is_empty()
+                            && cf.repr.params.iter().all(|&c| is_single_word_concrete(c))
+                            && cf.repr.result.is_none_or(is_single_word_concrete)
+                        {
+                            return SumAbsVal::target(id.0.clone(), 0);
+                        }
+                    }
+                }
+                SumAbsVal::top()
+            }
+            Core::Lam { fn_id, env, classes } => {
+                for a in env {
+                    let av = self.eval(unit, a);
+                    self.mark_called(unit, &av);
+                }
+                if let Some(&cf) = self.fns.get(fn_id.0.as_str()) {
+                    if self.is_definable(cf)
+                        && env.len() <= cf.params.len()
+                        && classes.is_empty()
+                        && cf.repr.params.iter().all(|&c| is_single_word_concrete(c))
+                        && cf.repr.result.is_none_or(is_single_word_concrete)
+                    {
+                        return SumAbsVal::target(fn_id.0.clone(), env.len());
+                    }
+                }
+                SumAbsVal::top()
+            }
+            Core::App(head, args) => {
+                let arg_vals: Vec<SumAbsVal> = args.iter().map(|a| self.eval(unit, a)).collect();
+                match &**head {
+                    Core::Prim(op) => {
+                        if matches!(
+                            op,
+                            PrimOp::WordOp {
+                                op: crate::core::WordOp::TagOr | crate::core::WordOp::Untag
+                            }
+                        ) {
+                            arg_vals.first().cloned().unwrap_or_else(SumAbsVal::top)
+                        } else if is_pure_scalar_prim(*op) {
+                            SumAbsVal::bottom()
+                        } else {
+                            for av in &arg_vals {
+                                self.mark_called(unit, av);
+                            }
+                            SumAbsVal::top()
+                        }
+                    }
+                    Core::Ctor(..) | Core::Foreign(_) => {
+                        for av in &arg_vals {
+                            self.mark_called(unit, av);
+                        }
+                        SumAbsVal::top()
+                    }
+                    Core::Global(id, classes) => {
+                        if let Some(&cf) = self.fns.get(id.0.as_str()) {
+                            if self.is_definable(cf) {
+                                let ar = cf.params.len();
+                                if args.len() == ar {
+                                    return self.instantiate_local(unit, &id.0, &arg_vals);
+                                } else if args.len() < ar {
+                                    for av in &arg_vals {
+                                        self.mark_called(unit, av);
+                                    }
+                                    if classes.is_empty()
+                                        && cf.repr.params.iter().all(|&c| is_single_word_concrete(c))
+                                        && cf.repr.result.is_none_or(is_single_word_concrete)
+                                    {
+                                        return SumAbsVal::target(id.0.clone(), args.len());
+                                    }
+                                    return SumAbsVal::top();
+                                } else {
+                                    let sat =
+                                        self.instantiate_local(unit, &id.0, &arg_vals[..ar]);
+                                    return self.eval_indirect(
+                                        unit,
+                                        &sat,
+                                        &arg_vals[ar..],
+                                        0,
+                                    );
+                                }
+                            }
+                        }
+                        if let Some(sum) = self.program.imported_lss.get(&id.0) {
+                            if let Some(u) = self.program.imported_units.get(&id.0) {
+                                let ar = u.params.len();
+                                if args.len() == ar {
+                                    return self.instantiate_imported(unit, sum, &arg_vals);
+                                } else if args.len() > ar {
+                                    let sat = self.instantiate_imported(
+                                        unit,
+                                        sum,
+                                        &arg_vals[..ar],
+                                    );
+                                    return self.eval_indirect(
+                                        unit,
+                                        &sat,
+                                        &arg_vals[ar..],
+                                        0,
+                                    );
+                                }
+                            }
+                        }
+                        for av in &arg_vals {
+                            self.mark_called(unit, av);
+                        }
+                        SumAbsVal::top()
+                    }
+                    _ => {
+                        let hv = self.eval(unit, head);
+                        self.mark_called(unit, &hv);
+                        self.eval_indirect(unit, &hv, &arg_vals, 0)
+                    }
+                }
+            }
+            Core::Let(l, _, v, body) => {
+                let vv = self.eval(unit, v);
+                self.join_local(unit, *l, &vv);
+                self.eval(unit, body)
+            }
+            Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => {
+                self.eval(unit, body)
+            }
+            Core::Join { id, params, body, rest } => {
+                for (j, (p, _)) in params.iter().enumerate() {
+                    let jp = self.get_join_param(unit, *id, j);
+                    self.join_local(unit, *p, &jp);
+                }
+                let mut res = self.eval(unit, rest);
+                let bv = self.eval(unit, body);
+                res.join_from(&bv);
+                res
+            }
+            Core::Jump { id, args } => {
+                for (j, a) in args.iter().enumerate() {
+                    let av = self.eval(unit, a);
+                    self.join_join_param(unit, *id, j, &av);
+                }
+                SumAbsVal::bottom()
+            }
+            Core::If(cond, t, f) => {
+                let _ = self.eval(unit, cond);
+                let mut res = self.eval(unit, &t.body);
+                let fv = self.eval(unit, &f.body);
+                res.join_from(&fv);
+                res
+            }
+            Core::Case { scrut, alts } => {
+                let sv = self.eval(unit, scrut);
+                let mut res = SumAbsVal::bottom();
+                for alt in alts {
+                    match &alt.pat {
+                        CPat::Wild => {}
+                        CPat::Var(l, _) => self.join_local(unit, *l, &sv),
+                        CPat::Con { fields, .. } => {
+                            self.mark_called(unit, &sv);
+                            for &f in fields {
+                                self.join_local(unit, f, &SumAbsVal::top());
+                            }
+                        }
+                    }
+                    let av = self.eval(unit, &alt.body);
+                    res.join_from(&av);
+                }
+                res
+            }
+            Core::ClosureIs { closure, .. } => {
+                let _ = self.eval(unit, closure);
+                SumAbsVal::bottom()
+            }
+            Core::Proj(inner, _)
+            | Core::ClosureEnv { closure: inner, .. }
+            | Core::Demand(inner, _)
+            | Core::BoxGet(inner, _)
+            | Core::BoxClear(inner, _)
+            | Core::DictProj(inner, ..) => {
+                let iv = self.eval(unit, inner);
+                self.mark_called(unit, &iv);
+                SumAbsVal::top()
+            }
+            Core::Reuse { args, .. } | Core::InstDict(_, args, _) => {
+                for a in args {
+                    let av = self.eval(unit, a);
+                    self.mark_called(unit, &av);
+                }
+                SumAbsVal::top()
+            }
+            Core::LazyInit(_, v) | Core::BoxInit(_, v, _) | Core::RefSet(_, v, _) => {
+                let vv = self.eval(unit, v);
+                self.mark_called(unit, &vv);
+                SumAbsVal::bottom()
+            }
+            Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+                for h in holes {
+                    let hv = self.eval(unit, h);
+                    self.mark_called(unit, &hv);
+                }
+                SumAbsVal::top()
+            }
+        }
+    }
+}
+
+/// Compute modular higher-order / lambda-set summaries for exported `.cpk`
+/// units without caller-to-callee parameter pollution.
+pub fn compute_lss_summaries(
+    program: &Program,
+    exported_units: &HashSet<&str>,
+) -> BTreeMap<String, ImportedLssSummary> {
+    let fns: HashMap<&str, &FnDef> = program.fns.iter().map(|f| (f.id.0.as_str(), f)).collect();
+    let mut analyzer = SumAnalyzer {
+        program,
+        fns,
+        locals: HashMap::new(),
+        join_params: HashMap::new(),
+        states: HashMap::new(),
+        changed: false,
+    };
+    let mut unit_names: Vec<&str> = Vec::new();
+    for f in &program.fns {
+        if analyzer.is_definable(f) {
+            let name = f.id.0.as_str();
+            let arity = f.params.len();
+            let mut lmap = HashMap::new();
+            for j in 0..arity {
+                lmap.insert(LocalId(j), SumAbsVal::param(j));
+            }
+            analyzer.locals.insert(name, lmap);
+            analyzer.states.insert(
+                name,
+                FnSumState {
+                    ret: SumAbsVal::bottom(),
+                    called_params: vec![false; arity],
+                },
+            );
+            unit_names.push(name);
+        }
+    }
+    for _ in 0..MAX_FIXPOINT_ITERS {
+        analyzer.changed = false;
+        for &name in &unit_names {
+            let body = &analyzer.fns[name].body;
+            let rv = analyzer.eval(name, body);
+            if let Some(st) = analyzer.states.get_mut(name) {
+                if st.ret.join_from(&rv) {
+                    analyzer.changed = true;
+                }
+            }
+        }
+        if !analyzer.changed {
+            break;
+        }
+    }
+    let mut out = BTreeMap::new();
+    for f in &program.fns {
+        let name = f.id.0.as_str();
+        if !exported_units.contains(name) || !analyzer.is_definable(f) {
+            continue;
+        }
+        let Some(st) = analyzer.states.get(name) else {
+            continue;
+        };
+        let mut ret_closed = st.ret.ret_closed;
+        let mut ret_params: Vec<usize> = Vec::new();
+        let mut ret_targets: Vec<(String, usize, usize)> = Vec::new();
+        if ret_closed {
+            ret_params.extend(st.ret.ret_params.iter().copied());
+            for (t_id, env_len) in &st.ret.ret_targets {
+                let valid = exported_units.contains(t_id.as_str())
+                    && analyzer.fns.get(t_id.as_str()).is_some_and(|tf| {
+                        analyzer.is_definable(tf)
+                            && *env_len < tf.params.len()
+                            && tf.repr.params.iter().all(|&c| is_single_word_concrete(c))
+                            && tf.repr.result.is_none_or(is_single_word_concrete)
+                    });
+                if !valid {
+                    ret_closed = false;
+                    ret_params.clear();
+                    ret_targets.clear();
+                    break;
+                }
+                let ar = analyzer.fns[t_id.as_str()].params.len();
+                ret_targets.push((t_id.clone(), *env_len, ar));
+            }
+        }
+        let has_ret_info = ret_closed && (!ret_params.is_empty() || !ret_targets.is_empty());
+        let has_uncalled_obj_param = (0..f.params.len()).any(|j| {
+            !st.called_params[j]
+                && !matches!(
+                    f.repr.params.get(j).copied(),
+                    Some(Class::Raw | Class::Wide | Class::Val { .. })
+                )
+        });
+        if has_ret_info || has_uncalled_obj_param {
+            out.insert(
+                f.id.0.clone(),
+                ImportedLssSummary {
+                    ret_closed,
+                    ret_params,
+                    ret_targets,
+                    called_params: st.called_params.clone(),
+                },
+            );
+        }
+    }
+    out
 }

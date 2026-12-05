@@ -4500,6 +4500,18 @@ pub struct Program {
     /// in open/package builds to stack-allocate (`RC_FRAME`) values passed to
     /// proven non-escaping imported parameters.
     pub imported_non_escape: std::collections::BTreeMap<String, Vec<bool>>,
+    /// Higher-order / lambda-set summaries imported from `.cpk` package
+    /// objects (`"lss"` per unit row), preserving closed target sets, param
+    /// forwarding, and non-called closure parameters across package boundaries.
+    pub imported_lss: std::collections::BTreeMap<String, ImportedLssSummary>,
+    /// Exported unit ABI signatures (`params`, `result`) imported from `.cpk`
+    /// package objects so devirtualization can emit direct external calls and
+    /// `ClosureIs` checks against imported targets.
+    pub imported_units: std::collections::BTreeMap<String, ImportedUnitAbi>,
+    /// Module names owned by external `.cpk` package objects in this build:
+    /// `lambda_set` treats units in these modules as external boundaries fed by
+    /// `imported_lss` rather than peeking at their checked bodies.
+    pub external_modules: Vec<String>,
     /// The units of an open program whose lent convention lives in a
     /// worker rather than at their own symbol (`crate::rc::insert_open`):
     /// the symbol stays owned for callers in other artifacts, and the
@@ -4564,6 +4576,23 @@ pub enum GlobalAllocatorPlan {
     },
 }
 
+/// Higher-order lambda-set summary published per unit row (`"lss"`) in `.cpk`
+/// package object ABI metadata.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportedLssSummary {
+    pub ret_closed: bool,
+    pub ret_params: Vec<usize>,
+    pub ret_targets: Vec<(String, usize, usize)>,
+    pub called_params: Vec<bool>,
+}
+
+/// Physical unit ABI signature published per unit row in `.cpk` metadata.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportedUnitAbi {
+    pub params: Vec<Class>,
+    pub result: Option<Class>,
+}
+
 /// Where a unit with lent parameters takes them ([`Program::lent_entries`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LentEntry {
@@ -4596,6 +4625,9 @@ impl Program {
             inline: Default::default(),
             borrowed: Default::default(),
             imported_non_escape: Default::default(),
+            imported_lss: Default::default(),
+            imported_units: Default::default(),
+            external_modules: Vec::new(),
             lent_entries: Default::default(),
             private_modules: Vec::new(),
             value_layouts: Vec::new(),
@@ -4644,6 +4676,9 @@ impl Program {
             inline: self.inline.clone(),
             borrowed: self.borrowed.clone(),
             imported_non_escape: self.imported_non_escape.clone(),
+            imported_lss: self.imported_lss.clone(),
+            imported_units: self.imported_units.clone(),
+            external_modules: self.external_modules.clone(),
             lent_entries: self.lent_entries.clone(),
             private_modules: self.private_modules.clone(),
             value_layouts: self.value_layouts.clone(),
@@ -10804,6 +10839,9 @@ mod tests {
             stack: Default::default(),
             borrowed: Default::default(),
             imported_non_escape: Default::default(),
+            imported_lss: Default::default(),
+            imported_units: Default::default(),
+            external_modules: Vec::new(),
             lent_entries: Default::default(),
             private_modules: Vec::new(),
             unique_releases: Default::default(),
@@ -10871,6 +10909,9 @@ mod tests {
             stack: Default::default(),
             borrowed: Default::default(),
             imported_non_escape: Default::default(),
+            imported_lss: Default::default(),
+            imported_units: Default::default(),
+            external_modules: Vec::new(),
             lent_entries: Default::default(),
             private_modules: Vec::new(),
             unique_releases: Default::default(),

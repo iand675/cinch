@@ -9,10 +9,10 @@ module Cinch.RuntimeIr where
   import Cinch.Promote (PromotedFn, is-promoted-fn-name)
   import Cinch.BodyContract (binding-name, binding-native, binding-function, ForeignBoundary, ForeignParameter, PrimUseContract, PrimitiveFragment, RuntimePrimVariant, InlinePrimitive)
   import Cinch.Total (TotalFunction, TotalTerm, TotalArguments, total-term, total-parameters, total-result, term-node, argument-node, LocalTerm, NumberTerm, PrimitiveTerm, NextArgument, NoArguments)
-  import Cinch.Object (RuntimeObject, RuntimeUnit, LentContract, object-unit, object-variant, object-dictionary, object-family, object-conditional-unit, object-closed-method-unit, object-specialized-method-unit, object-string-layout, object-constructor-layout, object-lent-fns, object-lent-methods, object-non-escape-fns, llvm-object-symbol, llvm-data-bytes)
+  import Cinch.Object (RuntimeObject, RuntimeUnit, LentContract, LssTarget, LssUnitSummary, object-unit, object-variant, object-dictionary, object-family, object-conditional-unit, object-closed-method-unit, object-specialized-method-unit, object-string-layout, object-constructor-layout, object-lent-fns, object-lent-methods, object-non-escape-fns, object-lss-summaries, object-exported-units, llvm-object-symbol, llvm-data-bytes)
   import Cinch.UnpackMatch (lower-unpacked-patterns, lower-unpacked-patterns-with-source, needs-unpacked-patterns)
   import Cinch.Ad (lower-ad-program, lower-ad-program-with-source)
-  import Cinch.PartialEval (partial-eval-program, partial-eval-program-with-roots, partial-eval-program-with-source, partial-eval-program-with-roots-and-source, partial-eval-program-with-instances, partial-eval-program-with-instances-and-source, partial-eval-program-with-instances-and-datas, partial-eval-program-with-instances-datas-and-source, LssStats, lss-empty-stats, lss-stats-summary, partial-eval-program-with-instances-datas-stats-and-source)
+  import Cinch.PartialEval (partial-eval-program, partial-eval-program-with-roots, partial-eval-program-with-source, partial-eval-program-with-roots-and-source, partial-eval-program-with-instances, partial-eval-program-with-instances-and-source, partial-eval-program-with-instances-and-datas, partial-eval-program-with-instances-datas-and-source, LssStats, lss-empty-stats, lss-stats-summary, partial-eval-program-with-instances-datas-stats-and-source, partial-eval-program-with-object-stats-and-source, lss-compute-export-summaries)
   import Cinch.Core
   import Cinch.Foreign
   import Cinch.SourceEmission
@@ -11936,7 +11936,40 @@ module Cinch.RuntimeIr where
                               (drop-if clo-drop (core-type clo) clo-word w16, res)))))
             None -> unsupported w sp "closure-is target needs known closure parameter classes")
         None -> unsupported w sp "closure-is target has no monomorphic context"
-      None -> unsupported w sp "closure-is target definition not found"
+      None -> case (writer-program w).object of
+        Some provider -> (case object-unit fn-name provider of
+          Some unit ->
+            let w1 = request-demand (ExternalDemand unit) w in
+            (case borrowed-operand definitions locals w1 clo of
+              (w2, clo-word, clo-drop) ->
+                let (w3, ptr-reg) = fresh w2 "%clop" in
+                let w4 = insn5 w3 "  " ptr-reg " = inttoptr i64 " clo-word " to ptr" in
+                (case load-word w4 ptr-reg "0" of
+                  (w5, code-word) ->
+                    let (w6, ext-clo) = call w5 (llvm-object-symbol (unit.closure)) [] in
+                    let (w7, ext-ptr) = fresh w6 "%cloep" in
+                    let w8 = insn5 w7 "  " ext-ptr " = inttoptr i64 " ext-clo " to ptr" in
+                    (case load-word w8 ext-ptr "0" of
+                      (w9, want-word) ->
+                        let (w10, eq-code) = fresh w9 "%cloeq" in
+                        let w11 = insn6 w10 "  " eq-code " = icmp eq i64 " code-word ", " want-word in
+                        (case env-opt of
+                          None ->
+                            let (w12, res) = fresh w11 "%clor" in
+                            let w13 = insn5 w12 "  " res " = zext i1 " eq-code " to i64" in
+                            (drop-if clo-drop (core-type clo) clo-word w13, res)
+                          Some env-text ->
+                            (case load-word w11 ptr-reg "2" of
+                              (w12, nf-word) ->
+                                let (w13, eq-nf) = fresh w12 "%clonf" in
+                                let w14 = insn6 w13 "  " eq-nf " = icmp eq i64 " nf-word ", " env-text in
+                                let (w15, both) = fresh w14 "%clob" in
+                                let w16 = insn6 w15 "  " both " = and i1 " eq-code ", " eq-nf in
+                                let (w17, res) = fresh w16 "%clor" in
+                                let w18 = insn5 w17 "  " res " = zext i1 " both " to i64" in
+                                (drop-if clo-drop (core-type clo) clo-word w18, res))))))
+          None -> unsupported w sp "closure-is target definition not found")
+        None -> unsupported w sp "closure-is target definition not found"
 
   closure-primitive :: List CoreDefinition -> List Local -> Writer -> Span -> UType -> String -> CoreTerm -> (Writer, String)
   closure-primitive definitions locals w sp ty op args = case args of
@@ -17012,15 +17045,29 @@ module Cinch.RuntimeIr where
     let fc = case hash-map-lookup sym (program-consumed-params info) of Some m -> m; None -> [] in
     let comb = case (fb, fc) of ([], c) -> c; (b, []) -> b; (b, c) -> library-or-masks b c in
     if list-length comb == arity && library-any-true comb then Some comb else None
-  library-unit :: String -> List Nat -> Nat -> Option (List Bool) -> Option (List Bool) -> Json
-  library-unit name params result lent non-esc =
-    let with-non-esc = case non-esc of
+  library-nats :: List Nat -> Json
+  library-nats xs = case xs of [] -> JArrEnd; first : rest -> JArr (JNum (nat-to-int first)) (library-nats rest)
+  library-lss-targets :: List LssTarget -> Json
+  library-lss-targets xs = case xs of
+    [] -> JArrEnd
+    (LssTarget sym elen ar) : rest -> JArr (JArr (JStr sym) (JArr (JNum (nat-to-int elen)) (JArr (JNum (nat-to-int ar)) JArrEnd))) (library-lss-targets rest)
+  library-lss-json :: LssUnitSummary -> Json
+  library-lss-json sum = JObj "called_params" (library-bools (sum.called-params))
+    (JObj "ret_closed" (JBool (sum.ret-closed))
+      (JObj "ret_params" (library-nats (sum.ret-params))
+        (JObj "ret_targets" (library-lss-targets (sum.ret-targets)) JObjEnd)))
+  library-unit :: String -> List Nat -> Nat -> Option (List Bool) -> Option (List Bool) -> Option LssUnitSummary -> Json
+  library-unit name params result lent non-esc lss-opt =
+    let tail-ne = (case non-esc of
           Some ne | library-any-true ne -> JObj "non_escape" (library-bools ne) JObjEnd
-          other -> JObjEnd in
+          other -> JObjEnd) in
+    let tail-lss = (case lss-opt of
+          Some lss-sum -> JObj "lss" (library-lss-json lss-sum) tail-ne
+          None -> tail-ne) in
     let base = JObj "symbol" (JStr name)
           (JObj "closure_entry" (JStr (cat [name, ".object-closure"]))
             (JObj "arity" (JNum (nat-to-int (list-length params)))
-              (JObj "params" (library-classes params) (JObj "result" (library-class result) with-non-esc)))) in
+              (JObj "params" (library-classes params) (JObj "result" (library-class result) tail-lss)))) in
     case lent of
       None -> base
       Some modes ->
@@ -17091,11 +17138,11 @@ module Cinch.RuntimeIr where
           None -> None)
         None -> None)
       None -> None
-  library-bridges :: List CoreDefinition -> List (String, List Nat, String) -> List (String, List Nat, String) -> Writer -> (Writer, Json)
-  library-bridges definitions roots seen w = case roots of
+  library-bridges :: HashMap String LssUnitSummary -> List CoreDefinition -> List (String, List Nat, String) -> List (String, List Nat, String) -> Writer -> (Writer, Json)
+  library-bridges lss-map definitions roots seen w = case roots of
     [] -> (w, JArrEnd)
     (name, classes, public) : rest -> case library-root-seen name classes public seen of
-      Some True -> library-bridges definitions rest seen w
+      Some True -> library-bridges lss-map definitions rest seen w
       Some False -> (refuse w (Span 0 0 1 1) "library ABI export symbols collide", JArrEnd)
       None -> if not (library-public-symbol public) then (refuse w (Span 0 0 1 1) "library ABI export symbol is empty or collides with typed workers", JArrEnd) else
         if (case (worker-definition name w, constructor name (writer-program w)) of (None, None) -> True; other -> False) then
@@ -17107,9 +17154,10 @@ module Cinch.RuntimeIr where
               let lent-mask = library-lent-mask w name classes params result in
               let lent-bridge = (case lent-mask of Some modes -> Some (name, classes, modes); None -> None) in
               let non-esc = case classes of [] -> library-unit-non-escape (writer-program w) worker (list-length params); other -> None in
+              let lss-opt = case classes of [] -> hash-map-lookup public lss-map; other -> None in
               let bridged = library-bridge public worker params result lent-bridge w in
-              case library-bridges definitions rest ((name, classes, public) : seen) bridged of
-                (done, units) -> (done, JArr (library-unit public params result lent-mask non-esc) units)
+              case library-bridges lss-map definitions rest ((name, classes, public) : seen) bridged of
+                (done, units) -> (done, JArr (library-unit public params result lent-mask non-esc lss-opt) units)
   -- Filter default library roots to exported definitions when every module in
   -- the unit has explicit `export` lists (without `export module` wildcards),
   -- avoiding emitting thousands of dead `.object-closure` + `.app` stubs for
@@ -17223,7 +17271,7 @@ module Cinch.RuntimeIr where
               let returned = line (insn2 called "  ret i64 " value) "}" in
               let accessor = line (line (line returned (cat ["define i64 ", llvm-object-symbol (pub-mk <> ".object-closure"), "()", worker-open returned])) "entry:") "  unreachable" in
               let w2 = line accessor "}" in
-              library-dictionary-bridges rest w2 (JArr (library-unit pub-mk [] 1 None) units)
+              library-dictionary-bridges rest w2 (JArr (library-unit pub-mk [] 1 None None None) units)
   library-default-instance-fields :: Writer -> String -> List CoreClassMethod -> List CoreDictionaryField -> List (String, List Nat, String) -> List (String, List Nat, String)
   library-default-instance-fields w identity methods fields more = case (methods, fields) of
     (member : rest, implementation : tail) ->
@@ -17430,7 +17478,8 @@ module Cinch.RuntimeIr where
     let info = ProgramInfo (index-data (elaboration-data typed)) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider (Some []) (elaboration-effects typed) hash-map-empty True caps (elaboration-type-families typed) (elaboration-promoted-fns typed) source-request in
     let plan = inline-plan inlining definitions info in
     let exports = checked-c-exports (elaboration-bindings typed) in
-    case library-bridges definitions roots [] (foreign-export-bridges exports (settled-workers-with-plan-tuned tuning plan definitions (selected <> foreign-export-roots exports) info)) of
+    let lss-map = lss-compute-export-summaries (elaboration-data typed) roots provider definitions in
+    case library-bridges lss-map definitions roots [] (foreign-export-bridges exports (settled-workers-with-plan-tuned tuning plan definitions (selected <> foreign-export-roots exports) info)) of
       (bridged, base-units) -> case library-dictionary-bridges (elaboration-instances typed) bridged base-units of
         (dict-bridged, units) -> case workers definitions dict-bridged of
           Writer next globals code [] layouts context blk ->
@@ -17519,7 +17568,7 @@ module Cinch.RuntimeIr where
     let (ad-definitions, ad-source) = lower-ad-program-with-source source-request datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
     let exports = checked-c-exports (elaboration-bindings typed) in
     let opaque-roots = map definition-name inst-defs <> map (\pair -> case pair of (n, _) -> n) exports in
-    let (extra-datas, definitions, lss-stats, final-source) = partial-eval-program-with-instances-datas-stats-and-source ad-source datas (elaboration-instances typed) opaque-roots ad-definitions in
+    let (extra-datas, definitions, lss-stats, final-source) = partial-eval-program-with-object-stats-and-source provider ad-source datas (elaboration-instances typed) opaque-roots ad-definitions in
     let all-datas = datas <> extra-datas in
     let info = ProgramInfo (index-data all-datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) final-source in
     let roots = foreign-export-roots exports in
@@ -18050,7 +18099,7 @@ module Cinch.RuntimeIr where
         let binding-names = map checked-name (elaboration-bindings typed) in
         let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
         let opaque-roots = map definition-name inst-defs <> map test-core-name tests in
-        let (extra-datas, definitions) = partial-eval-program-with-instances-and-datas datas (elaboration-instances typed) opaque-roots ad-definitions in
+        let (extra-datas, definitions, _, _) = partial-eval-program-with-object-stats-and-source provider None datas (elaboration-instances typed) opaque-roots ad-definitions in
         let all-datas = datas <> extra-datas in
         let info = ProgramInfo (index-data all-datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
         let roots = test-worker-roots tests in
@@ -18721,7 +18770,7 @@ module Cinch.RuntimeIr where
         let binding-names = map checked-name (elaboration-bindings typed) in
         let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
         let opaque-roots = map definition-name inst-defs <> map bench-core-name benches in
-        let (extra-datas, definitions) = partial-eval-program-with-instances-and-datas datas (elaboration-instances typed) opaque-roots ad-definitions in
+        let (extra-datas, definitions, _, _) = partial-eval-program-with-object-stats-and-source provider None datas (elaboration-instances typed) opaque-roots ad-definitions in
         let all-datas = datas <> extra-datas in
         let info = ProgramInfo (index-data all-datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
         let roots = bench-worker-roots benches definitions in
