@@ -2248,6 +2248,7 @@ module Cinch.PartialEval where
   pe-is-from-list-list :: CoreTerm -> Bool
   pe-is-from-list-list head = case head of
     CMethod _ _ _ _ 0 _ [CEInstance _ _ "i.Data$2eList$2eFromList_List" [_] (CEArgumentsEnd _)] -> True
+    CMethod _ _ _ _ 0 _ [CEInstance _ _ "Data.List.FromList_List" [_] (CEArgumentsEnd _)] -> True
     other -> False
 
   pe-canon-gvn-global :: String -> String
@@ -3481,6 +3482,10 @@ module Cinch.PartialEval where
                   (case pe-rebuild-spine sp (CUse usp uty "i.Data$2eCore$2eCons" "constructor" uactuals) args of
                     Some cons-term -> cons-term
                     None -> rebuilt)
+                other2 -> rebuilt)
+            else if (uname == "Data.List.FromList_List.from-list" || uname == "i.Data$2eList$2eFromList_List$2efrom$2dlist") && urole == "value" then
+              (case args of
+                [xs] -> xs
                 other2 -> rebuilt)
             else
             -- 2. Constant fold pure primitive/builtin calls.

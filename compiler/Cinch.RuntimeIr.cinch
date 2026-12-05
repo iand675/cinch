@@ -1899,9 +1899,19 @@ module Cinch.RuntimeIr where
   join words = case words of [] -> ""; [word] -> word; word : rest -> cat [word, ", ", join rest]
   argument-words :: List String -> List String
   argument-words values = case values of [] -> []; value : rest -> (cat ["i64 ", value]) : (argument-words rest)
+  bytes-inline-sym :: Writer -> String -> String
+  bytes-inline-sym w name =
+    if program-wasm32 (writer-program w) then name
+    else if name == "@cinch_bytes_len" then "@cinch.typed.bytes.len"
+    else if name == "@cinch_bytes_data" then "@cinch.typed.bytes.data"
+    else name
   call :: Writer -> String -> List String -> (Writer, String)
-  call w name args = let (next, result) = fresh w "%v" in
-    (insn-parts (runtime-source-word-call result name args next) ["  ", result, " = call i64 ", name, "(", join (argument-words args), ")"], result)
+  call w name args = let callee = bytes-inline-sym w name in
+    let (next, result) = fresh w "%v" in
+    (insn-parts (runtime-source-word-call result callee args next) ["  ", result, " = call i64 ", callee, "(", join (argument-words args), ")"], result)
+  call-fastcc :: Writer -> String -> List String -> (Writer, String)
+  call-fastcc w name args = let (next, result) = fresh w "%v" in
+    (insn-parts (runtime-source-word-call result name args next) ["  ", result, " = call fastcc i64 ", name, "(", join (argument-words args), ")"], result)
   -- A literal in the runtime ABI's immediate range is its own word,
   -- v * 2 + 1 for a Nat in 0..2^63-1 or an Int in -2^62..2^62-1 (the word
   -- cinch_*_from_decimal returns for the same value, seed/runtime/src/abi.rs).
@@ -7681,7 +7691,7 @@ module Cinch.RuntimeIr where
                             Some (cm, True) | isa-mask-covers cm callee-mask -> cat [bname, "$mv_hw_", nat-to-string callee-mask]
                             Some (cm, False) -> cat [bname, "$mv_base"]
                             other -> bname) in
-                          case typed-call ready (definition-result-llvm context d) (symbol call-sym) (typed-values (value-llvms context all-types) values) of
+                          case typed-call-fastcc ready (definition-result-llvm context d) (symbol call-sym) (typed-values (value-llvms context all-types) values) of
                             (called, result) -> apply-terms-class definitions locals (drop-locals post-drops called) result rem-args over-ret-class)
                     other -> case expressions definitions locals (request-fn indexed) (take-terms count args) of
                       (ready, values) ->
@@ -7743,6 +7753,9 @@ module Cinch.RuntimeIr where
   typed-call :: Writer -> String -> String -> List (String, String) -> (Writer, String)
   typed-call w result name args = let (next, value) = fresh w "%v" in
     (insn-parts (runtime-source-call value name args next) ["  ", value, " = call ", result, " ", name, "(", join (typed-arguments args), ")"], value)
+  typed-call-fastcc :: Writer -> String -> String -> List (String, String) -> (Writer, String)
+  typed-call-fastcc w result name args = let (next, value) = fresh w "%v" in
+    (insn-parts (runtime-source-call value name args next) ["  ", value, " = call fastcc ", result, " ", name, "(", join (typed-arguments args), ")"], value)
   typed-arguments :: List (String, String) -> List String
   typed-arguments args = case args of [] -> []; (ty, value) : rest -> (cat [ty, " ", value]) : (typed-arguments rest)
   -- The type left once every arrow of a telescope is applied.
@@ -12724,7 +12737,7 @@ module Cinch.RuntimeIr where
     let params = typed-arguments call-args in
     let demanded = request-demand (BorrowDemand (d.name) classes) w in
     let head = line (line demanded (cat ["define ", worker-linkage demanded name, result, " ", symbol name, "(", join params, ")", llvm-hint demanded (d.name), worker-open demanded])) "entry:" in
-    case typed-call head result (symbol bname) call-args of
+    case typed-call-fastcc head result (symbol bname) call-args of
       (called, res) ->
         let dropped = drop-borrowed-params types args mask called in
         line (insn-parts dropped ["  ret ", result, " ", res]) "}"
@@ -15054,7 +15067,7 @@ module Cinch.RuntimeIr where
       let hw-name = cat [bname, "$mv_hw_", nat-to-string isa-mask] in
       let base-name = cat [bname, "$mv_base"] in
       let ms = nat-to-string isa-mask in
-      let disp-head = line (line prepared (cat ["define private i64 ", symbol bname, "(", join (argument-words params), ")", worker-open prepared])) "entry:" in
+      let disp-head = line (line prepared (cat ["define private fastcc i64 ", symbol bname, "(", join (argument-words params), ")", worker-open prepared])) "entry:" in
       let checked = emit-lines disp-head [
         "  %isa.feat = call i64 @cinch_cpu_features()",
         cat ["  %isa.m = and i64 %isa.feat, ", ms],
@@ -15062,20 +15075,20 @@ module Cinch.RuntimeIr where
         "  br i1 %isa.ok, label %isa.hw, label %isa.base",
         "isa.hw:"
       ] in
-      case call checked (symbol hw-name) params of
+      case call-fastcc checked (symbol hw-name) params of
         (w-hw, res-hw) ->
           let w-mid = emit-lines w-hw [cat ["  ret i64 ", res-hw], "isa.base:"] in
-          case call w-mid (symbol base-name) params of
+          case call-fastcc w-mid (symbol base-name) params of
             (w-base, res-base) ->
               let disp-done = emit-lines w-base [cat ["  ret i64 ", res-base], "}"] in
-              let hw-start = line (line disp-done (cat ["define private i64 ", symbol hw-name, "(", join (argument-words init-params), ") inlinehint", worker-open-isa disp-done isa-mask])) "entry:" in
+              let hw-start = line (line disp-done (cat ["define private fastcc i64 ", symbol hw-name, "(", join (argument-words init-params), ") inlinehint", worker-open-isa disp-done isa-mask])) "entry:" in
               let hw-looped = load-loop-arguments params (line (line (allocate-trmc-slots (allocate-loop-arguments params hw-start)) "  br label %self.loop") "self.loop:") in
               let hw-done = line (global-tail-clauses definitions ((IsaScope isa-mask True) : (LoopMarker : prefix)) roots 0 (TrmcTail (d.name) classes arity (Some (hw-name, meta)) mask "%trmc.root" "%trmc.hole" None) (d.clauses) hw-looped) "}" in
-              let base-start = line (line hw-done (cat ["define private i64 ", symbol base-name, "(", join (argument-words init-params), ")", llvm-hint hw-done (d.name), worker-open hw-done])) "entry:" in
+              let base-start = line (line hw-done (cat ["define private fastcc i64 ", symbol base-name, "(", join (argument-words init-params), ")", llvm-hint hw-done (d.name), worker-open hw-done])) "entry:" in
               let base-looped = load-loop-arguments params (line (line (allocate-trmc-slots (allocate-loop-arguments params base-start)) "  br label %self.loop") "self.loop:") in
               line (global-tail-clauses definitions ((IsaScope 0 False) : (LoopMarker : prefix)) roots 0 (TrmcTail (d.name) classes arity (Some (base-name, meta)) mask "%trmc.root" "%trmc.hole" None) (d.clauses) base-looped) "}"
     else
-      let started = line (line prepared (cat ["define private i64 ", symbol bname, "(", join (argument-words init-params), ")", llvm-hint prepared (d.name), worker-open prepared])) "entry:" in
+      let started = line (line prepared (cat ["define private fastcc i64 ", symbol bname, "(", join (argument-words init-params), ")", llvm-hint prepared (d.name), worker-open prepared])) "entry:" in
       let looped = load-loop-arguments params (line (line (allocate-trmc-slots (allocate-loop-arguments params started)) "  br label %self.loop") "self.loop:") in
       line (global-tail-clauses definitions (LoopMarker : prefix) roots 0 (TrmcTail (d.name) classes arity (Some (bname, meta)) mask "%trmc.root" "%trmc.hole" None) (d.clauses) looped) "}"
 
@@ -15431,7 +15444,7 @@ module Cinch.RuntimeIr where
       let hw-name = cat [bname, "$mv_hw_", nat-to-string isa-mask] in
       let base-name = cat [bname, "$mv_base"] in
       let ms = nat-to-string isa-mask in
-      let disp-head = line (line w (cat ["define private ", result, " ", symbol bname, "(", join (typed-arguments typed), ")", worker-open w])) "entry:" in
+      let disp-head = line (line w (cat ["define private fastcc ", result, " ", symbol bname, "(", join (typed-arguments typed), ")", worker-open w])) "entry:" in
       let checked = emit-lines disp-head [
         "  %isa.feat = call i64 @cinch_cpu_features()",
         cat ["  %isa.m = and i64 %isa.feat, ", ms],
@@ -15439,20 +15452,20 @@ module Cinch.RuntimeIr where
         "  br i1 %isa.ok, label %isa.hw, label %isa.base",
         "isa.hw:"
       ] in
-      case typed-call checked result (symbol hw-name) typed of
+      case typed-call-fastcc checked result (symbol hw-name) typed of
         (w-hw, res-hw) ->
           let w-mid = emit-lines w-hw [cat ["  ret ", result, " ", res-hw], "isa.base:"] in
-          case typed-call w-mid result (symbol base-name) typed of
+          case typed-call-fastcc w-mid result (symbol base-name) typed of
             (w-base, res-base) ->
               let wrapped = emit-lines w-base [cat ["  ret ", result, " ", res-base], "}"] in
-              let hw-start = line (line wrapped (cat ["define private ", result, " ", symbol hw-name, "(", join (typed-arguments init-typed), ") inlinehint", worker-open-isa wrapped isa-mask])) "entry:" in
+              let hw-start = line (line wrapped (cat ["define private fastcc ", result, " ", symbol hw-name, "(", join (typed-arguments init-typed), ") inlinehint", worker-open-isa wrapped isa-mask])) "entry:" in
               let hw-looped = load-typed-loop-args typed (line (line (allocate-typed-loop-args typed hw-start) "  br label %self.loop") "self.loop:") in
               let hw-done = line (self-loop-clauses-borrowed definitions (d.name) classes param-llvms result ((IsaScope isa-mask True) : (LoopMarker : prefix)) roots mask (d.clauses) hw-looped) "}" in
-              let base-start = line (line hw-done (cat ["define private ", result, " ", symbol base-name, "(", join (typed-arguments init-typed), ")", llvm-hint hw-done (d.name), worker-open hw-done])) "entry:" in
+              let base-start = line (line hw-done (cat ["define private fastcc ", result, " ", symbol base-name, "(", join (typed-arguments init-typed), ")", llvm-hint hw-done (d.name), worker-open hw-done])) "entry:" in
               let base-looped = load-typed-loop-args typed (line (line (allocate-typed-loop-args typed base-start) "  br label %self.loop") "self.loop:") in
               line (self-loop-clauses-borrowed definitions (d.name) classes param-llvms result ((IsaScope 0 False) : (LoopMarker : prefix)) roots mask (d.clauses) base-looped) "}"
     else
-    let started = line (line w (cat ["define private ", result, " ", symbol bname, "(", join (typed-arguments init-typed), ")", llvm-hint w (d.name), worker-open w])) "entry:" in
+    let started = line (line w (cat ["define private fastcc ", result, " ", symbol bname, "(", join (typed-arguments init-typed), ")", llvm-hint w (d.name), worker-open w])) "entry:" in
     let looped = load-typed-loop-args typed (line (line (allocate-typed-loop-args typed started) "  br label %self.loop") "self.loop:") in
     line (self-loop-clauses-borrowed definitions (d.name) classes param-llvms result (LoopMarker : prefix) roots mask (d.clauses) looped) "}"
 
@@ -15520,7 +15533,7 @@ module Cinch.RuntimeIr where
       let base-name = cat [bname, "$mv_base"] in
       let ms = nat-to-string isa-mask in
       let md = case loop of Some (ln, meta) -> meta; None -> "" in
-      let disp-head = line (line prepared (cat ["define private i64 ", symbol bname, "(", join (argument-words widened), ")", worker-open prepared])) "entry:" in
+      let disp-head = line (line prepared (cat ["define private fastcc i64 ", symbol bname, "(", join (argument-words widened), ")", worker-open prepared])) "entry:" in
       let checked = emit-lines disp-head [
         "  %isa.feat = call i64 @cinch_cpu_features()",
         cat ["  %isa.m = and i64 %isa.feat, ", ms],
@@ -15528,20 +15541,20 @@ module Cinch.RuntimeIr where
         "  br i1 %isa.ok, label %isa.hw, label %isa.base",
         "isa.hw:"
       ] in
-      case call checked (symbol hw-name) widened of
+      case call-fastcc checked (symbol hw-name) widened of
         (w-hw, res-hw) ->
           let w-mid = emit-lines w-hw [cat ["  ret i64 ", res-hw], "isa.base:"] in
-          case call w-mid (symbol base-name) widened of
+          case call-fastcc w-mid (symbol base-name) widened of
             (w-base, res-base) ->
               let disp-done = emit-lines w-base [cat ["  ret i64 ", res-base], "}"] in
-              let hw-start = line (line disp-done (cat ["define private i64 ", symbol hw-name, "(", join (argument-words init-params), ") inlinehint", worker-open-isa disp-done isa-mask])) "entry:" in
+              let hw-start = line (line disp-done (cat ["define private fastcc i64 ", symbol hw-name, "(", join (argument-words init-params), ") inlinehint", worker-open-isa disp-done isa-mask])) "entry:" in
               let hw-looped = load-loop-arguments widened (line (line (allocate-loop-arguments widened hw-start) "  br label %self.loop") "self.loop:") in
               let hw-done = line (global-tail-clauses definitions ((IsaScope isa-mask True) : (LoopMarker : prefix)) roots 0 (GlobalTail group arity (Some (hw-name, md)) mask) (d.clauses) hw-looped) "}" in
-              let base-start = line (line hw-done (cat ["define private i64 ", symbol base-name, "(", join (argument-words init-params), ")", llvm-hint hw-done (d.name), worker-open hw-done])) "entry:" in
+              let base-start = line (line hw-done (cat ["define private fastcc i64 ", symbol base-name, "(", join (argument-words init-params), ")", llvm-hint hw-done (d.name), worker-open hw-done])) "entry:" in
               let base-looped = load-loop-arguments widened (line (line (allocate-loop-arguments widened base-start) "  br label %self.loop") "self.loop:") in
               line (global-tail-clauses definitions ((IsaScope 0 False) : (LoopMarker : prefix)) roots 0 (GlobalTail group arity (Some (base-name, md)) mask) (d.clauses) base-looped) "}"
     else
-    let started = line (line prepared (cat ["define private i64 ", symbol bname, "(", join (argument-words init-params), ")", llvm-hint prepared (d.name), worker-open prepared])) "entry:" in
+    let started = line (line prepared (cat ["define private fastcc i64 ", symbol bname, "(", join (argument-words init-params), ")", llvm-hint prepared (d.name), worker-open prepared])) "entry:" in
     let looped = load-loop-arguments widened (line (line (allocate-loop-arguments widened started) "  br label %self.loop") "self.loop:") in
     line (global-tail-clauses definitions (LoopMarker : prefix) roots 0 (GlobalTail group arity loop mask) (d.clauses) looped) "}"
 
@@ -15582,7 +15595,7 @@ module Cinch.RuntimeIr where
                         let hw-name = cat [bname, "$mv_hw_", nat-to-string mv-mask] in
                         let base-name = cat [bname, "$mv_base"] in
                         let ms = nat-to-string mv-mask in
-                        let disp-head = line (line scoped (cat ["define private ", result, " ", symbol bname, "(", join params, ")", worker-open scoped])) "entry:" in
+                        let disp-head = line (line scoped (cat ["define private fastcc ", result, " ", symbol bname, "(", join params, ")", worker-open scoped])) "entry:" in
                         let checked = emit-lines disp-head [
                           "  %isa.feat = call i64 @cinch_cpu_features()",
                           cat ["  %isa.m = and i64 %isa.feat, ", ms],
@@ -15590,18 +15603,18 @@ module Cinch.RuntimeIr where
                           "  br i1 %isa.ok, label %isa.hw, label %isa.base",
                           "isa.hw:"
                         ] in
-                        case typed-call checked result (symbol hw-name) call-args of
+                        case typed-call-fastcc checked result (symbol hw-name) call-args of
                           (w-hw, res-hw) ->
                             let w-mid = emit-lines w-hw [cat ["  ret ", result, " ", res-hw], "isa.base:"] in
-                            case typed-call w-mid result (symbol base-name) call-args of
+                            case typed-call-fastcc w-mid result (symbol base-name) call-args of
                               (w-base, res-base) ->
                                 let disp-done = emit-lines w-base [cat ["  ret ", result, " ", res-base], "}"] in
-                                let hw-start = line (line disp-done (cat ["define private ", result, " ", symbol hw-name, "(", join params, ") inlinehint", worker-open-isa disp-done mv-mask])) "entry:" in
+                                let hw-start = line (line disp-done (cat ["define private fastcc ", result, " ", symbol hw-name, "(", join params, ") inlinehint", worker-open-isa disp-done mv-mask])) "entry:" in
                                 let hw-done = line (worker-clauses definitions ((IsaScope mv-mask True) : prefix) roots 0 (d.clauses) hw-start) "}" in
-                                let base-start = line (line hw-done (cat ["define private ", result, " ", symbol base-name, "(", join params, ")", llvm-hint hw-done name, worker-open hw-done])) "entry:" in
+                                let base-start = line (line hw-done (cat ["define private fastcc ", result, " ", symbol base-name, "(", join params, ")", llvm-hint hw-done name, worker-open hw-done])) "entry:" in
                                 line (worker-clauses definitions ((IsaScope 0 False) : prefix) roots 0 (d.clauses) base-start) "}"
                       else
-                      let started = line (line scoped (cat ["define private ", result, " ", symbol bname, "(", join params, ")", llvm-hint scoped name, worker-open scoped])) "entry:" in
+                      let started = line (line scoped (cat ["define private fastcc ", result, " ", symbol bname, "(", join params, ")", llvm-hint scoped name, worker-open scoped])) "entry:" in
                       if worker-uses-arena name started then
                         let entered = line started "  %arena.phase = call i64 @cinch_arena_enter_phase(i64 4096)" in
                         line (worker-clauses-arena definitions prefix roots 0 (Some "%arena.phase") (d.clauses) entered) "}"
@@ -16096,7 +16109,7 @@ module Cinch.RuntimeIr where
     if wasm then "" else "declare i64 @cinch_sched_blocking_enter()\ndeclare i64 @cinch_sched_blocking_exit()\n",
     if ptr32 then "declare ptr @memcpy(ptr, ptr, i32) nounwind\ndeclare i32 @memcmp(ptr nocapture, ptr nocapture, i32) nounwind willreturn memory(argmem: read)\n" else "declare ptr @memcpy(ptr, ptr, i64) nounwind\ndeclare i32 @memcmp(ptr nocapture, ptr nocapture, i64) nounwind willreturn memory(argmem: read)\n",
     "declare void @cinch_reclaim_enable() nounwind\ndeclare i64 @cinch_exit_check(i64)\n",
-    if wasm then "" else "declare i64 @cinch_cpu_features() nounwind readonly willreturn\n",
+    if wasm then "" else "declare i64 @cinch_cpu_features() nounwind readonly willreturn\ndefine internal noundef range(i64 0, 9223372036854775807) i64 @cinch.typed.bytes.len(i64 %w) alwaysinline nounwind willreturn memory(read) {\n  %p = inttoptr i64 %w to ptr\n  %l = load i64, ptr %p, align 8, !range !8\n  ret i64 %l\n}\ndefine internal i64 @cinch.typed.bytes.data(i64 %w) alwaysinline nounwind willreturn memory(read) {\n  %p = inttoptr i64 %w to ptr\n  %dp = getelementptr inbounds i8, ptr %p, i64 8\n  %d = load i64, ptr %dp, align 8\n  ret i64 %d\n}\n",
     if not reclaim then "" else if debug then debug-count-helpers wasm else count-helpers-mt-vp wasm concurrent has-vp,
     if has-vp then view-force-helper wasm reclaim debug else "",
     "declare i64 @cinch_int_from_nat(i64) nounwind\ndeclare i64 @cinch_bytes_copy(i64, i64, i64, i64, i64) nounwind\ndeclare i64 @cinch_bytes_data(i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_sym_intern(i64, i64) nounwind\ndeclare noundef range(i64 -1, 2) i64 @cinch_bytes_compare(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_utf8_validate(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_utf8_count_chars(i64, i64) nounwind willreturn memory(read)\ndeclare i64 @cinch_io_write(i64)\ndeclare i64 @cinch_io_sleep(i64)\ndeclare i64 @cinch_task_poll_cancel()\ndeclare i64 @cinch_scope_open()\ndeclare i64 @cinch_scope_close(i64)\ndeclare i64 @cinch_task_spawn(i64, i64)\ndeclare i64 @cinch_task_join_all_or_cancel(i64, i64, i64, i64)\n",
