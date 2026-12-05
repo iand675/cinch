@@ -66,16 +66,40 @@ cinch-vm exec freebsd-arm64 ./build/hello-freebsd-arm64
 cinch-vm stop freebsd-arm64
 ```
 
-### 3. ISO-installed VMs (OpenBSD, Windows, Solaris)
+### 3. Unattended Windows (free Microsoft Evaluation ISOs)
+
+Download an official free evaluation ISO from Microsoft:
+- **Windows 11 Enterprise Evaluation (Arm64 or x64, 90 days):** https://www.microsoft.com/en-us/evalcenter/download-windows-11-enterprise
+- **Windows Server 2025 Evaluation (x64, 180 days, Server Core / Desktop):** https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025
+
+`cinch-vm init` automatically caches Fedora's official `virtio-win.iso` driver ISO and generates an `autounattend.iso` that partitions the disk, loads VirtIO drivers, skips OOBE/Microsoft Account prompts, installs & starts **OpenSSH Server**, opens port 22, and installs Cinch's SSH public key into `C:\ProgramData\ssh\administrators_authorized_keys`:
+
+```sh
+# Windows 11 ARM64 (Apple Silicon HVF + swtpm TPM 2.0 + UEFI + auto virtio-win.iso)
+cinch-vm init windows-arm64 --iso ~/Downloads/Win11_Enterprise_Eval_ARM64.iso
+cinch-vm start windows-arm64 --install --background
+cinch-vm wait-ssh windows-arm64 --timeout 1800
+
+# Or Windows Server 2025 / Windows 11 x64 (--image-index 1 = Server Core, 2 = Desktop Experience)
+cinch-vm init windows-amd64 --iso ~/Downloads/WinServer2025_Eval_x64.iso --image-index 1
+cinch-vm start windows-amd64 --install --background
+cinch-vm wait-ssh windows-amd64 --timeout 1800
+
+# Once provisioned, stop the install boot and use normally:
+cinch-vm stop windows-arm64
+cinch-vm start windows-arm64
+cinch-vm ssh windows-arm64 -- cmd /c ver
+cinch-vm exec windows-arm64 ./build/hello-windows-arm64.exe
+```
+
+Pass `--gui` instead of `--background` during `--install` if you want to watch Windows Setup interactively.
+
+### 4. Other ISO-installed VMs (OpenBSD, Solaris)
 
 ```sh
 # OpenBSD arm64 (serial console install; set tty com0 if prompted)
 cinch-vm init openbsd-arm64 --download
 cinch-vm start openbsd-arm64 --install
-
-# Windows 11 ARM64 (GUI + swtpm TPM 2.0 + UEFI + HVF)
-cinch-vm init windows-arm64 --iso ~/Downloads/Win11_ARM64.iso --virtio-iso ~/Downloads/virtio-win.iso
-cinch-vm start windows-arm64 --install --gui
 
 # Oracle Solaris 11.4 CBE x86-64
 cinch-vm init solaris-amd64 --iso ~/Downloads/sol-11_4-cbe-x86.iso

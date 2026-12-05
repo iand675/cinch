@@ -9,6 +9,8 @@ VMS_DIR="$VM_CACHE/vms"
 SSH_DIR="$VM_CACHE/ssh"
 SSH_KEY="$SSH_DIR/id_ed25519"
 LIMA_INSTANCE="${CINCH_LIMA_INSTANCE:-cinch-linux-cross}"
+VIRTIO_WIN_URL="${CINCH_VIRTIO_WIN_URL:-https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/latest-virtio/virtio-win.iso}"
+WIN_ADMIN_PASSWORD="${CINCH_WIN_PASSWORD:-CinchTest123!}"
 
 HOST_OS="$(uname -s)"
 HOST_ARCH="$(uname -m)"
@@ -269,6 +271,367 @@ EOF
     "$tmpdir/user-data" "$tmpdir/meta-data" >/dev/null 2>&1
 }
 
+ensure_virtio_win_iso() {
+  local dst="$IMAGES_DIR/virtio-win.iso"
+  if [[ -f "$dst" ]]; then
+    echo "Using cached VirtIO drivers ISO: $dst" >&2
+    echo "$dst"
+    return 0
+  fi
+  need_cmd curl
+  mkdir -p "$IMAGES_DIR"
+  echo "Downloading official Fedora virtio-win.iso -> $dst ..." >&2
+  if ! curl -fL --progress-bar -o "$dst.part" "$VIRTIO_WIN_URL"; then
+    rm -f "$dst.part"
+    die "failed to download virtio-win.iso from $VIRTIO_WIN_URL (pass --virtio-iso <path> or --no-virtio-download)"
+  fi
+  mv "$dst.part" "$dst"
+  echo "$dst"
+}
+
+create_windows_unattend_iso() {
+  local target="$1"
+  local image_index="${2:-1}"
+  local vm_dir="$VMS_DIR/$target"
+  local arch fw
+  arch="$(tfield "$target" arch)"
+  fw="$(tfield "$target" firmware)"
+  ensure_ssh_key
+  need_cmd xorriso
+
+  local win_arch vio_arch hostname
+  case "$arch" in
+    arm64) win_arch="arm64"; vio_arch="ARM64"; hostname="cinch-win-arm64" ;;
+    amd64) win_arch="amd64"; vio_arch="amd64"; hostname="cinch-win-amd64" ;;
+    386)   win_arch="x86";   vio_arch="x86";   hostname="cinch-win-386" ;;
+    *)     die "unsupported Windows architecture: $arch" ;;
+  esac
+
+  local tmpdir="$vm_dir/unattend"
+  rm -rf "$tmpdir"
+  mkdir -p "$tmpdir"
+  cp "$SSH_KEY.pub" "$tmpdir/authorized_keys"
+
+  # Build VirtIO WinPE driver search paths across common CD-ROM drive letters
+  local driver_paths=""
+  local idx=1
+  for drv in D E F G; do
+    for subdir in "viostor\\w11\\${vio_arch}" "vioscsi\\w11\\${vio_arch}" "NetKVM\\w11\\${vio_arch}" "viostor\\2k25\\${vio_arch}" "NetKVM\\2k25\\${vio_arch}" "viostor\\w10\\${vio_arch}" "NetKVM\\w10\\${vio_arch}"; do
+      driver_paths="${driver_paths}        <PathAndCredentials wcm:action=\"add\" wcm:keyValue=\"${idx}\"><Path>${drv}:\\${subdir}</Path></PathAndCredentials>
+"
+      idx=$((idx + 1))
+    done
+  done
+
+  local disk_config="" install_partition_id=""
+  if [[ "$fw" == uefi-* ]]; then
+    install_partition_id="3"
+    disk_config=$(cat <<'DISK_UEFI'
+        <Disk wcm:action="add">
+          <DiskID>0</DiskID>
+          <WillWipeDisk>true</WillWipeDisk>
+          <CreatePartitions>
+            <CreatePartition wcm:action="add">
+              <Order>1</Order>
+              <Type>EFI</Type>
+              <Size>260</Size>
+            </CreatePartition>
+            <CreatePartition wcm:action="add">
+              <Order>2</Order>
+              <Type>MSR</Type>
+              <Size>16</Size>
+            </CreatePartition>
+            <CreatePartition wcm:action="add">
+              <Order>3</Order>
+              <Type>Primary</Type>
+              <Extend>true</Extend>
+            </CreatePartition>
+          </CreatePartitions>
+          <ModifyPartitions>
+            <ModifyPartition wcm:action="add">
+              <Order>1</Order>
+              <PartitionID>1</PartitionID>
+              <Label>System</Label>
+              <Format>FAT32</Format>
+            </ModifyPartition>
+            <ModifyPartition wcm:action="add">
+              <Order>2</Order>
+              <PartitionID>3</PartitionID>
+              <Label>Windows</Label>
+              <Letter>C</Letter>
+              <Format>NTFS</Format>
+            </ModifyPartition>
+          </ModifyPartitions>
+        </Disk>
+DISK_UEFI
+)
+  else
+    install_partition_id="2"
+    disk_config=$(cat <<'DISK_BIOS'
+        <Disk wcm:action="add">
+          <DiskID>0</DiskID>
+          <WillWipeDisk>true</WillWipeDisk>
+          <CreatePartitions>
+            <CreatePartition wcm:action="add">
+              <Order>1</Order>
+              <Type>Primary</Type>
+              <Size>500</Size>
+            </CreatePartition>
+            <CreatePartition wcm:action="add">
+              <Order>2</Order>
+              <Type>Primary</Type>
+              <Extend>true</Extend>
+            </CreatePartition>
+          </CreatePartitions>
+          <ModifyPartitions>
+            <ModifyPartition wcm:action="add">
+              <Order>1</Order>
+              <PartitionID>1</PartitionID>
+              <Label>System Reserved</Label>
+              <Format>NTFS</Format>
+              <Active>true</Active>
+            </ModifyPartition>
+            <ModifyPartition wcm:action="add">
+              <Order>2</Order>
+              <PartitionID>2</PartitionID>
+              <Label>Windows</Label>
+              <Letter>C</Letter>
+              <Format>NTFS</Format>
+            </ModifyPartition>
+          </ModifyPartitions>
+        </Disk>
+DISK_BIOS
+)
+  fi
+
+  cat > "$tmpdir/autounattend.xml" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<unattend xmlns="urn:schemas-microsoft-com:unattend"
+          xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
+  <settings pass="windowsPE">
+    <component name="Microsoft-Windows-International-Core-WinPE"
+               processorArchitecture="${win_arch}"
+               publicKeyToken="31bf3856ad364e35"
+               language="neutral"
+               versionScope="nonSxS">
+      <SetupUILanguage>
+        <UILanguage>en-US</UILanguage>
+      </SetupUILanguage>
+      <InputLocale>0409:00000409</InputLocale>
+      <SystemLocale>en-US</SystemLocale>
+      <UILanguage>en-US</UILanguage>
+      <UserLocale>en-US</UserLocale>
+    </component>
+    <component name="Microsoft-Windows-PnpCustomizationsWinPE"
+               processorArchitecture="${win_arch}"
+               publicKeyToken="31bf3856ad364e35"
+               language="neutral"
+               versionScope="nonSxS">
+      <DriverPaths>
+${driver_paths}      </DriverPaths>
+    </component>
+    <component name="Microsoft-Windows-Setup"
+               processorArchitecture="${win_arch}"
+               publicKeyToken="31bf3856ad364e35"
+               language="neutral"
+               versionScope="nonSxS">
+      <RunSynchronous>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>1</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassTPMCheck /t REG_DWORD /d 1 /f</Path>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>2</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassSecureBootCheck /t REG_DWORD /d 1 /f</Path>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>3</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassRAMCheck /t REG_DWORD /d 1 /f</Path>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>4</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassCPUCheck /t REG_DWORD /d 1 /f</Path>
+        </RunSynchronousCommand>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>5</Order>
+          <Path>reg add HKLM\SYSTEM\Setup\LabConfig /v BypassStorageCheck /t REG_DWORD /d 1 /f</Path>
+        </RunSynchronousCommand>
+      </RunSynchronous>
+      <DiskConfiguration>
+${disk_config}
+      </DiskConfiguration>
+      <ImageInstall>
+        <OSImage>
+          <InstallFrom>
+            <MetaData wcm:action="add">
+              <Key>/IMAGE/INDEX</Key>
+              <Value>${image_index}</Value>
+            </MetaData>
+          </InstallFrom>
+          <InstallTo>
+            <DiskID>0</DiskID>
+            <PartitionID>${install_partition_id}</PartitionID>
+          </InstallTo>
+          <WillShowUI>OnError</WillShowUI>
+        </OSImage>
+      </ImageInstall>
+      <UserData>
+        <AcceptEula>true</AcceptEula>
+        <FullName>Cinch CI</FullName>
+        <Organization>Cinch</Organization>
+      </UserData>
+    </component>
+  </settings>
+
+  <settings pass="specialize">
+    <component name="Microsoft-Windows-Shell-Setup"
+               processorArchitecture="${win_arch}"
+               publicKeyToken="31bf3856ad364e35"
+               language="neutral"
+               versionScope="nonSxS">
+      <ComputerName>${hostname}</ComputerName>
+      <TimeZone>UTC</TimeZone>
+    </component>
+    <component name="Microsoft-Windows-Deployment"
+               processorArchitecture="${win_arch}"
+               publicKeyToken="31bf3856ad364e35"
+               language="neutral"
+               versionScope="nonSxS">
+      <RunSynchronous>
+        <RunSynchronousCommand wcm:action="add">
+          <Order>1</Order>
+          <Path>reg add HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE /v BypassNRO /t REG_DWORD /d 1 /f</Path>
+        </RunSynchronousCommand>
+      </RunSynchronous>
+    </component>
+  </settings>
+
+  <settings pass="oobeSystem">
+    <component name="Microsoft-Windows-International-Core"
+               processorArchitecture="${win_arch}"
+               publicKeyToken="31bf3856ad364e35"
+               language="neutral"
+               versionScope="nonSxS">
+      <InputLocale>0409:00000409</InputLocale>
+      <SystemLocale>en-US</SystemLocale>
+      <UILanguage>en-US</UILanguage>
+      <UserLocale>en-US</UserLocale>
+    </component>
+    <component name="Microsoft-Windows-Shell-Setup"
+               processorArchitecture="${win_arch}"
+               publicKeyToken="31bf3856ad364e35"
+               language="neutral"
+               versionScope="nonSxS">
+      <OOBE>
+        <HideEULAPage>true</HideEULAPage>
+        <HideLocalAccountScreen>true</HideLocalAccountScreen>
+        <HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>
+        <HideOnlineAccountScreens>true</HideOnlineAccountScreens>
+        <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>
+        <ProtectYourPC>3</ProtectYourPC>
+        <SkipMachineOOBE>true</SkipMachineOOBE>
+        <SkipUserOOBE>true</SkipUserOOBE>
+      </OOBE>
+      <UserAccounts>
+        <AdministratorPassword>
+          <Value>${WIN_ADMIN_PASSWORD}</Value>
+          <PlainText>true</PlainText>
+        </AdministratorPassword>
+      </UserAccounts>
+      <AutoLogon>
+        <Enabled>true</Enabled>
+        <LogonCount>1</LogonCount>
+        <Username>Administrator</Username>
+        <Password>
+          <Value>${WIN_ADMIN_PASSWORD}</Value>
+          <PlainText>true</PlainText>
+        </Password>
+      </AutoLogon>
+      <FirstLogonCommands>
+        <SynchronousCommand wcm:action="add">
+          <Order>1</Order>
+          <Description>Provision VirtIO drivers and OpenSSH Server for cinch-vm</Description>
+          <CommandLine>powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-Volume | Where-Object { \$_.FileSystemLabel -eq 'AUTOUNATTEND' } | ForEach-Object { &amp; (\$_.DriveLetter + ':\setup-ssh.ps1') }"</CommandLine>
+          <RequiresUserInput>false</RequiresUserInput>
+        </SynchronousCommand>
+      </FirstLogonCommands>
+    </component>
+  </settings>
+</unattend>
+EOF
+
+  cat > "$tmpdir/setup-ssh.ps1" <<'PS1'
+$ErrorActionPreference = 'Continue'
+Start-Transcript -Path 'C:\cinch-provision.log' -Force
+
+Write-Output "[cinch-vm] Starting Windows unattended provisioning..."
+
+# 1. Install any VirtIO drivers (NetKVM, Balloon, etc.) if virtio-win CD is attached
+foreach ($vol in (Get-Volume | Where-Object { $_.DriveType -eq 'CD-ROM' -and $_.DriveLetter })) {
+  $root = "$($vol.DriveLetter):\"
+  if (Test-Path (Join-Path $root 'virtio-win-guest-tools.exe')) {
+    Write-Output "[cinch-vm] Found VirtIO ISO on $root; installing NetKVM/viostor drivers..."
+    Get-ChildItem -Path $root -Filter '*.inf' -Recurse -ErrorAction SilentlyContinue |
+      Where-Object { $_.FullName -match '(NetKVM|viostor|vioscsi|Balloon)' -and $_.FullName -match '(w11|2k25|w10)' } |
+      ForEach-Object { pnputil.exe /add-driver $_.FullName /install | Out-Null }
+  }
+}
+
+# 2. Install & enable OpenSSH Server
+$sshCap = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' | Select-Object -First 1
+if ($sshCap -and $sshCap.State -ne 'Installed') {
+  Write-Output "[cinch-vm] Installing $($sshCap.Name)..."
+  Add-WindowsCapability -Online -Name $sshCap.Name
+}
+
+if (Get-Service -Name sshd -ErrorAction SilentlyContinue) {
+  Set-Service -Name sshd -StartupType Automatic
+  Start-Service -Name sshd
+} else {
+  Write-Output "[cinch-vm] WARNING: sshd service not found after Add-WindowsCapability"
+}
+
+# 3. Open Firewall TCP/22
+if (-not (Get-NetFirewallRule -Name 'Cinch-OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue)) {
+  New-NetFirewallRule -Name 'Cinch-OpenSSH-Server-In-TCP' `
+    -DisplayName 'OpenSSH Server (Cinch VM)' `
+    -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null
+}
+
+# 4. Install Cinch SSH public key for Administrator with strict Windows ACLs
+$unattendVol = Get-Volume | Where-Object { $_.FileSystemLabel -eq 'AUTOUNATTEND' -and $_.DriveLetter } | Select-Object -First 1
+if ($unattendVol) {
+  $srcKey = "$($unattendVol.DriveLetter):\authorized_keys"
+  if (Test-Path $srcKey) {
+    $sshDir = 'C:\ProgramData\ssh'
+    New-Item -ItemType Directory -Force -Path $sshDir | Out-Null
+    $dstKey = Join-Path $sshDir 'administrators_authorized_keys'
+    Copy-Item -Force $srcKey $dstKey
+    icacls.exe $dstKey /inheritance:r /grant "Administrators:F" /grant "SYSTEM:F" | Out-Null
+    Write-Output "[cinch-vm] Installed authorized_keys -> $dstKey"
+  }
+}
+
+# 5. Disable sleep/hibernation so headless VM stays reachable
+powercfg.exe /change standby-timeout-ac 0 | Out-Null
+powercfg.exe /change hibernate-timeout-ac 0 | Out-Null
+
+# Restart sshd to pick up authorized_keys cleanly
+if (Get-Service -Name sshd -ErrorAction SilentlyContinue) {
+  Restart-Service -Name sshd
+}
+
+Write-Output "[cinch-vm] Provisioning complete."
+Stop-Transcript
+PS1
+
+  rm -f "$vm_dir/autounattend.iso"
+  xorriso -as genisoimage \
+    -output "$vm_dir/autounattend.iso" \
+    -volid AUTOUNATTEND -joliet -rock \
+    "$tmpdir/autounattend.xml" "$tmpdir/setup-ssh.ps1" "$tmpdir/authorized_keys" >/dev/null 2>&1
+}
+
 init_uefi_vars() {
   local target="$1"
   local fw="$2"
@@ -302,7 +665,7 @@ cmd_init() {
   need_cmd jq
   need_cmd qemu-img
   local target="${1:-}"
-  [[ -n "$target" ]] || die "usage: cinch-vm init <target> [--download | --image <path> | --iso <path>] [--virtio-iso <path>] [--disk-size 20G]"
+  [[ -n "$target" ]] || die "usage: cinch-vm init <target> [--download | --image <path> | --iso <path>] [--virtio-iso <path>] [--no-virtio-download] [--image-index N] [--disk-size 20G]"
   shift
   target_exists "$target" || die "unknown target '$target'"
 
@@ -312,14 +675,16 @@ cmd_init() {
     die "target '$target' has mode '$mode' and does not use a QEMU VM"
   fi
 
-  local do_download=0 image_path="" iso_path="" virtio_iso="" disk_size=""
+  local do_download=0 image_path="" iso_path="" virtio_iso="" disk_size="" image_index="1" no_virtio_download=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --download)   do_download=1; shift ;;
-      --image)      image_path="$2"; shift 2 ;;
-      --iso)        iso_path="$2"; shift 2 ;;
-      --virtio-iso) virtio_iso="$2"; shift 2 ;;
-      --disk-size)  disk_size="$2"; shift 2 ;;
+      --download)           do_download=1; shift ;;
+      --image)              image_path="$2"; shift 2 ;;
+      --iso)                iso_path="$2"; shift 2 ;;
+      --virtio-iso)         virtio_iso="$2"; shift 2 ;;
+      --no-virtio-download) no_virtio_download=1; shift ;;
+      --image-index)        image_index="$2"; shift 2 ;;
+      --disk-size)          disk_size="$2"; shift 2 ;;
       *) die "unknown option for init: $1" ;;
     esac
   done
@@ -453,6 +818,15 @@ cmd_init() {
     echo "Linked install media: $vm_dir/install.media -> $abs_iso"
   fi
 
+  if [[ "$os" == "windows" && -n "$iso_path" && -z "$virtio_iso" && "$no_virtio_download" == "0" ]]; then
+    local disk_bus nic
+    disk_bus="$(tfield "$target" disk_bus)"
+    nic="$(tfield "$target" nic)"
+    if [[ "$disk_bus" == "virtio" || "$nic" == "virtio-net-pci" || -f "$IMAGES_DIR/virtio-win.iso" ]]; then
+      virtio_iso="$(ensure_virtio_win_iso)"
+    fi
+  fi
+
   if [[ -n "$virtio_iso" ]]; then
     [[ -f "$virtio_iso" ]] || die "VirtIO ISO not found: $virtio_iso"
     local abs_vio
@@ -470,8 +844,16 @@ cmd_init() {
     create_cidata_iso "$target"
   fi
 
+  if [[ "$os" == "windows" && -n "$iso_path" ]]; then
+    echo "Generating Windows unattended setup ISO ($vm_dir/autounattend.iso, image index=$image_index) ..."
+    create_windows_unattend_iso "$target" "$image_index"
+  fi
+
   echo "Initialized VM '$target' in $vm_dir"
-  if [[ -n "$iso_path" ]]; then
+  if [[ "$os" == "windows" && -n "$iso_path" ]]; then
+    echo "Next (headless unattended install): cinch-vm start $target --install --background && cinch-vm wait-ssh $target --timeout 1800"
+    echo "Or watch with GUI:                  cinch-vm start $target --install --gui"
+  elif [[ -n "$iso_path" ]]; then
     echo "Next: cinch-vm start $target --install"
   else
     echo "Next: cinch-vm start $target"
@@ -481,26 +863,31 @@ cmd_init() {
 cmd_start() {
   need_cmd jq
   local target="${1:-}"
-  [[ -n "$target" ]] || die "usage: cinch-vm start <target> [--install] [--gui] [--foreground] [--tcg] [--memory MB] [--cpus N] [--dry-run]"
+  [[ -n "$target" ]] || die "usage: cinch-vm start <target> [--install] [--gui] [--foreground|--background] [--tcg] [--memory MB] [--cpus N] [--dry-run]"
   shift
   target_exists "$target" || die "unknown target '$target'"
 
-  local install_mode=0 gui_mode=0 fg_mode=0 force_tcg=0 dry_run=0
+  local install_mode=0 gui_mode=0 fg_mode=0 bg_explicit=0 force_tcg=0 dry_run=0
   local mem_override="" cpu_override=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --install)    install_mode=1; fg_mode=1; shift ;;
-      --gui)        gui_mode=1; shift ;;
-      --foreground) fg_mode=1; shift ;;
-      --tcg)        force_tcg=1; shift ;;
-      --memory)     mem_override="$2"; shift 2 ;;
-      --cpus)       cpu_override="$2"; shift 2 ;;
-      --dry-run)    dry_run=1; shift ;;
+      --install)             install_mode=1; shift ;;
+      --gui)                 gui_mode=1; shift ;;
+      --foreground)          fg_mode=1; shift ;;
+      --background|--daemon) bg_explicit=1; fg_mode=0; shift ;;
+      --tcg)                 force_tcg=1; shift ;;
+      --memory)              mem_override="$2"; shift 2 ;;
+      --cpus)                cpu_override="$2"; shift 2 ;;
+      --dry-run)             dry_run=1; shift ;;
       *) die "unknown option for start: $1" ;;
     esac
   done
+  if [[ "$install_mode" == "1" && "$bg_explicit" == "0" ]]; then
+    fg_mode=1
+  fi
 
-  local mode qbin arch machine cpu_cfg fw nic disk_bus mem cpus ssh_port tpm
+  local os mode qbin arch machine cpu_cfg fw nic disk_bus mem cpus ssh_port tpm
+  os="$(tfield "$target" os)"
   mode="$(tfield "$target" mode)"
   qbin="$(tfield "$target" qemu_bin)"
   arch="$(tfield "$target" arch)"
@@ -596,18 +983,37 @@ cmd_start() {
     args+=(-drive "file=$vm_dir/cidata.iso,format=raw,media=cdrom,readonly=on")
   fi
 
+  local xhci_added=0
   if [[ "$install_mode" == "1" ]]; then
     [[ -e "$vm_dir/install.media" ]] || die "no install media linked for '$target' (run 'cinch-vm init $target --iso <path>')"
     local fmt
     fmt="$(tfield "$target" image_format)"
     if [[ "$fmt" == "install-img" ]]; then
       args+=(-drive "file=$vm_dir/install.media,format=raw,if=virtio,readonly=on")
+    elif [[ "$machine" == "virt" ]]; then
+      # ARM64/RISC-V virt has no IDE bus; attach ISOs via xHCI USB storage so
+      # UEFI boots directly and WinPE sees all ISOs without extra drivers.
+      args+=(-device qemu-xhci,id=xhci)
+      xhci_added=1
+      args+=(-drive "id=cd0,if=none,format=raw,media=cdrom,readonly=on,file=$vm_dir/install.media")
+      args+=(-device "usb-storage,drive=cd0,bus=xhci.0,bootindex=1")
+      if [[ -e "$vm_dir/virtio-win.iso" ]]; then
+        args+=(-drive "id=cd1,if=none,format=raw,media=cdrom,readonly=on,file=$vm_dir/virtio-win.iso")
+        args+=(-device "usb-storage,drive=cd1,bus=xhci.0")
+      fi
+      if [[ -f "$vm_dir/autounattend.iso" ]]; then
+        args+=(-drive "id=cd2,if=none,format=raw,media=cdrom,readonly=on,file=$vm_dir/autounattend.iso")
+        args+=(-device "usb-storage,drive=cd2,bus=xhci.0")
+      fi
     else
       args+=(-cdrom "$vm_dir/install.media")
       args+=(-boot "order=d,once=d")
-    fi
-    if [[ -e "$vm_dir/virtio-win.iso" ]]; then
-      args+=(-drive "file=$vm_dir/virtio-win.iso,media=cdrom,readonly=on")
+      if [[ -e "$vm_dir/virtio-win.iso" ]]; then
+        args+=(-drive "file=$vm_dir/virtio-win.iso,media=cdrom,readonly=on")
+      fi
+      if [[ -f "$vm_dir/autounattend.iso" ]]; then
+        args+=(-drive "file=$vm_dir/autounattend.iso,media=cdrom,readonly=on")
+      fi
     fi
   fi
 
@@ -640,7 +1046,12 @@ cmd_start() {
 
   if [[ "$gui_mode" == "1" ]]; then
     if [[ "$machine" == "virt" ]]; then
-      args+=(-device ramfb -device qemu-xhci -device usb-kbd -device usb-tablet)
+      args+=(-device ramfb)
+      if [[ "$xhci_added" == "0" ]]; then
+        args+=(-device qemu-xhci,id=xhci)
+        xhci_added=1
+      fi
+      args+=(-device usb-kbd -device usb-tablet)
     fi
   else
     args+=(-nographic)
@@ -677,6 +1088,17 @@ cmd_start() {
     fi
     echo "Started $target (pid $(cat "$vm_dir/qemu.pid"), accel=$accel, ssh=127.0.0.1:$ssh_port)"
     echo "Console log: $vm_dir/console.log"
+    if [[ "$install_mode" == "1" && "$os" == "windows" ]] && command -v socat >/dev/null 2>&1; then
+      # Automatically dismiss Windows UEFI ISO's "Press any key to boot from CD or DVD..." prompt
+      (
+        for delay in 3 3 3 3; do
+          sleep "$delay"
+          [[ -S "$vm_dir/qmp.sock" ]] || break
+          printf '{"execute":"qmp_capabilities"}\n{"execute":"send-key","arguments":{"keys":[{"type":"qcode","data":"ret"}]}}\n' \
+            | socat - "UNIX-CONNECT:$vm_dir/qmp.sock" >/dev/null 2>&1 || true
+        done
+      ) >/dev/null 2>&1 &
+    fi
   fi
 }
 
@@ -817,8 +1239,24 @@ cmd_exec() {
   local port user remote_bin
   port="$(tfield "$target" ssh_port)"
   user="$(tfield "$target" ssh_user)"
-  remote_bin="/tmp/cinch-run-$$-$(basename "$bin")"
   ensure_ssh_key
+
+  if [[ "$os" == "windows" ]]; then
+    local base_name
+    base_name="$(basename "$bin")"
+    [[ "$base_name" == *.exe ]] || base_name="${base_name}.exe"
+    remote_bin="C:/Windows/Temp/cinch-run-$$-${base_name}"
+    scp -F /dev/null -i "$SSH_KEY" -P "$port" \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+      "$bin" "${user}@127.0.0.1:${remote_bin}" >/dev/null
+    local win_path="${remote_bin//\//\\}"
+    ssh -F /dev/null -i "$SSH_KEY" -p "$port" \
+      -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
+      "${user}@127.0.0.1" "cmd /c \"${win_path} $* & set rc=%ERRORLEVEL% & del /f /q ${win_path} >nul 2>&1 & exit /b %rc%\""
+    return $?
+  fi
+
+  remote_bin="/tmp/cinch-run-$$-$(basename "$bin")"
 
   scp -F /dev/null -i "$SSH_KEY" -P "$port" \
     -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR \
