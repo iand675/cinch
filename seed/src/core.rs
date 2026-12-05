@@ -4501,6 +4501,11 @@ pub struct Program {
     /// primitive may retain or return an alias, so this convention alone
     /// never proves that a caller's frame allocation is safe.
     pub borrowed: std::collections::BTreeMap<String, Vec<bool>>,
+    /// Non-escaping parameter summaries imported from precompiled dependency
+    /// `.cpk` package objects (`"non_escape"` per unit row), enabling callers
+    /// in open/package builds to stack-allocate (`RC_FRAME`) values passed to
+    /// proven non-escaping imported parameters.
+    pub imported_non_escape: std::collections::BTreeMap<String, Vec<bool>>,
     /// The units of an open program whose lent convention lives in a
     /// worker rather than at their own symbol (`crate::rc::insert_open`):
     /// the symbol stays owned for callers in other artifacts, and the
@@ -4596,6 +4601,7 @@ impl Program {
             stack: Default::default(),
             inline: Default::default(),
             borrowed: Default::default(),
+            imported_non_escape: Default::default(),
             lent_entries: Default::default(),
             private_modules: Vec::new(),
             value_layouts: Vec::new(),
@@ -4643,6 +4649,7 @@ impl Program {
             stack: self.stack.clone(),
             inline: self.inline.clone(),
             borrowed: self.borrowed.clone(),
+            imported_non_escape: self.imported_non_escape.clone(),
             lent_entries: self.lent_entries.clone(),
             private_modules: self.private_modules.clone(),
             value_layouts: self.value_layouts.clone(),
@@ -10802,6 +10809,7 @@ mod tests {
             frame: Default::default(),
             stack: Default::default(),
             borrowed: Default::default(),
+            imported_non_escape: Default::default(),
             lent_entries: Default::default(),
             private_modules: Vec::new(),
             unique_releases: Default::default(),
@@ -10868,6 +10876,7 @@ mod tests {
             frame: Default::default(),
             stack: Default::default(),
             borrowed: Default::default(),
+            imported_non_escape: Default::default(),
             lent_entries: Default::default(),
             private_modules: Vec::new(),
             unique_releases: Default::default(),

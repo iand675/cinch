@@ -9,7 +9,7 @@ module Cinch.RuntimeIr where
   import Cinch.Promote (PromotedFn, is-promoted-fn-name)
   import Cinch.BodyContract (binding-name, binding-native, binding-function, ForeignBoundary, ForeignParameter, PrimUseContract, PrimitiveFragment, RuntimePrimVariant, InlinePrimitive)
   import Cinch.Total (TotalFunction, TotalTerm, TotalArguments, total-term, total-parameters, total-result, term-node, argument-node, LocalTerm, NumberTerm, PrimitiveTerm, NextArgument, NoArguments)
-  import Cinch.Object (RuntimeObject, RuntimeUnit, LentContract, object-unit, object-variant, object-dictionary, object-family, object-conditional-unit, object-closed-method-unit, object-specialized-method-unit, object-string-layout, object-constructor-layout, object-lent-fns, object-lent-methods, llvm-object-symbol, llvm-data-bytes)
+  import Cinch.Object (RuntimeObject, RuntimeUnit, LentContract, object-unit, object-variant, object-dictionary, object-family, object-conditional-unit, object-closed-method-unit, object-specialized-method-unit, object-string-layout, object-constructor-layout, object-lent-fns, object-lent-methods, object-non-escape-fns, llvm-object-symbol, llvm-data-bytes)
   import Cinch.UnpackMatch (lower-unpacked-patterns, lower-unpacked-patterns-with-source, needs-unpacked-patterns)
   import Cinch.Ad (lower-ad-program, lower-ad-program-with-source)
   import Cinch.PartialEval (partial-eval-program, partial-eval-program-with-roots, partial-eval-program-with-source, partial-eval-program-with-roots-and-source, partial-eval-program-with-instances, partial-eval-program-with-instances-and-source, partial-eval-program-with-instances-and-datas, partial-eval-program-with-instances-datas-and-source, LssStats, lss-empty-stats, lss-stats-summary, partial-eval-program-with-instances-datas-stats-and-source)
@@ -549,7 +549,7 @@ module Cinch.RuntimeIr where
     t : rest -> term-uses-view-proxies t || terms-use-view-proxies rest
   program-imported-borrows :: ProgramInfo -> ImportedBorrows
   program-imported-borrows info = case info.object of
-    Some provider -> ImportedBorrows (object-lent-fns provider) (object-lent-methods provider)
+    Some provider -> ImportedBorrows (object-lent-fns provider) (object-lent-methods provider) (object-non-escape-fns provider)
     None -> empty-imported-borrows
   same-ownership-plan :: List CoreDefinition -> OwnershipPlan -> OwnershipPlan -> Bool
   same-ownership-plan definitions left right = case left of
@@ -2990,7 +2990,7 @@ module Cinch.RuntimeIr where
     else case word-class (w.context) ty of
       Some 1 ->
         let info = writer-program w in
-        let mode = frame-let-mode id body (program-frame-borrows info) (program-consumed-params info) empty-imported-borrows False in
+        let mode = frame-let-mode id body (program-frame-borrows info) (program-consumed-params info) (program-imported-borrows info) False in
         if mode == 0 then None
         else (case frame-rhs-shape w rhs of
           None -> try-frame-partial-closure definitions locals w sp id ty rhs body mode
@@ -3113,7 +3113,7 @@ module Cinch.RuntimeIr where
                   let info = writer-program w in
                   (info.reclaim)
                     && not (term-uses-ev body)
-                    && frame-let-mode id body (program-frame-borrows info) (program-consumed-params info) empty-imported-borrows False /= 0
+                    && frame-let-mode id body (program-frame-borrows info) (program-consumed-params info) (program-imported-borrows info) False /= 0
                 other -> False) in
           if (has-params && local-function-value rhs && no-reqs) || is-frame || deferred-let w id sc rhs body || term-can-yield rhs then None
           else if erased-region-parameters (scheme-params sc) && scheme-supported (w.context) sc && word-type (w.context) (scheme-body sc) then
@@ -3249,7 +3249,7 @@ module Cinch.RuntimeIr where
                       let mode = (if not ((writer-program captured).reclaim) || in-loop-locals locals || not (all-plain-captures saved) then 0
                             else (
                               let pinfo = writer-program captured in
-                              frame-let-mode id body (program-frame-borrows pinfo) (program-consumed-params pinfo) empty-imported-borrows False)) in
+                              frame-let-mode id body (program-frame-borrows pinfo) (program-consumed-params pinfo) (program-imported-borrows pinfo) False)) in
                       let frame-res =
                             if mode == 0 then None
                             else alloc-frame-closure definitions locals captured lsp id ty name classes ret-class cap-tys cap-vals mode [kw] body in
@@ -7652,10 +7652,10 @@ module Cinch.RuntimeIr where
                   let eff-unit = if ext-isa == 0 then unit else (case local-isa-scope locals of
                     Some (cm, True) | isa-mask-covers cm ext-isa ->
                       let sym = cat [unit.symbol, "$isa_", nat-to-hex ext-isa] in
-                      RuntimeUnit sym (cat [sym, ".object-closure"]) (unit.params) (unit.result) None
+                      RuntimeUnit sym (cat [sym, ".object-closure"]) (unit.params) (unit.result) None (unit.non-escape)
                     Some (cm, False) ->
                       let sym = cat [unit.symbol, "$base"] in
-                      RuntimeUnit sym (cat [sym, ".object-closure"]) (unit.params) (unit.result) None
+                      RuntimeUnit sym (cat [sym, ".object-closure"]) (unit.params) (unit.result) None (unit.non-escape)
                     other -> unit) in
                   let is-isa-probe = ext-isa /= 0 && (unit.symbol == "Prim.Wide.cpu-has-aes" || unit.symbol == "Prim.Wide.cpu-has-clmul" || unit.symbol == "Prim.Wide.cpu-has-sha2" || unit.symbol == "Prim.Wide.cpu-has-sha3" || unit.symbol == "Prim.Wide.cpu-has-sha512" || unit.symbol == "Prim.Wide.cpu-has-sve" || unit.symbol == "Prim.Wide.cpu-has-sve2" || unit.symbol == "Prim.Wide.cpu-has-sme" || unit.symbol == "Prim.Wide.cpu-has-sme2" || unit.symbol == "Prim.Wide.cpu-has-sme-fa64" || unit.symbol == "Prim.Wide.cpu-has-avx2" || unit.symbol == "Prim.Wide.cpu-has-avx512" || unit.symbol == "Prim.Wide.cpu-has-vaes" || unit.symbol == "Prim.Wide.cpu-has-vpclmul" || unit.symbol == "Prim.Wide.cpu-has-shani") in
                   let probe-const = if not is-isa-probe then None else (case local-isa-scope locals of
@@ -16807,7 +16807,7 @@ module Cinch.RuntimeIr where
     let w0 = empty-writer-with-plan planned-tails NoInline in
     let frame-unsafe = collect-frame-unsafe-defs definitions w0 hash-map-empty in
     let new-frame-borrows = compute-frame-borrows definitions new-borrows frame-unsafe in
-    let new-consumed = compute-consumed-params definitions new-frame-borrows empty-imported-borrows in
+    let new-consumed = compute-consumed-params definitions new-frame-borrows imported-borrows in
     let new-arenas = compute-arena-phases definitions new-tails in
     let new-concurrent = program-uses-concurrency definitions in
     let base-ret-uniq = compute-returns-unique definitions in
@@ -16999,12 +16999,28 @@ module Cinch.RuntimeIr where
   library-classes codes = case codes of [] -> JArrEnd; first : rest -> JArr (library-class first) (library-classes rest)
   library-bools :: List Bool -> Json
   library-bools bs = case bs of [] -> JArrEnd; first : rest -> JArr (JBool first) (library-bools rest)
-  library-unit :: String -> List Nat -> Nat -> Option (List Bool) -> Json
-  library-unit name params result lent =
+  library-any-true :: List Bool -> Bool
+  library-any-true bs = case bs of [] -> False; first : rest -> first || library-any-true rest
+  library-or-masks :: List Bool -> List Bool -> List Bool
+  library-or-masks a b = case (a, b) of
+    (x : xs, y : ys) -> (x || y) : (library-or-masks xs ys)
+    ([], rest) -> rest
+    (rest, []) -> rest
+  library-unit-non-escape :: ProgramInfo -> String -> Nat -> Option (List Bool)
+  library-unit-non-escape info sym arity =
+    let fb = case hash-map-lookup sym (program-frame-borrows info) of Some m -> m; None -> [] in
+    let fc = case hash-map-lookup sym (program-consumed-params info) of Some m -> m; None -> [] in
+    let comb = case (fb, fc) of ([], c) -> c; (b, []) -> b; (b, c) -> library-or-masks b c in
+    if list-length comb == arity && library-any-true comb then Some comb else None
+  library-unit :: String -> List Nat -> Nat -> Option (List Bool) -> Option (List Bool) -> Json
+  library-unit name params result lent non-esc =
+    let with-non-esc = case non-esc of
+          Some ne | library-any-true ne -> JObj "non_escape" (library-bools ne) JObjEnd
+          other -> JObjEnd in
     let base = JObj "symbol" (JStr name)
           (JObj "closure_entry" (JStr (cat [name, ".object-closure"]))
             (JObj "arity" (JNum (nat-to-int (list-length params)))
-              (JObj "params" (library-classes params) (JObj "result" (library-class result) JObjEnd)))) in
+              (JObj "params" (library-classes params) (JObj "result" (library-class result) with-non-esc)))) in
     case lent of
       None -> base
       Some modes ->
@@ -17087,11 +17103,13 @@ module Cinch.RuntimeIr where
           case library-checked-shape definitions w name classes of
             None -> (refuse w (Span 0 0 1 1) "library ABI root has no checked physical parameter/result shape", JArrEnd)
             Some (params, result) ->
+              let worker = specialized-name name classes in
               let lent-mask = library-lent-mask w name classes params result in
               let lent-bridge = (case lent-mask of Some modes -> Some (name, classes, modes); None -> None) in
-              let bridged = library-bridge public (specialized-name name classes) params result lent-bridge w in
+              let non-esc = case classes of [] -> library-unit-non-escape (writer-program w) worker (list-length params); other -> None in
+              let bridged = library-bridge public worker params result lent-bridge w in
               case library-bridges definitions rest ((name, classes, public) : seen) bridged of
-                (done, units) -> (done, JArr (library-unit public params result lent-mask) units)
+                (done, units) -> (done, JArr (library-unit public params result lent-mask non-esc) units)
   -- Filter default library roots to exported definitions when every module in
   -- the unit has explicit `export` lists (without `export module` wildcards),
   -- avoiding emitting thousands of dead `.object-closure` + `.app` stubs for
