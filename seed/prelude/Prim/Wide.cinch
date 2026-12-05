@@ -7,7 +7,7 @@ module Prim.Wide where
 
   import Prim.Machine
 
-  export ArmAes, ArmPmull, ArmCrc32, ArmSha2, ArmSha3, ArmSve, ArmSve2, ArmSme, ArmSme2
+  export ArmAes, ArmPmull, ArmCrc32, ArmSha2, ArmSha3, ArmSve, ArmSve2, ArmSme, ArmSme2, ArmSmeFa64
   export Sse42, AesNi, Clmul, Avx2, Avx512F, Avx512Bw, Avx512Vl, Vaes, Vpclmulqdq, ShaNi
   export bit-and-u128
   export simd-bitselect, simd-eor3-u128, simd-xar-u64x2
@@ -51,6 +51,12 @@ module Prim.Wide where
 
   signature ArmSme2 where
     arm-sme2-evidence :: Unit -> Unit
+
+  -- | FEAT_SME_FA64: the full A64 instruction set (including Advanced SIMD / NEON)
+  -- is legal inside streaming mode (`smstart sm`). Required by any SME kernel that
+  -- mixes NEON `v`/`q` instructions with streaming SVE; without it those trap (SIGILL).
+  signature ArmSmeFa64 where
+    arm-sme-fa64-evidence :: Unit -> Unit
 
   signature Sse42 where
     sse42-evidence :: Unit -> Unit

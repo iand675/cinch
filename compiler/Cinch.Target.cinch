@@ -449,6 +449,7 @@ module Cinch.Target where
         "ArmSme" -> 65536
         "ArmSme2" -> 131072
         "ArmSve2" -> 262144
+        "ArmSmeFa64" -> 8388608
         _ -> 0
     else if arch == "x86_64" || arch == "amd64" then
       case name of
@@ -490,7 +491,8 @@ module Cinch.Target where
       let f7 = if isa-bit-set mask 65536 then isa-add-feat "+sme" f6 else f6 in
       let f8 = if isa-bit-set mask 131072 then isa-add-feat "+sme2" f7 else f7 in
       let f9 = if isa-bit-set mask 262144 then isa-add-feat "+sve2" f8 else f8 in
-      join-with "," f9
+      let f10 = if isa-bit-set mask 8388608 then isa-add-feat "+sme-fa64" f9 else f9 in
+      join-with "," f10
     else if arch == "x86_64" || arch == "amd64" then
       let f0 = if isa-bit-set mask 256 then ["+sse4.2"] else [] in
       let f1 = if isa-bit-set mask 512 then isa-add-feat "+aes" f0 else f0 in

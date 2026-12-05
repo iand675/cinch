@@ -10,7 +10,7 @@ module Text.Sha3 where
   import Algebra.Arithmetic
   import Algebra.Bits
   import Data.Bytes
-  import Prim.Wide (Avx2, Avx512F, Avx512Vl, ArmSha3, ArmSme2)
+  import Prim.Wide (Avx2, Avx512F, Avx512Vl, ArmSha3, ArmSme2, ArmSmeFa64)
   import Data.Machine
   import Data.Nat
   import Data.Result
@@ -225,7 +225,7 @@ module Text.Sha3 where
       %ok64 = extractvalue { i64, i64, i64, i64, i64, i64 } %r, 0
       %ok32 = trunc i64 %ok64 to i32
       ret i32 %ok32
-    } when arch aarch64 when Available ArmSme2
+    } when arch aarch64 when Available ArmSme2 when Available ArmSmeFa64
     unsafe llvm {
       ret i32 0
     }
