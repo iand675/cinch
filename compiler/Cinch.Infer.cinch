@@ -7737,9 +7737,21 @@ module Cinch.Infer where
   proof-env-after-term env term st = if proof-env-invalidatable env then
     live-proof-env-after-writes env (core-mutable-writes (normalize-term-types st term)) st
     else env
+  branch-has-let :: CoreTerm -> Bool
+  branch-has-let term = case term of
+    CLet _ _ _ _ _ _ _ -> True
+    CIf _ _ c a b -> branch-has-let c || branch-has-let a || branch-has-let b
+    other -> False
+  proof-branch-fact :: ProofScope -> List Proposition -> CoreTerm -> Bool -> Option Proposition
+  proof-branch-fact gamma facts term positive =
+    if branch-has-let term then
+      (case scoped-core-branch gamma facts (refresh-certificates gamma facts term) positive of
+        Some fact -> Some fact
+        None -> scoped-core-branch gamma facts term positive)
+    else scoped-core-branch gamma facts term positive
   proof-branch :: Span -> List CheckedBinding -> CoreTerm -> Bool -> Store -> List CheckedBinding
   proof-branch origin env condition positive st = let term = normalize-term-types st condition in
-    let introduced = (case scoped-core-branch (proof-context env st) (proof-facts env) term positive of
+    let introduced = (case proof-branch-fact (proof-context env st) (proof-facts env) term positive of
       Some fact -> (MkProofBinding origin None fact) : env
       None -> env) in
     if proof-env-invalidatable introduced then live-proof-env-after-writes introduced (scoped-branch-writes term positive) st
@@ -7798,7 +7810,14 @@ module Cinch.Infer where
           let ty = normalize st (scheme-body sc) in
           if let-type-may-prove ty then
             let term = normalize-term-types st value in
-            let introduced = (case scoped-core-let-fact (proof-context env st) (proof-facts env) id (mono ty) term of
+            let gamma = proof-context env st in
+            let facts = proof-facts env in
+            let let-fact = (case scoped-core-let-fact gamma facts id (mono ty) term of
+                  Some fact -> Some fact
+                  None -> (case term of
+                    CLet _ _ _ _ _ _ _ -> scoped-core-let-fact gamma facts id (mono ty) (refresh-certificates gamma facts term)
+                    other -> None)) in
+            let introduced = (case let-fact of
               Some fact -> (MkProofBinding zero None fact) : extended
               None -> extended) in
             if proof-env-invalidatable introduced then live-proof-env-after-writes introduced (core-mutable-writes term) st else introduced
@@ -19859,27 +19878,55 @@ module Cinch.Infer where
       (index, checked) ->
         if valid-type index && store-error-count checked == store-error-count st then (index, checked)
           else reify-argument sp env actual st
+  pure-dependent-arg :: CoreTerm -> Bool
+  pure-dependent-arg arg = case arg of
+    CLocal _ _ _ _ [] -> True
+    CInt _ _ _ -> True
+    CForget _ _ (CLocal _ _ _ _ []) -> True
+    other -> False
+  direct-dependent-callee :: CoreTerm -> Bool
+  direct-dependent-callee term = case term of
+    CUse _ _ _ role [] -> role == "external" || role == "value"
+    CApply _ _ f x -> direct-dependent-callee f && pure-dependent-arg x
+    other -> False
   materialize-dependent-view :: List (String, Kind) -> Span -> List CheckedBinding -> CoreTerm -> CoreTerm -> Option UType -> Store -> (CoreTerm, Store)
-  materialize-dependent-view classes sp env fun value projection st = case fresh-id st of
-    (function-id, sf) -> case fresh-id sf of
-      (value-id, sv) ->
-        let function-scheme = mono (core-type fun) in
-        let value-scheme = mono (core-type value) in
-        let level = sv.level in
-        let function-name = "#dependent-function" in
-        let value-name = "#dependent-argument" in
-        let functions = proof-let-env env (MkLocalBinding function-name function-scheme function-id level) function-id function-scheme fun sv in
-        let binding = MkLocalBinding value-name value-scheme value-id level in
-        let bound = proof-let-env functions binding value-id value-scheme value sv in
-        let display = (case diagnostic-argument 8 env value of Some text -> text; None -> value-name) in
-        let local = CLocal sp (core-type value) value-id display [] in
-        let actual = case projection of None -> local; Some carrier -> CForget sp carrier local in
-        let callee = CLocal sp (core-type fun) function-id function-name [] in
-        case materialized-argument-index sp bound value actual sv of
-          (index, si) -> case open-pi sp (core-type fun) index si of
-            (out, row, so) -> case discharge-call classes sp bound (applied-core sp out row callee actual) so of
-              (call, done) -> let result = core-type call in
-                (CLet sp result function-id function-name function-scheme fun (CLet sp result value-id value-name value-scheme value call), done)
+  materialize-dependent-view classes sp env fun value projection st =
+    if direct-dependent-callee fun then
+      case fresh-id st of
+        (value-id, sv) ->
+          let value-scheme = mono (core-type value) in
+          let level = sv.level in
+          let value-name = "#dependent-argument" in
+          let binding = MkLocalBinding value-name value-scheme value-id level in
+          let bound = proof-let-env env binding value-id value-scheme value sv in
+          let display = (case diagnostic-argument 8 env value of Some text -> text; None -> value-name) in
+          let local = CLocal sp (core-type value) value-id display [] in
+          let actual = case projection of None -> local; Some carrier -> CForget sp carrier local in
+          case materialized-argument-index sp bound value actual sv of
+            (index, si) -> case open-pi sp (core-type fun) index si of
+              (out, row, so) -> case discharge-call classes sp bound (applied-core sp out row fun actual) so of
+                (call, done) -> let result = core-type call in
+                  (CLet sp result value-id value-name value-scheme value call, done)
+    else case fresh-id st of
+      (function-id, sf) -> case fresh-id sf of
+        (value-id, sv) ->
+          let function-scheme = mono (core-type fun) in
+          let value-scheme = mono (core-type value) in
+          let level = sv.level in
+          let function-name = "#dependent-function" in
+          let value-name = "#dependent-argument" in
+          let functions = proof-let-env env (MkLocalBinding function-name function-scheme function-id level) function-id function-scheme fun sv in
+          let binding = MkLocalBinding value-name value-scheme value-id level in
+          let bound = proof-let-env functions binding value-id value-scheme value sv in
+          let display = (case diagnostic-argument 8 env value of Some text -> text; None -> value-name) in
+          let local = CLocal sp (core-type value) value-id display [] in
+          let actual = case projection of None -> local; Some carrier -> CForget sp carrier local in
+          let callee = CLocal sp (core-type fun) function-id function-name [] in
+          case materialized-argument-index sp bound value actual sv of
+            (index, si) -> case open-pi sp (core-type fun) index si of
+              (out, row, so) -> case discharge-call classes sp bound (applied-core sp out row callee actual) so of
+                (call, done) -> let result = core-type call in
+                  (CLet sp result function-id function-name function-scheme fun (CLet sp result value-id value-name value-scheme value call), done)
 
   collect-contract-nominals :: Span -> Json -> TypeContext -> Store -> (TypeContext, Store)
   collect-contract-nominals sp row kinds st = case resolved-text row of
@@ -20118,7 +20165,8 @@ module Cinch.Infer where
   projected-operand :: Span -> List CheckedBinding -> CoreTerm -> (List CheckedBinding -> CoreTerm -> Store -> (CoreTerm, Store)) -> Store -> (CoreTerm, Store)
   projected-operand sp env term finish st = case term of
     CLet at ty id name sc rhs body ->
-      let bound = proof-let-env env (MkLocalBinding name sc id (st.level)) id sc rhs st in
+      let hidden = string-concat "#argument-let:" (int-to-string (nat-to-int id)) in
+      let bound = proof-let-env env (MkLocalBinding hidden sc id (st.level)) id sc rhs st in
       case projected-operand sp bound body finish st of
         (result, done) -> (CLet at (core-type result) id name sc rhs result, done)
     CForget at carrier value -> (case fresh-id st of
@@ -20133,24 +20181,39 @@ module Cinch.Infer where
     CMethod sp ty name owner slot actuals evidence -> numeric-method-for-types (proof-context env st)
       (normalize-term-types st method) (normalize st (core-type left)) (normalize st (core-type right))
     other -> None
+  pure-monomorphic-let :: CoreTerm -> Bool
+  pure-monomorphic-let term = case term of
+    CLet _ _ _ _ sc _ _ -> (case (scheme-params sc, scheme-requirements sc) of ([], []) -> True; other -> False)
+    other -> False
+  numeric-or-comparison-method :: List CheckedBinding -> CoreTerm -> CoreTerm -> CoreTerm -> Store -> Bool
+  numeric-or-comparison-method env method left right st = case method of
+    CMethod sp ty name owner slot actuals evidence ->
+      let gamma = proof-context env st in
+      let norm-method = normalize-term-types st method in
+      let norm-left = normalize st (core-type left) in
+      let norm-right = normalize st (core-type right) in
+      (case numeric-method-for-types gamma norm-method norm-left norm-right of
+        Some _ -> True
+        None -> case numeric-comparison-for-types gamma norm-method norm-left norm-right of
+          Some _ -> True
+          None -> False)
+    other -> False
   checked-arithmetic-application :: List (String, Kind) -> Span -> List CheckedBinding -> CoreTerm -> CoreTerm -> Store -> Option (CoreTerm, Store)
   checked-arithmetic-application classes sp env fun right st = case fun of
-    CMethod at ty name owner slot actuals evidence -> if not (arithmetic-projection env right st) then None else
-      (case numeric-operands env fun right right st of
-        None -> None
-        Some op -> Some (projected-operand sp env right (\bound operand ready -> apply-checked-runtime classes sp bound fun operand ready) st))
-    CApply at ty method first -> if not (arithmetic-projection env right st) then None else
-      (case numeric-operands env method first right st of
-        None -> None
-        Some op -> Some (projected-operand sp env first (\outer left ready ->
-          case fresh-id ready of
-            (id, next) -> let sc = mono (core-type left) in
-              let name = "#arithmetic-left" in
-              case let-binding at outer name sc id (next.level) left next of
-                (binding, checked) -> let bound = proof-let-env outer binding id sc left checked in
-                  let prefix = CApply at ty method (CLocal at (core-type left) id name []) in
-                  case projected-operand sp bound right (\inner operand prepared -> apply-checked-runtime classes sp inner prefix operand prepared) checked of
-                    (result, done) -> (CLet at (core-type result) id name sc left result, done)) st))
+    CMethod at ty name owner slot actuals evidence -> if not (arithmetic-projection env right st || pure-monomorphic-let right) then None else
+      if not (numeric-or-comparison-method env fun right right st) then None else
+      Some (projected-operand sp env right (\bound operand ready -> apply-checked-runtime classes sp bound fun operand ready) st)
+    CApply at ty method first -> if not (arithmetic-projection env right st || pure-monomorphic-let right) then None else
+      if not (numeric-or-comparison-method env method first right st) then None else
+      Some (projected-operand sp env first (\outer left ready ->
+        case fresh-id ready of
+          (id, next) -> let sc = mono (core-type left) in
+            let name = "#arithmetic-left" in
+            case let-binding at outer name sc id (next.level) left next of
+              (binding, checked) -> let bound = proof-let-env outer binding id sc left checked in
+                let prefix = CApply at ty method (CLocal at (core-type left) id name []) in
+                case projected-operand sp bound right (\inner operand prepared -> apply-checked-runtime classes sp inner prefix operand prepared) checked of
+                  (result, done) -> (CLet at (core-type result) id name sc left result, done)) st)
     other -> None
   -- An argument can retain private witness lets in its result contract.
   -- Evaluate the function first, then open those existing strict scopes

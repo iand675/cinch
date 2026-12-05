@@ -70,8 +70,8 @@ module Cinch.Core where
   export CRefineProof, scoped-refinement-proof, byte-allocation-contract, byte-read-contract
   export CRefine, CForget, forgotten-tuple-fields, prove-refinement, CRequire, CDischarge, core-predicates, prove-predicates, required-body, CProved, core-condition, core-let-fact, prove-subtraction, numeric-method-operation
   export with-guarded-bindings, guarded-call-spine, scoped-guarded-call-index, core-definition-contracts-closed, seal-definition-with-contracts
-  export scoped-numeric-method-operation, numeric-method-for-types, selected-method-function
-  export ProofScope, make-proof-scope, scoped-prove-refinement, scoped-prove-predicates, scoped-core-predicates, scoped-core-condition, scoped-core-branch, scoped-core-let-fact, let-type-may-prove, scoped-prove-subtraction, scoped-prove-division
+  export scoped-numeric-method-operation, numeric-method-for-types, scoped-numeric-method-comparison, numeric-comparison-for-types, selected-method-function
+  export ProofScope, make-proof-scope, refresh-certificates, scoped-prove-refinement, scoped-prove-predicates, scoped-core-predicates, scoped-core-condition, scoped-core-branch, scoped-core-let-fact, let-type-may-prove, scoped-prove-subtraction, scoped-prove-division
   export scoped-refinement-predicate
   export core-arithmetic, proof-variable, byte-length-variable, borrow-read-variable, number-sort, bool-type, same-number-sort
   export scoped-core-equation-facts, extend-equation-prefix, pattern-value
@@ -2899,6 +2899,9 @@ module Cinch.Core where
     -- index, so an arbitrary method supplies nothing here.
     CApply sp ty (CApply partial function method first) second -> stable-index-source first && stable-index-source second
     CApply sp ty (CUse at function symbol role []) input -> (byte-length-function ty function symbol role || string-length-function ty function symbol role || (is-refinement ty && (case core-mutable-writes term of [] -> True; other -> False))) && stable-index-source input
+    CLet sp ty id name sc rhs body -> case (scheme-params sc, scheme-requirements sc, core-mutable-writes rhs) of
+      ([], [], []) -> stable-index-source rhs && stable-index-source body
+      other -> False
     other -> False
   scoped-recursive-functions :: List Nat -> List Nat -> List Nat -> CoreTerm -> Bool
   scoped-recursive-functions universals values scope members = case members of
@@ -3387,6 +3390,21 @@ module Cinch.Core where
       && (case core-mutable-writes term of [] -> True; other -> False)
       && proof-refined-term gamma facts term
     then refinement-equality-reading gamma ty else None
+  pure-let-for-reading :: ProofScope -> List Proposition -> Nat -> Scheme -> CoreTerm -> Bool
+  pure-let-for-reading gamma facts id sc rhs =
+    (case scheme-params sc of [] -> True; other -> False)
+      && (case scheme-requirements sc of [] -> True; other -> False)
+      && (case proof-local id gamma of None -> True; Some _ -> False)
+      && contract-equal (scheme-body sc) (core-type rhs)
+      && contract-equal (core-effects rhs) (URow UEnd)
+      && (case core-mutable-writes rhs of [] -> True; other -> False)
+      && proof-term gamma facts rhs
+  let-reading-mapping :: ProofScope -> List Proposition -> Nat -> Scheme -> CoreTerm -> Option Proposition -> List (String, Arithmetic)
+  let-reading-mapping gamma facts id sc rhs fact = case rhs of
+    CLocal _ _ tid _ [] -> build-var-mapping gamma facts [(id, rhs)]
+    other -> case fact of
+      Some (PCompare Equal (AVariable lhs-key) reading) -> [(lhs-key, reading)]
+      other -> []
   ordinary-arithmetic :: ProofScope -> List Proposition -> CoreTerm -> Option Arithmetic
   ordinary-arithmetic gamma facts term = case term of
     CDischarge sp ty certificates _ body -> case scoped-guarded-call-reading gamma facts term of
@@ -3438,6 +3456,15 @@ module Cinch.Core where
           (case core-arithmetic gamma facts first of Some x -> (case core-arithmetic gamma facts second of Some y -> Some (AMinus x y); None -> None); None -> None)
         other -> None) else None
     CApply s ty f x -> pure-refined-call-reading gamma facts ty term
+    CLet sp ty id name sc rhs body ->
+      if pure-let-for-reading gamma facts id sc rhs then
+        let fact = scoped-core-let-fact gamma facts id sc rhs in
+        let next-facts = case fact of Some p -> p : facts; None -> facts in
+        let next-gamma = scope-let gamma facts id sc rhs in
+        case core-arithmetic next-gamma next-facts body of
+          Some reading -> subst-arithmetic-checked [id] (let-reading-mapping gamma facts id sc rhs fact) reading
+          None -> None
+      else None
     other -> None
   comparison-name :: String -> Option Comparison
   comparison-name op = if op == "<" then Some Less else if op == "<=" then Some AtMost
@@ -3533,6 +3560,15 @@ module Cinch.Core where
     CCase s ty input alternatives -> (case decision-not-null-index gamma facts term of
       Some actual -> core-predicate gamma (UPropNotNull actual)
       None -> None)
+    CLet sp ty id name sc rhs body ->
+      if pure-let-for-reading gamma facts id sc rhs then
+        let fact = scoped-core-let-fact gamma facts id sc rhs in
+        let next-facts = case fact of Some p -> p : facts; None -> facts in
+        let next-gamma = scope-let gamma facts id sc rhs in
+        case scoped-core-condition next-gamma next-facts body of
+          Some prop -> subst-proposition-checked [id] (let-reading-mapping gamma facts id sc rhs fact) prop
+          None -> None
+      else None
     other -> None
   -- Exact condition readings may be negated. Partial readings retain only
   -- implications for the branch actually taken: true p && q implies both
@@ -3567,6 +3603,15 @@ module Cinch.Core where
               let inside = case first of Some fact -> fact : facts; None -> facts in
               merge-branch-implications first (scoped-core-branch gamma inside no False)
             other -> None)
+        CLet sp ty id name sc rhs body ->
+          if pure-let-for-reading gamma facts id sc rhs then
+            let fact = scoped-core-let-fact gamma facts id sc rhs in
+            let next-facts = case fact of Some p -> p : facts; None -> facts in
+            let next-gamma = scope-let gamma facts id sc rhs in
+            case scoped-core-branch next-gamma next-facts body positive of
+              Some prop -> subst-proposition-checked [id] (let-reading-mapping gamma facts id sc rhs fact) prop
+              None -> None
+          else None
         other -> None
   -- A case row states facts only about the actual checked scrutinee.
   -- Failure of a guarded row does not refute its pattern: its guard may
@@ -3871,6 +3916,8 @@ module Cinch.Core where
         || name == string-concat "#nominal-value:" s
         || name == string-concat "#total-bool:" s
         || name == string-concat "#borrow-read:" s
+        || name == string-concat "#prop-var:" s
+        || (string-starts-with "#float-identity:" name && string-ends-with (string-concat ":" s) name)
         || (ge-i64 (string-compare name "#tf:") 0 && lt-i64 (string-compare name "#tf;") 0)
         || var-mentions-prior-id rest name
 
@@ -5919,6 +5966,7 @@ module Cinch.Core where
       (case exact-float-index-text ty text of Some n -> Some (UIndex ty (IInteger n)); None -> None)
       else case decimal-value text of Some n -> if integer-literal-valid ty n then Some (UIndex ty (IInteger n)) else None; None -> None
     CLocal s ty id name [] -> scope-index gamma id name ty
+    CLet _ _ _ _ _ _ _ -> None
     other -> case core-arithmetic gamma facts term of
       Some value -> case arithmetic-index gamma value of Some index -> let out = UIndex (core-type term) index in if valid-type out && index-runtime-admissible (core-type term) index then Some out else None; None -> None
       None -> None
@@ -6302,7 +6350,9 @@ module Cinch.Core where
       other -> None
     None -> None
   scoped-numeric-method-comparison :: ProofScope -> CoreTerm -> CoreTerm -> CoreTerm -> Option Comparison
-  scoped-numeric-method-comparison gamma method first second = case selected-method-function gamma method (core-type first) (core-type second) of
+  scoped-numeric-method-comparison gamma method first second = numeric-comparison-for-types gamma method (core-type first) (core-type second)
+  numeric-comparison-for-types :: ProofScope -> CoreTerm -> UType -> UType -> Option Comparison
+  numeric-comparison-for-types gamma method first second = case selected-method-function gamma method first second of
     Some function -> (case total-numeric-comparison function of Some relation -> comparison-name relation; None -> None)
     None -> None
   scoped-numeric-method-operation :: ProofScope -> CoreTerm -> CoreTerm -> CoreTerm -> Option String
