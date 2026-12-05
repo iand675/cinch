@@ -7818,8 +7818,21 @@ module Cinch.PartialEval where
               else case acc of
                 None -> lss-cont-common-arg-ty ctx non-words rest (Some aty)
                 Some prev ->
-                  if type-text (pe-base prev) == type-text (pe-base aty) then lss-cont-common-arg-ty ctx non-words rest acc
+                  if type-text prev == type-text aty then lss-cont-common-arg-ty ctx non-words rest acc
                   else None
+
+  record LssContEdge where
+    ce-callee :: String
+    ce-k-idx :: Nat
+
+  record LssContCand where
+    cc-def :: CoreDefinition
+    cc-info :: LssDefInfo
+    cc-k-idx :: Nat
+    cc-pid :: Nat
+    cc-arg-ty :: UType
+    cc-has-k :: Bool
+    cc-edges :: List LssContEdge
 
   lss-cont-pat-binds :: Nat -> CorePattern -> Bool
   lss-cont-pat-binds pid pat = case pat of
@@ -7830,105 +7843,136 @@ module Cinch.PartialEval where
     CPTuple _ _ fs -> lss-cont-pat-binds pid fs
     other -> False
 
-  lss-cont-other-args-clean :: Nat -> Nat -> Nat -> List CoreTerm -> Bool
-  lss-cont-other-args-clean pid k-idx idx args = case args of
-    [] -> True
-    first : rest ->
-      let ok = (if idx == k-idx then
-            (case first of CLocal _ _ id _ [] -> id == pid; other -> False)
-          else not (term-uses-id pid first)) in
-      ok && lss-cont-other-args-clean pid k-idx (idx + 1) rest
+  lss-cont-match-edge-args :: Nat -> Nat -> List CoreTerm -> Option Nat -> Option Nat
+  lss-cont-match-edge-args pid idx args found = case args of
+    [] -> found
+    first : rest -> case first of
+      CLocal _ _ hid _ [] | hid == pid ->
+        (case found of
+          Some _ -> None
+          None -> lss-cont-match-edge-args pid (idx + 1) rest (Some idx))
+      other ->
+        if term-uses-id pid first then None
+        else lss-cont-match-edge-args pid (idx + 1) rest found
 
-  lss-check-cont-tail-alts :: String -> Nat -> Nat -> Nat -> CoreTerm -> Option Bool -> Option Bool
-  lss-check-cont-tail-alts fn-name arity k-idx pid alts acc = case alts of
+  lss-cont-edge-in :: String -> Nat -> List LssContEdge -> Bool
+  lss-cont-edge-in gname pos edges = case edges of
+    [] -> False
+    e : rest -> (e.ce-callee == gname && e.ce-k-idx == pos) || lss-cont-edge-in gname pos rest
+
+  lss-cont-merge-edge :: String -> Nat -> List LssContEdge -> List LssContEdge
+  lss-cont-merge-edge gname pos edges =
+    if lss-cont-edge-in gname pos edges then edges else (LssContEdge gname pos) : edges
+
+  lss-check-cont-tail-mutual-alts :: HashMap String Nat -> Nat -> CoreTerm -> (Bool, List LssContEdge) -> Option (Bool, List LssContEdge)
+  lss-check-cont-tail-mutual-alts elig-arities pid alts acc = case alts of
     CAlternative _ pat body rest ->
       if lss-cont-pat-binds pid pat then None
-      else case lss-check-cont-tail fn-name arity k-idx pid True body of
+      else case lss-check-cont-tail-mutual elig-arities pid True body acc of
         None -> None
-        Some hb ->
-          let acc1 = case acc of Some prev -> Some (prev || hb); None -> Some hb in
-          lss-check-cont-tail-alts fn-name arity k-idx pid rest acc1
-    other -> acc
+        Some next-acc -> lss-check-cont-tail-mutual-alts elig-arities pid rest next-acc
+    other -> Some acc
 
-  lss-check-cont-tail :: String -> Nat -> Nat -> Nat -> Bool -> CoreTerm -> Option Bool
-  lss-check-cont-tail fn-name arity k-idx pid in-tail term = case term of
-    CLet _ _ lid _ _ rhs body ->
-      if lid == pid || term-uses-id pid rhs then None
-      else lss-check-cont-tail fn-name arity k-idx pid in-tail body
-    CIf _ _ c y n ->
-      if term-uses-id pid c then None
-      else case (lss-check-cont-tail fn-name arity k-idx pid in-tail y, lss-check-cont-tail fn-name arity k-idx pid in-tail n) of
-        (Some hy, Some hn) -> Some (hy || hn)
-        other -> None
-    CCase _ _ scrut alts ->
-      if term-uses-id pid scrut then None
-      else lss-check-cont-tail-alts fn-name arity k-idx pid alts (Some False)
-    CProved _ _ _ b -> lss-check-cont-tail fn-name arity k-idx pid in-tail b
-    CRefine _ _ _ b -> lss-check-cont-tail fn-name arity k-idx pid in-tail b
-    CForget _ _ b -> lss-check-cont-tail fn-name arity k-idx pid in-tail b
-    CCast _ _ b -> lss-check-cont-tail fn-name arity k-idx pid in-tail b
-    CRequire _ _ b -> lss-check-cont-tail fn-name arity k-idx pid in-tail b
-    CDischarge _ _ _ _ b -> lss-check-cont-tail fn-name arity k-idx pid in-tail b
-    CGuard _ _ g b ->
-      if term-uses-id pid g then None
-      else lss-check-cont-tail fn-name arity k-idx pid in-tail b
-    CApply _ _ _ _ ->
-      if not in-tail then (if term-uses-id pid term then None else Some False)
-      else (case pe-spine term [] of
-        (CLocal _ _ hid _ [], [arg]) | hid == pid ->
-          if term-uses-id pid arg then None else Some True
-        (CUse _ _ gname "value" [], args) | gname == fn-name && list-length args == arity ->
-          if lss-cont-other-args-clean pid k-idx 0 args then Some False else None
-        other -> None)
-    CApplyEff _ _ _ _ _ ->
-      if not in-tail then (if term-uses-id pid term then None else Some False)
-      else (case pe-spine term [] of
-        (CLocal _ _ hid _ [], [arg]) | hid == pid ->
-          if term-uses-id pid arg then None else Some True
-        (CUse _ _ gname "value" [], args) | gname == fn-name && list-length args == arity ->
-          if lss-cont-other-args-clean pid k-idx 0 args then Some False else None
-        other -> None)
-    CPrimitive _ _ "#unhandled-operation" _ -> if in-tail then Some False else None
-    other -> if not in-tail && not (term-uses-id pid term) then Some False else None
+  lss-check-cont-tail-mutual :: HashMap String Nat -> Nat -> Bool -> CoreTerm -> (Bool, List LssContEdge) -> Option (Bool, List LssContEdge)
+  lss-check-cont-tail-mutual elig-arities pid in-tail term acc = case acc of
+    (has-k, edges) -> case term of
+      CLet _ _ lid _ _ rhs body ->
+        if lid == pid || term-uses-id pid rhs then None
+        else lss-check-cont-tail-mutual elig-arities pid in-tail body acc
+      CIf _ _ c y n ->
+        if term-uses-id pid c then None
+        else case lss-check-cont-tail-mutual elig-arities pid in-tail y acc of
+          None -> None
+          Some acc1 -> lss-check-cont-tail-mutual elig-arities pid in-tail n acc1
+      CCase _ _ scrut alts ->
+        if term-uses-id pid scrut then None
+        else lss-check-cont-tail-mutual-alts elig-arities pid alts acc
+      CProved _ _ _ b -> lss-check-cont-tail-mutual elig-arities pid in-tail b acc
+      CRefine _ _ _ b -> lss-check-cont-tail-mutual elig-arities pid in-tail b acc
+      CForget _ _ b -> lss-check-cont-tail-mutual elig-arities pid in-tail b acc
+      CCast _ _ b -> lss-check-cont-tail-mutual elig-arities pid in-tail b acc
+      CRequire _ _ b -> lss-check-cont-tail-mutual elig-arities pid in-tail b acc
+      CDischarge _ _ _ _ b -> lss-check-cont-tail-mutual elig-arities pid in-tail b acc
+      CGuard _ _ g b ->
+        if term-uses-id pid g then None
+        else lss-check-cont-tail-mutual elig-arities pid in-tail b acc
+      CApply _ _ _ _ ->
+        if not in-tail then (if term-uses-id pid term then None else Some acc)
+        else (case pe-spine term [] of
+          (CLocal _ _ hid _ [], [arg]) | hid == pid ->
+            if term-uses-id pid arg then None else Some (True, edges)
+          (CUse _ _ gname "value" [], args) ->
+            (case hash-map-lookup gname elig-arities of
+              Some ar | list-length args == ar ->
+                (case lss-cont-match-edge-args pid 0 args None of
+                  Some pos -> Some (has-k, lss-cont-merge-edge gname pos edges)
+                  None -> None)
+              other2 -> None)
+          other -> None)
+      CApplyEff _ _ _ _ _ ->
+        if not in-tail then (if term-uses-id pid term then None else Some acc)
+        else (case pe-spine term [] of
+          (CLocal _ _ hid _ [], [arg]) | hid == pid ->
+            if term-uses-id pid arg then None else Some (True, edges)
+          (CUse _ _ gname "value" [], args) ->
+            (case hash-map-lookup gname elig-arities of
+              Some ar | list-length args == ar ->
+                (case lss-cont-match-edge-args pid 0 args None of
+                  Some pos -> Some (has-k, lss-cont-merge-edge gname pos edges)
+                  None -> None)
+              other2 -> None)
+          other -> None)
+      CPrimitive _ _ "#unhandled-operation" _ -> if in-tail then Some acc else None
+      other -> if not in-tail && not (term-uses-id pid term) then Some acc else None
 
-  lss-rw-cont-tail-alts :: String -> String -> UType -> Nat -> Nat -> Nat -> UType -> CoreTerm -> CoreTerm
-  lss-rw-cont-tail-alts fn-name cont-name cont-ty arity k-idx pid arg-ty alts = case alts of
+  lss-rw-cont-tail-alts :: HashMap String LssContSpec -> Nat -> UType -> CoreTerm -> CoreTerm
+  lss-rw-cont-tail-alts specs pid arg-ty alts = case alts of
     CAlternative sp pat body rest ->
-      let b1 = lss-rw-cont-tail fn-name cont-name cont-ty arity k-idx pid arg-ty body in
-      let r1 = lss-rw-cont-tail-alts fn-name cont-name cont-ty arity k-idx pid arg-ty rest in
+      let b1 = lss-rw-cont-tail specs pid arg-ty body in
+      let r1 = lss-rw-cont-tail-alts specs pid arg-ty rest in
       CAlternative sp pat b1 r1
     other -> alts
 
-  lss-rw-cont-tail :: String -> String -> UType -> Nat -> Nat -> Nat -> UType -> CoreTerm -> CoreTerm
-  lss-rw-cont-tail fn-name cont-name cont-ty arity k-idx pid arg-ty term = case term of
+  lss-rw-cont-tail :: HashMap String LssContSpec -> Nat -> UType -> CoreTerm -> CoreTerm
+  lss-rw-cont-tail specs pid arg-ty term = case term of
     CLet sp _ lid lname sc rhs body ->
-      CLet sp arg-ty lid lname sc rhs (lss-rw-cont-tail fn-name cont-name cont-ty arity k-idx pid arg-ty body)
+      CLet sp arg-ty lid lname sc rhs (lss-rw-cont-tail specs pid arg-ty body)
     CIf sp _ c y n ->
-      CIf sp arg-ty c (lss-rw-cont-tail fn-name cont-name cont-ty arity k-idx pid arg-ty y) (lss-rw-cont-tail fn-name cont-name cont-ty arity k-idx pid arg-ty n)
+      CIf sp arg-ty c (lss-rw-cont-tail specs pid arg-ty y) (lss-rw-cont-tail specs pid arg-ty n)
     CCase sp _ s alts ->
-      CCase sp arg-ty s (lss-rw-cont-tail-alts fn-name cont-name cont-ty arity k-idx pid arg-ty alts)
-    CProved sp _ ev b -> CProved sp arg-ty ev (lss-rw-cont-tail fn-name cont-name cont-ty arity k-idx pid arg-ty b)
-    CRefine sp _ ev b -> CRefine sp arg-ty ev (lss-rw-cont-tail fn-name cont-name cont-ty arity k-idx pid arg-ty b)
-    CForget sp _ b -> CForget sp arg-ty (lss-rw-cont-tail fn-name cont-name cont-ty arity k-idx pid arg-ty b)
-    CCast sp _ b -> CCast sp arg-ty (lss-rw-cont-tail fn-name cont-name cont-ty arity k-idx pid arg-ty b)
-    CRequire sp _ b -> CRequire sp arg-ty (lss-rw-cont-tail fn-name cont-name cont-ty arity k-idx pid arg-ty b)
-    CDischarge sp _ ev fl b -> CDischarge sp arg-ty ev fl (lss-rw-cont-tail fn-name cont-name cont-ty arity k-idx pid arg-ty b)
-    CGuard sp _ g b -> CGuard sp arg-ty g (lss-rw-cont-tail fn-name cont-name cont-ty arity k-idx pid arg-ty b)
+      CCase sp arg-ty s (lss-rw-cont-tail-alts specs pid arg-ty alts)
+    CProved sp _ ev b -> CProved sp arg-ty ev (lss-rw-cont-tail specs pid arg-ty b)
+    CRefine sp _ ev b -> CRefine sp arg-ty ev (lss-rw-cont-tail specs pid arg-ty b)
+    CForget sp _ b -> CForget sp arg-ty (lss-rw-cont-tail specs pid arg-ty b)
+    CCast sp _ b -> CCast sp arg-ty (lss-rw-cont-tail specs pid arg-ty b)
+    CRequire sp _ b -> CRequire sp arg-ty (lss-rw-cont-tail specs pid arg-ty b)
+    CDischarge sp _ ev fl b -> CDischarge sp arg-ty ev fl (lss-rw-cont-tail specs pid arg-ty b)
+    CGuard sp _ g b -> CGuard sp arg-ty g (lss-rw-cont-tail specs pid arg-ty b)
     CApply sp _ _ _ -> (case pe-spine term [] of
       (CLocal _ _ hid _ [], [arg]) | hid == pid -> arg
-      (CUse _ _ gname "value" [], args) | gname == fn-name && list-length args == arity ->
-        let (_, rem) = lss-drop-nth-term k-idx args in
-        (case pe-rebuild-spine sp (CUse sp cont-ty cont-name "value" []) rem of
-          Some call -> call
-          None -> term)
+      (CUse _ _ gname "value" [], args) ->
+        (case hash-map-lookup gname specs of
+          Some gspec | list-length args == gspec.cs-orig-arity ->
+            (case lss-drop-nth-term (gspec.cs-k-idx) args of
+              (Some (CLocal _ _ hid _ []), rem) | hid == pid ->
+                (case pe-rebuild-spine sp (CUse sp (gspec.cs-cont-ty) (gspec.cs-cont-name) "value" []) rem of
+                  Some call -> call
+                  None -> term)
+              other2 -> term)
+          other2 -> term)
       other -> term)
     CApplyEff sp _ _ _ _ -> (case pe-spine term [] of
       (CLocal _ _ hid _ [], [arg]) | hid == pid -> arg
-      (CUse _ _ gname "value" [], args) | gname == fn-name && list-length args == arity ->
-        let (_, rem) = lss-drop-nth-term k-idx args in
-        (case pe-rebuild-spine sp (CUse sp cont-ty cont-name "value" []) rem of
-          Some call -> call
-          None -> term)
+      (CUse _ _ gname "value" [], args) ->
+        (case hash-map-lookup gname specs of
+          Some gspec | list-length args == gspec.cs-orig-arity ->
+            (case lss-drop-nth-term (gspec.cs-k-idx) args of
+              (Some (CLocal _ _ hid _ []), rem) | hid == pid ->
+                (case pe-rebuild-spine sp (CUse sp (gspec.cs-cont-ty) (gspec.cs-cont-name) "value" []) rem of
+                  Some call -> call
+                  None -> term)
+              other2 -> term)
+          other2 -> term)
       other -> term)
     other -> term
 
@@ -7939,8 +7983,8 @@ module Cinch.PartialEval where
     cs-orig-arity :: Nat
     cs-arg-ty :: UType
 
-  lss-cont-find-param :: LssCtx -> HashMap String Bool -> LssState -> String -> Nat -> List CorePattern -> List LssVal -> CoreTerm -> Option (Nat, Nat, UType)
-  lss-cont-find-param ctx non-words st fn-name idx pats pvals body = case (pats, pvals) of
+  lss-cont-find-param :: LssCtx -> HashMap String Bool -> HashMap String Nat -> LssState -> Nat -> List CorePattern -> List LssVal -> CoreTerm -> Option (Nat, Nat, UType, Bool, List LssContEdge)
+  lss-cont-find-param ctx non-words elig-arities st idx pats pvals body = case (pats, pvals) of
     (p : prest, pv : vrest) ->
       let hit = case p of
             CPVar _ _ pid _ ->
@@ -7951,14 +7995,15 @@ module Cinch.PartialEval where
                   else case lss-cont-common-arg-ty ctx non-words ts None of
                     None -> None
                     Some arg-ty ->
-                      (case lss-check-cont-tail fn-name (list-length pats + idx) idx pid True body of
-                        Some True -> Some (idx, pid, arg-ty)
+                      (case lss-check-cont-tail-mutual elig-arities pid True body (False, []) of
+                        Some (has-k, edges) | has-k || not (lss-list-null edges) ->
+                          Some (idx, pid, arg-ty, has-k, edges)
                         other -> None)
                 other -> None)
             other -> None in
       (case hit of
         Some res -> Some res
-        None -> lss-cont-find-param ctx non-words st fn-name (idx + 1) prest vrest body)
+        None -> lss-cont-find-param ctx non-words elig-arities st (idx + 1) prest vrest body)
     other -> None
 
   lss-pure-fn-type :: UType -> Bool
@@ -7967,45 +8012,141 @@ module Cinch.PartialEval where
     UFunEff _ _ _ -> False
     other -> True
 
-  lss-cont-collect-specs :: LssCtx -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool -> LssState -> List CoreDefinition -> HashMap String Bool -> Nat -> HashMap String LssContSpec -> List CoreDefinition -> (HashMap String LssContSpec, List CoreDefinition, HashMap String Bool, Nat)
-  lss-cont-collect-specs ctx non-words opaque-set inst-method-set non-sat st defs taken nid specs new-defs = case defs of
-    [] -> (specs, new-defs, taken, nid)
+  lss-cont-def-eligible :: LssCtx -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool -> LssState -> CoreDefinition -> Option LssDefInfo
+  lss-cont-def-eligible ctx opaque-set inst-method-set non-sat st d =
+    case (hash-map-lookup (d.name) (ctx.defs-info), d.clauses) of
+      (Some info, [CoreClause _ _ _]) ->
+        if info.is-mono-plain
+          && info.arity > 0
+          && d.name /= "main"
+          && d.name /= "Main.main"
+          && not (pe-in-string-set (d.name) opaque-set)
+          && not (pe-in-string-set (d.name) inst-method-set)
+          && not (pe-in-string-set (d.name) non-sat)
+          && not (string-contains "$cont" (d.name))
+          && not (pe-has-usage-arrow (scheme-body (d.scheme)))
+          && lss-pure-fn-type (scheme-body (d.scheme))
+          && not (lss-is-escaped-lam (d.name) (info.arity) (st.escaped-lams))
+        then Some info else None
+      other -> None
+
+  lss-cont-collect-elig :: LssCtx -> HashMap String Bool -> HashMap String Bool -> HashMap String Bool -> LssState -> List CoreDefinition -> HashMap String Nat -> HashMap String Nat
+  lss-cont-collect-elig ctx opaque-set inst-method-set non-sat st defs acc = case defs of
+    [] -> acc
     d : rest ->
-      let elig = case (hash-map-lookup (d.name) (ctx.defs-info), d.clauses) of
-            (Some info, [CoreClause csp pats body]) ->
-              info.is-mono-plain
-              && info.arity > 0
-              && d.name /= "main"
-              && d.name /= "Main.main"
-              && not (pe-in-string-set (d.name) opaque-set)
-              && not (pe-in-string-set (d.name) inst-method-set)
-              && not (pe-in-string-set (d.name) non-sat)
-              && not (string-contains "$cont" (d.name))
-              && not (pe-has-usage-arrow (scheme-body (d.scheme)))
-              && lss-pure-fn-type (scheme-body (d.scheme))
-              && not (lss-is-escaped-lam (d.name) (info.arity) (st.escaped-lams))
-            other -> False in
-      if not elig then lss-cont-collect-specs ctx non-words opaque-set inst-method-set non-sat st rest taken nid specs new-defs
-      else case d.clauses of
-        [CoreClause csp pats body] ->
-          let pvals = case hash-map-lookup (d.name) (st.fn-params) of Some vs -> vs; None -> [] in
-          (case lss-cont-find-param ctx non-words st (d.name) 0 pats pvals body of
-            None -> lss-cont-collect-specs ctx non-words opaque-set inst-method-set non-sat st rest taken nid specs new-defs
-            Some (k-idx, pid, arg-ty) ->
-              let info = case hash-map-lookup (d.name) (ctx.defs-info) of Some i -> i; None -> LssDefInfo (d.name) pe-unit-ty 0 [] pe-unit-ty False False in
-              case lss-fresh-fac-name (d.name) "$cont" 0 taken of
-                (cont-name, _) ->
-                  let taken1 = hash-map-insert cont-name True taken in
-                  let rem-pats = lss-drop-nth-pat k-idx pats in
-                  let rem-tys = lss-drop-nth-utype k-idx (info.param-tys) in
-                  let cont-ty = lss-fun-chain rem-tys arg-ty in
-                  let rw-body = lss-rw-cont-tail (d.name) cont-name cont-ty (info.arity) k-idx pid arg-ty body in
-                  case lss-freshen-clauses nid [CoreClause csp rem-pats rw-body] of
-                    (cls1, nid1) ->
-                      let cont-def = CoreDefinition (d.s) cont-name (mono cont-ty) (d.openings) (d.givens) (d.private-types) cls1 in
-                      let cspec = LssContSpec cont-name cont-ty k-idx (info.arity) arg-ty in
-                      lss-cont-collect-specs ctx non-words opaque-set inst-method-set non-sat st rest taken1 nid1 (hash-map-insert (d.name) cspec specs) (cont-def : new-defs))
-        other -> lss-cont-collect-specs ctx non-words opaque-set inst-method-set non-sat st rest taken nid specs new-defs
+      let acc1 = case lss-cont-def-eligible ctx opaque-set inst-method-set non-sat st d of
+            Some info -> hash-map-insert (d.name) (info.arity) acc
+            None -> acc in
+      lss-cont-collect-elig ctx opaque-set inst-method-set non-sat st rest acc1
+
+  lss-cont-collect-cands :: LssCtx -> HashMap String Bool -> HashMap String Nat -> LssState -> List CoreDefinition -> HashMap String LssContCand -> List String -> (HashMap String LssContCand, List String)
+  lss-cont-collect-cands ctx non-words elig-arities st defs cands names = case defs of
+    [] -> (cands, reverse names)
+    d : rest ->
+      case hash-map-lookup (d.name) elig-arities of
+        None -> lss-cont-collect-cands ctx non-words elig-arities st rest cands names
+        Some _ -> case (hash-map-lookup (d.name) (ctx.defs-info), d.clauses) of
+          (Some info, [CoreClause _ pats body]) ->
+            let pvals = case hash-map-lookup (d.name) (st.fn-params) of Some vs -> vs; None -> [] in
+            (case lss-cont-find-param ctx non-words elig-arities st 0 pats pvals body of
+              Some (k-idx, pid, arg-ty, has-k, edges) ->
+                let cand = LssContCand d info k-idx pid arg-ty has-k edges in
+                lss-cont-collect-cands ctx non-words elig-arities st rest (hash-map-insert (d.name) cand cands) ((d.name) : names)
+              None -> lss-cont-collect-cands ctx non-words elig-arities st rest cands names)
+          other -> lss-cont-collect-cands ctx non-words elig-arities st rest cands names
+
+  lss-cont-edges-valid :: UType -> HashMap String LssContCand -> List LssContEdge -> Bool
+  lss-cont-edges-valid arg-ty cands edges = case edges of
+    [] -> True
+    e : rest ->
+      case hash-map-lookup (e.ce-callee) cands of
+        Some callee-cand | callee-cand.cc-k-idx == e.ce-k-idx && type-text arg-ty == type-text (callee-cand.cc-arg-ty) ->
+          lss-cont-edges-valid arg-ty cands rest
+        other -> False
+
+  lss-cont-prune-pass :: List String -> HashMap String LssContCand -> HashMap String LssContCand -> List String -> Bool -> (HashMap String LssContCand, List String, Bool)
+  lss-cont-prune-pass names all-cands kept-map kept-names dropped = case names of
+    [] -> (kept-map, reverse kept-names, dropped)
+    n : rest -> case hash-map-lookup n all-cands of
+      Some cand | lss-cont-edges-valid (cand.cc-arg-ty) all-cands (cand.cc-edges) ->
+        lss-cont-prune-pass rest all-cands (hash-map-insert n cand kept-map) (n : kept-names) dropped
+      other ->
+        lss-cont-prune-pass rest all-cands kept-map kept-names True
+
+  lss-cont-prune-loop :: HashMap String LssContCand -> List String -> (HashMap String LssContCand, List String)
+  lss-cont-prune-loop cands names =
+    case lss-cont-prune-pass names cands hash-map-empty [] False of
+      (next-cands, next-names, True) -> lss-cont-prune-loop next-cands next-names
+      (next-cands, next-names, False) -> (next-cands, next-names)
+
+  lss-cont-seed-reach :: List String -> HashMap String LssContCand -> HashMap String Bool -> HashMap String Bool
+  lss-cont-seed-reach names cands reach = case names of
+    [] -> reach
+    n : rest ->
+      let reach1 = case hash-map-lookup n cands of
+            Some cand | cand.cc-has-k -> hash-map-insert n True reach
+            other -> reach in
+      lss-cont-seed-reach rest cands reach1
+
+  lss-cont-any-edge-reaches :: List LssContEdge -> HashMap String Bool -> Bool
+  lss-cont-any-edge-reaches edges reach = case edges of
+    [] -> False
+    e : rest -> pe-in-string-set (e.ce-callee) reach || lss-cont-any-edge-reaches rest reach
+
+  lss-cont-reach-pass :: List String -> HashMap String LssContCand -> HashMap String Bool -> Bool -> (HashMap String Bool, Bool)
+  lss-cont-reach-pass names cands reach changed = case names of
+    [] -> (reach, changed)
+    n : rest ->
+      if pe-in-string-set n reach then lss-cont-reach-pass rest cands reach changed
+      else case hash-map-lookup n cands of
+        Some cand | lss-cont-any-edge-reaches (cand.cc-edges) reach ->
+          lss-cont-reach-pass rest cands (hash-map-insert n True reach) True
+        other -> lss-cont-reach-pass rest cands reach changed
+
+  lss-cont-reach-loop :: List String -> HashMap String LssContCand -> HashMap String Bool -> HashMap String Bool
+  lss-cont-reach-loop names cands reach =
+    case lss-cont-reach-pass names cands reach False of
+      (reach1, True) -> lss-cont-reach-loop names cands reach1
+      (reach1, False) -> reach1
+
+  lss-cont-filter-names :: List String -> HashMap String Bool -> List String
+  lss-cont-filter-names names reach = case names of
+    [] -> []
+    n : rest ->
+      if pe-in-string-set n reach then n : (lss-cont-filter-names rest reach)
+      else lss-cont-filter-names rest reach
+
+  lss-cont-assign-specs :: List String -> HashMap String LssContCand -> HashMap String Bool -> HashMap String LssContSpec -> (HashMap String LssContSpec, HashMap String Bool)
+  lss-cont-assign-specs names cands taken specs = case names of
+    [] -> (specs, taken)
+    n : rest -> case hash-map-lookup n cands of
+      None -> lss-cont-assign-specs rest cands taken specs
+      Some cand ->
+        case lss-fresh-fac-name n "$cont" 0 taken of
+          (cont-name, _) ->
+            let taken1 = hash-map-insert cont-name True taken in
+            let info = cand.cc-info in
+            let rem-tys = lss-drop-nth-utype (cand.cc-k-idx) (info.param-tys) in
+            let cont-ty = lss-fun-chain rem-tys (cand.cc-arg-ty) in
+            let cspec = LssContSpec cont-name cont-ty (cand.cc-k-idx) (info.arity) (cand.cc-arg-ty) in
+            lss-cont-assign-specs rest cands taken1 (hash-map-insert n cspec specs)
+
+  lss-cont-build-defs :: List String -> HashMap String LssContCand -> HashMap String LssContSpec -> Nat -> List CoreDefinition -> (List CoreDefinition, Nat)
+  lss-cont-build-defs names cands specs nid acc = case names of
+    [] -> (reverse acc, nid)
+    n : rest -> case (hash-map-lookup n cands, hash-map-lookup n specs) of
+      (Some cand, Some cspec) ->
+        let d = cand.cc-def in
+        (case d.clauses of
+          [CoreClause csp pats body] ->
+            let rem-pats = lss-drop-nth-pat (cand.cc-k-idx) pats in
+            let rw-body = lss-rw-cont-tail specs (cand.cc-pid) (cand.cc-arg-ty) body in
+            (case lss-freshen-clauses nid [CoreClause csp rem-pats rw-body] of
+              (cls1, nid1) ->
+                let cont-def = CoreDefinition (d.s) (cspec.cs-cont-name) (mono (cspec.cs-cont-ty)) (d.openings) (d.givens) (d.private-types) cls1 in
+                lss-cont-build-defs rest cands specs nid1 (cont-def : acc))
+          other -> lss-cont-build-defs rest cands specs nid acc)
+      other -> lss-cont-build-defs rest cands specs nid acc
 
   lss-cont-rw-caller-list :: HashMap String LssContSpec -> Nat -> List CoreTerm -> (List CoreTerm, Nat, Bool)
   lss-cont-rw-caller-list specs nid xs = case xs of
@@ -8122,15 +8263,23 @@ module Cinch.PartialEval where
   lss-contify-defs ctx non-words opaque-set inst-method-set st start-nid defs =
     let non-sat = lss-collect-nonsat-defs (ctx.defs-info) defs hash-map-empty in
     let taken = pe-index-def-names defs hash-map-empty in
-    case lss-cont-collect-specs ctx non-words opaque-set inst-method-set non-sat st defs taken start-nid hash-map-empty [] of
-      (specs, new-conts, _, nid1) ->
-        case new-conts of
-          [] -> (defs, False, 0)
-          other ->
-            let cnt = list-length new-conts in
-            case lss-cont-rw-caller-defs specs nid1 defs of
-              (defs1, nid2) -> case lss-cont-rw-caller-defs specs nid2 new-conts of
-                (conts1, _) -> (defs1 <> reverse conts1, True, cnt)
+    let elig-arities = lss-cont-collect-elig ctx opaque-set inst-method-set non-sat st defs hash-map-empty in
+    case lss-cont-collect-cands ctx non-words elig-arities st defs hash-map-empty [] of
+      (cands0, names0) -> case lss-cont-prune-loop cands0 names0 of
+        (cands1, names1) ->
+          let reach0 = lss-cont-seed-reach names1 cands1 hash-map-empty in
+          let reach1 = lss-cont-reach-loop names1 cands1 reach0 in
+          let names2 = lss-cont-filter-names names1 reach1 in
+          (case names2 of
+            [] -> (defs, False, 0)
+            other ->
+              case lss-cont-assign-specs names2 cands1 taken hash-map-empty of
+                (specs, _) -> case lss-cont-build-defs names2 cands1 specs start-nid [] of
+                  (new-conts, nid1) ->
+                    let cnt = list-length new-conts in
+                    case lss-cont-rw-caller-defs specs nid1 defs of
+                      (defs1, nid2) -> case lss-cont-rw-caller-defs specs nid2 new-conts of
+                        (conts1, _) -> (defs1 <> conts1, True, cnt))
 
   pe-devirt-closures :: List CoreData -> HashMap String Bool -> List CoreDefinition -> (List CoreDefinition, Bool)
   pe-devirt-closures datas opaque-set defs =

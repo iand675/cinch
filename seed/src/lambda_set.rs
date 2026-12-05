@@ -2831,27 +2831,27 @@ fn collect_non_saturated_globals(e: &Core, arities: &HashMap<String, usize>, out
     }
 }
 
-fn check_cont_tail_uses(
+fn collect_cont_tail_uses(
     e: &Core,
-    fn_name: &str,
-    arity: usize,
     k_id: LocalId,
     in_tail: bool,
-    has_k_call: &mut bool,
+    eligible_arities: &HashMap<String, usize>,
+    has_direct_k_call: &mut bool,
+    mutual_edges: &mut Vec<(String, usize)>,
 ) -> bool {
     match e {
         Core::Let(lhs, _, v, b) => {
             if *lhs == k_id || local_id_used(k_id, v) {
                 return false;
             }
-            check_cont_tail_uses(b, fn_name, arity, k_id, in_tail, has_k_call)
+            collect_cont_tail_uses(b, k_id, in_tail, eligible_arities, has_direct_k_call, mutual_edges)
         }
         Core::If(c, t, f) => {
             if local_id_used(k_id, c) {
                 return false;
             }
-            check_cont_tail_uses(&t.body, fn_name, arity, k_id, in_tail, has_k_call)
-                && check_cont_tail_uses(&f.body, fn_name, arity, k_id, in_tail, has_k_call)
+            collect_cont_tail_uses(&t.body, k_id, in_tail, eligible_arities, has_direct_k_call, mutual_edges)
+                && collect_cont_tail_uses(&f.body, k_id, in_tail, eligible_arities, has_direct_k_call, mutual_edges)
         }
         Core::Case { scrut, alts } => {
             if local_id_used(k_id, scrut) {
@@ -2859,7 +2859,7 @@ fn check_cont_tail_uses(
             }
             alts.iter().all(|a| {
                 !pat_binds_local(&a.pat, k_id)
-                    && check_cont_tail_uses(&a.body, fn_name, arity, k_id, in_tail, has_k_call)
+                    && collect_cont_tail_uses(&a.body, k_id, in_tail, eligible_arities, has_direct_k_call, mutual_edges)
             })
         }
         Core::Join {
@@ -2868,25 +2868,35 @@ fn check_cont_tail_uses(
             if !in_tail || params.iter().any(|(id, _)| *id == k_id) {
                 return !local_id_used(k_id, e);
             }
-            check_cont_tail_uses(body, fn_name, arity, k_id, true, has_k_call)
-                && check_cont_tail_uses(rest, fn_name, arity, k_id, true, has_k_call)
+            collect_cont_tail_uses(body, k_id, true, eligible_arities, has_direct_k_call, mutual_edges)
+                && collect_cont_tail_uses(rest, k_id, true, eligible_arities, has_direct_k_call, mutual_edges)
         }
         Core::Jump { args, .. } => in_tail && !args.iter().any(|a| local_id_used(k_id, a)),
         Core::App(h, args) if in_tail => match &**h {
             Core::Var(v) if *v == k_id && args.len() == 1 && !local_id_used(k_id, &args[0]) => {
-                *has_k_call = true;
+                *has_direct_k_call = true;
                 true
             }
             Core::Global(g, classes)
-                if classes.is_empty()
-                    && g.0 == fn_name
-                    && args.len() == arity
-                    && matches!(args[k_id.0], Core::Var(v) if v == k_id)
-                    && args
-                        .iter()
-                        .enumerate()
-                        .all(|(j, a)| j == k_id.0 || !local_id_used(k_id, a)) =>
+                if classes.is_empty() && eligible_arities.get(&g.0).copied() == Some(args.len()) =>
             {
+                let mut k_pos: Option<usize> = None;
+                for (j, a) in args.iter().enumerate() {
+                    if matches!(a, Core::Var(v) if *v == k_id) {
+                        if k_pos.is_some() {
+                            return false;
+                        }
+                        k_pos = Some(j);
+                    } else if local_id_used(k_id, a) {
+                        return false;
+                    }
+                }
+                let Some(pos) = k_pos else {
+                    return false;
+                };
+                if !mutual_edges.iter().any(|(gn, p)| gn == &g.0 && *p == pos) {
+                    mutual_edges.push((g.0.clone(), pos));
+                }
                 true
             }
             _ => false,
@@ -2896,21 +2906,21 @@ fn check_cont_tail_uses(
     }
 }
 
-fn rewrite_cont_tail(e: &mut Core, fn_name: &str, cont_name: &str, arity: usize, k_idx: usize) {
+fn rewrite_cont_tail(e: &mut Core, specs: &HashMap<String, ContifySpec>, k_idx: usize) {
     match e {
-        Core::Let(_, _, _, b) => rewrite_cont_tail(b, fn_name, cont_name, arity, k_idx),
+        Core::Let(_, _, _, b) => rewrite_cont_tail(b, specs, k_idx),
         Core::If(_, t, f) => {
-            rewrite_cont_tail(&mut t.body, fn_name, cont_name, arity, k_idx);
-            rewrite_cont_tail(&mut f.body, fn_name, cont_name, arity, k_idx);
+            rewrite_cont_tail(&mut t.body, specs, k_idx);
+            rewrite_cont_tail(&mut f.body, specs, k_idx);
         }
         Core::Case { alts, .. } => {
             for a in alts {
-                rewrite_cont_tail(&mut a.body, fn_name, cont_name, arity, k_idx);
+                rewrite_cont_tail(&mut a.body, specs, k_idx);
             }
         }
         Core::Join { body, rest, .. } => {
-            rewrite_cont_tail(body, fn_name, cont_name, arity, k_idx);
-            rewrite_cont_tail(rest, fn_name, cont_name, arity, k_idx);
+            rewrite_cont_tail(body, specs, k_idx);
+            rewrite_cont_tail(rest, specs, k_idx);
         }
         Core::App(h, args) => {
             if matches!(&**h, Core::Var(v) if v.0 == k_idx) && args.len() == 1 {
@@ -2918,18 +2928,25 @@ fn rewrite_cont_tail(e: &mut Core, fn_name: &str, cont_name: &str, arity: usize,
                 *e = inner;
                 return;
             }
-            if matches!(&**h, Core::Global(g, classes) if classes.is_empty() && g.0 == fn_name)
-                && args.len() == arity
-            {
-                let mut orig_args = std::mem::take(args);
-                orig_args.remove(k_idx);
-                if orig_args.is_empty() {
-                    *e = Core::Global(GlobalId(cont_name.to_string()), vec![]);
-                } else {
-                    if let Core::Global(g, _) = &mut **h {
-                        g.0 = cont_name.to_string();
+            let matched = match &**h {
+                Core::Global(g, classes) if classes.is_empty() => specs
+                    .get(&g.0)
+                    .filter(|s| args.len() == s.orig_params.len())
+                    .map(|s| (s.cont_name.clone(), s.k_idx)),
+                _ => None,
+            };
+            if let Some((cont_name, target_k_idx)) = matched {
+                if matches!(args.get(target_k_idx), Some(Core::Var(v)) if v.0 == k_idx) {
+                    let mut orig_args = std::mem::take(args);
+                    orig_args.remove(target_k_idx);
+                    if orig_args.is_empty() {
+                        *e = Core::Global(GlobalId(cont_name), vec![]);
+                    } else {
+                        if let Core::Global(g, _) = &mut **h {
+                            g.0 = cont_name;
+                        }
+                        *args = orig_args;
                     }
-                    *args = orig_args;
                 }
             }
         }
@@ -3154,6 +3171,15 @@ fn rewrite_cont_callers(
     }
 }
 
+struct ContCand {
+    fn_idx: usize,
+    k_idx: usize,
+    arg_cls: Class,
+    orig_params: Vec<Class>,
+    has_direct_k_call: bool,
+    mutual_edges: Vec<(String, usize)>,
+}
+
 fn contify_continuations(program: &mut Program, analyzer: &Analyzer, next_local: &mut usize) -> usize {
     let mut arities: HashMap<String, usize> = HashMap::new();
     let mut fn_by_name: HashMap<String, usize> = HashMap::new();
@@ -3172,10 +3198,11 @@ fn contify_continuations(program: &mut Program, analyzer: &Analyzer, next_local:
         }
     }
     let main_id = program.main.as_ref().map(|m| m.0.as_str());
-    let mut specs: HashMap<String, ContifySpec> = HashMap::new();
-    let mut new_cont_fns: Vec<crate::core::FnDef> = Vec::new();
 
-    for f in &program.fns {
+    // Step 1: collect all structurally eligible functions and their arities.
+    let mut eligible_arities: HashMap<String, usize> = HashMap::new();
+    let mut eligible_order: Vec<(usize, String)> = Vec::new();
+    for (idx, f) in program.fns.iter().enumerate() {
         let Some(info) = analyzer.fns.get(&f.id.0) else { continue };
         if !info.definable
             || f.params.is_empty()
@@ -3190,7 +3217,15 @@ fn contify_continuations(program: &mut Program, analyzer: &Analyzer, next_local:
         {
             continue;
         }
-        let mut chosen: Option<(usize, Class)> = None;
+        eligible_arities.insert(f.id.0.clone(), f.params.len());
+        eligible_order.push((idx, f.id.0.clone()));
+    }
+
+    // Step 2: discover local continuation candidates (direct k calls + mutual tail edges).
+    let mut cands: HashMap<String, ContCand> = HashMap::new();
+    for (idx, fname) in &eligible_order {
+        let f = &program.fns[*idx];
+        let mut chosen: Option<ContCand> = None;
         for ki in 0..f.params.len() {
             if f.repr.params.get(ki).copied() != Some(Class::Obj) {
                 continue;
@@ -3241,31 +3276,120 @@ fn contify_continuations(program: &mut Program, analyzer: &Analyzer, next_local:
             if !targets_ok {
                 continue;
             }
-            let mut has_k_call = false;
-            if check_cont_tail_uses(&f.body, &f.id.0, f.params.len(), LocalId(ki), true, &mut has_k_call)
-                && has_k_call
+            let mut has_direct_k_call = false;
+            let mut mutual_edges: Vec<(String, usize)> = Vec::new();
+            if collect_cont_tail_uses(
+                &f.body,
+                LocalId(ki),
+                true,
+                &eligible_arities,
+                &mut has_direct_k_call,
+                &mut mutual_edges,
+            ) && (has_direct_k_call || !mutual_edges.is_empty())
             {
-                chosen = Some((ki, arg_cls));
+                chosen = Some(ContCand {
+                    fn_idx: *idx,
+                    k_idx: ki,
+                    arg_cls,
+                    orig_params: f.repr.params.clone(),
+                    has_direct_k_call,
+                    mutual_edges,
+                });
                 break;
             }
         }
-        let Some((ki, arg_cls)) = chosen else { continue };
+        if let Some(cand) = chosen {
+            cands.insert(fname.clone(), cand);
+        }
+    }
 
+    // Step 3: Fluet-Weeks greatest-fixed-point pruning across mutual tail edges.
+    loop {
+        let mut to_remove: Vec<String> = Vec::new();
+        for (fname, cand) in &cands {
+            let edges_ok = cand.mutual_edges.iter().all(|(callee, pos)| {
+                cands.get(callee).is_some_and(|cc| {
+                    cc.k_idx == *pos && cc.arg_cls == cand.arg_cls
+                })
+            });
+            if !edges_ok {
+                to_remove.push(fname.clone());
+            }
+        }
+        if to_remove.is_empty() {
+            break;
+        }
+        for name in to_remove {
+            cands.remove(&name);
+        }
+    }
+
+    // Step 4: keep only candidates that can reach a direct continuation invocation `k arg`.
+    let mut can_reach_k: HashSet<String> = cands
+        .iter()
+        .filter(|(_, c)| c.has_direct_k_call)
+        .map(|(n, _)| n.clone())
+        .collect();
+    loop {
+        let mut added = false;
+        for (fname, cand) in &cands {
+            if !can_reach_k.contains(fname)
+                && cand
+                    .mutual_edges
+                    .iter()
+                    .any(|(callee, _)| can_reach_k.contains(callee))
+            {
+                can_reach_k.insert(fname.clone());
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
+    cands.retain(|name, _| can_reach_k.contains(name));
+
+    if cands.is_empty() {
+        return 0;
+    }
+
+    // Step 5: assign `$cont` names & specs for all surviving SCC members before rewriting bodies.
+    let mut specs: HashMap<String, ContifySpec> = HashMap::new();
+    let mut surviving_order: Vec<(usize, String)> = Vec::new();
+    for (idx, fname) in &eligible_order {
+        let Some(cand) = cands.get(fname) else { continue };
         let mut k = 0usize;
         let cont_name = loop {
-            let cand = if k == 0 {
-                format!("{}$cont", f.id.0)
+            let cand_name = if k == 0 {
+                format!("{fname}$cont")
             } else {
-                format!("{}$cont{k}", f.id.0)
+                format!("{fname}$cont{k}")
             };
-            if existing_names.insert(cand.clone()) {
-                break cand;
+            if existing_names.insert(cand_name.clone()) {
+                break cand_name;
             }
             k += 1;
         };
-        let orig_params = f.repr.params.clone();
+        specs.insert(
+            fname.clone(),
+            ContifySpec {
+                cont_name,
+                k_idx: cand.k_idx,
+                orig_params: cand.orig_params.clone(),
+                arg_class: cand.arg_cls,
+            },
+        );
+        surviving_order.push((*idx, fname.clone()));
+    }
+
+    let mut new_cont_fns: Vec<crate::core::FnDef> = Vec::with_capacity(surviving_order.len());
+    for (idx, fname) in surviving_order {
+        let cand = &cands[&fname];
+        let spec = &specs[&fname];
+        let f = &program.fns[idx];
+        let ki = cand.k_idx;
         let mut cf = f.clone();
-        cf.id = GlobalId(cont_name.clone());
+        cf.id = GlobalId(spec.cont_name.clone());
         cf.params.remove(ki);
         if ki < cf.repr.params.len() {
             cf.repr.params.remove(ki);
@@ -3278,19 +3402,19 @@ fn contify_continuations(program: &mut Program, analyzer: &Analyzer, next_local:
         }
         cf.meta.contract.result_range = None;
         cf.meta.contract.result_narrow = None;
-        cf.repr.result = Some(arg_cls);
+        cf.repr.result = Some(cand.arg_cls);
         cf.repr.value_result = None;
         cf.meta.unique_params = cf
             .meta
             .unique_params
             .iter()
-            .filter_map(|&idx| {
-                if idx == ki {
+            .filter_map(|&i| {
+                if i == ki {
                     None
-                } else if idx > ki {
-                    Some(idx - 1)
+                } else if i > ki {
+                    Some(i - 1)
                 } else {
-                    Some(idx)
+                    Some(i)
                 }
             })
             .collect();
@@ -3298,33 +3422,21 @@ fn contify_continuations(program: &mut Program, analyzer: &Analyzer, next_local:
             .meta
             .immortal_params
             .iter()
-            .filter_map(|&idx| {
-                if idx == ki {
+            .filter_map(|&i| {
+                if i == ki {
                     None
-                } else if idx > ki {
-                    Some(idx - 1)
+                } else if i > ki {
+                    Some(i - 1)
                 } else {
-                    Some(idx)
+                    Some(i)
                 }
             })
             .collect();
-        rewrite_cont_tail(&mut cf.body, &f.id.0, &cont_name, orig_params.len(), ki);
+        rewrite_cont_tail(&mut cf.body, &specs, ki);
         shift_locals_after_drop(&mut cf.body, ki);
         new_cont_fns.push(cf);
-        specs.insert(
-            f.id.0.clone(),
-            ContifySpec {
-                cont_name,
-                k_idx: ki,
-                orig_params,
-                arg_class: arg_cls,
-            },
-        );
     }
 
-    if new_cont_fns.is_empty() {
-        return 0;
-    }
     for f in &mut program.fns {
         if f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body {
             rewrite_cont_callers(&mut f.body, &specs, next_local);
