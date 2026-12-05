@@ -87,7 +87,11 @@ module Cinch.Resolve where
   resolve-tactic-step sp visible locals raw =
     let s = string-strip raw in
     let n = string-length s in
-    if string-starts-with "simp[" s && string-ends-with "]" s && n >= 6 then
+    if string-starts-with "simp_only[" s && string-ends-with "]" s && n >= 11 then
+      let inner = string-strip (string-take (n - 11) (string-drop 10 s)) in
+      if string-length inner == 0 then "simp_only[]"
+      else cat ["simp_only[", string-join "," (resolve-tactic-lemma-items sp visible locals (string-split-on "," inner)), "]"]
+    else if string-starts-with "simp[" s && string-ends-with "]" s && n >= 6 then
       let inner = string-strip (string-take (n - 6) (string-drop 5 s)) in
       if string-length inner == 0 then "simp"
       else cat ["simp[", string-join "," (resolve-tactic-lemma-items sp visible locals (string-split-on "," inner)), "]"]

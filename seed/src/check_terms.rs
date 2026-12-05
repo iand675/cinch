@@ -24,6 +24,9 @@ enum ParsedTacticStep {
     Decide,
     Omega,
     Simp(Vec<(bool, String)>),
+    SimpOnly(Vec<(bool, String)>),
+    SimpAll,
+    SimpAt(String),
     Rw(Vec<(bool, String)>),
     Split,
     Grind,
@@ -8647,14 +8650,15 @@ impl Checker {
         }
     }
 
-    fn extract_unconditional_proof_scheme(
+    fn extract_simp_proof_scheme(
         &self,
         scheme: &Scheme,
-    ) -> Option<(Vec<(String, crate::simp::ParamSort)>, PTerm)> {
+    ) -> Option<(Vec<(String, crate::simp::ParamSort)>, Vec<PTerm>, PTerm)> {
         if !scheme.ctx.is_empty() || !scheme.obligs.is_empty() {
             return None;
         }
         let mut params: Vec<(String, crate::simp::ParamSort)> = Vec::new();
+        let mut preconditions: Vec<PTerm> = Vec::new();
         for (vname, vty) in &scheme.val_params {
             let psort = self.param_sort_of_ty(vty)?;
             params.push((vname.clone(), psort));
@@ -8663,18 +8667,30 @@ impl Checker {
         loop {
             match t {
                 Ty::Pi { var, dom, cod, .. } => {
-                    if matches!(self.uni.zonk(dom), Ty::Prp(_)) {
-                        return None;
+                    if let Ty::Prp(pre) = self.uni.zonk(dom) {
+                        preconditions.push(self.canonicalize_promoted_prop(&pre));
+                        t = cod;
+                        continue;
                     }
                     let psort = self.param_sort_of_ty(dom)?;
                     params.push((var.to_string(), psort));
                     t = cod;
                 }
-                // An unnamed value argument cannot be inferred from the
-                // rewrite pattern, so it is not an unconditional theorem.
-                Ty::Fun(..) => return None,
+                Ty::Fun(dom, _, _, cod) => {
+                    if let Ty::Prp(pre) = self.uni.zonk(dom) {
+                        preconditions.push(self.canonicalize_promoted_prop(&pre));
+                        t = cod;
+                        continue;
+                    }
+                    return None;
+                }
                 Ty::Prp(prop) => {
-                    return Some((params, self.canonicalize_promoted_prop(prop)));
+                    let mut cur = self.canonicalize_promoted_prop(prop);
+                    while let PTerm::Implies(pre, rest) = cur {
+                        preconditions.push(*pre);
+                        cur = *rest;
+                    }
+                    return Some((params, preconditions, cur));
                 }
                 _ => return None,
             }
@@ -8682,7 +8698,7 @@ impl Checker {
     }
 
     pub(crate) fn scheme_to_simp_lemma(&self, scheme: &Scheme) -> Option<crate::simp::LemmaRule> {
-        let (params, prop) = self.extract_unconditional_proof_scheme(scheme)?;
+        let (params, preconditions, prop) = self.extract_simp_proof_scheme(scheme)?;
         match &prop {
             PTerm::Eq(l, r) | PTerm::Cmp(IdxCmp::Eq, l, r) => {
                 let lhs = (**l).clone();
@@ -8693,11 +8709,34 @@ impl Checker {
                 {
                     return None;
                 }
-                Some(crate::simp::LemmaRule::Eq { params, lhs, rhs, deps: Vec::new() })
+                // Soundness: every parameter mentioned in a precondition must be bound by `lhs`.
+                let mut lhs_vars = Vec::new();
+                lhs.free_vars(&mut lhs_vars);
+                for pre in &preconditions {
+                    let mut pvars = Vec::new();
+                    pre.free_vars(&mut pvars);
+                    for v in &pvars {
+                        if params.iter().any(|(p, _)| p == v) && !lhs_vars.contains(v) {
+                            return None;
+                        }
+                    }
+                }
+                Some(crate::simp::LemmaRule::Eq { params, preconditions, lhs, rhs, deps: Vec::new() })
             }
             _ => {
                 let canon = crate::simp::canonicalize_lemma_prop(&prop);
-                Some(crate::simp::LemmaRule::Prop { params, prop: canon, deps: Vec::new() })
+                let mut prop_vars = Vec::new();
+                canon.free_vars(&mut prop_vars);
+                for pre in &preconditions {
+                    let mut pvars = Vec::new();
+                    pre.free_vars(&mut pvars);
+                    for v in &pvars {
+                        if params.iter().any(|(p, _)| p == v) && !prop_vars.contains(v) {
+                            return None;
+                        }
+                    }
+                }
+                Some(crate::simp::LemmaRule::Prop { params, preconditions, prop: canon, deps: Vec::new() })
             }
         }
     }
@@ -8714,6 +8753,7 @@ impl Checker {
             "decide" => return Ok(ParsedTacticStep::Decide),
             "omega" => return Ok(ParsedTacticStep::Omega),
             "simp" | "simplify" => return Ok(ParsedTacticStep::Simp(Vec::new())),
+            "simp_all" => return Ok(ParsedTacticStep::SimpAll),
             "grind" => return Ok(ParsedTacticStep::Grind),
             "bv_decide" => return Ok(ParsedTacticStep::BvDecide),
             "split" => return Ok(ParsedTacticStep::Split),
@@ -8756,6 +8796,27 @@ impl Checker {
         }
         if let Some(inner) = s.strip_prefix("exact(").and_then(|r| r.strip_suffix(')')) {
             return Ok(ParsedTacticStep::Exact(inner.trim().to_string()));
+        }
+        if let Some(inner) = s.strip_prefix("simp_at(").and_then(|r| r.strip_suffix(')')) {
+            return Ok(ParsedTacticStep::SimpAt(inner.trim().to_string()));
+        }
+        if let Some(inner) = s.strip_prefix("simp_only[").and_then(|r| r.strip_suffix(']')) {
+            let items = if inner.trim().is_empty() {
+                Vec::new()
+            } else {
+                let mut out = Vec::new();
+                for part in inner.split(',') {
+                    let p = part.trim();
+                    if p.is_empty() { return Err(()); }
+                    if let Some(name) = p.strip_prefix("<-") {
+                        out.push((true, name.trim().to_string()));
+                    } else {
+                        out.push((false, p.to_string()));
+                    }
+                }
+                out
+            };
+            return Ok(ParsedTacticStep::SimpOnly(items));
         }
         if let Some(inner) = s.strip_prefix("apply(").and_then(|r| r.strip_suffix(')')) {
             return Ok(ParsedTacticStep::Apply(inner.trim().to_string()));
@@ -8808,6 +8869,7 @@ impl Checker {
         span: ast::Span,
     ) -> Result<crate::simp::LemmaRule> {
         let make_eq_rule = |params: Vec<(String, crate::simp::ParamSort)>,
+                            preconditions: Vec<PTerm>,
                             prop: &PTerm,
                             deps: Vec<usize>|
          -> Result<crate::simp::LemmaRule> {
@@ -8841,7 +8903,7 @@ impl Checker {
                     ),
                 ));
             }
-            Ok(crate::simp::LemmaRule::Eq { params, lhs, rhs, deps })
+            Ok(crate::simp::LemmaRule::Eq { params, preconditions, lhs, rhs, deps })
         };
 
         // 1. Check lexical local bindings first when unqualified.
@@ -8853,7 +8915,7 @@ impl Checker {
                     .rposition(|(_, _, id, _)| *id == local_id)
                 {
                     let prop = self.canonicalize_promoted_prop(&evidence.items[idx].1);
-                    return make_eq_rule(Vec::new(), &prop, vec![idx]);
+                    return make_eq_rule(Vec::new(), Vec::new(), &prop, vec![idx]);
                 }
                 let ty = self.uni.zonk(&scheme.ty);
                 if let Ty::Prp(p) = ty {
@@ -8910,15 +8972,23 @@ impl Checker {
                 ),
             ));
         }
-        let Some((params, prop)) = self.extract_unconditional_proof_scheme(&v.scheme) else {
+        let Some((params, preconditions, prop)) = self.extract_simp_proof_scheme(&v.scheme) else {
             return Err(Error::at(
                 span,
                 format!(
-                    "tactic `{tactic}` requires an unconditional equality proof, but `{raw_name}` has preconditions"
+                    "tactic `{tactic}` requires an equality proof, but `{raw_name}` could not be extracted"
                 ),
             ));
         };
-        make_eq_rule(params, &prop, Vec::new())
+        if tactic == "rw" && !preconditions.is_empty() {
+            return Err(Error::at(
+                span,
+                format!(
+                    "tactic `rw` requires an unconditional equality proof, but `{raw_name}` has preconditions (use `by simplify [{raw_name}]` instead)"
+                ),
+            ));
+        }
+        make_eq_rule(params, preconditions, &prop, Vec::new())
     }
 
     fn build_simp_sorts<'a>(
@@ -9849,15 +9919,18 @@ impl Checker {
                             }
                         }
                     }
-                    ParsedTacticStep::Simp(items) => {
-                        let mut lemmas = Vec::with_capacity(items.len() + auto_lemmas.len());
+                    ParsedTacticStep::Simp(items) | ParsedTacticStep::SimpOnly(items) => {
+                        let is_only = matches!(step, ParsedTacticStep::SimpOnly(_));
+                        let mut lemmas = Vec::with_capacity(items.len() + if is_only { 0 } else { auto_lemmas.len() });
                         for (rev, name) in items {
                             let rule = self.resolve_tactic_lemma(
                                 env, &evidence, "simp", *rev, name, span,
                             )?;
                             lemmas.push(rule);
                         }
-                        lemmas.extend(auto_lemmas.iter().cloned());
+                        if !is_only {
+                            lemmas.extend(auto_lemmas.iter().cloned());
+                        }
                         let repeat_count = if is_last { goals.len() } else { 1 };
                         for _ in 0..repeat_count {
                             let Some((cur_g, mut g_deps, g_hyps)) = goals.pop_front() else {
@@ -9883,6 +9956,61 @@ impl Checker {
                                         break;
                                     }
                                 }
+                            }
+                        }
+                    }
+                    ParsedTacticStep::SimpAll => {
+                        let lemmas = auto_lemmas.clone();
+                        let repeat_count = if is_last { goals.len() } else { 1 };
+                        for _ in 0..repeat_count {
+                            let Some((cur_g, mut g_deps, g_hyps)) = goals.pop_front() else {
+                                break;
+                            };
+                            let sorts = self.build_simp_sorts(env, &evidence, &g_hyps, &cur_g, &lemmas);
+                            let reduce = |t: &ITerm| self.reduce_idx(&self.canonicalize_promoted_idx(t));
+                            match crate::simp::simp_all_step_with(
+                                &g_hyps, &lemmas, &sorts, &cur_g, &reduce,
+                            ) {
+                                crate::simp::SimpStepResult::Closed(s_deps) => {
+                                    merge_into(&mut all_used, &g_deps);
+                                    merge_into(&mut all_used, &s_deps);
+                                }
+                                crate::simp::SimpStepResult::Transformed {
+                                    goal: next_g,
+                                    goal_deps,
+                                    hyps: next_hyps,
+                                } => {
+                                    merge_into(&mut g_deps, &goal_deps);
+                                    goals.push_front((next_g, g_deps, next_hyps));
+                                    if is_last {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ParsedTacticStep::SimpAt(hyp_name) => {
+                        let lemmas = auto_lemmas.clone();
+                        let Some((cur_g, g_deps, g_hyps)) = goals.pop_front() else {
+                            break;
+                        };
+                        let hyp_ev_idx = evidence.items.iter().rposition(|(n, _, _, _)| n == hyp_name);
+                        let sorts = self.build_simp_sorts(env, &evidence, &g_hyps, &cur_g, &lemmas);
+                        let reduce = |t: &ITerm| self.reduce_idx(&self.canonicalize_promoted_idx(t));
+                        match crate::simp::simp_all_step_with(&g_hyps, &lemmas, &sorts, &cur_g, &reduce) {
+                            crate::simp::SimpStepResult::Closed(s_deps) => {
+                                merge_into(&mut all_used, &g_deps);
+                                merge_into(&mut all_used, &s_deps);
+                            }
+                            crate::simp::SimpStepResult::Transformed {
+                                goal: _,
+                                goal_deps: _,
+                                hyps: next_hyps,
+                            } => {
+                                if hyp_ev_idx.is_none() && !g_hyps.iter().any(|(_, p)| format!("{p}").contains(hyp_name.as_str())) {
+                                    return Err(Error::at(span, format!("tactic `simplify at {hyp_name}`: hypothesis `{hyp_name}` is not in scope")));
+                                }
+                                goals.push_front((cur_g, g_deps, next_hyps));
                             }
                         }
                     }
@@ -10073,17 +10201,29 @@ impl Checker {
             ParsedTacticStep::Refl => Self::refl_discharge(&reduced_goal),
             ParsedTacticStep::Decide => Self::decide_discharge(&reduced_goal),
             ParsedTacticStep::Omega => self.omega_discharge_on_hyps(evidence, hyps, goal),
-            ParsedTacticStep::Simp(items) => {
+            ParsedTacticStep::Simp(items) | ParsedTacticStep::SimpOnly(items) => {
+                let is_only = matches!(step, ParsedTacticStep::SimpOnly(_));
                 let mut lemmas = Vec::with_capacity(items.len());
                 for (rev, name) in items {
                     lemmas.push(self.resolve_tactic_lemma(
                         env, evidence, "simp", *rev, name, span,
                     )?);
                 }
-                lemmas.extend(self.module_simp_lemmas());
+                if !is_only {
+                    lemmas.extend(self.module_simp_lemmas());
+                }
                 let sorts = self.build_simp_sorts(env, evidence, hyps, goal, &lemmas);
                 let reduce = |t: &ITerm| self.reduce_idx(&self.canonicalize_promoted_idx(t));
                 crate::simp::simp_discharge_with(hyps, &lemmas, &sorts, goal, &reduce)
+            }
+            ParsedTacticStep::SimpAll | ParsedTacticStep::SimpAt(_) => {
+                let lemmas = self.module_simp_lemmas();
+                let sorts = self.build_simp_sorts(env, evidence, hyps, goal, &lemmas);
+                let reduce = |t: &ITerm| self.reduce_idx(&self.canonicalize_promoted_idx(t));
+                match crate::simp::simp_all_step_with(hyps, &lemmas, &sorts, goal, &reduce) {
+                    crate::simp::SimpStepResult::Closed(used) => Some(used),
+                    crate::simp::SimpStepResult::Transformed { .. } => None,
+                }
             }
             ParsedTacticStep::Grind => self.grind_discharge_on_hyps(evidence, hyps, goal),
             ParsedTacticStep::BvDecide => match self.bv_decide_discharge(env, evidence, goal) {

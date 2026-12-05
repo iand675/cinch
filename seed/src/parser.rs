@@ -3771,6 +3771,7 @@ impl<'a> Parser<'a> {
                 | "omega"
                 | "simp"
                 | "simplify"
+                | "simp_all"
                 | "grind"
                 | "bv_decide"
                 | "split"
@@ -4156,7 +4157,41 @@ impl<'a> Parser<'a> {
                 }
             } else if is_simp_or_rw {
                 let canonical = if is_simp_name { "simp" } else { "rw" };
-                let name = if is_simp_name && arg_groups.is_empty() {
+                // Support `by simplify only [...]`, `by simplify all`, `by simplify at *`, `by simplify at h`.
+                let name = if is_simp_name
+                    && arg_groups.len() == 1
+                    && arg_groups[0].len() == 1
+                    && matches!(&arg_groups[0][0].tok, Tok::VarId(s) if s == "all")
+                {
+                    "simp_all".to_string()
+                } else if is_simp_name
+                    && arg_groups.len() == 1
+                    && arg_groups[0].len() == 1
+                    && matches!(&arg_groups[0][0].tok, Tok::VarId(s) if s == "at")
+                    && matches!(self.peek_tok(), Tok::Op(op) if op == "*")
+                {
+                    self.bump();
+                    "simp_all".to_string()
+                } else if is_simp_name
+                    && arg_groups.len() == 2
+                    && arg_groups[0].len() == 1
+                    && matches!(&arg_groups[0][0].tok, Tok::VarId(s) if s == "only")
+                    && matches!(arg_groups[1].first().map(|t| &t.tok), Some(Tok::LBracket))
+                {
+                    let items = Self::parse_tactic_lemma_list(&arg_groups[1], "simp", step_span)?;
+                    format!("simp_only[{}]", items.join(","))
+                } else if is_simp_name
+                    && arg_groups.len() == 2
+                    && arg_groups[0].len() == 1
+                    && matches!(&arg_groups[0][0].tok, Tok::VarId(s) if s == "at")
+                    && arg_groups[1].len() == 1
+                {
+                    match &arg_groups[1][0].tok {
+                        Tok::Op(op) if op == "*" => "simp_all".to_string(),
+                        Tok::VarId(h) => format!("simp_at({h})"),
+                        _ => return Err(Error::at(step_span, "`simplify at` expects a hypothesis name or `*`")),
+                    }
+                } else if is_simp_name && arg_groups.is_empty() {
                     "simp".to_string()
                 } else if let Some(items) = named_items {
                     let items = items?;
@@ -4166,7 +4201,7 @@ impl<'a> Parser<'a> {
                         format!("{canonical}[{}]", items.join(","))
                     }
                 } else {
-                    return Err(Error::at(step_span, "`simp`/`simplify`/`rw` expects a bracketed lemma list"));
+                    return Err(Error::at(step_span, "`simp`/`simplify`/`rw` expects a bracketed lemma list, `only [...]`, `all`, or `at h`/`*`"));
                 };
                 steps.push(TacticStep::BuiltIn(name, step_span, StepSep::None));
             } else if path.quals.is_empty() && path.name.text == "split" {

@@ -5206,6 +5206,12 @@ module Cinch.Core where
       UPropOr a b -> case simp-utype-to-sprop gamma a of
         Some x -> case simp-utype-to-sprop gamma b of Some y -> Some (SOr x y); None -> None
         None -> None
+      UPropImplies a b -> case simp-utype-to-sprop gamma a of
+        Some x -> case simp-utype-to-sprop gamma b of Some y -> Some (SOr (SNot x) y); None -> None
+        None -> None
+      UPropIff a b -> case simp-utype-to-sprop gamma a of
+        Some x -> case simp-utype-to-sprop gamma b of Some y -> Some (SAnd (SOr (SNot x) y) (SOr (SNot y) x)); None -> None
+        None -> None
       UPropNot a -> case simp-utype-to-sprop gamma a of
         Some p -> Some (SNot p)
         None -> None
@@ -5318,38 +5324,102 @@ module Cinch.Core where
       UCon name _ -> Some (SPExact name)
       other2 -> Some (SPExact (type-text ty))
 
-  peel-unconditional-utype :: ProofScope -> List (String, SParamSort) -> UType -> Option (List (String, SParamSort), SProp)
-  peel-unconditional-utype gamma params ty = case ty of
-    UUsageArrow _ inner -> peel-unconditional-utype gamma params inner
+  sprop-mentions-svar :: String -> SProp -> Bool
+  sprop-mentions-svar v sp = case sp of
+    SLit _ -> False
+    SAtom _ -> False
+    SPred _ a -> sterm-mentions-var v a
+    SCmp _ a b -> sterm-mentions-var v a || sterm-mentions-var v b
+    SNot a -> sprop-mentions-svar v a
+    SAnd a b -> sprop-mentions-svar v a || sprop-mentions-svar v b
+    SOr a b -> sprop-mentions-svar v a || sprop-mentions-svar v b
+
+  sprops-mention-svar :: String -> List SProp -> Bool
+  sprops-mention-svar v ps = case ps of
+    [] -> False
+    p : rest -> sprop-mentions-svar v p || sprops-mention-svar v rest
+
+  all-spres-bound-by-term :: STerm -> List SProp -> List (String, SParamSort) -> Bool
+  all-spres-bound-by-term lhs pres params = case params of
+    [] -> True
+    (p, _) : rest ->
+      (not (sprops-mention-svar p pres) || sterm-mentions-var p lhs)
+        && all-spres-bound-by-term lhs pres rest
+
+  all-spres-bound-by-prop :: SProp -> List SProp -> List (String, SParamSort) -> Bool
+  all-spres-bound-by-prop body pres params = case params of
+    [] -> True
+    (p, _) : rest ->
+      (not (sprops-mention-svar p pres) || sprop-mentions-svar p body)
+        && all-spres-bound-by-prop body pres rest
+
+  simp-uargs-to-sprops :: ProofScope -> UType -> List SProp -> Option (List SProp)
+  simp-uargs-to-sprops gamma predicates acc = case predicates of
+    UEnd -> Some acc
+    UArg first rest -> case simp-utype-to-sprop gamma first of
+      Some sp -> simp-uargs-to-sprops gamma rest (sp : acc)
+      None -> None
+    other -> None
+
+  peel-conditional-utype :: ProofScope -> List (String, SParamSort) -> List SProp -> UType -> Option (List (String, SParamSort), List SProp, SProp)
+  peel-conditional-utype gamma params pres ty = case ty of
+    UUsageArrow _ inner -> peel-conditional-utype gamma params pres inner
     -- Type actuals belong to the checked citation, not to an erased wildcard.
     UForall _ _ -> None
+    URequire predicates body -> case simp-uargs-to-sprops gamma predicates pres of
+      Some next-pres -> peel-conditional-utype gamma params next-pres body
+      None -> None
     UPi id name dom (URow UEnd) cod ->
-      if kind-equal (type-kind dom) KProp then None
+      if kind-equal (type-kind dom) KProp then
+        (case simp-utype-to-sprop gamma dom of
+          Some pre -> peel-conditional-utype gamma params (pre : pres) cod
+          None -> None)
       else case utype-param-sort dom of
-        Some psort -> peel-unconditional-utype gamma (("#pat:" <> nat-to-string id, psort) : params) cod
+        Some psort -> peel-conditional-utype gamma (("#pat:" <> nat-to-string id, psort) : params) pres cod
         None -> None
-    -- An unnamed argument has no pattern substitution to supply its value.
-    UFun _ _ -> None
-    UFunEff _ _ _ -> None
-    UProofFun _ _ _ -> None
+    UProofFun dom (URow UEnd) cod ->
+      (case simp-utype-to-sprop gamma dom of
+        Some pre -> peel-conditional-utype gamma params (pre : pres) cod
+        None -> None)
+    UFun dom cod ->
+      if kind-equal (type-kind dom) KProp then
+        (case simp-utype-to-sprop gamma dom of
+          Some pre -> peel-conditional-utype gamma params (pre : pres) cod
+          None -> None)
+      else None
+    UFunEff dom (URow UEnd) cod ->
+      if kind-equal (type-kind dom) KProp then
+        (case simp-utype-to-sprop gamma dom of
+          Some pre -> peel-conditional-utype gamma params (pre : pres) cod
+          None -> None)
+      else None
+    UPropImplies pre rest ->
+      (case simp-utype-to-sprop gamma pre of
+        Some sp -> peel-conditional-utype gamma params (sp : pres) rest
+        None -> None)
     UQual _ _ -> None
     other -> case simp-utype-to-sprop gamma ty of
-      Some sp -> Some (reverse params, sp)
+      Some sp -> Some (reverse params, reverse pres, sp)
       None -> None
 
-  extract-unconditional-scheme :: ProofScope -> Scheme -> Option (List (String, SParamSort), SProp)
-  extract-unconditional-scheme gamma sc = case scheme-requirements sc of
-    [] -> peel-unconditional-utype gamma [] (scheme-body sc)
+  extract-simp-scheme :: ProofScope -> Scheme -> Option (List (String, SParamSort), List SProp, SProp)
+  extract-simp-scheme gamma sc = case scheme-requirements sc of
+    [] -> peel-conditional-utype gamma [] [] (scheme-body sc)
     _ : _ -> None
 
   scheme-to-simp-lemma :: ProofScope -> Scheme -> Option SLemma
-  scheme-to-simp-lemma gamma sc = case extract-unconditional-scheme gamma sc of
+  scheme-to-simp-lemma gamma sc = case extract-simp-scheme gamma sc of
     None -> None
-    Some (params, sp) -> case sp of
+    Some (params, pres, sp) -> case sp of
       SCmp Equal l r ->
-        if sterm-equal l r || is-spattern-var l params || not (all-srhs-params-bound l r params) then None
-        else Some (SLemmaEq params l r)
-      other -> Some (SLemmaProp params (canonicalize-slemma-prop sp))
+        if sterm-equal l r || is-spattern-var l params
+          || not (all-srhs-params-bound l r params)
+          || not (all-spres-bound-by-term l pres params) then None
+        else Some (SLemmaEq params pres l r)
+      other ->
+        let canon = canonicalize-slemma-prop sp in
+        if not (all-spres-bound-by-prop canon pres params) then None
+        else Some (SLemmaProp params pres canon)
 
   collect-auto-simp-lemmas :: ProofScope -> List (String, Bool, Scheme) -> List SLemma
   collect-auto-simp-lemmas gamma entries = case entries of
@@ -5394,15 +5464,20 @@ module Cinch.Core where
     [] -> None
     (name, _, sc) : rest -> if name == wanted then Some sc else lookup-proof-lemma wanted rest
 
-  make-eq-slemma :: String -> Bool -> String -> List (String, SParamSort) -> SProp -> Result String SLemma
-  make-eq-slemma tactic rev display params sp = case sp of
+  make-eq-slemma :: String -> Bool -> String -> List (String, SParamSort) -> List SProp -> SProp -> Result String SLemma
+  make-eq-slemma tactic rev display params pres sp = case sp of
     SCmp Equal raw-l raw-r ->
-      let (lhs, rhs) = if rev then (raw-r, raw-l) else (raw-l, raw-r) in
-      if is-spattern-var lhs params then
-        Err (string-concat-all ["tactic `", tactic, "` cannot rewrite with `", display, "`: left-hand side is a bare parameter"])
-      else if not (all-srhs-params-bound lhs rhs params) then
-        Err (string-concat-all ["tactic `", tactic, "` cannot rewrite with `", display, "`: right-hand side mentions an unbound parameter"])
-      else Ok (SLemmaEq params lhs rhs)
+      if tactic == "rw" && list-length pres > 0 then
+        Err (string-concat-all ["tactic `rw` requires an unconditional equality proof, but `", display, "` has preconditions"])
+      else
+        let (lhs, rhs) = if rev then (raw-r, raw-l) else (raw-l, raw-r) in
+        if is-spattern-var lhs params then
+          Err (string-concat-all ["tactic `", tactic, "` cannot rewrite with `", display, "`: left-hand side is a bare parameter"])
+        else if not (all-srhs-params-bound lhs rhs params) then
+          Err (string-concat-all ["tactic `", tactic, "` cannot rewrite with `", display, "`: right-hand side mentions an unbound parameter"])
+        else if not (all-spres-bound-by-term lhs pres params) then
+          Err (string-concat-all ["tactic `", tactic, "` cannot rewrite with `", display, "`: precondition mentions an unbound parameter"])
+        else Ok (SLemmaEq params pres lhs rhs)
     other -> Err (string-concat-all ["tactic `", tactic, "` requires an equality lemma or hypothesis, but `", display, "` is not an equality"])
 
   resolve-plan-lemma :: ProofScope -> List (String, Bool, Scheme) -> String -> Bool -> String -> Result String SLemma
@@ -5413,14 +5488,14 @@ module Cinch.Core where
         None -> Err ("tactic `" <> tactic <> "` has malformed erased hypothesis reference")
         Some id -> case scope-entry id (gamma.proofs) of
           None -> Err ("tactic `" <> tactic <> "` referenced a missing or stale hypothesis")
-          Some pred -> case extract-unconditional-scheme gamma (mono pred) of
-            Some (params, sp) -> make-eq-slemma tactic rev display params sp
+          Some pred -> case extract-simp-scheme gamma (mono pred) of
+            Some (params, pres, sp) -> make-eq-slemma tactic rev display params pres sp
             None -> Err ("tactic `" <> tactic <> "` requires an equality hypothesis")
     else case lookup-proof-lemma sym all-lemmas of
       None -> Err (string-concat-all ["tactic `", tactic, "` could not find lemma or hypothesis `", sym, "`"])
-      Some sc -> case extract-unconditional-scheme gamma sc of
-        None -> Err (string-concat-all ["tactic `", tactic, "` requires an unconditional equality proof, but `", sym, "` has preconditions"])
-        Some (params, sp) -> make-eq-slemma tactic rev display params sp
+      Some sc -> case extract-simp-scheme gamma sc of
+        None -> Err (string-concat-all ["tactic `", tactic, "` requires a proof lemma, but `", sym, "` could not be extracted"])
+        Some (params, pres, sp) -> make-eq-slemma tactic rev display params pres sp
 
   parse-lemma-item-spec :: String -> Option (Bool, String)
   parse-lemma-item-spec raw =
@@ -5564,6 +5639,13 @@ module Cinch.Core where
       SSimpClosed -> if is-last then apply-simp-to-goals unfold lemmas sorts True rest else rest
       SSimpTransformed ng nh -> (ng, nh, None) : rest
 
+  apply-simp-all-to-goals :: (String -> List STerm -> Option STerm) -> List SLemma -> SSorts -> Bool -> List (SProp, List SProp, Option UType) -> List (SProp, List SProp, Option UType)
+  apply-simp-all-to-goals unfold lemmas sorts is-last goals = case goals of
+    [] -> []
+    (g, hyps, orig) : rest -> case simp-all-step-with unfold lemmas sorts hyps g of
+      SSimpClosed -> if is-last then apply-simp-all-to-goals unfold lemmas sorts True rest else rest
+      SSimpTransformed ng nh -> (ng, nh, None) : rest
+
   apply-close-to-goals :: List PromotedFn -> List SLemma -> SSorts -> ProofScope -> List Proposition -> String -> Bool -> List (SProp, List SProp, Option UType) -> List (SProp, List SProp, Option UType)
   apply-close-to-goals proms auto-lemmas sorts gamma facts step is-last goals = case goals of
     [] -> []
@@ -5600,6 +5682,20 @@ module Cinch.Core where
         else if step == "simp" then
           let next-goals = apply-simp-to-goals (simp-unfold proms gamma) auto-lemmas sorts is-last goals in
           exec-seq-steps proms all-lemmas auto-lemmas sorts gamma facts more-steps next-goals
+        else if step == "simp_all" || (string-starts-with "simp_at(" step && string-ends-with ")" step) then
+          let next-goals = apply-simp-all-to-goals (simp-unfold proms gamma) auto-lemmas sorts is-last goals in
+          exec-seq-steps proms all-lemmas auto-lemmas sorts gamma facts more-steps next-goals
+        else if string-starts-with "simp_only[" step && string-ends-with "]" step && n >= 11 then
+          let inner = string-strip (string-take (n - 11) (string-drop 10 step)) in
+          let parsed = if string-length inner == 0 then Some [] else parse-lemma-item-specs (string-split-on "," inner) in
+          (case parsed of
+            None -> Err "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, rw, split, grind, or bv_decide"
+            Some items -> case resolve-plan-lemmas gamma all-lemmas "simp" items of
+              Err msg -> Err msg
+              Ok rules ->
+                let only-l = strip-lemma-names rules in
+                let next-goals = apply-simp-to-goals (simp-unfold proms gamma) only-l sorts is-last goals in
+                exec-seq-steps proms all-lemmas auto-lemmas sorts gamma facts more-steps next-goals)
         else if string-starts-with "simp[" step && string-ends-with "]" step && n >= 6 then
           let inner = string-strip (string-take (n - 6) (string-drop 5 step)) in
           let parsed = if string-length inner == 0 then Some [] else parse-lemma-item-specs (string-split-on "," inner) in
@@ -6148,7 +6244,7 @@ module Cinch.Core where
         case open-res of
           Ok True -> Ok True
           other ->
-            if stripped == "grind" then
+            if stripped == "grind" || string-contains "simp" plan || string-contains "rw[" plan then
               (case simp-utype-to-sprop gamma expected of
                 None -> other
                 Some goal-sp ->

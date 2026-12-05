@@ -4266,7 +4266,7 @@ module Cinch.Parse where
   is-builtin-tactic-name :: String -> Bool
   is-builtin-tactic-name name =
     name == "assumption" || name == "linear" || name == "refl" || name == "decide" || name == "omega"
-      || name == "simp" || name == "simplify" || name == "grind" || name == "bv_decide" || name == "split"
+      || name == "simp" || name == "simplify" || name == "simp_all" || name == "grind" || name == "bv_decide" || name == "split"
       || name == "ring" || name == "ring_nf" || name == "positivity" || name == "linarith"
       || name == "nlinarith" || name == "norm_num" || name == "intro" || name == "intros"
       || name == "constructor" || name == "left" || name == "right" || name == "contradiction"
@@ -4484,12 +4484,38 @@ module Cinch.Parse where
             if continuation then parse-by-rewrite-step mode sp rest src fix
             else (case groups of
               [] -> if is-simp-name then POk (ByBuiltIn "simp" sp False) after else PBad
-              [group] -> (case parse-tactic-lemma-list canonical group of
-                Some items ->
-                  let encoded = if is-simp-name && list-length items == 0 then "simp"
-                                else string-concat-all [canonical, "[", join-strings-with "," items, "]"] in
-                  POk (ByBuiltIn encoded sp False) after
-                None -> parse-by-rewrite-step mode sp rest src fix)
+              [group] ->
+                let kw = case group of [tok] -> (case lt-token tok of TVar w -> w; other -> ""); other -> "" in
+                if is-simp-name && kw == "all" then
+                  POk (ByBuiltIn "simp_all" sp False) after
+                else if is-simp-name && kw == "at" then
+                  (case after of
+                    star : after2 -> (case lt-token star of
+                      TOp "*" -> POk (ByBuiltIn "simp_all" sp False) after2
+                      other -> PBad)
+                    [] -> PBad)
+                else (case parse-tactic-lemma-list canonical group of
+                  Some items ->
+                    let encoded = if is-simp-name && list-length items == 0 then "simp"
+                                  else string-concat-all [canonical, "[", join-strings-with "," items, "]"] in
+                    POk (ByBuiltIn encoded sp False) after
+                  None -> parse-by-rewrite-step mode sp rest src fix)
+              [g1, g2] ->
+                if is-simp-name then
+                  let kw = case g1 of [tok] -> (case lt-token tok of TVar w -> w; other -> ""); other -> "" in
+                  if kw == "only" then
+                    (case parse-tactic-lemma-list "simp" g2 of
+                      Some items -> POk (ByBuiltIn (string-concat-all ["simp_only[", join-strings-with "," items, "]"]) sp False) after
+                      None -> PBad)
+                  else if kw == "at" then
+                    (case g2 of
+                      [arg] -> (case lt-token arg of
+                        TOp "*" -> POk (ByBuiltIn "simp_all" sp False) after
+                        TVar h -> POk (ByBuiltIn (string-concat-all ["simp_at(", h, ")"]) sp False) after
+                        other -> PBad)
+                      other -> PBad)
+                  else PBad
+                else PBad
               other -> PBad)
           else if name == "split" then (case groups of
             [] -> POk (ByBuiltIn "split" sp False) after
@@ -4562,7 +4588,8 @@ module Cinch.Parse where
   tactic-plan-transforms names = case names of
     [] -> False
     name : rest ->
-      name == "simp" || string-starts-with "simp[" name
+      name == "simp" || name == "simp_all" || string-starts-with "simp[" name
+        || string-starts-with "simp_only[" name || string-starts-with "simp_at(" name
         || string-starts-with "rw[" name || name == "split"
         || name == "constructor" || name == "intro" || name == "intros"
         || name == "left" || name == "right" || name == "exfalso"

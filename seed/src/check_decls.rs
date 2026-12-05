@@ -7425,7 +7425,9 @@ impl Checker {
             let r = self.check_equations(name, &id, &scheme, &eqs, Vec::new());
             self.record_top_value = false;
             r?;
-            let has_todo = self.proof_todos.len() > todos_before;
+            let has_todo = self.proof_todos[todos_before..]
+                .iter()
+                .any(|t| !t.1.contains("(axiom "));
             if self.logical.contains(&key) && !has_todo && Self::scheme_concludes_prop(&scheme) {
                 self.checked_proofs.insert(key.clone());
                 if self.pending_simp_proofs.contains(&key) {

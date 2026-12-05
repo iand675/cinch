@@ -11697,11 +11697,12 @@ module Cinch.Infer where
   is-extended-tactic-step :: String -> Bool
   is-extended-tactic-step s =
     s == "assumption" || s == "linear" || s == "refl" || s == "decide" || s == "omega"
-      || s == "simp" || s == "grind" || s == "split" || s == "bv_decide"
+      || s == "simp" || s == "simp_all" || s == "grind" || s == "split" || s == "bv_decide"
       || s == "ring" || s == "ring_nf" || s == "positivity" || s == "linarith"
       || s == "nlinarith" || s == "norm_num" || s == "intro" || s == "intros"
       || s == "constructor" || s == "left" || s == "right" || s == "contradiction"
       || s == "exfalso" || s == "by_contra" || s == "congr"
+      || (string-starts-with "simp_at(" s && string-ends-with ")" s)
       || (string-starts-with "intro(" s && string-ends-with ")" s)
       || (string-starts-with "intros(" s && string-ends-with ")" s)
       || (string-starts-with "use(" s && string-ends-with ")" s)
@@ -11715,7 +11716,13 @@ module Cinch.Infer where
   elaborate-plan-step env raw =
     let s = string-strip raw in
     let n = string-length s in
-    if string-starts-with "simp[" s && string-ends-with "]" s && n >= 6 then
+    if string-starts-with "simp_only[" s && string-ends-with "]" s && n >= 11 then
+      let inner = string-strip (string-take (n - 11) (string-drop 10 s)) in
+      if string-length inner == 0 then Ok "simp_only[]"
+      else case elaborate-lemma-refs env "simp" (string-split-on "," inner) of
+        Err msg -> Err msg
+        Ok items -> Ok (string-concat-all ["simp_only[", string-join "," items, "]"])
+    else if string-starts-with "simp[" s && string-ends-with "]" s && n >= 6 then
       let inner = string-strip (string-take (n - 6) (string-drop 5 s)) in
       if string-length inner == 0 then Ok "simp"
       else case elaborate-lemma-refs env "simp" (string-split-on "," inner) of
@@ -11801,7 +11808,7 @@ module Cinch.Infer where
   plan-steps-have-reference simp-only steps reference = case steps of
     [] -> False
     step : rest -> let s = string-strip step in
-      let prefix = if string-starts-with "simp[" s then 5 else if not simp-only && string-starts-with "rw[" s then 3 else 0 in
+      let prefix = if string-starts-with "simp_only[" s then 10 else if string-starts-with "simp[" s then 5 else if not simp-only && string-starts-with "rw[" s then 3 else 0 in
       (prefix > 0 && string-length s > prefix && has reference
         (string-split-on "," (string-take (string-length s - prefix - 1) (string-drop prefix s))))
         || plan-steps-have-reference simp-only rest reference
@@ -11814,7 +11821,7 @@ module Cinch.Infer where
   plan-steps-have-simp :: List String -> Bool
   plan-steps-have-simp steps = case steps of
     [] -> False
-    first : rest -> first == "simp" || string-starts-with "simp[" first || plan-steps-have-simp rest
+    first : rest -> first == "simp" || first == "simp_all" || string-starts-with "simp[" first || string-starts-with "simp_at(" first || plan-steps-have-simp rest
   certify-plan-lemmas :: Span -> List CheckedBinding -> UType -> String -> List (String, Bool, Scheme) -> Store -> (CoreTerm, Store)
   certify-plan-lemmas at env expected plan candidates st = case candidates of
     [] -> search-proof-certified at env expected plan st
@@ -11827,6 +11834,8 @@ module Cinch.Infer where
           (actual, checked) ->
             if store-error-count checked > before then
               if demanded then (CError at, checked) else certify-plan-lemmas at env expected plan rest st
+            else if not (kind-equal (type-kind (core-type actual)) KProp) then
+              certify-plan-lemmas at env expected plan rest st
             else case fresh-id checked of
               (id, next) ->
                 let bound = (MkErasedBinding name (core-type actual) id at None) : env in
@@ -11868,7 +11877,11 @@ module Cinch.Infer where
         let gamma = proof-context env st in
         case run-tactic-plan (st.promoted) (env-proof-lemmas env) gamma (proof-facts env) goal core-plan of
           Ok True ->
-            let witness = CProofComb at goal ("plan:" <> core-plan) (CArgumentsEnd at) in
+            let witness =
+                  if verify-tactic-plan (st.promoted) [] gamma (proof-facts env) goal core-plan then
+                    CProofComb at goal ("plan:" <> core-plan) (CArgumentsEnd at)
+                  else
+                    CProofComb at goal "proof-call" (CArgumentsEnd at) in
             if store-collect-goals st then
               let (hyps, _) = collect-goal-context env st in
               let s1 = snapshot-proof-goal at SiteTactic env expected (Some plan) [TacticStepOutcome plan StepSucceeded None] (GoalProved plan (active-fact-names hyps)) st in
@@ -17046,6 +17059,11 @@ module Cinch.Infer where
     let (pre-env, s2) = pre-register-corec-proofs classes kinds proofs env s1 in
     register-source-proofs all-decls classes kinds families proofs signatures proofs pre-env [] s2
 
+  has-non-axiom-todo :: List (String, Span, UType, String) -> Bool
+  has-non-axiom-todo items = case items of
+    [] -> False
+    (_, _, _, reason) : rest -> not (string-starts-with "axiom " reason) || has-non-axiom-todo rest
+
   register-source-proofs :: List Decl -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List Decl -> List CheckedBinding -> List (String, Span, UType, String) -> Store -> (List CheckedBinding, List (String, Span, UType, String), Store)
   register-source-proofs all-decls classes kinds families declarations signatures remaining env todos st = case remaining of
     [] -> (env, todos, st)
@@ -17083,7 +17101,7 @@ module Cinch.Infer where
               case prepend-proof-definitions (definition : dependencies) env of
                 Err message -> register-source-proofs all-decls classes kinds families declarations signatures rest env todos (add-error at message merged)
                 Ok more ->
-                  let next-env = case found of [] -> (MkSimpLemma name is-simp (source-proof-pattern classes kinds syntax checked)) : more; other -> more in
+                  let next-env = if has-non-axiom-todo found then more else (MkSimpLemma name is-simp (source-proof-pattern classes kinds syntax checked)) : more in
                   register-source-proofs all-decls classes kinds families declarations signatures rest next-env (todos <> found) merged
             (None, dependencies, checked) ->
               let merged = merge-source-proof-store st checked in
@@ -17095,7 +17113,7 @@ module Cinch.Infer where
               case prepend-proof-definitions (definition : dependencies) env of
                 Err message -> register-source-proofs all-decls classes kinds families declarations signatures rest env todos (add-error at message checked)
                 Ok more ->
-                  let next-env = case found of [] -> (MkSimpLemma name is-simp (source-proof-pattern classes kinds syntax checked)) : more; other -> more in
+                  let next-env = if has-non-axiom-todo found then more else (MkSimpLemma name is-simp (source-proof-pattern classes kinds syntax checked)) : more in
                   register-source-proofs all-decls classes kinds families declarations signatures rest next-env (todos <> found) checked
             (None, dependencies, checked) -> register-source-proofs all-decls classes kinds families declarations signatures rest env todos checked
     (DProof sp (DFun at name clauses)) : rest ->

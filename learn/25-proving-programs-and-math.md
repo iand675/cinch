@@ -200,9 +200,29 @@ When a property is defined inductively by inference rules (just like Lean's `ind
 
 ---
 
-## 6. High-Powered Automation: `#[simp]`, `grind`, and `bv_decide`
+## 6. High-Powered Automation: `#[simplify]` / `#[simp]`, `grind`, and `bv_decide`
 
-- **`#[simp]` lemmas**: Mark a verified `proof` with `#[simp]` to add it to the module's automatic rewrite database so `by simp` and `by { simp; omega }` apply it automatically.
+- **`#[simplify]` (or `#[simp]`) lemmas**: Mark a verified `proof` with `#[simplify]` to add it to the module's head-indexed automatic rewrite database so `by simplify` (or `by simp`), `by { simplify; omega }`, and normal refinement checks apply it automatically.
+  - **Conditional rewriting with `omega` + recursive `simplify` discharge**: A `#[simplify]` lemma may have `Prop` preconditions (e.g. `(x > 0) -> clamp-pos x == x`). Whenever its left-hand side matches, Cinch automatically discharges each precondition using bounded recursive `simplify` **or** `omega` against the current hypothesis context.
+  - **Contextual subterm simplification**: Inside `P ==> Q`, `P && Q`, and `P || Q`, Cinch assumes `P` (or `Not P` for `||`) while simplifying `Q`.
+  - **Targeted simplification**:
+    - `by simplify [lem1, <- lem2]` — simplify with extra lemmas in addition to the ambient `#[simplify]` database.
+    - `by simplify only [lem1, lem2]` — simplify using **only** the listed lemmas (ignoring ambient `#[simplify]` rules for fast, deterministic proofs).
+    - `by simplify all` / `by simp_all` / `by simplify at *` — inter-reduce all hypotheses and the goal to a fixpoint.
+    - `by simplify at h` — simplify hypothesis `h` using the other hypotheses and rewrite rules.
+
+```cinch
+  #[simplify]
+  proof clamp-pos-gt-zero :: (x :: Int) -> (x > 0) -> clamp-pos x == x
+  proof clamp-pos-gt-zero x h = by omega
+
+  proof ctx-demo :: (x :: Int) -> (x > 3) ==> (clamp-pos x == x)
+  proof ctx-demo x = by simplify
+
+  proof all-demo :: (x :: Int) -> (y :: Int) -> (x == 2) -> (y == x + 3) -> y == 5
+  proof all-demo x y h1 h2 = by simplify all
+```
+
 - **`by grind`**: Combines congruence closure, linear arithmetic, automatic peeling of top-level `forall`/`==>`, and bounded E-matching over universal hypotheses:
 
 ```cinch

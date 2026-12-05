@@ -589,3 +589,98 @@ fn simplify_alias_and_comprehensive_rules() {
   proof g-pos-explicit n = by simplify [g-eq]
 "#);
 }
+
+#[test]
+fn state_of_the_art_simplify() {
+    checks(r#"
+  clamp-pos :: Int -> Int
+  clamp-pos x = if x > 0 then x else 0
+
+  axiom ax-clamp-pos :: (x :: Int) -> (x > 0) -> clamp-pos x == x
+
+  -- 1. Conditional #[simplify] lemma discharged via `omega` AND recursive `simplify`.
+  #[simplify]
+  proof clamp-pos-gt-zero :: (x :: Int) -> (x > 0) -> clamp-pos x == x
+  proof clamp-pos-gt-zero x h = by simplify [ax-clamp-pos]
+
+  -- Discharged via `omega` side-condition solver (y > 10 && x == y |- x > 0):
+  proof use-cond-omega :: (x :: Int) -> (y :: Int) -> (y > 10) -> (x == y) -> clamp-pos x + 1 == y + 1
+  proof use-cond-omega x y hy heq = by simplify
+
+  -- Discharged via recursive `simplify` on Nat positivity (n + 1 > 0):
+  pos-id :: Nat -> Nat
+  pos-id n = if n > 0 then n else 0
+
+  axiom ax-pos-id :: (n :: Nat) -> (n > 0) -> pos-id n == n
+
+  #[simplify]
+  proof pos-id-gt-zero :: (n :: Nat) -> (n > 0) -> pos-id n == n
+  proof pos-id-gt-zero n h = by simplify [ax-pos-id]
+
+  proof use-cond-nat :: (n :: Nat) -> pos-id (n + 1) == n + 1
+  proof use-cond-nat n = by simplify
+
+  -- 2. Contextual subterm simplification inside `==>`, `&&`, and `||`:
+  proof ctx-implies :: (x :: Int) -> (x == 5) ==> (x + 1 == 6)
+  proof ctx-implies x = by simplify
+
+  proof ctx-implies-cond :: (x :: Int) -> (x > 3) ==> (clamp-pos x == x)
+  proof ctx-implies-cond x = by simplify
+
+  proof ctx-or :: (x :: Int) -> (x /= 0) || (x + 1 == 1)
+  proof ctx-or x = by simplify
+
+  -- 3. `by simplify only [...]` uses ONLY the listed lemmas (no ambient #[simplify] DB):
+  h :: Nat -> Nat
+  h n = n + 3
+
+  proof h-spec :: (n :: Nat) -> h n == n + 3
+  proof h-spec n = by omega
+
+  proof use-only :: (n :: Nat) -> h n + 1 == n + 4
+  proof use-only n = by simplify only [h-spec]
+
+  -- 4. `by simplify all` / `by simp_all` / `by simplify at *` / `by simplify at h`:
+  proof use-simp-all :: (x :: Int) -> (y :: Int) -> (x == 2) -> (y == x + 3) -> y == 5
+  proof use-simp-all x y h1 h2 = by simplify all
+
+  proof use-simp-all-alias :: (x :: Int) -> (y :: Int) -> (x == 2) -> (y == x + 3) -> y == 5
+  proof use-simp-all-alias x y h1 h2 = by simp_all
+
+  proof use-simp-at-star :: (x :: Int) -> (y :: Int) -> (x == 2) -> (y == x + 3) -> y == 5
+  proof use-simp-at-star x y h1 h2 = by simplify at *
+
+  proof use-simp-at-hyp :: (x :: Int) -> (y :: Int) -> (x == 2) -> (y == x + 3) -> y == 5
+  proof use-simp-at-hyp x y h1 h2 = by simplify at h2
+"#);
+
+    // Negative soundness test 1: conditional #[simplify] lemma MUST NOT fire when precondition is unprovable.
+    refuses(r#"
+  clamp-pos :: Int -> Int
+  clamp-pos x = if x > 0 then x else 0
+
+  axiom ax-clamp-pos :: (x :: Int) -> (x > 0) -> clamp-pos x == x
+
+  #[simplify]
+  proof clamp-pos-gt-zero :: (x :: Int) -> (x > 0) -> clamp-pos x == x
+  proof clamp-pos-gt-zero x h = by simplify [ax-clamp-pos]
+
+  proof bad-cond :: (x :: Int) -> clamp-pos x == x
+  proof bad-cond x = by simplify
+"#, "could not");
+
+    // Negative soundness test 2: `by simplify only []` MUST NOT use ambient #[simplify] lemmas.
+    refuses(r#"
+  opaque-inc :: Int -> Int
+  opaque-inc x = if x > 0 then x + 1 else 0
+
+  axiom ax-opaque-inc :: (x :: Int) -> (x > 0) -> opaque-inc x == x + 1
+
+  #[simplify]
+  proof opaque-inc-pos :: (x :: Int) -> (x > 0) -> opaque-inc x == x + 1
+  proof opaque-inc-pos x h = by simplify [ax-opaque-inc]
+
+  proof bad-only-empty :: (x :: Int) -> (x > 0) -> opaque-inc x == x + 1
+  proof bad-only-empty x h = by simplify only []
+"#, "could not");
+}
