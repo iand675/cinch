@@ -1,9 +1,9 @@
 {
-  "commit": "b6f62d5461ab61d3ba85a83c5d83144f866ca439",
-  "description": "ABI 10 packed provider with inline sole-heap freelist (CINCH_FAST_SOLE_HEAP), cross-module #b lent ABI, export-filtered roots, fast-path small allocator/drops, and COW array specialization.",
-  "revision": "b6f62d5461ab61d3ba85a83c5d83144f866ca439",
+  "commit": "b45b03d97e5863fc4692d46e01b1cfb106c61f95",
+  "description": "ABI 10 packed provider with fast-compact runtime & ABI plus defunc-next (cross-package non_escape and lss summaries, Option B switch/wildcard/alpha-dedup, and fixed multi-line switch noreturn analysis).",
+  "revision": "b45b03d97e5863fc4692d46e01b1cfb106c61f95",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "0f62701e1651767e42f6c1a553bbcd71c7c3ebacbd6c7e226b1ecf9a7d9f7cc9",
-  "source_sha256": "0f62701e1651767e42f6c1a553bbcd71c7c3ebacbd6c7e226b1ecf9a7d9f7cc9"
+  "source_hash": "7098ea972864fd262e9774ec9b4490f7508a5f827788a61c734e3dbf3078fab2",
+  "source_sha256": "7098ea972864fd262e9774ec9b4490f7508a5f827788a61c734e3dbf3078fab2"
 }
