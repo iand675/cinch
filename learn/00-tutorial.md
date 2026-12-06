@@ -68,6 +68,7 @@ Start at [chapter 2](02-values-and-layout.md) for literal, layout, and applicati
 | [22. Build a small order calculator](22-putting-it-together.md) | Requirements, a complete implementation, boundary tests, and extensions in stages. |
 | [23. State machines, fairness, and model checking](23-state-machines-and-model-checking.md) | Check protocols inside Cinch with `machine`, safety/deadlock/liveness contracts, weak vs. strong fairness, symmetry, `refines`, fair `MVar`, and clocked `Later k`. |
 | [24. Composing state machines and debugging models](24-composing-state-machines.md) | Multi-actor parameters, product records with POR, assume-guarantee `assume`, multi-view & cross-module `refines`, and debugging with `cinch model`, REPL, and LSP. |
+| [25. Proving programs and mathematics](25-proving-programs-and-math.md) | Pure-ASCII proofs from scratch: `ring`, `positivity`, `nlinarith`, `norm_num`, `calc`, `have`, Verus-style `assert ... by`, `forall`/`exists`/`==>`/`<->`, `prop`, `data ... :: Prop`, `axiom`, `cinch proof-state`, and a Lean 4 / Verus Rosetta Stone. |
 
 # Keep a reference nearby
 

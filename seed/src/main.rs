@@ -271,6 +271,84 @@ fn main() {
                 exit(2);
             }
         }
+        Some("proof-state") => {
+            let mut file_arg: Option<String> = None;
+            let mut want_json = false;
+            let mut filter_line: Option<usize> = None;
+            let mut idx = 1usize;
+            while idx < args.len() {
+                match args[idx].as_str() {
+                    "--json" => want_json = true,
+                    "--line" => {
+                        idx += 1;
+                        if let Some(v) = args.get(idx).and_then(|s| s.parse::<usize>().ok()) {
+                            filter_line = Some(v);
+                        }
+                    }
+                    other if !other.starts_with('-') => file_arg = Some(other.to_string()),
+                    _ => {}
+                }
+                idx += 1;
+            }
+            let Some(path) = file_arg else {
+                eprintln!("usage: cinch proof-state <file.cinch> [--line N] [--json]");
+                exit(2);
+            };
+            let source = match std::fs::read_to_string(&path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("cinch proof-state: cannot read `{path}`: {e}");
+                    exit(1);
+                }
+            };
+            let p = std::path::Path::new(&path);
+            let root = p.parent().unwrap_or_else(|| std::path::Path::new("."));
+            let key = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&path)
+                .to_string();
+            let mut analysis = cinch::analysis::Analysis::new(root);
+            analysis.set_document(&key, &source);
+            let report = analysis.update();
+            let mut goals: Vec<(usize, usize, String, String)> = Vec::new();
+            for d in &report.diagnostics {
+                let line = d.line as usize;
+                let col = d.col as usize;
+                if filter_line.is_some_and(|fl| fl != line) {
+                    continue;
+                }
+                let sev = match d.severity {
+                    cinch::analysis::Severity::Error => "failed",
+                    cinch::analysis::Severity::Warning => "todo",
+                    cinch::analysis::Severity::Information => "info",
+                };
+                goals.push((line, col, sev.to_string(), d.message.clone()));
+            }
+            if want_json {
+                println!("{{");
+                println!("  \"file\": {:?},", path);
+                println!("  \"ok\": {},", goals.iter().all(|(_, _, s, _)| s != "failed"));
+                println!("  \"obligations\": [");
+                for (i, (line, col, status, msg)) in goals.iter().enumerate() {
+                    let comma = if i + 1 < goals.len() { "," } else { "" };
+                    println!(
+                        "    {{\"line\": {line}, \"col\": {col}, \"status\": {:?}, \"message\": {:?}}}{comma}",
+                        status, msg
+                    );
+                }
+                println!("  ]");
+                println!("}}");
+            } else if goals.is_empty() {
+                println!("proof-state {path}: all proofs verified (0 open goals)");
+            } else {
+                println!("proof-state {path}: {} obligation(s):", goals.len());
+                for (line, col, status, msg) in &goals {
+                    println!("  {path}:{line}:{col} [{status}] {msg}");
+                }
+            }
+            exit(if goals.iter().any(|(_, _, s, _)| s == "failed") { 1 } else { 0 });
+        }
         Some("lsp") => {
             // The language server over stdio (LSP's standard transport):
             // the same `LspServer` the REPL analysis layer and the

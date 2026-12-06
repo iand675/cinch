@@ -2517,6 +2517,14 @@ module Cinch.Typing where
       None -> False)
   checked-let :: TypingContext -> TypeScope -> ProofScope -> List Proposition -> UType -> Nat -> Scheme -> CoreTerm -> CoreTerm -> Bool
   checked-let context scope gamma facts ty id sc rhs body =
+    if kind-equal (type-kind (scheme-body sc)) KProp then
+      equal-type-scoped context gamma (scheme-body sc) (core-type rhs)
+      && equal-type-scoped context gamma ty (core-type body)
+      && checked-term context scope gamma facts rhs
+      && (let next-gamma = scope-erased id (scheme-body sc) gamma in
+          let next-facts = case scoped-core-predicates gamma (scheme-body sc) of Some ps -> ps <> facts; None -> facts in
+          checked-term context scope next-gamma next-facts body)
+    else
     let lscope = case sing-type-parts (scheme-body sc) of Some _ -> add-type-rigids (scheme-body sc) scope; None -> scope in
     body-scheme-authorized (context-bodies context) sc && scheme-well-formed-in (context.kinds) lscope sc
     && not (volatile-borrow-index (scheme-body sc)) && (case scheme-requirements sc of [] -> True; other -> False)
@@ -2536,7 +2544,7 @@ module Cinch.Typing where
                 None -> base)
             else base
           other -> base) in
-        checked-term context bound next (facts-after-writes gamma more writes) body
+        checked-term context bound next (prepend-ref-set-post-fact gamma facts rhs (facts-after-writes gamma more writes)) body
       None -> False)
   recursive-type-scope :: TypingContext -> TypeScope -> CoreTerm -> Option TypeScope
   recursive-type-scope context scope members = case members of

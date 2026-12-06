@@ -420,9 +420,15 @@ module Main where
 
 In any proposition position (`proof` declarations, `Fin` bounds, refinement witnesses, or `using` evidence), `by` invokes built-in tactics and pluggable macro tactics with every emitted witness independently checked by the kernel:
 
-- **Closing tactics:** `by refl`, `by decide`, `by assumption`, `by linear`, `by omega`, `by simp`, `by grind`, and `by bv_decide`.
+- **Closing tactics:** `by refl`, `by decide`, `by assumption`, `by linear`, `by omega`, `by ring`, `by ring_nf`, `by positivity`, `by linarith`, `by nlinarith`, `by norm_num`, `by simp`, `by grind`, `by bv_decide`, `by contradiction`, `by exfalso`, `by by_contra`, `by congr`, `by exact <term>`, and `by apply <term>`.
+- **Open propositions, math operators, & optional Unicode:** Propositions support `a == b`, `x^k` (constant non-negative integer exponents), `d %| n` (divisibility), `p ==> q` (implication), `p <-> q` (equivalence), `forall (x :: T). p`, `exists (x :: T). p`, named `prop Name (x :: T) = body`, inductive `data Name params :: Prop where ...`, and manifest-tracked erased `axiom name :: Prop`. Optional Unicode aliases (`∀`, `∃`, `→`, `⇒`, `↔`, `≤`, `≥`, `≠`, `∧`, `∨`, `¬`, `←`, `∣`, `×`) are also accepted outside comments and literals.
+- **Structured proof forms:**
+  - `calc { a rel b by t1; _ rel c by t2 }` chains equational or inequality proofs (`==`, `<=`, `<`, `>=`, `>`).
+  - `have h :: P by t; rest` introduces a local proved lemma in scope.
+  - `assert P by t; rest` checks an erased proposition inline inside executable code and adds `P` to the local evidence context.
+- **Interactive proof inspection:** `cinch proof-state <file.cinch> [--line N] [--json]` prints live proof goals, active hypotheses, and tactic outcomes in Markdown or structured JSON.
 - **Fallback (`<|>`):** `by t1 <|> t2` tries `t1` to close the goal; if it fails, the original goal and evidence state are restored and `t2` runs.
-- **Sequential tactic blocks (`by { s1; s2; ... }`):** Goal-transforming steps (`simp`, `simp [...]`, `rw [...]`, `split`) transform the active goal (and for `simp`, scoped hypotheses) and pass the remaining goal(s) to subsequent steps:
+- **Sequential tactic blocks (`by { s1; s2; ... }`):** Goal-transforming steps (`simp`, `simp [...]`, `rw [...]`, `split`, `constructor`, `intro`/`intros`, `left`, `right`, `use`/`witness`, `cases`, `unfold`, `ring_nf`, `exfalso`, `by_contra`) transform the active goal (and for `simp`/`unfold`, scoped hypotheses) and pass the remaining goal(s) to subsequent steps with no arbitrary step-count limit:
   - `by { simp; omega }` simplifies algebraic/boolean terms and `#[simp]` lemmas first, then hands the simplified linear system to `omega`.
   - `by { rw [h]; omega }` or `by { rw [<- h]; omega }` applies one or more explicit equality rewrites (forward or reverse) before continuing. Standalone `by rw [h]` closes the rewritten goal by `refl` or `assumption`.
   - `by { split; omega; simp }` splits a conjunction `p && q` into subgoals `p` and `q` discharged in order (a final closing step also applies across any remaining split subgoals).

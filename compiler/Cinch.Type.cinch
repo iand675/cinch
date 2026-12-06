@@ -28,7 +28,7 @@ module Cinch.Type where
   export valid-kind, map-kind-types, value-kind, value-carrier
   export arrow-constructor-kind, ctor-arrow-result, type-application, refinement-view, refinement-formals
   export ArrowUsage, UsageZero, UsageOne, UsageAffine, UsageMany, parse-arrow-usage, arrow-usage-text, Eq_ArrowUsage, Show_ArrowUsage, UUsageArrow, arrow-shape, erased-value-arrow, computational-arrow
-  export UType, Show_UType, UPropLit, UCompare, UPropAnd, UPropOr, UPropNot, UPropNonZero, UPropNonZeroPending, UPropNotNull, UPropAscii, UPropOrdered, UPropNotNaN, UPropFinite, UPropPositive, UPropNonNegative, URequire, URefine, URefineFormer, UCon, UBound, URigid, UMeta, UIndex, UIndexForget, UIndexPromote, UIndexByteLength, UIndexMeasure, UIndexStringLength, UIndexBorrowRead, UIndexCall, UIndexConstructor, UIndexList, UIndexTuple, UIndexMath, UPi, UApp, UFun, UFunEff, UProofFun, URow, URowJoin, UTuple, USigma, UForall, UQual, UVia, UArg, UEnd, UError
+  export UType, Show_UType, UPropLit, UCompare, UPropAnd, UPropOr, UPropNot, UPropImplies, UPropIff, UPropForall, UPropExists, UPropApp, UPropNonZero, UPropNonZeroPending, UPropNotNull, UPropAscii, UPropOrdered, UPropNotNaN, UPropFinite, UPropPositive, UPropNonNegative, URequire, URefine, URefineFormer, UCon, UBound, URigid, UMeta, UIndex, UIndexForget, UIndexPromote, UIndexByteLength, UIndexMeasure, UIndexStringLength, UIndexBorrowRead, UIndexCall, UIndexConstructor, UIndexList, UIndexTuple, UIndexMath, UPi, UApp, UFun, UFunEff, UProofFun, URow, URowJoin, UTuple, USigma, UForall, UQual, UVia, UArg, UEnd, UError
   export repr-type-key, strip-via, via-inst, store-active-reprs, with-active-reprs
   export copy-marker-carrier, kernel-marker-carrier, boxed-marker-carrier
   export foreign-pointer
@@ -157,6 +157,11 @@ module Cinch.Type where
     UPropAnd :: UType -> UType -> UType
     UPropOr :: UType -> UType -> UType
     UPropNot :: UType -> UType
+    UPropImplies :: UType -> UType -> UType
+    UPropIff :: UType -> UType -> UType
+    UPropForall :: String -> UType -> UType -> UType
+    UPropExists :: String -> UType -> UType -> UType
+    UPropApp :: String -> UType -> UType
     -- Structural predicate identity is retained. Logical discharge may
     -- read it as inequality to zero; type conversion must not erase it.
     UPropNonZero :: UType -> UType
@@ -373,6 +378,11 @@ module Cinch.Type where
     UPropLit value -> tree "prop-literal" [JBool value]
     UCompare relation left right -> tree "prop-compare" [JStr relation, carrier-tree left, carrier-tree right]
     UPropAnd left right -> tree "prop-and" [carrier-tree left, carrier-tree right]
+    UPropImplies left right -> tree "prop-implies" [carrier-tree left, carrier-tree right]
+    UPropIff left right -> tree "prop-iff" [carrier-tree left, carrier-tree right]
+    UPropForall name dom body -> tree "prop-forall" [JStr name, carrier-tree dom, carrier-tree body]
+    UPropExists name dom body -> tree "prop-exists" [JStr name, carrier-tree dom, carrier-tree body]
+    UPropApp name args -> tree "prop-app" [JStr name, carrier-tree args]
     UPropOr left right -> tree "prop-or" [carrier-tree left, carrier-tree right]
     UPropNot body -> tree "prop-not" [carrier-tree body]
     UPropNonZero body -> tree "prop-nonzero" [carrier-tree body]
@@ -514,7 +524,7 @@ module Cinch.Type where
           Some right -> if same-tag tag "app" then Some (UApp left right) else if same-tag tag "fun" then Some (UFun left right)
             else if same-tag tag "index-list" then Some (UIndexList left right)
             else if same-tag tag "index-tuple" then Some (UIndexTuple left right)
-            else if same-tag tag "row-join" then Some (URowJoin left right) else if same-tag tag "arg" then Some (UArg left right) else if same-tag tag "prop-and" then Some (UPropAnd left right) else if same-tag tag "prop-or" then Some (UPropOr left right) else if same-tag tag "required" then Some (URequire left right) else None
+            else if same-tag tag "row-join" then Some (URowJoin left right) else if same-tag tag "arg" then Some (UArg left right) else if same-tag tag "prop-and" then Some (UPropAnd left right) else if same-tag tag "prop-or" then Some (UPropOr left right) else if same-tag tag "prop-implies" then Some (UPropImplies left right) else if same-tag tag "prop-iff" then Some (UPropIff left right) else if same-tag tag "required" then Some (URequire left right) else None
           other -> None
         other -> None
     JArr (JStr tag) (JArr a (JArr b (JArr c JArrEnd))) ->
@@ -600,6 +610,11 @@ module Cinch.Type where
     UPropLit value -> ty
     UCompare relation left right -> UCompare relation (opaque-carrier left) (opaque-carrier right)
     UPropAnd left right -> UPropAnd (opaque-carrier left) (opaque-carrier right)
+    UPropImplies left right -> UPropImplies (opaque-carrier left) (opaque-carrier right)
+    UPropIff left right -> UPropIff (opaque-carrier left) (opaque-carrier right)
+    UPropForall name dom body -> UPropForall name (opaque-carrier dom) (opaque-carrier body)
+    UPropExists name dom body -> UPropExists name (opaque-carrier dom) (opaque-carrier body)
+    UPropApp name args -> UPropApp name (opaque-carrier args)
     UPropOr left right -> UPropOr (opaque-carrier left) (opaque-carrier right)
     UPropNot body -> UPropNot (opaque-carrier body)
     UPropNonZero body -> UPropNonZero (opaque-carrier body)
@@ -1141,6 +1156,11 @@ module Cinch.Type where
     UPropLit _ -> False
     UCompare _ left right -> needs-normalize has-fams st left || needs-normalize has-fams st right
     UPropAnd left right -> needs-normalize has-fams st left || needs-normalize has-fams st right
+    UPropImplies left right -> needs-normalize has-fams st left || needs-normalize has-fams st right
+    UPropIff left right -> needs-normalize has-fams st left || needs-normalize has-fams st right
+    UPropForall name dom body -> needs-normalize has-fams st dom || needs-normalize has-fams st body
+    UPropExists name dom body -> needs-normalize has-fams st dom || needs-normalize has-fams st body
+    UPropApp name args -> needs-normalize has-fams st args
     UPropOr left right -> needs-normalize has-fams st left || needs-normalize has-fams st right
     UPropNot body -> needs-normalize has-fams st body
     UPropNonZero body -> needs-normalize has-fams st body
@@ -1205,6 +1225,11 @@ module Cinch.Type where
     UPropLit value -> ty
     UCompare relation left right -> UCompare relation (normalize-with fuel st left) (normalize-with fuel st right)
     UPropAnd left right -> UPropAnd (normalize-with fuel st left) (normalize-with fuel st right)
+    UPropImplies left right -> UPropImplies (normalize-with fuel st left) (normalize-with fuel st right)
+    UPropIff left right -> UPropIff (normalize-with fuel st left) (normalize-with fuel st right)
+    UPropForall name dom body -> UPropForall name (normalize-with fuel st dom) (normalize-with fuel st body)
+    UPropExists name dom body -> UPropExists name (normalize-with fuel st dom) (normalize-with fuel st body)
+    UPropApp name args -> UPropApp name (normalize-with fuel st args)
     UPropOr left right -> UPropOr (normalize-with fuel st left) (normalize-with fuel st right)
     UPropNot body -> UPropNot (normalize-with fuel st body)
     UPropNonZero body -> UPropNonZero (normalize-with fuel st body)
@@ -1671,6 +1696,11 @@ module Cinch.Type where
     UPropLit value -> KProp
     UCompare relation left right -> KProp
     UPropAnd left right -> KProp
+    UPropImplies left right -> KProp
+    UPropIff left right -> KProp
+    UPropForall name dom body -> KProp
+    UPropExists name dom body -> KProp
+    UPropApp name args -> KProp
     UPropOr left right -> KProp
     UPropNot body -> KProp
     UPropNonZero body -> KProp
@@ -1793,6 +1823,11 @@ module Cinch.Type where
     UPropLit value -> True
     UCompare relation left right -> valid-comparison relation left right
     UPropAnd left right -> proposition-type left && proposition-type right
+    UPropImplies left right -> proposition-type left && proposition-type right
+    UPropIff left right -> proposition-type left && proposition-type right
+    UPropForall name dom body -> proposition-type body
+    UPropExists name dom body -> proposition-type body
+    UPropApp name args -> True
     UPropOr left right -> proposition-type left && proposition-type right
     UPropNot body -> proposition-type body
     UPropNonZero body -> valid-type body && (case typed-index-carrier body of Some carrier -> mathematical-carrier carrier || float-carrier carrier; None -> False)
@@ -1856,7 +1891,7 @@ module Cinch.Type where
       KFun a b -> valid-app-arg-kind a x || is-promoted-fn-head f
       other -> False)
     UFun a b -> valid-type a && valid-type b && kind-equal (type-kind a) KType && kind-equal (type-kind b) KType
-    UForall qs body -> quants-length qs > 0 && valid-type body && kind-equal (type-kind body) KType
+    UForall qs body -> quants-length qs > 0 && valid-type body && (kind-equal (type-kind body) KType || kind-equal (type-kind body) KProp)
     UQual qs body -> uquals-length qs > 0 && valid-uquals qs && valid-type body && kind-equal (type-kind body) KType
     UVia inner inst -> valid-type inner && kind-equal (type-kind inner) KType
     UFunEff a row b -> valid-type a && valid-type row && valid-type b && kind-equal (type-kind a) KType && kind-equal (type-kind row) KRow && kind-equal (type-kind b) KType
@@ -1959,6 +1994,13 @@ module Cinch.Type where
       string-concat-all ["(", relation, " ", type-text left, " ", type-text right, ")"]
       else string-concat-all ["(", type-text left, " ", relation, " ", type-text right, ")"]
     UPropAnd left right -> string-concat-all ["(", type-text left, " && ", type-text right, ")"]
+    UPropImplies left right -> string-concat-all ["(", type-text left, " ==> ", type-text right, ")"]
+    UPropIff left right -> string-concat-all ["(", type-text left, " <-> ", type-text right, ")"]
+    UPropForall name dom body -> string-concat-all ["(forall (", name, " :: ", type-text dom, "). ", type-text body, ")"]
+    UPropExists name dom body -> string-concat-all ["(exists (", name, " :: ", type-text dom, "). ", type-text body, ")"]
+    UPropApp name args -> case args of
+      UEnd -> name
+      other -> string-concat-all ["(", name, " ", type-text args, ")"]
     UPropOr left right -> string-concat-all ["(", type-text left, " || ", type-text right, ")"]
     UPropNot body -> string-concat "not " (type-text body)
     UPropNonZero body -> string-concat "NonZero " (type-text body)
@@ -2056,6 +2098,11 @@ module Cinch.Type where
     UPropLit value -> []
     UCompare relation left right -> merge-ids (normalized-free-metas st left) (normalized-free-metas st right)
     UPropAnd left right -> merge-ids (normalized-free-metas st left) (normalized-free-metas st right)
+    UPropImplies left right -> merge-ids (normalized-free-metas st left) (normalized-free-metas st right)
+    UPropIff left right -> merge-ids (normalized-free-metas st left) (normalized-free-metas st right)
+    UPropForall name dom body -> merge-ids (normalized-free-metas st dom) (normalized-free-metas st body)
+    UPropExists name dom body -> merge-ids (normalized-free-metas st dom) (normalized-free-metas st body)
+    UPropApp name args -> normalized-free-metas st args
     UPropOr left right -> merge-ids (normalized-free-metas st left) (normalized-free-metas st right)
     UPropNot body -> normalized-free-metas st body
     UPropNonZero body -> normalized-free-metas st body
@@ -2145,6 +2192,11 @@ module Cinch.Type where
     UPropLit value -> False
     UCompare relation left right -> escapes level left || escapes level right
     UPropAnd left right -> escapes level left || escapes level right
+    UPropImplies left right -> escapes level left || escapes level right
+    UPropIff left right -> escapes level left || escapes level right
+    UPropForall name dom body -> escapes level dom || escapes level body
+    UPropExists name dom body -> escapes level dom || escapes level body
+    UPropApp name args -> escapes level args
     UPropOr left right -> escapes level left || escapes level right
     UPropNot body -> escapes level body
     UPropNonZero body -> escapes level body
@@ -2400,11 +2452,20 @@ module Cinch.Type where
     UFun domain result -> unify sp x result (unify sp f (UApp arrow-constructor domain) st)
     UFunEff domain effects result -> unify-pure-arrow-application sp a (UFun domain result) effects st
     other -> mismatch sp a b st
+  same-compare-rel :: String -> String -> Bool
+  same-compare-rel a b =
+    same-tag a b || (same-tag a "Eq" && same-tag b "==") || (same-tag a "==" && same-tag b "Eq")
+
   unify-structure :: Span -> UType -> UType -> Store -> Store
   unify-structure sp a b st = case a of
     UPropLit value -> case b of UPropLit other -> if (if value then other else not other) then st else mismatch sp a b st; other -> mismatch sp a b st
-    UCompare relation left right -> case b of UCompare op x y -> if same-tag relation op then unify-comparison sp relation left right x y st else mismatch sp a b st; other -> mismatch sp a b st
+    UCompare relation left right -> case b of UCompare op x y -> if same-compare-rel relation op then unify-comparison sp relation left right x y st else mismatch sp a b st; other -> mismatch sp a b st
     UPropAnd left right -> case b of UPropAnd x y -> let epoch = st.solve-epoch in unify-after sp epoch right y (unify-normalized sp left x st); other -> mismatch sp a b st
+    UPropImplies left right -> case b of UPropImplies x y -> let epoch = st.solve-epoch in unify-after sp epoch right y (unify-normalized sp left x st); other -> mismatch sp a b st
+    UPropIff left right -> case b of UPropIff x y -> let epoch = st.solve-epoch in unify-after sp epoch right y (unify-normalized sp left x st); other -> mismatch sp a b st
+    UPropForall n1 d1 b1 -> case b of UPropForall n2 d2 b2 -> let epoch = st.solve-epoch in unify-after sp epoch b1 b2 (unify-normalized sp d1 d2 st); other -> mismatch sp a b st
+    UPropExists n1 d1 b1 -> case b of UPropExists n2 d2 b2 -> let epoch = st.solve-epoch in unify-after sp epoch b1 b2 (unify-normalized sp d1 d2 st); other -> mismatch sp a b st
+    UPropApp n1 a1 -> case b of UPropApp n2 a2 | n1 == n2 -> unify-normalized sp a1 a2 st; other -> mismatch sp a b st
     UPropOr left right -> case b of UPropOr x y -> let epoch = st.solve-epoch in unify-after sp epoch right y (unify-normalized sp left x st); other -> mismatch sp a b st
     UPropNot body -> case b of UPropNot other -> unify-normalized sp body other st; other -> mismatch sp a b st
     UPropNonZero body -> case b of UPropNonZero other -> unify-normalized sp body other st; other -> mismatch sp a b st
@@ -2577,9 +2638,14 @@ module Cinch.Type where
   same-shape first second = case first of
     UPropLit a -> case second of UPropLit b -> if a then b else not b; other -> False
     UCompare rel a b -> case second of
-      UCompare op c d -> same-tag rel op && ((same-shape a c && same-shape b d) || same-comparison-literals rel a b c d)
+      UCompare op c d -> same-compare-rel rel op && ((same-shape a c && same-shape b d) || same-comparison-literals rel a b c d)
       other -> False
     UPropAnd a b -> case second of UPropAnd c d -> same-shape a c && same-shape b d; other -> False
+    UPropImplies a b -> case second of UPropImplies c d -> same-shape a c && same-shape b d; other -> False
+    UPropIff a b -> case second of UPropIff c d -> same-shape a c && same-shape b d; other -> False
+    UPropForall n1 d1 b1 -> case second of UPropForall n2 d2 b2 -> same-shape d1 d2 && same-shape b1 b2; other -> False
+    UPropExists n1 d1 b1 -> case second of UPropExists n2 d2 b2 -> same-shape d1 d2 && same-shape b1 b2; other -> False
+    UPropApp n1 a1 -> case second of UPropApp n2 a2 -> n1 == n2 && same-shape a1 a2; other -> False
     UPropOr a b -> case second of UPropOr c d -> same-shape a c && same-shape b d; other -> False
     UPropNot a -> case second of UPropNot b -> same-shape a b; other -> False
     UPropNonZero a -> case second of UPropNonZero b -> same-shape a b; other -> False
@@ -2783,6 +2849,11 @@ module Cinch.Type where
     UPropLit value -> ty
     UCompare relation left right -> UCompare relation (transform-type-nonempty mode pairs left) (transform-type-nonempty mode pairs right)
     UPropAnd left right -> UPropAnd (transform-type-nonempty mode pairs left) (transform-type-nonempty mode pairs right)
+    UPropImplies left right -> UPropImplies (transform-type-nonempty mode pairs left) (transform-type-nonempty mode pairs right)
+    UPropIff left right -> UPropIff (transform-type-nonempty mode pairs left) (transform-type-nonempty mode pairs right)
+    UPropForall name dom body -> UPropForall name (transform-type-nonempty mode pairs dom) (transform-type-nonempty mode pairs body)
+    UPropExists name dom body -> UPropExists name (transform-type-nonempty mode pairs dom) (transform-type-nonempty mode pairs body)
+    UPropApp name args -> UPropApp name (transform-type-nonempty mode pairs args)
     UPropOr left right -> UPropOr (transform-type-nonempty mode pairs left) (transform-type-nonempty mode pairs right)
     UPropNot body -> UPropNot (transform-type-nonempty mode pairs body)
     UPropNonZero body -> UPropNonZero (transform-type-nonempty mode pairs body)
@@ -3351,7 +3422,7 @@ module Cinch.Type where
     carrier-type carrier && index-shape carrier input && (case input of
       IMeta id -> False
       IGlobal name -> False
-      IApply f x -> False
+      IApply f x -> True
       ILambda id name body -> False
       IAdd a b -> index-runtime-admissible carrier a && index-runtime-admissible carrier b
       IMultiply a b -> index-runtime-admissible carrier a && index-runtime-admissible carrier b
@@ -3612,6 +3683,11 @@ module Cinch.Type where
     UPropLit value -> st
     UCompare relation left right -> if valid-type ty then validate-type-indices sp right (validate-type-indices sp left (st)) else add-error sp "ill-formed proposition or required type" st
     UPropAnd left right -> if valid-type ty then validate-type-indices sp right (validate-type-indices sp left (st)) else add-error sp "ill-formed proposition or required type" st
+    UPropImplies left right -> validate-type-indices sp right (validate-type-indices sp left st)
+    UPropIff left right -> validate-type-indices sp right (validate-type-indices sp left st)
+    UPropForall name dom body -> validate-type-indices sp body (validate-type-indices sp dom st)
+    UPropExists name dom body -> validate-type-indices sp body (validate-type-indices sp dom st)
+    UPropApp name args -> validate-type-indices sp args st
     UPropOr left right -> if valid-type ty then validate-type-indices sp right (validate-type-indices sp left (st)) else add-error sp "ill-formed proposition or required type" st
     UPropNot body -> if valid-type ty then validate-type-indices sp body (st) else add-error sp "ill-formed proposition or required type" st
     UPropNonZero body -> if valid-type ty then validate-type-indices sp body (st) else add-error sp "ill-formed proposition or required type" st
@@ -3766,6 +3842,11 @@ module Cinch.Type where
     UPropLit value -> []
     UCompare relation left right -> merge-ids (type-all-ids left) (type-all-ids right)
     UPropAnd left right -> merge-ids (type-all-ids left) (type-all-ids right)
+    UPropImplies left right -> merge-ids (type-all-ids left) (type-all-ids right)
+    UPropIff left right -> merge-ids (type-all-ids left) (type-all-ids right)
+    UPropForall name dom body -> merge-ids (type-all-ids dom) (type-all-ids body)
+    UPropExists name dom body -> merge-ids (type-all-ids dom) (type-all-ids body)
+    UPropApp name args -> type-all-ids args
     UPropOr left right -> merge-ids (type-all-ids left) (type-all-ids right)
     UPropNot body -> type-all-ids body
     UPropNonZero body -> type-all-ids body
@@ -3832,6 +3913,11 @@ module Cinch.Type where
     UPropLit value -> []
     UCompare relation left right -> merge-ids (type-free-bound left) (type-free-bound right)
     UPropAnd left right -> merge-ids (type-free-bound left) (type-free-bound right)
+    UPropImplies left right -> merge-ids (type-free-bound left) (type-free-bound right)
+    UPropIff left right -> merge-ids (type-free-bound left) (type-free-bound right)
+    UPropForall name dom body -> merge-ids (type-free-bound dom) (type-free-bound body)
+    UPropExists name dom body -> merge-ids (type-free-bound dom) (type-free-bound body)
+    UPropApp name args -> type-free-bound args
     UPropOr left right -> merge-ids (type-free-bound left) (type-free-bound right)
     UPropNot body -> type-free-bound body
     UPropNonZero body -> type-free-bound body
@@ -4056,6 +4142,11 @@ module Cinch.Type where
     UPropLit value -> []
     UCompare relation left right -> merge-ids (type-pi-ids left) (type-pi-ids right)
     UPropAnd left right -> merge-ids (type-pi-ids left) (type-pi-ids right)
+    UPropImplies left right -> merge-ids (type-pi-ids left) (type-pi-ids right)
+    UPropIff left right -> merge-ids (type-pi-ids left) (type-pi-ids right)
+    UPropForall name dom body -> merge-ids (type-pi-ids dom) (type-pi-ids body)
+    UPropExists name dom body -> merge-ids (type-pi-ids dom) (type-pi-ids body)
+    UPropApp name args -> type-pi-ids args
     UPropOr left right -> merge-ids (type-pi-ids left) (type-pi-ids right)
     UPropNot body -> type-pi-ids body
     UPropNonZero body -> type-pi-ids body
@@ -4138,6 +4229,11 @@ module Cinch.Type where
   without-index-levels ty = case ty of
     UCompare relation left right -> UCompare relation (without-index-levels left) (without-index-levels right)
     UPropAnd left right -> UPropAnd (without-index-levels left) (without-index-levels right)
+    UPropImplies left right -> UPropImplies (without-index-levels left) (without-index-levels right)
+    UPropIff left right -> UPropIff (without-index-levels left) (without-index-levels right)
+    UPropForall name dom body -> UPropForall name (without-index-levels dom) (without-index-levels body)
+    UPropExists name dom body -> UPropExists name (without-index-levels dom) (without-index-levels body)
+    UPropApp name args -> UPropApp name (without-index-levels args)
     UPropOr left right -> UPropOr (without-index-levels left) (without-index-levels right)
     UPropNot body -> UPropNot (without-index-levels body)
     UPropNonZero body -> UPropNonZero (without-index-levels body)
@@ -4459,6 +4555,11 @@ module Cinch.Type where
   map-type-immediate f ty = case ty of
     UCompare relation a b -> UCompare relation (f a) (f b)
     UPropAnd a b -> UPropAnd (f a) (f b)
+    UPropImplies a b -> UPropImplies (f a) (f b)
+    UPropIff a b -> UPropIff (f a) (f b)
+    UPropForall name dom body -> UPropForall name (f dom) (f body)
+    UPropExists name dom body -> UPropExists name (f dom) (f body)
+    UPropApp name args -> UPropApp name (f args)
     UPropOr a b -> UPropOr (f a) (f b)
     UPropNot a -> UPropNot (f a)
     UPropNonZero a -> UPropNonZero (f a)

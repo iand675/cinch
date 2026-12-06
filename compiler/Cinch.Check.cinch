@@ -343,6 +343,7 @@ module Cinch.Check where
     TList s xs -> (TyHole, fail s "unsupported type: type-level list")
     TStrLit s text -> (TyHole, fail s "unsupported type: type-level string literal")
     TSigma s name dom body -> (TyHole, fail s "unsupported type: sigma")
+    TExists s name dom body -> (TyHole, fail s "unsupported type: exists")
     TForall s vs body -> (TyHole, fail s "unsupported type: forall")
     TQuantifier s name is-implicit kind rest -> (TyHole, fail s "unsupported type: quantifier binder")
     TQuantifiersEnd s -> (TyHole, fail s "unsupported type: quantifier end")
@@ -1001,6 +1002,7 @@ module Cinch.Check where
       p : rest -> fail s "parameterized data declarations are not supported in this rung"
     DOpaque s name params kind -> fail s "opaque declarations require checked kind and nominal elaboration"
     DRefine s n params binder predicate -> fail s "named refinement declarations need proof checking, which is not supported in this rung"
+    DProp s n params body -> fail s "prop declarations need proof checking, which is not supported in this rung"
     DTypeFamily s n params rkind closed eqs -> fail s "type family declarations require typed elaboration"
     DTypeInstance s n args rhs -> fail s "type instance declarations require typed elaboration"
     DDataFamily s n params -> fail s "data family declarations require typed elaboration"

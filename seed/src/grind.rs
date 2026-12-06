@@ -3442,9 +3442,15 @@ fn intern_prop_terms(eg: &mut EGraph, p: &PTerm) {
             eg.intern(a);
         }
         PTerm::Not(q) => intern_prop_terms(eg, q),
-        PTerm::And(a, b) | PTerm::Or(a, b) => {
+        PTerm::And(a, b) | PTerm::Or(a, b) | PTerm::Implies(a, b) | PTerm::Iff(a, b) => {
             intern_prop_terms(eg, a);
             intern_prop_terms(eg, b);
+        }
+        PTerm::Forall(_, _, body) | PTerm::Exists(_, _, body) => intern_prop_terms(eg, body),
+        PTerm::App(_, args) => {
+            for a in args {
+                eg.intern(a);
+            }
         }
         PTerm::Lit(_) | PTerm::Var(_) | PTerm::MVar(_) => {}
     }
@@ -3829,6 +3835,29 @@ fn grind_hash_pterm(p: &PTerm) -> u64 {
         PTerm::And(a, b) => {
             let h = grind_hash_combine(0x5041_4E05, grind_hash_pterm(a));
             grind_hash_combine(h, grind_hash_pterm(b))
+        }
+        PTerm::Implies(a, b) => {
+            let h = grind_hash_combine(0x5049_4D09, grind_hash_pterm(a));
+            grind_hash_combine(h, grind_hash_pterm(b))
+        }
+        PTerm::Iff(a, b) => {
+            let h = grind_hash_combine(0x5049_460A, grind_hash_pterm(a));
+            grind_hash_combine(h, grind_hash_pterm(b))
+        }
+        PTerm::Forall(x, _, body) => {
+            let h = grind_hash_bytes(0x5046_410B, x.as_bytes());
+            grind_hash_combine(h, grind_hash_pterm(body))
+        }
+        PTerm::Exists(x, _, body) => {
+            let h = grind_hash_bytes(0x5045_580C, x.as_bytes());
+            grind_hash_combine(h, grind_hash_pterm(body))
+        }
+        PTerm::App(name, args) => {
+            let mut h = grind_hash_bytes(0x5041_500D, name.as_bytes());
+            for a in args {
+                h = grind_hash_combine(h, grind_hash_iterm(a));
+            }
+            h
         }
         PTerm::Or(a, b) => {
             let h = grind_hash_combine(0x504F_5206, grind_hash_pterm(a));

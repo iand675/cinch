@@ -248,6 +248,7 @@ impl Encoder<'_> {
             Type::StrLit(value, _) => node("TStrLit", [value.into()]),
             Type::Lam(n, body, _) => node("TIndexLambda", [local(&n.text)?.into(), self.ty(body)?]),
             Type::Sigma(n, domain, body, _) => node("TSigma", [local(&n.text)?.into(), self.ty(domain)?, self.ty(body)?]),
+            Type::Exists(n, domain, body, _) => node("TExists", [local(&n.text)?.into(), self.ty(domain)?, self.ty(body)?]),
             Type::Infix(values, ops, _) if values.len() == ops.len() + 1 => {
                 let mut values = values.iter();
                 let mut result = self.ty(values.next().ok_or_else(|| err("empty infix type"))?)?;

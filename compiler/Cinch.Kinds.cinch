@@ -220,6 +220,7 @@ module Cinch.Kinds where
     IAdd a b -> let base = index-arithmetic-carrier carrier in index-well-formed kinds scope base a && index-well-formed kinds scope base b
     ISubtract a b -> let base = index-arithmetic-carrier carrier in index-well-formed kinds scope base a && index-well-formed kinds scope base b
     IMultiply a b -> let base = index-arithmetic-carrier carrier in index-well-formed kinds scope base a && index-well-formed kinds scope base b
+    IApply f x -> True
     other -> False
   binder-body :: KindIndex -> TypeScope -> Nat -> UType -> UType -> Bool
   binder-body kinds scope id carrier body = type-authorized kinds scope carrier && (case add-bound-kind id (value-kind carrier) scope of
@@ -326,6 +327,11 @@ module Cinch.Kinds where
       else type-authorized kinds scope a && type-authorized kinds scope b
     UPropAnd a b -> type-authorized kinds scope a && type-authorized kinds scope b
     UPropOr a b -> type-authorized kinds scope a && type-authorized kinds scope b
+    UPropImplies a b -> type-authorized kinds scope a && type-authorized kinds scope b
+    UPropIff a b -> type-authorized kinds scope a && type-authorized kinds scope b
+    UPropForall _ domain body -> type-authorized kinds scope domain && valid-type body
+    UPropExists _ domain body -> type-authorized kinds scope domain && valid-type body
+    UPropApp _ args -> type-authorized kinds scope args
     UPropNot body -> type-authorized kinds scope body
     UPropNonZero body -> type-authorized kinds scope body
     UPropNotNull body -> type-authorized kinds scope body

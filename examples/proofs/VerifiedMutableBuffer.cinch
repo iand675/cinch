@@ -1,0 +1,73 @@
+-- VerifiedMutableBuffer: carrying proofs through mutations, disjoint region framing,
+-- erased invariants, linear typestate, auto-#[simp] refinements, and gradual verification.
+module Examples.Proofs.VerifiedMutableBuffer where
+
+  data Fin (n :: Nat) where
+    Fin :: (i :: Nat) -> (i < n) -> Fin n
+
+  -- 1. Post-write Hoare fact: `refSet m v` establishes `copyOut m == v`
+  --    at the post-write epoch, so subsequent refinements and tactics see it.
+  reset-cursor :: forall r. (cursor :: Mut r Nat) -> Fin 16
+  reset-cursor cursor =
+    let u = refSet cursor 0
+    in Fin (copyOut cursor) (by omega)
+
+  -- 2. Read-modify-write: reading `old = copyOut cursor`, checking `old < 15`,
+  --    and writing `refSet cursor (old + 1)` invalidates stale `old == copyOut cursor`
+  --    while establishing fresh `copyOut cursor == old + 1` (and keeping `old < 15`).
+  advance-cursor :: forall r. (cursor :: Mut r Nat) -> Option (Fin 16)
+  advance-cursor cursor =
+    let old = copyOut cursor
+    in if old < 15 then
+      let u = refSet cursor (old + 1)
+      in Some (Fin (copyOut cursor) (by omega))
+    else None
+
+  -- 3. Disjoint region framing: mutating `other :: Mut r2 Nat` preserves
+  --    every live fact about `cursor :: Mut r1 Nat`.
+  write-other-preserves-cursor :: forall r1 r2. (cursor :: Mut r1 Nat) -> (other :: Mut r2 Nat) -> Option (Fin 16)
+  write-other-preserves-cursor cursor other =
+    if copyOut cursor < 16 then
+      let u = refSet other 42
+      in Some (Fin (copyOut cursor) (by omega))
+    else None
+
+  -- 4. Erased `Prop` invariant stored inside ordinary data (zero runtime cost).
+  data SliceWindow where
+    SliceWindow :: (lo :: Nat) -> (hi :: Nat) -> (lo <= hi) -> SliceWindow
+
+  mk-window :: (lo :: Nat) -> (hi :: Nat) -> (lo <= hi) -> SliceWindow
+  mk-window lo hi ok = SliceWindow lo hi ok
+
+  -- 5. Linear typestate: an open transaction must be committed exactly once.
+  data TxOpen where
+    TxOpen :: TxOpen
+
+  data TxCommitted where
+    TxCommitted :: TxCommitted
+
+  data Tx s where
+    MkTx :: Nat -> Tx s
+
+  commit-tx :: Tx TxOpen %1-> Tx TxCommitted
+  commit-tx tx = case tx of
+    MkTx id -> MkTx id
+
+  -- 6. Auto-#[simp] propagation into ordinary refinement types.
+  next-slot :: Nat -> Nat
+  next-slot n = n + 1
+
+  #[simp]
+  proof next-slot-pos :: (n :: Nat) -> next-slot n > 0
+  proof next-slot-pos n = by omega
+
+  type PosNat = refine (x :: Nat) with x > 0
+
+  allocate-slot :: (n :: Nat) -> PosNat
+  allocate-slot n = next-slot n
+
+  -- 7. Gradual verification ladder: start with `by fuzz` / `by bounded` while
+  --    prototyping (hard-fails immediately with a counterexample if false),
+  --    then promote to a universal proof (`by ring` / `by omega`).
+  proof buffer-growth-identity :: (a :: Int) -> (b :: Int) -> (a + b)^2 == a^2 + 2 * a * b + b^2
+  proof buffer-growth-identity a b = by ring

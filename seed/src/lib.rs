@@ -66,6 +66,7 @@ pub mod repl;
 pub mod repl_tui;
 pub mod repr;
 pub mod simp;
+pub mod tactics_math;
 pub mod simplify;
 pub mod specialize;
 pub mod spelling;

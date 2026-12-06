@@ -2001,6 +2001,12 @@ pub fn render_ast_type(t: &ast::Type) -> String {
             render_ast_type(dom),
             render_ast_type(cod)
         ),
+        Type::Exists(n, dom, cod, _) => format!(
+            "exists ({} :: {}). {}",
+            n.text,
+            render_ast_type(dom),
+            render_ast_type(cod)
+        ),
         Type::Unit(_) => "()".to_string(),
         Type::Tuple(items, _) => format!(
             "({})",
