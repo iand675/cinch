@@ -1,25 +1,34 @@
 -- | Cinch.Query.ItemTree: span-free `ItemTree` / `BodyMap` / `SourceMap` firewall.
 --
--- Splits a parsed `Module` into three separately hashed projections:
+-- Splits a parsed `Module` into three separately hashed projections using
+-- `Cinch.Ast.Codec`'s span-free canonical AST encoders:
 --   1. `ItemTree`: module header + per-item span-free signature/contract hashes
---      (`VisTransparent` items like `total`, `spec`, `type family`, `stage`,
---      `machine` include their span-free body in the contract hash so
---      dependent types and proofs are never weakened).
---   2. `BodyMap`: per-item span-free body hashes.
+--      (`VisTransparent` items like `spec`, `proof`, `corec`, `stage`, `refine`,
+--      `data`, `record`, `type family`, `machine`, `refines`, `contract`, `law`,
+--      `rewrite`, `prim` fold their full span-free body into `ItemTree` so
+--      dependent types, refinements, and proofs are NEVER weakened across cache).
+--   2. `BodyMap`: per-item span-free body hashes for `VisOpaque` `DFun` bodies.
 --   3. `SourceMap`: per-item byte `Span` locations (diagnostics / LSP only,
 --      never hashed into `ItemTree` or `BodyMap`).
 --
--- Consequently, whitespace/comment/line-shift edits leave BOTH `ItemTree` and
--- `BodyMap` 100% green, and body-only edits to an opaque function leave
--- `ItemTree` 100% green (blocking invalidation from reaching downstream modules).
+-- Consequently:
+--   * Whitespace / comment / line-shift edits leave BOTH `ItemTree` and
+--     `BodyMap` 100% identical (early cutoff at parse).
+--   * Body-only edits to an opaque `DFun` change `BodyMap` while leaving
+--     `ItemTree` 100% identical (blocking invalidation from reaching downstream
+--     modules!).
+--   * Signature edits (`DSig`) or edits to any `VisTransparent` item change
+--     `ItemTree`, invalidating downstream dependents cleanly.
 module Cinch.Query.ItemTree where
 
   import Algebra.Semigroup
   import Cinch.Ast
-  import Cinch.Document (Json, JObj, JObjEnd, JStr, JBool, canonical-bytes)
+  import Cinch.Ast.Codec (source-identity-type, source-clauses-document, source-identity-expr, source-law-document)
+  import Cinch.Document (Json, JObj, JObjEnd, JArr, JArrEnd, JStr, JBool, JNull)
   import Cinch.Interface (fnv-ordered-json)
   import Cinch.Query.Types (ItemVisibility, VisOpaque, VisTransparent)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+  import Data.Option (Option, Some, None)
   import Text.Lex (Span)
 
   export ItemHeader, BodyEntry, ItemTree, BodyMap, SourceMap, ModuleProjection
@@ -53,14 +62,118 @@ module Cinch.Query.ItemTree where
     proj-body-map :: BodyMap
     proj-source-map :: SourceMap
 
-  decl-kind-and-visibility :: Decl -> (String, String, ItemVisibility, Span)
-  decl-kind-and-visibility d = case d of
+  encode-named-types :: List (String, TypeExpr) -> Json
+  encode-named-types pairs = case pairs of
+    [] -> JArrEnd
+    (n, ty) : rest -> JArr (JObj "name" (JStr n) (JObj "type" (source-identity-type ty) JObjEnd)) (encode-named-types rest)
+
+  encode-type-family-eqs :: List TypeFamilyEq -> Json
+  encode-type-family-eqs eqs = case eqs of
+    [] -> JArrEnd
+    eq : rest -> JArr (JObj "lhs" (source-identity-type (eq.field2)) (JObj "rhs" (source-identity-type (eq.field3)) JObjEnd)) (encode-type-family-eqs rest)
+
+  encode-export-items :: List ExportItem -> Json
+  encode-export-items items = case items of
+    [] -> JArrEnd
+    item : rest ->
+      let tag = case item of
+            ExportName _ n -> JObj "name" (encode-string-list n) JObjEnd
+            ExportModule _ m -> JObj "module" (JStr m) JObjEnd
+            _ -> JStr "other" in
+      JArr tag (encode-export-items rest)
+
+  encode-import-members :: List (String, Option String) -> Json
+  encode-import-members ms = case ms of
+    [] -> JArrEnd
+    (n, alias) : rest ->
+      let a = case alias of Some s -> JStr s; None -> JNull in
+      JArr (JObj "name" (JStr n) (JObj "as" a JObjEnd)) (encode-import-members rest)
+
+  encode-string-list :: List String -> Json
+  encode-string-list xs = case xs of
+    [] -> JArrEnd
+    x : rest -> JArr (JStr x) (encode-string-list rest)
+
+  -- | Canonical span-free JSON of a declaration's full content (used for
+  -- `VisTransparent` items and `DSig` / `DFun` bodies).
+  decl-content-json :: Decl -> Json
+  decl-content-json d = case d of
+    DSig _ name ty ->
+      JObj "kind" (JStr "sig") (JObj "name" (JStr name) (JObj "type" (source-identity-type ty) JObjEnd))
+    DFun _ name clauses ->
+      JObj "kind" (JStr "fun") (JObj "name" (JStr name) (JObj "clauses" (source-clauses-document clauses) JObjEnd))
+    DData _ name _ ctors ->
+      JObj "kind" (JStr "data") (JObj "name" (JStr name) (JObj "ctors" (encode-named-types ctors) JObjEnd))
+    DRecord _ name _ fields ->
+      JObj "kind" (JStr "record") (JObj "name" (JStr name) (JObj "fields" (encode-named-types fields) JObjEnd))
+    DCodata _ name _ ctors ->
+      JObj "kind" (JStr "codata") (JObj "name" (JStr name) (JObj "ctors" (encode-named-types ctors) JObjEnd))
+    DEffect _ name _ ops ->
+      JObj "kind" (JStr "effect") (JObj "name" (JStr name) (JObj "ops" (encode-named-types ops) JObjEnd))
+    DRefine _ name _ _ pred ->
+      JObj "kind" (JStr "refine") (JObj "name" (JStr name) (JObj "pred" (source-identity-type pred) JObjEnd))
+    DProp _ name _ ty ->
+      JObj "kind" (JStr "prop") (JObj "name" (JStr name) (JObj "type" (source-identity-type ty) JObjEnd))
+    DOpaque _ name _ ty ->
+      JObj "kind" (JStr "opaque") (JObj "name" (JStr name) (JObj "type" (source-identity-type ty) JObjEnd))
+    DTypeFamily _ name _ _ _ eqs ->
+      JObj "kind" (JStr "type-family") (JObj "name" (JStr name) (JObj "eqs" (encode-type-family-eqs eqs) JObjEnd))
+    DTypeInstance _ name lhs rhs ->
+      JObj "kind" (JStr "type-instance") (JObj "name" (JStr name) (JObj "lhs" (source-identity-type lhs) (JObj "rhs" (source-identity-type rhs) JObjEnd)))
+    DDataFamily _ name _ ->
+      JObj "kind" (JStr "data-family") (JObj "name" (JStr name) JObjEnd)
+    DDataInstance _ name lhs ctors ->
+      JObj "kind" (JStr "data-instance") (JObj "name" (JStr name) (JObj "lhs" (source-identity-type lhs) (JObj "ctors" (encode-named-types ctors) JObjEnd)))
+    DClass _ name _ body ->
+      JObj "kind" (JStr "class") (JObj "name" (JStr name) (JObj "body" (decl-content-json body) JObjEnd))
+    DInstance _ impl name _ head body ->
+      JObj "kind" (JStr "instance") (JObj "implicit" (JBool impl) (JObj "name" (JStr name) (JObj "head" (source-identity-type head) (JObj "body" (decl-content-json body) JObjEnd))))
+    DProof _ inner ->
+      JObj "kind" (JStr "proof") (JObj "inner" (decl-content-json inner) JObjEnd)
+    DSpec _ inner ->
+      JObj "kind" (JStr "spec") (JObj "inner" (decl-content-json inner) JObjEnd)
+    DCorec _ inner ->
+      JObj "kind" (JStr "corec") (JObj "inner" (decl-content-json inner) JObjEnd)
+    DStage _ inner ->
+      JObj "kind" (JStr "stage") (JObj "inner" (decl-content-json inner) JObjEnd)
+    DLaw _ name syn ->
+      JObj "kind" (JStr "law") (JObj "name" (JStr name) (JObj "law" (source-law-document syn) JObjEnd))
+    DPrim _ name ty opt-spec _ ->
+      let s = case opt-spec of Some e -> source-identity-expr e; None -> JNull in
+      JObj "kind" (JStr "prim") (JObj "name" (JStr name) (JObj "type" (source-identity-type ty) (JObj "spec" s JObjEnd)))
+    DForeign _ abi sym ext eff ty ->
+      JObj "kind" (JStr "foreign") (JObj "abi" (JStr abi) (JObj "sym" (JStr sym) (JObj "ext" (JStr ext) (JObj "eff" (JStr eff) (JObj "type" (source-identity-type ty) JObjEnd)))))
+    DImport _ mod-name mods alias members hidden _ ->
+      let a = case alias of Some s -> JStr s; None -> JNull in
+      JObj "kind" (JStr "import") (JObj "module" (JStr mod-name) (JObj "mods" (encode-string-list mods) (JObj "as" a (JObj "members" (encode-import-members members) (JObj "hidden" (encode-string-list hidden) JObjEnd)))))
+    DExport _ _ items ->
+      JObj "kind" (JStr "export") (JObj "items" (encode-export-items items) JObjEnd)
+    DDecl _ a b ->
+      JObj "kind" (JStr "seq") (JObj "a" (decl-content-json a) (JObj "b" (decl-content-json b) JObjEnd))
+    DDeclsEnd _ ->
+      JObj "kind" (JStr "end") JObjEnd
+    _ ->
+      JObj "kind" (JStr "other") JObjEnd
+
+  decl-meta :: Decl -> (String, String, ItemVisibility, Span)
+  decl-meta d = case d of
     DSig sp name _ -> (name, "sig", VisOpaque, sp)
     DFun sp name _ -> (name, "fun", VisOpaque, sp)
     DData sp name _ _ -> (name, "data", VisTransparent, sp)
+    DRecord sp name _ _ -> (name, "record", VisTransparent, sp)
+    DCodata sp name _ _ -> (name, "codata", VisTransparent, sp)
+    DEffect sp name _ _ -> (name, "effect", VisTransparent, sp)
+    DRefine sp name _ _ _ -> (name, "refine", VisTransparent, sp)
+    DProp sp name _ _ -> (name, "prop", VisTransparent, sp)
+    DOpaque sp name _ _ -> (name, "opaque", VisTransparent, sp)
     DClass sp name _ _ -> (name, "class", VisTransparent, sp)
-    DInstance sp _ name _ _ _ -> (name, "instance", VisOpaque, sp)
-    DExternal sp name _ _ _ -> (name, "external", VisOpaque, sp)
+    DInstance sp _ name _ _ _ -> (name, "instance", VisTransparent, sp)
+    DProof sp inner -> let (n, _, _, _) = decl-meta inner in (n, "proof", VisTransparent, sp)
+    DSpec sp inner -> let (n, _, _, _) = decl-meta inner in (n, "spec", VisTransparent, sp)
+    DCorec sp inner -> let (n, _, _, _) = decl-meta inner in (n, "corec", VisTransparent, sp)
+    DStage sp inner -> let (n, _, _, _) = decl-meta inner in (n, "stage", VisTransparent, sp)
+    DLaw sp name _ -> (name, "law", VisTransparent, sp)
+    DPrim sp name _ _ _ -> (name, "prim", VisTransparent, sp)
     DTypeFamily sp name _ _ _ _ -> (name, "type-family", VisTransparent, sp)
     DDataFamily sp name _ -> (name, "data-family", VisTransparent, sp)
     DDataInstance sp name _ _ -> (name, "data-instance", VisTransparent, sp)
@@ -69,25 +182,16 @@ module Cinch.Query.ItemTree where
     DExport sp _ _ -> ("$export", "export", VisTransparent, sp)
     _ -> ("$other", "other", VisOpaque, Span 0 0 0 0)
 
-  visibility-tag :: ItemVisibility -> String
-  visibility-tag v = case v of
-    VisOpaque -> "opaque"
-    VisTransparent -> "transparent"
-
-  -- | Hash a declaration's span-free canonical representation.
-  -- For `VisOpaque` function bodies (`DFun`), `ItemTree` records only the
-  -- item's name and kind (its signature lives in `DSig`), while `BodyMap`
-  -- records the span-free body hash. For `VisTransparent` items, the full
-  -- span-free content hash is folded into `ItemTree`.
   project-decls :: String -> List Decl -> List ItemHeader -> HashMap String String -> HashMap String Span -> (List ItemHeader, HashMap String String, HashMap String Span)
   project-decls mod-name ds headers bodies spans = case ds of
     [] -> (headers, bodies, spans)
     d : rest ->
-      let (name, kind, vis, sp) = decl-kind-and-visibility d in
-      let h = fnv-ordered-json (JObj "kind" (JStr kind) (JObj "name" (JStr name) (JObj "vis" (JStr (visibility-tag vis)) JObjEnd))) in
+      let (name, kind, vis, sp) = decl-meta d in
+      let h = fnv-ordered-json (decl-content-json d) in
       let spans1 = hash-map-insert name sp spans in
       case d of
         DFun _ _ _ ->
+          -- Opaque function body: hashed ONLY into BodyMap, NEVER into ItemTree!
           let bodies1 = hash-map-insert name h bodies in
           project-decls mod-name rest headers bodies1 spans1
         _ ->

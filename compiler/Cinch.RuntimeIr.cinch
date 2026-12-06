@@ -7,7 +7,8 @@ module Cinch.RuntimeIr where
   import Cinch.Elaboration (elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-bindings, elaboration-type-families, elaboration-promoted-fns, CheckedBinding, checked-name, checked-scheme, checked-foreign-plan, checked-c-exports, checked-intrinsic-symbol)
   import Cinch.Object (RuntimeObject, llvm-object-symbol)
   import Cinch.Ad (lower-ad-program, lower-ad-program-with-source)
-  import Cinch.PartialEval (partial-eval-program-with-roots, partial-eval-program-with-roots-and-source)
+  import Cinch.PartialEval (partial-eval-program-with-scope, partial-eval-program-with-roots-and-source)
+  import Cinch.LoweringScope (lowering-scope-allows-cross-def)
   import Cinch.Core.Syntax (CApply, CLocal, CPVar, CUse, CoreConstructor, CoreData, CoreGiven, CorePattern, CoreTerm, UnpackedRecord, core-constructor-fields, core-data-constructors, core-data-layout, core-data-name, core-data-params, core-type)
   import Cinch.Core.Ops (CoreClause, CoreDefinition, opening-value-types)
   import Cinch.Foreign
@@ -28,7 +29,7 @@ module Cinch.RuntimeIr where
   import Data.Bytes (bytes-len, bytes-get)
   import Text.Lex (Span)
   import Data.Array
-  import Cinch.Parallel (CompileTuning, default-tuning)
+  import Cinch.Parallel (CompileTuning, default-tuning, tuning-lowering-scope)
   import Cinch.Borrow (any-borrowed)
   import Cinch.Ownership (program-uses-concurrency)
   import Cinch.Document
@@ -524,10 +525,13 @@ module Cinch.RuntimeIr where
     let (ad-definitions, ad-source) = lower-ad-program-with-source source-request datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
     let exports = checked-c-exports (elaboration-bindings typed) in
     let opaque-roots = map definition-name inst-defs <> map (\pair -> case pair of (n, _) -> n) exports in
-    let (definitions, final-source) = partial-eval-program-with-roots-and-source ad-source datas opaque-roots ad-definitions in
+    let scope = tuning-lowering-scope tuning in
+    let (definitions, final-source) = case ad-source of
+          None -> (partial-eval-program-with-scope scope datas opaque-roots ad-definitions, None)
+          Some _ -> partial-eval-program-with-roots-and-source ad-source datas opaque-roots ad-definitions in
     let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) final-source in
     let roots = foreign-export-roots exports in
-    let plan = inline-plan inlining definitions info in
+    let plan = inline-plan (inlining && lowering-scope-allows-cross-def scope) definitions info in
     let concurrent = program-uses-concurrency definitions in
     case runtime-entry (elaboration-core typed) None of
       Err errors -> Err errors
@@ -930,10 +934,11 @@ module Cinch.RuntimeIr where
         let binding-names = map checked-name (elaboration-bindings typed) in
         let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
         let opaque-roots = map definition-name inst-defs <> map test-core-name tests in
-        let definitions = partial-eval-program-with-roots datas opaque-roots ad-definitions in
+        let scope = tuning-lowering-scope tuning in
+        let definitions = partial-eval-program-with-scope scope datas opaque-roots ad-definitions in
         let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
         let roots = test-worker-roots tests in
-        let plan = inline-plan inlining definitions info in
+        let plan = inline-plan (inlining && lowering-scope-allows-cross-def scope) definitions info in
         let concurrent = program-uses-concurrency definitions in
         let has-vp = program-uses-view-proxies definitions in
         case settled-workers-with-plan-cached tuning plan definitions roots info empty-unit-ir-cache hash-map-empty of
@@ -1494,10 +1499,11 @@ module Cinch.RuntimeIr where
         let binding-names = map checked-name (elaboration-bindings typed) in
         let ad-definitions = lower-ad-program datas (elaboration-type-families typed) (elaboration-promoted-fns typed) binding-names raw-definitions in
         let opaque-roots = map definition-name inst-defs <> map bench-core-name benches in
-        let definitions = partial-eval-program-with-roots datas opaque-roots ad-definitions in
+        let scope = tuning-lowering-scope tuning in
+        let definitions = partial-eval-program-with-scope scope datas opaque-roots ad-definitions in
         let info = ProgramInfo (index-data datas) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked definitions) [] provider None (elaboration-effects typed) hash-map-empty reclaim caps (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
         let roots = bench-worker-roots benches definitions in
-        let plan = inline-plan inlining definitions info in
+        let plan = inline-plan (inlining && lowering-scope-allows-cross-def scope) definitions info in
         let concurrent = program-uses-concurrency definitions in
         let has-vp = program-uses-view-proxies definitions in
         case settled-workers-with-plan-cached tuning plan definitions roots info empty-unit-ir-cache hash-map-empty of

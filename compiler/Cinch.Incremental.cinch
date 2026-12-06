@@ -37,7 +37,8 @@ module Cinch.Incremental where
   import Cinch.Contracts (expr-references)
   import Cinch.Document
   import Cinch.Interface (fnv-ordered-json)
-  import Cinch.Parallel (CompileTuning, strategy-name)
+  import Cinch.LoweringScope (lowering-scope-name)
+  import Cinch.Parallel (CompileTuning, strategy-name, tuning-lowering-scope)
   import Cinch.RuntimeIr.Cache (UnitIrCache, empty-unit-ir-cache)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-to-list)
   import Data.List (reverse)
@@ -390,7 +391,8 @@ module Cinch.Incremental where
   render-ready-event tuning = json-line (
     JObj "event" (JStr "ready")
       (JObj "strategy" (JStr (strategy-name (tuning.strategy)))
-        (JObj "workers" (JNum (nat-to-int (tuning.workers))) JObjEnd)))
+        (JObj "lowering_scope" (JStr (lowering-scope-name (tuning-lowering-scope tuning)))
+          (JObj "workers" (JNum (nat-to-int (tuning.workers))) JObjEnd))))
 
   render-plan-event :: Nat -> String -> Nat -> Nat -> String
   render-plan-event rev kind dirty reused = json-line (
@@ -425,4 +427,5 @@ module Cinch.Incremental where
         (JObj "cached_bodies" (JNum (nat-to-int (session-cached-body-count session)))
           (JObj "cached_units" (JNum (nat-to-int (session.unit-cache.cache-size)))
             (JObj "strategy" (JStr (strategy-name (tuning.strategy)))
-              (JObj "workers" (JNum (nat-to-int (tuning.workers))) JObjEnd))))))
+              (JObj "lowering_scope" (JStr (lowering-scope-name (tuning-lowering-scope tuning)))
+                (JObj "workers" (JNum (nat-to-int (tuning.workers))) JObjEnd)))))))

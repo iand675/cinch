@@ -26,7 +26,8 @@ module Cinch.RuntimeIr.PostPass where
   import Data.Bytes (bytes-len, bytes-get)
   import Text.Lex (Span)
   import Data.Array
-  import Cinch.Parallel (CompileTuning, default-tuning, tuning-chunk-size, chunk-list, flatten-lists)
+  import Cinch.LoweringScope (lowering-scope-allows-cross-def)
+  import Cinch.Parallel (CompileTuning, default-tuning, tuning-chunk-size, tuning-lowering-scope, chunk-list, flatten-lists)
   import Cinch.Borrow (ImportedBorrows, empty-imported-borrows, compute-borrow-modes, same-borrow-modes)
   import Cinch.Ownership (compute-frame-borrows, compute-consumed-params, same-bool-maps, compute-arena-phases, same-arena-phases, program-uses-concurrency, compute-returns-unique)
   import Cinch.Document
@@ -1303,17 +1304,19 @@ module Cinch.RuntimeIr.PostPass where
 
   settled-workers-with-plan-cached :: CompileTuning -> InlinePlan -> List CoreDefinition -> List (String, List Nat) -> ProgramInfo -> UnitIrCache -> HashMap String Nat -> (Writer, UnitIrCache, Nat, Nat)
   settled-workers-with-plan-cached tuning plan definitions roots info cache dirty-names =
+    let scope = tuning-lowering-scope tuning in
+    let allow-cross-def = lowering-scope-allows-cross-def scope in
     let planned-tails = plan-tail-groups definitions info in
     let new-tails = planned-tails.tail-groups in
     let imported-borrows = program-imported-borrows planned-tails in
-    let new-borrows = compute-borrow-modes definitions new-tails imported-borrows in
+    let new-borrows = if allow-cross-def then compute-borrow-modes definitions new-tails imported-borrows else hash-map-empty in
     let w0 = empty-writer-with-plan planned-tails NoInline in
-    let frame-unsafe = collect-frame-unsafe-defs definitions w0 hash-map-empty in
-    let new-frame-borrows = compute-frame-borrows definitions new-borrows frame-unsafe in
-    let new-consumed = compute-consumed-params definitions new-frame-borrows empty-imported-borrows in
+    let frame-unsafe = if allow-cross-def then collect-frame-unsafe-defs definitions w0 hash-map-empty else hash-map-empty in
+    let new-frame-borrows = if allow-cross-def then compute-frame-borrows definitions new-borrows frame-unsafe else hash-map-empty in
+    let new-consumed = if allow-cross-def then compute-consumed-params definitions new-frame-borrows empty-imported-borrows else hash-map-empty in
     let new-arenas = compute-arena-phases definitions new-tails in
     let new-concurrent = program-uses-concurrency definitions in
-    let base-ret-uniq = compute-returns-unique definitions in
+    let base-ret-uniq = if allow-cross-def then compute-returns-unique definitions else hash-map-empty in
     let new-ret-uniq = if program-uses-view-proxies definitions then hash-map-insert "#has-view-proxies" True base-ret-uniq else base-ret-uniq in
     let new-ownership = OwnershipPlan new-borrows new-frame-borrows new-consumed new-arenas new-concurrent new-ret-uniq in
     let planned = with-ownership-plan new-ownership planned-tails in

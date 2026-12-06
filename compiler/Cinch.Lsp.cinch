@@ -24,12 +24,15 @@ module Cinch.Lsp where
   import Cinch.Contracts (interface-headers, interface-fixity-headers)
   import Cinch.Document (Json, JObj, JObjEnd, JArr, JArrEnd, JStr, JNum, JFloat, JBool, JNull, parse-json, canonical-bytes)
   import Cinch.ExportType (diagnostic-member-name)
+  import Cinch.Elaboration (Elaboration, CheckedBinding, checked-name, checked-scheme, checked-role)
   import Cinch.Infer.Proof (elaboration-all-bindings, elaboration-proof-goals)
-  import Cinch.Infer (Elaboration, CheckedBinding, checked-name, checked-scheme, checked-role, elaborate-for-lsp)
+  import Cinch.Infer (elaborate-for-lsp)
   import Cinch.Inputs (read-interfaces)
+  import Cinch.Interface (fnv-ordered-json)
   import Cinch.Load (LoadedInterface, ImportedValue)
   import Cinch.Parallel (parse-nat-word)
-  import Cinch.Parse (parse-program-with-index)
+  import Cinch.Parse (parse-program, parse-program-with-index)
+  import Cinch.Query.ItemTree (ModuleProjection, BodyMap, project-module, item-tree-hash)
   import Cinch.ProofGoals (ProofGoalSnapshot, LocatedGoal, GoalStatus, GoalProved, GoalTodo, GoalFailed, GoalHole,
                            HypothesisStatus, HypActive, HypInvalidated, HypothesisKind, GoalHypothesis,
                            GoalSiteKind, SiteTactic, SiteProofTodo, SiteProofHole, SiteValueHole, SiteProofFailure,
@@ -43,7 +46,7 @@ module Cinch.Lsp where
   import Data.Bool
   import Data.Bytes (bytes-compare, bytes-copy-range, bytes-get, bytes-len, bytes-new)
   import Data.Char (char-code, char-from-code, is-ascii-alpha, is-ascii-digit)
-  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-fold)
   import Data.List (map, reverse, sort-by)
   import Data.Nat (nat-from-int, nat-to-int, saturating-sub)
   import Data.Option (Option, Some, None)
@@ -1299,6 +1302,31 @@ module Cinch.Lsp where
       Ok loaded -> loaded
       Err _ -> try-load-first-interfaces rest
 
+  lookup-doc-text :: String -> List (String, String) -> Option String
+  lookup-doc-text key docs = case docs of
+    [] -> None
+    (k, t) : rest -> if k == key then Some t else lookup-doc-text key rest
+
+  lsp-body-map-hash :: BodyMap -> String
+  lsp-body-map-hash bm =
+    hash-map-fold (\acc k v -> fnv-ordered-json (JObj "prev" (JStr acc) (JObj "k" (JStr k) (JObj "v" (JStr v) JObjEnd)))) (bm.body-map-module) (bm.body-map-entries)
+
+  lsp-semantic-fingerprint :: String -> String -> Option (String, String)
+  lsp-semantic-fingerprint key text = case parse-program key (string-to-bytes text) of
+    Parsed prog [] -> case prog.modules of
+      m : [] ->
+        let proj = project-module m in
+        Some (item-tree-hash (proj.proj-item-tree), lsp-body-map-hash (proj.proj-body-map))
+      _ -> None
+    _ -> None
+
+  lsp-semantic-unchanged :: String -> String -> String -> Bool
+  lsp-semantic-unchanged key old-text new-text =
+    if old-text == new-text then True
+    else case (lsp-semantic-fingerprint key old-text, lsp-semantic-fingerprint key new-text) of
+      (Some (t1, b1), Some (t2, b2)) -> t1 == t2 && b1 == b2
+      _ -> False
+
   handle-message :: forall r. using (io :: Io r) => LspState -> Bytes ->{IO r} (LspState, List Json, Bool)
   handle-message st body = case parse-json "<lsp>" body of
     Failed _ -> (st, [error-response None (-32700) "parse error"], False)
@@ -1343,9 +1371,15 @@ module Cinch.Lsp where
               Some arr -> case json-last-change-text arr of Some t -> t; None -> ""
               None -> "" in
         let key = key-of-uri st uri in
+        let prev-text = lookup-doc-text key (st.lsp-docs) in
         let st1 = LspState (st.lsp-root-uri) (st.lsp-root-path) (st.lsp-interfaces) (st.lsp-explicit-ifaces) (upsert-doc key text (st.lsp-docs)) (st.lsp-diags) (st.lsp-goals) (st.lsp-defs) (st.lsp-schemes) (st.lsp-shutdown) in
-        let st2 = reanalyze st1 in
-        (st2, publish-all-notes st2, False)
+        let same-semantic = case prev-text of
+              Some old-t -> lsp-semantic-unchanged key old-t text
+              None -> False in
+        if same-semantic then (st1, [], False)
+        else
+          let st2 = reanalyze st1 in
+          (st2, publish-all-notes st2, False)
       else if method == "textDocument/didClose" then
         let uri = extract-doc-uri params in
         let key = key-of-uri st uri in
