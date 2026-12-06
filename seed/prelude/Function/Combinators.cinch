@@ -11,11 +11,12 @@ module Function.Combinators where
   import Relation.Eq
   import Algebra.Arithmetic
 
-  export identity, const, compose, flip, on, apply-to, apply-n-times, both, (|>)
+  export identity, const, compose, flip, on, apply-to, apply-n-times, both, (|>), ($)
   export fst, snd, swap, curry, uncurry
 
 
   infixl 1 |>
+  infixr 0 $
 
   identity :: forall a. a -> a
   identity x = x
@@ -50,6 +51,10 @@ module Function.Combinators where
   -- | Forward pipeline operator: `x |> f` applies `f` to `x`.
   (|>) :: forall a b. a -> (a -> b) -> b
   (|>) x f = f x
+
+  -- | Right-associative low-precedence application operator: `($) f x` is `f x`.
+  ($) :: forall a b ef. (a ->{ef} b) -> a ->{ef} b
+  ($) f x = f x
 
   -- `apply-n-times n f x` applies `f` to `x` `n` times: `f (f x)` at
   -- `n` = 2 and `x` at `n` = 0. The count is a `Nat`, so the base case
