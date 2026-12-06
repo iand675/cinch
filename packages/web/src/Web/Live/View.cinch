@@ -1,0 +1,301 @@
+-- Web.Live.View: stateful LiveView session mount, WebSocket join/event frame
+-- dispatch, HMAC-signed session/CSRF verification, and incremental dirty-mask
+-- diff emission matching `packages/web/client/cinch-live.js`.
+module Web.Live.View where
+
+  import Algebra.Semigroup
+  import Data.Bool
+  import Data.Bytes
+  import Data.Json
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.String
+  import Relation.Eq
+  import Text.Html (html-escape)
+  import Web.Channel.Kernel (chan-evt-heartbeat, chan-evt-join, chan-evt-leave, chan-evt-push, chan-kernel-step, chan-next-state, chan-ok, chan-state-joined, chan-state-open)
+  import Web.Channel.Runtime (PhoenixFrame, phoenix-push-frame, phoenix-reply-error, phoenix-reply-ok)
+  import Web.Live.Template (LiveNode, LiveTree, compute-live-diff, live-diff-dirty-mask, live-diff-to-json, live-tree-to-json, render-live-initial-tree, render-live-tree-html)
+  import Web.Types (CsrfToken, MkCsrfToken, MkSessionId, MkSignedToken, RequestCtx, ResponseSpec, SessionId, SignedToken, csrf-token-raw, generate-csrf-token, req-path, req-session, response-html, safe-html-raw, session-id-raw, sign-token, signed-token-raw, unsafe-raw-html, verify-csrf-token, verify-token)
+
+  export LiveEvent, le-type, le-event, le-value
+  export LiveViewSpec, lv-mount, lv-handle-event, lv-handle-info, lv-render
+  export LiveSession, lvs-id, lvs-topic, lvs-session, lvs-csrf, lvs-token, lvs-joined, lvs-state, lvs-tree
+  export live-mount-http, live-join-frame, live-handle-frame, live-session-state, live-session-step-event
+
+
+  -- ---------------------------------------------------------------------------
+  -- LiveView types & record accessors
+  -- ---------------------------------------------------------------------------
+
+  record LiveEvent where
+    le-type :: String
+    le-event :: String
+    le-value :: Json
+
+  le-type :: LiveEvent -> String
+  le-type ev = ev.le-type
+
+  le-event :: LiveEvent -> String
+  le-event ev = ev.le-event
+
+  le-value :: LiveEvent -> Json
+  le-value ev = ev.le-value
+
+  record LiveViewSpec s where
+    lv-mount :: RequestCtx -> s
+    lv-handle-event :: LiveEvent -> s -> s
+    lv-handle-info :: Json -> s -> s
+    lv-render :: s -> LiveNode
+
+  lv-mount :: forall s. LiveViewSpec s -> RequestCtx -> s
+  lv-mount lv-spec = lv-spec.lv-mount
+
+  lv-handle-event :: forall s. LiveViewSpec s -> LiveEvent -> s -> s
+  lv-handle-event lv-spec = lv-spec.lv-handle-event
+
+  lv-handle-info :: forall s. LiveViewSpec s -> Json -> s -> s
+  lv-handle-info lv-spec = lv-spec.lv-handle-info
+
+  lv-render :: forall s. LiveViewSpec s -> s -> LiveNode
+  lv-render lv-spec = lv-spec.lv-render
+
+  record LiveSession s where
+    lvs-id :: String
+    lvs-topic :: String
+    lvs-session :: SessionId
+    lvs-csrf :: CsrfToken
+    lvs-token :: SignedToken
+    lvs-joined :: Bool
+    lvs-state :: s
+    lvs-tree :: LiveTree
+
+  lvs-id :: forall s. LiveSession s -> String
+  lvs-id sess = sess.lvs-id
+
+  lvs-topic :: forall s. LiveSession s -> String
+  lvs-topic sess = sess.lvs-topic
+
+  lvs-session :: forall s. LiveSession s -> SessionId
+  lvs-session sess = sess.lvs-session
+
+  lvs-csrf :: forall s. LiveSession s -> CsrfToken
+  lvs-csrf sess = sess.lvs-csrf
+
+  lvs-token :: forall s. LiveSession s -> SignedToken
+  lvs-token sess = sess.lvs-token
+
+  lvs-joined :: forall s. LiveSession s -> Bool
+  lvs-joined sess = sess.lvs-joined
+
+  lvs-state :: forall s. LiveSession s -> s
+  lvs-state sess = sess.lvs-state
+
+  lvs-tree :: forall s. LiveSession s -> LiveTree
+  lvs-tree sess = sess.lvs-tree
+
+  live-session-state :: forall s. LiveSession s -> s
+  live-session-state sess = sess.lvs-state
+
+
+  -- ---------------------------------------------------------------------------
+  -- Internal JSON & token helpers
+  -- ---------------------------------------------------------------------------
+
+  json-obj-get :: String -> Json -> Option Json
+  json-obj-get key j = case j of
+    JObj k v rest ->
+      if k == key then Some v
+      else json-obj-get key rest
+    _ -> None
+
+  json-obj-str :: String -> Json -> Option String
+  json-obj-str key j = case json-obj-get key j of
+    Some (JStr s) -> Some s
+    _ -> None
+
+  session-payload-string :: SessionId -> String -> String -> String
+  session-payload-string sid topic view-id =
+    session-id-raw sid <> "|" <> topic <> "|" <> view-id
+
+  verify-join-session :: forall s. Bytes -> LiveSession s -> Json -> Bool
+  verify-join-session secret sess payload =
+    let tok-opt = (
+          case json-obj-get "session" payload of
+            Some v -> Some v
+            None -> json-obj-get "token" payload
+        ) in
+    case tok-opt of
+      None -> True
+      Some (JStr raw) -> (
+        case verify-token secret (MkSignedToken raw) of
+          None -> False
+          Some bs ->
+            let expected = session-payload-string sess.lvs-session sess.lvs-topic sess.lvs-id in
+            case string-from-bytes bs of
+              Some got -> got == expected
+              None -> False
+      )
+      Some _ -> False
+
+  verify-join-csrf :: forall s. Bytes -> LiveSession s -> Json -> Bool
+  verify-join-csrf secret sess payload =
+    let direct-opt = json-obj-get "_csrf_token" payload in
+    let tok-opt = (
+          case direct-opt of
+            Some v -> Some v
+            None -> (
+              case json-obj-get "params" payload of
+                Some params -> json-obj-get "_csrf_token" params
+                None -> None
+            )
+        ) in
+    case tok-opt of
+      None -> True
+      Some (JStr raw) -> verify-csrf-token secret sess.lvs-session (MkCsrfToken raw)
+      Some _ -> False
+
+  session-with-joined :: forall s. LiveSession s -> Bool -> LiveSession s
+  session-with-joined sess joined =
+    LiveSession
+      { lvs-id = sess.lvs-id
+      , lvs-topic = sess.lvs-topic
+      , lvs-session = sess.lvs-session
+      , lvs-csrf = sess.lvs-csrf
+      , lvs-token = sess.lvs-token
+      , lvs-joined = joined
+      , lvs-state = sess.lvs-state
+      , lvs-tree = sess.lvs-tree
+      }
+
+  session-with-render :: forall s. LiveSession s -> s -> LiveTree -> LiveSession s
+  session-with-render sess next-state next-tree =
+    LiveSession
+      { lvs-id = sess.lvs-id
+      , lvs-topic = sess.lvs-topic
+      , lvs-session = sess.lvs-session
+      , lvs-csrf = sess.lvs-csrf
+      , lvs-token = sess.lvs-token
+      , lvs-joined = sess.lvs-joined
+      , lvs-state = next-state
+      , lvs-tree = next-tree
+      }
+
+
+  -- ---------------------------------------------------------------------------
+  -- HTTP mount & WebSocket channel lifecycle
+  -- ---------------------------------------------------------------------------
+
+  live-mount-http :: forall s. Bytes -> String -> LiveViewSpec s -> RequestCtx -> (LiveSession s, ResponseSpec)
+  live-mount-http secret view-id lv-spec ctx =
+    let st = lv-spec.lv-mount ctx in
+    let node = lv-spec.lv-render st in
+    let tree = render-live-initial-tree node in
+    let sid = (
+          case req-session ctx of
+            Some s -> s
+            None -> MkSessionId ("lv:" <> view-id <> ":" <> req-path ctx)
+        ) in
+    let topic = "lv:" <> view-id in
+    let payload-str = session-payload-string sid topic view-id in
+    let tok = sign-token secret (string-to-bytes payload-str) in
+    let static-tok = sign-token secret (string-to-bytes (topic <> "|" <> view-id)) in
+    let csrf = generate-csrf-token secret sid (string-to-bytes (view-id <> "|" <> topic)) in
+    let sess = LiveSession
+          { lvs-id = view-id
+          , lvs-topic = topic
+          , lvs-session = sid
+          , lvs-csrf = csrf
+          , lvs-token = tok
+          , lvs-joined = False
+          , lvs-state = st
+          , lvs-tree = tree
+          } in
+    let inner-html = safe-html-raw (render-live-tree-html tree) in
+    let wrapped =
+          "<div id=\"" <> html-escape view-id
+            <> "\" data-phx-main data-cinch-topic=\"" <> html-escape topic
+            <> "\" data-phx-session=\"" <> html-escape (signed-token-raw tok)
+            <> "\" data-phx-static=\"" <> html-escape (signed-token-raw static-tok)
+            <> "\" data-cinch-csrf=\"" <> html-escape (csrf-token-raw csrf)
+            <> "\">" <> inner-html <> "</div>" in
+    (sess, response-html 200 (unsafe-raw-html wrapped))
+
+  live-join-frame :: forall s. Bytes -> LiveSession s -> PhoenixFrame -> (LiveSession s, PhoenixFrame)
+  live-join-frame secret sess pf =
+    if pf.pf-topic /= sess.lvs-topic then
+      (sess, phoenix-reply-error pf.pf-join-ref pf.pf-ref pf.pf-topic (JObj "reason" (JStr "topic_mismatch") JObjEnd))
+    else if pf.pf-event /= "phx_join" then
+      (sess, phoenix-reply-error pf.pf-join-ref pf.pf-ref pf.pf-topic (JObj "reason" (JStr "expected_join") JObjEnd))
+    else
+      let sess-ok = verify-join-session secret sess pf.pf-payload in
+      let csrf-ok = verify-join-csrf secret sess pf.pf-payload in
+      let tokens-ok = sess-ok && csrf-ok in
+      let auth-flag = if tokens-ok then 1 else 0 in
+      let cur-state = if sess.lvs-joined then chan-state-joined else chan-state-open in
+      let packed = chan-kernel-step cur-state auth-flag chan-evt-join in
+      if tokens-ok && eq-u8 (chan-ok packed) 1 then
+        let joined-now = eq-u8 (chan-next-state packed) chan-state-joined in
+        let sess2 = session-with-joined sess joined-now in
+        let reply-body = JObj "rendered" (live-tree-to-json sess.lvs-tree) JObjEnd in
+        (sess2, phoenix-reply-ok pf.pf-join-ref pf.pf-ref pf.pf-topic reply-body)
+      else
+        let reason = if tokens-ok then "invalid_join_state" else "unauthorized" in
+        (sess, phoenix-reply-error pf.pf-join-ref pf.pf-ref pf.pf-topic (JObj "reason" (JStr reason) JObjEnd))
+
+  live-session-step-event :: forall s. LiveViewSpec s -> LiveSession s -> LiveEvent -> (LiveSession s, U64, Json)
+  live-session-step-event lv-spec sess ev =
+    let next-state = lv-spec.lv-handle-event ev sess.lvs-state in
+    let next-tree = render-live-initial-tree (lv-spec.lv-render next-state) in
+    let diff = compute-live-diff sess.lvs-tree next-tree in
+    let mask = live-diff-dirty-mask diff in
+    let diff-json = live-diff-to-json diff in
+    let sess2 = session-with-render sess next-state next-tree in
+    (sess2, mask, diff-json)
+
+  live-handle-frame :: forall s. LiveViewSpec s -> LiveSession s -> PhoenixFrame -> (LiveSession s, List PhoenixFrame)
+  live-handle-frame lv-spec sess pf =
+    if pf.pf-event == "phx_leave" then
+      let cur-state = if sess.lvs-joined then chan-state-joined else chan-state-open in
+      let _ = chan-kernel-step cur-state 1 chan-evt-leave in
+      let sess2 = session-with-joined sess False in
+      (sess2, [phoenix-reply-ok pf.pf-join-ref pf.pf-ref pf.pf-topic JObjEnd])
+    else if pf.pf-event == "heartbeat" then
+      let cur-state = if sess.lvs-joined then chan-state-joined else chan-state-open in
+      let _ = chan-kernel-step cur-state 1 chan-evt-heartbeat in
+      (sess, [phoenix-reply-ok pf.pf-join-ref pf.pf-ref pf.pf-topic JObjEnd])
+    else if pf.pf-event == "event" then
+      if not sess.lvs-joined then
+        (sess, [phoenix-reply-error pf.pf-join-ref pf.pf-ref pf.pf-topic (JObj "reason" (JStr "not_joined") JObjEnd)])
+      else
+        let _ = chan-kernel-step chan-state-joined 1 chan-evt-push in
+        case json-obj-str "event" pf.pf-payload of
+          None ->
+            (sess, [phoenix-reply-error pf.pf-join-ref pf.pf-ref pf.pf-topic (JObj "reason" (JStr "missing_event") JObjEnd)])
+          Some ev-name ->
+            let ev-type = (
+                  case json-obj-str "type" pf.pf-payload of
+                    Some t -> t
+                    None -> ""
+                ) in
+            let ev-val = (
+                  case json-obj-get "value" pf.pf-payload of
+                    Some v -> v
+                    None -> JNull
+                ) in
+            let ev = LiveEvent { le-type = ev-type, le-event = ev-name, le-value = ev-val } in
+            case live-session-step-event lv-spec sess ev of
+              (sess2, _mask, diff-json) ->
+                (sess2, [phoenix-reply-ok pf.pf-join-ref pf.pf-ref pf.pf-topic (JObj "diff" diff-json JObjEnd)])
+    else if pf.pf-event == "info" then
+      if not sess.lvs-joined then
+        (sess, [phoenix-reply-error pf.pf-join-ref pf.pf-ref pf.pf-topic (JObj "reason" (JStr "not_joined") JObjEnd)])
+      else
+        let next-state = lv-spec.lv-handle-info pf.pf-payload sess.lvs-state in
+        let next-tree = render-live-initial-tree (lv-spec.lv-render next-state) in
+        let diff = compute-live-diff sess.lvs-tree next-tree in
+        let diff-json = live-diff-to-json diff in
+        let sess2 = session-with-render sess next-state next-tree in
+        (sess2, [phoenix-push-frame None sess.lvs-topic "diff" diff-json])
+    else
+      (sess, [phoenix-reply-error pf.pf-join-ref pf.pf-ref pf.pf-topic (JObj "reason" (JStr "unknown_event") JObjEnd)])

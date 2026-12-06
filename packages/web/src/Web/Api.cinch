@@ -1,0 +1,862 @@
+-- Web.Api: Servant-inspired API-as-data definitions and 4 interpretation targets:
+--   1. Compiled server router (Net.Http.Router)
+--   2. Typed Href link builder (Web.Types.Href + Text.Url.Codec)
+--   3. OpenAPI 3.1 JSON document generator (Data.Json.Json)
+--   4. Typed client RequestCtx builder (Web.Types.RequestCtx)
+module Web.Api where
+
+  import Algebra.Semigroup
+  import Data.Bool
+  import Data.Bytes
+  import Data.Core
+  import Data.Json
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Net.Http.Router
+  import Net.Http.Types (HttpMethod, MethodGet, MethodHead, MethodPost, MethodPut, MethodDelete, MethodConnect, MethodOptions, MethodTrace, MethodPatch, MethodCustom, http-method-name, http-method-eq)
+  import Relation.Eq
+  import Text.Json (ordered-json-bytes)
+  import Text.Scan (string-contains, string-downcase-ascii, string-drop, string-ends-with, string-index-of, string-split-on, string-starts-with, string-strip, string-take)
+  import Text.Show (nat-to-string)
+  import Text.Url.Codec (url-path-escape, url-query-escape)
+  import Web.Codec
+  import Web.Types (HeaderPair, MkHeaderPair, Href, MediaType, RequestCtx, header-name, header-value, href-raw, href-to-string, lookup-header, media-json, media-type-string, mk-request-ctx, req-method, req-path)
+
+  export EndpointId
+  export PathSeg, SegLit, SegCapture, SegWildcard
+  export ParamSpec, mk-param-spec
+  export BodySpec, mk-body-spec
+  export ResponseDesc, mk-response-desc
+  export ApiEndpoint
+  export ApiSpec
+  export ApiPathCodec, api-path-codec
+  export ApiQueryCodec, api-query-codec
+  export ApiHeaderCodec, api-header-codec
+  export ApiBodyCodec, api-body-codec, api-body-spec-from-codec
+  export api-endpoint, api-get, api-post, api-put, api-delete, api-patch
+  export api-empty, api-single, api-from-endpoints, api-endpoints, api-prefix, api-combine
+  export api-with-query, api-with-query-of, api-with-header, api-with-header-of
+  export api-with-body, api-with-body-of, api-with-summary, api-with-response, api-with-response-of
+  export CompiledApiRouter
+  export ApiMatchResult, ApiMatched, ApiMethodNotAllowed, ApiNotFound
+  export api-compile-router, api-match-request, api-destroy-router
+  export api-href, api-href-by-id
+  export api-openapi-json
+  export ClientRequest
+  export api-build-client-request, client-request-to-ctx, api-client-request, api-client-json-request, api-client-body-request
+
+
+  -- ---------------------------------------------------------------------------
+  -- Core API-as-data AST types
+  -- ---------------------------------------------------------------------------
+
+  type family EndpointId = U32
+
+  data PathSeg where
+    SegLit :: String -> PathSeg
+    SegCapture :: String -> String -> PathSeg
+    SegWildcard :: String -> PathSeg
+
+  record ParamSpec where
+    param-name :: String
+    param-required :: Bool
+    param-schema :: Json
+    param-description :: String
+
+  record BodySpec where
+    body-spec-media-type :: MediaType
+    body-spec-required :: Bool
+    body-spec-schema :: Json
+    body-spec-description :: String
+
+  record ResponseDesc where
+    resp-desc-status :: Nat
+    resp-desc-description :: String
+    resp-desc-media-type :: Option MediaType
+    resp-desc-schema :: Option Json
+
+  record ApiEndpoint where
+    ep-id :: U32
+    ep-method :: HttpMethod
+    ep-segments :: List PathSeg
+    ep-query :: List ParamSpec
+    ep-headers :: List ParamSpec
+    ep-body :: Option BodySpec
+    ep-responses :: List ResponseDesc
+    ep-summary :: String
+    ep-operation-id :: String
+
+  record ApiSpec where
+    api-spec-endpoints :: List ApiEndpoint
+
+  mk-param-spec :: String -> Bool -> Json -> String -> ParamSpec
+  mk-param-spec pname reqd sch desc = ParamSpec {
+    param-name = pname,
+    param-required = reqd,
+    param-schema = sch,
+    param-description = desc
+  }
+
+  mk-body-spec :: MediaType -> Bool -> Json -> String -> BodySpec
+  mk-body-spec mt reqd sch desc = BodySpec {
+    body-spec-media-type = mt,
+    body-spec-required = reqd,
+    body-spec-schema = sch,
+    body-spec-description = desc
+  }
+
+  mk-response-desc :: Nat -> String -> Option MediaType -> Option Json -> ResponseDesc
+  mk-response-desc status desc mt-opt sch-opt = ResponseDesc {
+    resp-desc-status = status,
+    resp-desc-description = desc,
+    resp-desc-media-type = mt-opt,
+    resp-desc-schema = sch-opt
+  }
+
+
+  -- ---------------------------------------------------------------------------
+  -- Typed codec wrappers bridging Web.Codec signatures
+  -- ---------------------------------------------------------------------------
+
+  record ApiPathCodec a where
+    apc-decode :: String -> Result CodecError a
+    apc-encode :: a -> String
+    apc-schema :: Json
+
+  record ApiQueryCodec a where
+    aqc-decode :: String -> Result CodecError a
+    aqc-encode :: a -> String
+    aqc-schema :: Json
+
+  record ApiHeaderCodec a where
+    ahc-decode :: String -> Result CodecError a
+    ahc-encode :: a -> String
+    ahc-schema :: Json
+
+  record ApiBodyCodec a where
+    abc-media-type :: MediaType
+    abc-decode :: MediaType -> Bytes -> Result CodecError a
+    abc-encode :: a -> Bytes
+    abc-schema :: Json
+
+  api-path-codec :: forall a. using (pp :: PathPiece a, sch :: JsonSchema a) => Option a -> ApiPathCodec a
+  api-path-codec proxy = ApiPathCodec {
+    apc-decode = (\s -> decode-path-piece s),
+    apc-encode = (\v -> encode-path-piece v),
+    apc-schema = json-schema-of proxy
+  }
+
+  api-query-codec :: forall a. using (qc :: QueryCodec a, sch :: JsonSchema a) => Option a -> ApiQueryCodec a
+  api-query-codec proxy = ApiQueryCodec {
+    aqc-decode = (\s -> decode-query-param s),
+    aqc-encode = (\v -> encode-query-param v),
+    aqc-schema = json-schema-of proxy
+  }
+
+  api-header-codec :: forall a. using (hc :: HeaderCodec a, sch :: JsonSchema a) => Option a -> ApiHeaderCodec a
+  api-header-codec proxy = ApiHeaderCodec {
+    ahc-decode = (\s -> decode-header s),
+    ahc-encode = (\v -> encode-header v),
+    ahc-schema = json-schema-of proxy
+  }
+
+  api-body-codec :: forall a. using (dec :: BodyDecoder a, enc :: BodyEncoder a, sch :: JsonSchema a) => Option a -> ApiBodyCodec a
+  api-body-codec proxy = ApiBodyCodec {
+    abc-media-type = body-media-type proxy,
+    abc-decode = (\mt bs -> decode-body mt bs),
+    abc-encode = (\v -> encode-body-bytes v),
+    abc-schema = json-schema-of proxy
+  }
+
+  api-body-spec-from-codec :: forall a. ApiBodyCodec a -> Bool -> String -> BodySpec
+  api-body-spec-from-codec codec reqd desc = BodySpec {
+    body-spec-media-type = codec.abc-media-type,
+    body-spec-required = reqd,
+    body-spec-schema = codec.abc-schema,
+    body-spec-description = desc
+  }
+
+
+  -- ---------------------------------------------------------------------------
+  -- Internal list and UTF-8 helpers (self-contained, collision-free)
+  -- ---------------------------------------------------------------------------
+
+  list-rev-go :: forall a. List a -> List a -> List a
+  list-rev-go xs acc = case xs of
+    Nil -> acc
+    Cons h t -> list-rev-go t (Cons h acc)
+
+  list-rev :: forall a. List a -> List a
+  list-rev xs = list-rev-go xs Nil
+
+  list-cat :: forall a. List a -> List a -> List a
+  list-cat xs ys = case xs of
+    Nil -> ys
+    Cons h t -> Cons h (list-cat t ys)
+
+  list-map-fn :: forall a b. (a -> b) -> List a -> List b
+  list-map-fn f xs = case xs of
+    Nil -> Nil
+    Cons h t -> Cons (f h) (list-map-fn f t)
+
+  join-with :: String -> List String -> String
+  join-with sep xs = case xs of
+    Nil -> ""
+    Cons h Nil -> h
+    Cons h t -> h <> sep <> join-with sep t
+
+  str-is-empty :: String -> Bool
+  str-is-empty s = string-byte-length s == 0
+
+  utf8-bytes-to-str :: Bytes -> String
+  utf8-bytes-to-str bs = case string-from-bytes bs of
+    Some s -> s
+    None -> ""
+
+
+  -- ---------------------------------------------------------------------------
+  -- Endpoint and ApiSpec constructors and combinators
+  -- ---------------------------------------------------------------------------
+
+  api-endpoint :: U32 -> HttpMethod -> List PathSeg -> ApiEndpoint
+  api-endpoint eid meth segs = ApiEndpoint {
+    ep-id = eid,
+    ep-method = meth,
+    ep-segments = segs,
+    ep-query = Nil,
+    ep-headers = Nil,
+    ep-body = None,
+    ep-responses = Nil,
+    ep-summary = "",
+    ep-operation-id = ""
+  }
+
+  api-get :: U32 -> List PathSeg -> ApiEndpoint
+  api-get eid segs = api-endpoint eid MethodGet segs
+
+  api-post :: U32 -> List PathSeg -> ApiEndpoint
+  api-post eid segs = api-endpoint eid MethodPost segs
+
+  api-put :: U32 -> List PathSeg -> ApiEndpoint
+  api-put eid segs = api-endpoint eid MethodPut segs
+
+  api-delete :: U32 -> List PathSeg -> ApiEndpoint
+  api-delete eid segs = api-endpoint eid MethodDelete segs
+
+  api-patch :: U32 -> List PathSeg -> ApiEndpoint
+  api-patch eid segs = api-endpoint eid MethodPatch segs
+
+  api-empty :: ApiSpec
+  api-empty = ApiSpec { api-spec-endpoints = Nil }
+
+  api-single :: ApiEndpoint -> ApiSpec
+  api-single ep = ApiSpec { api-spec-endpoints = Cons ep Nil }
+
+  api-from-endpoints :: List ApiEndpoint -> ApiSpec
+  api-from-endpoints eps = ApiSpec { api-spec-endpoints = eps }
+
+  api-endpoints :: ApiSpec -> List ApiEndpoint
+  api-endpoints apispec = apispec.api-spec-endpoints
+
+  prefix-endpoint :: List PathSeg -> ApiEndpoint -> ApiEndpoint
+  prefix-endpoint pre ep = ApiEndpoint {
+    ep-id = ep.ep-id,
+    ep-method = ep.ep-method,
+    ep-segments = list-cat pre ep.ep-segments,
+    ep-query = ep.ep-query,
+    ep-headers = ep.ep-headers,
+    ep-body = ep.ep-body,
+    ep-responses = ep.ep-responses,
+    ep-summary = ep.ep-summary,
+    ep-operation-id = ep.ep-operation-id
+  }
+
+  api-prefix :: List PathSeg -> ApiSpec -> ApiSpec
+  api-prefix pre apispec = ApiSpec {
+    api-spec-endpoints = list-map-fn (prefix-endpoint pre) apispec.api-spec-endpoints
+  }
+
+  api-combine :: ApiSpec -> ApiSpec -> ApiSpec
+  api-combine left right = ApiSpec {
+    api-spec-endpoints = list-cat left.api-spec-endpoints right.api-spec-endpoints
+  }
+
+  api-with-query :: ParamSpec -> ApiEndpoint -> ApiEndpoint
+  api-with-query ps ep = ApiEndpoint {
+    ep-id = ep.ep-id,
+    ep-method = ep.ep-method,
+    ep-segments = ep.ep-segments,
+    ep-query = list-cat ep.ep-query (Cons ps Nil),
+    ep-headers = ep.ep-headers,
+    ep-body = ep.ep-body,
+    ep-responses = ep.ep-responses,
+    ep-summary = ep.ep-summary,
+    ep-operation-id = ep.ep-operation-id
+  }
+
+  api-with-query-of :: forall a. using (qc :: QueryCodec a, sch :: JsonSchema a) => String -> Bool -> String -> Option a -> ApiEndpoint -> ApiEndpoint
+  api-with-query-of pname reqd desc proxy ep =
+    let ps = ParamSpec {
+          param-name = pname,
+          param-required = reqd,
+          param-schema = json-schema-of proxy,
+          param-description = desc
+        } in
+    api-with-query ps ep
+
+  api-with-header :: ParamSpec -> ApiEndpoint -> ApiEndpoint
+  api-with-header ps ep = ApiEndpoint {
+    ep-id = ep.ep-id,
+    ep-method = ep.ep-method,
+    ep-segments = ep.ep-segments,
+    ep-query = ep.ep-query,
+    ep-headers = list-cat ep.ep-headers (Cons ps Nil),
+    ep-body = ep.ep-body,
+    ep-responses = ep.ep-responses,
+    ep-summary = ep.ep-summary,
+    ep-operation-id = ep.ep-operation-id
+  }
+
+  api-with-header-of :: forall a. using (hc :: HeaderCodec a, sch :: JsonSchema a) => String -> Bool -> String -> Option a -> ApiEndpoint -> ApiEndpoint
+  api-with-header-of hname reqd desc proxy ep =
+    let ps = ParamSpec {
+          param-name = hname,
+          param-required = reqd,
+          param-schema = json-schema-of proxy,
+          param-description = desc
+        } in
+    api-with-header ps ep
+
+  api-with-body :: BodySpec -> ApiEndpoint -> ApiEndpoint
+  api-with-body bs ep = ApiEndpoint {
+    ep-id = ep.ep-id,
+    ep-method = ep.ep-method,
+    ep-segments = ep.ep-segments,
+    ep-query = ep.ep-query,
+    ep-headers = ep.ep-headers,
+    ep-body = Some bs,
+    ep-responses = ep.ep-responses,
+    ep-summary = ep.ep-summary,
+    ep-operation-id = ep.ep-operation-id
+  }
+
+  api-with-body-of :: forall a. using (enc :: BodyEncoder a, sch :: JsonSchema a) => Bool -> String -> Option a -> ApiEndpoint -> ApiEndpoint
+  api-with-body-of reqd desc proxy ep =
+    let bs = BodySpec {
+          body-spec-media-type = body-media-type proxy,
+          body-spec-required = reqd,
+          body-spec-schema = json-schema-of proxy,
+          body-spec-description = desc
+        } in
+    api-with-body bs ep
+
+  api-with-summary :: String -> String -> ApiEndpoint -> ApiEndpoint
+  api-with-summary summary op-id ep = ApiEndpoint {
+    ep-id = ep.ep-id,
+    ep-method = ep.ep-method,
+    ep-segments = ep.ep-segments,
+    ep-query = ep.ep-query,
+    ep-headers = ep.ep-headers,
+    ep-body = ep.ep-body,
+    ep-responses = ep.ep-responses,
+    ep-summary = summary,
+    ep-operation-id = op-id
+  }
+
+  api-with-response :: ResponseDesc -> ApiEndpoint -> ApiEndpoint
+  api-with-response rd ep = ApiEndpoint {
+    ep-id = ep.ep-id,
+    ep-method = ep.ep-method,
+    ep-segments = ep.ep-segments,
+    ep-query = ep.ep-query,
+    ep-headers = ep.ep-headers,
+    ep-body = ep.ep-body,
+    ep-responses = list-cat ep.ep-responses (Cons rd Nil),
+    ep-summary = ep.ep-summary,
+    ep-operation-id = ep.ep-operation-id
+  }
+
+  api-with-response-of :: forall a. using (enc :: BodyEncoder a, sch :: JsonSchema a) => Nat -> String -> Option a -> ApiEndpoint -> ApiEndpoint
+  api-with-response-of status desc proxy ep =
+    let rd = ResponseDesc {
+          resp-desc-status = status,
+          resp-desc-description = desc,
+          resp-desc-media-type = Some (body-media-type proxy),
+          resp-desc-schema = Some (json-schema-of proxy)
+        } in
+    api-with-response rd ep
+
+
+  -- ---------------------------------------------------------------------------
+  -- Target 1: Compiled server router (Net.Http.Router)
+  -- ---------------------------------------------------------------------------
+
+  record CompiledApiRouter where
+    car-router :: RouterFrozen
+    car-endpoints :: List ApiEndpoint
+
+  data ApiMatchResult where
+    ApiMatched :: ApiEndpoint -> List (String, String) -> ApiMatchResult
+    ApiMethodNotAllowed :: List HttpMethod -> ApiMatchResult
+    ApiNotFound :: ApiMatchResult
+
+  -- IMPORTANT: Net.Http.Router method codes differ from Net.Http.Types U8 codes
+  -- (Patch=5 vs 8, Connect=7 vs 5, Trace=8 vs 7). Map explicitly by constructor.
+  http-method-to-router-code :: HttpMethod -> U8
+  http-method-to-router-code meth = case meth of
+    MethodGet -> route-method-get
+    MethodHead -> route-method-head
+    MethodPost -> route-method-post
+    MethodPut -> route-method-put
+    MethodDelete -> route-method-delete
+    MethodPatch -> route-method-patch
+    MethodOptions -> route-method-options
+    MethodConnect -> route-method-connect
+    MethodTrace -> route-method-trace
+    MethodCustom -> wrapping-u32-to-u8 255
+
+  is-supported-router-method :: HttpMethod -> Bool
+  is-supported-router-method meth = case meth of
+    MethodCustom -> False
+    _ -> True
+
+  seg-to-router-pattern :: PathSeg -> String
+  seg-to-router-pattern seg = case seg of
+    SegLit s -> s
+    SegCapture pname _ -> ":" <> pname
+    SegWildcard pname -> "*" <> pname
+
+  segments-to-router-pattern :: List PathSeg -> String
+  segments-to-router-pattern segs = case segs of
+    Nil -> "/"
+    _ -> "/" <> join-with "/" (list-map-fn seg-to-router-pattern segs)
+
+  find-endpoint-by-id :: U32 -> List ApiEndpoint -> Option ApiEndpoint
+  find-endpoint-by-id eid eps = case eps of
+    Nil -> None
+    Cons ep rest ->
+      if eq-u32 ep.ep-id eid then Some ep
+      else find-endpoint-by-id eid rest
+
+  has-duplicate-endpoint-id :: U32 -> List ApiEndpoint -> Bool
+  has-duplicate-endpoint-id eid seen = case find-endpoint-by-id eid seen of
+    Some _ -> True
+    None -> False
+
+  compile-endpoints-loop :: RouterBuilder -> List ApiEndpoint -> List ApiEndpoint -> Result String RouterBuilder
+  compile-endpoints-loop builder eps seen = case eps of
+    Nil -> Ok builder
+    Cons ep rest ->
+      if has-duplicate-endpoint-id ep.ep-id seen then
+        Err ("duplicate ApiEndpoint id: " <> nat-to-string (u32-to-nat ep.ep-id))
+      else if is-supported-router-method ep.ep-method then
+        let pat = segments-to-router-pattern ep.ep-segments in
+        let mcode = http-method-to-router-code ep.ep-method in
+        case router-add builder mcode pat ep.ep-id of
+          Err msg -> Err msg
+          Ok next-builder -> compile-endpoints-loop next-builder rest (Cons ep seen)
+      else
+        Err ("unsupported HTTP custom method for Net.Http.Router: " <> http-method-name ep.ep-method)
+
+  api-compile-router :: ApiSpec ->{IO, MVar} Result String CompiledApiRouter
+  api-compile-router apispec =
+    let eps = apispec.api-spec-endpoints in
+    case compile-endpoints-loop (router-builder-new ()) eps Nil of
+      Err msg -> Err msg
+      Ok builder -> (
+        case router-freeze builder of
+          Err msg -> Err msg
+          Ok frozen -> Ok (CompiledApiRouter {
+            car-router = frozen,
+            car-endpoints = eps
+          })
+      )
+
+  api-destroy-router :: CompiledApiRouter ->{IO, MVar} Unit
+  api-destroy-router car = router-destroy car.car-router
+
+  #[inline(never)]
+  keep-router-bufs-alive :: Bytes -> Bytes -> Unit
+  keep-router-bufs-alive path-buf scratch-buf =
+    let _ = bytes-len path-buf + bytes-len scratch-buf in
+    ()
+
+  slice-bytes-guarded :: Bytes -> Nat -> Nat -> String
+  slice-bytes-guarded src off len =
+    let src-len = bytes-len src in
+    if len == 0 then ""
+    else if off + len <= src-len then
+      let dst = bytes-new len in
+      if 0 + len <= bytes-len dst && off + len <= bytes-len src then
+        let _ = bytes-copy-range dst src 0 off len in
+        utf8-bytes-to-str dst
+      else ""
+    else ""
+
+  endpoint-param-names :: List PathSeg -> List String
+  endpoint-param-names segs = case segs of
+    Nil -> Nil
+    Cons seg rest -> (
+      case seg of
+        SegLit _ -> endpoint-param-names rest
+        SegCapture pname _ -> Cons pname (endpoint-param-names rest)
+        SegWildcard pname -> Cons pname (endpoint-param-names rest)
+    )
+
+  extract-router-params :: I64 -> Bytes -> U32 -> U32 -> List String -> List (String, String) ->{MVar} List (String, String)
+  extract-router-params scratch-ptr pb idx total names acc =
+    if lt-u32 idx total then
+      let span = router-param-get scratch-ptr idx in
+      let p-off = u32-to-nat span.param-off in
+      let p-len = u32-to-nat span.param-len in
+      let p-val = slice-bytes-guarded pb p-off p-len in
+      let next-idx = wrapping-add-u32 idx 1 in
+      case names of
+        Nil -> list-rev acc
+        Cons pname rest-names ->
+          extract-router-params scratch-ptr pb next-idx total rest-names (Cons (pname, p-val) acc)
+    else list-rev acc
+
+  allow-methods-from-mask :: U16 -> List HttpMethod
+  allow-methods-from-mask mask =
+    let m0 = if router-allow-has mask route-method-get then Cons MethodGet Nil else Nil in
+    let m1 = if router-allow-has mask route-method-head then Cons MethodHead m0 else m0 in
+    let m2 = if router-allow-has mask route-method-post then Cons MethodPost m1 else m1 in
+    let m3 = if router-allow-has mask route-method-put then Cons MethodPut m2 else m2 in
+    let m4 = if router-allow-has mask route-method-delete then Cons MethodDelete m3 else m3 in
+    let m5 = if router-allow-has mask route-method-patch then Cons MethodPatch m4 else m4 in
+    let m6 = if router-allow-has mask route-method-options then Cons MethodOptions m5 else m5 in
+    let m7 = if router-allow-has mask route-method-connect then Cons MethodConnect m6 else m6 in
+    let m8 = if router-allow-has mask route-method-trace then Cons MethodTrace m7 else m7 in
+    list-rev m8
+
+  strip-query-suffix :: String -> String
+  strip-query-suffix p = case string-index-of "?" p of
+    None -> p
+    Some i -> string-take i p
+
+  api-match-request :: CompiledApiRouter -> RequestCtx ->{MVar} ApiMatchResult
+  api-match-request car ctx =
+    let clean-path = strip-query-suffix (req-path ctx) in
+    let pb = string-to-bytes clean-path in
+    let scratch = bytes-new 64 in
+    let scratch-ptr = bytes-data scratch in
+    let mcode = http-method-to-router-code (req-method ctx) in
+    let rm = router-match-bytes car.car-router mcode pb scratch-ptr in
+    let res = (
+          if eq-u8 rm.match-kind route-matched then
+            case find-endpoint-by-id rm.match-handler-id car.car-endpoints of
+              None -> ApiNotFound
+              Some ep ->
+                let pnames = endpoint-param-names ep.ep-segments in
+                let ptotal = u8-to-u32 rm.match-param-count in
+                let params = extract-router-params scratch-ptr pb 0 ptotal pnames Nil in
+                ApiMatched ep params
+          else if eq-u8 rm.match-kind route-method-not-allowed then
+            ApiMethodNotAllowed (allow-methods-from-mask rm.match-allow-mask)
+          else ApiNotFound
+        ) in
+    let _ = keep-router-bufs-alive pb scratch in
+    res
+
+
+  -- ---------------------------------------------------------------------------
+  -- Target 2: Typed Href link builder
+  -- ---------------------------------------------------------------------------
+
+  lookup-pair :: String -> List (String, String) -> Option String
+  lookup-pair k pairs = case pairs of
+    Nil -> None
+    Cons (pk, pv) rest ->
+      if k == pk then Some pv
+      else lookup-pair k rest
+
+  escape-path-part :: String -> String
+  escape-path-part s = utf8-bytes-to-str (url-path-escape (string-to-bytes s))
+
+  escape-wildcard-path :: String -> String
+  escape-wildcard-path s = join-with "/" (list-map-fn escape-path-part (string-split-on "/" s))
+
+  escape-query-part :: String -> String
+  escape-query-part s = utf8-bytes-to-str (url-query-escape (string-to-bytes s))
+
+  render-href-segment :: List (String, String) -> PathSeg -> String
+  render-href-segment path-params seg = case seg of
+    SegLit s -> escape-path-part s
+    SegCapture pname _ -> (
+      case lookup-pair pname path-params of
+        Some v -> escape-path-part v
+        None -> ""
+    )
+    SegWildcard pname -> (
+      case lookup-pair pname path-params of
+        Some v -> escape-wildcard-path v
+        None -> ""
+    )
+
+  render-href-path :: List PathSeg -> List (String, String) -> String
+  render-href-path segs path-params = case segs of
+    Nil -> "/"
+    _ -> "/" <> join-with "/" (list-map-fn (render-href-segment path-params) segs)
+
+  render-query-pair :: (String, String) -> String
+  render-query-pair (k, v) = escape-query-part k <> "=" <> escape-query-part v
+
+  render-query-string :: List (String, String) -> String
+  render-query-string qparams = join-with "&" (list-map-fn render-query-pair qparams)
+
+  api-href :: ApiEndpoint -> List (String, String) -> List (String, String) -> Href
+  api-href ep path-params query-params =
+    let base-path = render-href-path ep.ep-segments path-params in
+    case query-params of
+      Nil -> href-raw base-path
+      _ -> href-raw (base-path <> "?" <> render-query-string query-params)
+
+  api-href-by-id :: ApiSpec -> U32 -> List (String, String) -> List (String, String) -> Result String Href
+  api-href-by-id apispec eid path-params query-params =
+    case find-endpoint-by-id eid apispec.api-spec-endpoints of
+      None -> Err ("unknown ApiEndpoint id: " <> nat-to-string (u32-to-nat eid))
+      Some ep -> Ok (api-href ep path-params query-params)
+
+
+  -- ---------------------------------------------------------------------------
+  -- Target 3: OpenAPI 3.1 JSON document generator
+  -- ---------------------------------------------------------------------------
+
+  json-array-from-list :: List Json -> Json
+  json-array-from-list xs = case xs of
+    Nil -> JArrEnd
+    Cons h t -> JArr h (json-array-from-list t)
+
+  json-obj-from-pairs :: List (String, Json) -> Json
+  json-obj-from-pairs xs = case xs of
+    Nil -> JObjEnd
+    Cons (k, v) rest -> JObj k v (json-obj-from-pairs rest)
+
+  schema-for-capture-type :: String -> Json
+  schema-for-capture-type ty =
+    let low = string-downcase-ascii (string-strip ty) in
+    if low == "nat" || low == "int" || low == "i64" || low == "u32" || low == "u64" || low == "integer" then
+      JObj "type" (JStr "integer") JObjEnd
+    else if low == "bool" || low == "boolean" then
+      JObj "type" (JStr "boolean") JObjEnd
+    else if low == "float" || low == "number" then
+      JObj "type" (JStr "number") JObjEnd
+    else
+      JObj "type" (JStr "string") JObjEnd
+
+  openapi-param-to-json :: String -> ParamSpec -> Json
+  openapi-param-to-json in-loc ps =
+    let base = (
+          Cons ("name", JStr ps.param-name)
+            (Cons ("in", JStr in-loc)
+              (Cons ("required", JBool ps.param-required)
+                (Cons ("schema", ps.param-schema) Nil)))
+        ) in
+    let fields = (
+          if str-is-empty ps.param-description then base
+          else list-cat base (Cons ("description", JStr ps.param-description) Nil)
+        ) in
+    json-obj-from-pairs fields
+
+  openapi-path-params-from-segments :: List PathSeg -> List Json
+  openapi-path-params-from-segments segs = case segs of
+    Nil -> Nil
+    Cons seg rest -> (
+      case seg of
+        SegLit _ -> openapi-path-params-from-segments rest
+        SegCapture pname ty ->
+          let p = (
+                JObj "name" (JStr pname)
+                  (JObj "in" (JStr "path")
+                    (JObj "required" (JBool True)
+                      (JObj "schema" (schema-for-capture-type ty) JObjEnd)))
+              ) in
+          Cons p (openapi-path-params-from-segments rest)
+        SegWildcard pname ->
+          let p = (
+                JObj "name" (JStr pname)
+                  (JObj "in" (JStr "path")
+                    (JObj "required" (JBool True)
+                      (JObj "schema" (JObj "type" (JStr "string") JObjEnd) JObjEnd)))
+              ) in
+          Cons p (openapi-path-params-from-segments rest)
+    )
+
+  openapi-endpoint-parameters :: ApiEndpoint -> List Json
+  openapi-endpoint-parameters ep =
+    let pparams = openapi-path-params-from-segments ep.ep-segments in
+    let qparams = list-map-fn (openapi-param-to-json "query") ep.ep-query in
+    let hparams = list-map-fn (openapi-param-to-json "header") ep.ep-headers in
+    list-cat pparams (list-cat qparams hparams)
+
+  openapi-request-body-json :: BodySpec -> Json
+  openapi-request-body-json bs =
+    let mt-str = media-type-string bs.body-spec-media-type in
+    let content-obj = JObj mt-str (JObj "schema" bs.body-spec-schema JObjEnd) JObjEnd in
+    let base = (
+          Cons ("required", JBool bs.body-spec-required)
+            (Cons ("content", content-obj) Nil)
+        ) in
+    let fields = (
+          if str-is-empty bs.body-spec-description then base
+          else list-cat base (Cons ("description", JStr bs.body-spec-description) Nil)
+        ) in
+    json-obj-from-pairs fields
+
+  openapi-response-pair :: ResponseDesc -> (String, Json)
+  openapi-response-pair rd =
+    let code-str = nat-to-string rd.resp-desc-status in
+    let desc-str = (
+          if str-is-empty rd.resp-desc-description then "OK"
+          else rd.resp-desc-description
+        ) in
+    let base = Cons ("description", JStr desc-str) Nil in
+    let fields = (
+          case rd.resp-desc-media-type of
+            None -> base
+            Some mt ->
+              let sch = (
+                    case rd.resp-desc-schema of
+                      Some s -> s
+                      None -> JObj "type" (JStr "string") JObjEnd
+                  ) in
+              let content-obj = JObj (media-type-string mt) (JObj "schema" sch JObjEnd) JObjEnd in
+              list-cat base (Cons ("content", content-obj) Nil)
+        ) in
+    (code-str, json-obj-from-pairs fields)
+
+  openapi-responses-json :: List ResponseDesc -> Json
+  openapi-responses-json resps = case resps of
+    Nil -> JObj "200" (JObj "description" (JStr "OK") JObjEnd) JObjEnd
+    _ -> json-obj-from-pairs (list-map-fn openapi-response-pair resps)
+
+  openapi-operation-json :: ApiEndpoint -> Json
+  openapi-operation-json ep =
+    let op-id-fields = (
+          if str-is-empty ep.ep-operation-id then Nil
+          else Cons ("operationId", JStr ep.ep-operation-id) Nil
+        ) in
+    let summary-fields = (
+          if str-is-empty ep.ep-summary then op-id-fields
+          else Cons ("summary", JStr ep.ep-summary) op-id-fields
+        ) in
+    let all-params = openapi-endpoint-parameters ep in
+    let param-fields = (
+          case all-params of
+            Nil -> summary-fields
+            _ -> list-cat summary-fields (Cons ("parameters", json-array-from-list all-params) Nil)
+        ) in
+    let body-fields = (
+          case ep.ep-body of
+            None -> param-fields
+            Some bs -> list-cat param-fields (Cons ("requestBody", openapi-request-body-json bs) Nil)
+        ) in
+    let final-fields = list-cat body-fields (Cons ("responses", openapi-responses-json ep.ep-responses) Nil) in
+    json-obj-from-pairs final-fields
+
+  openapi-seg-str :: PathSeg -> String
+  openapi-seg-str seg = case seg of
+    SegLit s -> s
+    SegCapture pname _ -> "{" <> pname <> "}"
+    SegWildcard pname -> "{" <> pname <> "}"
+
+  openapi-path-template :: List PathSeg -> String
+  openapi-path-template segs = case segs of
+    Nil -> "/"
+    _ -> "/" <> join-with "/" (list-map-fn openapi-seg-str segs)
+
+  openapi-method-key :: HttpMethod -> String
+  openapi-method-key meth = string-downcase-ascii (http-method-name meth)
+
+  insert-path-operation :: String -> String -> Json -> List (String, List (String, Json)) -> List (String, List (String, Json))
+  insert-path-operation path-key meth-key op-json groups = case groups of
+    Nil -> Cons (path-key, Cons (meth-key, op-json) Nil) Nil
+    Cons (pk, ops) rest ->
+      if pk == path-key then Cons (pk, list-cat ops (Cons (meth-key, op-json) Nil)) rest
+      else Cons (pk, ops) (insert-path-operation path-key meth-key op-json rest)
+
+  group-endpoints-for-openapi :: List ApiEndpoint -> List (String, List (String, Json)) -> List (String, List (String, Json))
+  group-endpoints-for-openapi eps groups = case eps of
+    Nil -> groups
+    Cons ep rest ->
+      let path-key = openapi-path-template ep.ep-segments in
+      let meth-key = openapi-method-key ep.ep-method in
+      let op-json = openapi-operation-json ep in
+      group-endpoints-for-openapi rest (insert-path-operation path-key meth-key op-json groups)
+
+  openapi-path-group-to-pair :: (String, List (String, Json)) -> (String, Json)
+  openapi-path-group-to-pair (path-key, ops) = (path-key, json-obj-from-pairs ops)
+
+  api-openapi-json :: String -> String -> ApiSpec -> Json
+  api-openapi-json title version apispec =
+    let grouped = group-endpoints-for-openapi apispec.api-spec-endpoints Nil in
+    let paths-obj = json-obj-from-pairs (list-map-fn openapi-path-group-to-pair grouped) in
+    let info-obj = JObj "title" (JStr title) (JObj "version" (JStr version) JObjEnd) in
+    JObj "openapi" (JStr "3.1.0")
+      (JObj "info" info-obj
+        (JObj "paths" paths-obj JObjEnd))
+
+
+  -- ---------------------------------------------------------------------------
+  -- Target 4: Typed client request builder
+  -- ---------------------------------------------------------------------------
+
+  record ClientRequest where
+    creq-method :: HttpMethod
+    creq-path :: String
+    creq-query :: String
+    creq-headers :: List HeaderPair
+    creq-body :: Bytes
+
+  api-build-client-request :: ApiEndpoint -> List (String, String) -> List (String, String) -> List HeaderPair -> Option Bytes -> ClientRequest
+  api-build-client-request ep path-params query-params hdrs body-opt =
+    let r-path = render-href-path ep.ep-segments path-params in
+    let r-query = render-query-string query-params in
+    let r-body = (
+          case body-opt of
+            Some bs -> bs
+            None -> bytes-new 0
+        ) in
+    ClientRequest {
+      creq-method = ep.ep-method,
+      creq-path = r-path,
+      creq-query = r-query,
+      creq-headers = hdrs,
+      creq-body = r-body
+    }
+
+  client-request-to-ctx :: ClientRequest -> RequestCtx
+  client-request-to-ctx creq =
+    mk-request-ctx
+      creq.creq-method
+      creq.creq-path
+      creq.creq-query
+      creq.creq-headers
+      creq.creq-body
+
+  api-client-request :: ApiEndpoint -> List (String, String) -> List (String, String) -> List HeaderPair -> Option Bytes -> RequestCtx
+  api-client-request ep path-params query-params hdrs body-opt =
+    client-request-to-ctx (api-build-client-request ep path-params query-params hdrs body-opt)
+
+  ensure-content-type-header :: String -> List HeaderPair -> List HeaderPair
+  ensure-content-type-header mt-str hdrs = case lookup-header "content-type" hdrs of
+    Some _ -> hdrs
+    None -> Cons (MkHeaderPair "Content-Type" mt-str) hdrs
+
+  api-client-json-request :: ApiEndpoint -> List (String, String) -> List (String, String) -> List HeaderPair -> Json -> RequestCtx
+  api-client-json-request ep path-params query-params hdrs payload =
+    let final-hdrs = ensure-content-type-header (media-type-string media-json) hdrs in
+    let payload-bytes = ordered-json-bytes payload in
+    api-client-request ep path-params query-params final-hdrs (Some payload-bytes)
+
+  api-client-body-request :: forall a. using (enc :: BodyEncoder a) => ApiEndpoint -> List (String, String) -> List (String, String) -> List HeaderPair -> a -> Option a -> RequestCtx
+  api-client-body-request ep path-params query-params hdrs payload proxy =
+    let mt-str = media-type-string (body-media-type proxy) in
+    let final-hdrs = ensure-content-type-header mt-str hdrs in
+    let payload-bytes = encode-body-bytes payload in
+    api-client-request ep path-params query-params final-hdrs (Some payload-bytes)

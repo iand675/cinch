@@ -1,0 +1,321 @@
+module Web.Channel.Presence where
+
+  import Data.Bool
+  import Data.Json
+  import Data.List
+  import Data.Machine
+  import Data.Map
+  import Data.Nat
+  import Data.Option
+  import Data.Ordering
+  import Data.String
+  import Relation.Eq
+  import Web.Channel.Kernel as CK
+
+  export PresenceMeta
+  export PresenceState
+  export PresenceDiff
+  export presence-empty
+  export presence-track, presence-untrack, presence-merge
+  export presence-list, presence-count
+  export presence-state-to-json, presence-diff-to-json
+
+  -- ===========================================================================
+  -- Data Types
+  -- ===========================================================================
+
+  record PresenceMeta where
+    pm-phx-ref :: String
+    pm-online-at :: U64
+    pm-payload :: Json
+
+  record PresenceEntry where
+    pe-replica :: String
+    pe-dot :: U64
+    pe-meta :: PresenceMeta
+
+  -- ORSWOT CRDT state:
+  --   * `ps-entries`: active presence entries keyed by presence key (sorted via Data.Map)
+  --   * `ps-clocks`: monotonic high-water dot per replica (advanced via `chan-presence-dot-advance`)
+  --   * `ps-dots`: exact observed causal dot set `(replica, dot)` for remove-before-add causality
+  record PresenceState where
+    ps-entries :: Map String (List PresenceEntry)
+    ps-clocks :: Map String U64
+    ps-dots :: Map String (Map U64 Unit)
+
+  record PresenceDiff where
+    pd-joins :: List (String, List PresenceMeta)
+    pd-leaves :: List (String, List PresenceMeta)
+
+  -- ===========================================================================
+  -- Internal Deterministic Ordering & Collection Helpers
+  -- ===========================================================================
+
+  str-eq :: String -> String -> Bool
+  str-eq a b = eq-i64 (string-compare a b) 0
+
+  str-cmp-ord :: String -> String -> Ordering
+  str-cmp-ord a b =
+    let c = string-compare a b in
+    if lt-i64 c 0 then LT
+    else if gt-i64 c 0 then GT
+    else EQ
+
+  u64-cmp :: U64 -> U64 -> Ordering
+  u64-cmp a b =
+    if lt-u64 a b then LT
+    else if gt-u64 a b then GT
+    else EQ
+
+  entry-cmp :: PresenceEntry -> PresenceEntry -> Ordering
+  entry-cmp a b =
+    case str-cmp-ord a.pe-replica b.pe-replica of
+      EQ -> case u64-cmp a.pe-dot b.pe-dot of
+        EQ ->
+          let ma = a.pe-meta in
+          let mb = b.pe-meta in
+          str-cmp-ord ma.pm-phx-ref mb.pm-phx-ref
+        ord -> ord
+      ord -> ord
+
+  entry-same-dot :: PresenceEntry -> PresenceEntry -> Bool
+  entry-same-dot a b =
+    str-eq a.pe-replica b.pe-replica && eq-u64 a.pe-dot b.pe-dot
+
+  entry-list-has-dot :: PresenceEntry -> List PresenceEntry -> Bool
+  entry-list-has-dot needle xs = case xs of
+    Nil -> False
+    Cons h t ->
+      if entry-same-dot needle h then True
+      else entry-list-has-dot needle t
+
+  entry-insert-sorted :: PresenceEntry -> List PresenceEntry -> List PresenceEntry
+  entry-insert-sorted e xs = case xs of
+    Nil -> Cons e Nil
+    Cons h t ->
+      if entry-same-dot e h then
+        let me = e.pe-meta in
+        let mh = h.pe-meta in
+        case str-cmp-ord me.pm-phx-ref mh.pm-phx-ref of
+          LT -> Cons e t
+          _ -> Cons h t
+      else case entry-cmp e h of
+        LT -> Cons e (Cons h t)
+        _ -> Cons h (entry-insert-sorted e t)
+
+  entry-union-sorted :: List PresenceEntry -> List PresenceEntry -> List PresenceEntry
+  entry-union-sorted xs acc = case xs of
+    Nil -> acc
+    Cons h t -> entry-union-sorted t (entry-insert-sorted h acc)
+
+  filter-entries :: (PresenceEntry -> Bool) -> List PresenceEntry -> List PresenceEntry
+  filter-entries pred xs = case xs of
+    Nil -> Nil
+    Cons h t ->
+      let rest = filter-entries pred t in
+      if pred h then Cons h rest else rest
+
+  partition-entries :: (PresenceEntry -> Bool) -> List PresenceEntry -> (List PresenceEntry, List PresenceEntry)
+  partition-entries pred xs = case xs of
+    Nil -> (Nil, Nil)
+    Cons h t -> case partition-entries pred t of
+      (matched, kept) ->
+        if pred h then (Cons h matched, kept)
+        else (matched, Cons h kept)
+
+  dot-seen :: String -> U64 -> Map String (Map U64 Unit) -> Bool
+  dot-seen replica dot dots = case map-lookup replica dots of
+    None -> False
+    Some s -> case map-lookup dot s of
+      None -> False
+      Some _ -> True
+
+  dot-record :: String -> U64 -> Map String (Map U64 Unit) -> Map String (Map U64 Unit)
+  dot-record replica dot dots =
+    let inner = case map-lookup replica dots of
+          None -> map-empty
+          Some m -> m
+    in
+    map-insert replica (map-insert dot () inner) dots
+
+  merge-clocks-list :: List (String, U64) -> Map String U64 -> Map String U64
+  merge-clocks-list pairs acc = case pairs of
+    Nil -> acc
+    Cons (r, d) rest ->
+      let next-d = case map-lookup r acc of
+            None -> d
+            Some cur -> if gt-u64 cur d then cur else d
+      in
+      merge-clocks-list rest (map-insert r next-d acc)
+
+  insert-unit-dots :: List (U64, Unit) -> Map U64 Unit -> Map U64 Unit
+  insert-unit-dots xs acc = case xs of
+    Nil -> acc
+    Cons (d, u) rest -> insert-unit-dots rest (map-insert d u acc)
+
+  merge-dots-list :: List (String, Map U64 Unit) -> Map String (Map U64 Unit) -> Map String (Map U64 Unit)
+  merge-dots-list pairs acc = case pairs of
+    Nil -> acc
+    Cons (r, md) rest ->
+      let next-md = case map-lookup r acc of
+            None -> md
+            Some cur -> insert-unit-dots (map-to-list md) cur
+      in
+      merge-dots-list rest (map-insert r next-md acc)
+
+  collect-key-set :: List (String, List PresenceEntry) -> Map String Unit -> Map String Unit
+  collect-key-set xs acc = case xs of
+    Nil -> acc
+    Cons (k, _) rest -> collect-key-set rest (map-insert k () acc)
+
+  entries-for-key :: String -> Map String (List PresenceEntry) -> List PresenceEntry
+  entries-for-key k m = case map-lookup k m of
+    None -> Nil
+    Some es -> es
+
+  -- ===========================================================================
+  -- Public ORSWOT Presence Operations
+  -- ===========================================================================
+
+  presence-empty :: PresenceState
+  presence-empty = PresenceState map-empty map-empty map-empty
+
+  -- | Track `(key, meta)` under `replica`, advancing the replica's monotonic dot
+  -- with `observed-dot` via `Web.Channel.Kernel.chan-presence-dot-advance`.
+  presence-track :: PresenceState -> String -> U64 -> String -> PresenceMeta -> (PresenceState, PresenceDiff)
+  presence-track st replica observed-dot key meta =
+    let cur-dot = case map-lookup replica st.ps-clocks of
+          None -> 0
+          Some d -> d
+    in
+    let next-dot = CK.chan-presence-dot-advance cur-dot observed-dot in
+    let entry = PresenceEntry replica next-dot meta in
+    let existing = entries-for-key key st.ps-entries in
+    let updated = entry-insert-sorted entry existing in
+    let next-entries = map-insert key updated st.ps-entries in
+    let next-clocks = map-insert replica next-dot st.ps-clocks in
+    let next-dots = dot-record replica next-dot st.ps-dots in
+    let next-st = PresenceState next-entries next-clocks next-dots in
+    let diff = PresenceDiff (Cons (key, Cons meta Nil) Nil) Nil in
+    (next-st, diff)
+
+  entry-has-ref :: String -> PresenceEntry -> Bool
+  entry-has-ref target-ref e =
+    let m = e.pe-meta in
+    str-eq m.pm-phx-ref target-ref
+
+  -- | Untrack matching presence entries while retaining causal dots in `ps-dots`.
+  -- Matches `(key, phx-ref)` primarily, with `(replica, key)` fallback.
+  presence-untrack :: PresenceState -> String -> String -> (PresenceState, PresenceDiff)
+  presence-untrack st key-or-replica ref-or-key =
+    let cur-by-key = entries-for-key key-or-replica st.ps-entries in
+    case partition-entries (entry-has-ref ref-or-key) cur-by-key of
+      (Cons h-rem t-rem, kept-ref) ->
+        let removed-ref = Cons h-rem t-rem in
+        let next-entries = case kept-ref of
+              Nil -> map-delete key-or-replica st.ps-entries
+              Cons _ _ -> map-insert key-or-replica kept-ref st.ps-entries
+        in
+        let leaves = Cons (key-or-replica, map (\e -> e.pe-meta) removed-ref) Nil in
+        (PresenceState next-entries st.ps-clocks st.ps-dots, PresenceDiff Nil leaves)
+      (Nil, _) ->
+        let cur-by-rep-key = entries-for-key ref-or-key st.ps-entries in
+        case partition-entries (\e -> str-eq e.pe-replica key-or-replica) cur-by-rep-key of
+          (Nil, _) -> (st, PresenceDiff Nil Nil)
+          (removed-rep, kept-rep) ->
+            let next-entries = case kept-rep of
+                  Nil -> map-delete ref-or-key st.ps-entries
+                  Cons _ _ -> map-insert ref-or-key kept-rep st.ps-entries
+            in
+            let leaves = Cons (ref-or-key, map (\e -> e.pe-meta) removed-rep) Nil in
+            (PresenceState next-entries st.ps-clocks st.ps-dots, PresenceDiff Nil leaves)
+
+  merge-keys-step ::
+    List (String, Unit) ->
+    PresenceState ->
+    PresenceState ->
+    Map String (List PresenceEntry) ->
+    List (String, List PresenceMeta) ->
+    List (String, List PresenceMeta) ->
+    (Map String (List PresenceEntry), List (String, List PresenceMeta), List (String, List PresenceMeta))
+  merge-keys-step ks a b acc-entries rev-joins rev-leaves = case ks of
+    Nil -> (acc-entries, reverse rev-joins, reverse rev-leaves)
+    Cons (k, _) rest ->
+      let eas = entries-for-key k a.ps-entries in
+      let ebs = entries-for-key k b.ps-entries in
+      let kept-a = filter-entries (\ea -> entry-list-has-dot ea ebs || not (dot-seen ea.pe-replica ea.pe-dot b.ps-dots)) eas in
+      let kept-b = filter-entries (\eb -> entry-list-has-dot eb eas || not (dot-seen eb.pe-replica eb.pe-dot a.ps-dots)) ebs in
+      let merged-k = entry-union-sorted kept-b (entry-union-sorted kept-a Nil) in
+      let joined-entries = filter-entries (\em -> not (entry-list-has-dot em eas)) merged-k in
+      let left-entries = filter-entries (\ea -> not (entry-list-has-dot ea merged-k)) eas in
+      let next-entries = case merged-k of
+            Nil -> acc-entries
+            Cons _ _ -> map-insert k merged-k acc-entries
+      in
+      let next-joins = case joined-entries of
+            Nil -> rev-joins
+            Cons _ _ -> Cons (k, map (\e -> e.pe-meta) joined-entries) rev-joins
+      in
+      let next-leaves = case left-entries of
+            Nil -> rev-leaves
+            Cons _ _ -> Cons (k, map (\e -> e.pe-meta) left-entries) rev-leaves
+      in
+      merge-keys-step rest a b next-entries next-joins next-leaves
+
+  -- | Associative, commutative, idempotent ORSWOT merge returning delta against `a`.
+  presence-merge :: PresenceState -> PresenceState -> (PresenceState, PresenceDiff)
+  presence-merge a b =
+    let merged-clocks = merge-clocks-list (map-to-list b.ps-clocks) a.ps-clocks in
+    let merged-dots = merge-dots-list (map-to-list b.ps-dots) a.ps-dots in
+    let key-map = collect-key-set (map-to-list b.ps-entries) (collect-key-set (map-to-list a.ps-entries) map-empty) in
+    case merge-keys-step (map-to-list key-map) a b map-empty Nil Nil of
+      (merged-entries, joins, leaves) ->
+        (PresenceState merged-entries merged-clocks merged-dots, PresenceDiff joins leaves)
+
+  list-entries-to-metas :: List (String, List PresenceEntry) -> List (String, List PresenceMeta)
+  list-entries-to-metas pairs = case pairs of
+    Nil -> Nil
+    Cons (k, es) rest -> case es of
+      Nil -> list-entries-to-metas rest
+      Cons _ _ -> Cons (k, map (\e -> e.pe-meta) es) (list-entries-to-metas rest)
+
+  presence-list :: PresenceState -> List (String, List PresenceMeta)
+  presence-list st = list-entries-to-metas (map-to-list st.ps-entries)
+
+  presence-count :: PresenceState -> Nat
+  presence-count st = list-length (presence-list st)
+
+  -- ===========================================================================
+  -- Phoenix JS JSON Serialization
+  -- ===========================================================================
+
+  u64-to-json-int :: U64 -> Int
+  u64-to-json-int v =
+    let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 v 32)) in
+    let lo = u32-to-nat (wrapping-u64-to-u32 v) in
+    nat-to-int (nat-add (nat-mul hi 4294967296) lo)
+
+  meta-to-json :: PresenceMeta -> Json
+  meta-to-json m =
+    JObj "phx_ref" (JStr m.pm-phx-ref)
+      (JObj "online_at" (JNum (u64-to-json-int m.pm-online-at))
+        (JObj "payload" m.pm-payload JObjEnd))
+
+  metas-to-jarr :: List PresenceMeta -> Json
+  metas-to-jarr ms = case ms of
+    Nil -> JArrEnd
+    Cons m rest -> JArr (meta-to-json m) (metas-to-jarr rest)
+
+  presence-pairs-to-json :: List (String, List PresenceMeta) -> Json
+  presence-pairs-to-json pairs = case pairs of
+    Nil -> JObjEnd
+    Cons (k, metas) rest ->
+      JObj k (JObj "metas" (metas-to-jarr metas) JObjEnd) (presence-pairs-to-json rest)
+
+  presence-state-to-json :: PresenceState -> Json
+  presence-state-to-json st = presence-pairs-to-json (presence-list st)
+
+  presence-diff-to-json :: PresenceDiff -> Json
+  presence-diff-to-json d =
+    JObj "joins" (presence-pairs-to-json d.pd-joins)
+      (JObj "leaves" (presence-pairs-to-json d.pd-leaves) JObjEnd)

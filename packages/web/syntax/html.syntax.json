@@ -1,0 +1,653 @@
+{
+  "version": 1,
+  "name": "html",
+  "entry": "root",
+  "helpers": {
+    "el": "Html.html-el",
+    "text": "Html.html-text",
+    "raw": "Html.html-raw",
+    "node": "Html.html-node",
+    "frag": "Html.html-frag",
+    "comment": "Html.html-comment",
+    "attr": "Html.html-attr",
+    "bool-attr": "Html.html-bool-attr",
+    "on": "Html.html-on"
+  },
+  "rules": {
+    "root": {
+      "pattern": [
+        {
+          "capture": "nodes",
+          "of": {
+            "many": {
+              "ref": "node"
+            },
+            "join": ", "
+          }
+        },
+        "}"
+      ],
+      "emit": "(${@frag} [${nodes}])"
+    },
+    "node": {
+      "pattern": {
+        "choice": [
+          {
+            "ref": "comment"
+          },
+          {
+            "ref": "fragment"
+          },
+          {
+            "ref": "component-self-closing"
+          },
+          {
+            "ref": "component"
+          },
+          {
+            "ref": "self-closing"
+          },
+          {
+            "ref": "void-element"
+          },
+          {
+            "ref": "element"
+          },
+          {
+            "ref": "text"
+          },
+          {
+            "ref": "html-entity"
+          },
+          {
+            "ref": "raw-expression"
+          },
+          {
+            "ref": "text-interpolation"
+          },
+          {
+            "ref": "hash-interpolation"
+          },
+          {
+            "ref": "expression"
+          },
+          {
+            "ref": "text-sigil"
+          }
+        ]
+      }
+    },
+    "comment": {
+      "pattern": {
+        "choice": [
+          {
+            "ref": "comment-empty"
+          },
+          {
+            "ref": "comment-nonempty"
+          }
+        ]
+      }
+    },
+    "comment-empty": {
+      "pattern": [
+        "<!--",
+        "-->"
+      ],
+      "emit": "(${@comment} \"\")"
+    },
+    "comment-nonempty": {
+      "pattern": [
+        "<!--",
+        {
+          "capture": "body",
+          "of": {
+            "quote": {
+              "many": {
+                "ref": "comment-part"
+              },
+              "min": 1,
+              "join": ""
+            }
+          }
+        },
+        "-->"
+      ],
+      "emit": "(${@comment} ${body})"
+    },
+    "comment-part": {
+      "pattern": {
+        "choice": [
+          {
+            "regex": "[^-]+",
+            "skip": false,
+            "label": "comment text"
+          },
+          {
+            "regex": "-[^-]",
+            "skip": false,
+            "label": "comment dash"
+          }
+        ]
+      }
+    },
+    "element": {
+      "pattern": [
+        "<",
+        {
+          "capture": "tag",
+          "of": {
+            "quote": {
+              "regex": "[a-z][a-zA-Z0-9-]*",
+              "skip": false,
+              "label": "HTML tag name"
+            }
+          }
+        },
+        {
+          "capture": "attrs",
+          "of": {
+            "many": {
+              "ref": "any-attribute"
+            },
+            "join": ", "
+          }
+        },
+        ">",
+        {
+          "capture": "children",
+          "of": {
+            "many": {
+              "ref": "node"
+            },
+            "join": ", "
+          }
+        },
+        "</",
+        {
+          "capture": "end",
+          "of": {
+            "quote": {
+              "regex": "[a-z][a-zA-Z0-9-]*",
+              "label": "closing HTML tag name"
+            }
+          }
+        },
+        ">"
+      ],
+      "equal": [
+        [
+          "tag",
+          "end"
+        ]
+      ],
+      "emit": "(${@el} ${tag} [${attrs}] [${children}])"
+    },
+    "self-closing": {
+      "pattern": [
+        "<",
+        {
+          "capture": "tag",
+          "of": {
+            "quote": {
+              "regex": "[a-z][a-zA-Z0-9-]*",
+              "skip": false,
+              "label": "HTML tag name"
+            }
+          }
+        },
+        {
+          "capture": "attrs",
+          "of": {
+            "many": {
+              "ref": "any-attribute"
+            },
+            "join": ", "
+          }
+        },
+        "/>"
+      ],
+      "emit": "(${@el} ${tag} [${attrs}] [])"
+    },
+    "void-element": {
+      "pattern": [
+        "<",
+        {
+          "capture": "tag",
+          "of": {
+            "quote": {
+              "regex": "area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr",
+              "skip": false,
+              "label": "HTML5 void tag name"
+            }
+          }
+        },
+        {
+          "capture": "attrs",
+          "of": {
+            "many": {
+              "ref": "void-attribute"
+            },
+            "join": ", "
+          }
+        },
+        ">"
+      ],
+      "emit": "(${@el} ${tag} [${attrs}] [])"
+    },
+    "void-attribute": {
+      "pattern": [
+        {
+          "regex": "[ \\t\\r\\n]+",
+          "skip": false,
+          "label": "attribute whitespace"
+        },
+        {
+          "capture": "item",
+          "of": {
+            "ref": "any-attribute"
+          }
+        }
+      ],
+      "emit": "${item}"
+    },
+    "component": {
+      "pattern": [
+        "<",
+        {
+          "capture": "tag",
+          "of": {
+            "regex": "[A-Z][a-zA-Z0-9]*",
+            "skip": false,
+            "label": "component name"
+          }
+        },
+        {
+          "capture": "attrs",
+          "of": {
+            "many": {
+              "ref": "any-property"
+            },
+            "join": ", "
+          }
+        },
+        ">",
+        {
+          "capture": "children",
+          "of": {
+            "many": {
+              "ref": "node"
+            },
+            "join": ", "
+          }
+        },
+        "</",
+        {
+          "capture": "end",
+          "of": {
+            "regex": "[A-Z][a-zA-Z0-9]*",
+            "label": "closing component name"
+          }
+        },
+        ">"
+      ],
+      "equal": [
+        [
+          "tag",
+          "end"
+        ]
+      ],
+      "emit": "(component-${tag} (${tag}Props { ${attrs} }) [${children}])"
+    },
+    "component-self-closing": {
+      "pattern": [
+        "<",
+        {
+          "capture": "tag",
+          "of": {
+            "regex": "[A-Z][a-zA-Z0-9]*",
+            "skip": false,
+            "label": "component name"
+          }
+        },
+        {
+          "capture": "attrs",
+          "of": {
+            "many": {
+              "ref": "any-property"
+            },
+            "join": ", "
+          }
+        },
+        "/>"
+      ],
+      "emit": "(component-${tag} (${tag}Props { ${attrs} }) [])"
+    },
+    "any-attribute": {
+      "pattern": {
+        "choice": [
+          {
+            "ref": "event-colon-attribute"
+          },
+          {
+            "ref": "event-dash-attribute"
+          },
+          {
+            "ref": "attribute"
+          },
+          {
+            "ref": "boolean-attribute"
+          }
+        ]
+      }
+    },
+    "event-colon-attribute": {
+      "pattern": [
+        "on:",
+        {
+          "capture": "event",
+          "of": {
+            "quote": {
+              "regex": "[a-z][a-zA-Z0-9-]*",
+              "skip": false,
+              "label": "DOM event name"
+            }
+          }
+        },
+        "=",
+        {
+          "capture": "handler",
+          "of": {
+            "host": true
+          }
+        }
+      ],
+      "emit": "(${@on} ${event} (${handler}))"
+    },
+    "event-dash-attribute": {
+      "pattern": [
+        "on-",
+        {
+          "capture": "event",
+          "of": {
+            "quote": {
+              "regex": "[a-z][a-zA-Z0-9-]*",
+              "skip": false,
+              "label": "DOM event name"
+            }
+          }
+        },
+        "=",
+        {
+          "capture": "handler",
+          "of": {
+            "host": true
+          }
+        }
+      ],
+      "emit": "(${@on} ${event} (${handler}))"
+    },
+    "attribute": {
+      "pattern": [
+        {
+          "capture": "name",
+          "of": {
+            "quote": {
+              "regex": "[a-z][a-zA-Z0-9:_-]*",
+              "label": "attribute name"
+            }
+          }
+        },
+        "=",
+        {
+          "capture": "value",
+          "of": {
+            "choice": [
+              {
+                "host": true
+              },
+              {
+                "quote": {
+                  "regex": "\"[^\"\\n]*\""
+                },
+                "strip": true,
+                "decode": "html"
+              },
+              {
+                "quote": {
+                  "regex": "'[^'\\n]*'"
+                },
+                "strip": true,
+                "decode": "html"
+              }
+            ]
+          }
+        }
+      ],
+      "emit": "(${@attr} ${name} (${value}))"
+    },
+    "boolean-attribute": {
+      "pattern": {
+        "capture": "name",
+        "of": {
+          "quote": {
+            "regex": "[a-z][a-zA-Z0-9:_-]*",
+            "label": "boolean attribute name"
+          }
+        }
+      },
+      "emit": "(${@bool-attr} ${name})"
+    },
+    "any-property": {
+      "pattern": {
+        "choice": [
+          {
+            "ref": "property"
+          },
+          {
+            "ref": "boolean-property"
+          }
+        ]
+      }
+    },
+    "property": {
+      "pattern": [
+        {
+          "capture": "name",
+          "of": {
+            "regex": "[a-z][a-zA-Z0-9-]*",
+            "label": "property name"
+          }
+        },
+        "=",
+        {
+          "capture": "value",
+          "of": {
+            "choice": [
+              {
+                "host": true
+              },
+              {
+                "quote": {
+                  "regex": "\"[^\"\\n]*\""
+                },
+                "strip": true,
+                "decode": "html"
+              },
+              {
+                "quote": {
+                  "regex": "'[^'\\n]*'"
+                },
+                "strip": true,
+                "decode": "html"
+              }
+            ]
+          }
+        }
+      ],
+      "emit": "${name} = (${value})"
+    },
+    "boolean-property": {
+      "pattern": {
+        "capture": "name",
+        "of": {
+          "regex": "[a-z][a-zA-Z0-9-]*",
+          "label": "boolean property name"
+        }
+      },
+      "emit": "${name} = True"
+    },
+    "raw-expression": {
+      "pattern": [
+        "@",
+        {
+          "capture": "body",
+          "of": {
+            "host": true
+          }
+        }
+      ],
+      "emit": "(${@raw} (${body}))"
+    },
+    "text-interpolation": {
+      "pattern": [
+        "$",
+        {
+          "capture": "body",
+          "of": {
+            "host": true
+          }
+        }
+      ],
+      "emit": "(${@text} (${body}))"
+    },
+    "hash-interpolation": {
+      "pattern": [
+        "#",
+        {
+          "capture": "body",
+          "of": {
+            "host": true
+          }
+        }
+      ],
+      "emit": "(${@text} (${body}))"
+    },
+    "expression": {
+      "pattern": {
+        "capture": "body",
+        "of": {
+          "host": true
+        }
+      },
+      "emit": "(${@node} (${body}))"
+    },
+    "text": {
+      "pattern": {
+        "capture": "body",
+        "of": {
+          "quote": {
+            "regex": "[^<{}$#@&]+",
+            "skip": false,
+            "label": "HTML text"
+          }
+        }
+      },
+      "emit": "(${@text} ${body})"
+    },
+    "html-entity": {
+      "pattern": {
+        "capture": "body",
+        "of": {
+          "quote": {
+            "regex": "&#x[0-9a-fA-F]+;|&#X[0-9a-fA-F]+;|&#[0-9]+;|&[a-zA-Z0-9]+;|&",
+            "skip": false,
+            "label": "HTML entity or ampersand"
+          },
+          "decode": "html"
+        }
+      },
+      "emit": "(${@text} ${body})"
+    },
+    "text-sigil": {
+      "pattern": {
+        "capture": "body",
+        "of": {
+          "quote": {
+            "regex": "[$#@]",
+            "skip": false,
+            "label": "HTML text sigil"
+          }
+        }
+      },
+      "emit": "(${@text} ${body})"
+    },
+    "fragment": {
+      "pattern": [
+        "<>",
+        {
+          "capture": "children",
+          "of": {
+            "many": {
+              "ref": "node"
+            },
+            "join": ", "
+          }
+        },
+        "</>"
+      ],
+      "emit": "(${@frag} [${children}])"
+    }
+  },
+  "editor": {
+    "highlights": {
+      "tag": "tag",
+      "end": "tag",
+      "name": "property",
+      "event": "function",
+      "text": "string"
+    },
+    "injections": {
+      "host": "cinch"
+    },
+    "reader": "text-tag-code"
+  },
+  "tests": [
+    {
+      "name": "basic_element_and_entity_decoding",
+      "input": "html!{<p>A &amp; &#x1f98a;</p>}",
+      "expected": "(Html.html-frag [(Html.html-el \"p\" [] [(Html.html-text \"A \"), (Html.html-text \"&\"), (Html.html-text \" \"), (Html.html-text \"🦊\")])])"
+    },
+    {
+      "name": "void_tags_bare_and_self_closing",
+      "input": "html!{<div><br><hr/><img src=\"/logo.png\" alt=\"Logo\"><input type=\"text\" disabled></div>}",
+      "expected": "(Html.html-frag [(Html.html-el \"div\" [] [(Html.html-el \"br\" [] []), (Html.html-el \"hr\" [] []), (Html.html-el \"img\" [(Html.html-attr \"src\" (\"/logo.png\")), (Html.html-attr \"alt\" (\"Logo\"))] []), (Html.html-el \"input\" [(Html.html-attr \"type\" (\"text\")), (Html.html-bool-attr \"disabled\")] [])])])"
+    },
+    {
+      "name": "colgroup_does_not_misparsed_as_void_col",
+      "input": "html!{<table><colgroup><col span=\"2\"></colgroup></table>}",
+      "expected": "(Html.html-frag [(Html.html-el \"table\" [] [(Html.html-el \"colgroup\" [] [(Html.html-el \"col\" [(Html.html-attr \"span\" (\"2\"))] [])])])])"
+    },
+    {
+      "name": "nested_tags_dynamic_attrs_and_events",
+      "input": "html!{<section class={cls} hidden><button on:click={inc} on-dblclick={reset}>Go</button></section>}",
+      "expected": "(Html.html-frag [(Html.html-el \"section\" [(Html.html-attr \"class\" (cls)), (Html.html-bool-attr \"hidden\")] [(Html.html-el \"button\" [(Html.html-on \"click\" (inc)), (Html.html-on \"dblclick\" (reset))] [(Html.html-text \"Go\")])])])"
+    },
+    {
+      "name": "fragments_and_multiple_top_level_nodes",
+      "input": "html!{<><h1>Title</h1><p>Body</p></>}",
+      "expected": "(Html.html-frag [(Html.html-frag [(Html.html-el \"h1\" [] [(Html.html-text \"Title\")]), (Html.html-el \"p\" [] [(Html.html-text \"Body\")])])])"
+    },
+    {
+      "name": "interpolated_text_raw_and_node_splicing",
+      "input": "html!{<div>#{user.name} ${user.role} {badge} @{trusted}</div>}",
+      "expected": "(Html.html-frag [(Html.html-el \"div\" [] [(Html.html-text (user.name)), (Html.html-text \" \"), (Html.html-text (user.role)), (Html.html-text \" \"), (Html.html-node (badge)), (Html.html-text \" \"), (Html.html-raw (trusted))])])"
+    },
+    {
+      "name": "comments_and_components",
+      "input": "html!{<!-- header --><Button onClick={\\() -> 7} disabled>Save</Button><Badge tone=\"ok\"/>}",
+      "expected": "(Html.html-frag [(Html.html-comment \" header \"), (component-Button (ButtonProps { onClick = (\\() -> 7), disabled = True }) [(Html.html-text \"Save\")]), (component-Badge (BadgeProps { tone = (\"ok\") }) [])])"
+    }
+  ],
+  "notes": "Cinch v1 HTML syntax island expanding to hygienic 2-segment Html.html-* helpers (require `import Web.Html as Html`). Entry consumes the closing island brace."
+}

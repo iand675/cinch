@@ -26489,27 +26489,54 @@ impl Checker {
                 }
                 let parameters = self.interface_parameters(&d.module, &d.name, &params, &t.param_kinds);
                 params = parameters.iter().map(|p| p.name.clone()).collect();
+                let kind_str = if t.refine.is_some() {
+                    "refinement".to_string()
+                } else if t.opaque {
+                    "opaque".to_string()
+                } else if self.qualified_sigs.contains_key(&(d.module.clone(), d.name.clone()))
+                    && !self.is_user_capability(&self.signature_key(&d.module, &d.name)) {
+                    "signature".to_string()
+                } else if codata {
+                    "codata".to_string()
+                } else if t.fields.is_some() {
+                    "record".to_string()
+                } else {
+                    "data".to_string()
+                };
+                let ownership = self.interface_usage_nominal(&t, &parameters);
+                let defining_exported = |name: &str| -> bool {
+                    if d.module == module {
+                        aliases.contains_key(&(d.module.as_str(), name))
+                    } else if let Some(def_surface) = self.module_surface.get(&d.module) {
+                        def_surface
+                            .values()
+                            .any(|target_name| target_name.module == d.module && target_name.name == name)
+                    } else if let Some(def_names) = members.declared_names.get(d.module.as_str()) {
+                        def_names.contains(name)
+                    } else {
+                        false
+                    }
+                };
+                let shareable = if matches!(kind_str.as_str(), "data" | "record") && ownership.is_none() {
+                    let has_hidden = t.ctors.iter().any(|(cname, _)| !defining_exported(cname))
+                        || t.ctors.iter().any(|(cname, _)| {
+                            self.qualified.get(&(d.module.clone(), cname.clone())).is_some_and(|v| {
+                                matches!(&v.kind, ValueKind::Ctor { field_tys, .. }
+                                    if field_tys.iter().any(|ft| self.ty_mentions_private_local(&d.module, &defining_exported, ft)))
+                            })
+                        });
+                    has_hidden && self.type_decl_is_shareable(&t)
+                } else {
+                    false
+                };
                 iface.exports.types.push(TypeExport {
                     name: local.clone(),
                     identity: format!("{}.{}", d.module, d.name),
                     params,
                     parameters: parameters.clone(),
-                    kind: if t.refine.is_some() {
-                        "refinement".to_string()
-                    } else if t.opaque {
-                        "opaque".to_string()
-                    } else if self.qualified_sigs.contains_key(&(d.module.clone(), d.name.clone()))
-                        && !self.is_user_capability(&self.signature_key(&d.module, &d.name)) {
-                        "signature".to_string()
-                    } else if codata {
-                        "codata".to_string()
-                    } else if t.fields.is_some() {
-                        "record".to_string()
-                    } else {
-                        "data".to_string()
-                    },
+                    kind: kind_str,
                     ctors,
-                    ownership: self.interface_usage_nominal(&t, &parameters),
+                    ownership,
                     fields: t.fields.clone().unwrap_or_default(),
                     refinement: self.resolved_list_refinement(&t).or_else(|| t.refine.as_ref().map(|r| RefinementExport {
                         binder: r.binder.clone(),
@@ -26517,6 +26544,7 @@ impl Checker {
                         predicate: r.pred.to_string(),
                     })),
                     capability: self.is_user_capability(&self.signature_key(&d.module, &d.name)),
+                    shareable,
                 });
                 // Computed layout facts (attribute annotations
                 // specification section 4.3): part of the contract
@@ -26572,6 +26600,7 @@ impl Checker {
                     fields: eff.ops.iter().map(|(op, _)| op.clone()).collect(),
                     refinement: None,
                     capability: false,
+                    shareable: false,
                 });
             }
         }

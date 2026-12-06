@@ -45,6 +45,7 @@ module Cinch.Pipeline where
   import Cinch.Contracts (interface-headers, interface-fixity-headers)
   import Cinch.Resolve (resolve-program, resolve-program-with, resolve-admitted-signature-overlays, prepare-admitted-resolution, resolve-overlay-with, unshadowed-interfaces)
   import Cinch.Stage (expand-stages-with-report, explain-expansion-errors)
+  import Cinch.SyntaxIsland (expand-syntax-islands)
   import Cinch.Report (Diagnostic, render-diagnostics, render-source-diagnostics)
   import Cinch.Export (export-interfaces-aliased, export-interfaces-aliased-hashed, export-object-interfaces, interface-hash, build-generated-manifest, build-generated-manifest-hashed, attach-specialization-sites, checked-primitive-rows, checked-temporal-rows, checked-proof-cache-entries)
   import Cinch.Interface (fnv-source-hash, sha256-hex)
@@ -204,7 +205,9 @@ module Cinch.Pipeline where
       EmitWithInterfaces -> pipeline-bad-args
       other -> case fs-read (path-from-string source) of
         Err e -> pipeline-read-failed
-        Ok src -> after-parse-tuned tuning (effective-inlining tuning inlining) reclaim profile mode source src (parse-for-tuning tuning source src hash-map-empty) ir exe report
+        Ok raw-src -> case expand-syntax-islands source raw-src of
+          Err msg -> write-failure ir msg pipeline-parse-failed
+          Ok src -> after-parse-tuned tuning (effective-inlining tuning inlining) reclaim profile mode source src (parse-for-tuning tuning source src hash-map-empty) ir exe report
 
   compile-source-with-manifest :: forall r. using (io :: Io r) => Bool -> Bool -> String -> String -> Path -> Path -> Path ->{IO r, Diverge} Int
   compile-source-with-manifest inlining reclaim manifest source ir exe report = compile-source-with-manifest-mode-at inlining reclaim None CompileAndRun manifest source ir exe report
@@ -231,7 +234,9 @@ module Cinch.Pipeline where
           EmitWithInterfaces -> pipeline-bad-args
           other -> (case fs-read (path-from-string source) of
             Err error -> pipeline-read-failed
-            Ok src -> after-parse-with-tuned tuning (effective-inlining tuning inlining) reclaim profile mode admitted source src (parse-for-tuning tuning source src (module-name-index (interface-fixity-headers interfaces))) ir exe report))
+            Ok raw-src -> case expand-syntax-islands source raw-src of
+              Err msg -> write-failure ir msg pipeline-parse-failed
+              Ok src -> after-parse-with-tuned tuning (effective-inlining tuning inlining) reclaim profile mode admitted source src (parse-for-tuning tuning source src (module-name-index (interface-fixity-headers interfaces))) ir exe report))
 
   -- `debug` selects debug counting (`--rc-debug`): the emitted program's
   -- count operations call the runtime's checked out-of-line entries.
@@ -316,11 +321,19 @@ module Cinch.Pipeline where
   -- + LINK per-unit IR cache reuse when the surface holds, and falls back
   -- cleanly to the parallel full build on surface/proof/overlay changes.
   run-incremental-request-env :: forall r. using (io :: Io r) => Bool -> CompileTuning -> ServeEnv -> Bytes -> IncrementalSession ->{IO r, Diverge} IncrementalStep
-  run-incremental-request-env streaming tuning env src incoming-session = case env of
+  run-incremental-request-env streaming tuning env raw-src incoming-session = case env of
     ServeEnv profile inlining debug reclaim interfaces headers provider resolve retain-current source target-cache-key ->
       let session = session-for-target target-cache-key incoming-session in
       let next-rev = session.revision + 1 in
       let use-inline = effective-inlining tuning inlining in
+      case expand-syntax-islands source raw-src of
+        Err msg ->
+          StepFailure (failure-output msg pipeline-parse-failed) (invalidate-incremental-session session) msg pipeline-parse-failed
+        Ok src -> run-incremental-request-expanded streaming tuning env session next-rev use-inline src
+
+  run-incremental-request-expanded :: forall r. using (io :: Io r) => Bool -> CompileTuning -> ServeEnv -> IncrementalSession -> Nat -> Bool -> Bytes ->{IO r, Diverge} IncrementalStep
+  run-incremental-request-expanded streaming tuning env session next-rev use-inline src = case env of
+    ServeEnv profile inlining debug reclaim interfaces headers provider resolve retain-current source target-cache-key ->
       case parse-for-tuning tuning source src headers of
         Failed bundle ->
           let msg = render-bundle bundle in
@@ -428,20 +441,24 @@ module Cinch.Pipeline where
         Err error -> (case write-failure ir "bootstrap.object: cannot read source" pipeline-read-failed of
           status -> case ioWrite (string-to-bytes (int-to-string status <> "\n")) of
             _ -> serve-object-builds newline source ir tuning env None (invalidate-incremental-session session))
-        Ok src -> case previous of
-          Some (old-source, old-output) | bytes-compare old-source src == 0 ->
-            (case write-resident-output ir previous old-output of
-              status -> case ioWrite (string-to-bytes (int-to-string status <> "\n")) of
-                _ -> serve-object-builds newline source ir tuning env (Some (src, old-output)) session)
-          other -> case run-incremental-request-env False tuning env src session of
-            StepSuccess output next-session kind rechecked reused-bodies emitted-units reused-units ->
-              (case write-resident-output ir previous output of
+        Ok raw-src -> case expand-syntax-islands (path-to-string source) raw-src of
+          Err msg -> (case write-failure ir msg pipeline-parse-failed of
+            status -> case ioWrite (string-to-bytes (int-to-string status <> "\n")) of
+              _ -> serve-object-builds newline source ir tuning env None (invalidate-incremental-session session))
+          Ok src -> case previous of
+            Some (old-source, old-output) | bytes-compare old-source src == 0 ->
+              (case write-resident-output ir previous old-output of
                 status -> case ioWrite (string-to-bytes (int-to-string status <> "\n")) of
-                  _ -> serve-object-builds newline source ir tuning env (Some (src, output)) next-session)
-            StepFailure output next-session message err-status ->
-              (case write-resident-output ir previous output of
-                status -> case ioWrite (string-to-bytes (int-to-string status <> "\n")) of
-                  _ -> serve-object-builds newline source ir tuning env (Some (src, output)) next-session)
+                  _ -> serve-object-builds newline source ir tuning env (Some (src, old-output)) session)
+            other -> case run-incremental-request-env False tuning env src session of
+              StepSuccess output next-session kind rechecked reused-bodies emitted-units reused-units ->
+                (case write-resident-output ir previous output of
+                  status -> case ioWrite (string-to-bytes (int-to-string status <> "\n")) of
+                    _ -> serve-object-builds newline source ir tuning env (Some (src, output)) next-session)
+              StepFailure output next-session message err-status ->
+                (case write-resident-output ir previous output of
+                  status -> case ioWrite (string-to-bytes (int-to-string status <> "\n")) of
+                    _ -> serve-object-builds newline source ir tuning env (Some (src, output)) next-session)
 
   read-stdin-line :: forall r. using (io :: Io r) => Bytes -> Bytes -> List String ->{IO r, Diverge} Option String
   read-stdin-line newline cr acc = case ioRead 1 of
@@ -536,20 +553,25 @@ module Cinch.Pipeline where
                 case write-failure ir msg pipeline-read-failed of
                   status -> case ioWrite (string-to-bytes (render-error-event next-rev status msg)) of
                     _ -> serve-stream-loop newline cr source ir env inlining tuning None (invalidate-incremental-session session)
-              Ok src -> case previous of
-                Some (old-src, old-out) | bytes-compare old-src src == 0 ->
-                  case write-resident-output ir previous old-out of
-                    status -> case ioWrite (string-to-bytes (render-done-event next-rev status "noop" 0 0 0 0)) of
-                      _ -> serve-stream-loop newline cr source ir env inlining tuning (Some (src, old-out)) session
-                other -> case run-incremental-request-env True tuning env src session of
-                  StepSuccess output next-session kind rechecked reused-bodies emitted-units reused-units ->
-                    case write-resident-output ir previous output of
-                      status -> case ioWrite (string-to-bytes (render-done-event next-rev status kind rechecked reused-bodies emitted-units reused-units)) of
-                        _ -> serve-stream-loop newline cr source ir env inlining tuning (Some (src, output)) next-session
-                  StepFailure output next-session message err-status ->
-                    case write-resident-output ir previous output of
-                      status -> case ioWrite (string-to-bytes (render-error-event next-rev err-status message)) of
-                        _ -> serve-stream-loop newline cr source ir env inlining tuning (Some (src, output)) next-session
+              Ok raw-src -> case expand-syntax-islands (path-to-string source) raw-src of
+                Err msg ->
+                  case write-failure ir msg pipeline-parse-failed of
+                    status -> case ioWrite (string-to-bytes (render-error-event next-rev status msg)) of
+                      _ -> serve-stream-loop newline cr source ir env inlining tuning None (invalidate-incremental-session session)
+                Ok src -> case previous of
+                  Some (old-src, old-out) | bytes-compare old-src src == 0 ->
+                    case write-resident-output ir previous old-out of
+                      status -> case ioWrite (string-to-bytes (render-done-event next-rev status "noop" 0 0 0 0)) of
+                        _ -> serve-stream-loop newline cr source ir env inlining tuning (Some (src, old-out)) session
+                  other -> case run-incremental-request-env True tuning env src session of
+                    StepSuccess output next-session kind rechecked reused-bodies emitted-units reused-units ->
+                      case write-resident-output ir previous output of
+                        status -> case ioWrite (string-to-bytes (render-done-event next-rev status kind rechecked reused-bodies emitted-units reused-units)) of
+                          _ -> serve-stream-loop newline cr source ir env inlining tuning (Some (src, output)) next-session
+                    StepFailure output next-session message err-status ->
+                      case write-resident-output ir previous output of
+                        status -> case ioWrite (string-to-bytes (render-error-event next-rev err-status message)) of
+                          _ -> serve-stream-loop newline cr source ir env inlining tuning (Some (src, output)) next-session
         else
           case ioWrite (string-to-bytes (render-error-event (session.revision) pipeline-bad-args ("unknown stream command: " <> cmd))) of
             _ -> serve-stream-loop newline cr source ir env inlining tuning previous session
@@ -606,7 +628,13 @@ module Cinch.Pipeline where
   emit-object-client-using-tuned tuning inlining debug reclaim profile mode interfaces provider parse check source ir =
     case fs-read (path-from-string source) of
       Err error -> write-failure ir "bootstrap.object: cannot read source" pipeline-read-failed
-      Ok src -> case checked-object-bytes profile parse check source src of
+      Ok raw-src -> case expand-syntax-islands source raw-src of
+        Err msg -> write-failure ir msg pipeline-parse-failed
+        Ok src -> emit-object-client-expanded tuning inlining debug reclaim profile mode interfaces provider parse check source ir src
+
+  emit-object-client-expanded :: forall r. using (io :: Io r) => CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> PipelineMode -> List LoadedInterface -> RuntimeObject -> (String -> Bytes -> ParseOutcome Program) -> (Bytes -> Program -> Result String CheckedProgram) -> String -> Path -> Bytes ->{IO r, Diverge} Int
+  emit-object-client-expanded tuning inlining debug reclaim profile mode interfaces provider parse check source ir src =
+    case checked-object-bytes profile parse check source src of
         Err (message, status) -> write-failure ir message status
         Ok (view, checked) -> case mode of
           IrOnly -> write-runtime-module ir (emit-target-program-tuned tuning profile inlining debug reclaim checked (Some provider))
@@ -704,10 +732,10 @@ module Cinch.Pipeline where
               0 -> finish-native-build-tuned tuning ir executable object-copy runtime (profile.triple) object-bytes clang run
               code -> code
 
-  prepare-packed-build :: forall r. using (io :: Io r) => PackedClient -> TargetProfile -> Bool -> Bool -> Bool -> String -> Path -> Path ->{IO r} Int
+  prepare-packed-build :: forall r. using (io :: Io r) => PackedClient -> TargetProfile -> Bool -> Bool -> Bool -> String -> Path -> Path ->{IO r, Diverge} Int
   prepare-packed-build packed profile inlining debug reclaim source ir receipt =
     prepare-packed-build-tuned default-tuning packed profile inlining debug reclaim source ir receipt
-  prepare-packed-build-tuned :: forall r. using (io :: Io r) => CompileTuning -> PackedClient -> TargetProfile -> Bool -> Bool -> Bool -> String -> Path -> Path ->{IO r} Int
+  prepare-packed-build-tuned :: forall r. using (io :: Io r) => CompileTuning -> PackedClient -> TargetProfile -> Bool -> Bool -> Bool -> String -> Path -> Path ->{IO r, Diverge} Int
   prepare-packed-build-tuned tuning packed profile inlining debug reclaim source ir receipt =
     let arena = arena-new phase-arena-first-chunk in
     let status = (case packed-client-key packed of
@@ -715,7 +743,13 @@ module Cinch.Pipeline where
         if triple /= profile.triple then write-failure ir "bootstrap.object: runtime object target mismatch" pipeline-interface-failed
         else case fs-read (path-from-string source) of
           Err error -> write-failure ir "bootstrap.object: cannot read source" pipeline-read-failed
-          Ok src ->
+          Ok raw-src -> (case expand-syntax-islands source raw-src of
+            Err msg -> write-failure ir msg pipeline-parse-failed
+            Ok src -> prepare-packed-build-expanded tuning packed profile inlining debug reclaim source ir receipt object-hash package-hash src)) in
+    case arena-leave arena of _ -> status
+
+  prepare-packed-build-expanded :: forall r. using (io :: Io r) => CompileTuning -> PackedClient -> TargetProfile -> Bool -> Bool -> Bool -> String -> Path -> Path -> String -> String -> Bytes ->{IO r, Diverge} Int
+  prepare-packed-build-expanded tuning packed profile inlining debug reclaim source ir receipt object-hash package-hash src =
             let key = sha256-hex (canonical-bytes (JObj "compiler" (JStr compiler-epoch)
               (JObj "source" (JStr source) (JObj "source_sha256" (JStr (sha256-hex src))
                 (JObj "package" (JStr package-hash) (JObj "object" (JStr object-hash)
@@ -738,8 +772,7 @@ module Cinch.Pipeline where
                   let output = (case checked-object-bytes profile parse check source src of
                     Err (message, status) -> failure-output message status
                     Ok (view, checked) -> runtime-module-output (emit-target-program-tuned tuning profile inlining debug reclaim checked (Some provider))) in
-                  write-native-ir ir receipt key output) in
-    case arena-leave arena of _ -> status
+                  write-native-ir ir receipt key output
 
   write-native-ir :: forall r. using (io :: Io r) => Path -> Path -> String -> RuntimeOutput ->{IO r} Int
   write-native-ir ir receipt key output = case output of
@@ -1026,7 +1059,13 @@ module Cinch.Pipeline where
   emit-source-interfaces-tuned :: forall r. using (io :: Io r) => CompileTuning -> TargetProfile -> List LoadedInterface -> String -> Path ->{IO r, Diverge} Int
   emit-source-interfaces-tuned tuning profile interfaces source prefix = case fs-read (path-from-string source) of
     Err error -> write-failure prefix "bootstrap.export: cannot read source" pipeline-read-failed
-    Ok src -> case parse-for-tuning tuning source src (module-name-index (interface-fixity-headers interfaces)) of
+    Ok raw-src -> case expand-syntax-islands source raw-src of
+      Err msg -> write-failure prefix msg pipeline-parse-failed
+      Ok src -> emit-source-interfaces-expanded tuning profile interfaces source prefix src
+
+  emit-source-interfaces-expanded :: forall r. using (io :: Io r) => CompileTuning -> TargetProfile -> List LoadedInterface -> String -> Path -> Bytes ->{IO r, Diverge} Int
+  emit-source-interfaces-expanded tuning profile interfaces source prefix src =
+    case parse-for-tuning tuning source src (module-name-index (interface-fixity-headers interfaces)) of
       Failed bundle -> write-failure prefix (render-bundle bundle) pipeline-parse-failed
       Parsed program [] -> case target-view-program profile program of
         Err message -> write-failure prefix message pipeline-check-refused
@@ -1683,7 +1722,13 @@ module Cinch.Pipeline where
               if object-path-member provider-path [source, ir-name, object-name, abi-name, object-name <> ".new.o", object-name <> ".provider.o"] then write-failure ir "bootstrap.object: provider and output paths collide" pipeline-bad-args else
                 case fs-read (path-from-string source) of
                   Err error -> write-failure ir "bootstrap.object: cannot read source" pipeline-read-failed
-                  Ok bytes -> case parse-for-tuning tuning source bytes (module-name-index (interface-fixity-headers interfaces)) of
+                  Ok raw-bytes -> case expand-syntax-islands source raw-bytes of
+                    Err msg -> write-failure ir msg pipeline-parse-failed
+                    Ok bytes -> compile-source-library-object-expanded tuning inlining profile requested admitted interfaces provider document provider-code source ir object abi bytes
+
+  compile-source-library-object-expanded :: forall r. using (io :: Io r) => CompileTuning -> Bool -> TargetProfile -> List (String, List Nat) -> ValidatedInterfaces -> List LoadedInterface -> RuntimeObject -> Json -> Bytes -> String -> Path -> Path -> Path -> Bytes ->{IO r, Diverge} Int
+  compile-source-library-object-expanded tuning inlining profile requested admitted interfaces provider document provider-code source ir object abi bytes =
+    case parse-for-tuning tuning source bytes (module-name-index (interface-fixity-headers interfaces)) of
                     Failed bundle -> write-failure ir (render-bundle bundle) pipeline-parse-failed
                     Parsed program [] -> case target-view-program profile program of
                       Err message -> write-failure ir message pipeline-check-refused
@@ -1821,7 +1866,12 @@ module Cinch.Pipeline where
     let test-tuning = if tuning-is-release tuning then tuning-with-strategy Throughput tuning else tuning in
     case fs-read (path-from-string source) of
       Err _ -> report-test-failure ir ("bootstrap.test: cannot read source: " <> source) pipeline-read-failed
-      Ok src ->
+      Ok raw-src -> case expand-syntax-islands source raw-src of
+        Err msg -> report-test-failure ir msg pipeline-parse-failed
+        Ok src -> test-source-with-object-expanded test-tuning cfg inlining debug reclaim profile manifest config runtime ir executable object-copy source src
+
+  test-source-with-object-expanded :: forall r. using (io :: Io r) => CompileTuning -> TestCliConfig -> Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> Path -> String -> String -> String -> Bytes ->{IO r, Diverge} Int
+  test-source-with-object-expanded test-tuning cfg inlining debug reclaim profile manifest config runtime ir executable object-copy source src =
         let references = read-interface-inputs manifest in
         let configuration = read-runtime-object-config config in
         case (references, configuration) of
@@ -1882,7 +1932,13 @@ module Cinch.Pipeline where
     let test-tuning = if tuning-is-release tuning then tuning-with-strategy Throughput tuning else tuning in
     case fs-read (path-from-string source) of
       Err _ -> report-test-failure ir ("bootstrap.test: cannot read source: " <> source) pipeline-read-failed
-      Ok src -> case manifest-opt of
+      Ok raw-src -> case expand-syntax-islands source raw-src of
+        Err msg -> report-test-failure ir msg pipeline-parse-failed
+        Ok src -> test-source-standalone-expanded test-tuning cfg inlining debug reclaim profile manifest-opt runtime ir executable object-copy source src
+
+  test-source-standalone-expanded :: forall r. using (io :: Io r) => CompileTuning -> TestCliConfig -> Bool -> Bool -> Bool -> TargetProfile -> Option String -> String -> Path -> String -> String -> String -> Bytes ->{IO r, Diverge} Int
+  test-source-standalone-expanded test-tuning cfg inlining debug reclaim profile manifest-opt runtime ir executable object-copy source src =
+    case manifest-opt of
         None ->
           case parse-program-with-index-tuned test-tuning source src hash-map-empty of
             Failed bundle -> report-test-failure ir (render-bundle bundle) pipeline-parse-failed
@@ -1998,7 +2054,13 @@ module Cinch.Pipeline where
     case fs-read (path-from-string source) of
       Err _ -> report-bench-failure ir ("bootstrap.bench: cannot read source: " <> source) pipeline-read-failed
       Ok raw-src ->
-        let src = maybe-bundle-benchmark-lib source raw-src in
+        let bundled = maybe-bundle-benchmark-lib source raw-src in
+        case expand-syntax-islands source bundled of
+          Err msg -> report-bench-failure ir msg pipeline-parse-failed
+          Ok src -> bench-source-with-object-expanded bench-tuning cfg inlining debug reclaim profile manifest config runtime ir executable object-copy source src
+
+  bench-source-with-object-expanded :: forall r. using (io :: Io r) => CompileTuning -> BenchCliConfig -> Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> Path -> String -> String -> String -> Bytes ->{IO r, Diverge} Int
+  bench-source-with-object-expanded bench-tuning cfg inlining debug reclaim profile manifest config runtime ir executable object-copy source src =
         let references = read-interface-inputs manifest in
         let configuration = read-runtime-object-config config in
         case (references, configuration) of
@@ -2060,8 +2122,14 @@ module Cinch.Pipeline where
     case fs-read (path-from-string source) of
       Err _ -> report-bench-failure ir ("bootstrap.bench: cannot read source: " <> source) pipeline-read-failed
       Ok raw-src ->
-        let src = maybe-bundle-benchmark-lib source raw-src in
-        case manifest-opt of
+        let bundled = maybe-bundle-benchmark-lib source raw-src in
+        case expand-syntax-islands source bundled of
+          Err msg -> report-bench-failure ir msg pipeline-parse-failed
+          Ok src -> bench-source-standalone-expanded bench-tuning cfg inlining debug reclaim profile manifest-opt runtime ir executable object-copy source src
+
+  bench-source-standalone-expanded :: forall r. using (io :: Io r) => CompileTuning -> BenchCliConfig -> Bool -> Bool -> Bool -> TargetProfile -> Option String -> String -> Path -> String -> String -> String -> Bytes ->{IO r, Diverge} Int
+  bench-source-standalone-expanded bench-tuning cfg inlining debug reclaim profile manifest-opt runtime ir executable object-copy source src =
+    case manifest-opt of
           None ->
             case parse-program-with-index-tuned bench-tuning source src hash-map-empty of
               Failed bundle -> report-bench-failure ir (render-bundle bundle) pipeline-parse-failed
@@ -2154,7 +2222,15 @@ module Cinch.Pipeline where
       Err _ -> do
         _ <- ioWrite (string-to-bytes ("cinch verify-codegen: cannot read `" <> source <> "`\n"))
         2
-      Ok src -> case (manifest-opt, object-opt) of
+      Ok raw-src -> case expand-syntax-islands source raw-src of
+        Err msg -> do
+          _ <- ioWrite (string-to-bytes ("cinch verify-codegen: parse failed:\n" <> msg <> "\n"))
+          1
+        Ok src -> verify-codegen-expanded tuning profile manifest-opt object-opt module-name llvm-opt source src
+
+  verify-codegen-expanded :: forall r. using (io :: Io r) => CompileTuning -> TargetProfile -> Option String -> Option String -> String -> Option String -> String -> Bytes ->{IO r, Diverge} Int
+  verify-codegen-expanded tuning profile manifest-opt object-opt module-name llvm-opt source src =
+    case (manifest-opt, object-opt) of
         (Some manifest, Some config) ->
           let references = read-interface-inputs manifest in
           let configuration = read-runtime-object-config config in
@@ -2409,7 +2485,15 @@ module Cinch.Pipeline where
       Err _ -> do
         _ <- ioWrite (string-to-bytes ("cinch mutate: cannot read `" <> source <> "`\n"))
         2
-      Ok src -> case manifest-opt of
+      Ok raw-src -> case expand-syntax-islands source raw-src of
+        Err msg -> do
+          _ <- ioWrite (string-to-bytes ("cinch mutate: parse failed:\n" <> msg <> "\n"))
+          1
+        Ok src -> mutate-source-expanded tuning profile manifest-opt provider-opt library-opt mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt source src
+
+  mutate-source-expanded :: forall r. using (io :: Io r) => CompileTuning -> TargetProfile -> Option String -> Option RuntimeObject -> Option String -> Bool -> Bool -> Option String -> List String -> Bool -> Option String -> Option String -> String -> Bytes ->{IO r, Diverge} Int
+  mutate-source-expanded tuning profile manifest-opt provider-opt library-opt mode-verify mode-tests fn-filter cli-mutators json-out runtime-opt clang-opt source src =
+    case manifest-opt of
         Some manifest ->
           case read-validated-interfaces manifest of
             Err msg -> do

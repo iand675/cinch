@@ -1,0 +1,373 @@
+-- Web.Html: immutable HTML5 DOM AST, strict text/attribute/comment escaping,
+-- void-tag serialization, and `html!{...}` syntax-island builder surface.
+module Web.Html where
+
+  import Algebra.Semigroup
+  import Data.Bool
+  import Data.Bytes
+  import Data.Int
+  import Data.List
+  import Data.Nat
+  import Data.Option
+  import Data.String
+  import Relation.Eq
+  import Text.Builder
+  import Text.Html (html-escape)
+  import Text.Scan (string-downcase-ascii, string-starts-with)
+  import Text.Show (nat-to-string)
+  import Web.Types (Href, SafeHtml, href-to-string, safe-html-raw, unsafe-raw-html)
+
+  export HtmlAttr, HtmlAttrKV, HtmlAttrBool, HtmlAttrEvent
+  export HtmlNode, HtmlEl, HtmlText, HtmlRaw, HtmlFrag, HtmlComment, HtmlEmpty
+  export HtmlChild, html-child-node
+  export HtmlAttrValue, html-attr-value-string
+  export HtmlEventHandler, html-event-handler-string
+  export html-el, html-text, html-raw, html-node, html-frag, html-comment
+  export html-attr, html-bool-attr, html-on
+  export is-void-tag, render-html, render-html-safe, render-html-document
+
+
+  -- ---------------------------------------------------------------------------
+  -- AST types
+  -- ---------------------------------------------------------------------------
+
+  data HtmlAttr where
+    HtmlAttrKV :: String -> String -> HtmlAttr
+    HtmlAttrBool :: String -> HtmlAttr
+    HtmlAttrEvent :: String -> String -> HtmlAttr
+
+  implicit instance Eq_HtmlAttr :: Eq HtmlAttr where
+    (==) a b = case a of
+      HtmlAttrKV na va -> (
+        case b of
+          HtmlAttrKV nb vb -> na == nb && va == vb
+          _ -> False
+      )
+      HtmlAttrBool na -> (
+        case b of
+          HtmlAttrBool nb -> na == nb
+          _ -> False
+      )
+      HtmlAttrEvent ea ca -> (
+        case b of
+          HtmlAttrEvent eb cb -> ea == eb && ca == cb
+          _ -> False
+      )
+    (/=) a b = not (a == b)
+
+  data HtmlNode where
+    HtmlEl :: String -> List HtmlAttr -> List HtmlNode -> HtmlNode
+    HtmlText :: String -> HtmlNode
+    HtmlRaw :: SafeHtml -> HtmlNode
+    HtmlFrag :: List HtmlNode -> HtmlNode
+    HtmlComment :: String -> HtmlNode
+    HtmlEmpty :: HtmlNode
+
+  html-concat-lists :: List HtmlNode -> List HtmlNode -> List HtmlNode
+  html-concat-lists xs ys = case xs of
+    Nil -> ys
+    Cons x xr -> Cons x (html-concat-lists xr ys)
+
+  html-frag-items :: HtmlNode -> List HtmlNode
+  html-frag-items node = case node of
+    HtmlEmpty -> Nil
+    HtmlFrag items -> items
+    _ -> Cons node Nil
+
+  implicit instance Semigroup_HtmlNode :: Semigroup HtmlNode where
+    (<>) a b =
+      let flat = html-concat-lists (html-frag-items a) (html-frag-items b) in
+      case flat of
+        Nil -> HtmlEmpty
+        Cons only Nil -> only
+        _ -> HtmlFrag flat
+
+  eq-attr-list :: List HtmlAttr -> List HtmlAttr -> Bool
+  eq-attr-list xs ys = case xs of
+    Nil -> (case ys of Nil -> True; Cons _ _ -> False)
+    Cons x xr -> (case ys of Nil -> False; Cons y yr -> x == y && eq-attr-list xr yr)
+
+  eq-node-list :: List HtmlNode -> List HtmlNode -> Bool
+  eq-node-list xs ys = case xs of
+    Nil -> (case ys of Nil -> True; Cons _ _ -> False)
+    Cons x xr -> (case ys of Nil -> False; Cons y yr -> eq-html-node x y && eq-node-list xr yr)
+
+  eq-html-node :: HtmlNode -> HtmlNode -> Bool
+  eq-html-node a b = case a of
+    HtmlEmpty -> (case b of HtmlEmpty -> True; _ -> False)
+    HtmlText ta -> (case b of HtmlText tb -> ta == tb; _ -> False)
+    HtmlRaw sa -> (case b of HtmlRaw sb -> sa == sb; _ -> False)
+    HtmlComment ca -> (case b of HtmlComment cb -> ca == cb; _ -> False)
+    HtmlFrag fa -> (case b of HtmlFrag fb -> eq-node-list fa fb; _ -> False)
+    HtmlEl ta aa ca -> (
+      case b of
+        HtmlEl tb ab cb -> ta == tb && eq-attr-list aa ab && eq-node-list ca cb
+        _ -> False
+    )
+
+  implicit instance Eq_HtmlNode :: Eq HtmlNode where
+    (==) a b = eq-html-node a b
+    (/=) a b = not (a == b)
+
+
+  -- ---------------------------------------------------------------------------
+  -- Syntax-island conversion signatures and instances
+  -- ---------------------------------------------------------------------------
+
+  signature HtmlChild a where
+    html-child-node :: a -> HtmlNode
+
+  implicit instance HtmlChild_HtmlNode :: HtmlChild HtmlNode where
+    html-child-node n = n
+
+  implicit instance HtmlChild_String :: HtmlChild String where
+    html-child-node s = HtmlText s
+
+  implicit instance HtmlChild_Nat :: HtmlChild Nat where
+    html-child-node n = HtmlText (nat-to-string n)
+
+  implicit instance HtmlChild_I64 :: HtmlChild I64 where
+    html-child-node x = HtmlText (string-from-i64 x)
+
+  implicit instance HtmlChild_Bool :: HtmlChild Bool where
+    html-child-node flag = HtmlText (if flag then "true" else "false")
+
+  implicit instance HtmlChild_List :: HtmlChild (List HtmlNode) where
+    html-child-node xs = HtmlFrag xs
+
+  implicit instance HtmlChild_Option :: HtmlChild (Option HtmlNode) where
+    html-child-node opt = case opt of
+      None -> HtmlEmpty
+      Some n -> n
+
+  implicit instance HtmlChild_SafeHtml :: HtmlChild SafeHtml where
+    html-child-node raw = HtmlRaw raw
+
+  signature HtmlAttrValue a where
+    html-attr-value-string :: a -> String
+
+  implicit instance HtmlAttrValue_String :: HtmlAttrValue String where
+    html-attr-value-string s = s
+
+  implicit instance HtmlAttrValue_Nat :: HtmlAttrValue Nat where
+    html-attr-value-string n = nat-to-string n
+
+  implicit instance HtmlAttrValue_I64 :: HtmlAttrValue I64 where
+    html-attr-value-string x = string-from-i64 x
+
+  implicit instance HtmlAttrValue_Bool :: HtmlAttrValue Bool where
+    html-attr-value-string flag = if flag then "true" else "false"
+
+  implicit instance HtmlAttrValue_Href :: HtmlAttrValue Href where
+    html-attr-value-string h = href-to-string h
+
+  signature HtmlEventHandler h where
+    html-event-handler-string :: h -> String
+
+  implicit instance HtmlEventHandler_String :: HtmlEventHandler String where
+    html-event-handler-string cb = cb
+
+
+  -- ---------------------------------------------------------------------------
+  -- Constructor helpers exported for `html!{...}` syntax island
+  -- ---------------------------------------------------------------------------
+
+  html-el :: String -> List HtmlAttr -> List HtmlNode -> HtmlNode
+  html-el tag attrs children = HtmlEl tag attrs children
+
+  html-text :: String -> HtmlNode
+  html-text text = HtmlText text
+
+  html-raw :: SafeHtml -> HtmlNode
+  html-raw html = HtmlRaw html
+
+  html-node :: forall a. using (child :: HtmlChild a) => a -> HtmlNode
+  html-node x = html-child-node x
+
+  html-frag :: List HtmlNode -> HtmlNode
+  html-frag nodes = HtmlFrag nodes
+
+  html-comment :: String -> HtmlNode
+  html-comment body = HtmlComment body
+
+  html-attr :: forall a. using (attrv :: HtmlAttrValue a) => String -> a -> HtmlAttr
+  html-attr name val = HtmlAttrKV name (html-attr-value-string val)
+
+  html-bool-attr :: String -> HtmlAttr
+  html-bool-attr name = HtmlAttrBool name
+
+  html-on :: forall h. using (eh :: HtmlEventHandler h) => String -> h -> HtmlAttr
+  html-on ev cb = HtmlAttrEvent ev (html-event-handler-string cb)
+
+
+  -- ---------------------------------------------------------------------------
+  -- Tag / attribute / comment safety & HTML5 serialization
+  -- ---------------------------------------------------------------------------
+
+  bytes-slice-safe :: Bytes -> Nat -> Nat -> Bytes
+  bytes-slice-safe src start finish =
+    if start >= finish then bytes-new 0
+    else
+      let slen = bytes-len src in
+      let capped = if finish <= slen then finish else slen in
+      if start >= capped then bytes-new 0
+      else
+        let n = capped - start in
+        let dst = bytes-new n in
+        if 0 + n <= bytes-len dst && start + n <= bytes-len src then
+          let _ = bytes-copy-range dst src 0 start n in
+          dst
+        else bytes-new 0
+
+  is-ascii-alnum :: Nat -> Bool
+  is-ascii-alnum b =
+    (48 <= b && b <= 57) || (65 <= b && b <= 90) || (97 <= b && b <= 122)
+
+  is-safe-tag-byte :: Nat -> Bool
+  is-safe-tag-byte b = is-ascii-alnum b || b == 45 || b == 95 || b == 58
+
+  is-safe-attr-byte :: Nat -> Bool
+  is-safe-attr-byte b =
+    is-ascii-alnum b || b == 45 || b == 95 || b == 58 || b == 46
+
+  sanitize-ident-loop :: (Nat -> Bool) -> Bytes -> Nat -> Nat -> Builder -> Builder
+  sanitize-ident-loop pred bs pos len acc =
+    if pos >= len || pos >= bytes-len bs then acc
+    else
+      let b = bytes-get bs pos in
+      if pred b then
+        let chunk = bytes-slice-safe bs pos (pos + 1) in
+        sanitize-ident-loop pred bs (pos + 1) len (builder-add-bytes chunk acc)
+      else
+        sanitize-ident-loop pred bs (pos + 1) len acc
+
+  sanitize-tag-name :: String -> String
+  sanitize-tag-name raw =
+    let bs = string-to-bytes raw in
+    let clean = builder-run (sanitize-ident-loop is-safe-tag-byte bs 0 (bytes-len bs) builder-new) in
+    if string-byte-length clean == 0 then "div" else clean
+
+  sanitize-attr-name :: String -> String
+  sanitize-attr-name raw =
+    let bs = string-to-bytes raw in
+    builder-run (sanitize-ident-loop is-safe-attr-byte bs 0 (bytes-len bs) builder-new)
+
+  sanitize-comment-loop :: Bytes -> Nat -> Nat -> Builder -> Builder
+  sanitize-comment-loop bs pos len acc =
+    if pos >= len || pos >= bytes-len bs then acc
+    else
+      let b = bytes-get bs pos in
+      if b == 45 && pos + 1 < len && pos + 1 < bytes-len bs && bytes-get bs (pos + 1) == 45 then
+        -- Break "--" sequences so a comment cannot close prematurely (`-->` / `--!>`).
+        sanitize-comment-loop bs (pos + 2) len (builder-add-string "- -" acc)
+      else if b == 62 then
+        sanitize-comment-loop bs (pos + 1) len (builder-add-string "&gt;" acc)
+      else
+        let chunk = bytes-slice-safe bs pos (pos + 1) in
+        sanitize-comment-loop bs (pos + 1) len (builder-add-bytes chunk acc)
+
+  sanitize-comment-body :: String -> String
+  sanitize-comment-body raw =
+    let bs = string-to-bytes raw in
+    let body = builder-run (sanitize-comment-loop bs 0 (bytes-len bs) builder-new) in
+    if string-byte-length body > 0 then
+      let b2 = string-to-bytes body in
+      let b2len = bytes-len b2 in
+      if 1 <= b2len then
+        let last-pos = b2len - 1 in
+        if last-pos < bytes-len b2 && bytes-get b2 last-pos == 45 then body <> " "
+        else body
+      else body
+    else body
+
+  is-void-tag :: String -> Bool
+  is-void-tag tag =
+    let lower = string-downcase-ascii tag in
+    lower == "area"
+      || lower == "base"
+      || lower == "br"
+      || lower == "col"
+      || lower == "embed"
+      || lower == "hr"
+      || lower == "img"
+      || lower == "input"
+      || lower == "link"
+      || lower == "meta"
+      || lower == "param"
+      || lower == "source"
+      || lower == "track"
+      || lower == "wbr"
+
+  normalize-event-attr-name :: String -> String
+  normalize-event-attr-name ev =
+    let clean = sanitize-attr-name ev in
+    let lower = string-downcase-ascii clean in
+    if string-starts-with "on" lower then clean
+    else "on" <> clean
+
+  render-attr :: HtmlAttr -> Builder -> Builder
+  render-attr attr acc = case attr of
+    HtmlAttrKV name val ->
+      let clean-name = sanitize-attr-name name in
+      if string-byte-length clean-name == 0 then acc
+      else
+        builder-add-string " " acc
+          |> builder-add-string clean-name
+          |> builder-add-string "=\""
+          |> builder-add-string (html-escape val)
+          |> builder-add-string "\""
+    HtmlAttrBool name ->
+      let clean-name = sanitize-attr-name name in
+      if string-byte-length clean-name == 0 then acc
+      else builder-add-string " " acc |> builder-add-string clean-name
+    HtmlAttrEvent ev cb ->
+      let attr-name = normalize-event-attr-name ev in
+      if string-byte-length attr-name == 0 then acc
+      else
+        builder-add-string " " acc
+          |> builder-add-string attr-name
+          |> builder-add-string "=\""
+          |> builder-add-string (html-escape cb)
+          |> builder-add-string "\""
+
+  render-attrs :: List HtmlAttr -> Builder -> Builder
+  render-attrs attrs acc = case attrs of
+    Nil -> acc
+    Cons attr rest -> render-attrs rest (render-attr attr acc)
+
+  render-nodes :: List HtmlNode -> Builder -> Builder
+  render-nodes nodes acc = case nodes of
+    Nil -> acc
+    Cons node rest -> render-nodes rest (render-node-into node acc)
+
+  render-node-into :: HtmlNode -> Builder -> Builder
+  render-node-into node acc = case node of
+    HtmlEmpty -> acc
+    HtmlText txt -> builder-add-string (html-escape txt) acc
+    HtmlRaw raw -> builder-add-string (safe-html-raw raw) acc
+    HtmlComment body ->
+      builder-add-string "<!--" acc
+        |> builder-add-string (sanitize-comment-body body)
+        |> builder-add-string "-->"
+    HtmlFrag children -> render-nodes children acc
+    HtmlEl tag attrs children ->
+      let clean-tag = sanitize-tag-name tag in
+      let b0 = builder-add-string "<" acc |> builder-add-string clean-tag in
+      let b1 = render-attrs attrs b0 |> builder-add-string ">" in
+      if is-void-tag clean-tag then b1
+      else
+        render-nodes children b1
+          |> builder-add-string "</"
+          |> builder-add-string clean-tag
+          |> builder-add-string ">"
+
+  render-html :: HtmlNode -> String
+  render-html node = builder-run (render-node-into node builder-new)
+
+  render-html-safe :: HtmlNode -> SafeHtml
+  render-html-safe node = unsafe-raw-html (render-html node)
+
+  render-html-document :: HtmlNode -> SafeHtml
+  render-html-document node =
+    let b = builder-add-string "<!DOCTYPE html>" builder-new |> render-node-into node in
+    unsafe-raw-html (builder-run b)

@@ -1,0 +1,193 @@
+-- Web.Scale: capacity & memory planner for multi-million-connection
+-- WebSocket/Channel/LiveView deployments across core-sharded actors.
+--
+-- Models the per-connection fixed-slab actor slot (128B POD), PubSub hub
+-- connection/subscription nodes, cross-shard MPSC mesh rings, and per-socket
+-- scratch buffers to verify RAM budget fit before allocating shards.
+module Web.Scale where
+
+  import Data.Bool
+  import Data.Machine
+  import Data.Option
+
+  export ScaleConfig, sc-target-conns, sc-shards, sc-actor-bytes, sc-hub-conn-bytes
+  export sc-hub-sub-bytes, sc-avg-subs-per-conn, sc-max-topics, sc-ring-slots
+  export sc-socket-buf-bytes, sc-ram-budget-mb
+  export ScalePlan, sp-shards, sp-conns-per-shard, sp-actor-slab-bytes, sp-hub-bytes
+  export sp-mesh-bytes, sp-socket-bytes, sp-total-bytes-per-conn, sp-total-ram-mb, sp-fits-budget
+  export scale-config-default2m, scale-compute-plan, scale-shard-for-conn
+
+
+  -- ---------------------------------------------------------------------------
+  -- Scale configuration & computed capacity plan
+  -- ---------------------------------------------------------------------------
+
+  record ScaleConfig where
+    sc-target-conns :: U64
+    sc-shards :: U32
+    sc-actor-bytes :: U32
+    sc-hub-conn-bytes :: U32
+    sc-hub-sub-bytes :: U32
+    sc-avg-subs-per-conn :: U32
+    sc-max-topics :: U32
+    sc-ring-slots :: U64
+    sc-socket-buf-bytes :: U32
+    sc-ram-budget-mb :: U64
+
+  sc-target-conns :: ScaleConfig -> U64
+  sc-target-conns c = c.sc-target-conns
+
+  sc-shards :: ScaleConfig -> U32
+  sc-shards c = c.sc-shards
+
+  sc-actor-bytes :: ScaleConfig -> U32
+  sc-actor-bytes c = c.sc-actor-bytes
+
+  sc-hub-conn-bytes :: ScaleConfig -> U32
+  sc-hub-conn-bytes c = c.sc-hub-conn-bytes
+
+  sc-hub-sub-bytes :: ScaleConfig -> U32
+  sc-hub-sub-bytes c = c.sc-hub-sub-bytes
+
+  sc-avg-subs-per-conn :: ScaleConfig -> U32
+  sc-avg-subs-per-conn c = c.sc-avg-subs-per-conn
+
+  sc-max-topics :: ScaleConfig -> U32
+  sc-max-topics c = c.sc-max-topics
+
+  sc-ring-slots :: ScaleConfig -> U64
+  sc-ring-slots c = c.sc-ring-slots
+
+  sc-socket-buf-bytes :: ScaleConfig -> U32
+  sc-socket-buf-bytes c = c.sc-socket-buf-bytes
+
+  sc-ram-budget-mb :: ScaleConfig -> U64
+  sc-ram-budget-mb c = c.sc-ram-budget-mb
+
+  record ScalePlan where
+    sp-shards :: U32
+    sp-conns-per-shard :: U32
+    sp-actor-slab-bytes :: U64
+    sp-hub-bytes :: U64
+    sp-mesh-bytes :: U64
+    sp-socket-bytes :: U64
+    sp-total-bytes-per-conn :: U64
+    sp-total-ram-mb :: U64
+    sp-fits-budget :: Bool
+
+  sp-shards :: ScalePlan -> U32
+  sp-shards p = p.sp-shards
+
+  sp-conns-per-shard :: ScalePlan -> U32
+  sp-conns-per-shard p = p.sp-conns-per-shard
+
+  sp-actor-slab-bytes :: ScalePlan -> U64
+  sp-actor-slab-bytes p = p.sp-actor-slab-bytes
+
+  sp-hub-bytes :: ScalePlan -> U64
+  sp-hub-bytes p = p.sp-hub-bytes
+
+  sp-mesh-bytes :: ScalePlan -> U64
+  sp-mesh-bytes p = p.sp-mesh-bytes
+
+  sp-socket-bytes :: ScalePlan -> U64
+  sp-socket-bytes p = p.sp-socket-bytes
+
+  sp-total-bytes-per-conn :: ScalePlan -> U64
+  sp-total-bytes-per-conn p = p.sp-total-bytes-per-conn
+
+  sp-total-ram-mb :: ScalePlan -> U64
+  sp-total-ram-mb p = p.sp-total-ram-mb
+
+  sp-fits-budget :: ScalePlan -> Bool
+  sp-fits-budget p = p.sp-fits-budget
+
+
+  -- ---------------------------------------------------------------------------
+  -- Default 2,000,000 connection configuration & sizing planner
+  -- ---------------------------------------------------------------------------
+
+  scale-config-default2m :: ScaleConfig
+  scale-config-default2m =
+    ScaleConfig
+      { sc-target-conns = 2000000
+      , sc-shards = 16
+      , sc-actor-bytes = 128
+      , sc-hub-conn-bytes = 64
+      , sc-hub-sub-bytes = 40
+      , sc-avg-subs-per-conn = 2
+      , sc-max-topics = 16384
+      , sc-ring-slots = 4096
+      , sc-socket-buf-bytes = 1024
+      , sc-ram-budget-mb = 8192
+      }
+
+  ceil-div-u64 :: U64 -> U64 -> U64
+  ceil-div-u64 num den =
+    if eq-u64 den 0 then 0
+    else if eq-u64 num 0 then 0
+    else
+      let padded = saturating-add-u64 num (wrapping-sub-u64 den 1) in
+      case checked-div-u64 padded den of
+        Some q -> q
+        None -> 0
+
+  clamp-u64-to-u32 :: U64 -> U32
+  clamp-u64-to-u32 v =
+    if gt-u64 v 4294967295 then 4294967295
+    else wrapping-u64-to-u32 v
+
+  scale-compute-plan :: ScaleConfig -> ScalePlan
+  scale-compute-plan cfg =
+    let conns = cfg.sc-target-conns in
+    let shards = cfg.sc-shards in
+    let conns-per-shard-u64 = ceil-div-u64 conns (u32-to-u64 shards) in
+    let conns-per-shard = clamp-u64-to-u32 conns-per-shard-u64 in
+    let actor-slab-bytes = saturating-mul-u64 conns (u32-to-u64 cfg.sc-actor-bytes) in
+    let sub-per-conn = saturating-mul-u64 (u32-to-u64 cfg.sc-hub-sub-bytes) (u32-to-u64 cfg.sc-avg-subs-per-conn) in
+    let hub-per-conn = saturating-add-u64 (u32-to-u64 cfg.sc-hub-conn-bytes) sub-per-conn in
+    let topic-table-bytes = saturating-mul-u64 (u32-to-u64 cfg.sc-max-topics) 64 in
+    let hub-bytes = saturating-add-u64 (saturating-mul-u64 conns hub-per-conn) topic-table-bytes in
+    let mesh-ring-bytes-per-shard = saturating-mul-u64 cfg.sc-ring-slots 64 in
+    let mesh-bytes = saturating-mul-u64 (u32-to-u64 shards) mesh-ring-bytes-per-shard in
+    let socket-bytes = saturating-mul-u64 conns (u32-to-u64 cfg.sc-socket-buf-bytes) in
+    let total-bytes =
+          saturating-add-u64
+            (saturating-add-u64 actor-slab-bytes hub-bytes)
+            (saturating-add-u64 mesh-bytes socket-bytes) in
+    let per-conn = (
+          case checked-div-u64 total-bytes conns of
+            Some b -> b
+            None -> 0
+        ) in
+    let total-ram-mb = ceil-div-u64 total-bytes 1048576 in
+    let fits = le-u64 total-ram-mb cfg.sc-ram-budget-mb in
+    ScalePlan
+      { sp-shards = shards
+      , sp-conns-per-shard = conns-per-shard
+      , sp-actor-slab-bytes = actor-slab-bytes
+      , sp-hub-bytes = hub-bytes
+      , sp-mesh-bytes = mesh-bytes
+      , sp-socket-bytes = socket-bytes
+      , sp-total-bytes-per-conn = per-conn
+      , sp-total-ram-mb = total-ram-mb
+      , sp-fits-budget = fits
+      }
+
+  mix-conn-id :: U64 -> U64
+  mix-conn-id x0 =
+    let x1 = wrapping-mul-u64 (bit-xor-u64 x0 (wrapping-shr-u64 x0 30)) 0xBF58476D1CE4E5B9 in
+    let x2 = wrapping-mul-u64 (bit-xor-u64 x1 (wrapping-shr-u64 x1 27)) 0x94D049BB133111EB in
+    bit-xor-u64 x2 (wrapping-shr-u64 x2 31)
+
+  scale-shard-for-conn :: U64 -> U32 -> U32
+  scale-shard-for-conn conn-id shards =
+    if eq-u32 shards 0 then 0
+    else
+      let h = mix-conn-id conn-id in
+      let idx-u64 = (
+            case checked-rem-u64 h (u32-to-u64 shards) of
+              Some r -> r
+              None -> 0
+          ) in
+      wrapping-u64-to-u32 idx-u64

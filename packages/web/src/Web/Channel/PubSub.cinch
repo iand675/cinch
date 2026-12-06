@@ -1,0 +1,104 @@
+module Web.Channel.PubSub where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.Hash
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.String
+  import Engine.Ring.Spsc
+  import Engine.Types
+  import Net.Http.WebSocket.Frame
+  import Net.Http.WebSocket.Hub
+  import Relation.Eq
+  import Relation.Ord
+
+  export PubSubHub
+  export pubsub-new-standalone, pubsub-new-with-mesh, pubsub-destroy
+  export pubsub-topic-id
+  export pubsub-connect, pubsub-disconnect
+  export pubsub-subscribe, pubsub-unsubscribe
+  export pubsub-broadcast-dma, pubsub-broadcast-bytes, pubsub-drain-remote
+  export pubsub-topic-sub-count, pubsub-conn-count
+
+  -- ===========================================================================
+  -- PubSub Hub Wrapper Over Net.Http.WebSocket.Hub & CoreMesh
+  -- ===========================================================================
+
+  record PubSubHub where
+    psh-hub :: WsHub
+    psh-max-topics :: U32
+
+  pubsub-new-standalone :: U16 -> U32 -> U32 -> U32 ->{IO, MVar} Option PubSubHub
+  pubsub-new-standalone core max-conns max-topics max-subs =
+    case ws-hub-new-standalone (core-id core) max-conns max-topics max-subs of
+      None -> None
+      Some hub -> Some (PubSubHub hub max-topics)
+
+  pubsub-new-with-mesh :: U16 -> CoreMesh -> U32 -> U32 -> U32 ->{IO, MVar} Option PubSubHub
+  pubsub-new-with-mesh core mesh max-conns max-topics max-subs =
+    case ws-hub-new (core-id core) mesh max-conns max-topics max-subs of
+      None -> None
+      Some hub -> Some (PubSubHub hub max-topics)
+
+  pubsub-destroy :: PubSubHub ->{IO, MVar} Unit
+  pubsub-destroy ps = ws-hub-destroy ps.psh-hub
+
+  pubsub-topic-id :: PubSubHub -> String -> U32
+  pubsub-topic-id ps topic =
+    let max-t = ps.psh-max-topics in
+    if eq-u32 max-t 0 then 0
+    else
+      let h = hash topic in
+      case checked-rem h (u32-to-nat max-t) of
+        None -> 0
+        Some idx ->
+          if idx <= 4294967295 then wrapping-i64-to-u32 (nat-to-i64 idx)
+          else 0
+
+  pubsub-connect :: PubSubHub -> I32 -> U64 ->{MVar} GenHandle
+  pubsub-connect ps raw-fd ctx-tag =
+    ws-hub-connect ps.psh-hub (fd-of raw-fd) ctx-tag
+
+  pubsub-disconnect :: PubSubHub -> GenHandle ->{MVar} Bool
+  pubsub-disconnect ps conn-h =
+    ws-hub-disconnect ps.psh-hub conn-h
+
+  pubsub-subscribe :: PubSubHub -> GenHandle -> U32 ->{MVar} GenHandle
+  pubsub-subscribe ps conn-h topic-id =
+    ws-hub-subscribe ps.psh-hub conn-h topic-id
+
+  pubsub-unsubscribe :: PubSubHub -> GenHandle ->{MVar} Bool
+  pubsub-unsubscribe ps sub-h =
+    ws-hub-unsubscribe ps.psh-hub sub-h
+
+  #[no-alloc]
+  pubsub-broadcast-dma :: PubSubHub -> U32 -> U8 -> U64 -> U32 -> U64 -> U64 ->{MVar} WsPublishStats
+  pubsub-broadcast-dma ps topic-id opcode payload-addr payload-len sender-raw extra =
+    ws-hub-publish ps.psh-hub topic-id opcode payload-addr payload-len sender-raw extra
+
+  pubsub-broadcast-bytes :: PubSubHub -> U32 -> Bytes -> U64 ->{MVar} WsPublishStats
+  pubsub-broadcast-bytes ps topic-id payload sender-raw =
+    let blen = bytes-len-i64 payload in
+    if le-i64 blen 0 then
+      ws-hub-publish ps.psh-hub topic-id ws-op-text 0 0 sender-raw 0
+    else
+      let addr = wrapping-i64-to-u64 (bytes-data payload) in
+      let len32 =
+            if gt-i64 blen 4294967295 then 4294967295
+            else wrapping-i64-to-u32 blen
+      in
+      ws-hub-publish ps.psh-hub topic-id ws-op-text addr len32 sender-raw 0
+
+  pubsub-drain-remote :: PubSubHub -> U32 -> U64 ->{MVar} WsDrainStats
+  pubsub-drain-remote ps topic-id max-msgs =
+    ws-hub-drain-remote ps.psh-hub topic-id max-msgs
+
+  pubsub-topic-sub-count :: PubSubHub -> U32 ->{MVar} U32
+  pubsub-topic-sub-count ps topic-id =
+    ws-hub-topic-sub-count ps.psh-hub topic-id
+
+  pubsub-conn-count :: PubSubHub ->{MVar} U32
+  pubsub-conn-count ps =
+    ws-hub-conn-count ps.psh-hub

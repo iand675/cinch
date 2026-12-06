@@ -1,12 +1,12 @@
 # Self-hosted Cinch compiler (`compiler/`)
 
-`compiler/` contains the Cinch compiler written in Cinch: 73 `Cinch.*.cinch` modules implementing lexing, layout, parsing, macro expansion, module and interface loading, type/effect/refinement/proof/tactic/ownership/temporal checking, formal primitive verification, Core verification, interactive LSP proof goals, and typed LLVM IR + native object emission (including multi-tier CPU ISA multiversioning).
+`compiler/` contains the Cinch compiler written in Cinch: 100 `Cinch.*.cinch` modules implementing lexing, layout, parsing, syntax island expansion, macro expansion, module and interface loading, type/effect/refinement/proof/tactic/ownership/temporal checking, formal primitive verification, Core verification, interactive LSP proof goals, and typed LLVM IR + native object emission (including multi-tier CPU ISA multiversioning).
 
 Both `compiler/` and the Rust seed (`seed/`) speak **interface schema 10** and **runtime ABI 10** (`Cinch.RuntimeAbi.cinch`), including memory-mapped packed interfaces (`.cpk`).
 
 ## Two compiler trees
 
-- **`compiler/` (this directory)** is the self-hosted Cinch compiler. All 73 compiler modules use the `Cinch.` namespace and can import any module from `seed/prelude/` via automatic stdlib closure bundling.
+- **`compiler/` (this directory)** is the self-hosted Cinch compiler. All 100 compiler modules use the `Cinch.` namespace and can import any module from `seed/prelude/` via automatic stdlib closure bundling.
 - **`seed/` (beside this directory)** is the Rust bootstrap seed: it builds Stage 1 from scratch, owns the `cinchruntime` archive, and holds the `seed/prelude/` standard library sources.
 
 ## Directory layout
@@ -15,7 +15,7 @@ Both `compiler/` and the Rust seed (`seed/`) speak **interface schema 10** and *
 
 | Path | Contents |
 | --- | --- |
-| `Cinch.*.cinch` | The 73 compiler implementation modules (one module per file matching its dotted name) |
+| `Cinch.*.cinch` | The 100 compiler implementation modules (one module per file matching its dotted name) |
 | `programs/` | Standalone rung drivers (`Run.<Rung>.cinch`) and counterexample fixtures |
 | `pins/` | Lockfiles (`stage0.lock.json`, `library-provider.lock.json`) and `--object-roots` tables |
 | `evidence/` | Recorded verification receipts grouped by subject (`current/`, `stdlib/`, `native/`, `runtime/`, `other/`) |
@@ -28,7 +28,7 @@ Both `compiler/` and the Rust seed (`seed/`) speak **interface schema 10** and *
 
 | Pipeline stage | Modules |
 | --- | --- |
-| **Syntax & AST** | `Cinch.Ast`, `Cinch.Parse`, `Cinch.Layout`, `Cinch.Report`, `Cinch.Document`, `Cinch.Target`, `Cinch.TargetLiterals`, `Cinch.Expand` |
+| **Syntax & AST** | `Cinch.Ast`, `Cinch.Parse`, `Cinch.Layout`, `Cinch.Report`, `Cinch.Document`, `Cinch.Target`, `Cinch.TargetLiterals`, `Cinch.Expand`, `Cinch.SyntaxIsland` |
 | **Resolution & interfaces** | `Cinch.Resolve`, `Cinch.Nominal`, `Cinch.Load`, `Cinch.Interface`, `Cinch.Manifest`, `Cinch.Package`, `Cinch.PackageHash`, `Cinch.PackageWrite`, `Cinch.PackedBody`, `Cinch.Export`, `Cinch.ExportNominal`, `Cinch.ExportType`, `Cinch.Inputs`, `Cinch.Index` |
 | **Static checking & Core** | `Cinch.Builtin`, `Cinch.Contracts`, `Cinch.BodyContract`, `Cinch.BodyScope`, `Cinch.Type`, `Cinch.Promote`, `Cinch.Infer`, `Cinch.Instance`, `Cinch.Dictionary`, `Cinch.Check`, `Cinch.Core`, `Cinch.CoreBody`, `Cinch.Global`, `Cinch.Kinds`, `Cinch.Typing`, `Cinch.Foreign`, `Cinch.Logical`, `Cinch.Proof`, `Cinch.ProofGoals`, `Cinch.Simp`, `Cinch.PrimVerify`, `Cinch.Eval`, `Cinch.PartialEval`, `Cinch.Total`, `Cinch.TotalRules`, `Cinch.TotalSemantics`, `Cinch.Guarded`, `Cinch.Eager`, `Cinch.Usage`, `Cinch.Borrow`, `Cinch.Ownership`, `Cinch.Temporal`, `Cinch.TemporalCheck`, `Cinch.TemporalMc`, `Cinch.Unpack`, `Cinch.UnpackMatch`, `Cinch.Stage`, `Cinch.StageEval`, `Cinch.Ad` |
 | **Parallel, tooling & codegen** | `Cinch.Parallel`, `Cinch.Incremental`, `Cinch.Lsp`, `Cinch.RuntimeAbi`, `Cinch.Ir`, `Cinch.RuntimeIr`, `Cinch.Object`, `Cinch.Driver`, `Cinch.Pipeline`, `Cinch.Test`, `Cinch.TestRunner`, `Cinch.BenchRunner` |

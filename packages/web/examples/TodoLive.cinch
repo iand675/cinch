@@ -1,0 +1,402 @@
+-- End-to-end executable TodoLive example exercising Servant-style `Web.Api`,
+-- RFC 9110 `Web.Resource.Machine`, `html!{...}` SSR shell, `live!{...}`
+-- reactive LiveView with dirty-bitmask diffing, and `Web.Sim` HTTP/1.1 +
+-- WebSocket simulation with zero leaks.
+module Main where
+
+  import Algebra.Semigroup
+  import Data.Bool
+  import Data.Bytes
+  import Data.Int
+  import Data.Json
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Net.Http.Types as Http
+  import Relation.Eq
+  import Text.Json hiding (or-else)
+  import Text.Scan hiding (string-join)
+  import Text.Show
+  import Web.Types
+  import Web.Codec
+  import Web.Html as Html
+  import Web.Live.Template as Live
+  import Web.Directive
+  import Web.Api
+  import Web.Resource.Machine
+  import Web.Live.View
+  import Web.Server
+  import Web.Sim
+
+  import syntax "../syntax/html.syntax.json" as html
+  import syntax "../syntax/live.syntax.json" as live
+
+  has-substr :: String -> String -> Bool
+  has-substr needle haystack = string-contains needle haystack
+
+  bytes-to-str :: Bytes -> String
+  bytes-to-str bs = case string-from-bytes bs of
+    Some s -> s
+    None -> ""
+
+  pair-lookup :: String -> List (String, String) -> Option String
+  pair-lookup key pairs = case pairs of
+    Nil -> None
+    Cons (k, v) rest ->
+      if k == key then Some v
+      else pair-lookup key rest
+
+  json-field :: String -> Json -> Option Json
+  json-field key val = case val of
+    JObj k v rest ->
+      if k == key then Some v
+      else json-field key rest
+    _ -> None
+
+  list-append :: forall a. List a -> a -> List a
+  list-append xs item = case xs of
+    Nil -> Cons item Nil
+    Cons h t -> Cons h (list-append t item)
+
+  -- ---------------------------------------------------------------------------
+  -- 1. Todo domain + Servant ApiSpec + OpenAPI + Href + Router
+  -- ---------------------------------------------------------------------------
+
+  record TodoItem where
+    td-id :: Nat
+    td-title :: String
+    td-done :: Bool
+
+  record TodoState where
+    ts-heading :: String
+    ts-count-label :: String
+    ts-has-done :: Bool
+    ts-items :: List TodoItem
+    ts-next-id :: Nat
+
+  any-done :: List TodoItem -> Bool
+  any-done xs = case xs of
+    Nil -> False
+    Cons item rest ->
+      if item.td-done then True
+      else any-done rest
+
+  toggle-by-id :: Nat -> List TodoItem -> List TodoItem
+  toggle-by-id target-id xs = case xs of
+    Nil -> Nil
+    Cons item rest ->
+      let next-item =
+            if item.td-id == target-id then
+              TodoItem { td-id = item.td-id, td-title = item.td-title, td-done = not item.td-done }
+            else item
+      in
+      Cons next-item (toggle-by-id target-id rest)
+
+  ep-list-todos :: ApiEndpoint
+  ep-list-todos =
+    api-with-summary "List todos" "listTodos"
+      (api-with-response-of 200 "Todo array" (None :: Option Json)
+        (api-get 1 [SegLit "todos"]))
+
+  ep-get-todo :: ApiEndpoint
+  ep-get-todo =
+    api-with-summary "Get todo" "getTodo"
+      (api-with-response-of 200 "Single todo" (None :: Option Json)
+        (api-get 2 [SegLit "todos", SegCapture "id" "nat"]))
+
+  ep-put-todo :: ApiEndpoint
+  ep-put-todo =
+    api-with-summary "Update todo" "updateTodo"
+      (api-with-body-of True "Todo JSON" (None :: Option Json)
+        (api-with-response-of 200 "Updated todo" (None :: Option Json)
+          (api-put 3 [SegLit "todos", SegCapture "id" "nat"])))
+
+  todo-api-spec :: ApiSpec
+  todo-api-spec = api-from-endpoints [ep-list-todos, ep-get-todo, ep-put-todo]
+
+  check-api-layer :: Unit ->{IO, MVar} Bool
+  check-api-layer _ =
+    let href-str = href-to-string (api-href ep-get-todo [("id", "42")] [("view", "full")]) in
+    let href-ok = href-str == "/todos/42?view=full" in
+    let openapi-str = bytes-to-str (ordered-json-bytes (api-openapi-json "Todo API" "1.0.0" todo-api-spec)) in
+    let openapi-ok =
+          has-substr "3.1.0" openapi-str
+            && has-substr "/todos/{id}" openapi-str
+            && has-substr "getTodo" openapi-str
+            && has-substr "updateTodo" openapi-str
+    in
+    case api-compile-router todo-api-spec of
+      Err _ -> False
+      Ok router ->
+        let req-get = mk-request-ctx Http.MethodGet "/todos/42" "" Nil (bytes-new 0) in
+        let match-ok = (
+              case api-match-request router req-get of
+                ApiMatched ep params ->
+                  eq-u32 ep.ep-id 2
+                    && (case pair-lookup "id" params of Some v -> v == "42"; None -> False)
+                _ -> False
+            ) in
+        let req-del = mk-request-ctx Http.MethodDelete "/todos/42" "" Nil (bytes-new 0) in
+        let method405-ok = (
+              case api-match-request router req-del of
+                ApiMethodNotAllowed _ -> True
+                _ -> False
+            ) in
+        let req-miss = mk-request-ctx Http.MethodGet "/missing" "" Nil (bytes-new 0) in
+        let not-found-ok = (
+              case api-match-request router req-miss of
+                ApiNotFound -> True
+                _ -> False
+            ) in
+        let _d = api-destroy-router router in
+        href-ok && openapi-ok && match-ok && method405-ok && not-found-ok
+
+  -- ---------------------------------------------------------------------------
+  -- 2. RFC 9110 ResourceCallbacks endpoint for /todos/:id
+  -- ---------------------------------------------------------------------------
+
+  todo-etag :: ETag
+  todo-etag = StrongETag "todo-v1"
+
+  todo-resource :: ResourceCallbacks
+  todo-resource =
+    rc-with-allowed-methods [Http.MethodGet, Http.MethodHead, Http.MethodPut]
+      (rc-with-is-authorized
+        (\ctx -> case req-header "authorization" ctx of
+          Some tok -> tok == "Bearer todo-secret"
+          None -> False)
+        (rc-with-generate-etag (\_ -> Some todo-etag)
+          (rc-with-to-json
+            (\_ -> Some
+              (JObj "id" (JNum 1)
+                (JObj "title" (JStr "Initial task")
+                  (JObj "done" (JBool False) JObjEnd))))
+            (rc-with-from-json
+              (\ctx _body -> Some
+                (response-json 200
+                  (JObj "updated" (JBool True)
+                    (JObj "path" (JStr (req-path ctx)) JObjEnd))))
+              default-resource))))
+
+  check-resource-rfc9110 :: Unit -> Bool
+  check-resource-rfc9110 _ =
+    let auth-hdr = MkHeaderPair "Authorization" "Bearer todo-secret" in
+    let json-accept = MkHeaderPair "Accept" "application/json" in
+    let json-ct = MkHeaderPair "Content-Type" "application/json" in
+    let put-body = ordered-json-bytes (JObj "done" (JBool True) JObjEnd) in
+    let ctx-unauth = mk-request-ctx Http.MethodGet "/todos/1" "" [json-accept] (bytes-new 0) in
+    let r401 = execute-resource todo-resource ctx-unauth in
+    let ctx-etag =
+          mk-request-ctx Http.MethodGet "/todos/1" ""
+            [auth-hdr, json-accept, MkHeaderPair "If-None-Match" (etag-to-header todo-etag)]
+            (bytes-new 0) in
+    let r304 = execute-resource todo-resource ctx-etag in
+    let ctx-precond-fail =
+          mk-request-ctx Http.MethodPut "/todos/1" ""
+            [auth-hdr, json-ct, MkHeaderPair "If-Match" "\"stale-v0\""]
+            put-body in
+    let r412 = execute-resource todo-resource ctx-precond-fail in
+    let ctx-put-ok =
+          mk-request-ctx Http.MethodPut "/todos/1" ""
+            [auth-hdr, json-ct, MkHeaderPair "If-Match" (etag-to-header todo-etag)]
+            put-body in
+    let r200 = execute-resource todo-resource ctx-put-ok in
+    resp-status r401 == 401
+      && resp-status r304 == 304
+      && resp-status r412 == 412
+      && resp-status r200 == 200
+      && has-substr "\"updated\"" (bytes-to-str (resp-body r200))
+      && has-substr "/todos/1" (bytes-to-str (resp-body r200))
+
+  -- ---------------------------------------------------------------------------
+  -- 3. SSR HTML shell (`html!{...}`) + Reactive Todo LiveView (`live!{...}`)
+  -- ---------------------------------------------------------------------------
+
+  render-todo-live :: TodoState -> Live.LiveNode
+  render-todo-live st = live!{
+    <section class="todo-live">
+      <h1>#{st.ts-heading}</h1>
+      <p class="summary">Count: #{st.ts-count-label}</p>
+      @if {st.ts-has-done} {
+        <span class="status-badge">some-completed</span>
+      } @else {
+        <span class="status-badge">all-pending</span>
+      }
+      <form phx-submit="add">
+        <input type="text" name="title" placeholder="New todo">
+        <button type="submit">Add</button>
+      </form>
+      <ul class="todo-list">
+        @for item in {st.ts-items} {
+          <li class="todo-item" data-id={nat-to-string item.td-id} data-done={if item.td-done then "true" else "false"} phx-click="toggle">#{item.td-title}</li>
+        }
+      </ul>
+    </section>
+  }
+
+  render-ssr-shell :: String -> SafeHtml -> Html.HtmlNode
+  render-ssr-shell page-title inner-safe = html!{
+    <html lang="en">
+      <head>
+        <meta charset="utf-8">
+        <title>#{page-title}</title>
+      </head>
+      <body>
+        <main class="shell">
+          <h1>#{page-title}</h1>
+          <hr>
+          {inner-safe}
+        </main>
+      </body>
+    </html>
+  }
+
+  mount-todo-state :: RequestCtx -> TodoState
+  mount-todo-state _ =
+    let first = TodoItem { td-id = 1, td-title = "Initial task", td-done = False } in
+    TodoState
+      { ts-heading = "Hopskip Todos"
+      , ts-count-label = "1"
+      , ts-has-done = False
+      , ts-items = [first]
+      , ts-next-id = 2
+      }
+
+  handle-todo-event :: LiveEvent -> TodoState -> TodoState
+  handle-todo-event ev st =
+    if ev.le-event == "add" then
+      let title = (
+            case json-field "title" ev.le-value of
+              Some (JStr s) -> s
+              _ -> "Untitled"
+          ) in
+      let next-item = TodoItem { td-id = st.ts-next-id, td-title = title, td-done = False } in
+      let items2 = list-append st.ts-items next-item in
+      TodoState
+        { ts-heading = st.ts-heading
+        , ts-count-label = nat-to-string (list-length items2)
+        , ts-has-done = any-done items2
+        , ts-items = items2
+        , ts-next-id = nat-add st.ts-next-id 1
+        }
+    else if ev.le-event == "toggle" then
+      let tid = (
+            case json-field "id" ev.le-value of
+              Some (JStr s) -> (
+                case (decode-path-piece s :: Result CodecError Nat) of
+                  Ok n -> n
+                  Err _ -> 1
+              )
+              _ -> 1
+          ) in
+      let items2 = toggle-by-id tid st.ts-items in
+      TodoState
+        { ts-heading = st.ts-heading
+        , ts-count-label = nat-to-string (list-length items2)
+        , ts-has-done = any-done items2
+        , ts-items = items2
+        , ts-next-id = st.ts-next-id
+        }
+    else st
+
+  todo-live-spec :: LiveViewSpec TodoState
+  todo-live-spec = LiveViewSpec
+    { lv-mount = mount-todo-state
+    , lv-handle-event = handle-todo-event
+    , lv-handle-info = (\_ st -> st)
+    , lv-render = render-todo-live
+    }
+
+  home-ssr-route :: Route
+  home-ssr-route =
+    dir-provide (dir-get <&> dir-path-exact "/")
+      (\_ ->
+        let st = mount-todo-state (mk-request-ctx Http.MethodGet "/" "" Nil (bytes-new 0)) in
+        let live-safe = Live.render-live-html (render-todo-live st) in
+        let doc-safe = Html.render-html-document (render-ssr-shell "Hopskip Todo" live-safe) in
+        dir-complete-html 200 doc-safe)
+
+  check-live-and-http1 :: Unit ->{MVar} Bool
+  check-live-and-http1 _ =
+    let secret = string-to-bytes "todo-live-hmac-secret" in
+    let app =
+          web-app-with-route home-ssr-route
+            (web-app-with-resource "/todos" todo-resource web-app-empty) in
+    let srv = sim-server-new app secret in
+    let ctx-home = mk-request-ctx Http.MethodGet "/" "" Nil (bytes-new 0) in
+    case sim-live-mount srv "todo-main" todo-live-spec ctx-home of
+      (sess0, mount-resp) ->
+        let mount-html = bytes-to-str (resp-body mount-resp) in
+        let mount-ok =
+              resp-status mount-resp == 200
+                && sess0.lvs-joined
+                && has-substr "data-phx-main" mount-html
+                && has-substr "data-phx-session" mount-html
+                && has-substr "data-cinch-csrf" mount-html
+                && has-substr "phx-submit=\"add\"" mount-html
+                && has-substr "phx-click=\"toggle\"" mount-html
+                && has-substr "Initial task" mount-html
+        in
+        let ssr-doc = safe-html-raw (Html.render-html-document (render-ssr-shell "Hopskip Todo" (unsafe-raw-html mount-html))) in
+        let ssr-ok =
+              has-substr "<!DOCTYPE html>" ssr-doc
+                && has-substr "<meta charset=\"utf-8\">" ssr-doc
+                && has-substr "<hr>" ssr-doc
+                && has-substr "Hopskip Todo" ssr-doc
+                && has-substr "Initial task" ssr-doc
+        in
+        let add-ev = LiveEvent
+              { le-type = "submit"
+              , le-event = "add"
+              , le-value = JObj "title" (JStr "Deploy LiveView") JObjEnd
+              } in
+        case sim-live-event todo-live-spec sess0 add-ev of
+          (sess1, frames1) ->
+            let diff1 = Live.compute-live-diff sess0.lvs-tree sess1.lvs-tree in
+            let add-diff-ok =
+                  list-length frames1 == 1
+                    && not (Live.live-diff-slot-dirty 0 diff1)
+                    && Live.live-diff-slot-dirty 1 diff1
+                    && not (Live.live-diff-slot-dirty 2 diff1)
+                    && Live.live-diff-slot-dirty 3 diff1
+                    && ne-u64 (Live.live-diff-dirty-mask diff1) 0
+            in
+            let toggle-ev = LiveEvent
+                  { le-type = "click"
+                  , le-event = "toggle"
+                  , le-value = JObj "id" (JStr "1") JObjEnd
+                  } in
+            case sim-live-event todo-live-spec sess1 toggle-ev of
+              (sess2, frames2) ->
+                let diff2 = Live.compute-live-diff sess1.lvs-tree sess2.lvs-tree in
+                let st2 = live-session-state sess2 in
+                let toggle-diff-ok =
+                      list-length frames2 == 1
+                        && not (Live.live-diff-slot-dirty 0 diff2)
+                        && not (Live.live-diff-slot-dirty 1 diff2)
+                        && Live.live-diff-slot-dirty 2 diff2
+                        && Live.live-diff-slot-dirty 3 diff2
+                        && st2.ts-has-done
+                        && list-length st2.ts-items == 2
+                in
+                let h1-home-req = string-to-bytes "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n" in
+                let h1-home-resp = bytes-to-str (sim-http1-exchange srv h1-home-req) in
+                let h1-todo-req = string-to-bytes "GET /todos/1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer todo-secret\r\nAccept: application/json\r\n\r\n" in
+                let h1-todo-resp = bytes-to-str (sim-http1-exchange srv h1-todo-req) in
+                let wire-ok =
+                      has-substr "HTTP/1.1 200 OK" h1-home-resp
+                        && has-substr "<!DOCTYPE html>" h1-home-resp
+                        && has-substr "HTTP/1.1 200 OK" h1-todo-resp
+                        && has-substr "Initial task" h1-todo-resp
+                in
+                mount-ok && ssr-ok && add-diff-ok && toggle-diff-ok && wire-ok
+
+  main :: Unit ->{IO, MVar} Int
+  main _ =
+    let ok-api = check-api-layer () in
+    let ok-res = check-resource-rfc9110 () in
+    let ok-live = check-live-and-http1 () in
+    if ok-api && ok-res && ok-live then 0 else 1

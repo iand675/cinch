@@ -1,0 +1,39 @@
+-- Web: top-level ergonomic facade re-exporting all runtime modules of
+-- `cinch/web`. Formal compile-time specification modules (`Web.Resource.Spec`
+-- and `Web.Channel.Spec`) are intentionally excluded from this facade so
+-- normal imports do not trigger model checking.
+module Web where
+
+  import Web.Types
+  import Web.Codec
+  import Web.Html
+  import Web.Live.Template
+  import Web.Directive
+  import Web.Api
+  import Web.Resource.Kernel
+  import Web.Resource.Machine
+  import Web.Channel.Kernel
+  import Web.Channel.PubSub
+  import Web.Channel.Presence
+  import Web.Channel.Runtime
+  import Web.Live.View
+  import Web.Server
+  import Web.Scale
+  import Web.Sim
+
+  export module Web.Types
+  export module Web.Codec
+  export module Web.Html
+  export module Web.Live.Template
+  export module Web.Directive
+  export module Web.Api
+  export module Web.Resource.Kernel
+  export module Web.Resource.Machine
+  export module Web.Channel.Kernel
+  export module Web.Channel.PubSub
+  export module Web.Channel.Presence
+  export module Web.Channel.Runtime
+  export module Web.Live.View
+  export module Web.Server
+  export module Web.Scale
+  export module Web.Sim

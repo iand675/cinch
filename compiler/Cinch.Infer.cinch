@@ -11,6 +11,7 @@ module Cinch.Infer where
   import Cinch.PrimVerify (SpecDef, MkSpecDef, SpecShape, SSScalar, SSRecord, SSUnit, SpecRecordDef, MkSpecRecordDef, SemType, SBool, SBv, VerifyOutcome, OutcomeVerified, OutcomeAssumed, OutcomeDisproved, OutcomeRejected, OutcomeOpen, verify-rewrite-rule-for, verify-rewrite-rule-with-defs, verify-rewrite-rule-with-defs-and-records, is-verify-justification-word)
   import Cinch.Index
   import Cinch.Total
+  import Cinch.TotalSemantics (total-numeric-comparison)
   import Cinch.BodyContract
   import Cinch.SourceDeclarationPlan (SourceDeclarationPlan, source-declaration-plan, source-plan-base, source-plan-groups, source-plan-waves, source-plan-unit, source-unit-headers, source-unit-runtime, source-unit-proofs)
   import Cinch.Guarded
@@ -73,7 +74,7 @@ module Cinch.Infer where
   export elaboration-intrinsic-origins, elaboration-mutation-globals, elaboration-core-sources
   export elaboration-mutation-laws
   export elaboration-native-core, elaboration-closed-mutation-quotes
-  export elaboration-mutation-copyable
+  export elaboration-mutation-copyable, elaboration-typing-contexts
   export elaboration-core-contracts-closed, elaboration-rewrite-assumptions, elaboration-proof-todos, elaboration-repr-sites, elaboration-repr-assumptions
   export elaboration-typed-contracts-representable
   export guarded-members, source-method-symbol, source-conditional-head
@@ -529,6 +530,10 @@ module Cinch.Infer where
   merge-mutation-state a b = MutationState (a.laws <> b.laws) (a.origins <> b.origins) (a.quotes <> b.quotes) (a.copy-contexts <> b.copy-contexts)
   elaboration-mutation-laws :: Elaboration -> List CheckedMutationLaw
   elaboration-mutation-laws e = case e.errors of [] -> e.mutation-state.laws; other -> []
+  elaboration-typing-contexts :: Elaboration -> List TypingContext
+  elaboration-typing-contexts e = case e.errors of
+    [] -> map (\pair -> case pair of (_, ctx) -> ctx) ((e.mutation-state).copy-contexts)
+    other -> []
   elaboration-intrinsic-origins :: Elaboration -> List IntrinsicOrigin
   elaboration-intrinsic-origins e = case e.errors of [] -> e.mutation-state.origins; other -> []
   normalized-intrinsic-origins :: Store -> List IntrinsicOrigin
@@ -13595,6 +13600,16 @@ module Cinch.Infer where
   source-global home name = pack ('m' : '.' : encode-identity (unpack home) ('.' : (encode-identity (unpack name) [])))
   -- One application of a prelude definition to an already checked argument,
   -- through the same path an ordinary call takes.
+  prelude-call-target :: List CheckedBinding -> String -> String -> Option String
+  prelude-call-target env home name =
+    let src-name = source-global home name in
+    case lookup-binding src-name env of
+      Some _ -> Some src-name
+      None ->
+        let iface-name = interface-global (string-concat-all [home, ".", name]) in
+        case lookup-binding iface-name env of
+          Some _ -> Some iface-name
+          None -> None
   prelude-call :: List (String, Kind) -> List CheckedBinding -> Span -> String -> String -> CoreTerm -> Store -> (Result String CoreTerm, Store)
   prelude-call classes env sp home name argument st =
     let source = source-global home name in
@@ -14292,7 +14307,7 @@ module Cinch.Infer where
           let (clauses, checked) = check-clauses classes kinds families bound locals ty [] cs sg in
           let returned = if clauses-caller-borrow-free (caller-region-ids pairs) clauses then checked else caller-borrow-error sp checked in
           let count = case cs of [] -> 0; (ps, body) : rest -> list-length ps in
-          let types = domains ty in
+          let types = domains (normalize returned ty) in
           let same-arity = clauses-full-arity cs count && count <= list-length types in
           let covered = case cs of
                 [] -> add-error sp "a function declaration has no clauses" returned
@@ -15027,6 +15042,41 @@ module Cinch.Infer where
     [] -> []
     binding : rest -> if binding-role binding == "value" then binding-name binding : source-attached-value-roots rest
       else source-attached-value-roots rest
+  source-retired-value-externals :: List Decl -> HashMap String Bool -> HashMap String Bool
+  source-retired-value-externals declarations seen = case declarations of
+    [] -> seen
+    declaration : rest -> case restore-external declaration of
+      DExternal sp name "value" syntax metadata -> source-retired-value-externals rest (hash-map-insert name True seen)
+      other -> source-retired-value-externals rest seen
+  source-retired-role-updates-from :: HashMap String Bool -> List Decl -> HashMap String String -> HashMap String String
+  source-retired-role-updates-from retired added updates = case added of
+    [] -> updates
+    declaration : rest -> case declaration of
+      DFun sp name clauses ->
+        let next = if referenced name retired then hash-map-insert name "value" updates else updates in
+        source-retired-role-updates-from retired rest next
+      DPrim sp name syntax specification bodies ->
+        let next = if referenced name retired then hash-map-insert name "foreign" updates else updates in
+        source-retired-role-updates-from retired rest next
+      other -> source-retired-role-updates-from retired rest updates
+  source-retired-role-updates :: List Decl -> List Decl -> HashMap String String
+  source-retired-role-updates retired added =
+    source-retired-role-updates-from (source-retired-value-externals retired hash-map-empty) added hash-map-empty
+  source-rewrite-retired-bindings :: HashMap String String -> List CheckedBinding -> List CheckedBinding
+  source-rewrite-retired-bindings roles bindings = if hash-map-is-empty roles then bindings else case bindings of
+    [] -> []
+    MkProofDefinition definition : rest -> MkProofDefinition (rewrite-core-definition-use-roles roles definition) : source-rewrite-retired-bindings roles rest
+    binding : rest -> binding : source-rewrite-retired-bindings roles rest
+  source-rewrite-retired-fields :: HashMap String String -> List CoreDictionaryField -> List CoreDictionaryField
+  source-rewrite-retired-fields roles fields = case fields of
+    [] -> []
+    CoreDictionaryField sp slot definition : rest ->
+      CoreDictionaryField sp slot (rewrite-core-definition-use-roles roles definition) : source-rewrite-retired-fields roles rest
+  source-rewrite-retired-instances :: HashMap String String -> List CoreInstance -> List CoreInstance
+  source-rewrite-retired-instances roles instances = if hash-map-is-empty roles then instances else case instances of
+    [] -> []
+    CoreInstance sp name flag sc fields : rest ->
+      CoreInstance sp name flag sc (source-rewrite-retired-fields roles fields) : source-rewrite-retired-instances roles rest
   source-complete-native :: Bool -> Nat -> CompileTuning -> ElaborationImports -> SourceModuleRun -> SourceModuleRun
   source-complete-native retain remaining tuning imports current =
     let run = current.module-bodies in
@@ -15056,6 +15106,10 @@ module Cinch.Infer where
             let (transitions, transition-store) = source-native-transition-contracts materialized admitted in
             let replaced = source-retire-native-transitions imports (current.module-classes) transitions declarations added retired (source-run-store transition-store run) in
             let retired-run = source-retire-native-headers retired added replaced in
+            let role-updates = source-retired-role-updates retired added in
+            let rewritten-bindings = source-rewrite-retired-bindings role-updates (retired-run.run-bindings) in
+            let rewritten-sources = rewrite-total-core-sources-use-roles role-updates (retired-run.run-sources) in
+            let rewritten-instances = source-rewrite-retired-instances role-updates (retired-run.run-instances) in
             let expanded = if codata-present added then unwrap-corec-declarations added else added in
             let unmarked = attach-proof-equations (proof-signatures (proof-declarations expanded) hash-map-empty) expanded in
             let (new-specs, raw) = split-specifications (specification-names unmarked) unmarked in
@@ -15064,7 +15118,7 @@ module Cinch.Infer where
             let stable = source-native-kinds-match retired (run.run-kinds) kinds checked in
             let specifications = current.module-specifications <> new-specs in
             let families = source-module-families imports materialized in
-            let prepared = SourceBodyRun kinds (retired-run.run-bindings) (retired-run.run-outcomes) (retired-run.run-sources) (retired-run.run-data) (retired-run.run-todos) stable (retired-run.run-instances) (retired-run.run-descriptions) (retired-run.run-effects) (retired-run.run-defaults) refinements in
+            let prepared = SourceBodyRun kinds rewritten-bindings (retired-run.run-outcomes) rewritten-sources (retired-run.run-data) (retired-run.run-todos) stable rewritten-instances (retired-run.run-descriptions) (retired-run.run-effects) (retired-run.run-defaults) refinements in
             let completed = source-check-declarations tuning imports classes families (materialized <> specifications) ds prepared in
             source-complete-native retain (remaining - 1) tuning imports (SourceModuleRun materialized specifications classes families completed)
   data BodyWork where
@@ -15317,13 +15371,32 @@ module Cinch.Infer where
       let rows = (if category == "type" && has-json-field "ownership" metadata then [field "ownership" metadata] else []) <> json-rows (resolved-nominals metadata) in
       (case collect-usage-rows False sp read kinds rows usage st of (more, checked) -> collect-usage-from nominals read rest kinds more checked)
     other : rest -> collect-usage-from nominals read rest kinds usage st
+  json-array-len :: Json -> Nat
+  json-array-len rows = case rows of
+    JArr _ rest -> 1 + json-array-len rest
+    other -> 0
+  collect-shareable-type-rows :: String -> Json -> HashMap String Nat -> HashMap String Nat
+  collect-shareable-type-rows home rows acc = case rows of
+    JArr row rest ->
+      let next = case (field "shareable" row, field "kind" row, field "identity" row) of
+            (JBool True, JStr variety, JStr identity) | (variety == "data" || variety == "record") && nominal-owner identity == home ->
+              hash-map-insert (interface-global identity) (json-array-len (field "parameters" row)) acc
+            other -> acc in
+      collect-shareable-type-rows home rest next
+    other -> acc
+  collect-shareable-from :: List Decl -> HashMap String Nat -> HashMap String Nat
+  collect-shareable-from ds acc = case ds of
+    [] -> acc
+    (DInterface sp name hash metadata) : rest ->
+      collect-shareable-from rest (collect-shareable-type-rows name (field "types" (field "exports" metadata)) acc)
+    other : rest -> collect-shareable-from rest acc
   -- | Carry genuine private-field facts through the same final Core context used for every task and instance check.
-  check-global-core :: TypeContext -> List CheckedBinding -> List CoreInstance -> List CoreData -> List CoreDefinition -> List UsageShape -> Store -> Store
-  check-global-core kinds bindings instances datas definitions usage st =
-    check-global-core-tuned default-tuning kinds bindings instances datas definitions usage st
-  check-global-core-tuned :: CompileTuning -> TypeContext -> List CheckedBinding -> List CoreInstance -> List CoreData -> List CoreDefinition -> List UsageShape -> Store -> Store
-  check-global-core-tuned tuning kinds bindings instances datas definitions usage st =
-    case check-global-core-retaining tuning kinds bindings instances datas definitions usage st of (checked, context) -> checked
+  check-global-core :: TypeContext -> List CheckedBinding -> List CoreInstance -> List CoreData -> List CoreDefinition -> List UsageShape -> HashMap String Nat -> Store -> Store
+  check-global-core kinds bindings instances datas definitions usage shareable st =
+    check-global-core-tuned default-tuning kinds bindings instances datas definitions usage shareable st
+  check-global-core-tuned :: CompileTuning -> TypeContext -> List CheckedBinding -> List CoreInstance -> List CoreData -> List CoreDefinition -> List UsageShape -> HashMap String Nat -> Store -> Store
+  check-global-core-tuned tuning kinds bindings instances datas definitions usage shareable st =
+    case check-global-core-retaining tuning kinds bindings instances datas definitions usage shareable st of (checked, context) -> checked
   backed-proof-lemmas :: List CoreDefinition -> List (String, Bool, Scheme) -> List (String, Bool, Scheme)
   backed-proof-lemmas definitions lemmas = case lemmas of
     [] -> []
@@ -15331,14 +15404,14 @@ module Cinch.Infer where
       let more = backed-proof-lemmas definitions rest in
       if core-proof-schemes-backed definitions [item] then item : more else more
 
-  check-global-core-retaining :: CompileTuning -> TypeContext -> List CheckedBinding -> List CoreInstance -> List CoreData -> List CoreDefinition -> List UsageShape -> Store -> (Store, Option TypingContext)
-  check-global-core-retaining tuning kinds bindings instances datas definitions usage st =
+  check-global-core-retaining :: CompileTuning -> TypeContext -> List CheckedBinding -> List CoreInstance -> List CoreData -> List CoreDefinition -> List UsageShape -> HashMap String Nat -> Store -> (Store, Option TypingContext)
+  check-global-core-retaining tuning kinds bindings instances datas definitions usage shareable st =
     let headers = kinds.kind-declarations in
     let globals = instance-globals instances (global-bindings st bindings empty-global-declarations) in
     let lemmas = backed-proof-lemmas definitions (env-proof-lemmas bindings) in
     case close-typing-context-with-indexes (tuning.target-profile) headers globals (kinds.effects) datas definitions usage of
       Some closed | core-proof-schemes-backed definitions lemmas ->
-        let typed = with-typing-proof-lemmas lemmas (with-typing-promoted (context-promoted-fns kinds) (with-typing-type-families (context-type-families kinds) closed)) in
+        let typed = with-typing-shareable shareable (with-typing-proof-lemmas lemmas (with-typing-promoted (context-promoted-fns kinds) (with-typing-type-families (context-type-families kinds) closed))) in
         let checked = check-instance-globals typed instances (check-core-closed-tuned tuning typed definitions st) in
         (checked, if store-error-count checked == 0 then Some typed else None)
       Some closed -> (add-error zero "a tactic lemma lacks its exact checked theorem definition" st, None)
@@ -15468,12 +15541,23 @@ module Cinch.Infer where
     other -> (datas, st)
   runtime-data-present :: String -> List CoreData -> Bool
   runtime-data-present name datas = case datas of [] -> False; first : rest -> name == core-data-name first || runtime-data-present name rest
-  checked-nominal-data :: List Decl -> TypeContext -> List CoreData -> Store -> (List CoreData, Store)
-  checked-nominal-data ds kinds datas st = case ds of
+  member-runtime-data :: Json -> TypeContext -> List CoreData -> Store -> (List CoreData, Store)
+  member-runtime-data methods kinds datas st = case methods of
+    JArr row rest -> case nominal-runtime-data (resolved-nominals row) kinds datas st of
+      (more, checked) -> member-runtime-data rest kinds more checked
+    other -> (datas, st)
+  checked-nominal-data :: List Decl -> ImportedClasses -> TypeContext -> List CoreData -> Store -> (List CoreData, Store)
+  checked-nominal-data ds rows kinds datas st = case ds of
     [] -> (datas, st)
     (DExternal sp name category syntax metadata) : rest -> (case nominal-runtime-data (resolved-nominals metadata) kinds datas st of
-      (more, checked) -> checked-nominal-data rest kinds more checked)
-    other : rest -> checked-nominal-data rest kinds datas st
+      (more, checked) -> checked-nominal-data rest rows kinds more checked)
+    (DInstance sp flag name params head-type members) : rest -> case instance-syntax-owner head-type of
+      Some owner -> (case imported-class-row owner rows of
+        Some row -> (case member-runtime-data (field "methods" row) kinds datas st of
+          (more, checked) -> checked-nominal-data rest rows kinds more checked)
+        None -> checked-nominal-data rest rows kinds datas st)
+      None -> checked-nominal-data rest rows kinds datas st
+    other : rest -> checked-nominal-data rest rows kinds datas st
   replace-runtime-data :: CoreData -> List CoreData -> List CoreData
   replace-runtime-data actual datas = case datas of
     [] -> []
@@ -18531,9 +18615,10 @@ module Cinch.Infer where
     let admitted = case store-errors (run.run-store) of [] -> check-source-laws classes kinds families env ds (run.run-store); other -> run.run-store in
     let initialized = case store-errors admitted of [] -> check-eager-values ordinary-core admitted; other -> admitted in
     let (declared-data, declared-store) = (run.run-data, initialized) in
-    let (nominal-data, nominal-store) = case store-errors declared-store of [] -> checked-nominal-data ds linked-kinds declared-data declared-store; other -> (declared-data, declared-store) in
+    let (nominal-data, nominal-store) = case store-errors declared-store of [] -> checked-nominal-data ds rows linked-kinds declared-data declared-store; other -> (declared-data, declared-store) in
     let (runtime-data, sd) = case store-errors nominal-store of [] -> complete-runtime-data ds classes linked-kinds nominal-data nominal-store; other -> (nominal-data, nominal-store) in
     let (usage, usage-store) = case store-errors sd of [] -> collect-usage nominals distinct read-usage ds (\name -> context-kind name linked-kinds) sd; other -> ([], sd) in
+    let shareable = collect-shareable-from ds hash-map-empty in
     let (datas, raw-layout-store) = case store-errors usage-store of [] -> check-unpacked-records ds (check-layouts-for word-bits ds runtime-data usage usage-store); other -> (runtime-data, usage-store) in
     let layout-store = case store-errors raw-layout-store of [] -> check-value-rules word-bits ds datas core raw-layout-store; other -> raw-layout-store in
     let sampler = LawSampling (LawEnvironment instances (env-body-context env) (core <> native-primitive-definitions env)) datas in
@@ -18552,7 +18637,7 @@ module Cinch.Infer where
       other -> ([], [])) in
     let repr-checked = add-diagnostics repr-j-errs rewritten in
     let (finished, mutation-copy-context) = (case store-errors repr-checked of
-      [] -> case check-global-core-retaining tuning linked-kinds env instances datas core usage repr-checked of
+      [] -> case check-global-core-retaining tuning linked-kinds env instances datas core usage shareable repr-checked of
         (checked, context) ->
           let closed = check-data-closed datas checked in
           (closed, if store-error-count closed == 0 then context else None)
@@ -18560,7 +18645,7 @@ module Cinch.Infer where
     let (verified, spec-todos) = case specs of
           first : more ->
             if (case store-errors finished of [] -> True; other -> False) || store-collect-goals finished then
-              check-logical-declarations classes linked-kinds families env rows instances datas usage core specs finished
+              check-logical-declarations classes linked-kinds families env rows instances datas usage shareable core specs finished
             else (finished, [])
           [] -> (finished, []) in
     -- The canonical Core list already includes retained named theorems.
@@ -18616,13 +18701,13 @@ module Cinch.Infer where
 
   -- The ordinary checker has no specification bindings. Only the logical
   -- pass can resolve them, and its definitions never become executable Core.
-  check-logical-declarations :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> ImportedClasses -> List CoreInstance -> List CoreData -> List UsageShape -> List CoreDefinition -> List Decl -> Store -> (Store, List (String, Span, UType, String))
-  check-logical-declarations classes kinds families env rows instances datas usage ordinary specs st =
+  check-logical-declarations :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> ImportedClasses -> List CoreInstance -> List CoreData -> List UsageShape -> HashMap String Nat -> List CoreDefinition -> List Decl -> Store -> (Store, List (String, Span, UType, String))
+  check-logical-declarations classes kinds families env rows instances datas usage shareable ordinary specs st =
     let (logical, registered) = register (data-graph specs) rows classes kinds specs env st in
     let (definitions, checked) = check-bodies classes kinds families logical [] specs specs registered in
     let graph = codata-cycle-index specs in
     let total = check-logical-definitions graph definitions checked in
-    let done = case store-errors total of [] -> check-global-core kinds logical instances datas (ordinary <> definitions) usage total; other -> total in
+    let done = case store-errors total of [] -> check-global-core kinds logical instances datas (ordinary <> definitions) usage shareable total; other -> total in
     (done, collect-defs-proof-todos definitions)
   check-logical-definitions :: HashMap String (Nat, Bool) -> List CoreDefinition -> Store -> Store
   check-logical-definitions graph definitions st = case definitions of
@@ -20672,8 +20757,21 @@ module Cinch.Infer where
       None -> apply-ordinary-scoped-argument classes sp env fun value st
   apply-ordinary-scoped-argument :: List (String, Kind) -> Span -> List CheckedBinding -> CoreTerm -> CoreTerm -> Store -> (CoreTerm, Store)
   apply-ordinary-scoped-argument classes sp env fun value st = case value of
-    CLet _ _ _ _ _ _ _ | (case fun of CUse _ _ _ "foreign" [] -> True; other -> False) ->
+    CLet _ _ _ _ _ _ _ | (case fun of CUse _ _ _ "foreign" [] -> True; CMethod _ _ _ _ _ _ _ -> True; other -> False) ->
       apply-argument-lets classes sp env fun value st
+    CLet _ _ _ _ _ _ _ | (case fun of CApply at ty method first -> numeric-or-comparison-method env method first value st; other -> False) ->
+      (case fun of
+        CApply at ty method first ->
+          case fresh-id st of
+            (id, next) -> let sc = mono (core-type first) in
+              let name = "#arithmetic-left" in
+              case let-binding at env name sc id (next.level) first next of
+                (binding, checked) -> let bound = proof-let-env env binding id sc first checked in
+                  let prefix = CApply at ty method (CLocal at (core-type first) id name []) in
+                  let lifted = refresh-certificates-preserving (proof-context bound checked) (proof-facts bound) (normalize-term-types checked value) in
+                  case apply-argument-lets classes sp bound prefix lifted checked of
+                    (call, done) -> (CLet at (core-type call) id name sc first call, done)
+        other -> apply-checked-runtime classes sp env fun value st)
     CLet source ty id display sc rhs body -> case fresh-id st of
       (function-id, next) ->
         let name = "#argument-function" in

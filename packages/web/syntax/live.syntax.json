@@ -1,0 +1,800 @@
+{
+  "version": 1,
+  "name": "live",
+  "entry": "root",
+  "helpers": {
+    "el": "Live.live-el",
+    "text": "Live.live-text",
+    "dyn-text": "Live.live-dyn-text",
+    "raw": "Live.live-raw",
+    "node": "Live.live-node",
+    "frag": "Live.live-frag",
+    "comment": "Live.live-comment",
+    "attr": "Live.live-attr",
+    "bool-attr": "Live.live-bool-attr",
+    "dyn-attr": "Live.live-dyn-attr",
+    "event": "Live.live-event",
+    "when": "Live.live-when",
+    "each": "Live.live-each"
+  },
+  "rules": {
+    "root": {
+      "pattern": [
+        {
+          "capture": "nodes",
+          "of": {
+            "many": {
+              "ref": "node"
+            },
+            "join": ", "
+          }
+        },
+        "}"
+      ],
+      "emit": "(${@frag} [${nodes}])"
+    },
+    "node": {
+      "pattern": {
+        "choice": [
+          {
+            "ref": "comment"
+          },
+          {
+            "ref": "if-block"
+          },
+          {
+            "ref": "for-block"
+          },
+          {
+            "ref": "fragment"
+          },
+          {
+            "ref": "component-self-closing"
+          },
+          {
+            "ref": "component"
+          },
+          {
+            "ref": "self-closing"
+          },
+          {
+            "ref": "void-element"
+          },
+          {
+            "ref": "element"
+          },
+          {
+            "ref": "text"
+          },
+          {
+            "ref": "html-entity"
+          },
+          {
+            "ref": "raw-expression"
+          },
+          {
+            "ref": "text-interpolation"
+          },
+          {
+            "ref": "hash-interpolation"
+          },
+          {
+            "ref": "expression"
+          },
+          {
+            "ref": "text-sigil"
+          }
+        ]
+      }
+    },
+    "comment": {
+      "pattern": {
+        "choice": [
+          {
+            "ref": "comment-empty"
+          },
+          {
+            "ref": "comment-nonempty"
+          }
+        ]
+      }
+    },
+    "comment-empty": {
+      "pattern": [
+        "<!--",
+        "-->"
+      ],
+      "emit": "(${@comment} \"\")"
+    },
+    "comment-nonempty": {
+      "pattern": [
+        "<!--",
+        {
+          "capture": "body",
+          "of": {
+            "quote": {
+              "many": {
+                "ref": "comment-part"
+              },
+              "min": 1,
+              "join": ""
+            }
+          }
+        },
+        "-->"
+      ],
+      "emit": "(${@comment} ${body})"
+    },
+    "comment-part": {
+      "pattern": {
+        "choice": [
+          {
+            "regex": "[^-]+",
+            "skip": false,
+            "label": "comment text"
+          },
+          {
+            "regex": "-[^-]",
+            "skip": false,
+            "label": "comment dash"
+          }
+        ]
+      }
+    },
+    "if-block": {
+      "pattern": [
+        "@if",
+        {
+          "capture": "cond",
+          "of": {
+            "host": true
+          }
+        },
+        "{",
+        {
+          "capture": "then-nodes",
+          "of": {
+            "many": {
+              "ref": "node"
+            },
+            "join": ", "
+          }
+        },
+        "}",
+        {
+          "capture": "else-part",
+          "of": {
+            "many": {
+              "ref": "else-clause"
+            },
+            "join": ", "
+          }
+        }
+      ],
+      "emit": "(${@when} (${cond}) (${@frag} [${then-nodes}]) (${@frag} [${else-part}]))"
+    },
+    "else-clause": {
+      "pattern": [
+        "@else",
+        "{",
+        {
+          "capture": "else-nodes",
+          "of": {
+            "many": {
+              "ref": "node"
+            },
+            "join": ", "
+          }
+        },
+        "}"
+      ],
+      "emit": "${else-nodes}"
+    },
+    "for-block": {
+      "pattern": [
+        "@for",
+        {
+          "capture": "binder",
+          "of": {
+            "regex": "[a-z][a-zA-Z0-9_-]*",
+            "label": "loop binder"
+          }
+        },
+        "in",
+        {
+          "capture": "items",
+          "of": {
+            "host": true
+          }
+        },
+        "{",
+        {
+          "capture": "body",
+          "of": {
+            "many": {
+              "ref": "node"
+            },
+            "join": ", "
+          }
+        },
+        "}"
+      ],
+      "emit": "(${@each} (${items}) (\\${binder} -> (${@frag} [${body}])))"
+    },
+    "element": {
+      "pattern": [
+        "<",
+        {
+          "capture": "tag",
+          "of": {
+            "quote": {
+              "regex": "[a-z][a-zA-Z0-9-]*",
+              "skip": false,
+              "label": "HTML tag name"
+            }
+          }
+        },
+        {
+          "capture": "attrs",
+          "of": {
+            "many": {
+              "ref": "any-attribute"
+            },
+            "join": ", "
+          }
+        },
+        ">",
+        {
+          "capture": "children",
+          "of": {
+            "many": {
+              "ref": "node"
+            },
+            "join": ", "
+          }
+        },
+        "</",
+        {
+          "capture": "end",
+          "of": {
+            "quote": {
+              "regex": "[a-z][a-zA-Z0-9-]*",
+              "label": "closing HTML tag name"
+            }
+          }
+        },
+        ">"
+      ],
+      "equal": [
+        [
+          "tag",
+          "end"
+        ]
+      ],
+      "emit": "(${@el} ${tag} [${attrs}] [${children}])"
+    },
+    "self-closing": {
+      "pattern": [
+        "<",
+        {
+          "capture": "tag",
+          "of": {
+            "quote": {
+              "regex": "[a-z][a-zA-Z0-9-]*",
+              "skip": false,
+              "label": "HTML tag name"
+            }
+          }
+        },
+        {
+          "capture": "attrs",
+          "of": {
+            "many": {
+              "ref": "any-attribute"
+            },
+            "join": ", "
+          }
+        },
+        "/>"
+      ],
+      "emit": "(${@el} ${tag} [${attrs}] [])"
+    },
+    "void-element": {
+      "pattern": [
+        "<",
+        {
+          "capture": "tag",
+          "of": {
+            "quote": {
+              "regex": "area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr",
+              "skip": false,
+              "label": "HTML5 void tag name"
+            }
+          }
+        },
+        {
+          "capture": "attrs",
+          "of": {
+            "many": {
+              "ref": "void-attribute"
+            },
+            "join": ", "
+          }
+        },
+        ">"
+      ],
+      "emit": "(${@el} ${tag} [${attrs}] [])"
+    },
+    "void-attribute": {
+      "pattern": [
+        {
+          "regex": "[ \\t\\r\\n]+",
+          "skip": false,
+          "label": "attribute whitespace"
+        },
+        {
+          "capture": "item",
+          "of": {
+            "ref": "any-attribute"
+          }
+        }
+      ],
+      "emit": "${item}"
+    },
+    "component": {
+      "pattern": [
+        "<",
+        {
+          "capture": "tag",
+          "of": {
+            "regex": "[A-Z][a-zA-Z0-9]*",
+            "skip": false,
+            "label": "component name"
+          }
+        },
+        {
+          "capture": "attrs",
+          "of": {
+            "many": {
+              "ref": "any-property"
+            },
+            "join": ", "
+          }
+        },
+        ">",
+        {
+          "capture": "children",
+          "of": {
+            "many": {
+              "ref": "node"
+            },
+            "join": ", "
+          }
+        },
+        "</",
+        {
+          "capture": "end",
+          "of": {
+            "regex": "[A-Z][a-zA-Z0-9]*",
+            "label": "closing component name"
+          }
+        },
+        ">"
+      ],
+      "equal": [
+        [
+          "tag",
+          "end"
+        ]
+      ],
+      "emit": "(component-${tag} (${tag}Props { ${attrs} }) [${children}])"
+    },
+    "component-self-closing": {
+      "pattern": [
+        "<",
+        {
+          "capture": "tag",
+          "of": {
+            "regex": "[A-Z][a-zA-Z0-9]*",
+            "skip": false,
+            "label": "component name"
+          }
+        },
+        {
+          "capture": "attrs",
+          "of": {
+            "many": {
+              "ref": "any-property"
+            },
+            "join": ", "
+          }
+        },
+        "/>"
+      ],
+      "emit": "(component-${tag} (${tag}Props { ${attrs} }) [])"
+    },
+    "any-attribute": {
+      "pattern": {
+        "choice": [
+          {
+            "ref": "phx-event-attribute"
+          },
+          {
+            "ref": "event-colon-attribute"
+          },
+          {
+            "ref": "event-dash-attribute"
+          },
+          {
+            "ref": "dynamic-attribute"
+          },
+          {
+            "ref": "static-attribute"
+          },
+          {
+            "ref": "boolean-attribute"
+          }
+        ]
+      }
+    },
+    "phx-event-attribute": {
+      "pattern": [
+        "phx-",
+        {
+          "capture": "event",
+          "of": {
+            "quote": {
+              "regex": "click-away|click|change|submit|blur|focus|window-keydown|window-keyup|window-focus|window-blur|keydown|keyup|viewport-top|viewport-bottom|mounted|updated|remove",
+              "skip": false,
+              "label": "LiveView event directive"
+            }
+          }
+        },
+        "=",
+        {
+          "capture": "handler",
+          "of": {
+            "choice": [
+              {
+                "host": true
+              },
+              {
+                "quote": {
+                  "regex": "\"[^\"\\n]*\""
+                },
+                "strip": true,
+                "decode": "html"
+              },
+              {
+                "quote": {
+                  "regex": "'[^'\\n]*'"
+                },
+                "strip": true,
+                "decode": "html"
+              }
+            ]
+          }
+        }
+      ],
+      "emit": "(${@event} ${event} (${handler}))"
+    },
+    "event-colon-attribute": {
+      "pattern": [
+        "on:",
+        {
+          "capture": "event",
+          "of": {
+            "quote": {
+              "regex": "[a-z][a-zA-Z0-9-]*",
+              "skip": false,
+              "label": "DOM event name"
+            }
+          }
+        },
+        "=",
+        {
+          "capture": "handler",
+          "of": {
+            "host": true
+          }
+        }
+      ],
+      "emit": "(${@event} ${event} (${handler}))"
+    },
+    "event-dash-attribute": {
+      "pattern": [
+        "on-",
+        {
+          "capture": "event",
+          "of": {
+            "quote": {
+              "regex": "[a-z][a-zA-Z0-9-]*",
+              "skip": false,
+              "label": "DOM event name"
+            }
+          }
+        },
+        "=",
+        {
+          "capture": "handler",
+          "of": {
+            "host": true
+          }
+        }
+      ],
+      "emit": "(${@event} ${event} (${handler}))"
+    },
+    "dynamic-attribute": {
+      "pattern": [
+        {
+          "capture": "name",
+          "of": {
+            "quote": {
+              "regex": "[a-z][a-zA-Z0-9:_-]*",
+              "label": "attribute name"
+            }
+          }
+        },
+        "=",
+        {
+          "capture": "value",
+          "of": {
+            "host": true
+          }
+        }
+      ],
+      "emit": "(${@dyn-attr} ${name} (${value}))"
+    },
+    "static-attribute": {
+      "pattern": [
+        {
+          "capture": "name",
+          "of": {
+            "quote": {
+              "regex": "[a-z][a-zA-Z0-9:_-]*",
+              "label": "attribute name"
+            }
+          }
+        },
+        "=",
+        {
+          "capture": "value",
+          "of": {
+            "choice": [
+              {
+                "quote": {
+                  "regex": "\"[^\"\\n]*\""
+                },
+                "strip": true,
+                "decode": "html"
+              },
+              {
+                "quote": {
+                  "regex": "'[^'\\n]*'"
+                },
+                "strip": true,
+                "decode": "html"
+              }
+            ]
+          }
+        }
+      ],
+      "emit": "(${@attr} ${name} (${value}))"
+    },
+    "boolean-attribute": {
+      "pattern": {
+        "capture": "name",
+        "of": {
+          "quote": {
+            "regex": "[a-z][a-zA-Z0-9:_-]*",
+            "label": "boolean attribute name"
+          }
+        }
+      },
+      "emit": "(${@bool-attr} ${name})"
+    },
+    "any-property": {
+      "pattern": {
+        "choice": [
+          {
+            "ref": "property"
+          },
+          {
+            "ref": "boolean-property"
+          }
+        ]
+      }
+    },
+    "property": {
+      "pattern": [
+        {
+          "capture": "name",
+          "of": {
+            "regex": "[a-z][a-zA-Z0-9-]*",
+            "label": "property name"
+          }
+        },
+        "=",
+        {
+          "capture": "value",
+          "of": {
+            "choice": [
+              {
+                "host": true
+              },
+              {
+                "quote": {
+                  "regex": "\"[^\"\\n]*\""
+                },
+                "strip": true,
+                "decode": "html"
+              },
+              {
+                "quote": {
+                  "regex": "'[^'\\n]*'"
+                },
+                "strip": true,
+                "decode": "html"
+              }
+            ]
+          }
+        }
+      ],
+      "emit": "${name} = (${value})"
+    },
+    "boolean-property": {
+      "pattern": {
+        "capture": "name",
+        "of": {
+          "regex": "[a-z][a-zA-Z0-9-]*",
+          "label": "boolean property name"
+        }
+      },
+      "emit": "${name} = True"
+    },
+    "raw-expression": {
+      "pattern": [
+        "@",
+        {
+          "capture": "body",
+          "of": {
+            "host": true
+          }
+        }
+      ],
+      "emit": "(${@raw} (${body}))"
+    },
+    "text-interpolation": {
+      "pattern": [
+        "$",
+        {
+          "capture": "body",
+          "of": {
+            "host": true
+          }
+        }
+      ],
+      "emit": "(${@dyn-text} (${body}))"
+    },
+    "hash-interpolation": {
+      "pattern": [
+        "#",
+        {
+          "capture": "body",
+          "of": {
+            "host": true
+          }
+        }
+      ],
+      "emit": "(${@dyn-text} (${body}))"
+    },
+    "expression": {
+      "pattern": {
+        "capture": "body",
+        "of": {
+          "host": true
+        }
+      },
+      "emit": "(${@node} (${body}))"
+    },
+    "text": {
+      "pattern": {
+        "capture": "body",
+        "of": {
+          "quote": {
+            "regex": "[^<{}$#@&]+",
+            "skip": false,
+            "label": "LiveView static text"
+          }
+        }
+      },
+      "emit": "(${@text} ${body})"
+    },
+    "html-entity": {
+      "pattern": {
+        "capture": "body",
+        "of": {
+          "quote": {
+            "regex": "&#x[0-9a-fA-F]+;|&#X[0-9a-fA-F]+;|&#[0-9]+;|&[a-zA-Z0-9]+;|&",
+            "skip": false,
+            "label": "HTML entity or ampersand"
+          },
+          "decode": "html"
+        }
+      },
+      "emit": "(${@text} ${body})"
+    },
+    "text-sigil": {
+      "pattern": {
+        "capture": "body",
+        "of": {
+          "quote": {
+            "regex": "[$#@]",
+            "skip": false,
+            "label": "LiveView static sigil"
+          }
+        }
+      },
+      "emit": "(${@text} ${body})"
+    },
+    "fragment": {
+      "pattern": [
+        "<>",
+        {
+          "capture": "children",
+          "of": {
+            "many": {
+              "ref": "node"
+            },
+            "join": ", "
+          }
+        },
+        "</>"
+      ],
+      "emit": "(${@frag} [${children}])"
+    }
+  },
+  "editor": {
+    "highlights": {
+      "tag": "tag",
+      "end": "tag",
+      "name": "property",
+      "event": "function",
+      "binder": "variable",
+      "text": "string"
+    },
+    "injections": {
+      "host": "cinch"
+    },
+    "bindings": [
+      {
+        "binder": "binder",
+        "scope": "body"
+      }
+    ],
+    "reader": "text-tag-code"
+  },
+  "tests": [
+    {
+      "name": "static_vs_dynamic_text_and_attributes",
+      "input": "live!{<div class=\"card\" data-count={count}>Count: #{nat-to-string count}</div>}",
+      "expected": "(Live.live-frag [(Live.live-el \"div\" [(Live.live-attr \"class\" (\"card\")), (Live.live-dyn-attr \"data-count\" (count))] [(Live.live-text \"Count: \"), (Live.live-dyn-text (nat-to-string count))])])"
+    },
+    {
+      "name": "phx_events_debounce_throttle_values_and_hook",
+      "input": "live!{<form phx-change={Validate} phx-submit={Save}><input name=\"q\" value={query} phx-debounce=\"300\" phx-blur={Blur} phx-focus={Focus} phx-keydown={Key} phx-hook=\"SearchBox\" phx-value-scope=\"users\" disabled><button phx-click={Reset} phx-throttle=\"150\">Reset</button></form>}",
+      "expected": "(Live.live-frag [(Live.live-el \"form\" [(Live.live-event \"change\" (Validate)), (Live.live-event \"submit\" (Save))] [(Live.live-el \"input\" [(Live.live-attr \"name\" (\"q\")), (Live.live-dyn-attr \"value\" (query)), (Live.live-attr \"phx-debounce\" (\"300\")), (Live.live-event \"blur\" (Blur)), (Live.live-event \"focus\" (Focus)), (Live.live-event \"keydown\" (Key)), (Live.live-attr \"phx-hook\" (\"SearchBox\")), (Live.live-attr \"phx-value-scope\" (\"users\")), (Live.live-bool-attr \"disabled\")] []), (Live.live-el \"button\" [(Live.live-event \"click\" (Reset)), (Live.live-attr \"phx-throttle\" (\"150\"))] [(Live.live-text \"Reset\")])])])"
+    },
+    {
+      "name": "conditional_and_for_loop_directives",
+      "input": "live!{<section>@if {is-ready} {<ul>@for item in {items} {<li id={item.id}>${item.title}</li>}</ul>} @else {<p>Loading...</p>}</section>}",
+      "expected": "(Live.live-frag [(Live.live-el \"section\" [] [(Live.live-when (is-ready) (Live.live-frag [(Live.live-el \"ul\" [] [(Live.live-each (items) (\\item -> (Live.live-frag [(Live.live-el \"li\" [(Live.live-dyn-attr \"id\" (item.id))] [(Live.live-dyn-text (item.title))])])))])]) (Live.live-frag [(Live.live-el \"p\" [] [(Live.live-text \"Loading...\")])]))])])"
+    },
+    {
+      "name": "fragments_comments_raw_and_components",
+      "input": "live!{<> <!-- live island --> <br> <CounterStep step={1} phxTrack/> @{safe-banner} </>}",
+      "expected": "(Live.live-frag [(Live.live-frag [(Live.live-comment \" live island \"), (Live.live-el \"br\" [] []), (component-CounterStep (CounterStepProps { step = (1), phxTrack = True }) []), (Live.live-text \" \"), (Live.live-raw (safe-banner)), (Live.live-text \" \")])])"
+    }
+  ],
+  "notes": "Cinch v1 LiveView/HEEx syntax island expanding to hygienic 2-segment Live.live-* helpers (require `import Web.Live.Template as Live`). Entry consumes the closing island brace."
+}

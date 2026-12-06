@@ -1959,7 +1959,8 @@ module Cinch.Resolve where
       let record-references = (case imported-records of
         [] -> []
         other -> imported-record-references reference-set imported-record-index candidates) in
-      let additional = overload-references reference-set candidates <> kernel-references reference-set candidates <> imported-class-references candidates <> record-references in
+      let par-map-refs = if referenced "b.parMap" reference-set then [interface-global "Data.Array.array-from-list", interface-global "Data.Array.array-to-list"] else [] in
+      let additional = overload-references reference-set candidates <> kernel-references reference-set candidates <> imported-class-references candidates <> record-references <> par-map-refs in
       let all-reference-set = reference-index-from additional reference-set in
       let declarations = select (additional : references) in
       -- The parallel interface is a kernel declaration: a program that

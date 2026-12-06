@@ -1,0 +1,263 @@
+module Web.Channel.Kernel where
+
+  import Data.Bool
+  import Data.Machine
+
+  export chan-state-connecting, chan-state-open, chan-state-joined
+  export chan-state-closing, chan-state-closed
+  export chan-evt-handshake, chan-evt-join, chan-evt-push, chan-evt-heartbeat
+  export chan-evt-leave, chan-evt-timeout, chan-evt-close, chan-evt-bad-frame
+  export bp-ok, bp-shed, bp-disconnect
+  export chan-pack, chan-next-state, chan-ok
+  export chan-kernel-step, chan-backpressure-decision, chan-frame-valid
+  export chan-presence-dot-advance
+  export chan-proof-pack-roundtrip, chan-proof-closed-absorbing
+  export chan-proof-unauth-cannot-join, chan-proof-push-requires-joined
+  export chan-proof-bad-frame-closes
+  export chan-proof-backpressure-disconnects-above-cap
+  export chan-proof-backpressure-sheds-above-high-wm
+  export chan-proof-presence-dot-monotone
+
+  -- ===========================================================================
+  -- Channel Lifecycle States
+  -- ===========================================================================
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-state-connecting :: U8
+  chan-state-connecting = 0
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-state-open :: U8
+  chan-state-open = 1
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-state-joined :: U8
+  chan-state-joined = 2
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-state-closing :: U8
+  chan-state-closing = 3
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-state-closed :: U8
+  chan-state-closed = 4
+
+  -- ===========================================================================
+  -- Channel Lifecycle Events
+  -- ===========================================================================
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-evt-handshake :: U8
+  chan-evt-handshake = 0
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-evt-join :: U8
+  chan-evt-join = 1
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-evt-push :: U8
+  chan-evt-push = 2
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-evt-heartbeat :: U8
+  chan-evt-heartbeat = 3
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-evt-leave :: U8
+  chan-evt-leave = 4
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-evt-timeout :: U8
+  chan-evt-timeout = 5
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-evt-close :: U8
+  chan-evt-close = 6
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-evt-bad-frame :: U8
+  chan-evt-bad-frame = 7
+
+  -- ===========================================================================
+  -- Backpressure Decisions
+  -- ===========================================================================
+
+  #[inline(always)]
+  #[no-alloc]
+  bp-ok :: U8
+  bp-ok = 0
+
+  #[inline(always)]
+  #[no-alloc]
+  bp-shed :: U8
+  bp-shed = 1
+
+  #[inline(always)]
+  #[no-alloc]
+  bp-disconnect :: U8
+  bp-disconnect = 2
+
+  -- ===========================================================================
+  -- Packed Transition Result Encoding (next-state in bits 0..3, ok in bit 4)
+  -- ===========================================================================
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-pack :: U8 -> U8 -> U8
+  chan-pack next ok =
+    bit-or-u8 (bit-and-u8 next 15) (wrapping-shl-u8 (bit-and-u8 ok 1) 4)
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-next-state :: U8 -> U8
+  chan-next-state packed = bit-and-u8 packed 15
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-ok :: U8 -> U8
+  chan-ok packed = bit-and-u8 (wrapping-shr-u8 packed 4) 1
+
+  -- ===========================================================================
+  -- Verified Sans-I/O Transition Kernel
+  -- ===========================================================================
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-kernel-step :: U8 -> U8 -> U8 -> U8
+  chan-kernel-step state authed evt =
+    if eq-u8 state chan-state-closed then chan-pack chan-state-closed 0
+    else if eq-u8 state chan-state-connecting then
+      if eq-u8 evt chan-evt-handshake then chan-pack chan-state-open 1
+      else if eq-u8 evt chan-evt-timeout || eq-u8 evt chan-evt-close || eq-u8 evt chan-evt-bad-frame then
+        chan-pack chan-state-closed 1
+      else chan-pack chan-state-connecting 0
+    else if eq-u8 state chan-state-open then
+      if eq-u8 evt chan-evt-join && eq-u8 authed 1 then chan-pack chan-state-joined 1
+      else if eq-u8 evt chan-evt-join then chan-pack chan-state-open 0
+      else if eq-u8 evt chan-evt-heartbeat then chan-pack chan-state-open 1
+      else if eq-u8 evt chan-evt-close then chan-pack chan-state-closing 1
+      else if eq-u8 evt chan-evt-timeout || eq-u8 evt chan-evt-bad-frame then chan-pack chan-state-closed 1
+      else chan-pack chan-state-open 0
+    else if eq-u8 state chan-state-joined then
+      if eq-u8 evt chan-evt-push || eq-u8 evt chan-evt-heartbeat then chan-pack chan-state-joined 1
+      else if eq-u8 evt chan-evt-leave then chan-pack chan-state-open 1
+      else if eq-u8 evt chan-evt-close then chan-pack chan-state-closing 1
+      else if eq-u8 evt chan-evt-timeout || eq-u8 evt chan-evt-bad-frame then chan-pack chan-state-closed 1
+      else chan-pack chan-state-joined 0
+    else if eq-u8 state chan-state-closing then
+      if eq-u8 evt chan-evt-close || eq-u8 evt chan-evt-timeout || eq-u8 evt chan-evt-bad-frame then
+        chan-pack chan-state-closed 1
+      else chan-pack chan-state-closing 0
+    else chan-pack chan-state-closed 0
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-backpressure-decision :: U32 -> U32 -> U32 -> U32 -> U8
+  chan-backpressure-decision queued incoming high-wm max-cap =
+    let q64 = u32-to-u64 queued in
+    let in64 = u32-to-u64 incoming in
+    let total = wrapping-add-u64 q64 in64 in
+    let hw64 = u32-to-u64 high-wm in
+    let cap64 = u32-to-u64 max-cap in
+    if gt-u64 total cap64 then bp-disconnect
+    else if gt-u64 total hw64 then bp-shed
+    else bp-ok
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-frame-valid :: U8 -> U32 -> U32 -> U8
+  chan-frame-valid has-topic payload-len max-payload =
+    if eq-u8 has-topic 1 && le-u32 payload-len max-payload then 1 else 0
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-presence-dot-advance :: U64 -> U64 -> U64
+  chan-presence-dot-advance current-dot observed-dot =
+    let m = if gt-u64 current-dot observed-dot then current-dot else observed-dot in
+    if eq-u64 m 0xFFFFFFFFFFFFFFFF then m else wrapping-add-u64 m 1
+
+  #[inline(always)]
+  #[no-alloc]
+  chan-exceeds-cap :: U32 -> U32 -> U32 -> Bool
+  chan-exceeds-cap queued incoming cap =
+    gt-u32 queued cap || (le-u32 queued cap && gt-u32 incoming (wrapping-sub-u32 cap queued))
+
+  -- ===========================================================================
+  -- Bitvector SAT (LRAT) Proofs Over Shipped Kernel Functions
+  -- ===========================================================================
+
+  proof chan-proof-pack-roundtrip ::
+    (next :: U8) ->
+    (ok :: U8) ->
+    (h-next :: Eq (le-u8 next 15) True) ->
+    (h-ok :: Eq (le-u8 ok 1) True) ->
+    Eq (chan-next-state (chan-pack next ok)) next
+    && Eq (chan-ok (chan-pack next ok)) ok
+  proof chan-proof-pack-roundtrip next ok h-next h-ok = by bv_decide
+
+  proof chan-proof-closed-absorbing ::
+    (authed :: U8) ->
+    (evt :: U8) ->
+    Eq (chan-next-state (chan-kernel-step chan-state-closed authed evt)) chan-state-closed
+    && Eq (chan-ok (chan-kernel-step chan-state-closed authed evt)) 0
+  proof chan-proof-closed-absorbing authed evt = by bv_decide
+
+  proof chan-proof-unauth-cannot-join ::
+    (st :: U8) ->
+    (evt :: U8) ->
+    (h-not-joined :: Eq (ne-u8 st chan-state-joined) True) ->
+    Eq (ne-u8 (chan-next-state (chan-kernel-step st 0 evt)) chan-state-joined) True
+  proof chan-proof-unauth-cannot-join st evt h-not-joined = by bv_decide
+
+  proof chan-proof-push-requires-joined ::
+    (st :: U8) ->
+    (authed :: U8) ->
+    (h-not-joined :: Eq (ne-u8 st chan-state-joined) True) ->
+    Eq (chan-ok (chan-kernel-step st authed chan-evt-push)) 0
+  proof chan-proof-push-requires-joined st authed h-not-joined = by bv_decide
+
+  proof chan-proof-bad-frame-closes ::
+    (st :: U8) ->
+    (authed :: U8) ->
+    Eq (chan-next-state (chan-kernel-step st authed chan-evt-bad-frame)) chan-state-closed
+  proof chan-proof-bad-frame-closes st authed = by bv_decide
+
+  proof chan-proof-backpressure-disconnects-above-cap ::
+    (queued :: U32) ->
+    (incoming :: U32) ->
+    (high-wm :: U32) ->
+    (max-cap :: U32) ->
+    (h-over :: Eq (chan-exceeds-cap queued incoming max-cap) True) ->
+    Eq (chan-backpressure-decision queued incoming high-wm max-cap) bp-disconnect
+  proof chan-proof-backpressure-disconnects-above-cap queued incoming high-wm max-cap h-over = by bv_decide
+
+  proof chan-proof-backpressure-sheds-above-high-wm ::
+    (queued :: U32) ->
+    (incoming :: U32) ->
+    (high-wm :: U32) ->
+    (max-cap :: U32) ->
+    (h-qcap :: Eq (le-u32 queued max-cap) True) ->
+    (h-icap :: Eq (le-u32 incoming (wrapping-sub-u32 max-cap queued)) True) ->
+    (h-hw :: Eq (chan-exceeds-cap queued incoming high-wm) True) ->
+    Eq (chan-backpressure-decision queued incoming high-wm max-cap) bp-shed
+  proof chan-proof-backpressure-sheds-above-high-wm queued incoming high-wm max-cap h-qcap h-icap h-hw = by bv_decide
+
+  proof chan-proof-presence-dot-monotone ::
+    (c :: U64) ->
+    (o :: U64) ->
+    Eq (ge-u64 (chan-presence-dot-advance c o) c) True
+    && Eq (ge-u64 (chan-presence-dot-advance c o) o) True
+  proof chan-proof-presence-dot-monotone c o = by bv_decide

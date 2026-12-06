@@ -1,0 +1,854 @@
+-- Web.Types: core HTTP/web value types, request/response carriers, safe HTML/href
+-- wrappers, ETag conditional matching, and HMAC-SHA256 signed/CSRF tokens.
+--
+-- Pure, library-only foundation for the Cinch Web Framework. Keeps I/O and server
+-- transport out of core data types; every cookie/query/HTML/HMAC/Base64 operation
+-- delegates to the verified stdlib modules.
+module Web.Types where
+
+  import Algebra.Semigroup
+  import Crypto.ConstantTime (constant-bytes-equal)
+  import Crypto.Hmac (HmacAlgorithm, HmacSha256, hmac-key, hmac-tag, hmac-verify)
+  import Data.Bool
+  import Data.Bytes
+  import Data.Bytes.Build (bytes-concat)
+  import Data.Int
+  import Data.Json
+  import Data.List
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Net.Http.Types (HttpMethod)
+  import Relation.Eq
+  import Text.Base64 (base64-url-encode, base64-url-decode)
+  import Text.Builder
+  import Text.Html (html-escape)
+  import Text.Json (ordered-json-bytes)
+  import Text.Scan (string-contains, string-downcase-ascii, string-drop, string-ends-with, string-index-of, string-split-on, string-starts-with, string-take)
+  import Text.Show (nat-to-string)
+  import Text.Url.Codec (UrlEncoding, UrlPathSegment, url-escape, url-query-escape-text)
+  import Text.Url.Query (UrlValues, url-parse-query, url-values-pairs)
+
+  export HeaderPair, MkHeaderPair, header-name, header-value, lookup-header, lookup-headers
+  export MediaType, MkMediaType, media-main-type, media-sub-type, media-type-string, media-type-matches, media-type-parse
+  export media-html, media-json, media-text, media-form, media-octet
+  export ETag, StrongETag, WeakETag, etag-to-header, etag-parse, etag-strong-eq, etag-weak-eq
+  export if-match-satisfied, if-none-match-matches
+  export SafeHtml, unsafe-raw-html, safe-html-raw, escape-to-safe-html
+  export Href, href-raw, href-to-string, href-path, href-with-query
+  export SignedToken, MkSignedToken, signed-token-raw, sign-token, verify-token
+  export CsrfToken, MkCsrfToken, csrf-token-raw, generate-csrf-token, verify-csrf-token
+  export SessionId, MkSessionId, session-id-raw
+  export Principal, MkPrincipal, principal-id, principal-roles, principal-has-role
+  export RequestCtx, mk-request-ctx, req-method, req-path, req-raw-query, req-headers, req-body, req-principal, req-session
+  export req-header, req-query-params, req-path-segments, req-with-principal, req-with-session
+  export ResponseSpec, resp-status, resp-headers, resp-body
+  export response-empty, response-text, response-html, response-json, response-bytes
+  export response-with-header, response-set-status, render-http1-response
+
+
+  -- ---------------------------------------------------------------------------
+  -- Internal byte and ASCII helpers
+  -- ---------------------------------------------------------------------------
+
+  bytes-slice-safe :: Bytes -> Nat -> Nat -> Bytes
+  bytes-slice-safe src start finish =
+    if start >= finish then bytes-new 0
+    else
+      let slen = bytes-len src in
+      let capped = if finish <= slen then finish else slen in
+      if start >= capped then bytes-new 0
+      else
+        let n = capped - start in
+        let dst = bytes-new n in
+        if 0 + n <= bytes-len dst && start + n <= bytes-len src then
+          let _ = bytes-copy-range dst src 0 start n in
+          dst
+        else bytes-new 0
+
+  bytes-to-string-lossy :: Bytes -> String
+  bytes-to-string-lossy bs = case string-from-bytes bs of
+    Some s -> s
+    None -> ""
+
+  is-ows :: Nat -> Bool
+  is-ows b = b == 32 || b == 9
+
+  trim-ows-start :: Bytes -> Nat -> Nat -> Nat
+  trim-ows-start bs pos len =
+    if pos < len && pos < bytes-len bs && is-ows (bytes-get bs pos) then
+      trim-ows-start bs (pos + 1) len
+    else pos
+
+  trim-ows-end :: Bytes -> Nat -> Nat -> Nat
+  trim-ows-end bs start pos =
+    if start < pos then
+      let prev = pos - 1 in
+      if prev < bytes-len bs && is-ows (bytes-get bs prev) then
+        trim-ows-end bs start prev
+      else pos
+    else start
+
+  trim-ows-string :: String -> String
+  trim-ows-string s =
+    let bs = string-to-bytes s in
+    let len = bytes-len bs in
+    let start = trim-ows-start bs 0 len in
+    let finish = trim-ows-end bs start len in
+    bytes-to-string-lossy (bytes-slice-safe bs start finish)
+
+  sanitize-header-field :: String -> String
+  sanitize-header-field s =
+    let bs = string-to-bytes s in
+    let len = bytes-len bs in
+    let clean = sanitize-header-loop bs 0 len builder-new in
+    builder-run clean
+
+  sanitize-header-loop :: Bytes -> Nat -> Nat -> Builder -> Builder
+  sanitize-header-loop bs pos len acc =
+    if pos >= len || pos >= bytes-len bs then acc
+    else
+      let b = bytes-get bs pos in
+      -- Strip CR, LF, and NUL to guarantee CRLF header-injection safety.
+      if b == 13 || b == 10 || b == 0 then
+        sanitize-header-loop bs (pos + 1) len acc
+      else
+        let chunk = bytes-slice-safe bs pos (pos + 1) in
+        sanitize-header-loop bs (pos + 1) len (builder-add-bytes chunk acc)
+
+
+  -- ---------------------------------------------------------------------------
+  -- HTTP Headers
+  -- ---------------------------------------------------------------------------
+
+  data HeaderPair where
+    MkHeaderPair :: String -> String -> HeaderPair
+
+  implicit instance Eq_HeaderPair :: Eq HeaderPair where
+    (==) a b = header-name a == header-name b && header-value a == header-value b
+    (/=) a b = not (a == b)
+
+  header-name :: HeaderPair -> String
+  header-name pair = case pair of
+    MkHeaderPair name _ -> name
+
+  header-value :: HeaderPair -> String
+  header-value pair = case pair of
+    MkHeaderPair _ val -> val
+
+  lookup-header :: String -> List HeaderPair -> Option String
+  lookup-header wanted pairs =
+    let needle = string-downcase-ascii wanted in
+    lookup-header-lower needle pairs
+
+  lookup-header-lower :: String -> List HeaderPair -> Option String
+  lookup-header-lower needle pairs = case pairs of
+    Nil -> None
+    Cons pair rest ->
+      if string-downcase-ascii (header-name pair) == needle then
+        Some (header-value pair)
+      else
+        lookup-header-lower needle rest
+
+  lookup-headers :: String -> List HeaderPair -> List String
+  lookup-headers wanted pairs =
+    let needle = string-downcase-ascii wanted in
+    lookup-headers-lower needle pairs
+
+  lookup-headers-lower :: String -> List HeaderPair -> List String
+  lookup-headers-lower needle pairs = case pairs of
+    Nil -> Nil
+    Cons pair rest ->
+      let more = lookup-headers-lower needle rest in
+      if string-downcase-ascii (header-name pair) == needle then
+        Cons (header-value pair) more
+      else
+        more
+
+  has-header-ci :: String -> List HeaderPair -> Bool
+  has-header-ci wanted pairs = case lookup-header wanted pairs of
+    Some _ -> True
+    None -> False
+
+
+  -- ---------------------------------------------------------------------------
+  -- Media Types
+  -- ---------------------------------------------------------------------------
+
+  data MediaType where
+    MkMediaType :: String -> String -> MediaType
+
+  implicit instance Eq_MediaType :: Eq MediaType where
+    (==) a b =
+      string-downcase-ascii (media-main-type a) == string-downcase-ascii (media-main-type b)
+        && string-downcase-ascii (media-sub-type a) == string-downcase-ascii (media-sub-type b)
+    (/=) a b = not (a == b)
+
+  media-main-type :: MediaType -> String
+  media-main-type mt = case mt of
+    MkMediaType main-part _ -> main-part
+
+  media-sub-type :: MediaType -> String
+  media-sub-type mt = case mt of
+    MkMediaType _ sub-part -> sub-part
+
+  media-type-string :: MediaType -> String
+  media-type-string mt = media-main-type mt <> "/" <> media-sub-type mt
+
+  media-type-parse :: String -> Option MediaType
+  media-type-parse raw =
+    let base-part = (
+          case string-index-of ";" raw of
+            Some idx -> string-take idx raw
+            None -> raw
+        ) in
+    let trimmed = trim-ows-string base-part in
+    case string-split-on "/" trimmed of
+      Cons main-raw (Cons sub-raw Nil) ->
+        let main-clean = string-downcase-ascii (trim-ows-string main-raw) in
+        let sub-clean = string-downcase-ascii (trim-ows-string sub-raw) in
+        if string-byte-length main-clean == 0 || string-byte-length sub-clean == 0 then None
+        else Some (MkMediaType main-clean sub-clean)
+      _ -> None
+
+  media-type-matches :: MediaType -> MediaType -> Bool
+  media-type-matches expected actual =
+    let em = string-downcase-ascii (trim-ows-string (media-main-type expected)) in
+    let es = string-downcase-ascii (trim-ows-string (media-sub-type expected)) in
+    let am = string-downcase-ascii (trim-ows-string (media-main-type actual)) in
+    let asub = string-downcase-ascii (trim-ows-string (media-sub-type actual)) in
+    let main-ok = em == "*" || am == "*" || em == am in
+    let sub-ok = es == "*" || asub == "*" || es == asub in
+    main-ok && sub-ok
+
+  media-html :: MediaType
+  media-html = MkMediaType "text" "html"
+
+  media-json :: MediaType
+  media-json = MkMediaType "application" "json"
+
+  media-text :: MediaType
+  media-text = MkMediaType "text" "plain"
+
+  media-form :: MediaType
+  media-form = MkMediaType "application" "x-www-form-urlencoded"
+
+  media-octet :: MediaType
+  media-octet = MkMediaType "application" "octet-stream"
+
+
+  -- ---------------------------------------------------------------------------
+  -- ETag and RFC 9110 conditional comparisons
+  -- ---------------------------------------------------------------------------
+
+  data ETag where
+    StrongETag :: String -> ETag
+    WeakETag :: String -> ETag
+
+  implicit instance Eq_ETag :: Eq ETag where
+    (==) a b = case a of
+      StrongETag sa -> (
+        case b of
+          StrongETag sb -> sa == sb
+          WeakETag _ -> False
+      )
+      WeakETag wa -> (
+        case b of
+          StrongETag _ -> False
+          WeakETag wb -> wa == wb
+      )
+    (/=) a b = not (a == b)
+
+  etag-opaque :: ETag -> String
+  etag-opaque tag = case tag of
+    StrongETag s -> s
+    WeakETag s -> s
+
+  etag-to-header :: ETag -> String
+  etag-to-header tag = case tag of
+    StrongETag s -> "\"" <> s <> "\""
+    WeakETag s -> "W/\"" <> s <> "\""
+
+  is-etagc :: Nat -> Bool
+  is-etagc b = b == 33 || (35 <= b && b <= 126) || 128 <= b
+
+  valid-etag-bytes :: Bytes -> Nat -> Nat -> Bool
+  valid-etag-bytes bs pos len =
+    if pos >= len || pos >= bytes-len bs then True
+    else if is-etagc (bytes-get bs pos) then valid-etag-bytes bs (pos + 1) len
+    else False
+
+  etag-parse :: String -> Option ETag
+  etag-parse raw =
+    let bs = string-to-bytes raw in
+    let blen = bytes-len bs in
+    let start = trim-ows-start bs 0 blen in
+    let finish = trim-ows-end bs start blen in
+    if start >= finish then None
+    else
+      let is-weak = (
+            start + 1 < finish
+              && start < bytes-len bs
+              && start + 1 < bytes-len bs
+              && bytes-get bs start == 87
+              && bytes-get bs (start + 1) == 47
+          ) in
+      let qstart = if is-weak then start + 2 else start in
+      if qstart + 2 <= finish && qstart < bytes-len bs && 1 <= finish then
+        let qend = finish - 1 in
+        if qend < bytes-len bs && bytes-get bs qstart == 34 && bytes-get bs qend == 34 then
+          let body-start = qstart + 1 in
+          if body-start <= qend && valid-etag-bytes bs body-start qend then
+            let inner = bytes-slice-safe bs body-start qend in
+            case string-from-bytes inner of
+              Some opaque-tag -> Some (if is-weak then WeakETag opaque-tag else StrongETag opaque-tag)
+              None -> None
+          else None
+        else None
+      else None
+
+  etag-strong-eq :: ETag -> ETag -> Bool
+  etag-strong-eq a b = case a of
+    StrongETag sa -> (
+      case b of
+        StrongETag sb -> sa == sb
+        WeakETag _ -> False
+    )
+    WeakETag _ -> False
+
+  etag-weak-eq :: ETag -> ETag -> Bool
+  etag-weak-eq a b = etag-opaque a == etag-opaque b
+
+  split-quoted-commas :: Bytes -> Nat -> Nat -> Nat -> Bool -> List String -> List String
+  split-quoted-commas bs seg-start pos len in-quotes acc =
+    if pos >= len || pos >= bytes-len bs then
+      let seg = bytes-to-string-lossy (bytes-slice-safe bs seg-start len) in
+      reverse (Cons seg acc)
+    else
+      let b = bytes-get bs pos in
+      if b == 34 then
+        split-quoted-commas bs seg-start (pos + 1) len (not in-quotes) acc
+      else if b == 44 && not in-quotes then
+        let seg = bytes-to-string-lossy (bytes-slice-safe bs seg-start pos) in
+        split-quoted-commas bs (pos + 1) (pos + 1) len False (Cons seg acc)
+      else
+        split-quoted-commas bs seg-start (pos + 1) len in-quotes acc
+
+  parse-etag-list-matches :: (ETag -> ETag -> Bool) -> List String -> ETag -> Bool
+  parse-etag-list-matches cmp-fn items current = case items of
+    Nil -> False
+    Cons item rest ->
+      let trimmed = trim-ows-string item in
+      if string-byte-length trimmed == 0 then
+        parse-etag-list-matches cmp-fn rest current
+      else
+        case etag-parse trimmed of
+          Some parsed ->
+            if cmp-fn parsed current then True
+            else parse-etag-list-matches cmp-fn rest current
+          None ->
+            parse-etag-list-matches cmp-fn rest current
+
+  if-match-satisfied :: String -> ETag -> Bool
+  if-match-satisfied hdr current =
+    let trimmed = trim-ows-string hdr in
+    if trimmed == "*" then True
+    else
+      let bs = string-to-bytes trimmed in
+      let parts = split-quoted-commas bs 0 0 (bytes-len bs) False Nil in
+      parse-etag-list-matches etag-strong-eq parts current
+
+  if-none-match-matches :: String -> ETag -> Bool
+  if-none-match-matches hdr current =
+    let trimmed = trim-ows-string hdr in
+    if trimmed == "*" then True
+    else
+      let bs = string-to-bytes trimmed in
+      let parts = split-quoted-commas bs 0 0 (bytes-len bs) False Nil in
+      parse-etag-list-matches etag-weak-eq parts current
+
+
+  -- ---------------------------------------------------------------------------
+  -- SafeHtml (opaque HTML trust boundary)
+  -- ---------------------------------------------------------------------------
+
+  data SafeHtml where
+    MkSafeHtml :: String -> SafeHtml
+
+  implicit instance Eq_SafeHtml :: Eq SafeHtml where
+    (==) a b = safe-html-raw a == safe-html-raw b
+    (/=) a b = not (a == b)
+
+  implicit instance Semigroup_SafeHtml :: Semigroup SafeHtml where
+    (<>) a b = MkSafeHtml (safe-html-raw a <> safe-html-raw b)
+
+  unsafe-raw-html :: String -> SafeHtml
+  unsafe-raw-html raw = MkSafeHtml raw
+
+  safe-html-raw :: SafeHtml -> String
+  safe-html-raw html = case html of
+    MkSafeHtml raw -> raw
+
+  escape-to-safe-html :: String -> SafeHtml
+  escape-to-safe-html text = MkSafeHtml (html-escape text)
+
+
+  -- ---------------------------------------------------------------------------
+  -- Href (validated/escaped URL references)
+  -- ---------------------------------------------------------------------------
+
+  data Href where
+    MkHref :: String -> Href
+
+  implicit instance Eq_Href :: Eq Href where
+    (==) a b = href-to-string a == href-to-string b
+    (/=) a b = not (a == b)
+
+  href-raw :: String -> Href
+  href-raw raw = MkHref raw
+
+  href-to-string :: Href -> String
+  href-to-string href = case href of
+    MkHref raw -> raw
+
+  escape-path-segment :: String -> String
+  escape-path-segment seg =
+    if string-byte-length seg == 0 then ""
+    else bytes-to-string-lossy (url-escape UrlPathSegment (string-to-bytes seg))
+
+  href-path :: String -> Href
+  href-path raw =
+    if string-byte-length raw == 0 then MkHref "/"
+    else
+      let parts = string-split-on "/" raw in
+      let escaped = map escape-path-segment parts in
+      MkHref (string-join escaped "/")
+
+  encode-query-pairs :: List (String, String) -> String
+  encode-query-pairs pairs =
+    let encoded = map (\kv -> case kv of (k, v) -> url-query-escape-text k <> "=" <> url-query-escape-text v) pairs in
+    string-join encoded "&"
+
+  href-with-query :: Href -> List (String, String) -> Href
+  href-with-query href pairs = case pairs of
+    Nil -> href
+    Cons _ _ ->
+      let raw = href-to-string href in
+      let (base-part, frag-part) = (
+            case string-index-of "#" raw of
+              None -> (raw, "")
+              Some idx -> (string-take idx raw, string-drop idx raw)
+          ) in
+      let sep = (
+            if not (string-contains "?" base-part) then "?"
+            else if string-ends-with "?" base-part || string-ends-with "&" base-part then ""
+            else "&"
+          ) in
+      MkHref (base-part <> sep <> encode-query-pairs pairs <> frag-part)
+
+
+  -- ---------------------------------------------------------------------------
+  -- Signed tokens, CSRF tokens, and Session IDs (HMAC-SHA256 + Base64url)
+  -- ---------------------------------------------------------------------------
+
+  data SignedToken where
+    MkSignedToken :: String -> SignedToken
+
+  implicit instance Eq_SignedToken :: Eq SignedToken where
+    (==) a b = constant-bytes-equal (string-to-bytes (signed-token-raw a)) (string-to-bytes (signed-token-raw b))
+    (/=) a b = not (a == b)
+
+  signed-token-raw :: SignedToken -> String
+  signed-token-raw tok = case tok of
+    MkSignedToken raw -> raw
+
+  sign-token :: Bytes -> Bytes -> SignedToken
+  sign-token secret payload =
+    let payload-b64 = base64-url-encode payload in
+    let key = hmac-key HmacSha256 secret in
+    let mac = hmac-tag key (string-to-bytes payload-b64) in
+    let sig-b64 = base64-url-encode mac in
+    MkSignedToken (payload-b64 <> "." <> sig-b64)
+
+  verify-token :: Bytes -> SignedToken -> Option Bytes
+  verify-token secret tok =
+    let raw = signed-token-raw tok in
+    case string-split-on "." raw of
+      Cons p64 (Cons s64 Nil) -> (
+        case base64-url-decode p64 of
+          Err _ -> None
+          Ok payload -> (
+            case base64-url-decode s64 of
+              Err _ -> None
+              Ok sig ->
+                let key = hmac-key HmacSha256 secret in
+                if hmac-verify key (string-to-bytes p64) sig then Some payload
+                else None
+          )
+      )
+      _ -> None
+
+  data SessionId where
+    MkSessionId :: String -> SessionId
+
+  implicit instance Eq_SessionId :: Eq SessionId where
+    (==) a b = constant-bytes-equal (string-to-bytes (session-id-raw a)) (string-to-bytes (session-id-raw b))
+    (/=) a b = not (a == b)
+
+  session-id-raw :: SessionId -> String
+  session-id-raw sid = case sid of
+    MkSessionId raw -> raw
+
+  data CsrfToken where
+    MkCsrfToken :: String -> CsrfToken
+
+  implicit instance Eq_CsrfToken :: Eq CsrfToken where
+    (==) a b = constant-bytes-equal (string-to-bytes (csrf-token-raw a)) (string-to-bytes (csrf-token-raw b))
+    (/=) a b = not (a == b)
+
+  csrf-token-raw :: CsrfToken -> String
+  csrf-token-raw tok = case tok of
+    MkCsrfToken raw -> raw
+
+  csrf-signing-message :: SessionId -> String -> Bytes
+  csrf-signing-message sid nonce-b64 =
+    let sid-b64 = base64-url-encode (string-to-bytes (session-id-raw sid)) in
+    string-to-bytes ("cinch-csrf:v1:" <> sid-b64 <> ":" <> nonce-b64)
+
+  generate-csrf-token :: Bytes -> SessionId -> Bytes -> CsrfToken
+  generate-csrf-token secret sid nonce =
+    let nonce-b64 = base64-url-encode nonce in
+    let msg = csrf-signing-message sid nonce-b64 in
+    let key = hmac-key HmacSha256 secret in
+    let mac = hmac-tag key msg in
+    MkCsrfToken (nonce-b64 <> "." <> base64-url-encode mac)
+
+  verify-csrf-token :: Bytes -> SessionId -> CsrfToken -> Bool
+  verify-csrf-token secret sid tok =
+    let raw = csrf-token-raw tok in
+    case string-split-on "." raw of
+      Cons nonce-b64 (Cons sig-b64 Nil) -> (
+        case base64-url-decode nonce-b64 of
+          Err _ -> False
+          Ok _ -> (
+            case base64-url-decode sig-b64 of
+              Err _ -> False
+              Ok sig ->
+                let msg = csrf-signing-message sid nonce-b64 in
+                let key = hmac-key HmacSha256 secret in
+                hmac-verify key msg sig
+          )
+      )
+      _ -> False
+
+
+  -- ---------------------------------------------------------------------------
+  -- Principal
+  -- ---------------------------------------------------------------------------
+
+  list-string-eq :: List String -> List String -> Bool
+  list-string-eq xs ys = case xs of
+    Nil -> (
+      case ys of
+        Nil -> True
+        Cons _ _ -> False
+    )
+    Cons x xr -> (
+      case ys of
+        Nil -> False
+        Cons y yr -> x == y && list-string-eq xr yr
+    )
+
+  data Principal where
+    MkPrincipal :: String -> List String -> Principal
+
+  implicit instance Eq_Principal :: Eq Principal where
+    (==) a b = principal-id a == principal-id b && list-string-eq (principal-roles a) (principal-roles b)
+    (/=) a b = not (a == b)
+
+  principal-id :: Principal -> String
+  principal-id p = case p of
+    MkPrincipal pid _ -> pid
+
+  principal-roles :: Principal -> List String
+  principal-roles p = case p of
+    MkPrincipal _ roles -> roles
+
+  role-elem :: String -> List String -> Bool
+  role-elem wanted roles = case roles of
+    Nil -> False
+    Cons r rest -> if r == wanted then True else role-elem wanted rest
+
+  principal-has-role :: String -> Principal -> Bool
+  principal-has-role role p = role-elem role (principal-roles p)
+
+
+  -- ---------------------------------------------------------------------------
+  -- RequestCtx
+  -- ---------------------------------------------------------------------------
+
+  record RequestCtx where
+    req-method :: HttpMethod
+    req-path :: String
+    req-raw-query :: String
+    req-headers :: List HeaderPair
+    req-body :: Bytes
+    req-principal :: Option Principal
+    req-session :: Option SessionId
+
+  req-method :: RequestCtx -> HttpMethod
+  req-method ctx = ctx.req-method
+
+  req-path :: RequestCtx -> String
+  req-path ctx = ctx.req-path
+
+  req-raw-query :: RequestCtx -> String
+  req-raw-query ctx = ctx.req-raw-query
+
+  req-headers :: RequestCtx -> List HeaderPair
+  req-headers ctx = ctx.req-headers
+
+  req-body :: RequestCtx -> Bytes
+  req-body ctx = ctx.req-body
+
+  req-principal :: RequestCtx -> Option Principal
+  req-principal ctx = ctx.req-principal
+
+  req-session :: RequestCtx -> Option SessionId
+  req-session ctx = ctx.req-session
+
+  mk-request-ctx :: HttpMethod -> String -> String -> List HeaderPair -> Bytes -> RequestCtx
+  mk-request-ctx method path raw-query headers body =
+    RequestCtx {
+      req-method = method,
+      req-path = path,
+      req-raw-query = raw-query,
+      req-headers = headers,
+      req-body = body,
+      req-principal = None,
+      req-session = None
+    }
+
+  req-with-principal :: Principal -> RequestCtx -> RequestCtx
+  req-with-principal p ctx =
+    RequestCtx {
+      req-method = ctx.req-method,
+      req-path = ctx.req-path,
+      req-raw-query = ctx.req-raw-query,
+      req-headers = ctx.req-headers,
+      req-body = ctx.req-body,
+      req-principal = Some p,
+      req-session = ctx.req-session
+    }
+
+  req-with-session :: SessionId -> RequestCtx -> RequestCtx
+  req-with-session sid ctx =
+    RequestCtx {
+      req-method = ctx.req-method,
+      req-path = ctx.req-path,
+      req-raw-query = ctx.req-raw-query,
+      req-headers = ctx.req-headers,
+      req-body = ctx.req-body,
+      req-principal = ctx.req-principal,
+      req-session = Some sid
+    }
+
+  req-header :: String -> RequestCtx -> Option String
+  req-header name ctx = lookup-header name ctx.req-headers
+
+  flatten-query-values :: String -> List Bytes -> List (String, String) -> List (String, String)
+  flatten-query-values key vals acc = case vals of
+    Nil -> acc
+    Cons vb rest ->
+      flatten-query-values key rest (Cons (key, bytes-to-string-lossy vb) acc)
+
+  flatten-query-entries :: List (Bytes, List Bytes) -> List (String, String) -> List (String, String)
+  flatten-query-entries entries acc = case entries of
+    Nil -> reverse acc
+    Cons (kb, vbs) rest ->
+      let key = bytes-to-string-lossy kb in
+      case vbs of
+        Nil -> flatten-query-entries rest (Cons (key, "") acc)
+        Cons _ _ -> flatten-query-entries rest (flatten-query-values key vbs acc)
+
+  req-query-params :: RequestCtx -> List (String, String)
+  req-query-params ctx =
+    let raw = ctx.req-raw-query in
+    let clean = if string-starts-with "?" raw then string-drop 1 raw else raw in
+    if string-byte-length clean == 0 then Nil
+    else
+      let (vals, _) = url-parse-query (string-to-bytes clean) in
+      flatten-query-entries (url-values-pairs vals) Nil
+
+  keep-non-empty :: List String -> List String
+  keep-non-empty xs = case xs of
+    Nil -> Nil
+    Cons s rest ->
+      if string-byte-length s == 0 then keep-non-empty rest
+      else Cons s (keep-non-empty rest)
+
+  req-path-segments :: RequestCtx -> List String
+  req-path-segments ctx =
+    let raw = ctx.req-path in
+    let path-only = (
+          case string-index-of "?" raw of
+            Some idx -> string-take idx raw
+            None -> raw
+        ) in
+    keep-non-empty (string-split-on "/" path-only)
+
+
+  -- ---------------------------------------------------------------------------
+  -- ResponseSpec and HTTP/1.1 wire serializer
+  -- ---------------------------------------------------------------------------
+
+  record ResponseSpec where
+    resp-status :: Nat
+    resp-headers :: List HeaderPair
+    resp-body :: Bytes
+
+  resp-status :: ResponseSpec -> Nat
+  resp-status resp = resp.resp-status
+
+  resp-headers :: ResponseSpec -> List HeaderPair
+  resp-headers resp = resp.resp-headers
+
+  resp-body :: ResponseSpec -> Bytes
+  resp-body resp = resp.resp-body
+
+  response-empty :: Nat -> ResponseSpec
+  response-empty status =
+    ResponseSpec {
+      resp-status = status,
+      resp-headers = Nil,
+      resp-body = bytes-new 0
+    }
+
+  response-text :: Nat -> String -> ResponseSpec
+  response-text status body =
+    ResponseSpec {
+      resp-status = status,
+      resp-headers = Cons (MkHeaderPair "content-type" "text/plain; charset=utf-8") Nil,
+      resp-body = string-to-bytes body
+    }
+
+  response-html :: Nat -> SafeHtml -> ResponseSpec
+  response-html status html =
+    ResponseSpec {
+      resp-status = status,
+      resp-headers = Cons (MkHeaderPair "content-type" "text/html; charset=utf-8") Nil,
+      resp-body = string-to-bytes (safe-html-raw html)
+    }
+
+  response-json :: Nat -> Json -> ResponseSpec
+  response-json status val =
+    ResponseSpec {
+      resp-status = status,
+      resp-headers = Cons (MkHeaderPair "content-type" "application/json; charset=utf-8") Nil,
+      resp-body = ordered-json-bytes val
+    }
+
+  response-bytes :: Nat -> MediaType -> Bytes -> ResponseSpec
+  response-bytes status mt body =
+    ResponseSpec {
+      resp-status = status,
+      resp-headers = Cons (MkHeaderPair "content-type" (media-type-string mt)) Nil,
+      resp-body = body
+    }
+
+  append-header-pair :: HeaderPair -> List HeaderPair -> List HeaderPair
+  append-header-pair hp pairs = case pairs of
+    Nil -> Cons hp Nil
+    Cons p rest -> Cons p (append-header-pair hp rest)
+
+  response-with-header :: String -> String -> ResponseSpec -> ResponseSpec
+  response-with-header name val resp =
+    ResponseSpec {
+      resp-status = resp.resp-status,
+      resp-headers = append-header-pair (MkHeaderPair name val) resp.resp-headers,
+      resp-body = resp.resp-body
+    }
+
+  response-set-status :: Nat -> ResponseSpec -> ResponseSpec
+  response-set-status status resp =
+    ResponseSpec {
+      resp-status = status,
+      resp-headers = resp.resp-headers,
+      resp-body = resp.resp-body
+    }
+
+  http1-reason-phrase :: Nat -> String
+  http1-reason-phrase code =
+    if code == 100 then "Continue"
+    else if code == 101 then "Switching Protocols"
+    else if code == 200 then "OK"
+    else if code == 201 then "Created"
+    else if code == 202 then "Accepted"
+    else if code == 204 then "No Content"
+    else if code == 206 then "Partial Content"
+    else if code == 301 then "Moved Permanently"
+    else if code == 302 then "Found"
+    else if code == 303 then "See Other"
+    else if code == 304 then "Not Modified"
+    else if code == 307 then "Temporary Redirect"
+    else if code == 308 then "Permanent Redirect"
+    else if code == 400 then "Bad Request"
+    else if code == 401 then "Unauthorized"
+    else if code == 403 then "Forbidden"
+    else if code == 404 then "Not Found"
+    else if code == 405 then "Method Not Allowed"
+    else if code == 409 then "Conflict"
+    else if code == 412 then "Precondition Failed"
+    else if code == 413 then "Content Too Large"
+    else if code == 415 then "Unsupported Media Type"
+    else if code == 422 then "Unprocessable Content"
+    else if code == 426 then "Upgrade Required"
+    else if code == 429 then "Too Many Requests"
+    else if code == 500 then "Internal Server Error"
+    else if code == 501 then "Not Implemented"
+    else if code == 502 then "Bad Gateway"
+    else if code == 503 then "Service Unavailable"
+    else if code == 504 then "Gateway Timeout"
+    else "OK"
+
+  render-header-lines :: List HeaderPair -> Builder -> Builder
+  render-header-lines pairs acc = case pairs of
+    Nil -> acc
+    Cons pair rest ->
+      let clean-name = sanitize-header-field (header-name pair) in
+      let clean-val = sanitize-header-field (header-value pair) in
+      let next = (
+            builder-add-string clean-name acc
+              |> builder-add-string ": "
+              |> builder-add-string clean-val
+              |> builder-add-string "\r\n"
+          ) in
+      render-header-lines rest next
+
+  status-forbids-body :: Nat -> Bool
+  status-forbids-body code =
+    (100 <= code && code < 200) || code == 204 || code == 304
+
+  render-http1-response :: ResponseSpec -> Bytes
+  render-http1-response resp =
+    let code = resp.resp-status in
+    let hdrs = resp.resp-headers in
+    let body = resp.resp-body in
+    let body-len = bytes-len body in
+    let status-line = "HTTP/1.1 " <> nat-to-string code <> " " <> http1-reason-phrase code <> "\r\n" in
+    let b0 = builder-add-string status-line builder-new in
+    let b1 = render-header-lines hdrs b0 in
+    let need-cl = (
+          not (has-header-ci "content-length" hdrs)
+            && not (has-header-ci "transfer-encoding" hdrs)
+            && not (status-forbids-body code && body-len == 0)
+        ) in
+    let b2 = (
+          if need-cl then
+            builder-add-string ("content-length: " <> nat-to-string body-len <> "\r\n") b1
+          else b1
+        ) in
+    let head-bytes = builder-bytes (builder-add-string "\r\n" b2) in
+    if body-len == 0 then head-bytes
+    else bytes-concat (Cons head-bytes (Cons body Nil))

@@ -1,0 +1,701 @@
+-- Web.Directive: Akka-HTTP-inspired composable routing, rejection algebra,
+-- and lexical capability injection (`using (...) =>`) for `cinch/web`.
+--
+-- Pure library module over `Web.Types`, `Web.Codec`, and `Net.Http.Types`.
+-- Rejections accumulate across `<|>` / `dir-or` / `route-or` branches and
+-- consolidate deterministically via `default-rejection-handler` (401 -> 403 ->
+-- 400 -> Custom -> 405 with deduplicated `Allow` -> 404).
+module Web.Directive where
+
+  import Algebra.Semigroup
+  import Data.Bool
+  import Data.Bytes
+  import Data.Int
+  import Data.Json
+  import Data.List
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Net.Http.Types (HttpMethod, MethodGet, MethodHead, MethodPost, MethodPut, MethodDelete, MethodConnect, MethodOptions, MethodTrace, MethodPatch, MethodCustom, http-method-name, http-method-eq)
+  import Relation.Eq
+  import Text.Scan (string-contains, string-downcase-ascii, string-drop, string-ends-with, string-index-of, string-split-on, string-starts-with, string-strip, string-take)
+  import Text.Show (nat-to-string)
+  import Text.Url.Query (UrlValues, url-parse-query, url-values-pairs)
+  import Web.Codec (BodyDecoder, CodecError, HeaderCodec, PathPiece, QueryCodec, codec-error-message, decode-body, decode-header, decode-path-piece, decode-query-param, parse-form-urlencoded)
+  import Web.Types (HeaderPair, MediaType, MkMediaType, Principal, RequestCtx, ResponseSpec, SafeHtml, SessionId, media-form, media-json, media-type-matches, media-type-parse, media-type-string, principal-has-role, req-body, req-header, req-headers, req-method, req-path, req-path-segments, req-principal, req-raw-query, req-session, response-empty, response-html, response-json, response-text, response-with-header)
+
+  infixl 4 <&>
+
+  export Rejection, MethodRejection, MissingHeaderRejection, MalformedQueryRejection
+  export MalformedBodyRejection, AuthenticationRejection, AuthorizationRejection
+  export ValidationRejection, NotFoundRejection, CustomRejection
+  export RouteResult, RouteComplete, RouteReject
+  export Route, Directive, MkDirective, run-directive
+  export RejectionHandler, default-rejection-handler
+  export RequestCap, dir-cap, dir-with-cap
+  export AuthCap, dir-auth-principal, dir-with-auth
+  export dir-pure, dir-map, dir-bind, dir-and, dir-or, (<&>), route-or, dir-routes
+  export dir-provide, dir-apply, dir-reject, dir-reject-one
+  export dir-complete, dir-complete-text, dir-complete-json, dir-complete-html
+  export dir-method, dir-get, dir-post, dir-put, dir-delete, dir-patch, dir-head, dir-options
+  export dir-path-exact, dir-path-prefix, dir-path-tail, dir-path-segment
+  export dir-header, dir-optional-header
+  export dir-query, dir-optional-query
+  export dir-json-body, dir-body, dir-form-body
+  export dir-bearer-auth, dir-require-auth, dir-require-role, dir-require-principal-role
+  export dir-recover, run-route
+
+
+  -- ---------------------------------------------------------------------------
+  -- Rejection algebra, RouteResult, Route, Directive, and lexical capabilities
+  -- ---------------------------------------------------------------------------
+
+  data Rejection where
+    MethodRejection :: HttpMethod -> Rejection
+    MissingHeaderRejection :: String -> Rejection
+    MalformedQueryRejection :: String -> String -> Rejection
+    MalformedBodyRejection :: String -> Rejection
+    AuthenticationRejection :: String -> Rejection
+    AuthorizationRejection :: String -> Rejection
+    ValidationRejection :: String -> Rejection
+    NotFoundRejection :: String -> Rejection
+    CustomRejection :: Nat -> String -> Rejection
+
+  rejection-eq :: Rejection -> Rejection -> Bool
+  rejection-eq a b = case a of
+    MethodRejection ma -> (
+      case b of
+        MethodRejection mb -> http-method-eq ma mb
+        _ -> False
+    )
+    MissingHeaderRejection ha -> (
+      case b of
+        MissingHeaderRejection hb -> ha == hb
+        _ -> False
+    )
+    MalformedQueryRejection qa ra -> (
+      case b of
+        MalformedQueryRejection qb rb -> qa == qb && ra == rb
+        _ -> False
+    )
+    MalformedBodyRejection ba -> (
+      case b of
+        MalformedBodyRejection bb -> ba == bb
+        _ -> False
+    )
+    AuthenticationRejection aa -> (
+      case b of
+        AuthenticationRejection ab -> aa == ab
+        _ -> False
+    )
+    AuthorizationRejection za -> (
+      case b of
+        AuthorizationRejection zb -> za == zb
+        _ -> False
+    )
+    ValidationRejection va -> (
+      case b of
+        ValidationRejection vb -> va == vb
+        _ -> False
+    )
+    NotFoundRejection na -> (
+      case b of
+        NotFoundRejection nb -> na == nb
+        _ -> False
+    )
+    CustomRejection ca ma -> (
+      case b of
+        CustomRejection cb mb -> ca == cb && ma == mb
+        _ -> False
+    )
+
+  implicit instance Eq_Rejection :: Eq Rejection where
+    (==) a b = rejection-eq a b
+    (/=) a b = not (rejection-eq a b)
+
+  data RouteResult where
+    RouteComplete :: ResponseSpec -> RouteResult
+    RouteReject :: List Rejection -> RouteResult
+
+  type family Route = RequestCtx -> RouteResult
+
+  data Directive a where
+    MkDirective :: (RequestCtx -> (a -> RouteResult) -> RouteResult) -> Directive a
+
+  run-directive :: forall a. Directive a -> RequestCtx -> (a -> RouteResult) -> RouteResult
+  run-directive dir ctx next = case dir of
+    MkDirective fn -> fn ctx next
+
+  type family RejectionHandler = List Rejection -> ResponseSpec
+
+  #[capability]
+  record RequestCap a where
+    request-cap-value :: a
+
+  #[capability]
+  record AuthCap where
+    auth-cap-principal :: Principal
+
+  dir-cap :: forall a. using (cap :: RequestCap a) => Unit -> a
+  dir-cap _ = cap.request-cap-value
+
+  dir-with-cap :: forall a. Directive a -> (using (cap :: RequestCap a) => Unit -> Route) -> Route
+  dir-with-cap dir inner ctx =
+    run-directive dir ctx (\val -> with (cap = RequestCap val) in inner () ctx)
+
+  dir-auth-principal :: using (auth :: AuthCap) => Unit -> Principal
+  dir-auth-principal _ = auth.auth-cap-principal
+
+
+  -- ---------------------------------------------------------------------------
+  -- Internal string, path, query, media-type, and rejection helpers
+  -- ---------------------------------------------------------------------------
+
+  bytes-to-string-lossy :: Bytes -> String
+  bytes-to-string-lossy bs = case string-from-bytes bs of
+    Some s -> s
+    None -> ""
+
+  strip-query-part :: String -> String
+  strip-query-part raw = case string-index-of "?" raw of
+    Some idx -> string-take idx raw
+    None -> raw
+
+  normalize-route-path :: String -> String
+  normalize-route-path raw =
+    let clean = strip-query-part raw in
+    if string-byte-length clean == 0 then "/"
+    else if string-starts-with "/" clean then clean
+    else "/" <> clean
+
+  normalize-prefix-path :: String -> String
+  normalize-prefix-path raw =
+    let clean = normalize-route-path raw in
+    let len = string-length clean in
+    if len > 1 && string-ends-with "/" clean then string-take (len - 1) clean
+    else clean
+
+  match-prefix-tail :: String -> String -> Option String
+  match-prefix-tail prefix actual =
+    let norm-pfx = normalize-prefix-path prefix in
+    let norm-act = normalize-route-path actual in
+    if norm-pfx == "/" then Some norm-act
+    else if norm-act == norm-pfx then Some "/"
+    else
+      let slash-pfx = norm-pfx <> "/" in
+      if string-starts-with slash-pfx norm-act then
+        let rest = string-drop (string-length norm-pfx) norm-act in
+        if string-byte-length rest == 0 then Some "/"
+        else Some rest
+      else None
+
+  is-json-media-type :: MediaType -> Bool
+  is-json-media-type mt =
+    media-type-matches media-json mt
+      || media-type-matches (MkMediaType "text" "json") mt
+      || string-ends-with "+json" (string-downcase-ascii (media-type-string mt))
+
+  extract-query-source :: RequestCtx -> String
+  extract-query-source ctx =
+    let rq = req-raw-query ctx in
+    if string-byte-length rq > 0 then
+      if string-starts-with "?" rq then string-drop 1 rq else rq
+    else
+      case string-index-of "?" (req-path ctx) of
+        Some idx -> string-drop (idx + 1) (req-path ctx)
+        None -> ""
+
+  flatten-query-values :: String -> List Bytes -> List (String, String) -> List (String, String)
+  flatten-query-values key vals acc = case vals of
+    Nil -> acc
+    Cons vb rest ->
+      flatten-query-values key rest (Cons (key, bytes-to-string-lossy vb) acc)
+
+  flatten-query-entries :: List (Bytes, List Bytes) -> List (String, String) -> List (String, String)
+  flatten-query-entries entries acc = case entries of
+    Nil -> reverse acc
+    Cons (kb, vbs) rest ->
+      let key = bytes-to-string-lossy kb in
+      case vbs of
+        Nil -> flatten-query-entries rest (Cons (key, "") acc)
+        Cons _ _ -> flatten-query-entries rest (flatten-query-values key vbs acc)
+
+  parse-request-query-checked :: RequestCtx -> Result String (List (String, String))
+  parse-request-query-checked ctx =
+    let clean = extract-query-source ctx in
+    if string-byte-length clean == 0 then Ok Nil
+    else
+      let (vals, failure) = url-parse-query (string-to-bytes clean) in
+      case failure of
+        Some _ -> Err "malformed percent-encoding in query string"
+        None -> Ok (flatten-query-entries (url-values-pairs vals) Nil)
+
+  lookup-pair-str :: String -> List (String, String) -> Option String
+  lookup-pair-str key pairs = case pairs of
+    Nil -> None
+    Cons (k, v) rest ->
+      if k == key then Some v
+      else lookup-pair-str key rest
+
+  method-in-list :: HttpMethod -> List HttpMethod -> Bool
+  method-in-list m ms = case ms of
+    Nil -> False
+    Cons x rest ->
+      if http-method-eq m x then True
+      else method-in-list m rest
+
+  collect-allowed-methods :: List Rejection -> List HttpMethod -> List HttpMethod
+  collect-allowed-methods rejs acc = case rejs of
+    Nil -> reverse acc
+    Cons r rest -> case r of
+      MethodRejection m ->
+        if method-in-list m acc then collect-allowed-methods rest acc
+        else collect-allowed-methods rest (Cons m acc)
+      _ -> collect-allowed-methods rest acc
+
+  filter-non-empty-names :: List HttpMethod -> List String
+  filter-non-empty-names ms = case ms of
+    Nil -> Nil
+    Cons m rest ->
+      let n = http-method-name m in
+      if string-byte-length n == 0 then filter-non-empty-names rest
+      else Cons n (filter-non-empty-names rest)
+
+  find-auth-rejection :: List Rejection -> Option String
+  find-auth-rejection rejs = case rejs of
+    Nil -> None
+    Cons r rest -> case r of
+      AuthenticationRejection msg -> Some msg
+      _ -> find-auth-rejection rest
+
+  find-authz-rejection :: List Rejection -> Option String
+  find-authz-rejection rejs = case rejs of
+    Nil -> None
+    Cons r rest -> case r of
+      AuthorizationRejection msg -> Some msg
+      _ -> find-authz-rejection rest
+
+  find-bad-request-rejection :: List Rejection -> Option String
+  find-bad-request-rejection rejs = case rejs of
+    Nil -> None
+    Cons r rest -> case r of
+      MissingHeaderRejection name -> Some ("missing required header: " <> name)
+      MalformedQueryRejection name reason -> Some ("malformed query parameter '" <> name <> "': " <> reason)
+      MalformedBodyRejection reason -> Some ("malformed request body: " <> reason)
+      ValidationRejection reason -> Some ("validation failed: " <> reason)
+      _ -> find-bad-request-rejection rest
+
+  find-custom-rejection :: List Rejection -> Option (Nat, String)
+  find-custom-rejection rejs = case rejs of
+    Nil -> None
+    Cons r rest -> case r of
+      CustomRejection code msg -> Some (code, msg)
+      _ -> find-custom-rejection rest
+
+  find-not-found-rejection :: List Rejection -> Option String
+  find-not-found-rejection rejs = case rejs of
+    Nil -> None
+    Cons r rest -> case r of
+      NotFoundRejection msg -> Some msg
+      _ -> find-not-found-rejection rest
+
+  auth-challenge-header :: String -> String
+  auth-challenge-header msg =
+    let lower = string-downcase-ascii (string-strip msg) in
+    if string-starts-with "bearer" lower || string-starts-with "basic" lower then
+      string-strip msg
+    else
+      "Bearer"
+
+
+  -- ---------------------------------------------------------------------------
+  -- Default RejectionHandler (RFC 9110 & Akka-HTTP precedence)
+  -- ---------------------------------------------------------------------------
+
+  default-rejection-handler :: List Rejection -> ResponseSpec
+  default-rejection-handler rejs =
+    case find-auth-rejection rejs of
+      Some msg ->
+        let body = if string-byte-length msg == 0 then "Unauthorized" else msg in
+        let challenge = auth-challenge-header msg in
+        response-with-header "WWW-Authenticate" challenge (response-text 401 body)
+      None -> (
+        case find-authz-rejection rejs of
+          Some msg ->
+            let body = if string-byte-length msg == 0 then "Forbidden" else msg in
+            response-text 403 body
+          None -> (
+            case find-bad-request-rejection rejs of
+              Some msg -> response-text 400 msg
+              None -> (
+                case find-custom-rejection rejs of
+                  Some (code, msg) -> response-text code msg
+                  None -> (
+                    let methods = collect-allowed-methods rejs Nil in
+                    case methods of
+                      Cons _ _ ->
+                        let names = filter-non-empty-names methods in
+                        let allow-val = string-join names ", " in
+                        let body = (
+                              if string-byte-length allow-val == 0 then "Method Not Allowed"
+                              else "Method Not Allowed; Allow: " <> allow-val
+                            ) in
+                        let base-resp = response-text 405 body in
+                        if string-byte-length allow-val == 0 then base-resp
+                        else response-with-header "Allow" allow-val base-resp
+                      Nil -> (
+                        case find-not-found-rejection rejs of
+                          Some msg ->
+                            let body = if string-byte-length msg == 0 then "Not Found" else msg in
+                            response-text 404 body
+                          None -> response-text 404 "Not Found"
+                      )
+                  )
+              )
+          )
+      )
+
+
+  -- ---------------------------------------------------------------------------
+  -- Core Directive and Route combinators
+  -- ---------------------------------------------------------------------------
+
+  dir-pure :: forall a. a -> Directive a
+  dir-pure val = MkDirective (\_ next -> next val)
+
+  dir-map :: forall a b. (a -> b) -> Directive a -> Directive b
+  dir-map fn dir = MkDirective (\ctx next -> run-directive dir ctx (\a -> next (fn a)))
+
+  dir-bind :: forall a b. Directive a -> (a -> Directive b) -> Directive b
+  dir-bind dir fn = MkDirective (\ctx next -> run-directive dir ctx (\a -> run-directive (fn a) ctx next))
+
+  dir-and :: forall a b. Directive a -> Directive b -> Directive (a, b)
+  dir-and left right =
+    MkDirective (\ctx next ->
+      run-directive left ctx (\a ->
+        run-directive right ctx (\b -> next (a, b))))
+
+  (<&>) :: forall a b. Directive a -> Directive b -> Directive (a, b)
+  (<&>) left right = dir-and left right
+
+  dir-or :: forall a. Directive a -> Directive a -> Directive a
+  dir-or left right =
+    MkDirective (\ctx next ->
+      case run-directive left ctx next of
+        RouteComplete resp -> RouteComplete resp
+        RouteReject r1 -> (
+          case run-directive right ctx next of
+            RouteComplete resp -> RouteComplete resp
+            RouteReject r2 -> RouteReject (r1 <> r2)
+        ))
+
+  route-or :: Route -> Route -> Route
+  route-or left right ctx =
+    case left ctx of
+      RouteComplete resp -> RouteComplete resp
+      RouteReject r1 -> (
+        case right ctx of
+          RouteComplete resp -> RouteComplete resp
+          RouteReject r2 -> RouteReject (r1 <> r2)
+      )
+
+  dir-routes :: List Route -> Route
+  dir-routes rs ctx = case rs of
+    Nil -> RouteReject Nil
+    Cons r rest -> route-or r (dir-routes rest) ctx
+
+  dir-provide :: forall a. Directive a -> (a -> Route) -> Route
+  dir-provide dir route-fn ctx =
+    run-directive dir ctx (\a -> route-fn a ctx)
+
+  dir-apply :: forall a. Directive a -> (a -> Route) -> Route
+  dir-apply dir route-fn ctx = dir-provide dir route-fn ctx
+
+  dir-reject :: List Rejection -> Route
+  dir-reject rejs _ = RouteReject rejs
+
+  dir-reject-one :: Rejection -> Route
+  dir-reject-one rej _ = RouteReject (Cons rej Nil)
+
+  dir-complete :: ResponseSpec -> Route
+  dir-complete resp _ = RouteComplete resp
+
+  dir-complete-text :: Nat -> String -> Route
+  dir-complete-text status body _ = RouteComplete (response-text status body)
+
+  dir-complete-json :: Nat -> Json -> Route
+  dir-complete-json status val _ = RouteComplete (response-json status val)
+
+  dir-complete-html :: Nat -> SafeHtml -> Route
+  dir-complete-html status html _ = RouteComplete (response-html status html)
+
+
+  -- ---------------------------------------------------------------------------
+  -- HTTP Method and Path directives
+  -- ---------------------------------------------------------------------------
+
+  dir-method :: HttpMethod -> Directive Unit
+  dir-method expected =
+    MkDirective (\ctx next ->
+      if http-method-eq (req-method ctx) expected then next ()
+      else RouteReject (Cons (MethodRejection expected) Nil))
+
+  dir-get :: Directive Unit
+  dir-get = dir-method MethodGet
+
+  dir-post :: Directive Unit
+  dir-post = dir-method MethodPost
+
+  dir-put :: Directive Unit
+  dir-put = dir-method MethodPut
+
+  dir-delete :: Directive Unit
+  dir-delete = dir-method MethodDelete
+
+  dir-patch :: Directive Unit
+  dir-patch = dir-method MethodPatch
+
+  dir-head :: Directive Unit
+  dir-head = dir-method MethodHead
+
+  dir-options :: Directive Unit
+  dir-options = dir-method MethodOptions
+
+  dir-path-exact :: String -> Directive Unit
+  dir-path-exact expected =
+    let norm-exp = normalize-route-path expected in
+    MkDirective (\ctx next ->
+      let norm-act = normalize-route-path (req-path ctx) in
+      if norm-act == norm-exp then next ()
+      else RouteReject (Cons (NotFoundRejection ("path not found: " <> norm-act)) Nil))
+
+  dir-path-prefix :: String -> Directive Unit
+  dir-path-prefix prefix =
+    MkDirective (\ctx next ->
+      case match-prefix-tail prefix (req-path ctx) of
+        Some _ -> next ()
+        None -> RouteReject (Cons (NotFoundRejection ("path prefix not matched: " <> req-path ctx)) Nil))
+
+  dir-path-tail :: String -> Directive String
+  dir-path-tail prefix =
+    MkDirective (\ctx next ->
+      case match-prefix-tail prefix (req-path ctx) of
+        Some rest -> next rest
+        None -> RouteReject (Cons (NotFoundRejection ("path prefix not matched: " <> req-path ctx)) Nil))
+
+  nth-segment :: Nat -> List String -> Option String
+  nth-segment idx segs = case segs of
+    Nil -> None
+    Cons s rest ->
+      if idx == 0 then Some s
+      else nth-segment (idx - 1) rest
+
+  dir-path-segment :: forall a. using (pp :: PathPiece a) => Nat -> Directive a
+  dir-path-segment idx =
+    MkDirective (\ctx next ->
+      case nth-segment idx (req-path-segments ctx) of
+        None -> RouteReject (Cons (NotFoundRejection ("missing path segment at index " <> nat-to-string idx)) Nil)
+        Some raw -> (
+          case decode-path-piece raw of
+            Ok val -> next val
+            Err cerr -> RouteReject (Cons (ValidationRejection ("invalid path segment: " <> codec-error-message cerr)) Nil)
+        ))
+
+
+  -- ---------------------------------------------------------------------------
+  -- Header and Query parameter directives
+  -- ---------------------------------------------------------------------------
+
+  dir-header :: forall a. using (hc :: HeaderCodec a) => String -> Directive a
+  dir-header name =
+    MkDirective (\ctx next ->
+      case req-header name ctx of
+        None -> RouteReject (Cons (MissingHeaderRejection name) Nil)
+        Some raw -> (
+          case decode-header raw of
+            Ok val -> next val
+            Err cerr -> RouteReject (Cons (ValidationRejection ("invalid header '" <> name <> "': " <> codec-error-message cerr)) Nil)
+        ))
+
+  dir-optional-header :: forall a. using (hc :: HeaderCodec a) => String -> Directive (Option a)
+  dir-optional-header name =
+    MkDirective (\ctx next ->
+      case req-header name ctx of
+        None -> next None
+        Some raw -> (
+          case decode-header raw of
+            Ok val -> next (Some val)
+            Err cerr -> RouteReject (Cons (ValidationRejection ("invalid header '" <> name <> "': " <> codec-error-message cerr)) Nil)
+        ))
+
+  dir-query :: forall a. using (qc :: QueryCodec a) => String -> Directive a
+  dir-query name =
+    MkDirective (\ctx next ->
+      case parse-request-query-checked ctx of
+        Err msg -> RouteReject (Cons (MalformedQueryRejection name msg) Nil)
+        Ok pairs -> (
+          case lookup-pair-str name pairs of
+            None -> RouteReject (Cons (MalformedQueryRejection name ("missing required query parameter '" <> name <> "'")) Nil)
+            Some raw -> (
+              case decode-query-param raw of
+                Ok val -> next val
+                Err cerr -> RouteReject (Cons (MalformedQueryRejection name (codec-error-message cerr)) Nil)
+            )
+        ))
+
+  dir-optional-query :: forall a. using (qc :: QueryCodec a) => String -> Directive (Option a)
+  dir-optional-query name =
+    MkDirective (\ctx next ->
+      case parse-request-query-checked ctx of
+        Err msg -> RouteReject (Cons (MalformedQueryRejection name msg) Nil)
+        Ok pairs -> (
+          case lookup-pair-str name pairs of
+            None -> next None
+            Some raw -> (
+              case decode-query-param raw of
+                Ok val -> next (Some val)
+                Err cerr -> RouteReject (Cons (MalformedQueryRejection name (codec-error-message cerr)) Nil)
+            )
+        ))
+
+
+  -- ---------------------------------------------------------------------------
+  -- Body directives
+  -- ---------------------------------------------------------------------------
+
+  resolve-json-media :: RequestCtx -> Result String MediaType
+  resolve-json-media ctx = case req-header "content-type" ctx of
+    None -> Ok media-json
+    Some raw -> (
+      case media-type-parse raw of
+        None -> Err ("invalid Content-Type header: " <> raw)
+        Some mt ->
+          if is-json-media-type mt then Ok mt
+          else Err ("expected JSON Content-Type, got " <> media-type-string mt)
+    )
+
+  resolve-body-media :: RequestCtx -> Result String MediaType
+  resolve-body-media ctx = case req-header "content-type" ctx of
+    None -> Ok media-json
+    Some raw -> (
+      case media-type-parse raw of
+        None -> Err ("invalid Content-Type header: " <> raw)
+        Some mt -> Ok mt
+    )
+
+  dir-json-body :: forall a. using (dec :: BodyDecoder a) => Directive a
+  dir-json-body =
+    MkDirective (\ctx next ->
+      case resolve-json-media ctx of
+        Err msg -> RouteReject (Cons (MalformedBodyRejection msg) Nil)
+        Ok mt -> (
+          case decode-body mt (req-body ctx) of
+            Ok val -> next val
+            Err cerr -> RouteReject (Cons (MalformedBodyRejection (codec-error-message cerr)) Nil)
+        ))
+
+  dir-body :: forall a. using (dec :: BodyDecoder a) => Directive a
+  dir-body =
+    MkDirective (\ctx next ->
+      case resolve-body-media ctx of
+        Err msg -> RouteReject (Cons (MalformedBodyRejection msg) Nil)
+        Ok mt -> (
+          case decode-body mt (req-body ctx) of
+            Ok val -> next val
+            Err cerr -> RouteReject (Cons (MalformedBodyRejection (codec-error-message cerr)) Nil)
+        ))
+
+  dir-form-body :: Directive (List (String, String))
+  dir-form-body =
+    MkDirective (\ctx next ->
+      let ct-ok = (
+            case req-header "content-type" ctx of
+              None -> Ok ()
+              Some raw -> (
+                case media-type-parse raw of
+                  None -> Err ("invalid Content-Type header: " <> raw)
+                  Some mt ->
+                    if media-type-matches media-form mt then Ok ()
+                    else Err ("expected application/x-www-form-urlencoded, got " <> media-type-string mt)
+              )
+          ) in
+      case ct-ok of
+        Err msg -> RouteReject (Cons (MalformedBodyRejection msg) Nil)
+        Ok _ -> (
+          case parse-form-urlencoded (req-body ctx) of
+            Ok pairs -> next pairs
+            Err cerr -> RouteReject (Cons (MalformedBodyRejection (codec-error-message cerr)) Nil)
+        ))
+
+
+  -- ---------------------------------------------------------------------------
+  -- Authentication and Authorization directives
+  -- ---------------------------------------------------------------------------
+
+  extract-bearer-token :: String -> Option String
+  extract-bearer-token raw =
+    let trimmed = string-strip raw in
+    if string-length trimmed >= 7 then
+      let prefix = string-downcase-ascii (string-take 7 trimmed) in
+      if prefix == "bearer " then
+        let tok = string-strip (string-drop 7 trimmed) in
+        if string-byte-length tok > 0 then Some tok else None
+      else None
+    else None
+
+  dir-bearer-auth :: (String -> Option Principal) -> Directive Principal
+  dir-bearer-auth verify =
+    MkDirective (\ctx next ->
+      case req-header "authorization" ctx of
+        None -> RouteReject (Cons (AuthenticationRejection "missing authorization header") Nil)
+        Some raw -> (
+          case extract-bearer-token raw of
+            None -> RouteReject (Cons (AuthenticationRejection "invalid bearer authorization header") Nil)
+            Some tok -> (
+              case verify tok of
+                None -> RouteReject (Cons (AuthenticationRejection "invalid or expired bearer token") Nil)
+                Some user -> next user
+            )
+        ))
+
+  dir-require-auth :: Directive Principal
+  dir-require-auth =
+    MkDirective (\ctx next ->
+      case req-principal ctx of
+        None -> RouteReject (Cons (AuthenticationRejection "authentication required") Nil)
+        Some user -> next user)
+
+  dir-require-role :: String -> Directive Principal
+  dir-require-role role =
+    MkDirective (\ctx next ->
+      case req-principal ctx of
+        None -> RouteReject (Cons (AuthenticationRejection "authentication required") Nil)
+        Some user ->
+          if principal-has-role role user then next user
+          else RouteReject (Cons (AuthorizationRejection ("missing required role: " <> role)) Nil))
+
+  dir-require-principal-role :: String -> Principal -> Directive Principal
+  dir-require-principal-role role user =
+    MkDirective (\_ next ->
+      if principal-has-role role user then next user
+      else RouteReject (Cons (AuthorizationRejection ("missing required role: " <> role)) Nil))
+
+  dir-with-auth :: (String -> Option Principal) -> (using (auth :: AuthCap) => Unit -> Route) -> Route
+  dir-with-auth verify inner ctx =
+    run-directive (dir-bearer-auth verify) ctx (\user -> with (auth = AuthCap user) in inner () ctx)
+
+
+  -- ---------------------------------------------------------------------------
+  -- Route recovery and top-level runner
+  -- ---------------------------------------------------------------------------
+
+  dir-recover :: RejectionHandler -> Route -> Route
+  dir-recover rej-handler route-fn ctx = case route-fn ctx of
+    RouteComplete resp -> RouteComplete resp
+    RouteReject rejs -> RouteComplete (rej-handler rejs)
+
+  run-route :: Route -> RequestCtx -> ResponseSpec
+  run-route route-fn ctx = case route-fn ctx of
+    RouteComplete resp -> resp
+    RouteReject rejs -> default-rejection-handler rejs

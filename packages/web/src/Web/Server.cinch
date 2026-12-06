@@ -1,0 +1,229 @@
+-- Web.Server: portable HTTP/1.1 request parser, resource/directive request
+-- dispatcher, and RFC 6455 WebSocket 101 upgrade handshake generator.
+--
+-- Keeps request/response routing pure (`web-app-handle-ctx`) and restricts
+-- `{MVar}` solely to zero-copy byte-buffer parsing via `Net.Http.V1.Parser`.
+module Web.Server where
+
+  import Algebra.Semigroup
+  import Data.Bool
+  import Data.Bytes
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Net.Http.Types as Http
+  import Net.Http.V1.Parser as H1
+  import Net.Http.WebSocket.Frame (ws-compute-accept)
+  import Relation.Eq
+  import Text.Scan (string-contains, string-downcase-ascii, string-ends-with, string-index-of, string-starts-with, string-strip, string-take)
+  import Web.Directive (Route, dir-routes, run-route)
+  import Web.Resource.Machine (ResourceCallbacks, execute-resource)
+  import Web.Types (HeaderPair, MkHeaderPair, RequestCtx, ResponseSpec, mk-request-ctx, render-http1-response, req-header, req-method, req-path, response-empty, response-text, response-with-header)
+
+  export WebApp
+  export web-app-empty, web-app-with-route, web-app-with-resource, web-app-handle-ctx
+  export web-server-parse-http1, web-server-handle-http1-bytes, web-server-ws-upgrade-response
+
+
+  -- ---------------------------------------------------------------------------
+  -- Application definition & pure routing
+  -- ---------------------------------------------------------------------------
+
+  record ResourceMount where
+    rm-prefix :: String
+    rm-callbacks :: ResourceCallbacks
+
+  record WebApp where
+    app-resources :: List ResourceMount
+    app-routes :: List Route
+
+  list-snoc :: forall a. a -> List a -> List a
+  list-snoc x xs = case xs of
+    Nil -> Cons x Nil
+    Cons h rest -> Cons h (list-snoc x rest)
+
+  web-app-empty :: WebApp
+  web-app-empty =
+    WebApp
+      { app-resources = Nil
+      , app-routes = Nil
+      }
+
+  web-app-with-route :: Route -> WebApp -> WebApp
+  web-app-with-route route app =
+    WebApp
+      { app-resources = app.app-resources
+      , app-routes = list-snoc route app.app-routes
+      }
+
+  web-app-with-resource :: String -> ResourceCallbacks -> WebApp -> WebApp
+  web-app-with-resource prefix callbacks app =
+    let mount = ResourceMount { rm-prefix = prefix, rm-callbacks = callbacks } in
+    WebApp
+      { app-resources = list-snoc mount app.app-resources
+      , app-routes = app.app-routes
+      }
+
+  strip-query-part :: String -> String
+  strip-query-part p = case string-index-of "?" p of
+    None -> p
+    Some idx -> string-take idx p
+
+  resource-path-matches :: String -> String -> Bool
+  resource-path-matches prefix req-p =
+    let clean = strip-query-part req-p in
+    if clean == prefix then True
+    else if string-byte-length prefix == 0 then False
+    else if prefix == "/" then string-starts-with "/" clean
+    else if string-ends-with "/" prefix then string-starts-with prefix clean
+    else string-starts-with (prefix <> "/") clean
+
+  match-resources :: List ResourceMount -> RequestCtx -> Option ResponseSpec
+  match-resources mounts ctx = case mounts of
+    Nil -> None
+    Cons m rest ->
+      if resource-path-matches m.rm-prefix (req-path ctx) then
+        Some (execute-resource m.rm-callbacks ctx)
+      else
+        match-resources rest ctx
+
+  web-app-handle-ctx :: WebApp -> RequestCtx -> ResponseSpec
+  web-app-handle-ctx app ctx =
+    case match-resources app.app-resources ctx of
+      Some resp -> resp
+      None -> (
+        case app.app-routes of
+          Nil -> response-text 404 "Not Found"
+          Cons _ _ -> run-route (dir-routes app.app-routes) ctx
+      )
+
+
+  -- ---------------------------------------------------------------------------
+  -- Portable HTTP/1.1 byte-buffer parsing & serialization
+  -- ---------------------------------------------------------------------------
+
+  #[inline(never)]
+  keep-h1-bufs-alive :: Bytes -> Bytes -> Unit
+  keep-h1-bufs-alive hdr-buf raw-buf =
+    let _ = bytes-len hdr-buf + bytes-len raw-buf in
+    ()
+
+  slice-bytes-raw :: Bytes -> Nat -> Nat -> Bytes
+  slice-bytes-raw src off len =
+    let slen = bytes-len src in
+    if len == 0 then bytes-new 0
+    else if off + len <= slen then
+      let dst = bytes-new len in
+      if 0 + len <= bytes-len dst && off + len <= bytes-len src then
+        let _ = bytes-copy-range dst src 0 off len in
+        dst
+      else bytes-new 0
+    else bytes-new 0
+
+  slice-bytes-utf8 :: Bytes -> Nat -> Nat -> String
+  slice-bytes-utf8 src off len =
+    case string-from-bytes (slice-bytes-raw src off len) of
+      Some s -> s
+      None -> ""
+
+  u64-to-nat-checked :: U64 -> Option Nat
+  u64-to-nat-checked x =
+    if le-u64 x 9223372036854775807 then
+      checked-nat-from-i64 (wrapping-u64-to-i64 x)
+    else None
+
+  collect-h1-headers :: H1.RequestView -> Bytes -> U16 -> U16 -> List HeaderPair ->{MVar} List HeaderPair
+  collect-h1-headers rv raw idx total acc =
+    if lt-u16 idx total then
+      let hp = H1.request-view-header-at rv idx in
+      let hname = slice-bytes-utf8 raw (u32-to-nat hp.hp-name-off) (u32-to-nat hp.hp-name-len) in
+      let hval = slice-bytes-utf8 raw (u32-to-nat hp.hp-val-off) (u32-to-nat hp.hp-val-len) in
+      let next-idx = wrapping-add-u16 idx 1 in
+      collect-h1-headers rv raw next-idx total (Cons (MkHeaderPair hname hval) acc)
+    else reverse acc
+
+  h1-error-message :: U8 -> String
+  h1-error-message status =
+    if eq-u8 status H1.h1-need-more then "incomplete_http1_request"
+    else "http1_parse_error:" <> string-from-u64 (u8-to-u64 status)
+
+  web-server-parse-http1 :: Bytes ->{MVar} Result String RequestCtx
+  web-server-parse-http1 raw =
+    let raw-len = bytes-len raw in
+    if raw-len == 0 then Err "empty_request"
+    else if raw-len > 2147483647 then Err "request_too_large"
+    else
+      let raw-len-i64 = bytes-len-i64 raw in
+      let end-u32 = wrapping-i64-to-u32 raw-len-i64 in
+      let hdr-buf = bytes-new 1280 in
+      let hdr-ptr = bytes-data hdr-buf in
+      let rv = H1.h1-parse-request-bytes raw 0 end-u32 hdr-ptr in
+      let parsed = (
+            if not (eq-u8 rv.rv-status H1.h1-ok) then
+              Err (h1-error-message rv.rv-status)
+            else
+              let method = Http.http-method-from-u8 rv.rv-method in
+              let path = slice-bytes-utf8 raw (u32-to-nat rv.rv-path-off) (u32-to-nat rv.rv-path-len) in
+              let query = slice-bytes-utf8 raw (u32-to-nat rv.rv-query-off) (u32-to-nat rv.rv-query-len) in
+              let headers = collect-h1-headers rv raw 0 rv.rv-header-count Nil in
+              let has-cl = ne-u32 (bit-and-u32 rv.rv-flags Http.req-flag-has-cl) 0 in
+              if has-cl then
+                let body-off = u32-to-nat rv.rv-body-off in
+                case u64-to-nat-checked rv.rv-body-len of
+                  None -> Err "invalid_content_length"
+                  Some body-len ->
+                    if body-off + body-len <= raw-len then
+                      let body = slice-bytes-raw raw body-off body-len in
+                      Ok (mk-request-ctx method path query headers body)
+                    else
+                      Err "incomplete_body"
+              else
+                Ok (mk-request-ctx method path query headers (bytes-new 0))
+          ) in
+      let _ = keep-h1-bufs-alive hdr-buf raw in
+      parsed
+
+  web-server-handle-http1-bytes :: WebApp -> Bytes ->{MVar} Bytes
+  web-server-handle-http1-bytes app raw =
+    case web-server-parse-http1 raw of
+      Err msg -> render-http1-response (response-text 400 msg)
+      Ok ctx -> render-http1-response (web-app-handle-ctx app ctx)
+
+
+  -- ---------------------------------------------------------------------------
+  -- WebSocket upgrade response (RFC 6455)
+  -- ---------------------------------------------------------------------------
+
+  header-contains-ci :: String -> String -> Bool
+  header-contains-ci needle val =
+    string-contains (string-downcase-ascii needle) (string-downcase-ascii val)
+
+  web-server-ws-upgrade-response :: RequestCtx -> Option ResponseSpec
+  web-server-ws-upgrade-response ctx =
+    if not (Http.http-method-eq (req-method ctx) Http.MethodGet) then None
+    else
+      case req-header "upgrade" ctx of
+        None -> None
+        Some upg ->
+          if not (header-contains-ci "websocket" upg) then None
+          else
+            case req-header "connection" ctx of
+              None -> None
+              Some conn ->
+                if not (header-contains-ci "upgrade" conn) then None
+                else
+                  case req-header "sec-websocket-key" ctx of
+                    None -> None
+                    Some raw-key ->
+                      let key = string-strip raw-key in
+                      if string-byte-length key == 0 then None
+                      else
+                        let accept = ws-compute-accept key in
+                        let r0 = response-empty 101 in
+                        let r1 = response-with-header "Upgrade" "websocket" r0 in
+                        let r2 = response-with-header "Connection" "Upgrade" r1 in
+                        let r3 = response-with-header "Sec-WebSocket-Accept" accept r2 in
+                        Some r3

@@ -1,0 +1,523 @@
+-- Web.Codec: typed HTTP body, query, path-piece, header, form-urlencoded, and
+-- JSON-Schema codecs with implicit instances for core scalar and web carriers.
+--
+-- Pure library module built on `Web.Types`, `Text.Json`, `Text.Codec`,
+-- and `Text.Url.*`.
+module Web.Codec where
+
+  import Algebra.Semigroup
+  import Data.Bool
+  import Data.Bytes
+  import Data.Int
+  import Data.Json
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Relation.Eq
+  import Text.Builder
+  import Text.Codec (JsonCodec, encode-json, decode-json, JsonDecodeError, json-error-message)
+  import Text.Json (parse-json, print-json, ordered-json-bytes)
+  import Text.Parse (ParseOutcome, Parsed, Failed, render-bundle)
+  import Text.Scan (string-downcase-ascii, string-ends-with, string-strip)
+  import Text.Show (nat-to-string)
+  import Text.Url.Codec (UrlEncoding, UrlPathSegment, url-escape, url-unescape, url-query-escape-text)
+  import Text.Url.Query (UrlValues, url-parse-query, url-values-pairs)
+  import Web.Types (Href, MediaType, MkMediaType, ResponseSpec, href-raw, href-to-string, media-json, media-sub-type, media-text, media-type-matches, media-type-string, response-bytes)
+
+  export CodecError, CodecInvalidFormat, CodecUnsupportedMediaType, CodecJsonError, CodecOutOfRange, CodecMissingField, codec-error-message
+  export JsonSchema, json-schema, json-schema-of
+  export BodyDecoder, body-decode, decode-body
+  export BodyEncoder, body-media-type, body-encode, encode-body, encode-body-bytes, encode-body-response
+  export QueryCodec, query-decode, query-encode, decode-query-param, encode-query-param
+  export PathPiece, path-decode, path-encode, decode-path-piece, encode-path-piece
+  export HeaderCodec, header-decode, header-encode, decode-header, encode-header
+  export parse-form-urlencoded, encode-form-urlencoded
+
+
+  -- ---------------------------------------------------------------------------
+  -- Codec error type
+  -- ---------------------------------------------------------------------------
+
+  data CodecError where
+    CodecInvalidFormat :: String -> String -> CodecError
+    CodecUnsupportedMediaType :: String -> CodecError
+    CodecJsonError :: String -> CodecError
+    CodecOutOfRange :: String -> CodecError
+    CodecMissingField :: String -> CodecError
+
+  implicit instance Eq_CodecError :: Eq CodecError where
+    (==) a b = codec-error-message a == codec-error-message b
+    (/=) a b = not (a == b)
+
+  codec-error-message :: CodecError -> String
+  codec-error-message err = case err of
+    CodecInvalidFormat kind detail -> "invalid " <> kind <> ": " <> detail
+    CodecUnsupportedMediaType ct -> "unsupported media type: " <> ct
+    CodecJsonError msg -> "json error: " <> msg
+    CodecOutOfRange msg -> "out of range: " <> msg
+    CodecMissingField fld -> "missing field: " <> fld
+
+
+  -- ---------------------------------------------------------------------------
+  -- Internal parsing and sanitization helpers
+  -- ---------------------------------------------------------------------------
+
+  bytes-slice-safe :: Bytes -> Nat -> Nat -> Bytes
+  bytes-slice-safe src start finish =
+    if start >= finish then bytes-new 0
+    else
+      let slen = bytes-len src in
+      let capped = if finish <= slen then finish else slen in
+      if start >= capped then bytes-new 0
+      else
+        let n = capped - start in
+        let dst = bytes-new n in
+        if 0 + n <= bytes-len dst && start + n <= bytes-len src then
+          let _ = bytes-copy-range dst src 0 start n in
+          dst
+        else bytes-new 0
+
+  sanitize-header-loop :: Bytes -> Nat -> Nat -> Builder -> Builder
+  sanitize-header-loop bs pos len acc =
+    if pos >= len || pos >= bytes-len bs then acc
+    else
+      let b = bytes-get bs pos in
+      if b == 13 || b == 10 || b == 0 then
+        sanitize-header-loop bs (pos + 1) len acc
+      else
+        let chunk = bytes-slice-safe bs pos (pos + 1) in
+        sanitize-header-loop bs (pos + 1) len (builder-add-bytes chunk acc)
+
+  sanitize-header-text :: String -> String
+  sanitize-header-text raw =
+    let bs = string-to-bytes raw in
+    builder-run (sanitize-header-loop bs 0 (bytes-len bs) builder-new)
+
+  decode-utf8-result :: String -> Bytes -> Result CodecError String
+  decode-utf8-result label bs = case string-from-bytes bs of
+    Some s -> Ok s
+    None -> Err (CodecInvalidFormat label "invalid UTF-8 bytes")
+
+  parse-nat-digits :: Bytes -> Nat -> Nat -> Nat -> Result CodecError Nat
+  parse-nat-digits bs pos len acc =
+    if pos >= len || pos >= bytes-len bs then Ok acc
+    else
+      let b = bytes-get bs pos in
+      if 48 <= b && b <= 57 then
+        let digit = b - 48 in
+        parse-nat-digits bs (pos + 1) len (acc * 10 + digit)
+      else
+        Err (CodecInvalidFormat "Nat" "expected non-negative decimal digits")
+
+  parse-nat-strict :: String -> Result CodecError Nat
+  parse-nat-strict raw =
+    let trimmed = string-strip raw in
+    let bs = string-to-bytes trimmed in
+    let len = bytes-len bs in
+    if len == 0 then Err (CodecInvalidFormat "Nat" "empty input")
+    else parse-nat-digits bs 0 len 0
+
+  parse-i64-strict :: String -> Result CodecError I64
+  parse-i64-strict raw =
+    let trimmed = string-strip raw in
+    let bs = string-to-bytes trimmed in
+    let len = bytes-len bs in
+    if 0 >= len || 0 >= bytes-len bs then Err (CodecInvalidFormat "I64" "empty input")
+    else
+      let first = bytes-get bs 0 in
+      let neg = first == 45 in
+      let start = if first == 45 || first == 43 then 1 else 0 in
+      if start >= len then Err (CodecInvalidFormat "I64" "missing digits")
+      else
+        case parse-nat-digits bs start len 0 of
+          Err _ -> Err (CodecInvalidFormat "I64" "expected decimal integer")
+          Ok mag ->
+            let signed = if neg then int-neg (nat-to-int mag) else nat-to-int mag in
+            case checked-int-to-i64 signed of
+              Some val -> Ok val
+              None -> Err (CodecOutOfRange "I64: value out of range")
+
+  parse-bool-strict :: String -> Result CodecError Bool
+  parse-bool-strict raw =
+    let trimmed = string-strip raw in
+    if trimmed == "true" || trimmed == "1" || trimmed == "t" || trimmed == "T" || trimmed == "TRUE" || trimmed == "True" then
+      Ok True
+    else if trimmed == "false" || trimmed == "0" || trimmed == "f" || trimmed == "F" || trimmed == "FALSE" || trimmed == "False" then
+      Ok False
+    else
+      Err (CodecInvalidFormat "Bool" ("invalid boolean: " <> trimmed))
+
+  format-bool :: Bool -> String
+  format-bool flag = if flag then "true" else "false"
+
+  is-json-media :: MediaType -> Bool
+  is-json-media mt =
+    media-type-matches media-json mt
+      || media-type-matches (MkMediaType "text" "json") mt
+      || string-ends-with "+json" (string-downcase-ascii (media-sub-type mt))
+
+  is-text-media :: MediaType -> Bool
+  is-text-media mt = media-type-matches media-text mt
+
+  parse-json-bytes :: Bytes -> Result CodecError Json
+  parse-json-bytes raw = case parse-json "codec" raw of
+    Parsed val _ -> Ok val
+    Failed bundle -> Err (CodecJsonError (render-bundle bundle))
+
+  parse-json-string :: String -> Result CodecError Json
+  parse-json-string raw = parse-json-bytes (string-to-bytes raw)
+
+
+  -- ---------------------------------------------------------------------------
+  -- Signatures and polymorphic helper entry points
+  -- ---------------------------------------------------------------------------
+
+  signature JsonSchema a where
+    json-schema :: Option a -> Json
+
+  json-schema-of :: forall a. using (sch :: JsonSchema a) => Option a -> Json
+  json-schema-of witness = json-schema witness
+
+  signature BodyDecoder a where
+    body-decode :: MediaType -> Bytes -> Result CodecError a
+
+  decode-body :: forall a. using (dec :: BodyDecoder a) => MediaType -> Bytes -> Result CodecError a
+  decode-body mt raw = body-decode mt raw
+
+  signature BodyEncoder a where
+    body-media-type :: Option a -> MediaType
+    body-encode :: a -> Bytes
+
+  encode-body :: forall a. using (enc :: BodyEncoder a) => a -> (MediaType, Bytes)
+  encode-body val = (body-media-type (Some val), body-encode val)
+
+  encode-body-bytes :: forall a. using (enc :: BodyEncoder a) => a -> Bytes
+  encode-body-bytes val = body-encode val
+
+  encode-body-response :: forall a. using (enc :: BodyEncoder a) => Nat -> a -> ResponseSpec
+  encode-body-response status val =
+    response-bytes status (body-media-type (Some val)) (body-encode val)
+
+  signature QueryCodec a where
+    query-decode :: String -> Result CodecError a
+    query-encode :: a -> String
+
+  decode-query-param :: forall a. using (qc :: QueryCodec a) => String -> Result CodecError a
+  decode-query-param raw = query-decode raw
+
+  encode-query-param :: forall a. using (qc :: QueryCodec a) => a -> String
+  encode-query-param val = query-encode val
+
+  signature PathPiece a where
+    path-decode :: String -> Result CodecError a
+    path-encode :: a -> String
+
+  decode-path-piece :: forall a. using (pp :: PathPiece a) => String -> Result CodecError a
+  decode-path-piece raw = path-decode raw
+
+  encode-path-piece :: forall a. using (pp :: PathPiece a) => a -> String
+  encode-path-piece val = path-encode val
+
+  signature HeaderCodec a where
+    header-decode :: String -> Result CodecError a
+    header-encode :: a -> String
+
+  decode-header :: forall a. using (hc :: HeaderCodec a) => String -> Result CodecError a
+  decode-header raw = header-decode raw
+
+  encode-header :: forall a. using (hc :: HeaderCodec a) => a -> String
+  encode-header val = header-encode val
+
+
+  -- ---------------------------------------------------------------------------
+  -- application/x-www-form-urlencoded helpers
+  -- ---------------------------------------------------------------------------
+
+  decode-form-values :: String -> List Bytes -> List (String, String) -> Result CodecError (List (String, String))
+  decode-form-values key vals acc = case vals of
+    Nil -> Ok acc
+    Cons vb rest ->
+      case string-from-bytes vb of
+        None -> Err (CodecInvalidFormat "form-urlencoded" "invalid UTF-8 in value")
+        Some vstr -> decode-form-values key rest (Cons (key, vstr) acc)
+
+  decode-form-entries :: List (Bytes, List Bytes) -> List (String, String) -> Result CodecError (List (String, String))
+  decode-form-entries entries acc = case entries of
+    Nil -> Ok (reverse acc)
+    Cons (kb, vbs) rest ->
+      case string-from-bytes kb of
+        None -> Err (CodecInvalidFormat "form-urlencoded" "invalid UTF-8 in key")
+        Some kstr ->
+          case vbs of
+            Nil -> decode-form-entries rest (Cons (kstr, "") acc)
+            Cons _ _ -> (
+              case decode-form-values kstr vbs acc of
+                Err err -> Err err
+                Ok acc1 -> decode-form-entries rest acc1
+            )
+
+  parse-form-urlencoded :: Bytes -> Result CodecError (List (String, String))
+  parse-form-urlencoded raw =
+    if bytes-len raw == 0 then Ok Nil
+    else
+      let (vals, failure) = url-parse-query raw in
+      case failure of
+        Some _ -> Err (CodecInvalidFormat "form-urlencoded" "malformed percent-encoding")
+        None -> decode-form-entries (url-values-pairs vals) Nil
+
+  encode-form-urlencoded :: List (String, String) -> Bytes
+  encode-form-urlencoded pairs =
+    let encoded = map (\kv -> case kv of (k, v) -> url-query-escape-text k <> "=" <> url-query-escape-text v) pairs in
+    string-to-bytes (string-join encoded "&")
+
+
+  -- ---------------------------------------------------------------------------
+  -- JsonSchema instances
+  -- ---------------------------------------------------------------------------
+
+  implicit instance JsonSchema_String :: JsonSchema String where
+    json-schema _ = JObj "type" (JStr "string") JObjEnd
+
+  implicit instance JsonSchema_Nat :: JsonSchema Nat where
+    json-schema _ = JObj "type" (JStr "integer") (JObj "minimum" (JNum 0) JObjEnd)
+
+  implicit instance JsonSchema_I64 :: JsonSchema I64 where
+    json-schema _ = JObj "type" (JStr "integer") (JObj "format" (JStr "int64") JObjEnd)
+
+  implicit instance JsonSchema_Bool :: JsonSchema Bool where
+    json-schema _ = JObj "type" (JStr "boolean") JObjEnd
+
+  implicit instance JsonSchema_Json :: JsonSchema Json where
+    json-schema _ = JObjEnd
+
+  implicit instance JsonSchema_Href :: JsonSchema Href where
+    json-schema _ = JObj "type" (JStr "string") (JObj "format" (JStr "uri-reference") JObjEnd)
+
+
+  -- ---------------------------------------------------------------------------
+  -- BodyDecoder instances
+  -- ---------------------------------------------------------------------------
+
+  implicit instance BodyDecoder_Json :: BodyDecoder Json where
+    body-decode mt raw =
+      if is-json-media mt then parse-json-bytes raw
+      else Err (CodecUnsupportedMediaType (media-type-string mt))
+
+  implicit instance BodyDecoder_String :: BodyDecoder String where
+    body-decode mt raw =
+      if is-json-media mt then
+        case parse-json-bytes raw of
+          Err err -> Err err
+          Ok j -> (
+            case j of
+              JStr s -> Ok s
+              _ -> Err (CodecJsonError "expected JSON string")
+          )
+      else if is-text-media mt then
+        decode-utf8-result "utf-8" raw
+      else
+        Err (CodecUnsupportedMediaType (media-type-string mt))
+
+  implicit instance BodyDecoder_Nat :: BodyDecoder Nat where
+    body-decode mt raw =
+      if is-json-media mt then
+        case parse-json-bytes raw of
+          Err err -> Err err
+          Ok j -> (
+            case j of
+              JNum n ->
+                if 0 <= n then Ok (nat-from-int n)
+                else Err (CodecOutOfRange "expected non-negative integer for Nat")
+              _ -> Err (CodecJsonError "expected JSON integer for Nat")
+          )
+      else if is-text-media mt then
+        case decode-utf8-result "Nat" raw of
+          Err err -> Err err
+          Ok s -> parse-nat-strict s
+      else
+        Err (CodecUnsupportedMediaType (media-type-string mt))
+
+  implicit instance BodyDecoder_I64 :: BodyDecoder I64 where
+    body-decode mt raw =
+      if is-json-media mt then
+        case parse-json-bytes raw of
+          Err err -> Err err
+          Ok j -> (
+            case decode-json j of
+              Ok val -> Ok val
+              Err jerr -> Err (CodecJsonError (json-error-message jerr))
+          )
+      else if is-text-media mt then
+        case decode-utf8-result "I64" raw of
+          Err err -> Err err
+          Ok s -> parse-i64-strict s
+      else
+        Err (CodecUnsupportedMediaType (media-type-string mt))
+
+  implicit instance BodyDecoder_Bool :: BodyDecoder Bool where
+    body-decode mt raw =
+      if is-json-media mt then
+        case parse-json-bytes raw of
+          Err err -> Err err
+          Ok j -> (
+            case j of
+              JBool b -> Ok b
+              _ -> Err (CodecJsonError "expected JSON boolean")
+          )
+      else if is-text-media mt then
+        case decode-utf8-result "Bool" raw of
+          Err err -> Err err
+          Ok s -> parse-bool-strict s
+      else
+        Err (CodecUnsupportedMediaType (media-type-string mt))
+
+  implicit instance BodyDecoder_Href :: BodyDecoder Href where
+    body-decode mt raw =
+      if is-json-media mt then
+        case parse-json-bytes raw of
+          Err err -> Err err
+          Ok j -> (
+            case j of
+              JStr s -> Ok (href-raw s)
+              _ -> Err (CodecJsonError "expected JSON string for Href")
+          )
+      else if is-text-media mt then
+        case decode-utf8-result "Href" raw of
+          Err err -> Err err
+          Ok s -> Ok (href-raw s)
+      else
+        Err (CodecUnsupportedMediaType (media-type-string mt))
+
+
+  -- ---------------------------------------------------------------------------
+  -- BodyEncoder instances
+  -- ---------------------------------------------------------------------------
+
+  implicit instance BodyEncoder_String :: BodyEncoder String where
+    body-media-type _ = media-text
+    body-encode s = string-to-bytes s
+
+  implicit instance BodyEncoder_Nat :: BodyEncoder Nat where
+    body-media-type _ = media-json
+    body-encode n = ordered-json-bytes (JNum (nat-to-int n))
+
+  implicit instance BodyEncoder_I64 :: BodyEncoder I64 where
+    body-media-type _ = media-json
+    body-encode x = ordered-json-bytes (encode-json x)
+
+  implicit instance BodyEncoder_Bool :: BodyEncoder Bool where
+    body-media-type _ = media-json
+    body-encode b = ordered-json-bytes (JBool b)
+
+  implicit instance BodyEncoder_Json :: BodyEncoder Json where
+    body-media-type _ = media-json
+    body-encode j = ordered-json-bytes j
+
+  implicit instance BodyEncoder_Href :: BodyEncoder Href where
+    body-media-type _ = media-json
+    body-encode h = ordered-json-bytes (JStr (href-to-string h))
+
+
+  -- ---------------------------------------------------------------------------
+  -- QueryCodec instances
+  -- ---------------------------------------------------------------------------
+
+  implicit instance QueryCodec_String :: QueryCodec String where
+    query-decode s = Ok s
+    query-encode s = s
+
+  implicit instance QueryCodec_Nat :: QueryCodec Nat where
+    query-decode s = parse-nat-strict s
+    query-encode n = nat-to-string n
+
+  implicit instance QueryCodec_I64 :: QueryCodec I64 where
+    query-decode s = parse-i64-strict s
+    query-encode x = string-from-i64 x
+
+  implicit instance QueryCodec_Bool :: QueryCodec Bool where
+    query-decode s = parse-bool-strict s
+    query-encode b = format-bool b
+
+  implicit instance QueryCodec_Json :: QueryCodec Json where
+    query-decode s = parse-json-string s
+    query-encode j = print-json j
+
+  implicit instance QueryCodec_Href :: QueryCodec Href where
+    query-decode s = Ok (href-raw s)
+    query-encode h = href-to-string h
+
+
+  -- ---------------------------------------------------------------------------
+  -- PathPiece instances
+  -- ---------------------------------------------------------------------------
+
+  unescape-path-segment :: String -> Result CodecError String
+  unescape-path-segment raw = case url-unescape UrlPathSegment (string-to-bytes raw) of
+    Err _ -> Err (CodecInvalidFormat "path-piece" "invalid percent-encoding")
+    Ok bs -> decode-utf8-result "path-piece" bs
+
+  escape-path-segment :: Bytes -> String
+  escape-path-segment raw =
+    case string-from-bytes (url-escape UrlPathSegment raw) of
+      Some s -> s
+      None -> ""
+
+  implicit instance PathPiece_String :: PathPiece String where
+    path-decode s = unescape-path-segment s
+    path-encode s = escape-path-segment (string-to-bytes s)
+
+  implicit instance PathPiece_Nat :: PathPiece Nat where
+    path-decode s = parse-nat-strict s
+    path-encode n = nat-to-string n
+
+  implicit instance PathPiece_I64 :: PathPiece I64 where
+    path-decode s = parse-i64-strict s
+    path-encode x = string-from-i64 x
+
+  implicit instance PathPiece_Bool :: PathPiece Bool where
+    path-decode s = parse-bool-strict s
+    path-encode b = format-bool b
+
+  implicit instance PathPiece_Json :: PathPiece Json where
+    path-decode s = case unescape-path-segment s of
+      Err err -> Err err
+      Ok decoded -> parse-json-string decoded
+    path-encode j = escape-path-segment (ordered-json-bytes j)
+
+  implicit instance PathPiece_Href :: PathPiece Href where
+    path-decode s = case unescape-path-segment s of
+      Err err -> Err err
+      Ok decoded -> Ok (href-raw decoded)
+    path-encode h = escape-path-segment (string-to-bytes (href-to-string h))
+
+
+  -- ---------------------------------------------------------------------------
+  -- HeaderCodec instances
+  -- ---------------------------------------------------------------------------
+
+  implicit instance HeaderCodec_String :: HeaderCodec String where
+    header-decode s = Ok s
+    header-encode s = sanitize-header-text s
+
+  implicit instance HeaderCodec_Nat :: HeaderCodec Nat where
+    header-decode s = parse-nat-strict s
+    header-encode n = nat-to-string n
+
+  implicit instance HeaderCodec_I64 :: HeaderCodec I64 where
+    header-decode s = parse-i64-strict s
+    header-encode x = string-from-i64 x
+
+  implicit instance HeaderCodec_Bool :: HeaderCodec Bool where
+    header-decode s = parse-bool-strict s
+    header-encode b = format-bool b
+
+  implicit instance HeaderCodec_Json :: HeaderCodec Json where
+    header-decode s = parse-json-string s
+    header-encode j = sanitize-header-text (print-json j)
+
+  implicit instance HeaderCodec_Href :: HeaderCodec Href where
+    header-decode s = Ok (href-raw s)
+    header-encode h = sanitize-header-text (href-to-string h)

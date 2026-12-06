@@ -488,6 +488,8 @@ pub struct TypeExport {
     pub refinement: Option<RefinementExport>,
     /// True when the type was declared with `#[capability]`.
     pub capability: bool,
+    /// True when an abstract/private-field data/record type is structurally Share.
+    pub shareable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1082,6 +1084,11 @@ impl Iface {
                             row.insert("capability".into(), JsonValue::Bool(true));
                         }
                     }
+                    if t.shareable {
+                        if let JsonValue::Obj(row) = &mut value {
+                            row.insert("shareable".into(), JsonValue::Bool(true));
+                        }
+                    }
                     value
                 }),
             ),
@@ -1520,6 +1527,10 @@ impl Iface {
                     Some(v) => v.as_bool()?,
                     None => false,
                 },
+                shareable: match o.get("shareable") {
+                    Some(v) => v.as_bool()?,
+                    None => false,
+                },
             };
             if let Some(proof) = &exported.ownership {
                 if !matches!(exported.kind.as_str(), "data" | "record") || proof.kind != "data"
@@ -1527,6 +1538,9 @@ impl Iface {
                     || !exported.ctors.iter().all(|constructor| proof.constructors.as_ref().is_some_and(|all| all.contains(&constructor.symbol))) {
                     return Err(ParseError("public type and private ownership contract disagree".into()));
                 }
+            }
+            if exported.shareable && !matches!(exported.kind.as_str(), "data" | "record") {
+                return Err(ParseError("shareable contract requires a data or record declaration".into()));
             }
             if (exported.kind == "refinement") != exported.refinement.is_some() {
                 return Err(ParseError("a refinement type must publish its definition".into()));
@@ -3042,6 +3056,7 @@ mod tests {
         f.exports.types.push(TypeExport {
             ownership: None,
             capability: false,
+            shareable: false,
             name: "Tree".into(),
             identity: "Main.Tree".into(),
             params: vec!["a".into()],
@@ -3232,7 +3247,7 @@ mod tests {
         iface.exports.types.push(TypeExport {
             name: "Cell".into(), identity: proof.identity.clone(), params: vec!["a".into()], parameters,
             kind: "data".into(), ctors: vec![], ownership: Some(proof), fields: vec![], refinement: None,
-            capability: false,
+            capability: false, shareable: false,
         });
         let text = iface.to_json();
         let decoded = Iface::from_json(&text).expect("complete private field proof");
