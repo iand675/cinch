@@ -17,7 +17,6 @@ module Cinch.Infer.TypeConv where
   import Cinch.Core.Ops (ownership-type-kinds, task-kind, thunk-function-parts)
   import Cinch.Instance
   import Cinch.Global
-  import Cinch.Typing.Context (has)
   import Cinch.Builtin (array-type-name, cell-type-name, primitive-type-names)
   import Cinch.Nominal (interface-global, global-data-core-list)
   import Cinch.Document

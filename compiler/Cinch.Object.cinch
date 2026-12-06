@@ -9,7 +9,7 @@ module Cinch.Object where
   import Cinch.Target (TargetProfile, profile-of-triple)
   import Cinch.RuntimeAbi (runtime-abi-int, SelectedRuntimeArtifact, read-selected-runtime-artifact)
   import Cinch.Builtin (scalar-intrinsic)
-  import Cinch.Infer.Alloc (scalar-interface-contract-matches)
+  import Cinch.ScalarContract (scalar-interface-contract-matches)
   import Cinch.Nominal (interface-global, raw-interface-global, global-data-string-string)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Cinch.Document

@@ -28,7 +28,6 @@ module Cinch.Infer.Alloc where
   import Cinch.Contracts (overload-candidates, ImportedClasses)
   import Cinch.Load (nominal-owner)
   import Cinch.ExportType (export-global)
-  import Cinch.Typing.Context (has)
   import Cinch.Builtin (builtin-declarations, builtin-syntax-metadata, intrinsic-contract, exact-runtime-intrinsic, mvar-plan, u32-wrapping-operation, ScalarOperation, scalar-intrinsic)
   import Cinch.RuntimeAbi (runtime-builtin-operation)
   import Cinch.RuntimeBuiltinContract (checked-runtime-builtin-scheme)

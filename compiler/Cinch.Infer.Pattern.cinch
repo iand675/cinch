@@ -26,7 +26,6 @@ module Cinch.Infer.Pattern where
   import Cinch.Instance
   import Cinch.Global
   import Cinch.ExportType (diagnostic-member-name)
-  import Cinch.Typing.Context (has)
   import Cinch.Nominal (interface-global, encode-identity, global-data-core-cons, global-data-core-nil, global-data-fromlist-fromlist-from-list)
   import Cinch.Report (Diagnostic)
   import Cinch.Document

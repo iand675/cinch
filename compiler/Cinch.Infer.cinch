@@ -30,7 +30,7 @@ module Cinch.Infer where
   import Cinch.Contracts (prepare-imported-class-methods)
   import Cinch.Load (LoadedInterface, InterfaceSet, load-body-interfaces-with-known, load-body-interfaces-with-admission, prepare-body-interface-load, ValidatedInterfaces, contract-usage-nominals)
   import Cinch.Usage (UsageShape, read-usage-shape)
-  import Cinch.Typing.Context (has, wf)
+  import Cinch.Typing.Context (wf)
   import Cinch.Dictionary (resolve-inventory-term)
   import Cinch.Nominal (global-data-core-list, global-data-core-option)
   import Cinch.Report (Diagnostic)

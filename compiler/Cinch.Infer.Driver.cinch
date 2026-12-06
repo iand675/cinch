@@ -27,7 +27,7 @@ module Cinch.Infer.Driver where
   import Cinch.Load (contract-usage-nominals)
   import Cinch.Usage (UsageShape, read-usage-shape, prepare-usage-shape)
   import Cinch.ExportType (export-global, diagnostic-member-name)
-  import Cinch.Typing.Context (has, task-free)
+  import Cinch.Typing.Context (task-free)
   import Cinch.Dictionary (resolve-inventory-term, check-law-term-evidence, law-context-resolves)
   import Cinch.Nominal (interface-global)
   import Cinch.Document

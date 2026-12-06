@@ -6,7 +6,6 @@ module Cinch.RuntimeIr.Array where
   import Cinch.Object (object-family, llvm-object-symbol)
   import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CCase, CCast, CChar, CDischarge, CForget, CGuard, CIf, CInt, CLambda, CLet, CLocal, CPAs, CPConstructor, CPDone, CPField, CPProof, CPTuple, CPVar, CPWild, CPrimitive, CProofComb, CProofRef, CProofRefl, CProved, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreConstructor, CoreData, CoreGiven, CorePattern, CoreTerm, NicheCtor, UnboxedData, UniformData, core-constructor-fields, core-data-constructors, core-data-layout, core-data-name, core-data-params, core-type, recursive-functions, term-children)
   import Cinch.Core.Ops (CoreClause, CoreDefinition, map-pattern-types, map-term-types, opening-value-types)
-  import Cinch.Core.Total (pattern-type)
   import Cinch.Core.Grind.Simplex (erased-pattern)
   import Cinch.Foreign
   import Cinch.SourceEmission

@@ -16,7 +16,7 @@ module Cinch.Infer.Expr where
   import Text.Scan (string-contains, string-strip)
   import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CEGiven, CENeeded, CErasedApply, CError, CForget, CGuard, CHandle, CHandler, CHandlerEnd, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPProof, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreEffect, CoreEvidence, CoreGiven, CoreOperation, CoreTerm, core-effects, core-type, handler-body-direct, handler-clause-type, handler-is-evidence, handler-operation-scheme, handler-parts, handler-residual, handler-type, mutable-borrow)
   import Cinch.Core.Ops (abstract-term, alternative-covers-using, borrowed-carrier, copy-out-type, map-term-types, normalize-pattern-types, normalize-term-types, recursive-value-writes, scope-region-closed, scope-type, task-result-type, task-type, thunk-function-parts)
-  import Cinch.Core.Total (erasable-value-argument, proof-spine-list, replace-utype)
+  import Cinch.Core.Total (erasable-value-argument, replace-utype)
   import Cinch.Core.Grind.Poly (reflexive-equality)
   import Cinch.Core.Grind.Simplex (PriorCaseGuard, decision-type)
   import Cinch.Core.Reduce (extend-case-guards, normalize-core-type, prior-guard-case-facts, prove-erased-goal, rewrite-proof-goal, scoped-core-predicates, scoped-decision-valid, scoped-erased-witness)
@@ -26,7 +26,6 @@ module Cinch.Infer.Expr where
   import Cinch.Instance
   import Cinch.Global
   import Cinch.ExportType (diagnostic-member-name)
-  import Cinch.Typing.Context (actual-types, has)
   import Cinch.Dictionary (resolve-inventory-term)
   import Cinch.Nominal (interface-global, global-data-core-cons, global-data-core-nil, global-data-core-option, global-data-core-some, global-data-core-none, global-data-fromlist-fromlist, global-data-fromlist-fromlist-from-list, global-stage-code)
   import Cinch.Document
@@ -51,11 +50,12 @@ module Cinch.Infer.Expr where
   import Cinch.Infer.TypeConv (domains, later-or-clocked-inner, lookup-typed-field, peel-pure-index-arrow, record-storage-name, record-typed-fields, result-type, ty-contains-erased-universe)
   import Cinch.Infer.Promoted (convert, convert-effect, parameters)
   import Cinch.Infer.Imports (LocalStep, MemoLocal, StrictValueStep, actual-types, annotation-substitution, arrow-parts, bind-arrow-pattern, bind-pattern, bind-pattern-refined, bind-qual-givens, bind-sing-pattern, check-borrow-binding, check-do-steps, checked-literal, checked-local-signature, comparison-refinement, duplicate-names, env-givens, env-inventory, expected-constructor, gadt-refine-match, group-signature, group-signatures, handler-patterns-simple, handling-context, indexed, introduce-facts, normalized-intrinsic-origins, open-memo-locals, opened-locals, pair-types, pattern-names, prepend-sing-rebinds, proof-branch, proof-facts, provider-owners, refine-env-locals, reify-argument, rigid-ids, select-provider, sing-ctor-promoted-kind, source-handler-clause, source-handler-shape, source-operation-names, substitute-rigids, synthesizes-qual, term-annotation-parameters, term-error, tuple-type, types-coverage-apart, unbound-annotation-regions, value-locals, wrap-sing-rebinds)
-  import Cinch.Infer.Singleton (application-spine, arrow-row-of, bind-group-values, bind-local-term, check-contextual-float-literal, check-contextual-literal, check-discard, checked-float-literal, decision-syntax-head, discharge-call, disproved-predicate, emit-sing-eq-bool, ensure-coverage, env-metas, erased-argument-domain, expr-at, fresh-tuple-elements, has-kernel-evidence, hint-application-result, law-domain-text, let-binding, let-chain-mentions, let-result-escapes, local-step-terms, memo-allocation-terms, memo-demand-term, memo-links, method-arrow-at, obligation-text, par-method-head, par-spelling-of, parallel-callback-literal, parallel-callback-refusal, parallel-safe-row, prepend-proof-facts, proof-abort-narrowing, proof-case-env, proof-case-rest-env, proof-env-after-term, proof-env-after-writes, proof-let-env, reify-bisim-argument, relocate-local-index, schedule-memo-steps, stale-evidence-message, strict-syntactic-value, strict-value-pure, strict-value-scheme)
+  import Cinch.Infer.Singleton (application-spine, arrow-row-of, bind-group-values, bind-local-term, check-contextual-float-literal, check-contextual-literal, check-discard, checked-float-literal, decision-syntax-head, discharge-call, disproved-predicate, emit-sing-eq-bool, ensure-coverage, env-metas, erased-argument-domain, expr-at, fresh-tuple-elements, has-kernel-evidence, hint-application-result, law-domain-text, let-binding, let-chain-mentions, let-result-escapes, local-step-terms, memo-allocation-terms, memo-demand-term, memo-links, method-arrow-at, obligation-text, par-method-head, par-spelling-of, parallel-callback-literal, parallel-callback-refusal, parallel-safe-row, prepend-proof-facts, proof-abort-narrowing, proof-case-env, proof-case-rest-env, proof-env-after-term, proof-env-after-writes, proof-let-env, reify-bisim-argument, relocate-local-index, schedule-memo-steps, stale-evidence-message, strict-syntactic-value, strict-value-pure, strict-value-scheme, par-method-head?)
   import Cinch.Infer.Record (apply-argument-lets, apply-runtime-argument, bisim-delay-body, codata-observations-of, collect-case-alt-pats, collection-list, core-pat-to-index, decision-boolean, decision-call-name, decision-carrier, decision-copy-out, decision-failure, decision-index, decision-local, decision-math-operator, decision-operand-timeout, decision-operator, introduce-refinement, lookup-value, lookup-written-field, matched-proof-citation, negate-float-text, obs-field-names, project-comparison, projection-syntax-head, proof-citation-direction, proof-spine-list, proof-with-citation, record-expression-fields, record-expression-labels, record-field-error, reduce-bisim-utype, refine-inferred, simp-citation-plan, simp-proof-citation, subst-index-in-utype, unwind-proof-app)
   import Cinch.Infer.Pattern (PELater, PEObsFun, PEProp, ProofElim, RecursiveDefinition, RecursiveMember, active-fact-names, application-spine-spans, apply-unwrapped-sing-args, bisim-reflexive-eq, check-capability-escape, check-sing-value, clock-quant-pairs, collect-goal-context, core-value-binding, delayed-observations, ensure-match-coverage, expression-spine-valid, fixed-array-kind, goal-expr-label, goals-diff, has-nat-id, has-projection-head, inferred-lambda-effects, is-core-error, is-nil-list, join-field-path, last-failure-reason, later-combinator-head, lookup-expression-value, lookup-place-path-type, lookup-record-field-type, measured-case-binding, memo-demand-head, method-arrows, method-callback-slots, obs-elim-outcome, open-recursive-members, or-else-branch-steps, or-else-success-status, order-recursive-members, ordered-recursive-bindings, ownership-syntax-head, par-map-array-call, par-operation-name, par-syntax-at-head, patterns-names, place-projection-chain, poly-elim-all, proof-spine1, proof-spine2, ptr-decay-pointee, qual-evidence-holes, quotation-global-environment, range-expression, record-initializer-lets, record-local-name, record-value-arguments, record-value-hole, recursive-graph, recursive-guard-error, recursive-memo-graph, recursive-memo-names, recursive-names, recursive-observation-order, refl-failure, rigid-region-ids, scheme-expects-sing, scoped-let, search-proof, search-proof-extended, snapshot-proof-goal, subsume-term, take-types, task-syntax-at-head, task-wanted, thunk-syntax-operation, todo-proof, type-contains-rigid-id, unify-proof-against-expected, winning-step-name, with-region)
   import Cinch.Infer.Bisim (align-handler-row, checked-quotation-origin-present, checked-recursive-closures, comparable, comparable-names, conjuncts, forget-predicates, handled-do-error, handler-answer-type, handler-opening-scope, hint-record-receiver, inferred-if-result, is-capability-target, later-combinator-call, maybe-upgrade-finite-float-app, ownership-syntax-call, par-syntax-head, proof-combinator-symbol, record-projection-pattern, recursive-dependency-graph, recursive-function-exports, recursive-group-bindings, recursive-knot-name, recursive-use-graph, recursive-value-spine, remaining-conjunction, source-effect, source-handler-lambda-type, synthesizes-polytype, take-supply, task-syntax-head)
 
+  import Cinch.Infer.Decision (DecisionHooks, decision-unary, infer-decision-with, infer-decision-expected-with)
   export check, check-required, erased-argument-checked, infer, infer-closed-quotation
 
   infer-forall-annotation :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Expr -> TypeExpr -> TypeExpr -> Store -> (CoreTerm, Store)
@@ -443,173 +443,10 @@ module Cinch.Infer.Expr where
                   other -> term-error sp "forceClock requires a clock-polymorphic value of type `forall k. Later k a`" (restore-level outer opened)
           other -> term-error sp "forceClock requires a clock-polymorphic value of type `forall k. Later k a`" checked
     other -> term-error sp "forceClock takes exactly one argument" st
-  decision-value :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> UType -> Expr -> Store -> (CoreTerm, Store)
-  decision-value classes kinds families env locals carrier syntax st = case syntax of
-    ELitInt sp text -> checked-literal sp carrier text st
-    ENeg sp (ELitInt at text) -> checked-literal sp carrier (string-concat "-" text) st
-    ELitFloat sp text -> checked-float-literal sp carrier text st
-    ENeg sp (ELitFloat at text) -> checked-float-literal sp carrier (negate-float-text text) st
-    ENeg sp input -> if not (same-type carrier (primitive-type "Int")) then term-error sp "decision negation needs mathematical Int semantics" st else
-      (case decision-value classes kinds families env locals carrier input st of (value, done) -> (CPrimitive sp carrier "negate" (CArgument sp value (CArgumentsEnd sp)), done))
-    EBin sp operation first second -> (case decision-math-operator operation of
-      Some short -> if not (math-carrier carrier) then term-error sp "decision arithmetic needs checked mathematical semantics" st else
-        (case decision-value classes kinds families env locals carrier first st of
-          (left, sl) -> case decision-value classes kinds families env locals carrier second sl of
-            (right, sr) -> let body = CPrimitive sp carrier short (CArgument sp left (CArgument sp right (CArgumentsEnd sp))) in
-              if short == "-" && same-type carrier (primitive-type "Nat") then
-                (case scoped-prove-subtraction (proof-context env sr) (proof-facts env) (normalize-term-types sr left) (normalize-term-types sr right) of
-                  Some certificate -> (CProved sp carrier certificate body, sr)
-                  None -> term-error sp "decision Nat subtraction needs checked ordering evidence" sr)
-              else (body, sr))
-      None -> term-error sp "decision arithmetic needs checked mathematical semantics" st)
-    EAnn sp value annotation -> (case convert False kinds (value-locals env locals) annotation st of
-      (actual, checked) -> decision-value classes kinds families env locals carrier value (unify sp carrier actual (expect-type sp actual checked)))
-    EVar sp name -> (case lookup-binding name env of
-      Some (MkLocalBinding display sc id level) -> decision-local sp name carrier env st
-      Some (MkValueBinding display sc id level index) -> decision-local sp name carrier env st
-      other -> term-error sp "decision operands need actual scoped numeric values" st)
-    EApp sp (EVar at name) input | (name == "#kernel.length") ->
-      (case infer classes kinds families env locals input st of
-        (value, checked) -> let actual = normalize checked (core-type value) in
-          let base = predicate-base-carrier actual in
-          if not (length-carrier base) then term-error sp "length index operand needs Bytes or a list-shaped carrier" checked
-          else let operand = (case refinement-view actual of URefine id binder domain predicate -> CForget sp domain value; other -> value) in
-            (CPrimitive sp (primitive-type "Nat") "#kernel.length" (CArgument sp operand (CArgumentsEnd sp)), unify sp carrier (primitive-type "Nat") checked))
-    EApp sp (EApp _ (EVar _ op) first) second | (case decision-math-operator op of Some _ -> True; None -> False) ->
-      (case decision-math-operator op of
-        Some short -> decision-value classes kinds families env locals carrier (EBin sp short first second) st
-        None -> term-error sp "decision arithmetic needs checked mathematical semantics" st)
-    EApp sp function input -> (case decision-call-name function of
-      None -> term-error sp "decision calls need checked pure total body authority" st
-      Some name -> if not (decision-copy-out env function || byte-length-binding name kinds || string-length-binding name kinds || (case context-total-observation name kinds of Some binding -> True; None -> False)) then term-error sp "decision calls need checked pure total body authority" st else
-        (case infer classes kinds families env locals syntax st of
-          (value, checked) -> let projected = project-comparison sp value checked in (projected, unify sp carrier (core-type projected) checked)))
-    other -> term-error (expr-span syntax) "decision operands need checked pure total reification" st
-  decision-predicate :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Expr -> Store -> (UType, CoreTerm, Store)
-  decision-predicate classes kinds families env locals syntax st = case syntax of
-    ECon sp name (EArgsEnd end) -> if name == "True" || name == "False" then (UPropLit (name == "True"), decision-boolean sp (name == "True"), st) else decision-failure sp "predicate needs an executable checked decision procedure" st
-    ECon sp name (EArg at input (EArgsEnd end)) -> decision-unary classes kinds families env locals sp name input st
-    EApp sp (ECon at name (EArgsEnd end)) input -> decision-unary classes kinds families env locals sp name input st
-    EApp sp (EApp _ (EVar _ op) first) second -> (case decision-operator op of
-      Some short -> decision-predicate classes kinds families env locals (EBin sp short first second) st
-      None -> decision-failure sp "predicate needs an executable checked decision procedure" st)
-    EApp sp (EVar at name) input -> if name == "Not" then decision-unary classes kinds families env locals sp name input st else decision-failure sp "predicate calls need checked decision authority" st
-    EIf sp first second (ECon at name (EArgsEnd end)) -> if name == "False" then decision-predicate classes kinds families env locals (EBin sp "&&" first second) st
-      else (case second of
-        ECon yes literal (EArgsEnd done) -> if literal == "True" then decision-predicate classes kinds families env locals (EBin sp "||" first (ECon at name (EArgsEnd end))) st else decision-failure sp "conditional predicate needs checked logical form" st
-        other -> decision-failure sp "conditional predicate needs checked logical form" st)
-    EIf sp first (ECon at name (EArgsEnd end)) third -> if name == "True" then decision-predicate classes kinds families env locals (EBin sp "||" first third) st else decision-failure sp "conditional predicate needs checked logical form" st
-    EBin sp operation first second -> (case decision-operator operation of
-      Some op -> if op == "&&" || op == "||" then
-        (case decision-predicate classes kinds families env locals first st of
-          (left, test, checked) -> case decision-predicate classes kinds families (proof-branch (expr-span first) env test (op == "&&") checked) locals second checked of
-            (right, other, done) -> if op == "&&" then (UPropAnd left right, CIf sp (primitive-type "Bool") test other (decision-boolean sp False), done)
-              else (UPropOr left right, CIf sp (primitive-type "Bool") test (decision-boolean sp True) other, done))
-        else if has op ["<", "<=", ">", ">=", "==", "/="] then
-          (let carrier = decision-carrier env first second in
-           case decision-value classes kinds families env locals carrier first st of
-             (left, sl) -> case decision-value classes kinds families env locals carrier second sl of
-               (right, sr) -> case decision-index sp env carrier left sr of
-                 (x, sx) -> case decision-index sp env carrier right sx of
-                   (y, done) -> if decision-operand-timeout 32 x || decision-operand-timeout 32 y then
-                     (UError, CError sp, add-error sp "obligation status: timeout: deciding the comparison ran out of reduction steps" done)
-                     else (UCompare op x y, CPrimitive sp (primitive-type "Bool") op (CArgument sp left (CArgument sp right (CArgumentsEnd sp))), done))
-        else decision-failure sp "predicate operator has no checked decision semantics" st
-      None -> decision-failure sp "predicate operator has no checked decision semantics" st)
-    other -> decision-failure (expr-span syntax) "predicate needs an executable checked decision procedure" st
-  decision-unary :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> String -> Expr -> Store -> (UType, CoreTerm, Store)
-  decision-unary classes kinds families env locals sp name input st =
-    if name == "Not" then (case decision-predicate classes kinds families env locals input st of
-      (predicate, condition, done) -> (UPropNot predicate, CIf sp (primitive-type "Bool") condition (decision-boolean sp False) (decision-boolean sp True), done))
-    else if name == "NonZero" then
-      (let carrier = decision-carrier env input input in
-       if float-carrier carrier then
-         (case infer classes kinds families env locals input st of
-           (value, checked) -> let actual = normalize-term-types checked value in
-             let operand = case refinement-view (core-type actual) of
-                   URefine id display base predicate -> CForget sp base actual
-                   other -> actual in
-             if not (float-carrier (core-type operand)) then decision-failure sp "NonZero decides numeric values" checked
-             else case reify-argument sp env operand checked of
-               (index, done) -> (UPropNonZero index, CPrimitive sp (primitive-type "Bool") "#kernel.float-nonzero" (CArgument sp operand (CArgumentsEnd sp)), done))
-       else
-         case decision-value classes kinds families env locals carrier input st of
-           (value, checked) -> case decision-index sp env carrier value checked of
-             (index, done) -> (UPropNonZero index, CPrimitive sp (primitive-type "Bool") "/=" (CArgument sp value (CArgument sp (CInt sp carrier "0") (CArgumentsEnd sp))), done))
-    else if name == "NotNull" then decision-not-null classes kinds families env locals sp input st
-    else if name == "Ascii" then (case infer classes kinds families env locals input st of
-      (value, checked) -> let operand = normalize-term-types checked value in
-        if not (ascii-carrier (core-type operand)) then decision-failure sp "Ascii decides String or List Char" checked
-        else case reify-argument sp env operand checked of
-          (index, done) -> (UPropAscii index, CPrimitive sp (primitive-type "Bool") "#kernel.ascii" (CArgument sp operand (CArgumentsEnd sp)), done))
-    else if name == "Ordered" then (case infer classes kinds families env locals input st of
-      (value, checked) -> let actual = normalize-term-types checked value in
-        let operand = case refinement-view (core-type actual) of
-              URefine id display carrier predicate -> CForget sp carrier actual
-              other -> actual in
-        if not (ordered-carrier (core-type operand)) then decision-failure sp "Ordered decides List Nat" checked
-        else case reify-argument sp env operand checked of
-          (index, done) -> (UPropOrdered index, CPrimitive sp (primitive-type "Bool") "#kernel.ordered" (CArgument sp operand (CArgumentsEnd sp)), done))
-    else if name == "NotNaN" then (case infer classes kinds families env locals input st of
-      (value, checked) -> let actual = normalize-term-types checked value in
-        let operand = case refinement-view (core-type actual) of
-              URefine id display carrier predicate -> CForget sp carrier actual
-              other -> actual in
-        if not (float-carrier (core-type operand)) then decision-failure sp "NotNaN decides F32 or F64" checked
-        else case reify-argument sp env operand checked of
-          (index, done) -> (UPropNotNaN index, CPrimitive sp (primitive-type "Bool") "#kernel.not-nan" (CArgument sp operand (CArgumentsEnd sp)), done))
-    else if name == "Finite" then (case infer classes kinds families env locals input st of
-      (value, checked) -> let actual = normalize-term-types checked value in
-        let operand = case refinement-view (core-type actual) of
-              URefine id display carrier predicate -> CForget sp carrier actual
-              other -> actual in
-        if not (float-carrier (core-type operand)) then decision-failure sp "Finite decides F32 or F64" checked
-        else case reify-argument sp env operand checked of
-          (index, done) -> (UPropFinite index, CPrimitive sp (primitive-type "Bool") "#kernel.finite" (CArgument sp operand (CArgumentsEnd sp)), done))
-    else if name == "Positive" then (case infer classes kinds families env locals input st of
-      (value, checked) -> let actual = normalize-term-types checked value in
-        let operand = case refinement-view (core-type actual) of
-              URefine id display carrier predicate -> CForget sp carrier actual
-              other -> actual in
-        if not (float-carrier (core-type operand)) then decision-failure sp "Positive decides F32 or F64" checked
-        else case reify-argument sp env operand checked of
-          (index, done) -> (UPropPositive index, CPrimitive sp (primitive-type "Bool") "#kernel.float-positive" (CArgument sp operand (CArgumentsEnd sp)), done))
-    else if name == "NonNegative" then (case infer classes kinds families env locals input st of
-      (value, checked) -> let actual = normalize-term-types checked value in
-        let operand = case refinement-view (core-type actual) of
-              URefine id display carrier predicate -> CForget sp carrier actual
-              other -> actual in
-        if not (float-carrier (core-type operand)) then decision-failure sp "NonNegative decides F32 or F64" checked
-        else case reify-argument sp env operand checked of
-          (index, done) -> (UPropNonNegative index, CPrimitive sp (primitive-type "Bool") "#kernel.float-nonneg" (CArgument sp operand (CArgumentsEnd sp)), done))
-    else decision-failure sp "unknown executable predicate former" st
-  decision-not-null :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Expr -> Store -> (UType, CoreTerm, Store)
-  decision-not-null classes kinds families env locals sp input st = case fresh-meta KType st of
-    (element, opened) -> let list = collection-list element in
-      case check classes kinds families env locals input list opened of
-        (value, checked) -> case reify-argument sp env (normalize-term-types checked value) checked of
-          (index, indexed) -> case bind-pattern classes kinds families env locals (PCon sp (global-data-core-nil) (PArgsEnd sp)) list indexed of
-            (empty-scope, empty, matched) ->
-              let cons = PCon sp (global-data-core-cons) (pat-spine sp [PWild sp, PWild sp]) in
-              case bind-pattern classes kinds families env locals cons list matched of
-                (nonempty-scope, nonempty, done) ->
-                  let branches = CAlternative sp empty (decision-boolean sp False) (CAlternative sp nonempty (decision-boolean sp True) (CAlternativesEnd sp)) in
-                  (UPropNotNull index, CCase sp (primitive-type "Bool") value branches, done)
   infer-decision :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Expr -> Store -> (CoreTerm, Store)
-  infer-decision classes kinds families env locals sp syntax st = case decision-predicate classes kinds families env locals syntax st of
-    (predicate, condition, checked) -> let p = normalize checked predicate in let test = normalize-term-types checked condition in let ty = decision-type p in
-      if scoped-decision-valid (proof-context env checked) (proof-facts env) ty p test then (CDecision sp ty p test, checked)
-      else term-error sp "decision test does not establish its scoped predicate" checked
-
+  infer-decision classes kinds families env locals sp syntax st = infer-decision-with (DecisionHooks infer check) classes kinds families env locals sp syntax st
   infer-decision-expected :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Expr -> UType -> Store -> (CoreTerm, Store)
-  infer-decision-expected classes kinds families env locals sp syntax expected st = case infer-decision classes kinds families env locals sp syntax st of
-    (term, checked) -> case term of
-      CDecision at ty inferred condition -> (case normalize checked expected of
-        UApp (UCon name kind) predicate -> if name == "b.Dec" && scoped-decision-valid (proof-context env checked) (proof-facts env) (normalize checked expected) predicate condition then
-          (CDecision sp (normalize checked expected) predicate condition, checked) else (term, checked)
-        other -> (term, checked))
-      other -> (term, checked)
-
+  infer-decision-expected classes kinds families env locals sp syntax expected st = infer-decision-expected-with (DecisionHooks infer check) classes kinds families env locals sp syntax expected st
   raw-collection :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Expr -> UType -> Store -> (CoreTerm, Store)
   raw-collection classes kinds families env locals sp fields element st = let list = collection-list element in case fields of
     EArgsEnd at -> (case lookup-value at (global-data-core-nil) env st of
@@ -894,7 +731,7 @@ module Cinch.Infer.Expr where
       (term, checked) -> discharge-call classes s env term checked
     ECon sp name (EArg at input (EArgsEnd end)) | has name ["#condition.NonZero", "#condition.NotNull"] ->
       let former = if name == "#condition.NonZero" then "NonZero" else "NotNull" in
-      (case decision-unary classes kinds families env locals sp former input st of
+      (case decision-unary (DecisionHooks infer check) classes kinds families env locals sp former input st of
         (predicate, test, checked) -> (test, checked))
     EFamilyCon sp fallback candidate args -> infer classes kinds families env locals (ECon sp fallback args) st
     ECon s name args -> case try-infer-sing-lifted-con s classes kinds families env locals name args st of

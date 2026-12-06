@@ -25,7 +25,6 @@ module Cinch.Infer.Context where
   import Cinch.Global
   import Cinch.Load (nominal-owner)
   import Cinch.ExportType (export-global, diagnostic-member-name)
-  import Cinch.Typing.Context (has)
   import Cinch.Parse.Type (parse-scheme)
   import Cinch.Nominal (interface-global, resolved-text, resolved-nominals, qualify-resolved, global-data-core-cons, global-data-core-list, global-data-core-nil, global-data-string-string, global-data-string-length, global-algebra-arithmetic-nonzero)
   import Cinch.Document

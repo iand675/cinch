@@ -21,7 +21,6 @@ module Cinch.Infer.Proof where
   import Cinch.Global
   import Cinch.Contracts (ImportedClasses)
   import Cinch.Load (nominal-owner)
-  import Cinch.Typing.Context (has)
   import Cinch.Builtin (array-plan, ad-plan, mvar-plan, cell-effect-name)
   import Cinch.Dictionary (resolve-inventory-term)
   import Cinch.Parse.Type (parse-scheme)

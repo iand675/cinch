@@ -8,14 +8,13 @@ module Cinch.RuntimeIr.Llvm where
   import Cinch.UnpackMatch (lower-unpacked-patterns, lower-unpacked-patterns-with-source, needs-unpacked-patterns)
   import Cinch.Core.Syntax (CAlternative, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgument, CEInstance, CErasedApply, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPConstructor, CPDone, CPErasedValue, CPField, CPProof, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofRef, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CTuple, CUnit, CUse, CWith, CoreConstructor, CoreData, CoreEvidence, CorePattern, CoreTerm, NicheCtor, NicheNanF64, NicheNullary, NichePacked, NichePayload, NichePtr, NicheShifted, PackedField, RecordSlot, UniformData, UnpackedRecord, core-constructor-fields, core-data-constructors, core-data-kind, core-data-layout, core-data-name, core-data-params, core-effects, core-type, physical-fields, recursive-function-ids, recursive-functions, runtime-term-children, term-children)
   import Cinch.Core.Ops (CoreDefinition, opening-value-types)
-  import Cinch.Core.Total (pattern-type)
   import Cinch.Foreign
   import Cinch.SourceEmission
   import Cinch.RuntimeAbi (runtime-header-format, runtime-header-immortal-rc)
   import Cinch.Builtin (nat-arithmetic-extern, u32-wrapping-operation, fast-bytes-intrinsic, platform-intrinsic, ScalarShape, scalar-intrinsic)
   import Cinch.Index
   import Cinch.Instance
-  import Cinch.Type.Syntax (KProp, KRegion, KType, Quant, UApp, UBound, UCon, UEnd, UFun, UFunEff, UIndex, UIndexByteLength, UIndexForget, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UPi, UProofFun, URefine, URequire, URow, UType, UUsageArrow, former-kind, type-free-bound, value-carrier, value-kind)
+  import Cinch.Type.Syntax (KProp, KRegion, KType, Quant, UApp, UBound, UCon, UEnd, UFun, UFunEff, UIndex, UIndexByteLength, UIndexForget, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UPi, UProofFun, URefine, URequire, URow, UType, UUsageArrow, type-free-bound, value-carrier, value-kind)
   import Cinch.Type.Pretty (empty-store)
   import Cinch.Type.Subst (kind-equal, store-errors, type-kind, typed-index-admissible, unify, valid-type)
   import Cinch.Type (Requirement, Scheme, arrow-shape, map-requirements, mono, qualified, scheme-body, scheme-params, scheme-requirements, shared-pattern-carrier, substitute-bound, without-index-levels)

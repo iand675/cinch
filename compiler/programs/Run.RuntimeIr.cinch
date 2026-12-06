@@ -4,7 +4,7 @@
 -- kernel syntax. The actual CLI tests use checked interface fixity headers.
 module Main where
   import Cinch.Check (check-and-retain)
-  import Cinch.RuntimeIr.PostPass (emit-runtime-program)
+  import Cinch.RuntimeIr (emit-runtime-program)
   import Cinch.Parse (parse-program)
   import Cinch.Inputs (read-interfaces)
   import Cinch.Load (LoadedInterface)

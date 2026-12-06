@@ -18,7 +18,6 @@ module Cinch.Infer.Bisim where
   import Cinch.Core.Bytes (scoped-prove-refinement)
   import Cinch.Instance
   import Cinch.Global
-  import Cinch.Typing.Context (has)
   import Cinch.Nominal (global-data-string-string)
   import Cinch.Document
   import Text.Lex (Span)

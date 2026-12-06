@@ -28,7 +28,6 @@ module Cinch.Infer.Laws where
   import Cinch.Load (InterfaceSet, nominal-owner)
   import Cinch.Usage (UsageShape)
   import Cinch.ExportType (export-global, diagnostic-member-name)
-  import Cinch.Typing.Context (has)
   import Cinch.Dictionary (resolve-inventory-definition)
   import Cinch.Nominal (interface-global, resolved-nominals)
   import Cinch.Report (Diagnostic)
@@ -546,7 +545,7 @@ module Cinch.Infer.Laws where
     if total <= 1 then check-body-work-batch classes kinds families env clauses st work []
     else
       let chunks = chunk-list (tuning-chunk-size tuning total) work in
-      let batches = map (\batch -> check-body-work-batch classes kinds families env clauses st batch []) chunks in
+      let batches = parMap (\batch -> check-body-work-batch classes kinds families env clauses st batch []) chunks in
       flatten-lists batches
   data BodyWork where
     CheckFunctionWork :: Span -> String -> BodyWork

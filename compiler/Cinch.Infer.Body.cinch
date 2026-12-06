@@ -22,7 +22,6 @@ module Cinch.Infer.Body where
   import Cinch.Contracts (imported-class-methods)
   import Cinch.Load (InterfaceSet, admitted-packed-function)
   import Cinch.ExportType (diagnostic-member-name, constructor-field-erasure)
-  import Cinch.Typing.Context (has)
   import Cinch.Builtin (intrinsic-contract, mvar-plan, u32-wrapping-operation)
   import Cinch.Parse.Type (parse-scheme)
   import Cinch.Nominal (interface-global, resolved-entry-valid, resolved-text, resolved-nominals, qualify-resolved, resolved-measures)

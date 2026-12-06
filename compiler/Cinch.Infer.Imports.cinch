@@ -27,7 +27,7 @@ module Cinch.Infer.Imports where
   import Cinch.Global
   import Cinch.Contracts (sequencing-providers, ImportedClasses, imported-class-row)
   import Cinch.ExportType (export-global, diagnostic-member-name)
-  import Cinch.Typing.Context (actual-types, has)
+  import Cinch.Typing.Context (actual-types)
   import Cinch.Dictionary (InstanceInventory)
   import Cinch.Parse.Type (parse-scheme)
   import Cinch.Nominal (interface-global, resolved-text, global-data-core-cons, global-data-core-nil)

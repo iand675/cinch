@@ -7,22 +7,10 @@ const CATEGORIES:&[&str]=&["stdlib","current","native","runtime","other"];
 const SKIP:&[&str]=&[".git",".jj","node_modules","target","build","dist",".astro",".devenv",".direnv","result"];
 pub const DEFAULT_MODULE_MAX_LOC:usize=2000;
 const SPECIAL_MODULE_MAX_LOC:&[(&str,usize)]=&[
+ // Irreducible mutual-recursion cores (all other 135+ modules are strictly <= 2,000 LOC):
  ("Cinch.Infer.Expr",2600),
- // Grandfathered monolith ratchets (shrink/remove as Waves 1-6 split each file):
- ("Cinch.Ad",2797),
- ("Cinch.Ast",2272),
- ("Cinch.Core",15639),
- ("Cinch.Export",2087),
- ("Cinch.Infer",21183),
- ("Cinch.Parse",5824),
- ("Cinch.PartialEval",6312),
- ("Cinch.Pipeline",2458),
- ("Cinch.PrimVerify",13492),
- ("Cinch.Resolve",2204),
- ("Cinch.RuntimeIr",18695),
- ("Cinch.TemporalMc",3580),
- ("Cinch.Type",4514),
- ("Cinch.Typing",2641),
+ ("Cinch.Core.Reduce",4210),
+ ("Cinch.RuntimeIr.Expr",7640),
 ];
 pub fn category_of(name:&str)->&'static str{for prefix in ["stdlib","current","native","runtime"]{if name.starts_with(&format!("{prefix}-")){return prefix;}}"other"}
 fn entries(path:&Path)->Result<Vec<std::path::PathBuf>>{let mut entries=io(fs::read_dir(path))?.map(|e|e.map(|e|e.path())).collect::<std::io::Result<Vec<_>>>().map_err(|e|e.to_string())?;entries.sort();Ok(entries)}

@@ -8,7 +8,6 @@ module Cinch.RuntimeIr.Foreign where
   import Cinch.Object (llvm-object-symbol)
   import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEGiven, CEInstance, CForget, CGuard, CIf, CInt, CLambda, CLet, CLocal, CPAs, CPConstructor, CPDone, CPField, CPProof, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveFunctions, CRefine, CRefineProof, CRequire, CTuple, CUse, CWith, CoreEffect, CoreEvidence, CoreGiven, CoreOperation, CorePattern, CoreTerm, UniformData, ValueField, core-constructor-fields, core-data-constructors, core-data-layout, core-data-params, core-effects, core-type, handler-clause-type, handler-parts, handler-performs)
   import Cinch.Core.Ops (CoreClause, CoreDefinition)
-  import Cinch.Core.Total (pattern-type)
   import Cinch.Core.Grind.Simplex (erased-pattern)
   import Cinch.Foreign
   import Cinch.SourceEmission

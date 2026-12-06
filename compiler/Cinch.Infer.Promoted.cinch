@@ -18,7 +18,6 @@ module Cinch.Infer.Promoted where
   import Cinch.Global
   import Cinch.Load (nominal-owner)
   import Cinch.ExportType (export-global, diagnostic-member-name)
-  import Cinch.Typing.Context (has)
   import Cinch.Builtin (cell-type-name, cell-effect-name)
   import Cinch.Nominal (interface-global, resolved-text, qualify-resolved, global-data-string-string, global-stage-code)
   import Cinch.Document

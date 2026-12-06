@@ -19,10 +19,11 @@ module Cinch.PartialEval where
   import Cinch.PartialEval.Spec (pe-fv-present, pe-in-string-set, pe-index-def-names, pe-index-non-word-datas, pe-index-string-set)
   import Cinch.PartialEval.Spec (pe-is-pure-arrow, pe-is-word-type, pe-lift-body-ok, pe-nat-in, pe-online-defs, pe-pat-bound-ids)
   import Cinch.PartialEval.Spec (pe-pat-scope, pe-pats-bound-ids, pe-pats-scope, pe-prepend-arrows, pe-scope-lookup)
+  import Cinch.LoweringScope (LoweringScope, LoweringLocal, LoweringModule, LoweringWhole, lowering-scope-allows-cross-def, lowering-scope-allows-cross-module)
   import Cinch.PartialEval.Spec (pe-specialize-round)
 
   export partial-eval-program, partial-eval-program-with-roots, partial-eval-program-with-roots-and-source
-  export partial-eval-program-with-source
+  export partial-eval-program-with-source, partial-eval-program-with-scope
 
   pe-collect-free :: HashMap String Bool -> List (Nat, String, UType) -> List Nat -> CoreTerm -> List (Nat, String, UType) -> Option (List (Nat, String, UType))
   pe-collect-free non-words scope bound term acc = case term of
@@ -1427,3 +1428,13 @@ module Cinch.PartialEval where
       case pe-specialize-round datas (PeSpecState hash-map-empty hash-map-empty 0 [] start-id source) definitions of
         (first, after-first) -> case pe-specialize-round datas first after-first of
           (second, after-second) -> (after-second, second.source-request)
+
+  -- Respect LoweringScope:
+  --   LoweringLocal  -> no cross-definition lifting/specialization/devirt (uniform ABI, body edits cut off)
+  --   LoweringModule -> within-module optimization treating exported roots as opaque
+  --   LoweringWhole  -> full closed-world cross-module specialization and devirtualization
+  partial-eval-program-with-scope :: LoweringScope -> List CoreData -> List String -> List CoreDefinition -> List CoreDefinition
+  partial-eval-program-with-scope scope datas opaque-roots definitions =
+    if not (lowering-scope-allows-cross-def scope) then definitions
+    else if lowering-scope-allows-cross-module scope then partial-eval-program-with-roots datas [] definitions
+    else partial-eval-program-with-roots datas opaque-roots definitions
