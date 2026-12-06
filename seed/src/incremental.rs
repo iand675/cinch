@@ -543,6 +543,14 @@ fn surface_refs(d: &Decl, out: &mut Vec<RefSite>) {
             ast::collect_type_refs(&r.base, out);
             ast::collect_type_refs(&r.pred, out);
         }
+        Decl::Prop(p) => {
+            for b in &p.params {
+                if let Some(ann) = &b.ann {
+                    ast::collect_type_refs(ann, out);
+                }
+            }
+            ast::collect_type_refs(&p.body, out);
+        }
         Decl::TypeFamily(tf) => {
             for b in &tf.params {
                 if let Some(ann) = &b.ann {
@@ -725,6 +733,7 @@ fn body_refs(d: &Decl, out: &mut Vec<RefSite>) {
         | Decl::Codata(_)
         | Decl::Signature(_)
         | Decl::Refine(_)
+        | Decl::Prop(_)
         | Decl::TypeFamily(_)
         | Decl::TypeInstance(_)
         | Decl::DataFamily(_)
@@ -2861,6 +2870,7 @@ fn decl_item_of(d: &Decl, module: &str) -> Option<String> {
         Decl::Record(r) | Decl::Codata(r) => Some(item_id(ItemKind::Type, module, &r.name.text)),
         Decl::Signature(s) => Some(item_id(ItemKind::Class, module, &s.name.text)),
         Decl::Refine(r) => Some(item_id(ItemKind::Type, module, &r.name.text)),
+        Decl::Prop(p) => Some(item_id(ItemKind::Type, module, &p.name.text)),
         Decl::TypeFamily(tf) => Some(item_id(ItemKind::Type, module, &tf.name.text)),
         Decl::DataFamily(df) => Some(item_id(ItemKind::Type, module, &df.name.text)),
         Decl::Prim(p) => Some(item_id(ItemKind::Value, module, &p.name.text)),

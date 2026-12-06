@@ -563,6 +563,7 @@ fn walk_decl(decl: &Decl, visit: &mut impl FnMut(&Term) -> Result<()>) -> Result
         | Decl::Static(_)
         | Decl::Data(_)
         | Decl::Refine(_)
+        | Decl::Prop(_)
         | Decl::TypeFamily(_)
         | Decl::TypeInstance(_)
         | Decl::DataFamily(_)

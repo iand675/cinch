@@ -4379,6 +4379,14 @@ struct ValueInfo {
 }
 
 #[derive(Clone)]
+struct PropDefInfo {
+    module: String,
+    name: String,
+    params: Vec<(String, Ty)>,
+    body: PTerm,
+}
+
+#[derive(Clone)]
 struct RefineInfo {
     /// The container type with the refinement's parameters as `Ty::Param`
     /// placeholders (substituted per application).
@@ -5703,9 +5711,15 @@ fn collect_prop_reads(p: &PTerm, out: &mut Vec<String>) {
             collect_idx_reads(b, out);
         }
         PTerm::Not(q) => collect_prop_reads(q, out),
-        PTerm::And(a, b) | PTerm::Or(a, b) => {
+        PTerm::And(a, b) | PTerm::Or(a, b) | PTerm::Implies(a, b) | PTerm::Iff(a, b) => {
             collect_prop_reads(a, out);
             collect_prop_reads(b, out);
+        }
+        PTerm::Forall(_, _, body) | PTerm::Exists(_, _, body) => collect_prop_reads(body, out),
+        PTerm::App(_, args) => {
+            for a in args {
+                collect_idx_reads(a, out);
+            }
         }
         PTerm::Pred(_, a) => collect_idx_reads(a, out),
         PTerm::Lit(_) | PTerm::Var(_) | PTerm::MVar(_) => {}
@@ -6008,6 +6022,11 @@ struct Checker {
     qualified_sigs: HashMap<(String, String), SigInfo>,
     /// Checked defaults by defining module, class, and method.
     method_defaults: HashMap<(String, String, String), crate::interface::MethodDefault>,
+    /// User-defined named propositions (`prop Name (x :: T) ... = P`), keyed by bare name and canonical `Module.Name`.
+    prop_defs: HashMap<String, Vec<PropDefInfo>>,
+    prop_defs_by_id: HashMap<String, PropDefInfo>,
+    /// Canonical identities of inductive `Prop` families (`data Name ... :: Prop where ...`).
+    prop_data_types: HashSet<String>,
     class_law_contracts: HashMap<(String, String), Vec<crate::interface::ClassLawExport>>,
     instances: HashMap<String, Vec<usize>>,
     instance_list: Vec<InstanceInfo>,
@@ -6714,6 +6733,9 @@ struct Checker {
     /// Type conversion can share proof discharge without changing inference;
     /// its evidence uses enter this same deferred staleness journal.
     ev_uses: RefCell<Vec<(LocalId, Vec<String>, usize, ast::Span)>>,
+    /// Per-definition obligation memoization cache for pure tactic plans:
+    /// maps `(plan, goal, hyps)` -> evidence item indices used to discharge it.
+    tactic_memo: RefCell<HashMap<String, Vec<usize>>>,
     /// Proof-only value elaboration does not execute runtime calls.
     ev_erased_depth: usize,
     native_source_cohort: HashSet<GlobalId>,
@@ -6997,9 +7019,15 @@ fn index_heads(p: &PTerm, out: &mut Vec<(String, usize)>) {
             index_term_heads(b, out);
         }
         PTerm::Not(q) => index_heads(q, out),
-        PTerm::And(a, b) | PTerm::Or(a, b) => {
+        PTerm::And(a, b) | PTerm::Or(a, b) | PTerm::Implies(a, b) | PTerm::Iff(a, b) => {
             index_heads(a, out);
             index_heads(b, out);
+        }
+        PTerm::Forall(_, _, body) | PTerm::Exists(_, _, body) => index_heads(body, out),
+        PTerm::App(_, args) => {
+            for a in args {
+                index_term_heads(a, out);
+            }
         }
         PTerm::Pred(_, a) => index_term_heads(a, out),
         PTerm::Lit(_) | PTerm::Var(_) | PTerm::MVar(_) => {}
@@ -7054,6 +7082,9 @@ impl Checker {
             class_sigs: HashMap::new(),
             qualified_sigs: HashMap::new(),
             method_defaults: HashMap::new(),
+            prop_defs: HashMap::new(),
+            prop_defs_by_id: HashMap::new(),
+            prop_data_types: HashSet::new(),
             class_law_contracts: HashMap::new(),
             instances: HashMap::new(),
             instance_list: Vec::new(),
@@ -7331,6 +7362,7 @@ impl Checker {
             ev_writes: Vec::new(),
             ev_derivs: HashMap::new(),
             ev_uses: RefCell::new(Vec::new()),
+            tactic_memo: RefCell::new(HashMap::new()),
             ev_erased_depth: 0,
             native_source_cohort: HashSet::new(),
             native_source_proofs: NativeSourceProofs::default(),
@@ -7534,6 +7566,7 @@ impl Checker {
         self.ev_writes.clear();
         self.ev_derivs.clear();
         self.ev_uses.get_mut().clear();
+        self.tactic_memo.get_mut().clear();
         self.ev_erased_depth = 0;
         self.ev_pre.clear();
         self.col_readings.clear();
@@ -8179,9 +8212,15 @@ impl Checker {
                     terms(b, out);
                 }
                 PTerm::Not(q) => preds(q, out),
-                PTerm::And(a, b) | PTerm::Or(a, b) => {
+                PTerm::And(a, b) | PTerm::Or(a, b) | PTerm::Implies(a, b) | PTerm::Iff(a, b) => {
                     preds(a, out);
                     preds(b, out);
+                }
+                PTerm::Forall(_, _, body) | PTerm::Exists(_, _, body) => preds(body, out),
+                PTerm::App(_, args) => {
+                    for a in args {
+                        terms(a, out);
+                    }
                 }
                 PTerm::Pred(_, a) => terms(a, out),
                 PTerm::Lit(_) | PTerm::Var(_) | PTerm::MVar(_) => {}
@@ -8250,7 +8289,54 @@ impl Checker {
     /// that establishes a different fact is refused as forged evidence;
     /// no evidence is refused naming the obligation and its discharge
     /// paths.
+    fn is_ev_definitely_stale(&self, l: LocalId, muts: &[String], use_end: usize) -> bool {
+        if muts.is_empty() {
+            return false;
+        }
+        let Some(&(deriv_len, _)) = self.ev_derivs.get(&l) else {
+            return false;
+        };
+        let pre = self.ev_pre.get(&l).map(|&(a, b)| &self.ev_writes[a..b]).unwrap_or(&[]);
+        for w in pre.iter().chain(&self.ev_writes[deriv_len..use_end]) {
+            let hits = muts.iter().any(|location| location == BYTE_CONTENT_EPOCH)
+                || match &w.loc {
+                    None => muts.iter().any(|location| !location.starts_with(NATIVE_PENDING_BYTE_PREFIX)),
+                    Some(r) => {
+                        let r = self.uni.resolve_region(r);
+                        muts.iter().filter(|location| !location.starts_with(NATIVE_PENDING_BYTE_PREFIX))
+                            .any(|m| self.uni.resolve_region(m) == r)
+                    }
+                };
+            if hits {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn evidence_fresh_only(&self, evidence: &Evidence) -> Option<Evidence> {
+        let any_stale = evidence
+            .items
+            .iter()
+            .any(|(_, _, l, muts)| self.is_ev_definitely_stale(*l, muts, evidence.at));
+        if !any_stale {
+            return None;
+        }
+        let mut fresh = evidence.clone();
+        fresh.items.retain(|(_, _, l, muts)| !self.is_ev_definitely_stale(*l, muts, evidence.at));
+        Some(fresh)
+    }
+
     fn discharge_oblig(&self, evidence: &Evidence, obl: &PTerm, span: ast::Span) -> Result<()> {
+        if let Some(fresh) = self.evidence_fresh_only(evidence) {
+            if self.discharge_oblig_inner(&fresh, obl, span).is_ok() {
+                return Ok(());
+            }
+        }
+        self.discharge_oblig_inner(evidence, obl, span)
+    }
+
+    fn discharge_oblig_inner(&self, evidence: &Evidence, obl: &PTerm, span: ast::Span) -> Result<()> {
         self.note_pattern_scope_read();
         // Arguments have now solved the callee's actual instantiation. Resolve
         // its metadata before matching scoped facts; this never specializes
@@ -8349,6 +8435,29 @@ impl Checker {
                     used.iter().map(|i| &evidence.items[*i]).collect();
                 self.note_ev_used(&items, span, evidence.at);
                 return Ok(());
+            }
+            // Auto-`#[simp]` fallback for normal refinement obligations: if the module
+            // has `#[simp]` lemmas in scope, try rewriting `obl` with them before failing.
+            let auto_lemmas = self.module_simp_lemmas();
+            if !auto_lemmas.is_empty() {
+                let mut hyps: Vec<(Vec<usize>, PTerm)> =
+                    Vec::with_capacity(evidence.items.len() + evidence.refined.len());
+                for (idx, (_, q, _, _)) in evidence.items.iter().enumerate() {
+                    hyps.push((vec![idx], self.canonicalize_promoted_prop(q)));
+                }
+                for p in &evidence.refined {
+                    hyps.push((Vec::new(), self.canonicalize_promoted_prop(p)));
+                }
+                let sorts = self.build_simp_sorts(&Env::default(), evidence, &hyps, obl, &auto_lemmas);
+                let reduce = |t: &ITerm| self.reduce_idx(&self.canonicalize_promoted_idx(t));
+                if let crate::simp::SimpStepResult::Closed(used) =
+                    crate::simp::simp_step_with(&hyps, &auto_lemmas, &sorts, obl, &reduce)
+                {
+                    let items: Vec<&(String, PTerm, LocalId, Vec<String>)> =
+                        used.iter().map(|i| &evidence.items[*i]).collect();
+                    self.note_ev_used(&items, span, evidence.at);
+                    return Ok(());
+                }
             }
         }
         if let Some((name, q)) = forged {
@@ -10818,6 +10927,64 @@ impl Checker {
         }
     }
 
+    /// Look up a `prop` definition, inductive `Prop` data type, or `spec` function
+    /// whose result is `Prop`, returning its canonical name and parameter types.
+    fn lookup_prop_predicate_fn(&self, name: &str) -> Option<(String, Vec<Ty>)> {
+        let (mod_filter, base) = match name.rsplit_once('.') {
+            Some((m, b)) => (Some(m), b),
+            None => (None, name),
+        };
+        if let Some(entries) = self.prop_defs.get(base) {
+            for p in entries.iter().rev() {
+                if mod_filter.is_none_or(|m| p.module == m) {
+                    let ptys = p.params.iter().map(|(_, ty)| ty.clone()).collect();
+                    return Some((format!("{}.{}", p.module, p.name), ptys));
+                }
+            }
+        }
+        if let Some(entries) = self.values.get(base) {
+            for v in entries {
+                if let Some(m) = mod_filter {
+                    if v.module != m {
+                        continue;
+                    }
+                }
+                let mut param_tys = Vec::new();
+                let mut cur = &v.scheme.ty;
+                loop {
+                    match cur {
+                        Ty::Fun(dom, _, _, res) => {
+                            param_tys.push((**dom).clone());
+                            cur = res;
+                        }
+                        Ty::Pi { dom, cod, .. } => {
+                            param_tys.push((**dom).clone());
+                            cur = cod;
+                        }
+                        _ => break,
+                    }
+                }
+                if matches!(cur, Ty::Sort(Sort::Prop) | Ty::Prp(_)) && !param_tys.is_empty() {
+                    return Some((format!("{}.{}", v.module, v.name), param_tys));
+                }
+            }
+        }
+        None
+    }
+
+    /// Unfold a user-defined `prop` application `PTerm::App(canon, args)` once.
+    fn unfold_prop_app(&self, canon: &str, args: &[ITerm]) -> Option<PTerm> {
+        let info = self.prop_defs_by_id.get(canon)?;
+        if info.params.len() != args.len() {
+            return None;
+        }
+        let mut body = info.body.clone();
+        for ((pname, _), arg) in info.params.iter().zip(args.iter()) {
+            body = body.subst(pname, arg);
+        }
+        Some(body)
+    }
+
     fn lookup_type_path(&self, path: &ast::ConPath) -> Result<TypeKind> {
         if let Some(binding) = path.segments.last().and_then(|name| name.declaration_binding()) {
             let (owner, name) = self.declaration_bindings.get(&(binding.clone(), ast::RefKind::Type))
@@ -13205,6 +13372,46 @@ impl Checker {
     /// `Bisim x y`, `Not p`, a decidable predicate of the refinement vocabulary, or a
     /// bound proposition variable.
     fn conv_prop(&self, ty: &ast::Type, vars: &[String]) -> Result<PTerm> {
+        // First handle quantifiers directly in `Prop` position.
+        match ty {
+            ast::Type::Exists(name, ann, body, _) => {
+                let dom = self.conv_type(ann, vars)?;
+                let mut vars2 = vars.to_vec();
+                if !vars2.contains(&name.text) {
+                    vars2.push(name.text.clone());
+                }
+                self.index_carriers.borrow_mut().push((name.text.clone(), dom.clone()));
+                let inner = self.conv_prop(body, &vars2);
+                self.index_carriers.borrow_mut().pop();
+                return Ok(PTerm::Exists(name.text.clone(), Box::new(dom), Box::new(inner?)));
+            }
+            ast::Type::Forall(binders, body, span) => {
+                let mut vars2 = vars.to_vec();
+                let mut resolved: Vec<(String, Ty)> = Vec::with_capacity(binders.len());
+                for b in binders {
+                    let dom = match &b.ann {
+                        Some(k) => self.conv_type(k, &vars2)?,
+                        None => Ty::Nat,
+                    };
+                    if !vars2.contains(&b.name.text) {
+                        vars2.push(b.name.text.clone());
+                    }
+                    self.index_carriers.borrow_mut().push((b.name.text.clone(), dom.clone()));
+                    resolved.push((b.name.text.clone(), dom));
+                }
+                let inner = self.conv_prop(body, &vars2);
+                for _ in &resolved {
+                    self.index_carriers.borrow_mut().pop();
+                }
+                let mut acc = inner?;
+                for (name, dom) in resolved.into_iter().rev() {
+                    acc = PTerm::Forall(name, Box::new(dom), Box::new(acc));
+                }
+                let _ = span;
+                return Ok(acc);
+            }
+            _ => {}
+        }
         let mut args: Vec<&ast::Type> = Vec::new();
         let mut cur = ty;
         loop {
@@ -13220,19 +13427,18 @@ impl Checker {
         let head = cur;
         let span = ty.span();
         match head {
-            ast::Type::Var(op, _) if args.len() == 2 => {
-                if op.text == "&&" || op.text == "||" {
-                    // `p && q` / `p || q` (refinement types design,
-                    // "compound predicates"): the lattice meet and join
-                    // over admissible predicates.
-                    let a = self.conv_prop(args[0], vars)?;
-                    let b = self.conv_prop(args[1], vars)?;
-                    return Ok(if op.text == "&&" {
-                        PTerm::And(Box::new(a), Box::new(b))
-                    } else {
-                        PTerm::Or(Box::new(a), Box::new(b))
-                    });
-                }
+            ast::Type::Var(op, _) if args.len() == 2 && (op.text == "&&" || op.text == "||" || op.text == "==>" || op.text == "<->") => {
+                let a = self.conv_prop(args[0], vars)?;
+                let b = self.conv_prop(args[1], vars)?;
+                return Ok(match op.text.as_str() {
+                    "&&" => PTerm::And(Box::new(a), Box::new(b)),
+                    "||" => PTerm::Or(Box::new(a), Box::new(b)),
+                    "==>" => PTerm::Implies(Box::new(a), Box::new(b)),
+                    "<->" => PTerm::Iff(Box::new(a), Box::new(b)),
+                    _ => unreachable!(),
+                });
+            }
+            ast::Type::Var(op, _) if args.len() == 2 && matches!(op.text.as_str(), "<" | "<=" | ">" | ">=" | "==" | "=" | "/=" | "!=") => {
                 let cmp = match op.text.as_str() {
                     "<" => IdxCmp::Lt,
                     "<=" => IdxCmp::Le,
@@ -13240,21 +13446,28 @@ impl Checker {
                     ">=" => IdxCmp::Ge,
                     "==" | "=" => IdxCmp::Eq,
                     "/=" | "!=" => IdxCmp::Ne,
-                    _ => {
-                        return Err(Error::at(
-                            span,
-                            format!(
-                                "`{}` is not a proposition former (use a comparison, `Eq x y`, `Bisim x y`, `Not p`, or `&&`/`||`)",
-                                op.text
-                            ),
-                        ))
-                    }
+                    _ => unreachable!(),
                 };
                 let (left, right) = self.proposition_indices(args[0], args[1], vars, !matches!(cmp, IdxCmp::Eq | IdxCmp::Ne))?;
                 Ok(PTerm::Cmp(cmp, Box::new(left), Box::new(right)))
             }
             ast::Type::Con(p, _) if args.is_empty() && (p.parts() == ["True"] || p.parts() == ["False"]) => {
                 Ok(PTerm::Lit(p.parts() == ["True"]))
+            }
+            ast::Type::Con(p, _) if self.lookup_prop_predicate_fn(&p.parts().join(".")).is_some() => {
+                let name = p.parts().join(".");
+                let (canon, param_tys) = self.lookup_prop_predicate_fn(&name).unwrap();
+                if param_tys.len() != args.len() {
+                    return Err(Error::at(
+                        span,
+                        format!("proposition `{name}` expects {} argument(s), got {}", param_tys.len(), args.len()),
+                    ));
+                }
+                let mut idx_args = Vec::with_capacity(args.len());
+                for (a, pty) in args.iter().zip(param_tys.iter()) {
+                    idx_args.push(self.conv_idx_expected(a, vars, Some(pty))?);
+                }
+                Ok(PTerm::App(canon, idx_args))
             }
             ast::Type::Con(p, _) if p.parts() == ["Eq"] && args.len() == 2 => {
                 let (left, right) = self.proposition_indices(args[0], args[1], vars, false)?;
@@ -13371,9 +13584,36 @@ impl Checker {
                 self.note_kind(&n.text, ParamKind::Prop);
                 Ok(PTerm::Var(n.text.clone()))
             }
+            ast::Type::Var(n, _) if !args.is_empty() => {
+                // Open user-defined `spec` predicate (`is-even n`, `dvd a b`) or
+                // a bound predicate parameter (`P x`).
+                if vars.contains(&n.text) {
+                    let mut idx_args = Vec::with_capacity(args.len());
+                    for a in &args {
+                        idx_args.push(self.conv_idx_expected(a, vars, None)?);
+                    }
+                    return Ok(PTerm::App(n.text.clone(), idx_args));
+                }
+                if let Some((canon, param_tys)) = self.lookup_prop_predicate_fn(&n.text) {
+                    if param_tys.len() == args.len() {
+                        let mut idx_args = Vec::with_capacity(args.len());
+                        for (a, pty) in args.iter().zip(param_tys.iter()) {
+                            idx_args.push(self.conv_idx_expected(a, vars, Some(pty))?);
+                        }
+                        return Ok(PTerm::App(canon, idx_args));
+                    }
+                }
+                Err(Error::at(
+                    span,
+                    format!(
+                        "`{}` is not a proposition former (use a comparison, `Eq x y`, `Not p`, `&&`/`||`/`==>`/`<->`, `forall`/`exists`, or a `spec` predicate returning `Prop`)",
+                        n.text
+                    ),
+                ))
+            }
             other => Err(Error::at(
                 other.span(),
-                "expected a proposition: a comparison (`i < n`), `Eq x y`, `Not p`, a decidable predicate (`NotNull`, `NonZero`, `Ascii`, `Ordered`), or a proposition variable",
+                "expected a proposition: a comparison (`i < n`), `Eq x y`, `Not p`, `&&`/`||`/`==>`/`<->`, `forall`/`exists`, a `spec` predicate, or a proposition variable",
             )),
         }
     }
@@ -13443,10 +13683,18 @@ impl Checker {
                 }
             }
             PTerm::Not(q) => self.check_pred_admissible(q, binder, base, span),
-            PTerm::And(a, b) | PTerm::Or(a, b) => {
+            PTerm::And(a, b) | PTerm::Or(a, b) | PTerm::Implies(a, b) | PTerm::Iff(a, b) => {
                 self.check_pred_admissible(a, binder, base, span)?;
                 self.check_pred_admissible(b, binder, base, span)
             }
+            PTerm::Forall(..) | PTerm::Exists(..) => Err(Error::at(
+                span,
+                "a quantified proposition (`forall`/`exists`) is not a decidable refinement predicate (use a `proof` declaration instead)",
+            )),
+            PTerm::App(name, _) => Err(Error::at(
+                span,
+                format!("user predicate `{name}` is not a decidable refinement predicate (use a `proof` declaration instead)"),
+            )),
             PTerm::Var(_) | PTerm::MVar(_) => Err(Error::at(
                 span,
                 "a proposition variable is not a decidable predicate: its truth is assumed, never decided (state the predicate over the refined binder)",
@@ -14075,7 +14323,10 @@ impl Checker {
             Some("<" | "<=" | ">" | ">=" | "==" | "=" | "/=" | "!=") => {
                 return Ok(Ty::Prp(Box::new(self.conv_prop(ty, vars)?)));
             }
-            Some("Eq" | "Bisim" | "Not" | "&&" | "||") => {
+            Some("Eq" | "Bisim" | "Not" | "&&" | "||" | "==>" | "<->") => {
+                return Ok(Ty::Prp(Box::new(self.conv_prop(ty, vars)?)));
+            }
+            Some(name) if self.lookup_prop_predicate_fn(name).is_some() => {
                 return Ok(Ty::Prp(Box::new(self.conv_prop(ty, vars)?)));
             }
             Some("+" | "-" | "*")
@@ -14886,6 +15137,7 @@ impl Checker {
                     Ok(Ty::Tuple(vec![dom, cod]))
                 }
             }
+            ast::Type::Exists(..) => Ok(Ty::Prp(Box::new(self.conv_prop(ty, vars)?))),
             ast::Type::Num(s, span) => {
                 if expect.is_none() || matches!(expect, Some(ParamKind::Data(_))) {
                     Ok(Ty::Idx(Box::new(ITerm::Num(s.clone().into()))))
@@ -15310,6 +15562,7 @@ impl Checker {
                 }
                 Ok(Ty::Adt(format!("\"{s}\"").into(), Vec::new()))
             }
+            ast::Type::Exists(..) => Ok(Ty::Prp(Box::new(self.conv_prop(ty, vars)?))),
             ast::Type::Num(s, span) => {
                 if let Some(other) = ek_ref {
                     let is_num = matches!(
@@ -15626,6 +15879,17 @@ impl Checker {
         let mut scope = vars.to_vec();
         scope.extend(names.iter().cloned());
         let converted = self.with_declared_parameter_kinds(&all_binders, |checker| checker.conv_type(rest, &scope))?;
+        if let Ty::Prp(inner_prop) = converted {
+            let mut acc = *inner_prop;
+            for b in all_binders.iter().rev() {
+                let dom = match &b.ann {
+                    Some(ann) => self.conv_type(ann, vars)?,
+                    None => Ty::Nat,
+                };
+                acc = PTerm::Forall(b.name.text.clone(), Box::new(dom), Box::new(acc));
+            }
+            return Ok(Ty::Prp(Box::new(acc)));
+        }
         let (mut rows, mut regions) = (Vec::new(), Vec::new());
         collect_row_names(&converted, &mut rows, &mut regions);
         let row_params: Vec<String> = names.iter().filter(|n| rows.contains(n) || explicit_rows.contains(n)).cloned().collect();

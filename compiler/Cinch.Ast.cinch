@@ -180,6 +180,7 @@ module Cinch.Ast where
     TList :: Span -> TypeExpr -> TypeExpr
     TStrLit :: Span -> String -> TypeExpr
     TSigma :: Span -> String -> TypeExpr -> TypeExpr -> TypeExpr
+    TExists :: Span -> String -> TypeExpr -> TypeExpr -> TypeExpr
     TForall :: Span -> TypeExpr -> TypeExpr -> TypeExpr
     TQuantifier :: Span -> String -> Bool -> TypeExpr -> TypeExpr -> TypeExpr
     TQuantifiersEnd :: Span -> TypeExpr
@@ -236,6 +237,7 @@ module Cinch.Ast where
     TList s x -> s
     TStrLit s text -> s
     TSigma s name dom body -> s
+    TExists s name dom body -> s
     TForall s vs body -> s
     TQuantifier s name is-implicit kind rest -> s
     TQuantifiersEnd s -> s
@@ -706,6 +708,7 @@ module Cinch.Ast where
     DDataInstance :: Span -> String -> TypeExpr -> List (String, TypeExpr) -> Decl
     DOpaque :: Span -> String -> List TypeParam -> TypeExpr -> Decl
     DRefine :: Span -> String -> List TypeParam -> TypeParam -> TypeExpr -> Decl
+    DProp :: Span -> String -> List TypeParam -> TypeExpr -> Decl
     DClass :: Span -> String -> List TypeParam -> Decl -> Decl
     DInstance :: Span -> Bool -> String -> List TypeParam -> TypeExpr -> Decl -> Decl
     DFixity :: Span -> String -> Nat -> List String -> Decl
@@ -920,6 +923,7 @@ module Cinch.Ast where
     DDataInstance s fam args ctors -> s
     DOpaque s n params kind -> s
     DRefine s n params binder predicate -> s
+    DProp s n params body -> s
     DClass s n params members -> s
     DInstance s is-implicit name params class-app members -> s
     DFixity s assoc prec ops -> s
@@ -991,6 +995,7 @@ module Cinch.Ast where
     DDataInstance s fam args ctors -> None
     DOpaque s n params kind -> Some n
     DRefine s n params binder predicate -> Some n
+    DProp s n params body -> Some n
     DClass s n params members -> Some n
     DInstance s is-implicit name params class-app members -> Some name
     DFixity s assoc prec ops -> None
@@ -1129,6 +1134,7 @@ module Cinch.Ast where
         DRecord sp name params fields -> if is-test-decl-name names name then more else d : more
         DCodata sp name params obs -> if is-test-decl-name names name then more else d : more
         DRefine sp name params b p -> if is-test-decl-name names name then more else d : more
+        DProp sp name params p -> if is-test-decl-name names name then more else d : more
         DInlineHint sp name hint -> if is-test-decl-name names name then more else d : more
         DUnrollHint sp name hint -> if is-test-decl-name names name then more else d : more
         DExport sp text items -> (case strip-export-names names items of
@@ -1190,6 +1196,7 @@ module Cinch.Ast where
     TList s xs -> type-unmodeleds (type-args-of xs)
     TStrLit s text -> 0
     TSigma s name dom body -> type-unmodeled-count dom + type-unmodeled-count body
+    TExists s name dom body -> type-unmodeled-count dom + type-unmodeled-count body
     TForall s vs body -> type-unmodeled-count vs + type-unmodeled-count body
     TQuantifier s name is-implicit kind rest -> type-unmodeled-count kind + type-unmodeled-count rest
     TQuantifiersEnd s -> 0
@@ -1374,6 +1381,7 @@ module Cinch.Ast where
     DDataInstance s fam args ctors -> type-unmodeled-count args + ctors-unmodeled ctors
     DOpaque s n params kind -> params-unmodeled params + type-unmodeled-count kind
     DRefine s n params binder predicate -> params-unmodeled (binder : params) + type-unmodeled-count predicate
+    DProp s n params body -> params-unmodeled params + type-unmodeled-count body
     DClass s n params members -> params-unmodeled params + decls-unmodeled (decls-of members)
     DInstance s is-implicit name params class-app members -> params-unmodeled params + type-unmodeled-count class-app + decls-unmodeled (decls-of members)
     DFixity s assoc prec ops -> 0
@@ -1508,6 +1516,7 @@ module Cinch.Ast where
     TList part0 part1 -> JArr (JStr "TList") (JArr (source-identity-type part1) (JArrEnd))
     TStrLit part0 part1 -> JArr (JStr "TStrLit") (JArr (JStr part1) (JArrEnd))
     TSigma sp name dom body -> JArr (JStr "TSigma") (JArr (JStr name) (JArr (source-identity-type dom) (JArr (source-identity-type body) JArrEnd)))
+    TExists sp name dom body -> JArr (JStr "TExists") (JArr (JStr name) (JArr (source-identity-type dom) (JArr (source-identity-type body) JArrEnd)))
     TForall part0 part1 part2 -> JArr (JStr "TForall") (JArr (source-identity-type part1) (JArr (source-identity-type part2) (JArrEnd)))
     TQuantifier part0 part1 part2 part3 part4 -> JArr (JStr "TQuantifier") (JArr (JStr part1) (JArr (JBool part2) (JArr (source-identity-type part3) (JArr (source-identity-type part4) (JArrEnd)))))
     TQuantifiersEnd part0 -> JArr (JStr "TQuantifiersEnd") (JArrEnd)
@@ -1906,6 +1915,7 @@ module Cinch.Ast where
       (case (default-type sp globals domain, default-type sp globals body) of
         (Some first, Some second) -> if tag == "TBound" then Some (TBound sp name first second)
           else if tag == "TSigma" && default-local name then Some (TSigma sp name first second)
+          else if tag == "TExists" && default-local name then Some (TExists sp name first second)
           else if tag == "TInfix" then (case globals name of Some identity -> Some (TInfix sp identity first second); None -> None)
           else None
         other -> None)

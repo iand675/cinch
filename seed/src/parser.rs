@@ -440,11 +440,12 @@ struct Parser<'a> {
     toks: &'a [Token],
     pos: usize,
     own_fixities: FixityTable,
+    stop_at_by: bool,
 }
 
 impl<'a> Parser<'a> {
     fn new(toks: &'a [Token]) -> Self {
-        Parser { toks, pos: 0, own_fixities: FixityTable::new() }
+        Parser { toks, pos: 0, own_fixities: FixityTable::new(), stop_at_by: false }
     }
 
     fn peek(&self) -> &Token {
@@ -564,6 +565,7 @@ impl<'a> Parser<'a> {
         let decls = crate::ast::splice_sig_members(decls);
         let name = Name::new(path.parts().join("."), start);
         let decls = crate::derive::expand_deriving(&name.text, decls)?;
+        let decls = Self::expand_axiom_decls(decls);
         let mut imports = Vec::new();
         for d in &decls {
             if let Decl::Import(i) = d {
@@ -721,6 +723,35 @@ impl<'a> Parser<'a> {
             Tok::VarId(s) if s == "unsafe" && matches!(self.peek_tok_at(1), Some(Tok::Prim)) => {
                 self.bump();
                 self.parse_prim(true)
+            }
+            Tok::VarId(s)
+                if s == "prop"
+                    && matches!(self.peek_tok_at(1), Some(Tok::ConId(_) | Tok::VarId(_))) =>
+            {
+                Ok(Decl::Prop(self.parse_prop_decl()?))
+            }
+            Tok::VarId(s)
+                if s == "axiom"
+                    && matches!(self.peek_tok_at(1), Some(Tok::VarId(_)))
+                    && matches!(self.peek_tok_at(2), Some(Tok::ColonColon)) =>
+            {
+                let ax_span = self.bump().span;
+                let name = match self.peek_tok().clone() {
+                    Tok::VarId(v) => {
+                        let sp = self.bump().span;
+                        Name::new(v, sp)
+                    }
+                    _ => unreachable!(),
+                };
+                self.expect(&Tok::ColonColon, "`::` in `axiom` declaration")?;
+                let ty = self.parse_type()?;
+                Ok(Decl::ValueSig {
+                    name,
+                    modifier: Some(Name::new("axiom", ax_span)),
+                    owned_attrs: Vec::new(),
+                    ty,
+                    span: ax_span,
+                })
             }
             Tok::Target => {
                 self.bump();
@@ -2818,14 +2849,103 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
+    fn expand_axiom_decls(decls: Vec<Decl>) -> Vec<Decl> {
+        fn count_value_arrows(ty: &Type) -> usize {
+            match ty {
+                Type::Forall(_, body, _) | Type::Using(_, body, _) => count_value_arrows(body),
+                Type::Fun { res, .. } | Type::DepFun(_, _, _, _, res, _) => 1 + count_value_arrows(res),
+                _ => 0,
+            }
+        }
+        let mut out = Vec::with_capacity(decls.len());
+        for d in decls {
+            match d {
+                Decl::ValueSig {
+                    name,
+                    modifier: Some(m),
+                    owned_attrs,
+                    ty,
+                    span,
+                } if m.text == "axiom" => {
+                    let arity = count_value_arrows(&ty);
+                    let pats: Vec<Pat> = (0..arity)
+                        .map(|i| Pat::Var(Name::new(format!("_ax{i}"), span), span))
+                        .collect();
+                    let todo_term = Term::App(
+                        Box::new(Term::Var(VarPath {
+                            quals: vec![Name::new("Proof", span)],
+                            name: Name::new("todo", span),
+                        })),
+                        vec![Term::Str(format!("axiom {}", name.text), span)],
+                        span,
+                    );
+                    out.push(Decl::ValueSig {
+                        name: name.clone(),
+                        modifier: Some(Name::new("proof", m.span)),
+                        owned_attrs,
+                        ty,
+                        span,
+                    });
+                    out.push(Decl::Equation {
+                        modifier: Some(Name::new("proof", m.span)),
+                        eq: Equation {
+                            name,
+                            pats,
+                            guard: None,
+                            body: todo_term,
+                            locals: Vec::new(),
+                            attrs: Vec::new(),
+                            span,
+                        },
+                    });
+                }
+                other => out.push(other),
+            }
+        }
+        out
+    }
+
+    fn parse_prop_decl(&mut self) -> Result<PropDecl> {
+        let span = self.bump().span;
+        let name = match self.peek_tok().clone() {
+            Tok::ConId(s) | Tok::VarId(s) => {
+                let sp = self.bump().span;
+                Name::new(s, sp)
+            }
+            t => {
+                return Err(self.err(format!(
+                    "expected a proposition name after `prop`, found {}",
+                    describe(&t)
+                )));
+            }
+        };
+        let params = self.parse_params()?;
+        self.expect(&Tok::Equals, "`=` in `prop` declaration")?;
+        let body = self.parse_type()?;
+        Ok(PropDecl { name, params, body, span })
+    }
     fn parse_data(&mut self) -> Result<DataDecl> {
         let span = self.expect(&Tok::Data, "`data`")?.span;
         let name = self.parse_ctor_name("a data type name")?;
         let params = self.parse_params()?;
+        let mut is_prop = false;
         if self.at(&Tok::ColonColon) {
-            return Err(self.err(
-                "kind signatures on `data` declarations are not supported in the bootstrap slice",
-            ));
+            self.bump();
+            let rk = self.parse_type()?;
+            match &rk {
+                Type::Con(p, _) if p.parts().as_slice() == ["Prop"] => {
+                    is_prop = true;
+                }
+                Type::Con(p, _) if p.parts().as_slice() == ["Type"] => {
+                    is_prop = false;
+                }
+                _ => {
+                    return Err(Error::at(
+                        rk.span(),
+                        "a `data` declaration result kind must be `Type` or `Prop`",
+                    ));
+                }
+            }
         }
         let mut deriving = Vec::new();
         while self.at_deriving_clause() {
@@ -2852,7 +2972,7 @@ impl<'a> Parser<'a> {
             }
         }
         self.parse_trailing_deriving(&mut deriving)?;
-        Ok(DataDecl { name, params, ctors, deriving, span })
+        Ok(DataDecl { name, params, is_prop, ctors, deriving, span })
     }
 
     /// `record R params where { [erased] field :: T, ... }`.
@@ -3458,6 +3578,11 @@ impl<'a> Parser<'a> {
             Tok::VarId(s) if s == "forget" => self.parse_forget(),
             Tok::VarId(s) if s == "narrow" => self.parse_narrow(),
             Tok::VarId(s) if s == "by" && self.starts_by_tactic() => self.parse_by_tactic(),
+            Tok::VarId(s) if s == "calc" && self.starts_calc() => {
+                self.parse_calc()
+            }
+            Tok::VarId(s) if s == "assert" && self.starts_assert_by() => self.parse_assert_by(),
+            Tok::VarId(s) if s == "have" && self.starts_have_by() => self.parse_have_by(),
             Tok::Do => self.parse_do(),
             Tok::Handle => self.parse_handle(),
             Tok::With => self.parse_with(),
@@ -3510,6 +3635,247 @@ impl<'a> Parser<'a> {
         Ok(Term::Forget { atoms, value: Box::new(value), span })
     }
 
+    fn starts_assert_by(&self) -> bool {
+        // Look ahead past `assert` for `by` before `;` / `}` / EOF (balanced parens).
+        let mut i = 1usize;
+        let mut depth = 0usize;
+        while let Some(tok) = self.peek_tok_at(i) {
+            match tok {
+                Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
+                Tok::RParen | Tok::RBracket | Tok::RBrace => {
+                    if depth == 0 {
+                        return false;
+                    }
+                    depth -= 1;
+                }
+                Tok::Semicolon | Tok::Eof if depth == 0 => return false,
+                Tok::VarId(s) if depth == 0 && s == "by" => return true,
+                _ => {}
+            }
+            i += 1;
+            if i > 128 {
+                return false;
+            }
+        }
+        false
+    }
+
+    fn starts_have_by(&self) -> bool {
+        matches!(self.peek_tok_at(1), Some(Tok::VarId(_)))
+            && matches!(self.peek_tok_at(2), Some(Tok::ColonColon))
+    }
+
+    /// `assert <Prop> by <tactic> in <rest>` (Verus-style inline erased assertion).
+    fn parse_assert_by(&mut self) -> Result<Term> {
+        let span = self.bump().span;
+        let prev = self.stop_at_by;
+        self.stop_at_by = true;
+        let prop = self.parse_type();
+        self.stop_at_by = prev;
+        let prop = prop?;
+        if !matches!(self.peek_tok(), Tok::VarId(s) if s == "by") {
+            return Err(self.err("expected `by <tactic>` after `assert <Prop>`"));
+        }
+        let proof = self.parse_by_tactic()?;
+        let after_proof_line = self.toks.get(self.pos.saturating_sub(1)).map(|t| t.span.line()).unwrap_or(span.line());
+        if self.at(&Tok::Semicolon) || self.at(&Tok::Then) || self.at(&Tok::In) {
+            self.bump();
+        } else if self.peek().span.line() > after_proof_line
+            && !matches!(self.peek_tok(), Tok::Eof | Tok::RBrace | Tok::RParen | Tok::RBracket)
+        {
+            // Layout-separated body on the next line (no semicolon required).
+        } else {
+            return Err(self.err("expected a newline, `;`, `then`, or `in` after `assert <Prop> by <tactic>`"));
+        }
+        let body = self.parse_term()?;
+        let name = Name::new("_assert", span);
+        Ok(Term::Let(
+            vec![
+                LocalDecl::Sig { name: name.clone(), ty: prop, span },
+                LocalDecl::Eq { name, pats: Vec::new(), body: proof, span },
+            ],
+            Box::new(body),
+            span,
+        ))
+    }
+
+    /// `have <name> :: <Prop> by <tactic> in <rest>` (Lean-style local lemma).
+    fn parse_have_by(&mut self) -> Result<Term> {
+        let span = self.bump().span;
+        let name = match self.peek_tok().clone() {
+            Tok::VarId(s) => {
+                let sp = self.bump().span;
+                Name::new(s, sp)
+            }
+            t => {
+                return Err(self.err(format!(
+                    "expected a hypothesis name after `have`, found {}",
+                    describe(&t)
+                )));
+            }
+        };
+        self.expect(&Tok::ColonColon, "`::` in `have <name> :: <Prop>`")?;
+        let prev = self.stop_at_by;
+        self.stop_at_by = true;
+        let prop = self.parse_type();
+        self.stop_at_by = prev;
+        let prop = prop?;
+        if !matches!(self.peek_tok(), Tok::VarId(s) if s == "by") {
+            return Err(self.err("expected `by <tactic>` after `have <name> :: <Prop>`"));
+        }
+        let proof = self.parse_by_tactic()?;
+        let after_proof_line = self.toks.get(self.pos.saturating_sub(1)).map(|t| t.span.line()).unwrap_or(span.line());
+        if self.at(&Tok::Semicolon) || self.at(&Tok::Then) || self.at(&Tok::In) {
+            self.bump();
+        } else if self.peek().span.line() > after_proof_line
+            && !matches!(self.peek_tok(), Tok::Eof | Tok::RBrace | Tok::RParen | Tok::RBracket)
+        {
+            // Layout-separated body on the next line (no semicolon required).
+        } else {
+            return Err(self.err("expected a newline, `;`, `then`, or `in` after `have <name> :: <Prop> by <tactic>`"));
+        }
+        let body = self.parse_term()?;
+        Ok(Term::Let(
+            vec![
+                LocalDecl::Sig { name: name.clone(), ty: prop, span },
+                LocalDecl::Eq { name, pats: Vec::new(), body: proof, span },
+            ],
+            Box::new(body),
+            span,
+        ))
+    }
+
+    fn starts_calc(&self) -> bool {
+        let cur = self.peek();
+        let Some(next) = self.toks.get(self.pos + 1) else {
+            return false;
+        };
+        (matches!(next.tok, Tok::LBrace) && !next.virtual_)
+            || (!next.virtual_ && next.span.line() > cur.span.line() && !matches!(next.tok, Tok::Eof | Tok::RBrace))
+    }
+
+    /// `calc` (braced or indentation-laid-out calculational proof chain, no semicolons required).
+    fn parse_calc(&mut self) -> Result<Term> {
+        let span = self.bump().span;
+        let in_braces = matches!(self.peek_tok(), Tok::LBrace) && !self.peek().virtual_;
+        let layout_col = if in_braces {
+            self.bump();
+            None
+        } else {
+            Some(self.peek().span.col())
+        };
+        let mut decls: Vec<LocalDecl> = Vec::new();
+        let mut prev_rhs: Option<Type> = None;
+        let mut step_idx = 0usize;
+        while !self.at(&Tok::RBrace) && !self.at(&Tok::Eof) {
+            if in_braces {
+                while self.at(&Tok::Semicolon) {
+                    self.bump();
+                }
+                if self.at(&Tok::RBrace) {
+                    break;
+                }
+            } else if let Some(col) = layout_col {
+                if self.peek().virtual_ || self.peek().span.col() != col {
+                    break;
+                }
+            }
+            let step_span = self.peek().span;
+            // Parse step proposition `<lhs> <rel> <rhs>` up to `by`.
+            let lhs = if matches!(self.peek_tok(), Tok::VarId(s) if s == "_") {
+                self.bump();
+                prev_rhs.clone().ok_or_else(|| {
+                    Error::at(step_span, "the first step of `calc` cannot start with `_`")
+                })?
+            } else {
+                self.parse_calc_side()?
+            };
+            let rel_span = self.peek().span;
+            let rel = match self.peek_tok().clone() {
+                Tok::Op(op)
+                    if matches!(
+                        op.as_str(),
+                        "==" | "=" | "<=" | "<" | ">=" | ">" | "==>" | "<->"
+                    ) =>
+                {
+                    self.bump();
+                    Name::new(op, rel_span)
+                }
+                t => {
+                    return Err(self.err(format!(
+                        "expected a relation (`==`, `<=`, `<`, `>=`, `>`, `==>`, `<->`) in `calc`, found {}",
+                        describe(&t)
+                    )));
+                }
+            };
+            let rhs = self.parse_calc_side()?;
+            if !matches!(self.peek_tok(), Tok::VarId(s) if s == "by") {
+                return Err(self.err("expected `by <tactic>` at the end of a `calc` step"));
+            }
+            let proof = self.parse_by_tactic()?;
+            let step_prop = Type::Infix(vec![lhs, rhs.clone()], vec![rel], step_span);
+            let name = Name::new(format!("_calc_{step_idx}"), step_span);
+            decls.push(LocalDecl::Sig { name: name.clone(), ty: step_prop, span: step_span });
+            decls.push(LocalDecl::Eq { name, pats: Vec::new(), body: proof, span: step_span });
+            prev_rhs = Some(rhs);
+            step_idx += 1;
+            if in_braces && self.at(&Tok::Semicolon) {
+                self.bump();
+            }
+        }
+        if in_braces {
+            self.expect(&Tok::RBrace, "`}` closing `calc` block")?;
+        }
+        if decls.is_empty() {
+            return Err(Error::at(span, "`calc` block requires at least one step"));
+        }
+        let close = Term::App(
+            Box::new(Term::Var(VarPath {
+                quals: vec![Name::new("Proof", span)],
+                name: Name::new("search", span),
+            })),
+            vec![Term::Str("omega linarith grind simp ring positivity".to_string(), span)],
+            span,
+        );
+        Ok(Term::Let(decls, Box::new(close), span))
+    }
+
+    /// Parse one side (LHS or RHS) of a `calc` step: stops before a relation
+    /// operator (`==`, `<=`, `<`, `>=`, `>`, `==>`, `<->`) or `by` or `;` / `}`.
+    fn parse_calc_side(&mut self) -> Result<Type> {
+        let prev = self.stop_at_by;
+        self.stop_at_by = true;
+        let res = (|| -> Result<Type> {
+            let mut terms = vec![self.parse_type_app()?];
+            let mut ops: Vec<Name> = Vec::new();
+            loop {
+                let span = self.peek().span;
+                match self.peek_tok() {
+                    Tok::Op(s)
+                        if !matches!(
+                            s.as_str(),
+                            "==" | "=" | "<=" | "<" | ">=" | ">" | "==>" | "<->"
+                        ) =>
+                    {
+                        let s = s.clone();
+                        self.bump();
+                        ops.push(Name::new(s, span));
+                        terms.push(self.parse_type_app()?);
+                    }
+                    _ => break,
+                }
+            }
+            if ops.is_empty() {
+                Ok(terms.pop().expect("one calc side"))
+            } else {
+                let span = terms[0].span();
+                Ok(Type::Infix(terms, ops, span))
+            }
+        })();
+        self.stop_at_by = prev;
+        res
+    }
+
     fn starts_by_tactic(&self) -> bool {
         let Some(next) = self.toks.get(self.pos + 1) else {
             return false;
@@ -3530,10 +3896,71 @@ impl<'a> Parser<'a> {
                 | "decide"
                 | "omega"
                 | "simp"
+                | "simplify"
+                | "simp_all"
                 | "grind"
                 | "bv_decide"
                 | "split"
+                | "ring"
+                | "ring_nf"
+                | "positivity"
+                | "linarith"
+                | "nlinarith"
+                | "norm_num"
+                | "intro"
+                | "intros"
+                | "constructor"
+                | "left"
+                | "right"
+                | "contradiction"
+                | "exfalso"
+                | "by_contra"
+                | "congr"
         )
+    }
+
+    fn is_param_builtin_tactic_name(name: &str) -> bool {
+        matches!(
+            name,
+            "intro" | "intros" | "use" | "witness" | "unfold" | "cases" | "exact" | "apply"
+        )
+    }
+
+    fn tactic_tokens_to_str(groups: &[Vec<Token>]) -> String {
+        let mut parts = Vec::new();
+        for g in groups {
+            let mut s = String::new();
+            for tok in g {
+                let piece: String = match &tok.tok {
+                    Tok::VarId(v) | Tok::ConId(v) | Tok::Op(v) | Tok::Int(v) => v.clone(),
+                    Tok::LParen => "(".to_string(),
+                    Tok::RParen => ")".to_string(),
+                    Tok::LBracket => "[".to_string(),
+                    Tok::RBracket => "]".to_string(),
+                    Tok::Comma => ",".to_string(),
+                    Tok::Dot => ".".to_string(),
+                    Tok::ColonColon => "::".to_string(),
+                    Tok::Arrow => "->".to_string(),
+                    Tok::LArrow => "<-".to_string(),
+                    Tok::Equals => "=".to_string(),
+                    Tok::Pipe => "|".to_string(),
+                    _ => continue,
+                };
+                if !s.is_empty()
+                    && !matches!(piece.as_str(), ")" | "]" | "," | ".")
+                    && !s.ends_with('(')
+                    && !s.ends_with('[')
+                    && !s.ends_with('.')
+                {
+                    s.push(' ');
+                }
+                s.push_str(&piece);
+            }
+            if !s.is_empty() {
+                parts.push(s);
+            }
+        }
+        parts.join(" ")
     }
 
     fn parse_tactic_lemma_list(tokens: &[Token], tactic: &str, span: Span) -> Result<Vec<String>> {
@@ -3738,6 +4165,14 @@ impl<'a> Parser<'a> {
         if in_braces {
             self.bump();
         }
+        let layout_col = if !in_braces
+            && !self.peek().virtual_
+            && self.peek().span.line() > by_span.line()
+        {
+            Some(self.peek().span.col())
+        } else {
+            None
+        };
 
         let mut steps: Vec<TacticStep> = Vec::new();
         loop {
@@ -3782,12 +4217,14 @@ impl<'a> Parser<'a> {
 
             let args_start = self.pos;
             let mut arg_groups: Vec<Vec<Token>> = Vec::new();
-            while self.starts_tactic_arg_atom() {
+            while self.peek().span.line() == step_span.line() && self.starts_tactic_arg_atom() {
                 arg_groups.push(self.parse_tactic_arg_tokens()?);
             }
             let is_rewrite = path.quals.is_empty() && path.name.text == "rewrite";
-            let is_simp_or_rw = path.quals.is_empty()
-                && matches!(path.name.text.as_str(), "simp" | "rw");
+            let is_simp_name = path.quals.is_empty()
+                && matches!(path.name.text.as_str(), "simp" | "simplify");
+            let is_simp_or_rw = is_simp_name
+                || (path.quals.is_empty() && path.name.text == "rw");
             let named_items = if is_simp_or_rw && arg_groups.len() == 1
                 && matches!(arg_groups[0].first().map(|t| &t.tok), Some(Tok::LBracket))
             {
@@ -3799,7 +4236,7 @@ impl<'a> Parser<'a> {
                 || self.at(&Tok::Then);
             if is_rewrite || (is_simp_or_rw && (has_pipe || matches!(&named_items, Some(Err(_))))) {
                 self.pos = args_start;
-                let mode = if path.name.text == "simp" { "simp" } else { "rewrite" };
+                let mode = if is_simp_name { "simp" } else { "rewrite" };
                 let lemmas = self.parse_by_lemma_list()?;
                 let has_pipe = matches!(self.peek_tok(), Tok::Op(op) if op == "|>") || self.at(&Tok::Then);
                 let mut args = Vec::with_capacity(lemmas.len() + if has_pipe { 2 } else { 1 });
@@ -3821,30 +4258,76 @@ impl<'a> Parser<'a> {
                     args,
                     step_span,
                 )));
-            } else if path.quals.is_empty() && path.name.text == "todo" {
+            } else if path.quals.is_empty()
+                && matches!(path.name.text.as_str(), "todo" | "fuzz" | "bounded")
+            {
+                let kind = path.name.text.as_str();
+                let prefix = match kind {
+                    "fuzz" => "__fuzz__:",
+                    "bounded" => "__bounded__:",
+                    _ => "",
+                };
                 if arg_groups.is_empty() {
-                    steps.push(TacticStep::Todo(String::new(), step_span));
+                    steps.push(TacticStep::Todo(prefix.to_string(), step_span));
                 } else if arg_groups.len() == 1
                     && arg_groups[0].len() == 1
                     && matches!(arg_groups[0][0].tok, Tok::StrLit(_))
                 {
                     let Tok::StrLit(reason) = arg_groups[0][0].tok.clone() else { unreachable!() };
-                    steps.push(TacticStep::Todo(reason, step_span));
+                    steps.push(TacticStep::Todo(format!("{prefix}{reason}"), step_span));
                 } else {
-                    return Err(Error::at(step_span, "`by todo` takes an optional string reason"));
+                    return Err(Error::at(
+                        step_span,
+                        format!("`by {kind}` takes an optional string reason"),
+                    ));
                 }
             } else if is_simp_or_rw {
-                let name = if path.name.text == "simp" && arg_groups.is_empty() {
+                let canonical = if is_simp_name { "simp" } else { "rw" };
+                // Support `by simplify only [...]`, `by simplify all`, `by simplify at *`, `by simplify at h`.
+                let name = if is_simp_name
+                    && arg_groups.len() == 1
+                    && arg_groups[0].len() == 1
+                    && matches!(&arg_groups[0][0].tok, Tok::VarId(s) if s == "all")
+                {
+                    "simp_all".to_string()
+                } else if is_simp_name
+                    && arg_groups.len() == 1
+                    && arg_groups[0].len() == 1
+                    && matches!(&arg_groups[0][0].tok, Tok::VarId(s) if s == "at")
+                    && matches!(self.peek_tok(), Tok::Op(op) if op == "*")
+                {
+                    self.bump();
+                    "simp_all".to_string()
+                } else if is_simp_name
+                    && arg_groups.len() == 2
+                    && arg_groups[0].len() == 1
+                    && matches!(&arg_groups[0][0].tok, Tok::VarId(s) if s == "only")
+                    && matches!(arg_groups[1].first().map(|t| &t.tok), Some(Tok::LBracket))
+                {
+                    let items = Self::parse_tactic_lemma_list(&arg_groups[1], "simp", step_span)?;
+                    format!("simp_only[{}]", items.join(","))
+                } else if is_simp_name
+                    && arg_groups.len() == 2
+                    && arg_groups[0].len() == 1
+                    && matches!(&arg_groups[0][0].tok, Tok::VarId(s) if s == "at")
+                    && arg_groups[1].len() == 1
+                {
+                    match &arg_groups[1][0].tok {
+                        Tok::Op(op) if op == "*" => "simp_all".to_string(),
+                        Tok::VarId(h) => format!("simp_at({h})"),
+                        _ => return Err(Error::at(step_span, "`simplify at` expects a hypothesis name or `*`")),
+                    }
+                } else if is_simp_name && arg_groups.is_empty() {
                     "simp".to_string()
                 } else if let Some(items) = named_items {
                     let items = items?;
-                    if path.name.text == "simp" && items.is_empty() {
+                    if is_simp_name && items.is_empty() {
                         "simp".to_string()
                     } else {
-                        format!("{}[{}]", path.name.text, items.join(","))
+                        format!("{canonical}[{}]", items.join(","))
                     }
                 } else {
-                    return Err(Error::at(step_span, "`simp`/`rw` expects a bracketed lemma list"));
+                    return Err(Error::at(step_span, "`simp`/`simplify`/`rw` expects a bracketed lemma list, `only [...]`, `all`, or `at h`/`*`"));
                 };
                 steps.push(TacticStep::BuiltIn(name, step_span, StepSep::None));
             } else if path.quals.is_empty() && path.name.text == "split" {
@@ -3852,6 +4335,16 @@ impl<'a> Parser<'a> {
                     return Err(Error::at(step_span, "`by split` takes no arguments"));
                 }
                 steps.push(TacticStep::BuiltIn("split".to_string(), step_span, StepSep::None));
+            } else if path.quals.is_empty()
+                && !arg_groups.is_empty()
+                && Self::is_param_builtin_tactic_name(&path.name.text)
+            {
+                let arg_str = Self::tactic_tokens_to_str(&arg_groups);
+                steps.push(TacticStep::BuiltIn(
+                    format!("{}({})", path.name.text, arg_str),
+                    step_span,
+                    StepSep::None,
+                ));
             } else if path.quals.is_empty() && arg_groups.is_empty()
                 && Self::is_builtin_tactic_name(&path.name.text)
             {
@@ -3861,15 +4354,40 @@ impl<'a> Parser<'a> {
             }
 
             let is_alt_op = (allow_alt || in_braces) && matches!(self.peek_tok(), Tok::Op(op) if op == "<|>");
-            let is_brace_sep = in_braces && matches!(self.peek_tok(), Tok::Semicolon) && !self.peek().virtual_;
+            let is_brace_semi = in_braces && matches!(self.peek_tok(), Tok::Semicolon) && !self.peek().virtual_;
+            let is_brace_newline = in_braces
+                && !is_alt_op
+                && !is_brace_semi
+                && !matches!(self.peek_tok(), Tok::RBrace | Tok::Eof)
+                && self.peek().span.line() > step_span.line();
+            let is_layout_next = !in_braces
+                && !is_alt_op
+                && layout_col.is_some_and(|col| {
+                    let next = self.peek();
+                    !next.virtual_
+                        && next.span.line() > step_span.line()
+                        && next.span.col() == col
+                        && (matches!(
+                            &next.tok,
+                            Tok::VarId(s) if !matches!(s.as_str(), "have" | "assert" | "calc" | "by")
+                        ) || matches!(&next.tok, Tok::ConId(_) | Tok::Rewrite))
+                });
             if let Some(TacticStep::BuiltIn(_, _, sep)) = steps.last_mut() {
-                *sep = if is_alt_op { StepSep::Alt } else if is_brace_sep { StepSep::Seq } else { StepSep::None };
+                *sep = if is_alt_op {
+                    StepSep::Alt
+                } else if is_brace_semi || is_brace_newline || is_layout_next {
+                    StepSep::Seq
+                } else {
+                    StepSep::None
+                };
             }
-            if is_alt_op || is_brace_sep {
+            if is_alt_op || is_brace_semi {
                 self.bump();
                 if in_braces && matches!(self.peek_tok(), Tok::RBrace) && !self.peek().virtual_ {
                     break;
                 }
+            } else if is_brace_newline || is_layout_next {
+                continue;
             } else {
                 break;
             }
@@ -3883,10 +4401,26 @@ impl<'a> Parser<'a> {
         }
 
         let make_search = |names: &[String], sep: &str, sp: Span| -> Term {
-            let sep = if names.iter().any(|name|
-                name == "simp" || name.starts_with("simp[")
-                    || name.starts_with("rw[") || name == "split"
-            ) { sep } else { " " };
+            let sep = if names.iter().any(|name| {
+                name == "simp"
+                    || name.starts_with("simp[")
+                    || name.starts_with("rw[")
+                    || name == "split"
+                    || name == "constructor"
+                    || name == "intro"
+                    || name == "intros"
+                    || name == "left"
+                    || name == "right"
+                    || name == "exfalso"
+                    || name == "by_contra"
+                    || name == "congr"
+                    || name == "ring_nf"
+                    || name.contains('(')
+            }) {
+                sep
+            } else {
+                " "
+            };
             Term::App(
                 Box::new(Term::Var(VarPath {
                     quals: vec![Name::new("Proof", sp)],
@@ -4707,9 +5241,16 @@ impl<'a> Parser<'a> {
         match self.peek_tok() {
             Tok::Forall => self.parse_forall(),
             Tok::Sigma => self.parse_sigma(),
+            Tok::VarId(s) if s == "exists" && self.peek_is_exists_binder() => self.parse_exists(),
             Tok::Using => self.parse_using(),
             _ => self.parse_arrow_type(),
         }
+    }
+
+    fn peek_is_exists_binder(&self) -> bool {
+        matches!(self.peek_tok_at(1), Some(Tok::LParen))
+            && matches!(self.peek_tok_at(2), Some(Tok::VarId(_)))
+            && matches!(self.peek_tok_at(3), Some(Tok::ColonColon))
     }
 
     /// An infix chain of type applications (`n + 1`, `length bytes <=
@@ -4735,7 +5276,15 @@ impl<'a> Parser<'a> {
                 }
                 _ => break,
             };
+            let is_prop_op = matches!(name.text.as_str(), "==>" | "<->" | "&&" | "||");
             ops.push(name);
+            if is_prop_op
+                && (matches!(self.peek_tok(), Tok::Forall)
+                    || matches!(self.peek_tok(), Tok::VarId(s) if s == "exists" && self.peek_is_exists_binder()))
+            {
+                terms.push(self.parse_type()?);
+                break;
+            }
             terms.push(self.parse_type_app()?);
         }
         if ops.is_empty() {
@@ -4773,6 +5322,25 @@ impl<'a> Parser<'a> {
         self.expect(&Tok::Dot, "`.` after the `Sigma` binder")?;
         let body = self.parse_type()?;
         Ok(Type::Sigma(name, Box::new(ann), Box::new(body), span))
+    }
+
+    fn parse_exists(&mut self) -> Result<Type> {
+        let span = self.bump().span;
+        let mut binders: Vec<(Name, Type)> = Vec::new();
+        while self.is_typed_binder_head() {
+            binders.push(self.parse_typed_binder()?);
+        }
+        if binders.is_empty() {
+            return Err(self.err(
+                "an `exists` binder must be annotated, as in `exists (n :: Nat). p`",
+            ));
+        }
+        self.expect(&Tok::Dot, "`.` after the `exists` binder")?;
+        let mut body = self.parse_type()?;
+        for (name, ann) in binders.into_iter().rev() {
+            body = Type::Exists(name, Box::new(ann), Box::new(body), span);
+        }
+        Ok(body)
     }
 
     fn parse_using(&mut self) -> Result<Type> {
@@ -4944,6 +5512,7 @@ impl<'a> Parser<'a> {
         // `from` in `forget p from e` and `via` in `T via Inst` are contextual
         // separators, never juxtaposed type atoms.
         !matches!(self.peek_tok(), Tok::VarId(s) if s == "from" || s == "via")
+            && !(self.stop_at_by && matches!(self.peek_tok(), Tok::VarId(s) if s == "by"))
             && matches!(
                 self.peek_tok(),
                 Tok::VarId(_)
@@ -5396,6 +5965,14 @@ fn resolve_module_decl(d: &mut Decl, fix: &FixityTable) -> Result<()> {
             }
             resolve_type(&mut r.base, fix)?;
             resolve_type(&mut r.pred, fix)?;
+        }
+        Decl::Prop(p) => {
+            for b in &mut p.params {
+                if let Some(ann) = &mut b.ann {
+                    resolve_type(ann, fix)?;
+                }
+            }
+            resolve_type(&mut p.body, fix)?;
         }
         Decl::TypeFamily(tf) => {
             for b in &mut tf.params {
@@ -5915,6 +6492,52 @@ fn reduce_ty(vals: &mut Vec<Type>, op: Name, span: Span) -> Result<()> {
     let lhs = vals.pop().expect("left operand");
     let t = if op.text == "$" {
         Type::App(Box::new(lhs), Box::new(rhs), span)
+    } else if op.text == "^" {
+        if let Type::Num(ref exp_str, _) = rhs {
+            let exp: usize = exp_str.parse().map_err(|_| {
+                Error::at(op.span, "type-level exponent `^` must be an integer literal in 0..=16")
+            })?;
+            if exp == 0 {
+                Type::Num("1".into(), span)
+            } else if exp <= 16 {
+                let mut acc = lhs.clone();
+                for _ in 1..exp {
+                    let f = Type::Var(Name::new("*", op.span), op.span);
+                    acc = Type::App(
+                        Box::new(Type::App(Box::new(f), Box::new(acc), span)),
+                        Box::new(lhs.clone()),
+                        span,
+                    );
+                }
+                acc
+            } else {
+                return Err(Error::at(op.span, "type-level exponent `^` must be an integer literal in 0..=16"));
+            }
+        } else {
+            return Err(Error::at(op.span, "type-level exponent `^` requires a non-negative integer literal exponent"));
+        }
+    } else if op.text == "%|" {
+        let k_name = Name::new("_k", op.span);
+        let int_ty = Type::Con(ConPath { segments: vec![Name::new("Int", op.span)] }, op.span);
+        let mul = Type::App(
+            Box::new(Type::App(
+                Box::new(Type::Var(Name::new("*", op.span), op.span)),
+                Box::new(lhs),
+                span,
+            )),
+            Box::new(Type::Var(k_name.clone(), op.span)),
+            span,
+        );
+        let eq = Type::App(
+            Box::new(Type::App(
+                Box::new(Type::Var(Name::new("==", op.span), op.span)),
+                Box::new(rhs),
+                span,
+            )),
+            Box::new(mul),
+            span,
+        );
+        Type::Exists(k_name, Box::new(int_ty), Box::new(eq), span)
     } else {
         let f = Type::Var(op.clone(), op.span);
         Type::App(
@@ -5933,15 +6556,24 @@ fn reduce_ty(vals: &mut Vec<Type>, op: Name, span: Span) -> Result<()> {
 /// refinement like `length bytes <= limit` needs no fixity declaration;
 /// these spellings mean the mathematical operations in index position).
 fn type_op_fixity(op: &Name, fix: &FixityTable) -> Result<(i8, Assoc)> {
+    if op.text == "^" {
+        return Ok((10, Assoc::Right));
+    }
+    if op.text == "%|" {
+        return Ok((4, Assoc::None));
+    }
     if let Some((assoc, prec)) = fix.get(&op.text) {
         return Ok((prec as i8, assoc));
     }
     Ok(match op.text.as_str() {
+        "^" => (8, Assoc::Right),
         "*" => (7, Assoc::Left),
         "+" | "-" => (6, Assoc::Left),
-        "<" | "<=" | ">" | ">=" | "==" | "=" | "/=" | "!=" => (4, Assoc::None),
+        "<" | "<=" | ">" | ">=" | "==" | "=" | "/=" | "!=" | "%|" => (4, Assoc::None),
         "&&" => (3, Assoc::Right),
         "||" => (2, Assoc::Right),
+        "==>" => (1, Assoc::Right),
+        "<->" => (0, Assoc::Right),
         "$" => (-1, Assoc::Right),
         _ => {
             return Err(Error::at(
@@ -6053,7 +6685,7 @@ fn resolve_type(t: &mut Type, fix: &FixityTable) -> Result<()> {
             resolve_type(ann, fix)?;
             resolve_type(res, fix)?;
         }
-        Type::Sigma(_, ann, body, _) => {
+        Type::Sigma(_, ann, body, _) | Type::Exists(_, ann, body, _) => {
             resolve_type(ann, fix)?;
             resolve_type(body, fix)?;
         }

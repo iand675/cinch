@@ -3727,6 +3727,7 @@ impl Checker {
             loop {
                 match t {
                     Ty::Prp(_) => break,
+                    Ty::Adt(id, _) if self.prop_data_types.contains(id.as_str()) => break,
                     Ty::Fun(_, _, _, b) | Ty::Pi { cod: b, .. } => t = b,
                     other => {
                         return Err(Error::at(
@@ -4051,6 +4052,9 @@ impl Checker {
             let is_cap = decl_attrs.iter().any(|a| a.name() == "capability");
             match d {
                 ast::Decl::Data(data) => {
+                    if data.is_prop {
+                        self.prop_data_types.insert(format!("{module}.{}", data.name.text));
+                    }
                     let mut references = Vec::new();
                     for c in &data.ctors {
                         references.extend(data_type_references(&c.ty, module));
@@ -4543,6 +4547,7 @@ impl Checker {
                 ast::Decl::TypeFamily(x) => Some((&x.name, &x.params)),
                 ast::Decl::Record(x) | ast::Decl::Codata(x) => Some((&x.name, &x.params)),
                 ast::Decl::Refine(x) => Some((&x.name, &x.params)),
+                ast::Decl::Prop(x) => Some((&x.name, &x.params)),
                 ast::Decl::OpaqueType(x) => Some((&x.name, &x.params)),
                 ast::Decl::Signature(x) => Some((&x.name, &x.params)),
                 _ => None,
@@ -5972,6 +5977,33 @@ impl Checker {
                         entry.ctors.extend(added_ctors);
                     }
                 }
+                ast::Decl::Prop(p) => {
+                    let mut pvars: Vec<String> = Vec::new();
+                    let mut params: Vec<(String, Ty)> = Vec::new();
+                    for b in &p.params {
+                        let dom = match &b.ann {
+                            Some(ann) => self.conv_type(ann, &pvars)?,
+                            None => Ty::Nat,
+                        };
+                        pvars.push(b.name.text.clone());
+                        self.index_carriers.borrow_mut().push((b.name.text.clone(), dom.clone()));
+                        params.push((b.name.text.clone(), dom));
+                    }
+                    let body = self.conv_prop(&p.body, &pvars);
+                    for _ in &params {
+                        self.index_carriers.borrow_mut().pop();
+                    }
+                    let body = body?;
+                    let canon = format!("{module}.{}", p.name.text);
+                    let info = PropDefInfo {
+                        module: module.clone(),
+                        name: p.name.text.clone(),
+                        params,
+                        body,
+                    };
+                    self.prop_defs.entry(p.name.text.clone()).or_default().push(info.clone());
+                    self.prop_defs_by_id.insert(canon, info);
+                }
                 ast::Decl::Refine(r) => {
                     // `type R params = refine (x :: T) with p` (refinement
                     // types design): the runtime representation IS the
@@ -7375,15 +7407,15 @@ impl Checker {
                     }
                     out.multiversion = true;
                 }
-                "simp" => {
+                "simp" | "simplify" => {
                     if site != AttrSite::FnDecl {
                         return Err(Error::at(
                             a.span,
-                            "`#[simp]` attaches only to a `proof` declaration",
+                            format!("`#[{name}]` attaches only to a `proof` declaration"),
                         ));
                     }
                     if !arg_text(args).is_empty() {
-                        return Err(Error::at(a.span, "`#[simp]` takes no arguments"));
+                        return Err(Error::at(a.span, format!("`#[{name}]` takes no arguments")));
                     }
                     out.simp = true;
                 }
@@ -8105,7 +8137,9 @@ impl Checker {
             let r = self.check_equations(name, &id, &scheme, &eqs, Vec::new());
             self.record_top_value = false;
             r?;
-            let has_todo = self.proof_todos.len() > todos_before;
+            let has_todo = self.proof_todos[todos_before..]
+                .iter()
+                .any(|t| !t.1.contains("(axiom "));
             if self.logical.contains(&key) && !has_todo && Self::scheme_concludes_prop(&scheme) {
                 self.checked_proofs.insert(key.clone());
                 if self.pending_simp_proofs.contains(&key) {
@@ -13794,7 +13828,16 @@ impl Checker {
                 (Some(false), Some(false)) => Some(false),
                 _ => None,
             },
-            PTerm::Var(_) | PTerm::MVar(_) => None,
+            PTerm::Implies(a, b) => match (self.pred_value(a, binder, v), self.pred_value(b, binder, v)) {
+                (Some(false), _) | (_, Some(true)) => Some(true),
+                (Some(true), Some(false)) => Some(false),
+                _ => None,
+            },
+            PTerm::Iff(a, b) => match (self.pred_value(a, binder, v), self.pred_value(b, binder, v)) {
+                (Some(x), Some(y)) => Some(x == y),
+                _ => None,
+            },
+            PTerm::Var(_) | PTerm::MVar(_) | PTerm::Forall(..) | PTerm::Exists(..) | PTerm::App(..) => None,
         }
     }
 
@@ -26032,6 +26075,7 @@ fn definition_name(d: &ast::Decl) -> Option<&ast::Name> {
         ast::Decl::Record(r) | ast::Decl::Codata(r) => Some(&r.name),
         ast::Decl::OpaqueType(o) => Some(&o.name),
         ast::Decl::Refine(r) => Some(&r.name),
+        ast::Decl::Prop(p) => Some(&p.name),
         ast::Decl::TypeFamily(tf) => Some(&tf.name),
         ast::Decl::DataFamily(df) => Some(&df.name),
         _ => None,
@@ -30941,6 +30985,7 @@ fn declaration_binding_names(declaration: &ast::Decl, names: &mut Vec<String>) {
         }
         ast::Decl::Record(record) | ast::Decl::Codata(record) => names.push(record.name.text.clone()),
         ast::Decl::Refine(refinement) => names.push(refinement.name.text.clone()),
+        ast::Decl::Prop(prop) => names.push(prop.name.text.clone()),
         ast::Decl::TypeFamily(tf) => names.push(tf.name.text.clone()),
         ast::Decl::DataFamily(df) => names.push(df.name.text.clone()),
         ast::Decl::DataInstance(di) => {
@@ -34587,6 +34632,9 @@ impl Checker {
                 ast::Decl::Refine(refine) => {
                     types.push(refine.name.text.clone());
                     values.push(refine.name.text.clone());
+                }
+                ast::Decl::Prop(prop) => {
+                    types.push(prop.name.text.clone());
                 }
                 ast::Decl::Foreign(foreign) => values.push(foreign.name.text.clone()),
                 ast::Decl::Static(st) => values.push(st.name.text.clone()),
