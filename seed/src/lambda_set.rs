@@ -949,7 +949,7 @@ impl Analyzer {
         }
     }
 
-    fn run_fixpoint(&mut self, program: &Program) {
+    fn run_fixpoint(&mut self, program: &Program) -> bool {
         for f in &program.fns {
             if f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body {
                 self.register_sites(&f.body);
@@ -966,9 +966,10 @@ impl Analyzer {
                 self.join_return(&f.id.0, &rv);
             }
             if !self.changed {
-                break;
+                return true;
             }
         }
+        false
     }
 }
 
@@ -1436,7 +1437,9 @@ fn rewrite_plans(
 /// small (`1 <= |S| <= 4`). Returns the number of call sites devirtualized.
 pub fn devirtualize(program: &mut Program, next_local: &mut usize) -> usize {
     let mut analyzer = Analyzer::new(program);
-    analyzer.run_fixpoint(program);
+    if !analyzer.run_fixpoint(program) {
+        return 0;
+    }
     let main_id = program.main.as_ref().map(|m| m.0.as_str());
 
     // First collect all rewrite plans while AST addresses match `analyzer`.

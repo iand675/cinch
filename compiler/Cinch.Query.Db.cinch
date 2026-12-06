@@ -1,41 +1,55 @@
 -- | Cinch.Query.Db: pure-Cinch Salsa-style red-green memoized query engine.
 --
 -- Built directly on Cinch's Tier 1-3 concurrent stdlib (`Atomic`,
--- `ConcurrentHashMap`, `ConcurrentLru`) with ZERO compiler-only runtime hacks:
+-- `ConcurrentHashMap`, `ConcurrentLru`, `MVar`) with ZERO compiler-only hacks:
 --   * Global monotonic `Revision` (`Atomic U64`) + 3-tier `last_changed_at`
 --     (`DurHigh`, `DurMedium`, `DurLow`) for O(1) durability shortcuts.
+--   * 100% write-free, allocation-free `QueryHitFast` path on `metas`.
+--   * Per-key singleflight deduplication (`inflight` table) so concurrent
+--     workers never duplicate cold/red parses, checks, or IR emissions.
 --   * Cooperative `cancellation_flag` (`Atomic Bool`) checked on every query.
 --   * Permanent lightweight `MemoMeta` (`ConcurrentHashMap String MemoMeta`)
 --     separated from bounded evictable payloads (`ConcurrentLru String a`), so
 --     long-lived watch daemons stay bounded in RSS without losing early cutoff.
+--   * Dirty tracking (`Atomic Bool`) so clean builds skip on-disk persistence.
 --   * Early cutoff (backdating): when a recomputed query produces the same
 --     structural hash (`new-hash == old-hash`), `changed_at` stays backdated
 --     to its previous revision so downstream dependents remain GREEN.
 module Cinch.Query.Db where
 
   import Cinch.Query.Types
-  import Data.Concurrent.HashMap (ConcurrentHashMap, cmap-new, cmap-get, cmap-insert, cmap-size, cmap-to-list)
+  import Data.Concurrent.HashMap (ConcurrentHashMap, cmap-new, cmap-get, cmap-insert, cmap-remove, cmap-modify, cmap-size, cmap-to-list)
   import Data.Concurrent.Lru (ConcurrentLru, lru-new, lru-get, lru-insert, lru-size)
   import Data.Machine (wrapping-add-u64)
   import Data.Option (Option, Some, None)
-  import Effect.Concurrent.Atomic (Atomic, MemoryOrder, Acquire, Release, SeqCst, atomic-new, atomic-load, atomic-store, atomic-fetch-add)
+  import Effect.Concurrent.Atomic (Atomic, MemoryOrder, Relaxed, Acquire, Release, SeqCst, atomic-new, atomic-load, atomic-store, atomic-fetch-add)
+  import Effect.Concurrent.MVar (MVar, mvar-new-empty, mvar-read, mvar-put)
 
   export QueryDb, QueryDbSnapshot
   export query-db-new, query-db-revision, query-db-cancel, query-db-clear-cancel, query-db-is-canceled
-  export query-db-set-input, query-db-get-input-hash
+  export query-db-is-dirty, query-db-clear-dirty, query-db-is-fresh
+  export query-db-set-input, query-db-set-input-meta, query-db-get-input-hash
   export query-db-eval, query-db-meta-count, query-db-payload-count
   export query-db-snapshot, query-db-restore
+
+  -- | Singleflight rendezvous cell preventing thundering-herd recomputation
+  -- when multiple worker threads request the same uncached/red query key.
+  data InflightEntry a where
+    MkInflight :: U64 -> MVar (QueryOutcome a) -> InflightEntry a
 
   -- | Concurrent Salsa-style query database parameterized by payload type `a`.
   data QueryDb a where
     MkQueryDb
-      :: Atomic U64                         -- current revision
-      -> Atomic U64                         -- last_changed_at[DurLow]
-      -> Atomic U64                         -- last_changed_at[DurMedium]
-      -> Atomic U64                         -- last_changed_at[DurHigh]
-      -> Atomic Bool                        -- cooperative cancellation_flag
-      -> ConcurrentHashMap String MemoMeta  -- permanent lightweight metadata
-      -> ConcurrentLru String a             -- bounded evictable payloads
+      :: Atomic U64                                    -- current revision
+      -> Atomic U64                                    -- last_changed_at[DurLow]
+      -> Atomic U64                                    -- last_changed_at[DurMedium]
+      -> Atomic U64                                    -- last_changed_at[DurHigh]
+      -> Atomic Bool                                   -- cooperative cancellation_flag
+      -> Atomic Bool                                   -- dirty flag for persistence skip
+      -> Atomic U64                                    -- monotonic singleflight owner id
+      -> ConcurrentHashMap String MemoMeta             -- permanent lightweight metadata
+      -> ConcurrentLru String a                        -- bounded evictable payloads
+      -> ConcurrentHashMap String (InflightEntry a)    -- singleflight in-flight deduplication
       -> QueryDb a
 
   -- | Allocate a fresh `QueryDb` at revision 1 with LRU payload cap `lru-cap`.
@@ -47,32 +61,46 @@ module Cinch.Query.Db where
       (atomic-new (1 :: U64))
       (atomic-new (1 :: U64))
       (atomic-new False)
+      (atomic-new False)
+      (atomic-new (1 :: U64))
       (cmap-new ())
       (lru-new lru-cap)
+      (cmap-new ())
 
   -- | Read the current global revision.
   query-db-revision :: forall a. QueryDb a ->{MVar} U64
-  query-db-revision (MkQueryDb rev _ _ _ _ _ _) = atomic-load rev Acquire
+  query-db-revision (MkQueryDb rev _ _ _ _ _ _ _ _ _) = atomic-load rev Acquire
 
   -- | Request cooperative cancellation of in-flight reader queries.
   query-db-cancel :: forall a. QueryDb a ->{MVar} Unit
-  query-db-cancel (MkQueryDb _ _ _ _ cancel _ _) = atomic-store cancel True SeqCst
+  query-db-cancel (MkQueryDb _ _ _ _ cancel _ _ _ _ _) = atomic-store cancel True SeqCst
 
   -- | Clear cooperative cancellation after the writer commits a new revision.
   query-db-clear-cancel :: forall a. QueryDb a ->{MVar} Unit
-  query-db-clear-cancel (MkQueryDb _ _ _ _ cancel _ _) = atomic-store cancel False SeqCst
+  query-db-clear-cancel (MkQueryDb _ _ _ _ cancel _ _ _ _ _) = atomic-store cancel False SeqCst
 
   query-db-is-canceled :: forall a. QueryDb a ->{MVar} Bool
-  query-db-is-canceled (MkQueryDb _ _ _ _ cancel _ _) = atomic-load cancel Acquire
+  query-db-is-canceled (MkQueryDb _ _ _ _ cancel _ _ _ _ _) = atomic-load cancel Acquire
+
+  query-db-is-dirty :: forall a. QueryDb a ->{MVar} Bool
+  query-db-is-dirty (MkQueryDb _ _ _ _ _ dirty _ _ _ _) = atomic-load dirty Acquire
+
+  query-db-clear-dirty :: forall a. QueryDb a ->{MVar} Unit
+  query-db-clear-dirty (MkQueryDb _ _ _ _ _ dirty _ _ _ _) = atomic-store dirty False Release
+
+  mark-dirty :: Atomic Bool ->{MVar} Unit
+  mark-dirty dirty =
+    if atomic-load dirty Relaxed then ()
+    else atomic-store dirty True Release
 
   last-changed-for :: forall a. QueryDb a -> Durability ->{MVar} U64
-  last-changed-for (MkQueryDb _ low med high _ _ _) dur = case dur of
+  last-changed-for (MkQueryDb _ low med high _ _ _ _ _ _) dur = case dur of
     DurLow -> atomic-load low Acquire
     DurMedium -> atomic-load med Acquire
     DurHigh -> atomic-load high Acquire
 
   bump-durability :: forall a. QueryDb a -> Durability -> U64 ->{MVar} Unit
-  bump-durability (MkQueryDb _ low med high _ _ _) dur next-rev = case dur of
+  bump-durability (MkQueryDb _ low med high _ _ _ _ _ _) dur next-rev = case dur of
     DurLow -> atomic-store low next-rev Release
     DurMedium ->
       case atomic-store low next-rev Release of
@@ -82,13 +110,12 @@ module Cinch.Query.Db where
         _ -> case atomic-store med next-rev Release of
           _ -> atomic-store high next-rev Release
 
-  -- | Mutate an input query key with content-hash deduplication.
-  -- If `new-hash` matches the existing stored hash, this is a no-op (no
-  -- revision bump — filters `:w` / `touch` bursts in O(1)).
+  -- | Mutate an input query key with content-hash deduplication and store `val`
+  -- in the bounded payload cache.
   query-db-set-input :: forall a. QueryDb a -> QueryKey -> Durability -> String -> a ->{MVar, Diverge} Bool
   query-db-set-input db key dur new-hash val =
     case db of
-      MkQueryDb rev _ _ _ _ metas payloads ->
+      MkQueryDb rev _ _ _ _ dirty _ metas payloads _ ->
         let k = query-key-id key in
         case cmap-get metas k of
           Some old ->
@@ -96,34 +123,92 @@ module Cinch.Query.Db where
             else
               let prev-rev = atomic-fetch-add rev (1 :: U64) SeqCst in
               let next-rev = wrapping-add-u64 prev-rev (1 :: U64) in
-              case bump-durability db dur next-rev of
-                _ -> case cmap-insert metas k (MemoMeta new-hash next-rev next-rev dur []) of
-                  _ -> case lru-insert payloads k val of
-                    _ -> True
+              let _ = bump-durability db dur next-rev in
+              let _ = cmap-insert metas k (MemoMeta new-hash next-rev next-rev dur []) in
+              let _ = lru-insert payloads k val in
+              let _ = mark-dirty dirty in
+              True
           None ->
             let prev-rev = atomic-fetch-add rev (1 :: U64) SeqCst in
             let next-rev = wrapping-add-u64 prev-rev (1 :: U64) in
-            case bump-durability db dur next-rev of
-              _ -> case cmap-insert metas k (MemoMeta new-hash next-rev next-rev dur []) of
-                _ -> case lru-insert payloads k val of
-                  _ -> True
+            let _ = bump-durability db dur next-rev in
+            let _ = cmap-insert metas k (MemoMeta new-hash next-rev next-rev dur []) in
+            let _ = lru-insert payloads k val in
+            let _ = mark-dirty dirty in
+            True
+
+  -- | Mutate an input query key's metadata ONLY (no payload slot consumed in
+  -- the bounded LRU). Ideal for source files that already reside on disk and
+  -- in `CompilerDb`'s dedicated file map.
+  query-db-set-input-meta :: forall a. QueryDb a -> QueryKey -> Durability -> String ->{MVar, Diverge} Bool
+  query-db-set-input-meta db key dur new-hash =
+    case db of
+      MkQueryDb rev _ _ _ _ dirty _ metas _ _ ->
+        let k = query-key-id key in
+        case cmap-get metas k of
+          Some old ->
+            if old.meta-value-hash == new-hash then False
+            else
+              let prev-rev = atomic-fetch-add rev (1 :: U64) SeqCst in
+              let next-rev = wrapping-add-u64 prev-rev (1 :: U64) in
+              let _ = bump-durability db dur next-rev in
+              let _ = cmap-insert metas k (MemoMeta new-hash next-rev next-rev dur []) in
+              let _ = mark-dirty dirty in
+              True
+          None ->
+            let prev-rev = atomic-fetch-add rev (1 :: U64) SeqCst in
+            let next-rev = wrapping-add-u64 prev-rev (1 :: U64) in
+            let _ = bump-durability db dur next-rev in
+            let _ = cmap-insert metas k (MemoMeta new-hash next-rev next-rev dur []) in
+            let _ = mark-dirty dirty in
+            True
 
   query-db-get-input-hash :: forall a. QueryDb a -> QueryKey ->{MVar, Diverge} Option String
-  query-db-get-input-hash (MkQueryDb _ _ _ _ _ metas _) key =
+  query-db-get-input-hash (MkQueryDb _ _ _ _ _ _ _ metas _ _) key =
     case cmap-get metas (query-key-id key) of
       None -> None
       Some m -> Some (m.meta-value-hash)
 
-  -- | Check whether any recorded dependency key has `changed_at > verified_at`.
-  any-dep-changed :: forall a. ConcurrentHashMap String MemoMeta -> List String -> U64 ->{MVar, Diverge} Bool
-  any-dep-changed metas deps verified-at = case deps of
+  -- | Check whether `key` is already green/fresh at the current revision
+  -- (O(1) read-only check used to partition parallel work before parsing).
+  query-db-is-fresh :: forall a. QueryDb a -> QueryKey ->{MVar, Diverge} Bool
+  query-db-is-fresh db key = case db of
+    MkQueryDb rev _ _ _ _ _ _ metas payloads _ ->
+      let k = query-key-id key in
+      let cur-rev = atomic-load rev Acquire in
+      case cmap-get metas k of
+        None -> False
+        Some meta ->
+          let dur-rev = last-changed-for db (meta.meta-durability) in
+          if meta.meta-verified-at == cur-rev || dur-rev <= meta.meta-verified-at then
+            case lru-get payloads k of
+              Some _ -> True
+              None -> False
+          else
+            if not (any-dep-changed db metas cur-rev (meta.meta-deps) (meta.meta-verified-at)) then
+              case lru-get payloads k of
+                Some _ -> True
+                None -> False
+            else False
+
+  -- | Check whether any recorded dependency key has changed since `verified-at`
+  -- OR has not yet been verified at `cur-rev` (transitive red-green soundness).
+  any-dep-changed :: forall a. QueryDb a -> ConcurrentHashMap String MemoMeta -> U64 -> List String -> U64 ->{MVar, Diverge} Bool
+  any-dep-changed db metas cur-rev deps verified-at = case deps of
     [] -> False
     d : rest ->
       case cmap-get metas d of
         None -> True
         Some dm ->
           if dm.meta-changed-at > verified-at then True
-          else any-dep-changed metas rest verified-at
+          else
+            let is-derived = case dm.meta-deps of [] -> False; _ : _ -> True in
+            let dep-stale =
+                  is-derived
+                  && dm.meta-verified-at < cur-rev
+                  && last-changed-for db (dm.meta-durability) > dm.meta-verified-at in
+            if dep-stale then True
+            else any-dep-changed db metas cur-rev rest verified-at
 
   has-string :: String -> List String -> Bool
   has-string want xs = case xs of
@@ -131,8 +216,9 @@ module Cinch.Query.Db where
     x : rest -> x == want || has-string want rest
 
   -- | Evaluate or verify a derived query `key` using the Salsa red-green
-  -- algorithm with O(1) durability shortcut, cycle detection, cooperative
-  -- cancellation, and early-cutoff backdating.
+  -- algorithm with O(1) lock-free durability shortcut, per-key singleflight
+  -- deduplication, cycle detection, cooperative cancellation, and early-cutoff
+  -- backdating.
   --
   -- `compute` returns `(value, value-hash, recorded-dep-keys, min-durability)`.
   query-db-eval :: forall a. QueryDb a -> List String -> QueryKey -> (Unit ->{MVar, Diverge} (a, String, List String, Durability)) ->{MVar, Diverge} QueryOutcome a
@@ -142,61 +228,88 @@ module Cinch.Query.Db where
       let k = query-key-id key in
       if has-string k active-stack then QueryCycle k
       else case db of
-        MkQueryDb rev _ _ _ _ metas payloads ->
+        MkQueryDb rev _ _ _ _ dirty next-id metas payloads inflight ->
           let cur-rev = atomic-load rev Acquire in
           case cmap-get metas k of
             Some meta ->
-              -- 1. O(1) fast path: already verified at `cur-rev` or durability unchanged.
+              -- 1. O(1) lock-free, write-free fast path: already verified or durability unchanged.
               let dur-rev = last-changed-for db (meta.meta-durability) in
               if meta.meta-verified-at == cur-rev || dur-rev <= meta.meta-verified-at then
                 case lru-get payloads k of
-                  Some cached ->
-                    let _ = if meta.meta-verified-at < cur-rev then
-                              let _ = cmap-insert metas k (MemoMeta (meta.meta-value-hash) cur-rev (meta.meta-changed-at) (meta.meta-durability) (meta.meta-deps)) in ()
-                            else () in
-                    QueryHitFast cached
+                  Some cached -> QueryHitFast cached
                   None ->
-                    -- Payload was LRU-evicted; recompute and backdate if hash matches.
-                    recompute-and-backdate metas payloads k cur-rev (Some meta) compute
+                    recompute-singleflight dirty next-id metas payloads inflight k cur-rev (Some meta) compute
               else
-                -- 2. Red-green dependency check: if all deps have changed_at <= verified_at, stay GREEN!
-                if not (any-dep-changed metas (meta.meta-deps) (meta.meta-verified-at)) then
+                -- 2. Red-green dependency check: if all deps are verified and unchanged, stay GREEN!
+                if not (any-dep-changed db metas cur-rev (meta.meta-deps) (meta.meta-verified-at)) then
                   case lru-get payloads k of
                     Some cached ->
-                      case cmap-insert metas k (MemoMeta (meta.meta-value-hash) cur-rev (meta.meta-changed-at) (meta.meta-durability) (meta.meta-deps)) of
-                        _ -> QueryHitGreen cached
+                      let _ = cmap-insert metas k (MemoMeta (meta.meta-value-hash) cur-rev (meta.meta-changed-at) (meta.meta-durability) (meta.meta-deps)) in
+                      let _ = mark-dirty dirty in
+                      QueryHitGreen cached
                     None ->
-                      recompute-and-backdate metas payloads k cur-rev (Some meta) compute
+                      recompute-singleflight dirty next-id metas payloads inflight k cur-rev (Some meta) compute
                 else
-                  -- 3. At least one dep is RED: recompute and attempt early-cutoff backdating.
-                  recompute-and-backdate metas payloads k cur-rev (Some meta) compute
+                  -- 3. At least one dep is RED or unverified: recompute with singleflight & backdate.
+                  recompute-singleflight dirty next-id metas payloads inflight k cur-rev (Some meta) compute
             None ->
-              recompute-and-backdate metas payloads k cur-rev None compute
+              recompute-singleflight dirty next-id metas payloads inflight k cur-rev None compute
 
-  recompute-and-backdate :: forall a. ConcurrentHashMap String MemoMeta -> ConcurrentLru String a -> String -> U64 -> Option MemoMeta -> (Unit ->{MVar, Diverge} (a, String, List String, Durability)) ->{MVar, Diverge} QueryOutcome a
-  recompute-and-backdate metas payloads k cur-rev prev compute =
+  recompute-singleflight
+    :: forall a.
+       Atomic Bool
+    -> Atomic U64
+    -> ConcurrentHashMap String MemoMeta
+    -> ConcurrentLru String a
+    -> ConcurrentHashMap String (InflightEntry a)
+    -> String
+    -> U64
+    -> Option MemoMeta
+    -> (Unit ->{MVar, Diverge} (a, String, List String, Durability))
+    ->{MVar, Diverge} QueryOutcome a
+  recompute-singleflight dirty next-id metas payloads inflight k cur-rev prev compute =
+    let my-id = atomic-fetch-add next-id (1 :: U64) Relaxed in
+    let my-cell = mvar-new-empty () in
+    let chosen = cmap-modify inflight k (\existing -> case existing of
+          Some other -> Some other
+          None -> Some (MkInflight my-id my-cell)) in
+    case chosen of
+      Some (MkInflight owner-id cell) ->
+        if owner-id == my-id then
+          let outcome = recompute-and-backdate dirty metas payloads k cur-rev prev compute in
+          let _ = cmap-remove inflight k in
+          let _ = mvar-put cell outcome in
+          outcome
+        else
+          mvar-read cell
+      None ->
+        recompute-and-backdate dirty metas payloads k cur-rev prev compute
+
+  recompute-and-backdate :: forall a. Atomic Bool -> ConcurrentHashMap String MemoMeta -> ConcurrentLru String a -> String -> U64 -> Option MemoMeta -> (Unit ->{MVar, Diverge} (a, String, List String, Durability)) ->{MVar, Diverge} QueryOutcome a
+  recompute-and-backdate dirty metas payloads k cur-rev prev compute =
     let (val, new-hash, deps, dur) = compute () in
+    let _ = mark-dirty dirty in
     case prev of
       Some old ->
         if old.meta-value-hash == new-hash then
           -- EARLY CUTOFF (BACKDATE): keep `old.meta-changed-at`!
-          case cmap-insert metas k (MemoMeta new-hash cur-rev (old.meta-changed-at) dur deps) of
-            _ -> case lru-insert payloads k val of
-              _ -> QueryBackdated val
+          let _ = cmap-insert metas k (MemoMeta new-hash cur-rev (old.meta-changed-at) dur deps) in
+          let _ = lru-insert payloads k val in
+          QueryBackdated val
         else
-          case cmap-insert metas k (MemoMeta new-hash cur-rev cur-rev dur deps) of
-            _ -> case lru-insert payloads k val of
-              _ -> QueryRecomputed val
+          let _ = cmap-insert metas k (MemoMeta new-hash cur-rev cur-rev dur deps) in
+          let _ = lru-insert payloads k val in
+          QueryRecomputed val
       None ->
-        case cmap-insert metas k (MemoMeta new-hash cur-rev cur-rev dur deps) of
-          _ -> case lru-insert payloads k val of
-            _ -> QueryRecomputed val
+        let _ = cmap-insert metas k (MemoMeta new-hash cur-rev cur-rev dur deps) in
+        let _ = lru-insert payloads k val in
+        QueryRecomputed val
 
   query-db-meta-count :: forall a. QueryDb a ->{MVar, Diverge} Nat
-  query-db-meta-count (MkQueryDb _ _ _ _ _ metas _) = cmap-size metas
+  query-db-meta-count (MkQueryDb _ _ _ _ _ _ _ metas _ _) = cmap-size metas
 
   query-db-payload-count :: forall a. QueryDb a ->{MVar, Diverge} Nat
-  query-db-payload-count (MkQueryDb _ _ _ _ _ _ payloads) = lru-size payloads
+  query-db-payload-count (MkQueryDb _ _ _ _ _ _ _ _ payloads _) = lru-size payloads
 
   -- | Pure snapshot of a `QueryDb` for on-disk persistence across processes.
   record QueryDbSnapshot a where
@@ -214,7 +327,7 @@ module Cinch.Query.Db where
       collect-snap-entries payloads rest ((k, meta, payload) : acc)
 
   query-db-snapshot :: forall a. QueryDb a ->{MVar, Diverge} QueryDbSnapshot a
-  query-db-snapshot (MkQueryDb rev d-low d-med d-high _ metas payloads) =
+  query-db-snapshot (MkQueryDb rev d-low d-med d-high _ _ _ metas payloads _) =
     let r = atomic-load rev Acquire in
     let dl = atomic-load d-low Acquire in
     let dm = atomic-load d-med Acquire in
@@ -243,5 +356,8 @@ module Cinch.Query.Db where
       (atomic-new (snap.snap-dur-med))
       (atomic-new (snap.snap-dur-high))
       (atomic-new False)
+      (atomic-new False)
+      (atomic-new (1 :: U64))
       metas
       payloads
+      (cmap-new ())

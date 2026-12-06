@@ -320,7 +320,7 @@ fn salsa_compiler_persists_query_db_across_separate_os_processes() {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     };
 
-    // Process 1: cold build populates on-disk query cache
+    // Process 1: cold build populates on-disk query cache (schema 2, no raw source text)
     std::fs::write(
         &file_a,
         "module ModA where\n  helper :: Int -> Int\n  helper x = x + 1\n  spec magic :: Int\n  spec magic = 7\n",
@@ -333,6 +333,35 @@ fn salsa_compiler_persists_query_db_across_separate_os_processes() {
     .unwrap();
     assert_eq!(run_proc("process1_cold"), "checks=1,emits=1");
     assert!(cache.exists(), "query cache file must be written to disk");
+    let cache_text = std::fs::read_to_string(&cache).unwrap();
+    assert!(
+        cache_text.contains("\"schema\":2"),
+        "expected compact schema v2 query cache, got:\n{cache_text}"
+    );
+    assert!(
+        !cache_text.contains("helper x = x + 1"),
+        "source file text must NOT be duplicated in query cache JSON:\n{cache_text}"
+    );
+    // Verify atomic rename left zero stray .tmp staging files
+    let stray_tmps: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+        .collect();
+    assert!(
+        stray_tmps.is_empty(),
+        "atomic save must not leave temp staging files behind: {stray_tmps:?}"
+    );
+
+    // Process 1b (fresh OS process, ZERO edits): must hit 100% cache AND skip rewriting cache file!
+    let mtime_before = std::fs::metadata(&cache).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    assert_eq!(run_proc("process1b_clean_noop"), "checks=0,emits=0");
+    let mtime_after = std::fs::metadata(&cache).unwrap().modified().unwrap();
+    assert_eq!(
+        mtime_before, mtime_after,
+        "clean no-op build must NOT rewrite the on-disk query cache file"
+    );
 
     // Process 2 (fresh OS process): opaque body edit in ModA -> ModB stays 100% GREEN!
     std::fs::write(
@@ -356,3 +385,107 @@ fn salsa_compiler_persists_query_db_across_separate_os_processes() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn salsa_compiler_parallel_deps_singleflight_and_restored_body_hash() {
+    let src = r#"module Main where
+  import Algebra.Semigroup
+  import Cinch.LoweringScope (LoweringLocal)
+  import Cinch.Query.Types (DurLow, QueryOutcome, QueryHitFast, QueryHitGreen, QueryBackdated, QueryRecomputed)
+  import Cinch.Query.Compiler
+  import Data.Option (Option, Some, None)
+  import Data.Result (Result, Ok, Err)
+  import Effect.Concurrent (par-map-scope)
+  import Effect.Concurrent.Atomic (SeqCst, atomic-new, atomic-load, atomic-fetch-add)
+
+  outcome-ok :: forall a. QueryOutcome a -> Bool
+  outcome-ok out = case out of
+    QueryHitFast _ -> True
+    QueryHitGreen _ -> True
+    QueryBackdated _ -> True
+    QueryRecomputed _ -> True
+    _ -> False
+
+  burn :: Nat -> Nat -> Nat
+  burn n acc = if n == 0 then acc else burn (n - 1) (acc + n)
+
+  run-all :: forall r. using (io :: Io r) => Unit ->{Async r, Cancel r, MVar, Diverge} Int
+  run-all _ =
+    let db = compiler-db-new 256 in
+    let deps = ["D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7"] in
+    let _ = compiler-db-set-file db "D0" "module D0 where\n  fn0 :: Int -> Int\n  fn0 x = x + 1\n" DurLow in
+    let _ = compiler-db-set-file db "D1" "module D1 where\n  fn1 :: Int -> Int\n  fn1 x = x + 1\n" DurLow in
+    let _ = compiler-db-set-file db "D2" "module D2 where\n  fn2 :: Int -> Int\n  fn2 x = x + 2\n" DurLow in
+    let _ = compiler-db-set-file db "D3" "module D3 where\n  fn3 :: Int -> Int\n  fn3 x = x + 3\n" DurLow in
+    let _ = compiler-db-set-file db "D4" "module D4 where\n  fn4 :: Int -> Int\n  fn4 x = x + 4\n" DurLow in
+    let _ = compiler-db-set-file db "D5" "module D5 where\n  fn5 :: Int -> Int\n  fn5 x = x + 5\n" DurLow in
+    let _ = compiler-db-set-file db "D6" "module D6 where\n  fn6 :: Int -> Int\n  fn6 x = x + 6\n" DurLow in
+    let _ = compiler-db-set-file db "D7" "module D7 where\n  fn7 :: Int -> Int\n  fn7 x = x + 7\n" DurLow in
+    let _ = compiler-db-set-file db "Entry" "module Entry where\n  main-e :: Int\n  main-e = 0\n" DurLow in
+    let _ = compiler-db-set-file db "Shared" "module Shared where\n  sh :: Int -> Int\n  sh x = x + 1\n" DurLow in
+
+    -- 1. Cold check with 8 parallel deps (exercises parMap dep parsing)
+    let checks = atomic-new (0 :: U64) in
+    let r0 = compiler-db-check-module db "Entry" deps (\s _ -> let _ = atomic-fetch-add checks (1 :: U64) SeqCst in Ok ("ok:" <> s)) in
+    if not (outcome-ok r0) then 10 else
+    let st0 = compiler-db-stats db in
+    if atomic-load checks SeqCst /= (1 :: U64) then 11 else
+    if st0.stats-reparse-count /= (9 :: U64) then 12 else
+
+    -- 2. No-op set-file must NOT bump revision or dirty flag
+    let _ = compiler-db-clear-dirty db in
+    let rev-before = compiler-db-revision db in
+    let noop = compiler-db-set-file db "D0" "module D0 where\n  fn0 :: Int -> Int\n  fn0 x = x + 1\n" DurLow in
+    if noop || compiler-db-revision db /= rev-before || compiler-db-is-dirty db then 20 else
+
+    -- 3. Opaque body edit in D0 ONLY -> ONLY D0 re-parses (+1), D1..D7 untouched, Entry stays GREEN!
+    let _ = compiler-db-set-file db "D0" "module D0 where\n  fn0 :: Int -> Int\n  fn0 x = x + 999\n" DurLow in
+    let r1 = compiler-db-check-module db "Entry" deps (\s _ -> let _ = atomic-fetch-add checks (1 :: U64) SeqCst in Ok ("ok:" <> s)) in
+    if not (outcome-ok r1) then 30 else
+    let st1 = compiler-db-stats db in
+    if atomic-load checks SeqCst /= (1 :: U64) then 31 else
+    if st1.stats-reparse-count /= (10 :: U64) then 32 else
+
+    -- 4. 4-thread singleflight deduplication on cold module "Shared"
+    let sf-checks = atomic-new (0 :: U64) in
+    let mk-task :: Unit ->{MVar, Diverge} Result String String
+        mk-task _ =
+          case compiler-db-check-module db "Shared" [] (\s _ ->
+                 let _ = burn 50000 0 in
+                 let _ = atomic-fetch-add sf-checks (1 :: U64) SeqCst in
+                 Ok ("shared:" <> s)) of
+            QueryRecomputed v -> Ok v
+            QueryHitFast v -> Ok v
+            QueryHitGreen v -> Ok v
+            QueryBackdated v -> Ok v
+            _ -> Err "unexpected" in
+    let tasks :: List (Unit ->{MVar, Diverge} Result String String)
+        tasks = [mk-task, mk-task, mk-task, mk-task] in
+    case par-map-scope tasks of
+      Err _ -> 40
+      Ok _ ->
+        if atomic-load sf-checks SeqCst /= (1 :: U64) then 41 else
+
+        -- 5. Snapshot + restore: projs starts empty, compiler-db-body-hash must re-project on demand!
+        let snap = compiler-db-snapshot db in
+        let db2 = compiler-db-restore 256 snap in
+        let _ = compiler-db-set-file db2 "D0" "module D0 where\n  fn0 :: Int -> Int\n  fn0 x = x + 999\n" DurLow in
+        if compiler-db-is-dirty db2 then 50 else
+        case compiler-db-body-hash db2 "D0" "fn0" of
+          QueryHitFast (Some _) -> 0
+          _ -> 51
+
+  main :: Unit ->{Async r, Cancel r, MVar, Diverge} Int
+  main _ = with (io = newIO ()) in run-all ()
+"#;
+    let out = build_and_run("salsa_par_sf", src, 4);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "salsa_par_sf failed (code {:?}):\nstdout:\n{}\nstderr:\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+

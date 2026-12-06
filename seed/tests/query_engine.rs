@@ -124,7 +124,7 @@ module Main where
         let r-sig = query-db-eval db [] k-sig (\() -> ("sig-foo", "h-sig-foo", [query-key-id k-src], DurLow)) in
         let r-use = query-db-eval db [] k-use (\() -> ("core-caller", "h-core-caller", [query-key-id k-sig], DurLow)) in
         case (r-std, r-sig, r-use) of
-          (QueryRecomputed _, QueryRecomputed _, QueryRecomputed _) ->
+          (QueryRecomputed "sig-id", QueryRecomputed "sig-foo", QueryRecomputed "core-caller") ->
             -- 4. Body-only edit to A.cinch (DurLow):
             --    * k-std-sig (DurHigh) must hit O(1) QueryHitFast!
             --    * k-sig recomputes with SAME hash "h-sig-foo" -> QueryBackdated!

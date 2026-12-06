@@ -7240,6 +7240,12 @@ pub(crate) fn simplify_with_foreign_and_projection(
         if opts.specialise_arguments {
             let devirt = crate::lambda_set::devirtualize(program, &mut fresh.local);
             if devirt > 0 {
+                // Devirtualization closed-world specializes bodies against the
+                // current call graph; invalidate specialization caches so later
+                // iterations never redirect new callers with different closures
+                // into an already-devirtualized clone.
+                specs.copies.clear();
+                dict_specs.memo.clear();
                 ticks.closure_calls += devirt;
                 ticks.ticks += devirt;
                 ticks.changed = true;

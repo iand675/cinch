@@ -1391,8 +1391,10 @@ module Cinch.PartialEval where
       let empty-st = LssState hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty False in
       let init-st = lss-init-state opaque-set defs-info defs empty-st in
       let settled = lss-fixpoint ctx defs init-st 8 in
-      let start-nid = pe-defs-max-id defs + 1 in
-      lss-rw-defs ctx settled start-nid 0 defs
+      if settled.changed then (defs, False)
+      else
+        let start-nid = pe-defs-max-id defs + 1 in
+        lss-rw-defs ctx settled start-nid 0 defs
 
   -- ---------------------------------------------------------------------------
   -- Entry point

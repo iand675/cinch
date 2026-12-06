@@ -1,20 +1,27 @@
 -- | Cinch.Query.Persist: on-disk JSON persistence for `CompilerDb` / `QueryDb`.
 --
 -- Serializes the Salsa revision clock, 3-tier durability clocks, `MemoMeta`
--- dependency graph, cached payloads, and `file_text` snapshot into canonical
--- JSON keyed by `Cinch.Host.compiler-epoch`.
+-- dependency graph, and derived cached payloads into deterministic JSON
+-- (`schema: 2`) keyed by `Cinch.Host.compiler-epoch`. Source texts are NOT
+-- persisted (source files already live on disk and are compared against
+-- `QSourceFile` `MemoMeta` hashes on sync).
 --
--- Advisory cache invariant:
---   * Missing, unreadable, corrupt, or epoch-mismatched cache files cleanly
---     fall back to a fresh `compiler-db-new lru-cap` — never crashing and
---     never weakening proofs, refinements, or contracts.
+-- Crash-safety & performance invariants:
+--   * Atomic write-then-`fs-rename` replacement so concurrent `cinch build`
+--     processes or interrupted builds never leave a half-written cache file.
+--   * Clean no-op builds (`not (compiler-db-is-dirty db)`) skip serialization
+--     and disk writes completely.
+--   * Missing, unreadable, corrupt, or epoch/schema-mismatched cache files
+--     cleanly fall back to a fresh `compiler-db-new lru-cap` — never crashing
+--     and never weakening proofs, refinements, or contracts.
 module Cinch.Query.Persist where
 
   import Algebra.Semigroup
-  import Cinch.Document (Json, JObj, JObjEnd, JArr, JArrEnd, JStr, JNum, JNull, parse-json, canonical-bytes)
+  import Cinch.Document (Json, JObj, JObjEnd, JArr, JArrEnd, JStr, JNum, JNull, parse-json, ordered-json-bytes)
   import Cinch.Host (compiler-epoch)
+  import Cinch.Interface (fnv-source-hash)
   import Cinch.LoweringScope (LoweringScope)
-  import Cinch.Query.Compiler (CompilerDb, CompilerDbSnapshot, compiler-db-new, compiler-db-snapshot, compiler-db-restore, compiler-db-set-file, compiler-db-check-module, compiler-db-emit-ir)
+  import Cinch.Query.Compiler (CompilerDb, CompilerDbSnapshot, compiler-db-new, compiler-db-snapshot, compiler-db-restore, compiler-db-is-dirty, compiler-db-clear-dirty, compiler-db-set-file, compiler-db-check-module, compiler-db-emit-ir)
   import Cinch.Query.Db (QueryDbSnapshot)
   import Cinch.Query.Types (Durability, DurLow, DurMedium, DurHigh, MemoMeta, QueryOutcome, QueryHitFast, QueryHitGreen, QueryBackdated, QueryRecomputed, QueryCanceled, QueryCycle)
   import Data.Int (int-from-i64)
@@ -24,7 +31,7 @@ module Cinch.Query.Persist where
   import Data.Result (Result, Ok, Err)
   import Data.Path (path-from-string)
   import Data.String (string-from-bytes)
-  import Effect.Fs (fs-read, fs-write)
+  import Effect.Fs (fs-read, fs-write, fs-rename)
   import Text.Parse (ParseOutcome, Parsed, Failed)
 
   export encode-compiler-db-snapshot, decode-compiler-db-snapshot
@@ -68,11 +75,6 @@ module Cinch.Query.Persist where
       None -> None
     _ -> None
 
-  encode-file-pairs :: List (String, String) -> Json
-  encode-file-pairs xs = case xs of
-    [] -> JArrEnd
-    (k, v) : rest -> JArr (JObj "k" (JStr k) (JObj "v" (JStr v) JObjEnd)) (encode-file-pairs rest)
-
   encode-entry :: (String, MemoMeta, Option String) -> Json
   encode-entry item = case item of
     (k, meta, opt-payload) ->
@@ -93,14 +95,13 @@ module Cinch.Query.Persist where
   encode-compiler-db-snapshot :: String -> CompilerDbSnapshot -> Json
   encode-compiler-db-snapshot epoch snap =
     let q = snap.csnap-query in
-    JObj "schema" (JNum 1)
+    JObj "schema" (JNum 2)
       (JObj "epoch" (JStr epoch)
         (JObj "rev" (u64-to-json (q.snap-rev))
           (JObj "dur_low" (u64-to-json (q.snap-dur-low))
             (JObj "dur_med" (u64-to-json (q.snap-dur-med))
               (JObj "dur_high" (u64-to-json (q.snap-dur-high))
-                (JObj "files" (encode-file-pairs (snap.csnap-files))
-                  (JObj "entries" (encode-entries (q.snap-entries)) JObjEnd)))))))
+                (JObj "entries" (encode-entries (q.snap-entries)) JObjEnd))))))
 
   obj-get :: String -> Json -> Option Json
   obj-get key doc = case doc of
@@ -116,15 +117,6 @@ module Cinch.Query.Persist where
   obj-u64 key doc = case obj-get key doc of
     Some j -> json-to-u64 j
     None -> None
-
-  decode-file-pairs :: Json -> Option (List (String, String))
-  decode-file-pairs j = case j of
-    JArrEnd -> Some []
-    JArr item rest ->
-      case (obj-str "k" item, obj-str "v" item, decode-file-pairs rest) of
-        (Some k, Some v, Some more) -> Some ((k, v) : more)
-        _ -> None
-    _ -> None
 
   decode-entry :: Json -> Option (String, MemoMeta, Option String)
   decode-entry item =
@@ -148,23 +140,32 @@ module Cinch.Query.Persist where
 
   decode-compiler-db-snapshot :: String -> Json -> Option CompilerDbSnapshot
   decode-compiler-db-snapshot expected-epoch doc =
-    case (obj-get "schema" doc, obj-str "epoch" doc, obj-u64 "rev" doc, obj-u64 "dur_low" doc, obj-u64 "dur_med" doc, obj-u64 "dur_high" doc, obj-get "files" doc, obj-get "entries" doc) of
-      (Some (JNum 1), Some ep, Some rev, Some dl, Some dm, Some dh, Some fj, Some ej) ->
+    case (obj-get "schema" doc, obj-str "epoch" doc, obj-u64 "rev" doc, obj-u64 "dur_low" doc, obj-u64 "dur_med" doc, obj-u64 "dur_high" doc, obj-get "entries" doc) of
+      (Some (JNum 2), Some ep, Some rev, Some dl, Some dm, Some dh, Some ej) ->
         if ep /= expected-epoch then None
-        else case (decode-file-pairs fj, decode-entries ej) of
-          (Some files, Some entries) ->
-            Some (CompilerDbSnapshot (QueryDbSnapshot rev dl dm dh entries) files)
-          _ -> None
+        else case decode-entries ej of
+          Some entries ->
+            Some (CompilerDbSnapshot (QueryDbSnapshot rev dl dm dh entries))
+          None -> None
       _ -> None
 
-  -- | Persist `CompilerDb` to disk as canonical JSON keyed by `compiler-epoch`.
+  -- | Atomically persist `CompilerDb` to disk as deterministic JSON keyed by
+  -- `compiler-epoch` via temp file + `fs-rename`.
   compiler-db-save-file :: forall r. using (io :: Io r) => String -> CompilerDb ->{IO r, MVar, Diverge} Result String Unit
   compiler-db-save-file path db =
     let snap = compiler-db-snapshot db in
     let doc = encode-compiler-db-snapshot compiler-epoch snap in
-    case fs-write (path-from-string path) (canonical-bytes doc) of
-      Ok _ -> Ok ()
-      Err _ -> Err ("failed to write query cache: " <> path)
+    let bytes = ordered-json-bytes doc in
+    let tmp-path = path-from-string (path <> ".tmp." <> fnv-source-hash bytes) in
+    let dst-path = path-from-string path in
+    case fs-write tmp-path bytes of
+      Err _ -> Err ("failed to write query cache staging file: " <> path)
+      Ok _ ->
+        case fs-rename tmp-path dst-path of
+          Err _ -> Err ("failed to atomically install query cache: " <> path)
+          Ok _ ->
+            let _ = compiler-db-clear-dirty db in
+            Ok ()
 
   -- | Hydrate `CompilerDb` from disk if present, valid, and matching `compiler-epoch`.
   -- Falls back cleanly to a fresh `compiler-db-new lru-cap` on miss or mismatch.
@@ -204,10 +205,12 @@ module Cinch.Query.Persist where
 
   -- | One-shot persisted Salsa build driver for `cinch build`:
   --   1. Hydrates `CompilerDb` from `cache-path` (if present & epoch-matched).
-  --   2. Syncs `entry-file` and `dep-files` from disk into `QSourceFile` inputs.
+  --   2. Syncs `entry-file` and `dep-files` from disk into meta-only `QSourceFile` inputs.
   --   3. Evaluates `check_module` and `emit_ir` under `scope` with full Salsa
-  --      red-green validation and span-free `ItemTree` early cutoff.
-  --   4. Persists the updated `CompilerDb` back to `cache-path`.
+  --      red-green validation, parallel `parMap` dep parsing, and span-free
+  --      `ItemTree` early cutoff.
+  --   4. Atomically persists `CompilerDb` back to `cache-path` ONLY if dirty
+  --      (clean no-op builds perform ZERO serialization and ZERO disk writes).
   query-cache-build-module
     :: forall r. using (io :: Io r)
     => String
@@ -218,7 +221,7 @@ module Cinch.Query.Persist where
     -> (LoweringScope -> String ->{MVar, Diverge} Result String String)
     ->{IO r, MVar, Diverge} Result String String
   query-cache-build-module cache-path entry-file dep-files scope check-fn emit-fn =
-    let db = compiler-db-load-file 256 cache-path in
+    let db = compiler-db-load-file 4096 cache-path in
     case sync-files-from-disk db (entry-file : dep-files) of
       Err e -> Err e
       Ok _ ->
@@ -226,6 +229,8 @@ module Cinch.Query.Persist where
           Err e -> Err e
           Ok _ ->
             let ir-res = outcome-to-result (compiler-db-emit-ir db entry-file dep-files scope emit-fn) in
-            case compiler-db-save-file cache-path db of
-              Ok _ -> ir-res
-              Err _ -> ir-res
+            if compiler-db-is-dirty db then
+              case compiler-db-save-file cache-path db of
+                Ok _ -> ir-res
+                Err _ -> ir-res
+            else ir-res

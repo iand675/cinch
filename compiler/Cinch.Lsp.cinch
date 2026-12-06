@@ -28,11 +28,10 @@ module Cinch.Lsp where
   import Cinch.Infer.Proof (elaboration-all-bindings, elaboration-proof-goals)
   import Cinch.Infer (elaborate-for-lsp)
   import Cinch.Inputs (read-interfaces)
-  import Cinch.Interface (fnv-ordered-json)
   import Cinch.Load (LoadedInterface, ImportedValue)
   import Cinch.Parallel (parse-nat-word)
   import Cinch.Parse (parse-program, parse-program-with-index)
-  import Cinch.Query.ItemTree (ModuleProjection, BodyMap, project-module, item-tree-hash)
+  import Cinch.Query.ItemTree (ModuleProjection, BodyMap, project-module, item-tree-hash, body-map-hash-of)
   import Cinch.ProofGoals (ProofGoalSnapshot, LocatedGoal, GoalStatus, GoalProved, GoalTodo, GoalFailed, GoalHole,
                            HypothesisStatus, HypActive, HypInvalidated, HypothesisKind, GoalHypothesis,
                            GoalSiteKind, SiteTactic, SiteProofTodo, SiteProofHole, SiteValueHole, SiteProofFailure,
@@ -46,7 +45,7 @@ module Cinch.Lsp where
   import Data.Bool
   import Data.Bytes (bytes-compare, bytes-copy-range, bytes-get, bytes-len, bytes-new)
   import Data.Char (char-code, char-from-code, is-ascii-alpha, is-ascii-digit)
-  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-fold)
+  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-delete)
   import Data.List (map, reverse, sort-by)
   import Data.Nat (nat-from-int, nat-to-int, saturating-sub)
   import Data.Option (Option, Some, None)
@@ -110,11 +109,12 @@ module Cinch.Lsp where
     lsp-goals :: List LocatedGoal
     lsp-defs :: List SymDef
     lsp-schemes :: HashMap String String
+    lsp-fingerprints :: HashMap String (String, String)
     lsp-shutdown :: Bool
 
   empty-lsp-state :: List LoadedInterface -> Bool -> LspState
   empty-lsp-state ifaces explicit =
-    LspState "" "" ifaces explicit [] [] [] [] hash-map-empty False
+    LspState "" "" ifaces explicit [] [] [] [] hash-map-empty hash-map-empty False
 
   -- ------------------------------------------------------------- JSON helpers
 
@@ -859,7 +859,7 @@ module Cinch.Lsp where
     let ifaces = st.lsp-interfaces in
     let base-schemes = index-interface-schemes ifaces hash-map-empty in
     case docs of
-      [] -> LspState (st.lsp-root-uri) (st.lsp-root-path) ifaces (st.lsp-explicit-ifaces) [] [] [] [] base-schemes (st.lsp-shutdown)
+      [] -> LspState (st.lsp-root-uri) (st.lsp-root-path) ifaces (st.lsp-explicit-ifaces) [] [] [] [] base-schemes (st.lsp-fingerprints) (st.lsp-shutdown)
       _ : _ ->
         let (bundle-text, bands) = build-bundle docs in
         let bundle-bytes = string-to-bytes bundle-text in
@@ -867,14 +867,14 @@ module Cinch.Lsp where
         case parse-program-with-index "<workspace>" bundle-bytes fix-headers of
           Failed bundle ->
             let diags = diags-from-parse-errors bands (bundle-errors bundle) in
-            LspState (st.lsp-root-uri) (st.lsp-root-path) ifaces (st.lsp-explicit-ifaces) docs diags [] [] base-schemes (st.lsp-shutdown)
+            LspState (st.lsp-root-uri) (st.lsp-root-path) ifaces (st.lsp-explicit-ifaces) docs diags [] [] base-schemes (st.lsp-fingerprints) (st.lsp-shutdown)
           Parsed prog _ ->
             let defs = index-program-defs (prog.modules) bands [] in
             let resolve-fn = \input -> resolve-program-with input ifaces in
             case expand-stages-with-report resolve-fn (\_ -> interface-headers ifaces) prog of
               Err exp-errs ->
                 let diags = map (diag-from-compiler bands) (explain-expansion-errors prog exp-errs) in
-                LspState (st.lsp-root-uri) (st.lsp-root-path) ifaces (st.lsp-explicit-ifaces) docs diags [] defs base-schemes (st.lsp-shutdown)
+                LspState (st.lsp-root-uri) (st.lsp-root-path) ifaces (st.lsp-explicit-ifaces) docs diags [] defs base-schemes (st.lsp-fingerprints) (st.lsp-shutdown)
               Ok (expanded, _) ->
                 let (resolved, res-errs) = resolve-program-with expanded ifaces in
                 let elab = elaborate-for-lsp ifaces "cinch" resolved in
@@ -885,7 +885,7 @@ module Cinch.Lsp where
                 let goals = sort-by compare-located-goal (unband-goals bands (elaboration-proof-goals elab)) in
                 let diags = err-diags <> todo-warnings-from-goals goals err-diags in
                 let schemes = index-checked-schemes (elaboration-all-bindings elab) base-schemes in
-                LspState (st.lsp-root-uri) (st.lsp-root-path) ifaces (st.lsp-explicit-ifaces) docs diags goals defs schemes (st.lsp-shutdown)
+                LspState (st.lsp-root-uri) (st.lsp-root-path) ifaces (st.lsp-explicit-ifaces) docs diags goals defs schemes (st.lsp-fingerprints) (st.lsp-shutdown)
 
   -- ---------------------------------------------------------- goal queries
 
@@ -1307,25 +1307,19 @@ module Cinch.Lsp where
     [] -> None
     (k, t) : rest -> if k == key then Some t else lookup-doc-text key rest
 
-  lsp-body-map-hash :: BodyMap -> String
-  lsp-body-map-hash bm =
-    hash-map-fold (\acc k v -> fnv-ordered-json (JObj "prev" (JStr acc) (JObj "k" (JStr k) (JObj "v" (JStr v) JObjEnd)))) (bm.body-map-module) (bm.body-map-entries)
-
   lsp-semantic-fingerprint :: String -> String -> Option (String, String)
   lsp-semantic-fingerprint key text = case parse-program key (string-to-bytes text) of
     Parsed prog [] -> case prog.modules of
       m : [] ->
         let proj = project-module m in
-        Some (item-tree-hash (proj.proj-item-tree), lsp-body-map-hash (proj.proj-body-map))
+        Some (item-tree-hash (proj.proj-item-tree), body-map-hash-of (proj.proj-body-map))
       _ -> None
     _ -> None
 
-  lsp-semantic-unchanged :: String -> String -> String -> Bool
-  lsp-semantic-unchanged key old-text new-text =
-    if old-text == new-text then True
-    else case (lsp-semantic-fingerprint key old-text, lsp-semantic-fingerprint key new-text) of
-      (Some (t1, b1), Some (t2, b2)) -> t1 == t2 && b1 == b2
-      _ -> False
+  update-fingerprint :: String -> Option (String, String) -> HashMap String (String, String) -> HashMap String (String, String)
+  update-fingerprint key fp-opt fps = case fp-opt of
+    Some fp -> hash-map-insert key fp fps
+    None -> hash-map-delete key fps
 
   handle-message :: forall r. using (io :: Io r) => LspState -> Bytes ->{IO r} (LspState, List Json, Bool)
   handle-message st body = case parse-json "<lsp>" body of
@@ -1348,12 +1342,12 @@ module Cinch.Lsp where
                                ]
                              else ["build/bootstrap/stage3/base.cpk", "base.cpk"] in
                        try-load-first-interfaces candidates in
-        let next = LspState root-uri root-path ifaces (st.lsp-explicit-ifaces) (st.lsp-docs) (st.lsp-diags) (st.lsp-goals) (st.lsp-defs) (index-interface-schemes ifaces hash-map-empty) False in
+        let next = LspState root-uri root-path ifaces (st.lsp-explicit-ifaces) (st.lsp-docs) (st.lsp-diags) (st.lsp-goals) (st.lsp-defs) (index-interface-schemes ifaces hash-map-empty) (st.lsp-fingerprints) False in
         (next, [result-response id-opt initialize-result], False)
       else if method == "initialized" || method == "workspace/didChangeConfiguration" then
         (st, [], False)
       else if method == "shutdown" then
-        let next = LspState (st.lsp-root-uri) (st.lsp-root-path) (st.lsp-interfaces) (st.lsp-explicit-ifaces) (st.lsp-docs) (st.lsp-diags) (st.lsp-goals) (st.lsp-defs) (st.lsp-schemes) True in
+        let next = LspState (st.lsp-root-uri) (st.lsp-root-path) (st.lsp-interfaces) (st.lsp-explicit-ifaces) (st.lsp-docs) (st.lsp-diags) (st.lsp-goals) (st.lsp-defs) (st.lsp-schemes) (st.lsp-fingerprints) True in
         (next, [result-response id-opt JNull], False)
       else if method == "exit" then
         (st, [], True)
@@ -1362,7 +1356,8 @@ module Cinch.Lsp where
         let uri = case json-str "uri" td of Some u -> u; None -> "" in
         let text = case json-str "text" td of Some t -> t; None -> "" in
         let key = key-of-uri st uri in
-        let st1 = LspState (st.lsp-root-uri) (st.lsp-root-path) (st.lsp-interfaces) (st.lsp-explicit-ifaces) (upsert-doc key text (st.lsp-docs)) (st.lsp-diags) (st.lsp-goals) (st.lsp-defs) (st.lsp-schemes) (st.lsp-shutdown) in
+        let fps1 = update-fingerprint key (lsp-semantic-fingerprint key text) (st.lsp-fingerprints) in
+        let st1 = LspState (st.lsp-root-uri) (st.lsp-root-path) (st.lsp-interfaces) (st.lsp-explicit-ifaces) (upsert-doc key text (st.lsp-docs)) (st.lsp-diags) (st.lsp-goals) (st.lsp-defs) (st.lsp-schemes) fps1 (st.lsp-shutdown) in
         let st2 = reanalyze st1 in
         (st2, publish-all-notes st2, False)
       else if method == "textDocument/didChange" then
@@ -1372,18 +1367,24 @@ module Cinch.Lsp where
               None -> "" in
         let key = key-of-uri st uri in
         let prev-text = lookup-doc-text key (st.lsp-docs) in
-        let st1 = LspState (st.lsp-root-uri) (st.lsp-root-path) (st.lsp-interfaces) (st.lsp-explicit-ifaces) (upsert-doc key text (st.lsp-docs)) (st.lsp-diags) (st.lsp-goals) (st.lsp-defs) (st.lsp-schemes) (st.lsp-shutdown) in
-        let same-semantic = case prev-text of
-              Some old-t -> lsp-semantic-unchanged key old-t text
-              None -> False in
-        if same-semantic then (st1, [], False)
+        let exact-same = case prev-text of Some old-t -> old-t == text; None -> False in
+        if exact-same then (st, [], False)
         else
-          let st2 = reanalyze st1 in
-          (st2, publish-all-notes st2, False)
+          let new-fp = lsp-semantic-fingerprint key text in
+          let fps1 = update-fingerprint key new-fp (st.lsp-fingerprints) in
+          let st1 = LspState (st.lsp-root-uri) (st.lsp-root-path) (st.lsp-interfaces) (st.lsp-explicit-ifaces) (upsert-doc key text (st.lsp-docs)) (st.lsp-diags) (st.lsp-goals) (st.lsp-defs) (st.lsp-schemes) fps1 (st.lsp-shutdown) in
+          let same-semantic = case (hash-map-lookup key (st.lsp-fingerprints), new-fp) of
+                (Some (t1, b1), Some (t2, b2)) -> t1 == t2 && b1 == b2
+                _ -> False in
+          if same-semantic then (st1, [], False)
+          else
+            let st2 = reanalyze st1 in
+            (st2, publish-all-notes st2, False)
       else if method == "textDocument/didClose" then
         let uri = extract-doc-uri params in
         let key = key-of-uri st uri in
-        let st1 = LspState (st.lsp-root-uri) (st.lsp-root-path) (st.lsp-interfaces) (st.lsp-explicit-ifaces) (remove-doc key (st.lsp-docs)) (st.lsp-diags) (st.lsp-goals) (st.lsp-defs) (st.lsp-schemes) (st.lsp-shutdown) in
+        let fps1 = hash-map-delete key (st.lsp-fingerprints) in
+        let st1 = LspState (st.lsp-root-uri) (st.lsp-root-path) (st.lsp-interfaces) (st.lsp-explicit-ifaces) (remove-doc key (st.lsp-docs)) (st.lsp-diags) (st.lsp-goals) (st.lsp-defs) (st.lsp-schemes) fps1 (st.lsp-shutdown) in
         let st2 = reanalyze st1 in
         (st2, [diagnostics-note uri []], False)
       else if method == "textDocument/hover" then
@@ -1505,7 +1506,7 @@ module Cinch.Lsp where
                     Ok loaded -> (loaded, True)
                     Err _ -> ([], False)
                   None -> ([], False) in
-            let st0 = LspState "" "" ifaces explicit [(file-path, src)] [] [] [] hash-map-empty False in
+            let st0 = LspState "" "" ifaces explicit [(file-path, src)] [] [] [] hash-map-empty hash-map-empty False in
             let st1 = reanalyze st0 in
             let matched = filter-goals-line (parsed.ps-line) (st1.lsp-goals) in
             if parsed.ps-json then do
