@@ -38,7 +38,7 @@ module Cinch.PackageWrite where
             else
               let next-chunks = if bytes-len cur == 0 then chunks else cur : chunks in
               (bytes-new tape-chunk-bytes, 0, next-chunks) in
-      let _ = if off + 4 <= bytes-len buf then bytes-write-le32 buf off val else () in
+      let _ = if off + 4 <= bytes-len buf then bytes-write-le32 buf (nat-to-i64 off) val else () in
       Tape (count + 1) buf (off + 4) prev False
 
   append-words :: List Nat -> Tape -> Tape

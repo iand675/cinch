@@ -23,10 +23,10 @@
     }
 
   -- | Convert only a bounded actual offset and preserve a distinct absence sentinel.
-  result-code :: Option Nat -> U32
+  result-code :: Option U64 -> U32
   result-code result = case result of
     None -> 4294967295
-    Some at -> if at <= 1048576 then let word = nat-to-i64 at in wrapping-i64-to-u32 word else 4294967294
+    Some at -> if le-u64 at 1048576 then wrapping-u64-to-u32 at else 4294967294
 
   -- | Hash all exact byte values against one retained checked view.
   all-keys :: ByteView -> U32 -> U64 -> U64
@@ -46,7 +46,7 @@
 
   -- | Include checked endpoints and complete ordered query results for one logical input span.
   observe-span :: Bytes -> U32 -> U32 -> U32 -> U64 -> U64
-  observe-span raw size start end hash = let a = u32-to-nat start in let b = u32-to-nat end in
+  observe-span raw size start end hash = let a = u32-to-u64 start in let b = u32-to-u64 end in
     case bytes-view-range raw a b of
       Err error -> 0
       Ok view -> let first = hash-word start hash in let second = hash-word end first in
@@ -96,8 +96,8 @@
       else False
 
   -- | Compare a public exact-byte result with a concrete expected relative offset.
-  index-is :: ByteView -> U8 -> Nat -> Bool
-  index-is view key expected = case byte-view-index-byte view key of None -> False; Some at -> at == expected
+  index-is :: ByteView -> U8 -> U64 -> Bool
+  index-is view key expected = case byte-view-index-byte view key of None -> False; Some at -> eq-u64 at expected
 
   -- | Require exact absence from one current checked view.
   index-absent :: ByteView -> U8 -> Bool

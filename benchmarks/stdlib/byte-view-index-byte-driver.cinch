@@ -43,24 +43,24 @@ module Main where
   offset :: Option Nat -> I64
   offset result = case result of
     None -> -1
-    Some at -> if at <= 9223372036854775807 then nat-to-i64 at else -2
+    Some at -> case checked-u64-to-i64 at of Some value -> value; None -> -2
 
   -- | Compare one exact-byte query with a fresh current one-byte snapshot and compiled pattern.
-  lookup :: Bool -> ByteView -> ByteView -> Option Nat
+  lookup :: Bool -> ByteView -> ByteView -> Option U64
   lookup pattern view separator = if byte-view-is-empty view then None else if pattern then
     let snapshot = byte-view-snapshot separator in let compiled = bytes-compile-pattern snapshot in byte-view-index-pattern view compiled
     else case byte-view-get separator 0 of None -> None; Some key -> byte-view-index-byte view key
 
   -- | Traverse every nonoverlapping delimiter match through public bounded views.
-  pipeline :: Bool -> ByteView -> ByteView -> Nat -> U64 -> U64
+  pipeline :: Bool -> ByteView -> ByteView -> U64 -> U64 -> U64
   pipeline pattern view separator position total = let remaining = byte-view-drop position view in
     case lookup pattern remaining separator of
       None -> let size = byte-view-length remaining in
-        if size <= 9223372036854775807 then let width = nat-to-i64 size in mix total width else 0
-      Some at -> if at <= 9223372036854775807 then
-        let value = nat-to-i64 at in let next-total = mix total value in
-        let following = position + at + 1 in pipeline pattern view separator following next-total
-        else 0
+        case checked-u64-to-i64 size of Some width -> mix total width; None -> 0
+      Some at -> case checked-u64-to-i64 at of
+        Some value -> let next-total = mix total value in
+          let following = wrapping-add-u64 position (wrapping-add-u64 at 1) in pipeline pattern view separator following next-total
+        None -> 0
 
   -- | Perform changed-input public operations with all per-query allocations and cleanup inside timing.
   work :: Bool -> Bool -> Bytes -> ByteView -> Bytes -> ByteView -> Nat -> Nat -> U64 -> U64

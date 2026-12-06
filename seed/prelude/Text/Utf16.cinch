@@ -148,9 +148,9 @@ module Text.Utf16 where
   encode-from :: Bool -> Bytes -> Nat -> Bytes -> Nat -> Nat
   encode-from big input i out oi =
     if i + 4 <= bytes-len input && oi + 8 <= bytes-len out then
-      let word = bytes-read-le32 input i in
+      let word = bytes-read-le32 input (nat-to-i64 i) in
       if eq-u32 (bit-and-u32 word 2155905152) 0 then
-        let written = bytes-write-le64 out oi (ordered big (widen-ascii word)) in
+        let written = bytes-write-le64 out (nat-to-i64 oi) (ordered big (widen-ascii word)) in
         encode-from big input (i + 4) out (oi + 8)
       else encode-scalar big input i out oi
     else encode-scalar big input i out oi
@@ -182,9 +182,9 @@ module Text.Utf16 where
   decode-from :: Bool -> Bytes -> Nat -> Bytes -> Nat -> Nat
   decode-from big input i out oi =
     if i + 8 <= bytes-len input && oi + 4 <= bytes-len out then
-      let word = ordered big (bytes-read-le64 input i) in
+      let word = ordered big (bytes-read-le64 input (nat-to-i64 i)) in
       if eq-u64 (bit-and-u64 word 18410996206198128512) 0 then
-        let written = bytes-write-le32 out oi (narrow-ascii word) in
+        let written = bytes-write-le32 out (nat-to-i64 oi) (narrow-ascii word) in
         decode-from big input (i + 8) out (oi + 4)
       else decode-scalar big input i out oi
     else decode-scalar big input i out oi

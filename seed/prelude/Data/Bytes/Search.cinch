@@ -37,12 +37,12 @@ module Data.Bytes.Search where
   -- | Find the last matching byte by reading complete sixteen-byte suffix blocks before the leading fringe.
   index-backward-blocks :: Bytes -> I64 -> U8 -> I64
   index-backward-blocks bs end byte =
-    if 16 <= end && end <= bytes-len-i64 bs then
-      let ne = nat-from-i64 end in
-      if 16 <= ne then
-        let start-nat = ne - 16 in
-        let start = wrapping-sub-i64 end 16 in
-        let chunk = bytes-load-u128 bs start-nat in
+    let n = bytes-len-i64 bs in
+    if 16 <= end && end <= n then
+      let start = wrapping-sub-i64 end 16 in
+      let nn = nat-from-i64 n in
+      if 16 <= nn && 0 <= start && nat-from-i64 start <= nn - 16 then
+        let chunk = bytes-load-u128-at bs start in
         let mask = simd-u8x16-movemask (simd-u8x16-cmpeq chunk (simd-u8x16-splat byte)) in
         if ne-u32 mask 0 then
           let lane = wrapping-sub-i64 31 (u32-to-i64 (leading-zeros-u32 mask)) in
@@ -72,9 +72,8 @@ module Data.Bytes.Search where
       if 16 <= nn then
         let lim = nn - 16 in
         if 0 <= at then
-          let ni = nat-from-i64 at in
-          if ni <= lim then
-            let chunk = bytes-load-u128 bs ni in
+          if nat-from-i64 at <= lim then
+            let chunk = bytes-load-u128-at bs at in
             let mask = simd-u8x16-movemask (simd-u8x16-cmpeq chunk (simd-u8x16-splat byte)) in
             let hits = u32-to-i64 (count-ones-u32 mask) in
             count-forward bs (wrapping-add-i64 at 16) byte (wrapping-add-i64 total hits)
@@ -92,15 +91,15 @@ module Data.Bytes.Search where
     else total
 
   -- | Convert a private signed search sentinel into an optional exact public byte offset.
-  found-offset :: I64 -> Option Nat
-  found-offset value = if 0 <= value then Some (nat-from-i64 value) else None
+  found-offset :: I64 -> Option U64
+  found-offset value = if 0 <= value then Some (wrapping-i64-to-u64 value) else None
 
   -- | Find the first exact byte value, returning no offset when the input contains no match.
-  bytes-index-byte :: Bytes -> U8 -> Option Nat
+  bytes-index-byte :: Bytes -> U8 -> Option U64
   bytes-index-byte input byte = found-offset (index-forward input byte)
 
   -- | Find the last exact byte value without decoding or changing the input.
-  bytes-last-index-byte :: Bytes -> U8 -> Option Nat
+  bytes-last-index-byte :: Bytes -> U8 -> Option U64
   bytes-last-index-byte input byte = found-offset (index-backward input byte)
 
   -- | Test whether any exact byte value occurs, including zero and high-bit byte values.
@@ -108,7 +107,7 @@ module Data.Bytes.Search where
   bytes-contains-byte input byte = ge-i64 (index-forward input byte) 0
 
   -- | Count every exact matching byte using sixteen-lane SIMD masks and a bounded scalar fringe.
-  bytes-count-byte :: Bytes -> U8 -> Nat
+  bytes-count-byte :: Bytes -> U8 -> U64
   bytes-count-byte input byte =
     let count = count-forward input 0 byte 0 in
-    if 0 <= count then nat-from-i64 count else 0
+    if 0 <= count then wrapping-i64-to-u64 count else 0

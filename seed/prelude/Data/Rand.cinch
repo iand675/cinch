@@ -226,7 +226,7 @@ module Data.Rand where
 
   -- | Store i at slot i from an index.
   fill :: Bytes -> Nat -> Nat -> Unit
-  fill buf i n = if i >= n then () else let w = (if 8 * i + 8 <= bytes-len buf then bytes-write-le64 buf (8 * i) (wrapping-i64-to-u64 (nat-to-i64-or i)) else ()) in fill buf (i + 1) n
+  fill buf i n = if i >= n then () else let off = 8 * i in let w = (if off + 8 <= bytes-len buf then let p = nat-to-i64 off in bytes-write-le64 buf p (wrapping-i64-to-u64 (nat-to-i64-or i)) else ()) in fill buf (i + 1) n
 
   -- | A small Nat as a machine integer.
   nat-to-i64-or :: Nat -> I64
@@ -239,8 +239,10 @@ module Data.Rand where
   -- | Exchange two slots.
   swap :: Bytes -> Nat -> Nat -> Unit
   swap buf i j =
-    if 8 * i + 8 <= bytes-len buf && 8 * j + 8 <= bytes-len buf then
-      (let a = bytes-read-le64 buf (8 * i) in let b = bytes-read-le64 buf (8 * j) in let x = bytes-write-le64 buf (8 * i) b in bytes-write-le64 buf (8 * j) a)
+    let oi = 8 * i in
+    let oj = 8 * j in
+    if oi + 8 <= bytes-len buf && oj + 8 <= bytes-len buf then
+      (let pi = nat-to-i64 oi in let pj = nat-to-i64 oj in let a = bytes-read-le64 buf pi in let b = bytes-read-le64 buf pj in let x = bytes-write-le64 buf pi b in bytes-write-le64 buf pj a)
     else ()
 
   -- | Slots from the top down, consed into a list.
@@ -249,7 +251,7 @@ module Data.Rand where
 
   -- | The index at a slot.
   slot :: Bytes -> Nat -> I64
-  slot buf i = if 8 * i + 8 <= bytes-len buf then wrapping-u64-to-i64 (bytes-read-le64 buf (8 * i)) else 0
+  slot buf i = let off = 8 * i in if off + 8 <= bytes-len buf then wrapping-u64-to-i64 (bytes-read-le64 buf (nat-to-i64 off)) else 0
 
   -- | The elements in slot order.
   gather :: forall a. Array a -> Bytes -> Nat -> Nat -> List a

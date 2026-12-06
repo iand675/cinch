@@ -149,8 +149,10 @@ module Data.Unicode.Range where
   -- | Store one validated interval with three checked little-endian word writes.
   write-triple :: Bytes -> Nat -> U32 -> U32 -> U32 -> Unit
   write-triple out at low high stride = if at + 12 <= bytes-len out then
-    let a = bytes-write-le32 out at low in let b = bytes-write-le32 out (at + 4) high in
-    bytes-write-le32 out (at + 8) stride else ()
+    let a1 = at + 4 in let a2 = at + 8 in
+    let p0 = nat-to-i64 at in let p1 = nat-to-i64 a1 in let p2 = nat-to-i64 a2 in
+    let a = bytes-write-le32 out p0 low in let b = bytes-write-le32 out p1 high in
+    bytes-write-le32 out p2 stride else ()
 
   -- | Serialize immutable 16-bit interval observations into private 32-bit slots.
   write-small :: List UnicodeRange16 -> Bytes -> Nat -> Unit
@@ -200,8 +202,10 @@ module Data.Unicode.Range where
   -- | Read one complete private custom triple into immutable scalar observations.
   custom-triple :: Bytes -> Nat -> Option (U32, U32, U32)
   custom-triple bytes index = let at = index * 12 in if at + 12 <= bytes-len bytes then
-    let low = bytes-read-le32 bytes at in let high = bytes-read-le32 bytes (at + 4) in
-    let stride = bytes-read-le32 bytes (at + 8) in Some (low, high, stride)
+    let a1 = at + 4 in let a2 = at + 8 in
+    let p0 = nat-to-i64 at in let p1 = nat-to-i64 a1 in let p2 = nat-to-i64 a2 in
+    let low = bytes-read-le32 bytes p0 in let high = bytes-read-le32 bytes p1 in
+    let stride = bytes-read-le32 bytes p2 in Some (low, high, stride)
     else None
 
   -- | Decode a preserved compact built-in interval without allocating or copying a table.

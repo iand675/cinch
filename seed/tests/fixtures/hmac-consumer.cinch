@@ -4,7 +4,7 @@ module Main where
   import Data.Bytes.Build
   import Text.Hex
 
-  vector :: HmacAlgorithm -> Nat -> String -> Bool
+  vector :: HmacAlgorithm -> U64 -> String -> Bool
   vector algo size expected =
     let key = bytes-repeat size (bytes-from-u8s [11]) in let prepared = hmac-key algo key in
     let change-key = if 0 < bytes-len key then bytes-set key 0 0 else () in

@@ -6,6 +6,7 @@ module Main where
   import Data.Bool
   import Data.Char
   import Data.List
+  import Data.Machine
   import Data.Mutable.Var
   import Data.Nat
   import Data.Unicode.Kernel
@@ -20,14 +21,14 @@ module Main where
   lengths :: List ByteView -> Bool
   lengths values = case values of
     Cons first (Cons second (Cons third Nil)) ->
-      byte-view-length first == 32 && byte-view-length second == 24 && byte-view-length third == 2
+      eq-u64 (byte-view-length first) 32 && eq-u64 (byte-view-length second) 24 && eq-u64 (byte-view-length third) 2
     other -> False
 
   -- | Record each exact field boundary through a genuine mutation capability.
   output :: forall (r :: Region). Var r Nat -> ByteView ->{Mut r} Bool
   output count part = let previous = var-read count in
-    let expected = ((if previous == 0 then 32 else if previous == 1 then 24 else 2) :: Nat) in
-    let next = (if byte-view-length part == expected then previous + 1 else 100) in
+    let expected = ((if previous == 0 then 32 else if previous == 1 then 24 else 2) :: U64) in
+    let next = (if eq-u64 (byte-view-length part) expected then previous + 1 else 100) in
     let saved = var-write count next in True
 
   -- | Preserve a real predicate effect while using the scalar Unicode classification path.

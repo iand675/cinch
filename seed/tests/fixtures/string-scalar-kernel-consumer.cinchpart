@@ -14,7 +14,7 @@
   raw-input :: String -> Bytes
   raw-input text = case hex-decode text of Ok raw -> raw; Err error -> bytes-new 0
   -- | Repeat exact reference bytes through the already tested source-distributed bulk constructor.
-  kernel-case :: String -> Nat -> Nat -> Bool
+  kernel-case :: String -> U64 -> Nat -> Bool
   kernel-case hex count expected = kernel-count (B.bytes-repeat count (raw-input hex)) expected
   -- | Generate only the two byte classes needed to exhaust all sixteen-lane flag combinations.
   mask-byte :: Nat -> InRange 0 255 Nat

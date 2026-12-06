@@ -391,8 +391,9 @@ module Text.Multipart where
   -- | Compare proved eight-byte words before the exact scalar prefix fringe.
   prefix-at :: Bytes -> Nat -> Bytes -> Nat -> Bool
   prefix-at input at prefix index =
-    if at + index + 8 <= bytes-len input && index + 8 <= bytes-len prefix then
-      eq-u64 (bytes-read-le64 input (at + index)) (bytes-read-le64 prefix index) && prefix-at input at prefix (index + 8)
+    let off = at + index in
+    if off + 8 <= bytes-len input && index + 8 <= bytes-len prefix then
+      eq-u64 (bytes-read-le64 input (nat-to-i64 off)) (bytes-read-le64 prefix (nat-to-i64 index)) && prefix-at input at prefix (index + 8)
     else if index < bytes-len prefix then
       if at + index < bytes-len input then bytes-get input (at + index) == bytes-get prefix index && prefix-at input at prefix (index + 1) else False
     else True

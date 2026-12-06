@@ -209,7 +209,7 @@ module Data.MapHash where
   read-tail :: Bytes -> Nat -> U64
   read-tail b pos =
     if pos + 4 <= bytes-len b then
-      let lo32 = u32-to-u64 (bytes-read-le32 b pos) in
+      let lo32 = u32-to-u64 (bytes-read-le32 b (nat-to-i64 pos)) in
       read-tail-bytes b (pos + 4) 32 lo32
     else
       read-tail-bytes b pos 0 0
@@ -242,7 +242,7 @@ module Data.MapHash where
     with (add = WrappingAddU64) in with (mul = WrappingMulU128) in
     if pos + 8 <= bytes-len b then
       let
-        w = bytes-read-le64 b pos
+        w = bytes-read-le64 b (nat-to-i64 pos)
         p = u64-to-u128 (w ^ s0) * u64-to-u128 (s1 ^ secret2)
         ns0 = (s1 + secret0) ^ low-u64 p
         ns1 = (s0 + w) ^ high-u64 p
@@ -304,7 +304,7 @@ module Data.MapHash where
       plen = bytes-len prefix
     out <- bytes-new (plen + 8)
     bytes-copy-range out prefix 0 0 plen
-    if plen + 8 <= bytes-len out then bytes-write-le64 out plen (swap-bytes-u64 digest) else ()
+    if plen + 8 <= bytes-len out then bytes-write-le64 out (nat-to-i64 plen) (swap-bytes-u64 digest) else ()
     out
 
   -- ---------------------------------------------------------------------
@@ -317,7 +317,7 @@ module Data.MapHash where
     with (add = WrappingAddU64) in with (mul = WrappingMulU128) in
     if pos + 8 <= bytes-len b then
       let
-        w = bytes-read-le64 b pos
+        w = bytes-read-le64 b (nat-to-i64 pos)
         p = u64-to-u128 (w ^ s0) * u64-to-u128 (s1 ^ secret2)
         ns0 = (s1 + secret0) ^ low-u64 p
         ns1 = (s0 + w) ^ high-u64 p

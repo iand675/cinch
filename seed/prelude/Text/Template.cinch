@@ -1612,6 +1612,12 @@ module Text.Template where
   bad-verb :: Nat -> TemplateValue -> Bytes
   bad-verb verb v = bytes-concat [string-to-bytes "%!", encode-rune verb, string-to-bytes "(", string-to-bytes (type-name v), string-to-bytes "=", format-value (plain-spec ()) 118 v, string-to-bytes ")"]
 
+  -- | Convert a natural repeat count to `U64` for `Data.Bytes.Build.bytes-repeat`.
+  repeat-u64 :: Nat -> U64
+  repeat-u64 n = case checked-nat-to-i64 n of
+    Some k -> if 0 <= k then wrapping-i64-to-u64 k else 0
+    None -> max-bound-u64
+
   -- | Pad to the width with spaces (left, or right with the minus flag), counting code points.
   pad :: Spec -> Bytes -> Bytes
   pad fs b = case fs of
@@ -1620,8 +1626,8 @@ module Text.Template where
       Some w ->
         let n = rune-count b 0 0 in
         if n >= w then b
-        else if minus then bytes-concat [b, bytes-repeat (w - n) (string-to-bytes " ")]
-        else bytes-concat [bytes-repeat (w - n) (string-to-bytes " "), b]
+        else if minus then bytes-concat [b, bytes-repeat (repeat-u64 (w - n)) (string-to-bytes " ")]
+        else bytes-concat [bytes-repeat (repeat-u64 (w - n)) (string-to-bytes " "), b]
 
   -- | Code points in UTF-8 text (invalid bytes count one each).
   rune-count :: Bytes -> Nat -> Nat -> Nat
@@ -1672,7 +1678,7 @@ module Text.Template where
 
   -- | Left-pad with zeros to a length.
   pad-left-zeros :: Bytes -> Nat -> Bytes
-  pad-left-zeros b n = if bytes-len b >= n then b else bytes-concat [bytes-repeat (n - bytes-len b) (string-to-bytes "0"), b]
+  pad-left-zeros b n = if bytes-len b >= n then b else bytes-concat [bytes-repeat (repeat-u64 (n - bytes-len b)) (string-to-bytes "0"), b]
 
   -- | Strings: %s %v, %q (quoted), %x and %X (hexadecimal bytes); the precision truncates to code points.
   format-string :: Spec -> Nat -> String -> TemplateValue -> Bytes
@@ -1766,7 +1772,7 @@ module Text.Template where
     Spec minus plus sharp space zero width prec ->
       let sign = if negative then string-to-bytes "-" else if plus then string-to-bytes "+" else if space then string-to-bytes " " else no-bytes () in
       case width of
-        Some w -> if zero && not minus && w > bytes-len sign + bytes-len body then bytes-concat [sign, bytes-repeat (w - bytes-len sign - bytes-len body) (string-to-bytes "0"), body] else pad fs (bytes-concat [sign, body])
+        Some w -> if zero && not minus && w > bytes-len sign + bytes-len body then bytes-concat [sign, bytes-repeat (repeat-u64 (w - bytes-len sign - bytes-len body)) (string-to-bytes "0"), body] else pad fs (bytes-concat [sign, body])
         None -> bytes-concat [sign, body]
 
   -- | The unsigned text of a finite float for a verb.
@@ -1824,7 +1830,7 @@ module Text.Template where
 
   -- | Right-pad with zeros, or cut, to a length.
   pad-right-zeros :: Bytes -> Nat -> Bytes
-  pad-right-zeros b n = if bytes-len b >= n then slice b 0 n else bytes-concat [b, bytes-repeat (n - bytes-len b) (string-to-bytes "0")]
+  pad-right-zeros b n = if bytes-len b >= n then slice b 0 n else bytes-concat [b, bytes-repeat (repeat-u64 (n - bytes-len b)) (string-to-bytes "0")]
 
   -- | The exact decimal digits of a finite binary64 magnitude (no trailing zeros) and the decimal point position.
   exact :: Nat -> Nat -> (Bytes, Int)

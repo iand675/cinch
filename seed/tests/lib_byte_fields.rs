@@ -363,7 +363,7 @@ fn reaches(functions: &std::collections::BTreeMap<&str, &str>, wanted: &str) -> 
                 });
         let unboxed_worker = symbol
             .strip_prefix(wanted)
-            .is_some_and(|suffix| suffix == "#cc" || suffix == "#cpr");
+            .is_some_and(|suffix| suffix == "#cc" || suffix == "#cpr" || suffix == "#tail");
         if symbol == wanted || unboxed_worker || specialized_collector {
             return true;
         }

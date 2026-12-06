@@ -764,7 +764,7 @@ module Crypto.P256 where
 
   -- | A big-endian 64-bit word.
   be64 :: Bytes -> Nat -> U64
-  be64 b o = if o + 8 <= bytes-len b then swap-bytes-u64 (bytes-read-le64 b o) else 0
+  be64 b o = if o + 8 <= bytes-len b then swap-bytes-u64 (bytes-read-le64 b (nat-to-i64 o)) else 0
 
   -- | 32 big-endian bytes at an offset as low and high halves.
   raw-pair :: Bytes -> Nat -> (U128, U128)

@@ -11,6 +11,7 @@ module Data.Bytes.Fields where
   import Data.Bool
   import Data.Char
   import Data.List
+  import Data.Machine
   import Data.Nat
   import Data.Option
   import Data.Producer
@@ -25,7 +26,7 @@ module Data.Bytes.Fields where
   -- Reusing a state replays its scan against current aliases; it does not share a hidden mutable cursor.
   data ByteFieldsState where
     -- | Store a sealed input view, the next byte position and whether the final field was returned.
-    FieldsState :: ByteView -> Nat -> Bool -> ByteFieldsState
+    FieldsState :: ByteView -> U64 -> Bool -> ByteFieldsState
 
   -- | Start independent explicit progress without reading input contents or invoking callbacks.
   byte-view-fields-start :: ByteView -> ByteFieldsState
@@ -35,27 +36,34 @@ module Data.Bytes.Fields where
   bytes-fields-start :: Bytes -> ByteFieldsState
   bytes-fields-start input = byte-view-fields-start (bytes-view input)
 
+  -- | Observe the bounded scalar step width as an unsigned machine word.
+  utf8-width-u64 :: Utf8.Utf8Step -> U64
+  utf8-width-u64 step = let w = Utf8.utf8-step-width step in
+    if w <= 4 then wrapping-i64-to-u64 (nat-to-i64 w) else 0
+
   -- | Retain the exact nonempty range found by an internal bounded scan.
-  field-span :: ByteView -> (begin :: Nat) -> refined (begin < end) Nat -> ByteView
-  field-span input begin end = byte-view-take (end - begin) (byte-view-drop begin input)
+  field-span :: ByteView -> U64 -> U64 -> ByteView
+  field-span input begin end =
+    if lt-u64 begin end then byte-view-take (wrapping-sub-u64 end begin) (byte-view-drop begin input)
+    else byte-view-take 0 input
 
   -- | Finish one active field at the logical end, or finish an all-delimiter suffix.
-  finish-field :: ByteView -> Nat -> Option Nat -> Step ByteFieldsState ByteView
+  finish-field :: ByteView -> U64 -> Option U64 -> Step ByteFieldsState ByteView
   finish-field input end start = case start of
     None -> Done
-    Some begin -> if begin < end then let part = field-span input begin end in Yield part (FieldsState input end True) else Done
+    Some begin -> if lt-u64 begin end then let part = field-span input begin end in Yield part (FieldsState input end True) else Done
 
   -- | Scan only after the previous predicate returned; never cache future decoded bytes across callbacks.
   -- The current scalar and width are observed before invoking the predicate, so its byte mutations do not change that increment.
-  scan-with :: forall (e :: Row). (Char ->{|e} Bool) -> ByteView -> Nat -> Option Nat ->{|e} Step ByteFieldsState ByteView
+  scan-with :: forall (e :: Row). (Char ->{|e} Bool) -> ByteView -> U64 -> Option U64 ->{|e} Step ByteFieldsState ByteView
   scan-with predicate input position start = let end = byte-view-length input in
-    if position >= end then finish-field input end start else
+    if ge-u64 position end then finish-field input end start else
       let decoded = byte-view-utf8-at input position in let value = Utf8.utf8-step-char decoded in
-      let width = Utf8.utf8-step-width decoded in let separator = predicate value in
-      let next = position + width in
+      let width = utf8-width-u64 decoded in let separator = predicate value in
+      let next = wrapping-add-u64 position width in
       if separator then case start of
         None -> scan-with predicate input next None
-        Some begin -> if begin < position then let part = field-span input begin position in Yield part (FieldsState input next False)
+        Some begin -> if lt-u64 begin position then let part = field-span input begin position in Yield part (FieldsState input next False)
           else scan-with predicate input next None
       else case start of
         None -> scan-with predicate input next (Some position)
@@ -68,41 +76,59 @@ module Data.Bytes.Fields where
     FieldsState input position finished -> if finished then Done else scan-with predicate input position None
 
   -- | End one current ASCII class run through the sealed SIMD observation.
-  ascii-run-end :: ByteView -> Nat -> Bool -> Nat
+  ascii-run-end :: ByteView -> U64 -> Bool -> U64
   ascii-run-end input position spaces = case byte-view-ascii-space-run-end input position spaces of
     None -> position
     Some end -> end
 
+  -- | Two-branch internal step avoiding an unreachable skip branch in recursive traversals.
+  data NextSpace where
+    -- | No further whitespace-delimited field remains.
+    NoField :: NextSpace
+    -- | Yield one retained nonempty field view and the subsequent immutable state.
+    OneField :: ByteView -> ByteFieldsState -> NextSpace
+
+  -- | Advance one default field in a two-branch step without inlining the scanner frame.
+  #[noinline]
+  next-space :: ByteFieldsState -> NextSpace
+  next-space state = case state of
+    FieldsState input position finished -> if finished then NoField else scan-space input position None
+
   -- | Scan default Unicode whitespace with full ASCII blocks and exact scalar fallback.
   -- No block result survives a yielded field, so future input mutations are observed on the next advance.
-  scan-space :: ByteView -> Nat -> Option Nat -> Step ByteFieldsState ByteView
+  scan-space :: ByteView -> U64 -> Option U64 -> NextSpace
   scan-space input position start = let end = byte-view-length input in
-    if position >= end then finish-field input end start else case start of
+    if ge-u64 position end then case start of
+      None -> NoField
+      Some begin -> if lt-u64 begin end then OneField (field-span input begin end) (FieldsState input end True) else NoField
+    else case start of
       None -> let at = ascii-run-end input position True in
-        if at >= end then Done else
+        if ge-u64 at end then NoField else
           let decoded = byte-view-utf8-at input at in let value = Utf8.utf8-step-char decoded in
-          let width = Utf8.utf8-step-width decoded in let next = at + width in
+          let width = utf8-width-u64 decoded in let next = wrapping-add-u64 at width in
           if unicode-is-space value then scan-space input next None else scan-space input next (Some at)
       Some begin -> let at = ascii-run-end input position False in
-        if at >= end then finish-field input end (Some begin) else
+        if ge-u64 at end then
+          if lt-u64 begin end then OneField (field-span input begin end) (FieldsState input end True) else NoField
+        else
           let decoded = byte-view-utf8-at input at in let value = Utf8.utf8-step-char decoded in
-          let width = Utf8.utf8-step-width decoded in let next = at + width in
+          let width = utf8-width-u64 decoded in let next = wrapping-add-u64 at width in
           if unicode-is-space value then
-            if begin < at then let part = field-span input begin at in Yield part (FieldsState input next False)
+            if lt-u64 begin at then OneField (field-span input begin at) (FieldsState input next False)
             else scan-space input next None
           else scan-space input next (Some begin)
 
   -- | Advance one default Unicode-whitespace field without copying its bytes.
   byte-fields-next :: ByteFieldsState -> Step ByteFieldsState ByteView
-  byte-fields-next state = case state of
-    FieldsState input position finished -> if finished then Done else scan-space input position None
+  byte-fields-next state = case next-space state of
+    NoField -> Done
+    OneField part next -> Yield part next
 
   -- | Materialize default fields with an accumulator and bounded tail recursion.
   collect-space :: ByteFieldsState -> List ByteView -> List ByteView
-  collect-space state reversed = case byte-fields-next state of
-    Done -> reverse reversed
-    Skip next -> collect-space next reversed
-    Yield part next -> let values = Cons part reversed in collect-space next values
+  collect-space state reversed = case next-space state of
+    NoField -> reverse reversed
+    OneField part next -> let values = Cons part reversed in collect-space next values
 
   -- | Materialize predicate fields while preserving every callback effect in scan order.
   collect-with :: forall (e :: Row). (Char ->{|e} Bool) -> ByteFieldsState -> List ByteView ->{|e} List ByteView
@@ -146,10 +172,9 @@ module Data.Bytes.Fields where
 
   -- | Visit default fields in order, stopping immediately when the yield callback returns False.
   visit-space :: forall (e :: Row). (ByteView ->{|e} Bool) -> ByteFieldsState ->{|e} Unit
-  visit-space output state = case byte-fields-next state of
-    Done -> ()
-    Skip next -> visit-space output next
-    Yield part next -> let more = output part in if more then visit-space output next else ()
+  visit-space output state = case next-space state of
+    NoField -> ()
+    OneField part next -> if output part then visit-space output next else ()
 
   -- | Interleave predicate and yield effects without reading beyond a yielded boundary.
   -- The next state already consumes the decoded terminator width before the callback can mutate those bytes.

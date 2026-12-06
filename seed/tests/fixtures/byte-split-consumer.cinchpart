@@ -37,18 +37,18 @@ module Main where
     }
 
   -- | Hash every aliased byte, after its separately observed fragment length.
-  hash-bytes :: ByteView -> Nat -> U64 -> U64
-  hash-bytes view at hash = if at < byte-view-length view then (case byte-view-get view at of
+  hash-bytes :: ByteView -> U64 -> U64 -> U64
+  hash-bytes view at hash = if lt-u64 at (byte-view-length view) then (case byte-view-get view at of
     None -> 0
     Some value -> let wide = u8-to-u32 value in let next = hash-word wide hash in
-      let following = at + 1 in hash-bytes view following next)
+      let following = wrapping-add-u64 at 1 in hash-bytes view following next)
     else hash
 
   -- | Add one complete output fragment to an ordered fingerprint and count.
   hash-part :: (U64, Nat) -> ByteView -> (U64, Nat)
   hash-part previous view = case previous of
-    (hash, count) -> let size = byte-view-length view in if size <= 1048576 then
-      let machine = nat-to-i64 size in let width = wrapping-i64-to-u32 machine in
+    (hash, count) -> let size = byte-view-length view in if le-u64 size 1048576 then
+      let width = wrapping-u64-to-u32 size in
       let first = hash-word width hash in let result = hash-bytes view 0 first in
       let next = count + 1 in (result, next)
       else (0, 0)
@@ -70,26 +70,26 @@ module Main where
   result-is hash count actual = case actual of (found, size) -> eq-u64 hash found && count == size
 
   -- | Check list, persistent producer and explicit pull-cursor results against the same independent outputs.
-  split-case :: String -> String -> Nat -> Nat -> Nat -> Bool -> Bool -> U64 -> Nat -> Bool
+  split-case :: String -> String -> U64 -> U64 -> U64 -> Bool -> Bool -> U64 -> Nat -> Bool
   split-case input delimiter start end limit-code after lines expected count = case hex-decode input of
     Err error -> False
     Ok raw -> case hex-decode delimiter of
       Err error -> False
       Ok separator -> case bytes-view-range raw start end of
         Err error -> False
-        Ok view -> let limit = (if limit-code == 0 then None else Some (limit-code - 1)) in
+        Ok view -> let limit = (if eq-u64 limit-code 0 then None else Some (wrapping-sub-u64 limit-code 1)) in
           let mode = (if after then SplitAfter else SplitBefore) in
           let factory = (if lines then byte-view-lines-factory view else byte-view-split-factory mode limit view (bytes-view separator)) in
           let initial = ((14695981039346656037, 0) :: (U64, Nat)) in
-          let whole = start == 0 && end == bytes-len raw in
-          let producer = (if limit-code == 0 then
+          let whole = eq-u64 start 0 && eq-u64 end (wrapping-i64-to-u64 (bytes-len-i64 raw)) in
+          let producer = (if eq-u64 limit-code 0 then
             if lines then (if whole then bytes-lines raw else byte-view-lines view)
             else if after then (if whole then bytes-split-after-seq raw separator else byte-view-split-after-seq view (bytes-view separator))
             else (if whole then bytes-split-seq raw separator else byte-view-split-seq view (bytes-view separator))
             else byte-split-producer factory) in
           let produced = prod-fold initial hash-part producer in
           let pulled = hash-cursor (byte-split-cursor factory) initial in
-          let values = (if lines then Nil else if limit-code == 0 then
+          let values = (if lines then Nil else if eq-u64 limit-code 0 then
             if after then (if whole then bytes-split-after raw separator else byte-view-split-after view (bytes-view separator))
             else (if whole then bytes-split raw separator else byte-view-split view (bytes-view separator))
             else if after then (if whole then bytes-split-after-limit limit raw separator else byte-view-split-after-limit limit view (bytes-view separator))
@@ -113,12 +113,12 @@ module Main where
   next-empty cursor = case byte-split-next cursor of None -> True; Some view -> False
 
   -- | Check a retained zero-filled fragment's complete extent and both endpoint bytes.
-  next-size :: ByteSplitCursor -> Nat -> Bool
+  next-size :: ByteSplitCursor -> U64 -> Bool
   next-size cursor expected = case byte-split-next cursor of
     None -> False
-    Some view -> byte-view-length view == expected && (if expected == 0 then True else
+    Some view -> eq-u64 (byte-view-length view) expected && (if eq-u64 expected 0 then True else
       (case byte-view-get view 0 of None -> False; Some value -> eq-u8 value 0)
-        && (case byte-view-get view (expected - 1) of None -> False; Some value -> eq-u8 value 0))
+        && (case byte-view-get view (wrapping-sub-u64 expected 1) of None -> False; Some value -> eq-u8 value 0))
 
   -- | Preserve exact cursor coordinates across byte and word-sized progress boundaries.
   counter-boundary-case :: Unit -> Bool
@@ -267,13 +267,13 @@ module Main where
     else ()
 
   -- | Count actual fragments and total retained bytes without recursing during unwinding.
-  measure-part :: (Nat, Nat) -> ByteView -> (Nat, Nat)
+  measure-part :: (Nat, U64) -> ByteView -> (Nat, U64)
   measure-part previous view = case previous of
     (count, total) -> let next = count + 1 in let size = byte-view-length view in
-      let bytes = total + size in (next, bytes)
+      let bytes = wrapping-add-u64 total size in (next, bytes)
 
   -- | Consume a materialized deep list through a tail accumulator.
-  measure-list :: List ByteView -> (Nat, Nat) -> (Nat, Nat)
+  measure-list :: List ByteView -> (Nat, U64) -> (Nat, U64)
   measure-list values previous = case values of
     Nil -> previous
     Cons value rest -> let next = measure-part previous value in measure-list rest next
@@ -284,8 +284,10 @@ module Main where
     let separator = bytes-from-u8s [44] in let values = bytes-split raw separator in
     let listed = measure-list values (0, 0) in
     let produced = prod-fold (0, 0) measure-part (bytes-split-after-seq raw separator) in
-    (case listed of (found, total) -> found == count + 1 && total == count)
-      && (case produced of (found, total) -> found == count + 1 && total == size)
+    let count-u = wrapping-i64-to-u64 (nat-to-i64 count) in
+    let size-u = wrapping-i64-to-u64 (nat-to-i64 size) in
+    (case listed of (found, total) -> found == count + 1 && eq-u64 total count-u)
+      && (case produced of (found, total) -> found == count + 1 && eq-u64 total size-u)
 
   -- | Parse the runtime-supplied deep count without staging recursive input construction.
   decimal :: String -> Nat

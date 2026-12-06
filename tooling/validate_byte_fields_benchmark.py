@@ -21,12 +21,12 @@ def scalar_source() -> Path:
     """Require the scalar control to change only the one documented private ASCII skipping helper."""
     original = (ROOT/'seed/prelude/Data/Bytes/Fields.cinch').read_text()
     old = '''  -- | End one current ASCII class run through the sealed SIMD observation.
-  ascii-run-end :: ByteView -> Nat -> Bool -> Nat
+  ascii-run-end :: ByteView -> U64 -> Bool -> U64
   ascii-run-end input position spaces = case byte-view-ascii-space-run-end input position spaces of
     None -> position
     Some end -> end'''
     new = '''  -- | Preserve scalar scanning as an isolated benchmark control with the same field and callback semantics.
-  ascii-run-end :: ByteView -> Nat -> Bool -> Nat
+  ascii-run-end :: ByteView -> U64 -> Bool -> U64
   ascii-run-end input position spaces = position'''
     path = ROOT/'benchmarks/stdlib/byte-fields-scalar.cinch'
     assert original.count(old) == 1 and path.read_text() == original.replace(old, new)

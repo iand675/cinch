@@ -34,8 +34,8 @@ DRIVER = r'''
     else if name == "dense" then input 3 17 else if name == "periodic" then input 6 17
     else let raw = bytes-new 17 in let written = if 0 < bytes-len raw then bytes-set raw 0 254 else () in raw
   -- | Represent an absent match with an independent length-plus-one sentinel.
-  offset :: ByteView -> Option Nat -> Nat
-  offset view result = case result of None -> byte-view-length view + 1; Some at -> at
+  offset :: ByteView -> Option U64 -> Nat
+  offset view result = case result of None -> u64-to-nat (byte-view-length view) + 1; Some at -> u64-to-nat at
   -- | Mutate one checked input byte before every public query so repeated work cannot be hoisted.
   mutate :: String -> Bytes -> Nat -> Unit
   mutate name raw i = let middle = nat-div (bytes-len raw) 2 in
@@ -50,11 +50,11 @@ DRIVER = r'''
   operation :: String -> ByteView -> BytePattern -> Nat
   operation kind view pattern = if kind == "index" then offset view (byte-view-index-pattern view pattern)
     else if kind == "last" then offset view (byte-view-last-index-pattern view pattern)
-    else if kind == "count" then byte-view-count-pattern view pattern
+    else if kind == "count" then u64-to-nat (byte-view-count-pattern view pattern)
     else let first = offset view (byte-view-index-pattern view pattern) in
       let last = offset view (byte-view-last-index-pattern view pattern) in
-      let count = byte-view-count-pattern view pattern in
-      let cut = case byte-view-cut-last-pattern view pattern of None -> 0; Some (before, after) -> byte-view-length before * 17 + byte-view-length after * 31 in
+      let count = u64-to-nat (byte-view-count-pattern view pattern) in
+      let cut = case byte-view-cut-last-pattern view pattern of None -> 0; Some (before, after) -> u64-to-nat (byte-view-length before) * 17 + u64-to-nat (byte-view-length after) * 31 in
       first + last * 257 + count * 65537 + cut
         + (if byte-view-has-prefix-pattern view pattern then 1048576 else 0)
         + (if byte-view-has-suffix-pattern view pattern then 16777216 else 0)

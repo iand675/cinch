@@ -274,8 +274,9 @@ module Cinch.ExportType where
   portable-arithmetic-operand :: UType -> Bool
   portable-arithmetic-operand ty = case ty of
     UIndexPromote value -> case value-carrier (type-kind value) of
-      Some (UCon name KType) -> name == "Int" || name == "Nat"
+      Some (UCon name KType) -> has name ["Int", "Nat", "I8", "I16", "I32", "I64", "Isize", "I128", "U8", "U16", "U32", "U64", "Usize", "U128", "Char"]
       other -> False
+    UIndexForget value -> portable-arithmetic-operand value
     other -> True
   usage-arrow-prefix :: Bool -> Bool -> List (Nat, String) -> Nat -> ArrowUsage -> UType -> Option (List (Result String String), List (Nat, String), UType)
   usage-arrow-prefix display positions scope position usage arrow =

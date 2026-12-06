@@ -73,15 +73,15 @@ module Main where
     }
 
   -- | Read one checked raw endpoint without exposing the view's retained backing.
-  endpoint :: ByteView -> Nat -> U8
+  endpoint :: ByteView -> U64 -> U8
   endpoint input at = case byte-view-get input at of None -> 0; Some value -> value
 
   -- | Consume a nonempty public field after sequencing every endpoint and machine conversion.
   field-hash :: U64 -> ByteView -> U64
   field-hash total part = let size = byte-view-length part in
-    if size > 0 && size <= 9223372036854775807 then
-      let last-at = size - 1 in let first = endpoint part 0 in let last = endpoint part last-at in
-      let width = nat-to-i64 size in hash-field total width first last
+    if gt-u64 size 0 then
+      let last-at = wrapping-sub-u64 size 1 in let first = endpoint part 0 in let last = endpoint part last-at in
+      case checked-u64-to-i64 size of Some width -> hash-field total width first last; None -> 0
       else 0
 
   -- | Consume the complete eager result before returning its checksum.
@@ -133,7 +133,7 @@ module Main where
       Ok view -> let held = var-new view in let original = hex-encode (sha256-bytes raw) in
         let begin = clock-monotonic-ns () in let checksum = work kind raw view iterations 0 0 in
         let finish = clock-monotonic-ns () in let kept-view = var-read held in
-        let kept-size = byte-view-length kept-view in let retained = hex-encode (sha256-bytes raw) in
+        let kept-size = u64-to-nat (byte-view-length kept-view) in let retained = hex-encode (sha256-bytes raw) in
         let elapsed = saturating-sub finish begin in let complete = word-nat checksum in
         let output = string-concat-all [nat-to-string elapsed," ",nat-to-string complete," ",original," ",retained," ",nat-to-string kept-size,"\n"] in
         let printed = ioWrite (string-to-bytes output) in 0

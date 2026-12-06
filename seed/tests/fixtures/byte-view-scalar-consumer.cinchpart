@@ -44,7 +44,7 @@ module Main where
 
   -- | Observe relative position, scalar, width and status independently.
   decode :: ByteView -> U32 -> U64 -> U64
-  decode view at hash = let relative = u32-to-nat at in let step = byte-view-utf8-at view relative in
+  decode view at hash = let relative = u32-to-u64 at in let step = byte-view-utf8-at view relative in
     let a = hash-word at hash in let character = utf8-step-char step in let cp = char-to-u32 character in
     let b = hash-word cp a in let width = utf8-step-width step in
     let raw-width = ((if width <= 4 then let wide = nat-to-i64 width in wrapping-i64-to-u32 wide else 4294967295) :: U32) in
@@ -63,7 +63,7 @@ module Main where
   spans :: Bytes -> U32 -> U32 -> U32 -> U64 -> U64
   spans raw size start end hash = if le-u32 start size then
     if le-u32 end size then
-      let a = u32-to-nat start in let b = u32-to-nat end in
+      let a = u32-to-u64 start in let b = u32-to-u64 end in
       case bytes-view-range raw a b of
         Err error -> 0
         Ok view -> let first = hash-word start hash in let second = hash-word end first in

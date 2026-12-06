@@ -17,7 +17,7 @@ module Effect.MapHash where
 
   -- | Read one little-endian 64-bit word from an entropy buffer, or zero past its end.
   read-seed-word :: Bytes -> Nat -> U64
-  read-seed-word b i = if i + 8 <= bytes-len b then bytes-read-le64 b i else 0
+  read-seed-word b i = if i + 8 <= bytes-len b then bytes-read-le64 b (nat-to-i64 i) else 0
 
   -- | Draw 128 bits of operating-system entropy to produce an independent MapSeed.
   maphash-make-seed :: forall r. using (io :: Io r) => Unit ->{IO r} MapSeed

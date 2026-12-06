@@ -281,7 +281,8 @@ module Text.Tar where
   -- | Check eight bytes at a time.
   zero-from :: Bytes -> Nat -> Nat -> Bool
   zero-from input at i =
-    if i < 512 && at + i + 8 <= bytes-len input then eq-u64 (bytes-read-le64 input (at + i)) 0 && zero-from input at (i + 8)
+    let pos = at + i in
+    if i < 512 && pos + 8 <= bytes-len input then eq-u64 (bytes-read-le64 input (nat-to-i64 pos)) 0 && zero-from input at (i + 8)
     else True
 
   -- | Bytes of a field up to its first NUL, in fresh storage.

@@ -189,7 +189,7 @@ fn tls12_role_defaults_and_handshake_matrix() {
   bytes-eq :: Bytes -> Bytes -> Bool
   bytes-eq a b = eq-i64 (bytes-compare a b) 0
 
-  make-big-payload :: Nat -> Bytes
+  make-big-payload :: U64 -> Bytes
   make-big-payload n =
     let unit = string-to-bytes "0123456789abcdef" in
     bytes-repeat n unit

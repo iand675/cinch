@@ -48,7 +48,7 @@ module Main where
       Cons wanted following -> let size = byte-view-length value in
         let bounded = (case byte-view-get value size of None -> True; Some byte -> False) in
         let refused = byte-view-set value size 0 == False in
-        size > 0 && bounded && refused && hex-encode (byte-view-snapshot value) == wanted && fields-equal rest following
+        gt-u64 size 0 && bounded && refused && hex-encode (byte-view-snapshot value) == wanted && fields-equal rest following
 
   -- | Apply an independent caller predicate to a scalar; default Unicode classification has its own output oracle.
   selected :: Nat -> Char -> Bool
@@ -82,7 +82,7 @@ module Main where
     let repeated = var-read events in silent && first-ok && observations-equal (reverse repeated) expected
 
   -- | Compare eager, persistent, explicit-state and effectful sequence paths with complete independent observations.
-  fields-case :: forall (r :: Region). String -> Nat -> Nat -> Nat -> Nat -> Bool -> List String -> List Observation -> List Observation ->{Mut r} Bool
+  fields-case :: forall (r :: Region). String -> U64 -> U64 -> Nat -> Nat -> Bool -> List String -> List Observation -> List Observation ->{Mut r} Bool
   fields-case encoded begin end mode maximum invoked expected eager-events sequence-events = case hex-decode encoded of
     Err error -> False
     Ok raw -> case bytes-view-range raw begin end of
@@ -101,7 +101,7 @@ module Main where
   save-event events event = let previous = var-read events in var-write events (Cons event previous)
 
   -- | Apply one checked byte mutation to a retained owner without exporting its backing.
-  change :: Bytes -> Nat -> U8 -> Unit
+  change :: Bytes -> U64 -> U8 -> Unit
   change input at value = let written = byte-view-set (bytes-view input) at value in ()
 
   -- | Apply the independent predicate's one-time mutation after recording the scalar and original bytes.
@@ -125,7 +125,7 @@ module Main where
         let a = change input 17 32 in let b = change input 18 120 in change input 19 121
         else if control == 5 then let a = change input 2 255 in change input 3 32
         else if control == 6 then let a = byte-view-set value 0 90 in ()
-        else let size = bytes-len input in if size > 0 then change input (size - 1) 122 else ()) in
+        else let size = bytes-len-i64 input in if gt-i64 size 0 then change input (wrapping-i64-to-u64 (wrapping-sub-i64 size 1)) 122 else ()) in
       save-event events (Callback 2 0 "" (hex-encode input)) else ()) in
     maximum == 0 || next < maximum
 
@@ -191,13 +191,13 @@ module Main where
   count-deep :: List ByteView -> Nat -> Nat
   count-deep values total = case values of
     Nil -> total
-    Cons value rest -> if byte-view-length value == 1 then (case byte-view-get value 0 of
+    Cons value rest -> if eq-u64 (byte-view-length value) 1 then (case byte-view-get value 0 of
       Some byte -> if eq-u8 byte 97 then let next = total + 1 in count-deep rest next else 0
       None -> 0) else 0
 
   -- | Count a callback field only after checking its exact length and complete byte contents.
   output-deep :: forall (r :: Region). Var r Nat -> ByteView ->{Mut r} Bool
-  output-deep count value = let correct = byte-view-length value == 1 && (case byte-view-get value 0 of Some byte -> eq-u8 byte 97; None -> False) in
+  output-deep count value = let correct = eq-u64 (byte-view-length value) 1 && (case byte-view-get value 0 of Some byte -> eq-u8 byte 97; None -> False) in
     let previous = var-read count in let next = (if correct then previous + 1 else 18446744073709551616) in
     let saved = var-write count next in True
 

@@ -311,7 +311,7 @@ module Text.Binary.Layout where
   clear-padding :: Bytes -> Nat -> Nat -> Unit
   clear-padding output start remaining =
     if remaining >= 8 && start + 8 <= bytes-len output then
-      let written = bytes-write-le64 output start 0 in
+      let written = bytes-write-le64 output (nat-to-i64 start) 0 in
       let next = start + 8 in let left = remaining - 8 in clear-padding output next left
     else if remaining > 0 && start < bytes-len output then
       let written = bytes-set output start 0 in
@@ -696,7 +696,7 @@ module Text.Binary.Layout where
   binary-decode-uvarint input start =
     if start > bytes-len input then Err (BinaryInvalidOffset start (bytes-len input))
     else if start + 8 <= bytes-len input then
-      let word = bytes-read-le64 input start in let ends = bit-and-u64 (bit-not-u64 word) 0x8080808080808080 in
+      let word = bytes-read-le64 input (nat-to-i64 start) in let ends = bit-and-u64 (bit-not-u64 word) 0x8080808080808080 in
       if not (eq-u64 ends 0) then case Wire.binary-read-uvarint input start of
         Ok result -> Ok result
         Err error -> varint-prefix input start 0 0 0

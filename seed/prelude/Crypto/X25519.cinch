@@ -112,7 +112,7 @@ module Crypto.X25519 where
 
   -- | Bitwise OR of every eight-byte word of a 32-byte buffer.
   or-words :: Bytes -> Nat -> U64 -> U64
-  or-words input i acc = if i + 8 <= bytes-len input then or-words input (i + 8) (acc | bytes-read-le64 input i) else acc
+  or-words input i acc = if i + 8 <= bytes-len input then or-words input (i + 8) (acc | bytes-read-le64 input (nat-to-i64 i)) else acc
 
   -- | The ladder state: x1, x2, z2, x3, z3 and the pending swap bit.
   data Ladder where

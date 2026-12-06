@@ -337,6 +337,12 @@ module Text.TabWriter where
       if rounded >= text-width then nat-div (rounded - text-width + tab-width - 1) tab-width else 0
     else 0
 
+  -- | Convert a natural padding count to `U64` for `Data.Bytes.Build.bytes-repeat`.
+  repeat-u64 :: Nat -> U64
+  repeat-u64 n = case checked-nat-to-i64 n of
+    Some k -> if 0 <= k then wrapping-i64-to-u64 k else 0
+    None -> max-bound-u64
+
   -- | Pad text of width text-width to the column width with the padding byte, or with tabs.
   pad :: TabConfig -> Nat -> Nat -> Bool -> List Bytes -> List Bytes
   pad config text-width column use-tabs out = case config of
@@ -344,6 +350,6 @@ module Text.TabWriter where
       if byte == 9 || use-tabs then
         if tab-width == 0 then out
         else
-          Cons (bytes-repeat (tab-count column text-width tab-width) (bytes-from-u8s [9])) out
-      else if column > text-width then Cons (bytes-repeat (column - text-width) (bytes-from-u8s [wrapping-i64-to-u8 (nat-to-i64 byte)])) out
+          Cons (bytes-repeat (repeat-u64 (tab-count column text-width tab-width)) (bytes-from-u8s [9])) out
+      else if column > text-width then Cons (bytes-repeat (repeat-u64 (column - text-width)) (bytes-from-u8s [wrapping-i64-to-u8 (nat-to-i64 byte)])) out
       else out

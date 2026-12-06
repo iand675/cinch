@@ -99,13 +99,13 @@ module Crypto.Aes where
   sched-word :: Bytes -> Nat -> U32
   sched-word buf i =
     let off = i * 4 in
-    if off + 4 <= bytes-len buf then bytes-read-le32 buf off else 0
+    if off + 4 <= bytes-len buf then bytes-read-le32 buf (nat-to-i64 off) else 0
 
   -- | Write a 32-bit word at slot i in the flat schedule buffer.
   put-sched-word :: Bytes -> Nat -> U32 -> Unit
   put-sched-word buf i v =
     let off = i * 4 in
-    if off + 4 <= bytes-len buf then bytes-write-le32 buf off v else ()
+    if off + 4 <= bytes-len buf then bytes-write-le32 buf (nat-to-i64 off) v else ()
 
   -- | Read 128-bit round key r from the flat schedule buffer.
   sched-key :: Bytes -> Nat -> U128
@@ -117,7 +117,9 @@ module Crypto.Aes where
   copy-key-words :: Bytes -> Bytes -> Nat -> Nat -> Unit
   copy-key-words dst key i nk =
     if i < nk && 4 * i + 4 <= bytes-len key then do
-      put-sched-word dst i (bytes-read-le32 key (4 * i))
+      let off = 4 * i
+      let p = nat-to-i64 off
+      put-sched-word dst i (bytes-read-le32 key p)
       copy-key-words dst key (i + 1) nk
     else ()
 

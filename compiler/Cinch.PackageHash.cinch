@@ -43,7 +43,7 @@ module Cinch.PackageHash where
   fill-table source size table offset seed =
     if offset + 8 <= bytes-len table then
       let prefix = wrapping-mul-u64 (bit-xor-u64 seed 44) 1099511628211 in
-      let written = bytes-write-le64 table offset (visit-bytes source size 0 prefix) in
+      let written = bytes-write-le64 table (nat-to-i64 offset) (visit-bytes source size 0 prefix) in
       fill-table source size table (offset + 8) (wrapping-add-u64 seed 1)
     else ()
 
@@ -55,7 +55,7 @@ module Cinch.PackageHash where
   compose-table left right factor output offset =
     if offset + 8 <= bytes-len output then
       let before = read-hash left (nat-to-i64 offset) in
-      let written = bytes-write-le64 output offset (apply-table right factor before) in
+      let written = bytes-write-le64 output (nat-to-i64 offset) (apply-table right factor before) in
       compose-table left right factor output (offset + 8)
     else ()
 

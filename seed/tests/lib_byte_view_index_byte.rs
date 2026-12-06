@@ -73,12 +73,21 @@ fn consumer(checks: &[String]) -> String {
             "  import Data.String\n  import Text.Hex\n",
         );
     source.push_str(HELPERS);
-    let mut dispatch = "False".to_owned();
-    for (index, check) in checks.iter().enumerate().rev() {
-        source.push_str(&format!("\n  -- | Observe one complete exact-byte owner group.\n  group{index} :: Unit -> Bool\n  group{index} unit = {check}\n"));
-        dispatch = format!("if index == \"{index}\" then group{index} () else {dispatch}");
+    let mut batch_names = Vec::new();
+    for (batch_idx, chunk) in checks.chunks(32).enumerate() {
+        let base = batch_idx * 32;
+        let mut dispatch = "False".to_owned();
+        for (offset, check) in chunk.iter().enumerate().rev() {
+            let index = base + offset;
+            source.push_str(&format!("\n  -- | Observe one complete exact-byte owner group.\n  group{index} :: Unit -> Bool\n  group{index} unit = {check}\n"));
+            dispatch = format!("if index == \"{index}\" then group{index} () else {dispatch}");
+        }
+        let batch_fn = format!("selected-batch{batch_idx}");
+        source.push_str(&format!("\n  -- | Select one bounded exact-byte batch.\n  {batch_fn} :: String -> Bool\n  {batch_fn} index = {dispatch}\n"));
+        batch_names.push(format!("{batch_fn} index"));
     }
-    source.push_str(&format!("\n  -- | Select one complete independent query group.\n  selected :: String -> Bool\n  selected index = {dispatch}\n  -- | Observe complete byte-query and ownership results.\n  main :: Unit ->{{IO r}} Int\n  main unit = with (io = newIO ()) in case process-args () of\n    Ok (Cons index Nil) -> if selected index then 0 else 1\n    other -> 2\n"));
+    let combined = batch_names.join(" || ");
+    source.push_str(&format!("\n  -- | Select one complete independent query group.\n  selected :: String -> Bool\n  selected index = {combined}\n  -- | Observe complete byte-query and ownership results.\n  main :: Unit ->{{IO r}} Int\n  main unit = with (io = newIO ()) in case process-args () of\n    Ok (Cons index Nil) -> if selected index then 0 else 1\n    other -> 2\n"));
     source
 }
 

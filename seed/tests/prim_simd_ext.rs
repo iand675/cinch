@@ -124,8 +124,9 @@ module Main where
     let _ = fill-pattern ref-buf 0 in
     let val = pack16 0x01 0x23 0x45 0x67 0x89 0xAB 0xCD 0xEF 0x10 0x32 0x54 0x76 0x98 0xBA 0xDC 0xFE in
     if pos + 16 <= bytes-len buf then
-      let _ = bytes-write-le128 buf pos val in
-      let got = bytes-read-le128 buf pos in
+      let p = nat-to-i64 pos in
+      let _ = bytes-write-le128 buf p val in
+      let got = bytes-read-le128 buf p in
       let roundtrip = eq-u128 got val in
       let bytes-match = check-le128-bytes buf pos val 0 in
       let before-ok = check-slice-eq buf ref-buf 0 pos in

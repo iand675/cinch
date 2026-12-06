@@ -1607,7 +1607,7 @@ module Text.Json.Codec where
   unsigned-digits :: Bytes -> Nat -> U64 -> Option U64
   unsigned-digits input at total =
     if at + 8 <= bytes-len input then
-      let group = decimal-eight (bytes-read-le64 input at) in
+      let group = decimal-eight (bytes-read-le64 input (nat-to-i64 at)) in
       if lt-u64 group 100000000 && (lt-u64 total 184467440737 || (eq-u64 total 184467440737 && le-u64 group 9551615)) then unsigned-digits input (at + 8) (wrapping-add-u64 (wrapping-mul-u64 total 100000000) group) else None
     else if at < bytes-len input then
       let byte = bytes-get input at in
@@ -1733,7 +1733,7 @@ module Text.Json.Codec where
   -- | Whether every byte is zero, using complete word loads followed by a bounded fringe.
   bytes-zero-from :: Bytes -> Nat -> Bool
   bytes-zero-from input at =
-    if at + 8 <= bytes-len input then if eq-u64 (bytes-read-le64 input at) 0 then bytes-zero-from input (at + 8) else False
+    if at + 8 <= bytes-len input then if eq-u64 (bytes-read-le64 input (nat-to-i64 at)) 0 then bytes-zero-from input (at + 8) else False
     else if at < bytes-len input then if bytes-get input at == 0 then bytes-zero-from input (at + 1) else False
     else True
 

@@ -1453,7 +1453,10 @@ module Text.Xml where
       else
         let level = if opening then depth else minus depth 1 in
         let lead = if newline then bytes-from-u8s [10] else bytes-new 0 in
-        let text = bytes-concat [lead, margin, bytes-repeat level indent] in
+        let level-u = case checked-nat-to-i64 level of
+              Some k -> if 0 <= k then wrapping-i64-to-u64 k else 0
+              None -> max-bound-u64 in
+        let text = bytes-concat [lead, margin, bytes-repeat level-u indent] in
         let out2 = if bytes-len text > 0 then Cons text out else out in
         XmlEncoder out2 tags scopes prefixes seq margin indent (if opening then depth + 1 else level) opening True (written || bytes-len text > 0)
 

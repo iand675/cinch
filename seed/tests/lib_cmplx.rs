@@ -85,6 +85,7 @@ module Main where
   import Data.Float
   import Data.Complex
   import Data.Bytes.Word
+  import Data.Nat
   import Text.Hex
 
   -- | Decode hexadecimal fixture words into bytes.
@@ -93,7 +94,7 @@ module Main where
 
   -- | Read little-endian 64-bit word at index (zero out of bounds).
   w :: Bytes -> Nat -> U64
-  w b i = if 8 * i + 8 <= bytes-len b then bytes-read-le64 b (8 * i) else 0
+  w b i = let off = 8 * i in if off + 8 <= bytes-len b then bytes-read-le64 b (nat-to-i64 off) else 0
 
   -- | Read a binary64 value at word index.
   v :: Bytes -> Nat -> F64

@@ -3890,7 +3890,7 @@ module Text.HtmlTemplate where
 
   -- | Left-pad byte buffer `b` with ASCII `'0'` to width `n`.
   pad-left-zeros :: Bytes -> Nat -> Bytes
-  pad-left-zeros b n = if bytes-len b >= n then b else bytes-concat [bytes-repeat (minus n (bytes-len b)) (string-to-bytes "0"), b]
+  pad-left-zeros b n = if bytes-len b >= n then b else bytes-concat [bytes-repeat (case checked-nat-to-i64 (minus n (bytes-len b)) of Some k -> if 0 <= k then wrapping-i64-to-u64 k else 0; None -> 0) (string-to-bytes "0"), b]
 
   -- | Length in bytes of the valid UTF-8 sequence starting at `i` (1 to 4), or 0 if invalid.
   rune-size :: Bytes -> Nat -> Nat

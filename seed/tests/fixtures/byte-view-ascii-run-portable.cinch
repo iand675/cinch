@@ -3,15 +3,15 @@ module Main where
   import Data.Bytes
   import Data.Bytes.View
   import Data.Bool
-  import Data.Nat
+  import Data.Machine
   import Data.Option
   import Data.Result
 
   -- | Require an exact owner-relative run boundary.
-  endpoint :: ByteView -> Nat -> Bool -> Nat -> Bool
+  endpoint :: ByteView -> U64 -> Bool -> U64 -> Bool
   endpoint input at spaces expected = case byte-view-ascii-space-run-end input at spaces of
     None -> False
-    Some found -> found == expected
+    Some found -> eq-u64 found expected
 
   -- | Force complete SIMD blocks, scalar tails, non-ASCII stops and invalid bounds through the public adapter.
   main :: Int

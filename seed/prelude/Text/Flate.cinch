@@ -125,13 +125,13 @@ module Text.Flate where
   get-u32 :: Bytes -> Nat -> U32
   get-u32 buf idx =
     let off = idx * 4 in
-    if off + 4 <= bytes-len buf then bytes-read-le32 buf off else 0
+    if off + 4 <= bytes-len buf then bytes-read-le32 buf (nat-to-i64 off) else 0
 
   -- | Write a little-endian 32-bit word at slot index i (byte offset i * 4).
   set-u32 :: Bytes -> Nat -> U32 -> Unit
   set-u32 buf idx v =
     let off = idx * 4 in
-    if off + 4 <= bytes-len buf then bytes-write-le32 buf off v else ()
+    if off + 4 <= bytes-len buf then bytes-write-le32 buf (nat-to-i64 off) v else ()
 
   -- | Read a natural number stored in 32-bit slot index i.
   get-w :: Bytes -> Nat -> Nat
@@ -1410,7 +1410,7 @@ module Text.Flate where
         if nbits2 >= 32 then
           case bw-ensure (BitWriter buf len bits2 nbits2) 4 of
             BitWriter buf3 len3 bits3 nbits3 -> do
-              if len3 + 4 <= bytes-len buf3 then bytes-write-le32 buf3 len3 (wrapping-u64-to-u32 bits3)
+              if len3 + 4 <= bytes-len buf3 then bytes-write-le32 buf3 (nat-to-i64 len3) (wrapping-u64-to-u32 bits3)
                 else ()
               BitWriter buf3 (len3 + 4) (bits3 >> (32 :: U32)) (sub-sat nbits3 32)
         else BitWriter buf len bits2 nbits2

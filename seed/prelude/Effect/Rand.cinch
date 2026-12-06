@@ -9,6 +9,7 @@ module Effect.Rand where
   import Data.Bytes
   import Data.Bytes.Word
   import Data.ChaCha8
+  import Data.Nat
   import Data.Rand
   import Data.Result
   import Effect.Random
@@ -17,7 +18,7 @@ module Effect.Rand where
 
   -- | A little-endian word of a buffer (zero past its end).
   word :: Bytes -> Nat -> U64
-  word b i = if i + 8 <= bytes-len b then bytes-read-le64 b i else 0
+  word b i = if i + 8 <= bytes-len b then bytes-read-le64 b (nat-to-i64 i) else 0
 
   -- | A PCG generator seeded with 128 bits of operating-system entropy.
   random-pcg :: forall r. using (io :: Io r) => Unit ->{IO r} Pcg

@@ -9,7 +9,7 @@
     else needle
 
   -- | Observe long endpoint agreements with a late interior mismatch using independent complete input digests.
-  endpoint-case :: Nat -> Nat -> Nat -> Nat -> String -> String -> Bool
+  endpoint-case :: Nat -> Nat -> U64 -> U64 -> String -> String -> Bool
   endpoint-case size width start end raw-digest needle-digest =
     let raw = input 4 size in let needle = endpoint-needle width in
     let exact = hex-encode (sha256-bytes raw) == raw-digest && hex-encode (sha256-bytes needle) == needle-digest in
@@ -18,5 +18,5 @@
       Ok view -> let pattern = bytes-compile-pattern needle in
         exact && offset-is (byte-view-index-pattern view pattern) (-1)
           && offset-is (byte-view-last-index-pattern view pattern) (-1)
-          && byte-view-count-pattern view pattern == 0
+          && eq-u64 (byte-view-count-pattern view pattern) 0
           && not (byte-view-has-prefix-pattern view pattern) && not (byte-view-has-suffix-pattern view pattern)

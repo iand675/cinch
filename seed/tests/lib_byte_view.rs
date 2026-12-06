@@ -239,14 +239,13 @@ module Main where
   import Data.Bytes.View
   import Data.Bool
   import Data.Machine
-  import Data.Nat
   import Data.Option
 
   -- | Observe an optional relative byte offset.
-  is-at :: Option Nat -> Nat -> Bool
+  is-at :: Option U64 -> U64 -> Bool
   is-at found expected = case found of
     None -> False
-    Some at -> at == expected
+    Some at -> eq-u64 at expected
 
   -- | Exercise SIMD forward/backward search, endpoint filtering, count, equality and comparison.
   main :: Int
@@ -265,7 +264,7 @@ module Main where
     let found-byte = byte-view-index-byte view 98 in
     let same = byte-view-equal view view in
     let cmp = byte-view-compare view (bytes-view needle) in
-    if is-at first 8 && is-at last 8 && is-at last-one 9 && count == 1 && count-one == 1
+    if is-at first 8 && is-at last 8 && is-at last-one 9 && eq-u64 count 1 && eq-u64 count-one 1
       && is-at found-byte 9 && same && eq-i64 cmp (-1) then 0 else 1
 "#,
     ]

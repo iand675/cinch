@@ -140,8 +140,9 @@ module Text.Gzip where
     Err _ -> Err GzipInvalidDeflate
     Ok (bytes, end) ->
       if end + 8 <= bytes-len src then
-        if bytes-read-le32 src end /= crc32 bytes then Err GzipChecksumMismatch
-        else if bytes-read-le32 src (end + 4) /= size-word bytes then Err GzipSizeMismatch
+        let end4 = end + 4 in let p0 = nat-to-i64 end in let p4 = nat-to-i64 end4 in
+        if bytes-read-le32 src p0 /= crc32 bytes then Err GzipChecksumMismatch
+        else if bytes-read-le32 src p4 /= size-word bytes then Err GzipSizeMismatch
         else Ok (bytes, end + 8)
       else Err GzipTruncated
 

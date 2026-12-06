@@ -440,10 +440,13 @@ module Data.Unicode.Kernel where
     Nil -> ()
     Cons rule rest -> case rule of
       MkUnicodeCaseRange low high upper lower title -> if at + 20 <= bytes-len out then
-        let a = bytes-write-le32 out at low in let b = bytes-write-le32 out (at + 4) high in
-        let c = bytes-write-le32 out (at + 8) (wrapping-i32-to-u32 upper) in
-        let d = bytes-write-le32 out (at + 12) (wrapping-i32-to-u32 lower) in
-        let e = bytes-write-le32 out (at + 16) (wrapping-i32-to-u32 title) in
+        let a1 = at + 4 in let a2 = at + 8 in let a3 = at + 12 in let a4 = at + 16 in
+        let p0 = nat-to-i64 at in let p1 = nat-to-i64 a1 in
+        let p2 = nat-to-i64 a2 in let p3 = nat-to-i64 a3 in let p4 = nat-to-i64 a4 in
+        let a = bytes-write-le32 out p0 low in let b = bytes-write-le32 out p1 high in
+        let c = bytes-write-le32 out p2 (wrapping-i32-to-u32 upper) in
+        let d = bytes-write-le32 out p3 (wrapping-i32-to-u32 lower) in
+        let e = bytes-write-le32 out p4 (wrapping-i32-to-u32 title) in
         write-case-rules rest out (at + 20)
         else ()
 
@@ -544,9 +547,12 @@ module Data.Unicode.Kernel where
   -- | Return an independent immutable observation of one private checked rule record.
   custom-case-rule-at :: Bytes -> Nat -> Option UnicodeCaseRange
   custom-case-rule-at rules index = let at = index * 20 in if at + 20 <= bytes-len rules then
-    let low = bytes-read-le32 rules at in let high = bytes-read-le32 rules (at + 4) in
-    let upper = bytes-read-le32 rules (at + 8) in let lower = bytes-read-le32 rules (at + 12) in
-    let title = bytes-read-le32 rules (at + 16) in
+    let a1 = at + 4 in let a2 = at + 8 in let a3 = at + 12 in let a4 = at + 16 in
+    let p0 = nat-to-i64 at in let p1 = nat-to-i64 a1 in
+    let p2 = nat-to-i64 a2 in let p3 = nat-to-i64 a3 in let p4 = nat-to-i64 a4 in
+    let low = bytes-read-le32 rules p0 in let high = bytes-read-le32 rules p1 in
+    let upper = bytes-read-le32 rules p2 in let lower = bytes-read-le32 rules p3 in
+    let title = bytes-read-le32 rules p4 in
     Some (MkUnicodeCaseRange low high (wrapping-u32-to-i32 upper) (wrapping-u32-to-i32 lower) (wrapping-u32-to-i32 title))
     else None
 

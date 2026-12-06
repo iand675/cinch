@@ -48,7 +48,7 @@ module Text.Crc32 where
     let pos = index * 4 in
     if index < 256 && pos + 4 <= bytes-len storage then do
       let word = advance poly (wrapping-i64-to-u32 (nat-to-i64 index)) 8
-      bytes-write-le32 storage pos word
+      bytes-write-le32 storage (nat-to-i64 pos) word
       fill-table storage poly (index + 1) (fingerprint-word acc word)
     else acc
 
@@ -64,7 +64,7 @@ module Text.Crc32 where
         prev = table-word storage prev-off
         low = u8-to-nat (wrapping-u32-to-u8 prev)
         next = (prev >> 8) ^ table-word storage (low * 4)
-      if cur-off + 4 <= bytes-len storage then bytes-write-le32 storage cur-off next else ()
+      if cur-off + 4 <= bytes-len storage then bytes-write-le32 storage (nat-to-i64 cur-off) next else ()
       fill-slices storage slice (index + 1)
 
   -- | Apply a reflected polynomial for the requested number of bits.
@@ -89,7 +89,7 @@ module Text.Crc32 where
 
   -- | Read a complete little-endian entry from private table storage.
   table-word :: Bytes -> Nat -> U32
-  table-word storage pos = if pos + 4 <= bytes-len storage then bytes-read-le32 storage pos else 0
+  table-word storage pos = if pos + 4 <= bytes-len storage then bytes-read-le32 storage (nat-to-i64 pos) else 0
 
   -- | Observe a base entry at an index in 0..255; other indices return None.
   crc32-table-entry :: Crc32Table -> Nat -> Option U32

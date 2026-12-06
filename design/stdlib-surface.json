@@ -106,9 +106,9 @@
       ],
       "capabilities": {
         "IndexByte": "Data.Bytes.Search.bytes-index-byte; Data.Bytes.View.byte-view-index-byte additionally queries owner-retaining bounded views with relative offsets",
-        "LastIndexByte": "Data.Bytes.Search.bytes-last-index-byte -> Option Nat",
+        "LastIndexByte": "Data.Bytes.Search.bytes-last-index-byte -> Option U64",
         "Clone": "Data.Bytes.Build.bytes-clone; always fresh mutable output",
-        "Repeat": "Data.Bytes.Build.bytes-repeat; count-first checked natural input",
+        "Repeat": "Data.Bytes.Build.bytes-repeat; count-first checked machine-word input",
         "Join": "Data.Bytes.Build.bytes-join; separator-aware fresh output",
         "Contains": "Data.Bytes.View.bytes-contains",
         "Count": "Data.Bytes.View.bytes-count, including raw UTF8 empty separator policy",

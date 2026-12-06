@@ -242,7 +242,7 @@ module Main where
 
   -- | Observe a complete private owned-heap fixture field without an unchecked load.
   owned-field :: Bytes -> Nat -> U64
-  owned-field bytes index = if index + 8 <= bytes-len bytes then bytes-read-le64 bytes index else 0
+  owned-field bytes index = if index + 8 <= bytes-len bytes then bytes-read-le64 bytes (nat-to-i64 index) else 0
 
   -- | Order mutable fixture records by priority followed by identity.
   owned-before :: Bytes -> Bytes -> Bool

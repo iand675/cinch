@@ -385,7 +385,7 @@ module Text.Csv.Record where
   -- | Preserve the original short-buffer loop without allocating or entering bulk traversal setup.
   seek-byte-small :: Bytes -> (at :: Nat) -> InRange 0 255 Nat -> refined (at <= out) Nat
   seek-byte-small input at wanted =
-    if at + 8 <= bytes-len input && eq-u8 (contains-byte8 (bytes-read-le64 input at) (wrapping-i64-to-u8 (nat-to-i64 wanted))) 0 then seek-byte-small input (at + 8) wanted
+    if at + 8 <= bytes-len input && eq-u8 (contains-byte8 (bytes-read-le64 input (nat-to-i64 at)) (wrapping-i64-to-u8 (nat-to-i64 wanted))) 0 then seek-byte-small input (at + 8) wanted
     else if at < bytes-len input then if bytes-get input at == wanted then at else seek-byte-small input (at + 1) wanted
     else at
 
@@ -393,7 +393,7 @@ module Text.Csv.Record where
   -- | Traverse large buffers using retained owners and machine-counter SIMD spans.
   seek-byte-large :: Bytes -> (at :: Nat) -> InRange 0 255 Nat -> refined (at <= out) Nat
   seek-byte-large input at wanted =
-    if at + 8 <= bytes-len input && eq-u8 (contains-byte8 (bytes-read-le64 input at) (wrapping-i64-to-u8 (nat-to-i64 wanted))) 0 then
+    if at + 8 <= bytes-len input && eq-u8 (contains-byte8 (bytes-read-le64 input (nat-to-i64 at)) (wrapping-i64-to-u8 (nat-to-i64 wanted))) 0 then
       let next = at + 8 in
       let skipped = bulk-match input next (wrapping-i64-to-u8 (nat-to-i64 wanted)) in
       let begin = next + skipped in
@@ -486,7 +486,7 @@ module Text.Csv.Record where
   -- | Preserve the original short-buffer loop without allocating or entering bulk traversal setup.
   plain-end-small :: Bytes -> Nat -> Char -> InRange 0 255 Nat -> Bool -> FieldEnd
   plain-end-small input at delimiter first lazy =
-    if at + 8 <= bytes-len input && eq-u8 (special8 (bytes-read-le64 input at) (wrapping-i64-to-u8 (nat-to-i64 first))) 0 then plain-end-small input (at + 8) delimiter first lazy
+    if at + 8 <= bytes-len input && eq-u8 (special8 (bytes-read-le64 input (nat-to-i64 at)) (wrapping-i64-to-u8 (nat-to-i64 first))) 0 then plain-end-small input (at + 8) delimiter first lazy
     else if at >= bytes-len input then RecordEnd at
     else let byte = bytes-get input at in
       if byte == 10 then RecordEnd at
@@ -498,7 +498,7 @@ module Text.Csv.Record where
   -- | Traverse large buffers using retained owners and machine-counter SIMD spans.
   plain-end-large :: Bytes -> Nat -> Char -> InRange 0 255 Nat -> Bool -> FieldEnd
   plain-end-large input at delimiter first lazy =
-    if at + 8 <= bytes-len input && eq-u8 (special8 (bytes-read-le64 input at) (wrapping-i64-to-u8 (nat-to-i64 first))) 0 then
+    if at + 8 <= bytes-len input && eq-u8 (special8 (bytes-read-le64 input (nat-to-i64 at)) (wrapping-i64-to-u8 (nat-to-i64 first))) 0 then
       let next = at + 8 in
       plain-fringe input (next + bulk-special input next (wrapping-i64-to-u8 (nat-to-i64 first)) 34) 16 delimiter first lazy
     else plain-fringe input at 8 delimiter first lazy
@@ -666,7 +666,7 @@ module Text.Csv.Record where
   -- | Preserve the original short-buffer loop without allocating or entering bulk traversal setup.
   field-special-small :: Bytes -> Nat -> Char -> InRange 0 255 Nat -> Bool
   field-special-small input at delimiter first =
-    if at + 8 <= bytes-len input && eq-u8 (special8 (bytes-read-le64 input at) (wrapping-i64-to-u8 (nat-to-i64 first))) 0 && eq-u8 (contains-byte8 (bytes-read-le64 input at) 13) 0 then field-special-small input (at + 8) delimiter first
+    if at + 8 <= bytes-len input && eq-u8 (special8 (bytes-read-le64 input (nat-to-i64 at)) (wrapping-i64-to-u8 (nat-to-i64 first))) 0 && eq-u8 (contains-byte8 (bytes-read-le64 input (nat-to-i64 at)) 13) 0 then field-special-small input (at + 8) delimiter first
     else if at < bytes-len input then
       let byte = bytes-get input at in
       byte == 34 || byte == 13 || byte == 10 || (byte == first && at-delimiter input at delimiter) || field-special-small input (at + 1) delimiter first
@@ -676,7 +676,7 @@ module Text.Csv.Record where
   -- | Traverse large buffers using retained owners and machine-counter SIMD spans.
   field-special-large :: Bytes -> Nat -> Char -> InRange 0 255 Nat -> Bool
   field-special-large input at delimiter first =
-    if at + 8 <= bytes-len input && eq-u8 (special8 (bytes-read-le64 input at) (wrapping-i64-to-u8 (nat-to-i64 first))) 0 && eq-u8 (contains-byte8 (bytes-read-le64 input at) 13) 0 then
+    if at + 8 <= bytes-len input && eq-u8 (special8 (bytes-read-le64 input (nat-to-i64 at)) (wrapping-i64-to-u8 (nat-to-i64 first))) 0 && eq-u8 (contains-byte8 (bytes-read-le64 input (nat-to-i64 at)) 13) 0 then
       let next = at + 8 in field-special-fringe input (next + bulk-special input next (wrapping-i64-to-u8 (nat-to-i64 first)) 13) 16 delimiter first
     else field-special-fringe input at 8 delimiter first
 
@@ -710,7 +710,7 @@ module Text.Csv.Record where
   -- | Preserve the original short-buffer loop without allocating or entering bulk traversal setup.
   quoted-size-small :: Bytes -> Nat -> Bool -> Nat -> Nat
   quoted-size-small field at crlf total =
-    if at + 8 <= bytes-len field && quoted-ordinary8 (bytes-read-le64 field at) then quoted-size-small field (at + 8) crlf (total + 8)
+    if at + 8 <= bytes-len field && quoted-ordinary8 (bytes-read-le64 field (nat-to-i64 at)) then quoted-size-small field (at + 8) crlf (total + 8)
     else if at < bytes-len field then
       let byte = bytes-get field at in
       let extra = if byte == 34 || (byte == 10 && crlf) then (2 :: Nat) else if byte == 13 && crlf then 0 else 1 in
@@ -721,7 +721,7 @@ module Text.Csv.Record where
   -- | Traverse large buffers using retained owners and machine-counter SIMD spans.
   quoted-size-large :: Bytes -> Nat -> Bool -> Nat -> Nat
   quoted-size-large field at crlf total =
-    if at + 8 <= bytes-len field && quoted-ordinary8 (bytes-read-le64 field at) then
+    if at + 8 <= bytes-len field && quoted-ordinary8 (bytes-read-le64 field (nat-to-i64 at)) then
       let n = 8 + bulk-special field (at + 8) 34 13 in quoted-size-large field (at + n) crlf (total + n)
     else if at < bytes-len field then
       let byte = bytes-get field at in
@@ -737,7 +737,7 @@ module Text.Csv.Record where
   -- | Preserve the original short-buffer loop without allocating or entering bulk traversal setup.
   write-quoted-small :: Bytes -> Nat -> Bytes -> Nat -> Bool -> Unit
   write-quoted-small field at out oi crlf =
-    if at + 8 <= bytes-len field && oi + 8 <= bytes-len out && quoted-ordinary8 (bytes-read-le64 field at) then
+    if at + 8 <= bytes-len field && oi + 8 <= bytes-len out && quoted-ordinary8 (bytes-read-le64 field (nat-to-i64 at)) then
       let copied = bytes-copy-range out field oi at 8 in write-quoted-small field (at + 8) out (oi + 8) crlf
     else if at < bytes-len field then
       let byte = bytes-get field at in
@@ -757,7 +757,7 @@ module Text.Csv.Record where
   -- | Traverse large buffers using retained owners and machine-counter SIMD spans.
   write-quoted-large :: Bytes -> Nat -> Bytes -> Nat -> Bool -> Unit
   write-quoted-large field at out oi crlf =
-    if at + 8 <= bytes-len field && oi + 8 <= bytes-len out && quoted-ordinary8 (bytes-read-le64 field at) then
+    if at + 8 <= bytes-len field && oi + 8 <= bytes-len out && quoted-ordinary8 (bytes-read-le64 field (nat-to-i64 at)) then
       let n = 8 + bulk-special field (at + 8) 34 13 in
       if oi + n <= bytes-len out && at + n <= bytes-len field then
         let copied = bytes-copy-range out field oi at n in write-quoted-large field (at + n) out (oi + n) crlf

@@ -11,12 +11,23 @@ const HELPERS: &str = include_str!("fixtures/byte-split-consumer.cinchpart");
 /// Select independent bounded groups without raising checked-RC quarantine limits.
 fn consumer(checks: &[String], width: usize) -> String {
     let mut source = HELPERS.to_owned();
-    let mut dispatch = "False".to_owned();
-    for (index, group) in checks.chunks(width).enumerate().rev() {
-        source.push_str(&format!("\n  -- | Observe complete independent split group {index}.\n  group{index} :: Unit -> Bool\n  group{index} unit = all [\n{}\n    ]\n", group.iter().map(|value| format!("    ({value})")).collect::<Vec<_>>().join(",\n")));
-        dispatch = format!("if index == \"{index}\" then group{index} () else {dispatch}");
+    let total_groups = checks.chunks(width).len();
+    let chunks: Vec<&[String]> = checks.chunks(width).collect();
+    let mut batch_names = Vec::new();
+    for (batch_idx, chunk_slice) in chunks.chunks(32).enumerate() {
+        let base = batch_idx * 32;
+        let mut dispatch = "False".to_owned();
+        for (offset, group) in chunk_slice.iter().enumerate().rev() {
+            let index = base + offset;
+            source.push_str(&format!("\n  -- | Observe complete independent split group {index}.\n  group{index} :: Unit -> Bool\n  group{index} unit = all [\n{}\n    ]\n", group.iter().map(|value| format!("    ({value})")).collect::<Vec<_>>().join(",\n")));
+            dispatch = format!("if index == \"{index}\" then group{index} () else {dispatch}");
+        }
+        let batch_fn = format!("selected-batch{batch_idx}");
+        source.push_str(&format!("\n  -- | Select bounded independent split batch {batch_idx} of {total_groups}.\n  {batch_fn} :: String -> Bool\n  {batch_fn} index = {dispatch}\n"));
+        batch_names.push(format!("{batch_fn} index"));
     }
-    source.push_str(&format!("\n  -- | Select a bounded complete output and lifecycle observation.\n  selected :: String -> Bool\n  selected index = {dispatch}\n  -- | Run the selected independent split group with runtime deep-input sizes.\n  main :: Unit ->{{IO r}} Int\n  main unit = with (io = newIO ()) in case process-args () of\n    Ok (Cons index (Cons size Nil)) -> if index == \"deep\" then (if deep-case (decimal size) then 0 else 1) else 2\n    Ok (Cons index Nil) -> if selected index then 0 else 1\n    other -> 2\n"));
+    let combined = batch_names.join(" || ");
+    source.push_str(&format!("\n  -- | Select a bounded complete output and lifecycle observation.\n  selected :: String -> Bool\n  selected index = {combined}\n  -- | Run the selected independent split group with runtime deep-input sizes.\n  main :: Unit ->{{IO r}} Int\n  main unit = with (io = newIO ()) in case process-args () of\n    Ok (Cons index (Cons size Nil)) -> if index == \"deep\" then (if deep-case (decimal size) then 0 else 1) else 2\n    Ok (Cons index Nil) -> if selected index then 0 else 1\n    other -> 2\n"));
     source
 }
 

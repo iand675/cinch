@@ -151,14 +151,14 @@ module Main where
   import Data.Bytes
   import Data.Bytes.Search
   import Data.Bool
-  import Data.Nat
+  import Data.Machine
   import Data.Option
 
   -- | Observe an optional exact byte offset.
-  is-at :: Option Nat -> Nat -> Bool
+  is-at :: Option U64 -> U64 -> Bool
   is-at found expected = case found of
     None -> False
-    Some at -> at == expected
+    Some at -> eq-u64 at expected
 
   -- | Exercise forward, backward, membership and count queries across 16-byte SIMD blocks and fringes.
   main :: Int
@@ -168,7 +168,7 @@ module Main where
     let last = bytes-last-index-byte raw 0 in
     let present = bytes-contains-byte raw 255 in
     let count = bytes-count-byte raw 0 in
-    if is-at first 0 && is-at last 16 && present && count == 5 then 0 else 1
+    if is-at first 0 && is-at last 16 && present && eq-u64 count 5 then 0 else 1
 "#,
     ]
     .join("\n");

@@ -97,13 +97,14 @@ const HELPERS: &str = r#"-- | Reference binary64 consumers.
 module Main where
   import Data.Float
   import Data.Bytes.Word
+  import Data.Nat
   import Text.Hex
   -- | Fixture words.
   words :: String -> Bytes
   words text = case hex-decode text of Ok v -> v; Err e -> bytes-new 0
   -- | The word at an index (zero outside).
   w :: Bytes -> Nat -> U64
-  w b i = if 8 * i + 8 <= bytes-len b then bytes-read-le64 b (8 * i) else 0
+  w b i = let off = 8 * i in if off + 8 <= bytes-len b then bytes-read-le64 b (nat-to-i64 off) else 0
   -- | A value at an index.
   v :: Bytes -> Nat -> F64
   v b i = f64-from-bits (w b i)

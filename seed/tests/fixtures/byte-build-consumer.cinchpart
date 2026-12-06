@@ -17,9 +17,12 @@ module Main where
       %value = or i32 %0, 0
       ret i32 %value
     }
-  -- | Preserve each bounded fixture count as an opaque runtime natural.
-  runtime-count :: Nat -> Nat
-  runtime-count n = if n <= 1048576 then u32-to-nat (runtime-word (wrapping-i64-to-u32 (nat-to-i64 n))) else 0
+  -- | Preserve each bounded fixture count as an opaque runtime unsigned count.
+  runtime-count :: U64 -> U64
+  runtime-count n = if le-u64 n 1048576 then u32-to-u64 (runtime-word (wrapping-u64-to-u32 n)) else 0
+  -- | Preserve each bounded fixture cycle count as an opaque runtime natural.
+  runtime-cycles :: Nat -> Nat
+  runtime-cycles n = if n <= 1048576 then u32-to-nat (runtime-word (wrapping-i64-to-u32 (nat-to-i64 n))) else 0
   -- | Conjoin every independent observation.
   all :: List Bool -> Bool
   all values = case values of Nil -> True; Cons first rest -> first && all rest
@@ -30,11 +33,11 @@ module Main where
   same :: Bytes -> Bytes -> Bool
   same a b = eq-i64 (bytes-compare a b) 0
   -- | Observe full output identity and every exact short byte sequence.
-  observed :: Bytes -> Nat -> String -> String -> Bool
-  observed raw size hex digest = bytes-len raw == size && same (sha256-bytes raw) (input digest)
-    && (if size <= 512 then same raw (input hex) else True)
+  observed :: Bytes -> U64 -> String -> String -> Bool
+  observed raw size hex digest = eq-u64 (wrapping-i64-to-u64 (bytes-len-i64 raw)) size && same (sha256-bytes raw) (input digest)
+    && (if le-u64 size 512 then same raw (input hex) else True)
   -- | Compare arbitrary-byte repetitions at every complete-prefix and final-fringe boundary.
-  repeat-case :: String -> Nat -> Nat -> String -> String -> Bool
+  repeat-case :: String -> U64 -> U64 -> String -> String -> Bool
   repeat-case unit count size hex digest = observed (B.bytes-repeat (runtime-count count) (input unit)) size hex digest
   -- | Build repeated piece patterns with a tail accumulator rather than another list constructor.
   make-pieces :: Nat -> List Bytes -> List Bytes -> List Bytes -> List Bytes
@@ -43,9 +46,9 @@ module Main where
       Nil -> let left = cycles - 1 in make-pieces left pattern pattern reversed
       Cons first rest -> let values = Cons first reversed in make-pieces cycles pattern rest values
   -- | Compare deep joins with independent full digests and exact separator placement.
-  join-case :: List String -> Nat -> String -> Nat -> String -> String -> Bool
+  join-case :: List String -> Nat -> String -> U64 -> String -> String -> Bool
   join-case hex-pieces cycles separator size hex digest =
-    let pattern = map input hex-pieces in let pieces = make-pieces (runtime-count cycles) pattern pattern Nil in
+    let pattern = map input hex-pieces in let pieces = make-pieces (runtime-cycles cycles) pattern pattern Nil in
     let gap = input separator in
     observed (B.bytes-join pieces gap) size hex digest
       && (if bytes-len gap == 0 then observed (B.bytes-concat pieces) size hex digest else True)
@@ -58,12 +61,12 @@ module Main where
     same copy (input "00ff80") && same repeated (input "00ff8000ff8000ff80") && same joined (input "00ff80aabb00ff80")
       && (let output-change = if 1 < bytes-len copy then bytes-set copy 1 0 else () in same source (input "01ff80") && same repeated (input "00ff8000ff8000ff80"))
   -- | Repeatedly release temporary source owners around complete construction pipelines.
-  owners-loop :: Nat -> Nat -> Bool
+  owners-loop :: Nat -> U64 -> Bool
   owners-loop left count = if left == 0 then True else
     let raw = B.bytes-repeat count (input "ff80") in
     let joined = B.bytes-concat [input "00",raw,input "ff"] in let copy = B.bytes-clone joined in
-    let ok = bytes-len copy == count * 2 + 2 && same copy joined in
+    let ok = eq-u64 (wrapping-i64-to-u64 (bytes-len-i64 copy)) (wrapping-add-u64 (wrapping-mul-u64 count 2) 2) && same copy joined in
     if ok then let remaining = left - 1 in owners-loop remaining count else False
   -- | Exercise backing ownership with repeated sixteen-kibibyte-plus-one inputs.
   owners-case :: Unit -> Bool
-  owners-case unit = alias-case () && owners-loop (runtime-count 100) (runtime-count 16385)
+  owners-case unit = alias-case () && owners-loop (runtime-cycles 100) (runtime-count 16385)

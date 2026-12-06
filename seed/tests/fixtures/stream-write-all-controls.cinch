@@ -34,7 +34,7 @@ module Main where
 
   -- | Observe one small telemetry counter without allocating a mathematical integer per byte.
   counter :: Bytes -> Nat -> Nat
-  counter stats at = if at + 4 <= bytes-len stats then u32-to-nat (bytes-read-le32 stats at) else 0
+  counter stats at = if at + 4 <= bytes-len stats then u32-to-nat (bytes-read-le32 stats (nat-to-i64 at)) else 0
 
   -- | Store one regression counter through four checked byte writes.
   set-counter :: Bytes -> Nat -> Nat -> Unit

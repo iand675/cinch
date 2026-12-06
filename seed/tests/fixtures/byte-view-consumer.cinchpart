@@ -63,22 +63,22 @@ module Main where
     else input mode size
 
   -- | Compare an optional relative byte offset against an independent signed sentinel.
-  offset-is :: Option Nat -> I64 -> Bool
+  offset-is :: Option U64 -> I64 -> Bool
   offset-is value expected = case value of
     None -> eq-i64 expected (-1)
-    Some actual -> if 0 <= expected then actual == nat-from-i64 expected else False
+    Some actual -> if 0 <= expected then eq-u64 actual (wrapping-i64-to-u64 expected) else False
 
   -- | Compare both retained cut projections with the independently located match.
-  cut-is :: ByteView -> Option (ByteView, ByteView) -> I64 -> Nat -> Bool
+  cut-is :: ByteView -> Option (ByteView, ByteView) -> I64 -> U64 -> Bool
   cut-is view result expected width = if 0 <= expected then
-    let at = nat-from-i64 expected in case result of
+    let at = wrapping-i64-to-u64 expected in case result of
       None -> False
       Some (before, after) -> let size = byte-view-length view in
-        if at <= size then let remaining = size - at in
-          if width <= remaining then let rest = remaining - width in
-            byte-view-length before == at && byte-view-length after == rest
+        if le-u64 at size then let remaining = wrapping-sub-u64 size at in
+          if le-u64 width remaining then let rest = wrapping-sub-u64 remaining width in
+            eq-u64 (byte-view-length before) at && eq-u64 (byte-view-length after) rest
               && byte-view-equal before (byte-view-take at view)
-              && byte-view-equal after (byte-view-drop (at + width) view)
+              && byte-view-equal after (byte-view-drop (wrapping-add-u64 at width) view)
           else False
         else False
     else case result of None -> True; Some pair -> False
@@ -90,16 +90,16 @@ module Main where
     Some actual -> present && byte-view-equal actual expected
 
   -- | Observe all compiled queries, raw wrappers, cuts and normalized comparison for one independent row.
-  view-case :: U8 -> Nat -> Nat -> Nat -> U8 -> Nat -> I64 -> I64 -> I64 -> Nat -> Bool -> Bool -> I64 -> Bool -> Bool
+  view-case :: U8 -> Nat -> U64 -> U64 -> U8 -> Nat -> I64 -> I64 -> I64 -> U64 -> Bool -> Bool -> I64 -> Bool -> Bool
   view-case mode size start end nm ns source first last count prefix suffix order equal =
     let raw = input mode size in let needle = needle-input raw nm ns source in
     case bytes-view-range raw start end of
       Err error -> False
-      Ok view -> let pattern = bytes-compile-pattern needle in let width = bytes-len needle in
-        let size = byte-view-length view in let kept = ((if width <= size then size - width else 0) :: Nat) in
+      Ok view -> let pattern = bytes-compile-pattern needle in let width = wrapping-i64-to-u64 (bytes-len-i64 needle) in
+        let size = byte-view-length view in let kept = ((if le-u64 width size then wrapping-sub-u64 size width else 0) :: U64) in
         offset-is (byte-view-index-pattern view pattern) first
         && offset-is (byte-view-last-index-pattern view pattern) last
-        && byte-view-count-pattern view pattern == count
+        && eq-u64 (byte-view-count-pattern view pattern) count
         && byte-view-contains-pattern view pattern == (first >= 0)
         && byte-view-has-prefix-pattern view pattern == prefix
         && byte-view-has-suffix-pattern view pattern == suffix
@@ -111,7 +111,7 @@ module Main where
         && trim-is (byte-view-cut-suffix-pattern view pattern) (byte-view-take kept view) suffix
         && offset-is (byte-view-index view needle) first
         && offset-is (byte-view-last-index view needle) last
-        && byte-view-count view needle == count
+        && eq-u64 (byte-view-count view needle) count
         && byte-view-contains view needle == (first >= 0)
         && byte-view-has-prefix view needle == prefix && byte-view-has-suffix view needle == suffix
         && cut-is view (byte-view-cut view needle) first width
@@ -120,7 +120,7 @@ module Main where
         && trim-is (byte-view-cut-suffix view needle) (byte-view-take kept view) suffix
 
   -- | Read one retained alias byte without exposing its backing owner.
-  byte-is :: ByteView -> Nat -> U8 -> Bool
+  byte-is :: ByteView -> U64 -> U8 -> Bool
   byte-is view at expected = case byte-view-get view at of None -> False; Some actual -> eq-u8 actual expected
 
   -- | Retain independently projected nested cut children after the original source handle is released.
@@ -138,14 +138,14 @@ module Main where
   -- | Preserve exact error payloads and atomic refusal for reversed, excessive and short-copy bounds.
   bounds-case :: Unit -> Bool
   bounds-case unit = let raw = bytes-from-u8s [1,2,3,4] in let view = bytes-view raw in
-    let reversed = case bytes-view-range raw 3 2 of Err (ByteViewReversedRange a b) -> a == 3 && b == 2; other -> False in
-    let past = case byte-view-slice view 0 5 of Err (ByteViewPastEnd requested available) -> requested == 5 && available == 4; other -> False in
-    let huge = case byte-view-slice view 0 9223372036854775807 of Err (ByteViewPastEnd requested available) -> requested == 9223372036854775807 && available == 4; other -> False in
+    let reversed = case bytes-view-range raw 3 2 of Err (ByteViewReversedRange a b) -> eq-u64 a 3 && eq-u64 b 2; other -> False in
+    let past = case byte-view-slice view 0 5 of Err (ByteViewPastEnd requested available) -> eq-u64 requested 5 && eq-u64 available 4; other -> False in
+    let huge = case byte-view-slice view 0 9223372036854775807 of Err (ByteViewPastEnd requested available) -> eq-u64 requested 9223372036854775807 && eq-u64 available 4; other -> False in
     let refused = not (byte-view-set view 4 99) in
-    let copy = case byte-view-copy-into raw 1 view of Err (ByteViewShortDestination at need capacity) -> at == 1 && need == 4 && capacity == 4; other -> False in
+    let copy = case byte-view-copy-into raw 1 view of Err (ByteViewShortDestination at need capacity) -> eq-u64 at 1 && eq-u64 need 4 && eq-u64 capacity 4; other -> False in
     reversed && past && huge && refused && copy && byte-is view 0 1 && byte-is view 3 4
-      && byte-view-length (byte-view-drop 9223372036854775807 view) == 0
-      && byte-view-length (byte-view-take 9223372036854775807 view) == 4
+      && eq-u64 (byte-view-length (byte-view-drop 9223372036854775807 view)) 0
+      && eq-u64 (byte-view-length (byte-view-take 9223372036854775807 view)) 4
 
   -- | Verify shared mutations, overlap-safe copying, fresh snapshots and stable compiled needle ownership.
   aliases-case :: Unit -> Bool
@@ -153,7 +153,7 @@ module Main where
     case bytes-view-range raw 0 4 of
       Err error -> False
       Ok view -> let snapshot = byte-view-snapshot view in let clone = byte-view-clone view in
-        let copied = case byte-view-copy-into raw 2 view of Ok count -> count == 4; Err error -> False in
+        let copied = case byte-view-copy-into raw 2 view of Ok count -> eq-u64 count 4; Err error -> False in
         let changed = byte-view-set view 0 99 in
         let source = bytes-from-u8s [1,2] in let pattern = bytes-compile-pattern source in
         let source-write = if 0 < bytes-len source then bytes-set source 0 255 else () in
@@ -179,7 +179,7 @@ module Main where
   wrappers-case unit = let raw = bytes-from-u8s [97,98,97,98,97] in
     let needle = bytes-from-u8s [97,98,97] in let empty = bytes-new 0 in let view = bytes-view raw in
     offset-is (bytes-index raw needle) 0 && offset-is (bytes-last-index raw needle) 2
-      && bytes-count raw needle == 1 && bytes-count raw empty == 6 && bytes-contains raw needle
+      && eq-u64 (bytes-count raw needle) 1 && eq-u64 (bytes-count raw empty) 6 && bytes-contains raw needle
       && bytes-has-prefix raw needle && bytes-has-suffix raw needle
       && cut-is view (bytes-cut raw needle) 0 3 && cut-is view (bytes-cut-last raw needle) 2 3
       && cut-is view (bytes-cut raw empty) 0 0 && cut-is view (bytes-cut-last raw empty) 5 0
@@ -197,8 +197,8 @@ module Main where
         let changed = byte-view-set leading 4 222 in
         let huge-read = case byte-view-get view 9223372036854775807 of None -> True; Some byte -> False in
         let huge-write = not (byte-view-set view 9223372036854775807 255) in
-        let empty = case byte-view-slice view 18 18 of Err error -> False; Ok none -> byte-view-is-empty none && (case byte-view-copy-into raw (bytes-len raw) none of Ok n -> n == 0; Err error -> False) in
-        changed && huge-read && huge-write && empty && byte-view-length view == 18
+        let empty = case byte-view-slice view 18 18 of Err error -> False; Ok none -> byte-view-is-empty none && (case byte-view-copy-into raw (wrapping-i64-to-u64 (bytes-len-i64 raw)) none of Ok n -> eq-u64 n 0; Err error -> False) in
+        changed && huge-read && huge-write && empty && eq-u64 (byte-view-length view) 18
           && byte-is view 0 12 && byte-is view 17 29 && byte-is outer 6 222
           && byte-is leading 4 222 && byte-is trailing 0 17
           && byte-is (bytes-view snapshot) 4 16 && byte-is clone 4 16

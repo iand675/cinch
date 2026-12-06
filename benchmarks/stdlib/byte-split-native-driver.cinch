@@ -75,8 +75,8 @@ module Main where
   part :: U64 -> ByteView -> U64
   part total view = let size = byte-view-length view in
     let first = ((case byte-view-get view 0 of None -> 0; Some value -> value) :: U8) in
-    let last = ((case byte-view-get view (saturating-sub size 1) of None -> 0; Some value -> value) :: U8) in
-    if size <= 9223372036854775807 then let width = nat-to-i64 size in hash-part total width first last else 0
+    let last = ((case byte-view-get view (if gt-u64 size 0 then wrapping-sub-u64 size 1 else 0) of None -> 0; Some value -> value) :: U8) in
+    case checked-u64-to-i64 size of Some width -> hash-part total width first last; None -> 0
 
   -- | Consume a complete materialized fragment list before returning from the operation.
   list-fold :: List ByteView -> U64 -> U64

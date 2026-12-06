@@ -4,7 +4,6 @@
 module Data.Bytes.Split where
   import Data.Bytes
   import Data.Bytes.View
-  import Data.Bytes.Word
   import Data.Bytes.Utf8 as Utf8
   import Data.Bool
   import Data.List
@@ -38,12 +37,12 @@ module Data.Bytes.Split where
   -- | An immutable traversal recipe retaining input, separator policy, limit and fragment placement.
   data ByteSplitFactory where
     -- | Store fixed view endpoints and whether trailing empty fragments are omitted for line iteration.
-    Factory :: ByteView -> Separator -> Option Nat -> ByteSplitMode -> Bool -> ByteSplitFactory
+    Factory :: ByteView -> Separator -> Option U64 -> ByteSplitMode -> Bool -> ByteSplitFactory
 
   -- | Explicit persistent producer progress; advancing returns a new state without mutating this value.
   data ByteSplitState where
     -- | Store a recipe, relative consumed-byte position, emitted count and completion marker.
-    SplitState :: ByteSplitFactory -> Nat -> Nat -> Bool -> ByteSplitState
+    SplitState :: ByteSplitFactory -> U64 -> U64 -> Bool -> ByteSplitState
 
   -- | A separately named stateful pull cursor; copied handles share progress and closure state.
   data ByteSplitCursor where
@@ -52,17 +51,17 @@ module Data.Bytes.Split where
 
   -- | Create a reusable recipe without reading input or separator contents.
   -- None means unlimited; Some zero yields nothing; the final limited fragment is the unsplit remainder.
-  byte-view-split-factory :: ByteSplitMode -> Option Nat -> ByteView -> ByteView -> ByteSplitFactory
+  byte-view-split-factory :: ByteSplitMode -> Option U64 -> ByteView -> ByteView -> ByteSplitFactory
   byte-view-split-factory mode limit input separator = Factory input (RawSeparator separator) limit mode False
 
   -- | Retain complete input and separator owners in a fresh raw-separator traversal recipe.
-  bytes-split-factory :: ByteSplitMode -> Option Nat -> Bytes -> Bytes -> ByteSplitFactory
+  bytes-split-factory :: ByteSplitMode -> Option U64 -> Bytes -> Bytes -> ByteSplitFactory
   bytes-split-factory mode limit input separator =
     let source = bytes-view input in let delimiter = bytes-view separator in
     byte-view-split-factory mode limit source delimiter
 
   -- | Create a recipe with an explicitly stable compiled separator; input bytes remain live aliases.
-  byte-view-split-pattern-factory :: ByteSplitMode -> Option Nat -> ByteView -> BytePattern -> ByteSplitFactory
+  byte-view-split-pattern-factory :: ByteSplitMode -> Option U64 -> ByteView -> BytePattern -> ByteSplitFactory
   byte-view-split-pattern-factory mode limit input separator = Factory input (FixedSeparator separator) limit mode False
 
   -- | Create an LF-line recipe that includes terminators and omits a trailing empty fragment.
@@ -72,7 +71,7 @@ module Data.Bytes.Split where
     let separator = bytes-compile-pattern newline in Factory input (FixedSeparator separator) None SplitAfter True
 
   -- | Count fixed separator bytes without reading their mutable contents.
-  separator-length :: Separator -> Nat
+  separator-length :: Separator -> U64
   separator-length separator = case separator of
     RawSeparator view -> byte-view-length view
     FixedSeparator pattern -> byte-pattern-length pattern
@@ -83,18 +82,25 @@ module Data.Bytes.Split where
     RawSeparator view -> let snapshot = byte-view-snapshot view in bytes-compile-pattern snapshot
     FixedSeparator pattern -> pattern
 
+  -- | Observe the bounded scalar step width as an unsigned machine word.
+  utf8-width-u64 :: Utf8.Utf8Step -> U64
+  utf8-width-u64 step = let w = Utf8.utf8-step-width step in
+    if w <= 4 then wrapping-i64-to-u64 (nat-to-i64 w) else 0
+
   -- | Test whether an explicit maximum has already been emitted.
-  exhausted-limit :: Option Nat -> Nat -> Bool
-  exhausted-limit limit emitted = case limit of None -> False; Some count -> emitted >= count
+  exhausted-limit :: Option U64 -> U64 -> Bool
+  exhausted-limit limit emitted = case limit of None -> False; Some count -> ge-u64 emitted count
 
   -- | Test whether the next fragment is the final permitted unsplit remainder.
-  final-slot :: Option Nat -> Nat -> Bool
-  final-slot limit emitted = case limit of None -> False; Some count -> emitted + 1 >= count
+  final-slot :: Option U64 -> U64 -> Bool
+  final-slot limit emitted = case limit of
+    None -> False
+    Some count -> if eq-u64 count 0 then True else ge-u64 emitted (wrapping-sub-u64 count 1)
 
   -- | Yield one retained fragment and advance only explicit immutable producer progress.
-  yield-part :: ByteSplitFactory -> Nat -> Nat -> Bool -> ByteView -> Step ByteSplitState ByteView
+  yield-part :: ByteSplitFactory -> U64 -> U64 -> Bool -> ByteView -> Step ByteSplitState ByteView
   yield-part factory position emitted finished view =
-    let count = emitted + 1 in Yield view (SplitState factory position count finished)
+    let count = wrapping-add-u64 emitted 1 in Yield view (SplitState factory position count finished)
 
   -- | Advance a checked raw or compiled traversal, observing mutable bytes only when this step runs.
   -- Empty separators advance one bounded UTF8 sequence; each malformed byte advances separately.
@@ -102,26 +108,28 @@ module Data.Bytes.Split where
   split-step state = case state of
     SplitState factory position emitted finished -> if finished then Done else case factory of
       Factory input separator limit mode lines -> let size = byte-view-length input in
-        if position > size || exhausted-limit limit emitted then Done else
+        if gt-u64 position size || exhausted-limit limit emitted then Done else
           let remaining = byte-view-drop position input in let available = byte-view-length remaining in
           let width = separator-length separator in
-          if (lines || width == 0) && available == 0 then Done
+          if (lines || eq-u64 width 0) && eq-u64 available 0 then Done
           else if final-slot limit emitted then yield-part factory size emitted True remaining
-          else if width == 0 then
-            let step = byte-view-utf8-at remaining 0 in let consumed = Utf8.utf8-step-width step in
-            if consumed > 0 && consumed <= available then
-              let fragment = byte-view-take consumed remaining in let next = position + consumed in
+          else if eq-u64 width 0 then
+            let step = byte-view-utf8-at remaining 0 in let consumed = utf8-width-u64 step in
+            if gt-u64 consumed 0 && le-u64 consumed available then
+              let fragment = byte-view-take consumed remaining in let next = wrapping-add-u64 position consumed in
               yield-part factory next emitted False fragment
             else Done
-          else if width > available then yield-part factory size emitted True remaining
+          else if gt-u64 width available then yield-part factory size emitted True remaining
           else let pattern = prepare-separator separator in case byte-view-index-pattern remaining pattern of
             None -> yield-part factory size emitted True remaining
-            Some at -> let consumed = at + width in
-              if consumed <= available then
-                let kept = ((case mode of SplitBefore -> at; SplitAfter -> consumed) :: Nat) in
-                let fragment = byte-view-take kept remaining in let next = position + consumed in
-                yield-part factory next emitted False fragment
-              else Done
+            Some at -> case checked-add-u64 at width of
+              None -> Done
+              Some consumed ->
+                if le-u64 consumed available then
+                  let kept = ((case mode of SplitBefore -> at; SplitAfter -> consumed) :: U64) in
+                  let fragment = byte-view-take kept remaining in let next = wrapping-add-u64 position consumed in
+                  yield-part factory next emitted False fragment
+                else Done
 
   -- | Begin a fresh persistent producer traversal of a retained recipe.
   -- Replaying this Producer follows the existing explicit-state contract and reads current mutable bytes again.
@@ -148,11 +156,11 @@ module Data.Bytes.Split where
   byte-view-split-after input separator = collect (byte-view-split-factory SplitAfter None input separator)
 
   -- | Split with an explicit optional maximum and an unsplit final remainder.
-  byte-view-split-limit :: Option Nat -> ByteView -> ByteView -> List ByteView
+  byte-view-split-limit :: Option U64 -> ByteView -> ByteView -> List ByteView
   byte-view-split-limit limit input separator = collect (byte-view-split-factory SplitBefore limit input separator)
 
   -- | Split after separators with an explicit optional maximum and an unsplit final remainder.
-  byte-view-split-after-limit :: Option Nat -> ByteView -> ByteView -> List ByteView
+  byte-view-split-after-limit :: Option U64 -> ByteView -> ByteView -> List ByteView
   byte-view-split-after-limit limit input separator = collect (byte-view-split-factory SplitAfter limit input separator)
 
   -- | Begin a fresh persistent raw-separator producer, observing input and delimiter changes at each step.
@@ -164,7 +172,7 @@ module Data.Bytes.Split where
   byte-view-split-after-seq input separator = byte-split-producer (byte-view-split-factory SplitAfter None input separator)
 
   -- | Materialize fragments using an explicitly stable compiled separator snapshot.
-  byte-view-split-pattern :: ByteSplitMode -> Option Nat -> ByteView -> BytePattern -> List ByteView
+  byte-view-split-pattern :: ByteSplitMode -> Option U64 -> ByteView -> BytePattern -> List ByteView
   byte-view-split-pattern mode limit input separator = collect (byte-view-split-pattern-factory mode limit input separator)
 
   -- | Begin a fresh persistent LF-line traversal including line terminators.
@@ -180,11 +188,11 @@ module Data.Bytes.Split where
   bytes-split-after input separator = byte-view-split-after (bytes-view input) (bytes-view separator)
 
   -- | Split complete fixed buffers with an explicit optional maximum.
-  bytes-split-limit :: Option Nat -> Bytes -> Bytes -> List ByteView
+  bytes-split-limit :: Option U64 -> Bytes -> Bytes -> List ByteView
   bytes-split-limit limit input separator = byte-view-split-limit limit (bytes-view input) (bytes-view separator)
 
   -- | Split complete fixed buffers after delimiters with an explicit optional maximum.
-  bytes-split-after-limit :: Option Nat -> Bytes -> Bytes -> List ByteView
+  bytes-split-after-limit :: Option U64 -> Bytes -> Bytes -> List ByteView
   bytes-split-after-limit limit input separator = byte-view-split-after-limit limit (bytes-view input) (bytes-view separator)
 
   -- | Begin a fresh persistent traversal over complete input and raw separator buffers.
@@ -200,18 +208,21 @@ module Data.Bytes.Split where
   bytes-lines input = byte-view-lines (bytes-view input)
 
   -- | Store a private progress value bounded by the largest possible fragment count.
-  store-count :: Bytes -> Nat -> Nat -> Unit
-  store-count buffer at count = if at + 8 <= bytes-len buffer then
-    if count <= 9223372036854775807 then
-      let machine = nat-to-i64 count in let word = wrapping-i64-to-u64 machine in bytes-write-le64 buffer at word
-    else if count == 9223372036854775808 then bytes-write-le64 buffer at 9223372036854775808 else ()
+  store-count :: Bytes -> I64 -> U64 -> Unit
+  store-count buffer at count =
+    let n = bytes-len-i64 buffer in
+    if 8 <= n && 0 <= at && nat-from-i64 at <= nat-from-i64 n - 8 then
+      if le-u64 count 9223372036854775808 then
+        bytes-store-le64-at buffer at count
+      else ()
     else ()
 
   -- | Read private progress, including the single length-plus-one count above the signed offset range.
-  read-count :: Bytes -> Nat -> Nat
-  read-count buffer at = if at + 8 <= bytes-len buffer then
-    let word = bytes-read-le64 buffer at in let machine = wrapping-u64-to-i64 word in
-    if 0 <= machine then nat-from-i64 machine else 9223372036854775808
+  read-count :: Bytes -> I64 -> U64
+  read-count buffer at =
+    let n = bytes-len-i64 buffer in
+    if 8 <= n && 0 <= at && nat-from-i64 at <= nat-from-i64 n - 8 then
+      bytes-load-le64-at buffer at
     else 0
 
   -- | Save explicit immutable progress into a separately named cursor's checked private bytes.
@@ -219,7 +230,7 @@ module Data.Bytes.Split where
   save-state progress state = case state of
     SplitState factory position emitted finished ->
       let a = store-count progress 0 position in let b = store-count progress 8 emitted in
-      if 16 < bytes-len progress then bytes-set progress 16 (if finished then 1 else 0) else ()
+      if 16 < bytes-len-i64 progress then bytes-set-u8-at progress 16 (if finished then 1 else 0) else ()
 
   -- | Begin a fresh stateful pull cursor without changing Producer replay semantics.
   -- Copied cursor handles share progress; raw separator and input contents remain live.
@@ -229,15 +240,15 @@ module Data.Bytes.Split where
   -- | Pull the next mutable alias, returning None after exhaustion or explicit closure on every later call.
   byte-split-next :: ByteSplitCursor -> Option ByteView
   byte-split-next cursor = case cursor of
-    Cursor factory progress -> if 16 < bytes-len progress then
-      let closed = bytes-get progress 16 in if closed /= 0 then None else
+    Cursor factory progress -> if 16 < bytes-len-i64 progress then
+      let closed = bytes-get-u8-at progress 16 in if ne-u8 closed 0 then None else
         let position = read-count progress 0 in let emitted = read-count progress 8 in
         case split-step (SplitState factory position emitted False) of
-          Done -> let stopped = bytes-set progress 16 1 in None
+          Done -> let stopped = bytes-set-u8-at progress 16 1 in None
           Skip next -> let saved = save-state progress next in byte-split-next cursor
           Yield value next -> let saved = save-state progress next in Some value
       else None
 
   -- | Close a separately named pull cursor; later pulls return None without reading or searching input.
   byte-split-close :: ByteSplitCursor -> Unit
-  byte-split-close cursor = case cursor of Cursor factory progress -> if 16 < bytes-len progress then bytes-set progress 16 1 else ()
+  byte-split-close cursor = case cursor of Cursor factory progress -> if 16 < bytes-len-i64 progress then bytes-set-u8-at progress 16 1 else ()

@@ -52,8 +52,8 @@ module Main where
     let written = bytes-set raw at byte in let next = at + 1 in fill raw dense next
     else ()
   -- | Represent missing query offsets with an independent length-plus-one sentinel.
-  offset :: Bytes -> Option Nat -> Nat
-  offset raw value = case value of None -> bytes-len raw + 1; Some at -> at
+  offset :: Bytes -> Option U64 -> Nat
+  offset raw value = case value of None -> bytes-len raw + 1; Some at -> u64-to-nat at
   -- | Mutate visible checked bytes so every measured query observes changed runtime data.
   -- Sparse inputs have one alternating marker; dense inputs retain all other lanes.
   operation :: String -> Bytes -> Bool -> Nat -> Nat
@@ -68,10 +68,10 @@ module Main where
         let needle = wrapping-i64-to-u8 (nat-to-i64 needle-value) in
         if kind == "index" then offset raw (S.bytes-index-byte raw needle)
         else if kind == "last" then offset raw (S.bytes-last-index-byte raw needle)
-        else if kind == "count" then S.bytes-count-byte raw needle
+        else if kind == "count" then u64-to-nat (S.bytes-count-byte raw needle)
         else let first = offset raw (S.bytes-index-byte raw needle) in
           let last = offset raw (S.bytes-last-index-byte raw needle) in
-          let count = S.bytes-count-byte raw needle in
+          let count = u64-to-nat (S.bytes-count-byte raw needle) in
           first + last * 257 + count * 65537 + (if S.bytes-contains-byte raw needle then 16777217 else 0)
       else 0
     else 0

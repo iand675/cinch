@@ -370,25 +370,26 @@ module Image.Jpeg where
     let lo = wrapping-u128-to-u64 w in
     let hi = wrapping-u128-to-u64 (wrapping-shr-u128 w 64) in
     if o + 12 <= bytes-len b then
-      let a = bytes-write-le64 b o lo in
-      bytes-write-le32 b (o + 8) (wrapping-u64-to-u32 hi)
+      let o8 = o + 8 in let p0 = nat-to-i64 o in let p8 = nat-to-i64 o8 in
+      let a = bytes-write-le64 b p0 lo in
+      bytes-write-le32 b p8 (wrapping-u64-to-u32 hi)
     else ()
 
   -- | Store eight bytes when they fit.
   put64 :: Bytes -> Nat -> U64 -> Unit
-  put64 b o w = if o + 8 <= bytes-len b then bytes-write-le64 b o w else ()
+  put64 b o w = if o + 8 <= bytes-len b then bytes-write-le64 b (nat-to-i64 o) w else ()
 
   -- | A little-endian 32-bit field, zero outside the buffer.
   get32 :: Bytes -> Nat -> U32
-  get32 b o = if o + 4 <= bytes-len b then bytes-read-le32 b o else 0
+  get32 b o = if o + 4 <= bytes-len b then bytes-read-le32 b (nat-to-i64 o) else 0
 
   -- | Store a little-endian 32-bit field when it fits.
   set32 :: Bytes -> Nat -> U32 -> Unit
-  set32 b o v = if o + 4 <= bytes-len b then bytes-write-le32 b o v else ()
+  set32 b o v = if o + 4 <= bytes-len b then bytes-write-le32 b (nat-to-i64 o) v else ()
 
   -- | Eight bytes as a little-endian word, zero outside the buffer.
   get64 :: Bytes -> Nat -> U64
-  get64 b o = if o + 8 <= bytes-len b then bytes-read-le64 b o else 0
+  get64 b o = if o + 8 <= bytes-len b then bytes-read-le64 b (nat-to-i64 o) else 0
 
   -- | 2^n for n below 32.
   pow2 :: Nat -> Nat
@@ -1303,7 +1304,7 @@ module Image.Jpeg where
   decode-sym :: Bytes -> Bytes -> I64 -> I64 -> Nat -> I64
   decode-sym buf huff tab-off mode p =
     let byte = nat-div p 8 in
-    if byte + 8 <= bytes-len buf then huff-decode huff tab-off (bytes-read-le64 buf byte) (small-i64 (nat-rem p 8)) mode else 0
+    if byte + 8 <= bytes-len buf then huff-decode huff tab-off (bytes-read-le64 buf (nat-to-i64 byte)) (small-i64 (nat-rem p 8)) mode else 0
 
   -- | The failure when no code matches at p: short data when fewer than sixteen bits remain (the code could not
   -- be finished), otherwise a bad code; either is reported as an undefined table when the slot has no codes.
@@ -1409,7 +1410,7 @@ module Image.Jpeg where
 
   -- | Store a 32-bit little-endian field at a machine offset when it fits.
   store32 :: Bytes -> I64 -> U32 -> Unit
-  store32 b o v = let i = i64-to-nat o in if i + 4 <= bytes-len b then bytes-write-le32 b i v else ()
+  store32 b o v = let i = i64-to-nat o in if i + 4 <= bytes-len b then bytes-write-le32 b (nat-to-i64 i) v else ()
 
   -- | A refinement scan of one block: one more bit of the DC coefficient, or the next bit of AC magnitudes with
   -- newly significant coefficients placed among them.

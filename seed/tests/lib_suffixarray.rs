@@ -327,7 +327,7 @@ module Main where
     let n = bytes-len src in
     let out = bytes-new n in
     let u1 = bytes-copy-range out src 0 0 n in
-    let u2 = (if pos + 4 <= bytes-len out then bytes-write-le32 out pos val else ()) in
+    let u2 = (if pos + 4 <= bytes-len out then bytes-write-le32 out (nat-to-i64 pos) val else ()) in
     out
 
   -- | Check that decoding fails with SuffixArrayInvalidHeader.

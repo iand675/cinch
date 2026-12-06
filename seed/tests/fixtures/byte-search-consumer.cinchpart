@@ -35,16 +35,16 @@ module Main where
     let next = i + 1 in fill raw mode needle next
     else ()
   -- | Compare a signed independent no-match sentinel with an exact optional public offset.
-  offset-is :: Option Nat -> I64 -> Bool
+  offset-is :: Option U64 -> I64 -> Bool
   offset-is value expected = case value of
     None -> eq-i64 expected (-1)
-    Some actual -> if 0 <= expected then actual == nat-from-i64 expected else False
+    Some actual -> if 0 <= expected then eq-u64 actual (wrapping-i64-to-u64 expected) else False
   -- | Compare all exact byte queries with independent results at one complete-block/fringe shape.
-  search-case :: U8 -> Nat -> U8 -> I64 -> I64 -> Nat -> Bool
+  search-case :: U8 -> Nat -> U8 -> I64 -> I64 -> U64 -> Bool
   search-case mode size needle first last count =
     let n = runtime-size size in let raw = bytes-new n in let initialized = fill raw mode needle 0 in
     offset-is (S.bytes-index-byte raw needle) first && offset-is (S.bytes-last-index-byte raw needle) last
-      && S.bytes-count-byte raw needle == count && S.bytes-contains-byte raw needle == (count > 0)
+      && eq-u64 (S.bytes-count-byte raw needle) count && S.bytes-contains-byte raw needle == gt-u64 count 0
   -- | Return a fresh temporary input whose caller never stores an additional owner handle.
   temporary :: Nat -> Bytes
   temporary size = let raw = bytes-new size in let initialized = fill raw 4 0 0 in raw
@@ -54,7 +54,7 @@ module Main where
     let first = S.bytes-index-byte (temporary size) 0 in
     let last = S.bytes-last-index-byte (temporary size) 0 in
     let count = S.bytes-count-byte (temporary size) 0 in
-    let ok = offset-is first 0 && offset-is last 16384 && count == 4097 in
+    let ok = offset-is first 0 && offset-is last 16384 && eq-u64 count 4097 in
     if ok then let remaining = left - 1 in owners-loop remaining size else False
   -- | Stress temporary backing owners at an eight-byte-block fringe under bounded heap and stack.
   owners-case :: Unit -> Bool

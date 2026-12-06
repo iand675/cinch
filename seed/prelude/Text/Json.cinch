@@ -1008,7 +1008,7 @@ module Text.Json where
   fast-keyword :: Bytes -> Nat -> JFast
   fast-keyword src i =
     if i + 4 <= bytes-len src then
-      let word = bytes-read-le32 src i in
+      let word = bytes-read-le32 src (nat-to-i64 i) in
       if eq-u32 word 0x65757274 then JFastOk (JBool True) (i + 4)
       else if eq-u32 word 0x6c6c756e then JFastOk JNull (i + 4)
       else if eq-u32 word 0x736c6166 && i + 5 <= bytes-len src && nat-cmp (bytes-get src (i + 4)) 101 == 0 then JFastOk (JBool False) (i + 5)

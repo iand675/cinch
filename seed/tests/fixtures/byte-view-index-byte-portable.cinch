@@ -4,16 +4,15 @@ module Main where
   import Data.Bytes.View
   import Data.Bool
   import Data.Machine
-  import Data.Nat
   import Data.Option
   import Data.Result
 
   -- | Require an exact relative offset while distinguishing an absent result from an empty-range match.
-  found :: Option Nat -> Nat -> Bool
-  found result expected = case result of None -> False; Some at -> at == expected
+  found :: Option U64 -> U64 -> Bool
+  found result expected = case result of None -> False; Some at -> eq-u64 at expected
 
   -- | Require absence after a complete bounded traversal.
-  absent :: Option Nat -> Bool
+  absent :: Option U64 -> Bool
   absent result = case result of None -> True; Some at -> False
 
   -- | Exercise unaligned complete words, scalar fringes and empty checked ranges through the public API.

@@ -89,12 +89,12 @@ module Main where
 
   -- | Read a bounded test counter; all fixtures remain below the unsigned32-bit limit.
   counter :: Bytes -> Nat -> Nat
-  counter state at = if at + 4 <= bytes-len state then u32-to-nat (bytes-read-le32 state at) else 0
+  counter state at = if at + 4 <= bytes-len state then u32-to-nat (bytes-read-le32 state (nat-to-i64 at)) else 0
 
   -- | Update a test counter with checked ordinary byte writes through the public word home.
   set-counter :: Bytes -> Nat -> Nat -> Unit
   set-counter state at value = if at + 4 <= bytes-len state && value <= 4294967295 then
-    let wide = nat-to-i64 value in let raw = wrapping-i64-to-u32 wide in bytes-write-le32 state at raw
+    let wide = nat-to-i64 value in let raw = wrapping-i64-to-u32 wide in bytes-write-le32 state (nat-to-i64 at) raw
     else ()
 
   -- | Copy one accepted prefix into externally inspectable test storage.
