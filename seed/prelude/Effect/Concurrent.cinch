@@ -9,8 +9,11 @@
 -- compiler-known schemes (like `newIO`), never foreign imports.
 module Effect.Concurrent where
 
+  import Data.List (List, Nil, Cons)
+  import Data.Nat (nat-div)
   import Data.Result
   export Request, LoadError, fetch
+  export par-both-scope, par-map-scope, par-for-each
 
 
   -- Structured concurrency (concurrency specification, section 2): the
@@ -31,3 +34,84 @@ module Effect.Concurrent where
   fetch (Request n) = case ioRead n of
     None -> Err (LoadError 1)
     Some b -> Ok b
+
+  append-list :: forall a. List a -> List a -> List a
+  append-list xs ys = case xs of
+    Nil -> ys
+    Cons x rest -> Cons x (append-list rest ys)
+
+  list-len-nat :: forall a. List a -> Nat -> Nat
+  list-len-nat xs acc = case xs of
+    Nil -> acc
+    Cons _ rest -> list-len-nat rest (acc + 1)
+
+  split-at-nat :: forall a. Nat -> List a -> (List a, List a)
+  split-at-nat n xs =
+    if n == 0 then (Nil, xs)
+    else case xs of
+      Nil -> (Nil, Nil)
+      Cons x rest ->
+        let (l, r) = split-at-nat (saturating-sub n 1) rest in
+        (Cons x l, r)
+
+  -- | Run two effectful computations concurrently inside a structured scope,
+  -- cancelling the sibling on `Err` and returning both results on `Ok`.
+  -- Unlike pure `parBoth`, `par-both-scope` admits `{MVar}`, `{STM}`, and
+  -- `{IO r}` and runs on the Tokio/Go work-stealing fiber scheduler.
+  par-both-scope :: forall r a b err e. using (io :: Io r) => (Unit ->{e} Result err a) %1 -> (Unit ->{e} Result err b) %1 ->{Async r, Cancel r, Diverge | e} Result err (a, b)
+  par-both-scope f g = withScope (\s ->
+    let h1 = spawn s (\() -> f ()) in
+    let h2 = spawn s (\() -> g ()) in
+    joinAllOrCancel s h1 h2)
+
+  par-map-branch :: forall r a err e. using (io :: Io r) => Nat -> List (Unit ->{e} Result err a) %1 -> List (Unit ->{e} Result err a) %1 -> Nat ->{Async r, Cancel r, Diverge | e} Result err (List a)
+  par-map-branch mid left right right-len =
+    case withScope (\s ->
+      let h1 = spawn s (\() -> par-map-scope-go mid left) in
+      let h2 = spawn s (\() -> par-map-scope-go right-len right) in
+      joinAllOrCancel s h1 h2) of
+      Err err -> Err err
+      Ok (ys, zs) -> Ok (append-list ys zs)
+
+  par-map-scope-go :: forall r a err e. using (io :: Io r) => Nat -> List (Unit ->{e} Result err a) ->{Async r, Cancel r, Diverge | e} Result err (List a)
+  par-map-scope-go len tasks = case tasks of
+    Nil -> Ok Nil
+    Cons t Nil -> case t () of
+      Err err -> Err err
+      Ok y -> Ok (Cons y Nil)
+    _ ->
+      let mid = nat-div len 2 in
+      let (left, right) = split-at-nat mid tasks in
+      let right-len = saturating-sub len mid in
+      par-map-branch mid left right right-len
+
+  -- | Run a list of effectful tasks in parallel across work-stealing fibers
+  -- using binary divide-and-conquer under structured concurrency.
+  -- Admits `{MVar}`, `{STM}`, and `{IO r}`, preserves exact input order, and
+  -- cancels remaining branches on first `Err`.
+  par-map-scope :: forall r a err e. using (io :: Io r) => List (Unit ->{e} Result err a) ->{Async r, Cancel r, Diverge | e} Result err (List a)
+  par-map-scope tasks = par-map-scope-go (list-len-nat tasks 0) tasks
+
+  par-for-each-branch :: forall r err e. using (io :: Io r) => Nat -> List (Unit ->{e} Result err Unit) %1 -> List (Unit ->{e} Result err Unit) %1 -> Nat ->{Async r, Cancel r, Diverge | e} Result err Unit
+  par-for-each-branch mid left right right-len =
+    case withScope (\s ->
+      let h1 = spawn s (\() -> par-for-each-go mid left) in
+      let h2 = spawn s (\() -> par-for-each-go right-len right) in
+      joinAllOrCancel s h1 h2) of
+      Err err -> Err err
+      Ok (_, _) -> Ok ()
+
+  par-for-each-go :: forall r err e. using (io :: Io r) => Nat -> List (Unit ->{e} Result err Unit) ->{Async r, Cancel r, Diverge | e} Result err Unit
+  par-for-each-go len tasks = case tasks of
+    Nil -> Ok ()
+    Cons t Nil -> t ()
+    _ ->
+      let mid = nat-div len 2 in
+      let (left, right) = split-at-nat mid tasks in
+      let right-len = saturating-sub len mid in
+      par-for-each-branch mid left right right-len
+
+  -- | Execute a list of effectful actions in parallel under structured
+  -- concurrency, cancelling siblings on first `Err`.
+  par-for-each :: forall r err e. using (io :: Io r) => List (Unit ->{e} Result err Unit) ->{Async r, Cancel r, Diverge | e} Result err Unit
+  par-for-each tasks = par-for-each-go (list-len-nat tasks 0) tasks

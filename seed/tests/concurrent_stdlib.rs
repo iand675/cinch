@@ -366,3 +366,43 @@ module Main where
     );
 }
 
+#[test]
+fn par_map_scope_supports_stm_and_preserves_order() {
+    check_ok(
+        "par_map_scope_stm",
+        r#"
+module Main where
+  import Effect.Concurrent
+  import Effect.Stm
+  import Effect.Stm.TMap
+  import Data.List
+  import Data.Result
+
+  mk-tasks :: TMap Nat Nat -> Nat -> Nat -> List (Unit ->{Diverge, STM} Result LoadError Nat)
+  mk-tasks tbl cur end =
+    if cur >= end then Nil
+    else Cons (\() ->
+      let _ = atomically (tmap-insert tbl cur (cur * 2)) in
+      Ok (cur * 2)) (mk-tasks tbl (cur + 1) end)
+
+  check-doubled :: Nat -> List Nat -> Bool
+  check-doubled cur xs = case xs of
+    Nil -> cur == 32
+    Cons y rest -> if y == cur * 2 then check-doubled (cur + 1) rest else False
+
+  run-par :: forall r. using (io :: Io r) => TMap Nat Nat ->{Async r, Cancel r, Diverge, STM} Result LoadError (List Nat)
+  run-par tbl = par-map-scope (mk-tasks tbl 0 32)
+
+  main :: Unit ->{Async r, Cancel r, Diverge, STM} Int
+  main u = with (io = newIO ()) in
+    let tbl = tmap-new-io () in
+    case run-par tbl of
+      Err _ -> 1
+      Ok ys ->
+        let sz = atomically (tmap-size tbl) in
+        if sz == 32 && check-doubled 0 ys then 0 else 2
+"#,
+        4,
+    );
+}
+
