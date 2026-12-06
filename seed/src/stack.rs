@@ -772,6 +772,23 @@ impl Facts {
         // It cannot authenticate an opaque Global with the same spelling.
         self.borrowed.retain(|name, _| index.contains_key(name.as_str()) || primitive_globals.contains_key(name));
         self.lent.retain(|name, _| primitives.contains_key(name));
+        for (sym, non_esc) in &p.imported_non_escape {
+            if index.contains_key(sym.as_str()) {
+                continue;
+            }
+            if let Some(lent) = p.borrowed.get(sym) {
+                if lent.len() == non_esc.len() {
+                    let imp_b: Vec<bool> = non_esc
+                        .iter()
+                        .zip(lent.iter())
+                        .map(|(&ne, &l)| ne && l)
+                        .collect();
+                    if imp_b.iter().any(|&b| b) {
+                        self.borrowed.insert(sym.clone(), imp_b);
+                    }
+                }
+            }
+        }
         for (modes_by_name, authority) in [(&mut self.borrowed, &primitive_globals), (&mut self.lent, &primitives)] {
           for (name, modes) in modes_by_name {
             if let Some(op) = authority.get(name) {
@@ -837,6 +854,20 @@ impl Facts {
             consumed.insert(f.id.0.clone(), mask);
         }
         self.consumed = consumed;
+        for (sym, non_esc) in &p.imported_non_escape {
+            if self.consumed.contains_key(sym) {
+                continue;
+            }
+            let lent = p.borrowed.get(sym);
+            let imp_c: Vec<bool> = non_esc
+                .iter()
+                .enumerate()
+                .map(|(i, &ne)| ne && !lent.and_then(|l| l.get(i)).copied().unwrap_or(false))
+                .collect();
+            if imp_c.iter().any(|&b| b) {
+                self.consumed.insert(sym.clone(), imp_c);
+            }
+        }
         let mut callers: HashMap<String, Vec<usize>> = HashMap::new();
         for (i, f) in units.iter().enumerate() {
             let mut called = BTreeSet::new();
@@ -895,6 +926,38 @@ impl Facts {
             .collect();
         (mask, downstream)
     }
+}
+
+/// Compute per-unit parameter non-escape summaries (`borrowed[i] || consumed[i]`)
+/// for publication in `.cpk` package object ABI metadata (`"non_escape"`).
+pub fn compute_non_escape_summaries(p: &Program) -> BTreeMap<String, Vec<bool>> {
+    let facts = Facts::of(p, Widen::All);
+    let mut out = BTreeMap::new();
+    for f in &p.fns {
+        if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body || f.arity() == 0 {
+            continue;
+        }
+        let mask: Vec<bool> = (0..f.arity())
+            .map(|i| {
+                facts
+                    .borrowed
+                    .get(&f.id.0)
+                    .and_then(|m| m.get(i))
+                    .copied()
+                    .unwrap_or(false)
+                    || facts
+                        .consumed
+                        .get(&f.id.0)
+                        .and_then(|m| m.get(i))
+                        .copied()
+                        .unwrap_or(false)
+            })
+            .collect();
+        if mask.iter().any(|&b| b) {
+            out.insert(f.id.0.clone(), mask);
+        }
+    }
+    out
 }
 
 /// Whether a function has an actual local Core body that can prove either
@@ -1330,6 +1393,9 @@ fn cand_of(e: &Core, facts: &Facts) -> Option<Cand> {
             Some(Cand { site: Some(site), blocked: None, bytes })
         }
         Core::Lam { fn_id, env, .. } => {
+            if env.is_empty() {
+                return None;
+            }
             // The closure's size is its three uncounted header words plus
             // the saved ones, which is known even when the unit the closure
             // calls does not exist: the census's `form` column still
@@ -1614,9 +1680,11 @@ impl<'a> Scan<'a> {
             // to it; the block keeps its own. A memo cell or a knot is
             // written rather than read (`Demand`, `BoxGet`, `BoxClear`), and
             // no frame block is one: those stay escapes.
+            Core::ClosureIs { closure: d, .. } => {
+                self.go(d, Role::Scrutinee, None, false);
+            }
             Core::Proj(d, _)
             | Core::DictProj(d, ..)
-            | Core::ClosureIs { closure: d, .. }
             | Core::ClosureEnv { closure: d, .. } => {
                 self.go(d, Role::Project, None, false);
             }

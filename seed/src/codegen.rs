@@ -1180,6 +1180,24 @@ fn emit_module(
                 quote(&format!("{}.object-closure", f.id.0))
             ));
         }
+        for (sym, u) in &program.imported_units {
+            if emitted_symbol(sym, emit_modules)
+                || primitive_symbols.contains(sym.as_str())
+                || !declared.insert(sym.clone())
+            {
+                continue;
+            }
+            let params = vec!["i64"; u.params.len()].join(", ");
+            out.push_str(&format!("declare i64 @{}({params})\n", quote(sym)));
+            if let Some(&width) = reg.tail_width.get(sym.as_str()) {
+                let words = vec!["i64"; width].join(", ");
+                out.push_str(&format!("declare i64 @{}({words})\n", quote(&tail_worker(sym))));
+            }
+            out.push_str(&format!(
+                "declare i64 @{}()\n",
+                quote(&format!("{sym}.object-closure"))
+            ));
+        }
         for inst in &program.instances {
             let name = format!("{}.mk", inst.id.0);
             if emitted_symbol(&name, emit_modules) || !declared.insert(name.clone()) {
@@ -1830,6 +1848,8 @@ struct Registry {
     frame_receivers: BTreeSet<String>,
     /// Per unit, `Core::Release` block locals statically proven unique (`rc == 1`).
     unique_releases: BTreeMap<String, BTreeSet<usize>>,
+    /// External units imported from `.cpk` package objects without local definitions.
+    external_units: HashSet<String>,
 }
 
 impl Registry {
@@ -1951,6 +1971,17 @@ impl Registry {
                 ));
             }
         }
+        let non_escape = crate::stack::compute_non_escape_summaries(p);
+        let exported_lss_units: HashSet<&str> = names
+            .iter()
+            .filter(|name| {
+                !self.ctors.contains_key(name.as_str())
+                    && !primitives.contains_key(name.as_str())
+                    && !name.ends_with(".mk")
+            })
+            .map(|name| name.as_str())
+            .collect();
+        let lss_summaries = crate::lambda_set::compute_lss_summaries(p, &exported_lss_units);
         let mut units = Vec::new();
         for name in names {
             let params = self.unit_params.get(name).ok_or_else(|| {
@@ -1987,6 +2018,44 @@ impl Registry {
                     row.push(("lent_entry", tail_worker(name).into()));
                     row.push(("lent_width", (width as u64).into()));
                 }
+            }
+            if let Some(ne) = non_escape.get(name.as_str()) {
+                if ne.len() == params.len() && ne.iter().any(|&b| b) {
+                    row.push(("non_escape", J::Arr(ne.iter().map(|b| J::from(*b)).collect())));
+                }
+            }
+            if let Some(lss) = lss_summaries.get(name.as_str()) {
+                let lss_obj = J::Obj(
+                    [
+                        (
+                            "called_params".to_string(),
+                            J::Arr(lss.called_params.iter().map(|b| J::from(*b)).collect()),
+                        ),
+                        ("ret_closed".to_string(), J::from(lss.ret_closed)),
+                        (
+                            "ret_params".to_string(),
+                            J::Arr(lss.ret_params.iter().map(|i| J::from(*i as u64)).collect()),
+                        ),
+                        (
+                            "ret_targets".to_string(),
+                            J::Arr(
+                                lss.ret_targets
+                                    .iter()
+                                    .map(|(sym, env_len, arity)| {
+                                        J::Arr(vec![
+                                            J::from(sym.as_str()),
+                                            J::from(*env_len as u64),
+                                            J::from(*arity as u64),
+                                        ])
+                                    })
+                                    .collect(),
+                            ),
+                        ),
+                    ]
+                    .into_iter()
+                    .collect(),
+                );
+                row.push(("lss", lss_obj));
             }
             units.push(J::Obj(row.into_iter().map(|(k, v)| (k.to_string(), v)).collect()));
         }
@@ -2356,6 +2425,15 @@ impl Registry {
         for (name, plan) in &p.foreigns {
             if !plan.export {
                 reg.add_unit(name, plan.arity())?;
+            }
+        }
+        for (sym, u) in &p.imported_units {
+            if !fn_definitions.contains_key(sym.as_str())
+                && !sym.ends_with(".mk")
+                && !reg.arity.contains_key(sym.as_str())
+            {
+                reg.add_unit(sym, u.params.len())?;
+                reg.external_units.insert(sym.clone());
             }
         }
         // The `!range`/`range` facts: primitive units by their result
@@ -3137,6 +3215,10 @@ fn unit_param_classes(p: &Program, reg: &Registry) -> HashMap<String, Vec<Class>
             format!("{}.mk", inst.id.0),
             vec![Class::Obj; inst.subdict_count],
         );
+    }
+    for (sym, u) in &p.imported_units {
+        out.entry(sym.clone())
+            .or_insert_with(|| fit(&u.params, u.params.len()));
     }
     out
 }
@@ -4229,7 +4311,7 @@ fn scan_body(text: &str, units: &HashSet<String>, extra: Option<&str>) -> UnitSc
 /// terminator), so a successor set is complete: a `br` names all of its
 /// targets, a `switch` names every case and its default, and a `ret` or
 /// `unreachable` names none.
-fn body_never_returns(text: &str) -> bool {
+fn body_never_returns(text: &str, noreturn_callees: &HashSet<&str>) -> bool {
     use std::collections::HashMap;
     // One entry per block: the successors its terminator names, and
     // whether that terminator is a return.
@@ -4240,6 +4322,8 @@ fn body_never_returns(text: &str) -> bool {
     // so `entry` is the current block from the first line: an
     // instruction before any label belongs to it.
     let mut current: &str = "entry";
+    let mut dead = false;
+    let mut in_switch = false;
     succ.entry("entry").or_default();
     returns.entry("entry").or_insert(false);
     for line in text.lines() {
@@ -4249,24 +4333,53 @@ fn body_never_returns(text: &str) -> bool {
             // terminator, so a branch to it cannot be mistaken for a
             // missing block.
             current = label;
+            dead = false;
+            in_switch = false;
             succ.entry(label).or_default();
             returns.entry(label).or_insert(false);
             continue;
         }
+        if dead {
+            continue;
+        }
         let block = current;
+        if line == "unreachable" {
+            dead = true;
+            continue;
+        }
+        if line.contains("call ") {
+            if let Some(sym) = callee_symbol(line) {
+                if matches!(
+                    sym.as_str(),
+                    "cinch_panic" | "exit" | "__cinch_blackhole"
+                ) || noreturn_callees.contains(sym.as_str())
+                {
+                    dead = true;
+                    continue;
+                }
+            }
+        }
         if line.starts_with("ret ") || line == "ret void" {
             returns.insert(block, true);
         }
-        if line.starts_with("br label %") {
-            if let Some((_, target)) = line.split_once("label %") {
-                succ.entry(block).or_default().push(target);
-            }
-        } else if line.starts_with("br i1") || line.starts_with("switch ") {
+        if in_switch
+            || line.starts_with("br label %")
+            || line.starts_with("br i1")
+            || line.starts_with("switch ")
+        {
             for part in line.split("label %").skip(1) {
-                let target = part.split(|c: char| c == ',' || c.is_whitespace()).next();
-                if let Some(target) = target {
+                if let Some(target) = part
+                    .split(|c: char| c == ',' || c == ']' || c.is_whitespace())
+                    .next()
+                    .filter(|t| !t.is_empty())
+                {
                     succ.entry(block).or_default().push(target);
                 }
+            }
+            if line.starts_with("switch ") && line.contains('[') && !line.contains(']') {
+                in_switch = true;
+            } else if in_switch && line.contains(']') {
+                in_switch = false;
             }
         }
     }
@@ -4375,13 +4488,28 @@ fn recursive_units(units: &[EmittedUnit]) -> HashSet<String> {
 fn classify_units(units: &[EmittedUnit]) -> HashMap<String, UnitClass> {
     let mut out: HashMap<String, UnitClass> = HashMap::new();
     let recursive = recursive_units(units);
-    // A unit whose body has no returning path at all. This is the local
-    // half of `noreturn`; the call-graph half is a call to a callee that
-    // itself never returns, which the fixed point below folds in.
-    let local_noreturn: HashMap<&str, bool> = units
+    // Compute `noreturn` as a control-flow-sensitive interprocedural fixed
+    // point: a unit never returns only when every reachable path in its
+    // body hits `unreachable` or a callee already proven `noreturn`.
+    let bodies: Vec<String> = units
         .iter()
-        .map(|u| (u.name.as_str(), body_never_returns(&format!("{}{}", u.allocas, u.code))))
+        .map(|u| format!("{}{}", u.allocas, u.code))
         .collect();
+    let mut noreturn_units: HashSet<&str> = HashSet::new();
+    loop {
+        let mut added = false;
+        for (u, body) in units.iter().zip(&bodies) {
+            if !noreturn_units.contains(u.name.as_str())
+                && body_never_returns(body, &noreturn_units)
+            {
+                noreturn_units.insert(u.name.as_str());
+                added = true;
+            }
+        }
+        if !added {
+            break;
+        }
+    }
     for u in units {
         let mem = if u.scan.writes {
             MemClass::ReadWrite
@@ -4395,7 +4523,8 @@ fn classify_units(units: &[EmittedUnit]) -> HashMap<String, UnitClass> {
         // not return, so `willreturn` is false, and `speculatable` is
         // false too because executing it is not a finite, side-effect
         // free step the optimizer may repeat or sink.
-        let returns = !local_noreturn[u.name.as_str()];
+        let is_noreturn = noreturn_units.contains(u.name.as_str());
+        let returns = !is_noreturn;
         out.insert(
             u.name.clone(),
             UnitClass {
@@ -4408,7 +4537,7 @@ fn classify_units(units: &[EmittedUnit]) -> HashMap<String, UnitClass> {
                 // fault path's `noreturn` never frees observably: only
                 // a body free of both can claim `nofree`.
                 nofree: !u.scan.frees && !u.scan.faults && !u.scan.externs && !u.scan.indirect,
-                noreturn: local_noreturn[u.name.as_str()],
+                noreturn: is_noreturn,
             },
         );
     }
@@ -4425,18 +4554,12 @@ fn classify_units(units: &[EmittedUnit]) -> HashMap<String, UnitClass> {
                 c.speculatable = c.speculatable && gc.speculatable;
                 c.willreturn = c.willreturn && (g == &u.name || gc.willreturn);
                 c.nofree = c.nofree && gc.nofree;
-                // A body that would return only after a callee returns
-                // never returns when that callee never does. This is the
-                // one direction the local walk cannot see: the walk stops
-                // at the call, so the callee's answer has to fold in.
-                c.noreturn = c.noreturn || gc.noreturn;
             }
             if c.mem != out[&u.name].mem
                 || c.externs != out[&u.name].externs
                 || c.speculatable != out[&u.name].speculatable
                 || c.willreturn != out[&u.name].willreturn
                 || c.nofree != out[&u.name].nofree
-                || c.noreturn != out[&u.name].noreturn
             {
                 out.insert(u.name.clone(), c);
                 changed = true;
@@ -14825,31 +14948,54 @@ impl CoreEmitter<'_, '_> {
                 rc_op(self.b, self.reg.rc_debug, false, &r, *class);
                 Ok(r)
             }
-            Core::ClosureIs { closure, fn_id, env_len } => {
+            Core::ClosureIs { closure, fn_id, env_len, check_env_len } => {
                 let cv = self.emit_expr(closure)?;
                 let p = self.b.reg();
                 self.b.line(&format!("{p} = inttoptr i64 {cv} to ptr"));
                 let code = self.b.load_at(&p, 0);
-                let want = self.b.reg();
-                let app = quote(&format!("{}.app", fn_id.0));
-                self.b.line(&format!("{want} = ptrtoint ptr @{app} to i64"));
+                let is_external = self.reg.external_units.contains(&fn_id.0)
+                    || (!self.reg.emit_modules.is_empty()
+                        && !emitted_symbol(&fn_id.0, &self.reg.emit_modules)
+                        && !self.reg.prims.iter().any(|op| op.symbol() == fn_id.0));
+                let want = if is_external {
+                    let ext_clo = self.b.reg();
+                    self.b.line(&format!(
+                        "{ext_clo} = call i64 @{}()",
+                        quote(&format!("{}.object-closure", fn_id.0))
+                    ));
+                    let ep = self.b.reg();
+                    self.b.line(&format!("{ep} = inttoptr i64 {ext_clo} to ptr"));
+                    self.b.load_at(&ep, 0)
+                } else {
+                    let r = self.b.reg();
+                    let app = quote(&format!("{}.app", fn_id.0));
+                    self.b.line(&format!("{r} = ptrtoint ptr @{app} to i64"));
+                    r
+                };
                 let eq_code = self.b.reg();
                 self.b.line(&format!("{eq_code} = icmp eq i64 {code}, {want}"));
-                let nf = self.b.load_at(&p, 16);
-                let eq_nf = self.b.reg();
-                self.b.line(&format!("{eq_nf} = icmp eq i64 {nf}, {env_len}"));
-                let both = self.b.reg();
-                self.b.line(&format!("{both} = and i1 {eq_code}, {eq_nf}"));
+                let cond = if *check_env_len {
+                    let nf = self.b.load_at(&p, 16);
+                    let eq_nf = self.b.reg();
+                    self.b.line(&format!("{eq_nf} = icmp eq i64 {nf}, {env_len}"));
+                    let both = self.b.reg();
+                    self.b.line(&format!("{both} = and i1 {eq_code}, {eq_nf}"));
+                    both
+                } else {
+                    eq_code
+                };
                 let r = self.b.reg();
-                self.b.line(&format!("{r} = zext i1 {both} to i64"));
+                self.b.line(&format!("{r} = zext i1 {cond} to i64"));
                 Ok(r)
             }
-            Core::ClosureEnv { closure, index, class } => {
+            Core::ClosureEnv { closure, index, class, borrowed } => {
                 let cv = self.emit_expr(closure)?;
                 let p = self.b.reg();
                 self.b.line(&format!("{p} = inttoptr i64 {cv} to ptr"));
                 let r = self.b.load_at(&p, (3 + index) * 8);
-                rc_op(self.b, self.reg.rc_debug, false, &r, *class);
+                if !*borrowed {
+                    rc_op(self.b, self.reg.rc_debug, false, &r, *class);
+                }
                 Ok(r)
             }
             Core::Proj(d, idx) => {
@@ -14974,6 +15120,9 @@ impl CoreEmitter<'_, '_> {
                         fn_id,
                         env.len()
                     ));
+                }
+                if env.is_empty() && arity > 0 {
+                    return self.unit_value(&fn_id.0);
                 }
                 let vsig = self.reg.val_sigs.get(&fn_id.0).cloned();
                 let arity_words = closure_word_classes(self.reg, &fn_id.0, arity).len();
@@ -17338,6 +17487,89 @@ impl CoreEmitter<'_, '_> {
         Ok(r)
     }
 
+    fn emit_con_fields(
+        &mut self,
+        sp: &str,
+        tag: usize,
+        fields: &[LocalId],
+        con_classes: &HashMap<usize, &Vec<Class>>,
+    ) -> Result<()> {
+        let classes = con_classes.get(&tag).filter(|c| c.len() == fields.len());
+        let offsets = match classes {
+            Some(c) => field_offsets(c),
+            None => (0..fields.len()).map(|i| i * 8).collect(),
+        };
+        for (i, x) in fields.iter().enumerate() {
+            if !self.bound.contains(x) {
+                return err(format!("pattern binds unknown local {}", x.0));
+            }
+            if let Some((sz, al)) = classes.and_then(|c| c[i].val_layout()) {
+                let buf = self.b.alloca_bytes(val_alloc_size(sz, al), al.max(8));
+                self.has_local_alloca = true;
+                let src = if offsets[i] == 0 {
+                    sp.to_string()
+                } else {
+                    self.b.gep(sp, offsets[i])
+                };
+                emit_val_memcpy(self.b, &buf, &src, sz, 1);
+                self.val_slots.insert(*x, (buf, (sz, al)));
+                continue;
+            }
+            let ty = self.local_ty(*x);
+            if (ty == "i128") != classes.is_some_and(|c| c[i] == Class::Wide) {
+                return err(format!(
+                    "{}: a pattern binder's width disagrees with its field's class (design/wide-scalars.md)",
+                    self.unit
+                ));
+            }
+            let w = if ty == "i128" {
+                let at = self.b.gep(sp, offsets[i]);
+                let r = self.b.reg();
+                self.b.line(&format!("{r} = load i128, ptr {at}, align 8"));
+                r
+            } else {
+                self.b.load_at(sp, offsets[i])
+            };
+            let s = self.slot(*x);
+            self.b.line(&format!("store {ty} {w}, ptr {s}"));
+        }
+        Ok(())
+    }
+
+    fn emit_con_arm(
+        &mut self,
+        sp: &str,
+        tag: usize,
+        fields: &[LocalId],
+        con_classes: &HashMap<usize, &Vec<Class>>,
+        scrut: &Core,
+        scrut_raw: bool,
+        scrut_wide: bool,
+        rhs: &Core,
+        dest: &Dest,
+    ) -> Result<()> {
+        self.emit_con_fields(sp, tag, fields, con_classes)?;
+        let classes = con_classes.get(&tag).filter(|c| c.len() == fields.len());
+        let prev_ctor = match (scrut, classes) {
+            (Core::Var(sid), Some(c)) if !scrut_raw && !scrut_wide => {
+                Some((*sid, self.case_ctors.insert(*sid, (tag, (*c).clone()))))
+            }
+            _ => None,
+        };
+        let arm_res = self.emit_to(rhs, dest);
+        if let Some((sid, old)) = prev_ctor {
+            match old {
+                Some(v) => {
+                    self.case_ctors.insert(sid, v);
+                }
+                None => {
+                    self.case_ctors.remove(&sid);
+                }
+            }
+        }
+        arm_res
+    }
+
     fn emit_case_to(&mut self, scrut: &Core, alts: &[CAlt<Core>], dest: &Dest) -> Result<()> {
         // A product result that was never boxed: one alternative, whose
         // binders take the field values ([`CoreEmitter::virtual_let`]
@@ -17477,12 +17709,7 @@ impl CoreEmitter<'_, '_> {
             }
         }
 
-        let ldefault = self.b.label();
-        if cons.is_empty() {
-            // Defaults alone never read the scrutinee: it may be an
-            // immediate, which has no header to read a tag from.
-            self.b.line(&format!("br label %{ldefault}"));
-        }
+        let single_irrefutable_con = cons.len() == 1 && default.is_none();
         let (sp, tagv) = if cons.is_empty() {
             (sp, String::new())
         } else if scrut_raw {
@@ -17519,10 +17746,34 @@ impl CoreEmitter<'_, '_> {
                 "{tag_phi} = phi i64 [ {tag_forced}, %{lforced_end} ], [ {tag0}, %{lreal} ]"
             ));
             (sp_phi, tag_phi)
+        } else if single_irrefutable_con {
+            // Single irrefutable constructor arm with no default: skip loading
+            // the constructor tag and elide the switch/default block.
+            (sp, String::new())
         } else {
             let tag = ctor_tag(&mut self.b, &sp, self.reg.escapes());
             (sp, tag)
         };
+        if single_irrefutable_con {
+            let (tag, fields, rhs, _) = cons[0];
+            return self.emit_con_arm(
+                &sp,
+                tag,
+                fields,
+                &con_classes,
+                scrut,
+                scrut_raw,
+                scrut_wide,
+                rhs,
+                dest,
+            );
+        }
+        let ldefault = self.b.label();
+        if cons.is_empty() {
+            // Defaults alone never read the scrutinee: it may be an
+            // immediate, which has no header to read a tag from.
+            self.b.line(&format!("br label %{ldefault}"));
+        }
         let mut alt_labels = Vec::with_capacity(cons.len());
         let mut sw = format!("switch i64 {tagv}, label %{ldefault} [");
         for (tag, _, _, _) in &cons {
@@ -17554,63 +17805,17 @@ impl CoreEmitter<'_, '_> {
 
         for ((tag, fields, rhs, _), l) in cons.iter().zip(&alt_labels) {
             self.b.start(l);
-            let classes = con_classes.get(tag).filter(|c| c.len() == fields.len());
-            let offsets = match classes {
-                Some(c) => field_offsets(c),
-                None => (0..fields.len()).map(|i| i * 8).collect(),
-            };
-            for (i, x) in fields.iter().enumerate() {
-                if !self.bound.contains(x) {
-                    return err(format!("pattern binds unknown local {}", x.0));
-                }
-                if let Some((sz, al)) = classes.and_then(|c| c[i].val_layout()) {
-                    let buf = self.b.alloca_bytes(val_alloc_size(sz, al), al.max(8));
-                    self.has_local_alloca = true;
-                    let src = if offsets[i] == 0 {
-                        sp.clone()
-                    } else {
-                        self.b.gep(&sp, offsets[i])
-                    };
-                    emit_val_memcpy(self.b, &buf, &src, sz, 1);
-                    self.val_slots.insert(*x, (buf, (sz, al)));
-                    continue;
-                }
-                let ty = self.local_ty(*x);
-                if (ty == "i128") != classes.is_some_and(|c| c[i] == Class::Wide) {
-                    return err(format!(
-                        "{}: a pattern binder's width disagrees with its field's class (design/wide-scalars.md)",
-                        self.unit
-                    ));
-                }
-                let w = if ty == "i128" {
-                    let at = self.b.gep(&sp, offsets[i]);
-                    let r = self.b.reg();
-                    self.b.line(&format!("{r} = load i128, ptr {at}, align 8"));
-                    r
-                } else {
-                    self.b.load_at(&sp, offsets[i])
-                };
-                let s = self.slot(*x);
-                self.b.line(&format!("store {ty} {w}, ptr {s}"));
-            }
-            let prev_ctor = match (scrut, classes) {
-                (Core::Var(sid), Some(c)) if !scrut_raw && !scrut_wide => {
-                    Some((*sid, self.case_ctors.insert(*sid, (*tag, (*c).clone()))))
-                }
-                _ => None,
-            };
-            let arm_res = self.emit_to(rhs, dest);
-            if let Some((sid, old)) = prev_ctor {
-                match old {
-                    Some(v) => {
-                        self.case_ctors.insert(sid, v);
-                    }
-                    None => {
-                        self.case_ctors.remove(&sid);
-                    }
-                }
-            }
-            arm_res?;
+            self.emit_con_arm(
+                &sp,
+                *tag,
+                fields,
+                &con_classes,
+                scrut,
+                scrut_raw,
+                scrut_wide,
+                rhs,
+                dest,
+            )?;
         }
 
         self.b.start(&ldefault);
@@ -17633,24 +17838,10 @@ impl CoreEmitter<'_, '_> {
                 self.emit_to(rhs, dest)?;
             }
             None => {
-                // The checker enforces coverage; an unmatched tag has no
-                // continuation, so the enclosing function returns 0 (or
-                // unreachable for a `ValSlot`). The return leaves every
-                // `Release` in scope, so it settles their tokens first.
-                self.settle_tokens(dest.base());
-                match dest {
-                    Dest::ValSlot { .. } => self.b.line("unreachable"),
-                    _ => match (&self.cpr, &self.csr, self.val_ret) {
-                        (Some(cpr), _, _) => self.b.line(&format!("ret {} zeroinitializer", cpr.ty())),
-                        (None, Some(csr), _) => self.b.line(&format!("ret {} zeroinitializer", csr.ty())),
-                        (None, None, Some((sz, al))) => match ValueAbi::of_size_align(sz, al) {
-                            ValueAbi::Zero | ValueAbi::SmallWord => self.b.line("ret i64 0"),
-                            ValueAbi::SmallPair => self.b.line("ret { i64, i64 } zeroinitializer"),
-                            ValueAbi::Indirect { .. } => self.b.line("ret void"),
-                        },
-                        (None, None, None) => self.b.line(&format!("ret {} 0", self.ret.ty())),
-                    },
-                }
+                // The checker enforces coverage; an unmatched tag is statically
+                // unreachable (matching Stage 3's `switchmiss: unreachable`),
+                // letting LLVM fold subset switches into simple compares.
+                self.b.line("unreachable");
             }
         }
 
@@ -20562,7 +20753,7 @@ fn reify(out: &mut Vec<QWord>, e: &Core, reg: &Registry) -> Result<()> {
             q_imm(out, *idx as u64 + 1);
             q_imm(out, q_counted(*class));
         }
-        Core::ClosureEnv { closure, index, class } => {
+        Core::ClosureEnv { closure, index, class, .. } => {
             // A closure block is `{ app; arity; filled; env0; ... }`:
             // captured word `index` is word `3 + index`.
             q_imm(out, quote_op::PROJ);

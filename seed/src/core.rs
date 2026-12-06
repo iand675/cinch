@@ -2919,14 +2919,18 @@ pub enum Core {
         closure: Box<Core>,
         fn_id: GlobalId,
         env_len: usize,
+        check_env_len: bool,
     },
     /// Borrowed projection of captured word `index` (block word `3 + index`)
     /// from a `KIND_CLOSURE` block, duplicating it by `class` to return an owned
-    /// value. Same ownership contract as `DictProj` and `Proj`.
+    /// value unless `borrowed` is set (when passed directly to a borrowed
+    /// callee parameter while the closure stays live). Same ownership contract
+    /// as `DictProj` and `Proj`.
     ClosureEnv {
         closure: Box<Core>,
         index: usize,
         class: Class,
+        borrowed: bool,
     },
     /// Instance dictionary construction: call the instance's `mk` unit,
     /// with the class vector of the instance's own type parameters.
@@ -3835,6 +3839,9 @@ pub struct FnHints {
     /// `#[multiversion]` on a function declaration: clone-then-inline ISA
     /// specialization boundary (`crate::multiversion`).
     pub multiversion: bool,
+    /// `#[specialize]` / `#[specialize(k)]` (default 2, range 1..=4): opt-in
+    /// k-CFA polyvariant specialization depth for multi-level HOF pipelines.
+    pub specialize: Option<u8>,
     /// Bitmask of CPU ISA extensions (`crate::isa`) required to execute this
     /// function safely. Non-zero values emit LLVM `"target-features"` and
     /// forbid inlining into callers lacking those bits (SIGILL guard).
@@ -4497,6 +4504,23 @@ pub struct Program {
     /// primitive may retain or return an alias, so this convention alone
     /// never proves that a caller's frame allocation is safe.
     pub borrowed: std::collections::BTreeMap<String, Vec<bool>>,
+    /// Non-escaping parameter summaries imported from precompiled dependency
+    /// `.cpk` package objects (`"non_escape"` per unit row), enabling callers
+    /// in open/package builds to stack-allocate (`RC_FRAME`) values passed to
+    /// proven non-escaping imported parameters.
+    pub imported_non_escape: std::collections::BTreeMap<String, Vec<bool>>,
+    /// Higher-order / lambda-set summaries imported from `.cpk` package
+    /// objects (`"lss"` per unit row), preserving closed target sets, param
+    /// forwarding, and non-called closure parameters across package boundaries.
+    pub imported_lss: std::collections::BTreeMap<String, ImportedLssSummary>,
+    /// Exported unit ABI signatures (`params`, `result`) imported from `.cpk`
+    /// package objects so devirtualization can emit direct external calls and
+    /// `ClosureIs` checks against imported targets.
+    pub imported_units: std::collections::BTreeMap<String, ImportedUnitAbi>,
+    /// Module names owned by external `.cpk` package objects in this build:
+    /// `lambda_set` treats units in these modules as external boundaries fed by
+    /// `imported_lss` rather than peeking at their checked bodies.
+    pub external_modules: Vec<String>,
     /// The units of an open program whose lent convention lives in a
     /// worker rather than at their own symbol (`crate::rc::insert_open`):
     /// the symbol stays owned for callers in other artifacts, and the
@@ -4561,6 +4585,23 @@ pub enum GlobalAllocatorPlan {
     },
 }
 
+/// Higher-order lambda-set summary published per unit row (`"lss"`) in `.cpk`
+/// package object ABI metadata.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportedLssSummary {
+    pub ret_closed: bool,
+    pub ret_params: Vec<usize>,
+    pub ret_targets: Vec<(String, usize, usize)>,
+    pub called_params: Vec<bool>,
+}
+
+/// Physical unit ABI signature published per unit row in `.cpk` metadata.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportedUnitAbi {
+    pub params: Vec<Class>,
+    pub result: Option<Class>,
+}
+
 /// Where a unit with lent parameters takes them ([`Program::lent_entries`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LentEntry {
@@ -4592,6 +4633,10 @@ impl Program {
             stack: Default::default(),
             inline: Default::default(),
             borrowed: Default::default(),
+            imported_non_escape: Default::default(),
+            imported_lss: Default::default(),
+            imported_units: Default::default(),
+            external_modules: Vec::new(),
             lent_entries: Default::default(),
             private_modules: Vec::new(),
             value_layouts: Vec::new(),
@@ -4639,6 +4684,10 @@ impl Program {
             stack: self.stack.clone(),
             inline: self.inline.clone(),
             borrowed: self.borrowed.clone(),
+            imported_non_escape: self.imported_non_escape.clone(),
+            imported_lss: self.imported_lss.clone(),
+            imported_units: self.imported_units.clone(),
+            external_modules: self.external_modules.clone(),
             lent_entries: self.lent_entries.clone(),
             private_modules: self.private_modules.clone(),
             value_layouts: self.value_layouts.clone(),
@@ -5761,6 +5810,47 @@ pub struct SimplifyReport {
     /// lands in exactly one bucket, so this is the rule's whole verdict on
     /// the program rather than the difference between two IR line counts.
     pub benefit: crate::simplify::BenefitTally,
+    /// Lambda-set specialization (LSS) and web-lowering counters.
+    pub lss: LssStats,
+}
+
+/// Telemetry counters recorded by closed lambda-set flow analysis and
+/// defunctionalization (`crate::lambda_set`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LssStats {
+    pub devirtualized_calls: usize,
+    pub guarded_devirt_calls: usize,
+    pub poly_clones: usize,
+    pub factory_clones: usize,
+    pub dicts_concretized: usize,
+    pub webs_obj: usize,
+    pub webs_raw: usize,
+    pub webs_enum: usize,
+    pub webs_adt: usize,
+    pub pruned_slots: usize,
+    pub deduped_slots: usize,
+    pub flattened_slots: usize,
+    pub contified_webs: usize,
+    pub remaining_indirect_apply: usize,
+}
+
+impl LssStats {
+    pub fn merge_from(&mut self, other: &LssStats) {
+        self.devirtualized_calls += other.devirtualized_calls;
+        self.guarded_devirt_calls += other.guarded_devirt_calls;
+        self.poly_clones += other.poly_clones;
+        self.factory_clones += other.factory_clones;
+        self.dicts_concretized += other.dicts_concretized;
+        self.webs_obj += other.webs_obj;
+        self.webs_raw += other.webs_raw;
+        self.webs_enum += other.webs_enum;
+        self.webs_adt += other.webs_adt;
+        self.pruned_slots += other.pruned_slots;
+        self.deduped_slots += other.deduped_slots;
+        self.flattened_slots += other.flattened_slots;
+        self.contified_webs += other.contified_webs;
+        self.remaining_indirect_apply = other.remaining_indirect_apply;
+    }
 }
 
 // -------------------------------------------------- target conditions (`when`)
@@ -6239,11 +6329,11 @@ fn core_eq(a: &Core, b: &Core) -> bool {
         (Core::DictProj(d1, i1, s1, c1), Core::DictProj(d2, i2, s2, c2)) => {
             i1 == i2 && s1 == s2 && c1 == c2 && core_eq(d1, d2)
         }
-        (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2 }) => {
-            f1 == f2 && n1 == n2 && core_eq(d1, d2)
+        (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1, check_env_len: k1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2, check_env_len: k2 }) => {
+            f1 == f2 && n1 == n2 && k1 == k2 && core_eq(d1, d2)
         }
-        (Core::ClosureEnv { closure: d1, index: i1, class: c1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2 }) => {
-            i1 == i2 && c1 == c2 && core_eq(d1, d2)
+        (Core::ClosureEnv { closure: d1, index: i1, class: c1, borrowed: b1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2, borrowed: b2 }) => {
+            i1 == i2 && c1 == c2 && b1 == b2 && core_eq(d1, d2)
         }
         (Core::Proj(d1, i1), Core::Proj(d2, i2)) => i1 == i2 && core_eq(d1, d2),
         (Core::InstDict(g1, a1, v1), Core::InstDict(g2, a2, v2)) => {
@@ -6695,8 +6785,8 @@ pub(crate) fn rename_core_locals(e: &Core, map: &HashMap<LocalId, LocalId>) -> C
         Core::SyntaxLit(t, scope) => Core::SyntaxLit(t.clone(), scope.clone()),
         Core::StrLit(s) => Core::StrLit(s.clone()),
         Core::DictProj(d, i, s, c) => Core::DictProj(Box::new(rw(d)), *i, s.clone(), *c),
-        Core::ClosureIs { closure, fn_id, env_len } => Core::ClosureIs { closure: Box::new(rw(closure)), fn_id: fn_id.clone(), env_len: *env_len },
-        Core::ClosureEnv { closure, index, class } => Core::ClosureEnv { closure: Box::new(rw(closure)), index: *index, class: *class },
+        Core::ClosureIs { closure, fn_id, env_len, check_env_len } => Core::ClosureIs { closure: Box::new(rw(closure)), fn_id: fn_id.clone(), env_len: *env_len, check_env_len: *check_env_len },
+        Core::ClosureEnv { closure, index, class, borrowed } => Core::ClosureEnv { closure: Box::new(rw(closure)), index: *index, class: *class, borrowed: *borrowed },
         Core::Proj(d, f) => Core::Proj(Box::new(rw(d)), f.clone()),
         Core::Demand(d, c) => Core::Demand(Box::new(rw(d)), *c),
         Core::InstDict(g, args, v) => Core::InstDict(g.clone(), args.iter().map(rw).collect(), v.clone()),
@@ -6893,11 +6983,11 @@ fn instantiate_projected(
             Core::DictProj(d, i, s, c) => {
                 Core::DictProj(Box::new(go(d, holes, binds, ren, next, joins, trace)), *i, s.clone(), *c)
             }
-            Core::ClosureIs { closure, fn_id, env_len } => {
-                Core::ClosureIs { closure: Box::new(go(closure, holes, binds, ren, next, joins, trace)), fn_id: fn_id.clone(), env_len: *env_len }
+            Core::ClosureIs { closure, fn_id, env_len, check_env_len } => {
+                Core::ClosureIs { closure: Box::new(go(closure, holes, binds, ren, next, joins, trace)), fn_id: fn_id.clone(), env_len: *env_len, check_env_len: *check_env_len }
             }
-            Core::ClosureEnv { closure, index, class } => {
-                Core::ClosureEnv { closure: Box::new(go(closure, holes, binds, ren, next, joins, trace)), index: *index, class: *class }
+            Core::ClosureEnv { closure, index, class, borrowed } => {
+                Core::ClosureEnv { closure: Box::new(go(closure, holes, binds, ren, next, joins, trace)), index: *index, class: *class, borrowed: *borrowed }
             }
             Core::Proj(d, f) => Core::Proj(Box::new(go(d, holes, binds, ren, next, joins, trace)), f.clone()),
             Core::Demand(d, c) => Core::Demand(Box::new(go(d, holes, binds, ren, next, joins, trace)), *c),
@@ -7103,11 +7193,11 @@ fn match_pat(
         (Core::Proj(d1, i1), Core::Proj(d2, i2)) => {
             i1 == i2 && match_pat(d1, holes, d2, binds, cb)
         }
-        (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2 }) => {
-            f1 == f2 && n1 == n2 && match_pat(d1, holes, d2, binds, cb)
+        (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1, check_env_len: k1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2, check_env_len: k2 }) => {
+            f1 == f2 && n1 == n2 && k1 == k2 && match_pat(d1, holes, d2, binds, cb)
         }
-        (Core::ClosureEnv { closure: d1, index: i1, class: c1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2 }) => {
-            i1 == i2 && match_class(*c1, *c2, cb) && match_pat(d1, holes, d2, binds, cb)
+        (Core::ClosureEnv { closure: d1, index: i1, class: c1, borrowed: b1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2, borrowed: b2 }) => {
+            i1 == i2 && b1 == b2 && match_class(*c1, *c2, cb) && match_pat(d1, holes, d2, binds, cb)
         }
         (Core::InstDict(g1, a1, v1), Core::InstDict(g2, a2, v2)) => {
             g1 == g2
@@ -9269,11 +9359,11 @@ pub(crate) fn alpha_eq(a: &Core, b: &Core) -> bool {
             (Core::DictProj(d1, i1, s1, c1), Core::DictProj(d2, i2, s2, c2)) => {
                 i1 == i2 && s1 == s2 && c1 == c2 && go(d1, d2, map)
             }
-            (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2 }) => {
-                f1 == f2 && n1 == n2 && go(d1, d2, map)
+            (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1, check_env_len: k1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2, check_env_len: k2 }) => {
+                f1 == f2 && n1 == n2 && k1 == k2 && go(d1, d2, map)
             }
-            (Core::ClosureEnv { closure: d1, index: i1, class: c1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2 }) => {
-                i1 == i2 && c1 == c2 && go(d1, d2, map)
+            (Core::ClosureEnv { closure: d1, index: i1, class: c1, borrowed: b1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2, borrowed: b2 }) => {
+                i1 == i2 && c1 == c2 && b1 == b2 && go(d1, d2, map)
             }
             (Core::Proj(d1, i1), Core::Proj(d2, i2)) => i1 == i2 && go(d1, d2, map),
             (Core::InstDict(g1, a1, v1), Core::InstDict(g2, a2, v2)) => {
@@ -10160,8 +10250,8 @@ fn share_head(e: &Core, h: &mut impl std::hash::Hasher) {
         Core::Global(id, cs) | Core::Ctor(id, cs) => (id, cs).hash(h),
         Core::Prim(op) => op.hash(h),
         Core::DictProj(_, i, site, c) => (i, format!("{site:?}"), c).hash(h),
-        Core::ClosureIs { fn_id, env_len, .. } => (fn_id, env_len).hash(h),
-        Core::ClosureEnv { index, class, .. } => (index, class).hash(h),
+        Core::ClosureIs { fn_id, env_len, check_env_len, .. } => (fn_id, env_len, check_env_len).hash(h),
+        Core::ClosureEnv { index, class, borrowed, .. } => (index, class, borrowed).hash(h),
         Core::Proj(_, field) => format!("{field:?}").hash(h),
         Core::InstDict(id, args, cs) => (id, args.len(), cs).hash(h),
         Core::App(_, args) => args.len().hash(h),
@@ -10393,8 +10483,8 @@ fn share_match(a: &Core, b: &Core, classes: &HashMap<usize, Class>) -> Option<Ha
                 (Core::Global(i1, c1), Core::Global(i2, c2)) | (Core::Ctor(i1, c1), Core::Ctor(i2, c2)) => i1 == i2 && c1 == c2,
                 (Core::Prim(x), Core::Prim(y)) => x == y,
                 (Core::DictProj(d1, i1, s1, c1), Core::DictProj(d2, i2, s2, c2)) => i1 == i2 && s1 == s2 && c1 == c2 && self.go(d1, d2),
-                (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2 }) => f1 == f2 && n1 == n2 && self.go(d1, d2),
-                (Core::ClosureEnv { closure: d1, index: i1, class: c1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2 }) => i1 == i2 && c1 == c2 && self.go(d1, d2),
+                (Core::ClosureIs { closure: d1, fn_id: f1, env_len: n1, check_env_len: k1 }, Core::ClosureIs { closure: d2, fn_id: f2, env_len: n2, check_env_len: k2 }) => f1 == f2 && n1 == n2 && k1 == k2 && self.go(d1, d2),
+                (Core::ClosureEnv { closure: d1, index: i1, class: c1, borrowed: b1 }, Core::ClosureEnv { closure: d2, index: i2, class: c2, borrowed: b2 }) => i1 == i2 && c1 == c2 && b1 == b2 && self.go(d1, d2),
                 (Core::Proj(d1, f1), Core::Proj(d2, f2)) => f1 == f2 && self.go(d1, d2),
                 (Core::InstDict(i1, a1, c1), Core::InstDict(i2, a2, c2)) => i1 == i2 && c1 == c2 && self.all(a1, a2),
                 (Core::App(h1, a1), Core::App(h2, a2)) => self.go(h1, h2) && self.all(a1, a2),
@@ -10757,6 +10847,10 @@ mod tests {
             frame: Default::default(),
             stack: Default::default(),
             borrowed: Default::default(),
+            imported_non_escape: Default::default(),
+            imported_lss: Default::default(),
+            imported_units: Default::default(),
+            external_modules: Vec::new(),
             lent_entries: Default::default(),
             private_modules: Vec::new(),
             unique_releases: Default::default(),
@@ -10823,6 +10917,10 @@ mod tests {
             frame: Default::default(),
             stack: Default::default(),
             borrowed: Default::default(),
+            imported_non_escape: Default::default(),
+            imported_lss: Default::default(),
+            imported_units: Default::default(),
+            external_modules: Vec::new(),
             lent_entries: Default::default(),
             private_modules: Vec::new(),
             unique_releases: Default::default(),

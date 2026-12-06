@@ -365,14 +365,14 @@ impl Cx<'_> {
                 let c = if c == Class::Wide { Class::Obj } else { c };
                 self.coerce(Core::DictProj(Box::new(d), i, site, c), Rep::Word, want)
             }
-            Core::ClosureIs { closure, fn_id, env_len } => {
+            Core::ClosureIs { closure, fn_id, env_len, check_env_len } => {
                 let closure = self.go(*closure, Rep::Word);
-                self.coerce(Core::ClosureIs { closure: Box::new(closure), fn_id, env_len }, Rep::Word, want)
+                self.coerce(Core::ClosureIs { closure: Box::new(closure), fn_id, env_len, check_env_len }, Rep::Word, want)
             }
-            Core::ClosureEnv { closure, index, class } => {
+            Core::ClosureEnv { closure, index, class, borrowed } => {
                 let closure = self.go(*closure, Rep::Word);
                 let class = if class == Class::Wide { Class::Obj } else { class };
-                self.coerce(Core::ClosureEnv { closure: Box::new(closure), index, class }, Rep::Word, want)
+                self.coerce(Core::ClosureEnv { closure: Box::new(closure), index, class, borrowed }, Rep::Word, want)
             }
             Core::Demand(d, c) => {
                 let d = self.go(*d, Rep::Word);

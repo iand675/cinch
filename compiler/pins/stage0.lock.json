@@ -1,11 +1,11 @@
 {
-  "commit": "6bca50d7914f2a445c0acfdcd39cbac21382443b",
-  "description": "ABI 10 seed with Phase 4 stdlib-next-wave (OS/Env/File/FilePath/Net/Syslog/Process, slog, streaming adapters, Image wave, and List.map[TR]/take[O] roots).",
+  "commit": "b45b03d97e5863fc4692d46e01b1cfb106c61f95",
+  "description": "ABI 10 seed with fast-compact runtime & ABI plus defunc-next (Phases 1-12b LSS, #[specialize(k)], Option B switch/wildcard/alpha-dedup, and fixed multi-line switch noreturn analysis).",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "6bca50d7914f2a445c0acfdcd39cbac21382443b",
+  "revision": "b45b03d97e5863fc4692d46e01b1cfb106c61f95",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "99dcc3d2691ac80d78a9f8f74fb0a1fa9dbf3fd88c2668486984246cab2a373e",
-  "source_sha256": "99dcc3d2691ac80d78a9f8f74fb0a1fa9dbf3fd88c2668486984246cab2a373e"
+  "source_hash": "27944ddc91e87640a811c2bd887ebed5941a6d8aae32ab10c1e180513e46ce8d",
+  "source_sha256": "27944ddc91e87640a811c2bd887ebed5941a6d8aae32ab10c1e180513e46ce8d"
 }

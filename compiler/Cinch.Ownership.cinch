@@ -39,9 +39,33 @@ module Cinch.Ownership where
   record ImportedBorrows where
     imported-fns :: HashMap String (List Bool)
     imported-methods :: HashMap String (List Bool)
+    imported-non-escape :: HashMap String (List Bool)
 
   empty-imported-borrows :: ImportedBorrows
-  empty-imported-borrows = ImportedBorrows hash-map-empty hash-map-empty
+  empty-imported-borrows = ImportedBorrows hash-map-empty hash-map-empty hash-map-empty
+
+  any-true-flag :: List Bool -> Bool
+  any-true-flag xs = case xs of
+    [] -> False
+    b : rest -> b || any-true-flag rest
+
+  split-non-escape-with-lent :: List Bool -> Option (List Bool) -> Nat -> (List Bool, List Bool)
+  split-non-escape-with-lent ne lent-opt idx = case ne of
+    [] -> ([], [])
+    flag : rest ->
+      let lflag = case lent-opt of Some lm -> nth-bool lm idx; None -> False in
+      case split-non-escape-with-lent rest lent-opt (idx + 1) of
+        (bm, cm) -> ((flag && lflag) : bm, (flag && not lflag) : cm)
+
+  imported-frame-masks :: String -> Nat -> ImportedBorrows -> (Option (List Bool), Option (List Bool))
+  imported-frame-masks name n-args imported =
+    case lookup-exact-mask name n-args (imported.imported-non-escape) of
+      None -> (None, None)
+      Some ne ->
+        let lent-opt = lookup-exact-mask name n-args (imported.imported-fns) in
+        case split-non-escape-with-lent ne lent-opt 0 of
+          (bm, cm) ->
+            (if any-true-flag bm then Some bm else None, if any-true-flag cm then Some cm else None)
 
   drop-bools :: Nat -> List Bool -> List Bool
   drop-bools n xs =
@@ -564,6 +588,14 @@ module Cinch.Ownership where
     CApply sp ty f x -> frame-borrow-app pids fborrows in-case-scrut term unsafe
     CApplyEff sp ty row f x -> frame-borrow-app pids fborrows in-case-scrut term unsafe
     CErasedApply sp ty row f x -> frame-borrow-app pids fborrows in-case-scrut term unsafe
+    CPrimitive sp ty op args | op == "#closure-is" || op == "#closure-is-fn" || op == "#closure-env" ->
+      (case args of
+        CArgument _ clo rest ->
+          let u1 = (case unwrap-var-id clo of
+                Some _ -> unsafe
+                None -> frame-borrow-term pids fborrows False clo unsafe) in
+          frame-borrow-list pids fborrows (runtime-term-children rest) u1
+        other -> frame-borrow-list pids fborrows (runtime-term-children args) unsafe)
     CLambda sp ty pat body ->
       frame-borrow-term (filter-pattern-pids pat pids) fborrows False body unsafe
     CRecursiveFunctions sp ty members body ->
@@ -718,6 +750,14 @@ module Cinch.Ownership where
     CApply sp ty f x -> escape-app pids singles borrows consumed imported in-tail in-case-scrut term escaped
     CApplyEff sp ty row f x -> escape-app pids singles borrows consumed imported in-tail in-case-scrut term escaped
     CErasedApply sp ty row f x -> escape-app pids singles borrows consumed imported in-tail in-case-scrut term escaped
+    CPrimitive sp ty op args | op == "#closure-is" || op == "#closure-is-fn" || op == "#closure-env" ->
+      (case args of
+        CArgument _ clo rest ->
+          let e1 = (case unwrap-var-id clo of
+                Some _ -> escaped
+                None -> escape-term pids singles borrows consumed imported False False clo escaped) in
+          escape-list pids singles borrows consumed imported False (runtime-term-children rest) e1
+        other -> escape-list pids singles borrows consumed imported False (runtime-term-children args) escaped)
     CLambda sp ty pat body ->
       escape-term (filter-pattern-pids pat pids) singles borrows consumed imported False False body escaped
     CRecursiveFunctions sp ty members body ->
@@ -751,12 +791,13 @@ module Cinch.Ownership where
         if is-readonly-builtin-name name then
           escape-readonly-args pids singles borrows consumed imported args escaped
         else
+          let (imp-b, imp-c) = imported-frame-masks name n-args imported in
           let bmask = if in-case-scrut then None else (case hash-map-lookup name borrows of
                 Some bm | list-length bm == n-args -> Some bm
-                other -> None) in
+                other -> imp-b) in
           let cmask = (case hash-map-lookup name consumed of
                 Some cm | list-length cm == n-args -> Some cm
-                other -> None) in
+                other -> imp-c) in
           (case (bmask, cmask) of
             (None, None) -> escape-list pids singles borrows consumed imported False args escaped
             other -> escape-call-args pids singles borrows consumed imported args bmask cmask escaped)
@@ -767,8 +808,12 @@ module Cinch.Ownership where
       CMethod sp ty name owner slot actuals evidence ->
         escape-list pids singles borrows consumed imported False args escaped
       other ->
-        let e1 = escape-term pids singles borrows consumed imported False False h escaped in
-        escape-list pids singles borrows consumed imported False args e1
+        case unwrap-var-id h of
+          Some sid | not in-tail && has-id sid singles ->
+            escape-list pids singles borrows consumed imported False args escaped
+          other2 ->
+            let e1 = escape-term pids singles borrows consumed imported False False h escaped in
+            escape-list pids singles borrows consumed imported False args e1
 
   escape-readonly-args :: List (Nat, Nat) -> List Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> List CoreTerm -> List Nat -> List Nat
   escape-readonly-args pids singles borrows consumed imported args escaped = case args of
@@ -935,7 +980,17 @@ module Cinch.Ownership where
     CApply sp ty f x -> frame-use-app needle borrows consumed imported in-tail in-case-scrut term
     CApplyEff sp ty row f x -> frame-use-app needle borrows consumed imported in-tail in-case-scrut term
     CErasedApply sp ty row f x -> frame-use-app needle borrows consumed imported in-tail in-case-scrut term
-    CPrimitive sp ty op args -> frame-use-args-chain needle borrows consumed imported args
+    CPrimitive sp ty op args ->
+      if op == "#closure-is" || op == "#closure-is-fn" || op == "#closure-env" then
+        (case args of
+          CArgument _ first rest ->
+            let m1 = (case unwrap-var-id first of
+                  Some sid | sid == needle -> (1 :: Nat)
+                  other -> frame-use-term needle borrows consumed imported False False first) in
+            combine-frame-mode m1 (frame-use-args-chain needle borrows consumed imported rest)
+          other -> frame-use-args-chain needle borrows consumed imported args)
+      else
+        frame-use-args-chain needle borrows consumed imported args
     CTuple sp ty fields -> frame-use-args-chain needle borrows consumed imported fields
     CDecision sp ty pred cond -> frame-use-term needle borrows consumed imported False False cond
     CLambda sp ty pat body ->
@@ -979,12 +1034,13 @@ module Cinch.Ownership where
         else if is-readonly-builtin-name name then
           frame-use-readonly-args needle borrows consumed imported args
         else
+          let (imp-b, imp-c) = imported-frame-masks name n-args imported in
           let bmask = if in-case-scrut then None else (case hash-map-lookup name borrows of
                 Some bm | list-length bm == n-args -> Some bm
-                other -> None) in
+                other -> imp-b) in
           let cmask = (case hash-map-lookup name consumed of
                 Some cm | list-length cm == n-args -> Some cm
-                other -> None) in
+                other -> imp-c) in
           frame-use-call-args needle borrows consumed imported args bmask cmask 0
       CQualifiedUse sp ty name role actuals evidence | not (same-str role "foreign") && not (same-str role "constructor") ->
         if in-tail && terms-use-id needle args then 0
@@ -993,9 +1049,14 @@ module Cinch.Ownership where
         if in-tail && terms-use-id needle args then 0
         else frame-use-call-args needle borrows consumed imported args None None 0
       other ->
-        -- Direct `needle` passed to a constructor/foreign/indirect call escapes (CLocal -> 0),
-        -- while a sub-expression like `Cons (read-pair p) Nil` recurses into `read-pair p`.
-        combine-frame-mode (frame-use-term needle borrows consumed imported False False h) (frame-use-list needle borrows consumed imported args)
+        case unwrap-var-id h of
+          Some sid | sid == needle ->
+            if in-tail || terms-use-id needle args then 0
+            else combine-frame-mode 2 (frame-use-list needle borrows consumed imported args)
+          other2 ->
+            -- Direct `needle` passed to a constructor/foreign/indirect call escapes (CLocal -> 0),
+            -- while a sub-expression like `Cons (read-pair p) Nil` recurses into `read-pair p`.
+            combine-frame-mode (frame-use-term needle borrows consumed imported False False h) (frame-use-list needle borrows consumed imported args)
 
   frame-use-readonly-args :: Nat -> HashMap String (List Bool) -> HashMap String (List Bool) -> ImportedBorrows -> List CoreTerm -> Nat
   frame-use-readonly-args needle borrows consumed imported args = case args of
@@ -1107,7 +1168,7 @@ module Cinch.Ownership where
     || same-str op "<" || same-str op "<=" || same-str op ">" || same-str op ">="
     || same-str op "&&" || same-str op "||"
     || same-str op "decision-true" || same-str op "decision-false"
-    || same-str op "#closure-is" || same-str op "#closure-env"
+    || same-str op "#closure-is" || same-str op "#closure-is-fn" || same-str op "#closure-env"
 
   is-empty-effect-row :: UType -> Bool
   is-empty-effect-row row = case row of
