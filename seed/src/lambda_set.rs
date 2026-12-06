@@ -895,6 +895,74 @@ impl Analyzer {
         }
     }
 
+    fn eval_closure_env(&self, lams: &LamSet, index: usize) -> AbsVal {
+        let LamSet::Finite(targets) = lams else {
+            return AbsVal::top();
+        };
+        if targets.is_empty() {
+            return AbsVal::bottom();
+        }
+        let mut res = AbsVal::bottom();
+        for t in targets {
+            let Some(info) = self.fns.get(&t.fn_id) else {
+                return AbsVal::top();
+            };
+            if !info.definable || index >= t.env_len || index >= info.arity {
+                return AbsVal::top();
+            }
+            res.join_from(&self.get_local(&t.fn_id, LocalId(index)));
+        }
+        res
+    }
+
+    fn narrow_for_closure_is(
+        &self,
+        unit: &str,
+        narrowed: &HashMap<LocalId, LamSet>,
+        cond: &Core,
+    ) -> Option<(HashMap<LocalId, LamSet>, HashMap<LocalId, LamSet>)> {
+        let Core::ClosureIs {
+            closure,
+            fn_id,
+            env_len,
+            check_env_len,
+        } = cond
+        else {
+            return None;
+        };
+        let Core::Var(clo_var) = &**closure else {
+            return None;
+        };
+        let cur_lams = narrowed
+            .get(clo_var)
+            .cloned()
+            .unwrap_or_else(|| self.get_local(unit, *clo_var).lams);
+        let mut then_narrowed = narrowed.clone();
+        if *check_env_len {
+            then_narrowed.insert(
+                *clo_var,
+                LamSet::singleton(ClosureTarget {
+                    fn_id: fn_id.0.clone(),
+                    env_len: *env_len,
+                    classes: Vec::new(),
+                }),
+            );
+        } else if let LamSet::Finite(set) = &cur_lams {
+            let filtered = set.iter().filter(|t| t.fn_id == fn_id.0).cloned().collect();
+            then_narrowed.insert(*clo_var, LamSet::Finite(filtered));
+        }
+        let mut else_narrowed = narrowed.clone();
+        if let LamSet::Finite(set) = &cur_lams {
+            let filtered = set
+                .iter()
+                .filter(|t| !(t.fn_id == fn_id.0 && (!*check_env_len || t.env_len == *env_len)))
+                .cloned()
+                .collect();
+            else_narrowed.insert(*clo_var, LamSet::Finite(filtered));
+        }
+        Some((then_narrowed, else_narrowed))
+    }
+
     fn eval_indirect_app(&mut self, hv: &AbsVal, arg_vals: &[AbsVal], depth: usize) -> AbsVal {
         if depth > 4 {
             for a in arg_vals {
@@ -1011,6 +1079,16 @@ impl Analyzer {
     }
 
     fn eval(&mut self, unit: &str, e: &Core) -> AbsVal {
+        let empty = HashMap::new();
+        self.eval_with_narrowing(unit, e, &empty)
+    }
+
+    fn eval_with_narrowing(
+        &mut self,
+        unit: &str,
+        e: &Core,
+        narrowed: &HashMap<LocalId, LamSet>,
+    ) -> AbsVal {
         let ptr = e as *const Core as usize;
         match e {
             Core::Int(_)
@@ -1030,7 +1108,13 @@ impl Analyzer {
             | Core::LazyAlloc
             | Core::BoxAlloc => AbsVal::bottom(),
             Core::SpliceVal(_) | Core::Prim(_) | Core::Foreign(_) => AbsVal::top(),
-            Core::Var(l) => self.get_local(unit, *l),
+            Core::Var(l) => {
+                let mut v = self.get_local(unit, *l);
+                if let Some(nl) = narrowed.get(l) {
+                    v.lams = nl.clone();
+                }
+                v
+            }
             Core::Ctor(id, _) => {
                 if let Some(&sid) = self.site_by_ptr.get(&ptr) {
                     AbsVal::ctor(sid)
@@ -1079,7 +1163,10 @@ impl Analyzer {
                 }
             }
             Core::Lam { fn_id, env, classes } => {
-                let env_vals: Vec<AbsVal> = env.iter().map(|a| self.eval(unit, a)).collect();
+                let env_vals: Vec<AbsVal> = env
+                    .iter()
+                    .map(|a| self.eval_with_narrowing(unit, a, narrowed))
+                    .collect();
                 if let Some(info) = self.fns.get(&fn_id.0) {
                     if info.definable && env.len() <= info.arity {
                         for (j, v) in env_vals.iter().enumerate() {
@@ -1098,7 +1185,10 @@ impl Analyzer {
                 AbsVal::top()
             }
             Core::App(head, args) => {
-                let arg_vals: Vec<AbsVal> = args.iter().map(|a| self.eval(unit, a)).collect();
+                let arg_vals: Vec<AbsVal> = args
+                    .iter()
+                    .map(|a| self.eval_with_narrowing(unit, a, narrowed))
+                    .collect();
                 match &**head {
                     Core::Ctor(..) => {
                         if let Some(&sid) = self.site_by_ptr.get(&ptr) {
@@ -1240,13 +1330,16 @@ impl Analyzer {
                         }
                     }
                     _ => {
-                        let hv = self.eval(unit, head);
+                        let hv = self.eval_with_narrowing(unit, head, narrowed);
                         self.eval_indirect_app(&hv, &arg_vals, 0)
                     }
                 }
             }
             Core::Reuse { args, .. } => {
-                let arg_vals: Vec<AbsVal> = args.iter().map(|a| self.eval(unit, a)).collect();
+                let arg_vals: Vec<AbsVal> = args
+                    .iter()
+                    .map(|a| self.eval_with_narrowing(unit, a, narrowed))
+                    .collect();
                 if let Some(&sid) = self.site_by_ptr.get(&ptr) {
                     for (j, v) in arg_vals.iter().enumerate() {
                         self.join_site_field(sid, j, v);
@@ -1259,75 +1352,91 @@ impl Analyzer {
                 AbsVal::top()
             }
             Core::Let(l, _, v, body) => {
-                let vv = self.eval(unit, v);
+                let vv = self.eval_with_narrowing(unit, v, narrowed);
                 self.join_local(unit, *l, &vv);
-                self.eval(unit, body)
+                let sub = narrowed_without(narrowed, &[*l]);
+                self.eval_with_narrowing(unit, body, sub.as_ref().unwrap_or(narrowed))
             }
             Core::Join { id, params, body, rest } => {
                 for (j, (p, _)) in params.iter().enumerate() {
                     let jp = self.get_join_param(unit, *id, j);
                     self.join_local(unit, *p, &jp);
                 }
-                let mut res = self.eval(unit, rest);
-                let bv = self.eval(unit, body);
+                let mut res = self.eval_with_narrowing(unit, rest, narrowed);
+                let p_ids: Vec<LocalId> = params.iter().map(|(p, _)| *p).collect();
+                let sub = narrowed_without(narrowed, &p_ids);
+                let bv = self.eval_with_narrowing(unit, body, sub.as_ref().unwrap_or(narrowed));
                 res.join_from(&bv);
                 res
             }
             Core::Jump { id, args } => {
                 for (j, a) in args.iter().enumerate() {
-                    let av = self.eval(unit, a);
+                    let av = self.eval_with_narrowing(unit, a, narrowed);
                     self.join_join_param(unit, *id, j, &av);
                 }
                 AbsVal::bottom()
             }
             Core::If(cond, then_b, else_b) => {
-                let _ = self.eval(unit, cond);
-                let mut res = self.eval(unit, &then_b.body);
-                let ev = self.eval(unit, &else_b.body);
-                res.join_from(&ev);
-                res
+                let _ = self.eval_with_narrowing(unit, cond, narrowed);
+                if let Some((then_n, else_n)) = self.narrow_for_closure_is(unit, narrowed, cond) {
+                    let mut res = self.eval_with_narrowing(unit, &then_b.body, &then_n);
+                    let ev = self.eval_with_narrowing(unit, &else_b.body, &else_n);
+                    res.join_from(&ev);
+                    res
+                } else {
+                    let mut res = self.eval_with_narrowing(unit, &then_b.body, narrowed);
+                    let ev = self.eval_with_narrowing(unit, &else_b.body, narrowed);
+                    res.join_from(&ev);
+                    res
+                }
             }
             Core::Case { scrut, alts } => {
-                let sv = self.eval(unit, scrut);
+                let sv = self.eval_with_narrowing(unit, scrut, narrowed);
                 let mut res = AbsVal::bottom();
                 for alt in alts {
+                    let mut binders = Vec::new();
                     match &alt.pat {
                         CPat::Wild => {}
                         CPat::Var(l, _) => {
+                            binders.push(*l);
                             self.join_local(unit, *l, &sv);
                         }
-                        CPat::Con { tag, fields, .. } => match &sv.ctors {
-                            CtorSet::Unknown => {
-                                for &f in fields {
-                                    self.join_local(unit, f, &AbsVal::top());
+                        CPat::Con { tag, fields, .. } => {
+                            binders.extend(fields.iter().copied());
+                            match &sv.ctors {
+                                CtorSet::Unknown => {
+                                    for &f in fields {
+                                        self.join_local(unit, f, &AbsVal::top());
+                                    }
                                 }
-                            }
-                            CtorSet::Finite(sids) => {
-                                let sids: Vec<CtorSiteId> = sids.iter().copied().collect();
-                                for sid in sids {
-                                    if self.sites[sid.0].tag == *tag {
-                                        if self.sites[sid.0].arity == fields.len() {
-                                            for (j, &f) in fields.iter().enumerate() {
-                                                let fv = self.sites[sid.0].fields[j].clone();
-                                                self.join_local(unit, f, &fv);
-                                            }
-                                        } else {
-                                            for &f in fields {
-                                                self.join_local(unit, f, &AbsVal::top());
+                                CtorSet::Finite(sids) => {
+                                    let sids: Vec<CtorSiteId> = sids.iter().copied().collect();
+                                    for sid in sids {
+                                        if self.sites[sid.0].tag == *tag {
+                                            if self.sites[sid.0].arity == fields.len() {
+                                                for (j, &f) in fields.iter().enumerate() {
+                                                    let fv = self.sites[sid.0].fields[j].clone();
+                                                    self.join_local(unit, f, &fv);
+                                                }
+                                            } else {
+                                                for &f in fields {
+                                                    self.join_local(unit, f, &AbsVal::top());
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
-                        },
+                        }
                     }
-                    let av = self.eval(unit, &alt.body);
+                    let sub = narrowed_without(narrowed, &binders);
+                    let av = self.eval_with_narrowing(unit, &alt.body, sub.as_ref().unwrap_or(narrowed));
                     res.join_from(&av);
                 }
                 res
             }
             Core::Proj(inner, field) => {
-                let iv = self.eval(unit, inner);
+                let iv = self.eval_with_narrowing(unit, inner, narrowed);
                 if field.mutable || field.access.is_some() {
                     return AbsVal::top();
                 }
@@ -1345,23 +1454,30 @@ impl Analyzer {
                 }
             }
             Core::ClosureIs { closure, .. } => {
-                let _ = self.eval(unit, closure);
+                let _ = self.eval_with_narrowing(unit, closure, narrowed);
                 AbsVal::bottom()
             }
             Core::DictProj(dict, idx, ..) => {
-                let dv = self.eval(unit, dict);
+                let dv = self.eval_with_narrowing(unit, dict, narrowed);
                 self.resolve_dict_proj(&dv, *idx)
             }
-            Core::ClosureEnv { closure, .. }
-            | Core::Demand(closure, _)
+            Core::ClosureEnv { closure, index, .. } => {
+                let cv = self.eval_with_narrowing(unit, closure, narrowed);
+                let eff_lams = match &**closure {
+                    Core::Var(v) => narrowed.get(v).unwrap_or(&cv.lams),
+                    _ => &cv.lams,
+                };
+                self.eval_closure_env(eff_lams, *index)
+            }
+            Core::Demand(closure, _)
             | Core::BoxGet(closure, _)
             | Core::BoxClear(closure, _) => {
-                let _ = self.eval(unit, closure);
+                let _ = self.eval_with_narrowing(unit, closure, narrowed);
                 AbsVal::top()
             }
             Core::InstDict(inst_id, subs, classes) => {
                 for s in subs {
-                    let sv = self.eval(unit, s);
+                    let sv = self.eval_with_narrowing(unit, s, narrowed);
                     self.mark_escape(&sv);
                 }
                 if self.instances.contains_key(&inst_id.0) {
@@ -1374,16 +1490,16 @@ impl Analyzer {
                 }
             }
             Core::LazyInit(_, v) | Core::BoxInit(_, v, _) | Core::RefSet(_, v, _) => {
-                let vv = self.eval(unit, v);
+                let vv = self.eval_with_narrowing(unit, v, narrowed);
                 self.mark_escape(&vv);
                 AbsVal::bottom()
             }
             Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => {
-                self.eval(unit, body)
+                self.eval_with_narrowing(unit, body, narrowed)
             }
             Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
                 for h in holes {
-                    let hv = self.eval(unit, h);
+                    let hv = self.eval_with_narrowing(unit, h, narrowed);
                     self.mark_escape(&hv);
                 }
                 AbsVal::top()
@@ -1393,9 +1509,25 @@ impl Analyzer {
 
     /// Read-only evaluation of an expression against the converged fixed point.
     fn eval_readonly(&self, unit: &str, e: &Core) -> AbsVal {
+        let empty = HashMap::new();
+        self.eval_readonly_with_narrowing(unit, e, &empty)
+    }
+
+    fn eval_readonly_with_narrowing(
+        &self,
+        unit: &str,
+        e: &Core,
+        narrowed: &HashMap<LocalId, LamSet>,
+    ) -> AbsVal {
         let ptr = e as *const Core as usize;
         match e {
-            Core::Var(l) => self.get_local(unit, *l),
+            Core::Var(l) => {
+                let mut v = self.get_local(unit, *l);
+                if let Some(nl) = narrowed.get(l) {
+                    v.lams = nl.clone();
+                }
+                v
+            }
             Core::Global(id, classes) => match self.fns.get(&id.0) {
                 Some(info) if info.definable && info.arity == 0 => self.get_return(&id.0),
                 Some(info) if (info.definable || info.external_callable) && info.arity > 0 => {
@@ -1440,11 +1572,11 @@ impl Analyzer {
                 }
             }
             Core::DictProj(dict, idx, ..) => {
-                let dv = self.eval_readonly(unit, dict);
+                let dv = self.eval_readonly_with_narrowing(unit, dict, narrowed);
                 self.resolve_dict_proj(&dv, *idx)
             }
             Core::Proj(inner, field) if !field.mutable && field.access.is_none() => {
-                let iv = self.eval_readonly(unit, inner);
+                let iv = self.eval_readonly_with_narrowing(unit, inner, narrowed);
                 match &iv.ctors {
                     CtorSet::Unknown => AbsVal::top(),
                     CtorSet::Finite(sids) => {
@@ -1457,6 +1589,15 @@ impl Analyzer {
                         res
                     }
                 }
+            }
+            Core::ClosureIs { .. } => AbsVal::bottom(),
+            Core::ClosureEnv { closure, index, .. } => {
+                let cv = self.eval_readonly_with_narrowing(unit, closure, narrowed);
+                let eff_lams = match &**closure {
+                    Core::Var(v) => narrowed.get(v).unwrap_or(&cv.lams),
+                    _ => &cv.lams,
+                };
+                self.eval_closure_env(eff_lams, *index)
             }
             Core::App(head, args) => match &**head {
                 Core::Global(id, classes) => {
@@ -1472,8 +1613,10 @@ impl Analyzer {
                         }),
                         Some(info) if !info.definable && args.len() == info.arity => {
                             if let Some(sum) = self.imported_lss.get(&id.0) {
-                                let arg_vals: Vec<AbsVal> =
-                                    args.iter().map(|a| self.eval_readonly(unit, a)).collect();
+                                let arg_vals: Vec<AbsVal> = args
+                                    .iter()
+                                    .map(|a| self.eval_readonly_with_narrowing(unit, a, narrowed))
+                                    .collect();
                                 self.eval_imported_summary_val(sum, &arg_vals)
                             } else {
                                 AbsVal::top()
@@ -1490,24 +1633,43 @@ impl Analyzer {
                     op: crate::core::WordOp::TagOr | crate::core::WordOp::Untag,
                 }) => args
                     .first()
-                    .map(|a| self.eval_readonly(unit, a))
+                    .map(|a| self.eval_readonly_with_narrowing(unit, a, narrowed))
                     .unwrap_or_else(AbsVal::top),
                 Core::Prim(PrimOp::Ev { op: ev_op, .. }) => self.eval_ev_prim_readonly(unit, *ev_op, args),
                 _ => AbsVal::top(),
             },
-            Core::Let(_, _, _, body)
-            | Core::Dup(_, _, body)
-            | Core::Drop(_, _, body)
-            | Core::Release { body, .. } => self.eval_readonly(unit, body),
-            Core::If(_, t, f) => {
-                let mut res = self.eval_readonly(unit, &t.body);
-                res.join_from(&self.eval_readonly(unit, &f.body));
-                res
+            Core::Let(l, _, _, body) => {
+                let sub = narrowed_without(narrowed, &[*l]);
+                self.eval_readonly_with_narrowing(unit, body, sub.as_ref().unwrap_or(narrowed))
+            }
+            Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => {
+                self.eval_readonly_with_narrowing(unit, body, narrowed)
+            }
+            Core::If(c, t, f) => {
+                if let Some((then_n, else_n)) = self.narrow_for_closure_is(unit, narrowed, c) {
+                    let mut res = self.eval_readonly_with_narrowing(unit, &t.body, &then_n);
+                    res.join_from(&self.eval_readonly_with_narrowing(unit, &f.body, &else_n));
+                    res
+                } else {
+                    let mut res = self.eval_readonly_with_narrowing(unit, &t.body, narrowed);
+                    res.join_from(&self.eval_readonly_with_narrowing(unit, &f.body, narrowed));
+                    res
+                }
             }
             Core::Case { alts, .. } => {
                 let mut res = AbsVal::bottom();
                 for a in alts {
-                    res.join_from(&self.eval_readonly(unit, &a.body));
+                    let binders: Vec<LocalId> = match &a.pat {
+                        CPat::Wild => Vec::new(),
+                        CPat::Var(l, _) => vec![*l],
+                        CPat::Con { fields, .. } => fields.clone(),
+                    };
+                    let sub = narrowed_without(narrowed, &binders);
+                    res.join_from(&self.eval_readonly_with_narrowing(
+                        unit,
+                        &a.body,
+                        sub.as_ref().unwrap_or(narrowed),
+                    ));
                 }
                 res
             }
@@ -1535,6 +1697,21 @@ impl Analyzer {
                 break;
             }
         }
+    }
+}
+
+fn narrowed_without(
+    narrowed: &HashMap<LocalId, LamSet>,
+    binders: &[LocalId],
+) -> Option<HashMap<LocalId, LamSet>> {
+    if binders.iter().any(|b| narrowed.contains_key(b)) {
+        let mut copy = narrowed.clone();
+        for b in binders {
+            copy.remove(b);
+        }
+        Some(copy)
+    } else {
+        None
     }
 }
 
@@ -6531,6 +6708,7 @@ struct WebDisjointSet {
     env_stats: HashMap<TargetKey, Vec<EnvSlotStat>>,
     env_same_as: HashMap<TargetKey, Vec<Option<usize>>>,
     env_flat_ctor: HashMap<TargetKey, Vec<Option<String>>>,
+    tainted_sites: HashSet<CtorSiteId>,
 }
 
 impl WebDisjointSet {
@@ -6545,6 +6723,7 @@ impl WebDisjointSet {
             env_stats: HashMap::new(),
             env_same_as: HashMap::new(),
             env_flat_ctor: HashMap::new(),
+            tainted_sites: HashSet::new(),
         }
     }
 
@@ -6689,6 +6868,42 @@ impl WebDisjointSet {
         }
     }
 
+    fn taint_ctors(&mut self, analyzer: &Analyzer, ctors: &CtorSet) {
+        let CtorSet::Finite(sids) = ctors else {
+            return;
+        };
+        let mut stack: Vec<CtorSiteId> = sids.iter().copied().collect();
+        while let Some(sid) = stack.pop() {
+            if !self.tainted_sites.insert(sid) {
+                continue;
+            }
+            for f in &analyzer.sites[sid.0].fields {
+                self.taint_lamset(&f.lams);
+                if let CtorSet::Finite(sub) = &f.ctors {
+                    for &ss in sub {
+                        if !self.tainted_sites.contains(&ss) {
+                            stack.push(ss);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn taint_absval(&mut self, analyzer: &Analyzer, v: &AbsVal) {
+        self.taint_lamset(&v.lams);
+        self.taint_ctors(analyzer, &v.ctors);
+    }
+
+    fn taint_on_widen(&mut self, analyzer: &Analyzer, src: &AbsVal, dst: &AbsVal) {
+        if matches!(dst.lams, LamSet::Unknown | LamSet::OpenWith(_)) {
+            self.taint_lamset(&src.lams);
+        }
+        if matches!(dst.ctors, CtorSet::Unknown) {
+            self.taint_ctors(analyzer, &src.ctors);
+        }
+    }
+
     fn absorb_absval(&mut self, v: &AbsVal) {
         let has_other = !matches!(&v.ctors, CtorSet::Finite(s) if s.is_empty())
             || !matches!(&v.dicts, DictSet::Finite(s) if s.is_empty());
@@ -6829,9 +7044,7 @@ fn scan_webs_expr(
     uf.absorb_absval(&val);
     if in_tail {
         if let Some(ret) = analyzer.returns.get(unit) {
-            if matches!(ret.lams, LamSet::Unknown | LamSet::OpenWith(_)) {
-                uf.taint_lamset(&val.lams);
-            }
+            uf.taint_on_widen(analyzer, &val, ret);
         }
     }
     match e {
@@ -6850,7 +7063,15 @@ fn scan_webs_expr(
             if !classes.is_empty() {
                 uf.tainted[r] = true;
             }
-            for a in env {
+            let is_definable = analyzer.fns.get(&fn_id.0).is_some_and(|i| i.definable);
+            for (k, a) in env.iter().enumerate() {
+                let av = analyzer.eval_readonly(unit, a);
+                if is_definable {
+                    let pval = analyzer.get_local(&fn_id.0, LocalId(k));
+                    uf.taint_on_widen(analyzer, &av, &pval);
+                } else {
+                    uf.taint_absval(analyzer, &av);
+                }
                 scan_webs_expr(unit, a, false, false, ctx, known_ctors, uf, handled_ptrs);
             }
         }
@@ -6869,7 +7090,16 @@ fn scan_webs_expr(
         Core::App(head, args) => {
             match &**head {
                 Core::Global(gid, classes) => {
-                    if let Some(info) = analyzer.fns.get(&gid.0) {
+                    if let Some(&sid) = analyzer.site_by_ptr.get(&ptr) {
+                        for (j, a) in args.iter().enumerate() {
+                            let av = analyzer.eval_readonly(unit, a);
+                            if j < analyzer.sites[sid.0].fields.len() {
+                                uf.taint_on_widen(analyzer, &av, &analyzer.sites[sid.0].fields[j]);
+                            } else {
+                                uf.taint_absval(analyzer, &av);
+                            }
+                        }
+                    } else if let Some(info) = analyzer.fns.get(&gid.0) {
                         if info.definable {
                             if args.len() < info.arity {
                                 let key = (gid.0.clone(), args.len());
@@ -6880,40 +7110,59 @@ fn scan_webs_expr(
                                 if !classes.is_empty() {
                                     uf.tainted[r] = true;
                                 }
+                                for (k, a) in args.iter().enumerate() {
+                                    let av = analyzer.eval_readonly(unit, a);
+                                    let pval = analyzer.get_local(&gid.0, LocalId(k));
+                                    uf.taint_on_widen(analyzer, &av, &pval);
+                                }
                             } else if args.len() == info.arity {
                                 for (k, a) in args.iter().enumerate() {
                                     let pval = analyzer.get_local(&gid.0, LocalId(k));
-                                    if matches!(pval.lams, LamSet::Unknown | LamSet::OpenWith(_)) {
-                                        let av = analyzer.eval_readonly(unit, a);
-                                        uf.taint_lamset(&av.lams);
-                                    }
+                                    let av = analyzer.eval_readonly(unit, a);
+                                    uf.taint_on_widen(analyzer, &av, &pval);
                                 }
                             } else {
                                 let rv = analyzer.get_return(&gid.0);
-                                uf.taint_lamset(&rv.lams);
+                                uf.taint_absval(analyzer, &rv);
                                 for a in args {
                                     let av = analyzer.eval_readonly(unit, a);
-                                    uf.taint_lamset(&av.lams);
+                                    uf.taint_absval(analyzer, &av);
                                 }
                             }
                         } else {
                             for a in args {
                                 let av = analyzer.eval_readonly(unit, a);
-                                uf.taint_lamset(&av.lams);
+                                uf.taint_absval(analyzer, &av);
                             }
                         }
                     } else {
                         for a in args {
                             let av = analyzer.eval_readonly(unit, a);
-                            uf.taint_lamset(&av.lams);
+                            uf.taint_absval(analyzer, &av);
                         }
                     }
                 }
-                Core::Ctor(..) => {}
+                Core::Ctor(..) => {
+                    if let Some(&sid) = analyzer.site_by_ptr.get(&ptr) {
+                        for (j, a) in args.iter().enumerate() {
+                            let av = analyzer.eval_readonly(unit, a);
+                            if j < analyzer.sites[sid.0].fields.len() {
+                                uf.taint_on_widen(analyzer, &av, &analyzer.sites[sid.0].fields[j]);
+                            } else {
+                                uf.taint_absval(analyzer, &av);
+                            }
+                        }
+                    } else {
+                        for a in args {
+                            let av = analyzer.eval_readonly(unit, a);
+                            uf.taint_absval(analyzer, &av);
+                        }
+                    }
+                }
                 Core::Prim(_) | Core::Foreign(_) => {
                     for a in args {
                         let av = analyzer.eval_readonly(unit, a);
-                        uf.taint_lamset(&av.lams);
+                        uf.taint_absval(analyzer, &av);
                     }
                 }
                 _ => {
@@ -6934,17 +7183,17 @@ fn scan_webs_expr(
                         }
                         for a in args {
                             let av = analyzer.eval_readonly(unit, a);
-                            uf.taint_lamset(&av.lams);
+                            uf.taint_absval(analyzer, &av);
                         }
                         for a in args {
                             scan_webs_expr(unit, a, false, false, ctx, known_ctors, uf, handled_ptrs);
                         }
                         return;
                     } else {
-                        uf.taint_lamset(&hv.lams);
+                        uf.taint_absval(analyzer, &hv);
                         for a in args {
                             let av = analyzer.eval_readonly(unit, a);
-                            uf.taint_lamset(&av.lams);
+                            uf.taint_absval(analyzer, &av);
                         }
                     }
                 }
@@ -6956,10 +7205,8 @@ fn scan_webs_expr(
         }
         Core::Let(lhs, _, v, b) => {
             let lv = analyzer.get_local(unit, *lhs);
-            if matches!(lv.lams, LamSet::Unknown | LamSet::OpenWith(_)) {
-                let vv = analyzer.eval_readonly(unit, v);
-                uf.taint_lamset(&vv.lams);
-            }
+            let vv = analyzer.eval_readonly(unit, v);
+            uf.taint_on_widen(analyzer, &vv, &lv);
             scan_webs_expr(unit, v, false, false, ctx, known_ctors, uf, handled_ptrs);
             let mut body_ctors = known_ctors_without_shadow(known_ctors, &[*lhs]);
             if let Some(entry) = resolve_flat_ctor_arg(v, ctx.nullary_ctors, ctx.single_ctors, known_ctors) {
@@ -6976,10 +7223,8 @@ fn scan_webs_expr(
         Core::Jump { id, args } => {
             for (j, a) in args.iter().enumerate() {
                 let jp = analyzer.get_join_param(unit, *id, j);
-                if matches!(jp.lams, LamSet::Unknown | LamSet::OpenWith(_)) {
-                    let av = analyzer.eval_readonly(unit, a);
-                    uf.taint_lamset(&av.lams);
-                }
+                let av = analyzer.eval_readonly(unit, a);
+                uf.taint_on_widen(analyzer, &av, &jp);
                 scan_webs_expr(unit, a, false, false, ctx, known_ctors, uf, handled_ptrs);
             }
         }
@@ -7045,12 +7290,10 @@ fn scan_webs_expr(
                 }
                 return;
             }
-            if matches!(val.lams, LamSet::Unknown | LamSet::OpenWith(_)) {
-                let tv = analyzer.eval_readonly(unit, &t.body);
-                let fv = analyzer.eval_readonly(unit, &f.body);
-                uf.taint_lamset(&tv.lams);
-                uf.taint_lamset(&fv.lams);
-            }
+            let tv = analyzer.eval_readonly(unit, &t.body);
+            let fv = analyzer.eval_readonly(unit, &f.body);
+            uf.taint_on_widen(analyzer, &tv, &val);
+            uf.taint_on_widen(analyzer, &fv, &val);
             scan_webs_expr(unit, c, false, false, ctx, known_ctors, uf, handled_ptrs);
             scan_webs_expr(unit, &t.body, false, in_tail, ctx, known_ctors, uf, handled_ptrs);
             scan_webs_expr(unit, &f.body, false, in_tail, ctx, known_ctors, uf, handled_ptrs);
@@ -7064,31 +7307,25 @@ fn scan_webs_expr(
                     CPat::Var(l, _) => {
                         binders.push(*l);
                         let lv = analyzer.get_local(unit, *l);
-                        if matches!(lv.lams, LamSet::Unknown | LamSet::OpenWith(_)) {
-                            uf.taint_lamset(&sv.lams);
-                        }
+                        uf.taint_on_widen(analyzer, &sv, &lv);
                     }
                     CPat::Con { tag, fields, .. } => {
                         binders.extend(fields.iter().copied());
                         for (j, fvar) in fields.iter().enumerate() {
                             let fv = analyzer.get_local(unit, *fvar);
-                            if matches!(fv.lams, LamSet::Unknown | LamSet::OpenWith(_)) {
-                                if let CtorSet::Finite(sids) = &sv.ctors {
-                                    for &sid in sids {
-                                        let site = &analyzer.sites[sid.0];
-                                        if site.tag == *tag && j < site.fields.len() {
-                                            uf.taint_lamset(&site.fields[j].lams);
-                                        }
+                            if let CtorSet::Finite(sids) = &sv.ctors {
+                                for &sid in sids {
+                                    let site = &analyzer.sites[sid.0];
+                                    if site.tag == *tag && j < site.fields.len() {
+                                        uf.taint_on_widen(analyzer, &site.fields[j], &fv);
                                     }
                                 }
                             }
                         }
                     }
                 }
-                if matches!(val.lams, LamSet::Unknown | LamSet::OpenWith(_)) {
-                    let av = analyzer.eval_readonly(unit, &a.body);
-                    uf.taint_lamset(&av.lams);
-                }
+                let av = analyzer.eval_readonly(unit, &a.body);
+                uf.taint_on_widen(analyzer, &av, &val);
                 let alt_ctors = known_ctors_without_shadow(known_ctors, &binders);
                 scan_webs_expr(unit, &a.body, false, in_tail, ctx, &alt_ctors, uf, handled_ptrs);
             }
@@ -7100,7 +7337,7 @@ fn scan_webs_expr(
             let r = uf.find(id);
             uf.tainted[r] = true;
             let cv = analyzer.eval_readonly(unit, closure);
-            uf.taint_lamset(&cv.lams);
+            uf.taint_absval(analyzer, &cv);
             scan_webs_expr(unit, closure, false, false, ctx, known_ctors, uf, handled_ptrs);
         }
         Core::ClosureEnv { closure, index, .. } => {
@@ -7115,34 +7352,67 @@ fn scan_webs_expr(
                         uf.tainted[r] = true;
                     }
                 } else {
-                    uf.taint_lamset(&cv.lams);
+                    uf.taint_absval(analyzer, &cv);
                 }
             } else {
-                uf.taint_lamset(&cv.lams);
+                uf.taint_absval(analyzer, &cv);
             }
             scan_webs_expr(unit, closure, false, false, ctx, known_ctors, uf, handled_ptrs);
         }
         Core::DictProj(d, idx, ..) => {
             let dv = analyzer.eval_readonly(unit, d);
             let pv = analyzer.resolve_dict_proj(&dv, *idx);
-            uf.taint_lamset(&pv.lams);
+            uf.taint_absval(analyzer, &pv);
             scan_webs_expr(unit, d, false, false, ctx, known_ctors, uf, handled_ptrs);
         }
-        Core::Proj(d, _)
-        | Core::Demand(d, _)
+        Core::Proj(d, field) => {
+            let dv = analyzer.eval_readonly(unit, d);
+            if let CtorSet::Finite(sids) = &dv.ctors {
+                for &sid in sids {
+                    if field.slot < analyzer.sites[sid.0].fields.len() {
+                        uf.taint_on_widen(analyzer, &analyzer.sites[sid.0].fields[field.slot], &val);
+                    }
+                }
+            }
+            scan_webs_expr(unit, d, false, false, ctx, known_ctors, uf, handled_ptrs);
+        }
+        Core::LazyInit(_, d) | Core::BoxInit(_, d, _) | Core::RefSet(_, d, _) => {
+            let dv = analyzer.eval_readonly(unit, d);
+            uf.taint_absval(analyzer, &dv);
+            scan_webs_expr(unit, d, false, false, ctx, known_ctors, uf, handled_ptrs);
+        }
+        Core::Demand(d, _)
         | Core::BoxGet(d, _)
         | Core::BoxClear(d, _)
-        | Core::LazyInit(_, d)
-        | Core::BoxInit(_, d, _)
-        | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
         | Core::Drop(_, _, d)
         | Core::Release { body: d, .. } => {
             scan_webs_expr(unit, d, false, false, ctx, known_ctors, uf, handled_ptrs);
         }
-        Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
+        Core::InstDict(_, env, _) => {
             for a in env {
+                let av = analyzer.eval_readonly(unit, a);
+                uf.taint_absval(analyzer, &av);
                 scan_webs_expr(unit, a, false, false, ctx, known_ctors, uf, handled_ptrs);
+            }
+        }
+        Core::Reuse { args: env, .. } => {
+            if let Some(&sid) = analyzer.site_by_ptr.get(&ptr) {
+                for (j, a) in env.iter().enumerate() {
+                    let av = analyzer.eval_readonly(unit, a);
+                    if j < analyzer.sites[sid.0].fields.len() {
+                        uf.taint_on_widen(analyzer, &av, &analyzer.sites[sid.0].fields[j]);
+                    } else {
+                        uf.taint_absval(analyzer, &av);
+                    }
+                    scan_webs_expr(unit, a, false, false, ctx, known_ctors, uf, handled_ptrs);
+                }
+            } else {
+                for a in env {
+                    let av = analyzer.eval_readonly(unit, a);
+                    uf.taint_absval(analyzer, &av);
+                    scan_webs_expr(unit, a, false, false, ctx, known_ctors, uf, handled_ptrs);
+                }
             }
         }
         _ => {}
@@ -7259,7 +7529,7 @@ fn verify_branch_closure_envs(e: &Core, clo_var: LocalId, env_len: usize) -> boo
 
 fn scan_webs_hole_taint(unit: &str, e: &Core, analyzer: &Analyzer, uf: &mut WebDisjointSet) {
     let v = analyzer.eval_readonly(unit, e);
-    uf.taint_lamset(&v.lams);
+    uf.taint_absval(analyzer, &v);
     match e {
         Core::Lam { fn_id, env, .. } => {
             let id = uf.intern((fn_id.0.clone(), env.len()));
@@ -7877,6 +8147,8 @@ fn build_web_disjoint_set(
         let r = uf.find(id);
         uf.tainted[r] = true;
     }
+    let escaped_sids: BTreeSet<CtorSiteId> = analyzer.escaped_sites.iter().copied().collect();
+    uf.taint_ctors(analyzer, &CtorSet::Finite(escaped_sids));
     for (fid, elen) in &analyzer.ev_vtable_targets {
         let id = uf.intern((fid.clone(), *elen));
         let r = uf.find(id);

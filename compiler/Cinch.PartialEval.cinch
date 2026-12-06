@@ -6209,6 +6209,55 @@ module Cinch.PartialEval where
     [] -> False
     t : rest -> lss-ty-has-arrow t || lss-tys-have-arrow rest
 
+  lss-eval-closure-env-list :: LssCtx -> LssState -> List LssLam -> Nat -> LssVal -> LssVal
+  lss-eval-closure-env-list ctx st lams idx acc = case lams of
+    [] -> acc
+    (LssLam fname elen) : rest ->
+      case hash-map-lookup fname (ctx.defs-info) of
+        None -> lss-top
+        Some info ->
+          if info.is-external || idx >= elen || idx >= info.arity then lss-top
+          else
+            let pvals = case hash-map-lookup fname (st.fn-params) of Some vs -> vs; None -> [] in
+            let pv = case lss-nth-lss-val idx pvals of Some v -> v; None -> lss-bot in
+            lss-eval-closure-env-list ctx st rest idx (lss-join acc pv)
+
+  lss-eval-closure-env :: LssCtx -> LssState -> LssLamSet -> Nat -> LssVal
+  lss-eval-closure-env ctx st lams idx = case lams of
+    LssLamKnown [] -> lss-bot
+    LssLamKnown ts -> lss-eval-closure-env-list ctx st ts idx lss-bot
+    other -> lss-top
+
+  lss-filter-lams-eq :: String -> List LssLam -> List LssLam
+  lss-filter-lams-eq fname ts = case ts of
+    [] -> []
+    first : rest ->
+      if first.fn-name == fname then first : (lss-filter-lams-eq fname rest)
+      else lss-filter-lams-eq fname rest
+
+  lss-filter-lams-neq :: String -> Option Nat -> List LssLam -> List LssLam
+  lss-filter-lams-neq fname elen-opt ts = case ts of
+    [] -> []
+    first : rest ->
+      let matches = first.fn-name == fname && (case elen-opt of Some elen -> first.env-len == elen; None -> True) in
+      if matches then lss-filter-lams-neq fname elen-opt rest
+      else first : (lss-filter-lams-neq fname elen-opt rest)
+
+  lss-narrow-closure-is :: HashMap Nat LssVal -> Nat -> String -> Option Nat -> (HashMap Nat LssVal, HashMap Nat LssVal)
+  lss-narrow-closure-is env cid fname elen-opt =
+    let cur = case hash-map-lookup cid env of Some hit -> hit; None -> lss-bot in
+    let yes-lams = case elen-opt of
+          Some elen -> LssLamKnown [LssLam fname elen]
+          None -> case cur.lams of
+            LssLamKnown ts -> LssLamKnown (lss-filter-lams-eq fname ts)
+            other -> cur.lams in
+    let no-lams = case cur.lams of
+          LssLamKnown ts -> LssLamKnown (lss-filter-lams-neq fname elen-opt ts)
+          other -> cur.lams in
+    let yes-env = hash-map-insert cid (LssVal yes-lams (cur.ctors) (cur.dicts)) env in
+    let no-env = hash-map-insert cid (LssVal no-lams (cur.ctors) (cur.dicts)) env in
+    (yes-env, no-env)
+
   lss-eval :: LssCtx -> HashMap Nat LssVal -> HashMap String LssDictSet -> LssState -> Nat -> CoreTerm -> (LssState, Nat, LssVal)
   lss-eval ctx env gdicts st sid term = case term of
     CLocal _ _ id _ [] ->
@@ -6263,9 +6312,17 @@ module Cinch.PartialEval where
           lss-eval ctx env2 gdicts st1 sid1 body
     CIf _ _ c y n ->
       case lss-eval ctx env gdicts st sid c of
-        (st1, sid1, _) -> case lss-eval ctx env gdicts st1 sid1 y of
-          (st2, sid2, yv) -> case lss-eval ctx env gdicts st2 sid2 n of
-            (st3, sid3, nv) -> (st3, sid3, lss-join yv nv)
+        (st1, sid1, _) -> case lss-closure-is-info c of
+          Some (cid, fname, elen-opt) ->
+            case lss-narrow-closure-is env cid fname elen-opt of
+              (yes-env, no-env) ->
+                case lss-eval ctx yes-env gdicts st1 sid1 y of
+                  (st2, sid2, yv) -> case lss-eval ctx no-env gdicts st2 sid2 n of
+                    (st3, sid3, nv) -> (st3, sid3, lss-join yv nv)
+          None ->
+            case lss-eval ctx env gdicts st1 sid1 y of
+              (st2, sid2, yv) -> case lss-eval ctx env gdicts st2 sid2 n of
+                (st3, sid3, nv) -> (st3, sid3, lss-join yv nv)
     CCase _ _ s alts ->
       case lss-eval ctx env gdicts st sid s of
         (st1, sid1, sv) -> lss-eval-alts ctx env gdicts sv st1 sid1 alts lss-bot
@@ -6289,7 +6346,12 @@ module Cinch.PartialEval where
           case lss-eval-list ctx env gdicts st sid xs of
             (st1, sid1, avals) ->
               if lss-is-scalar-prim-op op || op == "#closure-is" || op == "#closure-is-fn" then (st1, sid1, lss-bot)
-              else if op == "#closure-env" then (st1, sid1, lss-top)
+              else if op == "#closure-env" then
+                (case lss-closure-env-info term of
+                  Some (cid, idx) ->
+                    let cv = case hash-map-lookup cid env of Some v -> v; None -> lss-bot in
+                    (st1, sid1, lss-eval-closure-env ctx st1 (cv.lams) idx)
+                  None -> (st1, sid1, lss-top))
               else (lss-escape-list ctx avals st1, sid1, lss-top)
         None -> (st, sid, lss-top)
     CProved _ _ _ b -> lss-eval ctx env gdicts st sid b
@@ -6814,13 +6876,25 @@ module Cinch.PartialEval where
     CIf sp ty c y n ->
       case lss-rw-term ctx st env gdicts excluded known-envs can-rw nid sid c of
         (c1, _, nid1, sid1, rw1) ->
-          case lss-rw-term ctx st env gdicts excluded known-envs can-rw nid1 sid1 y of
-            (y1, yv, nid2, sid2, rw2) ->
-              let no-excluded = case lss-if-excluded c1 of
-                    Some (cid, entry) -> lss-add-excluded cid entry excluded
-                    None -> excluded in
-              case lss-rw-term ctx st env gdicts no-excluded known-envs can-rw nid2 sid2 n of
-                (n1, nv, nid3, sid3, rw3) -> (CIf sp ty c1 y1 n1, lss-join yv nv, nid3, sid3, lss-join-rw rw1 (lss-join-rw rw2 rw3))
+          case lss-closure-is-info c1 of
+            Some (cid, fname, elen-opt) ->
+              case lss-narrow-closure-is env cid fname elen-opt of
+                (yes-env, no-env) ->
+                  case lss-rw-term ctx st yes-env gdicts excluded known-envs can-rw nid1 sid1 y of
+                    (y1, yv, nid2, sid2, rw2) ->
+                      let no-excluded = case lss-if-excluded c1 of
+                            Some (ecid, entry) -> lss-add-excluded ecid entry excluded
+                            None -> excluded in
+                      case lss-rw-term ctx st no-env gdicts no-excluded known-envs can-rw nid2 sid2 n of
+                        (n1, nv, nid3, sid3, rw3) -> (CIf sp ty c1 y1 n1, lss-join yv nv, nid3, sid3, lss-join-rw rw1 (lss-join-rw rw2 rw3))
+            None ->
+              case lss-rw-term ctx st env gdicts excluded known-envs can-rw nid1 sid1 y of
+                (y1, yv, nid2, sid2, rw2) ->
+                  let no-excluded = case lss-if-excluded c1 of
+                        Some (cid, entry) -> lss-add-excluded cid entry excluded
+                        None -> excluded in
+                  case lss-rw-term ctx st env gdicts no-excluded known-envs can-rw nid2 sid2 n of
+                    (n1, nv, nid3, sid3, rw3) -> (CIf sp ty c1 y1 n1, lss-join yv nv, nid3, sid3, lss-join-rw rw1 (lss-join-rw rw2 rw3))
     CCase sp ty s alts ->
       case lss-rw-term ctx st env gdicts excluded known-envs can-rw nid sid s of
         (s1, sv, nid1, sid1, rw1) ->
@@ -6843,7 +6917,14 @@ module Cinch.PartialEval where
         Some xs ->
           case lss-rw-list ctx st env gdicts excluded known-envs can-rw nid sid xs of
             (xs1, _, nid1, sid1, rw1) ->
-              let v = if lss-is-scalar-prim-op op then lss-bot else lss-top in
+              let v = if lss-is-scalar-prim-op op || op == "#closure-is" || op == "#closure-is-fn" then lss-bot
+                    else if op == "#closure-env" then
+                      (case lss-closure-env-info term of
+                        Some (cid, idx) ->
+                          let cv = case hash-map-lookup cid env of Some hit -> hit; None -> lss-bot in
+                          lss-eval-closure-env ctx st (cv.lams) idx
+                        None -> lss-top)
+                    else lss-top in
               (CPrimitive sp ty op (pe-arg-spine sp xs1), v, nid1, sid1, rw1)
         None -> (term, lss-top, nid, sid, lss-no-rw)
     CProved sp ty ev b -> case lss-rw-term ctx st env gdicts excluded known-envs can-rw nid sid b of (b1, bv, nid1, sid1, rw) -> (CProved sp ty ev b1, bv, nid1, sid1, rw)
@@ -9027,9 +9108,10 @@ module Cinch.PartialEval where
     wg-consume :: HashMap String Bool
     wg-env-stats :: HashMap String (List LssEnvSlotStat)
     wg-env-dup :: HashMap String (List (Option Nat))
+    wg-tainted-sites :: HashMap Nat Nat
 
   lss-wg-empty :: LssWebGraph
-  lss-wg-empty = LssWebGraph [] hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty
+  lss-wg-empty = LssWebGraph [] hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty
 
   lss-tkey :: String -> Nat -> String
   lss-tkey fname elen = string-concat fname (string-concat "|" (nat-to-string elen))
@@ -9113,7 +9195,7 @@ module Cinch.PartialEval where
     let merged-dups = case hash-map-lookup k (wg.wg-env-dup) of
           None -> fresh-dups
           Some prev -> if list-length prev == list-length fresh-dups then lss-join-dup-list prev fresh-dups else prev in
-    LssWebGraph (wg.wg-keys) (wg.wg-lam) (wg.wg-adj) (wg.wg-tainted) (wg.wg-create) (wg.wg-consume) (hash-map-insert k merged-stats (wg.wg-env-stats)) (hash-map-insert k merged-dups (wg.wg-env-dup))
+    LssWebGraph (wg.wg-keys) (wg.wg-lam) (wg.wg-adj) (wg.wg-tainted) (wg.wg-create) (wg.wg-consume) (hash-map-insert k merged-stats (wg.wg-env-stats)) (hash-map-insert k merged-dups (wg.wg-env-dup)) (wg.wg-tainted-sites)
 
   lss-wg-intern :: LssLam -> LssWebGraph -> (String, LssWebGraph)
   lss-wg-intern lam wg =
@@ -9121,7 +9203,7 @@ module Cinch.PartialEval where
     case hash-map-lookup k (wg.wg-lam) of
       Some _ -> (k, wg)
       None ->
-        let next = LssWebGraph (k : wg.wg-keys) (hash-map-insert k lam (wg.wg-lam)) (wg.wg-adj) (wg.wg-tainted) (wg.wg-create) (wg.wg-consume) (wg.wg-env-stats) (wg.wg-env-dup) in
+        let next = LssWebGraph (k : wg.wg-keys) (hash-map-insert k lam (wg.wg-lam)) (wg.wg-adj) (wg.wg-tainted) (wg.wg-create) (wg.wg-consume) (wg.wg-env-stats) (wg.wg-env-dup) (wg.wg-tainted-sites) in
         (k, next)
 
   lss-wg-add-edge1 :: String -> String -> HashMap String (List String) -> HashMap String (List String)
@@ -9135,19 +9217,19 @@ module Cinch.PartialEval where
     else
       let adj1 = lss-wg-add-edge1 a b (wg.wg-adj) in
       let adj2 = lss-wg-add-edge1 b a adj1 in
-      LssWebGraph (wg.wg-keys) (wg.wg-lam) adj2 (wg.wg-tainted) (wg.wg-create) (wg.wg-consume) (wg.wg-env-stats) (wg.wg-env-dup)
+      LssWebGraph (wg.wg-keys) (wg.wg-lam) adj2 (wg.wg-tainted) (wg.wg-create) (wg.wg-consume) (wg.wg-env-stats) (wg.wg-env-dup) (wg.wg-tainted-sites)
 
   lss-wg-mark-taint :: String -> LssWebGraph -> LssWebGraph
   lss-wg-mark-taint k wg =
-    LssWebGraph (wg.wg-keys) (wg.wg-lam) (wg.wg-adj) (hash-map-insert k True (wg.wg-tainted)) (wg.wg-create) (wg.wg-consume) (wg.wg-env-stats) (wg.wg-env-dup)
+    LssWebGraph (wg.wg-keys) (wg.wg-lam) (wg.wg-adj) (hash-map-insert k True (wg.wg-tainted)) (wg.wg-create) (wg.wg-consume) (wg.wg-env-stats) (wg.wg-env-dup) (wg.wg-tainted-sites)
 
   lss-wg-mark-create :: String -> LssWebGraph -> LssWebGraph
   lss-wg-mark-create k wg =
-    LssWebGraph (wg.wg-keys) (wg.wg-lam) (wg.wg-adj) (wg.wg-tainted) (hash-map-insert k True (wg.wg-create)) (wg.wg-consume) (wg.wg-env-stats) (wg.wg-env-dup)
+    LssWebGraph (wg.wg-keys) (wg.wg-lam) (wg.wg-adj) (wg.wg-tainted) (hash-map-insert k True (wg.wg-create)) (wg.wg-consume) (wg.wg-env-stats) (wg.wg-env-dup) (wg.wg-tainted-sites)
 
   lss-wg-mark-consume :: String -> LssWebGraph -> LssWebGraph
   lss-wg-mark-consume k wg =
-    LssWebGraph (wg.wg-keys) (wg.wg-lam) (wg.wg-adj) (wg.wg-tainted) (wg.wg-create) (hash-map-insert k True (wg.wg-consume)) (wg.wg-env-stats) (wg.wg-env-dup)
+    LssWebGraph (wg.wg-keys) (wg.wg-lam) (wg.wg-adj) (wg.wg-tainted) (wg.wg-create) (hash-map-insert k True (wg.wg-consume)) (wg.wg-env-stats) (wg.wg-env-dup) (wg.wg-tainted-sites)
 
   lss-wg-absorb-lams :: List LssLam -> Option String -> Bool -> LssWebGraph -> LssWebGraph
   lss-wg-absorb-lams lams first-opt taint wg = case lams of
@@ -9167,6 +9249,47 @@ module Cinch.PartialEval where
     LssLamTop -> wg
     LssLamKnown ts -> lss-wg-absorb-lams ts None True wg
     LssLamOpen ts -> lss-wg-absorb-lams ts None True wg
+
+  lss-is-ctor-unsafe :: LssCtorSet -> Bool
+  lss-is-ctor-unsafe cs = case cs of
+    LssCtorTop -> True
+    other -> False
+
+  lss-wg-taint-site-fields :: LssState -> List LssVal -> LssWebGraph -> (List Nat, LssWebGraph)
+  lss-wg-taint-site-fields st fvals wg = case fvals of
+    [] -> ([], wg)
+    fv : rest ->
+      let wg1 = lss-wg-taint-lamset (fv.lams) wg in
+      case lss-wg-taint-site-fields st rest wg1 of
+        (more-sids, wg2) -> case fv.ctors of
+          LssCtorKnown ss -> (ss <> more-sids, wg2)
+          other -> (more-sids, wg2)
+
+  lss-wg-taint-site-list :: LssState -> List Nat -> LssWebGraph -> LssWebGraph
+  lss-wg-taint-site-list st sids wg = case sids of
+    [] -> wg
+    sid : rest ->
+      case hash-map-lookup sid (wg.wg-tainted-sites) of
+        Some _ -> lss-wg-taint-site-list st rest wg
+        None ->
+          let wg1 = LssWebGraph (wg.wg-keys) (wg.wg-lam) (wg.wg-adj) (wg.wg-tainted) (wg.wg-create) (wg.wg-consume) (wg.wg-env-stats) (wg.wg-env-dup) (hash-map-insert sid 1 (wg.wg-tainted-sites)) in
+          case hash-map-lookup sid (st.ctor-fields) of
+            None -> lss-wg-taint-site-list st rest wg1
+            Some fvals -> case lss-wg-taint-site-fields st fvals wg1 of
+              (sub-sids, wg2) -> lss-wg-taint-site-list st (sub-sids <> rest) wg2
+
+  lss-wg-taint-ctors :: LssState -> LssCtorSet -> LssWebGraph -> LssWebGraph
+  lss-wg-taint-ctors st cs wg = case cs of
+    LssCtorKnown sids -> lss-wg-taint-site-list st sids wg
+    other -> wg
+
+  lss-wg-taint-val :: LssState -> LssVal -> LssWebGraph -> LssWebGraph
+  lss-wg-taint-val st v wg = lss-wg-taint-ctors st (v.ctors) (lss-wg-taint-lamset (v.lams) wg)
+
+  lss-wg-taint-on-widen :: LssState -> LssVal -> LssVal -> LssWebGraph -> LssWebGraph
+  lss-wg-taint-on-widen st src dst wg =
+    let w1 = if lss-is-lamset-unsafe (dst.lams) then lss-wg-taint-lamset (src.lams) wg else wg in
+    if lss-is-ctor-unsafe (dst.ctors) then lss-wg-taint-ctors st (src.ctors) w1 else w1
 
   lss-wg-absorb-val :: LssVal -> LssWebGraph -> LssWebGraph
   lss-wg-absorb-val v wg =
@@ -9399,24 +9522,24 @@ module Cinch.PartialEval where
     [] -> wg
     first : rest -> lss-scan-web-list ctx st caller env gdicts skip-env rest (lss-scan-web-term ctx st caller env gdicts False skip-env first wg)
 
-  lss-taint-matching-site-field :: LssState -> String -> Nat -> List Nat -> LssWebGraph -> LssWebGraph
-  lss-taint-matching-site-field st tag j sids wg = case sids of
+  lss-taint-matching-site-field :: LssState -> String -> Nat -> List Nat -> LssVal -> LssWebGraph -> LssWebGraph
+  lss-taint-matching-site-field st tag j sids joined-fv wg = case sids of
     [] -> wg
     sid : rest ->
       let next = case hash-map-lookup sid (st.ctor-tag) of
             Some stag | stag == tag ->
               (case hash-map-lookup sid (st.ctor-fields) of
                 Some fs -> case lss-val-at j fs of
-                  Some fv -> lss-wg-taint-lamset (fv.lams) wg
+                  Some fv -> lss-wg-taint-on-widen st fv joined-fv wg
                   None -> wg
                 None -> wg)
             other -> wg in
-      lss-taint-matching-site-field st tag j rest next
+      lss-taint-matching-site-field st tag j rest joined-fv next
 
   lss-taint-ctor-pat-fields :: LssState -> String -> List Nat -> CorePattern -> Nat -> LssWebGraph -> LssWebGraph
   lss-taint-ctor-pat-fields st tag sids pfields j wg = case pfields of
     CPField _ (CPVar _ _ _ _) rest ->
-      lss-taint-ctor-pat-fields st tag sids rest (j + 1) (lss-taint-matching-site-field st tag j sids wg)
+      lss-taint-ctor-pat-fields st tag sids rest (j + 1) (lss-taint-matching-site-field st tag j sids lss-top wg)
     CPField _ _ rest ->
       lss-taint-ctor-pat-fields st tag sids rest (j + 1) wg
     other -> wg
@@ -9426,8 +9549,8 @@ module Cinch.PartialEval where
     [] -> None
     first : rest -> if idx == 0 then Some first else lss-val-at (idx - 1) rest
 
-  lss-scan-web-alts :: LssCtx -> LssState -> String -> HashMap Nat LssVal -> HashMap String LssDictSet -> Bool -> Option Nat -> LssVal -> Bool -> CoreTerm -> LssWebGraph -> LssWebGraph
-  lss-scan-web-alts ctx st caller env gdicts in-tail skip-env scrut-val parent-unsafe alts wg = case alts of
+  lss-scan-web-alts :: LssCtx -> LssState -> String -> HashMap Nat LssVal -> HashMap String LssDictSet -> Bool -> Option Nat -> LssVal -> LssVal -> CoreTerm -> LssWebGraph -> LssWebGraph
+  lss-scan-web-alts ctx st caller env gdicts in-tail skip-env scrut-val parent-val alts wg = case alts of
     CAlternative _ pat body rest ->
       let wg0 = case (pat, scrut-val.ctors) of
             (CPConstructor _ _ cname _ _ pfields, LssCtorKnown sids) ->
@@ -9435,33 +9558,33 @@ module Cinch.PartialEval where
               lss-scan-check-joined-ctor-fields st cname sids fvals 0 wg
             other -> wg in
       let arm-env = lss-bind-pat pat scrut-val st env in
-      let wg1 = if parent-unsafe then lss-wg-taint-lamset ((lss-eval-ro ctx st arm-env gdicts body).lams) wg0 else wg0 in
+      let wg1 = lss-wg-taint-on-widen st (lss-eval-ro ctx st arm-env gdicts body) parent-val wg0 in
       let wg2 = case body of
             CGuard _ _ g inner ->
               lss-scan-web-term ctx st caller arm-env gdicts in-tail skip-env inner
                 (lss-scan-web-term ctx st caller arm-env gdicts False skip-env g wg1)
             other -> lss-scan-web-term ctx st caller arm-env gdicts in-tail skip-env body wg1 in
-      lss-scan-web-alts ctx st caller env gdicts in-tail skip-env scrut-val parent-unsafe rest wg2
+      lss-scan-web-alts ctx st caller env gdicts in-tail skip-env scrut-val parent-val rest wg2
     other -> wg
 
   lss-scan-check-joined-ctor-fields :: LssState -> String -> List Nat -> List LssVal -> Nat -> LssWebGraph -> LssWebGraph
   lss-scan-check-joined-ctor-fields st cname sids fvals j wg = case fvals of
     [] -> wg
     fv : rest ->
-      let next = if lss-is-lamset-unsafe (fv.lams) then lss-taint-matching-site-field st cname j sids wg else wg in
+      let next = if lss-is-lamset-unsafe (fv.lams) || lss-is-ctor-unsafe (fv.ctors) then lss-taint-matching-site-field st cname j sids fv wg else wg in
       lss-scan-check-joined-ctor-fields st cname sids rest (j + 1) next
 
   lss-scan-param-mismatches :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> List LssVal -> List CoreTerm -> LssWebGraph -> LssWebGraph
   lss-scan-param-mismatches ctx st env gdicts pvals args wg = case (pvals, args) of
     (pv : pvs, a : arest) ->
-      let next = if lss-is-lamset-unsafe (pv.lams) then lss-wg-taint-lamset ((lss-eval-ro ctx st env gdicts a).lams) wg else wg in
+      let next = lss-wg-taint-on-widen st (lss-eval-ro ctx st env gdicts a) pv wg in
       lss-scan-param-mismatches ctx st env gdicts pvs arest next
     other -> wg
 
   lss-taint-args-list :: LssCtx -> LssState -> HashMap Nat LssVal -> HashMap String LssDictSet -> List CoreTerm -> LssWebGraph -> LssWebGraph
   lss-taint-args-list ctx st env gdicts xs wg = case xs of
     [] -> wg
-    first : rest -> lss-taint-args-list ctx st env gdicts rest (lss-wg-taint-lamset ((lss-eval-ro ctx st env gdicts first).lams) wg)
+    first : rest -> lss-taint-args-list ctx st env gdicts rest (lss-wg-taint-val st (lss-eval-ro ctx st env gdicts first) wg)
 
   lss-scan-web-term :: LssCtx -> LssState -> String -> HashMap Nat LssVal -> HashMap String LssDictSet -> Bool -> Option Nat -> CoreTerm -> LssWebGraph -> LssWebGraph
   lss-scan-web-term ctx st caller env gdicts in-tail skip-env term wg =
@@ -9469,12 +9592,12 @@ module Cinch.PartialEval where
     let wg0 = lss-wg-absorb-val val wg in
     let wg1 = if in-tail then (
           let ret-v = case hash-map-lookup caller (st.fn-ret) of Some rv -> rv; None -> lss-bot in
-          if lss-is-lamset-unsafe (ret-v.lams) then lss-wg-taint-lamset (val.lams) wg0 else wg0
+          lss-wg-taint-on-widen st val ret-v wg0
         ) else wg0 in
     case term of
       CApply _ _ _ _ -> lss-scan-web-app ctx st caller env gdicts in-tail skip-env term wg1
       CApplyEff _ _ _ _ _ -> lss-scan-web-app ctx st caller env gdicts in-tail skip-env term wg1
-      CLambda _ _ _ b -> lss-wg-taint-lamset (val.lams) (lss-scan-web-term ctx st caller env gdicts False skip-env b wg1)
+      CLambda _ _ _ b -> lss-wg-taint-val st val (lss-scan-web-term ctx st caller env gdicts False skip-env b wg1)
       CUse _ _ gname "value" gactuals ->
         (case hash-map-lookup gname (ctx.defs-info) of
           Some info | info.arity > 0 ->
@@ -9489,11 +9612,11 @@ module Cinch.PartialEval where
       CMethod _ _ _ _ slot _ [ev] ->
         (case pe-method-op term of
           Some _ -> wg1
-          None -> lss-wg-taint-lamset ((lss-eval-method ctx gdicts slot ev).lams) wg1)
+          None -> lss-wg-taint-val st (lss-eval-method ctx gdicts slot ev) wg1)
       CLet _ _ id _ sc rhs body ->
         let is-mono = (case (scheme-params sc, scheme-requirements sc) of ([], []) -> True; other -> False) in
         let rv = lss-eval-ro ctx st env gdicts rhs in
-        let w1 = if is-mono then wg1 else lss-wg-taint-lamset (rv.lams) wg1 in
+        let w1 = if is-mono then wg1 else lss-wg-taint-val st rv wg1 in
         let env2 = lss-env-set id (if is-mono then rv else lss-top) env in
         lss-scan-web-term ctx st caller env2 gdicts in-tail skip-env body
           (lss-scan-web-term ctx st caller env gdicts False skip-env rhs w1)
@@ -9503,17 +9626,15 @@ module Cinch.PartialEval where
             let w1 = lss-wg-absorb-lams scrut-lams None False wg1 in
             lss-scan-web-branches ctx st caller env gdicts in-tail cid branches w1
           None ->
-            let w1 = (if lss-is-lamset-unsafe (val.lams) then
-                  lss-wg-taint-lamset ((lss-eval-ro ctx st env gdicts n).lams)
-                    (lss-wg-taint-lamset ((lss-eval-ro ctx st env gdicts y).lams) wg1)
-                else wg1) in
+            let yv = lss-eval-ro ctx st env gdicts y in
+            let nv = lss-eval-ro ctx st env gdicts n in
+            let w1 = lss-wg-taint-on-widen st nv val (lss-wg-taint-on-widen st yv val wg1) in
             lss-scan-web-term ctx st caller env gdicts in-tail skip-env n
               (lss-scan-web-term ctx st caller env gdicts in-tail skip-env y
                 (lss-scan-web-term ctx st caller env gdicts False skip-env c w1)))
       CCase _ _ s alts ->
         let sv = lss-eval-ro ctx st env gdicts s in
-        let unsafe = lss-is-lamset-unsafe (val.lams) in
-        lss-scan-web-alts ctx st caller env gdicts in-tail skip-env sv unsafe alts
+        lss-scan-web-alts ctx st caller env gdicts in-tail skip-env sv val alts
           (lss-scan-web-term ctx st caller env gdicts False skip-env s wg1)
       CPrimitive _ _ op args ->
         if op == "#closure-env" then
@@ -9530,13 +9651,13 @@ module Cinch.PartialEval where
                       (_, w1) ->
                         let w2 = lss-wg-mark-consume k w1 in
                         if idx < lam.env-len then w2 else lss-wg-mark-taint k w2)
-                  other -> lss-wg-taint-lamset (cv.lams) wg1)
+                  other -> lss-wg-taint-val st cv wg1)
             None -> lss-scan-web-term ctx st caller env gdicts False skip-env args wg1)
         else if op == "#closure-is" || op == "#closure-is-fn" then
           let w1 = case lss-closure-is-info term of
                 Some (cid, fname, elen-opt) ->
                   let cv = case hash-map-lookup cid env of Some v -> v; None -> lss-bot in
-                  let w0 = lss-wg-taint-lamset (cv.lams) wg1 in
+                  let w0 = lss-wg-taint-val st cv wg1 in
                   (case elen-opt of
                     Some elen -> lss-wg-mark-taint (lss-tkey fname elen) (case lss-wg-intern (LssLam fname elen) w0 of (_, wx) -> wx)
                     None -> w0)
@@ -9592,7 +9713,15 @@ module Cinch.PartialEval where
   lss-scan-web-app ctx st caller env gdicts in-tail skip-env term wg = case pe-spine term [] of
     (head, args) -> case head of
       CUse _ _ cname "constructor" _ ->
-        lss-scan-web-list ctx st caller env gdicts skip-env args wg
+        let val = lss-eval-ro ctx st env gdicts term in
+        let w1 = if lss-is-ctor-unsafe (val.ctors) then lss-taint-args-list ctx st env gdicts args wg
+              else case val.ctors of
+                LssCtorKnown [sid] ->
+                  (case hash-map-lookup sid (st.ctor-fields) of
+                    Some fvals -> lss-scan-param-mismatches ctx st env gdicts fvals args wg
+                    None -> wg)
+                other -> wg in
+        lss-scan-web-list ctx st caller env gdicts skip-env args w1
       CUse _ _ gname "value" gactuals ->
         let w1 = (if string-starts-with "cinch.prim." gname || string-starts-with "cinch.runtime." gname then wg
               else case hash-map-lookup gname (ctx.defs-info) of
@@ -9606,14 +9735,16 @@ module Cinch.PartialEval where
                     case lss-wg-intern lam wg of
                       (_, wx) ->
                         let wy = lss-wg-record-env ctx k args (lss-wg-mark-create k wx) in
+                        let pvals = case hash-map-lookup gname (st.fn-params) of Some vs -> vs; None -> [] in
+                        let wz = lss-scan-param-mismatches ctx st env gdicts pvals args wy in
                         let bad = (case gactuals of [] -> False; other -> True) || not (info.eligible-target) in
-                        if bad then lss-wg-mark-taint k wy else wy
+                        if bad then lss-wg-mark-taint k wz else wz
                   ) else if n == ar then (
                     let pvals = case hash-map-lookup gname (st.fn-params) of Some vs -> vs; None -> [] in
                     lss-scan-param-mismatches ctx st env gdicts pvals args wg
                   ) else (
                     let rv = case hash-map-lookup gname (st.fn-ret) of Some v -> v; None -> lss-bot in
-                    lss-taint-args-list ctx st env gdicts args (lss-wg-taint-lamset (rv.lams) wg)
+                    lss-taint-args-list ctx st env gdicts args (lss-wg-taint-val st rv wg)
                   )) in
         lss-scan-web-list ctx st caller env gdicts skip-env args w1
       CMethod _ _ _ _ slot _ [ev] ->
@@ -9630,7 +9761,7 @@ module Cinch.PartialEval where
                   let w0 = lss-wg-absorb-lams (case hv.lams of LssLamKnown ts -> ts; other -> []) None False wg in
                   let wc = lss-wg-consume-lams (case hv.lams of LssLamKnown ts -> ts; other -> []) w0 in
                   lss-taint-args-list ctx st env gdicts args wc
-                else lss-taint-args-list ctx st env gdicts args (lss-wg-taint-lamset (hv.lams) wg) in
+                else lss-taint-args-list ctx st env gdicts args (lss-wg-taint-val st hv wg) in
         lss-scan-web-list ctx st caller env gdicts skip-env args w1
       other ->
         let hv = lss-eval-ro ctx st env gdicts head in
@@ -9647,7 +9778,7 @@ module Cinch.PartialEval where
           let w1 = lss-taint-args-list ctx st env gdicts args wc in
           lss-scan-web-list ctx st caller env gdicts skip-env args w1
         else
-          let w1 = lss-taint-args-list ctx st env gdicts args (lss-wg-taint-lamset (hv.lams) wg) in
+          let w1 = lss-taint-args-list ctx st env gdicts args (lss-wg-taint-val st hv wg) in
           lss-scan-web-list ctx st caller env gdicts skip-env args (lss-scan-web-term ctx st caller env gdicts False skip-env head w1)
 
   lss-wg-seed-vals :: List LssVal -> LssWebGraph -> LssWebGraph
@@ -9676,9 +9807,14 @@ module Cinch.PartialEval where
   lss-wg-seed-sites :: LssState -> Nat -> Nat -> LssWebGraph -> LssWebGraph
   lss-wg-seed-sites st idx limit wg =
     if idx >= limit then wg
-    else case hash-map-lookup idx (st.ctor-fields) of
-      None -> lss-wg-seed-sites st (idx + 1) limit wg
-      Some fvals -> lss-wg-seed-sites st (idx + 1) limit (lss-wg-absorb-vals fvals wg)
+    else
+      let w1 = case hash-map-lookup idx (st.escaped-sites) of
+            Some _ -> lss-wg-taint-ctors st (LssCtorKnown [idx]) wg
+            None -> wg in
+      let w2 = case hash-map-lookup idx (st.ctor-fields) of
+            None -> w1
+            Some fvals -> lss-wg-absorb-vals fvals w1 in
+      lss-wg-seed-sites st (idx + 1) limit w2
 
   lss-wg-parse-escaped-key :: Bytes -> Nat -> Nat -> Option (String, String)
   lss-wg-parse-escaped-key bs idx len = None

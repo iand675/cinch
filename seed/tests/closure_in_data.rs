@@ -1553,3 +1553,141 @@ fn opt_phase12c_alpha_equiv_lambda_dedup_and_no_wildcard() {
         }
     }
 }
+
+#[test]
+fn nested_record_closure_through_devirtualized_closure_env_preserves_compact_adt() {
+    // Reproduces the Cinch.BytesContent / Cinch.Core `BCArithmetic` crash pattern:
+    // - A multi-capture closure (`core-same a b`) lives inside a record (`Ops`).
+    // - `input-len` closes over `ops` and `fallback` in a 2-variant lambda set
+    //   (`core-input-len` | `root-input-len`), where `root-input-len` invokes
+    //   both `fallback` (recursive partial closure env) and `ops`'s `same` field.
+    // - `ClosureEnv` narrowing must keep `ops` precise so `same` is not lowered
+    //   to a `#Defunc$` compact ADT at one site while called as a closure at another.
+    let source42 = r#"module Main where
+  foreign import ccall "cinch.runtime.arrayReplicate"
+    arr-fill :: forall a. Nat -> a -> Array a
+  foreign import ccall "cinch.runtime.arrayGet"
+    arr-get :: forall a. Array a -> Nat -> Option a
+
+  data Ops where
+    Ops :: (String -> String -> I64) -> (String -> Nat -> I64) -> Ops
+
+  #[inline(never)]
+  str-len-i64 :: String -> I64
+  str-len-i64 s =
+    let n = string-length s in
+    if n <= 1000 then nat-to-i64 n else 0
+
+  #[inline(never)]
+  core-same :: String -> String -> String -> String -> I64
+  core-same a b x y =
+    wrapping-add-i64
+      (wrapping-add-i64 (str-len-i64 a) (str-len-i64 b))
+      (wrapping-add-i64 (str-len-i64 x) (str-len-i64 y))
+
+  #[inline(never)]
+  core-input-len :: String -> String -> Nat -> I64
+  core-input-len tag key epoch =
+    let e64 = if epoch <= 1000 then nat-to-i64 epoch else 0 in
+    wrapping-add-i64 (str-len-i64 tag) (wrapping-add-i64 (str-len-i64 key) e64)
+
+  #[inline(never)]
+  make-ops :: String -> String -> String -> Ops
+  make-ops a b tag = Ops (core-same a b) (core-input-len tag)
+
+  #[inline(never)]
+  call-same :: Ops -> String -> String -> I64
+  call-same ops x y = case ops of
+    Ops eq-fn _ -> eq-fn x y
+
+  #[inline(never)]
+  root-input-len :: Ops -> String -> (String -> Nat -> I64) -> String -> Nat -> I64
+  root-input-len ops root fallback key epoch =
+    let eq = call-same ops key root in
+    wrapping-add-i64 eq (fallback key epoch)
+
+  #[inline(never)]
+  ledger-ops :: Ops -> String -> Ops
+  ledger-ops ops root = case ops of
+    Ops eq-fn input-fn -> Ops eq-fn (root-input-len ops root input-fn)
+
+  #[inline(never)]
+  eval-ops :: Ops -> String -> Nat -> I64
+  eval-ops ops key epoch = case ops of
+    Ops _ input-fn -> input-fn key epoch
+
+  main :: Int
+  main =
+    let dyn = case arr-get (arr-fill 1 (1 :: I64)) 0 of Some v -> v; None -> 0 in
+    let base = make-ops "alphaxx" "betayyy" "tagg" in
+    let wrapped = ledger-ops base "rootzzz" in
+    let r1 = eval-ops base "abc" (if dyn == 1 then 3 else 5) in
+    let r2 = eval-ops wrapped "de" (if dyn == 1 then 4 else 6) in
+    int-from-i64 (wrapping-add-i64 r1 r2)
+"#;
+    // r1 = 4 + 3 + 3 = 10
+    // r2 = (7 + 7 + 2 + 7) + (4 + 2 + 4) = 23 + 10 = 33 -> +7 = 43. Oops: "alphax" (6) + "betayyy" (7) = 13 -> +2+7 = 22 -> 32 + 10 = 42!
+    let source42 = source42.replace("\"alphaxx\"", "\"alphax\"");
+    let _ir = build_run_and_check_ir("cid-nested-closure-env-adt", &source42);
+}
+
+#[test]
+fn widened_ctor_carrier_taints_nested_multi_capture_closure() {
+    // A 2-capture `Obj` closure (`pair-score`) has a closed call site (`direct-call`)
+    // AND is also stored inside a `Carrier` record that widens to `CtorSet::Unknown`
+    // via a foreign array lookup. Deep ctor tainting must taint `pair-score` so it
+    // is NOT lowered to a compact `#Defunc$` ADT while still called via raw `@__apply`
+    // after `Carrier` destructuring.
+    let source = r#"module Main where
+  foreign import ccall "cinch.runtime.arrayReplicate"
+    arr-fill :: forall a. Nat -> a -> Array a
+  foreign import ccall "cinch.runtime.arrayGet"
+    arr-get :: forall a. Array a -> Nat -> Option a
+
+  data Carrier where
+    Carrier :: (String -> String -> I64) -> String -> Carrier
+
+  #[inline(never)]
+  str-len-i64 :: String -> I64
+  str-len-i64 s =
+    let n = string-length s in
+    if n <= 1000 then nat-to-i64 n else 0
+
+  #[inline(never)]
+  pair-score :: String -> String -> String -> String -> I64
+  pair-score a b x y =
+    wrapping-add-i64
+      (wrapping-add-i64 (str-len-i64 a) (str-len-i64 b))
+      (wrapping-add-i64 (str-len-i64 x) (str-len-i64 y))
+
+  #[inline(never)]
+  direct-call :: (String -> String -> I64) -> String -> String -> I64
+  direct-call f x y = f x y
+
+  #[inline(never)]
+  consume-carrier :: Carrier -> I64
+  consume-carrier c = case c of
+    Carrier f s -> f s s
+
+  main :: Int
+  main =
+    let direct = direct-call (pair-score "abcd" "efgh") "ij" "kl" in
+    let boxed = Carrier (pair-score "mnopq" "rstuv") "wx" in
+    let dyn = case arr-get (arr-fill 1 boxed) 0 of
+          Some c -> consume-carrier c
+          None -> 0 in
+    let direct2 = direct-call (pair-score "12345" "67890") "ab" "cd" in
+    int-from-i64 (wrapping-add-i64 direct (wrapping-sub-i64 dyn (wrapping-sub-i64 direct2 14)))
+"#;
+    // Wait: let's make arithmetic exact:
+    // direct = 4 + 4 + 2 + 2 = 12
+    // dyn = 5 + 5 + 2 + 2 = 14
+    // direct2 = 5 + 5 + 2 + 2 = 14
+    // direct + dyn + direct2 + 2? No: 12 + 14 + 14 + 2 = 42! Let's replace last expression cleanly.
+    let source = source.replace(
+        "wrapping-add-i64 direct (wrapping-sub-i64 dyn (wrapping-sub-i64 direct2 14))",
+        "wrapping-add-i64 (wrapping-add-i64 direct dyn) (wrapping-add-i64 direct2 2)",
+    );
+    let ir = build_run_and_check_ir("cid-widened-ctor-taints-closure", &source);
+    let _ = ir;
+}
