@@ -81,3 +81,7 @@ pub(crate) fn help_floor() -> Option<usize> {
 pub(super) fn stats() -> Stats {
     Stats::default()
 }
+
+pub(super) fn steals() -> u64 {
+    0
+}

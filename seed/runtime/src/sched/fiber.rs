@@ -4,9 +4,9 @@
 
 use std::cell::{Cell, UnsafeCell};
 use std::collections::{BTreeMap, VecDeque};
-use std::ptr::null;
-use std::sync::atomic::Ordering::{Relaxed, SeqCst};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize};
+use std::ptr::{null, null_mut};
+use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release, SeqCst};
+use std::sync::atomic::{fence, AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicU8, AtomicUsize};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -14,10 +14,23 @@ use super::Stats;
 use crate::stack::{self, Zone};
 use crate::task::TaskState;
 
+#[path = "queue.rs"]
+mod queue;
 #[path = "switch.rs"]
 mod switch;
 
+use queue::{LocalQueue, LOCAL_CAP};
+
 pub(super) const FIBERS: bool = true;
+
+/// Maximum number of concurrent scheduler worker/helper slots in the
+/// work-stealing table (matches `par::MAX_PARTICIPANTS`).
+const MAX_SLOTS: usize = 256;
+
+/// How often (in local pops) a worker checks the global injection/overflow
+/// queue first so externally injected or overflowed fibers never starve
+/// (Tokio/Go fairness cadence).
+const GLOBAL_CHECK_INTERVAL: u32 = 61;
 
 // The states of a fiber (module docs of `crate::sched`).
 const RUNNABLE: u8 = 0;
@@ -120,6 +133,153 @@ pub(crate) struct Helper {
     blocking: AtomicU32,
 }
 
+/// Per-scheduler-thread work-stealing slot: a 1-slot `runnext` fast path plus
+/// a 256-slot bounded lock-free ring buffer. Allocated lazily once and kept
+/// `'static` so thieves can scan active slots without locking or hazard-pointer
+/// reclamation.
+struct WorkerSlot {
+    active: AtomicBool,
+    /// Stealable single-fiber fast slot (stored as `Arc::into_raw`).
+    runnext: AtomicPtr<Fiber>,
+    queue: LocalQueue<Arc<Fiber>>,
+}
+
+impl WorkerSlot {
+    fn new() -> Self {
+        Self {
+            active: AtomicBool::new(true),
+            runnext: AtomicPtr::new(null_mut()),
+            queue: LocalQueue::new(),
+        }
+    }
+
+    #[inline]
+    fn try_put_runnext(&self, fiber: Arc<Fiber>) -> Result<(), Arc<Fiber>> {
+        if !self.runnext.load(Relaxed).is_null() {
+            return Err(fiber);
+        }
+        let raw = Arc::into_raw(fiber) as *mut Fiber;
+        if self
+            .runnext
+            .compare_exchange(null_mut(), raw, AcqRel, Relaxed)
+            .is_ok()
+        {
+            Ok(())
+        } else {
+            // SAFETY: CAS failed so we still own the refcount from `into_raw`.
+            Err(unsafe { Arc::from_raw(raw) })
+        }
+    }
+
+    #[inline]
+    fn take_runnext(&self) -> Option<Arc<Fiber>> {
+        if self.runnext.load(Relaxed).is_null() {
+            return None;
+        }
+        let raw = self.runnext.swap(null_mut(), AcqRel);
+        if raw.is_null() {
+            None
+        } else {
+            // SAFETY: We exclusively took ownership of the `Arc::into_raw` pointer.
+            Some(unsafe { Arc::from_raw(raw) })
+        }
+    }
+
+    #[inline]
+    fn pop_local(&self) -> Option<Arc<Fiber>> {
+        self.take_runnext().or_else(|| self.queue.pop())
+    }
+
+    #[inline]
+    fn steal_into(&self, dst: &WorkerSlot) -> Option<Arc<Fiber>> {
+        self.queue
+            .steal_into(&dst.queue)
+            .or_else(|| self.take_runnext())
+    }
+
+    #[inline]
+    fn steal_one(&self) -> Option<Arc<Fiber>> {
+        self.queue.steal_one().or_else(|| self.take_runnext())
+    }
+}
+
+static SLOTS: [AtomicPtr<WorkerSlot>; MAX_SLOTS] = [const { AtomicPtr::new(null_mut()) }; MAX_SLOTS];
+static SLOT_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+fn acquire_slot() -> Option<(usize, &'static WorkerSlot)> {
+    let count = SLOT_COUNT.load(Acquire).min(MAX_SLOTS);
+    for idx in 0..count {
+        let ptr = SLOTS[idx].load(Acquire);
+        if !ptr.is_null() {
+            let slot = unsafe { &*ptr };
+            if slot
+                .active
+                .compare_exchange(false, true, AcqRel, Acquire)
+                .is_ok()
+            {
+                return Some((idx, slot));
+            }
+        }
+    }
+    let idx = SLOT_COUNT.fetch_add(1, AcqRel);
+    if idx >= MAX_SLOTS {
+        return None;
+    }
+    let slot: &'static WorkerSlot = Box::leak(Box::new(WorkerSlot::new()));
+    SLOTS[idx].store(slot as *const WorkerSlot as *mut WorkerSlot, Release);
+    Some((idx, slot))
+}
+
+fn release_slot(slot: &'static WorkerSlot) {
+    // Drain any remaining local fibers to the global queue before marking inactive
+    // so nothing can ever be orphaned on thread exit.
+    let mut leftover = Vec::new();
+    while let Some(f) = slot.pop_local() {
+        leftover.push(f);
+    }
+    if !leftover.is_empty() {
+        let mut shared = lock();
+        for f in leftover {
+            shared.run.push_back(f);
+        }
+        GLOBAL_QUEUED.store(shared.run.len(), Relaxed);
+        shared.rouse();
+    }
+    slot.active.store(false, Release);
+}
+
+struct SlotGuard {
+    slot: Option<&'static WorkerSlot>,
+}
+
+impl SlotGuard {
+    fn enter() -> Self {
+        let acquired = acquire_slot();
+        if let Some((idx, slot)) = acquired {
+            RUN.with(|run| {
+                run.slot_idx.set(idx);
+                run.slot.set(slot as *const WorkerSlot);
+                run.rng.set((idx as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            });
+            Self { slot: Some(slot) }
+        } else {
+            Self { slot: None }
+        }
+    }
+}
+
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        if let Some(slot) = self.slot.take() {
+            RUN.with(|run| {
+                run.slot.set(null());
+                run.slot_idx.set(usize::MAX);
+            });
+            release_slot(slot);
+        }
+    }
+}
+
 /// What this OS thread is doing for the scheduler.
 struct Run {
     /// The thread's own context while it runs a fiber: where a fiber
@@ -134,6 +294,14 @@ struct Run {
     /// A finished fiber's stack this thread keeps for the next fiber it
     /// starts, or 0.
     spare: Cell<usize>,
+    /// Index of this thread's [`WorkerSlot`] in [`SLOTS`], or `usize::MAX`.
+    slot_idx: Cell<usize>,
+    /// Pointer to this thread's `'static` [`WorkerSlot`], or null.
+    slot: Cell<*const WorkerSlot>,
+    /// Per-thread dispatch tick counter for periodic global-queue polling.
+    tick: Cell<u32>,
+    /// Per-thread xorshift64 PRNG state for randomized victim selection.
+    rng: Cell<u64>,
 }
 
 thread_local! {
@@ -144,8 +312,27 @@ thread_local! {
             helper: Cell::new(null()),
             deadline: Cell::new(None),
             spare: Cell::new(0),
+            slot_idx: Cell::new(usize::MAX),
+            slot: Cell::new(null()),
+            tick: Cell::new(0),
+            rng: Cell::new(0x243F_6A88_85A3_08D3),
         }
     };
+}
+
+#[inline]
+fn next_rand() -> usize {
+    RUN.with(|run| {
+        let mut x = run.rng.get();
+        if x == 0 {
+            x = 0x243F_6A88_85A3_08D3;
+        }
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        run.rng.set(x);
+        x as usize
+    })
 }
 
 /// One execution context that can be resumed (the three kinds of
@@ -175,7 +362,7 @@ impl Context {
             Context::Fiber(fiber) => {
                 fiber.token.store(true, SeqCst);
                 if fiber.state.compare_exchange(PARKED, RUNNABLE, SeqCst, SeqCst).is_ok() {
-                    lock().push(Arc::clone(fiber));
+                    enqueue(Arc::clone(fiber), true);
                 }
             }
         }
@@ -194,7 +381,8 @@ impl Context {
 
 /// Everything the scheduler threads share, behind one lock.
 struct Shared {
-    /// The run queue: every fiber in the `RUNNABLE` state, oldest first.
+    /// The global injection/overflow run queue: fibers pushed from foreign
+    /// threads, timers, or overflowed local rings, oldest first.
     run: VecDeque<Arc<Fiber>>,
     /// The timer queue: fibers in a timed park, by deadline. The second
     /// key component makes equal deadlines distinct.
@@ -239,20 +427,187 @@ static SHARED: Mutex<Shared> = Mutex::new(Shared {
     stacks: Vec::new(),
 });
 
-/// Where idle workers wait for the run queue to fill.
+/// Where idle workers wait for work to arrive.
 static IDLE: Condvar = Condvar::new();
 
-/// The run queue's length, readable without the lock: a running fiber
-/// asks it whether yielding would let anyone else run.
+/// Total runnable fibers across all local rings, `runnext` slots, and the
+/// global queue, readable without the lock.
 static QUEUED: AtomicUsize = AtomicUsize::new(0);
+
+/// Number of fibers currently in `SHARED.run` (global injection/overflow queue).
+static GLOBAL_QUEUED: AtomicUsize = AtomicUsize::new(0);
+
+/// Number of scheduler threads (workers + helpers) currently asleep or in
+/// their final pre-sleep scan. Part of the Dekker wakeup protocol with
+/// [`enqueue`].
+static SLEEPERS: AtomicUsize = AtomicUsize::new(0);
+
+/// Advisory flag: `true` whenever `shared.workers < shared.allowed()`.
+/// Initialized `true` so the first spawn always enters `lock()` to check budget.
+static CAN_SPAWN_WORKER: AtomicBool = AtomicBool::new(true);
 
 static SPAWNED: AtomicU64 = AtomicU64::new(0);
 static SWITCHES: AtomicU64 = AtomicU64::new(0);
 static THREADS: AtomicU64 = AtomicU64::new(0);
 static MAPPED: AtomicUsize = AtomicUsize::new(0);
+static STEALS: AtomicU64 = AtomicU64::new(0);
 
 fn lock() -> MutexGuard<'static, Shared> {
     SHARED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Queue a fiber whose state the caller just made `RUNNABLE`.
+///
+/// When called from a scheduler thread (worker or helping thread), pushes
+/// lock-free into the thread's `runnext` slot (when `allow_runnext` is true)
+/// or 256-slot [`LocalQueue`], touching [`SHARED`] only if the local ring
+/// overflows or a worker is asleep / needs to be spawned.
+fn enqueue(fiber: Arc<Fiber>, allow_runnext: bool) {
+    let slot_ptr = RUN.with(|run| run.slot.get());
+    if !slot_ptr.is_null() {
+        let slot = unsafe { &*slot_ptr };
+        QUEUED.fetch_add(1, Release);
+        let overflowed = if allow_runnext {
+            match slot.try_put_runnext(fiber) {
+                Ok(()) => false,
+                Err(f) => match slot.queue.try_push(f) {
+                    Ok(()) => false,
+                    Err(f) => {
+                        let mut batch = Vec::new();
+                        slot.queue.push_overflow(f, &mut batch);
+                        if !batch.is_empty() {
+                            let mut shared = lock();
+                            for item in batch {
+                                shared.run.push_back(item);
+                            }
+                            GLOBAL_QUEUED.store(shared.run.len(), Relaxed);
+                            shared.rouse();
+                        }
+                        true
+                    }
+                },
+            }
+        } else {
+            match slot.queue.try_push(fiber) {
+                Ok(()) => false,
+                Err(f) => {
+                    let mut batch = Vec::new();
+                    slot.queue.push_overflow(f, &mut batch);
+                    if !batch.is_empty() {
+                        let mut shared = lock();
+                        for item in batch {
+                            shared.run.push_back(item);
+                        }
+                        GLOBAL_QUEUED.store(shared.run.len(), Relaxed);
+                        shared.rouse();
+                    }
+                    true
+                }
+            }
+        };
+        if !overflowed {
+            // Dekker store-load fence with sleepers: we published the fiber
+            // above (`Release`), now check whether any worker is sleeping or
+            // we have budget to start one.
+            fence(SeqCst);
+            if SLEEPERS.load(SeqCst) > 0 || CAN_SPAWN_WORKER.load(SeqCst) {
+                lock().rouse();
+            }
+        }
+    } else {
+        lock().push_global(fiber);
+    }
+}
+
+/// Try to steal a fiber from any active peer slot into `dst` (or steal one
+/// directly if `dst` is `None`).
+fn steal_from_peers(my_idx: usize, dst: Option<&WorkerSlot>) -> Option<Arc<Fiber>> {
+    let count = SLOT_COUNT.load(Acquire).min(MAX_SLOTS);
+    if count == 0 {
+        return None;
+    }
+    let start = next_rand() % count;
+    for offset in 0..count {
+        let idx = (start + offset) % count;
+        if idx == my_idx {
+            continue;
+        }
+        let ptr = SLOTS[idx].load(Acquire);
+        if ptr.is_null() {
+            continue;
+        }
+        let victim = unsafe { &*ptr };
+        let stolen = match dst {
+            Some(d) => victim.steal_into(d),
+            None => victim.steal_one(),
+        };
+        if let Some(fiber) = stolen {
+            QUEUED.fetch_sub(1, Relaxed);
+            STEALS.fetch_add(1, Relaxed);
+            return Some(fiber);
+        }
+    }
+    None
+}
+
+/// Lock-free fast path to find the next runnable fiber for a scheduler thread:
+/// 1. Every [`GLOBAL_CHECK_INTERVAL`] (61) ticks, poll the global queue first
+///    so externally injected or overflowed fibers never starve.
+/// 2. Pop from this thread's `runnext` / 256-slot [`LocalQueue`].
+/// 3. Steal half of a peer worker's [`LocalQueue`] (or its `runnext`).
+/// 4. Pull a batch from the global queue (taking 1 mutex acquisition).
+fn next_lockfree(my_idx: usize, slot: &WorkerSlot) -> Option<Arc<Fiber>> {
+    let tick = RUN.with(|run| {
+        let t = run.tick.get().wrapping_add(1);
+        run.tick.set(t);
+        t
+    });
+
+    if tick % GLOBAL_CHECK_INTERVAL == 0 && GLOBAL_QUEUED.load(Relaxed) > 0 {
+        if let Some(f) = pop_global_batch(slot) {
+            return Some(f);
+        }
+    }
+
+    if let Some(f) = slot.pop_local() {
+        QUEUED.fetch_sub(1, Relaxed);
+        return Some(f);
+    }
+
+    if let Some(f) = steal_from_peers(my_idx, Some(slot)) {
+        return Some(f);
+    }
+
+    if GLOBAL_QUEUED.load(Relaxed) > 0 {
+        if let Some(f) = pop_global_batch(slot) {
+            return Some(f);
+        }
+    }
+
+    None
+}
+
+/// Pop one fiber from the global queue and batch-refill up to half of `slot`
+/// in a single lock acquisition (amortizing global mutex contention).
+fn pop_global_batch(slot: &WorkerSlot) -> Option<Arc<Fiber>> {
+    let mut shared = lock();
+    let first = shared.pop_global()?;
+    let avail = shared.run.len();
+    if avail > 0 {
+        let workers = (shared.workers + shared.helpers).max(1);
+        let target = (avail / workers).clamp(1, LOCAL_CAP / 2);
+        for _ in 0..target {
+            let Some(item) = shared.run.pop_front() else {
+                break;
+            };
+            if let Err(item) = slot.queue.try_push(item) {
+                shared.run.push_front(item);
+                break;
+            }
+        }
+        GLOBAL_QUEUED.store(shared.run.len(), Relaxed);
+    }
+    Some(first)
 }
 
 impl Shared {
@@ -264,23 +619,31 @@ impl Shared {
         own.max(usize::from(self.foreign)) + self.blocked
     }
 
-    /// Queue a fiber whose state the caller just made `RUNNABLE`.
-    fn push(&mut self, fiber: Arc<Fiber>) {
+    #[inline]
+    fn refresh_can_spawn(&self) {
+        CAN_SPAWN_WORKER.store(self.workers < self.allowed(), Release);
+    }
+
+    /// Queue a fiber onto the global queue (used by foreign threads, timers,
+    /// and slot-less callers).
+    fn push_global(&mut self, fiber: Arc<Fiber>) {
         self.run.push_back(fiber);
-        QUEUED.store(self.run.len(), Relaxed);
+        GLOBAL_QUEUED.store(self.run.len(), Relaxed);
+        QUEUED.fetch_add(1, Release);
         self.rouse();
     }
 
-    fn pop(&mut self) -> Option<Arc<Fiber>> {
+    fn pop_global(&mut self) -> Option<Arc<Fiber>> {
         let fiber = self.run.pop_front()?;
-        QUEUED.store(self.run.len(), Relaxed);
+        GLOBAL_QUEUED.store(self.run.len(), Relaxed);
+        QUEUED.fetch_sub(1, Relaxed);
         Some(fiber)
     }
 
-    /// Get one more thread to look at the run queue: a sleeper if there
-    /// is one, else a new worker if the budget allows. With neither, the
-    /// threads already running fibers reach the queue when their fiber
-    /// suspends or ends.
+    /// Get one more thread to look for work: a sleeper if there is one,
+    /// else a new worker if the budget allows. With neither, the threads
+    /// already running fibers reach the queues when their fiber suspends
+    /// or ends.
     fn rouse(&mut self) {
         if self.wake_sleeper() {
             return;
@@ -290,7 +653,10 @@ impl Shared {
             self.workers += 1;
             self.idle += 1;
             self.roused += 1;
+            self.refresh_can_spawn();
             start_worker();
+        } else {
+            self.refresh_can_spawn();
         }
     }
 
@@ -322,7 +688,7 @@ impl Shared {
 
     /// Whether a queued fiber has no thread on its way to it.
     fn unclaimed(&self) -> bool {
-        self.run.len() > self.roused
+        QUEUED.load(Relaxed) > self.roused
     }
 
     /// Resume every fiber whose timed park ended at or before `now`.
@@ -333,13 +699,13 @@ impl Shared {
             };
             fiber.token.store(true, SeqCst);
             if fiber.state.compare_exchange(PARKED, RUNNABLE, SeqCst, SeqCst).is_ok() {
-                self.push(fiber);
+                self.push_global(fiber);
             }
         }
     }
 
-    /// Fire the due timers and answer the next fiber to run, or how long
-    /// a thread with nothing to run may sleep before a timer needs it.
+    /// Fire the due timers and answer the next global fiber to run, or how
+    /// long a thread with nothing to run may sleep before a timer needs it.
     fn next(&mut self) -> Result<Arc<Fiber>, Option<Duration>> {
         let mut sleep = None;
         if !self.timers.is_empty() {
@@ -347,7 +713,7 @@ impl Shared {
             self.fire(now);
             sleep = self.timers.first_key_value().map(|(key, _)| key.0.saturating_duration_since(now));
         }
-        self.pop().ok_or(sleep)
+        self.pop_global().ok_or(sleep)
     }
 }
 
@@ -364,24 +730,60 @@ fn start_worker() {
         .unwrap_or_else(|e| stack::spawn_refused(&e));
 }
 
-/// A worker thread's life: run what is queued, sleep when nothing is,
-/// leave when it is idle and the budget no longer has room for it.
+/// A worker thread's life: run local/stolen/global fibers without locking on
+/// the hot path, sleep when nothing is runnable, and leave when it is idle
+/// and the budget no longer has room for it.
 fn worker() {
-    let mut shared = lock();
-    shared.arrive();
+    let _slot_guard = SlotGuard::enter();
+    let (my_idx, my_slot) = RUN.with(|run| (run.slot_idx.get(), run.slot.get()));
+    {
+        let mut shared = lock();
+        shared.arrive();
+    }
     loop {
+        if !my_slot.is_null() {
+            let slot = unsafe { &*my_slot };
+            if let Some(fiber) = next_lockfree(my_idx, slot) {
+                run(fiber);
+                continue;
+            }
+        }
+
+        // Slow path: check timers, global queue, and do one final steal scan
+        // under the Dekker `SLEEPERS` protocol before sleeping.
+        let mut shared = lock();
         match shared.next() {
             Ok(fiber) => {
                 drop(shared);
                 run(fiber);
-                shared = lock();
             }
             Err(sleep) => {
                 if shared.workers > shared.allowed() {
                     shared.workers -= 1;
+                    shared.refresh_can_spawn();
                     drop(shared);
                     release_spare();
                     return;
+                }
+                SLEEPERS.fetch_add(1, SeqCst);
+                fence(SeqCst);
+                // Final scan after advertising in `SLEEPERS`: catches any
+                // lock-free local push that raced with us going to sleep.
+                let stolen = if !my_slot.is_null() {
+                    let slot = unsafe { &*my_slot };
+                    slot.pop_local()
+                        .inspect(|_| {
+                            QUEUED.fetch_sub(1, Relaxed);
+                        })
+                        .or_else(|| steal_from_peers(my_idx, Some(slot)))
+                } else {
+                    steal_from_peers(usize::MAX, None)
+                };
+                if let Some(fiber) = stolen {
+                    SLEEPERS.fetch_sub(1, SeqCst);
+                    drop(shared);
+                    run(fiber);
+                    continue;
                 }
                 shared.idle += 1;
                 shared = match sleep {
@@ -389,14 +791,16 @@ fn worker() {
                     None => IDLE.wait(shared).unwrap_or_else(|e| e.into_inner()),
                 };
                 shared.arrive();
+                SLEEPERS.fetch_sub(1, SeqCst);
+                drop(shared);
             }
         }
     }
 }
 
 /// Switch into `fiber` on the calling thread and, once it switches back,
-/// finish the transition it asked for. The caller took `fiber` from the
-/// run queue, so it is the only thread that holds it.
+/// finish the transition it asked for. The caller took `fiber` from a
+/// queue, so it is the only thread that holds it.
 fn run(fiber: Arc<Fiber>) {
     unsafe {
         if *fiber.stack.get() == 0 {
@@ -432,10 +836,12 @@ fn run(fiber: Arc<Fiber>) {
             // An unpark that found the fiber still `PARKING` left its
             // token and nothing else. Either that unpark's exchange or
             // this one queues the fiber, never both.
+            // Pass `allow_runnext = false` so a yielding fiber goes to the
+            // back of the local ring behind other waiting fibers.
             if fiber.token.load(SeqCst)
                 && fiber.state.compare_exchange(PARKED, RUNNABLE, SeqCst, SeqCst).is_ok()
             {
-                lock().push(fiber);
+                enqueue(fiber, false);
             }
         }
         DONE => {
@@ -638,10 +1044,29 @@ fn add_timer(at: Instant, fiber: Arc<Fiber>) -> (Instant, u64) {
 /// arrives or `deadline` passes, and sleep while there is none to run.
 fn help(helper: *const Helper, deadline: Option<Instant>) {
     let this = unsafe { &*helper };
+    let (my_idx, my_slot) = RUN.with(|run| (run.slot_idx.get(), run.slot.get()));
     loop {
-        if this.token.swap(false, SeqCst) {
+        if this.token.swap(false, SeqCst) || deadline.is_some_and(|at| Instant::now() >= at) {
+            if QUEUED.load(Relaxed) > 0 {
+                let mut shared = lock();
+                if shared.unclaimed() {
+                    shared.rouse();
+                }
+            }
             return;
         }
+
+        // Fast lock-free path: local runnext/ring -> steal -> global batch.
+        if !my_slot.is_null() {
+            let slot = unsafe { &*my_slot };
+            if let Some(fiber) = next_lockfree(my_idx, slot) {
+                RUN.with(|run| run.deadline.set(deadline));
+                run(fiber);
+                RUN.with(|run| run.deadline.set(None));
+                continue;
+            }
+        }
+
         let mut shared = lock();
         let fiber = loop {
             if this.token.swap(false, SeqCst) || deadline.is_some_and(|at| Instant::now() >= at) {
@@ -655,6 +1080,22 @@ fn help(helper: *const Helper, deadline: Option<Instant>) {
             match shared.next() {
                 Ok(fiber) => break fiber,
                 Err(sleep) => {
+                    SLEEPERS.fetch_add(1, SeqCst);
+                    fence(SeqCst);
+                    let stolen = if !my_slot.is_null() {
+                        let slot = unsafe { &*my_slot };
+                        slot.pop_local()
+                            .inspect(|_| {
+                                QUEUED.fetch_sub(1, Relaxed);
+                            })
+                            .or_else(|| steal_from_peers(my_idx, Some(slot)))
+                    } else {
+                        steal_from_peers(usize::MAX, None)
+                    };
+                    if let Some(fiber) = stolen {
+                        SLEEPERS.fetch_sub(1, SeqCst);
+                        break fiber;
+                    }
                     let own = deadline.map(|at| at.saturating_duration_since(Instant::now()));
                     let timeout = match (sleep, own) {
                         (Some(a), Some(b)) => Some(a.min(b)),
@@ -666,6 +1107,7 @@ fn help(helper: *const Helper, deadline: Option<Instant>) {
                         Some(t) => this.wake.wait_timeout(shared, t).unwrap_or_else(|e| e.into_inner()).0,
                         None => this.wake.wait(shared).unwrap_or_else(|e| e.into_inner()),
                     };
+                    SLEEPERS.fetch_sub(1, SeqCst);
                     // Still listed: the thread woke for its own token or
                     // a deadline. Taken off the list: a queued fiber
                     // claimed it, and the claim is spent now.
@@ -689,11 +1131,23 @@ fn help(helper: *const Helper, deadline: Option<Instant>) {
 /// is not in a fiber runs one queued fiber instead.
 #[inline(never)]
 pub(crate) fn yield_now() {
-    let (fiber, helper, deadline) = RUN.with(|run| (run.fiber.get(), run.helper.get(), run.deadline.get()));
+    let (fiber, helper, deadline, my_idx, my_slot) = RUN.with(|run| {
+        (
+            run.fiber.get(),
+            run.helper.get(),
+            run.deadline.get(),
+            run.slot_idx.get(),
+            run.slot.get(),
+        )
+    });
     if fiber.is_null() {
         if !helper.is_null() && QUEUED.load(Relaxed) != 0 {
-            let next = lock().next();
-            if let Ok(next) = next {
+            let next = if !my_slot.is_null() {
+                next_lockfree(my_idx, unsafe { &*my_slot }).or_else(|| lock().next().ok())
+            } else {
+                lock().next().ok()
+            };
+            if let Some(next) = next {
                 // The fiber gives the thread back at its next yield.
                 RUN.with(|run| run.deadline.set(Some(Instant::now())));
                 run(next);
@@ -731,11 +1185,16 @@ pub(crate) fn spawn(task: Arc<TaskState>, body: Box<dyn FnOnce() + Send>) {
     task.set_parker(crate::park::Parker::of(Context::Fiber(Arc::clone(&fiber))));
     SPAWNED.fetch_add(1, Relaxed);
     let owned = RUN.with(|run| !run.fiber.get().is_null() || !run.helper.get().is_null());
-    let mut shared = lock();
-    if !owned {
-        shared.foreign = true;
+    if owned {
+        enqueue(fiber, true);
+    } else {
+        let mut shared = lock();
+        if !shared.foreign {
+            shared.foreign = true;
+            shared.refresh_can_spawn();
+        }
+        shared.push_global(fiber);
     }
-    shared.push(fiber);
 }
 
 /// The blocking depth counter of the calling context, when it is one the
@@ -765,6 +1224,7 @@ pub(crate) fn blocking_enter() {
     }
     let mut shared = lock();
     shared.blocked += 1;
+    shared.refresh_can_spawn();
     // This thread stops taking fibers. If one is queued with no thread
     // on its way to it, the allowance that just grew starts a worker.
     if shared.unclaimed() {
@@ -783,6 +1243,7 @@ pub(crate) fn blocking_exit() {
     }
     let mut shared = lock();
     shared.blocked -= 1;
+    shared.refresh_can_spawn();
     // The worker that stood in is surplus once it is idle: let an idle
     // one find that out now.
     if shared.workers > shared.allowed() && shared.idle > shared.roused {
@@ -798,11 +1259,20 @@ pub(crate) fn program_thread<R>(body: impl FnOnce() -> R) -> R {
         wake: Condvar::new(),
         blocking: AtomicU32::new(0),
     });
-    lock().helpers += 1;
+    let _slot_guard = SlotGuard::enter();
+    {
+        let mut shared = lock();
+        shared.helpers += 1;
+        shared.refresh_can_spawn();
+    }
     RUN.with(|run| run.helper.set(Arc::as_ptr(&helper)));
     let result = body();
     RUN.with(|run| run.helper.set(null()));
-    lock().helpers -= 1;
+    {
+        let mut shared = lock();
+        shared.helpers -= 1;
+        shared.refresh_can_spawn();
+    }
     release_spare();
     result
 }
@@ -826,7 +1296,7 @@ pub(super) fn stats() -> Stats {
         fibers: true,
         workers: shared.workers,
         idle: shared.idle,
-        queued: shared.run.len(),
+        queued: QUEUED.load(Relaxed),
         blocked: shared.blocked,
         timers: shared.timers.len(),
         spawned: SPAWNED.load(Relaxed),
@@ -834,6 +1304,12 @@ pub(super) fn stats() -> Stats {
         threads_started: THREADS.load(Relaxed),
         stacks_mapped: MAPPED.load(Relaxed),
     }
+}
+
+/// Total work-stealing transfers performed across worker/helper slots.
+#[allow(dead_code)]
+pub(super) fn steals() -> u64 {
+    STEALS.load(Relaxed)
 }
 
 #[cfg(test)]
