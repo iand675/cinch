@@ -1591,7 +1591,10 @@ module Cinch.SyntaxIsland where
         Err ("invalid syntax JSON in " <> label <> ": " <> render-bundle bundle)
       Parsed _ (_ : _) ->
         Err ("invalid syntax JSON in " <> label)
-      Parsed root Nil ->
+      Parsed root Nil -> parse-syntax-grammar-value label root
+
+  parse-syntax-grammar-value :: String -> Json -> Result String SyntaxGrammar
+  parse-syntax-grammar-value label root =
         case root of
           JObj _ _ _ ->
             case json-nat-field "version" root of
@@ -2856,11 +2859,61 @@ module Cinch.SyntaxIsland where
       let b = bytes-get bs p in
       b == 10 || b == 13 || starts-ascii-at bs p end "--"
 
+  -- ---------------------------------------------------------------------------
+  -- Cinch-authored `syntax <name> where` declarations & module-based imports
+  -- ---------------------------------------------------------------------------
+
   data ImportSyntaxMatch where
     ImpNone :: ImportSyntaxMatch
     ImpErr :: Nat -> String -> ImportSyntaxMatch
-    ImpOk :: String -> String -> String -> Nat -> ImportSyntaxMatch
+    ImpOkPath :: String -> String -> String -> Nat -> ImportSyntaxMatch
     -- indent, rel-path, alias, line-end-before-nl
+    ImpOkModAs :: String -> String -> String -> Nat -> ImportSyntaxMatch
+    -- indent, module-name, alias, line-end-before-nl
+    ImpOkModList :: String -> String -> List (String, String) -> Nat -> ImportSyntaxMatch
+    -- indent, module-name, [(syntax-name, alias)], line-end-before-nl
+
+  clean-line-end :: Bytes -> Nat -> Nat -> Nat
+  clean-line-end bs line-start line-end =
+    let last = saturating-sub line-end 1 in
+    if line-end > line-start then
+      if last < bytes-len bs then
+        if bytes-get bs last == 13 then last else line-end
+      else line-end
+    else line-end
+
+  parse-import-mod-items :: Bytes -> Nat -> Nat -> List (String, String) -> Result (Nat, String) (List (String, String), Nat)
+  parse-import-mod-items bs pos end acc =
+    let p0 = skip-horiz-ws-bytes bs pos end in
+    let name-end = scan-word-end bs p0 end in
+    let name = slice-to-str bs p0 name-end in
+    if not (is-valid-alias-str name) then
+      Err (p0, "expected syntax name inside 'import syntax <Module> (...)'")
+    else
+      let p1 = skip-horiz-ws-bytes bs name-end end in
+      let has-as =
+            p1 > name-end && starts-ascii-at bs p1 end "as"
+              && (let a2 = p1 + 2 in a2 < end && a2 < bytes-len bs && is-horiz-ws-byte (bytes-get bs a2)) in
+      case (if has-as then
+              let p2 = skip-horiz-ws-bytes bs (p1 + 2) end in
+              let al-end = scan-word-end bs p2 end in
+              let al = slice-to-str bs p2 al-end in
+              if is-valid-alias-str al then Ok (al, al-end)
+              else Err (p2, "invalid syntax alias '" <> al <> "' after 'as'")
+            else Ok (name, name-end)) of
+        Err e -> Err e
+        Ok (alias, after-item) ->
+          let p3 = skip-horiz-ws-bytes bs after-item end in
+          if p3 < end && p3 < bytes-len bs then
+            let b = bytes-get bs p3 in
+            if b == 44 then
+              parse-import-mod-items bs (p3 + 1) end (Cons (name, alias) acc)
+            else if b == 41 then
+              Ok (reverse (Cons (name, alias) acc), p3 + 1)
+            else
+              Err (p3, "expected ',' or ')' in 'import syntax <Module> (...)'")
+          else
+            Err (p3, "unterminated '(' in 'import syntax <Module> (...)'")
 
   try-parse-import-syntax :: Bytes -> Nat -> Nat -> ImportSyntaxMatch
   try-parse-import-syntax bs line-start end =
@@ -2877,40 +2930,68 @@ module Cinch.SyntaxIsland where
           let after-syn = p-syn + 6 in
           if after-syn >= end || after-syn >= bytes-len bs || not (is-horiz-ws-byte (bytes-get bs after-syn)) then ImpNone
           else
-            let p-quote = skip-horiz-ws-bytes bs after-syn end in
-            if p-quote >= end || p-quote >= bytes-len bs || bytes-get bs p-quote /= 34 then
-              ImpErr p-quote "expected quoted .syntax.json path after 'import syntax'"
-            else case scan-quoted-path-line bs (p-quote + 1) end of
-              None -> ImpErr p-quote "unterminated path string in 'import syntax'"
-              Some (rel-path, after-path) ->
-                if after-path >= end || after-path >= bytes-len bs || not (is-horiz-ws-byte (bytes-get bs after-path)) then
-                  ImpErr after-path "expected 'as <alias>' after syntax path"
-                else
-                  let p-as = skip-horiz-ws-bytes bs after-path end in
-                  if not (starts-ascii-at bs p-as end "as") then
-                    ImpErr p-as "expected 'as <alias>' after syntax path"
-                  else
-                    let after-as = p-as + 2 in
-                    if after-as >= end || after-as >= bytes-len bs || not (is-horiz-ws-byte (bytes-get bs after-as)) then
-                      ImpErr after-as "expected whitespace and alias after 'as'"
+            let p-arg = skip-horiz-ws-bytes bs after-syn end in
+            if p-arg >= end || p-arg >= bytes-len bs then
+              ImpErr p-arg "expected module name or quoted .syntax.json path after 'import syntax'"
+            else
+              let b0 = bytes-get bs p-arg in
+              if b0 == 34 then
+                case scan-quoted-path-line bs (p-arg + 1) end of
+                  None -> ImpErr p-arg "unterminated path string in 'import syntax'"
+                  Some (rel-path, after-path) ->
+                    if after-path >= end || after-path >= bytes-len bs || not (is-horiz-ws-byte (bytes-get bs after-path)) then
+                      ImpErr after-path "expected 'as <alias>' after syntax path"
                     else
-                      let p-alias = skip-horiz-ws-bytes bs after-as end in
-                      let alias-end = scan-word-end bs p-alias end in
-                      let alias = slice-to-str bs p-alias alias-end in
-                      if not (is-valid-alias-str alias) then
-                        ImpErr p-alias ("invalid syntax alias '" <> alias <> "' (must match [a-z][a-zA-Z0-9_-]*)")
-                      else if not (scan-rest-of-line-empty-or-comment bs alias-end end) then
-                        ImpErr alias-end ("unexpected trailing tokens on 'import syntax' line for alias '" <> alias <> "'")
+                      let p-as = skip-horiz-ws-bytes bs after-path end in
+                      if not (starts-ascii-at bs p-as end "as") then
+                        ImpErr p-as "expected 'as <alias>' after syntax path"
                       else
-                        let line-end = skip-line-comment-bytes bs alias-end end in
-                        let clean-end =
-                              let last = saturating-sub line-end 1 in
-                              if line-end > line-start then
-                                if last < bytes-len bs then
-                                  if bytes-get bs last == 13 then last else line-end
-                                else line-end
-                              else line-end in
-                        ImpOk indent rel-path alias clean-end
+                        let after-as = p-as + 2 in
+                        if after-as >= end || after-as >= bytes-len bs || not (is-horiz-ws-byte (bytes-get bs after-as)) then
+                          ImpErr after-as "expected whitespace and alias after 'as'"
+                        else
+                          let p-alias = skip-horiz-ws-bytes bs after-as end in
+                          let alias-end = scan-word-end bs p-alias end in
+                          let alias = slice-to-str bs p-alias alias-end in
+                          if not (is-valid-alias-str alias) then
+                            ImpErr p-alias ("invalid syntax alias '" <> alias <> "' (must match [a-z][a-zA-Z0-9_-]*)")
+                          else if not (scan-rest-of-line-empty-or-comment bs alias-end end) then
+                            ImpErr alias-end ("unexpected trailing tokens on 'import syntax' line for alias '" <> alias <> "'")
+                          else
+                            let line-end = skip-line-comment-bytes bs alias-end end in
+                            ImpOkPath indent rel-path alias (clean-line-end bs line-start line-end)
+              else if b0 >= 65 && b0 <= 90 then
+                let mod-end = scan-module-name-end bs (p-arg + 1) end in
+                let mod-name = slice-to-str bs p-arg mod-end in
+                let p-next = skip-horiz-ws-bytes bs mod-end end in
+                if p-next < end && p-next < bytes-len bs && bytes-get bs p-next == 40 then
+                  case parse-import-mod-items bs (p-next + 1) end Nil of
+                    Err (ep, msg) -> ImpErr ep msg
+                    Ok (items, after-rp) ->
+                      if not (scan-rest-of-line-empty-or-comment bs after-rp end) then
+                        ImpErr after-rp "unexpected trailing tokens on 'import syntax' line"
+                      else
+                        let line-end = skip-line-comment-bytes bs after-rp end in
+                        ImpOkModList indent mod-name items (clean-line-end bs line-start line-end)
+                else if p-next > mod-end && starts-ascii-at bs p-next end "as" then
+                  let after-as = p-next + 2 in
+                  if after-as >= end || after-as >= bytes-len bs || not (is-horiz-ws-byte (bytes-get bs after-as)) then
+                    ImpErr after-as "expected whitespace and alias after 'as'"
+                  else
+                    let p-alias = skip-horiz-ws-bytes bs after-as end in
+                    let alias-end = scan-word-end bs p-alias end in
+                    let alias = slice-to-str bs p-alias alias-end in
+                    if not (is-valid-alias-str alias) then
+                      ImpErr p-alias ("invalid syntax alias '" <> alias <> "' (must match [a-z][a-zA-Z0-9_-]*)")
+                    else if not (scan-rest-of-line-empty-or-comment bs alias-end end) then
+                      ImpErr alias-end ("unexpected trailing tokens on 'import syntax' line for alias '" <> alias <> "'")
+                    else
+                      let line-end = skip-line-comment-bytes bs alias-end end in
+                      ImpOkModAs indent mod-name alias (clean-line-end bs line-start line-end)
+                else
+                  ImpErr p-next ("expected 'as <alias>' or '(<name>)' after 'import syntax " <> mod-name <> "'")
+              else
+                ImpErr p-arg "expected module name or quoted .syntax.json path after 'import syntax'"
 
   is-module-ident-char :: Nat -> Bool
   is-module-ident-char b = is-word-byte b || b == 46
@@ -2921,8 +3002,8 @@ module Cinch.SyntaxIsland where
       scan-module-name-end bs (pos + 1) end
     else pos
 
-  try-parse-module-header :: Bytes -> Nat -> Nat -> Option Nat
-  try-parse-module-header bs line-start end =
+  try-parse-module-header-named :: Bytes -> Nat -> Nat -> Option (String, Nat)
+  try-parse-module-header-named bs line-start end =
     let p = skip-horiz-ws-bytes bs line-start end in
     if not (starts-ascii-at bs p end "module") then None
     else
@@ -2936,17 +3017,597 @@ module Cinch.SyntaxIsland where
           if not (b0 >= 65 && b0 <= 90) then None
           else
             let name-end = scan-module-name-end bs (p-name + 1) end in
+            let mod-name = slice-to-str bs p-name name-end in
             if name-end >= end || name-end >= bytes-len bs || not (is-horiz-ws-byte (bytes-get bs name-end)) then None
             else
               let p-where = skip-horiz-ws-bytes bs name-end end in
               if not (starts-ascii-at bs p-where end "where") then None
               else
                 let after-where = p-where + 5 in
-                if after-where >= end || after-where >= bytes-len bs then Some after-where
+                if after-where >= end || after-where >= bytes-len bs then Some (mod-name, after-where)
                 else
                   let bw = bytes-get bs after-where in
-                  if bw == 32 || bw == 9 || bw == 10 || bw == 13 || bw == 45 then Some after-where
+                  if bw == 32 || bw == 9 || bw == 10 || bw == 13 || bw == 45 then Some (mod-name, after-where)
                   else None
+
+  try-parse-module-header :: Bytes -> Nat -> Nat -> Option Nat
+  try-parse-module-header bs line-start end =
+    case try-parse-module-header-named bs line-start end of
+      Some (_, after) -> Some after
+      None -> None
+
+  -- Detect `syntax <name> where` block at `line-start` (first non-ws at `q`).
+  -- Returns Some (syn-name, body-start, block-end).
+  scan-syntax-decl-block :: Bytes -> Nat -> Nat -> Nat -> Option (String, Nat, Nat)
+  scan-syntax-decl-block bs line-start q end =
+    if not (starts-ascii-at bs q end "syntax") then None
+    else
+      let after-kw = q + 6 in
+      if after-kw >= end || after-kw >= bytes-len bs || not (is-horiz-ws-byte (bytes-get bs after-kw)) then None
+      else
+        let r = skip-horiz-ws-bytes bs after-kw end in
+        let name-end = scan-word-end bs r end in
+        let syn-name = slice-to-str bs r name-end in
+        if not (is-valid-alias-str syn-name) then None
+        else if name-end >= end || name-end >= bytes-len bs || not (is-horiz-ws-byte (bytes-get bs name-end)) then None
+        else
+          let s = skip-horiz-ws-bytes bs name-end end in
+          if not (starts-ascii-at bs s end "where") then None
+          else
+            let after-where = s + 5 in
+            let boundary-ok =
+                  if after-where >= end || after-where >= bytes-len bs then True
+                  else not (is-ident-cont-byte (bytes-get bs after-where)) in
+            if not boundary-ok then None
+            else if not (scan-rest-of-line-empty-or-comment bs after-where end) then None
+            else
+              let header-indent = saturating-sub q line-start in
+              let hdr-line-end = skip-line-comment-bytes bs after-where end in
+              let body-start =
+                    if hdr-line-end < end && hdr-line-end < bytes-len bs && bytes-get bs hdr-line-end == 10 then
+                      hdr-line-end + 1
+                    else hdr-line-end in
+              let block-end = scan-syntax-decl-body-end bs body-start end header-indent (clean-line-end bs line-start hdr-line-end) in
+              Some (syn-name, body-start, block-end)
+
+  scan-syntax-decl-body-end :: Bytes -> Nat -> Nat -> Nat -> Nat -> Nat
+  scan-syntax-decl-body-end bs pos end header-indent last-end =
+    if pos >= end || pos >= bytes-len bs then last-end
+    else
+      let cur-q = skip-horiz-ws-bytes bs pos end in
+      let line-end = skip-line-comment-bytes bs cur-q end in
+      let next-pos =
+            if line-end < end && line-end < bytes-len bs && bytes-get bs line-end == 10 then
+              line-end + 1
+            else line-end in
+      let clean-end = clean-line-end bs pos line-end in
+      let is-blank-or-comment = cur-q >= clean-end || starts-ascii-at bs cur-q clean-end "--" in
+      if is-blank-or-comment then
+        scan-syntax-decl-body-end bs next-pos end header-indent last-end
+      else
+        let cur-indent = saturating-sub cur-q pos in
+        if cur-indent <= header-indent then last-end
+        else scan-syntax-decl-body-end bs next-pos end header-indent clean-end
+
+  -- Tokenizer and parser for Cinch-authored `syntax <name> where` bodies -> Data.Json.Json.
+  data SynTok where
+    STIdent :: String -> SynTok
+    STStr :: String -> SynTok
+    STRegex :: String -> SynTok
+    STInt :: Int -> SynTok
+    STPipe :: SynTok
+    STLParen :: SynTok
+    STRParen :: SynTok
+    STColon :: SynTok
+    STFatArrow :: SynTok
+
+  strip-syn-line-comment :: Bytes -> Nat -> Nat -> Bool -> Bool -> Nat
+  strip-syn-line-comment bs pos end in-str in-re =
+    if pos >= end || pos >= bytes-len bs then end
+    else
+      let b = bytes-get bs pos in
+      if in-str then
+        if b == 92 then strip-syn-line-comment bs (pos + 2) end True False
+        else if b == 34 then strip-syn-line-comment bs (pos + 1) end False False
+        else strip-syn-line-comment bs (pos + 1) end True False
+      else if in-re then
+        if b == 92 then strip-syn-line-comment bs (pos + 2) end False True
+        else if b == 47 then strip-syn-line-comment bs (pos + 1) end False False
+        else strip-syn-line-comment bs (pos + 1) end False True
+      else if b == 34 then strip-syn-line-comment bs (pos + 1) end True False
+      else if b == 47 then strip-syn-line-comment bs (pos + 1) end False True
+      else if starts-ascii-at bs pos end "--" then pos
+      else strip-syn-line-comment bs (pos + 1) end False False
+
+  trim-end-horiz :: Bytes -> Nat -> Nat -> Nat
+  trim-end-horiz bs start end =
+    if end <= start then start
+    else
+      let prev = saturating-sub end 1 in
+      if prev < bytes-len bs && (is-horiz-ws-byte (bytes-get bs prev) || bytes-get bs prev == 13) then
+        trim-end-horiz bs start prev
+      else end
+
+  split-syn-lines :: Bytes -> Nat -> Nat -> List (Nat, String) -> List (Nat, String)
+  split-syn-lines bs pos end acc =
+    if pos >= end || pos >= bytes-len bs then reverse acc
+    else
+      let q = skip-horiz-ws-bytes bs pos end in
+      let raw-end = skip-line-comment-bytes bs q end in
+      let next-pos =
+            if raw-end < end && raw-end < bytes-len bs && bytes-get bs raw-end == 10 then
+              raw-end + 1
+            else raw-end in
+      let no-cr = clean-line-end bs pos raw-end in
+      let no-cmt = strip-syn-line-comment bs q no-cr False False in
+      let clean-end = trim-end-horiz bs q no-cmt in
+      if clean-end <= q then
+        split-syn-lines bs next-pos end acc
+      else
+        let indent = saturating-sub q pos in
+        let txt = slice-to-str bs q clean-end in
+        split-syn-lines bs next-pos end (Cons (indent, txt) acc)
+
+  find-eq-byte :: Bytes -> Nat -> Nat -> Option Nat
+  find-eq-byte bs pos end =
+    if pos >= end || pos >= bytes-len bs then None
+    else if bytes-get bs pos == 61 then Some pos
+    else find-eq-byte bs (pos + 1) end
+
+  scan-syn-str-tok :: Bytes -> Nat -> Nat -> List String -> Result String (String, Nat)
+  scan-syn-str-tok bs pos end acc =
+    if pos >= end || pos >= bytes-len bs then Err "unterminated string literal in syntax rule"
+    else
+      let b = bytes-get bs pos in
+      if b == 34 then Ok (string-concat-all (reverse acc), pos + 1)
+      else if b == 92 then
+        let p1 = pos + 1 in
+        if p1 >= end || p1 >= bytes-len bs then Err "unterminated string escape in syntax rule"
+        else
+          let esc = bytes-get bs p1 in
+          let rep =
+                if esc == 34 then "\""
+                else if esc == 92 then "\\"
+                else if esc == 110 then "\n"
+                else if esc == 114 then "\r"
+                else if esc == 116 then "\t"
+                else slice-to-str bs pos (pos + 2) in
+          scan-syn-str-tok bs (pos + 2) end (Cons rep acc)
+      else case decode-utf8-at bs pos end of
+        Some (_, next) -> scan-syn-str-tok bs next end (Cons (slice-to-str bs pos next) acc)
+        None -> Err "invalid UTF-8 in syntax rule string"
+
+  scan-syn-regex-tok :: Bytes -> Nat -> Nat -> List String -> Result String (String, Nat)
+  scan-syn-regex-tok bs pos end acc =
+    if pos >= end || pos >= bytes-len bs then Err "unterminated regex literal `/.../` in syntax rule"
+    else
+      let b = bytes-get bs pos in
+      if b == 47 then Ok (string-concat-all (reverse acc), pos + 1)
+      else if b == 92 then
+        let p1 = pos + 1 in
+        if p1 >= end || p1 >= bytes-len bs then Err "unterminated regex escape in syntax rule"
+        else
+          let esc = bytes-get bs p1 in
+          let rep = if esc == 47 then "/" else slice-to-str bs pos (pos + 2) in
+          scan-syn-regex-tok bs (pos + 2) end (Cons rep acc)
+      else case decode-utf8-at bs pos end of
+        Some (_, next) -> scan-syn-regex-tok bs next end (Cons (slice-to-str bs pos next) acc)
+        None -> Err "invalid UTF-8 in syntax rule regex"
+
+  scan-syn-int-tok :: Bytes -> Nat -> Nat -> Int -> (Int, Nat)
+  scan-syn-int-tok bs pos end acc =
+    if pos < end && pos < bytes-len bs then
+      let b = bytes-get bs pos in
+      if b >= 48 && b <= 57 then
+        scan-syn-int-tok bs (pos + 1) end (acc * 10 + nat-to-int (saturating-sub b 48))
+      else (acc, pos)
+    else (acc, pos)
+
+  tokenize-syn-bytes :: Bytes -> Nat -> Nat -> List SynTok -> Result String (List SynTok)
+  tokenize-syn-bytes bs pos end acc =
+    if pos >= end || pos >= bytes-len bs then Ok (reverse acc)
+    else
+      let b = bytes-get bs pos in
+      if is-ascii-ws-byte b then tokenize-syn-bytes bs (pos + 1) end acc
+      else if starts-ascii-at bs pos end "--" then
+        let next = skip-line-comment-bytes bs (pos + 2) end in
+        tokenize-syn-bytes bs next end acc
+      else if b == 124 then tokenize-syn-bytes bs (pos + 1) end (Cons STPipe acc)
+      else if b == 40 then tokenize-syn-bytes bs (pos + 1) end (Cons STLParen acc)
+      else if b == 41 then tokenize-syn-bytes bs (pos + 1) end (Cons STRParen acc)
+      else if b == 58 then tokenize-syn-bytes bs (pos + 1) end (Cons STColon acc)
+      else if starts-ascii-at bs pos end "=>" then tokenize-syn-bytes bs (pos + 2) end (Cons STFatArrow acc)
+      else if b == 34 then
+        case scan-syn-str-tok bs (pos + 1) end Nil of
+          Err m -> Err m
+          Ok (s, next) -> tokenize-syn-bytes bs next end (Cons (STStr s) acc)
+      else if b == 47 then
+        case scan-syn-regex-tok bs (pos + 1) end Nil of
+          Err m -> Err m
+          Ok (pat, next) -> tokenize-syn-bytes bs next end (Cons (STRegex pat) acc)
+      else if b >= 48 && b <= 57 then
+        let (n, next) = scan-syn-int-tok bs pos end 0 in
+        tokenize-syn-bytes bs next end (Cons (STInt n) acc)
+      else if is-ident-start-byte b then
+        let wend = scan-word-end bs (pos + 1) end in
+        tokenize-syn-bytes bs wend end (Cons (STIdent (slice-to-str bs pos wend)) acc)
+      else
+        Err ("unexpected character in syntax rule: '" <> slice-to-str bs pos (pos + 1) <> "'")
+
+  json-arr-of-list :: List Json -> Json
+  json-arr-of-list xs = case xs of
+    Nil -> JArrEnd
+    Cons h t -> JArr h (json-arr-of-list t)
+
+  parse-syn-choice :: List SynTok -> Result String (Json, List SynTok)
+  parse-syn-choice toks =
+    case parse-syn-seq toks Nil of
+      Err m -> Err m
+      Ok (first, rest) -> parse-syn-choice-more rest (Cons first Nil)
+
+  parse-syn-choice-more :: List SynTok -> List Json -> Result String (Json, List SynTok)
+  parse-syn-choice-more toks acc = case toks of
+    Cons STPipe rest ->
+      case parse-syn-seq rest Nil of
+        Err m -> Err m
+        Ok (branch, more) -> parse-syn-choice-more more (Cons branch acc)
+    other ->
+      case reverse acc of
+        Cons single Nil -> Ok (single, other)
+        branches -> Ok (JObj "choice" (json-arr-of-list branches) JObjEnd, other)
+
+  parse-syn-seq :: List SynTok -> List Json -> Result String (Json, List SynTok)
+  parse-syn-seq toks acc = case toks of
+    Nil -> finish-syn-seq acc Nil
+    Cons STPipe _ -> finish-syn-seq acc toks
+    Cons STRParen _ -> finish-syn-seq acc toks
+    Cons STFatArrow _ -> finish-syn-seq acc toks
+    Cons (STIdent w) _ | str-eq w "where" -> finish-syn-seq acc toks
+    _ ->
+      case parse-syn-item toks of
+        Err m -> Err m
+        Ok (item, rest) -> parse-syn-seq rest (Cons item acc)
+
+  finish-syn-seq :: List Json -> List SynTok -> Result String (Json, List SynTok)
+  finish-syn-seq acc rest = case reverse acc of
+    Nil -> Err "expected pattern item in syntax rule"
+    Cons single Nil -> Ok (single, rest)
+    items -> Ok (json-arr-of-list items, rest)
+
+  parse-syn-item :: List SynTok -> Result String (Json, List SynTok)
+  parse-syn-item toks = case toks of
+    Cons (STIdent cap) (Cons STColon rest) ->
+      case parse-syn-atom rest of
+        Err m -> Err m
+        Ok (inner, more) -> Ok (JObj "capture" (JStr cap) (JObj "of" inner JObjEnd), more)
+    _ -> parse-syn-atom toks
+
+  parse-syn-regex-mods :: List SynTok -> Json -> Result String (Json, List SynTok)
+  parse-syn-regex-mods toks obj = case toks of
+    Cons (STIdent w) rest | str-eq w "raw" ->
+      parse-syn-regex-mods rest (JObj "skip" (JBool False) obj)
+    Cons (STIdent w) (Cons (STStr lbl) rest) | str-eq w "label" ->
+      parse-syn-regex-mods rest (JObj "label" (JStr lbl) obj)
+    Cons (STIdent w) _ | str-eq w "label" ->
+      Err "expected string after 'label' in syntax rule"
+    _ -> Ok (obj, toks)
+
+  parse-syn-many-mods :: List SynTok -> Json -> Result String (Json, List SynTok)
+  parse-syn-many-mods toks obj = case toks of
+    Cons STRParen rest -> Ok (obj, rest)
+    Cons (STIdent k) (Cons (STInt n) rest) | str-eq k "min" ->
+      parse-syn-many-mods rest (JObj "min" (JNum n) obj)
+    Cons (STIdent k) (Cons (STStr s) rest) | str-eq k "join" ->
+      parse-syn-many-mods rest (JObj "join" (JStr s) obj)
+    Cons (STIdent k) (Cons (STStr s) rest) | str-eq k "sep" ->
+      parse-syn-many-mods rest (JObj "sep" (JStr s) obj)
+    Cons (STIdent k) (Cons (STIdent mode) rest) | str-eq k "as" ->
+      parse-syn-many-mods rest (JObj "as" (JStr mode) obj)
+    _ -> Err "unexpected token inside '(many ...)' in syntax rule"
+
+  parse-syn-quote-mods :: List SynTok -> Json -> Result String (Json, List SynTok)
+  parse-syn-quote-mods toks obj = case toks of
+    Cons STRParen rest -> Ok (obj, rest)
+    Cons (STIdent k) rest | str-eq k "strip" ->
+      parse-syn-quote-mods rest (JObj "strip" (JBool True) obj)
+    Cons (STIdent k) (Cons (STIdent mode) rest) | str-eq k "decode" ->
+      parse-syn-quote-mods rest (JObj "decode" (JStr mode) obj)
+    Cons (STIdent k) (Cons (STStr mode) rest) | str-eq k "decode" ->
+      parse-syn-quote-mods rest (JObj "decode" (JStr mode) obj)
+    _ -> Err "unexpected token inside '(quote ...)' in syntax rule"
+
+  parse-syn-atom :: List SynTok -> Result String (Json, List SynTok)
+  parse-syn-atom toks = case toks of
+    Nil -> Err "unexpected end of syntax rule pattern"
+    Cons (STStr s) rest -> Ok (JStr s, rest)
+    Cons (STRegex pat) rest -> parse-syn-regex-mods rest (JObj "regex" (JStr pat) JObjEnd)
+    Cons (STIdent w) rest | str-eq w "host" -> Ok (JObj "host" (JBool True) JObjEnd, rest)
+    Cons STLParen rest ->
+      case rest of
+        Cons (STIdent kw) more | str-eq kw "many" ->
+          case parse-syn-atom more of
+            Err m -> Err m
+            Ok (inner, after-in) -> parse-syn-many-mods after-in (JObj "many" inner JObjEnd)
+        Cons (STIdent kw) more | str-eq kw "quote" ->
+          case parse-syn-atom more of
+            Err m -> Err m
+            Ok (inner, after-in) -> parse-syn-quote-mods after-in (JObj "quote" inner JObjEnd)
+        Cons (STIdent kw) (Cons STRParen more) | str-eq kw "host" ->
+          Ok (JObj "host" (JBool True) JObjEnd, more)
+        _ ->
+          case parse-syn-choice rest of
+            Err m -> Err m
+            Ok (inner, Cons STRParen more) -> Ok (inner, more)
+            Ok (_, _) -> Err "expected ')' in syntax rule pattern"
+    Cons (STIdent r) rest -> Ok (JObj "ref" (JStr r) JObjEnd, rest)
+    _ -> Err "unexpected token in syntax rule pattern"
+
+  parse-syn-where-clause :: String -> String -> (List Json, List Json, List Json) -> Result String (List Json, List Json, List Json)
+  parse-syn-where-clause rname rest (eqs, dists, mems) =
+    let bs = string-to-bytes rest in
+    case tokenize-syn-bytes bs 0 (bytes-len bs) Nil of
+      Err m -> Err m
+      Ok toks -> case toks of
+        Cons (STIdent k) (Cons (STIdent a) (Cons (STIdent b) Nil)) | str-eq k "equal" ->
+          Ok (Cons (JArr (JStr a) (JArr (JStr b) JArrEnd)) eqs, dists, mems)
+        Cons (STIdent k) (Cons (STIdent a) (Cons (STIdent b) (Cons (STStr _) Nil))) | str-eq k "equal" ->
+          Ok (Cons (JArr (JStr a) (JArr (JStr b) JArrEnd)) eqs, dists, mems)
+        Cons (STIdent k) (Cons (STIdent cap) Nil) | str-eq k "distinct" ->
+          Ok (eqs, Cons (JStr cap) dists, mems)
+        Cons (STIdent k) (Cons (STIdent cap) (Cons (STStr _) Nil)) | str-eq k "distinct" ->
+          Ok (eqs, Cons (JStr cap) dists, mems)
+        Cons (STIdent k) (Cons (STIdent cap) (Cons (STIdent set) Nil)) | str-eq k "members" ->
+          Ok (eqs, dists, Cons (JArr (JStr cap) (JArr (JStr set) JArrEnd)) mems)
+        Cons (STIdent k) (Cons (STIdent cap) (Cons (STIdent set) (Cons (STStr _) Nil))) | str-eq k "members" ->
+          Ok (eqs, dists, Cons (JArr (JStr cap) (JArr (JStr set) JArrEnd)) mems)
+        _ -> Err ("invalid 'where' constraint in rule '" <> rname <> "'")
+
+  collect-syn-rule-cont :: String -> Nat -> List (Nat, String) -> List String -> (List Json, List Json, List Json) -> Option String -> Result String (String, (List Json, List Json, List Json), Option String, List (Nat, String))
+  collect-syn-rule-cont rname rule-indent rest expr-parts checks emit-opt = case rest of
+    Nil -> Ok (string-concat-all (reverse expr-parts), checks, emit-opt, Nil)
+    Cons (ind, line) more ->
+      if ind <= rule-indent then
+        Ok (string-concat-all (reverse expr-parts), checks, emit-opt, rest)
+      else
+        let lbs = string-to-bytes line in
+        let llen = bytes-len lbs in
+        if starts-ascii-at lbs 0 llen "where " then
+          case parse-syn-where-clause rname (slice-to-str lbs 6 llen) checks of
+            Err m -> Err m
+            Ok next-checks -> collect-syn-rule-cont rname rule-indent more expr-parts next-checks emit-opt
+        else if starts-ascii-at lbs 0 llen "=>" then
+          let ebs = string-to-bytes (slice-to-str lbs 2 llen) in
+          case tokenize-syn-bytes ebs 0 (bytes-len ebs) Nil of
+            Ok (Cons (STStr s) Nil) -> collect-syn-rule-cont rname rule-indent more expr-parts checks (Some s)
+            _ -> Err ("expected string template after '=>' in rule '" <> rname <> "'")
+        else
+          collect-syn-rule-cont rname rule-indent more (Cons line (Cons " " expr-parts)) checks emit-opt
+
+  collect-syn-helpers :: Nat -> List (Nat, String) -> Json -> Result String (Json, List (Nat, String))
+  collect-syn-helpers h-indent rest acc = case rest of
+    Nil -> Ok (acc, Nil)
+    Cons (ind, line) more ->
+      if ind <= h-indent then Ok (acc, rest)
+      else
+        let lbs = string-to-bytes line in
+        let llen = bytes-len lbs in
+        case find-eq-byte lbs 0 llen of
+          None -> Err ("expected '<alias> = <Module.fn>' in helpers, got: " <> line)
+          Some eq-pos ->
+            let k = strip-ascii (slice-to-str lbs 0 eq-pos) in
+            let v = strip-ascii (slice-to-str lbs (eq-pos + 1) llen) in
+            if string-byte-length k == 0 || string-byte-length v == 0 then
+              Err ("invalid helper binding: " <> line)
+            else
+              collect-syn-helpers h-indent more (JObj k (JStr v) acc)
+
+  parse-syn-directives :: String -> List (Nat, String) -> Option String -> Json -> Json -> Result String Json
+  parse-syn-directives syn-name lines entry-opt helpers rules = case lines of
+    Nil ->
+      case entry-opt of
+        None -> Err ("syntax '" <> syn-name <> "' missing 'entry <rule>'")
+        Some ent ->
+          Ok (JObj "version" (JNum 1)
+                (JObj "name" (JStr syn-name)
+                  (JObj "entry" (JStr ent)
+                    (JObj "helpers" helpers
+                      (JObj "rules" rules JObjEnd)))))
+    Cons (ind, line) rest ->
+      let lbs = string-to-bytes line in
+      let llen = bytes-len lbs in
+      if starts-ascii-at lbs 0 llen "entry " then
+        let ent = strip-ascii (slice-to-str lbs 6 llen) in
+        if string-byte-length ent == 0 then Err "'entry' requires a rule name"
+        else parse-syn-directives syn-name rest (Some ent) helpers rules
+      else if str-eq line "helpers" then
+        case collect-syn-helpers ind rest helpers of
+          Err m -> Err m
+          Ok (next-h, after-h) -> parse-syn-directives syn-name after-h entry-opt next-h rules
+      else if starts-ascii-at lbs 0 llen "rule " then
+        let after-rule = slice-to-str lbs 5 llen in
+        let rbs = string-to-bytes after-rule in
+        let rlen = bytes-len rbs in
+        case find-eq-byte rbs 0 rlen of
+          None -> Err ("expected 'rule <name> = <pattern>', got: " <> line)
+          Some eq-pos ->
+            let rname = strip-ascii (slice-to-str rbs 0 eq-pos) in
+            let rhs0 = strip-ascii (slice-to-str rbs (eq-pos + 1) rlen) in
+            case collect-syn-rule-cont rname ind rest (Cons rhs0 Nil) (Nil, Nil, Nil) None of
+              Err m -> Err m
+              Ok (expr-str, (eqs, dists, mems), emit-opt, after-rule-lines) ->
+                let ebs = string-to-bytes expr-str in
+                case tokenize-syn-bytes ebs 0 (bytes-len ebs) Nil of
+                  Err m -> Err m
+                  Ok toks ->
+                    case parse-syn-choice toks of
+                      Err m -> Err m
+                      Ok (pat-json, trail) ->
+                        let emit-res = case trail of
+                              Nil -> Ok emit-opt
+                              Cons STFatArrow (Cons (STStr s) Nil) -> Ok (Some s)
+                              _ -> Err ("unexpected trailing tokens in rule '" <> rname <> "'") in
+                        case emit-res of
+                          Err m -> Err m
+                          Ok final-emit ->
+                            let obj0 = JObj "pattern" pat-json JObjEnd in
+                            let obj1 = case final-emit of Some s -> JObj "emit" (JStr s) obj0; None -> obj0 in
+                            let obj2 = case reverse eqs of Nil -> obj1; xs -> JObj "equal" (json-arr-of-list xs) obj1 in
+                            let obj3 = case reverse dists of Nil -> obj2; xs -> JObj "distinct" (json-arr-of-list xs) obj2 in
+                            let obj4 = case reverse mems of Nil -> obj3; xs -> JObj "members" (json-arr-of-list xs) obj3 in
+                            parse-syn-directives syn-name after-rule-lines entry-opt helpers (JObj rname obj4 rules)
+      else
+        Err ("unexpected directive in syntax '" <> syn-name <> "': " <> line)
+
+  parse-cinch-syntax-block :: String -> String -> Bytes -> Nat -> Nat -> Result String SyntaxGrammar
+  parse-cinch-syntax-block label syn-name bs body-start block-end =
+    let lines = split-syn-lines bs body-start block-end Nil in
+    case parse-syn-directives syn-name lines None JObjEnd JObjEnd of
+      Err m -> Err ("syntax '" <> syn-name <> "': " <> m)
+      Ok doc -> parse-syntax-grammar-value (label <> "::syntax:" <> syn-name) doc
+
+  -- Registry mapping (module-name, syntax-name) -> SyntaxGrammar.
+  data ModSyntaxTable where
+    MSEmpty :: ModSyntaxTable
+    MSCons :: String -> String -> SyntaxGrammar -> ModSyntaxTable -> ModSyntaxTable
+
+  mod-syntax-lookup-exact :: String -> String -> ModSyntaxTable -> Option SyntaxGrammar
+  mod-syntax-lookup-exact mod-name syn-name tbl = case tbl of
+    MSEmpty -> None
+    MSCons m s g rest ->
+      if str-eq m mod-name && str-eq s syn-name then Some g
+      else mod-syntax-lookup-exact mod-name syn-name rest
+
+  mod-syntax-entries :: String -> ModSyntaxTable -> List (String, SyntaxGrammar) -> List (String, SyntaxGrammar)
+  mod-syntax-entries mod-name tbl acc = case tbl of
+    MSEmpty -> reverse acc
+    MSCons m s g rest ->
+      if str-eq m mod-name then mod-syntax-entries mod-name rest (Cons (s, g) acc)
+      else mod-syntax-entries mod-name rest acc
+
+  prescan-module-syntaxes :: String -> Bytes -> Nat -> Nat -> Option String -> Bool -> ModSyntaxTable -> Result String ModSyntaxTable
+  prescan-module-syntaxes label bs len pos cur-mod at-head tbl =
+    if pos >= len || pos >= bytes-len bs then Ok tbl
+    else if starts-ascii-at bs pos len "--" then
+      let next = skip-line-comment-bytes bs (pos + 2) len in
+      prescan-module-syntaxes label bs len next cur-mod False tbl
+    else case skip-host-token-bytes bs pos len of
+      Err _ -> Ok tbl
+      Ok (Some next) -> prescan-module-syntaxes label bs len next cur-mod False tbl
+      Ok None ->
+        if at-head && is-horiz-ws-byte (bytes-get bs pos) then
+          let q = skip-horiz-ws-bytes bs pos len in
+          prescan-module-syntaxes label bs len q cur-mod True tbl
+        else if at-head then
+          case try-parse-module-header-named bs pos len of
+            Some (mname, after-mod) ->
+              prescan-module-syntaxes label bs len after-mod (Some mname) False tbl
+            None ->
+              let line-start = find-line-start-back bs pos in
+              case scan-syntax-decl-block bs line-start pos len of
+                Some (syn-name, body-start, block-end) ->
+                  case parse-cinch-syntax-block label syn-name bs body-start block-end of
+                    Err m -> Err m
+                    Ok grammar ->
+                      let next-tbl = case cur-mod of
+                            Some mname -> MSCons mname syn-name grammar tbl
+                            None -> tbl in
+                      prescan-module-syntaxes label bs len block-end cur-mod False next-tbl
+                None ->
+                  let b = bytes-get bs pos in
+                  if b == 10 then prescan-module-syntaxes label bs len (pos + 1) cur-mod True tbl
+                  else
+                    let (next, _, _) = advance-one-scalar bs pos len 1 1 in
+                    prescan-module-syntaxes label bs len next cur-mod False tbl
+        else
+          let b = bytes-get bs pos in
+          if b == 10 then prescan-module-syntaxes label bs len (pos + 1) cur-mod True tbl
+          else
+            let (next, _, _) = advance-one-scalar bs pos len 1 1 in
+            prescan-module-syntaxes label bs len next cur-mod False tbl
+
+  find-line-start-back :: Bytes -> Nat -> Nat
+  find-line-start-back bs pos =
+    if pos == 0 then 0
+    else
+      let prev = saturating-sub pos 1 in
+      if prev < bytes-len bs && bytes-get bs prev == 10 then pos
+      else find-line-start-back bs prev
+
+  replace-dots-with-slashes :: Bytes -> Nat -> Nat -> List String -> String
+  replace-dots-with-slashes bs pos len acc =
+    if pos >= len || pos >= bytes-len bs then string-concat-all (reverse acc)
+    else
+      let b = bytes-get bs pos in
+      if b == 46 then replace-dots-with-slashes bs (pos + 1) len (Cons "/" acc)
+      else replace-dots-with-slashes bs (pos + 1) len (Cons (slice-to-str bs pos (pos + 1)) acc)
+
+  module-to-rel-paths :: String -> List String
+  module-to-rel-paths mod-name =
+    let bs = string-to-bytes mod-name in
+    let slashed = replace-dots-with-slashes bs 0 (bytes-len bs) Nil <> ".cinch" in
+    let dotted = mod-name <> ".cinch" in
+    Cons dotted (Cons slashed (Cons ("src/" <> slashed) (Cons ("packages/web/src/" <> slashed) Nil)))
+
+  build-module-candidates :: String -> Option String -> List String -> List String -> List String
+  build-module-candidates source-file label-opt rels acc = case rels of
+    Nil -> acc
+    Cons r rest ->
+      let cands = build-syntax-candidates source-file label-opt r in
+      build-module-candidates source-file label-opt rest (acc <> cands)
+
+  load-module-from-candidates :: forall r. using (io :: Io r) => List String -> ModSyntaxTable ->{IO r} Result String (Bool, ModSyntaxTable)
+  load-module-from-candidates candidates tbl = case candidates of
+    Nil -> Ok (False, tbl)
+    Cons cand rest -> case fs-read (path-from-string cand) of
+      Err _ -> load-module-from-candidates rest tbl
+      Ok raw ->
+        case prescan-module-syntaxes cand raw (bytes-len raw) 0 None True tbl of
+          Err m -> Err m
+          Ok next-tbl -> Ok (True, next-tbl)
+
+  resolve-module-grammar :: forall r. using (io :: Io r) => String -> Option String -> String -> Option String -> String -> ModSyntaxTable ->{IO r} Result String (SyntaxGrammar, ModSyntaxTable)
+  resolve-module-grammar source-file label-opt mod-name wanted-opt alias tbl =
+    let existing = mod-syntax-entries mod-name tbl Nil in
+    case existing of
+      Nil ->
+        let cands = build-module-candidates source-file label-opt (module-to-rel-paths mod-name) Nil in
+        case load-module-from-candidates cands tbl of
+          Err m -> Err m
+          Ok (_, tbl2) ->
+            select-module-grammar mod-name wanted-opt alias (mod-syntax-entries mod-name tbl2 Nil) tbl2
+      _ -> select-module-grammar mod-name wanted-opt alias existing tbl
+
+  select-module-grammar :: String -> Option String -> String -> List (String, SyntaxGrammar) -> ModSyntaxTable -> Result String (SyntaxGrammar, ModSyntaxTable)
+  select-module-grammar mod-name wanted-opt alias entries tbl = case entries of
+    Nil -> Err ("module '" <> mod-name <> "' does not define any syntax islands (or module file not found)")
+    _ -> case wanted-opt of
+      Some wanted ->
+        case lookup-pair-str wanted entries of
+          Some g -> Ok (g, tbl)
+          None -> Err ("module '" <> mod-name <> "' does not export syntax '" <> wanted <> "'")
+      None ->
+        case lookup-pair-str alias entries of
+          Some g -> Ok (g, tbl)
+          None -> case entries of
+            Cons (_, single) Nil -> Ok (single, tbl)
+            _ -> Err ("module '" <> mod-name <> "' defines multiple syntax islands; select one with 'import syntax " <> mod-name <> " (<name>)'")
+
+  lookup-pair-str :: String -> List (String, SyntaxGrammar) -> Option SyntaxGrammar
+  lookup-pair-str k xs = case xs of
+    Nil -> None
+    Cons (n, g) rest -> if str-eq k n then Some g else lookup-pair-str k rest
+
+  bind-module-import-list :: forall r. using (io :: Io r) => String -> Option String -> String -> List (String, String) -> SyntaxAliases -> ModSyntaxTable -> List String ->{IO r} Result String (SyntaxAliases, ModSyntaxTable, List String)
+  bind-module-import-list source-file label-opt mod-name items aliases tbl names-acc = case items of
+    Nil -> Ok (aliases, tbl, reverse names-acc)
+    Cons (name, alias) rest ->
+      case resolve-module-grammar source-file label-opt mod-name (Some name) alias tbl of
+        Err m -> Err m
+        Ok (grammar, tbl2) ->
+          case bind-syntax-alias alias grammar aliases of
+            Err m -> Err m
+            Ok next-aliases ->
+              bind-module-import-list source-file label-opt mod-name rest next-aliases tbl2 (Cons alias names-acc)
 
   attr-has-no-macros :: String -> Bool
   attr-has-no-macros body =
@@ -3092,17 +3753,25 @@ module Cinch.SyntaxIsland where
       else advance-line-col bs (pos + 1) target-off ln cl
 
   -- Top-level module-aware scanner tracking `-- source:` labels, `module ... where`,
-  -- `#[no-macros]`, `import syntax`, and `<alias>!{...}` invocations.
+  -- `#[no-macros]`, `syntax <name> where`, `import syntax`, and `<alias>!{...}` invocations.
   record ScanState where
     ss-source-file :: String
     ss-label-opt :: Option String
+    ss-cur-module :: Option String
     ss-aliases :: SyntaxAliases
+    ss-mod-syntaxes :: ModSyntaxTable
     ss-no-macros :: Bool
     ss-pending-no-macros :: Bool
     ss-used-idents :: HashMap String Unit
     ss-cache :: SyntaxCache
     ss-fresh-next :: Nat
     ss-expansions :: Nat
+
+  join-comma-names :: List String -> String
+  join-comma-names xs = case xs of
+    Nil -> ""
+    Cons a Nil -> a
+    Cons a rest -> a <> ", " <> join-comma-names rest
 
   scan-file-bytes :: forall r. using (io :: Io r) => ScanState -> Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Bool -> List String ->{IO r, Diverge} Result SyntaxExpandError (Bytes, SyntaxCache)
   scan-file-bytes ss bs len pos copied ln cl at-line-head acc =
@@ -3123,7 +3792,7 @@ module Cinch.SyntaxIsland where
               else line-end in
         let raw-lbl = slice-to-str bs (pos + 11) clean-end in
         let lbl = unescape-source-label raw-lbl in
-        let next-ss = ScanState (ss.ss-source-file) (Some lbl) SAEmpty False False (ss.ss-used-idents) (ss.ss-cache) (ss.ss-fresh-next) (ss.ss-expansions) in
+        let next-ss = ScanState (ss.ss-source-file) (Some lbl) None SAEmpty (ss.ss-mod-syntaxes) False False (ss.ss-used-idents) (ss.ss-cache) (ss.ss-fresh-next) (ss.ss-expansions) in
         let (_, ln2, cl2) = advance-line-col bs pos line-end ln cl in
         scan-file-bytes next-ss bs len line-end copied ln2 cl2 False acc
       else case skip-host-token-bytes bs pos len of
@@ -3142,94 +3811,145 @@ module Cinch.SyntaxIsland where
               let is-mod-next = if has-nm then followed-by-module-header bs after-attr len else False in
               let next-ss =
                     if has-nm then
-                      ScanState (ss.ss-source-file) (ss.ss-label-opt) (ss.ss-aliases) True (ss.ss-pending-no-macros || is-mod-next) (ss.ss-used-idents) (ss.ss-cache) (ss.ss-fresh-next) (ss.ss-expansions)
+                      ScanState (ss.ss-source-file) (ss.ss-label-opt) (ss.ss-cur-module) (ss.ss-aliases) (ss.ss-mod-syntaxes) True (ss.ss-pending-no-macros || is-mod-next) (ss.ss-used-idents) (ss.ss-cache) (ss.ss-fresh-next) (ss.ss-expansions)
                     else ss in
               let (_, ln2, cl2) = advance-line-col bs pos after-attr ln cl in
               scan-file-bytes next-ss bs len after-attr copied ln2 cl2 False acc
             None ->
-              let handled-mod = if at-line-head then try-parse-module-header bs pos len else None in
+              let handled-mod = if at-line-head then try-parse-module-header-named bs pos len else None in
               case handled-mod of
-                Some after-mod ->
-                  let next-ss = ScanState (ss.ss-source-file) (ss.ss-label-opt) SAEmpty (ss.ss-pending-no-macros) False (ss.ss-used-idents) (ss.ss-cache) (ss.ss-fresh-next) (ss.ss-expansions) in
+                Some (mod-name, after-mod) ->
+                  let next-ss = ScanState (ss.ss-source-file) (ss.ss-label-opt) (Some mod-name) SAEmpty (ss.ss-mod-syntaxes) (ss.ss-pending-no-macros) False (ss.ss-used-idents) (ss.ss-cache) (ss.ss-fresh-next) (ss.ss-expansions) in
                   let (_, ln2, cl2) = advance-line-col bs pos after-mod ln cl in
                   scan-file-bytes next-ss bs len after-mod copied ln2 cl2 False acc
                 None ->
-                  let imp-res = if at-line-head then try-parse-import-syntax bs pos len else ImpNone in
-                  case imp-res of
-                    ImpErr err-pos msg ->
-                      let (_, err-ln, err-cl) = advance-line-col bs pos err-pos ln cl in
-                      Err (MkSyntaxExpandError disp err-ln err-cl msg)
-                    ImpOk indent rel-path alias line-end ->
-                      if ss.ss-no-macros then
-                        Err (MkSyntaxExpandError disp ln cl ("syntax import '" <> alias <> "' rejected under #[no-macros] policy"))
-                      else case load-syntax-grammar (ss.ss-cache) (ss.ss-source-file) (ss.ss-label-opt) rel-path of
-                        Err msg -> Err (MkSyntaxExpandError disp ln cl msg)
-                        Ok (grammar, next-cache) ->
-                          case bind-syntax-alias alias grammar (ss.ss-aliases) of
+                  let syn-decl-opt =
+                        if at-line-head then
+                          let ls = find-line-start-back bs pos in
+                          scan-syntax-decl-block bs ls pos len
+                        else None in
+                  case syn-decl-opt of
+                    Some (syn-name, _, block-end) ->
+                      let next-aliases = case ss.ss-cur-module of
+                            Some mname -> case mod-syntax-lookup-exact mname syn-name (ss.ss-mod-syntaxes) of
+                              Some g -> case bind-syntax-alias syn-name g (ss.ss-aliases) of
+                                Ok a2 -> a2
+                                Err _ -> ss.ss-aliases
+                              None -> ss.ss-aliases
+                            None -> ss.ss-aliases in
+                      let span-nl = count-nl-range bs pos block-end 0 in
+                      let nl-pad = repeat-newlines span-nl Nil in
+                      let prefix = slice-to-str bs copied pos in
+                      let replacement = string-concat-all ["-- syntax decl ", syn-name, nl-pad] in
+                      let next-ss = ScanState (ss.ss-source-file) (ss.ss-label-opt) (ss.ss-cur-module) next-aliases (ss.ss-mod-syntaxes) (ss.ss-no-macros) False (ss.ss-used-idents) (ss.ss-cache) (ss.ss-fresh-next) (ss.ss-expansions) in
+                      let (_, ln2, cl2) = advance-line-col bs pos block-end ln cl in
+                      scan-file-bytes next-ss bs len block-end block-end ln2 cl2 False (Cons replacement (Cons prefix acc))
+                    None ->
+                      let imp-res = if at-line-head then try-parse-import-syntax bs pos len else ImpNone in
+                      case imp-res of
+                        ImpErr err-pos msg ->
+                          let (_, err-ln, err-cl) = advance-line-col bs pos err-pos ln cl in
+                          Err (MkSyntaxExpandError disp err-ln err-cl msg)
+                        ImpOkPath indent rel-path alias line-end ->
+                          if ss.ss-no-macros then
+                            Err (MkSyntaxExpandError disp ln cl ("syntax import '" <> alias <> "' rejected under #[no-macros] policy"))
+                          else case load-syntax-grammar (ss.ss-cache) (ss.ss-source-file) (ss.ss-label-opt) rel-path of
                             Err msg -> Err (MkSyntaxExpandError disp ln cl msg)
-                            Ok next-aliases ->
+                            Ok (grammar, next-cache) ->
+                              case bind-syntax-alias alias grammar (ss.ss-aliases) of
+                                Err msg -> Err (MkSyntaxExpandError disp ln cl msg)
+                                Ok next-aliases ->
+                                  let prefix = slice-to-str bs copied (saturating-sub pos (string-byte-length indent)) in
+                                  let replacement = string-concat-all [indent, "-- syntax import ", alias] in
+                                  let next-ss = ScanState (ss.ss-source-file) (ss.ss-label-opt) (ss.ss-cur-module) next-aliases (ss.ss-mod-syntaxes) (ss.ss-no-macros) False (ss.ss-used-idents) next-cache (ss.ss-fresh-next) (ss.ss-expansions) in
+                                  let (_, ln2, cl2) = advance-line-col bs pos line-end ln cl in
+                                  scan-file-bytes next-ss bs len line-end line-end ln2 cl2 False (Cons replacement (Cons prefix acc))
+                        ImpOkModAs indent mod-name alias line-end ->
+                          if ss.ss-no-macros then
+                            Err (MkSyntaxExpandError disp ln cl ("syntax import '" <> alias <> "' rejected under #[no-macros] policy"))
+                          else case resolve-module-grammar (ss.ss-source-file) (ss.ss-label-opt) mod-name None alias (ss.ss-mod-syntaxes) of
+                            Err msg -> Err (MkSyntaxExpandError disp ln cl msg)
+                            Ok (grammar, next-ms) ->
+                              case bind-syntax-alias alias grammar (ss.ss-aliases) of
+                                Err msg -> Err (MkSyntaxExpandError disp ln cl msg)
+                                Ok next-aliases ->
+                                  let prefix = slice-to-str bs copied (saturating-sub pos (string-byte-length indent)) in
+                                  let replacement = string-concat-all [indent, "-- syntax import ", alias] in
+                                  let next-ss = ScanState (ss.ss-source-file) (ss.ss-label-opt) (ss.ss-cur-module) next-aliases next-ms (ss.ss-no-macros) False (ss.ss-used-idents) (ss.ss-cache) (ss.ss-fresh-next) (ss.ss-expansions) in
+                                  let (_, ln2, cl2) = advance-line-col bs pos line-end ln cl in
+                                  scan-file-bytes next-ss bs len line-end line-end ln2 cl2 False (Cons replacement (Cons prefix acc))
+                        ImpOkModList indent mod-name items line-end ->
+                          if ss.ss-no-macros then
+                            Err (MkSyntaxExpandError disp ln cl ("syntax import from '" <> mod-name <> "' rejected under #[no-macros] policy"))
+                          else case bind-module-import-list (ss.ss-source-file) (ss.ss-label-opt) mod-name items (ss.ss-aliases) (ss.ss-mod-syntaxes) Nil of
+                            Err msg -> Err (MkSyntaxExpandError disp ln cl msg)
+                            Ok (next-aliases, next-ms, imported-names) ->
                               let prefix = slice-to-str bs copied (saturating-sub pos (string-byte-length indent)) in
-                              let replacement = string-concat-all [indent, "-- syntax import ", alias] in
-                              let next-ss = ScanState (ss.ss-source-file) (ss.ss-label-opt) next-aliases (ss.ss-no-macros) False (ss.ss-used-idents) next-cache (ss.ss-fresh-next) (ss.ss-expansions) in
+                              let replacement = string-concat-all [indent, "-- syntax import ", join-comma-names imported-names] in
+                              let next-ss = ScanState (ss.ss-source-file) (ss.ss-label-opt) (ss.ss-cur-module) next-aliases next-ms (ss.ss-no-macros) False (ss.ss-used-idents) (ss.ss-cache) (ss.ss-fresh-next) (ss.ss-expansions) in
                               let (_, ln2, cl2) = advance-line-col bs pos line-end ln cl in
                               scan-file-bytes next-ss bs len line-end line-end ln2 cl2 False (Cons replacement (Cons prefix acc))
-                    ImpNone ->
-                      case scan-ident-invocation bs pos len of
-                        Some (alias, body-start) ->
-                          case lookup-syntax-alias alias (ss.ss-aliases) of
+                        ImpNone ->
+                          case scan-ident-invocation bs pos len of
+                            Some (alias, body-start) ->
+                              case lookup-syntax-alias alias (ss.ss-aliases) of
+                                None ->
+                                  let id-end = saturating-sub body-start 2 in
+                                  let next-ss = clear-pending-nm ss in
+                                  scan-file-bytes next-ss bs len id-end copied ln (cl + saturating-sub id-end pos) False acc
+                                Some grammar ->
+                                  if ss.ss-no-macros then
+                                    Err (MkSyntaxExpandError disp ln cl ("syntax island '" <> alias <> "!{...}' rejected under #[no-macros] policy"))
+                                  else
+                                    let rem-bytes = slice-bytes-safe bs body-start len in
+                                    let (_, body-ln, body-cl) = advance-line-col bs pos body-start ln cl in
+                                    let ctx = IslandCtx grammar (ss.ss-source-file) (ss.ss-label-opt) (ss.ss-aliases) rem-bytes (bytes-len rem-bytes) body-ln body-cl (ss.ss-used-idents) (ss.ss-no-macros) in
+                                    let st0 = ParseState ACEmpty 0 0 (ss.ss-fresh-next) (ss.ss-expansions) (ss.ss-cache) 0 "" in
+                                    case parse-and-expand-island ctx st0 of
+                                      Err err -> Err err
+                                      Ok (raw-out, end-rel, st1) ->
+                                        let island-end = body-start + end-rel in
+                                        let span-nl = count-nl-range bs pos island-end 0 in
+                                        let flat-out = flatten-single-line raw-out in
+                                        let nl-pad = repeat-newlines span-nl Nil in
+                                        let wrapped =
+                                              if is-decl-expansion flat-out then
+                                                string-concat flat-out nl-pad
+                                              else
+                                                string-concat-all ["( ", flat-out, nl-pad, " )"] in
+                                        let prefix = slice-to-str bs copied pos in
+                                        let next-ss = ScanState (ss.ss-source-file) (ss.ss-label-opt) (ss.ss-cur-module) (ss.ss-aliases) (ss.ss-mod-syntaxes) (ss.ss-no-macros) False (ss.ss-used-idents) (st1.ps-cache) (st1.ps-fresh-next) (st1.ps-expansions) in
+                                        let (_, ln2, cl2) = advance-line-col bs pos island-end ln cl in
+                                        scan-file-bytes next-ss bs len island-end island-end ln2 cl2 False (Cons wrapped (Cons prefix acc))
                             None ->
-                              let id-end = saturating-sub body-start 2 in
-                              let next-ss = clear-pending-nm ss in
-                              scan-file-bytes next-ss bs len id-end copied ln (cl + saturating-sub id-end pos) False acc
-                            Some grammar ->
-                              if ss.ss-no-macros then
-                                Err (MkSyntaxExpandError disp ln cl ("syntax island '" <> alias <> "!{...}' rejected under #[no-macros] policy"))
+                              let b = bytes-get bs pos in
+                              if b == 10 then
+                                scan-file-bytes ss bs len (pos + 1) copied (ln + 1) 1 True acc
+                              else if is-ident-start-byte b then
+                                let id-end = scan-word-end bs (pos + 1) len in
+                                let next-ss = clear-pending-nm ss in
+                                scan-file-bytes next-ss bs len id-end copied ln (cl + saturating-sub id-end pos) False acc
                               else
-                                let rem-bytes = slice-bytes-safe bs body-start len in
-                                let (_, body-ln, body-cl) = advance-line-col bs pos body-start ln cl in
-                                let ctx = IslandCtx grammar (ss.ss-source-file) (ss.ss-label-opt) (ss.ss-aliases) rem-bytes (bytes-len rem-bytes) body-ln body-cl (ss.ss-used-idents) (ss.ss-no-macros) in
-                                let st0 = ParseState ACEmpty 0 0 (ss.ss-fresh-next) (ss.ss-expansions) (ss.ss-cache) 0 "" in
-                                case parse-and-expand-island ctx st0 of
-                                  Err err -> Err err
-                                  Ok (raw-out, end-rel, st1) ->
-                                    let island-end = body-start + end-rel in
-                                    let span-nl = count-nl-range bs pos island-end 0 in
-                                    let flat-out = flatten-single-line raw-out in
-                                    let nl-pad = repeat-newlines span-nl Nil in
-                                    let wrapped =
-                                          if is-decl-expansion flat-out then
-                                            string-concat flat-out nl-pad
-                                          else
-                                            string-concat-all ["( ", flat-out, nl-pad, " )"] in
-                                    let prefix = slice-to-str bs copied pos in
-                                    let next-ss = ScanState (ss.ss-source-file) (ss.ss-label-opt) (ss.ss-aliases) (ss.ss-no-macros) False (ss.ss-used-idents) (st1.ps-cache) (st1.ps-fresh-next) (st1.ps-expansions) in
-                                    let (_, ln2, cl2) = advance-line-col bs pos island-end ln cl in
-                                    scan-file-bytes next-ss bs len island-end island-end ln2 cl2 False (Cons wrapped (Cons prefix acc))
-                        None ->
-                          let b = bytes-get bs pos in
-                          if b == 10 then
-                            scan-file-bytes ss bs len (pos + 1) copied (ln + 1) 1 True acc
-                          else if is-ident-start-byte b then
-                            let id-end = scan-word-end bs (pos + 1) len in
-                            let next-ss = clear-pending-nm ss in
-                            scan-file-bytes next-ss bs len id-end copied ln (cl + saturating-sub id-end pos) False acc
-                          else
-                            let next-ss = if is-ascii-ws-byte b then ss else clear-pending-nm ss in
-                            let (next, ln2, cl2) = advance-one-scalar bs pos len ln cl in
-                            scan-file-bytes next-ss bs len next copied ln2 cl2 False acc
+                                let next-ss = if is-ascii-ws-byte b then ss else clear-pending-nm ss in
+                                let (next, ln2, cl2) = advance-one-scalar bs pos len ln cl in
+                                scan-file-bytes next-ss bs len next copied ln2 cl2 False acc
 
   clear-pending-nm :: ScanState -> ScanState
   clear-pending-nm ss =
     if ss.ss-pending-no-macros then
-      ScanState (ss.ss-source-file) (ss.ss-label-opt) (ss.ss-aliases) (ss.ss-no-macros) False (ss.ss-used-idents) (ss.ss-cache) (ss.ss-fresh-next) (ss.ss-expansions)
+      ScanState (ss.ss-source-file) (ss.ss-label-opt) (ss.ss-cur-module) (ss.ss-aliases) (ss.ss-mod-syntaxes) (ss.ss-no-macros) False (ss.ss-used-idents) (ss.ss-cache) (ss.ss-fresh-next) (ss.ss-expansions)
     else ss
 
   import-syntax-needle :: Bytes
   import-syntax-needle = string-to-bytes "import syntax"
 
+  syntax-decl-needle :: Bytes
+  syntax-decl-needle = string-to-bytes "syntax "
+
   has-import-syntax-bytes :: Bytes -> Bool
   has-import-syntax-bytes bs =
     not (lt-i64 (bytes-find-substring-from bs 0 import-syntax-needle) 0)
+      || not (lt-i64 (bytes-find-substring-from bs 0 syntax-decl-needle) 0)
 
   -- Public entry points
   expand-syntax-islands-detailed :: forall r. using (io :: Io r) => SyntaxCache -> String -> Bytes ->{IO r, Diverge} Result SyntaxExpandError (Bytes, SyntaxCache)
@@ -3238,9 +3958,12 @@ module Cinch.SyntaxIsland where
       Ok (input, cache)
     else
       let len = bytes-len input in
-      let used = collect-identifiers-bytes input 0 len hash-map-empty in
-      let ss0 = ScanState source-file None SAEmpty False False used cache 0 0 in
-      scan-file-bytes ss0 input len 0 0 1 1 True Nil
+      case prescan-module-syntaxes source-file input len 0 None True MSEmpty of
+        Err msg -> Err (MkSyntaxExpandError source-file 1 1 msg)
+        Ok mod-syntaxes ->
+          let used = collect-identifiers-bytes input 0 len hash-map-empty in
+          let ss0 = ScanState source-file None None SAEmpty mod-syntaxes False False used cache 0 0 in
+          scan-file-bytes ss0 input len 0 0 1 1 True Nil
 
   expand-syntax-islands-with-cache :: forall r. using (io :: Io r) => SyntaxCache -> String -> Bytes ->{IO r, Diverge} Result String (Bytes, SyntaxCache)
   expand-syntax-islands-with-cache cache source-file input =
@@ -3271,3 +3994,4 @@ module Cinch.SyntaxIsland where
         case expand-region-bytes source-file None aliases used no-macros input 1 1 True empty-syntax-cache 0 0 of
           Ok (out, _, _, _) -> Ok out
           Err err -> Err (format-syntax-error err)
+

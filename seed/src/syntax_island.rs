@@ -30,10 +30,10 @@ static HTML_ENTITIES: LazyLock<HashMap<String, String>> = LazyLock::new(|| {
 
 /// Expand all declarative syntax islands in `src` for source path `file`.
 ///
-/// Fast path: when `src` contains no `"import syntax"` substring, returns
-/// `Cow::Borrowed(src)` immediately with zero heap allocation and zero file I/O.
+/// Fast path: when `src` contains neither `"import syntax"` nor `"syntax "`,
+/// returns `Cow::Borrowed(src)` immediately with zero heap allocation and zero file I/O.
 pub fn expand_source<'a>(src: &'a str, file: &str) -> Result<Cow<'a, str>> {
-    if !src.contains("import syntax") {
+    if !src.contains("import syntax") && !src.contains("syntax ") {
         return Ok(Cow::Borrowed(src));
     }
     let expanded = Expander::new(src, file).expand()?;
@@ -615,6 +615,10 @@ impl Grammar {
             .map_err(|e| format!("{}: {e}", canonical.display()))?;
         let data: Value = serde_json::from_str(&raw)
             .map_err(|e| format!("{}: invalid syntax JSON: {e}", canonical.display()))?;
+        Self::from_value(canonical, &data)
+    }
+
+    fn from_value(canonical: PathBuf, data: &Value) -> std::result::Result<Self, String> {
         let obj = data
             .as_object()
             .ok_or_else(|| format!("{}: expected top-level grammar object", canonical.display()))?;
@@ -1477,6 +1481,7 @@ struct Expander {
     line_starts: Vec<usize>,
     source_labels: Vec<(usize, usize, Option<String>)>,
     grammar_cache: HashMap<PathBuf, Rc<Grammar>>,
+    module_grammars: HashMap<String, Vec<(String, Rc<Grammar>)>>,
     identifiers: BTreeSet<String>,
     counter: usize,
     module_expansions: usize,
@@ -1493,6 +1498,7 @@ impl Expander {
             line_starts,
             source_labels: Vec::new(),
             grammar_cache: HashMap::new(),
+            module_grammars: HashMap::new(),
             identifiers,
             counter: 0,
             module_expansions: 0,
@@ -1592,9 +1598,70 @@ impl Expander {
         Ok(grammar)
     }
 
+    fn load_module_grammar(
+        &mut self,
+        module: &str,
+        wanted: Option<&str>,
+        alias: &str,
+        pos: usize,
+    ) -> Result<Rc<Grammar>> {
+        if !self.module_grammars.contains_key(module) {
+            if let Some(mod_path) =
+                resolve_module_cinch_path(&self.file, self.current_label(), module)
+            {
+                let raw = fs::read_to_string(&mod_path).map_err(|e| {
+                    self.make_error(pos, format!("cannot read module `{module}` ({}): {e}", mod_path.display()))
+                })?;
+                let mod_chars: Vec<char> = raw.chars().collect();
+                let extracted = extract_module_syntaxes_from_chars(&mod_chars, &mod_path)
+                    .map_err(|(_, msg)| self.make_error(pos, msg))?;
+                for (mname, entries) in extracted {
+                    self.module_grammars.entry(mname).or_default().extend(entries);
+                }
+            }
+        }
+        let Some(entries) = self.module_grammars.get(module) else {
+            return Err(self.make_error(
+                pos,
+                format!("module `{module}` does not define any `syntax` islands (or module file not found)"),
+            ));
+        };
+        if let Some(target_name) = wanted {
+            if let Some((_, g)) = entries.iter().find(|(n, _)| n == target_name) {
+                return Ok(Rc::clone(g));
+            }
+            return Err(self.make_error(
+                pos,
+                format!("module `{module}` does not export syntax `{target_name}`"),
+            ));
+        }
+        if let Some((_, g)) = entries.iter().find(|(n, _)| n == alias) {
+            return Ok(Rc::clone(g));
+        }
+        if entries.len() == 1 {
+            return Ok(Rc::clone(&entries[0].1));
+        }
+        let available: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
+        Err(self.make_error(
+            pos,
+            format!(
+                "module `{module}` defines multiple syntax islands ({}); select one with `import syntax {module} (<name>)`",
+                available.join(", ")
+            ),
+        ))
+    }
+
     fn expand(mut self) -> Result<String> {
+        // Pre-scan any `syntax <name> where` blocks defined in modules within this buffer.
+        let prescanned = extract_module_syntaxes_from_chars(&self.chars, Path::new(&self.file))
+            .map_err(|(err_pos, msg)| self.make_error(err_pos, msg))?;
+        for (mname, entries) in prescanned {
+            self.module_grammars.entry(mname).or_default().extend(entries);
+        }
+
         let len = self.chars.len();
         let mut active_aliases: BTreeMap<String, Rc<Grammar>> = BTreeMap::new();
+        let mut current_module: Option<String> = None;
         let mut module_no_macros = false;
         let mut pending_module_no_macros = false;
         let mut prev_word: Option<String> = None;
@@ -1629,6 +1696,7 @@ impl Expander {
                     };
                     self.source_labels.push((p, line, label));
                     active_aliases.clear();
+                    current_module = None;
                     module_no_macros = false;
                     pending_module_no_macros = false;
                     self.module_expansions = 0;
@@ -1726,7 +1794,7 @@ impl Expander {
                 }
             }
 
-            // 6. Line-start `import syntax "<path>" as <alias>`.
+            // 6. Line-start `import syntax ...` or `syntax <name> where ...` block.
             if at_col1 {
                 let mut q = p;
                 while q < len && matches!(self.chars[q], ' ' | '\t') {
@@ -1739,24 +1807,80 @@ impl Expander {
                             "`import syntax` is refused inside a module with `#[no-macros]`",
                         ));
                     }
-                    let (rel_path, alias, line_end) = self
+                    let (spec, line_end) = self
                         .parse_import_syntax_line(q)
                         .map_err(|(err_pos, msg)| self.make_error(err_pos, msg))?;
-                    if active_aliases.contains_key(&alias) {
-                        return Err(self.make_error(
-                            q,
-                            format!("duplicate syntax alias `{alias}` in module"),
-                        ));
+                    let mut imported_names = Vec::new();
+                    match spec {
+                        ImportSyntaxSpec::Path { rel, alias } => {
+                            if active_aliases.contains_key(&alias) {
+                                return Err(self.make_error(
+                                    q,
+                                    format!("duplicate syntax alias `{alias}` in module"),
+                                ));
+                            }
+                            let grammar = self.load_grammar(&rel, q)?;
+                            active_aliases.insert(alias.clone(), grammar);
+                            imported_names.push(alias);
+                        }
+                        ImportSyntaxSpec::ModuleAs { module, alias } => {
+                            if active_aliases.contains_key(&alias) {
+                                return Err(self.make_error(
+                                    q,
+                                    format!("duplicate syntax alias `{alias}` in module"),
+                                ));
+                            }
+                            let grammar = self.load_module_grammar(&module, None, &alias, q)?;
+                            active_aliases.insert(alias.clone(), grammar);
+                            imported_names.push(alias);
+                        }
+                        ImportSyntaxSpec::ModuleList { module, items } => {
+                            for (name, alias) in items {
+                                if active_aliases.contains_key(&alias) {
+                                    return Err(self.make_error(
+                                        q,
+                                        format!("duplicate syntax alias `{alias}` in module"),
+                                    ));
+                                }
+                                let grammar =
+                                    self.load_module_grammar(&module, Some(&name), &alias, q)?;
+                                active_aliases.insert(alias.clone(), grammar);
+                                imported_names.push(alias);
+                            }
+                        }
                     }
-                    let grammar = self.load_grammar(&rel_path, q)?;
-                    active_aliases.insert(alias.clone(), grammar);
                     for &ch in &self.chars[copied_start..q] {
                         out.push(ch);
                     }
                     out.push_str("-- syntax import ");
-                    out.push_str(&alias);
+                    out.push_str(&imported_names.join(", "));
                     copied_start = line_end;
                     p = line_end;
+                    prev_word = None;
+                    continue;
+                }
+                if let Some((syn_name, block_end)) = scan_syntax_decl_block(&self.chars, p, q) {
+                    if let Some(ref mname) = current_module {
+                        if let Some(entries) = self.module_grammars.get(mname) {
+                            if let Some((_, g)) = entries.iter().find(|(n, _)| n == &syn_name) {
+                                active_aliases.entry(syn_name.clone()).or_insert_with(|| Rc::clone(g));
+                            }
+                        }
+                    }
+                    for &ch in &self.chars[copied_start..q] {
+                        out.push(ch);
+                    }
+                    out.push_str("-- syntax decl ");
+                    out.push_str(&syn_name);
+                    let n_newlines = self.chars[q..block_end]
+                        .iter()
+                        .filter(|&&c| c == '\n')
+                        .count();
+                    for _ in 0..n_newlines {
+                        out.push('\n');
+                    }
+                    copied_start = block_end;
+                    p = block_end;
                     prev_word = None;
                     continue;
                 }
@@ -1821,12 +1945,14 @@ impl Expander {
                 if is_word_start
                     && word == "module"
                     && prev_word.as_deref() != Some("export")
-                    && followed_by_conpath_and_where(&self.chars, word_end)
                 {
-                    active_aliases.clear();
-                    module_no_macros = pending_module_no_macros;
-                    pending_module_no_macros = false;
-                    self.module_expansions = 0;
+                    if let Some(mod_name) = module_name_before_where(&self.chars, word_end) {
+                        active_aliases.clear();
+                        current_module = Some(mod_name);
+                        module_no_macros = pending_module_no_macros;
+                        pending_module_no_macros = false;
+                        self.module_expansions = 0;
+                    }
                 }
                 prev_word = Some(word);
                 p = word_end;
@@ -1848,7 +1974,7 @@ impl Expander {
     fn parse_import_syntax_line(
         &self,
         start: usize,
-    ) -> std::result::Result<(String, String, usize), (usize, String)> {
+    ) -> std::result::Result<(ImportSyntaxSpec, usize), (usize, String)> {
         let mut p = start + "import".len();
         while p < self.chars.len() && matches!(self.chars[p], ' ' | '\t') {
             p += 1;
@@ -1860,99 +1986,224 @@ impl Expander {
         while p < self.chars.len() && matches!(self.chars[p], ' ' | '\t') {
             p += 1;
         }
-        if self.chars.get(p) != Some(&'"') {
+
+        // Form A: `import syntax "<path>" as <alias>`
+        if self.chars.get(p) == Some(&'"') {
+            p += 1;
+            let mut rel = String::new();
+            let mut closed = false;
+            while p < self.chars.len() {
+                let c = self.chars[p];
+                if c == '\n' || c == '\r' {
+                    break;
+                }
+                if c == '"' {
+                    p += 1;
+                    closed = true;
+                    break;
+                }
+                if c == '\\' {
+                    p += 1;
+                    let Some(esc) = self.chars.get(p).copied() else {
+                        break;
+                    };
+                    p += 1;
+                    match esc {
+                        '\\' => rel.push('\\'),
+                        '"' => rel.push('"'),
+                        'n' => rel.push('\n'),
+                        'r' => rel.push('\r'),
+                        't' => rel.push('\t'),
+                        other => {
+                            rel.push('\\');
+                            rel.push(other);
+                        }
+                    }
+                } else {
+                    rel.push(c);
+                    p += 1;
+                }
+            }
+            if !closed {
+                return Err((start, "unterminated path string in `import syntax`".to_string()));
+            }
+            if rel.is_empty() {
+                return Err((start, "empty path in `import syntax`".to_string()));
+            }
+            let ws_start = p;
+            while p < self.chars.len() && matches!(self.chars[p], ' ' | '\t') {
+                p += 1;
+            }
+            if p == ws_start || !starts(&self.chars, p, "as") {
+                return Err((
+                    p,
+                    "expected `as <alias>` in `import syntax \"<path>\" as <alias>`".to_string(),
+                ));
+            }
+            p += "as".len();
+            let after_as = p;
+            while p < self.chars.len() && matches!(self.chars[p], ' ' | '\t') {
+                p += 1;
+            }
+            if p == after_as {
+                return Err((
+                    p,
+                    "expected `<alias>` after `as` in `import syntax`".to_string(),
+                ));
+            }
+            let Some((alias, alias_end)) = scan_syntax_alias(&self.chars, p) else {
+                return Err((
+                    p,
+                    "invalid syntax alias: expected lowercase identifier".to_string(),
+                ));
+            };
+            p = alias_end;
+            p = skip_import_line_tail(&self.chars, p)?;
+            return Ok((ImportSyntaxSpec::Path { rel, alias }, p));
+        }
+
+        // Form B: `import syntax <Module.Name> as <alias>`
+        // Form C: `import syntax <Module.Name> (<name> [as <alias>], ...)`
+        let Some((module, mod_end)) = scan_module_path(&self.chars, p) else {
             return Err((
                 p,
-                "expected quoted `.syntax.json` path in `import syntax \"<path>\" as <alias>`"
+                "expected module name or quoted `.syntax.json` path after `import syntax`"
                     .to_string(),
             ));
-        }
-        p += 1;
-        let mut rel = String::new();
-        let mut closed = false;
-        while p < self.chars.len() {
-            let c = self.chars[p];
-            if c == '\n' || c == '\r' {
-                break;
-            }
-            if c == '"' {
-                p += 1;
-                closed = true;
-                break;
-            }
-            if c == '\\' {
-                p += 1;
-                let Some(esc) = self.chars.get(p).copied() else {
-                    break;
-                };
-                p += 1;
-                match esc {
-                    '\\' => rel.push('\\'),
-                    '"' => rel.push('"'),
-                    'n' => rel.push('\n'),
-                    'r' => rel.push('\r'),
-                    't' => rel.push('\t'),
-                    other => {
-                        rel.push('\\');
-                        rel.push(other);
-                    }
-                }
-            } else {
-                rel.push(c);
-                p += 1;
-            }
-        }
-        if !closed {
-            return Err((start, "unterminated path string in `import syntax`".to_string()));
-        }
-        if rel.is_empty() {
-            return Err((start, "empty path in `import syntax`".to_string()));
-        }
+        };
+        p = mod_end;
         let ws_start = p;
         while p < self.chars.len() && matches!(self.chars[p], ' ' | '\t') {
             p += 1;
         }
-        if p == ws_start || !starts(&self.chars, p, "as") {
-            return Err((
-                p,
-                "expected `as <alias>` in `import syntax \"<path>\" as <alias>`".to_string(),
-            ));
-        }
-        p += "as".len();
-        let after_as = p;
-        while p < self.chars.len() && matches!(self.chars[p], ' ' | '\t') {
+        if self.chars.get(p) == Some(&'(') {
             p += 1;
-        }
-        if p == after_as {
-            return Err((
-                p,
-                "expected `<alias>` after `as` in `import syntax`".to_string(),
-            ));
-        }
-        let Some((alias, alias_end)) = scan_syntax_alias(&self.chars, p) else {
-            return Err((
-                p,
-                "invalid syntax alias: expected lowercase identifier".to_string(),
-            ));
-        };
-        p = alias_end;
-        while p < self.chars.len() && matches!(self.chars[p], ' ' | '\t') {
-            p += 1;
-        }
-        if p < self.chars.len() && !matches!(self.chars[p], '\n' | '\r') {
-            if starts(&self.chars, p, "--") {
-                while p < self.chars.len() && !matches!(self.chars[p], '\n' | '\r') {
+            let mut items = Vec::new();
+            loop {
+                while p < self.chars.len() && matches!(self.chars[p], ' ' | '\t') {
                     p += 1;
                 }
-            } else {
+                let Some((name, name_end)) = scan_syntax_alias(&self.chars, p) else {
+                    return Err((
+                        p,
+                        "expected syntax name inside `import syntax <Module> (...)`".to_string(),
+                    ));
+                };
+                p = name_end;
+                let before_as = p;
+                while p < self.chars.len() && matches!(self.chars[p], ' ' | '\t') {
+                    p += 1;
+                }
+                let alias = if p > before_as && starts(&self.chars, p, "as")
+                    && self.chars.get(p + 2).is_some_and(|c| matches!(c, ' ' | '\t'))
+                {
+                    p += 2;
+                    while p < self.chars.len() && matches!(self.chars[p], ' ' | '\t') {
+                        p += 1;
+                    }
+                    let Some((al, al_end)) = scan_syntax_alias(&self.chars, p) else {
+                        return Err((
+                            p,
+                            "expected alias after `as` in `import syntax`".to_string(),
+                        ));
+                    };
+                    p = al_end;
+                    while p < self.chars.len() && matches!(self.chars[p], ' ' | '\t') {
+                        p += 1;
+                    }
+                    al
+                } else {
+                    name.clone()
+                };
+                items.push((name, alias));
+                if self.chars.get(p) == Some(&',') {
+                    p += 1;
+                    continue;
+                }
+                if self.chars.get(p) == Some(&')') {
+                    p += 1;
+                    break;
+                }
                 return Err((
                     p,
-                    "unexpected trailing tokens on `import syntax` line".to_string(),
+                    "expected `,` or `)` in `import syntax <Module> (...)`".to_string(),
                 ));
             }
+            p = skip_import_line_tail(&self.chars, p)?;
+            return Ok((ImportSyntaxSpec::ModuleList { module, items }, p));
         }
-        Ok((rel, alias, p))
+        if p > ws_start && starts(&self.chars, p, "as")
+            && self.chars.get(p + 2).is_some_and(|c| matches!(c, ' ' | '\t'))
+        {
+            p += 2;
+            while p < self.chars.len() && matches!(self.chars[p], ' ' | '\t') {
+                p += 1;
+            }
+            let Some((alias, alias_end)) = scan_syntax_alias(&self.chars, p) else {
+                return Err((
+                    p,
+                    "invalid syntax alias: expected lowercase identifier".to_string(),
+                ));
+            };
+            p = skip_import_line_tail(&self.chars, alias_end)?;
+            return Ok((ImportSyntaxSpec::ModuleAs { module, alias }, p));
+        }
+        Err((
+            p,
+            format!("expected `as <alias>` or `(<name>)` after `import syntax {module}`"),
+        ))
     }
+}
+
+enum ImportSyntaxSpec {
+    Path { rel: String, alias: String },
+    ModuleAs { module: String, alias: String },
+    ModuleList { module: String, items: Vec<(String, String)> },
+}
+
+fn skip_import_line_tail(t: &[char], mut p: usize) -> std::result::Result<usize, (usize, String)> {
+    while p < t.len() && matches!(t[p], ' ' | '\t') {
+        p += 1;
+    }
+    if p < t.len() && !matches!(t[p], '\n' | '\r') {
+        if starts(t, p, "--") {
+            while p < t.len() && !matches!(t[p], '\n' | '\r') {
+                p += 1;
+            }
+        } else {
+            return Err((
+                p,
+                "unexpected trailing tokens on `import syntax` line".to_string(),
+            ));
+        }
+    }
+    Ok(p)
+}
+
+fn scan_module_path(t: &[char], mut p: usize) -> Option<(String, usize)> {
+    if !t.get(p).is_some_and(|c| c.is_ascii_uppercase()) {
+        return None;
+    }
+    let start = p;
+    loop {
+        if !t.get(p).is_some_and(|c| c.is_ascii_uppercase()) {
+            return None;
+        }
+        p += 1;
+        while t
+            .get(p)
+            .is_some_and(|c| c.is_ascii_alphanumeric() || *c == '_')
+        {
+            p += 1;
+        }
+        if t.get(p) == Some(&'.') && t.get(p + 1).is_some_and(|c| c.is_ascii_uppercase()) {
+            p += 1;
+            continue;
+        }
+        break;
+    }
+    let name: String = t[start..p].iter().collect();
+    Some((name, p))
 }
 
 fn starts(t: &[char], p: usize, s: &str) -> bool {
@@ -2784,3 +3035,946 @@ fn decode_html(s: &str) -> String {
     out.push_str(rest);
     out
 }
+
+fn module_name_before_where(t: &[char], mut p: usize) -> Option<String> {
+    let mut name = String::new();
+    loop {
+        p = skip_ws_and_comments(t, p);
+        if !t.get(p).is_some_and(|c| c.is_ascii_uppercase()) {
+            return None;
+        }
+        let (seg, end) = scan_cinch_word(t, p);
+        if !name.is_empty() {
+            name.push('.');
+        }
+        name.push_str(&seg);
+        p = skip_ws_and_comments(t, end);
+        if t.get(p) == Some(&'.') {
+            p += 1;
+            continue;
+        }
+        break;
+    }
+    if t.get(p) == Some(&'(') {
+        let mut depth = 1usize;
+        p += 1;
+        while p < t.len() && depth > 0 {
+            if let Ok(Some(end)) = skip_host_token(t, p, 0) {
+                p = end;
+                continue;
+            }
+            match t[p] {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ => {}
+            }
+            p += 1;
+        }
+        if depth != 0 {
+            return None;
+        }
+        p = skip_ws_and_comments(t, p);
+    }
+    if !t.get(p).is_some_and(|c| c.is_ascii_alphabetic() || *c == '_') {
+        return None;
+    }
+    let (word, _) = scan_cinch_word(t, p);
+    if word == "where" {
+        Some(name)
+    } else {
+        None
+    }
+}
+
+/// If line starting at `line_start` (with first non-ws at `q`) is a
+/// `syntax <name> where` declaration header, returns `Some((name, block_end))`
+/// where `block_end` is the char index right before the first non-blank,
+/// non-comment line with indent <= the header's indent (or EOF).
+fn scan_syntax_decl_block(t: &[char], line_start: usize, q: usize) -> Option<(String, usize)> {
+    let len = t.len();
+    if !starts(t, q, "syntax") {
+        return None;
+    }
+    let after_kw = q + "syntax".len();
+    if !t.get(after_kw).is_some_and(|c| matches!(c, ' ' | '\t')) {
+        return None;
+    }
+    let mut r = after_kw;
+    while r < len && matches!(t[r], ' ' | '\t') {
+        r += 1;
+    }
+    let (name, name_end) = scan_syntax_alias(t, r)?;
+    let mut s = name_end;
+    if !t.get(s).is_some_and(|c| matches!(c, ' ' | '\t')) {
+        return None;
+    }
+    while s < len && matches!(t[s], ' ' | '\t') {
+        s += 1;
+    }
+    if !starts(t, s, "where") {
+        return None;
+    }
+    let after_where = s + "where".len();
+    if t.get(after_where)
+        .is_some_and(|c| c.is_alphanumeric() || *c == '_' || *c == '-')
+    {
+        return None;
+    }
+    let mut u = after_where;
+    while u < len && matches!(t[u], ' ' | '\t') {
+        u += 1;
+    }
+    if u < len && !matches!(t[u], '\n' | '\r') {
+        if starts(t, u, "--") {
+            while u < len && !matches!(t[u], '\n' | '\r') {
+                u += 1;
+            }
+        } else {
+            return None;
+        }
+    }
+    let header_indent = q - line_start;
+    // Advance past header newline.
+    let mut pos = u;
+    if pos < len && t[pos] == '\r' {
+        pos += 1;
+    }
+    if pos < len && t[pos] == '\n' {
+        pos += 1;
+    }
+    let mut last_body_end = u;
+    while pos < len {
+        let cur_line_start = pos;
+        let mut cur_q = pos;
+        while cur_q < len && matches!(t[cur_q], ' ' | '\t') {
+            cur_q += 1;
+        }
+        let mut line_end = cur_q;
+        while line_end < len && !matches!(t[line_end], '\n' | '\r') {
+            line_end += 1;
+        }
+        let next_pos = if line_end < len && t[line_end] == '\r' && t.get(line_end + 1) == Some(&'\n')
+        {
+            line_end + 2
+        } else if line_end < len {
+            line_end + 1
+        } else {
+            len
+        };
+        let is_blank_or_comment = cur_q == line_end || starts(t, cur_q, "--");
+        if !is_blank_or_comment {
+            let cur_indent = cur_q - cur_line_start;
+            if cur_indent <= header_indent {
+                break;
+            }
+            last_body_end = line_end;
+        }
+        pos = next_pos;
+    }
+    Some((name, last_body_end))
+}
+
+fn extract_module_syntaxes_from_chars(
+    t: &[char],
+    origin_path: &Path,
+) -> std::result::Result<HashMap<String, Vec<(String, Rc<Grammar>)>>, (usize, String)> {
+    let mut result: HashMap<String, Vec<(String, Rc<Grammar>)>> = HashMap::new();
+    let len = t.len();
+    let mut current_module: Option<String> = None;
+    let mut prev_word: Option<String> = None;
+    let mut p = 0usize;
+
+    while p < len {
+        let at_col1 = p == 0 || t[p - 1] == '\n';
+        if starts(t, p, "--") {
+            while p < len && t[p] != '\n' {
+                p += 1;
+            }
+            continue;
+        }
+        if starts(t, p, "{-") {
+            let mut depth = 1usize;
+            p += 2;
+            while p < len && depth > 0 {
+                if starts(t, p, "{-") {
+                    depth += 1;
+                    p += 2;
+                } else if starts(t, p, "-}") {
+                    depth -= 1;
+                    p += 2;
+                } else {
+                    p += 1;
+                }
+            }
+            continue;
+        }
+        if t[p] == '"' {
+            p += 1;
+            while p < len {
+                if t[p] == '\\' {
+                    p = (p + 2).min(len);
+                } else if t[p] == '"' {
+                    p += 1;
+                    break;
+                } else {
+                    p += 1;
+                }
+            }
+            prev_word = None;
+            continue;
+        }
+        if t[p] == '\'' {
+            if let Some(end) = skip_char_literal_end(t, p) {
+                p = end;
+                prev_word = None;
+                continue;
+            }
+            p += 1;
+            if t.get(p) == Some(&'\'') {
+                p += 1;
+            }
+            if t.get(p).is_some_and(|c| c.is_ascii_alphabetic() || *c == '_') {
+                let (_, end) = scan_cinch_word(t, p);
+                p = end;
+            }
+            prev_word = None;
+            continue;
+        }
+        if at_col1 {
+            let mut q = p;
+            while q < len && matches!(t[q], ' ' | '\t') {
+                q += 1;
+            }
+            if let Some((syn_name, block_end)) = scan_syntax_decl_block(t, p, q) {
+                // Find the start of body (after header line).
+                let mut hdr_end = q;
+                while hdr_end < block_end && !matches!(t[hdr_end], '\n' | '\r') {
+                    hdr_end += 1;
+                }
+                let body_start = if hdr_end < block_end && t[hdr_end] == '\r' && t.get(hdr_end + 1) == Some(&'\n') {
+                    hdr_end + 2
+                } else if hdr_end < block_end {
+                    hdr_end + 1
+                } else {
+                    block_end
+                };
+                let body_text: String = t[body_start..block_end].iter().collect();
+                let val = parse_cinch_syntax_block(&syn_name, &body_text)
+                    .map_err(|msg| (q, format!("syntax `{syn_name}`: {msg}")))?;
+                let origin = PathBuf::from(format!("{}::syntax:{syn_name}", origin_path.display()));
+                let grammar = Rc::new(
+                    Grammar::from_value(origin, &val)
+                        .map_err(|msg| (q, msg))?,
+                );
+                if let Some(ref mname) = current_module {
+                    let entries = result.entry(mname.clone()).or_default();
+                    if entries.iter().any(|(n, _)| n == &syn_name) {
+                        return Err((
+                            q,
+                            format!("duplicate `syntax {syn_name}` declaration in module `{mname}`"),
+                        ));
+                    }
+                    entries.push((syn_name, grammar));
+                }
+                p = block_end;
+                prev_word = None;
+                continue;
+            }
+        }
+        let c = t[p];
+        if c.is_ascii_alphabetic() || c == '_' {
+            let prev_char = p.checked_sub(1).and_then(|idx| t.get(idx)).copied();
+            let is_word_start = prev_char.map_or(true, |ch| !is_cinch_ident_char(ch) && ch != '.');
+            let (word, word_end) = scan_cinch_word(t, p);
+            if is_word_start && word == "module" && prev_word.as_deref() != Some("export") {
+                if let Some(mod_name) = module_name_before_where(t, word_end) {
+                    current_module = Some(mod_name);
+                }
+            }
+            prev_word = Some(word);
+            p = word_end;
+            continue;
+        }
+        if !c.is_whitespace() {
+            prev_word = None;
+        }
+        p += 1;
+    }
+    Ok(result)
+}
+
+fn check_pkg_for_module(pkg_dir: &Path, module: &str, depth: usize) -> Option<PathBuf> {
+    if depth > 4 {
+        return None;
+    }
+    let manifest_path = pkg_dir.join(".cinchpkg");
+    let raw = fs::read_to_string(&manifest_path).ok()?;
+    let val: Value = serde_json::from_str(&raw).ok()?;
+    if let Some(mods) = val.get("modules").and_then(Value::as_array) {
+        for m in mods {
+            if m.get("name").and_then(Value::as_str) == Some(module) {
+                if let Some(rel) = m.get("path").and_then(Value::as_str) {
+                    let full = pkg_dir.join(rel);
+                    if full.is_file() {
+                        return Some(full);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(deps) = val.get("dependencies").and_then(Value::as_array) {
+        for dep in deps {
+            if dep.get("source").and_then(Value::as_str) == Some("path") {
+                if let Some(rel) = dep.get("path").and_then(Value::as_str) {
+                    if let Some(found) = check_pkg_for_module(&pkg_dir.join(rel), module, depth + 1)
+                    {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_module_cinch_path(
+    file: &str,
+    current_label: Option<&str>,
+    module: &str,
+) -> Option<PathBuf> {
+    let dotted = format!("{module}.cinch");
+    let slashed = format!("{}.cinch", module.replace('.', "/"));
+    let label_parent = current_label
+        .and_then(|l| Path::new(l).parent())
+        .filter(|p| !p.as_os_str().is_empty());
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    if let Some(fp) = Path::new(file).parent() {
+        if fp.is_absolute() {
+            roots.push(fp.to_path_buf());
+        } else if let Ok(cwd) = std::env::current_dir() {
+            roots.push(if fp.as_os_str().is_empty() { cwd } else { cwd.join(fp) });
+        } else {
+            roots.push(fp.to_path_buf());
+        }
+    }
+    if let Some(lp) = label_parent {
+        if lp.is_absolute() {
+            roots.push(lp.to_path_buf());
+        }
+    }
+
+    for root in &roots {
+        for anc in root.ancestors() {
+            for rel in [&dotted, &slashed] {
+                let c1 = anc.join(rel);
+                if c1.is_file() {
+                    return Some(c1);
+                }
+                let c2 = anc.join("src").join(rel);
+                if c2.is_file() {
+                    return Some(c2);
+                }
+            }
+            if let Some(found) = check_pkg_for_module(anc, module, 0) {
+                return Some(found);
+            }
+            let pkgs = anc.join("packages");
+            if pkgs.is_dir() {
+                if let Ok(rd) = fs::read_dir(&pkgs) {
+                    for entry in rd.flatten() {
+                        let p = entry.path();
+                        if p.is_dir() {
+                            if let Some(found) = check_pkg_for_module(&p, module, 0) {
+                                return Some(found);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SynTok {
+    Ident(String),
+    Str(String),
+    Regex(String),
+    Int(u64),
+    Pipe,
+    LParen,
+    RParen,
+    Colon,
+    FatArrow,
+}
+
+fn strip_syn_comment(line: &str) -> &str {
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    let mut in_str = false;
+    let mut in_regex = false;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_str {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'"' {
+                in_str = false;
+            }
+            i += 1;
+            continue;
+        }
+        if in_regex {
+            if b == b'\\' {
+                i += 2;
+                continue;
+            }
+            if b == b'/' {
+                in_regex = false;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'"' {
+            in_str = true;
+            i += 1;
+        } else if b == b'/' {
+            in_regex = true;
+            i += 1;
+        } else if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            return &line[..i];
+        } else {
+            i += 1;
+        }
+    }
+    line
+}
+
+fn tokenize_syn_expr(input: &str) -> std::result::Result<Vec<SynTok>, String> {
+    let cs: Vec<char> = input.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < cs.len() {
+        let c = cs[i];
+        if c.is_whitespace() {
+            i += 1;
+            continue;
+        }
+        if c == '-' && cs.get(i + 1) == Some(&'-') {
+            while i < cs.len() && cs[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '|' {
+            out.push(SynTok::Pipe);
+            i += 1;
+            continue;
+        }
+        if c == '(' {
+            out.push(SynTok::LParen);
+            i += 1;
+            continue;
+        }
+        if c == ')' {
+            out.push(SynTok::RParen);
+            i += 1;
+            continue;
+        }
+        if c == ':' {
+            out.push(SynTok::Colon);
+            i += 1;
+            continue;
+        }
+        if c == '=' && cs.get(i + 1) == Some(&'>') {
+            out.push(SynTok::FatArrow);
+            i += 2;
+            continue;
+        }
+        if c == '"' {
+            i += 1;
+            let mut s = String::new();
+            let mut closed = false;
+            while i < cs.len() {
+                let ch = cs[i];
+                if ch == '"' {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                if ch == '\\' {
+                    i += 1;
+                    let Some(&esc) = cs.get(i) else {
+                        break;
+                    };
+                    i += 1;
+                    match esc {
+                        '"' => s.push('"'),
+                        '\\' => s.push('\\'),
+                        'n' => s.push('\n'),
+                        'r' => s.push('\r'),
+                        't' => s.push('\t'),
+                        other => {
+                            s.push('\\');
+                            s.push(other);
+                        }
+                    }
+                } else {
+                    s.push(ch);
+                    i += 1;
+                }
+            }
+            if !closed {
+                return Err("unterminated string literal in `syntax` rule".to_string());
+            }
+            out.push(SynTok::Str(s));
+            continue;
+        }
+        if c == '/' {
+            i += 1;
+            let mut pat = String::new();
+            let mut closed = false;
+            while i < cs.len() {
+                let ch = cs[i];
+                if ch == '/' {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                if ch == '\\' {
+                    i += 1;
+                    let Some(&esc) = cs.get(i) else {
+                        break;
+                    };
+                    i += 1;
+                    if esc == '/' {
+                        pat.push('/');
+                    } else {
+                        pat.push('\\');
+                        pat.push(esc);
+                    }
+                } else {
+                    pat.push(ch);
+                    i += 1;
+                }
+            }
+            if !closed {
+                return Err("unterminated regex literal `/.../` in `syntax` rule".to_string());
+            }
+            out.push(SynTok::Regex(pat));
+            continue;
+        }
+        if c.is_ascii_digit() {
+            let start = i;
+            while i < cs.len() && cs[i].is_ascii_digit() {
+                i += 1;
+            }
+            let num: u64 = cs[start..i]
+                .iter()
+                .collect::<String>()
+                .parse()
+                .map_err(|_| "invalid integer in `syntax` rule".to_string())?;
+            out.push(SynTok::Int(num));
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == '_' {
+            let start = i;
+            i += 1;
+            while i < cs.len() && (cs[i].is_ascii_alphanumeric() || matches!(cs[i], '_' | '-')) {
+                i += 1;
+            }
+            out.push(SynTok::Ident(cs[start..i].iter().collect()));
+            continue;
+        }
+        return Err(format!("unexpected character `{c}` in `syntax` rule"));
+    }
+    Ok(out)
+}
+
+struct SynParser<'a> {
+    toks: &'a [SynTok],
+    pos: usize,
+}
+
+impl<'a> SynParser<'a> {
+    fn peek(&self) -> Option<&'a SynTok> {
+        self.toks.get(self.pos)
+    }
+
+    fn peek2(&self) -> Option<&'a SynTok> {
+        self.toks.get(self.pos + 1)
+    }
+
+    fn next(&mut self) -> Option<&'a SynTok> {
+        let t = self.toks.get(self.pos)?;
+        self.pos += 1;
+        Some(t)
+    }
+
+    fn parse_choice(&mut self) -> std::result::Result<Value, String> {
+        let mut branches = vec![self.parse_seq()?];
+        while self.peek() == Some(&SynTok::Pipe) {
+            self.next();
+            branches.push(self.parse_seq()?);
+        }
+        if branches.len() == 1 {
+            Ok(branches.pop().unwrap())
+        } else {
+            let mut m = serde_json::Map::new();
+            m.insert("choice".to_string(), Value::Array(branches));
+            Ok(Value::Object(m))
+        }
+    }
+
+    fn parse_seq(&mut self) -> std::result::Result<Value, String> {
+        let mut items = Vec::new();
+        while let Some(tok) = self.peek() {
+            match tok {
+                SynTok::Pipe | SynTok::RParen | SynTok::FatArrow => break,
+                SynTok::Ident(w) if w == "where" => break,
+                _ => items.push(self.parse_item()?),
+            }
+        }
+        if items.is_empty() {
+            return Err("expected pattern item in `syntax` rule".to_string());
+        }
+        if items.len() == 1 {
+            Ok(items.pop().unwrap())
+        } else {
+            Ok(Value::Array(items))
+        }
+    }
+
+    fn parse_item(&mut self) -> std::result::Result<Value, String> {
+        if let (Some(SynTok::Ident(cap)), Some(SynTok::Colon)) = (self.peek(), self.peek2()) {
+            let cap = cap.clone();
+            self.pos += 2;
+            let inner = self.parse_atom()?;
+            let mut m = serde_json::Map::new();
+            m.insert("capture".to_string(), Value::String(cap));
+            m.insert("of".to_string(), inner);
+            return Ok(Value::Object(m));
+        }
+        self.parse_atom()
+    }
+
+    fn parse_atom(&mut self) -> std::result::Result<Value, String> {
+        let Some(tok) = self.next() else {
+            return Err("unexpected end of `syntax` rule pattern".to_string());
+        };
+        match tok {
+            SynTok::Str(s) => Ok(Value::String(s.clone())),
+            SynTok::Regex(pat) => {
+                let mut m = serde_json::Map::new();
+                m.insert("regex".to_string(), Value::String(pat.clone()));
+                loop {
+                    match self.peek() {
+                        Some(SynTok::Ident(w)) if w == "raw" => {
+                            self.next();
+                            m.insert("skip".to_string(), Value::Bool(false));
+                        }
+                        Some(SynTok::Ident(w)) if w == "label" => {
+                            self.next();
+                            match self.next() {
+                                Some(SynTok::Str(lbl)) => {
+                                    m.insert("label".to_string(), Value::String(lbl.clone()));
+                                }
+                                _ => return Err("expected string after `label`".to_string()),
+                            }
+                        }
+                        _ => break,
+                    }
+                }
+                Ok(Value::Object(m))
+            }
+            SynTok::Ident(w) if w == "host" => {
+                let mut m = serde_json::Map::new();
+                m.insert("host".to_string(), Value::Bool(true));
+                Ok(Value::Object(m))
+            }
+            SynTok::LParen => {
+                if let Some(SynTok::Ident(kw)) = self.peek() {
+                    if kw == "many" {
+                        self.next();
+                        let inner = self.parse_atom()?;
+                        let mut m = serde_json::Map::new();
+                        m.insert("many".to_string(), inner);
+                        loop {
+                            match self.peek() {
+                                Some(SynTok::RParen) => {
+                                    self.next();
+                                    break;
+                                }
+                                Some(SynTok::Ident(k)) if k == "min" => {
+                                    self.next();
+                                    match self.next() {
+                                        Some(SynTok::Int(n)) => {
+                                            m.insert("min".to_string(), Value::Number((*n).into()));
+                                        }
+                                        _ => return Err("expected integer after `min`".to_string()),
+                                    }
+                                }
+                                Some(SynTok::Ident(k)) if k == "join" => {
+                                    self.next();
+                                    match self.next() {
+                                        Some(SynTok::Str(s)) => {
+                                            m.insert("join".to_string(), Value::String(s.clone()));
+                                        }
+                                        _ => return Err("expected string after `join`".to_string()),
+                                    }
+                                }
+                                Some(SynTok::Ident(k)) if k == "sep" => {
+                                    self.next();
+                                    match self.next() {
+                                        Some(SynTok::Str(s)) => {
+                                            m.insert("sep".to_string(), Value::String(s.clone()));
+                                        }
+                                        _ => return Err("expected string after `sep`".to_string()),
+                                    }
+                                }
+                                Some(SynTok::Ident(k)) if k == "as" => {
+                                    self.next();
+                                    match self.next() {
+                                        Some(SynTok::Ident(mode)) => {
+                                            m.insert("as".to_string(), Value::String(mode.clone()));
+                                        }
+                                        _ => return Err("expected mode after `as`".to_string()),
+                                    }
+                                }
+                                other => {
+                                    return Err(format!(
+                                        "unexpected token `{other:?}` inside `(many ...)`"
+                                    ));
+                                }
+                            }
+                        }
+                        return Ok(Value::Object(m));
+                    }
+                    if kw == "quote" {
+                        self.next();
+                        let inner = self.parse_atom()?;
+                        let mut m = serde_json::Map::new();
+                        m.insert("quote".to_string(), inner);
+                        loop {
+                            match self.peek() {
+                                Some(SynTok::RParen) => {
+                                    self.next();
+                                    break;
+                                }
+                                Some(SynTok::Ident(k)) if k == "strip" => {
+                                    self.next();
+                                    m.insert("strip".to_string(), Value::Bool(true));
+                                }
+                                Some(SynTok::Ident(k)) if k == "decode" => {
+                                    self.next();
+                                    match self.next() {
+                                        Some(SynTok::Ident(mode)) => {
+                                            m.insert(
+                                                "decode".to_string(),
+                                                Value::String(mode.clone()),
+                                            );
+                                        }
+                                        Some(SynTok::Str(mode)) => {
+                                            m.insert(
+                                                "decode".to_string(),
+                                                Value::String(mode.clone()),
+                                            );
+                                        }
+                                        _ => return Err("expected codec after `decode`".to_string()),
+                                    }
+                                }
+                                other => {
+                                    return Err(format!(
+                                        "unexpected token `{other:?}` inside `(quote ...)`"
+                                    ));
+                                }
+                            }
+                        }
+                        return Ok(Value::Object(m));
+                    }
+                }
+                let inner = self.parse_choice()?;
+                if self.next() != Some(&SynTok::RParen) {
+                    return Err("expected `)` in `syntax` rule pattern".to_string());
+                }
+                Ok(inner)
+            }
+            SynTok::Ident(r) => {
+                let mut m = serde_json::Map::new();
+                m.insert("ref".to_string(), Value::String(r.clone()));
+                Ok(Value::Object(m))
+            }
+            other => Err(format!("unexpected token `{other:?}` in `syntax` rule pattern")),
+        }
+    }
+}
+
+fn parse_cinch_syntax_block(name: &str, body: &str) -> std::result::Result<Value, String> {
+    let lines: Vec<(usize, &str)> = body
+        .lines()
+        .map(|l| {
+            let trimmed_start = l.trim_start_matches(|c| c == ' ' || c == '\t');
+            let indent = l.len() - trimmed_start.len();
+            let clean = strip_syn_comment(trimmed_start).trim_end();
+            (indent, clean)
+        })
+        .filter(|(_, s)| !s.is_empty())
+        .collect();
+
+    let mut entry: Option<String> = None;
+    let mut helpers = serde_json::Map::new();
+    let mut rules = serde_json::Map::new();
+
+    let mut idx = 0usize;
+    while idx < lines.len() {
+        let (indent, line) = lines[idx];
+        if let Some(rest) = line.strip_prefix("entry ") {
+            let e = rest.trim();
+            if e.is_empty() {
+                return Err("`entry` requires a rule name".to_string());
+            }
+            entry = Some(e.to_string());
+            idx += 1;
+            continue;
+        }
+        if line == "helpers" {
+            idx += 1;
+            while idx < lines.len() && lines[idx].0 > indent {
+                let hline = lines[idx].1;
+                let Some((lhs, rhs)) = hline.split_once('=') else {
+                    return Err(format!("expected `<alias> = <Module.fn>` in `helpers`, got `{hline}`"));
+                };
+                let k = lhs.trim();
+                let v = rhs.trim();
+                if k.is_empty() || v.is_empty() {
+                    return Err(format!("invalid helper binding `{hline}`"));
+                }
+                helpers.insert(k.to_string(), Value::String(v.to_string()));
+                idx += 1;
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("rule ") {
+            let Some((rname_raw, rhs_first)) = rest.split_once('=') else {
+                return Err(format!("expected `rule <name> = <pattern>`, got `{line}`"));
+            };
+            let rname = rname_raw.trim();
+            if rname.is_empty() {
+                return Err(format!("missing rule name in `{line}`"));
+            }
+            let mut expr_buf = String::from(rhs_first.trim());
+            let mut equal_checks: Vec<Value> = Vec::new();
+            let mut distinct_checks: Vec<Value> = Vec::new();
+            let mut members_checks: Vec<Value> = Vec::new();
+            let mut emit_str: Option<String> = None;
+
+            idx += 1;
+            while idx < lines.len() && lines[idx].0 > indent {
+                let cont = lines[idx].1;
+                if cont.starts_with("where ") {
+                    let ctoks = tokenize_syn_expr(&cont["where ".len()..])?;
+                    match ctoks.as_slice() {
+                        [SynTok::Ident(kind), SynTok::Ident(a), SynTok::Ident(b)]
+                        | [SynTok::Ident(kind), SynTok::Ident(a), SynTok::Ident(b), SynTok::Str(_)]
+                            if kind == "equal" =>
+                        {
+                            equal_checks.push(Value::Array(vec![
+                                Value::String(a.clone()),
+                                Value::String(b.clone()),
+                            ]));
+                        }
+                        [SynTok::Ident(kind), SynTok::Ident(cap)]
+                        | [SynTok::Ident(kind), SynTok::Ident(cap), SynTok::Str(_)]
+                            if kind == "distinct" =>
+                        {
+                            distinct_checks.push(Value::String(cap.clone()));
+                        }
+                        [SynTok::Ident(kind), SynTok::Ident(cap), SynTok::Ident(set)]
+                        | [SynTok::Ident(kind), SynTok::Ident(cap), SynTok::Ident(set), SynTok::Str(_)]
+                            if kind == "members" =>
+                        {
+                            members_checks.push(Value::Array(vec![
+                                Value::String(cap.clone()),
+                                Value::String(set.clone()),
+                            ]));
+                        }
+                        _ => {
+                            return Err(format!(
+                                "invalid `where` constraint in rule `{rname}`: `{cont}`"
+                            ));
+                        }
+                    }
+                } else if cont.starts_with("=>") {
+                    let etoks = tokenize_syn_expr(&cont[2..])?;
+                    match etoks.as_slice() {
+                        [SynTok::Str(s)] => emit_str = Some(s.clone()),
+                        _ => {
+                            return Err(format!(
+                                "expected string template after `=>` in rule `{rname}`"
+                            ));
+                        }
+                    }
+                } else {
+                    expr_buf.push(' ');
+                    expr_buf.push_str(cont);
+                }
+                idx += 1;
+            }
+
+            let toks = tokenize_syn_expr(&expr_buf)?;
+            let mut parser = SynParser { toks: &toks, pos: 0 };
+            let pattern = parser.parse_choice()?;
+            if parser.peek() == Some(&SynTok::FatArrow) {
+                parser.next();
+                match parser.next() {
+                    Some(SynTok::Str(s)) => emit_str = Some(s.clone()),
+                    _ => {
+                        return Err(format!(
+                            "expected string template after `=>` in rule `{rname}`"
+                        ));
+                    }
+                }
+            }
+            if parser.pos < toks.len() {
+                return Err(format!(
+                    "unexpected trailing token `{:?}` in rule `{rname}`",
+                    toks[parser.pos]
+                ));
+            }
+
+            let mut rule_obj = serde_json::Map::new();
+            rule_obj.insert("pattern".to_string(), pattern);
+            if let Some(em) = emit_str {
+                rule_obj.insert("emit".to_string(), Value::String(em));
+            }
+            if !equal_checks.is_empty() {
+                rule_obj.insert("equal".to_string(), Value::Array(equal_checks));
+            }
+            if !distinct_checks.is_empty() {
+                rule_obj.insert("distinct".to_string(), Value::Array(distinct_checks));
+            }
+            if !members_checks.is_empty() {
+                rule_obj.insert("members".to_string(), Value::Array(members_checks));
+            }
+            rules.insert(rname.to_string(), Value::Object(rule_obj));
+            continue;
+        }
+        return Err(format!("unexpected directive `{line}` in `syntax {name} where`"));
+    }
+
+    let entry = entry.ok_or_else(|| format!("`syntax {name} where` missing `entry <rule>`"))?;
+    let mut top = serde_json::Map::new();
+    top.insert("version".to_string(), Value::Number(1u64.into()));
+    top.insert("name".to_string(), Value::String(name.to_string()));
+    top.insert("entry".to_string(), Value::String(entry));
+    if !helpers.is_empty() {
+        top.insert("helpers".to_string(), Value::Object(helpers));
+    }
+    top.insert("rules".to_string(), Value::Object(rules));
+    Ok(Value::Object(top))
+}
+

@@ -836,3 +836,109 @@ module Web.Live.Template where
 
   render-live-html :: LiveNode -> SafeHtml
   render-live-html node = unsafe-raw-html (render-live-html-string node)
+
+  -- ---------------------------------------------------------------------------
+  -- Declarative LiveView/HEEx syntax island (`import syntax Web.Live.Template as live`)
+  -- ---------------------------------------------------------------------------
+
+  syntax live where
+    entry root
+
+    helpers
+      el = Live.live-el
+      text = Live.live-text
+      dyn-text = Live.live-dyn-text
+      raw = Live.live-raw
+      node = Live.live-node
+      frag = Live.live-frag
+      comment = Live.live-comment
+      attr = Live.live-attr
+      bool-attr = Live.live-bool-attr
+      dyn-attr = Live.live-dyn-attr
+      event = Live.live-event
+      when = Live.live-when
+      each = Live.live-each
+
+    rule root = nodes:(many node join ", ") "}"
+      => "(${@frag} [${nodes}])"
+    rule node = comment
+      | if-block
+      | for-block
+      | fragment
+      | component-self-closing
+      | component
+      | self-closing
+      | void-element
+      | element
+      | text
+      | html-entity
+      | raw-expression
+      | text-interpolation
+      | hash-interpolation
+      | expression
+      | text-sigil
+    rule comment = comment-empty | comment-nonempty
+    rule comment-empty = "<!--" "-->"
+      => "(${@comment} \"\")"
+    rule comment-nonempty = "<!--" body:(quote (many comment-part min 1 join "")) "-->"
+      => "(${@comment} ${body})"
+    rule comment-part = /[^-]+/ raw label "comment text" | /-[^-]/ raw label "comment dash"
+    rule if-block = "@if" cond:host "{" then-nodes:(many node join ", ") "}" else-part:(many else-clause join ", ")
+      => "(${@when} (${cond}) (${@frag} [${then-nodes}]) (${@frag} [${else-part}]))"
+    rule else-clause = "@else" "{" else-nodes:(many node join ", ") "}"
+      => "${else-nodes}"
+    rule for-block = "@for" binder:(/[a-z][a-zA-Z0-9_-]*/ label "loop binder") "in" items:host "{" body:(many node join ", ") "}"
+      => "(${@each} (${items}) (\\${binder} -> (${@frag} [${body}])))"
+    rule element = "<" tag:(quote (/[a-z][a-zA-Z0-9-]*/ raw label "HTML tag name")) attrs:(many any-attribute join ", ") ">" children:(many node join ", ") "</" end:(quote (/[a-z][a-zA-Z0-9-]*/ label "closing HTML tag name")) ">"
+      where equal tag end
+      => "(${@el} ${tag} [${attrs}] [${children}])"
+    rule self-closing = "<" tag:(quote (/[a-z][a-zA-Z0-9-]*/ raw label "HTML tag name")) attrs:(many any-attribute join ", ") "/>"
+      => "(${@el} ${tag} [${attrs}] [])"
+    rule void-element = "<" tag:(quote (/area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr/ raw label "HTML5 void tag name")) attrs:(many void-attribute join ", ") ">"
+      => "(${@el} ${tag} [${attrs}] [])"
+    rule void-attribute = /[ \t\r\n]+/ raw label "attribute whitespace" item:any-attribute
+      => "${item}"
+    rule component = "<" tag:(/[A-Z][a-zA-Z0-9]*/ raw label "component name") attrs:(many any-property join ", ") ">" children:(many node join ", ") "</" end:(/[A-Z][a-zA-Z0-9]*/ label "closing component name") ">"
+      where equal tag end
+      => "(component-${tag} (${tag}Props { ${attrs} }) [${children}])"
+    rule component-self-closing = "<" tag:(/[A-Z][a-zA-Z0-9]*/ raw label "component name") attrs:(many any-property join ", ") "/>"
+      => "(component-${tag} (${tag}Props { ${attrs} }) [])"
+    rule any-attribute = phx-event-attribute
+      | event-colon-attribute
+      | event-dash-attribute
+      | dynamic-attribute
+      | static-attribute
+      | boolean-attribute
+    rule phx-event-attribute = "phx-" event:(quote (/click-away|click|change|submit|blur|focus|window-keydown|window-keyup|window-focus|window-blur|keydown|keyup|viewport-top|viewport-bottom|mounted|updated|remove/ raw label "LiveView event directive")) "=" handler:(host | (quote /"[^"\n]*"/ strip decode html) | (quote /'[^'\n]*'/ strip decode html))
+      => "(${@event} ${event} (${handler}))"
+    rule event-colon-attribute = "on:" event:(quote (/[a-z][a-zA-Z0-9-]*/ raw label "DOM event name")) "=" handler:host
+      => "(${@event} ${event} (${handler}))"
+    rule event-dash-attribute = "on-" event:(quote (/[a-z][a-zA-Z0-9-]*/ raw label "DOM event name")) "=" handler:host
+      => "(${@event} ${event} (${handler}))"
+    rule dynamic-attribute = name:(quote (/[a-z][a-zA-Z0-9:_-]*/ label "attribute name")) "=" value:host
+      => "(${@dyn-attr} ${name} (${value}))"
+    rule static-attribute = name:(quote (/[a-z][a-zA-Z0-9:_-]*/ label "attribute name")) "=" value:((quote /"[^"\n]*"/ strip decode html) | (quote /'[^'\n]*'/ strip decode html))
+      => "(${@attr} ${name} (${value}))"
+    rule boolean-attribute = name:(quote (/[a-z][a-zA-Z0-9:_-]*/ label "boolean attribute name"))
+      => "(${@bool-attr} ${name})"
+    rule any-property = property | boolean-property
+    rule property = name:(/[a-z][a-zA-Z0-9-]*/ label "property name") "=" value:(host | (quote /"[^"\n]*"/ strip decode html) | (quote /'[^'\n]*'/ strip decode html))
+      => "${name} = (${value})"
+    rule boolean-property = name:(/[a-z][a-zA-Z0-9-]*/ label "boolean property name")
+      => "${name} = True"
+    rule raw-expression = "@" body:host
+      => "(${@raw} (${body}))"
+    rule text-interpolation = "$" body:host
+      => "(${@dyn-text} (${body}))"
+    rule hash-interpolation = "#" body:host
+      => "(${@dyn-text} (${body}))"
+    rule expression = body:host
+      => "(${@node} (${body}))"
+    rule text = body:(quote (/[^<{}$#@&]+/ raw label "LiveView static text"))
+      => "(${@text} ${body})"
+    rule html-entity = body:(quote (/&#x[0-9a-fA-F]+;|&#X[0-9a-fA-F]+;|&#[0-9]+;|&[a-zA-Z0-9]+;|&/ raw label "HTML entity or ampersand") decode html)
+      => "(${@text} ${body})"
+    rule text-sigil = body:(quote (/[$#@]/ raw label "LiveView static sigil"))
+      => "(${@text} ${body})"
+    rule fragment = "<>" children:(many node join ", ") "</>"
+      => "(${@frag} [${children}])"

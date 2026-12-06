@@ -98,8 +98,8 @@ A Cinch module opts into markup islands explicitly per file:
 module App.Pages where
   import Web.Html as Html
   import Web.Live.Template as Live
-  import syntax "../packages/web/syntax/html.syntax.json" as html
-  import syntax "../packages/web/syntax/live.syntax.json" as live
+  import syntax Web.Html as html
+  import syntax Web.Live.Template as live
 ```
 
 Key design invariants enforced by `engine.rs` and the Cinch parser:

@@ -37,8 +37,8 @@ module Main where
   import Web.Scale
   import Web.Sim
 
-  import syntax "../syntax/html.syntax.json" as html
-  import syntax "../syntax/live.syntax.json" as live
+  import syntax Web.Html as html
+  import syntax Web.Live.Template as live
 
   has-substr :: String -> String -> Bool
   has-substr needle haystack = string-contains needle haystack
