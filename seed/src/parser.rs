@@ -1831,6 +1831,7 @@ impl<'a> Parser<'a> {
                     // operator `|` (surface grammar local amendments
                     // section 6: the contextual Pipe rule).
                     Tok::Pipe => "|".to_string(),
+                    Tok::Dollar => "$".to_string(),
                     t => {
                         return Err(self.err(format!(
                             "expected an operator name in parentheses, found {}",
@@ -2191,6 +2192,7 @@ impl<'a> Parser<'a> {
                         // local amendments section 6): a bare `|` in
                         // operator-name position is the operator `|`.
                         Tok::Pipe => "|".to_string(),
+                        Tok::Dollar => "$".to_string(),
                         t => {
                             return Err(p.err(format!(
                                 "expected an operator name in parentheses, found {}",
@@ -3168,6 +3170,10 @@ impl<'a> Parser<'a> {
                     self.bump();
                     ops.push(Name::new("|", op_span));
                 }
+                Tok::Dollar => {
+                    self.bump();
+                    ops.push(Name::new("$", op_span));
+                }
                 t => {
                     return Err(self.err(format!(
                         "expected an operator in the fixity declaration, found {}",
@@ -3570,7 +3576,7 @@ impl<'a> Parser<'a> {
                 "memo bindings (`~ pattern = term`) are not supported in the bootstrap slice",
             )),
             Tok::If => self.parse_if(),
-            Tok::Case => self.parse_case(),
+            Tok::Case | Tok::Do => self.parse_annotation(),
             // `forget p from e`, `narrow e to T with w`, and `by <tactic>`
             // are contextual forms at term start: `forget`/`from`/`narrow`/`by`
             // stay ordinary names everywhere else (patterns, argument spines,
@@ -3583,7 +3589,6 @@ impl<'a> Parser<'a> {
             }
             Tok::VarId(s) if s == "assert" && self.starts_assert_by() => self.parse_assert_by(),
             Tok::VarId(s) if s == "have" && self.starts_have_by() => self.parse_have_by(),
-            Tok::Do => self.parse_do(),
             Tok::Handle => self.parse_handle(),
             Tok::With => self.parse_with(),
             Tok::Forall => Err(self.err(
@@ -4558,10 +4563,18 @@ impl<'a> Parser<'a> {
         Ok(t)
     }
 
-    /// `application { operator, application }`, with `$` taking a full term
-    /// on its right and ending the chain.
+    /// `operand { operator, operand }`, with `$` taking a full term
+    /// on its right and ending the chain. Layout-delimited `case` and `do`
+    /// blocks act as operands directly, and other term-starting forms
+    /// (`\`, `let`, `letrec`, `if`, `handle`, `with`) are accepted as the
+    /// final right operand of any infix operator without extra parentheses.
     fn parse_infix_chain(&mut self) -> Result<Term> {
-        let mut terms = vec![self.parse_application()?];
+        let first = match self.peek_tok() {
+            Tok::Case => self.parse_case()?,
+            Tok::Do => self.parse_do()?,
+            _ => self.parse_application()?,
+        };
+        let mut terms = vec![first];
         let mut ops: Vec<Name> = Vec::new();
         loop {
             let span = self.peek().span;
@@ -4596,7 +4609,20 @@ impl<'a> Parser<'a> {
                 return Ok(Term::Infix(vec![lhs, rhs], vec![name], chain_span));
             }
             ops.push(name);
-            terms.push(self.parse_application()?);
+            match self.peek_tok() {
+                Tok::Case => terms.push(self.parse_case()?),
+                Tok::Do => terms.push(self.parse_do()?),
+                Tok::Backslash
+                | Tok::Let
+                | Tok::Letrec
+                | Tok::If
+                | Tok::Handle
+                | Tok::With => {
+                    terms.push(self.parse_term()?);
+                    break;
+                }
+                _ => terms.push(self.parse_application()?),
+            }
         }
         let span = terms[0].span();
         if ops.is_empty() {
@@ -4810,7 +4836,9 @@ impl<'a> Parser<'a> {
                     self.bump();
                     return Ok(Term::Unit(span));
                 }
-                if (matches!(self.peek_tok(), Tok::Op(_)) || matches!(self.peek_tok(), Tok::Pipe))
+                if (matches!(self.peek_tok(), Tok::Op(_))
+                    || matches!(self.peek_tok(), Tok::Pipe)
+                    || matches!(self.peek_tok(), Tok::Dollar))
                     && matches!(self.peek_tok_at(1), Some(Tok::RParen))
                 {
                     let op = match self.bump().tok {
@@ -4818,6 +4846,7 @@ impl<'a> Parser<'a> {
                         // The contextual Pipe rule (surface grammar
                         // local amendments section 6).
                         Tok::Pipe => "|".to_string(),
+                        Tok::Dollar => "$".to_string(),
                         _ => unreachable!(),
                     };
                     self.bump();
