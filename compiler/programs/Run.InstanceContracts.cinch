@@ -1,6 +1,11 @@
 module Main where
-  import Cinch.Type
-  import Cinch.Core
+  import Cinch.Type.Syntax (KFun, KType, Quant, UApp, UBound, UCon, UFun, UType, cell)
+  import Cinch.Type.Pretty (empty-store, enter-level)
+  import Cinch.Type (Requirement, Scheme, mono, open-qualified, qualified, scheme-params, scheme-requirements)
+  import Cinch.Core.Syntax (CInt, CLocal, CPVar, CoreGiven, local-id)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Total (core-definition-result-types)
+  import Cinch.Core.Reduce (core-definition-closed)
   import Cinch.Instance
   import Text.Lex (Span)
   import Data.Path (path-from-string)

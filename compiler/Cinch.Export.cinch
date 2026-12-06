@@ -7,10 +7,13 @@ module Cinch.Export where
   import Cinch.Elaboration (Elaboration, elaboration-bindings, elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-declarations, elaboration-law-observations, elaboration-rewrite-assumptions, elaboration-proof-todos, elaboration-repr-assumptions, TemporalRow, elaboration-type-families, elaboration-data-families, elaboration-promoted-ctors, elaboration-data-param-kinds, elaboration-promoted-fns, PromotedDataKind, PDKType, PDKNat, PDKString, PDKList, PDKTuple, PDKData, PDKArg, PDKEnd, PromotedCtorInfo, DataFamilyInfo, CheckedBinding, checked-name, checked-scheme, checked-role, checked-foreign-plan, checked-c-export, checked-intrinsic-symbol, scalar-promise-matches, portable-default-export-table, portable-default-export-lookup)
   import Cinch.Elaboration (elaboration-typed-contracts-representable)
   import Cinch.Logical (specification-names)
-  import Cinch.Core (CoreEffect, CoreData, DataLayout, CoreDefinition, core-data-name, core-data-constructors, core-constructor-fields)
+  import Cinch.Core.Syntax (CoreEffect, CoreData, DataLayout, core-data-name, core-data-constructors, core-constructor-fields)
+  import Cinch.Core.Ops (CoreDefinition)
   import Cinch.Typing.Context (task-source-forwarder, task-forwarder-type)
   import Cinch.Instance
-  import Cinch.Type
+  import Cinch.Type.Syntax (KEffect, KFun, KProp, KRegion, KRow, KType, KValue, Kind, TypeFamilyRule, TypeFamilyRuleSet, UApp, UCon, UType, carrier-tree, kind-tree, type-text)
+  import Cinch.Type.Subst (same-shape)
+  import Cinch.Type (scheme-body)
   import Cinch.Promote (PromotedFn, promoted-fn-json)
   import Cinch.ExportType
   import Cinch.Foreign (ForeignPlan, foreign-document, foreign-primitive-assumptions, foreign-trust-contract, foreign-primitive-selection, foreign-primitive-proof, foreign-primitive-cache-entries)

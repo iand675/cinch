@@ -3,11 +3,13 @@ module Main where
   import Cinch.Parse (parse-program)
   import Cinch.Check (check-and-retain)
   import Cinch.Resolve (resolve-program)
-  import Cinch.Infer
-  import Cinch.Core
+  import Cinch.Core.Syntax (CoreEffect, CoreOperation, core-effect-closed)
+  import Cinch.Core.Ops (CoreDefinition)
+  import Cinch.Core.Reduce (core-definition-closed)
   import Cinch.Global
   import Cinch.Typing.Context (TypingContext, close-typing-context-with-effects)
-  import Cinch.Type
+  import Cinch.Type.Syntax (KEffect, KFun, KRegion, KType, Kind, Quant, UApp, UArg, UBound, UCon, UEnd, UFun, UFunEff, UIndex, URow, value-kind)
+  import Cinch.Type (MkScheme, Scheme, mono)
   import Cinch.Index (IBound)
   import Cinch.Report (render-diagnostics)
   import Text.Lex (Span)

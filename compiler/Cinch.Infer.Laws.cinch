@@ -1,0 +1,1359 @@
+module Cinch.Infer.Laws where
+
+  import Cinch.Ast
+  import Cinch.Type.Syntax (IntrinsicOrigin, KProp, KType, Kind, Quant, Store, UApp, UBound, UCompare, UCon, UEnd, UForall, UFun, UFunEff, UIndex, UMeta, UPi, UProofFun, UQual, URefine, URow, UType, add-error, store-error-count, value-carrier)
+  import Cinch.Type.Pretty (enter-level, restore-level)
+  import Cinch.Type.Subst (kind-equal, normalize, refinement-view, store-errors, type-kind, unify)
+  import Cinch.Type (Scheme, add-diagnostics, map-requirements, map-scheme-types, mono, open-qualified, qualified, scheme-body, scheme-params, scheme-requirements, store-clear-errors, store-collect-goals, store-current-decl, store-proof-goals, store-raw-goals, store-with-goals, substitute-bound, with-current-decl, with-families-and-promoted)
+  import Cinch.Promote
+  import Cinch.Index
+  import Cinch.Total
+  import Cinch.BodyContract
+  import Cinch.SourceDeclarationPlan (SourceDeclarationPlan, source-plan-unit, source-unit-headers, source-unit-runtime, source-unit-proofs)
+  import Cinch.Guarded
+  import Cinch.ProofGoals (GoalFailed, GoalHole, StepFailed, TacticStepOutcome, SiteProofHole, SiteProofFailure, ProofGoalSnapshot)
+  import Data.Nat (nat-to-int)
+  import Text.Scan (string-starts-with)
+  import Cinch.Core.Syntax (CApply, CApplyEff, CDischarge, CLocal, CPVar, CPWild, CProofTodo, CRequire, CSpawn, CUse, CoreData, CoreEffect, CoreOperation, CorePattern, CoreTerm, core-effect-closed, term-children)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition, ProofScope, TotalCoreSources, core-definition-has-proof-todo, normalize-term-types, scheme-concludes-prop, task-parts)
+  import Cinch.Core.Total (make-proof-scope, with-checked-body-bindings)
+  import Cinch.Core.Grind.Poly (reflexive-equality)
+  import Cinch.Core.Grind.Simplex (core-definition-identical, with-proof-core-sources)
+  import Cinch.Core.Reduce (core-definition-closed)
+  import Cinch.Core.Bytes (core-sources-index, extend-structural-core-registry, extend-total-core-sources, indexed-source-body, seal-definition-with-effects)
+  import Cinch.Logical (check-specification, check-proof-source)
+  import Cinch.Instance
+  import Cinch.Global
+  import Cinch.Contracts (expr-references, ImportedClasses, imported-class-row, referenced)
+  import Cinch.Load (InterfaceSet, nominal-owner)
+  import Cinch.Usage (UsageShape)
+  import Cinch.ExportType (export-global, diagnostic-member-name)
+  import Cinch.Typing.Context (has)
+  import Cinch.Dictionary (resolve-inventory-definition)
+  import Cinch.Nominal (interface-global, resolved-nominals)
+  import Cinch.Report (Diagnostic)
+  import Cinch.Document
+  import Text.Lex (Span)
+  import Algebra.Semigroup
+  import Data.Array
+  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-delete, hash-map-is-empty)
+  import Cinch.Parallel (CompileTuning, tuning-chunk-size, chunk-list, flatten-lists)
+  import Cinch.MutationCore (defining-identity)
+  import Cinch.Elaboration (CheckedBinding, ConstructorFamilies)
+  import Cinch.Elaboration (EnvCache, MkBodyBinding)
+  import Cinch.Elaboration (MkBodyContext, MkCheckedBinding, MkCheckedBodies)
+  import Cinch.Elaboration (MkConditionalBinding, MkErasedBinding, MkForeignBinding)
+  import Cinch.Elaboration (MkIntrinsicBinding, MkLocalBinding, MkProofBinding)
+  import Cinch.Elaboration (MkProofDefinition, MkRefinedLocal, MkRegistrationMissing, MkSimpLemma)
+  import Cinch.Elaboration (MkValueBinding)
+  import Cinch.Elaboration (SourceMethod)
+  import Cinch.Elaboration (checked-name)
+  import Cinch.Elaboration (checked-primitive-implementation, checked-scheme)
+  import Cinch.Elaboration (env-body-context)
+  import Cinch.Elaboration (env-guarded-bindings, function-clauses, guarded-members, has, has-definition)
+  import Cinch.Elaboration (lookup-binding)
+  import Cinch.Elaboration (primitive-type, same-type)
+  import Cinch.Elaboration (zero)
+  import Cinch.Infer.Context (ByteObservation, CheckedBodiesObservation, ImportedSyntax, RawProofHeaderObservation, TypeContext, context-kind, context-type-families, ctor-has-type-universe-field, env-proof-core-scope, field, find-refinement, proof-context, root-name)
+  import Cinch.Infer.Promoted (convert-predicate, imported-scheme, make-scheme, parameters)
+  import Cinch.Infer.Imports (bind-arrow-pattern, context-promoted-fns, env-givens, env-inventory, indexed, is-corec-proof-name, normalized-intrinsic-origins, opened-locals)
+  import Cinch.Infer.Singleton (defaults)
+  import Cinch.Infer.Record (bisim-delay-body, pat-args-list, reduce-bisim-utype, unwind-proof-app)
+  import Cinch.Infer.Pattern (refl-failure, snapshot-proof-goal)
+  import Cinch.Infer.Bisim (first-guard-error)
+  import Cinch.Infer.Expr (erased-argument-checked)
+  import Cinch.Infer.Proof (context-add-identity, identity-scheme, imported-kinds, structural-type-names)
+  import Cinch.Infer.Body (NominalStep, add-binding, context-add-total, decl-has-hint, indexed-clauses, insert-binding-trie, reverse-prepend, split-body-context, typed-class)
+  import Cinch.Infer.Alloc (DataGraph, bind-value-parameters, check-definition-with-annotations, check-native-binding-contracts, checked-imported-default, checked-member-annotation, class-member-names, data-neighbors, inherited-default-clauses, instance-member-errors, is-multishot-op, member-annotation)
+
+  export BodyErr, BodyOk, BodyOutcome, BodyWork, CheckFunctionWork, CheckMissingWork, ElaborationImports, InstanceBodyPlans, SourceBodyRun, SourceModuleRun, add-families, cache-body-context, check-body-work-batch, check-body-work-parallel, check-corec-proof-rules-loop, checked-effects, checked-source-instances-with, codata-cycle-member, collect-clauses-proof-todos, collect-defs-proof-todos, data-graph, env-body-bindings, extend-external-families, families-of, first-recursive-reference, has-native-source-header, imported-families, index-native-contracts, name-set, native-defining-header, native-source-headers, proof-signatures, proof-syntax-concludes-bisim, proof-syntax-is-quantified, register-source-proofs, source-dictionary-instance-definitions, source-group-definitions, source-group-failed, source-group-instances, source-header-contracts-indexed, source-header-descriptions, source-header-primitives, source-native-proof-type-children, source-publish-group, source-run-store, source-unit-declarations
+
+  structural-type-names-list :: List TypeExpr -> List String
+  structural-type-names-list elems = case elems of [] -> []; first : rest -> structural-type-names first <> structural-type-names-list rest
+  -- Every type name a declaration's body mentions, walking the formers the
+  -- source grammar puts between a field and its type. `type-names` above is
+  -- the reference set the fast-path probe reads, so this walker is separate
+  -- and only the reference graph uses it: an evidence field's carrier and a
+  -- dependent binder's carrier are structural occurrences too.
+  ctor-data-references :: List (String, TypeExpr) -> List String
+  ctor-data-references cs = case cs of [] -> []; (name, ty) : rest -> structural-type-names ty <> ctor-data-references rest
+  -- The reference graph of a module's data declarations, built once.
+  --
+  -- A declaration's group is a question about the whole module, and
+  -- `register` asks it for every data declaration. Answered from the
+  -- declaration list each time, one group costs a reachability search per
+  -- candidate whose every step scans every declaration, which is cubic in
+  -- the module and was most of a self-compile (design/compilation-speed.md
+  -- section 2.22). The graph holds what those scans computed: the data and
+  -- record names in declaration order, each name's out edges, and each
+  -- name's in edges. A record contributes through both of its forms (the
+  -- single-constructor data it lowers to and its own field list), so a name
+  -- can be declared twice and its edges are the union. The declarations
+  -- ride along for the one other question `register` asks of the module.
+  data-graph :: List Decl -> DataGraph
+  data-graph ds = data-graph-from ds ds [] hash-map-empty hash-map-empty
+  data-graph-from :: List Decl -> List Decl -> List String -> HashMap String (List String) -> HashMap String (List String) -> DataGraph
+  data-graph-from all ds names out into = case ds of
+    [] -> DataGraph all (reverse names) out into
+    d : rest -> (case d of
+      DData s name ps cs -> data-graph-declared all name (ctor-data-references cs) rest names out into
+      DRecord s name ps fields -> data-graph-declared all name (ctor-data-references fields) rest names out into
+      other -> data-graph-from all rest names out into)
+  data-graph-declared :: List Decl -> String -> List String -> List Decl -> List String -> HashMap String (List String) -> HashMap String (List String) -> DataGraph
+  data-graph-declared all name references rest names out into =
+    data-graph-from all rest (name : names) (hash-map-insert name (references <> data-neighbors name out) out) (data-graph-into name references into)
+  data-graph-into :: String -> List String -> HashMap String (List String) -> HashMap String (List String)
+  data-graph-into from references into = case references of
+    [] -> into
+    referenced : rest -> data-graph-into from rest (hash-map-insert referenced (from : data-neighbors referenced into) into)
+  checked-prefix-body-context :: List CheckedBinding -> Option BodyBindings
+  checked-prefix-body-context env = case env of
+    [] -> Some empty-body-bindings
+    (MkBodyContext context names index cache) : rest -> Some context
+    (MkCheckedBodies context) : rest -> Some (context.bodies)
+    (MkBodyBinding binding) : rest -> case checked-prefix-body-context rest of
+      Some context -> extend-body-bindings binding context
+      None -> None
+    other : rest -> checked-prefix-body-context rest
+
+  cache-body-context :: List CheckedBinding -> Store -> (List CheckedBinding, Store)
+  cache-body-context env st =
+    if contains-lexical-binding env then (env, st)
+    else case checked-prefix-body-context env of
+      None -> (env, add-error zero "conflicting body contracts in proof context" st)
+      Some context ->
+        let cache = env-cache env in
+        case split-body-context env [] of
+          (prefix-rev, prior) -> case prior of
+            None -> (case insert-binding-trie prefix-rev hash-map-empty 0 MkRegistrationMissing of
+              (names, index) -> ((MkBodyContext context names index cache) : env, st))
+            Some (prev-names, (prev-count, (prev-trie, rest))) ->
+              (case prefix-rev of
+                [] -> (env, st)
+                other -> (case insert-binding-trie prefix-rev prev-names prev-count prev-trie of
+                  (names, index) -> ((MkBodyContext context names index cache) : reverse-prepend prefix-rev rest, st)))
+  -- The marker seals module declarations. A lexical environment still uses
+  -- the ordinary walks so every proof keeps its identity and write history.
+  contains-lexical-binding :: List CheckedBinding -> Bool
+  contains-lexical-binding env = case env of
+    [] -> False
+    binding : rest -> (case binding of
+      MkBodyContext context names index cache -> False
+      MkLocalBinding name scheme id level -> True
+      MkRefinedLocal name orig ref id level -> True
+      MkValueBinding name scheme id level value -> True
+      MkErasedBinding name predicate id origin write -> True
+      MkProofBinding origin write fact -> True
+      other -> contains-lexical-binding rest)
+  -- The position of the first binding of each name in `env`.
+  binding-names :: List CheckedBinding -> HashMap String Nat
+  binding-names env = binding-positions env 0
+  binding-positions :: List CheckedBinding -> Nat -> HashMap String Nat
+  binding-positions env position = case env of
+    [] -> hash-map-empty
+    b : rest -> hash-map-insert (checked-name b) position (binding-positions rest (position + 1))
+  -- The projections of a whole environment, folded once at the seal.
+  env-cache :: List CheckedBinding -> EnvCache
+  env-cache env = EnvCache (env-inventory env) (env-guarded-bindings env) (env-givens env) (env-proof-core-scope env)
+  env-body-bindings :: List CheckedBinding -> List BodyBinding
+  env-body-bindings env = case env of [] -> []; (MkBodyBinding binding) : rest -> binding : (env-body-bindings rest); other : rest -> env-body-bindings rest
+  add-families :: List (String, List String) -> HashMap String (List String) -> ConstructorFamilies
+  add-families rows table = case rows of
+    [] -> ConstructorFamilies table
+    (name, constructors) : rest -> add-families rest (hash-map-insert name constructors table)
+
+  families-of :: List Decl -> List (String, List String)
+  families-of ds = collect-families-of ds ds
+  data-instance-ctor-names :: String -> List Decl -> List String
+  data-instance-ctor-names owner ds = case ds of
+    [] -> []
+    (DDataInstance _ name _ cs) : rest ->
+      if name == owner then ctor-names cs <> data-instance-ctor-names owner rest
+      else data-instance-ctor-names owner rest
+    _ : rest -> data-instance-ctor-names owner rest
+  collect-families-of :: List Decl -> List Decl -> List (String, List String)
+  collect-families-of all ds = case ds of
+    [] -> []
+    (DData s name ps cs) : rest -> (name, runtime-ctor-names cs) : (collect-families-of all rest)
+    (DDataFamily s name ps) : rest -> (name, data-instance-ctor-names name all) : (collect-families-of all rest)
+    d : rest -> collect-families-of all rest
+  runtime-ctor-names :: List (String, TypeExpr) -> List String
+  runtime-ctor-names cs = case cs of
+    [] -> []
+    (name, ty) : rest -> if ctor-has-type-universe-field ty then runtime-ctor-names rest else name : (runtime-ctor-names rest)
+  extend-external-families :: List Decl -> HashMap String (List String) -> HashMap String (List String)
+  extend-external-families ds table = case ds of
+    [] -> table
+    (DDataInstance _ name _ cs) : rest ->
+      let next = case hash-map-lookup name table of
+            Some existing -> hash-map-insert name (existing <> ctor-names cs) table
+            None -> table in
+      extend-external-families rest next
+    _ : rest -> extend-external-families rest table
+  ctor-names :: List (String, TypeExpr) -> List String
+  ctor-names cs = case cs of [] -> []; (name, ty) : rest -> name : (ctor-names rest)
+  external-ctor-names :: Json -> List String
+  external-ctor-names rows = case rows of JArr (JStr name) rest -> (interface-global name) : (external-ctor-names rest); other -> []
+  -- A constructor family can appear in many resolved schemes. Keep the
+  -- first defining row, then encode its identities once for coverage lookup.
+  collect-external-families :: Json -> (HashMap String (), HashMap String (List String)) -> (HashMap String (), HashMap String (List String))
+  collect-external-families rows state = case (rows, state) of
+    (JArr row rest, (seen, indexed)) -> (case (field "identity" row, field "kind" row) of
+      (JStr identity, JStr category) | (category == "data") -> (case hash-map-lookup identity seen of
+        Some prior -> collect-external-families rest state
+        None -> collect-external-families rest (hash-map-insert identity () seen,
+          hash-map-insert (interface-global identity) (external-ctor-names (field "constructors" row)) indexed))
+      other -> collect-external-families rest state)
+    other -> state
+  collect-imported-families :: List Decl -> (HashMap String (), HashMap String (List String)) -> HashMap String (List String)
+  collect-imported-families declarations state = case declarations of
+    [] -> (case state of (seen, indexed) -> indexed)
+    (DExternal sp name category syntax metadata) : rest ->
+      collect-imported-families rest (collect-external-families (resolved-nominals metadata) state)
+    other : rest -> collect-imported-families rest state
+  imported-families :: List Decl -> HashMap String (List String)
+  imported-families declarations = collect-imported-families declarations (hash-map-empty, hash-map-empty)
+  check-definition :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> Span -> String -> List (List Pat, Expr) -> Store -> (Option CoreDefinition, Store)
+  -- The regions a signature quantifies: its opened region parameters. The
+  -- caller names each one and supplies the place in it, so a place this
+  -- body builds cannot outlive it (ownership and usage design, section 4).
+  check-definition classes kinds families env sp name cs st = check-definition-with-annotations classes kinds families env sp name cs [] st
+  check-body-declaration :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> HashMap String Nat -> HashMap String (List (List Pat, Expr)) -> Decl -> Store -> (HashMap String Nat, Option CoreDefinition, Store)
+  check-body-declaration classes kinds families env seen clauses d st = case d of
+    DFun s name cs -> if indexed name seen then (seen, None, st)
+      else case check-definition classes kinds families env s name (indexed-clauses name clauses) st of
+        (definition, ss) -> case definition of
+          None -> (hash-map-insert name 0 seen, None, ss)
+          Some core -> case resolve-inventory-definition classes (env-inventory env) core ss of
+            (resolved, checked) -> let completed = default-task-failure-clauses (resolved.clauses) checked in
+              (hash-map-insert name 0 seen, Some (seal-definition-with-effects (env-body-context env) (env-guarded-bindings env) (kinds.effects) ((env-proof-core-scope env).core-sources) completed resolved), completed)
+    DSig s name ty -> (seen, None, if indexed name clauses then st else add-error s (string-concat "missing defining equation for " (diagnostic-member-name name)) st)
+    other -> (seen, None, st)
+  -- Every equation of each defined name, in declaration order (what
+  -- function-clauses collects), indexed once per body pass.
+  name-set :: List String -> HashMap String Nat
+  name-set names = case names of [] -> hash-map-empty; name : rest -> hash-map-insert name 0 (name-set rest)
+  -- Task errors left unconstrained by the complete body are existential
+  -- monotypes, not caller-selected parameters. Choose Unit only after all
+  -- source constraints, numeric defaults and dictionary resolution finish.
+  -- Keep public/rigid types, generalization and failed obligations intact.
+  default-task-failure-clauses :: List CoreClause -> Store -> Store
+  default-task-failure-clauses clauses st = case clauses of
+    [] -> st
+    (CoreClause sp patterns body) : rest -> default-task-failure-clauses rest (default-task-failure-term body st)
+  default-task-failure-term :: CoreTerm -> Store -> Store
+  default-task-failure-term term st = let checked = default-task-failure-terms (term-children term) st in
+    case term of
+      CSpawn sp ty token callback -> (case task-parts (normalize checked ty) of
+        Some (region, error, value) -> (case normalize checked error of
+          UMeta id KType -> (case store-errors checked of [] -> unify sp error (primitive-type "Unit") checked; other -> checked)
+          other -> checked)
+        None -> checked)
+      other -> checked
+  default-task-failure-terms :: List CoreTerm -> Store -> Store
+  default-task-failure-terms terms st = case terms of [] -> st; first : rest -> default-task-failure-terms rest (default-task-failure-term first st)
+  -- Each completed group extends this one checker lineage. No source body is
+  -- recovered from a Core-only cache or elaborated a second time.
+  record SourceBodyRun where
+    run-kinds :: TypeContext
+    run-bindings :: List CheckedBinding
+    run-outcomes :: List BodyOutcome
+    run-sources :: TotalCoreSources
+    run-data :: List CoreData
+    run-todos :: List (String, Span, UType, String)
+    run-store :: Store
+    run-instances :: List CoreInstance
+    run-descriptions :: List CoreClass
+    run-effects :: List CoreEffect
+    run-defaults :: List Decl
+    run-refinements :: HashMap String String
+  record SourceModuleRun where
+    module-declarations :: List Decl
+    module-specifications :: List Decl
+    module-classes :: List (String, Kind)
+    module-families :: ConstructorFamilies
+    module-bodies :: SourceBodyRun
+  source-run-store :: Store -> SourceBodyRun -> SourceBodyRun
+  source-run-store st run = SourceBodyRun (run.run-kinds) (run.run-bindings) (run.run-outcomes) (run.run-sources) (run.run-data) (run.run-todos) st (run.run-instances) (run.run-descriptions) (run.run-effects) (run.run-defaults) (run.run-refinements)
+  source-unit-declarations :: SourceDeclarationPlan -> List String -> (List Decl, List Decl, List Decl)
+  source-unit-declarations plan names = case names of
+    [] -> ([], [], [])
+    name : rest -> case (source-plan-unit plan name, source-unit-declarations plan rest) of
+      (Some unit, (headers, runtime, proofs)) -> (source-unit-headers unit <> headers, source-unit-runtime unit <> runtime, source-unit-proofs unit <> proofs)
+      (None, more) -> more
+  source-group-definitions :: List BodyOutcome -> List CoreDefinition
+  source-group-definitions outcomes = case outcomes of
+    [] -> []
+    BodyOk (Some definition) goals origins : rest -> definition : source-group-definitions rest
+    other : rest -> source-group-definitions rest
+  source-group-failed :: List BodyOutcome -> Bool
+  source-group-failed outcomes = case outcomes of [] -> False; BodyErr errors goals : rest -> True; other : rest -> source-group-failed rest
+  -- A cheap filter on the actual successful scheme avoids serializing large
+  -- nonnumeric compiler bodies. The existing graph checker still seals every
+  -- admitted body; this filter supplies no semantic authority.
+  source-checked-total-type :: UType -> Bool
+  source-checked-total-type ty = case refinement-view ty of
+    URefine id name carrier predicate -> source-checked-total-type carrier
+    UFun domain result -> source-checked-total-atom domain && source-checked-total-type result
+    UFunEff domain (URow UEnd) result -> source-checked-total-atom domain && source-checked-total-type result
+    UPi id name domain (URow UEnd) result -> source-checked-total-atom domain && source-checked-total-type result
+    UCon name kind -> has name ["Nat", "Int", "Bool", "Bytes", "I64"]
+    other -> False
+  source-checked-total-atom :: UType -> Bool
+  source-checked-total-atom ty = case refinement-view ty of
+    URefine id name carrier predicate -> source-checked-total-atom carrier
+    UCon name kind -> has name ["Nat", "Int", "Bool", "Bytes", "I64"]
+    other -> False
+  source-checked-total-candidate :: Scheme -> Bool
+  source-checked-total-candidate scheme = case (scheme-params scheme, scheme-requirements scheme) of
+    ([], []) -> source-checked-total-type (scheme-body scheme) || (case scheme-body scheme of
+      UFun (UCon domain KType) (UCon result KType) -> has result ["Nat", "Int", "Bool", "Bytes", "I64", "Byte"]
+      other -> False)
+    other -> False
+  source-group-total-bindings :: TotalCoreSources -> List CoreDefinition -> List BodyBinding -> List CoreData -> List BodyBinding
+  source-group-total-bindings sources definitions prior datas = case definitions of
+    [] -> []
+    definition : rest ->
+      if core-definition-has-proof-todo definition || not (source-checked-total-candidate (definition.scheme)) then source-group-total-bindings sources rest prior datas else
+      case indexed-source-body prior (core-sources-index sources) datas (definition.name) of
+        Some binding -> binding : source-group-total-bindings sources rest (binding : prior) datas
+        None -> source-group-total-bindings sources rest prior datas
+  -- This existing byte-identity observation now originates in actual successful
+  -- typed Core, never in the unchecked syntax of a future declaration.
+  source-checked-identities :: List CoreDefinition -> TypeContext -> TypeContext
+  source-checked-identities definitions kinds = case definitions of
+    [] -> kinds
+    definition : rest ->
+      let next = case definition.clauses of
+            [CoreClause sp [CPVar at carrier id label] (CLocal location result value name [])] ->
+              if id == value && identity-scheme (definition.scheme) && core-definition-closed definition
+                then context-add-identity (definition.name) (definition.scheme) kinds else kinds
+            other -> kinds in
+      source-checked-identities rest next
+  strip-first-checked-observation :: List ByteObservation -> List ByteObservation
+  strip-first-checked-observation observers = case observers of
+    [] -> []
+    CheckedBodiesObservation _ : rest -> rest
+    first : rest -> first : strip-first-checked-observation rest
+  source-group-context :: TypeContext -> ProofScope -> TypeContext
+  source-group-context kinds scope = case kinds of
+    TypeContext handling declarations aliases active observers effects classes payloads families ->
+      TypeContext handling declarations aliases active (CheckedBodiesObservation scope : strip-first-checked-observation observers) effects classes payloads families
+  source-body-registration-index :: List BodyBinding -> HashMap String BodyBinding -> HashMap String BodyBinding
+  source-body-registration-index bodies index = case bodies of
+    [] -> index
+    body : rest -> source-body-registration-index rest (hash-map-insert (binding-name body) body index)
+  -- The actual successful group supplies these bodies. Consume only its
+  -- existing full checked value registrations; another body is not a header.
+  source-consume-body-registrations :: HashMap String BodyBinding -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
+  source-consume-body-registrations pending bindings st =
+    if hash-map-is-empty pending then (bindings, st) else case bindings of
+      [] -> ([], add-error zero "checked Source total has no actual defining registration" st)
+      binding : rest -> case hash-map-lookup (checked-name binding) pending of
+        None -> case source-consume-body-registrations pending rest st of
+          (remaining, checked) -> (binding : remaining, checked)
+        Some body -> case binding of
+          MkCheckedBinding name scheme role ->
+            if binding-matches name role (map-scheme-types (normalize st) scheme) body then
+              source-consume-body-registrations (hash-map-delete name pending) rest st
+            else (bindings, add-error zero "checked Source total disagrees with its actual defining registration" st)
+          other -> (bindings, add-error zero "checked Source total cannot replace another actual body or foreign declaration" st)
+  source-guarded-argument :: Nat -> Nat -> List CorePattern -> Option Json
+  source-guarded-argument wanted slot patterns = case patterns of
+    [] -> None
+    pattern : rest -> case pattern of
+      CPVar sp ty id name -> if id == wanted then Some (JObj "node" (JStr "argument") (JObj "slot" (JNum (nat-to-int slot)) JObjEnd)) else source-guarded-argument wanted (slot + 1) rest
+      other -> source-guarded-argument wanted (slot + 1) rest
+  source-guarded-nat-sub :: List CheckedBinding -> String -> String -> Bool
+  source-guarded-nat-sub bindings name role =
+    (role == "intrinsic" && name == "cinch.runtime.natSub")
+      || (role == "external" && (case lookup-binding name bindings of
+            Some (MkIntrinsicBinding _ _ symbol) -> symbol == "cinch.runtime.natSub"
+            other -> False))
+  source-guarded-expression :: List CheckedBinding -> List CorePattern -> Nat -> CoreTerm -> Option Json
+  source-guarded-expression bindings patterns depth term = if depth > 64 then None else case term of
+    CLocal sp ty id name [] -> source-guarded-argument id 0 patterns
+    CRequire sp ty body -> source-guarded-expression bindings patterns depth body
+    CDischarge sp ty evidence _ body -> source-guarded-expression bindings patterns depth body
+    CApply sp ty inner second -> source-guarded-application bindings patterns depth inner second
+    CApplyEff sp ty row inner second -> source-guarded-application bindings patterns depth inner second
+    other -> None
+  source-guarded-application :: List CheckedBinding -> List CorePattern -> Nat -> CoreTerm -> CoreTerm -> Option Json
+  source-guarded-application bindings patterns depth inner second = case inner of
+    CApply sp ty callee first -> source-guarded-subtraction bindings patterns depth callee first second
+    CApplyEff sp ty row callee first -> source-guarded-subtraction bindings patterns depth callee first second
+    other -> None
+  source-guarded-subtraction :: List CheckedBinding -> List CorePattern -> Nat -> CoreTerm -> CoreTerm -> CoreTerm -> Option Json
+  source-guarded-subtraction bindings patterns depth callee first second = case callee of
+    CUse sp ty name role [] -> if source-guarded-nat-sub bindings name role then
+        (case (source-guarded-expression bindings patterns (depth + 1) first, source-guarded-expression bindings patterns (depth + 1) second) of
+          (Some left, Some right) -> Some (JObj "node" (JStr "nat-subtract") (JObj "left" left (JObj "right" right JObjEnd)))
+          other -> None)
+      else None
+    other -> None
+  source-guarded-parameters :: List CorePattern -> Option Nat
+  source-guarded-parameters patterns = case patterns of
+    [] -> Some 0
+    pattern : rest -> case pattern of
+      CPVar sp ty id name -> source-guarded-remaining ty rest
+      CPWild sp ty -> source-guarded-remaining ty rest
+      other -> None
+  source-guarded-remaining :: UType -> List CorePattern -> Option Nat
+  source-guarded-remaining ty rest = case ty of
+    UCon name KType | name == "Nat" -> (case source-guarded-parameters rest of Some n -> Some (n + 1); None -> None)
+    other -> None
+  has-total-candidates :: List CoreDefinition -> Bool
+  has-total-candidates definitions = case definitions of
+    [] -> False
+    definition : rest ->
+      (not (core-definition-has-proof-todo definition) && source-checked-total-candidate (definition.scheme))
+        || has-total-candidates rest
+  env-pending-conditionals :: List CheckedBinding -> HashMap String Bool -> HashMap String Bool
+  env-pending-conditionals bindings acc = case bindings of
+    [] -> acc
+    MkConditionalBinding (SourceMethod _) actual _ _ _ _ _ None : rest ->
+      env-pending-conditionals rest (hash-map-insert actual True acc)
+    first : rest -> env-pending-conditionals rest acc
+  source-pending-conditional :: String -> List CheckedBinding -> Bool
+  source-pending-conditional name bindings = case bindings of
+    [] -> False
+    MkConditionalBinding (SourceMethod _) actual _ _ _ _ _ None : rest -> name == actual || source-pending-conditional name rest
+    first : rest -> source-pending-conditional name rest
+  source-group-guarded-bindings-with :: HashMap String Bool -> List CoreDefinition -> List CheckedBinding -> List GuardedBinding
+  source-group-guarded-bindings-with pending definitions bindings =
+    if hash-map-is-empty pending then [] else case definitions of
+      [] -> []
+      definition : rest ->
+        let more = source-group-guarded-bindings-with pending rest bindings in
+        if not (referenced (definition.name) pending) then more else
+        case (export-global (definition.name), definition.clauses) of
+          (Ok identity, [CoreClause sp patterns body]) ->
+            case (source-guarded-parameters patterns, source-guarded-expression bindings patterns 0 body) of
+              (Some count, Some root) ->
+                let doc = JObj "schema" (JNum 1) (JObj "parameters" (JNum (nat-to-int count)) (JObj "root" root JObjEnd)) in
+                (case check-guarded-binding (definition.name) identity (definition.scheme) doc of
+                  Some verified -> verified : more
+                  None -> more)
+              other -> more
+          other -> more
+  source-group-guarded-bindings :: List CoreDefinition -> List CheckedBinding -> List GuardedBinding
+  source-group-guarded-bindings definitions bindings =
+    source-group-guarded-bindings-with (env-pending-conditionals bindings hash-map-empty) definitions bindings
+  source-upgrade-guarded-bindings :: List GuardedBinding -> List CheckedBinding -> List CheckedBinding
+  source-upgrade-guarded-bindings newly bindings = case newly of
+    [] -> bindings
+    other -> source-upgrade-guarded-walk newly bindings
+  source-upgrade-guarded-walk :: List GuardedBinding -> List CheckedBinding -> List CheckedBinding
+  source-upgrade-guarded-walk newly bindings = case bindings of
+    [] -> []
+    MkConditionalBinding (SourceMethod flag) name owner slot dictionary head sc None : rest ->
+      let next = case guarded-binding name newly of Some found -> Some found; None -> None in
+      MkConditionalBinding (SourceMethod flag) name owner slot dictionary head sc next : source-upgrade-guarded-walk newly rest
+    MkBodyContext context names index cache : rest ->
+      let updated = EnvCache (cache.instances) (newly <> cache.guarded) (cache.givens) (cache.proof-core) in
+      MkBodyContext context names index updated : source-upgrade-guarded-walk newly rest
+    first : rest -> first : source-upgrade-guarded-walk newly rest
+  strip-first-checked-bodies :: List CheckedBinding -> List CheckedBinding
+  strip-first-checked-bodies bindings = case bindings of
+    [] -> []
+    MkCheckedBodies _ : rest -> rest
+    first : rest -> first : strip-first-checked-bodies rest
+  source-publish-group :: List CoreDefinition -> SourceBodyRun -> SourceBodyRun
+  source-publish-group definitions run = case extend-total-core-sources definitions (run.run-sources) of
+    None -> source-run-store (add-error zero "checked Source group repeats a resolved or exported definition" (run.run-store)) run
+    Some sources ->
+      let has-candidates = has-total-candidates definitions in
+      let prior-bodies = if has-candidates then body-bindings-members (env-body-context (run.run-bindings)) else [] in
+      let totals = if has-candidates then source-group-total-bindings sources definitions prior-bodies (run.run-data) else [] in
+      let (registered, registration-store) = source-consume-body-registrations (source-body-registration-index totals hash-map-empty) (run.run-bindings) (run.run-store) in
+      if store-error-count registration-store /= 0 then source-run-store registration-store run else
+      let (kinds, checked) = add-source-bodies totals (source-checked-identities definitions (run.run-kinds)) registration-store in
+      if store-error-count checked /= 0 then source-run-store checked run else
+      let guarded = source-group-guarded-bindings definitions registered in
+      let with-totals = case totals of [] -> registered; first : rest -> map MkBodyBinding totals <> registered in
+      let bindings = source-upgrade-guarded-bindings guarded with-totals in
+      let context = extend-structural-core-registry (core-sources-index sources) definitions (env-body-context bindings) in
+      let scope = with-proof-core-sources sources (with-checked-body-bindings context (make-proof-scope [] [])) in
+      SourceBodyRun (source-group-context kinds scope) (MkCheckedBodies scope : strip-first-checked-bodies bindings) (run.run-outcomes) sources (run.run-data) (run.run-todos) checked (run.run-instances) (run.run-descriptions) (run.run-effects) (run.run-defaults) (run.run-refinements)
+  source-header-primitives :: List Decl -> List CheckedBinding -> List (String, Scheme, PrimitiveImplementation)
+  source-header-primitives declarations bindings = case declarations of
+    [] -> []
+    declaration : rest -> let more = source-header-primitives rest bindings in
+      case decl-name declaration of
+        None -> more
+        Some name -> case lookup-binding name bindings of
+          Some (MkIntrinsicBinding actual sc runtime) -> (runtime, sc, RuntimePrimitive ("runtime:" <> runtime)) : more
+          Some (MkForeignBinding actual sc plan) -> (actual, sc, checked-primitive-implementation plan) : more
+          other -> more
+  source-contract-names :: List Decl -> HashMap String Bool -> HashMap String Bool
+  source-contract-names declarations names = case declarations of
+    [] -> names
+    DExternal _ _ _ _ _ : rest -> source-contract-names rest names
+    declaration : rest -> source-contract-names rest (case decl-name declaration of Some name -> hash-map-insert name True names; None -> names)
+  source-contract-rows :: HashMap String Bool -> List Decl -> List Decl
+  source-contract-rows names declarations = case declarations of
+    [] -> []
+    declaration : rest -> case declaration of
+      DExternal sp name "native-contract" syntax metadata -> if referenced name names then declaration : source-contract-rows names rest else source-contract-rows names rest
+      other -> source-contract-rows names rest
+  index-native-contracts :: List Decl -> HashMap String (List Decl) -> HashMap String (List Decl)
+  index-native-contracts declarations acc = case declarations of
+    [] -> acc
+    d : rest -> case d of
+      DExternal sp name "native-contract" syntax metadata ->
+        let prior = case hash-map-lookup name acc of Some rs -> rs; None -> [] in
+        index-native-contracts rest (hash-map-insert name (prior <> [d]) acc)
+      other -> index-native-contracts rest acc
+  collect-indexed-contracts :: HashMap String (List Decl) -> HashMap String Bool -> List Decl -> List Decl -> List Decl
+  collect-indexed-contracts contracts seen declarations acc = case declarations of
+    [] -> acc
+    DExternal _ _ _ _ _ : rest -> collect-indexed-contracts contracts seen rest acc
+    d : rest -> case decl-name d of
+      None -> collect-indexed-contracts contracts seen rest acc
+      Some name -> case hash-map-lookup name seen of
+        Some _ -> collect-indexed-contracts contracts seen rest acc
+        None ->
+          let next-seen = hash-map-insert name True seen in
+          let matches = case hash-map-lookup name contracts of Some rs -> rs; None -> [] in
+          collect-indexed-contracts contracts next-seen rest (acc <> matches)
+  has-native-source-header :: List Decl -> Bool
+  has-native-source-header declarations = case declarations of
+    [] -> False
+    DInstance _ _ _ _ _ _ : rest -> True
+    DPrim _ _ _ _ _ : rest -> True
+    other : rest -> has-native-source-header rest
+  source-header-contracts-indexed :: List (String, Kind) -> TypeContext -> List CheckedBinding -> List Decl -> HashMap String (List Decl) -> List Decl -> Store -> Store
+  source-header-contracts-indexed classes kinds bindings all contract-index declarations st =
+    let s1 = if hash-map-is-empty contract-index then st
+          else check-native-binding-contracts classes kinds bindings (collect-indexed-contracts contract-index hash-map-empty declarations []) st in
+    if has-native-source-header declarations then native-source-headers classes kinds bindings all declarations s1
+    else s1
+  source-header-contracts :: List (String, Kind) -> TypeContext -> List CheckedBinding -> List Decl -> List Decl -> Store -> Store
+  source-header-contracts classes kinds bindings all declarations st =
+    native-source-headers classes kinds bindings all declarations (check-native-binding-contracts classes kinds bindings (source-contract-rows (source-contract-names declarations hash-map-empty) all) st)
+  source-header-descriptions :: List Decl -> List CoreClass -> List CoreClass -> List CoreClass
+  source-header-descriptions declarations actual prior = case declarations of
+    [] -> prior
+    DClass sp name params members : rest -> case find-class name actual of
+      Some description -> source-header-descriptions rest actual (description : prior)
+      None -> source-header-descriptions rest actual prior
+    other : rest -> source-header-descriptions rest actual prior
+  source-group-instances :: List Decl -> Bool
+  source-group-instances declarations = case declarations of [] -> False; DInstance sp flag name params head members : rest -> True; other : rest -> source-group-instances rest
+  check-body-work-parallel :: CompileTuning -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> HashMap String (List (List Pat, Expr)) -> Store -> List BodyWork -> List BodyOutcome
+  check-body-work-parallel tuning classes kinds families env clauses st work =
+    let total = list-length work in
+    if total <= 1 then check-body-work-batch classes kinds families env clauses st work []
+    else
+      let chunks = chunk-list (tuning-chunk-size tuning total) work in
+      let batches = map (\batch -> check-body-work-batch classes kinds families env clauses st batch []) chunks in
+      flatten-lists batches
+  data BodyWork where
+    CheckFunctionWork :: Span -> String -> BodyWork
+    CheckMissingWork :: Span -> String -> BodyWork
+  data BodyOutcome where
+    BodyOk :: Option CoreDefinition -> List ProofGoalSnapshot -> List IntrinsicOrigin -> BodyOutcome
+    BodyErr :: List Diagnostic -> List ProofGoalSnapshot -> BodyOutcome
+
+  check-body-work-item :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> HashMap String (List (List Pat, Expr)) -> Store -> BodyWork -> BodyOutcome
+  check-body-work-item classes kinds families env clauses st item =
+    let base-st = if store-collect-goals st then store-clear-errors (store-with-goals [] st) else st in
+    case item of
+      CheckMissingWork s name ->
+        BodyErr (store-errors (add-error s (string-concat "missing defining equation for " (diagnostic-member-name name)) base-st)) []
+      CheckFunctionWork s name -> case check-definition classes kinds families env s name (indexed-clauses name clauses) base-st of
+        (definition, ss) -> case definition of
+          None -> case store-errors ss of
+            [] -> BodyOk None (store-proof-goals ss) []
+            errors -> BodyErr errors (store-proof-goals ss)
+          Some core -> case resolve-inventory-definition classes (env-inventory env) core ss of
+            (resolved, checked) -> let completed = default-task-failure-clauses (resolved.clauses) checked in
+              case store-errors completed of
+                [] -> BodyOk (Some (seal-definition-with-effects (env-body-context env) (env-guarded-bindings env) (kinds.effects) ((env-proof-core-scope env).core-sources) completed resolved)) (store-proof-goals completed) (body-intrinsic-origins name completed)
+                errors -> BodyErr errors (store-proof-goals completed)
+  body-intrinsic-origins :: String -> Store -> List IntrinsicOrigin
+  body-intrinsic-origins owner st = own-intrinsic-origins owner (normalized-intrinsic-origins st)
+  own-intrinsic-origins :: String -> List IntrinsicOrigin -> List IntrinsicOrigin
+  own-intrinsic-origins owner origins = case origins of [] -> []; origin : rest -> if origin.owner == owner then origin : own-intrinsic-origins owner rest else own-intrinsic-origins owner rest
+  check-body-work-batch :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> HashMap String (List (List Pat, Expr)) -> Store -> List BodyWork -> List BodyOutcome -> List BodyOutcome
+  check-body-work-batch classes kinds families env clauses st items backwards = case items of
+    [] -> reverse backwards
+    item : rest -> case check-body-work-item classes kinds families env clauses st item of
+      BodyErr errors goals ->
+        if store-collect-goals st then check-body-work-batch classes kinds families env clauses st rest ((BodyErr errors goals) : backwards)
+        else reverse ((BodyErr errors goals) : backwards)
+      BodyOk definition goals origins -> check-body-work-batch classes kinds families env clauses st rest ((BodyOk definition goals origins) : backwards)
+
+  checked-operations :: Nat -> List (String, TypeExpr) -> List CheckedBinding -> Store -> (List CoreOperation, Store)
+  checked-operations next ops env st = case ops of
+    [] -> ([], st)
+    (name, syntax) : rest -> case lookup-binding name env of
+      Some binding -> case checked-operations (next + 1) rest env st of
+        (more, checked) -> ((CoreOperation (type-expr-span syntax) name next (checked-scheme binding) (is-multishot-op syntax)) : more, checked)
+      None -> checked-operations (next + 1) rest env (add-error (type-expr-span syntax) "effect operation has no checked binding" st)
+  take-quants :: Nat -> List Quant -> List Quant
+  take-quants n qs = if n == 0 then [] else case qs of
+    [] -> []
+    q : rest -> q : (take-quants (n - 1) rest)
+  align-quant-pairs :: List Quant -> List Quant -> List (Nat, UType)
+  align-quant-pairs expected actual = case (expected, actual) of
+    (e : erest, a : arest) ->
+      let replacement = case value-carrier (e.kind) of
+            Some carrier -> UIndex carrier (IBound (e.id) (e.name))
+            None -> UBound (e.id) (e.name) (e.kind) in
+      (a.id, replacement) : (align-quant-pairs erest arest)
+    other -> []
+  replace-quant-prefix :: List Quant -> List Quant -> List Quant
+  replace-quant-prefix expected actual = case (expected, actual) of
+    (e : erest, a : arest) -> e : (replace-quant-prefix erest arest)
+    ([], rest) -> rest
+    other -> actual
+  align-imported-operation :: List Quant -> CoreOperation -> CoreOperation
+  align-imported-operation expected op =
+    let sc = op.operation-scheme in
+    let ps = scheme-params sc in
+    let pairs = align-quant-pairs expected ps in
+    let aligned-params = replace-quant-prefix expected ps in
+    let aligned-reqs = map-requirements (substitute-bound pairs) (scheme-requirements sc) in
+    let aligned-body = substitute-bound pairs (scheme-body sc) in
+    CoreOperation (op.s) (op.operation-name) (op.operation-slot) (qualified aligned-params aligned-reqs aligned-body) (op.operation-multishot)
+  align-imported-operations :: List Quant -> List CoreOperation -> List CoreOperation
+  align-imported-operations expected ops = case ops of
+    [] -> []
+    op : rest -> (align-imported-operation expected op) : (align-imported-operations expected rest)
+  core-effect-seen :: String -> List CoreEffect -> Bool
+  core-effect-seen name effects = case effects of
+    [] -> False
+    e : rest -> e.effect-name == name || core-effect-seen name rest
+  imported-effect-operations :: Span -> String -> Nat -> Json -> List CheckedBinding -> List CoreOperation
+  imported-effect-operations sp owner next fields env = case fields of
+    JArr (JStr op) rest ->
+      let full = interface-global (owner <> "." <> op) in
+      (case lookup-binding full env of
+        Some binding -> (CoreOperation sp full next (checked-scheme binding) False) : (imported-effect-operations sp owner (next + 1) rest env)
+        None -> imported-effect-operations sp owner (next + 1) rest env)
+    other -> []
+  checked-effects :: TypeContext -> List CheckedBinding -> List Decl -> Store -> (List CoreEffect, Store)
+  checked-effects kinds env ds st = case ds of
+    [] -> ([], st)
+    d : rest -> case d of
+      DEffect s name ps ops -> case parameters False kinds [] ps 0 [] st of
+        (qs, sq) -> case context-kind name kinds of
+          Some kind -> case checked-operations 1 ops env sq of
+            (operations, checked) -> let declaration = CoreEffect s name kind qs operations in
+              case checked-effects kinds env rest (if core-effect-closed declaration then checked else add-error s "effect operation must have closed binders and perform exactly its declaring effect on its last arrow" checked) of
+                (more, final) -> (declaration : more, final)
+          None -> checked-effects kinds env rest (add-error s "effect has no checked declaration kind" sq)
+      DExternal s name category syntax metadata | category == "type" ->
+        (case (field "kind" metadata, field "identity" metadata) of
+          (JStr variety, JStr identity) | variety == "effect" ->
+            case imported-kinds kinds (field "parameters" metadata) st of
+              (raw-qs, sq) -> case context-kind name kinds of
+                Some kind ->
+                  let raw-ops = imported-effect-operations s (nominal-owner identity) 1 (field "fields" metadata) env in
+                  (case checked-effects kinds env rest sq of
+                    (more, final) -> case raw-ops of
+                      first-op : other-ops | not (core-effect-seen name more) ->
+                        let arity = list-length raw-qs in
+                        let aligned-qs = take-quants arity (scheme-params (first-op.operation-scheme)) in
+                        if list-length aligned-qs == arity then
+                          let aligned-ops = first-op : (align-imported-operations aligned-qs other-ops) in
+                          let declaration = CoreEffect s name kind aligned-qs aligned-ops in
+                          (if core-effect-closed declaration then declaration : more else more, final)
+                        else (more, final)
+                      other -> (more, final))
+                None -> checked-effects kinds env rest sq
+          other -> checked-effects kinds env rest st)
+      other -> checked-effects kinds env rest st
+  source-instance-fields :: Span -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List Decl -> Option Json -> CoreClass -> String -> Scheme -> List Decl -> List CoreClassMethod -> Store -> (List CoreDictionaryField, Store)
+  source-instance-fields instance-span classes kinds families env defaults imported description symbol factory declarations methods st = case methods of
+    [] -> ([], st)
+    (MkCoreEquationMethod sp name slot telescope identity equation) : rest ->
+      ([], add-error instance-span "an equality method implementation needs erased proof elaboration" st)
+    member : rest -> let name = class-method-name member in
+      case specialize-method description factory member of
+        None -> ([], add-error zero "cannot specialize defining class method to instance head" st)
+        Some expected ->
+          let (actual, prepared) = checked-member-annotation classes kinds factory expected (member-annotation name declarations) st in
+          let private-name = dictionary-method-symbol symbol (class-method-slot member) in
+          let implementation = implementation-scheme factory actual in
+          let bound = (MkCheckedBinding private-name implementation "instance-method") : env in
+          let existing = inherited-default-clauses description member defaults actual in
+          let (clauses, with-default) = if has-definition name declarations then (Some (function-clauses name declarations), prepared) else (case existing of Some original -> (Some original, prepared); None -> checked-imported-default instance-span classes kinds families env description member imported actual prepared) in
+          let annotations = if has-definition name declarations then Some [] else default-annotation-bindings description factory member actual in
+          case (clauses, annotations) of
+            (None, other) -> ([], add-error instance-span (string-concat-all ["instance ", diagnostic-member-name symbol, " does not define method ", name]) with-default)
+            (Some body, None) -> ([], add-error zero "inherited default has no checked annotation-binder specialization" with-default)
+            (Some body, Some aliases) -> (case check-definition-with-annotations classes kinds families bound zero private-name body aliases with-default of
+              (None, failed) -> ([], failed)
+              (Some definition, checked) -> case resolve-inventory-definition classes (env-inventory env) definition checked of
+                (resolved, final) -> case source-instance-fields instance-span classes kinds families env defaults imported description symbol factory declarations rest final of
+                  (more, done) -> ((CoreDictionaryField zero (class-method-slot member) (seal-definition-with-effects (env-body-context env) (env-guarded-bindings env) (kinds.effects) ((env-proof-core-scope env).core-sources) done resolved)) : more, done))
+  source-dictionary-field-definitions :: List CoreDictionaryField -> List CoreDefinition -> List CoreDefinition
+  source-dictionary-field-definitions fields tail = case fields of
+    [] -> tail
+    field : rest -> field.field-definition : source-dictionary-field-definitions rest tail
+  source-dictionary-instance-definitions :: List CoreInstance -> List CoreDefinition -> List CoreDefinition
+  source-dictionary-instance-definitions instances tail = case instances of
+    [] -> tail
+    node : rest -> source-dictionary-field-definitions (node.fields) (source-dictionary-instance-definitions rest tail)
+  checked-source-instances-with :: ImportedClasses -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> TotalCoreSources -> List CheckedBinding -> List Decl -> List Decl -> List CoreClass -> Store -> (List CoreClass, List CoreInstance, Store)
+  checked-source-instances-with rows classes kinds families sources env all ds descriptions st = case ds of
+    [] -> (descriptions, [], st)
+    (DInstance sp flag name ps head-type members) : rest | guarded-members (decls-of members) -> checked-source-instances-with rows classes kinds families sources env all rest descriptions st
+    (DInstance sp flag name ps head-type members) : rest -> case lookup-binding name env of
+      Some binding -> let factory = checked-scheme binding in
+        (case root-name (scheme-body factory) of
+          Some owner -> (case (case find-class owner descriptions of Some description -> (Some description, st); None -> typed-class sp owner rows classes kinds st) of
+            (Some description, checked) -> let members-list = decls-of members in
+              let prepared = instance-member-errors members-list (class-member-names (description.methods)) [] checked in
+              (case source-instance-fields sp classes kinds families env all (imported-class-row (description.name) rows) description name factory members-list (description.methods) prepared of
+                (fields, done) -> let constructor = CoreInstance sp name flag factory fields in
+                  let retained = case find-class owner descriptions of Some prior -> descriptions; None -> description : descriptions in
+                  (case extend-total-core-sources (source-dictionary-field-definitions fields []) sources of
+                    Some current ->
+                      let represented = if instance-typed-contracts-representable (context-type-families kinds) (context-promoted-fns kinds)
+                            (env-body-context env) (env-guarded-bindings env) (kinds.effects) current (CoreClassContext classes retained) constructor
+                            then done else add-error sp "source dictionary constructor disagrees with its defining class or method contracts" done in
+                      (case checked-source-instances-with rows classes kinds families current env all rest retained represented of
+                        (more, others, final) -> (more, constructor : others, final))
+                    None -> (retained, [], add-error sp "source dictionary field identities conflict with actual checked sources" done)))
+            (None, failed) -> checked-source-instances-with rows classes kinds families sources env all rest descriptions failed)
+          None -> checked-source-instances-with rows classes kinds families sources env all rest descriptions (add-error sp "instance target has no defining signature identity" st))
+      None -> checked-source-instances-with rows classes kinds families sources env all rest descriptions (add-error sp "source instance has no registered dictionary head" st)
+    other : rest -> checked-source-instances-with rows classes kinds families sources env all rest descriptions st
+  -- Use the same quantified openings and dependent argument patterns as
+  -- ordinary checked functions. The terminal Unit is only a binder-spine
+  -- sentinel. The equation's carrier comes from the checked terms.
+  proof-clauses :: String -> List Decl -> List (List Pat, Expr)
+  proof-clauses name declarations = case declarations of
+    [] -> []
+    (DProof sp (DFun at symbol clauses)) : rest ->
+      if name == symbol then clauses <> proof-clauses name rest else proof-clauses name rest
+    other : rest -> proof-clauses name rest
+  proof-signatures :: List Decl -> HashMap String TypeExpr -> HashMap String TypeExpr
+  proof-signatures declarations index = case declarations of
+    [] -> index
+    (DProof sp (DSig at name syntax)) : rest -> proof-signatures rest (hash-map-insert name syntax index)
+    other : rest -> proof-signatures rest index
+  collect-term-proof-todos :: String -> CoreTerm -> List (String, Span, UType, String)
+  collect-term-proof-todos owner term = case term of
+    CProofTodo sp pred reason -> [(owner, sp, pred, reason)]
+    other -> collect-terms-proof-todos owner (term-children term)
+  collect-terms-proof-todos :: String -> List CoreTerm -> List (String, Span, UType, String)
+  collect-terms-proof-todos owner terms = case terms of
+    [] -> []
+    first : rest -> collect-term-proof-todos owner first <> collect-terms-proof-todos owner rest
+  collect-clauses-proof-todos :: String -> List CoreClause -> List (String, Span, UType, String)
+  collect-clauses-proof-todos owner clauses = case clauses of
+    [] -> []
+    (CoreClause sp pats body) : rest -> collect-term-proof-todos owner body <> collect-clauses-proof-todos owner rest
+  collect-defs-proof-todos :: List CoreDefinition -> List (String, Span, UType, String)
+  collect-defs-proof-todos defs = case defs of
+    [] -> []
+    (CoreDefinition sp name sc openings givens private clauses) : rest ->
+      collect-clauses-proof-todos name clauses <> collect-defs-proof-todos rest
+  proof-syntax-concludes-bisim :: TypeExpr -> Bool
+  proof-syntax-concludes-bisim syntax = case syntax of
+    TForall _ _ body -> proof-syntax-concludes-bisim body
+    TUsing _ _ body -> proof-syntax-concludes-bisim body
+    TUsageArrow _ _ body -> proof-syntax-concludes-bisim body
+    TFun _ _ body -> proof-syntax-concludes-bisim body
+    TFunEff _ _ _ body -> proof-syntax-concludes-bisim body
+    TApp _ (TName _ head) _ -> head == "Bisim"
+    other -> False
+
+  proof-syntax-mentions-bisim :: TypeExpr -> Bool
+  proof-syntax-mentions-bisim syntax = case syntax of
+    TName _ name -> name == "Bisim"
+    TProj _ _ _ -> True
+    other -> proof-syntaxes-mention-bisim (source-native-proof-type-children syntax)
+
+  proof-syntaxes-mention-bisim :: List TypeExpr -> Bool
+  proof-syntaxes-mention-bisim xs = case xs of
+    [] -> False
+    first : rest -> proof-syntax-mentions-bisim first || proof-syntaxes-mention-bisim rest
+
+  scc-has-mixed-corec :: TypeContext -> HashMap String (Nat, Bool) -> Nat -> List String -> Bool -> Bool -> Bool
+  scc-has-mixed-corec kinds graph cid names saw-corec saw-plain = case names of
+    [] -> saw-corec && saw-plain
+    n : rest -> case hash-map-lookup n graph of
+      Some (ncid, _) | ncid == cid ->
+        if is-corec-proof-name kinds n then scc-has-mixed-corec kinds graph cid rest True saw-plain
+        else scc-has-mixed-corec kinds graph cid rest saw-corec True
+      other -> scc-has-mixed-corec kinds graph cid rest saw-corec saw-plain
+
+  bisim-builds-constructor :: Expr -> Bool
+  bisim-builds-constructor expr = case expr of
+    ERecord _ name _ -> name == "Bisim"
+    EAnn _ body _ -> bisim-builds-constructor body
+    EForget _ _ body -> bisim-builds-constructor body
+    ELetScope _ body -> bisim-builds-constructor body
+    ELet _ _ body -> bisim-builds-constructor body
+    ELocalGroup _ _ body -> bisim-builds-constructor body
+    ELetRec _ _ body -> bisim-builds-constructor body
+    EIf _ _ y n -> bisim-builds-constructor y && bisim-builds-constructor n
+    ECase _ _ (EAlt _ _ body rest) -> bisim-builds-constructor body && bisim-builds-alts rest
+    other -> False
+
+  bisim-builds-alts :: Expr -> Bool
+  bisim-builds-alts alts = case alts of
+    EAltsEnd _ -> True
+    EAlt _ _ body rest -> bisim-builds-constructor body && bisim-builds-alts rest
+    other -> False
+
+  strip-obs-lambdas :: Expr -> Expr
+  strip-obs-lambdas expr = case expr of
+    ELam _ _ body -> strip-obs-lambdas body
+    EAnn _ body _ -> strip-obs-lambdas body
+    EForget _ _ body -> strip-obs-lambdas body
+    other -> expr
+
+  walk-bisim-guard-list :: HashMap String Bool -> (String -> Bool) -> Bool -> List Expr -> Option (Span, String)
+  walk-bisim-guard-list later-obs scc guarded exprs = case exprs of
+    [] -> None
+    first : rest -> first-guard-error
+      (walk-bisim-guard later-obs scc guarded first)
+      (walk-bisim-guard-list later-obs scc guarded rest)
+
+  walk-bisim-guard-fields :: HashMap String Bool -> (String -> Bool) -> Expr -> Option (Span, String)
+  walk-bisim-guard-fields later-obs scc fields = case fields of
+    EArgsEnd _ -> None
+    ERecordField _ label val rest ->
+      let is-later = case hash-map-lookup label later-obs of Some True -> True; other -> False in
+      let err1 = if is-later then
+            (case bisim-delay-body (strip-obs-lambdas val) of
+              Some delayed -> walk-bisim-guard later-obs scc True delayed
+              None -> walk-bisim-guard later-obs scc False val)
+            else walk-bisim-guard later-obs scc False val in
+      first-guard-error err1 (walk-bisim-guard-fields later-obs scc rest)
+    other -> None
+
+  walk-bisim-guard-alts :: HashMap String Bool -> (String -> Bool) -> Bool -> Expr -> Option (Span, String)
+  walk-bisim-guard-alts later-obs scc guarded alts = case alts of
+    EAltsEnd _ -> None
+    EAlt _ _ body rest -> first-guard-error
+      (walk-bisim-guard later-obs scc guarded body)
+      (walk-bisim-guard-alts later-obs scc guarded rest)
+    other -> None
+
+  walk-bisim-guard-binds :: HashMap String Bool -> (String -> Bool) -> Expr -> Option (Span, String)
+  walk-bisim-guard-binds later-obs scc binds = case binds of
+    EArgsEnd _ -> None
+    EBinding _ _ rhs rest -> first-guard-error
+      (walk-bisim-guard later-obs scc False rhs)
+      (walk-bisim-guard-binds later-obs scc rest)
+    ELocalStrict _ _ rhs rest -> first-guard-error
+      (walk-bisim-guard later-obs scc False rhs)
+      (walk-bisim-guard-binds later-obs scc rest)
+    ELocalMemo _ _ rhs rest -> first-guard-error
+      (walk-bisim-guard later-obs scc False rhs)
+      (walk-bisim-guard-binds later-obs scc rest)
+    ELocalSignature _ _ _ rest -> walk-bisim-guard-binds later-obs scc rest
+    other -> walk-bisim-guard later-obs scc False other
+
+  walk-bisim-guard :: HashMap String Bool -> (String -> Bool) -> Bool -> Expr -> Option (Span, String)
+  walk-bisim-guard later-obs scc guarded expr = case expr of
+    ERecord _ name fields | name == "Bisim" ->
+      walk-bisim-guard-fields later-obs scc fields
+    EAnn _ body _ -> walk-bisim-guard later-obs scc guarded body
+    EForget _ _ body -> walk-bisim-guard later-obs scc guarded body
+    ELetScope _ body -> walk-bisim-guard later-obs scc guarded body
+    EIf _ cond yes no -> first-guard-error
+      (walk-bisim-guard later-obs scc False cond)
+      (first-guard-error
+        (walk-bisim-guard later-obs scc guarded yes)
+        (walk-bisim-guard later-obs scc guarded no))
+    ECase _ scrut alts -> first-guard-error
+      (walk-bisim-guard later-obs scc False scrut)
+      (walk-bisim-guard-alts later-obs scc guarded alts)
+    ELet _ binds body -> first-guard-error
+      (walk-bisim-guard-binds later-obs scc binds)
+      (walk-bisim-guard later-obs scc guarded body)
+    ELocalGroup _ binds body -> first-guard-error
+      (walk-bisim-guard-binds later-obs scc binds)
+      (walk-bisim-guard later-obs scc guarded body)
+    ELetRec _ binds body -> first-guard-error
+      (walk-bisim-guard-binds later-obs scc binds)
+      (walk-bisim-guard later-obs scc guarded body)
+    EProject _ base _ -> walk-bisim-guard later-obs scc False base
+    EApp _ _ _ -> case unwind-proof-app expr [] of
+      (EVar head-sp sym, args) ->
+        if sym == "b.bisim-sym" then walk-bisim-guard-list later-obs scc guarded args
+        else if sym == "b.bisim-trans" then walk-bisim-guard-list later-obs scc guarded args
+        else if scc sym then
+          if not guarded then Some (head-sp, sym)
+          else walk-bisim-guard-list later-obs scc False args
+        else walk-bisim-guard-list later-obs scc False args
+      (head, args) -> first-guard-error
+        (walk-bisim-guard later-obs scc False head)
+        (walk-bisim-guard-list later-obs scc False args)
+    EVar var-sp sym ->
+      if scc sym && not guarded then Some (var-sp, sym) else None
+    other ->
+      if guarded then None
+      else case first-recursive-reference scc (expr-references expr) of
+        Some sym -> Some (expr-span expr, sym)
+        None -> None
+
+  -- Single-argument structural decrease for recursive inductive proofs (e.g. `bisim-nth`).
+  pat-var-names :: Pat -> List String
+  pat-var-names pat = case pat of
+    PVar _ name -> [name]
+    PAs _ name inner -> name : (pat-var-names inner)
+    PAnn _ inner _ -> pat-var-names inner
+    PCon _ _ args -> pats-var-names (pat-args-list args)
+    PTuple _ args -> pats-var-names (pat-args-list args)
+    PCons _ h t -> pat-var-names h <> pat-var-names t
+    other -> []
+
+  pats-var-names :: List Pat -> List String
+  pats-var-names pats = case pats of
+    [] -> []
+    p : rest -> pat-var-names p <> pats-var-names rest
+
+  ctor-subterm-vars :: Pat -> List String
+  ctor-subterm-vars pat = case pat of
+    PCon _ _ args -> pats-var-names (pat-args-list args)
+    PCons _ h t -> pat-var-names h <> pat-var-names t
+    PAnn _ inner _ -> ctor-subterm-vars inner
+    PAs _ _ inner -> ctor-subterm-vars inner
+    other -> []
+
+  nth-expr :: Nat -> List Expr -> Option Expr
+  nth-expr idx items = case items of
+    [] -> None
+    first : rest -> if idx == 0 then Some first else nth-expr (idx - 1) rest
+
+  all-rec-calls-decrease :: String -> Nat -> String -> List String -> Expr -> Bool
+  all-rec-calls-decrease fn param-idx param-name smaller expr = case expr of
+    EVar _ sym -> sym /= fn
+    ECase _ scrut alts ->
+      let scrut-ok = all-rec-calls-decrease fn param-idx param-name smaller scrut in
+      let matches-param = case scrut of EVar _ v -> v == param-name || has v smaller; other -> False in
+      scrut-ok && all-rec-calls-decrease-alts fn param-idx param-name smaller matches-param alts
+    EIf _ c y n ->
+      all-rec-calls-decrease fn param-idx param-name smaller c
+      && all-rec-calls-decrease fn param-idx param-name smaller y
+      && all-rec-calls-decrease fn param-idx param-name smaller n
+    EAnn _ body _ -> all-rec-calls-decrease fn param-idx param-name smaller body
+    EForget _ _ body -> all-rec-calls-decrease fn param-idx param-name smaller body
+    ELetScope _ body -> all-rec-calls-decrease fn param-idx param-name smaller body
+    ELet _ _ body -> all-rec-calls-decrease fn param-idx param-name smaller body
+    EProject _ base _ -> all-rec-calls-decrease fn param-idx param-name smaller base
+    EApp _ _ _ -> case unwind-proof-app expr [] of
+      (EVar _ sym, args) | sym == fn ->
+        let arg-ok = case nth-expr param-idx args of
+              Some (EVar _ v) -> has v smaller
+              other -> False in
+        arg-ok && all-rec-calls-decrease-list fn param-idx param-name smaller args
+      (head, args) ->
+        all-rec-calls-decrease fn param-idx param-name smaller head
+        && all-rec-calls-decrease-list fn param-idx param-name smaller args
+    other -> not (has fn (expr-references expr))
+
+  all-rec-calls-decrease-list :: String -> Nat -> String -> List String -> List Expr -> Bool
+  all-rec-calls-decrease-list fn param-idx param-name smaller exprs = case exprs of
+    [] -> True
+    first : rest -> all-rec-calls-decrease fn param-idx param-name smaller first
+      && all-rec-calls-decrease-list fn param-idx param-name smaller rest
+
+  all-rec-calls-decrease-alts :: String -> Nat -> String -> List String -> Bool -> Expr -> Bool
+  all-rec-calls-decrease-alts fn param-idx param-name smaller matches-param alts = case alts of
+    EAltsEnd _ -> True
+    EAlt _ pat body rest ->
+      let next-smaller = if matches-param then ctor-subterm-vars pat <> smaller else smaller in
+      all-rec-calls-decrease fn param-idx param-name next-smaller body
+      && all-rec-calls-decrease-alts fn param-idx param-name smaller matches-param rest
+    other -> True
+
+  try-decreasing-param :: String -> Nat -> List Pat -> Expr -> Bool
+  try-decreasing-param fn idx pats body = case pats of
+    [] -> False
+    p : rest ->
+      let ok = case p of
+            PVar _ pname -> all-rec-calls-decrease fn idx pname [] body
+            PAnn _ (PVar _ pname) _ -> all-rec-calls-decrease fn idx pname [] body
+            other -> False in
+      ok || try-decreasing-param fn (idx + 1) rest body
+
+  proof-structurally-decreasing :: String -> List (List Pat, Expr) -> Bool
+  proof-structurally-decreasing fn clauses = case clauses of
+    [(pats, body)] -> try-decreasing-param fn 0 pats body
+    other -> False
+
+  check-corec-proof-clauses :: HashMap String Bool -> (String -> Bool) -> Bool -> List (List Pat, Expr) -> Store -> Store
+  check-corec-proof-clauses later-obs scc in-cycle clauses st = case clauses of
+    [] -> st
+    (pats, body) : rest ->
+      let s1 = case walk-bisim-guard later-obs scc False body of
+            Some (sp, callee) -> add-error sp ("unguarded recursive call to `" <> diagnostic-member-name callee <> "` in `corec proof`: recursive calls must be directly guarded under `delay` in a `Later` codata observation of `Bisim { ... }`") st
+            None -> if in-cycle && not (bisim-builds-constructor body) then
+              add-error (expr-span body) "unguarded recursive call in `corec proof`: body must build `Bisim { ... }` at every step" st
+              else st in
+      check-corec-proof-clauses later-obs scc in-cycle rest s1
+
+  check-corec-proof-rules-loop :: TypeContext -> HashMap String TypeExpr -> HashMap String Bool -> HashMap String (Nat, Bool) -> List String -> List Decl -> Store -> Store
+  check-corec-proof-rules-loop kinds signatures later-obs graph all-names pending st = case pending of
+    [] -> st
+    (DProof sp (DSig at name syntax)) : rest ->
+      let s1 = if is-corec-proof-name kinds name && not (proof-syntax-concludes-bisim syntax) then
+            add-error at "a `corec proof` must conclude with a `Bisim` proposition" st
+            else st in
+      check-corec-proof-rules-loop kinds signatures later-obs graph all-names rest s1
+    (DProof sp (DFun at name clauses)) : rest ->
+      let is-bisim-sig = case hash-map-lookup name signatures of Some sig -> proof-syntax-mentions-bisim sig; None -> False in
+      let s1 = case hash-map-lookup name graph of
+            Some (cid, is-mutual) ->
+              if scc-has-mixed-corec kinds graph cid all-names False False then
+                add-error at "mutually recursive cycle mixes `corec proof` with ordinary `proof`; all members must be `corec proof`" st
+              else if is-corec-proof-name kinds name then
+                check-corec-proof-clauses later-obs (codata-cycle-member graph name) True clauses st
+              else if is-bisim-sig then
+                (if is-mutual then
+                  add-error at "mutually recursive proofs must terminate" st
+                else if proof-structurally-decreasing name clauses then st
+                else add-error at "recursive proof must structurally decrease on an inductive parameter" st)
+              else st
+            None ->
+              if is-corec-proof-name kinds name then
+                check-corec-proof-clauses later-obs (codata-cycle-member graph name) False clauses st
+              else st in
+      check-corec-proof-rules-loop kinds signatures later-obs graph all-names rest s1
+    other : rest -> check-corec-proof-rules-loop kinds signatures later-obs graph all-names rest st
+
+  proof-syntax-is-quantified :: TypeExpr -> Bool
+  proof-syntax-is-quantified syntax = case syntax of
+    TForall _ _ _ -> True
+    TUsing _ _ _ -> True
+    TUsageArrow _ _ _ -> True
+    TFun _ _ _ -> True
+    TFunEff _ _ _ _ -> True
+    other -> False
+
+  bind-proof-params :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> List Pat -> UType -> Store -> (List CheckedBinding, UType, Store)
+  bind-proof-params classes kinds families env locals pats expected st = case pats of
+    [] -> (env, normalize st expected, st)
+    p : rest -> case bind-arrow-pattern classes kinds families env locals p expected st of
+      (bound, pattern, row, result, checked) -> bind-proof-params classes kinds families bound locals rest result checked
+
+  check-bisim-closed-proof :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List String -> List CheckedBinding -> String -> Span -> TypeExpr -> Store -> (Option Scheme, List (String, Span, UType, String), Store)
+  check-bisim-closed-proof classes kinds families declarations signatures path env name at syntax st0 =
+    let previous = store-current-decl st0 in
+    let st = with-current-decl name st0 in
+    let (res, found-todos, done-st) = (case proof-clauses name declarations of
+      [([], EVar location witness)] ->
+        let (predicate, checked) = convert-predicate False kinds [] syntax st in
+        let closed = normalize checked predicate in
+        if witness == "_" then
+          let s1 = snapshot-proof-goal location SiteProofHole env closed None [] GoalHole checked in
+          (None, [], add-error location "an unknown proof hole is not evidence; a deployment profile rejects unresolved obligations" s1)
+        else if witness == "b.bisim-refl" || (witness == "b.refl" && (case closed of UCompare rel _ _ -> rel == "Bisim"; other -> False)) then
+          let before = store-error-count checked in
+          let (w, done) = erased-argument-checked classes kinds families env [] location (EVar location witness) closed checked in
+          if store-error-count done == before then (Some (mono closed), [], done)
+          else (None, [], done)
+        else if witness == "b.refl" then
+          (if reflexive-equality closed then (Some (mono closed), [], checked)
+           else
+             let (red, s-red) = reduce-bisim-utype kinds closed checked in
+             if reflexive-equality red then (Some (mono closed), [], s-red)
+             else
+               let msg = refl-failure (proof-context env s-red) red in
+               let s1 = snapshot-proof-goal location SiteProofFailure env closed (Some "refl") [TacticStepOutcome "refl" StepFailed (Some msg)] (GoalFailed msg) s-red in
+               (None, [], add-error location msg s1))
+        else if witness == name || has witness path then
+          if is-corec-proof-name kinds name then (None, [], checked)
+          else (None, [], add-error location "mutually recursive or self-referential proofs must terminate" checked)
+        else (case known-bisim-closed-proof classes kinds families declarations signatures (name : path) env witness location checked of
+          (Some actual, todos, ready) ->
+            if same-type closed (scheme-body actual) then (Some (mono closed), todos, ready)
+            else
+              let msg = "proof alias has a different proposition from its witness" in
+              let s1 = snapshot-proof-goal location SiteProofFailure env closed None [] (GoalFailed msg) ready in
+              (None, [], add-error location msg s1)
+          missing -> missing)
+      [([], body)] | (case syntax of TForall _ _ _ -> False; other -> True) ->
+        let (predicate, checked) = convert-predicate False kinds [] syntax st in
+        let closed = normalize checked predicate in
+        let before = store-error-count checked in
+        let (witness, done) = erased-argument-checked classes kinds families env [] (expr-span body) body closed checked in
+        if store-error-count done == before then
+          (Some (mono closed), collect-term-proof-todos name (normalize-term-types done witness), done)
+        else (None, [], done)
+      [(pats, body)] ->
+        let level = st.level in
+        let (sc, s0) = make-scheme False classes kinds [] syntax st in
+        let before0 = store-error-count s0 in
+        if before0 > store-error-count st then (None, [], s0)
+        else case open-qualified True sc (enter-level s0) of
+          (ty, requirements, pairs, ss) ->
+            let locals = opened-locals (scheme-params sc) pairs in
+            let (value-env, value-store) = bind-value-parameters (scheme-params sc) pairs env ss in
+            let (bound0, goal, sb) = bind-proof-params classes kinds families value-env locals pats ty value-store in
+            let bound = if not (is-corec-proof-name kinds name) && has name (expr-references body) then
+                  (MkCheckedBinding name sc "closed-proof") : bound0
+                  else bound0 in
+            if not (kind-equal (type-kind goal) KProp || is-prop-data-conclusion kinds goal) then
+              (None, [], restore-level level (add-error at "a `proof` declaration must conclude with a proposition" sb))
+            else
+              let before = store-error-count sb in
+              let (witness, done) = erased-argument-checked classes kinds families bound locals (expr-span body) body goal sb in
+              let restored = restore-level level done in
+              if store-error-count done == before then
+                (Some sc, collect-term-proof-todos name (normalize-term-types done witness), restored)
+              else (None, [], restored)
+      clauses -> (None, [], add-error at "a closed proof needs exactly one proof equation" st)) in
+    (res, found-todos, with-current-decl previous done-st)
+
+  known-bisim-closed-proof :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List String -> List CheckedBinding -> String -> Span -> Store -> (Option Scheme, List (String, Span, UType, String), Store)
+  known-bisim-closed-proof classes kinds families declarations signatures path env name at st = case lookup-binding name env of
+    Some (MkCheckedBinding _ sc "closed-proof") -> (Some sc, [], st)
+    Some (MkProofDefinition definition) -> (Some (definition.scheme), [], st)
+    other -> case hash-map-lookup name signatures of
+      Some syntax -> check-bisim-closed-proof classes kinds families declarations signatures path env name at syntax st
+      None -> (None, [], add-error at "a closed proof needs kernel refl or a checked proof declaration" st)
+
+  -- Preserve the actual checked theorem definitions, not merely their types.
+  -- The final global checker rechecks every retained body and recursion edge.
+  check-closed-proof :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List String -> List CheckedBinding -> String -> Span -> TypeExpr -> Store -> (Option CoreDefinition, List CoreDefinition, Store)
+  check-closed-proof classes kinds families declarations signatures path env name at syntax st0 =
+    let previous = store-current-decl st0 in
+    let st = with-current-decl name st0 in
+    let (definition, dependencies, done) = (if has name path then
+      (None, [], add-error at "mutually recursive proofs must terminate" st)
+      else let clauses = proof-clauses name declarations in
+        let before = store-error-count st in
+        let (scheme, declared) = make-source-proof-scheme classes kinds syntax st in
+        let structural = check-proof-source name clauses declared in
+        if store-error-count structural > before then (None, [], structural)
+        else case clauses of
+          [([], EVar location witness)] | witness /= "b.refl" && witness /= "_" ->
+            case known-closed-proof classes kinds families declarations signatures (name : path) env witness location structural of
+              (Some actual, prior, checked) ->
+                check-source-proof-definition classes kinds families env name at scheme clauses (actual : prior) checked
+              (None, prior, checked) -> (None, prior, checked)
+          [] -> (None, [], add-error at "a proof declaration needs a defining equation" structural)
+          other -> check-source-proof-definition classes kinds families env name at scheme clauses [] structural) in
+    (definition, dependencies, with-current-decl previous done)
+  type-head-con-name :: UType -> Option String
+  type-head-con-name ty = case ty of
+    UCon name _ -> Some name
+    UApp f _ -> type-head-con-name f
+    UForall _ b -> type-head-con-name b
+    UQual _ b -> type-head-con-name b
+    UFun _ b -> type-head-con-name b
+    UFunEff _ _ b -> type-head-con-name b
+    UPi _ _ _ _ b -> type-head-con-name b
+    UProofFun _ _ b -> type-head-con-name b
+    other -> None
+
+  is-prop-data-conclusion :: TypeContext -> UType -> Bool
+  is-prop-data-conclusion kinds ty = case type-head-con-name ty of
+    Some name -> (case find-refinement (name <> "PropMarker") kinds of Some _ -> True; None -> False)
+    None -> False
+
+  check-source-proof-definition :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> String -> Span -> Scheme -> List (List Pat, Expr) -> List CoreDefinition -> Store -> (Option CoreDefinition, List CoreDefinition, Store)
+  check-source-proof-definition classes kinds families env name at scheme clauses dependencies st =
+    if not (scheme-concludes-prop scheme || is-prop-data-conclusion kinds (scheme-body scheme)) then
+      (None, dependencies, add-error at "a `proof` declaration must conclude with a proposition" st)
+    else case prepend-proof-definitions dependencies env of
+      Err message -> (None, dependencies, add-error at message st)
+      Ok retained ->
+        let before = store-error-count st in
+        let candidate = (MkCheckedBinding name scheme "closed-proof") : retained in
+        case check-definition classes kinds families candidate at name clauses st of
+          (Some checked-definition, checked) ->
+            let total = check-specification checked-definition checked in
+            if store-error-count total == before then (Some checked-definition, dependencies, total)
+              else (None, dependencies, total)
+          (None, checked) -> (None, dependencies, checked)
+  known-closed-proof :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List String -> List CheckedBinding -> String -> Span -> Store -> (Option CoreDefinition, List CoreDefinition, Store)
+  known-closed-proof classes kinds families declarations signatures path env name at st = case lookup-binding name env of
+    Some (MkProofDefinition definition) -> (Some definition, [], st)
+    other -> case hash-map-lookup name signatures of
+      Some syntax -> check-closed-proof classes kinds families declarations signatures path env name at syntax st
+      None -> (None, [], add-error at "a closed proof needs kernel refl or a checked proof declaration" st)
+  -- Publish only the actual bodies returned by the successful proof check.
+  -- Keep the live source index and the environment's proof rows in step.
+  prepend-proof-definitions :: List CoreDefinition -> List CheckedBinding -> Result String (List CheckedBinding)
+  prepend-proof-definitions definitions env = case definitions of
+    [] -> Ok env
+    other -> case retain-source-proof-context definitions env of
+      Err message -> Err message
+      Ok retained -> Ok (prepend-source-proof-bindings definitions retained)
+  prepend-source-proof-bindings :: List CoreDefinition -> List CheckedBinding -> List CheckedBinding
+  prepend-source-proof-bindings definitions env = case definitions of
+    [] -> env
+    first : rest -> prepend-source-proof-bindings rest ((MkProofDefinition first) : env)
+  retain-source-proof-context :: List CoreDefinition -> List CheckedBinding -> Result String (List CheckedBinding)
+  retain-source-proof-context definitions env = case env of
+    [] -> Err "checked proof has no retained actual source context"
+    (MkCheckedBodies scope) : rest -> (case scope.core-sources of
+      None -> Err "checked proof has no retained actual source context"
+      Some sources -> case retain-source-proof-index definitions sources of
+        Err message -> Err message
+        Ok retained -> Ok ((MkCheckedBodies (with-proof-core-sources retained scope)) : rest))
+    first : rest -> case retain-source-proof-context definitions rest of
+      Err message -> Err message
+      Ok retained -> Ok (first : retained)
+  retain-source-proof-index :: List CoreDefinition -> TotalCoreSources -> Result String TotalCoreSources
+  retain-source-proof-index definitions sources = case definitions of
+    [] -> Ok sources
+    definition : rest -> case hash-map-lookup (definition.name) (sources.resolved) of
+      Some (prior, False) -> if core-definition-identical prior definition then retain-source-proof-index rest sources
+        else Err ("checked proof conflicts with its retained actual source definition: " <> (definition.name))
+      Some other -> Err ("checked proof has an ambiguous retained actual source definition: " <> (definition.name))
+      None -> case extend-total-core-sources [definition] sources of
+        Some retained -> retain-source-proof-index rest retained
+        None -> Err ("checked proof conflicts with its retained resolved or exported identity: " <> (definition.name))
+  source-proof-context :: TypeContext -> TypeContext
+  source-proof-context kinds = case kinds of
+    TypeContext handling declarations aliases active observers effects source-classes payloads fams ->
+      TypeContext handling declarations aliases active (RawProofHeaderObservation : observers) effects source-classes payloads fams
+  source-proof-pattern :: List (String, Kind) -> TypeContext -> TypeExpr -> Store -> Scheme
+  source-proof-pattern classes kinds syntax checked =
+    let (pattern, _) = make-scheme False classes (source-proof-context kinds) [] syntax (with-families-and-promoted [] [] checked) in pattern
+  make-source-proof-scheme :: List (String, Kind) -> TypeContext -> TypeExpr -> Store -> (Scheme, Store)
+  make-source-proof-scheme classes kinds syntax st =
+    case make-scheme False classes (source-proof-context kinds) [] syntax (with-families-and-promoted [] [] st) of
+      (scheme, checked) -> (scheme, with-families-and-promoted (st.type-families) (st.promoted) checked)
+
+  merge-source-proof-store :: Store -> Store -> Store
+  merge-source-proof-store original checked =
+    let goals = store-raw-goals checked <> store-raw-goals original in
+    let fresh = store-clear-errors (store-with-goals goals checked) in
+    add-diagnostics (store-errors checked) (add-diagnostics (store-errors original) fresh)
+
+  has-non-axiom-todo :: List (String, Span, UType, String) -> Bool
+  has-non-axiom-todo items = case items of
+    [] -> False
+    (_, _, _, reason) : rest -> not (string-starts-with "axiom " reason) || has-non-axiom-todo rest
+
+  register-source-proofs :: List Decl -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List Decl -> List CheckedBinding -> List (String, Span, UType, String) -> Store -> (List CheckedBinding, List (String, Span, UType, String), Store)
+  register-source-proofs all-decls classes kinds families declarations signatures remaining env todos st = case remaining of
+    [] -> (env, todos, st)
+    (DProof sp (DSig at name syntax)) : rest ->
+      if is-corec-proof-name kinds name || proof-syntax-mentions-bisim syntax then
+        let already-bound = is-corec-proof-name kinds name && (case lookup-binding name env of Some (MkCheckedBinding _ _ "closed-proof") -> True; other -> False) in
+        if store-collect-goals st then
+          let isolated = store-clear-errors (store-with-goals [] st) in
+          case check-bisim-closed-proof classes kinds families declarations signatures [] env name at syntax isolated of
+            (Some closed, found, checked) ->
+              let merged = merge-source-proof-store st checked in
+              if already-bound then
+                register-source-proofs all-decls classes kinds families declarations signatures rest env (todos <> found) merged
+              else case add-binding sp name closed "closed-proof" env merged of
+                (more, ready) -> register-source-proofs all-decls classes kinds families declarations signatures rest more (todos <> found) ready
+            (None, found, checked) ->
+              let merged = merge-source-proof-store st checked in
+              register-source-proofs all-decls classes kinds families declarations signatures rest env todos merged
+        else
+          case check-bisim-closed-proof classes kinds families declarations signatures [] env name at syntax st of
+            (Some closed, found, checked) ->
+              if already-bound then
+                register-source-proofs all-decls classes kinds families declarations signatures rest env (todos <> found) checked
+              else case add-binding sp name closed "closed-proof" env checked of
+                (more, ready) -> register-source-proofs all-decls classes kinds families declarations signatures rest more (todos <> found) ready
+            (None, found, checked) -> register-source-proofs all-decls classes kinds families declarations signatures rest env todos checked
+      else
+        let is-simp = decl-has-hint name "simp" all-decls in
+        if store-collect-goals st then
+          let isolated = store-clear-errors (store-with-goals [] st) in
+          case check-closed-proof classes kinds families declarations signatures [] env name at syntax isolated of
+            (Some definition, dependencies, checked) ->
+              let found = collect-defs-proof-todos (definition : dependencies) in
+              let merged = merge-source-proof-store st checked in
+              case prepend-proof-definitions (definition : dependencies) env of
+                Err message -> register-source-proofs all-decls classes kinds families declarations signatures rest env todos (add-error at message merged)
+                Ok more ->
+                  let next-env = if has-non-axiom-todo found then more else (MkSimpLemma name is-simp (source-proof-pattern classes kinds syntax checked)) : more in
+                  register-source-proofs all-decls classes kinds families declarations signatures rest next-env (todos <> found) merged
+            (None, dependencies, checked) ->
+              let merged = merge-source-proof-store st checked in
+              register-source-proofs all-decls classes kinds families declarations signatures rest env todos merged
+        else
+          case check-closed-proof classes kinds families declarations signatures [] env name at syntax st of
+            (Some definition, dependencies, checked) ->
+              let found = collect-defs-proof-todos (definition : dependencies) in
+              case prepend-proof-definitions (definition : dependencies) env of
+                Err message -> register-source-proofs all-decls classes kinds families declarations signatures rest env todos (add-error at message checked)
+                Ok more ->
+                  let next-env = if has-non-axiom-todo found then more else (MkSimpLemma name is-simp (source-proof-pattern classes kinds syntax checked)) : more in
+                  register-source-proofs all-decls classes kinds families declarations signatures rest next-env (todos <> found) checked
+            (None, dependencies, checked) -> register-source-proofs all-decls classes kinds families declarations signatures rest env todos checked
+    (DProof sp (DFun at name clauses)) : rest ->
+      register-source-proofs all-decls classes kinds families declarations signatures rest env todos (case hash-map-lookup name signatures of
+        Some syntax -> st; None -> add-error sp "proof equation has no proof signature" st)
+    (DProof sp other) : rest ->
+      register-source-proofs all-decls classes kinds families declarations signatures rest env todos (add-error sp "invalid proof declaration" st)
+    other : rest -> register-source-proofs all-decls classes kinds families declarations signatures rest env todos st
+
+  -- The ordinary pass and every total-body retry see the same interface
+  -- headers. Only source declarations and their elaborated kinds differ.
+  record InstanceBodyPlans where
+    field0 :: HashMap String Json
+    field1 :: HashMap String (Nat -> Scheme -> Option BodyBinding)
+  record ElaborationImports where
+    field0 :: Result String InterfaceSet
+    field1 :: ImportedClasses
+    field2 :: (HashMap String ImportedSyntax, Option (HashMap String (List Json)))
+    field3 :: List (String, Json)
+    field4 :: HashMap String (List String)
+    field5 :: (String -> Json -> List Json, Option (String -> Json -> List Json))
+    field6 :: (String -> Option Kind) -> Json -> Result String UsageShape
+    field7 :: String -> Option (List NominalStep)
+    field8 :: (Option TypeContext, Option InstanceBodyPlans)
+
+  source-native-proof-type-children :: TypeExpr -> List TypeExpr
+  source-native-proof-type-children syntax = case syntax of
+    TNegate sp x -> [x]; TIndexLambda sp name x -> [x]; TProj sp x field -> [x]
+    TInfix sp operation x y -> [x, y]; TRefined sp predicate carrier -> [predicate, carrier]
+    TApp sp f xs -> [f, xs]; TFun sp x y -> [x, y]; TFunEff sp x row y -> [x, row, y]
+    TUsageArrow sp usage x -> [x]; TRow sp xs tail -> [xs]; TTuple sp xs -> [xs]; TList sp x -> [x]
+    TSigma sp name x y -> [x, y]; TForall sp qs body -> [qs, body]
+    TQuantifier sp name automatic kind rest -> [kind, rest]; TUsing sp bounds body -> [bounds, body]
+    TArg sp x rest -> [x, rest]; TBound sp name x rest -> [x, rest]
+    TEvidenceField sp name x -> [x]; TUnpackField sp automatic x -> [x]
+    other -> []
+  codata-cycle-member :: HashMap String (Nat, Bool) -> String -> (String -> Bool)
+  codata-cycle-member graph name = case hash-map-lookup name graph of
+    None -> \callee -> False
+    Some (cycle-id, is-mutual) -> \callee -> case hash-map-lookup callee graph of
+      Some (candidate, mutual) -> candidate == cycle-id
+      None -> False
+  first-recursive-reference :: (String -> Bool) -> List String -> Option String
+  first-recursive-reference group refs = case refs of
+    [] -> None
+    name : rest -> if group name then Some name else first-recursive-reference group rest
+  add-source-bodies :: List BodyBinding -> TypeContext -> Store -> (TypeContext, Store)
+  add-source-bodies bindings kinds st = case bindings of
+    [] -> (kinds, st)
+    first : rest -> case context-add-total zero first kinds st of (more, checked) -> add-source-bodies rest more checked
+
+  native-source-headers :: List (String, Kind) -> TypeContext -> List CheckedBinding -> List Decl -> List Decl -> Store -> Store
+  native-source-headers classes kinds env all declarations st = case declarations of
+    [] -> st
+    DInstance sp flag name params subject members : rest -> case native-defining-header name "instances" "id" all of
+      None -> native-source-headers classes kinds env all rest st
+      Some metadata -> let checked = if (case field "implicit" metadata of JBool expected -> flag == expected; other -> False) then st else add-error sp "native instance implicitness disagrees with its admitted defining header" st in
+        native-source-headers classes kinds env all rest (compare-native-header sp name metadata classes kinds env checked)
+    DPrim sp name syntax specification bodies : rest -> case native-defining-header name "values" "symbol" all of
+      None -> native-source-headers classes kinds env all rest st
+      Some metadata -> native-source-headers classes kinds env all rest (compare-native-header sp name metadata classes kinds env st)
+    other : rest -> native-source-headers classes kinds env all rest st
+  compare-native-header :: Span -> String -> Json -> List (String, Kind) -> TypeContext -> List CheckedBinding -> Store -> Store
+  compare-native-header sp name metadata classes kinds env st = case imported-scheme sp classes kinds (TUnmodeled sp "missing native defining header") metadata st of
+    (expected, checked) -> case lookup-binding name env of
+      Some binding -> if scheme-equivalent (map-scheme-types (normalize checked) expected) (map-scheme-types (normalize checked) (checked-scheme binding)) then checked else add-error sp "native source header disagrees with its admitted defining scheme" checked
+      None -> add-error sp "native source header has no ordinarily rechecked binding" checked
+  native-defining-header :: String -> String -> String -> List Decl -> Option Json
+  native-defining-header name category key declarations = case declarations of
+    [] -> None
+    DInterface sp home hash doc : rest -> if home == nominal-owner (defining-identity name) then
+      case native-header-row (defining-identity name) key (field category (field "exports" doc)) of Some row -> Some row; None -> native-defining-header name category key rest
+      else native-defining-header name category key rest
+    other : rest -> native-defining-header name category key rest
+  native-header-row :: String -> String -> Json -> Option Json
+  native-header-row name key rows = case rows of JArr row rest -> (case field key row of JStr actual | actual == name -> Some row; other -> native-header-row name key rest); other -> None
+  -- Only an actual complete data declaration supplies constructor variance.

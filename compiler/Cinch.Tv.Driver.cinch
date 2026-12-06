@@ -1,14 +1,18 @@
 module Cinch.Tv.Driver where
 
   import Algebra.Semigroup
-  import Cinch.Core (CoreDefinition, CoreClause, CorePattern, CPVar, CPWild, CPAs, CPConstructor, CPInt, CPProof, CPErasedValue, CoreTerm, CUse, CLocal, CInt, CApply, CApplyEff, CLet, CIf, CCase, CAlternative, CAlternativesEnd, CPrimitive, CArgument, CArgumentsEnd, CMethod, CProved, CRefine, CForget, CCast, CRequire, CDischarge, CPolyElim, CoreData, CoreConstructor, ValueField, ValueData, NicheData, NicheCtor, NicheNullary, core-data-name, core-data-layout, core-data-constructors, core-type)
-  import Cinch.Core (DataLayout, UniformData, TransparentData, UnboxedData, UnpackedRecord, CStructData, PolyNicheData, RecordSlot, OrdinarySlot, ProductSlot, PackedField, NichePayload, NichePtr, NicheShifted, NicheNanF64, NichePacked, core-data-kind, core-data-params, runtime-term-children)
-  import Cinch.Core (CLambda, CTuple, checked-core-method-body)
-  import Cinch.Core (CoreSourceEvent, core-sources-profile, core-sources-data, core-sources-definitions, indexed-source-definition, core-event-scheme, core-event-implementation, core-event-profile)
+  import Cinch.Core.Syntax (CorePattern, CPVar, CPWild, CPAs, CPConstructor, CPInt, CPProof, CPErasedValue, CoreTerm, CUse, CLocal, CInt, CApply, CApplyEff, CLet, CIf, CCase, CAlternative, CAlternativesEnd, CPrimitive, CArgument, CArgumentsEnd, CMethod, CProved, CRefine, CForget, CCast, CRequire, CDischarge, CPolyElim, CoreData, CoreConstructor, ValueField, ValueData, NicheData, NicheCtor, NicheNullary, core-data-name, core-data-layout, core-data-constructors, core-type)
+  import Cinch.Core.Ops (CoreDefinition, CoreClause)
+  import Cinch.Core.Syntax (DataLayout, UniformData, TransparentData, UnboxedData, UnpackedRecord, CStructData, PolyNicheData, RecordSlot, OrdinarySlot, ProductSlot, PackedField, NichePayload, NichePtr, NicheShifted, NicheNanF64, NichePacked, core-data-kind, core-data-params, runtime-term-children)
+  import Cinch.Core.Syntax (CLambda, CTuple)
+  import Cinch.Core.Grind.Poly (checked-core-method-body)
+  import Cinch.Core.Grind.Simplex (core-sources-profile, indexed-source-definition)
+  import Cinch.Core.Bytes (core-sources-data, core-sources-definitions)
+  import Cinch.Core (CoreSourceEvent, core-event-scheme, core-event-implementation, core-event-profile)
   import Cinch.BodyContract (RuntimePrimitive, InlinePrimitiveBody, ForeignPrimitiveBody, PrimitiveFragment, RuntimePrimVariant, binding-function)
   import Cinch.Target (isa-llvm-features)
   import Cinch.CoreBody (dense-definition-document)
-  import Cinch.Type (Quant, carrier-tree, kind-tree)
+  import Cinch.Type.Syntax (Quant, carrier-tree, kind-tree)
   import Cinch.RuntimeAbi (runtime-abi-int, selected-runtime-binding-hash, RuntimeBuiltinOperation, RuntimeNatAdd, RuntimeNatSub, RuntimeNatCmp, RuntimeNatFromI64, RuntimeNatToI64, RuntimeBytesLen, RuntimeBytesLenI64, RuntimeBytesGet, RuntimeBytesSet, RuntimeBytesGetU8At, RuntimeBytesSetU8At, runtime-builtin-operation, runtime-builtin-operation-parameters, runtime-builtin-operation-result)
   import Cinch.Builtin (scalar-intrinsic, mvar-plan)
   import Cinch.SourceNaturalWitness (NaturalWitnessStep, NaturalRoot, NaturalLiteral, NaturalAdd, NaturalSub, NaturalMul, NaturalFromI64, NaturalFromUnsignedWord, NaturalChoice)
@@ -16,7 +20,8 @@ module Cinch.Tv.Driver where
   import Cinch.Interface (sha256-hex)
   import Cinch.Total (TotalFunction, TotalGraph, TotalTerm, TotalArguments, term-node, argument-node, total-term, total-graph-term, total-function-graph, total-function-document, total-parameters, LocalTerm, NumberTerm, BoolTerm, PrimitiveTerm, CallTerm, LetTerm, IfTerm, NoArguments, NextArgument)
   import Cinch.BodyScope (BodyScope, body-scope-from-list, body-slot, push-body-slot)
-  import Cinch.Type (UType, UCon, UFun, UFunEff, UPi, URefine, refinement-view)
+  import Cinch.Type.Syntax (UType, UCon, UFun, UFunEff, UPi, URefine)
+  import Cinch.Type.Subst (refinement-view)
   import Cinch.Type (scheme-body, scheme-params)
   import Data.Bool
   import Data.Int

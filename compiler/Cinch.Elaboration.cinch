@@ -1,7 +1,10 @@
 module Cinch.Elaboration where
 
   import Cinch.Ast
-  import Cinch.Type
+  import Cinch.Type.Syntax (IntrinsicOrigin, KType, Quant, TypeFamilyRuleSet, UCon, UEnd, UError, UFun, UIndex, UPi, URefine, URow, UType)
+  import Cinch.Type.Pretty (empty-store)
+  import Cinch.Type.Subst (refinement-view, store-errors, unify)
+  import Cinch.Type (Scheme, mono, scheme-body, scheme-params, scheme-requirements, substitute-bound)
   import Cinch.Promote
   import Cinch.Foreign (ForeignPlan, foreign-inline)
   import Cinch.PrimVerify.Types (SpecDef, SpecRecordDef)
@@ -14,7 +17,13 @@ module Cinch.Elaboration where
   import Text.Scan (string-starts-with, string-drop)
   import Data.String (string-compare)
   import Prim.Machine (ge-i64, lt-i64)
-  import Cinch.Core
+  import Cinch.Core.Syntax (CLocal, CUse, CoreData, CoreEffect, CoreGiven, CoreTerm)
+  import Cinch.Core.Ops (CoreDefinition, ProofScope, TotalCoreSources)
+  import Cinch.Core.Total (make-proof-scope, proof-variable, with-checked-body-bindings)
+  import Cinch.Core.Grind.Simplex (with-guarded-bindings, with-proof-core-sources)
+  import Cinch.Core.Reduce (core-definition-checked-contracts-closed-with-sources)
+  import Cinch.Core.Bytes (scoped-prove-refinement)
+  import Cinch.Core (core-definition-typed-contracts-closed, total-core-sources-with-declarations)
   import Cinch.Instance
   import Cinch.Global
   import Cinch.ExportType (export-global)

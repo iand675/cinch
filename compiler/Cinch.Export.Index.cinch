@@ -6,11 +6,16 @@ module Cinch.Export.Index where
   import Cinch.Ast.Codec (source-clauses-document, source-law-document, portable-law-syntax, qualify-default-clauses)
   import Cinch.Elaboration (guarded-members, source-method-symbol, source-conditional-head, Elaboration, elaboration-bindings, elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-declarations, CheckedBinding, checked-name, checked-scheme, checked-role, checked-method-matches, checked-body-binding, checked-foreign-plan, checked-intrinsic-symbol, source-class-default-symbol, source-class-default-clauses, portable-default-export-lookup)
   import Cinch.Unpack (unpacked-abi)
-  import Cinch.Core (CoreData, DataLayout, UniformData, UnboxedData, TransparentData, UnpackedRecord, ValueData, ValueField, CStructData, NicheData, PolyNicheData, core-data-layout, CoreConstructor, CoreDefinition, core-data-name, core-data-constructors, core-method-total-function, core-definition-closed)
-  import Cinch.Core (CoreTerm, CLocal, CUse, CApply, CApplyEff, CRequire, CDischarge, CorePattern, CPVar, CPWild, CoreClause)
+  import Cinch.Core.Syntax (CoreData, DataLayout, UniformData, UnboxedData, TransparentData, UnpackedRecord, ValueData, ValueField, CStructData, NicheData, PolyNicheData, core-data-layout, CoreConstructor, core-data-name, core-data-constructors)
+  import Cinch.Core.Ops (CoreDefinition)
+  import Cinch.Core.Reduce (core-definition-closed)
+  import Cinch.Core.Bytes (core-method-total-function)
+  import Cinch.Core.Syntax (CoreTerm, CLocal, CUse, CApply, CApplyEff, CRequire, CDischarge, CorePattern, CPVar, CPWild)
+  import Cinch.Core.Ops (CoreClause)
   import Cinch.Guarded (check-guarded-binding)
   import Cinch.Instance
-  import Cinch.Type
+  import Cinch.Type.Syntax (KFun, KRow, KType, KValue, Kind, Quant, UApp, UArg, UBound, UCompare, UCon, UEnd, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexTuple, UMeta, UPi, UProofFun, UPropAnd, UPropAscii, UPropFinite, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, URefine, URefineFormer, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, type-free-bound, value-carrier)
+  import Cinch.Type (Requirement, Scheme, mono, qualified, scheme-arity, scheme-body, scheme-params, scheme-requirements)
   import Cinch.Total (TotalFunction, total-identity, total-function-document, total-function-equal, total-parameters, total-result, total-source-projection)
   import Cinch.BodyContract (BodyBinding, binding-function, binding-scheme)
   import Cinch.ExportType

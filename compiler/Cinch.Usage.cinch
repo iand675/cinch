@@ -1,8 +1,11 @@
 -- | Checked defining field facts for task properties, separate from runtime constructor authority.
 module Cinch.Usage where
   import Cinch.Ast
-  import Cinch.Type
-  import Cinch.Core
+  import Cinch.Type.Syntax (KFun, KRegion, KType, Kind, Quant, UApp, UArg, UBound, UCon, UEnd, UFun, UPi, URow, UTuple, UType, borrow-constructor-kind)
+  import Cinch.Type.Pretty (empty-store)
+  import Cinch.Type.Subst (free-metas, kind-equal, store-errors, type-kind, unify, valid-type)
+  import Cinch.Type (MkScheme, Scheme, kind-text, scheme-body, scheme-params, scheme-requirements, substitute-bound)
+  import Cinch.Core.Syntax (CoreConstructor, CoreData, core-data-constructors, core-data-name, core-data-params)
   import Cinch.Kinds (KindIndex, kind-at, scheme-well-formed-in, empty-type-scope)
   import Cinch.Parse.Type (parse-scheme)
   import Cinch.Load (nominal-owner)

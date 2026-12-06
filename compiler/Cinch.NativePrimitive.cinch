@@ -1,8 +1,10 @@
 -- Tiny native interpretations are derived from validated primitive plans,
 -- never from a user-facing function spelling or an asserted proof marker.
 module Cinch.NativePrimitive where
-  import Cinch.Core
-  import Cinch.Type
+  import Cinch.Core.Syntax (CArgument, CArgumentsEnd, CLocal, CPVar, CPrimitive)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Type.Syntax (KType, UCon, UEnd, UFun, UPi, URefine, URequire, URow, UType, UUsageArrow)
+  import Cinch.Type (scheme-body, scheme-params, scheme-requirements)
   import Cinch.Foreign (ForeignPlan, foreign-inline)
   import Cinch.BodyContract (ForeignBoundary, PrimitiveFragment)
   import Text.Scan (string-words)

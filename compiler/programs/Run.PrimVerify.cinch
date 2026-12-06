@@ -22,7 +22,8 @@ module Main where
 
   import Algebra.Semigroup
   import Cinch.Ast (Program)
-  import Cinch.Core (CoreDefinition, CoreData, WithLayout, MkCoreData, ValueData, ValueField, CoreConstructor, CoreClause, CPVar, CPConstructor, CPField, CPDone, CPWild, CCase, CAlternative, CAlternativesEnd, CLocal, CLet, CApply, CUse)
+  import Cinch.Core.Syntax (CoreData, WithLayout, MkCoreData, ValueData, ValueField, CoreConstructor, CPVar, CPConstructor, CPField, CPDone, CPWild, CCase, CAlternative, CAlternativesEnd, CLocal, CLet, CApply, CUse)
+  import Cinch.Core.Ops (CoreDefinition, CoreClause)
   import Cinch.Check (CheckedProgram, check-and-retain-with-interfaces-tuned)
   import Cinch.Document (Json, canonical-bytes)
   import Cinch.Export (export-interfaces-aliased, interface-hash, checked-primitive-rows)
@@ -36,7 +37,8 @@ module Main where
   import Cinch.Tv.Llvm (tv-report-status)
   import Cinch.Tv (validate-program-codegen-for-word-bits, render-tv-reports, tv-reports-disproved, tv-report-details)
   import Cinch.PrimVerify.Types (TrustReceipt, receipt-evidence-payload)
-  import Cinch.Type (UType, UFun, mono, UCompare, UBound, UCon, UIndex, KType, KValue)
+  import Cinch.Type.Syntax (UType, UFun, UCompare, UBound, UCon, UIndex, KType, KValue)
+  import Cinch.Type (mono)
   import Cinch.Index (IInteger)
   import Text.Show (nat-to-string)
   import Cinch.Report (Diagnostic, render-diagnostics)

@@ -4,9 +4,10 @@ module Main where
   import Cinch.Ast.Codec (program-unmodeled-count)
   import Cinch.Parse (parse-program)
   import Cinch.Resolve (resolve-program)
-  import Cinch.Infer
-  import Cinch.Core (CoreData, core-data-name, core-data-params)
-  import Cinch.Type (Quant, kind-text)
+  import Cinch.Infer (elaborate-program)
+  import Cinch.Core.Syntax (CoreData, core-data-name, core-data-params)
+  import Cinch.Type.Syntax (Quant)
+  import Cinch.Type (kind-text)
   import Cinch.Report (Diagnostic, render-diagnostics)
   import Text.Parse (ParseOutcome, Parsed, Failed)
   import Cinch.Document

@@ -26,9 +26,12 @@
 -- the reader accepts only the dense form.
 module Cinch.CoreBody where
 
-  import Cinch.Core
+  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEGiven, CEInstance, CEKernel, CENeeded, CErasedApply, CError, CForget, CGuard, CHandle, CHandler, CHandlerEnd, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPChar, CPConstructor, CPDone, CPErasedValue, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreEvidence, CoreGiven, CorePattern, CoreTerm)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
   import Cinch.Index
-  import Cinch.Type
+  import Cinch.Type.Syntax (BufferLength, KEffect, KFun, KProp, KRegion, KRow, KType, KValue, Kind, Quant, UApp, UArg, UBound, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UIndexTuple, UMeta, UPi, UProofFun, UPropAnd, UPropApp, UPropAscii, UPropExists, UPropFinite, UPropForall, UPropIff, UPropImplies, UPropLit, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQual, URefine, URefineFormer, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, WordToNat, arrow-usage-text, carrier-tree, kind-tree, quants-length, uquals-length)
+  import Cinch.Type.Subst (read-carrier-tree, read-kind-tree, same-shape)
+  import Cinch.Type (Requirement, Scheme, boxed-marker-carrier, copy-marker-carrier, kernel-marker-carrier, qualified, scheme-body, scheme-params, scheme-requirements)
   import Cinch.Proof
   import Cinch.Total (total-identity)
   import Cinch.Structural (structural-identity)

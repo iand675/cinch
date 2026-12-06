@@ -26,10 +26,15 @@ module Cinch.TemporalCheck where
   import Data.Char (digit-value, eq-char)
   import Data.List (list-length)
   import Algebra.Semigroup
-  import Cinch.Type (UType, UApp, borrow-type-parts, without-index-levels, empty-store, store-errors, unify, index-of-type, type-text)
+  import Cinch.Type.Syntax (UType, UApp, index-of-type, type-text)
+  import Cinch.Type.Pretty (empty-store)
+  import Cinch.Type.Subst (borrow-type-parts, store-errors, unify)
+  import Cinch.Type (without-index-levels)
   import Cinch.Index (IndexTerm, IRigid, index-equal)
   import Cinch.Proof (Arithmetic, AInteger, AVariable, APlus, AMinus, ATimes, ACall, AArgument, AArgumentsEnd, Proposition, PTruth, PFalsehood, PCompare, PBoth, PEither, PNegate, Comparison, Less, AtMost, Equal, Unequal, AtLeast, Greater, prove, disproved, proposition-equal)
-  import Cinch.Core (CPolyIntro, CPolyElim, CQualIntro, CQualElim, mutable-borrow, CoreClause, term-children, core-type, borrow-read-variable, proof-variable, CoreTerm, CUse, CLocal, CProofRef, CProofRefl, CProofSearch, CQualifiedUse, CMethod, CInt, CString, CChar, CUnit, CApply, CApplyEff, CErasedApply, CDecision, CScope, CMemoScope, CSpawn, CJoin, CWith, CHandler, CHandle, CHandlerOperation, CHandlerEnd, CLambda, CLet, CRecursiveFunctions, CRecursiveValues, CRecursiveBinding, CRecursiveBindingsEnd, CIf, CCase, CTuple, CPrimitive, CProved, CRefine, CRefineProof, CForget, CCast, CRequire, CDischarge, CGuard, CArgument, CArgumentsEnd, CAlternative, CAlternativesEnd, CError, CorePattern, CPWild, CPVar, CPProof, CPErasedValue, CPAs, CPConstructor, CPInt, CPString, CPChar, CPTuple, CPField, CPDone)
+  import Cinch.Core.Syntax (CPolyIntro, CPolyElim, CQualIntro, CQualElim, mutable-borrow, term-children, core-type, CoreTerm, CUse, CLocal, CProofRef, CProofRefl, CProofSearch, CQualifiedUse, CMethod, CInt, CString, CChar, CUnit, CApply, CApplyEff, CErasedApply, CDecision, CScope, CMemoScope, CSpawn, CJoin, CWith, CHandler, CHandle, CHandlerOperation, CHandlerEnd, CLambda, CLet, CRecursiveFunctions, CRecursiveValues, CRecursiveBinding, CRecursiveBindingsEnd, CIf, CCase, CTuple, CPrimitive, CProved, CRefine, CRefineProof, CForget, CCast, CRequire, CDischarge, CGuard, CArgument, CArgumentsEnd, CAlternative, CAlternativesEnd, CError, CorePattern, CPWild, CPVar, CPProof, CPErasedValue, CPAs, CPConstructor, CPInt, CPString, CPChar, CPTuple, CPField, CPDone)
+  import Cinch.Core.Ops (CoreClause)
+  import Cinch.Core.Total (borrow-read-variable, proof-variable)
 
   export Parameter
   export TemporalStep, TemporalWrite, TemporalOpaque, TemporalDischarge, TemporalCall

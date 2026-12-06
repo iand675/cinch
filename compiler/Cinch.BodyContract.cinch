@@ -2,7 +2,10 @@
 -- The final global environment supplies these declarations; term annotations
 -- cannot replace them. No source names or private callees are introduced here.
 module Cinch.BodyContract where
-  import Cinch.Type
+  import Cinch.Type.Syntax (KFun, KProp, KType, KValue, Kind, Quant, UApp, UArg, UBound, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UIndexTuple, UMeta, UPi, UProofFun, UPropAnd, UPropAscii, UPropFinite, UPropLit, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQCons, UQEnd, UQual, UQuals, URefine, URefineFormer, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, carrier-tree, integer-literal-valid, quants-list, quants-of)
+  import Cinch.Type.Pretty (empty-store)
+  import Cinch.Type.Subst (kind-equal, refinement-view, same-shape, store-errors, structural-function-equal, type-kind, typed-index-admissible, unify, valid-type)
+  import Cinch.Type (Requirement, Scheme, map-type-immediate, mono, open-qualified, pi-dependent, reduce-structural-type, scheme-body, scheme-params, scheme-requirements, structural-scheme-matches, uquals-of, without-index-levels)
   import Cinch.Ast (TypeExpr, TName, TApp, TArg, TArgsEnd)
   import Cinch.Parse.Type (parse-scheme)
   import Text.Parse (ParseOutcome, Parsed, Failed)

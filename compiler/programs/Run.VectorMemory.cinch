@@ -7,7 +7,8 @@ module Main where
   import Cinch.PrimVerify.Types (TrustReceipt, receipt-tier, receipt-checker-id)
   import Cinch.PrimVerify (verify-vector-memory-conditional, vector-conditional-matches, vector-conditional-receipts)
   import Cinch.PrimVerify (verify-vector-memory-raw, vector-raw-lemma-matches, vector-raw-lemma-receipts, vector-raw-lemma-domain, vector-raw-lemma-binding)
-  import Cinch.Type (UType, UCon, Kind, KType, KEffect, Scheme, mono, UFun, UFunEff, URow, UArg, UEnd)
+  import Cinch.Type.Syntax (UType, UCon, Kind, KType, KEffect, UFun, UFunEff, URow, UArg, UEnd)
+  import Cinch.Type (Scheme, mono)
   import Cinch.Test
   import Data.Path (path-from-string)
   import Cinch.Check (check-and-retain-with-interfaces-tuned)

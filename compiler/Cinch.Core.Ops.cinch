@@ -1,0 +1,1477 @@
+module Cinch.Core.Ops where
+
+  import Cinch.Index
+  import Cinch.Type.Syntax (KEffect, KFun, KProp, KRegion, KType, KValue, Kind, Quant, Store, UApp, UArg, UBound, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UIndexTuple, UMeta, UPi, UProofFun, UPropAnd, UPropApp, UPropAscii, UPropExists, UPropFinite, UPropForall, UPropIff, UPropImplies, UPropLit, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQual, URefine, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, borrow-constructor-kind, cell, index-of-type, integer-carrier, later-kind, map-uquals, mapped, quants-list, quants-of, type-all-ids, value-carrier, value-kind)
+  import Cinch.Type.Pretty (thunk-kind)
+  import Cinch.Type.Subst (borrow-type-parts, kind-equal, normalize, refinement-view, same-shape, type-kind, typed-index-admissible, union-effects, valid-type)
+  import Cinch.Type (Requirement, Scheme, abstract-metas, lazy-kind, lazy-parts, map-kind-types, map-quant-kinds, map-scheme-types, pi-dependent, scheme-body, scheme-params, scheme-requirements, with-families-and-promoted)
+  import Cinch.Nominal (global-data-string-length, global-data-string-string, interface-global, global-data-core-nil, global-data-core-result)
+  import Cinch.Proof
+  import Cinch.MathTactics
+  import Cinch.Simp
+  import Cinch.Total
+  import Cinch.TotalSemantics (total-numeric-reading)
+  import Cinch.BodyContract
+  import Cinch.Guarded
+  import Cinch.Document
+  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+  import Data.String (string-compare)
+  import Prim.Machine (ge-i64, lt-i64)
+  import Text.Lex (Span)
+  import Text.Scan (string-starts-with, string-ends-with)
+  import Algebra.Semigroup
+  import Cinch.Structural hiding (SAtom)
+  import Cinch.BytesContent
+  import Cinch.BitVectorProof
+  import Cinch.Target (TargetProfile)
+  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEGiven, CEInstance, CEKernel, CENeeded, CErasedApply, CError, CForget, CGuard, CHandle, CHandler, CHandlerEnd, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPChar, CPConstructor, CPDone, CPErasedValue, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreData, CoreEffect, CoreEvidence, CoreGiven, CoreOperation, CorePattern, CoreTerm, collect-type-metas, contract-equal, core-effects, core-term-children, core-type, handler-opening-metas, handler-strip-ops, local-id, map-evidence, map-evidences, map-givens, map-handler-openings, map-types, mutable-borrow, recursive-functions, scope-callback-parts, scope-kind, scope-parameters, term-children)
+
+  export CBBoolean, CBBuffer, CBCallable, CBClosure, CBComparison, CBCondition, CBConstruct, CBEquality, CBFrame, CBLAllocation, CBLEvent, CBLInput, CBLNumber, CBLRead, CBLWord, CBNumber, CBPromotedWord, CBWord, CBWorld, CoreByteEquality, CoreBytesLeaf, CoreBytesValue, CoreBytesWorld, CoreClause, CoreDefinition, CoreObservationFrame, CoreTypeMapPath, ProofScope, TotalCoreIndex, TotalCoreSources, abstract-term, alternative-covers-using, body-call-key, body-key-binding, bool-type, borrowed-carrier, byte-length-function, call-operand-writes, child-writes, clauses-metas, copy-out-type, core-builtin-constructor-value, core-byte-zero-index, core-bytes-remove-local, core-definition-has-proof-todo, core-mutable-writes, core-observations-without, core-proof-acyclic, core-proof-definition-scope, core-proof-runtime-arity, core-term-has-proof-todo, core-type-map-id, core-type-map-parent, core-type-map-reversed-path, core-type-map-slot, core-type-spine-values, decision-constant, float-bin-prop, float-expand-all, float-finite-from-bounds, float-flatten-conj, float-goal-derived, float-pred-prop, float-prop-present, freeze-type, given-metas, goals-body-facts, guard-fallthrough-writes, handler-strip-evidence, is-refinement, label-is-multishot-effect, list-has-float-prop, map-pattern-types, map-scheme, map-term-types, map-term-types-with-origin, memo-demand-type, nat-type, normalize-pattern-types, normalize-term-types, normalized-fallthrough-writes, number-sort, numeric-carrier-view, opening-value-types, ownership-type-kinds, prove-goals, recursive-value-writes, rewrite-evidences-equal, rewrite-term-equal, row-has-multishot-effect, row-has-unhandled-abort-effect, row-has-uninhabited-effect, row-has-user-effect, scheme-concludes-prop, scheme-is-uninhabited-op, scope-bodies, scope-entry, scope-index-valid, scope-local, scope-region-closed, scope-remove, scope-type, scope-value, scoped-branch-writes, seal-patterns, stable-index-source, string-length-function, structural-core-actual-pairs, subst-arithmetic-checked, subst-proposition-checked, task-join-result, task-kind, task-parts, task-result-type, task-type, term-aborts-uninhabited, thunk-function-parts, total-core-has, unique, with-proof-effects, write-branch-literal
+
+  handler-strip-evidence :: CoreTerm -> CoreTerm
+  handler-strip-evidence term = case term of
+    CHandler sp ty returned operations -> CHandler sp ty returned (handler-strip-ops operations)
+    other -> term
+  type-has-bound-id :: Nat -> UType -> Bool
+  type-has-bound-id want ty = case ty of
+    UBound id name kind -> id == want
+    UApp f x -> type-has-bound-id want f || type-has-bound-id want x
+    UFun a b -> type-has-bound-id want a || type-has-bound-id want b
+    UFunEff a r b -> type-has-bound-id want a || type-has-bound-id want r || type-has-bound-id want b
+    UPi id name a r b -> type-has-bound-id want a || type-has-bound-id want r || type-has-bound-id want b
+    UProofFun p r b -> type-has-bound-id want p || type-has-bound-id want r || type-has-bound-id want b
+    UUsageArrow u a -> type-has-bound-id want a
+    UTuple xs -> type-has-bound-id want xs
+    UArg a b -> type-has-bound-id want a || type-has-bound-id want b
+    URow xs -> type-has-bound-id want xs
+    URowJoin a b -> type-has-bound-id want a || type-has-bound-id want b
+    other -> False
+  quant-has-id :: Nat -> List Quant -> Bool
+  quant-has-id want qs = case qs of
+    [] -> False
+    q : rest -> q.id == want || quant-has-id want rest
+  scheme-domains-and-ret :: UType -> List UType -> (List UType, UType)
+  scheme-domains-and-ret ty doms = case ty of
+    UUsageArrow u a -> scheme-domains-and-ret a doms
+    UFun a b -> scheme-domains-and-ret b (a : doms)
+    UFunEff a r b -> scheme-domains-and-ret b (a : doms)
+    UPi id name a r b -> scheme-domains-and-ret b (a : doms)
+    UProofFun p r b -> scheme-domains-and-ret b doms
+    other -> (doms, ty)
+  any-type-has-bound :: Nat -> List UType -> Bool
+  any-type-has-bound want tys = case tys of
+    [] -> False
+    first : rest -> type-has-bound-id want first || any-type-has-bound want rest
+  scheme-is-uninhabited-op :: Scheme -> Bool
+  scheme-is-uninhabited-op sc = case scheme-domains-and-ret (scheme-body sc) [] of
+    (doms, UBound id name KType) -> quant-has-id id (scheme-params sc) && not (any-type-has-bound id doms)
+    other -> False
+  effect-ops-have-uninhabited :: List CoreOperation -> Bool
+  effect-ops-have-uninhabited ops = case ops of
+    [] -> False
+    op : rest -> scheme-is-uninhabited-op (op.operation-scheme) || effect-ops-have-uninhabited rest
+  lookup-op-in-ops :: String -> List CoreOperation -> Option Bool
+  lookup-op-in-ops name ops = case ops of
+    [] -> None
+    op : rest -> if op.operation-name == name then Some (scheme-is-uninhabited-op (op.operation-scheme)) else lookup-op-in-ops name rest
+  lookup-op-is-uninhabited :: String -> List CoreEffect -> Bool
+  lookup-op-is-uninhabited name effects = case effects of
+    [] -> False
+    decl : rest -> case lookup-op-in-ops name (decl.effect-operations) of
+      Some flag -> flag
+      None -> lookup-op-is-uninhabited name rest
+  label-head-name-core :: UType -> Option String
+  label-head-name-core ty = case ty of
+    UCon name kind -> Some name
+    UApp f x -> label-head-name-core f
+    other -> None
+  effect-decl-uninhabited :: String -> List CoreEffect -> Bool
+  effect-decl-uninhabited name effects = case effects of
+    [] -> False
+    decl : rest -> if decl.effect-name == name then effect-ops-have-uninhabited (decl.effect-operations) else effect-decl-uninhabited name rest
+  label-is-uninhabited-effect :: List CoreEffect -> UType -> Bool
+  label-is-uninhabited-effect effects label = case label-head-name-core label of
+    Some name -> name == "Effect.Throw.Throw" || name == interface-global "Effect.Throw.Throw" || effect-decl-uninhabited name effects
+    None -> False
+  labels-have-uninhabited-effect :: List CoreEffect -> UType -> Bool
+  labels-have-uninhabited-effect effects labels = case labels of
+    UArg first rest -> label-is-uninhabited-effect effects first || labels-have-uninhabited-effect effects rest
+    other -> False
+  row-has-uninhabited-effect :: List CoreEffect -> UType -> Bool
+  row-has-uninhabited-effect effects row = case row of
+    URow labels -> labels-have-uninhabited-effect effects labels
+    URowJoin a b -> row-has-uninhabited-effect effects a || row-has-uninhabited-effect effects b
+    other -> False
+  effect-ops-have-multishot :: List CoreOperation -> Bool
+  effect-ops-have-multishot ops = case ops of
+    [] -> False
+    op : rest -> op.operation-multishot || effect-ops-have-multishot rest
+  effect-decl-multishot :: String -> List CoreEffect -> Bool
+  effect-decl-multishot name effects = case effects of
+    [] -> False
+    decl : rest -> if decl.effect-name == name then effect-ops-have-multishot (decl.effect-operations) else effect-decl-multishot name rest
+  label-is-multishot-effect :: List CoreEffect -> UType -> Bool
+  label-is-multishot-effect effects label = case label-head-name-core label of
+    Some name -> effect-decl-multishot name effects
+    None -> False
+  labels-have-multishot-effect :: List CoreEffect -> UType -> Bool
+  labels-have-multishot-effect effects labels = case labels of
+    UArg first rest -> label-is-multishot-effect effects first || labels-have-multishot-effect effects rest
+    other -> False
+  row-has-multishot-effect :: List CoreEffect -> UType -> Bool
+  row-has-multishot-effect effects row = case row of
+    URow labels -> labels-have-multishot-effect effects labels
+    URowJoin a b -> row-has-multishot-effect effects a || row-has-multishot-effect effects b
+    other -> False
+  effect-decl-exists :: String -> List CoreEffect -> Bool
+  effect-decl-exists name effects = case effects of
+    [] -> False
+    decl : rest -> decl.effect-name == name || effect-decl-exists name rest
+  label-in-list :: UType -> List UType -> Bool
+  label-in-list label xs = case xs of
+    [] -> False
+    first : rest -> (case (label-head-name-core label, label-head-name-core first) of
+      (Some a, Some b) -> a == b
+      other -> False) || label-in-list label rest
+  label-is-user-effect :: List CoreEffect -> UType -> Bool
+  label-is-user-effect effects label = case label-head-name-core label of
+    Some name -> name == "Effect.Throw.Throw" || name == interface-global "Effect.Throw.Throw" || effect-decl-exists name effects
+    None -> False
+  labels-have-user-effect :: List CoreEffect -> UType -> Bool
+  labels-have-user-effect effects labels = case labels of
+    UArg first rest -> label-is-user-effect effects first || labels-have-user-effect effects rest
+    other -> False
+  row-has-user-effect :: List CoreEffect -> UType -> Bool
+  row-has-user-effect effects row = case row of
+    URow labels -> labels-have-user-effect effects labels
+    URowJoin a b -> row-has-user-effect effects a || row-has-user-effect effects b
+    other -> False
+  labels-have-unhandled-abort :: List CoreEffect -> List UType -> UType -> Bool
+  labels-have-unhandled-abort effects exact-labels labels = case labels of
+    UArg first rest ->
+      (label-is-user-effect effects first && not (label-in-list first exact-labels))
+      || labels-have-unhandled-abort effects exact-labels rest
+    other -> False
+  row-has-unhandled-abort-effect :: List CoreEffect -> List UType -> UType -> Bool
+  row-has-unhandled-abort-effect effects exact-labels row = case row of
+    URow labels -> labels-have-unhandled-abort effects exact-labels labels
+    URowJoin a b -> row-has-unhandled-abort-effect effects exact-labels a || row-has-unhandled-abort-effect effects exact-labels b
+    other -> False
+  op-head-is-uninhabited :: List CoreEffect -> CoreTerm -> Bool
+  op-head-is-uninhabited effects term = case term of
+    CUse sp ty name role actuals -> role == "operation" && (name == "Effect.Throw.throw" || name == interface-global "Effect.Throw.throw" || lookup-op-is-uninhabited name effects)
+    CApply sp ty f x -> op-head-is-uninhabited effects f
+    CApplyEff sp ty row f x -> op-head-is-uninhabited effects f
+    CDischarge sp ty ev _ f -> op-head-is-uninhabited effects f
+    other -> False
+  term-aborts-uninhabited :: List CoreEffect -> CoreTerm -> Bool
+  term-aborts-uninhabited effects term = case term of
+    CApplyEff sp ty row f x -> op-head-is-uninhabited effects f
+    CApply sp ty f x -> op-head-is-uninhabited effects f
+    CLet sp ty id name sc rhs body -> term-aborts-uninhabited effects rhs || term-aborts-uninhabited effects body
+    CRecursiveFunctions sp ty members body -> term-aborts-uninhabited effects body
+    CIf sp ty cond yes no -> term-aborts-uninhabited effects yes && term-aborts-uninhabited effects no
+    CProved sp ty ev body -> term-aborts-uninhabited effects body
+    CRefine sp ty ev body -> term-aborts-uninhabited effects body
+    CRefineProof sp ty witness body -> term-aborts-uninhabited effects body
+    CForget sp ty body -> term-aborts-uninhabited effects body
+    CCast sp ty body -> term-aborts-uninhabited effects body
+    CRequire sp ty body -> term-aborts-uninhabited effects body
+    CDischarge sp ty ev _ body -> term-aborts-uninhabited effects body
+    other -> False
+
+  record CoreClause where
+    field0 :: Span
+    field1 :: List CorePattern
+    field2 :: CoreTerm
+  record CoreDefinition where
+    s :: Span
+    name :: String
+    scheme :: Scheme
+    openings :: List (Nat, UType)
+    givens :: List CoreGiven
+    private-types :: List (Nat, Kind)
+    clauses :: List CoreClause
+
+  ownership-type-kinds :: List (String, Kind)
+  ownership-type-kinds = [("Ref", borrow-constructor-kind), ("Mut", borrow-constructor-kind), ("Thunk", thunk-kind), ("Lazy", lazy-kind), ("Later", later-kind)]
+  thunk-function-parts :: UType -> Option (UType, UType)
+  thunk-function-parts ty = case ty of
+    UFun (UCon name KType) result -> if name == "Unit" then Some (URow UEnd, result) else None
+    UFunEff (UCon name KType) row result -> if name == "Unit" then Some (row, result) else None
+    UPi id name (UCon domain KType) row result -> if domain == "Unit" && not (pi-dependent ty) then Some (row, result) else None
+    other -> None
+  borrowed-carrier :: UType -> Option UType
+  borrowed-carrier ty = case borrow-type-parts ty of
+    Some (mutable, region, carrier) -> Some carrier
+    None -> None
+  copy-out-type :: UType -> UType
+  copy-out-type input = case borrowed-carrier input of Some carrier -> carrier; None -> input
+
+  -- Sequence nodes have no value type. They only appear in the matching
+  -- tuple, primitive, pattern or alternative positions, never as values.
+  -- A scope binds a genuinely fresh region only inside its callback.
+  -- Neither a printed region name nor a cached kind introduces this binder.
+  scope-type :: UType -> UType -> UType
+  scope-type owner region = UApp (UApp (UCon "b.Scope" scope-kind) owner) region
+  scope-region-closed :: UType -> UType -> Bool
+  scope-region-closed region result = case region of
+    URigid id name level KRegion -> not (local-id id (type-all-ids result))
+    other -> False
+  memo-demand-type :: UType -> UType
+  memo-demand-type cell = case lazy-parts cell of
+    Some (row, region, result) -> UApp (UApp (UCon "Ref" borrow-constructor-kind) region) result
+    None -> UError
+  task-kind :: Kind
+  task-kind = KFun KRegion (KFun KType (KFun KType KType))
+  task-type :: UType -> UType -> UType -> UType
+  task-type region error value = UApp (UApp (UApp (UCon "b.Task" task-kind) region) error) value
+  task-result-type :: UType -> UType -> UType
+  task-result-type error value = UApp (UApp (UCon (global-data-core-result) (KFun KType (KFun KType KType))) error) value
+  task-parts :: UType -> Option (UType, UType, UType)
+  task-parts ty = case ty of
+    UApp (UApp (UApp (UCon name kind) region) error) value -> if name == "b.Task" && kind-equal kind task-kind then Some (region, error, value) else None
+    other -> None
+  task-join-result :: CoreTerm -> CoreTerm -> Option UType
+  task-join-result token handles = case handles of
+    CArgument sp first rest -> case scope-parameters (core-type token) of
+      Some (owner, region) -> (case task-parts (core-type first) of
+        Some (actual, error, value) -> if contract-equal region actual then (case task-join-fields region error rest of
+          Some UEnd -> Some (task-result-type error value)
+          Some more -> Some (task-result-type error (UTuple (UArg value more)))
+          None -> None) else None
+        None -> None)
+      None -> None
+    other -> None
+  task-join-fields :: UType -> UType -> CoreTerm -> Option UType
+  task-join-fields region error handles = case handles of
+    CArgumentsEnd sp -> Some UEnd
+    CArgument sp first rest -> (case task-parts (core-type first) of
+      Some (actual, failure, value) -> if contract-equal region actual && contract-equal error failure then (case task-join-fields region error rest of Some more -> Some (UArg value more); None -> None) else None
+      None -> None)
+    other -> None
+  rewrite-term-equal :: List (Nat, CoreTerm) -> CoreTerm -> CoreTerm -> Bool
+  rewrite-term-equal arguments rule equation = rewrite-equal arguments [] rule equation
+
+  rewrite-type-equal :: UType -> UType -> Bool
+  rewrite-type-equal first second = valid-type first && valid-type second && contract-equal first second
+  rewrite-types-equal :: List UType -> List UType -> Bool
+  rewrite-types-equal first second = case first of
+    [] -> case second of [] -> True; other -> False
+    a : rest -> case second of b : more -> rewrite-type-equal a b && rewrite-types-equal rest more; [] -> False
+  rewrite-evidences-equal :: List CoreEvidence -> List CoreEvidence -> Bool
+  rewrite-evidences-equal first second = case first of
+    [] -> case second of [] -> True; other -> False
+    a : rest -> case second of b : more -> rewrite-evidence-equal a b && rewrite-evidences-equal rest more; [] -> False
+  rewrite-evidence-equal :: CoreEvidence -> CoreEvidence -> Bool
+  rewrite-evidence-equal first second = case first of
+    CECopy sp carrier -> case second of CECopy at other -> same-shape carrier other; other -> False
+    CEKernel sp carrier -> case second of CEKernel at other -> same-shape carrier other; other -> False
+    CEBoxed sp carrier -> case second of CEBoxed at other -> same-shape carrier other; other -> False
+    CEGiven sp ty name -> case second of CEGiven at other symbol -> name == symbol && rewrite-type-equal ty other; other -> False
+    CEInstance sp ty name types arguments -> case second of
+      CEInstance at other symbol actuals supplied ->
+        name == symbol && rewrite-type-equal ty other && rewrite-types-equal types actuals
+          && rewrite-evidence-equal arguments supplied
+      other -> False
+    CEArgument sp a rest -> case second of CEArgument at b more -> rewrite-evidence-equal a b && rewrite-evidence-equal rest more; other -> False
+    CEArgumentsEnd sp -> case second of CEArgumentsEnd at -> True; other -> False
+    other -> False
+  rewrite-argument :: Nat -> List (Nat, CoreTerm) -> Option CoreTerm
+  rewrite-argument id arguments = case arguments of
+    [] -> None
+    (formal, value) : rest -> if id == formal then Some value else rewrite-argument id rest
+  rewrite-local-equal :: Nat -> Nat -> List (Nat, Nat) -> Bool
+  rewrite-local-equal first second binders = case binders of
+    [] -> first == second
+    (left, right) : rest ->
+      if first == left || second == right then first == left && second == right
+      else rewrite-local-equal first second rest
+  rewrite-equal :: List (Nat, CoreTerm) -> List (Nat, Nat) -> CoreTerm -> CoreTerm -> Bool
+  rewrite-equal arguments binders first second = case second of
+    CLocal sp ty id name [] -> (case rewrite-argument id arguments of
+      Some actual -> rewrite-type-equal ty (core-type actual) && rewrite-structure [] [] first actual
+      None -> rewrite-structure arguments binders first second)
+    other -> rewrite-structure arguments binders first second
+  rewrite-structure :: List (Nat, CoreTerm) -> List (Nat, Nat) -> CoreTerm -> CoreTerm -> Bool
+  rewrite-structure arguments binders first second =
+    let equal = rewrite-equal arguments binders in
+    let typed = rewrite-type-equal (core-type first) (core-type second) in
+    case first of
+      CLocal sp ty id name actuals -> case second of
+        CLocal at other key display supplied -> typed && rewrite-local-equal id key binders && rewrite-types-equal actuals supplied
+        other -> False
+      CUse sp ty name role actuals -> case second of
+        CUse at other symbol kind supplied -> typed && name == symbol && role == kind && rewrite-types-equal actuals supplied
+        other -> False
+      CQualifiedUse sp ty name role actuals evidence -> case second of
+        CQualifiedUse at other symbol kind supplied proofs ->
+          typed && name == symbol && role == kind
+            && rewrite-types-equal actuals supplied && rewrite-evidences-equal evidence proofs
+        other -> False
+      CMethod sp ty name owner slot actuals evidence -> case second of
+        CMethod at other symbol origin field supplied proofs ->
+          typed && owner == origin && name == symbol && slot == field
+            && rewrite-types-equal actuals supplied && rewrite-evidences-equal evidence proofs
+        other -> False
+      CApply sp ty f x -> case second of CApply at other g y -> typed && equal f g && equal x y; other -> False
+      CApplyEff sp ty row f x -> case second of CApplyEff at other other-row g y -> typed && rewrite-type-equal row other-row && equal f g && equal x y; other -> False
+      CLambda sp ty (CPVar site domain id name) body -> case second of
+        CLambda at other (CPVar source carrier key display) rhs ->
+          typed && rewrite-type-equal domain carrier && rewrite-equal arguments ((id, key) : binders) body rhs
+        other -> False
+      CLambda sp ty (CPWild site domain) body -> case second of
+        CLambda at other (CPWild source carrier) rhs ->
+          typed && rewrite-type-equal domain carrier && equal body rhs
+        other -> False
+      CInt sp ty text -> case second of CInt at other value -> typed && text == value; other -> False
+      CString sp ty text -> case second of CString at other value -> typed && text == value; other -> False
+      CChar sp ty text -> case second of CChar at other value -> typed && text == value; other -> False
+      CSymbol sp ty text -> case second of CSymbol at other value -> typed && text == value; other -> False
+      CUnit sp ty -> case second of CUnit at other -> typed; other -> False
+      CIf sp ty guard yes no -> case second of CIf at other test left right -> typed && equal guard test && equal yes left && equal no right; other -> False
+      CPrimitive sp ty name args -> case second of CPrimitive at other symbol supplied -> typed && name == symbol && equal args supplied; other -> False
+      CTuple sp ty fields -> case second of CTuple at other supplied -> typed && equal fields supplied; other -> False
+      CArgument sp value rest -> case second of CArgument at argument more -> equal value argument && equal rest more; other -> False
+      CArgumentsEnd sp -> case second of CArgumentsEnd at -> True; other -> False
+      other -> False
+
+  -- Creating a closure is pure; invoking it contributes its latent row.
+  -- Supplying a capability preserves the body's effects, never handles them.
+  recursive-value-writes :: CoreTerm -> List (Span, Option UType)
+  recursive-value-writes members = child-writes (recursive-functions members)
+
+  -- Write targets belong to checked Core. A missing region is an opaque
+  -- write. A closure's body is latent and cannot write while it is created.
+  core-mutable-writes :: CoreTerm -> List (Span, Option UType)
+  core-mutable-writes term = case term of
+    CLambda sp ty pattern body -> []
+    CApply sp ty f x -> child-writes [f, x] <> argument-writes sp x <> opaque-call-writes sp f
+    CApplyEff sp ty row f x -> child-writes [f, x] <> argument-writes sp x <> row-writes sp row <> opaque-call-writes sp f
+    CErasedApply sp ty row f witness -> core-mutable-writes f <> row-writes sp row <> opaque-call-writes sp f
+    CPrimitive sp ty operation (CArgument at place rest) ->
+      child-writes [place, rest] <> (if operation == "ref-set" || operation == "val-place-store" || operation == "val-fixed-set" then argument-writes sp place
+        else if operation == "thunk-force" then forced-thunk-writes sp place
+        else if operation == "memo-demand" then [(sp, None)] else [])
+    CIf sp ty condition yes no -> core-mutable-writes condition <> (case write-branch-literal condition of
+      Some True -> core-mutable-writes yes
+      Some False -> core-mutable-writes no
+      None -> child-writes [yes, no])
+    CScope sp ty region evidence callback ->
+      core-mutable-writes callback <> (case scope-callback-parts (core-type callback) of
+        Some (owner, inner, row, result) -> row-writes sp row
+        None -> [(sp, None)])
+    CSpawn sp ty token body -> child-writes [token, body] <> row-writes sp (core-effects term)
+    CHandle sp ty label residual body handled-by -> child-writes [handled-by, body] <> row-writes sp (core-effects term)
+    other -> child-writes (term-children term)
+  -- A locally constructed thunk exposes the closure's writes. An opaque
+  -- thunk can capture an exclusive borrow even when its row is empty.
+  forced-thunk-writes :: Span -> CoreTerm -> List (Span, Option UType)
+  forced-thunk-writes sp term = case term of
+    CPrimitive at ty operation (CArgument argument (CLambda fn closure pattern body) (CArgumentsEnd end)) ->
+      if operation == "thunk-delay" then core-mutable-writes body else [(sp, None)]
+    other -> [(sp, None)]
+  write-branch-literal :: CoreTerm -> Option Bool
+  write-branch-literal term = case term of
+    CUse sp ty name role [] -> if bool-type ty && role == "constructor" then
+      (if name == "True" then Some True else if name == "False" then Some False else None) else None
+    other -> if decision-constant True term then Some True else if decision-constant False term then Some False else None
+  -- The installed constructor's exact identity, role and Bool carrier supply
+  -- the literal descriptor; a foreign Bool result is not a constructor.
+  core-builtin-constructor-value :: String -> UType -> Option Bool
+  core-builtin-constructor-value name ty =
+    write-branch-literal (CUse (Span 0 0 1 1) ty name "constructor" [])
+  scoped-branch-writes :: CoreTerm -> Bool -> List (Span, Option UType)
+  scoped-branch-writes term positive = case term of
+    CIf sp ty condition yes no -> case write-branch-literal yes of
+      Some left -> case write-branch-literal no of
+        Some right | left /= right -> scoped-branch-writes condition (left == positive)
+        Some False | positive -> scoped-branch-writes condition True <> scoped-branch-writes yes True
+        other -> if left && not positive then scoped-branch-writes condition False <> scoped-branch-writes no False else core-mutable-writes term
+      None -> case write-branch-literal no of
+        Some False | positive -> scoped-branch-writes condition True <> scoped-branch-writes yes True
+        other -> core-mutable-writes term
+    other -> core-mutable-writes term
+  guard-fallthrough-writes :: CoreTerm -> List (Span, Option UType)
+  guard-fallthrough-writes body = fallthrough-writes-using (\ty -> ty) (\term -> term) False body
+  normalized-fallthrough-writes :: (UType -> UType) -> CoreTerm -> List (Span, Option UType)
+  normalized-fallthrough-writes normalize body = fallthrough-writes-using normalize (map-term-types normalize) False body
+  -- A successful branch's result cannot contribute writes to a later row.
+  -- Normalize only the guard and any bindings evaluated on the way to it.
+  -- Once a binding sees that its tail can fall through, the nested
+  -- bindings on that same path share the result.
+  fallthrough-writes-using :: (UType -> UType) -> (CoreTerm -> CoreTerm) -> Bool -> CoreTerm -> List (Span, Option UType)
+  fallthrough-writes-using normalize ready can-fall-through body = case body of
+    CGuard sp ty condition rhs -> scoped-branch-writes (ready condition) False
+    CLet sp ty id name sc rhs inner -> if not can-fall-through && alternative-covers-using normalize inner then []
+      else core-mutable-writes (ready rhs) <> fallthrough-writes-using normalize ready True inner
+    CMemoScope sp ty region inner -> fallthrough-writes-using normalize ready can-fall-through inner
+    CRecursiveValues sp ty region members inner -> recursive-value-writes (ready members) <> fallthrough-writes-using normalize ready can-fall-through inner
+    CRequire sp ty inner -> fallthrough-writes-using normalize ready can-fall-through inner
+    other -> []
+  child-writes :: List CoreTerm -> List (Span, Option UType)
+  child-writes children = case children of [] -> []; first : rest -> core-mutable-writes first <> child-writes rest
+  call-operand-writes :: CoreTerm -> List (Span, Option UType)
+  call-operand-writes term = case term of
+    CApply sp ty f x -> child-writes [f, x]
+    CApplyEff sp ty row f x -> child-writes [f, x]
+    CErasedApply sp ty row f witness -> core-mutable-writes f
+    other -> []
+  argument-writes :: Span -> CoreTerm -> List (Span, Option UType)
+  argument-writes sp term = case mutable-borrow (core-type term) of
+    Some (region, carrier) -> [(sp, Some region)]
+    None -> []
+  row-writes :: Span -> UType -> List (Span, Option UType)
+  row-writes sp row = case row of
+    URow labels -> label-writes sp labels
+    URowJoin a b -> row-writes sp a <> row-writes sp b
+    other -> [(sp, None)]
+  label-writes :: Span -> UType -> List (Span, Option UType)
+  label-writes sp labels = case labels of
+    UEnd -> []
+    UArg label rest -> effect-writes sp label <> label-writes sp rest
+    other -> [(sp, None)]
+  effect-writes :: Span -> UType -> List (Span, Option UType)
+  effect-writes sp label = case label of
+    UCon name KEffect -> effect-head-writes sp name None
+    UApp (UCon name (KFun KRegion KEffect)) region -> effect-head-writes sp name (Some region)
+    other -> [(sp, None)]
+  effect-head-writes :: Span -> String -> Option UType -> List (Span, Option UType)
+  effect-head-writes sp name region =
+    if name == "Foreign" || name == "Eval" then [(sp, None)]
+    else if name == "Async" || name == "Cancel" || name == "Diverge"
+      || name == "Fail" || name == "ThreadAffine" || name == "Blocking" then []
+    else [(sp, region)]
+  opaque-call-writes :: Span -> CoreTerm -> List (Span, Option UType)
+  opaque-call-writes sp term = case term of
+    CUse at ty name role actuals -> opaque-symbol-writes sp name role
+    CQualifiedUse at ty name role actuals evidence -> opaque-symbol-writes sp name role
+    CApply at ty f x -> opaque-call-writes sp f
+    CApplyEff at ty row f x -> opaque-call-writes sp f
+    CErasedApply at ty row f witness -> opaque-call-writes sp f
+    CDischarge at ty evidence _ body -> opaque-call-writes sp body
+    CLocal at ty id name actuals -> [(sp, None)]
+    other -> []
+  opaque-symbol-writes :: Span -> String -> String -> List (Span, Option UType)
+  opaque-symbol-writes sp name role =
+    if name == bytes-len-global || name == bytes-get-global then []
+    else if role == "foreign" || name == "b.eval"
+      || (role == "intrinsic" && (name == "cinch.runtime.bytesSet"
+        || name == "cinch.runtime.bytesSetU8" || name == "cinch.runtime.bytesSetU8At"
+        || name == "cinch.runtime.bytesStoreLe32" || name == "cinch.runtime.bytesStoreLe32At"
+        || name == "cinch.runtime.bytesStoreLe64" || name == "cinch.runtime.bytesStoreLe64At"
+        || name == "cinch.runtime.bytesStoreU128" || name == "cinch.runtime.bytesStoreU128At"
+        || name == "cinch.runtime.bytesCopy" || name == "cinch.runtime.bytesNew"
+        || name == "cinch.runtime.slotsWrite" || name == "cinch.runtime.slotsTake"
+        || name == "cinch.runtime.slotsMove" || name == "cinch.runtime.slotsClear"
+        || name == "cinch.runtime.slotsNew" || name == "cinch.runtime.slotsEnsureUnique"
+        || name == "cinch.runtime.slotsCopy" || name == "cinch.runtime.arrayEnsureUnique"
+        || name == "cinch.runtime.arrayTakeSlot" || name == "cinch.runtime.arrayPutSlot"))
+      || name == bytes-set-global
+      || name == bytes-copy-range-global
+      || name == bytes-new-global then [(sp, None)] else []
+  -- The Data.Bytes operations as interface-global spells them, written out:
+  -- every call is checked against these, and a literal is one static
+  -- constant where interface-global would encode the identity again.
+  bytes-len-global :: String
+  bytes-len-global = "i.Data$2eBytes$2ebytes$2dlen"
+  bytes-get-global :: String
+  bytes-get-global = "i.Data$2eBytes$2ebytes$2dget"
+  bytes-set-global :: String
+  bytes-set-global = "i.Data$2eBytes$2ebytes$2dset"
+  bytes-copy-range-global :: String
+  bytes-copy-range-global = "i.Data$2eBytes$2ebytes$2dcopy$2drange"
+  bytes-new-global :: String
+  bytes-new-global = "i.Data$2eBytes$2ebytes$2dnew"
+
+  map-scheme :: (UType -> UType) -> Scheme -> Scheme
+  map-scheme f sc = map-scheme-types f sc
+  map-pattern-types :: (UType -> UType) -> CorePattern -> CorePattern
+  map-pattern-types f p = case p of
+    CPWild s ty -> CPWild s (f ty)
+    CPVar s ty id name -> CPVar s (f ty) id name
+    CPProof s ty id name -> CPProof s (f ty) id name
+    CPErasedValue s ty id name -> CPErasedValue s (f ty) id name
+    CPAs s ty id name inner -> CPAs s (f ty) id name (map-pattern-types f inner)
+    CPConstructor s ty name actuals constructor fields -> CPConstructor s (f ty) name (map-types f actuals) (f constructor) (map-pattern-types f fields)
+    CPInt s ty text -> CPInt s (f ty) text
+    CPString s ty text -> CPString s (f ty) text
+    CPChar s ty text -> CPChar s (f ty) text
+    CPSymbol s ty text -> CPSymbol s (f ty) text
+    CPTuple s ty fields -> CPTuple s (f ty) (map-pattern-types f fields)
+    CPField s x rest -> CPField s (map-pattern-types f x) (map-pattern-types f rest)
+    CPDone s -> p
+  -- The ordinary path has no origin callback, path, child list or writer pair.
+  -- Both paths reconstruct each node through this one canonical type mapper.
+  data CoreTypeChildren where
+    OriginalTypeChildren :: CoreTypeChildren
+    MappedTypeChildren :: List CoreTerm -> CoreTypeChildren
+  map-term-types :: (UType -> UType) -> CoreTerm -> CoreTerm
+  map-term-types f term = map-term-type-node f OriginalTypeChildren term
+  map-term-type-child :: (UType -> UType) -> CoreTypeChildren -> Nat -> CoreTerm -> CoreTerm
+  map-term-type-child f children index original = case children of
+    OriginalTypeChildren -> map-term-types f original
+    MappedTypeChildren mapped -> mapped-type-child index mapped
+  mapped-type-child :: Nat -> List CoreTerm -> CoreTerm
+  mapped-type-child index children = case children of
+    first : rest -> if index == 0 then first else mapped-type-child (index - 1) rest
+    [] -> CError (Span 0 0 1 1)
+  map-term-type-node :: (UType -> UType) -> CoreTypeChildren -> CoreTerm -> CoreTerm
+  map-term-type-node f children term = case term of
+    CUse s ty name role actuals -> CUse s (f ty) name role (map-types f actuals)
+    CLocal s ty id name actuals -> CLocal s (f ty) id name (map-types f actuals)
+    CProofRef s ty id name -> CProofRef s (f ty) id name
+    CProofRefl s predicate -> CProofRefl s (f predicate)
+    CProofSearch s predicate assumption evidence -> CProofSearch s (f predicate) assumption evidence
+    CProofComb s predicate rule args -> CProofComb s (f predicate) rule (map-term-type-child f children 0 args)
+    CProofTodo s predicate reason -> CProofTodo s (f predicate) reason
+    CDecision s ty predicate condition -> CDecision s (f ty) (f predicate) (map-term-type-child f children 0 condition)
+    CQualifiedUse s ty name role actuals evidence -> CQualifiedUse s (f ty) name role (map-types f actuals) (map-evidences f evidence)
+    CMethod s ty name owner slot actuals evidence -> CMethod s (f ty) name owner slot (map-types f actuals) (map-evidences f evidence)
+    CInt s ty text -> CInt s (f ty) text
+    CString s ty text -> CString s (f ty) text
+    CChar s ty text -> CChar s (f ty) text
+    CSymbol s ty text -> CSymbol s (f ty) text
+    CUnit s ty -> CUnit s (f ty)
+    CApply s ty fun arg -> CApply s (f ty) (map-term-type-child f children 0 fun) (map-term-type-child f children 1 arg)
+    CErasedApply s ty row fun witness -> CErasedApply s (f ty) (f row) (map-term-type-child f children 0 fun) (map-term-type-child f children 1 witness)
+    CApplyEff s ty row fun arg -> case f row of
+      URow UEnd -> CApply s (f ty) (map-term-type-child f children 0 fun) (map-term-type-child f children 1 arg)
+      effects -> CApplyEff s (f ty) effects (map-term-type-child f children 0 fun) (map-term-type-child f children 1 arg)
+    CScope s ty region evidence callback -> CScope s (f ty) (f region) (map-evidence f evidence) (map-term-type-child f children 0 callback)
+    CMemoScope s ty region body -> CMemoScope s (f ty) (f region) (map-term-type-child f children 0 body)
+    CSpawn s ty token body -> CSpawn s (f ty) (map-term-type-child f children 0 token) (map-term-type-child f children 1 body)
+    CJoin s ty token body -> CJoin s (f ty) (map-term-type-child f children 0 token) (map-term-type-child f children 1 body)
+    CWith s ty given value body -> CWith s (f ty) (CoreGiven s (given.symbol) (f (given.ty))) (map-term-type-child f children 0 value) (map-term-type-child f children 1 body)
+    CHandler s ty returned operations -> CHandler s (f ty) (map-term-type-child f children 0 returned) (map-term-type-child f children 1 operations)
+    CHandle s ty label residual body handled-by -> CHandle s (f ty) (f label) (f residual) (map-term-type-child f children 0 body) (map-term-type-child f children 1 handled-by)
+    CHandlerOperation s slot openings row closure rest -> CHandlerOperation s slot (map-handler-openings f openings) (f row) (map-term-type-child f children 0 closure) (map-term-type-child f children 1 rest)
+    CHandlerEnd s -> term
+    CLambda s ty p body -> CLambda s (f ty) (map-pattern-types f p) (map-term-type-child f children 0 body)
+    CLet s ty id name sc rhs body -> CLet s (f ty) id name (map-scheme f sc) (map-term-type-child f children 0 rhs) (map-term-type-child f children 1 body)
+    CRecursiveFunctions s ty members body -> CRecursiveFunctions s (f ty) (map-term-type-child f children 0 members) (map-term-type-child f children 1 body)
+    CRecursiveValues s ty region members body -> CRecursiveValues s (f ty) (f region) (map-term-type-child f children 0 members) (map-term-type-child f children 1 body)
+    CRecursiveBinding id name value rest -> CRecursiveBinding id name (map-term-type-child f children 0 value) (map-term-type-child f children 1 rest)
+    CRecursiveBindingsEnd -> term
+    CIf s ty condition yes no -> CIf s (f ty) (map-term-type-child f children 0 condition) (map-term-type-child f children 1 yes) (map-term-type-child f children 2 no)
+    CCase s ty value alts -> CCase s (f ty) (map-term-type-child f children 0 value) (map-term-type-child f children 1 alts)
+    CTuple s ty fields -> CTuple s (f ty) (map-term-type-child f children 0 fields)
+    CPolyIntro s ty ids body -> CPolyIntro s (f ty) ids (map-term-type-child f children 0 body)
+    CPolyElim s ty value args -> CPolyElim s (f ty) (map-term-type-child f children 0 value) (map-types f args)
+    CQualIntro s ty givens body -> CQualIntro s (f ty) (map-givens f givens) (map-term-type-child f children 0 body)
+    CQualElim s ty value evidence -> CQualElim s (f ty) (map-term-type-child f children 0 value) (map-evidences f evidence)
+    CPrimitive s ty name args -> CPrimitive s (f ty) name (map-term-type-child f children 0 args)
+    CProved s ty evidence body -> CProved s (f ty) evidence (map-term-type-child f children 0 body)
+    CRefine s ty evidence body -> CRefine s (f ty) evidence (map-term-type-child f children 0 body)
+    CRefineProof s ty witness body -> CRefineProof s (f ty) (map-term-type-child f children 0 witness) (map-term-type-child f children 1 body)
+    CForget s ty body -> CForget s (f ty) (map-term-type-child f children 0 body)
+    CCast s ty body -> CCast s (f ty) (map-term-type-child f children 0 body)
+    CRequire s ty body -> CRequire s (f ty) (map-term-type-child f children 0 body)
+    CDischarge s ty evidence dictionary-free body -> CDischarge s (f ty) evidence dictionary-free (map-term-type-child f children 0 body)
+    CGuard s ty guard rhs -> CGuard s (f ty) (map-term-type-child f children 0 guard) (map-term-type-child f children 1 rhs)
+    CArgument s x rest -> CArgument s (map-term-type-child f children 0 x) (map-term-type-child f children 1 rest)
+    CArgumentsEnd s -> term
+    CAlternative s p body rest -> CAlternative s (map-pattern-types f p) (map-term-type-child f children 0 body) (map-term-type-child f children 1 rest)
+    CAlternativesEnd s -> term
+    CError s -> term
+
+  -- Each traced invocation issues occurrence IDs while visiting the actual
+  -- child fields. Paths share their reversed tails; clients need not rescan
+  -- an entire path or use a structural match to join successive producers.
+  data CoreTypeMapPath where
+    ActualCoreTypeMapPath :: Nat -> Option Nat -> Nat -> List Nat -> CoreTypeMapPath
+  core-type-map-id :: CoreTypeMapPath -> Nat
+  core-type-map-id (ActualCoreTypeMapPath id parent slot path) = id
+  core-type-map-parent :: CoreTypeMapPath -> Option Nat
+  core-type-map-parent (ActualCoreTypeMapPath id parent slot path) = parent
+  core-type-map-slot :: CoreTypeMapPath -> Nat
+  core-type-map-slot (ActualCoreTypeMapPath id parent slot path) = slot
+  core-type-map-reversed-path :: CoreTypeMapPath -> List Nat
+  core-type-map-reversed-path (ActualCoreTypeMapPath id parent slot path) = path
+  map-term-types-with-origin :: forall a. (UType -> UType) -> (CoreTypeMapPath -> CoreTerm -> CoreTerm -> a -> a) -> a -> CoreTerm -> (CoreTerm, a)
+  map-term-types-with-origin f observe state term = case map-term-types-origin-at f observe 0 None 0 [] state term of
+    (output, after, next) -> (output, after)
+  map-term-types-origin-at :: forall a. (UType -> UType) -> (CoreTypeMapPath -> CoreTerm -> CoreTerm -> a -> a) -> Nat -> Option Nat -> Nat -> List Nat -> a -> CoreTerm -> (CoreTerm, a, Nat)
+  map-term-types-origin-at f observe id parent slot reversed-path state term =
+    case map-term-types-origin-children f observe id reversed-path 0 (id + 1) state (mapped-term-children term) of
+      (children, after, next) ->
+        let output = map-term-type-node f (MappedTypeChildren children) term in
+        (output, observe (ActualCoreTypeMapPath id parent slot reversed-path) term output after, next)
+  map-term-types-origin-children :: forall a. (UType -> UType) -> (CoreTypeMapPath -> CoreTerm -> CoreTerm -> a -> a) -> Nat -> List Nat -> Nat -> Nat -> a -> List CoreTerm -> (List CoreTerm, a, Nat)
+  map-term-types-origin-children f observe parent reversed-path slot next state children = case children of
+    [] -> ([], state, next)
+    child : rest -> case map-term-types-origin-at f observe next (Some parent) slot (slot : reversed-path) state child of
+      (output, after, advanced) -> case map-term-types-origin-children f observe parent reversed-path (slot + 1) advanced after rest of
+        (outputs, final, end) -> (output : outputs, final, end)
+  mapped-term-children :: CoreTerm -> List CoreTerm
+  mapped-term-children term = case term of
+    CProofComb s predicate rule args -> [args]
+    CErasedApply s ty row fun witness -> [fun, witness]
+    CRefineProof s ty witness body -> [witness, body]
+    CRecursiveBinding id name value rest -> [value, rest]
+    other -> core-term-children term
+
+  -- Direct first-order `normalize st` traversals over CoreTerm/CorePattern
+  -- eliminating `(normalize st)` partial-application closures and `@__apply`
+  -- dispatch at every AST node during typechecking.
+  normalize-types :: Store -> List UType -> List UType
+  normalize-types st types = case types of [] -> []; ty : rest -> normalize st ty : normalize-types st rest
+
+  normalize-givens :: Store -> List CoreGiven -> List CoreGiven
+  normalize-givens st givens = case givens of [] -> []; (CoreGiven s name ty) : rest -> CoreGiven s name (normalize st ty) : normalize-givens st rest
+
+  normalize-evidence :: Store -> CoreEvidence -> CoreEvidence
+  normalize-evidence st evidence = case evidence of
+    CENeeded s ty scope -> CENeeded s (normalize st ty) (normalize-givens st scope)
+    CEGiven s ty name -> CEGiven s (normalize st ty) name
+    CECopy s carrier -> CECopy s (normalize st carrier)
+    CEKernel s carrier -> CEKernel s (normalize st carrier)
+    CEBoxed s carrier -> CEBoxed s (normalize st carrier)
+    CEInstance s ty name actuals args -> CEInstance s (normalize st ty) name (normalize-types st actuals) (normalize-evidence st args)
+    CEArgument s arg rest -> CEArgument s (normalize-evidence st arg) (normalize-evidence st rest)
+    CEArgumentsEnd s -> evidence
+
+  normalize-evidences :: Store -> List CoreEvidence -> List CoreEvidence
+  normalize-evidences st evidences = case evidences of [] -> []; e : rest -> normalize-evidence st e : normalize-evidences st rest
+
+  normalize-handler-openings :: Store -> List (Nat, UType) -> List (Nat, UType)
+  normalize-handler-openings st entries = case entries of [] -> []; (key, ty) : rest -> (key, normalize st ty) : normalize-handler-openings st rest
+
+  normalize-pattern-types :: Store -> CorePattern -> CorePattern
+  normalize-pattern-types st p = case p of
+    CPWild s ty -> CPWild s (normalize st ty)
+    CPVar s ty id name -> CPVar s (normalize st ty) id name
+    CPProof s ty id name -> CPProof s (normalize st ty) id name
+    CPErasedValue s ty id name -> CPErasedValue s (normalize st ty) id name
+    CPAs s ty id name inner -> CPAs s (normalize st ty) id name (normalize-pattern-types st inner)
+    CPConstructor s ty name actuals constructor fields -> CPConstructor s (normalize st ty) name (normalize-types st actuals) (normalize st constructor) (normalize-pattern-types st fields)
+    CPInt s ty text -> CPInt s (normalize st ty) text
+    CPString s ty text -> CPString s (normalize st ty) text
+    CPChar s ty text -> CPChar s (normalize st ty) text
+    CPSymbol s ty text -> CPSymbol s (normalize st ty) text
+    CPTuple s ty fields -> CPTuple s (normalize st ty) (normalize-pattern-types st fields)
+    CPField s x rest -> CPField s (normalize-pattern-types st x) (normalize-pattern-types st rest)
+    CPDone s -> p
+
+  normalize-term-types :: Store -> CoreTerm -> CoreTerm
+  normalize-term-types st term = case term of
+    CUse s ty name role actuals -> CUse s (normalize st ty) name role (normalize-types st actuals)
+    CLocal s ty id name actuals -> CLocal s (normalize st ty) id name (normalize-types st actuals)
+    CProofRef s ty id name -> CProofRef s (normalize st ty) id name
+    CProofRefl s predicate -> CProofRefl s (normalize st predicate)
+    CProofSearch s predicate assumption evidence -> CProofSearch s (normalize st predicate) assumption evidence
+    CProofComb s predicate rule args ->
+      -- Zonk the checked citation without evaluating away its rewrite head.
+      let proof-store = case (st.type-families, st.promoted) of ([], []) -> st; other -> with-families-and-promoted [] [] st in
+      CProofComb s (normalize proof-store predicate) rule (normalize-term-types proof-store args)
+    CProofTodo s predicate reason -> CProofTodo s (normalize st predicate) reason
+    CDecision s ty predicate condition -> CDecision s (normalize st ty) (normalize st predicate) (normalize-term-types st condition)
+    CQualifiedUse s ty name role actuals evidence -> CQualifiedUse s (normalize st ty) name role (normalize-types st actuals) (normalize-evidences st evidence)
+    CMethod s ty name owner slot actuals evidence -> CMethod s (normalize st ty) name owner slot (normalize-types st actuals) (normalize-evidences st evidence)
+    CInt s ty text -> CInt s (normalize st ty) text
+    CString s ty text -> CString s (normalize st ty) text
+    CChar s ty text -> CChar s (normalize st ty) text
+    CSymbol s ty text -> CSymbol s (normalize st ty) text
+    CUnit s ty -> CUnit s (normalize st ty)
+    CApply s ty fun arg -> CApply s (normalize st ty) (normalize-term-types st fun) (normalize-term-types st arg)
+    CErasedApply s ty row fun witness -> CErasedApply s (normalize st ty) (normalize st row) (normalize-term-types st fun) (normalize-term-types st witness)
+    CApplyEff s ty row fun arg -> case normalize st row of
+      URow UEnd -> CApply s (normalize st ty) (normalize-term-types st fun) (normalize-term-types st arg)
+      effects -> CApplyEff s (normalize st ty) effects (normalize-term-types st fun) (normalize-term-types st arg)
+    CScope s ty region evidence callback -> CScope s (normalize st ty) (normalize st region) (normalize-evidence st evidence) (normalize-term-types st callback)
+    CMemoScope s ty region body -> CMemoScope s (normalize st ty) (normalize st region) (normalize-term-types st body)
+    CSpawn s ty token body -> CSpawn s (normalize st ty) (normalize-term-types st token) (normalize-term-types st body)
+    CJoin s ty token body -> CJoin s (normalize st ty) (normalize-term-types st token) (normalize-term-types st body)
+    CWith s ty given value body -> CWith s (normalize st ty) (CoreGiven s (given.symbol) (normalize st (given.ty))) (normalize-term-types st value) (normalize-term-types st body)
+    CHandler s ty returned operations -> CHandler s (normalize st ty) (normalize-term-types st returned) (normalize-term-types st operations)
+    CHandle s ty label residual body handled-by -> CHandle s (normalize st ty) (normalize st label) (normalize st residual) (normalize-term-types st body) (normalize-term-types st handled-by)
+    CHandlerOperation s slot openings row closure rest -> CHandlerOperation s slot (normalize-handler-openings st openings) (normalize st row) (normalize-term-types st closure) (normalize-term-types st rest)
+    CHandlerEnd s -> term
+    CLambda s ty p body -> CLambda s (normalize st ty) (normalize-pattern-types st p) (normalize-term-types st body)
+    CLet s ty id name sc rhs body -> CLet s (normalize st ty) id name (map-scheme (normalize st) sc) (normalize-term-types st rhs) (normalize-term-types st body)
+    CRecursiveFunctions s ty members body -> CRecursiveFunctions s (normalize st ty) (normalize-term-types st members) (normalize-term-types st body)
+    CRecursiveValues s ty region members body -> CRecursiveValues s (normalize st ty) (normalize st region) (normalize-term-types st members) (normalize-term-types st body)
+    CRecursiveBinding id name value rest -> CRecursiveBinding id name (normalize-term-types st value) (normalize-term-types st rest)
+    CRecursiveBindingsEnd -> term
+    CIf s ty condition yes no -> CIf s (normalize st ty) (normalize-term-types st condition) (normalize-term-types st yes) (normalize-term-types st no)
+    CCase s ty value alts -> CCase s (normalize st ty) (normalize-term-types st value) (normalize-term-types st alts)
+    CTuple s ty fields -> CTuple s (normalize st ty) (normalize-term-types st fields)
+    CPolyIntro s ty ids body -> CPolyIntro s (normalize st ty) ids (normalize-term-types st body)
+    CPolyElim s ty value args -> CPolyElim s (normalize st ty) (normalize-term-types st value) (normalize-types st args)
+    CQualIntro s ty givens body -> CQualIntro s (normalize st ty) (normalize-givens st givens) (normalize-term-types st body)
+    CQualElim s ty value evidence -> CQualElim s (normalize st ty) (normalize-term-types st value) (normalize-evidences st evidence)
+    CPrimitive s ty name args -> CPrimitive s (normalize st ty) name (normalize-term-types st args)
+    CProved s ty evidence body -> CProved s (normalize st ty) evidence (normalize-term-types st body)
+    CRefine s ty evidence body -> CRefine s (normalize st ty) evidence (normalize-term-types st body)
+    CRefineProof s ty witness body -> CRefineProof s (normalize st ty) (normalize-term-types st witness) (normalize-term-types st body)
+    CForget s ty body -> CForget s (normalize st ty) (normalize-term-types st body)
+    CCast s ty body -> CCast s (normalize st ty) (normalize-term-types st body)
+    CRequire s ty body -> CRequire s (normalize st ty) (normalize-term-types st body)
+    CDischarge s ty evidence dictionary-free body -> CDischarge s (normalize st ty) evidence dictionary-free (normalize-term-types st body)
+    CGuard s ty guard rhs -> CGuard s (normalize st ty) (normalize-term-types st guard) (normalize-term-types st rhs)
+    CArgument s x rest -> CArgument s (normalize-term-types st x) (normalize-term-types st rest)
+    CArgumentsEnd s -> term
+    CAlternative s p body rest -> CAlternative s (normalize-pattern-types st p) (normalize-term-types st body) (normalize-term-types st rest)
+    CAlternativesEnd s -> term
+    CError s -> term
+
+  abstract-type :: Store -> List (Nat, UType) -> UType -> UType
+  abstract-type st pairs ty = abstract-metas pairs (normalize st ty)
+  abstract-term :: Store -> List (Nat, UType) -> CoreTerm -> CoreTerm
+  abstract-term st pairs term = map-term-types (abstract-type st pairs) term
+
+  -- Any unconstrained internal monotypes become explicitly scoped rigid
+  -- type names. They cannot acquire a later solution or escape through a
+  -- public scheme. Public forall openings are retained separately.
+  freeze-type :: Store -> UType -> UType
+  freeze-type st ty = if valid-type ty then freeze (normalize st ty) else UError
+  freeze :: UType -> UType
+  freeze ty = case ty of
+    UPropLit value -> UPropLit value
+    UCompare relation left right -> UCompare relation (freeze left) (freeze right)
+    UPropAnd left right -> UPropAnd (freeze left) (freeze right)
+    UPropOr left right -> UPropOr (freeze left) (freeze right)
+    UPropImplies left right -> UPropImplies (freeze left) (freeze right)
+    UPropIff left right -> UPropIff (freeze left) (freeze right)
+    UPropForall x domain body -> UPropForall x (freeze domain) (freeze body)
+    UPropExists x domain body -> UPropExists x (freeze domain) (freeze body)
+    UPropApp name args -> UPropApp name (freeze args)
+    UPropNot body -> UPropNot (freeze body)
+    UPropNonZero body -> UPropNonZero (freeze body)
+    UPropNotNull body -> UPropNotNull (freeze body)
+    UPropAscii body -> UPropAscii (freeze body)
+    UPropOrdered body -> UPropOrdered (freeze body)
+    UPropNotNaN body -> UPropNotNaN (freeze body)
+    UPropFinite body -> UPropFinite (freeze body)
+    UPropPositive body -> UPropPositive (freeze body)
+    UPropNonNegative body -> UPropNonNegative (freeze body)
+    UPropNonZeroPending body -> UPropNonZeroPending (freeze body)
+    URequire predicates body -> URequire (freeze predicates) (freeze body)
+    URefine id name carrier predicate -> URefine id name (freeze carrier) (freeze predicate)
+    UIndexForget value -> UIndexForget (freeze value)
+    UIndexByteLength value -> UIndexByteLength (freeze value)
+    UIndexMeasure measure value -> UIndexMeasure measure (freeze value)
+    UIndexStringLength value -> UIndexStringLength (freeze value)
+    UIndexBorrowRead value -> UIndexBorrowRead (freeze value)
+    UIndexConstructor name arrow input -> UIndexConstructor name (freeze arrow) (freeze input)
+    UIndexList element fields -> UIndexList (freeze element) (freeze fields)
+    UIndexTuple element fields -> UIndexTuple (freeze element) (freeze fields)
+    UIndexCall function args -> UIndexCall function (freeze args)
+    UIndexStructural function actuals args -> UIndexStructural function (freeze actuals) (freeze args)
+    UIndexPromote value -> UIndexPromote (freeze value)
+    UIndexMath op left right -> UIndexMath op (freeze left) (freeze right)
+    UPi id name domain row result -> UPi id name (freeze domain) (freeze row) (freeze result)
+    UIndex carrier value -> case index-free-metas value of [] -> UIndex (freeze carrier) value; other -> UError
+    -- A private type name needs no runtime payload. An unsolved value
+    -- index does: inventing a rigid name would fabricate its witness.
+    UMeta id k -> case k of KValue carrier -> UError; other -> URigid id (string-concat "#core" (nat-to-string id)) 0 (map-kind-types freeze k)
+    UCon name k -> UCon name (map-kind-types freeze k)
+    UBound id name k -> UBound id name (map-kind-types freeze k)
+    URigid id name level k -> URigid id name level (map-kind-types freeze k)
+    UApp f x -> UApp (freeze f) (freeze x)
+    UFun a b -> UFun (freeze a) (freeze b)
+    UFunEff a row b -> UFunEff (freeze a) (freeze row) (freeze b)
+    UUsageArrow usage arrow -> UUsageArrow usage (freeze arrow)
+    UProofFun a row b -> UProofFun (freeze a) (freeze row) (freeze b)
+    URow labels -> URow (freeze labels)
+    URowJoin a b -> union-effects (freeze a) (freeze b)
+    UTuple fields -> UTuple (freeze fields)
+    USigma id name domain body -> USigma id name (freeze domain) (freeze body)
+    UForall qs body -> UForall (quants-of (map-quant-kinds freeze (quants-list qs))) (freeze body)
+    UQual qs body -> UQual (map-uquals freeze qs) (freeze body)
+    UVia inner inst -> UVia (freeze inner) inst
+    UArg x rest -> UArg (freeze x) (freeze rest)
+    other -> ty
+
+  -- The private type declarations are collected before freezing, in first
+  -- occurrence order. Their numeric ids share the checker's fresh supply.
+  collect-norm-type-metas :: Store -> UType -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-norm-type-metas st ty tail = collect-type-metas st (normalize st ty) tail
+  collect-types-metas :: Store -> List UType -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-types-metas st types tail = case types of [] -> tail; ty : rest -> collect-norm-type-metas st ty (collect-types-metas st rest tail)
+  collect-given-metas :: Store -> List CoreGiven -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-given-metas st givens tail = case givens of [] -> tail; given : rest -> collect-norm-type-metas st (given.ty) (collect-given-metas st rest tail)
+  collect-evidence-metas :: Store -> CoreEvidence -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-evidence-metas st evidence tail = case evidence of
+    CENeeded s ty scope -> collect-norm-type-metas st ty (collect-given-metas st scope tail)
+    CEGiven s ty name -> collect-norm-type-metas st ty tail
+    CECopy s carrier -> collect-norm-type-metas st carrier tail
+    CEKernel s carrier -> collect-norm-type-metas st carrier tail
+    CEBoxed s carrier -> collect-norm-type-metas st carrier tail
+    CEInstance s ty name actuals args -> collect-norm-type-metas st ty (collect-types-metas st actuals (collect-evidence-metas st args tail))
+    CEArgument s arg rest -> collect-evidence-metas st arg (collect-evidence-metas st rest tail)
+    CEArgumentsEnd s -> tail
+  collect-evidences-metas :: Store -> List CoreEvidence -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-evidences-metas st evidences tail = case evidences of [] -> tail; evidence : rest -> collect-evidence-metas st evidence (collect-evidences-metas st rest tail)
+  collect-requirements-metas :: Store -> List Requirement -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-requirements-metas st rs tail = case rs of [] -> tail; r : rest -> collect-norm-type-metas st (r.ty) (collect-requirements-metas st rest tail)
+  collect-pattern-metas :: Store -> CorePattern -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-pattern-metas st p tail = case p of
+    CPWild s ty -> collect-norm-type-metas st ty tail
+    CPVar s ty id name -> collect-norm-type-metas st ty tail
+    CPProof s ty id name -> collect-norm-type-metas st ty tail
+    CPErasedValue s ty id name -> collect-norm-type-metas st ty tail
+    CPAs s ty id name inner -> collect-norm-type-metas st ty (collect-pattern-metas st inner tail)
+    CPConstructor s ty name actuals constructor fields -> collect-norm-type-metas st ty (collect-types-metas st actuals (collect-norm-type-metas st constructor (collect-pattern-metas st fields tail)))
+    CPInt s ty text -> collect-norm-type-metas st ty tail
+    CPString s ty text -> collect-norm-type-metas st ty tail
+    CPChar s ty text -> collect-norm-type-metas st ty tail
+    CPSymbol s ty text -> collect-norm-type-metas st ty tail
+    CPTuple s ty fields -> collect-norm-type-metas st ty (collect-pattern-metas st fields tail)
+    CPField s x rest -> collect-pattern-metas st x (collect-pattern-metas st rest tail)
+    CPDone s -> tail
+  collect-term-metas :: Store -> CoreTerm -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-term-metas st term tail = case term of
+    CUse s ty name role actuals -> collect-norm-type-metas st ty (collect-types-metas st actuals tail)
+    CLocal s ty id name actuals -> collect-norm-type-metas st ty (collect-types-metas st actuals tail)
+    CProofRef s ty id name -> collect-norm-type-metas st ty tail
+    CProofRefl s predicate -> collect-norm-type-metas st predicate tail
+    CProofSearch s predicate assumption evidence -> collect-norm-type-metas st predicate tail
+    CProofComb s predicate rule args -> collect-norm-type-metas st predicate (collect-term-metas st args tail)
+    CProofTodo s predicate reason -> collect-norm-type-metas st predicate tail
+    CQualifiedUse s ty name role actuals evidence -> collect-norm-type-metas st ty (collect-types-metas st actuals (collect-evidences-metas st evidence tail))
+    CMethod s ty name owner slot actuals evidence -> collect-norm-type-metas st ty (collect-types-metas st actuals (collect-evidences-metas st evidence tail))
+    CInt s ty text -> collect-norm-type-metas st ty tail
+    CString s ty text -> collect-norm-type-metas st ty tail
+    CChar s ty text -> collect-norm-type-metas st ty tail
+    CSymbol s ty text -> collect-norm-type-metas st ty tail
+    CUnit s ty -> collect-norm-type-metas st ty tail
+    CApply s ty f x -> collect-norm-type-metas st ty (collect-term-metas st f (collect-term-metas st x tail))
+    CApplyEff s ty row f x -> collect-norm-type-metas st ty (collect-norm-type-metas st row (collect-term-metas st f (collect-term-metas st x tail)))
+    CErasedApply s ty row f witness -> collect-norm-type-metas st ty (collect-norm-type-metas st row (collect-term-metas st f (collect-term-metas st witness tail)))
+    CDecision s ty predicate condition -> collect-norm-type-metas st ty (collect-norm-type-metas st predicate (collect-term-metas st condition tail))
+    CScope s ty region evidence callback -> collect-norm-type-metas st ty (collect-norm-type-metas st region (collect-evidence-metas st evidence (collect-term-metas st callback tail)))
+    CMemoScope s ty region body -> collect-norm-type-metas st ty (collect-norm-type-metas st region (collect-term-metas st body tail))
+    CSpawn s ty token body -> collect-norm-type-metas st ty (collect-term-metas st token (collect-term-metas st body tail))
+    CJoin s ty token body -> collect-norm-type-metas st ty (collect-term-metas st token (collect-term-metas st body tail))
+    CWith s ty given value body -> collect-norm-type-metas st ty (collect-norm-type-metas st (given.ty) (collect-term-metas st value (collect-term-metas st body tail)))
+    CHandler s ty returned operations -> collect-norm-type-metas st ty (collect-term-metas st returned (collect-term-metas st operations tail))
+    CHandle s ty label residual body handled-by -> collect-norm-type-metas st ty (collect-norm-type-metas st label (collect-norm-type-metas st residual (collect-term-metas st body (collect-term-metas st handled-by tail))))
+    CHandlerOperation s slot openings row closure rest -> handler-opening-metas st openings <> collect-norm-type-metas st row (collect-term-metas st closure (collect-term-metas st rest tail))
+    CLambda s ty p body -> collect-norm-type-metas st ty (collect-pattern-metas st p (collect-term-metas st body tail))
+    CLet s ty id name sc rhs body -> collect-norm-type-metas st ty (collect-norm-type-metas st (scheme-body sc) (collect-requirements-metas st (scheme-requirements sc) (collect-term-metas st rhs (collect-term-metas st body tail))))
+    CRecursiveFunctions s ty members body -> collect-norm-type-metas st ty (recursive-function-metas st members <> collect-term-metas st body tail)
+    CRecursiveValues s ty region members body -> collect-norm-type-metas st ty (collect-norm-type-metas st region (recursive-function-metas st members <> collect-term-metas st body tail))
+    CIf s ty condition yes no -> collect-norm-type-metas st ty (collect-term-metas st condition (collect-term-metas st yes (collect-term-metas st no tail)))
+    CCase s ty value alts -> collect-norm-type-metas st ty (collect-term-metas st value (collect-term-metas st alts tail))
+    CTuple s ty fields -> collect-norm-type-metas st ty (collect-term-metas st fields tail)
+    CPolyIntro s ty poly-ids fields -> collect-norm-type-metas st ty (collect-term-metas st fields tail)
+    CPolyElim s ty fields poly-args -> collect-norm-type-metas st ty (collect-term-metas st fields tail)
+    CQualIntro s ty givens body -> collect-norm-type-metas st ty (collect-given-metas st givens (collect-term-metas st body tail))
+    CQualElim s ty value evidence -> collect-norm-type-metas st ty (collect-term-metas st value (collect-evidences-metas st evidence tail))
+    CPrimitive s ty name args -> collect-norm-type-metas st ty (collect-term-metas st args tail)
+    CProved s ty evidence body -> collect-norm-type-metas st ty (collect-term-metas st body tail)
+    CRefine s ty evidence body -> collect-norm-type-metas st ty (collect-term-metas st body tail)
+    CRefineProof s ty witness body -> collect-norm-type-metas st ty (collect-term-metas st witness (collect-term-metas st body tail))
+    CForget s ty body -> collect-norm-type-metas st ty (collect-term-metas st body tail)
+    CCast s ty body -> collect-norm-type-metas st ty (collect-term-metas st body tail)
+    CRequire s ty body -> collect-norm-type-metas st ty (collect-term-metas st body tail)
+    CDischarge s ty evidence _ body -> collect-norm-type-metas st ty (collect-term-metas st body tail)
+    CGuard s ty guard rhs -> collect-norm-type-metas st ty (collect-term-metas st guard (collect-term-metas st rhs tail))
+    CArgument s x rest -> collect-term-metas st x (collect-term-metas st rest tail)
+    CAlternative s p body rest -> collect-pattern-metas st p (collect-term-metas st body (collect-term-metas st rest tail))
+    other -> tail
+  collect-patterns-metas :: Store -> List CorePattern -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-patterns-metas st patterns tail = case patterns of [] -> tail; p : rest -> collect-pattern-metas st p (collect-patterns-metas st rest tail)
+  collect-clauses-metas :: Store -> List CoreClause -> List (Nat, Kind) -> List (Nat, Kind)
+  collect-clauses-metas st clauses tail = case clauses of [] -> tail; (CoreClause s ps body) : rest -> collect-patterns-metas st ps (collect-term-metas st body (collect-clauses-metas st rest tail))
+  types-metas :: Store -> List UType -> List (Nat, Kind)
+  types-metas st types = collect-types-metas st types []
+  given-metas :: Store -> List CoreGiven -> List (Nat, Kind)
+  given-metas st givens = collect-given-metas st givens []
+  evidence-metas :: Store -> CoreEvidence -> List (Nat, Kind)
+  evidence-metas st evidence = collect-evidence-metas st evidence []
+  evidences-metas :: Store -> List CoreEvidence -> List (Nat, Kind)
+  evidences-metas st evidences = collect-evidences-metas st evidences []
+  requirements-metas :: Store -> List Requirement -> List (Nat, Kind)
+  requirements-metas st rs = collect-requirements-metas st rs []
+  pattern-metas :: Store -> CorePattern -> List (Nat, Kind)
+  pattern-metas st p = collect-pattern-metas st p []
+  term-metas :: Store -> CoreTerm -> List (Nat, Kind)
+  term-metas st term = collect-term-metas st term []
+  patterns-metas :: Store -> List CorePattern -> List (Nat, Kind)
+  patterns-metas st patterns = collect-patterns-metas st patterns []
+  clauses-metas :: Store -> List CoreClause -> List (Nat, Kind)
+  clauses-metas st clauses = collect-clauses-metas st clauses []
+  unique-map :: List (Nat, Kind) -> HashMap Nat Nat -> List (Nat, Kind)
+  unique-map entries seen = case entries of
+    [] -> []
+    (id, k) : rest -> case hash-map-lookup id seen of
+      Some _ -> unique-map rest seen
+      None -> (id, k) : unique-map rest (hash-map-insert id 1 seen)
+  unique :: List (Nat, Kind) -> List (Nat, Kind) -> List (Nat, Kind)
+  unique entries seen = unique-map entries (seed-seen-map seen hash-map-empty)
+  seed-seen-map :: List (Nat, Kind) -> HashMap Nat Nat -> HashMap Nat Nat
+  seed-seen-map entries acc = case entries of
+    [] -> acc
+    (id, _) : rest -> seed-seen-map rest (hash-map-insert id 1 acc)
+  seal-patterns :: Store -> List CorePattern -> List CorePattern
+  seal-patterns st ps = case ps of [] -> []; p : rest -> (map-pattern-types (freeze-type st) p) : (seal-patterns st rest)
+  recursive-function-metas :: Store -> CoreTerm -> List (Nat, Kind)
+  recursive-function-metas st members = case members of
+    CRecursiveBindingsEnd -> []
+    CRecursiveBinding id name value rest -> term-metas st value <> recursive-function-metas st rest
+    other -> []
+  opening-value-types :: List (Nat, UType) -> List (Nat, UType)
+  opening-value-types openings = case openings of
+    [] -> []
+    (key, value) : rest -> case value-carrier (type-kind value) of
+      Some carrier -> case index-of-type value of
+        Some (IRigid id name level) -> (id, carrier) : (opening-value-types rest)
+        other -> opening-value-types rest
+      None -> opening-value-types rest
+  number-sort :: UType -> Option String
+  number-sort ty = case ty of UCon name KType -> if name == "Nat" || name == "Int" then Some name else None; other -> None
+  nat-type :: UType -> Bool
+  nat-type ty = case number-sort ty of Some name -> name == "Nat"; None -> False
+  bool-type :: UType -> Bool
+  bool-type ty = case ty of UCon name KType -> name == "Bool"; other -> False
+  record ProofScope where
+    types :: List (Nat, UType)
+    values :: List (Nat, UType)
+    proofs :: List (Nat, UType)
+    bodies :: BodyBindings
+    guarded-bodies :: List GuardedBinding
+    proof-effects :: List CoreEffect
+    core-sources :: Option TotalCoreSources
+    observations :: CoreObservationFrame
+  scope-bodies :: ProofScope -> List BodyBinding
+  scope-bodies scope = scope.bodies.bindings-members
+  with-proof-effects :: List CoreEffect -> ProofScope -> ProofScope
+  with-proof-effects effs scope = case scope of ProofScope types values proofs bodies guards old actual-sources observations -> ProofScope types values proofs bodies guards effs actual-sources observations
+  scope-entry :: Nat -> List (Nat, UType) -> Option UType
+  scope-entry id entries = case entries of [] -> None; (key, value) : rest -> if id == key then Some value else scope-entry id rest
+  scope-value :: Nat -> ProofScope -> Option UType
+  scope-value id scope = scope-entry id (scope.values)
+  scope-remove :: Nat -> List (Nat, UType) -> List (Nat, UType)
+  scope-remove id entries = case entries of [] -> []; (key, value) : rest -> if id == key then scope-remove id rest else (key, value) : (scope-remove id rest)
+  scope-local :: Nat -> UType -> ProofScope -> ProofScope
+  scope-local id ty scope = case scope of ProofScope types values proofs bodies guards effs actual-sources observations -> ProofScope ((id, ty) : types) (scope-remove id values) (scope-remove id proofs) bodies guards effs actual-sources (core-observations-without id observations)
+  scope-index-valid :: UType -> UType -> Bool
+  scope-index-valid carrier value = valid-type value && typed-index-admissible value && kind-equal (type-kind value) (value-kind carrier)
+  stable-index-source :: CoreTerm -> Bool
+  stable-index-source term = case term of
+    CLocal sp ty id name [] -> True
+    CInt sp ty text -> True
+    CChar sp ty text -> True
+    CUse sp ty name role actuals -> name == global-data-core-nil && role == "constructor"
+    CRefine sp ty certificate body -> stable-index-source body
+    CRefineProof sp ty witness body -> stable-index-source body
+    CForget sp ty body -> stable-index-source body
+    CCast sp ty body -> stable-index-source body
+    CProved sp ty certificate body -> stable-index-source body
+    CDischarge sp ty certificates _ body -> (case core-mutable-writes body of [] -> True; other -> False)
+    CPrimitive sp ty operation (CArgument a first (CArgument b second (CArgumentsEnd end))) ->
+      (operation == "+" || operation == "-" || operation == "*") && stable-index-source first && stable-index-source second
+    CPrimitive sp ty operation (CArgument a input (CArgumentsEnd end)) -> operation == "negate" && stable-index-source input
+    -- A numeric method application is a primitive operation on its
+    -- operands; the arithmetic reading still decides whether it has an
+    -- index, so an arbitrary method supplies nothing here.
+    CApply sp ty (CApply partial function method first) second -> stable-index-source first && stable-index-source second
+    CApply sp ty (CUse at function symbol role []) input -> (byte-length-function ty function symbol role || string-length-function ty function symbol role || (is-refinement ty && (case core-mutable-writes term of [] -> True; other -> False))) && stable-index-source input
+    CLet sp ty id name sc rhs body -> case (scheme-params sc, scheme-requirements sc, core-mutable-writes rhs) of
+      ([], [], []) -> stable-index-source rhs && stable-index-source body
+      other -> False
+    other -> False
+  decision-constant :: Bool -> CoreTerm -> Bool
+  decision-constant expected term = bool-type (core-type term) && (case term of
+    CPrimitive sp ty operation (CArgumentsEnd end) -> operation == (if expected then "decision-true" else "decision-false")
+    other -> False)
+  -- A global call needs its exact checked body association and complete
+  -- application. A name, type annotation or opaque class projection cannot
+  -- supply numeric authority for a decision.
+  byte-length-function :: UType -> UType -> String -> String -> Bool
+  byte-length-function result function symbol role =
+    let carrier = numeric-carrier-view result in
+    (symbol == "cinch.runtime.bytesLen" && role == "intrinsic" && nat-type carrier && (case function of
+      UFun domain output -> contract-equal domain (UCon "Bytes" KType) && contract-equal output result
+      UPi id binder domain (URow UEnd) output -> contract-equal domain (UCon "Bytes" KType) && contract-equal (numeric-carrier-view output) carrier
+      other -> False))
+    || ((symbol == "cinch.runtime.bytesLenI64" || symbol == interface-global "Data.Bytes.bytes-len-i64") && (case carrier of UCon name KType -> name == "I64"; other -> False))
+  -- The length of immutable text is opaque to arithmetic. The independent
+  -- Core check compares only observations of the same scoped String value.
+  string-length-function :: UType -> UType -> String -> String -> Bool
+  string-length-function result function symbol role = symbol == global-data-string-length
+    && role == "external" && nat-type result && (case function of
+      UFun domain codomain -> contract-equal domain (UCon global-data-string-string KType) && contract-equal result codomain
+      other -> False)
+  float-pred-prop :: String -> Arithmetic -> Proposition
+  float-pred-prop op key = PCompare Equal (ACall op (AArgument key AArgumentsEnd)) (AInteger 1)
+
+  float-bin-prop :: String -> Arithmetic -> Arithmetic -> Proposition
+  float-bin-prop op a b = PCompare Equal (ACall op (AArgument a (AArgument b AArgumentsEnd))) (AInteger 1)
+
+  alternative-covers-using :: (UType -> UType) -> CoreTerm -> Bool
+  alternative-covers-using normalize body = case body of
+    CLet sp ty id name sc rhs inner -> alternative-covers-using normalize inner
+    CMemoScope sp ty region inner -> alternative-covers-using normalize inner
+    CRecursiveValues sp ty region members inner -> alternative-covers-using normalize inner
+    CRequire sp ty inner -> alternative-covers-using normalize inner
+    CGuard sp ty condition rhs -> (case condition of
+      CUse at actual name role [] -> bool-type (normalize actual) && name == "True" && role == "constructor"
+      other -> False)
+    other -> True
+  var-mentions-prior-id :: List Nat -> String -> Bool
+  var-mentions-prior-id ids name = case ids of
+    [] -> False
+    id : rest ->
+      let s = nat-to-string id in
+      name == string-concat "#value:" s
+        || name == string-concat "#bytes-length:" s
+        || name == string-concat "#list-length:" s
+        || name == string-concat "#list-shape:" s
+        || name == string-concat "#nominal-value:" s
+        || name == string-concat "#total-bool:" s
+        || name == string-concat "#borrow-read:" s
+        || name == string-concat "#prop-var:" s
+        || (string-starts-with "#float-identity:" name && string-ends-with (string-concat ":" s) name)
+        || (ge-i64 (string-compare name "#tf:") 0 && lt-i64 (string-compare name "#tf;") 0)
+        || var-mentions-prior-id rest name
+
+  lookup-var-mapping :: List (String, Arithmetic) -> String -> Option Arithmetic
+  lookup-var-mapping mapping name = case mapping of
+    [] -> None
+    (lhs-key, rhs-val) : rest -> if name == lhs-key then Some rhs-val else lookup-var-mapping rest name
+
+  subst-arithmetic-checked :: List Nat -> List (String, Arithmetic) -> Arithmetic -> Option Arithmetic
+  subst-arithmetic-checked ids mapping term = case term of
+    AInteger n -> Some (AInteger n)
+    AVariable name -> case lookup-var-mapping mapping name of
+      Some rhs-val -> Some rhs-val
+      None -> if var-mentions-prior-id ids name then None else Some (AVariable name)
+    APlus a b -> case subst-arithmetic-checked ids mapping a of
+      Some x -> case subst-arithmetic-checked ids mapping b of Some y -> Some (APlus x y); None -> None
+      None -> None
+    AMinus a b -> case subst-arithmetic-checked ids mapping a of
+      Some x -> case subst-arithmetic-checked ids mapping b of Some y -> Some (AMinus x y); None -> None
+      None -> None
+    ATimes a b -> case subst-arithmetic-checked ids mapping a of
+      Some x -> case subst-arithmetic-checked ids mapping b of Some y -> Some (ATimes x y); None -> None
+      None -> None
+    ACall f args -> case subst-arithmetic-checked ids mapping args of
+      Some a -> Some (ACall f a)
+      None -> None
+    AArgument first rest -> case subst-arithmetic-checked ids mapping first of
+      Some x -> case subst-arithmetic-checked ids mapping rest of Some y -> Some (AArgument x y); None -> None
+      None -> None
+    AArgumentsEnd -> Some AArgumentsEnd
+
+  subst-proposition-checked :: List Nat -> List (String, Arithmetic) -> Proposition -> Option Proposition
+  subst-proposition-checked ids mapping prop = case prop of
+    PTruth -> Some PTruth
+    PFalsehood -> Some PFalsehood
+    PCompare rel a b -> case subst-arithmetic-checked ids mapping a of
+      Some x -> case subst-arithmetic-checked ids mapping b of Some y -> Some (PCompare rel x y); None -> None
+      None -> None
+    PBoth a b -> case subst-proposition-checked ids mapping a of
+      Some x -> case subst-proposition-checked ids mapping b of Some y -> Some (PBoth x y); None -> None
+      None -> None
+    PEither a b -> case subst-proposition-checked ids mapping a of
+      Some x -> case subst-proposition-checked ids mapping b of Some y -> Some (PEither x y); None -> None
+      None -> None
+    PNegate a -> case subst-proposition-checked ids mapping a of
+      Some x -> Some (PNegate x)
+      None -> None
+
+  is-refinement :: UType -> Bool
+  is-refinement ty = case refinement-view ty of URefine id name carrier predicate -> True; other -> False
+  -- This view is for predicate checking only. It never changes a runtime
+  -- local's declared type or licenses an unchecked CLocal projection.
+  numeric-carrier-view :: UType -> UType
+  numeric-carrier-view ty = case refinement-view ty of
+    URefine id name carrier predicate -> if valid-type ty && integer-carrier carrier then carrier else ty
+    other -> ty
+  utype-concludes-prop :: UType -> Bool
+  utype-concludes-prop ty = case ty of
+    UUsageArrow _ inner -> utype-concludes-prop inner
+    UPi _ _ _ _ cod -> utype-concludes-prop cod
+    UFun _ cod -> utype-concludes-prop cod
+    UFunEff _ _ cod -> utype-concludes-prop cod
+    UProofFun _ _ cod -> utype-concludes-prop cod
+    URequire _ body -> utype-concludes-prop body
+    UForall _ body -> utype-concludes-prop body
+    other -> valid-type ty && kind-equal (type-kind ty) KProp
+
+  scheme-concludes-prop :: Scheme -> Bool
+  scheme-concludes-prop sc = utype-concludes-prop (scheme-body sc)
+
+  prove-goals :: List Proposition -> List Proposition -> Option (List Proof)
+  prove-goals hypotheses goals = case goals of
+    [] -> Some []
+    goal : rest -> case prove hypotheses goal of
+      Some evidence -> if check-proof hypotheses goal evidence then (case prove-goals hypotheses rest of Some more -> Some (evidence : more); None -> None) else None
+      None -> None
+  body-call-key :: BodyBinding -> String
+  body-call-key binding = string-concat "#total-body:" (binding-native binding)
+  body-key-binding :: String -> List BodyBinding -> Option BodyBinding
+  body-key-binding key bindings = case bindings of [] -> None; first : rest -> if key == body-call-key first then Some first else body-key-binding key rest
+  body-application-facts :: BodyBinding -> Arithmetic -> List Proposition
+  body-application-facts binding value = let function = binding-function binding in
+    (if total-result function == "Nat" then [PCompare AtLeast value (AInteger 0)] else [])
+    <> (case total-bounds function of Some (low, high) -> [PCompare AtLeast value (AInteger low), PCompare AtMost value (AInteger high)]; None -> [])
+  arithmetic-body-facts :: ProofScope -> Arithmetic -> List Proposition
+  arithmetic-body-facts gamma value = case value of
+    ACall key arguments -> (case body-key-binding key (scope-bodies gamma) of Some binding -> body-application-facts binding value <> (case total-numeric-reading (binding-function binding) arguments of Some reading -> [PCompare Equal value reading]; None -> []); None -> []) <> arithmetic-body-facts gamma arguments
+    AArgument first rest -> arithmetic-body-facts gamma first <> arithmetic-body-facts gamma rest
+    APlus a b -> arithmetic-body-facts gamma a <> arithmetic-body-facts gamma b
+    AMinus a b -> arithmetic-body-facts gamma a <> arithmetic-body-facts gamma b
+    ATimes a b -> arithmetic-body-facts gamma a <> arithmetic-body-facts gamma b
+    other -> []
+  proposition-body-facts :: ProofScope -> Proposition -> List Proposition
+  proposition-body-facts gamma goal = case goal of
+    PCompare relation a b -> arithmetic-body-facts gamma a <> arithmetic-body-facts gamma b
+    PBoth a b -> proposition-body-facts gamma a <> proposition-body-facts gamma b
+    PEither a b -> proposition-body-facts gamma a <> proposition-body-facts gamma b
+    PNegate body -> proposition-body-facts gamma body
+    other -> []
+  goals-body-facts :: ProofScope -> List Proposition -> List Proposition
+  goals-body-facts gamma goals = case goals of [] -> []; goal : rest -> proposition-body-facts gamma goal <> goals-body-facts gamma rest
+  float-flatten-conj :: Proposition -> List Proposition
+  float-flatten-conj p = case p of
+    PBoth a b -> float-flatten-conj a <> float-flatten-conj b
+    PNegate (PNegate r) -> float-flatten-conj r
+    other -> [p]
+
+  float-prop-present :: Proposition -> List Proposition -> Bool
+  float-prop-present needle xs = case xs of
+    [] -> False
+    first : rest -> proposition-equal needle first || float-prop-present needle rest
+
+  float-hyp-not-nan :: List Proposition -> Arithmetic -> Bool
+  float-hyp-not-nan hyps x = case x of
+    AInteger _ -> True
+    other -> float-hyp-not-nan-scan hyps x
+
+  float-hyp-not-nan-scan :: List Proposition -> Arithmetic -> Bool
+  float-hyp-not-nan-scan hyps x = case hyps of
+    [] -> False
+    p : rest ->
+      let hit = case p of
+            PCompare Equal (ACall op (AArgument a AArgumentsEnd)) (AInteger 1) ->
+              (op == "#kernel.not-nan" || op == "#kernel.finite" || op == "#kernel.float-nonzero" || op == "#kernel.float-positive" || op == "#kernel.float-nonneg")
+              && arithmetic-equal a x
+            PCompare Equal (ACall op (AArgument a (AArgument b AArgumentsEnd))) (AInteger 1) ->
+              (op == "#kernel.flt" || op == "#kernel.fle" || op == "#kernel.feq")
+              && (arithmetic-equal a x || arithmetic-equal b x)
+            PNegate (PCompare Equal (ACall op (AArgument a (AArgument b AArgumentsEnd))) (AInteger 1)) ->
+              op == "#kernel.fne" && (arithmetic-equal a x || arithmetic-equal b x)
+            other -> False in
+      hit || float-hyp-not-nan-scan rest x
+
+  float-expand-one :: List Proposition -> Proposition -> List Proposition
+  float-expand-one cur p = case p of
+    PCompare Equal (ACall op (AArgument x AArgumentsEnd)) (AInteger 1) ->
+      if op == "#kernel.finite" || op == "#kernel.float-nonzero" then
+        [float-pred-prop "#kernel.not-nan" x]
+      else if op == "#kernel.float-nonneg" then
+        [float-pred-prop "#kernel.not-nan" x, float-bin-prop "#kernel.fle" (AInteger 0) x]
+      else if op == "#kernel.float-positive" then
+        [ float-pred-prop "#kernel.not-nan" x
+        , float-pred-prop "#kernel.float-nonneg" x
+        , float-pred-prop "#kernel.float-nonzero" x
+        , float-bin-prop "#kernel.flt" (AInteger 0) x
+        , float-bin-prop "#kernel.fle" (AInteger 0) x
+        ]
+      else []
+    PCompare Equal (ACall op (AArgument a (AArgument b AArgumentsEnd))) (AInteger 1) ->
+      if op == "#kernel.flt" then
+        [float-pred-prop "#kernel.not-nan" a, float-pred-prop "#kernel.not-nan" b, float-bin-prop "#kernel.fle" a b]
+        <> (case a of AInteger c | c >= 0 -> [float-pred-prop "#kernel.float-positive" b, float-pred-prop "#kernel.float-nonneg" b, float-pred-prop "#kernel.float-nonzero" b]; other -> [])
+        <> (case b of AInteger c | c <= 0 -> [float-pred-prop "#kernel.float-nonzero" a]; other -> [])
+      else if op == "#kernel.fle" then
+        [float-pred-prop "#kernel.not-nan" a, float-pred-prop "#kernel.not-nan" b]
+        <> (case a of
+             AInteger c | c > 0 -> [float-pred-prop "#kernel.float-positive" b, float-pred-prop "#kernel.float-nonneg" b, float-pred-prop "#kernel.float-nonzero" b]
+             AInteger c | c == 0 -> [float-pred-prop "#kernel.float-nonneg" b]
+             other -> [])
+        <> (case b of AInteger c | c < 0 -> [float-pred-prop "#kernel.float-nonzero" a]; other -> [])
+      else if op == "#kernel.feq" then
+        [float-pred-prop "#kernel.not-nan" a, float-pred-prop "#kernel.not-nan" b, float-bin-prop "#kernel.fle" a b, float-bin-prop "#kernel.fle" b a]
+        <> (case b of AInteger c -> [float-pred-prop "#kernel.finite" a] <> (if c > 0 then [float-pred-prop "#kernel.float-positive" a, float-pred-prop "#kernel.float-nonneg" a, float-pred-prop "#kernel.float-nonzero" a] else if c == 0 then [float-pred-prop "#kernel.float-nonneg" a] else [float-pred-prop "#kernel.float-nonzero" a]); other -> [])
+        <> (case a of AInteger c -> [float-pred-prop "#kernel.finite" b] <> (if c > 0 then [float-pred-prop "#kernel.float-positive" b, float-pred-prop "#kernel.float-nonneg" b, float-pred-prop "#kernel.float-nonzero" b] else if c == 0 then [float-pred-prop "#kernel.float-nonneg" b] else [float-pred-prop "#kernel.float-nonzero" b]); other -> [])
+      else if op == "#kernel.fne" then
+        (case b of AInteger 0 | float-hyp-not-nan cur a -> [float-pred-prop "#kernel.float-nonzero" a]; other -> [])
+        <> (case a of AInteger 0 | float-hyp-not-nan cur b -> [float-pred-prop "#kernel.float-nonzero" b]; other -> [])
+      else []
+    PNegate (PCompare Equal (ACall op (AArgument a (AArgument b AArgumentsEnd))) (AInteger 1)) ->
+      if op == "#kernel.fne" then
+        [float-bin-prop "#kernel.feq" a b, float-pred-prop "#kernel.not-nan" a, float-pred-prop "#kernel.not-nan" b]
+      else if op == "#kernel.flt" && float-hyp-not-nan cur a && float-hyp-not-nan cur b then
+        [float-bin-prop "#kernel.fle" b a]
+      else if op == "#kernel.fle" && float-hyp-not-nan cur a && float-hyp-not-nan cur b then
+        [float-bin-prop "#kernel.flt" b a]
+      else if op == "#kernel.feq" && float-hyp-not-nan cur a && float-hyp-not-nan cur b then
+        (case b of AInteger 0 -> [float-pred-prop "#kernel.float-nonzero" a]; other -> [])
+        <> (case a of AInteger 0 -> [float-pred-prop "#kernel.float-nonzero" b]; other -> [])
+      else []
+    PNegate (PCompare Equal (ACall op (AArgument x AArgumentsEnd)) (AInteger 1)) ->
+      if op == "#kernel.float-positive" && float-hyp-not-nan cur x then
+        [float-bin-prop "#kernel.fle" x (AInteger 0)]
+      else if op == "#kernel.float-nonneg" && float-hyp-not-nan cur x then
+        [float-bin-prop "#kernel.flt" x (AInteger 0), float-pred-prop "#kernel.float-nonzero" x]
+      else []
+    other -> []
+
+  float-expand-all :: List Proposition -> List Proposition -> List Proposition
+  float-expand-all cur remaining = case remaining of
+    [] -> []
+    p : rest -> float-expand-one cur p <> float-expand-all cur rest
+
+  float-has-upper-bound :: List Proposition -> Arithmetic -> Bool
+  float-has-upper-bound hyps x = case hyps of
+    [] -> False
+    p : rest ->
+      let ok = case p of
+            PCompare Equal (ACall op (AArgument y (AArgument (AInteger _) AArgumentsEnd))) (AInteger 1) ->
+              (op == "#kernel.fle" || op == "#kernel.flt") && arithmetic-equal y x
+            other -> False in
+      ok || float-has-upper-bound rest x
+
+  float-finite-from-bounds :: List Proposition -> List Proposition -> List Proposition
+  float-finite-from-bounds all remaining = case remaining of
+    [] -> []
+    p : rest ->
+      let derived = case p of
+            PCompare Equal (ACall op (AArgument (AInteger _) (AArgument x AArgumentsEnd))) (AInteger 1) | op == "#kernel.fle" || op == "#kernel.flt" ->
+              if float-has-upper-bound all x then [float-pred-prop "#kernel.finite" x, float-pred-prop "#kernel.not-nan" x] else []
+            other -> [] in
+      derived <> float-finite-from-bounds all rest
+
+  float-lower-entails :: List Proposition -> Int -> Bool -> Arithmetic -> Bool
+  float-lower-entails hyps need-lo need-strict x = case hyps of
+    [] -> False
+    p : rest ->
+      let ok = case p of
+            PCompare Equal (ACall op (AArgument (AInteger lo1) (AArgument y AArgumentsEnd))) (AInteger 1) | arithmetic-equal y x ->
+              if op == "#kernel.fle" then (if need-strict then lo1 > need-lo else lo1 >= need-lo)
+              else if op == "#kernel.flt" then lo1 >= need-lo
+              else False
+            other -> False in
+      ok || float-lower-entails rest need-lo need-strict x
+
+  float-upper-entails :: List Proposition -> Int -> Bool -> Arithmetic -> Bool
+  float-upper-entails hyps need-hi need-strict x = case hyps of
+    [] -> False
+    p : rest ->
+      let ok = case p of
+            PCompare Equal (ACall op (AArgument y (AArgument (AInteger hi1) AArgumentsEnd))) (AInteger 1) | arithmetic-equal y x ->
+              if op == "#kernel.fle" then (if need-strict then hi1 < need-hi else hi1 <= need-hi)
+              else if op == "#kernel.flt" then hi1 <= need-hi
+              else False
+            other -> False in
+      ok || float-upper-entails rest need-hi need-strict x
+
+  float-trans-entails :: List Proposition -> List Proposition -> Bool -> Arithmetic -> Arithmetic -> Bool
+  float-trans-entails all remaining need-strict a c = case remaining of
+    [] -> False
+    p : rest ->
+      let ok = case p of
+            PCompare Equal (ACall op1 (AArgument x (AArgument mid AArgumentsEnd))) (AInteger 1) | (op1 == "#kernel.flt" || op1 == "#kernel.fle") && arithmetic-equal x a ->
+              float-trans-second all (op1 == "#kernel.flt") need-strict mid c
+            other -> False in
+      ok || float-trans-entails all rest need-strict a c
+
+  float-trans-second :: List Proposition -> Bool -> Bool -> Arithmetic -> Arithmetic -> Bool
+  float-trans-second hyps first-strict need-strict mid c = case hyps of
+    [] -> False
+    q : rest ->
+      let ok = case q of
+            PCompare Equal (ACall op2 (AArgument y (AArgument z AArgumentsEnd))) (AInteger 1) | arithmetic-equal y mid && arithmetic-equal z c ->
+              if op2 == "#kernel.flt" then True
+              else if op2 == "#kernel.fle" then (not need-strict || first-strict)
+              else False
+            other -> False in
+      ok || float-trans-second rest first-strict need-strict mid c
+
+  float-goal-derived :: List Proposition -> List Proposition -> List Proposition
+  float-goal-derived expanded goals = case goals of
+    [] -> []
+    g : rest ->
+      let derived = case g of
+            PCompare Equal (ACall op (AArgument a (AArgument b AArgumentsEnd))) (AInteger 1) ->
+              if op == "#kernel.fle" then
+                let by-refl = arithmetic-equal a b && float-hyp-not-nan expanded a in
+                let by-lo = case a of AInteger lo -> float-lower-entails expanded lo False b; other -> False in
+                let by-hi = case b of AInteger hi -> float-upper-entails expanded hi False a; other -> False in
+                let by-tr = float-trans-entails expanded expanded False a b in
+                if by-refl || by-lo || by-hi || by-tr then [g] else []
+              else if op == "#kernel.flt" then
+                let by-lo = case a of AInteger lo -> float-lower-entails expanded lo True b; other -> False in
+                let by-hi = case b of AInteger hi -> float-upper-entails expanded hi True a; other -> False in
+                let by-tr = float-trans-entails expanded expanded True a b in
+                if by-lo || by-hi || by-tr then [g] else []
+              else if op == "#kernel.feq" then
+                if arithmetic-equal a b && float-hyp-not-nan expanded a then [g] else []
+              else if op == "#kernel.fne" then
+                let ok-a = case b of AInteger 0 -> float-prop-present (float-pred-prop "#kernel.float-nonzero" a) expanded; other -> False in
+                let ok-b = case a of AInteger 0 -> float-prop-present (float-pred-prop "#kernel.float-nonzero" b) expanded; other -> False in
+                if ok-a || ok-b then [g] else []
+              else []
+            other -> [] in
+      derived <> float-goal-derived expanded rest
+
+  prop-is-float :: Proposition -> Bool
+  prop-is-float p = case p of
+    PBoth a b -> prop-is-float a || prop-is-float b
+    PEither a b -> prop-is-float a || prop-is-float b
+    PNegate a -> prop-is-float a
+    PCompare Equal (ACall op _) (AInteger 1) ->
+      op == "#kernel.not-nan" || op == "#kernel.finite" || op == "#kernel.float-nonzero"
+      || op == "#kernel.float-positive" || op == "#kernel.float-nonneg"
+      || op == "#kernel.flt" || op == "#kernel.fle" || op == "#kernel.feq" || op == "#kernel.fne"
+    other -> False
+
+  list-has-float-prop :: List Proposition -> Bool
+  list-has-float-prop ps = case ps of
+    [] -> False
+    p : rest -> prop-is-float p || list-has-float-prop rest
+
+  total-core-has :: String -> List String -> Bool
+  total-core-has name values = case values of [] -> False; first : rest -> name == first || total-core-has name rest
+  -- The sorts of a curried signature, in written order.
+  --
+  -- The accumulator is REVERSED and flipped once at the result arm. Appending
+  -- a singleton per arrow is an append of a growing list, so arity `a` cost
+  -- `a^2/2` conses; a cons per arrow and one `reverse` is `a`. The list handed
+  -- back is the same list in the same order, which is what the caller's
+  -- `total-core-parameters` and the emitted `parameters` row observe.
+  record TotalCoreIndex where
+    table :: HashMap String CoreDefinition
+  record TotalCoreSources where
+    resolved :: HashMap String (CoreDefinition, Bool)
+    exported :: HashMap String CoreDefinition
+    index :: TotalCoreIndex
+    primitives :: HashMap String (List Scheme, PrimitiveImplementation)
+    declarations :: List CoreData
+    profile :: Option TargetProfile
+  structural-core-actual-pairs :: List Quant -> List UType -> Option (List (Nat, UType))
+  structural-core-actual-pairs quants actuals = case (quants, actuals) of
+    ([], []) -> Some []
+    (quant : rest, actual : more) -> if kind-equal (quant.kind) KType && valid-type actual && kind-equal (type-kind actual) KType then
+      (case structural-core-actual-pairs rest more of Some pairs -> Some ((quant.id, actual) : pairs); None -> None) else None
+    other -> None
+  core-proof-runtime-arity :: List CorePattern -> Nat
+  core-proof-runtime-arity patterns = case patterns of
+    [] -> 0
+    CPProof sp predicate id name : rest -> core-proof-runtime-arity rest
+    first : rest -> 1 + core-proof-runtime-arity rest
+  core-proof-opening-scope :: List (Nat, UType) -> ProofScope -> ProofScope
+  core-proof-opening-scope openings gamma = case openings of
+    [] -> gamma
+    (id, carrier) : rest -> core-proof-opening-scope rest (scope-local id carrier gamma)
+  core-proof-definition-scope :: ProofScope -> CoreDefinition -> ProofScope
+  core-proof-definition-scope gamma definition = case gamma of
+    ProofScope types values proofs bodies guards effects sources (CBFrame locals world pending equalities) ->
+      core-proof-opening-scope (opening-value-types (definition.openings))
+        (ProofScope [] [] [] bodies guards effects sources (CBFrame [] world pending []))
+  core-proof-references :: HashMap String CoreDefinition -> CoreTerm -> List String
+  core-proof-references definitions term = case term of
+    CUse sp ty name role actuals -> case hash-map-lookup name definitions of
+      Some definition -> if scheme-concludes-prop (definition.scheme) then [name] else []
+      None -> []
+    other -> core-proof-references-in definitions (term-children term)
+  core-proof-references-in :: HashMap String CoreDefinition -> List CoreTerm -> List String
+  core-proof-references-in definitions terms = case terms of
+    [] -> []
+    first : rest -> core-proof-references definitions first <> core-proof-references-in definitions rest
+  core-proof-clause-references :: HashMap String CoreDefinition -> List CoreClause -> List String
+  core-proof-clause-references definitions clauses = case clauses of
+    [] -> []
+    CoreClause sp patterns body : rest -> core-proof-references definitions body <> core-proof-clause-references definitions rest
+  core-proof-acyclic :: HashMap String CoreDefinition -> List String -> String -> Bool
+  core-proof-acyclic definitions visiting name = if total-core-has name visiting then False else case hash-map-lookup name definitions of
+    Some definition -> core-proof-dependencies-acyclic definitions (name : visiting) name (core-proof-clause-references definitions (definition.clauses))
+    None -> False
+  core-proof-dependencies-acyclic :: HashMap String CoreDefinition -> List String -> String -> List String -> Bool
+  core-proof-dependencies-acyclic definitions visiting self names = case names of
+    [] -> True
+    name : rest -> (name == self || core-proof-acyclic definitions visiting name) && core-proof-dependencies-acyclic definitions visiting self rest
+  core-type-spine-values :: UType -> Option (List UType)
+  core-type-spine-values values = case values of UEnd -> Some []; UArg first rest -> (case core-type-spine-values rest of Some more -> Some (first : more); None -> None); other -> None
+  data CoreBytesLeaf where
+    CBLNumber :: Arithmetic -> CoreBytesLeaf
+    CBLInput :: UType -> CoreBytesLeaf
+    CBLAllocation :: Nat -> CoreBytesLeaf
+    CBLEvent :: Nat -> CoreBytesLeaf
+    CBLWord :: BvExpr -> CoreBytesLeaf
+    CBLRead :: BytesRead CoreBytesLeaf -> CoreBytesLeaf
+  data CoreBytesValue where
+    CBNumber :: UType -> Arithmetic -> CoreBytesValue
+    CBBuffer :: UType -> CoreBytesLeaf -> CoreBytesValue
+    CBConstruct :: UType -> String -> List CoreBytesValue -> CoreBytesValue
+    CBCallable :: CoreTerm -> List CoreBytesValue -> CoreBytesValue
+    CBClosure :: CoreTerm -> List (Nat, CoreBytesValue) -> ProofScope -> List Proposition -> CoreBytesValue
+    CBCondition :: Proposition -> CoreBytesValue
+    CBWord :: UType -> BvExpr -> CoreBytesValue
+    CBPromotedWord :: UType -> BvExpr -> CoreBytesValue
+    CBBoolean :: BvExpr -> CoreBytesValue
+    CBComparison :: BytesView CoreBytesLeaf -> BytesView CoreBytesLeaf -> CoreBytesValue
+  -- Saved reads and Compare operands are logical values at their old epochs.
+  -- The live ledger advances independently, including on unsupported calls.
+  data CoreByteEquality where
+    CBEquality :: Nat -> UType -> BytesView CoreBytesLeaf -> BytesView CoreBytesLeaf -> CoreByteEquality
+  data CoreObservationFrame where
+    CBFrame :: List (Nat, CoreBytesValue) -> CoreBytesWorld -> List (Span, Option UType) -> List CoreByteEquality -> CoreObservationFrame
+  core-observations-without :: Nat -> CoreObservationFrame -> CoreObservationFrame
+  core-observations-without id (CBFrame locals world pending equalities) = CBFrame (core-bytes-remove-local id locals) world pending (core-bytes-remove-equality id equalities)
+  core-bytes-remove-local :: Nat -> List (Nat, CoreBytesValue) -> List (Nat, CoreBytesValue)
+  core-bytes-remove-local id locals = case locals of [] -> []; (key, value) : rest -> if id == key then core-bytes-remove-local id rest else (key, value) : core-bytes-remove-local id rest
+  core-bytes-remove-equality :: Nat -> List CoreByteEquality -> List CoreByteEquality
+  core-bytes-remove-equality id equalities = case equalities of [] -> []; CBEquality key predicate left right : rest -> if id == key then core-bytes-remove-equality id rest else CBEquality key predicate left right : core-bytes-remove-equality id rest
+  data CoreBytesWorld where
+    CBWorld :: Nat -> BytesLedger CoreBytesLeaf -> List CoreBytesLeaf -> Bool -> CoreBytesWorld
+  core-byte-zero-index :: UType -> Bool
+  core-byte-zero-index value = case value of
+    UIndex carrier (IInteger 0) -> body-types-equal (numeric-carrier-view carrier) (UCon "I64" KType)
+    UIndexForget inner -> core-byte-zero-index inner
+    other -> False
+  core-term-has-proof-todo :: CoreTerm -> Bool
+  core-term-has-proof-todo term = case term of
+    CProofTodo sp predicate reason -> True
+    CApply sp ty f x -> core-term-has-proof-todo f || core-term-has-proof-todo x
+    CApplyEff sp ty row f x -> core-term-has-proof-todo f || core-term-has-proof-todo x
+    CErasedApply sp ty row f x -> core-term-has-proof-todo f || core-term-has-proof-todo x
+    CProofComb sp ty rule args -> core-term-has-proof-todo args
+    CDecision sp ty predicate condition -> core-term-has-proof-todo condition
+    CScope sp ty region evidence callback -> core-term-has-proof-todo callback
+    CMemoScope sp ty region body -> core-term-has-proof-todo body
+    CSpawn sp ty token body -> core-term-has-proof-todo token || core-term-has-proof-todo body
+    CJoin sp ty token body -> core-term-has-proof-todo token || core-term-has-proof-todo body
+    CWith sp ty given value body -> core-term-has-proof-todo value || core-term-has-proof-todo body
+    CHandler sp ty returned operations -> core-term-has-proof-todo returned || core-term-has-proof-todo operations
+    CHandle sp ty label residual body handled-by -> core-term-has-proof-todo body || core-term-has-proof-todo handled-by
+    CHandlerOperation sp slot openings row closure rest -> core-term-has-proof-todo closure || core-term-has-proof-todo rest
+    CLambda sp ty pattern body -> core-term-has-proof-todo body
+    CLet sp ty id name sc rhs body -> core-term-has-proof-todo rhs || core-term-has-proof-todo body
+    CRecursiveFunctions sp ty members body -> core-term-has-proof-todo members || core-term-has-proof-todo body
+    CRecursiveValues sp ty region members body -> core-term-has-proof-todo members || core-term-has-proof-todo body
+    CRecursiveBinding id name value rest -> core-term-has-proof-todo value || core-term-has-proof-todo rest
+    CIf sp ty condition yes no -> core-term-has-proof-todo condition || core-term-has-proof-todo yes || core-term-has-proof-todo no
+    CCase sp ty value alternatives -> core-term-has-proof-todo value || core-term-has-proof-todo alternatives
+    CTuple sp ty fields -> core-term-has-proof-todo fields
+    CPolyIntro sp ty ids body -> core-term-has-proof-todo body
+    CPolyElim sp ty body actuals -> core-term-has-proof-todo body
+    CQualIntro sp ty givens body -> core-term-has-proof-todo body
+    CQualElim sp ty body evidence -> core-term-has-proof-todo body
+    CPrimitive sp ty name args -> core-term-has-proof-todo args
+    CProved sp ty certificate body -> core-term-has-proof-todo body
+    CRefine sp ty certificate body -> core-term-has-proof-todo body
+    CRefineProof sp ty witness body -> core-term-has-proof-todo witness || core-term-has-proof-todo body
+    CForget sp ty body -> core-term-has-proof-todo body
+    CCast sp ty body -> core-term-has-proof-todo body
+    CRequire sp ty body -> core-term-has-proof-todo body
+    CDischarge sp ty evidence safe body -> core-term-has-proof-todo body
+    CGuard sp ty condition body -> core-term-has-proof-todo condition || core-term-has-proof-todo body
+    CArgument sp value rest -> core-term-has-proof-todo value || core-term-has-proof-todo rest
+    CAlternative sp pattern body rest -> core-term-has-proof-todo body || core-term-has-proof-todo rest
+    other -> False
+  core-clauses-have-proof-todo :: List CoreClause -> Bool
+  core-clauses-have-proof-todo clauses = case clauses of
+    [] -> False
+    CoreClause sp patterns body : rest -> core-term-has-proof-todo body || core-clauses-have-proof-todo rest
+  core-definition-has-proof-todo :: CoreDefinition -> Bool
+  core-definition-has-proof-todo definition = core-clauses-have-proof-todo (definition.clauses)
+
+  -- Ordinary structural wrappers retain explicitly unfinished witnesses.
+  -- Refinement, operation and discharge certificates still use strict checks:
+  -- an assumed contract does not grant their semantic authority.

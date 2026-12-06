@@ -2,9 +2,11 @@
 -- the owning record's physical slots. Rebuild a bound logical product in
 -- the successful arm, where ordinary let ownership and guard cleanup apply.
 module Cinch.UnpackMatch where
-  import Cinch.Core
+  import Cinch.Core.Syntax (CApply, CLet, CLocal, CPAs, CPConstructor, CPDone, CPField, CPTuple, CPVar, CPWild, CUse, CorePattern, CoreTerm, OrdinarySlot, ProductSlot, RecordSlot, core-type)
+  import Cinch.Core.Grind.Simplex (erased-pattern)
   import Cinch.SourceEmission (SourceEmissionTrace, source-emission-unpack)
-  import Cinch.Type
+  import Cinch.Type.Syntax (UFun, UType)
+  import Cinch.Type (mono)
   import Text.Lex (Span)
   import Algebra.Semigroup
 

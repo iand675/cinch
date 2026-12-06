@@ -1,8 +1,10 @@
 module Cinch.Ad where
 
-  import Cinch.Core
+  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CCase, CCast, CDischarge, CError, CForget, CGuard, CIf, CInt, CLambda, CLet, CLocal, CPConstructor, CPDone, CPField, CPTuple, CPVar, CPWild, CPrimitive, CProved, CRecursiveBinding, CRecursiveFunctions, CRefine, CRequire, CTuple, CUse, CoreData, CorePattern, CoreTerm, core-type)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
   import Cinch.SourceEmission (SourceEmissionRequest, source-emission-transform, source-emission-close-scope)
-  import Cinch.Type
+  import Cinch.Type.Syntax (TypeFamilyRuleSet, UArg, UError, UFun, UTuple, UType)
+  import Cinch.Type (mono)
   import Cinch.Promote (PromotedFn)
   import Cinch.Nominal (global-data-core-some, global-data-core-none)
   import Text.Lex (Span)

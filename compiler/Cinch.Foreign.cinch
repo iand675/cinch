@@ -1,7 +1,9 @@
 -- C boundary plans are built from checked types. A source name or a display
 -- string never supplies a calling convention, ownership fact or total body.
 module Cinch.Foreign where
-  import Cinch.Type
+  import Cinch.Type.Syntax (KEffect, KRegion, KType, Quant, UApp, UArg, UCon, UEnd, UFun, UFunEff, UPi, URefine, URequire, URow, UType)
+  import Cinch.Type.Subst (foreign-pointer, kind-equal, refinement-view, type-kind, valid-type)
+  import Cinch.Type (Scheme, scheme-body, scheme-params, scheme-requirements, substitute-bound)
   import Cinch.Target (TargetProfile, condition-render, primitive-target, when-vocabulary, condition-runtime-isa, condition-static-isa, isa-llvm-features, target-ir-header)
   import Cinch.Ast (PrimBody, PrimTarget, UnprojectedPrimitive, ApplicablePrimitive, InapplicablePrimitive, RewriteJustification, RewriteTerm, Expr, EVar)
   import Cinch.Ast.Codec (source-identity-expr)
@@ -10,7 +12,7 @@ module Cinch.Foreign where
   import Cinch.PrimVerify (verify-vector-memory-conditional)
   import Cinch.BodyContract (ForeignBoundary, ForeignParameter, PrimUseContract, PrimitiveFragment, RuntimePrimVariant, InlinePrimitive)
   import Cinch.VectorMemory (VectorContext, OrdinaryVl, StreamingVl, vector-selected-primitive-payload)
-  import Cinch.Core (contract-scheme-closed)
+  import Cinch.Core.Bytes (contract-scheme-closed)
   import Cinch.ExportType (export-type, export-global, export-display-scheme)
   import Cinch.Interface (fnv-source-hash)
   import Cinch.Document

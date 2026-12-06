@@ -1,7 +1,8 @@
 module Cinch.Tv.Source where
 
   import Algebra.Semigroup
-  import Cinch.Core (CoreSourceEvent, core-sources-profile)
+  import Cinch.Core.Grind.Simplex (core-sources-profile)
+  import Cinch.Core (CoreSourceEvent)
   import Cinch.SourceEmission (SourceEmission, source-emission-ir)
   import Cinch.SourceEmission (SourceRuntimeBirth, source-emission-runtime-birth, source-birth-source-event, source-emission-call-edge, source-call-definition, source-call-actuals)
   import Cinch.RuntimeAbi (runtime-nat-word-immediate-tag, runtime-nat-word-immediate-mask)
@@ -13,8 +14,9 @@ module Cinch.Tv.Source where
   import Cinch.RuntimeAbi (RuntimeBytesProducerDescriptor, RuntimeBytesProducerOperation, BytesNewZeroed, ConstBytesCopy, MapPackageReadonly, selected-runtime-bytes-producer, runtime-bytes-producer-payload-bytes, runtime-bytes-producer-payload-align, runtime-bytes-producer-header-bytes, runtime-bytes-producer-length-offset, runtime-bytes-producer-data-offset, runtime-bytes-producer-readonly)
   import Cinch.SourceNaturalWitness (NaturalWitnessStep, NaturalAdd, NaturalSub, NaturalMul, NaturalCompare, NaturalFromI64, NaturalFromUnsignedWord, NaturalToI64)
   import Cinch.Document
-  import Cinch.Type (quant-id-list, substitute-bound)
-  import Cinch.Type (UType)
+  import Cinch.Type.Syntax (quant-id-list)
+  import Cinch.Type (substitute-bound)
+  import Cinch.Type.Syntax (UType)
   import Cinch.Type (scheme-body, scheme-params)
   import Data.Bool
   import Data.Int

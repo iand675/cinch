@@ -21,8 +21,11 @@ module Cinch.Ownership where
   import Data.List
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Text.Scan (string-starts-with)
-  import Cinch.Core
-  import Cinch.Type
+  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEInstance, CErasedApply, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPChar, CPConstructor, CPField, CPInt, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreConstructor, CoreData, CoreEvidence, CorePattern, CoreTerm, UniformData, core-constructor-fields, core-data-constructors, core-data-layout, core-type, runtime-term-children)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Grind.Simplex (erased-pattern)
+  import Cinch.Type.Syntax (KType, UApp, UCon, UEnd, UError, UFun, UFunEff, UPi, URefine, URequire, URow, UType, UUsageArrow)
+  import Cinch.Type.Subst (refinement-view)
 
   export term-uses-id, terms-use-id, term-use-count, pattern-binds-id
   export reuse-scrutinee-params, arm-has-reuse-alloc, alts-have-reuse-alloc

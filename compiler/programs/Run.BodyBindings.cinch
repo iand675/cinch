@@ -1,7 +1,13 @@
 module Main where
-  import Cinch.Type
+  import Cinch.Type.Syntax (KFun, KType, Quant, UApp, UArg, UCompare, UCon, UEnd, UFun, UIndex, UIndexCall, UIndexMath, UPropAnd, URefine, URequire, UType, value-kind)
+  import Cinch.Type.Pretty (empty-store)
+  import Cinch.Type (Requirement, mono, qualified, scheme-body)
   import Cinch.Index
-  import Cinch.Core
+  import Cinch.Core.Syntax (CApply, CError, CForget, CInt, CLocal, CPVar, CRefine, CUse, CoreTerm)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Total (make-proof-scope)
+  import Cinch.Core.Reduce (core-definition-checked-contracts-closed, core-definition-closed, core-definition-contracts-closed)
+  import Cinch.Core.Bytes (scoped-prove-refinement, seal-definition, seal-definition-with-bodies, with-body-bindings)
   import Cinch.Global
   import Cinch.Typing.Context (close-typing-context)
   import Cinch.Typing (typing-definition-closed)

@@ -7,7 +7,7 @@ module Cinch.MathTactics where
 
   import Algebra.Semigroup
   import Cinch.Index
-  import Cinch.Type
+  import Cinch.Type.Syntax (KType, UCompare, UCon, UIndex, UIndexForget, UIndexMath, UIndexPromote, UPropAnd, UPropExists, UPropForall, UPropIff, UPropImplies, UPropLit, UPropNonZero, UPropNot, UPropOr, UType, type-text)
   import Data.Option (Option, Some, None)
   import Data.Ordering (Ordering, LT, EQ, GT)
   import Data.String (string-compare)

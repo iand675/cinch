@@ -23,8 +23,12 @@
 module Cinch.Represent where
 
   import Cinch.Ast
-  import Cinch.Core
-  import Cinch.Type
+  import Cinch.Core.Syntax (CAlternative, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CDischarge, CErasedApply, CForget, CGuard, CIf, CLambda, CLet, CLocal, CMethod, CPAs, CPChar, CPConstructor, CPErasedValue, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CQualifiedUse, CRefine, CRefineProof, CRequire, CTuple, CUse, CWith, CorePattern, CoreTerm, core-type, map-evidences, map-givens)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition, map-pattern-types, map-term-types)
+  import Cinch.Type.Syntax (KType, Quant, UApp, UArg, UCon, UError, UForall, UFun, UFunEff, UPi, UProofFun, UQual, URigid, USigma, UTuple, UType, UUsageArrow, UVia, map-uquals, mapped)
+  import Cinch.Type.Pretty (repr-type-key)
+  import Cinch.Type.Subst (substitute-rigid-types)
+  import Cinch.Type (Scheme, map-requirements, map-scheme-types, qualified, scheme-body, scheme-params, scheme-requirements, strip-via, substitute-bound)
   import Cinch.Nominal (interface-global, qualify-resolved, resolved-text, decode-identity, global-data-core-list)
   import Cinch.Parse.Type (parse-scheme)
   import Cinch.Report (Diagnostic)

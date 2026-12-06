@@ -1,7 +1,9 @@
 module Cinch.PartialEval.Domain where
 
-  import Cinch.Core
-  import Cinch.Type
+  import Cinch.Core.Syntax (CAlternative, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgumentsEnd, CEInstance, CErasedApply, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPConstructor, CPErasedValue, CPField, CPProof, CPTuple, CPVar, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProved, CQualElim, CQualIntro, CRecursiveBinding, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CorePattern, CoreTerm, core-effects, core-type)
+  import Cinch.Type.Syntax (KType, Quant, UApp, UArg, UBound, UCon, UEnd, UError, UForall, UFun, UFunEff, UMeta, UPi, UProofFun, UQual, URefine, URequire, URigid, URow, URowJoin, UTuple, UType, UUsageArrow, UVia)
+  import Cinch.Type.Subst (refinement-view)
+  import Cinch.Type (arrow-shape)
   import Cinch.Nominal (raw-interface-global)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-lookup)
   import Data.List (list-length, reverse)

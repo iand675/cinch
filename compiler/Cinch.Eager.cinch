@@ -2,8 +2,9 @@
 -- definition. Function bodies, lambdas and delayed arguments suspend a
 -- reference, just as they do in the guarded-letrec check.
 module Cinch.Eager where
-  import Cinch.Core
-  import Cinch.Type
+  import Cinch.Core.Syntax (CLambda, CPolyIntro, CPrimitive, CQualIntro, CQualifiedUse, CUse, CoreTerm, term-children)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Type.Syntax (Store, add-error)
   import Cinch.ExportType (diagnostic-member-name)
   import Text.Lex (Span)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)

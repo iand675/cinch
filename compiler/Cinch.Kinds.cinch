@@ -1,7 +1,10 @@
 -- Recheck annotated types against actual nominal and lexical kind contexts.
 -- A printed name or a cached Kind annotation never introduces a declaration.
 module Cinch.Kinds where
-  import Cinch.Type
+  import Cinch.Type.Syntax (KEffect, KFun, KProp, KRegion, KType, KValue, Kind, Quant, UApp, UArg, UBound, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UIndexTuple, UMeta, UPi, UProofFun, UPropAnd, UPropApp, UPropAscii, UPropExists, UPropFinite, UPropForall, UPropIff, UPropImplies, UPropLit, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQCons, UQEnd, UQual, UQuals, URefine, URefineFormer, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, borrow-constructor-kind, later-kind, number-literal-valid, promoted-ctor-name, promoted-str-name, quants-list, value-carrier, value-kind)
+  import Cinch.Type.Pretty (empty-store, restore-level)
+  import Cinch.Type.Subst (index-runtime-admissible, kind-equal, refinement-view, same-shape, store-errors, type-kind, typed-index-admissible, unify, valid-kind, valid-type)
+  import Cinch.Type (Requirement, Scheme, borrow-region-conflict, borrow-regions, clocked-later-kind, fresh-for-types, mono, open-scheme, refinement-formals, scheme-body, scheme-params, scheme-requirements, without-index-levels)
   import Cinch.Promote (is-promoted-fn-name)
   import Cinch.Index
   import Data.Char (is-ascii-alpha-numeric)

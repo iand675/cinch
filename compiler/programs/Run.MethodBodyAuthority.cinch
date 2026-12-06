@@ -1,6 +1,11 @@
 module Main where
-  import Cinch.Type
-  import Cinch.Core
+  import Cinch.Type.Syntax (KFun, KType, UApp, UCon, UFun, UType)
+  import Cinch.Type (mono)
+  import Cinch.Core.Syntax (CApply, CEArgumentsEnd, CEGiven, CEInstance, CInt, CMethod, CoreEvidence, CoreTerm)
+  import Cinch.Core.Ops (ProofScope)
+  import Cinch.Core.Total (make-proof-scope)
+  import Cinch.Core.Reduce (scoped-core-condition)
+  import Cinch.Core.Bytes (with-body-bindings)
   import Cinch.Load
   import Cinch.Inputs (read-interfaces)
   import Cinch.BodyContract

@@ -1,9 +1,15 @@
 -- Independent Core consumers for runtime-simp and rounded Float evidence.
 -- The source frontend selectors remain the end-to-end acceptance gate.
 module Main where
-  import Cinch.Type
+  import Cinch.Type.Syntax (KFun, KType, UApp, UArg, UBound, UCompare, UCon, UEnd, UFun, UIndex, UIndexTuple, UPi, UPropFinite, UPropNonNegative, UPropPositive, URefine, URow, UTuple, UType, value-kind)
+  import Cinch.Type (mono)
   import Cinch.Index
-  import Cinch.Core
+  import Cinch.Core.Syntax (CApply, CArgument, CArgumentsEnd, CInt, CLet, CLocal, CPVar, CPrimitive, CProofComb, CProofRef, CProofRefl, CRefine, CTuple, CUse, CorePattern, CoreTerm)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition, ProofScope)
+  import Cinch.Core.Total (core-float-literal-word, make-proof-scope)
+  import Cinch.Core.Grind.Simplex (with-proof-core-sources)
+  import Cinch.Core.Reduce (arrow-result, scope-erased, scope-let, scoped-branch-facts, scoped-core-let-fact, scoped-erased-witness)
+  import Cinch.Core.Bytes (scoped-prove-refinement, total-core-sources)
   import Cinch.BodyContract (body-types-equal)
   import Cinch.Global
   import Cinch.Typing.Context (close-typing-context-with-definitions, empty-row)

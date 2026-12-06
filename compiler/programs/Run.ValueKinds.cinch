@@ -1,7 +1,13 @@
 -- Carrier types and fresh identities are exercised after compilation.
 module Main where
-  import Cinch.Type
-  import Cinch.Core
+  import Cinch.Type.Syntax (KEffect, KFun, KRegion, KType, Quant, Store, UApp, UArg, UBound, UCon, UEnd, UFun, UFunEff, UMeta, URigid, URow, UTuple, UType, value-carrier, value-kind)
+  import Cinch.Type.Pretty (empty-store, enter-level, fresh-id, restore-level)
+  import Cinch.Type.Subst (free-metas, fresh-meta, kind-equal, normalize, read-carrier-tree, store-errors, type-kind, unify, valid-kind, valid-type)
+  import Cinch.Type (MkScheme, Scheme, generalize, instantiate, map-scheme-types, mono, open-scheme, scheme-body, scheme-metas, scheme-params, substitute-bound)
+  import Cinch.Core.Syntax (CUse, scheme-closed)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Reduce (core-definition-closed)
+  import Cinch.Core.Bytes (seal-definition)
   import Cinch.Document
   import Text.Lex (Span)
   import Data.Path (path-from-string)

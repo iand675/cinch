@@ -1,6 +1,9 @@
 module Main where
   import Cinch.Guarded
-  import Cinch.Type
+  import Cinch.Type.Syntax (KType, UArg, UBound, UCompare, UCon, UEnd, UIndex, UIndexMath, UPi, UPropLit, URequire, URow, UType, value-kind)
+  import Cinch.Type.Pretty (empty-store)
+  import Cinch.Type.Subst (store-errors, unify)
+  import Cinch.Type (Scheme, mono)
   import Cinch.Index
   import Text.Lex (Span)
   import Cinch.Nominal (interface-global)

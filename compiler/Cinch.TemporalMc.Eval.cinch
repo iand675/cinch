@@ -1,7 +1,11 @@
 module Cinch.TemporalMc.Eval where
 
   import Algebra.Semigroup
-  import Cinch.Core
+  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CCase, CCast, CChar, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEGiven, CEInstance, CEKernel, CErasedApply, CForget, CGuard, CIf, CInt, CLambda, CLet, CLocal, CMethod, CPAs, CPConstructor, CPDone, CPField, CPVar, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRefine, CRefineProof, CRequire, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreConstructor, CoreData, CoreEvidence, CoreGiven, CorePattern, CoreTerm, core-constructor-fields, core-data-constructors, core-data-name, core-type)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition, ProofScope)
+  import Cinch.Core.Grind.Poly (guarded-call-spine, selected-method-function)
+  import Cinch.Core.Grind.Simplex (erased-pattern)
+  import Cinch.Core (checked-native-runtime-primitive, checked-native-scalar-call, checked-native-scalar-reference)
   import Cinch.Guarded (guarded-reading)
   import Cinch.Index (IInteger, IBound)
   import Cinch.Instance (CoreInstance, CoreDictionaryField, field-at)
@@ -10,7 +14,8 @@ module Cinch.TemporalMc.Eval where
   import Cinch.Report (Diagnostic)
   import Cinch.Total (total-decimal-value)
   import Cinch.TotalSemantics (total-numeric-operation, total-numeric-comparison, arithmetic-constant)
-  import Cinch.Type (UType, UCon, UApp, UFun, UFunEff, URow, UTuple, UArg, UEnd, URefine, UCompare, UPropAnd, UIndex, UIndexPromote, UIndexForget, UBound, scheme-body, scheme-arity, scheme-requirements, mono, type-text)
+  import Cinch.Type.Syntax (UType, UCon, UApp, UFun, UFunEff, URow, UTuple, UArg, UEnd, URefine, UCompare, UPropAnd, UIndex, UIndexPromote, UIndexForget, UBound, type-text)
+  import Cinch.Type (scheme-body, scheme-arity, scheme-requirements, mono)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-to-list)
   import Data.Int (int-add, int-sub, int-neg)
   import Data.List (list-length)

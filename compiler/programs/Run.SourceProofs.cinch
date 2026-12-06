@@ -4,9 +4,10 @@ module Main where
   import Cinch.Ast
   import Cinch.Parse (parse-program)
   import Cinch.Check (check-program)
-  import Cinch.Infer
-  import Cinch.Type
-  import Cinch.Core
+  import Cinch.Infer (elaborate-program)
+  import Cinch.Core.Syntax (CArgument, CArgumentsEnd, CErasedApply, CLambda, CPProof, CProofComb, CProofRef, CString, CoreTerm, term-children)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Reduce (core-definition-closed)
   import Cinch.Index
   import Cinch.BitVectorProof (read-certificate)
   import Cinch.Document (parse-json)

@@ -1,11 +1,19 @@
 module Cinch.Typing.Context where
 
-  import Cinch.Type
+  import Cinch.Type.Syntax (ArrowUsage, KEffect, KFun, KProp, KRegion, KType, KValue, Kind, Quant, TypeFamilyRuleSet, UApp, UArg, UBound, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexMath, UIndexStructural, UPi, UProofFun, UQCons, UQEnd, UQual, UQuals, URefine, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, UsageAffine, UsageMany, UsageOne, UsageZero, arrow-usage-text, cell, has-forall, integer-carrier, quants-of, value-kind, wide-carrier)
+  import Cinch.Type.Pretty (empty-store, unwrap-app-spine)
+  import Cinch.Type.Subst (ascii-carrier, borrow-type-parts, float-carrier, include-effects, kind-equal, length-carrier, ordered-carrier, refinement-view, same-shape, store-errors, type-kind, union-effects, valid-type)
+  import Cinch.Type (Requirement, Scheme, arrow-shape, borrow-regions, boxed-marker-carrier, copy-marker-carrier, deferral-parts, erased-value-arrow, kernel-marker-carrier, later-parts, lazy-parts, map-kind-types, mono, pattern-constructor-type, reduce-types, scheme-body, scheme-params, scheme-requirements, strip-via, substitute-bound, thunk-type)
   import Cinch.Promote (PromotedFn)
   import Cinch.Target (TargetProfile)
   import Cinch.Usage (UsageShape, usage-fields-for, usage-shape-closed, UsageConstructor, usage-constructor-claims, usage-constructor-key, usage-constructor-agrees)
   import Cinch.Index
-  import Cinch.Core
+  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CArgument, CArgumentsEnd, CCase, CCast, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEGiven, CEInstance, CEKernel, CForget, CGuard, CHandle, CHandler, CHandlerEnd, CHandlerOperation, CIf, CLambda, CLet, CLocal, CMemoScope, CPAs, CPChar, CPConstructor, CPDone, CPErasedValue, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPrimitive, CProved, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CoreConstructor, CoreData, CoreEffect, CoreEvidence, CoreGiven, CoreOperation, CorePattern, CoreTerm, core-constructor-fields, core-data-closed, core-data-constructors, core-data-kind, core-data-name, core-data-params, core-effect-closed, core-effects, core-type, evidence-type, handler-kind, handler-operation-scheme, handler-parts, handler-resumption-count-for, mutable-borrow, recursive-function-ids, recursive-functions, runtime-term-children, scope-parameters, task-body-parts)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition, ProofScope, borrowed-carrier, copy-out-type, core-builtin-constructor-value, memo-demand-type, opening-value-types, scope-region-closed, task-parts, task-type, thunk-function-parts)
+  import Cinch.Core.Total (make-proof-scope, pattern-type, with-checked-body-bindings)
+  import Cinch.Core.Grind.Simplex (core-alternative-covers, pattern-result, with-guarded-bindings, with-proof-core-sources)
+  import Cinch.Core.Reduce (arrow-result, normalize-core-type)
+  import Cinch.Core (core-definition-typed-contracts-closed)
   import Cinch.Global
   import Cinch.Instance (scheme-equivalent)
   import Cinch.BodyContract

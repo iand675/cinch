@@ -6,8 +6,8 @@ module Main where
   import Cinch.Contracts (interface-headers)
   import Cinch.Check (check-and-retain)
   import Cinch.Resolve (resolve-program-with)
-  import Cinch.Infer
-  import Cinch.Core
+  import Cinch.Core.Ops (CoreDefinition)
+  import Cinch.Core.Reduce (core-definition-closed)
   import Cinch.Report (render-diagnostics)
   import Data.Path (path-from-string)
   import Effect.Fs (fs-read, fs-write)

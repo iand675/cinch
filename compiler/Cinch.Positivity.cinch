@@ -2,8 +2,10 @@
 -- A nominal header or a familiar container spelling grants no evidence.
 module Cinch.Positivity where
   import Algebra.Semigroup
-  import Cinch.Core
-  import Cinch.Type
+  import Cinch.Core.Syntax (CoreConstructor, CoreData, core-data-constructors, core-data-kind, core-data-name, core-data-params)
+  import Cinch.Type.Syntax (KEffect, KFun, KProp, KRegion, KRow, KType, KValue, Kind, QCons, QEnd, Quant, Quants, UApp, UArg, UBound, UCompare, UCon, UEnd, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UMeta, UPi, UProofFun, UPropAnd, UPropAscii, UPropFinite, UPropLit, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQCons, UQEnd, UQual, UQuals, URefine, URefineFormer, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow)
+  import Cinch.Type.Subst (kind-equal, same-shape)
+  import Cinch.Type (scheme-body, scheme-params, scheme-requirements)
   import Cinch.Index
   export nested-positive
 

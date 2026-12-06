@@ -1,7 +1,10 @@
 -- Body equations for closed Nat functions are conditional on the actual
 -- callable preconditions. There is no class-name or method-slot rule here.
 module Cinch.Guarded where
-  import Cinch.Type
+  import Cinch.Type.Syntax (KType, UArg, UBound, UCompare, UCon, UEnd, UFun, UFunEff, UIndex, UIndexMath, UIndexPromote, UPi, UPropAnd, UPropLit, UPropNonZero, UPropNot, UPropOr, URequire, URow, UType, integer-carrier, integer-literal-valid, value-carrier)
+  import Cinch.Type.Pretty (empty-store)
+  import Cinch.Type.Subst (store-errors, type-kind, typed-index-admissible, unify, valid-type)
+  import Cinch.Type (Scheme, scheme-body, scheme-params, scheme-requirements, without-index-levels)
   import Cinch.Index
   import Cinch.Proof
   import Cinch.Nominal (interface-global)

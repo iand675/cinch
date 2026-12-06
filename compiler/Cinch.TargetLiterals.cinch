@@ -1,7 +1,9 @@
 -- A pointer-sized literal is checked at the width of the selected target.
 module Cinch.TargetLiterals where
-  import Cinch.Core
-  import Cinch.Type
+  import Cinch.Core.Syntax (CAlternative, CInt, CLambda, CPAs, CPConstructor, CPField, CPInt, CPTuple, CorePattern, CoreTerm, term-children)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Total (valid-integer-literal)
+  import Cinch.Type.Syntax (KType, UCon, UType)
   import Cinch.Instance
   import Cinch.Elaboration (Elaboration, elaboration-core, elaboration-instances)
   import Cinch.Report (Diagnostic)

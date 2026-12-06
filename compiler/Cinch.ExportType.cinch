@@ -2,7 +2,9 @@
 -- Unsolved identities and unrepresentable rows are explicit export refusals.
 module Cinch.ExportType where
   import Algebra.Semigroup
-  import Cinch.Type
+  import Cinch.Type.Syntax (ArrowUsage, KEffect, KFun, KProp, KRegion, KRow, KType, KValue, Kind, Quant, UApp, UArg, UBound, UCompare, UCon, UEnd, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UPi, UProofFun, UPropAnd, UPropAscii, UPropFinite, UPropLit, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQCons, UQEnd, UQual, UQuals, URefine, URefineFormer, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, arrow-usage-text, extract-promoted-list, index-measure-name, promoted-ctor-name, promoted-nil-name, promoted-str-name, quants-list, strip-ctor-prefix, value-carrier)
+  import Cinch.Type.Subst (kind-equal, type-kind, valid-type)
+  import Cinch.Type (Requirement, Scheme, lazy-parts, scheme-body, scheme-params, scheme-requirements, sing-type-parts, thunk-parts)
   import Cinch.Promote (is-promoted-fn-name, strip-promoted-fn-name)
   import Cinch.Nominal (decode-identity)
   import Cinch.Ast

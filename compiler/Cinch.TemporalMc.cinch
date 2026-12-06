@@ -1,9 +1,10 @@
 module Cinch.TemporalMc where
 
   import Algebra.Semigroup
-  import Cinch.Core
+  import Cinch.Core.Syntax (CoreTerm)
   import Cinch.Report (Diagnostic)
-  import Cinch.Type (UType, display-type-text)
+  import Cinch.Type.Syntax (UType)
+  import Cinch.Type.Pretty (display-type-text)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Data.List (list-length, map, reverse, sort-by)
   import Data.Machine

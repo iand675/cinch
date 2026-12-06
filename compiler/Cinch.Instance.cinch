@@ -2,12 +2,20 @@
 -- binds its factory parameters/context once; each field is a method closure
 -- capturing that same prefix and the dictionary being constructed.
 module Cinch.Instance where
-  import Cinch.Type
+  import Cinch.Type.Syntax (KFun, KType, Kind, Quant, TypeFamilyRuleSet, UApp, UBound, UCon, UEnd, UFun, UIndex, UPi, URow, UType, integer-carrier, kind-free-bound, type-all-ids)
+  import Cinch.Type.Pretty (empty-store)
+  import Cinch.Type.Subst (kind-equal, store-errors, type-kind, unify, valid-kind, valid-type)
+  import Cinch.Type (Requirement, Scheme, map-kind-types, map-requirements, mono, qualified, reduce-types, scheme-body, scheme-params, scheme-requirements, scheme-runtime-arity, substitute-bound, without-index-levels)
   import Cinch.Ast (LawSyntax)
   import Cinch.Ast.Codec (source-law-document)
   import Cinch.Document (canonical-bytes)
   import Data.Bytes (bytes-compare)
-  import Cinch.Core
+  import Cinch.Core.Syntax (CAlternative, CApply, CArgument, CArgumentsEnd, CCase, CEArgumentsEnd, CEGiven, CEInstance, CIf, CInt, CLet, CLocal, CMethod, CPAs, CPConstructor, CPDone, CPField, CPInt, CPVar, CPWild, CPrimitive, CProved, CUse, CoreEffect, CoreEvidence, CoreGiven, CorePattern, CoreTerm, core-effects, core-type)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition, TotalCoreSources)
+  import Cinch.Core.Total (core-definition-result-types)
+  import Cinch.Core.Reduce (core-definition-checked-contracts-closed)
+  import Cinch.Core.Bytes (contract-quants-closed, contract-scheme-closed, core-definition-result-types-with-sources)
+  import Cinch.Core (core-definition-typed-contracts-closed)
   import Cinch.Promote (PromotedFn)
   import Cinch.Guarded (GuardedBinding)
   import Cinch.BodyContract (BodyBindings, empty-body-bindings, body-binding, binding-function, binding-matches, binding-name, selected-method-body, method-selection-matches)

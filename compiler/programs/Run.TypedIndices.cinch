@@ -1,7 +1,13 @@
 module Main where
-  import Cinch.Type
+  import Cinch.Type.Syntax (KFun, KType, Quant, Store, UApp, UArg, UBound, UCompare, UCon, UEnd, UFun, UIndex, UIndexForget, UIndexMath, UIndexPromote, UPi, URefine, URequire, URigid, URow, UType, integer-literal-valid, value-carrier, value-kind)
+  import Cinch.Type.Pretty (empty-store, enter-level)
+  import Cinch.Type.Subst (fresh-meta, kind-equal, normalize, store-errors, type-kind, typed-index-admissible, unify, valid-type)
+  import Cinch.Type (MkScheme, generalize, mono, open-pi, scheme-body, scheme-params, substitute-bound, without-index-levels)
   import Cinch.Index
-  import Cinch.Core
+  import Cinch.Core.Syntax (CInt, CLambda, CLet, CPVar, CUse, CoreConstructor, MkCoreData, core-data-closed)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Reduce (core-definition-closed)
+  import Cinch.Core.Bytes (prove-predicates)
   import Text.Lex (Span)
   import Data.Path (path-from-string)
   import Effect.Fs (fs-read)

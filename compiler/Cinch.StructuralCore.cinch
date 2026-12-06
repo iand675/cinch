@@ -1,5 +1,5 @@
 -- Admission starts from the same closed typed Core that runtime codegen uses.
 -- Unsupported computations supply no logical equation.
 module Cinch.StructuralCore where
-  import Cinch.Core (structural-core-function)
+  import Cinch.Core.Bytes (structural-core-function)
   export structural-core-function

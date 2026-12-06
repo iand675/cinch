@@ -9,8 +9,10 @@ module Main where
   import Cinch.Parse (parse-program-with)
   import Cinch.Resolve (resolve-program-with)
   import Cinch.Infer (elaborate-program, elaboration-core, elaboration-bindings, CheckedBinding, checked-body-binding)
-  import Cinch.Core
-  import Cinch.Type (UType, UApp, UCon, Kind, KType)
+  import Cinch.Core.Syntax (CApply, CApplyEff, CDischarge, CLambda, CLet, CMethod, CRequire, CWith, CoreTerm, evidence-type)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Reduce (core-definition-bodies-closed)
+  import Cinch.Type.Syntax (UType, UApp, UCon, Kind, KType)
   import Cinch.Nominal (interface-global)
   import Cinch.BodyContract (BodyBinding)
   import Cinch.Report (render-diagnostics)

@@ -2,13 +2,16 @@ module Cinch.TemporalMc.Types where
 
   import Algebra.Semigroup
   import Cinch.Builtin (ScalarShape, ScalarOperation, scalar-intrinsic)
-  import Cinch.Core
+  import Cinch.Core.Syntax (CAlternative, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CDecision, CDischarge, CEGiven, CErasedApply, CForget, CGuard, CIf, CInt, CJoin, CLambda, CLet, CMemoScope, CMethod, CPAs, CPChar, CPConstructor, CPDone, CPErasedValue, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CTuple, CWith, CoreData, CoreEvidence, CoreGiven, CorePattern, CoreTerm, recursive-functions)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition, ProofScope)
+  import Cinch.Core.Grind.Simplex (erased-pattern)
   import Cinch.ExportType (export-global)
   import Cinch.Instance (CoreInstance, CoreDictionaryField, find-instance, field-at)
   import Cinch.Nominal (global-data-core-cons, global-data-core-nil)
   import Cinch.Report (Diagnostic)
   import Cinch.Total (total-decimal-value)
-  import Cinch.Type (UType, UCon, UApp, UFun, UFunEff, UPi, UUsageArrow, URow, UEnd, URefine, URequire, scheme-requirements)
+  import Cinch.Type.Syntax (UType, UCon, UApp, UFun, UFunEff, UPi, UUsageArrow, URow, UEnd, URefine, URequire)
+  import Cinch.Type (scheme-requirements)
   import Data.Char (eq-char, char-code, char-from-code)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Data.Int (int-add, int-sub, int-mul, int-neg, int-div, int-rem, int-from-i64, checked-int-to-i64)

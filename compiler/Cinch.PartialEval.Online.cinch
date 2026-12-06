@@ -1,7 +1,9 @@
 module Cinch.PartialEval.Online where
 
-  import Cinch.Core
-  import Cinch.Type
+  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CCase, CCast, CChar, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEGiven, CEInstance, CErasedApply, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPConstructor, CPDone, CPField, CPInt, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofRef, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreEvidence, CoreGiven, CorePattern, CoreTerm, core-type)
+  import Cinch.Core.Grind.Simplex (core-alternative-covers)
+  import Cinch.Type.Syntax (KType, UCon, UFun, UType)
+  import Cinch.Type (arrow-shape, mono, scheme-params, scheme-requirements)
   import Cinch.Ownership (term-uses-id)
   import Data.HashMap (HashMap, hash-map-insert, hash-map-lookup)
   import Data.List (list-length)

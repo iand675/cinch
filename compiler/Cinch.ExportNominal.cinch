@@ -2,8 +2,10 @@
 -- These rows grant neither constructor names nor field access to a client.
 module Cinch.ExportNominal where
   import Algebra.Semigroup
-  import Cinch.Type
-  import Cinch.Core (CoreData, CoreConstructor, CoreEffect, CoreOperation, core-data-name, core-data-params, core-data-constructors)
+  import Cinch.Type.Syntax (KEffect, KFun, KRegion, KType, KValue, Kind, Quant, UApp, UArg, UBound, UCompare, UCon, UEnd, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UPi, UProofFun, UPropAnd, UPropAscii, UPropFinite, UPropLit, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQCons, UQEnd, UQual, UQuals, URefine, URefineFormer, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, promoted-ctor-name, promoted-str-name, quants-list)
+  import Cinch.Type.Subst (kind-equal, valid-type)
+  import Cinch.Type (Requirement, Scheme, map-scheme-types, map-type-immediate, scheme-body, scheme-params, scheme-requirements)
+  import Cinch.Core.Syntax (CoreData, CoreConstructor, CoreEffect, CoreOperation, core-data-name, core-data-params, core-data-constructors)
   import Cinch.ExportType (export-global, export-parameters)
   import Cinch.Usage (usage-fields-json)
   import Cinch.Load (LoadedInterface, contract-nominals, nominal-owner)

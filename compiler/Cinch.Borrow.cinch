@@ -16,8 +16,9 @@ module Cinch.Borrow where
 
   import Data.List
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
-  import Cinch.Core
-  import Cinch.Type
+  import Cinch.Core.Syntax (CAlternative, CApply, CApplyEff, CCase, CCast, CChar, CDischarge, CErasedApply, CForget, CGuard, CIf, CLet, CLocal, CMethod, CPAs, CPConstructor, CPField, CPTuple, CPVar, CProved, CQualifiedUse, CRefine, CRefineProof, CRequire, CSymbol, CUnit, CUse, CorePattern, CoreTerm, runtime-term-children)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Grind.Simplex (erased-pattern)
   import Cinch.Ownership (reuse-scrutinee-params, ImportedBorrows, empty-imported-borrows, lookup-imported-call-mask)
   import Text.Scan (string-ends-with)
 

@@ -2,8 +2,10 @@
 -- the constructor and its type arguments for rebuilding a projected product.
 module Cinch.Unpack where
   import Cinch.Ast
-  import Cinch.Core
-  import Cinch.Type
+  import Cinch.Core.Syntax (CoreData, OrdinarySlot, ProductSlot, RecordSlot, UniformData, UnpackedRecord, core-constructor-fields, core-data-constructors, core-data-layout, core-data-name, core-data-params, slot-types, with-data-layout)
+  import Cinch.Type.Syntax (KType, Quant, Store, UApp, UCon, UFun, UPi, UProofFun, UType, add-error)
+  import Cinch.Type.Subst (kind-equal)
+  import Cinch.Type (scheme-body, scheme-params, substitute-bound)
   import Cinch.Nominal (interface-global)
   import Text.Lex (Span)
   import Text.Scan (string-starts-with, string-ends-with, string-drop, string-take, string-split-on)

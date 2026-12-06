@@ -3,9 +3,15 @@ module Main where
   import Cinch.Ast
   import Cinch.Parse (parse-program)
   import Cinch.Check (check-program)
-  import Cinch.Infer
-  import Cinch.Core
-  import Cinch.Type
+  import Cinch.Infer.Promoted (parameters)
+  import Cinch.Infer (elaborate-program)
+  import Cinch.Core.Syntax (CAlternative, CApply, CArgument, CArgumentsEnd, CCase, CGuard, CIf, CInt, CLambda, CLet, CLocal, CPVar, CPrimitive, CProved, CorePattern, CoreTerm)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Total (make-proof-scope, proof-variable)
+  import Cinch.Core.Reduce (core-definition-closed)
+  import Cinch.Core.Bytes (core-condition, core-let-fact, prove-subtraction, scoped-prove-division)
+  import Cinch.Type.Syntax (KType, UCon, UFun, UType)
+  import Cinch.Type (mono)
   import Cinch.Proof (PFalsehood, PCompare, Equal, AMinus, AInteger, proposition-equal)
   import Cinch.Report (render-diagnostics)
   import Data.Path (path-from-string)

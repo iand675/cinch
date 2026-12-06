@@ -2,11 +2,16 @@
 -- The operation and facts originate in the shared native/runtime registry.
 module Cinch.RuntimeBuiltinContract where
   import Algebra.Semigroup
-  import Cinch.Core (CoreTerm, CLocal, make-proof-scope, scoped-prove-refinement, proof-variable, byte-length-variable)
+  import Cinch.Core.Syntax (CoreTerm, CLocal)
+  import Cinch.Core.Total (make-proof-scope, proof-variable, byte-length-variable)
+  import Cinch.Core.Bytes (scoped-prove-refinement)
   import Cinch.Index (IndexTerm, IRigid)
   import Cinch.Proof (Proposition, PCompare, Arithmetic, AInteger, Equal, AtLeast, AtMost)
   import Cinch.RuntimeAbi (RuntimeBuiltinOperation, RuntimeBuiltinResultPromise, RuntimeNoResultPromise, RuntimeResultRange, RuntimeResultSameArgument, RuntimeResultBytesLengthRange, RuntimeResultBytesLengthEqualsArgument, runtime-builtin-operation-parameters, runtime-builtin-operation-result, runtime-builtin-operation-result-promise)
-  import Cinch.Type
+  import Cinch.Type.Syntax (KType, UCon, UEnd, UFun, UFunEff, UIndex, UPi, URefine, URequire, URow, UType, type-all-ids)
+  import Cinch.Type.Pretty (lower)
+  import Cinch.Type.Subst (refinement-view, valid-type)
+  import Cinch.Type (Scheme, scheme-body, scheme-params, scheme-requirements, substitute-bound)
   import Data.Bool
   import Data.List
   import Data.Option (Option, None, Some)

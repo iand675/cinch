@@ -9,7 +9,7 @@ module Cinch.VectorMemory where
 
   import Algebra.Semigroup
   import Cinch.Interface (sha256-hex)
-  import Cinch.Core (CoreDefinition)
+  import Cinch.Core.Ops (CoreDefinition)
   import Cinch.CoreBody (dense-definition-document)
   import Cinch.Document (canonical-bytes)
   import Data.Bool

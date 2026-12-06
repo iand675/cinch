@@ -1,8 +1,14 @@
 module Main where
   import Algebra.Semigroup
-  import Cinch.Type
+  import Cinch.Type.Syntax (KEffect, KFun, KProp, KType, Kind, Quant, UApp, UArg, UBound, UCompare, UCon, UEnd, UFun, UFunEff, UIndex, UIndexCall, UIndexMath, UPi, UProofFun, UPropAnd, UPropLit, UPropNonZero, UPropNot, UPropOr, URefine, URow, UType)
+  import Cinch.Type (MkScheme, mono)
   import Cinch.Index
-  import Cinch.Core
+  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CDecision, CEArgumentsEnd, CEInstance, CIf, CInt, CLocal, CMethod, CPConstructor, CPDone, CPField, CPProof, CPVar, CPrimitive, CRefine, CUse, CoreTerm)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Total (make-proof-scope)
+  import Cinch.Core.Grind.Simplex (decision-type)
+  import Cinch.Core.Reduce (proof-pattern, scope-let, scoped-decision-valid)
+  import Cinch.Core.Bytes (core-source-body, decision-constructor-scheme, scoped-prove-refinement, with-body-bindings)
   import Cinch.Global
   import Cinch.Typing.Context (close-typing-context, empty-row)
   import Cinch.Typing (typing-definition-closed)

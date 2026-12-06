@@ -1,8 +1,14 @@
 module Main where
   import Algebra.Semigroup
-  import Cinch.Type
+  import Cinch.Type.Syntax (KType, UArg, UCompare, UCon, UEnd, UFun, UIndex, UIndexMath, UIndexPromote, URefine, URequire, UType)
+  import Cinch.Type.Pretty (empty-store, lower)
+  import Cinch.Type.Subst (normalize, store-errors, typed-index-admissible, unify, valid-type)
+  import Cinch.Type (mono)
   import Cinch.Index
-  import Cinch.Core
+  import Cinch.Core.Syntax (CArgument, CArgumentsEnd, CInt, CLocal, CPVar, CPrimitive, CRefine, CoreTerm)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Reduce (core-definition-closed)
+  import Cinch.Core.Bytes (core-condition, prove-predicates, prove-refinement)
   import Text.Lex (Span)
   import Data.Path (path-from-string)
   import Effect.Fs (fs-read)

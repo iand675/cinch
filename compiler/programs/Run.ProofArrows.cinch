@@ -1,9 +1,17 @@
 -- Runtime-derived identities exercise erased arrows through the real type
 -- engine and independent scopes. No runtime term may impersonate a proof.
 module Main where
-  import Cinch.Type
+  import Cinch.Type.Syntax (KEffect, KFun, KProp, KRow, KType, Kind, Quant, Store, UArg, UBound, UCon, UEnd, UFun, UIndex, UMeta, UPi, UProofFun, UPropLit, UPropNonZero, URigid, URow, UType, escapes, type-all-ids, value-carrier, value-kind)
+  import Cinch.Type.Pretty (empty-store, enter-level)
+  import Cinch.Type.Subst (free-metas, fresh-meta, kind-equal, normalize, store-errors, type-kind, unify, valid-kind, valid-type)
+  import Cinch.Type (MkScheme, fresh-for-types, generalize, mono, open-scheme, scheme-arity, scheme-params, scheme-runtime-arity, substitute-bound)
   import Cinch.Index
-  import Cinch.Core
+  import Cinch.Core.Syntax (CApply, CInt, CPVar, CUse, scheme-closed)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Total (make-proof-scope)
+  import Cinch.Core.Grind.Simplex (pattern-result)
+  import Cinch.Core.Reduce (arrow-result)
+  import Cinch.Core.Bytes (contract-scheme-closed)
   import Cinch.Kinds
   import Cinch.Global
   import Cinch.Typing.Context (close-typing-context, empty-row)

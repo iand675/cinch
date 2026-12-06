@@ -1,8 +1,10 @@
 module Cinch.PartialEval where
 
-  import Cinch.Core
+  import Cinch.Core.Syntax (CAlternative, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDischarge, CErasedApply, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPChar, CPConstructor, CPErasedValue, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveFunctions, CRecursiveValues, CRefine, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreData, CorePattern, CoreTerm, core-effects, core-type)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
   import Cinch.SourceEmission (SourceEmissionRequest)
-  import Cinch.Type
+  import Cinch.Type.Syntax (KType, UCon, UFun, UFunEff, UType)
+  import Cinch.Type (arrow-shape, mono, scheme-body, scheme-params, scheme-requirements)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Data.List (list-length, reverse)
   import Text.Show (nat-to-string)

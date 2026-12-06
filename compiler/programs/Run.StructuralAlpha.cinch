@@ -1,5 +1,7 @@
 module Main where
-  import Cinch.Type
+  import Cinch.Type.Syntax (KType, UArg, UCon, UEnd, UIndex, UIndexList, UIndexStructural, UIndexTuple, URigid, UTuple, UType, carrier-tree, core-list-type, integer-literal-valid, structural-arithmetic-valid)
+  import Cinch.Type.Subst (core-list-element, core-tuple-fields, read-checked-structural-function, same-shape, structural-function-equal, substitute-rigid-types, valid-type)
+  import Cinch.Type (checked-structural-function, normalize-structural-call)
   import Cinch.Index (IInteger, IRigid)
   import Cinch.Structural
   import Cinch.StructuralDocument

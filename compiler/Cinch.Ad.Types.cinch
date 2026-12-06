@@ -1,8 +1,12 @@
 module Cinch.Ad.Types where
 
-  import Cinch.Core
+  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CDischarge, CErasedApply, CError, CForget, CGuard, CIf, CInt, CLambda, CLet, CLocal, CPAs, CPConstructor, CPDone, CPErasedValue, CPField, CPProof, CPTuple, CPVar, CPWild, CPrimitive, CProofComb, CProofRef, CProved, CQualifiedUse, CRecursiveBinding, CRecursiveFunctions, CRefine, CRequire, CTuple, CUnit, CUse, CoreData, CorePattern, CoreTerm, core-constructor-fields, core-data-constructors, core-data-name, core-type, recursive-function-ids, recursive-functions, term-children)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition, map-pattern-types, map-term-types, map-term-types-with-origin)
   import Cinch.SourceEmission (SourceEmissionRequest, SourceInstantiation, source-emission-transform, source-emission-inline, source-emission-open-scope, source-emission-close-scope, source-instantiation, source-instantiation-type-node, source-instantiation-alpha-node, source-instantiation-child, source-instantiation-preserve, source-instantiation-rename)
-  import Cinch.Type
+  import Cinch.Type.Syntax (KFun, KType, Quant, TypeFamilyRuleSet, UApp, UArg, UCon, UEnd, UError, UFun, UFunEff, URefine, URequire, URigid, UTuple, UType, UUsageArrow, type-text)
+  import Cinch.Type.Pretty (unwrap-app-spine)
+  import Cinch.Type.Subst (refinement-view, substitute-rigid-types)
+  import Cinch.Type (mono, reduce-types, scheme-body, scheme-params, sing-type-parts, substitute-bound)
   import Cinch.Promote (PromotedFn)
   import Cinch.Builtin (array-type-name)
   import Cinch.ExportType (export-global)

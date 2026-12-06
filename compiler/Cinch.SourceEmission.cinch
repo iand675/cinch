@@ -2,10 +2,16 @@
 -- about emitted decisions, not lifetime, permission, or semantic certificates.
 module Cinch.SourceEmission where
   import Algebra.Semigroup
-  import Cinch.Core
+  import Cinch.Core.Syntax (CAlternative, CApply, CApplyEff, CDischarge, CErasedApply, CHandler, CInt, CLambda, CLet, CMethod, CPAs, CPConstructor, CPErasedValue, CPField, CPProof, CPTuple, CPVar, CPrimitive, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveFunctions, CRecursiveValues, CString, CTuple, CUse, CorePattern, CoreTerm, core-type, runtime-term-children)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition, CoreTypeMapPath, ProofScope, TotalCoreSources, core-type-map-id, core-type-map-parent, core-type-map-slot, unique)
+  import Cinch.Core.Grind.Simplex (core-definition-identical, core-term-identical, indexed-source-definition)
+  import Cinch.Core.Bytes (core-sources-definitions)
+  import Cinch.Core (CoreSourceEvent, checked-core-source-events, core-event-node)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-to-list)
   import Text.Lex (Span, span-start)
-  import Cinch.Type (UType, UError, scheme-body, same-shape)
+  import Cinch.Type.Syntax (UType, UError)
+  import Cinch.Type.Subst (same-shape)
+  import Cinch.Type (scheme-body)
   import Cinch.Target (TargetProfile)
   import Data.Bool
   import Data.List (reverse)

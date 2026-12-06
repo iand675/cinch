@@ -1,7 +1,10 @@
 module Main where
-  import Cinch.Type
+  import Cinch.Type.Syntax (KFun, KType, Quant, UApp, UBound, UCon, UFun, UIndex, URigid, UType, value-kind)
+  import Cinch.Type (MkScheme, Requirement, Scheme, mono, qualified)
   import Cinch.Index
-  import Cinch.Core
+  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CCase, CEArgument, CEArgumentsEnd, CEGiven, CEInstance, CInt, CLocal, CMethod, CPConstructor, CPDone, CPVar, CQualifiedUse, CUse, CWith, CoreGiven, CorePattern, CoreTerm)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Reduce (core-definition-closed)
   import Cinch.Global
   import Algebra.Semigroup
   import Text.Lex (Span)

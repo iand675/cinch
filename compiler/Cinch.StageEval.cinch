@@ -2,7 +2,9 @@
 -- The caller supplies a program checked in its compile-time namespace.
 module Cinch.StageEval where
   import Cinch.Check (CheckedProgram)
-  import Cinch.Core
+  import Cinch.Core.Syntax (CAlternative, CApply, CApplyEff, CArgument, CCase, CCast, CDischarge, CEArgumentsEnd, CEGiven, CEInstance, CForget, CIf, CInt, CLet, CLocal, CMethod, CPAs, CPConstructor, CPDone, CPField, CPInt, CPString, CPVar, CPWild, CPrimitive, CProved, CRefine, CString, CSymbol, CUnit, CUse, CoreEvidence, CorePattern, CoreTerm, core-type)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition, ProofScope)
+  import Cinch.Core.Grind.Poly (guarded-call-spine, selected-method-function)
   import Cinch.Guarded (guarded-reading)
   import Cinch.Proof (Arithmetic, AInteger)
   import Cinch.Instance (CoreInstance, find-instance, field-at)
@@ -20,7 +22,8 @@ module Cinch.StageEval where
   import Cinch.Report (Diagnostic)
   import Cinch.TotalSemantics (total-numeric-operation, total-numeric-comparison, arithmetic-constant)
   import Cinch.Total (parse-decimal-value, total-decimal-value)
-  import Cinch.Type (UType, UCon, KType, integer-literal-valid, mono, scheme-arity)
+  import Cinch.Type.Syntax (UType, UCon, KType, integer-literal-valid)
+  import Cinch.Type (mono, scheme-arity)
   import Data.List (list-length)
   import Data.Bytes (bytes-new, bytes-len, bytes-get)
   import Data.Nat (nat-from-int, nat-to-int)

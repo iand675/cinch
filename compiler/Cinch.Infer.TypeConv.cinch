@@ -1,0 +1,459 @@
+module Cinch.Infer.TypeConv where
+
+  import Cinch.Ast
+  import Cinch.Kinds (kind-declarations)
+  import Cinch.Type.Syntax (KEffect, KFun, KProp, KRegion, KRow, KType, KValue, Kind, Quant, Store, UApp, UArg, UBound, UCon, UEnd, UForall, UFun, UFunEff, UIndex, UIndexMath, UMeta, UPi, UProofFun, UPropNotNull, URefine, URigid, URow, UTuple, UType, index-of-type, later-kind, promoted-cons-name, promoted-ctor-name, promoted-nil-name, promoted-str-name, quants-of, value-carrier)
+  import Cinch.Type.Pretty (arrow-constructor-kind, display-type-text, unwrap-app-spine)
+  import Cinch.Type.Subst (fresh-meta, kind-equal, normalize, refinement-view, type-kind, unify, valid-type)
+  import Cinch.Type (MkScheme, arrow-shape, clocked-later-kind, clocked-later-parts, later-parts, make-same-type, mono, open-qualified)
+  import Cinch.Promote
+  import Cinch.Index
+  import Cinch.Total
+  import Cinch.BodyContract
+  import Cinch.Guarded
+  import Data.Nat (nat-from-int)
+  import Data.Bytes (bytes-len, bytes-get)
+  import Cinch.Core.Syntax (scope-kind)
+  import Cinch.Core.Ops (ownership-type-kinds, task-kind, thunk-function-parts)
+  import Cinch.Instance
+  import Cinch.Global
+  import Cinch.Typing.Context (has)
+  import Cinch.Builtin (array-type-name, cell-type-name, primitive-type-names)
+  import Cinch.Nominal (interface-global, global-data-core-list)
+  import Cinch.Document
+  import Text.Lex (Span)
+  import Algebra.Semigroup
+  import Data.Array
+  import Data.HashMap (hash-map-empty, hash-map-lookup)
+  import Cinch.Elaboration (CheckedBinding)
+  import Cinch.Elaboration (MkCheckedBinding)
+  import Cinch.Elaboration (PromotedCtorInfo, PromotedDataKind)
+  import Cinch.Elaboration (has)
+  import Cinch.Elaboration (primitive-type)
+  import Cinch.Infer.Context (ByteObservation, PayloadCertificate, RecordIndex, RecordShape, TypeContext, bad, canonical-identity, context-family-index, context-kind, context-promoted-ctors, context-records, empty-family-context, field, has-observations, is-scalar-carrier-name, literal-type, lookup-bisim-val-sig, lookup-local, lookup-promoted-fn-in, predicate-arithmetic-input, predicate-carrier, predicate-index-value, resolve-parent-carrier, root-name, source-constructor-arrow)
+
+  export abstract-predicate-carrier, apply-index-spine, atomic-kind, builtins, constructor-operand-carrier, context-data-param-kinds, context-enter-alias, convert-not-null, convert-structural, domains, infer-sing-carrier, is-index-lambda-expr, is-nonzero-predicate-arg, kind-form, later-arguments-valid, later-head-for-args, later-or-clocked-inner, layout-find-imported, layout-find-record-fields, layout-find-wrapper, layout-head-name, layout-is-erased-field, lookup-data-param-kinds, lookup-type-local, lookup-typed-field, nested-forall-type, nested-value-binder, none-slots, peel-n-pure-arrows, peel-pure-index-arrow, prelim-align-up, prelim-max-nat, prelim-mod-nat, primitive, primitive-kinds, record-or-codata-field-of, record-storage-name, record-typed-fields, refinement-application, refinement-free-names, result-type, shadowed-parameter, structural-type-actuals, ty-contains-erased-universe, unify-expected-index, unwrap-codata-obs-domains, zip-domains-args
+
+  context-enter-alias :: String -> TypeContext -> Option TypeContext
+  context-enter-alias name context = case context of
+    TypeContext handling kinds aliases active observers effects source-classes payloads fams -> if has name active then None else Some (TypeContext handling kinds aliases (name : active) observers effects source-classes payloads fams)
+
+  -- | Extend declared effects without modifying primitive payload authority.
+  context-data-param-kinds :: TypeContext -> List (String, List (Option PromotedDataKind))
+  context-data-param-kinds context = (context.family-context).pks
+  primitive :: String -> Bool
+  primitive name = has name ["Int", "Nat", "Bool", "Unit", "()", "String", "Char", "Bytes", "Sym", "Isize", "Usize", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "I128", "U128", "F32", "F64"]
+  primitive-kinds :: TypeContext
+  primitive-kinds =
+    let builtins = [("(->)", arrow-constructor-kind), ("Copy", KFun KType KType), ("Kernel", KFun KType KType), ("Boxed", KFun KType KType), ("Sing", KFun KType (KFun KType KType)), ("Same", KFun KType (KFun KType KType)), ("FixedArray", KFun (KValue (UCon "Nat" KType)) (KFun KType KType))] <> ownership-type-kinds <> foreign-pointer-kinds <> array-kinds <> cell-kinds <> (("b.Scope", scope-kind) : ("b.Task", task-kind) : ("b.Io", KFun KRegion KType) : ("b.Dec", KFun KProp KType) : (map-primitive primitive-type-names)) in
+    TypeContext False (kind-declarations builtins) ([], hash-map-empty, hash-map-empty, hash-map-empty, RecordIndex hash-map-empty None) [] [ByteObservation "#kernel.bytes-length" None] [] [] primitive-payloads empty-family-context
+  -- | Install finite owned-array payload authority only with the sealed primitive kind.
+  primitive-payloads :: List PayloadCertificate
+  primitive-payloads = if array-type-name "Array" then [PayloadCertificate "Array" (KFun KType KType)] else []
+
+  -- | Recognize a saturated application using retained primitive authority and its exact kind.
+  foreign-pointer-kinds :: List (String, Kind)
+  foreign-pointer-kinds = [("RawPtr", KFun KType KType), ("Borrowed", KFun KType KType), ("MaybeNull", KFun KType KType)]
+  array-kinds :: List (String, Kind)
+  array-kinds = if array-type-name "Array" then [("Array", KFun KType KType), ("Tensor", KFun KType KType), ("Columnar", KFun KType KType)] else []
+  -- | Install only the compiler-owned MVar carrier kind, without finite-array positivity authority.
+  cell-kinds :: List (String, Kind)
+  cell-kinds = (if cell-type-name "TVar" then [("TVar", KFun KType KType)] else [])
+    <> (if cell-type-name "MVarCell" then [("MVarCell", KFun KType KType), ("RwLockCell", KFun KType KType), ("ChannelCell", KFun KType KType), ("AtomicCell", KType), ("SelectCell", KType)] else [])
+
+  map-primitive :: List String -> List (String, Kind)
+  map-primitive names = case names of [] -> []; name : rest -> (name, KType) : (map-primitive rest)
+  lookup-type-local :: String -> List (String, UType) -> Option UType
+  lookup-type-local name locals = case locals of
+    [] -> None
+    (actual, value) : rest -> if name /= actual then lookup-type-local name rest else
+      (case value-carrier (type-kind value) of Some carrier -> lookup-type-local name rest; None -> Some value)
+
+  -- A universe annotation denotes a kind. Every other annotation must
+  -- elaborate to a proper carrier type in the preceding binder context.
+  -- In particular, Nat -> Int is a function-valued index carrier, whereas
+  -- Type -> Type classifies a type constructor.
+  kind-form :: TypeExpr -> Bool
+  kind-form ty = case ty of
+    TName s name -> has name ["Type", "Prop", "Region", "Effect", "Row"]
+    TFun s a b -> kind-form a && kind-form b
+    other -> False
+  atomic-kind :: String -> Option Kind
+  atomic-kind name = case name of
+    "Type" -> Some KType
+    "Prop" -> Some KProp
+    "Region" -> Some KRegion
+    "Effect" -> Some KEffect
+    "Row" -> Some KRow
+    _ -> None
+  find-promoted-ctor :: String -> List PromotedCtorInfo -> Option PromotedCtorInfo
+  find-promoted-ctor wanted infos = case infos of
+    [] -> None
+    info : rest -> if wanted == info.ctor-symbol then Some info else find-promoted-ctor wanted rest
+  lookup-data-param-kinds :: UType -> TypeContext -> List (Option PromotedDataKind)
+  lookup-data-param-kinds head kinds = case context-data-param-kinds kinds of
+    [] -> []
+    _ -> case head of
+      UCon name k ->
+        let km = (context-family-index kinds).pks-map in
+        (case hash-map-lookup name km of
+          Some pdks -> pdks
+          None -> case hash-map-lookup (canonical-identity name) km of Some pdks -> pdks; None -> [])
+      other -> []
+  refinement-application :: UType -> List UType -> (UType, List UType)
+  refinement-application ty args = case ty of UApp head value -> refinement-application head (value : args); other -> (ty, args)
+  is-nonzero-predicate-arg :: TypeContext -> List (String, UType) -> TypeExpr -> Bool
+  is-nonzero-predicate-arg kinds locals arg = case arg of
+    TIndex _ _ -> True
+    TInfix _ _ _ _ -> True
+    TNegate _ _ -> True
+    TName _ v -> case lookup-local v locals of
+      Some t -> case value-carrier (type-kind t) of Some _ -> True; None -> False
+      None -> False
+    TApp _ _ _ -> predicate-arithmetic-input kinds locals arg
+    other -> False
+
+  nested-forall-type :: List Quant -> UType -> UType
+  nested-forall-type qs body = case qs of [] -> body; more -> UForall (quants-of qs) body
+  shadowed-parameter :: List (String, UType) -> List TypeParam -> Option String
+  shadowed-parameter locals params = case params of
+    [] -> None
+    p : rest -> case lookup-type-local (p.name) locals of
+      Some found -> Some (p.name)
+      None -> shadowed-parameter locals rest
+  nested-value-binder :: List Quant -> Option String
+  nested-value-binder qs = case qs of
+    [] -> None
+    q : rest -> case q.kind of
+      KValue carrier -> Some (q.name)
+      KProp -> Some (q.name)
+      other -> nested-value-binder rest
+  later-arguments-valid :: UType -> TypeExpr -> Bool
+  later-arguments-valid head arguments = case head of
+    UCon name kind -> if name == "Later" && kind-equal kind later-kind then
+      (case arguments of
+        TArg sp (TRow at labels tail) rest -> False
+        TArg sp argument (TArgsEnd end) -> True
+        TArg sp clock (TArg sp2 (TRow at labels tail) rest) -> False
+        TArg sp clock (TArg sp2 argument (TArgsEnd end)) -> True
+        other -> False)
+      else True
+    other -> True
+  later-head-for-args :: UType -> TypeExpr -> UType
+  later-head-for-args head arguments = case head of
+    UCon name kind -> if name == "Later" && kind-equal kind later-kind then
+      (case arguments of
+        TArg sp clock (TArg sp2 argument (TArgsEnd end)) -> UCon "Later" clocked-later-kind
+        other -> head)
+      else head
+    other -> head
+  unqualified-name :: String -> Bool
+  unqualified-name name = no-dot-bytes (string-to-bytes name) 0
+  no-dot-bytes :: Bytes -> Nat -> Bool
+  no-dot-bytes bs idx =
+    if idx < bytes-len bs then
+      bytes-get bs idx /= 46 && no-dot-bytes bs (idx + 1)
+    else True
+  refinement-free-names :: TypeContext -> List (String, UType) -> TypeExpr -> List String
+  refinement-free-names kinds locals syntax = case syntax of
+    TName s name -> if has name ["True", "False"] || primitive name || not (unqualified-name name) then [] else
+      (case lookup-local name locals of Some value -> []; None -> case context-kind name kinds of Some kind -> []; None -> [name])
+    TInfix s op first second -> unique-names (refinement-free-names kinds locals first <> refinement-free-names kinds locals second) []
+    TNegate s input -> refinement-free-names kinds locals input
+    -- A function head is never invented as the result binder. The typed
+    -- call reifier must separately admit a predicate's applications.
+    TApp s head arguments -> refinement-free-names kinds locals arguments
+    TArg s first rest -> unique-names (refinement-free-names kinds locals first <> refinement-free-names kinds locals rest) []
+    other -> []
+  unique-names :: List String -> List String -> List String
+  unique-names names seen = case names of [] -> []; name : rest -> if has name seen then unique-names rest seen else name : unique-names rest (name : seen)
+  layout-find-wrapper :: String -> List Decl -> Option String
+  layout-find-wrapper wanted decls = case decls of
+    [] -> None
+    (DWrapperLayout sp name repr labels) : rest ->
+      if name == wanted then Some repr else layout-find-wrapper wanted rest
+    other : rest -> layout-find-wrapper wanted rest
+
+  layout-find-record-fields :: String -> List Decl -> Option (List (String, TypeExpr))
+  layout-find-record-fields wanted decls = case decls of
+    [] -> None
+    (DRecord sp name params fields) : rest ->
+      if name == wanted then Some fields else layout-find-record-fields wanted rest
+    other : rest -> layout-find-record-fields wanted rest
+
+  layout-json-fields :: Json -> List (String, Nat)
+  layout-json-fields rows = case rows of
+    JArr entry rest ->
+      (case (field "name" entry, field "offset" entry) of
+        (JStr fname, JNum off) | off >= 0 -> (fname, nat-from-int off) : (layout-json-fields rest)
+        other -> layout-json-fields rest)
+    other -> []
+
+  layout-find-in-json :: String -> String -> Json -> Option (Nat, Nat, List (String, Nat))
+  layout-find-in-json wanted home rows = case rows of
+    JArr row rest ->
+      (case (field "type" row, field "size" row, field "align" row) of
+        (JStr tname, JNum sz, JNum al) | sz >= 0 && al >= 0 && interface-global (home <> "." <> tname) == wanted ->
+          Some (nat-from-int sz, nat-from-int al, layout-json-fields (field "fields" row))
+        other -> layout-find-in-json wanted home rest)
+    other -> None
+
+  layout-find-imported :: String -> List Decl -> Option (Nat, Nat, List (String, Nat))
+  layout-find-imported wanted decls = case decls of
+    [] -> None
+    (DInterface sp home hash doc) : rest ->
+      (case layout-find-in-json wanted home (field "layouts" (field "abi" doc)) of
+        Some found -> Some found
+        None -> layout-find-imported wanted rest)
+    other : rest -> layout-find-imported wanted rest
+
+  layout-is-erased-field :: TypeExpr -> Bool
+  layout-is-erased-field ty = case ty of
+    TEvidenceField _ _ _ -> True
+    other -> False
+
+  layout-head-name :: UType -> Option String
+  layout-head-name ty = case refinement-view ty of
+    URefine _ _ base _ -> layout-head-name base
+    UCon name _ -> Some name
+    UApp f _ -> layout-head-name f
+    other -> None
+
+  structural-type-actuals :: List (Nat, UType) -> Store -> UType
+  structural-type-actuals pairs st = case pairs of
+    [] -> UEnd
+    (id, ty) : rest -> UArg (normalize st ty) (structural-type-actuals rest st)
+  constructor-operand-carrier :: TypeContext -> List (String, UType) -> TypeExpr -> Option UType
+  constructor-operand-carrier kinds locals syntax = case syntax of
+    TName at name | name == "True" || name == "False" -> Some (primitive-type "Bool")
+    TApp sp (TName at name) (TArg arg input (TArgsEnd end)) -> (case lookup-local name locals of
+      None -> (case source-constructor-arrow kinds name of
+        Some (UFun field result) -> Some result
+        other -> predicate-carrier kinds locals syntax)
+      other -> predicate-carrier kinds locals syntax)
+    other -> predicate-carrier kinds locals syntax
+
+  later-or-clocked-inner :: UType -> Option UType
+  later-or-clocked-inner ty = case later-parts ty of
+    Some inner -> Some inner
+    None -> case clocked-later-parts ty of
+      Some (_, inner) -> Some inner
+      None -> None
+
+  ty-contains-erased-universe :: UType -> Bool
+  ty-contains-erased-universe ty = case ty of
+    UCon name k -> name == "Type"
+    UApp f x -> ty-contains-erased-universe f || ty-contains-erased-universe x
+    UTuple fields -> ty-contains-erased-universe fields
+    UArg a rest -> ty-contains-erased-universe a || ty-contains-erased-universe rest
+    other -> False
+
+  infer-sing-carrier :: TypeContext -> List (String, UType) -> UType -> Store -> (UType, Store)
+  infer-sing-carrier kinds locals val st =
+    let z = normalize st val in
+    case z of
+      UIndex carrier _ -> (carrier, st)
+      UIndexMath _ l _ -> infer-sing-carrier kinds locals l st
+      UCon name k ->
+        if promoted-str-name name then (literal-type kinds "String", st)
+        else if name == "ctor:True" || name == "ctor:False" then (primitive-type "Bool", st)
+        else if name == promoted-nil-name then
+          (case fresh-meta KType st of (el, s1) -> (UApp (UCon global-data-core-list (KFun KType KType)) el, s1))
+        else if promoted-ctor-name name then
+          (case find-promoted-ctor name (context-promoted-ctors kinds) of
+            Some info -> (resolve-parent-carrier kinds (info.ctor-parent), st)
+            None -> (UCon "Type" KType, st))
+        else if name == "Nat" || name == "Int" || name == "Bool" || name == "String" || name == "Char" || name == "Unit" || name == "F32" || name == "F64" || name == "I8" || name == "I16" || name == "I32" || name == "I64" || name == "U8" || name == "U16" || name == "U32" || name == "U64" || is-scalar-carrier-name name then
+          (UCon "Type" KType, st)
+        else case context-kind name kinds of
+          Some _ -> (UCon "Type" KType, st)
+          None -> (UCon "Type" KType, st)
+      UBound _ _ (KValue c) -> (c, st)
+      URigid _ _ _ (KValue c) -> (c, st)
+      UMeta _ (KValue c) -> (c, st)
+      UBound _ name KType -> case lookup-local ("#carrier:" <> name) locals of
+        Some c -> (c, st)
+        None -> fresh-meta KType st
+      URigid _ name _ KType -> case lookup-local ("#carrier:" <> name) locals of
+        Some c -> (c, st)
+        None -> fresh-meta KType st
+      UMeta _ KType -> fresh-meta KType st
+      UTuple fields -> case infer-sing-tuple-carriers kinds locals fields st of
+        (cs, s1) -> (UTuple cs, s1)
+      UApp _ _ -> case unwrap-app-spine z [] of
+        (UCon name _, args) ->
+          if name == promoted-cons-name then
+            (case args of
+              hd : _ -> case infer-sing-carrier kinds locals hd st of
+                (el, s1) -> (UApp (UCon global-data-core-list (KFun KType KType)) el, s1)
+              [] -> fresh-meta KType st)
+          else if promoted-ctor-name name then
+            (case find-promoted-ctor name (context-promoted-ctors kinds) of
+              Some info -> (resolve-parent-carrier kinds (info.ctor-parent), st)
+              None -> fresh-meta KType st)
+          else if is-promoted-fn-name name then
+            let fn-id = strip-promoted-fn-name name in
+            (case lookup-promoted-fn-in kinds fn-id of
+              Some (_, _, True) -> (primitive-type "Nat", st)
+              other -> infer-promoted-fn-ret-carrier kinds locals fn-id args st)
+          else (UCon "Type" KType, st)
+        other -> fresh-meta KType st
+      other -> fresh-meta KType st
+
+  infer-promoted-fn-ret-carrier :: TypeContext -> List (String, UType) -> String -> List UType -> Store -> (UType, Store)
+  infer-promoted-fn-ret-carrier kinds locals fn-id args st =
+    if fn-id == "Data.String.string-concat" || fn-id == "string-concat" then (literal-type kinds "String", st)
+    else if fn-id == "Data.Bool.not" || fn-id == "Data.Core.not" || fn-id == "not" then (primitive-type "Bool", st)
+    else if has fn-id ["Data.Sing.dims-append", "Data.Sing.dims-reverse", "Data.Sing.dims-transpose2", "Data.Sing.dims-tail", "Data.Sing.dims-init", "Data.Sing.dims-scale", "Data.Sing.dims-strides"] then
+      (UApp (UCon global-data-core-list (KFun KType KType)) (primitive-type "Nat"), st)
+    else if has fn-id ["Data.Sing.list-append", "Data.List.reverse", "Data.List.append", "Data.List.tail", "Data.List.take", "Data.List.drop", "reverse", "append", "tail"] then
+      (case args of
+        a : _ -> infer-sing-carrier kinds locals a st
+        [] -> fresh-meta KType st)
+    else case args of
+      a : _ -> infer-sing-carrier kinds locals a st
+      [] -> fresh-meta KType st
+
+  infer-sing-tuple-carriers :: TypeContext -> List (String, UType) -> UType -> Store -> (UType, Store)
+  infer-sing-tuple-carriers kinds locals fields st = case fields of
+    UEnd -> (UEnd, st)
+    UArg first rest -> case infer-sing-carrier kinds locals first st of
+      (c1, s1) -> case infer-sing-tuple-carriers kinds locals rest s1 of
+        (more, s2) -> (UArg c1 more, s2)
+    other -> (UEnd, st)
+
+  builtins :: List CheckedBinding
+  builtins = [MkCheckedBinding "True" (mono (primitive-type "Bool")) "constructor", MkCheckedBinding "False" (mono (primitive-type "Bool")) "constructor", MkCheckedBinding "Refl" (MkScheme [Quant 0 "a" KType False] (make-same-type (UBound 0 "a" KType) (UBound 0 "a" KType))) "constructor"]
+
+  result-type :: UType -> UType
+  result-type ty = case arrow-shape ty of UPi id name a row b -> result-type b; UFun a b -> result-type b; UFunEff a row b -> result-type b; UProofFun predicate row result -> result-type result; other -> ty
+  domains :: UType -> List UType
+  domains ty = case arrow-shape ty of UPi id name a row b -> a : (domains b); UFun a b -> a : (domains b); UFunEff a row b -> a : (domains b); UProofFun predicate row result -> predicate : (domains result); other -> []
+  prelim-mod-nat :: Nat -> Nat -> Nat
+  prelim-mod-nat n a = if a <= 1 then 0 else if a <= n then prelim-mod-nat (n - a) a else n
+
+  prelim-align-up :: Nat -> Nat -> Nat
+  prelim-align-up n a = if a <= 1 then n else let r = prelim-mod-nat n a in if r == 0 then n else if r <= a then n + (a - r) else n
+
+  prelim-max-nat :: Nat -> Nat -> Nat
+  prelim-max-nat a b = if a >= b then a else b
+
+  lookup-typed-field :: String -> List (String, UType) -> Option UType
+  lookup-typed-field wanted entries = case entries of
+    [] -> None
+    (label, ty) : rest -> if label == wanted then Some ty else lookup-typed-field wanted rest
+  record-storage-name :: Bool -> String -> String
+  record-storage-name observed owner = if observed then "#codata:" <> owner else owner
+  record-typed-fields :: List String -> List UType -> Option (List (String, UType))
+  record-typed-fields fields types = case fields of
+    [] -> (case types of [] -> Some []; other -> None)
+    name : rest -> (case types of
+      ty : more -> (case record-typed-fields rest more of Some tail -> Some ((name, ty) : tail); None -> None)
+      [] -> None)
+  -- Check each initializer in written order against its instantiated field
+  -- type. Bind the checked value once, before declaration-order assembly.
+  unwrap-codata-obs-domains :: List String -> List UType -> Option (List (String, UType))
+  unwrap-codata-obs-domains fields doms = case (fields, doms) of
+    ([], []) -> Some []
+    (f : fs, d : ds) ->
+      let obs-ty = case thunk-function-parts d of Some (_, res) -> res; None -> d in
+      (case unwrap-codata-obs-domains fs ds of
+        Some rest -> Some ((f, obs-ty) : rest)
+        None -> None)
+    other -> None
+
+  record-or-codata-field-of :: TypeContext -> Span -> UType -> String -> Store -> (Option UType, Store)
+  record-or-codata-field-of kinds sp carrier field st =
+    let norm = normalize st carrier in
+    case root-name norm of
+      None -> (None, st)
+      Some owner -> case hash-map-lookup owner (context-records kinds) of
+        Some (RecordShape name fields observations) ->
+          if has field fields then
+            let storage = record-storage-name (has-observations observations) owner in
+            (case lookup-bisim-val-sig kinds storage of
+              Some sc ->
+                let (opened, _, _, s1) = open-qualified False sc st in
+                let s2 = unify sp (result-type opened) norm s1 in
+                let raw-doms = domains (normalize s2 opened) in
+                let typed = if has-observations observations then unwrap-codata-obs-domains fields raw-doms else record-typed-fields fields raw-doms in
+                (case typed of
+                  Some pairs -> (lookup-typed-field field pairs, s2)
+                  None -> (None, s2))
+              None -> (None, st))
+          else (None, st)
+        None -> (None, st)
+
+  peel-pure-index-arrow :: UType -> Option (UType, UType, Option Nat)
+  peel-pure-index-arrow ty = case arrow-shape ty of
+    UFun dom cod -> Some (dom, cod, None)
+    UFunEff dom (URow UEnd) cod -> Some (dom, cod, None)
+    UPi id _ dom (URow UEnd) cod -> Some (dom, cod, Some id)
+    other -> None
+
+  peel-n-pure-arrows :: Nat -> UType -> Option (List (UType, Option Nat), UType)
+  peel-n-pure-arrows n ty =
+    if n == 0 then Some ([], ty)
+    else case peel-pure-index-arrow ty of
+      Some (dom, cod, mb-id) -> (case peel-n-pure-arrows (n - 1) cod of
+        Some (rest, res) -> Some ((dom, mb-id) : rest, res)
+        None -> None)
+      None -> None
+
+  is-index-lambda-expr :: TypeExpr -> Bool
+  is-index-lambda-expr t = case t of TIndexLambda _ _ _ -> True; other -> False
+
+  zip-domains-args :: List (UType, Option Nat) -> List TypeExpr -> List (UType, TypeExpr)
+  zip-domains-args doms args = case (doms, args) of
+    ((d, _) : dr, a : ar) -> (d, a) : (zip-domains-args dr ar)
+    other -> []
+
+  none-slots :: List TypeExpr -> List (Option UType)
+  none-slots args = case args of [] -> []; _ : rest -> None : (none-slots rest)
+
+  apply-index-spine :: IndexTerm -> List (Option UType) -> Option IndexTerm
+  apply-index-spine head vals = case vals of
+    [] -> Some head
+    (Some v) : rest -> (case index-of-type v of
+      Some arg-i -> apply-index-spine (IApply head arg-i) rest
+      None -> None)
+    None : rest -> None
+
+  unify-expected-index :: Span -> Option UType -> UType -> Store -> (UType, Store)
+  unify-expected-index sp expected val st = case expected of
+    None -> (val, st)
+    Some want -> predicate-index-value sp want val st
+
+  abstract-predicate-carrier :: UType -> Bool
+  abstract-predicate-carrier carrier = case carrier of
+    UBound id name kind -> kind-equal kind KType
+    URigid id name level kind -> kind-equal kind KType
+    UMeta id kind -> kind-equal kind KType
+    other -> False
+  convert-not-null :: Span -> List (String, UType) -> TypeExpr -> Store -> (UType, Store)
+  convert-not-null sp locals syntax st = case syntax of
+    TName at name -> (case lookup-local name locals of
+      Some value -> (case value-carrier (type-kind value) of
+        Some (UApp (UCon owner (KFun KType KType)) element) -> if owner == global-data-core-list then
+          (UPropNotNull value, st)
+          else bad sp "NotNull needs the checked Data.Core.List carrier" st
+        other -> bad sp "NotNull needs the checked Data.Core.List carrier" st)
+      None -> bad sp "NotNull needs a checked local list value" st)
+    other -> bad sp "NotNull needs a checked local list value" st
+  -- A structural predicate over a checked local: the value's carrier is
+  -- already known, so the former is built at that carrier and `valid-type`
+  -- decides whether the carrier is one the predicate decides (the seed's
+  -- PredFn carrier rules: `Ascii` for text and char lists, `Ordered` for
+  -- numeric lists). A wrong carrier is refused naming the predicate.
+  convert-structural :: Span -> List (String, UType) -> TypeExpr -> String -> (UType -> UType) -> Store -> (UType, Store)
+  convert-structural sp locals syntax label former st = case syntax of
+    TName at name -> (case lookup-local name locals of
+      Some value -> let predicate = former value in
+        if valid-type predicate then (predicate, st)
+        else bad sp (string-concat-all ["`", label, "` decides text values (`String`), lists of chars and lists of numerics, not `", display-type-text value, "` (a wrong predicate for this refinement's container is refused naming the predicate)"]) st
+      None -> bad sp (string-concat-all ["`", label, "` needs a checked local value"]) st)
+    other -> bad sp (string-concat-all ["`", label, "` needs a checked local value"]) st
+
+  -- Apply a checked refinement declaration as a predicate. The caller
+  -- supplies value indices and the subject. Type parameters are inferred
+  -- from the subject, and the predicate is interpreted in its defining scope.

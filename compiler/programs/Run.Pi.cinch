@@ -1,8 +1,14 @@
 -- Dependent arrows keep binding identity through conversion and substitution.
 module Main where
-  import Cinch.Type
+  import Cinch.Type.Syntax (KEffect, KFun, KType, Store, UApp, UArg, UCon, UEnd, UFun, UIndex, UPi, URow, UType, value-carrier, value-kind)
+  import Cinch.Type.Pretty (empty-store, enter-level, fresh-id, restore-level)
+  import Cinch.Type.Subst (fresh-meta, read-carrier-tree, store-errors, unify, valid-type)
+  import Cinch.Type (abstract-metas, generalize, instantiate, mono, open-pi, scheme-arity, scheme-params, substitute-bound)
   import Cinch.Index
-  import Cinch.Core
+  import Cinch.Core.Syntax (CUse, scheme-closed)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Reduce (core-definition-closed)
+  import Cinch.Core.Bytes (seal-definition)
   import Cinch.Document
   import Data.Nat (nat-from-int)
   import Text.Lex (Span)

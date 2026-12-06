@@ -7,7 +7,9 @@ module Main where
   import Cinch.Parse (parse-program-with)
   import Cinch.Resolve (resolve-program-with)
   import Cinch.Infer (elaborate-program, elaboration-core)
-  import Cinch.Core
+  import Cinch.Core.Syntax (CApply, CEGiven, CLet, CMethod, CQualifiedUse, CoreEvidence, CoreGiven, CoreTerm)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Reduce (core-definition-closed)
   import Cinch.Type (scheme-requirements)
   import Cinch.Report (Diagnostic, render-diagnostics)
   import Text.Parse (ParseOutcome, Parsed, Failed, render-bundle)

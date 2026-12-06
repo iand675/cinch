@@ -3,9 +3,14 @@ module Main where
   import Cinch.Ast
   import Cinch.Parse (parse-program)
   import Cinch.Resolve (resolve-program)
-  import Cinch.Infer
-  import Cinch.Core
-  import Cinch.Type
+  import Cinch.Infer.Promoted (parameters)
+  import Cinch.Infer (elaborate-program)
+  import Cinch.Core.Syntax (CApply, CArgument, CArgumentsEnd, CDischarge, CIf, CInt, CLocal, CPVar, CPrimitive, CProved, CRequire, CUse, CorePattern, CoreTerm)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Reduce (core-definition-closed)
+  import Cinch.Core.Bytes (core-condition, prove-predicates, prove-subtraction)
+  import Cinch.Type.Syntax (KType, Quant, UArg, UBound, UCompare, UCon, UEnd, UFun, UIndex, UPi, UPropLit, URequire, URigid, URow, UType)
+  import Cinch.Type (MkScheme, mono)
   import Cinch.Index
   import Text.Lex (Span)
   import Cinch.Report (render-diagnostics)

@@ -5,7 +5,8 @@ module Cinch.PrimVerify.Sat where
   import Cinch.SourceNaturalWitness (ConcreteNode, ConcreteBool, ConcreteLiteral, ConcreteInput, ConcreteNot, ConcreteBoolBinary, ConcreteBvUnary, ConcreteBvBinary, ConcreteCompare, ConcreteCast, ConcreteExtract, ConcreteConcat, ConcreteIte, ConcreteUnknown, ConcreteWord, empty-witness-memo, evaluate-concrete, NaturalWitnessStep, NaturalRoot, NaturalTraceValidated, NaturalFaultValidated, realize-natural-witness)
   import Cinch.Document
   import Cinch.Interface (sha256-hex, u64-decimal)
-  import Cinch.Type (UType, UCon, URefine, refinement-view)
+  import Cinch.Type.Syntax (UType, UCon, URefine)
+  import Cinch.Type.Subst (refinement-view)
   import Data.Bool
   import Data.Char (char-code)
   import Data.Int

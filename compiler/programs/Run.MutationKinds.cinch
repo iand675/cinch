@@ -1,6 +1,7 @@
 -- | Verify mutation effect labels without granting their name authority outside effect rows.
 module Main where
-  import Cinch.Type
+  import Cinch.Type.Syntax (KEffect, KFun, KRegion, KType, Kind, Quant, UApp, UArg, UBound, UCon, UEnd, UFun, UFunEff, URigid, URow, UType, borrow-constructor-kind)
+  import Cinch.Type (MkScheme)
   import Cinch.Kinds
   import Data.List
   import Data.Option

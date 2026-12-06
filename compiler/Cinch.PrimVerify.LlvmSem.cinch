@@ -5,7 +5,8 @@ module Cinch.PrimVerify.LlvmSem where
   import Cinch.Document
   import Cinch.Interface (u64-decimal)
   import Cinch.Index (IndexTerm, IInteger, IBound, IRigid)
-  import Cinch.Type (UType, KType, UCon, UBound, URigid, UCompare, UPropAnd, UPropOr, UPropNot, UPropNonZero, UPropNotNaN, UPropFinite, UPropPositive, UPropNonNegative, UIndex, UIndexMath, UIndexForget, UIndexPromote, refinement-view, float-literal-bits)
+  import Cinch.Type.Syntax (UType, KType, UCon, UBound, URigid, UCompare, UPropAnd, UPropOr, UPropNot, UPropNonZero, UPropNotNaN, UPropFinite, UPropPositive, UPropNonNegative, UIndex, UIndexMath, UIndexForget, UIndexPromote, float-literal-bits)
+  import Cinch.Type.Subst (refinement-view)
   import Data.Bool
   import Data.Int
   import Data.Machine

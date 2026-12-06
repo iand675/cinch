@@ -1,7 +1,8 @@
 module Main where
   import Algebra.Semigroup
   import Cinch.ExportType
-  import Cinch.Type
+  import Cinch.Type.Syntax (KEffect, KFun, KProp, KRegion, KRow, KType, Quant, UApp, UArg, UBound, UCompare, UCon, UEnd, UFun, UFunEff, UIndex, UMeta, UPi, UProofFun, UPropLit, URefine, URequire, URigid, URow, URowJoin, UType, value-kind)
+  import Cinch.Type (MkQualifiedScheme, MkScheme, Requirement, mono)
   import Cinch.Index
   import Cinch.Nominal (interface-global)
   import Data.Char (char-from-code)

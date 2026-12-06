@@ -1,8 +1,13 @@
 module Main where
-  import Cinch.Type
+  import Cinch.Type.Syntax (KEffect, KFun, KRegion, KType, Kind, Quant, UApp, UArg, UBound, UCompare, UCon, UEnd, UFun, UFunEff, UIndex, UIndexByteLength, UIndexMath, UIndexPromote, UPi, UPropAnd, URefine, URigid, URow, UTuple, UType, value-kind)
+  import Cinch.Type.Pretty (empty-store)
+  import Cinch.Type.Subst (store-errors, union-effects)
+  import Cinch.Type (MkScheme, Requirement, mono, qualified)
   import Algebra.Semigroup
   import Cinch.Index
-  import Cinch.Core
+  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CChar, CEGiven, CENeeded, CIf, CInt, CJoin, CLambda, CLet, CLocal, CPConstructor, CPDone, CPVar, CPWild, CPrimitive, CScope, CSpawn, CString, CTuple, CUnit, CUse, CoreGiven, CoreTerm, scope-kind)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition, map-term-types, scope-region-closed, scope-type, scope-value, task-kind, task-result-type, task-type)
+  import Cinch.Core.Bytes (byte-allocation-contract, byte-read-contract)
   import Cinch.Global
   import Cinch.Kinds
   import Cinch.Typing.Context (close-typing-context)

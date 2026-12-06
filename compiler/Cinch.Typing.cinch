@@ -1,8 +1,18 @@
 module Cinch.Typing where
 
-  import Cinch.Type
+  import Cinch.Type.Syntax (KFun, KProp, KRegion, KType, Kind, UApp, UArg, UBound, UCon, UEnd, UError, UForall, UFun, UFunEff, UMeta, UPi, UProofFun, UQCons, UQEnd, UQual, UQuals, URefine, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia, UsageAffine, UsageMany, UsageOne, UsageZero, arrow-usage-text, cell, escapes, quants-length, quants-list, type-text, uquals-length)
+  import Cinch.Type.Pretty (display-type-text)
+  import Cinch.Type.Subst (borrow-type-parts, kind-equal, refinement-view, type-kind, union-effects)
+  import Cinch.Type (Scheme, arrow-shape, clocked-later-parts, deferral-parts, erased-value-arrow, lazy-parts, mono, number-literal-carrier, scheme-body, scheme-params, scheme-requirements, sing-type-parts, substitute-bound, uquals-list)
   import Cinch.Index
-  import Cinch.Core
+  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgument, CEGiven, CEInstance, CErasedApply, CForget, CGuard, CHandle, CHandler, CHandlerEnd, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPConstructor, CPErasedValue, CPField, CPProof, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreConstructor, CoreData, CoreEffect, CoreEvidence, CoreGiven, CoreOperation, CorePattern, CoreTerm, core-constructor-fields, core-data-constructors, core-data-name, core-data-params, core-effects, core-type, evidence-type, handler-body-allowed, handler-clause-type, handler-escapes-k, handler-operation-scheme, handler-parts, handler-performs, handler-residual, handler-resumption-safe-for, memo-residual, mutable-borrow, recursive-box-slots, recursive-captures, recursive-function-ids, recursive-functions, runtime-term-children, scope-callback-parts, scope-parameters, state-residual, task-body-parts, term-children)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition, ProofScope, borrowed-carrier, core-mutable-writes, guard-fallthrough-writes, opening-value-types, recursive-value-writes, row-has-multishot-effect, row-has-unhandled-abort-effect, scope-region-closed, scope-value, scoped-branch-writes, task-join-result, task-parts, task-result-type, term-aborts-uninhabited, with-proof-effects)
+  import Cinch.Core.Total (erasable-value-argument, make-proof-scope, volatile-borrow-index, with-checked-body-bindings)
+  import Cinch.Core.Grind.Poly (facts-after-writes, forgotten-tuple-fields, reflexive-equality, required-body, writes-move-nothing)
+  import Cinch.Core.Grind.Simplex (PriorCaseGuard, PriorClause, core-alternative-covers, pattern-result, recursive-proof-scope, with-guarded-bindings)
+  import Cinch.Core.Reduce (arrow-result, extend-case-guards, extend-equation-prefix-with, normalize-core-type, prepend-ref-set-post-fact, prior-guard-case-facts, proof-after-writes, proof-pattern, proof-patterns, scope-case-pattern, scope-erased, scope-let, scoped-branch-facts, scoped-core-branch, scoped-core-case-facts, scoped-core-case-rest-facts, scoped-core-let-fact, scoped-core-predicates, scoped-decision-valid, scoped-erased-witness-lemmas, scoped-prior-equation-facts, scoped-refinement-proof, term-scope)
+  import Cinch.Core.Bytes (core-definition-refusal-in-scope, opening-value-patterns)
+  import Cinch.Core (contract-erased-witness)
   import Cinch.Global
   import Cinch.BodyContract
   import Cinch.Guarded

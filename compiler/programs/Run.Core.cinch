@@ -2,10 +2,18 @@
 -- exercises the Cinch elaborator at runtime, including its retained terms.
 module Main where
 
-  import Cinch.Core
+  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CArgument, CArgumentsEnd, CCase, CEArgumentsEnd, CEGiven, CEInstance, CENeeded, CGuard, CIf, CInt, CLambda, CLet, CLocal, CMethod, CPAs, CPChar, CPConstructor, CPDone, CPField, CPInt, CPString, CPTuple, CPVar, CPWild, CPrimitive, CQualifiedUse, CUse, CoreData, CoreGiven, CorePattern, CoreTerm, MkCoreData, core-constructor-fields, core-data-closed, core-data-constructors, core-data-kind, core-data-name, core-data-params, core-type)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Reduce (core-definition-closed)
+  import Cinch.Core.Bytes (seal-definition)
   import Cinch.CoreBody (dense-definition-document, dense-verbose-definition, dense-definition-of-document)
-  import Cinch.Infer
-  import Cinch.Type
+  import Cinch.Infer.Context (bad, field)
+  import Cinch.Infer.Promoted (constructor-scheme)
+  import Cinch.Infer (elaborate-program)
+  import Cinch.Type.Syntax (KFun, KType, Quant, Store, UApp, UArg, UBound, UCon, UEnd, UError, UFun, URigid, UTuple, UType, type-text)
+  import Cinch.Type.Pretty (empty-store)
+  import Cinch.Type.Subst (fresh-meta, kind-equal, normalize, store-errors, unify)
+  import Cinch.Type (Requirement, instantiate, mono, open-qualified, qualified, scheme-body, scheme-params)
   import Cinch.Dictionary (resolve-dictionary-definition, resolve-dictionary-term)
   import Cinch.Parse (parse-program)
   import Cinch.Report (render-diagnostics)

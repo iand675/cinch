@@ -3,9 +3,13 @@
 -- C struct layouts parameterized by target `word-bits` (32 or 64).
 module Cinch.Layout where
   import Cinch.Ast
-  import Cinch.Core
+  import Cinch.Core.Syntax (CStructData, CoreConstructor, CoreData, DataLayout, NicheCtor, NicheData, NicheNanF64, NicheNullary, NichePacked, NichePayload, NichePtr, NicheShifted, PackedField, PolyNicheData, TransparentData, UnboxedData, UniformData, ValueData, ValueField, core-constructor-fields, core-data-constructors, core-data-layout, core-data-name, core-data-params, with-data-layout)
+  import Cinch.Core.Grind.Poly (pow2-int)
+  import Cinch.Core.Grind.Simplex (parse-nat-str)
   import Cinch.Index
-  import Cinch.Type
+  import Cinch.Type.Syntax (KType, Quant, Store, UApp, UBound, UCompare, UCon, UFun, UFunEff, UIndex, UIndexForget, UIndexMath, UIndexPromote, UMeta, UPi, UProofFun, UPropAnd, UPropNonZero, UPropNonZeroPending, UPropNot, URefine, URequire, URigid, USigma, UTuple, UType, UUsageArrow, add-error)
+  import Cinch.Type.Subst (borrow-type-parts, foreign-pointer, refinement-view)
+  import Cinch.Type (scheme-body, scheme-params)
   import Cinch.Nominal (interface-global)
   import Cinch.Usage (UsageShape, usage-single-field)
   import Cinch.Document

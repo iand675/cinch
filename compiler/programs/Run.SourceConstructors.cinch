@@ -3,9 +3,10 @@ module Main where
   import Cinch.Parse (parse-program)
   import Cinch.Resolve (resolve-program)
   import Cinch.Check (check-program)
-  import Cinch.Infer
-  import Cinch.Core
-  import Cinch.Type
+  import Cinch.Infer (elaborate-program)
+  import Cinch.Core.Ops (CoreDefinition)
+  import Cinch.Core.Reduce (core-definition-closed)
+  import Cinch.Type (scheme-arity, scheme-runtime-arity)
   import Cinch.Report (render-diagnostics)
   import Cinch.Document
   import Data.Path (path-from-string)

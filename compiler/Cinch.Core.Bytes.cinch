@@ -1,0 +1,1488 @@
+module Cinch.Core.Bytes where
+
+  import Cinch.Index
+  import Cinch.Type.Syntax (KProp, KType, Quant, Store, TypeFamilyRuleSet, UApp, UBound, UCon, UEnd, UError, UFun, UFunEff, UIndex, UIndexCall, UPi, UProofFun, UPropNot, URefine, URequire, URigid, URow, UType, carrier-tree, core-list-type, integer-carrier, integer-literal-valid, structural-arithmetic-valid, value-kind)
+  import Cinch.Type.Pretty (empty-store)
+  import Cinch.Type.Subst (core-list-element, core-tuple-fields, float-carrier, kind-equal, normalize, refinement-view, store-errors, structural-function-equal, substitute-rigid-types, type-kind, unify, valid-type)
+  import Cinch.Type (MkScheme, Requirement, Scheme, checked-structural-function, map-requirements, mono, pi-dependent, reduce-types, scheme-body, scheme-params, scheme-requirements, structural-scheme-matches, substitute-bound, without-index-levels)
+  import Cinch.Promote (PromotedFn, PVal, PVNat, PVBool, PVStr, PVCon, PVTuple, PVClosure, PVPartial, PVSymAdd, PVSymSub, PVSymMul, PVOpaque, PValList, PVArg, PVEnd)
+  import Cinch.Nominal (interface-global, global-data-core-cons, global-data-core-nil)
+  import Cinch.Proof
+  import Cinch.MathTactics
+  import Cinch.Simp
+  import Cinch.Total
+  import Cinch.TotalSemantics (total-numeric-operation)
+  import Cinch.BodyContract
+  import Cinch.Guarded
+  import Cinch.ExportType (export-global)
+  import Cinch.Document
+  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-to-list)
+  import Data.Nat (nat-to-int)
+  import Data.String (string-compare)
+  import Prim.Machine (bit-or-u64)
+  import Text.Lex (Span)
+  import Text.Show (show)
+  import Text.Scan (string-starts-with, string-drop)
+  import Algebra.Semigroup
+  import Cinch.Structural hiding (SAtom)
+  import Cinch.BytesContent
+  import Cinch.BitVectorProof
+  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgumentsEnd, CEGiven, CEInstance, CErasedApply, CError, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPConstructor, CPDone, CPField, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofSearch, CProved, CQualElim, CQualIntro, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreData, CoreEffect, CoreEvidence, CoreGiven, CorePattern, CoreTerm, closed-quants, contract-equal, core-effects, core-type, effect-quants-scoped, effect-requirements, effect-type-scope, evidence-type, map-givens, map-recursive-functions, scheme-closed, scheme-index-scope)
+  import Cinch.Core.Ops (CBFrame, CoreClause, CoreDefinition, CoreObservationFrame, ProofScope, TotalCoreIndex, TotalCoreSources, bool-type, byte-length-function, clauses-metas, core-definition-has-proof-todo, core-mutable-writes, freeze-type, given-metas, guard-fallthrough-writes, map-scheme, map-term-types, nat-type, normalize-pattern-types, numeric-carrier-view, opening-value-types, scheme-concludes-prop, scoped-branch-writes, seal-patterns, total-core-has, unique, with-proof-effects, write-branch-literal)
+  import Cinch.Core.Total (GBitSet, byte-length-variable, contract-equal-in, core-definition-result-types, core-definition-result-types-with, decimal-value, declaration-scheme-closed, definition-clause-types-in, definition-given-types-in, empty-core-observations, evidence-index-scope-with, evidences-index-scope-with, givens-closed, givens-index-scope, make-proof-scope, pattern-scope-with, patterns-result-in, proof-lemma-actuals, proof-lemma-match, proof-lemma-subterms, proof-local, proof-spine-list, proof-variable, same-number-sort, scoped-clauses, structural-core-opening, valid-clauses, with-checked-body-bindings)
+  import Cinch.Core.ProofScope (GM0, GMono)
+  import Cinch.Core.Grind.Graph (grind-la-proves-fast, grind-la-proves-omega)
+  import Cinch.Core.Grind.Poly (constructor-app-parts, facts-after-writes, local-borrow-index, selected-method-function, structural-core-spine, writes-move-nothing)
+  import Cinch.Core.Grind.Simplex (MkPriorCaseGuard, PriorCaseGuard, PriorClause, PriorCovering, PriorGuarded, core-alternative-covers, decision-type, opening-value-ids, pattern-value, projection-constructor, projection-fields, recursive-proof-scope, refutable-equation-proofs, single-refutable-column, with-guarded-bindings, with-proof-core-sources)
+  import Cinch.Core.Reduce (actual-index, arrow-result, case-branch-facts, case-rest-facts, case-rest-facts-using, certified-operation, certified-refinement, core-bv-goal, core-bv-premises-vacuous, core-bv-replay, core-bytes-live-facts, core-bytes-proof-scope, core-definition-bodies-closed, core-definition-closed, discharge-scope, extend-case-guards, extend-equation-prefix-with, goal-assumptions, let-abort-narrowing-facts, normalize-core-type, normalize-core-type-facts, operation-obligation, prepend-ref-set-post-fact, prior-guard-case-facts, proof-after-term, proof-after-writes, proof-contract-clauses-checked-in-effects, proof-equations-in, proof-expected-in, proof-pattern, proof-patterns, proof-term, prove-erased-goal, prove-grind-check-with, prove-omega-erased-goal, recursive-value-proof-scope, refinement-goal, refinement-obligation, required-call, scope-case-pattern, scope-erased, scope-let, scoped-branch-facts, scoped-contract-equal-in, scoped-core-case-facts, scoped-core-condition, scoped-core-let-fact, scoped-core-predicates, scoped-erased-witness, scoped-erased-witness-lemmas, scoped-prior-equation-facts, scoped-proof-reference-in, scoped-prove-predicates, simp-erased-goal-with, term-scope, verify-tactic-plan)
+
+  export bv-goal-refusal, byte-allocation-contract, byte-read-contract, constructor-index-parts, contract-quants-closed, contract-scheme-closed, contract-scheme-refusal, core-condition, core-definition-refusal, core-definition-refusal-in-scope, core-definition-refusal-with, core-definition-refusal-with-effects, core-definition-refusal-with-families, core-definition-result-types-with-families, core-definition-result-types-with-sources, core-index-primitives, core-let-fact, core-method-total-function, core-predicates, core-proof-schemes-backed, core-source-body, core-source-function, core-sources-data, core-sources-definitions, core-sources-index, core-total-function, core-total-function-names, core-total-function-uses-native, decision-constructor-scheme, extend-core-source-primitives, extend-equation-prefix, extend-structural-core-registry, extend-total-core-sources, indexed-source-body, indexed-source-function, inherit-proof-core-sources, let-type-may-prove, normalize-case-guards, normalize-prior-clauses, normalized-case-rest-facts, numeric-method-operation, opening-value-patterns, proof-lemma-find, proof-lemma-telescope, proof-term-refusal, prove-grind-check, prove-predicates, prove-refinement, prove-subtraction, refresh-certificates, replace-source-definition, scope-without-proofs, scoped-borrow-read-index, scoped-core-equation-facts, scoped-erased-witness-with, scoped-proof-reference, scoped-prove-division, scoped-prove-refinement, scoped-prove-subtraction, scoped-refinement-predicate, scoped-total-call-index, seal-definition, seal-definition-with-bodies, seal-definition-with-checked-contracts, seal-definition-with-contracts, seal-definition-with-effects, simp-erased-goal, structural-core-context-valid, structural-core-function, structural-core-registry, total-core-index, total-core-sources, with-body-bindings, with-core-source-declarations
+
+  seal-clauses :: BodyBindings -> List GuardedBinding -> List CoreEffect -> Option TotalCoreSources -> List (Nat, UType) -> Store -> List PriorClause -> List CoreClause -> List CoreClause
+  seal-clauses bodies guards effs sources values st earlier clauses = case clauses of
+    [] -> []
+    (CoreClause s ps body) : rest -> let patterns = seal-patterns st ps in
+      let frozen = map-term-types (freeze-type st) body in
+      let prior = with-proof-effects effs (with-guarded-bindings guards (with-checked-body-bindings bodies (make-proof-scope values []))) in
+      let scope = case sources of Some actual -> with-proof-core-sources actual prior; None -> prior in
+      let gamma = proof-patterns patterns scope in
+      let eq-facts = scoped-prior-equation-facts gamma earlier patterns in
+      let checked = refresh-certificates gamma eq-facts frozen in
+      (CoreClause s patterns checked) : (seal-clauses bodies guards effs sources values st (extend-equation-prefix-with gamma eq-facts patterns checked earlier) rest)
+  normalize-valid-type :: Store -> UType -> UType
+  normalize-valid-type st ty = if valid-type ty then normalize st ty else UError
+  seal-definition :: Store -> CoreDefinition -> CoreDefinition
+  seal-definition st definition = seal-definition-with-bodies [] st definition
+  seal-definition-with-bodies :: List BodyBinding -> Store -> CoreDefinition -> CoreDefinition
+  seal-definition-with-bodies bodies st definition = seal-definition-with-contracts bodies [] st definition
+  seal-definition-with-contracts :: List BodyBinding -> List GuardedBinding -> Store -> CoreDefinition -> CoreDefinition
+  seal-definition-with-contracts bodies guards st definition = case check-body-bindings bodies of
+    Some checked -> seal-definition-with-checked-contracts checked guards st definition
+    None -> seal-definition-with-checked-contracts empty-body-bindings guards st definition
+  seal-definition-with-checked-contracts :: BodyBindings -> List GuardedBinding -> Store -> CoreDefinition -> CoreDefinition
+  seal-definition-with-checked-contracts bodies guards st definition = seal-definition-with-effects bodies guards [] None st definition
+  seal-definition-with-effects :: BodyBindings -> List GuardedBinding -> List CoreEffect -> Option TotalCoreSources -> Store -> CoreDefinition -> CoreDefinition
+  -- Certificate refresh needs the same checked Source registry as inference;
+  -- rebuilding only lexical values loses Source-backed branch obligations.
+  seal-definition-with-effects bodies guards effs sources st definition = case definition of
+    CoreDefinition s name sc openings givens private clauses ->
+      CoreDefinition s name (map-scheme (normalize-valid-type st) sc) openings (map-givens (freeze-type st) givens)
+        (unique (private <> given-metas st givens <> clauses-metas st clauses) []) (seal-clauses bodies guards effs sources (opening-value-types openings) st [] clauses)
+
+  opening-value-patterns :: Span -> List (Nat, UType) -> List CorePattern
+  opening-value-patterns sp openings = value-type-patterns sp (opening-value-types openings)
+  value-type-patterns :: Span -> List (Nat, UType) -> List CorePattern
+  value-type-patterns sp values = case values of [] -> []; (id, carrier) : rest -> (CPVar sp carrier id "#implicit-value") : (value-type-patterns sp rest)
+  evidence-index-scope :: List Nat -> CoreEvidence -> Bool
+  evidence-index-scope rigid evidence = evidence-index-scope-with [] rigid evidence
+  evidences-index-scope :: List Nat -> List CoreEvidence -> Bool
+  evidences-index-scope rigid evidence = evidences-index-scope-with [] rigid evidence
+  pattern-scope :: List Nat -> CorePattern -> List Nat -> Option (List Nat)
+  pattern-scope values pattern scope = pattern-scope-with [] values pattern scope
+  core-definition-refusal :: BodyBindings -> List GuardedBinding -> CoreDefinition -> Option String
+  core-definition-refusal checked guards definition =
+    core-definition-refusal-with-families [] checked guards definition
+
+  core-definition-refusal-with-families :: List TypeFamilyRuleSet -> BodyBindings -> List GuardedBinding -> CoreDefinition -> Option String
+  core-definition-refusal-with-families fams checked guards definition =
+    core-definition-refusal-with fams [] checked guards definition
+
+  core-definition-refusal-with :: List TypeFamilyRuleSet -> List PromotedFn -> BodyBindings -> List GuardedBinding -> CoreDefinition -> Option String
+  core-definition-refusal-with fams proms checked guards definition =
+    core-definition-refusal-with-effects fams proms checked guards [] definition
+
+  core-definition-refusal-with-effects :: List TypeFamilyRuleSet -> List PromotedFn -> BodyBindings -> List GuardedBinding -> List CoreEffect -> CoreDefinition -> Option String
+  core-definition-refusal-with-effects fams proms checked guards effs definition =
+    core-definition-refusal-in-scope fams proms checked guards
+      (with-proof-effects effs (with-guarded-bindings guards (with-checked-body-bindings checked (make-proof-scope (opening-value-types (definition.openings)) [])))) definition
+  core-definition-refusal-in-scope :: List TypeFamilyRuleSet -> List PromotedFn -> BodyBindings -> List GuardedBinding -> ProofScope -> CoreDefinition -> Option String
+  core-definition-refusal-in-scope fams proms checked guards gamma definition =
+    if not (guarded-bindings-closed guards) then Some "a guarded binding is not closed"
+    else case definition of
+      CoreDefinition s name sc openings givens private clauses -> let values = opening-value-ids (scheme-params sc) openings in
+        if not (declaration-scheme-closed sc) then Some "the scheme body is neither a value type nor a proposition"
+        else if not (scheme-index-scope [] sc) then Some "a scheme index is out of scope"
+        else if not (givens-closed givens) then Some "a given is not closed"
+        else if not (givens-index-scope values givens) then Some "a given index is out of scope"
+        else if not (valid-clauses clauses) then Some "a clause pattern or term is invalid"
+        else if not (scoped-clauses values clauses) then Some "a clause body is not scoped"
+        else if not (checked-body-scheme-authorized checked sc) then Some "the scheme names a body it is not authorized to"
+        else if not (proof-equations-in fams proms gamma (substitute-bound openings (scheme-body sc)) [] clauses) then
+          Some ("a proof clause does not discharge its goal: " <> proof-equations-refusal fams proms gamma
+            (substitute-bound openings (scheme-body sc)) [] clauses)
+        else None
+  -- Operation certificates are rechecked against facts derived from the
+  -- retained Core control flow. Display names never identify proof values.
+  empty-proof-scope :: ProofScope
+  empty-proof-scope = ProofScope [] [] [] empty-body-bindings [] [] None empty-core-observations
+  with-body-bindings :: List BodyBinding -> ProofScope -> ProofScope
+  with-body-bindings bindings scope = case check-body-bindings bindings of Some checked -> with-checked-body-bindings checked scope; None -> scope
+  scoped-proof-reference :: ProofScope -> UType -> CoreTerm -> Bool
+  scoped-proof-reference gamma expected term = scoped-proof-reference-in gamma [] expected term
+
+  decision-constructor-scheme :: String -> Option Scheme
+  decision-constructor-scheme name =
+    let predicate = UBound 0 "p" KProp in
+    let result = decision-type predicate in
+    if name == "b.Yes" then Some (MkScheme [Quant 0 "p" KProp False] (UProofFun predicate (URow UEnd) result))
+    else if name == "b.No" then Some (MkScheme [Quant 0 "p" KProp False] (UProofFun (UPropNot predicate) (URow UEnd) result))
+    else None
+  scoped-borrow-read-index :: ProofScope -> CoreTerm -> Option UType
+  scoped-borrow-read-index gamma term = case term of
+    CPrimitive sp result operation (CArgument at input (CArgumentsEnd end)) ->
+      if operation == "copy-out" then local-borrow-index gamma result input else None
+    other -> None
+  normalized-case-rest-facts :: (UType -> UType) -> ProofScope -> List Proposition -> CoreTerm -> CorePattern -> CoreTerm -> List Proposition
+  normalized-case-rest-facts normalize gamma facts value pattern body =
+    case-rest-facts-using normalize (map-term-types normalize) gamma facts value pattern body
+  normalize-prior-clauses :: Store -> List PriorClause -> List PriorClause
+  normalize-prior-clauses st clauses = case clauses of
+    [] -> []
+    (PriorCovering ps) : rest -> (PriorCovering (normalize-patterns-list st ps)) : (normalize-prior-clauses st rest)
+    (PriorGuarded ps ids prop) : rest -> (PriorGuarded (normalize-patterns-list st ps) ids prop) : (normalize-prior-clauses st rest)
+
+  normalize-patterns-list :: Store -> List CorePattern -> List CorePattern
+  normalize-patterns-list st ps = case ps of
+    [] -> []
+    p : rest -> (normalize-pattern-types st p) : (normalize-patterns-list st rest)
+
+  normalize-case-guards :: Store -> List PriorCaseGuard -> List PriorCaseGuard
+  normalize-case-guards st priors = case priors of
+    [] -> []
+    (MkPriorCaseGuard p ids prop) : rest -> (MkPriorCaseGuard (normalize-pattern-types st p) ids prop) : (normalize-case-guards st rest)
+
+  extend-equation-prefix :: List CorePattern -> CoreTerm -> List (List CorePattern) -> List (List CorePattern)
+  extend-equation-prefix patterns body earlier = case body of
+    CRequire sp ty inner -> extend-equation-prefix patterns inner earlier
+    CError sp -> earlier
+    other -> if core-alternative-covers body && refutable-equation-proofs patterns then patterns : earlier else earlier
+  scoped-core-equation-facts :: ProofScope -> List (List CorePattern) -> List CorePattern -> List Proposition
+  scoped-core-equation-facts gamma earlier patterns = case earlier of
+    [] -> []
+    first : rest ->
+      (case single-refutable-column first patterns None of
+        Some (prior, current) -> (case pattern-value current of
+          Some value -> scoped-core-case-facts gamma [] value prior False
+          None -> [])
+        None -> []) <> scoped-core-equation-facts gamma rest patterns
+  scoped-prove-operation :: ProofScope -> List Proposition -> String -> CoreTerm -> CoreTerm -> Option Proof
+  scoped-prove-operation gamma facts op first second = case operation-obligation gamma facts op first second of
+    Some (goal, hypotheses) -> case prove hypotheses goal of
+      Some evidence -> if check-proof hypotheses goal evidence then Some evidence else None
+      None -> None
+    None -> None
+  scoped-prove-subtraction :: ProofScope -> List Proposition -> CoreTerm -> CoreTerm -> Option Proof
+  scoped-prove-subtraction gamma facts first second = scoped-prove-operation gamma facts "-" first second
+  scoped-prove-division :: ProofScope -> List Proposition -> CoreTerm -> CoreTerm -> Option Proof
+  scoped-prove-division gamma facts first second = scoped-prove-operation gamma facts "/" first second
+  let-type-may-prove :: UType -> Bool
+  let-type-may-prove ty = case core-list-element ty of
+    Some element -> True
+    None -> integer-carrier (numeric-carrier-view ty) || float-carrier ty
+
+  scoped-refinement-predicate :: ProofScope -> List Proposition -> UType -> CoreTerm -> Option UType
+  scoped-refinement-predicate gamma facts ty body = case refinement-obligation gamma facts ty body of
+    Some (predicate, goal) -> Some predicate
+    None -> None
+  -- The runtime allocator returns a Bytes buffer whose immutable length is
+  -- exactly the checked Nat input. Validate a foreign declaration's proposed
+  -- refinement against that kernel fact; source text supplies no assumption.
+  allocation-result-contract :: Nat -> UType -> Bool
+  allocation-result-contract input result = case result of
+    URefine output name carrier predicate -> input /= output && contract-equal carrier (UCon "Bytes" KType) && valid-type result &&
+      (let nat = UCon "Nat" KType in
+       let gamma = make-proof-scope [(input, nat), (output, UCon "Bytes" KType)] [] in
+       let actual = UIndex nat (IRigid input "#allocation-length" 0) in
+       let opened = substitute-bound [(input, actual)] result in
+       let fact = PCompare Equal (byte-length-variable output) (proof-variable input) in
+       case scoped-prove-refinement gamma [fact] opened (CLocal (Span 0 0 1 1) carrier output "#allocation-result" []) of Some evidence -> True; None -> False)
+    other -> contract-equal result (UCon "Bytes" KType)
+  -- The runtime read returns a Nat between zero and 255. Check a source
+  -- promise semantically, so Int-promoted aliases have the same authority
+  -- as direct Nat bounds without making mutable reads stable observations.
+  byte-read-result-contract :: UType -> Bool
+  byte-read-result-contract result = case result of
+    URefine output name carrier predicate -> contract-equal carrier (UCon "Nat" KType) && valid-type result &&
+      (let gamma = make-proof-scope [(output, carrier)] [] in
+       let facts = [PCompare AtLeast (proof-variable output) (AInteger 0), PCompare AtMost (proof-variable output) (AInteger 255)] in
+       case scoped-prove-refinement gamma facts result (CLocal (Span 0 0 1 1) carrier output "#byte-read-result" []) of Some evidence -> True; None -> False)
+    other -> contract-equal result (UCon "Nat" KType)
+  byte-read-contract :: UType -> Bool
+  byte-read-contract ty = valid-type ty && byte-read-bytes-contract ty
+  -- Observe the checked scheme without rewriting its binders or required
+  -- guards. Those remain on the registered declaration and every application.
+  byte-read-bytes-contract :: UType -> Bool
+  byte-read-bytes-contract ty = case ty of
+    URequire predicates body -> byte-read-bytes-contract body
+    UFun input result -> contract-equal input (UCon "Bytes" KType) && byte-read-index-contract result
+    UFunEff input (URow UEnd) result -> contract-equal input (UCon "Bytes" KType) && byte-read-index-contract result
+    UPi id name input (URow UEnd) result -> contract-equal input (UCon "Bytes" KType) && byte-read-index-contract result
+    other -> False
+  byte-read-index-contract :: UType -> Bool
+  byte-read-index-contract ty = case ty of
+    URequire predicates body -> byte-read-index-contract body
+    UFun index result -> nat-type index && byte-read-required-result-contract result
+    UFunEff index (URow UEnd) result -> nat-type index && byte-read-required-result-contract result
+    UPi id name index (URow UEnd) result -> nat-type index && byte-read-required-result-contract result
+    other -> False
+  byte-read-required-result-contract :: UType -> Bool
+  byte-read-required-result-contract ty = case ty of
+    URequire predicates body -> byte-read-required-result-contract body
+    other -> byte-read-result-contract ty
+  byte-allocation-contract :: UType -> Bool
+  byte-allocation-contract ty = valid-type ty && (case ty of
+    UFun domain result -> nat-type domain && contract-equal result (UCon "Bytes" KType)
+    UPi input name domain row result -> nat-type domain && contract-equal row (URow UEnd) && allocation-result-contract input result
+    other -> False)
+  scoped-prove-refinement :: ProofScope -> List Proposition -> UType -> CoreTerm -> Option Proof
+  scoped-prove-refinement gamma facts ty body = case refinement-goal gamma facts ty body of
+    Some goal -> let hypotheses = goal-assumptions gamma facts [goal] in case prove hypotheses goal of
+      Some evidence -> if check-proof hypotheses goal evidence then Some evidence else None
+      None -> None
+    None -> None
+  -- Proof references carry their actual declared predicate. Opening the
+  -- refinement at the checked payload supplies the expected proposition;
+  -- neither a source spelling nor an annotated witness can establish it.
+  proof-clauses :: List CoreClause -> Bool
+  proof-clauses clauses = case clauses of [] -> True; (CoreClause s patterns body) : rest -> proof-term (proof-patterns patterns empty-proof-scope) [] body && proof-clauses rest
+
+  -- Inference may discover another local is Nat after an earlier branch
+  -- has been checked. That adds a domain fact and can change citation
+  -- positions. Seal against the completed types: keep a valid certificate,
+  -- otherwise search again in the actual frozen context. The independent
+  -- proof-term pass still checks the resulting certificate without repair.
+  refresh-case-alternatives :: ProofScope -> List Proposition -> CoreTerm -> CoreTerm -> CoreTerm
+  refresh-case-alternatives gamma facts value alternatives =
+    refresh-case-alternatives-with gamma facts value [] alternatives
+  refresh-case-alternatives-with :: ProofScope -> List Proposition -> CoreTerm -> List PriorCaseGuard -> CoreTerm -> CoreTerm
+  refresh-case-alternatives-with gamma facts value priors alternatives = case alternatives of
+    CAlternative sp pattern body rest -> let bound = scope-case-pattern gamma facts value pattern in
+      let branch-facts = prior-guard-case-facts bound facts value pattern priors <> case-branch-facts bound facts value pattern True in
+      let refreshed = refresh-certificates bound branch-facts body in
+      CAlternative sp pattern refreshed
+        (refresh-case-alternatives-with (proof-after-writes gamma (guard-fallthrough-writes refreshed)) (case-rest-facts gamma facts value pattern refreshed) value (extend-case-guards bound branch-facts pattern refreshed priors) rest)
+    other -> other
+  refresh-certificates :: ProofScope -> List Proposition -> CoreTerm -> CoreTerm
+  refresh-certificates gamma facts term = case term of
+    CHandler s ty returned operations -> CHandler s ty (refresh-certificates gamma facts returned) (refresh-certificates gamma facts operations)
+    CHandle s ty label residual body handled-by -> CHandle s ty label residual (refresh-after-term gamma facts handled-by body) (refresh-certificates gamma facts handled-by)
+    CHandlerOperation s slot openings row closure rest -> CHandlerOperation s slot openings row (refresh-certificates gamma facts closure) (refresh-certificates gamma facts rest)
+    CInt sp (URefine id name carrier predicate) text -> let refined = URefine id name carrier predicate in
+      let value = refresh-certificates gamma facts (CInt sp carrier text) in
+      (case scoped-prove-refinement gamma facts refined value of Some evidence -> CRefine sp refined evidence value; None -> CError sp)
+    CRefineProof s ty witness body -> CRefineProof s ty (refresh-after-term gamma facts body witness) (refresh-certificates gamma facts body)
+    CRefine s ty evidence body -> let out = refresh-certificates gamma facts body in
+      if certified-refinement gamma facts ty evidence out then CRefine s ty evidence out
+      else case scoped-prove-refinement gamma facts ty out of Some fresh -> CRefine s ty fresh out; None -> CError s
+    CForget s ty body -> CForget s ty (refresh-certificates gamma facts body)
+    CCast s ty body -> CCast s ty (refresh-certificates gamma facts body)
+    CRequire s ty body -> case ty of
+      URequire predicates result -> case scoped-core-predicates gamma predicates of Some ps -> CRequire s ty (refresh-certificates gamma (ps <> facts) body); None -> CError s
+      other -> CError s
+    CDischarge s ty evidence _ body -> let call = refresh-certificates gamma facts body in
+      let (scope, live) = discharge-scope gamma facts call in
+      case scoped-prove-predicates scope live (core-type call) of
+        Some fresh -> CDischarge s ty fresh False call
+        None -> CError s
+    CProved s ty evidence body -> let out = refresh-certificates gamma facts body in
+      if certified-operation gamma facts ty evidence out then CProved s ty evidence out
+      else case out of
+        CPrimitive at result op (CArgument a first (CArgument b second (CArgumentsEnd end))) ->
+          if same-number-sort ty result && same-number-sort result (core-type first) then
+            (case scoped-prove-operation gamma facts op first second of
+              Some fresh -> CProved s ty fresh out
+              None -> CError s)
+          else CError s
+        other -> CError s
+    CApply s ty f x -> CApply s ty (refresh-certificates gamma facts f) (refresh-after-term gamma facts f x)
+    CApplyEff s ty row f x -> CApplyEff s ty row (refresh-certificates gamma facts f) (refresh-after-term gamma facts f x)
+    CErasedApply s ty row f witness -> CErasedApply s ty row (refresh-certificates gamma facts f) (refresh-after-term gamma facts f witness)
+    CProofSearch s predicate assumption evidence ->
+      if scoped-erased-witness gamma facts predicate term then term else case prove-erased-goal gamma facts predicate assumption of
+        Some fresh -> CProofSearch s predicate assumption fresh
+        None -> if assumption then CError s else case prove-omega-erased-goal gamma facts predicate of
+          Some fresh -> CProofSearch s predicate False fresh
+          None -> CError s
+    CProofComb s predicate rule args -> if rule == "with" then (case args of
+      CArgument a (CProofRef b premise id name) (CArgument c evidence (CArgument d closing (CArgumentsEnd end))) ->
+        let checked = refresh-certificates gamma facts evidence in
+        CProofComb s predicate rule (CArgument a (CProofRef b premise id name) (CArgument c checked (CArgument d (refresh-certificates (scope-erased id premise gamma) facts closing) (CArgumentsEnd end))))
+      other -> CError s) else CProofComb s predicate rule (refresh-certificates gamma facts args)
+    CDecision s ty predicate condition -> CDecision s ty predicate (refresh-certificates gamma facts condition)
+    CScope s ty region evidence callback -> CScope s ty region evidence (refresh-certificates gamma facts callback)
+    CMemoScope s ty region body -> CMemoScope s ty region (refresh-certificates gamma facts body)
+    CSpawn s ty token body -> CSpawn s ty (refresh-certificates gamma facts token) (refresh-certificates gamma facts body)
+    CJoin s ty token body -> CJoin s ty (refresh-certificates gamma facts token) (refresh-certificates gamma facts body)
+    CWith s ty given value body -> CWith s ty given (refresh-certificates gamma facts value) (refresh-after-term gamma facts value body)
+    CLambda s ty pattern body -> let writes = [(s, (None :: Option UType))] in
+      CLambda s ty pattern (refresh-certificates (proof-pattern pattern (proof-after-writes gamma writes)) (facts-after-writes gamma facts writes) body)
+    CLet s ty id name sc rhs body -> let value = refresh-certificates gamma facts rhs in
+      let base = case scoped-core-let-fact gamma facts id sc value of Some p -> p : facts; None -> facts in
+      let more = let-abort-narrowing-facts gamma base value in
+      let next-gamma = scope-let gamma facts id sc value in
+      if writes-move-nothing next-gamma more then
+        CLet s ty id name sc value (refresh-certificates next-gamma (prepend-ref-set-post-fact gamma facts value more) body)
+      else
+        let writes = core-mutable-writes value in
+        CLet s ty id name sc value (refresh-certificates (proof-after-writes next-gamma writes) (prepend-ref-set-post-fact gamma facts value (facts-after-writes gamma more writes)) body)
+    CRecursiveFunctions s ty members body -> let bound = recursive-proof-scope gamma members in
+      CRecursiveFunctions s ty (map-recursive-functions (refresh-certificates bound facts) members) (refresh-certificates bound facts body)
+    CRecursiveValues s ty region members body ->
+      let (bound, live) = recursive-value-proof-scope gamma facts members in
+      CRecursiveValues s ty region (map-recursive-functions (refresh-certificates bound live) members) (refresh-certificates bound live body)
+    CIf s ty condition yes no -> let c = refresh-certificates gamma facts condition in
+      let no-proofs = case gamma.proofs of [] -> True; other -> False in
+      let yes-gamma = if no-proofs then gamma else proof-after-writes gamma (scoped-branch-writes c True) in
+      let no-gamma = if no-proofs then gamma else proof-after-writes gamma (scoped-branch-writes c False) in
+      CIf s ty c (refresh-certificates yes-gamma (scoped-branch-facts gamma facts c True) yes)
+        (refresh-certificates no-gamma (scoped-branch-facts gamma facts c False) no)
+    CCase s ty value alts -> let scrutinee = refresh-certificates gamma facts value in
+      let (scope, live) = term-scope gamma facts scrutinee in
+      CCase s ty scrutinee (refresh-case-alternatives scope live scrutinee alts)
+    CTuple s ty fields -> CTuple s ty (refresh-certificates gamma facts fields)
+    CPolyIntro s ty ids body -> CPolyIntro s ty ids (refresh-certificates gamma facts body)
+    CPolyElim s ty value args -> CPolyElim s ty (refresh-certificates gamma facts value) args
+    CQualIntro s ty givens body -> CQualIntro s ty givens (refresh-certificates gamma facts body)
+    CQualElim s ty value evidence -> CQualElim s ty (refresh-certificates gamma facts value) evidence
+    CPrimitive s ty op args -> CPrimitive s ty op (refresh-certificates gamma facts args)
+    CGuard s ty condition body -> let c = refresh-certificates gamma facts condition in
+      let guard-gamma = case gamma.proofs of [] -> gamma; other -> proof-after-writes gamma (scoped-branch-writes c True) in
+      CGuard s ty c (refresh-certificates guard-gamma (scoped-branch-facts gamma facts c True) body)
+    CArgument s value rest -> CArgument s (refresh-certificates gamma facts value) (refresh-after-term gamma facts value rest)
+    CAlternative s pattern body rest -> CAlternative s pattern (refresh-certificates (proof-pattern pattern gamma) facts body) (refresh-certificates gamma facts rest)
+    other -> term
+
+  -- Whether a write list can change this scope at all. `proof-after-writes`
+  -- clears only proof bindings and `facts-after-writes` clears only facts, so
+  -- a scope with neither is returned unchanged by every write list. This is
+  -- an identity, not an approximation: both are the identity on such a scope
+  -- by their own definitions.
+  refresh-after-term :: ProofScope -> List Proposition -> CoreTerm -> CoreTerm -> CoreTerm
+  refresh-after-term gamma facts first rest = let (scope, live) = term-scope gamma facts first in
+    refresh-certificates scope live rest
+
+  -- Preconditions are proof metadata. Calls retain their obligation until a
+  -- CDischarge checks it; CRequire is permitted only at a declared boundary.
+  simp-sterm-to-pval :: STerm -> PVal STerm
+  simp-sterm-to-pval t = case t of
+    SInt n -> PVNat n
+    SAdd a b -> PVSymAdd (simp-sterm-to-pval a) (simp-sterm-to-pval b)
+    SSub a b -> PVSymSub (simp-sterm-to-pval a) (simp-sterm-to-pval b)
+    SMul a b -> PVSymMul (simp-sterm-to-pval a) (simp-sterm-to-pval b)
+    other -> PVOpaque other
+
+  simp-sterms-to-pvals :: List STerm -> PValList STerm
+  simp-sterms-to-pvals xs = case xs of
+    [] -> PVEnd
+    first : rest -> PVArg (simp-sterm-to-pval first) (simp-sterms-to-pvals rest)
+
+  simp-pvals-to-sterms :: PValList STerm -> Option (List STerm)
+  simp-pvals-to-sterms xs = case xs of
+    PVEnd -> Some []
+    PVArg v rest -> case simp-pval-to-sterm v of
+      Some t -> case simp-pvals-to-sterms rest of
+        Some more -> Some (t : more)
+        None -> None
+      None -> None
+
+  simp-pval-to-sterm :: PVal STerm -> Option STerm
+  simp-pval-to-sterm v = case v of
+    PVNat n -> Some (SInt n)
+    PVBool True -> Some (SVar "#bool:True")
+    PVBool False -> Some (SVar "#bool:False")
+    PVStr s -> Some (SVar ("#str:" <> s))
+    PVSymAdd l r -> case simp-pval-to-sterm l of
+      Some a -> case simp-pval-to-sterm r of Some b -> Some (SAdd a b); None -> None
+      None -> None
+    PVSymSub l r -> case simp-pval-to-sterm l of
+      Some a -> case simp-pval-to-sterm r of Some b -> Some (SSub a b); None -> None
+      None -> None
+    PVSymMul l r -> case simp-pval-to-sterm l of
+      Some a -> case simp-pval-to-sterm r of Some b -> Some (SMul a b); None -> None
+      None -> None
+    PVOpaque t -> Some t
+    PVCon name fields -> case simp-pvals-to-sterms fields of
+      Some ts -> Some (sapp ("#pcon:" <> name) ts)
+      None -> None
+    PVTuple fields -> case simp-pvals-to-sterms fields of
+      Some ts -> Some (sapp "#ptuple" ts)
+      None -> None
+    PVClosure _ _ _ -> None
+    PVPartial _ _ _ -> None
+
+  simp-erased-goal :: List PromotedFn -> ProofScope -> List Proposition -> UType -> Bool
+  simp-erased-goal proms gamma facts predicate =
+    simp-erased-goal-with proms [] gamma facts predicate
+
+  -- Sort environment and `#[simp]` / named proof lemma extraction.
+  scoped-erased-witness-with :: List PromotedFn -> ProofScope -> List Proposition -> UType -> CoreTerm -> Bool
+  scoped-erased-witness-with proms gamma facts expected witness = scoped-erased-witness-lemmas proms [] gamma facts expected witness
+
+  constructor-index-parts :: CoreTerm -> Option (String, UType, CoreTerm)
+  constructor-index-parts term = case constructor-app-parts term of
+    Some (name, ctor-ty, [child]) -> Some (name, ctor-ty, child)
+    other -> None
+
+  patterns-result :: UType -> List CorePattern -> Option UType
+  patterns-result expected patterns = patterns-result-in [] [] expected patterns
+  contract-quants-closed :: List Quant -> Bool
+  contract-quants-closed qs = effect-quants-scoped qs [] && closed-quants qs
+  -- `contract-scheme-closed` is a six-way conjunction, so a refusal names
+  -- nothing. This reports the first clause that refused; the checking form
+  -- stays the one every caller uses.
+  contract-scheme-refusal :: Scheme -> Option String
+  contract-scheme-refusal sc =
+    if not (declaration-scheme-closed sc) then Some "body kind is neither a value type nor a proposition"
+    else if not (valid-type (scheme-body sc)) then Some "body is not a valid type"
+    else if not (scheme-index-scope [] sc) then Some "an index is out of scope"
+    else if not (contract-quants-closed (scheme-params sc)) then Some "a quantifier is not closed"
+    else if not (effect-type-scope (scheme-params sc) (scheme-body sc)) then Some "an effect row is out of scope"
+    else if not (effect-requirements (scheme-params sc) (scheme-requirements sc)) then Some "a requirement is out of scope"
+    else None
+  contract-scheme-closed :: Scheme -> Bool
+  contract-scheme-closed sc = declaration-scheme-closed sc && valid-type (scheme-body sc)
+    && scheme-index-scope [] sc && contract-quants-closed (scheme-params sc)
+    && effect-type-scope (scheme-params sc) (scheme-body sc)
+    && effect-requirements (scheme-params sc) (scheme-requirements sc)
+  definition-clause-types :: UType -> List CoreClause -> Bool
+  definition-clause-types ty clauses = definition-clause-types-in [] [] ty clauses
+  definition-given-types :: List Requirement -> List CoreGiven -> Bool
+  definition-given-types requirements givens = definition-given-types-in [] [] requirements givens
+  core-definition-result-types-with-families :: List TypeFamilyRuleSet -> CoreDefinition -> Bool
+  core-definition-result-types-with-families fams definition = core-definition-result-types-with fams [] definition
+  core-definition-result-types-with-sources :: List TypeFamilyRuleSet -> BodyBindings -> List GuardedBinding -> TotalCoreSources -> CoreDefinition -> Bool
+  core-definition-result-types-with-sources fams bodies guards sources definition =
+    let scheme = definition.scheme in
+    let scope = with-proof-core-sources sources (with-guarded-bindings guards (with-checked-body-bindings bodies (make-proof-scope (opening-value-types (definition.openings)) []))) in
+    (case definition.clauses of [] -> False; first : rest -> True)
+      && definition-given-types-in fams [] (map-requirements (substitute-bound (definition.openings)) (scheme-requirements scheme)) (definition.givens)
+      && definition-source-clause-types fams scope (substitute-bound (definition.openings) (scheme-body scheme)) (definition.clauses)
+  definition-source-clause-types :: List TypeFamilyRuleSet -> ProofScope -> UType -> List CoreClause -> Bool
+  definition-source-clause-types fams scope expected clauses = case clauses of
+    [] -> True
+    CoreClause sp patterns body : rest -> let gamma = proof-patterns patterns scope in
+      (case patterns-result-in fams [] expected patterns of
+        Some result -> body-types-equal (normalize-core-type-facts gamma [] (reduce-types fams [] result)) (normalize-core-type-facts gamma [] (reduce-types fams [] (core-type body)))
+        None -> False) && definition-source-clause-types fams scope expected rest
+
+  proof-contract-clauses :: List BodyBinding -> List GuardedBinding -> UType -> List CoreClause -> Bool
+  proof-contract-clauses bodies guards expected clauses = proof-contract-clauses-with bodies guards [] expected clauses
+  proof-contract-clauses-with :: List BodyBinding -> List GuardedBinding -> List (Nat, UType) -> UType -> List CoreClause -> Bool
+  proof-contract-clauses-with bodies guards values expected clauses = case check-body-bindings bodies of
+    Some checked -> proof-contract-clauses-checked checked guards values expected clauses
+    None -> False
+  proof-contract-clauses-checked :: BodyBindings -> List GuardedBinding -> List (Nat, UType) -> UType -> List CoreClause -> Bool
+  proof-contract-clauses-checked bodies guards values expected clauses =
+    proof-contract-clauses-checked-in [] [] bodies guards values expected clauses
+  proof-contract-clauses-checked-in :: List TypeFamilyRuleSet -> List PromotedFn -> BodyBindings -> List GuardedBinding -> List (Nat, UType) -> UType -> List CoreClause -> Bool
+  proof-contract-clauses-checked-in fams proms bodies guards values expected clauses =
+    proof-contract-clauses-checked-in-effects fams proms bodies guards [] values expected clauses
+  proof-equations-refusal :: List TypeFamilyRuleSet -> List PromotedFn -> ProofScope -> UType -> List PriorClause -> List CoreClause -> String
+  proof-equations-refusal fams proms scope expected earlier clauses = case clauses of
+    [] -> "no refused equation"
+    (CoreClause sp patterns body) : rest ->
+      let gamma = proof-patterns patterns scope in
+      let facts = scoped-prior-equation-facts gamma earlier patterns in
+      case patterns-result-in fams proms expected patterns of
+        None -> "equation patterns do not match the declared telescope"
+        Some result -> if proof-expected-in fams proms gamma facts result body then
+          proof-equations-refusal fams proms scope expected (extend-equation-prefix-with gamma facts patterns body earlier) rest
+          else proof-expected-refusal fams proms gamma facts result body
+  proof-expected-refusal :: List TypeFamilyRuleSet -> List PromotedFn -> ProofScope -> List Proposition -> UType -> CoreTerm -> String
+  proof-expected-refusal fams proms gamma facts expected term = case reduce-types fams proms expected of
+    URequire predicates result -> case term of
+      CRequire sp ty body -> case scoped-core-predicates gamma predicates of
+        Some introduced -> if contract-equal-in fams proms expected ty then proof-expected-refusal fams proms gamma (introduced <> facts) result body
+          else "required body type differs from the declared contract"
+        None -> "required predicates cannot be reconstructed in the equation scope: " <> canonical-json (carrier-tree predicates) <> " types " <> canonical-json (proof-scope-types-document (gamma.types))
+      other -> "required contract has no retained introduction"
+    other -> proof-witness-refusal gamma facts expected term
+  proof-witness-refusal :: ProofScope -> List Proposition -> UType -> CoreTerm -> String
+  proof-witness-refusal gamma facts expected term =
+    if not (scoped-contract-equal-in gamma facts expected (core-type term)) then
+      "proof annotation mismatch: declared " <> show expected <> ", scoped " <> show (normalize-core-type-facts gamma facts expected)
+        <> ", retained " <> show (core-type term) <> ", scoped retained " <> show (normalize-core-type-facts gamma facts (core-type term))
+        <> "; declared tree " <> canonical-json (carrier-tree (normalize-core-type-facts gamma facts expected))
+        <> "; retained tree " <> canonical-json (carrier-tree (normalize-core-type-facts gamma facts (core-type term)))
+    else case term of
+      CProofComb sp predicate "bv_decide" (CArgument at (CString site carrier text) (CArgumentsEnd end)) ->
+        if not (scoped-contract-equal-in gamma facts expected predicate) then
+          "retained bitvector predicate differs from the declared goal: " <> canonical-json (carrier-tree expected) <> " / " <> canonical-json (carrier-tree predicate)
+        else if core-bv-replay gamma facts (normalize-core-type-facts gamma facts expected) text then
+          "actual bitvector certificate replay succeeded; an enclosing proof contract declined"
+        else "actual retained bitvector certificate replay declined: " <> bv-goal-refusal gamma facts (normalize-core-type-facts gamma facts expected)
+      CProofComb sp predicate "with" spine -> case proof-spine-list spine of
+        Some [CProofRef at premise id name, evidence, closing] ->
+          if not (scoped-erased-witness gamma facts premise evidence) then "proof citation " <> name <> ": " <> proof-term-refusal gamma facts evidence
+          else "proof citation " <> name <> " continuation: " <> proof-witness-refusal (scope-erased id premise gamma) facts expected closing
+        other -> proof-term-refusal gamma facts term
+      other -> proof-term-refusal gamma facts term
+  proof-scope-types-document :: List (Nat, UType) -> Json
+  proof-scope-types-document types = case types of
+    [] -> JArrEnd
+    (id, ty) : rest -> JArr (JArr (JNum (nat-to-int id)) (JArr (carrier-tree ty) JArrEnd)) (proof-scope-types-document rest)
+  proof-term-refusal :: ProofScope -> List Proposition -> CoreTerm -> String
+  proof-term-refusal gamma facts term = case term of
+    CLet sp ty id name sc rhs body -> if not (proof-term gamma facts rhs) then "let " <> name <> ": " <> proof-term-refusal gamma facts rhs
+      else let writes = core-mutable-writes rhs in
+        let base = case scoped-core-let-fact gamma facts id sc rhs of Some fact -> fact : facts; None -> facts in
+        let introduced = let-abort-narrowing-facts gamma base rhs in
+        proof-term-refusal (proof-after-writes (scope-let gamma facts id sc rhs) writes) (prepend-ref-set-post-fact gamma facts rhs (facts-after-writes gamma introduced writes)) body
+    CApply sp ty fun argument -> proof-application-refusal gamma facts ty (URow UEnd) fun argument
+    CApplyEff sp ty row fun argument -> proof-application-refusal gamma facts ty row fun argument
+    CDischarge sp ty evidence _ body -> if not (required-call gamma facts body) then "required call: " <> proof-term-refusal gamma facts body
+      else "required-call arithmetic certificate or discharged result type does not match"
+    CLocal sp ty id name actuals -> case proof-local id gamma of
+      Some declared -> "local " <> name <> " has " <> show ty <> ", declared " <> show declared
+      None -> "local " <> name <> " is absent from the reconstructed proof scope"
+    CRefine sp ty evidence body -> "refinement certificate for " <> show ty
+    CRefineProof sp ty witness body -> "explicit refinement witness for " <> show ty
+    CForget sp ty body -> if not (proof-term gamma facts body) then proof-term-refusal gamma facts body else "refinement projection from " <> show (core-type body) <> " to " <> show ty
+    CCast sp ty body -> proof-term-refusal gamma facts body
+    CProofComb sp predicate rule spine -> case (rule, proof-spine-list spine) of
+      ("with", Some [CProofRef at premise id name, evidence, closing]) ->
+        if not (scoped-erased-witness gamma facts premise evidence) then "proof citation " <> name <> ": " <> proof-term-refusal gamma facts evidence
+        else "proof citation " <> name <> " continuation: " <> proof-term-refusal (scope-erased id premise gamma) facts closing
+      other -> "proof rule " <> rule <> " at type " <> show predicate
+        <> (if string-starts-with "plan:" rule then
+          (if verify-tactic-plan [] [] gamma facts predicate (string-drop 5 rule) then " (retained replay passes)" else " (retained replay refuses)")
+          else "")
+    CUse sp ty name role actuals -> "proof global " <> name <> " at type " <> show ty
+    other -> "retained proof term at type " <> show (core-type term)
+  proof-application-refusal :: ProofScope -> List Proposition -> UType -> UType -> CoreTerm -> CoreTerm -> String
+  proof-application-refusal gamma facts ty row fun argument =
+    if not (proof-term gamma facts fun) then proof-term-refusal gamma facts fun
+    else if not (proof-after-term gamma facts fun argument) then let (scope, live) = term-scope gamma facts fun in proof-term-refusal scope live argument
+    else case arrow-result gamma facts (core-type fun) argument of
+      None -> "application telescope " <> show (core-type fun) <> " cannot accept " <> show (core-type argument)
+      Some (result, effects) -> if not (contract-equal result ty && contract-equal effects row) then
+        "application reconstructs " <> show result <> " ! " <> show effects <> ", retained " <> show ty <> " ! " <> show row
+        else "earlier application in the retained call spine does not match its telescope"
+
+  numeric-method-operation :: CoreTerm -> CoreTerm -> CoreTerm -> Option String
+  numeric-method-operation method first second = None
+
+  -- Existing type-only proof APIs keep their interface. Definition-aware
+  -- elaboration uses the scoped variants; Core reconstructs those scopes.
+  prove-refinement :: List (Nat, UType) -> List Proposition -> UType -> CoreTerm -> Option Proof
+  prove-refinement gamma facts ty body = scoped-prove-refinement (make-proof-scope gamma []) facts ty body
+  prove-predicates :: List (Nat, UType) -> List Proposition -> UType -> Option (List Proof)
+  prove-predicates gamma facts ty = scoped-prove-predicates (make-proof-scope gamma []) facts ty
+  core-predicates :: List (Nat, UType) -> UType -> Option (List Proposition)
+  core-predicates gamma ty = scoped-core-predicates (make-proof-scope gamma []) ty
+  core-condition :: List (Nat, UType) -> List Proposition -> CoreTerm -> Option Proposition
+  core-condition gamma facts term = scoped-core-condition (make-proof-scope gamma []) facts term
+  core-let-fact :: List (Nat, UType) -> List Proposition -> Nat -> Scheme -> CoreTerm -> Option Proposition
+  core-let-fact gamma facts id sc rhs = scoped-core-let-fact (make-proof-scope gamma []) facts id sc rhs
+  prove-subtraction :: List (Nat, UType) -> List Proposition -> CoreTerm -> CoreTerm -> Option Proof
+  prove-subtraction gamma facts first second = scoped-prove-subtraction (make-proof-scope gamma []) facts first second
+
+  -- A global call gets no semantics from its annotation. Lookup starts in
+  -- the actual declaration-owned body context and checks the complete type.
+  float-has-lower-bound :: List Proposition -> Arithmetic -> Bool
+  float-has-lower-bound hyps x = case hyps of
+    [] -> False
+    p : rest ->
+      let ok = case p of
+            PCompare Equal (ACall op (AArgument (AInteger _) (AArgument y AArgumentsEnd))) (AInteger 1) ->
+              (op == "#kernel.fle" || op == "#kernel.flt") && arithmetic-equal y x
+            other -> False in
+      ok || float-has-lower-bound rest x
+
+  scoped-total-call-index :: ProofScope -> List Proposition -> CoreTerm -> Option UType
+  scoped-total-call-index gamma facts term = if not (proof-term gamma facts term) then None else case actual-index gamma facts term of
+    Some (UIndexCall function arguments) -> Some (UIndexCall function arguments)
+    other -> None
+
+  total-core-sort :: UType -> Option String
+  total-core-sort ty = case ty of
+    UCon name KType -> if name == "Nat" || name == "Int" || name == "Bool" || name == "Bytes" || name == "I64" then Some name else None
+    other -> None
+  -- A checked result/local refinement keeps the same numeric runtime carrier.
+  -- Domains remain plain sorts; this does not erase an input obligation.
+  total-core-value-sort :: UType -> Option String
+  total-core-value-sort ty = case refinement-view ty of
+    URefine id name carrier predicate -> case total-core-sort carrier of
+      Some sort -> if total-core-has sort ["Nat", "Int", "I64"] then Some sort else None
+      None -> None
+    other -> total-core-sort ty
+  total-core-json-list :: List Json -> Json
+  total-core-json-list values = case values of [] -> JArrEnd; first : rest -> JArr first (total-core-json-list rest)
+  total-core-text-list :: List String -> Json
+  total-core-text-list values = case values of [] -> JArrEnd; first : rest -> JArr (JStr first) (total-core-text-list rest)
+  total-core-field :: String -> Json -> Json
+  total-core-field name value = case value of JObj key item rest -> if name == key then item else total-core-field name rest; other -> JNull
+  total-core-text :: Json -> String
+  total-core-text value = case value of JStr text -> text; other -> ""
+  total-core-members :: Json -> List Json
+  total-core-members values = case values of JArr first rest -> first : (total-core-members rest); other -> []
+  total-core-signature :: UType -> Option (List String, String)
+  total-core-signature ty = total-core-signature-into [] ty
+  total-core-signature-into :: List String -> UType -> Option (List String, String)
+  total-core-signature-into backwards ty = case ty of
+    UFun domain result -> case total-core-sort domain of Some sort -> total-core-signature-into (sort : backwards) result; None -> None
+    UFunEff domain (URow UEnd) result -> case total-core-sort domain of Some sort -> total-core-signature-into (sort : backwards) result; None -> None
+    UPi id name domain (URow UEnd) result -> if pi-dependent ty then None else (case total-core-sort domain of Some sort -> total-core-signature-into (sort : backwards) result; None -> None)
+    other -> case total-core-value-sort ty of Some sort -> Some (reverse backwards, sort); None -> None
+  -- Whether an identity is already bound in the accumulator. The accumulator
+  -- is reversed, and this question is about membership, so the order the scan
+  -- walks is irrelevant: it is the same test the slot-indexed lookup made
+  -- before the accumulator was reversed.
+  total-core-scope-bound :: Nat -> List (Option Nat, String) -> Bool
+  total-core-scope-bound id scope = case scope of
+    [] -> False
+    (Some key, sort) : rest -> id == key || total-core-scope-bound id rest
+    (None, sort) : rest -> total-core-scope-bound id rest
+  total-core-local :: Nat -> List (Option Nat, String) -> Nat -> Option (Nat, String)
+  total-core-local id scope slot = case scope of
+    [] -> None
+    (Some key, sort) : rest -> if id == key then Some (slot, sort) else total-core-local id rest (slot + 1)
+    (None, sort) : rest -> total-core-local id rest (slot + 1)
+  -- The lambda scope a clause's patterns bind, in written order.
+  --
+  -- Same reversal as `total-core-signature`: the accumulator is built with
+  -- `Cons` and flipped once at the terminal arm, so arity `a` costs `a` rather
+  -- than `a^2/2`. The scope is read by slot index (`total-core-local`), so the
+  -- order is observable and the flip is what preserves it.
+  total-core-parameters :: List String -> List CorePattern -> Option (List (Option Nat, String))
+  total-core-parameters sorts patterns = total-core-parameters-into [] sorts patterns
+  total-core-parameters-into :: List (Option Nat, String) -> List String -> List CorePattern -> Option (List (Option Nat, String))
+  total-core-parameters-into backwards sorts patterns = case sorts of
+    [] -> case patterns of [] -> Some (reverse backwards); other -> None
+    sort : rest -> case patterns of
+      (CPVar sp ty id name) : more -> case total-core-sort ty of
+        Some actual -> if sort == actual && not (total-core-scope-bound id backwards) then total-core-parameters-into ((Some id, sort) : backwards) rest more else None
+        None -> None
+      (CPWild sp ty) : more -> case total-core-sort ty of
+        Some actual -> if sort == actual then total-core-parameters-into ((None, sort) : backwards) rest more else None
+        None -> None
+      other -> None
+  total-core-flatten :: List CorePattern -> CoreTerm -> (List CorePattern, CoreTerm)
+  total-core-flatten patterns body = total-core-flatten-into (reverse patterns) body
+  total-core-flatten-into :: List CorePattern -> CoreTerm -> (List CorePattern, CoreTerm)
+  total-core-flatten-into backwards body = case body of
+    CLambda sp ty pattern inner -> total-core-flatten-into (pattern : backwards) inner
+    other -> (reverse backwards, body)
+  total-core-definition :: String -> List CoreDefinition -> Option CoreDefinition
+  total-core-definition name definitions = case definitions of
+    [] -> None
+    first : rest -> if name == first.name then Some first else total-core-definition name rest
+  total-core-native-definition :: String -> List CoreDefinition -> Option CoreDefinition
+  total-core-native-definition name definitions = case definitions of
+    [] -> None
+    first : rest -> case export-global (first.name) of
+      Ok native -> if name == native then Some first else total-core-native-definition name rest
+      Err error -> total-core-native-definition name rest
+  total-core-head :: CoreTerm -> CoreTerm
+  total-core-head term = case term of CApply sp ty f x -> total-core-head f; CApplyEff sp ty row f x -> total-core-head f; other -> term
+  total-core-arguments :: CoreTerm -> List CoreTerm -> List CoreTerm
+  total-core-arguments term rest = case term of CApply sp ty f x -> total-core-arguments f (x : rest); CApplyEff sp ty row f x -> total-core-arguments f (x : rest); other -> rest
+  total-core-primitive :: String -> List Json -> Json
+  total-core-primitive operation arguments = JObj "node" (JStr "primitive") (JObj "operation" (JStr operation) (JObj "arguments" (total-core-json-list arguments) JObjEnd))
+  total-core-number :: String -> String -> Json
+  total-core-number sort decimal = JObj "node" (JStr "number") (JObj "sort" (JStr sort) (JObj "decimal" (JStr decimal) JObjEnd))
+  total-core-relation :: String -> Option String
+  total-core-relation relation = if relation == "==" then Some "I64Eq" else if relation == "/=" then Some "I64Ne" else if relation == "<" then Some "I64Lt" else if relation == "<=" then Some "I64Le" else if relation == ">" then Some "I64Gt" else if relation == ">=" then Some "I64Ge" else None
+  total-core-operation :: String -> List CoreTerm -> List Json -> Option Json
+  total-core-operation operation terms values = case terms of
+    [first] -> case values of
+      [value] -> (case total-core-sort (core-type first) of
+        Some sort -> if operation == "negate" && sort == "Int" then Some (total-core-primitive "IntNeg" [value]) else None
+        None -> None)
+      other -> None
+    [first, second] -> case values of
+      [left, right] -> (case total-core-sort (core-type first) of
+        Some sort -> case total-core-sort (core-type second) of
+          Some other -> if sort /= other then None else
+            if sort == "Nat" || sort == "Int" then
+              (let prefix = if sort == "Nat" then "Nat" else "Int" in
+               if operation == "+" then Some (total-core-primitive (prefix <> "Add") [left, right])
+               else if operation == "*" then Some (total-core-primitive (prefix <> "Mul") [left, right])
+               else if operation == "-" && sort == "Int" then Some (total-core-primitive "IntSub" [left, right])
+               else case total-core-relation operation of
+                 Some relation -> Some (total-core-primitive relation [total-core-primitive (prefix <> "Cmp") [left, right], total-core-number "I64" "0"])
+                 None -> None)
+            else if sort == "I64" then (case total-core-relation operation of Some relation -> Some (total-core-primitive relation [left, right]); None -> None)
+            else if sort == "Bool" && (operation == "==" || operation == "/=") then Some (total-core-primitive (if operation == "==" then "BoolEq" else "BoolNe") [left, right]) else None
+          None -> None
+        None -> None)
+      other -> None
+    other -> None
+  total-core-expressions :: List BodyBinding -> TotalCoreIndex -> List (Option Nat, String) -> List CoreTerm -> Option (List Json, List String)
+  total-core-expressions bindings index scope terms = case terms of
+    [] -> Some ([], [])
+    first : rest -> case total-core-expression bindings index scope first of
+      Some (value, calls) -> case total-core-expressions bindings index scope rest of
+        Some (more, others) -> Some (value : more, calls <> others)
+        None -> None
+      None -> None
+  total-core-call :: List BodyBinding -> TotalCoreIndex -> List (Option Nat, String) -> CoreTerm -> Option (Json, List String)
+  total-core-call bindings index scope term = case total-core-head term of
+    CUse sp ty name role [] -> (case total-core-expressions bindings index scope (total-core-arguments term []) of
+      None -> None
+      Some (arguments, references) -> if byte-length-function (core-type term) ty name role then
+        (case arguments of [argument] -> Some (total-core-primitive "BytesLen" [argument], references); other -> None)
+        else case total-core-indexed-definition name index of
+          Some definition -> if role /= "value" || not (contract-equal ty (scheme-body (definition.scheme))) then None else
+            (case export-global name of
+              Ok native -> Some (JObj "node" (JStr "call") (JObj "target" (JStr native) (JObj "arguments" (total-core-json-list arguments) JObjEnd)), name : references)
+              Err error -> None)
+          None -> case body-binding name bindings of
+            Some binding -> if binding-matches name role (mono ty) binding then Some (JObj "node" (JStr "call") (JObj "target" (JStr (binding-native binding)) (JObj "arguments" (total-core-json-list arguments) JObjEnd)), name : references) else None
+            None -> None)
+    CMethod sp ty name owner slot actuals [CEInstance at factory dictionary [] (CEArgumentsEnd end)] ->
+      (case selected-method-body dictionary slot bindings of
+        Some binding -> if not (binding-matches (binding-name binding) "external" (mono ty) binding && method-selection-matches dictionary slot name owner actuals factory binding) then None else
+          (case total-core-expressions bindings index scope (total-core-arguments term []) of
+            Some (arguments, references) -> Some (JObj "node" (JStr "call") (JObj "target" (JStr (binding-native binding)) (JObj "arguments" (total-core-json-list arguments) JObjEnd)), (binding-name binding) : references)
+            None -> None)
+        None -> None)
+    other -> None
+  -- A strict discard of an already evaluated parameter terminates. Unit
+  -- has no wire sort in the total-body language, so erase only this
+  -- checked no-op when its binder is unused in the translated body.
+  total-unit-initializer :: List (Option Nat, String) -> CoreTerm -> Bool
+  total-unit-initializer scope term = case term of
+    CUnit sp (UCon name KType) -> name == "Unit"
+    CLet sp ty id name sc (CLocal rhs field param label []) body ->
+      (case scheme-params sc of
+        [] -> case scheme-requirements sc of
+          [] -> case total-core-local param scope 0 of
+            Some (slot, expected) -> case total-core-value-sort field of
+              Some actual -> expected == actual && contract-equal field (scheme-body sc) && total-unit-initializer scope body
+              None -> False
+            None -> False
+          other -> False
+        other -> False)
+    other -> False
+  total-core-bool-pattern :: CorePattern -> Option Bool
+  total-core-bool-pattern pattern = case pattern of
+    CPConstructor sp ty name [] constructor (CPDone end) | bool-type ty && bool-type constructor ->
+      if name == "True" then Some True else if name == "False" then Some False else None
+    other -> None
+  total-core-conditional :: List BodyBinding -> TotalCoreIndex -> List (Option Nat, String) -> UType -> CoreTerm -> CoreTerm -> CoreTerm -> Option (Json, List String)
+  total-core-conditional bindings index scope result condition yes no =
+    if not (bool-type (core-type condition) && contract-equal result (core-type yes) && contract-equal result (core-type no)) then None else
+    case total-core-expression bindings index scope condition of
+      Some (test, called) -> case total-core-expression bindings index scope yes of
+        Some (first, left) -> case total-core-expression bindings index scope no of
+          Some (second, right) -> Some (JObj "node" (JStr "if") (JObj "condition" test (JObj "yes" first (JObj "no" second JObjEnd))), called <> left <> right)
+          None -> None
+        None -> None
+      None -> None
+  total-core-expression :: List BodyBinding -> TotalCoreIndex -> List (Option Nat, String) -> CoreTerm -> Option (Json, List String)
+  total-core-expression bindings index scope term = if not (contract-equal (core-effects term) (URow UEnd)) then None else case term of
+    CLocal sp ty id name [] -> (case total-core-local id scope 0 of
+      Some (slot, expected) -> case total-core-value-sort ty of
+        Some actual -> if expected == actual then Some (JObj "node" (JStr "local") (JObj "slot" (JNum (nat-to-int slot)) JObjEnd), []) else None
+        None -> None
+      None -> None)
+    CInt sp ty decimal -> (case total-core-value-sort ty of Some sort -> Some (total-core-number sort decimal, []); None -> None)
+    CIf sp ty condition yes no -> total-core-conditional bindings index scope ty condition yes no
+    CCase sp ty condition (CAlternative first pattern yes (CAlternative second other no (CAlternativesEnd end))) ->
+      case (total-core-bool-pattern pattern, total-core-bool-pattern other) of
+        (Some True, Some False) -> total-core-conditional bindings index scope ty condition yes no
+        (Some False, Some True) -> total-core-conditional bindings index scope ty condition no yes
+        other -> None
+    CLet sp ty id name sc rhs body -> case scheme-params sc of
+      [] -> case scheme-requirements sc of
+        [] -> if total-unit-initializer scope rhs && contract-equal (scheme-body sc) (UCon "Unit" KType)
+          then total-core-expression bindings index scope body
+          else case total-core-expression bindings index scope rhs of
+            Some (value, called) -> case total-core-value-sort (scheme-body sc) of
+              Some sort -> (case total-core-expression bindings index (scope <> [(Some id, sort)]) body of
+                Some (inside, more) -> Some (JObj "node" (JStr "let") (JObj "value" value (JObj "body" inside JObjEnd)), called <> more)
+                None -> None)
+              None -> None
+            None -> None
+        other -> None
+      other -> None
+    CRefine sp ty evidence body -> total-core-expression bindings index scope body
+    CForget sp ty body -> total-core-expression bindings index scope body
+    CCast sp ty body -> total-core-expression bindings index scope body
+    CPrimitive sp ty operation fields -> (case total-core-term-list fields of
+      Some terms -> (case total-core-expressions bindings index scope terms of
+        Some (values, references) -> (case total-core-operation operation terms values of Some value -> Some (value, references); None -> None)
+        None -> None)
+      None -> None)
+    CUse sp ty name role [] -> (case write-branch-literal term of
+      Some value -> Some (JObj "node" (JStr "bool") (JObj "value" (JBool value) JObjEnd), [])
+      None -> total-core-call bindings index scope term)
+    CApply sp ty f x -> total-core-call bindings index scope term
+    CApplyEff sp ty row f x -> total-core-call bindings index scope term
+    other -> None
+  total-core-term-list :: CoreTerm -> Option (List CoreTerm)
+  total-core-term-list terms = case terms of
+    CArgumentsEnd sp -> Some []
+    CArgument sp first rest -> (case total-core-term-list rest of Some more -> Some (first : more); None -> None)
+    other -> None
+  total-core-row :: List BodyBinding -> TotalCoreIndex -> CoreDefinition -> Option (Json, List String)
+  total-core-row bindings index definition = if not (core-definition-closed definition && core-definition-result-types definition) then None else
+    case scheme-params (definition.scheme) of
+      [] -> case scheme-requirements (definition.scheme) of
+        [] -> case definition.givens of
+          [] -> case definition.clauses of
+            [CoreClause sp patterns body] -> case total-core-signature (scheme-body (definition.scheme)) of
+              Some (parameters, result) -> case export-global (definition.name) of
+                Ok native -> case total-core-flatten patterns body of
+                  (arguments, inner) -> (case total-core-parameters parameters arguments of
+                    Some scope -> (case total-core-expression bindings index scope inner of
+                      Some (value, references) -> Some (JObj "identity" (JStr native) (JObj "parameters" (total-core-text-list parameters) (JObj "result" (JStr result) (JObj "body" value JObjEnd))), references)
+                      None -> None)
+                    None -> None)
+                Err error -> None
+              None -> None
+            other -> None
+          other -> None
+        other -> None
+      other -> None
+  -- The definition list, indexed by the name a lookup asks for.
+  --
+  -- `total-core-gather` walked `definitions` linearly once per reference, so a
+  -- closure of k rows over a list of d definitions cost k*d name comparisons
+  -- before any row was built. The walk is the price of each gather, and the
+  -- gather runs once per binding, so that product was the term that survived
+  -- the sort-once change. One table per gather turns each of those walks into
+  -- a probe. The table's value is the definition, so nothing about what a
+  -- lookup answers moved; a name the list does not hold is still `None`.
+  total-core-index :: List CoreDefinition -> TotalCoreIndex
+  total-core-index definitions = TotalCoreIndex (total-core-index-into definitions hash-map-empty)
+  total-core-index-into :: List CoreDefinition -> HashMap String CoreDefinition -> HashMap String CoreDefinition
+  total-core-index-into definitions table = case definitions of
+    [] -> table
+    definition : rest -> total-core-index-into rest (hash-map-insert (definition.name) definition table)
+  total-core-indexed-definition :: String -> TotalCoreIndex -> Option CoreDefinition
+  total-core-indexed-definition name index = case index of TotalCoreIndex table -> hash-map-lookup name table
+
+  -- The table's ordering, applied once instead of per row.
+  --
+  -- `total-core-gather` used to insert each row into a sorted `List Json`, so a
+  -- closure of k rows cost k sorted insertions into a list of up to k rows.
+  -- The gather now collects the rows in dependency order and this orders them
+  -- once, then applies the duplicate rule in one adjacency pass. Nothing
+  -- observable moved: the order is the same identity order, and a stable sort
+  -- keeps the first gathered row of an identity group first, which is the row
+  -- the sorted insertion kept. A group whose canonical bytes disagree still
+  -- refuses the table.
+  total-core-identity :: Json -> String
+  total-core-identity row = total-core-text (total-core-field "identity" row)
+  total-core-halve :: List Json -> List Json -> List Json -> (List Json, List Json)
+  total-core-halve slow fast left = case fast of
+    [] -> (reverse left, slow)
+    first : rest -> case rest of
+      [] -> (reverse left, slow)
+      second : more -> case slow of
+        [] -> (reverse left, [])
+        head : tail -> total-core-halve tail more (head : left)
+  total-core-order-merge :: List Json -> List Json -> List Json
+  total-core-order-merge first second = case first of
+    [] -> second
+    a : left -> case second of
+      [] -> first
+      b : right -> if string-compare (total-core-identity a) (total-core-identity b) <= 0
+        then a : (total-core-order-merge left second)
+        else b : (total-core-order-merge first right)
+  total-core-ordered :: List Json -> List Json
+  total-core-ordered rows = case rows of
+    [] -> []
+    first : rest -> case rest of
+      [] -> rows
+      second : more -> (case total-core-halve rows rows [] of
+        (left, right) -> total-core-order-merge (total-core-ordered left) (total-core-ordered right))
+  total-core-collapse :: List Json -> Option (List Json)
+  total-core-collapse rows = case rows of
+    [] -> Some []
+    first : rest -> case rest of
+      [] -> Some ([first])
+      second : more ->
+        let order = string-compare (total-core-identity first) (total-core-identity second) in
+        if order == 0 then (if bytes-compare (canonical-bytes first) (canonical-bytes second) == 0 then total-core-collapse (first : more) else None)
+        else (case total-core-collapse rest of Some kept -> Some (first : kept); None -> None)
+  total-core-table :: List Json -> Option (List Json)
+  total-core-table rows = total-core-collapse (total-core-ordered rows)
+
+  -- Visit each resolved name once per closure. The active path still
+  -- detects cycles, and completed names can be reused by later branches.
+  -- Keep the first visit's row order so the stable sort and collapse still
+  -- compare distinct rows that carry the same native identity.
+  total-core-gather :: List BodyBinding -> TotalCoreIndex -> String -> Option (List Json)
+  total-core-gather bindings index name = case total-core-gather-into bindings index hash-map-empty hash-map-empty [] name of
+    Some (backwards, seen) -> Some (reverse backwards)
+    None -> None
+  total-core-gather-into :: List BodyBinding -> TotalCoreIndex -> HashMap String () -> HashMap String () -> List Json -> String -> Option (List Json, HashMap String ())
+  total-core-gather-into bindings index visiting seen tail name =
+    case hash-map-lookup name visiting of
+      Some active -> None
+      None -> case hash-map-lookup name seen of
+        Some done -> Some (tail, seen)
+        None -> (case total-core-indexed-definition name index of
+          Some definition -> (case total-core-row bindings index definition of
+            Some (row, references) -> (case total-core-gather-list-into bindings index (hash-map-insert name () visiting) seen tail references of
+              Some (rows, checked) -> Some (row : rows, hash-map-insert name () checked)
+              None -> None)
+            None -> None)
+          None -> (case body-binding name bindings of
+            Some binding -> Some (total-core-document-into (total-core-members (total-core-field "definitions" (total-function-document (binding-function binding)))) tail, hash-map-insert name () seen)
+            None -> None))
+  total-core-document-into :: List Json -> List Json -> List Json
+  total-core-document-into rows tail = case rows of
+    [] -> tail
+    first : rest -> total-core-document-into rest (first : tail)
+  total-core-gather-list-into :: List BodyBinding -> TotalCoreIndex -> HashMap String () -> HashMap String () -> List Json -> List String -> Option (List Json, HashMap String ())
+  total-core-gather-list-into bindings index visiting seen tail references = case references of
+    [] -> Some (tail, seen)
+    first : rest -> (case total-core-gather-into bindings index visiting seen tail first of
+      Some (rows, checked) -> total-core-gather-list-into bindings index visiting checked rows rest
+      None -> None)
+  core-total-function :: List BodyBinding -> List CoreDefinition -> String -> Option TotalFunction
+  core-total-function bindings definitions native = case total-core-native-definition native definitions of
+    Some definition -> indexed-total-function bindings (total-core-index definitions) definition native
+    None -> None
+  indexed-total-function :: List BodyBinding -> TotalCoreIndex -> CoreDefinition -> String -> Option TotalFunction
+  indexed-total-function bindings index definition native = case total-core-gather bindings index (definition.name) of
+    Some rows -> (case total-core-table rows of
+      Some ordered -> (case check-total-graph (JObj "version" (JNum 1) (JObj "definitions" (total-core-json-list ordered) JObjEnd)) of Some graph -> total-function graph native; None -> None)
+      None -> None)
+    None -> None
+
+  -- A projection can only select a field through exhaustive matches on
+  -- checked, monomorphic source constructors. Constructor and field
+  -- identities come from the real declaration and the retained pattern.
+  projection-bindings :: String -> List (String, Nat) -> Nat -> List UType -> CorePattern -> List (Nat, UType, List (String, Nat)) -> Option (List (Nat, UType, List (String, Nat)))
+  projection-bindings constructor path index fields pattern scope = case fields of
+    [] -> case pattern of CPDone sp -> Some scope; other -> None
+    ty : rest -> case pattern of
+      CPField sp (CPVar at actual id name) tail -> if contract-equal ty actual then
+        projection-bindings constructor path (index + 1) rest tail ((id, ty, path <> [(constructor, index)]) : scope) else None
+      CPField sp (CPWild at actual) tail -> if contract-equal ty actual then
+        projection-bindings constructor path (index + 1) rest tail scope else None
+      other -> None
+  projection-local :: Nat -> UType -> List (Nat, UType, List (String, Nat)) -> Option (List (String, Nat))
+  projection-local id ty scope = case scope of
+    [] -> None
+    (bound, carrier, path) : rest -> if id == bound then (if contract-equal ty carrier then Some path else None) else projection-local id ty rest
+  projection-expression :: String -> List CoreData -> List (Nat, UType, List (String, Nat)) -> CoreTerm -> Option (List (String, Nat))
+  projection-expression sort datas scope term = case term of
+    CLocal sp (UCon name KType) id label [] -> if name == sort then projection-local id (UCon name KType) scope else None
+    CCase sp result (CLocal at (UCon carrier KType) id label [])
+      (CAlternative arm (CPConstructor pat matched constructor [] ctor-type fields) body (CAlternativesEnd end)) ->
+        let input = UCon carrier KType in
+        if not (contract-equal matched input && contract-equal result (core-type body)) then None else
+          (case projection-local id input scope of
+            Some path -> case projection-constructor datas carrier of
+              Some definition -> let sc = definition.constructor-scheme in
+                if not (constructor == definition.constructor-name && contract-equal ctor-type (scheme-body sc)) then None else
+                  (case scheme-params sc of
+                    [] -> case scheme-requirements sc of
+                      [] -> case projection-fields input ctor-type of
+                        Some field-types -> (case projection-bindings constructor path 0 field-types fields scope of
+                          Some inner -> projection-expression sort datas inner body
+                          None -> None)
+                        None -> None
+                      other -> None
+                    other -> None)
+              None -> None
+            None -> None)
+    other -> None
+  core-field-projection :: List CoreData -> CoreDefinition -> String -> Option TotalFunction
+  core-field-projection datas definition native = if not (core-definition-closed definition && core-definition-result-types definition) then None else
+    let sc = definition.scheme in
+    case scheme-params sc of
+      [] -> case scheme-requirements sc of
+        [] -> case definition.givens of
+          [] -> case scheme-body sc of
+            UFun (UCon domain KType) (UCon result KType) -> case definition.clauses of
+              [CoreClause sp [CPVar at input id label] body] ->
+                if not (projection-result-sort result && contract-equal input (UCon domain KType) && contract-equal (core-effects body) (URow UEnd)) then None else
+                  (case projection-expression result datas [(id, input, [])] body of Some steps -> source-field-projection native domain result steps; None -> None)
+              other -> None
+            other -> None
+          other -> None
+        other -> None
+      other -> None
+  core-source-function :: List BodyBinding -> List CoreDefinition -> List CoreData -> String -> Option TotalFunction
+  core-source-function bindings definitions datas native = case total-core-native-definition native definitions of
+    Some definition -> source-function-for-definition bindings (total-core-index definitions) datas definition native
+    None -> None
+  -- Source checks use the first definition under either spelling. Graph
+  -- gathering uses the last resolved definition. Track duplicate resolved
+  -- names so replacing the first row leaves the graph winner intact.
+  core-sources-index :: TotalCoreSources -> TotalCoreIndex
+  core-sources-index sources = sources.index
+  with-core-source-declarations :: List CoreData -> TotalCoreSources -> TotalCoreSources
+  with-core-source-declarations declarations sources = case sources of
+    TotalCoreSources resolved exported index primitives prior profile -> TotalCoreSources resolved exported index primitives declarations profile
+  extend-core-source-primitives :: List (String, Scheme, PrimitiveImplementation) -> TotalCoreSources -> TotalCoreSources
+  extend-core-source-primitives additions sources = case additions of
+    [] -> sources
+    first : rest -> case sources of
+      TotalCoreSources resolved exported index primitives declarations profile ->
+        TotalCoreSources resolved exported index (core-index-primitives additions primitives) declarations profile
+  -- Extend the actual declaration set. Conflicting definitions never replace
+  -- a checked predecessor or silently gain its source/structural authority.
+  extend-total-core-sources :: List CoreDefinition -> TotalCoreSources -> Option TotalCoreSources
+  extend-total-core-sources definitions sources = case definitions of
+    [] -> Some sources
+    definition : rest -> case hash-map-lookup (definition.name) (sources.resolved) of
+      Some prior -> None
+      None -> case export-global (definition.name) of
+        Err message -> None
+        Ok native -> case hash-map-lookup native (sources.exported) of
+          Some prior -> None
+          None -> case sources of
+            TotalCoreSources resolved exported (TotalCoreIndex index) primitives declarations profile ->
+              extend-total-core-sources rest (TotalCoreSources
+                (hash-map-insert (definition.name) (definition, False) resolved)
+                (hash-map-insert native definition exported)
+                (TotalCoreIndex (hash-map-insert (definition.name) definition index))
+                primitives declarations profile)
+  core-sources-data :: TotalCoreSources -> List CoreData
+  core-sources-data sources = sources.declarations
+  -- Match the reduction lookup: ambiguous resolved names are not callable.
+  core-sources-definitions :: TotalCoreSources -> List CoreDefinition
+  core-sources-definitions sources = core-source-definition-rows (hash-map-to-list (sources.resolved))
+  core-source-definition-rows :: List (String, (CoreDefinition, Bool)) -> List CoreDefinition
+  core-source-definition-rows rows = case rows of
+    [] -> []
+    (name, (definition, duplicate)) : rest -> if duplicate then core-source-definition-rows rest else definition : core-source-definition-rows rest
+  total-core-sources :: List CoreDefinition -> TotalCoreSources
+  total-core-sources definitions =
+    index-source-definitions (reverse definitions) hash-map-empty hash-map-empty hash-map-empty
+  index-source-definitions :: List CoreDefinition -> HashMap String (CoreDefinition, Bool) -> HashMap String CoreDefinition -> HashMap String CoreDefinition -> TotalCoreSources
+  index-source-definitions definitions resolved native index = case definitions of
+    [] -> TotalCoreSources resolved native (TotalCoreIndex index) hash-map-empty [] None
+    definition : rest -> let name = definition.name in
+      let duplicate = case hash-map-lookup name resolved of Some entry -> True; None -> False in
+      let exported = (case export-global name of
+        Ok spelling -> hash-map-insert spelling definition native
+        Err error -> native) in
+      index-source-definitions rest (hash-map-insert name (definition, duplicate) resolved) exported
+        (if duplicate then index else hash-map-insert name definition index)
+  replace-source-definition :: TotalCoreSources -> CoreDefinition -> String -> TotalCoreSources
+  replace-source-definition (TotalCoreSources resolved native (TotalCoreIndex index) primitives declarations profile) definition spelling =
+    let name = definition.name in
+    let duplicate = case hash-map-lookup name resolved of Some (prior, repeated) -> repeated; None -> False in
+    let replace-native = (case hash-map-lookup spelling native of
+      Some prior -> name == prior.name
+      None -> True) in
+    TotalCoreSources (hash-map-insert name (definition, duplicate) resolved)
+      (if replace-native then hash-map-insert spelling definition native else native)
+      (TotalCoreIndex (if duplicate then index else hash-map-insert name definition index)) primitives declarations profile
+  indexed-source-function :: List BodyBinding -> TotalCoreSources -> List CoreData -> String -> Option TotalFunction
+  indexed-source-function bindings source datas native = case source of
+    TotalCoreSources resolved exported index primitives declarations profile -> (case hash-map-lookup native exported of
+      Some definition -> source-function-for-definition bindings index datas definition native
+      None -> None)
+  source-function-for-definition :: List BodyBinding -> TotalCoreIndex -> List CoreData -> CoreDefinition -> String -> Option TotalFunction
+  source-function-for-definition bindings index datas definition native = case indexed-total-function bindings index definition native of
+    Some function -> Some function
+    None -> core-field-projection datas definition native
+  core-source-body :: List BodyBinding -> List CoreDefinition -> List CoreData -> String -> Option BodyBinding
+  core-source-body bindings definitions datas native = case total-core-native-definition native definitions of
+    Some definition -> (case source-function-for-definition bindings (total-core-index definitions) datas definition native of
+      Some function -> check-source-body-binding (definition.name) native (definition.scheme) function
+      None -> None)
+    None -> None
+  -- Elaborators already have the resolved symbol and an immutable table
+  -- for their pass. Decode only the definition that lookup selected.
+  indexed-source-body :: List BodyBinding -> TotalCoreIndex -> List CoreData -> String -> Option BodyBinding
+  indexed-source-body bindings index datas name = case total-core-indexed-definition name index of
+    Some definition -> (case export-global name of
+      Ok native -> (case source-function-for-definition bindings index datas definition native of
+          Some function -> check-source-body-binding name native (definition.scheme) function
+          None -> None)
+      Err problem -> None)
+    None -> None
+  -- Apply the real closed self dictionary before reading a method body.
+  -- The table is built from the checked defining class slots and actual
+  -- dictionary fields. It also lets the ordinary graph checker reject
+  -- recursive method cycles rather than inventing equations for a slot.
+  total-method-member :: Nat -> List (Nat, String, String, CoreDefinition) -> Option (String, String, CoreDefinition)
+  total-method-member slot members = case members of
+    [] -> None
+    (number, selector, native, definition) : rest -> if slot == number then Some (selector, native, definition) else total-method-member slot rest
+  total-method-types :: List UType -> List UType -> Bool
+  total-method-types first second = case first of
+    [] -> case second of [] -> True; other -> False
+    a : rest -> case second of b : more -> contract-equal a b && total-method-types rest more; [] -> False
+  total-method-spine :: UType -> List UType -> (UType, List UType)
+  total-method-spine ty arguments = case ty of UApp head argument -> total-method-spine head (argument : arguments); other -> (ty, arguments)
+  total-method-self :: String -> String -> UType -> CoreEvidence -> Bool
+  total-method-self given dictionary factory evidence = contract-equal factory (evidence-type evidence) && (case evidence of
+    CEGiven sp ty symbol -> symbol == given
+    CEInstance sp ty symbol [] (CEArgumentsEnd end) -> symbol == dictionary
+    other -> False)
+  total-method-term :: String -> String -> String -> UType -> List (Nat, String, String, CoreDefinition) -> CoreTerm -> Option CoreTerm
+  total-method-term given dictionary owner factory members term = case term of
+    CUse sp ty name role actuals -> Some term
+    CLocal sp ty id name actuals -> Some term
+    CInt sp ty text -> Some term
+    CString sp ty text -> Some term
+    CChar sp ty text -> Some term
+    CSymbol sp ty text -> Some term
+    CUnit sp ty -> Some term
+    CMethod sp ty name declaring slot actuals [evidence] ->
+      if total-method-self given dictionary factory evidence then
+        (case total-method-member slot members of
+          Some (selector, native, definition) -> case total-method-spine factory [] of
+            (UCon subject kind, arguments) -> case export-global name of
+              Ok selected ->
+                if owner == declaring && owner == subject && selected == selector
+                  && total-method-types actuals arguments && contract-equal ty (scheme-body (definition.scheme)) then
+                    Some (CUse sp ty (interface-global native) "value" [])
+                else None
+              Err err -> None
+            other -> None
+          None -> None)
+      else (case evidence of CEInstance at subject symbol [] (CEArgumentsEnd end) -> Some term; other -> None)
+    CApply sp ty function argument -> (case total-method-term given dictionary owner factory members function of
+      Some f -> case total-method-term given dictionary owner factory members argument of Some x -> Some (CApply sp ty f x); None -> None
+      None -> None)
+    CApplyEff sp ty row function argument -> (case total-method-term given dictionary owner factory members function of
+      Some f -> case total-method-term given dictionary owner factory members argument of Some x -> Some (CApplyEff sp ty row f x); None -> None
+      None -> None)
+    CLambda sp ty pattern body -> (case total-method-term given dictionary owner factory members body of Some out -> Some (CLambda sp ty pattern out); None -> None)
+    CLet sp ty id name sc value body -> (case total-method-term given dictionary owner factory members value of
+      Some first -> case total-method-term given dictionary owner factory members body of Some rest -> Some (CLet sp ty id name sc first rest); None -> None
+      None -> None)
+    CIf sp ty condition yes no -> (case total-method-term given dictionary owner factory members condition of
+      Some c -> case total-method-term given dictionary owner factory members yes of
+        Some y -> case total-method-term given dictionary owner factory members no of Some n -> Some (CIf sp ty c y n); None -> None
+        None -> None
+      None -> None)
+    CRefine sp ty certificate body -> (case total-method-term given dictionary owner factory members body of Some out -> Some (CRefine sp ty certificate out); None -> None)
+    CForget sp ty body -> (case total-method-term given dictionary owner factory members body of Some out -> Some (CForget sp ty out); None -> None)
+    CCast sp ty body -> (case total-method-term given dictionary owner factory members body of Some out -> Some (CCast sp ty out); None -> None)
+    CPrimitive sp ty operation arguments -> (case total-method-term given dictionary owner factory members arguments of Some out -> Some (CPrimitive sp ty operation out); None -> None)
+    CArgument sp first rest -> (case total-method-term given dictionary owner factory members first of
+      Some a -> case total-method-term given dictionary owner factory members rest of Some b -> Some (CArgument sp a b); None -> None
+      None -> None)
+    CArgumentsEnd sp -> Some term
+    other -> None
+  total-method-clauses :: String -> String -> String -> UType -> List (Nat, String, String, CoreDefinition) -> List CoreClause -> Option (List CoreClause)
+  total-method-clauses given dictionary owner factory members clauses = case clauses of
+    [] -> Some []
+    (CoreClause sp patterns body) : rest -> (case total-method-term given dictionary owner factory members body of
+      Some out -> case total-method-clauses given dictionary owner factory members rest of Some more -> Some ((CoreClause sp patterns out) : more); None -> None
+      None -> None)
+  total-method-definition :: List BodyBinding -> String -> String -> Scheme -> List (Nat, String, String, CoreDefinition) -> String -> CoreDefinition -> Option CoreDefinition
+  total-method-definition bindings dictionary owner factory members native definition =
+    if not (scheme-closed factory && core-definition-bodies-closed bindings definition && core-definition-result-types definition) then None else
+      case scheme-params factory of
+        [] -> case scheme-requirements factory of
+          [] -> case definition of
+            CoreDefinition sp name sc [] [given] private clauses ->
+              (case scheme-params sc of
+                [] -> case scheme-requirements sc of
+                  [self] -> if self.name /= "#instance-self"
+                    || not (contract-equal (self.ty) (scheme-body factory) && contract-equal (given.ty) (scheme-body factory)) then None else
+                      (case total-method-clauses (given.symbol) dictionary owner (scheme-body factory) members clauses of
+                        Some out -> Some (CoreDefinition sp (interface-global native) (mono (scheme-body sc)) [] [] private out)
+                        None -> None)
+                  other -> None
+                other -> None)
+            other -> None
+          other -> None
+        other -> None
+  total-method-definitions :: List BodyBinding -> String -> String -> Scheme -> List (Nat, String, String, CoreDefinition) -> List (Nat, String, String, CoreDefinition) -> List CoreDefinition
+  total-method-definitions bindings dictionary owner factory all remaining = case remaining of
+    [] -> []
+    (slot, selector, native, definition) : rest -> let more = total-method-definitions bindings dictionary owner factory all rest in
+      (case total-method-definition bindings dictionary owner factory all native definition of Some actual -> actual : more; None -> more)
+  core-method-total-function :: List BodyBinding -> List CoreDefinition -> String -> String -> Scheme -> List (Nat, String, String, CoreDefinition) -> Nat -> Option TotalFunction
+  core-method-total-function bindings definitions dictionary owner factory members slot = case total-method-member slot members of
+    Some (selector, native, definition) -> core-total-function bindings (total-method-definitions bindings dictionary owner factory members members <> definitions) native
+    None -> None
+  -- The names used by an admitted source graph include every transitive
+  -- dependency. A field projection carries only its own definition.
+  core-total-function-names :: TotalFunction -> List String
+  core-total-function-names function = if total-source-projection function then [total-identity function]
+    else map (\row -> total-core-text (total-core-field "identity" row)) (total-core-members (total-core-field "definitions" (total-function-document function)))
+  core-total-function-uses-native :: TotalFunction -> Result String String -> Bool
+  core-total-function-uses-native function decoded = case decoded of
+    Ok native -> total-core-has native (core-total-function-names function)
+    Err error -> False
+
+  structural-core-equal-type :: UType -> UType -> Bool
+  structural-core-equal-type first second = valid-type first && valid-type second &&
+    (case store-errors (unify (Span 0 0 1 1) (without-index-levels first) (without-index-levels second) (empty-store "structural body")) of [] -> True; other -> False)
+  structural-core-number-valid :: UType -> Int -> Bool
+  structural-core-number-valid ty value = integer-literal-valid ty value
+  structural-core-type-identities :: List Quant -> List (Nat, UType) -> Option (List Nat)
+  structural-core-type-identities quants openings = case quants of
+    [] -> Some []
+    first : rest -> case first.kind of
+      KType -> case structural-core-opening first.id openings of
+        Some (URigid id name level KType) -> case structural-core-type-identities rest openings of Some more -> Some (id : more); None -> None
+        other -> None
+      other -> None
+  structural-core-function-parts :: UType -> Option (List UType, UType)
+  structural-core-function-parts ty = case ty of
+    UFun domain result -> case structural-core-function-parts result of Some (more, out) -> Some (domain : more, out); None -> None
+    UPi id name domain (URow UEnd) result -> case structural-core-function-parts result of Some (more, out) -> Some (domain : more, out); None -> None
+    UFunEff domain (URow UEnd) result -> case structural-core-function-parts result of Some (more, out) -> Some (domain : more, out); None -> None
+    URequire predicates result -> structural-core-function-parts result
+    other -> if valid-type ty && kind-equal (type-kind ty) KType then Some ([], ty) else None
+  structural-core-fields :: CorePattern -> Option (CorePattern, CorePattern)
+  structural-core-fields pattern = case pattern of CPField sp head (CPField at tail (CPDone end)) -> Some (head, tail); other -> None
+  structural-core-lower-pattern :: CorePattern -> Option (StructuralPattern UType)
+  structural-core-lower-pattern pattern = case pattern of
+    CPVar sp ty id name -> Some (SBind id ty)
+    CPWild sp ty -> Some (SWild ty)
+    CPTuple sp ty fields -> case structural-core-pattern-fields fields of Some values -> Some (STuplePattern ty values); None -> None
+    CPConstructor sp ty name actuals constructor (CPDone end) -> if name == global-data-core-nil then (case core-list-element ty of Some element -> Some (SNilPattern element); None -> None) else None
+    CPConstructor sp ty name actuals constructor members -> if name /= global-data-core-cons then None else
+      case (core-list-element ty, structural-core-fields members) of
+        (Some element, Some (head, tail)) -> case (structural-core-lower-pattern head, structural-core-lower-pattern tail) of (Some first, Some rest) -> Some (SConsPattern element first rest); other -> None
+        other -> None
+    other -> None
+  structural-core-pattern-fields :: CorePattern -> Option (List (StructuralPattern UType))
+  structural-core-pattern-fields fields = case fields of
+    CPDone sp -> Some []
+    CPField sp first rest -> case (structural-core-lower-pattern first, structural-core-pattern-fields rest) of (Some value, Some more) -> Some (value : more); other -> None
+    other -> None
+  structural-core-lower-patterns :: List CorePattern -> Option (List (StructuralPattern UType))
+  structural-core-lower-patterns patterns = case patterns of
+    [] -> Some []
+    first : rest -> case (structural-core-lower-pattern first, structural-core-lower-patterns rest) of (Some value, Some more) -> Some (value : more); other -> None
+  structural-core-lower-arguments :: ProofScope -> List CoreTerm -> Option (StructuralArguments UType)
+  structural-core-lower-arguments gamma arguments = case arguments of
+    [] -> Some SArgumentsEnd
+    first : rest -> case (structural-core-lower-term gamma first, structural-core-lower-arguments gamma rest) of (Some value, Some more) -> Some (SArgument value more); other -> None
+  structural-core-list-case :: CoreTerm -> Option (CoreTerm, Nat, Nat, CoreTerm)
+  structural-core-list-case alternatives = case alternatives of
+    CAlternative sp (CPConstructor at ty nil actuals constructor (CPDone end)) empty
+      (CAlternative source (CPConstructor origin other cons args constructor-scheme (CPField hs (CPVar hsp hty head hn) (CPField ts (CPVar tsp tty tail tn) (CPDone stop)))) nonempty (CAlternativesEnd done)) ->
+        if nil == global-data-core-nil && cons == global-data-core-cons then Some (empty, head, tail, nonempty) else None
+    CAlternative sp (CPConstructor origin other cons args constructor-scheme (CPField hs (CPVar hsp hty head hn) (CPField ts (CPVar tsp tty tail tn) (CPDone stop)))) nonempty
+      (CAlternative source (CPConstructor at ty nil actuals constructor (CPDone end)) empty (CAlternativesEnd done)) ->
+        if nil == global-data-core-nil && cons == global-data-core-cons then Some (empty, head, tail, nonempty) else None
+    other -> None
+  structural-core-lower-alternatives :: ProofScope -> CoreTerm -> Option (List (StructuralClause UType))
+  structural-core-lower-alternatives gamma alternatives = case alternatives of
+    CAlternativesEnd sp -> Some []
+    CAlternative sp pattern body rest -> case (structural-core-lower-pattern pattern, structural-core-lower-term gamma body, structural-core-lower-alternatives gamma rest) of
+      (Some value, Some expression, Some more) -> Some (SClause [value] expression : more)
+      other -> None
+    other -> None
+  structural-core-lower-term :: ProofScope -> CoreTerm -> Option (StructuralExpr UType)
+  structural-core-lower-term gamma term = if not (structural-core-equal-type (core-effects term) (URow UEnd)) then None else case term of
+    CLocal sp ty id name [] -> Some (SLocal id)
+    CRequire sp ty body -> structural-core-lower-term gamma body
+    CInt sp ty decimal -> case decimal-value decimal of Some value -> Some (SNumber ty value); None -> None
+    CPrimitive sp ty operation (CArgument at left (CArgument source right (CArgumentsEnd end))) ->
+      structural-core-lower-arithmetic gamma operation ty left right
+    CTuple sp ty fields -> case total-core-term-list fields of Some values -> (case structural-core-lower-arguments gamma values of Some expressions -> Some (STuple ty expressions); None -> None); None -> None
+    CUse sp ty name role actuals -> if role == "constructor" && name == global-data-core-nil then (case core-list-element ty of Some element -> Some (SNil element); None -> None) else None
+    CLet sp ty id name sc rhs body -> case (scheme-params sc, scheme-requirements sc) of
+      ([], []) -> case (structural-core-lower-term gamma rhs, structural-core-lower-term gamma body) of (Some value, Some rest) -> Some (SLet id value rest); other -> None
+      other -> None
+    CCase sp ty value alternatives -> case (structural-core-lower-term gamma value, structural-core-list-case alternatives) of
+      (Some input, Some (empty, head, tail, nonempty)) -> case (structural-core-lower-term gamma empty, structural-core-lower-term gamma nonempty) of (Some nil, Some cons) -> Some (SListCase input nil head tail cons); other -> None
+      (Some input, None) -> case structural-core-lower-alternatives gamma alternatives of Some clauses -> Some (SCase input clauses); None -> None
+      other -> None
+    CApply sp ty fun argument -> structural-core-lower-call gamma term
+    CApplyEff sp ty (URow UEnd) fun argument -> structural-core-lower-call gamma term
+    other -> None
+  structural-core-lower-call :: ProofScope -> CoreTerm -> Option (StructuralExpr UType)
+  structural-core-lower-call gamma term = case structural-core-spine term [] of
+    (CUse sp ty name role actuals, arguments) ->
+      if role == "constructor" && name == global-data-core-cons then case (core-list-element (core-type term), arguments) of
+        (Some element, [head, tail]) -> case (structural-core-lower-term gamma head, structural-core-lower-term gamma tail) of (Some first, Some rest) -> Some (SCons element first rest); other -> None
+        other -> None
+      else if role == "constructor" || role == "local" then None else case structural-core-lower-arguments gamma arguments of Some values -> Some (SCall name actuals values); None -> None
+    (method, [left, right]) -> case method of
+      CMethod sp function name owner slot actuals evidence -> case selected-method-function gamma method (core-type left) (core-type right) of
+        Some selected -> case total-numeric-operation selected of
+          Some operation -> structural-core-lower-arithmetic gamma operation (core-type term) left right
+          None -> None
+        None -> None
+      other -> None
+    other -> None
+  structural-core-lower-arithmetic :: ProofScope -> String -> UType -> CoreTerm -> CoreTerm -> Option (StructuralExpr UType)
+  structural-core-lower-arithmetic gamma operation carrier left right =
+    if not (structural-arithmetic-valid operation carrier && body-types-equal carrier (core-type left) && body-types-equal carrier (core-type right)) then None else
+      case (structural-core-lower-term gamma left, structural-core-lower-term gamma right) of
+        (Some first, Some second) -> Some (SArithmetic operation carrier first second)
+        other -> None
+  structural-core-lower-clauses :: ProofScope -> List CoreClause -> Option (List (StructuralClause UType))
+  structural-core-lower-clauses gamma clauses = case clauses of
+    [] -> Some []
+    CoreClause sp patterns body : rest -> case (structural-core-lower-patterns patterns, structural-core-lower-term gamma body, structural-core-lower-clauses gamma rest) of
+      (Some arguments, Some expression, Some more) -> Some (SClause arguments expression : more)
+      other -> None
+  structural-core-function :: ProofScope -> List (StructuralFunction UType) -> CoreDefinition -> Option (StructuralFunction UType)
+  structural-core-function gamma dependencies definition =
+    if not (core-definition-closed definition && core-definition-result-types definition) then None else
+      let sc = definition.scheme in
+      case (scheme-requirements sc, structural-core-type-identities (scheme-params sc) definition.openings,
+            structural-core-function-parts (substitute-bound definition.openings (scheme-body sc)), structural-core-lower-clauses gamma definition.clauses) of
+        ([], Some ids, Some (parameters, result), Some clauses) -> check-structural-function structural-core-equal-type core-list-type core-list-element core-tuple-fields structural-core-number-valid structural-arithmetic-valid substitute-rigid-types definition.name ids parameters result clauses (structural-core-selected (structural-core-clause-names clauses) dependencies)
+        other -> None
+
+  -- Resolve only actual callees from this declaration set. A recursion-stack
+  -- hit other than the current function has no joint termination argument.
+  structural-core-names :: StructuralExpr UType -> List String
+  structural-core-names expression = case expression of
+    SCall name actuals arguments -> name : structural-core-argument-names arguments
+    SArithmetic operation ty left right -> structural-core-names left <> structural-core-names right
+    SCons element head tail -> structural-core-names head <> structural-core-names tail
+    SLet id rhs body -> structural-core-names rhs <> structural-core-names body
+    SListCase value nil head tail cons -> structural-core-names value <> structural-core-names nil <> structural-core-names cons
+    STuple ty fields -> structural-core-argument-names fields
+    SProject slot value -> structural-core-names value
+    SCase value clauses -> structural-core-names value <> structural-core-clause-names clauses
+    other -> []
+  structural-core-argument-names :: StructuralArguments UType -> List String
+  structural-core-argument-names arguments = case arguments of
+    SArgumentsEnd -> []
+    SArgument first rest -> structural-core-names first <> structural-core-argument-names rest
+  structural-core-clause-names :: List (StructuralClause UType) -> List String
+  structural-core-clause-names clauses = case clauses of
+    [] -> []
+    SClause patterns body : rest -> structural-core-names body <> structural-core-clause-names rest
+  structural-core-selected :: List String -> List (StructuralFunction UType) -> List (StructuralFunction UType)
+  structural-core-selected names functions = case functions of
+    [] -> []
+    first : rest -> if total-core-has (structural-identity first) names then first : structural-core-selected names rest else structural-core-selected names rest
+  structural-core-definition-index :: List CoreDefinition -> HashMap String CoreDefinition -> Option (HashMap String CoreDefinition)
+  structural-core-definition-index definitions table = case definitions of
+    [] -> Some table
+    first : rest -> case hash-map-lookup (first.name) table of
+      Some prior -> None
+      None -> structural-core-definition-index rest (hash-map-insert (first.name) first table)
+  structural-core-reconstruct :: HashMap String CoreDefinition -> ProofScope -> List String -> String -> Option (StructuralFunction UType)
+  structural-core-reconstruct definitions gamma visiting name = if total-core-has name visiting then None else case hash-map-lookup name definitions of
+    None -> None
+    Some definition -> case structural-core-lower-clauses gamma (definition.clauses) of
+      None -> None
+      Some clauses -> case structural-core-reachable definitions gamma (name : visiting) name (structural-core-clause-names clauses) [] of
+        Some dependencies -> structural-core-function gamma dependencies definition
+        None -> None
+  structural-core-reachable :: HashMap String CoreDefinition -> ProofScope -> List String -> String -> List String -> List (StructuralFunction UType) -> Option (List (StructuralFunction UType))
+  structural-core-reachable definitions gamma visiting self names found = case names of
+    [] -> Some found
+    name : rest -> if name == self || (case structural-find name found of Some prior -> True; None -> False) then structural-core-reachable definitions gamma visiting self rest found else
+      case structural-core-reconstruct definitions gamma visiting name of
+        Some function -> structural-core-reachable definitions gamma visiting self rest (function : found)
+        None -> None
+  structural-core-register-function :: HashMap String CoreDefinition -> StructuralFunction UType -> BodyBindings -> BodyBindings
+  structural-core-register-function definitions function context =
+    let dependencies = structural-core-register-functions definitions (structural-dependencies function) context in
+    case hash-map-lookup (structural-identity function) definitions of
+      Some definition -> case extend-structural-body (definition.name) (definition.scheme) (checked-structural-function function) dependencies of
+        Some checked -> checked
+        None -> dependencies
+      None -> dependencies
+  structural-core-register-functions :: HashMap String CoreDefinition -> List (StructuralFunction UType) -> BodyBindings -> BodyBindings
+  structural-core-register-functions definitions functions context = case functions of
+    [] -> context
+    first : rest -> structural-core-register-functions definitions rest (structural-core-register-function definitions first context)
+  structural-core-register-definitions :: HashMap String CoreDefinition -> ProofScope -> List CoreDefinition -> BodyBindings -> BodyBindings
+  structural-core-register-definitions definitions gamma pending context = case pending of
+    [] -> context
+    definition : rest -> case structural-binding (definition.name) context of
+      Some prior -> structural-core-register-definitions definitions gamma rest context
+      None -> case structural-core-reconstruct definitions gamma [] (definition.name) of
+        Some function -> structural-core-register-definitions definitions gamma rest (structural-core-register-function definitions function context)
+        None -> structural-core-register-definitions definitions gamma rest context
+  structural-core-registry :: List CoreDefinition -> BodyBindings -> BodyBindings
+  structural-core-registry definitions context = case structural-core-definition-index definitions hash-map-empty of
+    Some indexed -> structural-core-register-definitions indexed (with-checked-body-bindings context (make-proof-scope [] [])) definitions context
+    None -> context
+  extend-structural-core-registry :: TotalCoreIndex -> List CoreDefinition -> BodyBindings -> BodyBindings
+  extend-structural-core-registry index definitions context = case index of
+    TotalCoreIndex actual -> structural-core-register-definitions actual (with-checked-body-bindings context (make-proof-scope [] [])) definitions context
+  structural-core-members-valid :: HashMap String CoreDefinition -> ProofScope -> List (String, Scheme, StructuralFunction Json) -> Bool
+  structural-core-members-valid definitions gamma members = case members of
+    [] -> True
+    (name, sc, function) : rest -> case (hash-map-lookup name definitions, structural-core-reconstruct definitions gamma [] name) of
+      (Some definition, Some actual) -> body-schemes-equal sc (definition.scheme) && structural-scheme-matches sc function && structural-scheme-matches (definition.scheme) function
+        && structural-function-equal function (checked-structural-function actual) && structural-core-members-valid definitions gamma rest
+      other -> False
+  structural-core-context-valid :: List CoreDefinition -> BodyBindings -> Bool
+  structural-core-context-valid definitions context = case structural-core-definition-index definitions hash-map-empty of
+    Some indexed -> structural-core-members-valid indexed (with-checked-body-bindings context (make-proof-scope [] [])) (structural-bindings context)
+    None -> False
+
+  gbs-union :: GBitSet -> GBitSet -> GBitSet
+  gbs-union a b =
+    GBitSet
+      (bit-or-u64 (a.gbs-w0) (b.gbs-w0))
+      (bit-or-u64 (a.gbs-w1) (b.gbs-w1))
+      (bit-or-u64 (a.gbs-w2) (b.gbs-w2))
+      (bit-or-u64 (a.gbs-w3) (b.gbs-w3))
+
+  gmono-empty :: GMono
+  gmono-empty = GM0
+
+  grind-set-int :: forall a. Int -> a -> List (Int, a) -> List (Int, a)
+  grind-set-int key val xs = case xs of
+    [] -> [(key, val)]
+    (k, v) : rest -> if k == key then (key, val) : rest else (k, v) : (grind-set-int key val rest)
+
+  grind-la-proves :: List Proposition -> Proposition -> Bool
+  grind-la-proves hyps goal =
+    grind-la-proves-fast hyps goal || grind-la-proves-omega hyps goal
+
+  prove-grind-check :: ProofScope -> List Proposition -> UType -> Bool
+  prove-grind-check gamma facts expected = prove-grind-check-with [] gamma facts expected
+
+  -- Promoted recursive calls need the same Nat result bounds as checked
+  -- body calls. Derive these from the typed index, never from a spelling.
+  scoped-contract-equal :: ProofScope -> UType -> UType -> Bool
+  scoped-contract-equal gamma left right = body-types-equal (normalize-core-type gamma left) (normalize-core-type gamma right)
+  inherit-proof-core-sources :: ProofScope -> ProofScope -> ProofScope
+  inherit-proof-core-sources marker scope = case scope of
+    ProofScope types values proofs bodies guards effects prior observations -> ProofScope types values proofs bodies guards effects (marker.core-sources) observations
+  scope-without-proofs :: ProofScope -> ProofScope
+  scope-without-proofs gamma = case gamma of
+    ProofScope types values proofs bodies guards effects sources observations -> ProofScope types values [] bodies guards effects sources (core-observations-without-proofs observations)
+  core-proof-schemes-backed-in :: HashMap String CoreDefinition -> List (String, Bool, Scheme) -> Bool
+  core-proof-schemes-backed-in definitions lemmas = case lemmas of
+    [] -> True
+    (name, automatic, scheme) : rest -> case hash-map-lookup name definitions of
+      Some definition -> not (core-definition-has-proof-todo definition) && scheme-concludes-prop scheme && body-schemes-equal scheme (definition.scheme) && core-proof-schemes-backed-in definitions rest
+      None -> False
+  core-proof-schemes-backed :: List CoreDefinition -> List (String, Bool, Scheme) -> Bool
+  core-proof-schemes-backed definitions lemmas = case structural-core-definition-index definitions hash-map-empty of
+    Some indexed -> core-proof-schemes-backed-in indexed lemmas
+    None -> False
+
+  -- Match a checked theorem's complete telescope, never supplying defaults for
+  -- a parameter absent from the matched side of its equality.
+  proof-lemma-telescope :: UType -> Option (List Quant, UType)
+  proof-lemma-telescope ty = case ty of
+    UPi id name domain (URow UEnd) result -> case proof-lemma-telescope result of
+      Some (more, conclusion) -> Some (Quant id name (value-kind domain) False : more, conclusion)
+      None -> None
+    URequire predicates result -> proof-lemma-telescope result
+    UProofFun predicate (URow UEnd) result -> proof-lemma-telescope result
+    other -> if valid-type ty && kind-equal (type-kind ty) KProp then Some ([], ty) else None
+  proof-lemma-find :: List Quant -> List Quant -> List Quant -> UType -> List UType -> Option (List UType, List UType)
+  proof-lemma-find all types values pattern pending = case pending of
+    [] -> None
+    first : rest -> case proof-lemma-match all pattern first [] of
+      Some substitution -> case (proof-lemma-actuals types substitution, proof-lemma-actuals values substitution) of
+        (Some actuals, Some arguments) -> Some (actuals, arguments)
+        other -> proof-lemma-find all types values pattern (proof-lemma-subterms first <> rest)
+      None -> proof-lemma-find all types values pattern (proof-lemma-subterms first <> rest)
+  -- This describes a possible integer-promotion projection, not evidence.
+  -- Only canonical finite integer carriers share this injective embedding.
+  core-index-primitives :: List (String, Scheme, PrimitiveImplementation) -> HashMap String (List Scheme, PrimitiveImplementation) -> HashMap String (List Scheme, PrimitiveImplementation)
+  core-index-primitives primitives index = case primitives of
+    [] -> index
+    (name, scheme, implementation) : rest ->
+      let entry = (case hash-map-lookup name index of None -> ([scheme], implementation); Some (views, prior) -> (scheme : views, if primitive-implementation-equal prior implementation then prior else RuntimePrimitive "conflicting primitive implementations")) in
+      core-index-primitives rest (hash-map-insert name entry index)
+  bv-goal-refusal :: ProofScope -> List Proposition -> UType -> String
+  bv-goal-refusal gamma facts expected =
+    let scope = core-bytes-proof-scope gamma facts in
+    let live = core-bytes-live-facts scope facts in
+    if core-bv-premises-vacuous scope live expected then
+      "vacuous proof hypothesis: preconditions are unsatisfiable (use conclusion `False` for an intentional contradiction proof)"
+    else case core-bv-goal scope live expected of
+      Some goal -> "disproved: actual Core projection succeeded; the checked bitvector certificate was not derived"
+      None -> "actual Core/primitive projection declined"
+  core-observations-without-proofs :: CoreObservationFrame -> CoreObservationFrame
+  core-observations-without-proofs (CBFrame locals world pending equalities) = CBFrame locals world pending []

@@ -9,8 +9,13 @@ module Main where
   import Cinch.Parse (parse-program-with)
   import Cinch.Resolve (resolve-program-with)
   import Cinch.Infer (elaborate-program, elaboration-core, elaboration-bindings, CheckedBinding, checked-body-binding)
-  import Cinch.Core
-  import Cinch.Type
+  import Cinch.Core.Syntax (CApply, CDischarge, CError, CInt, CUse, CoreTerm)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Reduce (core-definition-bodies-closed)
+  import Cinch.Core.Bytes (core-let-fact, prove-predicates, seal-definition)
+  import Cinch.Type.Syntax (KType, UArg, UCompare, UCon, UEnd, UFun, UIndex, UIndexMath, UPi, URequire, URow, UType)
+  import Cinch.Type.Pretty (empty-store)
+  import Cinch.Type (mono)
   import Cinch.Index
   import Cinch.Global
   import Cinch.Typing.Context (close-typing-context)

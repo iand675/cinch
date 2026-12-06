@@ -4,8 +4,11 @@ module Cinch.ClosedMutation where
   import Algebra.Semigroup
   import Cinch.Ast
   import Cinch.Ast.Codec (portable-default-clauses, source-clauses-document, source-expression-children, source-identity-expr)
-  import Cinch.Core
-  import Cinch.Type
+  import Cinch.Core.Syntax (CoreTerm)
+  import Cinch.Core.Bytes (contract-scheme-closed)
+  import Cinch.Type.Syntax (KFun, KType, KValue, Kind, QCons, QEnd, Quants, UApp, UArg, UBound, UCompare, UCon, UEnd, UError, UForall, UFun, UFunEff, UIndex, UIndexBorrowRead, UIndexByteLength, UIndexCall, UIndexConstructor, UIndexForget, UIndexList, UIndexMath, UIndexMeasure, UIndexPromote, UIndexStringLength, UIndexStructural, UIndexTuple, UMeta, UPi, UProofFun, UPropAnd, UPropApp, UPropAscii, UPropExists, UPropFinite, UPropForall, UPropIff, UPropImplies, UPropLit, UPropNonNegative, UPropNonZero, UPropNonZeroPending, UPropNot, UPropNotNaN, UPropNotNull, UPropOr, UPropOrdered, UPropPositive, UQCons, UQEnd, UQual, UQuals, URefine, URefineFormer, URequire, URigid, URow, URowJoin, USigma, UTuple, UType, UUsageArrow, UVia)
+  import Cinch.Type.Subst (kind-equal, type-kind, valid-type)
+  import Cinch.Type (mono)
   import Cinch.Document
   import Cinch.TemporalMc.Types (McValue)
   import Data.Hash (Hash, hash)

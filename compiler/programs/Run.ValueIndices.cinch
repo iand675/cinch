@@ -1,8 +1,14 @@
 -- Typed indices are checked with binding identities supplied after compilation.
 module Main where
-  import Cinch.Type
+  import Cinch.Type.Syntax (KFun, KType, Store, UApp, UBound, UCon, UError, UFun, UIndex, UMeta, UType, index-of-type, value-carrier, value-kind)
+  import Cinch.Type.Pretty (empty-store, enter-level, fresh-id)
+  import Cinch.Type.Subst (fresh-meta, index-runtime-admissible, kind-equal, normalize, read-carrier-tree, store-errors, type-kind, unify, valid-type)
+  import Cinch.Type (abstract-metas, generalize, instantiate, mono, scheme-params, substitute-bound)
   import Cinch.Index
-  import Cinch.Core
+  import Cinch.Core.Syntax (CUse, scheme-closed)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Reduce (core-definition-closed)
+  import Cinch.Core.Bytes (seal-definition)
   import Cinch.Document
   import Data.Nat (nat-from-int)
   import Text.Parse (ParseOutcome, Parsed, Failed)

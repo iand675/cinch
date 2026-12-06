@@ -12,7 +12,8 @@ module Cinch.Stage where
   import Cinch.Report (Diagnostic, render-position)
   import Cinch.StageEval
   import Cinch.Nominal (stage-quotation-module, stage-code-type-name, global-stage-code, stage-declaration-type-name, stage-name-type-name, stage-name-operation, stage-name-to-sym-operation, stage-rename-operation, stage-reify-type-operation, stage-parse-declarations-operation, stage-append-declarations-operation, stage-empty-declarations-operation)
-  import Cinch.Type (Scheme, UType, UApp, UCon, scheme-body)
+  import Cinch.Type.Syntax (UType, UApp, UCon)
+  import Cinch.Type (Scheme, scheme-body)
   import Algebra.Semigroup
   import Data.HashMap (HashMap, hash-map-empty, hash-map-lookup, hash-map-insert)
   import Data.Char (is-ascii-upper)

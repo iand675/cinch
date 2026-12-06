@@ -1,8 +1,11 @@
 -- Runtime checks of the type engine. The input determines rigid region
 -- identities after compilation, so the row solver runs in the executable.
 module Main where
-  import Cinch.Type
-  import Cinch.Core
+  import Cinch.Type.Syntax (KEffect, KFun, KRegion, KRow, KType, Quant, Store, UApp, UArg, UBound, UCon, UEnd, UFun, UFunEff, UMeta, URigid, URow, URowJoin, UTuple, UType)
+  import Cinch.Type.Pretty (arrow-constructor-kind, empty-store, enter-level, fresh-id)
+  import Cinch.Type.Subst (fresh-meta, include-effects, kind-equal, normalize, same-shape, store-errors, type-kind, unify, union-effects, valid-type)
+  import Cinch.Type (Requirement, generalize, instantiate, open-qualified, qualified, scheme-arity, scheme-params)
+  import Cinch.Core.Syntax (CApplyEff, CEGiven, CENeeded, CLambda, CPWild, CQualifiedUse, CUnit, CUse, CWith, CoreGiven, core-effects)
   import Cinch.Dictionary (resolve-dictionary-term)
   import Text.Lex (Span)
   import Data.Path (path-from-string)

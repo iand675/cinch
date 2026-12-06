@@ -4,9 +4,12 @@ module Main where
   import Cinch.Ast
   import Cinch.Parse (parse-program)
   import Cinch.Check (check-program)
-  import Cinch.Infer
-  import Cinch.Type
-  import Cinch.Core
+  import Cinch.Infer (elaborate-program)
+  import Cinch.Type.Syntax (KType, UCon, UIndex, UPi, UType, value-carrier)
+  import Cinch.Type (scheme-body, scheme-params)
+  import Cinch.Core.Syntax (CApply, CLet, CLocal, CPVar, CUse)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition, opening-value-types)
+  import Cinch.Core.Reduce (core-definition-closed)
   import Cinch.Index
   import Algebra.Semigroup
   import Cinch.Report (render-diagnostics)

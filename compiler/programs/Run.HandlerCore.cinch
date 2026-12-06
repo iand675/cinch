@@ -1,7 +1,10 @@
 module Main where
   import Algebra.Semigroup
-  import Cinch.Type
-  import Cinch.Core
+  import Cinch.Type.Syntax (KEffect, KRow, KType, Quant, UArg, UBound, UCon, UEnd, UError, UFun, UFunEff, URigid, URow, UType)
+  import Cinch.Type.Subst (union-effects)
+  import Cinch.Type (MkScheme, mono)
+  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CGuard, CHandle, CHandler, CHandlerEnd, CHandlerOperation, CIf, CInt, CLambda, CLet, CLocal, CPVar, CPWild, CPrimitive, CUnit, CUse, CoreEffect, CoreOperation, CoreTerm, core-type, handler-residual, handler-type)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
   import Cinch.Global
   import Cinch.Typing.Context (close-typing-context, close-typing-context-with-effects)
   import Cinch.Typing (typing-definition-closed)

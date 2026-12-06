@@ -2,8 +2,9 @@
 -- never enter the universal CheckedMutationLaw evidence table.
 module Cinch.MutationSamples where
   import Algebra.Semigroup
-  import Cinch.Core
-  import Cinch.Type
+  import Cinch.Core.Syntax (CArgument, CArgumentsEnd, CLambda, CPDone, CPField, CPTuple, CPVar, CPWild, CPrimitive, CoreGiven, CorePattern, CoreTerm)
+  import Cinch.Core.Ops (CoreDefinition)
+  import Cinch.Type.Syntax (KType, UArg, UCon, UEnd, UError, UFun, UTuple, UType)
   import Cinch.Instance (CoreInstance)
   import Cinch.ExportType (export-global)
   import Cinch.PropertyLaws (check-generated-law)

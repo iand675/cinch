@@ -1,8 +1,11 @@
 module Main where
   import Cinch.Total
-  import Cinch.Type
+  import Cinch.Type.Syntax (KFun, KType, Store, UApp, UArg, UCon, UEnd, UIndex, UIndexCall, UIndexMath, UType, index-of-type, type-all-ids, value-carrier, value-kind)
+  import Cinch.Type.Pretty (empty-store)
+  import Cinch.Type.Subst (fresh-meta, kind-equal, normalize, store-errors, type-kind, typed-index-admissible, unify, valid-type)
+  import Cinch.Type (mono, substitute-bound)
   import Cinch.Index
-  import Cinch.Core
+  import Cinch.Core.Syntax (CoreConstructor, MkCoreData, core-data-closed)
   import Cinch.Kinds
   import Cinch.Document (parse-json)
   import Text.Parse (ParseOutcome, Parsed, Failed)

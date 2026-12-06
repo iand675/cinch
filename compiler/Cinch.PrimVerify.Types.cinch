@@ -5,7 +5,8 @@ module Cinch.PrimVerify.Types where
   import Cinch.Document
   import Cinch.Interface (u64-decimal)
   import Cinch.Nominal (decode-identity)
-  import Cinch.Type (KType, UCon, float-string-bits)
+  import Cinch.Type.Syntax (KType, UCon)
+  import Cinch.Type (float-string-bits)
   import Data.Bool
   import Data.Char (is-ascii-digit, char-code)
   import Data.Int

@@ -3,8 +3,6 @@ module Main where
   import Cinch.Parse (parse-program)
   import Cinch.Check (check-and-retain)
   import Cinch.Resolve (resolve-program)
-  import Cinch.Infer
-  import Cinch.Core
   import Cinch.Report (render-diagnostics)
   import Data.Path (path-from-string)
   import Effect.Fs (fs-read, fs-write)

@@ -2,8 +2,12 @@
 -- separate step: a display instance target is never executable evidence.
 module Cinch.Dictionary where
 
-  import Cinch.Type
-  import Cinch.Core
+  import Cinch.Type.Syntax (KFun, KRegion, KType, Kind, Quant, Store, UApp, UArg, UCon, UError, UFun, UFunEff, UMeta, UProofFun, USigma, UTuple, UType, add-error, store-error-count, type-text)
+  import Cinch.Type.Pretty (enter-level, restore-level)
+  import Cinch.Type.Subst (free-metas, kind-equal, normalize, type-kind, unify, unify-kind, valid-type)
+  import Cinch.Type (Requirement, Scheme, boxed-marker-carrier, copy-marker-carrier, default-numbers-for, finish-numbers, kernel-marker-carrier, map-kind-types, map-requirements, mono, open-qualified, scheme-body, scheme-params, scheme-requirements, substitute-bound)
+  import Cinch.Core.Syntax (CAlternative, CApply, CApplyEff, CArgument, CCase, CCast, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEGiven, CEInstance, CEKernel, CENeeded, CErasedApply, CError, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CJoin, CLambda, CLet, CMemoScope, CMethod, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CTuple, CWith, CoreEvidence, CoreGiven, CoreTerm, core-type, evidence-type)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
   import Cinch.Instance (scheme-equivalent)
   import Cinch.ExportType (diagnostic-member-name, export-global)
   import Cinch.Nominal (interface-global, global-data-core-list, global-data-fromlist-fromlist)

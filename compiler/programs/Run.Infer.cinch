@@ -5,8 +5,13 @@ module Main where
   import Cinch.Ast.Codec (program-unmodeled-count)
   import Cinch.Parse (parse-program)
   import Cinch.Check (check-program)
-  import Cinch.Infer
-  import Cinch.Type (scheme-params, scheme-arity, empty-store, fresh-meta, Kind, KType, KFun, UType, UCon, UBound, Scheme, MkScheme, Quant, enter-level, open-scheme, unify, store-errors, value-kind, kind-equal, UFun)
+  import Cinch.Infer.Context (field)
+  import Cinch.Infer.Imports (positive)
+  import Cinch.Infer (elaborate-program)
+  import Cinch.Type.Syntax (Kind, KType, KFun, UType, UCon, UBound, Quant, value-kind, UFun)
+  import Cinch.Type.Pretty (empty-store, enter-level)
+  import Cinch.Type.Subst (fresh-meta, unify, store-errors, kind-equal)
+  import Cinch.Type (scheme-params, scheme-arity, Scheme, MkScheme, open-scheme)
   import Cinch.Resolve (resolve-program)
   import Cinch.Report (Diagnostic, render-diagnostics)
   import Cinch.Document

@@ -1,8 +1,10 @@
 -- Structural termination for erased specification definitions.
 module Cinch.Logical where
   import Cinch.Ast
-  import Cinch.Core
-  import Cinch.Type
+  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CCase, CCast, CForget, CLet, CLocal, CPAs, CPConstructor, CPField, CPTuple, CPVar, CQualifiedUse, CRecursiveFunctions, CRecursiveValues, CUse, CorePattern, CoreTerm, term-children)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Type.Syntax (Store, UEnd, UFun, UFunEff, UPi, URow, UType, UUsageArrow, add-error)
+  import Cinch.Type (scheme-body)
   import Cinch.Contracts (expr-references)
   import Algebra.Semigroup
 

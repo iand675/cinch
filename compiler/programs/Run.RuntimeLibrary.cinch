@@ -2,7 +2,7 @@
 -- No source entry point or Native frontend participates in this compilation.
 module Main where
   import Cinch.Check (check-and-retain)
-  import Cinch.RuntimeIr (emit-runtime-library-with-object)
+  import Cinch.RuntimeIr.Expr (emit-runtime-library-with-object)
   import Cinch.Parse (parse-program)
   import Cinch.Resolve (resolve-program-with)
   import Cinch.Report (render-diagnostics)

@@ -4,8 +4,12 @@ module Cinch.MutationCore where
   import Algebra.Semigroup
   import Cinch.Ast
   import Cinch.Ast.Codec (source-expression-children)
-  import Cinch.Core
-  import Cinch.Type
+  import Cinch.Core.Syntax (CAlternative, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDischarge, CEArgument, CEArgumentsEnd, CEGiven, CEInstance, CENeeded, CForget, CGuard, CHandlerOperation, CIf, CInt, CLambda, CLet, CLocal, CMethod, CPAs, CPConstructor, CPField, CPTuple, CPVar, CPolyElim, CPolyIntro, CPrimitive, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreConstructor, CoreData, CoreEvidence, CoreGiven, CorePattern, CoreTerm, core-data-constructors, core-data-name, core-data-params, core-effects, core-term-children, core-type, recursive-function-ids, term-children)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition, bool-type, core-definition-has-proof-todo, rewrite-term-equal)
+  import Cinch.Core (core-quotation-closed)
+  import Cinch.Type.Syntax (IntrinsicOrigin, KFun, KType, Kind, Quant, UApp, UArg, UBound, UCon, UEnd, UError, UForall, UFun, UFunEff, UPi, UQual, URigid, URow, UTuple, UType, UUsageArrow, UsageAffine, UsageMany, UsageOne, UsageZero, integer-bounds, integer-literal-valid)
+  import Cinch.Type.Subst (kind-equal, same-shape, union-effects, valid-app-arg-kind)
+  import Cinch.Type (Scheme, scheme-body, scheme-params, scheme-requirements, substitute-bound)
   import Cinch.Builtin (scalar-intrinsic)
   import Cinch.Instance (CoreInstance, CoreDictionaryField, field-at, find-instance)
   import Cinch.ExportType (export-global, export-type)

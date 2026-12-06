@@ -3,7 +3,7 @@ module Main where
   import Cinch.Ast
   import Cinch.Check (check-and-retain)
   import Cinch.Infer (elaboration-core, elaboration-data)
-  import Cinch.Core (CoreDefinition)
+  import Cinch.Core.Ops (CoreDefinition)
   import Cinch.Type (scheme-params)
   import Cinch.Parse (parse-program)
   import Cinch.Resolve (resolve-program)

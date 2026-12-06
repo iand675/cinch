@@ -2,12 +2,21 @@
 -- comes from checked declarations/interfaces, never from a term's annotations.
 -- Full term typing, totality and semantic proof authority are separate checks.
 module Cinch.Global where
-  import Cinch.Type
+  import Cinch.Type.Syntax (KProp, KType, Quant, TypeFamilyRuleSet, UApp, UArg, UBound, UCon, UEnd, UError, UFun, UFunEff, UIndex, UPi, UProofFun, URefine, URequire, URigid, URow, UTuple, UType)
+  import Cinch.Type.Pretty (empty-store)
+  import Cinch.Type.Subst (kind-equal, refinement-view, store-errors, type-kind, unify, valid-app-arg-kind, valid-type)
+  import Cinch.Type (Requirement, Scheme, boxed-marker-carrier, copy-marker-carrier, kernel-marker-carrier, map-kind-types, map-requirements, mono, reduce-types, scheme-body, scheme-params, scheme-requirements, substitute-bound, with-families-and-promoted, without-index-levels)
   import Cinch.Promote (PromotedFn)
   import Cinch.Index
   import Cinch.BodyContract
   import Cinch.Guarded
-  import Cinch.Core
+  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CEArgument, CEArgumentsEnd, CEBoxed, CECopy, CEGiven, CEInstance, CEKernel, CErasedApply, CError, CForget, CGuard, CHandle, CHandler, CHandlerEnd, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CMethod, CPAs, CPChar, CPConstructor, CPDone, CPErasedValue, CPField, CPInt, CPProof, CPString, CPSymbol, CPTuple, CPVar, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveBindingsEnd, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreData, CoreEvidence, CoreGiven, CorePattern, CoreTerm, core-type, evidence-type, scheme-closed)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition, TotalCoreSources, core-definition-has-proof-todo, opening-value-types, scheme-concludes-prop, unique)
+  import Cinch.Core.Total (make-proof-scope, with-checked-body-bindings)
+  import Cinch.Core.Grind.Simplex (core-definition-identical, indexed-source-definition, structural-core-definition-authorized, with-guarded-bindings, with-proof-core-sources)
+  import Cinch.Core.Reduce (core-proof-definitions-total)
+  import Cinch.Core.Bytes (contract-scheme-closed, contract-scheme-refusal, core-definition-result-types-with-sources, core-total-function-names, decision-constructor-scheme, indexed-source-function, replace-source-definition, structural-core-context-valid, structural-core-registry)
+  import Cinch.Core (structural-core-definitions-authorized, total-core-sources-with-declarations)
   import Cinch.Target (TargetProfile)
   import Cinch.Total (total-function-equal)
   import Cinch.ExportType (export-global)

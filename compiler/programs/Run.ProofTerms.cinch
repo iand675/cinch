@@ -1,7 +1,16 @@
 module Main where
-  import Cinch.Type
+  import Cinch.Type.Syntax (KEffect, KFun, KType, UApp, UArg, UCompare, UCon, UEnd, UFun, UIndex, UPi, UProofFun, UPropLit, URefine, URow, UType, value-kind)
+  import Cinch.Type.Pretty (empty-store)
+  import Cinch.Type.Subst (store-errors, unify)
+  import Cinch.Type (mono, scheme-body)
   import Cinch.Index
-  import Cinch.Core
+  import Cinch.Core.Syntax (CAlternative, CAlternativesEnd, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CErasedApply, CIf, CInt, CLambda, CLet, CLocal, CPProof, CPVar, CPWild, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CRefine, CString, CTuple, CUse, CorePattern, CoreTerm, core-effects)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Total (make-proof-scope)
+  import Cinch.Core.Grind.Simplex (with-proof-core-sources)
+  import Cinch.Core.Reduce (core-definition-checked-contracts-closed-with-sources, proof-pattern, proof-patterns, prove-bv-erased-goal, prove-erased-goal, scoped-erased-witness)
+  import Cinch.Core.Bytes (scoped-proof-reference, scoped-prove-refinement, total-core-sources)
+  import Cinch.Core (checked-core-source-event, contract-erased-witness, core-definition-typed-contracts-closed, core-event-implementation, total-core-sources-with-declarations)
   import Cinch.BodyContract (ForeignBoundary, ForeignParameter, ForeignPrimitiveBody, PrimitiveFragment, InlinePrimitive, InlinePrimitiveBody, RuntimePrimVariant, primitive-implementation-equal, empty-body-bindings)
   import Cinch.Global
   import Cinch.Typing.Context (close-typing-context, empty-row)

@@ -1,7 +1,10 @@
 module Main where
-  import Cinch.Type
+  import Cinch.Type.Syntax (KType, UCon, UFun, UType)
+  import Cinch.Type (mono)
   import Algebra.Semigroup
-  import Cinch.Core
+  import Cinch.Core.Syntax (CApply, CArgument, CArgumentsEnd, CInt, CLocal, CPVar, CPWild, CPrimitive, CUse, CoreTerm)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Bytes (core-source-body)
   import Cinch.Global
   import Cinch.BodyContract
   import Cinch.Total (total-body, total-function-document)

@@ -1,8 +1,10 @@
 module Cinch.Tv where
 
   import Algebra.Semigroup
-  import Cinch.Core (CoreDefinition, CoreClause, CorePattern, CPVar, CPWild, CoreTerm, CUse, CApply, CLet, CIf, CPrimitive, CMethod, CProved, CRefine, CForget, CCast, CRequire, CDischarge, CPolyElim, CoreData, ValueData, core-data-layout, core-type)
-  import Cinch.Core (core-sources-profile, core-sources-data, core-sources-definitions)
+  import Cinch.Core.Syntax (CorePattern, CPVar, CPWild, CoreTerm, CUse, CApply, CLet, CIf, CPrimitive, CMethod, CProved, CRefine, CForget, CCast, CRequire, CDischarge, CPolyElim, CoreData, ValueData, core-data-layout, core-type)
+  import Cinch.Core.Ops (CoreDefinition, CoreClause)
+  import Cinch.Core.Grind.Simplex (core-sources-profile)
+  import Cinch.Core.Bytes (core-sources-data, core-sources-definitions)
   import Cinch.Document
   import Cinch.VectorMemory (VectorExpr)
   import Cinch.VectorMemory (vector-raw-plan-byte-expression)

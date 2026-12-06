@@ -3,9 +3,12 @@ module Main where
   import Cinch.Ast
   import Cinch.Parse (parse-program)
   import Cinch.Check (check-program)
-  import Cinch.Infer
+  import Cinch.Infer.Context (field)
+  import Cinch.Infer (elaborate-program)
   import Cinch.RuntimeAbi (runtime-abi-int)
-  import Cinch.Core
+  import Cinch.Core.Syntax (CApply, CLambda, CLet, CUse, CoreTerm)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Reduce (core-definition-closed)
   import Cinch.Report (render-diagnostics)
   import Cinch.Document
   import Data.String (string-from-bytes)

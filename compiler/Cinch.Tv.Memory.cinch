@@ -1,9 +1,12 @@
 module Cinch.Tv.Memory where
 
   import Algebra.Semigroup
-  import Cinch.Core (CoreDefinition, CorePattern, CoreTerm, CUse, CApply, CApplyEff, CProved, CRefine, CForget, CCast, CRequire, CDischarge, CPolyElim)
-  import Cinch.Core (ProofScope)
-  import Cinch.Core (TotalCoreSources, CoreSourceEvent, core-sources-profile, checked-core-source-event, core-event-node, core-event-scheme, core-event-profile)
+  import Cinch.Core.Syntax (CorePattern, CoreTerm, CUse, CApply, CApplyEff, CProved, CRefine, CForget, CCast, CRequire, CDischarge, CPolyElim)
+  import Cinch.Core.Ops (CoreDefinition)
+  import Cinch.Core.Ops (ProofScope)
+  import Cinch.Core.Ops (TotalCoreSources)
+  import Cinch.Core.Grind.Simplex (core-sources-profile)
+  import Cinch.Core (CoreSourceEvent, checked-core-source-event, core-event-node, core-event-scheme, core-event-profile)
   import Cinch.BodyContract (ForeignBoundary, ForeignParameter, body-types-equal)
   import Cinch.SourceEmission (SourceEmission, source-emission-ir)
   import Cinch.SourceEmission (SourceRuntimeBirth)
@@ -15,8 +18,10 @@ module Cinch.Tv.Memory where
   import Cinch.RuntimeAbi (RuntimeBytesProducerDescriptor)
   import Cinch.SourceNaturalWitness (NaturalWitnessStep, NaturalLiteral)
   import Cinch.Document
-  import Cinch.Type (UType, KType, UCon, UFun, UFunEff, UPi, URefine, URequire, UArg, UEnd, refinement-view)
-  import Cinch.Type (scheme-body, scheme-params, scheme-requirements, KEffect, URow)
+  import Cinch.Type.Syntax (UType, KType, UCon, UFun, UFunEff, UPi, URefine, URequire, UArg, UEnd)
+  import Cinch.Type.Subst (refinement-view)
+  import Cinch.Type.Syntax (KEffect, URow)
+  import Cinch.Type (scheme-body, scheme-params, scheme-requirements)
   import Data.Bool
   import Data.Char (char-code, char-from-code)
   import Data.Int

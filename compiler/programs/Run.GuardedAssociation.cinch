@@ -1,8 +1,15 @@
 module Main where
   import Cinch.Guarded
-  import Cinch.Type
+  import Cinch.Type.Syntax (KType, UArg, UBound, UCompare, UCon, UEnd, UFun, UIndex, UPi, URefine, URequire, URow, UType, value-kind)
+  import Cinch.Type.Pretty (empty-store)
+  import Cinch.Type (mono)
   import Cinch.Index
-  import Cinch.Core
+  import Cinch.Core.Syntax (CApply, CDischarge, CInt, CLet, CLocal, CRefine, CUse, CoreTerm)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Total (make-proof-scope)
+  import Cinch.Core.Grind.Simplex (with-guarded-bindings)
+  import Cinch.Core.Reduce (core-definition-contracts-closed, scope-let, scoped-core-let-fact)
+  import Cinch.Core.Bytes (prove-predicates, scoped-prove-refinement, seal-definition-with-contracts)
   import Cinch.Global
   import Cinch.Typing.Context (close-typing-context)
   import Cinch.Typing (typing-definition-closed)

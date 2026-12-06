@@ -5,12 +5,12 @@
 -- completely in parallel with `Cinch.RuntimeIr`.
 module Cinch.RuntimeIr.Cache where
 
-  import Cinch.Core (CorePattern, CoreTerm, CoreGiven)
+  import Cinch.Core.Syntax (CorePattern, CoreTerm, CoreGiven)
   import Cinch.Foreign (ForeignPlan)
   import Cinch.Object (RuntimeUnit)
   import Cinch.Report (Diagnostic)
   import Cinch.SourceEmission (SourceWorker, SourceEmissionTrace)
-  import Cinch.Type (UType)
+  import Cinch.Type.Syntax (UType)
   import Data.HashMap (HashMap, hash-map-empty)
 
   export LayoutPlan, Local, MovedLocal, Discard, Borrowed, KnotLocal, GivenLocal, SelfValue, KnownSelf

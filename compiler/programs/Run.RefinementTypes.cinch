@@ -1,7 +1,14 @@
 module Main where
-  import Cinch.Type
+  import Cinch.Type.Syntax (KFun, KProp, KType, Store, UApp, UArg, UBound, UCompare, UCon, UEnd, UIndex, UPropLit, UPropNonZeroPending, UPropNotNull, URefine, URefineFormer, URequire, UType, value-carrier, value-kind)
+  import Cinch.Type.Pretty (empty-store)
+  import Cinch.Type.Subst (fresh-meta, kind-equal, normalize, store-errors, type-kind, unify, valid-kind, valid-type)
+  import Cinch.Type (mono, open-refinement, substitute-bound)
   import Cinch.Index
-  import Cinch.Core
+  import Cinch.Core.Syntax (CInt, CoreConstructor, MkCoreData, core-data-closed)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
+  import Cinch.Core.Total (make-proof-scope)
+  import Cinch.Core.Reduce (core-definition-closed)
+  import Cinch.Core.Bytes (scoped-prove-refinement)
   import Cinch.Nominal (interface-global)
   import Algebra.Semigroup
   import Text.Lex (Span)

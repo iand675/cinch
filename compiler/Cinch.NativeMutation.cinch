@@ -3,7 +3,8 @@
 module Cinch.NativeMutation where
   import Algebra.Semigroup
   import Cinch.Ast
-  import Cinch.Core
+  import Cinch.Core.Syntax (CEArgument, CEInstance, CMethod, CQualElim, CQualifiedUse, CScope, CUse, CoreEvidence, CoreTerm, core-term-children)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition)
   import Cinch.Instance (CoreInstance, CoreDictionaryField, find-instance)
   import Cinch.Document
   import Cinch.ExportType (export-global)
