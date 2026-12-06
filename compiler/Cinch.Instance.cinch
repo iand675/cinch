@@ -203,6 +203,17 @@ module Cinch.Instance where
     Some pairs -> equal-type (substitute-bound pairs (scheme-body first)) (scheme-body second)
       && requirement-types-equal (map-requirements (substitute-bound pairs) (scheme-requirements first)) (scheme-requirements second)
     None -> False)
+  requirement-types-equal-in :: List TypeFamilyRuleSet -> List PromotedFn -> List Requirement -> List Requirement -> Bool
+  requirement-types-equal-in families promoted first second = case (first, second) of
+    ([], []) -> True
+    (a : rest, b : more) -> equal-type (reduce-types families promoted (a.ty)) (reduce-types families promoted (b.ty))
+      && requirement-types-equal-in families promoted rest more
+    other -> False
+  scheme-equivalent-in :: List TypeFamilyRuleSet -> List PromotedFn -> Scheme -> Scheme -> Bool
+  scheme-equivalent-in families promoted first second = contract-scheme-closed first && contract-scheme-closed second && (case quant-pairs (scheme-params first) (scheme-params second) [] of
+    Some pairs -> equal-type (reduce-types families promoted (substitute-bound pairs (scheme-body first))) (reduce-types families promoted (scheme-body second))
+      && requirement-types-equal-in families promoted (map-requirements (substitute-bound pairs) (scheme-requirements first)) (scheme-requirements second)
+    None -> False)
   pair-id :: Nat -> List (Nat, UType) -> Bool
   pair-id id pairs = case pairs of [] -> False; (key, ty) : rest -> id == key || pair-id id rest
   highest :: List Nat -> Nat
@@ -312,7 +323,7 @@ module Cinch.Instance where
       Some expected -> let definition = field.field-definition in
         field.field-slot == class-method-slot member
           && definition.name == dictionary-method-symbol symbol (class-method-slot member)
-          && scheme-equivalent (implementation-scheme factory expected) (definition.scheme)
+          && scheme-equivalent-in families promoted (implementation-scheme factory expected) (definition.scheme)
           && core-definition-typed-contracts-closed families promoted bodies guards effects (Some sources) definition
           && core-definition-result-types-with-sources families bodies guards sources definition
           && typed-fields-representable families promoted bodies guards effects sources description factory symbol rest more

@@ -469,6 +469,7 @@ fn builtin_type_name(name: &str) -> bool {
         name,
         "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Sym" | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell" | "Type" | "Prop" | "True" | "False"
             | "Code" | "Syntax" | "SyntaxBinding" | "TypeSyntax" | "PackedCode" | "Declarations" | "Name" | "Secret"
+            | "ReifiedField" | "ReifiedCtor" | "ReifiedType"
             | "IoCap" | "FileReadCap" | "FileWriteCap" | "ProcCap"
             | "Scope" | "Task"
             | "Thunk" | "Lazy" | "Later" | "Ref" | "Mut" | "Io"
@@ -490,6 +491,7 @@ fn reserved_data_type_name(name: &str) -> bool {
             | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell"
             | "Code" | "Syntax" | "TypeSyntax" | "PackedCode"
             | "SyntaxBinding" | "Declarations" | "Name" | "Secret"
+            | "ReifiedField" | "ReifiedCtor" | "ReifiedType"
             | "IoCap" | "FileReadCap" | "FileWriteCap" | "ProcCap")
 }
 
@@ -2238,6 +2240,22 @@ impl Checker {
                     Ty::fun(adt("Syntax", Vec::new()), adt("Declarations", Vec::new())),
                 ),
             ),
+            (
+                "Syntax",
+                "reifyType",
+                "syntax-reify-type",
+                StageOp::SyntaxReifyType,
+                Vec::new(),
+                Ty::fun(adt("Name", Vec::new()), adt("ReifiedType", Vec::new())),
+            ),
+            (
+                "Syntax",
+                "parseDeclarations",
+                "syntax-parse-declarations",
+                StageOp::SyntaxParseDeclarations,
+                Vec::new(),
+                Ty::fun(str_ty.clone(), adt("Declarations", Vec::new())),
+            ),
         ] {
             self.install_stage_value(internal, op, params, ty);
             let value = self
@@ -2248,6 +2266,60 @@ impl Checker {
             self.qualified
                 .insert((namespace.into(), alias.into()), value);
         }
+        // Builtin compile-time reflection types returned by `Syntax.reifyType`.
+        let opt_str = adt(crate::known::OPTION, vec![str_ty.clone()]);
+        let list_str = adt(crate::known::LIST, vec![str_ty.clone()]);
+        let rf_ty = adt("ReifiedField", Vec::new());
+        let rc_ty = adt("ReifiedCtor", Vec::new());
+        self.register_family(
+            "ReifiedField",
+            Vec::new(),
+            vec![(
+                "ReifiedField".into(),
+                0,
+                Vec::new(),
+                vec![
+                    ("name".into(), opt_str),
+                    ("ty".into(), str_ty.clone()),
+                    ("index".into(), nat.clone()),
+                ],
+                Vec::new(),
+            )],
+        );
+        self.register_family(
+            "ReifiedCtor",
+            Vec::new(),
+            vec![(
+                "ReifiedCtor".into(),
+                0,
+                Vec::new(),
+                vec![
+                    ("name".into(), str_ty.clone()),
+                    ("index".into(), nat.clone()),
+                    ("is_record".into(), Ty::Bool),
+                    ("fields".into(), adt(crate::known::LIST, vec![rf_ty])),
+                ],
+                Vec::new(),
+            )],
+        );
+        self.register_family(
+            "ReifiedType",
+            Vec::new(),
+            vec![(
+                "ReifiedType".into(),
+                0,
+                Vec::new(),
+                vec![
+                    ("name".into(), str_ty.clone()),
+                    ("module".into(), str_ty.clone()),
+                    ("is_record".into(), Ty::Bool),
+                    ("is_newtype".into(), Ty::Bool),
+                    ("params".into(), list_str),
+                    ("ctors".into(), adt(crate::known::LIST, vec![rc_ty])),
+                ],
+                Vec::new(),
+            )],
+        );
         // The `Name`/`Sym` reification (D123's name-quote
         // correspondence): a reified name and an interned symbol of the
         // same spelling convert back and forth.
@@ -7234,6 +7306,11 @@ impl Checker {
                         ));
                     }
                 }
+                "derive" => {
+                    if site != AttrSite::TypeDecl {
+                        return Err(Error::at(a.span, site.placement_error(&name)));
+                    }
+                }
                 _ => {
                     if !macro_owned {
                         return Err(Error::at(
@@ -7982,7 +8059,67 @@ impl Checker {
             // class's own methods, which exist at the refined type (this
             // instance) and not at the container, and composing them
             // preserves the predicate by construction.
-            let body_map: HashMap<String, Ty> = if transfer && !from_default {
+            fn ty_has_refinement(checker: &Checker, ty: &Ty) -> bool {
+                if checker.refine_base(ty).is_some() {
+                    return true;
+                }
+                match ty {
+                    Ty::Adt(_, args) | Ty::Tuple(args) => args.iter().any(|a| ty_has_refinement(checker, a)),
+                    Ty::App(f, args) => ty_has_refinement(checker, f) || args.iter().any(|a| ty_has_refinement(checker, a)),
+                    Ty::Fun(a, _, _, b) => ty_has_refinement(checker, a) || ty_has_refinement(checker, b),
+                    Ty::Pi { dom, cod, .. } => ty_has_refinement(checker, dom) || ty_has_refinement(checker, cod),
+                    _ => false,
+                }
+            }
+            fn term_uses_refinement_ops(checker: &Checker, t: &ast::Term) -> bool {
+                match t {
+                    ast::Term::Var(p) => {
+                        if p.quals.is_empty() && matches!(p.name.text.as_str(), "unrefine" | "decide") {
+                            return true;
+                        }
+                        let qual = if p.quals.is_empty() {
+                            None
+                        } else {
+                            Some(p.quals.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join("."))
+                        };
+                        checker
+                            .lookup_value(qual.as_deref(), &p.name.text)
+                            .ok()
+                            .is_some_and(|v| ty_has_refinement(checker, &v.scheme.ty))
+                    }
+                    ast::Term::App(f, args, _) => {
+                        term_uses_refinement_ops(checker, f) || args.iter().any(|a| term_uses_refinement_ops(checker, a))
+                    }
+                    ast::Term::Lam(_, body, _) | ast::Term::Ann(body, _, _) | ast::Term::Neg(body, _) => {
+                        term_uses_refinement_ops(checker, body)
+                    }
+                    ast::Term::Let(ds, body, _) | ast::Term::Letrec(ds, body, _) => {
+                        term_uses_refinement_ops(checker, body)
+                            || ds.iter().any(|d| match d {
+                                ast::LocalDecl::Eq { body, .. } => term_uses_refinement_ops(checker, body),
+                                _ => false,
+                            })
+                    }
+                    ast::Term::If { cond, then, els, .. } => {
+                        term_uses_refinement_ops(checker, cond)
+                            || term_uses_refinement_ops(checker, then)
+                            || term_uses_refinement_ops(checker, els)
+                    }
+                    ast::Term::Case(scrut, alts, _) => {
+                        term_uses_refinement_ops(checker, scrut)
+                            || alts.iter().any(|a| {
+                                term_uses_refinement_ops(checker, &a.body)
+                                    || a.guard.as_ref().is_some_and(|g| term_uses_refinement_ops(checker, g))
+                            })
+                    }
+                    ast::Term::Infix(ts, _, _) | ast::Term::Tuple(ts, _) | ast::Term::List(ts, _) => {
+                        ts.iter().any(|x| term_uses_refinement_ops(checker, x))
+                    }
+                    _ => false,
+                }
+            }
+            let uses_refinement_ops = eqs.iter().any(|e| term_uses_refinement_ops(self, &e.body));
+            let body_map: HashMap<String, Ty> = if transfer && !from_default && !uses_refinement_ops {
                 let mut bmap = HashMap::new();
                 for p in &mscheme.params {
                     match sig.params.iter().position(|s| s == p) {
@@ -32797,7 +32934,7 @@ impl Checker {
                 // are already captured; ordinary collection checks their
                 // kinds, layout, duplicates and private-name authority.
                 let mut declarations = vec![ast::Decl::Record(ast::RecordDecl {
-                    name, params: Vec::new(), fields, span,
+                    name, params: Vec::new(), fields, deriving: Vec::new(), span,
                 })];
                 let members = crate::syntax::declarations::bind_group(&mut declarations);
                 crate::syntax::declarations::visit_names(&mut declarations, &mut |name, kind| {
@@ -32810,6 +32947,139 @@ impl Checker {
                     }
                 });
                 Ok(Value::Decls(declarations))
+            }
+            StageOp::SyntaxReifyType => {
+                let Value::Name(type_name) = &args[0] else {
+                    return Err(Error::plain("Syntax.reifyType takes a type Name"));
+                };
+                let span = self.syntax_construction_span(cx);
+                let entries = self.types.get(type_name.as_str()).ok_or_else(|| {
+                    Error::at(span, format!("Syntax.reifyType: unknown type `{type_name}`"))
+                })?;
+                let tk = entries
+                    .iter()
+                    .find(|t| t.module == cx.def_module)
+                    .or_else(|| entries.last())
+                    .ok_or_else(|| {
+                        Error::at(span, format!("Syntax.reifyType: unknown type `{type_name}`"))
+                    })?
+                    .clone();
+                let is_record = tk.fields.is_some();
+                let is_transparent = self
+                    .type_layouts
+                    .get(&(tk.module.clone(), tk.name.clone()))
+                    .is_some_and(|l| l.repr == "transparent");
+                let mut param_names: Vec<String> = Vec::new();
+                if let Some((first_ctor, _)) = tk.ctors.first() {
+                    if let Some(v) = self.qualified.get(&(tk.module.clone(), first_ctor.clone())) {
+                        if let ValueKind::Ctor { ty_params, .. } = &v.kind {
+                            param_names = ty_params.clone();
+                        }
+                    }
+                }
+                if param_names.is_empty() && tk.arity > 0 {
+                    param_names = (0..tk.arity).map(|i| format!("a{i}")).collect();
+                }
+                let make_list = |items: Vec<Value>| -> Value {
+                    items.into_iter().rev().fold(
+                        Value::Adt { ctor: "Data.Core.Nil".into(), tag: 0, fields: Vec::new() },
+                        |acc, item| Value::Adt {
+                            ctor: "Data.Core.Cons".into(),
+                            tag: 1,
+                            fields: vec![item, acc],
+                        },
+                    )
+                };
+                let mut ctor_vals = Vec::with_capacity(tk.ctors.len());
+                let mut single_field_count = 0usize;
+                for (cidx, (cname, _)) in tk.ctors.iter().enumerate() {
+                    let field_tys: Vec<Ty> = self
+                        .qualified
+                        .get(&(tk.module.clone(), cname.clone()))
+                        .and_then(|v| match &v.kind {
+                            ValueKind::Ctor { field_tys, .. } => Some(field_tys.clone()),
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    if cidx == 0 {
+                        single_field_count = field_tys.len();
+                    }
+                    let mut field_vals = Vec::with_capacity(field_tys.len());
+                    for (fidx, fty) in field_tys.iter().enumerate() {
+                        let opt_name = match tk.fields.as_ref().and_then(|fs| fs.get(fidx)) {
+                            Some(fname) => Value::Adt {
+                                ctor: "Data.Core.Some".into(),
+                                tag: 1,
+                                fields: vec![Value::Str(fname.clone())],
+                            },
+                            None => Value::Adt {
+                                ctor: "Data.Core.None".into(),
+                                tag: 0,
+                                fields: Vec::new(),
+                            },
+                        };
+                        field_vals.push(Value::Adt {
+                            ctor: "<builtin>.ReifiedField".into(),
+                            tag: 0,
+                            fields: vec![
+                                opt_name,
+                                Value::Str(format_ty_for_reify(fty)),
+                                Value::Big { nat: true, digits: fidx.to_string() },
+                            ],
+                        });
+                    }
+                    ctor_vals.push(Value::Adt {
+                        ctor: "<builtin>.ReifiedCtor".into(),
+                        tag: 0,
+                        fields: vec![
+                            Value::Str(cname.clone()),
+                            Value::Big { nat: true, digits: cidx.to_string() },
+                            Value::Bool(is_record),
+                            make_list(field_vals),
+                        ],
+                    });
+                }
+                let is_newtype = is_transparent && tk.ctors.len() == 1 && single_field_count == 1;
+                let params_val = make_list(param_names.into_iter().map(Value::Str).collect());
+                Ok(Value::Adt {
+                    ctor: "<builtin>.ReifiedType".into(),
+                    tag: 0,
+                    fields: vec![
+                        Value::Str(tk.name),
+                        Value::Str(tk.module),
+                        Value::Bool(is_record),
+                        Value::Bool(is_newtype),
+                        params_val,
+                        make_list(ctor_vals),
+                    ],
+                })
+            }
+            StageOp::SyntaxParseDeclarations => {
+                let Value::Str(source) = &args[0] else {
+                    return Err(Error::plain("Syntax.parseDeclarations takes a Cinch source String"));
+                };
+                let span = self.syntax_construction_span(cx);
+                let mut wrapped = String::from("module StageParsed where\n");
+                for line in source.lines() {
+                    if !line.trim().is_empty() {
+                        wrapped.push_str("  ");
+                        wrapped.push_str(line);
+                    }
+                    wrapped.push('\n');
+                }
+                let raw_tokens = crate::lexer::lex(&wrapped).map_err(|e| {
+                    Error::at(span, format!("Syntax.parseDeclarations lex error: {e}"))
+                })?;
+                let tokens = crate::layout::layout(raw_tokens).map_err(|e| {
+                    Error::at(span, format!("Syntax.parseDeclarations layout error: {e}"))
+                })?;
+                let fixities = cx.fixities.get(&cx.def_module).cloned().unwrap_or_default();
+                let parsed = crate::parser::parse_module(&tokens, &fixities).map_err(|e| {
+                    Error::at(span, format!("Syntax.parseDeclarations parse error: {e}"))
+                })?;
+                let decls = crate::derive::expand_deriving(&cx.def_module, parsed.module.decls)
+                    .map_err(|e| Error::at(span, format!("Syntax.parseDeclarations derive error: {e}")))?;
+                Ok(Value::Decls(decls))
             }
             StageOp::SyntaxApply => {
                 let (Value::Code(function), Value::Code(argument)) = (&args[0], &args[1]) else {
@@ -33210,6 +33480,7 @@ impl Checker {
                 name: ast::Name::new(&tname, sp),
                 params: Vec::new(),
                 fields,
+                deriving: Vec::new(),
                 span: sp,
             }));
             // `encodeT row`: a fresh buffer of the fixed row width, each
@@ -33661,8 +33932,42 @@ fn stage_op_arity(op: StageOp) -> usize {
         WriteFile | Run | NameJoin | SyntaxLetIn | SyntaxRenameDeclarations | SyntaxSpecializeDeclarationType | SyntaxSpecializeType => 3,
         WithDatabase | SyntaxLinkDeclarations | SyntaxAddConstructor | SyntaxAddEquations => 4,
         Secret | Emit | StrNat | NatStr | StrLen | QuoteNat | QuoteInt | QuoteBool | Introspect
-        | CodecDerive | NameToSym | SymToName | SyntaxNewBinding | SyntaxCapture | SyntaxReference | SyntaxDefinition | SyntaxItems | SyntaxName | SyntaxError | SyntaxCaptureType | SyntaxTupleType | SyntaxPackCode | SyntaxTupleCode => 1,
+        | CodecDerive | NameToSym | SymToName | SyntaxNewBinding | SyntaxCapture | SyntaxReference | SyntaxDefinition | SyntaxItems | SyntaxName | SyntaxError | SyntaxCaptureType | SyntaxTupleType | SyntaxPackCode | SyntaxTupleCode | SyntaxReifyType | SyntaxParseDeclarations => 1,
         ReadSchema | SyntaxEmptyDeclarations => 0,
+    }
+}
+
+fn format_ty_for_reify(ty: &Ty) -> String {
+    match ty {
+        Ty::Int => "Int".to_string(),
+        Ty::Nat => "Nat".to_string(),
+        Ty::Bool => "Bool".to_string(),
+        Ty::Unit => "()".to_string(),
+        Ty::Bytes => "Bytes".to_string(),
+        Ty::Sym => "Sym".to_string(),
+        Ty::Prim(s) => s.name().to_string(),
+        Ty::Param(p) => p.to_string(),
+        Ty::Adt(name, args) => {
+            let short = name.rsplit('.').next().unwrap_or(name.as_str());
+            if args.is_empty() {
+                short.to_string()
+            } else {
+                let parts: Vec<String> = args
+                    .iter()
+                    .map(|a| {
+                        let s = format_ty_for_reify(a);
+                        if s.contains(' ') { format!("({s})") } else { s }
+                    })
+                    .collect();
+                format!("{short} {}", parts.join(" "))
+            }
+        }
+        Ty::Tuple(ts) => {
+            let parts: Vec<String> = ts.iter().map(format_ty_for_reify).collect();
+            format!("({})", parts.join(", "))
+        }
+        Ty::Fun(a, _, _, b) => format!("{} -> {}", format_ty_for_reify(a), format_ty_for_reify(b)),
+        _ => "_".to_string(),
     }
 }
 

@@ -562,13 +562,14 @@ impl<'a> Parser<'a> {
         // Signature type members are declared ahead of the signature so
         // its method types resolve them (decision D65).
         let decls = crate::ast::splice_sig_members(decls);
+        let name = Name::new(path.parts().join("."), start);
+        let decls = crate::derive::expand_deriving(&name.text, decls)?;
         let mut imports = Vec::new();
         for d in &decls {
             if let Decl::Import(i) = d {
                 imports.push(i.clone());
             }
         }
-        let name = Name::new(path.parts().join("."), start);
         Ok(Module { attrs, name, params, imports, decls, span: start })
     }
 
@@ -2758,6 +2759,65 @@ impl<'a> Parser<'a> {
         })
     }
 
+    fn at_deriving_clause_at(&self, offset: usize) -> bool {
+        matches!(self.peek_tok_at(offset), Some(Tok::VarId(s)) if s == "deriving")
+            && matches!(
+                self.peek_tok_at(offset + 1),
+                Some(Tok::LParen | Tok::ConId(_))
+            )
+    }
+
+    fn at_deriving_clause(&self) -> bool {
+        self.at_deriving_clause_at(0)
+    }
+
+    fn parse_deriving_clause(&mut self) -> Result<Vec<ConPath>> {
+        match self.peek_tok() {
+            Tok::VarId(s) if s == "deriving" => {
+                self.bump();
+            }
+            _ => return Err(self.err("expected `deriving`")),
+        }
+        let mut classes = Vec::new();
+        if self.at(&Tok::LParen) {
+            self.bump();
+            if !self.at(&Tok::RParen) {
+                loop {
+                    classes.push(self.parse_con_path()?);
+                    if self.at(&Tok::Comma) {
+                        self.bump();
+                        if self.at(&Tok::RParen) {
+                            break;
+                        }
+                    } else {
+                        break;
+                    }
+                }
+            }
+            self.expect(&Tok::RParen, "`)` closing `deriving` list")?;
+        } else {
+            classes.push(self.parse_con_path()?);
+        }
+        Ok(classes)
+    }
+
+    fn parse_trailing_deriving(&mut self, deriving: &mut Vec<ConPath>) -> Result<()> {
+        loop {
+            if self.at_deriving_clause() {
+                deriving.extend(self.parse_deriving_clause()?);
+            } else if self.at(&Tok::Semicolon)
+                && self.peek().virtual_
+                && self.at_deriving_clause_at(1)
+            {
+                self.bump();
+                deriving.extend(self.parse_deriving_clause()?);
+            } else {
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn parse_data(&mut self) -> Result<DataDecl> {
         let span = self.expect(&Tok::Data, "`data`")?.span;
         let name = self.parse_ctor_name("a data type name")?;
@@ -2767,16 +2827,32 @@ impl<'a> Parser<'a> {
                 "kind signatures on `data` declarations are not supported in the bootstrap slice",
             ));
         }
+        let mut deriving = Vec::new();
+        while self.at_deriving_clause() {
+            deriving.extend(self.parse_deriving_clause()?);
+        }
         self.expect(&Tok::Where, "`where`")?;
-        let ctors = self.parse_block_items("the constructor block", |p| {
-            let attrs = p.parse_attr_list()?;
-            let name = p.parse_ctor_name("a constructor name")?;
-            p.expect(&Tok::ColonColon, "`::`")?;
-            let ty = p.parse_type()?;
-            let span = name.span;
-            Ok(CtorDecl { attrs, name, ty, span })
+        let mut ctors = Vec::new();
+        let items = self.parse_block_items("the constructor block", |p| {
+            if p.at_deriving_clause() {
+                Ok(Err(p.parse_deriving_clause()?))
+            } else {
+                let attrs = p.parse_attr_list()?;
+                let name = p.parse_ctor_name("a constructor name")?;
+                p.expect(&Tok::ColonColon, "`::`")?;
+                let ty = p.parse_type()?;
+                let span = name.span;
+                Ok(Ok(CtorDecl { attrs, name, ty, span }))
+            }
         })?;
-        Ok(DataDecl { name, params, ctors, span })
+        for item in items {
+            match item {
+                Ok(c) => ctors.push(c),
+                Err(ds) => deriving.extend(ds),
+            }
+        }
+        self.parse_trailing_deriving(&mut deriving)?;
+        Ok(DataDecl { name, params, ctors, deriving, span })
     }
 
     /// `record R params where { [erased] field :: T, ... }`.
@@ -2789,9 +2865,15 @@ impl<'a> Parser<'a> {
                 "kind signatures on `record` declarations are not supported in the bootstrap slice",
             ));
         }
+        let mut deriving = Vec::new();
+        while self.at_deriving_clause() {
+            deriving.extend(self.parse_deriving_clause()?);
+        }
         self.expect(&Tok::Where, "`where`")?;
-        let fields = self.parse_record_field_block()?;
-        Ok(RecordDecl { name, params, fields, span })
+        let (fields, block_deriving) = self.parse_record_field_block_with_deriving()?;
+        deriving.extend(block_deriving);
+        self.parse_trailing_deriving(&mut deriving)?;
+        Ok(RecordDecl { name, params, fields, deriving, span })
     }
 
     fn parse_record_field_block(&mut self) -> Result<Vec<FieldDecl>> {
@@ -2811,6 +2893,35 @@ impl<'a> Parser<'a> {
             let span = name.span;
             Ok(FieldDecl { attrs, name, ty, erased, span })
         })
+    }
+
+    fn parse_record_field_block_with_deriving(&mut self) -> Result<(Vec<FieldDecl>, Vec<ConPath>)> {
+        let mut fields = Vec::new();
+        let mut deriving = Vec::new();
+        let items = self.parse_block_items("the field block", |p| {
+            if p.at_deriving_clause() {
+                Ok(Err(p.parse_deriving_clause()?))
+            } else {
+                let mut attrs = p.parse_attr_list()?;
+                let erased = p.at(&Tok::Erased);
+                if erased {
+                    p.bump();
+                }
+                let name = p.parse_value_name()?;
+                p.expect(&Tok::ColonColon, "`::`")?;
+                attrs.extend(p.parse_attr_list()?);
+                let ty = p.parse_type()?;
+                let span = name.span;
+                Ok(Ok(FieldDecl { attrs, name, ty, erased, span }))
+            }
+        })?;
+        for item in items {
+            match item {
+                Ok(f) => fields.push(f),
+                Err(ds) => deriving.extend(ds),
+            }
+        }
+        Ok((fields, deriving))
     }
 
     /// `codata C params where { obs :: T, ... }`: a coinductive type of
@@ -2841,7 +2952,7 @@ impl<'a> Parser<'a> {
             let span = name.span;
             Ok(FieldDecl { attrs, name, ty, erased: false, span })
         })?;
-        Ok(RecordDecl { name, params, fields, span })
+        Ok(RecordDecl { name, params, fields, deriving: Vec::new(), span })
     }
 
     fn parse_foreign(&mut self) -> Result<ForeignDecl> {
@@ -2969,7 +3080,7 @@ impl<'a> Parser<'a> {
         let mut binders = Vec::new();
         loop {
             match self.peek_tok() {
-                Tok::VarId(s) if s != "_" => {
+                Tok::VarId(s) if s != "_" && !self.at_deriving_clause() => {
                     let span = self.peek().span;
                     let name = Name::new(s.clone(), span);
                     self.bump();

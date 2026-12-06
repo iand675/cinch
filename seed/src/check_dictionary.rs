@@ -95,7 +95,7 @@ impl DictionaryResolver<'_> {
         depth: usize,
         span: ast::Span,
     ) -> Result<SolveOutcome<B>> {
-        if depth > 16 {
+        if depth > 64 {
             return Err(Error::at(
                 span,
                 "dictionary resolution too deep (recursive instance?)",

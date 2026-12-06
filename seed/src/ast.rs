@@ -1316,6 +1316,8 @@ pub struct DataDecl {
     /// kind decides whether it is a type parameter or an index value.
     pub params: Vec<TypeBinder>,
     pub ctors: Vec<CtorDecl>,
+    /// Optional `deriving (Generic, ToJSON, FromJSON, ...)` class list.
+    pub deriving: Vec<ConPath>,
     pub span: Span,
 }
 
@@ -1341,6 +1343,8 @@ pub struct RecordDecl {
     pub name: Name,
     pub params: Vec<TypeBinder>,
     pub fields: Vec<FieldDecl>,
+    /// Optional `deriving (Generic, ToJSON, FromJSON, ...)` class list.
+    pub deriving: Vec<ConPath>,
     pub span: Span,
 }
 

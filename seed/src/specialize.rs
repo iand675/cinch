@@ -306,11 +306,12 @@ impl<'a> Cx<'a> {
             }
             Core::Ctor(g, v) => self.reach_ctor(&g.0, v),
             Core::InstDict(g, _, iv) => {
-                if let Some(inst) = self.insts.get(g.0.as_str()).copied() {
+                let base = g.0.strip_suffix("#self").unwrap_or(g.0.as_str());
+                if let Some(inst) = self.insts.get(base).copied() {
                     let (iv, filled) = fit(iv, inst.tparams);
                     self.unrecorded += filled as usize;
-                    if self.inst_copies.entry(g.0.clone()).or_default().insert(iv.clone()) {
-                        self.work.push(Item::Inst(g.0.clone(), iv));
+                    if self.inst_copies.entry(base.to_string()).or_default().insert(iv.clone()) {
+                        self.work.push(Item::Inst(base.to_string(), iv));
                     }
                 }
             }
@@ -428,9 +429,10 @@ impl<'a> Cx<'a> {
                 }
             }
             Core::InstDict(g, _, iv) => {
-                if let Some(inst) = self.insts.get(g.0.as_str()) {
+                let base = g.0.strip_suffix("#self").unwrap_or(g.0.as_str());
+                if let Some(inst) = self.insts.get(base) {
                     *iv = fit(iv, inst.tparams).0;
-                    *g = GlobalId(inst_name(&g.0, iv));
+                    *g = GlobalId(inst_name(base, iv));
                 }
             }
             Core::DictProj(_, i, site, _) => {
