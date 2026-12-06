@@ -522,6 +522,9 @@ fn stale_non_pinned_roots_are_pruned_and_target_stub_is_keyed() {
         extra_roots: Vec::new(),
         compare_modules: None,
         compare_main_ir: None,
+        target_triple: None,
+        skip_link: false,
+        link_flags: Vec::new(),
     };
     let env_map: BTreeMap<String, String> = std::env::vars().collect();
     let summary = cinch_bootstrap::module_build::run_pass(
