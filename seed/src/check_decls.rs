@@ -161,7 +161,7 @@ fn check_group_positivity(
     types: &HashMap<String, Vec<TypeKind>>,
     constructors: &HashMap<(String, String), ValueInfo>,
     group: &[String],
-    field: &str,
+    field: std::fmt::Arguments<'_>,
     ty: &Ty,
     ctor: &ast::Name,
     span: ast::Span,
@@ -218,7 +218,7 @@ fn check_group_positivity(
             let group = [parameter.to_string()];
             let mut fields = &scheme.ty;
             while let Ty::Fun(dom, _, _, cod) | Ty::Pi { dom, cod, .. } = fields {
-                if go(types, constructors, active, &group, identity, "payload", ctor, dom, span, true).is_err() {
+                if go(types, constructors, active, &group, identity, format_args!("payload"), ctor, dom, span, true).is_err() {
                     return false;
                 }
                 fields = cod;
@@ -232,14 +232,14 @@ fn check_group_positivity(
         types: &'a HashMap<String, Vec<TypeKind>>,
         constructors: &HashMap<(String, String), ValueInfo>,
         active: &mut Vec<(&'a str, usize)>,
-        group: &[String], label: &str, field: &str, ctor: &ast::Name,
+        group: &[String], label: &str, field: std::fmt::Arguments<'_>, ctor: &ast::Name,
         ty: &Ty, span: ast::Span, positive: bool,
     ) -> Result<()> {
         let bad = |what: &str| {
             Err(Error::at(
                 span,
                 format!(
-                    "{} occurs {} in field `{}` of constructor {}; recursive payloads require checked strict positivity",
+                    "{} occurs {} in field {} of constructor `{}`; recursive payloads require checked strict positivity",
                     label,
                     what,
                     field,
@@ -5028,7 +5028,7 @@ impl Checker {
                             }
                             rest = body;
                         }
-                        let mut fields: Vec<(String, Ty, Mult)> = Vec::new();
+                        let mut fields: Vec<(String, Ty, Mult, ast::Span)> = Vec::new();
                         let mut cur = rest;
                         let result = loop {
                             match cur {
@@ -5048,7 +5048,7 @@ impl Checker {
                                     };
                                     let _ = span;
                                     let bname = format!("$f{}", fields.len());
-                                    fields.push((bname, t, m));
+                                    fields.push((bname, t, m, arg.span()));
                                     cur = res;
                                 }
                                 ast::Type::DepFun(name, ann, mult, eff, res, span) => {
@@ -5072,7 +5072,7 @@ impl Checker {
                                         None => default_mult(&t),
                                     };
                                     let _ = span;
-                                    fields.push((name.text.clone(), t, m));
+                                    fields.push((name.text.clone(), t, m, ann.span()));
                                     vars.push(name.text.clone());
                                     cur = res;
                                 }
@@ -5129,17 +5129,22 @@ impl Checker {
                         // mutually recursive cycle is checked as one
                         // block.
                         let group = self.data_group(&module, &data.name);
-                        for (fname, fty, _) in &fields {
-                            check_group_positivity(&self.types, &self.qualified, &group, fname, fty, &c.name, c.ty.span())?;
+                        // Keep the occurrence at its source field, as in Agda's
+                        // OccursWhere: https://agda.github.io/agda/src/Agda.TypeChecking.Positivity.Occurrence.html
+                        for (index, (_, ty, _, span)) in fields.iter().enumerate() {
+                            check_group_positivity(
+                                &self.types, &self.qualified, &group,
+                                format_args!("{}", index + 1), ty, &c.name, *span,
+                            )?;
                         }
-                        if fields.iter().any(|(_, ty, mult)| *mult == Mult::Zero && !erased_ty(ty)) {
+                        if fields.iter().any(|(_, ty, mult, _)| *mult == Mult::Zero && !erased_ty(ty)) {
                             return Err(Error::at(
                                 c.ty.span(),
                                 "a computational %0 parameter is not supported on a data constructor",
                             ));
                         }
                         let field_tys: Vec<Ty> =
-                            fields.iter().map(|(_, t, _)| t.clone()).collect();
+                            fields.iter().map(|(_, t, _, _)| t.clone()).collect();
                         let field_erased: Vec<bool> =
                             field_tys.iter().map(|t| erased_ty(t)).collect();
                         let runtime_arity =
@@ -5172,7 +5177,7 @@ impl Checker {
                         idx_params.extend(local_idx.iter().cloned());
                         let mut scheme_ty =
                             Ty::Adt(nominal_identity(&module, &data.name).into(), res_args.clone());
-                        for (b, t, m) in fields.iter().rev() {
+                        for (b, t, m, _) in fields.iter().rev() {
                             let rest = scheme_ty;
                             scheme_ty = if rest.mentions_idx(b) {
                                 Ty::pi(b.clone(), t.clone(), *m, EffRow::pure(), rest)
@@ -5219,7 +5224,7 @@ impl Checker {
                                     runtime_arity,
                                     field_tys,
                                     field_erased,
-                                    field_binders: fields.iter().map(|(b, _, _)| b.clone()).collect(),
+                                    field_binders: fields.iter().map(|(b, _, _, _)| b.clone()).collect(),
                                     ty_params: params.clone(),
                                     local_idx,
                                     res_args,
@@ -6024,7 +6029,7 @@ impl Checker {
                             &self.types,
                             &self.qualified,
                             &self.data_group(&module, &rec.name),
-                            &f.name.text,
+                            format_args!("`{}`", f.name.text),
                             &t,
                             &rec.name,
                             f.span,
@@ -6267,7 +6272,7 @@ impl Checker {
                     let mut obs_tys = Vec::new();
                     for f in &rec.fields {
                         let t = self.conv_nominal_type(&f.ty, &vars, &rec.params)?;
-                        check_group_positivity(&self.types, &self.qualified, &[nominal_identity(&module, &rec.name)], &f.name.text, &t, &rec.name, f.span)?;
+                        check_group_positivity(&self.types, &self.qualified, &[nominal_identity(&module, &rec.name)], format_args!("`{}`", f.name.text), &t, &rec.name, f.span)?;
                         obs_tys.push(t);
                         vars.push(f.name.text.clone());
                     }
@@ -35437,7 +35442,7 @@ mod sealed_array_positivity_tests {
     /// Check a single field under the same declaration-group discipline as ordinary constructors.
     fn accepted(checker: &Checker, field: Ty) -> bool {
         let span = ast::Span::new(1, 1);
-        check_group_positivity(&checker.types, &checker.qualified, &["Main.Arena".into()], "payload", &field,
+        check_group_positivity(&checker.types, &checker.qualified, &["Main.Arena".into()], format_args!("`payload`"), &field,
             &ast::Name::new("Pool", span), span).is_ok()
     }
 
