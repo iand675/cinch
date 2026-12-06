@@ -4,7 +4,8 @@
 module Main where
 
   import Cinch.VectorMemory
-  import Cinch.PrimVerify (TrustReceipt, verify-vector-memory-conditional, vector-conditional-matches, vector-conditional-receipts, receipt-tier, receipt-checker-id)
+  import Cinch.PrimVerify.Types (TrustReceipt, receipt-tier, receipt-checker-id)
+  import Cinch.PrimVerify (verify-vector-memory-conditional, vector-conditional-matches, vector-conditional-receipts)
   import Cinch.PrimVerify (verify-vector-memory-raw, vector-raw-lemma-matches, vector-raw-lemma-receipts, vector-raw-lemma-domain, vector-raw-lemma-binding)
   import Cinch.Type (UType, UCon, Kind, KType, KEffect, Scheme, mono, UFun, UFunEff, URow, UArg, UEnd)
   import Cinch.Test

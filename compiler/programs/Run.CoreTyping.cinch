@@ -5,7 +5,8 @@ module Main where
   import Cinch.Core
   import Cinch.Global
   import Cinch.Kinds
-  import Cinch.Typing
+  import Cinch.Typing.Context (close-typing-context)
+  import Cinch.Typing (typing-definition-closed)
   import Cinch.Nominal (interface-global)
   import Cinch.Dictionary (resolve-dictionary-term-with)
   import Text.Lex (Span)

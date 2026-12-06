@@ -5,7 +5,7 @@ module Main where
   import Cinch.Load
   import Cinch.Ast
   import Cinch.Interface (iface-parse)
-  import Cinch.Parse (parse-scheme)
+  import Cinch.Parse.Type (parse-scheme)
   import Cinch.Nominal (interface-global, resolved-text, qualify-resolved)
   import Text.Parse (ParseOutcome, Parsed, Failed)
   import Cinch.Document

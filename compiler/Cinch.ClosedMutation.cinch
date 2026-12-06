@@ -7,7 +7,7 @@ module Cinch.ClosedMutation where
   import Cinch.Core
   import Cinch.Type
   import Cinch.Document
-  import Cinch.TemporalMc (McValue)
+  import Cinch.TemporalMc.Types (McValue)
   import Data.Hash (Hash, hash)
   import Data.String
   import Text.Lex (Span, span-start, span-end)

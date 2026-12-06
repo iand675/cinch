@@ -1,0 +1,1024 @@
+module Cinch.PrimVerify.Sat where
+
+  import Algebra.Semigroup
+  import Cinch.Ast (Expr, ERecordField, Pat, PVar, PWild, PCon, PAnn, pats-of)
+  import Cinch.SourceNaturalWitness (ConcreteNode, ConcreteBool, ConcreteLiteral, ConcreteInput, ConcreteNot, ConcreteBoolBinary, ConcreteBvUnary, ConcreteBvBinary, ConcreteCompare, ConcreteCast, ConcreteExtract, ConcreteConcat, ConcreteIte, ConcreteUnknown, ConcreteWord, empty-witness-memo, evaluate-concrete, NaturalWitnessStep, NaturalRoot, NaturalTraceValidated, NaturalFaultValidated, realize-natural-witness)
+  import Cinch.Document
+  import Cinch.Interface (sha256-hex, u64-decimal)
+  import Cinch.Type (UType, UCon, URefine, refinement-view)
+  import Data.Bool
+  import Data.Char (char-code)
+  import Data.Int
+  import Data.List (reverse)
+  import Data.Machine
+  import Data.Nat (saturating-sub)
+  import Data.Option (Option, None, Some)
+  import Data.Result (Result, Ok, Err)
+  import Data.String (string-concat, string-concat-all, string-length, string-slice, string-to-bytes, unpack, pack)
+  import Text.Scan (string-contains, string-split-on, string-starts-with, string-ends-with, string-strip, string-words)
+  import Text.Show (nat-to-string)
+  import Cinch.PrimVerify.Types (MkLlvmEnv, MkPrimParamSpec, MkSpecRecordDef, MkTrustReceipt, NAnd, NBoolConst, NBvBin, NBvCast)
+  import Cinch.PrimVerify.Types (NBvCmp, NBvConcat, NBvConst, NBvExtract, NBvUn, NEqBool, NImplies, NIte, NNot, NOr, NVar, NXor, NatMap)
+  import Cinch.PrimVerify.Types (OutcomeAssumed, OutcomeDisproved, OutcomeOpen, OutcomeRejected, OutcomeVerified, PrimParamSpec, SBool)
+  import Cinch.PrimVerify.Types (SBv, SFCons, SFEnd, SFp, SSRecord, SSScalar, SSUnit, SemGraph, SemType, SpecDef, SpecFields)
+  import Cinch.PrimVerify.Types (SpecRecordDef, SpecShape, SpecVal, SvRecord, SvScalar, SvUnit, TrustReceipt, VerifyOutcome)
+  import Cinch.PrimVerify.Types (decode-ident-str, empty-sem-graph, g-and, g-bool, g-bv, g-bv-bin, g-bv-cast, g-bv-cmp, g-bv-concat)
+  import Cinch.PrimVerify.Types (g-bv-extract, g-bv-mask, g-bv-tri, g-implies, g-intern, g-ite, g-not, g-var, graph-has-fp-arith)
+  import Cinch.PrimVerify.Types (graph-node, has-str, insert-unique-sorted, join-str, nat-u64, nm-empty, nm-insert, nm-lookup)
+  import Cinch.PrimVerify.Types (param-spec-bool, param-spec-fp, param-spec-name, param-spec-signed, param-spec-width, same)
+  import Cinch.PrimVerify.Types (sem-type-width, semantics-id-llvm, serialize-sem-dag, strip-module-prefix, sv-poison, sv-type, sv-val)
+  import Cinch.PrimVerify.Types (worst-trust-tier)
+  import Cinch.PrimVerify.LlvmSem (BlastState, MkBlastState, bb-add-clause, bb-eq, bitblast-version-id, init-blast-state)
+  import Cinch.PrimVerify.LlvmSem (init-llvm-params, lit-false, lit-neg, lit-pos, lit-var, lower-ir-fragment, lower-prim-spec)
+  import Cinch.PrimVerify.LlvmSem (lower-refinement-pred, lower-spec-expr-defs)
+  import Cinch.PrimVerify.SpecLower (SatModel, SatUnknown, SatUnsat, bb-node, cone-filter-clauses, format-counterexample)
+  import Cinch.PrimVerify.SpecLower (lookup-cached-proof, make-assumed-receipt, policy-allows-tier, policy-name-for, prove-cnf-lrat)
+  import Cinch.PrimVerify.SpecLower (serialize-lrat-steps, verify-lrat, verify-lrat-text)
+
+  export BitvectorCountermodel, MkSpecMem, SourceNaturalCountermodel, SourcePhysicalCountermodel, SpecMem
+  export alloc-shape-param, bind-callee-sv-args, bind-sv-pat, list-len-str-shape, list-len-sv
+  export lookup-named-expr-field, lookup-record-def, mem-load-le, mem-merge-branches, mem-split-base-off
+  export mem-store-le, record-defs-have-field, run-obligations-cached, run-obligations-cached-with-model
+  export sv-as-scalar, sv-coerce-bv, sv-eq, sv-ite, sv-lookup-field, sv-lookup-var, sv-shape-of
+  export sv-simd-bin-lanes, sv-simd-rot-lanes, sv-splat-loop, tv-natural-new-roots, tv-word-natural
+  export verify-alethe, verify-prim-body, verify-prim-body-cached, verify-prim-cross-target
+  export verify-rewrite-rule, verify-rewrite-rule-for, verify-rewrite-rule-with-defs, zip-sv-fields
+
+  prove-bitwise-loop :: Option Int -> List Int -> List Int -> BlastState -> List String -> Result VerifyOutcome (List String)
+  prove-bitwise-loop assume-opt la lb base-st proof-acc = case (la, lb) of
+    (Nil, Nil) -> Ok (reverse proof-acc)
+    (Cons ai ar, Cons bi br) ->
+      let (equal, st1) = bb-eq ai bi base-st in
+      let diff = lit-neg equal in
+      if diff == lit-false then
+        prove-bitwise-loop assume-opt ar br base-st (Cons "trivial" proof-acc)
+      else
+        let st2 = bb-add-clause [diff] st1 in
+        let st3 = case assume-opt of
+              Some la-lit -> bb-add-clause [la-lit] st2
+              None -> st2 in
+        case st3 of
+          MkBlastState max-var next-cid rev-cs memo vbits ac xc ic aesc ->
+            let act0 = nm-insert 1 True (nm-insert (lit-var diff) True nm-empty) in
+            let act1 = case assume-opt of
+                  Some la-lit -> nm-insert (lit-var la-lit) True act0
+                  None -> act0 in
+            let cone-cs = cone-filter-clauses rev-cs act1 Nil in
+            case prove-cnf-lrat max-var next-cid cone-cs of
+              SatModel model ->
+                Err (OutcomeDisproved (string-concat "counterexample: " (format-counterexample (reverse vbits) model)))
+              SatUnknown reason ->
+                Err (OutcomeOpen reason)
+              SatUnsat lrat-steps ->
+                case verify-lrat max-var cone-cs lrat-steps of
+                  Err bad -> Err (OutcomeOpen (string-concat "LRAT kernel rejected bitwise proof: " bad))
+                  Ok verified -> prove-bitwise-loop assume-opt ar br base-st (Cons (serialize-lrat-steps lrat-steps) proof-acc)
+    other -> Err (OutcomeOpen "mismatched bitvector widths in equality check")
+
+  try-decompose-bv-eq :: Nat -> SemGraph -> Option (Option Nat, Nat, Nat, Nat)
+  try-decompose-bv-eq goal-id g = case graph-node goal-id g of
+    Some (NBvCmp "eq" w a b) | w > 1 -> Some (None, w, a, b)
+    Some (NImplies assume body) ->
+      (case graph-node body g of
+        Some (NBvCmp "eq" w a b) | w > 1 -> Some (Some assume, w, a, b)
+        other -> None)
+    other -> None
+
+  verify-bitwise-cached-loop :: Option Int -> List Int -> List Int -> BlastState -> List String -> Result String Unit
+  verify-bitwise-cached-loop assume-opt la lb base-st proofs = case (la, lb, proofs) of
+    (Nil, Nil, Nil) -> Ok ()
+    (Cons ai ar, Cons bi br, Cons pstr prest) ->
+      let (equal, st1) = bb-eq ai bi base-st in
+      let diff = lit-neg equal in
+      if same pstr "trivial" then
+        if diff == lit-false then verify-bitwise-cached-loop assume-opt ar br base-st prest
+        else Err "cached bitwise LRAT proof claimed trivial for non-trivial bit"
+      else
+        let st2 = bb-add-clause [diff] st1 in
+        let st3 = case assume-opt of
+              Some la-lit -> bb-add-clause [la-lit] st2
+              None -> st2 in
+        case st3 of
+          MkBlastState max-var next-cid rev-cs memo vbits ac xc ic aesc ->
+            case verify-lrat-text max-var rev-cs pstr of
+              Err bad -> Err bad
+              Ok verified -> verify-bitwise-cached-loop assume-opt ar br base-st prest
+    other -> Err "cached bitwise LRAT proof bit count mismatch"
+
+  data CountermodelPolicy where
+    BitvectorCountermodel :: CountermodelPolicy
+    SourceNaturalCountermodel :: List (NaturalWitnessStep, Option (Nat, Nat)) -> CountermodelPolicy
+    SourcePhysicalCountermodel :: List (NaturalWitnessStep, Option (Nat, Nat)) -> CountermodelPolicy
+  tv-word-natural :: U64 -> Nat
+  tv-word-natural word = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 word 32)) * 4294967296 + u32-to-nat (wrapping-u64-to-u32 word)
+  tv-concrete-node :: SemGraph -> Nat -> Option ConcreteNode
+  tv-concrete-node graph id = case graph-node id graph of
+    None -> None
+    Some node -> Some (case node of
+      NBoolConst b -> ConcreteBool b
+      NBvConst width low high -> ConcreteLiteral width (tv-word-natural low + tv-word-natural high * 18446744073709551616)
+      NVar index ty _ -> ConcreteInput index (sem-type-width ty)
+      NNot a -> ConcreteNot a
+      NAnd a b -> ConcreteBoolBinary "and" a b
+      NOr a b -> ConcreteBoolBinary "or" a b
+      NXor a b -> ConcreteBoolBinary "xor" a b
+      NImplies a b -> ConcreteBoolBinary "implies" a b
+      NEqBool a b -> ConcreteBoolBinary "eq" a b
+      NIte condition yes no -> ConcreteIte condition yes no
+      NBvUn operation width value -> ConcreteBvUnary operation width value
+      NBvBin operation width a b -> ConcreteBvBinary operation width a b
+      NBvCmp operation width a b -> ConcreteCompare operation width a b
+      NBvCast operation source destination value -> ConcreteCast operation source destination value
+      NBvExtract high low value -> ConcreteExtract high low value
+      NBvConcat high low -> ConcreteConcat high low
+      other -> ConcreteUnknown)
+  tv-natural-model-bits :: List Int -> NatMap Int -> Nat
+  tv-natural-model-bits bits model = case bits of
+    Nil -> 0
+    Cons literal rest ->
+      let actual = case nm-lookup (lit-var literal) model of Some assigned -> assigned == 1; None -> False in
+      (if actual == lit-pos literal then 1 else 0) + 2 * tv-natural-model-bits rest model
+  tv-natural-model-input :: List (Nat, String, List Int) -> NatMap Int -> Nat -> Nat -> Option Nat
+  tv-natural-model-input variables model index width = case variables of
+    Nil -> Some 0
+    Cons (actual, _, bits) rest -> if actual == index && list-length bits == width then Some (tv-natural-model-bits bits model) else tv-natural-model-input rest model index width
+  tv-natural-trace-values :: List (NaturalWitnessStep, Option (Nat, Nat)) -> List NaturalWitnessStep
+  tv-natural-trace-values steps = case steps of Nil -> Nil; Cons (step, _) rest -> Cons step (tv-natural-trace-values rest)
+  tv-natural-fault-site :: Nat -> List (NaturalWitnessStep, Option (Nat, Nat)) -> Option (Nat, Nat)
+  tv-natural-fault-site index steps = case steps of Nil -> None; Cons (_, safety) rest -> if index == 0 then safety else tv-natural-fault-site (saturating-sub index 1) rest
+  tv-natural-model-failure :: CountermodelPolicy -> String -> SemGraph -> Nat -> List (Nat, String, List Int) -> NatMap Int -> VerifyOutcome
+  tv-natural-model-failure policy subject graph goal variables model = case policy of
+    BitvectorCountermodel -> OutcomeDisproved (string-concat-all [subject, " counterexample: ", format-counterexample (reverse variables) model])
+    SourcePhysicalCountermodel _ -> OutcomeOpen (string-concat subject ": physical typed-object SAT assignment has no actual contents/generation/lifetime and Word-to-value producer realization")
+    SourceNaturalCountermodel steps ->
+      let lookup = tv-concrete-node graph in
+      let inputs = tv-natural-model-input variables model in
+      case realize-natural-witness lookup inputs goal (tv-natural-trace-values steps) of
+        Err reason -> OutcomeOpen (string-concat-all [subject, ": no realizable mathematical Nat countermodel: ", reason])
+        Ok (NaturalTraceValidated roots count) -> OutcomeDisproved (string-concat-all [subject, " mathematical Nat counterexample:\n", roots, format-counterexample (reverse variables) model])
+        Ok (NaturalFaultValidated roots index fault) -> case tv-natural-fault-site index steps of
+          None -> OutcomeOpen (string-concat subject ": mathematical fault has no actual reached safety obligation")
+          Some (reach, valid) -> case evaluate-concrete lookup inputs reach empty-witness-memo of
+            Ok (ConcreteWord 1 1, memo) -> case evaluate-concrete lookup inputs valid memo of
+              Ok (ConcreteWord 1 0, _) -> OutcomeDisproved (string-concat-all [subject, " actual mathematical Nat runtime fault at trace step ", nat-to-string index, ":\n", roots])
+              other -> OutcomeOpen (string-concat subject ": mathematical fault differs from the actual safety obligation")
+            other -> OutcomeOpen (string-concat subject ": mathematical fault is not actually reached")
+  check-one-obligation-cached :: String -> Bool -> String -> String -> List (String, String) -> Bool -> SemGraph -> Nat -> Result VerifyOutcome TrustReceipt
+  check-one-obligation-cached ob-name is-jpl verify-mode just-word proof-cache replay-only g goal-id =
+    check-one-obligation-cached-with-model BitvectorCountermodel ob-name is-jpl verify-mode just-word proof-cache replay-only g goal-id
+  check-one-obligation-cached-with-model :: CountermodelPolicy -> String -> Bool -> String -> String -> List (String, String) -> Bool -> SemGraph -> Nat -> Result VerifyOutcome TrustReceipt
+  check-one-obligation-cached-with-model model-policy ob-name is-jpl verify-mode just-word proof-cache replay-only g goal-id =
+    let fp-tag = if graph-has-fp-arith g then ":fp_arith" else "" in
+    -- Cache lookup precedes replay, so its existing goal-key domain must bind
+    -- the actual CNF encoding too. The unrelated FP/Alethe domain is unchanged.
+    let encoding-tag = if graph-has-fp-arith g then "" else string-concat ":" bitblast-version-id in
+    let goal-hash = sha256-hex (string-to-bytes (string-concat-all [ob-name, ":", serialize-sem-dag goal-id g, fp-tag, encoding-tag])) in
+    let use-compiled = same just-word "verify-compiled-lrat" in
+    let checker-id = if use-compiled then "cinch-compiled-lrat@1" else "cinch-kernel-lrat@1" in
+    let tier = if use-compiled then "compiled-cert" else "kernel-cert" in
+    if same verify-mode "off" then
+      Ok (make-assumed-receipt goal-hash "cinch-verify-off@1" "assumed (prim-verify=off)")
+    else if graph-has-fp-arith g then
+      case lookup-cached-proof goal-hash proof-cache of
+        Some cached-alethe | string-starts-with "ALETHE_V1\n" cached-alethe ->
+          let proof-body = string-slice cached-alethe 10 (string-length cached-alethe) in
+          (case verify-alethe proof-body of
+            Err bad-alethe ->
+              Err (OutcomeOpen (string-concat-all [ob-name, ": cached Alethe proof REJECTED by kernel verification (tampered): ", bad-alethe]))
+            Ok ok-msg ->
+              if not (policy-allows-tier is-jpl verify-mode "kernel-cert") then
+                Err (OutcomeRejected (string-concat-all
+                  [ob-name, ": trust tier `kernel-cert` from `cinch-alethe-checker@1` rejected by policy `", policy-name-for is-jpl verify-mode, "`"]))
+              else
+                let ev-hash = sha256-hex (string-to-bytes cached-alethe) in
+                let tcb = insert-unique-sorted "cinch-alethe-checker@1" (insert-unique-sorted "cinch-smtlib2@1" (insert-unique-sorted semantics-id-llvm Nil)) in
+                Ok (MkTrustReceipt goal-hash semantics-id-llvm "cached-alethe-replay@1" "cinch-alethe-checker@1" "kernel-cert" "alethe/v1" ev-hash ok-msg tcb cached-alethe))
+        other ->
+          if same verify-mode "lax" then
+            Ok (make-assumed-receipt goal-hash "cinch-lax-bypass@1" "assumed (lax downgrade: floating-point obligation requires external SMT solver)")
+          else Err (OutcomeOpen (string-concat ob-name ": floating-point obligation requires an external SMT solver (use --prim-verify=lax to downgrade to assumed)"))
+    else
+      -- Replay cached bitwise-decomposed LRAT proofs when present, or prove via bit-cone decomposition on cold builds.
+      let decomposition = case model-policy of
+            BitvectorCountermodel -> try-decompose-bv-eq goal-id g
+            _ -> case lookup-cached-proof goal-hash proof-cache of
+              Some text | string-starts-with "BITWISE_LRAT_V1\n" text -> try-decompose-bv-eq goal-id g
+              other -> None in
+      case (lookup-cached-proof goal-hash proof-cache, replay-only, decomposition) of
+        (Some cached-lrat, _, Some (assume-opt, w, lhs-id, rhs-id)) | string-starts-with "BITWISE_LRAT_V1\n" cached-lrat ->
+          let blast-res = case assume-opt of
+                None ->
+                  (case bb-node lhs-id g init-blast-state of
+                    Err e -> Err e
+                    Ok (la, st1) -> case bb-node rhs-id g st1 of
+                      Err e -> Err e
+                      Ok (lb, st2) -> Ok (None, la, lb, st2))
+                Some aid ->
+                  (case bb-node aid g init-blast-state of
+                    Err e -> Err e
+                    Ok (Cons alit Nil, st0) ->
+                      (case bb-node lhs-id g st0 of
+                        Err e -> Err e
+                        Ok (la, st1) -> case bb-node rhs-id g st1 of
+                          Err e -> Err e
+                          Ok (lb, st2) -> Ok (Some alit, la, lb, st2))
+                    Ok other -> Err "assumption did not bit-blast to 1 bit") in
+          (case blast-res of
+            Err reason -> Err (OutcomeOpen (string-concat-all [ob-name, ": ", reason]))
+            Ok (alit-opt, la, lb, st2) ->
+              let body-text = string-slice cached-lrat 16 (string-length cached-lrat) in
+              let bit-proofs = string-split-on "\n---BIT---\n" body-text in
+              case verify-bitwise-cached-loop alit-opt la lb st2 bit-proofs of
+                Err bad-proof ->
+                  Err (OutcomeOpen (string-concat-all [ob-name, ": cached LRAT proof REJECTED by kernel verification (tampered): ", bad-proof]))
+                Ok verified ->
+                  if not (policy-allows-tier is-jpl verify-mode tier) then
+                    Err (OutcomeRejected (string-concat-all
+                      [ob-name, ": trust tier `", tier, "` from `", checker-id, "` rejected by policy `", policy-name-for is-jpl verify-mode, "`"]))
+                  else
+                    let ev-hash = sha256-hex (string-to-bytes cached-lrat) in
+                    let tcb = insert-unique-sorted bitblast-version-id (insert-unique-sorted checker-id (insert-unique-sorted semantics-id-llvm Nil)) in
+                    Ok (MkTrustReceipt goal-hash semantics-id-llvm "cached-lrat-replay@1" checker-id tier "lrat/v1" ev-hash "verified" tcb cached-lrat))
+        (None, False, Some (assume-opt, w, lhs-id, rhs-id)) ->
+          let blast-res = case assume-opt of
+                None ->
+                  (case bb-node lhs-id g init-blast-state of
+                    Err e -> Err e
+                    Ok (la, st1) -> case bb-node rhs-id g st1 of
+                      Err e -> Err e
+                      Ok (lb, st2) -> Ok (None, la, lb, st2))
+                Some aid ->
+                  (case bb-node aid g init-blast-state of
+                    Err e -> Err e
+                    Ok (Cons alit Nil, st0) ->
+                      (case bb-node lhs-id g st0 of
+                        Err e -> Err e
+                        Ok (la, st1) -> case bb-node rhs-id g st1 of
+                          Err e -> Err e
+                          Ok (lb, st2) -> Ok (Some alit, la, lb, st2))
+                    Ok other -> Err "assumption did not bit-blast to 1 bit") in
+          (case blast-res of
+            Err reason ->
+              if same verify-mode "lax" then
+                Ok (make-assumed-receipt goal-hash "cinch-lax-bypass@1" (string-concat-all ["assumed (lax downgrade: ", reason, ")"]))
+              else Err (OutcomeOpen (string-concat-all [ob-name, ": ", reason]))
+            Ok (alit-opt, la, lb, st2) ->
+              (case prove-bitwise-loop alit-opt la lb st2 Nil of
+                Err (OutcomeDisproved detail) ->
+                  Err (OutcomeDisproved (string-concat-all [ob-name, " ", detail]))
+                Err (OutcomeOpen reason) ->
+                  if same verify-mode "lax" then
+                    Ok (make-assumed-receipt goal-hash "cinch-lax-bypass@1" (string-concat-all ["assumed (lax downgrade: ", reason, ")"]))
+                  else Err (OutcomeOpen (string-concat-all [ob-name, ": ", reason]))
+                Err other-err -> Err other-err
+                Ok bit-proofs ->
+                  if not (policy-allows-tier is-jpl verify-mode tier) then
+                    Err (OutcomeRejected (string-concat-all
+                      [ob-name, ": trust tier `", tier, "` from `", checker-id, "` rejected by policy `", policy-name-for is-jpl verify-mode, "`"]))
+                  else
+                    let payload = string-concat "BITWISE_LRAT_V1\n" (join-str "\n---BIT---\n" bit-proofs) in
+                    let ev-hash = sha256-hex (string-to-bytes payload) in
+                    let tcb = insert-unique-sorted bitblast-version-id (insert-unique-sorted checker-id (insert-unique-sorted semantics-id-llvm Nil)) in
+                    Ok (MkTrustReceipt goal-hash semantics-id-llvm "cinch-cdcl-lrat@1" checker-id tier "lrat/v1" ev-hash "verified" tcb payload)))
+        other ->
+          case bb-node goal-id g init-blast-state of
+            Err reason ->
+              if same verify-mode "lax" then
+                Ok (make-assumed-receipt goal-hash "cinch-lax-bypass@1" (string-concat-all ["assumed (lax downgrade: ", reason, ")"]))
+              else Err (OutcomeOpen (string-concat-all [ob-name, ": ", reason]))
+            Ok (Cons goal-lit Nil, st1) ->
+              -- Assert negation of goal: UNSAT => goal is valid!
+              let st2 = bb-add-clause [lit-neg goal-lit] st1 in
+              case st2 of
+                MkBlastState max-var next-cid rev-clauses memo vbits ac xc ic aesc ->
+                  let clauses = rev-clauses in
+                  -- Check persistent proof cache first; ALWAYS re-verify through independent LRAT kernel!
+                  case lookup-cached-proof goal-hash proof-cache of
+                    Some cached-lrat ->
+                      (case verify-lrat-text max-var clauses cached-lrat of
+                        Err bad-proof ->
+                          Err (OutcomeOpen (string-concat-all [ob-name, ": cached LRAT proof REJECTED by kernel verification (tampered): ", bad-proof]))
+                        Ok verified ->
+                          if not (policy-allows-tier is-jpl verify-mode tier) then
+                            Err (OutcomeRejected (string-concat-all
+                              [ob-name, ": trust tier `", tier, "` from `", checker-id, "` rejected by policy `", policy-name-for is-jpl verify-mode, "`"]))
+                          else
+                            let ev-hash = sha256-hex (string-to-bytes cached-lrat) in
+                            let tcb = insert-unique-sorted bitblast-version-id (insert-unique-sorted checker-id (insert-unique-sorted semantics-id-llvm Nil)) in
+                            Ok (MkTrustReceipt goal-hash semantics-id-llvm "cached-lrat-replay@1" checker-id tier "lrat/v1" ev-hash "verified" tcb cached-lrat))
+                    None ->
+                      if replay-only then
+                        Err (OutcomeOpen (string-concat-all [ob-name, ": replay-only mode has no cached LRAT proof for ", goal-hash]))
+                      else
+                        let act = nm-insert 1 True (nm-insert (lit-var goal-lit) True nm-empty) in
+                        let cone-cs = cone-filter-clauses clauses act Nil in
+                        (case prove-cnf-lrat max-var next-cid cone-cs of
+                          SatModel model ->
+                            Err (tv-natural-model-failure model-policy ob-name g goal-id vbits model)
+                          SatUnknown reason ->
+                            if same verify-mode "lax" then
+                              Ok (make-assumed-receipt goal-hash "cinch-lax-bypass@1" (string-concat-all ["assumed (lax downgrade: ", reason, ")"]))
+                            else Err (OutcomeOpen (string-concat-all [ob-name, ": ", reason]))
+                          SatUnsat lrat-steps ->
+                            -- Independently verify the LRAT certificate before issuing any receipt!
+                            case verify-lrat max-var cone-cs lrat-steps of
+                              Err bad-proof ->
+                                Err (OutcomeOpen (string-concat-all [ob-name, ": LRAT kernel rejected proof: ", bad-proof]))
+                              Ok verified ->
+                                if not (policy-allows-tier is-jpl verify-mode tier) then
+                                  Err (OutcomeRejected (string-concat-all
+                                    [ob-name, ": trust tier `", tier, "` from `", checker-id, "` rejected by policy `", policy-name-for is-jpl verify-mode, "`"]))
+                                else
+                                  let payload = serialize-lrat-steps lrat-steps in
+                                  let ev-hash = sha256-hex (string-to-bytes payload) in
+                                  let tcb = insert-unique-sorted bitblast-version-id (insert-unique-sorted checker-id (insert-unique-sorted semantics-id-llvm Nil)) in
+                                  Ok (MkTrustReceipt goal-hash semantics-id-llvm "cinch-cdcl-lrat@1" checker-id tier "lrat/v1" ev-hash "verified" tcb payload))
+            Ok other -> Err (OutcomeOpen (string-concat ob-name ": goal did not bit-blast to a single boolean literal"))
+
+  check-one-obligation :: String -> Bool -> String -> String -> SemGraph -> Nat -> Result VerifyOutcome TrustReceipt
+  check-one-obligation ob-name is-jpl verify-mode just-word g goal-id =
+    check-one-obligation-cached ob-name is-jpl verify-mode just-word Nil False g goal-id
+
+  run-obligations-cached :: Bool -> String -> String -> List (String, String) -> Bool -> SemGraph -> List (String, Nat) -> List TrustReceipt -> VerifyOutcome
+  run-obligations-cached is-jpl verify-mode just-word proof-cache replay-only g obs acc =
+    run-obligations-cached-with-model BitvectorCountermodel is-jpl verify-mode just-word proof-cache replay-only g obs acc
+  tv-natural-has-root :: Nat -> List (NaturalWitnessStep, Option (Nat, Nat)) -> Bool
+  tv-natural-has-root identity steps = case steps of
+    Nil -> False
+    Cons (NaturalRoot actual _ _ _, _) rest -> actual == identity || tv-natural-has-root identity rest
+    Cons _ rest -> tv-natural-has-root identity rest
+  tv-natural-new-roots :: List (NaturalWitnessStep, Option (Nat, Nat)) -> List (NaturalWitnessStep, Option (Nat, Nat)) -> List (NaturalWitnessStep, Option (Nat, Nat))
+  tv-natural-new-roots registered steps = case steps of
+    Nil -> Nil
+    Cons item rest -> case item of
+      (NaturalRoot identity _ _ _, _) | tv-natural-has-root identity registered -> tv-natural-new-roots registered rest
+      other -> Cons item (tv-natural-new-roots registered rest)
+  run-obligations-cached-with-model :: CountermodelPolicy -> Bool -> String -> String -> List (String, String) -> Bool -> SemGraph -> List (String, Nat) -> List TrustReceipt -> VerifyOutcome
+  run-obligations-cached-with-model policy is-jpl verify-mode just-word proof-cache replay-only g obs acc = case obs of
+    Nil ->
+      let receipts = reverse acc in
+      if same (worst-trust-tier receipts) "assumed" then OutcomeAssumed receipts
+      else OutcomeVerified receipts
+    Cons (ob-name, goal-id) rest ->
+      case check-one-obligation-cached-with-model policy ob-name is-jpl verify-mode just-word proof-cache replay-only g goal-id of
+        Err failure -> failure
+        Ok receipt -> run-obligations-cached-with-model policy is-jpl verify-mode just-word proof-cache replay-only g rest (Cons receipt acc)
+
+  conjoin-assumptions :: List (String, Nat, SemType, Bool) -> List UType -> Nat -> SemGraph -> (Nat, SemGraph)
+  conjoin-assumptions ref-env preds acc g = case preds of
+    Nil -> (acc, g)
+    Cons p rest ->
+      case lower-refinement-pred ref-env p g of
+        Some (np, g1) ->
+          let (next-acc, g2) = g-and acc np g1 in
+          conjoin-assumptions ref-env rest next-acc g2
+        None -> conjoin-assumptions ref-env rest acc g
+
+  lookup-param-ref-entry :: Nat -> List (String, Nat, SemType, Bool) -> Option (Nat, SemType, Bool)
+  lookup-param-ref-entry idx ref-env = case ref-env of
+    Nil -> None
+    Cons (nm, nid, ty, sg) rest ->
+      if idx == 0 then Some (nid, ty, sg)
+      else lookup-param-ref-entry (saturating-sub idx 1) rest
+
+  conjoin-indexed-assumptions :: List (String, Nat, SemType, Bool) -> List (Nat, UType) -> Nat -> SemGraph -> (Nat, SemGraph)
+  conjoin-indexed-assumptions ref-env ipreds acc g = case ipreds of
+    Nil -> (acc, g)
+    Cons (pidx, pred) rest ->
+      let local-env = case lookup-param-ref-entry pidx ref-env of
+            Some (nid, ty, sg) ->
+              Cons ("cinch-result", nid, ty, sg)
+                (Cons ("#result", nid, ty, sg)
+                  (Cons ("r", nid, ty, sg) ref-env))
+            None -> ref-env in
+      case lower-refinement-pred local-env pred g of
+        Some (np, g1) ->
+          let (next-acc, g2) = g-and acc np g1 in
+          conjoin-indexed-assumptions ref-env rest next-acc g2
+        None -> conjoin-indexed-assumptions ref-env rest acc g
+
+  build-ref-env :: List PrimParamSpec -> List (Nat, SemType, String) -> SemGraph -> (List (String, Nat, SemType, Bool), SemGraph)
+  build-ref-env ps vars g = case (ps, vars) of
+    (Cons p pr, Cons (idx, ty, nm) vr) ->
+      let (nid, g1) = g-var idx ty nm g in
+      case build-ref-env pr vr g1 of
+        (rest, g2) -> (Cons (nm, nid, ty, param-spec-signed p) rest, g2)
+    other -> (Nil, g)
+
+  conjoin-char-invariants :: List PrimParamSpec -> List (String, Nat, SemType, Bool) -> Nat -> SemGraph -> (Nat, SemGraph)
+  conjoin-char-invariants ps ref-env acc g = case (ps, ref-env) of
+    (Cons (MkPrimParamSpec _ ty _ _ _ _) pr, Cons (_, nid, SBv w, _) rr) ->
+      if same ty "Char" && w == 32 then
+        let (hi, g1) = g-bv 32 1114111 g in
+        let (ok-c, g2) = g-bv-cmp "ule" 32 nid hi g1 in
+        let (next-acc, g3) = g-and acc ok-c g2 in
+        conjoin-char-invariants pr rr next-acc g3
+      else conjoin-char-invariants pr rr acc g
+    other -> (acc, g)
+
+  -- Main entry point with proof-cache + replay-only + indexed parameter refinements.
+  verify-prim-body-cached :: String -> Bool -> String -> String -> List (String, String) -> Bool -> String -> List PrimParamSpec -> PrimParamSpec -> List UType -> List (Nat, UType) -> Option UType -> Option Expr -> List SpecDef -> String -> Bool -> VerifyOutcome
+  verify-prim-body-cached prim-name is-jpl verify-mode just-word proof-cache replay-only fragment params result req-preds param-preds postcond spec-opt spec-defs spec-display is-unsafe =
+    let (ub0, g0) = g-bool False empty-sem-graph in
+    case init-llvm-params params 0 Nil g0 of
+      (binds, vars, g1) ->
+        if same verify-mode "off" then
+          let gh = sha256-hex (string-to-bytes (string-concat-all [prim-name, ":", fragment])) in
+          OutcomeAssumed [make-assumed-receipt gh "cinch-verify-off@1" "assumed (prim-verify=off)"]
+        else
+          case lower-ir-fragment fragment binds ub0 g1 of
+            Err err-msg ->
+              if same verify-mode "lax" then
+                let gh = sha256-hex (string-to-bytes (string-concat-all [prim-name, ":", fragment])) in
+                OutcomeAssumed [make-assumed-receipt gh "cinch-lax-bypass@1" (string-concat-all ["assumed (lax downgrade: ", err-msg, ")"])]
+              else OutcomeOpen (string-concat-all [prim-name, ": ", err-msg])
+            Ok (MkLlvmEnv final-binds ub-cond g2 None) ->
+              OutcomeOpen (string-concat prim-name ": LLVM fragment has no ret instruction")
+            Ok (MkLlvmEnv final-binds ub-cond g2 (Some ret-sv)) ->
+              let (true-id, g3) = g-bool True g2 in
+              case build-ref-env params vars g3 of
+                (ref-env, g4) ->
+                  let (assume0, g4a) = conjoin-char-invariants params ref-env true-id g4 in
+                  let (assume1, g4b) = conjoin-assumptions ref-env req-preds assume0 g4a in
+                  let (assume-id, g5) = conjoin-indexed-assumptions ref-env param-preds assume1 g4b in
+                  let (not-ub, g6) = g-not ub-cond g5 in
+                  let (ob-no-ub, g7) = g-implies assume-id not-ub g6 in
+                  let (not-poison, g8) = g-not (sv-poison ret-sv) g7 in
+                  let (ob-no-poison, g9) = g-implies assume-id not-poison g8 in
+                  let base-obs = [("no-ub", ob-no-ub), ("no-poison", ob-no-poison)] in
+                  let res-ty =
+                        if param-spec-bool result then SBool
+                        else if param-spec-fp result then SFp (param-spec-width result)
+                        else SBv (param-spec-width result) in
+                  let (ret-val-id, ret-val-ty, g10) =
+                        case (param-spec-bool result, sv-type ret-sv) of
+                          (True, SBv w) ->
+                            let (zero, ga) = g-bv w 0 g9 in
+                            let (nz, gb) = g-bv-cmp "ne" w (sv-val ret-sv) zero ga in
+                            (nz, SBool, gb)
+                          other -> (sv-val ret-sv, sv-type ret-sv, g9) in
+                  case spec-opt of
+                    None ->
+                      (case postcond of
+                        None -> run-obligations-cached is-jpl verify-mode just-word proof-cache replay-only g10 base-obs Nil
+                        Some post-pred ->
+                          let post-env =
+                                Cons (param-spec-name result, ret-val-id, ret-val-ty, param-spec-signed result)
+                                  (Cons ("cinch-result", ret-val-id, ret-val-ty, param-spec-signed result)
+                                    (Cons ("#result", ret-val-id, ret-val-ty, param-spec-signed result)
+                                      (Cons ("r", ret-val-id, ret-val-ty, param-spec-signed result) ref-env))) in
+                          (case lower-refinement-pred post-env post-pred g10 of
+                            Some (post-id, g11) ->
+                              let (ob-post, g12) = g-implies assume-id post-id g11 in
+                              run-obligations-cached is-jpl verify-mode just-word proof-cache replay-only g12 (base-obs <> [("return-refinement", ob-post)]) Nil
+                            None -> run-obligations-cached is-jpl verify-mode just-word proof-cache replay-only g10 base-obs Nil))
+                    Some spec-expr ->
+                      case lower-prim-spec spec-expr spec-defs vars res-ty g10 of
+                        Err spec-err ->
+                          if same verify-mode "lax" then
+                            let gh = sha256-hex (string-to-bytes (string-concat-all [prim-name, ":spec:", spec-display])) in
+                            OutcomeAssumed [make-assumed-receipt gh "cinch-lax-bypass@1" (string-concat-all ["assumed (lax downgrade: ", spec-err, ")"])]
+                          else OutcomeOpen (string-concat-all [prim-name, ": ", spec-err])
+                        Ok (spec-val, spec-ty, g11) ->
+                          let (eq-id, g12) = case (ret-val-ty, spec-ty) of
+                                (SBool, SBool) -> g-intern (NEqBool ret-val-id spec-val) g11
+                                (SBv w1, SBv w2) ->
+                                  if w1 == w2 then g-bv-cmp "eq" w1 ret-val-id spec-val g11
+                                  else
+                                    let (cast-spec, ga) = g-bv-cast (if w2 < w1 then "zext" else "trunc") w2 w1 spec-val g11 in
+                                    g-bv-cmp "eq" w1 ret-val-id cast-spec ga
+                                other -> g-bool False g11 in
+                          let (ob-spec, g13) = g-implies assume-id eq-id g12 in
+                          run-obligations-cached is-jpl verify-mode just-word proof-cache replay-only g13 (base-obs <> [("spec-equiv", ob-spec)]) Nil
+
+  verify-prim-body :: String -> Bool -> String -> String -> String -> List PrimParamSpec -> PrimParamSpec -> List UType -> Option UType -> Option Expr -> List SpecDef -> String -> Bool -> VerifyOutcome
+  verify-prim-body prim-name is-jpl verify-mode just-word fragment params result preconds postcond spec-opt spec-defs spec-display is-unsafe =
+    verify-prim-body-cached prim-name is-jpl verify-mode just-word Nil False fragment params result preconds Nil postcond spec-opt spec-defs spec-display is-unsafe
+
+  -- ==========================================================================
+  -- 10. Cross-Target Equivalence (`CrossTargetEquiv`)
+  -- ==========================================================================
+
+  verify-prim-cross-target :: String -> Bool -> String -> String -> List (String, String) -> Bool -> String -> String -> List PrimParamSpec -> PrimParamSpec -> List UType -> List (Nat, UType) -> VerifyOutcome
+  verify-prim-cross-target prim-name is-jpl verify-mode just-word proof-cache replay-only frag-a frag-b params result req-preds param-preds =
+    if same verify-mode "off" then
+      let gh = sha256-hex (string-to-bytes (string-concat-all [prim-name, ":cross:", frag-a, "|", frag-b])) in
+      OutcomeAssumed [make-assumed-receipt gh "cinch-verify-off@1" "assumed (prim-verify=off)"]
+    else
+      let (ub0, g0) = g-bool False empty-sem-graph in
+      case init-llvm-params params 0 Nil g0 of
+        (binds, vars, g1) ->
+          case lower-ir-fragment frag-a binds ub0 g1 of
+            Err err-a ->
+              if same verify-mode "lax" then
+                let gh = sha256-hex (string-to-bytes (string-concat-all [prim-name, ":cross-a"])) in
+                OutcomeAssumed [make-assumed-receipt gh "cinch-lax-bypass@1" (string-concat-all ["assumed (lax downgrade: ", err-a, ")"])]
+              else OutcomeOpen (string-concat-all [prim-name, " cross-target lhs: ", err-a])
+            Ok (MkLlvmEnv b1 ub-a g2 None) -> OutcomeOpen (string-concat prim-name " cross-target lhs has no ret")
+            Ok (MkLlvmEnv b1 ub-a g2 (Some ret-a)) ->
+              let (ub0-b, g2b) = g-bool False g2 in
+              case lower-ir-fragment frag-b binds ub0-b g2b of
+                Err err-b ->
+                  if same verify-mode "lax" then
+                    let gh = sha256-hex (string-to-bytes (string-concat-all [prim-name, ":cross-b"])) in
+                    OutcomeAssumed [make-assumed-receipt gh "cinch-lax-bypass@1" (string-concat-all ["assumed (lax downgrade: ", err-b, ")"])]
+                  else OutcomeOpen (string-concat-all [prim-name, " cross-target rhs: ", err-b])
+                Ok (MkLlvmEnv b2 ub-b g3 None) -> OutcomeOpen (string-concat prim-name " cross-target rhs has no ret")
+                Ok (MkLlvmEnv b2 ub-b g3 (Some ret-b)) ->
+                  let (true-id, g4) = g-bool True g3 in
+                  case build-ref-env params vars g4 of
+                    (ref-env, g5) ->
+                      let (assume1, g5b) = conjoin-assumptions ref-env req-preds true-id g5 in
+                      let (assume-id, g6) = conjoin-indexed-assumptions ref-env param-preds assume1 g5b in
+                      let (eq-ub, g7) = g-intern (NEqBool ub-a ub-b) g6 in
+                      let (eq-p, g8) = g-intern (NEqBool (sv-poison ret-a) (sv-poison ret-b)) g7 in
+                      let (eq-v, g9) = case (sv-type ret-a, sv-type ret-b) of
+                            (SBool, SBool) -> g-intern (NEqBool (sv-val ret-a) (sv-val ret-b)) g8
+                            (SBv w1, SBv w2) | w1 == w2 -> g-bv-cmp "eq" w1 (sv-val ret-a) (sv-val ret-b) g8
+                            other -> g-bool False g8 in
+                      let (not-p, g10) = g-not (sv-poison ret-a) g9 in
+                      let (v-guarded, g11) = g-implies not-p eq-v g10 in
+                      let (p-and-v, g12) = g-and eq-p v-guarded g11 in
+                      let (not-ub, g13) = g-not ub-a g12 in
+                      let (ub-guarded, g14) = g-implies not-ub p-and-v g13 in
+                      let (full-eq, g15) = g-and eq-ub ub-guarded g14 in
+                      let (goal, g16) = g-implies assume-id full-eq g15 in
+                      run-obligations-cached is-jpl verify-mode just-word proof-cache replay-only g16 [("cross-target-equiv", goal)] Nil
+
+  -- ==========================================================================
+  -- 11. Alethe Proof-Checker Seam (`cinch-alethe-checker@1`, `alethe/v1`)
+  -- ==========================================================================
+
+  alethe-known-rule :: String -> Bool
+  alethe-known-rule r =
+    has-str r
+      [ "resolution", "th_resolution", "rup", "and", "or", "not_not"
+      , "equiv_pos1", "equiv_pos2", "equiv_neg1", "equiv_neg2"
+      , "trans", "cong", "refl", "symm", "la_generic", "bv_bitblast", "bitblast"
+      , "false", "true", "not_or", "not_and", "or_pos", "and_pos", "and_neg"
+      , "implies", "ite1", "ite2", "eq_reflexive", "eq_symmetric", "eq_transitive"
+      , "eq_congruent", "contraction", "reordering"
+      ]
+
+  strip-parens :: String -> String
+  strip-parens s = pack (strip-paren-chars (unpack s))
+
+  strip-paren-chars :: List Char -> List Char
+  strip-paren-chars cs = case cs of
+    Nil -> Nil
+    Cons c rest ->
+      let code = char-code c in
+      if code == 40 || code == 41 then Cons ' ' (strip-paren-chars rest)
+      else Cons c (strip-paren-chars rest)
+
+  extract-after-keyword :: String -> List String -> Option String
+  extract-after-keyword kw ws = case ws of
+    Nil -> None
+    Cons w (Cons val rest) -> if same w kw then Some val else extract-after-keyword kw (Cons val rest)
+    Cons w Nil -> None
+
+  extract-premises-block :: String -> List String
+  extract-premises-block line = case string-split-on ":premises" line of
+    Cons before (Cons after rest) ->
+      case string-split-on "(" after of
+        Cons pre (Cons inside more) ->
+          (case string-split-on ")" inside of
+            Cons pids tail -> string-words pids
+            Nil -> Nil)
+        other -> Nil
+    other -> Nil
+
+  all-premises-declared :: List String -> List String -> Option String
+  all-premises-declared pids known = case pids of
+    Nil -> None
+    Cons p rest ->
+      if has-str p known then all-premises-declared rest known
+      else Some p
+
+  verify-alethe-lines :: List String -> List String -> Nat -> Bool -> Result String String
+  verify-alethe-lines lines known steps derived-empty = case lines of
+    Nil ->
+      if derived-empty && steps > 0 then
+        Ok (string-concat-all ["alethe-verified ", nat-to-string steps, " step(s)"])
+      else Err "Alethe proof did not derive empty clause (cl)"
+    Cons raw rest ->
+      let t = string-strip raw in
+      if string-length t == 0 || string-starts-with ";" t then
+        verify-alethe-lines rest known steps derived-empty
+      else if string-starts-with "(assume " t then
+        let ws = string-words (strip-parens t) in
+        (case ws of
+          Cons "assume" (Cons aid more) ->
+            verify-alethe-lines rest (Cons aid known) steps derived-empty
+          other -> Err "malformed Alethe assume command")
+      else if string-starts-with "(step " t then
+        let ws = string-words (strip-parens t) in
+        (case ws of
+          Cons "step" (Cons sid more) ->
+            (case extract-after-keyword ":rule" ws of
+              None -> Err (string-concat "Alethe step missing :rule: " sid)
+              Some rule ->
+                if same rule "hole" || same rule "trust" then
+                  Err (string-concat "Alethe proof uses unverified rule: " rule)
+                else if not (alethe-known-rule rule) then
+                  Err (string-concat "Alethe proof uses unknown rule: " rule)
+                else
+                  let pids = extract-premises-block t in
+                  (case all-premises-declared pids known of
+                    Some missing -> Err (string-concat-all ["Alethe step ", sid, " references undeclared premise ", missing])
+                    None ->
+                      let is-empty = string-contains " (cl) " t || string-contains " (cl):" t in
+                      verify-alethe-lines rest (Cons sid known) (steps + 1) (derived-empty || is-empty)))
+          other -> Err "malformed Alethe step command")
+      else if string-starts-with "(anchor " t || same t ")" then
+        verify-alethe-lines rest known steps derived-empty
+      else Err (string-concat "unsupported Alethe command: " t)
+
+  verify-alethe :: String -> Result String String
+  verify-alethe text = verify-alethe-lines (string-split-on "\n" text) Nil 0 False
+
+  -- ==========================================================================
+  -- 12. Verified `rewrite ... justify verify` Rules
+  -- ==========================================================================
+
+  utype-to-sem-type :: Nat -> UType -> Option SemType
+  utype-to-sem-type word-bits ty = case refinement-view ty of
+    URefine id nm base pred -> utype-to-sem-type word-bits base
+    UCon name k ->
+      let short = strip-module-prefix name in
+      if same short "Bool" then Some SBool
+      else if same short "I8" || same short "U8" then Some (SBv 8)
+      else if same short "I16" || same short "U16" then Some (SBv 16)
+      else if same short "I32" || same short "U32" || same short "Char" then Some (SBv 32)
+      else if same short "Usize" || same short "Isize" then Some (SBv word-bits)
+      else if same short "I64" || same short "U64" then Some (SBv 64)
+      else if same short "I128" || same short "U128" then Some (SBv 128)
+      else None
+    other -> None
+
+  init-rewrite-binds :: Nat -> List (String, UType) -> Nat -> SemGraph -> Result String (List (String, Nat, SemType), SemGraph)
+  init-rewrite-binds word-bits locals idx g = case locals of
+    Nil -> Ok (Nil, g)
+    Cons (nm, ty) rest ->
+      case utype-to-sem-type word-bits ty of
+        None -> Err (string-concat "rewrite formal has non-bitvector type: " nm)
+        Some st ->
+          let (nid, g1) = g-var idx st nm g in
+          case init-rewrite-binds word-bits rest (idx + 1) g1 of
+            Err e -> Err e
+            Ok (more, g2) -> Ok (Cons (nm, nid, st) more, g2)
+
+  verify-rewrite-rule :: String -> Bool -> String -> String -> List (String, String) -> Bool -> List (String, UType) -> UType -> Expr -> Expr -> VerifyOutcome
+  verify-rewrite-rule rule-name is-jpl verify-mode just-word proof-cache replay-only locals res-utype lhs-expr rhs-expr =
+    verify-rewrite-rule-for 64 rule-name is-jpl verify-mode just-word proof-cache replay-only locals res-utype lhs-expr rhs-expr
+
+  verify-rewrite-rule-for :: Nat -> String -> Bool -> String -> String -> List (String, String) -> Bool -> List (String, UType) -> UType -> Expr -> Expr -> VerifyOutcome
+  verify-rewrite-rule-for word-bits rule-name is-jpl verify-mode just-word proof-cache replay-only locals res-utype lhs-expr rhs-expr =
+    verify-rewrite-rule-with-defs word-bits Nil rule-name is-jpl verify-mode just-word proof-cache replay-only locals res-utype lhs-expr rhs-expr
+
+  verify-rewrite-rule-with-defs :: Nat -> List SpecDef -> String -> Bool -> String -> String -> List (String, String) -> Bool -> List (String, UType) -> UType -> Expr -> Expr -> VerifyOutcome
+  verify-rewrite-rule-with-defs word-bits defs rule-name is-jpl verify-mode just-word proof-cache replay-only locals res-utype lhs-expr rhs-expr =
+    if same verify-mode "off" then
+      let gh = sha256-hex (string-to-bytes (string-concat "rewrite:" rule-name)) in
+      OutcomeAssumed [make-assumed-receipt gh "cinch-verify-off@1" "assumed (prim-verify=off)"]
+    else
+      case utype-to-sem-type word-bits res-utype of
+        None -> OutcomeOpen (string-concat rule-name ": rewrite result type is not a modeled bitvector/Bool type")
+        Some res-st ->
+          case init-rewrite-binds word-bits locals 0 empty-sem-graph of
+            Err err-b -> OutcomeOpen (string-concat-all [rule-name, ": ", err-b])
+            Ok (binds, g1) ->
+              case lower-spec-expr-defs word-bits defs 24 binds res-st lhs-expr g1 of
+                Err err-l -> OutcomeOpen (string-concat-all [rule-name, " lhs: ", err-l])
+                Ok (lv, lty, g2) ->
+                  case lower-spec-expr-defs word-bits defs 24 binds lty rhs-expr g2 of
+                    Err err-r -> OutcomeOpen (string-concat-all [rule-name, " rhs: ", err-r])
+                    Ok (rv, rty, g3) ->
+                      let (eq-id, g4) = case (lty, rty) of
+                            (SBool, SBool) -> g-intern (NEqBool lv rv) g3
+                            (SBv w1, SBv w2) | w1 == w2 -> g-bv-cmp "eq" w1 lv rv g3
+                            other -> g-bool False g3 in
+                      run-obligations-cached is-jpl verify-mode just-word proof-cache replay-only g4 [(string-concat "rewrite:" rule-name, eq-id)] Nil
+
+  -- ==========================================================================
+  -- 12b. Extended Bit-Vector Unfolding (`by bv_decide` & POD/Loop/SIMD/DMA)
+  -- ==========================================================================
+
+  sv-lookup-field :: String -> SpecFields -> Option SpecVal
+  sv-lookup-field wanted fs =
+    let w-dec = decode-ident-str wanted in
+    sv-lookup-field-loop wanted w-dec fs
+
+  sv-lookup-field-loop :: String -> String -> SpecFields -> Option SpecVal
+  sv-lookup-field-loop wanted w-dec fs = case fs of
+    SFEnd -> None
+    SFCons k v rest ->
+      if same k wanted || same (decode-ident-str k) w-dec then Some v
+      else sv-lookup-field-loop wanted w-dec rest
+
+  sv-lookup-var :: String -> List (String, SpecVal) -> Option SpecVal
+  sv-lookup-var wanted binds = case binds of
+    Nil -> None
+    Cons (k, v) rest -> if same k wanted then Some v else sv-lookup-var wanted rest
+
+  lookup-record-def :: String -> List SpecRecordDef -> Option SpecRecordDef
+  lookup-record-def wanted recs =
+    let w-dec = decode-ident-str wanted in
+    let short = strip-module-prefix w-dec in
+    lookup-record-def-loop w-dec short recs
+
+  lookup-record-def-loop :: String -> String -> List SpecRecordDef -> Option SpecRecordDef
+  lookup-record-def-loop raw short recs = case recs of
+    Nil -> None
+    Cons (MkSpecRecordDef cname fs) rest ->
+      let c-dec = decode-ident-str cname in
+      if same c-dec raw || same c-dec short || same (strip-module-prefix c-dec) short then
+        Some (MkSpecRecordDef cname fs)
+      else lookup-record-def-loop raw short rest
+
+  fields-have-name :: String -> List (String, SpecShape) -> Bool
+  fields-have-name wanted fs =
+    let w-dec = decode-ident-str wanted in
+    fields-have-name-loop wanted w-dec fs
+
+  fields-have-name-loop :: String -> String -> List (String, SpecShape) -> Bool
+  fields-have-name-loop wanted w-dec fs = case fs of
+    Nil -> False
+    Cons (k, _) rest -> same k wanted || same (decode-ident-str k) w-dec || fields-have-name-loop wanted w-dec rest
+
+  record-defs-have-field :: String -> List SpecRecordDef -> Bool
+  record-defs-have-field wanted recs = case recs of
+    Nil -> False
+    Cons (MkSpecRecordDef _ fs) rest -> fields-have-name wanted fs || record-defs-have-field wanted rest
+
+  sv-shape-of :: SpecVal -> SpecShape
+  sv-shape-of v = case v of
+    SvScalar _ ty sg -> SSScalar ty sg
+    SvRecord cname _ -> SSRecord cname
+    SvUnit -> SSUnit
+
+  sv-as-scalar :: SpecVal -> Result String (Nat, SemType, Bool)
+  sv-as-scalar v = case v of
+    SvScalar n ty sg -> Ok (n, ty, sg)
+    SvRecord cname _ -> Err (string-concat "expected scalar value, got record " cname)
+    SvUnit -> Err "expected scalar value, got ()"
+
+  sv-fields-eq :: SpecFields -> SpecFields -> SemGraph -> Result String (Nat, SemGraph)
+  sv-fields-eq fa fb g = case (fa, fb) of
+    (SFEnd, SFEnd) -> Ok (g-bool True g)
+    (SFCons ka va ra, SFCons kb vb rb) ->
+      case sv-eq va vb g of
+        Err e -> Err e
+        Ok (eq1, g1) -> case sv-fields-eq ra rb g1 of
+          Err e -> Err e
+          Ok (eq2, g2) -> Ok (g-and eq1 eq2 g2)
+    other -> Err "mismatched record field count in equality"
+
+  sv-eq :: SpecVal -> SpecVal -> SemGraph -> Result String (Nat, SemGraph)
+  sv-eq a b g = case (a, b) of
+    (SvUnit, SvUnit) -> Ok (g-bool True g)
+    (SvScalar na SBool _, SvScalar nb SBool _) -> Ok (g-intern (NEqBool na nb) g)
+    (SvScalar na (SBv w1) _, SvScalar nb (SBv w2) _) | w1 == w2 -> Ok (g-bv-cmp "eq" w1 na nb g)
+    (SvRecord ca fa, SvRecord cb fb) | same (strip-module-prefix ca) (strip-module-prefix cb) ->
+      sv-fields-eq fa fb g
+    other -> Err "mismatched value shapes in bit-vector equality"
+
+  sv-fields-ite :: Nat -> SpecFields -> SpecFields -> SemGraph -> Result String (SpecFields, SemGraph)
+  sv-fields-ite cond fa fb g = case (fa, fb) of
+    (SFEnd, SFEnd) -> Ok (SFEnd, g)
+    (SFCons ka va ra, SFCons kb vb rb) ->
+      case sv-ite cond va vb g of
+        Err e -> Err e
+        Ok (vm, g1) -> case sv-fields-ite cond ra rb g1 of
+          Err e -> Err e
+          Ok (rm, g2) -> Ok (SFCons ka vm rm, g2)
+    other -> Err "mismatched record branch fields in if"
+
+  sv-ite :: Nat -> SpecVal -> SpecVal -> SemGraph -> Result String (SpecVal, SemGraph)
+  sv-ite cond th el g = case (th, el) of
+    (SvUnit, SvUnit) -> Ok (SvUnit, g)
+    (SvScalar nt ty1 sg1, SvScalar ne ty2 sg2) ->
+      let (r, g1) = g-ite cond nt ne g in
+      Ok (SvScalar r ty1 sg1, g1)
+    (SvRecord ct ft, SvRecord ce fe) | same (strip-module-prefix ct) (strip-module-prefix ce) ->
+      case sv-fields-ite cond ft fe g of
+        Err e -> Err e
+        Ok (fm, g1) -> Ok (SvRecord ct fm, g1)
+    other -> Err "mismatched scalar/record branch shapes in if"
+
+  alloc-shape-fields :: String -> List (String, SpecShape) -> List SpecRecordDef -> Nat -> Nat -> SemGraph -> Result String (SpecFields, Nat, SemGraph)
+  alloc-shape-fields prefix fs recs next-idx depth g = case fs of
+    Nil -> Ok (SFEnd, next-idx, g)
+    Cons (fname, fsh) rest ->
+      case alloc-shape-param (string-concat-all [prefix, ".", fname]) fsh recs next-idx depth g of
+        Err e -> Err e
+        Ok (fv, idx1, g1) -> case alloc-shape-fields prefix rest recs idx1 depth g1 of
+          Err e -> Err e
+          Ok (frest, idx2, g2) -> Ok (SFCons fname fv frest, idx2, g2)
+
+  alloc-shape-param :: String -> SpecShape -> List SpecRecordDef -> Nat -> Nat -> SemGraph -> Result String (SpecVal, Nat, SemGraph)
+  alloc-shape-param prefix sh recs next-idx depth g = case sh of
+    SSUnit -> Ok (SvUnit, next-idx, g)
+    SSScalar ty sg ->
+      let (nid, g1) = g-var next-idx ty prefix g in
+      Ok (SvScalar nid ty sg, next-idx + 1, g1)
+    SSRecord rname ->
+      if depth == 0 then Err (string-concat "recursive record in bv_decide: " rname)
+      else case lookup-record-def rname recs of
+        None -> Err (string-concat "unknown record in bv_decide: " rname)
+        Some (MkSpecRecordDef cname fs) ->
+          case alloc-shape-fields prefix fs recs next-idx (saturating-sub depth 1) g of
+            Err e -> Err e
+            Ok (sfs, idx1, g1) -> Ok (SvRecord cname sfs, idx1, g1)
+
+  -- Symbolic byte-addressed DMA memory: `(slots: List (Nat, U64, Nat), next-param: Nat)`.
+  data SpecMem where
+    MkSpecMem :: List (Nat, U64, Nat) -> Nat -> SpecMem
+
+  mem-split-base-off :: Nat -> SemGraph -> (Nat, U64)
+  mem-split-base-off id g = case graph-node id g of
+    Some (NBvBin "add" w a b) ->
+      (case graph-node b g of
+        Some (NBvConst _ lo _) ->
+          let (base, off) = mem-split-base-off a g in (base, wrapping-add-u64 off lo)
+        other -> case graph-node a g of
+          Some (NBvConst _ lo _) ->
+            let (base, off) = mem-split-base-off b g in (base, wrapping-add-u64 off lo)
+          other2 -> (id, 0))
+    Some (NBvBin "sub" w a b) ->
+      (case graph-node b g of
+        Some (NBvConst _ lo _) ->
+          let (base, off) = mem-split-base-off a g in (base, wrapping-sub-u64 off lo)
+        other -> (id, 0))
+    other -> (id, 0)
+
+  mem-lookup-slot :: Nat -> U64 -> List (Nat, U64, Nat) -> Option Nat
+  mem-lookup-slot base off slots = case slots of
+    Nil -> None
+    Cons (b, o, v) rest -> if b == base && eq-u64 o off then Some v else mem-lookup-slot base off rest
+
+  mem-insert-slot :: Nat -> U64 -> Nat -> List (Nat, U64, Nat) -> List (Nat, U64, Nat)
+  mem-insert-slot base off v slots = case slots of
+    Nil -> Cons (base, off, v) Nil
+    Cons (b, o, prev) rest ->
+      if b == base && eq-u64 o off then Cons (base, off, v) rest
+      else Cons (b, o, prev) (mem-insert-slot base off v rest)
+
+  mem-load-byte :: Nat -> U64 -> SpecMem -> SemGraph -> (Nat, SpecMem, SemGraph)
+  mem-load-byte base off mem g = case mem of
+    MkSpecMem slots next-p -> case mem-lookup-slot base off slots of
+      Some b -> (b, mem, g)
+      None ->
+        let nm = string-concat-all ["mem_b", nat-to-string base, "_", u64-decimal off] in
+        let (nid, g1) = g-var next-p (SBv 8) nm g in
+        (nid, MkSpecMem (Cons (base, off, nid) slots) (next-p + 1), g1)
+
+  mem-store-le-loop :: Nat -> U64 -> Nat -> Nat -> Nat -> SpecMem -> SemGraph -> (SpecMem, SemGraph)
+  mem-store-le-loop base off val i nbytes mem g =
+    if i >= nbytes then (mem, g)
+    else
+      let lo = i * 8 in
+      let hi = lo + 7 in
+      let (byte, g1) = if nbytes == 1 then (val, g) else g-bv-extract hi lo val g in
+      let mem1 = case mem of MkSpecMem slots np -> MkSpecMem (mem-insert-slot base (wrapping-add-u64 off (nat-u64 i)) byte slots) np in
+      mem-store-le-loop base off val (i + 1) nbytes mem1 g1
+
+  mem-load-le-loop :: Nat -> U64 -> Nat -> Nat -> Nat -> SpecMem -> SemGraph -> (Nat, SpecMem, SemGraph)
+  mem-load-le-loop base off acc i nbytes mem g =
+    if i >= nbytes then (acc, mem, g)
+    else
+      let (b, mem1, g1) = mem-load-byte base (wrapping-add-u64 off (nat-u64 i)) mem g in
+      let (acc1, g2) = g-bv-concat b acc g1 in
+      mem-load-le-loop base off acc1 (i + 1) nbytes mem1 g2
+
+  mem-load-le :: Nat -> Nat -> SpecMem -> SemGraph -> (Nat, SpecMem, SemGraph)
+  mem-load-le addr nbytes mem g =
+    let (base, off) = mem-split-base-off addr g in
+    let (b0, mem1, g1) = mem-load-byte base off mem g in
+    mem-load-le-loop base off b0 1 nbytes mem1 g1
+
+  mem-store-le :: Nat -> Nat -> Nat -> SpecMem -> SemGraph -> (SpecMem, SemGraph)
+  mem-store-le addr val nbytes mem g =
+    let (base, off) = mem-split-base-off addr g in
+    mem-store-le-loop base off val 0 nbytes mem g
+
+  mem-keys-union :: List (Nat, U64, Nat) -> List (Nat, U64) -> List (Nat, U64)
+  mem-keys-union slots acc = case slots of
+    Nil -> acc
+    Cons (b, o, _) rest ->
+      if mem-has-key b o acc then mem-keys-union rest acc
+      else mem-keys-union rest (Cons (b, o) acc)
+
+  mem-has-key :: Nat -> U64 -> List (Nat, U64) -> Bool
+  mem-has-key b o ks = case ks of
+    Nil -> False
+    Cons (b1, o1) rest -> (b == b1 && eq-u64 o o1) || mem-has-key b o rest
+
+  mem-merge-keys :: Nat -> List (Nat, U64) -> List (Nat, U64, Nat) -> List (Nat, U64, Nat) -> SpecMem -> List (Nat, U64, Nat) -> SemGraph -> (List (Nat, U64, Nat), SpecMem, SemGraph)
+  mem-merge-keys cond ks ts es base-mem acc g = case ks of
+    Nil -> (acc, base-mem, g)
+    Cons (b, o) rest ->
+      let (bt, bm1, g1) = case mem-lookup-slot b o ts of Some v -> (v, base-mem, g); None -> mem-load-byte b o base-mem g in
+      let (be, bm2, g2) = case mem-lookup-slot b o es of Some v -> (v, bm1, g1); None -> mem-load-byte b o bm1 g1 in
+      let (mv, g3) = g-ite cond bt be g2 in
+      mem-merge-keys cond rest ts es bm2 (Cons (b, o, mv) acc) g3
+
+  mem-merge-branches :: Nat -> SpecMem -> SpecMem -> SpecMem -> SemGraph -> (SpecMem, SemGraph)
+  mem-merge-branches cond base-mem th-mem el-mem g = case (base-mem, th-mem, el-mem) of
+    (MkSpecMem bslots bnp, MkSpecMem tslots tnp, MkSpecMem eslots enp) ->
+      let max-np = if tnp >= enp then (if tnp >= bnp then tnp else bnp) else (if enp >= bnp then enp else bnp) in
+      let ks = mem-keys-union eslots (mem-keys-union tslots Nil) in
+      case mem-merge-keys cond ks tslots eslots (MkSpecMem bslots max-np) Nil g of
+        (merged, MkSpecMem _ final-np, g1) -> (MkSpecMem merged final-np, g1)
+
+  bind-sv-pats-fields :: List Pat -> SpecFields -> List (String, SpecVal) -> Result String (List (String, SpecVal))
+  bind-sv-pats-fields ps fs env = case (ps, fs) of
+    (Nil, SFEnd) -> Ok env
+    (Cons p prest, SFCons _ fv frest) ->
+      case bind-sv-pat p fv env of
+        Err e -> Err e
+        Ok env1 -> bind-sv-pats-fields prest frest env1
+    other -> Err "record constructor pattern arity mismatch in bv_decide"
+
+  bind-sv-pat :: Pat -> SpecVal -> List (String, SpecVal) -> Result String (List (String, SpecVal))
+  bind-sv-pat pat val env = case pat of
+    PWild _ -> Ok env
+    PVar _ nm -> if same nm "_" then Ok env else Ok (Cons (nm, val) env)
+    PAnn _ inner _ -> bind-sv-pat inner val env
+    PCon _ cname sub ->
+      let short = strip-module-prefix cname in
+      (case val of
+        SvRecord rctor fs | same (strip-module-prefix rctor) short ->
+          bind-sv-pats-fields (pats-of sub) fs env
+        other -> Err (string-concat "constructor pattern mismatch in bv_decide: " short))
+    other -> Err "unsupported pattern in bv_decide"
+
+  sv-coerce-bv :: Nat -> SemType -> Nat -> SemGraph -> (Nat, SemGraph)
+  sv-coerce-bv v ty want-w g = case ty of
+    SBv aw ->
+      if aw == want-w then (v, g)
+      else if aw > want-w then g-bv-cast "trunc" aw want-w v g
+      else g-bv-cast "zext" aw want-w v g
+    other -> (v, g)
+
+  lookup-named-expr-field :: String -> Expr -> Option Expr
+  lookup-named-expr-field wanted fields = case fields of
+    ERecordField _ nm val rest -> if same nm wanted then Some val else lookup-named-expr-field wanted rest
+    other -> None
+
+  sv-splat-loop :: Nat -> Nat -> Nat -> SemGraph -> (Nat, SemGraph)
+  sv-splat-loop rem lane acc g =
+    if rem == 0 then (acc, g)
+    else let (acc1, g1) = g-bv-concat acc lane g in sv-splat-loop (saturating-sub rem 1) lane acc1 g1
+
+  sv-simd-bin-lanes :: String -> Nat -> Nat -> Nat -> Nat -> Nat -> SemGraph -> (Nat, SemGraph)
+  sv-simd-bin-lanes op lane lanes ew va vb g =
+    let lo = lane * ew in
+    let hi = saturating-sub (lo + ew) 1 in
+    let (la, g1) = g-bv-extract hi lo va g in
+    let (lb, g2) = g-bv-extract hi lo vb g1 in
+    let (out, g3) =
+          if string-ends-with "-add" op then g-bv-bin "add" ew la lb g2
+          else if string-ends-with "-sub" op then g-bv-bin "sub" ew la lb g2
+          else
+            let (ones, g2a) = g-bv-mask ew g2 in
+            let (zeros, g2b) = g-bv ew 0 g2a in
+            let cmp = if string-ends-with "-cmpeq" op then "eq" else if string-ends-with "-cmplt" op then "ult" else "ugt" in
+            let (c, g2c) = g-bv-cmp cmp ew la lb g2b in
+            g-ite c ones zeros g2c in
+    if lane + 1 >= lanes then (out, g3)
+    else
+      let (hi-rest, g4) = sv-simd-bin-lanes op (lane + 1) lanes ew va vb g3 in
+      g-bv-concat hi-rest out g4
+
+  sv-simd-rot-lanes :: String -> Nat -> Nat -> Nat -> Nat -> Nat -> SemGraph -> (Nat, SemGraph)
+  sv-simd-rot-lanes op lane lanes ew va sh g =
+    let lo = lane * ew in
+    let hi = saturating-sub (lo + ew) 1 in
+    let (la, g1) = g-bv-extract hi lo va g in
+    let fop = if string-ends-with "-rotl" op then "fshl" else "fshr" in
+    let (out, g2) = g-bv-tri fop ew la la sh g1 in
+    if lane + 1 >= lanes then (out, g2)
+    else
+      let (hi-rest, g3) = sv-simd-rot-lanes op (lane + 1) lanes ew va sh g2 in
+      g-bv-concat hi-rest out g3
+
+  bind-callee-sv-args :: List String -> List SpecVal -> List (String, SpecVal) -> Result String (List (String, SpecVal))
+  bind-callee-sv-args pnames vals acc = case (pnames, vals) of
+    (Nil, Nil) -> Ok acc
+    (Cons p prest, Cons v vrest) ->
+      let next = if same p "_" then acc else Cons (p, v) acc in
+      bind-callee-sv-args prest vrest next
+    other -> Err "function arity mismatch in bv_decide"
+
+  list-len-str-shape :: List (String, SpecShape) -> Nat
+  list-len-str-shape xs = case xs of Nil -> 0; Cons _ r -> 1 + list-len-str-shape r
+
+  list-len-sv :: List SpecVal -> Nat
+  list-len-sv xs = case xs of Nil -> 0; Cons _ r -> 1 + list-len-sv r
+
+  zip-sv-fields :: List (String, SpecShape) -> List SpecVal -> SpecFields
+  zip-sv-fields fs vs = case (fs, vs) of
+    (Cons (k, _) fr, Cons v vr) -> SFCons k v (zip-sv-fields fr vr)
+    other -> SFEnd
+

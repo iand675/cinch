@@ -1,0 +1,1167 @@
+module Cinch.Parse.Expr where
+
+  import Cinch.Ast
+  import Cinch.Report
+  import Text.Lex (Span, span-start, span-end, span-line, span-col, Token, TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TTickName, TTickType, TWord, TPrimFrag, TPunct, TEOF, LToken, lt-virtual, lt-token)
+  import Data.Array
+  import Data.Bool
+  import Data.Bytes
+  import Data.Char
+  import Data.List
+  import Data.Nat
+  import Data.Option (Option, None, Some)
+  import Data.String
+  import Text.Show (nat-to-string, char-string)
+  import Algebra.Semigroup
+  import Cinch.Parse.Type (PBad, POk, Ps, bytes-to-string, is-punct-t, op-name-of)
+  import Cinch.Parse.Type (parse-type, parse-type-app)
+  import Cinch.Parse.Type (sp-of)
+  import Cinch.Parse.Token (Fix, LocalFunction, LocalMemo, LocalSignature, LocalStrict, LocalSyntax, drop-toks, is-close-tok)
+  import Cinch.Parse.Token (is-eof-t, is-open-tok, is-word-t, list-start-span, lookup-fix, op-expr-of, run-span, slice-src)
+  import Cinch.Parse.Token (take-bal)
+  import Cinch.Parse.Pattern (ByBuiltIn, ByMacro, ByTacticStep, ByTerm, ByTodo, after-have-assert-body, apply-by-args)
+  import Cinch.Parse.Pattern (expect-punct-t, expect-word-t, finish-app, fold-by-terms, forget-atom-types, forget-token-groups)
+  import Cinch.Parse.Pattern (group-opens, handler-returns, infix-expression, is-any-tree-close, is-builtin-tactic-name)
+  import Cinch.Parse.Pattern (is-param-builtin-tactic-name, join-strings-with, let-patterns, local-spine, lower-by-steps)
+  import Cinch.Parse.Pattern (mark-step-alt, name-atom, parse-macro-call, parse-pat, parse-pats, parse-tactic-arg-groups)
+  import Cinch.Parse.Pattern (parse-tactic-head-path, parse-tactic-lemma-list, parse-token-tree, parse-value-name, prim-spec-tokens)
+  import Cinch.Parse.Pattern (record-expr-spine, record-field-label, simple-do-group, split-before-by, split-calc-rel, stage-word-t)
+  import Cinch.Parse.Pattern (starts-atom, starts-by-tactic, starts-layout-tactic-tok, strict-locals, tactic-groups-to-str)
+
+  export MachineDraft, MkMachineDraft, at-boundary, dedup-strs, empty-machine-draft, encode-fair-lists
+  export finish-machine, parse-atom, parse-bindings, parse-ctor-name, parse-do-statement, parse-expr
+  export parse-field, parse-name-bracket-list, parse-prim, parse-record-expr-fields, parse-splice
+  export parse-when-atom, prim-word, str-in-list
+
+  parse-when-atom :: List LToken -> Ps Expr
+  parse-when-atom toks = case toks of
+    t : rest ->
+      if prim-word (lt-token t) == "not" then case rest of
+        open : inner -> if is-punct-t (lt-token open) "(" then (case parse-when-atom inner of
+          POk atom (close : tail) -> if is-punct-t (lt-token close) ")" then
+            POk (EApp (span-join (sp-of t) (sp-of close)) (EVar (sp-of t) "not") atom) tail
+            else PBad
+          other -> PBad)
+          else when-atom-of (sp-of t) t rest
+        [] -> PBad
+      else when-atom-of (sp-of t) t rest
+    [] -> PBad
+
+  -- The atom's argument is a bare name or an integer; `word-size 64` is the
+  -- only atom whose argument is not a name, and a triple such as
+  -- `aarch64-apple-darwin` is one name, because the lexer glues a dashed
+  -- word. The head may be a word, a variable or a constructor, because the
+  -- clause vocabulary is the checker's business.
+  when-atom-of :: Span -> LToken -> List LToken -> Ps Expr
+  when-atom-of sp head rest = case (when-atom-head (lt-token head), rest) of
+    (Some name, argument : more) -> case lt-token argument of
+      TVar value -> POk (when-atom-atom sp name (sp-of argument) (EVar (sp-of argument) value)) more
+      TCon value -> POk (when-atom-atom sp name (sp-of argument) (EVar (sp-of argument) value)) more
+      TWord value -> POk (when-atom-atom sp name (sp-of argument) (EVar (sp-of argument) value)) more
+      TInt digits -> POk (when-atom-atom sp name (sp-of argument) (ELitInt (sp-of argument) digits)) more
+      other -> PBad
+    other -> PBad
+
+  when-atom-head :: Token -> Option String
+  when-atom-head tok = case tok of
+    TWord name -> Some name
+    TVar name -> Some name
+    TCon name -> Some name
+    other -> None
+
+  when-atom-atom :: Span -> String -> Span -> Expr -> Expr
+  when-atom-atom sp head at argument = EApp (span-join sp at) (EVar sp head) argument
+
+  parse-prim-spec :: List LToken -> Bytes -> List (String, Fix) -> Ps (Option Expr)
+  parse-prim-spec toks src fix = case toks of
+    first : rest | is-word-t (lt-token first) "spec" ->
+      (case prim-spec-tokens rest 0 [] of
+        ([], tail) -> PBad
+        (body, tail) -> (case parse-expr body src fix of
+          POk value [] -> POk (Some value) tail
+          other -> PBad))
+    other -> POk None toks
+
+  parse-prim :: Bool -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
+  parse-prim unsafe-declaration toks src fix = case toks of
+    start : input -> (case parse-value-name input of
+      POk name rest -> (case expect-punct-t rest "::" of
+        POk at type-tokens -> (case parse-type type-tokens src of
+          POk ty after-ty -> (case parse-prim-spec after-ty src fix of
+            POk spec-opt after -> (case expect-word-t after "where" of
+              POk where-span block -> (case expect-punct-t block "{" of
+                POk opened bodies -> (case parse-prim-bodies unsafe-declaration bodies src fix [] of
+                  POk (first : more) tail -> POk (DPrim (sp-of start) name ty spec-opt (first : more)) tail
+                  other -> PBad)
+                PBad -> PBad)
+              PBad -> PBad)
+            PBad -> PBad)
+          PBad -> PBad)
+        PBad -> PBad)
+      PBad -> PBad)
+    [] -> PBad
+  parse-prim-bodies :: Bool -> List LToken -> Bytes -> List (String, Fix) -> List PrimBody -> Ps (List PrimBody)
+  parse-prim-bodies unsafe-declaration toks src fix acc = case toks of
+    token : rest -> if is-punct-t (lt-token token) "}" then POk (reverse acc) rest
+      else if is-punct-t (lt-token token) ";" then parse-prim-bodies unsafe-declaration rest src fix acc
+      else (case parse-prim-body unsafe-declaration toks src fix of
+        POk body tail -> (case tail of
+          separator : more -> if is-punct-t (lt-token separator) ";" || is-punct-t (lt-token separator) "}" then
+            parse-prim-bodies unsafe-declaration tail src fix (body : acc) else PBad
+          [] -> PBad)
+        PBad -> PBad)
+    [] -> PBad
+  prim-word :: Token -> String
+  prim-word token = case token of TVar value -> value; TWord value -> value; other -> ""
+  parse-prim-body :: Bool -> List LToken -> Bytes -> List (String, Fix) -> Ps PrimBody
+  parse-prim-body unsafe-declaration toks src fix = case toks of
+    first : rest -> if prim-word (lt-token first) == "unsafe" then parse-prim-fragment True rest src fix
+      else parse-prim-fragment unsafe-declaration toks src fix
+    [] -> PBad
+  parse-prim-fragment :: Bool -> List LToken -> Bytes -> List (String, Fix) -> Ps PrimBody
+  parse-prim-fragment unsafe-body toks src fix = case toks of
+    first : rest -> (case lt-token first of
+      TVar family -> (case expect-punct-t rest "{" of
+        POk at (fragment : after) -> (case (lt-token fragment, expect-punct-t after "}") of
+          (TPrimFrag text, POk close tail) ->
+            parse-prim-modifiers (PrimBody (sp-of first) family text unsafe-body [] UnprojectedPrimitive None [] []) tail src fix
+          other -> PBad)
+        other -> PBad)
+      other -> PBad)
+    [] -> PBad
+  prim-clause :: Token -> Bool
+  prim-clause token = let word = prim-word token in word == "when" || word == "justify"
+    || word == "uses" || word == "immarg"
+  prim-clause-tokens :: List LToken -> Nat -> List LToken -> (List LToken, List LToken)
+  prim-clause-tokens toks depth backwards = case toks of
+    [] -> (reverse backwards, [])
+    first : rest -> let token = lt-token first in
+      if depth == 0 && (prim-clause token || is-close-tok token || is-punct-t token ";" || is-eof-t token) then
+        (reverse backwards, toks)
+      else if is-open-tok token then prim-clause-tokens rest (depth + 1) (first : backwards)
+      else if is-close-tok token && 1 <= depth then prim-clause-tokens rest (depth - 1) (first : backwards)
+      else prim-clause-tokens rest depth (first : backwards)
+  parse-prim-clause :: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-prim-clause toks src fix = case prim-clause-tokens toks 0 [] of
+    (body, rest) -> (case parse-expr body src fix of POk value [] -> POk value rest; other -> PBad)
+  parse-prim-modifiers :: PrimBody -> List LToken -> Bytes -> List (String, Fix) -> Ps PrimBody
+  parse-prim-modifiers body toks src fix = case (body, toks) of
+    (PrimBody sp family fragment unverified when selected justification uses immediates, word : rest) ->
+      let label = prim-word (lt-token word) in
+      if label == "when" then (case parse-when-atom rest of
+        POk value tail -> parse-prim-modifiers (PrimBody sp family fragment unverified (when <> [value]) selected justification uses immediates) tail src fix
+        PBad -> PBad)
+      else if label == "justify" then (case (justification, parse-prim-clause rest src fix) of
+        (None, POk value tail) -> parse-prim-modifiers (PrimBody sp family fragment unverified when selected (Some (RewriteTerm value)) uses immediates) tail src fix
+        other -> PBad)
+      else if label == "uses" then (case (uses, parse-prim-uses rest src []) of
+        ([], POk values tail) -> parse-prim-modifiers (PrimBody sp family fragment unverified when selected justification values immediates) tail src fix
+        other -> PBad)
+      else if label == "immarg" then (case (immediates, parse-prim-immediates rest []) of
+        ([], POk values tail) -> parse-prim-modifiers (PrimBody sp family fragment unverified when selected justification uses values) tail src fix
+        other -> PBad)
+      else POk body toks
+    other -> POk body toks
+  parse-prim-uses :: List LToken -> Bytes -> List (String, TypeExpr) -> Ps (List (String, TypeExpr))
+  parse-prim-uses toks src acc = case expect-punct-t toks "(" of
+    POk opened input -> (case parse-field input src of
+      POk value (token : tail) ->
+        if is-punct-t (lt-token token) "," then parse-prim-uses tail src (value : acc)
+        else if is-punct-t (lt-token token) ")" then
+          (case tail of
+            comma : more | is-punct-t (lt-token comma) "," -> parse-prim-uses more src (value : acc)
+            other -> POk (reverse (value : acc)) tail)
+        else PBad
+      POk value [] -> PBad
+      PBad -> PBad)
+    PBad -> PBad
+  prim-immediate-number :: List Char -> Nat -> Option Nat
+  prim-immediate-number chars value = case chars of
+    [] -> Some value
+    digit : rest -> let code = char-code digit in
+      if 48 <= code && code <= 57 then prim-immediate-number rest (value * 10 + (code - 48))
+      else None
+  parse-prim-immediates :: List LToken -> List Nat -> Ps (List Nat)
+  parse-prim-immediates toks acc = case toks of
+    first : rest -> (case lt-token first of
+      TInt digits -> (case prim-immediate-number (unpack digits) 0 of
+        Some value -> (case rest of
+          token : tail -> if is-punct-t (lt-token token) "," then parse-prim-immediates tail (value : acc)
+            else POk (reverse (value : acc)) rest
+          [] -> POk (reverse (value : acc)) [])
+        None -> PBad)
+      other -> PBad)
+    [] -> PBad
+
+  at-boundary :: List LToken -> Bool
+  at-boundary toks = case toks of
+    [] -> True
+    t : rest -> case lt-token t of
+      TPunct p -> if p == ";" then True else if p == "}" then True else False
+      TEOF -> True
+      _ -> False
+
+  parse-ctor-name :: List LToken -> Ps String
+  parse-ctor-name toks = case toks of
+    t : rest -> case lt-token t of
+      TCon s -> POk s rest
+      TVar s -> POk s rest
+      _ -> PBad
+    [] -> PBad
+
+  -- A named refinement keeps its carrier binder and predicate intact.
+  parse-field :: List LToken -> Bytes -> Ps (String, TypeExpr)
+  parse-field toks src = case parse-value-name toks of
+    POk name rest -> case rest of
+      t : rest2 ->
+        if is-punct-t (lt-token t) "::" then
+          case parse-type rest2 src of
+            POk ty rest3 -> POk (name, ty) rest3
+            PBad -> PBad
+        else PBad
+      [] -> PBad
+    PBad -> PBad
+
+  -- foreign import ccall "symbol" name :: Type
+  str-in-list :: String -> List String -> Bool
+  str-in-list needle xs = case xs of
+    Nil -> False
+    Cons first rest -> if string-compare needle first == 0 then True else str-in-list needle rest
+
+  dedup-strs :: List String -> List String -> List String
+  dedup-strs xs acc = case xs of
+    Nil -> reverse acc
+    Cons first rest ->
+      if str-in-list first acc then dedup-strs rest acc
+      else dedup-strs rest (Cons first acc)
+
+  encode-fair-lists :: List String -> List String -> List String
+  encode-fair-lists plain each =
+    let pu = dedup-strs plain Nil in
+    let eu = dedup-strs each Nil in
+    encode-fair-plain pu eu <> encode-fair-each-only eu pu
+
+  encode-fair-plain :: List String -> List String -> List String
+  encode-fair-plain pu eu = case pu of
+    Nil -> Nil
+    Cons x rest ->
+      if str-in-list x eu then Cons x (Cons x (Cons x (encode-fair-plain rest eu)))
+      else Cons x (encode-fair-plain rest eu)
+
+  encode-fair-each-only :: List String -> List String -> List String
+  encode-fair-each-only eu pu = case eu of
+    Nil -> Nil
+    Cons x rest ->
+      if str-in-list x pu then encode-fair-each-only rest pu
+      else Cons x (Cons x (encode-fair-each-only rest pu))
+
+  parse-name-bracket-list :: List LToken -> Ps (List String)
+  parse-name-bracket-list toks = case expect-punct-t toks "[" of
+    PBad -> PBad
+    POk _ opened -> parse-name-bracket-items opened Nil
+
+  parse-name-bracket-items :: List LToken -> List String -> Ps (List String)
+  parse-name-bracket-items toks acc = case toks of
+    Nil -> PBad
+    Cons t rest ->
+      if is-punct-t (lt-token t) "]" then POk (reverse acc) rest
+      else case parse-value-name toks of
+        PBad -> PBad
+        POk name after-name -> parse-name-bracket-tail after-name (Cons name acc)
+
+  parse-name-bracket-tail :: List LToken -> List String -> Ps (List String)
+  parse-name-bracket-tail toks acc = case toks of
+    Nil -> PBad
+    Cons t rest ->
+      if is-punct-t (lt-token t) "]" then POk (reverse acc) rest
+      else if is-punct-t (lt-token t) "," then parse-name-bracket-items rest acc
+      else PBad
+
+  -- `machine Name where { state = S; init = e; actions = [...]; ... }`
+  data MachineDraft where
+    MkMachineDraft :: Option TypeExpr -> Option Expr -> Option (List String) -> List String -> List String -> List String -> List String -> List String -> Option Nat -> Option Expr -> MachineDraft
+
+  empty-machine-draft :: MachineDraft
+  empty-machine-draft = MkMachineDraft None None None Nil Nil Nil Nil Nil None None
+
+  finish-machine :: Span -> String -> MachineDraft -> List LToken -> Ps Decl
+  finish-machine sp name draft toks =
+    if not (at-boundary toks) then PBad
+    else case draft of
+      MkMachineDraft (Some state-ty) (Some init-expr) (Some actions) fair sf fair-each sf-each sym max-st obs ->
+        let fair-enc = encode-fair-lists fair fair-each in
+        let sf-enc = encode-fair-lists sf sf-each in
+        POk (DMachine sp name (MkMachineSyntax state-ty init-expr actions fair-enc sf-enc sym max-st obs)) toks
+      other -> PBad
+
+  parse-by-lemma-items :: List LToken -> Bytes -> List (String, Fix) -> List Expr -> Ps (List Expr)
+  parse-by-lemma-items toks src fix acc = case toks of
+    t : rest | is-punct-t (lt-token t) "]" -> POk (reverse acc) rest
+    t : rest ->
+      let item-sp = sp-of t in
+      let (is-rev, after-arrow) = if is-punct-t (lt-token t) "<-" then (True, rest) else (False, toks) in
+      case parse-expr after-arrow src fix of
+        POk item after-item ->
+          let wrapped = if is-rev then EApp item-sp (EVar item-sp "Proof.rev") item else item in
+          (case after-item of
+            sep : more | is-punct-t (lt-token sep) "," -> parse-by-lemma-items more src fix (wrapped : acc)
+            close : more | is-punct-t (lt-token close) "]" -> POk (reverse (wrapped : acc)) more
+            other -> PBad)
+        PBad -> PBad
+    [] -> PBad
+
+  parse-by-lemma-list :: List LToken -> Bytes -> List (String, Fix) -> Ps (List Expr)
+  parse-by-lemma-list toks src fix = case toks of
+    open : rest | is-punct-t (lt-token open) "[" -> parse-by-lemma-items rest src fix []
+    other -> PBad
+
+  parse-by-rewrite-step :: String -> Span -> List LToken -> Bytes -> List (String, Fix) -> Ps ByTacticStep
+  parse-by-rewrite-step mode sp rest src fix = case parse-by-lemma-list rest src fix of
+    POk lemmas after -> case after of
+      kw : more | is-word-t (lt-token kw) "then" || (case lt-token kw of TOp op -> op == "|>"; _ -> False) ->
+        case parse-by-tactic-body (sp-of kw) False more src fix of
+          POk cont after-cont ->
+            let head = EApp sp (EApp sp (EVar sp "Proof.rewriteIn") (ELitStr sp mode)) cont in
+            POk (ByTerm (apply-by-args sp head lemmas)) after-cont
+          PBad -> PBad
+      other ->
+        let head = EApp sp (EVar sp "Proof.simp") (ELitStr sp mode) in
+        POk (ByTerm (apply-by-args sp head lemmas)) after
+    PBad -> PBad
+
+  parse-by-step :: List LToken -> Bytes -> List (String, Fix) -> Ps ByTacticStep
+  parse-by-step toks src fix = case toks of
+    t : rest -> let sp = sp-of t in case lt-token t of
+      TWord "rewrite" -> parse-by-rewrite-step "rewrite" sp rest src fix
+      TVar name -> case parse-tactic-arg-groups (span-line sp) rest [] of
+        POk groups after ->
+          if name == "todo" || name == "fuzz" || name == "bounded" then
+            let prefix = if name == "fuzz" then "__fuzz__:" else if name == "bounded" then "__bounded__:" else "" in
+            (case groups of
+              [] -> POk (ByTodo prefix sp) after
+              [[arg-tok]] -> (case lt-token arg-tok of
+                TStr reason -> POk (ByTodo (prefix <> bytes-to-string reason) sp) after
+                other -> PBad)
+              other -> PBad)
+          else if name == "simp" || name == "simplify" || name == "rw" then
+            let is-simp-name = name == "simp" || name == "simplify" in
+            let mode = if is-simp-name then "simp" else "rewrite" in
+            let canonical = if is-simp-name then "simp" else "rw" in
+            let continuation = case after of
+                  kw : _ -> is-word-t (lt-token kw) "then" || (case lt-token kw of TOp op -> op == "|>"; _ -> False)
+                  [] -> False in
+            if continuation then parse-by-rewrite-step mode sp rest src fix
+            else (case groups of
+              [] -> if is-simp-name then POk (ByBuiltIn "simp" sp False) after else PBad
+              [group] ->
+                let kw = case group of [tok] -> (case lt-token tok of TVar w -> w; other -> ""); other -> "" in
+                if is-simp-name && kw == "all" then
+                  POk (ByBuiltIn "simp_all" sp False) after
+                else if is-simp-name && kw == "at" then
+                  (case after of
+                    star : after2 -> (case lt-token star of
+                      TOp "*" -> POk (ByBuiltIn "simp_all" sp False) after2
+                      other -> PBad)
+                    [] -> PBad)
+                else (case parse-tactic-lemma-list canonical group of
+                  Some items ->
+                    let encoded = if is-simp-name && list-length items == 0 then "simp"
+                                  else string-concat-all [canonical, "[", join-strings-with "," items, "]"] in
+                    POk (ByBuiltIn encoded sp False) after
+                  None -> parse-by-rewrite-step mode sp rest src fix)
+              [g1, g2] ->
+                if is-simp-name then
+                  let kw = case g1 of [tok] -> (case lt-token tok of TVar w -> w; other -> ""); other -> "" in
+                  if kw == "only" then
+                    (case parse-tactic-lemma-list "simp" g2 of
+                      Some items -> POk (ByBuiltIn (string-concat-all ["simp_only[", join-strings-with "," items, "]"]) sp False) after
+                      None -> PBad)
+                  else if kw == "at" then
+                    (case g2 of
+                      [arg] -> (case lt-token arg of
+                        TOp "*" -> POk (ByBuiltIn "simp_all" sp False) after
+                        TVar h -> POk (ByBuiltIn (string-concat-all ["simp_at(", h, ")"]) sp False) after
+                        other -> PBad)
+                      other -> PBad)
+                  else PBad
+                else PBad
+              other -> PBad)
+          else if name == "split" then (case groups of
+            [] -> POk (ByBuiltIn "split" sp False) after
+            other -> PBad)
+          else if is-param-builtin-tactic-name name && list-length groups > 0 then
+            let encoded = string-concat-all [name, "(", tactic-groups-to-str groups, ")"] in
+            POk (ByBuiltIn encoded sp False) after
+          else if is-builtin-tactic-name name && list-length groups == 0 then
+            POk (ByBuiltIn name sp False) after
+          else POk (ByMacro name groups sp) after
+        PBad -> PBad
+      TCon seg -> case parse-tactic-head-path [seg] rest of
+        POk path after-head -> case parse-tactic-arg-groups (span-line sp) after-head [] of
+          POk groups after -> POk (ByMacro path groups sp) after
+          PBad -> PBad
+        PBad -> PBad
+      other -> PBad
+    [] -> PBad
+
+  parse-by-steps :: Bool -> Bool -> Option Nat -> List LToken -> Bytes -> List (String, Fix) -> List ByTacticStep -> Ps (List ByTacticStep)
+  parse-by-steps in-braces allow-alt layout-col toks src fix acc = case toks of
+    t : rest | in-braces && is-punct-t (lt-token t) "}" && not (lt-virtual t) ->
+      POk (reverse acc) rest
+    other ->
+      let step-line = case toks of t : _ -> span-line (sp-of t); [] -> 0 in
+      case parse-by-step toks src fix of
+        PBad -> PBad
+        POk step after -> case after of
+          sep : more ->
+            let is-alt = (allow-alt || in-braces) && (case lt-token sep of TOp op -> op == "<|>"; _ -> False) in
+            let is-semi = in-braces && is-punct-t (lt-token sep) ";" && not (lt-virtual sep) in
+            let is-brace-close = in-braces && is-punct-t (lt-token sep) "}" && not (lt-virtual sep) in
+            let is-brace-nl = in-braces && not is-alt && not is-semi && not is-brace-close
+                  && not (case lt-token sep of TEOF -> True; _ -> False)
+                  && span-line (sp-of sep) > step-line in
+            let is-layout-next = not in-braces && not is-alt && (case layout-col of
+                  Some col -> starts-layout-tactic-tok sep
+                    && span-line (sp-of sep) > step-line
+                    && span-col (sp-of sep) == col
+                  None -> False) in
+            if is-alt then parse-by-steps in-braces allow-alt layout-col more src fix ((mark-step-alt step) : acc)
+            else if is-semi then parse-by-steps in-braces allow-alt layout-col more src fix (step : acc)
+            else if is-brace-nl || is-layout-next then parse-by-steps in-braces allow-alt layout-col after src fix (step : acc)
+            else if is-brace-close then POk (reverse (step : acc)) more
+            else if in-braces then PBad
+            else POk (reverse (step : acc)) after
+          [] -> if in-braces then PBad else POk (reverse (step : acc)) []
+
+  parse-by-tactic-body :: Span -> Bool -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-by-tactic-body by-sp allow-alt toks src fix = case toks of
+    next : rest ->
+      let in-braces = is-punct-t (lt-token next) "{" && not (lt-virtual next) in
+      let body-toks = if in-braces then rest else next : rest in
+      let layout-col =
+            if not in-braces && not (lt-virtual next) && span-line (sp-of next) > span-line by-sp then
+              Some (span-col (sp-of next))
+            else None in
+      case parse-by-steps in-braces allow-alt layout-col body-toks src fix [] of
+        POk steps after -> case fold-by-terms by-sp (lower-by-steps by-sp steps [] by-sp []) of
+          Some expr -> POk expr after
+          None -> PBad
+        PBad -> PBad
+    [] -> PBad
+
+  parse-by-tactic :: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-by-tactic toks src fix = if not (starts-by-tactic toks) then PBad else case toks of
+    by-tok : rest -> parse-by-tactic-body (sp-of by-tok) True rest src fix
+    other -> PBad
+
+  -- Split a token stream before a top-level `by` token (depth 0), returning
+  -- `Some (before, by-and-after)` if `by` is found before `;` / `}` / EOF.
+  parse-assert-by :: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-assert-by toks src fix = case toks of
+    kw : rest -> case lt-token kw of
+      TVar "assert" -> (case split-before-by rest 0 [] of
+        Some (prop-toks, by-toks) -> case parse-type prop-toks src of
+          POk prop [] -> case parse-by-tactic by-toks src fix of
+            POk prf after-by -> (case after-have-assert-body (sp-of kw) after-by of
+              Some body-toks ->
+                (case parse-expr body-toks src fix of
+                  POk body tail ->
+                    let sp = sp-of kw in
+                    let binds = ELocalSignature sp "_assert" prop (ELocalStrict sp (PVar sp "_assert") prf (ELocalEnd sp)) in
+                    POk (ELetScope sp (ELocalGroup sp binds body)) tail
+                  PBad -> PBad)
+              None -> PBad)
+            PBad -> PBad
+          other -> PBad
+        None -> PBad)
+      other -> PBad
+    [] -> PBad
+
+  -- `have <name> :: <Prop> by <tactic>` followed by newline, `;`, `then`, or `in`
+  parse-have-by :: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-have-by toks src fix = case toks of
+    kw : v : colon : rest -> case lt-token kw of
+      TVar "have" | is-punct-t (lt-token colon) "::" -> (case lt-token v of
+        TVar name -> (case split-before-by rest 0 [] of
+          Some (prop-toks, by-toks) -> case parse-type prop-toks src of
+            POk prop [] -> case parse-by-tactic by-toks src fix of
+              POk prf after-by -> (case after-have-assert-body (sp-of kw) after-by of
+                Some body-toks ->
+                  (case parse-expr body-toks src fix of
+                    POk body tail ->
+                      let sp = sp-of kw in
+                      let binds = ELocalSignature sp name prop (ELocalStrict sp (PVar sp name) prf (ELocalEnd sp)) in
+                      POk (ELetScope sp (ELocalGroup sp binds body)) tail
+                    PBad -> PBad)
+                None -> PBad)
+              PBad -> PBad
+            other -> PBad
+          None -> PBad)
+        other -> PBad)
+      other -> PBad
+    other -> PBad
+
+  parse-calc-steps :: Span -> Bool -> Option Nat -> List LToken -> Bytes -> List (String, Fix) -> Option TypeExpr -> Nat -> List LocalSyntax -> Ps (List LocalSyntax)
+  parse-calc-steps sp in-braces layout-col toks src fix prev-rhs idx acc = case toks of
+    t : rest | in-braces && is-punct-t (lt-token t) ";" -> parse-calc-steps sp in-braces layout-col rest src fix prev-rhs idx acc
+    t : rest | in-braces && is-punct-t (lt-token t) "}" -> POk (reverse acc) rest
+    [] -> if in-braces then PBad else POk (reverse acc) []
+    t : _ ->
+      let stop-layout = not in-braces && (case layout-col of
+            Some col -> lt-virtual t || is-punct-t (lt-token t) "}"
+              || (case lt-token t of TEOF -> True; _ -> False)
+              || span-col (sp-of t) /= col
+            None -> True) in
+      if stop-layout then POk (reverse acc) toks
+      else case split-before-by toks 0 [] of
+        None -> if in-braces then PBad else POk (reverse acc) toks
+        Some (prop-toks, by-toks) -> case split-calc-rel prop-toks 0 [] of
+          None -> if in-braces then PBad else POk (reverse acc) toks
+          Some (lhs-toks, rel, rhs-toks) ->
+            let step-sp = sp-of t in
+            let lhs-res = case lhs-toks of
+                  [u] | (case lt-token u of TVar "_" -> True; _ -> False) ->
+                    (case prev-rhs of Some pr -> POk pr []; None -> PBad)
+                  _ -> parse-type lhs-toks src in
+            case lhs-res of
+              POk lhs [] -> case parse-type rhs-toks src of
+                POk rhs [] -> case parse-by-tactic by-toks src fix of
+                  POk prf after ->
+                    let step-prop = TInfix step-sp rel lhs rhs in
+                    let cname = "_calc_" <> nat-to-string idx in
+                    let acc2 = LocalStrict (PVar step-sp cname) prf : (LocalSignature step-sp cname step-prop : acc) in
+                    parse-calc-steps sp in-braces layout-col after src fix (Some rhs) (idx + 1) acc2
+                  PBad -> PBad
+                other -> PBad
+              other -> PBad
+
+  -- `calc` (braced or layout-indented, no semicolons required)
+  parse-calc :: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-calc toks src fix = case toks of
+    kw : next : rest -> case lt-token kw of
+      TVar "calc" ->
+        let sp = sp-of kw in
+        let is-braced = is-punct-t (lt-token next) "{" && not (lt-virtual next) in
+        let is-layout = not is-braced && not (lt-virtual next)
+              && span-line (sp-of next) > span-line sp
+              && not (is-punct-t (lt-token next) "}" || (case lt-token next of TEOF -> True; _ -> False)) in
+        if is-braced then
+          case parse-calc-steps sp True None rest src fix None 0 [] of
+            POk bindings tail | list-length bindings > 0 ->
+              let close = EApp sp (EVar sp "Proof.search") (ELitStr sp "omega linarith grind simp ring positivity") in
+              POk (ELetScope sp (ELocalGroup sp (local-spine sp bindings) close)) tail
+            other -> PBad
+        else if is-layout then
+          case parse-calc-steps sp False (Some (span-col (sp-of next))) (next : rest) src fix None 0 [] of
+            POk bindings tail | list-length bindings > 0 ->
+              let close = EApp sp (EVar sp "Proof.search") (ELitStr sp "omega linarith grind simp ring positivity") in
+              POk (ELetScope sp (ELocalGroup sp (local-spine sp bindings) close)) tail
+            other -> PBad
+        else PBad
+      other -> PBad
+    other -> PBad
+
+  parse-expr :: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-expr toks src fix = case parse-by-tactic toks src fix of
+    POk e rest -> POk e rest
+    PBad -> case parse-calc toks src fix of
+      POk e rest -> POk e rest
+      PBad -> case parse-assert-by toks src fix of
+        POk e rest -> POk e rest
+        PBad -> case parse-have-by toks src fix of
+          POk e rest -> POk e rest
+          PBad -> case parse-chain toks src 0 fix of
+            POk e rest -> case rest of
+              t : rest2 ->
+                if is-punct-t (lt-token t) "::" then
+                  case parse-type rest2 src of
+                    POk ty rest3 -> POk (EAnn (expr-span e) e ty) rest3
+                    PBad -> POk e rest
+                else POk e rest
+              [] -> POk e rest
+            PBad -> PBad
+
+  parse-chain :: List LToken -> Bytes -> Nat -> List (String, Fix) -> Ps Expr
+  parse-chain toks src minp fix = case parse-app toks src fix of
+    POk lhs rest -> chain-loop lhs rest src minp fix
+    PBad -> PBad
+
+  chain-loop :: Expr -> List LToken -> Bytes -> Nat -> List (String, Fix) -> Ps Expr
+  chain-loop lhs toks src minp fix = case toks of
+    t : rest -> case op-expr-of (lt-token t) of
+      Some op -> case lookup-fix op fix of
+        Fix assoc prec ->
+          if assoc == "undeclared" then
+            (case parse-app rest src fix of
+              POk rhs remaining -> chain-loop
+                (EUnmodeled (sp-of t) (string-concat-all ["undeclared operator `", op, "`"]))
+                remaining src minp fix
+              PBad -> PBad)
+          else if lt-i64 (nat-cmp prec minp) 0 then POk lhs toks
+          else if assoc == "right" then chain-right lhs op rest src prec minp fix
+          else chain-left lhs op rest src prec minp fix
+      None -> POk lhs toks
+    [] -> POk lhs toks
+
+  -- Infix Boolean syntax short-circuits before name resolution. Prefix
+  -- (&&)/(||) remain ordinary function values, as in the native parser.
+  chain-right :: Expr -> String -> List LToken -> Bytes -> Nat -> Nat -> List (String, Fix) -> Ps Expr
+  chain-right lhs op toks src prec minimum fix = case parse-chain toks src prec fix of
+    POk rhs rest2 -> chain-loop (infix-expression (span-join (expr-span lhs) (expr-span rhs)) op lhs rhs) rest2 src minimum fix
+    PBad -> POk lhs toks
+
+  chain-left :: Expr -> String -> List LToken -> Bytes -> Nat -> Nat -> List (String, Fix) -> Ps Expr
+  chain-left lhs op toks src prec minimum fix = case parse-chain toks src (prec + 1) fix of
+    POk rhs rest2 -> chain-loop (infix-expression (span-join (expr-span lhs) (expr-span rhs)) op lhs rhs) rest2 src minimum fix
+    PBad -> POk lhs toks
+
+  parse-app :: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-app toks src fix = case parse-prefix toks src fix of
+    POk head rest -> app-args head rest src fix []
+    PBad -> PBad
+
+  app-args :: Expr -> List LToken -> Bytes -> List (String, Fix) -> List Expr -> Ps Expr
+  app-args head toks src fix acc = case toks of
+    t : rest ->
+      if is-word-t (lt-token t) "with" then finish-app head toks acc
+      else if starts-atom (lt-token t) then
+        case parse-atom toks src fix of
+          POk a rest2 -> app-args head rest2 src fix (a : acc)
+          PBad -> finish-app head toks acc
+      else finish-app head toks acc
+    [] -> finish-app head toks acc
+
+  parse-record-expr-fields :: Span -> (Span -> Expr -> Expr) -> List LToken -> Bytes -> List (String, Fix) -> List (String, Expr) -> Ps Expr
+  parse-record-expr-fields sp build toks src fix acc = case toks of
+    t : rest -> if is-punct-t (lt-token t) "}" then
+      POk (build (span-join sp (sp-of t)) (record-expr-spine sp (reverse acc))) rest
+      else (case record-field-label toks of
+        POk label (equals : input) -> if is-punct-t (lt-token equals) "=" then
+          (case parse-expr input src fix of
+            POk value remaining -> record-expr-separator sp build remaining src fix ((label, value) : acc)
+            PBad -> PBad)
+          else PBad
+        other -> PBad)
+    [] -> PBad
+  record-expr-separator :: Span -> (Span -> Expr -> Expr) -> List LToken -> Bytes -> List (String, Fix) -> List (String, Expr) -> Ps Expr
+  record-expr-separator sp build toks src fix acc = case toks of
+    t : rest -> if is-punct-t (lt-token t) "," then (case rest of
+      next : more -> if is-punct-t (lt-token next) "}" then PBad else parse-record-expr-fields sp build rest src fix acc
+      [] -> PBad)
+      else if is-punct-t (lt-token t) "}" then parse-record-expr-fields sp build toks src fix acc else PBad
+    [] -> PBad
+
+  parse-prefix :: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-prefix toks src fix = case toks of
+    t : rest -> case lt-token t of
+      TOp s ->
+        if s == "-" then
+          case parse-prefix rest src fix of
+            POk e rest2 -> POk (ENeg (sp-of t) e) rest2
+            PBad -> PBad
+        else parse-atom toks src fix
+      _ -> parse-atom toks src fix
+    [] -> PBad
+
+  parse-atom :: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-atom toks src fix = case parse-atom-base toks src fix of
+    POk value rest -> parse-postfix value rest src fix
+    PBad -> PBad
+  parse-postfix :: Expr -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-postfix value toks src fix = case toks of
+    t : rest -> if is-punct-t (lt-token t) "{" then (case value of
+      ECon sp name (EArgsEnd end) -> (case parse-record-expr-fields sp (\at fields -> ERecord at name fields) rest src fix [] of
+        POk constructed more -> parse-postfix constructed more src fix
+        PBad -> PBad)
+      other -> POk value toks)
+      else if is-punct-t (lt-token t) "@" then (case rest of
+        brace : fields | is-punct-t (lt-token brace) "{" -> (case parse-record-expr-fields (expr-span value) (\at supplied -> ESupplied at value supplied) fields src fix [] of
+          POk applied more -> parse-postfix applied more src fix
+          PBad -> PBad)
+        other -> POk value toks)
+      else if is-punct-t (lt-token t) "." then (case rest of
+        label : more -> (case lt-token label of
+          TVar name -> if name == "_" then PBad else parse-postfix (EProject (span-join (expr-span value) (sp-of label)) value name) more src fix
+          other -> PBad)
+        [] -> PBad)
+      else if is-punct-t (lt-token t) "!" then parse-macro-call value rest
+      else POk value toks
+    [] -> POk value toks
+
+  -- `name!(tokens)`, `name![tokens]`, `name!{tokens}`: a macro invocation
+  -- (grammar: `macro_call = var_path, "!", token_tree`). Only a name invokes
+  -- a macro, and the argument is one balanced token tree, which the
+  -- expander reads; the parse does not interpret it. The lexer already ends
+  -- the word before a bang that is tight against a tree opener, so `f!(x)`
+  -- reaches here as `TVar "f"` then `TPunct "!"`, while a name that itself
+  -- ends in `!` needs one more bang to invoke (`f!!(x)`).
+  parse-atom-base :: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-atom-base toks src fix = case toks of
+    t : rest -> case lt-token t of
+      TInt s -> POk (ELitInt (sp-of t) s) rest
+      TFloat s -> POk (ELitFloat (sp-of t) s) rest
+      TTickType name -> POk (EUnmodeled (sp-of t) "a type name quote belongs in a staging or macro name position") rest
+      TTickName name -> POk (ELitSym (sp-of t) name) rest
+      TStr b -> POk (ELitStr (sp-of t) (bytes-to-string b)) rest
+      TChar n -> case char-from-code n of
+        Some c -> POk (ELitChar (sp-of t) (char-string c)) rest
+        None -> POk (ELitChar (sp-of t) empty-string) rest
+      TVar s ->
+        if s == "handler" then parse-handler (sp-of t) rest src fix
+        else if s == "forget" then (case parse-forget (sp-of t) rest src fix [] of
+          POk tree more -> POk tree more
+          PBad -> POk (EVar (sp-of t) s) rest)
+        else POk (EVar (sp-of t) s) rest
+      TCon s -> name-atom (sp-of t) rest ([s])
+      TPunct p ->
+        if p == "(" then parse-paren-expr (sp-of t) rest src fix
+        else if p == "{" && not (lt-virtual t) then (case rest of
+          close : tail | is-punct-t (lt-token close) "}" -> POk (EMap (span-join (sp-of t) (sp-of close)) (EArgsEnd (sp-of close))) tail
+          other -> map-items (sp-of t) rest src fix [])
+        else if p == "[" then parse-list-expr (sp-of t) rest src fix
+        else if p == "[|" then parse-quotation (sp-of t) rest src fix
+        else if p == "$" then parse-splice (sp-of t) rest src fix
+        else if p == "\\" then parse-lam (sp-of t) rest src fix
+        else PBad
+      TWord w ->
+        case w of
+        "if" -> parse-if (sp-of t) rest src fix
+        "let" -> parse-let (sp-of t) rest src fix
+        "letrec" -> parse-letrec (sp-of t) rest src fix
+        "case" -> parse-case (sp-of t) rest src fix
+        "do" -> parse-do (sp-of t) rest src fix
+        "handle" -> parse-handle (sp-of t) rest src fix
+        "with" -> parse-with (sp-of t) rest src fix
+        _ -> PBad
+      _ -> PBad
+    [] -> PBad
+
+  -- Find the contextual delimiter outside nested predicate applications.
+  parse-forget :: Span -> List LToken -> Bytes -> List (String, Fix) -> List LToken -> Ps Expr
+  parse-forget site toks src fix reversed = case toks of
+    first : rest | stage-word-t (lt-token first) "from" ->
+      (case reverse reversed of
+        open : tail -> (case forget-atom-types (forget-token-groups open tail) src [] of
+            Some atoms -> (case parse-expr rest src fix of
+              POk value more -> POk (EForget (span-join site (expr-span value)) (type-arg-spine site atoms) value) more
+              PBad -> PBad)
+            None -> PBad)
+        [] -> PBad)
+    first : rest | group-opens (lt-token first) -> (case parse-token-tree first rest of
+      POk tree more -> parse-forget site more src fix (reverse tree <> reversed)
+      PBad -> PBad)
+    first : rest -> if is-any-tree-close (lt-token first) || is-eof-t (lt-token first) || is-punct-t (lt-token first) ";" then PBad
+      else parse-forget site rest src fix (first : reversed)
+    [] -> PBad
+  parse-quotation :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-quotation start toks src fix = case parse-expr toks src fix of
+    POk body after-body -> case expect-punct-t after-body "|]" of
+      POk close tail -> POk (EQuote (span-join start close) body) tail
+      PBad -> PBad
+    PBad -> PBad
+
+  -- The lexer gives both tokens of `$(` the same span so layout can
+  -- see the parenthesis. A spaced `$ (` does not start a splice.
+  parse-splice :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-splice start toks src fix = case toks of
+    open : rest -> let next = sp-of open in
+      if is-punct-t (lt-token open) "(" && span-start start == span-start next && span-end start == span-end next then
+        (case parse-expr rest src fix of
+          POk body after-body -> case expect-punct-t after-body ")" of
+            POk close tail -> POk (ESplice (span-join start close) body) tail
+            PBad -> PBad
+          PBad -> PBad)
+      else PBad
+    [] -> PBad
+
+  parse-do :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-do sp toks src fix = case expect-punct-t toks "{" of
+    POk at rest -> parse-do-statements sp rest src fix []
+    PBad -> PBad
+  parse-do-statements :: Span -> List LToken -> Bytes -> List (String, Fix) -> List Expr -> Ps Expr
+  parse-do-statements sp toks src fix previous = case toks of
+    token : rest -> if is-punct-t (lt-token token) "}" then POk (EDo sp (expr-spine sp (reverse previous))) rest
+      else if is-punct-t (lt-token token) ";" then parse-do-statements sp rest src fix previous else
+        (case parse-do-statement toks src fix of
+          POk statement remaining -> case remaining of
+            separator : tail -> if is-punct-t (lt-token separator) ";" || is-punct-t (lt-token separator) "}" then parse-do-statements sp remaining src fix (statement : previous) else PBad
+            [] -> PBad
+          PBad -> PBad)
+    [] -> PBad
+  parse-do-statement :: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-do-statement toks src fix = case toks of
+    token : rest -> if is-word-t (lt-token token) "let" then
+      (case expect-punct-t rest "{" of
+        POk at bindings -> (case parse-bindings bindings src fix [] of
+          POk values remaining -> POk (EDoLet (sp-of token) (simple-do-group values) (local-spine (sp-of token) values)) remaining
+          PBad -> PBad)
+        PBad -> PBad)
+      else (case parse-pat toks src of
+        POk pattern remaining -> (case expect-punct-t remaining "<-" of
+          POk at rhs -> (case parse-expr rhs src fix of
+            POk value tail -> (case pattern of
+              PVar sp name -> POk (EBind sp name value) tail
+              PWild sp -> POk (EBind sp "_" value) tail
+              other -> POk (EUnmodeled (pat-span pattern) "refutable do binding needs a typed provider failure operation") tail)
+            PBad -> PBad)
+          PBad -> parse-expr toks src fix)
+        PBad -> parse-expr toks src fix)
+    [] -> PBad
+  -- A handled computation admits only simple strict bindings (D24).
+  parse-handle :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-handle sp toks src fix = case parse-expr toks src fix of
+    POk body rest -> case expect-word-t rest "with" of
+      POk _ rest2 -> case parse-expr rest2 src fix of
+        POk handled-by rest3 -> POk (EHandle sp body handled-by) rest3
+        PBad -> PBad
+      PBad -> PBad
+    PBad -> PBad
+
+  parse-with :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-with sp toks src fix = case expect-punct-t toks "(" of
+    POk _ rest ->
+      case parse-with-cap sp rest src fix of
+        POk e tail -> POk e tail
+        PBad -> parse-with-repr sp rest src fix
+    PBad -> PBad
+
+  parse-with-cap :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-with-cap sp rest src fix = case parse-value-name rest of
+    POk name rest2 -> case expect-punct-t rest2 "=" of
+      POk _ rest3 -> case parse-expr rest3 src fix of
+        POk value rest4 -> case expect-punct-t rest4 ")" of
+          POk _ rest5 -> case expect-word-t rest5 "in" of
+            POk _ rest6 -> case parse-expr rest6 src fix of
+              POk body rest7 -> POk (EWith sp (binding-spine sp ([(name, value)])) body) rest7
+              PBad -> PBad
+            PBad -> PBad
+          PBad -> PBad
+        PBad -> PBad
+      PBad -> PBad
+    PBad -> PBad
+
+  parse-with-repr :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-with-repr sp rest src fix = case parse-type rest src of
+    POk (TVia _ base inst) rest2 -> case expect-punct-t rest2 ")" of
+      POk _ rest3 -> case expect-word-t rest3 "in" of
+        POk _ rest4 -> case parse-expr rest4 src fix of
+          POk body rest5 -> POk (EWithRepr sp base inst body) rest5
+          PBad -> PBad
+        PBad -> PBad
+      PBad -> PBad
+    other -> PBad
+
+  parse-handler :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-handler sp toks src fix = case parse-type-app toks src of
+    POk label rest -> case expect-word-t rest "where" of
+      POk _ rest2 -> case rest2 of
+        open : rest3 ->
+          if is-punct-t (lt-token open) "{" then case handler-clauses rest3 src fix of
+            POk clauses rest4 ->
+              if handler-returns clauses == 1 then POk (EHandler sp label clauses) rest4 else PBad
+            PBad -> PBad
+          else PBad
+        [] -> PBad
+      PBad -> PBad
+    PBad -> PBad
+
+  handler-clauses :: List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  handler-clauses toks src fix = case toks of
+    t : rest ->
+      if is-punct-t (lt-token t) ";" then handler-clauses rest src fix
+      else if is-punct-t (lt-token t) "}" then POk (EHandlerEnd (sp-of t)) rest
+      else if is-word-t (lt-token t) "return" then
+        case parse-pat rest src of
+          POk p rest2 -> handler-clause-body (sp-of t) "return" ([p]) None rest2 src fix
+          PBad -> PBad
+      else case parse-value-name toks of
+        POk name rest2 -> case parse-pats rest2 src of
+          POk pats rest3 -> handler-resume (sp-of t) name pats rest3 src fix
+          PBad -> PBad
+        PBad -> PBad
+    [] -> PBad
+
+  handler-resume :: Span -> String -> List Pat -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  handler-resume sp name pats toks src fix = case toks of
+    t : rest ->
+      if is-word-t (lt-token t) "resume" then case parse-value-name rest of
+        POk binder rest2 -> handler-clause-body sp name pats (Some binder) rest2 src fix
+        PBad -> PBad
+      else handler-clause-body sp name pats None toks src fix
+    [] -> PBad
+
+  handler-clause-body :: Span -> String -> List Pat -> Option String -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  handler-clause-body sp name pats continuation toks src fix = case toks of
+    arrow : rest ->
+      if is-punct-t (lt-token arrow) "->" then case parse-expr rest src fix of
+        POk body rest2 -> case handler-clauses rest2 src fix of
+          POk clauses rest3 -> POk (EHandlerClause sp name pats continuation body clauses) rest3
+          PBad -> PBad
+        PBad -> PBad
+      else PBad
+    [] -> PBad
+
+  parse-paren-expr :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-paren-expr sp toks src fix = case toks of
+    t : rest ->
+      if is-punct-t (lt-token t) ")" then POk (EUnit (span-join sp (sp-of t))) rest
+      else case op-name-of (lt-token t) of
+        Some o -> case rest of
+          t2 : rest2 ->
+            if is-punct-t (lt-token t2) ")" then POk (EVar (span-join sp (sp-of t2)) o) rest2
+            else paren-items sp toks src fix []
+          [] -> PBad
+        None -> paren-items sp toks src fix []
+    [] -> PBad
+
+  paren-items :: Span -> List LToken -> Bytes -> List (String, Fix) -> List Expr -> Ps Expr
+  paren-items sp toks src fix acc = case parse-expr toks src fix of
+    POk e rest -> case rest of
+      t2 : rest2 -> case lt-token t2 of
+        TPunct q ->
+          if q == "," then paren-items sp rest2 src fix (e : acc)
+          else if q == ")" then
+            case acc of
+              [] -> POk e rest2
+              _ -> POk (ETuple sp (expr-spine sp (reverse (e : acc)))) rest2
+          else PBad
+        _ -> PBad
+      [] -> PBad
+    PBad -> PBad
+
+  parse-list-expr :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-list-expr sp toks src fix = case toks of
+    t : rest -> case lt-token t of
+      TPunct p ->
+        if p == "]" then POk (EList sp (expr-spine sp [])) rest
+        else list-items sp toks src fix []
+      _ -> list-items sp toks src fix []
+    [] -> PBad
+
+  list-items :: Span -> List LToken -> Bytes -> List (String, Fix) -> List Expr -> Ps Expr
+  list-items sp toks src fix acc = case parse-expr toks src fix of
+    POk e rest -> case rest of
+      t2 : rest2 -> case lt-token t2 of
+        TPunct q ->
+          if q == "," then list-items sp rest2 src fix (e : acc)
+          else if q == ".." then (case acc of
+            [] -> range-end sp [e] rest2 src fix
+            [first] -> range-end sp [first, e] rest2 src fix
+            other -> PBad)
+          else if q == "]" then POk (EList sp (expr-spine sp (reverse (e : acc)))) rest2
+          else PBad
+        _ -> PBad
+      [] -> PBad
+    PBad -> PBad
+
+  map-items :: Span -> List LToken -> Bytes -> List (String, Fix) -> List Expr -> Ps Expr
+  map-items sp toks src fix previous = case parse-expr toks src fix of
+    POk key after-key -> (case expect-punct-t after-key "=>" of
+      POk arrow following -> (case parse-expr following src fix of
+        POk value (separator : rest) -> let site = span-join (expr-span key) (expr-span value) in
+          let pairs = (ETuple site (expr-spine site [key, value])) : previous in
+          if is-punct-t (lt-token separator) "}" then POk (EMap (span-join sp (sp-of separator)) (expr-spine sp (reverse pairs))) rest
+          else if is-punct-t (lt-token separator) "," then map-items sp rest src fix pairs
+          else PBad
+        other -> PBad)
+      PBad -> PBad)
+    PBad -> PBad
+
+  range-end :: Span -> List Expr -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  range-end sp prefix toks src fix = case parse-expr toks src fix of
+    POk last rest -> (case expect-punct-t rest "]" of
+      POk close tail -> POk (ERange (span-join sp close) (expr-spine sp (prefix <> [last]))) tail
+      PBad -> PBad)
+    PBad -> PBad
+
+  parse-lam :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-lam sp toks src fix = case parse-pats toks src of
+    POk pats rest -> case rest of
+      t : rest2 ->
+        if is-punct-t (lt-token t) "->" then
+          case parse-expr rest2 src fix of
+            POk body rest3 -> POk (ELam sp pats body) rest3
+            PBad -> PBad
+        else PBad
+      [] -> PBad
+    PBad -> PBad
+
+  parse-letrec :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-letrec sp toks src fix = case toks of
+    t : rest ->
+      if is-word-t (lt-token t) "let" then parse-let-group True sp rest src fix else PBad
+    [] -> PBad
+
+  parse-if :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-if sp toks src fix = case parse-expr toks src fix of
+    POk c rest -> case expect-word-t rest "then" of
+      POk _ rest2 -> case parse-expr rest2 src fix of
+        POk th rest3 -> case expect-word-t rest3 "else" of
+          POk _ rest4 -> case parse-expr rest4 src fix of
+            POk el rest5 -> POk (EIf sp c th el) rest5
+            PBad -> PBad
+          PBad -> PBad
+        PBad -> PBad
+      PBad -> PBad
+    PBad -> PBad
+
+  parse-let :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-let sp toks src fix = parse-let-group False sp toks src fix
+  parse-let-group :: Bool -> Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-let-group recursive sp toks src fix = case toks of
+    b : rest ->
+      if is-punct-t (lt-token b) "{" then
+        case parse-bindings rest src fix [] of
+          POk bs rest2 -> case expect-word-t rest2 "in" of
+            POk _ rest3 -> case parse-expr rest3 src fix of
+              POk body rest4 -> if recursive then POk (ELetRec sp (local-spine sp bs) body) rest4 else (case strict-locals bs of
+                Some strict -> POk (ELetScope sp (let-patterns sp strict body)) rest4
+                None -> POk (ELetScope sp (ELocalGroup sp (local-spine sp bs) body)) rest4)
+              PBad -> PBad
+            PBad -> PBad
+          PBad -> PBad
+      else PBad
+    [] -> PBad
+
+  -- Retain tuple literal bindings for component-wise value generalization.
+  -- Other pattern bindings evaluate their scrutinee once as a one-arm case.
+  parse-bindings :: List LToken -> Bytes -> List (String, Fix) -> List LocalSyntax -> Ps (List LocalSyntax)
+  parse-bindings toks src fix acc = case toks of
+    t : rest -> case lt-token t of
+      TPunct p ->
+        if p == ";" then parse-bindings rest src fix acc
+        else if p == "}" then POk (reverse acc) rest
+        else binding-step toks src fix acc
+      TEOF -> POk (reverse acc) toks
+      _ -> binding-step toks src fix acc
+    [] -> POk (reverse acc) []
+
+  binding-step :: List LToken -> Bytes -> List (String, Fix) -> List LocalSyntax -> Ps (List LocalSyntax)
+  binding-step toks src fix acc = case parse-local toks src fix of
+    POk b rest -> parse-bindings rest src fix (b : acc)
+    PBad -> case take-bal toks 0 [] of
+      consumed ->
+        let sp = run-span toks consumed in
+        parse-bindings (drop-toks toks (list-length consumed)) src fix ((LocalStrict (PUnmodeled sp (slice-src src sp)) (EUnmodeled sp (slice-src src sp))) : acc)
+
+  parse-local :: List LToken -> Bytes -> List (String, Fix) -> Ps LocalSyntax
+  parse-local toks src fix = case expect-punct-t toks "~" of
+    POk sp rest -> (case rest of
+      binder : tail -> (case lt-token binder of
+        TVar name -> if name == "_" then PBad else (case expect-punct-t tail "=" of
+          POk equals rhs -> (case parse-expr rhs src fix of
+            POk value remaining -> POk (LocalMemo sp name value) remaining
+            PBad -> PBad)
+          PBad -> PBad)
+        other -> PBad)
+      [] -> PBad)
+    PBad -> (case parse-value-name toks of
+      POk name rest -> (case expect-punct-t rest "::" of
+        POk annotation input -> (case parse-type input src of
+          POk ty remaining -> POk (LocalSignature (list-start-span toks) name ty) remaining
+          PBad -> PBad)
+        PBad -> parse-strict-local toks src fix)
+      PBad -> parse-strict-local toks src fix)
+
+  parse-strict-local :: List LToken -> Bytes -> List (String, Fix) -> Ps LocalSyntax
+  parse-strict-local toks src fix = case parse-value-name toks of
+    POk name rest -> case rest of
+      t : rest2 ->
+        if is-punct-t (lt-token t) "=" then
+          case parse-expr rest2 src fix of
+            POk e rest3 -> POk (LocalStrict (PVar (list-start-span toks) name) e) rest3
+            PBad -> PBad
+        else case parse-pats rest src of
+          POk pats rest3 -> case rest3 of
+            eq : rest4 ->
+              if is-punct-t (lt-token eq) "=" then
+                case parse-expr rest4 src fix of
+                  POk body rest5 -> POk (LocalFunction (PVar (list-start-span toks) name) (ELam (sp-of t) pats body)) rest5
+                  PBad -> PBad
+              else PBad
+            [] -> PBad
+          PBad -> PBad
+      [] -> PBad
+    PBad -> (case parse-tuple-binding toks src fix of POk (pattern, value) rest -> POk (LocalStrict pattern value) rest; PBad -> PBad)
+
+  parse-tuple-binding :: List LToken -> Bytes -> List (String, Fix) -> Ps (Pat, Expr)
+  -- A parenthesized variable is that variable, so `let (x) = e` binds `x`
+  -- exactly as `let x = e` does. Every other parenthesized pattern keeps
+  -- the irrefutable-shape restriction below.
+  parse-tuple-binding toks src fix = case parse-pat toks src of
+    POk p rest -> case p of
+      PTuple s args -> tuple-binding-rhs p rest src fix
+      PWild s -> tuple-binding-rhs p rest src fix
+      PVar s name -> tuple-binding-rhs p rest src fix
+      other -> PBad
+    PBad -> PBad
+
+  tuple-binding-rhs :: Pat -> List LToken -> Bytes -> List (String, Fix) -> Ps (Pat, Expr)
+  tuple-binding-rhs p toks src fix = case toks of
+    eq : rest ->
+      if is-punct-t (lt-token eq) "=" then case parse-expr rest src fix of
+        POk rhs rest2 -> POk (p, rhs) rest2
+        PBad -> PBad
+      else PBad
+    [] -> PBad
+
+  parse-case :: Span -> List LToken -> Bytes -> List (String, Fix) -> Ps Expr
+  parse-case sp toks src fix = case parse-expr toks src fix of
+    POk scrut rest -> case expect-word-t rest "of" of
+      POk _ rest2 -> case rest2 of
+        b : rest3 ->
+          if is-punct-t (lt-token b) "{" then
+            case parse-alts rest3 src fix [] of
+              POk alts rest4 -> POk (ECase sp scrut (alt-spine sp alts)) rest4
+              PBad -> PBad
+          else PBad
+        [] -> PBad
+      PBad -> PBad
+    PBad -> PBad
+
+  parse-alts :: List LToken -> Bytes -> List (String, Fix) -> List (Pat, Expr) -> Ps (List (Pat, Expr))
+  parse-alts toks src fix acc = case toks of
+    t : rest -> case lt-token t of
+      TPunct p ->
+        if p == ";" then parse-alts rest src fix acc
+        else if p == "}" then POk (reverse acc) rest
+        else alt-step toks src fix acc
+      TEOF -> POk (reverse acc) toks
+      _ -> alt-step toks src fix acc
+    [] -> POk (reverse acc) []
+
+  alt-step :: List LToken -> Bytes -> List (String, Fix) -> List (Pat, Expr) -> Ps (List (Pat, Expr))
+  alt-step toks src fix acc = case parse-alt toks src fix of
+    POk a rest -> parse-alts rest src fix (a : acc)
+    PBad -> case take-bal toks 0 [] of
+      consumed ->
+        let sp = run-span toks consumed in
+        let text = slice-src src sp in
+        parse-alts (drop-toks toks (list-length consumed)) src fix (((PUnmodeled sp text), EUnmodeled sp text) : acc)
+
+  parse-alt :: List LToken -> Bytes -> List (String, Fix) -> Ps (Pat, Expr)
+  parse-alt toks src fix = case parse-pat toks src of
+    POk p rest -> case rest of
+      t : rest2 ->
+        if is-punct-t (lt-token t) "->" then
+          case parse-expr rest2 src fix of
+            POk body rest3 -> POk (p, body) rest3
+            PBad -> PBad
+        else if is-punct-t (lt-token t) "|" then
+          case parse-expr rest2 src fix of
+            POk guard rest3 -> case rest3 of
+              arrow : rest4 ->
+                if is-punct-t (lt-token arrow) "->" then case parse-expr rest4 src fix of
+                  POk body rest5 -> POk (p, EGuarded (sp-of t) guard body) rest5
+                  PBad -> PBad
+                else PBad
+              [] -> PBad
+            PBad -> PBad
+        else PBad
+      [] -> PBad
+    PBad -> PBad
+
+  -- ------------------------------------------------------------------
+  -- Types.
+  -- ------------------------------------------------------------------
+

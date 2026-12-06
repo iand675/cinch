@@ -10,7 +10,8 @@ module Cinch.StageEval where
   import Text.Scan (string-strip, string-split-on)
   import Cinch.Ast (Expr, Decl, DInterface, DData, DRecord, DWrapperLayout, TypeParam, TypeExpr, TName, TApp, TFun, TUsageArrow, TTuple, TList, type-args-of, decl-spine, decls-of)
   import Cinch.Expand (DeclarationProducer, QuotedDeclarations, rename-quoted-declarations)
-  import Cinch.Parse (Fix, parse-stage-declarations)
+  import Cinch.Parse.Token (Fix)
+  import Cinch.Parse (parse-stage-declarations)
   import Algebra.Semigroup
   import Cinch.Builtin (ScalarShape, ScalarOperation, scalar-intrinsic)
   import Cinch.Load (contract-intrinsic)

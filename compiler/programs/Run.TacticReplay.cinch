@@ -6,7 +6,8 @@ module Main where
   import Cinch.Core
   import Cinch.BodyContract (body-types-equal)
   import Cinch.Global
-  import Cinch.Typing
+  import Cinch.Typing.Context (close-typing-context-with-definitions, empty-row)
+  import Cinch.Typing (typing-definition-closed)
   import Cinch.Proof
   import Algebra.Semigroup
   import Text.Lex (Span)

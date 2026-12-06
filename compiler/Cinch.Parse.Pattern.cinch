@@ -1,0 +1,1096 @@
+module Cinch.Parse.Pattern where
+
+  import Cinch.Ast
+  import Cinch.Report
+  import Text.Lex (Span, span-line, Token, TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TTickName, TTickType, TWord, TPunct, TAttr, TEOF, LToken, mk-ltoken, lt-virtual, lt-token)
+  import Text.Scan (string-index-of, string-take, string-drop, string-strip, string-starts-with, string-ends-with)
+  import Data.Array
+  import Data.Bool
+  import Data.Bytes
+  import Data.Char
+  import Data.List
+  import Data.Nat
+  import Data.Option (Option, None, Some)
+  import Data.String
+  import Text.Show (nat-to-string, char-string)
+  import Algebra.Semigroup
+  import Cinch.Parse.Type (PBad, POk, Ps, bytes-to-string, is-punct-t, join-dots, op-name-of)
+  import Cinch.Parse.Type (parse-type)
+  import Cinch.Parse.Type (sp-of)
+  import Cinch.Parse.Token (LocalFunction, LocalMemo, LocalSignature, LocalStrict, LocalSyntax, con-name-p, is-close-tok)
+  import Cinch.Parse.Token (is-eof-t, is-open-tok, is-word-t, list-end-span, parse-check-mutations-body, strip-attr-parens)
+  import Cinch.Parse.Token (strip-attr-quotes)
+
+  export ByBuiltIn, ByMacro, ByTacticStep, ByTerm, ByTodo, after-have-assert-body, apply-by-args
+  export attach-bad-target-hints, attach-compile-fail-attrs, attach-hints-for-decl, attach-mutate-attrs
+  export expect-punct-t, expect-word-t, finish-app, fold-by-terms, forget-atom-types, forget-token-groups
+  export group-opens, handler-returns, infix-expression, inline-attribute, inline-subject, is-any-tree-close
+  export is-builtin-tactic-name, is-param-builtin-tactic-name, join-strings-with, let-patterns, local-spine
+  export lower-by-steps, macro-argument-groups, mark-step-alt, mutate-attribute, name-atom, parse-macro-call
+  export parse-pat, parse-pats, parse-tactic-arg-groups, parse-tactic-head-path, parse-tactic-lemma-list
+  export parse-token-tree, parse-value-name, prim-spec-tokens, record-expr-spine, record-field-label
+  export simple-do-group, split-before-by, split-calc-rel, stage-word-t, starts-atom, starts-by-tactic
+  export starts-layout-tactic-tok, strict-locals, tactic-groups-to-str
+
+  inline-attribute :: String -> Option (String, Result String String)
+  inline-attribute text =
+    let end = string-length text in
+    let open = (case string-index-of "(" text of Some pos -> pos; None -> end) in
+    let family = string-take open text in
+    let arg = if open + 2 <= end then string-strip (string-take (end - open - 2) (string-drop (open + 1) text)) else "" in
+    if family == "noinline" then
+      Some (family, if open == end then Ok "noinline" else Err "`#[noinline]` takes no arguments")
+    else if family == "inline" then
+      Some (family, if open == end then Ok "inlinehint" else if arg == "always" then Ok "alwaysinline"
+        else if arg == "never" then Ok "noinline" else Err "`#[inline]` expects always or never")
+    else if family == "cold" then
+      Some (family, if open == end then Ok "cold" else Err "`#[cold]` takes no arguments")
+    else if family == "multiversion" then
+      Some (family, if open == end then Ok "multiversion" else Err "`#[multiversion]` takes no arguments")
+    else if family == "simp" || family == "simplify" then
+      Some ("simp", if open == end then Ok "simp" else Err ("`#[" <> family <> "]` takes no arguments"))
+    else if family == "no-alloc" then
+      Some (family, if open == end then Ok "no-alloc" else Err "`#[no-alloc]` takes no arguments")
+    else if family == "alloc" then
+      Some (family, parsed-alloc-attr arg)
+    else if string-starts-with "alloc " (string-strip text) then
+      Some ("alloc", parsed-alloc-attr (string-strip (string-drop 6 (string-strip text))))
+    else if family == "fip" then
+      Some ("fip", Err "unknown attribute `fip`: use `#[alloc(\"in-place\")]` instead")
+    else if family == "global-allocator" then
+      Some ("global-allocator", parsed-global-alloc-hook-attr arg)
+    else if string-starts-with "global-allocator " (string-strip text) then
+      Some ("global-allocator", parsed-global-alloc-hook-attr (string-strip (string-drop 17 (string-strip text))))
+    else if family == "no-raw-ptr" then
+      Some (family, if open == end then Ok "no-raw-ptr" else Err "`#[no-raw-ptr]` takes no arguments")
+    else if family == "deny-warnings" then
+      Some (family, if open == end then Ok "deny-warnings" else Err "`#[deny-warnings]` takes no arguments")
+    else if family == "byval" then
+      Some (family, if open == end then Ok "byval" else Err "`#[byval]` takes no arguments")
+    else if family == "sret" then
+      Some (family, if open == end then Ok "sret" else Err "`#[sret]` takes no arguments")
+    else if family == "trust-contract" then
+      Some (family, if open == end then Ok "trust-contract" else parsed-trust-contract-attr arg)
+    else if string-starts-with "trust-contract=" (string-strip text) then
+      Some ("trust-contract", parsed-trust-contract-attr (string-strip (string-drop 15 (string-strip text))))
+    else if string-starts-with "trust-contract " (string-strip text) then
+      Some ("trust-contract", parsed-trust-contract-attr (string-strip (string-drop 15 (string-strip text))))
+    else if family == "unroll" then Some (family, parsed-unroll arg)
+    else if string-strip text == "unroll disable" then Some ("unroll", Ok "0")
+    else None
+
+  unroll-count :: List Char -> Nat -> Result String String
+  unroll-count digits n = case digits of
+    [] -> Ok (nat-to-string n)
+    ch : rest -> let code = char-code ch in
+      if code < 48 || code > 57 then Err "expected a natural number of iterations or `disable` (`#[unroll(4)]`)"
+      else let next = n * 10 + (code - 48) in
+        if next > 2147483647 then Err "`#[unroll]` takes a count of at most 2147483647"
+        else unroll-count rest next
+  parsed-unroll :: String -> Result String String
+  parsed-unroll arg = if arg == "disable" then Ok "0" else
+    case (if string-length arg == 0 then Err "" else unroll-count (unpack arg) 0) of
+      Ok count -> Ok count
+      Err reason -> Err ("`" <> arg <> "` is not an unroll hint: expected a natural number of iterations or `disable` (`#[unroll(4)]`). " <> reason)
+  alloc-bound-digits :: List Char -> Nat -> Result String String
+  alloc-bound-digits digits n = case digits of
+    [] -> Ok (nat-to-string n)
+    ch : rest -> let code = char-code ch in
+      if code < 48 || code > 57 then Err "expected a non-negative integer literal `n` in `bounded(n)`"
+      else alloc-bound-digits rest (n * 10 + (code - 48))
+
+  parsed-alloc-attr :: String -> Result String String
+  parsed-alloc-attr raw = case strip-attr-quotes raw of
+    None -> Err "`#[alloc]` takes one string argument in quotes (`\"once\"`, `\"in-place\"`, or `\"bounded(n)\"`)"
+    Some inner ->
+      if inner == "once" then Ok "alloc=once"
+      else if inner == "in-place" then Ok "alloc=in-place"
+      else if string-starts-with "bounded(" inner && string-ends-with ")" inner then
+        let nlen = string-length inner in
+        let body = if nlen >= 9 then string-strip (string-take (nlen - 9) (string-drop 8 inner)) else "" in
+        if string-length body == 0 then
+          Err ("`" <> inner <> "` is not an allocation bound: `#[alloc \"bounded(n)\"]` takes a non-negative integer literal `n`")
+        else case alloc-bound-digits (unpack body) 0 of
+          Ok digits -> Ok ("alloc=bounded(" <> digits <> ")")
+          Err reason -> Err ("`" <> inner <> "` is not an allocation bound: " <> reason)
+      else Err ("`" <> inner <> "` is not an allocation assertion: `#[alloc]` takes `\"once\"`, `\"in-place\"`, or `\"bounded(n)\"`")
+
+  parsed-global-alloc-hook-attr :: String -> Result String String
+  parsed-global-alloc-hook-attr raw = case strip-attr-quotes raw of
+    None -> Err "`#[global-allocator]` takes one string argument in quotes (`\"alloc\"`, `\"free\"`, or `\"realloc\"`)"
+    Some inner ->
+      if inner == "alloc" then Ok "global-allocator=alloc"
+      else if inner == "free" then Ok "global-allocator=free"
+      else if inner == "realloc" then Ok "global-allocator=realloc"
+      else Err ("`" <> inner <> "` is not a global allocator hook: on a function or `foreign import`, `#[global-allocator]` takes `\"alloc\"`, `\"free\"`, or `\"realloc\"`")
+
+  parsed-trust-contract-attr :: String -> Result String String
+  parsed-trust-contract-attr raw =
+    let s = string-strip raw in
+    let n = string-length s in
+    if 2 <= n && string-starts-with "\"" s && string-ends-with "\"" s then
+      let inner = string-take (n - 2) (string-drop 1 s) in
+      if string-length (string-strip inner) > 0 then Ok ("trust-contract:" <> inner)
+      else Err "`#[trust-contract]` takes no arguments or one non-empty quoted audit reason (e.g. `#[trust-contract(\"POSIX read returns -1..=count\")]`)"
+    else Err "`#[trust-contract]` takes no arguments or one non-empty quoted audit reason (e.g. `#[trust-contract(\"POSIX read returns -1..=count\")]`)"
+
+  hint-family :: String -> String
+  hint-family family = if family == "noinline" then "inline" else family
+  prior-function-hint :: String -> String -> List Decl -> Bool
+  prior-function-hint name family ds = case ds of
+    [] -> False
+    (DUnrollHint sp owner hint) : rest -> (name == owner && family == "unroll") || prior-function-hint name family rest
+    (DInlineHint sp owner hint) : rest ->
+      let category = (case hint of
+        Ok value | (value == "cold" || value == "multiversion" || value == "simp" || value == "no-alloc" || value == "no-raw-ptr" || value == "byval" || value == "sret" || value == "trust-contract") -> value
+        Ok value | string-starts-with "trust-contract:" value -> "trust-contract"
+        Ok value | string-starts-with "alloc=" value -> "alloc"
+        Ok value | string-starts-with "global-allocator=" value -> "global-allocator"
+        other -> "inline") in
+      (name == owner && family == category) || prior-function-hint name family rest
+    other : rest -> prior-function-hint name family rest
+  repeated-hint :: String -> List (Span, String, Result String String) -> Option String
+  repeated-hint name hints = case hints of
+    [] -> None
+    (sp, prior, hint) : rest -> if hint-family name == hint-family prior then Some prior else repeated-hint name rest
+  attach-hints-for-decl :: Decl -> String -> List (Span, String, Result String String) -> List Decl -> List Decl
+  attach-hints-for-decl decl name hints prior = case hints of
+    [] -> prior
+    (sp, family, value) : rest ->
+      if family == "simp" then
+        let checked = case decl of
+              DProof _ _ ->
+                (case repeated-hint family rest of
+                  Some _ -> Err "two `simp` attributes on one construct"
+                  None -> if prior-function-hint name "simp" prior then
+                    Err "two `simp` attributes on one construct"
+                    else value)
+              other -> Err "`#[simp]` attaches only to a `proof` declaration" in
+        (DInlineHint sp name checked) : (attach-hints-for-decl decl name rest prior)
+      else if family == "trust-contract" then
+        let checked = case decl of
+              DForeign _ direction _ _ _ _ ->
+                if direction == "import" then
+                  (case repeated-hint family rest of
+                    Some _ -> Err "two `trust-contract` attributes on one construct"
+                    None -> if prior-function-hint name "trust-contract" prior then
+                      Err "two `trust-contract` attributes on one construct"
+                      else value)
+                else Err "`#[trust-contract]` attaches to a `foreign import` declaration, not `foreign export`"
+              other -> Err "`#[trust-contract]` attaches only to a `foreign import` declaration" in
+        (DInlineHint sp name checked) : (attach-hints-for-decl decl name rest prior)
+      else if family == "global-allocator" then
+        let checked = case decl of
+              DForeign _ direction _ _ _ _ ->
+                if direction == "import" then
+                  (case repeated-hint family rest of
+                    Some _ -> Err "two `global-allocator` attributes on one construct"
+                    None -> if prior-function-hint name "global-allocator" prior then
+                      Err "two `global-allocator` attributes on one construct"
+                      else value)
+                else Err "`#[global-allocator]` attaches to a `foreign import` or function definition, not `foreign export`"
+              other ->
+                (case repeated-hint family rest of
+                  Some _ -> Err "two `global-allocator` attributes on one construct"
+                  None -> if prior-function-hint name "global-allocator" prior then
+                    Err "two `global-allocator` attributes on one construct"
+                    else value) in
+        (DInlineHint sp name checked) : (attach-hints-for-decl decl name rest prior)
+      else let category = hint-family family in
+      let hint = (case repeated-hint family rest of
+        Some earlier -> if earlier == family then Err ("two `" <> family <> "` attributes on one construct") else Err "one function carries one inline hint"
+        None -> if prior-function-hint name category prior then
+          (if category == "unroll" then Err "function carries two unroll hints: one hint family"
+           else if category == "cold" then Err "two `cold` attributes on one construct"
+           else if category == "multiversion" then Err "two `multiversion` attributes on one construct"
+           else if category == "alloc" || category == "no-alloc" then Err ("two `" <> category <> "` attributes on one construct")
+           else Err "one function carries one inline hint")
+          else value) in
+      (if family == "unroll" then DUnrollHint sp name hint else DInlineHint sp name hint) : (attach-hints-for-decl decl name rest prior)
+  attach-bad-target-hints :: List (Span, String, Result String String) -> List Decl -> List Decl
+  attach-bad-target-hints hints prior = case hints of
+    [] -> prior
+    (sp, family, value) : rest ->
+      let msg = if family == "simp" then "`#[simp]` attaches only to a `proof` declaration"
+            else if family == "trust-contract" then "`#[trust-contract]` attaches only to a `foreign import` declaration"
+            else "expected a function declaration after a function hint" in
+      (DInlineHint sp "" (Err msg)) : (attach-bad-target-hints rest prior)
+
+  -- ------------------------------------------------------------------
+  -- Test & Benchmark pragmas:
+  --   Test:  #[test], #[test(...)], #[ignore], #[should_fail],
+  --          #[timeout(...)], #[retries(...)], #[tag(...)], #[serial],
+  --          #[test_only], #[cfg(test)]
+  --   Bench: #[bench], #[bench(...)], #[group(...)], #[warmup(...)],
+  --          #[measurement(...)], #[samples(...)],
+  --          #[throughput_bytes(...)], #[throughput_elements(...)],
+  --          #[ignore], #[tag(...)], #[bench_only], #[cfg(bench)]
+  -- ------------------------------------------------------------------
+
+  mutate-attribute :: String -> Option (Result String MutateAttrSpec)
+  mutate-attribute text =
+    let trimmed = string-strip text in
+    case strip-attr-parens trimmed of
+      None -> None
+      Some (head, arg-opt) ->
+        if head == "check_mutations" then
+          Some (case arg-opt of
+            None -> Ok (MkMutateAttrSpec MutateCheckKind [])
+            Some "" -> Ok (MkMutateAttrSpec MutateCheckKind [])
+            Some body -> parse-check-mutations-body body)
+        else if head == "skip_mutations" then
+          Some (case arg-opt of
+            None -> Ok (MkMutateAttrSpec MutateSkipKind [])
+            Some "" -> Ok (MkMutateAttrSpec MutateSkipKind [])
+            Some _ -> Err "`#[skip_mutations]` takes no arguments")
+        else if head == "mutator" then
+          Some (case arg-opt of
+            None -> Ok (MkMutateAttrSpec MutatePluginKind [])
+            Some "" -> Ok (MkMutateAttrSpec MutatePluginKind [])
+            Some _ -> Err "`#[mutator]` takes no arguments")
+        else None
+
+  compile-fail-subject :: Decl -> Option String
+  compile-fail-subject d = case d of
+    DSig sp name ty -> Some name
+    DFun sp name clauses -> Some name
+    DProof sp inner -> compile-fail-subject inner
+    DSpec sp inner -> compile-fail-subject inner
+    DCorec sp inner -> compile-fail-subject inner
+    DInstance sp is-imp name params cls members -> Some name
+    DMachine sp name syntax -> Some ("$machine:" <> name)
+    DContract sp kind name subject clauses -> Some ("$contract:" <> name)
+    DRefines sp concrete (MkRefinesSyntax abstract _ _) -> Some ("$refines:" <> concrete <> ":" <> abstract)
+    other -> None
+
+  attach-compile-fail-attrs :: Decl -> List (Span, Result String CompileFailSpec) -> List Decl -> List Decl
+  attach-compile-fail-attrs d raw-cfs prior = case reverse raw-cfs of
+    [] -> prior
+    [(sp, res)] -> (case res of
+      Err msg -> (DCompileFailAttr sp "" (Err msg)) : prior
+      Ok cfspec -> (case compile-fail-subject d of
+        Some key -> (DCompileFailAttr sp key (Ok cfspec)) : prior
+        None -> (DCompileFailAttr sp "" (Err "`#[compile_fail]` can annotate functions, `proof`, `instance`, `machine`, `contract`, or `refines` declarations")) : prior))
+    (sp, _) : _ -> (DCompileFailAttr sp "" (Err "duplicate `#[compile_fail]` attribute on one declaration")) : prior
+
+  attach-mutate-attrs-loop :: Decl -> List (Span, Result String MutateAttrSpec) -> List Decl -> List Decl
+  attach-mutate-attrs-loop d items prior = case items of
+    [] -> prior
+    (sp, res) : rest ->
+      let next = case res of
+            Err msg -> (DMutateAttr sp "" (Err msg)) : prior
+            Ok mspec -> (case inline-subject d of
+              Some name -> (DMutateAttr sp name (Ok mspec)) : prior
+              None -> (DMutateAttr sp "" (Err "`#[check_mutations]`/`#[skip_mutations]`/`#[mutator]` must annotate a function declaration")) : prior) in
+      attach-mutate-attrs-loop d rest next
+
+  attach-mutate-attrs :: Decl -> List (Span, Result String MutateAttrSpec) -> List Decl -> List Decl
+  attach-mutate-attrs d raw-muts prior = attach-mutate-attrs-loop d (reverse raw-muts) prior
+
+  inline-subject :: Decl -> Option String
+  inline-subject d = case d of
+    DSig sp name ty -> Some name
+    DFun sp name clauses -> Some name
+    DForeign sp direction conv symbol name ty -> Some name
+    DProof sp inner -> inline-subject inner
+    other -> None
+
+  prim-spec-tokens :: List LToken -> Nat -> List LToken -> (List LToken, List LToken)
+  prim-spec-tokens toks depth backwards = case toks of
+    [] -> (reverse backwards, [])
+    first : rest -> let token = lt-token first in
+      if depth == 0 && (is-word-t token "where" || is-close-tok token || is-punct-t token ";" || is-eof-t token) then
+        (reverse backwards, toks)
+      else if is-open-tok token then prim-spec-tokens rest (depth + 1) (first : backwards)
+      else if is-close-tok token && 1 <= depth then prim-spec-tokens rest (depth - 1) (first : backwards)
+      else prim-spec-tokens rest depth (first : backwards)
+
+  stage-word-t :: Token -> String -> Bool
+  stage-word-t token wanted = case token of
+    TWord name -> name == wanted
+    TVar name -> name == wanted
+    other -> False
+
+  parse-value-name :: List LToken -> Ps String
+  parse-value-name toks = case toks of
+    t : rest -> case lt-token t of
+      TVar s -> if s == "_" then PBad else POk s rest
+      TCon s -> POk s rest
+      TPunct p ->
+        if p == "(" then
+          case rest of
+            t2 : rest2 -> case op-name-of (lt-token t2) of
+              Some o -> case rest2 of
+                t3 : rest3 ->
+                  if is-punct-t (lt-token t3) ")" then POk o rest3 else PBad
+                [] -> PBad
+              None -> PBad
+            [] -> PBad
+        else PBad
+      _ -> PBad
+    [] -> PBad
+
+  expect-word-t :: List LToken -> String -> Ps Span
+  expect-word-t toks w = case toks of
+    t : rest -> if is-word-t (lt-token t) w then POk (sp-of t) rest else PBad
+    [] -> PBad
+
+  starts-pattern :: Token -> Bool
+  starts-pattern k = case k of
+    TVar s -> True
+    TCon s -> True
+    TInt s -> True
+    TStr b -> True
+    TTickName name -> True
+    TTickType name -> True
+    TChar n -> True
+    TPunct p ->
+      if p == "(" then True else if p == "[" then True else False
+    _ -> False
+
+  parse-pats :: List LToken -> Bytes -> Ps (List Pat)
+  parse-pats toks src = pats-loop toks src []
+
+  pats-loop :: List LToken -> Bytes -> List Pat -> Ps (List Pat)
+  pats-loop toks src acc = case toks of
+    t : rest ->
+      if starts-pattern (lt-token t) then
+        case parse-parameter-pat toks src of
+          POk p rest2 -> pats-loop rest2 src (p : acc)
+          PBad -> POk (reverse acc) toks
+      else POk (reverse acc) toks
+    [] -> POk (reverse acc) toks
+
+  -- Equation and lambda parameters are atomic. Full constructor application
+  -- belongs inside parentheses or at a case-pattern root.
+  parse-parameter-pat :: List LToken -> Bytes -> Ps Pat
+  parse-parameter-pat toks src = case parse-as-atomic toks src of
+    POk p rest -> pat-tail p rest src
+    PBad -> PBad
+
+  parse-pat :: List LToken -> Bytes -> Ps Pat
+  parse-pat toks src = case parse-pat-cons toks src of
+    POk p rest -> pat-tail p rest src
+    PBad -> PBad
+
+  parse-pat-cons :: List LToken -> Bytes -> Ps Pat
+  parse-pat-cons toks src = case parse-pat-atomic toks src of
+    POk head rest -> case rest of
+      op : more -> case lt-token op of
+        TOp s -> if s == ":" then
+          (case parse-pat-cons more src of
+            POk tail remaining -> POk (PCons (span-join (pat-span head) (pat-span tail)) head tail) remaining
+            PBad -> PBad)
+          else POk head rest
+        _ -> POk head rest
+      [] -> POk head rest
+    PBad -> PBad
+
+  pat-tail :: Pat -> List LToken -> Bytes -> Ps Pat
+  pat-tail p toks src = case toks of
+    t : rest -> case lt-token t of
+      TPunct q ->
+        if q == "::" then
+          case parse-type rest src of
+            POk ty rest2 -> POk (PAnn (pat-span p) p ty) rest2
+            PBad -> POk p toks
+        else POk p toks
+      _ -> POk p toks
+    [] -> POk p toks
+
+  parse-pat-atomic :: List LToken -> Bytes -> Ps Pat
+  parse-pat-atomic toks src = case toks of
+    t : rest -> case lt-token t of
+      TVar s ->
+        if s == "_" then POk (PWild (sp-of t)) rest
+        else case rest of
+          at : more -> if is-punct-t (lt-token at) "@" then
+            (case parse-as-atomic more src of
+              POk inner remaining -> POk (PAs (span-join (sp-of t) (pat-span inner)) s inner) remaining
+              PBad -> PBad)
+            else POk (PVar (sp-of t) s) rest
+          [] -> POk (PVar (sp-of t) s) rest
+      TAttr text -> (case inline-attribute text of
+        Some (family, hint) -> (case parse-pat-atomic rest src of
+          POk subject more -> POk (PUnmodeled (sp-of t) (if family == "trust-contract" then "`#[trust-contract]` attaches only to a `foreign import` declaration" else "`" <> family <> "` is a hint on a function declaration")) more
+          PBad -> PBad)
+        None -> PBad)
+      TCon s -> parse-named-pat (sp-of t) s rest src True
+      TInt s -> POk (PLitInt (sp-of t) s) rest
+      TTickType name -> POk (PUnmodeled (sp-of t) "a type name quote belongs in a staging or macro name position") rest
+      TTickName name -> POk (PLitSym (sp-of t) name) rest
+      TStr b -> POk (PLitStr (sp-of t) (bytes-to-string b)) rest
+      TChar n -> case char-from-code n of
+        Some c -> POk (PLitChar (sp-of t) (char-string c)) rest
+        None -> POk (PLitChar (sp-of t) empty-string) rest
+      TPunct p ->
+        if p == "(" then parse-paren-pat (sp-of t) rest src
+        else if p == "[" then parse-list-pat (sp-of t) rest src
+        else PBad
+      _ -> PBad
+    [] -> PBad
+
+  -- The RHS of name@pattern is atomic, as in the native parser. A
+  -- constructor's fields need parentheses here; otherwise they remain
+  -- separate arguments of the enclosing function pattern.
+  parse-as-atomic :: List LToken -> Bytes -> Ps Pat
+  parse-as-atomic toks src = case toks of
+    t : rest -> case lt-token t of
+      TCon name -> parse-named-pat (sp-of t) name rest src False
+      other -> parse-pat-atomic toks src
+    [] -> PBad
+
+  -- A record keeps labels and written order. Declaration-order selection
+  -- belongs to checked elaboration, never to a spelling-based parser sort.
+  parse-named-pat :: Span -> String -> List LToken -> Bytes -> Bool -> Ps Pat
+  parse-named-pat sp name toks src applied = case toks of
+    t : rest -> if is-punct-t (lt-token t) "." then
+      (case rest of
+        segment : more -> case lt-token segment of
+          TCon part -> parse-named-pat sp (string-concat-all [name, ".", part]) more src applied
+          other -> PBad
+        [] -> PBad)
+      else if is-punct-t (lt-token t) "{" then parse-record-pat-fields sp name rest src []
+      else finish-named-pat sp name toks src applied
+    [] -> finish-named-pat sp name toks src applied
+  finish-named-pat :: Span -> String -> List LToken -> Bytes -> Bool -> Ps Pat
+  finish-named-pat sp name toks src applied = if applied then
+    (case parse-ctr-pats toks src [] of
+      POk args rest -> POk (PCon sp name (pat-spine sp args)) rest
+      PBad -> PBad)
+    else POk (PCon sp name (PArgsEnd sp)) toks
+  record-pat-spine :: Span -> List (String, Pat) -> Pat
+  record-pat-spine sp fields = case fields of
+    [] -> PArgsEnd sp
+    (name, value) : rest -> PRecordField (pat-span value) name value (record-pat-spine sp rest)
+  record-field-label :: List LToken -> Ps String
+  record-field-label toks = case toks of
+    t : rest -> case lt-token t of
+      TVar name -> if name == "_" then PBad else POk name rest
+      other -> PBad
+    [] -> PBad
+  parse-record-pat-fields :: Span -> String -> List LToken -> Bytes -> List (String, Pat) -> Ps Pat
+  parse-record-pat-fields sp name toks src acc = case toks of
+    t : rest -> if is-punct-t (lt-token t) "}" then
+      (case acc of [] -> PBad; first : more -> POk (PRecord (span-join sp (sp-of t)) name (record-pat-spine sp (reverse acc))) rest)
+      else (case record-field-label toks of
+        POk label (equals : input) -> if is-punct-t (lt-token equals) "=" then
+          (case parse-pat input src of
+            POk value remaining -> record-pat-separator sp name remaining src ((label, value) : acc)
+            PBad -> PBad)
+          else PBad
+        other -> PBad)
+    [] -> PBad
+  record-pat-separator :: Span -> String -> List LToken -> Bytes -> List (String, Pat) -> Ps Pat
+  record-pat-separator sp name toks src acc = case toks of
+    t : rest -> if is-punct-t (lt-token t) "," then (case rest of
+      next : more -> if is-punct-t (lt-token next) "}" then PBad else parse-record-pat-fields sp name rest src acc
+      [] -> PBad)
+      else if is-punct-t (lt-token t) "}" then parse-record-pat-fields sp name toks src acc else PBad
+    [] -> PBad
+
+  parse-ctr-pats :: List LToken -> Bytes -> List Pat -> Ps (List Pat)
+  parse-ctr-pats toks src acc = case toks of
+    t : rest ->
+      if starts-pattern (lt-token t) then
+        case parse-as-atomic toks src of
+          POk p rest2 -> parse-ctr-pats rest2 src (p : acc)
+          PBad -> POk (reverse acc) toks
+      else POk (reverse acc) toks
+    [] -> POk (reverse acc) toks
+
+  parse-paren-pat :: Span -> List LToken -> Bytes -> Ps Pat
+  parse-paren-pat sp toks src = case toks of
+    t : rest -> case lt-token t of
+      TPunct p ->
+        if p == ")" then POk (PTuple sp (pat-spine sp [])) rest
+        else pat-paren-items sp toks src []
+      _ -> pat-paren-items sp toks src []
+    [] -> PBad
+
+  pat-paren-items :: Span -> List LToken -> Bytes -> List Pat -> Ps Pat
+  pat-paren-items sp toks src acc = case parse-pat toks src of
+    POk p rest -> case rest of
+      t2 : rest2 -> case lt-token t2 of
+        TPunct q ->
+          if q == "," then pat-paren-items sp rest2 src (p : acc)
+          else if q == ")" then
+            case acc of
+              [] -> POk p rest2
+              _ -> POk (PTuple sp (pat-spine sp (reverse (p : acc)))) rest2
+          else PBad
+        _ -> PBad
+      [] -> PBad
+    PBad -> PBad
+
+  parse-list-pat :: Span -> List LToken -> Bytes -> Ps Pat
+  parse-list-pat sp toks src = case toks of
+    t : rest -> case lt-token t of
+      TPunct p ->
+        if p == "]" then POk (PList sp (pat-spine sp [])) rest
+        else list-pat-items sp toks src []
+      _ -> list-pat-items sp toks src []
+    [] -> PBad
+
+  list-pat-items :: Span -> List LToken -> Bytes -> List Pat -> Ps Pat
+  list-pat-items sp toks src acc = case parse-pat toks src of
+    POk p rest -> case rest of
+      t2 : rest2 -> case lt-token t2 of
+        TPunct q ->
+          if q == "," then list-pat-items sp rest2 src (p : acc)
+          else if q == "]" then POk (PList sp (pat-spine sp (reverse (p : acc)))) rest2
+          else PBad
+        _ -> PBad
+      [] -> PBad
+    PBad -> PBad
+
+  -- ------------------------------------------------------------------
+  -- Terms.
+  -- ------------------------------------------------------------------
+
+  starts-atom :: Token -> Bool
+  starts-atom k = case k of
+    TVar s -> True
+    TCon s -> True
+    TInt s -> True
+    TFloat s -> True
+    TStr b -> True
+    TTickName name -> True
+    TTickType name -> True
+    TChar n -> True
+    TPunct p ->
+      case p of
+      "(" -> True
+      "[" -> True
+      "[|" -> True
+      "$" -> True
+      "\\" -> True
+      _ -> False
+    TWord w ->
+      case w of
+      "if" -> True
+      "let" -> True
+      "letrec" -> True
+      "case" -> True
+      "do" -> True
+      "handle" -> True
+      "with" -> True
+      _ -> False
+    _ -> False
+
+  data ByTacticStep where
+    ByBuiltIn :: String -> Span -> Bool -> ByTacticStep
+    ByTodo :: String -> Span -> ByTacticStep
+    ByTerm :: Expr -> ByTacticStep
+    ByMacro :: String -> List (List LToken) -> Span -> ByTacticStep
+
+  is-builtin-tactic-name :: String -> Bool
+  is-builtin-tactic-name name =
+    name == "assumption" || name == "linear" || name == "refl" || name == "decide" || name == "omega"
+      || name == "simp" || name == "simplify" || name == "simp_all" || name == "grind" || name == "bv_decide" || name == "split"
+      || name == "ring" || name == "ring_nf" || name == "positivity" || name == "linarith"
+      || name == "nlinarith" || name == "norm_num" || name == "intro" || name == "intros"
+      || name == "constructor" || name == "left" || name == "right" || name == "contradiction"
+      || name == "exfalso" || name == "by_contra" || name == "congr"
+
+  is-param-builtin-tactic-name :: String -> Bool
+  is-param-builtin-tactic-name name =
+    name == "intro" || name == "intros" || name == "use" || name == "witness"
+      || name == "unfold" || name == "cases" || name == "exact" || name == "apply"
+
+  tactic-tok-piece :: Token -> String
+  tactic-tok-piece tok = case tok of
+    TVar v -> v
+    TCon v -> v
+    TOp v -> v
+    TInt v -> v
+    TPunct p -> p
+    other -> ""
+
+  tactic-group-to-str :: List LToken -> String -> String
+  tactic-group-to-str toks acc = case toks of
+    [] -> acc
+    t : rest ->
+      let piece = tactic-tok-piece (lt-token t) in
+      if string-length piece == 0 then tactic-group-to-str rest acc
+      else
+        let sep = if string-length acc == 0 || piece == ")" || piece == "]" || piece == "," || piece == "."
+                  then "" else " " in
+        tactic-group-to-str rest (string-concat-all [acc, sep, piece])
+
+  tactic-groups-to-str :: List (List LToken) -> String
+  tactic-groups-to-str groups = case groups of
+    [] -> ""
+    [g] -> tactic-group-to-str g ""
+    g : rest ->
+      let head = tactic-group-to-str g "" in
+      let tail = tactic-groups-to-str rest in
+      if string-length head == 0 then tail
+      else if string-length tail == 0 then head
+      else string-concat-all [head, " ", tail]
+
+  strip-bracket-tokens :: List LToken -> Option (List LToken)
+  strip-bracket-tokens toks = case toks of
+    open : rest | is-punct-t (lt-token open) "[" ->
+      (case reverse rest of
+        close : rev-inner | is-punct-t (lt-token close) "]" -> Some (reverse rev-inner)
+        other -> None)
+    other -> None
+
+  parse-lemma-qual-name :: List String -> List LToken -> Option (String, List LToken)
+  parse-lemma-qual-name quals toks = case toks of
+    dot : next : rest | is-punct-t (lt-token dot) "." -> case lt-token next of
+      TCon seg -> parse-lemma-qual-name (seg : quals) rest
+      TVar v -> Some (join-strings-with "." (reverse (v : quals)), rest)
+      other -> None
+    other -> None
+
+  parse-tactic-lemma-items :: List LToken -> List String -> Option (List String)
+  parse-tactic-lemma-items toks acc = case toks of
+    [] -> Some (reverse acc)
+    t : rest ->
+      let (rev, after-arrow) = if is-punct-t (lt-token t) "<-" then (True, rest) else (False, toks) in
+      (case after-arrow of
+        h : more ->
+          let parsed = (case lt-token h of
+            TVar v -> Some (v, more)
+            TCon seg -> parse-lemma-qual-name [seg] more
+            other -> None) in
+          (case parsed of
+            Some (full, tail) ->
+              let item = if rev then "<-" <> full else full in
+              (case tail of
+                [] -> Some (reverse (item : acc))
+                comma : next | is-punct-t (lt-token comma) "," ->
+                  (case next of
+                    [] -> None
+                    _ : _ -> parse-tactic-lemma-items next (item : acc))
+                other -> None)
+            None -> None)
+        [] -> None)
+
+  parse-tactic-lemma-list :: String -> List LToken -> Option (List String)
+  parse-tactic-lemma-list tactic group = case strip-bracket-tokens group of
+    None -> None
+    Some inner -> case parse-tactic-lemma-items inner [] of
+      None -> None
+      Some items -> if tactic == "rw" && list-length items == 0 then None else Some items
+
+  join-strings-with :: String -> List String -> String
+  join-strings-with sep items = case items of
+    [] -> ""
+    [only] -> only
+    first : rest -> string-concat-all [first, sep, join-strings-with sep rest]
+
+  starts-by-tactic :: List LToken -> Bool
+  starts-by-tactic toks = case toks of
+    by-tok : next : _ -> case lt-token by-tok of
+      TVar "by" -> case lt-token next of
+        TVar _ -> True
+        TCon _ -> True
+        TWord "rewrite" -> True
+        TPunct "{" -> not (lt-virtual next)
+        other -> False
+      other -> False
+    other -> False
+
+  starts-tactic-arg-tok :: LToken -> Bool
+  starts-tactic-arg-tok tok = case lt-token tok of
+    TVar _ -> True
+    TCon _ -> True
+    TInt _ -> True
+    TFloat _ -> True
+    TStr _ -> True
+    TChar _ -> True
+    TTickName _ -> True
+    TPunct "(" -> True
+    TPunct "[" -> True
+    TPunct "{" -> not (lt-virtual tok)
+    other -> False
+
+  parse-tactic-arg-qual-tail :: List LToken -> List LToken -> Ps (List LToken)
+  parse-tactic-arg-qual-tail acc toks = case toks of
+    dot : next : rest | is-punct-t (lt-token dot) "." -> case lt-token next of
+      TCon _ -> parse-tactic-arg-qual-tail (next : dot : acc) rest
+      TVar _ -> POk (reverse (next : dot : acc)) rest
+      other -> POk (reverse acc) toks
+    other -> POk (reverse acc) toks
+
+  parse-tactic-arg-group :: List LToken -> Ps (List LToken)
+  parse-tactic-arg-group toks = case toks of
+    t : rest -> case lt-token t of
+      TPunct "(" -> parse-token-tree t rest
+      TPunct "[" -> parse-token-tree t rest
+      TPunct "{" | not (lt-virtual t) -> parse-token-tree t rest
+      TCon _ -> parse-tactic-arg-qual-tail [t] rest
+      other -> POk [t] rest
+    [] -> PBad
+
+  parse-tactic-arg-groups :: Nat -> List LToken -> List (List LToken) -> Ps (List (List LToken))
+  parse-tactic-arg-groups step-line toks acc = case toks of
+    t : rest | span-line (sp-of t) == step-line && starts-tactic-arg-tok t -> case parse-tactic-arg-group toks of
+      POk group after -> parse-tactic-arg-groups step-line after (group : acc)
+      PBad -> POk (reverse acc) toks
+    other -> POk (reverse acc) toks
+
+  parse-tactic-head-path :: List String -> List LToken -> Ps String
+  parse-tactic-head-path quals toks = case toks of
+    dot : next : rest | is-punct-t (lt-token dot) "." -> case lt-token next of
+      TCon seg -> parse-tactic-head-path (seg : quals) rest
+      TVar name -> POk (join-strings-with "." (reverse (name : quals))) rest
+      other -> PBad
+    other -> PBad
+
+  apply-by-args :: Span -> Expr -> List Expr -> Expr
+  apply-by-args sp fn args = case args of
+    [] -> fn
+    a : rest -> apply-by-args sp (EApp sp fn a) rest
+
+  mark-step-alt :: ByTacticStep -> ByTacticStep
+  mark-step-alt step = case step of
+    ByBuiltIn name sp _ -> ByBuiltIn name sp True
+    other -> other
+
+  starts-layout-tactic-tok :: LToken -> Bool
+  starts-layout-tactic-tok t =
+    if lt-virtual t then False
+    else case lt-token t of
+      TVar s -> s /= "have" && s /= "assert" && s /= "calc" && s /= "by"
+      TCon _ -> True
+      TWord "rewrite" -> True
+      other -> False
+
+  join-tactic-arg-tokens :: Span -> List (List LToken) -> List LToken
+  join-tactic-arg-tokens sp groups = case groups of
+    [] -> []
+    [only] -> only
+    first : rest -> first <> [mk-ltoken sp False (TPunct ",")] <> join-tactic-arg-tokens sp rest
+
+  tactic-plan-transforms :: List String -> Bool
+  tactic-plan-transforms names = case names of
+    [] -> False
+    name : rest ->
+      name == "simp" || name == "simp_all" || string-starts-with "simp[" name
+        || string-starts-with "simp_only[" name || string-starts-with "simp_at(" name
+        || string-starts-with "rw[" name || name == "split"
+        || name == "constructor" || name == "intro" || name == "intros"
+        || name == "left" || name == "right" || name == "exfalso"
+        || name == "by_contra" || name == "congr" || name == "ring_nf"
+        || string-starts-with "intro(" name || string-starts-with "intros(" name
+        || string-starts-with "use(" name || string-starts-with "witness(" name
+        || string-starts-with "unfold(" name || string-starts-with "cases(" name
+        || string-starts-with "exact(" name || string-starts-with "apply(" name
+        || tactic-plan-transforms rest
+
+  make-proof-search-expr :: Span -> List String -> Expr
+  make-proof-search-expr sp names =
+    EApp sp (EVar sp "Proof.search") (ELitStr sp (join-strings-with (if tactic-plan-transforms names then "; " else " ") names))
+
+  make-proof-todo-expr :: Span -> String -> Expr
+  make-proof-todo-expr sp reason =
+    EApp sp (EVar sp "Proof.todo") (ELitStr sp reason)
+
+  make-proof-or-else-expr :: Span -> Expr -> Expr -> Expr
+  make-proof-or-else-expr sp a b =
+    EApp sp (EApp sp (EVar sp "Proof.orElse") a) b
+
+  lower-by-steps :: Span -> List ByTacticStep -> List String -> Span -> List Expr -> List Expr
+  lower-by-steps by-sp steps pending pending-sp acc = case steps of
+    [] -> case pending of
+      [] -> reverse acc
+      _ : _ -> reverse (make-proof-search-expr pending-sp (reverse pending) : acc)
+    (ByBuiltIn name sp flush-alt) : rest ->
+      let next-sp = case pending of [] -> sp; _ : _ -> pending-sp in
+      let next-pending = name : pending in
+      if flush-alt then
+        lower-by-steps by-sp rest [] by-sp (make-proof-search-expr next-sp (reverse next-pending) : acc)
+      else lower-by-steps by-sp rest next-pending next-sp acc
+    (ByTodo reason sp) : rest ->
+      let acc1 = case pending of
+            [] -> acc
+            _ : _ -> make-proof-search-expr pending-sp (reverse pending) : acc in
+      lower-by-steps by-sp rest [] by-sp (make-proof-todo-expr sp reason : acc1)
+    (ByTerm term) : rest ->
+      let acc1 = case pending of
+            [] -> acc
+            _ : _ -> make-proof-search-expr pending-sp (reverse pending) : acc in
+      lower-by-steps by-sp rest [] by-sp (term : acc1)
+    (ByMacro path groups sp) : rest ->
+      let acc1 = case pending of
+            [] -> acc
+            _ : _ -> make-proof-search-expr pending-sp (reverse pending) : acc in
+      let tree = [mk-ltoken sp False (TPunct "(")] <> join-tactic-arg-tokens sp groups <> [mk-ltoken sp False (TPunct ")")] in
+      let call = EMacroCall sp path (freeze-macro-tokens tree) in
+      lower-by-steps by-sp rest [] by-sp (call : acc1)
+
+  fold-by-terms :: Span -> List Expr -> Option Expr
+  fold-by-terms sp terms = case terms of
+    [] -> None
+    [only] -> Some only
+    first : rest -> case fold-by-terms sp rest of
+      Some tail -> Some (make-proof-or-else-expr sp first tail)
+      None -> Some first
+
+  split-before-by :: List LToken -> Nat -> List LToken -> Option (List LToken, List LToken)
+  split-before-by toks depth acc = case toks of
+    [] -> None
+    t : rest -> case lt-token t of
+      TPunct p | p == "(" || p == "[" || p == "{" -> split-before-by rest (depth + 1) (t : acc)
+      TPunct p | p == ")" || p == "]" || p == "}" ->
+        if depth == 0 then None else split-before-by rest (depth - 1) (t : acc)
+      TPunct ";" | depth == 0 -> None
+      TEOF -> None
+      TVar "by" | depth == 0 -> Some (reverse acc, toks)
+      other -> split-before-by rest depth (t : acc)
+
+  after-have-assert-body :: Span -> List LToken -> Option (List LToken)
+  after-have-assert-body kw-sp toks = case toks of
+    sep : more ->
+      if is-punct-t (lt-token sep) ";" || is-word-t (lt-token sep) "then" || is-word-t (lt-token sep) "in" then
+        Some more
+      else if span-line (sp-of sep) > span-line kw-sp
+        && not (is-punct-t (lt-token sep) "}" || is-punct-t (lt-token sep) ")" || is-punct-t (lt-token sep) "]")
+        && not (case lt-token sep of TEOF -> True; _ -> False) then
+        Some toks
+      else None
+    [] -> None
+
+  -- `assert <Prop> by <tactic>` followed by newline, `;`, `then`, or `in`
+  is-calc-rel-op :: String -> Bool
+  is-calc-rel-op op =
+    op == "==" || op == "=" || op == "<=" || op == "<" || op == ">=" || op == ">" || op == "==>" || op == "<->"
+
+  split-calc-rel :: List LToken -> Nat -> List LToken -> Option (List LToken, String, List LToken)
+  split-calc-rel toks depth acc = case toks of
+    [] -> None
+    t : rest -> case lt-token t of
+      TPunct p | p == "(" || p == "[" || p == "{" -> split-calc-rel rest (depth + 1) (t : acc)
+      TPunct p | p == ")" || p == "]" || p == "}" ->
+        if depth == 0 then None else split-calc-rel rest (depth - 1) (t : acc)
+      TOp op | depth == 0 && is-calc-rel-op op -> Some (reverse acc, op, rest)
+      other -> split-calc-rel rest depth (t : acc)
+
+  infix-expression :: Span -> String -> Expr -> Expr -> Expr
+  infix-expression sp op left right =
+    case op of
+    "$" -> EApp sp left right
+    "&&" -> EIf sp left right (ECon sp "False" (EArgsEnd sp))
+    "||" -> EIf sp left (ECon sp "True" (EArgsEnd sp)) right
+    _ -> EBin sp op left right
+
+  record-expr-spine :: Span -> List (String, Expr) -> Expr
+  record-expr-spine sp fields = case fields of
+    [] -> EArgsEnd sp
+    (name, value) : rest -> ERecordField (expr-span value) name value (record-expr-spine sp rest)
+  finish-app :: Expr -> List LToken -> List Expr -> Ps Expr
+  finish-app head toks acc = case acc of
+    [] -> POk head toks
+    _ : _ -> case head of
+      ECon s name args -> POk (ECon s name (expr-spine s (reverse acc))) toks
+      _ -> POk (app-fold head (reverse acc)) toks
+
+  app-fold :: Expr -> List Expr -> Expr
+  app-fold head args = case args of
+    [] -> head
+    a : rest -> app-fold (EApp (span-join (expr-span head) (expr-span a)) head a) rest
+
+  parse-macro-call :: Expr -> List LToken -> Ps Expr
+  parse-macro-call value toks = case toks of
+    opener : rest -> case expr-name value of
+      None -> PBad
+      Some name -> (case parse-token-tree opener rest of
+        POk tree after -> POk (EMacroCall (span-join (expr-span value) (list-end-span tree)) name (freeze-macro-tokens tree)) after
+        PBad -> PBad)
+    [] -> PBad
+
+  -- The name a macro invocation invokes: a bare or dotted reference, as
+  -- the grammar's `var_path` spells it. Anything else is not a macro name,
+  -- so the bang has no production here and the caller's alternative wins.
+  expr-name :: Expr -> Option String
+  expr-name e = case e of
+    EVar s name -> Some name
+    other -> None
+
+  -- One balanced token tree: the opening delimiter through its matching
+  -- close, with nested delimiters balanced. The tree is macro input and is
+  -- not parsed here (grammar: `token_tree`). The caller passes the opener
+  -- already peeked, and the result includes it.
+  parse-token-tree :: LToken -> List LToken -> Ps (List LToken)
+  parse-token-tree opener toks = case tree-closes (lt-token opener) of
+    None -> PBad
+    Some close -> tree-scan ([close]) toks ([opener])
+
+  -- Is this token any tree closer? A close that matches nothing owed means
+  -- the tree's delimiters disagree with the source's, which is a failure.
+  is-any-tree-close :: Token -> Bool
+  is-any-tree-close tok = case tok of
+    TPunct p -> p == ")" || p == "]"
+      || p == "}" || p == "|]"
+    other -> False
+
+  -- The delimiter that closes `open`, or none when `open` does not open a
+  -- tree. `[|` and `$(` each open a run that their own token closes, which
+  -- is what keeps a quotation or a splice inside a macro argument balanced.
+  tree-closes :: Token -> Option String
+  tree-closes tok = case tok of
+    TPunct p -> if p == "(" then Some ")"
+      else if p == "[" then Some "]"
+      else if p == "{" then Some "}"
+      else if p == "[|" then Some "|]"
+      else if p == "$(" then Some ")"
+      else None
+    other -> None
+
+  -- Collect the tree's tokens from `pending`, which begins at the opener's
+  -- successor, until the last closer is popped. `owed` holds the closers
+  -- still owed, innermost first, so every nested opener pushes its own and
+  -- a close that does not match the innermost is a failure rather than a
+  -- silent truncation. `acc` holds the opener already, which is why the
+  -- scan starts with its closer already owed and never pushes it twice.
+  tree-scan :: List String -> List LToken -> List LToken -> Ps (List LToken)
+  tree-scan owed pending acc = case pending of
+    [] -> PBad
+    t : rest -> let tok = lt-token t in
+      case tree-closes tok of
+        Some inner -> tree-scan (inner : owed) rest (t : acc)
+        None -> case owed of
+          [] -> POk (reverse acc) rest
+          wanted : more ->
+            if is-punct-t tok wanted then (case more of
+              [] -> POk (reverse (t : acc)) rest
+              other -> tree-scan more rest (t : acc))
+            else if is-any-tree-close tok then PBad
+            else tree-scan owed rest (t : acc)
+
+  -- ------------------------------------------------------- macro arguments
+
+  -- The token tree's contents: the opener and its matching close are the
+  -- tree's own delimiters, so a parameter receives what lies between them.
+  tree-content :: List LToken -> List LToken
+  tree-content tokens = case tokens of
+    first : rest -> case tree-closes (lt-token first) of
+      Some close -> drop-last-tok rest
+      None -> tokens
+    [] -> []
+
+  drop-last-tok :: List LToken -> List LToken
+  drop-last-tok tokens = case tokens of
+    [] -> []
+    t : rest -> case rest of
+      [] -> []
+      _ : _ -> t : (drop-last-tok rest)
+
+  group-opens :: Token -> Bool
+  group-opens tok = case tree-closes tok of
+    Some close -> True
+    None -> False
+
+  is-comma-t :: Token -> Bool
+  is-comma-t tok = case tok of
+    TPunct p -> p == ","
+    other -> False
+
+  -- The invocation's argument groups, one per macro parameter: the tree's
+  -- contents split on commas outside nested delimiters. An empty tree
+  -- supplies no groups for a nullary macro and one empty group for a unary
+  -- one, which is the distinction the seed's `macro_arg_groups` states.
+  macro-argument-groups :: List LToken -> Nat -> List (List LToken)
+  macro-argument-groups tokens arity = case group-split (tree-content tokens) [] 0 [] of
+    [only] -> if arity == 0 then (if list-length only == 0 then [] else [only]) else [only]
+    groups -> groups
+
+  group-split :: List LToken -> List LToken -> Nat -> List (List LToken) -> List (List LToken)
+  group-split toks current depth acc = case toks of
+    [] -> reverse ((reverse current) : acc)
+    t : rest -> let tok = lt-token t in
+      if is-comma-t tok && depth == 0 then group-split rest [] 0 ((reverse current) : acc)
+      else if group-opens tok then group-split rest (t : current) (depth + 1) acc
+      else if is-any-tree-close tok then (if depth == 0 then group-split rest (t : current) 0 acc
+        else group-split rest (t : current) (depth - 1) acc)
+      else group-split rest (t : current) depth acc
+
+  -- One argument group as an ordinary expression in the caller's scope and
+  -- fixities. The tree is macro input until here; this is where it becomes
+  -- a term, and the tokens already carry the spans the caller wrote.
+  forget-token-groups :: LToken -> List LToken -> List (List LToken)
+  forget-token-groups open tail = if is-punct-t (lt-token open) "[" then
+    (case parse-token-tree open tail of POk tree [] -> macro-argument-groups tree 1; other -> [])
+    else [open : tail]
+  forget-atom-types :: List (List LToken) -> Bytes -> List TypeExpr -> Option (List TypeExpr)
+  forget-atom-types groups src reversed = case groups of
+    [] -> (case reversed of [] -> None; other -> Some (reverse reversed))
+    tokens : rest -> (case parse-type tokens src of
+      POk predicate [] -> forget-atom-types rest src (predicate : reversed)
+      other -> None)
+
+  -- `[| e |]`: the body is an ordinary expression, so the whole expression
+  -- grammar (including a nested quotation and a splice) applies inside it.
+  -- The span covers both delimiters, as the seed's `Tok::LQuote` arm does.
+  simple-do-group :: List LocalSyntax -> Bool
+  simple-do-group values = case values of
+    [] -> True
+    (LocalSignature sp name ty) : rest -> simple-do-group rest
+    (LocalStrict (PVar sp name) rhs) : rest -> simple-do-group rest
+    (LocalStrict (PWild sp) rhs) : rest -> simple-do-group rest
+    other -> False
+
+  expect-punct-t :: List LToken -> String -> Ps Span
+  expect-punct-t toks punct = case toks of
+    t : rest -> if is-punct-t (lt-token t) punct then POk (sp-of t) rest else PBad
+    [] -> PBad
+
+  handler-returns :: Expr -> Nat
+  handler-returns clauses = case clauses of
+    EHandlerClause s name pats continuation body rest ->
+      if name == "return" then 1 + handler-returns rest else handler-returns rest
+    other -> 0
+
+  name-atom :: Span -> List LToken -> List String -> Ps Expr
+  name-atom sp toks acc = case toks of
+    t : rest -> case lt-token t of
+      TPunct p ->
+        if p == "." then
+          case rest of
+            t2 : rest2 -> case lt-token t2 of
+              TVar s2 -> finish-name sp rest2 (join-dots (s2 : acc))
+              TCon s2 -> name-atom sp rest2 (s2 : acc)
+              _ -> finish-name sp toks (join-dots acc)
+            [] -> finish-name sp toks (join-dots acc)
+        else finish-name sp toks (join-dots acc)
+      _ -> finish-name sp toks (join-dots acc)
+    [] -> finish-name sp toks (join-dots acc)
+
+  finish-name :: Span -> List LToken -> String -> Ps Expr
+  finish-name sp toks s =
+    if con-name-p s then POk (ECon sp s (EArgsEnd sp)) toks
+    else POk (EVar sp s) toks
+
+  let-patterns :: Span -> List (Pat, Expr) -> Expr -> Expr
+  let-patterns sp bs body = case bs of
+    [] -> body
+    (p, rhs) : rest -> case p of
+      PVar s name -> ELet sp (binding-spine sp ([(name, rhs)])) (let-patterns sp rest body)
+      PWild at -> ELet sp (binding-spine sp [("_", rhs)]) (let-patterns sp rest body)
+      PTuple at fields -> (case rhs of
+        ETuple site values -> ELocalGroup sp (ELocalStrict at p rhs (ELocalEnd at)) (let-patterns sp rest body)
+        other -> ECase sp rhs (alt-spine sp [(p, let-patterns sp rest body)]))
+      other -> ECase sp rhs (alt-spine sp ([(p, let-patterns sp rest body)]))
+
+  strict-locals :: List LocalSyntax -> Option (List (Pat, Expr))
+  strict-locals bindings = case bindings of
+    [] -> Some []
+    (LocalFunction pattern value) : rest -> strict-locals ((LocalStrict pattern value) : rest)
+    (LocalStrict pattern value) : rest -> (case strict-locals rest of
+      Some more -> Some ((pattern, value) : more)
+      None -> None)
+    other -> None
+
+  local-spine :: Span -> List LocalSyntax -> Expr
+  local-spine sp bindings = case bindings of
+    [] -> ELocalEnd sp
+    first : rest -> let more = local-spine sp rest in (case first of
+      LocalFunction pattern value -> ELocalStrict (pat-span pattern) pattern value more
+      LocalStrict pattern value -> ELocalStrict (pat-span pattern) pattern value more
+      LocalSignature at name ty -> ELocalSignature at name ty more
+      LocalMemo at name value -> ELocalMemo at name value more)
+

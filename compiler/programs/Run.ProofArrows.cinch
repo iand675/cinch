@@ -6,7 +6,8 @@ module Main where
   import Cinch.Core
   import Cinch.Kinds
   import Cinch.Global
-  import Cinch.Typing
+  import Cinch.Typing.Context (close-typing-context, empty-row)
+  import Cinch.Typing (typing-definition-closed)
   import Text.Lex (Span)
   import Data.Path (path-from-string)
   import Effect.Fs (fs-read)

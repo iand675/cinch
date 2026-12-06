@@ -1,0 +1,1211 @@
+module Cinch.Parse.Token where
+
+  import Cinch.Ast
+  import Cinch.Report
+  import Text.Lex (Span, span-start, span-end, span-line, span-col, Token, TOp, TInt, TWord, TPunct, TEOF, LToken, lt-span, lt-virtual, lt-token, bytes-slice)
+  import Text.Parse (ParseError, EFail)
+  import Text.Scan (string-index-of, string-take, string-drop, string-strip, string-split-on, string-starts-with, string-ends-with)
+  import Data.Array
+  import Data.Bool
+  import Data.Bytes
+  import Data.Char
+  import Data.List
+  import Data.Nat
+  import Data.Option (Option, None, Some)
+  import Data.String
+  import Text.Show (nat-to-string)
+  import Algebra.Semigroup
+  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+  import Cinch.Parse.Type (is-punct-t, op-name-of)
+  import Cinch.Parse.Type (sp-of, with-dots)
+
+  export Fix, LocalFunction, LocalMemo, LocalSignature, LocalStrict, LocalSyntax, PTBench, PTBenchOnly, PTErr
+  export PTOGroup, PTOIgnore, PTOMeasurement, PTORetries, PTOSamples, PTOSerial, PTOShouldFail, PTOTag
+  export PTOThroughputBytes, PTOThroughputElements, PTOTimeout, PTOWarmup, PTOpt, PTTest, PTTestOnly
+  export ParsedTestItem, ParsedTestOpt, attach-module-hotpatch-name, compile-fail-attribute, con-name-p
+  export consume-to-close, drop-toks, exported-fixities, field-attribute-tail, hotpatch-attribute
+  export indexed-exported-fixities, indexed-module-scope-fixes, is-boundary-tok, is-close-tok, is-eof-t
+  export is-open-tok, is-word-t, list-end-span, list-start-span, lookup-fix, module-fix-errors
+  export module-scope-fixes, name-seen, op-expr-of, parse-check-mutations-body, profile-attribute, run-span
+  export scan-fixities, slice-src, split-top-level-module-ranges, str-nat, strip-attr-parens
+  export strip-attr-quotes, take-bal, take-term-region, test-attribute
+
+  record Fix where
+    assoc :: String
+    prec :: Nat
+
+  data LocalSyntax where
+    LocalFunction :: Pat -> Expr -> LocalSyntax
+    LocalStrict :: Pat -> Expr -> LocalSyntax
+    LocalSignature :: Span -> String -> TypeExpr -> LocalSyntax
+    LocalMemo :: Span -> String -> Expr -> LocalSyntax
+
+  -- ------------------------------------------------------------------
+  -- Token predicates and small accessors.
+  -- ------------------------------------------------------------------
+
+  is-word-t :: Token -> String -> Bool
+  is-word-t t s = case t of
+    TWord x -> x == s
+    _ -> False
+
+  is-eof-t :: Token -> Bool
+  is-eof-t t = case t of
+    TEOF -> True
+    _ -> False
+
+  is-open-tok :: Token -> Bool
+  is-open-tok t = case t of
+    TPunct p ->
+      case p of
+      "(" -> True
+      "[" -> True
+      "{" -> True
+      "[|" -> True
+      _ -> False
+    _ -> False
+
+  is-close-tok :: Token -> Bool
+  is-close-tok t = case t of
+    TPunct p ->
+      case p of
+      ")" -> True
+      "]" -> True
+      "}" -> True
+      "|]" -> True
+      _ -> False
+    _ -> False
+
+  op-expr-of :: Token -> Option String
+  op-expr-of t = case t of
+    TOp s -> Some s
+    TPunct p ->
+      if p == "|" then Some "|"
+      else if p == "$" then Some "$"
+      else None
+    _ -> None
+
+  list-start-span :: List LToken -> Span
+  list-start-span ts = case ts of
+    t : rest -> lt-span t
+    [] -> Span 0 0 1 1
+
+  list-end-span :: List LToken -> Span
+  list-end-span ts = case ts of
+    t : rest -> case rest of
+      [] -> lt-span t
+      _ : _ -> list-end-span rest
+    [] -> Span 0 0 1 1
+
+  drop-toks :: List LToken -> Nat -> List LToken
+  drop-toks ts n =
+    if n == 0 then ts
+    else case ts of
+      [] -> []
+      t : rest -> drop-toks rest (n - 1)
+
+  -- The source text a span covers. Every span here came from lexing `src`,
+  -- so it lies inside it; the guard restates that, and a span past the end
+  -- reads as no text, the same as bytes that do not decode.
+  slice-src :: Bytes -> Span -> String
+  slice-src src s =
+    let finish = span-end s in
+    if finish <= bytes-len src then
+      let begin = span-start s in
+      case string-from-bytes (bytes-slice src begin finish) of
+        Some t -> t
+        None -> empty-string
+    else empty-string
+
+  run-span :: List LToken -> List LToken -> Span
+  run-span toks consumed = span-join (list-start-span toks) (list-end-span consumed)
+
+  -- ------------------------------------------------------------------
+  -- Source-text derived names.
+  -- ------------------------------------------------------------------
+
+  str-nat :: String -> Nat
+  str-nat s = str-nat-at s 0 0
+
+  str-nat-at :: String -> Nat -> Nat -> Nat
+  str-nat-at s i acc = case string-char-at s i of
+    None -> acc
+    Some c -> case digit-value c of
+      Some d -> str-nat-at s (i + 1) (acc * 10 + d)
+      None -> acc
+
+  last-dot-from :: String -> Nat -> Option Nat -> Option Nat
+  last-dot-from s i acc =
+    if nat-cmp i (string-length s) == 0 then acc
+    else case string-char-at s i of
+      Some c -> if eq-char c '.' then last-dot-from s (i + 1) (Some i)
+                else last-dot-from s (i + 1) acc
+      None -> acc
+
+  con-name-p :: String -> Bool
+  con-name-p s = case last-dot-from s 0 None of
+    Some i -> upper-at s (i + 1)
+    None -> upper-at s 0
+
+  upper-at :: String -> Nat -> Bool
+  upper-at s i = case string-char-at s i of
+    Some c -> is-ascii-upper c
+    None -> False
+
+  -- ------------------------------------------------------------------
+  -- The fixity pre-scan.
+  -- ------------------------------------------------------------------
+
+  assoc-word :: String -> String
+  assoc-word w =
+    if w == "infix" then "none"
+    else if w == "infixl" then "left"
+    else "right"
+
+  scan-fixities :: List LToken -> List (String, Fix)
+  scan-fixities toks = case toks of
+    t : rest -> case lt-token t of
+      TWord w ->
+        if w == "infix" || w == "infixl" || w == "infixr"
+        then case rest of
+          p : rest2 -> case lt-token p of
+            TInt n -> append-pairs (fix-entries (assoc-word w) (str-nat n) rest2) (scan-fixities rest2)
+            _ -> scan-fixities rest
+          [] -> scan-fixities rest
+        else scan-fixities rest
+      _ -> scan-fixities rest
+    [] -> []
+
+  fix-entries :: String -> Nat -> List LToken -> List (String, Fix)
+  fix-entries assoc prec toks = case toks of
+    t : rest -> case op-name-of (lt-token t) of
+      Some o -> (o, Fix assoc prec) : (fix-entries-tail assoc prec rest)
+      None -> []
+    [] -> []
+
+  fix-entries-tail :: String -> Nat -> List LToken -> List (String, Fix)
+  fix-entries-tail assoc prec toks = case toks of
+    t : rest -> if is-punct-t (lt-token t) "," then fix-entries assoc prec rest else []
+    [] -> []
+
+  append-pairs :: List (String, Fix) -> List (String, Fix) -> List (String, Fix)
+  append-pairs xs ys = case xs of
+    [] -> ys
+    p : rest -> p : (append-pairs rest ys)
+
+  lookup-fix :: String -> List (String, Fix) -> Fix
+  lookup-fix op fix =
+    if op == "$" then Fix "right" 0
+    else case find-fix op fix of
+      Some f -> f
+      None -> case find-fix "$bootstrap-checked-prelude" fix of
+        Some marker -> Fix "undeclared" 0
+        None -> case prelude-fix op of
+          Fix assoc prec ->
+            if assoc == "undeclared" then
+              case find-fix "$bootstrap-header" fix of
+                Some marker -> Fix "left" 5
+                None -> Fix assoc prec
+            else Fix assoc prec
+
+  find-fix :: String -> List (String, Fix) -> Option Fix
+  find-fix name entries = case entries of
+    [] -> None
+    (op, fix) : rest -> if name == op then Some fix else find-fix name rest
+
+  name-seen :: String -> List String -> Bool
+  name-seen name seen = case seen of
+    [] -> False
+    previous : rest -> name == previous || name-seen name rest
+
+  declared-fixes :: List Decl -> List (String, Fix)
+  declared-fixes ds = case ds of
+    [] -> []
+    d : rest -> case d of
+      DFixity s assoc prec ops -> named-fixes ops (Fix (assoc-word assoc) prec) <> declared-fixes rest
+      other -> declared-fixes rest
+
+  named-fixes :: List String -> Fix -> List (String, Fix)
+  named-fixes names fix = case names of
+    [] -> []
+    name : rest -> (name, fix) : (named-fixes rest fix)
+
+  operator-declarations :: List Decl -> List String
+  operator-declarations ds = case ds of
+    [] -> []
+    d : rest -> (case d of
+      DClass s name params members -> operator-declarations (decls-of members)
+      DEffect s name params ops -> operator-fields ops
+      DSig s name ty -> if is-operator-name name then [name] else []
+      DExternal s name kind scheme metadata -> if is-operator-name name then [name] else []
+      DFun s name clauses -> if is-operator-name name then [name] else []
+      DForeign s direction abi symbol name ty -> if direction == "import" && is-operator-name name then [name] else []
+      other -> []) <> operator-declarations rest
+
+  operator-fields :: List (String, TypeExpr) -> List String
+  operator-fields fields = case fields of
+    [] -> []
+    (name, ty) : rest -> (if is-operator-name name then [name] else []) <> operator-fields rest
+
+  owned-fixes :: Module -> List (String, Fix)
+  owned-fixes m = declared-fixes (module-decls m) <> named-fixes (operator-declarations (module-decls m)) (Fix "undeclared" 0)
+
+  -- Fixed facts of the seed's external base-library owners. These move
+  -- into the checked interface loader when that port is complete.
+  external-fixes :: String -> List (String, Fix)
+  external-fixes name =
+    case name of
+    "Algebra.Semigroup" -> named-fixes ["<>"] (Fix "right" 6)
+    "Category.Functor" -> named-fixes ["<$>"] (Fix "left" 4)
+    "Category.Applicative" -> named-fixes ["<*>"] (Fix "left" 4)
+    "Category.Alternative" -> named-fixes ["<|>"] (Fix "left" 3)
+    "Category.Monad" -> named-fixes [">>="] (Fix "left" 1) <> named-fixes [">=>", "<=<"] (Fix "right" 1)
+    "Prelude" -> prelude-fixes
+    "Algebra.Arithmetic" -> named-fixes ["*", "/", "%"] (Fix "left" 9) <> named-fixes ["+", "-"] (Fix "left" 8)
+    "Relation.Eq" -> named-fixes ["==", "/="] (Fix "none" 3)
+    "Relation.Ord" -> named-fixes ["<", "<=", ">", ">="] (Fix "none" 3)
+    "Data.Bool" -> named-fixes ["&&"] (Fix "right" 2) <> named-fixes ["||"] (Fix "right" 1)
+    "Data.List" -> named-fixes [":"] (Fix "right" 5)
+    "Algebra.Bits" -> named-fixes ["<<", ">>"] (Fix "left" 7) <> named-fixes ["&"] (Fix "left" 6) <> named-fixes ["^"] (Fix "left" 5) <> named-fixes ["|"] (Fix "left" 4)
+    "Function.Combinators" -> named-fixes ["|>"] (Fix "left" 1)
+    _ -> []
+
+  prelude-fixes :: List (String, Fix)
+  prelude-fixes = named-fixes ["*", "/", "%"] (Fix "left" 9) <> named-fixes ["+", "-"] (Fix "left" 8)
+    <> named-fixes ["<<", ">>"] (Fix "left" 7) <> named-fixes ["&"] (Fix "left" 6)
+    <> named-fixes ["^"] (Fix "left" 5) <> named-fixes [":"] (Fix "right" 5) <> named-fixes ["|"] (Fix "left" 4)
+    <> named-fixes ["==", "/=", "<", "<=", ">", ">="] (Fix "none" 3)
+    <> named-fixes ["&&"] (Fix "right" 2) <> named-fixes ["||"] (Fix "right" 1) <> named-fixes ["|>"] (Fix "left" 1)
+
+  select-fixes :: List (String, Option String) -> List (String, Fix) -> List (String, Fix)
+  select-fixes members surface = case members of
+    [] -> []
+    (name, alias) : rest -> case find-fix name surface of
+      None -> select-fixes rest surface
+      Some fix ->
+        let renamed-name = case alias of None -> name; Some renamed -> renamed in
+        (renamed-name, fix) : (select-fixes rest surface)
+
+  -- Fixity resolution walks the import graph from every module. A module's
+  -- exported fixities are cached once computed, unless the walk below it
+  -- was cut by the `seen` path (an import cycle through it): only then can
+  -- the result depend on the importer's path. The flag reports such a cut.
+  record FixWalk where
+    fixes :: List (String, Fix)
+    cache :: HashMap String (List (String, Fix))
+    cut :: Bool
+
+  -- `first` then `second`, the second walk continuing with the first's cache.
+  append-walk :: FixWalk -> (HashMap String (List (String, Fix)) -> FixWalk) -> FixWalk
+  append-walk first second = case first of
+    FixWalk fixes cache cut -> case second cache of
+      FixWalk more next later -> FixWalk (fixes <> more) next (cut || later)
+
+  import-selected-fixes :: Decl -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
+  import-selected-fixes d modules seen cache = case d of
+    DImport s path mods alias members hidden args -> case members of
+      [] -> case module-fixes path modules seen cache of
+        FixWalk surface next cut -> FixWalk (without-fixes hidden surface) next cut
+      first : rest -> case module-fixes path modules seen cache of
+        FixWalk surface next cut -> FixWalk (select-fixes members surface) next cut
+    other -> FixWalk [] cache False
+
+  -- A hidden operator takes its fixity with it: the chain it appears in
+  -- must nest by whatever declaration remains in scope, not by the one the
+  -- import left out.
+  without-fixes :: List String -> List (String, Fix) -> List (String, Fix)
+  without-fixes hidden surface = case surface of
+    [] -> []
+    (name, fix) : rest -> if name-seen name hidden then without-fixes hidden rest
+      else (name, fix) : (without-fixes hidden rest)
+
+  import-bare-fixes :: Decl -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
+  import-bare-fixes d modules seen cache = case d of
+    DImport s path mods (Some alias) [] hidden args -> FixWalk [] cache False
+    other -> import-selected-fixes d modules seen cache
+
+  -- Only the exported operator surface crosses an import. An absent
+  -- fixity travels too, preventing an inherited fixity from being used
+  -- for a different operator with the same spelling.
+  module-fixes :: String -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
+  module-fixes name modules seen cache = if name-seen name seen then FixWalk [] cache True else case hash-map-lookup name cache of
+    Some fixes -> FixWalk fixes cache False
+    None -> case hash-map-lookup name modules of
+      None -> FixWalk (external-fixes name) cache False
+      Some m -> case fix-export-items (module-decls m) of
+        [] -> let fixes = owned-fixes m in FixWalk fixes (hash-map-insert name fixes cache) False
+        items -> case private-module-fixes m modules (name : seen) cache of
+          FixWalk visible next cut -> case export-fixes items (module-decls m) visible modules (name : seen) next of
+            FixWalk fixes last later -> if cut || later then FixWalk fixes last True else FixWalk fixes (hash-map-insert name fixes last) False
+
+  private-module-fixes :: Module -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
+  private-module-fixes m modules seen cache =
+    append-walk (append-walk (FixWalk (owned-fixes m) cache False) (\c -> imported-fixes (module-decls m) modules seen c)) (\c -> implicit-fixes modules seen c)
+
+  implicit-fixes :: HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
+  implicit-fixes modules seen cache = case hash-map-lookup "Prelude" modules of
+    None -> FixWalk prelude-fixes cache False
+    Some m -> case module-fixes "Prelude" modules seen cache of
+      FixWalk fixes next cut -> FixWalk (("$bootstrap-checked-prelude", Fix "marker" 0) : fixes) next cut
+
+  -- The imports' fixities, the last import first.
+  imported-fixes :: List Decl -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
+  imported-fixes ds modules seen cache = case ds of
+    [] -> FixWalk [] cache False
+    d : rest -> append-walk (imported-fixes rest modules seen cache) (\c -> import-bare-fixes d modules seen c)
+
+  fix-export-items :: List Decl -> List ExportItem
+  fix-export-items ds = case ds of
+    [] -> []
+    d : rest -> (case d of DExport s text items -> items; other -> []) <> fix-export-items rest
+
+  import-qualifier :: String -> Option String -> String
+  import-qualifier path alias = case alias of
+    Some name -> name
+    None -> pack (qualifier-chars (unpack path) [])
+
+  qualifier-chars :: List Char -> List Char -> List Char
+  qualifier-chars chars acc = case chars of
+    [] -> reverse acc
+    c : rest -> if char-code c == 46 then qualifier-chars rest [] else qualifier-chars rest (c : acc)
+
+  export-member-fix :: String -> String -> List Decl -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
+  export-member-fix qualifier name ds modules seen cache = case ds of
+    [] -> FixWalk [] cache False
+    d : rest -> case d of
+      DImport s path mods alias members hidden args -> if qualifier == import-qualifier path alias then
+        (case import-selected-fixes d modules seen cache of
+          FixWalk surface next cut -> case find-fix name surface of
+            None -> FixWalk [] next cut
+            Some fix -> FixWalk ([(name, fix)]) next cut)
+        else export-member-fix qualifier name rest modules seen cache
+      other -> export-member-fix qualifier name rest modules seen cache
+
+  export-module-fix :: String -> List Decl -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
+  export-module-fix name ds modules seen cache = case ds of
+    [] -> FixWalk [] cache False
+    d : rest -> case d of
+      DImport s path mods alias members hidden args -> if name == path || name == import-qualifier path alias then import-selected-fixes d modules seen cache
+        else export-module-fix name rest modules seen cache
+      other -> export-module-fix name rest modules seen cache
+
+  export-name-tail :: List String -> String
+  export-name-tail names = case names of
+    [] -> ""
+    [name] -> name
+    name : rest -> export-name-tail rest
+
+  export-name-prefix :: List String -> List String
+  export-name-prefix names = case names of
+    [] -> []
+    [name] -> []
+    name : rest -> name : (export-name-prefix rest)
+
+  export-fixes :: List ExportItem -> List Decl -> List (String, Fix) -> HashMap String Module -> List String -> HashMap String (List (String, Fix)) -> FixWalk
+  export-fixes items ds visible modules seen cache = case items of
+    [] -> FixWalk [] cache False
+    item : rest -> append-walk (case item of
+      ExportName s ([name]) -> FixWalk (case find-fix name visible of None -> []; Some fix -> [(name, fix)]) cache False
+      ExportName s parts -> export-member-fix (string-concat-all (with-dots (export-name-prefix parts) True)) (export-name-tail parts) ds modules seen cache
+      ExportModule s name -> export-module-fix name ds modules seen cache) (\c -> export-fixes rest ds visible modules seen c)
+
+  module-scope-fixes :: String -> List Module -> List (String, Fix) -> List (String, Fix)
+  module-scope-fixes name headers fallback = indexed-module-scope-fixes name (module-name-index headers) fallback
+
+  indexed-module-scope-fixes :: String -> HashMap String Module -> List (String, Fix) -> List (String, Fix)
+  indexed-module-scope-fixes name headers fallback = case hash-map-lookup name headers of
+    None -> fallback
+    Some m -> (private-module-fixes m headers ([name]) hash-map-empty).fixes
+
+  -- Interface output uses the same defining facts as source parsing,
+  -- including selected/renamed reexports and prefix-only shadowing.
+  -- Ordinary export names need no traversal of the import fixity graph.
+  exported-fixities :: String -> List Module -> List String -> List (String, String, Nat)
+  exported-fixities name modules names = case exported-operators names of
+    [] -> []
+    wanted -> exported-fixity-facts wanted ((module-fixes name (module-name-index modules) [] hash-map-empty).fixes)
+  indexed-exported-fixities :: String -> HashMap String Module -> List String -> List (String, String, Nat)
+  indexed-exported-fixities name modules names = case exported-operators names of
+    [] -> []
+    wanted -> exported-fixity-facts wanted ((module-fixes name modules [] hash-map-empty).fixes)
+  exported-operators :: List String -> List String
+  exported-operators names = case names of
+    [] -> []
+    name : rest -> if is-operator-name name then name : (exported-operators rest) else exported-operators rest
+  exported-fixity-facts :: List String -> List (String, Fix) -> List (String, String, Nat)
+  exported-fixity-facts names facts = case names of
+    [] -> []
+    name : rest -> case find-fix name facts of
+      Some (Fix association precedence) ->
+        if association == "left" || association == "right" || association == "none" then
+          (name, association, precedence) : (exported-fixity-facts rest facts)
+        else exported-fixity-facts rest facts
+      None -> exported-fixity-facts rest facts
+
+  duplicate-fixes :: Span -> List (String, Fix) -> List (String, Fix) -> List ParseError
+  duplicate-fixes sp incoming seen = case incoming of
+    [] -> []
+    (name, fix) : rest -> fix-conflict sp name fix seen <> duplicate-fixes sp rest ((name, fix) : seen)
+
+  fix-conflict :: Span -> String -> Fix -> List (String, Fix) -> List ParseError
+  fix-conflict sp name current seen = case seen of
+    [] -> []
+    (old, previous) : rest ->
+      if name == old then
+        case current of
+          Fix assoc prec -> case previous of
+            Fix old-assoc old-prec -> if assoc == old-assoc && prec == old-prec then []
+              else [EFail sp (string-concat "conflicting fixity declarations for " name)]
+      else fix-conflict sp name current rest
+
+  module-fix-errors :: List Module -> List ParseError
+  module-fix-errors modules = case modules of
+    [] -> []
+    m : rest -> duplicate-fixes (m.span) (declared-fixes (module-decls m)) []
+      <> owner-fix-errors (module-decls m) (operator-declarations (module-decls m)) <> module-fix-errors rest
+
+  owner-fix-errors :: List Decl -> List String -> List ParseError
+  owner-fix-errors ds declared = case ds of
+    [] -> []
+    d : rest -> (case d of
+      DFixity s assoc prec ops -> owner-op-errors s ops declared
+      other -> []) <> owner-fix-errors rest declared
+
+  owner-op-errors :: Span -> List String -> List String -> List ParseError
+  owner-op-errors sp ops declared = case ops of
+    [] -> []
+    op : rest -> (if name-seen op declared then [] else [EFail sp (string-concat-all ["only the module declaring operator `", op, "` may declare its fixity; an importer must inherit it"])])
+      <> owner-op-errors sp rest declared
+
+  -- Prelude is implicitly imported. Its fixities are part of that
+  -- surface even when the current source declares none of its own.
+  -- Local declarations above take precedence over these defaults.
+  prelude-fix :: String -> Fix
+  prelude-fix op =
+    if op == "*" || op == "/" || op == "%" then Fix "left" 9
+    else if op == "+" || op == "-" then Fix "left" 8
+    else if op == "<<" || op == ">>" then Fix "left" 7
+    else if op == "&" then Fix "left" 6
+    else if op == "^" then Fix "left" 5
+    else if op == ":" then Fix "right" 5
+    else if op == "|" then Fix "left" 4
+    else if op == "==" || op == "/=" || op == "<" || op == "<=" || op == ">" || op == ">=" then Fix "none" 3
+    else if op == "&&" then Fix "right" 2
+    else if op == "||" then Fix "right" 1
+    else Fix "undeclared" 0
+
+  -- ------------------------------------------------------------------
+  -- Generic token-run consumption (recovery and unmodeled capture).
+  -- ------------------------------------------------------------------
+
+  -- Consume tokens to the next declaration boundary at depth zero,
+  -- without consuming the boundary itself.
+  take-bal :: List LToken -> Nat -> List LToken -> List LToken
+  take-bal toks depth acc = case toks of
+    [] -> reverse acc
+    t : rest ->
+      let k = lt-token t in
+      if nat-cmp depth 0 == 0 && (is-boundary-tok k) then reverse acc
+      else if is-open-tok k then take-bal rest (depth + 1) (t : acc)
+      else if is-close-tok k then
+        if depth == 0 then take-bal rest 0 (t : acc)
+        else take-bal rest (depth - 1) (t : acc)
+      else take-bal rest depth (t : acc)
+
+  is-boundary-tok :: Token -> Bool
+  is-boundary-tok k =
+    is-punct-t k ";" || is-punct-t k "}" || is-eof-t k
+
+  -- Consume tokens to the next terminator at depth zero; used for an
+  -- expression form the fragment only recognizes.
+  take-term-region :: List LToken -> Nat -> List LToken -> List LToken
+  take-term-region toks depth acc = case toks of
+    [] -> reverse acc
+    t : rest ->
+      let k = lt-token t in
+      if nat-cmp depth 0 == 0 && (is-term-stop k) then reverse acc
+      else if is-open-tok k then take-term-region rest (depth + 1) (t : acc)
+      else if is-close-tok k then
+        if depth == 0 then take-term-region rest 0 (t : acc)
+        else take-term-region rest (depth - 1) (t : acc)
+      else take-term-region rest depth (t : acc)
+
+  is-term-stop :: Token -> Bool
+  is-term-stop k = case k of
+    TPunct p ->
+      case p of
+      ";" -> True
+      "}" -> True
+      ")" -> True
+      "]" -> True
+      "," -> True
+      _ -> False
+    TWord w ->
+      case w of
+      "then" -> True
+      "else" -> True
+      "of" -> True
+      "in" -> True
+      "where" -> True
+      _ -> False
+    TEOF -> True
+    _ -> False
+
+  consume-to-close :: List LToken -> String -> List LToken
+  consume-to-close toks close = case toks of
+    [] -> []
+    t : rest ->
+      if is-punct-t (lt-token t) close then []
+      else t : (consume-to-close rest close)
+
+  skip-balanced-paren :: List LToken -> List LToken
+  skip-balanced-paren toks = case toks of
+    t : rest ->
+      if is-punct-t (lt-token t) "(" then skip-bal rest 1
+      else toks
+    [] -> []
+
+  -- Inside `depth` open parentheses, at least one (the one just passed).
+  skip-bal :: using (1 <= depth) => List LToken -> (depth :: Nat) -> List LToken
+  skip-bal toks depth = case toks of
+    [] -> []
+    t : rest ->
+      let k = lt-token t in
+      if is-punct-t k "(" then skip-bal rest (depth + 1)
+      else if is-punct-t k ")" then
+        if depth == 1 then rest
+        else skip-bal rest (depth - 1)
+      else skip-bal rest depth
+
+  -- ------------------------------------------------------------------
+  -- Module header and the block structure.
+  -- ------------------------------------------------------------------
+
+  -- Interface schemes are types, not declarations interpolated into source.
+  -- Require the entire token stream so an unsupported suffix cannot vanish.
+  split-module-body-end :: List LToken -> Nat -> Nat -> Option (Nat, List LToken)
+  split-module-body-end toks src-len depth = case toks of
+    [] -> None
+    t : rest -> case lt-token t of
+      TEOF -> None
+      TPunct p ->
+        if p == "{" then split-module-body-end rest src-len (depth + 1)
+        else if p == "}" then
+          if depth <= 1 then
+            let finish = case rest of next : more -> span-start (sp-of next); [] -> src-len in
+            Some (finish, rest)
+          else split-module-body-end rest src-len (depth - 1)
+        else split-module-body-end rest src-len depth
+      other -> split-module-body-end rest src-len depth
+
+  split-module-header-end :: List LToken -> Nat -> Option (Nat, List LToken)
+  split-module-header-end toks src-len = case toks of
+    [] -> None
+    t : rest -> case lt-token t of
+      TEOF -> None
+      TPunct p | (p == "{") -> split-module-body-end rest src-len 1
+      other -> split-module-header-end rest src-len
+
+  split-top-level-module-ranges :: List LToken -> Nat -> List (Nat, Nat, Nat) -> Option (List (Nat, Nat, Nat))
+  split-top-level-module-ranges toks src-len acc = case toks of
+    [] -> Some (reverse acc)
+    t : rest -> case lt-token t of
+      TEOF -> Some (reverse acc)
+      TPunct p | (p == ";") -> split-top-level-module-ranges rest src-len acc
+      other ->
+        let sp = sp-of t in
+        if is-word-t (lt-token t) "module" && span-col sp == 1 then
+          case split-module-header-end rest src-len of
+            Some (finish, more) -> split-top-level-module-ranges more src-len ((span-start sp, finish, span-line sp) : acc)
+            None -> None
+        else None
+
+  parse-pool-size-digits :: List Char -> Nat -> (Nat, List Char)
+  parse-pool-size-digits chars acc = case chars of
+    [] -> (acc, [])
+    ch : rest -> let code = char-code ch in
+      if code >= 48 && code <= 57 then parse-pool-size-digits rest (acc * 10 + (code - 48))
+      else (acc, chars)
+
+  parse-pool-size-bytes :: String -> Result String Nat
+  parse-pool-size-bytes raw =
+    let s = string-strip raw in
+    if string-length s == 0 then
+      Err "`pool(N)` requires a positive byte size (e.g. `pool(65536)`, `pool(64K)`, `pool(1M)`)"
+    else case unpack s of
+      ch : _ | char-code ch < 48 || char-code ch > 57 ->
+        Err ("`" <> s <> "` is not a valid pool size: expected a positive integer optionally followed by `B`, `K`, `M`, or `G`")
+      chars ->
+        let (base, rem) = parse-pool-size-digits chars 0 in
+        let suf = string-strip (pack rem) in
+        let mult =
+              if suf == "" || suf == "B" || suf == "b" then Some 1
+              else if suf == "K" || suf == "k" || suf == "KB" || suf == "kb" || suf == "KiB" || suf == "KIB" || suf == "kib" then Some 1024
+              else if suf == "M" || suf == "m" || suf == "MB" || suf == "mb" || suf == "MiB" || suf == "MIB" || suf == "mib" then Some 1048576
+              else if suf == "G" || suf == "g" || suf == "GB" || suf == "gb" || suf == "GiB" || suf == "GIB" || suf == "gib" then Some 1073741824
+              else None in
+        case mult of
+          None -> Err ("unknown pool size suffix `" <> suf <> "`: expected `B`, `K`, `M`, or `G`")
+          Some m ->
+            let total = base * m in
+            if total == 0 then Err "`pool(0)` is invalid: pool capacity must be at least 1 byte"
+            else Ok total
+
+  parse-global-alloc-module :: String -> String
+  parse-global-alloc-module raw =
+    case strip-attr-quotes raw of
+      None -> "global-allocator-err:`#[global-allocator]` takes one string argument in quotes"
+      Some inner ->
+        if inner == "default" then "global-allocator=default"
+        else if inner == "system" then "global-allocator=system"
+        else if inner == "pool" then "global-allocator=pool"
+        else if string-starts-with "pool(" inner && string-ends-with ")" inner then
+          let nlen = string-length inner in
+          let body = if nlen >= 6 then string-strip (string-take (nlen - 6) (string-drop 5 inner)) else "" in
+          case parse-pool-size-bytes body of
+            Ok bytes -> "global-allocator=pool(" <> nat-to-string bytes <> ")"
+            Err msg -> "global-allocator-err:" <> msg
+        else "global-allocator-err:`" <> inner <> "` is not a module global allocator policy: expected `\"default\"`, `\"system\"`, `\"pool\"`, or `\"pool(N)\"`"
+
+  profile-attribute :: String -> Option String
+  profile-attribute raw =
+    let attr = string-strip raw in
+    if attr == "deny-warnings" then Some "deny-warnings"
+    else if string-starts-with "global-allocator(" attr && string-ends-with ")" attr then
+      let len = string-length attr in
+      if 19 <= len then
+        Some (parse-global-alloc-module (string-slice attr 17 (len - 1)))
+      else Some "global-allocator-err:`#[global-allocator]` takes one string argument in quotes"
+    else if string-starts-with "global-allocator " attr then
+      Some (parse-global-alloc-module (string-drop 17 attr))
+    else if string-starts-with "profile(" attr && string-ends-with ")" attr then
+      let len = string-length attr in
+      if 10 <= len then
+        let inner = string-strip (string-slice attr 8 (len - 1)) in
+        let inner-len = string-length inner in
+        if 2 <= inner-len && string-starts-with "\"" inner && string-ends-with "\"" inner then
+          Some (string-slice inner 1 (inner-len - 1))
+        else Some inner
+      else None
+    else if string-starts-with "profile " attr then
+      let inner = string-strip (string-drop 8 attr) in
+      let inner-len = string-length inner in
+      if 2 <= inner-len && string-starts-with "\"" inner && string-ends-with "\"" inner then
+        Some (string-slice inner 1 (inner-len - 1))
+      else if inner-len > 0 then Some inner
+      else None
+    else None
+
+  attach-module-hotpatch-name :: String -> List Decl -> List Decl
+  attach-module-hotpatch-name mod-name ds = case ds of
+    [] -> []
+    (DHotpatch sp (Ok (MkHotpatchSpec kind name slot strat st-repr ver))) : rest ->
+      let resolved-slot = if slot == "" then mod-name else slot in
+      (DHotpatch sp (Ok (MkHotpatchSpec "module" mod-name resolved-slot strat st-repr ver))) : (attach-module-hotpatch-name mod-name rest)
+    d : rest -> d : (attach-module-hotpatch-name mod-name rest)
+
+  strip-quotes-opt :: String -> Option String
+  strip-quotes-opt raw =
+    let s = string-strip raw in
+    let n = string-length s in
+    if 2 <= n && string-starts-with "\"" s && string-ends-with "\"" s then
+      Some (string-slice s 1 (n - 1))
+    else None
+
+  all-ascii-digits :: String -> Nat -> Bool
+  all-ascii-digits s i = case string-char-at s i of
+    None -> i > 0
+    Some c ->
+      let cp = char-code c in
+      (48 <= cp && cp <= 57) && all-ascii-digits s (i + 1)
+
+  parse-hotpatch-kv :: List String -> HotpatchSpec -> Result String HotpatchSpec
+  parse-hotpatch-kv items hspec = case items of
+    [] -> Ok hspec
+    raw : rest ->
+      let item = string-strip raw in
+      if item == "" then parse-hotpatch-kv rest hspec
+      else case string-index-of "=" item of
+        None -> Err ("malformed `#[hotpatch]` argument `" <> item <> "`")
+        Some eq-pos ->
+          let key = string-strip (string-take eq-pos item) in
+          let val = string-strip (string-drop (eq-pos + 1) item) in
+          case hspec of
+            MkHotpatchSpec kind name slot strat st-repr ver ->
+              if key == "slot" then case strip-quotes-opt val of
+                Some s | string-strip s /= "" -> parse-hotpatch-kv rest (MkHotpatchSpec kind name s strat st-repr ver)
+                _ -> Err "`#[hotpatch(slot = ...)]` expects a non-empty quoted string"
+              else if key == "strategy" then case strip-quotes-opt val of
+                Some s | s == "drain" || s == "coexist" || s == "checkpoint" ->
+                  parse-hotpatch-kv rest (MkHotpatchSpec kind name slot (Some s) st-repr ver)
+                Some s -> Err ("unknown hotpatch strategy `" <> s <> "`; expected `drain`, `coexist`, or `checkpoint`")
+                None -> Err "`#[hotpatch(strategy = ...)]` expects `\"drain\"`, `\"coexist\"`, or `\"checkpoint\"`"
+              else if key == "state" then
+                if all-ascii-digits val 0 then
+                  parse-hotpatch-kv rest (MkHotpatchSpec kind name slot strat (Some (str-nat val)) ver)
+                else Err "`#[hotpatch(state = N)]` expects a non-negative integer"
+              else if key == "version" then
+                if all-ascii-digits val 0 then
+                  parse-hotpatch-kv rest (MkHotpatchSpec kind name slot strat st-repr (Some (str-nat val)))
+                else Err "`#[hotpatch(version = N)]` expects a non-negative integer"
+              else Err ("unknown `#[hotpatch]` option `" <> key <> "`; expected `slot`, `strategy`, `state`, or `version`")
+
+  hotpatch-attribute :: String -> Option (Result String HotpatchSpec)
+  hotpatch-attribute text =
+    let s = string-strip text in
+    let n = string-length s in
+    let base = MkHotpatchSpec "" "" "" None None None in
+    if s == "hotpatch" then Some (Ok base)
+    else if string-starts-with "hotpatch(" s && string-ends-with ")" s && 10 <= n then
+      let inner = string-strip (string-slice s 9 (n - 1)) in
+      if inner == "" then Some (Ok base)
+      else case strip-quotes-opt inner of
+        Some slot-s ->
+          if string-strip slot-s == "" then Some (Err "`#[hotpatch]` slot name must not be empty")
+          else Some (Ok (MkHotpatchSpec "" "" slot-s None None None))
+        None -> Some (parse-hotpatch-kv (string-split-on "," inner) base)
+    else if string-starts-with "hotpatch=" s && 10 <= n then
+      let inner = string-strip (string-drop 9 s) in
+      case strip-quotes-opt inner of
+        Some slot-s ->
+          if string-strip slot-s == "" then Some (Err "`#[hotpatch]` slot name must not be empty")
+          else Some (Ok (MkHotpatchSpec "" "" slot-s None None None))
+        None -> Some (Err "`#[hotpatch]` slot name must be quoted")
+    else None
+
+  strip-attr-quotes :: String -> Option String
+  strip-attr-quotes raw =
+    let s = string-strip raw in
+    let n = string-length s in
+    if 2 <= n && string-starts-with "\"" s && string-ends-with "\"" s then
+      Some (string-strip (string-take (n - 2) (string-drop 1 s)))
+    else None
+
+  data ParsedTestOpt where
+    PTOIgnore :: Option String -> ParsedTestOpt
+    PTOShouldFail :: Option String -> ParsedTestOpt
+    PTOTimeout :: Nat -> ParsedTestOpt
+    PTORetries :: Nat -> ParsedTestOpt
+    PTOTag :: String -> ParsedTestOpt
+    PTOSerial :: ParsedTestOpt
+    PTOGroup :: String -> ParsedTestOpt
+    PTOWarmup :: Nat -> ParsedTestOpt
+    PTOMeasurement :: Nat -> ParsedTestOpt
+    PTOSamples :: Nat -> ParsedTestOpt
+    PTOThroughputBytes :: Nat -> ParsedTestOpt
+    PTOThroughputElements :: Nat -> ParsedTestOpt
+
+  data ParsedTestItem where
+    PTTest :: List ParsedTestOpt -> ParsedTestItem
+    PTTestOnly :: ParsedTestItem
+    PTBench :: List ParsedTestOpt -> ParsedTestItem
+    PTBenchOnly :: ParsedTestItem
+    PTOpt :: ParsedTestOpt -> ParsedTestItem
+    PTErr :: String -> ParsedTestItem
+
+  parse-attr-nat-chars :: List Char -> Nat -> Option Nat
+  parse-attr-nat-chars cs acc = case cs of
+    [] -> Some acc
+    ch : rest ->
+      let code = char-code ch in
+      if code < 48 || code > 57 then None
+      else parse-attr-nat-chars rest (acc * 10 + (code - 48))
+
+  parse-attr-nat :: String -> Option Nat
+  parse-attr-nat s =
+    let t = string-strip s in
+    if string-length t == 0 then None else parse-attr-nat-chars (unpack t) 0
+
+  unescape-attr-chars :: List Char -> List Char -> Option String
+  unescape-attr-chars cs acc = case cs of
+    [] -> None
+    ch : rest ->
+      let code = char-code ch in
+      if code == 34 then (case rest of [] -> Some (pack (reverse acc)); other -> None)
+      else if code == 92 then (case rest of
+        [] -> None
+        esc : more ->
+          let ec = char-code esc in
+          let out = if ec == 110 then '\n'
+                    else if ec == 116 then '\t'
+                    else if ec == 114 then '\r'
+                    else esc in
+          unescape-attr-chars more (out : acc))
+      else unescape-attr-chars rest (ch : acc)
+
+  parse-attr-string :: String -> Option String
+  parse-attr-string s =
+    let t = string-strip s in
+    case unpack t of
+      ch : rest -> if char-code ch == 34 then unescape-attr-chars rest [] else None
+      [] -> None
+
+  split-attr-items-loop :: List Char -> Bool -> Bool -> List Char -> List String -> List String
+  split-attr-items-loop cs in-str esc cur acc = case cs of
+    [] ->
+      let last = string-strip (pack (reverse cur)) in
+      reverse (if string-length last == 0 then acc else last : acc)
+    ch : rest ->
+      let code = char-code ch in
+      if in-str then
+        if esc then split-attr-items-loop rest True False (ch : cur) acc
+        else if code == 92 then split-attr-items-loop rest True True (ch : cur) acc
+        else if code == 34 then split-attr-items-loop rest False False (ch : cur) acc
+        else split-attr-items-loop rest True False (ch : cur) acc
+      else if code == 34 then split-attr-items-loop rest True False (ch : cur) acc
+      else if code == 44 then
+        let item = string-strip (pack (reverse cur)) in
+        split-attr-items-loop rest False False [] (if string-length item == 0 then acc else item : acc)
+      else split-attr-items-loop rest False False (ch : cur) acc
+
+  split-attr-items :: String -> List String
+  split-attr-items s = split-attr-items-loop (unpack s) False False [] []
+
+  strip-attr-parens :: String -> Option (String, Option String)
+  strip-attr-parens raw =
+    let t = string-strip raw in
+    let n = string-length t in
+    case string-index-of "(" t of
+      None -> Some (t, None)
+      Some open ->
+        if open + 2 <= n && string-drop (n - 1) t == ")" then
+          Some (string-strip (string-take open t), Some (string-strip (string-take (n - open - 2) (string-drop (open + 1) t))))
+        else None
+
+  parse-test-option-item :: String -> Result String ParsedTestOpt
+  parse-test-option-item raw =
+    let t = string-strip raw in
+    case string-index-of "=" t of
+      Some eq ->
+        let key = string-strip (string-take eq t) in
+        let val = string-strip (string-drop (eq + 1) t) in
+        if key == "ignore" then
+          (case parse-attr-string val of
+            Some reason -> Ok (PTOIgnore (Some reason))
+            None -> Err "`ignore = ...` expects a quoted string reason")
+        else if key == "should_fail" || key == "expected" then
+          (case parse-attr-string val of
+            Some msg -> Ok (PTOShouldFail (Some msg))
+            None -> Err "`should_fail = ...` expects a quoted string substring")
+        else if key == "timeout" then
+          (case parse-attr-nat val of
+            Some ms | ms > 0 -> Ok (PTOTimeout ms)
+            other -> Err "`timeout = N` expects a positive millisecond count")
+        else if key == "retries" then
+          (case parse-attr-nat val of
+            Some count -> Ok (PTORetries count)
+            None -> Err "`retries = N` expects a natural number")
+        else if key == "tag" || key == "group" then
+          (case parse-attr-string val of
+            Some tag | string-length tag > 0 -> Ok (PTOTag tag)
+            other -> Err "`tag = \"...\"` expects a non-empty quoted string")
+        else Err ("unknown `#[test(...)]` option `" <> key <> "`")
+      None ->
+        if t == "ignore" then Ok (PTOIgnore None)
+        else if t == "should_fail" then Ok (PTOShouldFail None)
+        else if t == "serial" then Ok PTOSerial
+        else Err ("unknown `#[test(...)]` option `" <> t <> "`")
+
+  parse-test-options :: List String -> List ParsedTestOpt -> Result String (List ParsedTestOpt)
+  parse-test-options items acc = case items of
+    [] -> Ok (reverse acc)
+    item : rest -> case parse-test-option-item item of
+      Err msg -> Err msg
+      Ok opt -> parse-test-options rest (opt : acc)
+
+  parse-bench-option-item :: String -> Result String ParsedTestOpt
+  parse-bench-option-item raw =
+    let t = string-strip raw in
+    case string-index-of "=" t of
+      Some eq ->
+        let key = string-strip (string-take eq t) in
+        let val = string-strip (string-drop (eq + 1) t) in
+        if key == "ignore" then
+          (case parse-attr-string val of
+            Some reason -> Ok (PTOIgnore (Some reason))
+            None -> Err "`ignore = ...` expects a quoted string reason")
+        else if key == "group" then
+          (case parse-attr-string val of
+            Some gp | string-length gp > 0 -> Ok (PTOGroup gp)
+            other -> Err "`group = \"...\"` expects a non-empty quoted string")
+        else if key == "tag" then
+          (case parse-attr-string val of
+            Some tag | string-length tag > 0 -> Ok (PTOTag tag)
+            other -> Err "`tag = \"...\"` expects a non-empty quoted string")
+        else if key == "warmup" || key == "warm_up" then
+          (case parse-attr-nat val of
+            Some ms -> Ok (PTOWarmup ms)
+            None -> Err "`warmup = N` expects a natural millisecond count")
+        else if key == "measurement" || key == "measurement_time" then
+          (case parse-attr-nat val of
+            Some ms | ms > 0 -> Ok (PTOMeasurement ms)
+            other -> Err "`measurement = N` expects a positive millisecond count")
+        else if key == "samples" || key == "sample_size" then
+          (case parse-attr-nat val of
+            Some n | n >= 10 -> Ok (PTOSamples n)
+            other -> Err "`samples = N` expects a sample size of at least 10")
+        else if key == "throughput_bytes" || key == "bytes" then
+          (case parse-attr-nat val of
+            Some n | n > 0 -> Ok (PTOThroughputBytes n)
+            other -> Err "`throughput_bytes = N` expects a positive byte count")
+        else if key == "throughput_elements" || key == "elements" then
+          (case parse-attr-nat val of
+            Some n | n > 0 -> Ok (PTOThroughputElements n)
+            other -> Err "`throughput_elements = N` expects a positive element count")
+        else Err ("unknown `#[bench(...)]` option `" <> key <> "`")
+      None ->
+        if t == "ignore" then Ok (PTOIgnore None)
+        else Err ("unknown `#[bench(...)]` option `" <> t <> "`")
+
+  parse-bench-options :: List String -> List ParsedTestOpt -> Result String (List ParsedTestOpt)
+  parse-bench-options items acc = case items of
+    [] -> Ok (reverse acc)
+    item : rest -> case parse-bench-option-item item of
+      Err msg -> Err msg
+      Ok opt -> parse-bench-options rest (opt : acc)
+
+  top-level-attr-eq :: String -> Option Nat
+  top-level-attr-eq s = case string-index-of "=" s of
+    None -> None
+    Some eq -> case string-index-of "(" s of
+      Some open | open < eq -> None
+      other -> Some eq
+
+  test-attribute :: String -> Option ParsedTestItem
+  test-attribute text =
+    let trimmed = string-strip text in
+    case top-level-attr-eq trimmed of
+      Some eq ->
+        let head = string-strip (string-take eq trimmed) in
+        let rhs = string-strip (string-drop (eq + 1) trimmed) in
+        if head == "ignore" then
+          Some (case parse-attr-string rhs of Some r -> PTOpt (PTOIgnore (Some r)); None -> PTErr "`#[ignore = \"...\"]` expects a quoted string")
+        else if head == "should_fail" then
+          Some (case parse-attr-string rhs of Some m -> PTOpt (PTOShouldFail (Some m)); None -> PTErr "`#[should_fail = \"...\"]` expects a quoted string")
+        else if head == "timeout" then
+          Some (case parse-attr-nat rhs of Some ms | ms > 0 -> PTOpt (PTOTimeout ms); other -> PTErr "`#[timeout = N]` expects a positive millisecond count")
+        else if head == "retries" then
+          Some (case parse-attr-nat rhs of Some n -> PTOpt (PTORetries n); None -> PTErr "`#[retries = N]` expects a natural number")
+        else if head == "tag" then
+          Some (case parse-attr-string rhs of Some tg | string-length tg > 0 -> PTOpt (PTOTag tg); other -> PTErr "`#[tag = \"...\"]` expects a non-empty quoted string")
+        else if head == "group" then
+          Some (case parse-attr-string rhs of Some gp | string-length gp > 0 -> PTOpt (PTOGroup gp); other -> PTErr "`#[group = \"...\"]` expects a non-empty quoted string")
+        else if head == "warmup" then
+          Some (case parse-attr-nat rhs of Some ms -> PTOpt (PTOWarmup ms); None -> PTErr "`#[warmup = N]` expects a natural millisecond count")
+        else if head == "measurement" then
+          Some (case parse-attr-nat rhs of Some ms | ms > 0 -> PTOpt (PTOMeasurement ms); other -> PTErr "`#[measurement = N]` expects a positive millisecond count")
+        else if head == "samples" then
+          Some (case parse-attr-nat rhs of Some n | n >= 10 -> PTOpt (PTOSamples n); other -> PTErr "`#[samples = N]` expects at least 10 samples")
+        else if head == "throughput_bytes" then
+          Some (case parse-attr-nat rhs of Some n | n > 0 -> PTOpt (PTOThroughputBytes n); other -> PTErr "`#[throughput_bytes = N]` expects a positive byte count")
+        else if head == "throughput_elements" then
+          Some (case parse-attr-nat rhs of Some n | n > 0 -> PTOpt (PTOThroughputElements n); other -> PTErr "`#[throughput_elements = N]` expects a positive element count")
+        else None
+      None -> case strip-attr-parens trimmed of
+        None -> None
+        Some (head, arg-opt) ->
+          if head == "test" then
+            Some (case arg-opt of
+              None -> PTTest []
+              Some "" -> PTTest []
+              Some body -> case parse-test-options (split-attr-items body) [] of
+                Ok opts -> PTTest opts
+                Err msg -> PTErr msg)
+          else if head == "test_only" then
+            Some (case arg-opt of None -> PTTestOnly; Some _ -> PTErr "`#[test_only]` takes no arguments")
+          else if head == "bench" then
+            Some (case arg-opt of
+              None -> PTBench []
+              Some "" -> PTBench []
+              Some body -> case parse-bench-options (split-attr-items body) [] of
+                Ok opts -> PTBench opts
+                Err msg -> PTErr msg)
+          else if head == "bench_only" then
+            Some (case arg-opt of None -> PTBenchOnly; Some _ -> PTErr "`#[bench_only]` takes no arguments")
+          else if head == "cfg" then
+            Some (case arg-opt of
+              Some "test" -> PTTestOnly
+              Some "bench" -> PTBenchOnly
+              other -> PTErr "`#[cfg(...)]` supports only `#[cfg(test)]` and `#[cfg(bench)]`")
+          else if head == "ignore" then
+            Some (case arg-opt of
+              None -> PTOpt (PTOIgnore None)
+              Some "" -> PTOpt (PTOIgnore None)
+              Some body -> case parse-attr-string body of
+                Some reason -> PTOpt (PTOIgnore (Some reason))
+                None -> PTErr "`#[ignore(\"...\")]` expects a quoted string reason")
+          else if head == "should_fail" then
+            Some (case arg-opt of
+              None -> PTOpt (PTOShouldFail None)
+              Some "" -> PTOpt (PTOShouldFail None)
+              Some body -> case parse-attr-string body of
+                Some msg -> PTOpt (PTOShouldFail (Some msg))
+                None -> case parse-test-option-item body of
+                  Ok opt -> PTOpt opt
+                  Err msg -> PTErr msg)
+          else if head == "timeout" then
+            Some (case arg-opt of
+              Some body -> case parse-attr-nat body of
+                Some ms | ms > 0 -> PTOpt (PTOTimeout ms)
+                other -> PTErr "`#[timeout(N)]` expects a positive millisecond count"
+              None -> PTErr "`#[timeout(N)]` requires a positive millisecond count")
+          else if head == "retries" then
+            Some (case arg-opt of
+              Some body -> case parse-attr-nat body of
+                Some n -> PTOpt (PTORetries n)
+                None -> PTErr "`#[retries(N)]` expects a natural number"
+              None -> PTErr "`#[retries(N)]` requires a retry count")
+          else if head == "tag" then
+            Some (case arg-opt of
+              Some body -> case parse-attr-string body of
+                Some tg | string-length tg > 0 -> PTOpt (PTOTag tg)
+                other -> PTErr "`#[tag(\"...\")]` expects a non-empty quoted string"
+              None -> PTErr "`#[tag(\"...\")]` requires a tag name")
+          else if head == "serial" then
+            Some (case arg-opt of None -> PTOpt PTOSerial; Some _ -> PTErr "`#[serial]` takes no arguments")
+          else if head == "group" then
+            Some (case arg-opt of
+              Some body -> case parse-attr-string body of
+                Some gp | string-length gp > 0 -> PTOpt (PTOGroup gp)
+                other -> PTErr "`#[group(\"...\")]` expects a non-empty quoted string"
+              None -> PTErr "`#[group(\"...\")]` requires a group name")
+          else if head == "warmup" then
+            Some (case arg-opt of
+              Some body -> case parse-attr-nat body of
+                Some ms -> PTOpt (PTOWarmup ms)
+                None -> PTErr "`#[warmup(N)]` expects a natural millisecond count"
+              None -> PTErr "`#[warmup(N)]` requires a millisecond count")
+          else if head == "measurement" then
+            Some (case arg-opt of
+              Some body -> case parse-attr-nat body of
+                Some ms | ms > 0 -> PTOpt (PTOMeasurement ms)
+                other -> PTErr "`#[measurement(N)]` expects a positive millisecond count"
+              None -> PTErr "`#[measurement(N)]` requires a positive millisecond count")
+          else if head == "samples" then
+            Some (case arg-opt of
+              Some body -> case parse-attr-nat body of
+                Some n | n >= 10 -> PTOpt (PTOSamples n)
+                other -> PTErr "`#[samples(N)]` expects at least 10 samples"
+              None -> PTErr "`#[samples(N)]` requires a sample count")
+          else if head == "throughput_bytes" then
+            Some (case arg-opt of
+              Some body -> case parse-attr-nat body of
+                Some n | n > 0 -> PTOpt (PTOThroughputBytes n)
+                other -> PTErr "`#[throughput_bytes(N)]` expects a positive byte count"
+              None -> PTErr "`#[throughput_bytes(N)]` requires a byte count")
+          else if head == "throughput_elements" then
+            Some (case arg-opt of
+              Some body -> case parse-attr-nat body of
+                Some n | n > 0 -> PTOpt (PTOThroughputElements n)
+                other -> PTErr "`#[throughput_elements(N)]` expects a positive element count"
+              None -> PTErr "`#[throughput_elements(N)]` requires an element count")
+          else None
+
+  is-compile-fail-category :: String -> Bool
+  is-compile-fail-category w =
+    w == "type" || w == "effect" || w == "ownership" || w == "refinement"
+    || w == "proof" || w == "model" || w == "law" || w == "no_alloc" || w == "jpl"
+
+  parse-compile-fail-contains :: String -> Option String
+  parse-compile-fail-contains raw =
+    let t = string-strip raw in
+    case parse-attr-string t of
+      Some msg -> Some msg
+      None ->
+        if string-starts-with "contains" t then
+          let after-kw = string-strip (string-drop 8 t) in
+          if string-starts-with "=" after-kw then
+            parse-attr-string (string-strip (string-drop 1 after-kw))
+          else None
+        else None
+
+  compile-fail-attribute :: String -> Option (Result String CompileFailSpec)
+  compile-fail-attribute text =
+    let trimmed = string-strip text in
+    case top-level-attr-eq trimmed of
+      Some eq ->
+        let head = string-strip (string-take eq trimmed) in
+        let rhs = string-strip (string-drop (eq + 1) trimmed) in
+        if head == "compile_fail" then
+          Some (case parse-attr-string rhs of
+            Some msg -> Ok (MkCompileFailSpec None (Some msg))
+            None -> Err "`#[compile_fail = \"...\"]` expects a quoted string")
+        else None
+      None -> case strip-attr-parens trimmed of
+        None -> None
+        Some (head, arg-opt) ->
+          if head == "compile_fail" then
+            Some (case arg-opt of
+              None -> Ok (MkCompileFailSpec None None)
+              Some "" -> Ok (MkCompileFailSpec None None)
+              Some body -> case split-attr-items body of
+                [] -> Ok (MkCompileFailSpec None None)
+                [one] -> (case parse-attr-string one of
+                  Some msg -> Ok (MkCompileFailSpec None (Some msg))
+                  None -> if is-compile-fail-category one then Ok (MkCompileFailSpec (Some one) None)
+                    else Err ("unknown `#[compile_fail]` category `" <> one <> "`: expected one of `type`, `effect`, `ownership`, `refinement`, `proof`, `model`, `law`, `no_alloc`, `jpl`"))
+                [first, second] ->
+                  if not (is-compile-fail-category first) then
+                    Err ("unknown `#[compile_fail]` category `" <> first <> "`: expected one of `type`, `effect`, `ownership`, `refinement`, `proof`, `model`, `law`, `no_alloc`, `jpl`")
+                  else (case parse-compile-fail-contains second of
+                    Some msg -> Ok (MkCompileFailSpec (Some first) (Some msg))
+                    None -> Err "`#[compile_fail(category, \"message\")]` expects a quoted message substring as its second argument")
+                other -> Err "`#[compile_fail]` accepts at most a category identifier and a quoted message substring (e.g. `#[compile_fail(proof, \"disproved\")]`)")
+          else None
+
+  is-ident-char-code :: Nat -> Bool
+  is-ident-char-code c =
+    (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || (c >= 48 && c <= 57) || c == 45 || c == 95
+
+  is-valid-ident-chars :: List Char -> Bool
+  is-valid-ident-chars cs = case cs of
+    [] -> True
+    ch : rest -> is-ident-char-code (char-code ch) && is-valid-ident-chars rest
+
+  is-valid-ident-segs :: List String -> Bool
+  is-valid-ident-segs segs = case segs of
+    [] -> True
+    seg : rest -> string-length seg > 0 && is-valid-ident-chars (unpack seg) && is-valid-ident-segs rest
+
+  is-valid-mutator-ident-path :: String -> Bool
+  is-valid-mutator-ident-path s =
+    if string-length s == 0 || string-starts-with "\"" s || string-ends-with "\"" s then False
+    else is-valid-ident-segs (string-split-on "." s)
+
+  parse-mutator-ident-list :: List String -> List String -> Result String (List String)
+  parse-mutator-ident-list items acc = case items of
+    [] -> Ok (reverse acc)
+    item : rest ->
+      if string-starts-with "\"" item || string-ends-with "\"" item then
+        Err ("`mutators = [...]` takes language-level identifiers, not string literal `" <> item <> "`")
+      else if not (is-valid-mutator-ident-path item) then
+        Err ("invalid mutator identifier `" <> item <> "` in `#[check_mutations]`")
+      else parse-mutator-ident-list rest (item : acc)
+
+  parse-check-mutations-body :: String -> Result String MutateAttrSpec
+  parse-check-mutations-body body =
+    let inner = string-strip body in
+    if string-length inner == 0 then Ok (MkMutateAttrSpec MutateCheckKind [])
+    else if not (string-starts-with "mutators" inner) then
+      Err "`#[check_mutations(...)]` expects `mutators = [ident1, ident2, ...]`"
+    else
+      let after-kw = string-strip (string-drop 8 inner) in
+      if not (string-starts-with "=" after-kw) then
+        Err "`#[check_mutations(mutators = [...])]` expects `=` before the mutator list"
+      else
+        let rhs = string-strip (string-drop 1 after-kw) in
+        let n = string-length rhs in
+        if n < 2 || not (string-starts-with "[" rhs) || not (string-ends-with "]" rhs) then
+          Err "`mutators = [...]` expects a bracketed list of mutator identifiers"
+        else
+          let list-body = string-strip (string-take (n - 2) (string-drop 1 rhs)) in
+          if string-length list-body == 0 then Ok (MkMutateAttrSpec MutateCheckKind [])
+          else case parse-mutator-ident-list (split-attr-items list-body) [] of
+            Err msg -> Err msg
+            Ok idents -> Ok (MkMutateAttrSpec MutateCheckKind idents)
+
+  field-attribute-tail :: List LToken -> List LToken
+  field-attribute-tail toks = case toks of
+    t : rest -> if lt-virtual t && is-punct-t (lt-token t) ";" then rest else toks
+    [] -> []
+

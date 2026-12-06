@@ -5,7 +5,8 @@ module Main where
 
   import Cinch.Ast
   import Cinch.Ast.Codec (program-unmodeled-count)
-  import Cinch.Parse (parse-program, parse-scheme)
+  import Cinch.Parse (parse-program)
+  import Cinch.Parse.Type (parse-scheme)
   import Cinch.Check (check-program)
   import Cinch.Report (Diagnostic)
   import Text.Parse (ParseOutcome, Parsed, Failed)

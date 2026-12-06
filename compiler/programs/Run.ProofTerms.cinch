@@ -4,7 +4,8 @@ module Main where
   import Cinch.Core
   import Cinch.BodyContract (ForeignBoundary, ForeignParameter, ForeignPrimitiveBody, PrimitiveFragment, InlinePrimitive, InlinePrimitiveBody, RuntimePrimVariant, primitive-implementation-equal, empty-body-bindings)
   import Cinch.Global
-  import Cinch.Typing
+  import Cinch.Typing.Context (close-typing-context, empty-row)
+  import Cinch.Typing (typing-definition-closed)
   import Cinch.Proof
   import Cinch.BitVectorProof
   import Cinch.Document (canonical-json)

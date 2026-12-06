@@ -9,7 +9,7 @@
 -- constructor names, and the fixity facts).
 module Main where
 
-  import Cinch.Parse
+  import Cinch.Parse (parse-program)
   import Cinch.Ast
   import Cinch.Ast.Codec (program-unmodeled-count)
   import Text.Parse (ParseOutcome, Parsed, Failed, ParseErrorBundle, render-bundle)

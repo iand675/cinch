@@ -21,7 +21,7 @@ module Cinch.ModelCli where
   import Cinch.Report (Diagnostic, render-diagnostic)
   import Cinch.Resolve (resolve-program-with)
   import Cinch.Stage (expand-stages-with-report, explain-expansion-errors)
-  import Cinch.TemporalMc (McActionReport, McContractReport, McRefinesReport, McMachineReport)
+  import Cinch.TemporalMc.Types (McActionReport, McContractReport, McRefinesReport, McMachineReport)
   import Data.Bool
   import Data.Bytes (bytes-len)
   import Data.Char (char-code)

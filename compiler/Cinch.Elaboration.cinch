@@ -4,7 +4,7 @@ module Cinch.Elaboration where
   import Cinch.Type
   import Cinch.Promote
   import Cinch.Foreign (ForeignPlan, foreign-inline)
-  import Cinch.PrimVerify (SpecDef, SpecRecordDef)
+  import Cinch.PrimVerify.Types (SpecDef, SpecRecordDef)
   import Cinch.Index
   import Cinch.Total
   import Cinch.BodyContract
@@ -18,7 +18,8 @@ module Cinch.Elaboration where
   import Cinch.Instance
   import Cinch.Global
   import Cinch.ExportType (export-global)
-  import Cinch.Typing
+  import Cinch.Typing.Context (TypingContext, has)
+  import Cinch.Typing (mutation-copyable)
   import Cinch.Builtin (intrinsic-contract, ScalarShape, ScalarOperation)
   import Cinch.RuntimeAbi (runtime-abi-int)
   import Cinch.Dictionary (InstanceInventory)

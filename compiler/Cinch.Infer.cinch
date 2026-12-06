@@ -9,7 +9,9 @@ module Cinch.Infer where
   import Cinch.Type
   import Cinch.Promote
   import Cinch.Foreign (ForeignPlan, foreign-export-plan, foreign-plan, foreign-plan-with-values, foreign-export-plan-with-values, foreign-plan-checked, foreign-document, foreign-inline, primitive-plan)
-  import Cinch.PrimVerify (SpecDef, MkSpecDef, SpecShape, SSScalar, SSRecord, SSUnit, SpecRecordDef, MkSpecRecordDef, SemType, SBool, SBv, VerifyOutcome, OutcomeVerified, OutcomeAssumed, OutcomeDisproved, OutcomeRejected, OutcomeOpen, verify-rewrite-rule-for, verify-rewrite-rule-with-defs, verify-rewrite-rule-with-defs-and-records, is-verify-justification-word)
+  import Cinch.PrimVerify.Types (SpecDef, MkSpecDef, SpecShape, SSScalar, SSRecord, SSUnit, SpecRecordDef, MkSpecRecordDef, SemType, SBool, SBv, VerifyOutcome, OutcomeVerified, OutcomeAssumed, OutcomeDisproved, OutcomeRejected, OutcomeOpen, is-verify-justification-word)
+  import Cinch.PrimVerify.Sat (verify-rewrite-rule-for, verify-rewrite-rule-with-defs)
+  import Cinch.PrimVerify (verify-rewrite-rule-with-defs-and-records)
   import Cinch.Index
   import Cinch.Total
   import Cinch.BodyContract
@@ -36,7 +38,8 @@ module Cinch.Infer where
   import Cinch.Load (LoadedInterface, InterfaceSet, load-body-interfaces-with-known, load-body-interfaces-with-admission, prepare-body-interface-load, ValidatedInterfaces, interface-set-body, interface-set-has-body, admitted-packed-function, contract-usage-nominals, nominal-owner)
   import Cinch.Usage (UsageShape, usage-equal, read-usage-shape, prepare-usage-shape)
   import Cinch.ExportType (export-global, diagnostic-member-name, constructor-field-erasure)
-  import Cinch.Typing
+  import Cinch.Typing.Context (TypingContext, actual-types, close-typing-context-with-indexes, closure-refusal, has, task-free, task-pattern-ids, wf, with-typing-promoted, with-typing-proof-lemmas, with-typing-type-families)
+  import Cinch.Typing (checked-definition-error)
   import Cinch.Builtin (builtin-declarations, builtin-syntax-metadata, intrinsic-contract, exact-runtime-intrinsic, array-plan, ad-plan, array-type-name, mvar-plan, cell-type-name, cell-effect-name, u32-wrapping-operation, ScalarShape, ScalarOperation, scalar-intrinsic, primitive-type-names)
   import Cinch.RuntimeAbi (runtime-abi-int, runtime-builtin-operation)
   import Cinch.RuntimeBuiltinContract (checked-runtime-builtin-scheme)
@@ -58,7 +61,8 @@ module Cinch.Infer where
   import Cinch.Target (TargetProfile)
   import Cinch.Temporal (ContractKind, Safety, Liveness, Recurrence, Stability, contract-kind-keyword, contract-kind-operator, check-contract-shape, contract-assumption-rows, contract-formula-row, contract-formula-clause, contract-kind, contract-renders-formula)
   import Cinch.TemporalCheck (Parameter, TemporalStep, TemporalOpaque, TemporalVerdict, temporal-definition-steps, temporal-definition-parameters, temporal-recursive, temporal-descent, temporal-proposition, verify-safety, verify-stability, verify-recurrence, verify-liveness, temporal-scope-sites, verdict-verified, verdict-message)
-  import Cinch.TemporalMc (McContext, MkMcContext, McActionReturn, McReturnDirect, McReturnOption, McReturnList, McActionInput, MkMcActionInput, CheckedMachineInput, MkCheckedMachineInput, McFormula, McAlways, McDeadlockFree, McEventually, McLeadsTo, McRecur, McStable, CheckedMachineContract, MkCheckedMachineContract, CheckedRefinesInput, MkCheckedRefinesInput, McVerdictRow, mc-verdict-subject, mc-verdict-name, mc-verdict-kind, mc-verdict-formula, mc-verdict-assumptions, mc-verdict-result, McOutcome, mc-outcome-verdicts, mc-outcome-errors, McMachineReport, check-temporal-machines, inspect-temporal-machines)
+  import Cinch.TemporalMc.Types (McContext, MkMcContext, McActionReturn, McReturnDirect, McReturnOption, McReturnList, McActionInput, MkMcActionInput, CheckedMachineInput, MkCheckedMachineInput, McFormula, McAlways, McDeadlockFree, McEventually, McLeadsTo, McRecur, McStable, CheckedMachineContract, MkCheckedMachineContract, CheckedRefinesInput, MkCheckedRefinesInput, McVerdictRow, mc-verdict-subject, mc-verdict-name, mc-verdict-kind, mc-verdict-formula, mc-verdict-assumptions, mc-verdict-result, McOutcome, mc-outcome-verdicts, mc-outcome-errors, McMachineReport)
+  import Cinch.TemporalMc (check-temporal-machines, inspect-temporal-machines)
   import Cinch.Represent (ReprSpec, prepare-represent-decls, verify-represent-justifications, lower-represent-program, repr-spec-implicit-pairs)
   import Cinch.MutationCore (CheckedMutationLaw, MutationSymbols, MutationGlobal, defining-identity, reflected-core, quotation-representation, closed-mutation-code, concrete-law-givens, finite-domain)
   import Cinch.MutationSamples (run-sampled-law)

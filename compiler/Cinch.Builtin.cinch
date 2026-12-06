@@ -6,7 +6,8 @@ module Cinch.Builtin where
   import Cinch.Ast (Decl, TypeExpr, Program, Module, DExternal, DData, DClass, DMethod, DSig, DFun, PCon, PVar, PArg, PArgsEnd, EVar, TypeParam, forall-param-spine, type-arg-spine, TForall, TIndex, TName, TInfix, TApp, TArg, TArgsEnd, TFun, TBound, TBoundsEnd, TUnmodeled, decl-spine, decls-of)
   import Cinch.Builtin.Names (primitive-type-names, ScalarShape, mvar-type-name, cell-type-name, cell-effect-name, array-type-name)
   import Cinch.RuntimeAbi (runtime-abi-int, runtime-builtin-operation, runtime-builtin-operation-scheme, runtime-builtin-operation-runtime-symbol)
-  import Cinch.Parse (parse-program, parse-scheme)
+  import Cinch.Parse (parse-program)
+  import Cinch.Parse.Type (parse-scheme)
   import Cinch.Document
   import Text.Lex (Span)
   import Text.Parse (ParseOutcome, Parsed, Failed)

@@ -6,7 +6,7 @@ module Main where
   import Cinch.Infer
   import Cinch.Core
   import Cinch.Global
-  import Cinch.Typing (TypingContext, close-typing-context-with-effects)
+  import Cinch.Typing.Context (TypingContext, close-typing-context-with-effects)
   import Cinch.Type
   import Cinch.Index (IBound)
   import Cinch.Report (render-diagnostics)

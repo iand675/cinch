@@ -3,7 +3,8 @@ module Main where
   import Cinch.Index
   import Cinch.Core
   import Cinch.Global
-  import Cinch.Typing
+  import Cinch.Typing.Context (close-typing-context)
+  import Cinch.Typing (typing-definition-closed)
   import Cinch.BodyContract
   import Cinch.Total
   import Cinch.Document

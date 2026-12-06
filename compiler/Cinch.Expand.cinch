@@ -12,7 +12,9 @@
 -- afterwards.
 module Cinch.Expand where
   import Cinch.Ast
-  import Cinch.Parse (Ps, POk, PBad, Fix, parse-tree-term, parse-tree-value-fields, macro-argument-groups)
+  import Cinch.Parse.Token (Fix)
+  import Cinch.Parse.Pattern (macro-argument-groups)
+  import Cinch.Parse (Ps, POk, PBad, parse-tree-term, parse-tree-value-fields)
   import Cinch.Report (Diagnostic)
   import Text.Lex (Span, span-start, LToken, Token, lt-span, lt-token, TPunct, TVar, TCon, TOp, TInt, TFloat, TWord, TTickName, TTickType)
   import Text.Show (nat-to-string)

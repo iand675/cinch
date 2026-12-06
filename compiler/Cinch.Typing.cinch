@@ -1,527 +1,37 @@
--- Core typing is checked after elaboration, using declarations and lexical
--- scopes rather than the producer's cached application/branch annotations.
--- Numeric reflection authority, totality and usage still need their own checks.
 module Cinch.Typing where
+
   import Cinch.Type
-  import Cinch.Promote (PromotedFn)
-  import Cinch.Target (TargetProfile)
-  import Cinch.Usage (UsageShape, usage-fields-for, usage-shape-closed, UsageConstructor, usage-constructor-claims, usage-constructor-key, usage-constructor-agrees)
   import Cinch.Index
   import Cinch.Core
   import Cinch.Global
-  import Cinch.Instance (scheme-equivalent)
   import Cinch.BodyContract
   import Cinch.Guarded
   import Cinch.Kinds
-  import Cinch.Proof (Proposition, PNegate)
-  import Cinch.Nominal (interface-global, global-data-string-string, global-data-core-list)
-  import Cinch.Builtin (array-type-name, cell-type-name)
+  import Cinch.Proof (Proposition)
+  import Cinch.Nominal (interface-global)
   import Text.Lex (Span)
   import Text.Scan (string-starts-with)
-  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+  import Data.HashMap (hash-map-lookup)
   import Algebra.Semigroup
+  import Cinch.Typing.Context (MayInterrupt, TypingContext, Uninterrupted, actual-types, add-type-rigids, application-result)
+  import Cinch.Typing.Context (arrow-domain, arrow-pattern-scope, borrow-checked, char-value, checked-memo-primitive, checked-spawn)
+  import Cinch.Typing.Context (checked-term-carrier, context-bodies, context-body-context, context-guarded-bodies)
+  import Cinch.Typing.Context (context-task-forwarder, copy-out-checked, copyable-type, effect-for-label, effects-fit, element-of)
+  import Cinch.Typing.Context (empty-row, equal-type, equal-type-in, equal-type-scoped, evidence-types, evidences-types)
+  import Cinch.Typing.Context (handler-openings-match, handler-operation-names, handler-operation-rows, handler-return-row)
+  import Cinch.Typing.Context (handler-usage-error, has, openings-scope, pattern-scope, pattern-type, pattern-usage-allowed)
+  import Cinch.Typing.Context (pattern-usage-error, poly-argument-pairs, poly-arguments-wf, poly-rigid-pairs, poly-rigid-scope)
+  import Cinch.Typing.Context (primitive-types, qual-evidences-match, qual-givens-match, recursive-type-scope, reduce-in)
+  import Cinch.Typing.Context (reduce-in-scope, ref-set-checked, scoped-copy, string-type, task-actuals, task-base, task-free)
+  import Cinch.Typing.Context (task-free-children, task-handle-type, task-id-present, task-pattern-ids, task-region-free-walk)
+  import Cinch.Typing.Context (task-seen-type, task-shareable, task-source-forwarder, task-transfer-safe, task-type-spine)
+  import Cinch.Typing.Context (task-types-property, tuple-fields, type-is, typing-definition-contracts-closed)
+  import Cinch.Typing.Context (typing-fixed-array-elem, typing-ptr-decays, typing-ptr-pointee, usage-detail, use-count)
+  import Cinch.Typing.Context (use-count-after, wf, with-copy-givens, with-typing-core-sources)
 
-  export close-typing-context-with-effects, close-typing-context-with-data, task-definition-safe, task-definition-error
-  export par-definition-error, checked-definition-error
-  export TypingContext, close-typing-context, typing-definition-closed, context-bodies, context-guarded-bodies
-  export context-body-context, close-typing-context-with-definitions, closure-refusal
-  export task-source-forwarder, task-forwarder-type
-  export task-free, task-pattern-ids
-  export close-typing-context-with-usage, close-typing-context-with-indexes, with-typing-type-families, with-typing-promoted, with-typing-proof-lemmas
-  export mutation-copyable
-  -- | Retain checked declarations and separate usage-only fields for later Core and provenance checks.
-  record TypingContext where
-    kinds :: KindIndex
-    globals :: CoreGlobals
-    effects :: List CoreEffect
-    datas :: List CoreData
-    forwarders :: List String
-    usage :: HashMap String UsageShape
-    copies :: List UType
-    type-families :: List TypeFamilyRuleSet
-    promoted :: List PromotedFn
-    proof-lemmas :: List (String, Bool, Scheme)
-    data-map :: HashMap String CoreData
-    signature-owners :: HashMap String Nat
-  build-data-map :: List CoreData -> HashMap String CoreData
-  build-data-map datas = case datas of
-    [] -> hash-map-empty
-    d : rest -> hash-map-insert (core-data-name d) d (build-data-map rest)
-  collect-signature-owner :: CoreGlobal -> HashMap String Nat -> HashMap String Nat
-  collect-signature-owner decl acc = case decl of
-    GlobalMethod _ class _ _ -> hash-map-insert class 1 acc
-    GlobalBody d _ -> collect-signature-owner d acc
-    GlobalGuardedBody d _ -> collect-signature-owner d acc
-    other -> acc
-  build-signature-owners :: List CoreGlobal -> HashMap String Nat -> HashMap String Nat
-  build-signature-owners decls acc = case decls of
-    [] -> acc
-    first : rest -> build-signature-owners rest (collect-signature-owner first acc)
-  with-typing-type-families :: List TypeFamilyRuleSet -> TypingContext -> TypingContext
-  with-typing-type-families families context = case context of
-    TypingContext kinds globals effects datas forwarders usage copies old promoted lemmas dmap smap ->
-      TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap
-  with-typing-promoted :: List PromotedFn -> TypingContext -> TypingContext
-  with-typing-promoted promoted context = case context of
-    TypingContext kinds globals effects datas forwarders usage copies families old lemmas dmap smap ->
-      TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap
-  with-typing-proof-lemmas :: List (String, Bool, Scheme) -> TypingContext -> TypingContext
-  with-typing-proof-lemmas lemmas context = case context of
-    TypingContext kinds globals effects datas forwarders usage copies families promoted old dmap smap ->
-      TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap
-  context-declarations :: TypingContext -> List CoreGlobal
-  context-declarations context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap -> globals.declarations
-  context-bodies :: TypingContext -> List BodyBinding
-  context-bodies context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap -> globals-bodies globals
-  context-body-context :: TypingContext -> BodyBindings
-  context-body-context context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap -> globals.body-context
-  context-guarded-bodies :: TypingContext -> List GuardedBinding
-  context-guarded-bodies context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap -> globals.guarded-bodies
-  with-typing-core-sources :: TypingContext -> ProofScope -> ProofScope
-  with-typing-core-sources context gamma = case context of
-    TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap ->
-      case globals.definitions of Some sources -> with-proof-core-sources sources gamma; None -> gamma
-  typing-definition-contracts-closed :: TypingContext -> CoreDefinition -> Bool
-  typing-definition-contracts-closed context definition = case context of
-    TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap ->
-      core-definition-typed-contracts-closed families promoted
-        (context-body-context context) (context-guarded-bodies context) effects (globals.definitions) definition
-  context-task-forwarder :: TypingContext -> String -> Bool
-  context-task-forwarder context name = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap -> has name forwarders
-  -- Only checked nominal Copy dictionaries introduce an assumption. Keep it
-  -- lexical so another definition or the supplier of a with cannot use it.
-  with-copy-givens :: TypingContext -> List CoreGiven -> TypingContext
-  with-copy-givens context givens = case givens of
-    [] -> context
-    given : rest -> case given.ty of
-      UApp (UCon name (KFun KType KType)) carrier | (name == "Copy") || name == "Kernel" ->
-        (case context of
-          TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap -> with-copy-givens (TypingContext kinds globals effects datas forwarders usage (carrier : copies) families promoted lemmas dmap smap) rest)
-      other -> with-copy-givens context rest
-  scoped-copy :: TypingContext -> UType -> Bool
-  scoped-copy context carrier = case context of
-    TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap -> task-seen-type carrier copies
-  poly-rigid-pairs :: List Quant -> List Nat -> List (Nat, UType)
-  poly-rigid-pairs qs ids = case (qs, ids) of
-    (q : rest, id : more) -> (q.id, URigid id (q.name) 0 (q.kind)) : (poly-rigid-pairs rest more)
-    other -> []
-  poly-rigid-scope :: List Quant -> List Nat -> TypeScope -> Option TypeScope
-  poly-rigid-scope qs ids scope = case (qs, ids) of
-    (q : rest, id : more) -> (case add-rigid-kind id (q.kind) scope of
-      Some bound -> poly-rigid-scope rest more bound
-      None -> None)
-    other -> Some scope
-  poly-argument-pairs :: List Quant -> List UType -> List (Nat, UType)
-  poly-argument-pairs qs args = case (qs, args) of
-    (q : rest, arg : more) -> (q.id, arg) : (poly-argument-pairs rest more)
-    other -> []
-  poly-arguments-wf :: TypingContext -> TypeScope -> List UType -> Bool
-  poly-arguments-wf context scope args = case args of
-    [] -> True
-    arg : rest -> not (has-forall arg) && wf context scope arg && poly-arguments-wf context scope rest
-  equal-type :: UType -> UType -> Bool
-  equal-type a b = valid-type a && valid-type b && body-types-equal (strip-via a) (strip-via b)
-  equal-type-in :: TypingContext -> UType -> UType -> Bool
-  equal-type-in context a b = checked-body-type-authorized (context-body-context context) a
-    && checked-body-type-authorized (context-body-context context) b
-    && valid-type a && valid-type b && body-types-equal (reduce-in context (strip-via a)) (reduce-in context (strip-via b))
-  reduce-in :: TypingContext -> UType -> UType
-  reduce-in context ty = if checked-body-type-authorized (context-body-context context) ty then
-    normalize-core-type
-      (with-typing-core-sources context (with-guarded-bindings (context-guarded-bodies context)
-        (with-checked-body-bindings (context-body-context context) (make-proof-scope [] []))))
-      (reduce-types (context.type-families) (context.promoted) ty)
-    else UError
-  reduce-in-scope :: TypingContext -> ProofScope -> UType -> UType
-  reduce-in-scope context gamma ty = if checked-body-type-authorized (context-body-context context) ty then
-    normalize-core-type gamma (reduce-types (context.type-families) (context.promoted) ty)
-    else UError
-  equal-type-scoped :: TypingContext -> ProofScope -> UType -> UType -> Bool
-  equal-type-scoped context gamma first second =
-    checked-body-type-authorized (context-body-context context) first
-      && checked-body-type-authorized (context-body-context context) second
-      && valid-type first && valid-type second
-      && body-types-equal (reduce-in-scope context gamma (strip-via first)) (reduce-in-scope context gamma (strip-via second))
-  typing-type-head :: UType -> UType
-  typing-type-head ty = case ty of UVia inner _ -> typing-type-head inner; UApp f _ -> typing-type-head f; other -> ty
-  same-data-head :: UType -> UType -> Bool
-  same-data-head a b = case (typing-type-head a, typing-type-head b) of
-    (UCon na _, UCon nb _) -> na == nb
-    other -> False
-  add-missing-rigid :: Nat -> Kind -> TypeScope -> TypeScope
-  add-missing-rigid id kind scope = case add-rigid-kind id kind scope of
-    Some next -> next
-    None -> scope
-  add-type-rigids :: UType -> TypeScope -> TypeScope
-  add-type-rigids ty scope = case ty of
-    URigid id name level kind -> add-missing-rigid id kind scope
-    UIndex carrier idx -> add-index-rigids carrier idx (add-type-rigids carrier scope)
-    UApp f x -> add-type-rigids x (add-type-rigids f scope)
-    UFun a b -> add-type-rigids b (add-type-rigids a scope)
-    UFunEff a row b -> add-type-rigids b (add-type-rigids row (add-type-rigids a scope))
-    UPi id name a row b -> add-type-rigids b (add-type-rigids row (add-type-rigids a scope))
-    USigma id name a b -> add-type-rigids b (add-type-rigids a scope)
-    UTuple fields -> add-type-rigids fields scope
-    UArg first rest -> add-type-rigids rest (add-type-rigids first scope)
-    URow fields -> add-type-rigids fields scope
-    URowJoin first rest -> add-type-rigids rest (add-type-rigids first scope)
-    URefine id name carrier pred -> add-type-rigids pred (add-type-rigids carrier scope)
-    URequire preds body -> add-type-rigids body (add-type-rigids preds scope)
-    UProofFun pred row result -> add-type-rigids result (add-type-rigids row (add-type-rigids pred scope))
-    UUsageArrow u arrow -> add-type-rigids arrow scope
-    UForall qs body -> add-type-rigids body scope
-    UQual qs body -> add-uquals-rigids qs (add-type-rigids body scope)
-    UVia inner _ -> add-type-rigids inner scope
-    UIndexMath op left right -> add-type-rigids right (add-type-rigids left scope)
-    UIndexStructural function actuals arguments -> add-type-rigids arguments (add-type-rigids actuals scope)
-    other -> scope
-  add-uquals-rigids :: UQuals -> TypeScope -> TypeScope
-  add-uquals-rigids qs scope = case qs of
-    UQEnd -> scope
-    UQCons name ty rest -> add-uquals-rigids rest (add-type-rigids ty scope)
-  add-index-rigids :: UType -> IndexTerm -> TypeScope -> TypeScope
-  add-index-rigids carrier idx scope = case idx of
-    IRigid id name level -> add-missing-rigid id (value-kind carrier) scope
-    IAdd l r -> add-index-rigids carrier r (add-index-rigids carrier l scope)
-    ISubtract l r -> add-index-rigids carrier r (add-index-rigids carrier l scope)
-    IMultiply l r -> add-index-rigids carrier r (add-index-rigids carrier l scope)
-    IApply f x -> add-index-rigids carrier x (add-index-rigids carrier f scope)
-    ILambda _ _ body -> add-index-rigids carrier body scope
-    IProj base _ -> add-index-rigids carrier base scope
-    IForce inner -> add-index-rigids carrier inner scope
-    IDelay inner -> add-index-rigids carrier inner scope
-    ICodata _ fields -> add-index-rigids carrier fields scope
-    ICodataField _ val rest -> add-index-rigids carrier rest (add-index-rigids carrier val scope)
-    other -> scope
-  add-types-rigids :: List UType -> TypeScope -> TypeScope
-  add-types-rigids types scope = case types of
-    [] -> scope
-    first : rest -> add-types-rigids rest (add-type-rigids first scope)
-  has :: String -> List String -> Bool
-  has name names = case names of [] -> False; key : rest -> name == key || has name rest
-  empty-row :: UType
-  empty-row = URow UEnd
-  effects-fit :: UType -> UType -> Bool
-  effects-fit actual allowed = case store-errors (include-effects (Span 0 0 1 1) actual allowed (empty-store "Core effects")) of [] -> True; other -> False
-  type-is :: String -> UType -> Bool
-  type-is name ty = equal-type (UCon name KType) ty
-  string-type :: UType -> Bool
-  string-type ty = type-is "String" ty || type-is (global-data-string-string) ty
-  constructor-pure :: UType -> Bool
-  constructor-pure ty = case ty of
-    UFun a b -> constructor-pure b
-    UFunEff a row b -> effects-fit row empty-row && constructor-pure b
-    UProofFun predicate row result -> effects-fit row empty-row && constructor-pure result
-    UPi id name a row b -> effects-fit row empty-row && constructor-pure b
-    other -> True
-  global-schemes-well-formed :: KindIndex -> List Scheme -> Bool
-  global-schemes-well-formed kinds schemes = case schemes of [] -> True; sc : rest -> scheme-well-formed-in kinds empty-type-scope sc && global-schemes-well-formed kinds rest
-  global-types :: KindIndex -> List CoreGlobal -> Bool
-  global-types kinds declarations = case declarations of
-    [] -> True
-    declaration : rest -> global-schemes-well-formed kinds (global-schemes declaration)
-      && (case declaration of GlobalValue name role sc -> role /= "constructor" || constructor-pure (scheme-body sc); other -> True)
-      && global-types kinds rest
-  kernel-effect-kinds :: List (String, Kind)
-  kernel-effect-kinds = [("#kernel.MVar", KEffect), ("#kernel.Channel", KEffect), ("#kernel.STM", KEffect), ("#kernel.Handler", handler-kind), ("#kernel.ForeignIO", KEffect), ("Foreign", KFun KRegion KEffect), ("Diverge", KEffect), ("Blocking", KEffect), ("Global", KEffect), ("Fail", KEffect), ("Reentrant", KEffect), ("ThreadAffine", KEffect), ("IO", KFun KRegion KEffect), ("Async", KFun KRegion KEffect), ("Cancel", KFun KRegion KEffect), ("Eval", KFun KRegion KEffect)]
-  close-typing-context :: List (String, Kind) -> List CoreGlobal -> Option TypingContext
-  close-typing-context kinds declarations = close-typing-context-with-effects kinds declarations []
-  effect-kind-declared :: String -> Kind -> KindIndex -> Bool
-  effect-kind-declared name kind kinds = case kind-at name kinds of Some actual -> kind-equal kind actual; None -> False
-  operation-registered :: CoreOperation -> List CoreGlobal -> Bool
-  operation-registered operation declarations = case declarations of
-    [] -> False
-    (GlobalValue name role sc) : rest -> if name == operation.operation-name then role == "operation" && scheme-equivalent sc (operation.operation-scheme) else operation-registered operation rest
-    other : rest -> operation-registered operation rest
-  indexed-operation-registered :: GlobalDeclarations -> CoreOperation -> Bool
-  indexed-operation-registered declarations operation = case indexed-global-declaration (operation.operation-name) declarations of
-    Some (GlobalValue name role sc) -> role == "operation" && scheme-equivalent sc (operation.operation-scheme)
-    other -> False
-  operations-registered :: (CoreOperation -> Bool) -> List CoreOperation -> Bool
-  operations-registered registered operations = case operations of
-    [] -> True
-    first : rest -> registered first && operations-registered registered rest
-  effects-registered :: KindIndex -> (CoreOperation -> Bool) -> HashMap String () -> List CoreEffect -> Bool
-  effects-registered kinds registered seen declarations = case declarations of
-    [] -> True
-    declaration : rest -> let name = declaration.effect-name in
-      (case hash-map-lookup name seen of
-        Some already -> False
-        None -> core-effect-closed declaration
-          && effect-kind-declared name (declaration.effect-kind) kinds
-          && operations-registered registered (declaration.effect-operations)
-          && effects-registered kinds registered (hash-map-insert name () seen) rest)
-  close-typing-context-with-effects :: List (String, Kind) -> List CoreGlobal -> List CoreEffect -> Option TypingContext
-  close-typing-context-with-effects kinds declarations effects = close-typing-context-with-data kinds declarations effects []
-  close-typing-context-with-data :: List (String, Kind) -> List CoreGlobal -> List CoreEffect -> List CoreData -> Option TypingContext
-  close-typing-context-with-data kinds declarations effects datas = close-typing-context-with-definitions kinds declarations effects datas []
-  close-typing-context-with-definitions :: List (String, Kind) -> List CoreGlobal -> List CoreEffect -> List CoreData -> List CoreDefinition -> Option TypingContext
-  close-typing-context-with-definitions kinds declarations effects datas definitions = close-typing-context-with-usage None kinds declarations effects datas definitions []
-  -- | Preserve validated usage-only fields through the final independent Core, task and provenance checks.
-  pure-ctor-index-field :: UType -> Bool
-  pure-ctor-index-field ty = case refinement-view ty of
-    URefine _ _ _ _ -> False
-    other -> valid-type ty && kind-equal (type-kind ty) KType
+  export checked-definition-error, mutation-copyable, par-definition-error, task-definition-error
+  export task-definition-safe, typing-definition-closed
 
-  pure-ctor-index-arrow :: String -> UType -> Bool
-  pure-ctor-index-arrow owner ty = case ty of
-    UFun domain result -> pure-ctor-index-field domain && pure-ctor-index-arrow owner result
-    UCon name KType -> name == owner
-    UApp _ _ -> (case unwrap-app-spine ty [] of
-      (UCon name _, _) -> name == owner && valid-type ty && kind-equal (type-kind ty) KType
-      other -> False)
-    other -> False
-
-  data-constructor-index-kinds :: String -> List CoreConstructor -> List (String, Kind) -> List (String, Kind)
-  data-constructor-index-kinds owner constructors kinds = case constructors of
-    [] -> kinds
-    ctor : rest -> let more = data-constructor-index-kinds owner rest kinds in
-      let sc = ctor.constructor-scheme in
-      case (scheme-requirements sc, pure-ctor-index-arrow owner (scheme-body sc)) of
-        ([], True) ->
-          let encoded = case scheme-params sc of
-                [] -> scheme-body sc
-                qs -> UForall (quants-of qs) (scheme-body sc) in
-          (constructor-index-key (ctor.constructor-name), KValue encoded) : more
-        other -> more
-
-  constructor-index-kinds :: List CoreData -> List (String, Kind)
-  constructor-index-kinds datas = case datas of
-    [] -> []
-    d : rest -> data-constructor-index-kinds (core-data-name d) (core-data-constructors d) (constructor-index-kinds rest)
-  -- Installed nullary builtins have actual global constructor declarations,
-  -- not nominal CoreData. Reuse their typed Core literal descriptor without
-  -- granting index authority to a display name or an arbitrary Bool function.
-  builtin-constructor-index-kinds :: List CoreGlobal -> List (String, Kind)
-  builtin-constructor-index-kinds declarations = case declarations of
-    [] -> []
-    declaration : rest -> let more = builtin-constructor-index-kinds rest in
-      case declaration of
-        GlobalValue name "constructor" sc -> case (scheme-params sc, scheme-requirements sc,
-          core-builtin-constructor-value name (scheme-body sc)) of
-          ([], [], Some value) -> (constructor-index-key name, KValue (scheme-body sc)) : more
-          other -> more
-        other -> more
-  close-typing-context-with-usage :: Option TargetProfile -> List (String, Kind) -> List CoreGlobal -> List CoreEffect -> List CoreData -> List CoreDefinition -> List UsageShape -> Option TypingContext
-  close-typing-context-with-usage profile kinds declarations effects datas definitions usage =
-    close-typing-context-using (kind-declarations (kernel-effect-kinds <> kinds)) declarations effects datas definitions usage
-      (\operation -> operation-registered operation declarations) (\unit -> close-globals-with-source-data profile declarations definitions datas)
-  close-typing-context-with-indexes :: Option TargetProfile -> KindDeclarations -> GlobalDeclarations -> List CoreEffect -> List CoreData -> List CoreDefinition -> List UsageShape -> Option TypingContext
-  close-typing-context-with-indexes profile kinds declarations effects datas definitions usage =
-    close-typing-context-using (prefix-kind-declarations kernel-effect-kinds kinds) (declarations.global-declarations) effects datas definitions usage
-      (indexed-operation-registered declarations) (\unit -> close-indexed-globals profile declarations definitions datas)
-  close-typing-context-using :: KindDeclarations -> List CoreGlobal -> List CoreEffect -> List CoreData -> List CoreDefinition -> List UsageShape -> (CoreOperation -> Bool) -> (Unit -> Option CoreGlobals) -> Option TypingContext
-  close-typing-context-using kinds declarations effects datas definitions usage registered close =
-    let defined = kinds.kind-index in
-    let all = extend-kind-index defined (constructor-index-kinds datas <> builtin-constructor-index-kinds declarations) in
-    if nominal-index-closed defined (kinds.kinds) && global-types all declarations && effects-registered all registered hash-map-empty effects && task-data-closed all datas then
-      (case index-checked-usage all usage hash-map-empty of
-        Some owners | usage-schemes-closed usage declarations datas -> (case close () of
-          Some globals -> Some (TypingContext all globals effects datas (task-forwarder-names definitions) owners [] [] [] [] (build-data-map datas) (build-signature-owners (globals.declarations) hash-map-empty))
-          None -> None)
-        other -> None)
-    else None
-  -- | Require unique owners and recheck every field's scope without adding runtime data or constructors.
-  index-checked-usage :: KindIndex -> List UsageShape -> HashMap String UsageShape -> Option (HashMap String UsageShape)
-  index-checked-usage kinds rows indexed = case rows of
-    [] -> Some indexed
-    first : rest -> let name = first.name in case hash-map-lookup name indexed of
-      None | usage-shape-closed kinds first -> index-checked-usage kinds rest (hash-map-insert name first indexed)
-      other -> None
-
-  usage-schemes-closed :: List UsageShape -> List CoreGlobal -> List CoreData -> Bool
-  usage-schemes-closed rows declarations datas = case rows of
-    [] -> True
-    other -> let claims = index-usage-constructors rows hash-map-empty in
-      usage-globals-closed claims declarations && usage-data-closed claims datas
-
-  index-usage-constructors :: List UsageShape -> HashMap String (List UsageConstructor) -> HashMap String (List UsageConstructor)
-  index-usage-constructors rows indexed = case rows of
-    [] -> indexed
-    first : rest -> index-usage-constructors rest (index-usage-claims (usage-constructor-claims first) indexed)
-
-  index-usage-claims :: List (String, UsageConstructor) -> HashMap String (List UsageConstructor) -> HashMap String (List UsageConstructor)
-  index-usage-claims claims indexed = case claims of
-    [] -> indexed
-    (name, claim) : rest -> let prior = (case hash-map-lookup name indexed of Some found -> found; None -> []) in
-      index-usage-claims rest (hash-map-insert name (claim : prior) indexed)
-
-  -- | Check actual constructor schemes independently whenever a Core context receives optional private facts.
-  usage-scheme-agrees :: HashMap String (List UsageConstructor) -> String -> Scheme -> Bool
-  usage-scheme-agrees indexed name scheme = case usage-constructor-key name of
-    None -> True
-    Some key -> (case hash-map-lookup key indexed of
-      None -> True
-      Some claims -> usage-claims-agree claims scheme)
-
-  usage-claims-agree :: List UsageConstructor -> Scheme -> Bool
-  usage-claims-agree rows scheme = case rows of
-    [] -> True
-    first : rest -> usage-constructor-agrees first scheme && usage-claims-agree rest scheme
-  -- | Keep selected global constructors authoritative even when their family remains abstract at runtime.
-  usage-global-agrees :: HashMap String (List UsageConstructor) -> CoreGlobal -> Bool
-  usage-global-agrees rows declaration = case declaration of
-    GlobalValue name role scheme -> role /= "constructor" || usage-scheme-agrees rows name scheme
-    GlobalBody actual body -> usage-global-agrees rows actual
-    GlobalGuardedBody actual body -> usage-global-agrees rows actual
-    other -> True
-  -- | Recheck constructor agreement on every later context closure without inspecting executable bodies.
-  usage-globals-closed :: HashMap String (List UsageConstructor) -> List CoreGlobal -> Bool
-  usage-globals-closed rows declarations = case declarations of
-    [] -> True
-    first : rest -> usage-global-agrees rows first && usage-globals-closed rows rest
-  -- | Compare available real data constructors too, including public constructors not selected as globals.
-  usage-data-closed :: HashMap String (List UsageConstructor) -> List CoreData -> Bool
-  usage-data-closed rows declarations = case declarations of
-    [] -> True
-    first : rest -> usage-constructors-closed rows (core-data-constructors first) && usage-data-closed rows rest
-  -- | No proof may contradict actual constructor fields supplied by a source or complete public data table.
-  usage-constructors-closed :: HashMap String (List UsageConstructor) -> List CoreConstructor -> Bool
-  usage-constructors-closed rows constructors = case constructors of
-    [] -> True
-    first : rest -> usage-scheme-agrees rows (first.constructor-name) (first.constructor-scheme) && usage-constructors-closed rows rest
-  -- | Instantiate a validated defining proof, failing closed when either the owner or roles are unavailable.
-  task-usage-fields :: TypingContext -> String -> List UType -> Option (List UType)
-  task-usage-fields context owner actuals = case hash-map-lookup owner (context.usage) of
-    None -> None
-    Some shape -> usage-fields-for shape actuals
-  -- | Run the existing structural property walk over imported fields under the actual type arguments.
-  task-usage-walk :: TypingContext -> String -> List UType -> Bool -> List UType -> Nat -> Option (List UType)
-  task-usage-walk context owner actuals sharing seen fuel = case task-usage-fields context owner actuals of
-    Some fields -> task-types-walk context sharing seen fuel fields
-    None -> None
-  -- | Retain the same transfer walk for hidden fields; mutable cells still require a shareable payload.
-  task-usage-transfer :: TypingContext -> String -> List UType -> List UType -> Nat -> Bool
-  task-usage-transfer context owner actuals seen fuel = case task-usage-fields context owner actuals of
-    Some fields -> task-transfer-types context seen fuel [] fields
-    None -> False
-
-  -- The closure above folds four unrelated clauses into one `None`, so the
-  -- refusal names nothing. This reports the first clause that refused, in the
-  -- order the chain applies, because the failing declaration is the whole
-  -- diagnosis: a proposition-valued scheme and an impure constructor are both
-  -- `False` and need different fixes. The checking form stays the one every
-  -- caller uses; this one only shapes a message.
-  closure-refusal :: List (String, Kind) -> List CoreGlobal -> List CoreEffect -> List CoreData -> List CoreDefinition -> String
-  closure-refusal kinds declarations effects datas definitions = let declared = kernel-effect-kinds <> kinds in
-    let defined = index-kinds declared in
-    let all = extend-kind-index defined (constructor-index-kinds datas <> builtin-constructor-index-kinds declarations) in
-    if not (nominal-index-closed defined declared) then "the nominal kind table is not closed"
-    else if not (global-types all declarations) then (string-concat "a global scheme is ill-formed: " (ill-formed-scheme all declarations))
-    else if not (effects-registered all (\operation -> operation-registered operation declarations) hash-map-empty effects) then "an effect declaration is not registered"
-    else if not (task-data-closed all datas) then "task data is not closed"
-    else case globals-refusal declarations of
-      Some reason -> string-concat "the global reference closure refused: " reason
-      None -> "the source body closure refused: a body binding does not match its definition"
-  -- Which declaration `global-types` rejects, named. A proposition-valued body
-  -- is a legal scheme (`scheme-well-formed-in` admits `declared-type`), so naming
-  -- it distinguishes that from an impure constructor, which is not legal.
-  ill-formed-scheme :: KindIndex -> List CoreGlobal -> String
-  ill-formed-scheme kinds declarations = case declarations of
-    [] -> "no declaration names itself"
-    declaration : rest ->
-      if global-schemes-well-formed kinds (global-schemes declaration) then
-        (case declaration of
-          GlobalValue name role sc -> if role == "constructor" && not (constructor-pure (scheme-body sc)) then string-concat name " (impure constructor)" else ill-formed-scheme kinds rest
-          other -> ill-formed-scheme kinds rest)
-      else global-name declaration
-  wf :: TypingContext -> TypeScope -> UType -> Bool
-  wf context scope ty = checked-body-type-authorized (context-body-context context) ty && type-well-formed-in (context.kinds) scope ty
-  actual-types :: TypingContext -> TypeScope -> List UType -> Bool
-  actual-types context scope types = case types of [] -> True; ty : rest -> checked-body-type-authorized (context-body-context context) ty && argument-well-formed-in (context.kinds) scope ty && actual-types context scope rest
-  evidence-types :: TypingContext -> TypeScope -> CoreEvidence -> Bool
-  evidence-types context scope evidence = case evidence of
-    CECopy sp carrier -> wf context scope (evidence-type evidence) && copy-marker-carrier carrier
-    CEKernel sp carrier -> wf context scope (evidence-type evidence) && kernel-marker-carrier carrier
-    CEBoxed sp carrier -> wf context scope (evidence-type evidence) && boxed-marker-carrier carrier
-    CEGiven sp ty symbol -> wf context scope ty
-    CEInstance sp ty symbol actuals args -> wf context scope ty && actual-types context scope actuals && evidence-types context scope args
-    CEArgument sp first rest -> evidence-types context scope first && evidence-types context scope rest
-    CEArgumentsEnd sp -> True
-    other -> False
-  evidences-types :: TypingContext -> TypeScope -> List CoreEvidence -> Bool
-  evidences-types context scope evidence = case evidence of [] -> True; first : rest -> evidence-types context scope first && evidences-types context scope rest
-  pattern-type :: CorePattern -> UType
-  pattern-type pattern = case pattern of
-    CPWild sp ty -> ty
-    CPVar sp ty id name -> ty
-    CPProof sp ty id name -> ty
-    CPErasedValue sp ty id name -> ty
-    CPAs sp ty id name inner -> ty
-    CPConstructor sp ty name actuals constructor fields -> ty
-    CPInt sp ty text -> ty
-    CPString sp ty text -> ty
-    CPChar sp ty text -> ty
-    CPSymbol sp ty text -> ty
-    CPTuple sp ty fields -> ty
-    other -> UError
-  char-value :: String -> Bool
-  char-value text = case unpack text of [first] -> True; other -> False
-  tuple-fields :: UType -> Option UType
-  tuple-fields ty = case ty of UTuple fields -> Some fields; UCon name KType -> if name == "Unit" then Some UEnd else None; other -> None
-  pattern-scope :: TypingContext -> TypeScope -> UType -> CorePattern -> Option TypeScope
-  pattern-scope context scope expected pattern = if not (wf context scope expected && equal-type-in context expected (pattern-type pattern)) then None else if kind-equal (type-kind expected) KProp then (case pattern of CPProof sp predicate id name -> add-local-scheme id (mono predicate) scope; other -> None) else if not (proper-type expected) then None else case pattern of
-    CPWild sp ty -> Some scope
-    CPVar sp ty id name -> add-local-scheme id (mono ty) scope
-    CPAs sp ty id name inner -> case add-local-scheme id (mono ty) scope of Some bound -> pattern-scope context bound expected inner; None -> None
-    CPConstructor sp ty name actuals constructor fields ->
-      let gscope = add-type-rigids constructor (add-types-rigids actuals scope) in
-      if wf context gscope constructor && actual-types context gscope actuals then constructor-fields context gscope expected (pattern-constructor-type expected constructor) fields else None
-    CPTuple sp ty fields -> case reduce-in context ty of
-      USigma id name domain body -> (case fields of
-        CPField sp1 first (CPField sp2 second (CPDone end)) ->
-          (case pattern-scope context scope domain first of
-            Some bound -> (case pattern-result (UPi id name domain (URow UEnd) body) first of
-              Some opened -> pattern-scope context bound opened second
-              None -> None)
-            None -> None)
-        other -> None)
-      other -> case tuple-fields other of Some types -> tuple-patterns context scope types fields; None -> None
-    CPInt sp ty text -> if integer-carrier ty || wide-carrier ty then Some scope else None
-    CPString sp ty text -> if string-type ty then Some scope else None
-    CPChar sp ty text -> if type-is "Char" ty && char-value text then Some scope else None
-    CPSymbol sp ty text -> if type-is "Sym" ty then Some scope else None
-    other -> None
-  arrow-pattern-scope :: TypingContext -> TypeScope -> UType -> UType -> CorePattern -> Option TypeScope
-  arrow-pattern-scope context scope function domain pattern = case pattern of
-    CPErasedValue sp carrier id name -> if erased-value-arrow function && wf context scope domain && proper-type domain && equal-type-in context domain carrier then
-      add-local-scheme id (mono carrier) scope else None
-    other -> pattern-scope context scope domain pattern
-  tuple-patterns :: TypingContext -> TypeScope -> UType -> CorePattern -> Option TypeScope
-  tuple-patterns context scope types patterns = case (types, patterns) of
-    (UEnd, CPDone sp) -> Some scope
-    (UArg ty rest, CPField sp first more) -> case pattern-scope context scope ty first of Some bound -> tuple-patterns context bound rest more; None -> None
-    other -> None
-  arrow-domain :: UType -> Option (UType, UType)
-  arrow-domain ty = case ty of
-    UFun a b -> Some (a, empty-row)
-    UFunEff a row b -> Some (a, row)
-    UProofFun predicate row result -> Some (predicate, row)
-    UUsageArrow usage arrow -> if valid-type ty then arrow-domain arrow else None
-    UPi id name a row b -> Some (a, row)
-    other -> None
-  constructor-fields :: TypingContext -> TypeScope -> UType -> UType -> CorePattern -> Option TypeScope
-  constructor-fields context scope expected ty fields = case fields of
-    CPDone sp -> if equal-type-in context expected ty || same-data-head (reduce-in context expected) (reduce-in context ty) then Some scope else None
-    CPField sp first rest -> case arrow-domain ty of
-      Some (domain, row) -> if not (effects-fit row empty-row) then None else
-        (case pattern-scope context scope domain first of Some bound -> (case pattern-result ty first of Some result -> constructor-fields context bound expected result rest; None -> None); None -> None)
-      None -> None
-    other -> None
-  lookup-local :: Nat -> List (Nat, Scheme) -> Option Scheme
-  lookup-local id locals = case locals of [] -> None; (key, sc) : rest -> if key == id then Some sc else lookup-local id rest
-  application-result :: TypingContext -> TypeScope -> ProofScope -> List Proposition -> UType -> CoreTerm -> Option (UType, UType)
-  application-result context scope gamma facts function argument = case arrow-result gamma facts function argument of
-    Some result -> Some result
-    None -> (case (arrow-shape function, argument) of
-      (UPi id name domain row result, CLocal sp ty key display actuals) -> if not (equal-type-in context domain ty) then None else
-        (case lookup-local key (scope.locals) of
-          Some sc -> (case scheme-params sc of
-            q : rest -> let value = UIndex ty (IRigid key display 0) in
-              if wf context scope value then Some (substitute-bound [(id, value)] result, substitute-bound [(id, value)] row) else None
-            [] -> None)
-          None -> None)
-      other -> None)
   checked-application :: TypingContext -> TypeScope -> ProofScope -> List Proposition -> UType -> UType -> CoreTerm -> CoreTerm -> Bool
   checked-application context scope gamma facts ty row f x =
     let invalidate = not (writes-move-nothing gamma facts) in
@@ -542,78 +52,6 @@ module Cinch.Typing where
       && checked-term context scope gamma facts first
       && (let (next, live) = term-scope gamma facts first in tuple-terms context scope next live rest more)
     other -> False
-  mathematical :: UType -> Bool
-  mathematical ty = type-is "Int" ty || type-is "Nat" ty
-  comparable :: UType -> Bool
-  comparable ty = integer-carrier ty || wide-carrier ty || type-is "Bool" ty || type-is "Unit" ty || type-is "Char" ty || string-type ty
-  primitive-types :: UType -> String -> CoreTerm -> Bool
-  primitive-types ty name arguments = case arguments of
-    CArgumentsEnd sp -> type-is "Bool" ty && has name ["decision-true", "decision-false"]
-    CArgument sp first (CArgumentsEnd end) ->
-      if name == "thunk-delay" then (case thunk-function-parts (core-type first) of
-        Some (row, result) -> (case later-parts ty of
-          Some carrier -> equal-type carrier result && equal-type row (URow UEnd)
-          None -> equal-type ty (thunk-type row result))
-        None -> False)
-      else if name == "thunk-force" then (case deferral-parts (core-type first) of
-        Some (row, result) -> equal-type ty result
-        None -> False)
-      -- `parWorkers n` sets the participant budget and answers `Unit`; the
-      -- count is a `Nat` in source and crosses as a length at lowering.
-      else if name == "#kernel.ordered" then type-is "Bool" ty && ordered-carrier (core-type first)
-      else if name == "#kernel.ascii" then type-is "Bool" ty && ascii-carrier (core-type first)
-      else if name == "#kernel.not-nan" then type-is "Bool" ty && float-carrier (core-type first)
-      else if name == "#kernel.finite" then type-is "Bool" ty && float-carrier (core-type first)
-      else if name == "#kernel.float-nonzero" then type-is "Bool" ty && float-carrier (core-type first)
-      else if name == "#kernel.float-positive" then type-is "Bool" ty && float-carrier (core-type first)
-      else if name == "#kernel.float-nonneg" then type-is "Bool" ty && float-carrier (core-type first)
-      else if name == "#kernel.length" then type-is "Nat" ty && length-carrier (core-type first)
-      else if name == "par-workers" then type-is "Unit" ty && type-is "Nat" (core-type first)
-      else name == "negate" && type-is "Int" ty && equal-type ty (core-type first)
-    CArgument sp first (CArgument at second (CArgumentsEnd end)) ->
-      case name of
-      "par-both" -> par-both-type ty first second
-      "par-tabulate" -> par-tabulate-type ty first second
-      "par-map" -> par-map-type ty first second
-      _ -> let carrier = core-type first in
-        equal-type carrier (core-type second) && (if has name ["+", "-", "*", "/"] then mathematical carrier && equal-type ty carrier
-          else if has name ["<", "<=", ">", ">="] then (integer-carrier carrier || float-carrier carrier) && type-is "Bool" ty
-          else if has name ["==", "/="] then (comparable carrier || float-carrier carrier) && type-is "Bool" ty
-          else False)
-    other -> False
-  -- `parBoth f g` = `(f (), g ())`, so the result is the pair of the two
-  -- callbacks' results and each callback is a one-shot thunk over Unit.
-  par-both-type :: UType -> CoreTerm -> CoreTerm -> Bool
-  par-both-type ty f g = case (thunk-function-parts (core-type f), thunk-function-parts (core-type g)) of
-    (Some (row-f, a), Some (row-g, b)) -> equal-type ty (UTuple (UArg a (UArg b UEnd)))
-    other -> False
-  -- `parTabulate n f` = `array-tabulate n f`: one index, one call.
-  par-tabulate-type :: UType -> CoreTerm -> CoreTerm -> Bool
-  par-tabulate-type ty count callback = case task-type-spine ty [] of
-    (UCon name kind, args) -> if name == "Array" && kind-equal kind (KFun KType KType) then (case args of
-      [element] -> (case arrow-shape (core-type callback) of
-        UFunEff domain row result -> type-is "Nat" (core-type count) && type-is "Nat" domain && equal-type result element
-        UFun domain result -> type-is "Nat" (core-type count) && type-is "Nat" domain && equal-type result element
-        other -> False)
-      other -> False) else False
-    other -> False
-  -- `parMap f xs` = `map f xs`, lowered as
-  -- `array-to-list (parMapArray f (array-from-list xs))`: the primitive's
-  -- result is the mapped `Array`, and its callback's domain is that array's
-  -- element type (section 4.2).
-  par-map-type :: UType -> CoreTerm -> CoreTerm -> Bool
-  par-map-type ty callback array = case task-type-spine ty [] of
-    (UCon name kind, args) -> if name == "Array" && kind-equal kind (KFun KType KType) then (case args of
-      [element] -> (case (arrow-shape (core-type callback), element-of (core-type array)) of
-        (UFunEff domain row result, Some source) -> equal-type domain source && equal-type result element
-        (UFun domain result, Some source) -> equal-type domain source && equal-type result element
-        other -> False)
-      other -> False) else False
-    other -> False
-  element-of :: UType -> Option UType
-  element-of ty = case task-type-spine ty [] of
-    (UCon name kind, args) -> (case args of [element] -> Some element; other -> None)
-    other -> None
   argument-terms :: TypingContext -> TypeScope -> ProofScope -> List Proposition -> CoreTerm -> Bool
   argument-terms context scope gamma facts terms = case terms of
     CArgumentsEnd sp -> True
@@ -642,8 +80,6 @@ module Cinch.Typing where
   -- right for a runtime value and wrong for a proof former's body: `same v =
   -- refl` has a `Prop` carrier, and demanding `KType` here refused every proof
   -- former after the definition closure had already accepted it.
-  checked-term-carrier :: UType -> Bool
-  checked-term-carrier ty = proper-type ty || (valid-type ty && kind-equal (type-kind ty) KProp)
   checked-term :: TypingContext -> TypeScope -> ProofScope -> List Proposition -> CoreTerm -> Bool
   checked-term context scope gamma facts term = checked-term-carrier (core-type term) && wf context scope (core-type term) && (case term of
     CUse sp ty name role actuals -> actual-types context scope actuals
@@ -789,83 +225,8 @@ module Cinch.Typing where
     CProofRefl sp predicate -> reflexive-equality (normalize-core-type gamma (reduce-in context predicate))
     CProofTodo sp predicate reason -> wf context scope predicate && kind-equal (type-kind predicate) KProp
     other -> False)
-  task-data-closed :: KindIndex -> List CoreData -> Bool
-  task-data-closed kinds datas = case datas of
-    [] -> True
-    d : rest -> core-data-closed d && effect-kind-declared (core-data-name d) (core-data-kind d) kinds && task-data-closed kinds rest
   task-data :: String -> List CoreData -> Option CoreData
   task-data name datas = case datas of [] -> None; d : rest -> if name == core-data-name d then Some d else task-data name rest
-  task-base :: UType -> UType
-  task-base ty = case refinement-view ty of URefine id name carrier predicate -> task-base carrier; URequire predicates body -> task-base body; other -> ty
-  task-type-spine :: UType -> List UType -> (UType, List UType)
-  task-type-spine ty args = case task-base ty of UApp f x -> task-type-spine f (x : args); other -> (other, args)
-  task-actuals :: List Quant -> List UType -> List (Nat, UType)
-  task-actuals qs args = case (qs, args) of (q : rest, a : more) -> (q.id, a) : (task-actuals rest more); other -> []
-  task-seen-type :: UType -> List UType -> Bool
-  task-seen-type ty seen = case seen of
-    [] -> False
-    old : rest ->
-      (if same-shape ty old then valid-type ty
-       else (case (typing-type-head ty, typing-type-head old) of
-         (UCon na _, UCon nb _) -> na == nb && equal-type ty old
-         other -> equal-type ty old)) || task-seen-type ty rest
-  -- A partial imported constructor table or an opaque resource supplies no
-  -- structural Copy evidence.
-  copyable-type :: TypingContext -> List UType -> Nat -> UType -> Bool
-  copyable-type context seen fuel ty = if fuel == 0 then False else let remaining = fuel - 1 in case task-base ty of
-    UTuple fields -> copyable-tuple context seen remaining fields
-    USigma id name domain body -> copyable-type context seen remaining domain && copyable-type context seen remaining body
-    UApp (UCon name (KFun KType KType)) element -> if cell-type-name name || has name ["RawPtr", "Borrowed", "MaybeNull"] then True else if array-type-name name then copyable-type context seen remaining element
-      else copyable-data context seen remaining ty
-    UApp (UApp (UCon name kind) region) carrier -> if name == "Ref" then
-      (case borrowed-carrier (task-base ty) of Some payload -> True; None -> False)
-      else if name == "FixedArray" then copyable-type context seen remaining carrier
-      else copyable-data context seen remaining ty
-    UCon name KType -> has name ["Int", "Nat", "Bool", "Unit", "Char", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"]
-      || copyable-data context seen remaining ty
-    other -> copyable-data context seen remaining ty
-  copyable-tuple :: TypingContext -> List UType -> Nat -> UType -> Bool
-  copyable-tuple context seen fuel fields = case fields of
-    UEnd -> True
-    UArg first rest -> copyable-type context seen fuel first && copyable-tuple context seen fuel rest
-    other -> False
-  copyable-data :: TypingContext -> List UType -> Nat -> UType -> Bool
-  copyable-data context seen fuel ty = if task-seen-type ty seen then True else case task-type-spine ty [] of
-    (UCon name kind, args) -> (case hash-map-lookup name (context.data-map) of
-      Some d -> (case core-data-constructors d of
-        [] -> copyable-usage context name args (ty : seen) fuel
-        constructors -> list-length args == list-length (core-data-params d)
-          && copyable-constructors context (ty : seen) fuel (task-actuals (core-data-params d) args) constructors)
-      None -> copyable-usage context name args (ty : seen) fuel)
-    other -> False
-  -- | Apply the ordinary Copy walk to hidden fields without making their constructors callable.
-  copyable-usage :: TypingContext -> String -> List UType -> List UType -> Nat -> Bool
-  copyable-usage context owner args seen fuel = case task-usage-fields context owner args of
-    Some fields -> copyable-fields context seen fuel [] fields
-    None -> False
-  copyable-constructors :: TypingContext -> List UType -> Nat -> List (Nat, UType) -> List CoreConstructor -> Bool
-  copyable-constructors context seen fuel pairs constructors = case constructors of
-    [] -> True
-    constructor : rest -> copyable-fields context seen fuel pairs (core-constructor-fields constructor)
-      && copyable-constructors context seen fuel pairs rest
-  copyable-fields :: TypingContext -> List UType -> Nat -> List (Nat, UType) -> List UType -> Bool
-  copyable-fields context seen fuel pairs fields = case fields of
-    [] -> True
-    first : rest -> copyable-type context seen fuel (substitute-bound pairs first) && copyable-fields context seen fuel pairs rest
-  copy-out-checked :: TypingContext -> UType -> CoreTerm -> Bool
-  copy-out-checked context result args = case args of
-    CArgument sp value (CArgumentsEnd end) -> equal-type result (copy-out-type (core-type value)) && (scoped-copy context result || copyable-type context [] 64 result)
-    other -> False
-  borrow-checked :: TypeScope -> Bool -> UType -> CoreTerm -> Bool
-  borrow-checked scope mutable result args = case (borrow-type-parts result, args) of
-    (Some (actual, region, carrier), CArgument sp value (CArgumentsEnd end)) ->
-      actual == mutable && equal-type carrier (core-type value) && not (borrow-scope-conflict scope result)
-    other -> False
-  ref-set-checked :: UType -> CoreTerm -> Bool
-  ref-set-checked result args = type-is "Unit" result && (case args of
-    CArgument sp (CLocal at ty id name actuals) (CArgument bt value (CArgumentsEnd end)) ->
-      (case mutable-borrow ty of Some (region, carrier) -> equal-type carrier (core-type value); None -> False)
-    other -> False)
   checked-memo-scope :: TypingContext -> TypeScope -> ProofScope -> List Proposition -> UType -> UType -> CoreTerm -> Bool
   checked-memo-scope context scope gamma facts result region body = case region of
     URigid id name level KRegion -> equal-type result (core-type body) && scope-region-closed region result
@@ -874,37 +235,12 @@ module Cinch.Typing where
         Some opened -> checked-term context opened gamma facts body
         None -> False)
     other -> False
-  checked-memo-primitive :: TypingContext -> TypeScope -> UType -> String -> CoreTerm -> Bool
-  checked-memo-primitive context scope result op args = case args of
-    CArgumentsEnd sp -> op == "memo-alloc" && (case lazy-parts result of
-      Some (row, region, carrier) -> in-memo-region region scope && scope-region-closed region row
-        && scope-region-closed region carrier && copyable-type context [] 64 carrier
-      None -> False)
-    CArgument sp cell (CArgumentsEnd end) -> op == "memo-demand" && equal-type result (memo-demand-type (core-type cell))
-    CArgument sp (CLocal at cell id name []) (CArgument bt callback (CArgumentsEnd end)) ->
-      op == "memo-init" && type-is "Unit" result && (case (lazy-parts cell, thunk-function-parts (core-type callback)) of
-        (Some (row, region, carrier), Some (latent, returned)) -> in-memo-region region scope
-          && equal-type row latent && equal-type carrier returned && scope-region-closed region row
-        other -> False)
-    other -> False
   task-signature-decl :: String -> CoreGlobal -> Bool
   task-signature-decl owner decl = case decl of
     GlobalMethod name class slot sc -> owner == class
     GlobalBody d body -> task-signature-decl owner d
     GlobalGuardedBody d body -> task-signature-decl owner d
     other -> False
-  typing-fixed-array-elem :: UType -> Option UType
-  typing-fixed-array-elem ty = case task-base ty of
-    UApp (UApp (UCon name kind) n) elem -> if name == "FixedArray" then Some elem else None
-    other -> None
-  typing-ptr-pointee :: String -> UType -> Option UType
-  typing-ptr-pointee expected ty = case task-base ty of
-    UApp (UCon name kind) pointee -> if name == expected then Some pointee else None
-    other -> None
-  typing-ptr-decays :: TypingContext -> UType -> UType -> Bool
-  typing-ptr-decays context carrier pointee =
-    equal-type-in context carrier pointee
-    || (case typing-fixed-array-elem carrier of Some elem -> equal-type-in context elem pointee; None -> False)
   checked-value-primitive :: TypingContext -> TypeScope -> ProofScope -> List Proposition -> UType -> String -> CoreTerm -> Bool
   checked-value-primitive context scope gamma facts result op args =
     if op == "val-local-scope" then
@@ -1011,98 +347,10 @@ module Cinch.Typing where
   -- are private in imported interfaces (`base.cpk`): their shareability is
   -- structural over their type arguments, matching the seed when compiled
   -- from source.
-  shareable-stdlib-unary :: String -> Bool
-  shareable-stdlib-unary name = name == interface-global "Data.Set.Set"
-  shareable-stdlib-binary :: String -> Bool
-  shareable-stdlib-binary name =
-    name == interface-global "Data.HashMap.HashMap"
-    || name == interface-global "Data.Map.Map"
-  task-shareable :: TypingContext -> List UType -> Nat -> UType -> Bool
-  task-shareable context seen fuel ty = case task-shareable-walk context seen fuel ty of
-    Some _ -> True
-    None -> False
-  task-shareable-walk :: TypingContext -> List UType -> Nat -> UType -> Option (List UType)
-  task-shareable-walk context seen fuel ty = if fuel == 0 then None else case task-base ty of
-    UCon name KType -> if has name ["Int", "Nat", "Bool", "Unit", "Char", "Sym", "String", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "Data.Path.Path" then Some seen else task-data-walk context True seen fuel ty
-    UTuple fields -> task-fields-walk context True seen fuel fields
-    USigma id name domain body -> case task-property-walk context True seen fuel domain of
-      None -> None
-      Some seen1 -> task-property-walk context True seen1 fuel body
-    -- `Array`, `Tensor` and `Columnar` are builtin type formers, not
-    -- declarations, so no `CoreData` describes them and the structural walk
-    -- below would have no field to read. Their element type decides sharing,
-    -- exactly as it does in the seed's `structural_usage` and in
-    -- `copyable-type` (design/parallel-evaluation.md section 2.3: an
-    -- immutable `Array` is `Share` iff every element is).
-    UApp (UCon name kind) element -> if name == "b.Io" then Some seen
-      else if (array-type-name name || cell-type-name name || shareable-stdlib-unary name) && kind-equal kind (KFun KType KType) then task-shareable-walk context seen (fuel - 1) element
-      else task-data-walk context True seen fuel ty
-    UApp (UApp (UCon name kind) owner) region -> if name == "b.Scope" then Some seen
-      else if shareable-stdlib-binary name then
-        (case task-shareable-walk context seen (fuel - 1) owner of
-          None -> None
-          Some seen1 -> task-shareable-walk context seen1 (fuel - 1) region)
-      else (case borrow-type-parts (task-base ty) of
-        Some (False, lifetime, carrier) -> task-shareable-walk context seen (fuel - 1) carrier
-        other -> task-data-walk context True seen fuel ty)
-    URigid id name level KRegion -> Some seen
-    UBound id name KRegion -> Some seen
-    other -> task-data-walk context True seen fuel ty
-  -- A closed scalar/data value cannot hide a scoped closure. This allows
-  -- ordinary saturated calls to return such values without inventing loans.
   task-region-free-type :: TypingContext -> List UType -> Nat -> UType -> Bool
   task-region-free-type context seen fuel ty = case task-region-free-walk context seen fuel ty of
     Some _ -> True
     None -> False
-  task-region-free-walk :: TypingContext -> List UType -> Nat -> UType -> Option (List UType)
-  task-region-free-walk context seen fuel ty = if fuel == 0 then None else case task-base ty of
-    UCon name KType -> if has name ["Int", "Nat", "Bool", "Unit", "Char", "String", "Bytes", "Sym", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "Data.Path.Path" then Some seen else task-data-walk context False seen fuel ty
-    UTuple fields -> task-fields-walk context False seen fuel fields
-    USigma id name domain body -> case task-property-walk context False seen fuel domain of
-      None -> None
-      Some seen1 -> task-property-walk context False seen1 fuel body
-    UApp (UCon name kind) element | (cell-type-name name || shareable-stdlib-unary name) && kind-equal kind (KFun KType KType) -> task-region-free-walk context seen (fuel - 1) element
-    UApp (UApp (UCon name kind) first) second | shareable-stdlib-binary name ->
-      (case task-region-free-walk context seen (fuel - 1) first of
-        None -> None
-        Some seen1 -> task-region-free-walk context seen1 (fuel - 1) second)
-    other -> task-data-walk context False seen fuel ty
-  task-property-walk :: TypingContext -> Bool -> List UType -> Nat -> UType -> Option (List UType)
-  task-property-walk context sharing seen fuel ty = if sharing then task-shareable-walk context seen fuel ty else task-region-free-walk context seen fuel ty
-  task-fields-walk :: TypingContext -> Bool -> List UType -> Nat -> UType -> Option (List UType)
-  task-fields-walk context sharing seen fuel fields = case fields of
-    UEnd -> Some seen
-    UArg ty more -> case task-property-walk context sharing seen fuel ty of
-      None -> None
-      Some seen1 -> task-fields-walk context sharing seen1 fuel more
-    other -> None
-  task-types-property :: TypingContext -> Bool -> List UType -> Nat -> List UType -> Bool
-  task-types-property context sharing seen fuel types = case task-types-walk context sharing seen fuel types of
-    Some _ -> True
-    None -> False
-  task-types-walk :: TypingContext -> Bool -> List UType -> Nat -> List UType -> Option (List UType)
-  task-types-walk context sharing seen fuel types = case types of
-    [] -> Some seen
-    ty : rest -> case task-property-walk context sharing seen fuel ty of
-      None -> None
-      Some seen1 -> task-types-walk context sharing seen1 fuel rest
-  task-data-walk :: TypingContext -> Bool -> List UType -> Nat -> UType -> Option (List UType)
-  task-data-walk context sharing seen fuel ty = if fuel == 0 then None else if task-seen-type ty seen then Some seen else case task-type-spine ty [] of
-    (UCon name kind, args) -> if sharing && (case hash-map-lookup name (context.signature-owners) of Some _ -> True; None -> False) then task-types-walk context True (ty : seen) (fuel - 1) args else
-      (case hash-map-lookup name (context.data-map) of
-        None -> task-usage-walk context name args sharing (ty : seen) (fuel - 1)
-        Some d -> if list-length args == list-length (core-data-params d) then (case core-data-constructors d of
-          [] -> task-usage-walk context name args sharing (ty : seen) (fuel - 1)
-          constructors -> task-constructors-walk context sharing (ty : seen) (fuel - 1) (task-actuals (core-data-params d) args) constructors) else None)
-    other -> None
-  task-constructors-walk :: TypingContext -> Bool -> List UType -> Nat -> List (Nat, UType) -> List CoreConstructor -> Option (List UType)
-  task-constructors-walk context sharing seen fuel pairs ctors = case ctors of
-    [] -> Some seen
-    ctor : rest -> case task-types-walk context sharing seen fuel (map-task-types pairs (core-constructor-fields ctor)) of
-      None -> None
-      Some seen1 -> task-constructors-walk context sharing seen1 fuel pairs rest
-  map-task-types :: List (Nat, UType) -> List UType -> List UType
-  map-task-types pairs types = case types of [] -> []; ty : rest -> (substitute-bound pairs ty) : (map-task-types pairs rest)
   data TaskLocal where
     TaskLocal :: Nat -> UType -> List UType -> Bool -> Bool -> TaskLocal
     TaskKnotLocal :: Nat -> UType -> UType -> List UType -> TaskLocal
@@ -1124,10 +372,6 @@ module Cinch.Typing where
     entry : rest -> case entry of
       TaskLocal key ty regions shared owned -> if id == key then Some entry else task-local id rest
       TaskKnotLocal key ty region regions -> if id == key then Some entry else task-local id rest
-  task-pattern-ids :: CorePattern -> List Nat
-  task-pattern-ids p = case p of CPVar sp ty id name -> [id]; CPProof sp ty id name -> [id]; CPErasedValue sp ty id name -> [id]; CPAs sp ty id name inner -> id : (task-pattern-ids inner); CPConstructor sp ty name actuals constructor fields -> task-pattern-ids fields; CPTuple sp ty fields -> task-pattern-ids fields; CPField sp first rest -> task-pattern-ids first <> task-pattern-ids rest; other -> []
-  task-id-present :: Nat -> List Nat -> Bool
-  task-id-present id ids = case ids of [] -> False; key : rest -> id == key || task-id-present id rest
   task-pattern-env :: CorePattern -> List UType -> Bool -> Bool -> List TaskLocal -> List TaskLocal
   task-pattern-env p regions shared owned env = case p of
     CPVar sp ty id name -> (TaskLocal id ty regions shared owned) : env
@@ -1169,16 +413,6 @@ module Cinch.Typing where
   uquals-task-regions qs = case qs of
     UQEnd -> []
     UQCons name ty rest -> task-regions ty <> uquals-task-regions rest
-  qual-givens-match :: TypingContext -> List Requirement -> List CoreGiven -> Bool
-  qual-givens-match context reqs givens = case (reqs, givens) of
-    ([], []) -> True
-    (r : rs, g : gs) -> equal-type-in context (r.ty) (g.ty) && qual-givens-match context rs gs
-    other -> False
-  qual-evidences-match :: TypingContext -> List Requirement -> List CoreEvidence -> Bool
-  qual-evidences-match context reqs evs = case (reqs, evs) of
-    ([], []) -> True
-    (r : rs, e : es) -> equal-type-in context (r.ty) (evidence-type e) && qual-evidences-match context rs es
-    other -> False
   task-region-present :: UType -> List UType -> Bool
   task-region-present region regions = case regions of [] -> False; first : rest -> equal-type region first || task-region-present region rest
   task-outlives :: List UType -> UType -> UType -> UType -> Bool
@@ -1199,21 +433,6 @@ module Cinch.Typing where
   task-evidences-regions evidence = case evidence of [] -> []; first : rest -> task-evidence-regions first <> task-evidences-regions rest
   task-scoped-type :: UType -> Bool
   task-scoped-type ty = case (scope-parameters (task-base ty), task-parts (task-base ty)) of (None, None) -> False; other -> True
-  task-handle-type :: UType -> Bool
-  task-handle-type ty = case task-parts (task-base ty) of Some parts -> True; None -> False
-  task-free :: List Nat -> CoreTerm -> List (Nat, UType)
-  task-free bound term = case term of
-    CLocal sp ty id name actuals -> if task-id-present id bound then [] else [(id, ty)]
-    CLambda sp ty p body -> task-free (task-pattern-ids p <> bound) body
-    CLet sp ty id name sc rhs body -> task-free bound rhs <> task-free (id : bound) body
-    CRecursiveFunctions sp ty members body ->
-      task-free-children (recursive-function-ids members <> bound) (body : (recursive-functions members))
-    CRecursiveValues sp ty region members body ->
-      task-free-children (recursive-function-ids members <> bound) (recursive-functions members <> [body])
-    CAlternative sp p body rest -> task-free (task-pattern-ids p <> bound) body <> task-free bound rest
-    other -> task-free-children bound (runtime-term-children term)
-  task-free-children :: List Nat -> List CoreTerm -> List (Nat, UType)
-  task-free-children bound terms = case terms of [] -> []; first : rest -> task-free bound first <> task-free-children bound rest
   task-free-regions :: List TaskLocal -> List (Nat, UType) -> List UType
   task-free-regions env free = case free of
     [] -> []
@@ -1236,268 +455,10 @@ module Cinch.Typing where
     region : rest -> (case knot-region-name region of Some name -> no-ordinary-scope rest; None -> False)
   -- The bounds describe the least and most uses on the reachable paths.
   -- None marks a use captured by a closure with unknown invocation count.
-  use-count-sequence :: Option (Nat, Nat) -> Option (Nat, Nat) -> Option (Nat, Nat)
-  use-count-sequence a b = case (a, b) of (Some (low, high), Some (more-low, more-high)) -> Some (low + more-low, high + more-high); other -> None
-  use-count-choice :: Option (Nat, Nat) -> Option (Nat, Nat) -> Option (Nat, Nat)
-  use-count-choice a b = case (a, b) of
-    (Some (left-low, left-high), Some (right-low, right-high)) ->
-      Some (if left-low < right-low then left-low else right-low, if left-high > right-high then left-high else right-high)
-    other -> None
-  -- An effect operation may drop its continuation. Kernel spawn instead
-  -- transfers its closure and returns a task handle before it continues.
-  data UseInterruptions where
-    Uninterrupted :: UseInterruptions
-    MayInterrupt :: UseInterruptions
-    CountingPlace :: List Nat -> UseInterruptions -> UseInterruptions
-    ResumingContext :: TypingContext -> UType -> UseInterruptions
-  interrupts-usage :: UseInterruptions -> UType -> Bool
-  interrupts-usage policy performed = case policy of
-    CountingPlace path inner -> interrupts-usage inner performed
-    Uninterrupted -> False
-    MayInterrupt -> not (effects-fit performed empty-row)
-    ResumingContext context allowed -> not (effects-fit performed allowed)
-  -- Only a checked inline handler that resumes on every path can make
-  -- its label non-interrupting. Its clause effects still escape.
-  resuming-context :: Span -> UseInterruptions -> UType -> CoreTerm -> UseInterruptions
-  resuming-context sp policy label handled-by = case (policy, handled-by) of
-    (CountingPlace path inner, installed) -> CountingPlace path (resuming-context sp inner label installed)
-    (ResumingContext context allowed, CHandler at ty returned operations) -> (case handler-parts ty of
-      Some (actual, input, output, latent) -> if equal-type actual label && effects-fit latent allowed then
-        (case handler-usage-error context sp True handled-by of
-          None -> ResumingContext context (union-effects allowed (URow (UArg label UEnd)))
-          Some error -> policy)
-        else policy
-      None -> policy)
-    other -> policy
-  use-count-after :: UseInterruptions -> CoreTerm -> Option (Nat, Nat) -> Option (Nat, Nat) -> Option (Nat, Nat)
-  use-count-after interrupted first uses next =
-    let before = (case first of
-      CSpawn sp ty token callback -> union-effects (core-effects token) (core-effects callback)
-      other -> core-effects first) in
-    use-count-sequence uses (if interrupts-usage interrupted before then use-count-choice (Some (0, 0)) next else next)
-  use-count-list :: UseInterruptions -> Nat -> List CoreTerm -> Option (Nat, Nat)
-  use-count-list interrupted id terms = case terms of
-    [] -> Some (0, 0)
-    first : rest -> use-count-after interrupted first (use-count interrupted id first) (use-count-list interrupted id rest)
-  use-count-once :: UseInterruptions -> Nat -> CoreTerm -> Option (Nat, Nat)
-  use-count-once interrupted id callback = case callback of
-    CLambda sp ty p body -> if task-id-present id (task-pattern-ids p) then Some (0, 0) else use-count interrupted id body
-    other -> use-count interrupted id callback
-  use-count :: UseInterruptions -> Nat -> CoreTerm -> Option (Nat, Nat)
-  use-count interrupted id term = case interrupted of
-    CountingPlace path inner -> (case record-place id term of
-      Some actual -> if place-prefix actual path then Some (1, 1) else Some (0, 0)
-      None -> use-count-term interrupted id term)
-    other -> use-count-term interrupted id term
-  use-count-term :: UseInterruptions -> Nat -> CoreTerm -> Option (Nat, Nat)
-  use-count-term interrupted id term = case term of
-    CLocal sp ty key name actuals -> if id == key then Some (1, 1) else Some (0, 0)
-    CLambda sp ty p body -> if task-id-present id (task-pattern-ids p) then Some (0, 0) else (case use-count interrupted id body of Some (0, 0) -> Some (0, 0); other -> None)
-    CLet sp ty key name sc rhs body -> use-count-after interrupted rhs (use-count interrupted id rhs) (if id == key then Some (0, 0) else use-count interrupted id body)
-    CIf sp ty condition yes no -> use-count-after interrupted condition (use-count interrupted id condition) (use-count-choice (use-count interrupted id yes) (use-count interrupted id no))
-    CCase sp ty value alts -> use-count-after interrupted value (use-count interrupted id value) (use-count-alternatives interrupted id alts)
-    CScope sp ty region evidence callback -> use-count-once interrupted id callback
-    CPrimitive sp ty op (CArgument at cell (CArgument bt callback (CArgumentsEnd end))) | (op == "memo-init") ->
-      use-count-sequence (use-count interrupted id cell) (use-count-choice (Some (0, 0)) (use-count-once interrupted id callback))
-    CPrimitive sp ty op (CArgument at callback (CArgumentsEnd end)) | op == "thunk-delay" ->
-      use-count-choice (Some (0, 0)) (use-count-once interrupted id callback)
-    CSpawn sp ty token callback ->
-      use-count-after interrupted token (use-count interrupted id token) (use-count-once interrupted id callback)
-    -- A parallel callback runs inside its call and is dropped before the
-    -- call returns, so its body is a one-shot frame: a `%1` capture used
-    -- once there moves into it, and a second branch using the same value is
-    -- the ordinary `used 2 time(s)` (design/parallel-evaluation.md 2.3).
-    CPrimitive sp ty op (CArgument at f (CArgument bt g (CArgumentsEnd end))) | (op == "par-both") ->
-      use-count-sequence (use-count-once interrupted id f) (use-count-once interrupted id g)
-    -- `parMap` and `parTabulate` run their callback once per index, so a
-    -- use inside it is unbounded, not one-shot: the parallel capture rule
-    -- reports the move (`par-definition-error`), which is the specific
-    -- refusal section 2.3 states.
-    CPrimitive sp ty op (CArgument at first (CArgument bt second (CArgumentsEnd end))) | (op == "par-tabulate") ->
-      use-count-sequence (use-count interrupted id first) (use-count-unbounded id second)
-    CPrimitive sp ty op (CArgument at callback (CArgument bt input (CArgumentsEnd end))) | (op == "par-map") ->
-      use-count-sequence (use-count-unbounded id callback) (use-count interrupted id input)
-    CHandle sp ty label residual body handled-by -> use-count-after interrupted handled-by (use-count interrupted id handled-by)
-      (use-count (resuming-context sp interrupted label handled-by) id body)
-    other -> use-count-list interrupted id (runtime-term-children term)
-  -- A many-shot frame: any use inside the callback is unbounded.
-  use-count-unbounded :: Nat -> CoreTerm -> Option (Nat, Nat)
-  use-count-unbounded id callback = case callback of
-    CLambda sp ty p body -> if task-id-present id (task-pattern-ids p) then Some (0, 0) else (if task-id-present id (task-free-ids body) then None else Some (0, 0))
-    other -> use-count Uninterrupted id callback
-  task-free-ids :: CoreTerm -> List Nat
-  task-free-ids body = case task-free [] body of
-    [] -> []
-    free -> par-free-ids free
-  par-free-ids :: List (Nat, UType) -> List Nat
-  par-free-ids free = case free of [] -> []; (id, ty) : rest -> id : (par-free-ids rest)
-  use-pattern-total :: CorePattern -> Bool
-  use-pattern-total p = case p of CPWild sp ty -> True; CPVar sp ty id name -> True; CPAs sp ty id name inner -> use-pattern-total inner; other -> False
-  use-count-row :: UseInterruptions -> Nat -> CoreTerm -> CoreTerm -> Option (Nat, Nat)
-  use-count-row interrupted id body rest = case body of
-    CGuard sp ty guard value ->
-      let branch = use-count interrupted id value in
-      let next = if core-alternative-covers body then branch else use-count-choice branch (use-count-alternatives interrupted id rest) in
-      use-count-after interrupted guard (use-count interrupted id guard) next
-    CLet sp ty key name sc rhs value -> use-count-after interrupted rhs (use-count interrupted id rhs) (use-count-row interrupted id value rest)
-    CMemoScope sp ty region value -> use-count-row interrupted id value rest
-    CRequire sp ty value -> use-count-row interrupted id value rest
-    CDischarge sp ty evidence _ value -> use-count-row interrupted id value rest
-    CProved sp ty evidence value -> use-count-row interrupted id value rest
-    CRefine sp ty evidence value -> use-count-row interrupted id value rest
-    CRefineProof sp ty witness value -> use-count-row interrupted id value rest
-    CForget sp ty value -> use-count-row interrupted id value rest
-    CCast sp ty value -> use-count-row interrupted id value rest
-    other -> use-count interrupted id body
-  use-count-alternatives :: UseInterruptions -> Nat -> CoreTerm -> Option (Nat, Nat)
-  use-count-alternatives interrupted id alts = case alts of
-    CAlternative sp p body (CAlternativesEnd end) -> use-count interrupted id body
-    CAlternative sp p body rest -> if task-id-present id (task-pattern-ids p) then use-count-alternatives interrupted id rest
-      else if use-pattern-total p then use-count-row interrupted id body rest
-      else use-count-choice (use-count-row interrupted id body rest) (use-count-alternatives interrupted id rest)
-    other -> None
-  -- Pattern matching consumes the outer value of a destructuring pattern.
-  -- A variable, or an alias for a wildcard, instead exposes that value to
-  -- the body. Other alias forms need joint accounting for the alias and
-  -- the inner pattern before they can check a restricted argument.
-  -- A generated record projection selects exactly one field by binder
-  -- identity. Field positions, including each enclosing projection, decide
-  -- whether two places overlap. Display labels alone are insufficient.
-  projected-slot :: Nat -> Nat -> CorePattern -> Option Nat
-  projected-slot binder index fields = case fields of
-    CPField sp (CPVar at ty id name) rest | id == binder && string-starts-with "#record-field:" name ->
-      if remaining-wild-fields rest then Some index else None
-    CPField sp (CPWild at ty) rest -> projected-slot binder (index + 1) rest
-    other -> None
-  remaining-wild-fields :: CorePattern -> Bool
-  remaining-wild-fields fields = case fields of
-    CPDone end -> True
-    CPField sp (CPWild at ty) rest -> remaining-wild-fields rest
-    other -> False
-  record-place :: Nat -> CoreTerm -> Option (List Nat)
-  record-place root term = case term of
-    CLocal sp ty id name [] -> if id == root then Some [] else None
-    CCase sp ty source (CAlternative at (CPConstructor site carrier ctor actuals scheme fields)
-      (CLocal field-site field-type binder name []) (CAlternativesEnd end)) | string-starts-with "#record-field:" name ->
-      (case (projected-slot binder 0 fields, record-place root source) of
-        (Some index, Some path) -> Some (path <> [index])
-        other -> None)
-    other -> None
-  place-prefix :: List Nat -> List Nat -> Bool
-  place-prefix first second = case (first, second) of
-    ([], rest) -> True
-    (a : more, b : tail) -> a == b && place-prefix more tail
-    other -> False
-  projected-places :: Nat -> List CoreTerm -> List (List Nat)
-  projected-places root terms = case terms of
-    [] -> []
-    first : rest -> (case record-place root first of
-      Some [] -> projected-places root rest
-      Some path -> path : (projected-places root rest)
-      None -> projected-places root (runtime-term-children first) <> projected-places root rest)
-  max-place-uses :: UseInterruptions -> Nat -> CoreTerm -> List (List Nat) -> Nat -> Nat -> Option (Nat, Nat)
-  max-place-uses policy id body paths min-uses max-uses = case paths of
-    [] -> Some (min-uses, max-uses)
-    path : rest -> case use-count (CountingPlace path policy) id body of
-      Some (low, high) -> max-place-uses policy id body rest (if low > min-uses then low else min-uses) (if high > max-uses then high else max-uses)
-      None -> None
-  -- Any use consumes the root at least once. On each path the most-used
-  -- field counts repeated transfers, while disjoint fields share one split.
-  local-use-count :: TypingContext -> Nat -> CoreTerm -> Option (Nat, Nat)
-  local-use-count context id body = let policy = ResumingContext context empty-row in
-    let direct = use-count policy id body in case direct of
-      Some (low, high) | high > 1 -> (case projected-places id [body] of
-        [] -> direct
-        paths -> (case max-place-uses policy id body paths (if low == 0 then 0 else 1) 0 of
-          Some bounds -> Some bounds
-          None -> None))
-      other -> direct
-  pattern-use-count :: TypingContext -> CorePattern -> CoreTerm -> Option (Nat, Nat)
-  pattern-use-count context pattern body = case pattern of
-    CPVar sp ty id name -> local-use-count context id body
-    CPErasedValue sp ty id name -> local-use-count context id body
-    CPWild sp ty -> Some (0, 0)
-    CPAs sp ty id name (CPWild at inner) -> local-use-count context id body
-    CPAs sp ty id name inner -> None
-    CPConstructor sp ty name actuals ctor fields -> Some (1, 1)
-    CPTuple sp ty fields -> Some (1, 1)
-    CPInt sp ty text -> Some (1, 1)
-    CPString sp ty text -> Some (1, 1)
-    CPChar sp ty text -> Some (1, 1)
-    CPSymbol sp ty text -> Some (1, 1)
-    other -> None
-  use-count-fits :: ArrowUsage -> Option (Nat, Nat) -> Bool
-  use-count-fits usage count = case (usage, count) of
-    (UsageZero, Some (0, 0)) -> True
-    (UsageOne, Some (1, 1)) -> True
-    (UsageAffine, Some (low, high)) -> high <= 1
-    other -> False
-  -- A record projection elaborates to one constructor match returning its
-  -- generated field binder. Follow only that binder back to the actual place.
-  copies-place :: Nat -> CoreTerm -> Bool
-  copies-place id value = case value of
-    CLocal sp ty key name actuals -> id == key
-    CCase sp ty source (CAlternative at pattern (CLocal field-sp field-ty key name []) (CAlternativesEnd end)) ->
-      string-starts-with "#record-field:" name && task-id-present key (task-pattern-ids pattern) && copies-place id source
-    other -> False
-  -- A strict alias moves the value and inherits the original use obligation.
-  alias-usage-error :: TypingContext -> ArrowUsage -> Nat -> CoreTerm -> Option (Span, String)
-  alias-usage-error context usage id term = case term of
-    CLet sp ty key name sc (CLocal at carrier original display []) body | id == original ->
-      let count = local-use-count context key body in
-      if not (use-count-fits usage count) then Some (sp, usage-message usage <> usage-detail count)
-      else (case alias-usage-error context usage key body of
-        Some error -> Some error
-        None -> alias-usage-error context usage id body)
-    CPrimitive sp ty name (CArgument at value (CArgumentsEnd end)) | (name == "copy-out") ->
-      case borrow-type-parts (task-base (core-type value)) of
-        None -> if copies-place id value then Some (sp, "multiplicity " <> arrow-usage-text usage <> ": copyOut would duplicate a restricted value")
-          else alias-usage-error context usage id value
-        Some borrowed -> alias-usage-error context usage id value
-    other -> alias-children-error context usage id (runtime-term-children term)
-  alias-children-error :: TypingContext -> ArrowUsage -> Nat -> List CoreTerm -> Option (Span, String)
-  alias-children-error context usage id children = case children of
-    [] -> None
-    first : rest -> case alias-usage-error context usage id first of
-      Some error -> Some error
-      None -> alias-children-error context usage id rest
-  pattern-usage-allowed :: TypingContext -> UType -> CorePattern -> CoreTerm -> Bool
-  pattern-usage-allowed context function pattern body = case pattern-usage-error context (Span 0 0 1 1) function pattern body of
-    None -> True
-    Some error -> False
   annotated-arrow :: UType -> Bool
   annotated-arrow ty = case ty of UUsageArrow usage arrow -> True; other -> False
   -- The observed use count, named the way a reader counts uses: never,
   -- on some paths only, or a number.
-  usage-detail :: Option (Nat, Nat) -> String
-  usage-detail count = case count of
-    Some (0, 0) -> " (never used)"
-    Some (0, high) -> " (unused on some path)"
-    Some (low, high) -> if low == high then string-concat-all [" (used ", nat-to-string high, " time(s))"]
-      else string-concat-all [" (used ", nat-to-string low, " to ", nat-to-string high, " time(s))"]
-    None -> " (captured by a closure that can use it unboundedly)"
-  usage-message :: ArrowUsage -> String
-  usage-message usage = case usage of
-    UsageZero -> "multiplicity %0: an erased argument must never be used at runtime"
-    UsageOne -> "multiplicity %1: the argument must be used exactly once on every path"
-    UsageAffine -> "multiplicity %aff: the argument must be used at most once on every path"
-    UsageMany -> "multiplicity %many: the argument needs structural Share evidence"
-  pattern-usage-error :: TypingContext -> Span -> UType -> CorePattern -> CoreTerm -> Option (Span, String)
-  pattern-usage-error context sp function pattern body = case function of
-    UUsageArrow usage arrow ->
-      let site = case pattern of CPVar at ty id name -> at; CPErasedValue at ty id name -> at; CPWild at ty -> at; CPAs at ty id name inner -> at; other -> sp in
-      if (case usage of UsageMany -> True; other -> False) then (if task-shareable context [] 64 (pattern-type pattern) then None
-        else Some (site, usage-message usage <> usage-detail (pattern-use-count context pattern body))) else
-      let count = pattern-use-count context pattern body in
-      if not (use-count-fits usage count) then Some (site, usage-message usage <> usage-detail count)
-      else (case pattern of
-        CPVar at ty id name -> alias-usage-error context usage id body
-        CPErasedValue at ty id name -> alias-usage-error context usage id body
-        CPAs at ty id name (CPWild inner carrier) -> alias-usage-error context usage id body
-        other -> None)
-    other -> None
-  -- Before a guard commits to this equation, a later equation can still
-  -- receive the same argument. An owned argument cannot move on that path.
   guard-falls-through :: CoreTerm -> Bool
   guard-falls-through body = case body of
     CGuard sp ty guard value -> not (core-alternative-covers body)
@@ -1621,21 +582,6 @@ module Cinch.Typing where
   task-active-regions scopes regions = case regions of [] -> []; region : rest -> if task-region-present region scopes then region : (task-active-regions scopes rest) else task-active-regions scopes rest
   -- A checked source forwarder delegates its capture and lifetime checks to
   -- a saturated call in the same compilation. It cannot escape as a value.
-  task-arrow-output :: UType -> UType
-  task-arrow-output ty = case ty of UFun domain output -> output; UFunEff domain row output -> output; UPi id name domain row output -> output; other -> UError
-  task-forwarder-type :: UType -> Bool
-  task-forwarder-type ty = task-handle-type (task-arrow-output (task-arrow-output ty))
-  task-source-forwarder :: CoreDefinition -> Bool
-  task-source-forwarder definition =
-    case (opening-value-types (definition.openings), definition.givens, definition.clauses) of
-      ([], [], [CoreClause sp [CPVar token-at token-ty token-id token-name, CPVar body-at body-ty body-id body-name] (CSpawn spawn-at result (CLocal token-use scope key scope-name []) (CLocal body-use callback body-key callback-name []))]) ->
-        token-id == key && body-id == body-key && token-id /= body-id
-          && task-forwarder-type (scheme-body (definition.scheme)) && checked-spawn result (CLocal token-use scope key scope-name []) (CLocal body-use callback body-key callback-name [])
-      other -> False
-  task-forwarder-names :: List CoreDefinition -> List String
-  task-forwarder-names definitions = case definitions of
-    [] -> []
-    definition : rest -> if task-source-forwarder definition then (definition.name) : (task-forwarder-names rest) else task-forwarder-names rest
   task-reference-forwarder :: TypingContext -> CoreTerm -> Bool
   task-reference-forwarder context term = case term of
     CUse sp ty name role actuals -> context-task-forwarder context name
@@ -1746,40 +692,6 @@ module Cinch.Typing where
   -- | Check the instantiated fields before moving a constructor into a task.
   -- Borrowed fields can refer outside the task. An opaque imported datatype
   -- without field evidence cannot establish transfer safety from its handle alone.
-  task-transfer-safe :: TypingContext -> List UType -> Nat -> UType -> Bool
-  task-transfer-safe context seen fuel ty = if fuel == 0 then False else
-    let base = task-base ty in
-    let remaining = fuel - 1 in
-    case borrow-type-parts base of
-      Some (mutable, region, carrier) -> not mutable && task-shareable context [] remaining carrier
-      None -> (case lazy-parts base of
-        Some cell -> False
-        None -> (case base of
-          UTuple fields -> task-transfer-safe context seen remaining fields
-          USigma id name domain body -> task-transfer-safe context seen remaining domain && task-transfer-safe context seen remaining body
-          UArg first rest -> task-transfer-safe context seen remaining first && task-transfer-safe context seen fuel rest
-          other -> if task-seen-type base seen then True else
-            (case task-type-spine base [] of
-              (UCon name kind, args) -> if cell-type-name name then task-types-property context True [] remaining args else if array-type-name name then task-transfer-types context seen remaining [] args else
-                (case hash-map-lookup name (context.data-map) of
-                  Some d -> list-length args == list-length (core-data-params d) && (case core-data-constructors d of
-                    [] -> task-usage-transfer context name args (base : seen) remaining
-                    fields -> task-transfer-constructors context (base : seen) remaining (task-actuals (core-data-params d) args) fields)
-                  None -> (case task-usage-fields context name args of
-                    Some fields -> task-transfer-types context (base : seen) remaining [] fields
-                    None -> (case borrow-regions base of [] -> True; other -> False)))
-              other -> (case borrow-regions base of [] -> True; other -> False))))
-  task-transfer-types :: TypingContext -> List UType -> Nat -> List (Nat, UType) -> List UType -> Bool
-  task-transfer-types context seen fuel pairs types = case types of
-    [] -> True
-    ty : rest -> task-transfer-safe context seen fuel (substitute-bound pairs ty) && task-transfer-types context seen fuel pairs rest
-  task-transfer-constructors :: TypingContext -> List UType -> Nat -> List (Nat, UType) -> List CoreConstructor -> Bool
-  task-transfer-constructors context seen fuel pairs constructors = case constructors of
-    [] -> True
-    ctor : rest -> task-transfer-types context seen fuel pairs (core-constructor-fields ctor)
-      && task-transfer-constructors context seen fuel pairs rest
-  -- A non-shareable value can move into the direct, one-shot task body
-  -- only when its source binder has its own checked usage obligation.
   task-free-transfer :: TypingContext -> List TaskLocal -> CoreTerm -> List (Nat, UType) -> Bool
   task-free-transfer context env body free = case free of
     [] -> True
@@ -2333,22 +1245,6 @@ module Cinch.Typing where
     CGuard sp ty guard body -> resource-across-multishot effects ids (after || linear-reference ids body || linear-reference ids rest) guard
       || resource-across-multishot effects ids after body
     other -> resource-across-multishot effects ids after arm
-  handler-usage-error :: TypingContext -> Span -> Bool -> CoreTerm -> Option (Span, String)
-  handler-usage-error context site exact term = case term of
-    CHandler sp ty returned clauses -> (case handler-parts ty of
-      Some (label, input, output, row) -> (case effect-for-label label (context.effects) of
-        Some declaration -> handler-clause-usage exact declaration label (declaration.effect-operations) clauses
-        None -> None)
-      None -> None)
-    other -> if exact then Some (site, "a handler with a linear continuation must be written inline and its resumption must be used exactly once") else None
-  handler-clause-usage :: Bool -> CoreEffect -> UType -> List CoreOperation -> CoreTerm -> Option (Span, String)
-  handler-clause-usage exact decl label ops clauses = case (ops, clauses) of
-    (operation : rest, CHandlerOperation sp slot openings row closure more) -> (case handler-operation-scheme decl label operation of
-      Some sc -> if handler-resumption-count-for exact (operation.operation-multishot) (substitute-bound openings (scheme-body sc)) closure then handler-clause-usage exact decl label rest more
-        else Some (sp, if exact then "multiplicity %1: a handler resumption that captures a linear value must be used exactly once" else "multiplicity %aff: a one-shot handler resumption must be used at most once")
-      None -> None)
-    other -> None
-
   par-callback-error :: TypingContext -> List Nat -> List (Nat, String, UType) -> Span -> String -> Bool -> CoreTerm -> Option (Span, String)
   par-callback-error context owned bound sp op many-shot callback = case callback of
     CLambda at ty p body -> par-captures-error context owned ((par-pattern-id p, par-pattern-name p, pattern-type p) : bound) sp op many-shot (task-free (task-pattern-ids p) body)
@@ -2447,10 +1343,6 @@ module Cinch.Typing where
       case failure of Some error -> failure; None -> task-clauses-error context prefix declared rest
   task-patterns-present :: List CorePattern -> Bool
   task-patterns-present patterns = case patterns of [] -> False; p : rest -> task-scoped-type (pattern-type p) || affine-thunk (pattern-type p) || task-patterns-present rest
-  checked-spawn :: UType -> CoreTerm -> CoreTerm -> Bool
-  checked-spawn expected token body = case (scope-parameters (core-type token), task-body-parts (core-type body)) of
-    (Some (owner, region), Some (error, value, row)) -> equal-type expected (task-type region error value)
-    other -> False
   checked-scope :: TypingContext -> TypeScope -> ProofScope -> List Proposition -> UType -> UType -> CoreEvidence -> CoreTerm -> Bool
   checked-scope context scope gamma facts expected region evidence callback = case (region, scope-callback-parts (core-type callback)) of
     (URigid id name level KRegion, Some (owner, bound, row, result)) -> equal-type region bound && equal-type expected result
@@ -2458,28 +1350,6 @@ module Cinch.Typing where
       && evidence-types context scope evidence && equal-type (evidence-type evidence) (UApp (UCon "b.Io" (KFun KRegion KType)) owner)
       && (case add-rigid-kind id KRegion scope of Some opened -> checked-term context opened gamma facts callback; None -> False)
     other -> False
-  effect-for-label :: UType -> List CoreEffect -> Option CoreEffect
-  effect-for-label label declarations = case declarations of
-    [] -> None
-    declaration : rest -> case handler-label-name label of
-      Some name -> if name == declaration.effect-name then Some declaration else effect-for-label label rest
-      None -> None
-  handler-label-name :: UType -> Option String
-  handler-label-name label = case label of UCon name kind -> Some name; UApp f x -> handler-label-name f; other -> None
-  handler-openings-match :: List Quant -> List (Nat, UType) -> List (Nat, UType) -> Bool
-  handler-openings-match qs entries prior = case (qs, entries) of
-    ([], []) -> True
-    (q : rest, (key, URigid id name level kind) : more) -> key == q.id
-      && kind-equal kind (map-kind-types (substitute-bound prior) (q.kind))
-      && handler-openings-match rest more ((key, URigid id name level kind) : prior)
-    other -> False
-  handler-return-row :: UType -> Option UType
-  handler-return-row ty = case ty of UFun a b -> Some empty-row; UFunEff a row b -> Some row; other -> None
-  handler-operation-rows :: CoreTerm -> UType
-  handler-operation-rows operations = case operations of
-    CHandlerEnd sp -> empty-row
-    CHandlerOperation sp slot openings row closure rest -> union-effects row (handler-operation-rows rest)
-    other -> UError
   handler-operations-typed :: TypingContext -> TypeScope -> ProofScope -> List Proposition -> CoreEffect -> UType -> UType -> List CoreOperation -> CoreTerm -> Bool
   handler-operations-typed context scope gamma facts declaration label output expected operations = case (expected, operations) of
     ([], CHandlerEnd sp) -> True
@@ -2505,8 +1375,6 @@ module Cinch.Typing where
         Some declaration -> handler-operations-typed context scope gamma facts declaration label output (declaration.effect-operations) operations
         None -> False)
     other -> False
-  handler-operation-names :: List CoreOperation -> List String
-  handler-operation-names operations = case operations of [] -> []; first : rest -> (first.operation-name) : (handler-operation-names rest)
   checked-handle :: TypingContext -> TypeScope -> ProofScope -> List Proposition -> UType -> UType -> UType -> CoreTerm -> CoreTerm -> Bool
   checked-handle context scope gamma facts ty label residual body handled-by = wf context scope label && wf context scope residual
     && checked-term context scope gamma facts body && checked-term context scope gamma facts handled-by
@@ -2546,14 +1414,6 @@ module Cinch.Typing where
           other -> base) in
         checked-term context bound next (prepend-ref-set-post-fact gamma facts rhs (facts-after-writes gamma more writes)) body
       None -> False)
-  recursive-type-scope :: TypingContext -> TypeScope -> CoreTerm -> Option TypeScope
-  recursive-type-scope context scope members = case members of
-    CRecursiveBindingsEnd -> Some scope
-    CRecursiveBinding id name value rest -> let scheme = mono (core-type value) in
-      if scheme-well-formed-in (context.kinds) scope scheme && body-scheme-authorized (context-bodies context) scheme
-      then (case add-local-scheme id scheme scope of Some bound -> recursive-type-scope context bound rest; None -> None)
-      else None
-    other -> None
   checked-recursive-functions :: TypingContext -> TypeScope -> ProofScope -> List Proposition -> CoreTerm -> Bool
   checked-recursive-functions context scope gamma facts members = case members of
     CRecursiveBindingsEnd -> True
@@ -2566,14 +1426,6 @@ module Cinch.Typing where
     CRecursiveBinding id name value rest ->
       checked-term context scope gamma facts value && checked-recursive-values context scope gamma facts rest
     other -> False
-  openings-scope :: TypingContext -> TypeScope -> List (Nat, UType) -> Option TypeScope
-  openings-scope context scope openings = case openings of
-    [] -> Some scope
-    (key, URigid id name level kind) : rest -> if checked-body-type-authorized (context-body-context context) (UBound id name kind) && kind-well-formed-in (context.kinds) scope kind then
-      (case add-rigid-kind id kind scope of Some bound -> openings-scope context bound rest; None -> None) else None
-    (key, UIndex carrier (IRigid id name level)) : rest -> if checked-body-type-authorized (context-body-context context) carrier && wf context scope carrier then
-      (case add-rigid-kind id (value-kind carrier) scope of Some bound -> openings-scope context bound rest; None -> None) else None
-    other -> None
   private-scope :: TypeScope -> List (Nat, Kind) -> Option TypeScope
   private-scope scope entries = case entries of [] -> Some scope; (id, kind) : rest -> case add-rigid-kind id kind scope of Some bound -> private-scope bound rest; None -> None
   private-kinds :: TypingContext -> TypeScope -> List (Nat, Kind) -> Bool
