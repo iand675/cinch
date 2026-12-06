@@ -560,16 +560,15 @@ pub unsafe extern "C" fn cinch_text_hmac_sha256(key: i64, message: i64) -> i64 {
 
 /// `textF64ToDecimal :: F64 -> Bytes`: the shortest round-trip decimal
 /// text of one float (`{:e}` scientific form), as a fresh buffer.
+///
+/// Uses Dragonbox (Junekey Jeon, 2020) with a 128-bit power-of-10 cache and
+/// 2-digit-pair lookup formatting (`seed/runtime/src/dragonbox.rs`), avoiding
+/// Dragon4 arbitrary-precision bignum arithmetic and secondary formatting buffers.
 #[unsafe(no_mangle)]
 pub extern "C" fn cinch_text_f64_to_decimal(v: f64) -> i64 {
-    use std::io::Write as _;
-    let mut buf = [0u8; 64];
-    let mut cursor = std::io::Cursor::new(&mut buf[..]);
-    if write!(cursor, "{v:e}").is_ok() {
-        let len = cursor.position() as usize;
-        return crate::abi::box_bytes_copy_slice(&buf[..len]);
-    }
-    crate::abi::box_bytes(crate::bytes::Bytes::from(format!("{v:e}").into_bytes()))
+    let mut buf = [0u8; 32];
+    let len = crate::dragonbox::format_f64_scientific(v, &mut buf);
+    crate::abi::box_bytes_copy_slice(&buf[..len])
 }
 
 /// `textF64FromDecimal :: Bytes -> F64`: the float one decimal spelling
@@ -803,6 +802,107 @@ mod tests {
         assert_eq!(text(2.5), "2.5e0");
         assert_eq!(text(-42.0), "-4.2e1");
         assert_eq!(text(100.0), "1e2");
+        assert_eq!(text(0.0), "0e0");
+        assert_eq!(text(-0.0), "-0e0");
+        assert_eq!(text(f64::NAN), "NaN");
+        assert_eq!(text(f64::INFINITY), "inf");
+        assert_eq!(text(f64::NEG_INFINITY), "-inf");
+    }
+
+    #[test]
+    fn dragonbox_f64_matches_roundtrip_and_shortest_across_edge_and_random_inputs() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let next = |s: &mut u64| -> u64 {
+            *s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = *s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        let mut special: Vec<f64> = vec![
+            0.0, -0.0, 1.0, -1.0, 0.5, 2.5, 100.0, 1e21, 1e-7, 1e16, 1e17, 1e22, 1e23,
+            f64::MIN_POSITIVE, -f64::MIN_POSITIVE, f64::MAX, f64::MIN,
+            f64::from_bits(1), f64::from_bits(0x8000_0000_0000_0001),
+            f64::from_bits(0x000f_ffff_ffff_ffff), // max subnormal
+            f64::from_bits(0x3ff0_0000_0000_0001), // 1 + ulp
+            f64::from_bits(0x3fef_ffff_ffff_ffff), // 1 - ulp/2
+            9007199254740991.0, 9007199254740992.0, 9007199254740994.0,
+        ];
+        // Include powers of 2 and boundary mantissas across all exponents.
+        for exp in 0u64..=2046 {
+            for frac in [0u64, 1, 2, (1 << 51), (1 << 52) - 2, (1 << 52) - 1] {
+                if exp == 0 && frac == 0 {
+                    continue;
+                }
+                special.push(f64::from_bits((exp << 52) | frac));
+                special.push(f64::from_bits((1u64 << 63) | (exp << 52) | frac));
+            }
+        }
+        // Plus 100,000 random finite f64s.
+        for _ in 0..100_000 {
+            let r = next(&mut seed);
+            let exp = ((r >> 1) % 2047) as u64;
+            let frac = (r >> 12) & ((1u64 << 52) - 1);
+            if exp == 0 && frac == 0 {
+                continue;
+            }
+            let sign = (r & 1) << 63;
+            special.push(f64::from_bits(sign | (exp << 52) | frac));
+        }
+        for v in special {
+            let word = cinch_text_f64_to_decimal(v);
+            let buf = unsafe { crate::abi::as_bytes(word) };
+            let s = std::str::from_utf8(buf.as_slice()).expect("ascii");
+            let rust_sci = format!("{v:e}");
+            let parsed: f64 = s.parse().expect("valid decimal");
+            assert_eq!(parsed.to_bits(), v.to_bits(), "roundtrip failed for {v:e}: got {s}");
+            // Verify shortest length matches Rust's flt2dec shortest output.
+            assert_eq!(
+                s.len(),
+                rust_sci.len(),
+                "length mismatch for {v:e}: dragonbox={s} vs rust={rust_sci}"
+            );
+            unsafe { crate::rc::cinch_drop(word) };
+        }
+    }
+
+    #[test]
+    fn dragonbox_f32_matches_roundtrip_and_shortest_across_edge_and_random_inputs() {
+        let mut seed = 0x1234_5678_9abc_def0u64;
+        let next = |s: &mut u64| -> u64 {
+            *s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = *s;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        let mut cases: Vec<f32> = Vec::new();
+        for exp in 0u32..=254 {
+            for frac in [0u32, 1, 2, (1 << 22), (1 << 23) - 2, (1 << 23) - 1] {
+                if exp == 0 && frac == 0 {
+                    continue;
+                }
+                cases.push(f32::from_bits((exp << 23) | frac));
+                cases.push(f32::from_bits((1u32 << 31) | (exp << 23) | frac));
+            }
+        }
+        for _ in 0..100_000 {
+            let r = next(&mut seed);
+            let exp = ((r >> 1) % 255) as u32;
+            let frac = ((r >> 9) as u32) & ((1u32 << 23) - 1);
+            if exp == 0 && frac == 0 {
+                continue;
+            }
+            let sign = ((r & 1) as u32) << 31;
+            cases.push(f32::from_bits(sign | (exp << 23) | frac));
+        }
+        for v in cases {
+            let (sig, exp10) = crate::dragonbox::dragonbox_f32_parts(v);
+            assert!(sig != 0 && sig % 10 != 0, "trailing zero in f32 {v:e}: sig={sig}");
+            let s = format!("{}{sig}e{exp10}", if v.is_sign_negative() { "-" } else { "" });
+            let parsed: f32 = s.parse().expect("valid f32 decimal");
+            assert_eq!(parsed.to_bits(), v.to_bits(), "f32 roundtrip failed for {v:e}: {s}");
+        }
     }
 
     #[test]

@@ -600,6 +600,7 @@ mod entropy;
 mod entropy_boundary_tests;
 pub mod effects;
 pub mod engine_thread;
+pub mod dragonbox;
 pub mod error;
 pub mod escape;
 pub mod heap;
