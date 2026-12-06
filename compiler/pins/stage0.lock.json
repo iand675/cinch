@@ -1,11 +1,11 @@
 {
-  "commit": "6bca50d7914f2a445c0acfdcd39cbac21382443b",
-  "description": "ABI 10 seed with Phase 4 stdlib-next-wave (OS/Env/File/FilePath/Net/Syslog/Process, slog, streaming adapters, Image wave, and List.map[TR]/take[O] roots).",
+  "commit": "eb5a7a064a4e5bb1ed1347c0fc6819a6c7081eac",
+  "description": "ABI 10 seed with fast-compact, aeson-json-generics, and full Lean/Verus proof system (state-of-the-art conditional/contextual simplify, mutation-carrying proofs, ring/positivity/nlinarith/grind, and verified stdlib).",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "6bca50d7914f2a445c0acfdcd39cbac21382443b",
+  "revision": "eb5a7a064a4e5bb1ed1347c0fc6819a6c7081eac",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "99dcc3d2691ac80d78a9f8f74fb0a1fa9dbf3fd88c2668486984246cab2a373e",
-  "source_sha256": "99dcc3d2691ac80d78a9f8f74fb0a1fa9dbf3fd88c2668486984246cab2a373e"
+  "source_hash": "440071a2d50f217c5475c6beddef561065f0efd298ff3680fa3d63745d4becc8",
+  "source_sha256": "440071a2d50f217c5475c6beddef561065f0efd298ff3680fa3d63745d4becc8"
 }
