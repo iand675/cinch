@@ -135,13 +135,29 @@ module Data.MapHash where
   maphash-seed-from-u128 :: U128 -> MapSeed
   maphash-seed-from-u128 bits = MapSeedBits bits
 
+  -- | Allocate an independent byte buffer from a checked non-negative signed length.
+  alloc-bytes-i64 :: I64 -> Bytes
+  alloc-bytes-i64 n = if 0 <= n then bytes-new (nat-from-i64 n) else bytes-new 0
+
+  -- | Copy a checked half-open byte slice using non-negative machine offsets and counts.
+  copy-slice-i64 :: Bytes -> Bytes -> I64 -> I64 -> I64 -> Unit
+  copy-slice-i64 dst src di si n =
+    if 0 < n && 0 <= di && 0 <= si then
+      let ndi = nat-from-i64 di in
+      let nsi = nat-from-i64 si in
+      let nn = nat-from-i64 n in
+      if ndi + nn <= bytes-len dst && nsi + nn <= bytes-len src then
+        bytes-copy-range dst src ndi nsi nn
+      else ()
+    else ()
+
   -- | Encode a MapSeed as a fresh 16-byte big-endian buffer.
   maphash-seed-bytes :: MapSeed -> Bytes
   maphash-seed-bytes seed = case seed of
     MapSeedBits bits -> do
       out <- bytes-new 16
-      if 8 <= bytes-len out then bytes-write-le64 out 0 (swap-bytes-u64 (high-u64 bits)) else ()
-      if 16 <= bytes-len out then bytes-write-le64 out 8 (swap-bytes-u64 (low-u64 bits)) else ()
+      if 8 <= bytes-len-i64 out then bytes-write-le64 out 0 (swap-bytes-u64 (high-u64 bits)) else ()
+      if 16 <= bytes-len-i64 out then bytes-write-le64 out 8 (swap-bytes-u64 (low-u64 bits)) else ()
       out
 
   -- | Decode a MapSeed from a 16-byte big-endian buffer, returning None for any other length.
@@ -159,11 +175,11 @@ module Data.MapHash where
   -- ---------------------------------------------------------------------
 
   -- | Digest width in bytes (8 bytes for a 64-bit digest).
-  maphash-size :: Nat
+  maphash-size :: U64
   maphash-size = 8
 
   -- | Preferred streaming write block size in bytes (128 bytes).
-  maphash-block-size :: Nat
+  maphash-block-size :: U64
   maphash-block-size = 128
 
   -- | Immutable streaming hash state holding its seed, 128-bit accumulator, 0..7-byte tail and total length.
@@ -196,31 +212,33 @@ module Data.MapHash where
       MapHashState k0 k1 (init-lane0 k0 k1) (init-lane1 k0 k1) 0 0 0
 
   -- | Pack trailing bytes from b starting at pos in little-endian order at the given bit shift.
-  read-tail-bytes :: Bytes -> Nat -> U32 -> U64 -> U64
+  read-tail-bytes :: Bytes -> I64 -> U32 -> U64 -> U64
   read-tail-bytes b pos shift acc = with (add = WrappingAddU32) in
-    if pos < bytes-len b then
+    if 0 <= pos && pos < bytes-len-i64 b then
       let
-        byte = wrapping-i64-to-u64 (nat-to-i64 (bytes-get b pos))
+        byte = u8-to-u64 (bytes-get-u8-at b pos)
         next-acc = acc | (byte << shift)
-      in read-tail-bytes b (pos + 1) (shift + 8) next-acc
+      in read-tail-bytes b (wrapping-add-i64 pos 1) (shift + 8) next-acc
     else acc
 
   -- | Pack 0..7 trailing bytes from b starting at pos in little-endian order using a 32-bit load when possible.
-  read-tail :: Bytes -> Nat -> U64
+  read-tail :: Bytes -> I64 -> U64
   read-tail b pos =
-    if pos + 4 <= bytes-len b then
-      let lo32 = u32-to-u64 (bytes-read-le32 b (nat-to-i64 pos)) in
-      read-tail-bytes b (pos + 4) 32 lo32
+    let n = bytes-len b in
+    if 0 <= pos && 4 <= n && nat-from-i64 pos <= n - 4 then
+      let lo32 = u32-to-u64 (bytes-read-le32 b pos) in
+      read-tail-bytes b (wrapping-add-i64 pos 4) 32 lo32
     else
       read-tail-bytes b pos 0 0
 
   -- | Fill a partial 8-byte buffer from b, absorb when full, and delegate remaining aligned blocks.
-  write-fill-buf :: U64 -> U64 -> U64 -> U64 -> U64 -> U8 -> U64 -> Bytes -> Nat -> MapHash
+  write-fill-buf :: U64 -> U64 -> U64 -> U64 -> U64 -> U8 -> U64 -> Bytes -> I64 -> MapHash
   write-fill-buf k0 k1 s0 s1 buf buf-len total-len b pos =
     with (add8 = WrappingAddU8) in with (add64 = WrappingAddU64) in with (mul = WrappingMulU128) in
-    if pos < bytes-len b then
+    let len-i = bytes-len-i64 b in
+    if 0 <= pos && pos < len-i then
       let
-        byte = wrapping-i64-to-u64 (nat-to-i64 (bytes-get b pos))
+        byte = u8-to-u64 (bytes-get-u8-at b pos)
         shift = u8-to-u32 buf-len << 3
         next-buf = buf | (byte << shift)
         next-len = buf-len + 1
@@ -230,40 +248,56 @@ module Data.MapHash where
           p = u64-to-u128 (next-buf ^ s0) * u64-to-u128 (s1 ^ secret2)
           ns0 = (s1 + secret0) ^ low-u64 p
           ns1 = (s0 + next-buf) ^ high-u64 p
-        in write-aligned k0 k1 ns0 ns1 next-total b (pos + 1)
+          n = bytes-len b
+        in if 8 <= n then
+          write-aligned k0 k1 ns0 ns1 next-total b (wrapping-add-i64 pos 1) (n - 8)
+        else
+          write-aligned-tail k0 k1 ns0 ns1 next-total b (wrapping-add-i64 pos 1)
       else
-        write-fill-buf k0 k1 s0 s1 next-buf next-len next-total b (pos + 1)
+        write-fill-buf k0 k1 s0 s1 next-buf next-len next-total b (wrapping-add-i64 pos 1)
     else
       MapHashState k0 k1 s0 s1 buf buf-len total-len
 
-  -- | Absorb complete 8-byte little-endian blocks from b and buffer the remaining 0..7 bytes.
-  write-aligned :: U64 -> U64 -> U64 -> U64 -> U64 -> Bytes -> Nat -> MapHash
-  write-aligned k0 k1 s0 s1 total-len b pos =
-    with (add = WrappingAddU64) in with (mul = WrappingMulU128) in
-    if pos + 8 <= bytes-len b then
+  -- | Buffer the remaining 0..7 bytes when a buffer has fewer than 8 bytes from pos.
+  write-aligned-tail :: U64 -> U64 -> U64 -> U64 -> U64 -> Bytes -> I64 -> MapHash
+  write-aligned-tail k0 k1 s0 s1 total-len b pos =
+    with (add = WrappingAddU64) in
+    let len-i = bytes-len-i64 b in
+    if 0 <= pos && pos < len-i then
       let
-        w = bytes-read-le64 b (nat-to-i64 pos)
-        p = u64-to-u128 (w ^ s0) * u64-to-u128 (s1 ^ secret2)
-        ns0 = (s1 + secret0) ^ low-u64 p
-        ns1 = (s0 + w) ^ high-u64 p
-      in write-aligned k0 k1 ns0 ns1 (total-len + 8) b (pos + 8)
-    else if pos < bytes-len b then
-      let
-        rem = bytes-len b - pos
+        rem = wrapping-sub-i64 len-i pos
         tail = read-tail b pos
-        rem-u8 = wrapping-i64-to-u8 (nat-to-i64 rem)
-        rem-u64 = wrapping-i64-to-u64 (nat-to-i64 rem)
+        rem-u8 = wrapping-i64-to-u8 rem
+        rem-u64 = wrapping-i64-to-u64 rem
       in MapHashState k0 k1 s0 s1 tail rem-u8 (total-len + rem-u64)
     else
       MapHashState k0 k1 s0 s1 0 0 total-len
 
+  -- | Absorb complete 8-byte little-endian blocks from b and buffer the remaining 0..7 bytes.
+  write-aligned :: using (lim8-n + 8 <= bytes-len b) => U64 -> U64 -> U64 -> U64 -> U64 -> (b :: Bytes) -> I64 -> (lim8-n :: Nat) -> MapHash
+  write-aligned k0 k1 s0 s1 total-len b pos lim8-n =
+    with (add = WrappingAddU64) in with (mul = WrappingMulU128) in
+    if 0 <= pos && nat-from-i64 pos <= lim8-n then
+      let
+        w = bytes-read-le64 b pos
+        p = u64-to-u128 (w ^ s0) * u64-to-u128 (s1 ^ secret2)
+        ns0 = (s1 + secret0) ^ low-u64 p
+        ns1 = (s0 + w) ^ high-u64 p
+      in write-aligned k0 k1 ns0 ns1 (total-len + 8) b (wrapping-add-i64 pos 8) lim8-n
+    else
+      write-aligned-tail k0 k1 s0 s1 total-len b pos
+
   -- | Add all bytes of b to the stream hashed by h, returning the updated MapHash.
   maphash-write :: MapHash -> Bytes -> MapHash
   maphash-write h b =
-    if bytes-len b == 0 then h
+    let len-i = bytes-len-i64 b in
+    if eq-i64 len-i 0 then h
     else case h of
       MapHashState k0 k1 s0 s1 buf buf-len total-len ->
-        if buf-len == 0 then write-aligned k0 k1 s0 s1 total-len b 0
+        if buf-len == 0 then
+          let n = bytes-len b in
+          if 8 <= n then write-aligned k0 k1 s0 s1 total-len b 0 (n - 8)
+          else write-aligned-tail k0 k1 s0 s1 total-len b 0
         else write-fill-buf k0 k1 s0 s1 buf buf-len total-len b 0
 
   -- | Add the UTF-8 bytes of s to the stream hashed by h, returning the updated MapHash.
@@ -298,38 +332,52 @@ module Data.MapHash where
 
   -- | Append the 8-byte big-endian digest of h to prefix, returning a fresh buffer.
   maphash-sum :: MapHash -> Bytes -> Bytes
-  maphash-sum h prefix = do
+  maphash-sum h prefix =
     let
       digest = maphash-sum64 h
-      plen = bytes-len prefix
-    out <- bytes-new (plen + 8)
-    bytes-copy-range out prefix 0 0 plen
-    if plen + 8 <= bytes-len out then bytes-write-le64 out (nat-to-i64 plen) (swap-bytes-u64 digest) else ()
-    out
+      plen-i = bytes-len-i64 prefix
+    in
+    case checked-add-i64 plen-i 8 of
+      None -> bytes-new 0
+      Some total-i ->
+        let
+          out = alloc-bytes-i64 total-i
+          copied = copy-slice-i64 out prefix 0 0 plen-i
+          out-n = bytes-len out
+          written = if 8 <= out-n && 0 <= plen-i && nat-from-i64 plen-i <= out-n - 8 then bytes-write-le64 out plen-i (swap-bytes-u64 digest) else ()
+        in out
 
   -- ---------------------------------------------------------------------
   -- One-shot fast paths.
   -- ---------------------------------------------------------------------
 
-  -- | Process complete 8-byte blocks directly into registers and finalize the trailing 0..7 bytes.
-  hash-bytes-loop :: U64 -> U64 -> U64 -> Bytes -> Nat -> U64
-  hash-bytes-loop s0 s1 total-len b pos =
-    with (add = WrappingAddU64) in with (mul = WrappingMulU128) in
-    if pos + 8 <= bytes-len b then
+  -- | Hash remaining 0..7 trailing bytes from pos and finalize.
+  hash-bytes-tail :: U64 -> U64 -> U64 -> Bytes -> I64 -> U64
+  hash-bytes-tail s0 s1 total-len b pos =
+    with (add = WrappingAddU64) in
+    let len-i = bytes-len-i64 b in
+    if 0 <= pos && pos < len-i then
       let
-        w = bytes-read-le64 b (nat-to-i64 pos)
-        p = u64-to-u128 (w ^ s0) * u64-to-u128 (s1 ^ secret2)
-        ns0 = (s1 + secret0) ^ low-u64 p
-        ns1 = (s0 + w) ^ high-u64 p
-      in hash-bytes-loop ns0 ns1 (total-len + 8) b (pos + 8)
-    else if pos < bytes-len b then
-      let
-        rem = bytes-len b - pos
+        rem = wrapping-sub-i64 len-i pos
         tail = read-tail b pos
-        rem-u64 = wrapping-i64-to-u64 (nat-to-i64 rem)
+        rem-u64 = wrapping-i64-to-u64 rem
       in finalize-hash s0 s1 tail (total-len + rem-u64)
     else
       finalize-hash s0 s1 0 total-len
+
+  -- | Process complete 8-byte blocks directly into registers and finalize the trailing 0..7 bytes.
+  hash-bytes-loop :: using (lim8-n + 8 <= bytes-len b) => U64 -> U64 -> U64 -> (b :: Bytes) -> I64 -> (lim8-n :: Nat) -> U64
+  hash-bytes-loop s0 s1 total-len b pos lim8-n =
+    with (add = WrappingAddU64) in with (mul = WrappingMulU128) in
+    if 0 <= pos && nat-from-i64 pos <= lim8-n then
+      let
+        w = bytes-read-le64 b pos
+        p = u64-to-u128 (w ^ s0) * u64-to-u128 (s1 ^ secret2)
+        ns0 = (s1 + secret0) ^ low-u64 p
+        ns1 = (s0 + w) ^ high-u64 p
+      in hash-bytes-loop ns0 ns1 (total-len + 8) b (wrapping-add-i64 pos 8) lim8-n
+    else
+      hash-bytes-tail s0 s1 total-len b pos
 
   -- | Hash a byte buffer in one pass with the given seed, matching streaming maphash-write and maphash-sum64.
   maphash-bytes :: MapSeed -> Bytes -> U64
@@ -338,7 +386,11 @@ module Data.MapHash where
       let
         k0 = low-u64 bits
         k1 = high-u64 bits
-      in hash-bytes-loop (init-lane0 k0 k1) (init-lane1 k0 k1) 0 b 0
+        s0 = init-lane0 k0 k1
+        s1 = init-lane1 k0 k1
+        n = bytes-len b
+      in if 8 <= n then hash-bytes-loop s0 s1 0 b 0 (n - 8)
+      else hash-bytes-tail s0 s1 0 b 0
 
   -- | Hash a UTF-8 string in one pass with the given seed, matching maphash-write-string and maphash-sum64.
   maphash-string :: MapSeed -> String -> U64
@@ -490,14 +542,14 @@ module Data.MapHash where
   -- | Hash a byte buffer framed by its 64-bit byte length so adjacent buffers cannot collide.
   implicit instance MapHashable_Bytes :: MapHashable Bytes where
     maphash-write-value h b =
-      let len-u64 = wrapping-i64-to-u64 (nat-to-i64 (bytes-len b)) in
+      let len-u64 = wrapping-i64-to-u64 (bytes-len-i64 b) in
       maphash-write (write-u64-le h len-u64) b
 
   -- | Hash a string framed by its 64-bit UTF-8 byte length so adjacent strings cannot collide.
   implicit instance MapHashable_String :: MapHashable String where
     maphash-write-value h s =
       let b = string-to-bytes s in
-      let len-u64 = wrapping-i64-to-u64 (nat-to-i64 (bytes-len b)) in
+      let len-u64 = wrapping-i64-to-u64 (bytes-len-i64 b) in
       maphash-write (write-u64-le h len-u64) b
 
   -- | Hash an optional value with a presence tag byte before any contained value.

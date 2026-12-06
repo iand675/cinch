@@ -42,6 +42,8 @@
 -- `FromList` instance (`[a, b, c]` at `Set a` folds `set-insert`).
 module Data.Set where
 
+  import Data.Machine
+
   export Set, Tip, Bin, set-empty, set-insert, set-member, set-to-list, set-size, set-from-list
   export set-delete, set-is-empty, set-union, set-intersection, set-difference, set-subset
   export set-map, set-filter, set-fold
@@ -49,13 +51,13 @@ module Data.Set where
   -- The ordered set: a height-augmented AVL tree over `Ord a`.
   data Set a where
     Tip :: Set a
-    Bin :: Nat -> a -> Set a -> Set a -> Set a
+    Bin :: U64 -> a -> Set a -> Set a -> Set a
 
   set-empty :: forall a. Set a
   set-empty = Tip
 
   -- A node's cached height (leaves are height 0).
-  set-height :: forall a. Set a -> Nat
+  set-height :: forall a. Set a -> U64
   set-height s = case s of
     Tip -> 0
     Bin h _ _ _ -> h
@@ -64,9 +66,9 @@ module Data.Set where
   -- rebuild on the insert path goes through here, so heights stay
   -- honest over the shapes `set-insert` builds.
   bin :: forall a. a -> Set a -> Set a -> Set a
-  bin x l r = case set-height l < set-height r of
-    True -> Bin (1 + set-height r) x l r
-    False -> Bin (1 + set-height l) x l r
+  bin x l r = case lt-u64 (set-height l) (set-height r) of
+    True -> Bin (wrapping-add-u64 1 (set-height r)) x l r
+    False -> Bin (wrapping-add-u64 1 (set-height l)) x l r
 
   -- Rebalance a node whose subtrees' heights differ by at most two
   -- after an insertion (the AVL fixup: a single rotation for the
@@ -75,15 +77,15 @@ module Data.Set where
   balance x l r =
     let hl = set-height l in
     let hr = set-height r in
-    if hr + 1 < hl then rotate-right x l r
-    else if hl + 1 < hr then rotate-left x l r
+    if gt-u64 hl 1 && lt-u64 hr (wrapping-sub-u64 hl 1) then rotate-right x l r
+    else if gt-u64 hr 1 && lt-u64 hl (wrapping-sub-u64 hr 1) then rotate-left x l r
     else bin x l r
 
   -- The left-heavy case.
   rotate-right :: forall a. a -> Set a -> Set a -> Set a
   rotate-right x l r = case l of
     Tip -> bin x l r
-    Bin _ y ll lr -> case set-height lr <= set-height ll of
+    Bin _ y ll lr -> case le-u64 (set-height lr) (set-height ll) of
       True -> bin y ll (bin x lr r)
       False -> case lr of
         Tip -> bin x l r
@@ -93,7 +95,7 @@ module Data.Set where
   rotate-left :: forall a. a -> Set a -> Set a -> Set a
   rotate-left x l r = case r of
     Tip -> bin x l r
-    Bin _ y rl rr -> case set-height rl >= set-height rr of
+    Bin _ y rl rr -> case le-u64 (set-height rl) (set-height rr) of
       True -> bin y (bin x l rl) rr
       False -> case rl of
         Tip -> bin x l r
@@ -124,10 +126,10 @@ module Data.Set where
   set-to-list :: forall a. Set a -> List a
   set-to-list s = set-to-list-into s Nil
 
-  set-size :: forall a. Set a -> Nat
+  set-size :: forall a. Set a -> U64
   set-size s = case s of
     Tip -> 0
-    Bin _ _ l r -> 1 + set-size l + set-size r
+    Bin _ _ l r -> wrapping-add-u64 1 (wrapping-add-u64 (set-size l) (set-size r))
 
   set-from-list :: forall a. using (ord :: Ord a) => List a -> Set a
   set-from-list xs = case xs of

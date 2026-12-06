@@ -143,7 +143,7 @@ module Main where
   -- | Exercise an explicit colliding equivalence and observe the newest equivalent key representative.
   policy-case :: forall r. Unit ->{Mut r} Bool
   policy-case unit =
-    let policy = map-key-policy (\key -> (0 :: Nat)) (\first second -> nat-rem first 10 == nat-rem second 10) in
+    let policy = map-key-policy (\key -> (0 :: U64)) (\first second -> nat-rem first 10 == nat-rem second 10) in
     let map = mutable-map-new-with policy () in
     let first = succeeded (mutable-map-set map 1 (1 :: Nat)) in
     let second = succeeded (mutable-map-set map 11 2) in

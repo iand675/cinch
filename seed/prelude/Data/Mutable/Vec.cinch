@@ -37,7 +37,6 @@ module Data.Mutable.Vec where
   import Data.Machine
   import Data.Mutable.Internal.Vec
   import Data.Option
-  import Data.Nat
   import Data.Ordering
   import Relation.Ord
 
@@ -58,7 +57,6 @@ module Data.Mutable.Vec where
   foreign import ccall "cinch.runtime.slotsTake" slots-take :: forall a. Array a -> U64 -> a
   foreign import ccall "cinch.runtime.slotsMove" slots-move :: forall a. Array a -> U64 -> Array a -> U64 -> U64 -> Unit
   foreign import ccall "cinch.runtime.slotsClear" slots-clear :: forall a. Array a -> U64 -> U64 -> Unit
-  foreign import ccall "cinch.runtime.slotsFoldNat" fold-nat :: Nat -> U64
 
   -- ------------------------------------------------------------------
   -- Words
@@ -70,15 +68,18 @@ module Data.Mutable.Vec where
   dec :: U64 -> U64
   dec w = wrapping-sub-u64 w 1
 
-  to-nat :: U64 -> Nat
-  to-nat w = nat-from-i64 (mask-i64 (wrapping-u64-to-i64 w) 9223372036854775807)
+  max-i64-u64 :: U64
+  max-i64-u64 = 9223372036854775807
+
+  clamp-alloc :: U64 -> U64
+  clamp-alloc n = if gt-u64 n max-i64-u64 then max-i64-u64 else n
 
   -- The capacity a vector of capacity `cap` grows to so that it holds
   -- `need`: doubling with a floor of 4, and never less than `need`.
   grown :: U64 -> U64 -> U64
   grown cap need =
-    let doubled = if lt-u64 cap 4 then (4 :: U64) else wrapping-add-u64 cap cap in
-    if lt-u64 doubled need then need else doubled
+    let doubled = if lt-u64 cap 4 then (4 :: U64) else if gt-u64 cap 4611686018427387903 then max-i64-u64 else wrapping-add-u64 cap cap in
+    clamp-alloc (if lt-u64 doubled need then need else doubled)
 
   -- ------------------------------------------------------------------
   -- The header's fields
@@ -101,7 +102,7 @@ module Data.Mutable.Vec where
   relocate :: forall r a. Vec r a -> Array a -> U64 -> U64 -> Array a
   relocate v s n cap = case v of
     MkVec m c ->
-      let fresh = slots-new cap in
+      let fresh = slots-new (clamp-alloc cap) in
       let moved = slots-move fresh 0 s 0 n in
       let installed = slots-write c 0 fresh in
       fresh
@@ -123,31 +124,34 @@ module Data.Mutable.Vec where
 
   -- An empty vector with room for `n` elements before its first
   -- reallocation.
-  vec-with-capacity :: forall r a. Nat ->{Mut r} Vec r a
+  vec-with-capacity :: forall r a. U64 ->{Mut r} Vec r a
   vec-with-capacity n =
     let m = (slots-new 1 :: Array U64) in
     let zero = slots-write m 0 (0 :: U64) in
     let c = slots-new 1 in
-    let fresh = slots-new (fold-nat n) in
+    let fresh = slots-new (clamp-alloc n) in
     let installed = slots-write c 0 fresh in
     MkVec m c
 
-  vec-length :: forall r a. Vec r a ->{Mut r} Nat
-  vec-length v = to-nat (len-of v)
+  vec-length :: forall r a. Vec r a ->{Mut r} U64
+  vec-length v = len-of v
 
-  vec-capacity :: forall r a. Vec r a ->{Mut r} Nat
+  vec-capacity :: forall r a. Vec r a ->{Mut r} U64
   vec-capacity v =
     let s = store-of v in
-    to-nat (slots-len s)
+    slots-len s
 
   vec-is-empty :: forall r a. Vec r a ->{Mut r} Bool
   vec-is-empty v = eq-u64 (len-of v) 0
 
   -- Make room for `extra` more elements without a further reallocation.
-  vec-reserve :: forall r a. Vec r a -> Nat ->{Mut r} Unit
+  vec-reserve :: forall r a. Vec r a -> U64 ->{Mut r} Unit
   vec-reserve v extra =
-    let s = room-for v (wrapping-add-u64 (len-of v) (fold-nat extra)) in
-    ()
+    if eq-u64 extra 0 then ()
+    else
+      let need = case checked-add-u64 (len-of v) extra of Some w -> clamp-alloc w; None -> max-i64-u64 in
+      let s = room-for v need in
+      ()
 
   -- ------------------------------------------------------------------
   -- The ends
@@ -183,42 +187,41 @@ module Data.Mutable.Vec where
   -- Indexing
   -- ------------------------------------------------------------------
 
-  vec-get :: forall r a. Vec r a -> Nat ->{Mut r} Option a
+  vec-get :: forall r a. Vec r a -> U64 ->{Mut r} Option a
   vec-get v i =
-    if i < to-nat (len-of v) then
+    if lt-u64 i (len-of v) then
       let s = store-of v in
-      Some (slots-read s (fold-nat i))
+      Some (slots-read s i)
     else None
 
   -- Replace element `i`: `False` (and nothing written) when `i` is not
   -- below the length.
-  vec-set :: forall r a. Vec r a -> Nat -> a ->{Mut r} Bool
+  vec-set :: forall r a. Vec r a -> U64 -> a ->{Mut r} Bool
   vec-set v i x =
-    if i < to-nat (len-of v) then
+    if lt-u64 i (len-of v) then
       let s = store-of v in
-      let written = slots-write s (fold-nat i) x in
+      let written = slots-write s i x in
       True
     else False
 
   -- Rewrite element `i` through `f`, moving it out and back so a unique
   -- element is updated without a copy. `False` when out of range.
-  vec-modify :: forall r a. Vec r a -> Nat -> (a -> a) ->{Mut r} Bool
+  vec-modify :: forall r a. Vec r a -> U64 -> (a -> a) ->{Mut r} Bool
   vec-modify v i f =
-    if i < to-nat (len-of v) then
+    if lt-u64 i (len-of v) then
       let s = store-of v in
-      let w = fold-nat i in
-      let x = slots-take s w in
-      let written = slots-write s w (f x) in
+      let x = slots-take s i in
+      let written = slots-write s i (f x) in
       True
     else False
 
   -- Exchange elements `i` and `j`: `False` when either is out of range.
-  vec-swap :: forall r a. Vec r a -> Nat -> Nat ->{Mut r} Bool
+  vec-swap :: forall r a. Vec r a -> U64 -> U64 ->{Mut r} Bool
   vec-swap v i j =
-    let n = to-nat (len-of v) in
-    if i < n && j < n then
+    let n = len-of v in
+    if lt-u64 i n && lt-u64 j n then
       let s = store-of v in
-      let u = swap-slots s (fold-nat i) (fold-nat j) in
+      let u = swap-slots s i j in
       True
     else False
 
@@ -237,43 +240,40 @@ module Data.Mutable.Vec where
 
   -- Insert at `i`, shifting `i ..` up by one: `False` (and nothing
   -- inserted) when `i` exceeds the length (`i == length` appends).
-  vec-insert :: forall r a. Vec r a -> Nat -> a ->{Mut r} Bool
+  vec-insert :: forall r a. Vec r a -> U64 -> a ->{Mut r} Bool
   vec-insert v i x =
     let n = len-of v in
-    if i <= to-nat n then
-      let w = fold-nat i in
+    if le-u64 i n then
       let s = room-for v (inc n) in
-      let shifted = slots-move s (inc w) s w (wrapping-sub-u64 n w) in
-      let written = slots-write s w x in
+      let shifted = slots-move s (inc i) s i (wrapping-sub-u64 n i) in
+      let written = slots-write s i x in
       let grown-len = set-len v (inc n) in
       True
     else False
 
   -- Remove element `i`, shifting the tail down: the element, or `None`
   -- when out of range.
-  vec-remove :: forall r a. Vec r a -> Nat ->{Mut r} Option a
+  vec-remove :: forall r a. Vec r a -> U64 ->{Mut r} Option a
   vec-remove v i =
     let n = len-of v in
-    if i < to-nat n then
-      let w = fold-nat i in
+    if lt-u64 i n then
       let s = store-of v in
-      let x = slots-take s w in
-      let shifted = slots-move s w s (inc w) (wrapping-sub-u64 (dec n) w) in
+      let x = slots-take s i in
+      let shifted = slots-move s i s (inc i) (wrapping-sub-u64 (dec n) i) in
       let shrunk = set-len v (dec n) in
       Some x
     else None
 
   -- Remove element `i` by moving the last element into its place: O(1),
   -- and the order of the rest is not kept.
-  vec-swap-remove :: forall r a. Vec r a -> Nat ->{Mut r} Option a
+  vec-swap-remove :: forall r a. Vec r a -> U64 ->{Mut r} Option a
   vec-swap-remove v i =
     let n = len-of v in
-    if i < to-nat n then
-      let w = fold-nat i in
+    if lt-u64 i n then
       let s = store-of v in
       let last = dec n in
-      let x = slots-take s w in
-      let filled = if eq-u64 w last then () else slots-write s w (slots-take s last) in
+      let x = slots-take s i in
+      let filled = if eq-u64 i last then () else slots-write s i (slots-take s last) in
       let shrunk = set-len v last in
       Some x
     else None
@@ -288,14 +288,13 @@ module Data.Mutable.Vec where
 
   -- Keep the first `k` elements (all of them when `k` is at least the
   -- length).
-  vec-truncate :: forall r a. Vec r a -> Nat ->{Mut r} Unit
+  vec-truncate :: forall r a. Vec r a -> U64 ->{Mut r} Unit
   vec-truncate v k =
     let n = len-of v in
-    if k < to-nat n then
-      let w = fold-nat k in
+    if lt-u64 k n then
       let s = store-of v in
-      let cleared = slots-clear s w (wrapping-sub-u64 n w) in
-      set-len v w
+      let cleared = slots-clear s k (wrapping-sub-u64 n k) in
+      set-len v k
     else ()
 
   -- ------------------------------------------------------------------
@@ -408,7 +407,7 @@ module Data.Mutable.Vec where
   vec-from-array :: forall r a. Array a ->{Mut r} Vec r a
   vec-from-array a =
     let n = slots-len a in
-    let v = vec-with-capacity (to-nat n) in
+    let v = vec-with-capacity n in
     let s = store-of v in
     let copied = copy-into s a 0 n in
     let sized = set-len v n in

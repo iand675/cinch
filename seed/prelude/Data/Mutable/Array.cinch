@@ -18,7 +18,6 @@ module Data.Mutable.Array where
 
   import Data.Machine
   import Data.Option
-  import Data.Nat
 
   export MutArray, mut-array-new, mut-array-tabulate, mut-array-from-list, mut-array-length
   export mut-array-get, mut-array-set, mut-array-modify, mut-array-swap, mut-array-fill
@@ -29,7 +28,6 @@ module Data.Mutable.Array where
   foreign import ccall "cinch.runtime.slotsRead" slots-read :: forall a. Array a -> U64 -> a
   foreign import ccall "cinch.runtime.slotsWrite" slots-write :: forall a. Array a -> U64 -> a -> Unit
   foreign import ccall "cinch.runtime.slotsTake" slots-take :: forall a. Array a -> U64 -> a
-  foreign import ccall "cinch.runtime.slotsFoldNat" fold-nat :: Nat -> U64
 
   data MutArray r a where
     MkMutArray :: Array a -> MutArray r a
@@ -40,17 +38,20 @@ module Data.Mutable.Array where
   dec :: U64 -> U64
   dec w = wrapping-sub-u64 w 1
 
-  to-nat :: U64 -> Nat
-  to-nat w = nat-from-i64 (mask-i64 (wrapping-u64-to-i64 w) 9223372036854775807)
+  max-i64-u64 :: U64
+  max-i64-u64 = 9223372036854775807
+
+  clamp-alloc :: U64 -> U64
+  clamp-alloc n = if gt-u64 n max-i64-u64 then max-i64-u64 else n
 
   slots :: forall r a. MutArray r a -> Array a
   slots m = case m of
     MkMutArray s -> s
 
   -- `n` copies of `x`.
-  mut-array-new :: forall r a. Nat -> a ->{Mut r} MutArray r a
+  mut-array-new :: forall r a. U64 -> a ->{Mut r} MutArray r a
   mut-array-new n x =
-    let s = slots-new (fold-nat n) in
+    let s = slots-new (clamp-alloc n) in
     let filled = fill-from s x 0 (slots-len s) in
     MkMutArray s
 
@@ -62,16 +63,16 @@ module Data.Mutable.Array where
     else ()
 
   -- Element i is `f i`.
-  mut-array-tabulate :: forall r a. Nat -> (Nat -> a) ->{Mut r} MutArray r a
+  mut-array-tabulate :: forall r a. U64 -> (U64 -> a) ->{Mut r} MutArray r a
   mut-array-tabulate n f =
-    let s = slots-new (fold-nat n) in
+    let s = slots-new (clamp-alloc n) in
     let filled = tabulate-from s f 0 (slots-len s) in
     MkMutArray s
 
-  tabulate-from :: forall a. Array a -> (Nat -> a) -> U64 -> U64 -> Unit
+  tabulate-from :: forall a. Array a -> (U64 -> a) -> U64 -> U64 -> Unit
   tabulate-from s f i n =
     if lt-u64 i n then
-      let written = slots-write s i (f (to-nat i)) in
+      let written = slots-write s i (f i) in
       tabulate-from s f (inc i) n
     else ()
 
@@ -93,49 +94,46 @@ module Data.Mutable.Array where
       let written = slots-write s i x in
       write-list s rest (inc i)
 
-  mut-array-length :: forall r a. MutArray r a ->{Mut r} Nat
+  mut-array-length :: forall r a. MutArray r a ->{Mut r} U64
   mut-array-length m =
     let s = slots m in
-    to-nat (slots-len s)
+    slots-len s
 
-  mut-array-get :: forall r a. MutArray r a -> Nat ->{Mut r} Option a
+  mut-array-get :: forall r a. MutArray r a -> U64 ->{Mut r} Option a
   mut-array-get m i =
     let s = slots m in
-    if i < to-nat (slots-len s) then Some (slots-read s (fold-nat i)) else None
+    if lt-u64 i (slots-len s) then Some (slots-read s i) else None
 
   -- Replace element `i`: `False` (and nothing written) when out of range.
-  mut-array-set :: forall r a. MutArray r a -> Nat -> a ->{Mut r} Bool
+  mut-array-set :: forall r a. MutArray r a -> U64 -> a ->{Mut r} Bool
   mut-array-set m i x =
     let s = slots m in
-    if i < to-nat (slots-len s) then
-      let written = slots-write s (fold-nat i) x in
+    if lt-u64 i (slots-len s) then
+      let written = slots-write s i x in
       True
     else False
 
   -- Rewrite element `i` through `f`, moving it out and back.
-  mut-array-modify :: forall r a. MutArray r a -> Nat -> (a -> a) ->{Mut r} Bool
+  mut-array-modify :: forall r a. MutArray r a -> U64 -> (a -> a) ->{Mut r} Bool
   mut-array-modify m i f =
     let s = slots m in
-    if i < to-nat (slots-len s) then
-      let w = fold-nat i in
-      let x = slots-take s w in
-      let written = slots-write s w (f x) in
+    if lt-u64 i (slots-len s) then
+      let x = slots-take s i in
+      let written = slots-write s i (f x) in
       True
     else False
 
-  mut-array-swap :: forall r a. MutArray r a -> Nat -> Nat ->{Mut r} Bool
+  mut-array-swap :: forall r a. MutArray r a -> U64 -> U64 ->{Mut r} Bool
   mut-array-swap m i j =
     let s = slots m in
-    let n = to-nat (slots-len s) in
-    if i < n && j < n then
-      let wi = fold-nat i in
-      let wj = fold-nat j in
-      if eq-u64 wi wj then True
+    let n = slots-len s in
+    if lt-u64 i n && lt-u64 j n then
+      if eq-u64 i j then True
       else
-        let x = slots-take s wi in
-        let y = slots-take s wj in
-        let a = slots-write s wi y in
-        let b = slots-write s wj x in
+        let x = slots-take s i in
+        let y = slots-take s j in
+        let a = slots-write s i y in
+        let b = slots-write s j x in
         True
     else False
 

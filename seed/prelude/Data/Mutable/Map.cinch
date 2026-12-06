@@ -22,13 +22,25 @@ module Data.Mutable.Map where
   export mutable-map-insert, mutable-map-collect, mutable-map-collect-with, mutable-map-clone, mutable-map-copy
   export mutable-map-delete-if, mutable-map-equal, mutable-map-equal-by
 
+  foreign import ccall "cinch.runtime.slotsFoldNat" fold-nat :: Nat -> U64
+
+  -- | Adapt global Hash instances (`k -> Nat`) to the machine-word key policy.
+  hash-u64 :: forall k. using (h :: Hash k) => k -> U64
+  hash-u64 k = fold-nat (hash k)
+
+  -- | Preserve all 64 bits of a machine-word digest when indexing the private bucket table.
+  u64-to-nat-exact :: U64 -> Nat
+  u64-to-nat-exact x = case checked-u64-to-i64 x of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None -> nat-add (nat-from-i64 (mask-i64 (wrapping-u64-to-i64 x) 9223372036854775807)) 9223372036854775808
+
   -- | Pure key hashing and comparison captured together for the map's lifetime.
   -- Equal keys must have equal hashes, and both functions must remain stable
   -- while a key is stored. Comparison must be symmetric and transitive where
   -- it holds; non-reflexive keys are permitted.
   data MapKeyPolicy k where
     -- | Retain the selected hash and key comparison without global instances.
-    KeyPolicy :: (k -> Nat) -> (k -> k -> Bool) -> MapKeyPolicy k
+    KeyPolicy :: (k -> U64) -> (k -> k -> Bool) -> MapKeyPolicy k
 
   -- | A checked refusal; completed prefixes of bulk updates remain applied.
   data MapError where
@@ -54,7 +66,7 @@ module Data.Mutable.Map where
     InsertClosed :: InsertStatus
 
   -- | Select pure key functions explicitly, including non-reflexive comparisons.
-  map-key-policy :: forall k. (k -> Nat) -> (k -> k -> Bool) -> MapKeyPolicy k
+  map-key-policy :: forall k. (k -> U64) -> (k -> k -> Bool) -> MapKeyPolicy k
   map-key-policy digest equal = KeyPolicy digest equal
 
   -- | Read the immutable key policy shared by shallow clones.
@@ -70,7 +82,7 @@ module Data.Mutable.Map where
   entries-of map = case map of MapState policy index entries -> entries
 
   -- | Hash with the policy captured when this map was constructed.
-  key-digest :: forall r k v. MutableMap r k v -> k -> Nat
+  key-digest :: forall r k v. MutableMap r k v -> k -> U64
   key-digest map key = case policy-of map of KeyPolicy digest equal -> digest key
 
   -- | Compare keys with this map's captured comparison function.
@@ -86,19 +98,19 @@ module Data.Mutable.Map where
 
   -- | Capture the current hashing and equality methods once in a fresh map.
   mutable-map-new :: forall r k v. using (h :: Hash k, eq :: Eq k) => Unit ->{Mut r} MutableMap r k v
-  mutable-map-new unit = mutable-map-new-with (map-key-policy hash (==)) ()
+  mutable-map-new unit = mutable-map-new-with (map-key-policy hash-u64 (==)) ()
 
   -- | Observe the number of live bindings, including distinct non-reflexive keys.
-  mutable-map-size :: forall r k v. MutableMap r k v ->{Mut r} Nat
+  mutable-map-size :: forall r k v. MutableMap r k v ->{Mut r} U64
   mutable-map-size map = list-length (entries-of map)
 
   -- | Test whether the map has no live bindings.
   mutable-map-is-empty :: forall r k v. MutableMap r k v ->{Mut r} Bool
-  mutable-map-is-empty map = mutable-map-size map == 0
+  mutable-map-is-empty map = eq-u64 (mutable-map-size map) 0
 
   -- | Read the current immutable collision bucket, or its empty identity list.
-  bucket-at :: forall r k v. MutableMap r k v -> Nat ->{Mut r} List (ListElement r (k, v))
-  bucket-at map digest = case hash-table-lookup (index-of map) digest of None -> Nil; Some bucket -> bucket
+  bucket-at :: forall r k v. MutableMap r k v -> U64 ->{Mut r} List (ListElement r (k, v))
+  bucket-at map digest = case hash-table-lookup (index-of map) (u64-to-nat-exact digest) of None -> Nil; Some bucket -> bucket
 
   -- | Find one key by captured equality; no reflexivity shortcut is used.
   find-entry :: forall r k v. MutableMap r k v -> k -> List (ListElement r (k, v)) ->{Mut r} Option (ListElement r (k, v))
@@ -125,8 +137,8 @@ module Data.Mutable.Map where
     if le-u64 current (wrapping-shr-u64 limit 1) then largest-power limit (wrapping-shl-u64 current 1) else current
 
   -- | Limit live entries so the digest index's eight-slot power-of-two chunks fit.
-  maximum-entries :: Nat
-  maximum-entries = nat-from-i64 (mask-i64 (wrapping-u64-to-i64 (wrapping-mul-u64 (largest-power (wrapping-shr-u64 physical-slots 3) 1) 7)) 9223372036854775807)
+  maximum-entries :: U64
+  maximum-entries = wrapping-mul-u64 (largest-power (wrapping-shr-u64 physical-slots 3) 1) 7
 
   -- | Translate private list refusals without hiding an invalid membership.
   entry-error :: LinkedListError -> MapError
@@ -143,10 +155,10 @@ module Data.Mutable.Map where
     case find-entry map key bucket of
       Some entry -> let written = list-element-set entry (key, value) in Ok ()
       None ->
-        if mutable-map-size map < maximum-entries then
+        if lt-u64 (mutable-map-size map) maximum-entries then
           case list-push-back (entries-of map) (key, value) of
             Err error -> Err (entry-error error)
-            Ok entry -> let indexed = hash-table-insert (index-of map) digest (Cons entry bucket) in Ok ()
+            Ok entry -> let indexed = hash-table-insert (index-of map) (u64-to-nat-exact digest) (Cons entry bucket) in Ok ()
         else Err MapCapacityExceeded
 
   -- | Remove exactly one stable identity from a known collision bucket.
@@ -156,10 +168,10 @@ module Data.Mutable.Map where
     Cons entry rest -> if list-same-element removed entry then rest else Cons entry (without-entry removed rest)
 
   -- | Install a nonempty collision bucket or remove its now-unused digest index.
-  install-bucket :: forall r k v. MutableMap r k v -> Nat -> List (ListElement r (k, v)) ->{Mut r} Unit
+  install-bucket :: forall r k v. MutableMap r k v -> U64 -> List (ListElement r (k, v)) ->{Mut r} Unit
   install-bucket map digest bucket = case bucket of
-    Nil -> let deleted = hash-table-delete (index-of map) digest in ()
-    Cons entry rest -> hash-table-insert (index-of map) digest bucket
+    Nil -> let deleted = hash-table-delete (index-of map) (u64-to-nat-exact digest) in ()
+    Cons entry rest -> hash-table-insert (index-of map) (u64-to-nat-exact digest) bucket
 
   -- | Delete a key under ordinary key comparison; non-reflexive keys remain unfindable.
   mutable-map-delete :: forall r k v. MutableMap r k v -> k ->{Mut r} Result MapError (Option v)
@@ -250,7 +262,7 @@ module Data.Mutable.Map where
 
   -- | Collect a pair source while capturing the current hashing and equality methods once.
   mutable-map-collect :: forall r k v ef. using (h :: Hash k, eq :: Eq k) => ((k -> v ->{Mut r | ef} Bool) ->{Mut r | ef} Unit) ->{Mut r | ef} Result MapError (MutableMap r k v)
-  mutable-map-collect source = mutable-map-collect-with (map-key-policy hash (==)) source
+  mutable-map-collect source = mutable-map-collect-with (map-key-policy hash-u64 (==)) source
 
   -- | Copy current members of one captured source bucket without allocating an update-status cell.
   copy-bucket :: forall r s k v. MutableMap r k v -> MutableMap s k v -> List (ListElement s (k, v)) ->{Mut r, Mut s} Result MapError Unit
@@ -307,7 +319,7 @@ module Data.Mutable.Map where
   mutable-map-equal-by equal first second =
     let first-size = mutable-map-size first in
     let second-size = mutable-map-size second in
-    if first-size == second-size then
+    if eq-u64 first-size second-size then
       mutable-map-all first (\key value -> case mutable-map-lookup second key of None -> False; Some other -> equal value other)
     else False
 

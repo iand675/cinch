@@ -462,3 +462,59 @@ fn set_map_filter_fold() {
     );
     expect_ok("set-map-filter-fold", &src);
 }
+
+#[test]
+fn set_ascending_inserts_maintain_avl_balance() {
+    let src = r#"module Main where
+
+  import Data.Machine
+  import Data.Set
+
+  ins-asc :: Nat -> Nat -> Set Nat -> Set Nat
+  ins-asc i n acc =
+    if i <= n then ins-asc (i + 1) n (set-insert i acc)
+    else acc
+
+  actual-height :: forall a. Set a -> U64
+  actual-height s = case s of
+    Tip -> 0
+    Bin _ _ l r ->
+      let hl = actual-height l in
+      let hr = actual-height r in
+      wrapping-add-u64 1 (if lt-u64 hl hr then hr else hl)
+
+  is-avl-balanced :: forall a. Set a -> Bool
+  is-avl-balanced s = case s of
+    Tip -> True
+    Bin h _ l r ->
+      let hl = actual-height l in
+      let hr = actual-height r in
+      let max-h = if lt-u64 hl hr then hr else hl in
+      let diff = if lt-u64 hl hr then wrapping-sub-u64 hr hl else wrapping-sub-u64 hl hr in
+      eq-u64 h (wrapping-add-u64 1 max-h) && le-u64 diff 1 && is-avl-balanced l && is-avl-balanced r
+
+  all-members :: Nat -> Nat -> Set Nat -> Bool
+  all-members i n s =
+    if i <= n then if set-member i s then all-members (i + 1) n s else False
+    else True
+
+  s7 :: Set Nat
+  s7 = ins-asc 1 7 set-empty
+
+  s100 :: Set Nat
+  s100 = ins-asc 1 100 set-empty
+
+  check1 :: Int
+  check1 = if eq-u64 (actual-height s7) 3 && is-avl-balanced s7 && eq-u64 (set-size s7) 7 then 0 else 1
+
+  check2 :: Int
+  check2 = if le-u64 (actual-height s100) 8 && is-avl-balanced s100 && eq-u64 (set-size s100) 100 then 0 else 2
+
+  check3 :: Int
+  check3 = if all-members 1 100 s100 then 0 else 4
+
+  main :: Int
+  main = check1 + check2 + check3
+"#;
+    expect_ok("set-ascending-avl-balance", src);
+}

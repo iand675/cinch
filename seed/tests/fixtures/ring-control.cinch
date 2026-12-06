@@ -72,8 +72,11 @@ module Main where
                 let distinct = not (R.ring-same copied first) in
                 let changed = R.ring-set-value copied 99 in
                 let fresh = R.ring-retained-length copied == 4 && R.ring-value first == 1 in
-                let huge-forward = R.ring-value (R.ring-move copied 340282366920938463463374607431768211457) == 2 in
-                let huge-backward = R.ring-value (R.ring-move copied (-340282366920938463463374607431768211457)) == 4 in
+                let huge-forward = R.ring-value (R.ring-move copied 9223372036854775805) == 2 in
+                let huge-backward = R.ring-value (R.ring-move copied (-9223372036854775805)) == 4 in
+                let max-forward = R.ring-value (R.ring-move copied 9223372036854775807) == 4 in
+                let min-backward = R.ring-value (R.ring-move copied (-9223372036854775808)) == 99 in
+                let max-unlink = case R.ring-unlink (R.ring-copy copied) 9223372036854775807 of None -> False; Some detached-max -> same-values (R.ring-to-list (Some detached-max)) [2,3,4] in
                 let counter = var-new (0 :: Nat) in
                 let visited = R.ring-for-each (Some copied) (add-value counter) in
                 let summed = var-read counter == 108 in
@@ -104,7 +107,7 @@ module Main where
                                   let moved-unrelated = same-values (R.ring-to-list (Some detached)) [11,12,10] && same-values (R.ring-to-list (Some pair)) [3,4] in
                                   let forwarding-depth = R.ring-retained-length pair == 17 && R.ring-value old-third == 3 in
                                   before && negative && over-one && short-boundaries && returned-old && joined && old-other && crossing && before-inserted && retained
-                                    && source && separate && alias && lengths && retained-split && distinct && fresh && huge-forward && huge-backward && summed
+                                    && source && separate && alias && lengths && retained-split && distinct && fresh && huge-forward && huge-backward && max-forward && min-backward && max-unlink && summed
                                     && (case zero of None -> True; other -> False) && (case negative-count of None -> True; other -> False)
                                     && unchanged && multiple-next && multiple-unchanged && one-removed && remainder && pair-values && isolated
                                     && moved-unrelated && forwarding-depth
@@ -128,9 +131,9 @@ module Main where
   construction-case :: forall r. Unit ->{Mut r} Bool
   construction-case unit =
     let empty = empty-result (R.ring-new 0 (0 :: Nat)) in
-    let signed = empty-result (R.ring-new-sized (-340282366920938463463374607431768211455) (0 :: Nat)) in
-    let oversized = capacity-result (R.ring-new 340282366920938463463374607431768211455 (0 :: Nat)) in
-    let signed-oversized = capacity-result (R.ring-new-sized 340282366920938463463374607431768211455 (0 :: Nat)) in
+    let signed = empty-result (R.ring-new-sized (-9223372036854775808) (0 :: Nat)) in
+    let oversized = capacity-result (R.ring-new 18446744073709551615 (0 :: Nat)) in
+    let signed-oversized = capacity-result (R.ring-new-sized 9223372036854775807 (0 :: Nat)) in
     let layout-overflow = capacity-result (R.ring-new 1152921504606846972 (0 :: Nat)) in
     let signed-layout-overflow = capacity-result (R.ring-new-sized 1152921504606846972 (0 :: Nat)) in
     let singleton = R.ring-singleton (18446744073709551615 :: U64) in

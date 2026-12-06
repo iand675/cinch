@@ -4,9 +4,8 @@
 -- Links are machine-word arena indices, so the structure creates no ownership
 -- cycles and an element handle never retains the list or its other elements.
 module Data.Mutable.LinkedList where
-  import Data.Bytes (bytes-new, bytes-len, bytes-data)
+  import Data.Bytes (bytes-new, bytes-len-i64, bytes-data)
   import Data.Machine
-  import Data.Nat
   import Data.Option
   import Data.Result
 
@@ -31,8 +30,6 @@ module Data.Mutable.LinkedList where
   foreign import ccall "cinch.runtime.slotsTake" slots-take :: forall a. Array a -> U64 -> a
   -- | Move an arena prefix, including empty holes, without per-element reference-count changes.
   foreign import ccall "cinch.runtime.slotsMove" slots-move :: forall a. Array a -> U64 -> Array a -> U64 -> U64 -> Unit
-  -- | Convert a natural only after a public bound has proved it fits a slot count.
-  foreign import ccall "cinch.runtime.slotsFoldNat" fold-nat :: Nat -> U64
 
   -- | A checked structural refusal; failed handle checks leave both lists unchanged.
   data LinkedListError where
@@ -46,12 +43,12 @@ module Data.Mutable.LinkedList where
   -- | A private stable identity, one value cell and previous/next/active metadata.
   data ListNode a where
     -- | The immutable serial never repeats within its owning list, including after a clear.
-    Node :: Nat -> Array a -> Array U64 -> ListNode a
+    Node :: U64 -> Array a -> Array U64 -> ListNode a
 
   -- | An opaque root owning live nodes, reusable holes and independent identity counters.
   data LinkedList r a where
     -- | Count/head/tail/used words, owner/generation tokens, storage, free indices and next serial.
-    ListState :: Array U64 -> Array Bytes -> Array (Array (ListNode a)) -> Array (List U64) -> Array Nat -> LinkedList r a
+    ListState :: Array U64 -> Array Bytes -> Array (Array (ListNode a)) -> Array (List U64) -> Array U64 -> LinkedList r a
 
   -- | A stable element identity with independently mutable value storage.
   data ListElement r a where
@@ -66,10 +63,6 @@ module Data.Mutable.LinkedList where
   maximum-slots :: U64
   maximum-slots = wrapping-shr-u64 (wrapping-sub-u64 (wrapping-shr-u64 (wrapping-usize-to-u64 max-bound-usize) 1) 32) 3
 
-  -- | Convert a bounded nonnegative slot count to its public natural representation.
-  natural :: U64 -> Nat
-  natural value = nat-from-i64 (mask-i64 (wrapping-u64-to-i64 value) 9223372036854775807)
-
   -- | Advance an already bounded slot or count by one.
   successor :: U64 -> U64
   successor value = wrapping-add-u64 value 1
@@ -82,9 +75,9 @@ module Data.Mutable.LinkedList where
   same-token :: Bytes -> Bytes -> Bool
   same-token first second =
     let equal = eq-i64 (bytes-data first) (bytes-data second) in
-    let first-length = bytes-len first in
-    let second-length = bytes-len second in
-    first-length == 1 && second-length == 1 && equal
+    let first-length = bytes-len-i64 first in
+    let second-length = bytes-len-i64 second in
+    eq-i64 first-length 1 && eq-i64 second-length 1 && equal
 
   -- | Read one root header field from its initialized metadata array.
   header :: forall r a. LinkedList r a -> U64 -> U64
@@ -110,8 +103,8 @@ module Data.Mutable.LinkedList where
   set-node-word :: forall a. ListNode a -> U64 -> U64 -> Unit
   set-node-word node field word = case node of Node serial value metadata -> slots-write metadata field word
 
-  -- | Read the immutable, unbounded insertion serial of a node.
-  node-serial :: forall a. ListNode a -> Nat
+  -- | Read the immutable insertion serial of a node.
+  node-serial :: forall a. ListNode a -> U64
   node-serial node = case node of Node serial value metadata -> serial
 
   -- | Retain the node's current value, including after its membership ends.
@@ -151,8 +144,8 @@ module Data.Mutable.LinkedList where
     let installed = slots-write storage 0 (slots-new capacity) in
     let free = (slots-new 1 :: Array (List U64)) in
     let empty = slots-write free 0 Nil in
-    let serial = (slots-new 1 :: Array Nat) in
-    let initial = slots-write serial 0 0 in
+    let serial = (slots-new 1 :: Array U64) in
+    let initial = slots-write serial 0 (0 :: U64) in
     ListState metadata tokens storage free serial
 
   -- | Create an empty list whose first insertion allocates its arena.
@@ -160,17 +153,17 @@ module Data.Mutable.LinkedList where
   list-new unit = fresh-list 0
 
   -- | Create an empty list with a bounded minimum arena capacity.
-  list-with-capacity :: forall r a. Nat ->{Mut r} Result LinkedListError (LinkedList r a)
-  list-with-capacity capacity = if capacity > natural maximum-slots then Err ListCapacityExceeded
-    else Ok (fresh-list (fold-nat capacity))
+  list-with-capacity :: forall r a. U64 ->{Mut r} Result LinkedListError (LinkedList r a)
+  list-with-capacity capacity = if gt-u64 capacity maximum-slots then Err ListCapacityExceeded
+    else Ok (fresh-list capacity)
 
   -- | Observe the number of live elements in constant time.
-  list-length :: forall r a. LinkedList r a ->{Mut r} Nat
-  list-length list = natural (header list 0)
+  list-length :: forall r a. LinkedList r a ->{Mut r} U64
+  list-length list = header list 0
 
   -- | Observe the arena allocation's current slot capacity, including reusable holes.
-  list-capacity :: forall r a. LinkedList r a ->{Mut r} Nat
-  list-capacity list = natural (slots-len (arena list))
+  list-capacity :: forall r a. LinkedList r a ->{Mut r} U64
+  list-capacity list = slots-len (arena list)
 
   -- | Test whether the list has no live elements.
   list-is-empty :: forall r a. LinkedList r a ->{Mut r} Bool
@@ -197,11 +190,11 @@ module Data.Mutable.LinkedList where
       else ()
 
   -- | Reserve room for additional live elements, returning a capacity refusal before mutation.
-  list-reserve :: forall r a. LinkedList r a -> Nat ->{Mut r} Result LinkedListError Unit
+  list-reserve :: forall r a. LinkedList r a -> U64 ->{Mut r} Result LinkedListError Unit
   list-reserve list additional =
     let count = header list 0 in
-    if additional > natural (wrapping-sub-u64 maximum-slots count) then Err ListCapacityExceeded else
-      let needed = wrapping-add-u64 count (fold-nat additional) in
+    if gt-u64 additional (wrapping-sub-u64 maximum-slots count) then Err ListCapacityExceeded else
+      let needed = wrapping-add-u64 count additional in
       let reserved = reserve-words list needed in Ok ()
 
   -- | Remove every membership while detached handles keep their own values.
@@ -236,7 +229,7 @@ module Data.Mutable.LinkedList where
   list-same-element :: forall r s a. ListElement r a -> ListElement s a -> Bool
   list-same-element first second = case (first, second) of
     (Member owner generation node index, Member other other-generation other-node other-index) ->
-      same-token owner other && node-serial node == node-serial other-node
+      same-token owner other && eq-u64 (node-serial node) (node-serial other-node)
 
   -- | Read an element's current value independently of list membership.
   list-element-value :: forall r a. ListElement r a ->{Mut r} a
@@ -267,7 +260,7 @@ module Data.Mutable.LinkedList where
   allocate-at list index value = case list of
     ListState metadata tokens storage free serial ->
       let identity = slots-read serial 0 in
-      let advanced = slots-write serial 0 (identity + 1) in
+      let advanced = slots-write serial 0 (successor identity) in
       let cell = slots-new 1 in
       let installed = slots-write cell 0 value in
       let links = (slots-new 3 :: Array U64) in
@@ -412,7 +405,7 @@ module Data.Mutable.LinkedList where
   copy-list :: forall r s a. LinkedList r a -> LinkedList s a -> Bool ->{Mut r, Mut s} Result LinkedListError Unit
   copy-list destination source front =
     let count = header source 0 in
-    let reserved = list-reserve destination (natural count) in
+    let reserved = list-reserve destination count in
     case reserved of
       Err error -> Err error
       Ok unit -> copy-members destination source front (header source (if front then (2 :: U64) else (1 :: U64))) count

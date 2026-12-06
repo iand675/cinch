@@ -38,7 +38,7 @@ def source(variant: str) -> str:
 
   -- | Observe the current binding count.
   store-size :: forall r. Store r ->{Mut r} Nat
-  store-size map = case map of StoreValue actual -> mutable-map-size actual
+  store-size map = case map of StoreValue actual -> let s = saturating-u64-to-i64 (mutable-map-size actual) in if 0 <= s then nat-from-i64 s else 0
 
   -- | Traverse public stable identities with the callback's termination result.
   store-all :: forall r. Store r -> (Nat -> Nat ->{Mut r} Bool) ->{Mut r} Bool
@@ -68,7 +68,7 @@ def source(variant: str) -> str:
 
   -- | Read the baseline's public count.
   store-size :: forall r. Store r ->{Mut r} Nat
-  store-size map = case map of StoreValue actual -> hash-table-size actual
+  store-size map = case map of StoreValue actual -> let s = saturating-u64-to-i64 (hash-table-size actual) in if 0 <= s then nat-from-i64 s else 0
 
   -- | Stop at the first False without observing a container's private storage.
   visit :: forall r. List (Nat, Nat) -> (Nat -> Nat ->{Mut r} Bool) ->{Mut r} Bool

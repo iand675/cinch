@@ -81,19 +81,19 @@ module Main where
 
   -- | Move every original handle to the front through the checked public operation.
   move-handles :: forall r. LL.LinkedList r U64 -> Vec r (LL.ListElement r U64) -> Nat -> Nat ->{Mut r} Bool
-  move-handles list references index count = if index == count then True else case vec-get references index of
+  move-handles list references index count = if index == count then True else case vec-get references (word index) of
     None -> False
     Some element -> case LL.list-move-front list element of Err error -> False; Ok unit -> move-handles list references (index + 1) count
 
   -- | Remove and replace every node while reusing arena holes and updating caller-owned handles.
   reuse-handles :: forall r. LL.LinkedList r U64 -> Vec r (LL.ListElement r U64) -> Nat -> Nat ->{Mut r} Bool
-  reuse-handles list references index count = if index == count then True else case vec-get references index of
+  reuse-handles list references index count = if index == count then True else case vec-get references (word index) of
     None -> False
     Some element -> case LL.list-remove list element of
       Err error -> False
       Ok value -> case LL.list-push-back list value of
         Err error -> False
-        Ok replacement -> let changed = vec-set references index replacement in if changed then reuse-handles list references (index + 1) count else False
+        Ok replacement -> let changed = vec-set references (word index) replacement in if changed then reuse-handles list references (index + 1) count else False
 
   -- | Copy one complete sequence, append itself, prepend itself and consume the resulting four copies.
   copy-pipeline :: forall r. LL.LinkedList r U64 ->{Mut r} U64
@@ -109,7 +109,7 @@ module Main where
   operation :: forall r. Nat -> List U64 -> LL.LinkedList r U64 -> Vec r (LL.ListElement r U64) -> Nat ->{Mut r} U64
   operation mode input list references iteration = if mode < 2 then construction (mode == 1) (varied input iteration) else
     let changed = change-first references iteration in
-    let count = vec-length references in
+    let count = natural (vec-length references) in
     if mode == 2 then
       let moved = move-handles list references 0 count in if moved then checksum-values (LL.list-to-list list) 1 else 0
     else if mode == 3 then
@@ -134,7 +134,7 @@ module Main where
       let start = clock-monotonic-ns () in
       let checksum = repeat mode input list references iterations 0 0 in
       let end = clock-monotonic-ns () in
-      let retained = LL.list-length list + vec-length references + list-length input in
+      let retained = natural (LL.list-length list) + natural (vec-length references) + list-length input in
       let observed = bit-and-u64 (wrapping-add-u64 checksum (word retained)) 9223372036854775807 in
       let printed = ioWrite (string-to-bytes (string-concat (nat-to-string (saturating-sub end start)) (string-concat " " (string-concat (nat-to-string (natural observed)) "\n")))) in 0
 

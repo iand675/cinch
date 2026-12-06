@@ -5,11 +5,9 @@
 -- A surviving cursor retains its entire joined arena, including disconnected
 -- subrings. Use ring-copy and release old aliases when only one cycle is needed.
 module Data.Mutable.Ring where
-  import Data.Bytes (bytes-new, bytes-len, bytes-data)
+  import Data.Bytes (bytes-new, bytes-len-i64, bytes-data)
   import Data.Machine
   import Data.Wide (wrapping-u128-to-u64, wrapping-shr-u128, simd-u64x2-pack, simd-u64x2-splat, simd-u64x2-add)
-  import Data.Nat
-  import Data.Int (int-mod-nat)
   import Data.Option
   import Data.Result
 
@@ -29,8 +27,6 @@ module Data.Mutable.Ring where
   foreign import ccall "cinch.runtime.slotsWrite" slots-write :: forall a. Array a -> U64 -> a -> Unit
   -- | Move initialized node owners in bulk without per-node reference-count changes.
   foreign import ccall "cinch.runtime.slotsMove" slots-move :: forall a. Array a -> U64 -> Array a -> U64 -> U64 -> Unit
-  -- | Convert a natural only after checking its addressable slot bound.
-  foreign import ccall "cinch.runtime.slotsFoldNat" fold-nat :: Nat -> U64
 
   -- | A checked allocation-size refusal that leaves all existing cycles unchanged.
   data RingError where
@@ -57,10 +53,6 @@ module Data.Mutable.Ring where
   -- | Bound dense word storage by the target's signed allocation range, including array metadata and extended headers.
   maximum-slots :: U64
   maximum-slots = wrapping-shr-u64 (wrapping-sub-u64 (wrapping-shr-u64 (wrapping-usize-to-u64 max-bound-usize) 1) 32) 3
-
-  -- | Convert a bounded count into its exact natural representation.
-  natural :: U64 -> Nat
-  natural value = nat-from-i64 (mask-i64 (wrapping-u64-to-i64 value) 9223372036854775807)
 
   -- | Advance a bounded index or count by one.
   successor :: U64 -> U64
@@ -107,9 +99,9 @@ module Data.Mutable.Ring where
   same-arena first second = case (first, second) of
     (Pool token parent metadata storage, Pool other other-parent other-metadata other-storage) ->
       let equal = eq-i64 (bytes-data token) (bytes-data other) in
-      let first-length = bytes-len token in
-      let second-length = bytes-len other in
-      first-length == 1 && second-length == 1 && equal
+      let first-length = bytes-len-i64 token in
+      let second-length = bytes-len-i64 other in
+      eq-i64 first-length 1 && eq-i64 second-length 1 && equal
 
   -- | Follow a one-way forwarding chain, accumulating offsets that stay below the canonical arena's used count.
   resolve :: forall a. RingArena a -> U64 -> (RingArena a, U64)
@@ -153,16 +145,15 @@ module Data.Mutable.Ring where
   -- | Create a checked circular sequence; zero returns None and no arena.
   -- The initializer is shared as an ordinary value, while assigning one node's
   -- value later does not replace another node's value cell.
-  ring-new :: forall r a. Nat -> a ->{Mut r} Result RingError (Option (Ring r a))
-  ring-new count initial = if count == 0 then Ok None else
-    if count > natural maximum-slots then Err RingCapacityExceeded else
-      let size = fold-nat count in
+  ring-new :: forall r a. U64 -> a ->{Mut r} Result RingError (Option (Ring r a))
+  ring-new size initial = if eq-u64 size 0 then Ok None else
+    if gt-u64 size maximum-slots then Err RingCapacityExceeded else
       let arena = fresh-arena size in
       let initialized = fill-repeated arena size 0 initial in Ok (Some (Cursor arena 0))
 
   -- | Accept a signed external size, treating nonpositive sizes as an empty sequence before conversion.
-  ring-new-sized :: forall r a. Int -> a ->{Mut r} Result RingError (Option (Ring r a))
-  ring-new-sized count initial = if count <= 0 then Ok None else ring-new (nat-from-int count) initial
+  ring-new-sized :: forall r a. I64 -> a ->{Mut r} Result RingError (Option (Ring r a))
+  ring-new-sized count initial = if le-i64 count 0 then Ok None else ring-new (wrapping-i64-to-u64 count) initial
 
   -- | Construct one nonempty, self-linked node without a fallible size conversion.
   ring-singleton :: forall r a. a ->{Mut r} Ring r a
@@ -206,39 +197,35 @@ module Data.Mutable.Ring where
     (arena, index) -> count-cycle arena index (node-link (node-at arena index) 1) 1
 
   -- | Count one circular component in linear traversal time, or return zero for None.
-  ring-length :: forall r a. Option (Ring r a) ->{Mut r} Nat
-  ring-length ring = case ring of None -> 0; Some cursor -> natural (cursor-count cursor)
+  ring-length :: forall r a. Option (Ring r a) ->{Mut r} U64
+  ring-length ring = case ring of None -> 0; Some cursor -> cursor-count cursor
 
   -- | Observe backing-arena retention, which may exceed the current component after a split.
-  ring-retained-length :: forall r a. Ring r a ->{Mut r} Nat
-  ring-retained-length ring = case canonical ring of (arena, index) -> natural (used-of arena)
+  ring-retained-length :: forall r a. Ring r a ->{Mut r} U64
+  ring-retained-length ring = case canonical ring of (arena, index) -> used-of arena
 
   -- | Advance a bounded distance within one canonical arena.
   walk :: forall a. RingArena a -> U64 -> U64 -> U64 -> U64
   walk arena index direction count = if eq-u64 count 0 then index else
     walk arena (node-link (node-at arena index) direction) direction (predecessor count)
 
-  -- | Normalize an arbitrary signed distance without narrowing it before modular reduction.
-  residue :: Int -> Nat -> Nat
-  residue distance count = case decide (NonZero count) of
-    Yes witness -> int-mod-nat distance (NonZero count witness)
-    No witness -> 0
-
-  -- | Move by an arbitrary signed distance, preserving exact cyclic semantics for very large integers.
+  -- | Move by a signed machine-word distance, preserving exact cyclic semantics across the full I64 range.
   -- Distances from -64 through 64 walk directly, so short moves do not scan
-  -- a large cycle. Larger distances scan once, reduce before conversion and
-  -- walk the shorter equivalent direction.
-  ring-move :: forall r a. Ring r a -> Int ->{Mut r} Ring r a
-  ring-move ring distance = if distance == 0 then ring else
-    if distance == 1 then step ring 1 else if distance == -1 then step ring 0 else
+  -- a large cycle. Larger distances scan once, reduce in U64 without signed
+  -- negation overflow, and walk the shorter equivalent direction.
+  ring-move :: forall r a. Ring r a -> I64 ->{Mut r} Ring r a
+  ring-move ring distance = if eq-i64 distance 0 then ring else
+    if eq-i64 distance 1 then step ring 1 else if eq-i64 distance -1 then step ring 0 else
       case canonical ring of
         (arena, index) ->
-          if -64 <= distance && distance <= 64 then
-            if distance > 0 then Cursor arena (walk arena index 1 (fold-nat (nat-from-int distance)))
-            else Cursor arena (walk arena index 0 (fold-nat (nat-from-int (0 - distance))))
+          if ge-i64 distance -64 && le-i64 distance 64 then
+            if gt-i64 distance 0 then Cursor arena (walk arena index 1 (wrapping-i64-to-u64 distance))
+            else Cursor arena (walk arena index 0 (wrapping-sub-u64 0 (wrapping-i64-to-u64 distance)))
           else
             let count = count-cycle arena index (node-link (node-at arena index) 1) 1 in
-            let forward = fold-nat (residue distance (natural count)) in
+            let mag = if lt-i64 distance 0 then wrapping-sub-u64 0 (wrapping-i64-to-u64 distance) else wrapping-i64-to-u64 distance in
+            let rem = case checked-rem-u64 mag count of Some r -> r; None -> 0 in
+            let forward = if lt-i64 distance 0 then (if eq-u64 rem 0 then 0 else wrapping-sub-u64 count rem) else rem in
             let backward = wrapping-sub-u64 count forward in
             if le-u64 forward backward then Cursor arena (walk arena index 1 forward)
             else Cursor arena (walk arena index 0 backward)
@@ -340,12 +327,18 @@ module Data.Mutable.Ring where
   -- | Remove the positive count modulo the current cycle length, returning its original following cursor.
   -- Nonpositive counts return None unchanged. A positive multiple of the cycle
   -- length leaves links unchanged and still returns Some original-successor.
-  ring-unlink :: forall r a. Ring r a -> Int ->{Mut r} Option (Ring r a)
-  ring-unlink ring count = if count <= 0 then None else
+  ring-unlink :: forall r a. Ring r a -> I64 ->{Mut r} Option (Ring r a)
+  ring-unlink ring count = if le-i64 count 0 then None else
     let following = step ring 1 in
-    let moved = ring-move ring (count + 1) in
-    case (canonical ring, canonical moved) of
-      ((arena, index), (same, other-index)) -> let linked = splice arena index other-index in Some following
+    case canonical ring of
+      (arena, index) ->
+        let cycle-len = count-cycle arena index (node-link (node-at arena index) 1) 1 in
+        let rem = case checked-rem-u64 (wrapping-i64-to-u64 count) cycle-len of Some r -> r; None -> 0 in
+        let sum = wrapping-add-u64 rem 1 in
+        let forward = if eq-u64 sum cycle-len then (0 :: U64) else sum in
+        let backward = wrapping-sub-u64 cycle-len forward in
+        let other-index = if le-u64 forward backward then walk arena index 1 forward else walk arena index 0 backward in
+        let linked = splice arena index other-index in Some following
 
   -- | Count immutable constructor input without overflowing its addressable arena size.
   count-values :: forall a. List a -> U64 -> Result RingError U64

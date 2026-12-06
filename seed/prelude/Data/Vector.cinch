@@ -57,7 +57,7 @@ module Data.Vector where
   import Data.Nat
   import Data.Int
   import Data.Ordering
-  import Data.List (List, Nil, Cons, list-length)
+  import Data.List (List, Nil, Cons)
   import Data.Array
   import Data.FromList
   import Data.Vector.Kernel
@@ -94,7 +94,6 @@ module Data.Vector where
   foreign import ccall "cinch.runtime.slotsCopy" slots-copy :: forall a. Array a -> U64 -> Array a -> U64 -> U64 -> Unit
   foreign import ccall "cinch.runtime.slotsClear" slots-clear :: forall a. Array a -> U64 -> U64 -> Unit
   foreign import ccall "cinch.runtime.slotsEnsureUnique" slots-ensure-unique :: forall a. Array a -> U64 -> U64 -> U64 -> Array a
-  foreign import ccall "cinch.runtime.slotsFoldNat" fold-nat :: Nat -> U64
 
   -- ------------------------------------------------------------------
   -- Data types
@@ -287,9 +286,8 @@ module Data.Vector where
     let u = slots-write s 0 x in
     SmallLeaf s 1
 
-  vector-replicate :: forall a. Nat -> a -> Vector a
-  vector-replicate n x =
-    let count = fold-nat n in
+  vector-replicate :: forall a. U64 -> a -> Vector a
+  vector-replicate count x =
     if eq-u64 count 0 then Empty
     else if le-u64 count vec-branch then
       let s = slots-new count in
@@ -310,9 +308,8 @@ module Data.Vector where
     if lt-u64 i n then push-rep-loop (vector-push acc x) (inc i) n x
     else acc
 
-  vector-tabulate :: forall a. Nat -> (Nat -> a) -> Vector a
-  vector-tabulate n f =
-    let count = fold-nat n in
+  vector-tabulate :: forall a. U64 -> (U64 -> a) -> Vector a
+  vector-tabulate count f =
     if eq-u64 count 0 then Empty
     else if le-u64 count vec-branch then
       let s = slots-new count in
@@ -321,16 +318,16 @@ module Data.Vector where
     else
       push-tab-loop Empty 0 count f
 
-  fill-leaf-tab :: forall a. Array a -> U64 -> U64 -> (Nat -> a) -> Unit
+  fill-leaf-tab :: forall a. Array a -> U64 -> U64 -> (U64 -> a) -> Unit
   fill-leaf-tab s i n f =
     if lt-u64 i n then
-      let u = slots-write s i (f (to-nat i)) in
+      let u = slots-write s i (f i) in
       fill-leaf-tab s (inc i) n f
     else ()
 
-  push-tab-loop :: forall a. Vector a -> U64 -> U64 -> (Nat -> a) -> Vector a
+  push-tab-loop :: forall a. Vector a -> U64 -> U64 -> (U64 -> a) -> Vector a
   push-tab-loop acc i n f =
-    if lt-u64 i n then push-tab-loop (vector-push acc (f (to-nat i))) (inc i) n f
+    if lt-u64 i n then push-tab-loop (vector-push acc (f i)) (inc i) n f
     else acc
 
   vector-from-list :: forall a. List a -> Vector a
@@ -346,7 +343,7 @@ module Data.Vector where
 
   vector-from-array :: forall a. Array a -> Vector a
   vector-from-array a =
-    let count = fold-nat (array-length a) in
+    let count = (case checked-nat-to-i64 (array-length a) of Some n -> wrapping-i64-to-u64 n; None -> 0) in
     push-array-loop Empty a 0 count
 
   push-array-loop :: forall a. Vector a -> Array a -> U64 -> U64 -> Vector a
@@ -381,14 +378,8 @@ module Data.Vector where
   -- Queries (O(1) on Empty/SmallLeaf/end buffers, O(log_32 N) on Tree)
   -- ------------------------------------------------------------------
 
-  vector-length :: forall a. Vector a -> Nat
+  vector-length :: forall a. Vector a -> U64
   vector-length v = case v of
-    Empty -> 0
-    SmallLeaf _ len -> to-nat len
-    Tree len _ _ _ _ _ _ -> to-nat len
-
-  vector-len-u64 :: forall a. Vector a -> U64
-  vector-len-u64 v = case v of
     Empty -> 0
     SmallLeaf _ len -> len
     Tree len _ _ _ _ _ _ -> len
@@ -398,9 +389,8 @@ module Data.Vector where
     Empty -> True
     _ -> False
 
-  vector-get :: forall a. Vector a -> Nat -> Option a
-  vector-get v idx =
-    let i = fold-nat idx in
+  vector-get :: forall a. Vector a -> U64 -> Option a
+  vector-get v i =
     case v of
       Empty -> None
       SmallLeaf elems len ->
@@ -454,9 +444,8 @@ module Data.Vector where
   -- Copy-on-write point update (`vector-set` & nested `vector-update-at`)
   -- ------------------------------------------------------------------
 
-  vector-set :: forall a. Vector a -> Nat -> a -> Option (Vector a)
-  vector-set v idx val =
-    let i = fold-nat idx in
+  vector-set :: forall a. Vector a -> U64 -> a -> Option (Vector a)
+  vector-set v i val =
     case v of
       Empty -> None
       SmallLeaf elems len ->
@@ -514,9 +503,8 @@ module Data.Vector where
   -- | Update element `idx` in place when the root-to-leaf spine is unique.
   -- Moves the element out of its leaf slot via a counted hole so nested
   -- `Vector (Vector a)` or `Vector (ArrayList a)` keeps `rc == 1` inside `f`.
-  vector-update-at :: forall a. Vector a -> Nat -> (a -> a) -> Option (Vector a)
-  vector-update-at v idx f =
-    let i = fold-nat idx in
+  vector-update-at :: forall a. Vector a -> U64 -> (a -> a) -> Option (Vector a)
+  vector-update-at v i f =
     case v of
       Empty -> None
       SmallLeaf elems len ->
@@ -1304,9 +1292,8 @@ module Data.Vector where
       let u2 = if lt-u64 1 rem-count then slots-copy ch 1 children (inc slot) (dec rem-count) else () in
       make-relaxed ch rem-count shift
 
-  vector-take :: forall a. Nat -> Vector a -> Vector a
-  vector-take count v =
-    let n = fold-nat count in
+  vector-take :: forall a. U64 -> Vector a -> Vector a
+  vector-take n v =
     if eq-u64 n 0 then Empty
     else case v of
       Empty -> Empty
@@ -1342,9 +1329,8 @@ module Data.Vector where
             let trimmed = node-take root shift (vec-tree-index hlen n) in
             collapse-tree n shift head hlen trimmed NoBuf 0
 
-  vector-drop :: forall a. Nat -> Vector a -> Vector a
-  vector-drop count v =
-    let n = fold-nat count in
+  vector-drop :: forall a. U64 -> Vector a -> Vector a
+  vector-drop n v =
     if eq-u64 n 0 then v
     else case v of
       Empty -> Empty
@@ -1382,10 +1368,10 @@ module Data.Vector where
               let next-root = node-drop root shift (vec-tree-index hlen n) in
               collapse-tree rem shift NoBuf 0 next-root tail tlen
 
-  vector-slice :: forall a. Vector a -> Nat -> Nat -> Option (Vector a)
+  vector-slice :: forall a. Vector a -> U64 -> U64 -> Option (Vector a)
   vector-slice v start count =
     let len = vector-length v in
-    if start <= len && count <= len - start then
+    if le-u64 start len && le-u64 count (wrapping-sub-u64 len start) then
       Some (vector-take count (vector-drop start v))
     else None
 
@@ -1399,7 +1385,7 @@ module Data.Vector where
     None -> None
     Some (rest, _) -> Some rest
 
-  vector-split-at :: forall a. Nat -> Vector a -> (Vector a, Vector a)
+  vector-split-at :: forall a. U64 -> Vector a -> (Vector a, Vector a)
   vector-split-at n v = (vector-take n v, vector-drop n v)
 
   -- ------------------------------------------------------------------
@@ -1604,15 +1590,15 @@ module Data.Vector where
 
   vector-zip-with :: forall a b c. (a -> b -> c) -> Vector a -> Vector b -> Vector c
   vector-zip-with f xs ys =
-    let lx = vector-len-u64 xs in
-    let ly = vector-len-u64 ys in
+    let lx = vector-length xs in
+    let ly = vector-length ys in
     let n = if lt-u64 lx ly then lx else ly in
     zip-vec-loop f xs ys Empty 0 n
 
   zip-vec-loop :: forall a b c. (a -> b -> c) -> Vector a -> Vector b -> Vector c -> U64 -> U64 -> Vector c
   zip-vec-loop f xs ys acc i n =
     if lt-u64 i n then
-      case (vector-get xs (to-nat i), vector-get ys (to-nat i)) of
+      case (vector-get xs i, vector-get ys i) of
         (Some a, Some b) -> zip-vec-loop f xs ys (vector-push acc (f a b)) (inc i) n
         _ -> acc
     else acc
@@ -1624,7 +1610,7 @@ module Data.Vector where
   vec-eq-at :: forall a. using (e :: Eq a) => Vector a -> Vector a -> U64 -> U64 -> Bool
   vec-eq-at xs ys i n =
     if lt-u64 i n then
-      case (vector-get xs (to-nat i), vector-get ys (to-nat i)) of
+      case (vector-get xs i, vector-get ys i) of
         (Some a, Some b) -> if a == b then vec-eq-at xs ys (inc i) n else False
         _ -> False
     else True
@@ -1632,7 +1618,7 @@ module Data.Vector where
   vec-cmp-at :: forall a. using (o :: Ord a) => Vector a -> Vector a -> U64 -> U64 -> U64 -> Ordering
   vec-cmp-at xs ys i lx ly =
     if lt-u64 i lx && lt-u64 i ly then
-      case (vector-get xs (to-nat i), vector-get ys (to-nat i)) of
+      case (vector-get xs i, vector-get ys i) of
         (Some a, Some b) ->
           if a < b then LT
           else if a > b then GT
@@ -1643,15 +1629,15 @@ module Data.Vector where
     else EQ
 
   vec-compare :: forall a. using (o :: Ord a) => Vector a -> Vector a -> Ordering
-  vec-compare xs ys = vec-cmp-at xs ys 0 (vector-len-u64 xs) (vector-len-u64 ys)
+  vec-compare xs ys = vec-cmp-at xs ys 0 (vector-length xs) (vector-length ys)
 
   implicit instance FromList_Vector a :: FromList (Vector a) a where
     from-list xs = vector-from-list xs
 
   implicit instance Eq_Vector a :: using (e :: Eq a) => Eq (Vector a) where
     (==) xs ys =
-      let lx = vector-len-u64 xs in
-      let ly = vector-len-u64 ys in
+      let lx = vector-length xs in
+      let ly = vector-length ys in
       if eq-u64 lx ly then vec-eq-at xs ys 0 lx else False
     (/=) xs ys = not (xs == ys)
 
@@ -1682,4 +1668,4 @@ module Data.Vector where
     foldl f z xs = vector-foldl f z xs
     to-list xs = vector-to-list xs
     null xs = vector-is-empty xs
-    length xs = nat-to-int (vector-length xs)
+    length xs = nat-to-int (to-nat (vector-length xs))

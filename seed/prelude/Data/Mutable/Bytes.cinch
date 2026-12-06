@@ -18,8 +18,6 @@ module Data.Mutable.Bytes where
   import Data.Machine
   import Data.Nat
   import Data.Option
-  import Algebra.Arithmetic
-  import Relation.Ord
 
   export MutBytes, mut-bytes-new, mut-bytes-len, mut-bytes-get, mut-bytes-set
   export mut-bytes-fill, mut-bytes-copy, bytes-with-mut, bytes-with-mut-result
@@ -33,43 +31,67 @@ module Data.Mutable.Bytes where
   data MutBytes (r :: Region) where
     MkMutBytes :: Bytes -> MutBytes r
 
-  mut-bytes-new :: forall (r :: Region). Nat ->{Mut r} MutBytes r
-  mut-bytes-new n = MkMutBytes (bytes-new n)
+  alloc-bytes-i64 :: I64 -> Bytes
+  alloc-bytes-i64 n = if 0 <= n then bytes-new (nat-from-i64 n) else bytes-new 0
 
-  mut-bytes-len :: forall (r :: Region). MutBytes r ->{Mut r} Nat
+  alloc-bytes-u64 :: U64 -> Bytes
+  alloc-bytes-u64 n = case checked-u64-to-i64 n of
+    Some ni -> alloc-bytes-i64 ni
+    None -> alloc-bytes-i64 9223372036854775807
+
+  mut-bytes-new :: forall (r :: Region). U64 ->{Mut r} MutBytes r
+  mut-bytes-new n = MkMutBytes (alloc-bytes-u64 n)
+
+  mut-bytes-len :: forall (r :: Region). MutBytes r ->{Mut r} U64
   mut-bytes-len mb = case mb of
-    MkMutBytes b -> bytes-len b
+    MkMutBytes b -> wrapping-i64-to-u64 (bytes-len-i64 b)
 
-  mut-bytes-get :: forall (r :: Region). MutBytes r -> Nat ->{Mut r} Option U8
+  mut-bytes-get :: forall (r :: Region). MutBytes r -> U64 ->{Mut r} Option U8
   mut-bytes-get mb i = case mb of
-    MkMutBytes b ->
-      if i < bytes-len b then Some (bytes-get-u8 b i) else None
+    MkMutBytes b -> case checked-u64-to-i64 i of
+      Some idx -> if 0 <= idx && idx < bytes-len-i64 b then Some (bytes-get-u8-at b idx) else None
+      None -> None
 
-  mut-bytes-set :: forall (r :: Region). MutBytes r -> Nat -> U8 ->{Mut r} Bool
+  mut-bytes-set :: forall (r :: Region). MutBytes r -> U64 -> U8 ->{Mut r} Bool
   mut-bytes-set mb i v = case mb of
-    MkMutBytes b ->
-      if i < bytes-len b then
-        let u = bytes-set-u8 b i v in
-        True
-      else False
+    MkMutBytes b -> case checked-u64-to-i64 i of
+      Some idx ->
+        if 0 <= idx && idx < bytes-len-i64 b then
+          let u = bytes-set-u8-at b idx v in
+          True
+        else False
+      None -> False
 
   mut-bytes-fill :: forall (r :: Region). MutBytes r -> U8 ->{Mut r} Unit
   mut-bytes-fill mb v = case mb of
-    MkMutBytes b -> fill-loop b 0 (bytes-len b) v
+    MkMutBytes b -> fill-loop b 0 (bytes-len-i64 b) v
 
-  fill-loop :: Bytes -> Nat -> Nat -> U8 -> Unit
+  fill-loop :: Bytes -> I64 -> I64 -> U8 -> Unit
   fill-loop b i n v =
-    if i < bytes-len b && i < n then
-      let u = bytes-set-u8 b i v in
-      fill-loop b (i + 1) n v
+    if 0 <= i && i < bytes-len-i64 b && i < n then
+      let u = bytes-set-u8-at b i v in
+      fill-loop b (wrapping-add-i64 i 1) n v
     else ()
 
-  mut-bytes-copy :: forall (r :: Region). MutBytes r -> Nat -> Bytes -> Nat -> Nat ->{Mut r} Bool
+  mut-bytes-copy :: forall (r :: Region). MutBytes r -> U64 -> Bytes -> U64 -> U64 ->{Mut r} Bool
   mut-bytes-copy dst di src si n = case dst of
     MkMutBytes b ->
-      if di + n <= bytes-len b && si + n <= bytes-len src then
-        let u = bytes-copy-range b src di si n in
-        True
+      let len-b = wrapping-i64-to-u64 (bytes-len-i64 b) in
+      let len-src = wrapping-i64-to-u64 (bytes-len-i64 src) in
+      if le-u64 di len-b && le-u64 n (wrapping-sub-u64 len-b di) && le-u64 si len-src && le-u64 n (wrapping-sub-u64 len-src si) then
+        if eq-u64 n 0 then True
+        else case (checked-u64-to-i64 di, checked-u64-to-i64 si, checked-u64-to-i64 n) of
+          (Some di-i, Some si-i, Some n-i) ->
+            if 0 <= di-i && 0 <= si-i && 0 < n-i then
+              let ndi = nat-from-i64 di-i in
+              let nsi = nat-from-i64 si-i in
+              let nn = nat-from-i64 n-i in
+              if ndi + nn <= bytes-len b && nsi + nn <= bytes-len src then
+                let u = bytes-copy-range b src ndi nsi nn in
+                True
+              else False
+            else False
+          _ -> False
       else False
 
   -- | Mutate a `Bytes` buffer inside a Rank-2 `{Mut r}` scope. Zero-copy when

@@ -11,6 +11,7 @@ module Data.Map where
 
   import Data.List
   import Data.FromMap
+  import Data.Machine
   import Data.Option
   import Relation.Ord
   export Map, Tip, Bin, map-insert, map-lookup, map-from-pairs
@@ -137,10 +138,10 @@ module Data.Map where
 
   -- The entry count: the O(n) walk (the node carries no size, only the
   -- key/value pair).
-  map-size :: forall k v. Map k v -> Nat
+  map-size :: forall k v. Map k v -> U64
   map-size m = case m of
     Tip -> 0
-    Bin _ _ l r -> 1 + map-size l + map-size r
+    Bin _ _ l r -> wrapping-add-u64 1 (wrapping-add-u64 (map-size l) (map-size r))
 
   -- Named `map-is-empty` because the bare `is-empty` is the list's
   -- (`List a -> Bool`) and this language has no overloading to share

@@ -15,7 +15,7 @@ from pack_interfaces import PackedInterfaces, pack, publish
 CLIENTS = {
     "policy-identity": "  import Data.Mutable.Map (MapKeyPolicy)\n  -- | Pass the imported opaque policy without interpreting its fields.\n  observe :: forall k. MapKeyPolicy k -> MapKeyPolicy k\n  observe value = value\n",
     "map-identity": "  import Data.Mutable.Map (MutableMap)\n  -- | Preserve an imported opaque carrier in a pure declaration.\n  observe :: forall r. MutableMap r Nat Nat -> MutableMap r Nat Nat\n  observe value = value\n",
-    "map-size": "  import Data.Mutable.Map (MutableMap, mutable-map-size)\n  -- | Read a region-scoped map through its genuine imported contract.\n  observe :: forall r. MutableMap r Nat Nat ->{Mut r} Nat\n  observe map = mutable-map-size map\n",
+    "map-size": "  import Data.Mutable.Map (MutableMap, mutable-map-size)\n  -- | Read a region-scoped map through its genuine imported contract.\n  observe :: forall r. MutableMap r Nat Nat ->{Mut r} U64\n  observe map = mutable-map-size map\n",
     "map-copy": "  import Data.Mutable.Map (MutableMap, MapError, mutable-map-copy)\n  -- | Keep distinct destination/source regions in the imported bulk operation.\n  observe :: forall r s. MutableMap r Nat Nat -> MutableMap s Nat Nat ->{Mut r, Mut s} Result MapError Unit\n  observe destination source = mutable-map-copy destination source\n",
     "map-all": "  import Data.Mutable.Map (MutableMap, mutable-map-all)\n  -- | Preserve the callback's complete effect tail across imported live traversal.\n  observe :: forall r ef. MutableMap r Nat Nat -> (Nat -> Nat ->{ef} Bool) ->{Mut r | ef} Bool\n  observe map action = mutable-map-all map action\n",
 }

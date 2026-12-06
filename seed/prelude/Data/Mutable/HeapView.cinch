@@ -8,7 +8,7 @@
 module Data.Mutable.HeapView where
 
   import Data.Bool
-  import Data.Nat
+  import Data.Machine
   import Data.Option
 
   export HeapView, heap-view, heap-view-length
@@ -17,24 +17,24 @@ module Data.Mutable.HeapView where
   -- | An opaque set of mutable length, comparison, swap, append and remove-last callbacks.
   data HeapView r a where
     -- | Private callbacks over the same application-owned sequence and mutation region.
-    View :: (Unit ->{Mut r} Nat) -> (Nat -> Nat ->{Mut r} Bool) -> (Nat -> Nat ->{Mut r} Unit) -> (a ->{Mut r} Unit) -> (Unit ->{Mut r} Option a) -> HeapView r a
+    View :: (Unit ->{Mut r} U64) -> (U64 -> U64 ->{Mut r} Bool) -> (U64 -> U64 ->{Mut r} Unit) -> (a ->{Mut r} Unit) -> (Unit ->{Mut r} Option a) -> HeapView r a
 
   -- | Bind coherent indexed-storage callbacks without allocating or changing their sequence.
   -- The last callback returns None only for an empty sequence. Callback contract
   -- violations are application errors; this module never accesses raw storage.
-  heap-view :: forall r a. (Unit ->{Mut r} Nat) -> (Nat -> Nat ->{Mut r} Bool) -> (Nat -> Nat ->{Mut r} Unit) -> (a ->{Mut r} Unit) -> (Unit ->{Mut r} Option a) -> HeapView r a
+  heap-view :: forall r a. (Unit ->{Mut r} U64) -> (U64 -> U64 ->{Mut r} Bool) -> (U64 -> U64 ->{Mut r} Unit) -> (a ->{Mut r} Unit) -> (Unit ->{Mut r} Option a) -> HeapView r a
   heap-view size less swap append remove-last = View size less swap append remove-last
 
   -- | Observe the current sequence length through its callback.
-  heap-view-length :: forall r a. HeapView r a ->{Mut r} Nat
+  heap-view-length :: forall r a. HeapView r a ->{Mut r} U64
   heap-view-length view = case view of View size less swap append remove-last -> size ()
 
   -- | Compare two existing positions, preserving the callback's visible sequencing.
-  before :: forall r a. HeapView r a -> Nat -> Nat ->{Mut r} Bool
+  before :: forall r a. HeapView r a -> U64 -> U64 ->{Mut r} Bool
   before view first second = case view of View size less swap append remove-last -> less first second
 
   -- | Swap two existing positions and any application-maintained position metadata.
-  exchange :: forall r a. HeapView r a -> Nat -> Nat ->{Mut r} Unit
+  exchange :: forall r a. HeapView r a -> U64 -> U64 ->{Mut r} Unit
   exchange view first second = case view of View size less swap append remove-last -> swap first second
 
   -- | Append one element without applying a heap repair.
@@ -47,12 +47,12 @@ module Data.Mutable.HeapView where
 
   -- | Restore every subtree bottom-up in linear comparison work.
   heap-view-init :: forall r a. HeapView r a ->{Mut r} Unit
-  heap-view-init view = let count = heap-view-length view in build view count (nat-div count 2)
+  heap-view-init view = let count = heap-view-length view in build view count (wrapping-shr-u64 count 1)
 
   -- | Repair the subtree roots below a descending exclusive position.
-  build :: forall r a. HeapView r a -> Nat -> Nat ->{Mut r} Unit
-  build view count remaining = if remaining == 0 then () else
-    let index = remaining - 1 in
+  build :: forall r a. HeapView r a -> U64 -> U64 ->{Mut r} Unit
+  build view count remaining = if eq-u64 remaining 0 then () else
+    let index = wrapping-sub-u64 remaining 1 in
     let repaired = down view index count False in
     build view count index
 
@@ -67,20 +67,20 @@ module Data.Mutable.HeapView where
   heap-view-pop :: forall r a. HeapView r a ->{Mut r} Option a
   heap-view-pop view =
     let count = heap-view-length view in
-    if count == 0 then None else
-      let last = count - 1 in
+    if eq-u64 count 0 then None else
+      let last = wrapping-sub-u64 count 1 in
       let swapped = exchange view 0 last in
       let repaired = down view 0 last False in
       remove-slot view
 
   -- | Remove any existing position and repair the one displaced element.
   -- An out-of-range position returns None and invokes no mutation callback.
-  heap-view-remove :: forall r a. HeapView r a -> Nat ->{Mut r} Option a
+  heap-view-remove :: forall r a. HeapView r a -> U64 ->{Mut r} Option a
   heap-view-remove view index =
     let count = heap-view-length view in
-    if index >= count then None else
-      let last = count - 1 in
-      if index == last then remove-slot view else
+    if ge-u64 index count then None else
+      let last = wrapping-sub-u64 count 1 in
+      if eq-u64 index last then remove-slot view else
         let swapped = exchange view index last in
         let descended = down view index last False in
         let repaired = if descended then () else up view index in
@@ -88,18 +88,18 @@ module Data.Mutable.HeapView where
 
   -- | Repair a changed element in logarithmic work without removing or reappending it.
   -- False means the index was absent; no comparison or swap occurs in that case.
-  heap-view-fix :: forall r a. HeapView r a -> Nat ->{Mut r} Bool
+  heap-view-fix :: forall r a. HeapView r a -> U64 ->{Mut r} Bool
   heap-view-fix view index =
     let count = heap-view-length view in
-    if index >= count then False else
+    if ge-u64 index count then False else
       let descended = down view index count False in
       let repaired = if descended then () else up view index in
       True
 
   -- | Exchange an element with its parent until it satisfies the rootward heap relation.
-  up :: forall r a. HeapView r a -> Nat ->{Mut r} Unit
-  up view index = if index == 0 then () else
-    let parent = nat-div (index - 1) 2 in
+  up :: forall r a. HeapView r a -> U64 ->{Mut r} Unit
+  up view index = if eq-u64 index 0 then () else
+    let parent = wrapping-shr-u64 (wrapping-sub-u64 index 1) 1 in
     let rises = before view index parent in
     if rises then
       let swapped = exchange view parent index in
@@ -107,12 +107,11 @@ module Data.Mutable.HeapView where
     else ()
 
   -- | Descend through the smaller child, returning whether at least one exchange occurred.
-  down :: forall r a. HeapView r a -> Nat -> Nat -> Bool ->{Mut r} Bool
+  down :: forall r a. HeapView r a -> U64 -> U64 -> Bool ->{Mut r} Bool
   down view index count changed =
-    let left = index * 2 + 1 in
-    if left >= count then changed else
-      let right = left + 1 in
-      let child = first-child view left right count in
+    if lt-u64 count 2 || gt-u64 index (wrapping-shr-u64 (wrapping-sub-u64 count 2) 1) then changed else
+      let left = wrapping-add-u64 (wrapping-shl-u64 index 1) 1 in
+      let child = first-child view left count in
       let falls = before view child index in
       if falls then
         let swapped = exchange view index child in
@@ -120,8 +119,9 @@ module Data.Mutable.HeapView where
       else changed
 
   -- | Select the smaller existing child while comparing left and right only when both exist.
-  first-child :: forall r a. HeapView r a -> Nat -> Nat -> Nat ->{Mut r} Nat
-  first-child view left right count = if right < count then
+  first-child :: forall r a. HeapView r a -> U64 -> U64 ->{Mut r} U64
+  first-child view left count = if lt-u64 left (wrapping-sub-u64 count 1) then
+    let right = wrapping-add-u64 left 1 in
     let right-first = before view right left in
     if right-first then right else left
     else left

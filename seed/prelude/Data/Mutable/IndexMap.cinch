@@ -31,7 +31,6 @@ module Data.Mutable.IndexMap where
 
   import Data.Machine
   import Data.Option
-  import Data.Nat
   import Data.Hash
   import Relation.Eq
 
@@ -72,9 +71,6 @@ module Data.Mutable.IndexMap where
 
   dec :: U64 -> U64
   dec w = wrapping-sub-u64 w 1
-
-  to-nat :: U64 -> Nat
-  to-nat w = nat-from-i64 (mask-i64 (wrapping-u64-to-i64 w) 9223372036854775807)
 
   absent :: U64
   absent = 0xffffffffffffffff
@@ -162,13 +158,19 @@ module Data.Mutable.IndexMap where
   -- The index
   -- ------------------------------------------------------------------
 
+  max-i64-u64 :: U64
+  max-i64-u64 = 9223372036854775807
+
+  clamp-alloc :: U64 -> U64
+  clamp-alloc n = if gt-u64 n max-i64-u64 then max-i64-u64 else n
+
   -- An index of `chunks` empty chunks.
   fresh-index :: U64 -> Index
   fresh-index chunks =
-    let w = (slots-new (inc (wrapping-shl-u64 chunks 1)) :: Array U64) in
+    let w = (slots-new (clamp-alloc (inc (wrapping-shl-u64 chunks 1))) :: Array U64) in
     let z = slots-clear w 0 (slots-len w) in
     let m = slots-write w 0 (dec chunks) in
-    let pos = (slots-new (wrapping-shl-u64 chunks 3) :: Array U64) in
+    let pos = (slots-new (clamp-alloc (wrapping-shl-u64 chunks 3)) :: Array U64) in
     let zp = slots-clear pos 0 (slots-len pos) in
     Index w pos
 
@@ -176,7 +178,9 @@ module Data.Mutable.IndexMap where
   limit-of mask = wrapping-mul-u64 (inc mask) 7
 
   chunks-for :: U64 -> U64 -> U64
-  chunks-for n chunks = if lt-u64 (limit-of (dec chunks)) n then chunks-for n (wrapping-shl-u64 chunks 1) else chunks
+  chunks-for n chunks =
+    if ge-u64 chunks 1152921504606846976 || ge-u64 (limit-of (dec chunks)) n then chunks
+    else chunks-for n (wrapping-shl-u64 chunks 1)
 
   -- The index slot whose entry holds `key`, or `absent`.
   find-slot :: forall k. using (eq :: Eq k) => Array U64 -> Array U64 -> Array k -> k -> U64 -> U64
@@ -293,8 +297,8 @@ module Data.Mutable.IndexMap where
     let wi = slots-write i 0 (fresh-index 1) in
     MkIndexMap m d i
 
-  index-map-size :: forall r k v. IndexMap r k v ->{Mut r} Nat
-  index-map-size t = to-nat (len-of t)
+  index-map-size :: forall r k v. IndexMap r k v ->{Mut r} U64
+  index-map-size t = len-of t
 
   index-map-is-empty :: forall r k v. IndexMap r k v ->{Mut r} Bool
   index-map-is-empty t = eq-u64 (len-of t) 0
@@ -346,17 +350,16 @@ module Data.Mutable.IndexMap where
   index-map-member t key = ne-u64 (entry-of t key) absent
 
   -- The position of `key` in insertion order.
-  index-map-index-of :: forall r k v. using (h :: Hash k, eq :: Eq k) => IndexMap r k v -> k ->{Mut r} Option Nat
+  index-map-index-of :: forall r k v. using (h :: Hash k, eq :: Eq k) => IndexMap r k v -> k ->{Mut r} Option U64
   index-map-index-of t key =
     let e = entry-of t key in
-    if eq-u64 e absent then None else Some (to-nat e)
+    if eq-u64 e absent then None else Some e
 
   -- The entry at position `i` in insertion order.
-  index-map-get-index :: forall r k v. IndexMap r k v -> Nat ->{Mut r} Option (k, v)
-  index-map-get-index t i =
-    if i < to-nat (len-of t) then
+  index-map-get-index :: forall r k v. IndexMap r k v -> U64 ->{Mut r} Option (k, v)
+  index-map-get-index t e =
+    if lt-u64 e (len-of t) then
       let dn = dense-of t in
-      let e = fold-nat i in
       Some (key-at dn e, value-at dn e)
     else None
 
@@ -408,7 +411,8 @@ module Data.Mutable.IndexMap where
         Dense ks vs hs ->
           let cap = slots-len ks in
           if lt-u64 cap need then
-            let newcap = if lt-u64 (wrapping-add-u64 cap cap) need then need else wrapping-add-u64 cap cap in
+            let doubled = if gt-u64 cap 4611686018427387903 then max-i64-u64 else wrapping-add-u64 cap cap in
+            let newcap = clamp-alloc (if lt-u64 doubled need then need else doubled) in
             let fresh = (Dense (slots-new newcap) (slots-new newcap) (slots-new newcap) :: Dense k v) in
             let moved = move-dense dn fresh (slots-read m 0) in
             let installed = slots-write cell 0 fresh in

@@ -31,7 +31,7 @@ module Data.Mutable.BTreeSet where
   btree-set-new :: forall r a. Unit ->{Mut r} BTreeSet r a
   btree-set-new u = MkBTreeSet (btree-new ())
 
-  btree-set-size :: forall r a. BTreeSet r a ->{Mut r} Nat
+  btree-set-size :: forall r a. BTreeSet r a ->{Mut r} U64
   btree-set-size s = btree-size (tree s)
 
   btree-set-is-empty :: forall r a. BTreeSet r a ->{Mut r} Bool

@@ -10,6 +10,8 @@ module Main where
   import Data.Option
   import Data.Array
   import Data.Hash
+  import Data.Machine
+  import Data.Nat
   import Data.Mutable.Vec
   import Data.Mutable.HashTable
   import Data.Mutable.HashSet
@@ -31,6 +33,31 @@ module Main where
   -- A linear congruential sequence: deterministic pseudo-random Nats.
   next :: Nat -> Nat
   next x = nat-rem (x * 1103515245 + 12345) 2147483648
+
+  word :: Nat -> U64
+  word n = if n <= 9223372036854775807 then wrapping-i64-to-u64 (nat-to-i64 n) else 0
+
+  to-nat :: U64 -> Nat
+  to-nat value = let s = saturating-u64-to-i64 value in if 0 <= s then nat-from-i64 s else 0
+
+  is-some-u64 :: Option U64 -> U64 -> Bool
+  is-some-u64 o want = case o of
+    Some n -> eq-u64 n want
+    None -> False
+
+  is-none-u64 :: Option U64 -> Bool
+  is-none-u64 o = case o of
+    Some n -> False
+    None -> True
+
+  eq-u64s :: List U64 -> List U64 -> Bool
+  eq-u64s xs ys = case xs of
+    Nil -> case ys of
+      Nil -> True
+      Cons y yr -> False
+    Cons x xr -> case ys of
+      Nil -> False
+      Cons y yr -> if eq-u64 x y then eq-u64s xr yr else False
 
   is-some-nat :: Option Nat -> Nat -> Bool
   is-some-nat o n = case o of
@@ -91,7 +118,7 @@ module Main where
   push-range v i n = if i < n then let p = vec-push v (i * 2) in push-range v (i + 1) n else ()
 
   get-all :: forall r. Vec r Nat -> Nat -> Nat ->{Mut r} Bool
-  get-all v i n = if i < n then (if is-some-nat (vec-get v i) (i * 2) then get-all v (i + 1) n else False) else True
+  get-all v i n = if i < n then (if is-some-nat (vec-get v (word i)) (i * 2) then get-all v (i + 1) n else False) else True
 
   pop-all :: forall r. Vec r Nat -> Nat ->{Mut r} Bool
   pop-all v n = if n == 0 then is-none-nat (vec-pop v) else (if is-some-nat (vec-pop v) ((n - 1) * 2) then pop-all v (n - 1) else False)
@@ -404,7 +431,7 @@ module Main where
     let frozen = mut-array-freeze a in
     let f = mut-array-fill a "q" in
     let ok2 = array-length frozen == 5 && is-some-str (array-get frozen 0) "y" && is-some-str (mut-array-get a 0) "q" in
-    let t = mut-array-tabulate 10 (\i -> i * i) in
+    let t = mut-array-tabulate 10 (\i -> to-nat (wrapping-mul-u64 i i)) in
     let ok3 = mut-array-fold (\x y -> x + y) 0 t == 285 && mut-array-modify t 3 (\x -> x + 1) && is-some-nat (mut-array-get t 3) 10 in
     let th = mut-array-thaw (array-from-list (Cons 1 (Cons 2 Nil))) in
     let ok4 = eq-nats (mut-array-to-list th) (Cons 1 (Cons 2 Nil)) in
@@ -431,16 +458,16 @@ module Main where
       if ok == False then False
       else if nat-rem (nat-div x 65536) 5 < 3 then
         let i = btree-insert t k (n + 1) in
-        let w = mut-array-set model k (n + 1) in
+        let w = mut-array-set model (word k) (n + 1) in
         bt-churn t model (next x) (n - 1)
       else
         let want = model-get model k in
         let got = btree-delete t k in
-        let w = mut-array-set model k 0 in
+        let w = mut-array-set model (word k) 0 in
         if agrees got want then bt-churn t model (next x) (n - 1) else False
 
   model-get :: forall r. MutArray r Nat -> Nat ->{Mut r} Nat
-  model-get model k = case mut-array-get model k of
+  model-get model k = case mut-array-get model (word k) of
     Some v -> v
     None -> 0
 
@@ -502,12 +529,12 @@ module Main where
     let model = mut-array-new 3000 0 in
     let churned = bt-churn t model 42 40000 in
     let xs = model-list model 3000 Nil in
-    let ok1 = churned && btree-verify t && btree-size t == count xs 0 in
+    let ok1 = churned && btree-verify t && btree-size t == word (count xs 0) in
     let ok2 = eq-pairs (btree-to-list t) xs && 1 < btree-height t in
     let ok3 = bt-probes t model 3000 in
     let ok4 = btree-fold-range (\acc k v -> acc + v) 0 700 1900 t == sum-range xs 700 1900 0 in
     let ok5 = btree-fold (\acc k v -> acc + 1) 0 t == count xs 0 in
-    let ok6 = bt-drain t 0 (btree-size t) && btree-is-empty t && btree-verify t in
+    let ok6 = bt-drain t 0 (to-nat (btree-size t)) && btree-is-empty t && btree-verify t in
     let s = btree-from-list (Cons ("b", 2) (Cons ("a", 1) (Cons ("c", 3) Nil))) in
     let md = btree-modify s "b" (\v -> v * 10) in
     let ok7 = btree-lookup-or s "b" 0 == 20 && first-str (btree-min s) "a" && first-str (btree-max s) "c" in
@@ -550,18 +577,18 @@ module Main where
     let s2 = bitset-set b 64 in
     let s3 = bitset-set b 1000 in
     let ok1 = bitset-test b 3 && bitset-test b 64 && bitset-test b 1000 && bitset-test b 4 == False && bitset-count b == 3 in
-    let ok2 = eq-nats (bitset-to-list b) (Cons 3 (Cons 64 (Cons 1000 Nil))) && is-some-nat (bitset-next-set b 4) 64 && is-some-nat (bitset-next-set b 65) 1000 && is-none-nat (bitset-next-set b 1001) in
+    let ok2 = eq-u64s (bitset-to-list b) (Cons 3 (Cons 64 (Cons 1000 Nil))) && is-some-u64 (bitset-next-set b 4) 64 && is-some-u64 (bitset-next-set b 65) 1000 && is-none-u64 (bitset-next-set b 1001) in
     let t = bitset-toggle b 3 in
     let c = bitset-clear b 64 in
     let ok3 = bitset-count b == 1 && 1000 < bitset-capacity b in
     let x = bitset-from-list (Cons 1 (Cons 2 (Cons 3 (Cons 200 Nil)))) in
     let y = bitset-from-list (Cons 2 (Cons 3 (Cons 4 Nil))) in
     let un = bitset-union-with x y in
-    let ok4 = eq-nats (bitset-to-list x) (Cons 1 (Cons 2 (Cons 3 (Cons 4 (Cons 200 Nil))))) in
+    let ok4 = eq-u64s (bitset-to-list x) (Cons 1 (Cons 2 (Cons 3 (Cons 4 (Cons 200 Nil))))) in
     let it = bitset-intersect-with x y in
-    let ok5 = eq-nats (bitset-to-list x) (Cons 2 (Cons 3 (Cons 4 Nil))) in
+    let ok5 = eq-u64s (bitset-to-list x) (Cons 2 (Cons 3 (Cons 4 Nil))) in
     let df = bitset-difference-with x (bitset-from-list (Cons 3 Nil)) in
-    let ok6 = eq-nats (bitset-to-list x) (Cons 2 (Cons 4 Nil)) in
+    let ok6 = eq-u64s (bitset-to-list x) (Cons 2 (Cons 4 Nil)) in
     let ca = bitset-clear-all x in
     e && ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && bitset-is-empty x
 
@@ -570,8 +597,8 @@ module Main where
   -- ------------------------------------------------------------------
 
   -- Union i with i + 2 for every i below n: two components (evens, odds).
-  link-pairs :: forall r. UnionFind r -> Nat -> Nat ->{Mut r} Unit
-  link-pairs uf i n = if i + 2 < n then let j = union-find-union uf i (i + 2) in link-pairs uf (i + 1) n else ()
+  link-pairs :: forall r. UnionFind r -> U64 -> U64 ->{Mut r} Unit
+  link-pairs uf i n = if lt-u64 (wrapping-add-u64 i 2) n then let j = union-find-union uf i (wrapping-add-u64 i 2) in link-pairs uf (wrapping-add-u64 i 1) n else ()
 
   check-union-find :: forall r. Unit ->{Mut r} Bool
   check-union-find u =
@@ -583,7 +610,7 @@ module Main where
     let ok4 = union-find-union uf 10 11 && union-find-set-count uf == 1 && union-find-set-size uf 0 == 1000 in
     let fresh = union-find-add uf in
     let ok5 = fresh == 1000 && union-find-set-count uf == 2 && union-find-length uf == 1001 && union-find-same uf 1000 0 == False in
-    let ok6 = is-none-nat (union-find-find uf 5000) && union-find-union uf 0 5000 == False in
+    let ok6 = is-none-u64 (union-find-find uf 5000) && union-find-union uf 0 5000 == False in
     ok1 && ok2 && ok3 && ok4 && ok5 && ok6
 
   -- ------------------------------------------------------------------
@@ -602,29 +629,29 @@ module Main where
       if op < 3 then
         let i = index-map-insert t k (n + 1) in
         let pushed = if present then () else vec-push order k in
-        let w = mut-array-set vals k (n + 1) in
+        let w = mut-array-set vals (word k) (n + 1) in
         im-churn t order vals (next x) (n - 1)
       else if op == 3 then
         let got = index-map-swap-remove t k in
         let want = model-get vals k in
         let moved = if present then swap-out order k else () in
-        let w = mut-array-set vals k 0 in
+        let w = mut-array-set vals (word k) 0 in
         if agrees got want then im-churn t order vals (next x) (n - 1) else False
       else
         let got = index-map-shift-remove t k in
         let want = model-get vals k in
         let moved = if present then shift-out order k else () in
-        let w = mut-array-set vals k 0 in
+        let w = mut-array-set vals (word k) 0 in
         if agrees got want then im-churn t order vals (next x) (n - 1) else False
 
   position :: forall r. Vec r Nat -> Nat -> Nat ->{Mut r} Nat
-  position v k i = if is-some-nat (vec-get v i) k then i else position v k (i + 1)
+  position v k i = if is-some-nat (vec-get v (word i)) k then i else position v k (i + 1)
 
   swap-out :: forall r. Vec r Nat -> Nat ->{Mut r} Unit
-  swap-out v k = let r = vec-swap-remove v (position v k 0) in ()
+  swap-out v k = let r = vec-swap-remove v (word (position v k 0)) in ()
 
   shift-out :: forall r. Vec r Nat -> Nat ->{Mut r} Unit
-  shift-out v k = let r = vec-remove v (position v k 0) in ()
+  shift-out v k = let r = vec-remove v (word (position v k 0)) in ()
 
   model-entries :: forall r. Vec r Nat -> MutArray r Nat ->{Mut r} List (Nat, Nat)
   model-entries order vals =
@@ -637,9 +664,9 @@ module Main where
     Cons k rest -> pairs-back vals (Cons (k, model-get vals k) acc) rest
 
   positions-agree :: forall r. IndexMap r Nat Nat -> Vec r Nat -> Nat ->{Mut r} Bool
-  positions-agree t order i = case vec-get order i of
+  positions-agree t order i = case vec-get order (word i) of
     None -> True
-    Some k -> if is-some-nat (index-map-index-of t k) i then positions-agree t order (i + 1) else False
+    Some k -> if is-some-u64 (index-map-index-of t k) (word i) then positions-agree t order (i + 1) else False
 
   check-index-map :: forall r. Unit ->{Mut r} Bool
   check-index-map u =

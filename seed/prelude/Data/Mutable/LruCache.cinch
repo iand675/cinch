@@ -24,7 +24,6 @@ module Data.Mutable.LruCache where
 
   import Data.Machine
   import Data.Option
-  import Data.Nat
   import Data.Hash
   import Relation.Eq
   import Data.Mutable.HashTable
@@ -37,7 +36,6 @@ module Data.Mutable.LruCache where
   foreign import ccall "cinch.runtime.slotsWrite" slots-write :: forall a. Array a -> U64 -> a -> Unit
   foreign import ccall "cinch.runtime.slotsTake" slots-take :: forall a. Array a -> U64 -> a
   foreign import ccall "cinch.runtime.slotsClear" slots-clear :: forall a. Array a -> U64 -> U64 -> Unit
-  foreign import ccall "cinch.runtime.slotsFoldNat" fold-nat :: Nat -> U64
 
   -- `meta`: size, capacity, head, tail, free head. `links`: node i's
   -- previous at 2i, next at 2i + 1.
@@ -49,9 +47,6 @@ module Data.Mutable.LruCache where
 
   dec :: U64 -> U64
   dec w = wrapping-sub-u64 w 1
-
-  to-nat :: U64 -> Nat
-  to-nat w = nat-from-i64 (mask-i64 (wrapping-u64-to-i64 w) 9223372036854775807)
 
   none :: U64
   none = 0xffffffffffffffff
@@ -95,10 +90,9 @@ module Data.Mutable.LruCache where
   -- ------------------------------------------------------------------
 
   -- An empty cache holding at most `capacity` entries (at least one).
-  lru-new :: forall r k v. Nat ->{Mut r} LruCache r k v
-  lru-new capacity =
-    let want = fold-nat capacity in
-    let cap = if eq-u64 want 0 then (1 :: U64) else want in
+  lru-new :: forall r k v. U64 ->{Mut r} LruCache r k v
+  lru-new want =
+    let cap = if eq-u64 want 0 then (1 :: U64) else if gt-u64 want 4611686018427387903 then (4611686018427387903 :: U64) else want in
     let m = (slots-new 5 :: Array U64) in
     let a = slots-write m 0 (0 :: U64) in
     let b = slots-write m 1 cap in
@@ -107,7 +101,7 @@ module Data.Mutable.LruCache where
     let e = slots-write m 4 (0 :: U64) in
     let links = (slots-new (wrapping-shl-u64 cap 1) :: Array U64) in
     let chained = chain-free links 0 cap in
-    MkLru m (hash-table-with-capacity (to-nat cap)) (slots-new cap) (slots-new cap) links
+    MkLru m (hash-table-with-capacity cap) (slots-new cap) (slots-new cap) links
 
   -- Thread nodes i .. cap - 1 onto the free list in order.
   chain-free :: Array U64 -> U64 -> U64 -> Unit
@@ -119,13 +113,13 @@ module Data.Mutable.LruCache where
       chain-free links n cap
     else ()
 
-  lru-size :: forall r k v. LruCache r k v ->{Mut r} Nat
+  lru-size :: forall r k v. LruCache r k v ->{Mut r} U64
   lru-size c = case c of
-    MkLru m ht ks vs links -> to-nat (slots-read m 0)
+    MkLru m ht ks vs links -> slots-read m 0
 
-  lru-capacity :: forall r k v. LruCache r k v ->{Mut r} Nat
+  lru-capacity :: forall r k v. LruCache r k v ->{Mut r} U64
   lru-capacity c = case c of
-    MkLru m ht ks vs links -> to-nat (slots-read m 1)
+    MkLru m ht ks vs links -> slots-read m 1
 
   -- ------------------------------------------------------------------
   -- Reads

@@ -12,6 +12,7 @@ module Main where
   import Data.List (List, Nil, Cons, reverse)
   import Data.Option
   import Data.Nat
+  import Data.Machine
   import Data.String
   import Text.Show
   import Algebra.Arithmetic
@@ -66,12 +67,18 @@ module Main where
     Some x -> x
     None -> 0
 
+  word :: Nat -> U64
+  word n = if n <= 9223372036854775807 then wrapping-i64-to-u64 (nat-to-i64 n) else 0
+
+  to-nat :: U64 -> Nat
+  to-nat value = let s = saturating-u64-to-i64 value in if 0 <= s then nat-from-i64 s else 0
+
   al-unique-updates :: Nat -> Nat -> Nat -> ArrayList Int -> ArrayList Int
   al-unique-updates k n idx xs =
     if k == 0 then xs
     else
       let next-idx = if idx + 37 < n then idx + 37 else (idx + 37) - n in
-      let xs2 = unwrap-al (arraylist-set xs idx (nat-to-int k)) in
+      let xs2 = unwrap-al (arraylist-set xs (word idx) (nat-to-int k)) in
       al-unique-updates (k - 1) n next-idx xs2
 
   vec-unique-updates :: Nat -> Nat -> Nat -> Vector Int -> Vector Int
@@ -79,7 +86,7 @@ module Main where
     if k == 0 then xs
     else
       let next-idx = if idx + 37 < n then idx + 37 else (idx + 37) - n in
-      let xs2 = unwrap-vec (vector-set xs idx (nat-to-int k)) in
+      let xs2 = unwrap-vec (vector-set xs (word idx) (nat-to-int k)) in
       vec-unique-updates (k - 1) n next-idx xs2
 
   mut-vec-updates :: forall (r :: Region). Nat -> Nat -> Nat -> Vec r Int ->{Mut r} Unit
@@ -87,7 +94,7 @@ module Main where
     if k == 0 then ()
     else
       let next-idx = if idx + 37 < n then idx + 37 else (idx + 37) - n in
-      let _ = vec-set v idx (nat-to-int k) in
+      let _ = vec-set v (word idx) (nat-to-int k) in
       mut-vec-updates (k - 1) n next-idx v
 
   al-with-mut-updates :: Nat -> Nat -> ArrayList Int -> ArrayList Int
@@ -103,7 +110,7 @@ module Main where
   al-fork-snapshots k n base acc =
     if k == 0 then acc
     else
-      let idx = if k < n then k else 0 in
+      let idx = word (if k < n then k else 0) in
       let forked = unwrap-al (arraylist-set base idx (nat-to-int k)) in
       let v = unwrap-int (arraylist-get forked idx) in
       al-fork-snapshots (k - 1) n base (acc + v)
@@ -112,7 +119,7 @@ module Main where
   vec-fork-snapshots k n base acc =
     if k == 0 then acc
     else
-      let idx = if k < n then k else 0 in
+      let idx = word (if k < n then k else 0) in
       let forked = unwrap-vec (vector-set base idx (nat-to-int k)) in
       let v = unwrap-int (vector-get forked idx) in
       vec-fork-snapshots (k - 1) n base (acc + v)
@@ -135,8 +142,8 @@ module Main where
   al-grid-updates k rows cols pos g =
     if k == 0 then g
     else
-      let r = if pos < rows then pos else 0 in
-      let c = if pos + 13 < cols then pos + 13 else 0 in
+      let r = word (if pos < rows then pos else 0) in
+      let c = word (if pos + 13 < cols then pos + 13 else 0) in
       let next-pos = if pos + 7 < rows then pos + 7 else 0 in
       let g2 = unwrap-al (arraylist-update-at g r (\row -> unwrap-al (arraylist-set row c (nat-to-int k)))) in
       al-grid-updates (k - 1) rows cols next-pos g2
@@ -145,8 +152,8 @@ module Main where
   vec-grid-updates k rows cols pos g =
     if k == 0 then g
     else
-      let r = if pos < rows then pos else 0 in
-      let c = if pos + 13 < cols then pos + 13 else 0 in
+      let r = word (if pos < rows then pos else 0) in
+      let c = word (if pos + 13 < cols then pos + 13 else 0) in
       let next-pos = if pos + 7 < rows then pos + 7 else 0 in
       let g2 = unwrap-vec (vector-update-at g r (\row -> unwrap-vec (vector-set row c (nat-to-int k)))) in
       vec-grid-updates (k - 1) rows cols next-pos g2
@@ -158,13 +165,13 @@ module Main where
   al-split-concat :: Nat -> Nat -> ArrayList Int -> ArrayList Int
   al-split-concat k mid xs =
     if k == 0 then xs
-    else case arraylist-split-at mid xs of
+    else case arraylist-split-at (word mid) xs of
       (l, r) -> al-split-concat (k - 1) mid (r <> l)
 
   vec-split-concat :: Nat -> Nat -> Vector Int -> Vector Int
   vec-split-concat k mid xs =
     if k == 0 then xs
-    else case vector-split-at mid xs of
+    else case vector-split-at (word mid) xs of
       (l, r) -> vec-split-concat (k - 1) mid (r <> l)
 
   -- ------------------------------------------------------------------
@@ -258,8 +265,8 @@ module Main where
     let t16 = clock-monotonic-ns () in
     let g-vec2 = vec-grid-updates 20000 128 128 0 g-vec in
     let t17 = clock-monotonic-ns () in
-    let _ = emit-line "nested_2d_20k/ArrayList          " (saturating-sub t16 t15) (nat-to-int (arraylist-length g-al2)) in
-    let _ = emit-line "nested_2d_20k/Vector             " (saturating-sub t17 t16) (nat-to-int (vector-length g-vec2)) in
+    let _ = emit-line "nested_2d_20k/ArrayList          " (saturating-sub t16 t15) (nat-to-int (to-nat (arraylist-length g-al2))) in
+    let _ = emit-line "nested_2d_20k/Vector             " (saturating-sub t17 t16) (nat-to-int (to-nat (vector-length g-vec2))) in
 
     -- 6. 1,000 split-at + concat rotations on 4,096 elements
     let sc-al = build-al 0 4096 arraylist-empty in

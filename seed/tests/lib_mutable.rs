@@ -168,7 +168,7 @@ module Main where
 
   import Data.Mutable.Vec
 
-  sneaky :: Nat -> Nat
+  sneaky :: U64 -> U64
   sneaky n =
     let v = vec-new () in
     let p = vec-push v n in
@@ -202,4 +202,118 @@ fn the_trusted_core_never_leaves_its_modules() {
             }
         }
     }
+}
+
+fn assert_mutable_exhausts_heap(tag: &str, main: &str) {
+    let dir = project(tag, main);
+    let exe = common::build_executable(&dir, "Main.cinch", "mut-oversized")
+        .unwrap_or_else(|e| panic!("{tag}: {e}"));
+    let out = std::process::Command::new(&exe)
+        .env("CINCH_HEAP_LIMIT", "256M")
+        .output()
+        .expect("run oversized mutable capacity probe");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(73),
+        "{tag}: expected exit 73 (exhausted: heap), got {:?}; stderr:\n{stderr}",
+        out.status.code()
+    );
+    assert!(
+        stderr.contains("exhausted: heap"),
+        "{tag}: expected 'exhausted: heap' in stderr:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("corrupt"),
+        "{tag}: unexpected corrupt panic in stderr:\n{stderr}"
+    );
+    common::cleanup(&dir);
+}
+
+#[test]
+fn oversized_mutable_capacities_exhaust_heap_cleanly() {
+    let noop = r#"module Main where
+  import Data.Mutable.Vec
+  main :: Unit ->{Mut r} Int
+  main u =
+    let v = vec-new () in
+    let r1 = vec-reserve v 0 in
+    let p = vec-push v (1 :: Int) in
+    let r2 = vec-reserve v 0 in
+    if vec-length v == 1 then 0 else 1
+"#;
+    let dir = project("mut-vec-reserve-zero", noop);
+    assert_eq!(common::run(&dir, "Main.cinch"), 0);
+    common::cleanup(&dir);
+
+    assert_mutable_exhausts_heap(
+        "mut-vec-reserve-empty-2p63",
+        r#"module Main where
+  import Data.Mutable.Vec
+  main :: Unit ->{Mut r} Int
+  main u =
+    let v = vec-new () in
+    let r = vec-reserve v 9223372036854775808 in
+    let p = vec-push v (0 :: Int) in
+    0
+"#,
+    );
+
+    assert_mutable_exhausts_heap(
+        "mut-vec-reserve-nonempty-overflow",
+        r#"module Main where
+  import Data.Mutable.Vec
+  main :: Unit ->{Mut r} Int
+  main u =
+    let v = vec-from-list (Cons (1 :: Int) (Cons 2 Nil)) in
+    let r = vec-reserve v 18446744073709551614 in
+    0
+"#,
+    );
+
+    assert_mutable_exhausts_heap(
+        "mut-deque-with-capacity-2p63",
+        r#"module Main where
+  import Data.Mutable.Deque
+  main :: Unit ->{Mut r} Int
+  main u =
+    let q = deque-with-capacity 9223372036854775808 in
+    let p = deque-push-back q (0 :: Int) in
+    0
+"#,
+    );
+
+    assert_mutable_exhausts_heap(
+        "mut-heap-with-capacity-2p63",
+        r#"module Main where
+  import Data.Mutable.Heap
+  main :: Unit ->{Mut r} Int
+  main u =
+    let h = heap-with-capacity 9223372036854775808 in
+    let p = heap-push h (0 :: Int) in
+    0
+"#,
+    );
+
+    assert_mutable_exhausts_heap(
+        "mut-array-new-2p63",
+        r#"module Main where
+  import Data.Mutable.Array
+  main :: Unit ->{Mut r} Int
+  main u =
+    let a = mut-array-new 9223372036854775808 (0 :: Int) in
+    0
+"#,
+    );
+
+    assert_mutable_exhausts_heap(
+        "mut-union-find-new-2p63",
+        r#"module Main where
+  import Data.Mutable.UnionFind
+  main :: Unit ->{Mut r} Int
+  main u =
+    let uf = union-find-new 9223372036854775808 in
+    0
+"#,
+    );
 }

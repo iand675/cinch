@@ -2,6 +2,7 @@
 module Main where
   import Data.Core
   import Data.Nat
+  import Data.Machine
   import Data.Mutable.Map
   import Data.Mutable.Var
 
@@ -11,8 +12,8 @@ module Main where
     TraceStep :: Nat -> Nat -> Nat -> List (Nat, Nat) -> List (Nat, Nat) -> List (Nat, Nat) -> List (Nat, Bool) -> Nat -> TraceStep
 
   -- | Count expected entries without consulting the implementation's container.
-  pair-count :: forall a b. List (a, b) -> Nat
-  pair-count pairs = case pairs of Nil -> 0; Cons pair rest -> 1 + pair-count rest
+  pair-count :: forall a b. List (a, b) -> U64
+  pair-count pairs = case pairs of Nil -> 0; Cons pair rest -> wrapping-add-u64 1 (pair-count rest)
 
   -- | Check every independently expected key/value binding.
   expected-pairs :: forall r. MutableMap r Nat Nat -> List (Nat, Nat) ->{Mut r} Bool

@@ -152,7 +152,7 @@ module Engine.Sim where
   -- | Non-inlined `Vec` indexed read barrier.
   #[inline(never)]
   vec-at :: forall r a. Vec r a -> Nat ->{Mut r} Option a
-  vec-at v i = vec-get v i
+  vec-at v i = vec-get v (nat-to-u64 i)
 
   -- | Non-inlined `HashTable` insert barrier.
   #[inline(never)]
@@ -172,7 +172,7 @@ module Engine.Sim where
   -- | Non-inlined `HashTable` size barrier.
   #[inline(never)]
   ht-size :: forall r k v. HashTable r k v ->{Mut r} Nat
-  ht-size ht = hash-table-size ht
+  ht-size ht = u64-to-nat (hash-table-size ht)
 
   -- | Convert an unsigned 64-bit integer to `Nat` (clamping top bit).
   u64-to-nat :: U64 -> Nat
@@ -188,6 +188,12 @@ module Engine.Sim where
   nat-to-u32 :: Nat -> U32
   nat-to-u32 n =
     if n < 4294967295 then wrapping-i64-to-u32 (nat-to-i64 n)
+    else 4294967295
+
+  -- | Convert a `U64` to `U32` (clamping to `max-bound-u32`).
+  u64-to-u32 :: U64 -> U32
+  u64-to-u32 w =
+    if lt-u64 w 4294967295 then wrapping-u64-to-u32 w
     else 4294967295
 
   -- | Convert a non-negative `Fd` to a `HashTable` `Nat` key.
@@ -589,7 +595,7 @@ module Engine.Sim where
 
   -- | Number of discrete events currently queued in the min-heap.
   sim-world-pending-events :: forall r. SimWorld r ->{Mut r} U64
-  sim-world-pending-events w = nat-to-u64 (heap-length w.sim-heap)
+  sim-world-pending-events w = heap-length w.sim-heap
 
   -- | Total number of discrete events dispatched so far.
   sim-world-events-processed :: forall r. SimWorld r ->{Mut r} U64
@@ -710,7 +716,7 @@ module Engine.Sim where
         if var-read ep.tcp-closed then Err IoBadFd
         else if var-read ep.tcp-reset then Err IoConnReset
         else
-          let avail = nat-to-u32 (deque-length ep.tcp-rx-buf) in
+          let avail = u64-to-u32 (deque-length ep.tcp-rx-buf) in
           if eq-u32 avail 0 then
             if var-read ep.tcp-rx-eof then Err IoEof
             else Err IoAgain
@@ -758,7 +764,7 @@ module Engine.Sim where
   sim-tcp-available w fd =
     case ht-get w.sim-tcps (fd-to-nat fd) of
       None -> 0
-      Some ep -> nat-to-u32 (deque-length ep.tcp-rx-buf)
+      Some ep -> u64-to-u32 (deque-length ep.tcp-rx-buf)
 
   -- | Whether the peer has delivered half-close EOF to `fd`.
   sim-tcp-is-eof :: forall r. SimWorld r -> Fd ->{Mut r} Bool
@@ -948,7 +954,7 @@ module Engine.Sim where
   sim-udp-pending-count w fd =
     case ht-get w.sim-udps (fd-to-nat fd) of
       None -> 0
-      Some ep -> nat-to-u32 (deque-length ep.udp-rx-queue)
+      Some ep -> u64-to-u32 (deque-length ep.udp-rx-queue)
 
   -- | Close a simulated UDP endpoint and release its bound `(node, port)` slot.
   sim-udp-close :: forall r. SimWorld r -> Fd ->{Mut r} IoError
@@ -1191,7 +1197,7 @@ module Engine.Sim where
       Some disk ->
         if var-read disk.disk-closed then IoBadFd
         else
-          let count = vec-length disk.disk-volatile-keys in
+          let count = u64-to-nat (vec-length disk.disk-volatile-keys) in
           let _ = fsync-keys-loop disk 0 count in
           let _ = ht-clear disk.disk-volatile in
           let _ = vec-clear disk.disk-volatile-keys in
@@ -1250,7 +1256,7 @@ module Engine.Sim where
     case ht-get w.sim-disks (fd-to-nat fd) of
       None -> 0
       Some disk ->
-        let dirty-count = vec-length disk.disk-volatile-keys in
+        let dirty-count = u64-to-nat (vec-length disk.disk-volatile-keys) in
         let torn = crash-volatile-loop w disk 0 dirty-count 0 in
         let _ = ht-clear disk.disk-volatile in
         let _ = vec-clear disk.disk-volatile-keys in
@@ -1707,7 +1713,7 @@ module Engine.Sim where
       else
         let _ = flush-sqes-loop w 0 in
         if not (deque-is-empty w.sim-cqes) then
-          wrapping-u32-to-i32 (nat-to-u32 (deque-length w.sim-cqes))
+          wrapping-u32-to-i32 (u64-to-u32 (deque-length w.sim-cqes))
         else
           let now = var-read w.sim-now-ns in
           let deadline = saturating-add-u64 now (time-ns-value timeout-ns) in
@@ -1715,8 +1721,8 @@ module Engine.Sim where
           let _ = (if deque-is-empty w.sim-cqes && gt-u64 deadline (var-read w.sim-now-ns) then
                     var-write w.sim-now-ns deadline
                   else ()) in
-          wrapping-u32-to-i32 (nat-to-u32 (deque-length w.sim-cqes))),
-    reactor-cqe-count = (\_ -> nat-to-u32 (deque-length w.sim-cqes)),
+          wrapping-u32-to-i32 (u64-to-u32 (deque-length w.sim-cqes))),
+    reactor-cqe-count = (\_ -> u64-to-u32 (deque-length w.sim-cqes)),
     reactor-pop-cqe = (\_ -> sim-pop-cqe-impl w),
     reactor-close = (\_ ->
       let _ = var-write w.sim-closed True in

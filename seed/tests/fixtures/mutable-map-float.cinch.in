@@ -29,8 +29,8 @@ module Main where
   succeeded result = case result of Ok unit -> True; Err error -> False
 
   -- | Count expected entries without using lookup on non-reflexive keys.
-  expected-length :: List (U64, Nat) -> Nat
-  expected-length rows = case rows of Nil -> 0; Cons row rest -> 1 + expected-length rest
+  expected-length :: List (U64, Nat) -> U64
+  expected-length rows = case rows of Nil -> 0; Cons row rest -> wrapping-add-u64 1 (expected-length rest)
 
   -- | Count one complete bit/value pair in the independent expected multiset.
   expected-count :: U64 -> Nat -> List (U64, Nat) -> Nat

@@ -700,7 +700,7 @@ fn home_imports_resolve_across_files() {
              \x20 lib-add :: Nat\n\
              \x20 lib-add = add 2 3\n\
              \n\
-             \x20 lib-set-size :: Nat\n\
+             \x20 lib-set-size :: U64\n\
              \x20 lib-set-size = set-size (set-insert 1 (set-insert 1 set-empty))\n\
              \n\
              \x20 lib-map-lookup :: Option Nat\n\

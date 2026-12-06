@@ -32,11 +32,15 @@ module Main where
 
   -- | Read one fixture reference through the vector's checked interface.
   reference-at :: forall r. World r -> Nat ->{Mut r} Option (LL.ListElement r Item)
-  reference-at world index = vec-get (registry world) index
+  reference-at world index = vec-get (registry world) (word index)
 
   -- | Convert bounded fixture identifiers and values to exact machine words.
   word :: Nat -> U64
   word value = if value <= 9223372036854775807 then wrapping-i64-to-u64 (nat-to-i64 value) else 0
+
+  -- | Convert a bounded runtime length to a natural count.
+  to-nat :: U64 -> Nat
+  to-nat value = let s = saturating-u64-to-i64 value in if 0 <= s then nat-from-i64 s else 0
 
   -- | Mix each observation in the independently specified order with wrapping arithmetic.
   mix :: U64 -> U64 -> U64
@@ -62,7 +66,7 @@ module Main where
   remember world value result = case result of
     Err error -> (error-code error, 0, 0)
     Ok element ->
-      let identity = vec-length (registry world) in
+      let identity = to-nat (vec-length (registry world)) in
       let assigned = LL.list-element-set element (Item identity value) in
       let retained = vec-push (registry world) element in (1, identity, 0)
 
@@ -95,8 +99,8 @@ module Main where
   copy-values world which marker front =
     let destination = selected world which in
     let source = selected world (nat-rem marker 2) in
-    let original = LL.list-length destination in
-    let count = LL.list-length source in
+    let original = to-nat (LL.list-length destination) in
+    let count = to-nat (LL.list-length source) in
     let result = if front then LL.list-prepend-list destination source else LL.list-append-list destination source in
     case result of
       Err error -> (error-code error, 0, 0)
@@ -151,7 +155,7 @@ module Main where
   list-hash :: forall r. World r -> Nat -> U64 ->{Mut r} U64
   list-hash world which hash =
     let list = selected world which in
-    let count = LL.list-length list in
+    let count = to-nat (LL.list-length list) in
     let front = LL.list-front list in
     let forward = sequence-hash world list True front count (mix-natural hash count) in
     let back = LL.list-back list in
@@ -194,7 +198,7 @@ module Main where
   state-hash world =
     let first = list-hash world 0 1 in
     let second = list-hash world 1 first in
-    let count = vec-length (registry world) in
+    let count = to-nat (vec-length (registry world)) in
     handles-hash world 0 count (mix-natural second count)
 
   -- | Check every public action result and full post-operation state in its original sequence.

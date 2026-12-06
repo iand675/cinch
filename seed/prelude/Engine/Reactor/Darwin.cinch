@@ -1281,6 +1281,16 @@ module Engine.Reactor.Darwin where
     if n < 4294967295 then wrapping-i64-to-u32 (nat-to-i64 n)
     else 4294967295
 
+  -- | Convert a `U64` queue length into a clamped `U32`.
+  ops-u64-to-u32 :: U64 -> U32
+  ops-u64-to-u32 w =
+    if lt-u64 w 4294967295 then wrapping-u64-to-u32 w
+    else 4294967295
+
+  -- | Convert a `U64` queue length into a bounded `Nat`.
+  ops-u64-to-nat :: U64 -> Nat
+  ops-u64-to-nat w = nat-from-i64 (mask-i64 (wrapping-u64-to-i64 w) 9223372036854775807)
+
   -- | Pop the next `Completion` from `DarwinOpsState`.
   ops-pop-cqe-impl :: forall r. DarwinOpsState r ->{Mut r} Completion
   ops-pop-cqe-impl st =
@@ -1295,7 +1305,7 @@ module Engine.Reactor.Darwin where
   ops-wait-loop :: forall r. using (io :: Io r) => DarwinOpsState r -> U64 ->{IO r, Mut r} I32
   ops-wait-loop st deadline-ns =
     if not (deque-is-empty st.ops-cqes) then
-      wrapping-u32-to-i32 (ops-nat-to-u32 (deque-length st.ops-cqes))
+      wrapping-u32-to-i32 (ops-u64-to-u32 (deque-length st.ops-cqes))
     else if deque-is-empty st.ops-parked then
       0
     else
@@ -1309,9 +1319,9 @@ module Engine.Reactor.Darwin where
         let _s = bytes-store-le64 ts 0 (div-u64 rem 1000000000) in
         let _n = bytes-store-le64 ts 8 (rem-u64 rem 1000000000) in
         let nev = sys-held ev-buf (sys-held ts (sys-kevent (i32-to-i64 st.ops-kq) 0 0 (bytes-data ev-buf) 8 (bytes-data ts))) in
-        let _retry = ops-retry-parked st (deque-length st.ops-parked) in
+        let _retry = ops-retry-parked st (ops-u64-to-nat (deque-length st.ops-parked)) in
         if not (deque-is-empty st.ops-cqes) then
-          wrapping-u32-to-i32 (ops-nat-to-u32 (deque-length st.ops-cqes))
+          wrapping-u32-to-i32 (ops-u64-to-u32 (deque-length st.ops-cqes))
         else if le-i64 nev 0 && not (io-is-interrupted nev) then
           0
         else
@@ -1337,13 +1347,13 @@ module Engine.Reactor.Darwin where
         else with (io = newIO ()) in
           let _f = ops-flush-loop st 0 in
           if not (deque-is-empty st.ops-cqes) then
-            wrapping-u32-to-i32 (ops-nat-to-u32 (deque-length st.ops-cqes))
+            wrapping-u32-to-i32 (ops-u64-to-u32 (deque-length st.ops-cqes))
           else
             let now = raw-mono-ns-r () in
             let now-u = if lt-i64 now 0 then 0 else wrapping-i64-to-u64 now in
             let deadline = saturating-add-u64 now-u (time-ns-value timeout-ns) in
             ops-wait-loop st deadline),
-      reactor-cqe-count = (\_ -> ops-nat-to-u32 (deque-length st.ops-cqes)),
+      reactor-cqe-count = (\_ -> ops-u64-to-u32 (deque-length st.ops-cqes)),
       reactor-pop-cqe = (\_ -> ops-pop-cqe-impl st),
       reactor-close = (\_ ->
         let _ = var-write st.ops-closed True in

@@ -199,7 +199,7 @@ fn arraylist_full_semantics_slices_cow_and_with_mut() {
     Some x -> x
     None -> -1
 
-  get-al-cell :: ArrayList (ArrayList Int) -> Nat -> Nat -> Int
+  get-al-cell :: ArrayList (ArrayList Int) -> U64 -> U64 -> Int
   get-al-cell g r c = case arraylist-get g r of
     Some row -> unwrap-int (arraylist-get row c)
     None -> -1
@@ -258,8 +258,12 @@ fn vector_root_is_leaf_rrb_cow_and_persistence() {
   import Data.Vector
   import Data.Option
   import Data.Nat
+  import Data.Machine
   import Algebra.Semigroup
   import Relation.Eq
+
+  word :: Nat -> U64
+  word n = if n <= 9223372036854775807 then wrapping-i64-to-u64 (nat-to-i64 n) else 0
 
   build-vec :: Int -> Int -> Vector Int -> Vector Int
   build-vec i n acc =
@@ -276,7 +280,7 @@ fn vector_root_is_leaf_rrb_cow_and_persistence() {
   check-range :: Vector Int -> Nat -> Nat -> Int -> Bool
   check-range v i n base =
     if i < n then
-      case vector-get v i of
+      case vector-get v (word i) of
         Some x -> if x == base + nat-to-int i then check-range v (i + 1) n base else False
         None -> False
     else True
@@ -291,7 +295,7 @@ fn vector_root_is_leaf_rrb_cow_and_persistence() {
     Some x -> x
     None -> -1
 
-  get-vec-cell :: Vector (Vector Int) -> Nat -> Nat -> Int
+  get-vec-cell :: Vector (Vector Int) -> U64 -> U64 -> Int
   get-vec-cell g r c = case vector-get g r of
     Some row -> unwrap-int (vector-get row c)
     None -> -1
@@ -412,15 +416,19 @@ fn cow_unique_updates_avoid_buffer_copies() {
   import Data.ArrayList
   import Data.Mutable.Vec
   import Data.Nat
+  import Data.Machine
   import Algebra.Arithmetic
   import Relation.Ord
+
+  word :: Nat -> U64
+  word n = if n <= 9223372036854775807 then wrapping-i64-to-u64 (nat-to-i64 n) else 0
 
   mut-loop :: forall (r :: Region). Nat -> Nat -> Vec r Int ->{Mut r} Unit
   mut-loop k i v =
     if k == 0 then ()
     else
       let ni = if i + 17 < 4096 then i + 17 else (i + 17) - 4096 in
-      let _ = vec-set v i (nat-to-int k) in
+      let _ = vec-set v (word i) (nat-to-int k) in
       mut-loop (k - 1) ni v
 
   main :: Int
@@ -462,8 +470,12 @@ fn cow_unique_updates_avoid_buffer_copies() {
   import Data.Vector
   import Data.Option
   import Data.Nat
+  import Data.Machine
   import Algebra.Arithmetic
   import Relation.Ord
+
+  word :: Nat -> U64
+  word n = if n <= 9223372036854775807 then wrapping-i64-to-u64 (nat-to-i64 n) else 0
 
   build-al :: Int -> Int -> ArrayList Int -> ArrayList Int
   build-al i n acc = if i < n then build-al (i + 1) n (arraylist-push acc i) else acc
@@ -482,14 +494,14 @@ fn cow_unique_updates_avoid_buffer_copies() {
     if k == 0 then xs
     else
       let ni = if i + 17 < 4096 then i + 17 else (i + 17) - 4096 in
-      al-loop (k - 1) ni (unwrap-al (arraylist-set xs i (nat-to-int k)))
+      al-loop (k - 1) ni (unwrap-al (arraylist-set xs (word i) (nat-to-int k)))
 
   vec-loop :: Nat -> Nat -> Vector Int -> Vector Int
   vec-loop k i xs =
     if k == 0 then xs
     else
       let ni = if i + 17 < 4096 then i + 17 else (i + 17) - 4096 in
-      vec-loop (k - 1) ni (unwrap-vec (vector-set xs i (nat-to-int k)))
+      vec-loop (k - 1) ni (unwrap-vec (vector-set xs (word i) (nat-to-int k)))
 
   main :: Int
   main =
@@ -535,8 +547,12 @@ fn vector_double_ended_nullable_buffers_and_deque() {
   import Data.Vector
   import Data.Option
   import Data.Nat
+  import Data.Machine
   import Algebra.Semigroup
   import Relation.Eq
+
+  word :: Nat -> U64
+  word n = if n <= 9223372036854775807 then wrapping-i64-to-u64 (nat-to-i64 n) else 0
 
   build-front :: Int -> Int -> Vector Int -> Vector Int
   build-front i n acc =
@@ -552,7 +568,7 @@ fn vector_double_ended_nullable_buffers_and_deque() {
   check-front-order :: Vector Int -> Nat -> Nat -> Int -> Bool
   check-front-order v i n top =
     if i < n then
-      case vector-get v i of
+      case vector-get v (word i) of
         Some x -> if x == top - nat-to-int i then check-front-order v (i + 1) n top else False
         None -> False
     else True
@@ -560,7 +576,7 @@ fn vector_double_ended_nullable_buffers_and_deque() {
   check-range :: Vector Int -> Nat -> Nat -> Int -> Bool
   check-range v i n base =
     if i < n then
-      case vector-get v i of
+      case vector-get v (word i) of
         Some x -> if x == base + nat-to-int i then check-range v (i + 1) n base else False
         None -> False
     else True
@@ -601,7 +617,7 @@ fn vector_double_ended_nullable_buffers_and_deque() {
     Some x -> x
     None -> -999999
 
-  get-vec-cell :: Vector (Vector Int) -> Nat -> Nat -> Int
+  get-vec-cell :: Vector (Vector Int) -> U64 -> U64 -> Int
   get-vec-cell g r c = case vector-get g r of
     Some row -> unwrap-int (vector-get row c)
     None -> -999999
@@ -761,6 +777,7 @@ fn vector_unused_end_buffers_lower_to_null() {
             "Main.cinch",
             r#"module Main where
   import Data.Vector
+  import Data.Machine
 
   build-back :: Int -> Int -> Vector Int -> Vector Int
   build-back i n acc = if i < n then build-back (i + 1) n (vector-push acc i) else acc
@@ -772,7 +789,7 @@ fn vector_unused_end_buffers_lower_to_null() {
   main =
     let a = build-back 0 40 vector-empty in
     let b = build-front 0 40 vector-empty in
-    nat-to-int (vector-length a + vector-length b)
+    if eq-u64 (wrapping-add-u64 (vector-length a) (vector-length b)) 80 then 80 else 0
 "#,
         )],
     );
@@ -934,5 +951,99 @@ fn vector_kernel_bv_decide_negative_mutation() {
   main = 0
 "#,
         &["bv_decide", "disproved", "falsified", "counterexample"],
+    );
+}
+
+fn assert_exhausts_heap(tag: &str, source: &str) {
+    let dir = common::project(tag, &[("Main.cinch", source)]);
+    let exe = common::build_executable(&dir, "Main.cinch", "cow-seq")
+        .unwrap_or_else(|e| panic!("{tag}: {e}"));
+    let out = Command::new(&exe)
+        .env("CINCH_HEAP_LIMIT", "256M")
+        .output()
+        .expect("run oversized capacity probe");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(
+        out.status.code(),
+        Some(73),
+        "{tag}: expected exit 73 (exhausted: heap), got {:?}; stderr:\n{stderr}",
+        out.status.code()
+    );
+    assert!(
+        stderr.contains("exhausted: heap"),
+        "{tag}: expected 'exhausted: heap' in stderr:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("corrupt"),
+        "{tag}: unexpected corrupt panic in stderr:\n{stderr}"
+    );
+    common::cleanup(&dir);
+}
+
+#[test]
+fn oversized_capacity_and_reserve_exhaust_heap_cleanly() {
+    // 0-extra reserve on both empty and non-empty ArrayList must remain a clean no-op.
+    run_leak_checked(
+        "al-reserve-zero-noop",
+        r#"module Main where
+  import Data.ArrayList
+
+  main :: Int
+  main =
+    let a = arraylist-reserve (arraylist-empty :: ArrayList Int) 0 in
+    let b = arraylist-reserve (arraylist-replicate 5 1) 0 in
+    if arraylist-length a == 0 && arraylist-length b == 5 then 42 else 1
+"#,
+    );
+
+    assert_exhausts_heap(
+        "al-reserve-empty-2p63",
+        r#"module Main where
+  import Data.ArrayList
+
+  main :: Int
+  main =
+    let xs = arraylist-reserve (arraylist-empty :: ArrayList Int) 9223372036854775808 in
+    if arraylist-length xs == 0 then 1 else 2
+"#,
+    );
+
+    assert_exhausts_heap(
+        "al-reserve-nonempty-overflow",
+        r#"module Main where
+  import Data.ArrayList
+
+  main :: Int
+  main =
+    let xs = arraylist-reserve (arraylist-replicate 5 0) 18446744073709551613 in
+    if arraylist-length xs == 5 then 1 else 2
+"#,
+    );
+
+    assert_exhausts_heap(
+        "al-with-capacity-2p63",
+        r#"module Main where
+  import Data.ArrayList
+
+  main :: Int
+  main =
+    let xs = (arraylist-with-capacity 9223372036854775808 :: ArrayList Int) in
+    if arraylist-length xs == 0 then 1 else 2
+"#,
+    );
+
+    assert_exhausts_heap(
+        "mut-bytes-new-2p63",
+        r#"module Main where
+  import Data.Mutable
+  import Data.Machine
+
+  main :: Int
+  main =
+    let n = run-mut (\u ->
+      let mb = mut-bytes-new 9223372036854775808 in
+      mut-bytes-len mb) in
+    if eq-u64 n 0 then 1 else 2
+"#,
     );
 }

@@ -103,7 +103,7 @@ module Main where
                             let doubled = same-values (LL.list-to-list list) [4,30,4,30] in
                             let self-prepend = LL.list-prepend-list list list in
                             let quadrupled = same-values (LL.list-to-list list) [4,30,4,30,4,30,4,30] in
-                            let oversized = LL.list-reserve list 340282366920938463463374607431768211455 in
+                            let oversized = LL.list-reserve list 18446744073709551615 in
                             let bounded = same-values (LL.list-to-list list) [4,30,4,30,4,30,4,30] in
                             success first && success second && success third && success fourth && success self-before && success self-after
                               && phase-one && phase-two && phase-three && phase-four && inserted
@@ -124,7 +124,7 @@ module Main where
   -- | Check empty construction, immutable input construction and unbounded requested capacity.
   construction-case :: forall r. Unit ->{Mut r} Bool
   construction-case unit =
-    let oversized = capacity-root-refused (LL.list-with-capacity 340282366920938463463374607431768211455) in
+    let oversized = capacity-root-refused (LL.list-with-capacity 18446744073709551615) in
     case LL.list-with-capacity 3 of
       Err error -> False
       Ok reserved -> case LL.list-push-back reserved (4 :: Nat) of

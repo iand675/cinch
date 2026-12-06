@@ -376,7 +376,7 @@ module Engine.Mem.Slab where
     else
       let next-idx = wrapping-add-u32 idx 1 in
       let next-val = if eq-u32 next-idx cap then slab-none else next-idx in
-      let _ = mut-array-set nexts (u32-to-nat idx) next-val in
+      let _ = mut-array-set nexts (u32-to-u64 idx) next-val in
       slab-init-freelist nexts next-idx cap
 
   -- | Create a new region-indexed typed generational slab with fixed capacity `cap`.
@@ -386,7 +386,7 @@ module Engine.Mem.Slab where
     let init-head = if eq-u32 safe-cap 0 then slab-none else 0 in
     let free-head = var-new init-head in
     let live-var = var-new 0 in
-    let n = u32-to-nat safe-cap in
+    let n = u32-to-u64 safe-cap in
     let gens = mut-array-new n 1 in
     let nexts = mut-array-new n slab-none in
     let vals = mut-array-new n None in
@@ -421,11 +421,11 @@ module Engine.Mem.Slab where
       let head = var-read free-head in
       if ge-u32 head cap then gen-handle-null ()
       else
-        let idx-nat = u32-to-nat head in
-        let cur-gen = unwrap-u32-or 0 (mut-array-get gens idx-nat) in
-        let next = unwrap-u32-or slab-none (mut-array-get nexts idx-nat) in
-        let _ = mut-array-set nexts idx-nat slab-live-tag in
-        let _ = mut-array-set vals idx-nat (Some val) in
+        let idx-u64 = u32-to-u64 head in
+        let cur-gen = unwrap-u32-or 0 (mut-array-get gens idx-u64) in
+        let next = unwrap-u32-or slab-none (mut-array-get nexts idx-u64) in
+        let _ = mut-array-set nexts idx-u64 slab-live-tag in
+        let _ = mut-array-set vals idx-u64 (Some val) in
         let _ = var-write free-head next in
         let _ = var-write live-var (wrapping-add-u32 (var-read live-var) 1) in
         gen-handle-pack cur-gen head
@@ -440,9 +440,9 @@ module Engine.Mem.Slab where
         let g = gen-handle-gen h in
         if ge-u32 idx cap || eq-u32 g 0 then False
         else
-          let idx-nat = u32-to-nat idx in
-          let tag = unwrap-u32-or slab-none (mut-array-get nexts idx-nat) in
-          let cur-gen = unwrap-u32-or 0 (mut-array-get gens idx-nat) in
+          let idx-u64 = u32-to-u64 idx in
+          let tag = unwrap-u32-or slab-none (mut-array-get nexts idx-u64) in
+          let cur-gen = unwrap-u32-or 0 (mut-array-get gens idx-u64) in
           eq-u32 tag slab-live-tag && eq-u32 cur-gen g
 
   -- | Look up the value stored at live handle `h`, or `None` if stale/dead/null/oob.
@@ -450,7 +450,7 @@ module Engine.Mem.Slab where
   slab-get s h = case s of
     MkSlab _ _ _ _ _ vals ->
       if slab-is-live s h then
-        unwrap-opt-opt (mut-array-get vals (u32-to-nat (gen-handle-idx h)))
+        unwrap-opt-opt (mut-array-get vals (u32-to-u64 (gen-handle-idx h)))
       else None
 
   -- | Replace the value stored at live handle `h`. Returns `False` if stale/dead/null/oob.
@@ -458,7 +458,7 @@ module Engine.Mem.Slab where
   slab-set s h val = case s of
     MkSlab _ _ _ _ _ vals ->
       if slab-is-live s h then
-        mut-array-set vals (u32-to-nat (gen-handle-idx h)) (Some val)
+        mut-array-set vals (u32-to-u64 (gen-handle-idx h)) (Some val)
       else False
 
   -- | Free the slot identified by `h`, releasing its stored value (`Some val`),
@@ -470,13 +470,13 @@ module Engine.Mem.Slab where
       if not (slab-is-live s h) then None
       else
         let idx = gen-handle-idx h in
-        let idx-nat = u32-to-nat idx in
-        let old-val = unwrap-opt-opt (mut-array-get vals idx-nat) in
-        let cur-gen = unwrap-u32-or 1 (mut-array-get gens idx-nat) in
+        let idx-u64 = u32-to-u64 idx in
+        let old-val = unwrap-opt-opt (mut-array-get vals idx-u64) in
+        let cur-gen = unwrap-u32-or 1 (mut-array-get gens idx-u64) in
         let old-head = var-read free-head in
-        let _ = mut-array-set vals idx-nat None in
-        let _ = mut-array-set gens idx-nat (slab-next-gen cur-gen) in
-        let _ = mut-array-set nexts idx-nat old-head in
+        let _ = mut-array-set vals idx-u64 None in
+        let _ = mut-array-set gens idx-u64 (slab-next-gen cur-gen) in
+        let _ = mut-array-set nexts idx-u64 old-head in
         let _ = var-write free-head idx in
         let _ = var-write live-var (wrapping-sub-u32 (var-read live-var) 1) in
         old-val

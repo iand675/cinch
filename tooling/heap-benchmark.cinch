@@ -2,6 +2,7 @@
 module Main where
   import Data.Bool
   import Data.List
+  import Data.Machine
   import Data.Nat
   import Data.Option
   import Data.Result
@@ -40,18 +41,22 @@ module Main where
   mix :: Nat -> Nat -> Nat
   mix checksum value = nat-rem (checksum * 33 + value) 1000000007
 
+  -- | Convert a bounded machine word back to a natural count.
+  to-nat :: U64 -> Nat
+  to-nat value = let s = saturating-u64-to-i64 value in if 0 <= s then nat-from-i64 s else 0
+
   -- | Compare two initialized caller-owned positions, with absent positions refused by the vector.
-  before-at :: forall r. Vec r Nat -> Nat -> Nat ->{Mut r} Bool
+  before-at :: forall r. Vec r Nat -> U64 -> U64 ->{Mut r} Bool
   before-at values first second = case vec-get values first of
     None -> False
     Some a -> case vec-get values second of None -> False; Some b -> a < b
 
   -- | Adapt the checked vector swap's result to the heap callback's unit result.
-  exchange :: forall r. Vec r Nat -> Nat -> Nat ->{Mut r} Unit
+  exchange :: forall r. Vec r Nat -> U64 -> U64 ->{Mut r} Unit
   exchange values first second = let swapped = vec-swap values first second in ()
 
   -- | Retain the vector's region explicitly in its delayed length callback.
-  length-of :: forall r. Vec r Nat -> Unit ->{Mut r} Nat
+  length-of :: forall r. Vec r Nat -> Unit ->{Mut r} U64
   length-of values unit = vec-length values
 
   -- | Retain the vector's region explicitly in its delayed remove-last callback.
@@ -140,7 +145,7 @@ module Main where
     let start = clock-monotonic-ns () in
     let checksum = repeat mode input heap view values iterations 0 0 in
     let end = clock-monotonic-ns () in
-    let retained = heap-length heap + vec-length values + list-length input in
+    let retained = to-nat (heap-length heap) + to-nat (vec-length values) + list-length input in
     let observed = nat-rem (checksum + retained) 1000000007 in
     let printed = ioWrite (string-to-bytes (string-concat (nat-to-string (saturating-sub end start)) (string-concat " " (string-concat (nat-to-string observed) "\n")))) in 0
 

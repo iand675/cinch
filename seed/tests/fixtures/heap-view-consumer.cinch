@@ -29,6 +29,10 @@ module Main where
   word :: Nat -> U64
   word n = if n <= 9223372036854775807 then wrapping-i64-to-u64 (nat-to-i64 n) else 0
 
+  -- | Convert a bounded machine word back to a natural count.
+  to-nat :: U64 -> Nat
+  to-nat value = let s = saturating-u64-to-i64 value in if 0 <= s then nat-from-i64 s else 0
+
   -- | Keep fixture-list construction in runtime execution rather than a large constant constructor tree.
   prim runtime-size :: U32 -> U32 where
     llvm {
@@ -67,6 +71,13 @@ module Main where
     let b = note-value trace (word first) in
     note-value trace (word second)
 
+  -- | Record a callback tag and two machine-word indices in their original evaluation order.
+  event-u64 :: forall r. Var r U64 -> U64 -> U64 -> U64 ->{Mut r} Unit
+  event-u64 trace tag first second =
+    let a = note-value trace tag in
+    let b = note-value trace first in
+    note-value trace second
+
   -- | Compare priorities and stable identities under the selected direction.
   item-before :: Bool -> Item -> Item -> Bool
   item-before backwards first second =
@@ -84,9 +95,9 @@ module Main where
   identity value = case value of Item priority id -> id
 
   -- | Compare the positions passed to the callback and retain their exact call order.
-  less-at :: forall r. Vec r Item -> Var r U64 -> Var r Bool -> Nat -> Nat ->{Mut r} Bool
+  less-at :: forall r. Vec r Item -> Var r U64 -> Var r Bool -> U64 -> U64 ->{Mut r} Bool
   less-at values trace backwards first second =
-    let noted = event trace 1 first second in
+    let noted = event-u64 trace 1 first second in
     let direction = var-read backwards in
     case vec-get values first of
       None -> False
@@ -95,25 +106,25 @@ module Main where
         Some b -> item-before direction a b
 
   -- | Swap queue values and update their independent identity-position map.
-  swap-at :: forall r. Vec r Item -> Vec r Nat -> Var r U64 -> Nat -> Nat ->{Mut r} Unit
+  swap-at :: forall r. Vec r Item -> Vec r Nat -> Var r U64 -> U64 -> U64 ->{Mut r} Unit
   swap-at values positions trace first second =
-    let noted = event trace 2 first second in
+    let noted = event-u64 trace 2 first second in
     let swapped = vec-swap values first second in
     case vec-get values first of
       None -> ()
       Some a -> case vec-get values second of
         None -> ()
         Some b ->
-          let one = vec-set positions (identity a) first in
-          let two = vec-set positions (identity b) second in ()
+          let one = vec-set positions (word (identity a)) (to-nat first) in
+          let two = vec-set positions (word (identity b)) (to-nat second) in ()
 
   -- | Append one value and initialize the position recorded by the application.
   append-value :: forall r. Vec r Item -> Vec r Nat -> Var r U64 -> Item ->{Mut r} Unit
   append-value values positions trace value =
     let priority = priority-of value in let id = identity value in
     let noted = event trace 3 id priority in
-    let index = vec-length values in
-    let located = vec-set positions id index in
+    let index = to-nat (vec-length values) in
+    let located = vec-set positions (word id) index in
     vec-push values value
 
   -- | Remove the final value and invalidate its application-maintained position.
@@ -123,10 +134,10 @@ module Main where
     Some value ->
       let priority = priority-of value in let id = identity value in
       let noted = event trace 4 id priority in
-      let invalidated = vec-set positions id 1000000 in Some value
+      let invalidated = vec-set positions (word id) 1000000 in Some value
 
   -- | Preserve the captured vector's region in the explicitly typed length callback.
-  length-callback :: forall r. Vec r Item -> Unit ->{Mut r} Nat
+  length-callback :: forall r. Vec r Item -> Unit ->{Mut r} U64
   length-callback values unit = vec-length values
 
   -- | Assemble a view whose callbacks all share one queue and its bookkeeping.
@@ -149,7 +160,7 @@ module Main where
   locate-initial values positions index = case values of
     Nil -> ()
     Cons value rest ->
-      let stored = vec-set positions (identity value) index in
+      let stored = vec-set positions (word (identity value)) index in
       locate-initial rest positions (index + 1)
 
   -- | Hash queue storage order rather than merely checking a sorted drain.
@@ -182,20 +193,20 @@ module Main where
     Step kind index priority id count storage positions trace expected valid ->
       if kind == 0 then let built = heap-view-init view in (None, True)
       else if kind == 1 then let added = heap-view-push view (Item priority id) in (None, True)
-      else if kind == 2 then case vec-get values index of
-        None -> let absent = heap-view-fix view index in (None, absent)
+      else if kind == 2 then case vec-get values (word index) of
+        None -> let absent = heap-view-fix view (word index) in (None, absent)
         Some previous ->
-          let changed = vec-set values index (Item priority (identity previous)) in
-          let fixed = heap-view-fix view index in (None, fixed)
-      else if kind == 3 then let removed = heap-view-remove view index in (removed, present removed)
+          let changed = vec-set values (word index) (Item priority (identity previous)) in
+          let fixed = heap-view-fix view (word index) in (None, fixed)
+      else if kind == 3 then let removed = heap-view-remove view (word index) in (removed, present removed)
       else if kind == 4 then let removed = heap-view-pop view in (removed, present removed)
       else if kind == 5 then
         let previous = var-read backwards in
         let selected = var-write backwards (not previous) in
         let built = heap-view-init view in (None, True)
       else
-        let fixed = heap-view-fix view index in
-        let removed = heap-view-remove view index in
+        let fixed = heap-view-fix view (word index) in
+        let removed = heap-view-remove view (word index) in
         (removed, fixed || present removed)
 
   -- | Recognize successful removals without extracting an absent value.
@@ -209,7 +220,7 @@ module Main where
     Cons step rest -> case step of
       Step kind index priority id expected-count expected-storage expected-positions expected-trace expected-result expected-valid ->
         let actual = apply-step view values backwards step in
-        let count = heap-view-length view in
+        let count = to-nat (heap-view-length view) in
         let stored = vec-to-list values in
         let located = vec-to-list positions in
         let called = var-read trace in
@@ -257,10 +268,10 @@ module Main where
     Cons first rest -> owned-input rest (Cons (owned-item first) reversed)
 
   -- | Find a stable identity despite changes to four-way heap storage positions.
-  owned-index :: forall r. Heap r Bytes -> Nat -> Nat ->{Mut r} Option Nat
+  owned-index :: forall r. Heap r Bytes -> Nat -> U64 ->{Mut r} Option U64
   owned-index values wanted index = case heap-get values index of
     None -> None
-    Some value -> if eq-u64 (owned-field value 8) (word wanted) then Some index else owned-index values wanted (index + 1)
+    Some value -> if eq-u64 (owned-field value 8) (word wanted) then Some index else owned-index values wanted (wrapping-add-u64 index 1)
 
   -- | Hash a completed drain, preserving both priorities and stable identities.
   owned-hash :: List Bytes -> U64 -> U64
@@ -335,18 +346,18 @@ module Main where
     let backwards = var-new False in
     let view = view-of values positions trace backwards in
     let empty-pop = heap-view-pop view in
-    let empty-remove = heap-view-remove view 340282366920938463463374607431768211455 in
-    let empty-fix = heap-view-fix view 340282366920938463463374607431768211455 in
+    let empty-remove = heap-view-remove view 18446744073709551615 in
+    let empty-fix = heap-view-fix view 18446744073709551615 in
     let no-callback = var-read trace in
     let heap = heap-from-list (Cons (3 :: Nat) (Cons 1 (Cons 2 Nil))) in
     let alias = heap in
     let replaced = heap-replace heap 0 4 in
     let first = heap-peek alias in
     let fixed = heap-fix heap 1 in
-    let invalid-read = heap-get heap 340282366920938463463374607431768211455 in
-    let invalid-remove = heap-remove heap 340282366920938463463374607431768211455 in
-    let invalid-replace = heap-replace heap 340282366920938463463374607431768211455 8 in
-    let invalid-fix = heap-fix heap 340282366920938463463374607431768211455 in
+    let invalid-read = heap-get heap 18446744073709551615 in
+    let invalid-remove = heap-remove heap 18446744073709551615 in
+    let invalid-replace = heap-replace heap 18446744073709551615 8 in
+    let invalid-fix = heap-fix heap 18446744073709551615 in
     let initialized = heap-init heap in
     let removed = heap-remove alias 0 in
     let remaining = heap-drain heap in

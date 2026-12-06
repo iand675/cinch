@@ -25,10 +25,10 @@ module Data.Mutable.HashSet where
   hash-set-new :: forall r a. Unit ->{Mut r} HashSet r a
   hash-set-new u = MkHashSet (hash-table-new ())
 
-  hash-set-with-capacity :: forall r a. Nat ->{Mut r} HashSet r a
+  hash-set-with-capacity :: forall r a. U64 ->{Mut r} HashSet r a
   hash-set-with-capacity n = MkHashSet (hash-table-with-capacity n)
 
-  hash-set-size :: forall r a. HashSet r a ->{Mut r} Nat
+  hash-set-size :: forall r a. HashSet r a ->{Mut r} U64
   hash-set-size s = hash-table-size (table s)
 
   hash-set-is-empty :: forall r a. HashSet r a ->{Mut r} Bool
@@ -50,7 +50,7 @@ module Data.Mutable.HashSet where
   hash-set-clear :: forall r a. HashSet r a ->{Mut r} Unit
   hash-set-clear s = hash-table-clear (table s)
 
-  hash-set-reserve :: forall r a. using (h :: Hash a) => HashSet r a -> Nat ->{Mut r} Unit
+  hash-set-reserve :: forall r a. using (h :: Hash a) => HashSet r a -> U64 ->{Mut r} Unit
   hash-set-reserve s n = hash-table-reserve (table s) n
 
   hash-set-from-list :: forall r a. using (h :: Hash a, eq :: Eq a) => List a ->{Mut r} HashSet r a

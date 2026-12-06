@@ -1,5 +1,6 @@
 -- | Independent mutation regions survive argument, result and callback inference.
 module Main where
+  import Data.Machine
   import Data.Mutable.Var
   import Data.Mutable.HashTable
 
@@ -38,11 +39,11 @@ module Main where
   read-callback first second callback = callback (read-pair first second)
 
   -- | The same independent-region rule applies to existing mutable table APIs.
-  table-pair :: forall r s. HashTable r Nat Nat -> HashTable s Nat Nat ->{Mut r, Mut s} Nat
+  table-pair :: forall r s. HashTable r Nat Nat -> HashTable s Nat Nat ->{Mut r, Mut s} U64
   table-pair first second =
     let one = hash-table-size first in
     let two = hash-table-size second in
-    one + two
+    wrapping-add-u64 one two
 
   -- | Observe real mutable cells through every accepted inference path.
   main :: Unit ->{Mut r} Int

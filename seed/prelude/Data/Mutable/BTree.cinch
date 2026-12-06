@@ -47,7 +47,6 @@ module Data.Mutable.BTree where
 
   import Data.Machine
   import Data.Option
-  import Data.Nat
   import Relation.Ord
 
   export BTreeMap, btree-new, btree-size, btree-is-empty, btree-height
@@ -88,9 +87,6 @@ module Data.Mutable.BTree where
 
   sub :: U64 -> U64 -> U64
   sub a b = wrapping-sub-u64 a b
-
-  to-nat :: U64 -> Nat
-  to-nat w = nat-from-i64 (mask-i64 (wrapping-u64-to-i64 w) 9223372036854775807)
 
   none :: U64
   none = 0xffffffffffffffff
@@ -283,10 +279,10 @@ module Data.Mutable.BTree where
   mark-root p = case p of
     Pool ns ks vs -> set-leaf ns 0 1
 
-  btree-size :: forall r k v. BTreeMap r k v ->{Mut r} Nat
+  btree-size :: forall r k v. BTreeMap r k v ->{Mut r} U64
   btree-size t =
     let m = meta-of t in
-    to-nat (meta m 0)
+    meta m 0
 
   btree-is-empty :: forall r k v. BTreeMap r k v ->{Mut r} Bool
   btree-is-empty t =
@@ -294,10 +290,10 @@ module Data.Mutable.BTree where
     eq-u64 (meta m 0) 0
 
   -- The number of levels (1 for a tree that is one leaf).
-  btree-height :: forall r k v. BTreeMap r k v ->{Mut r} Nat
+  btree-height :: forall r k v. BTreeMap r k v ->{Mut r} U64
   btree-height t =
     let m = meta-of t in
-    to-nat (meta m 2)
+    meta m 2
 
   -- ------------------------------------------------------------------
   -- Lookup

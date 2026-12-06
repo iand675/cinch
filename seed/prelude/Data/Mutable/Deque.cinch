@@ -26,7 +26,6 @@ module Data.Mutable.Deque where
 
   import Data.Machine
   import Data.Option
-  import Data.Nat
 
   export Deque, deque-new, deque-with-capacity, deque-length, deque-is-empty, deque-capacity
   export deque-push-back, deque-push-front, deque-pop-back, deque-pop-front
@@ -39,7 +38,6 @@ module Data.Mutable.Deque where
   foreign import ccall "cinch.runtime.slotsWrite" slots-write :: forall a. Array a -> U64 -> a -> Unit
   foreign import ccall "cinch.runtime.slotsTake" slots-take :: forall a. Array a -> U64 -> a
   foreign import ccall "cinch.runtime.slotsMove" slots-move :: forall a. Array a -> U64 -> Array a -> U64 -> U64 -> Unit
-  foreign import ccall "cinch.runtime.slotsFoldNat" fold-nat :: Nat -> U64
 
   -- The header: `head` at word 0 and `len` at word 1, and one cell
   -- holding the current ring.
@@ -52,12 +50,18 @@ module Data.Mutable.Deque where
   dec :: U64 -> U64
   dec w = wrapping-sub-u64 w 1
 
-  to-nat :: U64 -> Nat
-  to-nat w = nat-from-i64 (mask-i64 (wrapping-u64-to-i64 w) 9223372036854775807)
+  max-i64-u64 :: U64
+  max-i64-u64 = 9223372036854775807
 
-  -- The smallest power of two at least `n` (and at least 4).
+  clamp-alloc :: U64 -> U64
+  clamp-alloc n = if gt-u64 n max-i64-u64 then max-i64-u64 else n
+
+  -- The smallest power of two at least `n` (and at least 4), clamped to `i64::MAX`.
   pow2-at-least :: U64 -> U64 -> U64
-  pow2-at-least n p = if lt-u64 p n then pow2-at-least n (wrapping-add-u64 p p) else p
+  pow2-at-least n p =
+    if le-u64 n p then clamp-alloc p
+    else if ge-u64 p 4611686018427387904 then max-i64-u64
+    else pow2-at-least n (wrapping-add-u64 p p)
 
   head-of :: forall r a. Deque r a -> U64
   head-of q = case q of
@@ -90,7 +94,8 @@ module Data.Mutable.Deque where
     let s = ring-of q in
     let cap = slots-len s in
     if lt-u64 cap need then
-      let fresh = slots-new (pow2-at-least need (if eq-u64 cap 0 then (4 :: U64) else wrapping-add-u64 cap cap)) in
+      let start-cap = if eq-u64 cap 0 then (4 :: U64) else if ge-u64 cap 4611686018427387904 then max-i64-u64 else wrapping-add-u64 cap cap in
+      let fresh = slots-new (clamp-alloc (pow2-at-least need start-cap)) in
       let h = head-of q in
       let n = len-of q in
       let moved = unwrap-into fresh s h n cap in
@@ -118,27 +123,26 @@ module Data.Mutable.Deque where
 
   -- An empty deque with room for `n` elements (rounded up to a power of
   -- two) before its first growth.
-  deque-with-capacity :: forall r a. Nat ->{Mut r} Deque r a
-  deque-with-capacity n =
+  deque-with-capacity :: forall r a. U64 ->{Mut r} Deque r a
+  deque-with-capacity want =
     let m = (slots-new 2 :: Array U64) in
     let h = slots-write m 0 (0 :: U64) in
     let l = slots-write m 1 (0 :: U64) in
     let c = slots-new 1 in
-    let want = fold-nat n in
-    let ring = slots-new (if eq-u64 want 0 then (0 :: U64) else pow2-at-least want 4) in
+    let ring = slots-new (if eq-u64 want 0 then (0 :: U64) else clamp-alloc (pow2-at-least want 4)) in
     let installed = slots-write c 0 ring in
     MkDeque m c
 
-  deque-length :: forall r a. Deque r a ->{Mut r} Nat
-  deque-length q = to-nat (len-of q)
+  deque-length :: forall r a. Deque r a ->{Mut r} U64
+  deque-length q = len-of q
 
   deque-is-empty :: forall r a. Deque r a ->{Mut r} Bool
   deque-is-empty q = eq-u64 (len-of q) 0
 
-  deque-capacity :: forall r a. Deque r a ->{Mut r} Nat
+  deque-capacity :: forall r a. Deque r a ->{Mut r} U64
   deque-capacity q =
     let s = ring-of q in
-    to-nat (slots-len s)
+    slots-len s
 
   deque-push-back :: forall r a. Deque r a -> a ->{Mut r} Unit
   deque-push-back q x =
@@ -190,19 +194,19 @@ module Data.Mutable.Deque where
       let s = ring-of q in
       Some (slots-read s (phys (head-of q) (dec n) (slots-len s)))
 
-  deque-get :: forall r a. Deque r a -> Nat ->{Mut r} Option a
+  deque-get :: forall r a. Deque r a -> U64 ->{Mut r} Option a
   deque-get q i =
-    if i < to-nat (len-of q) then
+    if lt-u64 i (len-of q) then
       let s = ring-of q in
-      Some (slots-read s (phys (head-of q) (fold-nat i) (slots-len s)))
+      Some (slots-read s (phys (head-of q) i (slots-len s)))
     else None
 
   -- Replace element `i`: `False` (and nothing written) when out of range.
-  deque-set :: forall r a. Deque r a -> Nat -> a ->{Mut r} Bool
+  deque-set :: forall r a. Deque r a -> U64 -> a ->{Mut r} Bool
   deque-set q i x =
-    if i < to-nat (len-of q) then
+    if lt-u64 i (len-of q) then
       let s = ring-of q in
-      let written = slots-write s (phys (head-of q) (fold-nat i) (slots-len s)) x in
+      let written = slots-write s (phys (head-of q) i (slots-len s)) x in
       True
     else False
 

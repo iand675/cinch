@@ -36,7 +36,7 @@ fn growth_source() -> String {
     let maximum_start = module[..max_sig].rfind("  -- |").expect("maximum-slots doc");
     let maximum_end = maximum_start
         + module[maximum_start..]
-            .find("  -- | Convert a bounded nonnegative slot count")
+            .find("  -- | Advance an already bounded slot")
             .expect("maximum-slots end");
     let growth_start = module
         .find("  -- | Grow geometrically without overflowing")

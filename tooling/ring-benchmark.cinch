@@ -49,7 +49,7 @@ module Main where
 
   -- | Consume every value, treating an empty cycle as the checksum's initial state.
   cycle-hash :: forall r. Option (R.Ring r U64) ->{Mut r} U64
-  cycle-hash cursor = case cursor of None -> 1; Some present -> cycle-from present (R.ring-length cursor) 1
+  cycle-hash cursor = case cursor of None -> 1; Some present -> cycle-from present (natural (R.ring-length cursor)) 1
 
   -- | Retain each original cursor outside the measured interval.
   keep-handles :: forall r. Vec r (R.Ring r U64) -> R.Ring r U64 -> Nat ->{Mut r} Unit
@@ -82,7 +82,7 @@ module Main where
   -- | Concatenate each pair of neighboring equal-width groups without changing their first-node aliases.
   join-pass :: forall r. Vec r (R.Ring r U64) -> Nat -> Nat -> Nat ->{Mut r} Bool
   join-pass references count stride index = if index + stride >= count then True else
-    case (vec-get references index, vec-get references (index + stride)) of
+    case (vec-get references (word index), vec-get references (word (index + stride))) of
       (Some first, Some second) -> case R.ring-link (R.ring-prev first) (Some second) of
         Err error -> False
         Ok previous -> join-pass references count stride (index + stride * 2)
@@ -96,7 +96,7 @@ module Main where
   -- | Consume original aliases and require their next cursors to match the next original handle.
   aliases-hash :: forall r. Vec r (R.Ring r U64) -> Nat -> Nat -> U64 ->{Mut r} U64
   aliases-hash references count index hash = if index == count then hash else
-    case (vec-get references index, vec-get references (if index + 1 == count then 0 else index + 1)) of
+    case (vec-get references (word index), vec-get references (word (if index + 1 == count then 0 else index + 1))) of
       (Some cursor, Some following) ->
         let value = mix hash (R.ring-value cursor) in
         let same = R.ring-same (R.ring-next cursor) following in
@@ -108,7 +108,7 @@ module Main where
   balanced values =
     let references = vec-new () in
     let built = singletons references values in
-    let count = vec-length references in
+    let count = natural (vec-length references) in
     if join-levels references count 1 then
       let root = vec-get references 0 in aliases-hash references count 0 (cycle-hash root)
     else 0
@@ -128,16 +128,19 @@ module Main where
   -- | Copy only a detached component, restore the source cycle and observe both complete output and retention counts.
   detached-copy :: forall r. R.Ring r U64 -> Nat ->{Mut r} U64
   detached-copy first iteration =
-    let count = R.ring-length (Some first) in
+    let count = natural (R.ring-length (Some first)) in
     if count == 1 then
-      let copied = R.ring-copy first in mix (mix (cycle-hash (Some copied)) 1) (word (R.ring-retained-length first))
-    else case R.ring-unlink first (nat-to-int (nat-div count 2)) of
-      None -> 0
-      Some removed ->
-        let changed = R.ring-set-value removed (word (nat-rem iteration 257)) in
-        let copied = R.ring-copy removed in
-        let result = mix (cycle-hash (Some copied)) (word (R.ring-retained-length copied)) in
-        case R.ring-link first (Some removed) of Err error -> 0; Ok original -> mix result (word (R.ring-retained-length first))
+      let copied = R.ring-copy first in mix (mix (cycle-hash (Some copied)) 1) (R.ring-retained-length first)
+    else
+      let half = nat-div count 2 in
+      let dist = if half <= 9223372036854775807 then nat-to-i64 half else 0 in
+      case R.ring-unlink first dist of
+        None -> 0
+        Some removed ->
+          let changed = R.ring-set-value removed (word (nat-rem iteration 257)) in
+          let copied = R.ring-copy removed in
+          let result = mix (cycle-hash (Some copied)) (R.ring-retained-length copied) in
+          case R.ring-link first (Some removed) of Err error -> 0; Ok original -> mix result (R.ring-retained-length first)
 
   -- | Select a complete changing public operation over the prepared inputs and owners.
   operation :: forall r. Nat -> List U64 -> Option (R.Ring r U64) -> Nat ->{Mut r} U64
@@ -168,7 +171,7 @@ module Main where
         let start = clock-monotonic-ns () in
         let hash = repeat mode input prepared iterations 0 0 in
         let end = clock-monotonic-ns () in
-        let retained = R.ring-length prepared + vec-length references + list-length input in
+        let retained = natural (R.ring-length prepared) + natural (vec-length references) + list-length input in
         let observed = bit-and-u64 (wrapping-add-u64 hash (word retained)) 9223372036854775807 in
         let printed = ioWrite (string-to-bytes (string-concat (nat-to-string (saturating-sub end start)) (string-concat " " (string-concat (nat-to-string (natural observed)) "\n")))) in 0
 

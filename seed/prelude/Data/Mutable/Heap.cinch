@@ -39,7 +39,6 @@ module Data.Mutable.Heap where
 
   import Data.Machine
   import Data.Option
-  import Data.Nat
   import Relation.Ord
 
   export Heap, heap-new, heap-with-capacity, heap-length, heap-is-empty
@@ -62,8 +61,6 @@ module Data.Mutable.Heap where
   foreign import ccall "cinch.runtime.slotsMove" slots-move :: forall a. Array a -> U64 -> Array a -> U64 -> U64 -> Unit
   -- | Release an initialized private range and leave holes behind.
   foreign import ccall "cinch.runtime.slotsClear" slots-clear :: forall a. Array a -> U64 -> U64 -> Unit
-  -- | Convert a nonnegative allocation or checked index to the runtime slot-address word.
-  foreign import ccall "cinch.runtime.slotsFoldNat" fold-nat :: Nat -> U64
 
   -- The length word and the cell holding the storage.
   -- | An opaque mutable heap tied to its mutation region.
@@ -79,9 +76,11 @@ module Data.Mutable.Heap where
   dec :: U64 -> U64
   dec w = wrapping-sub-u64 w 1
 
-  -- | Expose an allocated slot count as a nonnegative mathematical index.
-  to-nat :: U64 -> Nat
-  to-nat w = nat-from-i64 (mask-i64 (wrapping-u64-to-i64 w) 9223372036854775807)
+  max-i64-u64 :: U64
+  max-i64-u64 = 9223372036854775807
+
+  clamp-alloc :: U64 -> U64
+  clamp-alloc n = if gt-u64 n max-i64-u64 then max-i64-u64 else n
 
   -- | Read the private initialized length word.
   len-of :: forall r a. Heap r a -> U64
@@ -105,8 +104,8 @@ module Data.Mutable.Heap where
     let s = store-of hp in
     let cap = slots-len s in
     if lt-u64 cap need then
-      let doubled = if lt-u64 cap 4 then (4 :: U64) else wrapping-add-u64 cap cap in
-      let fresh = slots-new (if lt-u64 doubled need then need else doubled) in
+      let doubled = if lt-u64 cap 4 then (4 :: U64) else if gt-u64 cap 4611686018427387903 then max-i64-u64 else wrapping-add-u64 cap cap in
+      let fresh = slots-new (clamp-alloc (if lt-u64 doubled need then need else doubled)) in
       let moved = slots-move fresh 0 s 0 (len-of hp) in
       let installed = install hp fresh in
       fresh
@@ -127,18 +126,18 @@ module Data.Mutable.Heap where
 
   -- An empty heap with room for `n` elements before its first growth.
   -- | Allocate an empty heap with room for the requested number of elements.
-  heap-with-capacity :: forall r a. Nat ->{Mut r} Heap r a
+  heap-with-capacity :: forall r a. U64 ->{Mut r} Heap r a
   heap-with-capacity n =
     let m = (slots-new 1 :: Array U64) in
     let zero = slots-write m 0 (0 :: U64) in
     let c = slots-new 1 in
-    let fresh = slots-new (fold-nat n) in
+    let fresh = slots-new (clamp-alloc n) in
     let installed = slots-write c 0 fresh in
     MkHeap m c
 
   -- | Observe the number of initialized heap elements in constant time.
-  heap-length :: forall r a. Heap r a ->{Mut r} Nat
-  heap-length hp = to-nat (len-of hp)
+  heap-length :: forall r a. Heap r a ->{Mut r} U64
+  heap-length hp = len-of hp
 
   -- | Test whether the heap contains no elements.
   heap-is-empty :: forall r a. Heap r a ->{Mut r} Bool
@@ -225,9 +224,10 @@ module Data.Mutable.Heap where
   -- | Promote the least child repeatedly, returning the final tracked hole position.
   hole-down :: forall a. (a -> a -> Bool) -> Array a -> U64 -> U64 -> U64
   hole-down less s i n =
-    let first = inc (wrapping-shl-u64 i 2) in
-    if lt-u64 first n then
-      let best = least-child less s first (wrapping-add-u64 first 1) (if lt-u64 (wrapping-add-u64 first 4) n then wrapping-add-u64 first 4 else n) in
+    if ge-u64 n 2 && le-u64 i (wrapping-shr-u64 (wrapping-sub-u64 n 2) 2) then
+      let first = inc (wrapping-shl-u64 i 2) in
+      let end = if lt-u64 (wrapping-sub-u64 n first) 4 then n else wrapping-add-u64 first 4 in
+      let best = least-child less s first (wrapping-add-u64 first 1) end in
       let moved = slots-write s i (slots-take s best) in
       hole-down less s best n
     else i
@@ -331,40 +331,38 @@ module Data.Mutable.Heap where
   -- | Observe a checked position in the heap's current storage order.
   -- Indices change during repairs; applications needing stable identities can
   -- keep them in element values or use Data.Mutable.HeapView callbacks.
-  heap-get :: forall r a. Heap r a -> Nat ->{Mut r} Option a
-  heap-get hp index = if index < to-nat (len-of hp) then
-    Some (slots-read (store-of hp) (fold-nat index))
+  heap-get :: forall r a. Heap r a -> U64 ->{Mut r} Option a
+  heap-get hp at = if lt-u64 at (len-of hp) then
+    Some (slots-read (store-of hp) at)
     else None
 
   -- | Replace one existing position and repair heap order under the natural ordering.
-  heap-replace :: forall r a. using (o :: Ord a) => Heap r a -> Nat -> a ->{Mut r} Option a
+  heap-replace :: forall r a. using (o :: Ord a) => Heap r a -> U64 -> a ->{Mut r} Option a
   heap-replace hp index value = heap-replace-by (\first second -> first < second) hp index value
 
   -- | Replace a checked position and return its old value, repairing in logarithmic work.
   -- An absent index returns None without changing the heap.
-  heap-replace-by :: forall r a. (a -> a -> Bool) -> Heap r a -> Nat -> a ->{Mut r} Option a
-  heap-replace-by less hp index value =
+  heap-replace-by :: forall r a. (a -> a -> Bool) -> Heap r a -> U64 -> a ->{Mut r} Option a
+  heap-replace-by less hp at value =
     let count = len-of hp in
-    if index < to-nat count then
+    if lt-u64 at count then
       let store = store-of hp in
-      let at = fold-nat index in
       let previous = slots-take store at in
       let repaired = repair-hole less store at count value in
       Some previous
     else None
 
   -- | Remove any checked position under the natural ordering.
-  heap-remove :: forall r a. using (o :: Ord a) => Heap r a -> Nat ->{Mut r} Option a
+  heap-remove :: forall r a. using (o :: Ord a) => Heap r a -> U64 ->{Mut r} Option a
   heap-remove hp index = heap-remove-by (\first second -> first < second) hp index
 
   -- | Remove a checked position and repair the displaced last element in logarithmic work.
   -- The returned value is exactly the element previously at that position.
-  heap-remove-by :: forall r a. (a -> a -> Bool) -> Heap r a -> Nat ->{Mut r} Option a
-  heap-remove-by less hp index =
+  heap-remove-by :: forall r a. (a -> a -> Bool) -> Heap r a -> U64 ->{Mut r} Option a
+  heap-remove-by less hp at =
     let count = len-of hp in
-    if index < to-nat count then
+    if lt-u64 at count then
       let store = store-of hp in
-      let at = fold-nat index in
       let previous = slots-take store at in
       let last = dec count in
       let shrunk = set-len hp last in
@@ -375,17 +373,16 @@ module Data.Mutable.Heap where
     else None
 
   -- | Repair an existing element after its externally mutable priority changes.
-  heap-fix :: forall r a. using (o :: Ord a) => Heap r a -> Nat ->{Mut r} Bool
+  heap-fix :: forall r a. using (o :: Ord a) => Heap r a -> U64 ->{Mut r} Bool
   heap-fix hp index = heap-fix-by (\first second -> first < second) hp index
 
   -- | Restore one changed position, returning False without mutation for an absent index.
   -- The comparator and all other priorities must remain stable during repair.
-  heap-fix-by :: forall r a. (a -> a -> Bool) -> Heap r a -> Nat ->{Mut r} Bool
-  heap-fix-by less hp index =
+  heap-fix-by :: forall r a. (a -> a -> Bool) -> Heap r a -> U64 ->{Mut r} Bool
+  heap-fix-by less hp at =
     let count = len-of hp in
-    if index < to-nat count then
+    if lt-u64 at count then
       let store = store-of hp in
-      let at = fold-nat index in
       let value = slots-take store at in
       let repaired = repair-hole less store at count value in
       True
