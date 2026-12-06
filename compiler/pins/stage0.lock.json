@@ -1,11 +1,11 @@
 {
-  "commit": "eb5a7a064a4e5bb1ed1347c0fc6819a6c7081eac",
-  "description": "ABI 10 seed with fast-compact, aeson-json-generics, and full Lean/Verus proof system (state-of-the-art conditional/contextual simplify, mutation-carrying proofs, ring/positivity/nlinarith/grind, and verified stdlib).",
+  "commit": "82cc0426a57bba49bf2648df8b4542389b408e5e",
+  "description": "ABI 10 seed with fast-compact, aeson-json-generics, full Lean/Verus proof system, and defunctionalization/LSS optimization phases 1-12c.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "eb5a7a064a4e5bb1ed1347c0fc6819a6c7081eac",
+  "revision": "82cc0426a57bba49bf2648df8b4542389b408e5e",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "440071a2d50f217c5475c6beddef561065f0efd298ff3680fa3d63745d4becc8",
-  "source_sha256": "440071a2d50f217c5475c6beddef561065f0efd298ff3680fa3d63745d4becc8"
+  "source_hash": "c27ca15edf26148539e650b1f3a8d710bde15bec63312f439a79d342315538fa",
+  "source_sha256": "c27ca15edf26148539e650b1f3a8d710bde15bec63312f439a79d342315538fa"
 }

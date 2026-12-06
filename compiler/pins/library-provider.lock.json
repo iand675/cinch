@@ -1,9 +1,9 @@
 {
-  "commit": "eb5a7a064a4e5bb1ed1347c0fc6819a6c7081eac",
-  "description": "ABI 10 packed provider with fast-compact, aeson-json-generics, and full Lean/Verus proof system (state-of-the-art conditional/contextual simplify, mutation-carrying proofs, ring/positivity/nlinarith/grind, and verified stdlib).",
-  "revision": "eb5a7a064a4e5bb1ed1347c0fc6819a6c7081eac",
+  "commit": "82cc0426a57bba49bf2648df8b4542389b408e5e",
+  "description": "ABI 10 packed provider with fast-compact, aeson-json-generics, full Lean/Verus proof system, and defunctionalization/LSS optimization phases 1-12c.",
+  "revision": "82cc0426a57bba49bf2648df8b4542389b408e5e",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "6dc5d17a8725dbaac4e3cb512585ef83fb25ffdbaab509a65c9122ba782400c8",
-  "source_sha256": "6dc5d17a8725dbaac4e3cb512585ef83fb25ffdbaab509a65c9122ba782400c8"
+  "source_hash": "bb5f6125265f1632aa771648caff8a05d71a9d429d23a9a4574291e2f3c08ecc",
+  "source_sha256": "bb5f6125265f1632aa771648caff8a05d71a9d429d23a9a4574291e2f3c08ecc"
 }
