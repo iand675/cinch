@@ -19,6 +19,7 @@ fn binding_sites(decls: &mut [Decl], visit: &mut impl FnMut(&mut Name, &[RefKind
             Decl::Codata(record) => visit(&mut record.name, &[Type]),
             Decl::OpaqueType(opaque) => visit(&mut opaque.name, &[Type]),
             Decl::Refine(refine) => visit(&mut refine.name, &[Type, Value]),
+            Decl::Prop(prop) => visit(&mut prop.name, &[Type, Value]),
             Decl::TypeFamily(tf) => visit(&mut tf.name, &[Type]),
             Decl::DataFamily(df) => visit(&mut df.name, &[Type]),
             Decl::DataInstance(di) => {
@@ -451,6 +452,7 @@ fn remove_members(decls: &mut Vec<Decl>, selected: &[LocalBinding]) {
             Decl::Record(record) | Decl::Codata(record) => !chosen(&record.name),
             Decl::OpaqueType(opaque) => !chosen(&opaque.name),
             Decl::Refine(refine) => !chosen(&refine.name),
+            Decl::Prop(prop) => !chosen(&prop.name),
             Decl::Foreign(foreign) => !chosen(&foreign.name),
             Decl::Static(st) => !chosen(&st.name),
             Decl::Prim(primitive) => !chosen(&primitive.name),
@@ -634,6 +636,7 @@ fn declaration(decl: &mut Decl, visit: &mut impl FnMut(&mut Name, RefKind)) {
         Decl::Static(st) => visit(&mut st.name, RefKind::Value),
         Decl::OpaqueType(opaque) => visit(&mut opaque.name, RefKind::Type),
         Decl::Refine(refine) => visit(&mut refine.name, RefKind::Type),
+        Decl::Prop(prop) => visit(&mut prop.name, RefKind::Type),
         Decl::TypeFamily(tf) => visit(&mut tf.name, RefKind::Type),
         Decl::TypeInstance(..) => {}
         Decl::DataFamily(df) => visit(&mut df.name, RefKind::Type),
@@ -709,7 +712,7 @@ mod owned_effect_tests {
     fn effect_and_type_names_with_the_same_spelling_have_distinct_handles() {
         let span = Span::new(1, 1);
         let mut declarations = vec![
-            Decl::Data(DataDecl { name: Name::new("Event", span), params: vec![], ctors: vec![], deriving: vec![], span }),
+            Decl::Data(DataDecl { name: Name::new("Event", span), params: vec![], is_prop: false, ctors: vec![], deriving: vec![], span }),
             Decl::Effect(EffectDecl { name: Name::new("Event", span), params: vec![], param_kinds: vec![], ops: vec![], op_multishot: vec![], span }),
         ];
         let members = bind_group(&mut declarations);

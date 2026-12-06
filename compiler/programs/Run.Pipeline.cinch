@@ -27,7 +27,7 @@ module Main where
   import Cinch.Pipeline (ServeIr, ServeStream, link-source-with-object-tuned, compile-object-profile-mode-tuned, compile-object-lss-stats-tuned, compile-source-lss-stats-tuned, compile-source-library-object-at-tuned, compile-requested-library-object-tuned, report-target-refusal, test-source-with-object-tuned, test-source-standalone-tuned, bench-source-with-object-tuned, bench-source-standalone-tuned, verify-codegen-source-tuned, mutate-source-tuned)
   import Cinch.TestRunner (parse-test-cli-args)
   import Cinch.BenchRunner (parse-bench-cli-args)
-  import Cinch.Lsp (run-lsp)
+  import Cinch.Lsp (run-lsp, run-proof-state-cli)
   import Cinch.ModelCli (run-model-cli)
   import Cinch.Target (TargetProfile, configured-profile, configure-platform, host-profile, profile-of-triple, profile-with-prim-verify, profile-with-jpl, profile-with-proof-cache, profile-with-replay-only, profile-with-deny-todo, valid-prim-verify-mode)
   import Data.List (reverse)
@@ -202,6 +202,7 @@ module Main where
     SubVerifyCodegen :: List String -> Subcommand
     SubMutate :: List String -> Subcommand
     SubLsp :: List String -> Subcommand
+    SubProofState :: List String -> Subcommand
     SubModel :: List String -> Subcommand
 
   split-cli :: List String -> List String -> Option TargetProfile -> Option (List String, Option TargetProfile, Subcommand)
@@ -228,6 +229,7 @@ module Main where
       "verify-codegen" -> Some (reverse acc, check-plat, SubVerifyCodegen rest)
       "mutate" -> Some (reverse acc, check-plat, SubMutate rest)
       "lsp" -> Some (reverse acc, check-plat, SubLsp rest)
+      "proof-state" -> Some (reverse acc, check-plat, SubProofState rest)
       "model" -> Some (reverse acc, check-plat, SubModel rest)
       "--prim-verify" -> take-value w rest acc check-plat
       "--proof-cache" -> take-value w rest acc check-plat
@@ -508,6 +510,8 @@ module Main where
                     mutate-words tuning wanted opts.manifest opts.object-config rest
                   SubLsp rest ->
                     run-lsp opts.manifest rest
+                  SubProofState rest ->
+                    run-proof-state-cli opts.manifest rest
                   SubModel rest ->
                     run-model-cli opts.manifest rest
                   SubNone words -> case (opts.roots, opts.mode, opts.rc-debug, opts.reclaim, opts.manifest, opts.object-config, words) of

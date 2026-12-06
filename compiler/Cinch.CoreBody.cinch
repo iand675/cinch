@@ -83,6 +83,11 @@ module Cinch.CoreBody where
     UCompare relation left right -> dense-mix 5 (string-length relation) (dense-mix 7 (dense-type-digest left) (dense-type-digest right))
     UPropAnd left right -> dense-mix 11 (dense-type-digest left) (dense-type-digest right)
     UPropOr left right -> dense-mix 13 (dense-type-digest left) (dense-type-digest right)
+    UPropImplies left right -> dense-mix 14 (dense-type-digest left) (dense-type-digest right)
+    UPropIff left right -> dense-mix 15 (dense-type-digest left) (dense-type-digest right)
+    UPropForall name domain body -> dense-mix 16 (string-length name) (dense-mix 18 (dense-type-digest domain) (dense-type-digest body))
+    UPropExists name domain body -> dense-mix 20 (string-length name) (dense-mix 22 (dense-type-digest domain) (dense-type-digest body))
+    UPropApp name args -> dense-mix 24 (string-length name) (dense-type-digest args)
     UPropNot body -> dense-mix 17 (dense-type-digest body) 0
     UPropNonZero body -> dense-mix 19 (dense-type-digest body) 0
     UPropNotNull body -> dense-mix 23 (dense-type-digest body) 0

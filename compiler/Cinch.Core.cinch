@@ -9,6 +9,7 @@ module Cinch.Core where
   import Cinch.Promote (PromotedFn, PVal, PVNat, PVBool, PVStr, PVCon, PVTuple, PVClosure, PVPartial, PVSymAdd, PVSymSub, PVSymMul, PVOpaque, PValList, PVArg, PVEnd, is-promoted-fn-name, strip-promoted-fn-name, eval-promoted-call)
   import Cinch.Nominal (global-data-string-length, global-data-string-string, interface-global, global-data-core-cons, global-data-core-list, global-data-core-nil, global-data-core-result, global-data-ordering-eq, global-data-ordering-gt, global-data-ordering-lt, global-data-ordering-ordering)
   import Cinch.Proof
+  import Cinch.MathTactics
   import Cinch.Simp
   import Cinch.Total
   import Cinch.TotalSemantics (total-numeric-reading, total-bytes-reading, total-boolean-reading, total-numeric-operation, total-numeric-comparison, total-boolean-negation)
@@ -71,7 +72,7 @@ module Cinch.Core where
   export CRefine, CForget, forgotten-tuple-fields, prove-refinement, CRequire, CDischarge, core-predicates, prove-predicates, required-body, CProved, core-condition, core-let-fact, prove-subtraction, numeric-method-operation
   export with-guarded-bindings, guarded-call-spine, scoped-guarded-call-index, core-definition-contracts-closed, seal-definition-with-contracts
   export scoped-numeric-method-operation, numeric-method-for-types, scoped-numeric-method-comparison, numeric-comparison-for-types, selected-method-function
-  export ProofScope, make-proof-scope, refresh-certificates, scoped-prove-refinement, scoped-prove-predicates, scoped-core-predicates, scoped-core-condition, scoped-core-branch, scoped-core-let-fact, let-type-may-prove, scoped-prove-subtraction, scoped-prove-division
+  export ProofScope, make-proof-scope, refresh-certificates, scoped-prove-refinement, scoped-prove-predicates, scoped-core-predicates, scoped-core-condition, scoped-core-branch, scoped-core-let-fact, scoped-ref-set-post-fact, prepend-ref-set-post-fact, let-type-may-prove, scoped-prove-subtraction, scoped-prove-division
   export scoped-refinement-predicate
   export core-arithmetic, proof-variable, byte-length-variable, borrow-read-variable, number-sort, bool-type, same-number-sort
   export scoped-core-equation-facts, extend-equation-prefix, pattern-value
@@ -173,6 +174,7 @@ module Cinch.Core where
     IAdd a b -> effect-index-scope qs carrier a && effect-index-scope qs carrier b
     ISubtract a b -> effect-index-scope qs carrier a && effect-index-scope qs carrier b
     IMultiply a b -> effect-index-scope qs carrier a && effect-index-scope qs carrier b
+    IApply f x -> True
     other -> False
   effect-proper-value :: UType -> Bool
   effect-proper-value ty = kind-equal (type-kind ty) KType && valid-kind (value-kind ty)
@@ -243,6 +245,11 @@ module Cinch.Core where
     UCompare relation a b -> if relation == "Bisim" then effect-bisim-operand qs a && effect-bisim-operand qs b else effect-type-scope qs a && effect-type-scope qs b
     UPropAnd a b -> effect-type-scope qs a && effect-type-scope qs b
     UPropOr a b -> effect-type-scope qs a && effect-type-scope qs b
+    UPropImplies a b -> effect-type-scope qs a && effect-type-scope qs b
+    UPropIff a b -> effect-type-scope qs a && effect-type-scope qs b
+    UPropForall _ domain body -> effect-type-scope qs domain
+    UPropExists _ domain body -> effect-type-scope qs domain
+    UPropApp _ args -> effect-type-scope qs args
     UPropNot body -> effect-type-scope qs body
     UPropNonZero body -> effect-type-scope qs body
     UPropNotNull body -> effect-type-scope qs body
@@ -2014,6 +2021,11 @@ module Cinch.Core where
     UCompare relation left right -> UCompare relation (freeze left) (freeze right)
     UPropAnd left right -> UPropAnd (freeze left) (freeze right)
     UPropOr left right -> UPropOr (freeze left) (freeze right)
+    UPropImplies left right -> UPropImplies (freeze left) (freeze right)
+    UPropIff left right -> UPropIff (freeze left) (freeze right)
+    UPropForall x domain body -> UPropForall x (freeze domain) (freeze body)
+    UPropExists x domain body -> UPropExists x (freeze domain) (freeze body)
+    UPropApp name args -> UPropApp name (freeze args)
     UPropNot body -> UPropNot (freeze body)
     UPropNonZero body -> UPropNonZero (freeze body)
     UPropNotNull body -> UPropNotNull (freeze body)
@@ -2074,6 +2086,11 @@ module Cinch.Core where
     UCompare relation left right -> collect-type-metas st left (collect-type-metas st right tail)
     UPropAnd left right -> collect-type-metas st left (collect-type-metas st right tail)
     UPropOr left right -> collect-type-metas st left (collect-type-metas st right tail)
+    UPropImplies left right -> collect-type-metas st left (collect-type-metas st right tail)
+    UPropIff left right -> collect-type-metas st left (collect-type-metas st right tail)
+    UPropForall _ domain body -> collect-type-metas st domain (collect-type-metas st body tail)
+    UPropExists _ domain body -> collect-type-metas st domain (collect-type-metas st body tail)
+    UPropApp _ args -> collect-type-metas st args tail
     UPropNot body -> collect-type-metas st body tail
     UPropNonZero body -> collect-type-metas st body tail
     UPropNotNull body -> collect-type-metas st body tail
@@ -2310,6 +2327,11 @@ module Cinch.Core where
     UCompare relation left right -> valid-type ty && (if relation == "Bisim" then closed-bisim-operand left && closed-bisim-operand right else closed-type left && closed-type right)
     UPropAnd left right -> valid-type ty && (closed-type left && closed-type right)
     UPropOr left right -> valid-type ty && (closed-type left && closed-type right)
+    UPropImplies left right -> valid-type ty && (closed-type left && closed-type right)
+    UPropIff left right -> valid-type ty && (closed-type left && closed-type right)
+    UPropForall _ domain body -> valid-type ty && (closed-type domain && closed-type body)
+    UPropExists _ domain body -> valid-type ty && (closed-type domain && closed-type body)
+    UPropApp _ args -> valid-type ty && closed-type args
     UPropNot body -> valid-type ty && (closed-type body)
     UPropNonZero body -> valid-type ty && (closed-type body)
     UPropNotNull body -> valid-type ty && (closed-type body)
@@ -2476,7 +2498,10 @@ module Cinch.Core where
     CHandlerOperation s slot openings row closure rest -> closed-type row && handler-openings-closed openings && valid-term closure && valid-term rest
     CHandlerEnd s -> True
     CLambda s ty p body -> closed-declaration-type ty && valid-pattern p && valid-term body
-    CLet s ty id name sc rhs body -> closed-declaration-type ty && scheme-closed sc && valid-term rhs && valid-term body
+    CLet s ty id name sc rhs body ->
+      (closed-declaration-type ty || (closed-type ty && kind-equal (type-kind ty) KProp))
+      && (scheme-closed sc || (closed-type (scheme-body sc) && kind-equal (type-kind (scheme-body sc)) KProp))
+      && valid-term rhs && valid-term body
     CRecursiveFunctions s ty members body -> closed-declaration-type ty && valid-recursive-functions members && valid-term body
     CRecursiveValues s ty region members body -> closed-declaration-type ty && closed-type region
       && scope-region-closed region ty && scope-region-closed region (core-effects term)
@@ -2577,6 +2602,11 @@ module Cinch.Core where
       else type-index-scope bound rigid left && type-index-scope bound rigid right
     UPropAnd left right -> type-index-scope bound rigid left && type-index-scope bound rigid right
     UPropOr left right -> type-index-scope bound rigid left && type-index-scope bound rigid right
+    UPropImplies left right -> type-index-scope bound rigid left && type-index-scope bound rigid right
+    UPropIff left right -> type-index-scope bound rigid left && type-index-scope bound rigid right
+    UPropForall _ domain body -> type-index-scope bound rigid domain
+    UPropExists _ domain body -> type-index-scope bound rigid domain
+    UPropApp _ args -> type-index-scope bound rigid args
     UPropNot body -> type-index-scope bound rigid body
     UPropNonZero body -> type-index-scope bound rigid body
     UPropNotNull body -> type-index-scope bound rigid body
@@ -2946,7 +2976,10 @@ module Cinch.Core where
     CRecursiveBinding id name value rest -> recursive-proof-scope (scope-local id (core-type value) scope) rest
     other -> scope
   scope-let :: ProofScope -> List Proposition -> Nat -> Scheme -> CoreTerm -> ProofScope
-  scope-let scope facts id scheme rhs = let bound = core-observations-let scope facts id scheme rhs (scope-local id (scheme-body scheme) scope) in
+  scope-let scope facts id scheme rhs =
+    if kind-equal (type-kind (scheme-body scheme)) KProp then
+      scope-erased id (scheme-body scheme) scope
+    else let bound = core-observations-let scope facts id scheme rhs (scope-local id (scheme-body scheme) scope) in
     case scheme-params scheme of
       [] -> case scheme-requirements scheme of
         [] -> if is-refinement (scheme-body scheme) || not (stable-index-source rhs && contract-equal (scheme-body scheme) (core-type rhs)) then bound else case actual-index scope facts rhs of
@@ -2994,6 +3027,11 @@ module Cinch.Core where
     UCompare relation a b -> (if core-index-byte-observer a || core-index-byte-observer b then [UError] else []) <> borrow-index-regions a <> borrow-index-regions b
     UPropAnd a b -> borrow-index-regions a <> borrow-index-regions b
     UPropOr a b -> borrow-index-regions a <> borrow-index-regions b
+    UPropImplies a b -> borrow-index-regions a <> borrow-index-regions b
+    UPropIff a b -> borrow-index-regions a <> borrow-index-regions b
+    UPropForall _ domain body -> borrow-index-regions domain <> borrow-index-regions body
+    UPropExists _ domain body -> borrow-index-regions domain <> borrow-index-regions body
+    UPropApp _ args -> borrow-index-regions args
     UPropNot a -> borrow-index-regions a
     UPropNonZero a -> borrow-index-regions a
     UPropNonZeroPending a -> borrow-index-regions a
@@ -4297,6 +4335,32 @@ module Cinch.Core where
                    None -> None))
       other -> None
     other -> None
+  scoped-ref-set-post-fact :: ProofScope -> List Proposition -> CoreTerm -> Option Proposition
+  scoped-ref-set-post-fact gamma facts term = case term of
+    CPrimitive sp ty operation (CArgument at place (CArgument vsp value (CArgumentsEnd end))) ->
+      if operation == "ref-set" then
+        (case place of
+          CLocal lsp mty mid mname [] ->
+            (case mutable-borrow mty of
+              Some (region, carrier) ->
+                if integer-carrier carrier then
+                  let val-term = if is-refinement (core-type value) then CForget vsp carrier value else value in
+                  (case core-arithmetic gamma facts val-term of
+                    Some reading ->
+                      (case mutable-fact-write gamma [(sp, (None :: Option UType))] (PCompare Equal reading reading) of
+                        Some _ -> None
+                        None -> Some (PCompare Equal (borrow-read-variable mid) reading))
+                    None -> None)
+                else None
+              None -> None)
+          other -> None)
+      else None
+    other -> None
+  prepend-ref-set-post-fact :: ProofScope -> List Proposition -> CoreTerm -> List Proposition -> List Proposition
+  prepend-ref-set-post-fact gamma facts term live =
+    case scoped-ref-set-post-fact gamma facts term of
+      Some post -> post : live
+      None -> live
   proof-pattern :: CorePattern -> ProofScope -> ProofScope
   proof-pattern pattern gamma = case pattern of
     CPVar s ty id name -> scope-local id ty gamma
@@ -4369,7 +4433,7 @@ module Cinch.Core where
       let base = case scoped-core-let-fact gamma facts id sc rhs of Some p -> p : facts; None -> facts in
       let introduced = let-abort-narrowing-facts gamma base rhs in
       proof-term gamma facts rhs && proof-term (proof-after-writes (scope-let gamma facts id sc rhs) writes)
-        (facts-after-writes gamma introduced writes) body
+        (prepend-ref-set-post-fact gamma facts rhs (facts-after-writes gamma introduced writes)) body
     CRecursiveFunctions s ty members body -> let bound = recursive-proof-scope gamma members in
       recursive-proofs bound facts members && proof-term bound facts body
     CRecursiveValues s ty region members body ->
@@ -4581,7 +4645,7 @@ module Cinch.Core where
     CLet s ty id name sc rhs body -> let writes = core-mutable-writes rhs in
       let more = case scoped-core-let-fact gamma facts id sc rhs of Some p -> p : facts; None -> facts in
       proof-expected gamma facts (scheme-body sc) rhs &&
-        proof-expected (proof-after-writes (scope-let gamma facts id sc rhs) writes) (facts-after-writes gamma more writes) ty body
+        proof-expected (proof-after-writes (scope-let gamma facts id sc rhs) writes) (prepend-ref-set-post-fact gamma facts rhs (facts-after-writes gamma more writes)) ty body
     CRecursiveFunctions s ty members body -> let bound = recursive-proof-scope gamma members in
       recursive-proofs bound facts members && proof-expected bound facts ty body
     CRecursiveValues s ty region members body ->
@@ -4691,10 +4755,10 @@ module Cinch.Core where
       let more = let-abort-narrowing-facts gamma base value in
       let next-gamma = scope-let gamma facts id sc value in
       if writes-move-nothing next-gamma more then
-        CLet s ty id name sc value (refresh-certificates next-gamma more body)
+        CLet s ty id name sc value (refresh-certificates next-gamma (prepend-ref-set-post-fact gamma facts value more) body)
       else
         let writes = core-mutable-writes value in
-        CLet s ty id name sc value (refresh-certificates (proof-after-writes next-gamma writes) (facts-after-writes gamma more writes) body)
+        CLet s ty id name sc value (refresh-certificates (proof-after-writes next-gamma writes) (prepend-ref-set-post-fact gamma facts value (facts-after-writes gamma more writes)) body)
     CRecursiveFunctions s ty members body -> let bound = recursive-proof-scope gamma members in
       CRecursiveFunctions s ty (map-recursive-functions (refresh-certificates bound facts) members) (refresh-certificates bound facts body)
     CRecursiveValues s ty region members body ->
@@ -5187,6 +5251,12 @@ module Cinch.Core where
       UPropOr a b -> case simp-utype-to-sprop gamma a of
         Some x -> case simp-utype-to-sprop gamma b of Some y -> Some (SOr x y); None -> None
         None -> None
+      UPropImplies a b -> case simp-utype-to-sprop gamma a of
+        Some x -> case simp-utype-to-sprop gamma b of Some y -> Some (SOr (SNot x) y); None -> None
+        None -> None
+      UPropIff a b -> case simp-utype-to-sprop gamma a of
+        Some x -> case simp-utype-to-sprop gamma b of Some y -> Some (SAnd (SOr (SNot x) y) (SOr (SNot y) x)); None -> None
+        None -> None
       UPropNot a -> case simp-utype-to-sprop gamma a of
         Some p -> Some (SNot p)
         None -> None
@@ -5299,38 +5369,102 @@ module Cinch.Core where
       UCon name _ -> Some (SPExact name)
       other2 -> Some (SPExact (type-text ty))
 
-  peel-unconditional-utype :: ProofScope -> List (String, SParamSort) -> UType -> Option (List (String, SParamSort), SProp)
-  peel-unconditional-utype gamma params ty = case ty of
-    UUsageArrow _ inner -> peel-unconditional-utype gamma params inner
+  sprop-mentions-svar :: String -> SProp -> Bool
+  sprop-mentions-svar v sp = case sp of
+    SLit _ -> False
+    SAtom _ -> False
+    SPred _ a -> sterm-mentions-var v a
+    SCmp _ a b -> sterm-mentions-var v a || sterm-mentions-var v b
+    SNot a -> sprop-mentions-svar v a
+    SAnd a b -> sprop-mentions-svar v a || sprop-mentions-svar v b
+    SOr a b -> sprop-mentions-svar v a || sprop-mentions-svar v b
+
+  sprops-mention-svar :: String -> List SProp -> Bool
+  sprops-mention-svar v ps = case ps of
+    [] -> False
+    p : rest -> sprop-mentions-svar v p || sprops-mention-svar v rest
+
+  all-spres-bound-by-term :: STerm -> List SProp -> List (String, SParamSort) -> Bool
+  all-spres-bound-by-term lhs pres params = case params of
+    [] -> True
+    (p, _) : rest ->
+      (not (sprops-mention-svar p pres) || sterm-mentions-var p lhs)
+        && all-spres-bound-by-term lhs pres rest
+
+  all-spres-bound-by-prop :: SProp -> List SProp -> List (String, SParamSort) -> Bool
+  all-spres-bound-by-prop body pres params = case params of
+    [] -> True
+    (p, _) : rest ->
+      (not (sprops-mention-svar p pres) || sprop-mentions-svar p body)
+        && all-spres-bound-by-prop body pres rest
+
+  simp-uargs-to-sprops :: ProofScope -> UType -> List SProp -> Option (List SProp)
+  simp-uargs-to-sprops gamma predicates acc = case predicates of
+    UEnd -> Some acc
+    UArg first rest -> case simp-utype-to-sprop gamma first of
+      Some sp -> simp-uargs-to-sprops gamma rest (sp : acc)
+      None -> None
+    other -> None
+
+  peel-conditional-utype :: ProofScope -> List (String, SParamSort) -> List SProp -> UType -> Option (List (String, SParamSort), List SProp, SProp)
+  peel-conditional-utype gamma params pres ty = case ty of
+    UUsageArrow _ inner -> peel-conditional-utype gamma params pres inner
     -- Type actuals belong to the checked citation, not to an erased wildcard.
     UForall _ _ -> None
+    URequire predicates body -> case simp-uargs-to-sprops gamma predicates pres of
+      Some next-pres -> peel-conditional-utype gamma params next-pres body
+      None -> None
     UPi id name dom (URow UEnd) cod ->
-      if kind-equal (type-kind dom) KProp then None
+      if kind-equal (type-kind dom) KProp then
+        (case simp-utype-to-sprop gamma dom of
+          Some pre -> peel-conditional-utype gamma params (pre : pres) cod
+          None -> None)
       else case utype-param-sort dom of
-        Some psort -> peel-unconditional-utype gamma (("#pat:" <> nat-to-string id, psort) : params) cod
+        Some psort -> peel-conditional-utype gamma (("#pat:" <> nat-to-string id, psort) : params) pres cod
         None -> None
-    -- An unnamed argument has no pattern substitution to supply its value.
-    UFun _ _ -> None
-    UFunEff _ _ _ -> None
-    UProofFun _ _ _ -> None
+    UProofFun dom (URow UEnd) cod ->
+      (case simp-utype-to-sprop gamma dom of
+        Some pre -> peel-conditional-utype gamma params (pre : pres) cod
+        None -> None)
+    UFun dom cod ->
+      if kind-equal (type-kind dom) KProp then
+        (case simp-utype-to-sprop gamma dom of
+          Some pre -> peel-conditional-utype gamma params (pre : pres) cod
+          None -> None)
+      else None
+    UFunEff dom (URow UEnd) cod ->
+      if kind-equal (type-kind dom) KProp then
+        (case simp-utype-to-sprop gamma dom of
+          Some pre -> peel-conditional-utype gamma params (pre : pres) cod
+          None -> None)
+      else None
+    UPropImplies pre rest ->
+      (case simp-utype-to-sprop gamma pre of
+        Some sp -> peel-conditional-utype gamma params (sp : pres) rest
+        None -> None)
     UQual _ _ -> None
     other -> case simp-utype-to-sprop gamma ty of
-      Some sp -> Some (reverse params, sp)
+      Some sp -> Some (reverse params, reverse pres, sp)
       None -> None
 
-  extract-unconditional-scheme :: ProofScope -> Scheme -> Option (List (String, SParamSort), SProp)
-  extract-unconditional-scheme gamma sc = case scheme-requirements sc of
-    [] -> peel-unconditional-utype gamma [] (scheme-body sc)
+  extract-simp-scheme :: ProofScope -> Scheme -> Option (List (String, SParamSort), List SProp, SProp)
+  extract-simp-scheme gamma sc = case scheme-requirements sc of
+    [] -> peel-conditional-utype gamma [] [] (scheme-body sc)
     _ : _ -> None
 
   scheme-to-simp-lemma :: ProofScope -> Scheme -> Option SLemma
-  scheme-to-simp-lemma gamma sc = case extract-unconditional-scheme gamma sc of
+  scheme-to-simp-lemma gamma sc = case extract-simp-scheme gamma sc of
     None -> None
-    Some (params, sp) -> case sp of
+    Some (params, pres, sp) -> case sp of
       SCmp Equal l r ->
-        if sterm-equal l r || is-spattern-var l params || not (all-srhs-params-bound l r params) then None
-        else Some (SLemmaEq params l r)
-      other -> Some (SLemmaProp params (canonicalize-slemma-prop sp))
+        if sterm-equal l r || is-spattern-var l params
+          || not (all-srhs-params-bound l r params)
+          || not (all-spres-bound-by-term l pres params) then None
+        else Some (SLemmaEq params pres l r)
+      other ->
+        let canon = canonicalize-slemma-prop sp in
+        if not (all-spres-bound-by-prop canon pres params) then None
+        else Some (SLemmaProp params pres canon)
 
   collect-auto-simp-lemmas :: ProofScope -> List (String, Bool, Scheme) -> List SLemma
   collect-auto-simp-lemmas gamma entries = case entries of
@@ -5375,15 +5509,20 @@ module Cinch.Core where
     [] -> None
     (name, _, sc) : rest -> if name == wanted then Some sc else lookup-proof-lemma wanted rest
 
-  make-eq-slemma :: String -> Bool -> String -> List (String, SParamSort) -> SProp -> Result String SLemma
-  make-eq-slemma tactic rev display params sp = case sp of
+  make-eq-slemma :: String -> Bool -> String -> List (String, SParamSort) -> List SProp -> SProp -> Result String SLemma
+  make-eq-slemma tactic rev display params pres sp = case sp of
     SCmp Equal raw-l raw-r ->
-      let (lhs, rhs) = if rev then (raw-r, raw-l) else (raw-l, raw-r) in
-      if is-spattern-var lhs params then
-        Err (string-concat-all ["tactic `", tactic, "` cannot rewrite with `", display, "`: left-hand side is a bare parameter"])
-      else if not (all-srhs-params-bound lhs rhs params) then
-        Err (string-concat-all ["tactic `", tactic, "` cannot rewrite with `", display, "`: right-hand side mentions an unbound parameter"])
-      else Ok (SLemmaEq params lhs rhs)
+      if tactic == "rw" && list-length pres > 0 then
+        Err (string-concat-all ["tactic `rw` requires an unconditional equality proof, but `", display, "` has preconditions"])
+      else
+        let (lhs, rhs) = if rev then (raw-r, raw-l) else (raw-l, raw-r) in
+        if is-spattern-var lhs params then
+          Err (string-concat-all ["tactic `", tactic, "` cannot rewrite with `", display, "`: left-hand side is a bare parameter"])
+        else if not (all-srhs-params-bound lhs rhs params) then
+          Err (string-concat-all ["tactic `", tactic, "` cannot rewrite with `", display, "`: right-hand side mentions an unbound parameter"])
+        else if not (all-spres-bound-by-term lhs pres params) then
+          Err (string-concat-all ["tactic `", tactic, "` cannot rewrite with `", display, "`: precondition mentions an unbound parameter"])
+        else Ok (SLemmaEq params pres lhs rhs)
     other -> Err (string-concat-all ["tactic `", tactic, "` requires an equality lemma or hypothesis, but `", display, "` is not an equality"])
 
   resolve-plan-lemma :: ProofScope -> List (String, Bool, Scheme) -> String -> Bool -> String -> Result String SLemma
@@ -5394,14 +5533,14 @@ module Cinch.Core where
         None -> Err ("tactic `" <> tactic <> "` has malformed erased hypothesis reference")
         Some id -> case scope-entry id (gamma.proofs) of
           None -> Err ("tactic `" <> tactic <> "` referenced a missing or stale hypothesis")
-          Some pred -> case extract-unconditional-scheme gamma (mono pred) of
-            Some (params, sp) -> make-eq-slemma tactic rev display params sp
+          Some pred -> case extract-simp-scheme gamma (mono pred) of
+            Some (params, pres, sp) -> make-eq-slemma tactic rev display params pres sp
             None -> Err ("tactic `" <> tactic <> "` requires an equality hypothesis")
     else case lookup-proof-lemma sym all-lemmas of
       None -> Err (string-concat-all ["tactic `", tactic, "` could not find lemma or hypothesis `", sym, "`"])
-      Some sc -> case extract-unconditional-scheme gamma sc of
-        None -> Err (string-concat-all ["tactic `", tactic, "` requires an unconditional equality proof, but `", sym, "` has preconditions"])
-        Some (params, sp) -> make-eq-slemma tactic rev display params sp
+      Some sc -> case extract-simp-scheme gamma sc of
+        None -> Err (string-concat-all ["tactic `", tactic, "` requires a proof lemma, but `", sym, "` could not be extracted"])
+        Some (params, pres, sp) -> make-eq-slemma tactic rev display params pres sp
 
   parse-lemma-item-spec :: String -> Option (Bool, String)
   parse-lemma-item-spec raw =
@@ -5545,6 +5684,13 @@ module Cinch.Core where
       SSimpClosed -> if is-last then apply-simp-to-goals unfold lemmas sorts True rest else rest
       SSimpTransformed ng nh -> (ng, nh, None) : rest
 
+  apply-simp-all-to-goals :: (String -> List STerm -> Option STerm) -> List SLemma -> SSorts -> Bool -> List (SProp, List SProp, Option UType) -> List (SProp, List SProp, Option UType)
+  apply-simp-all-to-goals unfold lemmas sorts is-last goals = case goals of
+    [] -> []
+    (g, hyps, orig) : rest -> case simp-all-step-with unfold lemmas sorts hyps g of
+      SSimpClosed -> if is-last then apply-simp-all-to-goals unfold lemmas sorts True rest else rest
+      SSimpTransformed ng nh -> (ng, nh, None) : rest
+
   apply-close-to-goals :: List PromotedFn -> List SLemma -> SSorts -> ProofScope -> List Proposition -> String -> Bool -> List (SProp, List SProp, Option UType) -> List (SProp, List SProp, Option UType)
   apply-close-to-goals proms auto-lemmas sorts gamma facts step is-last goals = case goals of
     [] -> []
@@ -5581,6 +5727,20 @@ module Cinch.Core where
         else if step == "simp" then
           let next-goals = apply-simp-to-goals (simp-unfold proms gamma) auto-lemmas sorts is-last goals in
           exec-seq-steps proms all-lemmas auto-lemmas sorts gamma facts more-steps next-goals
+        else if step == "simp_all" || (string-starts-with "simp_at(" step && string-ends-with ")" step) then
+          let next-goals = apply-simp-all-to-goals (simp-unfold proms gamma) auto-lemmas sorts is-last goals in
+          exec-seq-steps proms all-lemmas auto-lemmas sorts gamma facts more-steps next-goals
+        else if string-starts-with "simp_only[" step && string-ends-with "]" step && n >= 11 then
+          let inner = string-strip (string-take (n - 11) (string-drop 10 step)) in
+          let parsed = if string-length inner == 0 then Some [] else parse-lemma-item-specs (string-split-on "," inner) in
+          (case parsed of
+            None -> Err "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, rw, split, grind, or bv_decide"
+            Some items -> case resolve-plan-lemmas gamma all-lemmas "simp" items of
+              Err msg -> Err msg
+              Ok rules ->
+                let only-l = strip-lemma-names rules in
+                let next-goals = apply-simp-to-goals (simp-unfold proms gamma) only-l sorts is-last goals in
+                exec-seq-steps proms all-lemmas auto-lemmas sorts gamma facts more-steps next-goals)
         else if string-starts-with "simp[" step && string-ends-with "]" step && n >= 6 then
           let inner = string-strip (string-take (n - 6) (string-drop 5 step)) in
           let parsed = if string-length inner == 0 then Some [] else parse-lemma-item-specs (string-split-on "," inner) in
@@ -5607,14 +5767,537 @@ module Cinch.Core where
         else exec-fallback-steps proms auto-lemmas sorts gamma facts rest item
       else Err "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, rw, split, grind, or bv_decide"
 
+  -- Extended Lean/Verus tactic execution over open `UType` propositions
+  -- (`ring`, `ring_nf`, `positivity`, `linarith`, `nlinarith`, `norm_num`,
+  -- `intro`/`intros`, `constructor`, `left`, `right`, `use`, `unfold`, `cases`,
+  -- `contradiction`, `exfalso`, `by_contra`, `congr`, `exact`, `apply`).
+  plan-uses-extended-tactic :: String -> Bool
+  plan-uses-extended-tactic plan =
+    string-contains "ring" plan || string-contains "positivity" plan
+      || string-contains "linarith" plan || string-contains "norm_num" plan
+      || string-contains "intro" plan || string-contains "constructor" plan
+      || string-contains "left" plan || string-contains "right" plan
+      || string-contains "use(" plan || string-contains "witness(" plan
+      || string-contains "unfold(" plan || string-contains "cases(" plan
+      || string-contains "contradiction" plan || string-contains "exfalso" plan
+      || string-contains "by_contra" plan || string-contains "congr" plan
+      || string-contains "exact(" plan || string-contains "apply(" plan
+
+  utype-has-open-prop :: UType -> Bool
+  utype-has-open-prop ty = case ty of
+    UPropImplies _ _ -> True
+    UPropIff _ _ -> True
+    UPropForall _ _ _ -> True
+    UPropExists _ _ _ -> True
+    UPropApp _ _ -> True
+    UPropAnd a b -> utype-has-open-prop a || utype-has-open-prop b
+    UPropOr a b -> utype-has-open-prop a || utype-has-open-prop b
+    UPropNot a -> utype-has-open-prop a
+    other -> False
+
+  scope-nat-keys :: ProofScope -> List String
+  scope-nat-keys gamma = scope-nat-vals (gamma.types)
+
+  scope-nat-vals :: List (Nat, UType) -> List String
+  scope-nat-vals vals = case vals of
+    [] -> []
+    (id, ty) : rest ->
+      let more = scope-nat-vals rest in
+      case ty of
+        UCon "Nat" _ -> nat-to-string id : more
+        other -> more
+
+  scope-hyp-utypes :: ProofScope -> List UType
+  scope-hyp-utypes gamma = map (\p -> case p of (_, t) -> t) (gamma.proofs)
+
+  subst-prop-var :: String -> UType -> UType -> UType
+  subst-prop-var name repl ty = case ty of
+    UBound _ n _ | n == name -> repl
+    UIndex _ (IBound _ n) | n == name -> repl
+    UIndex _ (IRigid _ n _) | n == name -> repl
+    UIndex c (IAdd a b) -> UIndexMath "+" (subst-prop-var name repl (UIndex c a)) (subst-prop-var name repl (UIndex c b))
+    UIndex c (ISubtract a b) -> UIndexMath "-" (subst-prop-var name repl (UIndex c a)) (subst-prop-var name repl (UIndex c b))
+    UIndex c (IMultiply a b) -> UIndexMath "*" (subst-prop-var name repl (UIndex c a)) (subst-prop-var name repl (UIndex c b))
+    UIndexMath op a b -> UIndexMath op (subst-prop-var name repl a) (subst-prop-var name repl b)
+    UCompare op a b -> UCompare op (subst-prop-var name repl a) (subst-prop-var name repl b)
+    UPropNot a -> UPropNot (subst-prop-var name repl a)
+    UPropAnd a b -> UPropAnd (subst-prop-var name repl a) (subst-prop-var name repl b)
+    UPropOr a b -> UPropOr (subst-prop-var name repl a) (subst-prop-var name repl b)
+    UPropImplies a b -> UPropImplies (subst-prop-var name repl a) (subst-prop-var name repl b)
+    UPropIff a b -> UPropIff (subst-prop-var name repl a) (subst-prop-var name repl b)
+    UPropForall x d b -> if x == name then ty else UPropForall x d (subst-prop-var name repl b)
+    UPropExists x d b -> if x == name then ty else UPropExists x d (subst-prop-var name repl b)
+    UPropApp f args -> UPropApp f (subst-prop-var name repl args)
+    UArg a r -> UArg (subst-prop-var name repl a) (subst-prop-var name repl r)
+    other -> other
+
+  find-var-in-index :: String -> UType -> IndexTerm -> Option UType
+  find-var-in-index needle carrier idx = case idx of
+    IBound id n -> if n == needle then Some (UIndex carrier idx) else None
+    IRigid id n _ -> if n == needle then Some (UIndex carrier idx) else None
+    IAdd a b -> case find-var-in-index needle carrier a of Some v -> Some v; None -> find-var-in-index needle carrier b
+    ISubtract a b -> case find-var-in-index needle carrier a of Some v -> Some v; None -> find-var-in-index needle carrier b
+    IMultiply a b -> case find-var-in-index needle carrier a of Some v -> Some v; None -> find-var-in-index needle carrier b
+    IApply a b -> case find-var-in-index needle carrier a of Some v -> Some v; None -> find-var-in-index needle carrier b
+    other -> None
+
+  find-var-in-utype :: String -> UType -> Option UType
+  find-var-in-utype needle ty = case ty of
+    UIndex c idx -> find-var-in-index needle c idx
+    UCompare _ a b -> case find-var-in-utype needle a of Some v -> Some v; None -> find-var-in-utype needle b
+    UIndexMath _ a b -> case find-var-in-utype needle a of Some v -> Some v; None -> find-var-in-utype needle b
+    UPropAnd a b -> case find-var-in-utype needle a of Some v -> Some v; None -> find-var-in-utype needle b
+    UPropOr a b -> case find-var-in-utype needle a of Some v -> Some v; None -> find-var-in-utype needle b
+    UPropImplies a b -> case find-var-in-utype needle a of Some v -> Some v; None -> find-var-in-utype needle b
+    UPropIff a b -> case find-var-in-utype needle a of Some v -> Some v; None -> find-var-in-utype needle b
+    UPropNot a -> find-var-in-utype needle a
+    other -> None
+
+  find-var-in-hyps :: String -> List UType -> Option UType
+  find-var-in-hyps needle hs = case hs of
+    [] -> None
+    h : rest -> case find-var-in-utype needle h of
+      Some v -> Some v
+      None -> find-var-in-hyps needle rest
+
+  -- Parse simple arithmetic witness expressions (`3`, `k + 1`, `2 * n`, `-1`).
+  parse-witness-utype :: List UType -> String -> UType
+  parse-witness-utype hs raw =
+    let s = string-strip raw in
+    let unwrapped = if string-starts-with "(" s && string-ends-with ")" s && string-length s >= 2
+                    then string-strip (string-take (string-length s - 2) (string-drop 1 s)) else s in
+    case string-split-on "+" unwrapped of
+      [only] -> (case string-split-on "*" only of
+        [atom] -> parse-witness-atom hs (string-strip atom)
+        parts -> fold-witness-mul hs parts)
+      parts -> fold-witness-add hs parts
+
+  fold-witness-add :: List UType -> List String -> UType
+  fold-witness-add hs parts = case parts of
+    [] -> UIndex (UCon "Int" KType) (IInteger 0)
+    [one] -> parse-witness-utype hs one
+    first : rest -> UIndexMath "+" (parse-witness-utype hs first) (fold-witness-add hs rest)
+
+  fold-witness-mul :: List UType -> List String -> UType
+  fold-witness-mul hs parts = case parts of
+    [] -> UIndex (UCon "Int" KType) (IInteger 1)
+    [one] -> parse-witness-atom hs (string-strip one)
+    first : rest -> UIndexMath "*" (parse-witness-atom hs (string-strip first)) (fold-witness-mul hs rest)
+
+  parse-witness-atom :: List UType -> String -> UType
+  parse-witness-atom hs s =
+    if string-starts-with "-" s && string-length s > 1 then
+      UIndexMath "-" (UIndex (UCon "Int" KType) (IInteger 0)) (parse-witness-atom hs (string-strip (string-drop 1 s)))
+    else case parse-int-text s of
+      Some n -> UIndex (UCon "Int" KType) (IInteger n)
+      None -> case find-var-in-hyps s hs of
+        Some found -> found
+        None -> UIndex (UCon "Int" KType) (IBound 0 s)
+
+  parse-int-text :: String -> Option Int
+  parse-int-text s = parse-int-digits (string-to-bytes s) 0 0
+
+  parse-int-digits :: Bytes -> Nat -> Int -> Option Int
+  parse-int-digits bs i acc =
+    if bytes-len bs == 0 then None
+    else if i < bytes-len bs then
+      let b = bytes-get bs i in
+      if b >= 48 && b <= 57 then
+        parse-int-digits bs (i + 1) (acc * 10 + nat-to-int (b - 48))
+      else None
+    else Some acc
+
+  hyp-has-false :: List UType -> Bool
+  hyp-has-false hs = case hs of
+    [] -> False
+    UPropLit False : _ -> True
+    _ : rest -> hyp-has-false rest
+
+  hyp-has-contradiction :: List UType -> List UType -> Bool
+  hyp-has-contradiction hs all-hs = case hs of
+    [] -> False
+    (UPropNot p) : rest -> has-utype-text (type-text p) all-hs || hyp-has-contradiction rest all-hs
+    _ : rest -> hyp-has-contradiction rest all-hs
+
+  has-utype-text :: String -> List UType -> Bool
+  has-utype-text needle hs = case hs of
+    [] -> False
+    h : rest -> (type-text h == needle) || has-utype-text needle rest
+
+  facts-with-utypes :: ProofScope -> List UType -> List Proposition -> List Proposition
+  facts-with-utypes gamma hs acc = case hs of
+    [] -> acc
+    h : rest ->
+      let next = case core-predicate gamma h of Some p -> p : acc; None -> acc in
+      facts-with-utypes gamma rest next
+
+  prove-omega-or-linear :: ProofScope -> List Proposition -> UType -> Bool
+  prove-omega-or-linear gamma facts goal =
+    case prove-omega-erased-goal gamma facts goal of
+      Some _ -> True
+      None -> case prove-erased-goal gamma facts goal False of
+        Some _ -> True
+        None -> False
+
+  subst-eq-hyps :: List UType -> UType -> UType
+  subst-eq-hyps hs goal = case hs of
+    [] -> goal
+    (UCompare op lhs rhs) : rest | op == "==" || op == "Eq" ->
+      let g1 = replace-utype lhs rhs goal in
+      subst-eq-hyps rest g1
+    _ : rest -> subst-eq-hyps rest goal
+
+  nlinarith-eq-positivity :: List UType -> UType -> List String -> Bool
+  nlinarith-eq-positivity hyps goal nat-keys = case goal of
+    UCompare op a b | op == "<=" || op == ">=" ->
+      let diff = if op == "<=" then UIndexMath "-" b a else UIndexMath "-" a b in
+      any-eq-hyp-nonneg hyps hyps diff nat-keys
+    other -> False
+
+  any-eq-hyp-nonneg :: List UType -> List UType -> UType -> List String -> Bool
+  any-eq-hyp-nonneg hs all-hs diff nat-keys = case hs of
+    [] -> False
+    (UCompare op lhs rhs) : rest | op == "==" || op == "Eq" ->
+      if ring-proves (UCompare "Eq" diff lhs) && positivity-proves all-hs (UCompare "<=" (UIndex (UCon "Int" KType) (IInteger 0)) rhs) nat-keys then True
+      else if ring-proves (UCompare "Eq" diff rhs) && positivity-proves all-hs (UCompare "<=" (UIndex (UCon "Int" KType) (IInteger 0)) lhs) nat-keys then True
+      else any-eq-hyp-nonneg rest all-hs diff nat-keys
+    _ : rest -> any-eq-hyp-nonneg rest all-hs diff nat-keys
+
+  close-utype-goal :: List PromotedFn -> ProofScope -> List Proposition -> String -> UType -> List UType -> Bool
+  close-utype-goal proms gamma base-facts step goal hyps =
+    let nat-keys = scope-nat-keys gamma in
+    let facts = facts-with-utypes gamma hyps base-facts in
+    if step == "ring" then ring-proves goal || ring-proves (subst-eq-hyps hyps goal)
+    else if step == "positivity" then positivity-proves hyps goal nat-keys
+    else if step == "norm_num" then (case norm-num-eval goal of UPropLit True -> True; _ -> False)
+    else if step == "linarith" then
+      if ring-proves (subst-eq-hyps hyps goal) then True
+      else
+        let ng = ring-normalize-prop goal in
+        case ng of
+          UPropLit True -> True
+          other ->
+            let nhs = map-ring-norm-list hyps in
+            let nfacts = facts-with-utypes gamma nhs base-facts in
+            prove-omega-or-linear gamma nfacts ng
+    else if step == "nlinarith" then
+      if positivity-proves hyps goal nat-keys || nlinarith-eq-positivity hyps goal nat-keys then True
+      else
+        let (aug-hyps, aug-goal) = nlinarith-augment hyps goal in
+        case aug-goal of
+          UPropLit True -> True
+          other ->
+            let afacts = facts-with-utypes gamma aug-hyps base-facts in
+            prove-omega-or-linear gamma afacts aug-goal
+    else if step == "contradiction" then
+      hyp-has-false hyps || hyp-has-contradiction hyps hyps
+        || prove-omega-or-linear gamma facts (UPropLit False)
+    else if step == "refl" then reflexive-equality goal || ring-proves goal
+    else if step == "assumption" then
+      has-utype-text (type-text goal) hyps
+        || (case prove-erased-goal gamma facts goal True of Some _ -> True; None -> False)
+    else if step == "omega" then
+      ring-proves (subst-eq-hyps hyps goal)
+        || (case prove-omega-erased-goal gamma facts goal of Some _ -> True; None -> False)
+    else if step == "linear" then
+      (case prove-erased-goal gamma facts goal False of Some _ -> True; None -> False)
+    else if step == "simp" then
+      reflexive-equality goal || simp-erased-goal-with proms [] gamma facts goal
+    else if step == "grind" then
+      close-grind-open proms gamma base-facts goal hyps
+    else False
+
+  map-ring-norm-list :: List UType -> List UType
+  map-ring-norm-list hs = case hs of
+    [] -> []
+    h : rest -> ring-normalize-prop h : map-ring-norm-list rest
+
+  collect-index-terms :: UType -> IndexTerm -> List UType
+  collect-index-terms c idx =
+    let here = UIndex c idx in
+    case idx of
+      IAdd a b -> here : (collect-index-terms c a <> collect-index-terms c b)
+      ISubtract a b -> here : (collect-index-terms c a <> collect-index-terms c b)
+      IMultiply a b -> here : (collect-index-terms c a <> collect-index-terms c b)
+      IApply a b -> here : (collect-index-terms c a <> collect-index-terms c b)
+      other -> [here]
+
+  collect-grind-terms :: UType -> List UType
+  collect-grind-terms ty = case ty of
+    UCompare _ a b -> a : b : (collect-grind-terms a <> collect-grind-terms b)
+    UIndexMath _ a b -> ty : (collect-grind-terms a <> collect-grind-terms b)
+    UIndexCall _ args -> ty : collect-grind-terms args
+    UIndexStructural _ _ args -> ty : collect-grind-terms args
+    UApp f x -> ty : (collect-grind-terms f <> collect-grind-terms x)
+    UArg first rest -> first : (collect-grind-terms first <> collect-grind-terms rest)
+    UPropAnd a b -> collect-grind-terms a <> collect-grind-terms b
+    UPropOr a b -> collect-grind-terms a <> collect-grind-terms b
+    UPropImplies a b -> collect-grind-terms a <> collect-grind-terms b
+    UPropIff a b -> collect-grind-terms a <> collect-grind-terms b
+    UPropNot a -> collect-grind-terms a
+    UPropApp _ args -> collect-grind-terms args
+    UIndex c idx -> collect-index-terms c idx
+    UBound _ _ _ -> [ty]
+    URigid _ _ _ _ -> [ty]
+    other -> []
+
+  collect-grind-terms-list :: List UType -> List UType
+  collect-grind-terms-list xs = case xs of
+    [] -> []
+    x : rest -> collect-grind-terms x <> collect-grind-terms-list rest
+
+  dedup-grind-terms :: List UType -> List String -> Nat -> List UType
+  dedup-grind-terms xs seen limit =
+    if limit == 0 then []
+    else case xs of
+      [] -> []
+      x : rest ->
+        let k = type-text x in
+        if string-in-list k seen then dedup-grind-terms rest seen limit
+        else x : dedup-grind-terms rest (k : seen) (limit - 1)
+
+  string-in-list :: String -> List String -> Bool
+  string-in-list s xs = case xs of
+    [] -> False
+    x : rest -> (x == s) || string-in-list s rest
+
+  fold-index-arith :: IndexTerm -> IndexTerm
+  fold-index-arith idx = case idx of
+    IAdd a b -> case (fold-index-arith a, fold-index-arith b) of
+      (IInteger x, IInteger y) -> IInteger (x + y)
+      (fa, fb) -> IAdd fa fb
+    ISubtract a b -> case (fold-index-arith a, fold-index-arith b) of
+      (IInteger x, IInteger y) -> IInteger (x - y)
+      (fa, fb) -> ISubtract fa fb
+    IMultiply a b -> case (fold-index-arith a, fold-index-arith b) of
+      (IInteger x, IInteger y) -> IInteger (x * y)
+      (fa, fb) -> IMultiply fa fb
+    IApply a b -> IApply (fold-index-arith a) (fold-index-arith b)
+    other -> other
+
+  subst-index-var :: String -> IndexTerm -> IndexTerm -> IndexTerm
+  subst-index-var name repl idx = fold-index-arith (case idx of
+    IBound _ n -> if n == name then repl else idx
+    IRigid _ n _ -> if n == name then repl else idx
+    IAdd a b -> IAdd (subst-index-var name repl a) (subst-index-var name repl b)
+    ISubtract a b -> ISubtract (subst-index-var name repl a) (subst-index-var name repl b)
+    IMultiply a b -> IMultiply (subst-index-var name repl a) (subst-index-var name repl b)
+    IApply a b -> IApply (subst-index-var name repl a) (subst-index-var name repl b)
+    other -> idx)
+
+  subst-utype-var :: String -> UType -> UType -> UType
+  subst-utype-var name repl ty = case ty of
+    UBound _ n _ -> if n == name then repl else ty
+    URigid _ n _ _ -> if n == name then repl else ty
+    UIndex c idx -> case repl of
+      UIndex _ ridx -> UIndex c (subst-index-var name ridx idx)
+      other -> case idx of
+        IBound _ n -> if n == name then repl else ty
+        IRigid _ n _ -> if n == name then repl else ty
+        other2 -> ty
+    UCompare rel a b -> UCompare rel (subst-utype-var name repl a) (subst-utype-var name repl b)
+    UIndexMath op a b ->
+      let sa = subst-utype-var name repl a in
+      let sb = subst-utype-var name repl b in
+      (case (sa, sb) of
+        (UIndex c (IInteger x), UIndex _ (IInteger y)) ->
+          if op == "+" then UIndex c (IInteger (x + y))
+          else if op == "-" then UIndex c (IInteger (x - y))
+          else if op == "*" then UIndex c (IInteger (x * y))
+          else UIndexMath op sa sb
+        other -> UIndexMath op sa sb)
+    UIndexCall fn args -> UIndexCall fn (subst-utype-var name repl args)
+    UIndexStructural fn actuals args -> UIndexStructural fn actuals (subst-utype-var name repl args)
+    UApp f x -> UApp (subst-utype-var name repl f) (subst-utype-var name repl x)
+    UArg first rest -> UArg (subst-utype-var name repl first) (subst-utype-var name repl rest)
+    UPropAnd a b -> UPropAnd (subst-utype-var name repl a) (subst-utype-var name repl b)
+    UPropOr a b -> UPropOr (subst-utype-var name repl a) (subst-utype-var name repl b)
+    UPropImplies a b -> UPropImplies (subst-utype-var name repl a) (subst-utype-var name repl b)
+    UPropIff a b -> UPropIff (subst-utype-var name repl a) (subst-utype-var name repl b)
+    UPropNot a -> UPropNot (subst-utype-var name repl a)
+    UPropApp p args -> UPropApp p (subst-utype-var name repl args)
+    UPropForall x d body -> if x == name then ty else UPropForall x d (subst-utype-var name repl body)
+    UPropExists x d body -> if x == name then ty else UPropExists x d (subst-utype-var name repl body)
+    other -> ty
+
+  ematch-forall-hyps :: List UType -> List UType -> List UType
+  ematch-forall-hyps hs terms = case hs of
+    [] -> []
+    (UPropForall x _ body) : rest ->
+      map (\t -> subst-utype-var x t body) terms <> ematch-forall-hyps rest terms
+    _ : rest -> ematch-forall-hyps rest terms
+
+  modus-ponens-hyps :: List UType -> List UType -> List UType
+  modus-ponens-hyps hs all-hs = case hs of
+    [] -> []
+    (UPropImplies p q) : rest ->
+      if has-utype-text (type-text p) all-hs then q : modus-ponens-hyps rest all-hs
+      else modus-ponens-hyps rest all-hs
+    _ : rest -> modus-ponens-hyps rest all-hs
+
+  close-grind-open :: List PromotedFn -> ProofScope -> List Proposition -> UType -> List UType -> Bool
+  close-grind-open proms gamma base-facts goal hyps = case goal of
+    UPropImplies p q -> close-grind-open proms gamma base-facts q (p : hyps)
+    UPropForall x d body ->
+      let next-hyps = case d of
+            UCon "Nat" _ -> UCompare ">=" (UIndex (UCon "Nat" KType) (IBound 0 x)) (UIndex (UCon "Int" KType) (IInteger 0)) : hyps
+            other -> hyps in
+      close-grind-open proms gamma base-facts body next-hyps
+    other ->
+      let scope-hyps = map (\p -> case p of (_, t) -> t) (gamma.proofs) in
+      let all-hyps0 = hyps <> scope-hyps in
+      let cand-terms = dedup-grind-terms (collect-grind-terms goal <> collect-grind-terms-list all-hyps0) [] 24 in
+      let ematched = ematch-forall-hyps all-hyps0 cand-terms in
+      let all-hyps1 = ematched <> all-hyps0 in
+      let mp = modus-ponens-hyps all-hyps1 all-hyps1 in
+      let all-hyps = mp <> all-hyps1 in
+      let facts = facts-with-utypes gamma all-hyps base-facts in
+      reflexive-equality goal
+        || has-utype-text (type-text goal) all-hyps
+        || ring-proves goal
+        || ring-proves (subst-eq-hyps all-hyps goal)
+        || prove-grind-check-with proms gamma facts goal
+
+  intro-once-utype :: UType -> List UType -> Option (UType, List UType)
+  intro-once-utype goal hyps = case goal of
+    UPropImplies p q -> Some (q, p : hyps)
+    UPropForall x d body ->
+      let next-hyps = case d of
+            UCon "Nat" _ -> UCompare ">=" (UIndex (UCon "Nat" KType) (IBound 0 x)) (UIndex (UCon "Int" KType) (IInteger 0)) : hyps
+            other -> hyps in
+      Some (body, next-hyps)
+    UPropNot p -> Some (UPropLit False, p : hyps)
+    other -> None
+
+  intro-all-utype :: UType -> List UType -> (UType, List UType)
+  intro-all-utype goal hyps = case intro-once-utype goal hyps of
+    Some (g2, h2) -> intro-all-utype g2 h2
+    None -> (goal, hyps)
+
+  find-destruct-hyp :: List UType -> List UType -> Option (UType, List UType)
+  find-destruct-hyp hs acc = case hs of
+    [] -> None
+    h : rest -> case h of
+      UPropOr _ _ -> Some (h, reverse acc <> rest)
+      UPropAnd _ _ -> Some (h, reverse acc <> rest)
+      UPropIff _ _ -> Some (h, reverse acc <> rest)
+      UPropExists _ _ _ -> Some (h, reverse acc <> rest)
+      other -> find-destruct-hyp rest (h : acc)
+
+  exec-utype-seq :: List PromotedFn -> ProofScope -> List Proposition -> List String -> List (UType, List UType) -> Result String Bool
+  exec-utype-seq proms gamma base-facts steps goals = case (goals, steps) of
+    ([], _) -> Ok True
+    (_ : _, []) -> Ok False
+    ((g, hs) : rest-goals, raw : more-steps) ->
+      let step = string-strip raw in
+      let is-last = case more-steps of [] -> True; _ : _ -> False in
+      if step == "split" || step == "constructor" then case g of
+        UPropLit True -> exec-utype-seq proms gamma base-facts more-steps rest-goals
+        UPropAnd a b -> exec-utype-seq proms gamma base-facts more-steps ((a, hs) : (b, hs) : rest-goals)
+        UPropIff a b -> exec-utype-seq proms gamma base-facts more-steps ((UPropImplies a b, hs) : (UPropImplies b a, hs) : rest-goals)
+        other -> Err "tactic `split`/`constructor` requires a conjunction `p && q` or equivalence `p <-> q`"
+      else if step == "intro" || string-starts-with "intro(" step then
+        case intro-once-utype g hs of
+          Some (g2, h2) -> exec-utype-seq proms gamma base-facts more-steps ((g2, h2) : rest-goals)
+          None -> Err "tactic `intro` expects `p ==> q`, `forall (x :: T). p`, or `Not p`"
+      else if step == "intros" || string-starts-with "intros(" step then
+        let (g2, h2) = intro-all-utype g hs in
+        exec-utype-seq proms gamma base-facts more-steps ((g2, h2) : rest-goals)
+      else if step == "left" then case g of
+        UPropOr a _ -> exec-utype-seq proms gamma base-facts more-steps ((a, hs) : rest-goals)
+        other -> Err "tactic `left` requires a disjunction `p || q`"
+      else if step == "right" then case g of
+        UPropOr _ b -> exec-utype-seq proms gamma base-facts more-steps ((b, hs) : rest-goals)
+        other -> Err "tactic `right` requires a disjunction `p || q`"
+      else if string-starts-with "use(" step || string-starts-with "witness(" step then
+        let prefix-len = if string-starts-with "use(" step then (4 :: Nat) else (8 :: Nat) in
+        let expr-str = if prefix-len + 1 <= string-length step then string-take (string-length step - prefix-len - 1) (string-drop prefix-len step) else "" in
+        case g of
+          UPropExists x d body ->
+            let w = parse-witness-utype hs expr-str in
+            let inst = subst-prop-var x w body in
+            let next-goals = case d of
+                  UCon "Nat" _ ->
+                    let nonneg = UCompare ">=" w (UIndex (UCon "Int" KType) (IInteger 0)) in
+                    if close-utype-goal proms gamma base-facts "positivity" nonneg hs
+                       || close-utype-goal proms gamma base-facts "omega" nonneg hs
+                    then (inst, hs) : rest-goals
+                    else (inst, hs) : (nonneg, hs) : rest-goals
+                  other -> (inst, hs) : rest-goals in
+            exec-utype-seq proms gamma base-facts more-steps next-goals
+          other -> Err "tactic `use` requires an existential goal `exists (x :: T). p`"
+      else if string-starts-with "unfold(" step then
+        -- Named `prop` definitions are already unfolded during type elaboration in Stage 3;
+        -- pass through cleanly so `by { unfold IsEven; ... }` matches Stage 0 identically.
+        exec-utype-seq proms gamma base-facts more-steps ((g, hs) : rest-goals)
+      else if string-starts-with "cases(" step then
+        case find-destruct-hyp hs [] of
+          None -> Err "tactic `cases` found no destructurable hypothesis"
+          Some (UPropOr a b, rest-hs) ->
+            exec-utype-seq proms gamma base-facts more-steps ((g, a : rest-hs) : (g, b : rest-hs) : rest-goals)
+          Some (UPropAnd a b, rest-hs) ->
+            exec-utype-seq proms gamma base-facts more-steps ((g, a : b : rest-hs) : rest-goals)
+          Some (UPropIff a b, rest-hs) ->
+            exec-utype-seq proms gamma base-facts more-steps ((g, UPropImplies a b : UPropImplies b a : rest-hs) : rest-goals)
+          Some (UPropExists x d body, rest-hs) ->
+            let next-hs = case d of
+                  UCon "Nat" _ -> UCompare ">=" (UIndex (UCon "Nat" KType) (IBound 0 x)) (UIndex (UCon "Int" KType) (IInteger 0)) : body : rest-hs
+                  other -> body : rest-hs in
+            exec-utype-seq proms gamma base-facts more-steps ((g, next-hs) : rest-goals)
+          other -> Err "tactic `cases` cannot destructure hypothesis"
+      else if step == "exfalso" then
+        exec-utype-seq proms gamma base-facts more-steps ((UPropLit False, hs) : rest-goals)
+      else if step == "by_contra" then
+        exec-utype-seq proms gamma base-facts more-steps ((UPropLit False, UPropNot g : hs) : rest-goals)
+      else if step == "ring_nf" then
+        let ng = ring-normalize-prop g in
+        let nhs = map-ring-norm-list hs in
+        case ng of
+          UPropLit True -> exec-utype-seq proms gamma base-facts more-steps rest-goals
+          other -> exec-utype-seq proms gamma base-facts more-steps ((ng, nhs) : rest-goals)
+      else
+        if close-utype-goal proms gamma base-facts step g hs then
+          if is-last then exec-utype-seq proms gamma base-facts [step] rest-goals
+          else exec-utype-seq proms gamma base-facts more-steps rest-goals
+        else
+          if is-last then Ok False
+          else exec-utype-seq proms gamma base-facts more-steps ((g, hs) : rest-goals)
+
+  exec-utype-fallback :: List PromotedFn -> ProofScope -> List Proposition -> List String -> UType -> List UType -> Result String Bool
+  exec-utype-fallback proms gamma base-facts steps goal hyps = case steps of
+    [] -> Ok False
+    raw : rest ->
+      if close-utype-goal proms gamma base-facts (string-strip raw) goal hyps then Ok True
+      else exec-utype-fallback proms gamma base-facts rest goal hyps
+
   run-tactic-plan :: List PromotedFn -> List (String, Bool, Scheme) -> ProofScope -> List Proposition -> UType -> String -> Result String Bool
   run-tactic-plan proms all-lemmas gamma facts expected plan =
-    if bytes-len (string-to-bytes plan) > 512 then Err "tactic plan exceeds 512 bytes"
-    else
       let is-seq = string-contains ";" plan in
-      let steps = if is-seq then string-split-on ";" plan else string-words plan in
-      if list-length steps == 0 || list-length steps > 8 then
-        Err "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, rw, split, grind, or bv_decide"
+      let stripped = string-strip plan in
+      let steps = if is-seq then string-split-on ";" plan
+                  else if string-contains "(" stripped then [stripped]
+                  else string-words plan in
+      if list-length steps == 0 then
+        Err "tactic plan needs at least 1 valid step"
+      else if utype-has-open-prop expected || plan-uses-extended-tactic plan || stripped == "grind" then
+        let hyps = scope-hyp-utypes gamma in
+        let open-res =
+              if not is-seq && list-length steps > 1 then
+                exec-utype-fallback proms gamma facts steps expected hyps
+              else
+                exec-utype-seq proms gamma facts steps [(expected, hyps)] in
+        case open-res of
+          Ok True -> Ok True
+          other ->
+            if stripped == "grind" || string-contains "simp" plan || string-contains "rw[" plan then
+              (case simp-utype-to-sprop gamma expected of
+                None -> other
+                Some goal-sp ->
+                  let auto-lemmas = collect-auto-simp-lemmas gamma all-lemmas in
+                  let sorts = simp-add-index-sorts gamma expected (simp-collect-sorts gamma) in
+                  let sh = simp-collect-hyps gamma facts in
+                  exec-seq-steps proms all-lemmas auto-lemmas sorts gamma facts steps [(goal-sp, sh, Some expected)])
+            else other
       else case simp-utype-to-sprop gamma expected of
         None -> Ok False
         Some goal-sp ->
@@ -6357,7 +7040,7 @@ module Cinch.Core where
       else let writes = core-mutable-writes rhs in
         let base = case scoped-core-let-fact gamma facts id sc rhs of Some fact -> fact : facts; None -> facts in
         let introduced = let-abort-narrowing-facts gamma base rhs in
-        proof-term-refusal (proof-after-writes (scope-let gamma facts id sc rhs) writes) (facts-after-writes gamma introduced writes) body
+        proof-term-refusal (proof-after-writes (scope-let gamma facts id sc rhs) writes) (prepend-ref-set-post-fact gamma facts rhs (facts-after-writes gamma introduced writes)) body
     CApply sp ty fun argument -> proof-application-refusal gamma facts ty (URow UEnd) fun argument
     CApplyEff sp ty row fun argument -> proof-application-refusal gamma facts ty row fun argument
     CDischarge sp ty evidence _ body -> if not (required-call gamma facts body) then "required call: " <> proof-term-refusal gamma facts body
@@ -14166,7 +14849,7 @@ module Cinch.Core where
     UPropLit flag -> Some (BvConstant 1 (if flag then 1 else 0), world)
     UCompare relation first second -> case core-bytes-index fuel gamma facts first world of
       Some (a, after) -> case core-bytes-index fuel gamma facts second after of
-        Some (b, done) -> if relation == "Eq" then (case core-bv-equal-values gamma facts a b of Some result -> Some (result, done); None -> None) else None
+        Some (b, done) -> if relation == "Eq" || relation == "==" then (case core-bv-equal-values gamma facts a b of Some result -> Some (result, done); None -> None) else None
         None -> None
       None -> None
     UPropNot input -> case core-bv-proposition (fuel - 1) gamma facts input world of Some (result, done) -> Some (BvNot 1 result, done); None -> None
@@ -15556,7 +16239,7 @@ module Cinch.Core where
       let base = case scoped-core-let-fact gamma facts id sc rhs of Some fact -> fact : facts; None -> facts in
       let introduced = let-abort-narrowing-facts gamma base rhs in
       contract-expected-in [] [] gamma facts (scheme-body sc) rhs
-        && contract-term (proof-after-writes (scope-let gamma facts id sc rhs) writes) (facts-after-writes gamma introduced writes) body
+        && contract-term (proof-after-writes (scope-let gamma facts id sc rhs) writes) (prepend-ref-set-post-fact gamma facts rhs (facts-after-writes gamma introduced writes)) body
     CRecursiveFunctions sp ty members body ->
       let bound = recursive-proof-scope gamma members in
       contract-recursive-terms bound facts members && contract-term bound facts body

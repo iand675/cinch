@@ -28,6 +28,7 @@ module Data.Option where
 
   export Option, None, Some
   export maybe, from-option, is-some, is-none, cat-options, map-option, option-to-list, list-to-option, or-else
+  export maybe-none, maybe-some, from-option-none, from-option-some, is-some-some, is-none-some
 
   -- `Option`, `None` and `Some` are declared in `Data.Core` and
   -- re-exported here (that module's header says why: this home consumes
@@ -206,3 +207,31 @@ module Data.Option where
       None -> pure None
       Some a -> (<*>) (pure (\b -> Some b)) (f a)
     sequence o = traverse (\x -> x) o
+
+  -- ---------------------------------------------------------------------
+  -- Machine-checked Option combinator laws (erased at runtime).
+  -- ---------------------------------------------------------------------
+
+  #[simp]
+  proof maybe-none :: forall a b. (d :: b) -> (f :: a -> b) -> maybe d f None == d
+  proof maybe-none d f = refl
+
+  #[simp]
+  proof maybe-some :: forall a b. (d :: b) -> (f :: a -> b) -> (x :: a) -> maybe d f (Some x) == f x
+  proof maybe-some d f x = refl
+
+  #[simp]
+  proof from-option-none :: forall a. (d :: a) -> from-option d None == d
+  proof from-option-none d = refl
+
+  #[simp]
+  proof from-option-some :: forall a. (d :: a) -> (x :: a) -> from-option d (Some x) == x
+  proof from-option-some d x = refl
+
+  #[simp]
+  proof is-some-some :: forall a. (x :: a) -> is-some (Some x) == True
+  proof is-some-some x = refl
+
+  #[simp]
+  proof is-none-some :: forall a. (x :: a) -> is-none (Some x) == False
+  proof is-none-some x = refl

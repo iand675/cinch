@@ -79,6 +79,11 @@ module Cinch.ClosedMutation where
     UCompare relation a b -> both-quotation-types bound a b
     UPropAnd a b -> both-quotation-types bound a b
     UPropOr a b -> both-quotation-types bound a b
+    UPropImplies a b -> both-quotation-types bound a b
+    UPropIff a b -> both-quotation-types bound a b
+    UPropForall _ d b -> both-quotation-types bound d b
+    UPropExists _ d b -> both-quotation-types bound d b
+    UPropApp _ args -> quotation-type-scope bound args
     UPropNot body -> quotation-type-scope bound body
     UPropNonZero body -> quotation-type-scope bound body
     UPropNonZeroPending body -> quotation-type-scope bound body

@@ -14,8 +14,9 @@ module Crypto.ConstantTime where
   import Data.Wide
 
   export ConstantTimeError, ConstantTimeLengthMismatch, ConstantTimeShortDestination
-  export constant-byte-equal, constant-i32-equal, constant-less-or-equal, constant-select
+  export constant-byte-equal, constant-i32-equal, constant-less-or-equal, constant-select, constant-select-mask
   export constant-bytes-equal, constant-copy, xor-bytes
+  export select-word-all-ones, select-word-zero, select-word-same, select-byte-all-ones, select-byte-zero, select-byte-same
 
   -- | Public buffer dimensions cannot satisfy a complete operation.
   data ConstantTimeError where
@@ -52,11 +53,15 @@ module Crypto.ConstantTime where
   bool-mask-u8 :: Bool -> U8
   bool-mask-u8 selected = if selected then max-bound-u8 else (0 :: U8)
 
+  -- | Select a signed 64-bit word with an all-ones or all-zeros bitmask.
+  constant-select-mask :: I64 -> I64 -> I64 -> I64
+  constant-select-mask mask left right =
+    bit-or-i64 (bit-and-i64 left mask) (bit-and-i64 right (bit-not-i64 mask))
+
   -- | Select the first word for True and the second for False without branching on the flag.
   constant-select :: Bool -> I64 -> I64 -> I64
   constant-select selected left right =
-    let mask = bool-mask-i64 selected in
-    (left & mask) | (right & bit-not mask)
+    constant-select-mask (bool-mask-i64 selected) left right
 
   -- | Compare equal-length buffers using complete 16-byte blocks and an exact scalar tail.
   -- Every byte is read even when an earlier byte differs; lengths are public.
@@ -100,11 +105,13 @@ module Crypto.ConstantTime where
 
   -- | Select a full packed word with a bitmask, independent of the selected contents.
   select-word :: U64 -> U64 -> U64 -> U64
-  select-word mask left right = (left & mask) | (right & bit-not mask)
+  select-word mask left right =
+    bit-or-u64 (bit-and-u64 left mask) (bit-and-u64 right (bit-xor-u64 mask (wrapping-sub-u64 0 1)))
 
   -- | Select one final byte with a bitmask, independent of the selected contents.
   select-byte :: U8 -> U8 -> U8 -> U8
-  select-byte mask left right = (left & mask) | (right & bit-not mask)
+  select-byte mask left right =
+    bit-or-u8 (bit-and-u8 left mask) (bit-and-u8 right (bit-xor-u8 mask (wrapping-sub-u8 0 1)))
 
   -- | Accumulate XOR differences across all complete 16-byte blocks without inspecting contents.
   compare-blocks :: using (size <= bytes-len left, size <= bytes-len right) => (left :: Bytes) -> (right :: Bytes) -> (size :: Nat) -> Nat -> U128 -> U128
@@ -201,3 +208,26 @@ module Crypto.ConstantTime where
       bytes-set-u8-at destination position (a ^ b)
       xor-tail destination left right limit (position + 1)
     else ()
+
+  -- ---------------------------------------------------------------------
+  -- Machine-checked bit-level correctness proofs directly over the
+  -- shipped constant-time selection primitives (`by bv_decide`).
+  -- ---------------------------------------------------------------------
+
+  proof select-word-all-ones :: (l :: U64) -> (r :: U64) -> select-word (wrapping-sub-u64 0 1) l r == l
+  proof select-word-all-ones l r = by bv_decide
+
+  proof select-word-zero :: (l :: U64) -> (r :: U64) -> select-word 0 l r == r
+  proof select-word-zero l r = by bv_decide
+
+  proof select-word-same :: (m :: U64) -> (x :: U64) -> select-word m x x == x
+  proof select-word-same m x = by bv_decide
+
+  proof select-byte-all-ones :: (l :: U8) -> (r :: U8) -> select-byte (wrapping-sub-u8 0 1) l r == l
+  proof select-byte-all-ones l r = by bv_decide
+
+  proof select-byte-zero :: (l :: U8) -> (r :: U8) -> select-byte 0 l r == r
+  proof select-byte-zero l r = by bv_decide
+
+  proof select-byte-same :: (m :: U8) -> (x :: U8) -> select-byte m x x == x
+  proof select-byte-same m x = by bv_decide

@@ -24,10 +24,32 @@ enum ParsedTacticStep {
     Decide,
     Omega,
     Simp(Vec<(bool, String)>),
+    SimpOnly(Vec<(bool, String)>),
+    SimpAll,
+    SimpAt(String),
     Rw(Vec<(bool, String)>),
     Split,
     Grind,
     BvDecide,
+    Ring,
+    RingNf,
+    Positivity,
+    Linarith,
+    Nlinarith,
+    NormNum,
+    Intro(Vec<String>, bool), // (names, repeat_all)
+    Constructor,
+    Left,
+    Right,
+    Use(String),
+    Unfold(String),
+    Cases(String),
+    Contradiction,
+    Exfalso,
+    ByContra,
+    Congr,
+    Exact(String),
+    Apply(String),
 }
 
 /// A partially evaluated index expression: numerals reduce, everything
@@ -124,9 +146,10 @@ fn idx_ground(t: &Ty) -> bool {
             PTerm::Bisim(_, _, _) => false,
             PTerm::Pred(_, a) => matches!(a.normalize(), ITerm::Num(_)),
             PTerm::Not(q) => idx_ground(&Ty::Prp(q)),
-            PTerm::And(a, b) | PTerm::Or(a, b) => {
+            PTerm::And(a, b) | PTerm::Or(a, b) | PTerm::Implies(a, b) | PTerm::Iff(a, b) => {
                 idx_ground(&Ty::Prp(a)) && idx_ground(&Ty::Prp(b))
             }
+            PTerm::Forall(..) | PTerm::Exists(..) | PTerm::App(..) => false,
         },
         _ => true,
     }
@@ -4624,6 +4647,55 @@ impl Checker {
         ))
     }
 
+    /// After a strict `refSet m v` write through an exclusive `Mut` borrow `m`
+    /// of an integer carrier, establish the fresh post-write equality
+    /// `copyOut m == v` (at the post-write epoch `self.ev_writes.len()`).
+    /// Soundness: only emitted when `v`'s index term reads no mutable borrow
+    /// (so `refSet m (copyOut m + 1)` never creates `m == m + 1`), and any
+    /// subsequent write to `m`'s region automatically invalidates this fact.
+    fn refset_post_write_fact(&self, env: &Env, body: &ast::Term, core: &ECore) -> Option<Fact> {
+        let ECore::RefSet(m_local, v_core, _) = core else {
+            return None;
+        };
+        let ast::Term::App(f, args, _) = body else {
+            return None;
+        };
+        if args.len() != 2 {
+            return None;
+        }
+        let ast::Term::Var(p) = &**f else {
+            return None;
+        };
+        if !p.quals.is_empty() || p.name.text != "refSet" || env.lookup("refSet").is_some() {
+            return None;
+        }
+        let ast::Term::Var(m_path) = &args[0] else {
+            return None;
+        };
+        if !m_path.quals.is_empty() {
+            return None;
+        }
+        let m_name = &m_path.name.text;
+        let (found_local, scheme) = env.lookup(m_name)?;
+        if found_local != *m_local {
+            return None;
+        }
+        let Ty::Mut(_, carrier) = self.uni.zonk(&scheme.ty) else {
+            return None;
+        };
+        if self.int_view(&carrier).is_none() {
+            return None;
+        }
+        let v_idx = self.idx_of_term(&args[1], env).ok()
+            .or_else(|| self.checked_nat_reading(env, v_core, 0))?;
+        let v_self_eq = PTerm::Eq(Box::new(v_idx.clone()), Box::new(v_idx.clone()));
+        if !self.ev_footprint(&v_self_eq, env).0.is_empty() {
+            return None;
+        }
+        let prop = PTerm::Eq(Box::new(ITerm::Var(m_name.clone().into())), Box::new(v_idx));
+        self.mk_fact(env, prop, self.ev_writes.len())
+    }
+
     /// `withLocal init (\m -> body)`: region-scoped stack allocation for any POD
     /// type (scalars, `Ptr`, `#[repr(value)]` structs, and `FixedArray n a`).
     /// The fresh rigid region `r` statically prevents stack references from escaping.
@@ -8508,10 +8580,62 @@ impl Checker {
         let caller = env.locals.iter().map(|(name, id, _)| (name.clone(), *id)).collect();
         let goal = self.canonicalize_promoted_prop(&self.proof_values_in_scope(prop, &caller, env));
         let prop_text = format!("{goal}");
-        let suffix = if reason.is_empty() {
+
+        // Gradual verification ladder: `by fuzz` and `by bounded` run bounded
+        // small-domain testing at check time and hard-fail with a concrete
+        // counterexample if any sample falsifies the goal.
+        let (gradual_kind, user_reason) = if let Some(rest) = reason.strip_prefix("__fuzz__:") {
+            (Some("fuzz"), rest)
+        } else if let Some(rest) = reason.strip_prefix("__bounded__:") {
+            (Some("bounded"), rest)
+        } else {
+            (None, reason.as_str())
+        };
+        let effective_reason = if let Some(kind) = gradual_kind {
+            let evidence = self.evidence_in(env);
+            let hyps_plain: Vec<PTerm> = evidence
+                .items
+                .iter()
+                .filter(|(_, _, local, muts)| !self.is_ev_definitely_stale(*local, muts, evidence.at))
+                .map(|(_, q, _, _)| self.canonicalize_promoted_prop(q))
+                .chain(evidence.refined.iter().map(|p| self.canonicalize_promoted_prop(p)))
+                .collect();
+            let nat_vars: Vec<String> = evidence
+                .sorts
+                .iter()
+                .filter_map(|(n, s)| matches!(s, IntSort::Nat).then(|| n.clone()))
+                .collect();
+            match crate::tactics_math::falsify_prop(&hyps_plain, &goal, &nat_vars, true) {
+                crate::tactics_math::FalsifyOutcome::Counterexample(assign) => {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "tactic `{kind}` disproved `{prop_text}`: counterexample: {assign} falsifies the goal"
+                        ),
+                    ));
+                }
+                crate::tactics_math::FalsifyOutcome::NoCounterexample { samples } => {
+                    if user_reason.is_empty() {
+                        format!("{kind}: passed {samples} samples")
+                    } else {
+                        format!("{kind}: {user_reason} (passed {samples} samples)")
+                    }
+                }
+                crate::tactics_math::FalsifyOutcome::Unsupported => {
+                    if user_reason.is_empty() {
+                        format!("{kind}: unchecked domain")
+                    } else {
+                        format!("{kind}: {user_reason}")
+                    }
+                }
+            }
+        } else {
+            user_reason.to_string()
+        };
+        let suffix = if effective_reason.is_empty() {
             String::new()
         } else {
-            format!(" ({reason})")
+            format!(" ({effective_reason})")
         };
         if self.jpl_for(&self.current_module) {
             return Err(Error::at(
@@ -8565,14 +8689,15 @@ impl Checker {
         }
     }
 
-    fn extract_unconditional_proof_scheme(
+    fn extract_simp_proof_scheme(
         &self,
         scheme: &Scheme,
-    ) -> Option<(Vec<(String, crate::simp::ParamSort)>, PTerm)> {
+    ) -> Option<(Vec<(String, crate::simp::ParamSort)>, Vec<PTerm>, PTerm)> {
         if !scheme.ctx.is_empty() || !scheme.obligs.is_empty() {
             return None;
         }
         let mut params: Vec<(String, crate::simp::ParamSort)> = Vec::new();
+        let mut preconditions: Vec<PTerm> = Vec::new();
         for (vname, vty) in &scheme.val_params {
             let psort = self.param_sort_of_ty(vty)?;
             params.push((vname.clone(), psort));
@@ -8581,18 +8706,30 @@ impl Checker {
         loop {
             match t {
                 Ty::Pi { var, dom, cod, .. } => {
-                    if matches!(self.uni.zonk(dom), Ty::Prp(_)) {
-                        return None;
+                    if let Ty::Prp(pre) = self.uni.zonk(dom) {
+                        preconditions.push(self.canonicalize_promoted_prop(&pre));
+                        t = cod;
+                        continue;
                     }
                     let psort = self.param_sort_of_ty(dom)?;
                     params.push((var.to_string(), psort));
                     t = cod;
                 }
-                // An unnamed value argument cannot be inferred from the
-                // rewrite pattern, so it is not an unconditional theorem.
-                Ty::Fun(..) => return None,
+                Ty::Fun(dom, _, _, cod) => {
+                    if let Ty::Prp(pre) = self.uni.zonk(dom) {
+                        preconditions.push(self.canonicalize_promoted_prop(&pre));
+                        t = cod;
+                        continue;
+                    }
+                    return None;
+                }
                 Ty::Prp(prop) => {
-                    return Some((params, self.canonicalize_promoted_prop(prop)));
+                    let mut cur = self.canonicalize_promoted_prop(prop);
+                    while let PTerm::Implies(pre, rest) = cur {
+                        preconditions.push(*pre);
+                        cur = *rest;
+                    }
+                    return Some((params, preconditions, cur));
                 }
                 _ => return None,
             }
@@ -8600,7 +8737,7 @@ impl Checker {
     }
 
     pub(crate) fn scheme_to_simp_lemma(&self, scheme: &Scheme) -> Option<crate::simp::LemmaRule> {
-        let (params, prop) = self.extract_unconditional_proof_scheme(scheme)?;
+        let (params, preconditions, prop) = self.extract_simp_proof_scheme(scheme)?;
         match &prop {
             PTerm::Eq(l, r) | PTerm::Cmp(IdxCmp::Eq, l, r) => {
                 let lhs = (**l).clone();
@@ -8611,11 +8748,34 @@ impl Checker {
                 {
                     return None;
                 }
-                Some(crate::simp::LemmaRule::Eq { params, lhs, rhs, deps: Vec::new() })
+                // Soundness: every parameter mentioned in a precondition must be bound by `lhs`.
+                let mut lhs_vars = Vec::new();
+                lhs.free_vars(&mut lhs_vars);
+                for pre in &preconditions {
+                    let mut pvars = Vec::new();
+                    pre.free_vars(&mut pvars);
+                    for v in &pvars {
+                        if params.iter().any(|(p, _)| p == v) && !lhs_vars.contains(v) {
+                            return None;
+                        }
+                    }
+                }
+                Some(crate::simp::LemmaRule::Eq { params, preconditions, lhs, rhs, deps: Vec::new() })
             }
             _ => {
                 let canon = crate::simp::canonicalize_lemma_prop(&prop);
-                Some(crate::simp::LemmaRule::Prop { params, prop: canon, deps: Vec::new() })
+                let mut prop_vars = Vec::new();
+                canon.free_vars(&mut prop_vars);
+                for pre in &preconditions {
+                    let mut pvars = Vec::new();
+                    pre.free_vars(&mut pvars);
+                    for v in &pvars {
+                        if params.iter().any(|(p, _)| p == v) && !prop_vars.contains(v) {
+                            return None;
+                        }
+                    }
+                }
+                Some(crate::simp::LemmaRule::Prop { params, preconditions, prop: canon, deps: Vec::new() })
             }
         }
     }
@@ -8631,11 +8791,74 @@ impl Checker {
             "refl" => return Ok(ParsedTacticStep::Refl),
             "decide" => return Ok(ParsedTacticStep::Decide),
             "omega" => return Ok(ParsedTacticStep::Omega),
-            "simp" => return Ok(ParsedTacticStep::Simp(Vec::new())),
+            "simp" | "simplify" => return Ok(ParsedTacticStep::Simp(Vec::new())),
+            "simp_all" => return Ok(ParsedTacticStep::SimpAll),
             "grind" => return Ok(ParsedTacticStep::Grind),
             "bv_decide" => return Ok(ParsedTacticStep::BvDecide),
             "split" => return Ok(ParsedTacticStep::Split),
+            "ring" => return Ok(ParsedTacticStep::Ring),
+            "ring_nf" => return Ok(ParsedTacticStep::RingNf),
+            "positivity" => return Ok(ParsedTacticStep::Positivity),
+            "linarith" => return Ok(ParsedTacticStep::Linarith),
+            "nlinarith" => return Ok(ParsedTacticStep::Nlinarith),
+            "norm_num" => return Ok(ParsedTacticStep::NormNum),
+            "intro" => return Ok(ParsedTacticStep::Intro(Vec::new(), false)),
+            "intros" => return Ok(ParsedTacticStep::Intro(Vec::new(), true)),
+            "constructor" => return Ok(ParsedTacticStep::Constructor),
+            "left" => return Ok(ParsedTacticStep::Left),
+            "right" => return Ok(ParsedTacticStep::Right),
+            "contradiction" => return Ok(ParsedTacticStep::Contradiction),
+            "exfalso" => return Ok(ParsedTacticStep::Exfalso),
+            "by_contra" => return Ok(ParsedTacticStep::ByContra),
+            "congr" => return Ok(ParsedTacticStep::Congr),
             _ => {}
+        }
+        if let Some(inner) = s.strip_prefix("intro(").and_then(|r| r.strip_suffix(')')) {
+            let names: Vec<String> = inner.split_whitespace().map(|x| x.to_string()).collect();
+            return Ok(ParsedTacticStep::Intro(names, false));
+        }
+        if let Some(inner) = s.strip_prefix("intros(").and_then(|r| r.strip_suffix(')')) {
+            let names: Vec<String> = inner.split_whitespace().map(|x| x.to_string()).collect();
+            return Ok(ParsedTacticStep::Intro(names, true));
+        }
+        if let Some(inner) = s.strip_prefix("use(").and_then(|r| r.strip_suffix(')')) {
+            return Ok(ParsedTacticStep::Use(inner.trim().to_string()));
+        }
+        if let Some(inner) = s.strip_prefix("witness(").and_then(|r| r.strip_suffix(')')) {
+            return Ok(ParsedTacticStep::Use(inner.trim().to_string()));
+        }
+        if let Some(inner) = s.strip_prefix("unfold(").and_then(|r| r.strip_suffix(')')) {
+            return Ok(ParsedTacticStep::Unfold(inner.trim().to_string()));
+        }
+        if let Some(inner) = s.strip_prefix("cases(").and_then(|r| r.strip_suffix(')')) {
+            return Ok(ParsedTacticStep::Cases(inner.trim().to_string()));
+        }
+        if let Some(inner) = s.strip_prefix("exact(").and_then(|r| r.strip_suffix(')')) {
+            return Ok(ParsedTacticStep::Exact(inner.trim().to_string()));
+        }
+        if let Some(inner) = s.strip_prefix("simp_at(").and_then(|r| r.strip_suffix(')')) {
+            return Ok(ParsedTacticStep::SimpAt(inner.trim().to_string()));
+        }
+        if let Some(inner) = s.strip_prefix("simp_only[").and_then(|r| r.strip_suffix(']')) {
+            let items = if inner.trim().is_empty() {
+                Vec::new()
+            } else {
+                let mut out = Vec::new();
+                for part in inner.split(',') {
+                    let p = part.trim();
+                    if p.is_empty() { return Err(()); }
+                    if let Some(name) = p.strip_prefix("<-") {
+                        out.push((true, name.trim().to_string()));
+                    } else {
+                        out.push((false, p.to_string()));
+                    }
+                }
+                out
+            };
+            return Ok(ParsedTacticStep::SimpOnly(items));
+        }
+        if let Some(inner) = s.strip_prefix("apply(").and_then(|r| r.strip_suffix(')')) {
+            return Ok(ParsedTacticStep::Apply(inner.trim().to_string()));
         }
         let parse_items = |inner: &str| -> std::result::Result<Vec<(bool, String)>, ()> {
             let trimmed = inner.trim();
@@ -8685,6 +8908,7 @@ impl Checker {
         span: ast::Span,
     ) -> Result<crate::simp::LemmaRule> {
         let make_eq_rule = |params: Vec<(String, crate::simp::ParamSort)>,
+                            preconditions: Vec<PTerm>,
                             prop: &PTerm,
                             deps: Vec<usize>|
          -> Result<crate::simp::LemmaRule> {
@@ -8718,7 +8942,7 @@ impl Checker {
                     ),
                 ));
             }
-            Ok(crate::simp::LemmaRule::Eq { params, lhs, rhs, deps })
+            Ok(crate::simp::LemmaRule::Eq { params, preconditions, lhs, rhs, deps })
         };
 
         // 1. Check lexical local bindings first when unqualified.
@@ -8730,7 +8954,7 @@ impl Checker {
                     .rposition(|(_, _, id, _)| *id == local_id)
                 {
                     let prop = self.canonicalize_promoted_prop(&evidence.items[idx].1);
-                    return make_eq_rule(Vec::new(), &prop, vec![idx]);
+                    return make_eq_rule(Vec::new(), Vec::new(), &prop, vec![idx]);
                 }
                 let ty = self.uni.zonk(&scheme.ty);
                 if let Ty::Prp(p) = ty {
@@ -8787,15 +9011,23 @@ impl Checker {
                 ),
             ));
         }
-        let Some((params, prop)) = self.extract_unconditional_proof_scheme(&v.scheme) else {
+        let Some((params, preconditions, prop)) = self.extract_simp_proof_scheme(&v.scheme) else {
             return Err(Error::at(
                 span,
                 format!(
-                    "tactic `{tactic}` requires an unconditional equality proof, but `{raw_name}` has preconditions"
+                    "tactic `{tactic}` requires an equality proof, but `{raw_name}` could not be extracted"
                 ),
             ));
         };
-        make_eq_rule(params, &prop, Vec::new())
+        if tactic == "rw" && !preconditions.is_empty() {
+            return Err(Error::at(
+                span,
+                format!(
+                    "tactic `rw` requires an unconditional equality proof, but `{raw_name}` has preconditions (use `by simplify [{raw_name}]` instead)"
+                ),
+            ));
+        }
+        make_eq_rule(params, preconditions, &prop, Vec::new())
     }
 
     fn build_simp_sorts<'a>(
@@ -9009,6 +9241,123 @@ impl Checker {
         hyps: &[(Vec<usize>, PTerm)],
         goal: &PTerm,
     ) -> Option<Vec<usize>> {
+        // Peel top-level `Implies` / `Forall` in the goal and perform bounded
+        // E-matching instantiation on universal/implication hypotheses while
+        // preserving exact dependency indices for stale-evidence checking.
+        let mut expanded: Vec<(Vec<usize>, PTerm)> = hyps.to_vec();
+        let mut cur_goal = goal.clone();
+        loop {
+            match cur_goal.clone() {
+                PTerm::Implies(p, q) => {
+                    expanded.push((Vec::new(), *p));
+                    cur_goal = *q;
+                }
+                PTerm::Forall(x, ty, body) => {
+                    if matches!(self.uni.zonk(&ty), Ty::Nat) {
+                        expanded.push((
+                            Vec::new(),
+                            PTerm::Cmp(IdxCmp::Ge, Box::new(ITerm::Var(x.into())), Box::new(ITerm::num(0))),
+                        ));
+                    }
+                    cur_goal = *body;
+                }
+                _ => break,
+            }
+        }
+        // Collect ground terms for E-matching instantiation.
+        let mut ground_terms: Vec<ITerm> = Vec::new();
+        let mut add_term = |t: &ITerm| {
+            if ground_terms.len() < 24 && !ground_terms.iter().any(|x| x.eq(t)) {
+                ground_terms.push(t.clone());
+            }
+        };
+        fn collect_subterms(t: &ITerm, f: &mut impl FnMut(&ITerm)) {
+            f(t);
+            match t {
+                ITerm::App(_, args) => {
+                    for a in args {
+                        collect_subterms(a, f);
+                    }
+                }
+                ITerm::Bin(_, a, b) => {
+                    collect_subterms(a, f);
+                    collect_subterms(b, f);
+                }
+                ITerm::Proj(inner, _) | ITerm::Force(inner) | ITerm::Delay(inner) => {
+                    collect_subterms(inner, f);
+                }
+                _ => {}
+            }
+        }
+        fn collect_terms(p: &PTerm, f: &mut impl FnMut(&ITerm)) {
+            match p {
+                PTerm::Cmp(_, a, b) | PTerm::Eq(a, b) | PTerm::Bisim(_, a, b) => {
+                    collect_subterms(a, f);
+                    collect_subterms(b, f);
+                }
+                PTerm::Pred(_, a) => collect_subterms(a, f),
+                PTerm::App(_, args) => {
+                    for a in args {
+                        collect_subterms(a, f);
+                    }
+                }
+                PTerm::Not(q) => collect_terms(q, f),
+                PTerm::And(a, b) | PTerm::Or(a, b) | PTerm::Implies(a, b) | PTerm::Iff(a, b) => {
+                    collect_terms(a, f);
+                    collect_terms(b, f);
+                }
+                _ => {}
+            }
+        }
+        collect_terms(&cur_goal, &mut add_term);
+        for (_, h) in &expanded {
+            collect_terms(h, &mut add_term);
+        }
+        // Instantiate `Forall` hypotheses over collected ground terms (1 round, bounded).
+        let snapshot_len = expanded.len();
+        for i in 0..snapshot_len {
+            if let PTerm::Forall(x, ty, body) = expanded[i].1.clone() {
+                let deps = expanded[i].0.clone();
+                let needs_nat = matches!(self.uni.zonk(&ty), Ty::Nat);
+                for gt in &ground_terms {
+                    if needs_nat {
+                        let is_nat = matches!(gt, ITerm::Num(s) if !s.starts_with("-"))
+                            || expanded.iter().any(|(_, h)| {
+                                matches!(h, PTerm::Cmp(IdxCmp::Ge, a, b) if a.as_ref().eq(gt) && b.as_ref().eq(&ITerm::num(0)))
+                            });
+                        if !is_nat {
+                            continue;
+                        }
+                    }
+                    let inst = body.subst(&x, gt);
+                    if expanded.len() < 96 && !expanded.iter().any(|(_, h)| h.eq(&inst)) {
+                        expanded.push((deps.clone(), inst));
+                    }
+                }
+            }
+        }
+        // Modus ponens on `Implies(p, q)` hypotheses (2 passes).
+        for _ in 0..2 {
+            let cur_len = expanded.len();
+            for i in 0..cur_len {
+                if let PTerm::Implies(p, q) = expanded[i].1.clone() {
+                    let deps_i = expanded[i].0.clone();
+                    if let Some((deps_p, _)) = expanded.iter().find(|(_, h)| h.eq(&p)) {
+                        let mut merged = deps_i;
+                        for &d in deps_p {
+                            if !merged.contains(&d) {
+                                merged.push(d);
+                            }
+                        }
+                        if expanded.len() < 128 && !expanded.iter().any(|(_, h)| h.eq(&q)) {
+                            expanded.push((merged, *q));
+                        }
+                    }
+                }
+            }
+        }
+        let hyps = &expanded[..];
+        let goal = &cur_goal;
         let base_len = hyps.len();
         let run_grind = |raw_hyps: &[PTerm], g: &PTerm| -> Option<Vec<usize>> {
             let mut full_hyps = raw_hyps.to_vec();
@@ -9105,18 +9454,16 @@ impl Checker {
         let [ast::Term::Str(plan, _)] = args else {
             return Err(Error::at(span, "Proof.search expects one literal tactic plan"));
         };
-        if plan.len() > 512 {
-            return Err(Error::at(span, "tactic plan exceeds 512 bytes"));
-        }
         let is_seq = plan.contains(';');
         let raw_steps: Vec<&str> = if is_seq {
-            plan.split(';').map(str::trim).collect()
+            plan.split(';').map(str::trim).filter(|s| !s.is_empty()).collect()
+        } else if Self::parse_tactic_step_str(plan.trim()).is_ok() {
+            vec![plan.trim()]
         } else {
             plan.split_whitespace().collect()
         };
         let mut steps: Vec<ParsedTacticStep> = Vec::with_capacity(raw_steps.len());
-        let valid_len = !raw_steps.is_empty() && raw_steps.len() <= 8;
-        if valid_len {
+        if !raw_steps.is_empty() {
             for s in &raw_steps {
                 match Self::parse_tactic_step_str(s) {
                     Ok(parsed) => steps.push(parsed),
@@ -9130,7 +9477,7 @@ impl Checker {
         if steps.is_empty() {
             return Err(Error::at(
                 span,
-                "tactic plan needs 1–8 steps: assumption, linear, refl, decide, omega, simp, rw, split, grind, or bv_decide",
+                "tactic plan needs at least 1 valid step (e.g. assumption, linear, refl, decide, omega, simp, rw, split, constructor, intro, intros, left, right, use, unfold, cases, ring, ring_nf, positivity, linarith, nlinarith, norm_num, contradiction, exfalso, by_contra, congr, exact, apply, grind, bv_decide)",
             ));
         }
 
@@ -9157,12 +9504,36 @@ impl Checker {
         let evidence = self.evidence_in(env);
         let mut initial_hyps: Vec<(Vec<usize>, PTerm)> =
             Vec::with_capacity(evidence.items.len() + evidence.refined.len());
-        for (idx, (_, q, _, _)) in evidence.items.iter().enumerate() {
+        let mut has_stale_ev = false;
+        for (idx, (_, q, local, muts)) in evidence.items.iter().enumerate() {
+            if self.is_ev_definitely_stale(*local, muts, evidence.at) {
+                has_stale_ev = true;
+                continue;
+            }
             initial_hyps.push((vec![idx], self.canonicalize_promoted_prop(q)));
         }
         for p in &evidence.refined {
             initial_hyps.push((Vec::new(), self.canonicalize_promoted_prop(p)));
         }
+
+        // Per-definition obligation memoization for pure tactic plans.
+        let memo_key = if !plan.contains("bv_decide") && initial_hyps.len() <= 24 {
+            let mut key = format!("{plan}\0{goal}");
+            for (_, h) in &initial_hyps {
+                key.push('\x1f');
+                key.push_str(&format!("{h}"));
+            }
+            if let Some(cached_used) = self.tactic_memo.borrow().get(&key).cloned() {
+                if cached_used.iter().all(|&i| i < evidence.items.len()) {
+                    let items: Vec<_> = cached_used.iter().map(|i| &evidence.items[*i]).collect();
+                    self.note_ev_used(&items, span, evidence.at);
+                    return Ok(ECore::Unit);
+                }
+            }
+            Some(key)
+        } else {
+            None
+        };
 
         let merge_into = |dst: &mut Vec<usize>, src: &[usize]| {
             for &i in src {
@@ -9212,23 +9583,326 @@ impl Checker {
                 }
                 let is_last = step_idx + 1 == steps.len();
                 match step {
-                    ParsedTacticStep::Split => {
+                    ParsedTacticStep::Split | ParsedTacticStep::Constructor => {
                         let (g, g_deps, g_hyps) = goals.pop_front().unwrap();
-                        let pair = match g {
-                            PTerm::And(a, b) => Some((*a, *b)),
-                            other => match self.reduce_prop(&other) {
-                                PTerm::And(a, b) => Some((*a, *b)),
-                                _ => None,
-                            },
+                        let reduced_g = self.reduce_prop(&g);
+                        match reduced_g {
+                            PTerm::Lit(true) => {
+                                merge_into(&mut all_used, &g_deps);
+                            }
+                            PTerm::And(a, b) => {
+                                goals.push_front((*b, g_deps.clone(), g_hyps.clone()));
+                                goals.push_front((*a, g_deps, g_hyps));
+                            }
+                            PTerm::Iff(a, b) => {
+                                let fwd = PTerm::Implies(a.clone(), b.clone());
+                                let bwd = PTerm::Implies(b, a);
+                                goals.push_front((bwd, g_deps.clone(), g_hyps.clone()));
+                                goals.push_front((fwd, g_deps, g_hyps));
+                            }
+                            _ => {
+                                return Err(Error::at(
+                                    span,
+                                    format!("tactic `split`/`constructor` requires a conjunction `p && q` or equivalence `p <-> q`, got `{g}`"),
+                                ));
+                            }
+                        }
+                    }
+                    ParsedTacticStep::Intro(names, repeat_all) => {
+                        let (mut cur_g, g_deps, mut g_hyps) = goals.pop_front().unwrap();
+                        let mut introduced = 0usize;
+                        let mut name_idx = 0usize;
+                        loop {
+                            let target_name = names.get(name_idx).cloned();
+                            match cur_g.clone() {
+                                PTerm::Implies(p, q) => {
+                                    g_hyps.push((Vec::new(), *p));
+                                    cur_g = *q;
+                                    introduced += 1;
+                                    name_idx += 1;
+                                }
+                                PTerm::Forall(x, ty, body) => {
+                                    let var_name = target_name.unwrap_or_else(|| x.clone());
+                                    let next_body = if var_name != x {
+                                        body.subst(&x, &ITerm::Var(var_name.clone().into()))
+                                    } else {
+                                        *body
+                                    };
+                                    if matches!(self.uni.zonk(&ty), Ty::Nat) {
+                                        g_hyps.push((
+                                            Vec::new(),
+                                            PTerm::Cmp(
+                                                IdxCmp::Ge,
+                                                Box::new(ITerm::Var(var_name.into())),
+                                                Box::new(ITerm::num(0)),
+                                            ),
+                                        ));
+                                    }
+                                    cur_g = next_body;
+                                    introduced += 1;
+                                    name_idx += 1;
+                                }
+                                PTerm::Not(p) => {
+                                    g_hyps.push((Vec::new(), *p));
+                                    cur_g = PTerm::Lit(false);
+                                    introduced += 1;
+                                    name_idx += 1;
+                                }
+                                _ => break,
+                            }
+                            if !*repeat_all && name_idx >= names.len().max(1) {
+                                break;
+                            }
+                        }
+                        if introduced == 0 && !*repeat_all {
+                            return Err(Error::at(
+                                span,
+                                format!("tactic `intro` expects `p ==> q`, `forall (x :: T). p`, or `Not p`, got `{cur_g}`"),
+                            ));
+                        }
+                        goals.push_front((cur_g, g_deps, g_hyps));
+                    }
+                    ParsedTacticStep::Left => {
+                        let (g, g_deps, g_hyps) = goals.pop_front().unwrap();
+                        let PTerm::Or(a, _) = self.reduce_prop(&g) else {
+                            return Err(Error::at(
+                                span,
+                                format!("tactic `left` requires a disjunction `p || q`, got `{g}`"),
+                            ));
+                        };
+                        goals.push_front((*a, g_deps, g_hyps));
+                    }
+                    ParsedTacticStep::Right => {
+                        let (g, g_deps, g_hyps) = goals.pop_front().unwrap();
+                        let PTerm::Or(_, b) = self.reduce_prop(&g) else {
+                            return Err(Error::at(
+                                span,
+                                format!("tactic `right` requires a disjunction `p || q`, got `{g}`"),
+                            ));
+                        };
+                        goals.push_front((*b, g_deps, g_hyps));
+                    }
+                    ParsedTacticStep::Use(expr_str) => {
+                        let (g, g_deps, g_hyps) = goals.pop_front().unwrap();
+                        let PTerm::Exists(x, ty, body) = self.reduce_prop(&g) else {
+                            return Err(Error::at(
+                                span,
+                                format!("tactic `use` requires an existential goal `exists (x :: T). p`, got `{g}`"),
+                            ));
+                        };
+                        let Some(witness) = Self::parse_tactic_iterm(expr_str, env) else {
+                            return Err(Error::at(
+                                span,
+                                format!("tactic `use` could not parse witness `{expr_str}`"),
+                            ));
+                        };
+                        let inst = body.subst(&x, &witness);
+                        if matches!(self.uni.zonk(&ty), Ty::Nat) {
+                            let (nat_vars, nat_locals) = self.collect_nat_scope(env);
+                            let nonneg_goal = PTerm::Cmp(
+                                IdxCmp::Ge,
+                                Box::new(witness.clone()),
+                                Box::new(ITerm::num(0)),
+                            );
+                            let already_nonneg = crate::tactics_math::positivity_proves(
+                                &g_hyps,
+                                &nonneg_goal,
+                                &nat_vars,
+                                &nat_locals,
+                            )
+                            .is_some()
+                                || self.omega_discharge_on_hyps(&evidence, &g_hyps, &nonneg_goal).is_some();
+                            if !already_nonneg {
+                                goals.push_front((nonneg_goal, g_deps.clone(), g_hyps.clone()));
+                            }
+                        }
+                        goals.push_front((inst, g_deps, g_hyps));
+                    }
+                    ParsedTacticStep::Unfold(name) => {
+                        let (g, g_deps, g_hyps) = goals.pop_front().unwrap();
+                        let next_g = self.unfold_prop_named(&g, name);
+                        let next_hyps: Vec<(Vec<usize>, PTerm)> = g_hyps
+                            .into_iter()
+                            .map(|(d, h)| (d, self.unfold_prop_named(&h, name)))
+                            .collect();
+                        goals.push_front((next_g, g_deps, next_hyps));
+                    }
+                    ParsedTacticStep::Cases(hyp_name) => {
+                        let (g, g_deps, g_hyps) = goals.pop_front().unwrap();
+                        // Locate the named hypothesis (or the first destructurable hypothesis).
+                        let found_idx = if !hyp_name.is_empty() {
+                            evidence
+                                .items
+                                .iter()
+                                .position(|(n, _, _, _)| n == hyp_name)
+                                .and_then(|ev_i| g_hyps.iter().position(|(d, _)| d == &vec![ev_i]))
+                        } else {
+                            None
+                        }
+                        .or_else(|| {
+                            g_hyps.iter().position(|(_, h)| {
+                                matches!(h, PTerm::Or(..) | PTerm::Exists(..) | PTerm::And(..) | PTerm::Iff(..))
+                            })
+                        });
+                        let Some(idx) = found_idx else {
+                            return Err(Error::at(
+                                span,
+                                format!("tactic `cases` found no destructurable hypothesis (`||`, `&&`, `<->`, `exists`) matching `{hyp_name}`"),
+                            ));
+                        };
+                        let (h_deps, h_prop) = g_hyps[idx].clone();
+                        let mut rest_hyps = g_hyps;
+                        rest_hyps.remove(idx);
+                        match h_prop {
+                            PTerm::Or(a, b) => {
+                                let mut hyps_l = rest_hyps.clone();
+                                hyps_l.push((h_deps.clone(), *a));
+                                let mut hyps_r = rest_hyps;
+                                hyps_r.push((h_deps.clone(), *b));
+                                let mut deps_all = g_deps.clone();
+                                merge_into(&mut deps_all, &h_deps);
+                                goals.push_front((g.clone(), deps_all.clone(), hyps_r));
+                                goals.push_front((g, deps_all, hyps_l));
+                            }
+                            PTerm::And(a, b) => {
+                                rest_hyps.push((h_deps.clone(), *a));
+                                rest_hyps.push((h_deps.clone(), *b));
+                                let mut deps_all = g_deps;
+                                merge_into(&mut deps_all, &h_deps);
+                                goals.push_front((g, deps_all, rest_hyps));
+                            }
+                            PTerm::Iff(a, b) => {
+                                rest_hyps.push((h_deps.clone(), PTerm::Implies(a.clone(), b.clone())));
+                                rest_hyps.push((h_deps.clone(), PTerm::Implies(b, a)));
+                                let mut deps_all = g_deps;
+                                merge_into(&mut deps_all, &h_deps);
+                                goals.push_front((g, deps_all, rest_hyps));
+                            }
+                            PTerm::Exists(x, ty, body) => {
+                                if matches!(self.uni.zonk(&ty), Ty::Nat) {
+                                    rest_hyps.push((
+                                        Vec::new(),
+                                        PTerm::Cmp(
+                                            IdxCmp::Ge,
+                                            Box::new(ITerm::Var(x.into())),
+                                            Box::new(ITerm::num(0)),
+                                        ),
+                                    ));
+                                }
+                                rest_hyps.push((h_deps.clone(), *body));
+                                let mut deps_all = g_deps;
+                                merge_into(&mut deps_all, &h_deps);
+                                goals.push_front((g, deps_all, rest_hyps));
+                            }
+                            _ => {
+                                return Err(Error::at(
+                                    span,
+                                    format!("tactic `cases` cannot destructure `{h_prop}`"),
+                                ));
+                            }
+                        }
+                    }
+                    ParsedTacticStep::Exfalso => {
+                        let (_, g_deps, g_hyps) = goals.pop_front().unwrap();
+                        goals.push_front((PTerm::Lit(false), g_deps, g_hyps));
+                    }
+                    ParsedTacticStep::ByContra => {
+                        let (g, g_deps, mut g_hyps) = goals.pop_front().unwrap();
+                        g_hyps.push((Vec::new(), PTerm::Not(Box::new(g))));
+                        goals.push_front((PTerm::Lit(false), g_deps, g_hyps));
+                    }
+                    ParsedTacticStep::RingNf => {
+                        let (g, g_deps, g_hyps) = goals.pop_front().unwrap();
+                        let next_g = crate::tactics_math::ring_normalize_prop(&g);
+                        let next_hyps: Vec<(Vec<usize>, PTerm)> = g_hyps
+                            .into_iter()
+                            .map(|(d, h)| (d, crate::tactics_math::ring_normalize_prop(&h)))
+                            .collect();
+                        if next_g == PTerm::Lit(true) {
+                            merge_into(&mut all_used, &g_deps);
+                        } else {
+                            goals.push_front((next_g, g_deps, next_hyps));
+                        }
+                    }
+                    ParsedTacticStep::Congr => {
+                        let (g, g_deps, g_hyps) = goals.pop_front().unwrap();
+                        let pair = match self.reduce_prop(&g) {
+                            PTerm::Eq(a, b) | PTerm::Cmp(IdxCmp::Eq, a, b) => Some((*a, *b)),
+                            _ => None,
                         };
                         let Some((a, b)) = pair else {
                             return Err(Error::at(
                                 span,
-                                format!("tactic `split` requires a conjunction goal `p && q`"),
+                                format!("tactic `congr` requires an equality goal, got `{g}`"),
                             ));
                         };
-                        goals.push_front((b, g_deps.clone(), g_hyps.clone()));
-                        goals.push_front((a, g_deps, g_hyps));
+                        match (a.normalize(), b.normalize()) {
+                            (ITerm::App(f1, xs), ITerm::App(f2, ys)) if f1.eq(&f2) && xs.len() == ys.len() => {
+                                for (x, y) in xs.into_iter().zip(ys.into_iter()).rev() {
+                                    if !x.eq(&y) {
+                                        goals.push_front((PTerm::Eq(Box::new(x), Box::new(y)), g_deps.clone(), g_hyps.clone()));
+                                    }
+                                }
+                            }
+                            (ITerm::Bin(op1, l1, r1), ITerm::Bin(op2, l2, r2)) if op1 == op2 => {
+                                if !r1.eq(&r2) {
+                                    goals.push_front((PTerm::Eq(r1, r2), g_deps.clone(), g_hyps.clone()));
+                                }
+                                if !l1.eq(&l2) {
+                                    goals.push_front((PTerm::Eq(l1, l2), g_deps.clone(), g_hyps.clone()));
+                                }
+                            }
+                            _ => {
+                                return Err(Error::at(
+                                    span,
+                                    format!("tactic `congr` could not match heads of `{g}`"),
+                                ));
+                            }
+                        }
+                    }
+                    ParsedTacticStep::Apply(name) => {
+                        let (g, g_deps, g_hyps) = goals.pop_front().unwrap();
+                        let mut matched: Option<(PTerm, Vec<usize>)> = None;
+                        for (ev_i, (ev_name, _, _, _)) in evidence.items.iter().enumerate() {
+                            if ev_name == name {
+                                if let Some((h_deps, h_prop)) = g_hyps.iter().find(|(d, _)| d == &vec![ev_i]) {
+                                    match h_prop {
+                                        PTerm::Implies(p, q) if q.as_ref().eq(&g) => {
+                                            matched = Some(((**p).clone(), h_deps.clone()));
+                                            break;
+                                        }
+                                        PTerm::Iff(p, q) if q.as_ref().eq(&g) => {
+                                            matched = Some(((**p).clone(), h_deps.clone()));
+                                            break;
+                                        }
+                                        PTerm::Iff(p, q) if p.as_ref().eq(&g) => {
+                                            matched = Some(((**q).clone(), h_deps.clone()));
+                                            break;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                        }
+                        if matched.is_none() {
+                            for (h_deps, h_prop) in &g_hyps {
+                                if let PTerm::Implies(p, q) = h_prop {
+                                    if q.as_ref().eq(&g) {
+                                        matched = Some(((**p).clone(), h_deps.clone()));
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        let Some((subgoal, extra_deps)) = matched else {
+                            return Err(Error::at(
+                                span,
+                                format!("tactic `apply` could not match `{name}` against goal `{g}`"),
+                            ));
+                        };
+                        let mut next_deps = g_deps;
+                        merge_into(&mut next_deps, &extra_deps);
+                        goals.push_front((subgoal, next_deps, g_hyps));
                     }
                     ParsedTacticStep::Rw(items) => {
                         let mut resolved_rules: Vec<(String, crate::simp::LemmaRule)> =
@@ -9284,15 +9958,18 @@ impl Checker {
                             }
                         }
                     }
-                    ParsedTacticStep::Simp(items) => {
-                        let mut lemmas = Vec::with_capacity(items.len() + auto_lemmas.len());
+                    ParsedTacticStep::Simp(items) | ParsedTacticStep::SimpOnly(items) => {
+                        let is_only = matches!(step, ParsedTacticStep::SimpOnly(_));
+                        let mut lemmas = Vec::with_capacity(items.len() + if is_only { 0 } else { auto_lemmas.len() });
                         for (rev, name) in items {
                             let rule = self.resolve_tactic_lemma(
                                 env, &evidence, "simp", *rev, name, span,
                             )?;
                             lemmas.push(rule);
                         }
-                        lemmas.extend(auto_lemmas.iter().cloned());
+                        if !is_only {
+                            lemmas.extend(auto_lemmas.iter().cloned());
+                        }
                         let repeat_count = if is_last { goals.len() } else { 1 };
                         for _ in 0..repeat_count {
                             let Some((cur_g, mut g_deps, g_hyps)) = goals.pop_front() else {
@@ -9318,6 +9995,61 @@ impl Checker {
                                         break;
                                     }
                                 }
+                            }
+                        }
+                    }
+                    ParsedTacticStep::SimpAll => {
+                        let lemmas = auto_lemmas.clone();
+                        let repeat_count = if is_last { goals.len() } else { 1 };
+                        for _ in 0..repeat_count {
+                            let Some((cur_g, mut g_deps, g_hyps)) = goals.pop_front() else {
+                                break;
+                            };
+                            let sorts = self.build_simp_sorts(env, &evidence, &g_hyps, &cur_g, &lemmas);
+                            let reduce = |t: &ITerm| self.reduce_idx(&self.canonicalize_promoted_idx(t));
+                            match crate::simp::simp_all_step_with(
+                                &g_hyps, &lemmas, &sorts, &cur_g, &reduce,
+                            ) {
+                                crate::simp::SimpStepResult::Closed(s_deps) => {
+                                    merge_into(&mut all_used, &g_deps);
+                                    merge_into(&mut all_used, &s_deps);
+                                }
+                                crate::simp::SimpStepResult::Transformed {
+                                    goal: next_g,
+                                    goal_deps,
+                                    hyps: next_hyps,
+                                } => {
+                                    merge_into(&mut g_deps, &goal_deps);
+                                    goals.push_front((next_g, g_deps, next_hyps));
+                                    if is_last {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ParsedTacticStep::SimpAt(hyp_name) => {
+                        let lemmas = auto_lemmas.clone();
+                        let Some((cur_g, g_deps, g_hyps)) = goals.pop_front() else {
+                            break;
+                        };
+                        let hyp_ev_idx = evidence.items.iter().rposition(|(n, _, _, _)| n == hyp_name);
+                        let sorts = self.build_simp_sorts(env, &evidence, &g_hyps, &cur_g, &lemmas);
+                        let reduce = |t: &ITerm| self.reduce_idx(&self.canonicalize_promoted_idx(t));
+                        match crate::simp::simp_all_step_with(&g_hyps, &lemmas, &sorts, &cur_g, &reduce) {
+                            crate::simp::SimpStepResult::Closed(s_deps) => {
+                                merge_into(&mut all_used, &g_deps);
+                                merge_into(&mut all_used, &s_deps);
+                            }
+                            crate::simp::SimpStepResult::Transformed {
+                                goal: _,
+                                goal_deps: _,
+                                hyps: next_hyps,
+                            } => {
+                                if hyp_ev_idx.is_none() && !g_hyps.iter().any(|(_, p)| format!("{p}").contains(hyp_name.as_str())) {
+                                    return Err(Error::at(span, format!("tactic `simplify at {hyp_name}`: hypothesis `{hyp_name}` is not in scope")));
+                                }
+                                goals.push_front((cur_g, g_deps, next_hyps));
                             }
                         }
                     }
@@ -9351,6 +10083,9 @@ impl Checker {
             }
 
             if goals.is_empty() {
+                if let Some(key) = memo_key {
+                    self.tactic_memo.borrow_mut().insert(key, all_used.clone());
+                }
                 let items: Vec<_> = all_used.iter().map(|i| &evidence.items[*i]).collect();
                 self.note_ev_used(&items, span, evidence.at);
                 return Ok(ECore::Unit);
@@ -9375,6 +10110,31 @@ impl Checker {
                 return Ok(core);
             }
         }
+        if has_stale_ev {
+            let mut prior_hyps: Vec<(Vec<usize>, PTerm)> = Vec::new();
+            for (idx, (_, q, local, muts)) in evidence.items.iter().enumerate() {
+                if muts.is_empty() || self.is_ev_definitely_stale(*local, muts, evidence.at) {
+                    prior_hyps.push((vec![idx], self.canonicalize_promoted_prop(q)));
+                }
+            }
+            for p in &evidence.refined {
+                prior_hyps.push((Vec::new(), self.canonicalize_promoted_prop(p)));
+            }
+            for step in &steps {
+                let mut tmp_cex = None;
+                let mut tmp_open = None;
+                if let Ok(Some(used)) = self.try_close_step(
+                    env, &evidence, &prior_hyps, &goal, step, span, &mut tmp_cex, &mut tmp_open,
+                ) {
+                    let items: Vec<_> = used.iter().map(|i| &evidence.items[*i]).collect();
+                    self.note_ev_used(&items, span, evidence.at);
+                    return Ok(ECore::Unit);
+                }
+            }
+            if self.discharge_oblig_inner(&evidence, &goal, span).is_ok() {
+                return Ok(ECore::Unit);
+            }
+        }
         if matches!(self.static_obligation(prop), Ok(ObligStatus::Disproved)) {
             return Err(Error::at(
                 span,
@@ -9383,12 +10143,26 @@ impl Checker {
                 ),
             ));
         }
+        // Bug-vs-proof counterexample falsifier on arithmetic/logic tactic failure.
+        let hyps_plain: Vec<PTerm> = evidence
+            .items
+            .iter()
+            .filter(|(_, _, local, muts)| !self.is_ev_definitely_stale(*local, muts, evidence.at))
+            .map(|(_, q, _, _)| self.canonicalize_promoted_prop(q))
+            .chain(evidence.refined.iter().map(|p| self.canonicalize_promoted_prop(p)))
+            .collect();
+        let nat_vars: Vec<String> = evidence
+            .sorts
+            .iter()
+            .filter_map(|(n, s)| matches!(s, IntSort::Nat).then(|| n.clone()))
+            .collect();
+        let cex_suffix = crate::tactics_math::falsify_diagnostic_suffix(&hyps_plain, &goal, &nat_vars);
         // The scoped facts are a variable-length list, so they are one
         // `Spell` argument rather than a string built ahead of the
         // message: a name ambiguous across a fact and the goal is
         // written in full, exactly as in the rest of the message.
         Err(Error::at(span, crate::diagnostic!(
-            "tactic plan `{plan}` could not prove `{}`; scoped facts: [{}]",
+            "tactic plan `{plan}` could not prove `{}`; scoped facts: [{}]{cex_suffix}",
             prop,
             crate::spelling::Facts {
                 items: &evidence.items,
@@ -9466,17 +10240,29 @@ impl Checker {
             ParsedTacticStep::Refl => Self::refl_discharge(&reduced_goal),
             ParsedTacticStep::Decide => Self::decide_discharge(&reduced_goal),
             ParsedTacticStep::Omega => self.omega_discharge_on_hyps(evidence, hyps, goal),
-            ParsedTacticStep::Simp(items) => {
+            ParsedTacticStep::Simp(items) | ParsedTacticStep::SimpOnly(items) => {
+                let is_only = matches!(step, ParsedTacticStep::SimpOnly(_));
                 let mut lemmas = Vec::with_capacity(items.len());
                 for (rev, name) in items {
                     lemmas.push(self.resolve_tactic_lemma(
                         env, evidence, "simp", *rev, name, span,
                     )?);
                 }
-                lemmas.extend(self.module_simp_lemmas());
+                if !is_only {
+                    lemmas.extend(self.module_simp_lemmas());
+                }
                 let sorts = self.build_simp_sorts(env, evidence, hyps, goal, &lemmas);
                 let reduce = |t: &ITerm| self.reduce_idx(&self.canonicalize_promoted_idx(t));
                 crate::simp::simp_discharge_with(hyps, &lemmas, &sorts, goal, &reduce)
+            }
+            ParsedTacticStep::SimpAll | ParsedTacticStep::SimpAt(_) => {
+                let lemmas = self.module_simp_lemmas();
+                let sorts = self.build_simp_sorts(env, evidence, hyps, goal, &lemmas);
+                let reduce = |t: &ITerm| self.reduce_idx(&self.canonicalize_promoted_idx(t));
+                match crate::simp::simp_all_step_with(hyps, &lemmas, &sorts, goal, &reduce) {
+                    crate::simp::SimpStepResult::Closed(used) => Some(used),
+                    crate::simp::SimpStepResult::Transformed { .. } => None,
+                }
             }
             ParsedTacticStep::Grind => self.grind_discharge_on_hyps(evidence, hyps, goal),
             ParsedTacticStep::BvDecide => match self.bv_decide_discharge(env, evidence, goal) {
@@ -9491,8 +10277,243 @@ impl Checker {
                     None
                 }
             },
-            ParsedTacticStep::Rw(_) | ParsedTacticStep::Split => None,
+            ParsedTacticStep::Ring => {
+                if crate::tactics_math::ring_proves(reduced_goal) {
+                    Some(Vec::new())
+                } else {
+                    None
+                }
+            }
+            ParsedTacticStep::Positivity => {
+                let (nat_vars, nat_locals) = self.collect_nat_scope(env);
+                crate::tactics_math::positivity_proves(hyps, reduced_goal, &nat_vars, &nat_locals)
+            }
+            ParsedTacticStep::Linarith => {
+                let norm_hyps: Vec<(Vec<usize>, PTerm)> = hyps
+                    .iter()
+                    .map(|(d, h)| (d.clone(), crate::tactics_math::ring_normalize_prop(h)))
+                    .collect();
+                let norm_goal = crate::tactics_math::ring_normalize_prop(reduced_goal);
+                if norm_goal == PTerm::Lit(true) {
+                    Some(Vec::new())
+                } else {
+                    self.linear_discharge_on_hyps(evidence, &norm_hyps, &norm_goal)
+                        .or_else(|| self.omega_discharge_on_hyps(evidence, &norm_hyps, &norm_goal))
+                }
+            }
+            ParsedTacticStep::Nlinarith => {
+                let (nat_vars, nat_locals) = self.collect_nat_scope(env);
+                if let Some(d) = crate::tactics_math::positivity_proves(hyps, reduced_goal, &nat_vars, &nat_locals) {
+                    Some(d)
+                } else {
+                    let (aug_hyps, aug_goal) =
+                        crate::tactics_math::nlinarith_augment(hyps, reduced_goal, &nat_vars, &nat_locals);
+                    if aug_goal == PTerm::Lit(true) {
+                        Some(Vec::new())
+                    } else {
+                        self.linear_discharge_on_hyps(evidence, &aug_hyps, &aug_goal)
+                            .or_else(|| self.omega_discharge_on_hyps(evidence, &aug_hyps, &aug_goal))
+                    }
+                }
+            }
+            ParsedTacticStep::NormNum => {
+                if crate::tactics_math::norm_num_eval(reduced_goal) == PTerm::Lit(true) {
+                    Some(Vec::new())
+                } else {
+                    None
+                }
+            }
+            ParsedTacticStep::Contradiction => {
+                // 1. Direct `False` in hypotheses
+                if let Some((d, _)) = hyps.iter().find(|(_, h)| *h == PTerm::Lit(false)) {
+                    Some(d.clone())
+                } else {
+                    // 2. Direct `p` and `Not p` in hypotheses
+                    let mut pair_deps = None;
+                    for (da, ha) in hyps {
+                        if let PTerm::Not(inner) = ha {
+                            if let Some((db, _)) = hyps.iter().find(|(_, hb)| hb.eq(inner)) {
+                                let mut out = da.clone();
+                                for &i in db {
+                                    if !out.contains(&i) {
+                                        out.push(i);
+                                    }
+                                }
+                                pair_deps = Some(out);
+                                break;
+                            }
+                        }
+                    }
+                    pair_deps
+                        .or_else(|| self.omega_discharge_on_hyps(evidence, hyps, &PTerm::Lit(false)))
+                        .or_else(|| self.linear_discharge_on_hyps(evidence, hyps, &PTerm::Lit(false)))
+                }
+            }
+            ParsedTacticStep::Exact(name) => {
+                let mut found = None;
+                for (ev_i, (ev_name, _, _, _)) in evidence.items.iter().enumerate() {
+                    if ev_name == name {
+                        if let Some((d, h)) = hyps.iter().find(|(d, _)| d == &vec![ev_i]) {
+                            if h.eq(goal) || h.eq(reduced_goal) {
+                                found = Some(d.clone());
+                                break;
+                            }
+                        }
+                    }
+                }
+                found
+            }
+            ParsedTacticStep::Rw(_)
+            | ParsedTacticStep::Split
+            | ParsedTacticStep::Constructor
+            | ParsedTacticStep::Intro(..)
+            | ParsedTacticStep::Left
+            | ParsedTacticStep::Right
+            | ParsedTacticStep::Use(_)
+            | ParsedTacticStep::Unfold(_)
+            | ParsedTacticStep::Cases(_)
+            | ParsedTacticStep::Exfalso
+            | ParsedTacticStep::ByContra
+            | ParsedTacticStep::RingNf
+            | ParsedTacticStep::Congr
+            | ParsedTacticStep::Apply(_) => None,
         })
+    }
+
+    fn collect_nat_scope(&self, env: &Env) -> (Vec<String>, Vec<LocalId>) {
+        let mut nat_vars = Vec::new();
+        let mut nat_locals = Vec::new();
+        for (name, id, scheme) in &env.locals {
+            let ty = self.uni.zonk(&scheme.ty);
+            let base = self.refine_base(&ty).unwrap_or(ty);
+            if matches!(base, Ty::Nat) {
+                nat_vars.push(name.clone());
+                nat_locals.push(*id);
+            }
+        }
+        (nat_vars, nat_locals)
+    }
+
+    fn unfold_prop_named(&self, p: &PTerm, target: &str) -> PTerm {
+        match p {
+            PTerm::App(canon, args) => {
+                let matches_target = target.is_empty()
+                    || canon == target
+                    || canon.rsplit_once('.').is_some_and(|(_, base)| base == target);
+                if matches_target {
+                    if let Some(unfolded) = self.unfold_prop_app(canon, args) {
+                        return unfolded;
+                    }
+                }
+                p.clone()
+            }
+            PTerm::Not(q) => PTerm::Not(Box::new(self.unfold_prop_named(q, target))),
+            PTerm::And(a, b) => PTerm::And(
+                Box::new(self.unfold_prop_named(a, target)),
+                Box::new(self.unfold_prop_named(b, target)),
+            ),
+            PTerm::Or(a, b) => PTerm::Or(
+                Box::new(self.unfold_prop_named(a, target)),
+                Box::new(self.unfold_prop_named(b, target)),
+            ),
+            PTerm::Implies(a, b) => PTerm::Implies(
+                Box::new(self.unfold_prop_named(a, target)),
+                Box::new(self.unfold_prop_named(b, target)),
+            ),
+            PTerm::Iff(a, b) => PTerm::Iff(
+                Box::new(self.unfold_prop_named(a, target)),
+                Box::new(self.unfold_prop_named(b, target)),
+            ),
+            PTerm::Forall(x, ty, body) => {
+                PTerm::Forall(x.clone(), ty.clone(), Box::new(self.unfold_prop_named(body, target)))
+            }
+            PTerm::Exists(x, ty, body) => {
+                PTerm::Exists(x.clone(), ty.clone(), Box::new(self.unfold_prop_named(body, target)))
+            }
+            _ => p.clone(),
+        }
+    }
+
+    /// Parse a simple arithmetic witness expression (`k + 1`, `2 * n`, `0`, `x`) for `by use ...`.
+    fn parse_tactic_iterm(raw: &str, env: &Env) -> Option<ITerm> {
+        let mut toks: Vec<String> = Vec::new();
+        let bytes = raw.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b.is_ascii_whitespace() {
+                i += 1;
+            } else if matches!(b, b'(' | b')' | b'+' | b'-' | b'*') {
+                toks.push((b as char).to_string());
+                i += 1;
+            } else {
+                let start = i;
+                while i < bytes.len()
+                    && !bytes[i].is_ascii_whitespace()
+                    && !matches!(bytes[i], b'(' | b')' | b'+' | b'*')
+                {
+                    if bytes[i] == b'-' && i > start && bytes[i - 1].is_ascii_digit() {
+                        break;
+                    }
+                    i += 1;
+                }
+                toks.push(raw[start..i].to_string());
+            }
+        }
+        fn parse_add(toks: &[String], pos: &mut usize, env: &Env) -> Option<ITerm> {
+            let mut lhs = parse_mul(toks, pos, env)?;
+            while *pos < toks.len() && (toks[*pos] == "+" || toks[*pos] == "-") {
+                let op = if toks[*pos] == "+" { IdxOp::Add } else { IdxOp::Sub };
+                *pos += 1;
+                let rhs = parse_mul(toks, pos, env)?;
+                lhs = ITerm::Bin(op, Box::new(lhs), Box::new(rhs));
+            }
+            Some(lhs)
+        }
+        fn parse_mul(toks: &[String], pos: &mut usize, env: &Env) -> Option<ITerm> {
+            let mut lhs = parse_atom(toks, pos, env)?;
+            while *pos < toks.len() && toks[*pos] == "*" {
+                *pos += 1;
+                let rhs = parse_atom(toks, pos, env)?;
+                lhs = ITerm::Bin(IdxOp::Mul, Box::new(lhs), Box::new(rhs));
+            }
+            Some(lhs)
+        }
+        fn parse_atom(toks: &[String], pos: &mut usize, env: &Env) -> Option<ITerm> {
+            if *pos >= toks.len() {
+                return None;
+            }
+            if toks[*pos] == "(" {
+                *pos += 1;
+                let inner = parse_add(toks, pos, env)?;
+                if *pos < toks.len() && toks[*pos] == ")" {
+                    *pos += 1;
+                    return Some(inner);
+                }
+                return None;
+            }
+            if toks[*pos] == "-" {
+                *pos += 1;
+                let inner = parse_atom(toks, pos, env)?;
+                return Some(ITerm::Bin(IdxOp::Sub, Box::new(ITerm::num(0)), Box::new(inner)));
+            }
+            let tok = toks[*pos].clone();
+            *pos += 1;
+            if tok.parse::<i128>().is_ok() {
+                return Some(ITerm::Num(tok.into()));
+            }
+            if let Some((_, id, _)) = env.locals.iter().rev().find(|(n, _, _)| n == &tok) {
+                return Some(ITerm::LocalValue(*id));
+            }
+            Some(ITerm::Var(tok.into()))
+        }
+        let mut pos = 0;
+        let res = parse_add(&toks, &mut pos, env)?;
+        if pos == toks.len() {
+            Some(res)
+        } else {
+            None
+        }
     }
 
     fn canonicalize_promoted_idx(&self, t: &ITerm) -> ITerm {
@@ -11555,8 +12576,29 @@ impl Checker {
             // evaluation over constructor forms and numerals (refinement
             // types design: predicates inhabit the decidable logic).
             PTerm::Pred(pf, a) => self.pred_obligation(pf, &a)?,
-            // A proposition variable or coinductive bisimulation has no decision procedure.
-            PTerm::Var(_) | PTerm::MVar(_) | PTerm::Bisim(_, _, _) => ObligStatus::Unsupported,
+            PTerm::Implies(a, b) => match self.static_obligation(&a)? {
+                ObligStatus::Disproved => ObligStatus::Checked,
+                ObligStatus::Checked => self.static_obligation(&b)?,
+                other => match self.static_obligation(&b)? {
+                    ObligStatus::Checked => ObligStatus::Checked,
+                    _ => other,
+                },
+            },
+            PTerm::Iff(a, b) => match (self.static_obligation(&a)?, self.static_obligation(&b)?) {
+                (ObligStatus::Checked, ObligStatus::Checked)
+                | (ObligStatus::Disproved, ObligStatus::Disproved) => ObligStatus::Checked,
+                (ObligStatus::Checked, ObligStatus::Disproved)
+                | (ObligStatus::Disproved, ObligStatus::Checked) => ObligStatus::Disproved,
+                (ObligStatus::Timeout, _) | (_, ObligStatus::Timeout) => ObligStatus::Timeout,
+                _ => ObligStatus::Unsupported,
+            },
+            // A proposition variable, quantifier, open predicate, or coinductive bisimulation has no static decision procedure.
+            PTerm::Var(_)
+            | PTerm::MVar(_)
+            | PTerm::Bisim(_, _, _)
+            | PTerm::Forall(..)
+            | PTerm::Exists(..)
+            | PTerm::App(..) => ObligStatus::Unsupported,
         })
     }
 
@@ -13583,6 +14625,9 @@ impl Checker {
                         if let Some(ffact) = self.float_let_fact(env, &name.text, l, &core, body, *span) {
                             self.bind_facts(env, &[ffact], self.ev_writes.len(), *span)?;
                         }
+                        if let Some(wfact) = self.refset_post_write_fact(env, body, &core) {
+                            self.bind_facts(env, &[wfact], self.ev_writes.len(), *span)?;
+                        }
                     }
                     // A let-generalized local's uses are copies of its
                     // definition, so the binding itself is never read.
@@ -13616,6 +14661,9 @@ impl Checker {
                                 }
                             }
                         }
+                    }
+                    if let Some(wfact) = self.refset_post_write_fact(env, body, &bc) {
+                        self.bind_facts(env, &[wfact], self.ev_writes.len(), *span)?;
                     }
                     match pat {
                         ast::Pat::Var(n, _) => {
