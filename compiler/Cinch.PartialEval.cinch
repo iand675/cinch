@@ -3273,15 +3273,25 @@ module Cinch.PartialEval where
     CAlternative _ _ _ rest -> 1 + pe-alts-count rest
     other -> 0
 
+  pe-unwrap-guard :: CoreTerm -> CoreTerm
+  pe-unwrap-guard term = case term of
+    CGuard _ _ _ inner -> pe-unwrap-guard inner
+    other -> term
+
   pe-inner-alts-fold :: PeTables -> CoreTerm -> CoreTerm -> Bool
   pe-inner-alts-fold tables ialts outer-alts = case ialts of
-    CAlternative _ _ body rest -> pe-case-arm-folds tables body outer-alts || pe-inner-alts-fold tables rest outer-alts
+    CAlternative _ _ body rest -> pe-case-arm-folds tables (pe-unwrap-guard body) outer-alts || pe-inner-alts-fold tables rest outer-alts
     other -> False
+
+  pe-push-case-into-arm :: Span -> UType -> CoreTerm -> CoreTerm -> CoreTerm
+  pe-push-case-into-arm sp ty outer-alts body = case body of
+    CGuard gsp _ g inner -> CGuard gsp ty g (pe-push-case-into-arm sp ty outer-alts inner)
+    other -> CCase sp ty body outer-alts
 
   pe-push-case-into-alts :: Span -> UType -> CoreTerm -> CoreTerm -> CoreTerm
   pe-push-case-into-alts sp ty outer-alts ialts = case ialts of
     CAlternative asp pat body rest ->
-      CAlternative asp pat (CCase sp ty body outer-alts) (pe-push-case-into-alts sp ty outer-alts rest)
+      CAlternative asp pat (pe-push-case-into-arm sp ty outer-alts body) (pe-push-case-into-alts sp ty outer-alts rest)
     other -> ialts
 
   pe-case-after-scrut :: PeTables -> PeEnv -> Nat -> Span -> UType -> CoreTerm -> CoreTerm -> CoreTerm

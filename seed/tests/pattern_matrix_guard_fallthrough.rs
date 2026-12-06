@@ -110,3 +110,25 @@ module Main where
 "#;
     assert_eq!(run_source(source).expect("compile and run an actual mutable guard"), 0);
 }
+
+#[test]
+fn guarded_inner_case_survives_case_of_case_push() {
+    let source = r#"
+module Main where
+  data Tag where
+    A :: Int -> Tag
+    B :: Tag
+  loop :: Int -> Int -> Int
+  loop n acc = if n <= 0 then acc else
+    let t = if n == 3 then B else A n in
+    let r = (case (case t of
+              A k | k > 2 -> Some k
+              _ -> None) of
+              Some v -> v + 1
+              None -> 0) in
+    loop (n - 1) (acc + r)
+  main :: Int
+  main = if loop 10 0 == 56 then 0 else 1
+"#;
+    assert_eq!(run_source(source).expect("compile and run guarded case-of-case"), 0);
+}
