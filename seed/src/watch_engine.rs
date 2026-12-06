@@ -1,8 +1,8 @@
 //! Watchman-class file watcher engine for the `cinch` CLI (`cinch watch`,
 //! `cinch hotpatch watch`).
 //!
-//! Shares 100% of the Watchman core (`watch_core.rs`) with `cinchruntime`,
-//! binding Linux `inotify`+`poll` and macOS `kqueue` `EVFILT_VNODE` via `libc`.
+//! Shares the Watchman core and Darwin kqueue driver with `cinchruntime`.
+//! The Linux CLI binds `inotify` and `poll` via `libc`.
 
 #[path = "../runtime/src/watch_core.rs"]
 pub mod watch_core;
@@ -14,19 +14,19 @@ pub use watch_core::{
     RawOsEvent, WakeTrigger, WatchConfig, WatchEvent, WatchExpr, WatchStats, Watcher,
 };
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use std::collections::HashMap;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use std::ffi::CString;
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 use std::sync::{Arc, Mutex};
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 struct LibcPipeWake {
     write_fd: Mutex<i32>,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 impl WakeTrigger for LibcPipeWake {
     fn wake(&self) {
         let fd = *self.write_fd.lock().unwrap_or_else(|e| e.into_inner());
@@ -39,7 +39,7 @@ impl WakeTrigger for LibcPipeWake {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 impl Drop for LibcPipeWake {
     fn drop(&mut self) {
         let mut fd = self.write_fd.lock().unwrap_or_else(|e| e.into_inner());
@@ -358,249 +358,8 @@ mod linux_libc {
 }
 
 #[cfg(target_os = "macos")]
-mod darwin_libc {
-    use super::*;
-    use std::os::unix::ffi::OsStrExt;
-
-    const VNODE_FLAGS: u32 = libc::NOTE_DELETE
-        | libc::NOTE_WRITE
-        | libc::NOTE_EXTEND
-        | libc::NOTE_ATTRIB
-        | libc::NOTE_LINK
-        | libc::NOTE_RENAME
-        | libc::NOTE_REVOKE;
-
-    pub struct LibcKqueueDriver {
-        kq: i32,
-        wake_read_fd: i32,
-        wake: Arc<LibcPipeWake>,
-        fd_to_rel: HashMap<i32, String>,
-        rel_to_fd: HashMap<String, i32>,
-    }
-
-    impl LibcKqueueDriver {
-        pub fn new() -> Result<Self, String> {
-            let kq = unsafe { libc::kqueue() };
-            if kq < 0 {
-                return Err(format!("kqueue failed: {}", std::io::Error::last_os_error()));
-            }
-            unsafe {
-                libc::fcntl(kq, libc::F_SETFD, libc::FD_CLOEXEC);
-            }
-            let mut pipe_fds = [0i32; 2];
-            if unsafe { libc::pipe(pipe_fds.as_mut_ptr()) } < 0 {
-                let err = std::io::Error::last_os_error();
-                unsafe {
-                    libc::close(kq);
-                }
-                return Err(format!("pipe failed: {err}"));
-            }
-            for &fd in &pipe_fds {
-                unsafe {
-                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
-                    let fl = libc::fcntl(fd, libc::F_GETFL);
-                    if fl >= 0 {
-                        libc::fcntl(fd, libc::F_SETFL, fl | libc::O_NONBLOCK);
-                    }
-                }
-            }
-            let ev = libc::kevent {
-                ident: pipe_fds[0] as usize,
-                filter: libc::EVFILT_READ,
-                flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
-                fflags: 0,
-                data: 0,
-                udata: std::ptr::null_mut(),
-            };
-            let ts = libc::timespec {
-                tv_sec: 0,
-                tv_nsec: 0,
-            };
-            if unsafe { libc::kevent(kq, &ev, 1, std::ptr::null_mut(), 0, &ts) } < 0 {
-                let err = std::io::Error::last_os_error();
-                unsafe {
-                    libc::close(pipe_fds[0]);
-                    libc::close(pipe_fds[1]);
-                    libc::close(kq);
-                }
-                return Err(format!("kevent wake register failed: {err}"));
-            }
-            Ok(Self {
-                kq,
-                wake_read_fd: pipe_fds[0],
-                wake: Arc::new(LibcPipeWake {
-                    write_fd: Mutex::new(pipe_fds[1]),
-                }),
-                fd_to_rel: HashMap::new(),
-                rel_to_fd: HashMap::new(),
-            })
-        }
-
-        fn drain_wake_pipe(&self) {
-            let mut tmp = [0u8; 64];
-            loop {
-                let n = unsafe { libc::read(self.wake_read_fd, tmp.as_mut_ptr().cast(), tmp.len()) };
-                if n <= 0 {
-                    break;
-                }
-            }
-        }
-    }
-
-    impl Drop for LibcKqueueDriver {
-        fn drop(&mut self) {
-            for &fd in self.fd_to_rel.keys() {
-                unsafe {
-                    libc::close(fd);
-                }
-            }
-            unsafe {
-                libc::close(self.wake_read_fd);
-                libc::close(self.kq);
-            }
-        }
-    }
-
-    impl OsWatchDriver for LibcKqueueDriver {
-        fn backend_name(&self) -> &'static str {
-            "kqueue"
-        }
-        fn is_event_driven(&self) -> bool {
-            true
-        }
-        fn add_dir(&mut self, abs_dir: &Path, rel_dir: &str) -> Result<(), String> {
-            if self.rel_to_fd.contains_key(rel_dir) {
-                return Ok(());
-            }
-            let cpath = CString::new(abs_dir.as_os_str().as_bytes())
-                .map_err(|_| format!("NUL byte in path `{}`", abs_dir.display()))?;
-            let fd = unsafe { libc::open(cpath.as_ptr(), libc::O_EVTONLY | libc::O_CLOEXEC) };
-            if fd < 0 {
-                return Err(format!(
-                    "open(O_EVTONLY, `{}`) failed: {}",
-                    abs_dir.display(),
-                    std::io::Error::last_os_error()
-                ));
-            }
-            let ev = libc::kevent {
-                ident: fd as usize,
-                filter: libc::EVFILT_VNODE,
-                flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
-                fflags: VNODE_FLAGS,
-                data: 0,
-                udata: std::ptr::null_mut(),
-            };
-            let ts = libc::timespec {
-                tv_sec: 0,
-                tv_nsec: 0,
-            };
-            if unsafe { libc::kevent(self.kq, &ev, 1, std::ptr::null_mut(), 0, &ts) } < 0 {
-                let err = std::io::Error::last_os_error();
-                unsafe {
-                    libc::close(fd);
-                }
-                return Err(format!("kevent add dir failed: {err}"));
-            }
-            self.fd_to_rel.insert(fd, rel_dir.to_string());
-            self.rel_to_fd.insert(rel_dir.to_string(), fd);
-            Ok(())
-        }
-        fn remove_dir(&mut self, rel_dir: &str) {
-            let to_remove: Vec<(String, i32)> = self
-                .rel_to_fd
-                .iter()
-                .filter(|(k, _)| {
-                    *k == rel_dir
-                        || (!rel_dir.is_empty()
-                            && k.strip_prefix(rel_dir)
-                                .is_some_and(|rest| rest.starts_with('/')))
-                })
-                .map(|(k, &fd)| (k.clone(), fd))
-                .collect();
-            for (k, fd) in to_remove {
-                self.rel_to_fd.remove(&k);
-                self.fd_to_rel.remove(&fd);
-                unsafe {
-                    libc::close(fd);
-                }
-            }
-        }
-        fn rename_dir(&mut self, old_rel: &str, new_rel: &str) {
-            let updates: Vec<(i32, String, String)> = self
-                .fd_to_rel
-                .iter()
-                .filter_map(|(&fd, rel)| {
-                    if rel == old_rel {
-                        Some((fd, rel.clone(), new_rel.to_string()))
-                    } else if let Some(rest) = rel.strip_prefix(old_rel) {
-                        if rest.starts_with('/') {
-                            Some((fd, rel.clone(), format!("{new_rel}{rest}")))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            for (fd, old_k, new_k) in updates {
-                self.rel_to_fd.remove(&old_k);
-                self.fd_to_rel.insert(fd, new_k.clone());
-                self.rel_to_fd.insert(new_k, fd);
-            }
-        }
-        fn watched_dir_count(&self) -> usize {
-            self.fd_to_rel.len()
-        }
-        fn wait_events(
-            &mut self,
-            timeout_ms: Option<u64>,
-            out: &mut Vec<RawOsEvent>,
-        ) -> Result<(), String> {
-            let mut events: [libc::kevent; 64] = unsafe { std::mem::zeroed() };
-            let ts = timeout_ms.map(|ms| libc::timespec {
-                tv_sec: (ms / 1000) as libc::time_t,
-                tv_nsec: ((ms % 1000) * 1_000_000) as libc::c_long,
-            });
-            let ts_ptr = match &ts {
-                Some(t) => t as *const libc::timespec,
-                None => std::ptr::null(),
-            };
-            let n = unsafe {
-                libc::kevent(
-                    self.kq,
-                    std::ptr::null(),
-                    0,
-                    events.as_mut_ptr(),
-                    events.len() as i32,
-                    ts_ptr,
-                )
-            };
-            if n < 0 {
-                let err = std::io::Error::last_os_error();
-                if err.raw_os_error() == Some(libc::EINTR) {
-                    return Ok(());
-                }
-                return Err(format!("kevent wait failed: {err}"));
-            }
-            for ev in &events[..n as usize] {
-                if ev.ident as i32 == self.wake_read_fd {
-                    self.drain_wake_pipe();
-                    out.push(RawOsEvent::Wakeup);
-                } else if ev.filter == libc::EVFILT_VNODE {
-                    let fd = ev.ident as i32;
-                    if let Some(rel_dir) = self.fd_to_rel.get(&fd).cloned() {
-                        out.push(RawOsEvent::DirChanged { rel_dir });
-                    }
-                }
-            }
-            Ok(())
-        }
-        fn wake_handle(&self) -> Arc<dyn WakeTrigger> {
-            self.wake.clone()
-        }
-    }
-}
+#[path = "../runtime/src/watch_darwin.rs"]
+mod darwin_driver;
 
 pub fn start_watcher(root: &Path, cfg: WatchConfig) -> Result<Watcher, String> {
     #[cfg(target_os = "linux")]
@@ -611,7 +370,7 @@ pub fn start_watcher(root: &Path, cfg: WatchConfig) -> Result<Watcher, String> {
     }
     #[cfg(target_os = "macos")]
     {
-        if let Ok(driver) = darwin_libc::LibcKqueueDriver::new() {
+        if let Ok(driver) = darwin_driver::KqueueDriver::new(cfg.poll_fallback_ms) {
             return Watcher::start(root, cfg, driver);
         }
     }

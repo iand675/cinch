@@ -17,22 +17,22 @@ use std::time::Duration;
 
 use crate::watch_core::{
     OsWatchDriver, PollDriver, QueryResult, RawOsEvent, WakeTrigger, WatchConfig, WatchExpr,
-    WatchStats, Watcher, COOKIE_PREFIX,
+    WatchStats, Watcher,
 };
 
 #[cfg(target_os = "linux")]
-use crate::watch_core::PendingMoves;
+use crate::watch_core::{PendingMoves, COOKIE_PREFIX};
 
 // ---------------------------------------------------------------------------
 // Platform Native Drivers (using crate::sys — zero external crate deps)
 // ---------------------------------------------------------------------------
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 struct PipeWake {
     write_fd: Mutex<i64>,
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 impl WakeTrigger for PipeWake {
     fn wake(&self) {
         let fd = *self.write_fd.lock().unwrap_or_else(|e| e.into_inner());
@@ -43,7 +43,7 @@ impl WakeTrigger for PipeWake {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 impl Drop for PipeWake {
     fn drop(&mut self) {
         let mut fd = self.write_fd.lock().unwrap_or_else(|e| e.into_inner());
@@ -367,220 +367,11 @@ mod linux_driver {
 }
 
 #[cfg(target_os = "macos")]
-mod darwin_driver {
-    use super::*;
-    use crate::sys::Kevent;
+use crate::watch_core;
 
-    const EVFILT_READ: i16 = -1;
-    const EVFILT_VNODE: i16 = -4;
-    const EV_ADD: u16 = 0x0001;
-    const EV_ENABLE: u16 = 0x0004;
-    const EV_CLEAR: u16 = 0x0020;
-
-    const NOTE_DELETE: u32 = 0x0000_0001;
-    const NOTE_WRITE: u32 = 0x0000_0002;
-    const NOTE_EXTEND: u32 = 0x0000_0004;
-    const NOTE_ATTRIB: u32 = 0x0000_0008;
-    const NOTE_LINK: u32 = 0x0000_0010;
-    const NOTE_RENAME: u32 = 0x0000_0020;
-    const NOTE_REVOKE: u32 = 0x0000_0040;
-
-    const VNODE_FLAGS: u32 =
-        NOTE_DELETE | NOTE_WRITE | NOTE_EXTEND | NOTE_ATTRIB | NOTE_LINK | NOTE_RENAME | NOTE_REVOKE;
-
-    pub struct SysKqueueDriver {
-        kq: i64,
-        wake_read_fd: i64,
-        wake: Arc<PipeWake>,
-        fd_to_rel: HashMap<i64, String>,
-        rel_to_fd: HashMap<String, i64>,
-    }
-
-    impl SysKqueueDriver {
-        pub fn new() -> Result<Self, String> {
-            let (kq, kerr) = crate::sys::kqueue_create();
-            if kq < 0 {
-                return Err(format!("kqueue failed (errno {kerr})"));
-            }
-            let (rfd, wfd) = match crate::sys::pipe_nonblock() {
-                Ok(pair) => pair,
-                Err(e) => {
-                    let _ = crate::sys::close(kq);
-                    return Err(format!("pipe failed (errno {e})"));
-                }
-            };
-            let wake_ev = [Kevent {
-                ident: rfd as usize,
-                filter: EVFILT_READ,
-                flags: EV_ADD | EV_ENABLE | EV_CLEAR,
-                fflags: 0,
-                data: 0,
-                udata: std::ptr::null_mut(),
-            }];
-            let mut empty = [];
-            let (r, e) = crate::sys::kevent_wait(kq, &wake_ev, &mut empty, Some(0));
-            if r < 0 {
-                let _ = crate::sys::close(rfd);
-                let _ = crate::sys::close(wfd);
-                let _ = crate::sys::close(kq);
-                return Err(format!("kevent wake registration failed (errno {e})"));
-            }
-            Ok(Self {
-                kq,
-                wake_read_fd: rfd,
-                wake: Arc::new(PipeWake {
-                    write_fd: Mutex::new(wfd),
-                }),
-                fd_to_rel: HashMap::new(),
-                rel_to_fd: HashMap::new(),
-            })
-        }
-
-        fn drain_wake_pipe(&self) {
-            let mut tmp = [0u8; 64];
-            loop {
-                let (n, _) = crate::sys::read(self.wake_read_fd, &mut tmp);
-                if n <= 0 {
-                    break;
-                }
-            }
-        }
-    }
-
-    impl Drop for SysKqueueDriver {
-        fn drop(&mut self) {
-            for fd in self.fd_to_rel.keys() {
-                let _ = crate::sys::close(*fd);
-            }
-            if self.wake_read_fd >= 0 {
-                let _ = crate::sys::close(self.wake_read_fd);
-            }
-            if self.kq >= 0 {
-                let _ = crate::sys::close(self.kq);
-            }
-        }
-    }
-
-    impl OsWatchDriver for SysKqueueDriver {
-        fn backend_name(&self) -> &'static str {
-            "kqueue"
-        }
-
-        fn is_event_driven(&self) -> bool {
-            true
-        }
-
-        fn add_dir(&mut self, abs_dir: &Path, rel_dir: &str) -> Result<(), String> {
-            if self.rel_to_fd.contains_key(rel_dir) {
-                return Ok(());
-            }
-            let path_bytes = abs_dir.as_os_str().as_encoded_bytes();
-            let (fd, err) = crate::sys::open_evtonly(path_bytes);
-            if fd < 0 {
-                return Err(format!(
-                    "open(O_EVTONLY, `{}`) failed (errno {err})",
-                    abs_dir.display()
-                ));
-            }
-            let ev = [Kevent {
-                ident: fd as usize,
-                filter: EVFILT_VNODE,
-                flags: EV_ADD | EV_ENABLE | EV_CLEAR,
-                fflags: VNODE_FLAGS,
-                data: 0,
-                udata: std::ptr::null_mut(),
-            }];
-            let mut empty = [];
-            let (r, e) = crate::sys::kevent_wait(self.kq, &ev, &mut empty, Some(0));
-            if r < 0 {
-                let _ = crate::sys::close(fd);
-                return Err(format!("kevent add dir failed (errno {e})"));
-            }
-            self.fd_to_rel.insert(fd, rel_dir.to_string());
-            self.rel_to_fd.insert(rel_dir.to_string(), fd);
-            Ok(())
-        }
-
-        fn remove_dir(&mut self, rel_dir: &str) {
-            let to_remove: Vec<(String, i64)> = self
-                .rel_to_fd
-                .iter()
-                .filter(|(k, _)| {
-                    *k == rel_dir
-                        || (!rel_dir.is_empty()
-                            && k.strip_prefix(rel_dir)
-                                .is_some_and(|rest| rest.starts_with('/')))
-                })
-                .map(|(k, &fd)| (k.clone(), fd))
-                .collect();
-            for (k, fd) in to_remove {
-                self.rel_to_fd.remove(&k);
-                self.fd_to_rel.remove(&fd);
-                let _ = crate::sys::close(fd);
-            }
-        }
-
-        fn rename_dir(&mut self, old_rel: &str, new_rel: &str) {
-            let updates: Vec<(i64, String, String)> = self
-                .fd_to_rel
-                .iter()
-                .filter_map(|(&fd, rel)| {
-                    if rel == old_rel {
-                        Some((fd, rel.clone(), new_rel.to_string()))
-                    } else if let Some(rest) = rel.strip_prefix(old_rel) {
-                        if rest.starts_with('/') {
-                            Some((fd, rel.clone(), format!("{new_rel}{rest}")))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            for (fd, old_k, new_k) in updates {
-                self.rel_to_fd.remove(&old_k);
-                self.fd_to_rel.insert(fd, new_k.clone());
-                self.rel_to_fd.insert(new_k, fd);
-            }
-        }
-
-        fn watched_dir_count(&self) -> usize {
-            self.fd_to_rel.len()
-        }
-
-        fn wait_events(
-            &mut self,
-            timeout_ms: Option<u64>,
-            out: &mut Vec<RawOsEvent>,
-        ) -> Result<(), String> {
-            let mut events = [Kevent::default(); 64];
-            let (n, err) = crate::sys::kevent_wait(self.kq, &[], &mut events, timeout_ms);
-            if n < 0 {
-                if err == 4 {
-                    return Ok(());
-                }
-                return Err(format!("kevent wait failed (errno {err})"));
-            }
-            for ev in &events[..n as usize] {
-                if ev.ident as i64 == self.wake_read_fd {
-                    self.drain_wake_pipe();
-                    out.push(RawOsEvent::Wakeup);
-                } else if ev.filter == EVFILT_VNODE {
-                    let fd = ev.ident as i64;
-                    if let Some(rel_dir) = self.fd_to_rel.get(&fd).cloned() {
-                        out.push(RawOsEvent::DirChanged { rel_dir });
-                    }
-                }
-            }
-            Ok(())
-        }
-
-        fn wake_handle(&self) -> Arc<dyn WakeTrigger> {
-            self.wake.clone()
-        }
-    }
-}
+#[cfg(target_os = "macos")]
+#[path = "watch_darwin.rs"]
+mod darwin_driver;
 
 /// Start a watcher using the best available native kernel driver on this platform.
 pub fn start_watcher(root: &Path, cfg: WatchConfig) -> Result<Watcher, String> {
@@ -593,7 +384,7 @@ pub fn start_watcher(root: &Path, cfg: WatchConfig) -> Result<Watcher, String> {
     }
     #[cfg(target_os = "macos")]
     {
-        match darwin_driver::SysKqueueDriver::new() {
+        match darwin_driver::KqueueDriver::new(cfg.poll_fallback_ms) {
             Ok(driver) => return Watcher::start(root, cfg, driver),
             Err(_) => {}
         }
@@ -1022,6 +813,8 @@ mod tests {
         let watcher = start_watcher(&root, fast_cfg()).expect("start watcher");
         #[cfg(target_os = "linux")]
         assert_eq!(watcher.backend_name(), "inotify");
+        #[cfg(target_os = "macos")]
+        assert_eq!(watcher.backend_name(), "kqueue");
 
         // Fresh query against empty since returns all existing files.
         let fresh = watcher.query_since("", &WatchExpr::Suffix("cinch".into()));
@@ -1088,6 +881,17 @@ mod tests {
         assert_eq!(batch.events[0].rel_path, "Game.cinch");
         assert_eq!(batch.events[0].kind, ChangeKind::Modified);
         assert!(batch.events[0].exists);
+
+        // The atomic save replaced the inode. Ordinary writes must follow
+        // the replacement, including a write that leaves the file size alone.
+        fs::write(&target, "module Game where\n  speed = 98\n").unwrap();
+        let next = watcher
+            .wait_since(&batch.clock, &WatchExpr::Suffix("cinch".into()), Some(2000))
+            .expect("wait")
+            .expect("edit after atomic save");
+        assert_eq!(next.events.len(), 1);
+        assert_eq!(next.events[0].rel_path, "Game.cinch");
+        assert_eq!(next.events[0].kind, ChangeKind::Modified);
 
         let _ = fs::remove_dir_all(&root);
     }

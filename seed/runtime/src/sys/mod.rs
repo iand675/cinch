@@ -610,35 +610,8 @@ pub(crate) fn ppoll_fds(fds: &mut [PollFd], timeout_ms: Option<u64>) -> (i64, i6
     back::ppoll_fds(fds, timeout_ms)
 }
 
-#[cfg(target_os = "macos")]
-pub(crate) use back::Kevent;
-
-#[cfg(target_os = "macos")]
-pub(crate) fn kqueue_create() -> (i64, i64) {
-    back::kqueue_create()
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn kevent_wait(
-    kq: i64,
-    changes: &[Kevent],
-    events: &mut [Kevent],
-    timeout_ms: Option<u64>,
-) -> (i64, i64) {
-    back::kevent_wait(kq, changes, events, timeout_ms)
-}
-
-#[cfg(target_os = "macos")]
-pub(crate) fn open_evtonly(path: &[u8]) -> (i64, i64) {
-    match with_name(path, back::open_evtonly) {
-        Ok(res) => res,
-        Err(e) => (-1, e),
-    }
-}
-
 #[cfg(any(
     target_os = "linux",
-    target_os = "macos",
     target_os = "freebsd",
     target_os = "openbsd",
     target_os = "netbsd",

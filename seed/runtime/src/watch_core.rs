@@ -73,6 +73,16 @@ pub trait OsWatchDriver: Send + 'static {
     fn add_dir(&mut self, abs_dir: &Path, rel_dir: &str) -> Result<(), String>;
     fn remove_dir(&mut self, rel_dir: &str);
     fn rename_dir(&mut self, old_rel: &str, new_rel: &str);
+    /// Update a per-file watch, if the backend needs one. A new registration
+    /// requires a fresh metadata snapshot so writes before registration are indexed.
+    fn update_file_watch(
+        &mut self,
+        _abs: &Path,
+        _rel: &str,
+        _metadata: Option<&fs::Metadata>,
+    ) -> bool {
+        false
+    }
     fn watched_dir_count(&self) -> usize;
     fn wait_events(
         &mut self,
@@ -1253,9 +1263,7 @@ fn reconcile_dirty<D: OsWatchDriver>(
         }
     }
 
-    let watched_dirs = driver.watched_dir_count();
     let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
-    guard.watched_dirs = watched_dirs;
 
     // Include previously indexed entries under any scanned/deleted directory so
     // deletions inside renamed/removed directories are detected.
@@ -1284,10 +1292,11 @@ fn reconcile_dirty<D: OsWatchDriver>(
             continue;
         }
         let abs = root.join(&rel);
-        if reconcile_one_path(&abs, &rel, cfg, &mut guard.entries, next_tick) {
+        if reconcile_one_path(&abs, &rel, cfg, driver, &mut guard.entries, next_tick) {
             changed_any = true;
         }
     }
+    guard.watched_dirs = driver.watched_dir_count();
 
     if changed_any {
         guard.tick = next_tick;
@@ -1308,9 +1317,7 @@ fn reconcile_full_recrawl<D: OsWatchDriver>(
     collect_tree_and_watch(root, "", matcher, driver, &mut fresh_paths);
     let mut all_paths: BTreeSet<String> = fresh_paths.into_iter().collect();
 
-    let watched_dirs = driver.watched_dir_count();
     let mut guard = state.0.lock().unwrap_or_else(|e| e.into_inner());
-    guard.watched_dirs = watched_dirs;
     guard.recrawl_requested = false;
     guard.recrawls += 1;
     if is_overflow {
@@ -1328,10 +1335,11 @@ fn reconcile_full_recrawl<D: OsWatchDriver>(
             continue;
         }
         let abs = root.join(&rel);
-        if reconcile_one_path(&abs, &rel, cfg, &mut guard.entries, next_tick) {
+        if reconcile_one_path(&abs, &rel, cfg, driver, &mut guard.entries, next_tick) {
             changed_any = true;
         }
     }
+    guard.watched_dirs = driver.watched_dir_count();
 
     if is_overflow {
         guard.tick = next_tick;
@@ -1347,14 +1355,27 @@ fn reconcile_full_recrawl<D: OsWatchDriver>(
     }
 }
 
-fn reconcile_one_path(
+fn watched_metadata<D: OsWatchDriver>(
+    abs: &Path,
+    rel: &str,
+    driver: &mut D,
+) -> std::io::Result<fs::Metadata> {
+    let metadata = fs::symlink_metadata(abs);
+    if driver.update_file_watch(abs, rel, metadata.as_ref().ok()) {
+        return fs::symlink_metadata(abs);
+    }
+    metadata
+}
+
+fn reconcile_one_path<D: OsWatchDriver>(
     abs: &Path,
     rel: &str,
     cfg: &WatchConfig,
+    driver: &mut D,
     entries: &mut BTreeMap<String, FileEntry>,
     next_tick: u64,
 ) -> bool {
-    match fs::symlink_metadata(abs) {
+    match watched_metadata(abs, rel, driver) {
         Ok(meta) => {
             let is_dir = meta.is_dir();
             let size = if is_dir { 0 } else { meta.len() };
@@ -1481,7 +1502,7 @@ fn crawl_and_watch_dir<D: OsWatchDriver>(
             continue;
         }
         let abs = item.path();
-        let meta = match fs::symlink_metadata(&abs) {
+        let meta = match watched_metadata(&abs, &rel, driver) {
             Ok(m) => m,
             Err(_) => continue,
         };
