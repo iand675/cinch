@@ -21,6 +21,7 @@ Every generated declaration is parsed and checked through the same type, effect,
 | `generate do ...` | Compile-time generator block executed at its declaration position. |
 | `import stage Module` | Compile-time staging dependency on another module's macros and `stage` definitions. |
 | `import data "file.ext" as name` | Compile-time conversion of a data file into a constant binding. |
+| `syntax name where ...` / `import syntax Mod as alias` | Declarative embedded DSL grammars invoked as `alias!{...}`; see [Syntax islands](33-syntax-islands.md). |
 
 # Hygienic declaration macros
 
