@@ -17,7 +17,7 @@ module Cinch.Core where
   import Cinch.Guarded
   import Cinch.ExportType (export-global)
   import Cinch.Document
-  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-to-list)
+  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-to-list, hash-map-is-empty)
   import Data.Bytes (bytes-len, bytes-get)
   import Data.Nat (nat-to-int, nat-from-int, nat-div, nat-to-i64)
   import Data.Int (int-div, int-rem, int-to-i64)
@@ -86,6 +86,7 @@ module Cinch.Core where
   export TotalCoreSources, total-core-sources, core-sources-profile, core-sources-data, core-sources-definitions, indexed-source-function
   export extend-total-core-sources, core-sources-index, with-core-source-declarations, extend-core-source-primitives, extend-structural-core-registry
   export indexed-source-definition, replace-source-definition
+  export rewrite-core-use-roles, rewrite-core-definition-use-roles, rewrite-total-core-sources-use-roles
   export core-source-body, core-source-function, core-total-function-uses-native, core-total-function-names, core-method-total-function
   export core-type
   export CoreGiven, CoreEvidence, CENeeded, CEGiven, CECopy, CEKernel, CEBoxed, CEInstance
@@ -94,7 +95,7 @@ module Cinch.Core where
   export checked-core-method-body
   export core-term-identical, core-patterns-identical
   export map-givens, map-evidence, map-evidences, scheme-closed, declaration-scheme-closed
-  export map-pattern-types, map-term-types, normalize-pattern-types, normalize-term-types, abstract-term, seal-definition, core-definition-closed
+  export map-pattern-types, map-term-types, normalize-pattern-types, normalize-term-types, refresh-certificates-preserving, abstract-term, seal-definition, core-definition-closed
   export core-quotation-closed
   export core-definition-refusal, core-definition-refusal-with-families, core-definition-refusal-with
   export rewrite-proof-refusal
@@ -4813,6 +4814,101 @@ module Cinch.Core where
   refresh-after-term gamma facts first rest = let (scope, live) = term-scope gamma facts first in
     refresh-certificates scope live rest
 
+  refresh-case-alternatives-preserving :: ProofScope -> List Proposition -> CoreTerm -> CoreTerm -> CoreTerm
+  refresh-case-alternatives-preserving gamma facts value alternatives =
+    refresh-case-alternatives-with-preserving gamma facts value [] alternatives
+  refresh-case-alternatives-with-preserving :: ProofScope -> List Proposition -> CoreTerm -> List PriorCaseGuard -> CoreTerm -> CoreTerm
+  refresh-case-alternatives-with-preserving gamma facts value priors alternatives = case alternatives of
+    CAlternative sp pattern body rest -> let bound = scope-case-pattern gamma facts value pattern in
+      let branch-facts = prior-guard-case-facts bound facts value pattern priors <> case-branch-facts bound facts value pattern True in
+      let refreshed = refresh-certificates-preserving bound branch-facts body in
+      CAlternative sp pattern refreshed
+        (refresh-case-alternatives-with-preserving (proof-after-writes gamma (guard-fallthrough-writes refreshed)) (case-rest-facts gamma facts value pattern refreshed) value (extend-case-guards bound branch-facts pattern refreshed priors) rest)
+    other -> other
+  refresh-certificates-preserving :: ProofScope -> List Proposition -> CoreTerm -> CoreTerm
+  refresh-certificates-preserving gamma facts term = case term of
+    CHandler s ty returned operations -> CHandler s ty (refresh-certificates-preserving gamma facts returned) (refresh-certificates-preserving gamma facts operations)
+    CHandle s ty label residual body handled-by -> CHandle s ty label residual (refresh-after-term-preserving gamma facts handled-by body) (refresh-certificates-preserving gamma facts handled-by)
+    CHandlerOperation s slot openings row closure rest -> CHandlerOperation s slot openings row (refresh-certificates-preserving gamma facts closure) (refresh-certificates-preserving gamma facts rest)
+    CInt sp (URefine id name carrier predicate) text -> term
+    CRefineProof s ty witness body -> CRefineProof s ty (refresh-after-term-preserving gamma facts body witness) (refresh-certificates-preserving gamma facts body)
+    CRefine s ty evidence body -> let out = refresh-certificates-preserving gamma facts body in
+      if certified-refinement gamma facts ty evidence out then CRefine s ty evidence out
+      else case scoped-prove-refinement gamma facts ty out of Some fresh -> CRefine s ty fresh out; None -> CRefine s ty evidence out
+    CForget s ty body -> CForget s ty (refresh-certificates-preserving gamma facts body)
+    CCast s ty body -> CCast s ty (refresh-certificates-preserving gamma facts body)
+    CRequire s ty body -> case ty of
+      URequire predicates result -> case scoped-core-predicates gamma predicates of Some ps -> CRequire s ty (refresh-certificates-preserving gamma (ps <> facts) body); None -> term
+      other -> term
+    CDischarge s ty evidence dict-free body -> let call = refresh-certificates-preserving gamma facts body in
+      if discharged gamma facts ty evidence call then CDischarge s ty evidence dict-free call
+      else let (scope, live) = discharge-scope gamma facts call in
+        case scoped-prove-predicates scope live (core-type call) of
+          Some fresh -> CDischarge s ty fresh False call
+          None -> CDischarge s ty evidence dict-free call
+    CProved s ty evidence body -> let out = refresh-certificates-preserving gamma facts body in
+      if certified-operation gamma facts ty evidence out then CProved s ty evidence out
+      else case out of
+        CPrimitive at result op (CArgument a first (CArgument b second (CArgumentsEnd end))) ->
+          if same-number-sort ty result && same-number-sort result (core-type first) then
+            (case scoped-prove-operation gamma facts op first second of
+              Some fresh -> CProved s ty fresh out
+              None -> CProved s ty evidence out)
+          else CProved s ty evidence out
+        other -> CProved s ty evidence out
+    CApply s ty f x -> CApply s ty (refresh-certificates-preserving gamma facts f) (refresh-after-term-preserving gamma facts f x)
+    CApplyEff s ty row f x -> CApplyEff s ty row (refresh-certificates-preserving gamma facts f) (refresh-after-term-preserving gamma facts f x)
+    CErasedApply s ty row f witness -> CErasedApply s ty row (refresh-certificates-preserving gamma facts f) (refresh-after-term-preserving gamma facts f witness)
+    CProofSearch s predicate assumption evidence ->
+      if scoped-erased-witness gamma facts predicate term then term else case prove-erased-goal gamma facts predicate assumption of
+        Some fresh -> CProofSearch s predicate assumption fresh
+        None -> if assumption then term else case prove-omega-erased-goal gamma facts predicate of
+          Some fresh -> CProofSearch s predicate False fresh
+          None -> term
+    CProofComb s predicate rule args -> if rule == "with" then (case args of
+      CArgument a (CProofRef b premise id name) (CArgument c evidence (CArgument d closing (CArgumentsEnd end))) ->
+        let checked = refresh-certificates-preserving gamma facts evidence in
+        CProofComb s predicate rule (CArgument a (CProofRef b premise id name) (CArgument c checked (CArgument d (refresh-certificates-preserving (scope-erased id premise gamma) facts closing) (CArgumentsEnd end))))
+      other -> term) else CProofComb s predicate rule (refresh-certificates-preserving gamma facts args)
+    CDecision s ty predicate condition -> CDecision s ty predicate (refresh-certificates-preserving gamma facts condition)
+    CScope s ty region evidence callback -> CScope s ty region evidence (refresh-certificates-preserving gamma facts callback)
+    CMemoScope s ty region body -> CMemoScope s ty region (refresh-certificates-preserving gamma facts body)
+    CSpawn s ty token body -> CSpawn s ty (refresh-certificates-preserving gamma facts token) (refresh-certificates-preserving gamma facts body)
+    CJoin s ty token body -> CJoin s ty (refresh-certificates-preserving gamma facts token) (refresh-certificates-preserving gamma facts body)
+    CWith s ty given value body -> CWith s ty given (refresh-certificates-preserving gamma facts value) (refresh-after-term-preserving gamma facts value body)
+    CLambda s ty pattern body -> let writes = [(s, (None :: Option UType))] in
+      CLambda s ty pattern (refresh-certificates-preserving (proof-pattern pattern (proof-after-writes gamma writes)) (facts-after-writes gamma facts writes) body)
+    CLet s ty id name sc rhs body -> let value = refresh-certificates-preserving gamma facts rhs in
+      let writes = core-mutable-writes value in
+      let base = case scoped-core-let-fact gamma facts id sc value of Some p -> p : facts; None -> facts in
+      let more = let-abort-narrowing-facts gamma base value in
+      CLet s ty id name sc value (refresh-certificates-preserving (proof-after-writes (scope-let gamma facts id sc value) writes) (facts-after-writes gamma more writes) body)
+    CRecursiveFunctions s ty members body -> let bound = recursive-proof-scope gamma members in
+      CRecursiveFunctions s ty (map-recursive-functions (refresh-certificates-preserving bound facts) members) (refresh-certificates-preserving bound facts body)
+    CRecursiveValues s ty region members body ->
+      let (bound, live) = recursive-value-proof-scope gamma facts members in
+      CRecursiveValues s ty region (map-recursive-functions (refresh-certificates-preserving bound live) members) (refresh-certificates-preserving bound live body)
+    CIf s ty condition yes no -> let c = refresh-certificates-preserving gamma facts condition in
+      CIf s ty c (refresh-certificates-preserving (proof-after-writes gamma (scoped-branch-writes c True)) (scoped-branch-facts gamma facts c True) yes)
+        (refresh-certificates-preserving (proof-after-writes gamma (scoped-branch-writes c False)) (scoped-branch-facts gamma facts c False) no)
+    CCase s ty value alts -> let scrutinee = refresh-certificates-preserving gamma facts value in
+      let (scope, live) = term-scope gamma facts scrutinee in
+      CCase s ty scrutinee (refresh-case-alternatives-preserving scope live scrutinee alts)
+    CTuple s ty fields -> CTuple s ty (refresh-certificates-preserving gamma facts fields)
+    CPolyIntro s ty ids body -> CPolyIntro s ty ids (refresh-certificates-preserving gamma facts body)
+    CPolyElim s ty value args -> CPolyElim s ty (refresh-certificates-preserving gamma facts value) args
+    CQualIntro s ty givens body -> CQualIntro s ty givens (refresh-certificates-preserving gamma facts body)
+    CQualElim s ty value evidence -> CQualElim s ty (refresh-certificates-preserving gamma facts value) evidence
+    CPrimitive s ty op args -> CPrimitive s ty op (refresh-certificates-preserving gamma facts args)
+    CGuard s ty condition body -> let c = refresh-certificates-preserving gamma facts condition in
+      CGuard s ty c (refresh-certificates-preserving (proof-after-writes gamma (scoped-branch-writes c True)) (scoped-branch-facts gamma facts c True) body)
+    CArgument s value rest -> CArgument s (refresh-certificates-preserving gamma facts value) (refresh-after-term-preserving gamma facts value rest)
+    CAlternative s pattern body rest -> CAlternative s pattern (refresh-certificates-preserving (proof-pattern pattern gamma) facts body) (refresh-certificates-preserving gamma facts rest)
+    other -> term
+  refresh-after-term-preserving :: ProofScope -> List Proposition -> CoreTerm -> CoreTerm -> CoreTerm
+  refresh-after-term-preserving gamma facts first rest = let (scope, live) = term-scope gamma facts first in
+    refresh-certificates-preserving scope live rest
+
   -- Preconditions are proof metadata. Calls retain their obligation until a
   -- CDischarge checks it; CRequire is permitted only at a declared boundary.
   contract-equal :: UType -> UType -> Bool
@@ -6711,7 +6807,13 @@ module Cinch.Core where
     CLocal s ty id name [] -> scope-index gamma id name ty
     CLet _ _ _ _ _ _ _ -> None
     other -> case core-arithmetic gamma facts term of
-      Some value -> case arithmetic-index gamma value of Some index -> let out = UIndex (core-type term) index in if valid-type out && index-runtime-admissible (core-type term) index then Some out else None; None -> None
+      Some value -> case arithmetic-index gamma value of
+        Some index ->
+          let out = UIndex (core-type term) index in
+          if valid-type out && index-runtime-admissible (core-type term) index
+            && (case index-arithmetic gamma (core-type term) index of Some _ -> True; None -> False)
+          then Some out else None
+        None -> None
       None -> None
   core-utype-has-bisim :: UType -> Bool
   core-utype-has-bisim ty = case ty of
@@ -8179,6 +8281,91 @@ module Cinch.Core where
     TotalCoreSources (hash-map-insert name (definition, duplicate) resolved)
       (if replace-native then hash-map-insert spelling definition native else native)
       (TotalCoreIndex (if duplicate then index else hash-map-insert name definition index)) primitives declarations profile
+  rewrite-core-use-roles :: HashMap String String -> CoreTerm -> CoreTerm
+  rewrite-core-use-roles roles term = if hash-map-is-empty roles then term else case term of
+    CUse s ty name role actuals ->
+      let next-role = if role == "external" then (case hash-map-lookup name roles of Some updated -> updated; None -> role) else role in
+      CUse s ty name next-role actuals
+    CQualifiedUse s ty name role actuals evidence ->
+      let next-role = if role == "external" then (case hash-map-lookup name roles of Some updated -> updated; None -> role) else role in
+      CQualifiedUse s ty name next-role actuals evidence
+    CLocal s ty id name actuals -> term
+    CProofRef s ty id name -> term
+    CProofRefl s predicate -> term
+    CProofSearch s predicate assumption evidence -> term
+    CProofComb s predicate rule args -> CProofComb s predicate rule (rewrite-core-use-roles roles args)
+    CProofTodo s predicate reason -> term
+    CDecision s ty predicate condition -> CDecision s ty predicate (rewrite-core-use-roles roles condition)
+    CMethod s ty name owner slot actuals evidence -> term
+    CInt s ty text -> term
+    CString s ty text -> term
+    CChar s ty text -> term
+    CSymbol s ty text -> term
+    CUnit s ty -> term
+    CApply s ty fun arg -> CApply s ty (rewrite-core-use-roles roles fun) (rewrite-core-use-roles roles arg)
+    CErasedApply s ty row fun witness -> CErasedApply s ty row (rewrite-core-use-roles roles fun) (rewrite-core-use-roles roles witness)
+    CApplyEff s ty row fun arg -> CApplyEff s ty row (rewrite-core-use-roles roles fun) (rewrite-core-use-roles roles arg)
+    CScope s ty region evidence callback -> CScope s ty region evidence (rewrite-core-use-roles roles callback)
+    CMemoScope s ty region body -> CMemoScope s ty region (rewrite-core-use-roles roles body)
+    CSpawn s ty token body -> CSpawn s ty (rewrite-core-use-roles roles token) (rewrite-core-use-roles roles body)
+    CJoin s ty token body -> CJoin s ty (rewrite-core-use-roles roles token) (rewrite-core-use-roles roles body)
+    CWith s ty given value body -> CWith s ty given (rewrite-core-use-roles roles value) (rewrite-core-use-roles roles body)
+    CHandler s ty returned operations -> CHandler s ty (rewrite-core-use-roles roles returned) (rewrite-core-use-roles roles operations)
+    CHandle s ty label residual body handled-by -> CHandle s ty label residual (rewrite-core-use-roles roles body) (rewrite-core-use-roles roles handled-by)
+    CHandlerOperation s slot openings row closure rest -> CHandlerOperation s slot openings row (rewrite-core-use-roles roles closure) (rewrite-core-use-roles roles rest)
+    CHandlerEnd s -> term
+    CLambda s ty p body -> CLambda s ty p (rewrite-core-use-roles roles body)
+    CLet s ty id name sc rhs body -> CLet s ty id name sc (rewrite-core-use-roles roles rhs) (rewrite-core-use-roles roles body)
+    CRecursiveFunctions s ty members body -> CRecursiveFunctions s ty (rewrite-core-use-roles roles members) (rewrite-core-use-roles roles body)
+    CRecursiveValues s ty region members body -> CRecursiveValues s ty region (rewrite-core-use-roles roles members) (rewrite-core-use-roles roles body)
+    CRecursiveBinding id name value rest -> CRecursiveBinding id name (rewrite-core-use-roles roles value) (rewrite-core-use-roles roles rest)
+    CRecursiveBindingsEnd -> term
+    CIf s ty condition yes no -> CIf s ty (rewrite-core-use-roles roles condition) (rewrite-core-use-roles roles yes) (rewrite-core-use-roles roles no)
+    CCase s ty value alts -> CCase s ty (rewrite-core-use-roles roles value) (rewrite-core-use-roles roles alts)
+    CTuple s ty fields -> CTuple s ty (rewrite-core-use-roles roles fields)
+    CPolyIntro s ty ids body -> CPolyIntro s ty ids (rewrite-core-use-roles roles body)
+    CPolyElim s ty value args -> CPolyElim s ty (rewrite-core-use-roles roles value) args
+    CQualIntro s ty givens body -> CQualIntro s ty givens (rewrite-core-use-roles roles body)
+    CQualElim s ty value evidence -> CQualElim s ty (rewrite-core-use-roles roles value) evidence
+    CPrimitive s ty name args -> CPrimitive s ty name (rewrite-core-use-roles roles args)
+    CProved s ty evidence body -> CProved s ty evidence (rewrite-core-use-roles roles body)
+    CRefine s ty evidence body -> CRefine s ty evidence (rewrite-core-use-roles roles body)
+    CRefineProof s ty witness body -> CRefineProof s ty (rewrite-core-use-roles roles witness) (rewrite-core-use-roles roles body)
+    CForget s ty body -> CForget s ty (rewrite-core-use-roles roles body)
+    CCast s ty body -> CCast s ty (rewrite-core-use-roles roles body)
+    CRequire s ty body -> CRequire s ty (rewrite-core-use-roles roles body)
+    CDischarge s ty evidence dictionary-free body -> CDischarge s ty evidence dictionary-free (rewrite-core-use-roles roles body)
+    CGuard s ty guard rhs -> CGuard s ty (rewrite-core-use-roles roles guard) (rewrite-core-use-roles roles rhs)
+    CArgument s x rest -> CArgument s (rewrite-core-use-roles roles x) (rewrite-core-use-roles roles rest)
+    CArgumentsEnd s -> term
+    CAlternative s p body rest -> CAlternative s p (rewrite-core-use-roles roles body) (rewrite-core-use-roles roles rest)
+    CAlternativesEnd s -> term
+    CError s -> term
+  rewrite-core-clauses-use-roles :: HashMap String String -> List CoreClause -> List CoreClause
+  rewrite-core-clauses-use-roles roles clauses = case clauses of
+    [] -> []
+    CoreClause sp patterns body : rest -> CoreClause sp patterns (rewrite-core-use-roles roles body) : rewrite-core-clauses-use-roles roles rest
+  rewrite-core-definition-use-roles :: HashMap String String -> CoreDefinition -> CoreDefinition
+  rewrite-core-definition-use-roles roles definition = if hash-map-is-empty roles then definition else case definition of
+    CoreDefinition sp name sc openings givens private clauses -> CoreDefinition sp name sc openings givens private (rewrite-core-clauses-use-roles roles clauses)
+  rewrite-resolved-role-rows :: HashMap String String -> List (String, (CoreDefinition, Bool)) -> HashMap String (CoreDefinition, Bool) -> HashMap String (CoreDefinition, Bool)
+  rewrite-resolved-role-rows roles rows acc = case rows of
+    [] -> acc
+    (key, (definition, duplicate)) : rest ->
+      rewrite-resolved-role-rows roles rest (hash-map-insert key (rewrite-core-definition-use-roles roles definition, duplicate) acc)
+  rewrite-def-role-rows :: HashMap String String -> List (String, CoreDefinition) -> HashMap String CoreDefinition -> HashMap String CoreDefinition
+  rewrite-def-role-rows roles rows acc = case rows of
+    [] -> acc
+    (key, definition) : rest ->
+      rewrite-def-role-rows roles rest (hash-map-insert key (rewrite-core-definition-use-roles roles definition) acc)
+  rewrite-total-core-sources-use-roles :: HashMap String String -> TotalCoreSources -> TotalCoreSources
+  rewrite-total-core-sources-use-roles roles sources = if hash-map-is-empty roles then sources else case sources of
+    TotalCoreSources resolved exported (TotalCoreIndex index) primitives declarations profile ->
+      TotalCoreSources
+        (rewrite-resolved-role-rows roles (hash-map-to-list resolved) hash-map-empty)
+        (rewrite-def-role-rows roles (hash-map-to-list exported) hash-map-empty)
+        (TotalCoreIndex (rewrite-def-role-rows roles (hash-map-to-list index) hash-map-empty))
+        primitives declarations profile
   indexed-source-function :: List BodyBinding -> TotalCoreSources -> List CoreData -> String -> Option TotalFunction
   indexed-source-function bindings source datas native = case source of
     TotalCoreSources resolved exported index primitives declarations profile -> (case hash-map-lookup native exported of
@@ -13936,6 +14123,7 @@ module Cinch.Core where
     if kind-equal (type-kind (core-type term)) KType && not (scheme-concludes-prop (mono (core-type term))) then
       core-proof-universal-runtime-total gamma facts term
     else case term of
+    CProofComb sp ty rule (CArgument arg (CString at carrier text) (CArgumentsEnd end)) | rule == "bv_decide" && body-types-equal carrier (UCon "String" KType) -> True
     CUse sp ty name role actuals -> name /= self &&
       (scheme-concludes-prop (mono ty) || core-proof-universal-runtime-total gamma facts term)
     CApply sp ty function argument -> core-proof-call-total gamma facts self arity origins term
@@ -14711,8 +14899,11 @@ module Cinch.Core where
     case core-bv-registers gamma facts 0 arguments of
       Some registers -> case core-bv-instructions (core-bv-little-endian gamma) (core-bv-vector-lines (core-llvm-lines (string-split-on "\n" (string-drop 5 implementation)))) registers of
         Some value -> if bool-type result then (if expression-width value /= 8 then None else
-          let canonical = BvResize 8 False (BvResize 1 False value) in
-          case prove-equality 200000 value canonical of Some certificate -> if check-equality 200000 value canonical certificate then Some (CBBoolean (BvResize 1 False value), world) else None; None -> None)
+          case value of
+            BvResize width signed inner | width == 8 && not signed && expression-width inner == 1 -> Some (CBBoolean inner, world)
+            other ->
+              let canonical = BvResize 8 False (BvResize 1 False value) in
+              case prove-equality 200000 value canonical of Some certificate -> if check-equality 200000 value canonical certificate then Some (CBBoolean (BvResize 1 False value), world) else None; None -> None)
           else case core-bv-width result of Some width -> if width == expression-width value then Some (CBWord (numeric-carrier-view result) value, world) else None; None -> None
         None -> None
       None -> None

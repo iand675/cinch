@@ -36,6 +36,7 @@ module Cinch.Lsp where
   import Cinch.Report (Diagnostic)
   import Cinch.Resolve (resolve-program-with)
   import Cinch.Stage (expand-stages-with-report, explain-expansion-errors)
+  import Cinch.SyntaxIsland (SyntaxCache, SyntaxExpandError, empty-syntax-cache, expand-syntax-islands-detailed, syntax-error-line, syntax-error-col, format-syntax-error)
   import Cinch.Type (Scheme, Quant, Requirement, scheme-params, scheme-requirements, scheme-body, display-type-text)
   import Data.Bool
   import Data.Bytes (bytes-compare, bytes-copy-range, bytes-get, bytes-len, bytes-new)
@@ -847,7 +848,21 @@ module Cinch.Lsp where
             diag : todo-warnings-from-goals rest errs
         other -> todo-warnings-from-goals rest errs
 
-  reanalyze :: LspState -> LspState
+  expand-lsp-docs :: forall r. using (io :: Io r) => String -> SyntaxCache -> List (String, String) -> List (String, String) ->{IO r, Diverge} Result (String, SyntaxExpandError) (List (String, String))
+  expand-lsp-docs root-path cache xs acc = case xs of
+    [] -> Ok (reverse acc)
+    (file, text) : rest ->
+      let anchored =
+            if string-length root-path > 0 && not (string-starts-with "/" file) then
+              string-concat-all [trim-trailing-slash root-path, "/", file]
+            else file in
+      case expand-syntax-islands-detailed cache anchored (string-to-bytes text) of
+        Err err -> Err (file, err)
+        Ok (out-bytes, next-cache) ->
+          let out-text = case string-from-bytes out-bytes of Some s -> s; None -> text in
+          expand-lsp-docs root-path next-cache rest ((file, out-text) : acc)
+
+  reanalyze :: forall r. using (io :: Io r) => LspState ->{IO r, Diverge} LspState
   reanalyze st =
     let docs = st.lsp-docs in
     let ifaces = st.lsp-interfaces in
@@ -855,10 +870,21 @@ module Cinch.Lsp where
     case docs of
       [] -> LspState (st.lsp-root-uri) (st.lsp-root-path) ifaces (st.lsp-explicit-ifaces) [] [] [] [] base-schemes (st.lsp-shutdown)
       _ : _ ->
-        let (bundle-text, bands) = build-bundle docs in
-        let bundle-bytes = string-to-bytes bundle-text in
-        let fix-headers = module-name-index (interface-fixity-headers ifaces) in
-        case parse-program-with-index "<workspace>" bundle-bytes fix-headers of
+        case expand-lsp-docs (st.lsp-root-path) empty-syntax-cache docs [] of
+          Err (file, err) ->
+            let ln = syntax-error-line err in
+            let cl = syntax-error-col err in
+            let msg = format-syntax-error err in
+            let diag = LspDiag file ln cl ln (cl + 1) 1 msg in
+            LspState (st.lsp-root-uri) (st.lsp-root-path) ifaces (st.lsp-explicit-ifaces) docs [diag] [] [] base-schemes (st.lsp-shutdown)
+          Ok expanded-docs -> reanalyze-expanded st ifaces base-schemes docs expanded-docs
+
+  reanalyze-expanded :: LspState -> List LoadedInterface -> HashMap String String -> List (String, String) -> List (String, String) -> LspState
+  reanalyze-expanded st ifaces base-schemes docs expanded-docs =
+    let (bundle-text, bands) = build-bundle expanded-docs in
+    let bundle-bytes = string-to-bytes bundle-text in
+    let fix-headers = module-name-index (interface-fixity-headers ifaces) in
+    case parse-program-with-index "<workspace>" bundle-bytes fix-headers of
           Failed bundle ->
             let diags = diags-from-parse-errors bands (bundle-errors bundle) in
             LspState (st.lsp-root-uri) (st.lsp-root-path) ifaces (st.lsp-explicit-ifaces) docs diags [] [] base-schemes (st.lsp-shutdown)
@@ -1296,7 +1322,7 @@ module Cinch.Lsp where
       Ok loaded -> loaded
       Err _ -> try-load-first-interfaces rest
 
-  handle-message :: forall r. using (io :: Io r) => LspState -> Bytes ->{IO r} (LspState, List Json, Bool)
+  handle-message :: forall r. using (io :: Io r) => LspState -> Bytes ->{IO r, Diverge} (LspState, List Json, Bool)
   handle-message st body = case parse-json "<lsp>" body of
     Failed _ -> (st, [error-response None (-32700) "parse error"], False)
     Parsed req _ ->

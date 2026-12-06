@@ -6,11 +6,11 @@ module Cinch.Export where
   import Cinch.Check (CheckedProgram)
   import Cinch.Ast (Program, Module, Decl, TypeExpr, TypeParam, Expr, EVar, module-decls, decl-name, DFun, DClass, DInstance, DForeign, DExternal, DRefine, DRecord, DCodata, DEffect, DLaw, DTypeFamily, DCapability, DInlineHint, DUpgrade, DHotpatch, UpgradeSyntax, MkUpgradeSyntax, HotpatchSpec, MkHotpatchSpec, DMutateAttr, MutateAttrSpec, MkMutateAttrSpec, MutateAttrKind, MutatePluginKind, decls-of, source-clauses-document, source-law-document, portable-law-syntax, qualify-default-clauses, TName, TApp, TArg, TArgsEnd)
   import Cinch.Infer (guarded-members, source-method-symbol, source-conditional-head, Elaboration, elaboration-bindings, elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-declarations, elaboration-law-observations, elaboration-rewrite-assumptions, elaboration-proof-todos, elaboration-repr-assumptions, TemporalRow, elaboration-type-families, elaboration-data-families, elaboration-promoted-ctors, elaboration-data-param-kinds, elaboration-promoted-fns, PromotedDataKind, PDKType, PDKNat, PDKString, PDKList, PDKTuple, PDKData, PDKArg, PDKEnd, PromotedCtorInfo, DataFamilyInfo, CheckedBinding, checked-name, checked-scheme, checked-role, checked-method-matches, checked-body-binding, checked-foreign-plan, checked-c-export, checked-intrinsic-symbol, scalar-promise-matches, source-class-default-symbol, source-class-default-clauses, portable-default-export-table, portable-default-export-lookup)
-  import Cinch.Infer (elaboration-typed-contracts-representable)
+  import Cinch.Infer (elaboration-typed-contracts-representable, elaboration-typing-contexts)
   import Cinch.Unpack (unpacked-abi)
   import Cinch.Logical (specification-names)
   import Cinch.Core (CoreEffect, CoreData, DataLayout, UniformData, UnboxedData, TransparentData, UnpackedRecord, ValueData, ValueField, CStructData, NicheData, PolyNicheData, core-data-layout, CoreConstructor, CoreDefinition, core-data-name, core-data-params, core-data-constructors, core-constructor-fields, core-method-total-function, core-definition-closed)
-  import Cinch.Typing (task-source-forwarder, task-forwarder-type)
+  import Cinch.Typing (TypingContext, data-declaration-shareable, task-source-forwarder, task-forwarder-type)
   import Cinch.Core (CoreTerm, CLocal, CUse, CApply, CApplyEff, CRequire, CDischarge, CorePattern, CPVar, CPWild, CoreClause)
   import Cinch.Guarded (check-guarded-binding)
   import Cinch.Instance
@@ -30,6 +30,7 @@ module Cinch.Export where
   import Cinch.MutationWire (native-declaration-document, native-sort-declarations, native-group-declarations)
   import Data.Nat (nat-from-int, nat-to-int)
   import Text.Lex (bytes-slice, Span)
+  import Text.Scan (string-starts-with)
   import Data.Array
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-is-empty)
   import Data.List (sort-by)
@@ -516,6 +517,98 @@ module Cinch.Export where
     [] -> False
     (DCapability sp name) : rest -> name == owner || is-capability-decl owner rest
     other : rest -> is-capability-decl owner rest
+  json-array-length :: Json -> Nat
+  json-array-length rows = case rows of
+    JArr _ rest -> 1 + json-array-length rest
+    other -> 0
+  surface-has-symbol :: String -> Json -> Bool
+  surface-has-symbol sym surface = case public-name sym surface of
+    Some _ -> True
+    None -> False
+  type-mentions-private-local :: String -> Json -> UType -> Bool
+  type-mentions-private-local owner-module surface ty = case ty of
+    UCon sym kind -> case export-global sym of
+      Ok pub -> nominal-owner pub == owner-module && not (surface-has-symbol sym surface)
+      Err _ -> False
+    UApp f x -> type-mentions-private-local owner-module surface f || type-mentions-private-local owner-module surface x
+    UFun a b -> type-mentions-private-local owner-module surface a || type-mentions-private-local owner-module surface b
+    UFunEff a row b -> type-mentions-private-local owner-module surface a || type-mentions-private-local owner-module surface row || type-mentions-private-local owner-module surface b
+    UUsageArrow _ arrow -> type-mentions-private-local owner-module surface arrow
+    UProofFun p row r -> type-mentions-private-local owner-module surface p || type-mentions-private-local owner-module surface row || type-mentions-private-local owner-module surface r
+    UPi _ _ a row b -> type-mentions-private-local owner-module surface a || type-mentions-private-local owner-module surface row || type-mentions-private-local owner-module surface b
+    URow labels -> type-mentions-private-local owner-module surface labels
+    URowJoin a b -> type-mentions-private-local owner-module surface a || type-mentions-private-local owner-module surface b
+    UTuple fields -> type-mentions-private-local owner-module surface fields
+    USigma _ _ d b -> type-mentions-private-local owner-module surface d || type-mentions-private-local owner-module surface b
+    UForall _ b -> type-mentions-private-local owner-module surface b
+    UQual qs b -> uquals-mention-private-local owner-module surface qs || type-mentions-private-local owner-module surface b
+    UVia inner _ -> type-mentions-private-local owner-module surface inner
+    UArg first rest -> type-mentions-private-local owner-module surface first || type-mentions-private-local owner-module surface rest
+    URequire a b -> type-mentions-private-local owner-module surface a || type-mentions-private-local owner-module surface b
+    URefine _ _ c p -> type-mentions-private-local owner-module surface c || type-mentions-private-local owner-module surface p
+    URefineFormer _ _ b -> type-mentions-private-local owner-module surface b
+    UIndex c _ -> type-mentions-private-local owner-module surface c
+    UIndexForget a -> type-mentions-private-local owner-module surface a
+    UIndexPromote a -> type-mentions-private-local owner-module surface a
+    UIndexByteLength a -> type-mentions-private-local owner-module surface a
+    UIndexMeasure _ a -> type-mentions-private-local owner-module surface a
+    UIndexStringLength a -> type-mentions-private-local owner-module surface a
+    UIndexBorrowRead a -> type-mentions-private-local owner-module surface a
+    UIndexList a b -> type-mentions-private-local owner-module surface a || type-mentions-private-local owner-module surface b
+    UIndexTuple a b -> type-mentions-private-local owner-module surface a || type-mentions-private-local owner-module surface b
+    UIndexCall _ args -> type-mentions-private-local owner-module surface args
+    UIndexStructural _ actuals args -> type-mentions-private-local owner-module surface actuals || type-mentions-private-local owner-module surface args
+    UIndexConstructor _ arrow input -> type-mentions-private-local owner-module surface arrow || type-mentions-private-local owner-module surface input
+    UIndexMath _ a b -> type-mentions-private-local owner-module surface a || type-mentions-private-local owner-module surface b
+    UCompare _ a b -> type-mentions-private-local owner-module surface a || type-mentions-private-local owner-module surface b
+    UPropAnd a b -> type-mentions-private-local owner-module surface a || type-mentions-private-local owner-module surface b
+    UPropOr a b -> type-mentions-private-local owner-module surface a || type-mentions-private-local owner-module surface b
+    UPropNot a -> type-mentions-private-local owner-module surface a
+    UPropNonZero a -> type-mentions-private-local owner-module surface a
+    UPropNonZeroPending a -> type-mentions-private-local owner-module surface a
+    UPropNotNull a -> type-mentions-private-local owner-module surface a
+    UPropAscii a -> type-mentions-private-local owner-module surface a
+    UPropOrdered a -> type-mentions-private-local owner-module surface a
+    UPropNotNaN a -> type-mentions-private-local owner-module surface a
+    UPropFinite a -> type-mentions-private-local owner-module surface a
+    UPropPositive a -> type-mentions-private-local owner-module surface a
+    UPropNonNegative a -> type-mentions-private-local owner-module surface a
+    other -> False
+  uquals-mention-private-local :: String -> Json -> UQuals -> Bool
+  uquals-mention-private-local owner-module surface qs = case qs of
+    UQEnd -> False
+    UQCons _ ty rest -> type-mentions-private-local owner-module surface ty || uquals-mention-private-local owner-module surface rest
+  types-mention-private-local :: String -> Json -> List UType -> Bool
+  types-mention-private-local owner-module surface tys = case tys of
+    [] -> False
+    first : rest -> type-mentions-private-local owner-module surface first || types-mention-private-local owner-module surface rest
+  constructors-mention-private-local :: String -> Json -> List CoreConstructor -> Bool
+  constructors-mention-private-local owner-module surface ctors = case ctors of
+    [] -> False
+    first : rest -> types-mention-private-local owner-module surface (core-constructor-fields first)
+      || constructors-mention-private-local owner-module surface rest
+  imported-type-shareable :: List LoadedInterface -> String -> Bool
+  imported-type-shareable interfaces identity = case interfaces of
+    [] -> False
+    first : rest -> case loaded-entry first "type" identity of
+      Some row -> (case field "shareable" row of JBool True -> True; other -> False) || imported-type-shareable rest identity
+      None -> imported-type-shareable rest identity
+  any-context-shareable :: List TypingContext -> CoreData -> Bool
+  any-context-shareable contexts declaration = case contexts of
+    [] -> False
+    ctx : rest -> data-declaration-shareable ctx declaration || any-context-shareable rest declaration
+  type-is-shareable :: Elaboration -> List LoadedInterface -> String -> Json -> CoreData -> Json -> Json -> Bool
+  type-is-shareable typed interfaces identity surface declaration nominal exported-ctors =
+    case field "usage" nominal of
+      JArr _ _ -> False
+      other -> if string-starts-with "i." (core-data-name declaration) then imported-type-shareable interfaces identity
+        else if imported-type-shareable interfaces identity then True
+        else
+          let all-ctors = core-data-constructors declaration in
+          let has-hidden = json-array-length exported-ctors < list-length all-ctors
+                || constructors-mention-private-local (nominal-owner identity) surface all-ctors in
+          if not has-hidden then False
+          else any-context-shareable (elaboration-typing-contexts typed) declaration
   type-row :: Elaboration -> List LoadedInterface -> DeclarationReferences -> Json -> String -> CoreData -> Result String Json
   type-row typed interfaces references surface name declaration =
     let owner = core-data-name declaration in
@@ -527,19 +620,21 @@ module Cinch.Export where
       Ok identity -> case imported-codata-row interfaces identity of
         Some row -> Ok (set-field "name" (JStr name) row)
         None -> case codata-label-contract owner declarations of
-          Some labels -> build-type-row name "codata" is-cap labels (data-nominal declarations declaration) (codata-rows typed interfaces references name owner labels constructors)
+          Some labels -> build-type-row typed interfaces identity surface declaration name "codata" is-cap False labels (data-nominal declarations declaration) (codata-rows typed interfaces references name owner labels constructors)
           None -> case record-label-contract owner declarations of
-            Some labels -> build-type-row name "record" is-cap labels (data-nominal declarations declaration) (constructor-rows typed interfaces references surface 0 constructors)
-            None -> build-type-row name "data" is-cap JArrEnd (data-nominal declarations declaration) (constructor-rows typed interfaces references surface 0 constructors)
-  build-type-row :: String -> String -> Bool -> Json -> Result String Json -> Result String Json -> Result String Json
-  build-type-row name kind is-cap labels nominal constructors = case (nominal, constructors) of
+            Some labels -> build-type-row typed interfaces identity surface declaration name "record" is-cap True labels (data-nominal declarations declaration) (constructor-rows typed interfaces references surface 0 constructors)
+            None -> build-type-row typed interfaces identity surface declaration name "data" is-cap True JArrEnd (data-nominal declarations declaration) (constructor-rows typed interfaces references surface 0 constructors)
+  build-type-row :: Elaboration -> List LoadedInterface -> String -> Json -> CoreData -> String -> String -> Bool -> Bool -> Json -> Result String Json -> Result String Json -> Result String Json
+  build-type-row typed interfaces identity surface declaration name kind is-cap allow-shareable labels nominal constructors = case (nominal, constructors) of
       (Ok nominal, Ok constructors) ->
+        let is-share = allow-shareable && type-is-shareable typed interfaces identity surface declaration nominal constructors in
         let tail = case field "usage" nominal of JArr first rest -> JObj "ownership" nominal JObjEnd; other -> JObjEnd in
         let tail2 = if is-cap then JObj "capability" (JBool True) tail else tail in
+        let tail3 = if is-share then JObj "shareable" (JBool True) tail2 else tail2 in
         Ok (JObj "name" (JStr name)
         (JObj "identity" (field "identity" nominal) (JObj "kind" (JStr kind)
           (JObj "params" (field "params" nominal) (JObj "parameters" (field "parameters" nominal)
-            (JObj "ctors" constructors (JObj "fields" labels (JObj "refinement" JNull tail2))))))))
+            (JObj "ctors" constructors (JObj "fields" labels (JObj "refinement" JNull tail3))))))))
       (Err error, other) -> Err error
       (other, Err error) -> Err error
   constructor-present :: String -> List CoreData -> Bool

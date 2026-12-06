@@ -36,6 +36,7 @@ fn ladder() -> Vec<(&'static str, &'static str)> {
         ("Cinch.Report.cinch", REPORT),
         ("Cinch.Parse.cinch", PARSE),
         ("Cinch.Expand.cinch", include_str!("../../compiler/Cinch.Expand.cinch")),
+        ("Cinch.SyntaxIsland.cinch", include_str!("../../compiler/Cinch.SyntaxIsland.cinch")),
         ("Cinch.Resolve.cinch", RESOLVE),
         ("Cinch.Contracts.cinch", include_str!("../../compiler/Cinch.Contracts.cinch")),
         ("Cinch.Inputs.cinch", include_str!("../../compiler/Cinch.Inputs.cinch")),

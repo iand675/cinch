@@ -396,7 +396,7 @@ module Cinch.Load where
   instance-exports :: Json -> List (String, String, String)
   instance-exports rows = case rows of
     JArr row rest -> case field "implicit" row of
-      JBool False ->
+      JBool _ ->
         let identity = text (field "id" row) in
         (nominal-local identity, "instance", identity) : (instance-exports rest)
       other -> instance-exports rest
@@ -573,6 +573,9 @@ module Cinch.Load where
     && parameters-valid (field "parameters" row) (field "params" row) []
     && ctors-valid bodies (field "ctors" row) [] && strings-p (field "fields" row)
     && ownership-header-valid row
+    && (if has-field "shareable" row then
+      (case field "shareable" row of JBool True -> member kind ["data", "record"]; JBool False -> True; other -> False)
+      else True)
     && (if kind == "codata" then
       (case field "ctors" row of JArr observation JArrEnd -> record-contract-valid row && (case field "resolved" observation of JNull -> False; other -> True); other -> False)
       else kind /= "record" || record-contract-valid row)

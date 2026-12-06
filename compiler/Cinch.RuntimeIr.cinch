@@ -2128,20 +2128,23 @@ module Cinch.RuntimeIr where
       else None
     other -> None
 
-  -- | Exclude dependent and erased arrows from the strict partial-call fusion.
+  -- | Exclude erased-value and implicit arrows from the strict partial-call fusion.
   ordinary-call-type :: UType -> Bool
   ordinary-call-type ty = case base ty of
     UFun domain result -> ordinary-call-type result
     UFunEff domain row result -> ordinary-call-type result
-    UPi id name domain row result -> False
+    UPi id name domain row result -> not (erased-value-arrow (base ty)) && ordinary-call-type result
     UProofFun predicate row result -> False
     UUsageArrow usage arrow -> False
     other -> True
 
-  -- | Require one saturated use after argument lets, with no escaped or repeated function value.
+  -- | Require one saturated use in an unconditional strict position, with no escaped, branching, or repeated function value.
   scoped-call-saturated :: Nat -> Nat -> CoreTerm -> Bool
   scoped-call-saturated id remaining term = case term of
-    CLet sp ty key name sc rhs body -> not (term-uses id rhs) && key /= id && scoped-call-saturated id remaining body
+    CLet sp ty key name sc rhs body -> (not (term-uses id rhs) && key /= id && scoped-call-saturated id remaining body) || (scoped-call-saturated id remaining rhs && (key == id || not (term-uses id body)))
+    CIf sp ty condition yes no -> scoped-call-saturated id remaining condition && not (term-uses id yes) && not (term-uses id no)
+    CCase sp ty input alternatives -> scoped-call-saturated id remaining input && not (term-uses id alternatives)
+    CWith sp ty given rhs body -> (not (term-uses id rhs) && scoped-call-saturated id remaining body) || (scoped-call-saturated id remaining rhs && not (term-uses id body))
     CRequire sp ty body -> scoped-call-saturated id remaining body
     CProved sp ty evidence body -> scoped-call-saturated id remaining body
     CRefine sp ty evidence body -> scoped-call-saturated id remaining body
@@ -2149,9 +2152,27 @@ module Cinch.RuntimeIr where
     CDischarge sp ty evidence _ body -> scoped-call-saturated id remaining body
     CForget sp ty body -> scoped-call-saturated id remaining body
     CCast sp ty body -> scoped-call-saturated id remaining body
+    CTuple sp ty fields -> scoped-call-saturated id remaining fields
+    CPrimitive sp ty op args -> scoped-call-saturated id remaining args
+    CArgument sp first rest ->
+      (scoped-call-saturated id remaining first && not (term-uses id rest))
+      || (not (term-uses id first) && scoped-call-saturated id remaining rest)
     other -> case head term of
-      CLocal sp ty key name [] -> key == id && list-length (arguments term []) == remaining && not (scoped-argument-uses id (arguments term []))
-      other -> False
+      CLocal sp ty key name [] | key == id ->
+        list-length (arguments term []) == remaining && not (scoped-argument-uses id (arguments term []))
+      callee -> case arguments term [] of
+        [] -> False
+        args ->
+          if term-uses id callee then
+            not (scoped-argument-uses id args) && scoped-call-saturated id remaining callee
+          else scoped-args-saturated-once id remaining args
+
+  scoped-args-saturated-once :: Nat -> Nat -> List CoreTerm -> Bool
+  scoped-args-saturated-once id remaining args = case args of
+    [] -> False
+    first : rest ->
+      (scoped-call-saturated id remaining first && not (scoped-argument-uses id rest))
+      || (not (term-uses id first) && scoped-args-saturated-once id remaining rest)
 
   combine-scoped-count :: Option Nat -> Option Nat -> Option Nat
   combine-scoped-count first second = case (first, second) of
@@ -2312,15 +2333,15 @@ module Cinch.RuntimeIr where
   -- Argument witness lets remain in place; partial, escaping, branching and shadowed uses keep their existing lowering.
   fuse-scoped-foreign-plan :: String -> ForeignPlan -> CoreTerm -> Option CoreTerm
   fuse-scoped-foreign-plan binding plan term = case term of
-    CLet sp ty id name sc rhs body -> case rhs of
+    CLet sp ty id name sc rhs body -> case head rhs of
       CUse at function symbol role [] ->
         if scoped-function-alias name && role == "foreign" && symbol == binding
           && list-null (scheme-params sc) && list-null (scheme-requirements sc)
-          && ordinary-call-type function && scheme-equivalent sc (mono function)
-          && scheme-equivalent sc ((plan.boundary).scheme)
-          && (case core-effects rhs of URow UEnd -> True; other -> False) then
+          && ordinary-call-type function && scheme-equivalent sc (mono (core-type rhs))
+          && scheme-equivalent (mono function) ((plan.boundary).scheme)
+          && (case core-effects (head rhs) of URow UEnd -> True; other -> False) then
           (let count = list-length ((plan.boundary).parameters) in
-           if count > 0 && scoped-call-saturated id count body then Some (specialize-local id sc rhs body) else None)
+           if count > 0 then fuse-scoped-arity count term else None)
         else None
       other -> None
     other -> None
@@ -2328,10 +2349,12 @@ module Cinch.RuntimeIr where
   -- | Obtain foreign authority from the checked binding index, never the alias's display spelling.
   fuse-scoped-foreign :: Writer -> CoreTerm -> Option CoreTerm
   fuse-scoped-foreign w term = case term of
-    CLet sp ty id name sc (CUse at function symbol role []) body ->
-      (case program-foreign-binding symbol (writer-program w) of
-        Some plan -> fuse-scoped-foreign-plan symbol plan term
-        None -> None)
+    CLet sp ty id name sc rhs body -> case head rhs of
+      CUse at function symbol role [] ->
+        (case program-foreign-binding symbol (writer-program w) of
+          Some plan -> fuse-scoped-foreign-plan symbol plan term
+          None -> None)
+      other -> None
     other -> None
 
   inline-external-arity :: String -> Option Nat
@@ -2552,20 +2575,116 @@ module Cinch.RuntimeIr where
     Some fused -> Some fused
     None -> case fuse-scoped-foreign w term of
       Some fused -> Some fused
-      None -> fuse-scoped-source-call definitions w term
+      None -> case fuse-scoped-source-call definitions w term of
+        Some fused -> Some fused
+        None -> case fuse-scoped-external w term of
+          Some fused -> Some fused
+          None -> case fuse-scoped-method w term of
+            Some fused -> Some fused
+            None -> fuse-scoped-constructor w term
+
+  fuse-scoped-external-head :: Writer -> String -> List UType -> List CoreEvidence -> CoreTerm -> Option CoreTerm
+  fuse-scoped-external-head w name actuals evidence term =
+    case ((writer-program w).object, external-binding name (writer-program w)) of
+      (Some provider, Some binding) ->
+        let req-count = list-length (scheme-requirements (checked-scheme binding)) in
+        if list-length evidence /= req-count then None
+        else (case scheme-classes (w.context) (scheme-params (checked-scheme binding)) actuals of
+          Some codes ->
+            let variant = (case checked-conditional-target binding of
+                  Some (owner, dictionary, slot) -> object-conditional-unit owner dictionary slot name codes provider
+                  None -> object-variant name codes provider) in
+            (case variant of
+              Some unit ->
+                let total = list-length (unit.params) in
+                if total > req-count then fuse-scoped-arity (total - req-count) term else None
+              None -> None)
+          None -> None)
+      other -> None
+
+  fuse-scoped-external :: Writer -> CoreTerm -> Option CoreTerm
+  fuse-scoped-external w term = case term of
+    CLet sp ty id name sc rhs body ->
+      if (name == "#argument-function" || name == "#dependent-function") && list-null (scheme-params sc) then
+        (case head rhs of
+          CUse at function symbol role actuals ->
+            if role == "constructor" || not (ordinary-call-type function) then None
+            else fuse-scoped-external-head w symbol actuals [] term
+          CQualifiedUse at function symbol role actuals evidence ->
+            if role == "constructor" || not (ordinary-call-type function) then None
+            else fuse-scoped-external-head w symbol actuals evidence term
+          other -> None)
+      else None
+    other -> None
 
   -- | Consult actual source parameter counts and reject hidden dictionary captures before eliding a source closure.
-  fuse-scoped-source-call :: List CoreDefinition -> Writer -> CoreTerm -> Option CoreTerm
-  fuse-scoped-source-call definitions w term = case scoped-partial-name term of
-    Some name -> case worker-definition name w of
-      Some d -> case field-owner name ((writer-program w).instances) of
-        Some owner -> None
-        None -> if list-null (d.givens) && list-null (d.openings)
-          && list-length (definition-parameters d) == list-length (definition-all-parameters d) then
-          fuse-scoped-arity (list-length (definition-parameters d)) term
-          else None
-      None -> None
+  fuse-scoped-source-head :: Writer -> String -> Nat -> CoreTerm -> Option CoreTerm
+  fuse-scoped-source-head w name ev-count term = case worker-definition name w of
+    Some d -> case field-owner name ((writer-program w).instances) of
+      Some owner -> None
+      None -> if list-length (d.givens) == ev-count && list-null (d.openings)
+        && list-length (definition-parameters d) == list-length (definition-all-parameters d) then
+        fuse-scoped-arity (list-length (definition-parameters d)) term
+        else None
     None -> None
+
+  fuse-scoped-source-call :: List CoreDefinition -> Writer -> CoreTerm -> Option CoreTerm
+  fuse-scoped-source-call definitions w term = case term of
+    CLet sp ty id name sc rhs body ->
+      if (name == "#argument-function" || name == "#dependent-function") && list-null (scheme-params sc) then
+        (case head rhs of
+          CUse at function symbol role actuals ->
+            if role == "constructor" || not (ordinary-call-type function) then None
+            else fuse-scoped-source-head w symbol 0 term
+          CQualifiedUse at function symbol role actuals evidence ->
+            if role == "constructor" || not (ordinary-call-type function) then None
+            else fuse-scoped-source-head w symbol (list-length evidence) term
+          other -> None)
+      else None
+    other -> None
+
+  fuse-scoped-method :: Writer -> CoreTerm -> Option CoreTerm
+  fuse-scoped-method w term = case term of
+    CLet sp ty id name sc rhs body ->
+      if (name == "#argument-function" || name == "#dependent-function") && list-null (scheme-params sc) then
+        (case head rhs of
+          CMethod at function mname owner slot actuals evidence ->
+            if not (ordinary-call-type function) then None
+            else case static-instance-method-call w mname owner slot actuals evidence of
+              Some (_, _, d, _, _) ->
+                if list-length (definition-parameters d) == list-length (definition-all-parameters d) then
+                  fuse-scoped-arity (list-length (definition-parameters d)) term
+                else None
+              None -> case evidence of
+                [CEInstance _ _ factory factory-actuals _] ->
+                  (case imported-method-unit w mname owner slot actuals factory factory-actuals of
+                    Some (unit, _, inst-sc) ->
+                      let ctx-arity = list-length (scheme-requirements inst-sc) in
+                      let ulen = list-length (unit.params) in
+                      if ulen > ctx-arity then fuse-scoped-arity (ulen - ctx-arity) term else None
+                    None -> None)
+                other -> None
+          other -> None)
+      else None
+    other -> None
+
+  fuse-scoped-constructor-head :: Writer -> String -> CoreTerm -> Option CoreTerm
+  fuse-scoped-constructor-head w symbol term = case constructor symbol (writer-program w) of
+    Some (_, _, c) -> fuse-scoped-arity (list-length (core-constructor-fields c)) term
+    None -> None
+
+  fuse-scoped-constructor :: Writer -> CoreTerm -> Option CoreTerm
+  fuse-scoped-constructor w term = case term of
+    CLet sp ty id name sc rhs body ->
+      if (name == "#argument-function" || name == "#dependent-function") && list-null (scheme-params sc) then
+        (case head rhs of
+          CUse at function symbol role actuals ->
+            if role == "constructor" && ordinary-call-type function then fuse-scoped-constructor-head w symbol term else None
+          CQualifiedUse at function symbol role actuals evidence ->
+            if role == "constructor" && ordinary-call-type function && list-null evidence then fuse-scoped-constructor-head w symbol term else None
+          other -> None)
+      else None
+    other -> None
 
   specialize-local :: Nat -> Scheme -> CoreTerm -> CoreTerm -> CoreTerm
   specialize-local id scheme value term = case term of
@@ -4270,7 +4389,9 @@ module Cinch.RuntimeIr where
       Some floated -> expression definitions locals w floated
       None -> case (if ev-in-ev-function locals then ev-lift-app locals sp term else None) of
         Some lifted -> expression definitions locals w lifted
-        None -> application definitions locals w sp term f x
+        None -> case (if ev-in-ev-function locals then ev-lift-app locals sp term else None) of
+          Some lifted -> expression definitions locals w lifted
+          None -> application definitions locals w sp term f x
     CLambda sp ty pattern body -> lambda definitions locals w sp pattern body
     CRecursiveFunctions sp ty members body -> recursive-expression definitions locals w sp members body
     CRecursiveValues sp ty region members body -> knot-expression definitions locals w sp region members body
@@ -5991,9 +6112,10 @@ module Cinch.RuntimeIr where
                     then box-constructor definitions locals w sp d classes tag args
                     else box-gadt-constructor definitions locals w sp d context c tag args)
                 else if list-length args < list-length (core-constructor-fields c) then
+                  let ret-class = (case core-data-layout d of ValueData _ sz al _ -> encode-val-class sz al; other -> 0) in
                   (case class-vector context (core-constructor-fields c) of
                     Some parameters -> case expressions definitions locals (request-demand (ConstructorDemand name classes) w) args of
-                      (ready, values) -> closure-with sp (specialized-name name classes) parameters 0 (term-types args) values ready
+                      (ready, values) -> closure-with sp (specialized-name name classes) parameters ret-class (term-types args) values ready
                     None -> unsupported w sp "constructor fields need known closure parameter representations")
                 else unsupported w sp "constructor application exceeds its checked arity"
           None -> unsupported w sp "constructor has no defining runtime declaration"
@@ -12232,42 +12354,45 @@ module Cinch.RuntimeIr where
     (vf : rest, v : more) -> store-value-fields (emit-store-at w buf (vf.vf-offset) (vf.vf-type) v) buf rest more
     other -> w
 
+  pack-value-data :: Writer -> Nat -> Nat -> List ValueField -> List String -> (Writer, String)
+  pack-value-data w1 sz al vfields vals =
+    let alloc-sz = if sz == 0 then 1 else sz in
+    let w2 = if sz > 0 then request-demand MemsetDemand w1 else w1 in
+    let (w3, buf) = fresh w2 "%vobj" in
+    let w4 = insn6 w3 "  " buf " = alloca [" (nat-to-string alloc-sz) " x i8], align " (nat-to-string al) in
+    let w5 = if sz > 0 then insn-parts w4 ["  call void @llvm.memset.p0.i64(ptr align ", nat-to-string al, " ", buf, ", i8 0, i64 ", nat-to-string sz, ", i1 false)"] else w4 in
+    let w6 = store-value-fields w5 buf vfields vals in
+    if sz > 16 || al > 16 then (w6, buf)
+    else if sz == 0 then (w6, "0")
+    else if sz <= 8 then
+      if sz == 8 then
+        let (w7, r) = fresh w6 "%vval" in
+        (insn6 w7 "  " r " = load i64, ptr " buf ", align " (nat-to-string al), r)
+      else let it = "i" <> nat-to-string (sz * 8) in
+        let (w7, raw) = fresh w6 "%vval" in
+        let (w8, ext) = fresh w7 "%vext" in
+        ((insn-parts (insn-parts w8 ["  ", raw, " = load ", it, ", ptr ", buf, ", align 1"]) ["  ", ext, " = zext ", it, " ", raw, " to i64"]), ext)
+    else
+      let (w7, lo) = fresh w6 "%lo" in
+      let w8 = insn5 w7 "  " lo " = load i64, ptr " buf ", align 1" in
+      case emit-gep-offset w8 buf 8 of
+        (w9, hi-slot) ->
+          let rem = if 8 <= sz then sz - 8 else 0 in
+          let (w10, hi) = (if rem == 8 then
+                (let (wa, h) = fresh w9 "%hi" in
+                (insn5 wa "  " h " = load i64, ptr " hi-slot ", align 1", h))
+              else (let it = "i" <> nat-to-string (rem * 8) in
+                let (wa, raw) = fresh w9 "%hi" in
+                let (wb, ext) = fresh wa "%ext" in
+                ((insn-parts (insn-parts wb ["  ", raw, " = load ", it, ", ptr ", hi-slot, ", align 1"]) ["  ", ext, " = zext ", it, " ", raw, " to i64"]), ext))) in
+          let (w11, p0) = fresh w10 "%agg" in
+          let (w12, p1) = fresh w11 "%agg" in
+          ((insn-parts (insn5 w12 "  " p0 " = insertvalue { i64, i64 } undef, i64 " lo ", 0") ["  ", p1, " = insertvalue { i64, i64 } ", p0, ", i64 ", hi, ", 1"]), p1)
+
   construct-value-data :: List CoreDefinition -> List Local -> Writer -> Nat -> Nat -> List ValueField -> List CoreTerm -> (Writer, String)
   construct-value-data definitions locals w sz al vfields args =
     case expressions definitions locals w args of
-      (w1, vals) ->
-        let alloc-sz = if sz == 0 then 1 else sz in
-        let w2 = if sz > 0 then request-demand MemsetDemand w1 else w1 in
-        let (w3, buf) = fresh w2 "%vobj" in
-        let w4 = insn6 w3 "  " buf " = alloca [" (nat-to-string alloc-sz) " x i8], align " (nat-to-string al) in
-        let w5 = if sz > 0 then insn-parts w4 ["  call void @llvm.memset.p0.i64(ptr align ", nat-to-string al, " ", buf, ", i8 0, i64 ", nat-to-string sz, ", i1 false)"] else w4 in
-        let w6 = store-value-fields w5 buf vfields vals in
-        if sz > 16 || al > 16 then (w6, buf)
-        else if sz == 0 then (w6, "0")
-        else if sz <= 8 then
-          if sz == 8 then
-            let (w7, r) = fresh w6 "%vval" in
-            (insn6 w7 "  " r " = load i64, ptr " buf ", align " (nat-to-string al), r)
-          else let it = "i" <> nat-to-string (sz * 8) in
-            let (w7, raw) = fresh w6 "%vval" in
-            let (w8, ext) = fresh w7 "%vext" in
-            ((insn-parts (insn-parts w8 ["  ", raw, " = load ", it, ", ptr ", buf, ", align 1"]) ["  ", ext, " = zext ", it, " ", raw, " to i64"]), ext)
-        else
-          let (w7, lo) = fresh w6 "%lo" in
-          let w8 = insn5 w7 "  " lo " = load i64, ptr " buf ", align 1" in
-          case emit-gep-offset w8 buf 8 of
-            (w9, hi-slot) ->
-              let rem = if 8 <= sz then sz - 8 else 0 in
-              let (w10, hi) = (if rem == 8 then
-                    (let (wa, h) = fresh w9 "%hi" in
-                    (insn5 wa "  " h " = load i64, ptr " hi-slot ", align 1", h))
-                  else (let it = "i" <> nat-to-string (rem * 8) in
-                    let (wa, raw) = fresh w9 "%hi" in
-                    let (wb, ext) = fresh wa "%ext" in
-                    ((insn-parts (insn-parts wb ["  ", raw, " = load ", it, ", ptr ", hi-slot, ", align 1"]) ["  ", ext, " = zext ", it, " ", raw, " to i64"]), ext))) in
-              let (w11, p0) = fresh w10 "%agg" in
-              let (w12, p1) = fresh w11 "%agg" in
-              ((insn-parts (insn5 w12 "  " p0 " = insertvalue { i64, i64 } undef, i64 " lo ", 0") ["  ", p1, " = insertvalue { i64, i64 } ", p0, ", i64 ", hi, ", 1"]), p1)
+      (w1, vals) -> pack-value-data w1 sz al vfields vals
 
   match-value-fields :: CorePattern -> String -> List ValueField -> String -> Writer -> (Writer, List Local)
   match-value-fields pat-fields buf vfields failed w = case (pat-fields, vfields) of
@@ -13214,7 +13339,7 @@ module Cinch.RuntimeIr where
           let uniform = (case core-data-layout dd of UniformData -> True; other -> False) in
           if uniform && list-length (core-data-constructors dd) == 2 then
             (case class-vector (scoped.context) (term-types args) of
-              Some fclasses | not (wide-code fclasses) -> Some (owner, CsrArm cname tag fclasses)
+              Some fclasses | not (wide-code fclasses) && not (val-code fclasses) -> Some (owner, CsrArm cname tag fclasses)
               other -> None)
           else None
         None -> None)
@@ -13228,7 +13353,7 @@ module Cinch.RuntimeIr where
     None -> None
     Some ctx ->
       let scoped = (case ctx of RuntimeContext datas bounds rigids queue inlining -> with-representations bounds rigids w) in
-      if not (scheme-supported (scoped.context) (d.scheme)) || definition-uses-ev d then None
+      if not (scheme-supported (scoped.context) (d.scheme)) || definition-uses-ev d || val-code classes then None
       else if list-non-empty (runtime-givens scoped d) || list-non-empty (definition-value-dependencies scoped d) || list-non-empty (d.openings) then None
       else case d.clauses of
         (CoreClause at patterns body) : rest ->
@@ -13261,7 +13386,8 @@ module Cinch.RuntimeIr where
 
   fold-csr-case :: List CoreDefinition -> List Local -> Writer -> String -> List UType -> List CoreTerm -> List Nat -> CoreDefinition -> CoreTerm -> Option (Writer, String)
   fold-csr-case definitions locals w name actuals args classes d alternatives =
-    case csr-plan w d classes of
+    if any-val-term (w.context) args then None
+    else case csr-plan w d classes of
       None -> None
       Some (CsrPlan arm0 arm1 words) ->
         case (fold-alternatives alternatives (arm0.csr-ctor) (list-length (arm0.csr-classes)),
@@ -13848,20 +13974,37 @@ module Cinch.RuntimeIr where
             let count = list-length fields in
             let values = value-parameters count 0 in
             let typed = typed-values (value-param-llvms context fields) values in
-            if regular-constructor d c then
-              case request-data (Span 0 0 1 1) d classes scoped of
-                (planned, descriptor) ->
-                  let started = line (line planned (cat ["define ", worker-linkage planned (specialized-name name classes), "i64 ", symbol (specialized-name name classes), "(", join (typed-arguments typed), ")", worker-open w])) "entry:" in
-                  case allocate-constructor-fields d started (data-descriptor descriptor tag) fields values of
-                    (allocated, result) -> line (insn2 allocated "  ret i64 " result) "}"
-            else
-              case class-vector context (storage-fields d c) of
-                None -> refuse scoped (Span 0 0 1 1) "constructor field representation is unknown"
-                Some codes ->
-                  let desc = shape-description 1 tag (word-codes codes) in
-                  let started = line (line scoped (cat ["define ", worker-linkage scoped (specialized-name name classes), "i64 ", symbol (specialized-name name classes), "(", join (typed-arguments typed), ")", worker-open w])) "entry:" in
-                  case allocate-constructor-fields d started desc fields values of
-                    (allocated, result) -> line (insn2 allocated "  ret i64 " result) "}"
+            case core-data-layout d of
+              ValueData repr sz al vfields ->
+                let worker = specialized-name name classes in
+                let base-params = typed-arguments typed in
+                if sz > 16 || al > 16 then
+                  let sret-param = cat ["ptr sret([", nat-to-string sz, " x i8]) noalias align ", nat-to-string al, " dereferenceable(", nat-to-string sz, ") %sret"] in
+                  let w1 = request-demand MemsetDemand scoped in
+                  let started = line (line w1 (cat ["define ", worker-linkage w1 worker, "void ", symbol worker, "(", join (sret-param : base-params), ")", worker-open w])) "entry:" in
+                  let zeroed = insn-parts started ["  call void @llvm.memset.p0.i64(ptr align ", nat-to-string al, " %sret, i8 0, i64 ", nat-to-string sz, ", i1 false)"] in
+                  let stored = store-value-fields zeroed "%sret" vfields values in
+                  line (line stored "  ret void") "}"
+                else
+                  let ret-llvm = if sz <= 8 then "i64" else "{ i64, i64 }" in
+                  let started = line (line scoped (cat ["define ", worker-linkage scoped worker, ret-llvm, " ", symbol worker, "(", join base-params, ")", worker-open w])) "entry:" in
+                  (case pack-value-data started sz al vfields values of
+                    (done, result) -> line (insn4 done "  ret " ret-llvm " " result) "}")
+              other ->
+                if regular-constructor d c then
+                  case request-data (Span 0 0 1 1) d classes scoped of
+                    (planned, descriptor) ->
+                      let started = line (line planned (cat ["define ", worker-linkage planned (specialized-name name classes), "i64 ", symbol (specialized-name name classes), "(", join (typed-arguments typed), ")", worker-open w])) "entry:" in
+                      case allocate-constructor-fields d started (data-descriptor descriptor tag) fields values of
+                        (allocated, result) -> line (insn2 allocated "  ret i64 " result) "}"
+                else
+                  case class-vector context (storage-fields d c) of
+                    None -> refuse scoped (Span 0 0 1 1) "constructor field representation is unknown"
+                    Some codes ->
+                      let desc = shape-description 1 tag (word-codes codes) in
+                      let started = line (line scoped (cat ["define ", worker-linkage scoped (specialized-name name classes), "i64 ", symbol (specialized-name name classes), "(", join (typed-arguments typed), ")", worker-open w])) "entry:" in
+                      case allocate-constructor-fields d started desc fields values of
+                        (allocated, result) -> line (insn2 allocated "  ret i64 " result) "}"
         None -> refuse w (Span 0 0 1 1) "constructor worker needs representation specialization"
       None -> refuse w (Span 0 0 1 1) "constructor worker has no defining data"
     None -> refuse w (Span 0 0 1 1) "constructor worker has no checked constructor"
@@ -16690,9 +16833,11 @@ module Cinch.RuntimeIr where
   demand-roots :: List (String, List Nat) -> Writer -> Writer
   demand-roots roots w = case roots of
     [] -> w
-    (name, classes) : rest -> demand-roots rest (case constructor name (writer-program w) of
-      Some found -> request-demand (ConstructorDemand name classes) w
-      None -> demand-worker name classes w)
+    (name, classes) : rest -> demand-roots rest (case instance-named name ((writer-program w).instances) of
+      Some _ -> request-demand (DictionaryDemand name classes) w
+      None -> case constructor name (writer-program w) of
+        Some found -> request-demand (ConstructorDemand name classes) w
+        None -> demand-worker name classes w)
   -- Group only direct, saturated source calls in return position. An
   -- edge through an erased stage, projected dictionary method, or external
   -- ABI has no shared internal worker. Checked source evidence is a word prefix.

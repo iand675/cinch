@@ -17,6 +17,10 @@
       "symbol": "Data.List.FromList_List"
     },
     {
+      "classes": "",
+      "symbol": "Data.List.Functor_List"
+    },
+    {
       "classes": "O",
       "symbol": "Data.List.Semigroup_List"
     },
@@ -46,6 +50,36 @@
     }
   ],
   "methods": [
+    {
+      "class": "Category.Functor.Functor",
+      "own": "OO",
+      "slot": 0
+    },
+    {
+      "class": "Category.Functor.Functor",
+      "own": "RO",
+      "slot": 0
+    },
+    {
+      "class": "Category.Functor.Functor",
+      "own": "TO",
+      "slot": 0
+    },
+    {
+      "class": "Category.Functor.Functor",
+      "own": "OO",
+      "slot": 1
+    },
+    {
+      "class": "Category.Functor.Functor",
+      "own": "RO",
+      "slot": 1
+    },
+    {
+      "class": "Category.Functor.Functor",
+      "own": "TO",
+      "slot": 1
+    },
     {
       "class": "Effect.Sequencing.DirectSequencing",
       "own": "O",
@@ -982,8 +1016,24 @@
       "symbol": "Data.Machine.is-na-nf64"
     },
     {
+      "classes": "OO",
+      "symbol": "Data.Map.map-delete"
+    },
+    {
       "classes": "TT",
       "symbol": "Data.Map.map-delete"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.Map.map-empty"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Data.Map.map-empty"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Data.Map.map-empty"
     },
     {
       "classes": "TT",
@@ -1006,7 +1056,19 @@
       "symbol": "Data.Map.map-from-pairs"
     },
     {
+      "classes": "OO",
+      "symbol": "Data.Map.map-insert"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Data.Map.map-insert"
+    },
+    {
       "classes": "OT",
+      "symbol": "Data.Map.map-insert"
+    },
+    {
+      "classes": "RR",
       "symbol": "Data.Map.map-insert"
     },
     {
@@ -1018,7 +1080,19 @@
       "symbol": "Data.Map.map-keys"
     },
     {
+      "classes": "OO",
+      "symbol": "Data.Map.map-lookup"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Data.Map.map-lookup"
+    },
+    {
       "classes": "OT",
+      "symbol": "Data.Map.map-lookup"
+    },
+    {
+      "classes": "RR",
       "symbol": "Data.Map.map-lookup"
     },
     {
@@ -1032,6 +1106,18 @@
     {
       "classes": "TT",
       "symbol": "Data.Map.map-size"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.Map.map-to-list"
+    },
+    {
+      "classes": "OR",
+      "symbol": "Data.Map.map-to-list"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Data.Map.map-to-list"
     },
     {
       "classes": "TT",
@@ -2796,6 +2882,10 @@
     {
       "classes": "TTT",
       "symbol": "Function.Combinators.uncurry"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Function.Combinators.|>"
     },
     {
       "classes": "OO",

@@ -44,7 +44,7 @@ module Cinch.TemporalMc where
   export McVerdictRow, MkMcVerdictRow, mc-verdict-subject, mc-verdict-name, mc-verdict-kind, mc-verdict-formula, mc-verdict-assumptions, mc-verdict-result
   export McOutcome, MkMcOutcome, mc-outcome-verdicts, mc-outcome-errors
   export McActionReport, McContractReport, McRefinesReport, McMachineReport
-  export McValue, McInt, McBool, McString, McChar, McUnit, McTuple, McNominal, McField, McFieldsEnd
+  export McValue, McInt, McBool, McString, McChar, McUnit, McTuple, McNominal, McField, McFieldsEnd, McCallable, McScope, McGivenBind, McDictionary, McDictionaryRef, McEvidenceMarker, McCaptured, McDefined, McQualified, McRecursive, McBytes, McByteLiteral, McStringBuffer
   export mc-fields-from-list, mc-fields-to-list, unpack-list-val, pack-list-val, mc-eval-def
   export McEnvEnd, McEnvBind, McClosure, McCallable, McScope, McGivenBind, McDictionary, McDictionaryRef, McEvidenceMarker, McCaptured, McDefined, McQualified, McRecursive, McBytes, McByteLiteral, McStringBuffer
   export mc-eval-term, mc-exact-equal
@@ -951,6 +951,20 @@ module Cinch.TemporalMc where
       Nil -> Ok (McCallable name role ty McFieldsEnd, fuel)
       [x] -> Ok (McCallable name role ty (mc-fields-from-list [x]), fuel)
       other -> Err "invalid arguments to saturating-sub")
+    else if same short "nat-add" || same short "int-add" then (case args of
+      [McInt a, McInt b] -> Ok (McInt (int-add a b), fuel)
+      other | list-length args < 2 -> Ok (McCallable name role ty (mc-fields-from-list args), fuel)
+      other -> Err (cat ["invalid arguments to `", short, "`"]))
+    else if same short "nat-sub" || same short "int-sub" then (case args of
+      [McInt a, McInt b] ->
+        if same short "nat-sub" && a < b then Err "checked Nat subtraction underflow"
+        else Ok (McInt (int-sub a b), fuel)
+      other | list-length args < 2 -> Ok (McCallable name role ty (mc-fields-from-list args), fuel)
+      other -> Err (cat ["invalid arguments to `", short, "`"]))
+    else if same short "nat-mul" || same short "int-mul" then (case args of
+      [McInt a, McInt b] -> Ok (McInt (int-mul a b), fuel)
+      other | list-length args < 2 -> Ok (McCallable name role ty (mc-fields-from-list args), fuel)
+      other -> Err (cat ["invalid arguments to `", short, "`"]))
     else if same short "nat-to-int" || same short "nat-from-int" || same short "fin-to-nat" then (case args of
       [McInt a] -> Ok (McInt a, fuel)
       Nil -> Ok (McCallable name role ty McFieldsEnd, fuel)
@@ -1546,7 +1560,7 @@ module Cinch.TemporalMc where
 
   mc-eval-builtin-method :: String -> List McValue -> Nat -> Result String (McValue, Nat)
   mc-eval-builtin-method mname vals fuel =
-    let short = short-ident mname in
+    let short = unmangle-dash (display-ident mname) in
     case vals of
       [McInt a, McInt b] -> mc-eval-num-op short a b fuel
       [McBool a, McBool b] ->

@@ -9524,6 +9524,125 @@ impl Checker {
         }
     }
 
+    pub(crate) fn type_decl_is_shareable(&self, info: &TypeKind) -> bool {
+        if !info.data_family
+            || info.opaque
+            || info.refine.is_some()
+            || info.ctors.is_empty()
+            || self.codata_types.contains(&(info.module.clone(), info.name.clone()))
+            || info.param_kinds.iter().any(|k| !matches!(k, ParamKind::Type | ParamKind::Region))
+        {
+            return false;
+        }
+        let args: Vec<Ty> = info
+            .param_kinds
+            .iter()
+            .enumerate()
+            .map(|(i, k)| match k {
+                ParamKind::Region => Ty::Region(format!("share#r{i}").into()),
+                _ => Ty::Int,
+            })
+            .collect();
+        let mut seen = vec![(info.identity.clone(), args.clone())];
+        for (cname, _) in &info.ctors {
+            let Ok(v) = self.ctor_of_type(info, cname) else {
+                return false;
+            };
+            let Ok(parts) = self.ctor_parts(&v, &args) else {
+                return false;
+            };
+            if !parts.fields.iter().all(|(_, field, _)| {
+                self.structural_usage(field, &[] as &[((), ClassApp)], &mut seen, StructuralUsage::Share)
+            }) {
+                return false;
+            }
+        }
+        true
+    }
+
+    pub(crate) fn ty_mentions_private_local(
+        &self,
+        module: &str,
+        defining_exported: &dyn Fn(&str) -> bool,
+        ty: &Ty,
+    ) -> bool {
+        match ty {
+            Ty::Int
+            | Ty::Nat
+            | Ty::Bool
+            | Ty::Unit
+            | Ty::Bytes
+            | Ty::Sym
+            | Ty::Prim(_)
+            | Ty::Param(_)
+            | Ty::Region(_)
+            | Ty::Meta(_)
+            | Ty::Sort(_)
+            | Ty::Idx(_)
+            | Ty::Prp(_)
+            | Ty::Former(_) => false,
+            Ty::Adt(id, args) => {
+                let private_local = self
+                    .known_type(id)
+                    .is_some_and(|k| k.module == module && !defining_exported(&k.name));
+                private_local
+                    || args
+                        .iter()
+                        .any(|a| self.ty_mentions_private_local(module, defining_exported, a))
+            }
+            Ty::Tuple(fields) => fields
+                .iter()
+                .any(|f| self.ty_mentions_private_local(module, defining_exported, f)),
+            Ty::Fun(a, _, _, b) => {
+                self.ty_mentions_private_local(module, defining_exported, a)
+                    || self.ty_mentions_private_local(module, defining_exported, b)
+            }
+            Ty::Thunk { inner, .. }
+            | Ty::Later { inner, .. }
+            | Ty::Lazy { inner, .. }
+            | Ty::Ref(_, inner)
+            | Ty::Mut(_, inner)
+            | Ty::Ptr { pointee: inner, .. }
+            | Ty::Via(inner, _) => {
+                self.ty_mentions_private_local(module, defining_exported, inner)
+            }
+            Ty::Handler { input, output, .. } => {
+                self.ty_mentions_private_local(module, defining_exported, input)
+                    || self.ty_mentions_private_local(module, defining_exported, output)
+            }
+            Ty::Pi { dom, cod, .. } | Ty::Sigma { dom, cod, .. } => {
+                self.ty_mentions_private_local(module, defining_exported, dom)
+                    || self.ty_mentions_private_local(module, defining_exported, cod)
+            }
+            Ty::App(head, args) => {
+                self.ty_mentions_private_local(module, defining_exported, head)
+                    || args
+                        .iter()
+                        .any(|a| self.ty_mentions_private_local(module, defining_exported, a))
+            }
+            Ty::Forall(scheme) => {
+                self.ty_mentions_private_local(module, defining_exported, &scheme.ty)
+                    || scheme
+                        .val_params
+                        .iter()
+                        .any(|(_, t)| self.ty_mentions_private_local(module, defining_exported, t))
+                    || scheme.ctx.iter().any(|(_, c)| {
+                        c.args
+                            .iter()
+                            .any(|t| self.ty_mentions_private_local(module, defining_exported, t))
+                    })
+            }
+            Ty::Qual(quals, inner) => {
+                self.ty_mentions_private_local(module, defining_exported, inner)
+                    || quals.iter().any(|(_, c)| {
+                        c.args
+                            .iter()
+                            .any(|t| self.ty_mentions_private_local(module, defining_exported, t))
+                    })
+            }
+        }
+    }
+
     #[track_caller]
     fn fresh_local(&mut self) -> LocalId {
         let l = LocalId(self.next_local);

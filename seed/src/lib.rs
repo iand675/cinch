@@ -80,6 +80,7 @@ pub mod types;
 pub mod wide;
 pub mod total;
 pub mod syntax;
+pub mod syntax_island;
 
 use std::fmt;
 

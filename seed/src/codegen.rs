@@ -4936,7 +4936,7 @@ fn cpr_units(p: &Program, reg: &Registry) -> HashMap<String, Cpr> {
     let mut open: Vec<String> = Vec::new();
     for f in &p.fns {
         let name = &f.id.0;
-        if !reg.fn_units.contains(name) || p.main.as_ref() == Some(&f.id) {
+        if !reg.fn_units.contains(name) || p.main.as_ref() == Some(&f.id) || reg.val_sigs.contains_key(name) {
             continue;
         }
         if reg.narrow_sigs.get(name).is_some_and(|s| !s.ret.is_word()) {
@@ -5138,7 +5138,7 @@ fn uniform_sum_ctors(p: &Program, reg: &Registry) -> HashMap<String, Cpr> {
                 && fields.len() == n
                 && tag <= 255
                 && reg.plan_of(ctor).is_none()
-                && fields.iter().all(|c| !c.is_param() && *c != Class::Wide))
+                && fields.iter().all(|c| !c.is_param() && *c != Class::Wide && !c.is_val()))
             .then(|| (ctor.to_string(), Cpr { ctor: ctor.to_string(), tag, fields: fields.clone() }))
         })
         .collect()
@@ -5193,6 +5193,7 @@ fn csr_units(p: &Program, reg: &Registry) -> HashMap<String, Csr> {
         if !reg.fn_units.contains(name)
             || reg.cpr.contains_key(name)
             || p.main.as_ref() == Some(&f.id)
+            || reg.val_sigs.contains_key(name)
         {
             continue;
         }

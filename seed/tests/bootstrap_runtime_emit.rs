@@ -8,6 +8,7 @@ fn compiler_emit_mode_uses_the_typed_runtime_backend_and_preserves_refusals() {
         ("Cinch.Check.cinch", include_str!("../../compiler/Cinch.Check.cinch")),
         ("Cinch.Resolve.cinch", include_str!("../../compiler/Cinch.Resolve.cinch")),
         ("Cinch.Expand.cinch", include_str!("../../compiler/Cinch.Expand.cinch")),
+        ("Cinch.SyntaxIsland.cinch", include_str!("../../compiler/Cinch.SyntaxIsland.cinch")),
         ("Cinch.Contracts.cinch", include_str!("../../compiler/Cinch.Contracts.cinch")),
         ("Cinch.Load.cinch", include_str!("../../compiler/Cinch.Load.cinch")),
         ("Cinch.Inputs.cinch", include_str!("../../compiler/Cinch.Inputs.cinch")),

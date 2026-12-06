@@ -9177,85 +9177,104 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
         classes: Vec<Class>,
     }
 
-    fn has_matching_ctor_call(
+    type CtorSiteKey = (String, usize, usize, usize, usize);
+    type RewriteSpec = (String, usize, usize, usize, usize);
+
+    fn collect_matching_ctor_calls(
         e: &Core,
-        target: &str,
-        arity: usize,
-        param_idx: usize,
-        tag: usize,
-        k: usize,
         tables: &Tables,
         plans: &std::collections::BTreeMap<String, crate::core::CtorLayout>,
-    ) -> bool {
+        sites: &mut HashSet<CtorSiteKey>,
+    ) {
         if let Core::App(h, args) = e {
-            if matches!(&**h, Core::Global(g, _) if g.0 == target) && args.len() == arity {
-                if let Core::App(ch, cargs) = &args[param_idx] {
-                    if let Core::Ctor(cid, _) = &**ch {
-                        if tables.ctors.get(&cid.0) == Some(&(tag, k))
-                            && cargs.len() == k
-                            && !plans.contains_key(&cid.0)
-                        {
-                            return true;
+            if let Core::Global(g, _) = &**h {
+                let arity = args.len();
+                for (pi, arg) in args.iter().enumerate() {
+                    if let Core::App(ch, cargs) = arg {
+                        if let Core::Ctor(cid, _) = &**ch {
+                            if let Some(&(tag, k)) = tables.ctors.get(&cid.0) {
+                                if cargs.len() == k && !plans.contains_key(&cid.0) {
+                                    sites.insert((g.0.clone(), arity, pi, tag, k));
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-        let mut found = false;
         visit_children(e, &mut |child| {
-            if !found && has_matching_ctor_call(child, target, arity, param_idx, tag, k, tables, plans) {
-                found = true;
-            }
+            collect_matching_ctor_calls(child, tables, plans, sites);
         });
-        found
     }
 
-    fn rewrite_direct_calls(
+    fn rewrite_direct_calls_batch(
         e: &mut Core,
-        target: &str,
-        ww: &str,
-        arity: usize,
-        param_idx: usize,
-        tag: usize,
-        k: usize,
+        current_fn: &str,
+        rewrites: &HashMap<String, RewriteSpec>,
         tables: &Tables,
         plans: &std::collections::BTreeMap<String, crate::core::CtorLayout>,
     ) {
         if let Core::App(h, args) = e {
             for a in args.iter_mut() {
-                rewrite_direct_calls(a, target, ww, arity, param_idx, tag, k, tables, plans);
+                rewrite_direct_calls_batch(a, current_fn, rewrites, tables, plans);
             }
-            if matches!(&**h, Core::Global(g, _) if g.0 == target) && args.len() == arity {
-                let matches_ctor = match &args[param_idx] {
-                    Core::App(ch, cargs) => matches!(&**ch, Core::Ctor(cid, _)
-                        if tables.ctors.get(&cid.0) == Some(&(tag, k))
-                            && cargs.len() == k
-                            && !plans.contains_key(&cid.0)),
-                    _ => false,
-                };
-                if matches_ctor {
-                    let Core::App(_, cargs) = std::mem::replace(&mut args[param_idx], Core::Unit) else {
-                        unreachable!()
-                    };
-                    let mut new_args = Vec::with_capacity(args.len() - 1 + k);
-                    let old_args = std::mem::take(args);
-                    for (i, a) in old_args.into_iter().enumerate() {
-                        if i == param_idx {
-                            new_args.extend(cargs.clone());
+            let matched = if let Core::Global(g, _) = &**h {
+                if g.0 != current_fn {
+                    if let Some((ww, arity, pi, tag, k)) = rewrites.get(&g.0) {
+                        if args.len() == *arity {
+                            let is_ctor = match &args[*pi] {
+                                Core::App(ch, cargs) => matches!(&**ch, Core::Ctor(cid, _)
+                                    if tables.ctors.get(&cid.0) == Some(&(*tag, *k))
+                                        && cargs.len() == *k
+                                        && !plans.contains_key(&cid.0)),
+                                _ => false,
+                            };
+                            if is_ctor {
+                                Some((ww.clone(), *pi, *k))
+                            } else {
+                                None
+                            }
                         } else {
-                            new_args.push(a);
+                            None
                         }
+                    } else {
+                        None
                     }
-                    *h = Box::new(Core::Global(GlobalId(ww.to_string()), vec![]));
-                    *args = new_args;
+                } else {
+                    None
                 }
             } else {
-                rewrite_direct_calls(h, target, ww, arity, param_idx, tag, k, tables, plans);
+                None
+            };
+            if let Some((ww, param_idx, k)) = matched {
+                let Core::App(_, cargs) = std::mem::replace(&mut args[param_idx], Core::Unit) else {
+                    unreachable!()
+                };
+                let mut new_args = Vec::with_capacity(args.len() - 1 + k);
+                let old_args = std::mem::take(args);
+                for (i, a) in old_args.into_iter().enumerate() {
+                    if i == param_idx {
+                        new_args.extend(cargs.clone());
+                    } else {
+                        new_args.push(a);
+                    }
+                }
+                *h = Box::new(Core::Global(GlobalId(ww), vec![]));
+                *args = new_args;
+            } else {
+                rewrite_direct_calls_batch(h, current_fn, rewrites, tables, plans);
             }
             return;
         }
         for child in child_slots(e) {
-            rewrite_direct_calls(child, target, ww, arity, param_idx, tag, k, tables, plans);
+            rewrite_direct_calls_batch(child, current_fn, rewrites, tables, plans);
+        }
+    }
+
+    let mut matched_sites: HashSet<CtorSiteKey> = HashSet::new();
+    for caller in &program.fns {
+        if caller.prim.is_none() && caller.ctor.is_none() && !caller.meta.prim_body {
+            collect_matching_ctor_calls(&caller.body, tables, &program.plans, &mut matched_sites);
         }
     }
 
@@ -9303,13 +9322,7 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
         }
         // Only unbox when there is an actual direct constructor-argument call site
         // (self-recursive accumulator loop or direct caller).
-        let called_with_ctor = program.fns.iter().any(|caller| {
-            caller.prim.is_none()
-                && caller.ctor.is_none()
-                && !caller.meta.prim_body
-                && has_matching_ctor_call(&caller.body, &f.id.0, f.arity(), pi, *tag, k, tables, &program.plans)
-        });
-        if !called_with_ctor {
+        if !matched_sites.contains(&(f.id.0.clone(), f.arity(), pi, *tag, k)) {
             continue;
         }
         candidates.push(Candidate {
@@ -9326,7 +9339,7 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
     }
 
     let mut new_workers: Vec<FnDef> = Vec::new();
-    let mut rewrites: Vec<(String, String, usize, usize, usize, usize)> = Vec::new();
+    let mut rewrite_map: HashMap<String, RewriteSpec> = HashMap::with_capacity(candidates.len());
     for cand in candidates {
         let f = &mut program.fns[cand.fn_idx];
         let arity = f.arity();
@@ -9466,18 +9479,17 @@ fn unbox_product_params(program: &mut Program, tables: &mut Tables, fresh: &mut 
 
         tables.arity.insert(ww_name.clone(), arity - 1 + k);
         tables.params.insert(ww_name.clone(), ww_param_classes);
-        rewrites.push((cand.name, ww_name, arity, pi, cand.tag, k));
+        rewrite_map.insert(cand.name, (ww_name, arity, pi, cand.tag, k));
         new_workers.push(ww_def);
     }
 
     program.fns.extend(new_workers);
-    for (target, ww, arity, pi, tag, k) in &rewrites {
-        for f in program.fns.iter_mut() {
-            if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body || f.id.0 == *target {
-                continue;
-            }
-            rewrite_direct_calls(&mut f.body, target, ww, *arity, *pi, *tag, *k, tables, &program.plans);
+    for f in program.fns.iter_mut() {
+        if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
+            continue;
         }
+        let current_fn = f.id.0.clone();
+        rewrite_direct_calls_batch(&mut f.body, &current_fn, &rewrite_map, tables, &program.plans);
     }
     true
 }

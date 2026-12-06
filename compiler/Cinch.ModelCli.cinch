@@ -21,6 +21,7 @@ module Cinch.ModelCli where
   import Cinch.Report (Diagnostic, render-diagnostic)
   import Cinch.Resolve (resolve-program-with)
   import Cinch.Stage (expand-stages-with-report, explain-expansion-errors)
+  import Cinch.SyntaxIsland (SyntaxCache, empty-syntax-cache, expand-syntax-islands-with-cache)
   import Cinch.TemporalMc (McActionReport, McContractReport, McRefinesReport, McMachineReport)
   import Data.Bool
   import Data.Bytes (bytes-len)
@@ -302,8 +303,18 @@ module Cinch.ModelCli where
     _ : rest -> extract-trace-pred rest
     [] -> Err "could not parse --where predicate"
 
+  expand-model-files :: forall r. using (io :: Io r) => SyntaxCache -> List (String, String) -> List (String, String) ->{IO r, Diverge} Result String (List (String, String))
+  expand-model-files cache files acc = case files of
+    [] -> Ok (reverse acc)
+    (path, txt) : rest ->
+      case expand-syntax-islands-with-cache cache path (string-to-bytes txt) of
+        Err msg -> Err msg
+        Ok (out-bytes, next-cache) ->
+          let out-txt = case string-from-bytes out-bytes of Some s -> s; None -> txt in
+          expand-model-files next-cache rest ((path, out-txt) : acc)
+
   load-and-inspect :: forall r. using (io :: Io r) => Option String -> String -> Option (String, String)
-    ->{IO r} Result String (List McMachineReport, Option (Nat, String))
+    ->{IO r, Diverge} Result String (List McMachineReport, Option (Nat, String))
   load-and-inspect manifest-opt file where-opt =
     case load-model-interfaces manifest-opt file of
       Err msg -> Err msg
@@ -313,9 +324,16 @@ module Cinch.ModelCli where
         case load-file-closure root pkg-root ifaces [file] hash-map-empty [] of
           Err msg -> Err msg
           Ok ordered-files ->
-            let bundle-text = join-file-texts ordered-files in
-            let fix-headers = module-name-index (interface-fixity-headers ifaces) in
-            case parse-program-with-index file (string-to-bytes bundle-text) fix-headers of
+            case expand-model-files empty-syntax-cache ordered-files [] of
+              Err msg -> Err msg
+              Ok expanded-files ->
+                let bundle-text = join-file-texts expanded-files in
+                let fix-headers = module-name-index (interface-fixity-headers ifaces) in
+                load-and-inspect-parsed file where-opt ifaces bundle-text fix-headers
+
+  load-and-inspect-parsed :: String -> Option (String, String) -> List LoadedInterface -> String -> HashMap String Module -> Result String (List McMachineReport, Option (Nat, String))
+  load-and-inspect-parsed file where-opt ifaces bundle-text fix-headers =
+    case parse-program-with-index file (string-to-bytes bundle-text) fix-headers of
               Failed bundle -> Err (file <> ": " <> render-parse-errors (bundle-errors bundle))
               Parsed prog0 _ ->
                 case maybe-inject-where ifaces prog0 where-opt of

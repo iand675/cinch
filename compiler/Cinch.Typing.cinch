@@ -27,7 +27,7 @@ module Cinch.Typing where
   export context-body-context, close-typing-context-with-definitions, closure-refusal
   export task-source-forwarder, task-forwarder-type
   export task-free, task-pattern-ids
-  export close-typing-context-with-usage, close-typing-context-with-indexes, with-typing-type-families, with-typing-promoted, with-typing-proof-lemmas
+  export close-typing-context-with-usage, close-typing-context-with-indexes, with-typing-type-families, with-typing-promoted, with-typing-proof-lemmas, with-typing-shareable, data-declaration-shareable
   export mutation-copyable
   -- | Retain checked declarations and separate usage-only fields for later Core and provenance checks.
   record TypingContext where
@@ -43,6 +43,7 @@ module Cinch.Typing where
     proof-lemmas :: List (String, Bool, Scheme)
     data-map :: HashMap String CoreData
     signature-owners :: HashMap String Nat
+    shareable :: HashMap String Nat
   build-data-map :: List CoreData -> HashMap String CoreData
   build-data-map datas = case datas of
     [] -> hash-map-empty
@@ -59,35 +60,39 @@ module Cinch.Typing where
     first : rest -> build-signature-owners rest (collect-signature-owner first acc)
   with-typing-type-families :: List TypeFamilyRuleSet -> TypingContext -> TypingContext
   with-typing-type-families families context = case context of
-    TypingContext kinds globals effects datas forwarders usage copies old promoted lemmas dmap smap ->
-      TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap
+    TypingContext kinds globals effects datas forwarders usage copies old promoted lemmas dmap smap shareable ->
+      TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap shareable
   with-typing-promoted :: List PromotedFn -> TypingContext -> TypingContext
   with-typing-promoted promoted context = case context of
-    TypingContext kinds globals effects datas forwarders usage copies families old lemmas dmap smap ->
-      TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap
+    TypingContext kinds globals effects datas forwarders usage copies families old lemmas dmap smap shareable ->
+      TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap shareable
   with-typing-proof-lemmas :: List (String, Bool, Scheme) -> TypingContext -> TypingContext
   with-typing-proof-lemmas lemmas context = case context of
-    TypingContext kinds globals effects datas forwarders usage copies families promoted old dmap smap ->
-      TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap
+    TypingContext kinds globals effects datas forwarders usage copies families promoted old dmap smap shareable ->
+      TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap shareable
+  with-typing-shareable :: HashMap String Nat -> TypingContext -> TypingContext
+  with-typing-shareable shareable context = case context of
+    TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap old ->
+      TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap shareable
   context-declarations :: TypingContext -> List CoreGlobal
-  context-declarations context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap -> globals.declarations
+  context-declarations context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap shareable -> globals.declarations
   context-bodies :: TypingContext -> List BodyBinding
-  context-bodies context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap -> globals-bodies globals
+  context-bodies context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap shareable -> globals-bodies globals
   context-body-context :: TypingContext -> BodyBindings
-  context-body-context context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap -> globals.body-context
+  context-body-context context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap shareable -> globals.body-context
   context-guarded-bodies :: TypingContext -> List GuardedBinding
-  context-guarded-bodies context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap -> globals.guarded-bodies
+  context-guarded-bodies context = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap shareable -> globals.guarded-bodies
   with-typing-core-sources :: TypingContext -> ProofScope -> ProofScope
   with-typing-core-sources context gamma = case context of
-    TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap ->
+    TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap shareable ->
       case globals.definitions of Some sources -> with-proof-core-sources sources gamma; None -> gamma
   typing-definition-contracts-closed :: TypingContext -> CoreDefinition -> Bool
   typing-definition-contracts-closed context definition = case context of
-    TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap ->
+    TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap shareable ->
       core-definition-typed-contracts-closed families promoted
         (context-body-context context) (context-guarded-bodies context) effects (globals.definitions) definition
   context-task-forwarder :: TypingContext -> String -> Bool
-  context-task-forwarder context name = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap -> has name forwarders
+  context-task-forwarder context name = case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap shareable -> has name forwarders
   -- Only checked nominal Copy dictionaries introduce an assumption. Keep it
   -- lexical so another definition or the supplier of a with cannot use it.
   with-copy-givens :: TypingContext -> List CoreGiven -> TypingContext
@@ -96,11 +101,11 @@ module Cinch.Typing where
     given : rest -> case given.ty of
       UApp (UCon name (KFun KType KType)) carrier | (name == "Copy") || name == "Kernel" ->
         (case context of
-          TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap -> with-copy-givens (TypingContext kinds globals effects datas forwarders usage (carrier : copies) families promoted lemmas dmap smap) rest)
+          TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap shareable -> with-copy-givens (TypingContext kinds globals effects datas forwarders usage (carrier : copies) families promoted lemmas dmap smap shareable) rest)
       other -> with-copy-givens context rest
   scoped-copy :: TypingContext -> UType -> Bool
   scoped-copy context carrier = case context of
-    TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap -> task-seen-type carrier copies
+    TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap shareable -> task-seen-type carrier copies
   poly-rigid-pairs :: List Quant -> List Nat -> List (Nat, UType)
   poly-rigid-pairs qs ids = case (qs, ids) of
     (q : rest, id : more) -> (q.id, URigid id (q.name) 0 (q.kind)) : (poly-rigid-pairs rest more)
@@ -317,7 +322,7 @@ module Cinch.Typing where
     if nominal-index-closed defined (kinds.kinds) && global-types all declarations && effects-registered all registered hash-map-empty effects && task-data-closed all datas then
       (case index-checked-usage all usage hash-map-empty of
         Some owners | usage-schemes-closed usage declarations datas -> (case close () of
-          Some globals -> Some (TypingContext all globals effects datas (task-forwarder-names definitions) owners [] [] [] [] (build-data-map datas) (build-signature-owners (globals.declarations) hash-map-empty))
+          Some globals -> Some (TypingContext all globals effects datas (task-forwarder-names definitions) owners [] [] [] [] (build-data-map datas) (build-signature-owners (globals.declarations) hash-map-empty) hash-map-empty)
           None -> None)
         other -> None)
     else None
@@ -1086,9 +1091,14 @@ module Cinch.Typing where
     ty : rest -> case task-property-walk context sharing seen fuel ty of
       None -> None
       Some seen1 -> task-types-walk context sharing seen1 fuel rest
+  task-shareable-imported :: TypingContext -> String -> List UType -> Bool
+  task-shareable-imported context name args = case hash-map-lookup name (context.shareable) of
+    Some arity -> list-length args == arity
+    None -> False
   task-data-walk :: TypingContext -> Bool -> List UType -> Nat -> UType -> Option (List UType)
   task-data-walk context sharing seen fuel ty = if fuel == 0 then None else if task-seen-type ty seen then Some seen else case task-type-spine ty [] of
     (UCon name kind, args) -> if sharing && (case hash-map-lookup name (context.signature-owners) of Some _ -> True; None -> False) then task-types-walk context True (ty : seen) (fuel - 1) args else
+      if sharing && task-shareable-imported context name args then task-types-walk context True (ty : seen) (fuel - 1) args else
       (case hash-map-lookup name (context.data-map) of
         None -> task-usage-walk context name args sharing (ty : seen) (fuel - 1)
         Some d -> if list-length args == list-length (core-data-params d) then (case core-data-constructors d of
@@ -1101,6 +1111,31 @@ module Cinch.Typing where
     ctor : rest -> case task-types-walk context sharing seen fuel (map-task-types pairs (core-constructor-fields ctor)) of
       None -> None
       Some seen1 -> task-constructors-walk context sharing seen1 fuel pairs rest
+  shareable-param-kinds :: List Quant -> Bool
+  shareable-param-kinds qs = case qs of
+    [] -> True
+    q : rest -> (kind-equal (q.kind) KType || kind-equal (q.kind) KRegion) && shareable-param-kinds rest
+  shareable-param-rigids :: List Quant -> List UType
+  shareable-param-rigids qs = case qs of
+    [] -> []
+    q : rest -> (URigid (q.id) (q.name) 0 (q.kind)) : (shareable-param-rigids rest)
+  apply-type-spine :: UType -> List UType -> UType
+  apply-type-spine head args = case args of
+    [] -> head
+    first : rest -> apply-type-spine (UApp head first) rest
+  data-declaration-shareable :: TypingContext -> CoreData -> Bool
+  data-declaration-shareable context d =
+    let qs = core-data-params d in
+    let ctors = core-data-constructors d in
+    case ctors of
+      [] -> False
+      _ -> if shareable-param-kinds qs then
+          let rigids = shareable-param-rigids qs in
+          let applied = apply-type-spine (UCon (core-data-name d) (core-data-kind d)) rigids in
+          (case task-constructors-walk context True (applied : rigids) 64 (task-actuals qs rigids) ctors of
+            Some _ -> True
+            None -> False)
+        else False
   map-task-types :: List (Nat, UType) -> List UType -> List UType
   map-task-types pairs types = case types of [] -> []; ty : rest -> (substitute-bound pairs ty) : (map-task-types pairs rest)
   data TaskLocal where
@@ -2631,7 +2666,7 @@ module Cinch.Typing where
           None -> if definition-structure-closed context definition then None
             else Some (at, "independent Core typing disagrees with the declaration or term: " <> definition.name)
   definition-structure-closed :: TypingContext -> CoreDefinition -> Bool
-  definition-structure-closed context definition = (case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap -> global-definition-typed-contracts-referenced-in families promoted globals definition)
+  definition-structure-closed context definition = (case context of TypingContext kinds globals effects datas forwarders usage copies families promoted lemmas dmap smap shareable -> global-definition-typed-contracts-referenced-in families promoted globals definition)
     && (case openings-scope context empty-type-scope (definition.openings) of
       Some opened -> (case private-scope opened (definition.private-types) of
         Some scope -> private-kinds context scope (definition.private-types) && givens-typed context scope (definition.givens)
