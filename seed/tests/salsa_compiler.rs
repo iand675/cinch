@@ -82,6 +82,7 @@ fn project(tag: &str, main_src: &str) -> PathBuf {
         "Cinch.Query.ItemTree.cinch",
         "Cinch.Query.Db.cinch",
         "Cinch.Query.Compiler.cinch",
+        "Cinch.Query.Persist.cinch",
     ] {
         std::fs::copy(compiler_dir.join(file), dir.join(file))
             .unwrap_or_else(|e| panic!("copy {file}: {e}"));
@@ -232,4 +233,126 @@ fn salsa_compiler_cross_module_early_cutoff_transparent_soundness_and_lowering_s
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[test]
+fn salsa_compiler_persists_query_db_across_separate_os_processes() {
+    let dir = project(
+        "salsa_persist",
+        r#"module Main where
+  import Algebra.Semigroup
+  import Cinch.LoweringScope (LoweringLocal)
+  import Cinch.Query.Persist (query-cache-build-module)
+  import Data.Result (Result, Ok, Err)
+  import Data.String (string-to-bytes)
+  import Effect.Concurrent.Atomic (SeqCst, atomic-new, atomic-load, atomic-fetch-add)
+  import Text.Show (int-to-string)
+  import Data.Int (int-from-i64)
+  import Data.Machine (wrapping-u64-to-i64)
+
+  u64-str :: U64 -> String
+  u64-str u = int-to-string (int-from-i64 (wrapping-u64-to-i64 u))
+
+  run-build :: forall r. using (io :: Io r) => Unit ->{IO r, IO, MVar, Diverge} Int
+  run-build _ =
+    let cache = "salsa.query-cache.json" in
+    let file-a = "ModA.cinch" in
+    let file-b = "ModB.cinch" in
+    let checks = atomic-new (0 :: U64) in
+    let emits = atomic-new (0 :: U64) in
+    case query-cache-build-module
+           cache
+           file-b
+           [file-a]
+           LoweringLocal
+           (\s _ -> let _ = atomic-fetch-add checks (1 :: U64) SeqCst in Ok ("chk:" <> s))
+           (\_ s -> let _ = atomic-fetch-add emits (1 :: U64) SeqCst in Ok ("ir:" <> s)) of
+      Err msg ->
+        let _ = ioWrite (string-to-bytes ("ERR:" <> msg <> "\n")) in
+        1
+      Ok _ ->
+        let c = u64-str (atomic-load checks SeqCst) in
+        let e = u64-str (atomic-load emits SeqCst) in
+        let _ = ioWrite (string-to-bytes ("checks=" <> c <> ",emits=" <> e <> "\n")) in
+        0
+
+  main :: Unit ->{IO r, IO, MVar, Diverge} Int
+  main _ = with (io = newIO ()) in run-build ()
+"#,
+    );
+    let exe = dir.join("prog_persist");
+    let profile = TargetProfile {
+        reclaim: true,
+        rc_debug: true,
+        ..TargetProfile::native()
+    };
+    drive_with_profile(
+        Mode::Build,
+        StageMode::Refresh,
+        &dir,
+        "Main.cinch",
+        Some(exe.clone()),
+        &profile,
+    )
+    .unwrap_or_else(|e| panic!("build failed: {e}"));
+
+    let file_a = dir.join("ModA.cinch");
+    let file_b = dir.join("ModB.cinch");
+    let cache = dir.join("salsa.query-cache.json");
+
+    let run_proc = |tag: &str| -> String {
+        let out = Command::new(&exe)
+            .current_dir(&dir)
+            .env("CINCH_HEAP_LIMIT", "512M")
+            .env("CINCH_LEAK_CHECK", "1")
+            .env("CINCH_RC_DEBUG", "1")
+            .env("CINCH_THREADS", "4")
+            .output()
+            .unwrap_or_else(|e| panic!("{tag}: spawn failed: {e}"));
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{tag} failed (code {:?}):\nstdout:\n{}\nstderr:\n{}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+
+    // Process 1: cold build populates on-disk query cache
+    std::fs::write(
+        &file_a,
+        "module ModA where\n  helper :: Int -> Int\n  helper x = x + 1\n  spec magic :: Int\n  spec magic = 7\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &file_b,
+        "module ModB where\n  import ModA\n  entry :: Int\n  entry = helper 10\n",
+    )
+    .unwrap();
+    assert_eq!(run_proc("process1_cold"), "checks=1,emits=1");
+    assert!(cache.exists(), "query cache file must be written to disk");
+
+    // Process 2 (fresh OS process): opaque body edit in ModA -> ModB stays 100% GREEN!
+    std::fs::write(
+        &file_a,
+        "module ModA where\n  helper :: Int -> Int\n  helper x = x + 999\n  spec magic :: Int\n  spec magic = 7\n",
+    )
+    .unwrap();
+    assert_eq!(run_proc("process2_opaque_body_cutoff"), "checks=0,emits=0");
+
+    // Process 3 (fresh OS process): VisTransparent `spec` edit in ModA -> ModB MUST re-check & re-emit!
+    std::fs::write(
+        &file_a,
+        "module ModA where\n  helper :: Int -> Int\n  helper x = x + 999\n  spec magic :: Int\n  spec magic = 42\n",
+    )
+    .unwrap();
+    assert_eq!(run_proc("process3_transparent_invalidation"), "checks=1,emits=1");
+
+    // Process 4 (fresh OS process): corrupt cache file -> graceful advisory fallback, zero crash!
+    std::fs::write(&cache, "{not valid json").unwrap();
+    assert_eq!(run_proc("process4_corrupt_fallback"), "checks=1,emits=1");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

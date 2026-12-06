@@ -27,7 +27,7 @@ module Cinch.Query.Compiler where
   import Cinch.Query.Db
   import Cinch.Query.ItemTree (ModuleProjection, ItemTree, BodyMap, SourceMap, project-module, item-tree-hash, item-body-hash)
   import Cinch.Query.Types
-  import Data.Concurrent.HashMap (ConcurrentHashMap, cmap-new, cmap-get, cmap-insert)
+  import Data.Concurrent.HashMap (ConcurrentHashMap, cmap-new, cmap-get, cmap-insert, cmap-to-list)
   import Data.HashMap (hash-map-fold)
   import Data.Option (Option, Some, None)
   import Data.Result (Result, Ok, Err)
@@ -35,11 +35,12 @@ module Cinch.Query.Compiler where
   import Effect.Concurrent.Atomic (Atomic, Acquire, Release, SeqCst, atomic-new, atomic-load, atomic-fetch-add)
   import Text.Parse (ParseOutcome, Parsed, Failed)
 
-  export CompilerDb, CompilerDbStats
+  export CompilerDb, CompilerDbStats, CompilerDbSnapshot
   export compiler-db-new, compiler-db-revision, compiler-db-cancel, compiler-db-clear-cancel
   export compiler-db-set-file, compiler-db-get-file, compiler-db-get-projection
   export compiler-db-item-tree-hash, compiler-db-body-map-hash, compiler-db-body-hash
   export compiler-db-check-module, compiler-db-emit-ir, compiler-db-stats
+  export compiler-db-snapshot, compiler-db-restore
 
   record CompilerDbStats where
     stats-revision :: U64
@@ -258,3 +259,34 @@ module Cinch.Query.Compiler where
       (atomic-load reemits Acquire)
       (query-db-meta-count qdb)
       (query-db-payload-count qdb)
+
+  -- | Pure snapshot of `CompilerDb` for on-disk persistence across processes.
+  record CompilerDbSnapshot where
+    csnap-query :: QueryDbSnapshot String
+    csnap-files :: List (String, String)
+
+  compiler-db-snapshot :: CompilerDb ->{MVar, Diverge} CompilerDbSnapshot
+  compiler-db-snapshot (MkCompilerDb qdb files _ _ _ _) =
+    let qsnap = query-db-snapshot qdb in
+    let flist = cmap-to-list files in
+    CompilerDbSnapshot qsnap flist
+
+  restore-file-entries :: ConcurrentHashMap String String -> List (String, String) ->{MVar, Diverge} Unit
+  restore-file-entries files xs = case xs of
+    [] -> ()
+    (k, v) : rest ->
+      let _ = cmap-insert files k v in
+      restore-file-entries files rest
+
+  compiler-db-restore :: Nat -> CompilerDbSnapshot ->{MVar, Diverge} CompilerDb
+  compiler-db-restore lru-cap snap =
+    let qdb = query-db-restore lru-cap (snap.csnap-query) in
+    let files = cmap-new () in
+    let _ = restore-file-entries files (snap.csnap-files) in
+    MkCompilerDb
+      qdb
+      files
+      (cmap-new ())
+      (atomic-new (0 :: U64))
+      (atomic-new (0 :: U64))
+      (atomic-new (0 :: U64))

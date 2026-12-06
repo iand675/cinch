@@ -1,0 +1,231 @@
+-- | Cinch.Query.Persist: on-disk JSON persistence for `CompilerDb` / `QueryDb`.
+--
+-- Serializes the Salsa revision clock, 3-tier durability clocks, `MemoMeta`
+-- dependency graph, cached payloads, and `file_text` snapshot into canonical
+-- JSON keyed by `Cinch.Host.compiler-epoch`.
+--
+-- Advisory cache invariant:
+--   * Missing, unreadable, corrupt, or epoch-mismatched cache files cleanly
+--     fall back to a fresh `compiler-db-new lru-cap` — never crashing and
+--     never weakening proofs, refinements, or contracts.
+module Cinch.Query.Persist where
+
+  import Algebra.Semigroup
+  import Cinch.Document (Json, JObj, JObjEnd, JArr, JArrEnd, JStr, JNum, JNull, parse-json, canonical-bytes)
+  import Cinch.Host (compiler-epoch)
+  import Cinch.LoweringScope (LoweringScope)
+  import Cinch.Query.Compiler (CompilerDb, CompilerDbSnapshot, compiler-db-new, compiler-db-snapshot, compiler-db-restore, compiler-db-set-file, compiler-db-check-module, compiler-db-emit-ir)
+  import Cinch.Query.Db (QueryDbSnapshot)
+  import Cinch.Query.Types (Durability, DurLow, DurMedium, DurHigh, MemoMeta, QueryOutcome, QueryHitFast, QueryHitGreen, QueryBackdated, QueryRecomputed, QueryCanceled, QueryCycle)
+  import Data.Int (int-from-i64)
+  import Data.Machine (wrapping-u64-to-i64, wrapping-i64-to-u64)
+  import Data.Nat (nat-from-int, nat-to-i64)
+  import Data.Option (Option, Some, None)
+  import Data.Result (Result, Ok, Err)
+  import Data.Path (path-from-string)
+  import Data.String (string-from-bytes)
+  import Effect.Fs (fs-read, fs-write)
+  import Text.Parse (ParseOutcome, Parsed, Failed)
+
+  export encode-compiler-db-snapshot, decode-compiler-db-snapshot
+  export compiler-db-save-file, compiler-db-load-file, query-cache-build-module
+
+  u64-to-json :: U64 -> Json
+  u64-to-json u = JNum (int-from-i64 (wrapping-u64-to-i64 u))
+
+  json-to-u64 :: Json -> Option U64
+  json-to-u64 j = case j of
+    JNum n ->
+      if n < 0 then None
+      else
+        let k = nat-from-int n in
+        if k <= 9223372036854775807 then Some (wrapping-i64-to-u64 (nat-to-i64 k))
+        else None
+    _ -> None
+
+  dur-to-str :: Durability -> String
+  dur-to-str d = case d of
+    DurLow -> "low"
+    DurMedium -> "medium"
+    DurHigh -> "high"
+
+  str-to-dur :: String -> Durability
+  str-to-dur s =
+    if s == "high" then DurHigh
+    else if s == "medium" then DurMedium
+    else DurLow
+
+  encode-strings :: List String -> Json
+  encode-strings xs = case xs of
+    [] -> JArrEnd
+    x : rest -> JArr (JStr x) (encode-strings rest)
+
+  decode-strings :: Json -> Option (List String)
+  decode-strings j = case j of
+    JArrEnd -> Some []
+    JArr (JStr s) rest -> case decode-strings rest of
+      Some more -> Some (s : more)
+      None -> None
+    _ -> None
+
+  encode-file-pairs :: List (String, String) -> Json
+  encode-file-pairs xs = case xs of
+    [] -> JArrEnd
+    (k, v) : rest -> JArr (JObj "k" (JStr k) (JObj "v" (JStr v) JObjEnd)) (encode-file-pairs rest)
+
+  encode-entry :: (String, MemoMeta, Option String) -> Json
+  encode-entry item = case item of
+    (k, meta, opt-payload) ->
+      let p = case opt-payload of Some s -> JStr s; None -> JNull in
+      JObj "key" (JStr k)
+        (JObj "hash" (JStr (meta.meta-value-hash))
+          (JObj "verified_at" (u64-to-json (meta.meta-verified-at))
+            (JObj "changed_at" (u64-to-json (meta.meta-changed-at))
+              (JObj "durability" (JStr (dur-to-str (meta.meta-durability)))
+                (JObj "deps" (encode-strings (meta.meta-deps))
+                  (JObj "payload" p JObjEnd))))))
+
+  encode-entries :: List (String, MemoMeta, Option String) -> Json
+  encode-entries xs = case xs of
+    [] -> JArrEnd
+    x : rest -> JArr (encode-entry x) (encode-entries rest)
+
+  encode-compiler-db-snapshot :: String -> CompilerDbSnapshot -> Json
+  encode-compiler-db-snapshot epoch snap =
+    let q = snap.csnap-query in
+    JObj "schema" (JNum 1)
+      (JObj "epoch" (JStr epoch)
+        (JObj "rev" (u64-to-json (q.snap-rev))
+          (JObj "dur_low" (u64-to-json (q.snap-dur-low))
+            (JObj "dur_med" (u64-to-json (q.snap-dur-med))
+              (JObj "dur_high" (u64-to-json (q.snap-dur-high))
+                (JObj "files" (encode-file-pairs (snap.csnap-files))
+                  (JObj "entries" (encode-entries (q.snap-entries)) JObjEnd)))))))
+
+  obj-get :: String -> Json -> Option Json
+  obj-get key doc = case doc of
+    JObj k v rest -> if k == key then Some v else obj-get key rest
+    _ -> None
+
+  obj-str :: String -> Json -> Option String
+  obj-str key doc = case obj-get key doc of
+    Some (JStr s) -> Some s
+    _ -> None
+
+  obj-u64 :: String -> Json -> Option U64
+  obj-u64 key doc = case obj-get key doc of
+    Some j -> json-to-u64 j
+    None -> None
+
+  decode-file-pairs :: Json -> Option (List (String, String))
+  decode-file-pairs j = case j of
+    JArrEnd -> Some []
+    JArr item rest ->
+      case (obj-str "k" item, obj-str "v" item, decode-file-pairs rest) of
+        (Some k, Some v, Some more) -> Some ((k, v) : more)
+        _ -> None
+    _ -> None
+
+  decode-entry :: Json -> Option (String, MemoMeta, Option String)
+  decode-entry item =
+    case (obj-str "key" item, obj-str "hash" item, obj-u64 "verified_at" item, obj-u64 "changed_at" item, obj-str "durability" item, obj-get "deps" item, obj-get "payload" item) of
+      (Some k, Some h, Some va, Some ca, Some ds, Some dj, Some pj) ->
+        case decode-strings dj of
+          Some deps ->
+            let payload = case pj of JStr s -> Some s; _ -> None in
+            Some (k, MemoMeta h va ca (str-to-dur ds) deps, payload)
+          None -> None
+      _ -> None
+
+  decode-entries :: Json -> Option (List (String, MemoMeta, Option String))
+  decode-entries j = case j of
+    JArrEnd -> Some []
+    JArr item rest ->
+      case (decode-entry item, decode-entries rest) of
+        (Some e, Some more) -> Some (e : more)
+        _ -> None
+    _ -> None
+
+  decode-compiler-db-snapshot :: String -> Json -> Option CompilerDbSnapshot
+  decode-compiler-db-snapshot expected-epoch doc =
+    case (obj-get "schema" doc, obj-str "epoch" doc, obj-u64 "rev" doc, obj-u64 "dur_low" doc, obj-u64 "dur_med" doc, obj-u64 "dur_high" doc, obj-get "files" doc, obj-get "entries" doc) of
+      (Some (JNum 1), Some ep, Some rev, Some dl, Some dm, Some dh, Some fj, Some ej) ->
+        if ep /= expected-epoch then None
+        else case (decode-file-pairs fj, decode-entries ej) of
+          (Some files, Some entries) ->
+            Some (CompilerDbSnapshot (QueryDbSnapshot rev dl dm dh entries) files)
+          _ -> None
+      _ -> None
+
+  -- | Persist `CompilerDb` to disk as canonical JSON keyed by `compiler-epoch`.
+  compiler-db-save-file :: forall r. using (io :: Io r) => String -> CompilerDb ->{IO r, MVar, Diverge} Result String Unit
+  compiler-db-save-file path db =
+    let snap = compiler-db-snapshot db in
+    let doc = encode-compiler-db-snapshot compiler-epoch snap in
+    case fs-write (path-from-string path) (canonical-bytes doc) of
+      Ok _ -> Ok ()
+      Err _ -> Err ("failed to write query cache: " <> path)
+
+  -- | Hydrate `CompilerDb` from disk if present, valid, and matching `compiler-epoch`.
+  -- Falls back cleanly to a fresh `compiler-db-new lru-cap` on miss or mismatch.
+  compiler-db-load-file :: forall r. using (io :: Io r) => Nat -> String ->{IO r, MVar, Diverge} CompilerDb
+  compiler-db-load-file lru-cap path =
+    case fs-read (path-from-string path) of
+      Err _ -> compiler-db-new lru-cap
+      Ok bytes ->
+        case parse-json path bytes of
+          Parsed doc [] ->
+            case decode-compiler-db-snapshot compiler-epoch doc of
+              Some snap -> compiler-db-restore lru-cap snap
+              None -> compiler-db-new lru-cap
+          _ -> compiler-db-new lru-cap
+
+  sync-files-from-disk :: forall r. using (io :: Io r) => CompilerDb -> List String ->{IO r, MVar, Diverge} Result String Unit
+  sync-files-from-disk db paths = case paths of
+    [] -> Ok ()
+    p : rest ->
+      case fs-read (path-from-string p) of
+        Err _ -> Err ("failed to read source file: " <> p)
+        Ok bytes ->
+          case string-from-bytes bytes of
+            None -> Err ("invalid UTF-8 in source file: " <> p)
+            Some text ->
+              let _ = compiler-db-set-file db p text DurLow in
+              sync-files-from-disk db rest
+
+  outcome-to-result :: QueryOutcome String -> Result String String
+  outcome-to-result out = case out of
+    QueryHitFast v -> Ok v
+    QueryHitGreen v -> Ok v
+    QueryBackdated v -> Ok v
+    QueryRecomputed v -> Ok v
+    QueryCanceled -> Err "query canceled"
+    QueryCycle c -> Err ("query cycle: " <> c)
+
+  -- | One-shot persisted Salsa build driver for `cinch build`:
+  --   1. Hydrates `CompilerDb` from `cache-path` (if present & epoch-matched).
+  --   2. Syncs `entry-file` and `dep-files` from disk into `QSourceFile` inputs.
+  --   3. Evaluates `check_module` and `emit_ir` under `scope` with full Salsa
+  --      red-green validation and span-free `ItemTree` early cutoff.
+  --   4. Persists the updated `CompilerDb` back to `cache-path`.
+  query-cache-build-module
+    :: forall r. using (io :: Io r)
+    => String
+    -> String
+    -> List String
+    -> LoweringScope
+    -> (String -> List String ->{MVar, Diverge} Result String String)
+    -> (LoweringScope -> String ->{MVar, Diverge} Result String String)
+    ->{IO r, MVar, Diverge} Result String String
+  query-cache-build-module cache-path entry-file dep-files scope check-fn emit-fn =
+    let db = compiler-db-load-file 256 cache-path in
+    case sync-files-from-disk db (entry-file : dep-files) of
+      Err e -> Err e
+      Ok _ ->
+        case outcome-to-result (compiler-db-check-module db entry-file dep-files check-fn) of
+          Err e -> Err e
+          Ok _ ->
+            let ir-res = outcome-to-result (compiler-db-emit-ir db entry-file dep-files scope emit-fn) in
+            case compiler-db-save-file cache-path db of
+              Ok _ -> ir-res
+              Err _ -> ir-res

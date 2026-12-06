@@ -8,8 +8,9 @@ module Cinch.Pipeline.Cli where
   import Cinch.Ir (emit-checked-diagnostics, emit-checked-program)
   import Cinch.RuntimeIr.PostPass (check-runtime-entry)
   import Cinch.RuntimeIr (emit-runtime-program-for-profile-tuned, emit-runtime-program-for-profile-cached)
-  import Cinch.RuntimeIr (empty-unit-ir-cache)
-  import Cinch.Parallel (CompileTuning, default-tuning, tuning-with-strategy, tuning-with-workers, tuning-with-prim-verify, tuning-with-jpl, tuning-with-replay-only, tuning-with-deny-todo, tuning-with-target-profile, tuning-is-latency, tuning-is-release, parse-compile-strategy, parse-nat-word, apply-worker-budget)
+  import Cinch.RuntimeIr.Cache (empty-unit-ir-cache)
+  import Cinch.Parallel (CompileTuning, default-tuning, tuning-with-strategy, tuning-with-workers, tuning-with-prim-verify, tuning-with-jpl, tuning-with-replay-only, tuning-with-deny-todo, tuning-with-target-profile, tuning-is-latency, tuning-is-release, tuning-lowering-scope, parse-compile-strategy, parse-nat-word, apply-worker-budget)
+  import Cinch.Query.Persist (query-cache-build-module)
   import Cinch.Incremental (index-body-count, PlanReuseIr, PlanBodyOnly, PlanFullRebuild, IncrementalSession, empty-incremental-session, session-for-target, plan-incremental-build, record-incremental-success, invalidate-incremental-session, render-ready-event, render-plan-event, render-done-event, render-error-event, render-stats-event)
   import Cinch.Object (RuntimeObject, RuntimeObjectConfig, read-runtime-object-config, runtime-object-input-files, admit-runtime-object-client-mode, admit-runtime-object-package-client)
   import Cinch.PackageWrite (encode-interface-package)
@@ -43,6 +44,7 @@ module Cinch.Pipeline.Cli where
   import Relation.Eq (Eq)
 
   export BodiesOnly, CheckOnly, CompileAndRun, CompileOnly, EmitOnly, EmitWithInterfaces, Eq_PipelineMode
+  export compile-source-with-query-cache
   export IncrementalStep, InterfacesOnly, IrOnly, ObjectOnly, PipelineMode, RuntimeOutput, ServeEnv, ServeIr
   export ServeStream, StepFailure, StepSuccess, TypesOnly, admitted-build-interfaces
   export after-check-artifacts-tuned, after-check-tuned, after-emit, after-object-client-hashed-tuned
@@ -60,7 +62,7 @@ module Cinch.Pipeline.Cli where
   export declares-signature, dense-bodies-document, effective-inlining, emit-admitted-object-client
   export emit-admitted-object-client-tuned, emit-object-client, emit-object-client-tuned
   export emit-object-client-using, emit-object-client-using-tuned, emit-proof-todo-warnings
-  export emit-source-interfaces-tuned, emit-target-program-tuned, failure-output, finish-check, foreign
+  export emit-source-interfaces-tuned, emit-target-program-tuned, failure-output, finish-check
   export four-words, has-signature-overlay, ignore-artifact-outcome, incremental-target-key
   export interface-output-conflict, interface-output-path, invalidate-interface-package, load-object-client
   export manifest-target, matched-object-overlays, object-field, object-input-overlaps, object-package-row
@@ -1272,3 +1274,26 @@ module Cinch.Pipeline.Cli where
       other -> Err "cannot create object package staging directory"
   object-package-row :: (String, Json) -> (String, String, Json)
   object-package-row (name, doc) = (name, interface-hash doc, doc)
+
+  -- | Persisted Salsa-cached build entry point for `cinch build`.
+  -- Hydrates `CompilerDb` from `<ir>.query-cache.json`, verifies dependencies
+  -- with span-free `ItemTree` early cutoff under `tuning-lowering-scope`,
+  -- writes the resulting IR to `ir`, and persists the updated `CompilerDb`.
+  compile-source-with-query-cache
+    :: forall r. using (io :: Io r)
+    => CompileTuning
+    -> String
+    -> List String
+    -> Path
+    -> (String -> List String ->{MVar, Diverge} Result String String)
+    -> (String ->{MVar, Diverge} Result String String)
+    ->{IO r, MVar, Diverge} Int
+  compile-source-with-query-cache tuning source dep-files ir check-fn emit-fn =
+    let cache-path = path-to-string ir <> ".query-cache.json" in
+    let scope = tuning-lowering-scope tuning in
+    case query-cache-build-module cache-path source dep-files scope check-fn (\_ src -> emit-fn src) of
+      Err msg -> write-failure ir msg pipeline-check-refused
+      Ok ir-text ->
+        case fs-write ir (string-to-bytes ir-text) of
+          Err _ -> pipeline-write-failed
+          Ok _ -> pipeline-ok

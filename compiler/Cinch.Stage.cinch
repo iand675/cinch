@@ -7,7 +7,8 @@ module Cinch.Stage where
   import Cinch.Expand (decl-has-macro-call, clauses-have-macro-call, hygienic-term, hygienic-term-with, walk-children, walk-one, walk-two, closed-code-template, fill-splices as macro-fill-splices, fill-splices-with, macro-name-argument, name-macro, value-macro, take-group, DeclarationProducer, QuotedDeclarations, ConstructDeclarations, declaration-spelling, declaration-macro, macro-parameters, macro-argument-roles, pattern-names-of, rename-type-references, syntax-template-of, expand-error)
   import Cinch.Parse.Token (Fix, indexed-module-scope-fixes)
   import Cinch.Parse.Pattern (macro-argument-groups)
-  import Cinch.Parse (Ps, POk, PBad, parse-tree-record-fields)
+  import Cinch.Parse.Type (Ps, POk, PBad)
+  import Cinch.Parse (parse-tree-record-fields)
   import Cinch.Resolve (MacroNamespaces, macro-namespaces, lookup-macro, stage-operation-available, render-cycle, source-import-closure)
   import Cinch.Report (Diagnostic, render-position)
   import Cinch.StageEval

@@ -14,16 +14,17 @@
 module Cinch.Query.Db where
 
   import Cinch.Query.Types
-  import Data.Concurrent.HashMap (ConcurrentHashMap, cmap-new, cmap-get, cmap-insert, cmap-size)
+  import Data.Concurrent.HashMap (ConcurrentHashMap, cmap-new, cmap-get, cmap-insert, cmap-size, cmap-to-list)
   import Data.Concurrent.Lru (ConcurrentLru, lru-new, lru-get, lru-insert, lru-size)
   import Data.Machine (wrapping-add-u64)
   import Data.Option (Option, Some, None)
   import Effect.Concurrent.Atomic (Atomic, MemoryOrder, Acquire, Release, SeqCst, atomic-new, atomic-load, atomic-store, atomic-fetch-add)
 
-  export QueryDb
+  export QueryDb, QueryDbSnapshot
   export query-db-new, query-db-revision, query-db-cancel, query-db-clear-cancel, query-db-is-canceled
   export query-db-set-input, query-db-get-input-hash
   export query-db-eval, query-db-meta-count, query-db-payload-count
+  export query-db-snapshot, query-db-restore
 
   -- | Concurrent Salsa-style query database parameterized by payload type `a`.
   data QueryDb a where
@@ -196,3 +197,51 @@ module Cinch.Query.Db where
 
   query-db-payload-count :: forall a. QueryDb a ->{MVar, Diverge} Nat
   query-db-payload-count (MkQueryDb _ _ _ _ _ _ payloads) = lru-size payloads
+
+  -- | Pure snapshot of a `QueryDb` for on-disk persistence across processes.
+  record QueryDbSnapshot a where
+    snap-rev :: U64
+    snap-dur-low :: U64
+    snap-dur-med :: U64
+    snap-dur-high :: U64
+    snap-entries :: List (String, MemoMeta, Option a)
+
+  collect-snap-entries :: forall a. ConcurrentLru String a -> List (String, MemoMeta) -> List (String, MemoMeta, Option a) ->{MVar, Diverge} List (String, MemoMeta, Option a)
+  collect-snap-entries payloads items acc = case items of
+    [] -> acc
+    (k, meta) : rest ->
+      let payload = lru-get payloads k in
+      collect-snap-entries payloads rest ((k, meta, payload) : acc)
+
+  query-db-snapshot :: forall a. QueryDb a ->{MVar, Diverge} QueryDbSnapshot a
+  query-db-snapshot (MkQueryDb rev d-low d-med d-high _ metas payloads) =
+    let r = atomic-load rev Acquire in
+    let dl = atomic-load d-low Acquire in
+    let dm = atomic-load d-med Acquire in
+    let dh = atomic-load d-high Acquire in
+    let entries = collect-snap-entries payloads (cmap-to-list metas) [] in
+    QueryDbSnapshot r dl dm dh entries
+
+  restore-snap-entries :: forall a. ConcurrentHashMap String MemoMeta -> ConcurrentLru String a -> List (String, MemoMeta, Option a) ->{MVar, Diverge} Unit
+  restore-snap-entries metas payloads entries = case entries of
+    [] -> ()
+    (k, meta, opt-val) : rest ->
+      let _ = cmap-insert metas k meta in
+      let _ = case opt-val of
+                Some v -> let _ = lru-insert payloads k v in ()
+                None -> () in
+      restore-snap-entries metas payloads rest
+
+  query-db-restore :: forall a. Nat -> QueryDbSnapshot a ->{MVar, Diverge} QueryDb a
+  query-db-restore lru-cap snap =
+    let metas = cmap-new () in
+    let payloads = lru-new lru-cap in
+    let _ = restore-snap-entries metas payloads (snap.snap-entries) in
+    MkQueryDb
+      (atomic-new (snap.snap-rev))
+      (atomic-new (snap.snap-dur-low))
+      (atomic-new (snap.snap-dur-med))
+      (atomic-new (snap.snap-dur-high))
+      (atomic-new False)
+      metas
+      payloads
