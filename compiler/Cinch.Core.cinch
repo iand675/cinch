@@ -6376,6 +6376,14 @@ module Cinch.Core where
         else let scope = scope-let gamma facts id sc rhs in
           let more = case scoped-core-let-fact gamma facts id sc rhs of Some introduced -> introduced : facts; None -> facts in
           scoped-erased-witness-lemmas proms [] scope more expected body)
+    CErasedApply sp predicate row (CLambda at fn-ty (CPProof ps ty id name) body) rhs ->
+      valid-type expected && kind-equal (type-kind expected) KProp &&
+        contract-equal row (URow UEnd) &&
+        scoped-contract-equal-in gamma facts expected predicate && proof-binder-fresh id gamma &&
+        valid-type ty && kind-equal (type-kind ty) KProp &&
+        scoped-contract-equal-in gamma facts ty (core-type rhs) &&
+        scoped-erased-witness-lemmas proms [] gamma facts ty rhs &&
+        scoped-erased-witness-lemmas proms [] (scope-erased id ty gamma) facts expected body
     CLocal sp predicate id name [] ->
       valid-type expected && kind-equal (type-kind expected) KProp &&
         scoped-contract-equal-in gamma facts expected predicate &&
@@ -8834,31 +8842,45 @@ module Cinch.Core where
             None -> AVariable (string-concat "#tf-arg:" (type-text first)))
       in AArgument item (grind-uapp-args gamma rest)
 
+  grind-has-opaque-typed-prop :: Proposition -> Bool
+  grind-has-opaque-typed-prop p = case p of
+    PCompare Equal (AVariable s) (AInteger 1) -> string-starts-with "#typed-proposition:" s
+    PBoth a b -> grind-has-opaque-typed-prop a || grind-has-opaque-typed-prop b
+    PEither a b -> grind-has-opaque-typed-prop a || grind-has-opaque-typed-prop b
+    PNegate a -> grind-has-opaque-typed-prop a
+    other -> False
+
   grind-predicate :: ProofScope -> UType -> Option Proposition
   grind-predicate gamma predicate =
     if not (valid-type predicate && kind-equal (type-kind predicate) KProp) then None
-    else case core-predicate gamma predicate of
-      Some p -> Some p
-      None -> case predicate of
-        URigid id name level KProp ->
-          Some (PCompare Equal (AVariable (string-concat "#prop-var:" (nat-to-string id))) (AInteger 1))
-        UPropAnd a b -> case grind-predicate gamma a of
-          Some x -> (case grind-predicate gamma b of Some y -> Some (PBoth x y); None -> None)
-          None -> None
-        UPropOr a b -> case grind-predicate gamma a of
-          Some x -> (case grind-predicate gamma b of Some y -> Some (PEither x y); None -> None)
-          None -> None
-        UPropNot a -> case grind-predicate gamma a of
-          Some x -> Some (PNegate x)
-          None -> None
-        UCompare relation left right ->
-          if relation == "Eq" || relation == "==" || relation == "/=" then
-            (let op = if relation == "/=" then Unequal else Equal in
-             case grind-any-index gamma left of
-               Some x -> (case grind-any-index gamma right of Some y -> Some (PCompare op x y); None -> None)
-               None -> None)
-          else None
-        other -> None
+    else
+      let core-fallback = core-predicate gamma predicate in
+      case core-fallback of
+        Some p | not (grind-has-opaque-typed-prop p) -> Some p
+        other ->
+          let structured = (case predicate of
+            URigid id name level KProp ->
+              Some (PCompare Equal (AVariable (string-concat "#prop-var:" (nat-to-string id))) (AInteger 1))
+            UPropAnd a b -> case grind-predicate gamma a of
+              Some x -> (case grind-predicate gamma b of Some y -> Some (PBoth x y); None -> None)
+              None -> None
+            UPropOr a b -> case grind-predicate gamma a of
+              Some x -> (case grind-predicate gamma b of Some y -> Some (PEither x y); None -> None)
+              None -> None
+            UPropNot a -> case grind-predicate gamma a of
+              Some x -> Some (PNegate x)
+              None -> None
+            UCompare relation left right ->
+              if relation == "Eq" || relation == "==" || relation == "/=" then
+                (let op = if relation == "/=" then Unequal else Equal in
+                 case grind-any-index gamma left of
+                   Some x -> (case grind-any-index gamma right of Some y -> Some (PCompare op x y); None -> None)
+                   None -> None)
+              else None
+            other2 -> None) in
+          case structured of
+            Some p -> Some p
+            None -> core-fallback
 
   grind-erased-predicates :: ProofScope -> List (Nat, UType) -> List Proposition
   grind-erased-predicates gamma proofs = case proofs of
@@ -8866,8 +8888,8 @@ module Cinch.Core where
     (id, predicate) : rest ->
       let more = grind-erased-predicates gamma rest in
       case core-predicate gamma predicate of
-        Some p -> more
-        None -> (case grind-predicate gamma predicate of
+        Some p | not (grind-has-opaque-typed-prop p) -> more
+        other -> (case grind-predicate gamma predicate of
           Some p -> p : more
           None -> more)
 

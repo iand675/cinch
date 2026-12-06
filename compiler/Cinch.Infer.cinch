@@ -9658,6 +9658,7 @@ module Cinch.Infer where
           None -> case check-alternatives classes kinds families (proof-env-after-term env scrutinee checked) locals scrutinee expected alternatives (ensure-match-coverage s families env (core-type scrutinee) alternatives checked) of
             (branches, done) -> (CCase s expected scrutinee branches, done)
     ELet s bindings body -> check-refined-let classes kinds families env locals s bindings body expected st
+    ELocalGroup sp bindings body -> infer-local-group classes kinds families env locals sp bindings body (Some expected) st
     EWith s bindings body -> infer-with classes kinds families env locals bindings body (Some expected) st
     EWithRepr s ty inst body -> infer-with-repr classes kinds families env locals s ty inst body (Some expected) st
     ELitInt s text -> case checked-literal s carrier text st of (term, checked) -> introduce-refinement env s expected term checked
