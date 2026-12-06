@@ -1,11 +1,11 @@
 {
-  "commit": "b45b03d97e5863fc4692d46e01b1cfb106c61f95",
-  "description": "ABI 10 seed with fast-compact runtime & ABI plus defunc-next (Phases 1-12b LSS, #[specialize(k)], Option B switch/wildcard/alpha-dedup, and fixed multi-line switch noreturn analysis).",
+  "commit": "149d22871177f0ebba382de7297e56e963116729",
+  "description": "ABI 10 seed with fast-compact, defunc-next, aeson-json-generics, and full Lean/Verus proof system (state-of-the-art conditional/contextual simplify, mutation-carrying proofs, ring/positivity/nlinarith/grind, and verified stdlib).",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "b45b03d97e5863fc4692d46e01b1cfb106c61f95",
+  "revision": "149d22871177f0ebba382de7297e56e963116729",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "27944ddc91e87640a811c2bd887ebed5941a6d8aae32ab10c1e180513e46ce8d",
-  "source_sha256": "27944ddc91e87640a811c2bd887ebed5941a6d8aae32ab10c1e180513e46ce8d"
+  "source_hash": "3e548efbf6fb91a81d75c5c94905f710e3553307ee8267ac7c902208bf3fdca3",
+  "source_sha256": "3e548efbf6fb91a81d75c5c94905f710e3553307ee8267ac7c902208bf3fdca3"
 }
