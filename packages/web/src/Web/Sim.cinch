@@ -1,0 +1,188 @@
+-- Web.Sim: deterministic in-memory simulation harness for end-to-end testing
+-- of `WebApp` routing, raw HTTP/1.1 byte exchanges, LiveView SSR mount +
+-- signed-token WebSocket join + differential events, and DMA channel fanout.
+module Web.Sim where
+
+  import Data.Bool
+  import Data.Bytes
+  import Data.Json (JObj, JObjEnd, JStr, Json)
+  import Data.List
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Engine.Types (GenHandle, engine-dma-alloc, engine-dma-free, gen-handle-is-null)
+  import Net.Http.WebSocket.Frame (ws-op-text)
+  import Net.Http.WebSocket.Hub (WsPublishStats)
+  import Relation.Eq
+  import Web.Channel.PubSub (PubSubHub, pubsub-destroy, pubsub-new-standalone, pubsub-topic-id)
+  import Web.Channel.Runtime (ChannelShard, PhoenixFrame, channel-shard-broadcast-dma, channel-shard-close, channel-shard-destroy, channel-shard-dispatch-frame, channel-shard-new, channel-shard-open)
+  import Web.Live.View (LiveEvent, LiveSession, LiveViewSpec, live-handle-frame, live-join-frame, live-mount-http)
+  import Web.Server (WebApp, web-app-handle-ctx, web-server-handle-http1-bytes)
+  import Web.Types (RequestCtx, ResponseSpec, csrf-token-raw, signed-token-raw)
+
+  export SimServer, sim-app, sim-secret
+  export sim-server-new, sim-request, sim-http1-exchange
+  export sim-live-mount, sim-live-event, sim-channel-burst
+
+
+  -- ---------------------------------------------------------------------------
+  -- Simulation server & HTTP/1.1 request drivers
+  -- ---------------------------------------------------------------------------
+
+  record SimServer where
+    sim-app :: WebApp
+    sim-secret :: Bytes
+
+  sim-app :: SimServer -> WebApp
+  sim-app srv = srv.sim-app
+
+  sim-secret :: SimServer -> Bytes
+  sim-secret srv = srv.sim-secret
+
+  sim-server-new :: WebApp -> Bytes -> SimServer
+  sim-server-new app secret =
+    SimServer
+      { sim-app = app
+      , sim-secret = secret
+      }
+
+  sim-request :: SimServer -> RequestCtx -> ResponseSpec
+  sim-request srv ctx = web-app-handle-ctx srv.sim-app ctx
+
+  sim-http1-exchange :: SimServer -> Bytes ->{MVar} Bytes
+  sim-http1-exchange srv raw = web-server-handle-http1-bytes srv.sim-app raw
+
+
+  -- ---------------------------------------------------------------------------
+  -- LiveView mount + WebSocket event simulation
+  -- ---------------------------------------------------------------------------
+
+  sim-live-mount :: forall s. SimServer -> String -> LiveViewSpec s -> RequestCtx -> (LiveSession s, ResponseSpec)
+  sim-live-mount srv view-id lv-spec ctx =
+    case live-mount-http srv.sim-secret view-id lv-spec ctx of
+      (sess0, resp) ->
+        let csrf-str = csrf-token-raw sess0.lvs-csrf in
+        let tok-str = signed-token-raw sess0.lvs-token in
+        let params-json = JObj "_csrf_token" (JStr csrf-str) JObjEnd in
+        let payload-json =
+              JObj "session" (JStr tok-str)
+                (JObj "params" params-json JObjEnd) in
+        let join-frame = PhoenixFrame
+              { pf-join-ref = Some "1"
+              , pf-ref = Some "1"
+              , pf-topic = sess0.lvs-topic
+              , pf-event = "phx_join"
+              , pf-payload = payload-json
+              } in
+        case live-join-frame srv.sim-secret sess0 join-frame of
+          (sess1, _reply) -> (sess1, resp)
+
+  sim-live-event :: forall s. LiveViewSpec s -> LiveSession s -> LiveEvent -> (LiveSession s, List PhoenixFrame)
+  sim-live-event lv-spec sess ev =
+    let payload-json =
+          JObj "type" (JStr ev.le-type)
+            (JObj "event" (JStr ev.le-event)
+              (JObj "value" ev.le-value JObjEnd)) in
+    let ev-frame = PhoenixFrame
+          { pf-join-ref = Some "1"
+          , pf-ref = Some "2"
+          , pf-topic = sess.lvs-topic
+          , pf-event = "event"
+          , pf-payload = payload-json
+          } in
+    live-handle-frame lv-spec sess ev-frame
+
+
+  -- ---------------------------------------------------------------------------
+  -- Channel fanout burst simulation (zero DMA / RC leaks on every path)
+  -- ---------------------------------------------------------------------------
+
+  close-handles-loop :: ChannelShard -> List GenHandle ->{MVar} Unit
+  close-handles-loop shard hs = case hs of
+    Nil -> ()
+    Cons h rest ->
+      let _ = channel-shard-close shard h in
+      close-handles-loop shard rest
+
+  sim-reply-is-ok :: Json -> Bool
+  sim-reply-is-ok j = case j of
+    JObj k v rest ->
+      if k == "status" then (
+        case v of
+          JStr s -> s == "ok"
+          _ -> False
+      )
+      else sim-reply-is-ok rest
+    _ -> False
+
+  open-and-join-loop :: ChannelShard -> U32 -> U32 -> List GenHandle ->{MVar} Result String (List GenHandle)
+  open-and-join-loop shard idx total acc =
+    if lt-u32 idx total then
+      let fd = wrapping-u32-to-i32 (wrapping-add-u32 idx 1) in
+      let h = channel-shard-open shard fd 1 0 in
+      if gen-handle-is-null h then
+        let _ = close-handles-loop shard acc in
+        Err "channel_shard_open_failed"
+      else
+        let join-frame = PhoenixFrame
+              { pf-join-ref = Some "1"
+              , pf-ref = Some "1"
+              , pf-topic = "1"
+              , pf-event = "phx_join"
+              , pf-payload = JObjEnd
+              } in
+        let reply = channel-shard-dispatch-frame shard h join-frame in
+        if sim-reply-is-ok reply.pf-payload then
+          open-and-join-loop shard (wrapping-add-u32 idx 1) total (Cons h acc)
+        else
+          let _ = close-handles-loop shard (Cons h acc) in
+          Err "channel_join_rejected"
+    else Ok acc
+
+  broadcast-loop :: ChannelShard -> GenHandle -> U32 -> U32 -> U32 -> U64 -> U64 ->{MVar} U64
+  broadcast-loop shard sender-h tid idx total dma-addr acc =
+    if lt-u32 idx total then
+      let stats = channel-shard-broadcast-dma shard sender-h tid ws-op-text dma-addr 64 in
+      let delivered = u32-to-u64 stats.pub-local-delivered in
+      broadcast-loop shard sender-h tid (wrapping-add-u32 idx 1) total dma-addr (wrapping-add-u64 acc delivered)
+    else acc
+
+  sim-channel-burst :: U32 -> U32 ->{IO, MVar} Result String U64
+  sim-channel-burst num-conns num-msgs =
+    if eq-u32 num-conns 0 || eq-u32 num-msgs 0 then Ok 0
+    else
+      let max-conns = if lt-u32 num-conns 16 then 16 else num-conns in
+      let max-subs = saturating-mul-u32 max-conns 2 in
+      let max-topics = 64 in
+      case pubsub-new-standalone 0 max-conns max-topics max-subs of
+        None -> Err "pubsub_alloc_failed"
+        Some pubsub ->
+          let tid = pubsub-topic-id pubsub "1" in
+          case channel-shard-new pubsub max-conns 64 128 of
+            None ->
+              let _p = pubsub-destroy pubsub in
+              Err "channel_shard_alloc_failed"
+            Some shard ->
+              let dma-addr = engine-dma-alloc 4096 4096 in
+              if eq-u64 dma-addr 0 then
+                let _d = channel-shard-destroy shard in
+                let _p = pubsub-destroy pubsub in
+                Err "dma_alloc_failed"
+              else
+                let res = (
+                      case open-and-join-loop shard 0 num-conns Nil of
+                        Err msg -> Err msg
+                        Ok handles -> (
+                          case handles of
+                            Nil -> Ok 0
+                            Cons first-h _ ->
+                              let total = broadcast-loop shard first-h tid 0 num-msgs dma-addr 0 in
+                              let _c = close-handles-loop shard handles in
+                              Ok total
+                        )
+                    ) in
+                let _f = engine-dma-free dma-addr 4096 in
+                let _d = channel-shard-destroy shard in
+                let _p = pubsub-destroy pubsub in
+                res

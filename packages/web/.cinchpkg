@@ -1,0 +1,105 @@
+{
+  "schema": 2,
+  "name": "cinch/web",
+  "version": "0.1.0",
+  "modules": [
+    {
+      "name": "Web.Types",
+      "path": "src/Web/Types.cinch"
+    },
+    {
+      "name": "Web.Codec",
+      "path": "src/Web/Codec.cinch"
+    },
+    {
+      "name": "Web.Html",
+      "path": "src/Web/Html.cinch"
+    },
+    {
+      "name": "Web.Live.Template",
+      "path": "src/Web/Live/Template.cinch"
+    },
+    {
+      "name": "Web.Directive",
+      "path": "src/Web/Directive.cinch"
+    },
+    {
+      "name": "Web.Api",
+      "path": "src/Web/Api.cinch"
+    },
+    {
+      "name": "Web.Resource.Kernel",
+      "path": "src/Web/Resource/Kernel.cinch"
+    },
+    {
+      "name": "Web.Resource.Spec",
+      "path": "src/Web/Resource/Spec.cinch"
+    },
+    {
+      "name": "Web.Resource.Machine",
+      "path": "src/Web/Resource/Machine.cinch"
+    },
+    {
+      "name": "Web.Channel.Kernel",
+      "path": "src/Web/Channel/Kernel.cinch"
+    },
+    {
+      "name": "Web.Channel.Spec",
+      "path": "src/Web/Channel/Spec.cinch"
+    },
+    {
+      "name": "Web.Channel.PubSub",
+      "path": "src/Web/Channel/PubSub.cinch"
+    },
+    {
+      "name": "Web.Channel.Presence",
+      "path": "src/Web/Channel/Presence.cinch"
+    },
+    {
+      "name": "Web.Channel.Runtime",
+      "path": "src/Web/Channel/Runtime.cinch"
+    },
+    {
+      "name": "Web.Live.View",
+      "path": "src/Web/Live/View.cinch"
+    },
+    {
+      "name": "Web.Server",
+      "path": "src/Web/Server.cinch"
+    },
+    {
+      "name": "Web.Scale",
+      "path": "src/Web/Scale.cinch"
+    },
+    {
+      "name": "Web.Sim",
+      "path": "src/Web/Sim.cinch"
+    },
+    {
+      "name": "Web",
+      "path": "src/Web.cinch",
+      "facade": true
+    }
+  ],
+  "order": [
+    "Web.Types",
+    "Web.Codec",
+    "Web.Html",
+    "Web.Live.Template",
+    "Web.Directive",
+    "Web.Api",
+    "Web.Resource.Kernel",
+    "Web.Resource.Spec",
+    "Web.Resource.Machine",
+    "Web.Channel.Kernel",
+    "Web.Channel.Spec",
+    "Web.Channel.PubSub",
+    "Web.Channel.Presence",
+    "Web.Channel.Runtime",
+    "Web.Live.View",
+    "Web.Server",
+    "Web.Scale",
+    "Web.Sim",
+    "Web"
+  ]
+}

@@ -1,0 +1,163 @@
+-- 2M-connection capacity & scale verification example covering `Web.Scale`,
+-- `Web.Channel.Presence` ORSWOT merge/diff across replicas, Phoenix v2
+-- 5-tuple frame roundtrip, stackless 128B POD actor `RawSlab` + `WsHub`
+-- broadcast burst (`sim-channel-burst 256 16` = 4096 deliveries), and clean
+-- zero-leak teardown.
+module Main where
+
+  import Algebra.Semigroup
+  import Data.Bool
+  import Data.Bytes
+  import Data.Int
+  import Data.Json
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Engine.Types
+  import Relation.Eq
+  import Text.Json hiding (or-else)
+  import Text.Scan hiding (string-join)
+  import Web.Channel.Kernel
+  import Web.Channel.Presence
+  import Web.Channel.PubSub
+  import Web.Channel.Runtime
+  import Web.Scale
+  import Web.Sim
+
+  has-substr :: String -> String -> Bool
+  has-substr needle haystack = string-contains needle haystack
+
+  bytes-to-str :: Bytes -> String
+  bytes-to-str bs = case string-from-bytes bs of
+    Some s -> s
+    None -> ""
+
+  check-scale-plan :: Unit -> Bool
+  check-scale-plan _ =
+    let cfg = scale-config-default2m in
+    let plan = scale-compute-plan cfg in
+    let s-idx = scale-shard-for-conn 1048576 plan.sp-shards in
+    eq-u32 plan.sp-shards 16
+      && eq-u32 plan.sp-conns-per-shard 125000
+      && eq-u32 actor-slot-bytes 128
+      && plan.sp-fits-budget
+      && le-u64 plan.sp-total-bytes-per-conn 2048
+      && gt-u64 plan.sp-total-ram-mb 0
+      && lt-u32 s-idx 16
+
+  check-presence-orswot :: Unit -> Bool
+  check-presence-orswot _ =
+    let meta-a = PresenceMeta
+          { pm-phx-ref = "ref-a1"
+          , pm-online-at = 1000
+          , pm-payload = JObj "device" (JStr "web") JObjEnd
+          } in
+    let meta-b = PresenceMeta
+          { pm-phx-ref = "ref-b1"
+          , pm-online-at = 1005
+          , pm-payload = JObj "device" (JStr "ios") JObjEnd
+          } in
+    let meta-c = PresenceMeta
+          { pm-phx-ref = "ref-c1"
+          , pm-online-at = 1010
+          , pm-payload = JObj "device" (JStr "cli") JObjEnd
+          } in
+    case presence-track presence-empty "node-1" 0 "user:alice" meta-a of
+      (st1a, _) ->
+        case presence-track st1a "node-1" 1 "user:bob" meta-b of
+          (st1b, _) ->
+            case presence-track presence-empty "node-2" 0 "user:carol" meta-c of
+              (st2a, _) ->
+                case presence-merge st1b st2a of
+                  (merged12, diff12) ->
+                    case presence-untrack st1b "user:bob" "ref-b1" of
+                      (st1c, diff-untrack) ->
+                        case presence-merge merged12 st1c of
+                          (merged-final, diff-final) ->
+                            let st-json = bytes-to-str (ordered-json-bytes (presence-state-to-json merged-final)) in
+                            let diff-json = bytes-to-str (ordered-json-bytes (presence-diff-to-json diff-final)) in
+                            presence-count merged12 == 3
+                              && list-length diff12.pd-joins == 1
+                              && list-length diff12.pd-leaves == 0
+                              && presence-count st1c == 1
+                              && list-length diff-untrack.pd-leaves == 1
+                              && presence-count merged-final == 2
+                              && list-length (presence-list merged-final) == 2
+                              && list-length diff-final.pd-leaves == 1
+                              && has-substr "user:alice" st-json
+                              && has-substr "user:carol" st-json
+                              && not (has-substr "user:bob" st-json)
+                              && has-substr "joins" diff-json
+                              && has-substr "leaves" diff-json
+                              && has-substr "user:bob" diff-json
+
+  check-phoenix-frame-roundtrip :: Unit -> Bool
+  check-phoenix-frame-roundtrip _ =
+    let frame = PhoenixFrame
+          { pf-join-ref = Some "1"
+          , pf-ref = Some "7"
+          , pf-topic = "room:scale"
+          , pf-event = "phx_join"
+          , pf-payload = JObj "token" (JStr "signed") JObjEnd
+          } in
+    let encoded = phoenix-encode-frame frame in
+    let wire-str = bytes-to-str encoded in
+    let wire-ok = has-substr "room:scale" wire-str && has-substr "phx_join" wire-str in
+    case phoenix-decode-frame encoded of
+      Err _ -> False
+      Ok decoded ->
+        wire-ok
+          && (case decoded.pf-join-ref of Some r -> r == "1"; None -> False)
+          && (case decoded.pf-ref of Some r -> r == "7"; None -> False)
+          && decoded.pf-topic == "room:scale"
+          && decoded.pf-event == "phx_join"
+
+  check-shard-teardown :: Unit ->{IO, MVar} Bool
+  check-shard-teardown _ =
+    case pubsub-new-standalone 0 32 16 64 of
+      None -> False
+      Some ps ->
+        case channel-shard-new ps 32 2 4 of
+          None ->
+            let _dp = pubsub-destroy ps in
+            False
+          Some shard ->
+            let h = channel-shard-open shard 1 1 0 in
+            let ok-open =
+                  not (gen-handle-is-null h)
+                    && eq-u8 (channel-shard-state shard h) chan-state-open
+                    && eq-u32 (channel-shard-live-count shard) 1
+            in
+            let join-f = PhoenixFrame
+                  { pf-join-ref = Some "1"
+                  , pf-ref = Some "1"
+                  , pf-topic = "room:scale"
+                  , pf-event = "phx_join"
+                  , pf-payload = JObjEnd
+                  } in
+            let reply = channel-shard-dispatch-frame shard h join-f in
+            let ok-joined =
+                  reply.pf-event == "phx_reply"
+                    && eq-u8 (channel-shard-state shard h) chan-state-joined
+            in
+            let closed-ok = channel-shard-close shard h in
+            let zero-live = eq-u32 (channel-shard-live-count shard) 0 in
+            let _ds = channel-shard-destroy shard in
+            let _dp = pubsub-destroy ps in
+            ok-open && ok-joined && closed-ok && zero-live
+
+  main :: Unit ->{IO, MVar} Int
+  main _ =
+    let ok-scale = check-scale-plan () in
+    let ok-pres = check-presence-orswot () in
+    let ok-frame = check-phoenix-frame-roundtrip () in
+    let ok-shard = check-shard-teardown () in
+    let ok-burst = (
+          case sim-channel-burst 256 16 of
+            Err _ -> False
+            Ok delivered -> eq-u64 delivered 4096
+        ) in
+    if ok-scale && ok-pres && ok-frame && ok-shard && ok-burst then 0 else 1

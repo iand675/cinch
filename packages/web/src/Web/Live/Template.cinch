@@ -1,0 +1,838 @@
+-- Web.Live.Template: static/dynamic LiveView template compiler, U64 dirty-bitmask
+-- differential engine matching `packages/web/client/cinch-live.js`, JSON wire
+-- serializers (`{ s, "0": ..., d, k, t }`), SSR HTML renderer, and `live!{...}`
+-- syntax-island builder surface.
+module Web.Live.Template where
+
+  import Algebra.Semigroup
+  import Data.Bool
+  import Data.Bytes
+  import Data.Int
+  import Data.Json
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.String
+  import Relation.Eq
+  import Text.Builder
+  import Text.Fnv (fnv64a-update)
+  import Text.Html (html-escape)
+  import Text.Scan (string-downcase-ascii, string-starts-with)
+  import Text.Show (nat-to-string)
+  import Web.Html (HtmlAttr, HtmlAttrBool, HtmlAttrEvent, HtmlAttrKV, HtmlComment, HtmlEl, HtmlEmpty, HtmlFrag, HtmlNode, HtmlRaw, HtmlText, is-void-tag)
+  import Web.Types (Href, SafeHtml, href-to-string, safe-html-raw, unsafe-raw-html)
+
+  export LiveAttr, LiveAttrKV, LiveAttrBool, LiveAttrDyn, LiveAttrEvent
+  export LiveNode, LiveEl, LiveStaticText, LiveDynText, LiveRaw, LiveFrag, LiveComment, LiveEmpty, LiveWhen, LiveEachNodes
+  export SlotValue, SlotText, SlotRaw, SlotEmpty, SlotTree
+  export LiveTree, LiveTreeRendered, LiveTreeEach, LiveTreeEmpty
+  export SlotDiff, SlotDiffValue, SlotDiffNested
+  export LiveDiff, DiffNone, DiffReplace, DiffSlots, DiffEach
+  export LiveText, live-text-string
+  export LiveChild, live-child-node
+  export LiveAttrValue, live-attr-value-string
+  export LiveEventBinding, live-event-binding-string
+  export live-el, live-text, live-dyn-text, live-raw, live-node, live-frag, live-comment
+  export live-attr, live-bool-attr, live-dyn-attr, live-event, live-when, live-each
+  export render-live-initial-tree, compute-live-diff, live-tree-to-json, live-diff-to-json
+  export render-live-html, render-live-html-string, render-live-tree-html
+  export live-diff-dirty-mask, live-diff-slot-dirty, live-diff-is-empty, html-to-live-node
+
+
+  -- ---------------------------------------------------------------------------
+  -- AST types
+  -- ---------------------------------------------------------------------------
+
+  data LiveAttr where
+    LiveAttrKV :: String -> String -> LiveAttr
+    LiveAttrBool :: String -> LiveAttr
+    LiveAttrDyn :: String -> String -> LiveAttr
+    LiveAttrEvent :: String -> String -> LiveAttr
+
+  data LiveNode where
+    LiveEl :: String -> List LiveAttr -> List LiveNode -> LiveNode
+    LiveStaticText :: String -> LiveNode
+    LiveDynText :: String -> LiveNode
+    LiveRaw :: SafeHtml -> LiveNode
+    LiveFrag :: List LiveNode -> LiveNode
+    LiveComment :: String -> LiveNode
+    LiveEmpty :: LiveNode
+    LiveWhen :: Bool -> LiveNode -> LiveNode -> LiveNode
+    LiveEachNodes :: List LiveNode -> LiveNode
+
+  live-concat-lists :: List LiveNode -> List LiveNode -> List LiveNode
+  live-concat-lists xs ys = case xs of
+    Nil -> ys
+    Cons x xr -> Cons x (live-concat-lists xr ys)
+
+  live-frag-items :: LiveNode -> List LiveNode
+  live-frag-items node = case node of
+    LiveEmpty -> Nil
+    LiveFrag items -> items
+    _ -> Cons node Nil
+
+  implicit instance Semigroup_LiveNode :: Semigroup LiveNode where
+    (<>) a b =
+      let flat = live-concat-lists (live-frag-items a) (live-frag-items b) in
+      case flat of
+        Nil -> LiveEmpty
+        Cons only Nil -> only
+        _ -> LiveFrag flat
+
+
+  -- ---------------------------------------------------------------------------
+  -- Compiled static/dynamic template trees and U64 dirty-bitmask diffs
+  -- ---------------------------------------------------------------------------
+
+  data SlotValue where
+    SlotText :: String -> SlotValue
+    SlotRaw :: SafeHtml -> SlotValue
+    SlotEmpty :: SlotValue
+    SlotTree :: LiveTree -> SlotValue
+
+  data LiveTree where
+    LiveTreeRendered :: List String -> List SlotValue -> U64 -> LiveTree
+    LiveTreeEach :: List String -> List String -> List (List SlotValue) -> U64 -> LiveTree
+    LiveTreeEmpty :: LiveTree
+
+  data SlotDiff where
+    SlotDiffValue :: SlotValue -> SlotDiff
+    SlotDiffNested :: LiveDiff -> SlotDiff
+
+  data LiveDiff where
+    DiffNone :: LiveDiff
+    DiffReplace :: LiveTree -> LiveDiff
+    DiffSlots :: U64 -> List (Nat, SlotDiff) -> LiveDiff
+    DiffEach :: List String -> List (List SlotValue) -> LiveDiff
+
+
+  -- ---------------------------------------------------------------------------
+  -- Equality helpers for compiled trees and slots
+  -- ---------------------------------------------------------------------------
+
+  eq-string-list :: List String -> List String -> Bool
+  eq-string-list xs ys = case xs of
+    Nil -> (case ys of Nil -> True; Cons _ _ -> False)
+    Cons x xr -> (case ys of Nil -> False; Cons y yr -> x == y && eq-string-list xr yr)
+
+  eq-slot-value :: SlotValue -> SlotValue -> Bool
+  eq-slot-value a b = case a of
+    SlotText sa -> (case b of SlotText sb -> sa == sb; _ -> False)
+    SlotRaw sa -> (case b of SlotRaw sb -> sa == sb; _ -> False)
+    SlotEmpty -> (case b of SlotEmpty -> True; _ -> False)
+    SlotTree ta -> (case b of SlotTree tb -> eq-live-tree ta tb; _ -> False)
+
+  eq-slot-list :: List SlotValue -> List SlotValue -> Bool
+  eq-slot-list xs ys = case xs of
+    Nil -> (case ys of Nil -> True; Cons _ _ -> False)
+    Cons x xr -> (case ys of Nil -> False; Cons y yr -> eq-slot-value x y && eq-slot-list xr yr)
+
+  eq-row-list :: List (List SlotValue) -> List (List SlotValue) -> Bool
+  eq-row-list xs ys = case xs of
+    Nil -> (case ys of Nil -> True; Cons _ _ -> False)
+    Cons x xr -> (case ys of Nil -> False; Cons y yr -> eq-slot-list x y && eq-row-list xr yr)
+
+  eq-live-tree :: LiveTree -> LiveTree -> Bool
+  eq-live-tree a b = case a of
+    LiveTreeEmpty -> (case b of LiveTreeEmpty -> True; _ -> False)
+    LiveTreeRendered sa sla fa -> (
+      case b of
+        LiveTreeRendered sb slb fb ->
+          eq-u64 fa fb && eq-string-list sa sb && eq-slot-list sla slb
+        _ -> False
+    )
+    LiveTreeEach sa ka ra fa -> (
+      case b of
+        LiveTreeEach sb kb rb fb ->
+          eq-u64 fa fb && eq-string-list sa sb && eq-string-list ka kb && eq-row-list ra rb
+        _ -> False
+    )
+
+  implicit instance Eq_SlotValue :: Eq SlotValue where
+    (==) a b = eq-slot-value a b
+    (/=) a b = not (a == b)
+
+  implicit instance Eq_LiveTree :: Eq LiveTree where
+    (==) a b = eq-live-tree a b
+    (/=) a b = not (a == b)
+
+
+  -- ---------------------------------------------------------------------------
+  -- Syntax-island conversion signatures and instances
+  -- ---------------------------------------------------------------------------
+
+  signature LiveText a where
+    live-text-string :: a -> String
+
+  implicit instance LiveText_String :: LiveText String where
+    live-text-string s = s
+
+  implicit instance LiveText_Nat :: LiveText Nat where
+    live-text-string n = nat-to-string n
+
+  implicit instance LiveText_I64 :: LiveText I64 where
+    live-text-string x = string-from-i64 x
+
+  implicit instance LiveText_Bool :: LiveText Bool where
+    live-text-string flag = if flag then "true" else "false"
+
+  html-attr-to-live :: HtmlAttr -> LiveAttr
+  html-attr-to-live attr = case attr of
+    HtmlAttrKV name val -> LiveAttrKV name val
+    HtmlAttrBool name -> LiveAttrBool name
+    HtmlAttrEvent ev cb -> LiveAttrEvent ev cb
+
+  html-to-live-node :: HtmlNode -> LiveNode
+  html-to-live-node node = case node of
+    HtmlEmpty -> LiveEmpty
+    HtmlText txt -> LiveStaticText txt
+    HtmlRaw raw -> LiveRaw raw
+    HtmlComment body -> LiveComment body
+    HtmlFrag children -> LiveFrag (map html-to-live-node children)
+    HtmlEl tag attrs children ->
+      LiveEl tag (map html-attr-to-live attrs) (map html-to-live-node children)
+
+  signature LiveChild a where
+    live-child-node :: a -> LiveNode
+
+  implicit instance LiveChild_LiveNode :: LiveChild LiveNode where
+    live-child-node n = n
+
+  implicit instance LiveChild_HtmlNode :: LiveChild HtmlNode where
+    live-child-node hn = html-to-live-node hn
+
+  implicit instance LiveChild_String :: LiveChild String where
+    live-child-node s = LiveDynText s
+
+  implicit instance LiveChild_Nat :: LiveChild Nat where
+    live-child-node n = LiveDynText (nat-to-string n)
+
+  implicit instance LiveChild_I64 :: LiveChild I64 where
+    live-child-node x = LiveDynText (string-from-i64 x)
+
+  implicit instance LiveChild_Bool :: LiveChild Bool where
+    live-child-node flag = LiveDynText (if flag then "true" else "false")
+
+  implicit instance LiveChild_List :: LiveChild (List LiveNode) where
+    live-child-node xs = LiveFrag xs
+
+  implicit instance LiveChild_Option :: LiveChild (Option LiveNode) where
+    live-child-node opt = case opt of
+      None -> LiveWhen False LiveEmpty LiveEmpty
+      Some n -> LiveWhen True n LiveEmpty
+
+  implicit instance LiveChild_SafeHtml :: LiveChild SafeHtml where
+    live-child-node raw = LiveRaw raw
+
+  signature LiveAttrValue a where
+    live-attr-value-string :: a -> String
+
+  implicit instance LiveAttrValue_String :: LiveAttrValue String where
+    live-attr-value-string s = s
+
+  implicit instance LiveAttrValue_Nat :: LiveAttrValue Nat where
+    live-attr-value-string n = nat-to-string n
+
+  implicit instance LiveAttrValue_I64 :: LiveAttrValue I64 where
+    live-attr-value-string x = string-from-i64 x
+
+  implicit instance LiveAttrValue_Bool :: LiveAttrValue Bool where
+    live-attr-value-string flag = if flag then "true" else "false"
+
+  implicit instance LiveAttrValue_Href :: LiveAttrValue Href where
+    live-attr-value-string h = href-to-string h
+
+  signature LiveEventBinding ev where
+    live-event-binding-string :: ev -> String
+
+  implicit instance LiveEventBinding_String :: LiveEventBinding String where
+    live-event-binding-string cb = cb
+
+
+  -- ---------------------------------------------------------------------------
+  -- Constructor helpers exported for `live!{...}` syntax island
+  -- ---------------------------------------------------------------------------
+
+  live-el :: String -> List LiveAttr -> List LiveNode -> LiveNode
+  live-el tag attrs children = LiveEl tag attrs children
+
+  live-text :: String -> LiveNode
+  live-text txt = LiveStaticText txt
+
+  live-dyn-text :: forall a. using (lt :: LiveText a) => a -> LiveNode
+  live-dyn-text x = LiveDynText (live-text-string x)
+
+  live-raw :: SafeHtml -> LiveNode
+  live-raw html = LiveRaw html
+
+  live-node :: forall a. using (lc :: LiveChild a) => a -> LiveNode
+  live-node x = live-child-node x
+
+  live-frag :: List LiveNode -> LiveNode
+  live-frag nodes = LiveFrag nodes
+
+  live-comment :: String -> LiveNode
+  live-comment body = LiveComment body
+
+  live-attr :: String -> String -> LiveAttr
+  live-attr name val = LiveAttrKV name val
+
+  live-bool-attr :: String -> LiveAttr
+  live-bool-attr name = LiveAttrBool name
+
+  live-dyn-attr :: forall a. using (lav :: LiveAttrValue a) => String -> a -> LiveAttr
+  live-dyn-attr name val = LiveAttrDyn name (live-attr-value-string val)
+
+  live-event :: forall ev. using (eb :: LiveEventBinding ev) => String -> ev -> LiveAttr
+  live-event ev binding = LiveAttrEvent ev (live-event-binding-string binding)
+
+  live-when :: Bool -> LiveNode -> LiveNode -> LiveNode
+  live-when cond then-branch else-branch = LiveWhen cond then-branch else-branch
+
+  live-each :: forall a. List a -> (a -> LiveNode) -> LiveNode
+  live-each items render-item = LiveEachNodes (map render-item items)
+
+
+  -- ---------------------------------------------------------------------------
+  -- HTML sanitization & compiler state
+  -- ---------------------------------------------------------------------------
+
+  bytes-slice-safe :: Bytes -> Nat -> Nat -> Bytes
+  bytes-slice-safe src start finish =
+    if start >= finish then bytes-new 0
+    else
+      let slen = bytes-len src in
+      let capped = if finish <= slen then finish else slen in
+      if start >= capped then bytes-new 0
+      else
+        let n = capped - start in
+        let dst = bytes-new n in
+        if 0 + n <= bytes-len dst && start + n <= bytes-len src then
+          let _ = bytes-copy-range dst src 0 start n in
+          dst
+        else bytes-new 0
+
+  is-ascii-alnum :: Nat -> Bool
+  is-ascii-alnum b =
+    (48 <= b && b <= 57) || (65 <= b && b <= 90) || (97 <= b && b <= 122)
+
+  is-safe-tag-byte :: Nat -> Bool
+  is-safe-tag-byte b = is-ascii-alnum b || b == 45 || b == 95 || b == 58
+
+  is-safe-attr-byte :: Nat -> Bool
+  is-safe-attr-byte b =
+    is-ascii-alnum b || b == 45 || b == 95 || b == 58 || b == 46
+
+  sanitize-ident-loop :: (Nat -> Bool) -> Bytes -> Nat -> Nat -> Builder -> Builder
+  sanitize-ident-loop pred bs pos len acc =
+    if pos >= len || pos >= bytes-len bs then acc
+    else
+      let b = bytes-get bs pos in
+      if pred b then
+        let chunk = bytes-slice-safe bs pos (pos + 1) in
+        sanitize-ident-loop pred bs (pos + 1) len (builder-add-bytes chunk acc)
+      else
+        sanitize-ident-loop pred bs (pos + 1) len acc
+
+  sanitize-tag-name :: String -> String
+  sanitize-tag-name raw =
+    let bs = string-to-bytes raw in
+    let clean = builder-run (sanitize-ident-loop is-safe-tag-byte bs 0 (bytes-len bs) builder-new) in
+    if string-byte-length clean == 0 then "div" else clean
+
+  sanitize-attr-name :: String -> String
+  sanitize-attr-name raw =
+    let bs = string-to-bytes raw in
+    builder-run (sanitize-ident-loop is-safe-attr-byte bs 0 (bytes-len bs) builder-new)
+
+  sanitize-comment-loop :: Bytes -> Nat -> Nat -> Builder -> Builder
+  sanitize-comment-loop bs pos len acc =
+    if pos >= len || pos >= bytes-len bs then acc
+    else
+      let b = bytes-get bs pos in
+      if b == 45 && pos + 1 < len && pos + 1 < bytes-len bs && bytes-get bs (pos + 1) == 45 then
+        sanitize-comment-loop bs (pos + 2) len (builder-add-string "- -" acc)
+      else if b == 62 then
+        sanitize-comment-loop bs (pos + 1) len (builder-add-string "&gt;" acc)
+      else
+        let chunk = bytes-slice-safe bs pos (pos + 1) in
+        sanitize-comment-loop bs (pos + 1) len (builder-add-bytes chunk acc)
+
+  sanitize-comment-body :: String -> String
+  sanitize-comment-body raw =
+    let bs = string-to-bytes raw in
+    let body = builder-run (sanitize-comment-loop bs 0 (bytes-len bs) builder-new) in
+    if string-byte-length body > 0 then
+      let b2 = string-to-bytes body in
+      let b2len = bytes-len b2 in
+      if 1 <= b2len then
+        let last-pos = b2len - 1 in
+        if last-pos < bytes-len b2 && bytes-get b2 last-pos == 45 then body <> " "
+        else body
+      else body
+    else body
+
+  normalize-live-event-attr :: String -> String
+  normalize-live-event-attr ev =
+    let clean = sanitize-attr-name ev in
+    let lower = string-downcase-ascii clean in
+    if string-starts-with "phx-" lower || string-starts-with "data-cinch-" lower then
+      clean
+    else if string-byte-length clean == 0 then ""
+    else "phx-" <> clean
+
+  data CompileAcc where
+    MkCompileAcc :: Builder -> List String -> List SlotValue -> CompileAcc
+
+  acc-empty :: CompileAcc
+  acc-empty = MkCompileAcc builder-new Nil Nil
+
+  emit-static :: String -> CompileAcc -> CompileAcc
+  emit-static chunk st = case st of
+    MkCompileAcc cur rev-statics rev-slots ->
+      MkCompileAcc (builder-add-string chunk cur) rev-statics rev-slots
+
+  emit-slot :: SlotValue -> CompileAcc -> CompileAcc
+  emit-slot slot st = case st of
+    MkCompileAcc cur rev-statics rev-slots ->
+      let finished-chunk = builder-run cur in
+      MkCompileAcc builder-new (Cons finished-chunk rev-statics) (Cons slot rev-slots)
+
+  finish-compile :: CompileAcc -> (List String, List SlotValue)
+  finish-compile st = case st of
+    MkCompileAcc cur rev-statics rev-slots ->
+      let tail-chunk = builder-run cur in
+      (reverse (Cons tail-chunk rev-statics), reverse rev-slots)
+
+
+  -- ---------------------------------------------------------------------------
+  -- FNV-64a template fingerprinting (masked to 53 bits for lossless JSON Int)
+  -- ---------------------------------------------------------------------------
+
+  hash-statics-loop :: List String -> U64 -> U64
+  hash-statics-loop chunks acc = case chunks of
+    Nil -> acc
+    Cons s rest ->
+      let tag-bytes = string-to-bytes (nat-to-string (string-byte-length s) <> ":") in
+      let h1 = fnv64a-update acc tag-bytes in
+      let h2 = fnv64a-update h1 (string-to-bytes s) in
+      hash-statics-loop rest h2
+
+  compute-template-fp :: U64 -> List String -> U64
+  compute-template-fp kind-seed statics =
+    let h = hash-statics-loop statics kind-seed in
+    bit-and-u64 h 0x001FFFFFFFFFFFFF
+
+  u64-to-mask53-nat :: U64 -> Nat
+  u64-to-mask53-nat fp =
+    let masked = bit-and-u64 fp 0x001FFFFFFFFFFFFF in
+    let signed = wrapping-u64-to-i64 masked in
+    if 0 <= signed then nat-from-i64 signed else 0
+
+
+  -- ---------------------------------------------------------------------------
+  -- Template compilation (LiveNode -> LiveTree)
+  -- ---------------------------------------------------------------------------
+
+  compile-attr :: LiveAttr -> CompileAcc -> CompileAcc
+  compile-attr attr st = case attr of
+    LiveAttrKV name val ->
+      let clean-name = sanitize-attr-name name in
+      if string-byte-length clean-name == 0 then st
+      else
+        emit-static (" " <> clean-name <> "=\"" <> html-escape val <> "\"") st
+    LiveAttrBool name ->
+      let clean-name = sanitize-attr-name name in
+      if string-byte-length clean-name == 0 then st
+      else emit-static (" " <> clean-name) st
+    LiveAttrDyn name val ->
+      let clean-name = sanitize-attr-name name in
+      if string-byte-length clean-name == 0 then st
+      else
+        emit-static (" " <> clean-name <> "=\"") st
+          |> emit-slot (SlotText (html-escape val))
+          |> emit-static "\""
+    LiveAttrEvent ev binding ->
+      let attr-name = normalize-live-event-attr ev in
+      if string-byte-length attr-name == 0 then st
+      else
+        emit-static (" " <> attr-name <> "=\"" <> html-escape binding <> "\"") st
+
+  compile-attrs :: List LiveAttr -> CompileAcc -> CompileAcc
+  compile-attrs attrs st = case attrs of
+    Nil -> st
+    Cons attr rest -> compile-attrs rest (compile-attr attr st)
+
+  extract-key-from-attrs :: List LiveAttr -> Option String
+  extract-key-from-attrs attrs = case attrs of
+    Nil -> None
+    Cons attr rest ->
+      let found = (
+            case attr of
+              LiveAttrKV name val ->
+                if name == "phx-key" || name == "key" || name == "data-key" || name == "id" then Some val
+                else None
+              LiveAttrDyn name val ->
+                if name == "phx-key" || name == "key" || name == "data-key" || name == "id" then Some val
+                else None
+              _ -> None
+          ) in
+      case found of
+        Some k -> Some k
+        None -> extract-key-from-attrs rest
+
+  extract-key-from-nodes :: List LiveNode -> Option String
+  extract-key-from-nodes nodes = case nodes of
+    Nil -> None
+    Cons n rest ->
+      case extract-key-from-node n of
+        Some k -> Some k
+        None -> extract-key-from-nodes rest
+
+  extract-key-from-node :: LiveNode -> Option String
+  extract-key-from-node node = case node of
+    LiveEl _ attrs _ -> extract-key-from-attrs attrs
+    LiveFrag children -> extract-key-from-nodes children
+    LiveWhen cond tbranch ebranch ->
+      extract-key-from-node (if cond then tbranch else ebranch)
+    _ -> None
+
+  compile-each-items :: List LiveNode -> Nat -> List (String, LiveTree) -> List (String, LiveTree)
+  compile-each-items items idx acc = case items of
+    Nil -> reverse acc
+    Cons item rest ->
+      let item-key = (
+            case extract-key-from-node item of
+              Some k -> k
+              None -> nat-to-string idx
+          ) in
+      let compiled = render-live-initial-tree item in
+      compile-each-items rest (idx + 1) (Cons (item-key, compiled) acc)
+
+  all-rows-match-shape :: List String -> U64 -> List (String, LiveTree) -> Option (List (List SlotValue))
+  all-rows-match-shape expected-statics expected-fp pairs = case pairs of
+    Nil -> Some Nil
+    Cons (_, row-tree) rest ->
+      case row-tree of
+        LiveTreeRendered rstatics rslots rfp ->
+          if eq-u64 rfp expected-fp && eq-string-list rstatics expected-statics then
+            case all-rows-match-shape expected-statics expected-fp rest of
+              Some more -> Some (Cons rslots more)
+              None -> None
+          else None
+        _ -> None
+
+  normalize-heterogeneous-rows :: List (String, LiveTree) -> List (List SlotValue)
+  normalize-heterogeneous-rows pairs = case pairs of
+    Nil -> Nil
+    Cons (_, row-tree) rest ->
+      let cell = (
+            case row-tree of
+              LiveTreeEmpty -> SlotEmpty
+              _ -> SlotTree row-tree
+          ) in
+      Cons (Cons cell Nil) (normalize-heterogeneous-rows rest)
+
+  extract-keys-only :: List (String, LiveTree) -> List String
+  extract-keys-only pairs = case pairs of
+    Nil -> Nil
+    Cons (k, _) rest -> Cons k (extract-keys-only rest)
+
+  compile-each-tree :: List LiveNode -> LiveTree
+  compile-each-tree items = case items of
+    Nil ->
+      let empty-statics = Cons "" Nil in
+      LiveTreeEach empty-statics Nil Nil (compute-template-fp 0xCBF29CE484222327 empty-statics)
+    Cons _ _ ->
+      let compiled-pairs = compile-each-items items 0 Nil in
+      let keys = extract-keys-only compiled-pairs in
+      case compiled-pairs of
+        Nil ->
+          let empty-statics = Cons "" Nil in
+          LiveTreeEach empty-statics Nil Nil (compute-template-fp 0xCBF29CE484222327 empty-statics)
+        Cons (_, first-tree) _ -> (
+          case first-tree of
+            LiveTreeRendered s0 _ fp0 -> (
+              case all-rows-match-shape s0 fp0 compiled-pairs of
+                Some rows ->
+                  let loop-fp = compute-template-fp 0xCBF29CE484222328 s0 in
+                  LiveTreeEach s0 keys rows loop-fp
+                None ->
+                  let wrap-statics = Cons "" (Cons "" Nil) in
+                  let wrap-fp = compute-template-fp 0xCBF29CE484222329 wrap-statics in
+                  LiveTreeEach wrap-statics keys (normalize-heterogeneous-rows compiled-pairs) wrap-fp
+            )
+            _ ->
+              let wrap-statics = Cons "" (Cons "" Nil) in
+              let wrap-fp = compute-template-fp 0xCBF29CE484222329 wrap-statics in
+              LiveTreeEach wrap-statics keys (normalize-heterogeneous-rows compiled-pairs) wrap-fp
+        )
+
+  compile-children :: List LiveNode -> CompileAcc -> CompileAcc
+  compile-children nodes st = case nodes of
+    Nil -> st
+    Cons node rest -> compile-children rest (compile-node node st)
+
+  compile-branch-slot :: LiveNode -> SlotValue
+  compile-branch-slot node = case node of
+    LiveEmpty -> SlotEmpty
+    _ -> SlotTree (render-live-initial-tree node)
+
+  compile-node :: LiveNode -> CompileAcc -> CompileAcc
+  compile-node node st = case node of
+    LiveEmpty -> st
+    LiveStaticText txt -> emit-static (html-escape txt) st
+    LiveDynText txt -> emit-slot (SlotText (html-escape txt)) st
+    LiveRaw safe -> emit-slot (SlotRaw safe) st
+    LiveComment body ->
+      emit-static ("<!--" <> sanitize-comment-body body <> "-->") st
+    LiveFrag children -> compile-children children st
+    LiveWhen cond then-branch else-branch ->
+      let chosen = if cond then then-branch else else-branch in
+      emit-slot (compile-branch-slot chosen) st
+    LiveEachNodes items ->
+      emit-slot (SlotTree (compile-each-tree items)) st
+    LiveEl tag attrs children ->
+      let clean-tag = sanitize-tag-name tag in
+      let s0 = emit-static ("<" <> clean-tag) st in
+      let s1 = compile-attrs attrs s0 |> emit-static ">" in
+      if is-void-tag clean-tag then s1
+      else
+        compile-children children s1
+          |> emit-static ("</" <> clean-tag <> ">")
+
+  render-live-initial-tree :: LiveNode -> LiveTree
+  render-live-initial-tree node = case node of
+    LiveEmpty -> LiveTreeEmpty
+    LiveEachNodes items -> compile-each-tree items
+    _ ->
+      let (statics, slots) = finish-compile (compile-node node acc-empty) in
+      let fp = compute-template-fp 0xCBF29CE484222325 statics in
+      LiveTreeRendered statics slots fp
+
+
+  -- ---------------------------------------------------------------------------
+  -- U64 dirty-bitmask diffing
+  -- ---------------------------------------------------------------------------
+
+  set-dirty-bit :: Nat -> U64 -> U64
+  set-dirty-bit idx mask =
+    if idx < 64 then
+      let shift = wrapping-i64-to-u32 (nat-to-i64 idx) in
+      bit-or-u64 mask (wrapping-shl-u64 1 shift)
+    else mask
+
+  live-diff-dirty-mask :: LiveDiff -> U64
+  live-diff-dirty-mask d = case d of
+    DiffNone -> 0
+    DiffSlots mask _ -> mask
+    DiffReplace _ -> 0xFFFFFFFFFFFFFFFF
+    DiffEach _ _ -> 0xFFFFFFFFFFFFFFFF
+
+  has-slot-change-at :: Nat -> List (Nat, SlotDiff) -> Bool
+  has-slot-change-at idx changes = case changes of
+    Nil -> False
+    Cons (i, _) rest -> if i == idx then True else has-slot-change-at idx rest
+
+  live-diff-slot-dirty :: Nat -> LiveDiff -> Bool
+  live-diff-slot-dirty idx d = case d of
+    DiffNone -> False
+    DiffReplace _ -> True
+    DiffEach _ _ -> True
+    DiffSlots mask changes ->
+      if idx < 64 then
+        let shift = wrapping-i64-to-u32 (nat-to-i64 idx) in
+        ne-u64 (bit-and-u64 mask (wrapping-shl-u64 1 shift)) 0
+      else
+        has-slot-change-at idx changes
+
+  live-diff-is-empty :: LiveDiff -> Bool
+  live-diff-is-empty d = case d of
+    DiffNone -> True
+    DiffSlots mask changes ->
+      if eq-u64 mask 0 then
+        case changes of
+          Nil -> True
+          Cons _ _ -> False
+      else False
+    _ -> False
+
+  diff-slot-pair :: SlotValue -> SlotValue -> Option SlotDiff
+  diff-slot-pair prev-slot next-slot = case prev-slot of
+    SlotTree pt -> (
+      case next-slot of
+        SlotTree nt ->
+          let sub = compute-live-diff pt nt in
+          if live-diff-is-empty sub then None
+          else Some (SlotDiffNested sub)
+        _ -> Some (SlotDiffValue next-slot)
+    )
+    _ ->
+      if eq-slot-value prev-slot next-slot then None
+      else Some (SlotDiffValue next-slot)
+
+  diff-slots-loop :: Nat -> List SlotValue -> List SlotValue -> U64 -> List (Nat, SlotDiff) -> Option (U64, List (Nat, SlotDiff))
+  diff-slots-loop idx prevs nexts mask rev-changes = case prevs of
+    Nil -> (
+      case nexts of
+        Nil -> Some (mask, reverse rev-changes)
+        Cons _ _ -> None
+    )
+    Cons ps pr -> (
+      case nexts of
+        Nil -> None
+        Cons ns nr ->
+          case diff-slot-pair ps ns of
+            None -> diff-slots-loop (idx + 1) pr nr mask rev-changes
+            Some sd ->
+              diff-slots-loop (idx + 1) pr nr (set-dirty-bit idx mask) (Cons (idx, sd) rev-changes)
+    )
+
+  compute-live-diff :: LiveTree -> LiveTree -> LiveDiff
+  compute-live-diff prev next = case prev of
+    LiveTreeEmpty -> (
+      case next of
+        LiveTreeEmpty -> DiffNone
+        _ -> DiffReplace next
+    )
+    LiveTreeRendered pstatics pslots pfp -> (
+      case next of
+        LiveTreeRendered nstatics nslots nfp ->
+          if not (eq-u64 pfp nfp) || not (eq-string-list pstatics nstatics) then
+            DiffReplace next
+          else
+            case diff-slots-loop 0 pslots nslots 0 Nil of
+              None -> DiffReplace next
+              Some (mask, changes) ->
+                if eq-u64 mask 0 then
+                  case changes of
+                    Nil -> DiffNone
+                    Cons _ _ -> DiffSlots mask changes
+                else DiffSlots mask changes
+        _ -> DiffReplace next
+    )
+    LiveTreeEach pstatics pkeys prows pfp -> (
+      case next of
+        LiveTreeEach nstatics nkeys nrows nfp ->
+          if not (eq-u64 pfp nfp) || not (eq-string-list pstatics nstatics) then
+            DiffReplace next
+          else if eq-string-list pkeys nkeys && eq-row-list prows nrows then
+            DiffNone
+          else
+            DiffEach nkeys nrows
+        _ -> DiffReplace next
+    )
+
+
+  -- ---------------------------------------------------------------------------
+  -- JSON serialization matching `packages/web/client/cinch-live.js`
+  -- ---------------------------------------------------------------------------
+
+  json-array-of :: forall a. (a -> Json) -> List a -> Json
+  json-array-of f xs = foldr (\x acc -> JArr (f x) acc) JArrEnd xs
+
+  json-object-of :: List (String, Json) -> Json
+  json-object-of kvs = foldr (\kv acc -> case kv of (k, v) -> JObj k v acc) JObjEnd kvs
+
+  slot-value-to-json :: SlotValue -> Json
+  slot-value-to-json slot = case slot of
+    SlotText s -> JStr s
+    SlotRaw safe -> JStr (safe-html-raw safe)
+    SlotEmpty -> JStr ""
+    SlotTree sub -> live-tree-to-json sub
+
+  indexed-slots-kvs :: Nat -> List SlotValue -> List (String, Json)
+  indexed-slots-kvs idx slots = case slots of
+    Nil -> Nil
+    Cons s rest ->
+      Cons (nat-to-string idx, slot-value-to-json s) (indexed-slots-kvs (idx + 1) rest)
+
+  row-to-json :: List SlotValue -> Json
+  row-to-json cells = json-array-of slot-value-to-json cells
+
+  live-tree-to-json :: LiveTree -> Json
+  live-tree-to-json tree = case tree of
+    LiveTreeEmpty ->
+      JObj "s" (JArr (JStr "") JArrEnd) (JObj "t" (JNum 0) JObjEnd)
+    LiveTreeRendered statics slots fp ->
+      let head-kv = ("s", json-array-of JStr statics) in
+      let slot-kvs = indexed-slots-kvs 0 slots in
+      let tail-kv = ("t", JNum (nat-to-int (u64-to-mask53-nat fp))) in
+      let body-kvs = foldr (\kv acc -> Cons kv acc) (Cons tail-kv Nil) slot-kvs in
+      json-object-of (Cons head-kv body-kvs)
+    LiveTreeEach statics keys rows fp ->
+      JObj "s" (json-array-of JStr statics)
+        (JObj "k" (json-array-of JStr keys)
+          (JObj "d" (json-array-of row-to-json rows)
+            (JObj "t" (JNum (nat-to-int (u64-to-mask53-nat fp))) JObjEnd)))
+
+  slot-diff-to-json :: SlotDiff -> Json
+  slot-diff-to-json sd = case sd of
+    SlotDiffValue sv -> slot-value-to-json sv
+    SlotDiffNested sub -> live-diff-to-json sub
+
+  diff-entries-to-json :: List (Nat, SlotDiff) -> Json
+  diff-entries-to-json entries = case entries of
+    Nil -> JObjEnd
+    Cons (idx, sd) rest ->
+      JObj (nat-to-string idx) (slot-diff-to-json sd) (diff-entries-to-json rest)
+
+  live-diff-to-json :: LiveDiff -> Json
+  live-diff-to-json d = case d of
+    DiffNone -> JObjEnd
+    DiffReplace tree -> (
+      case tree of
+        LiveTreeEmpty -> JStr ""
+        _ -> live-tree-to-json tree
+    )
+    DiffSlots _ entries -> diff-entries-to-json entries
+    DiffEach keys rows ->
+      JObj "k" (json-array-of JStr keys)
+        (JObj "d" (json-array-of row-to-json rows) JObjEnd)
+
+
+  -- ---------------------------------------------------------------------------
+  -- SSR HTML rendering (single source of truth via compiled LiveTree)
+  -- ---------------------------------------------------------------------------
+
+  render-slot-html-into :: SlotValue -> Builder -> Builder
+  render-slot-html-into slot acc = case slot of
+    SlotText s -> builder-add-string s acc
+    SlotRaw safe -> builder-add-string (safe-html-raw safe) acc
+    SlotEmpty -> acc
+    SlotTree sub -> render-live-tree-html-into sub acc
+
+  render-statics-and-slots-into :: List String -> List SlotValue -> Builder -> Builder
+  render-statics-and-slots-into statics slots acc = case statics of
+    Nil -> acc
+    Cons s0 srest ->
+      let b0 = builder-add-string s0 acc in
+      case slots of
+        Nil -> render-statics-and-slots-into srest Nil b0
+        Cons sl slrest ->
+          let b1 = render-slot-html-into sl b0 in
+          render-statics-and-slots-into srest slrest b1
+
+  render-each-rows-into :: List String -> List (List SlotValue) -> Builder -> Builder
+  render-each-rows-into statics rows acc = case rows of
+    Nil -> acc
+    Cons row rest ->
+      render-each-rows-into statics rest (render-statics-and-slots-into statics row acc)
+
+  render-live-tree-html-into :: LiveTree -> Builder -> Builder
+  render-live-tree-html-into tree acc = case tree of
+    LiveTreeEmpty -> acc
+    LiveTreeRendered statics slots _ -> render-statics-and-slots-into statics slots acc
+    LiveTreeEach statics _ rows _ -> render-each-rows-into statics rows acc
+
+  render-live-tree-html :: LiveTree -> SafeHtml
+  render-live-tree-html tree =
+    unsafe-raw-html (builder-run (render-live-tree-html-into tree builder-new))
+
+  render-live-html-string :: LiveNode -> String
+  render-live-html-string node =
+    builder-run (render-live-tree-html-into (render-live-initial-tree node) builder-new)
+
+  render-live-html :: LiveNode -> SafeHtml
+  render-live-html node = unsafe-raw-html (render-live-html-string node)

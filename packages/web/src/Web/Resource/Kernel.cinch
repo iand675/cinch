@@ -1,0 +1,1041 @@
+-- Web.Resource.Kernel: pure sans-I/O RFC 9110 Webmachine decision kernel and
+-- bit-vector LRAT proofs (`by bv_decide`).
+--
+-- Single source of truth shared by `Web.Resource.Machine` (runtime execution)
+-- and `Web.Resource.Spec` (compile-time TLA+/refinement model). All state is
+-- packed into a loop-free 32-bit `ResourceKernelInput` descriptor yielding a
+-- packed 16-bit outcome `(status:10 | phase:4 | allow_mutation:1 | revalidated:1)`.
+module Web.Resource.Kernel where
+
+  import Data.Bool
+  import Data.Machine
+
+  -- Method codes (bits 0..3 of `ResourceKernelInput.rk-flags`)
+  export res-method-get, res-method-head, res-method-post, res-method-put
+  export res-method-delete, res-method-connect, res-method-options
+  export res-method-trace, res-method-patch, res-method-other
+  export res-method-is-safe, res-method-is-get-or-head, res-method-is-unsafe
+
+  -- Decision phase codes (bits 10..13 of packed `U16` outcome)
+  export res-phase-init, res-phase-prechecks, res-phase-neg
+  export res-phase-precond, res-phase-mutate, res-phase-respond
+
+  -- Packed POD input descriptor, builders, flag getters, and flag setters
+  export ResourceKernelInput, rk-flags
+  export res-input-from-word, res-input-word, res-input-empty, res-input-default
+  export res-flag-method, res-flag-service-available, res-flag-known-method
+  export res-flag-uri-too-long, res-flag-method-allowed, res-flag-malformed
+  export res-flag-authorized, res-flag-forbidden, res-flag-valid-content-hdrs
+  export res-flag-known-content-type, res-flag-valid-entity-len
+  export res-flag-accept-ok, res-flag-lang-ok, res-flag-charset-ok, res-flag-encoding-ok
+  export res-flag-resource-exists, res-flag-if-match-ok, res-flag-if-unmod-since-ok
+  export res-flag-has-if-none-match, res-flag-if-none-match-matches, res-flag-if-mod-since-not-mod
+  export res-flag-previously-existed, res-flag-moved-permanently, res-flag-moved-temporarily
+  export res-flag-post-to-missing, res-flag-new-resource-created
+  export res-flag-post-redirect, res-flag-accepted-async, res-flag-has-response-entity
+
+  export res-set-method, res-set-service-available, res-set-known-method
+  export res-set-uri-too-long, res-set-method-allowed, res-set-malformed
+  export res-set-authorized, res-set-forbidden, res-set-valid-content-hdrs
+  export res-set-known-content-type, res-set-valid-entity-len
+  export res-set-accept-ok, res-set-lang-ok, res-set-charset-ok, res-set-encoding-ok
+  export res-set-resource-exists, res-set-if-match-ok, res-set-if-unmod-since-ok
+  export res-set-has-if-none-match, res-set-if-none-match-matches, res-set-if-mod-since-not-mod
+  export res-set-previously-existed, res-set-moved-permanently, res-set-moved-temporarily
+  export res-set-post-to-missing, res-set-new-resource-created
+  export res-set-post-redirect, res-set-accepted-async, res-set-has-response-entity
+
+  -- Reachability and status classification helpers
+  export res-reached-method-allowed, res-reached-auth, res-reached-forbidden
+  export res-reached-prechecks-b4, res-reached-precond, res-reached-g11
+  export res-status-is-unauth-allowed, res-status-is-two-xx, res-inm-expected-status
+
+  -- Kernel step and packed `U16` outcome unpackers
+  export res-outcome-pack, resource-kernel-step
+  export res-outcome-status, res-outcome-phase
+  export res-outcome-allow-mutation, res-outcome-revalidated
+
+  -- Kernel-checked bit-vector proofs (`by bv_decide`)
+  export res-proof-outcome-roundtrip, res-proof-default-flags
+  export res-proof-service-unavailable, res-proof-unauthenticated-never-mutates
+  export res-proof-reached-auth-unauthorized, res-proof-forbidden-no-mutation
+  export res-proof-reached-forbidden, res-proof-safe-methods-never-mutate
+  export res-proof-options-ok, res-proof-disallowed-method
+  export res-proof-if-match-mismatch, res-proof-missing-if-match
+  export res-proof-if-none-match-method-rule
+  export res-proof-if-none-match-get-head, res-proof-if-none-match-unsafe
+
+
+  -- =========================================================================
+  -- 1. Method & Phase Constants
+  -- =========================================================================
+
+  #[inline(always)]
+  #[no-alloc]
+  res-method-get :: U8
+  res-method-get = 0
+
+  #[inline(always)]
+  #[no-alloc]
+  res-method-head :: U8
+  res-method-head = 1
+
+  #[inline(always)]
+  #[no-alloc]
+  res-method-post :: U8
+  res-method-post = 2
+
+  #[inline(always)]
+  #[no-alloc]
+  res-method-put :: U8
+  res-method-put = 3
+
+  #[inline(always)]
+  #[no-alloc]
+  res-method-delete :: U8
+  res-method-delete = 4
+
+  #[inline(always)]
+  #[no-alloc]
+  res-method-connect :: U8
+  res-method-connect = 5
+
+  #[inline(always)]
+  #[no-alloc]
+  res-method-options :: U8
+  res-method-options = 6
+
+  #[inline(always)]
+  #[no-alloc]
+  res-method-trace :: U8
+  res-method-trace = 7
+
+  #[inline(always)]
+  #[no-alloc]
+  res-method-patch :: U8
+  res-method-patch = 8
+
+  #[inline(always)]
+  #[no-alloc]
+  res-method-other :: U8
+  res-method-other = 15
+
+  #[inline(always)]
+  #[no-alloc]
+  res-phase-init :: U8
+  res-phase-init = 0
+
+  #[inline(always)]
+  #[no-alloc]
+  res-phase-prechecks :: U8
+  res-phase-prechecks = 1
+
+  #[inline(always)]
+  #[no-alloc]
+  res-phase-neg :: U8
+  res-phase-neg = 2
+
+  #[inline(always)]
+  #[no-alloc]
+  res-phase-precond :: U8
+  res-phase-precond = 3
+
+  #[inline(always)]
+  #[no-alloc]
+  res-phase-mutate :: U8
+  res-phase-mutate = 4
+
+  #[inline(always)]
+  #[no-alloc]
+  res-phase-respond :: U8
+  res-phase-respond = 5
+
+  #[inline(always)]
+  #[no-alloc]
+  res-method-is-safe :: U8 -> Bool
+  res-method-is-safe m =
+    eq-u8 m res-method-get
+      || eq-u8 m res-method-head
+      || eq-u8 m res-method-options
+      || eq-u8 m res-method-trace
+
+  #[inline(always)]
+  #[no-alloc]
+  res-method-is-get-or-head :: U8 -> Bool
+  res-method-is-get-or-head m =
+    eq-u8 m res-method-get || eq-u8 m res-method-head
+
+  #[inline(always)]
+  #[no-alloc]
+  res-method-is-unsafe :: U8 -> Bool
+  res-method-is-unsafe m =
+    eq-u8 m res-method-post
+      || eq-u8 m res-method-put
+      || eq-u8 m res-method-delete
+      || eq-u8 m res-method-patch
+
+
+  -- =========================================================================
+  -- 2. Bit-Packed Input Record (`rk-flags :: U32`)
+  -- =========================================================================
+
+  -- | Compact 32-bit POD descriptor for one RFC 9110 Webmachine evaluation:
+  --   * bits  0..3 : method code (`res-method-*`)
+  --   * bit   4    : `service-available` (B13: 1 = up, 0 -> 503)
+  --   * bit   5    : `known-method` (B12: 1 = known, 0 -> 501)
+  --   * bit   6    : `uri-too-long` (B11: 1 -> 414)
+  --   * bit   7    : `method-allowed` (B10: 1 = allowed, 0 -> 405)
+  --   * bit   8    : `malformed` (B9: 1 -> 400)
+  --   * bit   9    : `authorized` (B8: 1 = ok, 0 -> 401)
+  --   * bit  10    : `forbidden` (B7: 1 -> 403)
+  --   * bit  11    : `valid-content-headers` (B6: 1 = ok, 0 -> 501)
+  --   * bit  12    : `known-content-type` (B5: 1 = ok, 0 -> 415)
+  --   * bit  13    : `valid-entity-length` (B4: 1 = ok, 0 -> 413)
+  --   * bit  14    : `accept-ok` (C3/C4: 1 = ok, 0 -> 406)
+  --   * bit  15    : `lang-ok` (D4/D5: 1 = ok, 0 -> 406)
+  --   * bit  16    : `charset-ok` (E5/E6: 1 = ok, 0 -> 406)
+  --   * bit  17    : `encoding-ok` (F6/F7: 1 = ok, 0 -> 406)
+  --   * bit  18    : `resource-exists` (G7: 1 = exists, 0 = missing)
+  --   * bit  19    : `if-match-ok` (G8/H7: 1 = absent or satisfied, 0 -> 412)
+  --   * bit  20    : `if-unmod-since-ok` (G9: 1 = absent or satisfied, 0 -> 412)
+  --   * bit  21    : `has-if-none-match` (G11/H10: 1 = `If-None-Match` present)
+  --   * bit  22    : `if-none-match-matches` (G11: 1 = ETag/star matches)
+  --   * bit  23    : `if-mod-since-not-modified` (H10: 1 = GET/HEAD unchanged -> 304)
+  --   * bit  24    : `previously-existed` (K7: 1 = existed, 0 = never -> 404)
+  --   * bit  25    : `moved-permanently` (K5: 1 -> 301)
+  --   * bit  26    : `moved-temporarily` (L5: 1 -> 307)
+  --   * bit  27    : `post-to-missing-allowed` (M7/N5: 1 = allow POST on missing)
+  --   * bit  28    : `new-resource-created` (N11/P11: 1 -> 201)
+  --   * bit  29    : `post-redirect` (N11: 1 -> 303 See Other)
+  --   * bit  30    : `accepted-async` (O14: 1 -> 202 Accepted)
+  --   * bit  31    : `has-response-entity` (O18/O20: 1 -> 200, 0 -> 204)
+  type family ResourceKernelInput = U32
+
+  #[inline(always)]
+  #[no-alloc]
+  rk-flags :: U32 -> U32
+  rk-flags inp = inp
+
+  #[inline(always)]
+  #[no-alloc]
+  get-bit-u32 :: U32 -> U32 -> U8
+  get-bit-u32 word shift =
+    wrapping-u32-to-u8 (bit-and-u32 (wrapping-shr-u32 word shift) 1)
+
+  #[inline(always)]
+  #[no-alloc]
+  set-bit-u32 :: U32 -> U32 -> U8 -> U32
+  set-bit-u32 word shift bitval =
+    let clear-mask = bit-not-u32 (wrapping-shl-u32 1 shift) in
+    let cleared = bit-and-u32 word clear-mask in
+    let bit32 = wrapping-shl-u32 (bit-and-u32 (u8-to-u32 bitval) 1) shift in
+    bit-or-u32 cleared bit32
+
+  #[inline(always)]
+  #[no-alloc]
+  res-input-from-word :: U32 -> U32
+  res-input-from-word word = word
+
+  #[inline(always)]
+  #[no-alloc]
+  res-input-word :: U32 -> U32
+  res-input-word inp = inp
+
+  #[inline(always)]
+  #[no-alloc]
+  res-input-empty :: U32
+  res-input-empty = 0
+
+  #[inline(always)]
+  #[no-alloc]
+  res-input-default :: U8 -> U32
+  res-input-default m =
+    let m4 = bit-and-u32 (u8-to-u32 m) 15 in
+    bit-or-u32 0x801FFAB0 m4
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-flag-bit :: U32 -> U32 -> U8 -> U32
+  res-set-flag-bit inp shift bitval =
+    set-bit-u32 inp shift bitval
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-method :: U32 -> U8
+  res-flag-method inp =
+    wrapping-u32-to-u8 (bit-and-u32 (rk-flags inp) 15)
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-service-available :: U32 -> U8
+  res-flag-service-available inp = get-bit-u32 (rk-flags inp) 4
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-known-method :: U32 -> U8
+  res-flag-known-method inp = get-bit-u32 (rk-flags inp) 5
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-uri-too-long :: U32 -> U8
+  res-flag-uri-too-long inp = get-bit-u32 (rk-flags inp) 6
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-method-allowed :: U32 -> U8
+  res-flag-method-allowed inp = get-bit-u32 (rk-flags inp) 7
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-malformed :: U32 -> U8
+  res-flag-malformed inp = get-bit-u32 (rk-flags inp) 8
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-authorized :: U32 -> U8
+  res-flag-authorized inp = get-bit-u32 (rk-flags inp) 9
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-forbidden :: U32 -> U8
+  res-flag-forbidden inp = get-bit-u32 (rk-flags inp) 10
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-valid-content-hdrs :: U32 -> U8
+  res-flag-valid-content-hdrs inp = get-bit-u32 (rk-flags inp) 11
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-known-content-type :: U32 -> U8
+  res-flag-known-content-type inp = get-bit-u32 (rk-flags inp) 12
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-valid-entity-len :: U32 -> U8
+  res-flag-valid-entity-len inp = get-bit-u32 (rk-flags inp) 13
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-accept-ok :: U32 -> U8
+  res-flag-accept-ok inp = get-bit-u32 (rk-flags inp) 14
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-lang-ok :: U32 -> U8
+  res-flag-lang-ok inp = get-bit-u32 (rk-flags inp) 15
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-charset-ok :: U32 -> U8
+  res-flag-charset-ok inp = get-bit-u32 (rk-flags inp) 16
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-encoding-ok :: U32 -> U8
+  res-flag-encoding-ok inp = get-bit-u32 (rk-flags inp) 17
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-resource-exists :: U32 -> U8
+  res-flag-resource-exists inp = get-bit-u32 (rk-flags inp) 18
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-if-match-ok :: U32 -> U8
+  res-flag-if-match-ok inp = get-bit-u32 (rk-flags inp) 19
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-if-unmod-since-ok :: U32 -> U8
+  res-flag-if-unmod-since-ok inp = get-bit-u32 (rk-flags inp) 20
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-has-if-none-match :: U32 -> U8
+  res-flag-has-if-none-match inp = get-bit-u32 (rk-flags inp) 21
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-if-none-match-matches :: U32 -> U8
+  res-flag-if-none-match-matches inp = get-bit-u32 (rk-flags inp) 22
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-if-mod-since-not-mod :: U32 -> U8
+  res-flag-if-mod-since-not-mod inp = get-bit-u32 (rk-flags inp) 23
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-previously-existed :: U32 -> U8
+  res-flag-previously-existed inp = get-bit-u32 (rk-flags inp) 24
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-moved-permanently :: U32 -> U8
+  res-flag-moved-permanently inp = get-bit-u32 (rk-flags inp) 25
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-moved-temporarily :: U32 -> U8
+  res-flag-moved-temporarily inp = get-bit-u32 (rk-flags inp) 26
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-post-to-missing :: U32 -> U8
+  res-flag-post-to-missing inp = get-bit-u32 (rk-flags inp) 27
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-new-resource-created :: U32 -> U8
+  res-flag-new-resource-created inp = get-bit-u32 (rk-flags inp) 28
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-post-redirect :: U32 -> U8
+  res-flag-post-redirect inp = get-bit-u32 (rk-flags inp) 29
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-accepted-async :: U32 -> U8
+  res-flag-accepted-async inp = get-bit-u32 (rk-flags inp) 30
+
+  #[inline(always)]
+  #[no-alloc]
+  res-flag-has-response-entity :: U32 -> U8
+  res-flag-has-response-entity inp = get-bit-u32 (rk-flags inp) 31
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-method :: U32 -> U8 -> U32
+  res-set-method inp m =
+    let cleared = bit-and-u32 (rk-flags inp) 0xFFFFFFF0 in
+    let m4 = bit-and-u32 (u8-to-u32 m) 15 in
+    bit-or-u32 cleared m4
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-service-available :: U32 -> U8 -> U32
+  res-set-service-available inp v = res-set-flag-bit inp 4 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-known-method :: U32 -> U8 -> U32
+  res-set-known-method inp v = res-set-flag-bit inp 5 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-uri-too-long :: U32 -> U8 -> U32
+  res-set-uri-too-long inp v = res-set-flag-bit inp 6 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-method-allowed :: U32 -> U8 -> U32
+  res-set-method-allowed inp v = res-set-flag-bit inp 7 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-malformed :: U32 -> U8 -> U32
+  res-set-malformed inp v = res-set-flag-bit inp 8 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-authorized :: U32 -> U8 -> U32
+  res-set-authorized inp v = res-set-flag-bit inp 9 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-forbidden :: U32 -> U8 -> U32
+  res-set-forbidden inp v = res-set-flag-bit inp 10 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-valid-content-hdrs :: U32 -> U8 -> U32
+  res-set-valid-content-hdrs inp v = res-set-flag-bit inp 11 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-known-content-type :: U32 -> U8 -> U32
+  res-set-known-content-type inp v = res-set-flag-bit inp 12 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-valid-entity-len :: U32 -> U8 -> U32
+  res-set-valid-entity-len inp v = res-set-flag-bit inp 13 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-accept-ok :: U32 -> U8 -> U32
+  res-set-accept-ok inp v = res-set-flag-bit inp 14 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-lang-ok :: U32 -> U8 -> U32
+  res-set-lang-ok inp v = res-set-flag-bit inp 15 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-charset-ok :: U32 -> U8 -> U32
+  res-set-charset-ok inp v = res-set-flag-bit inp 16 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-encoding-ok :: U32 -> U8 -> U32
+  res-set-encoding-ok inp v = res-set-flag-bit inp 17 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-resource-exists :: U32 -> U8 -> U32
+  res-set-resource-exists inp v = res-set-flag-bit inp 18 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-if-match-ok :: U32 -> U8 -> U32
+  res-set-if-match-ok inp v = res-set-flag-bit inp 19 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-if-unmod-since-ok :: U32 -> U8 -> U32
+  res-set-if-unmod-since-ok inp v = res-set-flag-bit inp 20 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-has-if-none-match :: U32 -> U8 -> U32
+  res-set-has-if-none-match inp v = res-set-flag-bit inp 21 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-if-none-match-matches :: U32 -> U8 -> U32
+  res-set-if-none-match-matches inp v = res-set-flag-bit inp 22 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-if-mod-since-not-mod :: U32 -> U8 -> U32
+  res-set-if-mod-since-not-mod inp v = res-set-flag-bit inp 23 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-previously-existed :: U32 -> U8 -> U32
+  res-set-previously-existed inp v = res-set-flag-bit inp 24 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-moved-permanently :: U32 -> U8 -> U32
+  res-set-moved-permanently inp v = res-set-flag-bit inp 25 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-moved-temporarily :: U32 -> U8 -> U32
+  res-set-moved-temporarily inp v = res-set-flag-bit inp 26 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-post-to-missing :: U32 -> U8 -> U32
+  res-set-post-to-missing inp v = res-set-flag-bit inp 27 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-new-resource-created :: U32 -> U8 -> U32
+  res-set-new-resource-created inp v = res-set-flag-bit inp 28 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-post-redirect :: U32 -> U8 -> U32
+  res-set-post-redirect inp v = res-set-flag-bit inp 29 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-accepted-async :: U32 -> U8 -> U32
+  res-set-accepted-async inp v = res-set-flag-bit inp 30 v
+
+  #[inline(always)]
+  #[no-alloc]
+  res-set-has-response-entity :: U32 -> U8 -> U32
+  res-set-has-response-entity inp v = res-set-flag-bit inp 31 v
+
+
+  -- =========================================================================
+  -- 3. Packed U16 Outcome Helpers
+  -- =========================================================================
+
+  -- | Pack `(status :: U10, phase :: U4, allow_mutation :: U1, cache_revalidated :: U1)`
+  -- into a single `U16`.
+  #[inline(always)]
+  #[no-alloc]
+  res-outcome-pack :: U16 -> U8 -> U8 -> U8 -> U16
+  res-outcome-pack status phase allow-mut reval =
+    let s = bit-and-u16 status 1023 in
+    let p = wrapping-shl-u16 (bit-and-u16 (u8-to-u16 phase) 15) 10 in
+    let a = wrapping-shl-u16 (bit-and-u16 (u8-to-u16 allow-mut) 1) 14 in
+    let r = wrapping-shl-u16 (bit-and-u16 (u8-to-u16 reval) 1) 15 in
+    bit-or-u16 (bit-or-u16 s p) (bit-or-u16 a r)
+
+  -- | Extract HTTP status code (`bits 0..9`).
+  #[inline(always)]
+  #[no-alloc]
+  res-outcome-status :: U16 -> U16
+  res-outcome-status out = bit-and-u16 out 1023
+
+  -- | Extract Webmachine phase code (`bits 10..13`).
+  #[inline(always)]
+  #[no-alloc]
+  res-outcome-phase :: U16 -> U8
+  res-outcome-phase out =
+    wrapping-u32-to-u8 (u16-to-u32 (bit-and-u16 (wrapping-shr-u16 out 10) 15))
+
+  -- | Extract mutation permission bit (`bit 14`: `1` iff unsafe handler may execute).
+  #[inline(always)]
+  #[no-alloc]
+  res-outcome-allow-mutation :: U16 -> U8
+  res-outcome-allow-mutation out =
+    wrapping-u32-to-u8 (u16-to-u32 (bit-and-u16 (wrapping-shr-u16 out 14) 1))
+
+  -- | Extract cache revalidation bit (`bit 15`: `1` on `304 Not Modified`).
+  #[inline(always)]
+  #[no-alloc]
+  res-outcome-revalidated :: U16 -> U8
+  res-outcome-revalidated out =
+    wrapping-u32-to-u8 (u16-to-u32 (bit-and-u16 (wrapping-shr-u16 out 15) 1))
+
+
+  -- =========================================================================
+  -- 4. Pure Loop-Free RFC 9110 Decision Kernel (`resource-kernel-step`)
+  -- =========================================================================
+
+  #[inline(always)]
+  #[no-alloc]
+  mutate-outcome-post :: U32 -> U16
+  mutate-outcome-post inp =
+    if eq-u8 (res-flag-accepted-async inp) 1 then
+      res-outcome-pack 202 res-phase-mutate 1 0
+    else if eq-u8 (res-flag-post-redirect inp) 1 then
+      res-outcome-pack 303 res-phase-mutate 1 0
+    else if eq-u8 (res-flag-new-resource-created inp) 1 then
+      res-outcome-pack 201 res-phase-mutate 1 0
+    else if eq-u8 (res-flag-has-response-entity inp) 1 then
+      res-outcome-pack 200 res-phase-mutate 1 0
+    else
+      res-outcome-pack 204 res-phase-mutate 1 0
+
+  #[inline(always)]
+  #[no-alloc]
+  mutate-outcome-write :: U32 -> U16
+  mutate-outcome-write inp =
+    if eq-u8 (res-flag-accepted-async inp) 1 then
+      res-outcome-pack 202 res-phase-mutate 1 0
+    else if eq-u8 (res-flag-new-resource-created inp) 1 then
+      res-outcome-pack 201 res-phase-mutate 1 0
+    else if eq-u8 (res-flag-has-response-entity inp) 1 then
+      res-outcome-pack 200 res-phase-mutate 1 0
+    else
+      res-outcome-pack 204 res-phase-mutate 1 0
+
+  #[inline(always)]
+  #[no-alloc]
+  mutate-outcome-delete :: U32 -> U16
+  mutate-outcome-delete inp =
+    if eq-u8 (res-flag-accepted-async inp) 1 then
+      res-outcome-pack 202 res-phase-mutate 1 0
+    else if eq-u8 (res-flag-has-response-entity inp) 1 then
+      res-outcome-pack 200 res-phase-mutate 1 0
+    else
+      res-outcome-pack 204 res-phase-mutate 1 0
+
+  #[inline(always)]
+  #[no-alloc]
+  dispatch-existing-resource :: U32 -> U8 -> U16
+  dispatch-existing-resource inp m =
+    if eq-u8 m res-method-delete then
+      mutate-outcome-delete inp
+    else if eq-u8 m res-method-post then
+      mutate-outcome-post inp
+    else if eq-u8 m res-method-put || eq-u8 m res-method-patch then
+      mutate-outcome-write inp
+    else if res-method-is-safe m then
+      res-outcome-pack 200 res-phase-respond 0 0
+    else
+      res-outcome-pack 200 res-phase-respond 0 0
+
+  #[inline(always)]
+  #[no-alloc]
+  dispatch-missing-resource :: U32 -> U8 -> U16
+  dispatch-missing-resource inp m =
+    -- H7: `If-Match` against missing representation fails with 412 (RFC 9110 §13.1.1).
+    if eq-u8 (res-flag-if-match-ok inp) 0 then
+      res-outcome-pack 412 res-phase-precond 0 0
+    -- I7: PUT creates a missing resource unless blocked by `If-Match`.
+    else if eq-u8 m res-method-put then
+      mutate-outcome-write inp
+    -- K7..L5: Previously existed -> 301 / 307 / POST-to-missing / 410.
+    else if eq-u8 (res-flag-previously-existed inp) 1 then
+      if eq-u8 (res-flag-moved-permanently inp) 1 then
+        res-outcome-pack 301 res-phase-respond 0 0
+      else if eq-u8 (res-flag-moved-temporarily inp) 1 then
+        res-outcome-pack 307 res-phase-respond 0 0
+      else if eq-u8 m res-method-post && eq-u8 (res-flag-post-to-missing inp) 1 then
+        mutate-outcome-post inp
+      else
+        res-outcome-pack 410 res-phase-respond 0 0
+    -- M5: Never existed -> POST-to-missing or 404 Not Found.
+    else if eq-u8 m res-method-post && eq-u8 (res-flag-post-to-missing inp) 1 then
+      mutate-outcome-post inp
+    else
+      res-outcome-pack 404 res-phase-respond 0 0
+
+  -- | Execute the full RFC 9110 Webmachine decision graph (B13 -> M5) as one pure,
+  -- loop-free `U32 -> U16` transition.
+  #[inline(always)]
+  #[no-alloc]
+  resource-kernel-step :: U32 -> U16
+  resource-kernel-step inp =
+    let m = res-flag-method inp in
+    -- B13: Service available?
+    if eq-u8 (res-flag-service-available inp) 0 then
+      res-outcome-pack 503 res-phase-prechecks 0 0
+    -- B12: Known method?
+    else if eq-u8 (res-flag-known-method inp) 0 then
+      res-outcome-pack 501 res-phase-prechecks 0 0
+    -- B11: URI too long?
+    else if eq-u8 (res-flag-uri-too-long inp) 1 then
+      res-outcome-pack 414 res-phase-prechecks 0 0
+    -- B10: Method allowed on this resource?
+    else if eq-u8 (res-flag-method-allowed inp) 0 then
+      res-outcome-pack 405 res-phase-prechecks 0 0
+    -- B9: Malformed request?
+    else if eq-u8 (res-flag-malformed inp) 1 then
+      res-outcome-pack 400 res-phase-prechecks 0 0
+    -- B8: Authorized?
+    else if eq-u8 (res-flag-authorized inp) 0 then
+      res-outcome-pack 401 res-phase-prechecks 0 0
+    -- B7: Forbidden?
+    else if eq-u8 (res-flag-forbidden inp) 1 then
+      res-outcome-pack 403 res-phase-prechecks 0 0
+    -- B6: Valid Content-* headers?
+    else if eq-u8 (res-flag-valid-content-hdrs inp) 0 then
+      res-outcome-pack 501 res-phase-prechecks 0 0
+    -- B5: Known / acceptable Content-Type?
+    else if eq-u8 (res-flag-known-content-type inp) 0 then
+      res-outcome-pack 415 res-phase-prechecks 0 0
+    -- B4: Valid Content-Length / entity size?
+    else if eq-u8 (res-flag-valid-entity-len inp) 0 then
+      res-outcome-pack 413 res-phase-prechecks 0 0
+    -- B3: OPTIONS short-circuit
+    else if eq-u8 m res-method-options then
+      res-outcome-pack 200 res-phase-respond 0 0
+    -- C3..F7: Content negotiation (Accept / Language / Charset / Encoding)
+    else if eq-u8 (res-flag-accept-ok inp) 0
+              || eq-u8 (res-flag-lang-ok inp) 0
+              || eq-u8 (res-flag-charset-ok inp) 0
+              || eq-u8 (res-flag-encoding-ok inp) 0 then
+      res-outcome-pack 406 res-phase-neg 0 0
+    -- G7: Resource exists?
+    else if eq-u8 (res-flag-resource-exists inp) 1 then
+      -- G8: If-Match precondition
+      if eq-u8 (res-flag-if-match-ok inp) 0 then
+        res-outcome-pack 412 res-phase-precond 0 0
+      -- G9: If-Unmodified-Since precondition (evaluated when If-Match absent)
+      else if eq-u8 (res-flag-if-unmod-since-ok inp) 0 then
+        res-outcome-pack 412 res-phase-precond 0 0
+      -- G11: If-None-Match precondition (304 on GET/HEAD, 412 otherwise)
+      else if eq-u8 (res-flag-has-if-none-match inp) 1
+                && eq-u8 (res-flag-if-none-match-matches inp) 1 then
+        if res-method-is-get-or-head m then
+          res-outcome-pack 304 res-phase-respond 0 1
+        else
+          res-outcome-pack 412 res-phase-precond 0 0
+      -- H10: If-Modified-Since (GET/HEAD when If-None-Match is absent, RFC 9110 §13.2.2)
+      else if res-method-is-get-or-head m
+                && eq-u8 (res-flag-has-if-none-match inp) 0
+                && eq-u8 (res-flag-if-mod-since-not-mod inp) 1 then
+        res-outcome-pack 304 res-phase-respond 0 1
+      else
+        dispatch-existing-resource inp m
+    else
+      dispatch-missing-resource inp m
+
+
+  -- =========================================================================
+  -- 5. Reachability & Status Classification Predicates (for Proofs & Spec)
+  -- =========================================================================
+
+  #[inline(always)]
+  #[no-alloc]
+  res-reached-method-allowed :: U32 -> U8
+  res-reached-method-allowed inp =
+    if eq-u8 (res-flag-service-available inp) 1
+         && eq-u8 (res-flag-known-method inp) 1
+         && eq-u8 (res-flag-uri-too-long inp) 0 then
+      1
+    else
+      0
+
+  #[inline(always)]
+  #[no-alloc]
+  res-reached-auth :: U32 -> U8
+  res-reached-auth inp =
+    if eq-u8 (res-reached-method-allowed inp) 1
+         && eq-u8 (res-flag-method-allowed inp) 1
+         && eq-u8 (res-flag-malformed inp) 0 then
+      1
+    else
+      0
+
+  #[inline(always)]
+  #[no-alloc]
+  res-reached-forbidden :: U32 -> U8
+  res-reached-forbidden inp =
+    if eq-u8 (res-reached-auth inp) 1
+         && eq-u8 (res-flag-authorized inp) 1 then
+      1
+    else
+      0
+
+  #[inline(always)]
+  #[no-alloc]
+  res-reached-prechecks-b4 :: U32 -> U8
+  res-reached-prechecks-b4 inp =
+    if eq-u8 (res-reached-forbidden inp) 1
+         && eq-u8 (res-flag-forbidden inp) 0
+         && eq-u8 (res-flag-valid-content-hdrs inp) 1
+         && eq-u8 (res-flag-known-content-type inp) 1
+         && eq-u8 (res-flag-valid-entity-len inp) 1 then
+      1
+    else
+      0
+
+  #[inline(always)]
+  #[no-alloc]
+  res-reached-precond :: U32 -> U8
+  res-reached-precond inp =
+    if eq-u8 (res-reached-prechecks-b4 inp) 1
+         && ne-u8 (res-flag-method inp) res-method-options
+         && eq-u8 (res-flag-accept-ok inp) 1
+         && eq-u8 (res-flag-lang-ok inp) 1
+         && eq-u8 (res-flag-charset-ok inp) 1
+         && eq-u8 (res-flag-encoding-ok inp) 1 then
+      1
+    else
+      0
+
+  #[inline(always)]
+  #[no-alloc]
+  res-reached-g11 :: U32 -> U8
+  res-reached-g11 inp =
+    if eq-u8 (res-reached-precond inp) 1
+         && eq-u8 (res-flag-resource-exists inp) 1
+         && eq-u8 (res-flag-if-match-ok inp) 1
+         && eq-u8 (res-flag-if-unmod-since-ok inp) 1 then
+      1
+    else
+      0
+
+  #[inline(always)]
+  #[no-alloc]
+  res-status-is-unauth-allowed :: U16 -> Bool
+  res-status-is-unauth-allowed st =
+    eq-u16 st 503
+      || eq-u16 st 501
+      || eq-u16 st 414
+      || eq-u16 st 405
+      || eq-u16 st 400
+      || eq-u16 st 401
+
+  #[inline(always)]
+  #[no-alloc]
+  res-status-is-two-xx :: U16 -> Bool
+  res-status-is-two-xx st =
+    ge-u16 st 200 && le-u16 st 299
+
+  #[inline(always)]
+  #[no-alloc]
+  res-inm-expected-status :: U32 -> U16
+  res-inm-expected-status inp =
+    if res-method-is-get-or-head (res-flag-method inp) then 304 else 412
+
+
+  -- =========================================================================
+  -- 6. Kernel-Checked Bit-Vector LRAT Proofs (`by bv_decide`)
+  -- =========================================================================
+
+  -- | Proof 0a: `res-outcome-pack` and the four unpackers form a lossless
+  -- bijective encoding on `(status <= 1023, phase <= 15, mut <= 1, reval <= 1)`.
+  proof res-proof-outcome-roundtrip ::
+    (st :: U16) -> (ph :: U8) -> (am :: U8) -> (rv :: U8) ->
+    (h1 :: Eq (le-u16 st 1023) True) ->
+    (h2 :: Eq (le-u8 ph 15) True) ->
+    (h3 :: Eq (le-u8 am 1) True) ->
+    (h4 :: Eq (le-u8 rv 1) True) ->
+    Eq (res-outcome-status (res-outcome-pack st ph am rv)) st
+    && Eq (res-outcome-phase (res-outcome-pack st ph am rv)) ph
+    && Eq (res-outcome-allow-mutation (res-outcome-pack st ph am rv)) am
+    && Eq (res-outcome-revalidated (res-outcome-pack st ph am rv)) rv
+  proof res-proof-outcome-roundtrip st ph am rv h1 h2 h3 h4 = by bv_decide
+
+  -- | Proof 0b: `res-input-default m` encodes every passing precheck default bit
+  -- and exact 4-bit method code for all `m <= 15`.
+  proof res-proof-default-flags ::
+    (m :: U8) ->
+    (hm :: Eq (le-u8 m 15) True) ->
+    Eq (res-flag-method (res-input-default m)) m
+    && Eq (res-flag-service-available (res-input-default m)) 1
+    && Eq (res-flag-known-method (res-input-default m)) 1
+    && Eq (res-flag-uri-too-long (res-input-default m)) 0
+    && Eq (res-flag-method-allowed (res-input-default m)) 1
+    && Eq (res-flag-malformed (res-input-default m)) 0
+    && Eq (res-flag-authorized (res-input-default m)) 1
+    && Eq (res-flag-forbidden (res-input-default m)) 0
+    && Eq (res-flag-valid-content-hdrs (res-input-default m)) 1
+    && Eq (res-flag-known-content-type (res-input-default m)) 1
+    && Eq (res-flag-valid-entity-len (res-input-default m)) 1
+    && Eq (res-flag-accept-ok (res-input-default m)) 1
+    && Eq (res-flag-lang-ok (res-input-default m)) 1
+    && Eq (res-flag-charset-ok (res-input-default m)) 1
+    && Eq (res-flag-encoding-ok (res-input-default m)) 1
+    && Eq (res-flag-resource-exists (res-input-default m)) 1
+    && Eq (res-flag-if-match-ok (res-input-default m)) 1
+    && Eq (res-flag-if-unmod-since-ok (res-input-default m)) 1
+    && Eq (res-flag-has-if-none-match (res-input-default m)) 0
+    && Eq (res-flag-if-none-match-matches (res-input-default m)) 0
+    && Eq (res-flag-if-mod-since-not-mod (res-input-default m)) 0
+    && Eq (res-flag-previously-existed (res-input-default m)) 0
+    && Eq (res-flag-moved-permanently (res-input-default m)) 0
+    && Eq (res-flag-moved-temporarily (res-input-default m)) 0
+    && Eq (res-flag-post-to-missing (res-input-default m)) 0
+    && Eq (res-flag-new-resource-created (res-input-default m)) 0
+    && Eq (res-flag-post-redirect (res-input-default m)) 0
+    && Eq (res-flag-accepted-async (res-input-default m)) 0
+    && Eq (res-flag-has-response-entity (res-input-default m)) 1
+  proof res-proof-default-flags m hm = by bv_decide
+
+  -- | Proof 1: Service unavailable (`service-available == 0`, B13) ALWAYS
+  -- yields `503 Service Unavailable`, `allow_mutation == 0`, `revalidated == 0`.
+  proof res-proof-service-unavailable ::
+    (inp :: U32) ->
+    (h :: Eq (res-flag-service-available inp) 0) ->
+    Eq (res-outcome-status (resource-kernel-step inp)) 503
+    && Eq (res-outcome-allow-mutation (resource-kernel-step inp)) 0
+    && Eq (res-outcome-revalidated (resource-kernel-step inp)) 0
+  proof res-proof-service-unavailable inp h = by bv_decide
+
+  -- | Proof 2a: Unauthenticated requests (`authorized == 0`) NEVER permit
+  -- resource mutation and ALWAYS short-circuit in `{503, 501, 414, 405, 400, 401}`.
+  proof res-proof-unauthenticated-never-mutates ::
+    (inp :: U32) ->
+    (h :: Eq (res-flag-authorized inp) 0) ->
+    Eq (res-outcome-allow-mutation (resource-kernel-step inp)) 0
+    && Eq (res-status-is-unauth-allowed (res-outcome-status (resource-kernel-step inp))) True
+  proof res-proof-unauthenticated-never-mutates inp h = by bv_decide
+
+  -- | Proof 2b: Any unauthenticated request reaching B8 ALWAYS yields `401 Unauthorized`
+  -- with `allow_mutation == 0`.
+  proof res-proof-reached-auth-unauthorized ::
+    (inp :: U32) ->
+    (h-reach :: Eq (res-reached-auth inp) 1) ->
+    (h-unauth :: Eq (res-flag-authorized inp) 0) ->
+    Eq (res-outcome-status (resource-kernel-step inp)) 401
+    && Eq (res-outcome-allow-mutation (resource-kernel-step inp)) 0
+  proof res-proof-reached-auth-unauthorized inp h-reach h-unauth = by bv_decide
+
+  -- | Proof 3a: Forbidden requests (`forbidden == 1`) NEVER permit mutation and
+  -- NEVER yield any 2xx (`200..299`) status code.
+  proof res-proof-forbidden-no-mutation ::
+    (inp :: U32) ->
+    (h :: Eq (res-flag-forbidden inp) 1) ->
+    Eq (res-outcome-allow-mutation (resource-kernel-step inp)) 0
+    && Eq (res-status-is-two-xx (res-outcome-status (resource-kernel-step inp))) False
+  proof res-proof-forbidden-no-mutation inp h = by bv_decide
+
+  -- | Proof 3b: Any forbidden request reaching B7 ALWAYS yields `403 Forbidden`
+  -- with `allow_mutation == 0`.
+  proof res-proof-reached-forbidden ::
+    (inp :: U32) ->
+    (h-reach :: Eq (res-reached-forbidden inp) 1) ->
+    (h-forbid :: Eq (res-flag-forbidden inp) 1) ->
+    Eq (res-outcome-status (resource-kernel-step inp)) 403
+    && Eq (res-outcome-allow-mutation (resource-kernel-step inp)) 0
+  proof res-proof-reached-forbidden inp h-reach h-forbid = by bv_decide
+
+  -- | Proof 4a: Safe HTTP methods (`GET`, `HEAD`, `OPTIONS`, `TRACE`) NEVER
+  -- yield `allow_mutation == 1` across all 2^28 input flag combinations.
+  proof res-proof-safe-methods-never-mutate ::
+    (inp :: U32) ->
+    (h :: Eq (res-method-is-safe (res-flag-method inp)) True) ->
+    Eq (res-outcome-allow-mutation (resource-kernel-step inp)) 0
+  proof res-proof-safe-methods-never-mutate inp h = by bv_decide
+
+  -- | Proof 4b: `OPTIONS` reaching B3 ALWAYS responds `200 OK` with `allow_mutation == 0`.
+  proof res-proof-options-ok ::
+    (inp :: U32) ->
+    (h-reach :: Eq (res-reached-prechecks-b4 inp) 1) ->
+    (h-opt :: Eq (res-flag-method inp) res-method-options) ->
+    Eq (res-outcome-status (resource-kernel-step inp)) 200
+    && Eq (res-outcome-allow-mutation (resource-kernel-step inp)) 0
+  proof res-proof-options-ok inp h-reach h-opt = by bv_decide
+
+  -- | Proof 5: Disallowed method (`method-allowed == 0` when B13..B11 pass)
+  -- ALWAYS returns `405 Method Not Allowed` with `allow_mutation == 0`.
+  proof res-proof-disallowed-method ::
+    (inp :: U32) ->
+    (h-reach :: Eq (res-reached-method-allowed inp) 1) ->
+    (h-dis :: Eq (res-flag-method-allowed inp) 0) ->
+    Eq (res-outcome-status (resource-kernel-step inp)) 405
+    && Eq (res-outcome-allow-mutation (resource-kernel-step inp)) 0
+  proof res-proof-disallowed-method inp h-reach h-dis = by bv_decide
+
+  -- | Proof 6a: `If-Match` mismatch on an existing resource reaching preconditions
+  -- ALWAYS yields `412 Precondition Failed` with `allow_mutation == 0`.
+  proof res-proof-if-match-mismatch ::
+    (inp :: U32) ->
+    (h-reach :: Eq (res-reached-precond inp) 1) ->
+    (h-exists :: Eq (res-flag-resource-exists inp) 1) ->
+    (h-miss :: Eq (res-flag-if-match-ok inp) 0) ->
+    Eq (res-outcome-status (resource-kernel-step inp)) 412
+    && Eq (res-outcome-allow-mutation (resource-kernel-step inp)) 0
+  proof res-proof-if-match-mismatch inp h-reach h-exists h-miss = by bv_decide
+
+  -- | Proof 6b: `If-Match` against a missing resource (H7) ALWAYS yields `412`
+  -- with `allow_mutation == 0`.
+  proof res-proof-missing-if-match ::
+    (inp :: U32) ->
+    (h-reach :: Eq (res-reached-precond inp) 1) ->
+    (h-miss :: Eq (res-flag-if-match-ok inp) 0) ->
+    Eq (res-outcome-status (resource-kernel-step inp)) 412
+    && Eq (res-outcome-allow-mutation (resource-kernel-step inp)) 0
+  proof res-proof-missing-if-match inp h-reach h-miss = by bv_decide
+
+  -- | Proof 7a: RFC 9110 §13.1.2 `If-None-Match` match on an existing resource
+  -- reaching G11 yields `304` on `GET`/`HEAD` and `412` otherwise, never mutating.
+  proof res-proof-if-none-match-method-rule ::
+    (inp :: U32) ->
+    (h-reach :: Eq (res-reached-g11 inp) 1) ->
+    (h-has :: Eq (res-flag-has-if-none-match inp) 1) ->
+    (h-hit :: Eq (res-flag-if-none-match-matches inp) 1) ->
+    Eq (res-outcome-status (resource-kernel-step inp)) (res-inm-expected-status inp)
+    && Eq (res-outcome-allow-mutation (resource-kernel-step inp)) 0
+  proof res-proof-if-none-match-method-rule inp h-reach h-has h-hit = by bv_decide
+
+  -- | Proof 7b: Matching `If-None-Match` on `GET`/`HEAD` yields `304 Not Modified`,
+  -- `allow_mutation == 0`, and `cache_revalidated == 1`.
+  proof res-proof-if-none-match-get-head ::
+    (inp :: U32) ->
+    (h-reach :: Eq (res-reached-g11 inp) 1) ->
+    (h-has :: Eq (res-flag-has-if-none-match inp) 1) ->
+    (h-hit :: Eq (res-flag-if-none-match-matches inp) 1) ->
+    (h-gh :: Eq (res-method-is-get-or-head (res-flag-method inp)) True) ->
+    Eq (res-outcome-status (resource-kernel-step inp)) 304
+    && Eq (res-outcome-allow-mutation (resource-kernel-step inp)) 0
+    && Eq (res-outcome-revalidated (resource-kernel-step inp)) 1
+  proof res-proof-if-none-match-get-head inp h-reach h-has h-hit h-gh = by bv_decide
+
+  -- | Proof 7c: Matching `If-None-Match` on unsafe methods (`POST`/`PUT`/`DELETE`/`PATCH`)
+  -- ALWAYS rejects with `412 Precondition Failed` and `allow_mutation == 0`.
+  proof res-proof-if-none-match-unsafe ::
+    (inp :: U32) ->
+    (h-reach :: Eq (res-reached-g11 inp) 1) ->
+    (h-has :: Eq (res-flag-has-if-none-match inp) 1) ->
+    (h-hit :: Eq (res-flag-if-none-match-matches inp) 1) ->
+    (h-un :: Eq (res-method-is-unsafe (res-flag-method inp)) True) ->
+    Eq (res-outcome-status (resource-kernel-step inp)) 412
+    && Eq (res-outcome-allow-mutation (resource-kernel-step inp)) 0
+    && Eq (res-outcome-revalidated (resource-kernel-step inp)) 0
+  proof res-proof-if-none-match-unsafe inp h-reach h-has h-hit h-un = by bv_decide

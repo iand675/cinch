@@ -1,0 +1,1986 @@
+-- Web.Resource.Machine: executable RFC 9110 Webmachine resource engine driven by
+-- `Web.Resource.Kernel` (`resource-kernel-step`), lazily evaluating `ResourceCallbacks`
+-- along the active decision path and enforcing kernel-gated mutation execution.
+module Web.Resource.Machine where
+
+  import Algebra.Semigroup
+  import Data.Bool
+  import Data.Bytes
+  import Data.Json
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.String
+  import Net.Http.Types as Http
+  import Relation.Eq
+  import Text.Json (parse-json)
+  import Text.Parse (Parsed, Failed)
+  import Text.Scan (string-contains, string-downcase-ascii, string-index-of, string-split-on, string-strip, string-take)
+  import Web.Resource.Kernel as WK
+  import Web.Types (ETag, MediaType, MkMediaType, RequestCtx, ResponseSpec, SafeHtml, etag-to-header, if-match-satisfied, if-none-match-matches, media-html, media-json, media-text, media-type-matches, media-type-parse, media-type-string, req-body, req-header, req-method, req-path, response-bytes, response-empty, response-html, response-json, response-set-status, response-text, response-with-header)
+
+  export ResourceCallbacks, default-resource
+  export rc-with-service-available, rc-with-known-methods, rc-with-allowed-methods
+  export rc-with-uri-too-long, rc-with-malformed, rc-with-is-authorized, rc-with-auth-challenge
+  export rc-with-forbidden, rc-with-valid-content-headers, rc-with-max-entity-length
+  export rc-with-content-types-provided, rc-with-content-types-accepted
+  export rc-with-languages-provided, rc-with-charsets-provided, rc-with-encodings-provided
+  export rc-with-resource-exists, rc-with-generate-etag, rc-with-last-modified
+  export rc-with-previously-existed, rc-with-moved-permanently, rc-with-moved-temporarily
+  export rc-with-allow-post-to-missing, rc-with-post-is-create, rc-with-create-path
+  export rc-with-post-redirect, rc-with-accepted-async, rc-with-has-response-entity
+  export rc-with-to-html, rc-with-to-json, rc-with-to-text, rc-with-to-bytes
+  export rc-with-from-json, rc-with-from-bytes, rc-with-process-post, rc-with-delete-resource
+  export execute-resource
+
+
+  -- =========================================================================
+  -- 1. ResourceCallbacks Record & Fluent Builders
+  -- =========================================================================
+
+  record ResourceCallbacks where
+    rc-service-available :: RequestCtx -> Bool
+    rc-known-methods :: List Http.HttpMethod
+    rc-allowed-methods :: List Http.HttpMethod
+    rc-uri-too-long :: RequestCtx -> Bool
+    rc-malformed :: RequestCtx -> Bool
+    rc-is-authorized :: RequestCtx -> Bool
+    rc-auth-challenge :: String
+    rc-forbidden :: RequestCtx -> Bool
+    rc-valid-content-headers :: RequestCtx -> Bool
+    rc-max-entity-length :: Nat
+    rc-content-types-provided :: List MediaType
+    rc-content-types-accepted :: List MediaType
+    rc-languages-provided :: List String
+    rc-charsets-provided :: List String
+    rc-encodings-provided :: List String
+    rc-resource-exists :: RequestCtx -> Bool
+    rc-generate-etag :: RequestCtx -> Option ETag
+    rc-last-modified :: RequestCtx -> Option String
+    rc-previously-existed :: RequestCtx -> Bool
+    rc-moved-permanently :: RequestCtx -> Option String
+    rc-moved-temporarily :: RequestCtx -> Option String
+    rc-allow-post-to-missing :: RequestCtx -> Bool
+    rc-post-is-create :: RequestCtx -> Bool
+    rc-create-path :: RequestCtx -> Option String
+    rc-post-redirect :: RequestCtx -> Option String
+    rc-accepted-async :: RequestCtx -> Bool
+    rc-has-response-entity :: RequestCtx -> Option Bool
+    rc-to-html :: RequestCtx -> Option SafeHtml
+    rc-to-json :: RequestCtx -> Option Json
+    rc-to-text :: RequestCtx -> Option String
+    rc-to-bytes :: RequestCtx -> Option (MediaType, Bytes)
+    rc-from-json :: RequestCtx -> Json -> Option ResponseSpec
+    rc-from-bytes :: RequestCtx -> Bytes -> Option ResponseSpec
+    rc-process-post :: RequestCtx -> Option ResponseSpec
+    rc-delete-resource :: RequestCtx -> Option ResponseSpec
+
+  default-resource :: ResourceCallbacks
+  default-resource = ResourceCallbacks
+    { rc-service-available = \_ -> True
+    , rc-known-methods =
+        [ Http.MethodGet
+        , Http.MethodHead
+        , Http.MethodPost
+        , Http.MethodPut
+        , Http.MethodDelete
+        , Http.MethodConnect
+        , Http.MethodOptions
+        , Http.MethodTrace
+        , Http.MethodPatch
+        ]
+    , rc-allowed-methods = [ Http.MethodGet, Http.MethodHead, Http.MethodOptions ]
+    , rc-uri-too-long = \ctx -> string-byte-length (req-path ctx) > 8192
+    , rc-malformed = \_ -> False
+    , rc-is-authorized = \_ -> True
+    , rc-auth-challenge = "Bearer"
+    , rc-forbidden = \_ -> False
+    , rc-valid-content-headers = \_ -> True
+    , rc-max-entity-length = 1048576
+    , rc-content-types-provided = [ media-json, media-html, media-text ]
+    , rc-content-types-accepted = [ media-json, media-text ]
+    , rc-languages-provided = Nil
+    , rc-charsets-provided = Nil
+    , rc-encodings-provided = Nil
+    , rc-resource-exists = \_ -> True
+    , rc-generate-etag = \_ -> None
+    , rc-last-modified = \_ -> None
+    , rc-previously-existed = \_ -> False
+    , rc-moved-permanently = \_ -> None
+    , rc-moved-temporarily = \_ -> None
+    , rc-allow-post-to-missing = \_ -> False
+    , rc-post-is-create = \_ -> False
+    , rc-create-path = \_ -> None
+    , rc-post-redirect = \_ -> None
+    , rc-accepted-async = \_ -> False
+    , rc-has-response-entity = \_ -> None
+    , rc-to-html = \_ -> None
+    , rc-to-json = \_ -> None
+    , rc-to-text = \_ -> None
+    , rc-to-bytes = \_ -> None
+    , rc-from-json = \_ _ -> None
+    , rc-from-bytes = \_ _ -> None
+    , rc-process-post = \_ -> None
+    , rc-delete-resource = \_ -> None
+    }
+
+  rc-with-service-available :: (RequestCtx -> Bool) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-service-available fn cb = ResourceCallbacks
+    { rc-service-available = fn
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-known-methods :: List Http.HttpMethod -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-known-methods ms cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = ms
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-allowed-methods :: List Http.HttpMethod -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-allowed-methods ms cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = ms
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-uri-too-long :: (RequestCtx -> Bool) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-uri-too-long fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = fn
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-malformed :: (RequestCtx -> Bool) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-malformed fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = fn
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-is-authorized :: (RequestCtx -> Bool) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-is-authorized fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = fn
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-auth-challenge :: String -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-auth-challenge ch cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = ch
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-forbidden :: (RequestCtx -> Bool) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-forbidden fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = fn
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-valid-content-headers :: (RequestCtx -> Bool) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-valid-content-headers fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = fn
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-max-entity-length :: Nat -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-max-entity-length limit cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = limit
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-content-types-provided :: List MediaType -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-content-types-provided mts cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = mts
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-content-types-accepted :: List MediaType -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-content-types-accepted mts cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = mts
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-languages-provided :: List String -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-languages-provided langs cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = langs
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-charsets-provided :: List String -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-charsets-provided cs cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cs
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-encodings-provided :: List String -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-encodings-provided encs cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = encs
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-resource-exists :: (RequestCtx -> Bool) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-resource-exists fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = fn
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-generate-etag :: (RequestCtx -> Option ETag) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-generate-etag fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = fn
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-last-modified :: (RequestCtx -> Option String) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-last-modified fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = fn
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-previously-existed :: (RequestCtx -> Bool) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-previously-existed fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = fn
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-moved-permanently :: (RequestCtx -> Option String) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-moved-permanently fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = fn
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-moved-temporarily :: (RequestCtx -> Option String) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-moved-temporarily fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = fn
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-allow-post-to-missing :: (RequestCtx -> Bool) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-allow-post-to-missing fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = fn
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-post-is-create :: (RequestCtx -> Bool) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-post-is-create fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = fn
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-create-path :: (RequestCtx -> Option String) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-create-path fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = fn
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-post-redirect :: (RequestCtx -> Option String) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-post-redirect fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = fn
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-accepted-async :: (RequestCtx -> Bool) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-accepted-async fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = fn
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-has-response-entity :: (RequestCtx -> Option Bool) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-has-response-entity fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = fn
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-to-html :: (RequestCtx -> Option SafeHtml) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-to-html fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = fn
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-to-json :: (RequestCtx -> Option Json) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-to-json fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = fn
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-to-text :: (RequestCtx -> Option String) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-to-text fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = fn
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-to-bytes :: (RequestCtx -> Option (MediaType, Bytes)) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-to-bytes fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = fn
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-from-json :: (RequestCtx -> Json -> Option ResponseSpec) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-from-json fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = fn
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-from-bytes :: (RequestCtx -> Bytes -> Option ResponseSpec) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-from-bytes fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = fn
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-process-post :: (RequestCtx -> Option ResponseSpec) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-process-post fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = fn
+    , rc-delete-resource = cb.rc-delete-resource
+    }
+
+  rc-with-delete-resource :: (RequestCtx -> Option ResponseSpec) -> ResourceCallbacks -> ResourceCallbacks
+  rc-with-delete-resource fn cb = ResourceCallbacks
+    { rc-service-available = cb.rc-service-available
+    , rc-known-methods = cb.rc-known-methods
+    , rc-allowed-methods = cb.rc-allowed-methods
+    , rc-uri-too-long = cb.rc-uri-too-long
+    , rc-malformed = cb.rc-malformed
+    , rc-is-authorized = cb.rc-is-authorized
+    , rc-auth-challenge = cb.rc-auth-challenge
+    , rc-forbidden = cb.rc-forbidden
+    , rc-valid-content-headers = cb.rc-valid-content-headers
+    , rc-max-entity-length = cb.rc-max-entity-length
+    , rc-content-types-provided = cb.rc-content-types-provided
+    , rc-content-types-accepted = cb.rc-content-types-accepted
+    , rc-languages-provided = cb.rc-languages-provided
+    , rc-charsets-provided = cb.rc-charsets-provided
+    , rc-encodings-provided = cb.rc-encodings-provided
+    , rc-resource-exists = cb.rc-resource-exists
+    , rc-generate-etag = cb.rc-generate-etag
+    , rc-last-modified = cb.rc-last-modified
+    , rc-previously-existed = cb.rc-previously-existed
+    , rc-moved-permanently = cb.rc-moved-permanently
+    , rc-moved-temporarily = cb.rc-moved-temporarily
+    , rc-allow-post-to-missing = cb.rc-allow-post-to-missing
+    , rc-post-is-create = cb.rc-post-is-create
+    , rc-create-path = cb.rc-create-path
+    , rc-post-redirect = cb.rc-post-redirect
+    , rc-accepted-async = cb.rc-accepted-async
+    , rc-has-response-entity = cb.rc-has-response-entity
+    , rc-to-html = cb.rc-to-html
+    , rc-to-json = cb.rc-to-json
+    , rc-to-text = cb.rc-to-text
+    , rc-to-bytes = cb.rc-to-bytes
+    , rc-from-json = cb.rc-from-json
+    , rc-from-bytes = cb.rc-from-bytes
+    , rc-process-post = cb.rc-process-post
+    , rc-delete-resource = fn
+    }
+
+
+  -- =========================================================================
+  -- 2. Method, Content Negotiation, and Header Helpers
+  -- =========================================================================
+
+  to-kernel-method-u8 :: Http.HttpMethod -> U8
+  to-kernel-method-u8 m =
+    let raw = Http.http-method-to-u8 m in
+    if eq-u8 raw 255 then WK.res-method-other else raw
+
+  method-in-list :: Http.HttpMethod -> List Http.HttpMethod -> Bool
+  method-in-list wanted ms = case ms of
+    Nil -> False
+    Cons m rest ->
+      if Http.http-method-eq wanted m then True
+      else method-in-list wanted rest
+
+  join-strings-comma :: List String -> String
+  join-strings-comma xs = case xs of
+    Nil -> ""
+    Cons x Nil -> x
+    Cons x rest -> x <> ", " <> join-strings-comma rest
+
+  format-allow-header :: List Http.HttpMethod -> String
+  format-allow-header ms = case ms of
+    Nil -> ""
+    Cons m Nil -> Http.http-method-name m
+    Cons m rest -> Http.http-method-name m <> ", " <> format-allow-header rest
+
+  token-is-zero-quality :: String -> Bool
+  token-is-zero-quality raw =
+    let lower = string-downcase-ascii raw in
+    case string-index-of ";q=" lower of
+      Some _ -> string-contains ";q=0" lower && not (string-contains ";q=0." lower && has-nonzero-frac lower)
+      None ->
+        case string-index-of "; q=" lower of
+          Some _ -> string-contains "; q=0" lower && not (string-contains "; q=0." lower && has-nonzero-frac lower)
+          None -> False
+
+  has-nonzero-frac :: String -> Bool
+  has-nonzero-frac s =
+    string-contains "1" s
+      || string-contains "2" s
+      || string-contains "3" s
+      || string-contains "4" s
+      || string-contains "5" s
+      || string-contains "6" s
+      || string-contains "7" s
+      || string-contains "8" s
+      || string-contains "9" s
+
+  strip-quality-param :: String -> String
+  strip-quality-param raw =
+    let trimmed = string-strip raw in
+    case string-index-of ";" trimmed of
+      Some idx -> string-strip (string-take idx trimmed)
+      None -> trimmed
+
+  parse-accept-ranges :: List String -> List MediaType
+  parse-accept-ranges parts = case parts of
+    Nil -> Nil
+    Cons raw rest ->
+      let more = parse-accept-ranges rest in
+      let trimmed = string-strip raw in
+      if string-byte-length trimmed == 0 || token-is-zero-quality trimmed then more
+      else
+        case media-type-parse trimmed of
+          Some mt -> Cons mt more
+          None ->
+            if trimmed == "*" then Cons (MkMediaType "*" "*") more
+            else more
+
+  media-matches-any-range :: MediaType -> List MediaType -> Bool
+  media-matches-any-range provided ranges = case ranges of
+    Nil -> False
+    Cons rng rest ->
+      if media-type-matches rng provided then True
+      else media-matches-any-range provided rest
+
+  filter-matching-media :: List MediaType -> List MediaType -> List MediaType
+  filter-matching-media provided ranges = case provided of
+    Nil -> Nil
+    Cons mt rest ->
+      let more = filter-matching-media rest ranges in
+      if media-matches-any-range mt ranges then Cons mt more
+      else more
+
+  negotiate-accept :: List MediaType -> Option String -> (Bool, List MediaType)
+  negotiate-accept provided accept-opt = case provided of
+    Nil -> (True, Nil)
+    Cons _ _ -> case accept-opt of
+      None -> (True, provided)
+      Some raw ->
+        let trimmed = string-strip raw in
+        if string-byte-length trimmed == 0 then (True, provided)
+        else
+          let ranges = parse-accept-ranges (string-split-on "," trimmed) in
+          let matched = filter-matching-media provided ranges in
+          case matched of
+            Nil -> (False, Nil)
+            Cons _ _ -> (True, matched)
+
+  token-matches-provided :: String -> List String -> Bool
+  token-matches-provided tok allowed = case allowed of
+    Nil -> False
+    Cons candidate rest ->
+      if tok == "*" || string-downcase-ascii tok == string-downcase-ascii candidate then True
+      else token-matches-provided tok rest
+
+  any-token-matches :: List String -> List String -> Bool
+  any-token-matches raw-parts allowed = case raw-parts of
+    Nil -> False
+    Cons raw rest ->
+      let trimmed = string-strip raw in
+      if string-byte-length trimmed == 0 || token-is-zero-quality trimmed then
+        any-token-matches rest allowed
+      else
+        let base-tok = strip-quality-param trimmed in
+        if token-matches-provided base-tok allowed then True
+        else any-token-matches rest allowed
+
+  negotiate-token-header :: List String -> Option String -> Bool
+  negotiate-token-header allowed hdr-opt = case allowed of
+    Nil -> True
+    Cons _ _ -> case hdr-opt of
+      None -> True
+      Some raw ->
+        let trimmed = string-strip raw in
+        if string-byte-length trimmed == 0 then True
+        else any-token-matches (string-split-on "," trimmed) allowed
+
+  check-accepted-content-type :: ResourceCallbacks -> RequestCtx -> U8 -> Bool
+  check-accepted-content-type cb ctx method-u8 =
+    if not (WK.res-method-is-unsafe method-u8) then True
+    else case cb.rc-content-types-accepted of
+      Nil -> True
+      Cons _ _ ->
+        case req-header "content-type" ctx of
+          Some ct-raw -> (
+            case media-type-parse ct-raw of
+              Some actual -> media-matches-any-range actual cb.rc-content-types-accepted
+              None -> False
+          )
+          None -> bytes-len (req-body ctx) == 0
+
+  list-has-more-than-one :: forall a. List a -> Bool
+  list-has-more-than-one xs = case xs of
+    Cons _ (Cons _ _) -> True
+    _ -> False
+
+  collect-vary-headers :: ResourceCallbacks -> RequestCtx -> List String
+  collect-vary-headers cb ctx =
+    let need-accept = (
+          case req-header "accept" ctx of
+            Some _ -> not (is-nil-list cb.rc-content-types-provided)
+            None -> list-has-more-than-one cb.rc-content-types-provided
+        ) in
+    let v-enc = if is-nil-list cb.rc-encodings-provided then Nil else Cons "Accept-Encoding" Nil in
+    let v-chs = if is-nil-list cb.rc-charsets-provided then v-enc else Cons "Accept-Charset" v-enc in
+    let v-lng = if is-nil-list cb.rc-languages-provided then v-chs else Cons "Accept-Language" v-chs in
+    if need-accept then Cons "Accept" v-lng else v-lng
+
+  is-nil-list :: forall a. List a -> Bool
+  is-nil-list xs = case xs of
+    Nil -> True
+    Cons _ _ -> False
+
+
+  -- =========================================================================
+  -- 3. Response Construction & Header Decoration Helpers
+  -- =========================================================================
+
+  attach-optional-header :: String -> Option String -> ResponseSpec -> ResponseSpec
+  attach-optional-header name val-opt resp = case val-opt of
+    Some val -> response-with-header name val resp
+    None -> resp
+
+  attach-vary :: List String -> ResponseSpec -> ResponseSpec
+  attach-vary vary-list resp = case vary-list of
+    Nil -> resp
+    Cons _ _ -> response-with-header "Vary" (join-strings-comma vary-list) resp
+
+  attach-cache-headers :: Option ETag -> Option String -> ResponseSpec -> ResponseSpec
+  attach-cache-headers etag-opt lm-opt resp =
+    let r1 = (
+          case etag-opt of
+            Some et -> response-with-header "ETag" (etag-to-header et) resp
+            None -> resp
+        ) in
+    attach-optional-header "Last-Modified" lm-opt r1
+
+  attach-allow-if-nonempty :: ResourceCallbacks -> ResponseSpec -> ResponseSpec
+  attach-allow-if-nonempty cb resp =
+    let allow-val = format-allow-header cb.rc-allowed-methods in
+    if string-byte-length allow-val == 0 then resp
+    else response-with-header "Allow" allow-val resp
+
+  try-render-media :: ResourceCallbacks -> RequestCtx -> Nat -> MediaType -> Option ResponseSpec
+  try-render-media cb ctx status-nat mt =
+    if media-type-matches media-json mt then
+      case cb.rc-to-json ctx of
+        Some j -> Some (response-json status-nat j)
+        None -> None
+    else if media-type-matches media-html mt then
+      case cb.rc-to-html ctx of
+        Some html -> Some (response-html status-nat html)
+        None -> None
+    else if media-type-matches media-text mt then
+      case cb.rc-to-text ctx of
+        Some txt -> Some (response-text status-nat txt)
+        None -> None
+    else
+      case cb.rc-to-bytes ctx of
+        Some (actual-mt, bs) ->
+          if media-type-matches mt actual-mt then Some (response-bytes status-nat actual-mt bs)
+          else None
+        None -> None
+
+  render-first-matching :: ResourceCallbacks -> RequestCtx -> Nat -> List MediaType -> Option ResponseSpec
+  render-first-matching cb ctx status-nat candidates = case candidates of
+    Nil -> None
+    Cons mt rest ->
+      case try-render-media cb ctx status-nat mt of
+        Some resp -> Some resp
+        None -> render-first-matching cb ctx status-nat rest
+
+  first-media-or-default :: List MediaType -> MediaType
+  first-media-or-default mts = case mts of
+    Cons mt _ -> mt
+    Nil -> media-json
+
+  build-provided-response :: ResourceCallbacks -> RequestCtx -> Nat -> List MediaType -> ResponseSpec
+  build-provided-response cb ctx status-nat candidates =
+    case render-first-matching cb ctx status-nat candidates of
+      Some resp -> resp
+      None ->
+        case cb.rc-to-bytes ctx of
+          Some (actual-mt, bs) -> response-bytes status-nat actual-mt bs
+          None ->
+            let fallback-mt = first-media-or-default candidates in
+            response-with-header "Content-Type" (media-type-string fallback-mt) (response-empty status-nat)
+
+  build-mutation-response :: ResourceCallbacks -> RequestCtx -> U8 -> Nat -> List MediaType -> ResponseSpec
+  build-mutation-response cb ctx method-u8 status-nat candidates =
+    let raw-opt = (
+          if eq-u8 method-u8 WK.res-method-delete then
+            cb.rc-delete-resource ctx
+          else
+            case parse-json "request-body" (req-body ctx) of
+              Parsed j _ -> (
+                case cb.rc-from-json ctx j of
+                  Some resp -> Some resp
+                  None -> cb.rc-from-bytes ctx (req-body ctx)
+              )
+              Failed _ -> cb.rc-from-bytes ctx (req-body ctx)
+        ) in
+    let resolved-opt = (
+          case raw-opt of
+            Some resp -> Some resp
+            None ->
+              if eq-u8 method-u8 WK.res-method-post then cb.rc-process-post ctx
+              else None
+        ) in
+    case resolved-opt of
+      Some resp -> response-set-status status-nat resp
+      None ->
+        if status-nat == 204 || status-nat == 303 then
+          response-empty status-nat
+        else
+          build-provided-response cb ctx status-nat candidates
+
+
+  -- =========================================================================
+  -- 4. Decision Automaton Execution (`execute-resource`)
+  -- =========================================================================
+
+  flag-bit :: Bool -> U8
+  flag-bit b = if b then 1 else 0
+
+  -- | Drive an HTTP request through the RFC 9110 Webmachine graph backed by
+  -- `Web.Resource.Kernel.resource-kernel-step`.
+  --
+  -- Guarantees enforced across every execution:
+  --   * Lazy callback evaluation: short-circuits on `503`/`501`/`414`/`405`/`400`/`401`/`403`/`415`/`413`/`406`
+  --     without calling downstream resource/ETag/body/mutation callbacks.
+  --   * Kernel authority: mutation callbacks (`rc-from-json`, `rc-from-bytes`,
+  --     `rc-process-post`, `rc-delete-resource`) execute STRICTLY IFF
+  --     `WK.res-outcome-allow-mutation outcome == 1`.
+  --   * Standard headers: emits `Allow`, `WWW-Authenticate`, `ETag`, `Last-Modified`,
+  --     `Vary`, `Content-Type`, and `Location` as mandated by RFC 9110.
+  execute-resource :: forall e. ResourceCallbacks -> RequestCtx ->{e} ResponseSpec
+  execute-resource cb ctx =
+    let m = req-method ctx in
+    let method-u8 = to-kernel-method-u8 m in
+    let base = WK.res-input-default method-u8 in
+    -- B13: Service available?
+    if not (cb.rc-service-available ctx) then
+      let out = WK.resource-kernel-step (WK.res-set-service-available base 0) in
+      response-empty (u16-to-nat (WK.res-outcome-status out))
+    -- B12: Known method?
+    else if not (method-in-list m cb.rc-known-methods) then
+      let out = WK.resource-kernel-step (WK.res-set-known-method base 0) in
+      response-empty (u16-to-nat (WK.res-outcome-status out))
+    -- B11: URI too long?
+    else if cb.rc-uri-too-long ctx then
+      let out = WK.resource-kernel-step (WK.res-set-uri-too-long base 1) in
+      response-empty (u16-to-nat (WK.res-outcome-status out))
+    -- B10: Method allowed? -> 405 (+ Allow)
+    else if not (method-in-list m cb.rc-allowed-methods) then
+      let out = WK.resource-kernel-step (WK.res-set-method-allowed base 0) in
+      attach-allow-if-nonempty cb (response-empty (u16-to-nat (WK.res-outcome-status out)))
+    -- B9: Malformed request?
+    else if cb.rc-malformed ctx then
+      let out = WK.resource-kernel-step (WK.res-set-malformed base 1) in
+      response-empty (u16-to-nat (WK.res-outcome-status out))
+    -- B8: Authorized? -> 401 (+ WWW-Authenticate)
+    else if not (cb.rc-is-authorized ctx) then
+      let out = WK.resource-kernel-step (WK.res-set-authorized base 0) in
+      response-with-header "WWW-Authenticate" cb.rc-auth-challenge (response-empty (u16-to-nat (WK.res-outcome-status out)))
+    -- B7: Forbidden? -> 403
+    else if cb.rc-forbidden ctx then
+      let out = WK.resource-kernel-step (WK.res-set-forbidden base 1) in
+      response-empty (u16-to-nat (WK.res-outcome-status out))
+    -- B6: Valid Content-* headers? -> 501
+    else if not (cb.rc-valid-content-headers ctx) then
+      let out = WK.resource-kernel-step (WK.res-set-valid-content-hdrs base 0) in
+      response-empty (u16-to-nat (WK.res-outcome-status out))
+    -- B5: Known / accepted Content-Type? -> 415
+    else if not (check-accepted-content-type cb ctx method-u8) then
+      let out = WK.resource-kernel-step (WK.res-set-known-content-type base 0) in
+      response-empty (u16-to-nat (WK.res-outcome-status out))
+    -- B4: Valid entity length? -> 413
+    else if bytes-len (req-body ctx) > cb.rc-max-entity-length then
+      let out = WK.resource-kernel-step (WK.res-set-valid-entity-len base 0) in
+      response-empty (u16-to-nat (WK.res-outcome-status out))
+    -- B3: OPTIONS -> 200 (+ Allow + Vary)
+    else if eq-u8 method-u8 WK.res-method-options then
+      let out = WK.resource-kernel-step base in
+      let vary-list = collect-vary-headers cb ctx in
+      attach-vary vary-list (attach-allow-if-nonempty cb (response-empty (u16-to-nat (WK.res-outcome-status out))))
+    else
+      -- C3..F7: Content negotiation + Vary tracking
+      let (accept-ok, matched-media) = negotiate-accept cb.rc-content-types-provided (req-header "accept" ctx) in
+      let lang-ok = negotiate-token-header cb.rc-languages-provided (req-header "accept-language" ctx) in
+      let charset-ok = negotiate-token-header cb.rc-charsets-provided (req-header "accept-charset" ctx) in
+      let encoding-ok = negotiate-token-header cb.rc-encodings-provided (req-header "accept-encoding" ctx) in
+      let vary-list = collect-vary-headers cb ctx in
+      if not (accept-ok && lang-ok && charset-ok && encoding-ok) then
+        let inp-neg = (
+              WK.res-set-encoding-ok
+                (WK.res-set-charset-ok
+                  (WK.res-set-lang-ok
+                    (WK.res-set-accept-ok base (flag-bit accept-ok))
+                    (flag-bit lang-ok))
+                  (flag-bit charset-ok))
+                (flag-bit encoding-ok)
+            ) in
+        let out = WK.resource-kernel-step inp-neg in
+        attach-vary vary-list (response-empty (u16-to-nat (WK.res-outcome-status out)))
+      else
+        -- G7..M5: Existence, ETags, conditional preconditions, and redirects
+        let exists = cb.rc-resource-exists ctx in
+        let etag-opt = if exists then cb.rc-generate-etag ctx else None in
+        let lm-opt = if exists then cb.rc-last-modified ctx else None in
+        let if-match-hdr = req-header "if-match" ctx in
+        let has-if-match = case if-match-hdr of Some _ -> True; None -> False in
+        let if-match-ok = (
+              case if-match-hdr of
+                None -> True
+                Some im-val ->
+                  if not exists then False
+                  else (
+                    case etag-opt of
+                      Some et -> if-match-satisfied im-val et
+                      None -> False
+                  )
+            ) in
+        let if-unmod-ok = (
+              if has-if-match || not exists then True
+              else case req-header "if-unmodified-since" ctx of
+                None -> True
+                Some ius-val -> (
+                  case lm-opt of
+                    Some lm -> string-strip ius-val == string-strip lm
+                    None -> True
+                )
+            ) in
+        let inm-hdr = req-header "if-none-match" ctx in
+        let has-inm = case inm-hdr of Some _ -> True; None -> False in
+        let inm-matches = (
+              if not exists then False
+              else case inm-hdr of
+                None -> False
+                Some inm-val -> (
+                  case etag-opt of
+                    Some et -> if-none-match-matches inm-val et
+                    None -> string-strip inm-val == "*"
+                )
+            ) in
+        let ims-not-mod = (
+              if not exists || has-inm || not (WK.res-method-is-get-or-head method-u8) then False
+              else case req-header "if-modified-since" ctx of
+                None -> False
+                Some ims-val -> (
+                  case lm-opt of
+                    Some lm -> string-strip ims-val == string-strip lm
+                    None -> False
+                )
+            ) in
+        let mp-opt = if exists then None else cb.rc-moved-permanently ctx in
+        let mt-opt = if exists then None else cb.rc-moved-temporarily ctx in
+        let has-redirect = (
+              case mp-opt of
+                Some _ -> True
+                None -> case mt-opt of Some _ -> True; None -> False
+            ) in
+        let prev-existed = if exists then False else cb.rc-previously-existed ctx || has-redirect in
+        let moved-perm = case mp-opt of Some _ -> True; None -> False in
+        let moved-temp = case mt-opt of Some _ -> True; None -> False in
+        let post-missing = if exists || not (eq-u8 method-u8 WK.res-method-post) then False else cb.rc-allow-post-to-missing ctx in
+        let post-redir-opt = if eq-u8 method-u8 WK.res-method-post then cb.rc-post-redirect ctx else None in
+        let post-redir = case post-redir-opt of Some _ -> True; None -> False in
+        let new-created = (
+              if eq-u8 method-u8 WK.res-method-put && not exists then True
+              else if eq-u8 method-u8 WK.res-method-post then cb.rc-post-is-create ctx
+              else False
+            ) in
+        let async-acc = if WK.res-method-is-unsafe method-u8 then cb.rc-accepted-async ctx else False in
+        let has-ent = (
+              case cb.rc-has-response-entity ctx of
+                Some b -> b
+                None -> not (eq-u8 method-u8 WK.res-method-delete)
+            ) in
+        let inp = (
+              WK.res-set-has-response-entity
+                (WK.res-set-accepted-async
+                  (WK.res-set-post-redirect
+                    (WK.res-set-new-resource-created
+                      (WK.res-set-post-to-missing
+                        (WK.res-set-moved-temporarily
+                          (WK.res-set-moved-permanently
+                            (WK.res-set-previously-existed
+                              (WK.res-set-if-mod-since-not-mod
+                                (WK.res-set-if-none-match-matches
+                                  (WK.res-set-has-if-none-match
+                                    (WK.res-set-if-unmod-since-ok
+                                      (WK.res-set-if-match-ok
+                                        (WK.res-set-resource-exists base (flag-bit exists))
+                                        (flag-bit if-match-ok))
+                                      (flag-bit if-unmod-ok))
+                                    (flag-bit has-inm))
+                                  (flag-bit inm-matches))
+                                (flag-bit ims-not-mod))
+                              (flag-bit prev-existed))
+                            (flag-bit moved-perm))
+                          (flag-bit moved-temp))
+                        (flag-bit post-missing))
+                      (flag-bit new-created))
+                    (flag-bit post-redir))
+                  (flag-bit async-acc))
+                (flag-bit has-ent)
+            ) in
+        let out = WK.resource-kernel-step inp in
+        let status-nat = u16-to-nat (WK.res-outcome-status out) in
+        let allow-mut = WK.res-outcome-allow-mutation out in
+        if eq-u8 allow-mut 1 then
+          let mut-resp = build-mutation-response cb ctx method-u8 status-nat matched-media in
+          let loc-opt = (
+                if status-nat == 303 then post-redir-opt
+                else if status-nat == 201 then (
+                  case cb.rc-create-path ctx of
+                    Some p -> Some p
+                    None -> Some (req-path ctx)
+                )
+                else None
+              ) in
+          let with-loc = attach-optional-header "Location" loc-opt mut-resp in
+          attach-vary vary-list with-loc
+        else if status-nat == 301 then
+          attach-optional-header "Location" mp-opt (response-empty 301)
+        else if status-nat == 307 then
+          attach-optional-header "Location" mt-opt (response-empty 307)
+        else if status-nat == 304 then
+          attach-vary vary-list (attach-cache-headers etag-opt lm-opt (response-empty 304))
+        else if status-nat == 200 then
+          if eq-u8 method-u8 WK.res-method-head then
+            let head-mt = first-media-or-default matched-media in
+            let head-resp = response-with-header "Content-Type" (media-type-string head-mt) (response-empty 200) in
+            attach-vary vary-list (attach-cache-headers etag-opt lm-opt head-resp)
+          else
+            let get-resp = build-provided-response cb ctx 200 matched-media in
+            attach-vary vary-list (attach-cache-headers etag-opt lm-opt get-resp)
+        else
+          attach-vary vary-list (response-empty status-nat)

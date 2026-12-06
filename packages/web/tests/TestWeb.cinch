@@ -1,0 +1,636 @@
+-- Comprehensive Wave 2 + Wave 3 verification suite for `cinch/web`.
+-- Exits 0 iff every test passes (distinct non-zero exit codes per group),
+-- and releases all native router / slab / pubsub handles for leaked=0.
+module Main where
+
+  import Algebra.Semigroup
+  import Data.Bool
+  import Data.Bytes
+  import Data.Int
+  import Data.Json
+  import Data.List
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.Result
+  import Data.String
+  import Engine.Types
+  import Net.Http.Types as Http
+  import Relation.Eq
+  import Text.Json hiding (or-else)
+  import Text.Scan hiding (string-join)
+  import Text.Show
+  import Web.Types
+  import Web.Codec
+  import Web.Html as Html
+  import Web.Live.Template as Live
+  import Web.Directive
+  import Web.Api
+  import Web.Resource.Kernel
+  import Web.Resource.Machine
+  import Web.Channel.Kernel
+  import Web.Channel.Presence
+  import Web.Channel.PubSub
+  import Web.Channel.Runtime
+  import Web.Live.View
+  import Web.Server
+  import Web.Scale
+  import Web.Sim
+
+  import syntax "../syntax/html.syntax.json" as html
+  import syntax "../syntax/live.syntax.json" as live
+
+  has-substr :: String -> String -> Bool
+  has-substr needle haystack = string-contains needle haystack
+
+  bytes-to-str :: Bytes -> String
+  bytes-to-str bs = case string-from-bytes bs of
+    Some s -> s
+    None -> ""
+
+  pair-lookup :: String -> List (String, String) -> Option String
+  pair-lookup key pairs = case pairs of
+    Nil -> None
+    Cons (k, v) rest ->
+      if k == key then Some v
+      else pair-lookup key rest
+
+  -- ---------------------------------------------------------------------------
+  -- 1. Web.Types: HMAC tokens, CSRF, SafeHtml XSS escaping, ETag, Href
+  -- ---------------------------------------------------------------------------
+
+  test-web-types :: Unit -> Bool
+  test-web-types _ =
+    let secret = string-to-bytes "super-secret-signing-key-32bytes" in
+    let wrong-secret = string-to-bytes "wrong-signing-key-for-negative-0" in
+    let payload = string-to-bytes "user:42|role:admin" in
+    let tok = sign-token secret payload in
+    let tok-ok = (
+          case verify-token secret tok of
+            Some bs -> bytes-to-str bs == "user:42|role:admin"
+            None -> False
+        ) in
+    let tok-wrong-key = (
+          case verify-token wrong-secret tok of
+            None -> True
+            Some _ -> False
+        ) in
+    let sid = MkSessionId "sess-abc" in
+    let sid-other = MkSessionId "sess-xyz" in
+    let csrf = generate-csrf-token secret sid (string-to-bytes "scope:todo") in
+    let csrf-ok =
+          verify-csrf-token secret sid csrf
+            && not (verify-csrf-token secret sid-other csrf)
+            && not (verify-csrf-token wrong-secret sid csrf)
+    in
+    let xss = safe-html-raw (escape-to-safe-html "<script>alert(\"xss\") & 'bad'</script>") in
+    let xss-ok =
+          not (has-substr "<script>" xss)
+            && has-substr "&lt;script&gt;" xss
+            && has-substr "&amp;" xss
+            && has-substr "&#34;" xss
+            && has-substr "&#39;" xss
+    in
+    let strong = StrongETag "v1" in
+    let weak = WeakETag "v1" in
+    let etag-ok =
+          (case etag-parse "\"v1\"" of Some e -> etag-strong-eq e strong; None -> False)
+            && (case etag-parse "W/\"v1\"" of Some (WeakETag t) -> t == "v1"; _ -> False)
+            && not (etag-strong-eq strong weak)
+            && etag-weak-eq strong weak
+            && if-match-satisfied "\"v0\", \"v1\"" strong
+            && if-match-satisfied "*" weak
+            && not (if-match-satisfied "\"v2\"" strong)
+            && if-none-match-matches "\"v1\"" strong
+    in
+    let ep = api-get 10 [SegLit "docs"] in
+    let href1 = api-href ep Nil Nil in
+    let href2 = href-with-query href1 [("page", "2"), ("sort", "asc")] in
+    let href-ok =
+          href-to-string href1 == "/docs"
+            && has-substr "/docs?" (href-to-string href2)
+            && has-substr "page=2" (href-to-string href2)
+    in
+    tok-ok && tok-wrong-key && csrf-ok && xss-ok && etag-ok && href-ok
+
+  -- ---------------------------------------------------------------------------
+  -- 2. Web.Codec: form/JSON/query/path/header codecs + schema
+  -- ---------------------------------------------------------------------------
+
+  test-web-codec :: Unit -> Bool
+  test-web-codec _ =
+    let form-pairs = [("name", "Alice Bob"), ("role", "admin&ops")] in
+    let form-bytes = encode-form-urlencoded form-pairs in
+    let form-ok = (
+          case parse-form-urlencoded form-bytes of
+            Err _ -> False
+            Ok parsed ->
+              (case pair-lookup "name" parsed of Some v -> v == "Alice Bob"; None -> False)
+                && (case pair-lookup "role" parsed of Some v -> v == "admin&ops"; None -> False)
+        ) in
+    let q-ok =
+          (case (decode-query-param "42" :: Result CodecError Nat) of Ok n -> n == 42; Err _ -> False)
+            && encode-query-param (42 :: Nat) == "42"
+    in
+    let p-ok =
+          (case (decode-path-piece "true" :: Result CodecError Bool) of Ok b -> b; Err _ -> False)
+            && encode-path-piece True == "true"
+    in
+    let h-ok =
+          (case (decode-header "header-val" :: Result CodecError String) of Ok s -> s == "header-val"; Err _ -> False)
+            && encode-header ("header-val" :: String) == "header-val"
+    in
+    let body-bytes = encode-body-bytes ("cinch-web" :: String) in
+    let body-ok = (case (decode-body media-text body-bytes :: Result CodecError String) of Ok s -> s == "cinch-web"; Err _ -> False) in
+    let sch-str = bytes-to-str (ordered-json-bytes (json-schema-of (None :: Option Nat))) in
+    let sch-ok = has-substr "integer" sch-str && has-substr "minimum" sch-str in
+    form-ok && q-ok && p-ok && h-ok && body-ok && sch-ok
+
+  -- ---------------------------------------------------------------------------
+  -- 3. Web.Html: html!{...} macro, escaping, void tags, document wrapper
+  -- ---------------------------------------------------------------------------
+
+  render-test-html :: String -> SafeHtml -> Html.HtmlNode
+  render-test-html heading snippet = html!{
+    <div class="box">
+      <h2>#{heading}</h2>
+      <br>
+      <input type="text" name="query" disabled>
+      <hr>
+      {snippet}
+    </div>
+  }
+
+  test-web-html :: Unit -> Bool
+  test-web-html _ =
+    let safe-part = escape-to-safe-html "<b>escaped</b>" in
+    let node = render-test-html "<img src=x onerror=alert(1)>" safe-part in
+    let rendered = Html.render-html node in
+    let doc = safe-html-raw (Html.render-html-document node) in
+    Html.is-void-tag "input"
+      && Html.is-void-tag "meta"
+      && not (Html.is-void-tag "section")
+      && not (has-substr "<img" rendered)
+      && not (has-substr "</input>" rendered)
+      && has-substr "&lt;img src=x onerror=alert(1)&gt;" rendered
+      && has-substr "<input type=\"text\" name=\"query\" disabled" rendered
+      && has-substr "&lt;b&gt;escaped&lt;/b&gt;" rendered
+      && has-substr "<!DOCTYPE html>" doc
+
+  -- ---------------------------------------------------------------------------
+  -- 4. Web.Live.Template: live!{...} + U64 dirty bitmask diffing
+  -- ---------------------------------------------------------------------------
+
+  render-sample-live :: String -> String -> Bool -> List String -> Live.LiveNode
+  render-sample-live title count-s flag items = live!{
+    <div class="panel" phx-submit="save">
+      <h3>#{title}</h3>
+      <span class="cnt">#{count-s}</span>
+      @if {flag} {
+        <em class="on">active</em>
+      } @else {
+        <em class="off">idle</em>
+      }
+      <ul>
+        @for item in {items} {
+          <li phx-click="select">#{item}</li>
+        }
+      </ul>
+    </div>
+  }
+
+  test-web-live-template :: Unit -> Bool
+  test-web-live-template _ =
+    let t0 = Live.render-live-initial-tree (render-sample-live "Board" "2" False ["a", "b"]) in
+    let t0-same = Live.render-live-initial-tree (render-sample-live "Board" "2" False ["a", "b"]) in
+    let diff-same = Live.compute-live-diff t0 t0-same in
+    let t1 = Live.render-live-initial-tree (render-sample-live "Board" "3" False ["a", "b", "c"]) in
+    let diff1 = Live.compute-live-diff t0 t1 in
+    let t2 = Live.render-live-initial-tree (render-sample-live "Board" "3" True ["a", "b", "c"]) in
+    let diff2 = Live.compute-live-diff t1 t2 in
+    let diff-json-s = bytes-to-str (ordered-json-bytes (Live.live-diff-to-json diff1)) in
+    let html-s = Live.render-live-html-string (render-sample-live "Board" "2" False ["a", "b"]) in
+    Live.live-diff-is-empty diff-same
+      && eq-u64 (Live.live-diff-dirty-mask diff-same) 0
+      && not (Live.live-diff-slot-dirty 0 diff1)
+      && Live.live-diff-slot-dirty 1 diff1
+      && not (Live.live-diff-slot-dirty 2 diff1)
+      && Live.live-diff-slot-dirty 3 diff1
+      && not (Live.live-diff-slot-dirty 0 diff2)
+      && not (Live.live-diff-slot-dirty 1 diff2)
+      && Live.live-diff-slot-dirty 2 diff2
+      && not (Live.live-diff-slot-dirty 3 diff2)
+      && string-byte-length diff-json-s > 0
+      && has-substr "phx-submit=\"save\"" html-s
+      && has-substr "phx-click=\"select\"" html-s
+
+  -- ---------------------------------------------------------------------------
+  -- 5. Web.Directive: rejection consolidation (401/403/405/Allow/404) + AuthCap
+  -- ---------------------------------------------------------------------------
+
+  verify-test-bearer :: String -> Option Principal
+  verify-test-bearer tok =
+    if tok == "tok-admin" then Some (MkPrincipal "alice" ["admin"])
+    else if tok == "tok-guest" then Some (MkPrincipal "bob" ["viewer"])
+    else None
+
+  directive-router :: Route
+  directive-router =
+    dir-routes
+      [ dir-provide (dir-path-exact "/items" <&> dir-get)
+          (\_ -> dir-complete-text 200 "get-items")
+      , dir-provide (dir-path-exact "/items" <&> dir-post)
+          (\_ -> dir-complete-text 201 "post-items")
+      , dir-provide (dir-path-exact "/admin" <&> dir-get <&> dir-bearer-auth verify-test-bearer)
+          (\(((), ()), user) ->
+            dir-provide (dir-require-principal-role "admin" user)
+              (\authed-user ->
+                dir-with-auth verify-test-bearer
+                  (\_ ->
+                    let cap-user = dir-auth-principal () in
+                    dir-complete-text 200 (principal-id authed-user <> ":" <> principal-id cap-user))))
+      ]
+
+  test-web-directive :: Unit -> Bool
+  test-web-directive _ =
+    let r405 = run-route directive-router (mk-request-ctx Http.MethodDelete "/items" "" Nil (bytes-new 0)) in
+    let allow-hdr = lookup-header "allow" (resp-headers r405) in
+    let ok405 =
+          resp-status r405 == 405
+            && (case allow-hdr of
+                  Some v -> has-substr "GET" v && has-substr "POST" v
+                  None -> False)
+    in
+    let r401 = run-route directive-router (mk-request-ctx Http.MethodGet "/admin" "" Nil (bytes-new 0)) in
+    let www-auth = lookup-header "www-authenticate" (resp-headers r401) in
+    let ok401 =
+          resp-status r401 == 401
+            && (case www-auth of
+                  Some v -> has-substr "Bearer" v
+                  None -> False)
+    in
+    let r403 =
+          run-route directive-router
+            (mk-request-ctx Http.MethodGet "/admin" ""
+              [MkHeaderPair "Authorization" "Bearer tok-guest"]
+              (bytes-new 0)) in
+    let r200 =
+          run-route directive-router
+            (mk-request-ctx Http.MethodGet "/admin" ""
+              [MkHeaderPair "Authorization" "Bearer tok-admin"]
+              (bytes-new 0)) in
+    let r404 = run-route directive-router (mk-request-ctx Http.MethodGet "/nope" "" Nil (bytes-new 0)) in
+    ok405
+      && ok401
+      && resp-status r403 == 403
+      && resp-status r200 == 200
+      && bytes-to-str (resp-body r200) == "alice:alice"
+      && resp-status r404 == 404
+
+  -- ---------------------------------------------------------------------------
+  -- 6. Web.Resource.Machine: RFC 9110 paths + lazy short-circuiting
+  -- ---------------------------------------------------------------------------
+
+  test-web-resource-machine :: Unit -> Bool
+  test-web-resource-machine _ =
+    let et = StrongETag "res-42" in
+    let base-res =
+          rc-with-allowed-methods [Http.MethodGet, Http.MethodPut]
+            (rc-with-is-authorized
+              (\ctx -> case req-header "authorization" ctx of Some v -> v == "Bearer ok"; None -> False)
+              (rc-with-forbidden
+                (\ctx -> case req-header "x-deny" ctx of Some v -> v == "1"; None -> False)
+                (rc-with-generate-etag (\_ -> Some et)
+                  (rc-with-to-json (\_ -> Some (JObj "ok" (JBool True) JObjEnd))
+                    (rc-with-from-json (\_ _ -> Some (response-empty 200))
+                      default-resource))))) in
+    let unavail-res = rc-with-service-available (\_ -> False) base-res in
+    let r503 =
+          execute-resource unavail-res
+            (mk-request-ctx Http.MethodDelete "/r" "" Nil (bytes-new 0)) in
+    let r501 =
+          execute-resource base-res
+            (mk-request-ctx Http.MethodCustom "/r" "" Nil (bytes-new 0)) in
+    let r405 =
+          execute-resource base-res
+            (mk-request-ctx Http.MethodDelete "/r" "" Nil (bytes-new 0)) in
+    let r401 =
+          execute-resource base-res
+            (mk-request-ctx Http.MethodPut "/r" ""
+              [MkHeaderPair "Content-Type" "application/xml", MkHeaderPair "Accept" "application/xml"]
+              (string-to-bytes "not-json")) in
+    let r403 =
+          execute-resource base-res
+            (mk-request-ctx Http.MethodGet "/r" ""
+              [MkHeaderPair "Authorization" "Bearer ok", MkHeaderPair "X-Deny" "1", MkHeaderPair "Accept" "application/json"]
+              (bytes-new 0)) in
+    let r406 =
+          execute-resource base-res
+            (mk-request-ctx Http.MethodGet "/r" ""
+              [MkHeaderPair "Authorization" "Bearer ok", MkHeaderPair "Accept" "application/xml"]
+              (bytes-new 0)) in
+    let r415 =
+          execute-resource base-res
+            (mk-request-ctx Http.MethodPut "/r" ""
+              [MkHeaderPair "Authorization" "Bearer ok", MkHeaderPair "Content-Type" "application/xml"]
+              (bytes-new 0)) in
+    let r304 =
+          execute-resource base-res
+            (mk-request-ctx Http.MethodGet "/r" ""
+              [MkHeaderPair "Authorization" "Bearer ok", MkHeaderPair "Accept" "application/json", MkHeaderPair "If-None-Match" (etag-to-header et)]
+              (bytes-new 0)) in
+    let r412 =
+          execute-resource base-res
+            (mk-request-ctx Http.MethodPut "/r" ""
+              [MkHeaderPair "Authorization" "Bearer ok", MkHeaderPair "Content-Type" "application/json", MkHeaderPair "If-Match" "\"other\""]
+              (ordered-json-bytes (JObj "x" (JNum 1) JObjEnd))) in
+    let r200 =
+          execute-resource base-res
+            (mk-request-ctx Http.MethodPut "/r" ""
+              [MkHeaderPair "Authorization" "Bearer ok", MkHeaderPair "Content-Type" "application/json", MkHeaderPair "If-Match" (etag-to-header et)]
+              (ordered-json-bytes (JObj "x" (JNum 1) JObjEnd))) in
+    resp-status r503 == 503
+      && resp-status r501 == 501
+      && resp-status r405 == 405
+      && resp-status r401 == 401
+      && resp-status r403 == 403
+      && resp-status r406 == 406
+      && resp-status r415 == 415
+      && resp-status r304 == 304
+      && resp-status r412 == 412
+      && resp-status r200 == 200
+
+  -- ---------------------------------------------------------------------------
+  -- 7. Web.Api: compiled router, OpenAPI, href, client RequestCtx builder
+  -- ---------------------------------------------------------------------------
+
+  test-web-api :: Unit ->{IO, MVar} Bool
+  test-web-api _ =
+    let ep1 = api-get 1 [SegLit "users", SegCapture "uid" "nat"] in
+    let ep2 =
+          api-with-summary "Create user" "createUser"
+            (api-with-body-of True "User JSON" (None :: Option Json)
+              (api-post 2 [SegLit "users"])) in
+    let api-spec = api-prefix [SegLit "v1"] (api-from-endpoints [ep1, ep2]) in
+    let href-ok = (
+          case api-href-by-id api-spec 1 [("uid", "77")] [("active", "true")] of
+            Ok h -> href-to-string h == "/v1/users/77?active=true"
+            Err _ -> False
+        ) in
+    let openapi-str = bytes-to-str (ordered-json-bytes (api-openapi-json "Users" "2.0.0" api-spec)) in
+    let openapi-ok = has-substr "/v1/users/{uid}" openapi-str && has-substr "createUser" openapi-str in
+    let ep2-v1 = api-post 2 [SegLit "v1", SegLit "users"] in
+    let cli-ctx =
+          api-client-json-request ep2-v1 Nil Nil Nil
+            (JObj "name" (JStr "Ada") JObjEnd) in
+    let cli-ok =
+          Http.http-method-eq (req-method cli-ctx) Http.MethodPost
+            && req-path cli-ctx == "/v1/users"
+            && (case req-header "content-type" cli-ctx of Some v -> v == "application/json"; None -> False)
+            && has-substr "Ada" (bytes-to-str (req-body cli-ctx))
+    in
+    case api-compile-router api-spec of
+      Err _ -> False
+      Ok router ->
+        let ctx-hit = mk-request-ctx Http.MethodGet "/v1/users/77" "" Nil (bytes-new 0) in
+        let hit-ok = (
+              case api-match-request router ctx-hit of
+                ApiMatched matched params ->
+                  eq-u32 matched.ep-id 1
+                    && (case pair-lookup "uid" params of Some v -> v == "77"; None -> False)
+                _ -> False
+            ) in
+        let ctx405 = mk-request-ctx Http.MethodDelete "/v1/users/77" "" Nil (bytes-new 0) in
+        let ok405 = (
+              case api-match-request router ctx405 of
+                ApiMethodNotAllowed _ -> True
+                _ -> False
+            ) in
+        let _d = api-destroy-router router in
+        href-ok && openapi-ok && cli-ok && hit-ok && ok405
+
+  -- ---------------------------------------------------------------------------
+  -- 8. Web.Channel.Kernel + Web.Channel.Presence
+  -- ---------------------------------------------------------------------------
+
+  test-web-channel-kernel-and-presence :: Unit -> Bool
+  test-web-channel-kernel-and-presence _ =
+    let p = chan-pack chan-state-joined 1 in
+    let pack-ok = eq-u8 (chan-next-state p) chan-state-joined && eq-u8 (chan-ok p) 1 in
+    let s-unauth = chan-kernel-step chan-state-open 0 chan-evt-join in
+    let unauth-ok = eq-u8 (chan-next-state s-unauth) chan-state-open && eq-u8 (chan-ok s-unauth) 0 in
+    let s-join = chan-kernel-step chan-state-open 1 chan-evt-join in
+    let join-ok = eq-u8 (chan-next-state s-join) chan-state-joined && eq-u8 (chan-ok s-join) 1 in
+    let s-push-bad = chan-kernel-step chan-state-open 1 chan-evt-push in
+    let push-guard-ok = eq-u8 (chan-ok s-push-bad) 0 in
+    let s-closed = chan-kernel-step chan-state-closed 1 chan-evt-join in
+    let closed-ok = eq-u8 (chan-next-state s-closed) chan-state-closed && eq-u8 (chan-ok s-closed) 0 in
+    let s-bad-f = chan-kernel-step chan-state-joined 1 chan-evt-bad-frame in
+    let bad-f-ok = eq-u8 (chan-next-state s-bad-f) chan-state-closed in
+    let bp-checks =
+          eq-u8 (chan-backpressure-decision 1 1 2 4) bp-ok
+            && eq-u8 (chan-backpressure-decision 2 1 2 4) bp-shed
+            && eq-u8 (chan-backpressure-decision 3 2 2 4) bp-disconnect
+            && eq-u64 (chan-presence-dot-advance 3 7) 8
+    in
+    let m1 = PresenceMeta { pm-phx-ref = "r1", pm-online-at = 10, pm-payload = JObj "ok" (JBool True) JObjEnd } in
+    let m2 = PresenceMeta { pm-phx-ref = "r2", pm-online-at = 20, pm-payload = JObj "ok" (JBool True) JObjEnd } in
+    case presence-track presence-empty "n1" 0 "u1" m1 of
+      (p1, _) ->
+        case presence-track presence-empty "n2" 0 "u2" m2 of
+          (p2, _) ->
+            case presence-merge p1 p2 of
+              (m12, _) ->
+                case presence-merge p2 p1 of
+                  (m21, _) ->
+                    case presence-untrack p1 "u1" "r1" of
+                      (p1-after, _) ->
+                        case presence-merge m12 p1-after of
+                          (final-p, leave-diff) ->
+                            pack-ok
+                              && unauth-ok
+                              && join-ok
+                              && push-guard-ok
+                              && closed-ok
+                              && bad-f-ok
+                              && bp-checks
+                              && presence-count m12 == 2
+                              && presence-count m21 == 2
+                              && presence-count final-p == 1
+                              && list-length leave-diff.pd-leaves == 1
+
+  -- ---------------------------------------------------------------------------
+  -- 9. Web.Channel.Runtime + PubSubHub: actors, Phoenix frames, backpressure
+  -- ---------------------------------------------------------------------------
+
+  test-web-channel-runtime :: Unit ->{IO, MVar} Bool
+  test-web-channel-runtime _ =
+    let pf = PhoenixFrame
+          { pf-join-ref = Some "1"
+          , pf-ref = Some "9"
+          , pf-topic = "room:42"
+          , pf-event = "msg"
+          , pf-payload = JObj "n" (JNum 5) JObjEnd
+          } in
+    let raw-pf = phoenix-encode-frame pf in
+    let codec-ok = (
+          case phoenix-decode-frame raw-pf of
+            Ok pf2 -> pf2.pf-topic == "room:42" && pf2.pf-event == "msg"
+            Err _ -> False
+        ) in
+    let invalid-codec-ok = (
+          case phoenix-decode-frame (string-to-bytes "[1,2]") of
+            Err _ -> True
+            Ok _ -> False
+        ) in
+    case pubsub-new-standalone 0 32 16 64 of
+      None -> False
+      Some ps ->
+        case channel-shard-new ps 32 2 4 of
+          None ->
+            let _dp = pubsub-destroy ps in
+            False
+          Some shard ->
+            let join-f = PhoenixFrame
+                  { pf-join-ref = Some "1"
+                  , pf-ref = Some "1"
+                  , pf-topic = "room:42"
+                  , pf-event = "phx_join"
+                  , pf-payload = JObjEnd
+                  } in
+            let push-f = PhoenixFrame
+                  { pf-join-ref = Some "1"
+                  , pf-ref = Some "2"
+                  , pf-topic = "room:42"
+                  , pf-event = "shout"
+                  , pf-payload = JObj "txt" (JStr "hi") JObjEnd
+                  } in
+            let h-unauth = channel-shard-open shard 1 0 0 in
+            let _rep-unauth = channel-shard-dispatch-frame shard h-unauth join-f in
+            let unauth-stayed-open = eq-u8 (channel-shard-state shard h-unauth) chan-state-open in
+            let _c0 = channel-shard-close shard h-unauth in
+            let h-auth = channel-shard-open shard 2 1 0 in
+            let _rep-join = channel-shard-dispatch-frame shard h-auth join-f in
+            let _rep-push = channel-shard-dispatch-frame shard h-auth push-f in
+            let snap-ok = (
+                  case channel-shard-snapshot shard h-auth of
+                    None -> False
+                    Some snap ->
+                      eq-u8 snap.cas-phase chan-state-joined
+                        && eq-u32 snap.cas-sub-count 1
+                        && eq-u64 snap.cas-frames-sent 1
+                        && gt-u64 snap.cas-dot-clock 0
+                ) in
+            let bp1 = channel-shard-enqueue-check shard h-auth 2 in
+            let bp2 = channel-shard-enqueue-check shard h-auth 1 in
+            let bp3 = channel-shard-enqueue-check shard h-auth 3 in
+            let bp-ok-seq =
+                  eq-u8 bp1 bp-ok
+                    && eq-u8 bp2 bp-shed
+                    && eq-u8 bp3 bp-disconnect
+                    && eq-u32 (channel-shard-live-count shard) 0
+            in
+            let _ds = channel-shard-destroy shard in
+            let _dp = pubsub-destroy ps in
+            codec-ok && invalid-codec-ok && unauth-stayed-open && snap-ok && bp-ok-seq
+
+  -- ---------------------------------------------------------------------------
+  -- 10. Web.Live.View + Web.Server + Web.Scale + Web.Sim
+  -- ---------------------------------------------------------------------------
+
+  mini-live-spec :: LiveViewSpec Nat
+  mini-live-spec = LiveViewSpec
+    { lv-mount = (\_ -> 0)
+    , lv-handle-event = (\ev n -> if ev.le-event == "inc" then nat-add n 1 else n)
+    , lv-handle-info = (\_ n -> nat-add n 10)
+    , lv-render = (\n -> live!{<div><span>#{nat-to-string n}</span></div>})
+    }
+
+  test-web-live-server-scale-sim :: Unit ->{IO, MVar} Bool
+  test-web-live-server-scale-sim _ =
+    let secret = string-to-bytes "live-view-test-secret" in
+    let ctx-get = mk-request-ctx Http.MethodGet "/counter" "" Nil (bytes-new 0) in
+    case live-mount-http secret "cnt" mini-live-spec ctx-get of
+      (sess0, resp0) ->
+        let html0 = bytes-to-str (resp-body resp0) in
+        let mount-ok =
+              resp-status resp0 == 200
+                && has-substr "data-phx-main" html0
+                && has-substr "data-phx-static" html0
+                && has-substr "data-cinch-csrf" html0
+        in
+        let bad-join = PhoenixFrame
+              { pf-join-ref = Some "1"
+              , pf-ref = Some "1"
+              , pf-topic = sess0.lvs-topic
+              , pf-event = "phx_join"
+              , pf-payload = JObj "session" (JStr "forged") JObjEnd
+              } in
+        case live-join-frame secret sess0 bad-join of
+          (sess-bad, _) ->
+            let forged-rejected = not sess-bad.lvs-joined in
+            let app =
+                  web-app-with-route
+                    (dir-provide (dir-get <&> dir-path-exact "/hello")
+                      (\_ -> dir-complete-text 200 "hello-web"))
+                    web-app-empty in
+            let srv = sim-server-new app secret in
+            let sim-req-ok =
+                  resp-status (sim-request srv (mk-request-ctx Http.MethodGet "/hello" "" Nil (bytes-new 0))) == 200
+            in
+            case sim-live-mount srv "cnt" mini-live-spec ctx-get of
+              (sess1, _) ->
+                let inc-ev = LiveEvent { le-type = "click", le-event = "inc", le-value = JObjEnd } in
+                case live-session-step-event mini-live-spec sess1 inc-ev of
+                  (sess2, mask2, _) ->
+                    let step-ok = live-session-state sess2 == 1 && ne-u64 mask2 0 in
+                    case sim-live-event mini-live-spec sess2 inc-ev of
+                      (sess3, frames3) ->
+                        let sim-ev-ok = live-session-state sess3 == 2 && list-length frames3 == 1 in
+                        let ws-ctx = mk-request-ctx Http.MethodGet "/ws" ""
+                              [ MkHeaderPair "Upgrade" "websocket"
+                              , MkHeaderPair "Connection" "Upgrade"
+                              , MkHeaderPair "Sec-WebSocket-Key" "dGhlIHNhbXBsZSBub25jZQ=="
+                              ] (bytes-new 0) in
+                        let ws-ok = (
+                              case web-server-ws-upgrade-response ws-ctx of
+                                None -> False
+                                Some ws-resp ->
+                                  resp-status ws-resp == 101
+                                    && (case lookup-header "sec-websocket-accept" (resp-headers ws-resp) of
+                                          Some accept -> accept == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+                                          None -> False)
+                            ) in
+                        let h1-valid = bytes-to-str (sim-http1-exchange srv (string-to-bytes "GET /hello HTTP/1.1\r\nHost: localhost\r\n\r\n")) in
+                        let h1-smuggle = bytes-to-str (sim-http1-exchange srv (string-to-bytes "POST /hello HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n4\r\ntest\r\n0\r\n\r\n")) in
+                        let h1-ok =
+                              has-substr "HTTP/1.1 200 OK" h1-valid
+                                && has-substr "hello-web" h1-valid
+                                && has-substr "HTTP/1.1 400" h1-smuggle
+                        in
+                        let plan = scale-compute-plan scale-config-default2m in
+                        let scale-ok =
+                              eq-u32 plan.sp-shards 16
+                                && plan.sp-fits-budget
+                                && le-u64 plan.sp-total-bytes-per-conn 2048
+                        in
+                        let burst-ok = (
+                              case sim-channel-burst 64 8 of
+                                Ok delivered -> eq-u64 delivered 512
+                                Err _ -> False
+                            ) in
+                        mount-ok && forged-rejected && sim-req-ok && step-ok && sim-ev-ok && ws-ok && h1-ok && scale-ok && burst-ok
+
+  main :: Unit ->{IO, MVar} Int
+  main _ =
+    if not (test-web-types ()) then 1
+    else if not (test-web-codec ()) then 2
+    else if not (test-web-html ()) then 3
+    else if not (test-web-live-template ()) then 4
+    else if not (test-web-directive ()) then 5
+    else if not (test-web-resource-machine ()) then 6
+    else if not (test-web-api ()) then 7
+    else if not (test-web-channel-kernel-and-presence ()) then 8
+    else if not (test-web-channel-runtime ()) then 9
+    else if not (test-web-live-server-scale-sim ()) then 10
+    else 0
