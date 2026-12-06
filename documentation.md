@@ -55,5 +55,6 @@ Every standard library module is published under [`/packages/stdlib/`](/packages
 | Refine a runtime value | [Refinements](learn/13-refinements-and-safe-operations.md) | [Refinements reference](reference/06-refinements.md) |
 | Model-check a protocol or state machine | [State machines and model checking](learn/23-state-machines-and-model-checking.md), [Composing and debugging models](learn/24-composing-state-machines.md) | [Upgrades and temporal contracts](reference/17-upgrades-and-temporal-contracts.md), [TLA+ guide & value domains](reference/30-tla-plus-guide-and-value-domains.md) |
 | Split a project into modules | [Modules](learn/08-modules.md) | [Modules and packages](reference/07-modules-and-packages.md) |
+| Author or import a syntax island (`html!{...}`, custom DSLs) | [Syntax islands](reference/33-syntax-islands.md) | [Staging and macros](reference/14-staging-and-macros.md) |
 | Publish or verify a package | [Package management](reference/29-package-management.md) | [Artifacts and incremental builds](reference/18-artifacts-and-incremental.md) |
 | Inspect Core or LLVM IR | [Using the compiler](reference/01-using-the-compiler.md#core-output) | [Rewrites and optimization](reference/12-rewrites-and-optimization.md), [Type layout](reference/24-type-layout.md) |

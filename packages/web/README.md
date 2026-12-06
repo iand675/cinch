@@ -29,7 +29,7 @@ Add `cinch/web` as a path dependency in your project's `.cinchpkg`:
 module App.Home where
   import Web
   import Web.Html as Html
-  import syntax "../packages/web/syntax/html.syntax.json" as html
+  import syntax Web.Html as html
 
   render-greeting :: using (auth :: Principal) => String -> HtmlNode
   render-greeting subtitle = html!{
@@ -75,7 +75,7 @@ module App.Api where
 module App.CounterLive where
   import Web
   import Web.Live.Template as Live
-  import syntax "../packages/web/syntax/live.syntax.json" as live
+  import syntax Web.Live.Template as live
 
   data CounterMsg where
     Inc :: CounterMsg

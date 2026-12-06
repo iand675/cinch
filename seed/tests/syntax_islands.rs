@@ -436,3 +436,118 @@ module Main where
     .expect_err("expected mismatched HTML closing tag inside island to fail");
     common::cleanup(&dir_bad_island);
 }
+
+#[test]
+fn cinch_authored_syntax_declarations_and_module_imports_work_end_to_end() {
+    // 1. Author two syntax islands directly in a Cinch module (no JSON files),
+    //    use one inside its defining module, and import both in `Main` using
+    //    `import syntax TagDsl as tag` and `import syntax TagDsl (kv as pair)`.
+    let dsl_mod = r#"module TagDsl where
+  import Algebra.Semigroup
+  import Data.String
+  export mk-tag, mk-pair, self-tagged
+
+  mk-tag :: String -> String -> String
+  mk-tag name body = "<" <> name <> ">" <> body <> "</" <> name <> ">"
+
+  mk-pair :: String -> Int -> String
+  mk-pair k v = k <> "=" <> int-to-string v
+
+  syntax tag where
+    entry root
+
+    helpers
+      mk = TagDsl.mk-tag
+
+    rule root = "<" name:(quote (/[a-z][a-z0-9-]*/ raw label "tag")) ">" body:host "</" close:(quote (/[a-z][a-z0-9-]*/ label "closing tag")) ">" "}"
+      where equal name close
+      => "(${@mk} ${name} (${body}))"
+
+  syntax kv where
+    entry root
+
+    helpers
+      pair = TagDsl.mk-pair
+
+    rule root = k:(quote (/[a-z][a-z0-9_-]*/ label "key")) "=" v:host "}"
+      => "(${@pair} ${k} (${v}))"
+
+  self-tagged :: String -> String
+  self-tagged msg = tag!{<b>{msg}</b>}
+"#;
+
+    let main_src = r#"module Main where
+  import TagDsl as TagDsl
+  import syntax TagDsl as tag
+  import syntax TagDsl (kv as pair)
+
+  main :: Int
+  main =
+    let a = TagDsl.self-tagged "ok" in
+    let b = tag!{<p>{"hi"}</p>} in
+    let c = pair!{count={42}} in
+    if a == "<b>ok</b>" && b == "<p>hi</p>" && c == "count=42" then 0 else 1
+"#;
+
+    let dir = fresh_project_dir("cinch_authored_dsl", &[("TagDsl.cinch", dsl_mod), ("Main.cinch", main_src)]);
+    build_and_run_leaks_clean(&dir, "Main.cinch", "cinch_authored_dsl_bin");
+    common::cleanup(&dir);
+
+    // 2. Negative case: importing a non-existent syntax name from a Cinch module fails.
+    let dir_bad = fresh_project_dir(
+        "cinch_authored_missing_name",
+        &[
+            ("TagDsl.cinch", dsl_mod),
+            (
+                "Main.cinch",
+                r#"module Main where
+  import TagDsl as TagDsl
+  import syntax TagDsl (nonexistent)
+  main :: Int
+  main = 0
+"#,
+            ),
+        ],
+    );
+    let err = common::drive_with_profile(
+        Mode::Check,
+        StageMode::Refresh,
+        &dir_bad,
+        "Main.cinch",
+        None,
+        &TargetProfile::native(),
+    )
+    .expect_err("expected missing syntax name in module to fail");
+    assert!(err.contains("nonexistent"), "unexpected error: {err}");
+    common::cleanup(&dir_bad);
+
+    // 3. Negative case: mismatched closing tag in Cinch-authored `where equal` fails.
+    let dir_mismatch = fresh_project_dir(
+        "cinch_authored_mismatch",
+        &[
+            ("TagDsl.cinch", dsl_mod),
+            (
+                "Main.cinch",
+                r#"module Main where
+  import TagDsl as TagDsl
+  import syntax TagDsl (tag)
+  bad :: String
+  bad = tag!{<b>{"oops"}</i>}
+  main :: Int
+  main = 0
+"#,
+            ),
+        ],
+    );
+    common::drive_with_profile(
+        Mode::Check,
+        StageMode::Refresh,
+        &dir_mismatch,
+        "Main.cinch",
+        None,
+        &TargetProfile::native(),
+    )
+    .expect_err("expected mismatched closing tag to fail");
+    common::cleanup(&dir_mismatch);
+}
+

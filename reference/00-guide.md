@@ -36,6 +36,7 @@ This manual documents the Cinch language, compiler CLI, type and effect systems,
 ## Systems programming and optimization
 - [12 · Rewrites, laws, and optimization](12-rewrites-and-optimization.md) — `rewrite` rules, law justification, fusion, CPR/CSR register returns, and specialization reports
 - [14 · Staging, quotation, and macros](14-staging-and-macros.md) — Compile-time `stage`, `[|...|]`, macros, and `data` imports
+- [33 · Syntax islands](33-syntax-islands.md) — Cinch-authored `syntax <name> where` grammars, `import syntax` module imports, and `<alias>!{...}` embedded DSLs
 - [15 · FFI, representation, and inline primitives](15-ffi-layout-and-attributes.md) — `foreign import`/`export`, `#[byval]`/`#[sret]`, and `prim` bodies
 - [23 · Attributes and pragmas](23-attributes-and-pragmas.md) — Complete index of compiler-owned `#[...]` attributes
 - [24 · Type layout and runtime representation](24-type-layout.md) — C layout, alignment, packing, unpacking, transparent wrappers, CSR, and FFI boundaries

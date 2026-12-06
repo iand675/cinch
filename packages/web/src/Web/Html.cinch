@@ -371,3 +371,91 @@ module Web.Html where
   render-html-document node =
     let b = builder-add-string "<!DOCTYPE html>" builder-new |> render-node-into node in
     unsafe-raw-html (builder-run b)
+
+  -- ---------------------------------------------------------------------------
+  -- Declarative HTML syntax island (`import syntax Web.Html as html`)
+  -- ---------------------------------------------------------------------------
+
+  syntax html where
+    entry root
+
+    helpers
+      el = Html.html-el
+      text = Html.html-text
+      raw = Html.html-raw
+      node = Html.html-node
+      frag = Html.html-frag
+      comment = Html.html-comment
+      attr = Html.html-attr
+      bool-attr = Html.html-bool-attr
+      on = Html.html-on
+
+    rule root = nodes:(many node join ", ") "}"
+      => "(${@frag} [${nodes}])"
+    rule node = comment
+      | fragment
+      | component-self-closing
+      | component
+      | self-closing
+      | void-element
+      | element
+      | text
+      | html-entity
+      | raw-expression
+      | text-interpolation
+      | hash-interpolation
+      | expression
+      | text-sigil
+    rule comment = comment-empty | comment-nonempty
+    rule comment-empty = "<!--" "-->"
+      => "(${@comment} \"\")"
+    rule comment-nonempty = "<!--" body:(quote (many comment-part min 1 join "")) "-->"
+      => "(${@comment} ${body})"
+    rule comment-part = /[^-]+/ raw label "comment text" | /-[^-]/ raw label "comment dash"
+    rule element = "<" tag:(quote (/[a-z][a-zA-Z0-9-]*/ raw label "HTML tag name")) attrs:(many any-attribute join ", ") ">" children:(many node join ", ") "</" end:(quote (/[a-z][a-zA-Z0-9-]*/ label "closing HTML tag name")) ">"
+      where equal tag end
+      => "(${@el} ${tag} [${attrs}] [${children}])"
+    rule self-closing = "<" tag:(quote (/[a-z][a-zA-Z0-9-]*/ raw label "HTML tag name")) attrs:(many any-attribute join ", ") "/>"
+      => "(${@el} ${tag} [${attrs}] [])"
+    rule void-element = "<" tag:(quote (/area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr/ raw label "HTML5 void tag name")) attrs:(many void-attribute join ", ") ">"
+      => "(${@el} ${tag} [${attrs}] [])"
+    rule void-attribute = /[ \t\r\n]+/ raw label "attribute whitespace" item:any-attribute
+      => "${item}"
+    rule component = "<" tag:(/[A-Z][a-zA-Z0-9]*/ raw label "component name") attrs:(many any-property join ", ") ">" children:(many node join ", ") "</" end:(/[A-Z][a-zA-Z0-9]*/ label "closing component name") ">"
+      where equal tag end
+      => "(component-${tag} (${tag}Props { ${attrs} }) [${children}])"
+    rule component-self-closing = "<" tag:(/[A-Z][a-zA-Z0-9]*/ raw label "component name") attrs:(many any-property join ", ") "/>"
+      => "(component-${tag} (${tag}Props { ${attrs} }) [])"
+    rule any-attribute = event-colon-attribute
+      | event-dash-attribute
+      | attribute
+      | boolean-attribute
+    rule event-colon-attribute = "on:" event:(quote (/[a-z][a-zA-Z0-9-]*/ raw label "DOM event name")) "=" handler:host
+      => "(${@on} ${event} (${handler}))"
+    rule event-dash-attribute = "on-" event:(quote (/[a-z][a-zA-Z0-9-]*/ raw label "DOM event name")) "=" handler:host
+      => "(${@on} ${event} (${handler}))"
+    rule attribute = name:(quote (/[a-z][a-zA-Z0-9:_-]*/ label "attribute name")) "=" value:(host | (quote /"[^"\n]*"/ strip decode html) | (quote /'[^'\n]*'/ strip decode html))
+      => "(${@attr} ${name} (${value}))"
+    rule boolean-attribute = name:(quote (/[a-z][a-zA-Z0-9:_-]*/ label "boolean attribute name"))
+      => "(${@bool-attr} ${name})"
+    rule any-property = property | boolean-property
+    rule property = name:(/[a-z][a-zA-Z0-9-]*/ label "property name") "=" value:(host | (quote /"[^"\n]*"/ strip decode html) | (quote /'[^'\n]*'/ strip decode html))
+      => "${name} = (${value})"
+    rule boolean-property = name:(/[a-z][a-zA-Z0-9-]*/ label "boolean property name")
+      => "${name} = True"
+    rule raw-expression = "@" body:host
+      => "(${@raw} (${body}))"
+    rule text-interpolation = "$" body:host
+      => "(${@text} (${body}))"
+    rule hash-interpolation = "#" body:host
+      => "(${@text} (${body}))"
+    rule expression = body:host
+      => "(${@node} (${body}))"
+    rule text = body:(quote (/[^<{}$#@&]+/ raw label "HTML text"))
+      => "(${@text} ${body})"
+    rule html-entity = body:(quote (/&#x[0-9a-fA-F]+;|&#X[0-9a-fA-F]+;|&#[0-9]+;|&[a-zA-Z0-9]+;|&/ raw label "HTML entity or ampersand") decode html)
+      => "(${@text} ${body})"
+    rule text-sigil = body:(quote (/[$#@]/ raw label "HTML text sigil"))
+      => "(${@text} ${body})"
+    rule fragment = "<>" children:(many node join ", ") "</>"
+      => "(${@frag} [${children}])"
