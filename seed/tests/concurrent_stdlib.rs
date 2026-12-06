@@ -406,3 +406,39 @@ module Main where
     );
 }
 
+#[test]
+fn unified_atomic_data_family_supports_i64_u64_bool_and_update() {
+    check_ok(
+        "unified_atomic_family",
+        r#"
+module Main where
+  import Effect.Concurrent
+  import Effect.Concurrent.Atomic
+  import Data.Machine (wrapping-add-i64)
+  import Data.Result
+
+  main :: Unit ->{Async r, Cancel r, Diverge, MVar} Int
+  main u = with (io = newIO ()) in
+    let counter = atomic-new (0 :: U64) in
+    let flag = atomic-new False in
+    let signed = atomic-new (10 :: I64) in
+    case par-both-scope
+      (\() ->
+        let _ = atomic-fetch-add counter (5 :: U64) SeqCst in
+        let _ = atomic-update signed (\x -> wrapping-add-i64 x (7 :: I64)) in
+        Ok (atomic-fetch-or flag True SeqCst))
+      (\() ->
+        let _ = atomic-fetch-add counter (3 :: U64) SeqCst in
+        let _ = atomic-update signed (\x -> wrapping-add-i64 x (3 :: I64)) in
+        Ok (atomic-load flag SeqCst)) of
+      Err _ -> 1
+      Ok _ ->
+        let c = atomic-load counter SeqCst in
+        let s = atomic-load signed SeqCst in
+        let f = atomic-load flag SeqCst in
+        if c == (8 :: U64) && s == (20 :: I64) && f then 0 else 2
+"#,
+        4,
+    );
+}
+

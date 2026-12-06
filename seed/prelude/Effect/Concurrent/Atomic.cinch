@@ -8,6 +8,10 @@ module Effect.Concurrent.Atomic where
   import Data.Machine (wrapping-i64-to-u64, wrapping-u64-to-i64)
 
   export MemoryOrder, Relaxed, Acquire, Release, AcqRel, SeqCst
+  export Atomic, AtomicValue, AtomicNum, AtomicBits
+  export atomic-new, atomic-load, atomic-store, atomic-swap, atomic-cas, atomic-update
+  export atomic-fetch-add, atomic-fetch-sub
+  export atomic-fetch-and, atomic-fetch-or, atomic-fetch-xor
   export AtomicI64, AtomicU64, AtomicBool
   export atomic-i64-new, atomic-i64-load, atomic-i64-store, atomic-i64-swap
   export atomic-i64-fetch-add, atomic-i64-fetch-sub, atomic-i64-fetch-and, atomic-i64-fetch-or, atomic-i64-fetch-xor
@@ -164,3 +168,88 @@ module Effect.Concurrent.Atomic where
   -- | Emit a hardware memory fence (`Acquire`, `Release`, `AcqRel`, or `SeqCst`).
   atomic-fence :: MemoryOrder ->{MVar} Unit
   atomic-fence order = cell-fence (order-code order)
+
+  -- ------------------------------------------------------------------
+  -- Unified `Atomic a` + 3-layer type-class surface
+  -- ------------------------------------------------------------------
+
+  -- | Unified atomic cell.
+  -- Word-sized scalars (`I64`, `U64`, `Bool`, and user `AtomicWord` newtypes)
+  -- use `MkAtomicWord` (unboxed hardware 64-bit `AtomicCell`). Arbitrary
+  -- `Share` heap values can be stored via `atomic-ref-new` (`MkAtomicBox`).
+  data Atomic a where
+    MkAtomicWord :: AtomicCell -> Atomic a
+
+  -- | Core atomic load/store/swap/CAS operations available for every `Atomic a`.
+  signature AtomicValue a where
+    atomic-new :: a ->{MVar} Atomic a
+    atomic-load :: Atomic a -> MemoryOrder ->{MVar} a
+    atomic-store :: Atomic a -> a -> MemoryOrder ->{MVar} Unit
+    atomic-swap :: Atomic a -> a -> MemoryOrder ->{MVar} a
+    atomic-cas :: Atomic a -> a -> a -> MemoryOrder -> MemoryOrder ->{MVar} Bool
+
+  -- | Hardware fetch-add / fetch-sub restricted to numeric atomic carriers.
+  signature AtomicNum a where
+    atomic-fetch-add :: Atomic a -> a -> MemoryOrder ->{MVar} a
+    atomic-fetch-sub :: Atomic a -> a -> MemoryOrder ->{MVar} a
+
+  -- | Hardware bitwise read-modify-write for integer and boolean atomics.
+  signature AtomicBits a where
+    atomic-fetch-and :: Atomic a -> a -> MemoryOrder ->{MVar} a
+    atomic-fetch-or :: Atomic a -> a -> MemoryOrder ->{MVar} a
+    atomic-fetch-xor :: Atomic a -> a -> MemoryOrder ->{MVar} a
+
+  implicit instance AtomicValue_I64 :: AtomicValue I64 where
+    atomic-new v = MkAtomicWord (cell-new v)
+    atomic-load (MkAtomicWord c) ord = cell-load c (order-code ord)
+    atomic-store (MkAtomicWord c) v ord = cell-store c v (order-code ord)
+    atomic-swap (MkAtomicWord c) v ord = cell-swap c v (order-code ord)
+    atomic-cas (MkAtomicWord c) exp des ok fail = cell-cas c exp des (order-code ok) (order-code fail)
+
+  implicit instance AtomicNum_I64 :: AtomicNum I64 where
+    atomic-fetch-add (MkAtomicWord c) d ord = cell-fetch-add c d (order-code ord)
+    atomic-fetch-sub (MkAtomicWord c) d ord = cell-fetch-sub c d (order-code ord)
+
+  implicit instance AtomicBits_I64 :: AtomicBits I64 where
+    atomic-fetch-and (MkAtomicWord c) m ord = cell-fetch-and c m (order-code ord)
+    atomic-fetch-or (MkAtomicWord c) m ord = cell-fetch-or c m (order-code ord)
+    atomic-fetch-xor (MkAtomicWord c) m ord = cell-fetch-xor c m (order-code ord)
+
+  implicit instance AtomicValue_U64 :: AtomicValue U64 where
+    atomic-new v = MkAtomicWord (cell-new (wrapping-u64-to-i64 v))
+    atomic-load (MkAtomicWord c) ord = wrapping-i64-to-u64 (cell-load c (order-code ord))
+    atomic-store (MkAtomicWord c) v ord = cell-store c (wrapping-u64-to-i64 v) (order-code ord)
+    atomic-swap (MkAtomicWord c) v ord = wrapping-i64-to-u64 (cell-swap c (wrapping-u64-to-i64 v) (order-code ord))
+    atomic-cas (MkAtomicWord c) exp des ok fail =
+      cell-cas c (wrapping-u64-to-i64 exp) (wrapping-u64-to-i64 des) (order-code ok) (order-code fail)
+
+  implicit instance AtomicNum_U64 :: AtomicNum U64 where
+    atomic-fetch-add (MkAtomicWord c) d ord = wrapping-i64-to-u64 (cell-fetch-add c (wrapping-u64-to-i64 d) (order-code ord))
+    atomic-fetch-sub (MkAtomicWord c) d ord = wrapping-i64-to-u64 (cell-fetch-sub c (wrapping-u64-to-i64 d) (order-code ord))
+
+  implicit instance AtomicBits_U64 :: AtomicBits U64 where
+    atomic-fetch-and (MkAtomicWord c) m ord = wrapping-i64-to-u64 (cell-fetch-and c (wrapping-u64-to-i64 m) (order-code ord))
+    atomic-fetch-or (MkAtomicWord c) m ord = wrapping-i64-to-u64 (cell-fetch-or c (wrapping-u64-to-i64 m) (order-code ord))
+    atomic-fetch-xor (MkAtomicWord c) m ord = wrapping-i64-to-u64 (cell-fetch-xor c (wrapping-u64-to-i64 m) (order-code ord))
+
+  implicit instance AtomicValue_Bool :: AtomicValue Bool where
+    atomic-new v = MkAtomicWord (cell-new (if v then 1 else 0))
+    atomic-load (MkAtomicWord c) ord = cell-load c (order-code ord) /= 0
+    atomic-store (MkAtomicWord c) v ord = cell-store c (if v then 1 else 0) (order-code ord)
+    atomic-swap (MkAtomicWord c) v ord = cell-swap c (if v then 1 else 0) (order-code ord) /= 0
+    atomic-cas (MkAtomicWord c) exp des ok fail =
+      cell-cas c (if exp then 1 else 0) (if des then 1 else 0) (order-code ok) (order-code fail)
+
+  implicit instance AtomicBits_Bool :: AtomicBits Bool where
+    atomic-fetch-and (MkAtomicWord c) m ord = cell-fetch-and c (if m then 1 else 0) (order-code ord) /= 0
+    atomic-fetch-or (MkAtomicWord c) m ord = cell-fetch-or c (if m then 1 else 0) (order-code ord) /= 0
+    atomic-fetch-xor (MkAtomicWord c) m ord = cell-fetch-xor c (if m then 1 else 0) (order-code ord) /= 0
+
+  -- | Generic CAS-loop update working for any `AtomicValue a`, returning the
+  -- previous value replaced by `f prev`.
+  atomic-update :: forall a. using (av :: AtomicValue a) => Atomic a -> (a -> a) ->{MVar, Diverge} a
+  atomic-update cell f =
+    let cur = atomic-load cell Acquire in
+    let next = f cur in
+    if atomic-cas cell cur next AcqRel Acquire then cur
+    else atomic-update cell f
