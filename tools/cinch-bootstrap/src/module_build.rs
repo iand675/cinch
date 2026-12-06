@@ -9,11 +9,12 @@ use crate::sha256;
 use crate::shard_ir::{self, ObjectCache};
 use crate::shared_cache;
 use crate::sys;
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::{Ordering, Reverse};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Instant;
 
@@ -214,6 +215,45 @@ pub fn module_graph(files: BTreeMap<String, Vec<u8>>) -> Result<Graph, String> {
         order,
         closure,
     })
+}
+
+/// Compute each module's remaining critical-path weight in source bytes:
+/// `weight(m) = bytes(m) + max_{d in direct_dependents(m)} weight(d)`.
+/// Scheduling ready modules highest-weight-first (LPT) prioritizes modules
+/// that unblock the longest downstream chains.
+pub fn critical_path_weights(graph: &Graph) -> BTreeMap<String, u64> {
+    let mut dependents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (module, deps) in &graph.imports {
+        if module == "Main" {
+            continue;
+        }
+        for dep in deps {
+            dependents
+                .entry(dep.as_str())
+                .or_default()
+                .push(module.as_str());
+        }
+    }
+    let mut weights: BTreeMap<String, u64> = BTreeMap::new();
+    for name in graph.order.iter().rev() {
+        if name == "Main" {
+            continue;
+        }
+        let own = graph
+            .sources
+            .get(name)
+            .map(|b| b.len() as u64)
+            .unwrap_or(0);
+        let downstream = dependents
+            .get(name.as_str())
+            .into_iter()
+            .flatten()
+            .filter_map(|dep| weights.get(*dep).copied())
+            .max()
+            .unwrap_or(0);
+        weights.insert(name.clone(), own.saturating_add(downstream));
+    }
+    weights
 }
 
 pub fn fnv_decimal(data: &[u8]) -> String {
@@ -1012,41 +1052,109 @@ fn build_one(
     Ok(Front::Ready(result))
 }
 
+const PRIORITY_FRONTEND: u8 = 1;
+const PRIORITY_OBJECT: u8 = 0;
+
 type Job = Box<dyn FnOnce() + Send>;
+
+struct PrioritizedJob {
+    tier: u8,
+    weight: u64,
+    seq: Reverse<u64>,
+    job: Job,
+}
+
+impl PartialEq for PrioritizedJob {
+    fn eq(&self, other: &Self) -> bool {
+        (self.tier, self.weight, self.seq) == (other.tier, other.weight, other.seq)
+    }
+}
+
+impl Eq for PrioritizedJob {}
+
+impl PartialOrd for PrioritizedJob {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for PrioritizedJob {
+    fn cmp(&self, other: &Self) -> Ordering {
+        (self.tier, self.weight, self.seq).cmp(&(other.tier, other.weight, other.seq))
+    }
+}
+
+struct PoolQueue {
+    heap: BinaryHeap<PrioritizedJob>,
+    closed: bool,
+    next_seq: u64,
+}
+
 struct Pool {
-    sender: Option<mpsc::Sender<Job>>,
+    state: Arc<(Mutex<PoolQueue>, Condvar)>,
     threads: Vec<thread::JoinHandle<()>>,
 }
 
 impl Pool {
     fn new(jobs: usize) -> Self {
-        let (tx, rx) = mpsc::channel::<Job>();
-        let rx = Arc::new(Mutex::new(rx));
+        let state = Arc::new((
+            Mutex::new(PoolQueue {
+                heap: BinaryHeap::new(),
+                closed: false,
+                next_seq: 0,
+            }),
+            Condvar::new(),
+        ));
         let threads = (0..jobs.max(1))
             .map(|_| {
-                let rx = rx.clone();
+                let state = state.clone();
                 thread::spawn(move || loop {
-                    let next = rx.lock().unwrap().recv();
-                    match next {
-                        Ok(job) => job(),
-                        Err(_) => break,
+                    let job = {
+                        let (lock, cv) = &*state;
+                        let mut q = lock.lock().unwrap();
+                        loop {
+                            if let Some(item) = q.heap.pop() {
+                                break Some(item.job);
+                            }
+                            if q.closed {
+                                break None;
+                            }
+                            q = cv.wait(q).unwrap();
+                        }
+                    };
+                    match job {
+                        Some(run) => run(),
+                        None => break,
                     }
                 })
             })
             .collect();
-        Self {
-            sender: Some(tx),
-            threads,
-        }
+        Self { state, threads }
     }
-    fn submit(&self, job: impl FnOnce() + Send + 'static) {
-        self.sender.as_ref().unwrap().send(Box::new(job)).unwrap();
+
+    fn submit_priority(&self, tier: u8, weight: u64, job: impl FnOnce() + Send + 'static) {
+        let (lock, cv) = &*self.state;
+        let mut q = lock.lock().unwrap();
+        let seq = Reverse(q.next_seq);
+        q.next_seq = q.next_seq.wrapping_add(1);
+        q.heap.push(PrioritizedJob {
+            tier,
+            weight,
+            seq,
+            job: Box::new(job),
+        });
+        cv.notify_one();
     }
 }
 
 impl Drop for Pool {
     fn drop(&mut self) {
-        self.sender.take();
+        {
+            let (lock, cv) = &*self.state;
+            let mut q = lock.lock().unwrap();
+            q.closed = true;
+            cv.notify_all();
+        }
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
@@ -1330,8 +1438,9 @@ impl Builder {
             let config = self.config.clone();
             let tx = self.tx.clone();
             let mod_name = module.to_string();
+            let shard_bytes = fs::metadata(&shard).map(|m| m.len()).unwrap_or(0);
             self.objects_pending += 1;
-            self.pool.submit(move || {
+            self.pool.submit_priority(PRIORITY_OBJECT, shard_bytes, move || {
                 let result = (|| {
                     let mut flags = vec![format!("-O{}", config.opt), "-Wno-override-module".into()];
                     if sys::host_system() == "Linux" {
@@ -1391,7 +1500,8 @@ impl Builder {
     }
 
     fn walk(&mut self) -> Result<Vec<(String, Json)>, String> {
-        let modules: Vec<_> = self
+        let weights = critical_path_weights(&self.config.graph);
+        let mut modules: Vec<_> = self
             .config
             .graph
             .order
@@ -1399,6 +1509,11 @@ impl Builder {
             .filter(|n| n.as_str() != "Main")
             .cloned()
             .collect();
+        modules.sort_by(|a, b| {
+            let wa = weights.get(a).copied().unwrap_or(0);
+            let wb = weights.get(b).copied().unwrap_or(0);
+            wb.cmp(&wa).then_with(|| a.cmp(b))
+        });
         let mut queued = BTreeSet::new();
         let mut completed = BTreeSet::new();
         let mut running = 0;
@@ -1416,6 +1531,7 @@ impl Builder {
                         running += 1;
                         let config = self.config.clone();
                         let cache_dir = self.cache.directory.clone();
+                        let weight = weights.get(name).copied().unwrap_or(0);
                         let name = name.clone();
                         let built = self.config.graph.closure[&name]
                             .iter()
@@ -1423,7 +1539,7 @@ impl Builder {
                             .collect();
                         let roots = self.roots.get(&name).cloned().unwrap_or_default();
                         let tx = self.tx.clone();
-                        self.pool.submit(move || {
+                        self.pool.submit_priority(PRIORITY_FRONTEND, weight, move || {
                             let result = build_one(&config, &cache_dir, &name, &roots, &built);
                             let _ = tx.send(Event::Front(name, result));
                         });
@@ -2364,5 +2480,94 @@ mod tests {
         let (main, back) = read_modules_manifest(&path).unwrap();
         assert_eq!(main, "main-sha");
         assert_eq!(back, digests);
+    }
+
+    #[test]
+    fn critical_path_weights_ranks_longest_downstream_chain_first() {
+        // Diamond DAG:
+        //   Root (10B) -> Heavy (200B) -> Leaf (50B)
+        //   Root (10B) -> Light (20B)  -> Leaf (50B)
+        //   Alone (90B)
+        let pad = |header: &str, total: usize| {
+            let mut s = header.to_string();
+            while s.len() < total {
+                s.push(' ');
+            }
+            s.into_bytes()
+        };
+        let sources = BTreeMap::from([
+            ("Root.cinch".into(), pad("module Root where\n", 40)),
+            (
+                "Heavy.cinch".into(),
+                pad("module Heavy where\n  import Root\n", 200),
+            ),
+            (
+                "Light.cinch".into(),
+                pad("module Light where\n  import Root\n", 50),
+            ),
+            (
+                "Leaf.cinch".into(),
+                pad("module Leaf where\n  import Heavy\n  import Light\n", 60),
+            ),
+            ("Alone.cinch".into(), pad("module Alone where\n", 90)),
+        ]);
+        let graph = module_graph(sources).unwrap();
+        let weights = critical_path_weights(&graph);
+        assert_eq!(weights["Leaf"], 60);
+        assert_eq!(weights["Heavy"], 260);
+        assert_eq!(weights["Light"], 110);
+        assert_eq!(weights["Root"], 300);
+        assert_eq!(weights["Alone"], 90);
+        assert!(weights["Root"] > weights["Heavy"]);
+        assert!(weights["Heavy"] > weights["Light"]);
+        assert!(weights["Light"] > weights["Alone"]);
+    }
+
+    #[test]
+    fn priority_pool_runs_frontend_and_heavy_jobs_before_objects() {
+        let pool = Pool::new(1);
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let order = Arc::new(Mutex::new(Vec::<&'static str>::new()));
+
+        // Block the single worker so all subsequent submissions queue up together.
+        {
+            let gate = gate.clone();
+            pool.submit_priority(PRIORITY_FRONTEND, u64::MAX, move || {
+                let (lock, cv) = &*gate;
+                let mut open = lock.lock().unwrap();
+                while !*open {
+                    open = cv.wait(open).unwrap();
+                }
+            });
+        }
+        // Give the worker a moment to pick up the blocker job.
+        while {
+            let (lock, _) = &*pool.state;
+            !lock.lock().unwrap().heap.is_empty()
+        } {
+            thread::yield_now();
+        }
+
+        let submit = |tier: u8, weight: u64, label: &'static str| {
+            let order = order.clone();
+            pool.submit_priority(tier, weight, move || {
+                order.lock().unwrap().push(label);
+            });
+        };
+        submit(PRIORITY_OBJECT, 100, "obj-small");
+        submit(PRIORITY_OBJECT, 5000, "obj-large");
+        submit(PRIORITY_FRONTEND, 200, "front-light");
+        submit(PRIORITY_FRONTEND, 9000, "front-heavy");
+
+        {
+            let (lock, cv) = &*gate;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        drop(pool);
+        assert_eq!(
+            *order.lock().unwrap(),
+            vec!["front-heavy", "front-light", "obj-large", "obj-small"]
+        );
     }
 }

@@ -74,3 +74,29 @@ fn real_stage_tooling_gates_follow_fixed_point_and_share_only_tooling_cache(){
   assert!(gates.iter().position(|g|g.name==name).unwrap()>fixed);
  }
 }
+
+#[test]
+fn compiler_architecture_lint_enforces_budgets_layers_and_facades(){
+ let root=sys::TempDir::new("cinch-arch-lint-").unwrap();
+ let comp=root.path().join("compiler");
+ fs::create_dir_all(&comp).unwrap();
+ // 1. Facade module + illegal internal consumer
+ fs::write(comp.join("Cinch.Core.cinch"),"module Cinch.Core where\n  export module Cinch.Core.Syntax\n").unwrap();
+ fs::write(comp.join("Cinch.Core.Syntax.cinch"),"module Cinch.Core.Syntax where\n  import Cinch.Parse.Decl\n").unwrap();
+ // 2. Backend -> Infer.* inversion + Infer.* -> Tv.* inversion + oversized new module
+ fs::write(comp.join("Cinch.RuntimeIr.Expr.cinch"),"module Cinch.RuntimeIr.Expr where\n  import Cinch.Infer.Driver\n  import Cinch.Core\n").unwrap();
+ fs::write(comp.join("Cinch.Infer.Driver.cinch"),"module Cinch.Infer.Driver where\n  import Cinch.Tv.Driver\n").unwrap();
+ let big="module Cinch.TooBig where\n".to_string()+&"-- line\n".repeat(layout::DEFAULT_MODULE_MAX_LOC+5);
+ fs::write(comp.join("Cinch.TooBig.cinch"),big).unwrap();
+
+ let errors=layout::check_compiler_architecture(root.path()).unwrap();
+ assert!(errors.iter().any(|e|e.contains("Cinch.TooBig.cinch")&&e.contains("exceeds ceiling")),"{errors:?}");
+ assert!(errors.iter().any(|e|e.contains("Cinch.RuntimeIr.Expr.cinch")&&e.contains("legacy facade Cinch.Core")),"{errors:?}");
+ assert!(errors.iter().any(|e|e.contains("Cinch.RuntimeIr.Expr.cinch")&&e.contains("Cinch.Infer.Driver")),"{errors:?}");
+ assert!(errors.iter().any(|e|e.contains("Cinch.Core.Syntax.cinch")&&e.contains("Cinch.Parse.Decl")),"{errors:?}");
+ assert!(errors.iter().any(|e|e.contains("Cinch.Infer.Driver.cinch")&&e.contains("Cinch.Tv.Driver")),"{errors:?}");
+
+ // Real repo tree must pass cleanly.
+ let repo=Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+ assert_eq!(layout::check_compiler_architecture(repo).unwrap(),Vec::<String>::new());
+}
