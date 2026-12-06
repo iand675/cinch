@@ -454,6 +454,41 @@
       "name": "Effect.Stm.TMap",
       "path": "Effect/Stm/TMap.cinch",
       "embedded": true
+    },
+    {
+      "name": "Effect.Det",
+      "path": "Effect/Det.cinch",
+      "embedded": true
+    },
+    {
+      "name": "Data.Det.Promise",
+      "path": "Data/Det/Promise.cinch",
+      "embedded": true
+    },
+    {
+      "name": "Data.Det.MemoMap",
+      "path": "Data/Det/MemoMap.cinch",
+      "embedded": true
+    },
+    {
+      "name": "Data.Det.GrowMap",
+      "path": "Data/Det/GrowMap.cinch",
+      "embedded": true
+    },
+    {
+      "name": "Data.Det.GrowSet",
+      "path": "Data/Det/GrowSet.cinch",
+      "embedded": true
+    },
+    {
+      "name": "Data.Det.GrowCounter",
+      "path": "Data/Det/GrowCounter.cinch",
+      "embedded": true
+    },
+    {
+      "name": "Data.Det.LatticeCell",
+      "path": "Data/Det/LatticeCell.cinch",
+      "embedded": true
     }
   ],
   "order": [
@@ -546,6 +581,13 @@
     "Data.Concurrent.HashMap",
     "Data.Concurrent.Interner",
     "Data.Concurrent.Lru",
-    "Effect.Stm.TMap"
+    "Effect.Stm.TMap",
+    "Effect.Det",
+    "Data.Det.Promise",
+    "Data.Det.MemoMap",
+    "Data.Det.GrowMap",
+    "Data.Det.GrowSet",
+    "Data.Det.GrowCounter",
+    "Data.Det.LatticeCell"
   ]
 }

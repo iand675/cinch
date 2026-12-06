@@ -1,0 +1,54 @@
+-- | Data.Det.GrowMap: grow-only monotonic concurrent map (`GrowMap k v`).
+--
+-- Known in PL literature as an `IMap` LVar: entries may be inserted once (or
+-- idempotently with an equal value), never deleted or overwritten with a
+-- different value. Conflicting inserts return `Err (DetConflict ...)`.
+-- Calling `grow-map-freeze` marks the map frozen and returns its entries;
+-- subsequent writes fail with `Err (DetFreezeConflict ...)`.
+module Data.Det.GrowMap where
+
+  import Data.Concurrent.HashMap (ConcurrentHashMap, cmap-new, cmap-get, cmap-get-or-insert, cmap-size, cmap-to-list)
+  import Data.Hash (Hash)
+  import Data.List (List)
+  import Data.Option (Option, Some, None)
+  import Data.Result (Result, Ok, Err)
+  import Effect.Concurrent.Atomic (Atomic, MemoryOrder, Acquire, Release, SeqCst, atomic-new, atomic-load, atomic-store)
+  import Effect.Det (DetError, DetConflict, DetFreezeConflict)
+  import Relation.Eq (Eq)
+
+  export GrowMap
+  export grow-map-new, grow-map-insert, grow-map-lookup, grow-map-size, grow-map-freeze
+
+  -- | A grow-only deterministic concurrent map. Constructors are private.
+  data GrowMap k v where
+    MkGrowMap :: ConcurrentHashMap k v -> Atomic Bool -> GrowMap k v
+
+  -- | Allocate an empty `GrowMap`.
+  grow-map-new :: forall k v. Unit ->{MVar} GrowMap k v
+  grow-map-new u = MkGrowMap (cmap-new ()) (atomic-new False)
+
+  -- | Monotonically insert `key -> val`.
+  -- Fails with `DetFreezeConflict` if the map has been frozen, or `DetConflict`
+  -- if `key` is already bound to a different value.
+  grow-map-insert :: forall k v. using (h :: Hash k, eqk :: Eq k, eqv :: Eq v) => GrowMap k v -> k -> v ->{MVar, Diverge} Result DetError Unit
+  grow-map-insert (MkGrowMap tbl frozen) key val =
+    if atomic-load frozen Acquire then
+      Err (DetFreezeConflict "Data.Det.GrowMap: insert after freeze")
+    else
+      let existing = cmap-get-or-insert tbl key (\() -> val) in
+      if existing == val then Ok ()
+      else Err (DetConflict "Data.Det.GrowMap: conflicting value for key")
+
+  -- | Look up `key` in the map.
+  grow-map-lookup :: forall k v. using (h :: Hash k, eqk :: Eq k) => GrowMap k v -> k ->{MVar, Diverge} Option v
+  grow-map-lookup (MkGrowMap tbl _) key = cmap-get tbl key
+
+  -- | Number of entries currently in the map.
+  grow-map-size :: forall k v. GrowMap k v ->{MVar, Diverge} Nat
+  grow-map-size (MkGrowMap tbl _) = cmap-size tbl
+
+  -- | Freeze the map (rejecting future inserts) and snapshot all entries.
+  grow-map-freeze :: forall k v. GrowMap k v ->{MVar, Diverge} List (k, v)
+  grow-map-freeze (MkGrowMap tbl frozen) =
+    case atomic-store frozen True SeqCst of
+      _ -> cmap-to-list tbl

@@ -442,3 +442,87 @@ module Main where
     );
 }
 
+#[test]
+fn det_lvar_stdlib_and_conflict_refusals_work_across_worker_counts() {
+    let src = r#"
+module Main where
+  import Algebra.Monoid
+  import Algebra.Semilattice
+  import Data.Det.Promise
+  import Data.Det.MemoMap
+  import Data.Det.GrowMap
+  import Data.Det.GrowSet
+  import Data.Det.GrowCounter
+  import Data.Det.LatticeCell
+  import Data.Option
+  import Data.Result
+  import Effect.Det
+
+  main :: Unit ->{Async r, Cancel r, Diverge, MVar} Int
+  main u = with (io = newIO ()) in
+    -- 1. Promise: fulfill + await + idempotent fulfill + DetConflict refusal
+    let p = promise-new () in
+    case det-par-both
+      (\() ->
+        case promise-fulfill p 77 of
+          Err e -> Err e
+          Ok _ -> promise-fulfill p 77)
+      (\() -> Ok (promise-await p)) of
+      Err _ -> 1
+      Ok (_, got) ->
+        if got /= 77 then 2
+        else case promise-fulfill p 99 of
+          Ok _ -> 3
+          Err (DetConflict _) ->
+            -- 2. MemoMap: concurrent deduplicated compute
+            let mm = memo-map-new () in
+            case det-par-both
+              (\() -> Ok (memo-map-get-or-compute mm "k" (\() -> 123)))
+              (\() -> Ok (memo-map-get-or-compute mm "k" (\() -> 123))) of
+              Err _ -> 4
+              Ok (v1, v2) ->
+                if v1 /= 123 || v2 /= 123 || memo-map-size mm /= 1 then 5
+                else
+                  -- 3. GrowMap + GrowSet + GrowCounter + FreezeConflict refusal
+                  let gm = grow-map-new () in
+                  let gs = grow-set-new () in
+                  let gc = grow-counter-new () in
+                  case det-par-both
+                    (\() ->
+                      case grow-map-insert gm "a" 1 of
+                        Err e -> Err e
+                        Ok _ -> case grow-set-insert gs "x" of
+                          Err e -> Err e
+                          Ok _ -> grow-counter-add gc (10 :: U64))
+                    (\() ->
+                      case grow-map-insert gm "b" 2 of
+                        Err e -> Err e
+                        Ok _ -> case grow-set-insert gs "y" of
+                          Err e -> Err e
+                          Ok _ -> grow-counter-add gc (15 :: U64)) of
+                    Err _ -> 6
+                    Ok _ ->
+                      let _ = grow-counter-await-at-least gc (25 :: U64) in
+                      let total = grow-counter-freeze gc in
+                      let _ = grow-map-freeze gm in
+                      let _ = grow-set-freeze gs in
+                      case grow-counter-add gc (1 :: U64) of
+                        Ok _ -> 7
+                        Err (DetFreezeConflict _) ->
+                          -- 4. LatticeCell over Any semilattice
+                          let lc = lattice-new () in
+                          case det-par-both
+                            (\() -> lattice-put lc (Any False))
+                            (\() -> lattice-put lc (Any True)) of
+                            Err _ -> 8
+                            Ok _ ->
+                              let res = lattice-freeze lc in
+                              if total == (25 :: U64) && grow-map-size gm == 2 && grow-set-size gs == 2 && res == Any True then 0 else 9
+                        Err _ -> 10
+          Err _ -> 11
+"#;
+    // Confluence check: identical result with 1 worker and 4 workers.
+    check_ok("det_lvar_1", src, 1);
+    check_ok("det_lvar_4", src, 4);
+}
+
