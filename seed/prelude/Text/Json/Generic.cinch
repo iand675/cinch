@@ -1,10 +1,11 @@
--- | JSON deriving options, label modifiers, and flat O(N) runtime helpers
+-- | JSON deriving options, label modifiers, and flat O(N) hygienic derivers
 -- (mirrors Haskell's `Data.Aeson.Options` / `SumEncoding` + Rust serde attributes).
 --
--- Direct `deriving (ToJSON, FromJSON)` with `#[json(...)]` attributes emits
--- flat O(N) instances calling these compact helpers directly (zero `M1`/`Sum`/`Prod`/`K1`
--- generic representation overhead). Programmatic `Options` and custom codecs can
--- also be generated at compile time via `Syntax.reifyType` + `Syntax.parseDeclarations`.
+-- `deriving (ToJSON, FromJSON)` with `#[json(...)]` attributes dispatches directly
+-- to this library's `#[deriver(ToJSON)]` / `#[deriver(FromJSON)]` stage functions,
+-- which inspect the target via `Syntax.reifyType` and emit flat O(N) instances
+-- using hygienic `Syntax.*` AST construction (zero `M1`/`Sum`/`Prod`/`K1` overhead
+-- and zero compiler-wired JSON logic).
 module Text.Json.Generic where
 
   import Data.Bool
@@ -24,6 +25,7 @@ module Text.Json.Generic where
   export camel-to2, kebab-to-camel, kebab-to-snake, drop-prefix
   export json-opt-pair-cons, json-opt-series-cons, json-series-cons, json-array-encoding
   export json-check-unknown-keys, json-single-field, json-expect-empty-array, json-str-eq
+  export derive-to-json, derive-from-json, derive-json
 
   -- ---------------------------------------------------------------------------
   -- Options & SumEncoding (exact mirror of Data.Aeson.Options)
@@ -183,30 +185,8 @@ module Text.Json.Generic where
 
   -- ---------------------------------------------------------------------------
   -- Label modifier utilities (`camel-to2`, `kebab-to-camel`, `kebab-to-snake`, `drop-prefix`)
+  -- Uses stdlib `Data.Char` (`is-ascii-upper`, `is-ascii-lower`, `to-lower-ascii`, `to-upper-ascii`).
   -- ---------------------------------------------------------------------------
-
-  is-ascii-upper :: Char -> Bool
-  is-ascii-upper c = let code = char-code c in code >= 65 && code <= 90
-
-  is-ascii-lower :: Char -> Bool
-  is-ascii-lower c = let code = char-code c in code >= 97 && code <= 122
-
-  to-ascii-lower :: Char -> Char
-  to-ascii-lower c =
-    if is-ascii-upper c then
-      case char-from-code (char-code c + 32) of
-        Some lc -> lc
-        None -> c
-    else c
-
-  to-ascii-upper :: Char -> Char
-  to-ascii-upper c =
-    let code = char-code c in
-    if code >= 97 && code <= 122 then
-      case char-from-code (code - 32) of
-        Some uc -> uc
-        None -> c
-    else c
 
   -- | Mirrors aeson's `camelTo2`: converts `camelCase` / `HTTPStatus` using separator `sep`.
   camel-to2 :: Char -> String -> String
@@ -217,7 +197,7 @@ module Text.Json.Generic where
     Nil -> Nil
     Cons c rest ->
       if is-ascii-upper c then
-        let lc = to-ascii-lower c in
+        let lc = to-lower-ascii c in
         if prev-lower then Cons sep (Cons lc (camel-to2-chars sep False True rest))
         else if prev-upper then
           case rest of
@@ -236,7 +216,7 @@ module Text.Json.Generic where
     Nil -> Nil
     Cons c rest ->
       if eq-char c '-' then kebab-to-camel-chars True rest
-      else Cons (if cap-next then to-ascii-upper c else c) (kebab-to-camel-chars False rest)
+      else Cons (if cap-next then to-upper-ascii c else c) (kebab-to-camel-chars False rest)
 
   -- | Convert Cinch kebab-case (`first-name`) to JSON snake_case (`first_name`).
   kebab-to-snake :: String -> String
@@ -257,7 +237,7 @@ module Text.Json.Generic where
     else s
 
   -- ---------------------------------------------------------------------------
-  -- Flat O(N) runtime helpers used by direct compiler-derived instances
+  -- Flat O(N) runtime helpers used by hygienically derived instances
   -- ---------------------------------------------------------------------------
 
   -- | Cons a JSON `Pair` only when an `Option` field is `Some` (used by `#[json(omit_nothing)]`).
@@ -314,3 +294,784 @@ module Text.Json.Generic where
   -- | Render a list of pre-built element `Encoding`s as a JSON array `Encoding`.
   json-array-encoding :: List Encoding -> Encoding
   json-array-encoding es = list-encoding (\e -> e) es
+
+  -- ---------------------------------------------------------------------------
+  -- Library-owned `#[json(...)]` attribute parser & hygienic O(N) derivers
+  -- (zero JSON logic in the compiler, zero stringly-typed code generation).
+  -- ---------------------------------------------------------------------------
+
+  data JOpts where
+    JOpts :: String -> String -> String -> String -> String -> String -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> JOpts
+
+  stage j-default-opts :: JOpts
+  stage j-default-opts = JOpts "identity" "" "identity" "tagged" "tag" "contents" False True False False False True
+
+  stage j-drop-ws :: List Char -> List Char
+  stage j-drop-ws cs = case cs of
+    Nil -> Nil
+    Cons c rest -> if is-ascii-space c then j-drop-ws rest else cs
+
+  stage j-trim :: String -> String
+  stage j-trim s = pack (reverse (j-drop-ws (reverse (j-drop-ws (unpack s)))))
+
+  stage j-to-sep-chars :: Char -> Bool -> Bool -> List Char -> List Char
+  stage j-to-sep-chars sep prev-lower prev-upper cs = case cs of
+    Nil -> Nil
+    Cons c rest ->
+      if eq-char c '-' || eq-char c '_' then
+        Cons sep (j-to-sep-chars sep False False rest)
+      else if is-ascii-upper c then
+        let lc = to-lower-ascii c in
+        let next-lower = case rest of
+              Cons nxt _ -> is-ascii-lower nxt
+              Nil -> False in
+        if prev-lower || (prev-upper && next-lower) then
+          Cons sep (Cons lc (j-to-sep-chars sep False True rest))
+        else Cons lc (j-to-sep-chars sep False True rest)
+      else
+        Cons c (j-to-sep-chars sep (is-ascii-lower c) False rest)
+
+  stage j-to-camel-chars :: Bool -> List Char -> List Char
+  stage j-to-camel-chars cap-next cs = case cs of
+    Nil -> Nil
+    Cons c rest ->
+      if eq-char c '-' || eq-char c '_' then j-to-camel-chars True rest
+      else Cons (if cap-next then to-upper-ascii c else c) (j-to-camel-chars False rest)
+
+  stage j-apply-casing :: String -> String -> String
+  stage j-apply-casing mode s =
+    if mode == "snake" then pack (j-to-sep-chars '_' False False (unpack s))
+    else if mode == "kebab" then pack (j-to-sep-chars '-' False False (unpack s))
+    else if mode == "camel" then pack (j-to-camel-chars False (unpack s))
+    else s
+
+  stage j-drop-pfx :: String -> String -> String
+  stage j-drop-pfx pfx s =
+    let plen = string-length pfx in
+    if plen > 0 && string-has-prefix pfx s then
+      string-slice s plen (string-length s)
+    else s
+
+  -- Split comma-separated attribute items respecting double-quoted strings.
+  stage j-split-csv-chars :: List Char -> Bool -> Bool -> List Char -> List String -> List String
+  stage j-split-csv-chars cs in-q esc cur acc = case cs of
+    Nil ->
+      let piece = j-trim (pack (reverse cur)) in
+      reverse (if string-length piece == 0 then acc else Cons piece acc)
+    Cons c rest ->
+      if esc then j-split-csv-chars rest in-q False (Cons c cur) acc
+      else if in-q then
+        if eq-char c '\\' then j-split-csv-chars rest True True (Cons c cur) acc
+        else if eq-char c '"' then j-split-csv-chars rest False False (Cons c cur) acc
+        else j-split-csv-chars rest True False (Cons c cur) acc
+      else if eq-char c '"' then j-split-csv-chars rest True False (Cons c cur) acc
+      else if eq-char c ',' then
+        let piece = j-trim (pack (reverse cur)) in
+        let next-acc = if string-length piece == 0 then acc else Cons piece acc in
+        j-split-csv-chars rest False False Nil next-acc
+      else j-split-csv-chars rest False False (Cons c cur) acc
+
+  stage j-split-csv :: String -> List String
+  stage j-split-csv s = j-split-csv-chars (unpack s) False False Nil Nil
+
+  stage j-split-eq-chars :: List Char -> List Char -> Option (String, String)
+  stage j-split-eq-chars cs left = case cs of
+    Nil -> None
+    Cons c rest ->
+      if eq-char c '=' then Some (j-trim (pack (reverse left)), j-trim (pack rest))
+      else j-split-eq-chars rest (Cons c left)
+
+  stage j-parse-quoted :: String -> String -> String
+  stage j-parse-quoted key raw =
+    let s = j-trim raw in
+    let n = string-length s in
+    if n >= 2 && string-has-prefix "\"" s && string-has-suffix "\"" s then
+      string-slice s 1 (n - 1)
+    else Syntax.error (string-concat "#[json(" (string-concat key " = ...)] expects a quoted string"))
+
+  stage j-parse-bool :: String -> Option String -> Bool
+  stage j-parse-bool key val-opt = case val-opt of
+    None -> True
+    Some raw ->
+      let s = j-trim raw in
+      if s == "true" || s == "True" then True
+      else if s == "false" || s == "False" then False
+      else Syntax.error (string-concat "#[json(" (string-concat key " = ...)] expects true or false"))
+
+  stage j-parse-casing :: String -> String -> String
+  stage j-parse-casing key raw =
+    let s = j-parse-quoted key raw in
+    if s == "identity" || s == "camel" || s == "snake" || s == "kebab" then s
+    else if s == "camel_case" then "camel"
+    else if s == "snake_case" then "snake"
+    else if s == "kebab_case" then "kebab"
+    else Syntax.error (string-concat "unknown #[json(" (string-concat key (string-concat ")] casing `" (string-concat s "`; expected \"identity\", \"camel\", \"snake\", or \"kebab\""))))
+
+  stage j-apply-opt-item :: JOpts -> String -> JOpts
+  stage j-apply-opt-item opts item =
+    let (key, val-opt) = case j-split-eq-chars (unpack item) Nil of
+          Some (k, v) -> (k, Some v)
+          None -> (j-trim item, None) in
+    case opts of
+      JOpts fl dp ct sm tf cf omit-n allow-o reject-u unwrap-u tag-s all-n ->
+        if key == "field_label" || key == "rename_all" then
+          case val-opt of
+            Some v -> JOpts (j-parse-casing key v) dp ct sm tf cf omit-n allow-o reject-u unwrap-u tag-s all-n
+            None -> Syntax.error (string-concat "#[json(" (string-concat key " = ...)] requires a value"))
+        else if key == "drop_prefix" then
+          case val-opt of
+            Some v -> JOpts fl (j-parse-quoted key v) ct sm tf cf omit-n allow-o reject-u unwrap-u tag-s all-n
+            None -> Syntax.error "#[json(drop_prefix = \"...\")] requires a string value"
+        else if key == "ctor_tag" || key == "constructor_tag" then
+          case val-opt of
+            Some v -> JOpts fl dp (j-parse-casing key v) sm tf cf omit-n allow-o reject-u unwrap-u tag-s all-n
+            None -> Syntax.error "#[json(ctor_tag = \"...\")] requires a casing value"
+        else if key == "sum" then
+          case val-opt of
+            Some v ->
+              let raw-s = j-parse-quoted key v in
+              let s = if raw-s == "tagged_object" then "tagged" else raw-s in
+              if s == "tagged" || s == "untagged" || s == "two_elem_array" || s == "object_with_single_field" then
+                JOpts fl dp ct s tf cf omit-n allow-o reject-u unwrap-u tag-s all-n
+              else Syntax.error (string-concat "unknown #[json(sum)] mode `" (string-concat raw-s "`; expected \"tagged\", \"untagged\", \"two_elem_array\", or \"object_with_single_field\""))
+            None -> Syntax.error "#[json(sum = \"...\")] requires a sum encoding value"
+        else if key == "tag_field" then
+          case val-opt of
+            Some v -> JOpts fl dp ct sm (j-parse-quoted key v) cf omit-n allow-o reject-u unwrap-u tag-s all-n
+            None -> Syntax.error "#[json(tag_field = \"...\")] requires a string value"
+        else if key == "contents_field" then
+          case val-opt of
+            Some v -> JOpts fl dp ct sm tf (j-parse-quoted key v) omit-n allow-o reject-u unwrap-u tag-s all-n
+            None -> Syntax.error "#[json(contents_field = \"...\")] requires a string value"
+        else if key == "omit_nothing" || key == "omit_nothing_fields" then
+          JOpts fl dp ct sm tf cf (j-parse-bool key val-opt) allow-o reject-u unwrap-u tag-s all-n
+        else if key == "allow_omitted" || key == "allow_omitted_fields" then
+          JOpts fl dp ct sm tf cf omit-n (j-parse-bool key val-opt) reject-u unwrap-u tag-s all-n
+        else if key == "reject_unknown" || key == "reject_unknown_fields" then
+          JOpts fl dp ct sm tf cf omit-n allow-o (j-parse-bool key val-opt) unwrap-u tag-s all-n
+        else if key == "unwrap_unary" || key == "unwrap_unary_records" then
+          JOpts fl dp ct sm tf cf omit-n allow-o reject-u (j-parse-bool key val-opt) tag-s all-n
+        else if key == "tag_single" || key == "tag_single_constructors" then
+          JOpts fl dp ct sm tf cf omit-n allow-o reject-u unwrap-u (j-parse-bool key val-opt) all-n
+        else if key == "all_nullary_str" || key == "all_nullary_to_string_tag" then
+          JOpts fl dp ct sm tf cf omit-n allow-o reject-u unwrap-u tag-s (j-parse-bool key val-opt)
+        else Syntax.error (string-concat "unknown #[json(...)] option `" (string-concat key "`"))
+
+  stage j-apply-opt-items :: JOpts -> List String -> JOpts
+  stage j-apply-opt-items opts items = case items of
+    Nil -> opts
+    Cons it rest -> j-apply-opt-items (j-apply-opt-item opts it) rest
+
+  stage j-parse-type-attrs :: JOpts -> List ReifiedAttr -> JOpts
+  stage j-parse-type-attrs opts attrs = case attrs of
+    Nil -> opts
+    Cons (ReifiedAttr aname aargs) rest ->
+      if aname == "json" then
+        let items = j-split-csv aargs in
+        case items of
+          Nil -> Syntax.error "#[json(...)] requires at least one option"
+          _ -> j-parse-type-attrs (j-apply-opt-items opts items) rest
+      else j-parse-type-attrs opts rest
+
+  stage j-find-rename-items :: List String -> Option String
+  stage j-find-rename-items items = case items of
+    Nil -> None
+    Cons it rest ->
+      case j-split-eq-chars (unpack it) Nil of
+        Some (k, v) ->
+          if k == "rename" || k == "tag" then Some (j-parse-quoted k v)
+          else Syntax.error (string-concat "unknown field/constructor #[json(...)] option `" (string-concat k "`"))
+        None -> Syntax.error (string-concat "unknown field/constructor #[json(...)] option `" (string-concat (j-trim it) "`"))
+
+  stage j-find-rename-attr :: List ReifiedAttr -> Option String
+  stage j-find-rename-attr attrs = case attrs of
+    Nil -> None
+    Cons (ReifiedAttr aname aargs) rest ->
+      if aname == "json" then
+        let items = j-split-csv aargs in
+        case items of
+          Nil -> Syntax.error "#[json(...)] requires at least one option"
+          _ -> case j-find-rename-items items of
+            Some r -> Some r
+            None -> j-find-rename-attr rest
+      else j-find-rename-attr rest
+
+  -- ---------------------------------------------------------------------------
+  -- Structural reflection helpers (zero string parsing of types)
+  -- ---------------------------------------------------------------------------
+
+  stage j-is-option-field :: ReifiedField -> Bool
+  stage j-is-option-field f = case f of
+    ReifiedField _ (Some h) _ _ _ _ -> h == "Option"
+    _ -> False
+
+  stage j-str-in :: String -> List String -> Bool
+  stage j-str-in needle xs = case xs of
+    Nil -> False
+    Cons x rest -> if x == needle then True else j-str-in needle rest
+
+  stage j-fields-use-param :: String -> List ReifiedField -> Bool
+  stage j-fields-use-param p fs = case fs of
+    Nil -> False
+    Cons (ReifiedField _ _ fparams _ _ _) rest ->
+      j-str-in p fparams || j-fields-use-param p rest
+
+  stage j-ctors-use-param :: String -> List ReifiedCtor -> Bool
+  stage j-ctors-use-param p cs = case cs of
+    Nil -> False
+    Cons (ReifiedCtor _ _ _ _ fs _) rest ->
+      j-fields-use-param p fs || j-ctors-use-param p rest
+
+  stage j-used-bounds :: Sym -> List String -> List ReifiedCtor -> List SyntaxBound
+  stage j-used-bounds cls-sym params cs = case params of
+    Nil -> Nil
+    Cons p rest ->
+      let tail = j-used-bounds cls-sym rest cs in
+      if j-ctors-use-param p cs then Cons (SyntaxBound (sym-to-name cls-sym) p) tail
+      else tail
+
+  stage j-validate-fields :: String -> List ReifiedField -> Bool
+  stage j-validate-fields dt-name fs = case fs of
+    Nil -> True
+    Cons (ReifiedField _ _ _ _ is-erased _) rest ->
+      if is-erased then
+        Syntax.error (string-concat "cannot derive JSON instance for `" (string-concat dt-name "`: erased fields are not supported"))
+      else j-validate-fields dt-name rest
+
+  stage j-validate-ctors :: String -> List ReifiedCtor -> Bool
+  stage j-validate-ctors dt-name cs = case cs of
+    Nil -> True
+    Cons (ReifiedCtor _ _ _ is-gadt fs _) rest ->
+      if is-gadt then
+        Syntax.error (string-concat "cannot derive JSON instance for GADT `" (string-concat dt-name "`"))
+      else
+        let _ = j-validate-fields dt-name fs in
+        j-validate-ctors dt-name rest
+
+  stage j-field-wire-name :: JOpts -> ReifiedField -> String
+  stage j-field-wire-name opts f = case (opts, f) of
+    (JOpts fl dp _ _ _ _ _ _ _ _ _ _, ReifiedField opt-name _ _ idx _ fattrs) ->
+      case j-find-rename-attr fattrs of
+        Some custom -> custom
+        None ->
+          let raw = case opt-name of Some n -> n; None -> string-concat "f" (natStr idx) in
+          j-apply-casing fl (j-drop-pfx dp raw)
+
+  stage j-ctor-wire-tag :: JOpts -> ReifiedCtor -> String
+  stage j-ctor-wire-tag opts c = case (opts, c) of
+    (JOpts _ _ ct _ _ _ _ _ _ _ _ _, ReifiedCtor cname _ _ _ _ cattrs) ->
+      case j-find-rename-attr cattrs of
+        Some custom -> custom
+        None -> j-apply-casing ct cname
+
+  stage j-all-nullary :: List ReifiedCtor -> Bool
+  stage j-all-nullary cs = case cs of
+    Nil -> True
+    Cons (ReifiedCtor _ _ _ _ fs _) rest ->
+      case fs of
+        Nil -> j-all-nullary rest
+        _ -> False
+
+  stage j-len-fields :: List ReifiedField -> Nat
+  stage j-len-fields fs = case fs of
+    Nil -> 0
+    Cons _ rest -> 1 + j-len-fields rest
+
+  stage j-len-ctors :: List ReifiedCtor -> Nat
+  stage j-len-ctors cs = case cs of
+    Nil -> 0
+    Cons _ rest -> 1 + j-len-ctors rest
+
+  -- ---------------------------------------------------------------------------
+  -- Hygienic AST builder helpers (all library names resolved in Text.Json.Generic)
+  -- ---------------------------------------------------------------------------
+
+  stage j-ref :: Sym -> PackedCode
+  stage j-ref s = Syntax.refCode (sym-to-name s)
+
+  stage j-app1 :: Sym -> PackedCode -> PackedCode
+  stage j-app1 f a = Syntax.applyCode (j-ref f) [a]
+
+  stage j-app2 :: Sym -> PackedCode -> PackedCode -> PackedCode
+  stage j-app2 f a b = Syntax.applyCode (j-ref f) [a, b]
+
+  stage j-app3 :: Sym -> PackedCode -> PackedCode -> PackedCode -> PackedCode
+  stage j-app3 f a b c = Syntax.applyCode (j-ref f) [a, b, c]
+
+  stage j-sp-list :: List SyntaxPat -> SyntaxPat
+  stage j-sp-list ps = case ps of
+    Nil -> SPNil
+    Cons p rest -> SPCons p (j-sp-list rest)
+
+  stage j-pat-con :: Sym -> List SyntaxPat -> SyntaxPat
+  stage j-pat-con s ps = SPCon (sym-to-name s) (j-sp-list ps)
+
+  stage j-fresh-bindings :: Nat -> List (SyntaxBinding Unit)
+  stage j-fresh-bindings n =
+    if n == 0 then Nil
+    else Cons (Syntax.newBinding (sym-to-name 'f)) (j-fresh-bindings (n - 1))
+
+  stage j-bind-pats :: List (SyntaxBinding Unit) -> SyntaxPat
+  stage j-bind-pats bs = case bs of
+    Nil -> SPNil
+    Cons b rest -> SPCons (SPVar b) (j-bind-pats rest)
+
+  stage j-bind-refs :: List (SyntaxBinding Unit) -> List PackedCode
+  stage j-bind-refs bs = case bs of
+    Nil -> Nil
+    Cons b rest -> Cons (Syntax.bindRef b) (j-bind-refs rest)
+
+  stage j-code-list :: List PackedCode -> PackedCode
+  stage j-code-list xs = case xs of
+    Nil -> j-ref 'Nil
+    Cons h t -> j-app2 'Cons h (j-code-list t)
+
+  -- ---------------------------------------------------------------------------
+  -- Hygienic O(N) ToJSON AST codegen
+  -- ---------------------------------------------------------------------------
+
+  stage j-rec-pairs-val :: JOpts -> List ReifiedField -> List (SyntaxBinding Unit) -> PackedCode
+  stage j-rec-pairs-val opts fs bs = case (opts, fs, bs) of
+    (_, Nil, _) -> j-ref 'Nil
+    (_, _, Nil) -> j-ref 'Nil
+    (JOpts _ _ _ _ _ _ omit-n _ _ _ _ _, Cons f rest-f, Cons b rest-b) ->
+      let wkey = Syntax.strCode (j-field-wire-name opts f) in
+      let bref = Syntax.bindRef b in
+      let tail = j-rec-pairs-val opts rest-f rest-b in
+      if omit-n && j-is-option-field f then
+        j-app3 'json-opt-pair-cons wkey bref tail
+      else
+        j-app2 'Cons (j-app2 'Pair wkey (j-app1 'to-json bref)) tail
+
+  stage j-rec-series-enc :: JOpts -> List ReifiedField -> List (SyntaxBinding Unit) -> PackedCode
+  stage j-rec-series-enc opts fs bs = case (opts, fs, bs) of
+    (_, Nil, _) -> j-ref 'SeriesNil
+    (_, _, Nil) -> j-ref 'SeriesNil
+    (JOpts _ _ _ _ _ _ omit-n _ _ _ _ _, Cons f rest-f, Cons b rest-b) ->
+      let wkey = Syntax.strCode (j-field-wire-name opts f) in
+      let bref = Syntax.bindRef b in
+      let tail = j-rec-series-enc opts rest-f rest-b in
+      if omit-n && j-is-option-field f then
+        j-app3 'json-opt-series-cons wkey bref tail
+      else
+        j-app3 'json-series-cons wkey bref tail
+
+  stage j-arr-val :: List (SyntaxBinding Unit) -> PackedCode
+  stage j-arr-val bs = case bs of
+    Nil -> j-ref 'ArrNil
+    Cons b rest -> j-app2 'ArrCons (j-app1 'to-json (Syntax.bindRef b)) (j-arr-val rest)
+
+  stage j-arr-enc-list :: List (SyntaxBinding Unit) -> PackedCode
+  stage j-arr-enc-list bs = case bs of
+    Nil -> j-ref 'Nil
+    Cons b rest -> j-app2 'Cons (j-app1 'to-encoding (Syntax.bindRef b)) (j-arr-enc-list rest)
+
+  stage j-payload-val :: JOpts -> ReifiedCtor -> List (SyntaxBinding Unit) -> PackedCode
+  stage j-payload-val opts ctor bs = case ctor of
+    ReifiedCtor _ _ is-rec _ fs _ ->
+      if is-rec then j-app1 'object (j-rec-pairs-val opts fs bs)
+      else case bs of
+        Nil -> j-app1 'VArray (j-ref 'ArrNil)
+        Cons b0 Nil -> j-app1 'to-json (Syntax.bindRef b0)
+        _ -> j-app1 'VArray (j-arr-val bs)
+
+  stage j-payload-enc :: JOpts -> ReifiedCtor -> List (SyntaxBinding Unit) -> PackedCode
+  stage j-payload-enc opts ctor bs = case ctor of
+    ReifiedCtor _ _ is-rec _ fs _ ->
+      if is-rec then j-app1 'pairs (j-rec-series-enc opts fs bs)
+      else case bs of
+        Nil -> j-ref 'empty-array-encoding
+        Cons b0 Nil -> j-app1 'to-encoding (Syntax.bindRef b0)
+        _ -> j-app1 'json-array-encoding (j-arr-enc-list bs)
+
+  stage j-sum-to-json-arm :: String -> JOpts -> ReifiedCtor -> SyntaxAlt
+  stage j-sum-to-json-arm rt-mod opts ctor = case (opts, ctor) of
+    (JOpts _ _ _ sm tf cf _ _ _ _ _ _, ReifiedCtor cname _ is-rec _ fs _) ->
+      let nf = j-len-fields fs in
+      let bs = j-fresh-bindings nf in
+      let pat = SPTargetCon rt-mod cname (j-bind-pats bs) in
+      let wtag = Syntax.strCode (j-ctor-wire-tag opts ctor) in
+      let body =
+            if sm == "tagged" then
+              let tag-pair = j-app2 'Pair (Syntax.strCode tf) (j-app1 'VString wtag) in
+              if is-rec then
+                j-app1 'object (j-app2 'Cons tag-pair (j-rec-pairs-val opts fs bs))
+              else if nf == 0 then
+                j-app1 'object (j-code-list [tag-pair])
+              else
+                let c-pair = j-app2 'Pair (Syntax.strCode cf) (j-payload-val opts ctor bs) in
+                j-app1 'object (j-code-list [tag-pair, c-pair])
+            else if sm == "two_elem_array" then
+              j-app1 'VArray (j-app2 'ArrCons (j-app1 'VString wtag) (j-app2 'ArrCons (j-payload-val opts ctor bs) (j-ref 'ArrNil)))
+            else if sm == "object_with_single_field" then
+              j-app1 'object (j-code-list [j-app2 'Pair wtag (j-payload-val opts ctor bs)])
+            else
+              j-payload-val opts ctor bs in
+      SyntaxAlt pat body
+
+  stage j-sum-to-enc-arm :: String -> JOpts -> ReifiedCtor -> SyntaxAlt
+  stage j-sum-to-enc-arm rt-mod opts ctor = case (opts, ctor) of
+    (JOpts _ _ _ sm tf cf _ _ _ _ _ _, ReifiedCtor cname _ is-rec _ fs _) ->
+      let nf = j-len-fields fs in
+      let bs = j-fresh-bindings nf in
+      let pat = SPTargetCon rt-mod cname (j-bind-pats bs) in
+      let wtag = Syntax.strCode (j-ctor-wire-tag opts ctor) in
+      let body =
+            if sm == "tagged" then
+              let tag-enc = j-app1 'string-encoding wtag in
+              if is-rec then
+                j-app1 'pairs (j-app3 'SeriesCons (Syntax.strCode tf) tag-enc (j-rec-series-enc opts fs bs))
+              else if nf == 0 then
+                j-app1 'pairs (j-app3 'SeriesCons (Syntax.strCode tf) tag-enc (j-ref 'SeriesNil))
+              else
+                let c-ser = j-app3 'SeriesCons (Syntax.strCode cf) (j-payload-enc opts ctor bs) (j-ref 'SeriesNil) in
+                j-app1 'pairs (j-app3 'SeriesCons (Syntax.strCode tf) tag-enc c-ser)
+            else if sm == "two_elem_array" then
+              j-app1 'json-array-encoding (j-code-list [j-app1 'string-encoding wtag, j-payload-enc opts ctor bs])
+            else if sm == "object_with_single_field" then
+              j-app1 'pairs (j-app3 'SeriesCons wtag (j-payload-enc opts ctor bs) (j-ref 'SeriesNil))
+            else
+              j-payload-enc opts ctor bs in
+      SyntaxAlt pat body
+
+  stage j-nullary-to-json-arms :: String -> JOpts -> List ReifiedCtor -> List SyntaxAlt
+  stage j-nullary-to-json-arms rt-mod opts cs = case cs of
+    Nil -> Nil
+    Cons c rest ->
+      let cname = case c of ReifiedCtor n _ _ _ _ _ -> n in
+      let arm = SyntaxAlt (SPTargetCon rt-mod cname SPNil) (j-app1 'VString (Syntax.strCode (j-ctor-wire-tag opts c))) in
+      Cons arm (j-nullary-to-json-arms rt-mod opts rest)
+
+  stage j-nullary-to-enc-arms :: String -> JOpts -> List ReifiedCtor -> List SyntaxAlt
+  stage j-nullary-to-enc-arms rt-mod opts cs = case cs of
+    Nil -> Nil
+    Cons c rest ->
+      let cname = case c of ReifiedCtor n _ _ _ _ _ -> n in
+      let arm = SyntaxAlt (SPTargetCon rt-mod cname SPNil) (j-app1 'string-encoding (Syntax.strCode (j-ctor-wire-tag opts c))) in
+      Cons arm (j-nullary-to-enc-arms rt-mod opts rest)
+
+  stage j-sum-to-json-arms :: String -> JOpts -> List ReifiedCtor -> List SyntaxAlt
+  stage j-sum-to-json-arms rt-mod opts cs = case cs of
+    Nil -> Nil
+    Cons c rest -> Cons (j-sum-to-json-arm rt-mod opts c) (j-sum-to-json-arms rt-mod opts rest)
+
+  stage j-sum-to-enc-arms :: String -> JOpts -> List ReifiedCtor -> List SyntaxAlt
+  stage j-sum-to-enc-arms rt-mod opts cs = case cs of
+    Nil -> Nil
+    Cons c rest -> Cons (j-sum-to-enc-arm rt-mod opts c) (j-sum-to-enc-arms rt-mod opts rest)
+
+  stage j-build-to-json :: Name -> ReifiedType -> JOpts -> Declarations
+  stage j-build-to-json tname rt opts = case (rt, opts) of
+    (ReifiedType _ rt-mod is-rec is-nt params ctors _, JOpts _ _ _ _ _ _ _ _ _ uu ts an) ->
+      let bounds = j-used-bounds 'ToJSON params ctors in
+      let x-v = Syntax.newBinding (sym-to-name 'x) in
+      let x-e = Syntax.newBinding (sym-to-name 'x) in
+      let nctors = j-len-ctors ctors in
+      let (val-alts, enc-alts) =
+            if nctors == 0 then
+              ([SyntaxAlt SPWild (j-ref 'VNull)], [SyntaxAlt SPWild (j-ref 'null-encoding)])
+            else if is-nt then
+              case ctors of
+                Cons (ReifiedCtor cname _ _ _ _ _) _ ->
+                  let bv = Syntax.newBinding (sym-to-name 'f) in
+                  let be = Syntax.newBinding (sym-to-name 'f) in
+                  ( [SyntaxAlt (SPTargetCon rt-mod cname (SPCons (SPVar bv) SPNil)) (j-app1 'to-json (Syntax.bindRef bv))]
+                  , [SyntaxAlt (SPTargetCon rt-mod cname (SPCons (SPVar be) SPNil)) (j-app1 'to-encoding (Syntax.bindRef be))]
+                  )
+                Nil -> (Nil, Nil)
+            else if nctors == 1 && not ts then
+              case ctors of
+                Cons c _ ->
+                  let cname = case c of ReifiedCtor n _ _ _ _ _ -> n in
+                  let fs = case c of ReifiedCtor _ _ _ _ f _ -> f in
+                  let nf = j-len-fields fs in
+                  let is-unwrap = is-rec && uu && nf == 1 in
+                  let bsv = j-fresh-bindings nf in
+                  let bse = j-fresh-bindings nf in
+                  let vbody =
+                        if is-unwrap then
+                          (case bsv of Cons b0 _ -> j-app1 'to-json (Syntax.bindRef b0); Nil -> j-ref 'VNull)
+                        else j-payload-val opts c bsv in
+                  let ebody =
+                        if is-unwrap then
+                          (case bse of Cons b0 _ -> j-app1 'to-encoding (Syntax.bindRef b0); Nil -> j-ref 'null-encoding)
+                        else j-payload-enc opts c bse in
+                  ( [SyntaxAlt (SPTargetCon rt-mod cname (j-bind-pats bsv)) vbody]
+                  , [SyntaxAlt (SPTargetCon rt-mod cname (j-bind-pats bse)) ebody]
+                  )
+                Nil -> (Nil, Nil)
+            else if an && j-all-nullary ctors then
+              (j-nullary-to-json-arms rt-mod opts ctors, j-nullary-to-enc-arms rt-mod opts ctors)
+            else
+              (j-sum-to-json-arms rt-mod opts ctors, j-sum-to-enc-arms rt-mod opts ctors) in
+      let val-method = SyntaxMethod (sym-to-name 'to-json) [x-v] (Syntax.caseCode (Syntax.bindRef x-v) val-alts) in
+      let enc-method = SyntaxMethod (sym-to-name 'to-encoding) [x-e] (Syntax.caseCode (Syntax.bindRef x-e) enc-alts) in
+      Syntax.instanceDecl (sym-to-name 'ToJSON) tname params bounds [val-method, enc-method]
+
+  -- ---------------------------------------------------------------------------
+  -- Hygienic O(N) FromJSON AST codegen (zero-closure flat `MkParser` chains)
+  -- ---------------------------------------------------------------------------
+
+  stage j-allowed-keys-code :: JOpts -> List ReifiedField -> PackedCode -> PackedCode
+  stage j-allowed-keys-code opts fs extra = case fs of
+    Nil -> extra
+    Cons f rest ->
+      j-app2 'Cons (Syntax.strCode (j-field-wire-name opts f)) (j-allowed-keys-code opts rest extra)
+
+  -- Zero-closure flat record field parser chain capturing ONLY `obj-b` and `path-b`.
+  stage j-flat-rec-chain :: String -> JOpts -> String -> List ReifiedField -> SyntaxBinding Unit -> SyntaxBinding Unit -> List (SyntaxBinding Unit) -> PackedCode
+  stage j-flat-rec-chain rt-mod opts cname fs obj-b path-b rev-gs = case (opts, fs) of
+    (_, Nil) ->
+      let ctor-app = Syntax.applyCode (Syntax.targetRef rt-mod cname) (j-bind-refs (reverse rev-gs)) in
+      j-app1 'Ok ctor-app
+    (JOpts _ _ _ _ _ _ omit-n allow-o _ _ _ _, Cons f rest) ->
+      let wkey = Syntax.strCode (j-field-wire-name opts f) in
+      let helper-sym =
+            if j-is-option-field f then
+              if allow-o || omit-n then 'explicit-parse-field-maybe
+              else 'explicit-parse-field-maybe-strict
+            else 'explicit-parse-field in
+      let eb = Syntax.newBinding (sym-to-name 'err) in
+      let gb = Syntax.newBinding (sym-to-name 'g) in
+      let parse-call = j-app2 'run-parser (j-app3 helper-sym (j-ref 'parse-json) (Syntax.bindRef obj-b) wkey) (Syntax.bindRef path-b) in
+      let cont = j-flat-rec-chain rt-mod opts cname rest obj-b path-b (Cons gb rev-gs) in
+      Syntax.caseCode parse-call
+        [ SyntaxAlt (j-pat-con 'Err [SPVar eb]) (j-app1 'Err (Syntax.bindRef eb))
+        , SyntaxAlt (j-pat-con 'Ok [SPVar gb]) cont
+        ]
+
+  stage j-parse-rec-obj :: String -> JOpts -> String -> List ReifiedField -> Option String -> SyntaxBinding Unit -> PackedCode
+  stage j-parse-rec-obj rt-mod opts cname fs extra-key obj-b = case opts of
+    JOpts _ _ _ _ _ _ _ _ reject-u _ _ _ ->
+      let path-b = Syntax.newBinding (sym-to-name 'path) in
+      let chain = j-flat-rec-chain rt-mod opts cname fs obj-b path-b Nil in
+      let body =
+            if reject-u then
+              let extra = case extra-key of
+                    Some k -> j-code-list [Syntax.strCode k]
+                    None -> j-ref 'Nil in
+              let allowed = j-allowed-keys-code opts fs extra in
+              let eb = Syntax.newBinding (sym-to-name 'err) in
+              let check-call = j-app2 'run-parser (j-app2 'json-check-unknown-keys allowed (Syntax.bindRef obj-b)) (Syntax.bindRef path-b) in
+              Syntax.caseCode check-call
+                [ SyntaxAlt (j-pat-con 'Err [SPVar eb]) (j-app1 'Err (Syntax.bindRef eb))
+                , SyntaxAlt (j-pat-con 'Ok [SPWild]) chain
+                ]
+            else chain in
+      j-app1 'MkParser (Syntax.lamCode [path-b] body)
+
+  -- Zero-closure flat positional array element parser chain capturing ONLY `arr` and `path`.
+  stage j-flat-arr-chain :: String -> String -> Nat -> Nat -> PackedCode -> SyntaxBinding Unit -> List (SyntaxBinding Unit) -> PackedCode
+  stage j-flat-arr-chain rt-mod cname idx total cur-arr path-b rev-gs =
+    if idx >= total then
+      let ctor-app = Syntax.applyCode (Syntax.targetRef rt-mod cname) (j-bind-refs (reverse rev-gs)) in
+      Syntax.caseCode cur-arr
+        [ SyntaxAlt (j-pat-con 'ArrNil []) (j-app1 'Ok ctor-app)
+        , SyntaxAlt (j-pat-con 'ArrCons [SPWild, SPWild])
+            (j-app1 'Err (Syntax.tuplePacked [Syntax.bindRef path-b, Syntax.strCode "JSON array has too many elements"]))
+        ]
+    else
+      let el-b = Syntax.newBinding (sym-to-name 'el) in
+      let rest-b = Syntax.newBinding (sym-to-name 'rest) in
+      let eb = Syntax.newBinding (sym-to-name 'err) in
+      let gb = Syntax.newBinding (sym-to-name 'g) in
+      let idx-parser = j-app2 'parser-in-path (j-app1 'IndexPath (Syntax.natCode idx)) (j-app1 'parse-json (Syntax.bindRef el-b)) in
+      let step-call = j-app2 'run-parser idx-parser (Syntax.bindRef path-b) in
+      let cont = j-flat-arr-chain rt-mod cname (idx + 1) total (Syntax.bindRef rest-b) path-b (Cons gb rev-gs) in
+      let elem-step = Syntax.caseCode step-call
+            [ SyntaxAlt (j-pat-con 'Err [SPVar eb]) (j-app1 'Err (Syntax.bindRef eb))
+            , SyntaxAlt (j-pat-con 'Ok [SPVar gb]) cont
+            ] in
+      Syntax.caseCode cur-arr
+        [ SyntaxAlt (j-pat-con 'ArrNil [])
+            (j-app1 'Err (Syntax.tuplePacked [Syntax.bindRef path-b, Syntax.strCode "JSON array has too few elements"]))
+        , SyntaxAlt (j-pat-con 'ArrCons [SPVar el-b, SPVar rest-b]) elem-step
+        ]
+
+  stage j-parse-unwrap-unary :: String -> String -> PackedCode -> PackedCode
+  stage j-parse-unwrap-unary rt-mod cname val-code =
+    let path-b = Syntax.newBinding (sym-to-name 'path) in
+    let eb = Syntax.newBinding (sym-to-name 'err) in
+    let gb = Syntax.newBinding (sym-to-name 'g) in
+    let call = j-app2 'run-parser (j-app1 'parse-json val-code) (Syntax.bindRef path-b) in
+    let ctor-app = Syntax.applyCode (Syntax.targetRef rt-mod cname) [Syntax.bindRef gb] in
+    j-app1 'MkParser (Syntax.lamCode [path-b] (Syntax.caseCode call
+      [ SyntaxAlt (j-pat-con 'Err [SPVar eb]) (j-app1 'Err (Syntax.bindRef eb))
+      , SyntaxAlt (j-pat-con 'Ok [SPVar gb]) (j-app1 'Ok ctor-app)
+      ]))
+
+  stage j-parse-payload :: String -> JOpts -> ReifiedCtor -> PackedCode -> PackedCode
+  stage j-parse-payload rt-mod opts ctor val-code = case ctor of
+    ReifiedCtor cname _ is-rec _ fs _ ->
+      let nf = j-len-fields fs in
+      if is-rec then
+        let obj-b = Syntax.newBinding (sym-to-name 'obj) in
+        j-app3 'with-object (Syntax.strCode cname)
+          (Syntax.lamCode [obj-b] (j-parse-rec-obj rt-mod opts cname fs None obj-b))
+          val-code
+      else if nf == 0 then
+        let arr-b = Syntax.newBinding (sym-to-name 'arr) in
+        j-app3 'with-array (Syntax.strCode cname)
+          (Syntax.lamCode [arr-b] (j-app2 'json-expect-empty-array (Syntax.targetRef rt-mod cname) (Syntax.bindRef arr-b)))
+          val-code
+      else if nf == 1 then
+        j-parse-unwrap-unary rt-mod cname val-code
+      else
+        let arr-b = Syntax.newBinding (sym-to-name 'arr) in
+        let path-b = Syntax.newBinding (sym-to-name 'path) in
+        let parser-body = j-app1 'MkParser (Syntax.lamCode [path-b]
+          (j-flat-arr-chain rt-mod cname 0 nf (Syntax.bindRef arr-b) path-b Nil)) in
+        j-app3 'with-array (Syntax.strCode cname) (Syntax.lamCode [arr-b] parser-body) val-code
+
+  stage j-unknown-tag-fail :: String -> PackedCode -> PackedCode
+  stage j-unknown-tag-fail dt-name tag-code =
+    j-app1 'parser-fail (j-app2 'string-concat (Syntax.strCode (string-concat "unknown constructor tag for " (string-concat dt-name ": "))) tag-code)
+
+  stage j-nullary-from-chain :: String -> JOpts -> String -> List ReifiedCtor -> PackedCode -> PackedCode
+  stage j-nullary-from-chain rt-mod opts dt-name cs tag-code = case cs of
+    Nil -> j-unknown-tag-fail dt-name tag-code
+    Cons c rest ->
+      let cname = case c of ReifiedCtor n _ _ _ _ _ -> n in
+      let wtag = Syntax.strCode (j-ctor-wire-tag opts c) in
+      Syntax.ifCode (j-app2 'json-str-eq tag-code wtag)
+        (j-app1 'parser-pure (Syntax.targetRef rt-mod cname))
+        (j-nullary-from-chain rt-mod opts dt-name rest tag-code)
+
+  stage j-tagged-from-chain :: String -> JOpts -> String -> List ReifiedCtor -> SyntaxBinding Unit -> PackedCode -> PackedCode
+  stage j-tagged-from-chain rt-mod opts dt-name cs obj-b tag-code = case (opts, cs) of
+    (_, Nil) -> j-unknown-tag-fail dt-name tag-code
+    (JOpts _ _ _ _ tf cf _ _ _ _ _ _, Cons c rest) ->
+      let cname = case c of ReifiedCtor n _ _ _ _ _ -> n in
+      let is-rec = case c of ReifiedCtor _ _ r _ _ _ -> r in
+      let fs = case c of ReifiedCtor _ _ _ _ f _ -> f in
+      let nf = j-len-fields fs in
+      let wtag = Syntax.strCode (j-ctor-wire-tag opts c) in
+      let branch =
+            if is-rec then j-parse-rec-obj rt-mod opts cname fs (Some tf) obj-b
+            else if nf == 0 then j-app1 'parser-pure (Syntax.targetRef rt-mod cname)
+            else
+              let path-b = Syntax.newBinding (sym-to-name 'path) in
+              let eb = Syntax.newBinding (sym-to-name 'err) in
+              let cv-b = Syntax.newBinding (sym-to-name 'cv) in
+              let cf-call = j-app2 'run-parser (j-app3 'explicit-parse-field (j-ref 'parser-pure) (Syntax.bindRef obj-b) (Syntax.strCode cf)) (Syntax.bindRef path-b) in
+              j-app1 'MkParser (Syntax.lamCode [path-b] (Syntax.caseCode cf-call
+                [ SyntaxAlt (j-pat-con 'Err [SPVar eb]) (j-app1 'Err (Syntax.bindRef eb))
+                , SyntaxAlt (j-pat-con 'Ok [SPVar cv-b])
+                    (j-app2 'run-parser (j-parse-payload rt-mod opts c (Syntax.bindRef cv-b)) (Syntax.bindRef path-b))
+                ])) in
+      Syntax.ifCode (j-app2 'json-str-eq tag-code wtag)
+        branch
+        (j-tagged-from-chain rt-mod opts dt-name rest obj-b tag-code)
+
+  stage j-val-tag-from-chain :: String -> JOpts -> String -> List ReifiedCtor -> PackedCode -> PackedCode -> PackedCode
+  stage j-val-tag-from-chain rt-mod opts dt-name cs tag-code val-code = case cs of
+    Nil -> j-unknown-tag-fail dt-name tag-code
+    Cons c rest ->
+      let wtag = Syntax.strCode (j-ctor-wire-tag opts c) in
+      Syntax.ifCode (j-app2 'json-str-eq tag-code wtag)
+        (j-parse-payload rt-mod opts c val-code)
+        (j-val-tag-from-chain rt-mod opts dt-name rest tag-code val-code)
+
+  stage j-untagged-from-chain :: String -> JOpts -> String -> List ReifiedCtor -> PackedCode -> PackedCode
+  stage j-untagged-from-chain rt-mod opts dt-name cs val-code = case cs of
+    Nil -> j-app1 'parser-fail (Syntax.strCode (string-concat "no untagged constructor matched " dt-name))
+    Cons c Nil -> j-parse-payload rt-mod opts c val-code
+    Cons c rest ->
+      j-app2 'parser-alt (j-parse-payload rt-mod opts c val-code) (j-untagged-from-chain rt-mod opts dt-name rest val-code)
+
+  stage j-build-from-json :: Name -> ReifiedType -> JOpts -> Declarations
+  stage j-build-from-json tname rt opts = case (rt, opts) of
+    (ReifiedType dt-name rt-mod is-rec is-nt params ctors _, JOpts _ _ _ sm tf _ _ _ _ uu ts an) ->
+      let bounds = j-used-bounds 'FromJSON params ctors in
+      let v-b = Syntax.newBinding (sym-to-name 'v) in
+      let v-ref = Syntax.bindRef v-b in
+      let nctors = j-len-ctors ctors in
+      let body =
+            if nctors == 0 then
+              j-app1 'parser-fail (Syntax.strCode (string-concat "cannot decode empty type " dt-name))
+            else if is-nt then
+              case ctors of
+                Cons (ReifiedCtor cname _ _ _ _ _) _ -> j-parse-unwrap-unary rt-mod cname v-ref
+                Nil -> j-app1 'parser-fail (Syntax.strCode "empty newtype")
+            else if nctors == 1 && not ts then
+              case ctors of
+                Cons c _ ->
+                  let cname = case c of ReifiedCtor n _ _ _ _ _ -> n in
+                  let fs = case c of ReifiedCtor _ _ _ _ f _ -> f in
+                  let nf = j-len-fields fs in
+                  if is-rec && uu && nf == 1 then j-parse-unwrap-unary rt-mod cname v-ref
+                  else j-parse-payload rt-mod opts c v-ref
+                Nil -> j-app1 'parser-fail (Syntax.strCode "empty type")
+            else if an && j-all-nullary ctors then
+              let t-b = Syntax.newBinding (sym-to-name 't) in
+              j-app3 'with-text (Syntax.strCode dt-name)
+                (Syntax.lamCode [t-b] (j-nullary-from-chain rt-mod opts dt-name ctors (Syntax.bindRef t-b)))
+                v-ref
+            else if sm == "tagged" then
+              let obj-b = Syntax.newBinding (sym-to-name 'obj) in
+              let path-b = Syntax.newBinding (sym-to-name 'path) in
+              let eb = Syntax.newBinding (sym-to-name 'err) in
+              let t-b = Syntax.newBinding (sym-to-name 't) in
+              let tf-call = j-app2 'run-parser (j-app3 'explicit-parse-field (j-ref 'parse-json) (Syntax.bindRef obj-b) (Syntax.strCode tf)) (Syntax.bindRef path-b) in
+              let inner = j-app1 'MkParser (Syntax.lamCode [path-b] (Syntax.caseCode tf-call
+                [ SyntaxAlt (j-pat-con 'Err [SPVar eb]) (j-app1 'Err (Syntax.bindRef eb))
+                , SyntaxAlt (j-pat-con 'Ok [SPVar t-b])
+                    (j-app2 'run-parser (j-tagged-from-chain rt-mod opts dt-name ctors obj-b (Syntax.bindRef t-b)) (Syntax.bindRef path-b))
+                ])) in
+              j-app3 'with-object (Syntax.strCode dt-name) (Syntax.lamCode [obj-b] inner) v-ref
+            else if sm == "two_elem_array" then
+              let arr-b = Syntax.newBinding (sym-to-name 'arr) in
+              let tv-b = Syntax.newBinding (sym-to-name 'tv) in
+              let cv-b = Syntax.newBinding (sym-to-name 'cv) in
+              let t-b = Syntax.newBinding (sym-to-name 't) in
+              let pair-pat = j-pat-con 'ArrCons [SPVar tv-b, j-pat-con 'ArrCons [SPVar cv-b, j-pat-con 'ArrNil []]] in
+              let dispatch = j-app3 'with-text (Syntax.strCode "tag")
+                    (Syntax.lamCode [t-b] (j-val-tag-from-chain rt-mod opts dt-name ctors (Syntax.bindRef t-b) (Syntax.bindRef cv-b)))
+                    (Syntax.bindRef tv-b) in
+              let inner = Syntax.caseCode (Syntax.bindRef arr-b)
+                    [ SyntaxAlt pair-pat dispatch
+                    , SyntaxAlt SPWild (j-app1 'parser-fail (Syntax.strCode "expected 2-element JSON array [tag, contents]"))
+                    ] in
+              j-app3 'with-array (Syntax.strCode dt-name) (Syntax.lamCode [arr-b] inner) v-ref
+            else if sm == "object_with_single_field" then
+              let obj-b = Syntax.newBinding (sym-to-name 'obj) in
+              let k-b = Syntax.newBinding (sym-to-name 'k) in
+              let cv-b = Syntax.newBinding (sym-to-name 'cv) in
+              let inner = Syntax.caseCode (j-app1 'json-single-field (Syntax.bindRef obj-b))
+                    [ SyntaxAlt (j-pat-con 'None []) (j-app1 'parser-fail (Syntax.strCode "expected single-field JSON object"))
+                    , SyntaxAlt (j-pat-con 'Some [SPTuple (j-sp-list [SPVar k-b, SPVar cv-b])])
+                        (j-val-tag-from-chain rt-mod opts dt-name ctors (Syntax.bindRef k-b) (Syntax.bindRef cv-b))
+                    ] in
+              j-app3 'with-object (Syntax.strCode dt-name) (Syntax.lamCode [obj-b] inner) v-ref
+            else
+              j-untagged-from-chain rt-mod opts dt-name ctors v-ref in
+      let parse-method = SyntaxMethod (sym-to-name 'parse-json) [v-b] body in
+      Syntax.instanceDecl (sym-to-name 'FromJSON) tname params bounds [parse-method]
+
+  -- ---------------------------------------------------------------------------
+  -- Public library derivers & `#[json(...)]` attribute ownership
+  -- ---------------------------------------------------------------------------
+
+  #[deriver(ToJSON)]
+  stage derive-to-json attributes (json) :: Name -> Declarations
+  stage derive-to-json tname =
+    let rt = Syntax.reifyType tname in
+    case rt of
+      ReifiedType dt-name _ _ _ _ ctors tattrs ->
+        let _ = j-validate-ctors dt-name ctors in
+        let opts = j-parse-type-attrs j-default-opts tattrs in
+        j-build-to-json tname rt opts
+
+  #[deriver(FromJSON)]
+  stage derive-from-json attributes (json) :: Name -> Declarations
+  stage derive-from-json tname =
+    let rt = Syntax.reifyType tname in
+    case rt of
+      ReifiedType dt-name _ _ _ _ ctors tattrs ->
+        let _ = j-validate-ctors dt-name ctors in
+        let opts = j-parse-type-attrs j-default-opts tattrs in
+        j-build-from-json tname rt opts
+
+  stage derive-json attributes (json) :: Name -> Declarations
+  stage derive-json tname =
+    Syntax.appendDeclarations (derive-to-json tname) (derive-from-json tname)

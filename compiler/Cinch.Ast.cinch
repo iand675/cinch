@@ -773,6 +773,13 @@ module Cinch.Ast where
     DReprSpecialize :: Span -> String -> List Pat -> Expr -> Option Expr -> Decl
     DCompileFailAttr :: Span -> String -> Result String CompileFailSpec -> Decl
     DMutateAttr :: Span -> String -> Result String MutateAttrSpec -> Decl
+    -- Generic library-shipped custom attributes on data/record/ctor/field,
+    -- stage/macro attribute ownership declarations, `#[deriver(Class)]`,
+    -- and non-built-in `deriving (Class)` clauses deferred to staging.
+    DTypeAttr :: Span -> String -> String -> String -> String -> String -> Decl
+    DStageAttrOwner :: Span -> String -> Bool -> List String -> Decl
+    DDeriver :: Span -> String -> String -> Decl
+    DPendingDerive :: Span -> String -> String -> List String -> Decl
     DConditional :: Span -> List Expr -> Decl -> Decl
     DDecl :: Span -> Decl -> Decl -> Decl
     DDeclsEnd :: Span -> Decl
@@ -960,6 +967,10 @@ module Cinch.Ast where
     DReprSpecialize s tgt pats rhs jopt -> s
     DCompileFailAttr s name cfspec -> s
     DMutateAttr s name mspec -> s
+    DTypeAttr s _ _ _ _ _ -> s
+    DStageAttrOwner s _ _ _ -> s
+    DDeriver s _ _ -> s
+    DPendingDerive s _ _ _ -> s
     DUnmodeled s text -> s
 
   -- A declaration's name, where it has one a consumer registers.
@@ -1006,6 +1017,10 @@ module Cinch.Ast where
     DReprSpecialize s tgt pats rhs jopt -> None
     DCompileFailAttr s name cfspec -> None
     DMutateAttr s name mspec -> None
+    DTypeAttr s _ _ _ _ _ -> None
+    DStageAttrOwner s _ _ _ -> None
+    DDeriver s _ _ -> None
+    DPendingDerive s _ _ _ -> None
     DUnmodeled s text -> None
     DProof s body -> decl-name body
     DSpec s body -> decl-name body
@@ -1385,6 +1400,10 @@ module Cinch.Ast where
     DReprSpecialize s tgt pats rhs jopt -> pats-unmodeled pats + expr-unmodeled-count rhs + (case jopt of Some pf -> expr-unmodeled-count pf; None -> 0)
     DCompileFailAttr s name cfspec -> 0
     DMutateAttr s name mspec -> 0
+    DTypeAttr s _ _ _ _ _ -> 0
+    DStageAttrOwner s _ _ _ -> 0
+    DDeriver s _ _ -> 0
+    DPendingDerive s _ _ _ -> 0
     DUnmodeled s text -> 1
     DProof s body -> decl-unmodeled-count body
     DSpec s body -> decl-unmodeled-count body

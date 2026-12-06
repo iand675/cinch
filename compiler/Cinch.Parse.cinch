@@ -56,7 +56,7 @@ module Cinch.Parse where
 
   export parse-program, parse-program-with, parse-program-with-index, parse-program-with-index-tuned, parse-scheme, exported-fixities, indexed-exported-fixities
   export macro-argument-groups, parse-tree-value-fields, parse-tree-record-fields, parse-tree-term, module-scope-fixes, indexed-module-scope-fixes
-  export Ps, POk, PBad, Fix, parse-expr, parse-stage-declarations, derive-format-type-text
+  export Ps, POk, PBad, Fix, parse-expr, derive-format-type-text
 
   -- ------------------------------------------------------------------
   -- The parser result: a value with the unconsumed token stream, or a
@@ -981,8 +981,8 @@ module Cinch.Parse where
       TAttr text -> (if string-strip text == "capability" then capability-decl (sp-of t) rest src fix acc
         else case derive-attribute text of
           Some res -> derive-attr-decl (sp-of t) res [] None False rest src fix acc
-          None -> case json-attribute text of
-            Some jres -> derive-attr-decl (sp-of t) (Ok []) [(sp-of t, jres)] None False rest src fix acc
+          None -> case deriver-attribute text of
+            Some dres -> deriver-attr-decl (sp-of t) dres rest src fix acc
             None -> case hotpatch-attribute text of
               Some hp -> hotpatch-decl (sp-of t) hp rest src fix acc
               None -> case repr-arguments text of
@@ -1005,7 +1005,9 @@ module Cinch.Parse where
                         Some cf -> function-hint-decl [] [] [(sp-of t, cf)] [] rest src fix acc
                         None -> (case mutate-attribute text of
                           Some ma -> function-hint-decl [] [] [] [(sp-of t, ma)] rest src fix acc
-                          None -> decl-step toks src fix acc))))))
+                          None -> (case parse-custom-attribute text of
+                            Some (aname, aargs) -> derive-attr-decl (sp-of t) (Ok []) [(sp-of t, aname, aargs)] None False rest src fix acc
+                            None -> decl-step toks src fix acc)))))))
       TEOF -> POk (reverse acc) toks
       _ -> decl-step toks src fix acc
     [] -> POk (reverse acc) []
@@ -1133,11 +1135,11 @@ module Cinch.Parse where
       else case lt-token t of
         TAttr text -> (case derive-attribute text of
           Some res -> derive-attr-decl (sp-of t) res [] None True rest src fix acc
-          None -> case json-attribute text of
-            Some jres -> derive-attr-decl (sp-of t) (Ok []) [(sp-of t, jres)] None True rest src fix acc
-            None -> case repr-arguments text of
-              Some args | (args == "unboxed") || args == "transparent" -> wrapper-decl-cap site (Some (sp-of t, args)) rest src fix acc
-              other -> wrapper-decl-cap site None toks src fix acc)
+          None -> case repr-arguments text of
+            Some args | (args == "unboxed") || args == "transparent" -> wrapper-decl-cap site (Some (sp-of t, args)) rest src fix acc
+            other -> case parse-custom-attribute text of
+              Some (aname, aargs) -> derive-attr-decl (sp-of t) (Ok []) [(sp-of t, aname, aargs)] None True rest src fix acc
+              None -> wrapper-decl-cap site None toks src fix acc)
         _ -> wrapper-decl-cap site None toks src fix acc
     [] -> PBad
 
@@ -1174,8 +1176,8 @@ module Cinch.Parse where
         TAttr text | string-strip text == "capability" -> wrapper-decl-cap (sp-of t) (Some (site, repr)) rest src fix acc
         TAttr text -> (case derive-attribute text of
           Some res -> derive-attr-decl (sp-of t) res [] (Some (site, repr)) False rest src fix acc
-          None -> case json-attribute text of
-            Some jres -> derive-attr-decl (sp-of t) (Ok []) [(sp-of t, jres)] (Some (site, repr)) False rest src fix acc
+          None -> case parse-custom-attribute text of
+            Some (aname, aargs) -> derive-attr-decl (sp-of t) (Ok []) [(sp-of t, aname, aargs)] (Some (site, repr)) False rest src fix acc
             None -> (case parse-decl-recover toks src fix of
               POk d tail -> finalize-wrapper-decl site repr d tail src fix acc
               PBad -> PBad))
@@ -2337,20 +2339,52 @@ module Cinch.Parse where
         else PBad
       other -> PBad
 
+  parse-owned-attr-names :: List LToken -> List String -> Ps (List String)
+  parse-owned-attr-names toks acc = case toks of
+    t : rest ->
+      if is-punct-t (lt-token t) ")" then
+        case acc of
+          [] -> PBad
+          _ -> POk (reverse acc) rest
+      else case lt-token t of
+        TVar name -> parse-owned-attr-sep rest (name : acc)
+        TWord name -> parse-owned-attr-sep rest (name : acc)
+        _ -> PBad
+    [] -> PBad
+
+  parse-owned-attr-sep :: List LToken -> List String -> Ps (List String)
+  parse-owned-attr-sep toks acc = case toks of
+    sep : rest ->
+      if is-punct-t (lt-token sep) "," then parse-owned-attr-names rest acc
+      else if is-punct-t (lt-token sep) ")" then POk (reverse acc) rest
+      else PBad
+    [] -> PBad
+
   parse-compile-time-declaration :: Bool -> List LToken -> Bytes -> List (String, Fix) -> Ps Decl
   parse-compile-time-declaration staged toks src fix = case toks of
     keyword : inputs -> (case parse-value-name inputs of
-      POk name args -> (case parse-pats args src of
-        POk patterns (equals : quote : tail) | is-punct-t (lt-token equals) "=" && stage-word-t (lt-token quote) "quoteDecls" ->
-          (case expect-word-t tail "where" of
-            POk site block -> (case parse-block block src fix of
-              POk declarations rest -> let end = case rest of next : more -> span-start (sp-of next); [] -> bytes-len src in
-                let range = Span (span-start site) end (span-line site) (span-col site) in
-                let body = DDeclarationMacro (sp-of keyword) name patterns (decl-spine range declarations) in
-                POk (if staged then DStage (sp-of keyword) body else body) rest
+      POk name args -> case args of
+        at-kw : open : after-open | (case lt-token at-kw of TVar w -> w == "attributes"; _ -> False) && is-punct-t (lt-token open) "(" ->
+          (case parse-owned-attr-names after-open [] of
+            POk owned (colon : ty-toks) | is-punct-t (lt-token colon) "::" ->
+              (case parse-type ty-toks src of
+                POk ty tail | at-boundary tail ->
+                  let sp = span-join (sp-of keyword) (type-expr-span ty) in
+                  let sig = (if staged then DStage else DMacro) sp (DSig (list-start-span inputs) name ty) in
+                  POk (DDecl sp (DStageAttrOwner (sp-of keyword) name (not staged) owned) sig) tail
+                _ -> PBad)
+            _ -> PBad)
+        _ -> (case parse-pats args src of
+          POk patterns (equals : quote : tail) | is-punct-t (lt-token equals) "=" && stage-word-t (lt-token quote) "quoteDecls" ->
+            (case expect-word-t tail "where" of
+              POk site block -> (case parse-block block src fix of
+                POk declarations rest -> let end = case rest of next : more -> span-start (sp-of next); [] -> bytes-len src in
+                  let range = Span (span-start site) end (span-line site) (span-col site) in
+                  let body = DDeclarationMacro (sp-of keyword) name patterns (decl-spine range declarations) in
+                  POk (if staged then DStage (sp-of keyword) body else body) rest
+                PBad -> PBad)
               PBad -> PBad)
-            PBad -> PBad)
-        other -> parse-marked-decl (if staged then DStage else DMacro) toks src fix)
+          other -> parse-marked-decl (if staged then DStage else DMacro) toks src fix)
       PBad -> PBad)
     [] -> PBad
 
@@ -3148,10 +3182,11 @@ module Cinch.Parse where
             POk params rest2 -> case parse-deriving-clauses rest2 [] of
               POk pre-derives rest2b -> case expect-word-t rest2b "where" of
                 POk _ rest3 -> case parse-fields-deriving False rest3 src of
-                  POk (fields, in-derives) rest4 -> case parse-trailing-deriving rest4 of
+                  POk (fields, in-derives, item-attrs) rest4 -> case parse-trailing-deriving rest4 of
                     POk post-derives rest5 ->
                       let all-derives = pre-derives <> in-derives <> post-derives in
-                      POk (wrap-derive-decl (sp-of t) all-derives (DData (sp-of t) name params fields)) rest5
+                      let base = wrap-derive-decl (sp-of t) all-derives (DData (sp-of t) name params fields) in
+                      POk (attach-item-attrs (sp-of t) name "ctor" item-attrs base) rest5
                     PBad -> PBad
                   PBad -> PBad
                 PBad -> PBad
@@ -3169,10 +3204,11 @@ module Cinch.Parse where
         POk params rest2 -> case parse-deriving-clauses rest2 [] of
           POk pre-derives rest2b -> case expect-word-t rest2b "where" of
             POk _ rest3 -> case parse-fields-deriving True rest3 src of
-              POk (fields, in-derives) rest4 -> case parse-trailing-deriving rest4 of
+              POk (fields, in-derives, item-attrs) rest4 -> case parse-trailing-deriving rest4 of
                 POk post-derives rest5 ->
                   let all-derives = pre-derives <> in-derives <> post-derives in
-                  POk (wrap-derive-decl (sp-of t) all-derives (DRecord (sp-of t) name params fields)) rest5
+                  let base = wrap-derive-decl (sp-of t) all-derives (DRecord (sp-of t) name params fields) in
+                  POk (attach-item-attrs (sp-of t) name "field" item-attrs base) rest5
                 PBad -> PBad
               PBad -> PBad
             PBad -> PBad
@@ -5962,40 +5998,58 @@ module Cinch.Parse where
         parse-deriving-clauses rest []
       _ -> POk [] toks
 
-  parse-fields-deriving :: Bool -> List LToken -> Bytes -> Ps (List (String, TypeExpr), List String)
+  parse-fields-deriving :: Bool -> List LToken -> Bytes -> Ps (List (String, TypeExpr), List String, List (Span, String, String, String))
   parse-fields-deriving evidence toks src = case toks of
     t : rest ->
-      if is-punct-t (lt-token t) "{" then fields-deriving-loop evidence rest src [] []
+      if is-punct-t (lt-token t) "{" then fields-deriving-loop evidence rest src [] [] [] []
       else PBad
     [] -> PBad
 
-  fields-deriving-loop :: Bool -> List LToken -> Bytes -> List (String, TypeExpr) -> List String -> Ps (List (String, TypeExpr), List String)
-  fields-deriving-loop evidence toks src acc derives = case toks of
+  fields-deriving-loop :: Bool -> List LToken -> Bytes -> List (String, TypeExpr) -> List String -> List (Span, String, String) -> List (Span, String, String, String) -> Ps (List (String, TypeExpr), List String, List (Span, String, String, String))
+  fields-deriving-loop evidence toks src acc derives pending item-attrs = case toks of
     t : rest -> case lt-token t of
       TPunct p ->
-        if p == ";" then fields-deriving-loop evidence rest src acc derives
-        else if p == "}" then POk (reverse acc, derives) rest
-        else fields-deriving-step evidence toks src acc derives
-      TEOF -> POk (reverse acc, derives) toks
+        if p == ";" then fields-deriving-loop evidence rest src acc derives pending item-attrs
+        else if p == "}" then POk (reverse acc, derives, reverse item-attrs) rest
+        else fields-deriving-step evidence toks src acc derives pending item-attrs
+      TAttr text ->
+        case parse-custom-attribute text of
+          Some (aname, aargs) ->
+            fields-deriving-loop evidence rest src acc derives (pending <> [(sp-of t, aname, aargs)]) item-attrs
+          None ->
+            fields-deriving-step evidence toks src acc derives pending item-attrs
+      TEOF -> POk (reverse acc, derives, reverse item-attrs) toks
       _ ->
         if at-deriving-clause toks then
           case parse-deriving-clause toks of
-            POk more tail -> fields-deriving-loop evidence tail src acc (derives <> more)
-            PBad -> fields-deriving-step evidence toks src acc derives
-        else fields-deriving-step evidence toks src acc derives
-    [] -> POk (reverse acc, derives) []
+            POk more tail -> fields-deriving-loop evidence tail src acc (derives <> more) pending item-attrs
+            PBad -> fields-deriving-step evidence toks src acc derives pending item-attrs
+        else fields-deriving-step evidence toks src acc derives pending item-attrs
+    [] -> POk (reverse acc, derives, reverse item-attrs) []
 
-  fields-deriving-step :: Bool -> List LToken -> Bytes -> List (String, TypeExpr) -> List String -> Ps (List (String, TypeExpr), List String)
-  fields-deriving-step evidence toks src acc derives =
+  prepend-item-attrs :: String -> List (Span, String, String) -> List (Span, String, String, String) -> List (Span, String, String, String)
+  prepend-item-attrs item-name pending acc = case pending of
+    [] -> acc
+    (sp, aname, aargs) : rest ->
+      prepend-item-attrs item-name rest ((sp, item-name, aname, aargs) : acc)
+
+  fields-deriving-step :: Bool -> List LToken -> Bytes -> List (String, TypeExpr) -> List String -> List (Span, String, String) -> List (Span, String, String, String) -> Ps (List (String, TypeExpr), List String, List (Span, String, String, String))
+  fields-deriving-step evidence toks src acc derives pending item-attrs =
     case (if evidence then parse-record-field toks src else parse-field toks src) of
-      POk f rest -> fields-deriving-loop evidence rest src (f : acc) derives
+      POk f rest ->
+        let item-name = (case f of (n, _) -> n) in
+        let next-attrs = prepend-item-attrs item-name pending item-attrs in
+        fields-deriving-loop evidence rest src (f : acc) derives [] next-attrs
       PBad -> case take-bal toks 0 [] of
         consumed ->
           let sp = run-span toks consumed in
-          fields-deriving-loop evidence (drop-toks toks (list-length consumed)) src (("", TUnmodeled sp (slice-src src sp)) : acc) derives
+          fields-deriving-loop evidence (drop-toks toks (list-length consumed)) src (("", TUnmodeled sp (slice-src src sp)) : acc) derives [] item-attrs
 
-  json-marker-owner :: String
-  json-marker-owner = "__cinch_json__"
+  attach-item-attrs :: Span -> String -> String -> List (Span, String, String, String) -> Decl -> Decl
+  attach-item-attrs sp tname kind attrs base = case attrs of
+    [] -> base
+    (asp, item-name, aname, aargs) : rest ->
+      DDecl sp (DTypeAttr asp tname kind item-name aname aargs) (attach-item-attrs sp tname kind rest base)
 
   wrap-derive-decl :: Span -> List String -> Decl -> Decl
   wrap-derive-decl sp classes d = case classes of
@@ -6004,22 +6058,16 @@ module Cinch.Parse where
       DGeneratedGroup gsp owner prev-csv inner | owner == derive-marker-owner ->
         let prev = parse-csv-nonempty prev-csv in
         DGeneratedGroup gsp derive-marker-owner (join-strings-with "," (prev <> classes)) inner
-      DGeneratedGroup gsp owner payload inner | owner == json-marker-owner ->
-        DGeneratedGroup gsp owner payload (wrap-derive-decl sp classes inner)
+      DDecl dsp first rest ->
+        DDecl dsp first (wrap-derive-decl sp classes rest)
       _ -> DGeneratedGroup sp derive-marker-owner (join-strings-with "," classes) d
-
-  wrap-json-decl :: Span -> String -> Decl -> Decl
-  wrap-json-decl sp raw d = DGeneratedGroup sp json-marker-owner raw d
-
-  wrap-json-list :: List (Span, String) -> Decl -> Decl
-  wrap-json-list js d = case js of
-    [] -> d
-    (sp, raw) : rest -> wrap-json-decl sp raw (wrap-json-list rest d)
 
   unwrap-derive-decl :: Decl -> Decl
   unwrap-derive-decl d = case d of
-    DGeneratedGroup _ owner _ inner | owner == derive-marker-owner || owner == json-marker-owner ->
+    DGeneratedGroup _ owner _ inner | owner == derive-marker-owner ->
       unwrap-derive-decl inner
+    DDecl _ _ rest ->
+      unwrap-derive-decl rest
     _ -> d
 
   parse-csv-nonempty :: String -> List String
@@ -6050,56 +6098,107 @@ module Cinch.Parse where
         else None
       None -> None
 
-  json-attribute :: String -> Option (Result String String)
-  json-attribute text =
+  deriver-attribute :: String -> Option (Result String String)
+  deriver-attribute text =
     let trimmed = string-strip text in
-    if trimmed == "json" then
-      Some (Err "`#[json(...)]` expects a parenthesized list of options")
+    if trimmed == "deriver" then
+      Some (Err "`#[deriver(ClassName)]` expects a class name")
     else case string-index-of "(" trimmed of
       Some open ->
         let end = string-length trimmed in
-        if string-strip (string-take open trimmed) == "json" && open + 2 <= end && string-drop (end - 1) trimmed == ")" then
+        if string-strip (string-take open trimmed) == "deriver" && open + 2 <= end && string-drop (end - 1) trimmed == ")" then
           let inner = string-strip (string-take (end - open - 2) (string-drop (open + 1) trimmed)) in
-          if inner == "" then Some (Err "`#[json(...)]` requires at least one option")
+          if inner == "" then Some (Err "`#[deriver(ClassName)]` requires a non-empty class name")
           else Some (Ok inner)
         else None
       None -> None
 
-  derive-attr-decl :: Span -> Result String (List String) -> List (Span, Result String String) -> Option (Span, String) -> Bool -> List LToken -> Bytes -> List (String, Fix) -> List Decl -> Ps (List Decl)
-  derive-attr-decl site res jattrs repr-opt has-cap toks src fix acc = case toks of
-    t : rest -> if lt-virtual t && is-punct-t (lt-token t) ";" then derive-attr-decl site res jattrs repr-opt has-cap rest src fix acc
+  custom-attr-ident-valid :: List Char -> Bool
+  custom-attr-ident-valid cs = case cs of
+    [] -> False
+    first : rest ->
+      let fc = char-code first in
+      ((97 <= fc && fc <= 122) || fc == 95) && custom-attr-ident-rest rest
+
+  custom-attr-ident-rest :: List Char -> Bool
+  custom-attr-ident-rest cs = case cs of
+    [] -> True
+    ch : rest ->
+      let c = char-code ch in
+      ((97 <= c && c <= 122) || (65 <= c && c <= 90) || (48 <= c && c <= 57) || c == 95 || c == 45)
+        && custom-attr-ident-rest rest
+
+  parse-custom-attribute :: String -> Option (String, String)
+  parse-custom-attribute text =
+    let trimmed = string-strip text in
+    case string-index-of "(" trimmed of
+      Some open ->
+        let end = string-length trimmed in
+        let aname = string-strip (string-take open trimmed) in
+        if custom-attr-ident-valid (unpack aname) && open + 2 <= end && string-drop (end - 1) trimmed == ")" then
+          let inner = string-strip (string-take (end - open - 2) (string-drop (open + 1) trimmed)) in
+          Some (aname, inner)
+        else None
+      None ->
+        if custom-attr-ident-valid (unpack trimmed) then Some (trimmed, "")
+        else None
+
+  stage-decl-target-name :: Decl -> Option String
+  stage-decl-target-name d = case d of
+    DStage _ (DSig _ name _) -> Some name
+    DStage _ (DFun _ name _) -> Some name
+    DStage _ (DDeclarationMacro _ name _ _) -> Some name
+    DDecl _ _ rest -> stage-decl-target-name rest
+    _ -> None
+
+  deriver-attr-decl :: Span -> Result String String -> List LToken -> Bytes -> List (String, Fix) -> List Decl -> Ps (List Decl)
+  deriver-attr-decl site dres toks src fix acc = case toks of
+    t : rest ->
+      if lt-virtual t && is-punct-t (lt-token t) ";" then deriver-attr-decl site dres rest src fix acc
+      else case parse-decl-recover toks src fix of
+        POk d tail -> case dres of
+          Err msg -> decls-loop tail src fix (d : (DUnmodeled site msg) : acc)
+          Ok cls -> case stage-decl-target-name d of
+            Some fn-name -> decls-loop tail src fix (d : (DDeriver site cls fn-name) : acc)
+            None -> decls-loop tail src fix (d : (DUnmodeled site "`#[deriver(...)]` must attach to a `stage` declaration") : acc)
+        PBad -> PBad
+    [] -> PBad
+
+  derive-attr-decl :: Span -> Result String (List String) -> List (Span, String, String) -> Option (Span, String) -> Bool -> List LToken -> Bytes -> List (String, Fix) -> List Decl -> Ps (List Decl)
+  derive-attr-decl site res cattrs repr-opt has-cap toks src fix acc = case toks of
+    t : rest -> if lt-virtual t && is-punct-t (lt-token t) ";" then derive-attr-decl site res cattrs repr-opt has-cap rest src fix acc
       else case lt-token t of
         TAttr text | string-strip text == "capability" ->
-          derive-attr-decl site res jattrs repr-opt True rest src fix acc
+          derive-attr-decl site res cattrs repr-opt True rest src fix acc
         TAttr text -> case derive-attribute text of
           Some res2 ->
             let merged = (case (res, res2) of
               (Ok a, Ok b) -> Ok (a <> b)
               (Err e, _) -> Err e
               (_, Err e) -> Err e) in
-            derive-attr-decl site merged jattrs repr-opt has-cap rest src fix acc
-          None -> case json-attribute text of
-            Some jres ->
-              derive-attr-decl site res (jattrs <> [(sp-of t, jres)]) repr-opt has-cap rest src fix acc
-            None -> case repr-arguments text of
-              Some args -> derive-attr-decl site res jattrs (Some (sp-of t, args)) has-cap rest src fix acc
-              None -> finish-derive-attr-decl site res jattrs repr-opt has-cap toks src fix acc
-        _ -> finish-derive-attr-decl site res jattrs repr-opt has-cap toks src fix acc
+            derive-attr-decl site merged cattrs repr-opt has-cap rest src fix acc
+          None -> case repr-arguments text of
+            Some args -> derive-attr-decl site res cattrs (Some (sp-of t, args)) has-cap rest src fix acc
+            None -> case parse-custom-attribute text of
+              Some (aname, aargs) ->
+                derive-attr-decl site res (cattrs <> [(sp-of t, aname, aargs)]) repr-opt has-cap rest src fix acc
+              None -> finish-derive-attr-decl site res cattrs repr-opt has-cap toks src fix acc
+        _ -> finish-derive-attr-decl site res cattrs repr-opt has-cap toks src fix acc
     [] -> PBad
 
-  collect-json-attr-results :: List (Span, Result String String) -> Result (Span, String) (List (Span, String))
-  collect-json-attr-results xs = case xs of
-    [] -> Ok []
-    (sp, Err msg) : _ -> Err (sp, msg)
-    (sp, Ok raw) : rest -> case collect-json-attr-results rest of
-      Err e -> Err e
-      Ok more -> Ok ((sp, raw) : more)
+  prepend-custom-type-attrs :: String -> String -> List (Span, String, String) -> List Decl -> List Decl
+  prepend-custom-type-attrs tname kind cattrs acc = case cattrs of
+    [] -> acc
+    (sp, aname, aargs) : rest ->
+      prepend-custom-type-attrs tname kind rest ((DTypeAttr sp tname kind "" aname aargs) : acc)
 
-  finish-derive-attr-decl :: Span -> Result String (List String) -> List (Span, Result String String) -> Option (Span, String) -> Bool -> List LToken -> Bytes -> List (String, Fix) -> List Decl -> Ps (List Decl)
-  finish-derive-attr-decl site res jattrs repr-opt has-cap toks src fix acc = case parse-decl-recover toks src fix of
+  finish-derive-attr-decl :: Span -> Result String (List String) -> List (Span, String, String) -> Option (Span, String) -> Bool -> List LToken -> Bytes -> List (String, Fix) -> List Decl -> Ps (List Decl)
+  finish-derive-attr-decl site res cattrs repr-opt has-cap toks src fix acc = case parse-decl-recover toks src fix of
     POk d tail ->
       let inner = unwrap-derive-decl d in
       let is-type-decl = (case inner of DData _ _ _ _ -> True; DRecord _ _ _ _ -> True; _ -> False) in
+      let type-name = (case inner of DData _ n _ _ -> n; DRecord _ n _ _ -> n; _ -> "") in
+      let fn-name = (case inner of DSig _ n _ -> Some n; DFun _ n _ -> Some n; _ -> None) in
       let with-repr = (case repr-opt of
         Some (rs, r) -> (case inner of
           DData _ name _ _ -> (DWrapperLayout rs name r []) : acc
@@ -6111,289 +6210,29 @@ module Cinch.Parse where
         DRecord _ name _ _ -> (DCapability site name) : with-repr
         _ -> (DUnmodeled site "`#[capability]` attaches to a `data` or `record` declaration") : with-repr)
         else with-repr) in
-      case collect-json-attr-results jattrs of
-        Err (jsp, jmsg) -> decls-loop tail src fix (d : (DUnmodeled jsp jmsg) : with-cap)
-        Ok ok-js ->
-          case res of
-            Err msg -> decls-loop tail src fix (d : (DUnmodeled site msg) : with-cap)
-            Ok classes ->
-              let has-classes = (case classes of [] -> False; _ -> True) in
-              let has-js = (case ok-js of [] -> False; _ -> True) in
-              if is-type-decl then
-                let wrapped = wrap-json-list ok-js (wrap-derive-decl site classes d) in
-                decls-loop tail src fix (wrapped : with-cap)
-              else if has-classes then
-                decls-loop tail src fix (d : (DUnmodeled site "`#[derive(...)]` is only supported on `data` and `record` declarations") : with-cap)
-              else if has-js then
-                decls-loop tail src fix (d : (DUnmodeled site "`#[json(...)]` is only supported on `data` and `record` declarations") : with-cap)
-              else decls-loop tail src fix (d : with-cap)
+      let with-cattrs =
+            if is-type-decl then prepend-custom-type-attrs type-name "type" cattrs with-cap
+            else case fn-name of
+              Some fn -> prepend-custom-type-attrs fn "fn" cattrs with-cap
+              None -> prepend-custom-type-attrs "" "other" cattrs with-cap in
+      case res of
+        Err msg -> decls-loop tail src fix (d : (DUnmodeled site msg) : with-cattrs)
+        Ok classes ->
+          let has-classes = (case classes of [] -> False; _ -> True) in
+          if is-type-decl then
+            decls-loop tail src fix ((wrap-derive-decl site classes d) : with-cattrs)
+          else if has-classes then
+            decls-loop tail src fix (d : (DUnmodeled site "`#[derive(...)]` is only supported on `data` and `record` declarations") : with-cattrs)
+          else decls-loop tail src fix (d : with-cattrs)
     PBad -> PBad
 
   -- ------------------------------------------------------------------
-  -- `#[json(...)]` option parsing & label casing (1:1 with seed/src/derive.rs)
-  -- ------------------------------------------------------------------
-
-  record JsonDeriveOptions where
-    jd-field-label :: String
-    jd-drop-prefix :: String
-    jd-ctor-tag :: String
-    jd-sum-mode :: String
-    jd-tag-field :: String
-    jd-contents-field :: String
-    jd-omit-nothing :: Bool
-    jd-allow-omitted :: Bool
-    jd-reject-unknown :: Bool
-    jd-unwrap-unary :: Bool
-    jd-tag-single :: Bool
-    jd-all-nullary-str :: Bool
-
-  default-json-derive-options :: JsonDeriveOptions
-  default-json-derive-options =
-    JsonDeriveOptions "identity" "" "identity" "tagged_object" "tag" "contents" False True False False False True
-
-  split-json-attr-items :: List Char -> Bool -> Bool -> List Char -> List String
-  split-json-attr-items cs in-str esc cur = case cs of
-    [] ->
-      let s = string-strip (pack (reverse cur)) in
-      if s == "" then [] else [s]
-    ch : rest ->
-      if in-str then
-        if esc then split-json-attr-items rest True False (ch : cur)
-        else if char-code ch == 92 then split-json-attr-items rest True True (ch : cur)
-        else if char-code ch == 34 then split-json-attr-items rest False False (ch : cur)
-        else split-json-attr-items rest True False (ch : cur)
-      else if char-code ch == 34 then split-json-attr-items rest True False (ch : cur)
-      else if char-code ch == 44 then
-        let s = string-strip (pack (reverse cur)) in
-        let more = split-json-attr-items rest False False [] in
-        if s == "" then more else s : more
-      else split-json-attr-items rest False False (ch : cur)
-
-  unescape-json-attr-chars :: List Char -> Result String (List Char)
-  unescape-json-attr-chars cs = case cs of
-    [] -> Ok []
-    ch : rest ->
-      if char-code ch == 92 then
-        case rest of
-          [] -> Err "unterminated escape in `#[json(...)]` string"
-          e : more ->
-            let decoded =
-                  if char-code e == 34 then '"'
-                  else if char-code e == 92 then '\\'
-                  else if char-code e == 110 then '\n'
-                  else if char-code e == 116 then '\t'
-                  else if char-code e == 114 then '\r'
-                  else e in
-            case unescape-json-attr-chars more of
-              Err err -> Err err
-              Ok tail -> Ok (decoded : tail)
-      else case unescape-json-attr-chars rest of
-        Err err -> Err err
-        Ok tail -> Ok (ch : tail)
-
-  unquote-json-attr-str :: String -> String -> Result String String
-  unquote-json-attr-str raw key =
-    let s = string-strip raw in
-    let n = string-length s in
-    if n < 2 || string-take 1 s /= "\"" || string-drop (n - 1) s /= "\"" then
-      Err ("`#[json(" <> key <> " = ...)]` expects a quoted string literal")
-    else
-      let inner = string-take (n - 2) (string-drop 1 s) in
-      case unescape-json-attr-chars (unpack inner) of
-        Err e -> Err e
-        Ok cs -> Ok (pack cs)
-
-  parse-json-attr-bool :: Option String -> String -> Result String Bool
-  parse-json-attr-bool opt key = case opt of
-    None -> Ok True
-    Some raw ->
-      let v = string-strip raw in
-      if v == "true" || v == "True" then Ok True
-      else if v == "false" || v == "False" then Ok False
-      else Err ("`#[json(" <> key <> " = " <> v <> ")]` expects `true` or `false`")
-
-  parse-json-attr-casing :: String -> String -> Result String String
-  parse-json-attr-casing raw key = case unquote-json-attr-str raw key of
-    Err e -> Err e
-    Ok s ->
-      if s == "identity" || s == "snake_case" || s == "camel_case" || s == "kebab_case" then Ok s
-      else Err ("unknown `" <> key <> "` value `" <> s <> "` in `#[json(...)]`")
-
-  apply-json-attr-item :: String -> JsonDeriveOptions -> Result String JsonDeriveOptions
-  apply-json-attr-item item o =
-    let kv = (case string-index-of "=" item of
-          Some idx -> (string-strip (string-take idx item), Some (string-strip (string-drop (idx + 1) item)))
-          None -> (string-strip item, None)) in
-    case kv of
-      (key, val-opt) ->
-        if key == "field_label" then
-          case val-opt of
-            None -> Err "`#[json(field_label = \"...\")]` requires a value"
-            Some v -> case parse-json-attr-casing v "field_label" of
-              Err e -> Err e
-              Ok c -> Ok (JsonDeriveOptions c o.jd-drop-prefix o.jd-ctor-tag o.jd-sum-mode o.jd-tag-field o.jd-contents-field o.jd-omit-nothing o.jd-allow-omitted o.jd-reject-unknown o.jd-unwrap-unary o.jd-tag-single o.jd-all-nullary-str)
-        else if key == "drop_prefix" then
-          case val-opt of
-            None -> Err "`#[json(drop_prefix = \"...\")]` requires a value"
-            Some v -> case unquote-json-attr-str v "drop_prefix" of
-              Err e -> Err e
-              Ok p -> Ok (JsonDeriveOptions o.jd-field-label p o.jd-ctor-tag o.jd-sum-mode o.jd-tag-field o.jd-contents-field o.jd-omit-nothing o.jd-allow-omitted o.jd-reject-unknown o.jd-unwrap-unary o.jd-tag-single o.jd-all-nullary-str)
-        else if key == "constructor_tag" then
-          case val-opt of
-            None -> Err "`#[json(constructor_tag = \"...\")]` requires a value"
-            Some v -> case parse-json-attr-casing v "constructor_tag" of
-              Err e -> Err e
-              Ok c -> Ok (JsonDeriveOptions o.jd-field-label o.jd-drop-prefix c o.jd-sum-mode o.jd-tag-field o.jd-contents-field o.jd-omit-nothing o.jd-allow-omitted o.jd-reject-unknown o.jd-unwrap-unary o.jd-tag-single o.jd-all-nullary-str)
-        else if key == "sum" then
-          case val-opt of
-            None -> Err "`#[json(sum = \"...\")]` requires a value"
-            Some v -> case unquote-json-attr-str v "sum" of
-              Err e -> Err e
-              Ok m ->
-                if m == "tagged_object" || m == "untagged" || m == "object_with_single_field" || m == "two_elem_array" then
-                  Ok (JsonDeriveOptions o.jd-field-label o.jd-drop-prefix o.jd-ctor-tag m o.jd-tag-field o.jd-contents-field o.jd-omit-nothing o.jd-allow-omitted o.jd-reject-unknown o.jd-unwrap-unary o.jd-tag-single o.jd-all-nullary-str)
-                else Err ("unknown `sum` mode `" <> m <> "` in `#[json(...)]`")
-        else if key == "tag_field" then
-          case val-opt of
-            None -> Err "`#[json(tag_field = \"...\")]` requires a value"
-            Some v -> case unquote-json-attr-str v "tag_field" of
-              Err e -> Err e
-              Ok tf -> Ok (JsonDeriveOptions o.jd-field-label o.jd-drop-prefix o.jd-ctor-tag o.jd-sum-mode tf o.jd-contents-field o.jd-omit-nothing o.jd-allow-omitted o.jd-reject-unknown o.jd-unwrap-unary o.jd-tag-single o.jd-all-nullary-str)
-        else if key == "contents_field" then
-          case val-opt of
-            None -> Err "`#[json(contents_field = \"...\")]` requires a value"
-            Some v -> case unquote-json-attr-str v "contents_field" of
-              Err e -> Err e
-              Ok cf -> Ok (JsonDeriveOptions o.jd-field-label o.jd-drop-prefix o.jd-ctor-tag o.jd-sum-mode o.jd-tag-field cf o.jd-omit-nothing o.jd-allow-omitted o.jd-reject-unknown o.jd-unwrap-unary o.jd-tag-single o.jd-all-nullary-str)
-        else if key == "omit_nothing" then
-          case parse-json-attr-bool val-opt "omit_nothing" of
-            Err e -> Err e
-            Ok b -> Ok (JsonDeriveOptions o.jd-field-label o.jd-drop-prefix o.jd-ctor-tag o.jd-sum-mode o.jd-tag-field o.jd-contents-field b o.jd-allow-omitted o.jd-reject-unknown o.jd-unwrap-unary o.jd-tag-single o.jd-all-nullary-str)
-        else if key == "allow_omitted_fields" then
-          case parse-json-attr-bool val-opt "allow_omitted_fields" of
-            Err e -> Err e
-            Ok b -> Ok (JsonDeriveOptions o.jd-field-label o.jd-drop-prefix o.jd-ctor-tag o.jd-sum-mode o.jd-tag-field o.jd-contents-field o.jd-omit-nothing b o.jd-reject-unknown o.jd-unwrap-unary o.jd-tag-single o.jd-all-nullary-str)
-        else if key == "reject_unknown" then
-          case parse-json-attr-bool val-opt "reject_unknown" of
-            Err e -> Err e
-            Ok b -> Ok (JsonDeriveOptions o.jd-field-label o.jd-drop-prefix o.jd-ctor-tag o.jd-sum-mode o.jd-tag-field o.jd-contents-field o.jd-omit-nothing o.jd-allow-omitted b o.jd-unwrap-unary o.jd-tag-single o.jd-all-nullary-str)
-        else if key == "unwrap_unary_records" then
-          case parse-json-attr-bool val-opt "unwrap_unary_records" of
-            Err e -> Err e
-            Ok b -> Ok (JsonDeriveOptions o.jd-field-label o.jd-drop-prefix o.jd-ctor-tag o.jd-sum-mode o.jd-tag-field o.jd-contents-field o.jd-omit-nothing o.jd-allow-omitted o.jd-reject-unknown b o.jd-tag-single o.jd-all-nullary-str)
-        else if key == "tag_single_constructors" then
-          case parse-json-attr-bool val-opt "tag_single_constructors" of
-            Err e -> Err e
-            Ok b -> Ok (JsonDeriveOptions o.jd-field-label o.jd-drop-prefix o.jd-ctor-tag o.jd-sum-mode o.jd-tag-field o.jd-contents-field o.jd-omit-nothing o.jd-allow-omitted o.jd-reject-unknown o.jd-unwrap-unary b o.jd-all-nullary-str)
-        else if key == "all_nullary_to_string_tag" then
-          case parse-json-attr-bool val-opt "all_nullary_to_string_tag" of
-            Err e -> Err e
-            Ok b -> Ok (JsonDeriveOptions o.jd-field-label o.jd-drop-prefix o.jd-ctor-tag o.jd-sum-mode o.jd-tag-field o.jd-contents-field o.jd-omit-nothing o.jd-allow-omitted o.jd-reject-unknown o.jd-unwrap-unary o.jd-tag-single b)
-        else Err ("unknown option `" <> key <> "` in `#[json(...)]`")
-
-  apply-json-attr-items :: List String -> JsonDeriveOptions -> Result String JsonDeriveOptions
-  apply-json-attr-items items opts = case items of
-    [] -> Ok opts
-    item : rest -> case apply-json-attr-item item opts of
-      Err e -> Err e
-      Ok next -> apply-json-attr-items rest next
-
-  parse-json-attr-raws :: List String -> JsonDeriveOptions -> Result String JsonDeriveOptions
-  parse-json-attr-raws raws opts = case raws of
-    [] -> Ok opts
-    raw : rest ->
-      let items = split-json-attr-items (unpack raw) False False [] in
-      case items of
-        [] -> Err "`#[json(...)]` requires at least one option"
-        _ -> case apply-json-attr-items items opts of
-          Err e -> Err e
-          Ok next -> parse-json-attr-raws rest next
-
-  derive-char-lower :: Char -> Char
-  derive-char-lower c =
-    let code = char-code c in
-    if code >= 65 && code <= 90 then
-      case char-from-code (code + 32) of
-        Some lc -> lc
-        None -> c
-    else c
-
-  derive-char-upper :: Char -> Char
-  derive-char-upper c =
-    let code = char-code c in
-    if code >= 97 && code <= 122 then
-      case char-from-code (code - 32) of
-        Some uc -> uc
-        None -> c
-    else c
-
-  derive-is-upper :: Char -> Bool
-  derive-is-upper c = let code = char-code c in code >= 65 && code <= 90
-
-  derive-is-lower :: Char -> Bool
-  derive-is-lower c = let code = char-code c in code >= 97 && code <= 122
-
-  derive-is-digit :: Char -> Bool
-  derive-is-digit c = let code = char-code c in code >= 48 && code <= 57
-
-  derive-sep-case-chars :: Char -> Bool -> Bool -> List Char -> List Char
-  derive-sep-case-chars sep prev-ld prev-up cs = case cs of
-    [] -> []
-    c : rest ->
-      let code = char-code c in
-      if code == 45 || code == 95 then
-        sep : (derive-sep-case-chars sep False False rest)
-      else if derive-is-upper c then
-        let lc = derive-char-lower c in
-        let next-lower = (case rest of n : _ -> derive-is-lower n; [] -> False) in
-        let tail = derive-sep-case-chars sep False True rest in
-        if prev-ld || (prev-up && next-lower) then sep : (lc : tail)
-        else lc : tail
-      else
-        c : (derive-sep-case-chars sep (derive-is-lower c || derive-is-digit c) False rest)
-
-  derive-camel-case-chars :: Bool -> Bool -> List Char -> List Char
-  derive-camel-case-chars first cap-next cs = case cs of
-    [] -> []
-    c : rest ->
-      let code = char-code c in
-      if code == 45 || code == 95 then
-        derive-camel-case-chars first (not first) rest
-      else if first then
-        (derive-char-lower c) : (derive-camel-case-chars False False rest)
-      else if cap-next then
-        (derive-char-upper c) : (derive-camel-case-chars False False rest)
-      else
-        c : (derive-camel-case-chars False False rest)
-
-  derive-apply-casing :: String -> String -> String
-  derive-apply-casing casing s =
-    if casing == "snake_case" then pack (derive-sep-case-chars '_' False False (unpack s))
-    else if casing == "kebab_case" then pack (derive-sep-case-chars '-' False False (unpack s))
-    else if casing == "camel_case" then pack (derive-camel-case-chars True False (unpack s))
-    else s
-
-  derive-transform-field :: JsonDeriveOptions -> String -> String
-  derive-transform-field opts raw =
-    let p = opts.jd-drop-prefix in
-    let stripped = if p /= "" && string-starts-with p raw then string-drop (string-length p) raw else raw in
-    derive-apply-casing (opts.jd-field-label) stripped
-
-  derive-transform-ctor :: JsonDeriveOptions -> String -> String
-  derive-transform-ctor opts raw = derive-apply-casing (opts.jd-ctor-tag) raw
-
-  -- ------------------------------------------------------------------
-  -- Direct O(N) AST Expansion for `deriving`
+  -- Direct O(N) AST Expansion for built-in `deriving` (`Generic`, `Eq`, `Show`);
+  -- all other classes defer to `DPendingDerive` for library derivers in `Cinch.Stage`.
   -- ------------------------------------------------------------------
 
   derive-generic-alias :: String
   derive-generic-alias = "__CinchGeneric"
-
-  derive-json-types-alias :: String
-  derive-json-types-alias = "__CinchJsonTypes"
-
-  derive-json-generic-alias :: String
-  derive-json-generic-alias = "__CinchJsonGeneric"
 
   derive-show-alias :: String
   derive-show-alias = "__CinchShow"
@@ -6851,421 +6690,18 @@ module Cinch.Parse where
       derive-simple-inst sp ("Show_" <> derive-sanitize-ident tname) params bounds cls-ty
         [DFun sp "show" [([PVar sp "__x"], body)]]
 
-  -- Direct O(N) `ToJSON` deriving.
-  derive-json-val-array :: Span -> List Expr -> Expr
-  derive-json-val-array sp elems =
-    derive-con-expr sp (derive-json-types-alias <> ".VArray") [derive-json-arr-spine sp elems]
-
-  derive-json-arr-spine :: Span -> List Expr -> Expr
-  derive-json-arr-spine sp elems = case elems of
-    [] -> derive-con-expr sp (derive-json-types-alias <> ".ArrNil") []
-    h : t -> derive-con-expr sp (derive-json-types-alias <> ".ArrCons") [h, derive-json-arr-spine sp t]
-
-  derive-json-enc-array :: Span -> List Expr -> Expr
-  derive-json-enc-array sp encs = case encs of
-    [] -> EVar sp (derive-json-types-alias <> ".empty-array-encoding")
-    _ -> derive-expr-app sp (EVar sp (derive-json-generic-alias <> ".json-array-encoding")) [derive-list-expr sp encs]
-
-  derive-rec-pairs-expr :: Span -> List DeriveField -> JsonDeriveOptions -> Nat -> Expr
-  derive-rec-pairs-expr sp fs opts idx = case fs of
-    [] -> derive-con-expr sp "Nil" []
-    (MkDeriveField opt-name _ _ is-opt) : rest ->
-      let raw = (case opt-name of Some n -> n; None -> "_") in
-      let lbl = derive-transform-field opts raw in
-      let var = EVar sp ("__g" <> nat-to-string idx) in
-      let tail = derive-rec-pairs-expr sp rest opts (idx + 1) in
-      if opts.jd-omit-nothing && is-opt then
-        derive-expr-app sp (EVar sp (derive-json-generic-alias <> ".json-opt-pair-cons")) [ELitStr sp lbl, var, tail]
-      else
-        let pair-e = derive-con-expr sp (derive-json-types-alias <> ".Pair")
-              [ELitStr sp lbl, derive-expr-app sp (EVar sp (derive-json-types-alias <> ".to-json")) [var]] in
-        derive-con-expr sp "Cons" [pair-e, tail]
-
-  derive-rec-series-expr :: Span -> List DeriveField -> JsonDeriveOptions -> Nat -> Expr
-  derive-rec-series-expr sp fs opts idx = case fs of
-    [] -> derive-con-expr sp (derive-json-types-alias <> ".SeriesNil") []
-    (MkDeriveField opt-name _ _ is-opt) : rest ->
-      let raw = (case opt-name of Some n -> n; None -> "_") in
-      let lbl = derive-transform-field opts raw in
-      let var = EVar sp ("__g" <> nat-to-string idx) in
-      let tail = derive-rec-series-expr sp rest opts (idx + 1) in
-      if opts.jd-omit-nothing && is-opt then
-        derive-expr-app sp (EVar sp (derive-json-generic-alias <> ".json-opt-series-cons")) [ELitStr sp lbl, var, tail]
-      else
-        derive-expr-app sp (EVar sp (derive-json-generic-alias <> ".json-series-cons")) [ELitStr sp lbl, var, tail]
-
-  derive-to-json-field-elems :: Span -> Nat -> Nat -> List Expr
-  derive-to-json-field-elems sp idx n =
-    if idx >= n then []
-    else
-      let e = derive-expr-app sp (EVar sp (derive-json-types-alias <> ".to-json")) [EVar sp ("__g" <> nat-to-string idx)] in
-      e : (derive-to-json-field-elems sp (idx + 1) n)
-
-  derive-to-enc-field-elems :: Span -> Nat -> Nat -> List Expr
-  derive-to-enc-field-elems sp idx n =
-    if idx >= n then []
-    else
-      let e = derive-expr-app sp (EVar sp (derive-json-types-alias <> ".to-encoding")) [EVar sp ("__g" <> nat-to-string idx)] in
-      e : (derive-to-enc-field-elems sp (idx + 1) n)
-
-  derive-ctor-payload-to-json :: Span -> DeriveCtor -> JsonDeriveOptions -> Expr
-  derive-ctor-payload-to-json sp ctor opts = case ctor of
-    MkDeriveCtor _ is-rec fs ->
-      let n = derive-field-count fs in
-      if is-rec then
-        derive-expr-app sp (EVar sp (derive-json-types-alias <> ".object")) [derive-rec-pairs-expr sp fs opts 0]
-      else if n == 0 then derive-json-val-array sp []
-      else if n == 1 then derive-expr-app sp (EVar sp (derive-json-types-alias <> ".to-json")) [EVar sp "__g0"]
-      else derive-json-val-array sp (derive-to-json-field-elems sp 0 n)
-
-  derive-ctor-payload-to-enc :: Span -> DeriveCtor -> JsonDeriveOptions -> Expr
-  derive-ctor-payload-to-enc sp ctor opts = case ctor of
-    MkDeriveCtor _ is-rec fs ->
-      let n = derive-field-count fs in
-      if is-rec then
-        if n == 0 then EVar sp (derive-json-types-alias <> ".empty-object-encoding")
-        else derive-expr-app sp (EVar sp (derive-json-types-alias <> ".pairs")) [derive-rec-series-expr sp fs opts 0]
-      else if n == 0 then EVar sp (derive-json-types-alias <> ".empty-array-encoding")
-      else if n == 1 then derive-expr-app sp (EVar sp (derive-json-types-alias <> ".to-encoding")) [EVar sp "__g0"]
-      else derive-json-enc-array sp (derive-to-enc-field-elems sp 0 n)
-
-  derive-ctor-sum-to-json :: Span -> DeriveCtor -> JsonDeriveOptions -> Expr
-  derive-ctor-sum-to-json sp ctor opts = case ctor of
-    MkDeriveCtor cname is-rec fs ->
-      let tag = derive-transform-ctor opts cname in
-      let mode = opts.jd-sum-mode in
-      if mode == "untagged" then derive-ctor-payload-to-json sp ctor opts
-      else if mode == "object_with_single_field" then
-        let pair-e = derive-con-expr sp (derive-json-types-alias <> ".Pair")
-              [ELitStr sp tag, derive-ctor-payload-to-json sp ctor opts] in
-        derive-expr-app sp (EVar sp (derive-json-types-alias <> ".object")) [derive-list-expr sp [pair-e]]
-      else if mode == "two_elem_array" then
-        derive-json-val-array sp
-          [ derive-con-expr sp (derive-json-types-alias <> ".VString") [ELitStr sp tag]
-          , derive-ctor-payload-to-json sp ctor opts
-          ]
-      else
-        let tag-pair = derive-con-expr sp (derive-json-types-alias <> ".Pair")
-              [ELitStr sp (opts.jd-tag-field), derive-con-expr sp (derive-json-types-alias <> ".VString") [ELitStr sp tag]] in
-        let n = derive-field-count fs in
-        let ps =
-              if is-rec then derive-con-expr sp "Cons" [tag-pair, derive-rec-pairs-expr sp fs opts 0]
-              else if n == 0 then derive-list-expr sp [tag-pair]
-              else
-                let cpair = derive-con-expr sp (derive-json-types-alias <> ".Pair")
-                      [ELitStr sp (opts.jd-contents-field), derive-ctor-payload-to-json sp ctor opts] in
-                derive-list-expr sp [tag-pair, cpair] in
-        derive-expr-app sp (EVar sp (derive-json-types-alias <> ".object")) [ps]
-
-  derive-ctor-sum-to-enc :: Span -> DeriveCtor -> JsonDeriveOptions -> Expr
-  derive-ctor-sum-to-enc sp ctor opts = case ctor of
-    MkDeriveCtor cname is-rec fs ->
-      let tag = derive-transform-ctor opts cname in
-      let tag-enc = derive-expr-app sp (EVar sp (derive-json-types-alias <> ".string-encoding")) [ELitStr sp tag] in
-      let mode = opts.jd-sum-mode in
-      if mode == "untagged" then derive-ctor-payload-to-enc sp ctor opts
-      else if mode == "object_with_single_field" then
-        let ser = derive-con-expr sp (derive-json-types-alias <> ".SeriesCons")
-              [ELitStr sp tag, derive-ctor-payload-to-enc sp ctor opts, derive-con-expr sp (derive-json-types-alias <> ".SeriesNil") []] in
-        derive-expr-app sp (EVar sp (derive-json-types-alias <> ".pairs")) [ser]
-      else if mode == "two_elem_array" then
-        derive-json-enc-array sp [tag-enc, derive-ctor-payload-to-enc sp ctor opts]
-      else
-        let n = derive-field-count fs in
-        let ser =
-              if is-rec then
-                derive-con-expr sp (derive-json-types-alias <> ".SeriesCons")
-                  [ELitStr sp (opts.jd-tag-field), tag-enc, derive-rec-series-expr sp fs opts 0]
-              else if n == 0 then
-                derive-con-expr sp (derive-json-types-alias <> ".SeriesCons")
-                  [ELitStr sp (opts.jd-tag-field), tag-enc, derive-con-expr sp (derive-json-types-alias <> ".SeriesNil") []]
-              else
-                let tail = derive-con-expr sp (derive-json-types-alias <> ".SeriesCons")
-                      [ELitStr sp (opts.jd-contents-field), derive-ctor-payload-to-enc sp ctor opts, derive-con-expr sp (derive-json-types-alias <> ".SeriesNil") []] in
-                derive-con-expr sp (derive-json-types-alias <> ".SeriesCons")
-                  [ELitStr sp (opts.jd-tag-field), tag-enc, tail] in
-        derive-expr-app sp (EVar sp (derive-json-types-alias <> ".pairs")) [ser]
-
-  derive-is-unwrapped :: DeriveShape -> JsonDeriveOptions -> Bool
-  derive-is-unwrapped shape opts = case shape of
-    MkDeriveShape _ _ is-rec is-nt ctors _ ->
-      is-nt || (is-rec && opts.jd-unwrap-unary && (case ctors of [MkDeriveCtor _ _ [_]] -> True; _ -> False))
-
-  derive-use-sum :: DeriveShape -> JsonDeriveOptions -> Bool
-  derive-use-sum shape opts = case shape of
-    MkDeriveShape _ _ _ _ ctors _ ->
-      let n = derive-ctor-count ctors in
-      n > 1 || (n == 1 && opts.jd-tag-single)
-
-  derive-use-string-tag :: DeriveShape -> JsonDeriveOptions -> Bool
-  derive-use-string-tag shape opts = case shape of
-    MkDeriveShape _ _ is-rec _ ctors _ ->
-      not is-rec && derive-all-nullary ctors && opts.jd-all-nullary-str
-
-  derive-to-json-alts :: Span -> List DeriveCtor -> Bool -> Bool -> Bool -> JsonDeriveOptions -> Bool -> List (Pat, Expr)
-  derive-to-json-alts sp cs unwrap as-str-tag as-sum opts is-enc = case cs of
-    [] -> []
-    ctor : rest -> case ctor of
-      MkDeriveCtor cname _ fs ->
-        let n = derive-field-count fs in
-        let pats = derive-var-pats sp "__g" 0 n in
-        let rhs =
-              if unwrap then
-                derive-expr-app sp (EVar sp (derive-json-types-alias <> (if is-enc then ".to-encoding" else ".to-json"))) [EVar sp "__g0"]
-              else if as-str-tag then
-                let tag = derive-transform-ctor opts cname in
-                if is-enc then derive-expr-app sp (EVar sp (derive-json-types-alias <> ".string-encoding")) [ELitStr sp tag]
-                else derive-con-expr sp (derive-json-types-alias <> ".VString") [ELitStr sp tag]
-              else if as-sum then
-                if is-enc then derive-ctor-sum-to-enc sp ctor opts
-                else derive-ctor-sum-to-json sp ctor opts
-              else
-                if is-enc then derive-ctor-payload-to-enc sp ctor opts
-                else derive-ctor-payload-to-json sp ctor opts in
-        (derive-con-pat sp cname pats, rhs) : (derive-to-json-alts sp rest unwrap as-str-tag as-sum opts is-enc)
-
-  derive-expand-to-json :: DeriveShape -> JsonDeriveOptions -> Decl
-  derive-expand-to-json shape opts = case shape of
-    MkDeriveShape tname params _ _ ctors sp ->
-      let unwrap = derive-is-unwrapped shape opts in
-      let as-str = derive-use-string-tag shape opts in
-      let as-sum = not unwrap && derive-use-sum shape opts in
-      let jalts = derive-to-json-alts sp ctors unwrap as-str as-sum opts False in
-      let ealts = derive-to-json-alts sp ctors unwrap as-str as-sum opts True in
-      let jbody = ECase sp (EVar sp "__x") (alt-spine sp jalts) in
-      let ebody = ECase sp (EVar sp "__x") (alt-spine sp ealts) in
-      let used = derive-shape-used-params shape in
-      let bounds = derive-param-bounds sp (derive-json-types-alias <> ".ToJSON") used 0 in
-      let cls-ty = derive-ty-app sp (TName sp (derive-json-types-alias <> ".ToJSON")) [derive-applied-type shape] in
-      derive-simple-inst sp ("ToJSON_" <> derive-sanitize-ident tname) params bounds cls-ty
-        [ DFun sp "to-json" [([PVar sp "__x"], jbody)]
-        , DFun sp "to-encoding" [([PVar sp "__x"], ebody)]
-        ]
-
-  -- Direct O(N) `FromJSON` deriving.
-  derive-parser-pure :: Span -> Expr -> Expr
-  derive-parser-pure sp e = derive-expr-app sp (EVar sp (derive-json-types-alias <> ".parser-pure")) [e]
-
-  derive-parser-bind :: Span -> Expr -> Pat -> Expr -> Expr
-  derive-parser-bind sp p pat k =
-    derive-expr-app sp (EVar sp (derive-json-types-alias <> ".parser-bind")) [p, ELam sp [pat] k]
-
-  derive-parser-fail :: Span -> Expr -> Expr
-  derive-parser-fail sp msg = derive-expr-app sp (EVar sp (derive-json-types-alias <> ".parser-fail")) [msg]
-
-  derive-parser-step :: Span -> Expr -> Pat -> Expr -> Expr
-  derive-parser-step sp p pat cont =
-    let run = derive-expr-app sp (EVar sp (derive-json-types-alias <> ".run-parser")) [p, EVar sp "__path"] in
-    ECase sp run (alt-spine sp
-      [ (derive-con-pat sp "Err" [PVar sp "__e"], derive-con-expr sp "Err" [EVar sp "__e"])
-      , (derive-con-pat sp "Ok" [pat], cont)
-      ])
-
-  derive-parse-rec-fields-chain :: Span -> String -> List DeriveField -> JsonDeriveOptions -> String -> Nat -> Nat -> Expr
-  derive-parse-rec-fields-chain sp cname fs opts obj-var idx total = case fs of
-    [] -> derive-con-expr sp "Ok" [derive-con-expr sp cname (derive-var-exprs sp "__g" 0 total)]
-    (MkDeriveField opt-name _ _ is-opt) : rest ->
-      let raw = (case opt-name of Some n -> n; None -> "_") in
-      let lbl = derive-transform-field opts raw in
-      let helper = if (opts.jd-omit-nothing || opts.jd-allow-omitted) && is-opt then ".explicit-parse-field-maybe" else ".explicit-parse-field" in
-      let fp = derive-expr-app sp (EVar sp (derive-json-types-alias <> helper))
-            [EVar sp (derive-json-types-alias <> ".parse-json"), EVar sp obj-var, ELitStr sp lbl] in
-      let cont = derive-parse-rec-fields-chain sp cname rest opts obj-var (idx + 1) total in
-      derive-parser-step sp fp (PVar sp ("__g" <> nat-to-string idx)) cont
-
-  derive-allowed-field-exprs :: Span -> List DeriveField -> JsonDeriveOptions -> List Expr
-  derive-allowed-field-exprs sp fs opts = case fs of
-    [] -> []
-    (MkDeriveField opt-name _ _ _) : rest ->
-      let raw = (case opt-name of Some n -> n; None -> "_") in
-      (ELitStr sp (derive-transform-field opts raw)) : (derive-allowed-field-exprs sp rest opts)
-
-  derive-parse-rec-from-obj :: Span -> DeriveCtor -> JsonDeriveOptions -> Option String -> String -> Expr
-  derive-parse-rec-from-obj sp ctor opts extra-tag obj-var = case ctor of
-    MkDeriveCtor cname _ fs ->
-      let n = derive-field-count fs in
-      let parsed = derive-parse-rec-fields-chain sp cname fs opts obj-var 0 n in
-      let body =
-            if opts.jd-reject-unknown then
-              let base = derive-allowed-field-exprs sp fs opts in
-              let allowed = (case extra-tag of Some tk -> (ELitStr sp tk) : base; None -> base) in
-              let chk = derive-expr-app sp (EVar sp (derive-json-generic-alias <> ".json-check-unknown-keys"))
-                    [derive-list-expr sp allowed, EVar sp obj-var] in
-              derive-parser-step sp chk (PWild sp) parsed
-            else parsed in
-      derive-con-expr sp (derive-json-types-alias <> ".MkParser") [ELam sp [PVar sp "__path"] body]
-
-  derive-parse-pos-chain :: Span -> String -> Nat -> Nat -> Expr
-  derive-parse-pos-chain sp cname idx total =
-    if idx >= total then
-      derive-con-expr sp "Ok" [derive-con-expr sp cname (derive-var-exprs sp "__g" 0 total)]
-    else
-      let p = derive-expr-app sp (EVar sp (derive-json-types-alias <> ".parse-json")) [EVar sp ("__v" <> nat-to-string idx)] in
-      derive-parser-step sp p (PVar sp ("__g" <> nat-to-string idx)) (derive-parse-pos-chain sp cname (idx + 1) total)
-
-  derive-arr-pat :: Span -> Nat -> Nat -> Pat
-  derive-arr-pat sp idx total =
-    if idx >= total then derive-con-pat sp (derive-json-types-alias <> ".ArrNil") []
-    else derive-con-pat sp (derive-json-types-alias <> ".ArrCons")
-      [PVar sp ("__v" <> nat-to-string idx), derive-arr-pat sp (idx + 1) total]
-
-  derive-parse-ctor-payload :: Span -> DeriveCtor -> JsonDeriveOptions -> Expr -> Expr
-  derive-parse-ctor-payload sp ctor opts val-e = case ctor of
-    MkDeriveCtor cname is-rec fs ->
-      let n = derive-field-count fs in
-      if is-rec then
-        derive-expr-app sp (EVar sp (derive-json-types-alias <> ".with-object"))
-          [ELitStr sp cname, ELam sp [PVar sp "__obj"] (derive-parse-rec-from-obj sp ctor opts None "__obj"), val-e]
-      else if n == 0 then
-        derive-expr-app sp (EVar sp (derive-json-types-alias <> ".with-array"))
-          [ ELitStr sp cname
-          , ELam sp [PVar sp "__arr"] (derive-expr-app sp (EVar sp (derive-json-generic-alias <> ".json-expect-empty-array")) [derive-con-expr sp cname [], EVar sp "__arr"])
-          , val-e
-          ]
-      else if n == 1 then
-        derive-parser-bind sp
-          (derive-expr-app sp (EVar sp (derive-json-types-alias <> ".parse-json")) [val-e])
-          (PVar sp "__g0")
-          (derive-parser-pure sp (derive-con-expr sp cname [EVar sp "__g0"]))
-      else
-        let fail-run = derive-expr-app sp (EVar sp (derive-json-types-alias <> ".run-parser"))
-              [derive-parser-fail sp (ELitStr sp ("expected JSON array of length " <> nat-to-string n <> " for " <> cname)), EVar sp "__path"] in
-        let arr-case = ECase sp (EVar sp "__arr") (alt-spine sp
-              [ (derive-arr-pat sp 0 n, derive-parse-pos-chain sp cname 0 n)
-              , (PWild sp, fail-run)
-              ]) in
-        let arr-parser = derive-con-expr sp (derive-json-types-alias <> ".MkParser") [ELam sp [PVar sp "__path"] arr-case] in
-        derive-expr-app sp (EVar sp (derive-json-types-alias <> ".with-array"))
-          [ELitStr sp cname, ELam sp [PVar sp "__arr"] arr-parser, val-e]
-
-  derive-tag-fallback :: Span -> String -> String -> Expr
-  derive-tag-fallback sp tname tag-var =
-    derive-parser-fail sp
-      (derive-expr-app sp (EVar sp (derive-string-alias <> ".string-concat"))
-        [ELitStr sp ("unknown constructor tag for " <> tname <> ": "), EVar sp tag-var])
-
-  derive-str-tag-dispatch :: Span -> String -> List DeriveCtor -> JsonDeriveOptions -> Expr
-  derive-str-tag-dispatch sp tname cs opts = case cs of
-    [] -> derive-tag-fallback sp tname "__tag"
-    (MkDeriveCtor cname _ _) : rest ->
-      let tag = derive-transform-ctor opts cname in
-      let cond = derive-expr-app sp (EVar sp (derive-json-generic-alias <> ".json-str-eq")) [EVar sp "__tag", ELitStr sp tag] in
-      EIf sp cond (derive-parser-pure sp (derive-con-expr sp cname [])) (derive-str-tag-dispatch sp tname rest opts)
-
-  derive-tagged-obj-dispatch :: Span -> String -> List DeriveCtor -> JsonDeriveOptions -> Expr
-  derive-tagged-obj-dispatch sp tname cs opts = case cs of
-    [] -> derive-tag-fallback sp tname "__tag"
-    ctor : rest -> case ctor of
-      MkDeriveCtor cname is-rec fs ->
-        let tag = derive-transform-ctor opts cname in
-        let cond = derive-expr-app sp (EVar sp (derive-json-generic-alias <> ".json-str-eq")) [EVar sp "__tag", ELitStr sp tag] in
-        let n = derive-field-count fs in
-        let arm =
-              if is-rec then derive-parse-rec-from-obj sp ctor opts (Some (opts.jd-tag-field)) "__obj"
-              else if n == 0 then
-                let ok = derive-parser-pure sp (derive-con-expr sp cname []) in
-                if opts.jd-reject-unknown then
-                  let chk = derive-expr-app sp (EVar sp (derive-json-generic-alias <> ".json-check-unknown-keys"))
-                        [derive-list-expr sp [ELitStr sp (opts.jd-tag-field)], EVar sp "__obj"] in
-                  derive-parser-bind sp chk (PWild sp) ok
-                else ok
-              else
-                let cp = derive-expr-app sp (EVar sp (derive-json-types-alias <> ".explicit-parse-field"))
-                      [EVar sp (derive-json-types-alias <> ".parser-pure"), EVar sp "__obj", ELitStr sp (opts.jd-contents-field)] in
-                let parsed = derive-parser-bind sp cp (PVar sp "__cv") (derive-parse-ctor-payload sp ctor opts (EVar sp "__cv")) in
-                if opts.jd-reject-unknown then
-                  let chk = derive-expr-app sp (EVar sp (derive-json-generic-alias <> ".json-check-unknown-keys"))
-                        [derive-list-expr sp [ELitStr sp (opts.jd-tag-field), ELitStr sp (opts.jd-contents-field)], EVar sp "__obj"] in
-                  derive-parser-bind sp chk (PWild sp) parsed
-                else parsed in
-        EIf sp cond arm (derive-tagged-obj-dispatch sp tname rest opts)
-
-  derive-untagged-chain :: Span -> List DeriveCtor -> JsonDeriveOptions -> Expr
-  derive-untagged-chain sp cs opts = case cs of
-    [] -> derive-parser-fail sp (ELitStr sp "no untagged constructor matched")
-    [only] -> derive-parse-ctor-payload sp only opts (EVar sp "__v")
-    ctor : rest ->
-      derive-expr-app sp (EVar sp (derive-json-types-alias <> ".parser-alt"))
-        [derive-parse-ctor-payload sp ctor opts (EVar sp "__v"), derive-untagged-chain sp rest opts]
-
-  derive-val-tag-dispatch :: Span -> String -> List DeriveCtor -> JsonDeriveOptions -> Expr
-  derive-val-tag-dispatch sp tname cs opts = case cs of
-    [] -> derive-tag-fallback sp tname "__tag"
-    ctor : rest -> case ctor of
-      MkDeriveCtor cname _ _ ->
-        let tag = derive-transform-ctor opts cname in
-        let cond = derive-expr-app sp (EVar sp (derive-json-generic-alias <> ".json-str-eq")) [EVar sp "__tag", ELitStr sp tag] in
-        EIf sp cond (derive-parse-ctor-payload sp ctor opts (EVar sp "__val")) (derive-val-tag-dispatch sp tname rest opts)
-
-  derive-expand-from-json :: DeriveShape -> JsonDeriveOptions -> Decl
-  derive-expand-from-json shape opts = case shape of
-    MkDeriveShape tname params _ _ ctors sp ->
-      let unwrap = derive-is-unwrapped shape opts in
-      let as-str = derive-use-string-tag shape opts in
-      let as-sum = not unwrap && derive-use-sum shape opts in
-      let body = case ctors of
-            [] -> derive-parser-fail sp (ELitStr sp ("cannot parse empty type " <> tname))
-            first-ctor : _ ->
-              if unwrap then
-                case first-ctor of
-                  MkDeriveCtor cname _ _ ->
-                    derive-parser-bind sp
-                      (derive-expr-app sp (EVar sp (derive-json-types-alias <> ".parse-json")) [EVar sp "__v"])
-                      (PVar sp "__g0")
-                      (derive-parser-pure sp (derive-con-expr sp cname [EVar sp "__g0"]))
-              else if as-str then
-                derive-expr-app sp (EVar sp (derive-json-types-alias <> ".with-text"))
-                  [ELitStr sp tname, ELam sp [PVar sp "__tag"] (derive-str-tag-dispatch sp tname ctors opts), EVar sp "__v"]
-              else if not as-sum then
-                derive-parse-ctor-payload sp first-ctor opts (EVar sp "__v")
-              else
-                let mode = opts.jd-sum-mode in
-                if mode == "untagged" then derive-untagged-chain sp ctors opts
-                else if mode == "object_with_single_field" then
-                  let inner = ECase sp
-                        (derive-expr-app sp (EVar sp (derive-json-generic-alias <> ".json-single-field")) [EVar sp "__obj"])
-                        (alt-spine sp
-                          [ (derive-con-pat sp "Some" [PTuple sp (pat-spine sp [PVar sp "__tag", PVar sp "__val"])], derive-val-tag-dispatch sp tname ctors opts)
-                          , (PWild sp, derive-parser-fail sp (ELitStr sp ("expected single-field JSON object for " <> tname)))
-                          ]) in
-                  derive-expr-app sp (EVar sp (derive-json-types-alias <> ".with-object"))
-                    [ELitStr sp tname, ELam sp [PVar sp "__obj"] inner, EVar sp "__v"]
-                else if mode == "two_elem_array" then
-                  let arr-pat = derive-con-pat sp (derive-json-types-alias <> ".ArrCons")
-                        [ derive-con-pat sp (derive-json-types-alias <> ".VString") [PVar sp "__tag"]
-                        , derive-con-pat sp (derive-json-types-alias <> ".ArrCons")
-                            [PVar sp "__val", derive-con-pat sp (derive-json-types-alias <> ".ArrNil") []]
-                        ] in
-                  let inner = ECase sp (EVar sp "__arr") (alt-spine sp
-                        [ (arr-pat, derive-val-tag-dispatch sp tname ctors opts)
-                        , (PWild sp, derive-parser-fail sp (ELitStr sp ("expected 2-element [tag, contents] JSON array for " <> tname)))
-                        ]) in
-                  derive-expr-app sp (EVar sp (derive-json-types-alias <> ".with-array"))
-                    [ELitStr sp tname, ELam sp [PVar sp "__arr"] inner, EVar sp "__v"]
-                else
-                  let tp = derive-expr-app sp (EVar sp (derive-json-types-alias <> ".explicit-parse-field"))
-                        [EVar sp (derive-json-types-alias <> ".parse-json"), EVar sp "__obj", ELitStr sp (opts.jd-tag-field)] in
-                  let inner = derive-parser-bind sp tp (PVar sp "__tag") (derive-tagged-obj-dispatch sp tname ctors opts) in
-                  derive-expr-app sp (EVar sp (derive-json-types-alias <> ".with-object"))
-                    [ELitStr sp tname, ELam sp [PVar sp "__obj"] inner, EVar sp "__v"] in
-      let used = derive-shape-used-params shape in
-      let bounds = derive-param-bounds sp (derive-json-types-alias <> ".FromJSON") used 0 in
-      let cls-ty = derive-ty-app sp (TName sp (derive-json-types-alias <> ".FromJSON")) [derive-applied-type shape] in
-      derive-simple-inst sp ("FromJSON_" <> derive-sanitize-ident tname) params bounds cls-ty
-        [DFun sp "parse-json" [([PVar sp "__v"], body)]]
-
-  derive-expand-anyclass :: DeriveShape -> String -> Decl
-  derive-expand-anyclass shape cls-path = case shape of
-    MkDeriveShape tname params _ _ _ sp ->
-      let leaf = derive-last-segment cls-path in
-      let cls-ty = derive-ty-app sp (TName sp cls-path) [derive-applied-type shape] in
-      derive-simple-inst sp (derive-sanitize-ident leaf <> "_" <> derive-sanitize-ident tname) params [] cls-ty []
-
   derive-classify :: String -> String
   derive-classify path =
     let leaf = derive-last-segment path in
-    if leaf == "Generic" || leaf == "ToJSON" || leaf == "FromJSON" || leaf == "Eq" || leaf == "Show" then leaf
-    else "AnyClass"
+    if leaf == "Generic" || leaf == "Eq" || leaf == "Show" then leaf
+    else "Pending"
+
+  derive-has-builtin :: List String -> Bool
+  derive-has-builtin classes = case classes of
+    [] -> False
+    cls : rest ->
+      let k = derive-classify cls in
+      if k /= "Pending" then True else derive-has-builtin rest
 
   derive-collect-transparent :: List Decl -> List String
   derive-collect-transparent ds = case ds of
@@ -7277,101 +6713,89 @@ module Cinch.Parse where
 
   record DeriveExpandState where
     need-generic :: Bool
-    need-json :: Bool
     need-show :: Bool
     need-string :: Bool
     first-span :: Option Span
 
-  unwrap-derive-and-json :: Decl -> (List String, List String, Decl)
-  unwrap-derive-and-json d = case d of
-    DGeneratedGroup _ owner payload inner | owner == json-marker-owner ->
-      case unwrap-derive-and-json inner of
-        (classes, js, base) -> (classes, payload : js, base)
+  unwrap-derive-classes :: Decl -> (List String, Decl)
+  unwrap-derive-classes d = case d of
     DGeneratedGroup _ owner csv inner | owner == derive-marker-owner ->
-      case unwrap-derive-and-json inner of
-        (classes, js, base) -> (parse-csv-nonempty csv <> classes, js, base)
-    _ -> ([], [], d)
+      case unwrap-derive-classes inner of
+        (classes, base) -> (parse-csv-nonempty csv <> classes, base)
+    _ -> ([], d)
+
+  flatten-decl-list :: List Decl -> List Decl
+  flatten-decl-list ds = case ds of
+    [] -> []
+    (DDecl _ a b) : rest -> flatten-decl-list (a : b : rest)
+    (DDeclsEnd _) : rest -> flatten-decl-list rest
+    d : rest -> d : (flatten-decl-list rest)
+
+  decl-param-names :: Decl -> List String
+  decl-param-names d = case d of
+    DData _ _ params _ -> derive-forall-names params
+    DRecord _ _ params _ -> derive-forall-names params
+    _ -> []
 
   expand-module-deriving :: String -> List Decl -> List Decl
-  expand-module-deriving mod-name ds =
+  expand-module-deriving mod-name raw-ds =
+    let ds = flatten-decl-list raw-ds in
     let transparent-names = derive-collect-transparent ds in
-    let init-st = DeriveExpandState False False False False None in
+    let init-st = DeriveExpandState False False False None in
     case expand-decls-deriving mod-name transparent-names ds init-st [] of
       (out-ds, st) -> case st.first-span of
         None -> out-ds
         Some sp ->
           let imp-gen = if st.need-generic then [DImport sp "Data.Generic" [] (Some derive-generic-alias) [] [] []] else [] in
-          let imp-json = if st.need-json then
-                [ DImport sp "Text.Json.Types" [] (Some derive-json-types-alias) [] [] []
-                , DImport sp "Text.Json.Generic" [] (Some derive-json-generic-alias) [] [] []
-                ] else [] in
           let imp-show = if st.need-show then [DImport sp "Text.Show" [] (Some derive-show-alias) [] [] []] else [] in
           let imp-str = if st.need-string then [DImport sp "Data.String" [] (Some derive-string-alias) [] [] []] else [] in
-          imp-gen <> imp-json <> imp-show <> imp-str <> out-ds
+          imp-gen <> imp-show <> imp-str <> out-ds
+
+  emit-pending-classes :: Span -> String -> List String -> List String -> List Decl
+  emit-pending-classes sp tname params classes = case classes of
+    [] -> []
+    cls : rest -> (DPendingDerive sp tname cls params) : (emit-pending-classes sp tname params rest)
 
   expand-decls-deriving :: String -> List String -> List Decl -> DeriveExpandState -> List Decl -> (List Decl, DeriveExpandState)
   expand-decls-deriving mod-name transparent ds st acc = case ds of
     [] -> (reverse acc, st)
     d : rest -> case d of
-      DGeneratedGroup sp owner _ _ | owner == derive-marker-owner || owner == json-marker-owner ->
-        case unwrap-derive-and-json d of
-          (classes, jraws, inner) ->
-            case parse-json-attr-raws jraws default-json-derive-options of
-              Err jmsg ->
-                expand-decls-deriving mod-name transparent rest st ((DUnmodeled sp jmsg) : inner : acc)
-              Ok jopts ->
-                case classes of
-                  [] -> expand-decls-deriving mod-name transparent rest st (inner : acc)
-                  _ ->
-                    let tname = (case inner of DData _ n _ _ -> n; DRecord _ n _ _ -> n; _ -> "") in
-                    let is-nt = derive-str-in tname transparent in
-                    case derive-shape-from-decl inner is-nt of
-                      Err msg ->
-                        expand-decls-deriving mod-name transparent rest st ((DUnmodeled sp msg) : inner : acc)
-                      Ok shape ->
-                        let st1 = DeriveExpandState st.need-generic st.need-json st.need-show st.need-string
-                              (case st.first-span of None -> Some sp; Some s -> Some s) in
-                        case expand-shape-classes mod-name shape jopts classes st1 [] of
-                          (gen-ds, st2) ->
-                            expand-decls-deriving mod-name transparent rest st2 ((reverse gen-ds) <> (inner : acc))
+      DGeneratedGroup sp owner _ _ | owner == derive-marker-owner ->
+        case unwrap-derive-classes d of
+          (classes, inner) ->
+            case classes of
+              [] -> expand-decls-deriving mod-name transparent rest st (inner : acc)
+              _ ->
+                let tname = (case inner of DData _ n _ _ -> n; DRecord _ n _ _ -> n; _ -> "") in
+                let pnames = decl-param-names inner in
+                if not (derive-has-builtin classes) then
+                  let pending = emit-pending-classes sp tname pnames classes in
+                  expand-decls-deriving mod-name transparent rest st ((reverse pending) <> (inner : acc))
+                else
+                  let is-nt = derive-str-in tname transparent in
+                  case derive-shape-from-decl inner is-nt of
+                    Err msg ->
+                      expand-decls-deriving mod-name transparent rest st ((DUnmodeled sp msg) : inner : acc)
+                    Ok shape ->
+                      let st1 = DeriveExpandState st.need-generic st.need-show st.need-string
+                            (case st.first-span of None -> Some sp; Some s -> Some s) in
+                      case expand-shape-classes mod-name sp tname pnames shape classes st1 [] of
+                        (gen-ds, st2) ->
+                          expand-decls-deriving mod-name transparent rest st2 ((reverse gen-ds) <> (inner : acc))
       _ -> expand-decls-deriving mod-name transparent rest st (d : acc)
 
-  expand-shape-classes :: String -> DeriveShape -> JsonDeriveOptions -> List String -> DeriveExpandState -> List Decl -> (List Decl, DeriveExpandState)
-  expand-shape-classes mod-name shape jopts classes st acc-ds = case classes of
+  expand-shape-classes :: String -> Span -> String -> List String -> DeriveShape -> List String -> DeriveExpandState -> List Decl -> (List Decl, DeriveExpandState)
+  expand-shape-classes mod-name sp tname pnames shape classes st acc-ds = case classes of
     [] -> (acc-ds, st)
     cls : rest ->
       let kind = derive-classify cls in
       if kind == "Generic" then
-        let st1 = DeriveExpandState (st.need-generic || mod-name /= "Data.Generic") st.need-json st.need-show st.need-string st.first-span in
-        expand-shape-classes mod-name shape jopts rest st1 (acc-ds <> [derive-expand-generic mod-name shape])
-      else if kind == "ToJSON" then
-        let st1 = DeriveExpandState st.need-generic True st.need-show st.need-string st.first-span in
-        expand-shape-classes mod-name shape jopts rest st1 (acc-ds <> [derive-expand-to-json shape jopts])
-      else if kind == "FromJSON" then
-        let st1 = DeriveExpandState st.need-generic True st.need-show True st.first-span in
-        expand-shape-classes mod-name shape jopts rest st1 (acc-ds <> [derive-expand-from-json shape jopts])
+        let st1 = DeriveExpandState (st.need-generic || mod-name /= "Data.Generic") st.need-show st.need-string st.first-span in
+        expand-shape-classes mod-name sp tname pnames shape rest st1 (acc-ds <> [derive-expand-generic mod-name shape])
       else if kind == "Eq" then
-        expand-shape-classes mod-name shape jopts rest st (acc-ds <> [derive-expand-eq shape])
+        expand-shape-classes mod-name sp tname pnames shape rest st (acc-ds <> [derive-expand-eq shape])
       else if kind == "Show" then
-        let st1 = DeriveExpandState st.need-generic st.need-json True True st.first-span in
-        expand-shape-classes mod-name shape jopts rest st1 (acc-ds <> [derive-expand-show shape])
+        let st1 = DeriveExpandState st.need-generic True True st.first-span in
+        expand-shape-classes mod-name sp tname pnames shape rest st1 (acc-ds <> [derive-expand-show shape])
       else
-        expand-shape-classes mod-name shape jopts rest st (acc-ds <> [derive-expand-anyclass shape cls])
-
-  -- Parse generated declaration source text for `Syntax.parseDeclarations`.
-  indent-stage-lines :: List String -> String
-  indent-stage-lines ls = case ls of
-    [] -> ""
-    line : rest ->
-      let head = if string-strip line == "" then "\n" else "  " <> line <> "\n" in
-      head <> indent-stage-lines rest
-
-  parse-stage-declarations :: String -> String -> List (String, Fix) -> Result String (List Decl)
-  parse-stage-declarations mod-name source fix =
-    let wrapped = "module " <> mod-name <> " where\n" <> indent-stage-lines (string-split-on "\n" source) in
-    let bytes = string-to-bytes wrapped in
-    case lex-source bytes of
-      LexedFail _ kind -> Err ("Syntax.parseDeclarations lex error: " <> lex-error-message kind)
-      LexedTokens toks -> case parse-module toks bytes hash-map-empty fix of
-        POk m _ -> Ok (module-decls m)
-        PBad -> Err "Syntax.parseDeclarations parse error"
+        expand-shape-classes mod-name sp tname pnames shape rest st (acc-ds <> [DPendingDerive sp tname cls pnames])

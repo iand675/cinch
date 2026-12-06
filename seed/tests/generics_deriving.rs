@@ -353,6 +353,9 @@ module Main where
   signature Describe a where
     describe :: a -> String
 
+  signature PrefixedJson a where
+    encode-prefixed :: a -> String
+
   stage count-ctors :: List ReifiedCtor -> Nat
   stage count-ctors cs = case cs of
     [] -> 0
@@ -366,59 +369,66 @@ module Main where
   stage join-field-names :: List ReifiedField -> String
   stage join-field-names fs = case fs of
     [] -> ""
-    (ReifiedField opt-name fty _) : rest ->
+    (ReifiedField opt-name opt-head _ _ _ _) : rest ->
       let label = case opt-name of Some n -> n; None -> "_" in
-      let item = strAppend label (strAppend ":" fty) in
+      let hname = case opt-head of Some h -> h; None -> "_" in
+      let item = string-concat label (string-concat ":" hname) in
       case rest of
         [] -> item
-        _ -> strAppend item (strAppend "," (join-field-names rest))
+        _ -> string-concat item (string-concat "," (join-field-names rest))
 
   stage derive-describe :: Name -> Declarations
   stage derive-describe tname =
     case Syntax.reifyType tname of
-      ReifiedType dt-name dt-mod is-rec is-nt params ctors ->
+      ReifiedType dt-name dt-mod is-rec is-nt params ctors _ ->
         let kind = if is-nt then "newtype" else if is-rec then "record" else "data" in
         let nctors = natStr (count-ctors ctors) in
         let fields-summary = (case ctors of
-              (ReifiedCtor _ _ _ fs) : _ -> join-field-names fs
+              (ReifiedCtor _ _ _ _ fs _) : _ -> join-field-names fs
               [] -> "") in
-        let desc = strAppend kind (strAppend ":" (strAppend dt-mod (strAppend "." (strAppend dt-name (strAppend ":" (strAppend nctors (strAppend ":" fields-summary))))))) in
-        let src = strAppend "implicit instance Describe_" (strAppend dt-name
-          (strAppend " :: Describe " (strAppend dt-name
-          (strAppend " where\n  describe _ = \"" (strAppend desc "\""))))) in
-        Syntax.parseDeclarations src
+        let desc = string-concat kind (string-concat ":" (string-concat dt-mod (string-concat "." (string-concat dt-name (string-concat ":" (string-concat nctors (string-concat ":" fields-summary))))))) in
+        let xb = Syntax.newBinding (sym-to-name 'x) in
+        Syntax.instanceDecl (sym-to-name 'Describe) tname params []
+          [SyntaxMethod (sym-to-name 'describe) [xb] (Syntax.strCode desc)]
+
+  stage fresh-binds :: Nat -> List (SyntaxBinding Unit)
+  stage fresh-binds n =
+    if n == 0 then []
+    else Syntax.newBinding (sym-to-name 'f) : fresh-binds (n - 1)
+
+  stage bind-pats :: List (SyntaxBinding Unit) -> SyntaxPat
+  stage bind-pats bs = case bs of
+    [] -> SPNil
+    b : rest -> SPCons (SPVar b) (bind-pats rest)
+
+  stage make-pairs-code :: String -> List ReifiedField -> List (SyntaxBinding Unit) -> PackedCode
+  stage make-pairs-code prefix fs bs = case (fs, bs) of
+    ([], _) -> Syntax.refCode (sym-to-name 'Nil)
+    (_, []) -> Syntax.refCode (sym-to-name 'Nil)
+    ((ReifiedField opt-name _ _ _ _ _) : rest-f, b : rest-b) ->
+      let fname = case opt-name of Some n -> n; None -> "_" in
+      let pair-c = Syntax.applyCode (Syntax.refCode (sym-to-name 'Pair))
+            [ Syntax.strCode (string-concat prefix fname)
+            , Syntax.applyCode (Syntax.refCode (sym-to-name 'to-json)) [Syntax.bindRef b]
+            ] in
+      Syntax.applyCode (Syntax.refCode (sym-to-name 'Cons))
+        [pair-c, make-pairs-code prefix rest-f rest-b]
 
   stage derive-prefixed-record-json :: String -> Name -> Declarations
   stage derive-prefixed-record-json prefix tname =
     case Syntax.reifyType tname of
-      ReifiedType dt-name _ _ _ _ ctors ->
+      ReifiedType _ rt-mod _ _ params ctors _ ->
         case ctors of
-          (ReifiedCtor cname _ _ fs) : _ ->
-            let n = count-fields fs in
-            let pat-vars = make-vars "__f" 0 n in
-            let pairs = make-pairs prefix fs 0 in
-            let src = strAppend "encode-prefixed-" (strAppend dt-name
-              (strAppend " :: " (strAppend dt-name
-              (strAppend " -> String\nencode-prefixed-" (strAppend dt-name
-              (strAppend " x = case x of " (strAppend cname (strAppend pat-vars
-              (strAppend " -> encode-string (object [" (strAppend pairs "])")))))))))) in
-            Syntax.parseDeclarations src
+          (ReifiedCtor cname _ _ _ fs _) : _ ->
+            let xb = Syntax.newBinding (sym-to-name 'x) in
+            let bs = fresh-binds (count-fields fs) in
+            let obj-c = Syntax.applyCode (Syntax.refCode (sym-to-name 'object)) [make-pairs-code prefix fs bs] in
+            let enc-c = Syntax.applyCode (Syntax.refCode (sym-to-name 'encode-string)) [obj-c] in
+            let body = Syntax.caseCode (Syntax.bindRef xb)
+                  [SyntaxAlt (SPTargetCon rt-mod cname (bind-pats bs)) enc-c] in
+            Syntax.instanceDecl (sym-to-name 'PrefixedJson) tname params []
+              [SyntaxMethod (sym-to-name 'encode-prefixed) [xb] body]
           [] -> Syntax.emptyDeclarations
-
-  stage make-vars :: String -> Nat -> Nat -> String
-  stage make-vars pfx idx total =
-    if idx >= total then ""
-    else strAppend " " (strAppend pfx (strAppend (natStr idx) (make-vars pfx (idx + 1) total)))
-
-  stage make-pairs :: String -> List ReifiedField -> Nat -> String
-  stage make-pairs prefix fs idx = case fs of
-    [] -> ""
-    (ReifiedField opt-name _ _) : rest ->
-      let fname = case opt-name of Some n -> n; None -> "_" in
-      let entry = strAppend "\"" (strAppend prefix (strAppend fname (strAppend "\" := __f" (natStr idx)))) in
-      case rest of
-        [] -> entry
-        _ -> strAppend entry (strAppend ", " (make-pairs prefix rest (idx + 1)))
 
   generate do
     emit (derive-describe (sym-to-name 'Account))
@@ -432,11 +442,11 @@ module Main where
     let d-acct = describe a in
     let d-stat = describe Active in
     let d-key = describe (AccountKey { raw-key = 1 }) in
-    if d-acct /= "record:Main.Account:1:acct-id:Int,acct-owner:String,acct-note:Option String" then 1
+    if d-acct /= "record:Main.Account:1:acct-id:Int,acct-owner:String,acct-note:Option" then 1
     else if d-stat /= "data:Main.Status:2:" then 2
     else if d-key /= "newtype:Main.AccountKey:1:raw-key:Int" then 3
     else
-      let encoded = encode-prefixed-Account a in
+      let encoded = encode-prefixed a in
       case decode-value-string encoded of
         Err _ -> 4
         Ok (VObject o) ->
@@ -446,8 +456,93 @@ module Main where
         Ok _ -> 6
 "#;
     run_ok(
-        "staged_reify_type_and_parse_declarations_custom_deriver",
+        "staged_reify_type_and_hygienic_custom_deriver",
         &[("main.cinch", main)],
+    );
+}
+
+#[test]
+fn library_shipped_attributes_and_custom_deriver_end_to_end() {
+    let my_codec = r#"
+module MyCodec where
+  export MyWire, wire-schema, derive-my-wire
+
+  signature MyWire a where
+    wire-schema :: a -> String
+
+  stage find-attr :: String -> List ReifiedAttr -> Option String
+  stage find-attr wanted attrs = case attrs of
+    [] -> None
+    (ReifiedAttr aname aargs) : rest ->
+      if aname == wanted then Some aargs
+      else find-attr wanted rest
+
+  stage format-fields :: String -> List ReifiedField -> String
+  stage format-fields pfx fs = case fs of
+    [] -> ""
+    (ReifiedField opt-name _ _ _ _ fattrs) : rest ->
+      let raw = case opt-name of Some n -> n; None -> "_" in
+      let label = case find-attr "wire" fattrs of
+            Some custom -> custom
+            None -> string-concat pfx raw in
+      case rest of
+        [] -> label
+        _ -> string-concat label (string-concat "," (format-fields pfx rest))
+
+  #[deriver(MyWire)]
+  stage derive-my-wire attributes (wire) :: Name -> Declarations
+  stage derive-my-wire tname =
+    case Syntax.reifyType tname of
+      ReifiedType _ _ _ _ params ctors tattrs ->
+        let pfx = case find-attr "wire" tattrs of Some p -> p; None -> "" in
+        let summary = (case ctors of
+              (ReifiedCtor _ _ _ _ fs _) : _ -> format-fields pfx fs
+              [] -> "") in
+        let xb = Syntax.newBinding (sym-to-name 'x) in
+        Syntax.instanceDecl (sym-to-name 'MyWire) tname params []
+          [SyntaxMethod (sym-to-name 'wire-schema) [xb] (Syntax.strCode summary)]
+"#;
+    let main = r#"
+module Main where
+  import MyCodec
+  import Text.Json.Aeson
+
+  -- Shadow library helpers locally in Main to prove derived ToJSON/FromJSON
+  -- instances resolve hygienically to Text.Json.Types / Text.Json.Generic!
+  object :: Int -> Int
+  object x = x
+
+  #[wire(v1_)]
+  #[json(field_label = "snake")]
+  record Packet where
+    #[wire(pkt_id)]
+    #[json(rename = "packet_id")]
+    id :: Int
+    payload-body :: String
+    deriving (MyWire, ToJSON, FromJSON)
+
+  main :: Int
+  main =
+    let p = Packet { id = 1, payload-body = "hi" } in
+    if wire-schema p /= "pkt_id,v1_payload-body" then 1
+    else if object 42 /= 42 then 2
+    else
+      let encoded = encode-string p in
+      case decode-value-string encoded of
+        Err _ -> 3
+        Ok (VObject o) ->
+          case (object-lookup "packet_id" o, object-lookup "payload_body" o) of
+            (Some (VNumber _), Some (VString "hi")) ->
+              (case (either-decode-string encoded :: Result String Packet) of
+                Err _ -> 4
+                Ok p2 ->
+                  if p2.id == 1 && p2.payload-body == "hi" then 0 else 5)
+            _ -> 6
+        Ok _ -> 7
+"#;
+    run_ok(
+        "library_shipped_attributes_and_custom_deriver_end_to_end",
+        &[("MyCodec.cinch", my_codec), ("main.cinch", main)],
     );
 }
 
@@ -490,9 +585,21 @@ module Main where
 "#,
         ),
         (
+            "unimported_library_attr_rejected",
+            r#"
+module Main where
+  #[json(omit_nothing)]
+  record Unimported where
+    x :: Int
+  main :: Int
+  main = 0
+"#,
+        ),
+        (
             "json_attr_on_function_rejected",
             r#"
 module Main where
+  import Text.Json.Aeson
   #[json(omit_nothing)]
   f :: Int -> Int
   f x = x
@@ -504,6 +611,7 @@ module Main where
             "json_attr_unknown_option_rejected",
             r#"
 module Main where
+  import Text.Json.Aeson
   #[json(bogus_option = true)]
   record Bad where
     x :: Int
@@ -516,6 +624,7 @@ module Main where
             "json_attr_invalid_sum_mode_rejected",
             r#"
 module Main where
+  import Text.Json.Aeson
   #[json(sum = "not_a_mode")]
   data BadSum where
     A :: BadSum

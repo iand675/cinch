@@ -653,6 +653,10 @@ fn declaration(decl: &mut Decl, visit: &mut impl FnMut(&mut Name, RefKind)) {
         },
         Decl::Fixity(fixity) => for name in &mut fixity.ops { visit(name, RefKind::Value); },
         Decl::Generate { stmts, .. } => for stmt in stmts { statement(stmt, visit); },
+        Decl::PendingDerive { class, target, .. } => {
+            path(class, RefKind::Type, visit);
+            visit(target, RefKind::Type);
+        }
         Decl::Rewrite(rewrite) => {
             term(&mut rewrite.match_tm, visit); term(&mut rewrite.replace_tm, visit);
             if let Some(require) = &mut rewrite.require { term(require, visit); }

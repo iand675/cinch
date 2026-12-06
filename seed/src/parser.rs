@@ -1693,11 +1693,11 @@ impl<'a> Parser<'a> {
             Some(t) => Name::new("", t.span()),
             None => self.parse_value_name()?,
         };
-        // A macro signature may declare its owned attribute names: `macro
-        // name attributes (codec, table) :: ty` (attribute annotations
-        // specification section 6).
+        // A macro or stage signature may declare its owned attribute names:
+        // `macro name attributes (codec, table) :: ty` or
+        // `stage name attributes (json) :: ty`.
         let mut owned_attrs = Vec::new();
-        if modifier.as_ref().map(|m| m.text.as_str()) == Some("macro") {
+        if matches!(modifier.as_ref().map(|m| m.text.as_str()), Some("macro") | Some("stage")) {
             if let Tok::VarId(s) = self.peek_tok() {
                 if s == "attributes" && matches!(self.peek_tok_at(1), Some(Tok::LParen)) {
                     self.bump();
@@ -5534,7 +5534,7 @@ fn resolve_module_decl(d: &mut Decl, fix: &FixityTable) -> Result<()> {
                 resolve_type(ty, fix)?;
             }
         }
-        Decl::Import(_) | Decl::ImportData(_) | Decl::Export(_) | Decl::Fixity(_) => {}
+        Decl::Import(_) | Decl::ImportData(_) | Decl::Export(_) | Decl::Fixity(_) | Decl::PendingDerive { .. } => {}
         Decl::Attributed { inner, .. } => resolve_module_decl(inner, fix)?,
         Decl::Generate { stmts, .. } => {
             for s in stmts {

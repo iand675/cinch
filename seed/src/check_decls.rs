@@ -469,7 +469,8 @@ fn builtin_type_name(name: &str) -> bool {
         name,
         "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Sym" | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell" | "Type" | "Prop" | "True" | "False"
             | "Code" | "Syntax" | "SyntaxBinding" | "TypeSyntax" | "PackedCode" | "Declarations" | "Name" | "Secret"
-            | "ReifiedField" | "ReifiedCtor" | "ReifiedType"
+            | "ReifiedAttr" | "ReifiedField" | "ReifiedCtor" | "ReifiedType"
+            | "SyntaxPat" | "SyntaxAlt" | "SyntaxMethod" | "SyntaxBound"
             | "IoCap" | "FileReadCap" | "FileWriteCap" | "ProcCap"
             | "Scope" | "Task"
             | "Thunk" | "Lazy" | "Later" | "Ref" | "Mut" | "Io"
@@ -491,7 +492,8 @@ fn reserved_data_type_name(name: &str) -> bool {
             | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell"
             | "Code" | "Syntax" | "TypeSyntax" | "PackedCode"
             | "SyntaxBinding" | "Declarations" | "Name" | "Secret"
-            | "ReifiedField" | "ReifiedCtor" | "ReifiedType"
+            | "ReifiedAttr" | "ReifiedField" | "ReifiedCtor" | "ReifiedType"
+            | "SyntaxPat" | "SyntaxAlt" | "SyntaxMethod" | "SyntaxBound"
             | "IoCap" | "FileReadCap" | "FileWriteCap" | "ProcCap")
 }
 
@@ -2250,11 +2252,141 @@ impl Checker {
             ),
             (
                 "Syntax",
-                "parseDeclarations",
-                "syntax-parse-declarations",
-                StageOp::SyntaxParseDeclarations,
+                "strCode",
+                "syntax-str-code",
+                StageOp::SyntaxStrCode,
                 Vec::new(),
-                Ty::fun(str_ty.clone(), adt("Declarations", Vec::new())),
+                Ty::fun(str_ty.clone(), adt("PackedCode", Vec::new())),
+            ),
+            (
+                "Syntax",
+                "natCode",
+                "syntax-nat-code",
+                StageOp::SyntaxNatCode,
+                Vec::new(),
+                Ty::fun(nat.clone(), adt("PackedCode", Vec::new())),
+            ),
+            (
+                "Syntax",
+                "boolCode",
+                "syntax-bool-code",
+                StageOp::SyntaxBoolCode,
+                Vec::new(),
+                Ty::fun(Ty::Bool, adt("PackedCode", Vec::new())),
+            ),
+            (
+                "Syntax",
+                "refCode",
+                "syntax-ref-code",
+                StageOp::SyntaxRefCode,
+                Vec::new(),
+                Ty::fun(adt("Name", Vec::new()), adt("PackedCode", Vec::new())),
+            ),
+            (
+                "Syntax",
+                "targetRef",
+                "syntax-target-ref",
+                StageOp::SyntaxTargetRef,
+                Vec::new(),
+                Ty::fun(
+                    str_ty.clone(),
+                    Ty::fun(str_ty.clone(), adt("PackedCode", Vec::new())),
+                ),
+            ),
+            (
+                "Syntax",
+                "bindRef",
+                "syntax-bind-ref",
+                StageOp::SyntaxBindRef,
+                vec!["a".into()],
+                Ty::fun(adt("SyntaxBinding", vec![a.clone()]), adt("PackedCode", Vec::new())),
+            ),
+            (
+                "Syntax",
+                "applyCode",
+                "syntax-apply-code",
+                StageOp::SyntaxApplyCode,
+                Vec::new(),
+                Ty::fun(
+                    adt("PackedCode", Vec::new()),
+                    Ty::fun(
+                        adt(crate::known::LIST, vec![adt("PackedCode", Vec::new())]),
+                        adt("PackedCode", Vec::new()),
+                    ),
+                ),
+            ),
+            (
+                "Syntax",
+                "lamCode",
+                "syntax-lam-code",
+                StageOp::SyntaxLamCode,
+                Vec::new(),
+                Ty::fun(
+                    adt(crate::known::LIST, vec![adt("SyntaxBinding", vec![Ty::Unit])]),
+                    Ty::fun(adt("PackedCode", Vec::new()), adt("PackedCode", Vec::new())),
+                ),
+            ),
+            (
+                "Syntax",
+                "ifCode",
+                "syntax-if-code",
+                StageOp::SyntaxIfCode,
+                Vec::new(),
+                Ty::fun(
+                    adt("PackedCode", Vec::new()),
+                    Ty::fun(
+                        adt("PackedCode", Vec::new()),
+                        Ty::fun(adt("PackedCode", Vec::new()), adt("PackedCode", Vec::new())),
+                    ),
+                ),
+            ),
+            (
+                "Syntax",
+                "tuplePacked",
+                "syntax-tuple-packed",
+                StageOp::SyntaxTuplePacked,
+                Vec::new(),
+                Ty::fun(
+                    adt(crate::known::LIST, vec![adt("PackedCode", Vec::new())]),
+                    adt("PackedCode", Vec::new()),
+                ),
+            ),
+            (
+                "Syntax",
+                "caseCode",
+                "syntax-case-code",
+                StageOp::SyntaxCaseCode,
+                Vec::new(),
+                Ty::fun(
+                    adt("PackedCode", Vec::new()),
+                    Ty::fun(
+                        adt(crate::known::LIST, vec![adt("SyntaxAlt", Vec::new())]),
+                        adt("PackedCode", Vec::new()),
+                    ),
+                ),
+            ),
+            (
+                "Syntax",
+                "instanceDecl",
+                "syntax-instance-decl",
+                StageOp::SyntaxInstanceDecl,
+                Vec::new(),
+                Ty::fun(
+                    adt("Name", Vec::new()),
+                    Ty::fun(
+                        adt("Name", Vec::new()),
+                        Ty::fun(
+                            adt(crate::known::LIST, vec![str_ty.clone()]),
+                            Ty::fun(
+                                adt(crate::known::LIST, vec![adt("SyntaxBound", Vec::new())]),
+                                Ty::fun(
+                                    adt(crate::known::LIST, vec![adt("SyntaxMethod", Vec::new())]),
+                                    adt("Declarations", Vec::new()),
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
             ),
         ] {
             self.install_stage_value(internal, op, params, ty);
@@ -2266,11 +2398,29 @@ impl Checker {
             self.qualified
                 .insert((namespace.into(), alias.into()), value);
         }
-        // Builtin compile-time reflection types returned by `Syntax.reifyType`.
+        // Builtin compile-time reflection & hygienic AST types.
         let opt_str = adt(crate::known::OPTION, vec![str_ty.clone()]);
         let list_str = adt(crate::known::LIST, vec![str_ty.clone()]);
+        let ra_ty = adt("ReifiedAttr", Vec::new());
+        let list_ra = adt(crate::known::LIST, vec![ra_ty]);
         let rf_ty = adt("ReifiedField", Vec::new());
         let rc_ty = adt("ReifiedCtor", Vec::new());
+        let sp_ty = adt("SyntaxPat", Vec::new());
+        let bind_unit_ty = adt("SyntaxBinding", vec![Ty::Unit]);
+        self.register_family(
+            "ReifiedAttr",
+            Vec::new(),
+            vec![(
+                "ReifiedAttr".into(),
+                0,
+                Vec::new(),
+                vec![
+                    ("name".into(), str_ty.clone()),
+                    ("args".into(), str_ty.clone()),
+                ],
+                Vec::new(),
+            )],
+        );
         self.register_family(
             "ReifiedField",
             Vec::new(),
@@ -2279,9 +2429,12 @@ impl Checker {
                 0,
                 Vec::new(),
                 vec![
-                    ("name".into(), opt_str),
-                    ("ty".into(), str_ty.clone()),
+                    ("name".into(), opt_str.clone()),
+                    ("type_head".into(), opt_str),
+                    ("free_params".into(), list_str.clone()),
                     ("index".into(), nat.clone()),
+                    ("is_erased".into(), Ty::Bool),
+                    ("attrs".into(), list_ra.clone()),
                 ],
                 Vec::new(),
             )],
@@ -2297,7 +2450,9 @@ impl Checker {
                     ("name".into(), str_ty.clone()),
                     ("index".into(), nat.clone()),
                     ("is_record".into(), Ty::Bool),
+                    ("is_gadt".into(), Ty::Bool),
                     ("fields".into(), adt(crate::known::LIST, vec![rf_ty])),
+                    ("attrs".into(), list_ra.clone()),
                 ],
                 Vec::new(),
             )],
@@ -2316,6 +2471,100 @@ impl Checker {
                     ("is_newtype".into(), Ty::Bool),
                     ("params".into(), list_str),
                     ("ctors".into(), adt(crate::known::LIST, vec![rc_ty])),
+                    ("attrs".into(), list_ra),
+                ],
+                Vec::new(),
+            )],
+        );
+        self.register_family(
+            "SyntaxPat",
+            Vec::new(),
+            vec![
+                ("SPWild".into(), 0, Vec::new(), Vec::new(), Vec::new()),
+                (
+                    "SPVar".into(),
+                    1,
+                    Vec::new(),
+                    vec![("binding".into(), bind_unit_ty.clone())],
+                    Vec::new(),
+                ),
+                (
+                    "SPCon".into(),
+                    2,
+                    Vec::new(),
+                    vec![
+                        ("ctor".into(), adt("Name", Vec::new())),
+                        ("args".into(), sp_ty.clone()),
+                    ],
+                    Vec::new(),
+                ),
+                (
+                    "SPTargetCon".into(),
+                    3,
+                    Vec::new(),
+                    vec![
+                        ("module".into(), str_ty.clone()),
+                        ("ctor".into(), str_ty.clone()),
+                        ("args".into(), sp_ty.clone()),
+                    ],
+                    Vec::new(),
+                ),
+                (
+                    "SPTuple".into(),
+                    4,
+                    Vec::new(),
+                    vec![("elems".into(), sp_ty.clone())],
+                    Vec::new(),
+                ),
+                ("SPNil".into(), 5, Vec::new(), Vec::new(), Vec::new()),
+                (
+                    "SPCons".into(),
+                    6,
+                    Vec::new(),
+                    vec![("head".into(), sp_ty.clone()), ("tail".into(), sp_ty.clone())],
+                    Vec::new(),
+                ),
+            ],
+        );
+        self.register_family(
+            "SyntaxAlt",
+            Vec::new(),
+            vec![(
+                "SyntaxAlt".into(),
+                0,
+                Vec::new(),
+                vec![
+                    ("pat".into(), sp_ty),
+                    ("body".into(), adt("PackedCode", Vec::new())),
+                ],
+                Vec::new(),
+            )],
+        );
+        self.register_family(
+            "SyntaxMethod",
+            Vec::new(),
+            vec![(
+                "SyntaxMethod".into(),
+                0,
+                Vec::new(),
+                vec![
+                    ("name".into(), adt("Name", Vec::new())),
+                    ("params".into(), adt(crate::known::LIST, vec![bind_unit_ty])),
+                    ("body".into(), adt("PackedCode", Vec::new())),
+                ],
+                Vec::new(),
+            )],
+        );
+        self.register_family(
+            "SyntaxBound",
+            Vec::new(),
+            vec![(
+                "SyntaxBound".into(),
+                0,
+                Vec::new(),
+                vec![
+                    ("class_name".into(), adt("Name", Vec::new())),
+                    ("param".into(), str_ty.clone()),
                 ],
                 Vec::new(),
             )],
@@ -3521,6 +3770,7 @@ impl Checker {
         match modifier.as_ref().map(|m| m.text.as_str()) {
             Some("stage") => {
                 self.staging.insert((module.clone(), name.text.clone()));
+                self.register_owned_attrs(&module, &name.text, false, owned_attrs, *span)?;
             }
             Some("macro") => {
                 self.staging.insert((module.clone(), name.text.clone()));
@@ -3531,24 +3781,7 @@ impl Checker {
                         format!("duplicate macro signature for {}", name.text),
                     ));
                 }
-                for a in owned_attrs {
-                    let attr = a.text.clone();
-                    match self.macro_attr_names.get(&attr) {
-                        Some((owner, at)) => {
-                            return Err(Error::at(
-                                *span,
-                                format!(
-                                    "attribute name `{attr}` is already declared by macro `{owner}` (declared at {}:{}); macro attribute namespaces cannot collide silently",
-                                    at.line(), at.col()
-                                ),
-                            ))
-                        }
-                        None => {
-                            self.macro_attr_names
-                                .insert(attr, (name.text.clone(), *span));
-                        }
-                    }
-                }
+                self.register_owned_attrs(&module, &name.text, true, owned_attrs, *span)?;
                 self.macros.insert(
                     key,
                     MacroInfo {
@@ -4106,6 +4339,49 @@ impl Checker {
         let mut flat: Vec<(Vec<ast::Attribute>, ast::Decl)> = Vec::new();
         for d in &m.decls {
             self.flatten_attributes(d, &mut flat)?;
+        }
+
+        // Pre-register library-owned attribute names (`stage`/`macro ... attributes (...)`)
+        // and `#[deriver(ClassName)]` hooks in this module so declaration order within
+        // the module does not affect attribute validation.
+        for (decl_attrs, declaration) in &flat {
+            if let ast::Decl::ValueSig { name, modifier, owned_attrs, span, .. } = declaration {
+                match modifier.as_ref().map(|m| m.text.as_str()) {
+                    Some("stage") => {
+                        self.register_owned_attrs(&module, &name.text, false, owned_attrs, *span)?;
+                        for a in decl_attrs {
+                            if a.name() == "deriver" {
+                                let class_name = a.args.as_deref().unwrap_or("").trim();
+                                if class_name.is_empty()
+                                    || !class_name.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                                {
+                                    return Err(Error::at(
+                                        a.span,
+                                        "`#[deriver(ClassName)]` expects a class constructor name",
+                                    ));
+                                }
+                                self.library_derivers.insert(
+                                    (module.clone(), class_name.to_string()),
+                                    (module.clone(), name.text.clone(), a.span),
+                                );
+                            }
+                        }
+                    }
+                    Some("macro") => {
+                        self.register_owned_attrs(&module, &name.text, true, owned_attrs, *span)?;
+                    }
+                    _ => {
+                        for a in decl_attrs {
+                            if a.name() == "deriver" {
+                                return Err(Error::at(
+                                    a.span,
+                                    "`#[deriver(...)]` may only annotate a `stage` function signature",
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         // Reserve definition-site effect labels before converting any header;
@@ -4952,6 +5228,11 @@ impl Checker {
                 }
                 ast::Decl::Data(data) => {
                     let set = self.validate_attr_site(decl_attrs, AttrSite::TypeDecl)?;
+                    let custom_type_attrs = self.extract_custom_attrs(&module, decl_attrs);
+                    if !custom_type_attrs.is_empty() {
+                        self.type_custom_attrs
+                            .insert((module.clone(), data.name.text.clone()), custom_type_attrs);
+                    }
                     if reserved_data_type_name(&data.name.text) {
                         return Err(Error::at(
                             data.name.span,
@@ -4981,6 +5262,13 @@ impl Checker {
                         .is_some_and(|l| l.iter().any(|t| t.module == module)));
                     for (tag, c) in data.ctors.iter().enumerate() {
                         self.validate_attr_site(&c.attrs, AttrSite::Ctor)?;
+                        let custom_ctor_attrs = self.extract_custom_attrs(&module, &c.attrs);
+                        if !custom_ctor_attrs.is_empty() {
+                            self.ctor_custom_attrs.insert(
+                                (module.clone(), data.name.text.clone(), c.name.text.clone()),
+                                custom_ctor_attrs,
+                            );
+                        }
                         self.kind_constraints.borrow_mut().clear();
                         // Constructor type: optional extra `forall` binders
                         // (constructor-local index binders, suppressed in
@@ -5910,6 +6198,11 @@ impl Checker {
                 }
                 ast::Decl::Record(rec) => {
                     let set = self.validate_attr_site(decl_attrs, AttrSite::TypeDecl)?;
+                    let custom_type_attrs = self.extract_custom_attrs(&module, decl_attrs);
+                    if !custom_type_attrs.is_empty() {
+                        self.type_custom_attrs
+                            .insert((module.clone(), rec.name.text.clone()), custom_type_attrs);
+                    }
                     if let Some(hp) = set.hotpatch {
                         self.record_hotpatch_entry(&module, "state", &rec.name.text, hp);
                     }
@@ -5933,6 +6226,13 @@ impl Checker {
                         // of attribute annotations specification section
                         // 4, on fields of `repr(C)` records.
                         let fset = self.validate_attr_site(&f.attrs, AttrSite::Field)?;
+                        let custom_field_attrs = self.extract_custom_attrs(&module, &f.attrs);
+                        if !custom_field_attrs.is_empty() {
+                            self.field_custom_attrs.insert(
+                                (module.clone(), rec.name.text.clone(), f.name.text.clone()),
+                                custom_field_attrs,
+                            );
+                        }
                         if fset.unpack.is_some() && set.repr.is_some() {
                             return Err(Error::at(f.span, "field unpacking requires a native record layout"));
                         }
@@ -6818,6 +7118,15 @@ impl Checker {
                         span: *span,
                     });
                 }
+                ast::Decl::PendingDerive { class, target, params, span } => {
+                    self.pending_derives.push((
+                        module.clone(),
+                        class.clone(),
+                        target.clone(),
+                        params.clone(),
+                        *span,
+                    ));
+                }
                 ast::Decl::Rewrite(r) => {
                     // Rewrite rules are checked after the module's other
                     // declarations (their `match`, `replace` and
@@ -6947,10 +7256,11 @@ impl Checker {
         for a in attrs {
             let name = a.name();
             // Two attributes with the same name on one construct are an
-            // error unless a macro declares the multi-attribute form
-            // (section 1.3); a macro-owned name's forms are its macro's
+            // error unless a macro/stage fn declares the attribute
+            // (section 1.3); a library-owned name's forms are its stage/macro's
             // to validate.
-            let macro_owned = self.macro_attr_names.contains_key(&name);
+            let attr_owner = self.attr_owner_in_scope(&self.current_module, &name);
+            let macro_owned = attr_owner.is_some();
             if seen.contains(&name) && !macro_owned && name != "tag" {
                 return Err(Error::at(
                     a.span,
@@ -7311,19 +7621,210 @@ impl Checker {
                         return Err(Error::at(a.span, site.placement_error(&name)));
                     }
                 }
-                _ => {
-                    if !macro_owned {
+                "deriver" => {
+                    if site != AttrSite::FnDecl {
+                        return Err(Error::at(a.span, site.placement_error(&name)));
+                    }
+                    let cls = arg_text(args);
+                    if cls.is_empty()
+                        || !cls.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                    {
                         return Err(Error::at(
                             a.span,
-                            format!(
-                                "unknown attribute `{name}`: outside the `meta` namespace, an attribute name must be compiler-known or declared by a macro (`macro name attributes ({name}) :: ...`)"
-                            ),
+                            "`#[deriver(ClassName)]` expects a class constructor name",
                         ));
+                    }
+                }
+                _ => {
+                    match attr_owner {
+                        Some((_, _, is_macro)) => {
+                            if !is_macro
+                                && !matches!(
+                                    site,
+                                    AttrSite::TypeDecl | AttrSite::Ctor | AttrSite::Field
+                                )
+                            {
+                                return Err(Error::at(
+                                    a.span,
+                                    format!(
+                                        "`#[{name}]` is only supported on `data`, `record`, constructor, and field declarations"
+                                    ),
+                                ));
+                            }
+                        }
+                        None => {
+                            return Err(Error::at(
+                                a.span,
+                                format!(
+                                    "unknown attribute `{name}`: outside the `meta` namespace, an attribute name must be compiler-known or declared by a macro/stage function (`stage name attributes ({name}) :: ...`)"
+                                ),
+                            ));
+                        }
                     }
                 }
             }
         }
         Ok(out)
+    }
+
+    fn register_owned_attrs(
+        &mut self,
+        module: &str,
+        fn_name: &str,
+        is_macro: bool,
+        owned_attrs: &[ast::Name],
+        span: ast::Span,
+    ) -> Result<()> {
+        for a in owned_attrs {
+            let attr = a.text.clone();
+            match self.macro_attr_names.get(&attr) {
+                Some((owner_mod, owner_fn, owner_is_macro, at)) => {
+                    // Allow idempotent re-registration (from pre-pass) and
+                    // same-module sharing across stage derivers (e.g.
+                    // `derive-to-json` and `derive-from-json` in `Text.Json.Generic`).
+                    if owner_mod == module && (!is_macro && !*owner_is_macro || owner_fn == fn_name) {
+                        continue;
+                    }
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "attribute name `{attr}` is already declared by `{owner_mod}.{owner_fn}` (declared at {}:{}); attribute namespaces cannot collide silently",
+                            at.line(), at.col()
+                        ),
+                    ));
+                }
+                None => {
+                    self.macro_attr_names.insert(
+                        attr,
+                        (module.to_string(), fn_name.to_string(), is_macro, span),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn module_import_closure(&self, module: &str) -> HashSet<String> {
+        let mut visited = HashSet::new();
+        let mut stack = vec![module.to_string()];
+        while let Some(m) = stack.pop() {
+            if !visited.insert(m.clone()) {
+                continue;
+            }
+            if let Some(imports) = self.module_imports.get(&m) {
+                for imp in imports {
+                    if !visited.contains(imp) {
+                        stack.push(imp.clone());
+                    }
+                }
+            }
+            if let Some(views) = self.module_views.get(&m) {
+                for v in views {
+                    if !visited.contains(&v.target) {
+                        stack.push(v.target.clone());
+                    }
+                }
+            }
+        }
+        visited
+    }
+
+    fn attr_owner_in_scope(&self, module: &str, attr_name: &str) -> Option<(String, String, bool)> {
+        let (owner_mod, owner_fn, is_macro, _) = self.macro_attr_names.get(attr_name)?;
+        if owner_mod == module || self.module_import_closure(module).contains(owner_mod) {
+            Some((owner_mod.clone(), owner_fn.clone(), *is_macro))
+        } else {
+            None
+        }
+    }
+
+    fn extract_custom_attrs(&self, module: &str, attrs: &[ast::Attribute]) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for a in attrs {
+            let name = a.name();
+            if self.attr_owner_in_scope(module, &name).is_some() {
+                out.push((name, a.args.clone().unwrap_or_default()));
+            }
+        }
+        out
+    }
+
+    fn find_library_deriver(&self, module: &str, class_leaf: &str) -> Option<(String, String)> {
+        if let Some((dm, df, _)) = self.library_derivers.get(&(module.to_string(), class_leaf.to_string())) {
+            return Some((dm.clone(), df.clone()));
+        }
+        let closure = self.module_import_closure(module);
+        for m in closure {
+            if let Some((dm, df, _)) = self.library_derivers.get(&(m, class_leaf.to_string())) {
+                return Some((dm.clone(), df.clone()));
+            }
+        }
+        None
+    }
+
+    /// Resolve all deferred `Decl::PendingDerive` clauses across the program:
+    /// dispatch to a library-registered `#[deriver(ClassName)]` stage function
+    /// when one is in scope, otherwise fall back to `DeriveAnyClass`.
+    fn resolve_pending_derives(&mut self) -> Result<()> {
+        let pending = std::mem::take(&mut self.pending_derives);
+        for (module, class, target, params, span) in pending {
+            let class_leaf = class
+                .segments
+                .last()
+                .map(|s| s.text.as_str())
+                .unwrap_or("");
+            if let Some((deriver_mod, deriver_fn)) = self.find_library_deriver(&module, class_leaf) {
+                let quals: Vec<ast::Name> = if deriver_mod == module {
+                    Vec::new()
+                } else {
+                    let alias = format!("__Deriver_{}", deriver_mod.replace('.', "_"));
+                    let mut view = ImportView::whole(deriver_mod.clone(), alias.clone());
+                    view.stage = true;
+                    self.module_views.entry(module.clone()).or_default().push(view);
+                    vec![ast::Name::new(&alias, span)]
+                };
+                let sym_call = ast::Term::App(
+                    Box::new(ast::Term::Var(ast::VarPath {
+                        quals: Vec::new(),
+                        name: ast::Name::new("sym-to-name", span),
+                    })),
+                    vec![ast::Term::Sym(target.text.clone(), span)],
+                    span,
+                );
+                let deriver_call = ast::Term::App(
+                    Box::new(ast::Term::Var(ast::VarPath {
+                        quals,
+                        name: ast::Name::new(&deriver_fn, span),
+                    })),
+                    vec![sym_call],
+                    span,
+                );
+                let emit_call = ast::Term::App(
+                    Box::new(ast::Term::Var(ast::VarPath {
+                        quals: Vec::new(),
+                        name: ast::Name::new("emit", span),
+                    })),
+                    vec![deriver_call],
+                    span,
+                );
+                self.generate_blocks.push(GenBlock {
+                    module,
+                    stmts: vec![ast::DoStmt::Expr { term: emit_call, span }],
+                    span,
+                });
+            } else {
+                let inst_decl = crate::derive::derive_anyclass_for_type(&target, &params, &class, span);
+                if let ast::Decl::Instance(inst) = inst_decl {
+                    self.pending_instance_heads
+                        .push((module.clone(), inst.clone()));
+                    self.instance_defs_pending
+                        .entry(module)
+                        .or_default()
+                        .push(inst);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// A declaration's attributes and the declaration they annotate
@@ -27728,6 +28229,9 @@ fn check_program_multi_full_prepared_impl(
     // The staging phase (modules specification sections 7-10): compile
     // the compile-time fragment, schedule and run generators, expand macro
     // calls, and collect generated declarations under ordinary rules.
+    // Resolve deferred non-built-in `deriving (...)` clauses to library-registered
+    // `#[deriver(Class)]` stage calls (or `DeriveAnyClass` fallback).
+    c.resolve_pending_derives()?;
     let mut report = if c.has_staging_work() {
         c.run_staging(scx)?
     } else {
@@ -28268,6 +28772,9 @@ struct StageCx {
     /// The module the interpreted code was written in (call site): spliced
     /// `Syntax` parses with its fixities.
     origin: String,
+    /// The module whose `generate` / `deriving` block invoked staging (never
+    /// overwritten when stepping into imported library `stage` helpers).
+    caller_module: String,
     /// The name of the unit being interpreted, for expansion provenance.
     unit_name: String,
     /// The invocation site of the current expansion, if any.
@@ -28308,6 +28815,7 @@ impl StageCx {
             fns: HashMap::new(),
             def_module: String::new(),
             origin: String::new(),
+            caller_module: String::new(),
             unit_name: String::new(),
             call: None,
             parent: None,
@@ -29579,6 +30087,7 @@ impl Checker {
         // Interpretation: the generator's own scope.
         cx.def_module = module.clone();
         cx.origin = module.clone();
+        cx.caller_module = module.clone();
         cx.unit_name = format!("generate block in {module}");
         cx.call = Some(span);
         cx.emitted = Vec::new();
@@ -30762,6 +31271,20 @@ fn word_of(v: &Value, what: &str) -> Result<i64> {
 fn str_of(v: &Value, what: &str) -> Result<String> {
     match v {
         Value::Str(s) => Ok(s.clone()),
+        Value::Adt { ctor, fields, .. }
+            if (ctor == "Data.String.StrBuf" || ctor == "Data.String.String" || ctor == "StrBuf")
+                && fields.len() == 1 =>
+        {
+            if let Value::Bytes(b) = &fields[0] {
+                String::from_utf8(b.borrow().clone())
+                    .map_err(|_| Error::plain("expected valid UTF-8 String at compile time"))
+            } else {
+                Err(Error::plain(format!(
+                    "expected {what} at compile time, found {}",
+                    value_kind_name(v)
+                )))
+            }
+        }
         Value::Secret { .. } => Err(Error::plain(
             "a secret value must not be embedded in generated source, logs, or snapshots (modules specification section 10)",
         )),
@@ -30858,26 +31381,36 @@ impl Checker {
             cx.fns.insert(id.to_string(), f);
             return Ok(());
         }
-        let parts: Vec<&str> = id.split('.').collect();
-        if parts.len() >= 3 && parts[parts.len() - 1].starts_with("lam") {
-            let parent = format!("{}.{}", parts[0], parts[1]);
-            self.ensure_fn(cx, &parent)?;
-            if cx.fns.contains_key(id) {
-                return Ok(());
+        if let Some((prefix, last)) = id.rsplit_once('.') {
+            if last.starts_with("lam") {
+                self.ensure_fn(cx, prefix)?;
+                if cx.fns.contains_key(id) {
+                    return Ok(());
+                }
             }
-        }
-        if parts.len() == 3 {
-            // An instance method: compile the instance on demand.
-            let (module, inst) = (parts[0].to_string(), parts[1].to_string());
-            self.ensure_instance(cx, &module, &inst)?;
-            if let Some(f) = self.fns.iter().find(|f| f.id.0 == id).cloned() {
-                cx.fns.insert(id.to_string(), f);
-                return Ok(());
+            // Try `(module, name)` directly (handles dotted module names like `Text.Json.Generic.derive-to-json`).
+            let key = (prefix.to_string(), last.to_string());
+            if self.staging.contains(&key)
+                || self.top_eqs.iter().any(|(m, n, _)| m == prefix && n == last)
+            {
+                self.compile_ordinary_on_demand(cx, prefix, last)?;
+                if cx.fns.contains_key(id) {
+                    return Ok(());
+                }
             }
-        }
-        if parts.len() == 2 {
-            let (module, name) = (parts[0].to_string(), parts[1].to_string());
-            self.compile_ordinary_on_demand(cx, &module, &name)?;
+            // Try `(module, inst, method)` for instance methods in possibly dotted modules.
+            if let Some((mod_prefix, inst)) = prefix.rsplit_once('.') {
+                let inst_exists = self.instance_defs.iter().any(|i| i.id.0 == prefix)
+                    || self.instance_defs_pending.get(mod_prefix)
+                        .is_some_and(|v| v.iter().any(|i| i.name.text == inst));
+                if inst_exists {
+                    self.ensure_instance(cx, mod_prefix, inst)?;
+                    if let Some(f) = self.fns.iter().find(|f| f.id.0 == id).cloned() {
+                        cx.fns.insert(id.to_string(), f);
+                        return Ok(());
+                    }
+                }
+            }
         }
         if cx.fns.contains_key(id) {
             return Ok(());
@@ -30901,11 +31434,11 @@ impl Checker {
         name: &str,
     ) -> Result<()> {
         let key = (module.to_string(), name.to_string());
-        if self.checked_early.contains(&key) {
-            return Ok(());
-        }
         if self.staging.contains(&key) {
             return self.compile_unit(cx, module, name);
+        }
+        if self.checked_early.contains(&key) {
+            return Ok(());
         }
         let id = fn_id(module, name);
         // The definition is being checked further up this stack (a literal
@@ -31268,6 +31801,14 @@ impl Checker {
                                 true
                             }
                             Value::Word(w) if fields.is_empty() && (*tag as i64) == *w => true,
+                            Value::Bool(b) if fields.is_empty() && *tag == (*b as usize) => true,
+                            Value::Str(text) if *tag == 0 && fields.len() == 1 => {
+                                let bytes_val = Value::Bytes(std::rc::Rc::new(
+                                    std::cell::RefCell::new(text.as_bytes().to_vec()),
+                                ));
+                                saved.push((fields[0].0, set_local(frame, fields[0].0, bytes_val)));
+                                true
+                            }
                             _ => false,
                         },
                     };
@@ -31450,6 +31991,15 @@ impl Checker {
                 }
                 let (now, rest) = acc.split_at(arity);
                 env.extend(now.iter().cloned());
+                if body_id.0 == "Data.String.string-length" && now.len() == 1 {
+                    let n = str_of(&now[0], "a String")?.chars().count() as i64;
+                    let r = big_value(Big::from_i64(n), true);
+                    return if rest.is_empty() {
+                        Ok(r)
+                    } else {
+                        self.apply_value(cx, r, rest.to_vec())
+                    };
+                }
                 self.ensure_fn(cx, &body_id.0)?;
                 if cx.fns.get(&body_id.0).is_some_and(|f| f.meta.prim_body) {
                     let r = self.eval_prim_plan(&body_id.0, now)?;
@@ -32030,6 +32580,9 @@ impl Checker {
                 // units convert through `cinch_nat_to_i64` and back), so the
                 // compile-time values are `Nat` words too.
                 fn bytes_word(v: &Value, what: &str) -> Result<i64> {
+                    if let Value::Word(w) = v {
+                        return Ok(*w);
+                    }
                     let b = big_of(v, what)?;
                     b.to_i64().ok_or_else(|| {
                         Error::plain(format!("{what} leaves `i64` range at compile time"))
@@ -32887,8 +33440,8 @@ impl Checker {
                 Ok(Value::Name(name_of_group(tokens, self.syntax_construction_span(cx))?))
             }
             StageOp::SyntaxError => {
-                let Value::Str(message) = &args[0] else { return Err(Error::plain("Syntax.error takes a diagnostic String")); };
-                Err(Error::at(self.syntax_construction_span(cx), message.clone()))
+                let message = str_of(&args[0], "a diagnostic String")?;
+                Err(Error::at(self.syntax_construction_span(cx), message))
             }
             StageOp::SyntaxRenameDeclarations => {
                 let (Value::Name(source), Value::Name(target), Value::Decls(declarations)) = (&args[0], &args[1], &args[2]) else {
@@ -32953,17 +33506,29 @@ impl Checker {
                     return Err(Error::plain("Syntax.reifyType takes a type Name"));
                 };
                 let span = self.syntax_construction_span(cx);
-                let entries = self.types.get(type_name.as_str()).ok_or_else(|| {
-                    Error::at(span, format!("Syntax.reifyType: unknown type `{type_name}`"))
-                })?;
-                let tk = entries
-                    .iter()
-                    .find(|t| t.module == cx.def_module)
-                    .or_else(|| entries.last())
-                    .ok_or_else(|| {
+                let tk = if let Some((qmod, qshort)) = type_name.rsplit_once('.') {
+                    self.types
+                        .get(qshort)
+                        .and_then(|entries| entries.iter().find(|t| t.module == qmod))
+                        .cloned()
+                        .ok_or_else(|| {
+                            Error::at(span, format!("Syntax.reifyType: unknown type `{type_name}`"))
+                        })?
+                } else {
+                    let entries = self.types.get(type_name.as_str()).ok_or_else(|| {
                         Error::at(span, format!("Syntax.reifyType: unknown type `{type_name}`"))
-                    })?
-                    .clone();
+                    })?;
+                    entries
+                        .iter()
+                        .find(|t| t.module == cx.caller_module)
+                        .or_else(|| entries.iter().find(|t| t.module == cx.origin))
+                        .or_else(|| entries.iter().find(|t| t.module == cx.def_module))
+                        .or_else(|| entries.last())
+                        .ok_or_else(|| {
+                            Error::at(span, format!("Syntax.reifyType: unknown type `{type_name}`"))
+                        })?
+                        .clone()
+                };
                 let is_record = tk.fields.is_some();
                 let is_transparent = self
                     .type_layouts
@@ -32990,14 +33555,46 @@ impl Checker {
                         },
                     )
                 };
+                let make_attrs = |pairs: Option<&Vec<(String, String)>>| -> Value {
+                    let vals = pairs
+                        .map(|ps| {
+                            ps.iter()
+                                .map(|(aname, aargs)| Value::Adt {
+                                    ctor: "<builtin>.ReifiedAttr".into(),
+                                    tag: 0,
+                                    fields: vec![
+                                        Value::Str(aname.clone()),
+                                        Value::Str(aargs.clone()),
+                                    ],
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    make_list(vals)
+                };
                 let mut ctor_vals = Vec::with_capacity(tk.ctors.len());
                 let mut single_field_count = 0usize;
                 for (cidx, (cname, _)) in tk.ctors.iter().enumerate() {
-                    let field_tys: Vec<Ty> = self
+                    let (field_tys, field_erased, is_gadt): (Vec<Ty>, Vec<bool>, bool) = self
                         .qualified
                         .get(&(tk.module.clone(), cname.clone()))
                         .and_then(|v| match &v.kind {
-                            ValueKind::Ctor { field_tys, .. } => Some(field_tys.clone()),
+                            ValueKind::Ctor {
+                                field_tys,
+                                field_erased,
+                                ty_params,
+                                local_idx,
+                                res_args,
+                                ..
+                            } => {
+                                let gadt = !local_idx.is_empty()
+                                    || (!res_args.is_empty()
+                                        && (res_args.len() != ty_params.len()
+                                            || res_args.iter().zip(ty_params.iter()).any(
+                                                |(ra, tp)| !matches!(ra, Ty::Param(p) if p == tp),
+                                            )));
+                                Some((field_tys.clone(), field_erased.clone(), gadt))
+                            }
                             _ => None,
                         })
                         .unwrap_or_default();
@@ -33006,7 +33603,8 @@ impl Checker {
                     }
                     let mut field_vals = Vec::with_capacity(field_tys.len());
                     for (fidx, fty) in field_tys.iter().enumerate() {
-                        let opt_name = match tk.fields.as_ref().and_then(|fs| fs.get(fidx)) {
+                        let fname_opt = tk.fields.as_ref().and_then(|fs| fs.get(fidx));
+                        let opt_name = match fname_opt {
                             Some(fname) => Value::Adt {
                                 ctor: "Data.Core.Some".into(),
                                 tag: 1,
@@ -33018,16 +33616,47 @@ impl Checker {
                                 fields: Vec::new(),
                             },
                         };
+                        let opt_head = match ty_head_for_reify(fty) {
+                            Some(h) => Value::Adt {
+                                ctor: "Data.Core.Some".into(),
+                                tag: 1,
+                                fields: vec![Value::Str(h)],
+                            },
+                            None => Value::Adt {
+                                ctor: "Data.Core.None".into(),
+                                tag: 0,
+                                fields: Vec::new(),
+                            },
+                        };
+                        let mut fparams = Vec::new();
+                        collect_ty_free_params(fty, &mut fparams);
+                        let free_params_val = make_list(fparams.into_iter().map(Value::Str).collect());
+                        let is_erased = field_erased.get(fidx).copied().unwrap_or(false);
+                        let fattrs = fname_opt.and_then(|fname| {
+                            self.field_custom_attrs.get(&(
+                                tk.module.clone(),
+                                tk.name.clone(),
+                                fname.clone(),
+                            ))
+                        });
                         field_vals.push(Value::Adt {
                             ctor: "<builtin>.ReifiedField".into(),
                             tag: 0,
                             fields: vec![
                                 opt_name,
-                                Value::Str(format_ty_for_reify(fty)),
+                                opt_head,
+                                free_params_val,
                                 Value::Big { nat: true, digits: fidx.to_string() },
+                                Value::Bool(is_erased),
+                                make_attrs(fattrs),
                             ],
                         });
                     }
+                    let cattrs = self.ctor_custom_attrs.get(&(
+                        tk.module.clone(),
+                        tk.name.clone(),
+                        cname.clone(),
+                    ));
                     ctor_vals.push(Value::Adt {
                         ctor: "<builtin>.ReifiedCtor".into(),
                         tag: 0,
@@ -33035,12 +33664,15 @@ impl Checker {
                             Value::Str(cname.clone()),
                             Value::Big { nat: true, digits: cidx.to_string() },
                             Value::Bool(is_record),
+                            Value::Bool(is_gadt),
                             make_list(field_vals),
+                            make_attrs(cattrs),
                         ],
                     });
                 }
                 let is_newtype = is_transparent && tk.ctors.len() == 1 && single_field_count == 1;
                 let params_val = make_list(param_names.into_iter().map(Value::Str).collect());
+                let tattrs = self.type_custom_attrs.get(&(tk.module.clone(), tk.name.clone()));
                 Ok(Value::Adt {
                     ctor: "<builtin>.ReifiedType".into(),
                     tag: 0,
@@ -33051,35 +33683,307 @@ impl Checker {
                         Value::Bool(is_newtype),
                         params_val,
                         make_list(ctor_vals),
+                        make_attrs(tattrs),
                     ],
                 })
             }
-            StageOp::SyntaxParseDeclarations => {
-                let Value::Str(source) = &args[0] else {
-                    return Err(Error::plain("Syntax.parseDeclarations takes a Cinch source String"));
+            StageOp::SyntaxStrCode => {
+                let s = str_of(&args[0], "a String")?;
+                let span = self.syntax_construction_span(cx);
+                Ok(Value::PackedCode(ast::Term::Str(s, span)))
+            }
+            StageOp::SyntaxNatCode => {
+                let b = big_of(&args[0], "a Nat")?;
+                let span = self.syntax_construction_span(cx);
+                Ok(Value::PackedCode(ast::Term::Int(b.to_dec(), span)))
+            }
+            StageOp::SyntaxBoolCode => {
+                let b = word_of(&args[0], "a Bool")? != 0;
+                let span = self.syntax_construction_span(cx);
+                let cname = if b { "True" } else { "False" };
+                Ok(Value::PackedCode(ast::Term::Con(ast::ConPath {
+                    segments: vec![ast::Name::new(cname, span)],
+                })))
+            }
+            StageOp::SyntaxRefCode => {
+                let Value::Name(spelling) = &args[0] else {
+                    return Err(Error::plain("Syntax.refCode takes a Name"));
                 };
                 let span = self.syntax_construction_span(cx);
-                let mut wrapped = String::from("module StageParsed where\n");
-                for line in source.lines() {
-                    if !line.trim().is_empty() {
-                        wrapped.push_str("  ");
-                        wrapped.push_str(line);
-                    }
-                    wrapped.push('\n');
+                let globals = self.syntax_global_scope(&cx.def_module);
+                let scoped = ast::Name::new(spelling, span).in_global_scope(
+                    &globals,
+                    ast::RefKind::Value,
+                    vec![spelling.clone()],
+                );
+                let term = if spelling.starts_with(char::is_uppercase) || spelling.starts_with(':') {
+                    ast::Term::Con(ast::ConPath { segments: vec![scoped] })
+                } else {
+                    ast::Term::Var(ast::VarPath { quals: Vec::new(), name: scoped })
+                };
+                Ok(Value::PackedCode(term))
+            }
+            StageOp::SyntaxTargetRef => {
+                let tmod = str_of(&args[0], "a target module String")?;
+                let spelling = str_of(&args[1], "a target identifier String")?;
+                let span = self.syntax_construction_span(cx);
+                let globals = self.syntax_global_scope(&tmod);
+                let scoped = ast::Name::new(&spelling, span).in_global_scope(
+                    &globals,
+                    ast::RefKind::Value,
+                    vec![spelling.clone()],
+                );
+                let term = if spelling.starts_with(char::is_uppercase) || spelling.starts_with(':') {
+                    ast::Term::Con(ast::ConPath { segments: vec![scoped] })
+                } else {
+                    ast::Term::Var(ast::VarPath { quals: Vec::new(), name: scoped })
+                };
+                Ok(Value::PackedCode(term))
+            }
+            StageOp::SyntaxBindRef => {
+                let Value::SyntaxBinding(binding) = &args[0] else {
+                    return Err(Error::plain("Syntax.bindRef takes a SyntaxBinding"));
+                };
+                Ok(Value::PackedCode(binding.reference().into_datum()))
+            }
+            StageOp::SyntaxApplyCode => {
+                let Value::PackedCode(func) = &args[0] else {
+                    return Err(Error::plain("Syntax.applyCode takes a PackedCode function"));
+                };
+                let mut call_args = Vec::new();
+                for item in syntax_list(&args[1], "Syntax.applyCode")? {
+                    let Value::PackedCode(arg) = item else {
+                        return Err(Error::plain("Syntax.applyCode arguments must be PackedCode"));
+                    };
+                    call_args.push(arg.clone());
                 }
-                let raw_tokens = crate::lexer::lex(&wrapped).map_err(|e| {
-                    Error::at(span, format!("Syntax.parseDeclarations lex error: {e}"))
-                })?;
-                let tokens = crate::layout::layout(raw_tokens).map_err(|e| {
-                    Error::at(span, format!("Syntax.parseDeclarations layout error: {e}"))
-                })?;
-                let fixities = cx.fixities.get(&cx.def_module).cloned().unwrap_or_default();
-                let parsed = crate::parser::parse_module(&tokens, &fixities).map_err(|e| {
-                    Error::at(span, format!("Syntax.parseDeclarations parse error: {e}"))
-                })?;
-                let decls = crate::derive::expand_deriving(&cx.def_module, parsed.module.decls)
-                    .map_err(|e| Error::at(span, format!("Syntax.parseDeclarations derive error: {e}")))?;
-                Ok(Value::Decls(decls))
+                let span = self.syntax_construction_span(cx);
+                if call_args.is_empty() {
+                    Ok(Value::PackedCode(func.clone()))
+                } else {
+                    Ok(Value::PackedCode(ast::Term::App(
+                        Box::new(func.clone()),
+                        call_args,
+                        span,
+                    )))
+                }
+            }
+            StageOp::SyntaxLamCode => {
+                let mut pats = Vec::new();
+                let span = self.syntax_construction_span(cx);
+                for item in syntax_list(&args[0], "Syntax.lamCode")? {
+                    let Value::SyntaxBinding(binding) = item else {
+                        return Err(Error::plain("Syntax.lamCode parameters must be SyntaxBinding"));
+                    };
+                    pats.push(ast::Pat::Var(binding.name().clone(), span));
+                }
+                let Value::PackedCode(body) = &args[1] else {
+                    return Err(Error::plain("Syntax.lamCode body must be PackedCode"));
+                };
+                Ok(Value::PackedCode(ast::Term::Lam(pats, Box::new(body.clone()), span)))
+            }
+            StageOp::SyntaxIfCode => {
+                let (Value::PackedCode(cond), Value::PackedCode(then_b), Value::PackedCode(else_b)) =
+                    (&args[0], &args[1], &args[2])
+                else {
+                    return Err(Error::plain("Syntax.ifCode takes three PackedCode values"));
+                };
+                let span = self.syntax_construction_span(cx);
+                Ok(Value::PackedCode(ast::Term::If {
+                    cond: Box::new(cond.clone()),
+                    then: Box::new(then_b.clone()),
+                    els: Box::new(else_b.clone()),
+                    cond_attrs: Vec::new(),
+                    then_attrs: Vec::new(),
+                    else_attrs: Vec::new(),
+                    span,
+                }))
+            }
+            StageOp::SyntaxTuplePacked => {
+                let mut terms = Vec::new();
+                for item in syntax_list(&args[0], "Syntax.tuplePacked")? {
+                    let Value::PackedCode(t) = item else {
+                        return Err(Error::plain("Syntax.tuplePacked takes PackedCode items"));
+                    };
+                    terms.push(t.clone());
+                }
+                let span = self.syntax_construction_span(cx);
+                Ok(Value::PackedCode(match terms.len() {
+                    0 => ast::Term::Unit(span),
+                    1 => terms.pop().unwrap(),
+                    _ => ast::Term::Tuple(terms, span),
+                }))
+            }
+            StageOp::SyntaxCaseCode => {
+                let Value::PackedCode(scrut) = &args[0] else {
+                    return Err(Error::plain("Syntax.caseCode takes a PackedCode scrutinee"));
+                };
+                let span = self.syntax_construction_span(cx);
+                let def_globals = self.syntax_global_scope(&cx.def_module);
+                let mut alts = Vec::new();
+                for item in syntax_list(&args[1], "Syntax.caseCode")? {
+                    let Value::Adt { fields, .. } = item else {
+                        return Err(Error::plain("Syntax.caseCode expects SyntaxAlt items"));
+                    };
+                    if fields.len() != 2 {
+                        return Err(Error::plain("malformed SyntaxAlt"));
+                    }
+                    let pat = self.decode_syntax_pat(&fields[0], &def_globals, span)?;
+                    let Value::PackedCode(body) = &fields[1] else {
+                        return Err(Error::plain("SyntaxAlt body must be PackedCode"));
+                    };
+                    alts.push(ast::Alt {
+                        attrs: Vec::new(),
+                        pat,
+                        guard: None,
+                        guard_attrs: Vec::new(),
+                        body: body.clone(),
+                        span,
+                    });
+                }
+                Ok(Value::PackedCode(ast::Term::Case(Box::new(scrut.clone()), alts, span)))
+            }
+            StageOp::SyntaxInstanceDecl => {
+                let Value::Name(cls_name) = &args[0] else {
+                    return Err(Error::plain("Syntax.instanceDecl arg 1 must be class Name"));
+                };
+                let Value::Name(target_name) = &args[1] else {
+                    return Err(Error::plain("Syntax.instanceDecl arg 2 must be target type Name"));
+                };
+                let span = self.syntax_construction_span(cx);
+                let def_globals = self.syntax_global_scope(&cx.def_module);
+                let target_mod = self
+                    .types
+                    .get(target_name)
+                    .and_then(|ts| {
+                        ts.iter()
+                            .find(|t| t.module == cx.caller_module)
+                            .or_else(|| ts.iter().find(|t| t.module == self.current_module))
+                            .or_else(|| ts.last())
+                            .map(|t| t.module.clone())
+                    })
+                    .unwrap_or_else(|| {
+                        if !cx.caller_module.is_empty() {
+                            cx.caller_module.clone()
+                        } else if !self.current_module.is_empty() {
+                            self.current_module.clone()
+                        } else {
+                            cx.def_module.clone()
+                        }
+                    });
+                let target_globals = self.syntax_global_scope(&target_mod);
+
+                let mut params = Vec::new();
+                for item in syntax_list(&args[2], "Syntax.instanceDecl params")? {
+                    let pname = str_of(item, "a type parameter String")?;
+                    params.push(ast::Name::new(pname, span));
+                }
+
+                let mut ctx_obligs = Vec::new();
+                for (bidx, item) in syntax_list(&args[3], "Syntax.instanceDecl bounds")?.into_iter().enumerate() {
+                    let Value::Adt { fields, .. } = item else {
+                        return Err(Error::plain("Syntax.instanceDecl expects SyntaxBound items"));
+                    };
+                    if fields.len() != 2 {
+                        return Err(Error::plain("malformed SyntaxBound"));
+                    }
+                    let Value::Name(bcls) = &fields[0] else {
+                        return Err(Error::plain("SyntaxBound class must be Name"));
+                    };
+                    let bparam = str_of(&fields[1], "SyntaxBound param String")?;
+                    let scoped_bcls = ast::Name::new(bcls, span).in_global_scope(
+                        &def_globals,
+                        ast::RefKind::Type,
+                        vec![bcls.clone()],
+                    );
+                    ctx_obligs.push(ast::Oblig::Class(ast::Constraint {
+                        name: ast::Name::new(format!("__d{bidx}"), span),
+                        class: ast::ConPath { segments: vec![scoped_bcls] },
+                        args: vec![ast::Type::Var(ast::Name::new(bparam, span), span)],
+                        span,
+                    }));
+                }
+
+                let mut methods = Vec::new();
+                for item in syntax_list(&args[4], "Syntax.instanceDecl methods")? {
+                    let Value::Adt { fields, .. } = item else {
+                        return Err(Error::plain("Syntax.instanceDecl expects SyntaxMethod items"));
+                    };
+                    if fields.len() != 3 {
+                        return Err(Error::plain("malformed SyntaxMethod"));
+                    }
+                    let Value::Name(mname) = &fields[0] else {
+                        return Err(Error::plain("SyntaxMethod name must be Name"));
+                    };
+                    let mut mpats = Vec::new();
+                    for b in syntax_list(&fields[1], "SyntaxMethod params")? {
+                        let Value::SyntaxBinding(binding) = b else {
+                            return Err(Error::plain("SyntaxMethod param must be SyntaxBinding"));
+                        };
+                        mpats.push(ast::Pat::Var(binding.name().clone(), span));
+                    }
+                    let Value::PackedCode(body) = &fields[2] else {
+                        return Err(Error::plain("SyntaxMethod body must be PackedCode"));
+                    };
+                    methods.push(ast::Equation {
+                        attrs: Vec::new(),
+                        name: ast::Name::new(mname, span),
+                        pats: mpats,
+                        guard: None,
+                        body: body.clone(),
+                        locals: Vec::new(),
+                        span,
+                    });
+                }
+
+                let scoped_cls = ast::Name::new(cls_name, span).in_global_scope(
+                    &def_globals,
+                    ast::RefKind::Type,
+                    vec![cls_name.clone()],
+                );
+                let scoped_target = ast::Name::new(target_name, span).in_global_scope(
+                    &target_globals,
+                    ast::RefKind::Type,
+                    vec![target_name.clone()],
+                );
+                let mut applied_target = ast::Type::Con(
+                    ast::ConPath { segments: vec![scoped_target] },
+                    span,
+                );
+                for p in &params {
+                    applied_target = ast::Type::App(
+                        Box::new(applied_target),
+                        Box::new(ast::Type::Var(p.clone(), span)),
+                        span,
+                    );
+                }
+                let inst_target = ast::Type::App(
+                    Box::new(ast::Type::Con(
+                        ast::ConPath { segments: vec![scoped_cls] },
+                        span,
+                    )),
+                    Box::new(applied_target),
+                    span,
+                );
+                let inst_name = format!(
+                    "{}_{}",
+                    cls_name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect::<String>(),
+                    target_name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' }).collect::<String>(),
+                );
+                let decl = ast::Decl::Instance(ast::InstDecl {
+                    implicit: true,
+                    name: ast::Name::new(inst_name, span),
+                    params,
+                    ctx: ctx_obligs,
+                    target: inst_target,
+                    methods,
+                    method_sigs: Vec::new(),
+                    repr_builders: Vec::new(),
+                    repr_justifies: Vec::new(),
+                    repr_specializes: Vec::new(),
+                    span,
+                });
+                Ok(Value::Decls(vec![decl]))
             }
             StageOp::SyntaxApply => {
                 let (Value::Code(function), Value::Code(argument)) = (&args[0], &args[1]) else {
@@ -33928,46 +34832,129 @@ fn stage_op_arity(op: StageOp) -> usize {
     use StageOp::*;
     match op {
         Snapshot | WithReadFiles | WithWriteFiles | WithProcess | ReadFile | StrAppend
-        | SyntaxCaptureUnder | SyntaxLambda | SyntaxApply | NameAppend | NamePrefix | NameSuffix | SyntaxRecord | SyntaxRecordDeclaration | SyntaxAppendDeclarations | SyntaxDeclarationType | SyntaxSignatureType | SyntaxFunctionCode | SyntaxDeclarationReference | SyntaxApplyType | SyntaxFunctionType | SyntaxExportDeclaration => 2,
-        WriteFile | Run | NameJoin | SyntaxLetIn | SyntaxRenameDeclarations | SyntaxSpecializeDeclarationType | SyntaxSpecializeType => 3,
+        | SyntaxCaptureUnder | SyntaxLambda | SyntaxApply | NameAppend | NamePrefix | NameSuffix
+        | SyntaxRecord | SyntaxRecordDeclaration | SyntaxAppendDeclarations | SyntaxDeclarationType
+        | SyntaxSignatureType | SyntaxFunctionCode | SyntaxDeclarationReference | SyntaxApplyType
+        | SyntaxFunctionType | SyntaxExportDeclaration
+        | SyntaxTargetRef | SyntaxApplyCode | SyntaxLamCode | SyntaxCaseCode => 2,
+        WriteFile | Run | NameJoin | SyntaxLetIn | SyntaxRenameDeclarations
+        | SyntaxSpecializeDeclarationType | SyntaxSpecializeType | SyntaxIfCode => 3,
         WithDatabase | SyntaxLinkDeclarations | SyntaxAddConstructor | SyntaxAddEquations => 4,
+        SyntaxInstanceDecl => 5,
         Secret | Emit | StrNat | NatStr | StrLen | QuoteNat | QuoteInt | QuoteBool | Introspect
-        | CodecDerive | NameToSym | SymToName | SyntaxNewBinding | SyntaxCapture | SyntaxReference | SyntaxDefinition | SyntaxItems | SyntaxName | SyntaxError | SyntaxCaptureType | SyntaxTupleType | SyntaxPackCode | SyntaxTupleCode | SyntaxReifyType | SyntaxParseDeclarations => 1,
+        | CodecDerive | NameToSym | SymToName | SyntaxNewBinding | SyntaxCapture | SyntaxReference
+        | SyntaxDefinition | SyntaxItems | SyntaxName | SyntaxError | SyntaxCaptureType
+        | SyntaxTupleType | SyntaxPackCode | SyntaxTupleCode | SyntaxReifyType
+        | SyntaxStrCode | SyntaxNatCode | SyntaxBoolCode | SyntaxRefCode | SyntaxBindRef
+        | SyntaxTuplePacked => 1,
         ReadSchema | SyntaxEmptyDeclarations => 0,
     }
 }
 
-fn format_ty_for_reify(ty: &Ty) -> String {
+fn ty_head_for_reify(ty: &Ty) -> Option<String> {
     match ty {
-        Ty::Int => "Int".to_string(),
-        Ty::Nat => "Nat".to_string(),
-        Ty::Bool => "Bool".to_string(),
-        Ty::Unit => "()".to_string(),
-        Ty::Bytes => "Bytes".to_string(),
-        Ty::Sym => "Sym".to_string(),
-        Ty::Prim(s) => s.name().to_string(),
-        Ty::Param(p) => p.to_string(),
-        Ty::Adt(name, args) => {
-            let short = name.rsplit('.').next().unwrap_or(name.as_str());
-            if args.is_empty() {
-                short.to_string()
-            } else {
-                let parts: Vec<String> = args
-                    .iter()
-                    .map(|a| {
-                        let s = format_ty_for_reify(a);
-                        if s.contains(' ') { format!("({s})") } else { s }
-                    })
-                    .collect();
-                format!("{short} {}", parts.join(" "))
+        Ty::Int => Some("Int".to_string()),
+        Ty::Nat => Some("Nat".to_string()),
+        Ty::Bool => Some("Bool".to_string()),
+        Ty::Unit => Some("()".to_string()),
+        Ty::Bytes => Some("Bytes".to_string()),
+        Ty::Sym => Some("Sym".to_string()),
+        Ty::Prim(s) => Some(s.name().to_string()),
+        Ty::Adt(name, _) => Some(name.rsplit('.').next().unwrap_or(name.as_str()).to_string()),
+        _ => None,
+    }
+}
+
+fn collect_ty_free_params(ty: &Ty, out: &mut Vec<String>) {
+    match ty {
+        Ty::Param(p) => {
+            let ps = p.to_string();
+            if !out.iter().any(|existing| existing == &ps) {
+                out.push(ps);
+            }
+        }
+        Ty::Adt(_, args) => {
+            for a in args {
+                collect_ty_free_params(a, out);
             }
         }
         Ty::Tuple(ts) => {
-            let parts: Vec<String> = ts.iter().map(format_ty_for_reify).collect();
-            format!("({})", parts.join(", "))
+            for t in ts {
+                collect_ty_free_params(t, out);
+            }
         }
-        Ty::Fun(a, _, _, b) => format!("{} -> {}", format_ty_for_reify(a), format_ty_for_reify(b)),
-        _ => "_".to_string(),
+        Ty::Fun(a, _, _, b) => {
+            collect_ty_free_params(a, out);
+            collect_ty_free_params(b, out);
+        }
+        _ => {}
+    }
+}
+
+impl Checker {
+    fn decode_syntax_pat_spine(
+        &self,
+        val: &Value,
+        def_globals: &ast::GlobalScope,
+        span: ast::Span,
+    ) -> Result<Vec<ast::Pat>> {
+        let mut out = Vec::new();
+        let mut cur = val;
+        loop {
+            match cur {
+                Value::Adt { tag: 5, fields, .. } if fields.is_empty() => return Ok(out),
+                Value::Adt { tag: 6, fields, .. } if fields.len() == 2 => {
+                    out.push(self.decode_syntax_pat(&fields[0], def_globals, span)?);
+                    cur = &fields[1];
+                }
+                _ => return Err(Error::plain("expected SPNil or SPCons pattern spine")),
+            }
+        }
+    }
+
+    fn decode_syntax_pat(
+        &self,
+        val: &Value,
+        def_globals: &ast::GlobalScope,
+        span: ast::Span,
+    ) -> Result<ast::Pat> {
+        let Value::Adt { tag, fields, .. } = val else {
+            return Err(Error::plain("expected SyntaxPat value"));
+        };
+        match (*tag, fields.as_slice()) {
+            (0, []) => Ok(ast::Pat::Wild(span)),
+            (1, [Value::SyntaxBinding(binding)]) => Ok(ast::Pat::Var(binding.name().clone(), span)),
+            (2, [Value::Name(cname), spine]) => {
+                let sub = self.decode_syntax_pat_spine(spine, def_globals, span)?;
+                let scoped = ast::Name::new(cname, span).in_global_scope(
+                    def_globals,
+                    ast::RefKind::Value,
+                    vec![cname.clone()],
+                );
+                Ok(ast::Pat::Con(ast::ConPath { segments: vec![scoped] }, sub, span))
+            }
+            (3, [tmod_val, cname_val, spine]) => {
+                let tmod = str_of(tmod_val, "SPTargetCon module String")?;
+                let cname = str_of(cname_val, "SPTargetCon ctor String")?;
+                let sub = self.decode_syntax_pat_spine(spine, def_globals, span)?;
+                let tg = self.syntax_global_scope(&tmod);
+                let scoped = ast::Name::new(&cname, span).in_global_scope(
+                    &tg,
+                    ast::RefKind::Value,
+                    vec![cname],
+                );
+                Ok(ast::Pat::Con(ast::ConPath { segments: vec![scoped] }, sub, span))
+            }
+            (4, [spine]) => {
+                let elems = self.decode_syntax_pat_spine(spine, def_globals, span)?;
+                match elems.len() {
+                    0 => Ok(ast::Pat::Unit(span)),
+                    1 => Ok(elems.into_iter().next().unwrap()),
+                    _ => Ok(ast::Pat::Tuple(elems, span)),
+                }
+            }
+            _ => Err(Error::plain("malformed SyntaxPat value")),
+        }
     }
 }
 

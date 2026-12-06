@@ -21,11 +21,15 @@ module Cinch.Nominal where
   export resolved-text, qualify-resolved, kernel-type-name, qualify-refinement-predicate, resolved-measures
   export global-data-core-nil, global-data-core-cons, global-data-core-list, global-data-core-result, global-data-core-option, global-data-core-some, global-data-core-none, global-data-core-ok, global-data-core-err, global-data-string-string, global-data-string-length, global-data-fromlist-fromlist, global-data-fromlist-fromlist-from-list, global-relation-ord-ord, global-data-ordering-ordering, global-data-ordering-lt, global-data-ordering-eq, global-data-ordering-gt, global-algebra-arithmetic-nonzero, global-data-bool-not
   export stage-quotation-module, stage-code-type-name, global-stage-code, global-stage-str-nat, global-stage-str-append, global-stage-nat-str, global-stage-str-len
-  export stage-declaration-type-name, stage-name-type-name, stage-name-operation, stage-name-to-sym-operation, stage-rename-operation
-  export stage-reify-type-operation, stage-parse-declarations-operation, stage-append-declarations-operation, stage-empty-declarations-operation
-  export global-stage-declarations, global-stage-name, global-stage-name-operation, global-stage-name-to-sym-operation, global-stage-rename-operation, stage-private-owner
-  export global-stage-reify-type-operation, global-stage-parse-declarations-operation, global-stage-append-declarations-operation, global-stage-empty-declarations-operation
-  export global-stage-reified-field, global-stage-reified-ctor, global-stage-reified-type
+  export stage-declaration-type-name, stage-name-type-name, stage-binding-type-name, stage-packed-code-type-name
+  export stage-name-operation, stage-name-to-sym-operation, stage-rename-operation
+  export stage-reify-type-operation, stage-append-declarations-operation, stage-empty-declarations-operation, stage-error-operation
+  export stage-new-binding-operation, stage-str-code-operation, stage-nat-code-operation, stage-bool-code-operation, stage-ref-code-operation, stage-target-ref-operation, stage-bind-ref-operation, stage-apply-code-operation, stage-lam-code-operation, stage-if-code-operation, stage-tuple-packed-operation, stage-case-code-operation, stage-instance-decl-operation
+  export global-stage-declarations, global-stage-name, global-stage-binding, global-stage-packed-code, global-stage-name-operation, global-stage-name-to-sym-operation, global-stage-rename-operation, stage-private-owner, is-private-stage-operation
+  export global-stage-reify-type-operation, global-stage-append-declarations-operation, global-stage-empty-declarations-operation, global-stage-error-operation
+  export global-stage-new-binding-operation, global-stage-str-code-operation, global-stage-nat-code-operation, global-stage-bool-code-operation, global-stage-ref-code-operation, global-stage-target-ref-operation, global-stage-bind-ref-operation, global-stage-apply-code-operation, global-stage-lam-code-operation, global-stage-if-code-operation, global-stage-tuple-packed-operation, global-stage-case-code-operation, global-stage-instance-decl-operation
+  export global-stage-reified-attr, global-stage-reified-field, global-stage-reified-ctor, global-stage-reified-type
+  export global-stage-syntax-pat, global-stage-sp-wild, global-stage-sp-var, global-stage-sp-con, global-stage-sp-target-con, global-stage-sp-tuple, global-stage-sp-nil, global-stage-sp-cons, global-stage-syntax-alt, global-stage-syntax-method, global-stage-syntax-bound
   export nominal-entry-valid
 
   field :: String -> Json -> Json
@@ -354,6 +358,10 @@ module Cinch.Nominal where
   stage-declaration-type-name = "#StageDeclarations"
   stage-name-type-name :: String
   stage-name-type-name = "#StageName"
+  stage-binding-type-name :: String
+  stage-binding-type-name = "#StageBinding"
+  stage-packed-code-type-name :: String
+  stage-packed-code-type-name = "#StagePackedCode"
   stage-name-operation :: String
   stage-name-operation = "#stage-sym-to-name"
   stage-name-to-sym-operation :: String
@@ -362,16 +370,46 @@ module Cinch.Nominal where
   stage-rename-operation = "#stage-rename-declarations"
   stage-reify-type-operation :: String
   stage-reify-type-operation = "#stage-reify-type"
-  stage-parse-declarations-operation :: String
-  stage-parse-declarations-operation = "#stage-parse-declarations"
   stage-append-declarations-operation :: String
   stage-append-declarations-operation = "#stage-append-declarations"
   stage-empty-declarations-operation :: String
   stage-empty-declarations-operation = "#stage-empty-declarations"
+  stage-error-operation :: String
+  stage-error-operation = "#stage-syntax-error"
+  stage-new-binding-operation :: String
+  stage-new-binding-operation = "#stage-new-binding"
+  stage-str-code-operation :: String
+  stage-str-code-operation = "#stage-str-code"
+  stage-nat-code-operation :: String
+  stage-nat-code-operation = "#stage-nat-code"
+  stage-bool-code-operation :: String
+  stage-bool-code-operation = "#stage-bool-code"
+  stage-ref-code-operation :: String
+  stage-ref-code-operation = "#stage-ref-code"
+  stage-target-ref-operation :: String
+  stage-target-ref-operation = "#stage-target-ref"
+  stage-bind-ref-operation :: String
+  stage-bind-ref-operation = "#stage-bind-ref"
+  stage-apply-code-operation :: String
+  stage-apply-code-operation = "#stage-apply-code"
+  stage-lam-code-operation :: String
+  stage-lam-code-operation = "#stage-lam-code"
+  stage-if-code-operation :: String
+  stage-if-code-operation = "#stage-if-code"
+  stage-tuple-packed-operation :: String
+  stage-tuple-packed-operation = "#stage-tuple-packed"
+  stage-case-code-operation :: String
+  stage-case-code-operation = "#stage-case-code"
+  stage-instance-decl-operation :: String
+  stage-instance-decl-operation = "#stage-instance-decl"
   global-stage-declarations :: String
   global-stage-declarations = "m.$23stage$2dquotation.$23StageDeclarations"
   global-stage-name :: String
   global-stage-name = "m.$23stage$2dquotation.$23StageName"
+  global-stage-binding :: String
+  global-stage-binding = "m.$23stage$2dquotation.$23StageBinding"
+  global-stage-packed-code :: String
+  global-stage-packed-code = "m.$23stage$2dquotation.$23StagePackedCode"
   global-stage-name-operation :: String
   global-stage-name-operation = "m.$23stage$2dquotation.$23stage$2dsym$2dto$2dname"
   global-stage-name-to-sym-operation :: String
@@ -380,18 +418,90 @@ module Cinch.Nominal where
   global-stage-rename-operation = "m.$23stage$2dquotation.$23stage$2drename$2ddeclarations"
   global-stage-reify-type-operation :: String
   global-stage-reify-type-operation = "m.$23stage$2dquotation.$23stage$2dreify$2dtype"
-  global-stage-parse-declarations-operation :: String
-  global-stage-parse-declarations-operation = "m.$23stage$2dquotation.$23stage$2dparse$2ddeclarations"
   global-stage-append-declarations-operation :: String
   global-stage-append-declarations-operation = "m.$23stage$2dquotation.$23stage$2dappend$2ddeclarations"
   global-stage-empty-declarations-operation :: String
   global-stage-empty-declarations-operation = "m.$23stage$2dquotation.$23stage$2dempty$2ddeclarations"
+  global-stage-error-operation :: String
+  global-stage-error-operation = "m.$23stage$2dquotation.$23stage$2dsyntax$2derror"
+  global-stage-new-binding-operation :: String
+  global-stage-new-binding-operation = "m.$23stage$2dquotation.$23stage$2dnew$2dbinding"
+  global-stage-str-code-operation :: String
+  global-stage-str-code-operation = "m.$23stage$2dquotation.$23stage$2dstr$2dcode"
+  global-stage-nat-code-operation :: String
+  global-stage-nat-code-operation = "m.$23stage$2dquotation.$23stage$2dnat$2dcode"
+  global-stage-bool-code-operation :: String
+  global-stage-bool-code-operation = "m.$23stage$2dquotation.$23stage$2dbool$2dcode"
+  global-stage-ref-code-operation :: String
+  global-stage-ref-code-operation = "m.$23stage$2dquotation.$23stage$2dref$2dcode"
+  global-stage-target-ref-operation :: String
+  global-stage-target-ref-operation = "m.$23stage$2dquotation.$23stage$2dtarget$2dref"
+  global-stage-bind-ref-operation :: String
+  global-stage-bind-ref-operation = "m.$23stage$2dquotation.$23stage$2dbind$2dref"
+  global-stage-apply-code-operation :: String
+  global-stage-apply-code-operation = "m.$23stage$2dquotation.$23stage$2dapply$2dcode"
+  global-stage-lam-code-operation :: String
+  global-stage-lam-code-operation = "m.$23stage$2dquotation.$23stage$2dlam$2dcode"
+  global-stage-if-code-operation :: String
+  global-stage-if-code-operation = "m.$23stage$2dquotation.$23stage$2dif$2dcode"
+  global-stage-tuple-packed-operation :: String
+  global-stage-tuple-packed-operation = "m.$23stage$2dquotation.$23stage$2dtuple$2dpacked"
+  global-stage-case-code-operation :: String
+  global-stage-case-code-operation = "m.$23stage$2dquotation.$23stage$2dcase$2dcode"
+  global-stage-instance-decl-operation :: String
+  global-stage-instance-decl-operation = "m.$23stage$2dquotation.$23stage$2dinstance$2ddecl"
+  global-stage-reified-attr :: String
+  global-stage-reified-attr = "m.$23stage$2dquotation.ReifiedAttr"
   global-stage-reified-field :: String
   global-stage-reified-field = "m.$23stage$2dquotation.ReifiedField"
   global-stage-reified-ctor :: String
   global-stage-reified-ctor = "m.$23stage$2dquotation.ReifiedCtor"
   global-stage-reified-type :: String
   global-stage-reified-type = "m.$23stage$2dquotation.ReifiedType"
+  global-stage-syntax-pat :: String
+  global-stage-syntax-pat = "m.$23stage$2dquotation.SyntaxPat"
+  global-stage-sp-wild :: String
+  global-stage-sp-wild = "m.$23stage$2dquotation.SPWild"
+  global-stage-sp-var :: String
+  global-stage-sp-var = "m.$23stage$2dquotation.SPVar"
+  global-stage-sp-con :: String
+  global-stage-sp-con = "m.$23stage$2dquotation.SPCon"
+  global-stage-sp-target-con :: String
+  global-stage-sp-target-con = "m.$23stage$2dquotation.SPTargetCon"
+  global-stage-sp-tuple :: String
+  global-stage-sp-tuple = "m.$23stage$2dquotation.SPTuple"
+  global-stage-sp-nil :: String
+  global-stage-sp-nil = "m.$23stage$2dquotation.SPNil"
+  global-stage-sp-cons :: String
+  global-stage-sp-cons = "m.$23stage$2dquotation.SPCons"
+  global-stage-syntax-alt :: String
+  global-stage-syntax-alt = "m.$23stage$2dquotation.SyntaxAlt"
+  global-stage-syntax-method :: String
+  global-stage-syntax-method = "m.$23stage$2dquotation.SyntaxMethod"
+  global-stage-syntax-bound :: String
+  global-stage-syntax-bound = "m.$23stage$2dquotation.SyntaxBound"
+  is-private-stage-operation :: String -> Bool
+  is-private-stage-operation name =
+    name == global-stage-name-operation
+    || name == global-stage-name-to-sym-operation
+    || name == global-stage-rename-operation
+    || name == global-stage-reify-type-operation
+    || name == global-stage-append-declarations-operation
+    || name == global-stage-empty-declarations-operation
+    || name == global-stage-error-operation
+    || name == global-stage-new-binding-operation
+    || name == global-stage-str-code-operation
+    || name == global-stage-nat-code-operation
+    || name == global-stage-bool-code-operation
+    || name == global-stage-ref-code-operation
+    || name == global-stage-target-ref-operation
+    || name == global-stage-bind-ref-operation
+    || name == global-stage-apply-code-operation
+    || name == global-stage-lam-code-operation
+    || name == global-stage-if-code-operation
+    || name == global-stage-tuple-packed-operation
+    || name == global-stage-case-code-operation
+    || name == global-stage-instance-decl-operation
   stage-private-owner :: String -> Bool
   stage-private-owner name = string-starts-with "m.$23stage$2dquotation." name
   kernel-type-name :: String -> Bool

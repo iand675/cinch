@@ -212,6 +212,10 @@ module Cinch.Incremental where
     DStageEmitValue sp e -> True
     DStageEmit sp inner -> True
     DStageBranch sp cond yes no -> True
+    DTypeAttr sp _ _ _ _ _ -> True
+    DStageAttrOwner sp _ _ _ -> True
+    DDeriver sp _ _ -> True
+    DPendingDerive sp _ _ _ -> True
     DConditional sp conds inner -> True
     DDecl sp a b -> decl-is-sensitive a || decl-is-sensitive b
     other -> False

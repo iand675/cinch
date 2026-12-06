@@ -697,9 +697,11 @@ module Cinch.Resolve where
   -- module's visible global surface are rewritten here; the checker owns
   -- kind checking and unknown type diagnostics.
   type-name :: Visible -> List String -> String -> String
-  type-name visible locals name = if has-name name locals then name else case visible-lookup name visible of
-    None -> if has-name (annotation-type-local name) locals then name else c-scalar-name name
-    Some b -> if has-name (annotation-type-local name) locals then name else b.symbol
+  type-name visible locals name =
+    if string-starts-with "m." name || string-starts-with "o." name then name
+    else if has-name name locals then name else case visible-lookup name visible of
+      None -> if has-name (annotation-type-local name) locals then name else c-scalar-name name
+      Some b -> if has-name (annotation-type-local name) locals then name else b.symbol
 
   -- A term annotation can shadow a type name while the same spelling
   -- still resolves to a value in its body.
@@ -768,7 +770,9 @@ module Cinch.Resolve where
 
   rename-type :: Visible -> List String -> TypeExpr -> TypeExpr
   rename-type visible locals t = case t of
-    TName s name -> if insertion-only-name visible locals name then TUnmodeled s (scope-diagnostic visible ("unknown type " <> name <> " does not resolve where this template was defined"))
+    TName s name ->
+      if string-starts-with "m." name || string-starts-with "o." name then TName s name
+      else if insertion-only-name visible locals name then TUnmodeled s (scope-diagnostic visible ("unknown type " <> name <> " does not resolve where this template was defined"))
       else TName s (type-name visible locals name)
     TIndex s digits -> t
     TNegate s x -> TNegate s (rename-type visible locals x)
@@ -914,7 +918,9 @@ module Cinch.Resolve where
         other -> resolve-global-use sp constructor visible name)
 
   resolve-global-use :: Span -> Bool -> Visible -> String -> (String, List Diagnostic)
-  resolve-global-use sp constructor visible name = case visible-lookup name visible of
+  resolve-global-use sp constructor visible name =
+    if string-starts-with "m." name || string-starts-with "o." name then (name, [])
+    else case visible-lookup name visible of
       Some b | macro-binding b -> (name, fail sp (cat ["compile-time macro requires an invocation: ", name]))
       Some b -> (b.symbol, [])
       None | has-name name ["Syntax.apply", "Syntax.capture", "Syntax.captureUnder", "Syntax.newBinding", "Syntax.reference", "Syntax.letIn", "Syntax.definition", "Syntax.recordValue", "Syntax.recordDeclaration", "Syntax.lambda", "Syntax.captureType"] ->
@@ -1560,6 +1566,10 @@ module Cinch.Resolve where
       Err message -> ([], fail s message)
       Ok value -> (case rename-mutator-selectors s visible (mutate-attr-mutators value) of
         (selectors, errors) -> ([DMutateAttr s (global-name home name) (Ok (MkMutateAttrSpec (mutate-attr-kind value) selectors))], errors)))
+    DTypeAttr s tname kind item-name aname aargs -> ([DTypeAttr s (global-name home tname) kind item-name aname aargs], [])
+    DStageAttrOwner s _ _ _ -> ([], [])
+    DDeriver s _ _ -> ([], [])
+    DPendingDerive s _ _ _ -> ([], [])
     DSource sp "#mutation-targets" metadata -> case context-field "helper" metadata of
       JStr helper -> case resolve-use sp False visible [] helper of
         (root, root-errors) -> case rename-mutation-targets sp visible (context-field "symbols" metadata) of
