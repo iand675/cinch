@@ -6527,9 +6527,20 @@ struct Checker {
     module_files: std::collections::HashMap<String, String>,
     /// Each module's `import stage` names (compile-time scope only).
     module_stage_imports: std::collections::HashMap<String, Vec<String>>,
-    /// Staging: attribute names declared by macros (`name` -> declaring
-    /// macro and its declaration span), for the collision check.
-    macro_attr_names: std::collections::HashMap<String, (String, ast::Span)>,
+    /// Staging: attribute names declared by macros/stage fns (`name` ->
+    /// `(owner_module, owner_fn, is_macro, span)`), for scope and collision checks.
+    macro_attr_names: std::collections::HashMap<String, (String, String, bool, ast::Span)>,
+    /// Library-registered derivers: `(owner_module, class_name)` ->
+    /// `(owner_module, stage_fn_name, span)` declared via `#[deriver(Class)]`.
+    library_derivers: std::collections::HashMap<(String, String), (String, String, ast::Span)>,
+    /// Custom library-owned attributes attached to types, constructors, and record fields,
+    /// exposed to compile-time reflection via `Syntax.reifyType`.
+    type_custom_attrs: std::collections::HashMap<(String, String), Vec<(String, String)>>,
+    ctor_custom_attrs: std::collections::HashMap<(String, String, String), Vec<(String, String)>>,
+    field_custom_attrs: std::collections::HashMap<(String, String, String), Vec<(String, String)>>,
+    ctor_is_gadt: std::collections::HashMap<(String, String, String), bool>,
+    /// Non-built-in `deriving` clauses waiting for library deriver dispatch or `DeriveAnyClass` fallback.
+    pending_derives: Vec<(String, ast::ConPath, ast::Name, Vec<ast::Name>, ast::Span)>,
     /// Non-fatal diagnostics (the branch weight reports), in report
     /// order (attribute annotations specification section 2).
     diags: Vec<Diagnostic>,
@@ -7273,6 +7284,12 @@ impl Checker {
             module_files: std::collections::HashMap::new(),
             module_stage_imports: std::collections::HashMap::new(),
             macro_attr_names: std::collections::HashMap::new(),
+            library_derivers: std::collections::HashMap::new(),
+            type_custom_attrs: std::collections::HashMap::new(),
+            ctor_custom_attrs: std::collections::HashMap::new(),
+            field_custom_attrs: std::collections::HashMap::new(),
+            ctor_is_gadt: std::collections::HashMap::new(),
+            pending_derives: Vec::new(),
             diags: Vec::new(),
             fn_hints: HashMap::new(),
             unpack_requests: HashMap::new(),

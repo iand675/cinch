@@ -557,6 +557,7 @@ fn walk_decl(decl: &Decl, visit: &mut impl FnMut(&Term) -> Result<()>) -> Result
         | Decl::ImportData(_)
         | Decl::Export(_)
         | Decl::Fixity(_)
+        | Decl::PendingDerive { .. }
         | Decl::OpaqueType(_)
         | Decl::Foreign(_)
         | Decl::Static(_)

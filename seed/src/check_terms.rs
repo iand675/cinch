@@ -21066,10 +21066,10 @@ impl BranchWeights {
 /// A row's patterns must bind every variable at most once; duplicate
 /// binders previously shadowed silently (review P2).
 fn check_row_binders(pats: &[ast::Pat]) -> Result<()> {
-    fn walk<'a>(p: &'a ast::Pat, seen: &mut HashSet<&'a str>) -> Result<()> {
+    fn walk<'a>(p: &'a ast::Pat, seen: &mut HashSet<(&'a str, Option<&'a ast::LocalBinding>)>) -> Result<()> {
         match p {
             ast::Pat::Var(n, span) | ast::Pat::As(n, _, span) => {
-                if !seen.insert(n.text.as_str()) {
+                if !seen.insert((n.text.as_str(), n.local_binding())) {
                     return Err(Error::at(
                         *span,
                         format!("variable {} is bound twice in the same pattern", n.text),

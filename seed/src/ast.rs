@@ -88,7 +88,7 @@ impl Name {
         self.scoped_reference().map(ScopedReference::spelling).unwrap_or(&self.text)
     }
 
-    fn in_global_scope(&self, scope: &GlobalScope, kind: RefKind, path: Vec<String>) -> Self {
+    pub(crate) fn in_global_scope(&self, scope: &GlobalScope, kind: RefKind, path: Vec<String>) -> Self {
         if self.local.is_some() || self.resolved_binding().is_some() || self.scoped.is_some() || self.declaration.is_some() { return self.clone(); }
         let mut name = self.clone();
         name.scoped = Some(Arc::new(scope.reference(kind, path)));
@@ -1042,6 +1042,7 @@ impl Decl {
                 inner.visit_types_mut(visit);
             }
             Decl::Generate { stmts, .. } => for statement in stmts { statement.visit_types_mut(visit); },
+            Decl::PendingDerive { .. } => {}
             Decl::Rewrite(rewrite) => {
                 visit_binder_types(&mut rewrite.binders, visit);
                 visit_obligation_types(&mut rewrite.ctx, visit);
@@ -1789,6 +1790,10 @@ pub enum Decl {
     /// `generate do { stmts }`: a compile-time generator (modules
     /// specification section 10).
     Generate { stmts: Vec<DoStmt>, span: Span },
+    /// Deferred deriving clause for a non-built-in class: resolved at staging
+    /// time to either a library-registered `#[deriver(Class)]` stage function
+    /// or `DeriveAnyClass` fallback.
+    PendingDerive { class: ConPath, target: Name, params: Vec<Name>, span: Span },
     /// A verified rewrite rule (modules and compilation specification
     /// section 5), or its `target rewrite` form (platform proofs and SIMD
     /// specification section 3).
@@ -2157,6 +2162,7 @@ pub fn collect_decl_refs(d: &Decl, out: &mut Vec<RefSite>) {
             collect_term_refs(name_tm, out);
             collect_decl_refs(inner, out);
         }
+        Decl::PendingDerive { .. } => {}
         Decl::Generate { stmts, .. } => {
             for s in stmts {
                 match s {
@@ -3647,6 +3653,7 @@ fn hyg_decl_scoped(d: &Decl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Decl> 
                 "a generator cannot emit further `generate` declarations",
             ))
         }
+        Decl::PendingDerive { .. } => d.clone(),
         Decl::Signature(s) => {
             let mut s = s.clone();
             let mut methods = Vec::new();
@@ -4099,7 +4106,7 @@ pub fn subst_holes_decl(d: &Decl, vals: &[Term]) -> Decl {
         | Decl::Foreign(_) | Decl::Static(_) | Decl::OpaqueType(_)
         | Decl::Data(_) | Decl::Refine(_) | Decl::Prop(_) | Decl::TypeFamily(_) | Decl::TypeInstance(_)
         | Decl::DataFamily(_) | Decl::DataInstance(_) | Decl::Record(_) | Decl::Codata(_) | Decl::Effect(_)
-        | Decl::ValueSig { .. } | Decl::Generate { .. } => d.clone(),
+        | Decl::ValueSig { .. } | Decl::Generate { .. } | Decl::PendingDerive { .. } => d.clone(),
         Decl::Attributed { attrs, inner } => Decl::Attributed {
             attrs: attrs.clone(),
             inner: Box::new(subst_holes_decl(inner, vals)),
@@ -4455,7 +4462,7 @@ fn collect_decl_holes(d: &mut Decl, holes: &mut Vec<HoleExpr>) {
                 }
             }
         }
-        Decl::Generate { .. } => {}
+        Decl::Generate { .. } | Decl::PendingDerive { .. } => {}
         Decl::Signature(s) => {
             for eq in &mut s.defaults {
                 for term in eq.terms_mut() { collect_template_holes_with_macros(term, holes, false); }

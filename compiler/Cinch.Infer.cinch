@@ -42,7 +42,8 @@ module Cinch.Infer where
   import Cinch.Dictionary (InstanceInventory, resolve-inventory-definition, resolve-inventory-term, check-instance-coherence, check-law-term-evidence, law-context-resolves)
   import Cinch.Parse (parse-scheme)
   import Cinch.Nominal (kernel-type-name, interface-global, encode-identity, resolved-entry-valid, resolved-text, resolved-nominals, qualify-resolved, qualify-refinement-predicate, resolved-measures, global-data-core-cons, global-data-core-list, global-data-core-nil, global-data-core-option, global-data-core-some, global-data-core-none, global-data-core-result, global-data-fromlist-fromlist, global-data-fromlist-fromlist-from-list, global-data-string-string, global-data-string-length, global-stage-code, global-stage-str-nat, global-stage-str-append, global-stage-nat-str, global-stage-str-len, global-algebra-arithmetic-nonzero)
-  import Cinch.Nominal (global-stage-declarations, global-stage-name, global-stage-name-operation, global-stage-name-to-sym-operation, global-stage-rename-operation, global-stage-reify-type-operation, global-stage-parse-declarations-operation, global-stage-append-declarations-operation, global-stage-empty-declarations-operation, global-stage-reified-type, stage-private-owner)
+  import Cinch.Nominal (global-stage-declarations, global-stage-name, global-stage-binding, global-stage-packed-code, global-stage-name-operation, global-stage-name-to-sym-operation, global-stage-rename-operation, global-stage-reify-type-operation, global-stage-append-declarations-operation, global-stage-empty-declarations-operation, global-stage-error-operation, global-stage-reified-type, stage-private-owner, is-private-stage-operation)
+  import Cinch.Nominal (global-stage-new-binding-operation, global-stage-str-code-operation, global-stage-nat-code-operation, global-stage-bool-code-operation, global-stage-ref-code-operation, global-stage-target-ref-operation, global-stage-bind-ref-operation, global-stage-apply-code-operation, global-stage-lam-code-operation, global-stage-if-code-operation, global-stage-tuple-packed-operation, global-stage-case-code-operation, global-stage-instance-decl-operation, global-stage-syntax-alt, global-stage-syntax-method, global-stage-syntax-bound)
   import Cinch.Report (Diagnostic)
   import Cinch.Document
   import Data.List (sort-by)
@@ -5535,23 +5536,50 @@ module Cinch.Infer where
           if scheme-equivalent sc (mono expected) then
             add-binding sp name sc "external" env checked
           else (env, add-error sp "stage string primitive disagrees with its expected signature" checked))
-    else if category == "stage-primitive" && (name == global-stage-name-operation || name == global-stage-name-to-sym-operation || name == global-stage-rename-operation || name == global-stage-reify-type-operation || name == global-stage-parse-declarations-operation || name == global-stage-append-declarations-operation || name == global-stage-empty-declarations-operation) then
+    else if category == "stage-primitive" && is-private-stage-operation name then
       (case stage-generated-context sp metadata classes kinds st of
         (True, prepared) -> (case make-scheme False classes kinds [] ty prepared of
           (sc, checked) ->
             let name-type = UCon global-stage-name KType in
             let declarations-type = UCon global-stage-declarations KType in
             let reified-type = UCon global-stage-reified-type KType in
+            let packed-type = UCon global-stage-packed-code KType in
+            let binding-of = \elem -> UApp (UCon global-stage-binding (KFun KType KType)) elem in
+            let list-of = \elem -> UApp (UCon global-data-core-list (KFun KType KType)) elem in
+            let alt-type = UCon global-stage-syntax-alt KType in
+            let method-type = UCon global-stage-syntax-method KType in
+            let bound-type = UCon global-stage-syntax-bound KType in
             let str-t = literal-type kinds "String" in
-            let expected =
-                  if name == global-stage-name-operation then UFun (primitive-type "Sym") name-type
-                  else if name == global-stage-name-to-sym-operation then UFun name-type (primitive-type "Sym")
-                  else if name == global-stage-reify-type-operation then UFun name-type reified-type
-                  else if name == global-stage-parse-declarations-operation then UFun str-t declarations-type
-                  else if name == global-stage-append-declarations-operation then UFun declarations-type (UFun declarations-type declarations-type)
-                  else if name == global-stage-empty-declarations-operation then declarations-type
-                  else UFun name-type (UFun name-type (UFun declarations-type declarations-type)) in
-            if store-error-count checked == store-error-count st && declaration-scheme-closed sc && scheme-equivalent sc (mono expected) then
+            let nat-t = primitive-type "Nat" in
+            let bool-t = primitive-type "Bool" in
+            let unit-t = primitive-type "Unit" in
+            let expected-scheme =
+                  if name == global-stage-error-operation then
+                    MkScheme [Quant 0 "a" KType False] (UFun str-t (UBound 0 "a" KType))
+                  else if name == global-stage-new-binding-operation then
+                    MkScheme [Quant 0 "a" KType False] (UFun name-type (binding-of (UBound 0 "a" KType)))
+                  else if name == global-stage-bind-ref-operation then
+                    MkScheme [Quant 0 "a" KType False] (UFun (binding-of (UBound 0 "a" KType)) packed-type)
+                  else mono (
+                    if name == global-stage-name-operation then UFun (primitive-type "Sym") name-type
+                    else if name == global-stage-name-to-sym-operation then UFun name-type (primitive-type "Sym")
+                    else if name == global-stage-reify-type-operation then UFun name-type reified-type
+                    else if name == global-stage-append-declarations-operation then UFun declarations-type (UFun declarations-type declarations-type)
+                    else if name == global-stage-empty-declarations-operation then declarations-type
+                    else if name == global-stage-str-code-operation then UFun str-t packed-type
+                    else if name == global-stage-nat-code-operation then UFun nat-t packed-type
+                    else if name == global-stage-bool-code-operation then UFun bool-t packed-type
+                    else if name == global-stage-ref-code-operation then UFun name-type packed-type
+                    else if name == global-stage-target-ref-operation then UFun str-t (UFun str-t packed-type)
+                    else if name == global-stage-apply-code-operation then UFun packed-type (UFun (list-of packed-type) packed-type)
+                    else if name == global-stage-lam-code-operation then UFun (list-of (binding-of unit-t)) (UFun packed-type packed-type)
+                    else if name == global-stage-if-code-operation then UFun packed-type (UFun packed-type (UFun packed-type packed-type))
+                    else if name == global-stage-tuple-packed-operation then UFun (list-of packed-type) packed-type
+                    else if name == global-stage-case-code-operation then UFun packed-type (UFun (list-of alt-type) packed-type)
+                    else if name == global-stage-instance-decl-operation then
+                      UFun name-type (UFun name-type (UFun (list-of str-t) (UFun (list-of bound-type) (UFun (list-of method-type) declarations-type))))
+                    else UFun name-type (UFun name-type (UFun declarations-type declarations-type))) in
+            if store-error-count checked == store-error-count st && declaration-scheme-closed sc && scheme-equivalent sc expected-scheme then
               add-binding sp name sc "external" env checked
             else (env, add-error sp "private staging operation disagrees with its generated closed signature" checked))
         (False, checked) -> (env, add-error sp "private staging operation requires its actual generated quotation descriptors" checked))
@@ -6215,6 +6243,10 @@ module Cinch.Infer where
     DRefines s concrete syntax -> (env, st)
     DUpgrade s syntax -> (env, st)
     DHotpatch s hspec -> (env, case hspec of Ok value -> st; Err message -> add-error s message st)
+    DTypeAttr s _ _ _ _ _ -> (env, st)
+    DStageAttrOwner s _ _ _ -> (env, st)
+    DDeriver s _ _ -> (env, st)
+    DPendingDerive s _ _ _ -> (env, st)
     other -> (env, add-error (decl-span d) (unsupported-decl d) st)
   elaborate-prim-uses :: List (String, Kind) -> TypeContext -> List (String, TypeExpr) -> Store -> (List (String, Scheme), Store)
   elaborate-prim-uses classes kinds entries st = case entries of

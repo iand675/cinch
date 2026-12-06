@@ -1060,6 +1060,10 @@ module Cinch.Check where
     DReprSpecialize s tgt pats rhs jopt -> fail s "representational instance clauses require typed elaboration"
     DCompileFailAttr s name cfspec -> (case cfspec of Ok value -> []; Err message -> fail s message)
     DMutateAttr s name mspec -> (case mspec of Ok value -> []; Err message -> fail s message)
+    DTypeAttr s _ _ _ _ _ -> []
+    DStageAttrOwner s _ _ _ -> []
+    DDeriver s _ _ -> []
+    DPendingDerive s _ _ _ -> []
     DUnmodeled s text -> fail s (string-concat "unmodeled declaration: " text)
 
   check-decls :: HashMap String Ty -> Environment -> List Decl -> List Diagnostic

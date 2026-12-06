@@ -6,11 +6,13 @@ module Cinch.StageEval where
   import Cinch.Guarded (guarded-reading)
   import Cinch.Proof (Arithmetic, AInteger)
   import Cinch.Instance (CoreInstance, find-instance, field-at)
-  import Cinch.Nominal (stage-quotation-module, global-stage-str-nat, global-stage-str-append, global-stage-nat-str, global-stage-str-len, global-stage-name-operation, global-stage-name-to-sym-operation, global-stage-rename-operation, global-stage-reify-type-operation, global-stage-parse-declarations-operation, global-stage-append-declarations-operation, global-stage-empty-declarations-operation, global-stage-reified-field, global-stage-reified-ctor, global-stage-reified-type, global-data-core-nil, global-data-core-cons, global-data-core-none, global-data-core-some)
+  import Cinch.Nominal (encode-identity, stage-quotation-module, global-stage-str-nat, global-stage-str-append, global-stage-nat-str, global-stage-str-len, is-private-stage-operation, global-stage-name-operation, global-stage-name-to-sym-operation, global-stage-rename-operation, global-stage-reify-type-operation, global-stage-append-declarations-operation, global-stage-empty-declarations-operation, global-stage-error-operation, global-stage-reified-attr, global-stage-reified-field, global-stage-reified-ctor, global-stage-reified-type, global-data-core-nil, global-data-core-cons, global-data-core-none, global-data-core-some)
+  import Cinch.Nominal (global-stage-new-binding-operation, global-stage-str-code-operation, global-stage-nat-code-operation, global-stage-bool-code-operation, global-stage-ref-code-operation, global-stage-target-ref-operation, global-stage-bind-ref-operation, global-stage-apply-code-operation, global-stage-lam-code-operation, global-stage-if-code-operation, global-stage-tuple-packed-operation, global-stage-case-code-operation, global-stage-instance-decl-operation)
+  import Cinch.Nominal (global-stage-sp-wild, global-stage-sp-var, global-stage-sp-con, global-stage-sp-target-con, global-stage-sp-tuple, global-stage-sp-nil, global-stage-sp-cons, global-stage-syntax-alt, global-stage-syntax-method, global-stage-syntax-bound)
   import Text.Scan (string-strip, string-split-on)
-  import Cinch.Ast (Expr, Decl, DInterface, DData, DRecord, DWrapperLayout, TypeParam, TypeExpr, TName, TApp, TFun, TUsageArrow, TTuple, TList, type-args-of, decl-spine, decls-of)
+  import Cinch.Ast (Expr, ELitStr, ELitInt, EVar, ECon, EApp, ELam, EIf, ECase, ETuple, EUnit, EArgsEnd, Pat, PWild, PVar, PCon, PTuple, Decl, DInterface, DData, DRecord, DWrapperLayout, DTypeAttr, DInstance, DFun, TypeParam, TypeExpr, TName, TApp, TFun, TFunEff, TUsageArrow, TTuple, TList, TRefined, TSigma, TForall, TUsing, TEvidenceField, TUnpackField, TVia, type-args-of, type-arg-spine, type-bound-spine, forall-params-of, type-bounds-of, expr-spine, pat-spine, alt-spine, decl-spine, decls-of)
   import Cinch.Expand (DeclarationProducer, QuotedDeclarations, rename-quoted-declarations)
-  import Cinch.Parse (Fix, parse-stage-declarations)
+  import Cinch.Parse (Fix)
   import Algebra.Semigroup
   import Cinch.Builtin (ScalarShape, ScalarOperation, scalar-intrinsic)
   import Cinch.Load (contract-intrinsic)
@@ -20,17 +22,19 @@ module Cinch.StageEval where
   import Cinch.TotalSemantics (total-numeric-operation, total-numeric-comparison, arithmetic-constant)
   import Cinch.Total (parse-decimal-value, total-decimal-value)
   import Cinch.Type (UType, UCon, KType, integer-literal-valid, mono, scheme-arity)
-  import Data.List (list-length)
-  import Data.Bytes (bytes-new, bytes-len, bytes-get)
+  import Data.Bool (not)
+  import Data.Char (is-ascii-upper, is-ascii-lower, is-ascii-digit, is-ascii-alpha, is-ascii-space, to-lower-ascii, to-upper-ascii, eq-char, char-code, char-from-code)
+  import Data.List (list-length, reverse)
+  import Data.Bytes (bytes-new, bytes-len, bytes-get, bytes-set, bytes-copy-range)
   import Data.Nat (nat-from-int, nat-to-int)
-  import Data.String (string-length)
+  import Data.String (unpack, pack, string-length, string-concat, string-slice, string-has-prefix, string-has-suffix, string-char-at, string-utf8-first)
   import Text.Show (nat-to-string, int-to-string)
   import Data.Int (int-add, int-sub, int-mul, int-neg)
   import Text.Lex (Span)
 
-  export StageValue, StageInteger, StageBoolean, StageString, StageBytes, StageUnit, StageQuoted, StageCode, evaluate-stage
+  export StageValue, StageInteger, StageBoolean, StageString, StageChar, StageBytes, StageUnit, StageQuoted, StageCode, evaluate-stage
   export StageMachine, StageConversion, StageCallable, StageNominal, StageField, StageFieldsEnd
-  export StageTemplate
+  export StageTemplate, StageBinding, StagePackedCode
   export stage-quotation-constructor
   export StageDeclarationTemplate, StageDeclarations, StageName, StageSymbol, evaluate-stage-with-declarations, evaluate-stage-with-declarations-and-fixes
 
@@ -65,6 +69,7 @@ module Cinch.StageEval where
     StageConversion :: String -> String -> StageValue
     StageBoolean :: Bool -> StageValue
     StageString :: String -> StageValue
+    StageChar :: Char -> StageValue
     StageBytes :: Bytes -> StageValue
     StageCallable :: String -> String -> UType -> StageValue -> StageValue
     StageNominal :: String -> StageValue -> StageValue
@@ -76,12 +81,12 @@ module Cinch.StageEval where
     StageQuoted :: StageValue -> StageValue
     -- A typed quotation (modules specification section 7): its resolved
     -- template with every splice still in place, and the carrier type it
-    -- produces. The template travels as source because the expander
-    -- re-checks it where the code lands, exactly as the seed retains its
-    -- template beside the reified body.
+    -- produces.
     StageCode :: StageTemplate -> StageValue
     StageSymbol :: String -> StageValue
     StageName :: String -> StageValue
+    StageBinding :: String -> StageValue
+    StagePackedCode :: Expr -> StageValue
     StageDeclarations :: StageDeclarationTemplate -> StageValue
 
   record StageEnvironment where
@@ -92,6 +97,8 @@ module Cinch.StageEval where
     self :: Option (String, CoreInstance)
     quotations :: List StageDeclarationTemplate
     fix :: List (String, Fix)
+    active-module :: String
+    caller-module :: String
 
   data StageMatch where
     Match :: List (Nat, StageValue) -> StageMatch
@@ -125,7 +132,9 @@ module Cinch.StageEval where
     let definitions = elaboration-core typed in
     let scope = elaboration-method-scope typed in
     case exported-definition name definitions of
-      Some definition -> evaluate-definition (StageEnvironment definitions (elaboration-declarations typed) scope (elaboration-instances typed) None quotations fix) site definition [] fuel
+      Some definition ->
+        let mod-name = case stage-split-qualified (definition.name) of (m, _) -> m in
+        evaluate-definition (StageEnvironment definitions (elaboration-declarations typed) scope (elaboration-instances typed) None quotations fix mod-name mod-name) site definition [] fuel
       None -> stage-error site (string-concat "missing checked compile-time definition: " name)
 
   match-stage-pattern :: CorePattern -> StageValue -> List (Nat, StageValue) -> StageMatch
@@ -138,6 +147,15 @@ module Cinch.StageEval where
       other -> NoMatch
     CPString site ty text -> case value of
       StageString actual -> if text == actual then Match locals else NoMatch
+      other -> NoMatch
+    CPChar site ty text -> case (string-utf8-first text, value) of
+      (Some (expected, _), StageChar actual) -> if eq-char expected actual then Match locals else NoMatch
+      other -> NoMatch
+    CPSymbol site ty text -> case value of
+      StageSymbol actual -> if text == actual then Match locals else NoMatch
+      other -> NoMatch
+    CPTuple site ty fields -> case value of
+      StageNominal "#tuple" values -> match-stage-fields fields values locals
       other -> NoMatch
     CPConstructor site result name actuals ty fields -> case value of
       StageBoolean actual -> if name == (if actual then "True" else "False") then match-stage-fields fields StageFieldsEnd locals else NoMatch
@@ -167,9 +185,18 @@ module Cinch.StageEval where
     [] -> None
     (key, value) : rest -> if id == key then Some value else stage-local id rest
 
+  env-with-module :: StageEnvironment -> String -> StageEnvironment
+  env-with-module env mod-name =
+    if mod-name == "" || mod-name == stage-quotation-module then env
+    else case env of
+      StageEnvironment core decls scope insts self qs fix _ caller-mod ->
+        StageEnvironment core decls scope insts self qs fix mod-name caller-mod
+
   evaluate-definition :: StageEnvironment -> Span -> CoreDefinition -> List StageValue -> Nat -> Result (List Diagnostic) (StageValue, Nat)
   evaluate-definition definitions site definition values fuel = case definition.givens of
-    [] -> evaluate-clauses definitions site (definition.name) (definition.clauses) values fuel
+    [] ->
+      let mod-name = case stage-split-qualified (definition.name) of (m, _) -> m in
+      evaluate-clauses (env-with-module definitions mod-name) site (definition.name) (definition.clauses) values fuel
     other -> stage-error site "dictionary arguments are unavailable in compile-time evaluation"
 
   evaluate-clauses :: StageEnvironment -> Span -> String -> List CoreClause -> List StageValue -> Nat -> Result (List Diagnostic) (StageValue, Nat)
@@ -192,9 +219,123 @@ module Cinch.StageEval where
         Err errors -> Err errors
         Ok (values, done) -> Ok (value : values, done)
 
+  -- Pure stdlib functions imported from precompiled base interfaces (`cinch-base`).
+  stage-char-list-value :: List Char -> StageValue
+  stage-char-list-value cs = case cs of
+    [] -> StageNominal global-data-core-nil StageFieldsEnd
+    c : rest -> StageNominal global-data-core-cons (StageField (StageChar c) (StageField (stage-char-list-value rest) StageFieldsEnd))
+
+  extract-stage-list :: StageValue -> Option (List StageValue)
+  extract-stage-list v = case v of
+    StageNominal cname StageFieldsEnd | cname == global-data-core-nil -> Some []
+    StageNominal cname (StageField h (StageField t StageFieldsEnd)) | cname == global-data-core-cons ->
+      case extract-stage-list t of
+        Some more -> Some (h : more)
+        None -> None
+    _ -> None
+
+  extract-stage-chars :: StageValue -> Option (List Char)
+  extract-stage-chars v = case v of
+    StageNominal cname StageFieldsEnd | cname == global-data-core-nil -> Some []
+    StageNominal cname (StageField (StageChar c) (StageField t StageFieldsEnd)) | cname == global-data-core-cons ->
+      case extract-stage-chars t of
+        Some more -> Some (c : more)
+        None -> None
+    _ -> None
+
+  extract-stage-strings :: StageValue -> Option (List String)
+  extract-stage-strings v = case v of
+    StageNominal cname StageFieldsEnd | cname == global-data-core-nil -> Some []
+    StageNominal cname (StageField (StageString s) (StageField t StageFieldsEnd)) | cname == global-data-core-cons ->
+      case extract-stage-strings t of
+        Some more -> Some (s : more)
+        None -> None
+    _ -> None
+
+  evaluate-stdlib-external :: Span -> String -> List StageValue -> Nat -> Option (Result (List Diagnostic) (StageValue, Nat))
+  evaluate-stdlib-external site identity values fuel =
+    if identity == "Data.Bool.not" then
+      (case values of [StageBoolean b] -> Some (Ok (StageBoolean (not b), fuel)); _ -> None)
+    else if identity == "Data.Char.is-ascii-upper" then
+      (case values of [StageChar c] -> Some (Ok (StageBoolean (is-ascii-upper c), fuel)); _ -> None)
+    else if identity == "Data.Char.is-ascii-lower" then
+      (case values of [StageChar c] -> Some (Ok (StageBoolean (is-ascii-lower c), fuel)); _ -> None)
+    else if identity == "Data.Char.is-ascii-digit" then
+      (case values of [StageChar c] -> Some (Ok (StageBoolean (is-ascii-digit c), fuel)); _ -> None)
+    else if identity == "Data.Char.is-ascii-alpha" then
+      (case values of [StageChar c] -> Some (Ok (StageBoolean (is-ascii-alpha c), fuel)); _ -> None)
+    else if identity == "Data.Char.is-ascii-space" then
+      (case values of [StageChar c] -> Some (Ok (StageBoolean (is-ascii-space c), fuel)); _ -> None)
+    else if identity == "Data.Char.to-lower-ascii" then
+      (case values of [StageChar c] -> Some (Ok (StageChar (to-lower-ascii c), fuel)); _ -> None)
+    else if identity == "Data.Char.to-upper-ascii" then
+      (case values of [StageChar c] -> Some (Ok (StageChar (to-upper-ascii c), fuel)); _ -> None)
+    else if identity == "Data.Char.eq-char" then
+      (case values of [StageChar a, StageChar b] -> Some (Ok (StageBoolean (eq-char a b), fuel)); _ -> None)
+    else if identity == "Data.Char.char-code" then
+      (case values of [StageChar c] -> Some (Ok (StageInteger (nat-to-int (char-code c)), fuel)); _ -> None)
+    else if identity == "Data.Char.char-from-code" then
+      (case values of
+        [StageInteger n] | n >= 0 ->
+          let res = (case char-from-code (nat-from-int n) of
+            Some c -> StageNominal global-data-core-some (StageField (StageChar c) StageFieldsEnd)
+            None -> StageNominal global-data-core-none StageFieldsEnd) in
+          Some (Ok (res, fuel))
+        _ -> None)
+    else if identity == "Data.String.unpack" then
+      (case values of [StageString s] -> Some (Ok (stage-char-list-value (unpack s), fuel)); _ -> None)
+    else if identity == "Data.String.pack" then
+      (case values of
+        [v] -> (case extract-stage-chars v of
+          Some cs -> Some (Ok (StageString (pack cs), fuel))
+          None -> None)
+        _ -> None)
+    else if identity == "Data.String.string-length" then
+      (case values of [StageString s] -> Some (Ok (StageInteger (nat-to-int (string-length s)), fuel)); _ -> None)
+    else if identity == "Data.String.string-concat" then
+      (case values of [StageString a, StageString b] -> Some (Ok (StageString (string-concat a b), fuel)); _ -> None)
+    else if identity == "Data.String.string-slice" then
+      (case values of
+        [StageString s, StageInteger start, StageInteger end] | start >= 0 && end >= 0 ->
+          Some (Ok (StageString (string-slice s (nat-from-int start) (nat-from-int end)), fuel))
+        _ -> None)
+    else if identity == "Data.String.string-has-prefix" then
+      (case values of [StageString p, StageString s] -> Some (Ok (StageBoolean (string-has-prefix p s), fuel)); _ -> None)
+    else if identity == "Data.String.string-has-suffix" then
+      (case values of [StageString suf, StageString s] -> Some (Ok (StageBoolean (string-has-suffix suf s), fuel)); _ -> None)
+    else if identity == "Data.String.string-char-at" then
+      (case values of
+        [StageString s, StageInteger idx] | idx >= 0 ->
+          let res = (case string-char-at s (nat-from-int idx) of
+            Some c -> StageNominal global-data-core-some (StageField (StageChar c) StageFieldsEnd)
+            None -> StageNominal global-data-core-none StageFieldsEnd) in
+          Some (Ok (res, fuel))
+        _ -> None)
+    else if identity == "Data.List.:" || identity == "Data.Core.:" then
+      (case values of
+        [h, t] -> Some (Ok (StageNominal global-data-core-cons (StageField h (StageField t StageFieldsEnd)), fuel))
+        _ -> None)
+    else if identity == "Data.List.reverse" then
+      (case values of
+        [v] -> (case extract-stage-list v of
+          Some xs -> Some (Ok (stage-list-value (reverse xs), fuel))
+          None -> None)
+        _ -> None)
+    else if identity == "Data.List.list-length" then
+      (case values of
+        [v] -> (case extract-stage-list v of
+          Some xs -> Some (Ok (StageInteger (nat-to-int (list-length xs)), fuel))
+          None -> None)
+        _ -> None)
+    else if identity == "Text.Show.nat-to-string" then
+      (case values of [StageInteger n] | n >= 0 -> Some (Ok (StageString (int-to-string n), fuel)); _ -> None)
+    else if identity == "Text.Show.int-to-string" then
+      (case values of [StageInteger n] -> Some (Ok (StageString (int-to-string n), fuel)); _ -> None)
+    else None
+
   evaluate-use :: StageEnvironment -> Span -> UType -> String -> String -> List StageValue -> Nat -> Result (List Diagnostic) (StageValue, Nat)
   evaluate-use definitions site ty name role values fuel =
-    if role == "external" && private-stage-operation name then evaluate-stage-operation definitions site ty name values fuel
+    if role == "external" && is-private-stage-operation name then evaluate-stage-operation definitions site ty name values fuel
     else
     if role == "intrinsic" then
       apply-stage-intrinsic site ty name name "intrinsic" values fuel
@@ -226,10 +367,14 @@ module Cinch.StageEval where
           Ok (StageCallable name role ty (stage-fields values), fuel)
         other -> evaluate-definition definitions site definition values fuel)
       None -> case (definitions, export-global name) of
-        (StageEnvironment core declarations scope instances self quotations fix, Ok identity) | (role == "external") ->
-          (case imported-intrinsic identity declarations of
-            Some symbol -> apply-stage-intrinsic site ty name symbol "external" values fuel
-            None -> stage-error site (string-concat "definition is not available at compile time: " name))
+        (StageEnvironment core declarations scope instances self quotations fix active-mod caller-mod, Ok identity) | (role == "external") ->
+          if list-length values < scheme-arity (mono ty) then
+            Ok (StageCallable name role ty (stage-fields values), fuel)
+          else case evaluate-stdlib-external site identity values fuel of
+            Some outcome -> outcome
+            None -> (case imported-intrinsic identity declarations of
+              Some symbol -> apply-stage-intrinsic site ty name symbol "external" values fuel
+              None -> stage-error site (string-concat "definition is not available at compile time: " name))
         other -> stage-error site (string-concat "definition is not available at compile time: " name)
 
   apply-stage-intrinsic :: Span -> UType -> String -> String -> String -> List StageValue -> Nat -> Result (List Diagnostic) (StageValue, Nat)
@@ -260,6 +405,31 @@ module Cinch.StageEval where
             other ->
               if list-length values < 2 then Ok (StageCallable name role ty (stage-fields values), fuel)
               else stage-error site "compile-time `bytesGet` requires `Bytes` and `Nat` arguments")
+        else if symbol == "cinch.runtime.bytesSet" then
+          (case values of
+            [StageBytes b, StageInteger i, StageInteger v] | i >= 0 && v >= 0 && v < 256 ->
+              let idx = nat-from-int i in
+              if idx < bytes-len b then
+                let _ = bytes-set b idx (nat-from-int v) in
+                Ok (StageUnit, fuel)
+              else stage-error site "compile-time `bytesSet` index is out of bounds"
+            other ->
+              if list-length values < 3 then Ok (StageCallable name role ty (stage-fields values), fuel)
+              else stage-error site "compile-time `bytesSet` requires `Bytes`, `Nat`, and byte arguments")
+        else if symbol == "cinch.runtime.bytesCopyRange" then
+          (case values of
+            [StageBytes dst, StageBytes src, StageInteger dpos, StageInteger spos, StageInteger n]
+              | dpos >= 0 && spos >= 0 && n >= 0 ->
+              let dp = nat-from-int dpos in
+              let sp = nat-from-int spos in
+              let cnt = nat-from-int n in
+              if dp + cnt <= bytes-len dst && sp + cnt <= bytes-len src then
+                let _ = bytes-copy-range dst src dp sp cnt in
+                Ok (StageUnit, fuel)
+              else stage-error site "compile-time `bytesCopyRange` out of bounds"
+            other ->
+              if list-length values < 5 then Ok (StageCallable name role ty (stage-fields values), fuel)
+              else stage-error site "compile-time `bytesCopyRange` requires 5 arguments")
         else if role == "intrinsic" then stage-error site (string-concat-all ["primitive `", symbol, "` is not available at compile time"])
         else stage-error site (string-concat "definition is not available at compile time: " name)
 
@@ -289,22 +459,15 @@ module Cinch.StageEval where
       None -> imported-intrinsic identity rest)
     other : rest -> imported-intrinsic identity rest
 
-  private-stage-operation :: String -> Bool
-  private-stage-operation name =
-    name == global-stage-name-operation
-    || name == global-stage-name-to-sym-operation
-    || name == global-stage-rename-operation
-    || name == global-stage-reify-type-operation
-    || name == global-stage-parse-declarations-operation
-    || name == global-stage-append-declarations-operation
-    || name == global-stage-empty-declarations-operation
-
   declaration-roles :: List (String, List String) -> String -> Option (List String)
   declaration-roles roles name = case roles of
     [] -> None
     (path, sorts) : rest -> if path == name then Some sorts else declaration-roles rest name
 
-  -- Helpers for `Syntax.reifyType`.
+  -- ---------------------------------------------------------------------------
+  -- Structural `Syntax.reifyType` helpers (zero string-formatted types)
+  -- ---------------------------------------------------------------------------
+
   stage-list-value :: List StageValue -> StageValue
   stage-list-value xs = case xs of
     [] -> StageNominal global-data-core-nil StageFieldsEnd
@@ -314,6 +477,11 @@ module Cinch.StageEval where
   stage-string-list-value xs = case xs of
     [] -> StageNominal global-data-core-nil StageFieldsEnd
     h : t -> StageNominal global-data-core-cons (StageField (StageString h) (StageField (stage-string-list-value t) StageFieldsEnd))
+
+  stage-opt-string-value :: Option String -> StageValue
+  stage-opt-string-value opt = case opt of
+    None -> StageNominal global-data-core-none StageFieldsEnd
+    Some s -> StageNominal global-data-core-some (StageField (StageString s) StageFieldsEnd)
 
   stage-split-qualified :: String -> (String, String)
   stage-split-qualified full =
@@ -341,35 +509,62 @@ module Cinch.StageEval where
     [x] -> x
     x : rest -> x <> "." <> stage-join-dots rest
 
-  stage-format-ty-args :: List TypeExpr -> String
-  stage-format-ty-args xs = case xs of
-    [] -> ""
-    [a] ->
-      let s = stage-format-ty a in
-      case a of TApp _ _ _ -> "(" <> s <> ")"; TFun _ _ _ -> "(" <> s <> ")"; _ -> s
-    a : rest ->
-      let s = stage-format-ty a in
-      let wrapped = (case a of TApp _ _ _ -> "(" <> s <> ")"; TFun _ _ _ -> "(" <> s <> ")"; _ -> s) in
-      wrapped <> " " <> stage-format-ty-args rest
+  stage-str-in :: String -> List String -> Bool
+  stage-str-in needle xs = case xs of
+    [] -> False
+    h : t -> if h == needle then True else stage-str-in needle t
 
-  stage-format-tuple :: List TypeExpr -> String
-  stage-format-tuple xs = case xs of
-    [] -> ""
-    [a] -> stage-format-ty a
-    a : rest -> stage-format-ty a <> ", " <> stage-format-tuple rest
+  stage-dedup-strings :: List String -> List String -> List String
+  stage-dedup-strings xs seen = case xs of
+    [] -> []
+    h : t ->
+      if stage-str-in h seen then stage-dedup-strings t seen
+      else h : (stage-dedup-strings t (h : seen))
 
-  stage-format-ty :: TypeExpr -> String
-  stage-format-ty ty = case ty of
-    TName _ n -> stage-short-name n
-    TApp _ h args -> stage-format-ty h <> " " <> stage-format-ty-args (type-args-of args)
+  stage-type-head :: TypeExpr -> Option String
+  stage-type-head ty = case ty of
+    TName _ n -> Some (stage-short-name n)
+    TApp _ (TName _ n) _ -> Some (stage-short-name n)
+    TUsageArrow _ _ inner -> stage-type-head inner
+    TRefined _ _ carrier -> stage-type-head carrier
+    TVia _ base _ -> stage-type-head base
+    _ -> None
+
+  stage-collect-free-tvars :: TypeExpr -> List String -> List String -> List String
+  stage-collect-free-tvars ty pnames bound = case ty of
+    TName _ n ->
+      let short = stage-short-name n in
+      if stage-str-in short pnames && not (stage-str-in short bound) then [short] else []
+    TApp _ h args ->
+      stage-collect-free-tvars h pnames bound <> stage-collect-free-list (type-args-of args) pnames bound
     TFun _ a b ->
-      let sa = stage-format-ty a in
-      let lhs = (case a of TFun _ _ _ -> "(" <> sa <> ")"; _ -> sa) in
-      lhs <> " -> " <> stage-format-ty b
-    TUsageArrow _ _ inner -> stage-format-ty inner
-    TTuple _ xs -> "(" <> stage-format-tuple (type-args-of xs) <> ")"
-    TList _ x -> "[" <> stage-format-ty x <> "]"
-    _ -> "_"
+      stage-collect-free-tvars a pnames bound <> stage-collect-free-tvars b pnames bound
+    TFunEff _ a _ b ->
+      stage-collect-free-tvars a pnames bound <> stage-collect-free-tvars b pnames bound
+    TUsageArrow _ _ inner -> stage-collect-free-tvars inner pnames bound
+    TTuple _ xs -> stage-collect-free-list (type-args-of xs) pnames bound
+    TList _ x -> stage-collect-free-tvars x pnames bound
+    TRefined _ _ carrier -> stage-collect-free-tvars carrier pnames bound
+    TSigma _ n dom cod ->
+      stage-collect-free-tvars dom pnames bound <> stage-collect-free-tvars cod pnames (n : bound)
+    TForall _ qs body ->
+      stage-collect-free-tvars body pnames (stage-param-names (forall-params-of qs) <> bound)
+    TUsing _ bs body ->
+      stage-collect-free-bounds (type-bounds-of bs) pnames bound <> stage-collect-free-tvars body pnames bound
+    TEvidenceField _ _ inner -> stage-collect-free-tvars inner pnames bound
+    TUnpackField _ _ inner -> stage-collect-free-tvars inner pnames bound
+    TVia _ base _ -> stage-collect-free-tvars base pnames bound
+    _ -> []
+
+  stage-collect-free-list :: List TypeExpr -> List String -> List String -> List String
+  stage-collect-free-list xs pnames bound = case xs of
+    [] -> []
+    h : t -> stage-collect-free-tvars h pnames bound <> stage-collect-free-list t pnames bound
+
+  stage-collect-free-bounds :: List (String, TypeExpr) -> List String -> List String -> List String
+  stage-collect-free-bounds bs pnames bound = case bs of
+    [] -> []
+    (_, t) : rest -> stage-collect-free-tvars t pnames bound <> stage-collect-free-bounds rest pnames bound
 
   stage-param-names :: List TypeParam -> List String
   stage-param-names ps = case ps of
@@ -384,116 +579,385 @@ module Cinch.StageEval where
       else stage-has-transparent tname rest
     _ : rest -> stage-has-transparent tname rest
 
-  stage-peel-ctor-tys :: TypeExpr -> List String
-  stage-peel-ctor-tys ty = case ty of
-    TFun _ arg res -> (stage-format-ty arg) : (stage-peel-ctor-tys res)
-    TUsageArrow _ _ (TFun _ arg res) -> (stage-format-ty arg) : (stage-peel-ctor-tys res)
-    _ -> []
-
-  stage-pos-fields :: List String -> Int -> List StageValue
-  stage-pos-fields tys idx = case tys of
+  stage-collect-attrs :: String -> String -> String -> List Decl -> List StageValue
+  stage-collect-attrs full-tname kind item-name decls = case decls of
     [] -> []
-    t : rest ->
-      let fval = StageNominal global-stage-reified-field
-            (StageField (StageNominal global-data-core-none StageFieldsEnd)
-            (StageField (StageString t)
-            (StageField (StageInteger idx) StageFieldsEnd))) in
-      fval : (stage-pos-fields rest (int-add idx 1))
+    (DTypeAttr _ attr-tname attr-kind attr-item aname aargs) : rest ->
+      let tail = stage-collect-attrs full-tname kind item-name rest in
+      let same-type = attr-tname == full-tname || stage-short-name attr-tname == stage-short-name full-tname in
+      if same-type && attr-kind == kind && attr-item == item-name then
+        let av = StageNominal global-stage-reified-attr (StageField (StageString aname) (StageField (StageString aargs) StageFieldsEnd)) in
+        av : tail
+      else tail
+    _ : rest -> stage-collect-attrs full-tname kind item-name rest
 
-  stage-rec-fields :: List (String, TypeExpr) -> Int -> List StageValue
-  stage-rec-fields fs idx = case fs of
+  stage-check-ctor-ret :: String -> List String -> TypeExpr -> Bool
+  stage-check-ctor-ret short-tname params ret = case ret of
+    TName _ h -> stage-short-name h == short-tname && (case params of [] -> True; _ -> False)
+    TApp _ (TName _ h) args ->
+      stage-short-name h == short-tname && stage-match-ret-params params (type-args-of args)
+    _ -> False
+
+  stage-match-ret-params :: List String -> List TypeExpr -> Bool
+  stage-match-ret-params ps args = case (ps, args) of
+    ([], []) -> True
+    (p : pr, (TName _ v) : ar) -> stage-short-name v == p && stage-match-ret-params pr ar
+    _ -> False
+
+  stage-peel-ctor-fields :: String -> List String -> TypeExpr -> (List (TypeExpr, Bool), Bool)
+  stage-peel-ctor-fields short-tname pnames ty = case ty of
+    TFun _ arg res ->
+      case stage-peel-ctor-fields short-tname pnames res of
+        (fs, is-gadt) -> ((arg, False) : fs, is-gadt)
+    TUsageArrow _ mult (TFun _ arg res) ->
+      case stage-peel-ctor-fields short-tname pnames res of
+        (fs, is-gadt) -> ((arg, mult == "0") : fs, is-gadt)
+    TForall _ _ _ -> ([], True)
+    TUsing _ _ _ -> ([], True)
+    TFunEff _ _ _ _ -> ([], True)
+    TSigma _ _ _ _ -> ([], True)
+    ret -> ([], not (stage-check-ctor-ret short-tname pnames ret))
+
+  stage-pos-fields :: List String -> List (TypeExpr, Bool) -> Int -> List StageValue
+  stage-pos-fields pnames fs idx = case fs of
+    [] -> []
+    (fty, is-erased) : rest ->
+      let head-opt = stage-type-head fty in
+      let free-ps = stage-dedup-strings (stage-collect-free-tvars fty pnames []) [] in
+      let fval = StageNominal global-stage-reified-field
+            (StageField (stage-opt-string-value None)
+            (StageField (stage-opt-string-value head-opt)
+            (StageField (stage-string-list-value free-ps)
+            (StageField (StageInteger idx)
+            (StageField (StageBoolean is-erased)
+            (StageField (stage-list-value []) StageFieldsEnd)))))) in
+      fval : (stage-pos-fields pnames rest (int-add idx 1))
+
+  stage-rec-fields :: String -> List String -> List Decl -> List (String, TypeExpr) -> Int -> List StageValue
+  stage-rec-fields full-tname pnames all-decls fs idx = case fs of
     [] -> []
     (fname, fty) : rest ->
+      let is-erased = (case fty of TUsageArrow _ m _ -> m == "0"; TEvidenceField _ _ _ -> True; _ -> False) in
+      let head-opt = stage-type-head fty in
+      let free-ps = stage-dedup-strings (stage-collect-free-tvars fty pnames []) [] in
+      let fattrs = stage-collect-attrs full-tname "field" fname all-decls in
       let fval = StageNominal global-stage-reified-field
-            (StageField (StageNominal global-data-core-some (StageField (StageString fname) StageFieldsEnd))
-            (StageField (StageString (stage-format-ty fty))
-            (StageField (StageInteger idx) StageFieldsEnd))) in
-      fval : (stage-rec-fields rest (int-add idx 1))
+            (StageField (stage-opt-string-value (Some fname))
+            (StageField (stage-opt-string-value head-opt)
+            (StageField (stage-string-list-value free-ps)
+            (StageField (StageInteger idx)
+            (StageField (StageBoolean is-erased)
+            (StageField (stage-list-value fattrs) StageFieldsEnd)))))) in
+      fval : (stage-rec-fields full-tname pnames all-decls rest (int-add idx 1))
 
-  stage-data-ctors :: List (String, TypeExpr) -> Int -> List StageValue
-  stage-data-ctors cs idx = case cs of
+  stage-data-ctors :: String -> String -> List String -> List Decl -> List (String, TypeExpr) -> Int -> List StageValue
+  stage-data-ctors full-tname short-tname pnames all-decls cs idx = case cs of
     [] -> []
     (cname, cty) : rest ->
       let short-c = stage-short-name cname in
-      let ftys = stage-peel-ctor-tys cty in
-      let cval = StageNominal global-stage-reified-ctor
-            (StageField (StageString short-c)
-            (StageField (StageInteger idx)
-            (StageField (StageBoolean False)
-            (StageField (stage-list-value (stage-pos-fields ftys 0)) StageFieldsEnd)))) in
-      cval : (stage-data-ctors rest (int-add idx 1))
+      case stage-peel-ctor-fields short-tname pnames cty of
+        (fs, is-gadt) ->
+          let cattrs = stage-collect-attrs full-tname "ctor" short-c all-decls in
+          let cval = StageNominal global-stage-reified-ctor
+                (StageField (StageString short-c)
+                (StageField (StageInteger idx)
+                (StageField (StageBoolean False)
+                (StageField (StageBoolean is-gadt)
+                (StageField (stage-list-value (stage-pos-fields pnames fs 0))
+                (StageField (stage-list-value cattrs) StageFieldsEnd)))))) in
+          cval : (stage-data-ctors full-tname short-tname pnames all-decls rest (int-add idx 1))
 
-  stage-reify-record :: String -> List Decl -> List Decl -> Option StageValue
-  stage-reify-record tname all-decls decls = case decls of
+  stage-reify-record :: Option String -> String -> List Decl -> List Decl -> Option StageValue
+  stage-reify-record pref-mod tname all-decls decls = case decls of
     [] -> None
     (DRecord _ full-name params fields) : rest ->
       case stage-split-qualified full-name of
         (mod-name, short-name) ->
-          if short-name == tname || full-name == tname then
+          let mod-ok = (case pref-mod of None -> True; Some pm -> mod-name == pm) in
+          if mod-ok && (short-name == tname || full-name == tname) then
             let is-trans = stage-has-transparent full-name all-decls in
             let is-nt = is-trans && list-length fields == 1 in
             let pnames = stage-param-names params in
-            let fvals = stage-rec-fields fields 0 in
+            let fvals = stage-rec-fields full-name pnames all-decls fields 0 in
+            let tattrs = stage-collect-attrs full-name "type" "" all-decls in
             let cval = StageNominal global-stage-reified-ctor
                   (StageField (StageString short-name)
                   (StageField (StageInteger 0)
                   (StageField (StageBoolean True)
-                  (StageField (stage-list-value fvals) StageFieldsEnd)))) in
+                  (StageField (StageBoolean False)
+                  (StageField (stage-list-value fvals)
+                  (StageField (stage-list-value []) StageFieldsEnd)))))) in
             Some (StageNominal global-stage-reified-type
               (StageField (StageString short-name)
               (StageField (StageString mod-name)
               (StageField (StageBoolean True)
               (StageField (StageBoolean is-nt)
               (StageField (stage-string-list-value pnames)
-              (StageField (stage-list-value [cval]) StageFieldsEnd)))))))
-          else stage-reify-record tname all-decls rest
-    _ : rest -> stage-reify-record tname all-decls rest
+              (StageField (stage-list-value [cval])
+              (StageField (stage-list-value tattrs) StageFieldsEnd))))))))
+          else stage-reify-record pref-mod tname all-decls rest
+    _ : rest -> stage-reify-record pref-mod tname all-decls rest
 
-  stage-reify-data :: String -> List Decl -> List Decl -> Option StageValue
-  stage-reify-data tname all-decls decls = case decls of
+  stage-reify-data :: Option String -> String -> List Decl -> List Decl -> Option StageValue
+  stage-reify-data pref-mod tname all-decls decls = case decls of
     [] -> None
     (DData _ full-name params ctors) : rest ->
       case stage-split-qualified full-name of
         (mod-name, short-name) ->
-          if short-name == tname || full-name == tname then
+          let mod-ok = (case pref-mod of None -> True; Some pm -> mod-name == pm) in
+          if mod-ok && (short-name == tname || full-name == tname) then
             let is-trans = stage-has-transparent full-name all-decls in
-            let is-nt = is-trans && (case ctors of [(_, cty)] -> list-length (stage-peel-ctor-tys cty) == 1; _ -> False) in
             let pnames = stage-param-names params in
-            let cvals = stage-data-ctors ctors 0 in
+            let is-nt = is-trans && (case ctors of
+                  [(_, cty)] -> (case stage-peel-ctor-fields short-name pnames cty of (fs, _) -> list-length fs == 1)
+                  _ -> False) in
+            let cvals = stage-data-ctors full-name short-name pnames all-decls ctors 0 in
+            let tattrs = stage-collect-attrs full-name "type" "" all-decls in
             Some (StageNominal global-stage-reified-type
               (StageField (StageString short-name)
               (StageField (StageString mod-name)
               (StageField (StageBoolean False)
               (StageField (StageBoolean is-nt)
               (StageField (stage-string-list-value pnames)
-              (StageField (stage-list-value cvals) StageFieldsEnd)))))))
-          else stage-reify-data tname all-decls rest
-    _ : rest -> stage-reify-data tname all-decls rest
+              (StageField (stage-list-value cvals)
+              (StageField (stage-list-value tattrs) StageFieldsEnd))))))))
+          else stage-reify-data pref-mod tname all-decls rest
+    _ : rest -> stage-reify-data pref-mod tname all-decls rest
 
-  stage-reify-decl :: String -> List Decl -> List Decl -> Option StageValue
-  stage-reify-decl tname all-decls decls =
-    case stage-reify-record tname all-decls decls of
+  stage-reify-decl :: String -> String -> List Decl -> List Decl -> Option StageValue
+  stage-reify-decl caller-mod tname all-decls decls =
+    case stage-reify-record (Some caller-mod) tname all-decls decls of
       Some info -> Some info
-      None -> stage-reify-data tname all-decls decls
+      None -> case stage-reify-data (Some caller-mod) tname all-decls decls of
+        Some info -> Some info
+        None -> case stage-reify-record None tname all-decls decls of
+          Some info -> Some info
+          None -> stage-reify-data None tname all-decls decls
+
+  stage-find-type-module-in :: Option String -> String -> List Decl -> Option String
+  stage-find-type-module-in pref-mod tname decls = case decls of
+    [] -> None
+    (DRecord _ full-name _ _) : rest ->
+      case stage-split-qualified full-name of
+        (mod-name, short-name) ->
+          let mod-ok = (case pref-mod of None -> True; Some pm -> mod-name == pm) in
+          if mod-ok && (short-name == tname || full-name == tname) then Some mod-name
+          else stage-find-type-module-in pref-mod tname rest
+    (DData _ full-name _ _) : rest ->
+      case stage-split-qualified full-name of
+        (mod-name, short-name) ->
+          let mod-ok = (case pref-mod of None -> True; Some pm -> mod-name == pm) in
+          if mod-ok && (short-name == tname || full-name == tname) then Some mod-name
+          else stage-find-type-module-in pref-mod tname rest
+    _ : rest -> stage-find-type-module-in pref-mod tname rest
+
+  stage-find-type-module :: String -> String -> List Decl -> Option String
+  stage-find-type-module caller-mod tname decls =
+    case stage-find-type-module-in (Some caller-mod) tname decls of
+      Some m -> Some m
+      None -> stage-find-type-module-in None tname decls
+
+  -- ---------------------------------------------------------------------------
+  -- Hygienic structured AST builders
+  -- ---------------------------------------------------------------------------
+
+  stage-global-name :: String -> String -> String
+  stage-global-name home name =
+    pack ('m' : '.' : encode-identity (unpack home) ('.' : (encode-identity (unpack name) [])))
+
+  is-ctor-spelling :: String -> Bool
+  is-ctor-spelling s = case string-char-at s 0 of
+    Some c -> is-ascii-upper c || eq-char c ':'
+    None -> False
+
+  apply-packed-expr :: Span -> Expr -> List Expr -> Expr
+  apply-packed-expr site fn args = case args of
+    [] -> fn
+    _ -> case fn of
+      ECon sp cname (EArgsEnd _) -> ECon sp cname (expr-spine sp args)
+      _ -> apply-expr-chain site fn args
+
+  apply-expr-chain :: Span -> Expr -> List Expr -> Expr
+  apply-expr-chain site fn args = case args of
+    [] -> fn
+    a : rest -> apply-expr-chain site (EApp site fn a) rest
+
+  extract-packed-list :: Span -> StageValue -> Result (List Diagnostic) (List Expr)
+  extract-packed-list site v = case extract-stage-list v of
+    None -> stage-error site "expected List PackedCode"
+    Some items -> extract-packed-items site items
+
+  extract-packed-items :: Span -> List StageValue -> Result (List Diagnostic) (List Expr)
+  extract-packed-items site items = case items of
+    [] -> Ok []
+    (StagePackedCode e) : rest -> case extract-packed-items site rest of
+      Err errs -> Err errs
+      Ok more -> Ok (e : more)
+    _ -> stage-error site "expected PackedCode element"
+
+  extract-binding-list :: Span -> StageValue -> Result (List Diagnostic) (List String)
+  extract-binding-list site v = case extract-stage-list v of
+    None -> stage-error site "expected List (SyntaxBinding Unit)"
+    Some items -> extract-binding-items site items
+
+  extract-binding-items :: Span -> List StageValue -> Result (List Diagnostic) (List String)
+  extract-binding-items site items = case items of
+    [] -> Ok []
+    (StageBinding b) : rest -> case extract-binding-items site rest of
+      Err errs -> Err errs
+      Ok more -> Ok (b : more)
+    _ -> stage-error site "expected SyntaxBinding element"
+
+  extract-syntax-pat-list :: Span -> StageValue -> Result (List Diagnostic) (List Pat)
+  extract-syntax-pat-list site v = case v of
+    StageNominal cname StageFieldsEnd | cname == global-stage-sp-nil -> Ok []
+    StageNominal cname (StageField h (StageField t StageFieldsEnd)) | cname == global-stage-sp-cons ->
+      case extract-syntax-pat site h of
+        Err errs -> Err errs
+        Ok ph -> case extract-syntax-pat-list site t of
+          Err errs -> Err errs
+          Ok pt -> Ok (ph : pt)
+    _ -> stage-error site "expected SPNil/SPCons SyntaxPat spine"
+
+  extract-syntax-pat :: Span -> StageValue -> Result (List Diagnostic) Pat
+  extract-syntax-pat site v = case v of
+    StageNominal cname StageFieldsEnd | cname == global-stage-sp-wild -> Ok (PWild site)
+    StageNominal cname (StageField (StageBinding b) StageFieldsEnd) | cname == global-stage-sp-var -> Ok (PVar site b)
+    StageNominal cname (StageField (StageName con-name) (StageField sub StageFieldsEnd)) | cname == global-stage-sp-con ->
+      case extract-syntax-pat-list site sub of
+        Err errs -> Err errs
+        Ok sub-pats -> Ok (PCon site con-name (pat-spine site sub-pats))
+    StageNominal cname (StageField (StageString tmod) (StageField (StageString con-name) (StageField sub StageFieldsEnd))) | cname == global-stage-sp-target-con ->
+      case extract-syntax-pat-list site sub of
+        Err errs -> Err errs
+        Ok sub-pats ->
+          let resolved = if tmod == "" then con-name else stage-global-name tmod con-name in
+          Ok (PCon site resolved (pat-spine site sub-pats))
+    StageNominal cname (StageField sub StageFieldsEnd) | cname == global-stage-sp-tuple ->
+      case extract-syntax-pat-list site sub of
+        Err errs -> Err errs
+        Ok sub-pats -> Ok (PTuple site (pat-spine site sub-pats))
+    _ -> stage-error site "invalid SyntaxPat value"
+
+  extract-syntax-alts :: Span -> StageValue -> Result (List Diagnostic) (List (Pat, Expr))
+  extract-syntax-alts site v = case extract-stage-list v of
+    None -> stage-error site "expected List SyntaxAlt"
+    Some items -> extract-syntax-alt-items site items
+
+  extract-syntax-alt-items :: Span -> List StageValue -> Result (List Diagnostic) (List (Pat, Expr))
+  extract-syntax-alt-items site items = case items of
+    [] -> Ok []
+    (StageNominal cname (StageField pat-v (StageField (StagePackedCode rhs) StageFieldsEnd))) : rest | cname == global-stage-syntax-alt ->
+      case extract-syntax-pat site pat-v of
+        Err errs -> Err errs
+        Ok p -> case extract-syntax-alt-items site rest of
+          Err errs -> Err errs
+          Ok more -> Ok ((p, rhs) : more)
+    _ -> stage-error site "expected SyntaxAlt element"
+
+  extract-syntax-bounds :: Span -> Nat -> List StageValue -> Result (List Diagnostic) (List (String, TypeExpr))
+  extract-syntax-bounds site idx items = case items of
+    [] -> Ok []
+    (StageNominal cname (StageField (StageName cls-name) (StageField (StageString pname) StageFieldsEnd))) : rest | cname == global-stage-syntax-bound ->
+      let bty = TApp site (TName site cls-name) (type-arg-spine site [TName site pname]) in
+      case extract-syntax-bounds site (idx + 1) rest of
+        Err errs -> Err errs
+        Ok more -> Ok (("__d" <> nat-to-string idx, bty) : more)
+    _ -> stage-error site "expected SyntaxBound element"
+
+  extract-syntax-methods :: Span -> List StageValue -> Result (List Diagnostic) (List Decl)
+  extract-syntax-methods site items = case items of
+    [] -> Ok []
+    (StageNominal cname (StageField (StageName mname) (StageField params-v (StageField (StagePackedCode body) StageFieldsEnd)))) : rest | cname == global-stage-syntax-method ->
+      case extract-binding-list site params-v of
+        Err errs -> Err errs
+        Ok bs ->
+          let pats = map (\b -> PVar site b) bs in
+          let fn-decl = DFun site mname [(pats, body)] in
+          case extract-syntax-methods site rest of
+            Err errs -> Err errs
+            Ok more -> Ok (fn-decl : more)
+    _ -> stage-error site "expected SyntaxMethod element"
 
   evaluate-stage-operation :: StageEnvironment -> Span -> UType -> String -> List StageValue -> Nat -> Result (List Diagnostic) (StageValue, Nat)
   evaluate-stage-operation definitions site ty name values fuel =
     if list-length values < scheme-arity (mono ty) then Ok (StageCallable name "external" ty (stage-fields values), fuel)
     else if name == global-stage-empty-declarations-operation then
-      Ok (StageDeclarations (StageDeclarationTemplate "#empty" "" "emptyDeclarations" (QuotedDeclarations (decl-spine site [])) [] []), fuel)
+      Ok (StageDeclarations (StageDeclarationTemplate "#empty" (definitions.active-module) "emptyDeclarations" (QuotedDeclarations (decl-spine site [])) [] []), fuel)
     else case values of
+      [StageString msg] | (name == global-stage-error-operation) ->
+        stage-error site msg
       [StageSymbol spelling] | (name == global-stage-name-operation) ->
         Ok (StageName spelling, fuel)
       [StageName spelling] | (name == global-stage-name-to-sym-operation) ->
         Ok (StageSymbol spelling, fuel)
+      [StageName hint] | (name == global-stage-new-binding-operation) ->
+        let next-fuel = if fuel > 0 then fuel - 1 else 0 in
+        Ok (StageBinding ("#hyg$" <> nat-to-string fuel <> "$" <> hint), next-fuel)
+      [StageString text] | (name == global-stage-str-code-operation) ->
+        Ok (StagePackedCode (ELitStr site text), fuel)
+      [StageInteger n] | (name == global-stage-nat-code-operation) && n >= 0 ->
+        Ok (StagePackedCode (ELitInt site (int-to-string n)), fuel)
+      [StageBoolean b] | (name == global-stage-bool-code-operation) ->
+        Ok (StagePackedCode (ECon site (if b then "True" else "False") (EArgsEnd site)), fuel)
+      [StageName spelling] | (name == global-stage-ref-code-operation) ->
+        let e = if is-ctor-spelling spelling then ECon site spelling (EArgsEnd site) else EVar site spelling in
+        Ok (StagePackedCode e, fuel)
+      [StageString tmod, StageString sym] | (name == global-stage-target-ref-operation) ->
+        let full = if tmod == "" then sym else stage-global-name tmod sym in
+        let e = if is-ctor-spelling sym then ECon site full (EArgsEnd site) else EVar site full in
+        Ok (StagePackedCode e, fuel)
+      [StageBinding b] | (name == global-stage-bind-ref-operation) ->
+        Ok (StagePackedCode (EVar site b), fuel)
+      [StagePackedCode fn, args-v] | (name == global-stage-apply-code-operation) ->
+        (case extract-packed-list site args-v of
+          Err errs -> Err errs
+          Ok args -> Ok (StagePackedCode (apply-packed-expr site fn args), fuel))
+      [params-v, StagePackedCode body] | (name == global-stage-lam-code-operation) ->
+        (case extract-binding-list site params-v of
+          Err errs -> Err errs
+          Ok bs -> Ok (StagePackedCode (ELam site (map (\b -> PVar site b) bs) body), fuel))
+      [StagePackedCode c, StagePackedCode t, StagePackedCode e] | (name == global-stage-if-code-operation) ->
+        Ok (StagePackedCode (EIf site c t e), fuel)
+      [args-v] | (name == global-stage-tuple-packed-operation) ->
+        (case extract-packed-list site args-v of
+          Err errs -> Err errs
+          Ok [] -> Ok (StagePackedCode (EUnit site), fuel)
+          Ok args -> Ok (StagePackedCode (ETuple site (expr-spine site args)), fuel))
+      [StagePackedCode scrut, alts-v] | (name == global-stage-case-code-operation) ->
+        (case extract-syntax-alts site alts-v of
+          Err errs -> Err errs
+          Ok alts -> Ok (StagePackedCode (ECase site scrut (alt-spine site alts)), fuel))
+      [StageName cls-name, StageName type-name, params-v, bounds-v, methods-v] | (name == global-stage-instance-decl-operation) ->
+        (case extract-stage-strings params-v of
+          None -> stage-error site "Syntax.instanceDecl: expected List String for type params"
+          Some pnames -> case extract-stage-list bounds-v of
+            None -> stage-error site "Syntax.instanceDecl: expected List SyntaxBound"
+            Some bound-vals -> case extract-syntax-bounds site 0 bound-vals of
+              Err errs -> Err errs
+              Ok bounds -> case extract-stage-list methods-v of
+                None -> stage-error site "Syntax.instanceDecl: expected List SyntaxMethod"
+                Some method-vals -> case extract-syntax-methods site method-vals of
+                  Err errs -> Err errs
+                  Ok method-decls ->
+                    let target-head-name = (case stage-find-type-module (definitions.caller-module) type-name (definitions.declarations) of
+                          Some tmod | tmod /= "" -> stage-global-name tmod type-name
+                          _ -> type-name) in
+                    let applied-target = (case pnames of
+                          [] -> TName site target-head-name
+                          _ -> TApp site (TName site target-head-name) (type-arg-spine site (map (\p -> TName site p) pnames))) in
+                    let cls-app = TApp site (TName site cls-name) (type-arg-spine site [applied-target]) in
+                    let head-ty = (case bounds of
+                          [] -> cls-app
+                          _ -> TUsing site (type-bound-spine site bounds) cls-app) in
+                    let tps = map (\p -> TypeParam site p None False) pnames in
+                    let inst-name = cls-name <> "_" <> type-name in
+                    let inst = DInstance site True inst-name tps head-ty (decl-spine site method-decls) in
+                    Ok (StageDeclarations (StageDeclarationTemplate "#hygienic-instance" (definitions.active-module) ("instanceDecl:" <> cls-name) (QuotedDeclarations (decl-spine site [inst])) (definitions.fix) []), fuel))
       [StageName type-name] | (name == global-stage-reify-type-operation) ->
-        (case stage-reify-decl type-name (definitions.declarations) (definitions.declarations) of
+        (case stage-reify-decl (definitions.caller-module) type-name (definitions.declarations) (definitions.declarations) of
           Some info -> Ok (info, fuel)
           None -> stage-error site ("Syntax.reifyType: unknown type `" <> type-name <> "`"))
-      [StageString source] | (name == global-stage-parse-declarations-operation) ->
-        (case parse-stage-declarations "StageParsed" source (definitions.fix) of
-          Err msg -> stage-error site msg
-          Ok ds -> Ok (StageDeclarations (StageDeclarationTemplate "#parsed" "" "parseDeclarations" (QuotedDeclarations (decl-spine site ds)) (definitions.fix) []), fuel))
       [StageDeclarations left, StageDeclarations right] | (name == global-stage-append-declarations-operation) ->
         (case (left.producer, right.producer) of
           (QuotedDeclarations ld, QuotedDeclarations rd) ->
@@ -553,6 +1017,7 @@ module Cinch.StageEval where
   evaluate-application definitions locals site term arguments fuel = if fuel == 0 then stage-error site "compile-time evaluation exhausted its work budget" else
     case term of
       CApply at ty f x -> evaluate-application definitions locals at f (x : arguments) (fuel - 1)
+      CPolyElim at ty f _ -> evaluate-application definitions locals at f arguments (fuel - 1)
       CUse at ty name role actuals -> case evaluate-terms definitions locals site arguments (fuel - 1) of
         Err errors -> Err errors
         Ok (values, remaining) -> evaluate-use definitions at ty name role values remaining
@@ -573,7 +1038,7 @@ module Cinch.StageEval where
   -- Imported arithmetic is interpreted from the selected field's total body.
   evaluate-method :: StageEnvironment -> Span -> CoreTerm -> Nat -> CoreEvidence -> List CoreTerm -> List StageValue -> Nat -> Result (List Diagnostic) (StageValue, Nat)
   evaluate-method environment site method slot evidence arguments values fuel = case environment of
-    StageEnvironment core declarations scope instances self quotations fix ->
+    StageEnvironment core declarations scope instances self quotations fix active-mod caller-mod ->
       let source = (case (evidence, self) of
         (CEInstance at ty name actuals (CEArgumentsEnd end), other) -> find-instance name instances
         (CEGiven at ty name, Some (symbol, dictionary)) | (name == symbol) -> Some dictionary
@@ -581,27 +1046,47 @@ module Cinch.StageEval where
       (case source of
         Some dictionary -> (case field-at slot (dictionary.fields) of
           Some field -> let definition = field.field-definition in (case definition.givens of
-            [given] -> evaluate-clauses (StageEnvironment core declarations scope instances (Some (given.symbol, dictionary)) quotations fix)
+            [given] -> evaluate-clauses (StageEnvironment core declarations scope instances (Some (given.symbol, dictionary)) quotations fix active-mod caller-mod)
               site (definition.name) (definition.clauses) values fuel
             other -> stage-error site "selected compile-time method requires additional dictionary arguments")
           None -> stage-error site "selected compile-time dictionary has no method at this slot")
-        None -> (case (method, values) of
-          (CMethod _ _ mname _ _ _ _, [StageString a, StageString b]) ->
-            if mname == "==" then Ok (StageBoolean (a == b), fuel)
-            else if mname == "/=" then Ok (StageBoolean (a /= b), fuel)
-            else if mname == "<>" then Ok (StageString (a <> b), fuel)
-            else stage-error site "selected method body is unavailable in compile-time evaluation"
-          (CMethod _ _ mname _ _ _ _, [StageBoolean a, StageBoolean b]) ->
-            if mname == "==" then Ok (StageBoolean (a == b), fuel)
-            else if mname == "/=" then Ok (StageBoolean (a /= b), fuel)
-            else stage-error site "selected method body is unavailable in compile-time evaluation"
-          _ -> (case arguments of
-            [first, second] -> (case selected-method-function scope method (core-type first) (core-type second) of
-              Some function -> (case (case total-numeric-operation function of Some op -> Some op; None -> total-numeric-comparison function) of
-                Some op -> evaluate-primitive site op values fuel
-                None -> stage-error site "selected method body is unavailable in compile-time evaluation")
-              None -> stage-error site "selected method body is unavailable in compile-time evaluation")
-            other -> stage-error site "selected method body is unavailable in compile-time evaluation")))
+        None -> (case method of
+          CMethod _ _ mname _ _ _ _ ->
+            let leaf = stage-short-name mname in
+            (case values of
+              [xs] | leaf == "from-list" -> Ok (xs, fuel)
+              [StageInteger n] | leaf == "show" -> Ok (StageString (int-to-string n), fuel)
+              [StageBoolean b] | leaf == "show" -> Ok (StageString (if b then "True" else "False"), fuel)
+              [StageString s] | leaf == "show" -> Ok (StageString s, fuel)
+              [StageInteger a, StageInteger b] ->
+                if leaf == "+" || leaf == "-" || leaf == "*" || leaf == "==" || leaf == "/=" || leaf == "<" || leaf == "<=" || leaf == ">" || leaf == ">=" then
+                  evaluate-numeric-primitive site leaf a b fuel
+                else stage-error site "selected method body is unavailable in compile-time evaluation"
+              [StageString a, StageString b] ->
+                if leaf == "==" then Ok (StageBoolean (a == b), fuel)
+                else if leaf == "/=" then Ok (StageBoolean (a /= b), fuel)
+                else if leaf == "<>" then Ok (StageString (a <> b), fuel)
+                else stage-error site "selected method body is unavailable in compile-time evaluation"
+              [StageBoolean a, StageBoolean b] ->
+                if leaf == "==" then Ok (StageBoolean (a == b), fuel)
+                else if leaf == "/=" then Ok (StageBoolean (a /= b), fuel)
+                else stage-error site "selected method body is unavailable in compile-time evaluation"
+              [StageChar a, StageChar b] ->
+                if leaf == "==" then Ok (StageBoolean (eq-char a b), fuel)
+                else if leaf == "/=" then Ok (StageBoolean (not (eq-char a b)), fuel)
+                else stage-error site "selected method body is unavailable in compile-time evaluation"
+              [va, vb] | leaf == "<>" ->
+                (case (extract-stage-list va, extract-stage-list vb) of
+                  (Some la, Some lb) -> Ok (stage-list-value (la <> lb), fuel)
+                  _ -> stage-error site "selected method body is unavailable in compile-time evaluation")
+              _ -> (case arguments of
+                [first, second] -> (case selected-method-function scope method (core-type first) (core-type second) of
+                  Some function -> (case (case total-numeric-operation function of Some op -> Some op; None -> total-numeric-comparison function) of
+                    Some op -> evaluate-primitive site op values fuel
+                    None -> stage-error site "selected method body is unavailable in compile-time evaluation")
+                  None -> stage-error site "selected method body is unavailable in compile-time evaluation")
+                other -> stage-error site "selected method body is unavailable in compile-time evaluation"))
+          _ -> stage-error site "selected method body is unavailable in compile-time evaluation"))
 
   primitive-arguments :: CoreTerm -> List CoreTerm
   primitive-arguments term = case term of
@@ -643,7 +1128,7 @@ module Cinch.StageEval where
   -- defining expression with the actual values from this call.
   evaluate-discharged :: StageEnvironment -> List (Nat, StageValue) -> Span -> CoreTerm -> Nat -> Result (List Diagnostic) (StageValue, Nat)
   evaluate-discharged environment locals site body fuel = case environment of
-    StageEnvironment core declarations scope instances self quotations fix -> (case guarded-call-spine scope body [] of
+    StageEnvironment core declarations scope instances self quotations fix active-mod caller-mod -> (case guarded-call-spine scope body [] of
       None -> evaluate-term environment locals site body fuel
       Some (binding, arguments) -> (case evaluate-terms environment locals site arguments fuel of
         Err errors -> Err errors
@@ -663,13 +1148,21 @@ module Cinch.StageEval where
           Ok (if carrier == "Nat" || carrier == "Int" then StageInteger value else StageMachine carrier value, remaining)
         other -> stage-error at "invalid checked compile-time integer")
       CString at ty text -> Ok (StageString text, remaining)
+      CChar at ty text -> (case string-utf8-first text of
+        Some (c, _) -> Ok (StageChar c, remaining)
+        None -> stage-error at "invalid checked compile-time Char literal")
       CUnit at ty -> Ok (StageUnit, remaining)
       CSymbol at ty spelling -> Ok (StageSymbol spelling, remaining)
+      CTuple at ty fields -> (case evaluate-terms definitions locals at (primitive-arguments fields) remaining of
+        Err errors -> Err errors
+        Ok (values, next) -> Ok (StageNominal "#tuple" (stage-fields values), next))
       CLocal at ty id name actuals -> case stage-local id locals of
         Some value -> Ok (value, remaining)
         None -> stage-error at "missing checked compile-time local binding"
       CUse at ty name role actuals -> evaluate-use definitions at ty name role [] remaining
       CApply at ty f x -> evaluate-application definitions locals at f [x] remaining
+      CPolyIntro at ty _ body -> evaluate-term definitions locals at body remaining
+      CPolyElim at ty body _ -> evaluate-term definitions locals at body remaining
       CApplyEff at ty row f x -> stage-error at "effectful call is unavailable in compile-time evaluation"
       CLet at ty id name sc rhs body -> case evaluate-term definitions locals at rhs remaining of
         Err errors -> Err errors

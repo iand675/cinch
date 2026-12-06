@@ -642,7 +642,8 @@ fn surface_refs(d: &Decl, out: &mut Vec<RefSite>) {
         | Decl::ImportData(_)
         | Decl::Export(_)
         | Decl::Fixity(_)
-        | Decl::Generate { .. } => {}
+        | Decl::Generate { .. }
+        | Decl::PendingDerive { .. } => {}
     }
 }
 
@@ -720,6 +721,7 @@ fn body_refs(d: &Decl, out: &mut Vec<RefSite>) {
                 }
             }
         }
+        Decl::PendingDerive { .. } => {}
         Decl::NameSpliced { name_tm, inner } => {
             ast::collect_term_refs(name_tm, out);
             body_refs(inner, out);
