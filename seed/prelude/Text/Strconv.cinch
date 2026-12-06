@@ -864,7 +864,15 @@ module Text.Strconv where
     let is-int = eq-u128 (bit-and-u128 sum-mid frac-mask) (u64-to-u128 0) && lt-u64 low64 m in
     (ip, is-int)
 
-  -- | Compute shortest round-trip `(significand, exp10)` for nonzero finite binary64 via Dragonbox.
+  -- | Unpack `(floor(prod / 2^(shift+64)), is_exact_int)` from a 192-bit product `(sum-mid, low64)`.
+  dbx-unpack192 :: U128 -> U64 -> U64 -> U32 -> U128 -> (U64, Bool)
+  dbx-unpack192 sum-mid low64 m shift-mid frac-mask =
+    let ip = wrapping-u128-to-u64 (wrapping-shr-u128 sum-mid shift-mid) in
+    let is-int = eq-u128 (bit-and-u128 sum-mid frac-mask) (u64-to-u128 0) && lt-u64 low64 m in
+    (ip, is-int)
+
+  -- | Compute shortest round-trip `(significand, exp10)` for nonzero finite binary64
+  -- via single-wide-multiply Żmij/Dragonbox (0 multiplies in shorter-interval case).
   dragonbox-f64-parts :: U64 -> I64 -> Bool -> (U64, I64)
   dragonbox-f64-parts fc e2 shorter =
     let include-bounds = eq-u64 (bit-and-u64 fc 1) 0 in
@@ -875,31 +883,62 @@ module Text.Strconv where
     let mr = if shorter then wrapping-add-u64 (wrapping-shl-u64 fc 2) 2 else wrapping-add-u64 (wrapping-shl-u64 fc 1) 1 in
     let sk = dbx-floor-log2-pow10 k in
     let shift-mid = wrapping-i64-to-u32 (wrapping-sub-i64 (wrapping-sub-i64 63 sk) e-base) in
+    let frac-mask = wrapping-sub-u128 (wrapping-shl-u128 (u64-to-u128 1) shift-mid) (u64-to-u128 1) in
     let phi = pow5-wide-ceil k in
     let phi-hi = wrapping-u128-to-u64 (wrapping-shr-u128 phi 64) in
     let phi-lo = wrapping-u128-to-u64 phi in
-    case dbx-mul192-upper ml phi-hi phi-lo shift-mid of
-      (xi-fl, x-int) ->
-        let xi = if include-bounds && x-int then xi-fl else wrapping-add-u64 xi-fl 1 in
-        case dbx-mul192-upper mr phi-hi phi-lo shift-mid of
-          (zi-fl, z-int) ->
-            let zi = if include-bounds || not z-int then zi-fl else wrapping-sub-u64 zi-fl 1 in
-            let sx = div-u64 (wrapping-add-u64 xi 99) 100 in
-            let sz = div-u64 zi 100 in
-            let m10 = wrapping-mul-u64 (div-u64 sz 10) 10 in
-            let sig = (if ge-u64 m10 sx then m10 else
-              case dbx-mul192-upper mc phi-hi phi-lo shift-mid of
-                (c-fl, c-int) ->
-                  let q = div-u64 c-fl 100 in
-                  let rem = wrapping-sub-u64 c-fl (wrapping-mul-u64 q 100) in
-                  let cand0 = if gt-u64 rem 50 || (eq-u64 rem 50 && (not c-int || eq-u64 (bit-and-u64 q 1) 1)) then wrapping-add-u64 q 1 else q in
-                  if lt-u64 cand0 sx then sx else if gt-u64 cand0 sz then sz else cand0) in
-            dbx-strip-zeros sig (wrapping-sub-i64 2 k)
+    let phi-hi128 = u64-to-u128 phi-hi in
+    -- Single 128x64 -> 192 multiply for `mc * phi` (pure bit-shift when `shorter` since `mc = 2^54`).
+    let c-prod =
+          if shorter then
+            let p0 = wrapping-shl-u128 (u64-to-u128 phi-lo) 54 in
+            (bit-or-u128 (wrapping-shl-u128 phi-hi128 54) (wrapping-shr-u128 p0 64), wrapping-u128-to-u64 p0)
+          else
+            let m128 = u64-to-u128 mc in
+            let p1 = wrapping-mul-u128 m128 phi-hi128 in
+            let p0 = wrapping-mul-u128 m128 (u64-to-u128 phi-lo) in
+            (wrapping-add-u128 p1 (wrapping-shr-u128 p0 64), wrapping-u128-to-u64 p0) in
+    case c-prod of
+      (c-mid, c-low) ->
+        -- Lower endpoint: `ml * phi = mc * phi - phi`.
+        let x-low = wrapping-sub-u64 c-low phi-lo in
+        let x-borrow = if lt-u64 c-low phi-lo then (1 :: U64) else 0 in
+        let x-mid = wrapping-sub-u128 (wrapping-sub-u128 c-mid phi-hi128) (u64-to-u128 x-borrow) in
+        -- Upper endpoint: `mr * phi = mc * phi + phi` (regular) or `+ 2*phi` (shorter).
+        let z-pair =
+              if shorter then
+                let phi2-lo = wrapping-shl-u64 phi-lo 1 in
+                let phi2-hi = wrapping-add-u128 (wrapping-shl-u128 phi-hi128 1) (u64-to-u128 (wrapping-shr-u64 phi-lo 63)) in
+                let zl = wrapping-add-u64 c-low phi2-lo in
+                let zc = if lt-u64 zl c-low then (1 :: U64) else 0 in
+                (wrapping-add-u128 (wrapping-add-u128 c-mid phi2-hi) (u64-to-u128 zc), zl)
+              else
+                let zl = wrapping-add-u64 c-low phi-lo in
+                let zc = if lt-u64 zl c-low then (1 :: U64) else 0 in
+                (wrapping-add-u128 (wrapping-add-u128 c-mid phi-hi128) (u64-to-u128 zc), zl) in
+        case dbx-unpack192 x-mid x-low ml shift-mid frac-mask of
+          (xi-fl, x-int) ->
+            let xi = if include-bounds && x-int then xi-fl else wrapping-add-u64 xi-fl 1 in
+            case z-pair of
+              (z-mid, z-low) ->
+                case dbx-unpack192 z-mid z-low mr shift-mid frac-mask of
+                  (zi-fl, z-int) ->
+                    let zi = if include-bounds || not z-int then zi-fl else wrapping-sub-u64 zi-fl 1 in
+                    let sx = div-u64 (wrapping-add-u64 xi 99) 100 in
+                    let sz = div-u64 zi 100 in
+                    let m10 = wrapping-mul-u64 (div-u64 sz 10) 10 in
+                    let sig = (if ge-u64 m10 sx then m10 else
+                      case dbx-unpack192 c-mid c-low mc shift-mid frac-mask of
+                        (c-fl, c-int) ->
+                          let q = div-u64 c-fl 100 in
+                          let rem = wrapping-sub-u64 c-fl (wrapping-mul-u64 q 100) in
+                          let cand0 = if gt-u64 rem 50 || (eq-u64 rem 50 && (not c-int || eq-u64 (bit-and-u64 q 1) 1)) then wrapping-add-u64 q 1 else q in
+                          if lt-u64 cand0 sx then sx else if gt-u64 cand0 sz then sz else cand0) in
+                    dbx-strip-zeros sig (wrapping-sub-i64 2 k)
 
-  -- | Evaluate `floor(m * 2^e * 10^k)` and exactness flag for Dragonbox binary32.
-  dbx-eval-f32 :: U64 -> U128 -> U32 -> U128 -> I64 -> (U64, Bool)
-  dbx-eval-f32 m phi128 rshift frac-mask k =
-    let prod = wrapping-mul-u128 (u64-to-u128 m) phi128 in
+  -- | Unpack `(floor(prod / 2^rshift), is_exact_int)` for Dragonbox binary32.
+  dbx-unpack-f32 :: U128 -> U64 -> U32 -> U128 -> I64 -> (U64, Bool)
+  dbx-unpack-f32 prod m rshift frac-mask k =
     let ip = wrapping-u128-to-u64 (wrapping-shr-u128 prod rshift) in
     let rem = bit-and-u128 prod frac-mask in
     let is-int = (if ge-i64 k 0 && le-i64 k 27 then eq-u128 rem (u64-to-u128 0)
@@ -907,7 +946,8 @@ module Text.Strconv where
                   else False) in
     (ip, is-int)
 
-  -- | Compute shortest round-trip `(significand, exp10)` for nonzero finite binary32 via Dragonbox.
+  -- | Compute shortest round-trip `(significand, exp10)` for nonzero finite binary32
+  -- via single-multiply Żmij/Dragonbox (0 multiplies in shorter-interval case).
   dragonbox-f32-parts :: U64 -> I64 -> Bool -> (U64, I64)
   dragonbox-f32-parts fc e2 shorter =
     let include-bounds = eq-u64 (bit-and-u64 fc 1) 0 in
@@ -920,23 +960,104 @@ module Text.Strconv where
     let rshift = wrapping-i64-to-u32 (wrapping-sub-i64 (wrapping-sub-i64 63 sk) e-base) in
     let phi128 = u64-to-u128 (dragonbox-f32-phi k) in
     let frac-mask = wrapping-sub-u128 (wrapping-shl-u128 (u64-to-u128 1) rshift) (u64-to-u128 1) in
-    case dbx-eval-f32 ml phi128 rshift frac-mask k of
+    let c-prod = if shorter then wrapping-shl-u128 phi128 25 else wrapping-mul-u128 (u64-to-u128 mc) phi128 in
+    let x-prod = wrapping-sub-u128 c-prod phi128 in
+    let z-prod = if shorter then wrapping-add-u128 c-prod (wrapping-shl-u128 phi128 1) else wrapping-add-u128 c-prod phi128 in
+    case dbx-unpack-f32 x-prod ml rshift frac-mask k of
       (xi-fl, x-int) ->
         let xi = if include-bounds && x-int then xi-fl else wrapping-add-u64 xi-fl 1 in
-        case dbx-eval-f32 mr phi128 rshift frac-mask k of
+        case dbx-unpack-f32 z-prod mr rshift frac-mask k of
           (zi-fl, z-int) ->
             let zi = if include-bounds || not z-int then zi-fl else wrapping-sub-u64 zi-fl 1 in
             let sx = div-u64 (wrapping-add-u64 xi 9) 10 in
             let sz = div-u64 zi 10 in
             let m10 = wrapping-mul-u64 (div-u64 sz 10) 10 in
             let sig = (if ge-u64 m10 sx then m10 else
-              case dbx-eval-f32 mc phi128 rshift frac-mask k of
+              case dbx-unpack-f32 c-prod mc rshift frac-mask k of
                 (c-fl, c-int) ->
                   let q = div-u64 c-fl 10 in
                   let rem = wrapping-sub-u64 c-fl (wrapping-mul-u64 q 10) in
                   let cand0 = if gt-u64 rem 5 || (eq-u64 rem 5 && (not c-int || eq-u64 (bit-and-u64 q 1) 1)) then wrapping-add-u64 q 1 else q in
                   if lt-u64 cand0 sx then sx else if gt-u64 cand0 sz then sz else cand0) in
             dbx-strip-zeros sig (wrapping-sub-i64 1 k)
+
+  -- | Fast 128-bit round-to-nearest-even of `mant * 2^e2 * 10^k` using `pow5-wide-ceil`.
+  -- Returns `Some q` when guaranteed exact with `q < 2^62`; returns `None` to fall back
+  -- to arbitrary-precision `exact-binary-decimal` on out-of-range or ultra-rare midpoint ties.
+  fast-fixed-round :: U64 -> I64 -> I64 -> Option U64
+  fast-fixed-round mant e2 k =
+    if lt-i64 k (wrapping-neg-i64 292) || gt-i64 k 326 then None
+    else
+      let sk = dbx-floor-log2-pow10 k in
+      let shift-i = wrapping-sub-i64 (wrapping-sub-i64 63 sk) e2 in
+      if lt-i64 shift-i 1 || gt-i64 shift-i 126 then None
+      else
+        let shift = wrapping-i64-to-u32 shift-i in
+        let phi = pow5-wide-ceil k in
+        let phi-hi = wrapping-u128-to-u64 (wrapping-shr-u128 phi 64) in
+        let phi-lo = wrapping-u128-to-u64 phi in
+        let two-m = wrapping-shl-u64 mant 1 in
+        let m128 = u64-to-u128 two-m in
+        let p1 = wrapping-mul-u128 m128 (u64-to-u128 phi-hi) in
+        let p0 = wrapping-mul-u128 m128 (u64-to-u128 phi-lo) in
+        let sum-mid = wrapping-add-u128 p1 (wrapping-shr-u128 p0 64) in
+        let low64 = wrapping-u128-to-u64 p0 in
+        let ip128 = wrapping-shr-u128 sum-mid shift in
+        if not (eq-u128 (wrapping-shr-u128 ip128 63) (u64-to-u128 0)) then None
+        else
+          let ip = wrapping-u128-to-u64 ip128 in
+          let frac-mask = wrapping-sub-u128 (wrapping-shl-u128 (u64-to-u128 1) shift) (u64-to-u128 1) in
+          let rem-mid = bit-and-u128 sum-mid frac-mask in
+          let q = wrapping-shr-u64 ip 1 in
+          let half = bit-and-u64 ip 1 in
+          if ge-i64 k 0 && le-i64 k 55 then
+            let rem-nz = not (eq-u128 rem-mid (u64-to-u128 0)) || ne-u64 low64 0 in
+            let rounded = if eq-u64 half 1 && (rem-nz || eq-u64 (bit-and-u64 q 1) 1) then wrapping-add-u64 q 1 else q in
+            Some rounded
+          else if eq-u128 rem-mid (u64-to-u128 0) && lt-u64 low64 two-m then
+            None
+          else
+            Some (wrapping-add-u64 q half)
+
+  -- | Build canonical `ExactDec` (no trailing zeros in `digs`) from `(q, k)` (`value = q * 10^(-k)`).
+  fast-fixed-exact-dec :: U64 -> I64 -> ExactDec
+  fast-fixed-exact-dec q k =
+    if eq-u64 q 0 then ExactDec (bytes-new 0) 0
+    else
+      case dbx-strip-zeros q (wrapping-neg-i64 k) of
+        (sig, exp10) ->
+          let digs = format-u64-dec-bytes sig in
+          let dp = wrapping-add-i64 exp10 (u64-dec-len sig) in
+          ExactDec digs (int-from-i64 dp)
+
+  -- | Try fast 128-bit rounding to `nd` significant digits (1..17) for `'e'`/`'E'`/`'g'`/`'G'`.
+  fast-fixed-sig-dec :: U64 -> I64 -> I64 -> Option ExactDec
+  fast-fixed-sig-dec mant e2 nd =
+    if lt-i64 nd 1 || gt-i64 nd 17 then None
+    else
+      let bit-len = wrapping-sub-i64 64 (u32-to-i64 (leading-zeros-u64 mant)) in
+      let msb-exp = wrapping-add-i64 e2 (wrapping-sub-i64 bit-len 1) in
+      let e10-est = dbx-floor-log10-pow2 msb-exp in
+      let k0 = wrapping-sub-i64 (wrapping-sub-i64 nd 1) e10-est in
+      case fast-fixed-round mant e2 k0 of
+        None -> None
+        Some q0 ->
+          if eq-u64 q0 0 then None
+          else
+            let len0 = u64-dec-len q0 in
+            if eq-i64 len0 nd then Some (fast-fixed-exact-dec q0 k0)
+            else
+              let k1 = wrapping-sub-i64 k0 (wrapping-sub-i64 len0 nd) in
+              case fast-fixed-round mant e2 k1 of
+                None -> None
+                Some q1 ->
+                  if eq-u64 q1 0 then None
+                  else
+                    let len1 = u64-dec-len q1 in
+                    if eq-i64 len1 nd then Some (fast-fixed-exact-dec q1 k1)
+                    else if eq-i64 len1 (wrapping-add-i64 nd 1) then
+                      Some (fast-fixed-exact-dec (div-u64 q1 10) (wrapping-sub-i64 k1 1))
+                    else None
 
   -- | Compute the shortest decimal representation for a binary32 value that rounds back identically.
   f32-shortest-decimal :: U64 -> I64 -> ExactDec
@@ -1147,16 +1268,32 @@ module Text.Strconv where
           case dragonbox-f32-parts mant e2 shorter of
             (sig, exp10) -> format-shortest-float neg sig exp10 fc
       else
-        let exact = exact-binary-decimal mant (wrapping-sub-i64 exp mantbits) in
+        let e2 = wrapping-sub-i64 exp mantbits in
         let iprec = int-from-i64 prec in
-        if fc == 101 || fc == 69 then
-          format-decimal-digits False neg (dec-round exact (iprec + 1)) iprec fc
+        if eq-u64 mant 0 then
+          let gprec = if fc == 101 || fc == 69 || fc == 102 then iprec else if iprec == 0 then 1 else iprec in
+          format-decimal-digits False neg (ExactDec (bytes-new 0) 0) gprec fc
+        else if fc == 101 || fc == 69 then
+          case fast-fixed-sig-dec mant e2 (wrapping-add-i64 prec 1) of
+            Some dec -> format-decimal-digits False neg dec iprec fc
+            None ->
+              let exact = exact-binary-decimal mant e2 in
+              format-decimal-digits False neg (dec-round exact (iprec + 1)) iprec fc
         else if fc == 102 then
-          case exact of
-            ExactDec _ dp -> format-decimal-digits False neg (dec-round exact (dp + iprec)) iprec fc
+          case fast-fixed-round mant e2 prec of
+            Some q -> format-decimal-digits False neg (fast-fixed-exact-dec q prec) iprec fc
+            None ->
+              let exact = exact-binary-decimal mant e2 in
+              case exact of
+                ExactDec _ dp -> format-decimal-digits False neg (dec-round exact (dp + iprec)) iprec fc
         else
-          let gprec = if iprec == 0 then 1 else iprec in
-          format-decimal-digits False neg (dec-round exact gprec) gprec fc
+          let gprec-i = if eq-i64 prec 0 then 1 else prec in
+          let gprec = int-from-i64 gprec-i in
+          case fast-fixed-sig-dec mant e2 gprec-i of
+            Some dec -> format-decimal-digits False neg dec gprec fc
+            None ->
+              let exact = exact-binary-decimal mant e2 in
+              format-decimal-digits False neg (dec-round exact gprec) gprec fc
 
   -- | Format with 'b' (-ddddp±ddd).
   fmt-b :: Bool -> U64 -> I64 -> I64 -> String

@@ -1,10 +1,12 @@
-//! Dragonbox shortest round-trip IEEE-754 binary-to-decimal conversion
-//! and 2-digit-pair lookup-table decimal formatting.
+//! Żmij/Dragonbox shortest round-trip IEEE-754 binary-to-decimal conversion
+//! (1-wide-multiply common path, 0-multiply shorter-interval path) and
+//! division-free 8-digit SWAR decimal formatting.
 //!
 //! References:
+//!   - Victor Zverovich, "Żmij: faster floating-point to string conversion" (2025)
 //!   - Junekey Jeon, "Dragonbox: A New Floating-Point Binary-to-Decimal Algorithm" (2020)
 //!   - Raffaello Giulietti, "The Schubfach way to render doubles" (2018)
-//!   - Daniel Lemire, fast 2-digits-at-a-time decimal formatting (`DEC_PAIR_LUT`)
+//!   - Daniel Lemire / Terje Mathisen, fixed-point SWAR decimal digit packing
 
 const DEC_PAIR_LUT: &[u8; 200] = b"00010203040506070809101112131415161718192021222324252627282930313233343536373839404142434445464748495051525354555657585960616263646566676869707172737475767778798081828384858687888990919293949596979899";
 
@@ -782,21 +784,20 @@ fn remove_trailing_zeros_u64(mut n: u64, mut exp10: i32) -> (u64, i32) {
     (n, exp10)
 }
 
+/// Extract `(integer_part, is_exact_int)` from a 192-bit product `(sum_mid, low64)`.
 #[inline(always)]
-fn mul192_upper(m: u64, phi_hi: u64, phi_lo: u64, shift_in_sum_mid: u32) -> (u64, bool) {
-    let m128 = m as u128;
-    let p1 = m128 * (phi_hi as u128);
-    let p0 = m128 * (phi_lo as u128);
-    let sum_mid = p1 + (p0 >> 64);
-    let low64 = p0 as u64;
+fn unpack192(sum_mid: u128, low64: u64, m: u64, shift_in_sum_mid: u32, frac_mask: u128) -> (u64, bool) {
     let ip = (sum_mid >> shift_in_sum_mid) as u64;
-    let frac_mask = (1u128 << shift_in_sum_mid) - 1;
     let is_int = (sum_mid & frac_mask) == 0 && low64 < m;
     (ip, is_int)
 }
 
 /// Compute shortest round-trip `(significand, exp10)` for finite nonzero `f64`
 /// (value = `(-1)^sign * significand * 10^exp10`, with trailing zeros stripped).
+///
+/// Uses the single-wide-multiply reformulation (Żmij/Dragonbox): computes
+/// `mc * phi` once (or via pure bit-shift when `shorter == true`) and obtains
+/// the lower/upper interval endpoints by 192-bit subtraction/addition of `phi`.
 #[inline]
 pub fn dragonbox_f64_parts(v: f64) -> (u64, i32) {
     let bits = v.to_bits();
@@ -833,13 +834,38 @@ pub fn dragonbox_f64_parts(v: f64) -> (u64, i32) {
 
     let sk = floor_log2_pow10(k);
     let shift_in_sum_mid = (63 - sk - e_base) as u32;
+    let frac_mask = (1u128 << shift_in_sum_mid) - 1;
     debug_assert!(k >= PHI64_MIN_K && k <= PHI64_MAX_K);
     let (phi_hi, phi_lo) = PHI64[(k - PHI64_MIN_K) as usize];
 
-    let (xi_fl, x_int) = mul192_upper(ml, phi_hi, phi_lo, shift_in_sum_mid);
+    // Single 128x64 -> 192 multiply for `mc * phi` (0 multiplies in shorter case since mc = 2^54).
+    let (c_mid, c_low) = if shorter {
+        let p0 = (phi_lo as u128) << 54;
+        (((phi_hi as u128) << 54) | (p0 >> 64), p0 as u64)
+    } else {
+        let m128 = mc as u128;
+        let p1 = m128 * (phi_hi as u128);
+        let p0 = m128 * (phi_lo as u128);
+        (p1 + (p0 >> 64), p0 as u64)
+    };
+
+    // Lower endpoint: `ml * phi = mc * phi - phi`.
+    let (x_low, x_borrow) = c_low.overflowing_sub(phi_lo);
+    let x_mid = c_mid - (phi_hi as u128) - (x_borrow as u128);
+    let (xi_fl, x_int) = unpack192(x_mid, x_low, ml, shift_in_sum_mid, frac_mask);
     let xi = if include_bounds && x_int { xi_fl } else { xi_fl + 1 };
 
-    let (zi_fl, z_int) = mul192_upper(mr, phi_hi, phi_lo, shift_in_sum_mid);
+    // Upper endpoint: `mr * phi = mc * phi + phi` (regular) or `+ 2*phi` (shorter).
+    let (z_mid, z_low) = if shorter {
+        let phi2_lo = phi_lo.wrapping_shl(1);
+        let phi2_hi = ((phi_hi as u128) << 1) + ((phi_lo >> 63) as u128);
+        let (zl, zc) = c_low.overflowing_add(phi2_lo);
+        (c_mid + phi2_hi + (zc as u128), zl)
+    } else {
+        let (zl, zc) = c_low.overflowing_add(phi_lo);
+        (c_mid + (phi_hi as u128) + (zc as u128), zl)
+    };
+    let (zi_fl, z_int) = unpack192(z_mid, z_low, mr, shift_in_sum_mid, frac_mask);
     let zi = if include_bounds || !z_int { zi_fl } else { zi_fl - 1 };
 
     let sx = (xi + 99) / 100;
@@ -849,7 +875,7 @@ pub fn dragonbox_f64_parts(v: f64) -> (u64, i32) {
     let sig = if m10 >= sx {
         m10
     } else {
-        let (c_fl, c_int) = mul192_upper(mc, phi_hi, phi_lo, shift_in_sum_mid);
+        let (c_fl, c_int) = unpack192(c_mid, c_low, mc, shift_in_sum_mid, frac_mask);
         let q = c_fl / 100;
         let rem = c_fl - q * 100;
         let mut cand = if rem > 50 || (rem == 50 && (!c_int || (q & 1) == 1)) {
@@ -868,7 +894,8 @@ pub fn dragonbox_f64_parts(v: f64) -> (u64, i32) {
     remove_trailing_zeros_u64(sig, 2 - k)
 }
 
-/// Compute shortest round-trip `(significand, exp10)` for finite nonzero `f32`.
+/// Compute shortest round-trip `(significand, exp10)` for finite nonzero `f32`
+/// using the single-multiply reformulation (0 multiplies in shorter case).
 #[inline]
 pub fn dragonbox_f32_parts(v: f32) -> (u32, i32) {
     let bits = v.to_bits();
@@ -909,8 +936,11 @@ pub fn dragonbox_f32_parts(v: f32) -> (u32, i32) {
     let phi = PHI32[(k - PHI32_MIN_K) as usize] as u128;
     let frac_mask = (1u128 << rshift) - 1;
 
-    let eval_m = |m: u64| -> (u64, bool) {
-        let prod = (m as u128) * phi;
+    let c_prod = if shorter { phi << 25 } else { (mc as u128) * phi };
+    let x_prod = c_prod - phi;
+    let z_prod = if shorter { c_prod + (phi << 1) } else { c_prod + phi };
+
+    let unpack = |prod: u128, m: u64| -> (u64, bool) {
         let ip = (prod >> rshift) as u64;
         let rem = prod & frac_mask;
         let is_int = if (0..=27).contains(&k) {
@@ -923,10 +953,10 @@ pub fn dragonbox_f32_parts(v: f32) -> (u32, i32) {
         (ip, is_int)
     };
 
-    let (xi_fl, x_int) = eval_m(ml);
+    let (xi_fl, x_int) = unpack(x_prod, ml);
     let xi = if include_bounds && x_int { xi_fl } else { xi_fl + 1 };
 
-    let (zi_fl, z_int) = eval_m(mr);
+    let (zi_fl, z_int) = unpack(z_prod, mr);
     let zi = if include_bounds || !z_int { zi_fl } else { zi_fl - 1 };
 
     let sx = (xi + 9) / 10;
@@ -936,7 +966,7 @@ pub fn dragonbox_f32_parts(v: f32) -> (u32, i32) {
     let sig = if m10 >= sx {
         m10
     } else {
-        let (c_fl, c_int) = eval_m(mc);
+        let (c_fl, c_int) = unpack(c_prod, mc);
         let q = c_fl / 10;
         let rem = c_fl - q * 10;
         let mut cand = if rem > 5 || (rem == 5 && (!c_int || (q & 1) == 1)) {
@@ -954,6 +984,27 @@ pub fn dragonbox_f32_parts(v: f32) -> (u32, i32) {
 
     let (clean_sig, clean_exp) = remove_trailing_zeros_u64(sig, 1 - k);
     (clean_sig as u32, clean_exp)
+}
+
+/// Pack 4 decimal digits (`0..9999`) into 4 little-endian ASCII bytes using
+/// exact fixed-point reciprocal multiplies (zero divisions, zero LUT loads).
+#[inline(always)]
+fn pack_four_digits_le32(r: u32) -> u32 {
+    let hi = (r * 5243) >> 19;
+    let lo = r - hi * 100;
+    let d0 = (hi * 205) >> 11;
+    let d1 = hi - d0 * 10;
+    let d2 = (lo * 205) >> 11;
+    let d3 = lo - d2 * 10;
+    (d0 | (d1 << 8) | (d2 << 16) | (d3 << 24)) + 0x3030_3030
+}
+
+/// Pack 8 decimal digits (`0..99_999_999`) into 8 little-endian ASCII bytes.
+#[inline(always)]
+fn pack_eight_digits_le64(r: u32) -> u64 {
+    let hi = (((r as u64) * 109_951_163) >> 40) as u32;
+    let lo = r - hi * 10_000;
+    (pack_four_digits_le32(hi) as u64) | ((pack_four_digits_le32(lo) as u64) << 32)
 }
 
 /// Format an `f64` into shortest round-trip scientific notation matching Rust `{v:e}`
@@ -991,26 +1042,41 @@ pub fn format_f64_scientific(v: f64, out: &mut [u8; 32]) -> usize {
 
     let (sig, exp10) = dragonbox_f64_parts(v);
 
-    // Format `sig` (1..=17 digits) backwards into `digs[..20]` 2 digits at a time.
+    // Format `sig` (1..=17 digits) backwards into `digs[..20]` using 8-digit SWAR blocks.
     let mut digs = [0u8; 20];
     let mut dpos = 20usize;
     let mut rem = sig;
-    while rem >= 100 {
-        let q = rem / 100;
-        let r = ((rem - q * 100) as usize) * 2;
+    while rem >= 100_000_000 {
+        let q = rem / 100_000_000;
+        let r = (rem - q * 100_000_000) as u32;
         rem = q;
+        dpos -= 8;
+        digs[dpos..dpos + 8].copy_from_slice(&pack_eight_digits_le64(r).to_le_bytes());
+    }
+    let mut rem32 = rem as u32;
+    if rem32 >= 10_000 {
+        let q = (((rem32 as u64) * 109_951_163) >> 40) as u32;
+        let r = rem32 - q * 10_000;
+        rem32 = q;
+        dpos -= 4;
+        digs[dpos..dpos + 4].copy_from_slice(&pack_four_digits_le32(r).to_le_bytes());
+    }
+    if rem32 >= 100 {
+        let q = (rem32 * 5243) >> 19;
+        let r = ((rem32 - q * 100) as usize) * 2;
+        rem32 = q;
         dpos -= 2;
         digs[dpos] = DEC_PAIR_LUT[r];
         digs[dpos + 1] = DEC_PAIR_LUT[r + 1];
     }
-    if rem >= 10 {
-        let r = (rem as usize) * 2;
+    if rem32 >= 10 {
+        let r = (rem32 as usize) * 2;
         dpos -= 2;
         digs[dpos] = DEC_PAIR_LUT[r];
         digs[dpos + 1] = DEC_PAIR_LUT[r + 1];
     } else {
         dpos -= 1;
-        digs[dpos] = b'0' + (rem as u8);
+        digs[dpos] = b'0' + (rem32 as u8);
     }
 
     let ndigits = 20 - dpos;

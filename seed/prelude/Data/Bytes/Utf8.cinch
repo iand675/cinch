@@ -301,21 +301,93 @@ module Data.Bytes.Utf8 where
   utf8-last :: Bytes -> Utf8Step
   utf8-last source = utf8-last-before source (bytes-len source)
 
-  -- | Skip complete 16-byte SIMD ASCII blocks and valid non-ASCII scalars until the first malformed byte or end.
+  -- | Compute how many trailing bytes (0..3) of a valid 16-byte SIMD block `prev`
+  -- belong to an incomplete multibyte scalar straddling into the next block.
+  -- Because `prev` is already validated up to its end, at most one lead byte can
+  -- remain open in its final 3 bytes.
+  simd-utf8-incomplete-tail :: U128 -> I64
+  simd-utf8-incomplete-tail prev =
+    let b15 = wrapping-u128-to-u8 (wrapping-shr-u128 prev 120) in
+    if ge-u8 b15 192 then 1
+    else
+      let b14 = wrapping-u128-to-u8 (wrapping-shr-u128 prev 112) in
+      if ge-u8 b14 224 then 2
+      else
+        let b13 = wrapping-u128-to-u8 (wrapping-shr-u128 prev 104) in
+        if ge-u8 b13 240 then 3
+        else 0
+
+  -- | Validate all 16 lanes of `curr` simultaneously against RFC 3629 UTF-8 rules
+  -- using portable 128-bit SIMD comparisons and cross-lane byte shifts (`prev` holds
+  -- the preceding 16 bytes, or 0 at start). Returns `(is-valid, cont-mask)`.
+  -- Reference: John Keiser & Daniel Lemire, "Validating UTF-8 in Less Than One
+  -- Instruction Per Byte", Software: Practice and Experience (2021).
+  simd-utf8-check-block :: U128 -> U128 -> (Bool, U32)
+  simd-utf8-check-block prev curr =
+    let p1 = bit-or-u128 (wrapping-shl-u128 curr 8) (wrapping-shr-u128 prev 120) in
+    let p2 = bit-or-u128 (wrapping-shl-u128 curr 16) (wrapping-shr-u128 prev 112) in
+    let p3 = bit-or-u128 (wrapping-shl-u128 curr 24) (wrapping-shr-u128 prev 104) in
+    -- Classify every lane of `curr`.
+    let is-ascii = simd-u8x16-cmplt curr (simd-u8x16-splat 128) in
+    let is-cont = simd-u8x16-cmplt (simd-u8x16-sub curr (simd-u8x16-splat 128)) (simd-u8x16-splat 64) in
+    let is-lead2 = simd-u8x16-cmplt (simd-u8x16-sub curr (simd-u8x16-splat 194)) (simd-u8x16-splat 30) in
+    let is-lead3 = simd-u8x16-cmplt (simd-u8x16-sub curr (simd-u8x16-splat 224)) (simd-u8x16-splat 16) in
+    let is-lead4 = simd-u8x16-cmplt (simd-u8x16-sub curr (simd-u8x16-splat 240)) (simd-u8x16-splat 5) in
+    let legal = bit-or-u128 (bit-or-u128 is-ascii is-cont) (bit-or-u128 is-lead2 (bit-or-u128 is-lead3 is-lead4)) in
+    let err-illegal = bit-not-u128 legal in
+    -- Expected continuation positions from `p1` (lead2/3/4), `p2` (lead3/4), `p3` (lead4).
+    let p1-need = simd-u8x16-cmplt (simd-u8x16-sub p1 (simd-u8x16-splat 194)) (simd-u8x16-splat 51) in
+    let p2-need = simd-u8x16-cmplt (simd-u8x16-sub p2 (simd-u8x16-splat 224)) (simd-u8x16-splat 21) in
+    let p3-need = simd-u8x16-cmplt (simd-u8x16-sub p3 (simd-u8x16-splat 240)) (simd-u8x16-splat 5) in
+    let expect-cont = bit-or-u128 p1-need (bit-or-u128 p2-need p3-need) in
+    let err-cont = bit-xor-u128 is-cont expect-cont in
+    -- Overlong (E0 < A0, F0 < 90), surrogate (ED >= A0), and >U+10FFFF (F4 >= 90) checks.
+    let lt-a = simd-u8x16-cmplt curr (simd-u8x16-splat 160) in
+    let lt-nine = simd-u8x16-cmplt curr (simd-u8x16-splat 144) in
+    let err-e = bit-and-u128 (simd-u8x16-cmpeq p1 (simd-u8x16-splat 224)) lt-a in
+    let err-d = bit-and-u128 (simd-u8x16-cmpeq p1 (simd-u8x16-splat 237)) (bit-not-u128 lt-a) in
+    let err-f = bit-and-u128 (simd-u8x16-cmpeq p1 (simd-u8x16-splat 240)) lt-nine in
+    let err-fmax = bit-and-u128 (simd-u8x16-cmpeq p1 (simd-u8x16-splat 244)) (bit-not-u128 lt-nine) in
+    let err-special = bit-or-u128 (bit-or-u128 err-e err-d) (bit-or-u128 err-f err-fmax) in
+    let err = bit-or-u128 err-illegal (bit-or-u128 err-cont err-special) in
+    (eq-u32 (simd-u8x16-movemask err) 0, simd-u8x16-movemask is-cont)
+
+  -- | Validate 16-byte SIMD blocks (both pure ASCII and arbitrary multibyte UTF-8),
+  -- backing up over any incomplete trailing sequence at the tail or on error so the
+  -- scalar scanner pinpoints the exact first invalid byte.
+  invalid-simd-loop :: using (lim + 16 <= bytes-len bs) => (bs :: Bytes) -> I64 -> (lim :: Nat) -> I64 -> U128 -> I64
+  invalid-simd-loop bs end lim at prev =
+    if 0 <= at && at < end && end <= bytes-len-i64 bs then
+      let ni = nat-from-i64 at in
+      if ni <= lim then
+        let chunk = bytes-load-u128 bs ni in
+        if eq-u32 (simd-u8x16-movemask chunk) 0 && eq-i64 (simd-utf8-incomplete-tail prev) 0 then
+          invalid-simd-loop bs end lim (wrapping-add-i64 at 16) (u64-to-u128 0)
+        else
+          case simd-utf8-check-block prev chunk of
+            (ok, _) ->
+              if ok then invalid-simd-loop bs end lim (wrapping-add-i64 at 16) chunk
+              else
+                let back = simd-utf8-incomplete-tail prev in
+                invalid-from-tail bs end (wrapping-sub-i64 at back)
+      else
+        let back = simd-utf8-incomplete-tail prev in
+        let start = wrapping-sub-i64 at back in
+        if eq-i64 back 0 then invalid-from-eight bs end start
+        else invalid-from-tail bs end start
+    else
+      let back = simd-utf8-incomplete-tail prev in
+      if eq-i64 back 0 then at
+      else invalid-from-tail bs end (wrapping-sub-i64 at back)
+
+  -- | Locate the first malformed byte at or after an offset using 16-byte SIMD blocks.
   invalid-from :: Bytes -> I64 -> I64 -> I64
   invalid-from bs end at =
     if 0 <= at && at < end && end <= bytes-len-i64 bs then
       if 16 <= end then
         let ne = nat-from-i64 end in
         if 16 <= ne then
-          let lim = ne - 16 in
-          let ni = nat-from-i64 at in
-          if ni <= lim then
-            let chunk = bytes-load-u128 bs ni in
-            if eq-u32 (simd-u8x16-movemask chunk) 0 then
-              invalid-from bs end (wrapping-add-i64 at 16)
-            else invalid-scalar bs end at
-          else invalid-from-eight bs end at
+          invalid-simd-loop bs end (ne - 16) at (u64-to-u128 0)
         else invalid-from-tail bs end at
       else invalid-from-eight bs end at
     else at
@@ -365,21 +437,46 @@ module Data.Bytes.Utf8 where
   utf8-valid :: Bytes -> Bool
   utf8-valid source = case utf8-first-invalid source of None -> True; Some at -> False
 
-  -- | Count decoded scalars with 16-byte SIMD ASCII blocks, treating each malformed byte as one replacement scalar.
+  -- | Count decoded scalars across 16-byte SIMD blocks (pure ASCII and valid multibyte
+  -- UTF-8 alike: `16 - popcount(cont-mask)` per block), falling back cleanly on malformed
+  -- spans or incomplete trailing sequences.
+  count-simd-loop :: using (lim + 16 <= bytes-len bs) => (bs :: Bytes) -> I64 -> (lim :: Nat) -> I64 -> I64 -> U128 -> I64
+  count-simd-loop bs end lim at count prev =
+    if 0 <= at && at < end && end <= bytes-len-i64 bs then
+      let ni = nat-from-i64 at in
+      if ni <= lim then
+        let chunk = bytes-load-u128 bs ni in
+        if eq-u32 (simd-u8x16-movemask chunk) 0 && eq-i64 (simd-utf8-incomplete-tail prev) 0 then
+          count-simd-loop bs end lim (wrapping-add-i64 at 16) (wrapping-add-i64 count 16) (u64-to-u128 0)
+        else
+          case simd-utf8-check-block prev chunk of
+            (ok, cont-mask) ->
+              if ok then
+                let delta = wrapping-sub-i64 16 (u32-to-i64 (count-ones-u32 cont-mask)) in
+                count-simd-loop bs end lim (wrapping-add-i64 at 16) (wrapping-add-i64 count delta) chunk
+              else
+                let back = simd-utf8-incomplete-tail prev in
+                let start = wrapping-sub-i64 at back in
+                let adj-count = if eq-i64 back 0 then count else wrapping-sub-i64 count 1 in
+                count-scalar bs end start adj-count
+      else
+        let back = simd-utf8-incomplete-tail prev in
+        let start = wrapping-sub-i64 at back in
+        if eq-i64 back 0 then count-from-eight bs end start count
+        else count-from-tail bs end start (wrapping-sub-i64 count 1)
+    else
+      let back = simd-utf8-incomplete-tail prev in
+      if eq-i64 back 0 then count
+      else count-from-tail bs end (wrapping-sub-i64 at back) (wrapping-sub-i64 count 1)
+
+  -- | Count decoded scalars with 16-byte SIMD UTF-8 blocks, treating each malformed byte as one replacement scalar.
   count-from :: Bytes -> I64 -> I64 -> I64 -> I64
   count-from bs end at count =
     if 0 <= at && at < end && end <= bytes-len-i64 bs then
       if 16 <= end then
         let ne = nat-from-i64 end in
         if 16 <= ne then
-          let lim = ne - 16 in
-          let ni = nat-from-i64 at in
-          if ni <= lim then
-            let chunk = bytes-load-u128 bs ni in
-            if eq-u32 (simd-u8x16-movemask chunk) 0 then
-              count-from bs end (wrapping-add-i64 at 16) (wrapping-add-i64 count 16)
-            else count-scalar bs end at count
-          else count-from-eight bs end at count
+          count-simd-loop bs end (ne - 16) at count (u64-to-u128 0)
         else count-from-tail bs end at count
       else count-from-eight bs end at count
     else count

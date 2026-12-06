@@ -145,40 +145,84 @@ module Data.Date where
   -- arithmetic on it.
   -- -----------------------------------------------------------------
 
+  -- Unboxed U64 Neri-Schneider Euclidean Affine Function (EAF) fast path for
+  -- `to-epoch-days` covering years in [-999_999_999, 999_999_999].
+  -- Reference: Cassio Neri & Lorenz Schneider, "Euclidean affine functions and
+  -- their application to calendar algorithms", Software: Practice and Experience (2023).
+  to-epoch-days-fast :: I64 -> U64 -> U64 -> I64
+  to-epoch-days-fast y m d =
+    let yy = wrapping-add-i64 (if le-u64 m 2 then wrapping-sub-i64 y 1 else y) 1000000000 in
+    let uyy = wrapping-i64-to-u64 yy in
+    let c = div-u64 uyy 100 in
+    let yc = wrapping-sub-u64 uyy (wrapping-mul-u64 c 100) in
+    let mp = if gt-u64 m 2 then wrapping-sub-u64 m 3 else wrapping-add-u64 m 9 in
+    let doy = wrapping-shr-u64 (wrapping-mul-u64 (wrapping-add-u64 (wrapping-mul-u64 153 mp) 2) 13108) 16 in
+    let days-c = wrapping-shr-u64 (wrapping-mul-u64 146097 c) 2 in
+    let days-y = wrapping-shr-u64 (wrapping-mul-u64 1461 yc) 2 in
+    let total = wrapping-add-u64 (wrapping-add-u64 days-c days-y) (wrapping-sub-u64 (wrapping-add-u64 doy d) 1) in
+    wrapping-sub-i64 (wrapping-u64-to-i64 total) 365243219468
+
+  -- Unboxed U64 Neri-Schneider EAF fast path for `from-epoch-days` covering
+  -- epoch days in [-365_242_500_000, 365_242_500_000] (~+/- 1 billion years).
+  from-epoch-days-fast :: I64 -> Date
+  from-epoch-days-fast z =
+    let u = wrapping-i64-to-u64 (wrapping-add-i64 z 365243219468) in
+    let n1 = wrapping-add-u64 (wrapping-shl-u64 u 2) 3 in
+    let c = div-u64 n1 146097 in
+    let r1 = wrapping-shr-u64 (wrapping-sub-u64 n1 (wrapping-mul-u64 c 146097)) 2 in
+    let n2 = wrapping-add-u64 (wrapping-shl-u64 r1 2) 3 in
+    let y2 = wrapping-shr-u64 (wrapping-mul-u64 n2 2939745) 32 in
+    let doy = wrapping-shr-u64 (wrapping-sub-u64 n2 (wrapping-mul-u64 y2 1461)) 2 in
+    let n3 = wrapping-add-u64 (wrapping-mul-u64 2141 doy) 197913 in
+    let mp = wrapping-shr-u64 n3 16 in
+    let dd = wrapping-add-u64 (wrapping-shr-u64 (wrapping-mul-u64 (bit-and-u64 n3 65535) 31345) 26) 1 in
+    let ybase = wrapping-sub-i64 (wrapping-u64-to-i64 (wrapping-add-u64 (wrapping-mul-u64 100 c) y2)) 1000000000 in
+    let m = if gt-u64 mp 12 then wrapping-sub-u64 mp 12 else mp in
+    let y = if gt-u64 mp 12 then wrapping-add-i64 ybase 1 else ybase in
+    let mi = wrapping-u64-to-i64 m in
+    let di = wrapping-u64-to-i64 dd in
+    if 0 <= mi && 0 <= di then
+      Date (int-from-i64 y) (nat-from-i64 mi) (nat-from-i64 di)
+    else
+      Date (int-from-i64 y) 1 1
+
   -- The day number of `d` counted from 1970-01-01 (negative before it).
-  -- This is the shifted-era decomposition (days-from-civil), which is
-  -- exactly the calendar's month term plus the year term; the era and
-  -- year-of-era steps use FLOORED division so the decomposition stays
-  -- at a non-negative remainder for the negative years too.
+  -- Uses the zero-division unboxed Neri-Schneider EAF fast path for all dates
+  -- within +/- 999,999,999 years, falling back to exact `Int` arithmetic beyond.
   to-epoch-days :: Date -> Int
   to-epoch-days x =
     let y = year x in
     let m = month x in
-    let yy = if m <= 2 then int-sub y 1 else y in
-    let era = int-floor-div yy 400 in
-    let yoe = int-sub yy (int-mul era 400) in
-    let mp = if m > 2 then nat-sub m 3 else nat-add m 9 in
-    let doy = int-add (int-div (int-add (int-mul 153 (nat-to-int mp)) 2) 5) (int-sub (nat-to-int (day x)) 1) in
-    let doe = int-add (int-mul yoe 365) (int-sub (int-div yoe 4) (int-div yoe 100)) in
-    int-sub (int-add (int-mul era 146097) (int-add doe doy)) 719468
+    let d = day x in
+    if y >= (0 - 999999999) && y <= 999999999 && m <= 12 && d <= 31 then
+      int-from-i64 (to-epoch-days-fast (int-to-i64 y) (wrapping-i64-to-u64 (nat-to-i64 m)) (wrapping-i64-to-u64 (nat-to-i64 d)))
+    else
+      let yy = if m <= 2 then int-sub y 1 else y in
+      let era = int-floor-div yy 400 in
+      let yoe = int-sub yy (int-mul era 400) in
+      let mp = if m > 2 then nat-sub m 3 else nat-add m 9 in
+      let doy = int-add (int-div (int-add (int-mul 153 (nat-to-int mp)) 2) 5) (int-sub (nat-to-int (day x)) 1) in
+      let doe = int-add (int-mul yoe 365) (int-sub (int-div yoe 4) (int-div yoe 100)) in
+      int-sub (int-add (int-mul era 146097) (int-add doe doy)) 719468
 
-  -- The inverse: every `Int` is a day, so the result is total. The
-  -- fields come out of the decomposition already in range (the
-  -- construction is the proof), so the private constructor is used
-  -- directly rather than routing through `date`'s `Option`.
+  -- The inverse: every `Int` is a day, so the result is total. Uses the
+  -- unboxed Neri-Schneider EAF fast path within +/- 1 billion years.
   from-epoch-days :: Int -> Date
   from-epoch-days z =
-    let zp = int-add z 719468 in
-    let era = int-floor-div zp 146097 in
-    let doe = int-sub zp (int-mul era 146097) in
-    let yoe-base = int-add (int-sub doe (int-div doe 1460)) (int-sub (int-div doe 36524) (int-div doe 146096)) in
-    let yoe = int-div yoe-base 365 in
-    let doy = int-sub doe (int-sub (int-add (int-mul 365 yoe) (int-div yoe 4)) (int-div yoe 100)) in
-    let mp = int-div (int-add (int-mul 5 doy) 2) 153 in
-    let dd = int-add (int-sub doy (int-div (int-add (int-mul 153 mp) 2) 5)) 1 in
-    let m = if mp < 10 then int-add mp 3 else int-sub mp 9 in
-    let y = if m <= 2 then int-add (int-add yoe (int-mul era 400)) 1 else int-add yoe (int-mul era 400) in
-    Date y (civil-field m) (civil-field dd)
+    if z >= (0 - 365242500000) && z <= 365242500000 then
+      from-epoch-days-fast (int-to-i64 z)
+    else
+      let zp = int-add z 719468 in
+      let era = int-floor-div zp 146097 in
+      let doe = int-sub zp (int-mul era 146097) in
+      let yoe-base = int-add (int-sub doe (int-div doe 1460)) (int-sub (int-div doe 36524) (int-div doe 146096)) in
+      let yoe = int-div yoe-base 365 in
+      let doy = int-sub doe (int-sub (int-add (int-mul 365 yoe) (int-div yoe 4)) (int-div yoe 100)) in
+      let mp = int-div (int-add (int-mul 5 doy) 2) 153 in
+      let dd = int-add (int-sub doy (int-div (int-add (int-mul 153 mp) 2) 5)) 1 in
+      let m = if mp < 10 then int-add mp 3 else int-sub mp 9 in
+      let y = if m <= 2 then int-add (int-add yoe (int-mul era 400)) 1 else int-add yoe (int-mul era 400) in
+      Date y (civil-field m) (civil-field dd)
 
   -- `n` days later (crossing month and year boundaries by construction).
   add-days :: Nat -> Date -> Date
