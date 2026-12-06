@@ -2,7 +2,10 @@
   "homes": {
     "bufio": [
       "Effect.Stream",
-      "Effect.Buffered.Core"
+      "Effect.Buffered.Core",
+      "Effect.Buffered",
+      "Effect.Buffered.Reader",
+      "Effect.Buffered.Writer"
     ],
     "bytes": [
       "Data.Bytes",
@@ -119,10 +122,12 @@
       "Text.TabWriter"
     ],
     "archive/tar": [
-      "Text.Tar"
+      "Text.Tar",
+      "Effect.Tar"
     ],
     "archive/zip": [
-      "Text.Zip"
+      "Text.Zip",
+      "Effect.Zip"
     ],
     "encoding/asn1": [
       "Text.Asn1"
@@ -133,10 +138,13 @@
     ],
     "image": [
       "Image.Raster",
-      "Image.Color"
+      "Image.Color",
+      "Image.Geometry",
+      "Image.Decode"
     ],
     "net/textproto": [
-      "Text.TextProto"
+      "Text.TextProto",
+      "Effect.TextProto"
     ],
     "crypto/ed25519": [
       "Crypto.Ed25519",
@@ -264,7 +272,8 @@
       "Text.Json.Value",
       "Text.Json.Codec",
       "Text.Json.Binary32",
-      "Data.Json"
+      "Data.Json",
+      "Effect.Json"
     ],
     "errors": [
       "Data.Result"
@@ -321,25 +330,32 @@
     "io": [
       "Effect.Stream",
       "Effect.Stream.Section",
-      "Effect.Stream.Offset"
+      "Effect.Stream.Offset",
+      "Effect.File"
     ],
     "io/fs": [
       "Effect.Fs",
-      "Effect.Find"
+      "Effect.Find",
+      "Effect.File"
     ],
     "io/ioutil": [
       "Effect.Fs",
-      "Effect.Stream"
+      "Effect.Stream",
+      "Effect.File"
     ],
     "iter": [
       "Data.Producer",
       "Data.List"
     ],
     "log": [
-      "Effect.Log"
+      "Effect.Log",
+      "Text.Log.Slog",
+      "Effect.Log.Slog"
     ],
     "log/slog": [
-      "Effect.Log"
+      "Effect.Log",
+      "Text.Log.Slog",
+      "Effect.Log.Slog"
     ],
     "log/syslog": [
       "Effect.Syslog"
@@ -428,7 +444,9 @@
     "os": [
       "Effect.Fs",
       "Effect.Process",
-      "Effect.Stream"
+      "Effect.Stream",
+      "Effect.File",
+      "Effect.Env"
     ],
     "os/exec": [
       "Effect.Process"
@@ -447,7 +465,8 @@
     "path/filepath": [
       "Data.Path",
       "Effect.Find",
-      "Text.FilePath"
+      "Text.FilePath",
+      "Effect.FilePath"
     ],
     "regexp": [
       "Text.Regex"
@@ -481,10 +500,14 @@
     ],
     "sync": [
       "Effect.Stm",
-      "Effect.Concurrent.MVar"
+      "Effect.Concurrent.MVar",
+      "Effect.Stm.TMVar",
+      "Effect.Concurrent.RwLock"
     ],
     "sync/atomic": [
-      "Effect.Stm"
+      "Effect.Stm",
+      "Effect.Concurrent.Atomic",
+      "Prim.Atomic"
     ],
     "syscall": [
       "Prim.Sys"
@@ -510,7 +533,29 @@
     "time": [
       "Data.Date",
       "Data.Time",
-      "Effect.Clock"
+      "Effect.Clock",
+      "Data.Time.Arithmetic",
+      "Data.Time.Date",
+      "Data.Time.DateTime",
+      "Data.Time.Duration",
+      "Data.Time.Monotonic",
+      "Data.Time.Offset",
+      "Data.Time.Span",
+      "Data.Time.TimeOfDay",
+      "Data.Time.Timestamp",
+      "Data.Time.Unit",
+      "Data.Time.Weekday",
+      "Data.Time.Zone",
+      "Data.Time.Zoned",
+      "Effect.Time",
+      "Effect.Time.Zone",
+      "Text.Time.Duration",
+      "Text.Time.Iso",
+      "Text.Time.Rfc2822",
+      "Text.Time.Rfc9557",
+      "Text.Time.Scan",
+      "Text.Time.Strtime",
+      "Text.Time.Zoned"
     ],
     "unicode": [
       "Data.Char",
@@ -528,6 +573,10 @@
       "Data.String",
       "Data.Bytes.Utf8",
       "Text.Utf8"
+    ],
+    "mime/multipart": [
+      "Text.Multipart",
+      "Effect.Multipart"
     ]
   },
   "evidence": {
@@ -555,7 +604,8 @@
     ],
     "encoding/json": [
       [
-        "lib_json_value"
+        "lib_json_value",
+        "lib_stream_adapters"
       ],
       []
     ],
@@ -826,7 +876,8 @@
     ],
     "log/syslog": [
       [
-        "lib_expvar_syslog"
+        "lib_expvar_syslog",
+        "lib_net_wave"
       ],
       []
     ],
@@ -925,7 +976,8 @@
     ],
     "image/gif": [
       [
-        "lib_gif"
+        "lib_gif",
+        "lib_image_wave"
       ],
       []
     ],
@@ -962,7 +1014,8 @@
     ],
     "archive/tar": [
       [
-        "lib_tar"
+        "lib_tar",
+        "lib_stream_adapters"
       ],
       []
     ],
@@ -994,7 +1047,8 @@
     ],
     "image/jpeg": [
       [
-        "lib_jpeg"
+        "lib_jpeg",
+        "lib_image_wave"
       ],
       []
     ],
@@ -1034,13 +1088,17 @@
     ],
     "net/textproto": [
       [
-        "lib_textproto"
+        "lib_textproto",
+        "lib_stream_adapters",
+        "lib_net_wave"
       ],
       []
     ],
     "archive/zip": [
       [
-        "lib_zip"
+        "lib_zip",
+        "lib_stream_adapters",
+        "lib_os_wave"
       ],
       []
     ],
@@ -1052,7 +1110,8 @@
     ],
     "image/png": [
       [
-        "lib_png"
+        "lib_png",
+        "lib_image_wave"
       ],
       []
     ],
@@ -1250,7 +1309,8 @@
     ],
     "io": [
       [
-        "lib_stream"
+        "lib_stream",
+        "lib_os_wave"
       ],
       [
         "stream-copy-buffer",
@@ -1262,6 +1322,49 @@
       [
         "lib_word_utf8",
         "lib_utf8"
+      ],
+      []
+    ],
+    "log": [
+      [
+        "lib_slog"
+      ],
+      []
+    ],
+    "log/slog": [
+      [
+        "lib_slog"
+      ],
+      []
+    ],
+    "net": [
+      [
+        "runtime_net_prims",
+        "lib_net_wave"
+      ],
+      []
+    ],
+    "os": [
+      [
+        "lib_os_wave"
+      ],
+      []
+    ],
+    "os/exec": [
+      [
+        "lib_os_wave"
+      ],
+      []
+    ],
+    "path/filepath": [
+      [
+        "lib_os_wave"
+      ],
+      []
+    ],
+    "image": [
+      [
+        "lib_image_wave"
       ],
       []
     ]
