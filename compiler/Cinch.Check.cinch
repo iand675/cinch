@@ -49,7 +49,8 @@ module Cinch.Check where
   import Cinch.Parallel (CompileTuning, default-tuning)
   import Cinch.Load (LoadedInterface, ValidatedInterfaces)
   import Cinch.Infer.Proof (needs-inference)
-  import Cinch.Infer (Elaboration, elaborate-with-interfaces, elaborate-with-admitted-interfaces, elaborate-with-interfaces-tuned, elaborate-with-admitted-interfaces-tuned, prepare-admitted-elaboration, prepare-admitted-elaboration-tuned, prepare-admitted-elaboration-dynamic, infer-program)
+  import Cinch.Elaboration (Elaboration)
+  import Cinch.Infer (elaborate-with-interfaces, elaborate-with-admitted-interfaces, elaborate-with-interfaces-tuned, elaborate-with-admitted-interfaces-tuned, prepare-admitted-elaboration, prepare-admitted-elaboration-tuned, prepare-admitted-elaboration-dynamic, infer-program)
 
   export check-program, CheckedProgram, with-generated, check-and-retain, check-and-retain-with-interfaces, check-and-retain-with-admitted-interfaces
   export check-and-retain-with-interfaces-tuned, check-and-retain-with-admitted-interfaces-tuned
