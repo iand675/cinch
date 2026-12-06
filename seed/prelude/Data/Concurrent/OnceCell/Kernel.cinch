@@ -1,0 +1,95 @@
+-- | Single-source-of-truth sans-I/O state-transition kernel for
+-- `Data.Concurrent.OnceCell`.
+--
+-- Wired directly into both `Data.Concurrent.OnceCell` (live atomic CAS guards)
+-- and the `by bv_decide` safety proofs below. Breaking any transition guard
+-- causes compilation to fail with a concrete SAT counterexample.
+module Data.Concurrent.OnceCell.Kernel where
+
+  import Data.Bool
+  import Data.Machine
+
+  export once-empty, once-computing, once-ready
+  export once-evt-claim, once-evt-publish
+  export once-kernel-is-ready, once-kernel-can-claim, once-kernel-can-publish
+  export once-kernel-step
+
+  #[inline(always)]
+  #[no-alloc]
+  once-empty :: U64
+  once-empty = 0
+
+  #[inline(always)]
+  #[no-alloc]
+  once-computing :: U64
+  once-computing = 1
+
+  #[inline(always)]
+  #[no-alloc]
+  once-ready :: U64
+  once-ready = 2
+
+  #[inline(always)]
+  #[no-alloc]
+  once-evt-claim :: U8
+  once-evt-claim = 0
+
+  #[inline(always)]
+  #[no-alloc]
+  once-evt-publish :: U8
+  once-evt-publish = 1
+
+  -- | True iff the cell is in the terminal initialized state.
+  #[inline(always)]
+  #[no-alloc]
+  once-kernel-is-ready :: U64 -> Bool
+  once-kernel-is-ready state = eq-u64 state once-ready
+
+  -- | True iff a thread may claim exclusive initialization right (Empty -> Computing).
+  #[inline(always)]
+  #[no-alloc]
+  once-kernel-can-claim :: U64 -> Bool
+  once-kernel-can-claim state = eq-u64 state once-empty
+
+  -- | True iff the claiming thread may publish the initialized value (Computing -> Ready).
+  #[inline(always)]
+  #[no-alloc]
+  once-kernel-can-publish :: U64 -> Bool
+  once-kernel-can-publish state = eq-u64 state once-computing
+
+  -- | Pure state transition for `OnceCell` (`Empty -> Computing -> Ready`).
+  -- Any invalid event or state is a no-op leaving `state` unchanged.
+  #[inline(always)]
+  #[no-alloc]
+  once-kernel-step :: U64 -> U8 -> U64
+  once-kernel-step state evt =
+    if eq-u8 evt once-evt-claim then
+      if once-kernel-can-claim state then once-computing else state
+    else if eq-u8 evt once-evt-publish then
+      if once-kernel-can-publish state then once-ready else state
+    else state
+
+  -- | Safety invariant 1: `once-ready` is strictly absorbing — once initialized,
+  -- no event can ever regress the cell back to `once-empty` or `once-computing`.
+  proof once-ready-is-absorbing ::
+    (evt :: U8) ->
+    Eq (once-kernel-step once-ready evt) once-ready
+  proof once-ready-is-absorbing evt = by bv_decide
+
+  -- | Safety invariant 2: entering `once-computing` from a different state is
+  -- ONLY possible from `once-empty` via `once-evt-claim` (single-initializer).
+  proof once-claim-requires-empty ::
+    (state :: U64) -> (evt :: U8) ->
+    (h1 :: Eq (ne-u64 state once-computing) True) ->
+    (h2 :: Eq (once-kernel-step state evt) once-computing) ->
+    Eq state once-empty && Eq evt once-evt-claim
+  proof once-claim-requires-empty state evt h1 h2 = by bv_decide
+
+  -- | Safety invariant 3: entering `once-ready` from a different state is
+  -- ONLY possible from `once-computing` via `once-evt-publish`.
+  proof once-publish-requires-computing ::
+    (state :: U64) -> (evt :: U8) ->
+    (h1 :: Eq (ne-u64 state once-ready) True) ->
+    (h2 :: Eq (once-kernel-step state evt) once-ready) ->
+    Eq state once-computing && Eq evt once-evt-publish
+  proof once-publish-requires-computing state evt h1 h2 = by bv_decide

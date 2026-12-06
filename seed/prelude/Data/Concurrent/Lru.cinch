@@ -1,0 +1,96 @@
+-- | Data.Concurrent.Lru: a bounded concurrent approximate-LRU cache (`ConcurrentLru k v`).
+--
+-- Built on `ConcurrentHashMap k (LruEntry v)` plus a monotonic `AtomicU64` access
+-- clock. Cache hits (`lru-get`) update each entry's per-entry `AtomicU64` tick
+-- without acquiring a global LRU list lock, avoiding the single-mutex bottleneck
+-- of classic doubly-linked LRU caches. When insertions exceed `capacity`, the
+-- oldest entry (lowest access tick) is swept out.
+module Data.Concurrent.Lru where
+
+  import Data.Bool
+  import Data.Concurrent.HashMap (ConcurrentHashMap, cmap-new, cmap-get, cmap-insert, cmap-remove, cmap-size, cmap-to-list, cmap-clear)
+  import Data.Hash (Hash)
+  import Data.List (List, Nil, Cons)
+  import Data.Option (Option, Some, None)
+  import Effect.Concurrent.Atomic (AtomicU64, MemoryOrder, Relaxed, atomic-u64-new, atomic-u64-load, atomic-u64-store, atomic-u64-fetch-add)
+  import Relation.Eq (Eq)
+
+  export ConcurrentLru
+  export lru-new, lru-get, lru-insert, lru-remove, lru-size, lru-capacity, lru-clear
+
+  data LruEntry v where
+    MkLruEntry :: AtomicU64 -> v -> LruEntry v
+
+  -- | A bounded concurrent LRU cache. Constructors are private.
+  data ConcurrentLru k v where
+    MkConcurrentLru :: Nat -> AtomicU64 -> ConcurrentHashMap k (LruEntry v) -> ConcurrentLru k v
+
+  -- | Create an empty `ConcurrentLru` with the given maximum entry `capacity`.
+  lru-new :: forall k v. Nat ->{MVar} ConcurrentLru k v
+  lru-new cap =
+    let clk = atomic-u64-new 1 in
+    let tbl = cmap-new () in
+    MkConcurrentLru cap clk tbl
+
+  -- | Return the configured maximum entry capacity.
+  lru-capacity :: forall k v. ConcurrentLru k v -> Nat
+  lru-capacity (MkConcurrentLru cap _ _) = cap
+
+  -- | Return the current number of cached entries.
+  lru-size :: forall k v. ConcurrentLru k v ->{MVar, Diverge} Nat
+  lru-size (MkConcurrentLru _ _ tbl) = cmap-size tbl
+
+  -- | Look up `key`, refreshing its access timestamp on a hit without taking
+  -- a global write lock.
+  lru-get :: forall k v. using (h :: Hash k, eq :: Eq k) => ConcurrentLru k v -> k ->{MVar, Diverge} Option v
+  lru-get (MkConcurrentLru _ clk tbl) key =
+    case cmap-get tbl key of
+      None -> None
+      Some (MkLruEntry stamp val) ->
+        let tick = atomic-u64-fetch-add clk 1 Relaxed in
+        case atomic-u64-store stamp tick Relaxed of
+          _ -> Some val
+
+  find-oldest :: forall k v. List (k, LruEntry v) -> Option (k, U64) ->{MVar} Option k
+  find-oldest entries best = case entries of
+    Nil -> case best of
+      None -> None
+      Some (k, _) -> Some k
+    Cons (k, MkLruEntry stamp _) rest ->
+      let t = atomic-u64-load stamp Relaxed in
+      case best of
+        None -> find-oldest rest (Some (k, t))
+        Some (bk, bt) ->
+          if t < bt then find-oldest rest (Some (k, t))
+          else find-oldest rest best
+
+  evict-to-capacity :: forall k v. using (h :: Hash k, eq :: Eq k) => Nat -> ConcurrentHashMap k (LruEntry v) ->{MVar, Diverge} Unit
+  evict-to-capacity cap tbl =
+    if cmap-size tbl <= cap then ()
+    else case find-oldest (cmap-to-list tbl) None of
+      None -> ()
+      Some victim ->
+        case cmap-remove tbl victim of
+          _ -> evict-to-capacity cap tbl
+
+  -- | Insert `key -> val`, evicting least-recently-used entries if `capacity`
+  -- is exceeded. If `capacity == 0`, the insertion is a no-op.
+  lru-insert :: forall k v. using (h :: Hash k, eq :: Eq k) => ConcurrentLru k v -> k -> v ->{MVar, Diverge} Unit
+  lru-insert (MkConcurrentLru cap clk tbl) key val =
+    if cap == 0 then ()
+    else
+      let tick = atomic-u64-fetch-add clk 1 Relaxed in
+      let entry = MkLruEntry (atomic-u64-new tick) val in
+      case cmap-insert tbl key entry of
+        _ -> evict-to-capacity cap tbl
+
+  -- | Remove `key`, returning its previous cached value if present.
+  lru-remove :: forall k v. using (h :: Hash k, eq :: Eq k) => ConcurrentLru k v -> k ->{MVar, Diverge} Option v
+  lru-remove (MkConcurrentLru _ _ tbl) key =
+    case cmap-remove tbl key of
+      None -> None
+      Some (MkLruEntry _ val) -> Some val
+
+  -- | Remove all entries from the cache.
+  lru-clear :: forall k v. ConcurrentLru k v ->{MVar, Diverge} Unit
+  lru-clear (MkConcurrentLru _ _ tbl) = cmap-clear tbl

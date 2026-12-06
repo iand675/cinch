@@ -118,6 +118,14 @@ module Algebra.Monoid where
   implicit instance Monoid_All :: Monoid All where
     mempty = All True
 
+  implicit instance Eq_All :: Eq All where
+    (==) x y = case x of
+      All a -> case y of
+        All b -> a == b
+    (/=) x y = case x of
+      All a -> case y of
+        All b -> a /= b
+
   -- Bool under disjunction: `Any`'s identity is `False`, so
   -- `mconcat Nil` (an `Any`) is `Any False`.
   data Any where
@@ -130,6 +138,14 @@ module Algebra.Monoid where
 
   implicit instance Monoid_Any :: Monoid Any where
     mempty = Any False
+
+  implicit instance Eq_Any :: Eq Any where
+    (==) x y = case x of
+      Any a -> case y of
+        Any b -> a == b
+    (/=) x y = case x of
+      Any a -> case y of
+        Any b -> a /= b
 
   -- Dual: composition in the opposite order. `Dual x <> Dual y`
   -- combines y before x, turning any monoid into its opposite.

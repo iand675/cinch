@@ -419,6 +419,41 @@
       "name": "Effect.Test.Mutate",
       "path": "Effect/Test/Mutate.cinch",
       "embedded": true
+    },
+    {
+      "name": "Algebra.Semilattice",
+      "path": "Algebra/Semilattice.cinch",
+      "embedded": true
+    },
+    {
+      "name": "Data.Concurrent.OnceCell.Kernel",
+      "path": "Data/Concurrent/OnceCell/Kernel.cinch",
+      "embedded": true
+    },
+    {
+      "name": "Data.Concurrent.OnceCell",
+      "path": "Data/Concurrent/OnceCell.cinch",
+      "embedded": true
+    },
+    {
+      "name": "Data.Concurrent.HashMap",
+      "path": "Data/Concurrent/HashMap.cinch",
+      "embedded": true
+    },
+    {
+      "name": "Data.Concurrent.Interner",
+      "path": "Data/Concurrent/Interner.cinch",
+      "embedded": true
+    },
+    {
+      "name": "Data.Concurrent.Lru",
+      "path": "Data/Concurrent/Lru.cinch",
+      "embedded": true
+    },
+    {
+      "name": "Effect.Stm.TMap",
+      "path": "Effect/Stm/TMap.cinch",
+      "embedded": true
     }
   ],
   "order": [
@@ -504,6 +539,13 @@
     "Algebra.Commutative",
     "Data.Finite",
     "Effect.Test.Property",
-    "Effect.Test.Mutate"
+    "Effect.Test.Mutate",
+    "Algebra.Semilattice",
+    "Data.Concurrent.OnceCell.Kernel",
+    "Data.Concurrent.OnceCell",
+    "Data.Concurrent.HashMap",
+    "Data.Concurrent.Interner",
+    "Data.Concurrent.Lru",
+    "Effect.Stm.TMap"
   ]
 }
