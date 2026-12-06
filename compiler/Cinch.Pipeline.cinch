@@ -8,7 +8,7 @@ module Cinch.Pipeline where
   import Cinch.Type (scheme-params)
   import Cinch.RuntimeIr (runtime-library-unit-roots)
   import Cinch.RuntimeIr (emit-runtime-library-artifact-for-profile-tuned, discover-tests, emit-runtime-test-harness-for-profile-tuned, discover-benchmarks, emit-runtime-bench-harness-for-profile-tuned)
-  import Cinch.RuntimeIr (DiscoveredTest)
+  import Cinch.RuntimeIr.Discovery (DiscoveredTest)
   import Cinch.RuntimeIr (emit-runtime-library-artifact-for-profile-tuned-with-source)
   import Cinch.Parallel (Throughput, CompileTuning, default-tuning, tuning-with-strategy, tuning-is-latency, tuning-is-release)
   import Cinch.TestRunner (TestCliConfig, config-list-only, config-no-run, config-leak-check, config-clang, parse-test-cli-args, run-mutation-suite, list-tests-output, run-test-suite)
@@ -53,12 +53,12 @@ module Cinch.Pipeline where
   import Cinch.Pipeline.Cli (check-expanded-source, check-expanded-source-raw, check-object-client-tuned)
   import Cinch.Pipeline.Cli (checked-admitted-source-tuned, checked-object-bytes, checked-source-tuned)
   import Cinch.Pipeline.Cli (compile-source-interfaces-tuned, complete-build-interfaces-hashed, effective-inlining)
-  import Cinch.Pipeline.Cli (emit-object-client-tuned, emit-source-interfaces-tuned, emit-target-program-tuned, failure-output)
+  import Cinch.Pipeline.Cli (emit-object-client-query-cached, emit-object-client-tuned, emit-source-interfaces-tuned, emit-target-program-tuned, failure-output)
   import Cinch.Pipeline.Cli (load-object-client, manifest-target, object-field, object-input-overlaps, object-package-row)
   import Cinch.Pipeline.Cli (object-path-member, object-paths-distinct, object-set, overlay-interface-index, parse-for-tuning)
   import Cinch.Pipeline.Cli (phase-arena-first-chunk, pipeline-bad-args, pipeline-check-refused, pipeline-emit-refused)
   import Cinch.Pipeline.Cli (pipeline-interface-failed, pipeline-ok, pipeline-parse-failed, pipeline-read-failed)
-  import Cinch.Pipeline.Cli (pipeline-write-failed, profile-tuning, provider-matches-profile, refresh-resident-file, refusal-path)
+  import Cinch.Pipeline.Cli (pipeline-write-failed, profile-tuning, provider-matches-profile, query-cache-config-epoch, refresh-resident-file, refusal-path)
   import Cinch.Pipeline.Cli (replace-object-package, retain-resolved-source, serialize-exported-hashed)
   import Cinch.Pipeline.Cli (write-build-artifacts-hashed, write-failure, write-runtime-output)
 
@@ -93,17 +93,17 @@ module Cinch.Pipeline where
   after-object-client :: forall r. using (io :: Io r) => TargetProfile -> Bool -> Bool -> Bool -> Bool -> List LoadedInterface -> RuntimeObject -> CheckedProgram -> String -> Result String (List (String, Json)) -> Path ->{IO r, Diverge} Int
   after-object-client profile inlining debug reclaim publish admitted provider checked entry exported ir =
     after-object-client-tuned default-tuning profile inlining debug reclaim publish admitted provider checked entry exported ir
-  run-source-with-object :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> String -> String -> String -> String -> String -> List String ->{IO r, Diverge} Int
+  run-source-with-object :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> String -> String -> String -> String -> String -> List String ->{IO r, MVar, Diverge} Int
   run-source-with-object inlining debug reclaim manifest config runtime prefix source words = run-source-with-object-at inlining debug reclaim host-profile manifest config runtime prefix source words
 
-  run-source-with-object-at :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> String -> String -> List String ->{IO r, Diverge} Int
+  run-source-with-object-at :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> String -> String -> List String ->{IO r, MVar, Diverge} Int
   run-source-with-object-at inlining debug reclaim profile manifest config runtime prefix source words =
     link-source-with-object inlining debug reclaim profile manifest config runtime prefix source "clang" (Some words)
 
-  link-source-with-object :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> String -> String -> String -> Option (List String) ->{IO r, Diverge} Int
+  link-source-with-object :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> String -> String -> String -> Option (List String) ->{IO r, MVar, Diverge} Int
   link-source-with-object inlining debug reclaim profile manifest config runtime prefix source clang run =
     link-source-with-object-tuned default-tuning inlining debug reclaim profile manifest config runtime prefix source clang run
-  link-source-with-object-tuned :: forall r. using (io :: Io r) => CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> String -> String -> String -> Option (List String) ->{IO r, Diverge} Int
+  link-source-with-object-tuned :: forall r. using (io :: Io r) => CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> String -> String -> String -> String -> String -> String -> Option (List String) ->{IO r, MVar, Diverge} Int
   link-source-with-object-tuned tuning inlining debug reclaim profile manifest config runtime prefix source clang run =
     let use-inline = effective-inlining tuning inlining in
     let ir = path-from-string (prefix <> ".ll") in
@@ -129,10 +129,10 @@ module Cinch.Pipeline where
           other -> link-uncached-client-tuned tuning use-inline debug reclaim profile references configuration source paths ir executable object-copy runtime clang run)
         other -> link-uncached-client-tuned tuning use-inline debug reclaim profile references configuration source paths ir executable object-copy runtime clang run
 
-  link-uncached-client :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> TargetProfile -> Result String InterfaceInputs -> Result String RuntimeObjectConfig -> String -> List String -> Path -> String -> String -> String -> String -> Option (List String) ->{IO r, Diverge} Int
+  link-uncached-client :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> TargetProfile -> Result String InterfaceInputs -> Result String RuntimeObjectConfig -> String -> List String -> Path -> String -> String -> String -> String -> Option (List String) ->{IO r, MVar, Diverge} Int
   link-uncached-client inlining debug reclaim profile references configuration source paths ir executable object-copy runtime clang run =
     link-uncached-client-tuned default-tuning inlining debug reclaim profile references configuration source paths ir executable object-copy runtime clang run
-  link-uncached-client-tuned :: forall r. using (io :: Io r) => CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> Result String InterfaceInputs -> Result String RuntimeObjectConfig -> String -> List String -> Path -> String -> String -> String -> String -> Option (List String) ->{IO r, Diverge} Int
+  link-uncached-client-tuned :: forall r. using (io :: Io r) => CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> Result String InterfaceInputs -> Result String RuntimeObjectConfig -> String -> List String -> Path -> String -> String -> String -> String -> Option (List String) ->{IO r, MVar, Diverge} Int
   link-uncached-client-tuned tuning inlining debug reclaim profile references configuration source paths ir executable object-copy runtime clang run =
     case load-object-client reclaim references configuration of
       Err message -> write-failure ir message pipeline-interface-failed
@@ -141,16 +141,18 @@ module Cinch.Pipeline where
         else if object-path-member (path-to-string (path-normalize (path-from-string object-path))) paths then pipeline-bad-args
         else
           let arena = arena-new phase-arena-first-chunk in
-          let emitted = emit-object-client-tuned tuning inlining debug reclaim profile IrOnly checked provider source ir in
+          let cfg-epoch = query-cache-config-epoch tuning profile inlining debug reclaim (sha256-hex (canonical-bytes metadata)) (sha256-hex object-bytes) in
+          let output = emit-object-client-query-cached cfg-epoch tuning profile inlining debug reclaim checked provider source ir in
+          let emitted = write-runtime-output ir output in
           case arena-leave arena of
             _ -> case emitted of
               0 -> finish-native-build-tuned tuning ir executable object-copy runtime (profile.triple) object-bytes clang run
               code -> code
 
-  prepare-packed-build :: forall r. using (io :: Io r) => PackedClient -> TargetProfile -> Bool -> Bool -> Bool -> String -> Path -> Path ->{IO r} Int
+  prepare-packed-build :: forall r. using (io :: Io r) => PackedClient -> TargetProfile -> Bool -> Bool -> Bool -> String -> Path -> Path ->{IO r, MVar, Diverge} Int
   prepare-packed-build packed profile inlining debug reclaim source ir receipt =
     prepare-packed-build-tuned default-tuning packed profile inlining debug reclaim source ir receipt
-  prepare-packed-build-tuned :: forall r. using (io :: Io r) => CompileTuning -> PackedClient -> TargetProfile -> Bool -> Bool -> Bool -> String -> Path -> Path ->{IO r} Int
+  prepare-packed-build-tuned :: forall r. using (io :: Io r) => CompileTuning -> PackedClient -> TargetProfile -> Bool -> Bool -> Bool -> String -> Path -> Path ->{IO r, MVar, Diverge} Int
   prepare-packed-build-tuned tuning packed profile inlining debug reclaim source ir receipt =
     let arena = arena-new phase-arena-first-chunk in
     let status = (case packed-client-key packed of
@@ -174,13 +176,8 @@ module Cinch.Pipeline where
               Ok (admitted, provider, metadata) -> if not (provider-matches-profile metadata profile)
                 then write-failure ir "bootstrap.object: runtime object target mismatch" pipeline-interface-failed
                 else
-                  let interfaces = admitted.interfaces-members in
-                  let headers = module-name-index (interface-fixity-headers interfaces) in
-                  let parse = \name input -> parse-for-tuning tuning name input headers in
-                  let check = \bytes program -> check-object-client-tuned tuning profile bytes program admitted in
-                  let output = (case checked-object-bytes profile parse check source src of
-                    Err (message, status) -> failure-output message status
-                    Ok (view, checked) -> runtime-module-output (emit-target-program-tuned tuning profile inlining debug reclaim checked (Some provider))) in
+                  let cfg-epoch = query-cache-config-epoch tuning profile inlining debug reclaim package-hash object-hash in
+                  let output = emit-object-client-query-cached cfg-epoch tuning profile inlining debug reclaim admitted provider source ir in
                   write-native-ir ir receipt key output) in
     case arena-leave arena of _ -> status
 

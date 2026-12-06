@@ -4867,6 +4867,9 @@ pub struct DriverOptions {
     /// module plus a `modules.json` index inside `-o <dir>` instead of a single
     /// monolithic `.ll` file.
     pub per_module: bool,
+    /// `--no-query-cache`: disable the persisted Salsa-style build query cache
+    /// (`<ir>.query-cache.json`) for `cinch build`.
+    pub no_query_cache: bool,
     pub program_args: Vec<String>,
 }
 
@@ -6356,6 +6359,117 @@ fn driver_with_profile_opts_impl(
             .collect();
     }
     let adapters = wit_for_source(path)?;
+    let query_cache_ctx: Option<(PathBuf, String, String, String)> = if mode == Mode::Build
+        && !opts.no_query_cache
+        && std::env::var_os("CINCH_NO_QUERY_CACHE").is_none()
+        && proof_attachment.is_none()
+        && opts.dump_core.is_none()
+        && !opts.array_report
+        && !opts.array_report_json
+        && opts.array_report_out.is_none()
+        && opts.array_kernels_out.is_none()
+        && !opts.escape_report
+        && !opts.emit_interface_optimisations
+        && !opts
+            .array_target
+            .as_deref()
+            .is_some_and(|t| t.contains("webgpu"))
+    {
+        let build_out = out
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| {
+                path.with_extension(if opts.shared {
+                    if profile.os == "darwin" { "dylib" } else { "so" }
+                } else {
+                    ""
+                })
+            });
+        let ir_path = build_out.with_extension("ll");
+        let cache_path = crate::query_cache::cache_path_for_ir(&ir_path);
+        if let Some(tokens_hash) = crate::query_cache::compute_tokens_hash(
+            &project.order,
+            &project.module_file,
+            &project.module_preludes,
+            &parse_tokens,
+        )
+        {
+            let epoch_key = crate::query_cache::compute_epoch_key(
+                profile,
+                stage_mode,
+                opts,
+                &emit_modules,
+                &adapters,
+            );
+            let link_plan_desc = link_plan.describe();
+            match crate::query_cache::lookup_build(
+                &cache_path,
+                &ir_path,
+                &build_out,
+                &epoch_key,
+                &tokens_hash,
+                &link_plan_desc,
+                profile,
+                opts,
+            ) {
+                crate::query_cache::CacheLookup::UpToDate => {
+                    if std::env::var_os("CINCH_DEBUG_QUERY_CACHE").is_some() {
+                        eprintln!("cinch: query-cache hit (up-to-date)");
+                    }
+                    return Ok(0);
+                }
+                crate::query_cache::CacheLookup::IrHit { ir, ir_sha256 } => {
+                    if std::env::var_os("CINCH_DEBUG_QUERY_CACHE").is_some() {
+                        eprintln!("cinch: query-cache hit (ir-only)");
+                    }
+                    let mut objects = object_paths(&opts.package_objects);
+                    objects.extend(
+                        opts.native_objects
+                            .iter()
+                            .map(|p| p.to_string_lossy().into_owned()),
+                    );
+                    let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
+                    link_for(
+                        &ir_path,
+                        &build_out,
+                        &refs,
+                        &link_plan,
+                        &link_target(profile, opts),
+                    )?;
+                    let link_key = crate::query_cache::compute_link_key(
+                        &ir_sha256,
+                        &link_plan_desc,
+                        profile,
+                        opts,
+                    );
+                    let out_sha256 = std::fs::read(&build_out)
+                        .map(|b| crate::query_cache::sha256_bytes(&b))
+                        .unwrap_or_default();
+                    crate::query_cache::save_build(
+                        &cache_path,
+                        &crate::query_cache::BuildCacheEntry {
+                            epoch: epoch_key,
+                            tokens_hash,
+                            ir_sha256,
+                            link_key,
+                            out_sha256,
+                            ir,
+                        },
+                    );
+                    return Ok(0);
+                }
+                crate::query_cache::CacheLookup::Miss => {
+                    if std::env::var_os("CINCH_DEBUG_QUERY_CACHE").is_some() {
+                        eprintln!("cinch: query-cache miss");
+                    }
+                    Some((cache_path, epoch_key, tokens_hash, link_plan_desc))
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let prelude = parse_prelude(&adapters)?;
     let prelude_fixities = prelude.base.clone();
     let mut module_fixities: HashMap<String, FixityTable> = prelude.fixities.clone();
@@ -7013,6 +7127,29 @@ fn driver_with_profile_opts_impl(
                 let bridge_path = out.with_extension("webgpu.mjs");
                 std::fs::write(&bridge_path, array_report.format_webgpu_js_bridge())
                     .map_err(|e| Error::plain(format!("{}: {e}", bridge_path.display())))?;
+            }
+            if let Some((cache_path, epoch, tokens_hash, link_plan_desc)) = query_cache_ctx {
+                let ir_sha256 = crate::query_cache::sha256_bytes(ir.as_bytes());
+                let link_key = crate::query_cache::compute_link_key(
+                    &ir_sha256,
+                    &link_plan_desc,
+                    profile,
+                    opts,
+                );
+                let out_sha256 = std::fs::read(&out)
+                    .map(|b| crate::query_cache::sha256_bytes(&b))
+                    .unwrap_or_default();
+                crate::query_cache::save_build(
+                    &cache_path,
+                    &crate::query_cache::BuildCacheEntry {
+                        epoch,
+                        tokens_hash,
+                        ir_sha256,
+                        link_key,
+                        out_sha256,
+                        ir,
+                    },
+                );
             }
             Ok(0)
         }

@@ -59,6 +59,7 @@ pub mod prim_verify;
 pub mod promote;
 pub mod provenance;
 pub mod production_provenance;
+pub mod query_cache;
 pub mod rc;
 pub mod runtime_abi;
 pub mod repl;

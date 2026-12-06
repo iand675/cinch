@@ -20,6 +20,7 @@ use cinch::driver::Mode;
 
 mod common;
 use common::drive_with_profile;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -488,4 +489,243 @@ fn salsa_compiler_parallel_deps_singleflight_and_restored_body_hash() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+fn scratch_dir(tag: &str) -> PathBuf {
+    static N: AtomicU64 = AtomicU64::new(0);
+    let n = N.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join(format!(
+        "cinch_salsa_{tag}_{}_{n}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("scratch directory");
+    dir
+}
+
+#[test]
+fn cinch_build_default_query_cache_end_to_end() {
+    let dir = scratch_dir("default_cinch_build");
+    let main_file = dir.join("Main.cinch");
+    let exe_file = dir.join("app");
+    let ir_file = dir.join("app.ll");
+    let cache_file = dir.join("app.ll.query-cache.json");
+
+    let base_src = "module Main where\n  main :: Int\n  main = 42\n";
+    fs::write(&main_file, base_src).unwrap();
+
+    let opts = cinch::driver::DriverOptions::default();
+
+    // 1. Cold build: creates exe, .ll, and schema-v2 .ll.query-cache.json
+    let code = cinch::driver::driver_opts(
+        cinch::driver::Mode::Build,
+        &main_file,
+        Some(&exe_file),
+        &opts,
+    )
+    .expect("cold cinch build");
+    assert_eq!(code, 0);
+    assert!(exe_file.is_file());
+    assert!(ir_file.is_file());
+    assert!(cache_file.is_file());
+    let cache_text = fs::read_to_string(&cache_file).unwrap();
+    assert!(
+        cache_text.contains("\"schema\":2"),
+        "expected schema 2 in query cache: {cache_text}"
+    );
+    let stray: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+        .collect();
+    assert!(stray.is_empty(), "stray tmp files left behind: {stray:?}");
+
+    let run_exit = |p: &std::path::Path| -> i32 {
+        std::process::Command::new(p)
+            .status()
+            .expect("run built binary")
+            .code()
+            .unwrap_or(-1)
+    };
+    assert_eq!(run_exit(&exe_file), 42);
+
+    // 2. Clean no-op rebuild: skips compile AND link (mtimes preserved)
+    let exe_mtime_1 = fs::metadata(&exe_file).unwrap().modified().unwrap();
+    let ir_mtime_1 = fs::metadata(&ir_file).unwrap().modified().unwrap();
+    let cache_mtime_1 = fs::metadata(&cache_file).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let code = cinch::driver::driver_opts(
+        cinch::driver::Mode::Build,
+        &main_file,
+        Some(&exe_file),
+        &opts,
+    )
+    .expect("clean no-op cinch build");
+    assert_eq!(code, 0);
+    assert_eq!(fs::metadata(&exe_file).unwrap().modified().unwrap(), exe_mtime_1);
+    assert_eq!(fs::metadata(&ir_file).unwrap().modified().unwrap(), ir_mtime_1);
+    assert_eq!(fs::metadata(&cache_file).unwrap().modified().unwrap(), cache_mtime_1);
+
+    // 3. Comment + blank-line edit: span-free token stream unchanged -> cache hit!
+    let commented_src = "-- header comment\n\nmodule Main where\n  -- inline comment\n  main :: Int\n  main = 42\n\n";
+    fs::write(&main_file, commented_src).unwrap();
+    let code = cinch::driver::driver_opts(
+        cinch::driver::Mode::Build,
+        &main_file,
+        Some(&exe_file),
+        &opts,
+    )
+    .expect("comment-only cinch build");
+    assert_eq!(code, 0);
+    assert_eq!(
+        fs::metadata(&exe_file).unwrap().modified().unwrap(),
+        exe_mtime_1,
+        "comment/whitespace edit should hit span-free query cache without relinking"
+    );
+    assert_eq!(run_exit(&exe_file), 42);
+
+    // 4. Delete binary while keeping cache -> IrHit re-links from cached IR
+    fs::remove_file(&exe_file).unwrap();
+    let code = cinch::driver::driver_opts(
+        cinch::driver::Mode::Build,
+        &main_file,
+        Some(&exe_file),
+        &opts,
+    )
+    .expect("relink from cached IR");
+    assert_eq!(code, 0);
+    assert_eq!(run_exit(&exe_file), 42);
+
+    // 5. Semantic edit -> cache miss, rebuilds binary with new behavior
+    fs::write(&main_file, "module Main where\n  main :: Int\n  main = 77\n").unwrap();
+    let code = cinch::driver::driver_opts(
+        cinch::driver::Mode::Build,
+        &main_file,
+        Some(&exe_file),
+        &opts,
+    )
+    .expect("semantic edit cinch build");
+    assert_eq!(code, 0);
+    assert_eq!(run_exit(&exe_file), 77);
+
+    // 6. Type error fails cleanly and does NOT corrupt the persisted cache
+    let cache_before_err = fs::read_to_string(&cache_file).unwrap();
+    fs::write(&main_file, "module Main where\n  main :: Int\n  main = \"bad\"\n").unwrap();
+    assert!(
+        cinch::driver::driver_opts(
+            cinch::driver::Mode::Build,
+            &main_file,
+            Some(&exe_file),
+            &opts,
+        )
+        .is_err(),
+        "ill-typed edit must fail"
+    );
+    assert_eq!(
+        fs::read_to_string(&cache_file).unwrap(),
+        cache_before_err,
+        "failed build must not overwrite persisted query cache"
+    );
+
+    // 7. Flag change (--opt-level 2) invalidates epoch cleanly
+    fs::write(&main_file, "module Main where\n  main :: Int\n  main = 77\n").unwrap();
+    let mut opt_opts = cinch::driver::DriverOptions::default();
+    opt_opts.opt_level = Some(2);
+    let code = cinch::driver::driver_opts(
+        cinch::driver::Mode::Build,
+        &main_file,
+        Some(&exe_file),
+        &opt_opts,
+    )
+    .expect("opt-level 2 cinch build");
+    assert_eq!(code, 0);
+    assert_eq!(run_exit(&exe_file), 77);
+    assert_ne!(
+        fs::read_to_string(&cache_file).unwrap(),
+        cache_before_err,
+        "flag change must produce a new epoch in the persisted cache"
+    );
+}
+
+#[test]
+fn salsa_persist_error_isolation_and_epoch_invalidation() {
+    let dir = scratch_dir("persist_err_epoch");
+    let entry_path = dir.join("Entry.cinch");
+    let cache_path = dir.join("Entry.ll.query-cache.json");
+    fs::write(
+        &entry_path,
+        "module Entry where\n  answer :: Int\n  answer = 42\n",
+    )
+    .unwrap();
+
+    let src = format!(
+        r#"module Main where
+  import Algebra.Semigroup
+  import Cinch.LoweringScope (LoweringModule)
+  import Cinch.Query.Persist (query-cache-build-module-for-epoch)
+  import Effect.Concurrent.Atomic (atomic-new, atomic-load, atomic-fetch-add, SeqCst)
+  import Data.Path (path-from-string)
+  import Data.Result (Result, Ok, Err)
+  import Data.String (string-to-bytes)
+  import Effect.Fs (fs-write)
+
+  run-test :: forall r. using (io :: Io r) => Unit ->{{IO r, MVar, Diverge}} Int
+  run-test _ =
+    let entry = "{entry}" in
+    let cache = "{cache}" in
+    let checks = atomic-new (0 :: U64) in
+    let emits = atomic-new (0 :: U64) in
+    let ok-check = \s _ ->
+          let _ = atomic-fetch-add checks (1 :: U64) SeqCst in
+          Ok ("ok:" <> s) in
+    let ok-emit = \_ s ->
+          let _ = atomic-fetch-add emits (1 :: U64) SeqCst in
+          Ok ("IR:" <> s) in
+    -- 1. Cold build under epoch "e1"
+    case query-cache-build-module-for-epoch "e1" cache entry [] LoweringModule ok-check ok-emit of
+      Err _ -> 10
+      Ok _ ->
+        if atomic-load checks SeqCst /= (1 :: U64) || atomic-load emits SeqCst /= (1 :: U64) then 11 else
+        -- 2. Edit source + failing check-fn must NOT call emit-fn and must NOT pollute cache
+        case fs-write (path-from-string entry) (string-to-bytes "module Entry where\n  answer :: Int\n  answer = 999\n") of
+          Err _ -> 12
+          Ok _ ->
+            let bad-check = \_ _ ->
+                  let _ = atomic-fetch-add checks (1 :: U64) SeqCst in
+                  Err "type error boom" in
+            case query-cache-build-module-for-epoch "e1" cache entry [] LoweringModule bad-check ok-emit of
+              Ok _ -> 20
+              Err msg ->
+                if msg /= "type error boom" then 21 else
+                if atomic-load emits SeqCst /= (1 :: U64) then 22 else
+                -- 3. Revert source -> still hits clean persisted cache from step 1!
+                case fs-write (path-from-string entry) (string-to-bytes "module Entry where\n  answer :: Int\n  answer = 42\n") of
+                  Err _ -> 23
+                  Ok _ ->
+                    case query-cache-build-module-for-epoch "e1" cache entry [] LoweringModule ok-check ok-emit of
+                      Err _ -> 30
+                      Ok _ ->
+                        if atomic-load checks SeqCst /= (2 :: U64) || atomic-load emits SeqCst /= (1 :: U64) then 31 else
+                        -- 4. Different epoch "e2" cleanly misses and recomputes!
+                        case query-cache-build-module-for-epoch "e2" cache entry [] LoweringModule ok-check ok-emit of
+                          Err _ -> 40
+                          Ok _ ->
+                            if atomic-load checks SeqCst /= (3 :: U64) || atomic-load emits SeqCst /= (2 :: U64) then 41 else 0
+
+  main :: Unit ->{{IO r, MVar, Diverge}} Int
+  main _ = with (io = newIO ()) in run-test ()
+"#,
+        entry = entry_path.display(),
+        cache = cache_path.display()
+    );
+    let out = build_and_run("salsa_persist_err_epoch", &src, 2);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "salsa_persist_err_epoch failed (code {:?}):\nstdout:\n{}\nstderr:\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 

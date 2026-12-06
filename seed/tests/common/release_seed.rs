@@ -88,7 +88,7 @@ pub(super) fn drive(compiler: &Path, mode: Mode, stage: StageMode, dir: &Path,
         no_stack_alloc, stack_frame_limit, escape_report, array_report, array_report_json,
         array_target, array_report_out, array_kernels_out, no_reclaim, prim_verify,
         proof_cache, replay_only, model_fail_on_capped, target_cpu_native,
-        no_runtime_dispatch, per_module, program_args, jpl, deny_todo, no_stdlib_discovery,
+        no_runtime_dispatch, per_module, no_query_cache, program_args, jpl, deny_todo, no_stdlib_discovery,
     } = opts;
     for (field, requested) in [
         ("runtime_archive outside executable build", !linking && runtime_archive.is_some()),
@@ -117,6 +117,7 @@ pub(super) fn drive(compiler: &Path, mode: Mode, stage: StageMode, dir: &Path,
         ("proof_cache", proof_cache.is_some()), ("replay_only", *replay_only),
         ("model_fail_on_capped", *model_fail_on_capped), ("target_cpu_native", *target_cpu_native),
         ("no_runtime_dispatch", *no_runtime_dispatch), ("per_module", *per_module),
+        ("no_query_cache", *no_query_cache),
         ("program_args outside run", mode != Mode::Run && !program_args.is_empty()),
         ("jpl", *jpl), ("deny_todo", *deny_todo), ("no_stdlib_discovery", *no_stdlib_discovery),
     ] {

@@ -10,7 +10,10 @@ module Cinch.Pipeline.Cli where
   import Cinch.RuntimeIr (emit-runtime-program-for-profile-tuned, emit-runtime-program-for-profile-cached)
   import Cinch.RuntimeIr.Cache (empty-unit-ir-cache)
   import Cinch.Parallel (CompileTuning, default-tuning, tuning-with-strategy, tuning-with-workers, tuning-with-prim-verify, tuning-with-jpl, tuning-with-replay-only, tuning-with-deny-todo, tuning-with-target-profile, tuning-is-latency, tuning-is-release, tuning-lowering-scope, parse-compile-strategy, parse-nat-word, apply-worker-budget)
-  import Cinch.Query.Persist (query-cache-build-module)
+  import Cinch.Host (compiler-epoch)
+  import Cinch.LoweringScope (lowering-scope-name)
+  import Cinch.Query.Persist (query-cache-build-module, query-cache-build-module-for-epoch)
+  import Effect.Concurrent.MVar (MVar, mvar-new, mvar-take, mvar-swap)
   import Cinch.Incremental (index-body-count, PlanReuseIr, PlanBodyOnly, PlanFullRebuild, IncrementalSession, empty-incremental-session, session-for-target, plan-incremental-build, record-incremental-success, invalidate-incremental-session, render-ready-event, render-plan-event, render-done-event, render-error-event, render-stats-event)
   import Cinch.Object (RuntimeObject, RuntimeObjectConfig, read-runtime-object-config, runtime-object-input-files, admit-runtime-object-client-mode, admit-runtime-object-package-client)
   import Cinch.PackageWrite (encode-interface-package)
@@ -44,7 +47,7 @@ module Cinch.Pipeline.Cli where
   import Relation.Eq (Eq)
 
   export BodiesOnly, CheckOnly, CompileAndRun, CompileOnly, EmitOnly, EmitWithInterfaces, Eq_PipelineMode
-  export compile-source-with-query-cache
+  export compile-source-with-query-cache, emit-object-client-query-cached, query-cache-config-epoch
   export IncrementalStep, InterfacesOnly, IrOnly, ObjectOnly, PipelineMode, RuntimeOutput, ServeEnv, ServeIr
   export ServeStream, StepFailure, StepSuccess, TypesOnly, admitted-build-interfaces
   export after-check-artifacts-tuned, after-check-tuned, after-emit, after-object-client-hashed-tuned
@@ -1297,3 +1300,84 @@ module Cinch.Pipeline.Cli where
         case fs-write ir (string-to-bytes ir-text) of
           Err _ -> pipeline-write-failed
           Ok _ -> pipeline-ok
+
+  -- | Build configuration epoch folding `compiler-epoch`, library package/object
+  -- hashes, target profile, verification flags, and `LoweringScope`. Any flag,
+  -- target, or provider change cleanly invalidates the persisted `CompilerDb`.
+  query-cache-config-epoch :: CompileTuning -> TargetProfile -> Bool -> Bool -> Bool -> String -> String -> String
+  query-cache-config-epoch tuning profile inlining debug reclaim package-hash object-hash =
+    let scope-name = lowering-scope-name (tuning-lowering-scope tuning) in
+    let cfg-json =
+          JObj "package" (JStr package-hash)
+            (JObj "object" (JStr object-hash)
+              (JObj "profile" (manifest-target profile)
+                (JObj "inline" (JBool inlining)
+                  (JObj "rc_debug" (JBool debug)
+                    (JObj "reclaim" (JBool reclaim)
+                      (JObj "release" (JBool (tuning-is-release tuning))
+                        (JObj "prim_verify" (JStr (tuning.prim-verify))
+                          (JObj "jpl" (JBool (tuning.jpl))
+                            (JObj "replay_only" (JBool (tuning.replay-only))
+                              (JObj "deny_todo" (JBool (tuning.deny-todo))
+                                (JObj "scope" (JStr scope-name) JObjEnd))))))))))) in
+    compiler-epoch <> ":" <> sha256-hex (canonical-bytes cfg-json)
+
+  -- | Run `checked-object-bytes` + `emit-target-program-tuned` through the
+  -- persisted Salsa query cache (`<ir>.query-cache.json`) keyed by `cfg-epoch`.
+  -- Uses local `MVar` slots so cold/red builds never parse or check twice and
+  -- exact stage exit codes are preserved, while warm comment/whitespace edits
+  -- or restored artifacts hit span-free `ItemTree`/`BodyMap` early cutoff.
+  emit-object-client-query-cached
+    :: forall r. using (io :: Io r)
+    => String
+    -> CompileTuning
+    -> TargetProfile
+    -> Bool
+    -> Bool
+    -> Bool
+    -> ValidatedInterfaces
+    -> RuntimeObject
+    -> String
+    -> Path
+    ->{IO r, MVar, Diverge} RuntimeOutput
+  emit-object-client-query-cached cfg-epoch tuning profile inlining debug reclaim admitted provider source ir =
+    let interfaces = admitted.interfaces-members in
+    let headers = module-name-index (interface-fixity-headers interfaces) in
+    let parse = \name input -> parse-for-tuning tuning name input headers in
+    let check = \bytes program -> check-object-client-tuned tuning profile bytes program admitted in
+    let scope = tuning-lowering-scope tuning in
+    let cache-path = path-to-string ir <> ".query-cache.json" in
+    let checked-slot = mvar-new (None :: Option CheckedProgram) in
+    let err-slot = mvar-new (None :: Option (String, Int)) in
+    let check-fn = \src _ ->
+          case checked-object-bytes profile parse check source (string-to-bytes src) of
+            Err (msg, status) ->
+              let _ = mvar-swap err-slot (Some (msg, status)) in
+              Err msg
+            Ok (view, checked) ->
+              let _ = mvar-swap checked-slot (Some checked) in
+              Ok "checked" in
+    let emit-fn = \_ src ->
+          let checked-res = case mvar-swap checked-slot None of
+                Some c -> Ok c
+                None ->
+                  case checked-object-bytes profile parse check source (string-to-bytes src) of
+                    Err (msg, status) ->
+                      let _ = mvar-swap err-slot (Some (msg, status)) in
+                      Err msg
+                    Ok (view, c) -> Ok c in
+          case checked-res of
+            Err msg -> Err msg
+            Ok checked ->
+              case emit-target-program-tuned tuning profile inlining debug reclaim checked (Some provider) of
+                Err errors ->
+                  let msg = render-diagnostics errors in
+                  let _ = mvar-swap err-slot (Some (msg, pipeline-emit-refused)) in
+                  Err msg
+                Ok ir-text -> Ok ir-text in
+    case query-cache-build-module-for-epoch cfg-epoch cache-path source [] scope check-fn emit-fn of
+      Ok ir-text -> RuntimeOutput (string-to-bytes ir-text) (string-to-bytes "") pipeline-ok
+      Err msg ->
+        case mvar-take err-slot of
+          Some (exact-msg, status) -> failure-output exact-msg status
+          None -> failure-output msg pipeline-check-refused

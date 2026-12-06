@@ -491,6 +491,7 @@ fn main() {
             }
             "--emit-interface-optimisations" => opts.emit_interface_optimisations = true,
             "--no-reclaim" => opts.no_reclaim = true,
+            "--no-query-cache" => opts.no_query_cache = true,
             "--no-runtime-dispatch" => opts.no_runtime_dispatch = true,
             "--target-cpu=native" => opts.target_cpu_native = true,
             "--target-cpu" => {

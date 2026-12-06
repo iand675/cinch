@@ -446,7 +446,7 @@ module Main where
       Some next -> apply-options rest next
       None -> None
 
-  run-words :: forall r. using (io :: Io r) => List String ->{IO r, Diverge} Int
+  run-words :: forall r. using (io :: Io r) => List String ->{IO r, MVar, Diverge} Int
   run-words ws = case split-cli ws [] None of
     None -> pipeline-bad-args
     Some (flag-words, check-plat, sub) -> case parse-args pipeline-specs flag-words of
@@ -751,14 +751,14 @@ module Main where
               test-source-standalone-tuned tuning cfg inlining debug reclaim profile manifest-opt runtime prefix source
             (None, Some _) -> pipeline-bad-args
 
-  link-words :: forall r. using (io :: Io r) => CompileTuning -> Bool -> Bool -> Bool -> Bool -> Result String TargetProfile -> String -> String -> List String ->{IO r, Diverge} Int
+  link-words :: forall r. using (io :: Io r) => CompileTuning -> Bool -> Bool -> Bool -> Bool -> Result String TargetProfile -> String -> String -> List String ->{IO r, MVar, Diverge} Int
   link-words tuning run inlining debug reclaim profile contracts provider words = case words of
     "--clang" : clang : paths | clang /= "" ->
       link-paths tuning run inlining debug reclaim profile contracts provider clang paths
     "--clang" : _ -> pipeline-bad-args
     _ -> link-paths tuning run inlining debug reclaim profile contracts provider "clang" words
 
-  link-paths :: forall r. using (io :: Io r) => CompileTuning -> Bool -> Bool -> Bool -> Bool -> Result String TargetProfile -> String -> String -> String -> List String ->{IO r, Diverge} Int
+  link-paths :: forall r. using (io :: Io r) => CompileTuning -> Bool -> Bool -> Bool -> Bool -> Result String TargetProfile -> String -> String -> String -> List String ->{IO r, MVar, Diverge} Int
   link-paths tuning run inlining debug reclaim wanted contracts provider clang paths = case paths of
     runtime : prefix : source : words -> case (run, words) of
       (False, _ : _) -> pipeline-bad-args
@@ -843,10 +843,10 @@ module Main where
     InterfacesOnly -> False
     _ -> True
 
-  main :: Unit ->{IO r, Diverge} Int
+  main :: Unit ->{IO r, MVar, Diverge} Int
   main u = with (io = newIO ()) in run-cli u
 
-  run-cli :: forall r. using (io :: Io r) => Unit ->{IO r, Diverge} Int
+  run-cli :: forall r. using (io :: Io r) => Unit ->{IO r, MVar, Diverge} Int
   run-cli u = case read-argv u of
     Ok words -> run-words words
     Err d -> do
