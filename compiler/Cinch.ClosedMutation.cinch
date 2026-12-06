@@ -3,6 +3,7 @@
 module Cinch.ClosedMutation where
   import Algebra.Semigroup
   import Cinch.Ast
+  import Cinch.Ast.Codec (portable-default-clauses, source-clauses-document, source-expression-children, source-identity-expr)
   import Cinch.Core
   import Cinch.Type
   import Cinch.Document

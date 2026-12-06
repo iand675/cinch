@@ -4,7 +4,7 @@ module Cinch.Usage where
   import Cinch.Type
   import Cinch.Core
   import Cinch.Kinds (KindIndex, kind-at, scheme-well-formed-in, empty-type-scope)
-  import Cinch.Parse (parse-scheme)
+  import Cinch.Parse.Type (parse-scheme)
   import Cinch.Load (nominal-owner)
   import Cinch.Nominal (interface-global, nominal-entry-valid, global-data-core-list, global-data-core-option)
   import Cinch.Builtin (cell-type-name)

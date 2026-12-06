@@ -10,12 +10,13 @@
 -- encoding the contract to bytes and parsing it back.
 module Cinch.Load where
 
-  import Cinch.Ast (TypeExpr, portable-law-syntax)
+  import Cinch.Ast (TypeExpr)
+  import Cinch.Ast.Codec (portable-law-syntax)
   import Cinch.RuntimeAbi (runtime-abi)
   import Cinch.Total
   import Cinch.Interface (iface-parse, iface-schema-version, iface-hash, fnv-source-hash)
   import Cinch.Package (PackageContract, PackedBodyTable, package-contract)
-  import Cinch.Parse (parse-scheme)
+  import Cinch.Parse.Type (parse-scheme)
   import Cinch.Nominal (interface-global, raw-interface-global, resolved-entry-valid, resolved-text, resolved-nominals, resolved-measures, nominal-entry-valid)
   import Cinch.MutationWire (native-module-valid, native-defining-identity)
   import Data.Bytes (bytes-compare, bytes-get, bytes-len)

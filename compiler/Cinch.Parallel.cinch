@@ -20,6 +20,7 @@
 
 module Cinch.Parallel where
 
+  import Cinch.LoweringScope (LoweringScope, LoweringLocal, LoweringModule, LoweringWhole)
   import Cinch.Target (TargetProfile)
   import Data.Char (digit-value)
   import Data.List (reverse)
@@ -35,7 +36,7 @@ module Cinch.Parallel where
   export default-tuning, latency-tuning, throughput-tuning, release-tuning
   export tuning-with-strategy, tuning-with-workers, tuning-with-prim-verify, tuning-with-jpl, tuning-with-proof-cache, tuning-with-replay-only, tuning-with-deny-todo, tuning-with-word-size, tuning-word-size
   export tuning-with-target-profile
-  export tuning-is-latency, tuning-is-throughput, tuning-is-release
+  export tuning-is-latency, tuning-is-throughput, tuning-is-release, tuning-lowering-scope
   export strategy-name, parse-compile-strategy, parse-nat-word
   export tuning-chunk-size, chunk-list, flatten-lists, apply-worker-budget
 
@@ -124,6 +125,12 @@ module Cinch.Parallel where
 
   tuning-is-release :: CompileTuning -> Bool
   tuning-is-release tuning = tuning.strategy == Release
+
+  tuning-lowering-scope :: CompileTuning -> LoweringScope
+  tuning-lowering-scope tuning = case tuning.strategy of
+    Latency -> LoweringLocal
+    Throughput -> LoweringModule
+    Release -> LoweringWhole
 
   strategy-name :: CompileStrategy -> String
   strategy-name strategy = show strategy

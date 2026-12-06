@@ -5,6 +5,7 @@
 module Cinch.Resolve where
 
   import Cinch.Ast
+  import Cinch.Ast.Codec (lower-cons-pattern, lower-list-pattern)
   import Cinch.ExportType (export-global)
   import Cinch.Nominal (stage-quotation-module, interface-global, kernel-type-name, encode-identity, global-algebra-arithmetic-nonzero, global-data-bool-not, global-data-core-cons, global-data-core-nil)
   import Cinch.Builtin (cell-effect-name, builtin-bindings, builtin-declarations, finite-index-declaration, vector-declaration, box-declaration, unbox-declarations, represent-class-declaration)

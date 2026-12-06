@@ -2,6 +2,7 @@
 -- by the ordinary elaborator. This table grants no source import names.
 module Cinch.MutationWire where
   import Cinch.Ast
+  import Cinch.Ast.Codec (decode-law-kind, default-expression, default-local, default-type, portable-default-clauses, portable-law-syntax, qualify-default-clauses, source-clauses-document, source-identity-expr, source-identity-type, source-law-document)
   import Cinch.Builtin (primitive-type-names)
   import Cinch.Document
   import Cinch.Nominal (interface-global, raw-interface-global, valid-raw-interface-global, resolved-entry-valid, global-data-core-nil, global-data-core-cons, global-algebra-arithmetic-nonzero)

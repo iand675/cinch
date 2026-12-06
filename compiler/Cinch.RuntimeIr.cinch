@@ -5,7 +5,9 @@
 module Cinch.RuntimeIr where
   import Cinch.Ast (Module, module-decls, Decl, DExport, ExportItem, ExportName, ExportModule, DInlineHint, DUnrollHint, DModuleProfile, DForeign, DTestAttr, TestSpec, declaration-test-attrs, test-spec-is-test, test-spec-is-test-only, test-spec-ignored, test-spec-ignore-reason, test-spec-should-fail, test-spec-fail-expected, test-spec-timeout-ms, test-spec-retries, test-spec-serial, test-spec-tags, DBenchAttr, BenchSpec, declaration-bench-attrs, bench-spec-is-bench, bench-spec-is-bench-only, bench-spec-ignored, bench-spec-ignore-reason, bench-spec-group, bench-spec-tags, bench-spec-warmup-ms, bench-spec-measurement-ms, bench-spec-sample-size, bench-spec-throughput-bytes, bench-spec-throughput-elements)
   import Cinch.Check (CheckedProgram)
-  import Cinch.Infer (elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-bindings, elaboration-type-families, elaboration-promoted-fns, CheckedBinding, checked-name, checked-scheme, checked-role, checked-method-matches, checked-conditional-target, checked-foreign-plan, checked-c-exports, checked-intrinsic-symbol, scalar-intrinsic-scheme, checked-body-binding)
+  import Cinch.RuntimeIr.Cache
+  import Cinch.RuntimeIr.Discovery
+  import Cinch.Elaboration (elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-bindings, elaboration-type-families, elaboration-promoted-fns, CheckedBinding, checked-name, checked-scheme, checked-role, checked-method-matches, checked-conditional-target, checked-foreign-plan, checked-c-exports, checked-intrinsic-symbol, scalar-intrinsic-scheme, checked-body-binding)
   import Cinch.Promote (PromotedFn, is-promoted-fn-name)
   import Cinch.BodyContract (binding-name, binding-native, binding-function, ForeignBoundary, ForeignParameter, PrimUseContract, PrimitiveFragment, RuntimePrimVariant, InlinePrimitive)
   import Cinch.Total (TotalFunction, TotalTerm, TotalArguments, total-term, total-parameters, total-result, term-node, argument-node, LocalTerm, NumberTerm, PrimitiveTerm, NextArgument, NoArguments)
@@ -17,7 +19,7 @@ module Cinch.RuntimeIr where
   import Cinch.Foreign
   import Cinch.SourceEmission
   import Cinch.RuntimeAbi (runtime-cabi-operation-llvm-declaration, RuntimeCAbiNatAdd, RuntimeCAbiNatSub, RuntimeCAbiNatCmp, RuntimeCAbiNatFromI64, RuntimeCAbiNatToI64, RuntimeCAbiNatToLen, RuntimeCAbiBytesNew, RuntimeCAbiBytesLen, RuntimeCAbiBytesGet, RuntimeCAbiBytesSet, RuntimeCAbiBytesFromData, RuntimeCAbiMapPackageBytes, RuntimeCAbiAllocCtor, RuntimeCAbiAllocCtor8, RuntimeCAbiAllocCtor16, RuntimeCAbiAllocCtor24, RuntimeCAbiAllocShaped, RuntimeCAbiAllocCtorDesc, RuntimeCAbiAllocShapedDesc, RuntimeCAbiDup, RuntimeCAbiDrop, RuntimeCAbiDropSlow, RuntimeCAbiFrameRelease, RuntimeCAbiDupMt, RuntimeCAbiDropMt, RuntimeCAbiFree, runtime-header-format, runtime-header-immortal-rc, runtime-header-fresh-rc, runtime-header-frame-rc, runtime-header-frame-released-rc)
-  import Cinch.Infer (elaboration-method-scope)
+  import Cinch.Elaboration (elaboration-method-scope)
   import Cinch.Layout (fixed-array-parts, pod-type-layout, value-layout-of)
   import Data.Nat (nat-rem, nat-to-i64)
   import Cinch.Builtin (array-plan, array-type-name, mvar-plan, cell-type-name, mvar-arity, mvar-consumes, mvar-optional, nat-arithmetic-extern, u32-wrapping-operation, fast-bytes-intrinsic, platform-intrinsic, ScalarShape, ScalarOperation, scalar-intrinsic)
@@ -62,109 +64,6 @@ module Cinch.RuntimeIr where
   export DiscoveredBench, bench-index, bench-core-name, bench-module-name, bench-display-name, bench-call-mode, bench-needs-io, bench-entry-kind, bench-spec
   export check-bench-boundary, discover-benchmarks, emit-runtime-bench-harness-for-profile-tuned
 
-  -- The descriptions of each named family's constructors, by tag, keyed by
-  -- the family's specialized name. A description is content, not identity
-  -- (design/self-describing-blocks.md), so this is only a cache: it spares
-  -- each construction site re-deriving its family and refuses an
-  -- unrepresentable constructor once.
-  record LayoutPlan where
-    field0 :: List (String, List Nat)
-  data Local where
-    Local :: Nat -> UType -> String -> Local
-    MovedLocal :: Nat -> UType -> String -> Local
-    Discard :: UType -> String -> Local
-    Borrowed :: Nat -> UType -> String -> Local
-    KnotLocal :: Nat -> UType -> UType -> String -> Local
-    GivenLocal :: String -> UType -> String -> Local
-    SelfValue :: String -> Nat -> UType -> String -> Local
-    KnownSelf :: String -> String -> List Nat -> List CoreGiven -> Local
-
-    -- A binder whose value is a constructor application that has not been
-    -- built. A non-case use builds it; a case on it folds without building.
-    DeferredConstructor :: Nat -> UType -> String -> List UType -> List CoreTerm -> Local
-    -- Marker indicating codegen is inside a self-tail loop body so stack
-    -- frame allocas are skipped and stack space stays O(1).
-    LoopMarker :: Local
-    -- Runtime ISA specialization scope: `(mask, is-hw)` inside a multi-versioned
-    -- `$mv_hw` (`is-hw = True`, `mask > 0`) or `$mv_base` (`is-hw = False`) worker.
-    IsaScope :: Nat -> Bool -> Local
-    -- Evidence-passing handler prompt boundary: bubbling drops locals above
-    -- this marker and branches to its bubble label.
-    EvScope :: String -> Local
-    -- Function/lambda entry boundary: bubbling drops the function roots and
-    -- returns a typed zero word.
-    EvFunction :: String -> List (UType, String) -> Local
-    -- Native pointer to a stack-allocated scalar cell created by withLocal.
-    StackCell :: Nat -> UType -> String -> Local
-    -- Known local worker (monomorphic lambda or local recursive helper) for
-    -- direct saturated calls without closure allocation or __apply.
-    KnownWorker :: Nat -> String -> List (UType, String) -> List UType -> UType -> Local
-
-  record RecursiveWorker where
-    id :: Nat
-    ty :: UType
-    name :: String
-    patterns :: List CorePattern
-    body :: CoreTerm
-
-  data TailContext where
-    LocalTail :: List RecursiveWorker -> List Local -> Nat -> TailContext
-    GlobalTail :: Nat -> Nat -> Option (String, String) -> List Bool -> TailContext
-    -- self-name, self-classes, orig-arity, param-idx, ctor-name, field-count, new-width, loop
-    UnboxedAccTail :: String -> List Nat -> Nat -> Nat -> String -> Nat -> Nat -> Option (String, String) -> TailContext
-    -- Tail Recursion Modulo Cons (Bour, Bas, Scherer POPL 2023; Leijen & Lorenzen ICFP 2023):
-    -- self-name, self-classes, arity, loop, mask, root-slot, hole-slot,
-    -- reuse-tok `(tok, is-uniq, old-arity, old-desc, fvals)`
-    TrmcTail :: String -> List Nat -> Nat -> Option (String, String) -> List Bool -> String -> String -> Option (String, Bool, Nat, Nat, List (Option Nat, UType, String)) -> TailContext
-
-  data Demand where
-    SourceDemand :: Demand -> SourceWorker -> Demand
-    Demand :: String -> List Nat -> Demand
-    ConstructorDemand :: String -> List Nat -> Demand
-    LambdaDemand :: String -> List (Nat, Nat) -> List (Nat, Nat) -> List Local -> List CorePattern -> CoreTerm -> Demand
-    RecursiveDemand :: RecursiveWorker -> List RecursiveWorker -> List (Nat, Nat) -> List (Nat, Nat) -> List Local -> Demand
-    StubDemand :: String -> List Nat -> Nat -> Demand
-    DictionaryDemand :: String -> List Nat -> Demand
-    ArrayDemand :: String -> List Nat -> Demand
-    -- | Request a checked MVar wrapper with its concrete payload representation.
-    MVarDemand :: String -> List Nat -> Demand
-    BuiltinDemand :: String -> Demand
-    SymbolEquality :: Demand
-    MemoWorker :: Demand
-    ExternalDemand :: RuntimeUnit -> Demand
-    ExternalLentDemand :: RuntimeUnit -> Demand
-    ExternalDictDemand :: RuntimeUnit -> Demand
-    ForeignDemand :: ForeignPlan -> Demand
-    ForeignNullFault :: Demand
-    PrimitiveIntrinsicDemand :: String -> Demand
-    PrimitiveUseDemand :: String -> String -> Demand
-    CprDemand :: String -> List Nat -> Demand
-    CprWwDemand :: String -> List Nat -> Demand
-    CsrDemand :: String -> List Nat -> Demand
-    WwDemand :: String -> List Nat -> Demand
-    BorrowDemand :: String -> List Nat -> Demand
-    BuiltinBorrowDemand :: String -> Demand
-    EvDemand :: String -> List Nat -> List UType -> Demand
-    EvDispatchDemand :: String -> List (Nat, Nat) -> List (Nat, Nat) -> UType -> CoreTerm -> Demand
-    EvCatchDispatchDemand :: String -> Nat -> Nat -> Demand
-    ArenaHelperDemand :: String -> Demand
-    MemcpyDemand :: Demand
-    MemsetDemand :: Demand
-  -- Bound scheme ids and opened rigid ids are separate namespaces.
-  -- A worker is shared by all actual types with the same class vector.
-  record MethodVersion where
-    field0 :: String
-    field1 :: Nat
-    field2 :: List Nat
-  record MethodSlot where
-    field0 :: Nat
-    field1 :: Nat
-    field2 :: List Nat
-  record FunctionHints where
-    inline :: String
-    cold :: Bool
-    loop :: Option String
-    multiversion :: Bool
   -- Keep the first binding for each identity and the original order inside
   -- each candidate list. None of these maps determines emission order.
   record CallableBindings where
@@ -178,18 +77,6 @@ module Cinch.RuntimeIr where
     field1 :: HashMap String (List ForeignPlan)
     field2 :: List UType
     field3 :: HashMap String Nat
-  -- Static ownership plan computed once per program:
-  --   borrows, frame-borrows, consumed-params (for RC_FRAME escape analysis),
-  --   bounded region-arena phases, and whether concurrency primitives are used.
-  record OwnershipPlan where
-    borrows :: HashMap String (List Bool)
-    frame-borrows :: HashMap String (List Bool)
-    consumed :: HashMap String (List Bool)
-    arenas :: HashMap String Bool
-    concurrent :: Bool
-    returns-unique :: HashMap String Bool
-  empty-ownership-plan :: OwnershipPlan
-  empty-ownership-plan = OwnershipPlan hash-map-empty hash-map-empty hash-map-empty hash-map-empty True hash-map-empty
   record BindingIndex where
     field0 :: CallableBindings
     field1 :: ForeignBindings
@@ -15801,37 +15688,6 @@ module Cinch.RuntimeIr where
         let claimed = Writer 0 globals code errors layouts (RuntimeContext datas [] [] (WorkerQueue rest keys emitted-dictionary (llvm-data-bytes (demand-key demand)) serial unit-mode) inlining) "entry" in
         workers definitions (dispatch-demand definitions demand claimed)
 
-  -- Self-contained per-unit IR output produced by one frontier worker.
-  -- Pure `Share` data: unit-private globals and code, shared dedupable globals
-  -- (`@cinch.desc.*` / `@empty-ctor*`), local metadata count, diagnostics,
-  -- layouts, newly discovered demands, newly discovered method versions, and
-  -- whether a dictionary unit was emitted.
-  record EmittedUnit where
-    key :: String
-    g :: String
-    s :: List (Nat, String)
-    c :: String
-    m :: Nat
-    e :: List Diagnostic
-    l :: List (String, List Nat)
-    p :: List Demand
-    v :: List MethodVersion
-    d :: Bool
-    source-trace :: Option SourceEmissionTrace
-
-  -- Blaze LINK-style per-unit IR cache across incremental edits:
-  -- stores emitted units by demand key alongside the tail-group map,
-  -- static ownership plan, and settled method versions they were emitted under.
-  record UnitIrCache where
-    units :: HashMap String EmittedUnit
-    tails :: HashMap String (Nat, Nat)
-    ownership :: OwnershipPlan
-    versions :: List MethodVersion
-    cache-size :: Nat
-
-  empty-unit-ir-cache :: UnitIrCache
-  empty-unit-ir-cache = UnitIrCache hash-map-empty hash-map-empty empty-ownership-plan [] 0
-
   drop-prefix-versions :: Nat -> List MethodVersion -> List MethodVersion
   drop-prefix-versions n versions =
     if n == 0 then versions
@@ -17336,34 +17192,6 @@ module Cinch.RuntimeIr where
   -- nextest-style test harness code generation.
   -- ------------------------------------------------------------------
 
-  data TestReturnKind where
-    TRInt :: TestReturnKind
-    TRBool :: TestReturnKind
-    TRUnit :: TestReturnKind
-    TRResult :: Bool -> TestReturnKind
-    TRCheck :: TestReturnKind
-    TRCheckList :: TestReturnKind
-
-  data DiscoveredTest where
-    MkDiscoveredTest :: Nat -> String -> String -> String -> Nat -> Bool -> TestReturnKind -> TestSpec -> DiscoveredTest
-
-  test-index :: DiscoveredTest -> Nat
-  test-index t = case t of MkDiscoveredTest i cn md dn m io rk sp -> i
-  test-core-name :: DiscoveredTest -> String
-  test-core-name t = case t of MkDiscoveredTest i cn md dn m io rk sp -> cn
-  test-module-name :: DiscoveredTest -> String
-  test-module-name t = case t of MkDiscoveredTest i cn md dn m io rk sp -> md
-  test-display-name :: DiscoveredTest -> String
-  test-display-name t = case t of MkDiscoveredTest i cn md dn m io rk sp -> dn
-  test-call-mode :: DiscoveredTest -> Nat
-  test-call-mode t = case t of MkDiscoveredTest i cn md dn m io rk sp -> m
-  test-needs-io :: DiscoveredTest -> Bool
-  test-needs-io t = case t of MkDiscoveredTest i cn md dn m io rk sp -> io
-  test-return-kind :: DiscoveredTest -> TestReturnKind
-  test-return-kind t = case t of MkDiscoveredTest i cn md dn m io rk sp -> rk
-  test-spec :: DiscoveredTest -> TestSpec
-  test-spec t = case t of MkDiscoveredTest i cn md dn m io rk sp -> sp
-
   collect-program-test-attrs :: List Module -> List (Span, String, TestSpec)
   collect-program-test-attrs ms = case ms of
     [] -> []
@@ -17861,31 +17689,6 @@ module Cinch.RuntimeIr where
   --   BKBencher:       Effect.Benchmark.Bencher ->{IO r} Effect.Benchmark.BenchOutcome
   --   BKCriterionOne:  Effect.Benchmark.Criterion ->{IO r} Effect.Benchmark.BenchOutcome
   --   BKCriterionList: Effect.Benchmark.Criterion ->{IO r} List Effect.Benchmark.BenchOutcome
-  data BenchEntryKind where
-    BKDirect :: String -> Bool -> BenchEntryKind
-    BKBencher :: BenchEntryKind
-    BKCriterionOne :: BenchEntryKind
-    BKCriterionList :: BenchEntryKind
-
-  data DiscoveredBench where
-    MkDiscoveredBench :: Nat -> String -> String -> String -> Nat -> Bool -> BenchEntryKind -> BenchSpec -> DiscoveredBench
-
-  bench-index :: DiscoveredBench -> Nat
-  bench-index b = case b of MkDiscoveredBench i cn md dn m io ek sp -> i
-  bench-core-name :: DiscoveredBench -> String
-  bench-core-name b = case b of MkDiscoveredBench i cn md dn m io ek sp -> cn
-  bench-module-name :: DiscoveredBench -> String
-  bench-module-name b = case b of MkDiscoveredBench i cn md dn m io ek sp -> md
-  bench-display-name :: DiscoveredBench -> String
-  bench-display-name b = case b of MkDiscoveredBench i cn md dn m io ek sp -> dn
-  bench-call-mode :: DiscoveredBench -> Nat
-  bench-call-mode b = case b of MkDiscoveredBench i cn md dn m io ek sp -> m
-  bench-needs-io :: DiscoveredBench -> Bool
-  bench-needs-io b = case b of MkDiscoveredBench i cn md dn m io ek sp -> io
-  bench-entry-kind :: DiscoveredBench -> BenchEntryKind
-  bench-entry-kind b = case b of MkDiscoveredBench i cn md dn m io ek sp -> ek
-  bench-spec :: DiscoveredBench -> BenchSpec
-  bench-spec b = case b of MkDiscoveredBench i cn md dn m io ek sp -> sp
 
   collect-program-bench-attrs :: List Module -> List (Span, String, BenchSpec)
   collect-program-bench-attrs ms = case ms of

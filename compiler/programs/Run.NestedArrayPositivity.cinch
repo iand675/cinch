@@ -1,6 +1,7 @@
 -- | Recheck sealed finite-payload recursion and strict positivity authority.
 module Main where
   import Cinch.Ast
+  import Cinch.Ast.Codec (program-unmodeled-count)
   import Cinch.Parse (parse-program)
   import Cinch.Resolve (resolve-program)
   import Cinch.Infer

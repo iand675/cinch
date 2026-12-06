@@ -3,6 +3,7 @@
 module Cinch.MutationCore where
   import Algebra.Semigroup
   import Cinch.Ast
+  import Cinch.Ast.Codec (source-expression-children)
   import Cinch.Core
   import Cinch.Type
   import Cinch.Builtin (scalar-intrinsic)

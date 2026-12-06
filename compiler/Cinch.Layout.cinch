@@ -5,7 +5,6 @@ module Cinch.Layout where
   import Cinch.Ast
   import Cinch.Core
   import Cinch.Index
-  import Cinch.Foreign (foreign-pointer)
   import Cinch.Type
   import Cinch.Nominal (interface-global)
   import Cinch.Usage (UsageShape, usage-single-field)

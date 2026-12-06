@@ -10,7 +10,7 @@ module Cinch.Mutate where
   import Cinch.Check (CheckedProgram)
   import Cinch.Core (CoreDefinition, CoreClause, CoreData, CoreGiven)
   import Cinch.Document (Json, JObj, JObjEnd, JArr, JArrEnd, JStr, JNum, JBool, JNull, canonical-bytes)
-  import Cinch.Infer (Elaboration, elaboration-core, elaboration-native-core, elaboration-data, elaboration-instances, elaboration-mutation-laws, elaboration-intrinsic-origins, elaboration-mutation-globals, elaboration-closed-mutation-quotes, elaboration-mutation-copyable, elaboration-method-scope)
+  import Cinch.Elaboration (Elaboration, elaboration-core, elaboration-native-core, elaboration-data, elaboration-instances, elaboration-mutation-laws, elaboration-intrinsic-origins, elaboration-mutation-globals, elaboration-closed-mutation-quotes, elaboration-mutation-copyable, elaboration-method-scope)
   import Cinch.MutationCore (typed-clause-mutations, restricted-clause-binders, defining-identity)
   import Cinch.Type (UType)
   import Cinch.Nominal (interface-global)

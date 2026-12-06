@@ -28,7 +28,7 @@ module Cinch.BenchRunner where
   import Cinch.Ast (BenchSpec, bench-spec-ignored, bench-spec-ignore-reason, bench-spec-group, bench-spec-tags, bench-spec-warmup-ms, bench-spec-measurement-ms, bench-spec-sample-size, bench-spec-throughput-bytes, bench-spec-throughput-elements)
   import Cinch.Document (Json, JObj, JObjEnd, JArr, JArrEnd, JStr, JNum, JBool, JNull, canonical-bytes, parse-json)
   import Cinch.Parallel (parse-nat-word)
-  import Cinch.RuntimeIr (DiscoveredBench, BenchEntryKind, BKDirect, BKBencher, BKCriterionOne, BKCriterionList, bench-index, bench-module-name, bench-display-name, bench-entry-kind, bench-spec)
+  import Cinch.RuntimeIr.Discovery (DiscoveredBench, BenchEntryKind, BKDirect, BKBencher, BKCriterionOne, BKCriterionList, bench-index, bench-module-name, bench-display-name, bench-entry-kind, bench-spec)
   import Data.Bool
   import Data.Bytes (bytes-len)
   import Data.Char (char-code, char-from-code)

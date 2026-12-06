@@ -33,11 +33,12 @@ module Cinch.Incremental where
 
   import Algebra.Semigroup
   import Cinch.Ast
+  import Cinch.Ast.Codec (source-clauses-document, source-identity-expr, source-identity-type, source-law-parameters)
   import Cinch.Contracts (expr-references)
   import Cinch.Document
   import Cinch.Interface (fnv-ordered-json)
   import Cinch.Parallel (CompileTuning, strategy-name)
-  import Cinch.RuntimeIr (UnitIrCache, empty-unit-ir-cache)
+  import Cinch.RuntimeIr.Cache (UnitIrCache, empty-unit-ir-cache)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-to-list)
   import Data.List (reverse)
   import Data.Nat (nat-to-int)

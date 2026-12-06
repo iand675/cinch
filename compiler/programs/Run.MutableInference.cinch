@@ -1,6 +1,7 @@
 -- | Recheck source-level mutation regions, definition-site kinds and strict value restrictions.
 module Main where
   import Cinch.Ast
+  import Cinch.Ast.Codec (program-unmodeled-count)
   import Cinch.Parse (parse-program)
   import Cinch.Resolve (resolve-program)
   import Cinch.Infer

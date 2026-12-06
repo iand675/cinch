@@ -15,7 +15,7 @@ module Cinch.StageEval where
   import Cinch.Builtin (ScalarShape, ScalarOperation, scalar-intrinsic)
   import Cinch.Load (contract-intrinsic)
   import Cinch.ExportType (export-global, diagnostic-member-name)
-  import Cinch.Infer (elaboration-core, elaboration-declarations, elaboration-method-scope, elaboration-instances)
+  import Cinch.Elaboration (elaboration-core, elaboration-declarations, elaboration-method-scope, elaboration-instances)
   import Cinch.Report (Diagnostic)
   import Cinch.TotalSemantics (total-numeric-operation, total-numeric-comparison, arithmetic-constant)
   import Cinch.Total (parse-decimal-value, total-decimal-value)

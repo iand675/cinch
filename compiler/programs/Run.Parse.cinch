@@ -11,6 +11,7 @@ module Main where
 
   import Cinch.Parse
   import Cinch.Ast
+  import Cinch.Ast.Codec (program-unmodeled-count)
   import Text.Parse (ParseOutcome, Parsed, Failed, ParseErrorBundle, render-bundle)
   import Data.Bool
   import Data.List

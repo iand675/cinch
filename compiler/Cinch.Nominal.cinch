@@ -3,7 +3,7 @@
 module Cinch.Nominal where
 
   import Cinch.Ast
-  import Cinch.Builtin (array-type-name, cell-type-name, cell-effect-name)
+  import Cinch.Builtin.Names (array-type-name, cell-type-name, cell-effect-name)
   import Cinch.PackedBody (hold-package-source)
   import Cinch.Report (Diagnostic)
   import Cinch.Document

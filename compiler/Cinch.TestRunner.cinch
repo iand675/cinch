@@ -22,7 +22,7 @@ module Cinch.TestRunner where
   import Cinch.Ast (TestSpec, test-spec-ignored, test-spec-ignore-reason, test-spec-should-fail, test-spec-fail-expected, test-spec-timeout-ms, test-spec-retries, test-spec-serial, test-spec-tags)
   import Cinch.Document (Json, JObj, JObjEnd, JArr, JArrEnd, JStr, JNum, JBool, JNull, canonical-bytes)
   import Cinch.Parallel (parse-nat-word)
-  import Cinch.RuntimeIr (DiscoveredTest, TestReturnKind, TRInt, TRBool, TRUnit, TRResult, TRCheck, TRCheckList, test-index, test-module-name, test-display-name, test-return-kind, test-spec)
+  import Cinch.RuntimeIr.Discovery (DiscoveredTest, TestReturnKind, TRInt, TRBool, TRUnit, TRResult, TRCheck, TRCheckList, test-index, test-module-name, test-display-name, test-return-kind, test-spec)
   import Data.Bool
   import Data.Bytes (bytes-len)
   import Data.Char (char-code, char-from-code)

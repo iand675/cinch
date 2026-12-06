@@ -4,7 +4,7 @@
 module Cinch.BodyContract where
   import Cinch.Type
   import Cinch.Ast (TypeExpr, TName, TApp, TArg, TArgsEnd)
-  import Cinch.Parse (parse-scheme)
+  import Cinch.Parse.Type (parse-scheme)
   import Text.Parse (ParseOutcome, Parsed, Failed)
   import Cinch.Index
   import Cinch.Total

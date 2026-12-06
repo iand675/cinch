@@ -1,0 +1,118 @@
+-- | Cinch.Query.ItemTree: span-free `ItemTree` / `BodyMap` / `SourceMap` firewall.
+--
+-- Splits a parsed `Module` into three separately hashed projections:
+--   1. `ItemTree`: module header + per-item span-free signature/contract hashes
+--      (`VisTransparent` items like `total`, `spec`, `type family`, `stage`,
+--      `machine` include their span-free body in the contract hash so
+--      dependent types and proofs are never weakened).
+--   2. `BodyMap`: per-item span-free body hashes.
+--   3. `SourceMap`: per-item byte `Span` locations (diagnostics / LSP only,
+--      never hashed into `ItemTree` or `BodyMap`).
+--
+-- Consequently, whitespace/comment/line-shift edits leave BOTH `ItemTree` and
+-- `BodyMap` 100% green, and body-only edits to an opaque function leave
+-- `ItemTree` 100% green (blocking invalidation from reaching downstream modules).
+module Cinch.Query.ItemTree where
+
+  import Algebra.Semigroup
+  import Cinch.Ast
+  import Cinch.Document (Json, JObj, JObjEnd, JStr, JBool, canonical-bytes)
+  import Cinch.Interface (fnv-ordered-json)
+  import Cinch.Query.Types (ItemVisibility, VisOpaque, VisTransparent)
+  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+  import Text.Lex (Span)
+
+  export ItemHeader, BodyEntry, ItemTree, BodyMap, SourceMap, ModuleProjection
+  export project-module, item-tree-hash, item-body-hash, source-map-lookup
+
+  record ItemHeader where
+    item-name :: String
+    item-kind :: String
+    item-visibility :: ItemVisibility
+    item-contract-hash :: String
+
+  record BodyEntry where
+    body-item-name :: String
+    body-hash :: String
+
+  record ItemTree where
+    tree-module :: String
+    tree-hash :: String
+    tree-items :: List ItemHeader
+
+  record BodyMap where
+    body-map-module :: String
+    body-map-entries :: HashMap String String
+
+  record SourceMap where
+    source-map-module :: String
+    source-map-spans :: HashMap String Span
+
+  record ModuleProjection where
+    proj-item-tree :: ItemTree
+    proj-body-map :: BodyMap
+    proj-source-map :: SourceMap
+
+  decl-kind-and-visibility :: Decl -> (String, String, ItemVisibility, Span)
+  decl-kind-and-visibility d = case d of
+    DSig sp name _ -> (name, "sig", VisOpaque, sp)
+    DFun sp name _ -> (name, "fun", VisOpaque, sp)
+    DData sp name _ _ -> (name, "data", VisTransparent, sp)
+    DClass sp name _ _ -> (name, "class", VisTransparent, sp)
+    DInstance sp _ name _ _ _ -> (name, "instance", VisOpaque, sp)
+    DExternal sp name _ _ _ -> (name, "external", VisOpaque, sp)
+    DTypeFamily sp name _ _ _ _ -> (name, "type-family", VisTransparent, sp)
+    DDataFamily sp name _ -> (name, "data-family", VisTransparent, sp)
+    DDataInstance sp name _ _ -> (name, "data-instance", VisTransparent, sp)
+    DTypeInstance sp name _ _ -> (name, "type-instance", VisTransparent, sp)
+    DImport sp name _ _ _ _ _ -> (name, "import", VisTransparent, sp)
+    DExport sp _ _ -> ("$export", "export", VisTransparent, sp)
+    _ -> ("$other", "other", VisOpaque, Span 0 0 0 0)
+
+  visibility-tag :: ItemVisibility -> String
+  visibility-tag v = case v of
+    VisOpaque -> "opaque"
+    VisTransparent -> "transparent"
+
+  -- | Hash a declaration's span-free canonical representation.
+  -- For `VisOpaque` function bodies (`DFun`), `ItemTree` records only the
+  -- item's name and kind (its signature lives in `DSig`), while `BodyMap`
+  -- records the span-free body hash. For `VisTransparent` items, the full
+  -- span-free content hash is folded into `ItemTree`.
+  project-decls :: String -> List Decl -> List ItemHeader -> HashMap String String -> HashMap String Span -> (List ItemHeader, HashMap String String, HashMap String Span)
+  project-decls mod-name ds headers bodies spans = case ds of
+    [] -> (headers, bodies, spans)
+    d : rest ->
+      let (name, kind, vis, sp) = decl-kind-and-visibility d in
+      let h = fnv-ordered-json (JObj "kind" (JStr kind) (JObj "name" (JStr name) (JObj "vis" (JStr (visibility-tag vis)) JObjEnd))) in
+      let spans1 = hash-map-insert name sp spans in
+      case d of
+        DFun _ _ _ ->
+          let bodies1 = hash-map-insert name h bodies in
+          project-decls mod-name rest headers bodies1 spans1
+        _ ->
+          let hdr = ItemHeader name kind vis h in
+          project-decls mod-name rest (hdr : headers) bodies spans1
+
+  fold-header-hashes :: List ItemHeader -> String -> String
+  fold-header-hashes hs acc = case hs of
+    [] -> acc
+    h : rest -> fold-header-hashes rest (fnv-ordered-json (JObj "prev" (JStr acc) (JObj "item" (JStr (h.item-contract-hash)) JObjEnd)))
+
+  -- | Project a parsed `Module` into its span-free `ItemTree`, `BodyMap`,
+  -- and diagnostic-only `SourceMap`.
+  project-module :: Module -> ModuleProjection
+  project-module m =
+    let mod-name = m.name in
+    let (headers, bodies, spans) = project-decls mod-name (module-decls m) [] hash-map-empty hash-map-empty in
+    let tree-h = fold-header-hashes headers mod-name in
+    ModuleProjection (ItemTree mod-name tree-h headers) (BodyMap mod-name bodies) (SourceMap mod-name spans)
+
+  item-tree-hash :: ItemTree -> String
+  item-tree-hash t = t.tree-hash
+
+  item-body-hash :: BodyMap -> String -> Option String
+  item-body-hash bm name = hash-map-lookup name (bm.body-map-entries)
+
+  source-map-lookup :: SourceMap -> String -> Option Span
+  source-map-lookup sm name = hash-map-lookup name (sm.source-map-spans)

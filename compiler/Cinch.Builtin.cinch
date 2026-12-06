@@ -4,6 +4,7 @@
 module Cinch.Builtin where
 
   import Cinch.Ast (Decl, TypeExpr, Program, Module, DExternal, DData, DClass, DMethod, DSig, DFun, PCon, PVar, PArg, PArgsEnd, EVar, TypeParam, forall-param-spine, type-arg-spine, TForall, TIndex, TName, TInfix, TApp, TArg, TArgsEnd, TFun, TBound, TBoundsEnd, TUnmodeled, decl-spine, decls-of)
+  import Cinch.Builtin.Names (primitive-type-names, ScalarShape, mvar-type-name, cell-type-name, cell-effect-name, array-type-name)
   import Cinch.RuntimeAbi (runtime-abi-int, runtime-builtin-operation, runtime-builtin-operation-scheme, runtime-builtin-operation-runtime-symbol)
   import Cinch.Parse (parse-program, parse-scheme)
   import Cinch.Document
@@ -19,16 +20,6 @@ module Cinch.Builtin where
   export scalar-operation-scheme, scalar-intrinsic
   export primitive-type-names
 
-  -- Primitive kind headers and native syntax share this vocabulary. This is
-  -- independent of the narrower one-word runtime scalar operation ABI below.
-  primitive-type-names :: List String
-  primitive-type-names = ["Int", "Nat", "Bool", "Unit", "()", "String", "Char", "Bytes", "Sym", "Isize", "Usize", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "I128", "U128", "F32", "F64"]
-
-  -- | Describe one canonical integer carrier independently of a source binding's display name.
-  record ScalarShape where
-    shape-name :: String
-    shape-width :: Nat
-    shape-signed :: Bool
   -- | Retain a closed pure scalar operation from the compiler's intrinsic vocabulary.
   record ScalarOperation where
     operation-arguments :: List ScalarShape
@@ -597,17 +588,6 @@ module Cinch.Builtin where
     , decision-constructor "No" 1 "forall (p :: Prop). (h :: Not p) -> Dec p"
     ]
 
-  -- | Recognize the sealed carrier at its minimum ABI; runtime capability admission remains separate.
-  mvar-type-name :: String -> Bool
-  mvar-type-name name = runtime-abi-int >= 10 && (name == "MVarCell" || name == "RwLockCell" || name == "ChannelCell")
-
-  cell-type-name :: String -> Bool
-  cell-type-name name = (runtime-abi-int >= 9 && name == "TVar")
-    || mvar-type-name name
-  cell-effect-name :: String -> Bool
-  cell-effect-name name = (runtime-abi-int >= 9 && name == "STM")
-    || (runtime-abi-int >= 10 && (name == "MVar" || name == "Channel"))
-
   -- | Pair each checked MVar/RwLock/Atomic/Channel/Select opcode with its complete canonical effectful scheme.
   mvar-plan :: String -> Option (Nat, String)
   mvar-plan symbol = if runtime-abi-int < 10 then None else
@@ -686,9 +666,6 @@ module Cinch.Builtin where
       || operation == 35 || operation == 36 || operation == 39 || operation == 40
 
   -- Array, Tensor and Columnar are primitive starting with ABI 6.
-  array-type-name :: String -> Bool
-  array-type-name name = runtime-abi-int >= 6 && (name == "Array" || name == "Tensor" || name == "Columnar")
-
   -- Operation, packed format (zero means the actual element class), canonical scheme.
   -- Packed widths are the supported 64-bit bootstrap target's physical scalar widths.
   array-plan :: String -> Option (Nat, Nat, String)

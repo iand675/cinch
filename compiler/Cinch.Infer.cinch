@@ -4,6 +4,7 @@
 module Cinch.Infer where
 
   import Cinch.Ast
+  import Cinch.Ast.Codec (portable-default-clauses, portable-law-syntax, source-expression-children, source-identity-expr)
   import Cinch.Kinds (symbolic-effect-spelling, KindDeclarations, KindIndex, kind-declarations, add-kind-declaration, kind-at, kind-well-formed-in, empty-type-scope)
   import Cinch.Type
   import Cinch.Promote
@@ -40,7 +41,7 @@ module Cinch.Infer where
   import Cinch.RuntimeAbi (runtime-abi-int, runtime-builtin-operation)
   import Cinch.RuntimeBuiltinContract (checked-runtime-builtin-scheme)
   import Cinch.Dictionary (InstanceInventory, resolve-inventory-definition, resolve-inventory-term, check-instance-coherence, check-law-term-evidence, law-context-resolves)
-  import Cinch.Parse (parse-scheme)
+  import Cinch.Parse.Type (parse-scheme)
   import Cinch.Nominal (kernel-type-name, interface-global, encode-identity, resolved-entry-valid, resolved-text, resolved-nominals, qualify-resolved, qualify-refinement-predicate, resolved-measures, global-data-core-cons, global-data-core-list, global-data-core-nil, global-data-core-option, global-data-core-some, global-data-core-none, global-data-core-result, global-data-fromlist-fromlist, global-data-fromlist-fromlist-from-list, global-data-string-string, global-data-string-length, global-stage-code, global-stage-str-nat, global-stage-str-append, global-stage-nat-str, global-stage-str-len, global-algebra-arithmetic-nonzero)
   import Cinch.Nominal (global-stage-declarations, global-stage-name, global-stage-name-operation, global-stage-name-to-sym-operation, global-stage-rename-operation, global-stage-reify-type-operation, global-stage-parse-declarations-operation, global-stage-append-declarations-operation, global-stage-empty-declarations-operation, global-stage-reified-type, stage-private-owner)
   import Cinch.Report (Diagnostic)
@@ -65,6 +66,33 @@ module Cinch.Infer where
   import Cinch.Positivity (nested-positive)
   import Cinch.ClosedMutation (ClosedMutationQuote, quotation-key, quotation-handle, quotation-sites, quotation-source-present, same-quotation-span)
   import Cinch.NativePrimitive (checked-native-primitive)
+  import Cinch.Elaboration (CheckedBinding, CheckedRewrite, ConditionalOrigin, ConstructorFamilies, DataFamilyInfo, Elaboration)
+  import Cinch.Elaboration (EnvCache, FamilyContext, FamilyIndex, ImportedMethod, MkBindingIndex, MkBindingTrie, MkBodyBinding)
+  import Cinch.Elaboration (MkBodyContext, MkBvContext, MkCapabilityBinding, MkCheckedBinding, MkCheckedBodies)
+  import Cinch.Elaboration (MkConditionalBinding, MkErasedBinding, MkForeignBinding, MkForeignExport, MkGivenBinding)
+  import Cinch.Elaboration (MkIntrinsicBinding, MkLocalBinding, MkMemoBinding, MkMethodBinding, MkOverloadBinding, MkProofBinding)
+  import Cinch.Elaboration (MkProofDefinition, MkRefinedLocal, MkRegNode, MkRegistrationLookup, MkRegistrationMissing, MkSimpLemma)
+  import Cinch.Elaboration (MkSyntaxBinding, MkValueBinding, MutationState, PDKArg, PDKData, PDKEnd, PDKList, PDKNat, PDKString)
+  import Cinch.Elaboration (PDKTuple, PDKType, PromotedCtorInfo, PromotedDataKind, SourceMethod, TemporalRow, checked-body-binding)
+  import Cinch.Elaboration (checked-c-export, checked-c-exports, checked-conditional-target, checked-foreign-plan)
+  import Cinch.Elaboration (checked-guarded-binding, checked-intrinsic-symbol, checked-method-matches, checked-name)
+  import Cinch.Elaboration (checked-primitive-implementation, checked-role, checked-scheme, conditional-role, contexts)
+  import Cinch.Elaboration (core-value-identity, elaboration-bindings, elaboration-class-context, elaboration-classes)
+  import Cinch.Elaboration (elaboration-closed-mutation-quotes, elaboration-core, elaboration-core-contracts-closed)
+  import Cinch.Elaboration (elaboration-core-sources, elaboration-data, elaboration-data-families, elaboration-data-param-kinds)
+  import Cinch.Elaboration (elaboration-declarations, elaboration-effects, elaboration-instances, elaboration-intrinsic-origins)
+  import Cinch.Elaboration (elaboration-law-observations, elaboration-method-scope, elaboration-mutation-copyable)
+  import Cinch.Elaboration (elaboration-mutation-globals, elaboration-mutation-laws, elaboration-native-core)
+  import Cinch.Elaboration (elaboration-promoted-ctors, elaboration-promoted-fns, elaboration-proof-todos)
+  import Cinch.Elaboration (elaboration-repr-assumptions, elaboration-repr-sites, elaboration-rewrite-assumptions)
+  import Cinch.Elaboration (elaboration-type-families, elaboration-typed-contracts-representable, env-body-context)
+  import Cinch.Elaboration (env-guarded-bindings, family-ctors, function-clauses, guarded-members, has, has-definition)
+  import Cinch.Elaboration (lookup-binding, mutation-global-bindings, native-primitive-definitions, portable-default-export-global)
+  import Cinch.Elaboration (portable-default-export-lookup, portable-default-export-table, portable-default-global)
+  import Cinch.Elaboration (predicate-syntax, primitive-type, same-type, scalar-intrinsic-scheme, scalar-promise-matches)
+  import Cinch.Elaboration (source-class-default-clauses, source-class-default-symbol, source-conditional-head)
+  import Cinch.Elaboration (source-method-symbol, source-primitive-bindings, starts-with-b-dot, starts-with-i-dot)
+  import Cinch.Elaboration (starts-with-m-dot, zero)
 
   export needs-inference, infer-program, elaborate-program, elaborate-with-interfaces, elaborate-with-admitted-interfaces, elaborate-for-lsp, inspect-program-machines
   export elaborate-with-interfaces-tuned, elaborate-with-admitted-interfaces-tuned
@@ -112,57 +140,12 @@ module Cinch.Infer where
     ParsedImport :: String -> Option TypeExpr -> ImportedSyntax
     QualifiedImport :: Json -> TypeExpr -> ImportedSyntax
 
-  data PromotedDataKind where
-    PDKType :: PromotedDataKind
-    PDKNat :: PromotedDataKind
-    PDKString :: PromotedDataKind
-    PDKList :: PromotedDataKind -> PromotedDataKind
-    PDKTuple :: PromotedDataKind -> PromotedDataKind
-    PDKData :: String -> PromotedDataKind -> PromotedDataKind
-    PDKArg :: PromotedDataKind -> PromotedDataKind -> PromotedDataKind
-    PDKEnd :: PromotedDataKind
-
-  record PromotedCtorInfo where
-    ctor-symbol :: String
-    ctor-parent :: String
-    ctor-fields :: PromotedDataKind
-
-  record DataFamilyInfo where
-    family-name :: String
-    family-params :: List Quant
-    family-patterns :: List (List UType)
-    family-ctors :: List (String, Scheme)
-
-  record FamilyIndex where
-    pcs-map :: HashMap String PromotedCtorInfo
-    pks-map :: HashMap String (List (Option PromotedDataKind))
-    pfs-map :: HashMap String PromotedFn
-    prs-map :: HashMap String String
-    tfs-map :: HashMap String TypeFamilyRuleSet
-    val-sigs-map :: HashMap String Scheme
-    clause-map :: HashMap String (List (List Pat, Expr))
-    corec-map :: HashMap String Bool
-    corec-proof-map :: HashMap String Bool
   empty-family-index :: FamilyIndex
   empty-family-index = FamilyIndex hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty hash-map-empty
 
-  record FamilyContext where
-    tfs :: List TypeFamilyRuleSet
-    dfs :: List DataFamilyInfo
-    pcs :: List PromotedCtorInfo
-    pks :: List (String, List (Option PromotedDataKind))
-    pfs :: List PromotedFn
-    prs :: List (String, String)
-    findex :: FamilyIndex
   empty-family-context :: FamilyContext
   empty-family-context = FamilyContext [] [] [] [] [] [] empty-family-index
 
-  starts-with-m-dot :: String -> Bool
-  starts-with-m-dot s = ge-i64 (string-compare s "m.") 0 && lt-i64 (string-compare s "m/") 0
-  starts-with-i-dot :: String -> Bool
-  starts-with-i-dot s = ge-i64 (string-compare s "i.") 0 && lt-i64 (string-compare s "i/") 0
-  starts-with-b-dot :: String -> Bool
-  starts-with-b-dot s = ge-i64 (string-compare s "b.") 0 && lt-i64 (string-compare s "b/") 0
   starts-with-dollar-under :: String -> Bool
   starts-with-dollar-under s = ge-i64 (string-compare s "$_") 0 && lt-i64 (string-compare s "$`") 0
   index-tfs-list :: List TypeFamilyRuleSet -> HashMap String TypeFamilyRuleSet -> HashMap String TypeFamilyRuleSet
@@ -379,158 +362,11 @@ module Cinch.Infer where
   -- environment longer than the sealed one is the same fold over the local
   -- prefix followed by this record, because every later binding sits in front
   -- of the marker and none behind it.
-  record EnvCache where
-    instances :: InstanceInventory
-    guarded :: List GuardedBinding
-    givens :: List CoreGiven
-    proof-core :: ProofScope
-
-  data ConditionalOrigin where
-    ImportedMethod :: ConditionalOrigin
-    SourceMethod :: Bool -> ConditionalOrigin
-  conditional-role :: ConditionalOrigin -> String
-  conditional-role origin = case origin of ImportedMethod -> "external"; SourceMethod flag -> "value"
   implicit-method :: ConditionalOrigin -> Bool
   implicit-method origin = case origin of ImportedMethod -> True; SourceMethod flag -> flag
 
-  data CheckedBinding where
-    MkCheckedBinding :: String -> Scheme -> String -> CheckedBinding
-    MkForeignExport :: String -> ForeignPlan -> CheckedBinding
-    MkForeignBinding :: String -> Scheme -> ForeignPlan -> CheckedBinding
-    MkBodyBinding :: BodyBinding -> CheckedBinding
-    MkCheckedBodies :: ProofScope -> CheckedBinding
-    MkProofDefinition :: CoreDefinition -> CheckedBinding
-    -- The module environment's cache entry: the checked body contracts, the
-    -- position of each name's first binding in the rest of the list, the
-    -- rest of the list as a balanced tree, and the projections above. A
-    -- binding cannot live in the map directly: a recursive occurrence nested
-    -- inside another type constructor is outside the positivity discipline.
-    -- So the map gives a position and the tree, which is built from this
-    -- family's own constructor, turns the position into the binding in a
-    -- number of steps logarithmic in the module rather than linear in it.
-    MkBodyContext :: BodyBindings -> HashMap String Nat -> CheckedBinding -> EnvCache -> CheckedBinding
-    -- An interior node of that tree: the number of bindings under the left
-    -- branch, then the two branches. A leaf is the binding itself. A node
-    -- lives only under a cache entry and is never an element of an
-    -- environment.
-    MkBindingIndex :: Nat -> CheckedBinding -> CheckedBinding -> CheckedBinding
-    MkBindingTrie :: Nat -> CheckedBinding -> CheckedBinding
-    -- Temporary lookup boundary used only while adding a declaration's
-    -- bindings. Pure algebraic data (name -> slot index + binary trie over
-    -- slots) so `CheckedBinding` and `Elaboration` satisfy `Share`.
-    MkRegistrationLookup :: HashMap String Nat -> CheckedBinding -> CheckedBinding
-    MkRegNode :: CheckedBinding -> CheckedBinding -> CheckedBinding -> CheckedBinding
-    MkRegistrationMissing :: CheckedBinding
-    MkMethodBinding :: String -> Scheme -> String -> Nat -> CheckedBinding
-    MkConditionalBinding :: ConditionalOrigin -> String -> String -> Nat -> String -> UType -> Scheme -> Option GuardedBinding -> CheckedBinding
-    MkGivenBinding :: String -> UType -> String -> CheckedBinding
-    MkLocalBinding :: String -> Scheme -> Nat -> Nat -> CheckedBinding
-    MkRefinedLocal :: String -> UType -> UType -> Nat -> Nat -> CheckedBinding
-    MkMemoBinding :: String -> UType -> Nat -> CheckedBinding
-    -- A strict, monomorphic let whose checked RHS has a total index form.
-    -- Its runtime slot remains distinct; only type conversion uses the RHS.
-    MkValueBinding :: String -> Scheme -> Nat -> Nat -> UType -> CheckedBinding
-    MkIntrinsicBinding :: String -> Scheme -> String -> CheckedBinding
-    MkProofBinding :: Span -> Option Span -> Proposition -> CheckedBinding
-    MkErasedBinding :: String -> UType -> Nat -> Span -> Option Span -> CheckedBinding
-    MkOverloadBinding :: String -> List String -> CheckedBinding
-    MkSyntaxBinding :: String -> CheckedBinding
-    MkCapabilityBinding :: String -> CheckedBinding
-    MkBvContext :: Nat -> List SpecDef -> List SpecRecordDef -> List (String, String) -> CheckedBinding
-    MkSimpLemma :: String -> Bool -> Scheme -> CheckedBinding
-  checked-name :: CheckedBinding -> String
-  checked-name b = case b of MkProofDefinition definition -> definition.name; MkCheckedBodies context -> ""; MkBodyContext context names index cache -> ""; MkBindingIndex half left right -> ""; MkBindingTrie count trie -> ""; MkRegistrationLookup names trie -> ""; MkRegNode value zero one -> ""; MkRegistrationMissing -> ""; MkBodyBinding binding -> binding-name binding; MkCheckedBinding name sc role -> name; MkForeignExport name plan -> ""; MkForeignBinding name sc plan -> name; MkMethodBinding name sc owner slot -> name; MkConditionalBinding origin name owner slot dictionary head sc guarded -> name; MkGivenBinding name ty symbol -> name; MkLocalBinding name sc id level -> name; MkRefinedLocal name orig ref id level -> name; MkMemoBinding name ty id -> name; MkValueBinding name sc id level value -> name; MkIntrinsicBinding name sc symbol -> name; MkProofBinding origin invalidated fact -> ""; MkErasedBinding name predicate id origin invalidated -> name; MkOverloadBinding name candidates -> name; MkSyntaxBinding name -> name; MkCapabilityBinding name -> ""; MkBvContext wb defs recs cache -> ""; MkSimpLemma name is-simp sc -> ""
-  checked-scheme :: CheckedBinding -> Scheme
-  checked-scheme b = case b of MkProofDefinition definition -> definition.scheme; MkCheckedBodies context -> mono UError; MkBodyContext context names index cache -> mono UError; MkBindingIndex half left right -> mono UError; MkBindingTrie count trie -> mono UError; MkRegistrationLookup names trie -> mono UError; MkRegNode value zero one -> mono UError; MkRegistrationMissing -> mono UError; MkBodyBinding binding -> binding-scheme binding; MkCheckedBinding name sc role -> sc; MkForeignExport name plan -> mono UError; MkForeignBinding name sc plan -> sc; MkMethodBinding name sc owner slot -> sc; MkConditionalBinding origin name owner slot dictionary head sc guarded -> sc; MkGivenBinding name ty symbol -> mono ty; MkLocalBinding name sc id level -> sc; MkRefinedLocal name orig ref id level -> mono ref; MkMemoBinding name ty id -> mono ty; MkValueBinding name sc id level value -> sc; MkIntrinsicBinding name sc symbol -> sc; MkProofBinding origin invalidated fact -> mono UError; MkErasedBinding name predicate id origin invalidated -> mono predicate; MkOverloadBinding name candidates -> mono UError; MkSyntaxBinding name -> mono UError; MkCapabilityBinding name -> mono UError; MkBvContext wb defs recs cache -> mono UError; MkSimpLemma name is-simp sc -> sc
-  checked-role :: CheckedBinding -> String
-  checked-role b = case b of MkProofDefinition definition -> "closed-proof"; MkCheckedBodies context -> "checked-bodies"; MkBodyContext context names index cache -> "body-context"; MkBindingIndex half left right -> "binding-index"; MkBindingTrie count trie -> "binding-trie"; MkRegistrationLookup names trie -> "registration-lookup"; MkRegNode value zero one -> "registration-node"; MkRegistrationMissing -> "registration-missing"; MkBodyBinding binding -> binding-role binding; MkCheckedBinding name sc role -> role; MkForeignExport name plan -> "foreign-export"; MkForeignBinding name sc plan -> "foreign"; MkMethodBinding name sc owner slot -> "method"; MkConditionalBinding origin name owner slot dictionary head sc guarded -> conditional-role origin; MkGivenBinding name ty symbol -> "dictionary"; MkLocalBinding name sc id level -> "local"; MkRefinedLocal name orig ref id level -> "local"; MkMemoBinding name ty id -> "local"; MkValueBinding name sc id level value -> "local"; MkIntrinsicBinding name sc symbol -> "intrinsic"; MkProofBinding origin invalidated fact -> "proof"; MkErasedBinding name predicate id origin invalidated -> "erased-proof"; MkOverloadBinding name candidates -> "overload"; MkSyntaxBinding name -> "builtin-syntax"; MkCapabilityBinding name -> "capability"; MkBvContext wb defs recs cache -> "bv-context"; MkSimpLemma name is-simp sc -> "simp-lemma"
-  -- Retain the declaring instance/slot for backend authorization. This
-  -- does not introduce a source binding for the private implementation.
-  checked-conditional-target :: CheckedBinding -> Option (String, String, Nat)
-  checked-conditional-target binding = case binding of
-    MkConditionalBinding ImportedMethod name owner slot dictionary head sc guarded -> Some (owner, interface-global dictionary, slot)
-    other -> None
-  source-conditional-head :: String -> List CheckedBinding -> Option UType
-  source-conditional-head identity bindings = case bindings of
-    [] -> None
-    (MkConditionalBinding (SourceMethod flag) name owner slot dictionary head sc guarded) : rest ->
-      if identity == dictionary then Some head else source-conditional-head identity rest
-    other : rest -> source-conditional-head identity rest
-  checked-method-matches :: CheckedBinding -> String -> String -> Nat -> Bool
-  checked-method-matches binding name owner slot = case binding of
-    MkMethodBinding actual sc declaring index -> name == actual && owner == declaring && slot == index
-    other -> False
-  checked-c-export :: CheckedBinding -> Option (String, ForeignPlan)
-  checked-c-export binding = case binding of MkForeignExport name plan -> Some (name, plan); other -> None
-  checked-c-exports :: List CheckedBinding -> List (String, ForeignPlan)
-  checked-c-exports bindings = case bindings of
-    [] -> []
-    binding : rest -> (case checked-c-export binding of Some entry -> entry : (checked-c-exports rest); None -> checked-c-exports rest)
-
-  checked-foreign-plan :: CheckedBinding -> Option ForeignPlan
-  checked-foreign-plan binding = case binding of MkForeignBinding name scheme plan -> Some plan; other -> None
-  -- The runtime intrinsic a checked binding names, when it is one. The
-  -- canonical symbol selects the arithmetic total body the intrinsic's
-  -- scheme carries.
-  checked-intrinsic-symbol :: CheckedBinding -> Option String
-  checked-intrinsic-symbol binding = case binding of MkIntrinsicBinding name scheme symbol -> Some symbol; other -> None
-  checked-body-binding :: CheckedBinding -> Option BodyBinding
-  checked-body-binding binding = case binding of MkBodyBinding body -> Some body; other -> None
-  -- Checked equations remain separate from definitional conversion and
-  -- from the sample observations reported by an instance.
-  record CheckedRewrite where
-    field0 :: String
-    field1 :: CoreTerm
-    field2 :: CoreTerm
-    field3 :: Option CoreTerm
-    field4 :: Option String
-  rewrite-assumptions :: List CheckedRewrite -> List (String, String)
-  rewrite-assumptions rules = case rules of
-    [] -> []
-    (CheckedRewrite name lhs rhs guard (Some identity)) : rest -> (name, identity) : (rewrite-assumptions rest)
-    other : rest -> rewrite-assumptions rest
-
-  -- One verified temporal contract (core specification section 10): the
-  -- definition and contract it names, the kind and formula, the stated
-  -- assumptions, and the verification's own argument. The rows are the
-  -- interface facts and manifest rows a consumer reads.
-  record TemporalRow where
-    row-definition :: String
-    row-name :: String
-    row-kind :: String
-    row-formula :: String
-    row-assumptions :: List String
-    row-result :: String
-
-  record Elaboration where
-    errors :: List Diagnostic
-    source-bindings :: List CheckedBinding
-    contexts :: List Json
-    source-core :: List CoreDefinition
-    source-data :: List CoreData
-    effects :: List CoreEffect
-    descriptions :: CoreClassContext
-    instances :: List CoreInstance
-    declarations :: List Decl
-    observations :: List (String, String, String, String)
-    rewrites :: List CheckedRewrite
-    temporal :: List TemporalRow
-    fams :: FamilyContext
-    proof-todos :: List (String, String)
-    proof-goals :: List ProofGoalSnapshot
-    mutation-state :: MutationState
-    source-profile :: Option TargetProfile
-  record MutationState where
-    laws :: List CheckedMutationLaw
-    origins :: List IntrinsicOrigin
-    quotes :: List ClosedMutationQuote
-    copy-contexts :: List (List String, TypingContext)
   merge-mutation-state :: MutationState -> MutationState -> MutationState
   merge-mutation-state a b = MutationState (a.laws <> b.laws) (a.origins <> b.origins) (a.quotes <> b.quotes) (a.copy-contexts <> b.copy-contexts)
-  elaboration-mutation-laws :: Elaboration -> List CheckedMutationLaw
-  elaboration-mutation-laws e = case e.errors of [] -> e.mutation-state.laws; other -> []
-  elaboration-intrinsic-origins :: Elaboration -> List IntrinsicOrigin
-  elaboration-intrinsic-origins e = case e.errors of [] -> e.mutation-state.origins; other -> []
   normalized-intrinsic-origins :: Store -> List IntrinsicOrigin
   normalized-intrinsic-origins st = map (\origin -> IntrinsicOrigin ((origin :: IntrinsicOrigin).owner) (origin.s) (origin.runtime-symbol) (origin.defining-symbol) (normalize st (origin.ty)) (origin.quoted-source)) (store-intrinsic-origins st)
 
@@ -623,121 +459,10 @@ module Cinch.Infer where
     [] -> result
     (CPVar sp ty id name) : rest -> UFun ty (mutation-law-arrow rest result)
     other -> UError
-  elaboration-rewrite-assumptions :: Elaboration -> List (String, String)
-  elaboration-rewrite-assumptions e = case e.errors of [] -> rewrite-assumptions (e.rewrites); other -> []
-  elaboration-proof-todos :: Elaboration -> List (String, String)
-  elaboration-proof-todos e = case e.errors of [] -> filter-non-repr-sites (e.proof-todos); other -> []
-  elaboration-repr-sites :: Elaboration -> List (String, String)
-  elaboration-repr-sites e = case e.errors of [] -> extract-repr-sites (e.proof-todos); other -> []
-  elaboration-repr-assumptions :: Elaboration -> List (String, String)
-  elaboration-repr-assumptions e = case e.errors of [] -> extract-repr-assumps (e.proof-todos); other -> []
-  filter-non-repr-sites :: List (String, String) -> List (String, String)
-  filter-non-repr-sites xs = case xs of
-    [] -> []
-    (k, v) : rest -> if string-starts-with "#repr-site:" k || string-starts-with "#repr-assump:" k then filter-non-repr-sites rest else (k, v) : (filter-non-repr-sites rest)
-  extract-repr-sites :: List (String, String) -> List (String, String)
-  extract-repr-sites xs = case xs of
-    [] -> []
-    (k, v) : rest -> if string-starts-with "#repr-site:" k then (string-drop 11 k, v) : (extract-repr-sites rest) else extract-repr-sites rest
-  extract-repr-assumps :: List (String, String) -> List (String, String)
-  extract-repr-assumps xs = case xs of
-    [] -> []
-    (k, v) : rest -> if string-starts-with "#repr-assump:" k then (string-drop 13 k, v) : (extract-repr-assumps rest) else extract-repr-assumps rest
-  elaboration-law-observations :: Elaboration -> List (String, String, String, String)
-  elaboration-law-observations e = case e.errors of [] -> e.observations; other -> []
-  elaboration-bindings :: Elaboration -> List CheckedBinding
-  elaboration-bindings e = case e.errors of [] -> e.source-bindings; other -> []
-  elaboration-mutation-globals :: Elaboration -> List MutationGlobal
-  elaboration-mutation-globals elaboration = mutation-global-bindings (elaboration-bindings elaboration)
-  mutation-global-bindings :: List CheckedBinding -> List MutationGlobal
-  mutation-global-bindings bindings = case bindings of
-    [] -> []
-    binding : rest -> let more = mutation-global-bindings rest in
-      let scheme = checked-scheme binding in
-      case binding of
-        MkIntrinsicBinding name sc runtime -> MutationGlobal name (CUse zero (scheme-body sc) runtime "intrinsic" []) sc : more
-        MkCheckedBinding name sc role -> if role == "compiler-core-value" || role == "closed-proof" then more else MutationGlobal name (CUse zero (scheme-body sc) name role []) sc : more
-        MkForeignBinding name sc plan -> MutationGlobal name (CUse zero (scheme-body sc) name "foreign" []) sc : more
-        MkBodyBinding body -> MutationGlobal (checked-name binding) (CUse zero (scheme-body scheme) (checked-name binding) (checked-role binding) []) scheme : more
-        other -> more
   elaboration-all-bindings :: Elaboration -> List CheckedBinding
   elaboration-all-bindings e = e.source-bindings
-  elaboration-core-sources :: Elaboration -> Option TotalCoreSources
-  elaboration-core-sources result = case result.errors of
-    [] -> Some (total-core-sources-with-declarations (result.source-profile) (result.source-core) (result.source-data) (source-primitive-bindings (result.source-bindings)))
-    other -> None
   elaboration-proof-goals :: Elaboration -> List ProofGoalSnapshot
   elaboration-proof-goals e = e.proof-goals
-  elaboration-method-scope :: Elaboration -> ProofScope
-  elaboration-method-scope result = let env = elaboration-bindings result in
-    with-proof-core-sources (total-core-sources-with-declarations (result.source-profile) (elaboration-core result) (elaboration-data result) (source-primitive-bindings env))
-      (with-guarded-bindings (env-guarded-bindings env) (with-checked-body-bindings (env-body-context env) (make-proof-scope [] [])))
-  elaboration-core :: Elaboration -> List CoreDefinition
-  elaboration-core e = case e.errors of [] -> e.source-core; other -> []
-
-  -- A retained proof may cite actual helper or instance bodies. Recheck
-  -- it against the same checked declaration context, not an empty world.
-  -- The standalone Core API deliberately keeps its stricter empty context.
-  elaboration-core-contracts-closed :: Elaboration -> Bool
-  elaboration-core-contracts-closed result = case result.errors of
-    [] -> let bindings = result.source-bindings in
-      closed-elaboration-definitions (result.source-profile) ((result.fams).tfs) ((result.fams).pfs) (env-body-context bindings) (env-guarded-bindings bindings) (result.effects) (result.source-data) (source-primitive-bindings bindings) (result.source-core)
-    other -> False
-  closed-elaboration-definitions :: Option TargetProfile -> List TypeFamilyRuleSet -> List PromotedFn -> BodyBindings -> List GuardedBinding -> List CoreEffect -> List CoreData -> List (String, Scheme, PrimitiveImplementation) -> List CoreDefinition -> Bool
-  closed-elaboration-definitions profile families promoted bodies guards effects datas primitives definitions =
-    closed-elaboration-definitions-with-sources families promoted bodies guards effects (total-core-sources-with-declarations profile definitions datas primitives) definitions
-  closed-elaboration-definitions-with-sources :: List TypeFamilyRuleSet -> List PromotedFn -> BodyBindings -> List GuardedBinding -> List CoreEffect -> TotalCoreSources -> List CoreDefinition -> Bool
-  closed-elaboration-definitions-with-sources families promoted bodies guards effects sources definitions = case definitions of
-    [] -> True
-    definition : rest -> core-definition-checked-contracts-closed-with-sources families promoted bodies guards effects sources definition
-      && closed-elaboration-definitions-with-sources families promoted bodies guards effects sources rest
-
-  -- Portable AST/interface representation retains explicit assumptions.
-  -- This is distinct from the strict proof/body authority above.
-  elaboration-typed-contracts-representable :: Elaboration -> Bool
-  elaboration-typed-contracts-representable result = case elaboration-core-sources result of
-    Some sources -> let bindings = result.source-bindings in
-      represented-elaboration-definitions ((result.fams).tfs) ((result.fams).pfs)
-        (env-body-context bindings) (env-guarded-bindings bindings) (result.effects) (Some sources) (result.source-core)
-    None -> False
-  represented-elaboration-definitions :: List TypeFamilyRuleSet -> List PromotedFn -> BodyBindings -> List GuardedBinding -> List CoreEffect -> Option TotalCoreSources -> List CoreDefinition -> Bool
-  represented-elaboration-definitions families promoted bodies guards effects sources definitions = case definitions of
-    [] -> True
-    definition : rest -> core-definition-typed-contracts-closed families promoted bodies guards effects sources definition
-      && represented-elaboration-definitions families promoted bodies guards effects sources rest
-
-  -- Only a successful elaboration exposes its defining declarations.
-  -- Interface provenance comes from these resolved, checked definitions.
-  elaboration-declarations :: Elaboration -> List Decl
-  elaboration-declarations e = case e.errors of [] -> e.declarations; other -> []
-
-  elaboration-data :: Elaboration -> List CoreData
-  elaboration-data e = case e.errors of [] -> e.source-data; other -> []
-
-  elaboration-effects :: Elaboration -> List CoreEffect
-  elaboration-effects e = case e.errors of [] -> e.effects; other -> []
-
-  elaboration-classes :: Elaboration -> List CoreClass
-  elaboration-classes e = case e.errors of [] -> (e.descriptions).classes; other -> []
-  elaboration-class-context :: Elaboration -> CoreClassContext
-  elaboration-class-context e = case e.errors of [] -> e.descriptions; other -> CoreClassContext [] []
-  elaboration-instances :: Elaboration -> List CoreInstance
-  elaboration-instances e = case e.errors of [] -> e.instances; other -> []
-  elaboration-type-families :: Elaboration -> List TypeFamilyRuleSet
-  elaboration-type-families e = case e.errors of [] -> (e.fams).tfs; other -> []
-  elaboration-data-families :: Elaboration -> List DataFamilyInfo
-  elaboration-data-families e = case e.errors of [] -> (e.fams).dfs; other -> []
-  elaboration-promoted-ctors :: Elaboration -> List PromotedCtorInfo
-  elaboration-promoted-ctors e = case e.errors of [] -> (e.fams).pcs; other -> []
-  elaboration-data-param-kinds :: Elaboration -> List (String, List (Option PromotedDataKind))
-  elaboration-data-param-kinds e = case e.errors of [] -> (e.fams).pks; other -> []
-  elaboration-promoted-fns :: Elaboration -> List PromotedFn
-  elaboration-promoted-fns e = case e.errors of [] -> (e.fams).pfs; other -> []
-  -- The verified temporal contracts, in declaration order (core
-  -- specification section 10): the interface facts and manifest rows.
-
-  zero :: Span
-  zero = Span 0 0 1 1
   unsupported-import :: String -> String -> String
   unsupported-import category name =
     case category of
@@ -756,8 +481,6 @@ module Cinch.Infer where
     other -> string-concat-all ["declaration needs dictionary, effect or dependent elaboration: ", (case decl-name other of Some name -> name; None -> "<anonymous>")]
   bad :: Span -> String -> Store -> (UType, Store)
   bad sp message st = (UError, add-error sp message st)
-  has :: String -> List String -> Bool
-  has name names = case names of [] -> False; n : rest -> name == n || has name rest
   field :: String -> Json -> Json
   field name doc = case doc of JObj key value rest -> if name == key then value else field name rest; other -> JNull
 
@@ -882,8 +605,6 @@ module Cinch.Infer where
 
   primitive :: String -> Bool
   primitive name = has name ["Int", "Nat", "Bool", "Unit", "()", "String", "Char", "Bytes", "Sym", "Isize", "Usize", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "I128", "U128", "F32", "F64"]
-  primitive-type :: String -> UType
-  primitive-type name = UCon (if name == "()" then "Unit" else name) KType
   literal-type :: TypeContext -> String -> UType
   literal-type kinds name = if name == "String" then
     (case context-kind (global-data-string-string) kinds of
@@ -4736,23 +4457,6 @@ module Cinch.Infer where
   -- tree gives the binding at that position. The entry seals what is below
   -- it: `invalidate-proof-bindings` stops there and every other walk either
   -- stops or reads, so the tree built at the seal is the list.
-  lookup-binding :: String -> List CheckedBinding -> Option CheckedBinding
-  lookup-binding name env = case env of
-    [] -> None
-    (MkRegistrationLookup names trie) : rest -> (case hash-map-lookup name names of
-      None -> None
-      Some slot -> case reg-trie-lookup slot trie of
-        MkRegistrationMissing -> None
-        found -> Some found)
-    b : rest -> if name == checked-name b then Some b else case b of
-      MkBodyContext context names index cache -> (case hash-map-lookup name names of
-        None -> None
-        Some position -> binding-at index position)
-      other -> lookup-binding name rest
-  reg-trie-lookup :: Nat -> CheckedBinding -> CheckedBinding
-  reg-trie-lookup key trie = case trie of
-    MkRegNode value zero one -> if key == 0 then value else if key % 2 == 0 then reg-trie-lookup (key / 2) zero else reg-trie-lookup (key / 2) one
-    other -> MkRegistrationMissing
   reg-trie-insert :: Nat -> CheckedBinding -> CheckedBinding -> CheckedBinding
   reg-trie-insert key binding trie = case trie of
     MkRegNode value zero one -> if key == 0 then MkRegNode binding zero one
@@ -4761,16 +4465,6 @@ module Cinch.Infer where
     other -> if key == 0 then MkRegNode binding MkRegistrationMissing MkRegistrationMissing
       else if key % 2 == 0 then MkRegNode MkRegistrationMissing (reg-trie-insert (key / 2) binding MkRegistrationMissing) MkRegistrationMissing
       else MkRegNode MkRegistrationMissing MkRegistrationMissing (reg-trie-insert (key / 2) binding MkRegistrationMissing)
-  binding-at :: CheckedBinding -> Nat -> Option CheckedBinding
-  binding-at index position = case index of
-    MkBindingIndex half left right -> if half <= position then binding-at right (position - half) else binding-at left position
-    MkBindingTrie count trie -> (case reg-trie-lookup position trie of
-      MkRegistrationMissing -> None
-      found -> Some found)
-    leaf -> if position == 0 then Some leaf else None
-  -- The balanced tree over the first `count` bindings of `env`, and the
-  -- bindings after them. Splitting the count rather than the list keeps the
-  -- build one pass.
   binding-tree :: Nat -> List CheckedBinding -> (CheckedBinding, List CheckedBinding)
   binding-tree count env =
     if count <= 1 then (case env of
@@ -5910,15 +5604,6 @@ module Cinch.Infer where
   without-binding name env = case env of
     [] -> []
     b : rest -> if name == checked-name b then without-binding name rest else b : (without-binding name rest)
-  source-class-default-symbol :: CoreClass -> CoreClassMethod -> String
-  source-class-default-symbol description member = string-concat-all ["#class-default:", description.name, ":", class-method-name member]
-  source-class-default-clauses :: CoreClass -> CoreClassMethod -> List Decl -> Option (List (List Pat, Expr))
-  source-class-default-clauses description member ds = case ds of
-    [] -> None
-    (DClass sp owner ps members) : rest -> if owner == description.name then
-      (let declarations = decls-of members in if has-definition (class-method-name member) declarations then Some (function-clauses (class-method-name member) declarations) else None)
-      else source-class-default-clauses description member rest
-    other : rest -> source-class-default-clauses description member rest
   source-class-default-members :: CoreClass -> List Decl -> List Decl -> List String -> List Decl
   source-class-default-members description all remaining seen = case remaining of
     [] -> []
@@ -5972,58 +5657,6 @@ module Cinch.Infer where
     Some original -> Some (expand-default-clauses original (scheme-body actual))
   -- Defining source and imported bindings have distinct internal encodings.
   -- Only a resolved global or kernel identity may cross this boundary.
-  portable-default-global :: String -> Option String
-  portable-default-global name =
-    if starts-with-b-dot name then Some name
-    else if starts-with-m-dot name || starts-with-i-dot name then
-      (case export-global name of Ok identity -> Some (interface-global identity); Err error -> None)
-    else if name == "True" || name == "False" then Some name
-    else None
-  portable-default-method :: String -> Nat -> List CoreClassMethod -> Option String
-  portable-default-method owner slot members = case members of
-    [] -> None
-    member : rest -> if slot == class-method-slot member then
-      (case export-global owner of
-        Ok identity -> Some (interface-global (string-concat-all [identity, ".", class-method-name member]))
-        Err error -> None)
-      else portable-default-method owner slot rest
-  portable-default-export-global :: List CheckedBinding -> List CoreClass -> String -> Option String
-  portable-default-export-global env classes name = case lookup-binding name env of
-    Some (MkMethodBinding symbol scheme owner slot) -> (case find-class owner classes of
-      Some description -> portable-default-method owner slot (description.methods)
-      None -> None)
-    other -> portable-default-global name
-  portable-default-class-map :: List CoreClass -> HashMap String CoreClass -> HashMap String CoreClass
-  portable-default-class-map classes acc = case classes of
-    [] -> acc
-    description : rest ->
-      let next = case hash-map-lookup (description.name) acc of Some _ -> acc; None -> hash-map-insert (description.name) description acc in
-      portable-default-class-map rest next
-  portable-default-export-table :: List CheckedBinding -> List CoreClass -> HashMap String (Option String)
-  portable-default-export-table env classes =
-    portable-default-export-rows (portable-default-class-map classes hash-map-empty) env hash-map-empty
-  portable-default-export-rows :: HashMap String CoreClass -> List CheckedBinding -> HashMap String (Option String) -> HashMap String (Option String)
-  portable-default-export-rows class-map env acc = case env of
-    [] -> acc
-    (MkMethodBinding symbol scheme owner slot) : rest ->
-      let next = case hash-map-lookup symbol acc of
-            Some _ -> acc
-            None ->
-              let resolved-target = case hash-map-lookup owner class-map of
-                    Some description -> portable-default-method owner slot (description.methods)
-                    None -> None in
-              hash-map-insert symbol resolved-target acc in
-      portable-default-export-rows class-map rest next
-    b : rest ->
-      let k = checked-name b in
-      let next = if k == "" then acc else case hash-map-lookup k acc of
-            Some _ -> acc
-            None -> hash-map-insert k (portable-default-global k) acc in
-      portable-default-export-rows class-map rest next
-  portable-default-export-lookup :: HashMap String (Option String) -> String -> Option String
-  portable-default-export-lookup table name = case hash-map-lookup name table of
-    Some result -> result
-    None -> portable-default-global name
   portable-default-row :: CoreClassMethod -> Json -> Option Json
   portable-default-row member rows = case rows of
     JArr row rest -> if contract-text (field "name" row) == class-method-name member
@@ -6276,8 +5909,6 @@ module Cinch.Infer where
   core-value-scheme scheme = case (scheme-params scheme, scheme-requirements scheme, scheme-body scheme) of
     ([q], [], UFun (UBound id name KType) (UCon result KType)) -> q.id == id && defining-identity result == "Effect.Test.Mutate.CoreExpr"
     other -> False
-  core-value-identity :: String -> Bool
-  core-value-identity name = defining-identity name == "Effect.Test.Mutate.core-value"
   core-value-binding :: String -> List CheckedBinding -> Bool
   core-value-binding name env = core-value-identity name && (case lookup-binding name env of Some binding -> checked-role binding == "compiler-core-value"; None -> False)
   infer-core-value :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> List (String, UType) -> Span -> Expr -> Store -> (CoreTerm, Store)
@@ -6583,36 +6214,6 @@ module Cinch.Infer where
           None -> check-native-binding-contracts classes kinds env rest (add-error sp "admitted native body has no rechecked defining binding" checked)
     other : rest -> check-native-binding-contracts classes kinds env rest st
   -- | Construct the closed builtin scheme without accepting an imported display name as nominal authority.
-  scalar-intrinsic-scheme :: ScalarOperation -> Scheme
-  scalar-intrinsic-scheme operation = mono (scalar-intrinsic-arrows (operation.operation-arguments)
-    (primitive-type (operation.operation-result.shape-name)))
-  scalar-promise-matches :: Span -> ScalarOperation -> Scheme -> Bool
-  scalar-promise-matches sp operation actual =
-    if scheme-equivalent actual (scalar-intrinsic-scheme operation) then True else
-    operation.operation-code == "widen" && (case (scheme-params actual, scheme-requirements actual, operation.operation-arguments) of
-      ([], [], [source]) ->
-        let input = primitive-type (source.shape-name) in
-        let output = primitive-type (operation.operation-result.shape-name) in
-        (case scheme-body actual of
-          UFun domain result -> same-type domain input && widening-result-matches sp input output result
-          UPi id name domain row result -> same-type domain input && same-type row (URow UEnd) &&
-            widening-result-matches sp input output (substitute-bound [(id, UIndex input (IRigid 0 "#widen-input" 0))] result)
-          other -> False)
-      other -> False)
-  widening-result-matches :: Span -> UType -> UType -> UType -> Bool
-  widening-result-matches sp input output result = if same-type result output then True else case refinement-view result of
-    URefine binder name carrier predicate -> same-type carrier output && (case
-      scoped-prove-refinement (make-proof-scope [(0, input), (1, output)] [])
-        [PCompare Equal (proof-variable 0) (proof-variable 1)] result (CLocal sp output 1 "#widen-result" []) of
-          Some certificate -> True
-          None -> False)
-    other -> False
-  -- | Preserve every scalar operand and the exact result nominal in its checked arrow spine.
-  scalar-intrinsic-arrows :: List ScalarShape -> UType -> UType
-  scalar-intrinsic-arrows arguments result = case arguments of
-    [] -> result
-    first : rest -> UFun (primitive-type (first.shape-name)) (scalar-intrinsic-arrows rest result)
-  -- | Admit a pure canonical scalar intrinsic only after checking its complete nominal scheme and ABI metadata.
   register-imported-scalar :: Span -> String -> TypeExpr -> Json -> Json -> List (String, Kind) -> TypeContext -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
   register-imported-scalar sp name syntax metadata row classes kinds env st =
     case (field "external" row, field "abi" row, field "effects" row, field "type" row, resolved-text metadata, field "total_body" metadata) of
@@ -7700,13 +7301,6 @@ module Cinch.Infer where
     (MkBodyContext context names index cache) : rest -> cache.proof-core
     (MkCheckedBodies context) : rest -> context
     other : rest -> env-proof-core-scope rest
-  env-body-context :: List CheckedBinding -> BodyBindings
-  env-body-context env = case env of
-    [] -> empty-body-bindings
-    (MkBodyContext context names index cache) : rest -> context
-    (MkCheckedBodies context) : rest -> context.bodies
-    (MkBodyBinding binding) : rest -> (case extend-body-bindings binding (env-body-context rest) of Some context -> context; None -> empty-body-bindings)
-    other : rest -> env-body-context rest
   checked-prefix-body-context :: List CheckedBinding -> Option BodyBindings
   checked-prefix-body-context env = case env of
     [] -> Some empty-body-bindings
@@ -13866,20 +13460,11 @@ module Cinch.Infer where
     [] : rest -> tuple-rows count rest
   spine-list :: UType -> List UType
   spine-list xs = case xs of UArg x rest -> x : (spine-list rest); other -> []
-  record ConstructorFamilies where
-    field0 :: HashMap String (List String)
-
   add-families :: List (String, List String) -> HashMap String (List String) -> ConstructorFamilies
   add-families rows table = case rows of
     [] -> ConstructorFamilies table
     (name, constructors) : rest -> add-families rest (hash-map-insert name constructors table)
 
-  family-ctors :: String -> ConstructorFamilies -> Option (List String)
-  family-ctors name (ConstructorFamilies table) = hash-map-lookup name table
-  -- Coverage can run before the patterns have inferred a scrutinee's head.
-  -- Learn only its nominal/tuple shape in the coverage store, never a
-  -- constructor's fixed indices. Branch checking still performs the actual
-  -- unification; its local equalities cannot justify dropping other branches.
   coverage-family-shape :: UType -> Store -> (UType, Store)
   coverage-family-shape ty st = case ty of
     UApp head argument -> (case coverage-family-shape head st of
@@ -14319,23 +13904,6 @@ module Cinch.Infer where
       check-overlap rest (if body-covers body then ps : earlier else earlier) ss
   clauses-full-arity :: List (List Pat, Expr) -> Nat -> Bool
   clauses-full-arity cs count = case cs of [] -> True; (ps, body) : rest -> list-length ps == count && clauses-full-arity rest count
-  has-definition :: String -> List Decl -> Bool
-  has-definition name ds = case ds of
-    [] -> False
-    d : rest -> case definition-name d of Some n -> name == n || has-definition name rest; None -> has-definition name rest
-  definition-name :: Decl -> Option String
-  definition-name d = case d of DFun s name cs -> Some name; other -> None
-  declaration-clauses :: String -> Decl -> List (List Pat, Expr)
-  declaration-clauses name d = case d of DFun s n cs -> if name == n then cs else []; other -> []
-  function-clauses :: String -> List Decl -> List (List Pat, Expr)
-  function-clauses name ds = collect-clauses name ds []
-  collect-clauses :: String -> List Decl -> List (List Pat, Expr) -> List (List Pat, Expr)
-  collect-clauses name ds backwards = case ds of
-    [] -> reverse backwards
-    d : rest -> collect-clauses name rest (reverse (declaration-clauses name d) <> backwards)
-  -- Keep the large declaration match out of the recursive list frame.
-  -- Complete top-level signatures make each body's inference independent;
-  -- seal it while its substitution cells are still near the store's head.
   check-body-declaration :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List CheckedBinding -> HashMap String Nat -> HashMap String (List (List Pat, Expr)) -> Decl -> Store -> (HashMap String Nat, Option CoreDefinition, Store)
   check-body-declaration classes kinds families env seen clauses d st = case d of
     DFun s name cs -> if indexed name seen then (seen, None, st)
@@ -15148,19 +14716,6 @@ module Cinch.Infer where
         let chunks = chunk-list (tuning-chunk-size tuning total) work in
         let batches = map (\batch -> check-body-work-batch classes kinds families env clauses st batch []) chunks in
         merge-body-outcomes (flatten-lists batches) backwards st
-  contexts :: List Decl -> List Json
-  contexts ds = case ds of
-    [] -> []
-    (DSource s name metadata) : rest -> metadata : (contexts rest)
-    DForeign s "import" "ccall" "cinch.compiler.core-value" name syntax : rest | core-value-identity name ->
-      JObj "category" (JStr "compiler-intrinsic") (JObj "binding" (JStr name) (JObj "identity" (JStr "cinch.compiler.core-value") JObjEnd)) : contexts rest
-    (DForeign s direction abi symbol name syntax) : rest -> case intrinsic-contract symbol of
-      Some (text, external) -> (JObj "category" (JStr "intrinsic")
-        (JObj "binding" (JStr name) (JObj "identity" (JStr symbol)
-          (JObj "external" (JStr external) (JObj "runtime_abi" (JNum runtime-abi-int)
-            (JObj "scheme" (JStr text) JObjEnd)))))) : (contexts rest)
-      None -> contexts rest
-    d : rest -> contexts rest
   finish-binding :: Store -> CheckedBinding -> CheckedBinding
   finish-binding st b = case b of
     MkBodyBinding binding -> b
@@ -15194,18 +14749,6 @@ module Cinch.Infer where
   finish-bindings st env = case env of [] -> []; (MkBodyContext context names index cache) : rest -> finish-bindings st rest; b : rest -> (finish-binding st b) : (finish-bindings st rest)
   -- Retain the actual checked canonical payload, including every dispatch
   -- variant and dependency. Selection metadata is not an implementation.
-  checked-primitive-implementation :: ForeignPlan -> PrimitiveImplementation
-  checked-primitive-implementation plan = case foreign-inline plan of
-    Some body -> InlinePrimitiveBody body
-    None -> ForeignPrimitiveBody (plan.boundary)
-  source-primitive-bindings :: List CheckedBinding -> List (String, Scheme, PrimitiveImplementation)
-  source-primitive-bindings bindings = case bindings of
-    [] -> []
-    (MkIntrinsicBinding name scheme symbol) : rest ->
-      (symbol, scheme, RuntimePrimitive ("runtime:" <> symbol)) : source-primitive-bindings rest
-    (MkForeignBinding name scheme plan) : rest ->
-      (name, scheme, checked-primitive-implementation plan) : source-primitive-bindings rest
-    other : rest -> source-primitive-bindings rest
   global-bindings :: Store -> List CheckedBinding -> GlobalDeclarations -> GlobalDeclarations
   global-bindings st bindings globals = case bindings of
     [] -> globals
@@ -15629,24 +15172,6 @@ module Cinch.Infer where
     None -> (expected, st)
     Some syntax -> case member-annotation-scheme classes kinds (scheme-params factory) syntax st of
       (annotated, checked) -> (annotated, if scheme-equivalent expected annotated || (closed-conditional-scheme factory && closed-conditional-scheme expected && closed-conditional-scheme annotated && conditional-precondition (scheme-body annotated) && scheme-equivalent expected (mono (conditional-erasure (scheme-body annotated)))) then checked else add-error (type-expr-span syntax) "instance method signature disagrees with the specialized class contract" checked)
-  proof-bounds-present :: TypeExpr -> Bool
-  proof-bounds-present bounds = case bounds of
-    TBound sp name predicate rest -> predicate-syntax predicate || proof-bounds-present rest
-    other -> False
-  guarded-annotation :: TypeExpr -> Bool
-  guarded-annotation syntax = case syntax of
-    TForall sp qs body -> guarded-annotation body
-    TUsing sp bounds body -> proof-bounds-present bounds
-    other -> False
-  guarded-members :: List Decl -> Bool
-  guarded-members declarations = case declarations of
-    (DSig sp name syntax) : rest -> guarded-annotation syntax || guarded-members rest
-    other : rest -> guarded-members rest
-    [] -> False
-  source-method-symbol :: String -> String -> String
-  source-method-symbol identity member = interface-global (string-concat-all [identity, ".", member])
-  -- Conditional implementations are ordinary private functions. There is
-  -- no source dictionary factory to project or pass to a generic caller.
   register-source-conditional :: ImportedClasses -> List (String, Kind) -> TypeContext -> Span -> Bool -> String -> Scheme -> List Decl -> List CheckedBinding -> Store -> (List CheckedBinding, Store)
   register-source-conditional rows classes kinds sp flag symbol head declarations env st =
     case (root-name (scheme-body head), export-global symbol) of
@@ -19485,15 +19010,6 @@ module Cinch.Infer where
   infer-program :: String -> Program -> List Diagnostic
   infer-program label p = (elaborate-program label p).errors
 
-  predicate-syntax :: TypeExpr -> Bool
-  predicate-syntax syntax = case syntax of
-    TInfix s op a b -> has op ["<", "<=", "==", "/=", ">=", ">", "&&", "||"]
-    TName s name -> name == "True" || name == "False"
-    TApp s (TName at name) (TArg first a (TArg second b (TArgsEnd end))) -> name == "Eq" || name == "Bisim"
-    TApp sp (TName at name) (TArg arg input (TArgsEnd end)) -> has name ["Not", "NonZero", "NotNull", "Ascii", "Ordered", "NotNaN", "Finite", "Positive", "NonNegative"]
-    other -> False
-  -- A structural `Finite value` predicate and the `Data.Finite` signature
-  -- share a short name. A declared type constructor wins in using contexts.
   predicate-syntax-in :: TypeContext -> TypeExpr -> Bool
   predicate-syntax-in kinds syntax = case syntax of
     TApp _ (TName _ "Finite") _ -> case context-kind "Finite" kinds of
@@ -19634,8 +19150,6 @@ module Cinch.Infer where
     TNegate sp body -> predicate-arithmetic-input kinds locals body
     TIndex sp text -> True
     other -> False
-  same-type :: UType -> UType -> Bool
-  same-type first second = case store-errors (unify (Span 0 0 1 1) first second (empty-store "predicate sort")) of [] -> True; other -> False
   predicate-index-value :: Span -> UType -> UType -> Store -> (UType, Store)
   predicate-index-value sp carrier value st = case value-carrier (type-kind (normalize st value)) of
     Some actual -> (case refinement-view actual of
@@ -20738,31 +20252,6 @@ module Cinch.Infer where
       (more, done) -> collect-conditional-instance-measures transitions sp rest classes more done
     other -> (kinds, st)
 
-  env-guarded-bindings :: List CheckedBinding -> List GuardedBinding
-  env-guarded-bindings env = case env of
-    [] -> []
-    (MkConditionalBinding origin name owner slot dictionary head sc (Some binding)) : rest -> binding : (env-guarded-bindings rest)
-    (MkBodyContext context names index cache) : rest -> cache.guarded
-    other : rest -> env-guarded-bindings rest
-
-  checked-guarded-binding :: CheckedBinding -> Option GuardedBinding
-  checked-guarded-binding binding = case binding of MkConditionalBinding origin name owner slot dictionary head sc guarded -> guarded; other -> None
-
-  -- ============ temporal contracts (core specification section 10) ============
-  --
-  -- A `contract <kind> <name> for <def> where { ... }` claims one temporal
-  -- formula over a definition's state transitions and states the
-  -- assumptions it relies on. `Cinch.TemporalCheck` decides each kind
-  -- against the definition's checked Core; this pass supplies that Core, the
-  -- formula's elaboration, and the interface fact and manifest row that
-  -- record the verdict.
-  --
-  -- The formula's scope is the definition's parameters: its pattern
-  -- variables, bound as locals with the carriers its signature gave them, so
-  -- a formula is checked as an ordinary boolean term over them and the
-  -- proposition it reads is over the same identities the write log names.
-
-  -- The contracts a module declares, in written order.
   module-contracts :: List Decl -> List (Span, String, String, String, List ContractClause)
   module-contracts declarations = case declarations of
     [] -> []
@@ -21383,27 +20872,3 @@ module Cinch.Infer where
                     (ClosedMutationQuote (origin.owner) (origin.s) operand term representation key opaque-id : backwards) done
   retained-quotation-handle :: Nat -> List ClosedMutationQuote -> Option ClosedMutationQuote
   retained-quotation-handle opaque-id quotes = case quotes of [] -> None; quote : rest -> if quote.quote-id == opaque-id then Some quote else retained-quotation-handle opaque-id rest
-  native-primitive-definitions :: List CheckedBinding -> List CoreDefinition
-  native-primitive-definitions bindings = case bindings of
-    [] -> []
-    binding : rest -> let more = native-primitive-definitions rest in case binding of
-      MkForeignBinding name scheme plan -> case checked-native-primitive name plan of Some definition -> definition : more; None -> more
-      other -> more
-  elaboration-native-core :: Elaboration -> List CoreDefinition
-  elaboration-native-core elaboration = elaboration-core elaboration <> native-primitive-definitions (elaboration-bindings elaboration)
-  elaboration-closed-mutation-quotes :: Elaboration -> List ClosedMutationQuote
-  elaboration-closed-mutation-quotes elaboration = case elaboration.errors of [] -> elaboration.mutation-state.quotes; other -> []
-
-  elaboration-mutation-copyable :: Elaboration -> String -> Result String (List CoreGiven -> UType -> Bool)
-  elaboration-mutation-copyable elaboration owner = case elaboration.errors of
-    [] -> case selected-mutation-copy-context owner (elaboration.mutation-state.copy-contexts) None of
-      Err message -> Err message
-      Ok context -> Ok (\givens -> \carrier -> mutation-copyable context givens carrier)
-    other -> Err "mutation ownership requires an error-free checked elaboration"
-  selected-mutation-copy-context :: String -> List (List String, TypingContext) -> Option TypingContext -> Result String TypingContext
-  selected-mutation-copy-context owner contexts found = case contexts of
-    [] -> case found of Some context -> Ok context; None -> Err "mutation target has no retained ordinary typing context"
-    (names, context) : rest -> if has owner names then (case found of
-      Some previous -> Err "mutation target has ambiguous retained ordinary typing contexts"
-      None -> selected-mutation-copy-context owner rest (Some context))
-      else selected-mutation-copy-context owner rest found

@@ -2,6 +2,7 @@
 module Main where
 
   import Cinch.Ast
+  import Cinch.Ast.Codec (program-unmodeled-count)
   import Cinch.Parse (parse-program)
   import Cinch.Resolve (resolve-program, prepare-admitted-resolution)
   import Cinch.Load (load-validated-interfaces)

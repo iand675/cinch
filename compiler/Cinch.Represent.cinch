@@ -26,7 +26,7 @@ module Cinch.Represent where
   import Cinch.Core
   import Cinch.Type
   import Cinch.Nominal (interface-global, qualify-resolved, resolved-text, decode-identity, global-data-core-list)
-  import Cinch.Parse (parse-scheme)
+  import Cinch.Parse.Type (parse-scheme)
   import Cinch.Report (Diagnostic)
   import Cinch.Document
   import Text.Lex (Span)

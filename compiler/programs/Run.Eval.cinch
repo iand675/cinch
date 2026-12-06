@@ -23,6 +23,7 @@ module Main where
 
   import Text.Lex (Span)
   import Cinch.Ast
+  import Cinch.Ast.Codec (program-unmodeled-count)
   import Cinch.Report (Diagnostic)
   import Cinch.Eval (Value, VInt, VStr, VChr, eval-expr-in-program, eval-main, value-equal, render-value)
   import Cinch.Parse (parse-program)

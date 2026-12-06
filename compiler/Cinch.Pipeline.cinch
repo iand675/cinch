@@ -20,7 +20,7 @@ module Cinch.Pipeline where
   import Cinch.Check (CheckedProgram, check-and-retain-with-interfaces, check-and-retain-with-admitted-interfaces, check-and-retain-with-interfaces-tuned, check-and-retain-with-admitted-interfaces-tuned, prepare-admitted-check, prepare-admitted-check-tuned, prepare-admitted-check-dynamic, with-generated)
   import Cinch.Core (CoreDefinition)
   import Cinch.CoreBody (dense-claims-verified)
-  import Cinch.Infer (elaboration-core, elaboration-data, elaboration-proof-todos, elaboration-method-scope, elaboration-repr-sites)
+  import Cinch.Elaboration (elaboration-core, elaboration-data, elaboration-proof-todos, elaboration-method-scope, elaboration-repr-sites)
   import Cinch.Type (Quant, KType, KFun, scheme-params)
   import Cinch.Driver (link-and-report, link-only-and-report)
   import Cinch.Ir (emit-checked-diagnostics, emit-checked-program)
@@ -50,7 +50,7 @@ module Cinch.Pipeline where
   import Cinch.Interface (fnv-source-hash, sha256-hex)
   import Cinch.TargetLiterals (target-literal-errors)
   import Cinch.Target (TargetProfile, selection-arch, target-ir-header, target-profile, target-view-program, host-profile)
-  import Cinch.PrimVerify (TvReport, tv-report-status, SourceResourceModel, SourceUnboundedResources, source-execution-context, source-execution-context-with-emission, source-execution-context-with-resource-model, source-execution-resource-assumption, validate-program-codegen-with-context, render-tv-reports)
+  import Cinch.Tv (TvReport, tv-report-status, SourceResourceModel, SourceUnboundedResources, source-execution-context, source-execution-context-with-emission, source-execution-context-with-resource-model, source-execution-resource-assumption, validate-program-codegen-with-context, render-tv-reports)
   import Cinch.Mutate (CompileFailCase, extract-compile-fail-program, inject-compile-fail-case, verify-compile-fail-result, has-any-compile-fail-or-mutation-attr, check-program-mutations, collect-cli-mutation-entries, collect-program-mutants, strip-mutate-and-cf-attrs, check-one-mutant-verify, GeneratedMutant, mutant-id, mutant-module, mutant-fn, mutant-mutator, mutant-desc, MutantVerdict, MkMutantVerdict, verdict-id, verdict-module, verdict-fn, verdict-mutator, verdict-desc, verdict-status, verdict-detail, build-schemata-program, render-mutation-json, render-mutation-human, count-survived-verdicts)
   import Cinch.Mutate (collect-mutation-entries, prepare-mutation-baseline, count-unresolved-verdicts)
   import Algebra.Semigroup

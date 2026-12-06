@@ -3,7 +3,8 @@
 -- capturing that same prefix and the dictionary being constructed.
 module Cinch.Instance where
   import Cinch.Type
-  import Cinch.Ast (LawSyntax, source-law-document)
+  import Cinch.Ast (LawSyntax)
+  import Cinch.Ast.Codec (source-law-document)
   import Cinch.Document (canonical-bytes)
   import Data.Bytes (bytes-compare)
   import Cinch.Core
