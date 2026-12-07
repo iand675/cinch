@@ -113,9 +113,9 @@ module Main where
     metadata-from (wrapping-add-u32 cp 1) end next else hash
 
   -- | Collect immutable standard rule observations in order with bounded traversal stack.
-  standard-rules :: Nat -> List UnicodeCaseRange -> List UnicodeCaseRange
-  standard-rules count out = if count > 0 then
-    let index = count - 1 in case unicode-case-range-at index of
+  standard-rules :: U64 -> List UnicodeCaseRange -> List UnicodeCaseRange
+  standard-rules count out = if gt-u64 count 0 then
+    let index = wrapping-sub-u64 count 1 in case unicode-case-range-at index of
       None -> out
       Some rule -> standard-rules index (Cons rule out)
     else out

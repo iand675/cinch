@@ -9,12 +9,11 @@ module Data.Pe where
   import Data.Bytes
   import Data.List
   import Data.Machine
-  import Data.Nat
+  import Data.Nat (checked-nat-from-i64, nat-from-i64)
   import Data.Option
   import Data.Result
   import Data.String
   import Text.Binary (ByteOrder, LittleEndian, binary-read-u16, binary-read-u32, binary-read-u64)
-  import Text.Show (nat-to-string)
 
   export PeError, PeTruncated, PeBadSignature, PeUnsupportedMachine, PeUnsupportedOptionalMagic, PeInvalidHeader, PeInvalidSection, PeInvalidTable, pe-error-message
   export PeMachine, PeMachineUnknown, PeMachineI386, PeMachineAmd64, PeMachineArm, PeMachineArmnt, PeMachineArm64, PeMachineRiscv32, PeMachineRiscv64, PeMachineOther, pe-machine-code
@@ -44,7 +43,7 @@ module Data.Pe where
   -- | Named errors reported when parsing or inspecting a PE or COFF binary.
   data PeError where
     -- | Input ended before a required field or table at the given byte offset.
-    PeTruncated :: Nat -> String -> PeError
+    PeTruncated :: U64 -> String -> PeError
     -- | DOS header is present but the PE\0\0 signature is missing or invalid.
     PeBadSignature :: PeError
     -- | COFF machine architecture code is not recognized.
@@ -61,10 +60,10 @@ module Data.Pe where
   -- | Render a human-readable diagnostic for a PE error.
   pe-error-message :: PeError -> String
   pe-error-message err = case err of
-    PeTruncated off detail -> string-concat "truncated PE data at offset " (string-concat (nat-to-string off) (string-concat ": " detail))
+    PeTruncated off detail -> string-concat "truncated PE data at offset " (string-concat (string-from-u64 off) (string-concat ": " detail))
     PeBadSignature -> "invalid PE signature"
-    PeUnsupportedMachine m -> string-concat "unsupported PE machine " (nat-to-string (u16-to-nat m))
-    PeUnsupportedOptionalMagic m -> string-concat "unsupported PE optional header magic " (nat-to-string (u16-to-nat m))
+    PeUnsupportedMachine m -> string-concat "unsupported PE machine " (string-from-u64 (u16-to-u64 m))
+    PeUnsupportedOptionalMagic m -> string-concat "unsupported PE optional header magic " (string-from-u64 (u16-to-u64 m))
     PeInvalidHeader detail -> string-concat "invalid PE header: " detail
     PeInvalidSection name detail -> string-concat "invalid PE section " (string-concat name (string-concat ": " detail))
     PeInvalidTable detail -> string-concat "invalid PE table: " detail
@@ -82,43 +81,43 @@ module Data.Pe where
   pe-magic-pe64 = 0x20b
 
   -- | Export table data directory index (0).
-  pe-dir-export :: Nat
+  pe-dir-export :: U64
   pe-dir-export = 0
 
   -- | Import table data directory index (1).
-  pe-dir-import :: Nat
+  pe-dir-import :: U64
   pe-dir-import = 1
 
   -- | Resource table data directory index (2).
-  pe-dir-resource :: Nat
+  pe-dir-resource :: U64
   pe-dir-resource = 2
 
   -- | Exception table data directory index (3).
-  pe-dir-exception :: Nat
+  pe-dir-exception :: U64
   pe-dir-exception = 3
 
   -- | Certificate/security table data directory index (4).
-  pe-dir-security :: Nat
+  pe-dir-security :: U64
   pe-dir-security = 4
 
   -- | Base relocation table data directory index (5).
-  pe-dir-basereloc :: Nat
+  pe-dir-basereloc :: U64
   pe-dir-basereloc = 5
 
   -- | Debug data directory index (6).
-  pe-dir-debug :: Nat
+  pe-dir-debug :: U64
   pe-dir-debug = 6
 
   -- | Thread-local storage data directory index (9).
-  pe-dir-tls :: Nat
+  pe-dir-tls :: U64
   pe-dir-tls = 9
 
   -- | Import address table data directory index (12).
-  pe-dir-iat :: Nat
+  pe-dir-iat :: U64
   pe-dir-iat = 12
 
   -- | CLR runtime header data directory index (14).
-  pe-dir-clr :: Nat
+  pe-dir-clr :: U64
   pe-dir-clr = 14
 
   -- | File characteristic: base relocations stripped (0x0001).
@@ -630,47 +629,73 @@ module Data.Pe where
   -- Low-level bounds-checked binary helpers (PE is always little-endian).
   -- ---------------------------------------------------------------------
 
+  -- | Length of a Bytes buffer as U64.
+  bytes-len-u64 :: Bytes -> U64
+  bytes-len-u64 b = wrapping-i64-to-u64 (bytes-len-i64 b)
+
+  -- | Convert a U64 to Nat when it fits in signed 64-bit buffer index bounds.
+  u64-to-nat-checked :: U64 -> Option Nat
+  u64-to-nat-checked x = case checked-u64-to-i64 x of
+    None -> None
+    Some v -> checked-nat-from-i64 v
+
+  -- | Select the nth element of a list by U64 index.
+  nth-u64 :: forall a. U64 -> List a -> Option a
+  nth-u64 idx xs = case xs of
+    Nil -> None
+    Cons x rest -> if eq-u64 idx 0 then Some x else nth-u64 (wrapping-sub-u64 idx 1) rest
+
   -- | Read one byte as a U8 at a checked offset.
-  read-u8 :: Bytes -> Nat -> String -> Result PeError U8
-  read-u8 buf pos label =
-    if pos < bytes-len buf then Ok (wrapping-i64-to-u8 (nat-to-i64 (bytes-get buf pos)))
-    else Err (PeTruncated pos label)
+  read-u8 :: Bytes -> U64 -> String -> Result PeError U8
+  read-u8 buf pos label = case checked-u64-to-i64 pos of
+    Some pi -> if 0 <= pi && pi < bytes-len-i64 buf then Ok (bytes-get-u8-at buf pi) else Err (PeTruncated pos label)
+    None -> Err (PeTruncated pos label)
 
   -- | Read a little-endian U16 at pos.
-  read-u16 :: Bytes -> Nat -> String -> Result PeError U16
-  read-u16 buf pos label = case binary-read-u16 LittleEndian buf pos of
-    Ok v -> Ok v
-    Err _ -> Err (PeTruncated pos label)
+  read-u16 :: Bytes -> U64 -> String -> Result PeError U16
+  read-u16 buf pos label = case u64-to-nat-checked pos of
+    None -> Err (PeTruncated pos label)
+    Some pn -> case binary-read-u16 LittleEndian buf pn of
+      Ok v -> Ok v
+      Err _ -> Err (PeTruncated pos label)
 
   -- | Read a little-endian U32 at pos.
-  read-u32 :: Bytes -> Nat -> String -> Result PeError U32
-  read-u32 buf pos label = case binary-read-u32 LittleEndian buf pos of
-    Ok v -> Ok v
-    Err _ -> Err (PeTruncated pos label)
+  read-u32 :: Bytes -> U64 -> String -> Result PeError U32
+  read-u32 buf pos label = case u64-to-nat-checked pos of
+    None -> Err (PeTruncated pos label)
+    Some pn -> case binary-read-u32 LittleEndian buf pn of
+      Ok v -> Ok v
+      Err _ -> Err (PeTruncated pos label)
 
   -- | Read a little-endian U64 at pos.
-  read-u64 :: Bytes -> Nat -> String -> Result PeError U64
-  read-u64 buf pos label = case binary-read-u64 LittleEndian buf pos of
-    Ok v -> Ok v
-    Err _ -> Err (PeTruncated pos label)
+  read-u64 :: Bytes -> U64 -> String -> Result PeError U64
+  read-u64 buf pos label = case u64-to-nat-checked pos of
+    None -> Err (PeTruncated pos label)
+    Some pn -> case binary-read-u64 LittleEndian buf pn of
+      Ok v -> Ok v
+      Err _ -> Err (PeTruncated pos label)
 
   -- | Copy a bounds-checked slice out of a byte buffer.
-  slice-checked :: Bytes -> Nat -> Nat -> String -> Result PeError Bytes
+  slice-checked :: Bytes -> U64 -> U64 -> String -> Result PeError Bytes
   slice-checked buf off len label =
-    if off + len <= bytes-len buf then
-      let out = bytes-new len in
-      let copied = bytes-copy-range out buf 0 off len in
-      Ok out
+    let bl = bytes-len-u64 buf in
+    if le-u64 len bl && le-u64 off (wrapping-sub-u64 bl len) then
+      case (u64-to-nat-checked off, u64-to-nat-checked len) of
+        (Some on, Some ln) ->
+          let out = bytes-new ln in
+          let copied = (if on + ln <= bytes-len buf && ln <= bytes-len out then bytes-copy-range out buf 0 on ln else ()) in
+          Ok out
+        _ -> Err (PeTruncated off label)
     else Err (PeTruncated off label)
 
   -- | Replace any non-ASCII bytes with '?' for safe decoding of non-UTF-8 strings.
-  sanitize-ascii :: Bytes -> Bytes -> Nat -> Unit
+  sanitize-ascii :: Bytes -> Bytes -> I64 -> Unit
   sanitize-ascii src dst i =
-    if i < bytes-len src && i < bytes-len dst then
-      let b = bytes-get src i in
-      let v = if b < 128 then b else 63 in
-      let w = bytes-set dst i v in
-      sanitize-ascii src dst (i + 1)
+    if 0 <= i && i < bytes-len-i64 src && i < bytes-len-i64 dst then
+      let b = bytes-get-u8-at src i in
+      let v = if lt-u8 b 128 then b else 63 in
+      let w = bytes-set-u8-at dst i v in
+      sanitize-ascii src dst (wrapping-add-i64 i 1)
     else ()
 
   -- | Convert a byte slice to a String, sanitizing non-UTF-8 bytes if needed.
@@ -678,47 +703,60 @@ module Data.Pe where
   bytes-to-text buf = case string-from-bytes buf of
     Some s -> s
     None ->
-      let clean = bytes-new (bytes-len buf) in
+      let n = bytes-len-i64 buf in
+      let clean = if 0 <= n then bytes-new (nat-from-i64 n) else bytes-new 0 in
       let filled = sanitize-ascii buf clean 0 in
       case string-from-bytes clean of
         Some s -> s
         None -> empty-string
 
   -- | Measure a NUL-terminated string starting at pos up to at most limit bytes.
-  cstr-len-bounded :: Bytes -> Nat -> Nat -> Nat -> Nat
+  cstr-len-bounded :: Bytes -> U64 -> U64 -> U64 -> U64
   cstr-len-bounded buf pos limit acc =
-    if acc >= limit then acc
-    else if pos < bytes-len buf then
-      if bytes-get buf pos == 0 then acc
-      else cstr-len-bounded buf (pos + 1) limit (acc + 1)
-    else acc
+    if ge-u64 acc limit then acc
+    else case checked-u64-to-i64 pos of
+      Some pi ->
+        if 0 <= pi && pi < bytes-len-i64 buf then
+          if eq-u8 (bytes-get-u8-at buf pi) 0 then acc
+          else cstr-len-bounded buf (wrapping-add-u64 pos 1) limit (wrapping-add-u64 acc 1)
+        else acc
+      None -> acc
 
   -- | Read a NUL-terminated string from buf[off .. off + limit].
-  read-cstr-bounded :: Bytes -> Nat -> Nat -> String
+  read-cstr-bounded :: Bytes -> U64 -> U64 -> String
   read-cstr-bounded buf off limit =
     let len = cstr-len-bounded buf off limit 0 in
-    if off + len <= bytes-len buf then
-      let out = bytes-new len in
-      let copied = bytes-copy-range out buf 0 off len in
-      bytes-to-text out
+    let bl = bytes-len-u64 buf in
+    if le-u64 len bl && le-u64 off (wrapping-sub-u64 bl len) then
+      case (u64-to-nat-checked off, u64-to-nat-checked len) of
+        (Some on, Some ln) ->
+          let out = bytes-new ln in
+          let copied = (if on + ln <= bytes-len buf && ln <= bytes-len out then bytes-copy-range out buf 0 on ln else ()) in
+          bytes-to-text out
+        _ -> empty-string
     else empty-string
 
   -- | Read a NUL-terminated string from the COFF string table at byte offset off.
-  read-strtab :: Bytes -> Nat -> Result PeError String
+  read-strtab :: Bytes -> U64 -> Result PeError String
   read-strtab strtab off =
-    if off < 4 || off >= bytes-len strtab then Err (PeInvalidTable "COFF string table offset out of range")
-    else Ok (read-cstr-bounded strtab off (saturating-sub (bytes-len strtab) off))
+    let sl = bytes-len-u64 strtab in
+    if lt-u64 off 4 || ge-u64 off sl then Err (PeInvalidTable "COFF string table offset out of range")
+    else Ok (read-cstr-bounded strtab off (wrapping-sub-u64 sl off))
 
   -- | Parse an unsigned ASCII decimal integer from buf[pos .. end).
-  parse-ascii-decimal :: Bytes -> Nat -> Nat -> Nat -> Option Nat
+  parse-ascii-decimal :: Bytes -> U64 -> U64 -> U64 -> Option U64
   parse-ascii-decimal buf pos end acc =
-    if pos >= end then Some acc
-    else if pos < bytes-len buf then
-      let b = bytes-get buf pos in
-      if b == 0 then Some acc
-      else if b >= 48 && b <= 57 then parse-ascii-decimal buf (pos + 1) end (acc * 10 + (b - 48))
-      else None
-    else None
+    if ge-u64 pos end then Some acc
+    else case checked-u64-to-i64 pos of
+      Some pi ->
+        if 0 <= pi && pi < bytes-len-i64 buf then
+          let b = bytes-get-u8-at buf pi in
+          if eq-u8 b 0 then Some acc
+          else if ge-u8 b 48 && le-u8 b 57 then
+            parse-ascii-decimal buf (wrapping-add-u64 pos 1) end (wrapping-add-u64 (wrapping-mul-u64 acc 10) (u8-to-u64 (wrapping-sub-u8 b 48)))
+          else None
+        else None
+      None -> None
 
   -- ---------------------------------------------------------------------
   -- COFF string table and symbol table parsing.
@@ -729,62 +767,66 @@ module Data.Pe where
   load-coff-strtab buf sym-ptr num-syms =
     if eq-u32 sym-ptr 0 || eq-u32 num-syms 0 then Ok (bytes-new 0)
     else
-      let off = u32-to-nat sym-ptr + u32-to-nat num-syms * 18 in
-      if off == bytes-len buf then Ok (bytes-new 0)
-      else if off + 4 > bytes-len buf then Err (PeTruncated off "COFF string table length")
+      let off = wrapping-add-u64 (u32-to-u64 sym-ptr) (wrapping-mul-u64 (u32-to-u64 num-syms) 18) in
+      let bl = bytes-len-u64 buf in
+      if eq-u64 off bl then Ok (bytes-new 0)
+      else if lt-u64 bl 4 || gt-u64 off (wrapping-sub-u64 bl 4) then Err (PeTruncated off "COFF string table length")
       else case read-u32 buf off "COFF string table length" of
         Err e -> Err e
         Ok len-u ->
-          let len = u32-to-nat len-u in
-          if len < 4 then Err (PeInvalidTable "COFF string table length smaller than 4")
+          let len = u32-to-u64 len-u in
+          if lt-u64 len 4 then Err (PeInvalidTable "COFF string table length smaller than 4")
           else slice-checked buf off len "COFF string table"
 
   -- | Resolve an 8-byte COFF symbol name field (either inline or 4 zero bytes + string table offset).
-  resolve-symbol-name :: Bytes -> Nat -> Bytes -> Result PeError String
+  resolve-symbol-name :: Bytes -> U64 -> Bytes -> Result PeError String
   resolve-symbol-name buf pos strtab =
     case read-u32 buf pos "symbol name low" of
       Err e -> Err e
       Ok low ->
         if eq-u32 low 0 then
-          case read-u32 buf (pos + 4) "symbol name offset" of
+          case read-u32 buf (wrapping-add-u64 pos 4) "symbol name offset" of
             Err e -> Err e
-            Ok off -> read-strtab strtab (u32-to-nat off)
+            Ok off -> read-strtab strtab (u32-to-u64 off)
         else Ok (read-cstr-bounded buf pos 8)
 
   -- | Parse COFF symbols while skipping auxiliary symbol records.
-  parse-symbols-loop :: Bytes -> Bytes -> Nat -> Nat -> Nat -> List PeSymbol -> Result PeError (List PeSymbol)
+  parse-symbols-loop :: Bytes -> Bytes -> U64 -> U64 -> U64 -> List PeSymbol -> Result PeError (List PeSymbol)
   parse-symbols-loop buf strtab base idx total acc =
-    if idx >= total then Ok (reverse acc)
+    if ge-u64 idx total then Ok (reverse acc)
     else
-      let pos = base + idx * 18 in
-      if pos + 18 > bytes-len buf then Err (PeTruncated pos "COFF symbol entry")
+      let pos = wrapping-add-u64 base (wrapping-mul-u64 idx 18) in
+      let bl = bytes-len-u64 buf in
+      if lt-u64 bl 18 || gt-u64 pos (wrapping-sub-u64 bl 18) then Err (PeTruncated pos "COFF symbol entry")
       else case resolve-symbol-name buf pos strtab of
         Err e -> Err e
-        Ok name -> case read-u32 buf (pos + 8) "symbol value" of
+        Ok name -> case read-u32 buf (wrapping-add-u64 pos 8) "symbol value" of
           Err e -> Err e
-          Ok val -> case read-u16 buf (pos + 12) "symbol section" of
+          Ok val -> case read-u16 buf (wrapping-add-u64 pos 12) "symbol section" of
             Err e -> Err e
-            Ok sec-u -> case read-u16 buf (pos + 14) "symbol type" of
+            Ok sec-u -> case read-u16 buf (wrapping-add-u64 pos 14) "symbol type" of
               Err e -> Err e
-              Ok typ -> case read-u8 buf (pos + 16) "symbol storage class" of
+              Ok typ -> case read-u8 buf (wrapping-add-u64 pos 16) "symbol storage class" of
                 Err e -> Err e
-                Ok sc -> case read-u8 buf (pos + 17) "symbol aux count" of
+                Ok sc -> case read-u8 buf (wrapping-add-u64 pos 17) "symbol aux count" of
                   Err e -> Err e
                   Ok aux ->
-                    let aux-nat = u8-to-nat aux in
-                    if idx + 1 + aux-nat > total then Err (PeInvalidTable "COFF auxiliary symbols exceed NumberOfSymbols")
+                    let aux-u64 = u8-to-u64 aux in
+                    if gt-u64 (wrapping-add-u64 (wrapping-add-u64 idx 1) aux-u64) total then Err (PeInvalidTable "COFF auxiliary symbols exceed NumberOfSymbols")
                     else
                       let sym = PeSymbol name val (wrapping-u16-to-i16 sec-u) typ sc in
-                      parse-symbols-loop buf strtab base (idx + 1 + aux-nat) total (Cons sym acc)
+                      parse-symbols-loop buf strtab base (wrapping-add-u64 (wrapping-add-u64 idx 1) aux-u64) total (Cons sym acc)
 
   -- | Load all COFF symbols if PointerToSymbolTable and NumberOfSymbols are non-zero.
   load-coff-symbols :: Bytes -> Bytes -> U32 -> U32 -> Result PeError (List PeSymbol)
   load-coff-symbols buf strtab sym-ptr num-syms =
     if eq-u32 sym-ptr 0 || eq-u32 num-syms 0 then Ok Nil
     else
-      let base = u32-to-nat sym-ptr in
-      let total = u32-to-nat num-syms in
-      if base + total * 18 > bytes-len buf then Err (PeTruncated base "COFF symbol table")
+      let base = u32-to-u64 sym-ptr in
+      let total = u32-to-u64 num-syms in
+      let sz = wrapping-mul-u64 total 18 in
+      let bl = bytes-len-u64 buf in
+      if gt-u64 sz bl || gt-u64 base (wrapping-sub-u64 bl sz) then Err (PeTruncated base "COFF symbol table")
       else parse-symbols-loop buf strtab base 0 total Nil
 
   -- ---------------------------------------------------------------------
@@ -792,99 +834,100 @@ module Data.Pe where
   -- ---------------------------------------------------------------------
 
   -- | Parse n DataDirectory entries (8 bytes each) tail-recursively.
-  parse-data-dirs :: Bytes -> Nat -> Nat -> Nat -> List PeDataDirectory -> Result PeError (List PeDataDirectory)
+  parse-data-dirs :: Bytes -> U64 -> U64 -> U64 -> List PeDataDirectory -> Result PeError (List PeDataDirectory)
   parse-data-dirs buf pos idx count acc =
-    if idx >= count then Ok (reverse acc)
+    if ge-u64 idx count then Ok (reverse acc)
     else case read-u32 buf pos "DataDirectory VirtualAddress" of
       Err e -> Err e
-      Ok va -> case read-u32 buf (pos + 4) "DataDirectory Size" of
+      Ok va -> case read-u32 buf (wrapping-add-u64 pos 4) "DataDirectory Size" of
         Err e -> Err e
-        Ok sz -> parse-data-dirs buf (pos + 8) (idx + 1) count (Cons (PeDataDirectory va sz) acc)
+        Ok sz -> parse-data-dirs buf (wrapping-add-u64 pos 8) (wrapping-add-u64 idx 1) count (Cons (PeDataDirectory va sz) acc)
 
   -- | Compute the safe bounded count of data directories that fit in available bytes (capped at 16).
-  bounded-dd-count :: U32 -> Nat -> Nat
+  bounded-dd-count :: U32 -> U64 -> U64
   bounded-dd-count declared avail-bytes =
-    let max-fit = nat-div avail-bytes 8 in
-    let d = u32-to-nat declared in
-    let c1 = if d < max-fit then d else max-fit in
-    if c1 < 16 then c1 else 16
+    let max-fit = div-u64 avail-bytes 8 in
+    let d = u32-to-u64 declared in
+    let c1 = if lt-u64 d max-fit then d else max-fit in
+    if lt-u64 c1 16 then c1 else 16
 
   -- | Parse the 24-byte standard optional header prefix shared by PE32 and PE32+.
-  parse-opt-std :: Bytes -> Nat -> U16 -> Result PeError PeOptStd
+  parse-opt-std :: Bytes -> U64 -> U16 -> Result PeError PeOptStd
   parse-opt-std buf pos magic =
-    case read-u8 buf (pos + 2) "MajorLinkerVersion" of
+    case read-u8 buf (wrapping-add-u64 pos 2) "MajorLinkerVersion" of
       Err e -> Err e
-      Ok maj -> case read-u8 buf (pos + 3) "MinorLinkerVersion" of
+      Ok maj -> case read-u8 buf (wrapping-add-u64 pos 3) "MinorLinkerVersion" of
         Err e -> Err e
-        Ok minv -> case read-u32 buf (pos + 4) "SizeOfCode" of
+        Ok minv -> case read-u32 buf (wrapping-add-u64 pos 4) "SizeOfCode" of
           Err e -> Err e
-          Ok soc -> case read-u32 buf (pos + 8) "SizeOfInitializedData" of
+          Ok soc -> case read-u32 buf (wrapping-add-u64 pos 8) "SizeOfInitializedData" of
             Err e -> Err e
-            Ok soid -> case read-u32 buf (pos + 12) "SizeOfUninitializedData" of
+            Ok soid -> case read-u32 buf (wrapping-add-u64 pos 12) "SizeOfUninitializedData" of
               Err e -> Err e
-              Ok soud -> case read-u32 buf (pos + 16) "AddressOfEntryPoint" of
+              Ok soud -> case read-u32 buf (wrapping-add-u64 pos 16) "AddressOfEntryPoint" of
                 Err e -> Err e
-                Ok ep -> case read-u32 buf (pos + 20) "BaseOfCode" of
+                Ok ep -> case read-u32 buf (wrapping-add-u64 pos 20) "BaseOfCode" of
                   Err e -> Err e
                   Ok boc -> Ok (PeOptStd magic maj minv soc soid soud ep boc)
 
   -- | Parse the Windows-specific optional header fields (identical offsets for alignments/sizes/subsystem, distinct rva-count offset).
-  parse-opt-win :: Bytes -> Nat -> Nat -> Result PeError PeOptWin
+  parse-opt-win :: Bytes -> U64 -> U64 -> Result PeError PeOptWin
   parse-opt-win buf pos rva-off =
-    case read-u32 buf (pos + 32) "SectionAlignment" of
+    case read-u32 buf (wrapping-add-u64 pos 32) "SectionAlignment" of
       Err e -> Err e
-      Ok sa -> case read-u32 buf (pos + 36) "FileAlignment" of
+      Ok sa -> case read-u32 buf (wrapping-add-u64 pos 36) "FileAlignment" of
         Err e -> Err e
-        Ok fa -> case read-u32 buf (pos + 56) "SizeOfImage" of
+        Ok fa -> case read-u32 buf (wrapping-add-u64 pos 56) "SizeOfImage" of
           Err e -> Err e
-          Ok si -> case read-u32 buf (pos + 60) "SizeOfHeaders" of
+          Ok si -> case read-u32 buf (wrapping-add-u64 pos 60) "SizeOfHeaders" of
             Err e -> Err e
-            Ok sh -> case read-u32 buf (pos + 64) "CheckSum" of
+            Ok sh -> case read-u32 buf (wrapping-add-u64 pos 64) "CheckSum" of
               Err e -> Err e
-              Ok cs -> case read-u16 buf (pos + 68) "Subsystem" of
+              Ok cs -> case read-u16 buf (wrapping-add-u64 pos 68) "Subsystem" of
                 Err e -> Err e
-                Ok sub -> case read-u16 buf (pos + 70) "DllCharacteristics" of
+                Ok sub -> case read-u16 buf (wrapping-add-u64 pos 70) "DllCharacteristics" of
                   Err e -> Err e
-                  Ok dc -> case read-u32 buf (pos + rva-off) "NumberOfRvaAndSizes" of
+                  Ok dc -> case read-u32 buf (wrapping-add-u64 pos rva-off) "NumberOfRvaAndSizes" of
                     Err e -> Err e
                     Ok nr -> Ok (PeOptWin sa fa si sh cs (decode-subsystem sub) dc nr)
 
   -- | Parse the optional header starting at pos with declared byte length opt-sz.
-  parse-optional-header :: Bytes -> Nat -> Nat -> Result PeError PeOptionalHeader
+  parse-optional-header :: Bytes -> U64 -> U64 -> Result PeError PeOptionalHeader
   parse-optional-header buf pos opt-sz =
-    if opt-sz == 0 then Ok PeOptNone
-    else if opt-sz < 2 || pos + opt-sz > bytes-len buf then Err (PeTruncated pos "PE optional header")
+    let bl = bytes-len-u64 buf in
+    if eq-u64 opt-sz 0 then Ok PeOptNone
+    else if lt-u64 opt-sz 2 || gt-u64 opt-sz bl || gt-u64 pos (wrapping-sub-u64 bl opt-sz) then Err (PeTruncated pos "PE optional header")
     else case read-u16 buf pos "OptionalHeader magic" of
       Err e -> Err e
       Ok magic ->
         if eq-u16 magic pe-magic-pe32 then
-          if opt-sz < 96 then Err (PeInvalidHeader "PE32 optional header smaller than 96 bytes")
+          if lt-u64 opt-sz 96 then Err (PeInvalidHeader "PE32 optional header smaller than 96 bytes")
           else case parse-opt-std buf pos magic of
             Err e -> Err e
-            Ok std -> case read-u32 buf (pos + 24) "BaseOfData" of
+            Ok std -> case read-u32 buf (wrapping-add-u64 pos 24) "BaseOfData" of
               Err e -> Err e
-              Ok bod -> case read-u32 buf (pos + 28) "ImageBase32" of
+              Ok bod -> case read-u32 buf (wrapping-add-u64 pos 28) "ImageBase32" of
                 Err e -> Err e
                 Ok base -> case parse-opt-win buf pos 92 of
                   Err e -> Err e
                   Ok win ->
                     let declared = (case win of PeOptWin _ _ _ _ _ _ _ nr -> nr) in
-                    let dd-cnt = bounded-dd-count declared (saturating-sub opt-sz 96) in
-                    case parse-data-dirs buf (pos + 96) 0 dd-cnt Nil of
+                    let dd-cnt = bounded-dd-count declared (wrapping-sub-u64 opt-sz 96) in
+                    case parse-data-dirs buf (wrapping-add-u64 pos 96) 0 dd-cnt Nil of
                       Err e -> Err e
                       Ok dds -> Ok (PeOpt32 (PeOptionalHeader32 std bod base win dds))
         else if eq-u16 magic pe-magic-pe64 then
-          if opt-sz < 112 then Err (PeInvalidHeader "PE32+ optional header smaller than 112 bytes")
+          if lt-u64 opt-sz 112 then Err (PeInvalidHeader "PE32+ optional header smaller than 112 bytes")
           else case parse-opt-std buf pos magic of
             Err e -> Err e
-            Ok std -> case read-u64 buf (pos + 24) "ImageBase64" of
+            Ok std -> case read-u64 buf (wrapping-add-u64 pos 24) "ImageBase64" of
               Err e -> Err e
               Ok base -> case parse-opt-win buf pos 108 of
                 Err e -> Err e
                 Ok win ->
                   let declared = (case win of PeOptWin _ _ _ _ _ _ _ nr -> nr) in
-                  let dd-cnt = bounded-dd-count declared (saturating-sub opt-sz 112) in
-                  case parse-data-dirs buf (pos + 112) 0 dd-cnt Nil of
+                  let dd-cnt = bounded-dd-count declared (wrapping-sub-u64 opt-sz 112) in
+                  case parse-data-dirs buf (wrapping-add-u64 pos 112) 0 dd-cnt Nil of
                     Err e -> Err e
                     Ok dds -> Ok (PeOpt64 (PeOptionalHeader64 std base win dds))
         else Err (PeUnsupportedOptionalMagic magic)
@@ -894,66 +937,78 @@ module Data.Pe where
   -- ---------------------------------------------------------------------
 
   -- | Resolve an 8-byte PE section name, following /decimal offsets into the COFF string table.
-  resolve-section-name :: Bytes -> Nat -> Bytes -> Result PeError String
-  resolve-section-name buf pos strtab =
-    if pos < bytes-len buf && bytes-get buf pos == 47 then
-      case parse-ascii-decimal buf (pos + 1) (pos + 8) 0 of
-        None -> Ok (read-cstr-bounded buf pos 8)
-        Some off -> read-strtab strtab off
-    else Ok (read-cstr-bounded buf pos 8)
+  resolve-section-name :: Bytes -> U64 -> Bytes -> Result PeError String
+  resolve-section-name buf pos strtab = case checked-u64-to-i64 pos of
+    Some pi ->
+      if 0 <= pi && pi < bytes-len-i64 buf && eq-u8 (bytes-get-u8-at buf pi) 47 then
+        case parse-ascii-decimal buf (wrapping-add-u64 pos 1) (wrapping-add-u64 pos 8) 0 of
+          None -> Ok (read-cstr-bounded buf pos 8)
+          Some off -> read-strtab strtab off
+      else Ok (read-cstr-bounded buf pos 8)
+    None -> Ok (read-cstr-bounded buf pos 8)
 
   -- | Parse one 40-byte PE section header at pos.
-  parse-section :: Bytes -> Bytes -> Nat -> Result PeError PeSection
+  parse-section :: Bytes -> Bytes -> U64 -> Result PeError PeSection
   parse-section buf strtab pos =
-    if pos + 40 > bytes-len buf then Err (PeTruncated pos "PE section header")
+    let bl = bytes-len-u64 buf in
+    if lt-u64 bl 40 || gt-u64 pos (wrapping-sub-u64 bl 40) then Err (PeTruncated pos "PE section header")
     else case resolve-section-name buf pos strtab of
       Err e -> Err e
-      Ok name -> case read-u32 buf (pos + 8) "VirtualSize" of
+      Ok name -> case read-u32 buf (wrapping-add-u64 pos 8) "VirtualSize" of
         Err e -> Err e
-        Ok vs -> case read-u32 buf (pos + 12) "VirtualAddress" of
+        Ok vs -> case read-u32 buf (wrapping-add-u64 pos 12) "VirtualAddress" of
           Err e -> Err e
-          Ok va -> case read-u32 buf (pos + 16) "SizeOfRawData" of
+          Ok va -> case read-u32 buf (wrapping-add-u64 pos 16) "SizeOfRawData" of
             Err e -> Err e
-            Ok sz -> case read-u32 buf (pos + 20) "PointerToRawData" of
+            Ok sz -> case read-u32 buf (wrapping-add-u64 pos 20) "PointerToRawData" of
               Err e -> Err e
-              Ok off -> case read-u32 buf (pos + 24) "PointerToRelocations" of
+              Ok off -> case read-u32 buf (wrapping-add-u64 pos 24) "PointerToRelocations" of
                 Err e -> Err e
-                Ok rp -> case read-u32 buf (pos + 28) "PointerToLineNumbers" of
+                Ok rp -> case read-u32 buf (wrapping-add-u64 pos 28) "PointerToLineNumbers" of
                   Err e -> Err e
-                  Ok lp -> case read-u16 buf (pos + 32) "NumberOfRelocations" of
+                  Ok lp -> case read-u16 buf (wrapping-add-u64 pos 32) "NumberOfRelocations" of
                     Err e -> Err e
-                    Ok nr -> case read-u16 buf (pos + 34) "NumberOfLineNumbers" of
+                    Ok nr -> case read-u16 buf (wrapping-add-u64 pos 34) "NumberOfLineNumbers" of
                       Err e -> Err e
-                      Ok nl -> case read-u32 buf (pos + 36) "Characteristics" of
+                      Ok nl -> case read-u32 buf (wrapping-add-u64 pos 36) "Characteristics" of
                         Err e -> Err e
                         Ok ch -> Ok (PeSection name vs va sz off rp lp nr nl ch)
 
   -- | Parse all section headers tail-recursively.
-  parse-sections-loop :: Bytes -> Bytes -> Nat -> Nat -> Nat -> List PeSection -> Result PeError (List PeSection)
+  parse-sections-loop :: Bytes -> Bytes -> U64 -> U64 -> U64 -> List PeSection -> Result PeError (List PeSection)
   parse-sections-loop buf strtab pos idx count acc =
-    if idx >= count then Ok (reverse acc)
+    if ge-u64 idx count then Ok (reverse acc)
     else case parse-section buf strtab pos of
       Err e -> Err e
-      Ok sec -> parse-sections-loop buf strtab (pos + 40) (idx + 1) count (Cons sec acc)
+      Ok sec -> parse-sections-loop buf strtab (wrapping-add-u64 pos 40) (wrapping-add-u64 idx 1) count (Cons sec acc)
 
   -- ---------------------------------------------------------------------
   -- Main PE/COFF parser.
   -- ---------------------------------------------------------------------
 
   -- | Locate the start offset of the COFF FileHeader, validating DOS stub and PE\0\0 signature when MZ is present.
-  find-coff-base :: Bytes -> Result PeError Nat
+  find-coff-base :: Bytes -> Result PeError U64
   find-coff-base buf =
-    if bytes-len buf < 20 then Err (PeTruncated 0 "PE/COFF header requires at least 20 bytes")
-    else if bytes-get buf 0 == 77 && bytes-get buf 1 == 90 then
-      if bytes-len buf < 64 then Err (PeTruncated 0 "DOS header requires at least 64 bytes")
+    let bl-i = bytes-len-i64 buf in
+    let bl = wrapping-i64-to-u64 bl-i in
+    if bl-i < 20 then Err (PeTruncated 0 "PE/COFF header requires at least 20 bytes")
+    else if eq-u8 (bytes-get-u8-at buf 0) 77 && eq-u8 (bytes-get-u8-at buf 1) 90 then
+      if bl-i < 64 then Err (PeTruncated 0 "DOS header requires at least 64 bytes")
       else case read-u32 buf 60 "e_lfanew" of
         Err e -> Err e
         Ok lfanew ->
-          let sig-off = u32-to-nat lfanew in
-          if sig-off + 4 > bytes-len buf then Err (PeTruncated sig-off "PE signature")
-          else if bytes-get buf sig-off == 80 && bytes-get buf (sig-off + 1) == 69 && bytes-get buf (sig-off + 2) == 0 && bytes-get buf (sig-off + 3) == 0 then
-            Ok (sig-off + 4)
-          else Err PeBadSignature
+          let sig-off = u32-to-u64 lfanew in
+          if gt-u64 sig-off (wrapping-sub-u64 bl 4) then Err (PeTruncated sig-off "PE signature")
+          else
+            let si = wrapping-u64-to-i64 sig-off in
+            let s1 = wrapping-add-i64 si 1 in
+            let s2 = wrapping-add-i64 si 2 in
+            let s3 = wrapping-add-i64 si 3 in
+            if 0 <= si && si < bl-i && 0 <= s1 && s1 < bl-i && 0 <= s2 && s2 < bl-i && 0 <= s3 && s3 < bl-i then
+              if eq-u8 (bytes-get-u8-at buf si) 80 && eq-u8 (bytes-get-u8-at buf s1) 69 && eq-u8 (bytes-get-u8-at buf s2) 0 && eq-u8 (bytes-get-u8-at buf s3) 0 then
+                Ok (wrapping-add-u64 sig-off 4)
+              else Err PeBadSignature
+            else Err (PeTruncated sig-off "PE signature")
     else Ok 0
 
   -- | Parse a PE32, PE32+, or COFF binary from raw bytes.
@@ -961,22 +1016,23 @@ module Data.Pe where
   pe-parse buf = case find-coff-base buf of
     Err e -> Err e
     Ok base ->
-      if base + 20 > bytes-len buf then Err (PeTruncated base "COFF FileHeader")
+      let bl = bytes-len-u64 buf in
+      if lt-u64 bl 20 || gt-u64 base (wrapping-sub-u64 bl 20) then Err (PeTruncated base "COFF FileHeader")
       else case read-u16 buf base "Machine" of
         Err e -> Err e
         Ok mach-u ->
           if not (is-supported-machine mach-u) then Err (PeUnsupportedMachine mach-u)
-          else case read-u16 buf (base + 2) "NumberOfSections" of
+          else case read-u16 buf (wrapping-add-u64 base 2) "NumberOfSections" of
             Err e -> Err e
-            Ok nsec -> case read-u32 buf (base + 4) "TimeDateStamp" of
+            Ok nsec -> case read-u32 buf (wrapping-add-u64 base 4) "TimeDateStamp" of
               Err e -> Err e
-              Ok ts -> case read-u32 buf (base + 8) "PointerToSymbolTable" of
+              Ok ts -> case read-u32 buf (wrapping-add-u64 base 8) "PointerToSymbolTable" of
                 Err e -> Err e
-                Ok sym-ptr -> case read-u32 buf (base + 12) "NumberOfSymbols" of
+                Ok sym-ptr -> case read-u32 buf (wrapping-add-u64 base 12) "NumberOfSymbols" of
                   Err e -> Err e
-                  Ok nsym -> case read-u16 buf (base + 16) "SizeOfOptionalHeader" of
+                  Ok nsym -> case read-u16 buf (wrapping-add-u64 base 16) "SizeOfOptionalHeader" of
                     Err e -> Err e
-                    Ok opt-sz -> case read-u16 buf (base + 18) "Characteristics" of
+                    Ok opt-sz -> case read-u16 buf (wrapping-add-u64 base 18) "Characteristics" of
                       Err e -> Err e
                       Ok ch ->
                         let fh = PeFileHeader (decode-machine mach-u) nsec ts sym-ptr nsym opt-sz ch in
@@ -985,15 +1041,16 @@ module Data.Pe where
                           Ok strtab -> case load-coff-symbols buf strtab sym-ptr nsym of
                             Err e -> Err e
                             Ok syms ->
-                              let opt-off = base + 20 in
-                              let opt-nat = u16-to-nat opt-sz in
-                              case parse-optional-header buf opt-off opt-nat of
+                              let opt-off = wrapping-add-u64 base 20 in
+                              let opt-u64 = u16-to-u64 opt-sz in
+                              case parse-optional-header buf opt-off opt-u64 of
                                 Err e -> Err e
                                 Ok opt ->
-                                  let sec-off = opt-off + opt-nat in
-                                  let nsec-nat = u16-to-nat nsec in
-                                  if sec-off + nsec-nat * 40 > bytes-len buf then Err (PeTruncated sec-off "PE section header table")
-                                  else case parse-sections-loop buf strtab sec-off 0 nsec-nat Nil of
+                                  let sec-off = wrapping-add-u64 opt-off opt-u64 in
+                                  let nsec-u64 = u16-to-u64 nsec in
+                                  let sec-bytes = wrapping-mul-u64 nsec-u64 40 in
+                                  if gt-u64 sec-bytes bl || gt-u64 sec-off (wrapping-sub-u64 bl sec-bytes) then Err (PeTruncated sec-off "PE section header table")
+                                  else case parse-sections-loop buf strtab sec-off 0 nsec-u64 Nil of
                                     Err e -> Err e
                                     Ok secs -> Ok (PeFile fh opt secs syms strtab buf)
 
@@ -1017,16 +1074,16 @@ module Data.Pe where
   pe-section-data :: PeFile -> PeSection -> Result PeError Bytes
   pe-section-data f sec = case f of
     PeFile _ _ _ _ _ buf ->
-      let sz = u32-to-nat (pe-sec-size sec) in
-      if sz == 0 then Ok (bytes-new 0)
-      else slice-checked buf (u32-to-nat (pe-sec-offset sec)) sz (pe-sec-name sec)
+      let sz = u32-to-u64 (pe-sec-size sec) in
+      if eq-u64 sz 0 then Ok (bytes-new 0)
+      else slice-checked buf (u32-to-u64 (pe-sec-offset sec)) sz (pe-sec-name sec)
 
   -- | Return the DataDirectory entry at index (e.g. pe-dir-export or pe-dir-import), if present.
-  pe-data-directory :: PeFile -> Nat -> Option PeDataDirectory
+  pe-data-directory :: PeFile -> U64 -> Option PeDataDirectory
   pe-data-directory f idx = case pe-optional-header f of
     PeOptNone -> None
-    PeOpt32 o -> nth idx (pe-opt32-data-directories o)
-    PeOpt64 o -> nth idx (pe-opt64-data-directories o)
+    PeOpt32 o -> nth-u64 idx (pe-opt32-data-directories o)
+    PeOpt64 o -> nth-u64 idx (pe-opt64-data-directories o)
 
   -- | Report whether the PE file uses the 64-bit PE32+ optional header.
   pe-is64 :: PeFile -> Bool
@@ -1048,14 +1105,15 @@ module Data.Pe where
       else find-section-for-rva rest rva
 
   -- | Translate an RVA into a file byte offset using the section table.
-  rva-to-file-offset :: PeFile -> U32 -> Option Nat
+  rva-to-file-offset :: PeFile -> U32 -> Option U64
   rva-to-file-offset f rva = case find-section-for-rva (pe-sections f) rva of
     None -> None
     Some s ->
-      let delta = u32-to-nat (wrapping-sub-u32 rva (pe-sec-virtual-address s)) in
-      let file-off = u32-to-nat (pe-sec-offset s) + delta in
-      let sec-end = u32-to-nat (pe-sec-offset s) + u32-to-nat (pe-sec-size s) in
-      if file-off < sec-end then Some file-off else None
+      let delta = u32-to-u64 (wrapping-sub-u32 rva (pe-sec-virtual-address s)) in
+      let sec-off = u32-to-u64 (pe-sec-offset s) in
+      let file-off = wrapping-add-u64 sec-off delta in
+      let sec-end = wrapping-add-u64 sec-off (u32-to-u64 (pe-sec-size s)) in
+      if lt-u64 file-off sec-end then Some file-off else None
 
   -- | Read a NUL-terminated ASCII string located at an RVA within the image.
   read-rva-cstr :: PeFile -> U32 -> Result PeError String
@@ -1063,14 +1121,16 @@ module Data.Pe where
     PeFile _ _ _ _ _ buf -> case find-section-for-rva (pe-sections f) rva of
       None -> Err (PeInvalidTable "RVA does not map to any file-backed section")
       Some s ->
-        let delta = u32-to-nat (wrapping-sub-u32 rva (pe-sec-virtual-address s)) in
-        let file-off = u32-to-nat (pe-sec-offset s) + delta in
-        let sec-end = u32-to-nat (pe-sec-offset s) + u32-to-nat (pe-sec-size s) in
-        if file-off >= sec-end || file-off >= bytes-len buf then Err (PeInvalidTable "RVA string offset out of section bounds")
+        let delta = u32-to-u64 (wrapping-sub-u32 rva (pe-sec-virtual-address s)) in
+        let sec-off = u32-to-u64 (pe-sec-offset s) in
+        let file-off = wrapping-add-u64 sec-off delta in
+        let sec-end = wrapping-add-u64 sec-off (u32-to-u64 (pe-sec-size s)) in
+        let bl = bytes-len-u64 buf in
+        if ge-u64 file-off sec-end || ge-u64 file-off bl then Err (PeInvalidTable "RVA string offset out of section bounds")
         else
-          let lim1 = saturating-sub sec-end file-off in
-          let lim2 = saturating-sub (bytes-len buf) file-off in
-          let lim = if lim1 < lim2 then lim1 else lim2 in
+          let lim1 = wrapping-sub-u64 sec-end file-off in
+          let lim2 = wrapping-sub-u64 bl file-off in
+          let lim = if lt-u64 lim1 lim2 then lim1 else lim2 in
           Ok (read-cstr-bounded buf file-off lim)
 
   -- ---------------------------------------------------------------------
@@ -1078,18 +1138,19 @@ module Data.Pe where
   -- ---------------------------------------------------------------------
 
   -- | Walk 20-byte IMAGE_IMPORT_DESCRIPTOR records until a zero terminator.
-  parse-import-dirs-loop :: PeFile -> Bytes -> Nat -> Nat -> List PeImportDirectory -> Result PeError (List PeImportDirectory)
+  parse-import-dirs-loop :: PeFile -> Bytes -> U64 -> U64 -> List PeImportDirectory -> Result PeError (List PeImportDirectory)
   parse-import-dirs-loop f buf pos limit acc =
-    if pos + 20 > limit || pos + 20 > bytes-len buf then Ok (reverse acc)
+    let bl = bytes-len-u64 buf in
+    if lt-u64 limit 20 || gt-u64 pos (wrapping-sub-u64 limit 20) || lt-u64 bl 20 || gt-u64 pos (wrapping-sub-u64 bl 20) then Ok (reverse acc)
     else case read-u32 buf pos "OriginalFirstThunk" of
       Err e -> Err e
-      Ok oft -> case read-u32 buf (pos + 4) "TimeDateStamp" of
+      Ok oft -> case read-u32 buf (wrapping-add-u64 pos 4) "TimeDateStamp" of
         Err e -> Err e
-        Ok ts -> case read-u32 buf (pos + 8) "ForwarderChain" of
+        Ok ts -> case read-u32 buf (wrapping-add-u64 pos 8) "ForwarderChain" of
           Err e -> Err e
-          Ok fc -> case read-u32 buf (pos + 12) "Name RVA" of
+          Ok fc -> case read-u32 buf (wrapping-add-u64 pos 12) "Name RVA" of
             Err e -> Err e
-            Ok name-rva -> case read-u32 buf (pos + 16) "FirstThunk" of
+            Ok name-rva -> case read-u32 buf (wrapping-add-u64 pos 16) "FirstThunk" of
               Err e -> Err e
               Ok ft ->
                 if eq-u32 oft 0 && eq-u32 name-rva 0 && eq-u32 ft 0 then Ok (reverse acc)
@@ -1098,7 +1159,7 @@ module Data.Pe where
                   Err e -> Err e
                   Ok dll ->
                     let entry = PeImportDirectory oft ts fc name-rva ft dll in
-                    parse-import-dirs-loop f buf (pos + 20) limit (Cons entry acc)
+                    parse-import-dirs-loop f buf (wrapping-add-u64 pos 20) limit (Cons entry acc)
 
   -- | Parse all entries in the PE Import Directory Table (IMAGE_DIRECTORY_ENTRY_IMPORT).
   pe-import-directories :: PeFile -> Result PeError (List PeImportDirectory)
@@ -1112,9 +1173,10 @@ module Data.Pe where
         None -> Ok Nil
         Some sec -> case f of
           PeFile _ _ _ _ _ buf ->
-            let delta = u32-to-nat (wrapping-sub-u32 va (pe-sec-virtual-address sec)) in
-            let start = u32-to-nat (pe-sec-offset sec) + delta in
-            let sec-end = u32-to-nat (pe-sec-offset sec) + u32-to-nat (pe-sec-size sec) in
+            let delta = u32-to-u64 (wrapping-sub-u32 va (pe-sec-virtual-address sec)) in
+            let sec-off = u32-to-u64 (pe-sec-offset sec) in
+            let start = wrapping-add-u64 sec-off delta in
+            let sec-end = wrapping-add-u64 sec-off (u32-to-u64 (pe-sec-size sec)) in
             parse-import-dirs-loop f buf start sec-end Nil
 
   -- | Extract DLL names from parsed import directories.
@@ -1130,10 +1192,11 @@ module Data.Pe where
     Ok dirs -> Ok (extract-dll-names dirs Nil)
 
   -- | Parse one DLL's Import Lookup Table (32-bit or 64-bit thunks) into structured PeImportSymbol entries.
-  parse-thunks-loop :: PeFile -> Bytes -> String -> Bool -> Nat -> Nat -> List PeImportSymbol -> Result PeError (List PeImportSymbol)
+  parse-thunks-loop :: PeFile -> Bytes -> String -> Bool -> U64 -> U64 -> List PeImportSymbol -> Result PeError (List PeImportSymbol)
   parse-thunks-loop f buf dll is64 pos limit acc =
-    let step = if is64 then (8 :: Nat) else 4 in
-    if pos + step > limit || pos + step > bytes-len buf then Ok (reverse acc)
+    let step = if is64 then (8 :: U64) else 4 in
+    let bl = bytes-len-u64 buf in
+    if lt-u64 limit step || gt-u64 pos (wrapping-sub-u64 limit step) || lt-u64 bl step || gt-u64 pos (wrapping-sub-u64 bl step) then Ok (reverse acc)
     else if is64 then
       case read-u64 buf pos "import thunk64" of
         Err e -> Err e
@@ -1141,7 +1204,7 @@ module Data.Pe where
           if eq-u64 val 0 then Ok (reverse acc)
           else if ne-u64 (bit-and-u64 val 0x8000000000000000) 0 then
             let ord = wrapping-u64-to-u16 val in
-            parse-thunks-loop f buf dll True (pos + 8) limit (Cons (PeImportSymbol dll empty-string 0 ord True) acc)
+            parse-thunks-loop f buf dll True (wrapping-add-u64 pos 8) limit (Cons (PeImportSymbol dll empty-string 0 ord True) acc)
           else
             let hint-rva = wrapping-u64-to-u32 val in
             case rva-to-file-offset f hint-rva of
@@ -1150,7 +1213,7 @@ module Data.Pe where
                 Err e -> Err e
                 Ok hint -> case read-rva-cstr f (wrapping-add-u32 hint-rva 2) of
                   Err e -> Err e
-                  Ok name -> parse-thunks-loop f buf dll True (pos + 8) limit (Cons (PeImportSymbol dll name hint 0 False) acc)
+                  Ok name -> parse-thunks-loop f buf dll True (wrapping-add-u64 pos 8) limit (Cons (PeImportSymbol dll name hint 0 False) acc)
     else
       case read-u32 buf pos "import thunk32" of
         Err e -> Err e
@@ -1158,7 +1221,7 @@ module Data.Pe where
           if eq-u32 val 0 then Ok (reverse acc)
           else if ne-u32 (bit-and-u32 val 0x80000000) 0 then
             let ord = wrapping-u32-to-u16 val in
-            parse-thunks-loop f buf dll False (pos + 4) limit (Cons (PeImportSymbol dll empty-string 0 ord True) acc)
+            parse-thunks-loop f buf dll False (wrapping-add-u64 pos 4) limit (Cons (PeImportSymbol dll empty-string 0 ord True) acc)
           else
             case rva-to-file-offset f val of
               None -> Err (PeInvalidTable "import hint/name RVA out of section bounds")
@@ -1166,7 +1229,7 @@ module Data.Pe where
                 Err e -> Err e
                 Ok hint -> case read-rva-cstr f (wrapping-add-u32 val 2) of
                   Err e -> Err e
-                  Ok name -> parse-thunks-loop f buf dll False (pos + 4) limit (Cons (PeImportSymbol dll name hint 0 False) acc)
+                  Ok name -> parse-thunks-loop f buf dll False (wrapping-add-u64 pos 4) limit (Cons (PeImportSymbol dll name hint 0 False) acc)
 
   -- | Append list ys onto reversed accumulator acc.
   push-all-rev :: forall a. List a -> List a -> List a
@@ -1184,9 +1247,10 @@ module Data.Pe where
       else case find-section-for-rva (pe-sections f) thunk-rva of
         None -> Err (PeInvalidTable "import thunk table RVA out of section bounds")
         Some sec ->
-          let delta = u32-to-nat (wrapping-sub-u32 thunk-rva (pe-sec-virtual-address sec)) in
-          let start = u32-to-nat (pe-sec-offset sec) + delta in
-          let sec-end = u32-to-nat (pe-sec-offset sec) + u32-to-nat (pe-sec-size sec) in
+          let delta = u32-to-u64 (wrapping-sub-u32 thunk-rva (pe-sec-virtual-address sec)) in
+          let sec-off = u32-to-u64 (pe-sec-offset sec) in
+          let start = wrapping-add-u64 sec-off delta in
+          let sec-end = wrapping-add-u64 sec-off (u32-to-u64 (pe-sec-size sec)) in
           case parse-thunks-loop f buf (pe-imp-dll d) is64 start sec-end Nil of
             Err e -> Err e
             Ok syms -> collect-import-entries f buf is64 rest (push-all-rev syms acc)
@@ -1219,27 +1283,27 @@ module Data.Pe where
   -- ---------------------------------------------------------------------
 
   -- | Parse named export entries from the Export Name Pointer, Ordinal, and Address tables.
-  parse-exports-loop :: PeFile -> Bytes -> U32 -> U32 -> U32 -> U32 -> Nat -> Nat -> Nat -> Nat -> Nat -> List PeExport -> Result PeError (List PeExport)
+  parse-exports-loop :: PeFile -> Bytes -> U32 -> U32 -> U32 -> U32 -> U64 -> U64 -> U64 -> U64 -> U64 -> List PeExport -> Result PeError (List PeExport)
   parse-exports-loop f buf exp-va exp-end base nfuncs funcs-off names-off ords-off idx count acc =
-    if idx >= count then Ok (reverse acc)
-    else case read-u32 buf (names-off + idx * 4) "export name RVA" of
+    if ge-u64 idx count then Ok (reverse acc)
+    else case read-u32 buf (wrapping-add-u64 names-off (wrapping-mul-u64 idx 4)) "export name RVA" of
       Err e -> Err e
-      Ok name-rva -> case read-u16 buf (ords-off + idx * 2) "export ordinal index" of
+      Ok name-rva -> case read-u16 buf (wrapping-add-u64 ords-off (wrapping-mul-u64 idx 2)) "export ordinal index" of
         Err e -> Err e
         Ok ord-idx-u ->
-          let ord-idx = u16-to-nat ord-idx-u in
-          if ord-idx >= u32-to-nat nfuncs then Err (PeInvalidTable "export ordinal index out of range")
+          let ord-idx = u16-to-u64 ord-idx-u in
+          if ge-u64 ord-idx (u32-to-u64 nfuncs) then Err (PeInvalidTable "export ordinal index out of range")
           else case read-rva-cstr f name-rva of
             Err e -> Err e
-            Ok name -> case read-u32 buf (funcs-off + ord-idx * 4) "export function RVA" of
+            Ok name -> case read-u32 buf (wrapping-add-u64 funcs-off (wrapping-mul-u64 ord-idx 4)) "export function RVA" of
               Err e -> Err e
               Ok func-rva ->
                 let ord = wrapping-add-u32 base (u16-to-u32 ord-idx-u) in
                 if ge-u32 func-rva exp-va && lt-u32 func-rva exp-end then
                   case read-rva-cstr f func-rva of
                     Err e -> Err e
-                    Ok fwd -> parse-exports-loop f buf exp-va exp-end base nfuncs funcs-off names-off ords-off (idx + 1) count (Cons (PeExport name ord func-rva (Some fwd)) acc)
-                else parse-exports-loop f buf exp-va exp-end base nfuncs funcs-off names-off ords-off (idx + 1) count (Cons (PeExport name ord func-rva None) acc)
+                    Ok fwd -> parse-exports-loop f buf exp-va exp-end base nfuncs funcs-off names-off ords-off (wrapping-add-u64 idx 1) count (Cons (PeExport name ord func-rva (Some fwd)) acc)
+                else parse-exports-loop f buf exp-va exp-end base nfuncs funcs-off names-off ords-off (wrapping-add-u64 idx 1) count (Cons (PeExport name ord func-rva None) acc)
 
   -- | Parse the PE Export Directory Table (IMAGE_DIRECTORY_ENTRY_EXPORT), or None when absent.
   pe-exports :: PeFile -> Result PeError (Option PeExportDirectory)
@@ -1253,20 +1317,21 @@ module Data.Pe where
         None -> Err (PeInvalidTable "export directory RVA out of section bounds")
         Some dir-off -> case f of
           PeFile _ _ _ _ _ buf ->
-            if dir-off + 40 > bytes-len buf then Err (PeTruncated dir-off "IMAGE_EXPORT_DIRECTORY")
-            else case read-u32 buf (dir-off + 12) "export Name RVA" of
+            let bl = bytes-len-u64 buf in
+            if lt-u64 bl 40 || gt-u64 dir-off (wrapping-sub-u64 bl 40) then Err (PeTruncated dir-off "IMAGE_EXPORT_DIRECTORY")
+            else case read-u32 buf (wrapping-add-u64 dir-off 12) "export Name RVA" of
               Err e -> Err e
-              Ok name-rva -> case read-u32 buf (dir-off + 16) "export Base" of
+              Ok name-rva -> case read-u32 buf (wrapping-add-u64 dir-off 16) "export Base" of
                 Err e -> Err e
-                Ok base -> case read-u32 buf (dir-off + 20) "NumberOfFunctions" of
+                Ok base -> case read-u32 buf (wrapping-add-u64 dir-off 20) "NumberOfFunctions" of
                   Err e -> Err e
-                  Ok nfuncs -> case read-u32 buf (dir-off + 24) "NumberOfNames" of
+                  Ok nfuncs -> case read-u32 buf (wrapping-add-u64 dir-off 24) "NumberOfNames" of
                     Err e -> Err e
-                    Ok nnames -> case read-u32 buf (dir-off + 28) "AddressOfFunctions" of
+                    Ok nnames -> case read-u32 buf (wrapping-add-u64 dir-off 28) "AddressOfFunctions" of
                       Err e -> Err e
-                      Ok aof -> case read-u32 buf (dir-off + 32) "AddressOfNames" of
+                      Ok aof -> case read-u32 buf (wrapping-add-u64 dir-off 32) "AddressOfNames" of
                         Err e -> Err e
-                        Ok aon -> case read-u32 buf (dir-off + 36) "AddressOfNameOrdinals" of
+                        Ok aon -> case read-u32 buf (wrapping-add-u64 dir-off 36) "AddressOfNameOrdinals" of
                           Err e -> Err e
                           Ok aoo ->
                             let dll-res = if eq-u32 name-rva 0 then Ok empty-string else read-rva-cstr f name-rva in
@@ -1282,6 +1347,6 @@ module Data.Pe where
                                       None -> Err (PeInvalidTable "AddressOfNameOrdinals RVA out of bounds")
                                       Some ords-off ->
                                         let exp-end = saturating-add-u32 va sz in
-                                        case parse-exports-loop f buf va exp-end base nfuncs funcs-off names-off ords-off 0 (u32-to-nat nnames) Nil of
+                                        case parse-exports-loop f buf va exp-end base nfuncs funcs-off names-off ords-off 0 (u32-to-u64 nnames) Nil of
                                           Err e -> Err e
                                           Ok entries -> Ok (Some (PeExportDirectory dll-name base nfuncs nnames entries))

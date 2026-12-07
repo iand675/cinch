@@ -1263,9 +1263,9 @@ module Engine.Reactor.Darwin where
             ops-flush-loop st (wrapping-add-i32 count 1)
 
   -- | Retry all parked `EAGAIN` SQEs once `kevent` reports readiness.
-  ops-retry-parked :: forall r. using (io :: Io r) => DarwinOpsState r -> Nat ->{IO r, Mut r} Unit
+  ops-retry-parked :: forall r. using (io :: Io r) => DarwinOpsState r -> U64 ->{IO r, Mut r} Unit
   ops-retry-parked st remaining =
-    if remaining == 0 then ()
+    if eq-u64 remaining 0 then ()
     else
       case rx-dq-pop st.ops-parked of
         None -> ()
@@ -1273,23 +1273,13 @@ module Engine.Reactor.Darwin where
           case boxed of
             DarwinBoxedSqe sqe ->
               let _ = ops-exec-sqe st sqe in
-              ops-retry-parked st (remaining - 1)
-
-  -- | Convert a `Nat` queue length into a clamped `U32`.
-  ops-nat-to-u32 :: Nat -> U32
-  ops-nat-to-u32 n =
-    if n < 4294967295 then wrapping-i64-to-u32 (nat-to-i64 n)
-    else 4294967295
+              ops-retry-parked st (wrapping-sub-u64 remaining 1)
 
   -- | Convert a `U64` queue length into a clamped `U32`.
   ops-u64-to-u32 :: U64 -> U32
   ops-u64-to-u32 w =
     if lt-u64 w 4294967295 then wrapping-u64-to-u32 w
     else 4294967295
-
-  -- | Convert a `U64` queue length into a bounded `Nat`.
-  ops-u64-to-nat :: U64 -> Nat
-  ops-u64-to-nat w = nat-from-i64 (mask-i64 (wrapping-u64-to-i64 w) 9223372036854775807)
 
   -- | Pop the next `Completion` from `DarwinOpsState`.
   ops-pop-cqe-impl :: forall r. DarwinOpsState r ->{Mut r} Completion
@@ -1319,7 +1309,7 @@ module Engine.Reactor.Darwin where
         let _s = bytes-store-le64 ts 0 (div-u64 rem 1000000000) in
         let _n = bytes-store-le64 ts 8 (rem-u64 rem 1000000000) in
         let nev = sys-held ev-buf (sys-held ts (sys-kevent (i32-to-i64 st.ops-kq) 0 0 (bytes-data ev-buf) 8 (bytes-data ts))) in
-        let _retry = ops-retry-parked st (ops-u64-to-nat (deque-length st.ops-parked)) in
+        let _retry = ops-retry-parked st (deque-length st.ops-parked) in
         if not (deque-is-empty st.ops-cqes) then
           wrapping-u32-to-i32 (ops-u64-to-u32 (deque-length st.ops-cqes))
         else if le-i64 nev 0 && not (io-is-interrupted nev) then

@@ -1572,18 +1572,22 @@ module Crypto.X509 where
         Some ip ->
           (case mask-to-prefix-len (slice bs 4 8) of
             None -> Err (X509InvalidExtension "non-contiguous IPv4 NameConstraints mask")
-            Some bits -> (case prefix-from ip (nat-to-int bits) of
-              Ok p -> Ok (prefix-masked p)
-              Err _ -> Err (X509InvalidExtension "invalid IPv4 prefix bits"))))
+            Some bits -> (case checked-nat-to-i64 bits of
+              Some b -> (case prefix-from ip b of
+                Ok p -> Ok (prefix-masked p)
+                Err _ -> Err (X509InvalidExtension "invalid IPv4 prefix bits"))
+              None -> Err (X509InvalidExtension "invalid IPv4 prefix bits"))))
     else if n == 32 then
       (case addr-from-slice (slice bs 0 16) of
         None -> Err (X509InvalidExtension "invalid IPv6 constraint")
         Some ip ->
           (case mask-to-prefix-len (slice bs 16 32) of
             None -> Err (X509InvalidExtension "non-contiguous IPv6 NameConstraints mask")
-            Some bits -> (case prefix-from ip (nat-to-int bits) of
-              Ok p -> Ok (prefix-masked p)
-              Err _ -> Err (X509InvalidExtension "invalid IPv6 prefix bits"))))
+            Some bits -> (case checked-nat-to-i64 bits of
+              Some b -> (case prefix-from ip b of
+                Ok p -> Ok (prefix-masked p)
+                Err _ -> Err (X509InvalidExtension "invalid IPv6 prefix bits"))
+              None -> Err (X509InvalidExtension "invalid IPv6 prefix bits"))))
     else Err (X509InvalidExtension "NameConstraints IP range must be 8 or 32 bytes")
 
   -- | Convert a contiguous big-endian netmask into its prefix bit count; returns None if non-contiguous.
@@ -1617,7 +1621,8 @@ module Crypto.X509 where
     let ip-bs = addr-as-slice (prefix-addr masked) in
     let mask-len = bytes-len ip-bs in
     let bits = prefix-bits masked in
-    let mask-bs = build-netmask mask-len bits in
+    let bits-nat = case checked-u64-to-i64 bits of Some bi -> if 0 <= bi then nat-from-i64 bi else 0; None -> 0 in
+    let mask-bs = build-netmask mask-len bits-nat in
     bytes-concat [ip-bs, mask-bs]
 
   -- | Build a big-endian netmask of `width` bytes with `bits` leading 1-bits.

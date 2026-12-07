@@ -97,11 +97,11 @@ module Main where
   b :: String -> Bytes
   b text = case hex-decode text of Ok v -> v; Err e -> bytes-new 0
   -- | The number after an operation's name.
-  arg :: String -> Nat
+  arg :: String -> U64
   arg op = digits (string-to-bytes op) 0 0 False
   -- | Decimal digits after the first space, accumulated.
-  digits :: Bytes -> Nat -> Nat -> Bool -> Nat
-  digits x i acc seen = if i >= bytes-len x then acc else if bytes-get x i == 32 then digits x (i + 1) acc True else if seen then digits x (i + 1) (10 * acc + minus (bytes-get x i) 48) seen else digits x (i + 1) acc seen
+  digits :: Bytes -> Nat -> U64 -> Bool -> U64
+  digits x i acc seen = if i >= bytes-len x then acc else if bytes-get x i == 32 then digits x (i + 1) acc True else if seen then digits x (i + 1) (wrapping-add-u64 (wrapping-mul-u64 10 acc) (u8-to-u64 (wrapping-sub-u8 (bytes-get-u8-at x (nat-to-i64 i)) 48))) seen else digits x (i + 1) acc seen
   -- | Saturating subtraction.
   minus :: Nat -> Nat -> Nat
   minus a c = if c <= a then a - c else 0
@@ -116,9 +116,9 @@ module Main where
   part :: Bytes -> Nat -> Bytes
   part x n = let out = bytes-new n in let c = (if n <= bytes-len x then bytes-copy-range out x 0 0 n else ()) in out
   -- | n values as big-endian hex.
-  draws :: ChaCha8 -> Nat -> List Bytes -> (String, ChaCha8)
-  draws g n acc = if n == 0 then (hex-encode (bytes-concat (reverse acc)), g) else case chacha8-uint64 g of
-    (v, h) -> let w = bytes-new 8 in let s = be w v 0 in draws h (minus n 1) (Cons w acc)
+  draws :: ChaCha8 -> U64 -> List Bytes -> (String, ChaCha8)
+  draws g n acc = if eq-u64 n 0 then (hex-encode (bytes-concat (reverse acc)), g) else case chacha8-uint64 g of
+    (v, h) -> let w = bytes-new 8 in let s = be w v 0 in draws h (wrapping-sub-u64 n 1) (Cons w acc)
   -- | Store a value big-endian.
   be :: Bytes -> U64 -> Nat -> Unit
   be w v i = if i >= 8 then () else let s = (if i < bytes-len w then bytes-set w i (u8-to-nat (wrapping-u64-to-u8 (wrapping-shr-u64 v (wrapping-i64-to-u32 (small (minus 56 (8 * i))))))) else ()) in be w v (i + 1)

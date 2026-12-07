@@ -42,10 +42,10 @@ fn string_lit(s: &str) -> String {
     out
 }
 
-/// Format a Cinch Int literal.
+/// Format a Cinch I64 literal.
 fn int_expr(n: i64) -> String {
     if n < 0 {
-        format!("(0 - {})", -n)
+        format!("(-{})", -n)
     } else {
         n.to_string()
     }
@@ -160,41 +160,41 @@ module Main where
     Nil -> True
     Cons b rest -> if b then all-true rest else False
 
-  -- | Check equality of two List Nat values.
-  eq-nat-list :: List Nat -> List Nat -> Bool
-  eq-nat-list xs ys = case xs of
+  -- | Check equality of two List U64 values.
+  eq-u64-list :: List U64 -> List U64 -> Bool
+  eq-u64-list xs ys = case xs of
     Nil -> case ys of Nil -> True; Cons _ _ -> False
     Cons x xrest -> case ys of
       Nil -> False
-      Cons y yrest -> if x == y then eq-nat-list xrest yrest else False
+      Cons y yrest -> if eq-u64 x y then eq-u64-list xrest yrest else False
 
-  -- | Check equality of two List (Nat, Nat) values.
-  eq-pair-list :: List (Nat, Nat) -> List (Nat, Nat) -> Bool
+  -- | Check equality of two List (U64, U64) values.
+  eq-pair-list :: List (U64, U64) -> List (U64, U64) -> Bool
   eq-pair-list xs ys = case xs of
     Nil -> case ys of Nil -> True; Cons _ _ -> False
     Cons a arest -> case ys of
       Nil -> False
       Cons b brest -> case a of
         (a0, a1) -> case b of
-          (b0, b1) -> if a0 == b0 && a1 == b1 then eq-pair-list arest brest else False
+          (b0, b1) -> if eq-u64 a0 b0 && eq-u64 a1 b1 then eq-pair-list arest brest else False
 
   -- | Check every entry of the suffix array against the reference SA list.
-  check-sa-entries :: SuffixArray -> List Nat -> Nat -> Bool
+  check-sa-entries :: SuffixArray -> List U64 -> U64 -> Bool
   check-sa-entries idx want i = case want of
     Nil -> case suffix-array-at idx i of None -> True; Some _ -> False
     Cons x rest -> case suffix-array-at idx i of
       None -> False
-      Some got -> if got == x then check-sa-entries idx rest (i + 1) else False
+      Some got -> if eq-u64 got x then check-sa-entries idx rest (wrapping-add-u64 i 1) else False
 
   -- | Check length, snapshot bytes, and every SA entry.
-  check-sa :: SuffixArray -> Bytes -> List Nat -> Bool
+  check-sa :: SuffixArray -> Bytes -> List U64 -> Bool
   check-sa idx raw want-sa =
-    suffix-array-len idx == bytes-len raw &&
+    eq-u64 (suffix-array-len idx) (wrapping-i64-to-u64 (bytes-len-i64 raw)) &&
     suffix-array-bytes idx == raw &&
     check-sa-entries idx want-sa 0
 
   -- | Check binary encode/decode roundtrip preserves bytes, SA, and canonical encoding.
-  check-roundtrip :: SuffixArray -> Bytes -> List Nat -> Bool
+  check-roundtrip :: SuffixArray -> Bytes -> List U64 -> Bool
   check-roundtrip idx raw want-sa =
     let enc = suffix-array-encode idx in
     case suffix-array-decode enc of
@@ -204,14 +204,14 @@ module Main where
         suffix-array-encode dec == enc
 
   -- | Check lookup, sorted lookup, and count against reference expectations.
-  check-lookup :: SuffixArray -> Bytes -> Int -> List Nat -> List Nat -> Nat -> Bool
+  check-lookup :: SuffixArray -> Bytes -> I64 -> List U64 -> List U64 -> U64 -> Bool
   check-lookup idx pat lim want-raw want-sorted want-count =
-    eq-nat-list (suffix-array-lookup idx pat lim) want-raw &&
-    eq-nat-list (suffix-array-lookup-sorted idx pat lim) want-sorted &&
-    suffix-array-count idx pat == want-count
+    eq-u64-list (suffix-array-lookup idx pat lim) want-raw &&
+    eq-u64-list (suffix-array-lookup-sorted idx pat lim) want-sorted &&
+    eq-u64 (suffix-array-count idx pat) want-count
 
   -- | Check regex FindAllIndex against reference expectations.
-  check-regex :: SuffixArray -> String -> Int -> List (Nat, Nat) -> Bool
+  check-regex :: SuffixArray -> String -> I64 -> List (U64, U64) -> Bool
   check-regex idx pat lim want = case parse-regex pat of
     Err _ -> False
     Ok re -> eq-pair-list (suffix-array-find-all-regex idx re lim) want
@@ -288,13 +288,13 @@ module Main where
   import Data.SuffixArray
   import Text.Regex
 
-  -- | Check equality of two List Nat values.
-  eq-nat-list :: List Nat -> List Nat -> Bool
-  eq-nat-list xs ys = case xs of
+  -- | Check equality of two List U64 values.
+  eq-u64-list :: List U64 -> List U64 -> Bool
+  eq-u64-list xs ys = case xs of
     Nil -> case ys of Nil -> True; Cons _ _ -> False
     Cons x xrest -> case ys of
       Nil -> False
-      Cons y yrest -> if x == y then eq-nat-list xrest yrest else False
+      Cons y yrest -> if eq-u64 x y then eq-u64-list xrest yrest else False
 
   -- | Copy a buffer and mutate one byte at pos to val.
   with-byte :: Bytes -> Nat -> InRange 0 255 Nat -> Bytes
@@ -357,8 +357,8 @@ module Main where
     let snap = suffix-array-bytes idx in
     let u2 = (if 1 < bytes-len snap then bytes-set snap 1 121 else ()) in
     suffix-array-bytes idx == string-to-bytes "banana" &&
-    eq-nat-list (suffix-array-lookup idx (string-to-bytes "ban") (0 - 1)) [0] &&
-    eq-nat-list (suffix-array-lookup idx (string-to-bytes "xan") (0 - 1)) []
+    eq-u64-list (suffix-array-lookup idx (string-to-bytes "ban") (-1)) [0] &&
+    eq-u64-list (suffix-array-lookup idx (string-to-bytes "xan") (-1)) []
 
   -- | Verify invalid UTF-8 bytes safely yield Nil for regex search.
   check-invalid-utf8-regex :: Bool
@@ -366,7 +366,7 @@ module Main where
     let idx = suffix-array-new (bytes-from-u8s [255, 254, 128, 129]) in
     case parse-regex "a*" of
       Err _ -> False
-      Ok re -> case suffix-array-find-all-regex idx re (0 - 1) of
+      Ok re -> case suffix-array-find-all-regex idx re (-1) of
         Nil -> True
         Cons _ _ -> False
 
@@ -407,7 +407,7 @@ module Main where
       Err _ -> False
       Ok idx ->
         suffix-array-bytes idx == string-to-bytes "banana" &&
-        eq-nat-list (suffix-array-lookup idx (string-to-bytes "an") (0 - 1)) [3, 1]) in
+        eq-u64-list (suffix-array-lookup idx (string-to-bytes "an") (-1)) [3, 1]) in
     ok-good && expect-corrupt bad
 
   -- | Verify error messages are non-empty and distinct.
@@ -524,13 +524,13 @@ module Main where
     else ()
 
   -- | Verify exact reverse-order SA on a 12,000-byte constant buffer ("aaaa...").
-  check-const-sa :: SuffixArray -> Nat -> Nat -> Bool
+  check-const-sa :: SuffixArray -> U64 -> U64 -> Bool
   check-const-sa idx i n =
-    if i < n then
+    if lt-u64 i n then
       case suffix-array-at idx i of
         None -> False
         Some got ->
-          if i + 1 <= n && got == n - (i + 1) then check-const-sa idx (i + 1) n
+          if le-u64 (wrapping-add-u64 i 1) n && eq-u64 got (wrapping-sub-u64 n (wrapping-add-u64 i 1)) then check-const-sa idx (wrapping-add-u64 i 1) n
           else False
     else True
 
@@ -549,50 +549,51 @@ module Main where
       fill-alternating out (i + 1) n
     else ()
 
-  -- | Check List Nat equality.
-  eq-nat-list :: List Nat -> List Nat -> Bool
-  eq-nat-list xs ys = case xs of
+  -- | Check List U64 equality.
+  eq-u64-list :: List U64 -> List U64 -> Bool
+  eq-u64-list xs ys = case xs of
     Nil -> case ys of Nil -> True; Cons _ _ -> False
     Cons x xrest -> case ys of
       Nil -> False
-      Cons y yrest -> if x == y then eq-nat-list xrest yrest else False
+      Cons y yrest -> if eq-u64 x y then eq-u64-list xrest yrest else False
 
   -- | Run 12,000-byte repeated, periodic alternating, and pseudo-random benchmarks plus encode/decode validation.
   main :: Int
   main =
     let n = (12000 :: Nat) in
+    let nu = (12000 :: U64) in
     let const-buf = make-repeated n 97 in
     let const-idx = suffix-array-new const-buf in
-    if not (check-const-sa const-idx 0 n) then 1
-    else if suffix-array-count const-idx (make-repeated 100 97) /= 11901 then 2
+    if not (check-const-sa const-idx 0 nu) then 1
+    else if ne-u64 (suffix-array-count const-idx (make-repeated 100 97)) 11901 then 2
     else case suffix-array-decode (suffix-array-encode const-idx) of
       Err _ -> 3
       Ok const-dec ->
-        if not (check-const-sa const-dec 0 n) then 4
+        if not (check-const-sa const-dec 0 nu) then 4
         else
           let alt-buf = make-alternating n in
           let alt-idx = suffix-array-new alt-buf in
           -- In 12,000-byte "abab...ab", "abab" occurs at every even offset 0..11996 (5999 times),
           -- and the lexicographically smallest suffix is "ab" at offset 11998.
-          if suffix-array-count alt-idx (string-to-bytes "abab") /= 5999 then 5
+          if ne-u64 (suffix-array-count alt-idx (string-to-bytes "abab")) 5999 then 5
           else case suffix-array-at alt-idx 0 of
             None -> 6
             Some first-alt ->
-              if first-alt /= 11998 then 7
+              if ne-u64 first-alt 11998 then 7
               else case suffix-array-decode (suffix-array-encode alt-idx) of
                 Err _ -> 8
                 Ok alt-dec ->
-                  if suffix-array-count alt-dec (string-to-bytes "baba") /= 5998 then 9
+                  if ne-u64 (suffix-array-count alt-dec (string-to-bytes "baba")) 5998 then 9
                   else
                     let text-buf = make-prng-text n in
                     let text-idx = suffix-array-new text-buf in
                     let needle = string-to-bytes "cinchneedle" in
-                    if not (eq-nat-list (suffix-array-lookup-sorted text-idx needle (0 - 1)) [1000, 5000, 11000]) then 10
-                    else if suffix-array-count text-idx needle /= 3 then 11
+                    if not (eq-u64-list (suffix-array-lookup-sorted text-idx needle (-1)) [1000, 5000, 11000]) then 10
+                    else if ne-u64 (suffix-array-count text-idx needle) 3 then 11
                     else case suffix-array-decode (suffix-array-encode text-idx) of
                       Err _ -> 12
                       Ok text-dec ->
-                        if eq-nat-list (suffix-array-lookup-sorted text-dec needle (0 - 1)) [1000, 5000, 11000] then 200
+                        if eq-u64-list (suffix-array-lookup-sorted text-dec needle (-1)) [1000, 5000, 11000] then 200
                         else 13
 "#;
     let dir = common::project("suffixarray_perf", &modules_with_main(main));

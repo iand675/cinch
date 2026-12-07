@@ -161,7 +161,7 @@ module Main where
   -- | A scripted operation: name, up to three parameters and a count.
   data Op where
     -- | Fields in the order listed above.
-    Op :: String -> U64 -> U64 -> U64 -> Nat -> Op
+    Op :: String -> U64 -> U64 -> U64 -> U64 -> Op
   -- | A 64-bit value big-endian.
   be64 :: U64 -> Bytes
   be64 v = let b = bytes-new 8 in let s = (if 8 <= bytes-len b then bytes-write-le64 b 0 (swap-bytes-u64 v) else ()) in b
@@ -169,8 +169,8 @@ module Main where
   be32 :: U32 -> Bytes
   be32 v = let b = bytes-new 4 in let s = (if 4 <= bytes-len b then bytes-write-le32 b 0 (swap-bytes-u32 v) else ()) in b
   -- | n results of a drawing function, concatenated.
-  batch :: forall s. (s -> (Bytes, s)) -> s -> Nat -> List Bytes -> (Bytes, s)
-  batch f g n acc = if n == 0 then (bytes-concat (reverse acc), g) else (case f g of (b, h) -> batch f h (n - 1) (Cons b acc))
+  batch :: forall s. (s -> (Bytes, s)) -> s -> U64 -> List Bytes -> (Bytes, s)
+  batch f g n acc = if eq-u64 n 0 then (bytes-concat (reverse acc), g) else (case f g of (b, h) -> batch f h (wrapping-sub-u64 n 1) (Cons b acc))
   -- | A list of indices as concatenated 64-bit values.
   ints :: List I64 -> Bytes
   ints xs = bytes-concat (map-be xs)
@@ -178,11 +178,8 @@ module Main where
   map-be :: List I64 -> List Bytes
   map-be xs = case xs of Nil -> Nil; Cons x rest -> Cons (be64 (wrapping-i64-to-u64 x)) (map-be rest)
   -- | 1000 .. 1000 + n - 1.
-  items :: Nat -> Nat -> List I64
-  items i n = if i >= n then Nil else Cons (wrapping-add-i64 1000 (wrapping-u64-to-i64 (nat-word i))) (items (i + 1) n)
-  -- | A small Nat as a word.
-  nat-word :: Nat -> U64
-  nat-word n = if n < 4611686018427387904 then wrapping-i64-to-u64 (nat-to-i64 n) else 0
+  items :: U64 -> U64 -> List I64
+  items i n = if ge-u64 i n then Nil else Cons (wrapping-add-i64 1000 (wrapping-u64-to-i64 i)) (items (wrapping-add-u64 i 1) n)
   -- | An operation's output and the next source.
   step :: forall s. using (src :: Source s) => s -> Op -> (Bytes, s)
   step g o = case o of

@@ -145,6 +145,17 @@ module Engine.Simd.Scan where
   -- 3. Bytes scanning kernels (half-open span `[start, end)`, clamped to len)
   -- =========================================================================
 
+  #[inline(always)]
+  #[no-alloc]
+  clamp-u64-to-len :: U64 -> (b :: Bytes) -> refined (r <= bytes-len b) Nat
+  clamp-u64-to-len x b =
+    let bl = bytes-len b in
+    let bl-u = wrapping-i64-to-u64 (bytes-len-i64 b) in
+    if le-u64 x bl-u then
+      let xi = wrapping-u64-to-i64 x in
+      if 0 <= xi && nat-from-i64 xi <= bl then nat-from-i64 xi else bl
+    else bl
+
   #[no-alloc]
   bytes-find-byte-tail :: using (end <= bytes-len b) => (b :: Bytes) -> (pos :: I64) -> (end :: Nat) -> U8 -> I64
   bytes-find-byte-tail b pos end needle =
@@ -168,23 +179,22 @@ module Engine.Simd.Scan where
       else bytes-find-byte-tail b pos end needle
     else -1
 
-  #[inline(always)]
-  #[no-alloc]
-  clamp-to-len :: (x :: Nat) -> (b :: Bytes) -> refined (r <= bytes-len b) Nat
-  clamp-to-len x b = if x <= bytes-len b then x else bytes-len b
-
   -- | Find the first occurrence of `needle` in `b[start..end)` (clamped to `bytes-len b`).
-  simd-find-byte :: Bytes -> Nat -> Nat -> U8 -> Option Nat
+  simd-find-byte :: Bytes -> U64 -> U64 -> U8 -> Option U64
   simd-find-byte b start end needle =
-    let end-n = clamp-to-len end b in
-    let start-n = clamp-to-len start b in
+    let start-n = clamp-u64-to-len start b in
+    let end-n = clamp-u64-to-len end b in
     if start-n < end-n then
-      let s = nat-to-i64 start-n in
-      let res = (if 16 <= end-n then
-          bytes-find-byte-loop16 b s (end-n - 16) end-n needle
-        else
-          bytes-find-byte-tail b s end-n needle) in
-      if 0 <= res then Some (nat-from-i64 res) else None
+      let bl-u = wrapping-i64-to-u64 (bytes-len-i64 b) in
+      let start-u = if le-u64 start bl-u then start else bl-u in
+      let s = wrapping-u64-to-i64 start-u in
+      if 0 <= s && nat-from-i64 s < end-n then
+        let res = (if 16 <= end-n then
+            bytes-find-byte-loop16 b s (end-n - 16) end-n needle
+          else
+            bytes-find-byte-tail b s end-n needle) in
+        if 0 <= res then Some (wrapping-i64-to-u64 res) else None
+      else None
     else None
 
   #[no-alloc]
@@ -237,58 +247,66 @@ module Engine.Simd.Scan where
 
   -- | Find the first `\r\n` sequence in `b[start..end)` (clamped to `bytes-len b`),
   -- including sequences straddling 16-byte SIMD block boundaries.
-  simd-find-crlf :: Bytes -> Nat -> Nat -> Option Nat
+  simd-find-crlf :: Bytes -> U64 -> U64 -> Option U64
   simd-find-crlf b start end =
-    let end-n = clamp-to-len end b in
-    let start-n = clamp-to-len start b in
-    if start-n + 2 <= end-n then
-      let s = nat-to-i64 start-n in
-      let res = (if 16 <= end-n then
-          bytes-find-crlf-loop16 b s (end-n - 16) end-n
-        else
-          bytes-find-crlf-tail b s end-n) in
-      if 0 <= res then Some (nat-from-i64 res) else None
+    let start-n = clamp-u64-to-len start b in
+    let end-n = clamp-u64-to-len end b in
+    if start-n < end-n && 2 <= end-n - start-n then
+      let bl-u = wrapping-i64-to-u64 (bytes-len-i64 b) in
+      let start-u = if le-u64 start bl-u then start else bl-u in
+      let s = wrapping-u64-to-i64 start-u in
+      if 0 <= s && nat-from-i64 s < end-n then
+        let res = (if 16 <= end-n then
+            bytes-find-crlf-loop16 b s (end-n - 16) end-n
+          else
+            bytes-find-crlf-tail b s end-n) in
+        if 0 <= res then Some (wrapping-i64-to-u64 res) else None
+      else None
     else None
 
   #[no-alloc]
-  bytes-scan-token-tail :: using (end <= bytes-len b) => (b :: Bytes) -> (pos :: I64) -> (end :: Nat) -> I64 -> I64
-  bytes-scan-token-tail b pos end end-i =
+  bytes-scan-token-tail :: using (end <= bytes-len b) => (b :: Bytes) -> (pos :: I64) -> (end :: Nat) -> I64
+  bytes-scan-token-tail b pos end =
     if 0 <= pos then
       if nat-from-i64 pos < end then
         if is-http-tchar-u8 (bytes-get-u8-at b pos) then
-          bytes-scan-token-tail b (wrapping-add-i64 pos 1) end end-i
+          bytes-scan-token-tail b (wrapping-add-i64 pos 1) end
         else pos
-      else end-i
-    else end-i
+      else -1
+    else -1
 
   #[no-alloc]
-  bytes-scan-token-loop16 :: using (lim + 16 <= bytes-len b, end <= bytes-len b) => (b :: Bytes) -> (pos :: I64) -> (lim :: Nat) -> (end :: Nat) -> I64 -> I64
-  bytes-scan-token-loop16 b pos lim end end-i =
+  bytes-scan-token-loop16 :: using (lim + 16 <= bytes-len b, end <= bytes-len b) => (b :: Bytes) -> (pos :: I64) -> (lim :: Nat) -> (end :: Nat) -> I64
+  bytes-scan-token-loop16 b pos lim end =
     if 0 <= pos then
       if nat-from-i64 pos <= lim then
         let bad = simd-mask-http-tchar-invalid (bytes-load-u128-at b pos) in
         if eq-u32 bad 0 then
-          bytes-scan-token-loop16 b (wrapping-add-i64 pos 16) lim end end-i
+          bytes-scan-token-loop16 b (wrapping-add-i64 pos 16) lim end
         else
           wrapping-add-i64 pos (u32-to-i64 (trailing-zeros-u32 bad))
-      else bytes-scan-token-tail b pos end end-i
-    else end-i
+      else bytes-scan-token-tail b pos end
+    else -1
 
   -- | Scan RFC 9110 `tchar` bytes in `b[start..end)` and return the offset of the
   -- first non-`tchar` byte (or `end`, clamped to `bytes-len b`, if all bytes are valid).
-  simd-scan-http-token :: Bytes -> Nat -> Nat -> Nat
+  simd-scan-http-token :: Bytes -> U64 -> U64 -> U64
   simd-scan-http-token b start end =
-    let end-n = clamp-to-len end b in
-    let start-n = clamp-to-len start b in
+    let bl-u = wrapping-i64-to-u64 (bytes-len-i64 b) in
+    let start-u = if le-u64 start bl-u then start else bl-u in
+    let end-u = if le-u64 end bl-u then end else bl-u in
+    let start-n = clamp-u64-to-len start b in
+    let end-n = clamp-u64-to-len end b in
     if start-n < end-n then
-      let s = nat-to-i64 start-n in
-      let e = nat-to-i64 end-n in
-      let res = (if 16 <= end-n then
-          bytes-scan-token-loop16 b s (end-n - 16) end-n e
-        else
-          bytes-scan-token-tail b s end-n e) in
-      if 0 <= res then nat-from-i64 res else end-n
-    else start-n
+      let s = wrapping-u64-to-i64 start-u in
+      if 0 <= s && nat-from-i64 s < end-n then
+        let res = (if 16 <= end-n then
+            bytes-scan-token-loop16 b s (end-n - 16) end-n
+          else
+            bytes-scan-token-tail b s end-n) in
+        if 0 <= res then wrapping-i64-to-u64 res else end-u
+      else start-u
+    else start-u
 
   #[no-alloc]
   bytes-scan-fv-tail :: using (end <= bytes-len b) => (b :: Bytes) -> (pos :: I64) -> (end :: Nat) -> I32
@@ -327,16 +345,20 @@ module Engine.Simd.Scan where
   --   * `-1`: incomplete (reached `end` without seeing `\r` or an illegal byte)
   --   * `-2`: illegal control byte (`< 0x20` other than HTAB `0x09` and `\r`, including bare `\n` and NUL) or `0x7F`
   #[no-alloc]
-  simd-scan-field-value :: Bytes -> Nat -> Nat -> I32
+  simd-scan-field-value :: Bytes -> U64 -> U64 -> I32
   simd-scan-field-value b start end =
-    let end-n = clamp-to-len end b in
-    let start-n = clamp-to-len start b in
+    let start-n = clamp-u64-to-len start b in
+    let end-n = clamp-u64-to-len end b in
     if start-n < end-n then
-      let s = nat-to-i64 start-n in
-      if 16 <= end-n then
-        bytes-scan-fv-loop16 b s (end-n - 16) end-n
-      else
-        bytes-scan-fv-tail b s end-n
+      let bl-u = wrapping-i64-to-u64 (bytes-len-i64 b) in
+      let start-u = if le-u64 start bl-u then start else bl-u in
+      let s = wrapping-u64-to-i64 start-u in
+      if 0 <= s && nat-from-i64 s < end-n then
+        if 16 <= end-n then
+          bytes-scan-fv-loop16 b s (end-n - 16) end-n
+        else
+          bytes-scan-fv-tail b s end-n
+      else -1
     else -1
 
   #[no-alloc]
@@ -379,22 +401,24 @@ module Engine.Simd.Scan where
   -- ASCII case-insensitive equality (`A..Z` == `a..z`). Returns `False` if either slice
   -- exceeds its buffer length.
   #[no-alloc]
-  simd-ascii-eq-nocase :: Bytes -> Nat -> Bytes -> Nat -> Nat -> Bool
+  simd-ascii-eq-nocase :: Bytes -> U64 -> Bytes -> U64 -> U64 -> Bool
   simd-ascii-eq-nocase a a-off b b-off len =
-    let na = bytes-len a in
-    let nb = bytes-len b in
-    if a-off + len <= na then
-      if b-off + len <= nb then
-        if len == 0 then eq-u32 0 0
+    let na-u = wrapping-i64-to-u64 (bytes-len-i64 a) in
+    let nb-u = wrapping-i64-to-u64 (bytes-len-i64 b) in
+    if le-u64 a-off na-u && le-u64 len (wrapping-sub-u64 na-u a-off) then
+      if le-u64 b-off nb-u && le-u64 len (wrapping-sub-u64 nb-u b-off) then
+        if eq-u64 len 0 then eq-u32 0 0
         else
-          let a-end-n = a-off + len in
-          let b-end-n = b-off + len in
-          let ai = nat-to-i64 a-off in
-          let bi = nat-to-i64 b-off in
-          if 16 <= len then
-            bytes-ascii-eq-loop16 a ai (a-end-n - 16) a-end-n b bi (b-end-n - 16) b-end-n
-          else
-            bytes-ascii-eq-tail a ai a-end-n b bi b-end-n
+          let ae = clamp-u64-to-len (wrapping-add-u64 a-off len) a in
+          let be = clamp-u64-to-len (wrapping-add-u64 b-off len) b in
+          let ai = wrapping-u64-to-i64 a-off in
+          let bi = wrapping-u64-to-i64 b-off in
+          if 0 <= ai && 0 <= bi && nat-from-i64 ai <= ae && nat-from-i64 bi <= be then
+            if 16 <= ae && 16 <= be && le-u64 16 len then
+              bytes-ascii-eq-loop16 a ai (ae - 16) ae b bi (be - 16) be
+            else
+              bytes-ascii-eq-tail a ai ae b bi be
+          else eq-u32 0 1
       else eq-u32 0 1
     else eq-u32 0 1
 

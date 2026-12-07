@@ -11,7 +11,7 @@ module Data.Unicode.Range where
   import Data.Char
   import Data.List
   import Data.Machine
-  import Data.Nat
+  import Data.Nat (nat-from-i64)
   import Data.Option
   import Data.Result
 
@@ -60,18 +60,18 @@ module Data.Unicode.Range where
   -- | A precise invalid custom interval or metadata observation.
   data UnicodeRangeError where
     -- | A reversed or out-of-domain interval; the flag identifies the 32-bit half.
-    UnicodeRangeInvalidBounds :: Bool -> Nat -> UnicodeRangeError
+    UnicodeRangeInvalidBounds :: Bool -> U64 -> UnicodeRangeError
     -- | A zero stride; the flag identifies the 32-bit half.
-    UnicodeRangeZeroStride :: Bool -> Nat -> UnicodeRangeError
+    UnicodeRangeZeroStride :: Bool -> U64 -> UnicodeRangeError
     -- | An overlapping or out-of-order interval; the flag identifies the 32-bit half.
-    UnicodeRangeInvalidOrder :: Bool -> Nat -> UnicodeRangeError
+    UnicodeRangeInvalidOrder :: Bool -> U64 -> UnicodeRangeError
     -- | A supplied Latin-1 prefix count differs from the validated interval metadata.
     UnicodeRangeInvalidLatinOffset :: I32 -> UnicodeRangeError
     -- | More records than the complete Unicode domain can contain.
-    UnicodeRangeTooManyRecords :: Bool -> Nat -> UnicodeRangeError
+    UnicodeRangeTooManyRecords :: Bool -> U64 -> UnicodeRangeError
 
   -- | Observe the zero-based invalid interval index; metadata-only failures return zero.
-  unicode-range-error-index :: UnicodeRangeError -> Nat
+  unicode-range-error-index :: UnicodeRangeError -> U64
   unicode-range-error-index error = case error of
     UnicodeRangeInvalidBounds wide index -> index
     UnicodeRangeZeroStride wide index -> index
@@ -93,7 +93,7 @@ module Data.Unicode.Range where
     -- | A checked numeric identity into immutable versioned source data.
     BuiltinTable :: U32 -> UnicodeRangeTable
     -- | Private little-endian triples, separate half counts and validated Latin-1 prefix count.
-    OwnedTable :: Bytes -> Nat -> Nat -> Nat -> UnicodeRangeTable
+    OwnedTable :: Bytes -> U64 -> U64 -> U64 -> UnicodeRangeTable
 
   -- | Select one immutable built-in identity, rejecting out-of-range internal identifiers.
   unicode-builtin-range-table :: U32 -> Option UnicodeRangeTable
@@ -104,25 +104,25 @@ module Data.Unicode.Range where
   unicode-range-table-clone table = table
 
   -- | Observe the original number of 16-bit records without materializing the table.
-  unicode-range16-count :: UnicodeRangeTable -> Nat
+  unicode-range16-count :: UnicodeRangeTable -> U64
   unicode-range16-count table = case table of
-    BuiltinTable index -> u32-to-nat (wrapping-u64-to-u32 (bit-and-u64 (wrapping-shr-u64 (unicode-data-table-info index) 32) 1023))
+    BuiltinTable index -> bit-and-u64 (wrapping-shr-u64 (unicode-data-table-info index) 32) 1023
     OwnedTable bytes small wide latin -> small
 
   -- | Observe the original number of supplementary-plane records without materializing them.
-  unicode-range32-count :: UnicodeRangeTable -> Nat
+  unicode-range32-count :: UnicodeRangeTable -> U64
   unicode-range32-count table = case table of
-    BuiltinTable index -> u32-to-nat (wrapping-u64-to-u32 (bit-and-u64 (wrapping-shr-u64 (unicode-data-table-info index) 42) 1023))
+    BuiltinTable index -> bit-and-u64 (wrapping-shr-u64 (unicode-data-table-info index) 42) 1023
     OwnedTable bytes small wide latin -> wide
 
   -- | Observe the exact original built-in Latin offset, or the calculated custom prefix count.
-  unicode-latin-offset :: UnicodeRangeTable -> Nat
+  unicode-latin-offset :: UnicodeRangeTable -> U64
   unicode-latin-offset table = case table of
-    BuiltinTable index -> u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 (unicode-data-table-info index) 52))
+    BuiltinTable index -> wrapping-shr-u64 (unicode-data-table-info index) 52
     OwnedTable bytes small wide latin -> latin
 
   -- | Validate 16-bit intervals and count the complete Latin-1 prefix with bounded traversal stack.
-  validate-small :: List UnicodeRange16 -> Bool -> U32 -> Nat -> Nat -> Result UnicodeRangeError (Nat, Nat)
+  validate-small :: List UnicodeRange16 -> Bool -> U32 -> U64 -> U64 -> Result UnicodeRangeError (U64, U64)
   validate-small spans previous last index latin = case spans of
     Nil -> Ok (index, latin)
     Cons span rest -> case span of
@@ -131,11 +131,11 @@ module Data.Unicode.Range where
         if gt-u32 low high then Err (UnicodeRangeInvalidBounds False index)
         else if eq-u16 step 0 then Err (UnicodeRangeZeroStride False index)
         else if previous && le-u32 low last then Err (UnicodeRangeInvalidOrder False index)
-        else if index >= 1114112 then Err (UnicodeRangeTooManyRecords False index)
-        else validate-small rest True high (index + 1) (if le-u32 high 255 then latin + 1 else latin)
+        else if ge-u64 index 1114112 then Err (UnicodeRangeTooManyRecords False index)
+        else validate-small rest True high (wrapping-add-u64 index 1) (if le-u32 high 255 then wrapping-add-u64 latin 1 else latin)
 
   -- | Validate supplementary-plane intervals with explicit domain and stride checks.
-  validate-wide :: List UnicodeRange32 -> Bool -> U32 -> Nat -> Result UnicodeRangeError Nat
+  validate-wide :: List UnicodeRange32 -> Bool -> U32 -> U64 -> Result UnicodeRangeError U64
   validate-wide spans previous last index = case spans of
     Nil -> Ok index
     Cons span rest -> case span of
@@ -143,47 +143,53 @@ module Data.Unicode.Range where
         if gt-u32 low high || lt-u32 low 65536 || gt-u32 high 1114111 then Err (UnicodeRangeInvalidBounds True index)
         else if eq-u32 stride 0 then Err (UnicodeRangeZeroStride True index)
         else if previous && le-u32 low last then Err (UnicodeRangeInvalidOrder True index)
-        else if index >= 1114112 then Err (UnicodeRangeTooManyRecords True index)
-        else validate-wide rest True high (index + 1)
+        else if ge-u64 index 1114112 then Err (UnicodeRangeTooManyRecords True index)
+        else validate-wide rest True high (wrapping-add-u64 index 1)
 
   -- | Store one validated interval with three checked little-endian word writes.
-  write-triple :: Bytes -> Nat -> U32 -> U32 -> U32 -> Unit
-  write-triple out at low high stride = if at + 12 <= bytes-len out then
-    let a1 = at + 4 in let a2 = at + 8 in
-    let p0 = nat-to-i64 at in let p1 = nat-to-i64 a1 in let p2 = nat-to-i64 a2 in
-    let a = bytes-write-le32 out p0 low in let b = bytes-write-le32 out p1 high in
-    bytes-write-le32 out p2 stride else ()
+  write-triple :: Bytes -> I64 -> U32 -> U32 -> U32 -> Unit
+  write-triple out at low high stride =
+    let out-len = bytes-len-i64 out in
+    let p1 = wrapping-add-i64 at 4 in let p2 = wrapping-add-i64 at 8 in
+    if 0 <= at && 0 <= p1 && 0 <= p2 && 4 <= out-len && nat-from-i64 at <= nat-from-i64 out-len - 4 && nat-from-i64 p1 <= nat-from-i64 out-len - 4 && nat-from-i64 p2 <= nat-from-i64 out-len - 4 then
+      let a = bytes-store-le32-at out at low in let b = bytes-store-le32-at out p1 high in
+      bytes-store-le32-at out p2 stride
+    else ()
 
   -- | Serialize immutable 16-bit interval observations into private 32-bit slots.
-  write-small :: List UnicodeRange16 -> Bytes -> Nat -> Unit
+  write-small :: List UnicodeRange16 -> Bytes -> I64 -> Unit
   write-small spans out at = case spans of
     Nil -> ()
     Cons span rest -> case span of
       MkUnicodeRange16 low high stride ->
         let written = write-triple out at (u16-to-u32 low) (u16-to-u32 high) (u16-to-u32 stride) in
-        write-small rest out (at + 12)
+        write-small rest out (wrapping-add-i64 at 12)
 
   -- | Serialize supplementary-plane interval observations after the complete 16-bit half.
-  write-wide :: List UnicodeRange32 -> Bytes -> Nat -> Unit
+  write-wide :: List UnicodeRange32 -> Bytes -> I64 -> Unit
   write-wide spans out at = case spans of
     Nil -> ()
     Cons span rest -> case span of
       MkUnicodeRange32 low high stride ->
-        let written = write-triple out at low high stride in write-wide rest out (at + 12)
+        let written = write-triple out at low high stride in write-wide rest out (wrapping-add-i64 at 12)
 
   -- | Finish a completely validated custom table without retaining mutable caller storage.
-  own-table :: List UnicodeRange16 -> List UnicodeRange32 -> Nat -> Nat -> Nat -> UnicodeRangeTable
-  own-table small wide n16 n32 latin = let out = bytes-new ((n16 + n32) * 12) in
-    let a = write-small small out 0 in let b = write-wide wide out (n16 * 12) in OwnedTable out n16 n32 latin
+  own-table :: List UnicodeRange16 -> List UnicodeRange32 -> U64 -> U64 -> U64 -> UnicodeRangeTable
+  own-table small wide n16 n32 latin =
+    let size = wrapping-u64-to-i64 (wrapping-mul-u64 (wrapping-add-u64 n16 n32) 12) in
+    let out = if 0 <= size then bytes-new (nat-from-i64 size) else bytes-new 0 in
+    let a = write-small small out 0 in
+    let b = write-wide wide out (wrapping-u64-to-i64 (wrapping-mul-u64 n16 12)) in
+    OwnedTable out n16 n32 latin
 
   -- | Validate both halves before exposing any allocated private table storage.
-  validate-table :: List UnicodeRange16 -> List UnicodeRange32 -> Result UnicodeRangeError (Nat, Nat, Nat)
+  validate-table :: List UnicodeRange16 -> List UnicodeRange32 -> Result UnicodeRangeError (U64, U64, U64)
   validate-table small wide = case validate-small small False 0 0 0 of
     Err error -> Err error
     Ok counts -> case counts of
       (n16, latin) -> case validate-wide wide False 0 0 of
         Err error -> Err error
-        Ok n32 -> if n16 + n32 <= 1114112 then Ok (n16, n32, latin) else Err (UnicodeRangeTooManyRecords True n32)
+        Ok n32 -> if le-u64 (wrapping-add-u64 n16 n32) 1114112 then Ok (n16, n32, latin) else Err (UnicodeRangeTooManyRecords True n32)
 
   -- | Construct a validated custom code-point table, including legitimate surrogate intervals.
   unicode-range-table :: List UnicodeRange16 -> List UnicodeRange32 -> Result UnicodeRangeError UnicodeRangeTable
@@ -196,16 +202,20 @@ module Data.Unicode.Range where
   unicode-range-table-with-offset offset small wide = case validate-table small wide of
     Err error -> Err error
     Ok counts -> case counts of
-      (n16, n32, latin) -> if ge-i32 offset 0 && u32-to-nat (wrapping-i32-to-u32 offset) == latin then Ok (own-table small wide n16 n32 latin)
+      (n16, n32, latin) -> if ge-i32 offset 0 && eq-u64 (u32-to-u64 (wrapping-i32-to-u32 offset)) latin then Ok (own-table small wide n16 n32 latin)
         else Err (UnicodeRangeInvalidLatinOffset offset)
 
   -- | Read one complete private custom triple into immutable scalar observations.
-  custom-triple :: Bytes -> Nat -> Option (U32, U32, U32)
-  custom-triple bytes index = let at = index * 12 in if at + 12 <= bytes-len bytes then
-    let a1 = at + 4 in let a2 = at + 8 in
-    let p0 = nat-to-i64 at in let p1 = nat-to-i64 a1 in let p2 = nat-to-i64 a2 in
-    let low = bytes-read-le32 bytes p0 in let high = bytes-read-le32 bytes p1 in
-    let stride = bytes-read-le32 bytes p2 in Some (low, high, stride)
+  custom-triple :: Bytes -> U64 -> Option (U32, U32, U32)
+  custom-triple bytes index =
+    if le-u64 index 1114112 then
+      let at = wrapping-u64-to-i64 (wrapping-mul-u64 index 12) in
+      let blen = bytes-len-i64 bytes in
+      let p1 = wrapping-add-i64 at 4 in let p2 = wrapping-add-i64 at 8 in
+      if 0 <= at && 0 <= p1 && 0 <= p2 && 4 <= blen && nat-from-i64 at <= nat-from-i64 blen - 4 && nat-from-i64 p1 <= nat-from-i64 blen - 4 && nat-from-i64 p2 <= nat-from-i64 blen - 4 then
+        let low = bytes-load-le32-at bytes at in let high = bytes-load-le32-at bytes p1 in
+        let stride = bytes-load-le32-at bytes p2 in Some (low, high, stride)
+      else None
     else None
 
   -- | Decode a preserved compact built-in interval without allocating or copying a table.
@@ -216,17 +226,17 @@ module Data.Unicode.Range where
     (wrapping-u64-to-u32 (bit-and-u64 word 2097151), wrapping-u64-to-u32 (bit-and-u64 (wrapping-shr-u64 word 21) 2097151), wrapping-u64-to-u32 (wrapping-shr-u64 word 42))
 
   -- | Observe a 16-bit record by zero-based index; invalid indices return None.
-  unicode-range16-at :: UnicodeRangeTable -> Nat -> Option UnicodeRange16
-  unicode-range16-at table index = if index < unicode-range16-count table && index <= 1114112 then
-    let triple = case table of BuiltinTable id -> Some (builtin-triple id (wrapping-i64-to-u32 (nat-to-i64 index))); OwnedTable bytes n16 n32 latin -> custom-triple bytes index in
+  unicode-range16-at :: UnicodeRangeTable -> U64 -> Option UnicodeRange16
+  unicode-range16-at table index = if lt-u64 index (unicode-range16-count table) && le-u64 index 1114112 then
+    let triple = case table of BuiltinTable id -> Some (builtin-triple id (wrapping-u64-to-u32 index)); OwnedTable bytes n16 n32 latin -> custom-triple bytes index in
     case triple of None -> None; Some fields -> case fields of (low, high, stride) -> Some (MkUnicodeRange16 (wrapping-u32-to-u16 low) (wrapping-u32-to-u16 high) (wrapping-u32-to-u16 stride))
     else None
 
   -- | Observe a supplementary-plane record by zero-based index; invalid indices return None.
-  unicode-range32-at :: UnicodeRangeTable -> Nat -> Option UnicodeRange32
-  unicode-range32-at table index = if index < unicode-range32-count table && index <= 1114112 then
-    let at = unicode-range16-count table + index in
-    let triple = case table of BuiltinTable id -> (if at <= 1114112 then Some (builtin-triple id (wrapping-i64-to-u32 (nat-to-i64 at))) else None); OwnedTable bytes n16 n32 latin -> custom-triple bytes at in
+  unicode-range32-at :: UnicodeRangeTable -> U64 -> Option UnicodeRange32
+  unicode-range32-at table index = if lt-u64 index (unicode-range32-count table) && le-u64 index 1114112 then
+    let at = wrapping-add-u64 (unicode-range16-count table) index in
+    let triple = case table of BuiltinTable id -> (if le-u64 at 1114112 then Some (builtin-triple id (wrapping-u64-to-u32 at)) else None); OwnedTable bytes n16 n32 latin -> custom-triple bytes at in
     case triple of None -> None; Some fields -> case fields of (low, high, stride) -> Some (MkUnicodeRange32 low high stride)
     else None
 
@@ -244,7 +254,7 @@ module Data.Unicode.Range where
   strided-member :: U32 -> U32 -> U32 -> U32 -> Bool
   strided-member cp lower upper stride =
     if stride /= 0 && ge-u32 cp lower && le-u32 cp upper then
-      eq-u32 stride 1 || eq-u32 (rem-u32 (wrapping-sub-u32 cp lower) stride) 0
+      eq-u32 stride 1 || (case checked-rem-u32 (wrapping-sub-u32 cp lower) stride of Some r -> eq-u32 r 0; None -> False)
     else False
 
   -- | Search complete private interval records using only machine indices and exact field loads.
@@ -275,9 +285,11 @@ module Data.Unicode.Range where
   unicode-range-contains-code table cp = if ge-i32 cp 0 && le-i32 cp 1114111 then
     let raw = wrapping-i32-to-u32 cp in (case table of
       BuiltinTable index -> builtin-member index raw
-      OwnedTable bytes small wide latin -> let count = small + wide in
-        if count <= 1114112 && count * 12 <= bytes-len bytes then
-          let n = wrapping-i64-to-u64 (nat-to-i64 count) in custom-member bytes 0 n raw
+      OwnedTable bytes small wide latin ->
+        let count = wrapping-add-u64 small wide in
+        let blen = wrapping-i64-to-u64 (bytes-len-i64 bytes) in
+        if le-u64 count 1114112 && le-u64 (wrapping-mul-u64 count 12) blen then
+          custom-member bytes 0 count raw
         else False)
     else False
 

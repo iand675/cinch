@@ -59,7 +59,7 @@ const HELPERS: &str = r#"
     else if bytes-get a i == bytes-get b i then same-at a b (i + 1)
     else False
 
-  seek-or :: StringIo -> Nat -> StringIo
+  seek-or :: StringIo -> U64 -> StringIo
   seek-or io offset = case string-io-seek io offset of
     Err _ -> io
     Ok io2 -> io2

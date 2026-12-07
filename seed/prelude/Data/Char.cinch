@@ -8,7 +8,7 @@
 -- instance family (the parked-instance deviation of D159 is over).
 module Data.Char where
 
-  import Prim.Machine (eq-u32, ne-u32, lt-u32, le-u32, gt-u32, ge-u32, u32-to-i64, wrapping-i64-to-u32)
+  import Prim.Machine (eq-u32, ne-u32, lt-u32, le-u32, gt-u32, ge-u32, wrapping-add-u32, wrapping-sub-u32, u32-to-i64, wrapping-i64-to-u32)
   import Data.Option
   import Algebra.Arithmetic
   import Data.Hash
@@ -78,8 +78,8 @@ module Data.Char where
 
   is-ascii-digit :: Char -> Bool
   is-ascii-digit c =
-    let n = char-code c in
-    (n >= 48) && (n <= 57)
+    let n = char-to-u32 c in
+    ge-u32 n 48 && le-u32 n 57
 
   -- `Some 0..9` for the ASCII digits, `None` otherwise (the caller
   -- has already decided what a non-digit means).
@@ -98,9 +98,9 @@ module Data.Char where
     else None
 
   is-ascii-hex-digit :: Char -> Bool
-  is-ascii-hex-digit c = case hex-digit-value c of
-    Some _ -> True
-    None -> False
+  is-ascii-hex-digit c =
+    let n = char-to-u32 c in
+    (ge-u32 n 48 && le-u32 n 57) || (ge-u32 n 97 && le-u32 n 102) || (ge-u32 n 65 && le-u32 n 70)
 
   -- The ASCII character classes and the ASCII case fold, the whole
   -- families every text home had spelled out by hand before this was
@@ -115,13 +115,13 @@ module Data.Char where
   -- A-Z is `65..90`, `a`-`z` is `97..122` in code point order.
   is-ascii-upper :: Char -> Bool
   is-ascii-upper c =
-    let n = char-code c in
-    (n >= 65) && (n <= 90)
+    let n = char-to-u32 c in
+    ge-u32 n 65 && le-u32 n 90
 
   is-ascii-lower :: Char -> Bool
   is-ascii-lower c =
-    let n = char-code c in
-    (n >= 97) && (n <= 122)
+    let n = char-to-u32 c in
+    ge-u32 n 97 && le-u32 n 122
 
   is-ascii-alpha :: Char -> Bool
   is-ascii-alpha c = is-ascii-upper c || is-ascii-lower c
@@ -134,26 +134,26 @@ module Data.Char where
   -- classes that exist outside ASCII).
   is-ascii-space :: Char -> Bool
   is-ascii-space c =
-    let n = char-code c in
-    (n == 32) || ((n >= 9) && (n <= 13))
+    let n = char-to-u32 c in
+    eq-u32 n 32 || (ge-u32 n 9 && le-u32 n 13)
 
   -- The ASCII case fold. A scalar outside the affected range is
   -- returned unchanged, which is the documented behaviour for every
-  -- non-ASCII scalar and every non-letter. `char-from-code` cannot
+  -- non-ASCII scalar and every non-letter. `u32-to-char` cannot
   -- fail on a code an upper/lower test just admitted, so the `None`
   -- arm returns the input unchanged (never a magic placeholder).
   to-upper-ascii :: Char -> Char
   to-upper-ascii c =
-    let n = char-code c in
-    if (n >= 97) && (n <= 122) then
-      (case char-from-code (n - 32) of Some d -> d; None -> c)
+    let n = char-to-u32 c in
+    if ge-u32 n 97 && le-u32 n 122 then
+      (case u32-to-char (wrapping-sub-u32 n 32) of Some d -> d; None -> c)
     else c
 
   to-lower-ascii :: Char -> Char
   to-lower-ascii c =
-    let n = char-code c in
-    if is-ascii-upper c then
-      (case char-from-code (n + 32) of Some d -> d; None -> c)
+    let n = char-to-u32 c in
+    if ge-u32 n 65 && le-u32 n 90 then
+      (case u32-to-char (wrapping-add-u32 n 32) of Some d -> d; None -> c)
     else c
 
   implicit instance Eq_Char :: Eq Char where

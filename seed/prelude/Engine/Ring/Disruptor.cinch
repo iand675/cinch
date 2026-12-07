@@ -18,7 +18,6 @@ module Engine.Ring.Disruptor where
   import Data.Core
   import Data.List
   import Data.Machine
-  import Data.Nat
   import Data.Option
   import Engine.Ring.Spsc
   import Engine.Types
@@ -79,8 +78,8 @@ module Engine.Ring.Disruptor where
   -- | Consumer wait strategy for `barrier-wait-for` and blocking claims.
   data WaitStrategy where
     WaitBusySpin :: WaitStrategy
-    WaitYieldSpin :: Nat -> WaitStrategy
-    WaitAdaptivePark :: Nat -> WaitStrategy
+    WaitYieldSpin :: U64 -> WaitStrategy
+    WaitAdaptivePark :: U64 -> WaitStrategy
 
   -- | Upstream gating barrier tracking the minimum sequence across one or more
   -- upstream atomic `I64` cursor addresses in addition to slot availability.
@@ -224,12 +223,12 @@ module Engine.Ring.Disruptor where
   -- 3. WaitStrategy spin / SeqCst Dekker adaptive park helpers
   -- =========================================================================
 
-  pause-n :: Nat ->{MVar} Unit
+  pause-n :: U64 ->{MVar} Unit
   pause-n n =
-    if n == 0 then ()
+    if eq-u64 n 0 then ()
     else
       let _ = cpu-pause () in
-      pause-n (saturating-sub n 1)
+      pause-n (wrapping-sub-u64 n 1)
 
   -- | Execute one backoff step for `strat` (used by spin loops).
   wait-strategy-pause :: WaitStrategy ->{MVar} Unit
@@ -462,14 +461,14 @@ module Engine.Ring.Disruptor where
       let _p = cpu-pause () in
       dekker-park-loop b target-seq parked-addr wake-addr
 
-  adaptive-spin-then-park :: SequenceBarrier -> I64 -> Nat ->{MVar, Diverge} I64
+  adaptive-spin-then-park :: SequenceBarrier -> I64 -> U64 ->{MVar, Diverge} I64
   adaptive-spin-then-park b target-seq rem-spins =
     let r = barrier-ready-seq b target-seq in
     if ge-i64 r target-seq then r
-    else if rem-spins == 0 then dekker-wait-wake b target-seq
+    else if eq-u64 rem-spins 0 then dekker-wait-wake b target-seq
     else
       let _ = cpu-pause () in
-      adaptive-spin-then-park b target-seq (saturating-sub rem-spins 1)
+      adaptive-spin-then-park b target-seq (wrapping-sub-u64 rem-spins 1)
 
   spin-barrier-loop :: SequenceBarrier -> WaitStrategy -> I64 ->{MVar, Diverge} I64
   spin-barrier-loop b strat target-seq =

@@ -11,7 +11,7 @@ module Data.Generic where
   import Data.Bool
   import Data.Core
   import Data.List
-  import Data.Nat
+  import Data.Machine (wrapping-add-u64)
   import Data.Option
   import Data.String
 
@@ -28,12 +28,12 @@ module Data.Generic where
   record FieldInfo where
     field-name  :: Option String
     field-type  :: String
-    field-index :: Nat
+    field-index :: U64
 
   -- | Metadata for a single data/record constructor.
   record CtorInfo where
     ctor-name      :: String
-    ctor-index     :: Nat
+    ctor-index     :: U64
     ctor-is-record :: Bool
     ctor-fields    :: List FieldInfo
 
@@ -69,13 +69,13 @@ module Data.Generic where
   datatype-ctors :: forall a. using (g :: Generic a) => Proxy a -> List CtorInfo
   datatype-ctors p = (datatype-info p).dt-ctors
 
-  count-list :: forall a. List a -> Nat
+  count-list :: forall a. List a -> U64
   count-list xs = case xs of
     Nil -> 0
-    Cons _ rest -> 1 + count-list rest
+    Cons _ rest -> wrapping-add-u64 1 (count-list rest)
 
-  ctor-count :: forall a. using (g :: Generic a) => Proxy a -> Nat
+  ctor-count :: forall a. using (g :: Generic a) => Proxy a -> U64
   ctor-count p = count-list (datatype-info p).dt-ctors
 
-  field-count :: CtorInfo -> Nat
+  field-count :: CtorInfo -> U64
   field-count c = count-list c.ctor-fields

@@ -9,7 +9,7 @@ module Data.Unicode.Kernel where
   import Data.Bytes
   import Data.Bytes.Word
   import Data.List
-  import Data.Nat
+  import Data.Nat (nat-from-i64)
   import Data.Result
   import Data.Unicode.Tables
   import Data.Char
@@ -369,18 +369,18 @@ module Data.Unicode.Kernel where
   -- | A precise invalid custom-case rule, carrying its zero-based rule index.
   data UnicodeCaseError where
     -- | Source bounds are reversed, beyond Unicode or intersect the surrogate interval.
-    UnicodeCaseInvalidBounds :: Nat -> UnicodeCaseError
+    UnicodeCaseInvalidBounds :: U64 -> UnicodeCaseError
     -- | A rule overlaps or precedes its previous rule.
-    UnicodeCaseInvalidOrder :: Nat -> UnicodeCaseError
+    UnicodeCaseInvalidOrder :: U64 -> UnicodeCaseError
     -- | A fixed delta maps at least one admitted scalar outside the scalar domain.
-    UnicodeCaseInvalidMapping :: Nat -> UnicodeCaseError
+    UnicodeCaseInvalidMapping :: U64 -> UnicodeCaseError
     -- | Alternating sentinels are inconsistent or produce an invalid scalar.
-    UnicodeCaseInvalidAlternating :: Nat -> UnicodeCaseError
+    UnicodeCaseInvalidAlternating :: U64 -> UnicodeCaseError
     -- | The rule count exceeds the complete Unicode code-point domain.
-    UnicodeCaseTooManyRules :: Nat -> UnicodeCaseError
+    UnicodeCaseTooManyRules :: U64 -> UnicodeCaseError
 
   -- | Observe the zero-based index of an invalid custom-case rule.
-  unicode-case-error-index :: UnicodeCaseError -> Nat
+  unicode-case-error-index :: UnicodeCaseError -> U64
   unicode-case-error-index error = case error of
     UnicodeCaseInvalidBounds index -> index
     UnicodeCaseInvalidOrder index -> index
@@ -393,7 +393,7 @@ module Data.Unicode.Kernel where
     -- | The shared four-rule Turkic mapping, with no mutable backing or construction allocation.
     TurkicCase :: UnicodeSpecialCase
     -- | Private validated little-endian rule bytes and complete record count.
-    OwnedCaseRules :: Bytes -> Nat -> UnicodeSpecialCase
+    OwnedCaseRules :: Bytes -> U64 -> UnicodeSpecialCase
 
   -- | Turkish simple-case overrides, taking precedence over default mappings.
   unicode-turkish-case :: UnicodeSpecialCase
@@ -415,46 +415,58 @@ module Data.Unicode.Kernel where
     ge-i64 first 0 && le-i64 last 1114111 && (gt-i64 first 57343 || lt-i64 last 55296)
 
   -- | Validate every rule before allocating the private searchable override table.
-  validate-case-rules :: List UnicodeCaseRange -> Bool -> U32 -> Nat -> Result UnicodeCaseError Nat
+  validate-case-rules :: List UnicodeCaseRange -> Bool -> U32 -> U64 -> Result UnicodeCaseError U64
   validate-case-rules rules previous present index = case rules of
     Nil -> Ok index
     Cons rule rest -> case rule of
       MkUnicodeCaseRange low high upper lower title ->
         if not (valid-case-source low high) then Err (UnicodeCaseInvalidBounds index)
         else if previous && le-u32 low present then Err (UnicodeCaseInvalidOrder index)
-        else if index >= 1114112 then Err (UnicodeCaseTooManyRules index)
+        else if ge-u64 index 1114112 then Err (UnicodeCaseTooManyRules index)
         else let alternating = eq-i32 upper 1114112 || eq-i32 lower 1114112 || eq-i32 title 1114112 in
           if alternating then
             let consistent = eq-i32 upper 1114112 && eq-i32 lower 1114112 && eq-i32 title 1114112 in
             let width = wrapping-sub-u32 high low in
             let last = if eq-u32 (bit-and-u32 width 1) 0 then wrapping-add-u32 high 1 else high in
-            if consistent && valid-case-source low last then validate-case-rules rest True high (index + 1)
+            if consistent && valid-case-source low last then validate-case-rules rest True high (wrapping-add-u64 index 1)
             else Err (UnicodeCaseInvalidAlternating index)
           else if valid-case-delta low high upper && valid-case-delta low high lower && valid-case-delta low high title then
-            validate-case-rules rest True high (index + 1)
+            validate-case-rules rest True high (wrapping-add-u64 index 1)
           else Err (UnicodeCaseInvalidMapping index)
 
+  -- | Store one validated 32-bit little-endian word when in bounds.
+  store-le32-checked :: Bytes -> I64 -> U32 -> Unit
+  store-le32-checked out off val =
+    let out-len = bytes-len-i64 out in
+    if 0 <= off && 4 <= out-len && nat-from-i64 off <= nat-from-i64 out-len - 4 then
+      bytes-store-le32-at out off val
+    else ()
+
   -- | Serialize validated immutable rule fields once into private checked storage.
-  write-case-rules :: List UnicodeCaseRange -> Bytes -> Nat -> Unit
+  write-case-rules :: List UnicodeCaseRange -> Bytes -> I64 -> Unit
   write-case-rules rules out at = case rules of
     Nil -> ()
     Cons rule rest -> case rule of
-      MkUnicodeCaseRange low high upper lower title -> if at + 20 <= bytes-len out then
-        let a1 = at + 4 in let a2 = at + 8 in let a3 = at + 12 in let a4 = at + 16 in
-        let p0 = nat-to-i64 at in let p1 = nat-to-i64 a1 in
-        let p2 = nat-to-i64 a2 in let p3 = nat-to-i64 a3 in let p4 = nat-to-i64 a4 in
-        let a = bytes-write-le32 out p0 low in let b = bytes-write-le32 out p1 high in
-        let c = bytes-write-le32 out p2 (wrapping-i32-to-u32 upper) in
-        let d = bytes-write-le32 out p3 (wrapping-i32-to-u32 lower) in
-        let e = bytes-write-le32 out p4 (wrapping-i32-to-u32 title) in
-        write-case-rules rest out (at + 20)
-        else ()
+      MkUnicodeCaseRange low high upper lower title ->
+        let a1 = wrapping-add-i64 at 4 in
+        let a2 = wrapping-add-i64 at 8 in
+        let a3 = wrapping-add-i64 at 12 in
+        let a4 = wrapping-add-i64 at 16 in
+        let a = store-le32-checked out at low in let b = store-le32-checked out a1 high in
+        let c = store-le32-checked out a2 (wrapping-i32-to-u32 upper) in
+        let d = store-le32-checked out a3 (wrapping-i32-to-u32 lower) in
+        let e = store-le32-checked out a4 (wrapping-i32-to-u32 title) in
+        write-case-rules rest out (wrapping-add-i64 at 20)
 
   -- | Construct scalar-preserving ordered custom rules, with identity rules overriding default casing.
   unicode-special-case :: List UnicodeCaseRange -> Result UnicodeCaseError UnicodeSpecialCase
   unicode-special-case rules = case validate-case-rules rules False 0 0 of
     Err error -> Err error
-    Ok count -> let out = bytes-new (count * 20) in let written = write-case-rules rules out 0 in Ok (OwnedCaseRules out count)
+    Ok count ->
+      let size = wrapping-u64-to-i64 (wrapping-mul-u64 count 20) in
+      let out = if 0 <= size then bytes-new (nat-from-i64 size) else bytes-new 0 in
+      let written = write-case-rules rules out 0 in
+      Ok (OwnedCaseRules out count)
 
   -- | Read one complete little-endian pair of source bounds from a checked private record.
   load-case-bounds :: Bytes -> I64 -> U64
@@ -530,9 +542,10 @@ module Data.Unicode.Kernel where
   special-case-code :: UnicodeSpecialCase -> U32 -> I32 -> I32
   special-case-code special which cp = if in-domain cp && lt-u32 which 3 then (case special of
     TurkicCase -> turkic-code which cp 0
-    OwnedCaseRules rules count -> if count <= 1114112 && count * 20 <= bytes-len rules then
-      let n = wrapping-i64-to-u64 (nat-to-i64 count) in
-      custom-case-code rules n which cp
+    OwnedCaseRules rules count ->
+      let blen = wrapping-i64-to-u64 (bytes-len-i64 rules) in
+      if le-u64 count 1114112 && le-u64 (wrapping-mul-u64 count 20) blen then
+        custom-case-code rules count which cp
       else case-code which cp)
     else cp
 
@@ -541,39 +554,56 @@ module Data.Unicode.Kernel where
   unicode-special-to special which cp = mapped-char cp (special-case-code special (unicode-case-index which) (wrapping-u32-to-i32 (char-to-u32 cp)))
 
   -- | Count immutable override records without materializing their observations.
-  unicode-special-case-count :: UnicodeSpecialCase -> Nat
+  unicode-special-case-count :: UnicodeSpecialCase -> U64
   unicode-special-case-count special = case special of TurkicCase -> 4; OwnedCaseRules rules count -> count
 
+  -- | Load one 32-bit little-endian word when strictly in bounds.
+  load-le32-checked :: Bytes -> I64 -> Option U32
+  load-le32-checked buf off =
+    let n = bytes-len-i64 buf in
+    if 0 <= off && 4 <= n && nat-from-i64 off <= nat-from-i64 n - 4 then
+      Some (bytes-load-le32-at buf off)
+    else None
+
   -- | Return an independent immutable observation of one private checked rule record.
-  custom-case-rule-at :: Bytes -> Nat -> Option UnicodeCaseRange
-  custom-case-rule-at rules index = let at = index * 20 in if at + 20 <= bytes-len rules then
-    let a1 = at + 4 in let a2 = at + 8 in let a3 = at + 12 in let a4 = at + 16 in
-    let p0 = nat-to-i64 at in let p1 = nat-to-i64 a1 in
-    let p2 = nat-to-i64 a2 in let p3 = nat-to-i64 a3 in let p4 = nat-to-i64 a4 in
-    let low = bytes-read-le32 rules p0 in let high = bytes-read-le32 rules p1 in
-    let upper = bytes-read-le32 rules p2 in let lower = bytes-read-le32 rules p3 in
-    let title = bytes-read-le32 rules p4 in
-    Some (MkUnicodeCaseRange low high (wrapping-u32-to-i32 upper) (wrapping-u32-to-i32 lower) (wrapping-u32-to-i32 title))
+  custom-case-rule-at :: Bytes -> U64 -> Option UnicodeCaseRange
+  custom-case-rule-at rules index =
+    if le-u64 index 1114112 then
+      let at = wrapping-u64-to-i64 (wrapping-mul-u64 index 20) in
+      let p1 = wrapping-add-i64 at 4 in let p2 = wrapping-add-i64 at 8 in
+      let p3 = wrapping-add-i64 at 12 in let p4 = wrapping-add-i64 at 16 in
+      case load-le32-checked rules at of
+        None -> None
+        Some low -> case load-le32-checked rules p1 of
+          None -> None
+          Some high -> case load-le32-checked rules p2 of
+            None -> None
+            Some upper -> case load-le32-checked rules p3 of
+              None -> None
+              Some lower -> case load-le32-checked rules p4 of
+                None -> None
+                Some title ->
+                  Some (MkUnicodeCaseRange low high (wrapping-u32-to-i32 upper) (wrapping-u32-to-i32 lower) (wrapping-u32-to-i32 title))
     else None
 
   -- | Observe one override record; out-of-range indices return None.
-  unicode-special-case-range-at :: UnicodeSpecialCase -> Nat -> Option UnicodeCaseRange
+  unicode-special-case-range-at :: UnicodeSpecialCase -> U64 -> Option UnicodeCaseRange
   unicode-special-case-range-at special index = case special of
-    TurkicCase -> if index < 4 then Some (turkic-rule (wrapping-i64-to-u32 (nat-to-i64 index))) else None
-    OwnedCaseRules rules count -> if index < count then custom-case-rule-at rules index else None
+    TurkicCase -> if lt-u64 index 4 then Some (turkic-rule (wrapping-u64-to-u32 index)) else None
+    OwnedCaseRules rules count -> if lt-u64 index count then custom-case-rule-at rules index else None
 
   -- | Observe one standard case rule; out-of-range indices return None.
-  unicode-case-range-at :: Nat -> Option UnicodeCaseRange
-  unicode-case-range-at index = if index < u32-to-nat unicode-data-case-count && index <= 4294967295 then
-    let raw = wrapping-i64-to-u32 (nat-to-i64 index) in let bounds = unicode-data-case-bounds raw in
+  unicode-case-range-at :: U64 -> Option UnicodeCaseRange
+  unicode-case-range-at index = if lt-u64 index (u32-to-u64 unicode-data-case-count) && le-u64 index 4294967295 then
+    let raw = wrapping-u64-to-u32 index in let bounds = unicode-data-case-bounds raw in
     let low = wrapping-u64-to-u32 (bit-and-u64 bounds 2097151) in
     let high = wrapping-u64-to-u32 (bit-and-u64 (wrapping-shr-u64 bounds 21) 2097151) in
     Some (MkUnicodeCaseRange low high (case-delta 0 raw) (case-delta 1 raw) (case-delta 2 raw))
     else None
 
   -- | Count complete standard case range records without allocating their observations.
-  unicode-case-range-count :: Nat
-  unicode-case-range-count = u32-to-nat unicode-data-case-count
+  unicode-case-range-count :: U64
+  unicode-case-range-count = u32-to-u64 unicode-data-case-count
 
   -- | Apply locale uppercase overrides to a numeric code point, preserving invalid inputs.
   unicode-special-to-upper-code :: UnicodeSpecialCase -> I32 -> I32
@@ -603,6 +633,6 @@ module Data.Unicode.Kernel where
   unicode-special-affects-ascii :: UnicodeSpecialCase -> Bool
   unicode-special-affects-ascii special = case special of
     TurkicCase -> True
-    OwnedCaseRules rules count -> if count > 0 && bytes-len rules >= 4 then
+    OwnedCaseRules rules count -> if gt-u64 count 0 && bytes-len-i64 rules >= 4 then
       let first = bytes-read-le32 rules 0 in lt-u32 first 128
       else False

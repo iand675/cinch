@@ -25,7 +25,7 @@ module Main where
     case device-upload dev batch of
       Err e -> Err e
       Ok d-in ->
-        case device-stencil-histogram-u8 dev d-in frames h w blur-weights 16 EdgeClamp steps 256 of
+        case device-stencil-histogram-u8 dev d-in (wrapping-i64-to-u64 (nat-to-i64 frames)) (wrapping-i64-to-u64 (nat-to-i64 h)) (wrapping-i64-to-u64 (nat-to-i64 w)) blur-weights 16 EdgeClamp (wrapping-i64-to-u64 (nat-to-i64 steps)) 256 of
           Err e ->
             let _ = ignore (device-buffer-free d-in)
             in Err e

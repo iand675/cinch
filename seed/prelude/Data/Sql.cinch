@@ -10,15 +10,14 @@ module Data.Sql where
 
   import Data.Bool
   import Data.Bytes
-  import Data.Int
   import Data.List
   import Data.Machine
-  import Data.Nat
+  import Data.Nat (nat-from-i64)
   import Data.Option
   import Data.Result
   import Data.String
   import Relation.Eq
-  import Text.Show
+  import Text.Show (Show)
 
   export SqlValue, SqlNull, SqlBool, SqlInt, SqlFloat, SqlString, SqlBytes, SqlTimestamp
   export sql-value-type-name, sql-value-is-null, sql-value-eq, sql-value-show
@@ -117,7 +116,7 @@ module Data.Sql where
     -- | A typed scanner expected one SQL type name but encountered another.
     SqlErrTypeMismatch :: String -> String -> SqlError
     -- | A column index exceeded the row width (requested index and column count).
-    SqlErrColumnOutOfRange :: Nat -> Nat -> SqlError
+    SqlErrColumnOutOfRange :: U64 -> U64 -> SqlError
     -- | A driver declined a fast path and asked the pool to fall back to prepare and execute.
     SqlErrSkip :: SqlError
 
@@ -129,38 +128,47 @@ module Data.Sql where
   -- | Copy a byte buffer into fresh unaliased storage.
   copy-bytes :: Bytes -> Bytes
   copy-bytes src =
+    let ni = bytes-len-i64 src in
     let n = bytes-len src in
-    let out = bytes-new n in
-    let copied = bytes-copy-range out src 0 0 n in
+    let out = if 0 <= ni then bytes-new (nat-from-i64 ni) else bytes-new 0 in
+    let copied = if n <= bytes-len out && n <= bytes-len src then bytes-copy-range out src 0 0 n else () in
     out
 
   -- | Convert a single nibble (0..15) into its lowercase ASCII hexadecimal byte.
-  hex-nibble :: Nat -> InRange 0 255 Nat
+  hex-nibble :: U8 -> U8
   hex-nibble n =
-    if n < 10 then 48 + n
-    else if n < 16 then 87 + n
+    if lt-u8 n 10 then wrapping-add-u8 48 n
+    else if lt-u8 n 16 then wrapping-add-u8 87 n
     else 48
 
   -- | Fill a pre-allocated buffer with lowercase hexadecimal bytes for the input buffer.
-  bytes-hex-into :: Bytes -> Bytes -> Nat -> Unit
+  bytes-hex-into :: Bytes -> Bytes -> I64 -> Unit
   bytes-hex-into dst src i =
-    if i >= bytes-len src then ()
+    if i < 0 || i >= bytes-len-i64 src then ()
     else
-      let b = bytes-get src i in
-      let hi = nat-div b 16 in
-      let lo = nat-rem b 16 in
-      let pos = i * 2 in
-      if pos + 1 < bytes-len dst then
-        let u1 = bytes-set dst pos (hex-nibble hi) in
-        let u2 = bytes-set dst (pos + 1) (hex-nibble lo) in
-        bytes-hex-into dst src (i + 1)
-      else ()
+      let b = bytes-get-u8-at src i in
+      let hi = div-u8 b 16 in
+      let lo = rem-u8 b 16 in
+      let dlen = bytes-len-i64 dst in
+      case checked-mul-i64 i 2 of
+        Some pos ->
+          if 0 <= pos && pos < dlen then
+            let p1 = wrapping-add-i64 pos 1 in
+            if 0 <= p1 && p1 < dlen then
+              let u1 = bytes-set-u8-at dst pos (hex-nibble hi) in
+              let u2 = bytes-set-u8-at dst p1 (hex-nibble lo) in
+              bytes-hex-into dst src (wrapping-add-i64 i 1)
+            else ()
+          else ()
+        None -> ()
 
   -- | Render a byte buffer as a lowercase `0x...` hexadecimal string.
   bytes-to-hex :: Bytes -> String
   bytes-to-hex b =
-    let n = bytes-len b in
-    let out = bytes-new (n * 2) in
+    let n = bytes-len-i64 b in
+    let out = case checked-mul-i64 n 2 of
+          Some cap -> if 0 <= cap then bytes-new (nat-from-i64 cap) else bytes-new 0
+          None -> bytes-new (nat-from-i64 9223372036854775807) in
     let u = bytes-hex-into out b 0 in
     let hex = (case string-from-bytes out of
       Some s -> s
@@ -169,7 +177,7 @@ module Data.Sql where
 
   -- | Render an `I64` as decimal text.
   i64-to-text :: I64 -> String
-  i64-to-text n = int-to-string (int-from-i64 n)
+  i64-to-text n = string-from-i64 n
 
   -- | Render an `F64` as decimal text.
   f64-to-text :: F64 -> String
@@ -427,9 +435,9 @@ module Data.Sql where
         (string-concat expected (string-concat ", got " actual))
     SqlErrColumnOutOfRange idx count ->
       string-concat "sql: column index "
-        (string-concat (nat-to-string idx)
+        (string-concat (string-from-u64 idx)
           (string-concat " out of range for row with "
-            (string-concat (nat-to-string count) " columns")))
+            (string-concat (string-from-u64 count) " columns")))
     SqlErrSkip -> "driver: skip fast-path; continue as if unimplemented"
 
   -- | Structural equality on `SqlError`.
@@ -443,7 +451,7 @@ module Data.Sql where
     (SqlErrDriver m1, SqlErrDriver m2) -> m1 == m2
     (SqlErrScan m1, SqlErrScan m2) -> m1 == m2
     (SqlErrTypeMismatch e1 a1, SqlErrTypeMismatch e2 a2) -> e1 == e2 && a1 == a2
-    (SqlErrColumnOutOfRange i1 c1, SqlErrColumnOutOfRange i2 c2) -> i1 == i2 && c1 == c2
+    (SqlErrColumnOutOfRange i1 c1, SqlErrColumnOutOfRange i2 c2) -> eq-u64 i1 i2 && eq-u64 c1 c2
     (SqlErrSkip, SqlErrSkip) -> True
     _ -> False
 
@@ -470,34 +478,40 @@ module Data.Sql where
   row-values row = case row of
     MkSqlRow _ vals -> vals
 
+  -- | Tail-recursive list length as `U64`.
+  list-len-u64 :: forall a. List a -> U64 -> U64
+  list-len-u64 xs acc = case xs of
+    Nil -> acc
+    Cons _ rest -> list-len-u64 rest (wrapping-add-u64 acc 1)
+
   -- | Return the number of values in a row.
-  row-len :: SqlRow -> Nat
+  row-len :: SqlRow -> U64
   row-len row = case row of
-    MkSqlRow _ vals -> list-length vals
+    MkSqlRow _ vals -> list-len-u64 vals 0
 
   -- | Tail-recursive lookup of a value by zero-based index.
-  nth-value :: List SqlValue -> Nat -> Option SqlValue
+  nth-value :: List SqlValue -> U64 -> Option SqlValue
   nth-value xs idx = case xs of
     Nil -> None
-    Cons x rest -> if idx == 0 then Some x else nth-value rest (idx - 1)
+    Cons x rest -> if eq-u64 idx 0 then Some x else nth-value rest (wrapping-sub-u64 idx 1)
 
   -- | Tail-recursive search for the first column index matching a name.
-  find-column-idx :: List String -> String -> Nat -> Option Nat
+  find-column-idx :: List String -> String -> U64 -> Option U64
   find-column-idx cols name idx = case cols of
     Nil -> None
-    Cons c rest -> if c == name then Some idx else find-column-idx rest name (idx + 1)
+    Cons c rest -> if c == name then Some idx else find-column-idx rest name (wrapping-add-u64 idx 1)
 
   -- | Return the zero-based index of the first column with the given name.
-  row-column-index :: SqlRow -> String -> Option Nat
+  row-column-index :: SqlRow -> String -> Option U64
   row-column-index row name = case row of
     MkSqlRow cols _ -> find-column-idx cols name 0
 
   -- | Retrieve the cell value at zero-based column index `idx`, or `SqlErrColumnOutOfRange`.
-  row-get :: SqlRow -> Nat -> Result SqlError SqlValue
+  row-get :: SqlRow -> U64 -> Result SqlError SqlValue
   row-get row idx = case row of
     MkSqlRow _ vals -> case nth-value vals idx of
       Some v -> Ok v
-      None -> Err (SqlErrColumnOutOfRange idx (list-length vals))
+      None -> Err (SqlErrColumnOutOfRange idx (list-len-u64 vals 0))
 
   -- | Retrieve the cell value for the first column matching `name`.
   row-get-by-name :: SqlRow -> String -> Result SqlError SqlValue
@@ -604,73 +618,73 @@ module Data.Sql where
     other -> Err (SqlErrTypeMismatch "TIMESTAMP" (sql-value-type-name other))
 
   -- | Scan a non-null `I64` column at index `idx`.
-  scan-i64 :: SqlRow -> Nat -> Result SqlError I64
+  scan-i64 :: SqlRow -> U64 -> Result SqlError I64
   scan-i64 row idx = case row-get row idx of
     Err e -> Err e
     Ok v -> value-as-i64 v
 
   -- | Scan a non-null `F64` column at index `idx`.
-  scan-f64 :: SqlRow -> Nat -> Result SqlError F64
+  scan-f64 :: SqlRow -> U64 -> Result SqlError F64
   scan-f64 row idx = case row-get row idx of
     Err e -> Err e
     Ok v -> value-as-f64 v
 
   -- | Scan a non-null `Bool` column at index `idx`.
-  scan-bool :: SqlRow -> Nat -> Result SqlError Bool
+  scan-bool :: SqlRow -> U64 -> Result SqlError Bool
   scan-bool row idx = case row-get row idx of
     Err e -> Err e
     Ok v -> value-as-bool v
 
   -- | Scan a non-null `String` column at index `idx`.
-  scan-string :: SqlRow -> Nat -> Result SqlError String
+  scan-string :: SqlRow -> U64 -> Result SqlError String
   scan-string row idx = case row-get row idx of
     Err e -> Err e
     Ok v -> value-as-string v
 
   -- | Scan a non-null `Bytes` column at index `idx`, returning a fresh copy.
-  scan-bytes :: SqlRow -> Nat -> Result SqlError Bytes
+  scan-bytes :: SqlRow -> U64 -> Result SqlError Bytes
   scan-bytes row idx = case row-get row idx of
     Err e -> Err e
     Ok v -> value-as-bytes v
 
   -- | Scan a non-null timestamp (`I64` Unix nanoseconds) column at index `idx`.
-  scan-timestamp :: SqlRow -> Nat -> Result SqlError I64
+  scan-timestamp :: SqlRow -> U64 -> Result SqlError I64
   scan-timestamp row idx = case row-get row idx of
     Err e -> Err e
     Ok v -> value-as-timestamp v
 
   -- | Scan a nullable `I64` column at index `idx`.
-  scan-null-i64 :: SqlRow -> Nat -> Result SqlError (Option I64)
+  scan-null-i64 :: SqlRow -> U64 -> Result SqlError (Option I64)
   scan-null-i64 row idx = case row-get row idx of
     Err e -> Err e
     Ok v -> value-as-null-i64 v
 
   -- | Scan a nullable `F64` column at index `idx`.
-  scan-null-f64 :: SqlRow -> Nat -> Result SqlError (Option F64)
+  scan-null-f64 :: SqlRow -> U64 -> Result SqlError (Option F64)
   scan-null-f64 row idx = case row-get row idx of
     Err e -> Err e
     Ok v -> value-as-null-f64 v
 
   -- | Scan a nullable `Bool` column at index `idx`.
-  scan-null-bool :: SqlRow -> Nat -> Result SqlError (Option Bool)
+  scan-null-bool :: SqlRow -> U64 -> Result SqlError (Option Bool)
   scan-null-bool row idx = case row-get row idx of
     Err e -> Err e
     Ok v -> value-as-null-bool v
 
   -- | Scan a nullable `String` column at index `idx`.
-  scan-null-string :: SqlRow -> Nat -> Result SqlError (Option String)
+  scan-null-string :: SqlRow -> U64 -> Result SqlError (Option String)
   scan-null-string row idx = case row-get row idx of
     Err e -> Err e
     Ok v -> value-as-null-string v
 
   -- | Scan a nullable `Bytes` column at index `idx`, returning a fresh copy when present.
-  scan-null-bytes :: SqlRow -> Nat -> Result SqlError (Option Bytes)
+  scan-null-bytes :: SqlRow -> U64 -> Result SqlError (Option Bytes)
   scan-null-bytes row idx = case row-get row idx of
     Err e -> Err e
     Ok v -> value-as-null-bytes v
 
   -- | Scan a nullable timestamp (`I64` Unix nanoseconds) column at index `idx`.
-  scan-null-timestamp :: SqlRow -> Nat -> Result SqlError (Option I64)
+  scan-null-timestamp :: SqlRow -> U64 -> Result SqlError (Option I64)
   scan-null-timestamp row idx = case row-get row idx of
     Err e -> Err e
     Ok v -> value-as-null-timestamp v

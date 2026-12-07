@@ -6,6 +6,7 @@ module Data.Uuid where
   import Data.Core
   import Data.Nat
   import Data.Machine
+  import Data.Wide (div-u128, rem-u128, lt-u128, wrapping-mul-u128, wrapping-u128-to-u64)
   import Data.Bytes
   import Data.Bytes.Word
   import Data.String
@@ -30,7 +31,7 @@ module Data.Uuid where
   -- | A checked text, buffer, time or logical-clock refusal.
   data UuidError where
     -- | The supplied byte count is not the exact size required by this operation.
-    UuidInvalidLength :: Nat -> UuidError
+    UuidInvalidLength :: U64 -> UuidError
     -- | Text has an invalid wrapper, dash position or hexadecimal byte.
     UuidInvalidText :: UuidError
     -- | Appending canonical text would exceed the conservative target allocation bound.
@@ -48,7 +49,7 @@ module Data.Uuid where
   -- | Explicit version 7 ordering history for one independent generation sequence.
   data UuidV7State where
     -- | Remember whole Unix seconds separately from the full logical timestamp.
-    V7Clock :: Nat -> Nat -> UuidV7State
+    V7Clock :: U64 -> U64 -> UuidV7State
 
   -- | Construct any identifier value directly from its two network-order words.
   uuid-from-words :: U64 -> U64 -> Uuid
@@ -91,9 +92,10 @@ module Data.Uuid where
   -- | Read exactly 16 bytes and copy their bits into an immutable value.
   uuid-from-bytes :: Bytes -> Result UuidError Uuid
   uuid-from-bytes input =
-    if bytes-len input == 16 then
-      Ok (UuidBits (network-word (bytes-read-le64 input 0)) (network-word (bytes-read-le64 input 8)))
-    else Err (UuidInvalidLength (bytes-len input))
+    let len = bytes-len-i64 input in
+    if len == 16 then
+      Ok (UuidBits (network-word (bytes-load-le64-at input 0)) (network-word (bytes-load-le64-at input 8)))
+    else Err (UuidInvalidLength (wrapping-i64-to-u64 len))
 
   -- | Return a fresh 16-byte network-order buffer; mutating it cannot change the identifier.
   uuid-to-bytes :: Uuid -> Bytes
@@ -131,7 +133,7 @@ module Data.Uuid where
       if bytes-get input 0 == 123 && bytes-get input 37 == 125 then decode-dashed input 1 else Err UuidInvalidText
     else if length == 45 then
       if eq-u64 (bytes-read-le64 input 0) 7235443422699352693 && bytes-get input 8 == 58 then decode-dashed input 9 else Err UuidInvalidText
-    else Err (UuidInvalidLength length)
+    else Err (UuidInvalidLength (wrapping-i64-to-u64 (bytes-len-i64 input)))
 
   -- | Parse text atomically; hexadecimal letter case is accepted without validating version or variant bits.
   uuid-parse :: String -> Result UuidError Uuid
@@ -176,14 +178,15 @@ module Data.Uuid where
   uuid-format value = case string-from-bytes (uuid-marshal-text value) of Some text -> text; None -> empty-string
 
   -- | Reserve output bytes and conservative object overhead within the target's signed allocation range.
-  maximum-prefix :: Nat
-  maximum-prefix = nat-from-i64 (mask-i64 (wrapping-u64-to-i64 (wrapping-sub-u64 (wrapping-shr-u64 (wrapping-usize-to-u64 max-bound-usize) 1) 100)) 9223372036854775807)
+  maximum-prefix :: U64
+  maximum-prefix = wrapping-sub-u64 (wrapping-shr-u64 (wrapping-usize-to-u64 max-bound-usize) 1) 100
 
   -- | Copy an arbitrary prefix and append canonical text without exposing mutable aliases or partial output.
   uuid-append-text :: Bytes -> Uuid -> Result UuidError Bytes
   uuid-append-text prefix value =
+    let start-u64 = wrapping-i64-to-u64 (bytes-len-i64 prefix) in
     let start = bytes-len prefix in
-    if start <= maximum-prefix then
+    if le-u64 start-u64 maximum-prefix then
       let out = bytes-new (start + 36) in
       let copied = bytes-copy-range out prefix 0 0 start in
       let hex = hex-encode-bytes (uuid-to-bytes value) in
@@ -202,17 +205,18 @@ module Data.Uuid where
   uuid-v7-initial = V7Clock 0 0
 
   -- | Advance the 60-bit timestamp, retaining same-second rollback ordering and resetting only on whole-second rollback.
-  uuid-v7-advance :: UuidV7State -> Nat -> Result UuidError (UuidV7State, U64)
+  uuid-v7-advance :: UuidV7State -> U128 -> Result UuidError (UuidV7State, U64)
   uuid-v7-advance state unix-nanos = case state of
     V7Clock previous-seconds previous-tick ->
-      let milliseconds = nat-div unix-nanos 1000000 in
-      if milliseconds < 281474976710656 then
-        let seconds = nat-div unix-nanos 1000000000 in
-        let fraction = nat-div ((nat-rem unix-nanos 1000000) * 4096) 1000000 in
-        let sampled = milliseconds * 4096 + fraction in
-        let tick = if previous-seconds > seconds then sampled else if sampled <= previous-tick then previous-tick + 1 else sampled in
-        if tick <= 1152921504606846975 then
-          Ok (V7Clock seconds tick, wrapping-i64-to-u64 (nat-to-i64 tick))
+      let milliseconds = div-u128 unix-nanos 1000000 in
+      if lt-u128 milliseconds 281474976710656 then
+        let seconds = wrapping-u128-to-u64 (div-u128 unix-nanos 1000000000) in
+        let ms-u64 = wrapping-u128-to-u64 milliseconds in
+        let fraction = wrapping-u128-to-u64 (div-u128 (wrapping-mul-u128 (rem-u128 unix-nanos 1000000) 4096) 1000000) in
+        let sampled = wrapping-add-u64 (wrapping-mul-u64 ms-u64 4096) fraction in
+        let tick = if gt-u64 previous-seconds seconds then sampled else if le-u64 sampled previous-tick then wrapping-add-u64 previous-tick 1 else sampled in
+        if le-u64 tick 1152921504606846975 then
+          Ok (V7Clock seconds tick, tick)
         else Err UuidClockExhausted
       else Err UuidClockOutOfRange
 
@@ -220,20 +224,22 @@ module Data.Uuid where
   uuid-v7-from-tick :: U64 -> Bytes -> Result UuidError Uuid
   uuid-v7-from-tick tick entropy =
     if le-u64 tick 1152921504606846975 then
-      if bytes-len entropy == 8 then
+      let elen = bytes-len-i64 entropy in
+      if elen == 8 then
         let high = bit-or-u64 (bit-or-u64 (bit-and-u64 (wrapping-shl-u64 tick 4) 18446744073709486080) (bit-and-u64 tick 4095)) 28672 in
-        let low = bit-or-u64 (bit-and-u64 (network-word (bytes-read-le64 entropy 0)) 4611686018427387903) 9223372036854775808 in
+        let low = bit-or-u64 (bit-and-u64 (network-word (bytes-load-le64-at entropy 0)) 4611686018427387903) 9223372036854775808 in
         Ok (UuidBits high low)
-      else Err (UuidInvalidLength (bytes-len entropy))
+      else Err (UuidInvalidLength (wrapping-i64-to-u64 elen))
     else Err UuidClockOutOfRange
 
   -- | Run a pure version 7 transition with explicit time and entropy; refusal returns no replacement state.
-  uuid-v7-step :: UuidV7State -> Nat -> Bytes -> Result UuidError (UuidV7State, Uuid)
+  uuid-v7-step :: UuidV7State -> U128 -> Bytes -> Result UuidError (UuidV7State, Uuid)
   uuid-v7-step state unix-nanos entropy =
-    if bytes-len entropy == 8 then case uuid-v7-advance state unix-nanos of
+    let elen = bytes-len-i64 entropy in
+    if elen == 8 then case uuid-v7-advance state unix-nanos of
       Err error -> Err error
       Ok pair -> case pair of (next, tick) -> case uuid-v7-from-tick tick entropy of Err error -> Err error; Ok value -> Ok (next, value)
-    else Err (UuidInvalidLength (bytes-len entropy))
+    else Err (UuidInvalidLength (wrapping-i64-to-u64 elen))
 
   -- | Complete-bit equality for identifier values.
   implicit instance Eq_Uuid :: Eq Uuid where

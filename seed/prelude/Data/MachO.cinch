@@ -8,12 +8,11 @@ module Data.MachO where
   import Data.Bytes
   import Data.List
   import Data.Machine
-  import Data.Nat
+  import Data.Nat (checked-nat-from-i64, nat-from-i64)
   import Data.Option
   import Data.Result
   import Data.String
   import Text.Binary (ByteOrder, LittleEndian, BigEndian, binary-read-u16, binary-read-u32, binary-read-u64)
-  import Text.Show (nat-to-string)
 
   export MachOError, MachOTruncated, MachOBadMagic, MachONotFat, MachOInvalidCommand, MachOInvalidSection, MachOInvalidFatArch, MachONoSymtab, macho-error-message
   export macho-magic32, macho-magic64, macho-magic-fat
@@ -41,29 +40,29 @@ module Data.MachO where
   -- | Named errors reported when parsing or inspecting a Mach-O or fat binary.
   data MachOError where
     -- | Input ended before a required field or table at the given byte offset.
-    MachOTruncated :: Nat -> String -> MachOError
+    MachOTruncated :: U64 -> String -> MachOError
     -- | First four bytes do not match any valid 32-bit or 64-bit Mach-O magic.
     MachOBadMagic :: U32 -> MachOError
     -- | First four bytes do not match the universal fat binary magic (0xcafebabe).
     MachONotFat :: U32 -> MachOError
     -- | Malformed or out-of-bounds load command at the given index.
-    MachOInvalidCommand :: Nat -> String -> MachOError
+    MachOInvalidCommand :: U64 -> String -> MachOError
     -- | Invalid section offset or size for the named section.
     MachOInvalidSection :: String -> String -> MachOError
     -- | Invalid or overlapping fat architecture entry at the given index.
-    MachOInvalidFatArch :: Nat -> String -> MachOError
+    MachOInvalidFatArch :: U64 -> String -> MachOError
     -- | Symbol table or dynamic symbol table is absent.
     MachONoSymtab :: MachOError
 
   -- | Render a human-readable diagnostic for a Mach-O error.
   macho-error-message :: MachOError -> String
   macho-error-message err = case err of
-    MachOTruncated off detail -> string-concat "truncated Mach-O data at offset " (string-concat (nat-to-string off) (string-concat ": " detail))
-    MachOBadMagic m -> string-concat "invalid Mach-O magic " (nat-to-string (u32-to-nat m))
-    MachONotFat m -> string-concat "not a Mach-O fat binary, magic " (nat-to-string (u32-to-nat m))
-    MachOInvalidCommand idx detail -> string-concat "invalid Mach-O load command " (string-concat (nat-to-string idx) (string-concat ": " detail))
+    MachOTruncated off detail -> string-concat "truncated Mach-O data at offset " (string-concat (string-from-u64 off) (string-concat ": " detail))
+    MachOBadMagic m -> string-concat "invalid Mach-O magic " (string-from-u64 (u32-to-u64 m))
+    MachONotFat m -> string-concat "not a Mach-O fat binary, magic " (string-from-u64 (u32-to-u64 m))
+    MachOInvalidCommand idx detail -> string-concat "invalid Mach-O load command " (string-concat (string-from-u64 idx) (string-concat ": " detail))
     MachOInvalidSection name detail -> string-concat "invalid Mach-O section " (string-concat name (string-concat ": " detail))
-    MachOInvalidFatArch idx detail -> string-concat "invalid Mach-O fat arch " (string-concat (nat-to-string idx) (string-concat ": " detail))
+    MachOInvalidFatArch idx detail -> string-concat "invalid Mach-O fat arch " (string-concat (string-from-u64 idx) (string-concat ": " detail))
     MachONoSymtab -> "missing Mach-O symbol table"
 
   -- ---------------------------------------------------------------------
@@ -562,53 +561,85 @@ module Data.MachO where
   -- Low-level bounds-checked binary helpers.
   -- ---------------------------------------------------------------------
 
+  -- | Length of a Bytes buffer as U64.
+  bytes-len-u64 :: Bytes -> U64
+  bytes-len-u64 b = wrapping-i64-to-u64 (bytes-len-i64 b)
+
   -- | Convert a U64 to Nat when it fits in signed 64-bit buffer index bounds.
   u64-to-nat-checked :: U64 -> Option Nat
   u64-to-nat-checked x = case checked-u64-to-i64 x of
     None -> None
     Some v -> checked-nat-from-i64 v
 
+  -- | Length of a list as U64.
+  list-len-u64 :: forall a. List a -> U64 -> U64
+  list-len-u64 xs acc = case xs of
+    Nil -> acc
+    Cons _ rest -> list-len-u64 rest (wrapping-add-u64 acc 1)
+
+  -- | Drop the first n elements of a list.
+  drop-u64 :: forall a. U64 -> List a -> List a
+  drop-u64 n xs = if eq-u64 n 0 then xs else case xs of
+    Nil -> Nil
+    Cons _ rest -> drop-u64 (wrapping-sub-u64 n 1) rest
+
+  -- | Take at most n elements from a list.
+  take-u64 :: forall a. U64 -> List a -> List a
+  take-u64 n xs = if eq-u64 n 0 then Nil else case xs of
+    Nil -> Nil
+    Cons x rest -> Cons x (take-u64 (wrapping-sub-u64 n 1) rest)
+
   -- | Read one byte as a U8 at a checked offset.
-  read-u8 :: Bytes -> Nat -> String -> Result MachOError U8
-  read-u8 buf pos label =
-    if pos < bytes-len buf then Ok (wrapping-i64-to-u8 (nat-to-i64 (bytes-get buf pos)))
-    else Err (MachOTruncated pos label)
+  read-u8 :: Bytes -> U64 -> String -> Result MachOError U8
+  read-u8 buf pos label = case checked-u64-to-i64 pos of
+    Some pi -> if 0 <= pi && pi < bytes-len-i64 buf then Ok (bytes-get-u8-at buf pi) else Err (MachOTruncated pos label)
+    None -> Err (MachOTruncated pos label)
 
   -- | Read a 16-bit unsigned integer with the given byte order.
-  read-u16 :: ByteOrder -> Bytes -> Nat -> String -> Result MachOError U16
-  read-u16 order buf pos label = case binary-read-u16 order buf pos of
-    Ok v -> Ok v
-    Err _ -> Err (MachOTruncated pos label)
+  read-u16 :: ByteOrder -> Bytes -> U64 -> String -> Result MachOError U16
+  read-u16 order buf pos label = case u64-to-nat-checked pos of
+    None -> Err (MachOTruncated pos label)
+    Some pn -> case binary-read-u16 order buf pn of
+      Ok v -> Ok v
+      Err _ -> Err (MachOTruncated pos label)
 
   -- | Read a 32-bit unsigned integer with the given byte order.
-  read-u32 :: ByteOrder -> Bytes -> Nat -> String -> Result MachOError U32
-  read-u32 order buf pos label = case binary-read-u32 order buf pos of
-    Ok v -> Ok v
-    Err _ -> Err (MachOTruncated pos label)
+  read-u32 :: ByteOrder -> Bytes -> U64 -> String -> Result MachOError U32
+  read-u32 order buf pos label = case u64-to-nat-checked pos of
+    None -> Err (MachOTruncated pos label)
+    Some pn -> case binary-read-u32 order buf pn of
+      Ok v -> Ok v
+      Err _ -> Err (MachOTruncated pos label)
 
   -- | Read a 64-bit unsigned integer with the given byte order.
-  read-u64 :: ByteOrder -> Bytes -> Nat -> String -> Result MachOError U64
-  read-u64 order buf pos label = case binary-read-u64 order buf pos of
-    Ok v -> Ok v
-    Err _ -> Err (MachOTruncated pos label)
+  read-u64 :: ByteOrder -> Bytes -> U64 -> String -> Result MachOError U64
+  read-u64 order buf pos label = case u64-to-nat-checked pos of
+    None -> Err (MachOTruncated pos label)
+    Some pn -> case binary-read-u64 order buf pn of
+      Ok v -> Ok v
+      Err _ -> Err (MachOTruncated pos label)
 
   -- | Copy a bounds-checked slice out of a byte buffer.
-  slice-checked :: Bytes -> Nat -> Nat -> String -> Result MachOError Bytes
+  slice-checked :: Bytes -> U64 -> U64 -> String -> Result MachOError Bytes
   slice-checked buf off len label =
-    if off + len <= bytes-len buf then
-      let out = bytes-new len in
-      let copied = bytes-copy-range out buf 0 off len in
-      Ok out
+    let bl = bytes-len-u64 buf in
+    if le-u64 len bl && le-u64 off (wrapping-sub-u64 bl len) then
+      case (u64-to-nat-checked off, u64-to-nat-checked len) of
+        (Some on, Some ln) ->
+          let out = bytes-new ln in
+          let copied = (if on + ln <= bytes-len buf && ln <= bytes-len out then bytes-copy-range out buf 0 on ln else ()) in
+          Ok out
+        _ -> Err (MachOTruncated off label)
     else Err (MachOTruncated off label)
 
   -- | Replace any non-ASCII bytes with '?' for safe decoding of non-UTF-8 strings.
-  sanitize-ascii :: Bytes -> Bytes -> Nat -> Unit
+  sanitize-ascii :: Bytes -> Bytes -> I64 -> Unit
   sanitize-ascii src dst i =
-    if i < bytes-len src && i < bytes-len dst then
-      let b = bytes-get src i in
-      let v = if b < 128 then b else 63 in
-      let w = bytes-set dst i v in
-      sanitize-ascii src dst (i + 1)
+    if 0 <= i && i < bytes-len-i64 src && i < bytes-len-i64 dst then
+      let b = bytes-get-u8-at src i in
+      let v = if lt-u8 b 128 then b else 63 in
+      let w = bytes-set-u8-at dst i v in
+      sanitize-ascii src dst (wrapping-add-i64 i 1)
     else ()
 
   -- | Convert a byte slice to a String, sanitizing non-UTF-8 bytes if needed.
@@ -616,29 +647,37 @@ module Data.MachO where
   bytes-to-text buf = case string-from-bytes buf of
     Some s -> s
     None ->
-      let clean = bytes-new (bytes-len buf) in
+      let n = bytes-len-i64 buf in
+      let clean = if 0 <= n then bytes-new (nat-from-i64 n) else bytes-new 0 in
       let filled = sanitize-ascii buf clean 0 in
       case string-from-bytes clean of
         Some s -> s
         None -> empty-string
 
   -- | Measure a NUL-terminated string starting at pos up to at most limit bytes.
-  cstr-len-bounded :: Bytes -> Nat -> Nat -> Nat -> Nat
+  cstr-len-bounded :: Bytes -> U64 -> U64 -> U64 -> U64
   cstr-len-bounded buf pos limit acc =
-    if acc >= limit then acc
-    else if pos < bytes-len buf then
-      if bytes-get buf pos == 0 then acc
-      else cstr-len-bounded buf (pos + 1) limit (acc + 1)
-    else acc
+    if ge-u64 acc limit then acc
+    else case checked-u64-to-i64 pos of
+      Some pi ->
+        if 0 <= pi && pi < bytes-len-i64 buf then
+          if eq-u8 (bytes-get-u8-at buf pi) 0 then acc
+          else cstr-len-bounded buf (wrapping-add-u64 pos 1) limit (wrapping-add-u64 acc 1)
+        else acc
+      None -> acc
 
   -- | Read a NUL-terminated string from buf[off .. off + limit].
-  read-cstr-bounded :: Bytes -> Nat -> Nat -> String
+  read-cstr-bounded :: Bytes -> U64 -> U64 -> String
   read-cstr-bounded buf off limit =
     let len = cstr-len-bounded buf off limit 0 in
-    if off + len <= bytes-len buf then
-      let out = bytes-new len in
-      let copied = bytes-copy-range out buf 0 off len in
-      bytes-to-text out
+    let bl = bytes-len-u64 buf in
+    if le-u64 len bl && le-u64 off (wrapping-sub-u64 bl len) then
+      case (u64-to-nat-checked off, u64-to-nat-checked len) of
+        (Some on, Some ln) ->
+          let out = bytes-new ln in
+          let copied = (if on + ln <= bytes-len buf && ln <= bytes-len out then bytes-copy-range out buf 0 on ln else ()) in
+          bytes-to-text out
+        _ -> empty-string
     else empty-string
 
   -- | Append list ys onto the reverse of xs, returning reversed combined accumulator.
@@ -652,249 +691,252 @@ module Data.MachO where
   -- ---------------------------------------------------------------------
 
   -- | Parse one 32-bit section header (68 bytes).
-  parse-sect32 :: ByteOrder -> Bytes -> Nat -> Result MachOError MachOSection
+  parse-sect32 :: ByteOrder -> Bytes -> U64 -> Result MachOError MachOSection
   parse-sect32 order buf pos =
-    if pos + 68 > bytes-len buf then Err (MachOTruncated pos "Mach-O Section32")
+    let bl = bytes-len-u64 buf in
+    if lt-u64 bl 68 || gt-u64 pos (wrapping-sub-u64 bl 68) then Err (MachOTruncated pos "Mach-O Section32")
     else
       let name = read-cstr-bounded buf pos 16 in
-      let seg = read-cstr-bounded buf (pos + 16) 16 in
-      case read-u32 order buf (pos + 32) "sect32 addr" of
+      let seg = read-cstr-bounded buf (wrapping-add-u64 pos 16) 16 in
+      case read-u32 order buf (wrapping-add-u64 pos 32) "sect32 addr" of
         Err e -> Err e
-        Ok addr -> case read-u32 order buf (pos + 36) "sect32 size" of
+        Ok addr -> case read-u32 order buf (wrapping-add-u64 pos 36) "sect32 size" of
           Err e -> Err e
-          Ok sz -> case read-u32 order buf (pos + 40) "sect32 offset" of
+          Ok sz -> case read-u32 order buf (wrapping-add-u64 pos 40) "sect32 offset" of
             Err e -> Err e
-            Ok off -> case read-u32 order buf (pos + 44) "sect32 align" of
+            Ok off -> case read-u32 order buf (wrapping-add-u64 pos 44) "sect32 align" of
               Err e -> Err e
-              Ok align -> case read-u32 order buf (pos + 48) "sect32 reloff" of
+              Ok align -> case read-u32 order buf (wrapping-add-u64 pos 48) "sect32 reloff" of
                 Err e -> Err e
-                Ok reloff -> case read-u32 order buf (pos + 52) "sect32 nreloc" of
+                Ok reloff -> case read-u32 order buf (wrapping-add-u64 pos 52) "sect32 nreloc" of
                   Err e -> Err e
-                  Ok nreloc -> case read-u32 order buf (pos + 56) "sect32 flags" of
+                  Ok nreloc -> case read-u32 order buf (wrapping-add-u64 pos 56) "sect32 flags" of
                     Err e -> Err e
                     Ok flags -> Ok (MachOSection name seg (u32-to-u64 addr) (u32-to-u64 sz) off align reloff nreloc flags)
 
   -- | Parse one 64-bit section header (80 bytes).
-  parse-sect64 :: ByteOrder -> Bytes -> Nat -> Result MachOError MachOSection
+  parse-sect64 :: ByteOrder -> Bytes -> U64 -> Result MachOError MachOSection
   parse-sect64 order buf pos =
-    if pos + 80 > bytes-len buf then Err (MachOTruncated pos "Mach-O Section64")
+    let bl = bytes-len-u64 buf in
+    if lt-u64 bl 80 || gt-u64 pos (wrapping-sub-u64 bl 80) then Err (MachOTruncated pos "Mach-O Section64")
     else
       let name = read-cstr-bounded buf pos 16 in
-      let seg = read-cstr-bounded buf (pos + 16) 16 in
-      case read-u64 order buf (pos + 32) "sect64 addr" of
+      let seg = read-cstr-bounded buf (wrapping-add-u64 pos 16) 16 in
+      case read-u64 order buf (wrapping-add-u64 pos 32) "sect64 addr" of
         Err e -> Err e
-        Ok addr -> case read-u64 order buf (pos + 40) "sect64 size" of
+        Ok addr -> case read-u64 order buf (wrapping-add-u64 pos 40) "sect64 size" of
           Err e -> Err e
-          Ok sz -> case read-u32 order buf (pos + 48) "sect64 offset" of
+          Ok sz -> case read-u32 order buf (wrapping-add-u64 pos 48) "sect64 offset" of
             Err e -> Err e
-            Ok off -> case read-u32 order buf (pos + 52) "sect64 align" of
+            Ok off -> case read-u32 order buf (wrapping-add-u64 pos 52) "sect64 align" of
               Err e -> Err e
-              Ok align -> case read-u32 order buf (pos + 56) "sect64 reloff" of
+              Ok align -> case read-u32 order buf (wrapping-add-u64 pos 56) "sect64 reloff" of
                 Err e -> Err e
-                Ok reloff -> case read-u32 order buf (pos + 60) "sect64 nreloc" of
+                Ok reloff -> case read-u32 order buf (wrapping-add-u64 pos 60) "sect64 nreloc" of
                   Err e -> Err e
-                  Ok nreloc -> case read-u32 order buf (pos + 64) "sect64 flags" of
+                  Ok nreloc -> case read-u32 order buf (wrapping-add-u64 pos 64) "sect64 flags" of
                     Err e -> Err e
                     Ok flags -> Ok (MachOSection name seg addr sz off align reloff nreloc flags)
 
   -- | Parse n sections of size 68 (32-bit) or 80 (64-bit) tail-recursively.
-  parse-sects-loop :: Bool -> ByteOrder -> Bytes -> Nat -> Nat -> Nat -> List MachOSection -> Result MachOError (List MachOSection)
+  parse-sects-loop :: Bool -> ByteOrder -> Bytes -> U64 -> U64 -> U64 -> List MachOSection -> Result MachOError (List MachOSection)
   parse-sects-loop is64 order buf pos idx count acc =
-    if idx >= count then Ok (reverse acc)
+    if ge-u64 idx count then Ok (reverse acc)
     else
       let res = if is64 then parse-sect64 order buf pos else parse-sect32 order buf pos in
-      let step = if is64 then (80 :: Nat) else 68 in
+      let step = if is64 then (80 :: U64) else 68 in
       case res of
         Err e -> Err e
-        Ok s -> parse-sects-loop is64 order buf (pos + step) (idx + 1) count (Cons s acc)
+        Ok s -> parse-sects-loop is64 order buf (wrapping-add-u64 pos step) (wrapping-add-u64 idx 1) count (Cons s acc)
 
   -- | Parse one LC_SEGMENT (32-bit) command and its embedded sections.
-  parse-segment32 :: ByteOrder -> Bytes -> Nat -> U32 -> U32 -> Nat -> Result MachOError (MachOSegment, List MachOSection)
+  parse-segment32 :: ByteOrder -> Bytes -> U64 -> U32 -> U32 -> U64 -> Result MachOError (MachOSegment, List MachOSection)
   parse-segment32 order buf pos cmdsz-u cmd idx =
-    let cmdsz = u32-to-nat cmdsz-u in
-    if cmdsz < 56 then Err (MachOInvalidCommand idx "LC_SEGMENT smaller than 56 bytes")
+    let cmdsz = u32-to-u64 cmdsz-u in
+    if lt-u64 cmdsz 56 then Err (MachOInvalidCommand idx "LC_SEGMENT smaller than 56 bytes")
     else
-      let name = read-cstr-bounded buf (pos + 8) 16 in
-      case read-u32 order buf (pos + 24) "seg32 addr" of
+      let name = read-cstr-bounded buf (wrapping-add-u64 pos 8) 16 in
+      case read-u32 order buf (wrapping-add-u64 pos 24) "seg32 addr" of
         Err e -> Err e
-        Ok addr -> case read-u32 order buf (pos + 28) "seg32 memsz" of
+        Ok addr -> case read-u32 order buf (wrapping-add-u64 pos 28) "seg32 memsz" of
           Err e -> Err e
-          Ok memsz -> case read-u32 order buf (pos + 32) "seg32 offset" of
+          Ok memsz -> case read-u32 order buf (wrapping-add-u64 pos 32) "seg32 offset" of
             Err e -> Err e
-            Ok off -> case read-u32 order buf (pos + 36) "seg32 filesz" of
+            Ok off -> case read-u32 order buf (wrapping-add-u64 pos 36) "seg32 filesz" of
               Err e -> Err e
-              Ok filesz -> case read-u32 order buf (pos + 40) "seg32 maxprot" of
+              Ok filesz -> case read-u32 order buf (wrapping-add-u64 pos 40) "seg32 maxprot" of
                 Err e -> Err e
-                Ok maxprot -> case read-u32 order buf (pos + 44) "seg32 prot" of
+                Ok maxprot -> case read-u32 order buf (wrapping-add-u64 pos 44) "seg32 prot" of
                   Err e -> Err e
-                  Ok prot -> case read-u32 order buf (pos + 48) "seg32 nsect" of
+                  Ok prot -> case read-u32 order buf (wrapping-add-u64 pos 48) "seg32 nsect" of
                     Err e -> Err e
-                    Ok nsect -> case read-u32 order buf (pos + 52) "seg32 flag" of
+                    Ok nsect -> case read-u32 order buf (wrapping-add-u64 pos 52) "seg32 flag" of
                       Err e -> Err e
                       Ok flag ->
-                        let nsect-nat = u32-to-nat nsect in
-                        if 56 + nsect-nat * 68 > cmdsz then Err (MachOInvalidCommand idx "LC_SEGMENT sections exceed command size")
-                        else case parse-sects-loop False order buf (pos + 56) 0 nsect-nat Nil of
+                        let nsect-u64 = u32-to-u64 nsect in
+                        if gt-u64 (wrapping-add-u64 56 (wrapping-mul-u64 nsect-u64 68)) cmdsz then Err (MachOInvalidCommand idx "LC_SEGMENT sections exceed command size")
+                        else case parse-sects-loop False order buf (wrapping-add-u64 pos 56) 0 nsect-u64 Nil of
                           Err e -> Err e
                           Ok sects ->
                             let seg = MachOSegment cmd cmdsz-u name (u32-to-u64 addr) (u32-to-u64 memsz) (u32-to-u64 off) (u32-to-u64 filesz) maxprot prot nsect flag in
                             Ok (seg, sects)
 
   -- | Parse one LC_SEGMENT_64 command and its embedded sections.
-  parse-segment64 :: ByteOrder -> Bytes -> Nat -> U32 -> U32 -> Nat -> Result MachOError (MachOSegment, List MachOSection)
+  parse-segment64 :: ByteOrder -> Bytes -> U64 -> U32 -> U32 -> U64 -> Result MachOError (MachOSegment, List MachOSection)
   parse-segment64 order buf pos cmdsz-u cmd idx =
-    let cmdsz = u32-to-nat cmdsz-u in
-    if cmdsz < 72 then Err (MachOInvalidCommand idx "LC_SEGMENT_64 smaller than 72 bytes")
+    let cmdsz = u32-to-u64 cmdsz-u in
+    if lt-u64 cmdsz 72 then Err (MachOInvalidCommand idx "LC_SEGMENT_64 smaller than 72 bytes")
     else
-      let name = read-cstr-bounded buf (pos + 8) 16 in
-      case read-u64 order buf (pos + 24) "seg64 addr" of
+      let name = read-cstr-bounded buf (wrapping-add-u64 pos 8) 16 in
+      case read-u64 order buf (wrapping-add-u64 pos 24) "seg64 addr" of
         Err e -> Err e
-        Ok addr -> case read-u64 order buf (pos + 32) "seg64 memsz" of
+        Ok addr -> case read-u64 order buf (wrapping-add-u64 pos 32) "seg64 memsz" of
           Err e -> Err e
-          Ok memsz -> case read-u64 order buf (pos + 40) "seg64 offset" of
+          Ok memsz -> case read-u64 order buf (wrapping-add-u64 pos 40) "seg64 offset" of
             Err e -> Err e
-            Ok off -> case read-u64 order buf (pos + 48) "seg64 filesz" of
+            Ok off -> case read-u64 order buf (wrapping-add-u64 pos 48) "seg64 filesz" of
               Err e -> Err e
-              Ok filesz -> case read-u32 order buf (pos + 56) "seg64 maxprot" of
+              Ok filesz -> case read-u32 order buf (wrapping-add-u64 pos 56) "seg64 maxprot" of
                 Err e -> Err e
-                Ok maxprot -> case read-u32 order buf (pos + 60) "seg64 prot" of
+                Ok maxprot -> case read-u32 order buf (wrapping-add-u64 pos 60) "seg64 prot" of
                   Err e -> Err e
-                  Ok prot -> case read-u32 order buf (pos + 64) "seg64 nsect" of
+                  Ok prot -> case read-u32 order buf (wrapping-add-u64 pos 64) "seg64 nsect" of
                     Err e -> Err e
-                    Ok nsect -> case read-u32 order buf (pos + 68) "seg64 flag" of
+                    Ok nsect -> case read-u32 order buf (wrapping-add-u64 pos 68) "seg64 flag" of
                       Err e -> Err e
                       Ok flag ->
-                        let nsect-nat = u32-to-nat nsect in
-                        if 72 + nsect-nat * 80 > cmdsz then Err (MachOInvalidCommand idx "LC_SEGMENT_64 sections exceed command size")
-                        else case parse-sects-loop True order buf (pos + 72) 0 nsect-nat Nil of
+                        let nsect-u64 = u32-to-u64 nsect in
+                        if gt-u64 (wrapping-add-u64 72 (wrapping-mul-u64 nsect-u64 80)) cmdsz then Err (MachOInvalidCommand idx "LC_SEGMENT_64 sections exceed command size")
+                        else case parse-sects-loop True order buf (wrapping-add-u64 pos 72) 0 nsect-u64 Nil of
                           Err e -> Err e
                           Ok sects ->
                             let seg = MachOSegment cmd cmdsz-u name addr memsz off filesz maxprot prot nsect flag in
                             Ok (seg, sects)
 
   -- | Parse one nlist or nlist_64 entry from the symbol table.
-  parse-nlist :: Bool -> ByteOrder -> Bytes -> Bytes -> Nat -> Nat -> Result MachOError MachOSymbol
+  parse-nlist :: Bool -> ByteOrder -> Bytes -> Bytes -> U64 -> U64 -> Result MachOError MachOSymbol
   parse-nlist is64 order symdat strtab pos cmd-idx =
     case read-u32 order symdat pos "n_strx" of
       Err e -> Err e
-      Ok strx -> case read-u8 symdat (pos + 4) "n_type" of
+      Ok strx -> case read-u8 symdat (wrapping-add-u64 pos 4) "n_type" of
         Err e -> Err e
-        Ok typ -> case read-u8 symdat (pos + 5) "n_sect" of
+        Ok typ -> case read-u8 symdat (wrapping-add-u64 pos 5) "n_sect" of
           Err e -> Err e
-          Ok sect -> case read-u16 order symdat (pos + 6) "n_desc" of
+          Ok sect -> case read-u16 order symdat (wrapping-add-u64 pos 6) "n_desc" of
             Err e -> Err e
             Ok desc ->
-              let strx-nat = u32-to-nat strx in
-              if strx-nat >= bytes-len strtab then Err (MachOInvalidCommand cmd-idx "symbol string table index out of range")
+              let strx-u64 = u32-to-u64 strx in
+              let sl = bytes-len-u64 strtab in
+              if ge-u64 strx-u64 sl then Err (MachOInvalidCommand cmd-idx "symbol string table index out of range")
               else
-                let rem-str = saturating-sub (bytes-len strtab) strx-nat in
-                let name = read-cstr-bounded strtab strx-nat rem-str in
+                let rem-str = wrapping-sub-u64 sl strx-u64 in
+                let name = read-cstr-bounded strtab strx-u64 rem-str in
                 if is64 then
-                  case read-u64 order symdat (pos + 8) "n_value64" of
+                  case read-u64 order symdat (wrapping-add-u64 pos 8) "n_value64" of
                     Err e -> Err e
                     Ok val -> Ok (MachOSymbol name typ sect desc val)
                 else
-                  case read-u32 order symdat (pos + 8) "n_value32" of
+                  case read-u32 order symdat (wrapping-add-u64 pos 8) "n_value32" of
                     Err e -> Err e
                     Ok val -> Ok (MachOSymbol name typ sect desc (u32-to-u64 val))
 
   -- | Parse all symbol entries tail-recursively.
-  parse-nlist-loop :: Bool -> ByteOrder -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> List MachOSymbol -> Result MachOError (List MachOSymbol)
+  parse-nlist-loop :: Bool -> ByteOrder -> Bytes -> Bytes -> U64 -> U64 -> U64 -> U64 -> List MachOSymbol -> Result MachOError (List MachOSymbol)
   parse-nlist-loop is64 order symdat strtab pos idx count cmd-idx acc =
-    if idx >= count then Ok (reverse acc)
+    if ge-u64 idx count then Ok (reverse acc)
     else case parse-nlist is64 order symdat strtab pos cmd-idx of
       Err e -> Err e
       Ok sym ->
-        let step = if is64 then (16 :: Nat) else 12 in
-        parse-nlist-loop is64 order symdat strtab (pos + step) (idx + 1) count cmd-idx (Cons sym acc)
+        let step = if is64 then (16 :: U64) else 12 in
+        parse-nlist-loop is64 order symdat strtab (wrapping-add-u64 pos step) (wrapping-add-u64 idx 1) count cmd-idx (Cons sym acc)
 
   -- | Parse one LC_SYMTAB load command and decode its symbols.
-  parse-symtab :: Bool -> ByteOrder -> Bytes -> Nat -> Nat -> Nat -> Result MachOError MachOSymtab
+  parse-symtab :: Bool -> ByteOrder -> Bytes -> U64 -> U64 -> U64 -> Result MachOError MachOSymtab
   parse-symtab is64 order buf pos cmdsz idx =
-    if cmdsz < 24 then Err (MachOInvalidCommand idx "LC_SYMTAB smaller than 24 bytes")
-    else case read-u32 order buf (pos + 8) "symoff" of
+    if lt-u64 cmdsz 24 then Err (MachOInvalidCommand idx "LC_SYMTAB smaller than 24 bytes")
+    else case read-u32 order buf (wrapping-add-u64 pos 8) "symoff" of
       Err e -> Err e
-      Ok symoff -> case read-u32 order buf (pos + 12) "nsyms" of
+      Ok symoff -> case read-u32 order buf (wrapping-add-u64 pos 12) "nsyms" of
         Err e -> Err e
-        Ok nsyms -> case read-u32 order buf (pos + 16) "stroff" of
+        Ok nsyms -> case read-u32 order buf (wrapping-add-u64 pos 16) "stroff" of
           Err e -> Err e
-          Ok stroff -> case read-u32 order buf (pos + 20) "strsize" of
+          Ok stroff -> case read-u32 order buf (wrapping-add-u64 pos 20) "strsize" of
             Err e -> Err e
             Ok strsize ->
-              let nsyms-nat = u32-to-nat nsyms in
-              let symsz = if is64 then (16 :: Nat) else 12 in
-              case slice-checked buf (u32-to-nat stroff) (u32-to-nat strsize) "Mach-O string table" of
+              let nsyms-u64 = u32-to-u64 nsyms in
+              let symsz = if is64 then (16 :: U64) else 12 in
+              case slice-checked buf (u32-to-u64 stroff) (u32-to-u64 strsize) "Mach-O string table" of
                 Err e -> Err e
-                Ok strtab -> case slice-checked buf (u32-to-nat symoff) (nsyms-nat * symsz) "Mach-O symbol table" of
+                Ok strtab -> case slice-checked buf (u32-to-u64 symoff) (wrapping-mul-u64 nsyms-u64 symsz) "Mach-O symbol table" of
                   Err e -> Err e
-                  Ok symdat -> case parse-nlist-loop is64 order symdat strtab 0 0 nsyms-nat idx Nil of
+                  Ok symdat -> case parse-nlist-loop is64 order symdat strtab 0 0 nsyms-u64 idx Nil of
                     Err e -> Err e
                     Ok syms -> Ok (MachOSymtab symoff nsyms stroff strsize syms)
 
   -- | Parse one LC_DYSYMTAB load command.
-  parse-dysymtab :: ByteOrder -> Bytes -> Nat -> Nat -> Nat -> Result MachOError MachODysymtab
+  parse-dysymtab :: ByteOrder -> Bytes -> U64 -> U64 -> U64 -> Result MachOError MachODysymtab
   parse-dysymtab order buf pos cmdsz idx =
-    if cmdsz < 80 then Err (MachOInvalidCommand idx "LC_DYSYMTAB smaller than 80 bytes")
-    else case read-u32 order buf (pos + 8) "ilocalsym" of
+    if lt-u64 cmdsz 80 then Err (MachOInvalidCommand idx "LC_DYSYMTAB smaller than 80 bytes")
+    else case read-u32 order buf (wrapping-add-u64 pos 8) "ilocalsym" of
       Err e -> Err e
-      Ok il -> case read-u32 order buf (pos + 12) "nlocalsym" of
+      Ok il -> case read-u32 order buf (wrapping-add-u64 pos 12) "nlocalsym" of
         Err e -> Err e
-        Ok nl -> case read-u32 order buf (pos + 16) "iextdefsym" of
+        Ok nl -> case read-u32 order buf (wrapping-add-u64 pos 16) "iextdefsym" of
           Err e -> Err e
-          Ok ie -> case read-u32 order buf (pos + 20) "nextdefsym" of
+          Ok ie -> case read-u32 order buf (wrapping-add-u64 pos 20) "nextdefsym" of
             Err e -> Err e
-            Ok ne -> case read-u32 order buf (pos + 24) "iundefsym" of
+            Ok ne -> case read-u32 order buf (wrapping-add-u64 pos 24) "iundefsym" of
               Err e -> Err e
-              Ok iu -> case read-u32 order buf (pos + 28) "nundefsym" of
+              Ok iu -> case read-u32 order buf (wrapping-add-u64 pos 28) "nundefsym" of
                 Err e -> Err e
-                Ok nu -> case read-u32 order buf (pos + 56) "indirectsymoff" of
+                Ok nu -> case read-u32 order buf (wrapping-add-u64 pos 56) "indirectsymoff" of
                   Err e -> Err e
-                  Ok ioff -> case read-u32 order buf (pos + 60) "nindirectsyms" of
+                  Ok ioff -> case read-u32 order buf (wrapping-add-u64 pos 60) "nindirectsyms" of
                     Err e -> Err e
                     Ok nind -> Ok (MachODysymtab il nl ie ne iu nu ioff nind)
 
   -- | Parse one dylib command (LC_LOAD_DYLIB, LC_ID_DYLIB, weak, or reexport).
-  parse-dylib :: ByteOrder -> Bytes -> Nat -> Nat -> U32 -> Nat -> Result MachOError MachODylib
+  parse-dylib :: ByteOrder -> Bytes -> U64 -> U64 -> U32 -> U64 -> Result MachOError MachODylib
   parse-dylib order buf pos cmdsz cmd idx =
-    if cmdsz < 24 then Err (MachOInvalidCommand idx "dylib command smaller than 24 bytes")
-    else case read-u32 order buf (pos + 8) "dylib name offset" of
+    if lt-u64 cmdsz 24 then Err (MachOInvalidCommand idx "dylib command smaller than 24 bytes")
+    else case read-u32 order buf (wrapping-add-u64 pos 8) "dylib name offset" of
       Err e -> Err e
-      Ok name-off -> case read-u32 order buf (pos + 12) "dylib time" of
+      Ok name-off -> case read-u32 order buf (wrapping-add-u64 pos 12) "dylib time" of
         Err e -> Err e
-        Ok ts -> case read-u32 order buf (pos + 16) "dylib current version" of
+        Ok ts -> case read-u32 order buf (wrapping-add-u64 pos 16) "dylib current version" of
           Err e -> Err e
-          Ok cur -> case read-u32 order buf (pos + 20) "dylib compat version" of
+          Ok cur -> case read-u32 order buf (wrapping-add-u64 pos 20) "dylib compat version" of
             Err e -> Err e
             Ok compat ->
-              let off-nat = u32-to-nat name-off in
-              if off-nat >= cmdsz then Err (MachOInvalidCommand idx "dylib name offset exceeds command size")
+              let off-u64 = u32-to-u64 name-off in
+              if ge-u64 off-u64 cmdsz then Err (MachOInvalidCommand idx "dylib name offset exceeds command size")
               else
-                let name = read-cstr-bounded buf (pos + off-nat) (saturating-sub cmdsz off-nat) in
+                let name = read-cstr-bounded buf (wrapping-add-u64 pos off-u64) (wrapping-sub-u64 cmdsz off-u64) in
                 Ok (MachODylib cmd name ts cur compat)
 
   -- | Parse one LC_LOAD_DYLINKER or LC_ID_DYLINKER command.
-  parse-dylinker :: ByteOrder -> Bytes -> Nat -> Nat -> U32 -> Nat -> Result MachOError MachODylinker
+  parse-dylinker :: ByteOrder -> Bytes -> U64 -> U64 -> U32 -> U64 -> Result MachOError MachODylinker
   parse-dylinker order buf pos cmdsz cmd idx =
-    if cmdsz < 12 then Err (MachOInvalidCommand idx "dylinker command smaller than 12 bytes")
-    else case read-u32 order buf (pos + 8) "dylinker name offset" of
+    if lt-u64 cmdsz 12 then Err (MachOInvalidCommand idx "dylinker command smaller than 12 bytes")
+    else case read-u32 order buf (wrapping-add-u64 pos 8) "dylinker name offset" of
       Err e -> Err e
       Ok name-off ->
-        let off-nat = u32-to-nat name-off in
-        if off-nat >= cmdsz then Err (MachOInvalidCommand idx "dylinker name offset exceeds command size")
+        let off-u64 = u32-to-u64 name-off in
+        if ge-u64 off-u64 cmdsz then Err (MachOInvalidCommand idx "dylinker name offset exceeds command size")
         else
-          let name = read-cstr-bounded buf (pos + off-nat) (saturating-sub cmdsz off-nat) in
+          let name = read-cstr-bounded buf (wrapping-add-u64 pos off-u64) (wrapping-sub-u64 cmdsz off-u64) in
           Ok (MachODylinker cmd name)
 
   -- | Parse one LC_RPATH command.
-  parse-rpath :: ByteOrder -> Bytes -> Nat -> Nat -> Nat -> Result MachOError String
+  parse-rpath :: ByteOrder -> Bytes -> U64 -> U64 -> U64 -> Result MachOError String
   parse-rpath order buf pos cmdsz idx =
-    if cmdsz < 12 then Err (MachOInvalidCommand idx "LC_RPATH smaller than 12 bytes")
-    else case read-u32 order buf (pos + 8) "rpath offset" of
+    if lt-u64 cmdsz 12 then Err (MachOInvalidCommand idx "LC_RPATH smaller than 12 bytes")
+    else case read-u32 order buf (wrapping-add-u64 pos 8) "rpath offset" of
       Err e -> Err e
       Ok path-off ->
-        let off-nat = u32-to-nat path-off in
-        if off-nat >= cmdsz then Err (MachOInvalidCommand idx "LC_RPATH offset exceeds command size")
-        else Ok (read-cstr-bounded buf (pos + off-nat) (saturating-sub cmdsz off-nat))
+        let off-u64 = u32-to-u64 path-off in
+        if ge-u64 off-u64 cmdsz then Err (MachOInvalidCommand idx "LC_RPATH offset exceeds command size")
+        else Ok (read-cstr-bounded buf (wrapping-add-u64 pos off-u64) (wrapping-sub-u64 cmdsz off-u64))
 
   -- | Report whether a load command code represents a dynamic library command.
   is-dylib-cmd :: U32 -> Bool
@@ -911,19 +953,20 @@ module Data.MachO where
     LoadAcc :: List MachOLoadCmd -> List MachOSegment -> List MachOSection -> Option MachOSymtab -> Option MachODysymtab -> LoadAcc
 
   -- | Parse all load commands tail-recursively.
-  parse-loads-loop :: Bool -> ByteOrder -> Bytes -> Nat -> Nat -> Nat -> Nat -> LoadAcc -> Result MachOError LoadAcc
+  parse-loads-loop :: Bool -> ByteOrder -> Bytes -> U64 -> U64 -> U64 -> U64 -> LoadAcc -> Result MachOError LoadAcc
   parse-loads-loop is64 order buf pos end idx count acc =
-    if idx >= count then Ok acc
-    else if pos + 8 > end then Err (MachOInvalidCommand idx "load command header exceeds cmdsz")
+    if ge-u64 idx count then Ok acc
+    else if lt-u64 end 8 || gt-u64 pos (wrapping-sub-u64 end 8) then Err (MachOInvalidCommand idx "load command header exceeds cmdsz")
     else case read-u32 order buf pos "load cmd" of
       Err e -> Err e
-      Ok cmd -> case read-u32 order buf (pos + 4) "load cmdsize" of
+      Ok cmd -> case read-u32 order buf (wrapping-add-u64 pos 4) "load cmdsize" of
         Err e -> Err e
         Ok cmdsz-u ->
-          let cmdsz = u32-to-nat cmdsz-u in
-          if cmdsz < 8 || pos + cmdsz > end then Err (MachOInvalidCommand idx "invalid load command size")
+          let cmdsz = u32-to-u64 cmdsz-u in
+          if lt-u64 cmdsz 8 || gt-u64 cmdsz end || gt-u64 pos (wrapping-sub-u64 end cmdsz) then Err (MachOInvalidCommand idx "invalid load command size")
           else
-            let next-pos = pos + cmdsz in
+            let next-pos = wrapping-add-u64 pos cmdsz in
+            let next-idx = wrapping-add-u64 idx 1 in
             case acc of
               LoadAcc loads segs secs st dt ->
                 if eq-u32 cmd lc-segment then
@@ -932,57 +975,57 @@ module Data.MachO where
                     Ok pair -> case pair of
                       (seg, ss) ->
                         let acc2 = LoadAcc (Cons (LoadSegment seg) loads) (Cons seg segs) (push-all-rev ss secs) st dt in
-                        parse-loads-loop is64 order buf next-pos end (idx + 1) count acc2
+                        parse-loads-loop is64 order buf next-pos end next-idx count acc2
                 else if eq-u32 cmd lc-segment64 then
                   case parse-segment64 order buf pos cmdsz-u cmd idx of
                     Err e -> Err e
                     Ok pair -> case pair of
                       (seg, ss) ->
                         let acc2 = LoadAcc (Cons (LoadSegment seg) loads) (Cons seg segs) (push-all-rev ss secs) st dt in
-                        parse-loads-loop is64 order buf next-pos end (idx + 1) count acc2
+                        parse-loads-loop is64 order buf next-pos end next-idx count acc2
                 else if eq-u32 cmd lc-symtab then
                   case parse-symtab is64 order buf pos cmdsz idx of
                     Err e -> Err e
                     Ok symtab ->
                       let acc2 = LoadAcc (Cons (LoadSymtab symtab) loads) segs secs (Some symtab) dt in
-                      parse-loads-loop is64 order buf next-pos end (idx + 1) count acc2
+                      parse-loads-loop is64 order buf next-pos end next-idx count acc2
                 else if eq-u32 cmd lc-dysymtab then
                   case parse-dysymtab order buf pos cmdsz idx of
                     Err e -> Err e
                     Ok dysym ->
                       let acc2 = LoadAcc (Cons (LoadDysymtab dysym) loads) segs secs st (Some dysym) in
-                      parse-loads-loop is64 order buf next-pos end (idx + 1) count acc2
+                      parse-loads-loop is64 order buf next-pos end next-idx count acc2
                 else if is-dylib-cmd cmd then
                   case parse-dylib order buf pos cmdsz cmd idx of
                     Err e -> Err e
                     Ok dylib ->
                       let acc2 = LoadAcc (Cons (LoadDylib dylib) loads) segs secs st dt in
-                      parse-loads-loop is64 order buf next-pos end (idx + 1) count acc2
+                      parse-loads-loop is64 order buf next-pos end next-idx count acc2
                 else if is-dylinker-cmd cmd then
                   case parse-dylinker order buf pos cmdsz cmd idx of
                     Err e -> Err e
                     Ok dl ->
                       let acc2 = LoadAcc (Cons (LoadDylinker dl) loads) segs secs st dt in
-                      parse-loads-loop is64 order buf next-pos end (idx + 1) count acc2
+                      parse-loads-loop is64 order buf next-pos end next-idx count acc2
                 else if eq-u32 cmd lc-uuid then
-                  if cmdsz < 24 then Err (MachOInvalidCommand idx "LC_UUID smaller than 24 bytes")
-                  else case slice-checked buf (pos + 8) 16 "LC_UUID bytes" of
+                  if lt-u64 cmdsz 24 then Err (MachOInvalidCommand idx "LC_UUID smaller than 24 bytes")
+                  else case slice-checked buf (wrapping-add-u64 pos 8) 16 "LC_UUID bytes" of
                     Err e -> Err e
                     Ok uuid ->
                       let acc2 = LoadAcc (Cons (LoadUuid uuid) loads) segs secs st dt in
-                      parse-loads-loop is64 order buf next-pos end (idx + 1) count acc2
+                      parse-loads-loop is64 order buf next-pos end next-idx count acc2
                 else if eq-u32 cmd lc-rpath then
                   case parse-rpath order buf pos cmdsz idx of
                     Err e -> Err e
                     Ok rp ->
                       let acc2 = LoadAcc (Cons (LoadRpath rp) loads) segs secs st dt in
-                      parse-loads-loop is64 order buf next-pos end (idx + 1) count acc2
+                      parse-loads-loop is64 order buf next-pos end next-idx count acc2
                 else
                   case slice-checked buf pos cmdsz "raw load command" of
                     Err e -> Err e
                     Ok raw ->
                       let acc2 = LoadAcc (Cons (LoadRaw cmd raw) loads) segs secs st dt in
-                      parse-loads-loop is64 order buf next-pos end (idx + 1) count acc2
+                      parse-loads-loop is64 order buf next-pos end next-idx count acc2
 
   -- ---------------------------------------------------------------------
   -- Main Mach-O file parser.
@@ -1000,15 +1043,16 @@ module Data.MachO where
   -- | Parse a single-architecture 32-bit or 64-bit Mach-O binary from raw bytes.
   macho-parse :: Bytes -> Result MachOError MachOFile
   macho-parse buf =
-    if bytes-len buf < 28 then Err (MachOTruncated 0 "Mach-O header requires at least 28 bytes")
+    let bl = bytes-len-u64 buf in
+    if lt-u64 bl 28 then Err (MachOTruncated 0 "Mach-O header requires at least 28 bytes")
     else case read-u32 BigEndian buf 0 "Mach-O magic" of
       Err e -> Err e
       Ok be-magic -> case identify-magic be-magic of
         None -> Err (MachOBadMagic be-magic)
         Some info -> case info of
           (magic, order, is64) ->
-            let hdr-sz = if is64 then (32 :: Nat) else 28 in
-            if bytes-len buf < hdr-sz then Err (MachOTruncated 0 "Mach-O 64-bit header requires 32 bytes")
+            let hdr-sz = if is64 then (32 :: U64) else 28 in
+            if lt-u64 bl hdr-sz then Err (MachOTruncated 0 "Mach-O 64-bit header requires 32 bytes")
             else case read-u32 order buf 4 "cputype" of
               Err e -> Err e
               Ok cpu-raw -> case read-u32 order buf 8 "cpusubtype" of
@@ -1022,11 +1066,12 @@ module Data.MachO where
                       Ok cmdsz -> case read-u32 order buf 24 "flags" of
                         Err e -> Err e
                         Ok flags ->
-                          let cmd-end = hdr-sz + u32-to-nat cmdsz in
-                          if cmd-end > bytes-len buf then Err (MachOTruncated hdr-sz "load commands exceed file length")
+                          let cmdsz-u64 = u32-to-u64 cmdsz in
+                          if gt-u64 cmdsz-u64 (wrapping-sub-u64 bl hdr-sz) then Err (MachOTruncated hdr-sz "load commands exceed file length")
                           else
+                            let cmd-end = wrapping-add-u64 hdr-sz cmdsz-u64 in
                             let hdr = MachOHeader magic order is64 (decode-cpu cpu-raw) subcpu (decode-macho-type ftype-raw) ncmd cmdsz flags in
-                            case parse-loads-loop is64 order buf hdr-sz cmd-end 0 (u32-to-nat ncmd) (LoadAcc Nil Nil Nil None None) of
+                            case parse-loads-loop is64 order buf hdr-sz cmd-end 0 (u32-to-u64 ncmd) (LoadAcc Nil Nil Nil None None) of
                               Err e -> Err e
                               Ok acc -> case acc of
                                 LoadAcc loads segs secs st dt ->
@@ -1064,21 +1109,22 @@ module Data.MachO where
   macho-section-data :: MachOFile -> MachOSection -> Result MachOError Bytes
   macho-section-data f sec = case f of
     MachOFile _ _ _ _ _ _ buf ->
-      case u64-to-nat-checked (sec-size sec) of
+      let sz = sec-size sec in
+      case u64-to-nat-checked sz of
         None -> Err (MachOInvalidSection (sec-name sec) "section size out of range")
-        Some sz-nat ->
-          let off-nat = u32-to-nat (sec-offset sec) in
-          slice-checked buf off-nat sz-nat (sec-name sec)
+        Some _ -> slice-checked buf (u32-to-u64 (sec-offset sec)) sz (sec-name sec)
 
   -- | Read the file-backed bytes of a Mach-O segment.
   macho-segment-data :: MachOFile -> MachOSegment -> Result MachOError Bytes
   macho-segment-data f seg = case f of
     MachOFile _ _ _ _ _ _ buf ->
-      case u64-to-nat-checked (seg-offset seg) of
+      let off = seg-offset seg in
+      let sz = seg-filesz seg in
+      case u64-to-nat-checked off of
         None -> Err (MachOInvalidSection (seg-name seg) "segment offset out of range")
-        Some off-nat -> case u64-to-nat-checked (seg-filesz seg) of
+        Some _ -> case u64-to-nat-checked sz of
           None -> Err (MachOInvalidSection (seg-name seg) "segment filesz out of range")
-          Some sz-nat -> slice-checked buf off-nat sz-nat (seg-name seg)
+          Some _ -> slice-checked buf off sz (seg-name seg)
 
   -- | Return all symbols from LC_SYMTAB, or Nil when no symbol table is present.
   macho-symbols :: MachOFile -> List MachOSymbol
@@ -1125,11 +1171,11 @@ module Data.MachO where
     Some st -> case macho-dysymtab f of
       None -> Err MachONoSymtab
       Some dt ->
-        let start = u32-to-nat (dysym-iundefsym dt) in
-        let count = u32-to-nat (dysym-nundefsym dt) in
+        let start = u32-to-u64 (dysym-iundefsym dt) in
+        let count = u32-to-u64 (dysym-nundefsym dt) in
         let syms = symtab-syms st in
-        if start + count > list-length syms then Err (MachOInvalidCommand 0 "dysymtab undefined symbol range out of bounds")
-        else Ok (sym-names (take count (drop start syms)) Nil)
+        if gt-u64 (wrapping-add-u64 start count) (list-len-u64 syms 0) then Err (MachOInvalidCommand 0 "dysymtab undefined symbol range out of bounds")
+        else Ok (sym-names (take-u64 count (drop-u64 start syms)) Nil)
 
   -- | Collect all LC_RPATH entries from load commands.
   collect-rpaths :: List MachOLoadCmd -> List String -> List String
@@ -1172,48 +1218,50 @@ module Data.MachO where
   -- ---------------------------------------------------------------------
 
   -- | Check whether a candidate slice [off, off+sz) overlaps any previously seen slice.
-  overlaps-any :: Nat -> Nat -> List (Nat, Nat) -> Bool
+  overlaps-any :: U64 -> U64 -> List (U64, U64) -> Bool
   overlaps-any off sz seen = case seen of
     Nil -> False
     Cons pair rest -> case pair of
       (s-off, s-end) ->
-        let end = off + sz in
-        if off < s-end && s-off < end then True
+        let end = wrapping-add-u64 off sz in
+        if lt-u64 off s-end && lt-u64 s-off end then True
         else overlaps-any off sz rest
 
   -- | Parse all fat architecture entries tail-recursively.
-  parse-fat-arches :: Bytes -> Nat -> Nat -> Nat -> Nat -> List (Nat, Nat) -> List MachOFatArch -> Result MachOError (List MachOFatArch)
+  parse-fat-arches :: Bytes -> U64 -> U64 -> U64 -> U64 -> List (U64, U64) -> List MachOFatArch -> Result MachOError (List MachOFatArch)
   parse-fat-arches buf header-end pos idx count seen acc =
-    if idx >= count then Ok (reverse acc)
-    else if pos + 20 > bytes-len buf then Err (MachOTruncated pos "fat arch header")
+    let bl = bytes-len-u64 buf in
+    if ge-u64 idx count then Ok (reverse acc)
+    else if lt-u64 bl 20 || gt-u64 pos (wrapping-sub-u64 bl 20) then Err (MachOTruncated pos "fat arch header")
     else case read-u32 BigEndian buf pos "fat cpu" of
       Err e -> Err e
-      Ok cpu-raw -> case read-u32 BigEndian buf (pos + 4) "fat subcpu" of
+      Ok cpu-raw -> case read-u32 BigEndian buf (wrapping-add-u64 pos 4) "fat subcpu" of
         Err e -> Err e
-        Ok subcpu -> case read-u32 BigEndian buf (pos + 8) "fat offset" of
+        Ok subcpu -> case read-u32 BigEndian buf (wrapping-add-u64 pos 8) "fat offset" of
           Err e -> Err e
-          Ok off -> case read-u32 BigEndian buf (pos + 12) "fat size" of
+          Ok off -> case read-u32 BigEndian buf (wrapping-add-u64 pos 12) "fat size" of
             Err e -> Err e
-            Ok sz -> case read-u32 BigEndian buf (pos + 16) "fat align" of
+            Ok sz -> case read-u32 BigEndian buf (wrapping-add-u64 pos 16) "fat align" of
               Err e -> Err e
               Ok align ->
-                let off-nat = u32-to-nat off in
-                let sz-nat = u32-to-nat sz in
-                if off-nat < header-end then Err (MachOInvalidFatArch idx "slice overlaps fat header")
-                else if off-nat + sz-nat > bytes-len buf then Err (MachOInvalidFatArch idx "slice extends past end of file")
-                else if overlaps-any off-nat sz-nat seen then Err (MachOInvalidFatArch idx "slice overlaps another architecture")
-                else case slice-checked buf off-nat sz-nat "fat arch slice" of
+                let off-u64 = u32-to-u64 off in
+                let sz-u64 = u32-to-u64 sz in
+                if lt-u64 off-u64 header-end then Err (MachOInvalidFatArch idx "slice overlaps fat header")
+                else if gt-u64 sz-u64 bl || gt-u64 off-u64 (wrapping-sub-u64 bl sz-u64) then Err (MachOInvalidFatArch idx "slice extends past end of file")
+                else if overlaps-any off-u64 sz-u64 seen then Err (MachOInvalidFatArch idx "slice overlaps another architecture")
+                else case slice-checked buf off-u64 sz-u64 "fat arch slice" of
                   Err e -> Err e
                   Ok slice -> case macho-parse slice of
                     Err e -> Err e
                     Ok mfile ->
                       let arch = MachOFatArch (decode-cpu cpu-raw) subcpu off sz align mfile in
-                      parse-fat-arches buf header-end (pos + 20) (idx + 1) count (Cons (off-nat, off-nat + sz-nat) seen) (Cons arch acc)
+                      parse-fat-arches buf header-end (wrapping-add-u64 pos 20) (wrapping-add-u64 idx 1) count (Cons (off-u64, wrapping-add-u64 off-u64 sz-u64) seen) (Cons arch acc)
 
   -- | Parse a universal (fat) Mach-O binary from raw bytes.
   macho-parse-fat :: Bytes -> Result MachOError MachOFatFile
   macho-parse-fat buf =
-    if bytes-len buf < 8 then Err (MachOTruncated 0 "fat header requires at least 8 bytes")
+    let bl = bytes-len-u64 buf in
+    if lt-u64 bl 8 then Err (MachOTruncated 0 "fat header requires at least 8 bytes")
     else case read-u32 BigEndian buf 0 "fat magic" of
       Err e -> Err e
       Ok magic ->
@@ -1221,11 +1269,11 @@ module Data.MachO where
         else case read-u32 BigEndian buf 4 "nfat_arch" of
           Err e -> Err e
           Ok narch-u ->
-            let narch = u32-to-nat narch-u in
-            if narch < 1 then Err (MachOInvalidFatArch 0 "fat file contains zero architectures")
+            let narch = u32-to-u64 narch-u in
+            if lt-u64 narch 1 then Err (MachOInvalidFatArch 0 "fat file contains zero architectures")
             else
-              let header-end = 8 + narch * 20 in
-              if header-end > bytes-len buf then Err (MachOTruncated 8 "fat architecture table truncated")
+              let header-end = wrapping-add-u64 8 (wrapping-mul-u64 narch 20) in
+              if gt-u64 header-end bl then Err (MachOTruncated 8 "fat architecture table truncated")
               else case parse-fat-arches buf header-end 8 0 narch Nil Nil of
                 Err e -> Err e
                 Ok arches -> Ok (MachOFatFile magic arches)

@@ -313,7 +313,7 @@ module Main where
 
   -- | Observe exact returned case-range fields, retaining the public indexed API's allocations.
   case-observation :: U32 -> U64 -> U64
-  case-observation index checksum = case unicode-case-range-at (u32-to-nat index) of
+  case-observation index checksum = case unicode-case-range-at (u32-to-u64 index) of
     None -> mix checksum 4294967295
     Some value -> let a = mix checksum (unicode-case-range-low value) in
       let b = mix a (unicode-case-range-high value) in

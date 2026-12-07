@@ -4,7 +4,8 @@ module Data.Device where
   import Data.Core
   import Data.Array
   import Data.Array.Compute
-  import Data.Nat
+  import Data.Machine (checked-u64-to-i64)
+  import Data.Nat (checked-nat-from-i64)
   import Data.Int
   import Data.Bool
   import Data.Bytes
@@ -201,42 +202,63 @@ module Data.Device where
     let n = rt-device-buffer-bytes (buffer-handle b)
     in if n >= 0 then Ok n else Err (decode-error n)
 
-  device-dot-f32 :: Device -> DeviceBuffer F32 -> DeviceBuffer F32 -> Nat -> FloatMode -> Result DeviceError F32
-  device-dot-f32 d a b n mode = case rt-device-dot-f32 (device-handle d) (buffer-handle a) (buffer-handle b) n (float-mode-code mode) of
-    None -> Err DeviceExecutionFailed
-    Some v -> Ok v
+  u64-to-nat-checked :: U64 -> Option Nat
+  u64-to-nat-checked x = case checked-u64-to-i64 x of
+    Some n -> checked-nat-from-i64 n
+    None -> None
 
-  device-scan-i32 :: Device -> DeviceBuffer I32 -> Nat -> Bool -> Result DeviceError (DeviceBuffer I32)
-  device-scan-i32 d b n inclusive =
-    let h = rt-device-scan-i32 (device-handle d) (buffer-handle b) n inclusive
-    in if h > 0 then Ok (MkDeviceBuffer h) else Err (decode-error h)
+  device-dot-f32 :: Device -> DeviceBuffer F32 -> DeviceBuffer F32 -> U64 -> FloatMode -> Result DeviceError F32
+  device-dot-f32 d a b n mode = case u64-to-nat-checked n of
+    None -> Err DeviceInvalidShape
+    Some n-nat -> case rt-device-dot-f32 (device-handle d) (buffer-handle a) (buffer-handle b) n-nat (float-mode-code mode) of
+      None -> Err DeviceExecutionFailed
+      Some v -> Ok v
 
-  device-filter-i32-gt :: Device -> DeviceBuffer I32 -> Nat -> I32 -> Result DeviceError (DeviceBuffer I32)
-  device-filter-i32-gt d b n thr =
-    let h = rt-device-filter-i32-gt (device-handle d) (buffer-handle b) n thr
-    in if h > 0 then Ok (MkDeviceBuffer h) else Err (decode-error h)
+  device-scan-i32 :: Device -> DeviceBuffer I32 -> U64 -> Bool -> Result DeviceError (DeviceBuffer I32)
+  device-scan-i32 d b n inclusive = case u64-to-nat-checked n of
+    None -> Err DeviceInvalidShape
+    Some n-nat ->
+      let h = rt-device-scan-i32 (device-handle d) (buffer-handle b) n-nat inclusive
+      in if h > 0 then Ok (MkDeviceBuffer h) else Err (decode-error h)
 
-  device-row-reduce-f32 :: Device -> DeviceBuffer F32 -> Nat -> Nat -> Result DeviceError (DeviceBuffer F32)
-  device-row-reduce-f32 d b rows cols =
-    let h = rt-device-row-reduce-f32 (device-handle d) (buffer-handle b) rows cols
-    in if h > 0 then Ok (MkDeviceBuffer h) else Err (decode-error h)
+  device-filter-i32-gt :: Device -> DeviceBuffer I32 -> U64 -> I32 -> Result DeviceError (DeviceBuffer I32)
+  device-filter-i32-gt d b n thr = case u64-to-nat-checked n of
+    None -> Err DeviceInvalidShape
+    Some n-nat ->
+      let h = rt-device-filter-i32-gt (device-handle d) (buffer-handle b) n-nat thr
+      in if h > 0 then Ok (MkDeviceBuffer h) else Err (decode-error h)
+
+  device-row-reduce-f32 :: Device -> DeviceBuffer F32 -> U64 -> U64 -> Result DeviceError (DeviceBuffer F32)
+  device-row-reduce-f32 d b rows cols = case (u64-to-nat-checked rows, u64-to-nat-checked cols) of
+    (Some rows-nat, Some cols-nat) ->
+      let h = rt-device-row-reduce-f32 (device-handle d) (buffer-handle b) rows-nat cols-nat
+      in if h > 0 then Ok (MkDeviceBuffer h) else Err (decode-error h)
+    _ -> Err DeviceInvalidShape
 
   -- Complete resident Metal GPU pipeline: `steps` ping-pong 2D stencil
   -- iterations followed directly by batched histogram in ONE command buffer!
-  device-stencil-histogram-u8 :: Device -> DeviceBuffer U8 -> Nat -> Nat -> Nat -> Array I32 -> I32 -> EdgePolicy -> Nat -> Nat -> Result DeviceError (DeviceBuffer U32)
+  device-stencil-histogram-u8 :: Device -> DeviceBuffer U8 -> U64 -> U64 -> U64 -> Array I32 -> I32 -> EdgePolicy -> U64 -> U64 -> Result DeviceError (DeviceBuffer U32)
   device-stencil-histogram-u8 d img frames height width weights divisor edge steps bins =
-    let h = rt-device-stencil-hist-u8 (device-handle d) (buffer-handle img) frames height width weights divisor (edge-policy-code edge) steps bins
-    in if h > 0 then Ok (MkDeviceBuffer h) else Err (decode-error h)
+    case (u64-to-nat-checked frames, u64-to-nat-checked height, u64-to-nat-checked width, u64-to-nat-checked steps, u64-to-nat-checked bins) of
+      (Some frames-nat, Some height-nat, Some width-nat, Some steps-nat, Some bins-nat) ->
+        let h = rt-device-stencil-hist-u8 (device-handle d) (buffer-handle img) frames-nat height-nat width-nat weights divisor (edge-policy-code edge) steps-nat bins-nat
+        in if h > 0 then Ok (MkDeviceBuffer h) else Err (decode-error h)
+      _ -> Err DeviceInvalidShape
 
-  device-stencil2d-f32 :: Device -> DeviceBuffer F32 -> Nat -> Nat -> Nat -> Array F32 -> EdgePolicy -> Nat -> Result DeviceError (DeviceBuffer F32)
+  device-stencil2d-f32 :: Device -> DeviceBuffer F32 -> U64 -> U64 -> U64 -> Array F32 -> EdgePolicy -> U64 -> Result DeviceError (DeviceBuffer F32)
   device-stencil2d-f32 d img frames height width weights edge steps =
-    let h = rt-device-stencil2d-f32 (device-handle d) (buffer-handle img) frames height width weights (edge-policy-code edge) steps
-    in if h > 0 then Ok (MkDeviceBuffer h) else Err (decode-error h)
+    case (u64-to-nat-checked frames, u64-to-nat-checked height, u64-to-nat-checked width, u64-to-nat-checked steps) of
+      (Some frames-nat, Some height-nat, Some width-nat, Some steps-nat) ->
+        let h = rt-device-stencil2d-f32 (device-handle d) (buffer-handle img) frames-nat height-nat width-nat weights (edge-policy-code edge) steps-nat
+        in if h > 0 then Ok (MkDeviceBuffer h) else Err (decode-error h)
+      _ -> Err DeviceInvalidShape
 
-  device-spmv-csr-f32 :: Device -> DeviceBuffer F32 -> DeviceBuffer U32 -> DeviceBuffer U32 -> DeviceBuffer F32 -> Nat -> Nat -> FloatMode -> Result DeviceError (DeviceBuffer F32)
-  device-spmv-csr-f32 d vals cols row-ptr x rows nnz mode =
-    let h = rt-device-spmv-csr-f32 (device-handle d) (buffer-handle vals) (buffer-handle cols) (buffer-handle row-ptr) (buffer-handle x) rows nnz (float-mode-code mode)
-    in if h > 0 then Ok (MkDeviceBuffer h) else Err (decode-error h)
+  device-spmv-csr-f32 :: Device -> DeviceBuffer F32 -> DeviceBuffer U32 -> DeviceBuffer U32 -> DeviceBuffer F32 -> U64 -> U64 -> FloatMode -> Result DeviceError (DeviceBuffer F32)
+  device-spmv-csr-f32 d vals cols row-ptr x rows nnz mode = case (u64-to-nat-checked rows, u64-to-nat-checked nnz) of
+    (Some rows-nat, Some nnz-nat) ->
+      let h = rt-device-spmv-csr-f32 (device-handle d) (buffer-handle vals) (buffer-handle cols) (buffer-handle row-ptr) (buffer-handle x) rows-nat nnz-nat (float-mode-code mode)
+      in if h > 0 then Ok (MkDeviceBuffer h) else Err (decode-error h)
+    _ -> Err DeviceInvalidShape
 
   device-report-bytes :: Device -> Bytes
   device-report-bytes d = rt-device-report-bytes (device-handle d)

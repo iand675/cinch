@@ -7,6 +7,7 @@ module Main where
   import Data.String
   import Data.Hash
   import Data.Ordering
+  import Data.Wide (u64-to-u128)
   import Effect.Process
 
   -- | Observe complete values from every result branch without hiding an unreachable adapter.
@@ -23,8 +24,9 @@ module Main where
     let trusted = case uuid-validate-text text of Ok checked -> uuid-required checked; Err error -> raw in
     let receiver = case uuid-unmarshal-text first input of (value, error) -> value in
     let random = selected first (uuid-v4-from-random input) in
-    let timed = case uuid-v7-step uuid-v7-initial (bytes-len input) input of Err error -> second; Ok pair -> (case pair of (next, value) -> value) in
-    let advanced = case uuid-v7-advance uuid-v7-initial (bytes-len input) of Err error -> timed; Ok pair -> (case pair of (state, tick) -> selected timed (uuid-v7-from-tick tick input)) in
+    let len-u128 = u64-to-u128 (wrapping-i64-to-u64 (bytes-len-i64 input)) in
+    let timed = case uuid-v7-step uuid-v7-initial len-u128 input of Err error -> second; Ok pair -> (case pair of (next, value) -> value) in
+    let advanced = case uuid-v7-advance uuid-v7-initial len-u128 of Err error -> timed; Ok pair -> (case pair of (state, tick) -> selected timed (uuid-v7-from-tick tick input)) in
     let prefix = case uuid-append-text input receiver of Ok bytes -> bytes; Err error -> uuid-to-bytes trusted in
     let a = ioWrite (uuid-marshal-text advanced) in
     let b = ioWrite (string-to-bytes (uuid-format random)) in

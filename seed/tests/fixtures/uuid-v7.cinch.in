@@ -1,21 +1,21 @@
 -- | Check version7 state, fractional carry and both rollback classes against independent clock sequences.
 module Main where
   import Data.Core
-  import Data.Nat
+  import Data.Machine (gt-u64, wrapping-sub-u64)
   import Data.Uuid
   import Text.Hex
 
   -- | One sampled wall time, repeated generation count and final complete observation.
   data ClockCase where
     -- | Retain the last actual entropy bytes alongside the expected full identifier.
-    ClockCase :: Nat -> Nat -> String -> String -> ClockCase
+    ClockCase :: U128 -> U64 -> String -> String -> ClockCase
 
   -- | Advance all repeated timestamps without inventing or replacing the final supplied entropy.
-  repeat-step :: UuidV7State -> Nat -> Nat -> Bytes -> Result UuidError (UuidV7State, Uuid)
+  repeat-step :: UuidV7State -> U128 -> U64 -> Bytes -> Result UuidError (UuidV7State, Uuid)
   repeat-step state now count entropy =
-    if count > 1 then case uuid-v7-advance state now of
+    if gt-u64 count 1 then case uuid-v7-advance state now of
       Err error -> Err error
-      Ok pair -> case pair of (next, tick) -> repeat-step next now (count - 1) entropy
+      Ok pair -> case pair of (next, tick) -> repeat-step next now (wrapping-sub-u64 count 1) entropy
     else uuid-v7-step state now entropy
 
   -- | Carry the actual sequence state between observations and identify the first differing timestamp/value.

@@ -300,7 +300,7 @@ fn actual_owned_bytes_call_consumes_same_journal_local_induction() {
     proof_thread(|| {
         let source = checked(r#"
   import Engine.Simd.Mask
-  owned-prefix-roundtrip :: U8 -> U8 -> Nat -> Nat -> U32 -> U32 -> Nat -> Bool
+  owned-prefix-roundtrip :: U8 -> U8 -> U64 -> U64 -> U32 -> U32 -> Nat -> Bool
   owned-prefix-roundtrip first second off count key phase watch =
     let bytes = bytes-new 2 in
     let _ = bytes-set-u8 bytes 0 first in

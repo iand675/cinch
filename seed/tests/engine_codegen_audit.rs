@@ -240,7 +240,7 @@ module Main where
   import Data.Bytes
   import Data.Int
   import Data.List
-  import Data.Nat
+  import Data.Machine
   import Data.Option
   import Data.Path
   import Data.Result
@@ -306,23 +306,23 @@ module Main where
         let base-checks = (
           Cons (assert "arm64 format+arch auto-detected" (is-macho-arm64 rep))
           (Cons (assert "arm64 matching budgets pass" (bin-report-passed rep))
-          (Cons (assert-eq "arm64 audited fn count" (2 :: Nat) (bin-report-audited-fns rep)) Nil))) in
+          (Cons (assert "arm64 audited fn count" (eq-u64 (bin-report-audited-fns rep) 2)) Nil))) in
         let clean-checks = (case find-fn (bin-report-fns rep) "clean_leaf_arm64" of
           None -> Cons (Fail "clean_leaf_arm64 found" "missing") Nil
           Some f ->
             let st = bin-fn-stats f in
-            Cons (assert-eq "clean_leaf_arm64 vec spills == 0" (0 :: Nat) (spill-vec-ops st))
-            (Cons (assert-eq "clean_leaf_arm64 gp spills == 0" (0 :: Nat) (spill-gp-ops st))
-            (Cons (assert-eq "clean_leaf_arm64 frame ops == 2" (2 :: Nat) (spill-frame-ops st))
-            (Cons (assert-eq "clean_leaf_arm64 bl calls == 0" (0 :: Nat) (spill-bl-calls st)) Nil)))) in
+            Cons (assert "clean_leaf_arm64 vec spills == 0" (eq-u64 (spill-vec-ops st) 0))
+            (Cons (assert "clean_leaf_arm64 gp spills == 0" (eq-u64 (spill-gp-ops st) 0))
+            (Cons (assert "clean_leaf_arm64 frame ops == 2" (eq-u64 (spill-frame-ops st) 2))
+            (Cons (assert "clean_leaf_arm64 bl calls == 0" (eq-u64 (spill-bl-calls st) 0)) Nil)))) in
         let spill-checks = (case find-fn (bin-report-fns rep) "spilling_arm64" of
           None -> Cons (Fail "spilling_arm64 found" "missing") Nil
           Some f ->
             let st = bin-fn-stats f in
-            Cons (assert-eq "spilling_arm64 vec spills == 4" (4 :: Nat) (spill-vec-ops st))
-            (Cons (assert-eq "spilling_arm64 gp spills == 2" (2 :: Nat) (spill-gp-ops st))
-            (Cons (assert-eq "spilling_arm64 frame ops == 2" (2 :: Nat) (spill-frame-ops st))
-            (Cons (assert-eq "spilling_arm64 bl calls == 1" (1 :: Nat) (spill-bl-calls st)) Nil)))) in
+            Cons (assert "spilling_arm64 vec spills == 4" (eq-u64 (spill-vec-ops st) 4))
+            (Cons (assert "spilling_arm64 gp spills == 2" (eq-u64 (spill-gp-ops st) 2))
+            (Cons (assert "spilling_arm64 frame ops == 2" (eq-u64 (spill-frame-ops st) 2))
+            (Cons (assert "spilling_arm64 bl calls == 1" (eq-u64 (spill-bl-calls st) 1)) Nil)))) in
         -- Negative test 1: zero-vec-spill budget on spilling_arm64 MUST FAIL
         let neg-vec = (case audit-native-binary arm-bytes (Cons (BinarySpillBudget "" "spilling_arm64" 0 10 10 True) Nil) of
           Err e -> Cons (Fail "arm64 neg-vec parse" (binary-audit-error-message e)) Nil
@@ -332,7 +332,7 @@ module Main where
           Err e -> Cons (Fail "arm64 neg-shared parse" (binary-audit-error-message e)) Nil
           Ok r3 ->
             Cons (refute "arm64 MyMod.hot-fn.shared0 fails forbid-shared=True" (bin-report-passed r3))
-            (Cons (assert-eq "arm64 matched .shared stub" (1 :: Nat) (bin-report-audited-fns r3)) Nil)) in
+            (Cons (assert "arm64 matched .shared stub" (eq-u64 (bin-report-audited-fns r3) 1)) Nil)) in
         -- Negative test 3: missing budget symbol MUST FAIL
         let neg-missing = (case audit-native-binary arm-bytes (Cons (BinarySpillBudget "NoSuch" "fn" 0 0 0 True) Nil) of
           Err e -> Cons (Fail "arm64 neg-missing parse" (binary-audit-error-message e)) Nil
@@ -350,22 +350,22 @@ module Main where
         let base-checks = (
           Cons (assert "x86_64 format+arch auto-detected" (is-elf-x8664 rep))
           (Cons (assert "x86_64 matching budgets pass" (bin-report-passed rep))
-          (Cons (assert-eq "x86_64 audited fn count" (2 :: Nat) (bin-report-audited-fns rep)) Nil))) in
+          (Cons (assert "x86_64 audited fn count" (eq-u64 (bin-report-audited-fns rep) 2)) Nil))) in
         let clean-checks = (case find-fn (bin-report-fns rep) "clean_leaf_x86" of
           None -> Cons (Fail "clean_leaf_x86 found" "missing") Nil
           Some f ->
             let st = bin-fn-stats f in
-            Cons (assert-eq "clean_leaf_x86 vec spills == 0" (0 :: Nat) (spill-vec-ops st))
-            (Cons (assert-eq "clean_leaf_x86 gp spills == 0" (0 :: Nat) (spill-gp-ops st))
-            (Cons (assert-eq "clean_leaf_x86 frame ops == 2" (2 :: Nat) (spill-frame-ops st))
-            (Cons (assert-eq "clean_leaf_x86 call count == 0" (0 :: Nat) (spill-bl-calls st)) Nil)))) in
+            Cons (assert "clean_leaf_x86 vec spills == 0" (eq-u64 (spill-vec-ops st) 0))
+            (Cons (assert "clean_leaf_x86 gp spills == 0" (eq-u64 (spill-gp-ops st) 0))
+            (Cons (assert "clean_leaf_x86 frame ops == 2" (eq-u64 (spill-frame-ops st) 2))
+            (Cons (assert "clean_leaf_x86 call count == 0" (eq-u64 (spill-bl-calls st) 0)) Nil)))) in
         let spill-checks = (case find-fn (bin-report-fns rep) "spilling_x86" of
           None -> Cons (Fail "spilling_x86 found" "missing") Nil
           Some f ->
             let st = bin-fn-stats f in
-            Cons (assert-eq "spilling_x86 vec spills == 3 (SSE+AVX+AVX512)" (3 :: Nat) (spill-vec-ops st))
-            (Cons (assert-eq "spilling_x86 gp spills == 2" (2 :: Nat) (spill-gp-ops st))
-            (Cons (assert-eq "spilling_x86 call count == 1" (1 :: Nat) (spill-bl-calls st)) Nil))) in
+            Cons (assert "spilling_x86 vec spills == 3 (SSE+AVX+AVX512)" (eq-u64 (spill-vec-ops st) 3))
+            (Cons (assert "spilling_x86 gp spills == 2" (eq-u64 (spill-gp-ops st) 2))
+            (Cons (assert "spilling_x86 call count == 1" (eq-u64 (spill-bl-calls st) 1)) Nil))) in
         let neg-vec = (case audit-native-binary x86-bytes (Cons (BinarySpillBudget "" "spilling_x86" 0 10 10 True) Nil) of
           Err e -> Cons (Fail "x86_64 neg-vec parse" (binary-audit-error-message e)) Nil
           Ok r2 -> Cons (refute "x86_64 spilling_x86 fails max-vec=0 budget" (bin-report-passed r2)) Nil) in
@@ -388,15 +388,15 @@ module Main where
     Cons (assert "clean IR passes" (ir-report-passed r-clean))
     (Cons (assert "clean IR detects crypto HW" (ir-hw-crypto-active (ir-report-hw-checks r-clean)))
     (Cons (refute "cinch_alloc in hot-loop fails IR audit" (ir-report-passed r-alloc))
-    (Cons (assert-eq "cinch_alloc count == 1" (1 :: Nat) (ir-report-allocs r-alloc))
+    (Cons (assert "cinch_alloc count == 1" (eq-u64 (ir-report-allocs r-alloc) 1))
     (Cons (refute "atomicrmw in hot-loop fails IR audit" (ir-report-passed r-atomic))
-    (Cons (assert-eq "atomic_rc count == 1" (1 :: Nat) (ir-report-atomic-rc r-atomic))
+    (Cons (assert "atomic_rc count == 1" (eq-u64 (ir-report-atomic-rc r-atomic) 1))
     (Cons (refute "cinch_apply in hot-loop fails IR audit" (ir-report-passed r-apply))
-    (Cons (assert-eq "applies count == 1" (1 :: Nat) (ir-report-applies r-apply))
+    (Cons (assert "applies count == 1" (eq-u64 (ir-report-applies r-apply) 1))
     (Cons (refute ".shared0 def fails IR audit" (ir-report-passed r-sh-def))
-    (Cons (assert-eq "shared_defs == 1" (1 :: Nat) (ir-report-shared-defs r-sh-def))
+    (Cons (assert "shared_defs == 1" (eq-u64 (ir-report-shared-defs r-sh-def) 1))
     (Cons (refute ".shared0 call fails IR audit" (ir-report-passed r-sh-call))
-    (Cons (assert-eq "shared_calls == 1" (1 :: Nat) (ir-report-shared-calls r-sh-call)) Nil)))))))))))
+    (Cons (assert "shared_calls == 1" (eq-u64 (ir-report-shared-calls r-sh-call) 1)) Nil)))))))))))
 
   concat-checks :: List Check -> List Check -> List Check
   concat-checks xs ys = concat-rev (reverse xs) ys
@@ -492,7 +492,7 @@ module Main where
   import Data.Bool
   import Data.Bytes
   import Data.List
-  import Data.Nat
+  import Data.Machine
   import Data.Path
   import Data.Result
   import Data.String
@@ -500,7 +500,6 @@ module Main where
   import Effect.Test
   import Engine.Audit
   import Relation.Eq
-  import Text.Show
 
   audit-native-for-host :: Bytes -> Result BinaryAuditError BinaryAuditReport
   audit-native-for-host bin-bytes =
@@ -527,16 +526,16 @@ module Main where
               let _ = ioWrite (string-to-bytes (render-binary-audit-report bin-rep)) in
               let suite = (
                 Cons (TestCase "engine-llvm-ir-hot-loop-and-cold-path-audit" (\_ ->
-                  Cons (assert "audited >= 16 modules" (ir-report-audited-modules ir-rep >= 16))
-                  (Cons (assert "audited >= 150 hot IR fns" (ir-report-audited-hot-fns ir-rep >= 150))
-                  (Cons (assert-eq "total allocs == 0" (0 :: Nat) (ir-report-allocs ir-rep))
-                  (Cons (assert-eq "total atomic_rc == 0" (0 :: Nat) (ir-report-atomic-rc ir-rep))
-                  (Cons (assert-eq "total applies == 0" (0 :: Nat) (ir-report-applies ir-rep))
-                  (Cons (assert-eq "total .shared defs in hot targets == 0" (0 :: Nat) (ir-report-shared-defs ir-rep))
-                  (Cons (assert-eq "total .shared calls in hot targets == 0" (0 :: Nat) (ir-report-shared-calls ir-rep))
+                  Cons (assert "audited >= 16 modules" (ge-u64 (ir-report-audited-modules ir-rep) 16))
+                  (Cons (assert "audited >= 150 hot IR fns" (ge-u64 (ir-report-audited-hot-fns ir-rep) 150))
+                  (Cons (assert "total allocs == 0" (eq-u64 (ir-report-allocs ir-rep) 0))
+                  (Cons (assert "total atomic_rc == 0" (eq-u64 (ir-report-atomic-rc ir-rep) 0))
+                  (Cons (assert "total applies == 0" (eq-u64 (ir-report-applies ir-rep) 0))
+                  (Cons (assert "total .shared defs in hot targets == 0" (eq-u64 (ir-report-shared-defs ir-rep) 0))
+                  (Cons (assert "total .shared calls in hot targets == 0" (eq-u64 (ir-report-shared-calls ir-rep) 0))
                     (ir-report-to-checks ir-rep)))))))))
                 (Cons (TestCase "engine-native-binary-zero-vector-spill-audit" (\_ ->
-                  Cons (assert-eq "total vector spills == 0" (0 :: Nat) (bin-report-total-vec-spills bin-rep))
+                  Cons (assert "total vector spills == 0" (eq-u64 (bin-report-total-vec-spills bin-rep) 0))
                     (binary-report-to-checks bin-rep))) Nil)) in
               let test-rep = run-suite suite in
               let _ = ioWrite (string-to-bytes (render-report test-rep)) in
@@ -824,7 +823,7 @@ module Main where
   import Data.Bytes
   import Data.Int
   import Data.List
-  import Data.Nat
+  import Data.Machine
   import Data.Option
   import Data.Path
   import Data.Result
@@ -842,11 +841,11 @@ module Main where
       if bin-fn-symbol f == sym then Some f
       else find-fn rest sym
 
-  count-shared :: List BinaryFnAudit -> Nat -> Nat
+  count-shared :: List BinaryFnAudit -> U64 -> U64
   count-shared fns acc = case fns of
     Nil -> acc
     Cons f rest ->
-      count-shared rest (if bin-fn-is-shared f then acc + 1 else acc)
+      count-shared rest (if bin-fn-is-shared f then wrapping-add-u64 acc 1 else acc)
 
   is-elf-arm64 :: BinaryAuditReport -> Bool
   is-elf-arm64 rep =
@@ -878,32 +877,32 @@ module Main where
         let base-checks = (
           Cons (assert (string-concat tag " FormatElf+ArchArm64 auto-detected") (is-elf-arm64 rep))
           (Cons (assert (string-concat tag " matching budgets pass") (bin-report-passed rep))
-          (Cons (assert-eq (string-concat tag " total text symbols == 4 ($x/$d/.L* filtered)") (4 :: Nat) (bin-report-total-symbols rep))
-          (Cons (assert-eq (string-concat tag " audited fn count == 3") (3 :: Nat) (bin-report-audited-fns rep)) Nil)))) in
+          (Cons (assert (string-concat tag " total text symbols == 4 ($x/$d/.L* filtered)") (eq-u64 (bin-report-total-symbols rep) 4))
+          (Cons (assert (string-concat tag " audited fn count == 3") (eq-u64 (bin-report-audited-fns rep) 3)) Nil)))) in
         let clean-checks = (case find-fn (bin-report-fns rep) "clean_leaf_arm64_elf" of
           None -> Cons (Fail (string-concat tag " clean_leaf_arm64_elf found") "missing") Nil
           Some f ->
             let st = bin-fn-stats f in
-            Cons (assert-eq (string-concat tag " clean vec == 0") (0 :: Nat) (spill-vec-ops st))
-            (Cons (assert-eq (string-concat tag " clean gp == 0") (0 :: Nat) (spill-gp-ops st))
-            (Cons (assert-eq (string-concat tag " clean fp == 2") (2 :: Nat) (spill-frame-ops st))
-            (Cons (assert-eq (string-concat tag " clean bl == 0") (0 :: Nat) (spill-bl-calls st)) Nil)))) in
+            Cons (assert (string-concat tag " clean vec == 0") (eq-u64 (spill-vec-ops st) 0))
+            (Cons (assert (string-concat tag " clean gp == 0") (eq-u64 (spill-gp-ops st) 0))
+            (Cons (assert (string-concat tag " clean fp == 2") (eq-u64 (spill-frame-ops st) 2))
+            (Cons (assert (string-concat tag " clean bl == 0") (eq-u64 (spill-bl-calls st) 0)) Nil)))) in
         let spill-checks = (case find-fn (bin-report-fns rep) "spilling_arm64_elf" of
           None -> Cons (Fail (string-concat tag " spilling_arm64_elf found") "missing") Nil
           Some f ->
             let st = bin-fn-stats f in
-            Cons (assert-eq (string-concat tag " spill vec == 4") (4 :: Nat) (spill-vec-ops st))
-            (Cons (assert-eq (string-concat tag " spill gp == 2") (2 :: Nat) (spill-gp-ops st))
-            (Cons (assert-eq (string-concat tag " spill fp == 2") (2 :: Nat) (spill-frame-ops st))
-            (Cons (assert-eq (string-concat tag " spill bl == 1") (1 :: Nat) (spill-bl-calls st)) Nil)))) in
+            Cons (assert (string-concat tag " spill vec == 4") (eq-u64 (spill-vec-ops st) 4))
+            (Cons (assert (string-concat tag " spill gp == 2") (eq-u64 (spill-gp-ops st) 2))
+            (Cons (assert (string-concat tag " spill fp == 2") (eq-u64 (spill-frame-ops st) 2))
+            (Cons (assert (string-concat tag " spill bl == 1") (eq-u64 (spill-bl-calls st) 1)) Nil)))) in
         let unsized-checks = (case find-fn (bin-report-fns rep) "unsized_arm64_elf" of
           None -> Cons (Fail (string-concat tag " unsized_arm64_elf found") "missing") Nil
           Some f ->
             let st = bin-fn-stats f in
-            Cons (assert-eq (string-concat tag " unsized vec == 1 (not truncated at .Lmid)") (1 :: Nat) (spill-vec-ops st))
-            (Cons (assert-eq (string-concat tag " unsized gp == 0") (0 :: Nat) (spill-gp-ops st))
-            (Cons (assert-eq (string-concat tag " unsized fp == 2") (2 :: Nat) (spill-frame-ops st))
-            (Cons (assert-eq (string-concat tag " unsized bl == 0") (0 :: Nat) (spill-bl-calls st)) Nil)))) in
+            Cons (assert (string-concat tag " unsized vec == 1 (not truncated at .Lmid)") (eq-u64 (spill-vec-ops st) 1))
+            (Cons (assert (string-concat tag " unsized gp == 0") (eq-u64 (spill-gp-ops st) 0))
+            (Cons (assert (string-concat tag " unsized fp == 2") (eq-u64 (spill-frame-ops st) 2))
+            (Cons (assert (string-concat tag " unsized bl == 0") (eq-u64 (spill-bl-calls st) 0)) Nil)))) in
         let neg-vec = (case audit-native-binary bytes (Cons (BinarySpillBudget "" "spilling_arm64_elf" 0 10 10 True) Nil) of
           Err e -> Cons (Fail (string-concat tag " neg-vec parse") (binary-audit-error-message e)) Nil
           Ok r2 -> Cons (refute (string-concat tag " spilling_arm64_elf fails max-vec=0") (bin-report-passed r2)) Nil) in
@@ -911,7 +910,7 @@ module Main where
           Err e -> Cons (Fail (string-concat tag " neg-shared parse") (binary-audit-error-message e)) Nil
           Ok r3 ->
             Cons (refute (string-concat tag " .shared stub fails forbid-shared=True") (bin-report-passed r3))
-            (Cons (assert-eq (string-concat tag " matched .shared stub == 1") (1 :: Nat) (bin-report-audited-fns r3)) Nil)) in
+            (Cons (assert (string-concat tag " matched .shared stub == 1") (eq-u64 (bin-report-audited-fns r3) 1)) Nil)) in
         concat-checks base-checks (concat-checks clean-checks (concat-checks spill-checks (concat-checks unsized-checks (concat-checks neg-vec neg-shared))))
 
   check-fn-sections :: Bytes -> List Check
@@ -925,22 +924,22 @@ module Main where
         let base-checks = (
           Cons (assert "fn-sections FormatElf+ArchArm64" (is-elf-arm64 rep))
           (Cons (assert "fn-sections matching budgets pass" (bin-report-passed rep))
-          (Cons (assert-eq "fn-sections total symbols == 2 ($x filtered)" (2 :: Nat) (bin-report-total-symbols rep))
-          (Cons (assert-eq "fn-sections audited fns == 2" (2 :: Nat) (bin-report-audited-fns rep)) Nil)))) in
+          (Cons (assert "fn-sections total symbols == 2 ($x filtered)" (eq-u64 (bin-report-total-symbols rep) 2))
+          (Cons (assert "fn-sections audited fns == 2" (eq-u64 (bin-report-audited-fns rep) 2)) Nil)))) in
         let fn-a-checks = (case find-fn (bin-report-fns rep) "fn_a" of
           None -> Cons (Fail "fn_a found" "missing") Nil
           Some f ->
             let st = bin-fn-stats f in
-            Cons (assert-eq "fn_a vec == 0" (0 :: Nat) (spill-vec-ops st))
-            (Cons (assert-eq "fn_a fp == 2" (2 :: Nat) (spill-frame-ops st))
-            (Cons (assert-eq "fn_a bl == 0" (0 :: Nat) (spill-bl-calls st)) Nil))) in
+            Cons (assert "fn_a vec == 0" (eq-u64 (spill-vec-ops st) 0))
+            (Cons (assert "fn_a fp == 2" (eq-u64 (spill-frame-ops st) 2))
+            (Cons (assert "fn_a bl == 0" (eq-u64 (spill-bl-calls st) 0)) Nil))) in
         let fn-b-checks = (case find-fn (bin-report-fns rep) "fn_b" of
           None -> Cons (Fail "fn_b found" "missing") Nil
           Some f ->
             let st = bin-fn-stats f in
-            Cons (assert-eq "fn_b vec == 1" (1 :: Nat) (spill-vec-ops st))
-            (Cons (assert-eq "fn_b fp == 2" (2 :: Nat) (spill-frame-ops st))
-            (Cons (assert-eq "fn_b bl == 1" (1 :: Nat) (spill-bl-calls st)) Nil))) in
+            Cons (assert "fn_b vec == 1" (eq-u64 (spill-vec-ops st) 1))
+            (Cons (assert "fn_b fp == 2" (eq-u64 (spill-frame-ops st) 2))
+            (Cons (assert "fn_b bl == 1" (eq-u64 (spill-bl-calls st) 1)) Nil))) in
         let neg-b = (case audit-native-binary bytes (Cons (BinarySpillBudget "" "fn_b" 0 10 10 True) Nil) of
           Err e -> Cons (Fail "fn-sections neg-b parse" (binary-audit-error-message e)) Nil
           Ok r2 -> Cons (refute "fn_b fails max-vec=0 budget" (bin-report-passed r2)) Nil) in
@@ -954,9 +953,9 @@ module Main where
         let shared-cnt = count-shared (bin-report-fns rep) 0 in
         let checks = (
           Cons (assert (string-concat tag " FormatElf+ArchArm64") (is-elf-arm64 rep))
-          (Cons (assert (string-concat tag " audited >= 9 engine fns") (bin-report-audited-fns rep >= 9))
-          (Cons (assert-eq (string-concat tag " total vector spills == 0") (0 :: Nat) (bin-report-total-vec-spills rep))
-          (Cons (assert-eq (string-concat tag " total .shared stubs == 0") (0 :: Nat) shared-cnt)
+          (Cons (assert (string-concat tag " audited >= 9 engine fns") (ge-u64 (bin-report-audited-fns rep) 9))
+          (Cons (assert (string-concat tag " total vector spills == 0") (eq-u64 (bin-report-total-vec-spills rep) 0))
+          (Cons (assert (string-concat tag " total .shared stubs == 0") (eq-u64 shared-cnt 0))
             (binary-report-to-checks rep))))) in
         Ok (rep, checks)
 

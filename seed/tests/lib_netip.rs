@@ -35,7 +35,7 @@ fn opt_str(v: &Value) -> String {
 
 fn int_lit(n: i64) -> String {
     if n < 0 {
-        format!("(0 - {})", -n)
+        format!("(wrapping-sub-i64 0 {})", -n)
     } else {
         n.to_string()
     }
@@ -123,7 +123,7 @@ fn addrs_match_go_reference() {
     Err e -> not (netip-error-message e == "")
 
   -- | Verify every Addr method against the Go reference row.
-  check-addr :: String -> String -> String -> Bool -> Bool -> Bool -> Nat -> String -> String -> Option String -> String -> String -> String -> Option String -> Option String -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> String -> String -> Bool
+  check-addr :: String -> String -> String -> Bool -> Bool -> Bool -> U64 -> String -> String -> Option String -> String -> String -> String -> Option String -> Option String -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> String -> String -> Bool
   check-addr input want-str want-exp want4 want6 want4in6 want-bits want-zone want-unmap want-as4 want-as16 want-slice want-bin want-next want-prev want-unspec want-loop want-mc want-ifmc want-llmc want-lluc want-guc want-priv want-wz-eth0 want-wz-empty =
     case parse-addr input of
       Err _ -> False
@@ -362,7 +362,7 @@ fn prefixes_and_interop_match_go_reference() {
     Err e -> not (netip-error-message e == "")
 
   -- | Verify a valid CIDR prefix against Go reference values.
-  check-prefix :: String -> String -> String -> Nat -> Bool -> String -> String -> Bool
+  check-prefix :: String -> String -> String -> U64 -> Bool -> String -> String -> Bool
   check-prefix input want-str want-addr want-bits want-single want-masked want-bin =
     case parse-prefix input of
       Err _ -> False
@@ -370,14 +370,14 @@ fn prefixes_and_interop_match_go_reference() {
         let ok-str = prefix-to-string p == want-str && show p == want-str in
         let ok-fields = addr-to-string (prefix-addr p) == want-addr && prefix-bits p == want-bits && prefix-is-single-ip p == want-single in
         let ok-masked = prefix-to-string (prefix-masked p) == want-masked in
-        let ok-from = (case prefix-from (prefix-addr p) (nat-to-int (prefix-bits p)) of Ok p2 -> p2 == p && hash p2 == hash p; Err _ -> False) in
+        let ok-from = (case prefix-from (prefix-addr p) (wrapping-u64-to-i64 (prefix-bits p)) of Ok p2 -> p2 == p && hash p2 == hash p; Err _ -> False) in
         let bin = prefix-marshal-binary p in
         let ok-bin = bytes-to-hex bin == want-bin && (case prefix-unmarshal-binary bin of Ok p2 -> p2 == p; Err _ -> False) in
         let ok-reparse = (case parse-prefix (prefix-to-string p) of Ok p2 -> p2 == p; Err _ -> False) in
         ok-str && ok-fields && ok-masked && ok-from && ok-bin && ok-reparse
 
   -- | Verify `addr-prefix` succeeds with the expected canonical prefix string.
-  check-addr-prefix :: String -> Int -> String -> Bool
+  check-addr-prefix :: String -> I64 -> String -> Bool
   check-addr-prefix addr-str bits want =
     case parse-addr addr-str of
       Err _ -> False
@@ -386,7 +386,7 @@ fn prefixes_and_interop_match_go_reference() {
         Ok p -> prefix-to-string p == want
 
   -- | Verify `addr-prefix` and `prefix-from` reject out-of-range prefix lengths.
-  check-bad-addr-prefix :: String -> Int -> Bool
+  check-bad-addr-prefix :: String -> I64 -> Bool
   check-bad-addr-prefix addr-str bits =
     case parse-addr addr-str of
       Err _ -> False
@@ -528,6 +528,7 @@ module Main where
   import Data.String
   import Data.Nat
   import Data.Int
+  import Data.Machine
   import Data.Option
   import Data.Result
   import Data.Hash

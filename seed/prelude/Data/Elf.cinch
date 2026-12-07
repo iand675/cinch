@@ -9,12 +9,11 @@ module Data.Elf where
   import Data.Bytes
   import Data.List
   import Data.Machine
-  import Data.Nat
+  import Data.Nat (checked-nat-from-i64, nat-from-i64)
   import Data.Option
   import Data.Result
   import Data.String
   import Text.Binary (ByteOrder, LittleEndian, BigEndian, binary-read-u16, binary-read-u32, binary-read-u64)
-  import Text.Show (nat-to-string)
   import Text.Zlib (ZlibError, BadHeader, BadChecksum, InvalidCode, TruncatedStream, inflate)
 
   export ElfError, ElfTruncated, ElfBadMagic, ElfUnsupportedClass, ElfUnsupportedData, ElfUnsupportedVersion, ElfInvalidHeader, ElfInvalidSection, ElfInvalidProgram, ElfNoSymbols, ElfNobitsSection, ElfInvalidDynTag, ElfUnsupportedCompression, ElfDecompressFailed, elf-error-message
@@ -52,7 +51,7 @@ module Data.Elf where
   -- | Named errors reported when parsing or inspecting an ELF binary.
   data ElfError where
     -- | Input ended before a required field or table at the given byte offset.
-    ElfTruncated :: Nat -> String -> ElfError
+    ElfTruncated :: U64 -> String -> ElfError
     -- | First four bytes do not match the 0x7f E L F magic sequence.
     ElfBadMagic :: ElfError
     -- | Identification byte EI_CLASS is neither ELFCLASS32 nor ELFCLASS64.
@@ -64,9 +63,9 @@ module Data.Elf where
     -- | Structural error in the ELF file header.
     ElfInvalidHeader :: String -> ElfError
     -- | Invalid section header or out-of-range section reference at index.
-    ElfInvalidSection :: Nat -> String -> ElfError
+    ElfInvalidSection :: U64 -> String -> ElfError
     -- | Invalid program header or out-of-range segment reference at index.
-    ElfInvalidProgram :: Nat -> String -> ElfError
+    ElfInvalidProgram :: U64 -> String -> ElfError
     -- | Requested symbol table section is absent.
     ElfNoSymbols :: ElfError
     -- | Attempted to read file bytes from a SHT_NOBITS section.
@@ -81,18 +80,18 @@ module Data.Elf where
   -- | Render a human-readable diagnostic for an ELF error.
   elf-error-message :: ElfError -> String
   elf-error-message err = case err of
-    ElfTruncated off detail -> string-concat "truncated ELF data at offset " (string-concat (nat-to-string off) (string-concat ": " detail))
+    ElfTruncated off detail -> string-concat "truncated ELF data at offset " (string-concat (string-from-u64 off) (string-concat ": " detail))
     ElfBadMagic -> "invalid ELF magic bytes"
-    ElfUnsupportedClass c -> string-concat "unsupported ELF class " (nat-to-string (u8-to-nat c))
-    ElfUnsupportedData d -> string-concat "unsupported ELF data encoding " (nat-to-string (u8-to-nat d))
-    ElfUnsupportedVersion v -> string-concat "unsupported ELF version " (nat-to-string (u8-to-nat v))
+    ElfUnsupportedClass c -> string-concat "unsupported ELF class " (string-from-u64 (u8-to-u64 c))
+    ElfUnsupportedData d -> string-concat "unsupported ELF data encoding " (string-from-u64 (u8-to-u64 d))
+    ElfUnsupportedVersion v -> string-concat "unsupported ELF version " (string-from-u64 (u8-to-u64 v))
     ElfInvalidHeader detail -> string-concat "invalid ELF header: " detail
-    ElfInvalidSection idx detail -> string-concat "invalid ELF section " (string-concat (nat-to-string idx) (string-concat ": " detail))
-    ElfInvalidProgram idx detail -> string-concat "invalid ELF program header " (string-concat (nat-to-string idx) (string-concat ": " detail))
+    ElfInvalidSection idx detail -> string-concat "invalid ELF section " (string-concat (string-from-u64 idx) (string-concat ": " detail))
+    ElfInvalidProgram idx detail -> string-concat "invalid ELF program header " (string-concat (string-from-u64 idx) (string-concat ": " detail))
     ElfNoSymbols -> "no ELF symbol table section"
     ElfNobitsSection name -> string-concat "ELF SHT_NOBITS section has no file data: " name
-    ElfInvalidDynTag tag -> string-concat "non-string ELF dynamic tag " (nat-to-string (u64-to-nat-sat tag))
-    ElfUnsupportedCompression typ -> string-concat "unsupported ELF compression type " (nat-to-string (u32-to-nat typ))
+    ElfInvalidDynTag tag -> string-concat "non-string ELF dynamic tag " (string-from-u64 tag)
+    ElfUnsupportedCompression typ -> string-concat "unsupported ELF compression type " (string-from-u64 (u32-to-u64 typ))
     ElfDecompressFailed detail -> string-concat "ELF section decompression failed: " detail
 
   -- ---------------------------------------------------------------------
@@ -1076,60 +1075,73 @@ module Data.Elf where
   -- Low-level bounds-checked binary helpers.
   -- ---------------------------------------------------------------------
 
+  -- | Length of a Bytes buffer as U64.
+  bytes-len-u64 :: Bytes -> U64
+  bytes-len-u64 b = wrapping-i64-to-u64 (bytes-len-i64 b)
+
   -- | Convert a U64 to Nat when it fits in signed 64-bit buffer index bounds.
   u64-to-nat-checked :: U64 -> Option Nat
   u64-to-nat-checked x = case checked-u64-to-i64 x of
     None -> None
     Some v -> checked-nat-from-i64 v
 
-  -- | Convert any U64 to its exact Nat value without truncation.
-  u64-to-nat-sat :: U64 -> Nat
-  u64-to-nat-sat x =
-    let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 x 32)) in
-    let lo = u32-to-nat (wrapping-u64-to-u32 x) in
-    hi * 4294967296 + lo
+  -- | Select the nth element of a list by U64 index.
+  nth-u64 :: forall a. U64 -> List a -> Option a
+  nth-u64 idx xs = case xs of
+    Nil -> None
+    Cons x rest -> if eq-u64 idx 0 then Some x else nth-u64 (wrapping-sub-u64 idx 1) rest
 
   -- | Read one byte as a U8 at a checked offset.
-  read-u8 :: Bytes -> Nat -> String -> Result ElfError U8
-  read-u8 buf pos label =
-    if pos < bytes-len buf then Ok (wrapping-i64-to-u8 (nat-to-i64 (bytes-get buf pos)))
-    else Err (ElfTruncated pos label)
+  read-u8 :: Bytes -> U64 -> String -> Result ElfError U8
+  read-u8 buf pos label = case checked-u64-to-i64 pos of
+    Some pi -> if 0 <= pi && pi < bytes-len-i64 buf then Ok (bytes-get-u8-at buf pi) else Err (ElfTruncated pos label)
+    None -> Err (ElfTruncated pos label)
 
   -- | Read a 16-bit unsigned integer with the given byte order.
-  read-u16 :: ByteOrder -> Bytes -> Nat -> String -> Result ElfError U16
-  read-u16 order buf pos label = case binary-read-u16 order buf pos of
-    Ok v -> Ok v
-    Err _ -> Err (ElfTruncated pos label)
+  read-u16 :: ByteOrder -> Bytes -> U64 -> String -> Result ElfError U16
+  read-u16 order buf pos label = case u64-to-nat-checked pos of
+    None -> Err (ElfTruncated pos label)
+    Some pn -> case binary-read-u16 order buf pn of
+      Ok v -> Ok v
+      Err _ -> Err (ElfTruncated pos label)
 
   -- | Read a 32-bit unsigned integer with the given byte order.
-  read-u32 :: ByteOrder -> Bytes -> Nat -> String -> Result ElfError U32
-  read-u32 order buf pos label = case binary-read-u32 order buf pos of
-    Ok v -> Ok v
-    Err _ -> Err (ElfTruncated pos label)
+  read-u32 :: ByteOrder -> Bytes -> U64 -> String -> Result ElfError U32
+  read-u32 order buf pos label = case u64-to-nat-checked pos of
+    None -> Err (ElfTruncated pos label)
+    Some pn -> case binary-read-u32 order buf pn of
+      Ok v -> Ok v
+      Err _ -> Err (ElfTruncated pos label)
 
   -- | Read a 64-bit unsigned integer with the given byte order.
-  read-u64 :: ByteOrder -> Bytes -> Nat -> String -> Result ElfError U64
-  read-u64 order buf pos label = case binary-read-u64 order buf pos of
-    Ok v -> Ok v
-    Err _ -> Err (ElfTruncated pos label)
+  read-u64 :: ByteOrder -> Bytes -> U64 -> String -> Result ElfError U64
+  read-u64 order buf pos label = case u64-to-nat-checked pos of
+    None -> Err (ElfTruncated pos label)
+    Some pn -> case binary-read-u64 order buf pn of
+      Ok v -> Ok v
+      Err _ -> Err (ElfTruncated pos label)
 
   -- | Copy a bounds-checked slice out of a byte buffer.
-  slice-checked :: Bytes -> Nat -> Nat -> String -> Result ElfError Bytes
+  slice-checked :: Bytes -> U64 -> U64 -> String -> Result ElfError Bytes
   slice-checked buf off len label =
-    if off + len <= bytes-len buf then
-      let out = bytes-new len in
-      let copied = bytes-copy-range out buf 0 off len in
-      Ok out
+    let bl = bytes-len-u64 buf in
+    if le-u64 len bl && le-u64 off (wrapping-sub-u64 bl len) then
+      case (u64-to-nat-checked off, u64-to-nat-checked len) of
+        (Some on, Some ln) ->
+          let out = bytes-new ln in
+          let copied = (if on + ln <= bytes-len buf && ln <= bytes-len out then bytes-copy-range out buf 0 on ln else ()) in
+          Ok out
+        _ -> Err (ElfTruncated off label)
     else Err (ElfTruncated off label)
 
   -- | Replace any non-ASCII bytes with '?' so invalid UTF-8 in binary tables still decodes safely.
-  sanitize-ascii :: Bytes -> Bytes -> Nat -> Unit
+  sanitize-ascii :: Bytes -> Bytes -> I64 -> Unit
   sanitize-ascii src dst i =
-    if i < bytes-len src && i < bytes-len dst then
-      let b = bytes-get src i in
-      let v = if b < 128 then b else 63 in
-      let w = bytes-set dst i v in
-      sanitize-ascii src dst (i + 1)
+    if 0 <= i && i < bytes-len-i64 src && i < bytes-len-i64 dst then
+      let b = bytes-get-u8-at src i in
+      let v = if lt-u8 b 128 then b else 63 in
+      let w = bytes-set-u8-at dst i v in
+      sanitize-ascii src dst (wrapping-add-i64 i 1)
     else ()
 
   -- | Convert a byte slice to a String, sanitizing non-UTF-8 bytes if needed.
@@ -1137,30 +1149,37 @@ module Data.Elf where
   bytes-to-text buf = case string-from-bytes buf of
     Some s -> s
     None ->
-      let clean = bytes-new (bytes-len buf) in
+      let n = bytes-len-i64 buf in
+      let clean = if 0 <= n then bytes-new (nat-from-i64 n) else bytes-new 0 in
       let filled = sanitize-ascii buf clean 0 in
       case string-from-bytes clean of
         Some s -> s
         None -> empty-string
 
   -- | Measure the length of a NUL-terminated string starting at pos.
-  cstr-len :: Bytes -> Nat -> Nat -> Nat
-  cstr-len buf pos acc =
-    if pos < bytes-len buf then
-      if bytes-get buf pos == 0 then acc
-      else cstr-len buf (pos + 1) (acc + 1)
-    else acc
+  cstr-len :: Bytes -> U64 -> U64 -> U64
+  cstr-len buf pos acc = case checked-u64-to-i64 pos of
+    Some pi ->
+      if 0 <= pi && pi < bytes-len-i64 buf then
+        if eq-u8 (bytes-get-u8-at buf pi) 0 then acc
+        else cstr-len buf (wrapping-add-u64 pos 1) (wrapping-add-u64 acc 1)
+      else acc
+    None -> acc
 
   -- | Read a NUL-terminated string from a string table at offset; returns None if offset is out of bounds.
-  read-strtab-string :: Bytes -> Nat -> Option String
+  read-strtab-string :: Bytes -> U64 -> Option String
   read-strtab-string strtab off =
-    if off >= bytes-len strtab then None
+    let sl = bytes-len-u64 strtab in
+    if ge-u64 off sl then None
     else
       let len = cstr-len strtab off 0 in
-      if off + len <= bytes-len strtab then
-        let out = bytes-new len in
-        let copied = bytes-copy-range out strtab 0 off len in
-        Some (bytes-to-text out)
+      if le-u64 len sl && le-u64 off (wrapping-sub-u64 sl len) then
+        case (u64-to-nat-checked off, u64-to-nat-checked len) of
+          (Some on, Some ln) ->
+            let out = bytes-new ln in
+            let copied = (if on + ln <= bytes-len strtab && ln <= bytes-len out then bytes-copy-range out strtab 0 on ln else ()) in
+            Some (bytes-to-text out)
+          _ -> None
       else None
 
   -- | Convert a ZlibError into a descriptive string.
@@ -1181,71 +1200,73 @@ module Data.Elf where
     RawShdr :: U32 -> ElfSectionType -> U64 -> U64 -> U64 -> U64 -> U32 -> U32 -> U64 -> U64 -> RawShdr
 
   -- | Parse one 32-bit section header at byte offset pos.
-  parse-shdr32 :: ByteOrder -> Bytes -> Nat -> Result ElfError RawShdr
+  parse-shdr32 :: ByteOrder -> Bytes -> U64 -> Result ElfError RawShdr
   parse-shdr32 order buf pos =
-    if pos + 40 > bytes-len buf then Err (ElfTruncated pos "ELF32 section header")
+    let bl = bytes-len-u64 buf in
+    if lt-u64 bl 40 || gt-u64 pos (wrapping-sub-u64 bl 40) then Err (ElfTruncated pos "ELF32 section header")
     else case read-u32 order buf pos "sh_name" of
       Err e -> Err e
-      Ok name -> case read-u32 order buf (pos + 4) "sh_type" of
+      Ok name -> case read-u32 order buf (wrapping-add-u64 pos 4) "sh_type" of
         Err e -> Err e
-        Ok typ -> case read-u32 order buf (pos + 8) "sh_flags" of
+        Ok typ -> case read-u32 order buf (wrapping-add-u64 pos 8) "sh_flags" of
           Err e -> Err e
-          Ok flags -> case read-u32 order buf (pos + 12) "sh_addr" of
+          Ok flags -> case read-u32 order buf (wrapping-add-u64 pos 12) "sh_addr" of
             Err e -> Err e
-            Ok addr -> case read-u32 order buf (pos + 16) "sh_offset" of
+            Ok addr -> case read-u32 order buf (wrapping-add-u64 pos 16) "sh_offset" of
               Err e -> Err e
-              Ok off -> case read-u32 order buf (pos + 20) "sh_size" of
+              Ok off -> case read-u32 order buf (wrapping-add-u64 pos 20) "sh_size" of
                 Err e -> Err e
-                Ok sz -> case read-u32 order buf (pos + 24) "sh_link" of
+                Ok sz -> case read-u32 order buf (wrapping-add-u64 pos 24) "sh_link" of
                   Err e -> Err e
-                  Ok lnk -> case read-u32 order buf (pos + 28) "sh_info" of
+                  Ok lnk -> case read-u32 order buf (wrapping-add-u64 pos 28) "sh_info" of
                     Err e -> Err e
-                    Ok inf -> case read-u32 order buf (pos + 32) "sh_addralign" of
+                    Ok inf -> case read-u32 order buf (wrapping-add-u64 pos 32) "sh_addralign" of
                       Err e -> Err e
-                      Ok align -> case read-u32 order buf (pos + 36) "sh_entsize" of
+                      Ok align -> case read-u32 order buf (wrapping-add-u64 pos 36) "sh_entsize" of
                         Err e -> Err e
                         Ok esz -> Ok (RawShdr name (decode-section-type typ) (u32-to-u64 flags) (u32-to-u64 addr) (u32-to-u64 off) (u32-to-u64 sz) lnk inf (u32-to-u64 align) (u32-to-u64 esz))
 
   -- | Parse one 64-bit section header at byte offset pos.
-  parse-shdr64 :: ByteOrder -> Bytes -> Nat -> Result ElfError RawShdr
+  parse-shdr64 :: ByteOrder -> Bytes -> U64 -> Result ElfError RawShdr
   parse-shdr64 order buf pos =
-    if pos + 64 > bytes-len buf then Err (ElfTruncated pos "ELF64 section header")
+    let bl = bytes-len-u64 buf in
+    if lt-u64 bl 64 || gt-u64 pos (wrapping-sub-u64 bl 64) then Err (ElfTruncated pos "ELF64 section header")
     else case read-u32 order buf pos "sh_name" of
       Err e -> Err e
-      Ok name -> case read-u32 order buf (pos + 4) "sh_type" of
+      Ok name -> case read-u32 order buf (wrapping-add-u64 pos 4) "sh_type" of
         Err e -> Err e
-        Ok typ -> case read-u64 order buf (pos + 8) "sh_flags" of
+        Ok typ -> case read-u64 order buf (wrapping-add-u64 pos 8) "sh_flags" of
           Err e -> Err e
-          Ok flags -> case read-u64 order buf (pos + 16) "sh_addr" of
+          Ok flags -> case read-u64 order buf (wrapping-add-u64 pos 16) "sh_addr" of
             Err e -> Err e
-            Ok addr -> case read-u64 order buf (pos + 24) "sh_offset" of
+            Ok addr -> case read-u64 order buf (wrapping-add-u64 pos 24) "sh_offset" of
               Err e -> Err e
-              Ok off -> case read-u64 order buf (pos + 32) "sh_size" of
+              Ok off -> case read-u64 order buf (wrapping-add-u64 pos 32) "sh_size" of
                 Err e -> Err e
-                Ok sz -> case read-u32 order buf (pos + 40) "sh_link" of
+                Ok sz -> case read-u32 order buf (wrapping-add-u64 pos 40) "sh_link" of
                   Err e -> Err e
-                  Ok lnk -> case read-u32 order buf (pos + 44) "sh_info" of
+                  Ok lnk -> case read-u32 order buf (wrapping-add-u64 pos 44) "sh_info" of
                     Err e -> Err e
-                    Ok inf -> case read-u64 order buf (pos + 48) "sh_addralign" of
+                    Ok inf -> case read-u64 order buf (wrapping-add-u64 pos 48) "sh_addralign" of
                       Err e -> Err e
-                      Ok align -> case read-u64 order buf (pos + 56) "sh_entsize" of
+                      Ok align -> case read-u64 order buf (wrapping-add-u64 pos 56) "sh_entsize" of
                         Err e -> Err e
                         Ok esz -> Ok (RawShdr name (decode-section-type typ) flags addr off sz lnk inf align esz)
 
   -- | Parse one section header according to ELF class.
-  parse-raw-shdr :: ElfClass -> ByteOrder -> Bytes -> Nat -> Result ElfError RawShdr
+  parse-raw-shdr :: ElfClass -> ByteOrder -> Bytes -> U64 -> Result ElfError RawShdr
   parse-raw-shdr cls order buf pos = case cls of
     ElfClass32 -> parse-shdr32 order buf pos
     ElfClass64 -> parse-shdr64 order buf pos
     ElfClassNone -> Err (ElfUnsupportedClass 0)
 
   -- | Parse all section headers tail-recursively.
-  parse-raw-shdrs :: ElfClass -> ByteOrder -> Bytes -> Nat -> Nat -> Nat -> Nat -> List RawShdr -> Result ElfError (List RawShdr)
+  parse-raw-shdrs :: ElfClass -> ByteOrder -> Bytes -> U64 -> U64 -> U64 -> U64 -> List RawShdr -> Result ElfError (List RawShdr)
   parse-raw-shdrs cls order buf shoff shentsize idx count acc =
-    if idx >= count then Ok (reverse acc)
-    else case parse-raw-shdr cls order buf (shoff + idx * shentsize) of
+    if ge-u64 idx count then Ok (reverse acc)
+    else case parse-raw-shdr cls order buf (wrapping-add-u64 shoff (wrapping-mul-u64 idx shentsize)) of
       Err e -> Err e
-      Ok sh -> parse-raw-shdrs cls order buf shoff shentsize (idx + 1) count (Cons sh acc)
+      Ok sh -> parse-raw-shdrs cls order buf shoff shentsize (wrapping-add-u64 idx 1) count (Cons sh acc)
 
   -- | Report whether a section type is SHT_NOBITS.
   is-nobits-type :: ElfSectionType -> Bool
@@ -1254,54 +1275,54 @@ module Data.Elf where
     _ -> False
 
   -- | Read a NUL-terminated string from a string table, returning empty text when out of bounds.
-  strtab-name-or-empty :: Bytes -> Nat -> String
+  strtab-name-or-empty :: Bytes -> U64 -> String
   strtab-name-or-empty strtab off = case read-strtab-string strtab off of
     Some s -> s
     None -> empty-string
 
   -- | Report whether a byte length is a clean multiple of a positive entry size.
-  is-multiple-of :: Nat -> Nat -> Bool
-  is-multiple-of total entsz = case checked-rem total entsz of
+  is-multiple-of :: U64 -> U64 -> Bool
+  is-multiple-of total entsz = case checked-rem-u64 total entsz of
     None -> False
-    Some rem -> rem == 0
+    Some r -> eq-u64 r 0
 
   -- | Minimum program header size for an ELF class.
-  class-phdr-size :: ElfClass -> Nat
+  class-phdr-size :: ElfClass -> U64
   class-phdr-size cls = case cls of
     ElfClass32 -> 32
     ElfClass64 -> 56
     ElfClassNone -> 0
 
   -- | Minimum section header size for an ELF class.
-  class-shdr-size :: ElfClass -> Nat
+  class-shdr-size :: ElfClass -> U64
   class-shdr-size cls = case cls of
     ElfClass32 -> 40
     ElfClass64 -> 64
     ElfClassNone -> 0
 
   -- | Symbol entry size for an ELF class.
-  class-sym-size :: ElfClass -> Nat
+  class-sym-size :: ElfClass -> U64
   class-sym-size cls = case cls of
     ElfClass32 -> 16
     ElfClass64 -> 24
     ElfClassNone -> 0
 
   -- | REL relocation entry size for an ELF class.
-  class-rel-size :: ElfClass -> Nat
+  class-rel-size :: ElfClass -> U64
   class-rel-size cls = case cls of
     ElfClass32 -> 8
     ElfClass64 -> 16
     ElfClassNone -> 0
 
   -- | RELA relocation entry size for an ELF class.
-  class-rela-size :: ElfClass -> Nat
+  class-rela-size :: ElfClass -> U64
   class-rela-size cls = case cls of
     ElfClass32 -> 12
     ElfClass64 -> 24
     ElfClassNone -> 0
 
   -- | Dynamic table entry size for an ELF class.
-  class-dyn-size :: ElfClass -> Nat
+  class-dyn-size :: ElfClass -> U64
   class-dyn-size cls = case cls of
     ElfClass32 -> 8
     ElfClass64 -> 16
@@ -1314,132 +1335,130 @@ module Data.Elf where
     _ -> False
 
   -- | Resolve SHF_COMPRESSED header if present on a non-NOBITS section.
-  resolve-compression :: ElfClass -> ByteOrder -> Bytes -> Nat -> RawShdr -> String -> Result ElfError ElfSectionHeader
+  resolve-compression :: ElfClass -> ByteOrder -> Bytes -> U64 -> RawShdr -> String -> Result ElfError ElfSectionHeader
   resolve-compression cls order buf idx sh name = case sh of
     RawShdr _ typ flags addr off sz lnk inf align esz ->
       let is-nobits = is-nobits-type typ in
       let is-comp = ne-u64 (bit-and-u64 flags shf-compressed) 0 in
       if is-comp && not is-nobits then
-        case u64-to-nat-checked off of
-          None -> Err (ElfInvalidSection idx "compressed section offset out of range")
-          Some off-nat -> case u64-to-nat-checked sz of
-            None -> Err (ElfInvalidSection idx "compressed section size out of range")
-            Some sz-nat ->
-              case cls of
-                ElfClass32 ->
-                  if sz-nat < 12 || off-nat + 12 > bytes-len buf then Err (ElfInvalidSection idx "truncated ELF32 compression header")
-                  else case read-u32 order buf off-nat "ch_type" of
-                    Err e -> Err e
-                    Ok ctype -> case read-u32 order buf (off-nat + 4) "ch_size" of
-                      Err e -> Err e
-                      Ok csize -> case read-u32 order buf (off-nat + 8) "ch_addralign" of
-                        Err e -> Err e
-                        Ok calign ->
-                          let payload-off = wrapping-add-u64 off 12 in
-                          let payload-sz = wrapping-sub-u64 sz 12 in
-                          Ok (ElfSectionHeader name typ flags addr off (u32-to-u64 csize) lnk inf (u32-to-u64 calign) esz sz (ElfCompressed ctype payload-off payload-sz))
-                ElfClass64 ->
-                  if sz-nat < 24 || off-nat + 24 > bytes-len buf then Err (ElfInvalidSection idx "truncated ELF64 compression header")
-                  else case read-u32 order buf off-nat "ch_type" of
-                    Err e -> Err e
-                    Ok ctype -> case read-u64 order buf (off-nat + 8) "ch_size" of
-                      Err e -> Err e
-                      Ok csize -> case read-u64 order buf (off-nat + 16) "ch_addralign" of
-                        Err e -> Err e
-                        Ok calign ->
-                          let payload-off = wrapping-add-u64 off 24 in
-                          let payload-sz = wrapping-sub-u64 sz 24 in
-                          Ok (ElfSectionHeader name typ flags addr off csize lnk inf calign esz sz (ElfCompressed ctype payload-off payload-sz))
-                ElfClassNone -> Err (ElfUnsupportedClass 0)
+        let bl = bytes-len-u64 buf in
+        case cls of
+          ElfClass32 ->
+            if lt-u64 sz 12 || lt-u64 bl 12 || gt-u64 off (wrapping-sub-u64 bl 12) then Err (ElfInvalidSection idx "truncated ELF32 compression header")
+            else case read-u32 order buf off "ch_type" of
+              Err e -> Err e
+              Ok ctype -> case read-u32 order buf (wrapping-add-u64 off 4) "ch_size" of
+                Err e -> Err e
+                Ok csize -> case read-u32 order buf (wrapping-add-u64 off 8) "ch_addralign" of
+                  Err e -> Err e
+                  Ok calign ->
+                    let payload-off = wrapping-add-u64 off 12 in
+                    let payload-sz = wrapping-sub-u64 sz 12 in
+                    Ok (ElfSectionHeader name typ flags addr off (u32-to-u64 csize) lnk inf (u32-to-u64 calign) esz sz (ElfCompressed ctype payload-off payload-sz))
+          ElfClass64 ->
+            if lt-u64 sz 24 || lt-u64 bl 24 || gt-u64 off (wrapping-sub-u64 bl 24) then Err (ElfInvalidSection idx "truncated ELF64 compression header")
+            else case read-u32 order buf off "ch_type" of
+              Err e -> Err e
+              Ok ctype -> case read-u64 order buf (wrapping-add-u64 off 8) "ch_size" of
+                Err e -> Err e
+                Ok csize -> case read-u64 order buf (wrapping-add-u64 off 16) "ch_addralign" of
+                  Err e -> Err e
+                  Ok calign ->
+                    let payload-off = wrapping-add-u64 off 24 in
+                    let payload-sz = wrapping-sub-u64 sz 24 in
+                    Ok (ElfSectionHeader name typ flags addr off csize lnk inf calign esz sz (ElfCompressed ctype payload-off payload-sz))
+          ElfClassNone -> Err (ElfUnsupportedClass 0)
       else Ok (ElfSectionHeader name typ flags addr off sz lnk inf align esz sz ElfUncompressed)
 
   -- | Finalize all raw section headers with names from shstrtab and compression headers.
-  finalize-sections :: ElfClass -> ByteOrder -> Bytes -> Bytes -> Nat -> List RawShdr -> List ElfSectionHeader -> Result ElfError (List ElfSectionHeader)
+  finalize-sections :: ElfClass -> ByteOrder -> Bytes -> Bytes -> U64 -> List RawShdr -> List ElfSectionHeader -> Result ElfError (List ElfSectionHeader)
   finalize-sections cls order buf shstrtab idx raw-secs acc = case raw-secs of
     Nil -> Ok (reverse acc)
     Cons sh rest ->
-      let name-off = (case sh of RawShdr n _ _ _ _ _ _ _ _ _ -> u32-to-nat n) in
+      let name-off = (case sh of RawShdr n _ _ _ _ _ _ _ _ _ -> u32-to-u64 n) in
       let name = strtab-name-or-empty shstrtab name-off in
       case resolve-compression cls order buf idx sh name of
         Err e -> Err e
-        Ok sec -> finalize-sections cls order buf shstrtab (idx + 1) rest (Cons sec acc)
+        Ok sec -> finalize-sections cls order buf shstrtab (wrapping-add-u64 idx 1) rest (Cons sec acc)
 
   -- | Extract the section header string table bytes when shstrndx is valid.
-  load-shstrtab :: Bytes -> Nat -> List RawShdr -> Result ElfError Bytes
+  load-shstrtab :: Bytes -> U64 -> List RawShdr -> Result ElfError Bytes
   load-shstrtab buf shstrndx raw-secs =
-    if shstrndx == 0 then Ok (bytes-new 0)
-    else case nth shstrndx raw-secs of
+    if eq-u64 shstrndx 0 then Ok (bytes-new 0)
+    else case nth-u64 shstrndx raw-secs of
       None -> Err (ElfInvalidHeader "shstrndx out of range")
       Some sh -> case sh of
         RawShdr _ typ _ _ off sz _ _ _ _ ->
           if is-nobits-type typ then Ok (bytes-new 0)
           else case u64-to-nat-checked off of
             None -> Err (ElfInvalidSection shstrndx "shstrtab offset out of range")
-            Some off-nat -> case u64-to-nat-checked sz of
+            Some _ -> case u64-to-nat-checked sz of
               None -> Err (ElfInvalidSection shstrndx "shstrtab size out of range")
-              Some sz-nat -> slice-checked buf off-nat sz-nat "shstrtab"
+              Some _ -> slice-checked buf off sz "shstrtab"
 
   -- ---------------------------------------------------------------------
   -- Program header parsing.
   -- ---------------------------------------------------------------------
 
   -- | Parse one 32-bit program header at byte offset pos.
-  parse-phdr32 :: ByteOrder -> Bytes -> Nat -> Result ElfError ElfProgHeader
+  parse-phdr32 :: ByteOrder -> Bytes -> U64 -> Result ElfError ElfProgHeader
   parse-phdr32 order buf pos =
-    if pos + 32 > bytes-len buf then Err (ElfTruncated pos "ELF32 program header")
+    let bl = bytes-len-u64 buf in
+    if lt-u64 bl 32 || gt-u64 pos (wrapping-sub-u64 bl 32) then Err (ElfTruncated pos "ELF32 program header")
     else case read-u32 order buf pos "p_type" of
       Err e -> Err e
-      Ok typ -> case read-u32 order buf (pos + 4) "p_offset" of
+      Ok typ -> case read-u32 order buf (wrapping-add-u64 pos 4) "p_offset" of
         Err e -> Err e
-        Ok off -> case read-u32 order buf (pos + 8) "p_vaddr" of
+        Ok off -> case read-u32 order buf (wrapping-add-u64 pos 8) "p_vaddr" of
           Err e -> Err e
-          Ok va -> case read-u32 order buf (pos + 12) "p_paddr" of
+          Ok va -> case read-u32 order buf (wrapping-add-u64 pos 12) "p_paddr" of
             Err e -> Err e
-            Ok pa -> case read-u32 order buf (pos + 16) "p_filesz" of
+            Ok pa -> case read-u32 order buf (wrapping-add-u64 pos 16) "p_filesz" of
               Err e -> Err e
-              Ok fs -> case read-u32 order buf (pos + 20) "p_memsz" of
+              Ok fs -> case read-u32 order buf (wrapping-add-u64 pos 20) "p_memsz" of
                 Err e -> Err e
-                Ok ms -> case read-u32 order buf (pos + 24) "p_flags" of
+                Ok ms -> case read-u32 order buf (wrapping-add-u64 pos 24) "p_flags" of
                   Err e -> Err e
-                  Ok fl -> case read-u32 order buf (pos + 28) "p_align" of
+                  Ok fl -> case read-u32 order buf (wrapping-add-u64 pos 28) "p_align" of
                     Err e -> Err e
                     Ok al -> Ok (ElfProgHeader (decode-prog-type typ) fl (u32-to-u64 off) (u32-to-u64 va) (u32-to-u64 pa) (u32-to-u64 fs) (u32-to-u64 ms) (u32-to-u64 al))
 
   -- | Parse one 64-bit program header at byte offset pos.
-  parse-phdr64 :: ByteOrder -> Bytes -> Nat -> Result ElfError ElfProgHeader
+  parse-phdr64 :: ByteOrder -> Bytes -> U64 -> Result ElfError ElfProgHeader
   parse-phdr64 order buf pos =
-    if pos + 56 > bytes-len buf then Err (ElfTruncated pos "ELF64 program header")
+    let bl = bytes-len-u64 buf in
+    if lt-u64 bl 56 || gt-u64 pos (wrapping-sub-u64 bl 56) then Err (ElfTruncated pos "ELF64 program header")
     else case read-u32 order buf pos "p_type" of
       Err e -> Err e
-      Ok typ -> case read-u32 order buf (pos + 4) "p_flags" of
+      Ok typ -> case read-u32 order buf (wrapping-add-u64 pos 4) "p_flags" of
         Err e -> Err e
-        Ok fl -> case read-u64 order buf (pos + 8) "p_offset" of
+        Ok fl -> case read-u64 order buf (wrapping-add-u64 pos 8) "p_offset" of
           Err e -> Err e
-          Ok off -> case read-u64 order buf (pos + 16) "p_vaddr" of
+          Ok off -> case read-u64 order buf (wrapping-add-u64 pos 16) "p_vaddr" of
             Err e -> Err e
-            Ok va -> case read-u64 order buf (pos + 24) "p_paddr" of
+            Ok va -> case read-u64 order buf (wrapping-add-u64 pos 24) "p_paddr" of
               Err e -> Err e
-              Ok pa -> case read-u64 order buf (pos + 32) "p_filesz" of
+              Ok pa -> case read-u64 order buf (wrapping-add-u64 pos 32) "p_filesz" of
                 Err e -> Err e
-                Ok fs -> case read-u64 order buf (pos + 40) "p_memsz" of
+                Ok fs -> case read-u64 order buf (wrapping-add-u64 pos 40) "p_memsz" of
                   Err e -> Err e
-                  Ok ms -> case read-u64 order buf (pos + 48) "p_align" of
+                  Ok ms -> case read-u64 order buf (wrapping-add-u64 pos 48) "p_align" of
                     Err e -> Err e
                     Ok al -> Ok (ElfProgHeader (decode-prog-type typ) fl off va pa fs ms al)
 
   -- | Parse all program headers tail-recursively.
-  parse-phdrs :: ElfClass -> ByteOrder -> Bytes -> Nat -> Nat -> Nat -> Nat -> List ElfProgHeader -> Result ElfError (List ElfProgHeader)
+  parse-phdrs :: ElfClass -> ByteOrder -> Bytes -> U64 -> U64 -> U64 -> U64 -> List ElfProgHeader -> Result ElfError (List ElfProgHeader)
   parse-phdrs cls order buf phoff phentsize idx count acc =
-    if idx >= count then Ok (reverse acc)
+    if ge-u64 idx count then Ok (reverse acc)
     else
-      let pos = phoff + idx * phentsize in
+      let pos = wrapping-add-u64 phoff (wrapping-mul-u64 idx phentsize) in
       let res = (case cls of
         ElfClass32 -> parse-phdr32 order buf pos
         ElfClass64 -> parse-phdr64 order buf pos
         ElfClassNone -> Err (ElfUnsupportedClass 0)) in
       case res of
         Err e -> Err e
-        Ok p -> parse-phdrs cls order buf phoff phentsize (idx + 1) count (Cons p acc)
+        Ok p -> parse-phdrs cls order buf phoff phentsize (wrapping-add-u64 idx 1) count (Cons p acc)
 
   -- ---------------------------------------------------------------------
   -- Main ELF file parser.
@@ -1448,12 +1467,12 @@ module Data.Elf where
   -- | Internal table descriptors extracted from the ELF header.
   data ElfTables where
     -- | Construct table metadata: phoff, phentsize, phnum, shoff, shentsize, shnum, shstrndx.
-    ElfTables :: U64 -> Nat -> Nat -> U64 -> Nat -> Nat -> Nat -> ElfTables
+    ElfTables :: U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> ElfTables
 
   -- | Parse the 32-bit header fields starting after e_ident.
   parse-hdr32 :: ElfClass -> ElfData -> U8 -> ElfOsAbi -> U8 -> ByteOrder -> Bytes -> Result ElfError (ElfHeader, ElfTables)
   parse-hdr32 cls dat ver osabi abiver order buf =
-    if bytes-len buf < 52 then Err (ElfTruncated 0 "ELF32 header requires 52 bytes")
+    if lt-u64 (bytes-len-u64 buf) 52 then Err (ElfTruncated 0 "ELF32 header requires 52 bytes")
     else case read-u16 order buf 16 "e_type" of
       Err e -> Err e
       Ok typ -> case read-u16 order buf 18 "e_machine" of
@@ -1478,13 +1497,13 @@ module Data.Elf where
                           Err e -> Err e
                           Ok shstrndx ->
                             let hdr = ElfHeader cls dat ver osabi abiver order (decode-elf-type typ) (decode-elf-machine mach) (u32-to-u64 entry) flags in
-                            let tbl = ElfTables (u32-to-u64 phoff) (u16-to-nat phentsize) (u16-to-nat phnum) (u32-to-u64 shoff) (u16-to-nat shentsize) (u16-to-nat shnum) (u16-to-nat shstrndx) in
+                            let tbl = ElfTables (u32-to-u64 phoff) (u16-to-u64 phentsize) (u16-to-u64 phnum) (u32-to-u64 shoff) (u16-to-u64 shentsize) (u16-to-u64 shnum) (u16-to-u64 shstrndx) in
                             Ok (hdr, tbl)
 
   -- | Parse the 64-bit header fields starting after e_ident.
   parse-hdr64 :: ElfClass -> ElfData -> U8 -> ElfOsAbi -> U8 -> ByteOrder -> Bytes -> Result ElfError (ElfHeader, ElfTables)
   parse-hdr64 cls dat ver osabi abiver order buf =
-    if bytes-len buf < 64 then Err (ElfTruncated 0 "ELF64 header requires 64 bytes")
+    if lt-u64 (bytes-len-u64 buf) 64 then Err (ElfTruncated 0 "ELF64 header requires 64 bytes")
     else case read-u16 order buf 16 "e_type" of
       Err e -> Err e
       Ok typ -> case read-u16 order buf 18 "e_machine" of
@@ -1509,69 +1528,77 @@ module Data.Elf where
                           Err e -> Err e
                           Ok shstrndx ->
                             let hdr = ElfHeader cls dat ver osabi abiver order (decode-elf-type typ) (decode-elf-machine mach) entry flags in
-                            let tbl = ElfTables phoff (u16-to-nat phentsize) (u16-to-nat phnum) shoff (u16-to-nat shentsize) (u16-to-nat shnum) (u16-to-nat shstrndx) in
+                            let tbl = ElfTables phoff (u16-to-u64 phentsize) (u16-to-u64 phnum) shoff (u16-to-u64 shentsize) (u16-to-u64 shnum) (u16-to-u64 shstrndx) in
                             Ok (hdr, tbl)
 
   -- | Validate and parse program headers given header table fields.
-  load-progs :: ElfClass -> ByteOrder -> Bytes -> U64 -> Nat -> Nat -> Result ElfError (List ElfProgHeader)
+  load-progs :: ElfClass -> ByteOrder -> Bytes -> U64 -> U64 -> U64 -> Result ElfError (List ElfProgHeader)
   load-progs cls order buf phoff phentsize phnum =
-    if phnum == 0 then Ok Nil
+    if eq-u64 phnum 0 then Ok Nil
     else
       let min-ent = class-phdr-size cls in
-      if phentsize < min-ent then Err (ElfInvalidHeader "phentsize smaller than program header")
+      if lt-u64 phentsize min-ent then Err (ElfInvalidHeader "phentsize smaller than program header")
       else case u64-to-nat-checked phoff of
         None -> Err (ElfInvalidHeader "phoff out of range")
-        Some phoff-nat ->
-          if phoff-nat + phnum * phentsize > bytes-len buf then Err (ElfTruncated phoff-nat "program header table")
-          else parse-phdrs cls order buf phoff-nat phentsize 0 phnum Nil
+        Some _ ->
+          let bl = bytes-len-u64 buf in
+          case checked-mul-u64 phnum phentsize of
+            None -> Err (ElfTruncated phoff "program header table")
+            Some table-sz ->
+              if gt-u64 table-sz bl || gt-u64 phoff (wrapping-sub-u64 bl table-sz) then Err (ElfTruncated phoff "program header table")
+              else parse-phdrs cls order buf phoff phentsize 0 phnum Nil
 
   -- | Validate and parse section headers (including extended shnum/shstrndx in section 0).
-  load-sections :: ElfClass -> ByteOrder -> Bytes -> U64 -> Nat -> Nat -> Nat -> Result ElfError (List ElfSectionHeader)
+  load-sections :: ElfClass -> ByteOrder -> Bytes -> U64 -> U64 -> U64 -> U64 -> Result ElfError (List ElfSectionHeader)
   load-sections cls order buf shoff shentsize shnum0 shstrndx0 =
-    if eq-u64 shoff 0 && shnum0 == 0 then Ok Nil
+    if eq-u64 shoff 0 && eq-u64 shnum0 0 then Ok Nil
     else
       let min-ent = class-shdr-size cls in
-      if shentsize < min-ent then Err (ElfInvalidHeader "shentsize smaller than section header")
+      if lt-u64 shentsize min-ent then Err (ElfInvalidHeader "shentsize smaller than section header")
       else case u64-to-nat-checked shoff of
         None -> Err (ElfInvalidHeader "shoff out of range")
-        Some shoff-nat ->
-          if shoff-nat + shentsize > bytes-len buf then Err (ElfTruncated shoff-nat "section header 0")
-          else case parse-raw-shdr cls order buf shoff-nat of
+        Some _ ->
+          let bl = bytes-len-u64 buf in
+          if lt-u64 bl shentsize || gt-u64 shoff (wrapping-sub-u64 bl shentsize) then Err (ElfTruncated shoff "section header 0")
+          else case parse-raw-shdr cls order buf shoff of
             Err e -> Err e
             Ok sh0 ->
-              let shnum-res = (if shnum0 == 0 then
-                (case sh0 of RawShdr _ _ _ _ _ sz0 _ _ _ _ -> u64-to-nat-checked sz0)
+              let shnum-opt = (if eq-u64 shnum0 0 then
+                (case sh0 of RawShdr _ _ _ _ _ sz0 _ _ _ _ -> case checked-u64-to-i64 sz0 of Some _ -> Some sz0; None -> None)
                 else Some shnum0) in
-              case shnum-res of
+              case shnum-opt of
                 None -> Err (ElfInvalidHeader "extended shnum out of range")
                 Some shnum ->
-                  let shstrndx = (if shstrndx0 == 65535 then
-                    (case sh0 of RawShdr _ _ _ _ _ _ lnk0 _ _ _ -> u32-to-nat lnk0)
+                  let shstrndx = (if eq-u64 shstrndx0 65535 then
+                    (case sh0 of RawShdr _ _ _ _ _ _ lnk0 _ _ _ -> u32-to-u64 lnk0)
                     else shstrndx0) in
-                  if shnum == 0 then Ok Nil
-                  else if shoff-nat + shnum * shentsize > bytes-len buf then Err (ElfTruncated shoff-nat "section header table")
-                  else case parse-raw-shdrs cls order buf shoff-nat shentsize 0 shnum Nil of
-                    Err e -> Err e
-                    Ok raw-secs -> case load-shstrtab buf shstrndx raw-secs of
-                      Err e -> Err e
-                      Ok shstrtab -> finalize-sections cls order buf shstrtab 0 raw-secs Nil
+                  if eq-u64 shnum 0 then Ok Nil
+                  else case checked-mul-u64 shnum shentsize of
+                    None -> Err (ElfTruncated shoff "section header table")
+                    Some table-sz ->
+                      if gt-u64 table-sz bl || gt-u64 shoff (wrapping-sub-u64 bl table-sz) then Err (ElfTruncated shoff "section header table")
+                      else case parse-raw-shdrs cls order buf shoff shentsize 0 shnum Nil of
+                        Err e -> Err e
+                        Ok raw-secs -> case load-shstrtab buf shstrndx raw-secs of
+                          Err e -> Err e
+                          Ok shstrtab -> finalize-sections cls order buf shstrtab 0 raw-secs Nil
 
   -- | Parse an ELF32 or ELF64 binary from raw bytes.
   elf-parse :: Bytes -> Result ElfError ElfFile
   elf-parse buf =
-    if bytes-len buf < 16 then Err (ElfTruncated 0 "ELF identification requires 16 bytes")
+    if bytes-len-i64 buf < 16 then Err (ElfTruncated 0 "ELF identification requires 16 bytes")
     else
-      let m0 = bytes-get buf 0 in
-      let m1 = bytes-get buf 1 in
-      let m2 = bytes-get buf 2 in
-      let m3 = bytes-get buf 3 in
-      if m0 /= 127 || m1 /= 69 || m2 /= 76 || m3 /= 70 then Err ElfBadMagic
+      let m0 = bytes-get-u8-at buf 0 in
+      let m1 = bytes-get-u8-at buf 1 in
+      let m2 = bytes-get-u8-at buf 2 in
+      let m3 = bytes-get-u8-at buf 3 in
+      if ne-u8 m0 127 || ne-u8 m1 69 || ne-u8 m2 76 || ne-u8 m3 70 then Err ElfBadMagic
       else
-        let cls-byte = wrapping-i64-to-u8 (nat-to-i64 (bytes-get buf 4)) in
-        let dat-byte = wrapping-i64-to-u8 (nat-to-i64 (bytes-get buf 5)) in
-        let ver-byte = wrapping-i64-to-u8 (nat-to-i64 (bytes-get buf 6)) in
-        let osabi-byte = wrapping-i64-to-u8 (nat-to-i64 (bytes-get buf 7)) in
-        let abiver-byte = wrapping-i64-to-u8 (nat-to-i64 (bytes-get buf 8)) in
+        let cls-byte = bytes-get-u8-at buf 4 in
+        let dat-byte = bytes-get-u8-at buf 5 in
+        let ver-byte = bytes-get-u8-at buf 6 in
+        let osabi-byte = bytes-get-u8-at buf 7 in
+        let abiver-byte = bytes-get-u8-at buf 8 in
         if ne-u8 ver-byte 1 then Err (ElfUnsupportedVersion ver-byte)
         else
           let cls-opt = (if eq-u8 cls-byte 1 then Some ElfClass32 else if eq-u8 cls-byte 2 then Some ElfClass64 else None) in
@@ -1637,36 +1664,38 @@ module Data.Elf where
           ElfUncompressed ->
             case u64-to-nat-checked off of
               None -> Err (ElfInvalidSection 0 "section offset out of range")
-              Some off-nat -> case u64-to-nat-checked sz of
+              Some _ -> case u64-to-nat-checked sz of
                 None -> Err (ElfInvalidSection 0 "section size out of range")
-                Some sz-nat -> slice-checked buf off-nat sz-nat name
+                Some _ -> slice-checked buf off sz name
           ElfCompressed ctype payload-off payload-sz ->
             if ne-u64 (bit-and-u64 flags shf-alloc) 0 then Err (ElfInvalidSection 0 "SHF_COMPRESSED applies only to non-allocable sections")
             else if ne-u32 ctype elf-compress-zlib then Err (ElfUnsupportedCompression ctype)
             else case u64-to-nat-checked payload-off of
               None -> Err (ElfInvalidSection 0 "compressed payload offset out of range")
-              Some poff-nat -> case u64-to-nat-checked payload-sz of
+              Some _ -> case u64-to-nat-checked payload-sz of
                 None -> Err (ElfInvalidSection 0 "compressed payload size out of range")
-                Some psz-nat -> case slice-checked buf poff-nat psz-nat name of
+                Some _ -> case slice-checked buf payload-off payload-sz name of
                   Err e -> Err e
                   Ok compressed -> case inflate compressed of
                     Err ze -> Err (ElfDecompressFailed (zlib-error-text ze))
                     Ok decompressed ->
                       case u64-to-nat-checked sz of
                         None -> Err (ElfDecompressFailed "uncompressed size out of range")
-                        Some want-sz ->
-                          if bytes-len decompressed == want-sz then Ok decompressed
+                        Some _ ->
+                          if eq-u64 (bytes-len-u64 decompressed) sz then Ok decompressed
                           else Err (ElfDecompressFailed "decompressed length mismatch")
 
   -- | Read the file-backed bytes of a program header segment.
   elf-prog-data :: ElfFile -> ElfProgHeader -> Result ElfError Bytes
   elf-prog-data f prog = case f of
     ElfFile _ _ _ buf ->
-      case u64-to-nat-checked (elf-prog-offset prog) of
+      let off = elf-prog-offset prog in
+      let sz = elf-prog-filesz prog in
+      case u64-to-nat-checked off of
         None -> Err (ElfInvalidProgram 0 "segment offset out of range")
-        Some off-nat -> case u64-to-nat-checked (elf-prog-filesz prog) of
+        Some _ -> case u64-to-nat-checked sz of
           None -> Err (ElfInvalidProgram 0 "segment filesz out of range")
-          Some sz-nat -> slice-checked buf off-nat sz-nat "segment data"
+          Some _ -> slice-checked buf off sz "segment data"
 
   -- ---------------------------------------------------------------------
   -- Symbol tables (SHT_SYMTAB and SHT_DYNSYM).
@@ -1675,55 +1704,58 @@ module Data.Elf where
   -- | Retrieve a linked string table section by section index.
   elf-string-table :: ElfFile -> U32 -> Result ElfError Bytes
   elf-string-table f link =
-    let idx = u32-to-nat link in
-    case nth idx (elf-sections f) of
+    let idx = u32-to-u64 link in
+    case nth-u64 idx (elf-sections f) of
       None -> Err (ElfInvalidSection idx "linked string table index out of range")
       Some sec -> elf-section-data f sec
 
   -- | Parse one 32-bit ELF symbol entry (16 bytes).
-  parse-sym32 :: ByteOrder -> Bytes -> Bytes -> Nat -> Result ElfError ElfSymbol
+  parse-sym32 :: ByteOrder -> Bytes -> Bytes -> U64 -> Result ElfError ElfSymbol
   parse-sym32 order symtab strtab pos =
-    if pos + 16 > bytes-len symtab then Err (ElfTruncated pos "ELF32 symbol entry")
+    let sl = bytes-len-u64 symtab in
+    if lt-u64 sl 16 || gt-u64 pos (wrapping-sub-u64 sl 16) then Err (ElfTruncated pos "ELF32 symbol entry")
     else case read-u32 order symtab pos "st_name" of
       Err e -> Err e
-      Ok name-off -> case read-u32 order symtab (pos + 4) "st_value" of
+      Ok name-off -> case read-u32 order symtab (wrapping-add-u64 pos 4) "st_value" of
         Err e -> Err e
-        Ok val -> case read-u32 order symtab (pos + 8) "st_size" of
+        Ok val -> case read-u32 order symtab (wrapping-add-u64 pos 8) "st_size" of
           Err e -> Err e
-          Ok sz -> case read-u8 symtab (pos + 12) "st_info" of
+          Ok sz -> case read-u8 symtab (wrapping-add-u64 pos 12) "st_info" of
             Err e -> Err e
-            Ok info -> case read-u8 symtab (pos + 13) "st_other" of
+            Ok info -> case read-u8 symtab (wrapping-add-u64 pos 13) "st_other" of
               Err e -> Err e
-              Ok other -> case read-u16 order symtab (pos + 14) "st_shndx" of
+              Ok other -> case read-u16 order symtab (wrapping-add-u64 pos 14) "st_shndx" of
                 Err e -> Err e
                 Ok shndx ->
-                  let name = strtab-name-or-empty strtab (u32-to-nat name-off) in
+                  let name = strtab-name-or-empty strtab (u32-to-u64 name-off) in
                   Ok (ElfSymbol name info other (u16-to-u32 shndx) (u32-to-u64 val) (u32-to-u64 sz))
 
   -- | Parse one 64-bit ELF symbol entry (24 bytes).
-  parse-sym64 :: ByteOrder -> Bytes -> Bytes -> Nat -> Result ElfError ElfSymbol
+  parse-sym64 :: ByteOrder -> Bytes -> Bytes -> U64 -> Result ElfError ElfSymbol
   parse-sym64 order symtab strtab pos =
-    if pos + 24 > bytes-len symtab then Err (ElfTruncated pos "ELF64 symbol entry")
+    let sl = bytes-len-u64 symtab in
+    if lt-u64 sl 24 || gt-u64 pos (wrapping-sub-u64 sl 24) then Err (ElfTruncated pos "ELF64 symbol entry")
     else case read-u32 order symtab pos "st_name" of
       Err e -> Err e
-      Ok name-off -> case read-u8 symtab (pos + 4) "st_info" of
+      Ok name-off -> case read-u8 symtab (wrapping-add-u64 pos 4) "st_info" of
         Err e -> Err e
-        Ok info -> case read-u8 symtab (pos + 5) "st_other" of
+        Ok info -> case read-u8 symtab (wrapping-add-u64 pos 5) "st_other" of
           Err e -> Err e
-          Ok other -> case read-u16 order symtab (pos + 6) "st_shndx" of
+          Ok other -> case read-u16 order symtab (wrapping-add-u64 pos 6) "st_shndx" of
             Err e -> Err e
-            Ok shndx -> case read-u64 order symtab (pos + 8) "st_value" of
+            Ok shndx -> case read-u64 order symtab (wrapping-add-u64 pos 8) "st_value" of
               Err e -> Err e
-              Ok val -> case read-u64 order symtab (pos + 16) "st_size" of
+              Ok val -> case read-u64 order symtab (wrapping-add-u64 pos 16) "st_size" of
                 Err e -> Err e
                 Ok sz ->
-                  let name = strtab-name-or-empty strtab (u32-to-nat name-off) in
+                  let name = strtab-name-or-empty strtab (u32-to-u64 name-off) in
                   Ok (ElfSymbol name info other (u16-to-u32 shndx) val sz)
 
   -- | Parse symbol entries starting at byte offset pos, omitting the initial null entry.
-  parse-sym-loop :: ElfClass -> ByteOrder -> Bytes -> Bytes -> Nat -> Nat -> List ElfSymbol -> Result ElfError (List ElfSymbol)
+  parse-sym-loop :: ElfClass -> ByteOrder -> Bytes -> Bytes -> U64 -> U64 -> List ElfSymbol -> Result ElfError (List ElfSymbol)
   parse-sym-loop cls order symtab strtab pos entsz acc =
-    if pos + entsz > bytes-len symtab then Ok (reverse acc)
+    let sl = bytes-len-u64 symtab in
+    if lt-u64 sl entsz || gt-u64 pos (wrapping-sub-u64 sl entsz) then Ok (reverse acc)
     else
       let res = (case cls of
         ElfClass32 -> parse-sym32 order symtab strtab pos
@@ -1731,7 +1763,7 @@ module Data.Elf where
         ElfClassNone -> Err (ElfUnsupportedClass 0)) in
       case res of
         Err e -> Err e
-        Ok sym -> parse-sym-loop cls order symtab strtab (pos + entsz) entsz (Cons sym acc)
+        Ok sym -> parse-sym-loop cls order symtab strtab (wrapping-add-u64 pos entsz) entsz (Cons sym acc)
 
   -- | Shared implementation for reading SHT_SYMTAB or SHT_DYNSYM symbols (omitting index 0).
   get-symbols-by-type :: ElfFile -> ElfSectionType -> Result ElfError (List ElfSymbol)
@@ -1744,11 +1776,12 @@ module Data.Elf where
         let cls = elf-class hdr in
         let order = elf-byte-order hdr in
         let entsz = class-sym-size cls in
-        if not (is-multiple-of (bytes-len symdat) entsz) then Err (ElfInvalidSection 0 "symbol table size is not a multiple of symbol entry size")
+        let sl = bytes-len-u64 symdat in
+        if not (is-multiple-of sl entsz) then Err (ElfInvalidSection 0 "symbol table size is not a multiple of symbol entry size")
         else case elf-string-table f (elf-section-link sec) of
           Err e -> Err e
           Ok strtab ->
-            if bytes-len symdat < entsz then Ok Nil
+            if lt-u64 sl entsz then Ok Nil
             else parse-sym-loop cls order symdat strtab entsz entsz Nil
 
   -- | Return all symbols from the SHT_SYMTAB section, omitting the dummy symbol at index 0.
@@ -1764,24 +1797,25 @@ module Data.Elf where
   -- ---------------------------------------------------------------------
 
   -- | Parse SHT_REL entries tail-recursively.
-  parse-rel-loop :: ElfClass -> ByteOrder -> Bytes -> Nat -> Nat -> List ElfRel -> Result ElfError (List ElfRel)
+  parse-rel-loop :: ElfClass -> ByteOrder -> Bytes -> U64 -> U64 -> List ElfRel -> Result ElfError (List ElfRel)
   parse-rel-loop cls order dat pos entsz acc =
-    if pos + entsz > bytes-len dat then Ok (reverse acc)
+    let dl = bytes-len-u64 dat in
+    if lt-u64 dl entsz || gt-u64 pos (wrapping-sub-u64 dl entsz) then Ok (reverse acc)
     else case cls of
       ElfClass32 -> case read-u32 order dat pos "r_offset" of
         Err e -> Err e
-        Ok off -> case read-u32 order dat (pos + 4) "r_info" of
+        Ok off -> case read-u32 order dat (wrapping-add-u64 pos 4) "r_info" of
           Err e -> Err e
           Ok info ->
             let rel = ElfRel (u32-to-u64 off) (u32-to-u64 info) (elf-r-sym32 info) (elf-r-type32 info) in
-            parse-rel-loop cls order dat (pos + entsz) entsz (Cons rel acc)
+            parse-rel-loop cls order dat (wrapping-add-u64 pos entsz) entsz (Cons rel acc)
       ElfClass64 -> case read-u64 order dat pos "r_offset" of
         Err e -> Err e
-        Ok off -> case read-u64 order dat (pos + 8) "r_info" of
+        Ok off -> case read-u64 order dat (wrapping-add-u64 pos 8) "r_info" of
           Err e -> Err e
           Ok info ->
             let rel = ElfRel off info (elf-r-sym64 info) (elf-r-type64 info) in
-            parse-rel-loop cls order dat (pos + entsz) entsz (Cons rel acc)
+            parse-rel-loop cls order dat (wrapping-add-u64 pos entsz) entsz (Cons rel acc)
       ElfClassNone -> Err (ElfUnsupportedClass 0)
 
   -- | Parse all SHT_REL entries from a relocation section.
@@ -1793,34 +1827,35 @@ module Data.Elf where
       let cls = elf-class hdr in
       let order = elf-byte-order hdr in
       let entsz = class-rel-size cls in
-      if not (is-multiple-of (bytes-len dat) entsz) then Err (ElfInvalidSection 0 "REL section size is not a multiple of entry size")
+      if not (is-multiple-of (bytes-len-u64 dat) entsz) then Err (ElfInvalidSection 0 "REL section size is not a multiple of entry size")
       else parse-rel-loop cls order dat 0 entsz Nil
 
   -- | Parse SHT_RELA entries tail-recursively.
-  parse-rela-loop :: ElfClass -> ByteOrder -> Bytes -> Nat -> Nat -> List ElfRela -> Result ElfError (List ElfRela)
+  parse-rela-loop :: ElfClass -> ByteOrder -> Bytes -> U64 -> U64 -> List ElfRela -> Result ElfError (List ElfRela)
   parse-rela-loop cls order dat pos entsz acc =
-    if pos + entsz > bytes-len dat then Ok (reverse acc)
+    let dl = bytes-len-u64 dat in
+    if lt-u64 dl entsz || gt-u64 pos (wrapping-sub-u64 dl entsz) then Ok (reverse acc)
     else case cls of
       ElfClass32 -> case read-u32 order dat pos "r_offset" of
         Err e -> Err e
-        Ok off -> case read-u32 order dat (pos + 4) "r_info" of
+        Ok off -> case read-u32 order dat (wrapping-add-u64 pos 4) "r_info" of
           Err e -> Err e
-          Ok info -> case read-u32 order dat (pos + 8) "r_addend" of
+          Ok info -> case read-u32 order dat (wrapping-add-u64 pos 8) "r_addend" of
             Err e -> Err e
             Ok add-u ->
               let add-i = i32-to-i64 (wrapping-u32-to-i32 add-u) in
               let rela = ElfRela (u32-to-u64 off) (u32-to-u64 info) add-i (elf-r-sym32 info) (elf-r-type32 info) in
-              parse-rela-loop cls order dat (pos + entsz) entsz (Cons rela acc)
+              parse-rela-loop cls order dat (wrapping-add-u64 pos entsz) entsz (Cons rela acc)
       ElfClass64 -> case read-u64 order dat pos "r_offset" of
         Err e -> Err e
-        Ok off -> case read-u64 order dat (pos + 8) "r_info" of
+        Ok off -> case read-u64 order dat (wrapping-add-u64 pos 8) "r_info" of
           Err e -> Err e
-          Ok info -> case read-u64 order dat (pos + 16) "r_addend" of
+          Ok info -> case read-u64 order dat (wrapping-add-u64 pos 16) "r_addend" of
             Err e -> Err e
             Ok add-u ->
               let add-i = wrapping-u64-to-i64 add-u in
               let rela = ElfRela off info add-i (elf-r-sym64 info) (elf-r-type64 info) in
-              parse-rela-loop cls order dat (pos + entsz) entsz (Cons rela acc)
+              parse-rela-loop cls order dat (wrapping-add-u64 pos entsz) entsz (Cons rela acc)
       ElfClassNone -> Err (ElfUnsupportedClass 0)
 
   -- | Parse all SHT_RELA entries from a relocation section.
@@ -1832,7 +1867,7 @@ module Data.Elf where
       let cls = elf-class hdr in
       let order = elf-byte-order hdr in
       let entsz = class-rela-size cls in
-      if not (is-multiple-of (bytes-len dat) entsz) then Err (ElfInvalidSection 0 "RELA section size is not a multiple of entry size")
+      if not (is-multiple-of (bytes-len-u64 dat) entsz) then Err (ElfInvalidSection 0 "RELA section size is not a multiple of entry size")
       else parse-rela-loop cls order dat 0 entsz Nil
 
   -- ---------------------------------------------------------------------
@@ -1840,25 +1875,26 @@ module Data.Elf where
   -- ---------------------------------------------------------------------
 
   -- | Parse SHT_DYNAMIC entries tail-recursively.
-  parse-dyn-loop :: ElfClass -> ByteOrder -> Bytes -> Nat -> Nat -> List ElfDynEntry -> Result ElfError (List ElfDynEntry)
+  parse-dyn-loop :: ElfClass -> ByteOrder -> Bytes -> U64 -> U64 -> List ElfDynEntry -> Result ElfError (List ElfDynEntry)
   parse-dyn-loop cls order dat pos entsz acc =
-    if pos + entsz > bytes-len dat then Ok (reverse acc)
+    let dl = bytes-len-u64 dat in
+    if lt-u64 dl entsz || gt-u64 pos (wrapping-sub-u64 dl entsz) then Ok (reverse acc)
     else case cls of
       ElfClass32 -> case read-u32 order dat pos "d_tag" of
         Err e -> Err e
-        Ok tag-u -> case read-u32 order dat (pos + 4) "d_val" of
+        Ok tag-u -> case read-u32 order dat (wrapping-add-u64 pos 4) "d_val" of
           Err e -> Err e
           Ok val-u ->
             let raw-tag = u32-to-u64 tag-u in
             let entry = ElfDynEntry (decode-dyn-tag raw-tag) raw-tag (u32-to-u64 val-u) in
-            parse-dyn-loop cls order dat (pos + entsz) entsz (Cons entry acc)
+            parse-dyn-loop cls order dat (wrapping-add-u64 pos entsz) entsz (Cons entry acc)
       ElfClass64 -> case read-u64 order dat pos "d_tag" of
         Err e -> Err e
-        Ok raw-tag -> case read-u64 order dat (pos + 8) "d_val" of
+        Ok raw-tag -> case read-u64 order dat (wrapping-add-u64 pos 8) "d_val" of
           Err e -> Err e
           Ok val-u ->
             let entry = ElfDynEntry (decode-dyn-tag raw-tag) raw-tag val-u in
-            parse-dyn-loop cls order dat (pos + entsz) entsz (Cons entry acc)
+            parse-dyn-loop cls order dat (wrapping-add-u64 pos entsz) entsz (Cons entry acc)
       ElfClassNone -> Err (ElfUnsupportedClass 0)
 
   -- | Return all dynamic entries from the SHT_DYNAMIC section, or empty list if none exists.
@@ -1872,7 +1908,7 @@ module Data.Elf where
         let cls = elf-class hdr in
         let order = elf-byte-order hdr in
         let entsz = class-dyn-size cls in
-        if not (is-multiple-of (bytes-len dat) entsz) then Err (ElfInvalidSection 0 "dynamic section size is not a multiple of entry size")
+        if not (is-multiple-of (bytes-len-u64 dat) entsz) then Err (ElfInvalidSection 0 "dynamic section size is not a multiple of entry size")
         else parse-dyn-loop cls order dat 0 entsz Nil
 
   -- | Collect all d_val values matching a numeric d_tag code.
@@ -1902,11 +1938,9 @@ module Data.Elf where
   resolve-dyn-strings :: Bytes -> List U64 -> List String -> List String
   resolve-dyn-strings strtab vals acc = case vals of
     Nil -> reverse acc
-    Cons v rest -> case u64-to-nat-checked v of
+    Cons v rest -> case read-strtab-string strtab v of
       None -> resolve-dyn-strings strtab rest acc
-      Some off -> case read-strtab-string strtab off of
-        None -> resolve-dyn-strings strtab rest acc
-        Some s -> resolve-dyn-strings strtab rest (Cons s acc)
+      Some s -> resolve-dyn-strings strtab rest (Cons s acc)
 
   -- | Return the strings listed for a string-valued dynamic tag (DtNeeded, DtSoname, DtRpath, DtRunpath).
   elf-dyn-string :: ElfFile -> ElfDynTag -> Result ElfError (List String)

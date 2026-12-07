@@ -174,6 +174,15 @@ module Main where
   -- Reference RFC 9110 Section 5.6.2 `tchar` predicate:
   -- tchar = "!" / "#" / "$" / "%" / "&" / "'" / "*" / "+" / "-" / "."
   --       / "^" / "_" / "`" / "|" / "~" / DIGIT / ALPHA
+  to-u64 :: Nat -> U64
+  to-u64 n = if n <= 9223372036854775807 then wrapping-i64-to-u64 (nat-to-i64 n) else 0
+
+  from-u64-nat :: U64 -> Nat
+  from-u64-nat x = let xi = wrapping-u64-to-i64 x in if 0 <= xi then nat-from-i64 xi else 0
+
+  from-u32-nat :: U32 -> Nat
+  from-u32-nat x = let xi = u32-to-i64 x in if 0 <= xi then nat-from-i64 xi else 0
+
   ref-is-tchar :: U8 -> Bool
   ref-is-tchar b =
     (ge-u8 b 48 && le-u8 b 57)
@@ -298,10 +307,10 @@ module Main where
       else ref-scan-fv b (pos + 1) end
     else -1
 
-  opt-nat-to-i32 :: Option Nat -> I32
-  opt-nat-to-i32 opt = case opt of
+  opt-u64-to-i32 :: Option U64 -> I32
+  opt-u64-to-i32 opt = case opt of
     None -> -1
-    Some n -> if n <= 2147483647 then wrapping-i64-to-i32 (nat-to-i64 n) else -99
+    Some n -> if le-u64 n 2147483647 then wrapping-u64-to-i32 n else -99
 
   fill-byte :: Bytes -> Nat -> Nat -> U8 -> Unit
   fill-byte b i end v =
@@ -326,11 +335,13 @@ module Main where
     let _ = copy-bytes-to-dma b dma 0 in
     let s32 = wrapping-i64-to-u32 (nat-to-i64 start) in
     let e32 = wrapping-i64-to-u32 (nat-to-i64 total) in
+    let s64 = to-u64 start in
+    let e64 = to-u64 total in
     let exp-crlf = ref-find-crlf b start total in
-    let got-crlf-b = opt-nat-to-i32 (simd-find-crlf b start total) in
+    let got-crlf-b = opt-u64-to-i32 (simd-find-crlf b s64 e64) in
     let got-crlf-d = dma-find-crlf dma s32 e32 in
     let exp-cr = ref-find-byte b start total 13 in
-    let got-cr-b = opt-nat-to-i32 (simd-find-byte b start total 13) in
+    let got-cr-b = opt-u64-to-i32 (simd-find-byte b s64 e64 13) in
     let got-cr-d = dma-find-byte dma s32 e32 13 in
     eq-i32 got-crlf-b exp-crlf
       && eq-i32 got-crlf-d exp-crlf
@@ -374,7 +385,7 @@ module Main where
       bytes-set-u8 b 16 10
       else ()) in
     let _ = copy-bytes-to-dma b dma 0 in
-    let got-b = opt-nat-to-i32 (simd-find-crlf b 0 40) in
+    let got-b = opt-u64-to-i32 (simd-find-crlf b 0 40) in
     let got-d = dma-find-crlf dma 0 40 in
     eq-i32 got-b 15 && eq-i32 got-d 15
 
@@ -391,8 +402,8 @@ module Main where
       let _ = if pos < bytes-len b then bytes-set-u8 b pos ch else () in
       let _ = copy-bytes-to-dma b dma 0 in
       let exp = ref-scan-token b 0 total in
-      let got-b = simd-scan-http-token b 0 total in
-      let got-d = nat-from-i64 (u32-to-i64 (dma-scan-http-token dma 0 48)) in
+      let got-b = from-u64-nat (simd-scan-http-token b 0 48) in
+      let got-d = from-u32-nat (dma-scan-http-token dma 0 48) in
       if got-b == exp && got-d == exp then
         test-token-all256 dma (wrapping-add-u32 bv 1)
       else False
@@ -424,7 +435,7 @@ module Main where
       let s32 = wrapping-i64-to-u32 (nat-to-i64 start) in
       let e32 = wrapping-i64-to-u32 (nat-to-i64 total) in
       let exp = ref-scan-fv b start total in
-      let got-b = simd-scan-field-value b start total in
+      let got-b = simd-scan-field-value b (to-u64 start) (to-u64 total) in
       let got-d = dma-scan-field-value dma s32 e32 in
       if eq-i32 got-b exp && eq-i32 got-d exp then
         test-fv-all256 dma (wrapping-add-u32 bv 1)
@@ -443,19 +454,19 @@ module Main where
       let s32 = wrapping-i64-to-u32 (nat-to-i64 off) in
       let e32 = wrapping-i64-to-u32 (nat-to-i64 total) in
       -- Incomplete (no CR, no illegal) -> -1
-      let ok-inc = eq-i32 (simd-scan-field-value b off total) (-1) && eq-i32 (dma-scan-field-value dma s32 e32) (-1) in
+      let ok-inc = eq-i32 (simd-scan-field-value b (to-u64 off) (to-u64 total)) (-1) && eq-i32 (dma-scan-field-value dma s32 e32) (-1) in
       -- Bare '\n' at off + 19 -> -2
       let _ = if off + 19 < bytes-len b then bytes-set-u8 b (off + 19) 10 else () in
       let _ = copy-bytes-to-dma b dma 0 in
-      let ok-lf = eq-i32 (simd-scan-field-value b off total) (-2) && eq-i32 (dma-scan-field-value dma s32 e32) (-2) in
+      let ok-lf = eq-i32 (simd-scan-field-value b (to-u64 off) (to-u64 total)) (-2) && eq-i32 (dma-scan-field-value dma s32 e32) (-2) in
       -- NUL at off + 19 -> -2
       let _ = if off + 19 < bytes-len b then bytes-set-u8 b (off + 19) 0 else () in
       let _ = copy-bytes-to-dma b dma 0 in
-      let ok-nul = eq-i32 (simd-scan-field-value b off total) (-2) && eq-i32 (dma-scan-field-value dma s32 e32) (-2) in
+      let ok-nul = eq-i32 (simd-scan-field-value b (to-u64 off) (to-u64 total)) (-2) && eq-i32 (dma-scan-field-value dma s32 e32) (-2) in
       -- DEL (0x7F) at off + 19 -> -2
       let _ = if off + 19 < bytes-len b then bytes-set-u8 b (off + 19) 127 else () in
       let _ = copy-bytes-to-dma b dma 0 in
-      let ok-del = eq-i32 (simd-scan-field-value b off total) (-2) && eq-i32 (dma-scan-field-value dma s32 e32) (-2) in
+      let ok-del = eq-i32 (simd-scan-field-value b (to-u64 off) (to-u64 total)) (-2) && eq-i32 (dma-scan-field-value dma s32 e32) (-2) in
       if ok-inc && ok-lf && ok-nul && ok-del then test-fv-specials dma (off + 1) else False
 
   -- Differential test for `simd-ascii-eq-nocase` & `dma-ascii-eq-nocase` across lengths 0..64 and alignments.
@@ -487,14 +498,14 @@ module Main where
       let ao32 = wrapping-i64-to-u32 (nat-to-i64 a-off) in
       let bo32 = wrapping-i64-to-u32 (nat-to-i64 b-off) in
       let l32 = wrapping-i64-to-u32 (nat-to-i64 len) in
-      let ok-eq = simd-ascii-eq-nocase a a-off b b-off len && dma-ascii-eq-nocase dma-a ao32 dma-b bo32 l32 in
+      let ok-eq = simd-ascii-eq-nocase a (to-u64 a-off) b (to-u64 b-off) (to-u64 len) && dma-ascii-eq-nocase dma-a ao32 dma-b bo32 l32 in
       -- Flip one byte near the end and confirm inequality for len > 0.
       let ok-neq = (if len == 0 then True
         else
           let last = len - 1 in
           let _ = if b-off + last < bytes-len b then bytes-set-u8 b (b-off + last) 64 else () in
           let _ = copy-bytes-to-dma b dma-b 0 in
-          not (simd-ascii-eq-nocase a a-off b b-off len) && not (dma-ascii-eq-nocase dma-a ao32 dma-b bo32 l32)) in
+          not (simd-ascii-eq-nocase a (to-u64 a-off) b (to-u64 b-off) (to-u64 len)) && not (dma-ascii-eq-nocase dma-a ao32 dma-b bo32 l32)) in
       if ok-eq && ok-neq then test-ascii-eq-len dma-a dma-b (len + 1) else False
 
   main :: Unit ->{IO, MVar} Int
@@ -669,6 +680,15 @@ module Main where
       fill-pattern b (i + 1)
     else ()
 
+  to-u64 :: Nat -> U64
+  to-u64 n = if n <= 9223372036854775807 then wrapping-i64-to-u64 (nat-to-i64 n) else 0
+
+  from-u64-nat :: U64 -> Nat
+  from-u64-nat x = let xi = wrapping-u64-to-i64 x in if 0 <= xi then nat-from-i64 xi else 0
+
+  from-u32-nat :: U32 -> Nat
+  from-u32-nat x = let xi = u32-to-i64 x in if 0 <= xi then nat-from-i64 xi else 0
+
   -- Scalar RFC 6455 reference masking over `b[off..off+len)`.
   scalar-mask :: Bytes -> Nat -> Nat -> U32 -> Nat -> Unit
   scalar-mask b off len mask i =
@@ -708,9 +728,9 @@ module Main where
     let _ = scalar-mask ref off len mask 0 in
     let got = bytes-new total in
     let _ = bytes-copy-range got orig 0 0 total in
-    let _ = ws-mask-bytes-in-place got off len mask in
+    let _ = ws-mask-bytes-in-place got (to-u64 off) (to-u64 len) mask in
     let ok-bytes-masked = eq-i64 (bytes-compare got ref) 0 in
-    let _ = ws-mask-bytes-in-place got off len mask in
+    let _ = ws-mask-bytes-in-place got (to-u64 off) (to-u64 len) mask in
     let ok-bytes-inv = eq-i64 (bytes-compare got orig) 0 in
     let _ = copy-bytes-to-dma orig dma 0 in
     let dma-slice = wrapping-add-i64 dma (nat-to-i64 off) in

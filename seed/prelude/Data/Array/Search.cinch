@@ -82,9 +82,21 @@ module Data.Array.Search where
   -- | Find a key in ascending order. The callback compares an array element
   -- with the key, allowing a different key type. Duplicate keys return the first index.
   array-binary-search-by :: forall (e :: Row) a b. (a -> b ->{|e} Ordering) -> Array a -> b ->{|e} (Nat, Bool)
-  array-binary-search-by order items key = search-find (array-length items) (\i -> case array-get items i of
-    Some item -> case order item key of LT -> GT; EQ -> EQ; GT -> LT
-    None -> LT)
+  array-binary-search-by order items key =
+    let sz-u64 = case checked-nat-to-i64 (array-length items) of
+          Some s -> wrapping-i64-to-u64 s
+          None -> 0
+    in
+    case search-find sz-u64 (\i -> case checked-u64-to-i64 i of
+      Some idx -> if 0 <= idx then
+        case array-get items (nat-from-i64 idx) of
+          Some item -> case order item key of LT -> GT; EQ -> EQ; GT -> LT
+          None -> LT
+        else LT
+      None -> LT) of
+      (idx, found) -> case checked-u64-to-i64 idx of
+        Some i64 -> (if 0 <= i64 then nat-from-i64 i64 else 0, found)
+        None -> (0, found)
 
   -- | Find the first equivalent value or its insertion position using Compare.
   array-binary-search :: forall a. using (ordered :: Compare a) => Array a -> a -> (Nat, Bool)

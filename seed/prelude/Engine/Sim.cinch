@@ -149,11 +149,6 @@ module Engine.Sim where
   ev-heap-peek :: forall r. Heap r SimEvent ->{Mut r} Option SimEvent
   ev-heap-peek hp = heap-peek hp
 
-  -- | Non-inlined `Vec` indexed read barrier.
-  #[inline(never)]
-  vec-at :: forall r a. Vec r a -> Nat ->{Mut r} Option a
-  vec-at v i = vec-get v (nat-to-u64 i)
-
   -- | Non-inlined `HashTable` insert barrier.
   #[inline(never)]
   ht-put :: forall r k v. using (h :: Hash k, eq :: Eq k) => HashTable r k v -> k -> v ->{Mut r} Unit
@@ -624,21 +619,21 @@ module Engine.Sim where
     (fd-a, fd-b)
 
   -- | Push all bytes of `payload` into a TCP receive ring buffer.
-  tcp-push-bytes :: forall r. Deque r U8 -> Bytes -> Nat -> Nat ->{Mut r} Unit
+  tcp-push-bytes :: forall r. Deque r U8 -> Bytes -> I64 -> I64 ->{Mut r} Unit
   tcp-push-bytes buf payload i n =
-    if i < n && i < bytes-len payload then
-      let _ = deque-push-back buf (bytes-get-u8 payload i) in
-      tcp-push-bytes buf payload (i + 1) n
+    if 0 <= i && i < n && i < bytes-len-i64 payload then
+      let _ = deque-push-back buf (bytes-get-u8-at payload i) in
+      tcp-push-bytes buf payload (wrapping-add-i64 i 1) n
     else ()
 
   -- | Pop `n` bytes from a TCP receive ring buffer into `out`.
-  tcp-pop-bytes :: forall r. Deque r U8 -> Bytes -> Nat -> Nat ->{Mut r} Unit
+  tcp-pop-bytes :: forall r. Deque r U8 -> Bytes -> I64 -> I64 ->{Mut r} Unit
   tcp-pop-bytes buf out i n =
-    if i < n && i < bytes-len out then
+    if 0 <= i && i < n && i < bytes-len-i64 out then
       case dq-pop-front buf of
         Some byte ->
-          let _ = bytes-set-u8 out i byte in
-          tcp-pop-bytes buf out (i + 1) n
+          let _ = bytes-set-u8-at out i byte in
+          tcp-pop-bytes buf out (wrapping-add-i64 i 1) n
         None -> ()
     else ()
 
@@ -728,7 +723,7 @@ module Engine.Sim where
             let actual = (if partial then wrapping-u64-to-u32 (world-rng-range w 1 (u32-to-u64 want)) else want) in
             let n = u32-to-nat actual in
             let out = bytes-new n in
-            let _ = tcp-pop-bytes ep.tcp-rx-buf out 0 n in
+            let _ = tcp-pop-bytes ep.tcp-rx-buf out 0 (u32-to-i64 actual) in
             let _ = record-trace-bytes w 202 (wrapping-i64-to-u64 (i32-to-i64 fd.fd-raw)) out in
             Ok out
 
@@ -1084,46 +1079,47 @@ module Engine.Sim where
       Some disk ->
         if var-read disk.disk-closed then Err IoBadFd
         else
-          let total = bytes-len payload in
+          let total = wrapping-i64-to-u64 (bytes-len-i64 payload) in
           let sec-sz-u64 = u32-to-u64 disk.disk-sec-size in
           let disk-bytes = saturating-mul-u64 disk.disk-sec-count sec-sz-u64 in
           if ge-u64 byte-off disk-bytes then Err IoOther
           else
             let avail = saturating-sub-u64 disk-bytes byte-off in
-            let write-n = if lt-u64 avail (nat-to-u64 total) then u64-to-nat avail else total in
+            let write-n = if lt-u64 avail total then avail else total in
             let _ = pwrite-loop w disk payload byte-off 0 write-n in
-            Ok (nat-to-u32 write-n)
+            Ok (if lt-u64 write-n 4294967295 then wrapping-u64-to-u32 write-n else 4294967295)
 
   -- | Sector-by-sector helper for `sim-disk-pwrite`.
-  pwrite-loop :: forall r. SimWorld r -> SimDisk r -> Bytes -> U64 -> Nat -> Nat ->{Mut r} Unit
+  pwrite-loop :: forall r. SimWorld r -> SimDisk r -> Bytes -> U64 -> U64 -> U64 ->{Mut r} Unit
   pwrite-loop w disk payload cur-off pos rem =
-    if rem == 0 then ()
+    if eq-u64 rem 0 then ()
     else
       let sec-sz-u64 = u32-to-u64 disk.disk-sec-size in
-      let sec-sz-nat = u32-to-nat disk.disk-sec-size in
       case checked-div-u64 cur-off sec-sz-u64 of
         None -> ()
         Some sec-idx ->
           case checked-rem-u64 cur-off sec-sz-u64 of
             None -> ()
             Some in-sec-u64 ->
-              let in-sec = u64-to-nat in-sec-u64 in
-              let room = if in-sec < sec-sz-nat then sec-sz-nat - in-sec else 0 in
-              let step = if rem < room then rem else room in
-              if step == 0 then ()
+              let room = if lt-u64 in-sec-u64 sec-sz-u64 then wrapping-sub-u64 sec-sz-u64 in-sec-u64 else 0 in
+              let step = if lt-u64 rem room then rem else room in
+              if eq-u64 step 0 then ()
               else
                 let sec-key = u64-to-nat sec-idx in
                 let cur-sec = disk-read-raw-sector disk sec-key in
-                let _ = (if in-sec + step <= bytes-len cur-sec && pos + step <= bytes-len payload then
-                          bytes-copy-range cur-sec payload in-sec pos step
+                let in-sec-nat = u64-to-nat in-sec-u64 in
+                let pos-nat = u64-to-nat pos in
+                let step-nat = u64-to-nat step in
+                let _ = (if in-sec-nat + step-nat <= bytes-len cur-sec && pos-nat + step-nat <= bytes-len payload then
+                          bytes-copy-range cur-sec payload in-sec-nat pos-nat step-nat
                         else ()) in
                 let final-sec = maybe-bitflip-sector w cur-sec in
                 let already = ht-has disk.disk-volatile sec-key in
                 let _ = ht-put disk.disk-volatile sec-key final-sec in
                 let _ = if not already then vec-push disk.disk-volatile-keys sec-key else () in
                 let _ = record-trace-bytes w 401 sec-idx final-sec in
-                let next-rem = if step <= rem then rem - step else 0 in
-                pwrite-loop w disk payload (saturating-add-u64 cur-off (nat-to-u64 step)) (pos + step) next-rem
+                let next-rem = if le-u64 step rem then wrapping-sub-u64 rem step else 0 in
+                pwrite-loop w disk payload (saturating-add-u64 cur-off step) (wrapping-add-u64 pos step) next-rem
 
   -- | Read up to `req-len` bytes starting at `byte-off` across one or more
   -- sectors from the virtual disk.
@@ -1145,48 +1141,50 @@ module Engine.Sim where
           else
             let avail = saturating-sub-u64 disk-bytes byte-off in
             let req-u64 = u32-to-u64 req-len in
-            let read-n = u64-to-nat (if lt-u64 avail req-u64 then avail else req-u64) in
+            let read-u64 = if lt-u64 avail req-u64 then avail else req-u64 in
+            let read-n = u64-to-nat read-u64 in
             let out = bytes-new read-n in
-            let _ = pread-loop w disk out byte-off 0 read-n in
+            let _ = pread-loop w disk out byte-off 0 read-u64 in
             let _ = record-trace-bytes w 402 byte-off out in
             Ok out
 
   -- | Sector-by-sector helper for `sim-disk-pread`.
-  pread-loop :: forall r. SimWorld r -> SimDisk r -> Bytes -> U64 -> Nat -> Nat ->{Mut r} Unit
+  pread-loop :: forall r. SimWorld r -> SimDisk r -> Bytes -> U64 -> U64 -> U64 ->{Mut r} Unit
   pread-loop w disk out cur-off pos rem =
-    if rem == 0 then ()
+    if eq-u64 rem 0 then ()
     else
       let sec-sz-u64 = u32-to-u64 disk.disk-sec-size in
-      let sec-sz-nat = u32-to-nat disk.disk-sec-size in
       case checked-div-u64 cur-off sec-sz-u64 of
         None -> ()
         Some sec-idx ->
           case checked-rem-u64 cur-off sec-sz-u64 of
             None -> ()
             Some in-sec-u64 ->
-              let in-sec = u64-to-nat in-sec-u64 in
-              let room = if in-sec < sec-sz-nat then sec-sz-nat - in-sec else 0 in
-              let step = if rem < room then rem else room in
-              if step == 0 then ()
+              let room = if lt-u64 in-sec-u64 sec-sz-u64 then wrapping-sub-u64 sec-sz-u64 in-sec-u64 else 0 in
+              let step = if lt-u64 rem room then rem else room in
+              if eq-u64 step 0 then ()
               else
                 let sec-buf = disk-read-raw-sector disk (u64-to-nat sec-idx) in
-                let _ = (if pos + step <= bytes-len out && in-sec + step <= bytes-len sec-buf then
-                          bytes-copy-range out sec-buf pos in-sec step
+                let in-sec-nat = u64-to-nat in-sec-u64 in
+                let pos-nat = u64-to-nat pos in
+                let step-nat = u64-to-nat step in
+                let _ = (if pos-nat + step-nat <= bytes-len out && in-sec-nat + step-nat <= bytes-len sec-buf then
+                          bytes-copy-range out sec-buf pos-nat in-sec-nat step-nat
                         else ()) in
-                let next-rem = if step <= rem then rem - step else 0 in
-                pread-loop w disk out (saturating-add-u64 cur-off (nat-to-u64 step)) (pos + step) next-rem
+                let next-rem = if le-u64 step rem then wrapping-sub-u64 rem step else 0 in
+                pread-loop w disk out (saturating-add-u64 cur-off step) (wrapping-add-u64 pos step) next-rem
 
   -- | Flush every volatile sector in deterministic write order into `disk-durable`.
-  fsync-keys-loop :: forall r. SimDisk r -> Nat -> Nat ->{Mut r} Unit
+  fsync-keys-loop :: forall r. SimDisk r -> U64 -> U64 ->{Mut r} Unit
   fsync-keys-loop disk i n =
-    if i < n then
-      let _ = (case vec-at disk.disk-volatile-keys i of
+    if lt-u64 i n then
+      let _ = (case vec-get disk.disk-volatile-keys i of
                 None -> ()
                 Some sec-key ->
                   case ht-get disk.disk-volatile sec-key of
                     None -> ()
                     Some sec-buf -> ht-put disk.disk-durable sec-key sec-buf) in
-      fsync-keys-loop disk (i + 1) n
+      fsync-keys-loop disk (wrapping-add-u64 i 1) n
     else ()
 
   -- | Atomically promote all `volatile-pending` sectors to `durable-sectors`.
@@ -1197,11 +1195,11 @@ module Engine.Sim where
       Some disk ->
         if var-read disk.disk-closed then IoBadFd
         else
-          let count = u64-to-nat (vec-length disk.disk-volatile-keys) in
+          let count = vec-length disk.disk-volatile-keys in
           let _ = fsync-keys-loop disk 0 count in
           let _ = ht-clear disk.disk-volatile in
           let _ = vec-clear disk.disk-volatile-keys in
-          let _ = record-trace w 403 (wrapping-i64-to-u64 (i32-to-i64 fd.fd-raw)) (nat-to-u64 count) in
+          let _ = record-trace w 403 (wrapping-i64-to-u64 (i32-to-i64 fd.fd-raw)) count in
           IoOk
 
   -- | Build a torn sector containing the first half of `new-sec` and the second
@@ -1222,10 +1220,10 @@ module Engine.Sim where
 
   -- | Crash loop applying `disk-torn-sector-ppm` to each dirty volatile sector
   -- in deterministic write order, returning the count of torn sectors written.
-  crash-volatile-loop :: forall r. SimWorld r -> SimDisk r -> Nat -> Nat -> U32 ->{Mut r} U32
+  crash-volatile-loop :: forall r. SimWorld r -> SimDisk r -> U64 -> U64 -> U32 ->{Mut r} U32
   crash-volatile-loop w disk i n torn-acc =
-    if i < n then
-      let next-acc = (case vec-at disk.disk-volatile-keys i of
+    if lt-u64 i n then
+      let next-acc = (case vec-get disk.disk-volatile-keys i of
           None -> torn-acc
           Some sec-key ->
             case ht-get disk.disk-volatile sec-key of
@@ -1241,7 +1239,7 @@ module Engine.Sim where
                   let _ = record-trace-bytes w 406 (nat-to-u64 sec-key) torn in
                   wrapping-add-u32 torn-acc 1
                 else torn-acc) in
-      crash-volatile-loop w disk (i + 1) n next-acc
+      crash-volatile-loop w disk (wrapping-add-u64 i 1) n next-acc
     else torn-acc
 
   -- | Simulate an abrupt power-loss crash on virtual disk `fd`.
@@ -1256,14 +1254,14 @@ module Engine.Sim where
     case ht-get w.sim-disks (fd-to-nat fd) of
       None -> 0
       Some disk ->
-        let dirty-count = u64-to-nat (vec-length disk.disk-volatile-keys) in
+        let dirty-count = vec-length disk.disk-volatile-keys in
         let torn = crash-volatile-loop w disk 0 dirty-count 0 in
         let _ = ht-clear disk.disk-volatile in
         let _ = vec-clear disk.disk-volatile-keys in
         let ep = wrapping-add-u64 (var-read disk.disk-epoch) 1 in
         let _ = var-write disk.disk-epoch ep in
-        let _ = record-trace w 404 (wrapping-i64-to-u64 (i32-to-i64 fd.fd-raw)) (wrapping-add-u64 (wrapping-shl-u64 (u32-to-u64 torn) 32) (nat-to-u64 dirty-count)) in
-        nat-to-u32 dirty-count
+        let _ = record-trace w 404 (wrapping-i64-to-u64 (i32-to-i64 fd.fd-raw)) (wrapping-add-u64 (wrapping-shl-u64 (u32-to-u64 torn) 32) dirty-count) in
+        if lt-u64 dirty-count 4294967295 then wrapping-u64-to-u32 dirty-count else 4294967295
 
   -- | Number of `fsync`ed durable sectors currently stored on virtual disk `fd`.
   sim-disk-durable-count :: forall r. SimWorld r -> Fd ->{Mut r} U32
@@ -1404,7 +1402,7 @@ module Engine.Sim where
           Some ep ->
             if var-read ep.tcp-closed || var-read ep.tcp-reset then ()
             else
-              let _ = tcp-push-bytes ep.tcp-rx-buf chunk 0 (bytes-len chunk) in
+              let _ = tcp-push-bytes ep.tcp-rx-buf chunk 0 (bytes-len-i64 chunk) in
               wake-tcp-recvs w dst-fd
       EvTcpEof dst-fd ->
         case ht-get w.sim-tcps (fd-to-nat dst-fd) of

@@ -7,7 +7,6 @@ module Data.Unicode.Names where
   import Data.Unicode.Tables
   import Data.List
   import Data.Machine
-  import Data.Nat
   import Data.Option
   import Data.String
 
@@ -216,12 +215,12 @@ module Data.Unicode.Names where
               None
 
   -- | Count the exact unicode-category catalog keys, including documented aliases.
-  unicode-category-count :: Nat
+  unicode-category-count :: U64
   unicode-category-count = 38
 
   -- | Read one sorted immutable unicode-category key; invalid indices return None.
-  unicode-category-name :: Nat -> Option String
-  unicode-category-name index = if index < 38 then Some (unicode-category-key (wrapping-i64-to-u32 (nat-to-i64 index))) else None
+  unicode-category-name :: U64 -> Option String
+  unicode-category-name index = if lt-u64 index 38 then Some (unicode-category-key (wrapping-u64-to-u32 index)) else None
   -- | Select a shared immutable unicode-category literal through bounded shallow pages.
   unicode-category-key :: U32 -> String
   unicode-category-key index =
@@ -273,9 +272,9 @@ module Data.Unicode.Names where
     other -> ""
 
   -- | Collect the catalog keys in sorted order with bounded traversal stack.
-  unicode-category-names-from :: Nat -> List String -> List String
-  unicode-category-names-from count out = if count > 0 && count <= 38 then
-    let index = count - 1 in let key = unicode-category-key (wrapping-i64-to-u32 (nat-to-i64 index)) in
+  unicode-category-names-from :: U64 -> List String -> List String
+  unicode-category-names-from count out = if gt-u64 count 0 && le-u64 count 38 then
+    let index = wrapping-sub-u64 count 1 in let key = unicode-category-key (wrapping-u64-to-u32 index) in
     unicode-category-names-from index (Cons key out)
     else out
 
@@ -1159,12 +1158,12 @@ module Data.Unicode.Names where
                   None
 
   -- | Count the exact unicode-script catalog keys, including documented aliases.
-  unicode-script-count :: Nat
+  unicode-script-count :: U64
   unicode-script-count = 174
 
   -- | Read one sorted immutable unicode-script key; invalid indices return None.
-  unicode-script-name :: Nat -> Option String
-  unicode-script-name index = if index < 174 then Some (unicode-script-key (wrapping-i64-to-u32 (nat-to-i64 index))) else None
+  unicode-script-name :: U64 -> Option String
+  unicode-script-name index = if lt-u64 index 174 then Some (unicode-script-key (wrapping-u64-to-u32 index)) else None
   -- | Select a shared immutable unicode-script literal through bounded shallow pages.
   unicode-script-key :: U32 -> String
   unicode-script-key index =
@@ -1366,9 +1365,9 @@ module Data.Unicode.Names where
     other -> ""
 
   -- | Collect the catalog keys in sorted order with bounded traversal stack.
-  unicode-script-names-from :: Nat -> List String -> List String
-  unicode-script-names-from count out = if count > 0 && count <= 174 then
-    let index = count - 1 in let key = unicode-script-key (wrapping-i64-to-u32 (nat-to-i64 index)) in
+  unicode-script-names-from :: U64 -> List String -> List String
+  unicode-script-names-from count out = if gt-u64 count 0 && le-u64 count 174 then
+    let index = wrapping-sub-u64 count 1 in let key = unicode-script-key (wrapping-u64-to-u32 index) in
     unicode-script-names-from index (Cons key out)
     else out
 
@@ -1577,12 +1576,12 @@ module Data.Unicode.Names where
               None
 
   -- | Count the exact unicode-property catalog keys, including documented aliases.
-  unicode-property-count :: Nat
+  unicode-property-count :: U64
   unicode-property-count = 39
 
   -- | Read one sorted immutable unicode-property key; invalid indices return None.
-  unicode-property-name :: Nat -> Option String
-  unicode-property-name index = if index < 39 then Some (unicode-property-key (wrapping-i64-to-u32 (nat-to-i64 index))) else None
+  unicode-property-name :: U64 -> Option String
+  unicode-property-name index = if lt-u64 index 39 then Some (unicode-property-key (wrapping-u64-to-u32 index)) else None
   -- | Select a shared immutable unicode-property literal through bounded shallow pages.
   unicode-property-key :: U32 -> String
   unicode-property-key index =
@@ -1635,9 +1634,9 @@ module Data.Unicode.Names where
     other -> ""
 
   -- | Collect the catalog keys in sorted order with bounded traversal stack.
-  unicode-property-names-from :: Nat -> List String -> List String
-  unicode-property-names-from count out = if count > 0 && count <= 39 then
-    let index = count - 1 in let key = unicode-property-key (wrapping-i64-to-u32 (nat-to-i64 index)) in
+  unicode-property-names-from :: U64 -> List String -> List String
+  unicode-property-names-from count out = if gt-u64 count 0 && le-u64 count 39 then
+    let index = wrapping-sub-u64 count 1 in let key = unicode-property-key (wrapping-u64-to-u32 index) in
     unicode-property-names-from index (Cons key out)
     else out
 
@@ -1681,12 +1680,12 @@ module Data.Unicode.Names where
         None
 
   -- | Count the exact unicode-fold-category catalog keys, including documented aliases.
-  unicode-fold-category-count :: Nat
+  unicode-fold-category-count :: U64
   unicode-fold-category-count = 6
 
   -- | Read one sorted immutable unicode-fold-category key; invalid indices return None.
-  unicode-fold-category-name :: Nat -> Option String
-  unicode-fold-category-name index = if index < 6 then Some (unicode-fold-category-key (wrapping-i64-to-u32 (nat-to-i64 index))) else None
+  unicode-fold-category-name :: U64 -> Option String
+  unicode-fold-category-name index = if lt-u64 index 6 then Some (unicode-fold-category-key (wrapping-u64-to-u32 index)) else None
   -- | Select a shared immutable unicode-fold-category literal through bounded shallow pages.
   unicode-fold-category-key :: U32 -> String
   unicode-fold-category-key index =
@@ -1706,9 +1705,9 @@ module Data.Unicode.Names where
     other -> ""
 
   -- | Collect the catalog keys in sorted order with bounded traversal stack.
-  unicode-fold-category-names-from :: Nat -> List String -> List String
-  unicode-fold-category-names-from count out = if count > 0 && count <= 6 then
-    let index = count - 1 in let key = unicode-fold-category-key (wrapping-i64-to-u32 (nat-to-i64 index)) in
+  unicode-fold-category-names-from :: U64 -> List String -> List String
+  unicode-fold-category-names-from count out = if gt-u64 count 0 && le-u64 count 6 then
+    let index = wrapping-sub-u64 count 1 in let key = unicode-fold-category-key (wrapping-u64-to-u32 index) in
     unicode-fold-category-names-from index (Cons key out)
     else out
 
@@ -1737,12 +1736,12 @@ module Data.Unicode.Names where
         None
 
   -- | Count the exact unicode-fold-script catalog keys, including documented aliases.
-  unicode-fold-script-count :: Nat
+  unicode-fold-script-count :: U64
   unicode-fold-script-count = 3
 
   -- | Read one sorted immutable unicode-fold-script key; invalid indices return None.
-  unicode-fold-script-name :: Nat -> Option String
-  unicode-fold-script-name index = if index < 3 then Some (unicode-fold-script-key (wrapping-i64-to-u32 (nat-to-i64 index))) else None
+  unicode-fold-script-name :: U64 -> Option String
+  unicode-fold-script-name index = if lt-u64 index 3 then Some (unicode-fold-script-key (wrapping-u64-to-u32 index)) else None
   -- | Select a shared immutable unicode-fold-script literal through bounded shallow pages.
   unicode-fold-script-key :: U32 -> String
   unicode-fold-script-key index =
@@ -1759,9 +1758,9 @@ module Data.Unicode.Names where
     other -> ""
 
   -- | Collect the catalog keys in sorted order with bounded traversal stack.
-  unicode-fold-script-names-from :: Nat -> List String -> List String
-  unicode-fold-script-names-from count out = if count > 0 && count <= 3 then
-    let index = count - 1 in let key = unicode-fold-script-key (wrapping-i64-to-u32 (nat-to-i64 index)) in
+  unicode-fold-script-names-from :: U64 -> List String -> List String
+  unicode-fold-script-names-from count out = if gt-u64 count 0 && le-u64 count 3 then
+    let index = wrapping-sub-u64 count 1 in let key = unicode-fold-script-key (wrapping-u64-to-u32 index) in
     unicode-fold-script-names-from index (Cons key out)
     else out
 
@@ -3085,12 +3084,12 @@ module Data.Unicode.Names where
                     None
 
   -- | Count the exact unicode-table catalog keys, including documented aliases.
-  unicode-table-count :: Nat
+  unicode-table-count :: U64
   unicode-table-count = 262
 
   -- | Read one sorted immutable unicode-table key; invalid indices return None.
-  unicode-table-name :: Nat -> Option String
-  unicode-table-name index = if index < 262 then Some (unicode-table-key (wrapping-i64-to-u32 (nat-to-i64 index))) else None
+  unicode-table-name :: U64 -> Option String
+  unicode-table-name index = if lt-u64 index 262 then Some (unicode-table-key (wrapping-u64-to-u32 index)) else None
   -- | Select a shared immutable unicode-table literal through bounded shallow pages.
   unicode-table-key :: U32 -> String
   unicode-table-key index =
@@ -3394,9 +3393,9 @@ module Data.Unicode.Names where
     other -> ""
 
   -- | Collect the catalog keys in sorted order with bounded traversal stack.
-  unicode-table-names-from :: Nat -> List String -> List String
-  unicode-table-names-from count out = if count > 0 && count <= 262 then
-    let index = count - 1 in let key = unicode-table-key (wrapping-i64-to-u32 (nat-to-i64 index)) in
+  unicode-table-names-from :: U64 -> List String -> List String
+  unicode-table-names-from count out = if gt-u64 count 0 && le-u64 count 262 then
+    let index = wrapping-sub-u64 count 1 in let key = unicode-table-key (wrapping-u64-to-u32 index) in
     unicode-table-names-from index (Cons key out)
     else out
 
@@ -3452,13 +3451,13 @@ module Data.Unicode.Names where
     else None
 
   -- | Number of immutable category-alias observations.
-  unicode-category-alias-count :: Nat
+  unicode-category-alias-count :: U64
   unicode-category-alias-count = 42
 
   -- | Observe one sorted alias and its canonical category name; invalid indices return None.
-  unicode-category-alias-at :: Nat -> Option (String, String)
+  unicode-category-alias-at :: U64 -> Option (String, String)
   unicode-category-alias-at index =
-    if index == 0 then Some ("Cased_Letter", "LC")
+    if eq-u64 index 0 then Some ("Cased_Letter", "LC")
     else if index == 1 then Some ("Close_Punctuation", "Pe")
     else if index == 2 then Some ("Combining_Mark", "M")
     else if index == 3 then Some ("Connector_Punctuation", "Pc")

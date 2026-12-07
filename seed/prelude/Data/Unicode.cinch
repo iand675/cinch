@@ -11,7 +11,6 @@ module Data.Unicode where
   import Data.Char
   import Data.List
   import Data.Machine
-  import Data.Nat
   import Data.Option
   import Data.String
 
@@ -65,9 +64,9 @@ module Data.Unicode where
     None -> case unicode-category-canonical name of None -> None; Some canonical -> unicode-category canonical
 
   -- | Collect standard case observations in source order with bounded traversal stack.
-  case-ranges-from :: Nat -> List UnicodeCaseRange -> List UnicodeCaseRange
-  case-ranges-from count out = if count > 0 then
-    let index = count - 1 in case unicode-case-range-at index of
+  case-ranges-from :: U64 -> List UnicodeCaseRange -> List UnicodeCaseRange
+  case-ranges-from count out = if gt-u64 count 0 then
+    let index = wrapping-sub-u64 count 1 in case unicode-case-range-at index of
       None -> out
       Some rule -> case-ranges-from index (Cons rule out)
     else out
@@ -77,9 +76,9 @@ module Data.Unicode where
   unicode-case-ranges unit = case-ranges-from unicode-case-range-count Nil
 
   -- | Collect an immutable override set's observations in original order.
-  special-ranges-from :: UnicodeSpecialCase -> Nat -> List UnicodeCaseRange -> List UnicodeCaseRange
-  special-ranges-from special count out = if count > 0 then
-    let index = count - 1 in case unicode-special-case-range-at special index of
+  special-ranges-from :: UnicodeSpecialCase -> U64 -> List UnicodeCaseRange -> List UnicodeCaseRange
+  special-ranges-from special count out = if gt-u64 count 0 then
+    let index = wrapping-sub-u64 count 1 in case unicode-special-case-range-at special index of
       None -> out
       Some rule -> special-ranges-from special index (Cons rule out)
     else out
@@ -89,9 +88,9 @@ module Data.Unicode where
   unicode-special-case-ranges special = special-ranges-from special (unicode-special-case-count special) Nil
 
   -- | Collect one table's 16-bit observations using its indexed copied view.
-  small-ranges-from :: UnicodeRangeTable -> Nat -> List UnicodeRange16 -> List UnicodeRange16
-  small-ranges-from table count out = if count > 0 then
-    let index = count - 1 in case unicode-range16-at table index of
+  small-ranges-from :: UnicodeRangeTable -> U64 -> List UnicodeRange16 -> List UnicodeRange16
+  small-ranges-from table count out = if gt-u64 count 0 then
+    let index = wrapping-sub-u64 count 1 in case unicode-range16-at table index of
       None -> out
       Some span -> small-ranges-from table index (Cons span out)
     else out
@@ -101,9 +100,9 @@ module Data.Unicode where
   unicode-range16-ranges table = small-ranges-from table (unicode-range16-count table) Nil
 
   -- | Collect one table's supplementary-plane observations with bounded traversal stack.
-  wide-ranges-from :: UnicodeRangeTable -> Nat -> List UnicodeRange32 -> List UnicodeRange32
-  wide-ranges-from table count out = if count > 0 then
-    let index = count - 1 in case unicode-range32-at table index of
+  wide-ranges-from :: UnicodeRangeTable -> U64 -> List UnicodeRange32 -> List UnicodeRange32
+  wide-ranges-from table count out = if gt-u64 count 0 then
+    let index = wrapping-sub-u64 count 1 in case unicode-range32-at table index of
       None -> out
       Some span -> wide-ranges-from table index (Cons span out)
     else out
@@ -127,9 +126,9 @@ module Data.Unicode where
   unicode-print-ranges = category-tables ["L", "M", "N", "P", "S"]
 
   -- | Collect all exact category aliases in sorted key order without a constant constructor chain.
-  aliases-from :: Nat -> List (String, String) -> List (String, String)
-  aliases-from count out = if count > 0 then
-    let index = count - 1 in case unicode-category-alias-at index of
+  aliases-from :: U64 -> List (String, String) -> List (String, String)
+  aliases-from count out = if gt-u64 count 0 then
+    let index = wrapping-sub-u64 count 1 in case unicode-category-alias-at index of
       None -> out
       Some pair -> aliases-from index (Cons pair out)
     else out
@@ -142,11 +141,11 @@ module Data.Unicode where
   unicode-case-error-message :: UnicodeCaseError -> String
   unicode-case-error-message error =
     let reason = case error of UnicodeCaseInvalidBounds index -> "invalid scalar source bounds"; UnicodeCaseInvalidOrder index -> "overlapping or unordered case ranges"; UnicodeCaseInvalidMapping index -> "case delta leaves scalar domain"; UnicodeCaseInvalidAlternating index -> "invalid alternating case mapping"; UnicodeCaseTooManyRules index -> "too many case rules" in
-    string-concat reason (string-concat " at rule " (nat-to-string (unicode-case-error-index error)))
+    string-concat reason (string-concat " at rule " (string-from-u64 (unicode-case-error-index error)))
 
   -- | Format a precise checked custom-range construction failure without reading invalid backing storage.
   unicode-range-error-message :: UnicodeRangeError -> String
   unicode-range-error-message error = case error of
     UnicodeRangeInvalidLatinOffset supplied -> "invalid Latin-1 prefix count"
     other -> let reason = case other of UnicodeRangeInvalidBounds wide index -> "invalid Unicode range bounds"; UnicodeRangeZeroStride wide index -> "zero Unicode range stride"; UnicodeRangeInvalidOrder wide index -> "overlapping or unordered Unicode ranges"; UnicodeRangeTooManyRecords wide index -> "too many Unicode range records"; UnicodeRangeInvalidLatinOffset supplied -> "invalid Latin-1 prefix count" in
-      string-concat reason (string-concat " at interval " (nat-to-string (unicode-range-error-index other)))
+      string-concat reason (string-concat " at interval " (string-from-u64 (unicode-range-error-index other)))

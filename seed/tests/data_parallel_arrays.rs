@@ -372,7 +372,7 @@ fn metal_gpu_resident_stencil_histogram_pipeline_in_idiomatic_cinch() {
       Err _ -> 1
       Ok dev -> case device-upload dev imgs of
         Err _ -> 2
-        Ok d-in -> case device-stencil-histogram-u8 dev d-in frames h w weights 9 EdgeClamp 2 256 of
+        Ok d-in -> case device-stencil-histogram-u8 dev d-in 32 32 32 weights 9 EdgeClamp 2 256 of
           Err _ -> 3
           Ok d-hist -> case device-download-u32 dev d-hist of
             Err _ -> 4
@@ -388,7 +388,7 @@ fn metal_gpu_resident_stencil_histogram_pipeline_in_idiomatic_cinch() {
                   imgs2 = array-tabulate-u8 (f2 * h2 * w2) (\i -> if i <= 10000000 then wrapping-i64-to-u8 (wrapping-mul-i64 (nat-to-i64 i) 13) else 0)
                   ok2 = case device-upload dev imgs2 of
                     Err _ -> False
-                    Ok d2-in -> case device-stencil-histogram-u8 dev d2-in f2 h2 w2 weights 9 EdgeClamp 2 256 of
+                    Ok d2-in -> case device-stencil-histogram-u8 dev d2-in 2 256 256 weights 9 EdgeClamp 2 256 of
                       Err _ -> False
                       Ok d2-hist -> case device-download-u32 dev d2-hist of
                         Err _ -> False

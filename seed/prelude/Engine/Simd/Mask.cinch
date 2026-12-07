@@ -38,6 +38,17 @@ module Engine.Simd.Mask where
   -- 1. Bytes in-place WebSocket masking (16B SIMD + 4B + 1B tail)
   -- =========================================================================
 
+  #[inline(always)]
+  #[no-alloc]
+  clamp-u64-to-len :: U64 -> (b :: Bytes) -> refined (r <= bytes-len b) Nat
+  clamp-u64-to-len x b =
+    let bl = bytes-len b in
+    let bl-u = wrapping-i64-to-u64 (bytes-len-i64 b) in
+    if le-u64 x bl-u then
+      let xi = wrapping-u64-to-i64 x in
+      if 0 <= xi && nat-from-i64 xi <= bl then nat-from-i64 xi else bl
+    else bl
+
   #[no-alloc]
   ws-mask-bytes-tail1 :: using (end <= bytes-len b) => (b :: Bytes) -> (pos :: I64) -> (end :: Nat) -> U32 -> Unit
   ws-mask-bytes-tail1 b pos end mask =
@@ -74,41 +85,43 @@ module Engine.Simd.Mask where
       else ws-mask-bytes-tail4 b pos lim4 end mask
     else ()
 
-  #[inline(always)]
-  #[no-alloc]
-  clamp-to-len :: (x :: Nat) -> (b :: Bytes) -> refined (r <= bytes-len b) Nat
-  clamp-to-len x b = if x <= bytes-len b then x else bytes-len b
-
   -- | Mask/unmask `b[off..off+len)` (clamped to `bytes-len b`) in place with the
   -- little-endian 4-byte WebSocket `mask`. Involution: applying twice restores `b`.
   #[no-alloc]
-  ws-mask-bytes-in-place :: Bytes -> Nat -> Nat -> U32 -> Unit
+  ws-mask-bytes-in-place :: Bytes -> U64 -> U64 -> U32 -> Unit
   ws-mask-bytes-in-place b off len mask =
-    let start-n = clamp-to-len off b in
-    let end-n = clamp-to-len (start-n + len) b in
-    if start-n < end-n then
-      let s = nat-to-i64 start-n in
-      if 16 <= end-n then
+    let bl-u = wrapping-i64-to-u64 (bytes-len-i64 b) in
+    let start-u = if le-u64 off bl-u then off else bl-u in
+    let rem = wrapping-sub-u64 bl-u start-u in
+    let actual = if le-u64 len rem then len else rem in
+    let end-u = wrapping-add-u64 start-u actual in
+    let end = clamp-u64-to-len end-u b in
+    let s = wrapping-u64-to-i64 start-u in
+    if 0 <= s && nat-from-i64 s < end then
+      if 16 <= end then
         let mask128 = simd-u32x4-splat mask in
-        ws-mask-bytes-loop16 b s (end-n - 16) (end-n - 4) end-n mask128 mask
-      else if 4 <= end-n then
-        ws-mask-bytes-tail4 b s (end-n - 4) end-n mask
+        ws-mask-bytes-loop16 b s (end - 16) (end - 4) end mask128 mask
+      else if 4 <= end then
+        ws-mask-bytes-tail4 b s (end - 4) end mask
       else
-        ws-mask-bytes-tail1 b s end-n mask
+        ws-mask-bytes-tail1 b s end mask
     else ()
 
   -- | Phase-aware streaming variant: rotates `mask` by `phase`, masks `b[off..off+len)`
   -- in place, and returns the rotated mask key ready for the next contiguous chunk.
   #[no-alloc]
-  ws-mask-bytes-in-place-at-phase :: Bytes -> Nat -> Nat -> U32 -> U32 -> U32
+  ws-mask-bytes-in-place-at-phase :: Bytes -> U64 -> U64 -> U32 -> U32 -> U32
   ws-mask-bytes-in-place-at-phase b off len mask phase =
     let rotated = ws-mask-rotate mask phase in
-    let start-n = clamp-to-len off b in
-    let end-n = clamp-to-len (start-n + len) b in
-    if start-n < end-n then
-      let actual = end-n - start-n in
-      let _ = ws-mask-bytes-in-place b start-n actual rotated in
-      ws-mask-rotate rotated (wrapping-i64-to-u32 (nat-to-i64 actual))
+    let bl = bytes-len-i64 b in
+    let bl-u = wrapping-i64-to-u64 bl in
+    if lt-u64 off bl-u then
+      let rem = wrapping-sub-u64 bl-u off in
+      let actual = if le-u64 len rem then len else rem in
+      if gt-u64 actual 0 then
+        let _ = ws-mask-bytes-in-place b off actual rotated in
+        ws-mask-rotate rotated (wrapping-u64-to-u32 (bit-and-u64 actual 3))
+      else rotated
     else rotated
 
   -- =========================================================================
