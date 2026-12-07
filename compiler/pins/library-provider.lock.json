@@ -1,9 +1,9 @@
 {
-  "commit": "82cc0426a57bba49bf2648df8b4542389b408e5e",
-  "description": "ABI 10 packed provider with fast-compact, aeson-json-generics, full Lean/Verus proof system, and defunctionalization/LSS optimization phases 1-12c.",
-  "revision": "82cc0426a57bba49bf2648df8b4542389b408e5e",
+  "commit": "3dfa25bf0f075ffc8025b70f099661e960cabb2d",
+  "description": "ABI 10 packed provider with LSS phases 1-12c, 63da412 perf + UnitSpill noreturn fix, concurrent stdlib/fibers, and private constructor interfaces.",
+  "revision": "3dfa25bf0f075ffc8025b70f099661e960cabb2d",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "bb5f6125265f1632aa771648caff8a05d71a9d429d23a9a4574291e2f3c08ecc",
-  "source_sha256": "bb5f6125265f1632aa771648caff8a05d71a9d429d23a9a4574291e2f3c08ecc"
+  "source_hash": "1617a03439bab38288896da49a7bbeb6c17301caea8d14de710d20097a1d6ee2",
+  "source_sha256": "1617a03439bab38288896da49a7bbeb6c17301caea8d14de710d20097a1d6ee2"
 }

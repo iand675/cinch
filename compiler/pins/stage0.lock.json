@@ -1,11 +1,11 @@
 {
-  "commit": "82cc0426a57bba49bf2648df8b4542389b408e5e",
-  "description": "ABI 10 seed with fast-compact, aeson-json-generics, full Lean/Verus proof system, and defunctionalization/LSS optimization phases 1-12c.",
+  "commit": "3dfa25bf0f075ffc8025b70f099661e960cabb2d",
+  "description": "ABI 10 seed with LSS phases 1-12c, 63da412 Stage 0 RSS/time perf + UnitSpill noreturn fix, Salsa query cache, concurrent stdlib/fibers, and private constructor interfaces.",
   "patch": "compiler/seed/stage0.patch",
   "patch_sha256": "e6d92d662b708b720d4b30109f1bda620ec140f45f00928bd67aaa1e6054daf8",
-  "revision": "82cc0426a57bba49bf2648df8b4542389b408e5e",
+  "revision": "3dfa25bf0f075ffc8025b70f099661e960cabb2d",
   "runtime_abi": 10,
   "schema": 1,
-  "source_hash": "c27ca15edf26148539e650b1f3a8d710bde15bec63312f439a79d342315538fa",
-  "source_sha256": "c27ca15edf26148539e650b1f3a8d710bde15bec63312f439a79d342315538fa"
+  "source_hash": "3721828a62b99e030d16d0baed7dac7e61a811b08b776cda259275d15ea900d5",
+  "source_sha256": "3721828a62b99e030d16d0baed7dac7e61a811b08b776cda259275d15ea900d5"
 }
