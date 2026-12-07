@@ -4172,6 +4172,128 @@ struct UnitScan {
     /// closure nobody takes needs no apply stub, which is the largest
     /// single piece of a small unit's output.
     closures_taken: BTreeSet<String>,
+    /// Compact control-flow summary extracted before `UnitSpill` clears
+    /// `allocas`/`code`, so interprocedural `noreturn` classification works
+    /// identically on spilled and in-memory units without retaining IR text.
+    cfg: BodyCfg,
+}
+
+#[derive(Clone, Debug, Default)]
+struct CfgBlock {
+    calls: Vec<String>,
+    returns: bool,
+    succ: Vec<u32>,
+}
+
+#[derive(Clone, Debug, Default)]
+struct BodyCfg {
+    blocks: Vec<CfgBlock>,
+}
+
+impl BodyCfg {
+    fn from_text(text: &str, units: &HashSet<String>, extra: Option<&str>) -> Self {
+        fn intern<'a>(
+            lbl: &'a str,
+            map: &mut HashMap<&'a str, u32>,
+            blks: &mut Vec<CfgBlock>,
+        ) -> u32 {
+            if let Some(&id) = map.get(lbl) {
+                id
+            } else {
+                let id = blks.len() as u32;
+                map.insert(lbl, id);
+                blks.push(CfgBlock::default());
+                id
+            }
+        }
+        let mut label_to_idx: HashMap<&str, u32> = HashMap::new();
+        let mut blocks: Vec<CfgBlock> = Vec::new();
+        let mut current = intern("entry", &mut label_to_idx, &mut blocks);
+        let mut dead = false;
+        let mut in_switch = false;
+        for line in text.lines() {
+            let line = line.trim();
+            if let Some(label) = line.strip_suffix(':') {
+                current = intern(label, &mut label_to_idx, &mut blocks);
+                dead = false;
+                in_switch = false;
+                continue;
+            }
+            if dead {
+                continue;
+            }
+            if line == "unreachable" {
+                dead = true;
+                continue;
+            }
+            if line.contains("call ") {
+                if let Some(sym) = callee_symbol(line) {
+                    if matches!(sym.as_str(), "cinch_panic" | "exit" | "__cinch_blackhole") {
+                        dead = true;
+                        continue;
+                    }
+                    if (units.contains(&sym) || extra == Some(sym.as_str()))
+                        && !blocks[current as usize].calls.iter().any(|c| c == &sym)
+                    {
+                        blocks[current as usize].calls.push(sym);
+                    }
+                }
+            }
+            if line.starts_with("ret ") || line == "ret void" {
+                blocks[current as usize].returns = true;
+            }
+            if in_switch
+                || line.starts_with("br label %")
+                || line.starts_with("br i1")
+                || line.starts_with("switch ")
+            {
+                for part in line.split("label %").skip(1) {
+                    if let Some(target) = part
+                        .split(|c: char| c == ',' || c == ']' || c.is_whitespace())
+                        .next()
+                        .filter(|t| !t.is_empty())
+                    {
+                        let tid = intern(target, &mut label_to_idx, &mut blocks);
+                        blocks[current as usize].succ.push(tid);
+                    }
+                }
+                if line.starts_with("switch ") && line.contains('[') && !line.contains(']') {
+                    in_switch = true;
+                } else if in_switch && line.contains(']') {
+                    in_switch = false;
+                }
+            }
+        }
+        Self { blocks }
+    }
+
+    fn never_returns(&self, noreturn_callees: &HashSet<&str>) -> bool {
+        if self.blocks.is_empty() {
+            return true;
+        }
+        let mut seen = vec![false; self.blocks.len()];
+        let mut stack = vec![0u32];
+        while let Some(idx) = stack.pop() {
+            let i = idx as usize;
+            if seen[i] {
+                continue;
+            }
+            seen[i] = true;
+            let block = &self.blocks[i];
+            if block
+                .calls
+                .iter()
+                .any(|c| noreturn_callees.contains(c.as_str()))
+            {
+                continue;
+            }
+            if block.returns {
+                return false;
+            }
+            stack.extend(block.succ.iter().copied());
+        }
+        true
+    }
 }
 
 /// The memory class of one unit (the `memory(...)` function attribute).
@@ -4623,113 +4745,8 @@ fn scan_body(text: &str, units: &HashSet<String>, extra: Option<&str>) -> UnitSc
             scan.poison = true;
         }
     }
+    scan.cfg = BodyCfg::from_text(text, units, extra);
     scan
-}
-
-/// Whether the lowered body has no returning path, for `noreturn`.
-///
-/// The proof is a reachability walk over the body's own blocks: start at
-/// `entry`, follow every successor of every reachable terminator, and ask
-/// whether any reachable block ends in `ret`. A body whose every
-/// reachable path ends in `unreachable` (or in a call the module marks
-/// `noreturn`, which the emitter always follows with `unreachable`)
-/// never returns, so the attribute restates the control flow rather than
-/// a claim about it.
-///
-/// The walk reads the emitted text because that is the artifact the
-/// attribute describes. `Builder` already guarantees every block is
-/// terminated (`start` clears the flag and `line` sets it on a
-/// terminator), so a successor set is complete: a `br` names all of its
-/// targets, a `switch` names every case and its default, and a `ret` or
-/// `unreachable` names none.
-fn body_never_returns(text: &str, noreturn_callees: &HashSet<&str>) -> bool {
-    use std::collections::HashMap;
-    // One entry per block: the successors its terminator names, and
-    // whether that terminator is a return.
-    let mut succ: HashMap<&str, Vec<&str>> = HashMap::new();
-    let mut returns: HashMap<&str, bool> = HashMap::new();
-    // The emitted body starts in `entry`, and `Builder::finish` writes
-    // that label explicitly. A body with no further labels is one block,
-    // so `entry` is the current block from the first line: an
-    // instruction before any label belongs to it.
-    let mut current: &str = "entry";
-    let mut dead = false;
-    let mut in_switch = false;
-    succ.entry("entry").or_default();
-    returns.entry("entry").or_insert(false);
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(label) = line.strip_suffix(':') {
-            // A label opens a block. Register it even when it has no
-            // terminator, so a branch to it cannot be mistaken for a
-            // missing block.
-            current = label;
-            dead = false;
-            in_switch = false;
-            succ.entry(label).or_default();
-            returns.entry(label).or_insert(false);
-            continue;
-        }
-        if dead {
-            continue;
-        }
-        let block = current;
-        if line == "unreachable" {
-            dead = true;
-            continue;
-        }
-        if line.contains("call ") {
-            if let Some(sym) = callee_symbol(line) {
-                if matches!(
-                    sym.as_str(),
-                    "cinch_panic" | "exit" | "__cinch_blackhole"
-                ) || noreturn_callees.contains(sym.as_str())
-                {
-                    dead = true;
-                    continue;
-                }
-            }
-        }
-        if line.starts_with("ret ") || line == "ret void" {
-            returns.insert(block, true);
-        }
-        if in_switch
-            || line.starts_with("br label %")
-            || line.starts_with("br i1")
-            || line.starts_with("switch ")
-        {
-            for part in line.split("label %").skip(1) {
-                if let Some(target) = part
-                    .split(|c: char| c == ',' || c == ']' || c.is_whitespace())
-                    .next()
-                    .filter(|t| !t.is_empty())
-                {
-                    succ.entry(block).or_default().push(target);
-                }
-            }
-            if line.starts_with("switch ") && line.contains('[') && !line.contains(']') {
-                in_switch = true;
-            } else if in_switch && line.contains(']') {
-                in_switch = false;
-            }
-        }
-    }
-    // Reachability from the entry block.
-    let mut seen: HashSet<&str> = HashSet::new();
-    let mut stack: Vec<&str> = vec!["entry"];
-    while let Some(block) = stack.pop() {
-        if !seen.insert(block) {
-            continue;
-        }
-        if returns.get(block).copied().unwrap_or(false) {
-            // A live return: some input reaches it.
-            return false;
-        }
-        if let Some(next) = succ.get(block) {
-            stack.extend(next.iter().copied());
-        }
-    }
-    true
 }
 
 /// The units that may call themselves back, for `norecurse`.
@@ -4820,18 +4837,14 @@ fn classify_units(units: &[EmittedUnit]) -> HashMap<String, UnitClass> {
     let mut out: HashMap<String, UnitClass> = HashMap::new();
     let recursive = recursive_units(units);
     // Compute `noreturn` as a control-flow-sensitive interprocedural fixed
-    // point: a unit never returns only when every reachable path in its
-    // body hits `unreachable` or a callee already proven `noreturn`.
-    let bodies: Vec<String> = units
-        .iter()
-        .map(|u| format!("{}{}", u.allocas, u.code))
-        .collect();
+    // point using each unit's pre-extracted compact CFG summary (immune to
+    // `UnitSpill` disk spilling and without duplicating body strings in RAM).
     let mut noreturn_units: HashSet<&str> = HashSet::new();
     loop {
         let mut added = false;
-        for (u, body) in units.iter().zip(&bodies) {
+        for u in units {
             if !noreturn_units.contains(u.name.as_str())
-                && body_never_returns(body, &noreturn_units)
+                && u.scan.cfg.never_returns(&noreturn_units)
             {
                 noreturn_units.insert(u.name.as_str());
                 added = true;
@@ -22606,5 +22619,48 @@ mod counted_primitive_occurrence_tests {
             !hot_block.contains("i64 16\n  store i64 "),
             "already_set must elide field 2 (r) store on reuse hit:\n{hot_block}"
         );
+    }
+
+    #[test]
+    fn streaming_spilled_units_do_not_falsely_get_noreturn() {
+        use crate::driver::{driver_opts, DriverOptions, Mode};
+        let dir = std::env::temp_dir().join(format!("cinch_spill_noreturn_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("Main.cinch");
+        let ll = dir.join("Main.ll");
+        std::fs::write(
+            &src,
+            "module Main where\n\
+             \x20\x20add1 :: Int -> Int\n\
+             \x20\x20add1 x = x + 1\n\
+             \x20\x20main :: Int\n\
+             \x20\x20main = add1 41\n",
+        )
+        .unwrap();
+        let status = driver_opts(Mode::EmitIr, &src, Some(&ll), &DriverOptions::default()).unwrap();
+        assert_eq!(status, 0);
+        let ir = std::fs::read_to_string(&ll).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        // Extract the attribute group used by Main.main and verify it is NOT marked `noreturn`.
+        let main_line = ir
+            .lines()
+            .find(|l| l.starts_with("define ") && l.contains("@\"Main.main\""))
+            .expect("Main.main define in streamed IR");
+        if let Some(hash_pos) = main_line.rfind('#') {
+            let grp: String = main_line[hash_pos..]
+                .chars()
+                .take_while(|c| *c == '#' || c.is_ascii_digit())
+                .collect();
+            let attr_prefix = format!("attributes {grp} = ");
+            let attr_line = ir
+                .lines()
+                .find(|l| l.starts_with(&attr_prefix))
+                .expect("attribute group for Main.main");
+            assert!(
+                !attr_line.contains("noreturn"),
+                "streaming spilled unit Main.main must not be marked noreturn: {attr_line}"
+            );
+        }
     }
 }
