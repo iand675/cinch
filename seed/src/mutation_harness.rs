@@ -515,7 +515,8 @@ module Main where
         let executable = temporary.path().join("tests");
         std::fs::write(&ir, crate::codegen::emit_for(&profile, &program).unwrap()).unwrap();
         let runtime = crate::driver::ensure_runtime().unwrap();
-        let link = std::process::Command::new("clang")
+        let clang = std::env::var("CINCH_CLANG").unwrap_or_else(|_| "clang".to_string());
+        let link = std::process::Command::new(clang)
             .args(["-O0", "-Wno-override-module"]).arg(&ir).arg(runtime)
             .arg("-o").arg(&executable).args(["-lpthread", "-lm"]).output().unwrap();
         assert!(link.status.success(), "{}", String::from_utf8_lossy(&link.stderr));

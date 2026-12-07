@@ -28,7 +28,7 @@ module Cinch.TemporalMc.Types where
   import Text.Scan (string-starts-with)
   import Text.Show (int-to-string, char-string)
 
-  export CheckedMachineContract, CheckedMachineInput, CheckedRefinesInput, ExploredMachine, ExploredMeta
+  export CheckedMachineContract, CheckedMachineInput, CheckedRefinesInput, ExploredMachine, ExploredMeta, McByteBuffer, McMatch
   export Footprint, FootprintKnown, FootprintOpaque, McActionInput, McActionReport, McActionReturn, McAlways
   export McBool, McByteLiteral, McBytes, McCallable, McCaptured, McChar, McClosure, McContext
   export McContractReport, McDeadlockFree, McDefined, McDictionary, McDictionaryObject, McDictionaryRef

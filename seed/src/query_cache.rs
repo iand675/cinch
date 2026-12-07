@@ -243,12 +243,23 @@ pub fn compute_epoch_key(
         }
     }
     for obj in &opts.package_objects {
-        hash_file_identity(&mut h, "pkg_obj", obj, true);
+        hash_package_object_family(&mut h, "pkg_obj", obj);
+    }
+    for obj in &opts.lent_objects {
+        hash_package_object_family(&mut h, "lent_obj", obj);
     }
     if let Some(ref iface_opt) = opts.interface_optimisations {
         hash_file_identity(&mut h, "iface_opt", iface_opt, true);
     }
     hex_digest(h)
+}
+
+fn hash_package_object_family(h: &mut Sha256, label: &str, obj: &Path) {
+    hash_file_identity(h, label, obj, true);
+    let exec_cpk = obj.with_file_name("build").join("package.cpk");
+    hash_file_identity(h, "exec_cpk", &exec_cpk, true);
+    let sibling_cpk = obj.with_extension("cpk");
+    hash_file_identity(h, "sibling_cpk", &sibling_cpk, true);
 }
 
 pub fn compute_link_key(
@@ -274,7 +285,10 @@ pub fn compute_link_key(
         }
     }
     for obj in &opts.package_objects {
-        hash_file_identity(&mut h, "pkg_obj", obj, true);
+        hash_package_object_family(&mut h, "pkg_obj", obj);
+    }
+    for obj in &opts.lent_objects {
+        hash_package_object_family(&mut h, "lent_obj", obj);
     }
     for obj in &opts.native_objects {
         hash_file_identity(&mut h, "native_obj", obj, true);
@@ -291,15 +305,14 @@ pub struct BuildCacheEntry {
     pub ir_sha256: String,
     pub link_key: String,
     pub out_sha256: String,
-    pub ir: String,
 }
 
 pub enum CacheLookup {
-    /// Both IR and linked output binary are intact and up to date.
+    /// Both IR on disk and linked output binary are intact and up to date.
     UpToDate,
-    /// Cached LLVM IR is valid; caller only needs to re-link `<out>`.
-    IrHit { ir: String, ir_sha256: String },
-    /// Cache absent, corrupt, or invalidated.
+    /// Verified LLVM IR on disk is intact; caller only needs to re-link `<out>`.
+    IrHit { ir_sha256: String },
+    /// Cache absent, corrupt, invalidated, or `<ir>` on disk missing/damaged.
     Miss,
 }
 
@@ -315,10 +328,29 @@ fn load_entry(cache_path: &Path) -> Option<BuildCacheEntry> {
         ir_sha256: json.get_str("ir_sha256")?.to_string(),
         link_key: json.get_str("link_key").unwrap_or("").to_string(),
         out_sha256: json.get_str("out_sha256").unwrap_or("").to_string(),
-        ir: json.get_str("ir")?.to_string(),
     })
 }
 
+/// Check whether an emitted `<ir_path>` on disk is intact and up to date for
+/// `Mode::EmitIr` without re-reading or duplicating IR in the metadata sidecar.
+pub fn lookup_emit_ir(
+    cache_path: &Path,
+    ir_path: &Path,
+    expected_epoch: &str,
+    expected_tokens_hash: &str,
+) -> bool {
+    let Some(entry) = load_entry(cache_path) else {
+        return false;
+    };
+    if entry.epoch != expected_epoch || entry.tokens_hash != expected_tokens_hash {
+        return false;
+    }
+    std::fs::read(ir_path)
+        .map(|b| sha256_bytes(&b) == entry.ir_sha256)
+        .unwrap_or(false)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn lookup_build(
     cache_path: &Path,
     ir_path: &Path,
@@ -335,18 +367,14 @@ pub fn lookup_build(
     if entry.epoch != expected_epoch || entry.tokens_hash != expected_tokens_hash {
         return CacheLookup::Miss;
     }
-    if sha256_bytes(entry.ir.as_bytes()) != entry.ir_sha256 {
-        return CacheLookup::Miss;
-    }
-    let expected_link_key = compute_link_key(&entry.ir_sha256, link_plan_desc, profile, opts);
+    // Verify `<ir_path>` on disk directly instead of duplicating IR in JSON.
     let ir_on_disk_matches = std::fs::read(ir_path)
         .map(|b| sha256_bytes(&b) == entry.ir_sha256)
         .unwrap_or(false);
     if !ir_on_disk_matches {
-        if std::fs::write(ir_path, &entry.ir).is_err() {
-            return CacheLookup::Miss;
-        }
+        return CacheLookup::Miss;
     }
+    let expected_link_key = compute_link_key(&entry.ir_sha256, link_plan_desc, profile, opts);
     if !entry.out_sha256.is_empty() && entry.link_key == expected_link_key {
         if let Ok(out_bytes) = std::fs::read(out_path) {
             if sha256_bytes(&out_bytes) == entry.out_sha256 {
@@ -355,7 +383,6 @@ pub fn lookup_build(
         }
     }
     CacheLookup::IrHit {
-        ir: entry.ir,
         ir_sha256: entry.ir_sha256,
     }
 }
@@ -368,7 +395,6 @@ pub fn save_build(cache_path: &Path, entry: &BuildCacheEntry) {
         ("ir_sha256", Json::Str(entry.ir_sha256.clone())),
         ("link_key", Json::Str(entry.link_key.clone())),
         ("out_sha256", Json::Str(entry.out_sha256.clone())),
-        ("ir", Json::Str(entry.ir.clone())),
     ]);
     let bytes = doc.to_canonical();
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);

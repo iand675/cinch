@@ -274,6 +274,10 @@
       "symbol": "Algebra.Semigroup.stimes"
     },
     {
+      "classes": "O",
+      "symbol": "Algebra.Semilattice.is-at-least"
+    },
+    {
       "classes": "OTT",
       "symbol": "Category.Applicative.ap"
     },
@@ -418,6 +422,126 @@
       "symbol": "Data.Char.eq-char"
     },
     {
+      "classes": "OO",
+      "symbol": "Data.Concurrent.HashMap.cmap-get"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Concurrent.HashMap.cmap-get"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.Concurrent.HashMap.cmap-insert"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Concurrent.HashMap.cmap-insert"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.Concurrent.HashMap.cmap-modify"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.Concurrent.HashMap.cmap-new"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Concurrent.HashMap.cmap-new"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.Concurrent.HashMap.cmap-remove"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Concurrent.HashMap.cmap-remove"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.Concurrent.HashMap.cmap-size"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Data.Concurrent.HashMap.cmap-size"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.Concurrent.HashMap.cmap-to-list"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.Concurrent.Interner.interner-intern"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.Concurrent.Interner.interner-len"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.Concurrent.Interner.interner-new"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.Concurrent.Interner.interner-resolve"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.Concurrent.Lru.lru-get"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.Concurrent.Lru.lru-get"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.Concurrent.Lru.lru-insert"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.Concurrent.Lru.lru-insert"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.Concurrent.Lru.lru-new"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.Concurrent.Lru.lru-new"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Data.Concurrent.Lru.lru-size"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.Concurrent.Lru.lru-size"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.Concurrent.OnceCell.once-cell-get-or-init"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.Concurrent.OnceCell.once-cell-get-or-init"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.Concurrent.OnceCell.once-cell-is-initialized"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.Concurrent.OnceCell.once-cell-is-initialized"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.Concurrent.OnceCell.once-cell-new"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.Concurrent.OnceCell.once-cell-new"
+    },
+    {
       "classes": "RT",
       "symbol": "Data.Const.get-const"
     },
@@ -428,6 +552,74 @@
     {
       "classes": "TT",
       "symbol": "Data.Const.get-const"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.Det.GrowMap.grow-map-freeze"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.Det.GrowMap.grow-map-insert"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.Det.GrowMap.grow-map-new"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.Det.GrowMap.grow-map-size"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.Det.GrowSet.grow-set-freeze"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.Det.GrowSet.grow-set-insert"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.Det.GrowSet.grow-set-new"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.Det.GrowSet.grow-set-size"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.Det.LatticeCell.lattice-freeze"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.Det.LatticeCell.lattice-new"
+    },
+    {
+      "classes": "O",
+      "symbol": "Data.Det.LatticeCell.lattice-put"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.Det.MemoMap.memo-map-get-or-compute"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.Det.MemoMap.memo-map-new"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Data.Det.MemoMap.memo-map-size"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.Det.Promise.promise-await"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.Det.Promise.promise-fulfill"
+    },
+    {
+      "classes": "T",
+      "symbol": "Data.Det.Promise.promise-new"
     },
     {
       "classes": "O",
@@ -2534,6 +2726,10 @@
       "symbol": "Effect.Clock.timeout"
     },
     {
+      "classes": "R",
+      "symbol": "Effect.Concurrent.Atomic.atomic-update"
+    },
+    {
       "classes": "O",
       "symbol": "Effect.Concurrent.MVar.mvar-new"
     },
@@ -2555,11 +2751,43 @@
     },
     {
       "classes": "O",
+      "symbol": "Effect.Concurrent.MVar.mvar-read"
+    },
+    {
+      "classes": "O",
+      "symbol": "Effect.Concurrent.MVar.mvar-swap"
+    },
+    {
+      "classes": "O",
       "symbol": "Effect.Concurrent.MVar.mvar-take"
     },
     {
       "classes": "R",
       "symbol": "Effect.Concurrent.MVar.mvar-take"
+    },
+    {
+      "classes": "RRR",
+      "symbol": "Effect.Concurrent.par-both-scope"
+    },
+    {
+      "classes": "OO",
+      "symbol": "Effect.Concurrent.par-map-scope"
+    },
+    {
+      "classes": "TO",
+      "symbol": "Effect.Concurrent.par-map-scope"
+    },
+    {
+      "classes": "RR",
+      "symbol": "Effect.Det.det-par-both"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Effect.Det.det-par-both"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Effect.Det.det-par-both"
     },
     {
       "classes": "T",
@@ -2592,6 +2820,42 @@
     {
       "classes": "T",
       "symbol": "Effect.Stm.TMVar.tmvar-take"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Effect.Stm.TMap.tmap-await-key"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Effect.Stm.TMap.tmap-insert"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Effect.Stm.TMap.tmap-insert"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Effect.Stm.TMap.tmap-lookup"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Effect.Stm.TMap.tmap-modify"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Effect.Stm.TMap.tmap-new-io"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Effect.Stm.TMap.tmap-new-io"
+    },
+    {
+      "classes": "OT",
+      "symbol": "Effect.Stm.TMap.tmap-size"
+    },
+    {
+      "classes": "TT",
+      "symbol": "Effect.Stm.TMap.tmap-size"
     },
     {
       "classes": "T",
@@ -2650,7 +2914,23 @@
       "symbol": "Effect.Stm.retry"
     },
     {
+      "classes": "OR",
+      "symbol": "Effect.Stm.stm-bind"
+    },
+    {
+      "classes": "RO",
+      "symbol": "Effect.Stm.stm-bind"
+    },
+    {
       "classes": "RR",
+      "symbol": "Effect.Stm.stm-bind"
+    },
+    {
+      "classes": "RT",
+      "symbol": "Effect.Stm.stm-bind"
+    },
+    {
+      "classes": "TR",
       "symbol": "Effect.Stm.stm-bind"
     },
     {

@@ -15,7 +15,7 @@ module Cinch.Resolve.Scope where
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Algebra.Semigroup
 
-  export Binding, BindingRows, CallerScope, LexicalScope, NoCaller, PreparedDeclarations, Scoped, Visible
+  export Binding, BindingRows, CallerScope, CallerScopes, LexicalScope, NoCaller, PreparedDeclarations, Scoped, View, Visible
   export annotation-type-locals, binding-index, bound-names, branch-literal, branch-predicate-former
   export build-exports, builtin-decision-use, c-scalar-name, cat, context-field, declares-macros
   export defining-symbol, duplicate-group-sites, export-items, exports-identity, fail, find-home, global-name

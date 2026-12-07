@@ -36,7 +36,7 @@ module Cinch.PrimVerify.Sat where
   import Cinch.PrimVerify.SpecLower (lookup-cached-proof, make-assumed-receipt, policy-allows-tier, policy-name-for, prove-cnf-lrat)
   import Cinch.PrimVerify.SpecLower (serialize-lrat-steps, verify-lrat, verify-lrat-text)
 
-  export BitvectorCountermodel, MkSpecMem, SourceNaturalCountermodel, SourcePhysicalCountermodel, SpecMem
+  export BitvectorCountermodel, CountermodelPolicy, MkSpecMem, SourceNaturalCountermodel, SourcePhysicalCountermodel, SpecMem
   export alloc-shape-param, bind-callee-sv-args, bind-sv-pat, list-len-str-shape, list-len-sv
   export lookup-named-expr-field, lookup-record-def, mem-load-le, mem-merge-branches, mem-split-base-off
   export mem-store-le, record-defs-have-field, run-obligations-cached, run-obligations-cached-with-model

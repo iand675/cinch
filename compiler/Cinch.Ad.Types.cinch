@@ -16,7 +16,7 @@ module Cinch.Ad.Types where
   import Text.Lex (Span)
   import Algebra.Semigroup
 
-  export AdArrayF32, AdArrayF64, AdClosure, AdCtx, AdF32, AdF64, AdOption, AdProduct, AdState, AdTuple, AdType
+  export AdArrayF32, AdArrayF64, AdClosure, AdCtx, AdF32, AdF64, AdNonDiff, AdOption, AdProduct, AdState, AdTuple, AdType
   export FPrec, JvpBinding, PF32, PF64, SOAbs, SOAdd, SOCos, SODiv, SOExp, SOLog, SOMul, SONeg, SOSin, SOSqrt
   export SOSub, ScalarOp, ad-add, ad-is-active, ad-list-from-list, ad-type-of, ad-zero, alpha-term, apply-args
   export bind-pat-arg, bind-pats-args-st, bool-mask-key, build-jvp-params, canonical-sym, cargs-to-terms

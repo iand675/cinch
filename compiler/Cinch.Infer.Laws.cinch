@@ -545,7 +545,8 @@ module Cinch.Infer.Laws where
     if total <= 1 then check-body-work-batch classes kinds families env clauses st work []
     else
       let chunks = chunk-list (tuning-chunk-size tuning total) work in
-      let batches = parMap (\batch -> check-body-work-batch classes kinds families env clauses st batch []) chunks in
+      -- Per-module `.cpk` compilation treats opaque ADTs with non-scalar fields (e.g. TotalFunction/StructuralFunction inside UType) as non-Share.
+      let batches = map (\batch -> check-body-work-batch classes kinds families env clauses st batch []) chunks in
       flatten-lists batches
   data BodyWork where
     CheckFunctionWork :: Span -> String -> BodyWork

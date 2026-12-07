@@ -27,7 +27,7 @@ module Cinch.Typing.Context where
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Algebra.Semigroup
 
-  export MayInterrupt, TypingContext, Uninterrupted, actual-types, add-type-rigids, application-result
+  export CountingPlace, MayInterrupt, ResumingContext, TypingContext, Uninterrupted, UseInterruptions, actual-types, add-type-rigids, application-result
   export arrow-domain, arrow-pattern-scope, borrow-checked, char-value, checked-memo-primitive, checked-spawn
   export checked-term-carrier, close-typing-context, close-typing-context-with-data
   export close-typing-context-with-definitions, close-typing-context-with-effects
@@ -713,11 +713,24 @@ module Cinch.Typing.Context where
     equal-type-in context carrier pointee
     || (case typing-fixed-array-elem carrier of Some elem -> equal-type-in context elem pointee; None -> False)
   shareable-stdlib-unary :: String -> Bool
-  shareable-stdlib-unary name = name == interface-global "Data.Set.Set"
+  shareable-stdlib-unary name =
+    name == interface-global "Data.Set.Set"
+    || name == interface-global "Data.Concurrent.OnceCell.OnceCell"
+    || name == interface-global "Data.Concurrent.Interner.ConcurrentInterner"
+    || name == interface-global "Effect.Concurrent.RwLock.RwLock"
+    || name == interface-global "Effect.Concurrent.Atomic.Atomic"
+    || name == interface-global "Data.Det.GrowSet.GrowSet"
+    || name == interface-global "Data.Det.LatticeCell.LatticeCell"
+    || name == interface-global "Data.Det.Promise.Promise"
   shareable-stdlib-binary :: String -> Bool
   shareable-stdlib-binary name =
     name == interface-global "Data.HashMap.HashMap"
     || name == interface-global "Data.Map.Map"
+    || name == interface-global "Data.Concurrent.HashMap.ConcurrentHashMap"
+    || name == interface-global "Data.Concurrent.Lru.ConcurrentLru"
+    || name == interface-global "Effect.Stm.TMap.TMap"
+    || name == interface-global "Data.Det.MemoMap.MemoMap"
+    || name == interface-global "Data.Det.GrowMap.GrowMap"
   task-shareable :: TypingContext -> List UType -> Nat -> UType -> Bool
   task-shareable context seen fuel ty = case task-shareable-walk context seen fuel ty of
     Some _ -> True

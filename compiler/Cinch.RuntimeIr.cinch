@@ -1,6 +1,6 @@
 module Cinch.RuntimeIr where
 
-  import Cinch.Ast (Module, module-decls, Decl, DExport, ExportItem, ExportName, ExportModule, TestSpec, test-spec-is-test, BenchSpec, bench-spec-is-bench, bench-spec-throughput-bytes, bench-spec-throughput-elements)
+  import Cinch.Ast (Program, Module, module-decls, Decl, DExport, ExportItem, ExportName, ExportModule, TestSpec, test-spec-is-test, BenchSpec, bench-spec-is-bench, bench-spec-throughput-bytes, bench-spec-throughput-elements)
   import Cinch.Check (CheckedProgram)
   import Cinch.RuntimeIr.Cache
   import Cinch.RuntimeIr.Discovery

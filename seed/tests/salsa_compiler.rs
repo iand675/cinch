@@ -532,6 +532,11 @@ fn cinch_build_default_query_cache_end_to_end() {
         cache_text.contains("\"schema\":2"),
         "expected schema 2 in query cache: {cache_text}"
     );
+    assert!(
+        cache_text.len() < 1024 && !cache_text.contains("\"ir\":") && !cache_text.contains("define "),
+        "query cache must be a tiny metadata sidecar with zero IR duplication, got {} bytes: {cache_text}",
+        cache_text.len()
+    );
     let stray: Vec<_> = fs::read_dir(&dir)
         .unwrap()
         .filter_map(|e| e.ok())
@@ -583,7 +588,7 @@ fn cinch_build_default_query_cache_end_to_end() {
     );
     assert_eq!(run_exit(&exe_file), 42);
 
-    // 4. Delete binary while keeping cache -> IrHit re-links from cached IR
+    // 4. Delete binary while keeping cache -> IrHit re-links from verified IR on disk
     fs::remove_file(&exe_file).unwrap();
     let code = cinch::driver::driver_opts(
         cinch::driver::Mode::Build,
@@ -644,6 +649,40 @@ fn cinch_build_default_query_cache_end_to_end() {
         cache_before_err,
         "flag change must produce a new epoch in the persisted cache"
     );
+
+    // 8. Mode::EmitIr uses the same tiny metadata-only cache (no double serialization)
+    let emit_ir = dir.join("standalone.ll");
+    let emit_cache = dir.join("standalone.ll.query-cache.json");
+    let code = cinch::driver::driver_opts(
+        cinch::driver::Mode::EmitIr,
+        &main_file,
+        Some(&emit_ir),
+        &opts,
+    )
+    .expect("cold emit-ir");
+    assert_eq!(code, 0);
+    assert!(emit_ir.is_file());
+    let emit_cache_text = fs::read_to_string(&emit_cache).unwrap();
+    assert!(
+        emit_cache_text.len() < 1024 && !emit_cache_text.contains("\"ir\":"),
+        "emit-ir query cache must be metadata-only: {emit_cache_text}"
+    );
+    let emit_ir_mtime = fs::metadata(&emit_ir).unwrap().modified().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&main_file, "-- comment\nmodule Main where\n  main :: Int\n  main = 77\n").unwrap();
+    let code = cinch::driver::driver_opts(
+        cinch::driver::Mode::EmitIr,
+        &main_file,
+        Some(&emit_ir),
+        &opts,
+    )
+    .expect("warm emit-ir comment edit");
+    assert_eq!(code, 0);
+    assert_eq!(
+        fs::metadata(&emit_ir).unwrap().modified().unwrap(),
+        emit_ir_mtime,
+        "comment-only emit-ir must hit cache without rewriting .ll"
+    );
 }
 
 #[test]
@@ -660,7 +699,7 @@ fn salsa_persist_error_isolation_and_epoch_invalidation() {
     let src = format!(
         r#"module Main where
   import Algebra.Semigroup
-  import Cinch.LoweringScope (LoweringModule)
+  import Cinch.LoweringScope (LoweringScope, LoweringModule)
   import Cinch.Query.Persist (query-cache-build-module-for-epoch)
   import Effect.Concurrent.Atomic (atomic-new, atomic-load, atomic-fetch-add, SeqCst)
   import Data.Path (path-from-string)
@@ -674,10 +713,12 @@ fn salsa_persist_error_isolation_and_epoch_invalidation() {
     let cache = "{cache}" in
     let checks = atomic-new (0 :: U64) in
     let emits = atomic-new (0 :: U64) in
-    let ok-check = \s _ ->
+    let ok-check :: String -> List String ->{{MVar, Diverge}} Result String String
+        ok-check s _ =
           let _ = atomic-fetch-add checks (1 :: U64) SeqCst in
           Ok ("ok:" <> s) in
-    let ok-emit = \_ s ->
+    let ok-emit :: LoweringScope -> String ->{{MVar, Diverge}} Result String String
+        ok-emit _ s =
           let _ = atomic-fetch-add emits (1 :: U64) SeqCst in
           Ok ("IR:" <> s) in
     -- 1. Cold build under epoch "e1"
@@ -689,7 +730,8 @@ fn salsa_persist_error_isolation_and_epoch_invalidation() {
         case fs-write (path-from-string entry) (string-to-bytes "module Entry where\n  answer :: Int\n  answer = 999\n") of
           Err _ -> 12
           Ok _ ->
-            let bad-check = \_ _ ->
+            let bad-check :: String -> List String ->{{MVar, Diverge}} Result String String
+                bad-check _ _ =
                   let _ = atomic-fetch-add checks (1 :: U64) SeqCst in
                   Err "type error boom" in
             case query-cache-build-module-for-epoch "e1" cache entry [] LoweringModule bad-check ok-emit of

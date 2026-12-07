@@ -52,7 +52,7 @@ module Cinch.Pipeline.Cli where
   export ServeStream, StepFailure, StepSuccess, TypesOnly, admitted-build-interfaces
   export after-check-artifacts-tuned, after-check-tuned, after-emit, after-object-client-hashed-tuned
   export after-object-client-tuned, after-parse-tuned, after-parse-with-tuned, after-resolve-tuned
-  export arena-first-chunk, build-manifest-path, capability-array, check-expanded-source
+  export arena-first-chunk, arena-leave, arena-new, build-manifest-path, capability-array, check-expanded-source
   export check-expanded-source-raw, check-object-client-tuned, check-object-client-using, check-object-source
   export check-source-phase, check-source-phase-tuned, check-source-using, checked-admitted-source-tuned
   export checked-admitted-source-using, checked-object-bytes, checked-overlay-source, checked-source
@@ -252,20 +252,20 @@ module Cinch.Pipeline.Cli where
   -- `reclaim` is the other half of the same choice (`--no-reclaim`): with
   -- it off no ownership operation is emitted at all and the program leaks.
   -- `inlining` selects unit copying; `--no-inline` turns it off.
-  compile-source-with-object :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> String -> String -> String -> Path ->{IO r, Diverge} Int
+  compile-source-with-object :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> String -> String -> String -> Path ->{IO r, MVar, Diverge} Int
   compile-source-with-object inlining debug reclaim manifest object-config source ir = compile-source-object inlining debug reclaim None False manifest object-config source ir
-  compile-source-with-object-interfaces :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> String -> String -> String -> Path ->{IO r, Diverge} Int
+  compile-source-with-object-interfaces :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> String -> String -> String -> Path ->{IO r, MVar, Diverge} Int
   compile-source-with-object-interfaces inlining debug reclaim manifest object-config source ir = compile-source-object inlining debug reclaim None True manifest object-config source ir
-  compile-source-object :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> Option String -> Bool -> String -> String -> String -> Path ->{IO r, Diverge} Int
+  compile-source-object :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> Option String -> Bool -> String -> String -> String -> Path ->{IO r, MVar, Diverge} Int
   compile-source-object inlining debug reclaim wanted publish manifest object-config source ir =
     compile-source-object-mode inlining debug reclaim wanted (if publish then EmitWithInterfaces else EmitOnly) manifest object-config source ir
-  compile-source-object-mode :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> Option String -> PipelineMode -> String -> String -> String -> Path ->{IO r, Diverge} Int
+  compile-source-object-mode :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> Option String -> PipelineMode -> String -> String -> String -> Path ->{IO r, MVar, Diverge} Int
   compile-source-object-mode inlining debug reclaim wanted mode manifest object-config source ir =
     compile-object-profile-mode inlining debug reclaim (target-profile wanted) mode manifest object-config source ir
-  compile-object-profile-mode :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> String -> String -> Path ->{IO r, Diverge} Int
+  compile-object-profile-mode :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> String -> String -> Path ->{IO r, MVar, Diverge} Int
   compile-object-profile-mode inlining debug reclaim selection mode manifest object-config source ir =
     compile-object-profile-mode-tuned default-tuning inlining debug reclaim selection mode manifest object-config source ir
-  compile-object-profile-mode-tuned :: forall r. using (io :: Io r) => CompileTuning -> Bool -> Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> String -> String -> Path ->{IO r, Diverge} Int
+  compile-object-profile-mode-tuned :: forall r. using (io :: Io r) => CompileTuning -> Bool -> Bool -> Bool -> Result String TargetProfile -> PipelineMode -> String -> String -> String -> Path ->{IO r, MVar, Diverge} Int
   compile-object-profile-mode-tuned tuning inlining debug reclaim selection mode manifest object-config source ir = case selection of
     Err message -> write-failure ir message pipeline-bad-args
     Ok profile -> case mode of
@@ -275,15 +275,22 @@ module Cinch.Pipeline.Cli where
       IrOnly -> emit-admitted-object-client-tuned tuning (effective-inlining tuning inlining) debug reclaim profile IrOnly manifest object-config source ir
       EmitOnly -> emit-admitted-object-client-tuned tuning (effective-inlining tuning inlining) debug reclaim profile EmitOnly manifest object-config source ir
       other -> pipeline-bad-args
-  emit-admitted-object-client :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> TargetProfile -> PipelineMode -> String -> String -> String -> Path ->{IO r, Diverge} Int
+  emit-admitted-object-client :: forall r. using (io :: Io r) => Bool -> Bool -> Bool -> TargetProfile -> PipelineMode -> String -> String -> String -> Path ->{IO r, MVar, Diverge} Int
   emit-admitted-object-client inlining debug reclaim profile mode manifest object-config source ir =
     emit-admitted-object-client-tuned default-tuning inlining debug reclaim profile mode manifest object-config source ir
-  emit-admitted-object-client-tuned :: forall r. using (io :: Io r) => CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> PipelineMode -> String -> String -> String -> Path ->{IO r, Diverge} Int
+  emit-admitted-object-client-tuned :: forall r. using (io :: Io r) => CompileTuning -> Bool -> Bool -> Bool -> TargetProfile -> PipelineMode -> String -> String -> String -> Path ->{IO r, MVar, Diverge} Int
   emit-admitted-object-client-tuned tuning inlining debug reclaim profile mode manifest object-config source ir =
     let arena = arena-new phase-arena-first-chunk in
     let status = (case load-object-client reclaim (read-interface-inputs manifest) (read-runtime-object-config object-config) of
       Err message -> write-failure ir message pipeline-interface-failed
-      Ok (checked, provider, metadata, object-path, code) -> if not (provider-matches-profile metadata profile) then write-failure ir "bootstrap.object: runtime object target mismatch" pipeline-interface-failed else emit-object-client-tuned tuning inlining debug reclaim profile mode checked provider source ir) in
+      Ok (checked, provider, metadata, object-path, code) ->
+        if not (provider-matches-profile metadata profile) then
+          write-failure ir "bootstrap.object: runtime object target mismatch" pipeline-interface-failed
+        else case mode of
+          IrOnly ->
+            let cfg-epoch = query-cache-config-epoch tuning profile inlining debug reclaim (sha256-hex (canonical-bytes metadata)) (sha256-hex code) in
+            emit-object-client-ir-only-query-cached cfg-epoch tuning profile inlining debug reclaim checked provider source ir
+          _ -> emit-object-client-tuned tuning inlining debug reclaim profile mode checked provider source ir) in
     case arena-leave arena of _ -> status
 
   load-object-client :: forall r. using (io :: Io r) => Bool -> Result String InterfaceInputs -> Result String RuntimeObjectConfig ->{IO r} Result String (ValidatedInterfaces, RuntimeObject, Json, String, Bytes)
@@ -1324,9 +1331,90 @@ module Cinch.Pipeline.Cli where
 
   -- | Run `checked-object-bytes` + `emit-target-program-tuned` through the
   -- persisted Salsa query cache (`<ir>.query-cache.json`) keyed by `cfg-epoch`.
-  -- Uses local `MVar` slots so cold/red builds never parse or check twice and
-  -- exact stage exit codes are preserved, while warm comment/whitespace edits
-  -- or restored artifacts hit span-free `ItemTree`/`BodyMap` early cutoff.
+  --
+  -- Zero double-serialization: `QItemLlvmIr` stores ONLY the 64-byte
+  -- `"ir-sha256:<hex>"` digest in `CompilerDb` and `.query-cache.json` (never
+  -- duplicating or JSON-escaping the `.ll` text). On a Salsa hit, `ir` on disk
+  -- is verified against that digest; if missing or damaged, it cleanly
+  -- regenerates from source.
+  emit-object-client-query-cached-core
+    :: forall r. using (io :: Io r)
+    => String
+    -> CompileTuning
+    -> TargetProfile
+    -> Bool
+    -> Bool
+    -> Bool
+    -> ValidatedInterfaces
+    -> RuntimeObject
+    -> String
+    -> Path
+    ->{IO r, MVar, Diverge} (RuntimeOutput, Bool)
+  emit-object-client-query-cached-core cfg-epoch tuning profile inlining debug reclaim admitted provider source ir =
+    let interfaces = admitted.interfaces-members in
+    let headers = module-name-index (interface-fixity-headers interfaces) in
+    let parse = \name input -> parse-for-tuning tuning name input headers in
+    let check = \bytes program -> check-object-client-tuned tuning profile bytes program admitted in
+    let scope = tuning-lowering-scope tuning in
+    let cache-path = path-to-string ir <> ".query-cache.json" in
+    let checked-slot = mvar-new (None :: Option CheckedProgram) in
+    let emitted-slot = mvar-new (None :: Option Bytes) in
+    let err-slot = mvar-new (None :: Option (String, Int)) in
+    case query-cache-build-module-for-epoch cfg-epoch cache-path source [] scope
+      (\src deps ->
+        case checked-object-bytes profile parse check source (string-to-bytes src) of
+          Err (msg, status) ->
+            let _ = mvar-swap err-slot (Some (msg, status)) in
+            Err msg
+          Ok (view, checked) ->
+            let _ = mvar-swap checked-slot (Some checked) in
+            Ok "checked")
+      (\sc src ->
+        let checked-res = case mvar-swap checked-slot None of
+              Some c -> Ok c
+              None ->
+                case checked-object-bytes profile parse check source (string-to-bytes src) of
+                  Err (msg, status) ->
+                    let _ = mvar-swap err-slot (Some (msg, status)) in
+                    Err msg
+                  Ok (view, c) -> Ok c in
+        case checked-res of
+          Err msg -> Err msg
+          Ok checked ->
+            case emit-target-program-tuned tuning profile inlining debug reclaim checked (Some provider) of
+              Err errors ->
+                let msg = render-diagnostics errors in
+                let _ = mvar-swap err-slot (Some (msg, pipeline-emit-refused)) in
+                Err msg
+              Ok ir-text ->
+                let ir-bytes = string-to-bytes ir-text in
+                let _ = mvar-swap emitted-slot (Some ir-bytes) in
+                Ok ("ir-sha256:" <> sha256-hex ir-bytes)) of
+      Ok tag ->
+        case mvar-take emitted-slot of
+          Some fresh-bytes -> (RuntimeOutput fresh-bytes (string-to-bytes "") pipeline-ok, False)
+          None ->
+            let existing-hit = case fs-read ir of
+                  Ok existing ->
+                    if tag == "ir-sha256:" <> sha256-hex existing then Some existing else None
+                  Err _ -> None in
+            case existing-hit of
+              Some existing -> (RuntimeOutput existing (string-to-bytes "") pipeline-ok, True)
+              None ->
+                case fs-read (path-from-string source) of
+                  Err _ -> (failure-output "bootstrap.object: cannot read source" pipeline-read-failed, False)
+                  Ok src-bytes ->
+                    case checked-object-bytes profile parse check source src-bytes of
+                      Err (msg, status) -> (failure-output msg status, False)
+                      Ok (view, checked) ->
+                        case emit-target-program-tuned tuning profile inlining debug reclaim checked (Some provider) of
+                          Err errors -> (failure-output (render-diagnostics errors) pipeline-emit-refused, False)
+                          Ok ir-text -> (RuntimeOutput (string-to-bytes ir-text) (string-to-bytes "") pipeline-ok, False)
+      Err msg ->
+        case mvar-take err-slot of
+          Some (exact-msg, status) -> (failure-output exact-msg status, False)
+          None -> (failure-output msg pipeline-check-refused, False)
+
   emit-object-client-query-cached
     :: forall r. using (io :: Io r)
     => String
@@ -1341,43 +1429,29 @@ module Cinch.Pipeline.Cli where
     -> Path
     ->{IO r, MVar, Diverge} RuntimeOutput
   emit-object-client-query-cached cfg-epoch tuning profile inlining debug reclaim admitted provider source ir =
-    let interfaces = admitted.interfaces-members in
-    let headers = module-name-index (interface-fixity-headers interfaces) in
-    let parse = \name input -> parse-for-tuning tuning name input headers in
-    let check = \bytes program -> check-object-client-tuned tuning profile bytes program admitted in
-    let scope = tuning-lowering-scope tuning in
-    let cache-path = path-to-string ir <> ".query-cache.json" in
-    let checked-slot = mvar-new (None :: Option CheckedProgram) in
-    let err-slot = mvar-new (None :: Option (String, Int)) in
-    let check-fn = \src _ ->
-          case checked-object-bytes profile parse check source (string-to-bytes src) of
-            Err (msg, status) ->
-              let _ = mvar-swap err-slot (Some (msg, status)) in
-              Err msg
-            Ok (view, checked) ->
-              let _ = mvar-swap checked-slot (Some checked) in
-              Ok "checked" in
-    let emit-fn = \_ src ->
-          let checked-res = case mvar-swap checked-slot None of
-                Some c -> Ok c
-                None ->
-                  case checked-object-bytes profile parse check source (string-to-bytes src) of
-                    Err (msg, status) ->
-                      let _ = mvar-swap err-slot (Some (msg, status)) in
-                      Err msg
-                    Ok (view, c) -> Ok c in
-          case checked-res of
-            Err msg -> Err msg
-            Ok checked ->
-              case emit-target-program-tuned tuning profile inlining debug reclaim checked (Some provider) of
-                Err errors ->
-                  let msg = render-diagnostics errors in
-                  let _ = mvar-swap err-slot (Some (msg, pipeline-emit-refused)) in
-                  Err msg
-                Ok ir-text -> Ok ir-text in
-    case query-cache-build-module-for-epoch cfg-epoch cache-path source [] scope check-fn emit-fn of
-      Ok ir-text -> RuntimeOutput (string-to-bytes ir-text) (string-to-bytes "") pipeline-ok
-      Err msg ->
-        case mvar-take err-slot of
-          Some (exact-msg, status) -> failure-output exact-msg status
-          None -> failure-output msg pipeline-check-refused
+    case emit-object-client-query-cached-core cfg-epoch tuning profile inlining debug reclaim admitted provider source ir of
+      (output, _) -> output
+
+  -- | `--emit-ir-only` driver backed by the metadata-only Salsa query cache.
+  -- When `ir` on disk already matches the verified cache digest, skips
+  -- checking, IR emission, and rewriting `ir` (preserving its mtime).
+  emit-object-client-ir-only-query-cached
+    :: forall r. using (io :: Io r)
+    => String
+    -> CompileTuning
+    -> TargetProfile
+    -> Bool
+    -> Bool
+    -> Bool
+    -> ValidatedInterfaces
+    -> RuntimeObject
+    -> String
+    -> Path
+    ->{IO r, MVar, Diverge} Int
+  emit-object-client-ir-only-query-cached cfg-epoch tuning profile inlining debug reclaim admitted provider source ir =
+    case emit-object-client-query-cached-core cfg-epoch tuning profile inlining debug reclaim admitted provider source ir of
+      (output, True) ->
+        case refresh-resident-file (refusal-path ir) (string-to-bytes "") (string-to-bytes "") of
+          Err _ -> pipeline-write-failed
+          Ok _ -> pipeline-ok
+      (output, False) -> write-runtime-output ir output

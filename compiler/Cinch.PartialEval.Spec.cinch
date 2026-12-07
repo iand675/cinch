@@ -19,7 +19,7 @@ module Cinch.PartialEval.Spec where
   import Cinch.PartialEval.Env (PeTables, pe-build-tables, pe-empty-env, pe-env-resolve, pe-term-simple-for-inline)
   import Cinch.PartialEval.Online (pe-term, pe-wrap-lets)
 
-  export PeSpecState, pe-all-var-or-wild, pe-all-word-types, pe-defs-max-id, pe-empty-spec-state
+  export PeCloneInfo, PeSpecState, pe-all-var-or-wild, pe-all-word-types, pe-defs-max-id, pe-empty-spec-state
   export pe-fv-present, pe-in-string-set, pe-index-def-names, pe-index-non-word-datas, pe-index-string-set
   export pe-is-pure-arrow, pe-is-word-type, pe-lift-body-ok, pe-nat-in, pe-online-defs, pe-pat-bound-ids
   export pe-pat-scope, pe-pats-bound-ids, pe-pats-scope, pe-prepend-arrows, pe-scope-lookup

@@ -780,7 +780,7 @@ module Main where
   -- Debug counting changes only the typed runtime emission. Checking emits
   -- no count operations, so it ignores the flag; a mode that emits code
   -- without a runtime object refuses it.
-  run-selected :: forall r. using (io :: Io r) => CompileTuning -> PipelineMode -> Option String -> Option String -> Result String TargetProfile -> Bool -> Bool -> Bool -> List String ->{IO r, Diverge} Int
+  run-selected :: forall r. using (io :: Io r) => CompileTuning -> PipelineMode -> Option String -> Option String -> Result String TargetProfile -> Bool -> Bool -> Bool -> List String ->{IO r, MVar, Diverge} Int
   run-selected tuning mode manifest object-config wanted debug reclaim inlining ws = case mode of
     ObjectOnly -> case (debug, reclaim, manifest, object-config, ws) of
       (False, True, Some contracts, Some provider, [source, ir, object, abi]) ->
@@ -819,7 +819,7 @@ module Main where
       None -> pipeline-bad-args
       Some (source, ir, exe, report) -> run-source tuning mode manifest object-config wanted debug reclaim inlining source ir exe report
 
-  run-source :: forall r. using (io :: Io r) => CompileTuning -> PipelineMode -> Option String -> Option String -> Result String TargetProfile -> Bool -> Bool -> Bool -> String -> String -> String -> String ->{IO r, Diverge} Int
+  run-source :: forall r. using (io :: Io r) => CompileTuning -> PipelineMode -> Option String -> Option String -> Result String TargetProfile -> Bool -> Bool -> Bool -> String -> String -> String -> String ->{IO r, MVar, Diverge} Int
   run-source tuning mode manifest object-config wanted debug reclaim inlining source ir exe report = case object-config of
     Some configuration -> case (mode, manifest) of
       (IrOnly, Some file) -> compile-object-profile-mode-tuned tuning inlining debug reclaim wanted mode file configuration source (path-from-string ir)

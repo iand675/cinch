@@ -5,7 +5,7 @@ module Cinch.RuntimeIr.PostPass where
   import Cinch.RuntimeIr.Cache
   import Cinch.RuntimeIr.Discovery
   import Cinch.Elaboration (elaboration-core, elaboration-data, elaboration-effects, elaboration-classes, elaboration-instances, elaboration-bindings, elaboration-type-families, elaboration-promoted-fns, CheckedBinding, checked-name, checked-scheme, checked-role, checked-foreign-plan, checked-c-exports, checked-body-binding)
-  import Cinch.BodyContract (binding-native, binding-function, ForeignParameter, RuntimePrimVariant, InlinePrimitive)
+  import Cinch.BodyContract (binding-native, binding-function, ForeignBoundary, ForeignParameter, RuntimePrimVariant, InlinePrimitive)
   import Cinch.Object (RuntimeObject, RuntimeUnit, object-closed-method-unit, object-lent-fns, object-lent-methods, llvm-object-symbol, llvm-data-bytes)
   import Cinch.Core.Syntax (CAlternative, CApply, CApplyEff, CArgument, CArgumentsEnd, CCase, CCast, CChar, CDecision, CDischarge, CErasedApply, CForget, CGuard, CHandle, CHandler, CHandlerOperation, CIf, CInt, CJoin, CLambda, CLet, CLocal, CMemoScope, CPErasedValue, CPProof, CPWild, CPolyElim, CPolyIntro, CPrimitive, CProofComb, CProofRef, CProofRefl, CProofSearch, CProofTodo, CProved, CQualElim, CQualIntro, CQualifiedUse, CRecursiveBinding, CRecursiveFunctions, CRecursiveValues, CRefine, CRefineProof, CRequire, CScope, CSpawn, CString, CSymbol, CTuple, CUnit, CUse, CWith, CoreData, CoreGiven, CorePattern, CoreTerm, NicheData, UnboxedData, ValueData, core-data-layout, core-type, runtime-term-children, term-children)
   import Cinch.Core.Ops (CoreClause, CoreDefinition, opening-value-types)
@@ -31,7 +31,7 @@ module Cinch.RuntimeIr.PostPass where
   import Cinch.Borrow (ImportedBorrows, empty-imported-borrows, compute-borrow-modes, same-borrow-modes)
   import Cinch.Ownership (compute-frame-borrows, compute-consumed-params, same-bool-maps, compute-arena-phases, same-arena-phases, program-uses-concurrency, compute-returns-unique)
   import Cinch.Document
-  import Cinch.Target (host-profile)
+  import Cinch.Target (TargetProfile, host-profile)
   import Data.List (split-at)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-to-list)
   import Cinch.RuntimeIr.Plan (BindingIndex, CallableBindings, DataIndex, ForeignBindings, GlobalOutput, InlinePlan, NoInline, ProgramInfo, RuntimeContext, UnfoldShape, WorkerQueue, Writer, arguments, arity, assemble-ir-module, base, cat, constructor, definition-all-parameters, definition-context, definition-parameters, definition-uses-ev, definition-value-dependencies, demand-key, display-global-name, empty-queue, encode-val-class, entry, erased-kind, exposed-worker, field-owner, fresh, function-open, index-data, insn4, insn6, is-val-class, is-wasm-arch, join, line, line-label, list-is-singleton, list-non-empty, list-null, named, nat-to-i64-clamped, pattern-type, program-ownership, refuse, render-globals, runtime-givens, runtime-source-class, specialized-name, symbol, target-caps-of-wasm, type-value-size-align, wide-scalar, word-class, worker-definition, writer-program, ww-plan)
@@ -787,7 +787,8 @@ module Cinch.RuntimeIr.PostPass where
               else if miss-count == 1 then emit-demand-batch definitions info plan misses []
               else
                 let chunks = chunk-list (tuning-chunk-size tuning miss-count) misses in
-                let batches = parMap (\batch -> emit-demand-batch definitions info plan batch []) chunks in
+                -- Per-module `.cpk` compilation treats opaque ADTs with non-scalar fields inside ProgramInfo/InlinePlan as non-Share.
+                let batches = map (\batch -> emit-demand-batch definitions info plan batch []) chunks in
                 flatten-lists batches in
         let fresh-map = index-emitted-units fresh-units hash-map-empty in
         case merge-frontier-ordered frontier cache fresh-map state [] of

@@ -22,7 +22,7 @@ module Cinch.PrimVerify.SpecLower where
   import Cinch.PrimVerify.LlvmSem (drop-bits, last-bit, lit-false, lit-neg, lit-pos, lit-true, lit-var, repeat-bit, shift-left-const)
   import Cinch.PrimVerify.LlvmSem (shift-right-const, take-bits)
 
-  export LratAdd, LratStep, SatModel, SatUnknown, SatUnsat, bb-node, cone-filter-clauses
+  export LratAdd, LratStep, SatModel, SatResult, SatUnknown, SatUnsat, bb-node, cone-filter-clauses
   export format-counterexample, lookup-cached-proof, make-assumed-receipt, parse-lrat-steps
   export policy-allows-tier, policy-name-for, prove-cnf-lrat, serialize-lrat-steps, verify-lrat
   export verify-lrat-text

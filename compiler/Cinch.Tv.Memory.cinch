@@ -49,7 +49,7 @@ module Cinch.Tv.Memory where
   import Cinch.PrimVerify.Types (same, strip-module-prefix, sv-type, sv-val)
   import Cinch.PrimVerify.Sat (tv-word-natural)
 
-  export ActualSourceExecutionContext, MkTvSlotLayout, SourceExactResources, SourceExecutionContext
+  export ActualSourceExecutionContext, MkTvSlotLayout, SourceExactResources, SourceExecutionContext, TvAtomicCell, TvAtomicStep, TvDmaAllocate, TvDmaFree, TvFillWrite, TvRuntimeFact
   export SourceResourceModel, SourceUnboundedResources, TvAtomicBirth, TvByteWrite, TvBytes, TvBytesBirth
   export TvBytesEpoch, TvBytesOrigin, TvBytesWordAlias, TvChoice, TvClosure, TvCodeReference, TvConstruct
   export TvCopyWrite, TvDefinedExit, TvExited, TvFunction, TvHeapBirth, TvHeapReclaimed, TvLlvm
