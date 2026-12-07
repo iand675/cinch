@@ -38,7 +38,7 @@ module Data.Bytes.View where
   alloc-bytes-u64 :: U64 -> Bytes
   alloc-bytes-u64 n = case checked-u64-to-i64 n of
     Some ni -> alloc-bytes-i64 ni
-    None -> bytes-new 0
+    None -> alloc-bytes-i64 9223372036854775807
 
   -- | Copy a checked half-open byte slice between buffers.
   copy-slice-i64 :: Bytes -> Bytes -> I64 -> I64 -> I64 -> Unit

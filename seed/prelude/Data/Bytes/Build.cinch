@@ -21,7 +21,7 @@ module Data.Bytes.Build where
   alloc-bytes-u64 :: U64 -> Bytes
   alloc-bytes-u64 n = case checked-u64-to-i64 n of
     Some ni -> alloc-bytes-i64 ni
-    None -> bytes-new 0
+    None -> alloc-bytes-i64 9223372036854775807
 
   -- | Add two unsigned sizes while clamping any signed-capacity overflow past the allocation limit.
   add-bounded-u64 :: U64 -> U64 -> U64
@@ -76,9 +76,9 @@ module Data.Bytes.Build where
     let size = wrapping-i64-to-u64 (bytes-len-i64 input) in
     if eq-u64 count 0 || eq-u64 size 0 then bytes-new 0
     else case checked-mul-u64 count size of
-      None -> bytes-new 0
+      None -> alloc-bytes-i64 9223372036854775807
       Some total ->
-        if gt-u64 total 9223372036854775807 then bytes-new 0
+        if gt-u64 total 9223372036854775807 then alloc-bytes-i64 9223372036854775807
         else
           let out = alloc-bytes-u64 total in
           let _ = copy-slice-u64 out input 0 0 size in

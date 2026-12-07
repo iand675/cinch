@@ -170,3 +170,132 @@ fn owned_byte_construction_declarations_have_canonical_documentation() {
         assert!(!text.contains("golang") && !text.contains("go's") && !text.contains("go "));
     }
 }
+
+/// Build an isolated consumer exercising `Data.Bytes.Build` via the selected frontend.
+fn build_oversized_probe(main: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("Data.Bytes.Build.cinch"), BUILD).unwrap();
+    std::fs::write(directory.path().join("Main.cinch"), main).unwrap();
+    let exe = common::build_executable(directory.path(), "Main.cinch", "bytes-repeat-probe")
+        .unwrap_or_else(|e| panic!("build_oversized_probe failed: {e}"));
+    (directory, exe)
+}
+
+/// Assert that an oversized non-empty byte-buffer construction exits 73 (`exhausted: heap`).
+fn assert_bytes_repeat_exhausts_heap(label: &str, main: &str) {
+    let (_dir, exe) = build_oversized_probe(main);
+    let output = std::process::Command::new(&exe)
+        .env("CINCH_HEAP_LIMIT", "64M")
+        .env("CINCH_LEAK_CHECK", "1")
+        .output()
+        .expect("run oversized bytes-repeat probe");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(73),
+        "{label}: expected exit 73 (exhausted: heap), got {:?}; stderr:\n{stderr}",
+        output.status.code()
+    );
+    assert!(
+        stderr.contains("cinch: exhausted: heap"),
+        "{label}: expected 'cinch: exhausted: heap' in stderr:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("corrupt"),
+        "{label}: unexpected corrupt panic in stderr:\n{stderr}"
+    );
+}
+
+/// Non-empty `>= 2^63` and wrapping `bytes-repeat` counts exhaust heap loudly instead of truncating to 0;
+/// repeating empty bytes `u64::MAX` times still yields an empty 0-length buffer cleanly.
+#[test]
+fn oversized_bytes_repeat_exhausts_heap_cleanly() {
+    assert_bytes_repeat_exhausts_heap(
+        "repeat-2p63-a",
+        r#"module Main where
+  import Data.Bytes
+  import Data.Bytes.Build
+  import Data.Machine
+  import Data.String
+
+  main :: Unit -> Int
+  main unit =
+    let out = bytes-repeat 9223372036854775808 (string-to-bytes "a") in
+    if eq-i64 (bytes-len-i64 out) 0 then 0 else 1
+"#,
+    );
+
+    assert_bytes_repeat_exhausts_heap(
+        "repeat-u64max-ab",
+        r#"module Main where
+  import Data.Bytes
+  import Data.Bytes.Build
+  import Data.Machine
+  import Data.String
+
+  main :: Unit -> Int
+  main unit =
+    let out = bytes-repeat 18446744073709551615 (string-to-bytes "ab") in
+    if eq-i64 (bytes-len-i64 out) 0 then 0 else 1
+"#,
+    );
+
+    assert_bytes_repeat_exhausts_heap(
+        "repeat-2p62-ab",
+        r#"module Main where
+  import Data.Bytes
+  import Data.Bytes.Build
+  import Data.Machine
+  import Data.String
+
+  main :: Unit -> Int
+  main unit =
+    let out = bytes-repeat 4611686018427387904 (string-to-bytes "ab") in
+    if eq-i64 (bytes-len-i64 out) 0 then 0 else 1
+"#,
+    );
+
+    assert_bytes_repeat_exhausts_heap(
+        "repeat-i64max-a",
+        r#"module Main where
+  import Data.Bytes
+  import Data.Bytes.Build
+  import Data.Machine
+  import Data.String
+
+  main :: Unit -> Int
+  main unit =
+    let out = bytes-repeat 9223372036854775807 (string-to-bytes "a") in
+    if eq-i64 (bytes-len-i64 out) 0 then 0 else 1
+"#,
+    );
+
+    let (_dir, exe) = build_oversized_probe(
+        r#"module Main where
+  import Data.Bytes
+  import Data.Bytes.Build
+  import Data.Machine
+
+  main :: Unit -> Int
+  main unit =
+    let out = bytes-repeat 18446744073709551615 (bytes-new 0) in
+    if eq-i64 (bytes-len-i64 out) 0 then 0 else 1
+"#,
+    );
+    let output = std::process::Command::new(&exe)
+        .env("CINCH_HEAP_LIMIT", "64M")
+        .env("CINCH_LEAK_CHECK", "1")
+        .output()
+        .expect("run empty bytes-repeat probe");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "repeat-u64max-empty: expected exit 0, got {:?}; stderr:\n{stderr}",
+        output.status.code()
+    );
+    assert!(
+        stderr.contains("leaked=0"),
+        "repeat-u64max-empty: expected 'leaked=0' in stderr:\n{stderr}"
+    );
+}

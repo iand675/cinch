@@ -21,8 +21,10 @@ module Data.BytesBuilder where
   import Data.Char
   import Data.List
   import Data.Nat
+  import Data.Option
   import Prim.Machine (
     eq-i64, ne-i64, lt-i64, le-i64, gt-i64, ge-i64,
+    ov-add-i64, ov-mul-i64,
     wrapping-add-i64, wrapping-sub-i64, wrapping-mul-i64, wrapping-shr-i64,
     wrapping-i64-to-u8, wrapping-i64-to-u64, wrapping-u64-to-i64,
     u8-to-i64, u16-to-i64, u32-to-i64,
@@ -99,10 +101,22 @@ module Data.BytesBuilder where
   clamp-cap :: I64 -> I64
   clamp-cap n = if lt-i64 n 16 then 16 else n
 
+  checked-add-i64 :: I64 -> I64 -> Option I64
+  checked-add-i64 x y = if ov-add-i64 x y then None else Some (wrapping-add-i64 x y)
+
+  checked-mul-i64 :: I64 -> I64 -> Option I64
+  checked-mul-i64 x y = if ov-mul-i64 x y then None else Some (wrapping-mul-i64 x y)
+
   grow-cap :: I64 -> I64 -> I64
   grow-cap cur need =
-    let doubled = if lt-i64 cur 16 then 32 else wrapping-mul-i64 cur 2 in
-    if lt-i64 doubled need then need else doubled
+    if lt-i64 need 0 then 9223372036854775807
+    else
+      let doubled =
+            if lt-i64 cur 16 then 32
+            else case checked-mul-i64 cur 2 of
+              Some d -> if lt-i64 d 0 then 9223372036854775807 else d
+              None -> 9223372036854775807 in
+      if lt-i64 doubled need then need else doubled
 
   -- -----------------------------------------------------------------
   -- Constructors & capacity management
@@ -120,7 +134,9 @@ module Data.BytesBuilder where
   bb-with-headroom front0 back0 =
     let front = if lt-i64 front0 0 then 0 else front0 in
     let back = if lt-i64 back0 0 then 0 else back0 in
-    let total = clamp-cap (wrapping-add-i64 front back) in
+    let total = case checked-add-i64 front back of
+          Some sum -> if lt-i64 sum 0 then 9223372036854775807 else clamp-cap sum
+          None -> 9223372036854775807 in
     let start = if gt-i64 front total then total else front in
     MkBytesBuilder (alloc-bytes-i64 total) start start total
 
@@ -153,11 +169,19 @@ module Data.BytesBuilder where
         if ge-i64 avail extra then MkBytesBuilder buf start end cap
         else
           let used = wrapping-sub-i64 end start in
-          let need = wrapping-add-i64 used extra in
-          let new-cap = grow-cap cap need in
-          let next-buf = alloc-bytes-i64 new-cap in
-          let _ = copy-slice-i64 next-buf buf 0 start used in
-          MkBytesBuilder next-buf 0 used new-cap
+          case checked-add-i64 used extra of
+            None ->
+              let _ = alloc-bytes-i64 9223372036854775807 in
+              MkBytesBuilder buf start end cap
+            Some need ->
+              if lt-i64 need 0 then
+                let _ = alloc-bytes-i64 9223372036854775807 in
+                MkBytesBuilder buf start end cap
+              else
+                let new-cap = grow-cap cap need in
+                let next-buf = alloc-bytes-i64 new-cap in
+                let _ = copy-slice-i64 next-buf buf 0 start used in
+                MkBytesBuilder next-buf 0 used new-cap
 
   -- Ensure at least `extra` free bytes at the front (`start >= extra`).
   bb-reserve-front :: BytesBuilder %1 -> I64 -> BytesBuilder
@@ -167,15 +191,35 @@ module Data.BytesBuilder where
       else if ge-i64 start extra then MkBytesBuilder buf start end cap
       else
         let used = wrapping-sub-i64 end start in
-        let front-pad = grow-cap (if lt-i64 extra 32 then 32 else extra) extra in
-        let need = wrapping-add-i64 front-pad used in
-        let new-cap = grow-cap cap need in
-        let new-start = wrapping-sub-i64 new-cap used in
-        let clamped-start = if lt-i64 new-start extra then extra else new-start in
-        let final-cap = if lt-i64 new-cap (wrapping-add-i64 clamped-start used) then wrapping-add-i64 clamped-start used else new-cap in
-        let next-buf = alloc-bytes-i64 final-cap in
-        let _ = copy-slice-i64 next-buf buf clamped-start start used in
-        MkBytesBuilder next-buf clamped-start (wrapping-add-i64 clamped-start used) final-cap
+        case checked-add-i64 extra used of
+          None ->
+            let _ = alloc-bytes-i64 9223372036854775807 in
+            MkBytesBuilder buf start end cap
+          Some min-need ->
+            if lt-i64 min-need 0 then
+              let _ = alloc-bytes-i64 9223372036854775807 in
+              MkBytesBuilder buf start end cap
+            else
+              let front-pad = grow-cap (if lt-i64 extra 32 then 32 else extra) extra in
+              let need = case checked-add-i64 front-pad used of
+                    Some n -> if lt-i64 n 0 then min-need else n
+                    None -> min-need in
+              let new-cap = grow-cap cap need in
+              let new-start = wrapping-sub-i64 new-cap used in
+              let clamped-start = if lt-i64 new-start extra then extra else new-start in
+              case checked-add-i64 clamped-start used of
+                None ->
+                  let _ = alloc-bytes-i64 9223372036854775807 in
+                  MkBytesBuilder buf start end cap
+                Some req ->
+                  if lt-i64 req 0 then
+                    let _ = alloc-bytes-i64 9223372036854775807 in
+                    MkBytesBuilder buf start end cap
+                  else
+                    let final-cap = if lt-i64 new-cap req then req else new-cap in
+                    let next-buf = alloc-bytes-i64 final-cap in
+                    let _ = copy-slice-i64 next-buf buf clamped-start start used in
+                    MkBytesBuilder next-buf clamped-start req final-cap
 
   -- -----------------------------------------------------------------
   -- Linear in-place append & prepend operations
@@ -262,7 +306,7 @@ module Data.BytesBuilder where
   bb-push-bytes-slice :: BytesBuilder %1 -> Bytes -> I64 -> I64 -> BytesBuilder
   bb-push-bytes-slice bb src off len =
     let slen = bytes-len-i64 src in
-    if le-i64 len 0 || lt-i64 off 0 || gt-i64 (wrapping-add-i64 off len) slen then bb
+    if le-i64 len 0 || lt-i64 off 0 || gt-i64 off slen || gt-i64 len (wrapping-sub-i64 slen off) then bb
     else case bb-reserve bb len of
       MkBytesBuilder buf start end cap ->
         let _ = copy-slice-i64 buf src end off len in
@@ -696,7 +740,7 @@ module Data.BytesBuilder where
   bb-sink-push-bytes-slice :: forall (r :: Region). BytesSink r %1 -> Bytes -> I64 -> I64 ->{IO r} BytesSink r
   bb-sink-push-bytes-slice sink src off len =
     let slen = bytes-len-i64 src in
-    if le-i64 len 0 || lt-i64 off 0 || gt-i64 (wrapping-add-i64 off len) slen then sink
+    if le-i64 len 0 || lt-i64 off 0 || gt-i64 off slen || gt-i64 len (wrapping-sub-i64 slen off) then sink
     else case sink of
       MkBytesSink bb chunk emit ->
         if ge-i64 len chunk then
