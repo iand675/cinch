@@ -323,3 +323,135 @@ fn non_terminating_multi_arg_and_swapped_and_mutual_cycles_are_rejected() {
         &["mutually recursive", "idempotent call cycle"],
     );
 }
+
+#[test]
+fn temporal_recurrence_accepts_lexicographic_permuted_and_nat_sct() {
+    let source = r#"
+module Main where
+  -- Lexicographic descent across two lists: first call shrinks `ys` with `xs = Nil`,
+  -- second call shrinks `xs` while holding `ys` constant.
+  merge-walk :: forall region. Mut region Nat -> List Nat -> List Nat -> Nat
+  merge-walk m xs ys = case xs of
+    Nil -> case ys of
+      Nil -> copyOut m
+      Cons _ yrest ->
+        let u = refSet m 3 in
+        merge-walk m Nil yrest
+    Cons _ xrest ->
+      let u = refSet m 3 in
+      merge-walk m xrest ys
+
+  contract recurrence mergeRec for merge-walk where
+    recur = (copyOut m < 5)
+
+  -- Argument-swapping descent: `rot-walk m xs ys` calls `rot-walk m ys xrest`.
+  rot-walk :: forall region. Mut region Nat -> List Nat -> List Nat -> Nat
+  rot-walk m xs ys = case xs of
+    Nil -> copyOut m
+    Cons _ xrest ->
+      let u = refSet m 2 in
+      rot-walk m ys xrest
+
+  contract recurrence rotRec for rot-walk where
+    recur = (copyOut m < 5)
+
+  -- Guarded Nat subtraction descent.
+  nat-walk :: forall region. Mut region Nat -> Nat -> Nat
+  nat-walk m n =
+    if n == 0 then copyOut m
+    else
+      let u = refSet m 1 in
+      nat-walk m (n - 1)
+
+  contract recurrence natRec for nat-walk where
+    recur = (copyOut m < 5)
+
+  main :: Int
+  main = 0
+"#;
+    check_sources(source, "sct-temporal-recurrence-ok.cinch")
+        .unwrap_or_else(|e| panic!("expected SCT temporal recurrence to check, got: {e}"));
+}
+
+#[test]
+fn temporal_recurrence_rejects_oscillating_and_swapped_non_terminating_cycles() {
+    // Oscillating two-parameter recursion: Call 1 shrinks `xs` while growing `ys`,
+    // Call 2 shrinks `ys` while growing `xs`. Each call individually shrinks some
+    // argument, yet the composed cycle is non-terminating.
+    refuses_all(
+        "sct-temporal-recurrence-ping-bad",
+        r#"
+module Main where
+  ping-walk :: forall region. Mut region Nat -> List Nat -> List Nat -> Nat
+  ping-walk m xs ys = case xs of
+    Cons _ xrest ->
+      let u = refSet m 3 in
+      ping-walk m xrest (Cons 0 (Cons 0 ys))
+    Nil -> case ys of
+      Cons _ yrest ->
+        let u = refSet m 3 in
+        ping-walk m (Cons 0 (Cons 0 xs)) yrest
+      Nil -> copyOut m
+
+  contract recurrence pingRec for ping-walk where
+    recur = (copyOut m < 5)
+
+  main :: Int
+  main = 0
+"#,
+        &["temporal recurrence", "has no structural depth bound", "refused, never trusted"],
+    );
+
+    // Pure argument swap with no strict decrease anywhere.
+    refuses_all(
+        "sct-temporal-recurrence-swap-bad",
+        r#"
+module Main where
+  spin-walk :: forall region. Mut region Nat -> List Nat -> List Nat -> Nat
+  spin-walk m xs ys =
+    let u = refSet m 3 in
+    spin-walk m ys xs
+
+  contract recurrence spinRec for spin-walk where
+    recur = (copyOut m < 5)
+
+  main :: Int
+  main = 0
+"#,
+        &["temporal recurrence", "has no structural depth bound", "refused, never trusted"],
+    );
+}
+
+#[test]
+fn jpl_profile_accepts_permuted_and_guarded_nat_sct_recursion() {
+    let source = r#"
+#[profile("jpl")]
+module Main where
+  export main
+
+  -- Argument-swapping structural descent (no single column strictly decreases).
+  rot :: List Nat -> List Nat -> Nat
+  rot xs ys = case xs of
+    Nil -> case ys of
+      Nil -> 0
+      Cons _ _ -> 1
+    Cons _ xrest -> rot ys xrest
+
+  -- Guarded Nat Ackermann-style lexicographic descent (zero allocation).
+  nat-lex :: Nat -> Nat -> Nat
+  nat-lex m n =
+    if m == 0 then n
+    else if n == 0 then nat-lex (m - 1) 1
+    else nat-lex (m - 1) (nat-lex m (n - 1))
+
+  main :: Int
+  main = case 2 + 2 of
+    n -> case decide (n < 5) of
+      Yes _ -> case decide (n < 3) of
+        Yes _ -> 1
+        No _ -> 2
+      No _ -> 3
+"#;
+    check_sources(source, "sct-jpl-positive.cinch")
+        .unwrap_or_else(|e| panic!("expected JPL SCT recursion to check, got: {e}"));
+}
