@@ -21,7 +21,7 @@ module Cinch.Infer.Laws where
   import Cinch.Core.Grind.Simplex (core-definition-identical, with-proof-core-sources)
   import Cinch.Core.Reduce (core-definition-closed)
   import Cinch.Core.Bytes (core-sources-index, extend-structural-core-registry, extend-total-core-sources, indexed-source-body, seal-definition-with-effects)
-  import Cinch.Logical (check-specification, check-proof-source, proof-clauses-sct)
+  import Cinch.Logical (check-specification, check-specification-scc-reason, check-proof-source, proof-clauses-sct, proof-scc-sct-reason)
   import Cinch.Instance
   import Cinch.Global
   import Cinch.Contracts (expr-references, ImportedClasses, imported-class-row, referenced)
@@ -990,14 +990,14 @@ module Cinch.Infer.Laws where
               else st in
       check-corec-proof-clauses later-obs scc in-cycle rest s1
 
-  check-corec-proof-rules-loop :: TypeContext -> HashMap String TypeExpr -> HashMap String Bool -> HashMap String (Nat, Bool) -> List String -> List Decl -> Store -> Store
-  check-corec-proof-rules-loop kinds signatures later-obs graph all-names pending st = case pending of
+  check-corec-proof-rules-loop :: TypeContext -> HashMap String TypeExpr -> HashMap String Bool -> HashMap String (Nat, Bool) -> List String -> List Decl -> List Decl -> Store -> Store
+  check-corec-proof-rules-loop kinds signatures later-obs graph all-names all-proofs pending st = case pending of
     [] -> st
     (DProof sp (DSig at name syntax)) : rest ->
       let s1 = if is-corec-proof-name kinds name && not (proof-syntax-concludes-bisim syntax) then
             add-error at "a `corec proof` must conclude with a `Bisim` proposition" st
             else st in
-      check-corec-proof-rules-loop kinds signatures later-obs graph all-names rest s1
+      check-corec-proof-rules-loop kinds signatures later-obs graph all-names all-proofs rest s1
     (DProof sp (DFun at name clauses)) : rest ->
       let is-bisim-sig = case hash-map-lookup name signatures of Some sig -> proof-syntax-mentions-bisim sig; None -> False in
       let s1 = case hash-map-lookup name graph of
@@ -1008,7 +1008,10 @@ module Cinch.Infer.Laws where
                 check-corec-proof-clauses later-obs (codata-cycle-member graph name) True clauses st
               else if is-bisim-sig then
                 (if is-mutual then
-                  add-error at "mutually recursive proofs must terminate" st
+                  (let scc-members = proof-scc-members (codata-cycle-member graph name) all-proofs in
+                   case proof-scc-sct-reason (proof-scc-clauses-list scc-members all-proofs) of
+                     None -> st
+                     Some reason -> add-error at (if reason == "" then "mutually recursive proofs must terminate" else "mutually recursive proofs must terminate: " <> reason) st)
                 else if proof-structurally-decreasing name clauses then st
                 else add-error at "recursive proof must structurally decrease on an inductive parameter" st)
               else st
@@ -1016,8 +1019,8 @@ module Cinch.Infer.Laws where
               if is-corec-proof-name kinds name then
                 check-corec-proof-clauses later-obs (codata-cycle-member graph name) False clauses st
               else st in
-      check-corec-proof-rules-loop kinds signatures later-obs graph all-names rest s1
-    other : rest -> check-corec-proof-rules-loop kinds signatures later-obs graph all-names rest st
+      check-corec-proof-rules-loop kinds signatures later-obs graph all-names all-proofs rest s1
+    other : rest -> check-corec-proof-rules-loop kinds signatures later-obs graph all-names all-proofs rest st
 
   proof-syntax-is-quantified :: TypeExpr -> Bool
   proof-syntax-is-quantified syntax = case syntax of
@@ -1222,13 +1225,78 @@ module Cinch.Infer.Laws where
     let fresh = store-clear-errors (store-with-goals goals checked) in
     add-diagnostics (store-errors checked) (add-diagnostics (store-errors original) fresh)
 
+  proof-scc-members :: (String -> Bool) -> List Decl -> List (String, Span, TypeExpr)
+  proof-scc-members in-scc declarations = case declarations of
+    [] -> []
+    (DProof _ (DSig at name syntax)) : rest ->
+      if in-scc name then (name, at, syntax) : proof-scc-members in-scc rest
+      else proof-scc-members in-scc rest
+    other : rest -> proof-scc-members in-scc rest
+
+  proof-scc-clauses-list :: List (String, Span, TypeExpr) -> List Decl -> List (String, List (List Pat, Expr))
+  proof-scc-clauses-list members declarations = case members of
+    [] -> []
+    (name, _, _) : rest -> (name, proof-clauses name declarations) : proof-scc-clauses-list rest declarations
+
+  prepare-mutual-proof-schemes :: List (String, Kind) -> TypeContext -> List (String, Span, TypeExpr) -> Store -> (Option (List (String, Span, Scheme)), Store)
+  prepare-mutual-proof-schemes classes kinds members st = case members of
+    [] -> (Some [], st)
+    (name, at, syntax) : rest ->
+      let before = store-error-count st in
+      let (scheme, declared) = make-source-proof-scheme classes kinds syntax st in
+      if store-error-count declared > before then (None, declared)
+      else if not (scheme-concludes-prop scheme || is-prop-data-conclusion kinds (scheme-body scheme)) then
+        (None, add-error at "a `proof` declaration must conclude with a proposition" declared)
+      else case prepare-mutual-proof-schemes classes kinds rest declared of
+        (None, done) -> (None, done)
+        (Some more, done) -> (Some ((name, at, scheme) : more), done)
+
+  bind-mutual-proof-candidates :: List (String, Span, Scheme) -> List CheckedBinding -> List CheckedBinding
+  bind-mutual-proof-candidates entries env = case entries of
+    [] -> env
+    (name, _, scheme) : rest -> (MkCheckedBinding name scheme "closed-proof") : bind-mutual-proof-candidates rest env
+
+  check-mutual-proof-bodies :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> List CheckedBinding -> List (String, Span, Scheme) -> Store -> (Option (List CoreDefinition), Store)
+  check-mutual-proof-bodies classes kinds families declarations candidate entries st = case entries of
+    [] -> (Some [], st)
+    (name, at, scheme) : rest ->
+      let clauses = proof-clauses name declarations in
+      case clauses of
+        [] -> (None, add-error at "a proof declaration needs a defining equation" st)
+        other -> case check-definition classes kinds families candidate at name clauses st of
+          (None, checked) -> (None, checked)
+          (Some def, checked) -> case check-mutual-proof-bodies classes kinds families declarations candidate rest checked of
+            (None, done) -> (None, done)
+            (Some more, done) -> (Some (def : more), done)
+
+  check-mutual-proof-scc :: List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> (String -> Bool) -> List CheckedBinding -> Span -> Store -> (Option (List CoreDefinition), Store)
+  check-mutual-proof-scc classes kinds families declarations in-scc env at st =
+    let members = proof-scc-members in-scc declarations in
+    let group-clauses = proof-scc-clauses-list members declarations in
+    case proof-scc-sct-reason group-clauses of
+      Some reason -> (None, add-error at (if reason == "" then "mutually recursive proofs must terminate" else "mutually recursive proofs must terminate: " <> reason) st)
+      None -> case prepare-mutual-proof-schemes classes kinds members st of
+        (None, s1) -> (None, s1)
+        (Some entries, s1) ->
+          let candidate = bind-mutual-proof-candidates entries env in
+          case check-mutual-proof-bodies classes kinds families declarations candidate entries s1 of
+            (None, s2) -> (None, s2)
+            (Some defs, s2) -> case check-specification-scc-reason s2 defs of
+              None -> (Some defs, s2)
+              Some reason -> (None, add-error at (if reason == "" then "mutually recursive proofs must terminate" else "mutually recursive proofs must terminate: " <> reason) s2)
+
+  proof-graph-is-mutual :: HashMap String (Nat, Bool) -> String -> Bool
+  proof-graph-is-mutual graph name = case hash-map-lookup name graph of
+    Some (_, is-mutual) -> is-mutual
+    None -> False
+
   has-non-axiom-todo :: List (String, Span, UType, String) -> Bool
   has-non-axiom-todo items = case items of
     [] -> False
     (_, _, _, reason) : rest -> not (string-starts-with "axiom " reason) || has-non-axiom-todo rest
 
-  register-source-proofs :: List Decl -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> List Decl -> List CheckedBinding -> List (String, Span, UType, String) -> Store -> (List CheckedBinding, List (String, Span, UType, String), Store)
-  register-source-proofs all-decls classes kinds families declarations signatures remaining env todos st = case remaining of
+  register-source-proofs :: List Decl -> List (String, Kind) -> TypeContext -> ConstructorFamilies -> List Decl -> HashMap String TypeExpr -> HashMap String (Nat, Bool) -> List Decl -> List CheckedBinding -> List (String, Span, UType, String) -> Store -> (List CheckedBinding, List (String, Span, UType, String), Store)
+  register-source-proofs all-decls classes kinds families declarations signatures graph remaining env todos st = case remaining of
     [] -> (env, todos, st)
     (DProof sp (DSig at name syntax)) : rest ->
       if is-corec-proof-name kinds name || proof-syntax-mentions-bisim syntax then
@@ -1239,20 +1307,30 @@ module Cinch.Infer.Laws where
             (Some closed, found, checked) ->
               let merged = merge-source-proof-store st checked in
               if already-bound then
-                register-source-proofs all-decls classes kinds families declarations signatures rest env (todos <> found) merged
+                register-source-proofs all-decls classes kinds families declarations signatures graph rest env (todos <> found) merged
               else case add-binding sp name closed "closed-proof" env merged of
-                (more, ready) -> register-source-proofs all-decls classes kinds families declarations signatures rest more (todos <> found) ready
+                (more, ready) -> register-source-proofs all-decls classes kinds families declarations signatures graph rest more (todos <> found) ready
             (None, found, checked) ->
               let merged = merge-source-proof-store st checked in
-              register-source-proofs all-decls classes kinds families declarations signatures rest env todos merged
+              register-source-proofs all-decls classes kinds families declarations signatures graph rest env todos merged
         else
           case check-bisim-closed-proof classes kinds families declarations signatures [] env name at syntax st of
             (Some closed, found, checked) ->
               if already-bound then
-                register-source-proofs all-decls classes kinds families declarations signatures rest env (todos <> found) checked
+                register-source-proofs all-decls classes kinds families declarations signatures graph rest env (todos <> found) checked
               else case add-binding sp name closed "closed-proof" env checked of
-                (more, ready) -> register-source-proofs all-decls classes kinds families declarations signatures rest more (todos <> found) ready
-            (None, found, checked) -> register-source-proofs all-decls classes kinds families declarations signatures rest env todos checked
+                (more, ready) -> register-source-proofs all-decls classes kinds families declarations signatures graph rest more (todos <> found) ready
+            (None, found, checked) -> register-source-proofs all-decls classes kinds families declarations signatures graph rest env todos checked
+      else if proof-graph-is-mutual graph name then
+        case lookup-binding name env of
+          Some (MkProofDefinition _) -> register-source-proofs all-decls classes kinds families declarations signatures graph rest env todos st
+          other -> case check-mutual-proof-scc classes kinds families declarations (codata-cycle-member graph name) env at st of
+            (Some defs, checked) ->
+              let found = collect-defs-proof-todos defs in
+              (case prepend-proof-definitions defs env of
+                Err message -> register-source-proofs all-decls classes kinds families declarations signatures graph rest env todos (add-error at message checked)
+                Ok more -> register-source-proofs all-decls classes kinds families declarations signatures graph rest more (todos <> found) checked)
+            (None, checked) -> register-source-proofs all-decls classes kinds families declarations signatures graph rest env todos checked
       else
         let is-simp = decl-has-hint name "simp" all-decls in
         if store-collect-goals st then
@@ -1262,29 +1340,29 @@ module Cinch.Infer.Laws where
               let found = collect-defs-proof-todos (definition : dependencies) in
               let merged = merge-source-proof-store st checked in
               case prepend-proof-definitions (definition : dependencies) env of
-                Err message -> register-source-proofs all-decls classes kinds families declarations signatures rest env todos (add-error at message merged)
+                Err message -> register-source-proofs all-decls classes kinds families declarations signatures graph rest env todos (add-error at message merged)
                 Ok more ->
                   let next-env = if has-non-axiom-todo found then more else (MkSimpLemma name is-simp (source-proof-pattern classes kinds syntax checked)) : more in
-                  register-source-proofs all-decls classes kinds families declarations signatures rest next-env (todos <> found) merged
+                  register-source-proofs all-decls classes kinds families declarations signatures graph rest next-env (todos <> found) merged
             (None, dependencies, checked) ->
               let merged = merge-source-proof-store st checked in
-              register-source-proofs all-decls classes kinds families declarations signatures rest env todos merged
+              register-source-proofs all-decls classes kinds families declarations signatures graph rest env todos merged
         else
           case check-closed-proof classes kinds families declarations signatures [] env name at syntax st of
             (Some definition, dependencies, checked) ->
               let found = collect-defs-proof-todos (definition : dependencies) in
               case prepend-proof-definitions (definition : dependencies) env of
-                Err message -> register-source-proofs all-decls classes kinds families declarations signatures rest env todos (add-error at message checked)
+                Err message -> register-source-proofs all-decls classes kinds families declarations signatures graph rest env todos (add-error at message checked)
                 Ok more ->
                   let next-env = if has-non-axiom-todo found then more else (MkSimpLemma name is-simp (source-proof-pattern classes kinds syntax checked)) : more in
-                  register-source-proofs all-decls classes kinds families declarations signatures rest next-env (todos <> found) checked
-            (None, dependencies, checked) -> register-source-proofs all-decls classes kinds families declarations signatures rest env todos checked
+                  register-source-proofs all-decls classes kinds families declarations signatures graph rest next-env (todos <> found) checked
+            (None, dependencies, checked) -> register-source-proofs all-decls classes kinds families declarations signatures graph rest env todos checked
     (DProof sp (DFun at name clauses)) : rest ->
-      register-source-proofs all-decls classes kinds families declarations signatures rest env todos (case hash-map-lookup name signatures of
+      register-source-proofs all-decls classes kinds families declarations signatures graph rest env todos (case hash-map-lookup name signatures of
         Some syntax -> st; None -> add-error sp "proof equation has no proof signature" st)
     (DProof sp other) : rest ->
-      register-source-proofs all-decls classes kinds families declarations signatures rest env todos (add-error sp "invalid proof declaration" st)
-    other : rest -> register-source-proofs all-decls classes kinds families declarations signatures rest env todos st
+      register-source-proofs all-decls classes kinds families declarations signatures graph rest env todos (add-error sp "invalid proof declaration" st)
+    other : rest -> register-source-proofs all-decls classes kinds families declarations signatures graph rest env todos st
 
   -- The ordinary pass and every total-body retry see the same interface
   -- headers. Only source declarations and their elaborated kinds differ.

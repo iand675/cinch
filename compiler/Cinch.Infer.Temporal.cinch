@@ -950,9 +950,9 @@ module Cinch.Infer.Temporal where
     let later-obs = collect-codata-later-fields all-decls in
     let graph = proof-cycle-index proofs in
     let all-names = proof-fun-names proofs in
-    let s1 = check-corec-proof-rules-loop kinds signatures later-obs graph all-names proofs st in
+    let s1 = check-corec-proof-rules-loop kinds signatures later-obs graph all-names proofs proofs st in
     let (pre-env, s2) = pre-register-corec-proofs classes kinds proofs env s1 in
-    register-source-proofs all-decls classes kinds families proofs signatures proofs pre-env [] s2
+    register-source-proofs all-decls classes kinds families proofs signatures graph proofs pre-env [] s2
 
   source-preparation-base :: List Decl -> Store -> (List Decl, Store)
   source-preparation-base declarations st = case source-declaration-plan declarations of

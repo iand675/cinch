@@ -16,7 +16,7 @@ module Cinch.Logical where
   import Cinch.Contracts (expr-references)
   import Algebra.Semigroup
 
-  export specification-names, split-specifications, check-specification, check-specification-scc, check-specification-scc-reason, check-proof-source, proof-clauses-sct
+  export specification-names, split-specifications, check-specification, check-specification-scc, check-specification-scc-reason, check-proof-source, proof-clauses-sct, proof-scc-sct-reason
 
   specification-names :: List Decl -> List String
   specification-names declarations = case declarations of
@@ -744,99 +744,102 @@ module Cinch.Logical where
       let srcs = source-argument-origin arg locals ctors in
       source-build-edges (dst-col + 1) rest locals ctors (spec-add-arg-edges dst-col srcs acc)
 
-  source-mentions :: String -> List String -> Bool
-  source-mentions name names = case names of [] -> False; key : rest -> name == key || source-mentions name rest
+  source-mentions-any :: (String -> Option (Nat, Nat)) -> List String -> Bool
+  source-mentions-any callees names = case names of [] -> False; key : rest -> (case callees key of Some _ -> True; None -> False) || source-mentions-any callees rest
 
-  source-collect-terms :: String -> Nat -> List (String, List (Nat, Bool)) -> List SourceCtorOrigin -> List Expr -> Option (List SizeGraph)
-  source-collect-terms name arity locals ctors terms = case terms of
+  source-collect-terms :: (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (String, List (Nat, Bool)) -> List SourceCtorOrigin -> List Expr -> Option (List SizeGraph)
+  source-collect-terms callees self-idx src-arity locals ctors terms = case terms of
     [] -> Some []
-    first : rest -> case source-collect-term name arity locals ctors first of
+    first : rest -> case source-collect-term callees self-idx src-arity locals ctors first of
       None -> None
-      Some g1 -> case source-collect-terms name arity locals ctors rest of
+      Some g1 -> case source-collect-terms callees self-idx src-arity locals ctors rest of
         None -> None
         Some g2 -> Some (g1 <> g2)
 
-  source-collect-alternatives :: String -> Nat -> List (String, List (Nat, Bool)) -> List SourceCtorOrigin -> List (Nat, Bool) -> Expr -> Option (List SizeGraph)
-  source-collect-alternatives name arity locals ctors val-origins alts = case alts of
+  source-collect-alternatives :: (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (String, List (Nat, Bool)) -> List SourceCtorOrigin -> List (Nat, Bool) -> Expr -> Option (List SizeGraph)
+  source-collect-alternatives callees self-idx src-arity locals ctors val-origins alts = case alts of
     EAltsEnd sp -> Some []
     EAlt sp pattern body rest ->
       let next-locals = source-remember pattern val-origins locals in
       let next-ctors = source-pattern-ctors pattern val-origins ctors in
-      (case source-collect-term name arity next-locals next-ctors body of
+      (case source-collect-term callees self-idx src-arity next-locals next-ctors body of
         None -> None
-        Some g1 -> case source-collect-alternatives name arity locals ctors val-origins rest of
+        Some g1 -> case source-collect-alternatives callees self-idx src-arity locals ctors val-origins rest of
           None -> None
           Some g2 -> Some (g1 <> g2))
     other -> None
 
-  source-collect-let :: String -> Nat -> List (String, List (Nat, Bool)) -> List SourceCtorOrigin -> Expr -> Expr -> Option (List SizeGraph)
-  source-collect-let name arity locals ctors bindings body = case bindings of
-    EBindingsEnd sp -> source-collect-term name arity locals ctors body
-    ELocalEnd sp -> source-collect-term name arity locals ctors body
+  source-collect-let :: (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (String, List (Nat, Bool)) -> List SourceCtorOrigin -> Expr -> Expr -> Option (List SizeGraph)
+  source-collect-let callees self-idx src-arity locals ctors bindings body = case bindings of
+    EBindingsEnd sp -> source-collect-term callees self-idx src-arity locals ctors body
+    ELocalEnd sp -> source-collect-term callees self-idx src-arity locals ctors body
     EBinding sp key value rest ->
-      case source-collect-term name arity locals ctors value of
+      case source-collect-term callees self-idx src-arity locals ctors value of
         None -> None
         Some g1 ->
           let vo = source-argument-origin value locals ctors in
-          (case source-collect-let name arity (source-remember (PVar sp key) vo locals) ctors rest body of
+          (case source-collect-let callees self-idx src-arity (source-remember (PVar sp key) vo locals) ctors rest body of
             None -> None
             Some g2 -> Some (g1 <> g2))
     ELocalStrict sp pattern value rest ->
-      case source-collect-term name arity locals ctors value of
+      case source-collect-term callees self-idx src-arity locals ctors value of
         None -> None
         Some g1 ->
           let vo = source-argument-origin value locals ctors in
-          (case source-collect-let name arity (source-remember pattern vo locals) (source-pattern-ctors pattern vo ctors) rest body of
+          (case source-collect-let callees self-idx src-arity (source-remember pattern vo locals) (source-pattern-ctors pattern vo ctors) rest body of
             None -> None
             Some g2 -> Some (g1 <> g2))
-    ELocalSignature sp key ty rest -> source-collect-let name arity locals ctors rest body
+    ELocalSignature sp key ty rest -> source-collect-let callees self-idx src-arity locals ctors rest body
     other ->
-      if source-mentions name (expr-references bindings) then None
-      else source-collect-term name arity locals ctors body
+      if source-mentions-any callees (expr-references bindings) then None
+      else source-collect-term callees self-idx src-arity locals ctors body
 
-  source-collect-term :: String -> Nat -> List (String, List (Nat, Bool)) -> List SourceCtorOrigin -> Expr -> Option (List SizeGraph)
-  source-collect-term name arity locals ctors term = case term of
-    EVar sp symbol ->
-      if symbol == name then (if arity == 0 then Some [SizeGraph 0 0 0 0 []] else None)
-      else Some []
+  source-collect-term :: (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (String, List (Nat, Bool)) -> List SourceCtorOrigin -> Expr -> Option (List SizeGraph)
+  source-collect-term callees self-idx src-arity locals ctors term = case term of
+    EVar sp symbol -> case callees symbol of
+      Some (dst-idx, dst-arity) ->
+        if dst-arity == 0 then Some [SizeGraph self-idx dst-idx src-arity 0 []] else None
+      None -> Some []
     EApp sp fun argument -> case source-unwind-app term [] of
-      (EVar _ symbol, args) | symbol == name ->
-        if list-length args == arity then
-          case source-collect-terms name arity locals ctors args of
-            None -> None
-            Some arg-graphs ->
-              let edges = source-build-edges 0 args locals ctors [] in
-              Some ((SizeGraph 0 0 arity arity edges) : arg-graphs)
-        else None
+      (EVar _ symbol, args) -> case callees symbol of
+        Some (dst-idx, dst-arity) ->
+          if list-length args == dst-arity then
+            case source-collect-terms callees self-idx src-arity locals ctors args of
+              None -> None
+              Some arg-graphs ->
+                let edges = source-build-edges 0 args locals ctors [] in
+                Some ((SizeGraph self-idx dst-idx src-arity dst-arity edges) : arg-graphs)
+          else None
+        None -> source-collect-terms callees self-idx src-arity locals ctors args
       (head, args) ->
-        case source-collect-term name arity locals ctors head of
+        case source-collect-term callees self-idx src-arity locals ctors head of
           None -> None
-          Some g1 -> case source-collect-terms name arity locals ctors args of
+          Some g1 -> case source-collect-terms callees self-idx src-arity locals ctors args of
             None -> None
             Some g2 -> Some (g1 <> g2)
     ECase sp value alternatives ->
-      case source-collect-term name arity locals ctors value of
+      case source-collect-term callees self-idx src-arity locals ctors value of
         None -> None
         Some g1 ->
           let vo = source-argument-origin value locals ctors in
-          (case source-collect-alternatives name arity locals ctors vo alternatives of
+          (case source-collect-alternatives callees self-idx src-arity locals ctors vo alternatives of
             None -> None
             Some g2 -> Some (g1 <> g2))
-    ELet sp bindings body -> source-collect-let name arity locals ctors bindings body
-    ELetScope sp body -> source-collect-term name arity locals ctors body
-    ELocalGroup sp bindings body -> source-collect-let name arity locals ctors bindings body
-    EIf sp condition yes no -> source-collect-terms name arity locals ctors [condition, yes, no]
-    EGuarded sp condition body -> source-collect-terms name arity locals ctors [condition, body]
-    EBin sp op left right -> source-collect-terms name arity locals ctors [left, right]
-    ENeg sp inner -> source-collect-term name arity locals ctors inner
-    EAnn sp body ty -> source-collect-term name arity locals ctors body
-    EForget sp ty body -> source-collect-term name arity locals ctors body
-    ECon sp cname args -> source-collect-term name arity locals ctors args
-    EList sp fields -> source-collect-term name arity locals ctors fields
-    ETuple sp fields -> source-collect-term name arity locals ctors fields
-    EArg sp first rest -> source-collect-terms name arity locals ctors [first, rest]
+    ELet sp bindings body -> source-collect-let callees self-idx src-arity locals ctors bindings body
+    ELetScope sp body -> source-collect-term callees self-idx src-arity locals ctors body
+    ELocalGroup sp bindings body -> source-collect-let callees self-idx src-arity locals ctors bindings body
+    EIf sp condition yes no -> source-collect-terms callees self-idx src-arity locals ctors [condition, yes, no]
+    EGuarded sp condition body -> source-collect-terms callees self-idx src-arity locals ctors [condition, body]
+    EBin sp op left right -> source-collect-terms callees self-idx src-arity locals ctors [left, right]
+    ENeg sp inner -> source-collect-term callees self-idx src-arity locals ctors inner
+    EAnn sp body ty -> source-collect-term callees self-idx src-arity locals ctors body
+    EForget sp ty body -> source-collect-term callees self-idx src-arity locals ctors body
+    ECon sp cname args -> source-collect-term callees self-idx src-arity locals ctors args
+    EList sp fields -> source-collect-term callees self-idx src-arity locals ctors fields
+    ETuple sp fields -> source-collect-term callees self-idx src-arity locals ctors fields
+    EArg sp first rest -> source-collect-terms callees self-idx src-arity locals ctors [first, rest]
     EArgsEnd sp -> Some []
-    other -> if source-mentions name (expr-references term) then None else Some []
+    other -> if source-mentions-any callees (expr-references term) then None else Some []
 
   source-clauses-arity-rest :: Nat -> List (List Pat, Expr) -> Option Nat
   source-clauses-arity-rest arity clauses = case clauses of
@@ -849,26 +852,54 @@ module Cinch.Logical where
     [] -> None
     (patterns, _) : rest -> source-clauses-arity-rest (list-length patterns) rest
 
-  source-collect-clauses :: String -> Nat -> List (List Pat, Expr) -> Option (List SizeGraph)
-  source-collect-clauses name arity clauses = case clauses of
+  source-collect-clauses :: (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (List Pat, Expr) -> Option (List SizeGraph)
+  source-collect-clauses callees self-idx src-arity clauses = case clauses of
     [] -> Some []
     (patterns, body) : rest ->
       let locals = source-parameters patterns 0 in
       let ctors = source-parameter-ctors patterns 0 in
-      case source-collect-term name arity locals ctors body of
+      case source-collect-term callees self-idx src-arity locals ctors body of
         None -> None
-        Some g1 -> case source-collect-clauses name arity rest of
+        Some g1 -> case source-collect-clauses callees self-idx src-arity rest of
           None -> None
           Some g2 -> Some (g1 <> g2)
 
-  proof-clauses-sct-reason :: String -> List (List Pat, Expr) -> Option String
-  proof-clauses-sct-reason name clauses = case source-clauses-arity clauses of
+  source-index-group :: List (String, List (List Pat, Expr)) -> Nat -> List (String, (Nat, Nat)) -> List Nat -> Option (List (String, (Nat, Nat)), List Nat)
+  source-index-group group idx entries arities = case group of
+    [] -> Some (entries, reverse arities)
+    (name, clauses) : rest -> case source-clauses-arity clauses of
+      None -> None
+      Some arity -> source-index-group rest (idx + 1) ((name, (idx, arity)) : entries) (arity : arities)
+
+  source-collect-group :: (String -> Option (Nat, Nat)) -> List (String, List (List Pat, Expr)) -> Option (List SizeGraph)
+  source-collect-group callees group = case group of
+    [] -> Some []
+    (name, clauses) : rest -> case callees name of
+      None -> None
+      Some (self-idx, arity) -> case source-collect-clauses callees self-idx arity clauses of
+        None -> None
+        Some g1 -> case source-collect-group callees rest of
+          None -> None
+          Some g2 -> Some (g1 <> g2)
+
+  source-group-names :: List (String, List (List Pat, Expr)) -> List String
+  source-group-names group = case group of
+    [] -> []
+    (name, _) : rest -> name : source-group-names rest
+
+  proof-scc-sct-reason :: List (String, List (List Pat, Expr)) -> Option String
+  proof-scc-sct-reason group = case source-index-group group 0 [] [] of
     None -> Some ""
-    Some arity -> case source-collect-clauses name arity clauses of
-      None -> Some ""
-      Some graphs -> case sct-verify-witness [arity] graphs of
-        SctOk -> None
-        err -> Some (sct-describe-failure [name] err)
+    Some (entries, arities) ->
+      let callees = \name -> spec-lookup-callee entries name in
+      (case source-collect-group callees group of
+        None -> Some ""
+        Some graphs -> case sct-verify-witness arities graphs of
+          SctOk -> None
+          err -> Some (sct-describe-failure (source-group-names group) err))
+
+  proof-clauses-sct-reason :: String -> List (List Pat, Expr) -> Option String
+  proof-clauses-sct-reason name clauses = proof-scc-sct-reason [(name, clauses)]
 
   proof-clauses-sct :: String -> List (List Pat, Expr) -> Bool
   proof-clauses-sct name clauses = case proof-clauses-sct-reason name clauses of
