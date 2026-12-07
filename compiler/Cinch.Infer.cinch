@@ -18676,7 +18676,7 @@ module Cinch.Infer where
     definition : rest -> case definition of
       CoreDefinition sp name sc openings givens private clauses ->
         let mutual = codata-mutual graph name in
-        let checked = if mutual then (case check-specification-scc-reason (logical-scc-definitions (codata-cycle-member graph name) all-defs) of None -> st; Some reason -> add-error sp (if reason == "" then "mutually recursive logical definitions must terminate" else "mutually recursive logical definitions must terminate: " <> reason) st) else check-specification definition st in
+        let checked = if mutual then (case check-specification-scc-reason st (logical-scc-definitions (codata-cycle-member graph name) all-defs) of None -> st; Some reason -> add-error sp (if reason == "" then "mutually recursive logical definitions must terminate" else "mutually recursive logical definitions must terminate: " <> reason) st) else check-specification definition st in
         check-logical-definitions graph all-defs rest checked
 
   -- Records use the ordinary independently checked single-constructor
