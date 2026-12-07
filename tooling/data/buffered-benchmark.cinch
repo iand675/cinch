@@ -277,8 +277,8 @@ module Main where
   measure mode size iterations pattern = if size <= 65536 && iterations <= 4294967295 then
     let inputs = prepare size pattern in let raw = nat-to-i64 iterations in let count = wrapping-i64-to-u32 raw in
     let start = clock-monotonic-ns () in let hash = perform mode inputs count in let end = clock-monotonic-ns () in
-    let elapsed = saturating-sub end start in let result = natural hash in
-    let printed = ioWrite (string-to-bytes (string-concat (nat-to-string elapsed) (string-concat " " (string-concat (nat-to-string result) "\n")))) in 0
+    let elapsed = saturating-sub-u64 end start in let result = natural hash in
+    let printed = ioWrite (string-to-bytes (string-concat (string-from-u64 elapsed) (string-concat " " (string-concat (nat-to-string result) "\n")))) in 0
     else 2
 
   -- | Read validated operation, byte length, iteration count and byte-pattern metadata.

@@ -147,7 +147,7 @@ module Main where
     let end = clock-monotonic-ns () in
     let retained = to-nat (heap-length heap) + to-nat (vec-length values) + list-length input in
     let observed = nat-rem (checksum + retained) 1000000007 in
-    let printed = ioWrite (string-to-bytes (string-concat (nat-to-string (saturating-sub end start)) (string-concat " " (string-concat (nat-to-string observed) "\n")))) in 0
+    let printed = ioWrite (string-to-bytes (string-concat (string-from-u64 (saturating-sub-u64 end start)) (string-concat " " (string-concat (nat-to-string observed) "\n")))) in 0
 
   -- | Resolve host arguments before entering the measured operation loop.
   main :: Unit ->{IO r, Mut r} Int

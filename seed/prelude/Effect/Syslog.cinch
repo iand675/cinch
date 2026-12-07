@@ -525,10 +525,19 @@ module Effect.Syslog where
         let proc-str = if pid == 0 then "-" else nat-to-string pid in
         syslog-format-rfc5424 fac sev (syslog-timestamp-rfc5424 now-ns) host tag proc-str msgid msg
 
+  -- | Convert an unsigned `U64` wall-clock timestamp to `Nat`.
+  clock-u64-to-nat :: U64 -> Nat
+  clock-u64-to-nat w = case checked-u64-to-i64 w of
+    Some i -> (case checked-nat-from-i64 i of Some n -> n; None -> 0)
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
   -- | Format and deliver a message at the given severity through a syslog writer.
   syslog-write :: forall (r :: Region). using (io :: Io r) => SyslogWriter r -> SyslogSeverity -> String ->{IO r} Result SyslogError Unit
   syslog-write w sev msg =
-    let now-ns = clock-wall-ns () in
+    let now-ns = clock-u64-to-nat (clock-wall-ns ()) in
     let line = format-for-writer w sev now-ns msg in
     case w of
       MkSyslogWriter _ _ _ _ _ _ tr -> case tr of

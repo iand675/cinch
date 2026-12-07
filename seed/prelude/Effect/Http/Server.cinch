@@ -619,7 +619,7 @@ module Effect.Http.Server where
   client-now :: forall r. using (io :: Io r) => HttpClient ->{IO r} Int
   client-now client = case client of
     HttpClient _ _ _ (Some ts) _ -> ts
-    HttpClient _ _ _ None _ -> nat-to-int (nat-div (clock-wall-ns ()) 1000000000)
+    HttpClient _ _ _ None _ -> case checked-nat-from-i64 (wrapping-u64-to-i64 (div-u64 (clock-wall-ns ()) 1000000000)) of Some n -> nat-to-int n; None -> 0
 
   -- | Format a list of cookies into a Cookie request header value.
   format-cookie-header :: List Cookie -> String

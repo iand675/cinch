@@ -74,7 +74,7 @@ module Main where
       let start = clock-monotonic-ns () in
       let result = repeat modeCode n (-128 :: I64) (-96 :: I64) 0 0 0 0 in
       let end = clock-monotonic-ns () in
-      let printed = ioWrite (string-to-bytes (string-concat (nat-to-string (saturating-sub end start)) (string-concat " " (string-concat (int-to-string (int-from-i64 result)) "\n")))) in
+      let printed = ioWrite (string-to-bytes (string-concat (string-from-u64 (saturating-sub-u64 end start)) (string-concat " " (string-concat (int-to-string (int-from-i64 result)) "\n")))) in
       0
     else 2
 

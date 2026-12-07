@@ -4,6 +4,7 @@ module Main where
   import Data.Bytes
   import Data.Char
   import Data.List
+  import Data.Machine
   import Data.Nat
   import Data.Option
   import Data.Result
@@ -40,7 +41,7 @@ module Main where
     let original = hex-encode (sha256-bytes (string-to-bytes first)) in
     let start = clock-monotonic-ns () in let checksum = work first second iterations 0 0 in
     let end = clock-monotonic-ns () in let kept = retained second in
-    let output = string-concat-all [nat-to-string (saturating-sub end start)," ",nat-to-string checksum," ",original," ",kept,"\n"] in
+    let output = string-concat-all [string-from-u64 (saturating-sub-u64 end start)," ",nat-to-string checksum," ",original," ",kept,"\n"] in
     let printed = ioWrite (string-to-bytes output) in 0
   -- | Resolve runtime materialization sizes and patterns before all clock readings.
   main :: Unit ->{IO r} Int

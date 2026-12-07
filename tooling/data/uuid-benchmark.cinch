@@ -131,7 +131,7 @@ module Main where
   measure mode size iterations pattern = if iterations <= 4294967295 then
     let inputs = prepare pattern size in let count = wrapping-i64-to-u32 (nat-to-i64 iterations) in
     let start = clock-monotonic-ns () in let checksum = perform mode inputs count in let end = clock-monotonic-ns () in
-    let printed = ioWrite (string-to-bytes (string-concat (nat-to-string (saturating-sub end start)) (string-concat " " (string-concat (nat-to-string (natural checksum)) "\n")))) in 0
+    let printed = ioWrite (string-to-bytes (string-concat (string-from-u64 (saturating-sub-u64 end start)) (string-concat " " (string-concat (nat-to-string (natural checksum)) "\n")))) in 0
     else 2
 
   -- | Read mode, prefix length, bounded iteration count and input-form pattern without changing operation behavior.

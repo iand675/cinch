@@ -77,8 +77,8 @@ module Main where
     let filled = fill input 0 alphabet in let code = mode-code mode in
     let replacement = bytes-from-list [239,191,189] in
     let start = clock-monotonic-ns () in let checksum = repeat code input replacement iterations 0 0 in let end = clock-monotonic-ns () in
-    let elapsed = saturating-sub end start in
-    let printed = ioWrite (string-to-bytes (string-concat (nat-to-string elapsed) (string-concat " " (string-concat (nat-to-string checksum) "\n")))) in 0
+    let elapsed = saturating-sub-u64 end start in
+    let printed = ioWrite (string-to-bytes (string-concat (string-from-u64 elapsed) (string-concat " " (string-concat (nat-to-string checksum) "\n")))) in 0
 
   -- | Read one validated mode, size, iteration count and corpus pattern from the host harness.
   main :: Unit ->{IO r} Int

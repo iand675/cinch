@@ -8,7 +8,6 @@ module TestManaged where
   import Data.List
   import Data.Machine
   import Data.Mutable.Var
-  import Data.Nat
   import Data.Option
   import Data.Result
   import Data.String
@@ -36,10 +35,10 @@ module TestManaged where
   println :: forall (r :: Region). using (io :: Io r) => String ->{IO r} Unit
   println value = let _ = ioWrite (string-to-bytes (string-concat value "\n")) in ()
 
-  within-close-bound :: forall (r :: Region). using (io :: Io r) => Nat ->{IO r} Bool
+  within-close-bound :: forall (r :: Region). using (io :: Io r) => U64 ->{IO r} Bool
   within-close-bound started =
     let now = clock-monotonic-ns () in
-    if started <= now then now - started < 1500000000 else False
+    if le-u64 started now then lt-u64 (wrapping-sub-u64 now started) 1500000000 else False
 
   step :: forall (r :: Region) a b. using (io :: Io r) => Result KafkaError a -> (a ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result KafkaError b) %aff ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result KafkaError b
   step result next = case result of Err error -> Err error; Ok value -> next value
@@ -487,7 +486,7 @@ module TestManaged where
 
   stall-close-case :: forall (r :: Region). using (io :: Io r) => BrokerPool r ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result KafkaError Unit
   stall-close-case raw = prepared raw (\foreground plan ->
-    let closing-start = var-new 0 in
+    let closing-start = var-new (0 :: U64) in
     let outcome = with-group-service-timeout foreground plan 10 250 (\service ->
       with-consumer foreground "stall" (\consumer ->
         step (consumer-subscribe service consumer ["keep"]) (\_ ->
@@ -509,7 +508,7 @@ module TestManaged where
       Ok conn ->
         let raw = pool-from-connection connection-config conn in
         let joined = var-new None in
-        let started = var-new 0 in
+        let started = var-new (0 :: U64) in
         let result = prepared raw (\foreground plan ->
           with-group-service-timeout foreground plan 10 250 (\service ->
           with-consumer foreground "cancel-stall" (\consumer ->
@@ -520,13 +519,19 @@ module TestManaged where
             let cancelled = mvar-take-or-cancel blocker in
             let stamp = var-write started (clock-monotonic-ns ()) in
             Ok ()))))) in
-        let deadline = (case checked-nat-to-i64 (clock-monotonic-ns () + 250000000) of Some value -> value; None -> 9223372036854775807) in
+        let deadline = (case checked-add-u64 (clock-monotonic-ns ()) 250000000 of Some total -> (case checked-u64-to-i64 total of Some value -> value; None -> max-bound-i64); None -> max-bound-i64) in
         let cleanup = pool-with-deadline raw deadline False in
-        let checked = step (ensure (within-close-bound (var-read started)) "cancelled service did not bound socket cleanup") (\_ ->
-          step (case result of Ok _ -> Ok (); Err error -> case error.kind of CancelledError -> Ok (); _ -> Err error) (\_ ->
+        let started-at = var-read started in
+        let bounded = within-close-bound started-at in
+        let c1 = ensure bounded "cancelled service did not bound socket cleanup" in
+        let checked = step c1 (\_ ->
+          let c2 = (case result of Ok _ -> Ok (); Err error -> case error.kind of CancelledError -> Ok (); _ -> Err error) in
+          step c2 (\_ ->
           case var-read joined of
             None -> Err (mk-kafka-error UnknownError "cancel happened before actual group join")
-            Some departed -> error-code 25 (group-heartbeat cleanup departed))) in
+            Some departed ->
+              let hb = group-heartbeat cleanup departed in
+              error-code 25 hb)) in
         let closed = pool-close-until raw deadline in
         checked) in
     let saved = mvar-put done outcome in Ok ()
@@ -546,7 +551,7 @@ module TestManaged where
   deadline-case raw worker = case prepare-group-pools raw short-connection-config of
     Err error -> Err error
     Ok (foreground, plan) ->
-      let started = var-new 0 in
+      let started = var-new (0 :: U64) in
       let outcome = with-group-service-timeout foreground plan 10 250 (\service ->
         if worker then with-consumer foreground "deadline-worker" (\consumer ->
           step (consumer-subscribe service consumer ["keep"]) (\_ ->

@@ -397,8 +397,8 @@ module Main where
   measure :: forall r. using (io :: Io r) => U32 -> U32 -> U32 -> UnicodeRangeTable -> List UnicodeRangeTable -> UnicodeSpecialCase ->{IO r} Int
   measure mode pattern iterations table tables special =
     let start = clock-monotonic-ns () in let checksum = repeat mode pattern table tables special iterations 0 14695981039346656037 in let end = clock-monotonic-ns () in
-    let elapsed = saturating-sub end start in let result = word-natural checksum in
-    let printed = ioWrite (string-to-bytes (string-concat (nat-to-string elapsed) (string-concat " " (string-concat (nat-to-string result) "\n")))) in 0
+    let elapsed = saturating-sub-u64 end start in let result = word-natural checksum in
+    let printed = ioWrite (string-to-bytes (string-concat (string-from-u64 elapsed) (string-concat " " (string-concat (nat-to-string result) "\n")))) in 0
 
   -- | Resolve all table/name/rule setup before the monotonic operation timer.
   prepare :: forall r. using (io :: Io r) => U32 -> U32 -> U32 ->{IO r} Int

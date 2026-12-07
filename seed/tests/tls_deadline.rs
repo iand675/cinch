@@ -67,10 +67,12 @@ module Main where
   import Effect.Net
   import Effect.Tls
 
-  deadline :: forall r. using (io :: Io r) => Nat ->{IO r} I64
-  deadline duration = case checked-nat-to-i64 (clock-monotonic-ns () + duration) of
+  deadline :: forall r. using (io :: Io r) => U64 ->{IO r} I64
+  deadline duration = case checked-add-u64 (clock-monotonic-ns ()) duration of
     None -> 9223372036854775807
-    Some n -> n
+    Some total -> case checked-u64-to-i64 total of
+      None -> 9223372036854775807
+      Some n -> n
 
   exercise :: forall r. using (io :: Io r) => Socket ->{IO r, Cancel r} Int
   exercise sock =
@@ -127,9 +129,11 @@ module Main where
   import Effect.Tls
 
   deadline :: forall r. using (io :: Io r) => Unit ->{IO r} I64
-  deadline u = case checked-nat-to-i64 (clock-monotonic-ns () + 5000000000) of
+  deadline u = case checked-add-u64 (clock-monotonic-ns ()) 5000000000 of
     None -> 9223372036854775807
-    Some n -> n
+    Some total -> case checked-u64-to-i64 total of
+      None -> 9223372036854775807
+      Some n -> n
 
   reader :: forall r. using (io :: Io r) => Socket ->{IO r, Cancel r} Result LoadError Nat
   reader sock =

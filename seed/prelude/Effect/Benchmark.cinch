@@ -112,12 +112,21 @@ module Effect.Benchmark where
   benchmark-elapsed-ns r = case r of
     BenchmarkReport _ n -> n
 
+  -- | Convert an unsigned `U64` nanosecond span to `Nat`.
+  clock-u64-to-nat :: U64 -> Nat
+  clock-u64-to-nat w = case checked-u64-to-i64 w of
+    Some i -> (case checked-nat-from-i64 i of Some n -> n; None -> 0)
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
   benchmark-measure :: forall r a. using (io :: Io r) => String -> (Unit ->{IO r} a) ->{IO r} (BenchmarkReport, a)
   benchmark-measure label work =
     let t0 = clock-monotonic-ns () in
     let x = work () in
     let t1 = clock-monotonic-ns () in
-    (BenchmarkReport label (saturating-sub t1 t0), x)
+    (BenchmarkReport label (clock-u64-to-nat (saturating-sub-u64 t1 t0)), x)
 
   benchmark-realtime :: forall r a. using (io :: Io r) => (Unit ->{IO r} a) ->{IO r} Duration
   benchmark-realtime work =
@@ -1008,7 +1017,7 @@ module Effect.Benchmark where
       let t0 = clock-monotonic-ns () in
       let _ = run-iters-io iters work in
       let t1 = clock-monotonic-ns () in
-      saturating-sub t1 t0)
+      clock-u64-to-nat (saturating-sub-u64 t1 t0))
 
   -- Time a pure routine using Criterion adaptive sampling.
   bench-iter-pure :: forall r a. using (io :: Io r) => Bencher -> (Unit -> a) ->{IO r} BenchOutcome
@@ -1017,7 +1026,7 @@ module Effect.Benchmark where
       let t0 = clock-monotonic-ns () in
       let _ = run-iters-pure iters work in
       let t1 = clock-monotonic-ns () in
-      saturating-sub t1 t0)
+      clock-u64-to-nat (saturating-sub-u64 t1 t0))
 
   -- Time a routine with custom user-controlled timing (`iters -> elapsed_ns`).
   bench-iter-custom :: forall r. using (io :: Io r) => Bencher -> (Nat ->{IO r} Nat) ->{IO r} BenchOutcome
@@ -1046,7 +1055,7 @@ module Effect.Benchmark where
       let t0 = clock-monotonic-ns () in
       let v = black-box (routine inp) in
       let t1 = case v of _ -> clock-monotonic-ns () in
-      measure-per-iter-io (saturating-sub rem 1) setup routine (acc-ns + saturating-sub t1 t0)
+      measure-per-iter-io (saturating-sub rem 1) setup routine (acc-ns + clock-u64-to-nat (saturating-sub-u64 t1 t0))
 
   chunk-size-for :: BatchSize -> Nat -> Nat
   chunk-size-for bs iters = case bs of
@@ -1069,7 +1078,7 @@ module Effect.Benchmark where
       let t0 = clock-monotonic-ns () in
       let _ = run-batch-io batch routine in
       let t1 = clock-monotonic-ns () in
-      measure-chunked-io (saturating-sub rem take-n) chunk-sz setup routine (acc-ns + saturating-sub t1 t0)
+      measure-chunked-io (saturating-sub rem take-n) chunk-sz setup routine (acc-ns + clock-u64-to-nat (saturating-sub-u64 t1 t0))
 
   -- Time an `IO r` routine where `setup` creates fresh input outside the timer.
   bench-iter-batched :: forall r i o. using (io :: Io r) => Bencher -> BatchSize -> (Unit ->{IO r} i) -> (i ->{IO r} o) ->{IO r} BenchOutcome

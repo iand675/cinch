@@ -404,8 +404,8 @@ module Main where
     let start = clock-monotonic-ns () in
     let checksum = if ge-u32 code __CODE_sha256__ then sha256-repeat code input iterations 0 0 else if ge-u32 code __CODE_crc64-table__ then crc64-repeat table code input iterations 0 0 else repeat code input iterations 0 0 in
     let end = clock-monotonic-ns () in
-    let elapsed = saturating-sub end start in
-    let printed = ioWrite (string-to-bytes (string-concat (nat-to-string elapsed) (string-concat " " (string-concat (nat-to-string checksum) "\n")))) in
+    let elapsed = saturating-sub-u64 end start in
+    let printed = ioWrite (string-to-bytes (string-concat (string-from-u64 elapsed) (string-concat " " (string-concat (nat-to-string checksum) "\n")))) in
     0
 
   -- | Read the three validated harness arguments and run exactly one sample.

@@ -79,7 +79,7 @@ module Main where
     let input-retained = checksum input 0 0 in
     let params-retained = case mime-parameter-find (string-to-bytes "name") params of Some value -> checksum value 0 input-retained; None -> input-retained in
     let retained = checksum (mime-registry-type input registry) 0 params-retained in
-    let printed = ioWrite (string-to-bytes (string-concat (nat-to-string (saturating-sub end start)) (string-concat " " (string-concat (int-to-string (int-from-i64 result)) (string-concat " " (string-concat (int-to-string (int-from-i64 retained)) "\n")))))) in 0
+    let printed = ioWrite (string-to-bytes (string-concat (string-from-u64 (saturating-sub-u64 end start)) (string-concat " " (string-concat (int-to-string (int-from-i64 result)) (string-concat " " (string-concat (int-to-string (int-from-i64 retained)) "\n")))))) in 0
     else 2
 
   -- | Accept workload, byte count and iteration count through the public process API.

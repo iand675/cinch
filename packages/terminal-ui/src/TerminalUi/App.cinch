@@ -616,7 +616,9 @@ module TerminalUi.App where
     }
 
   now-ms :: forall r. using (io :: Io r) => Unit ->{IO r} Nat
-  now-ms _u = (clock-monotonic-ns ()) / 1000000
+  now-ms _u = case checked-u64-to-i64 (div-u64 (clock-monotonic-ns ()) 1000000) of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None -> 0
 
   append-list :: forall a. List a -> List a -> List a
   append-list xs ys = case xs of

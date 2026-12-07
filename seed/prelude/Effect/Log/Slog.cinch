@@ -10,7 +10,6 @@ module Effect.Log.Slog where
   import Data.Json
   import Data.List
   import Data.Machine
-  import Data.Nat
   import Data.Option
   import Data.Result
   import Data.String
@@ -209,9 +208,9 @@ module Effect.Log.Slog where
   slog-log-at :: forall r. using (io :: Io r) => SlogLogger r -> I64 -> SlogLevel -> String -> List SlogAttr ->{IO r} (Result StreamError Unit, SlogLogger r)
   slog-log-at logger time-ns level msg attrs = slog-log-record logger (slog-record time-ns level msg attrs)
 
-  -- | Clamp a non-negative `Nat` wall-clock timestamp into signed `I64`.
-  clock-nat-to-i64 :: Nat -> I64
-  clock-nat-to-i64 n = case checked-nat-to-i64 n of
+  -- | Clamp an unsigned `U64` wall-clock timestamp into signed `I64`.
+  clock-u64-to-i64 :: U64 -> I64
+  clock-u64-to-i64 n = case checked-u64-to-i64 n of
     Some i -> i
     None -> max-bound-i64
 
@@ -220,7 +219,7 @@ module Effect.Log.Slog where
   slog-log logger level msg attrs =
     if not (slog-enabled logger level) then (Ok (), logger)
     else
-      let now-ns = clock-nat-to-i64 (clock-wall-ns ()) in
+      let now-ns = clock-u64-to-i64 (clock-wall-ns ()) in
       slog-log-at logger now-ns level msg attrs
 
   -- | Log at `DEBUG` level.
@@ -324,7 +323,7 @@ module Effect.Log.Slog where
   -- | Format and write a message stamped from the wall clock.
   std-logger-print :: forall r. using (io :: Io r) => StdLogger r -> String ->{IO r} (Result StreamError Unit, StdLogger r)
   std-logger-print logger msg =
-    let now-ns = clock-nat-to-i64 (clock-wall-ns ()) in
+    let now-ns = clock-u64-to-i64 (clock-wall-ns ()) in
     std-logger-print-at logger now-ns msg
 
   -- | Format and write a newline-terminated message stamped from the wall clock.

@@ -40,7 +40,7 @@ module Main where
     }
 
   -- | Convert only an actual bounded match, preserving an explicit negative absence sentinel.
-  offset :: Option Nat -> I64
+  offset :: Option U64 -> I64
   offset result = case result of
     None -> -1
     Some at -> case checked-u64-to-i64 at of Some value -> value; None -> -2
@@ -87,8 +87,8 @@ module Main where
     let original = hex-encode (sha256-bytes raw) in let start = clock-monotonic-ns () in
     let checksum = work pattern many raw view delimiter separator iterations 0 0 in let end = clock-monotonic-ns () in
     let retained = hex-encode (sha256-bytes raw) in let key = hex-encode delimiter in
-    let elapsed = saturating-sub end start in let complete = word-nat checksum in
-    let output = string-concat-all [nat-to-string elapsed," ",nat-to-string complete," ",original," ",retained," ",key,"\n"] in
+    let elapsed = saturating-sub-u64 end start in let complete = word-nat checksum in
+    let output = string-concat-all [string-from-u64 elapsed," ",nat-to-string complete," ",original," ",retained," ",key,"\n"] in
     let printed = ioWrite (string-to-bytes output) in 0
 
   -- | Select validated runtime modes before allocating inputs or reading the clock.

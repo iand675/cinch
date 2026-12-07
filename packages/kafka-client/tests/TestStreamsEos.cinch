@@ -548,6 +548,122 @@ module TestStreamsEos where
     and-then (task-store f.runtime 0 2) (\_ ->
     Ok ())))))))))))
 
+  await-owner-offset :: forall (r :: Region). using (io :: Io r) => Consumer r -> I64 -> U64 ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  await-owner-offset offsets expected deadline =
+    if ge-u64 (clock-monotonic-ns ()) deadline then Err "default EOS owner did not publish its actual source offset before deadline"
+    else case consumer-committed offsets (TopicPartition { topic = "input", partition = 0 }) of
+      Err error -> if is-retriable error || eq-i16 error.error-code 88 then await-owner-offset offsets expected deadline else Err (kafka-error-message error)
+      Ok actual -> case actual of
+        Some value -> if eq-i64 value expected then Ok () else if gt-i64 value expected then Err "default owner advanced past the expected source prefix" else await-owner-offset offsets expected deadline
+        None -> await-owner-offset offsets expected deadline
+
+  owner-deadline :: forall (r :: Region). using (io :: Io r) => Unit ->{IO r} U64
+  owner-deadline _ = saturating-add-u64 (clock-monotonic-ns ()) 5000000000
+
+  default-owner-worker :: forall (r :: Region). using (io :: Io r) => BrokerAddress -> String -> MVar (Result String Unit) ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result Unit Unit
+  default-owner-worker address app completed =
+    let outcome = (case conn-connect address default-connection-config of
+      Err error -> Err error
+      Ok connection ->
+        let raw = pool-from-connection default-connection-config connection in
+        let builder = make-builder 0 in
+        let result = run-streams-eos (eos-config app 0) builder raw default-connection-config "runner" in
+        let _ = pool-close raw in result) in
+    let _ = mvar-put completed (kafka outcome) in Ok ()
+
+  owner-input :: forall (r :: Region). using (io :: Io r) => Producer r -> String ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  owner-input producer value = case producer-send-to-partition producer "input" 0 (Some key) (Some (string-to-bytes value)) Nil of Err error -> Err (kafka-error-message error); Ok _ -> Ok ()
+
+  drive-owner-route :: forall (r :: Region). using (io :: Io r) => BrokerAddress -> BrokerConnection r -> Producer r -> Consumer r -> Bool ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  drive-owner-route address control producer offsets drop-acks =
+    and-then (owner-input producer "first") (\_ ->
+    and-then (await-owner-offset offsets 1 (owner-deadline ())) (\_ ->
+    and-then (kafka (mock-control-relocate control (BrokerAddress { host = "localhost", port = address.port }))) (\_ ->
+    -- Only the actor issues Fetch until offset 2 is observed. This fault cannot
+    -- be accidentally consumed by a controller's output reader.
+    and-then (kafka (mock-control-inject-fault control 1 6 1)) (\_ ->
+    and-then (owner-input producer "after-route") (\_ ->
+    and-then (await-owner-offset offsets 2 (owner-deadline ())) (\_ ->
+    let transaction = default-transaction-config "eos-owned-route-runner" in
+    and-then (if drop-acks then kafka (mock-control-drop-end-txn-acks control (wrapping-add-i32 transaction.producer.retries 1)) else Ok ()) (\_ ->
+    and-then (owner-input producer "committed-before-cancel") (\_ ->
+    await-owner-offset offsets 3 (owner-deadline ())))))))))
+
+  check-owner-output :: forall (r :: Region). using (io :: Io r) => Consumer r ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  check-owner-output observer =
+    let tp = TopicPartition { topic = "output", partition = 0 } in
+    and-then (kafka (consumer-assign observer [tp])) (\_ ->
+    and-then (kafka (consumer-seek-to-beginning observer [tp])) (\_ ->
+    and-then (kafka (consumer-poll observer 1)) (\records ->
+    check "automatic route recovery and cancelled EndTxn must not duplicate or lose outputs" (list-length records == 3))))
+
+  run-owner-controller :: forall (r :: Region). using (io :: Io r) => BrokerAddress -> BrokerConnection r -> BrokerPool r -> PreparedBrokerPool %aff -> Producer r -> Consumer r -> Consumer r -> Bool ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  run-owner-controller address control foreground prepared producer offsets observer drop-acks =
+    let app = "eos-owned-route" in
+    let controlled = withScope $ \scope -> do
+          completed <- mvar-new-empty ()
+          worker <- spawn scope (\() -> default-owner-worker address app completed)
+          outcome <- drive-owner-route address control producer offsets drop-acks
+          stopping <- clock-monotonic-ns ()
+          stop <- spawn scope (\() -> Err ())
+          _ <- ignore (joinAllOrCancel scope worker stop)
+          finished <- mvar-take completed
+          bounded <- check "default owner cancellation must finish its shared one-second cleanup budget" (lt-u64 (duration-millis (monotonic-elapsed stopping (clock-monotonic-ns ()))) 2000)
+          case finished of Err why -> Err why; Ok _ -> case outcome of Err why -> Err why; Ok _ -> bounded
+    in
+    case controlled of
+      Err why -> Err why
+      Ok _ -> case kafka (mock-control-clear-faults control) of
+        Err why -> Err why
+        Ok _ ->
+          let builder = make-builder 0 in
+          let fresh = (kafka (with-streams-eos (eos-config app 0) builder foreground prepared "fresh" (\runtime ->
+            let restored = and-then (kafka (streams-eos-join runtime 1)) (\membership ->
+              and-then (check "cancelled default service must actually Leave before a fresh member joins" (list-length membership.assigned-partitions == 2)) (\_ ->
+              and-then (task-store runtime 0 3) (\_ ->
+              and-then (task-window runtime 0 3) (\_ ->
+              and-then (kafka (streams-eos-cycle runtime 1)) (\count -> check "fresh owner must not replay committed input" (count == 0)))))) in
+            case restored of Err why -> Err (mk-kafka-error SerializationError why); Ok _ -> Ok ()))) in
+          case fresh of Err why -> Err why; Ok _ -> check-owner-output observer
+
+  test-owned-default :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-owned-default _ = test-owned-default-mode True ()
+
+  test-owned-default-mode :: forall (r :: Region). using (io :: Io r) => Bool -> Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
+  test-owned-default-mode drop-acks _ = case mock-address-from-env () of
+    Err error -> Err (kafka-error-message error)
+    Ok address -> case conn-connect address default-connection-config of
+      Err error -> Err (kafka-error-message error)
+      Ok control ->
+        let setup = and-then (kafka (mock-control-reset control "owned-route-cluster" address)) (\_ ->
+          and-then (kafka (mock-control-add-topic control "input" 2)) (\_ ->
+          and-then (kafka (mock-control-add-topic control "output" 1)) (\_ ->
+          kafka (mock-control-add-topic control "window-output" 1)))) in
+        let outcome = (case setup of
+          Err why -> Err why
+          Ok _ -> case conn-connect address default-connection-config of
+            Err error -> Err (kafka-error-message error)
+            Ok connection ->
+              let raw = pool-from-connection default-connection-config connection in
+              -- The controller resolves its future endpoint BEFORE the actor's
+              -- heartbeat scope. The actor receives no such extra route.
+              let result = (case prepare-group-pools-for raw default-connection-config [("localhost", address.port)] of
+                Err error -> Err (kafka-error-message error)
+                Ok (foreground, prepared) -> case producer-from-pool (fast-producer False) foreground of
+                  Err error -> Err (kafka-error-message error)
+                  Ok producer -> case consumer-from-pool (default-consumer-config "eos-owned-route") foreground of
+                    Err error -> let _ = producer-close producer in Err (kafka-error-message error)
+                    Ok offsets -> case consumer-from-pool (default-consumer-config "") foreground of
+                      Err error -> let _ = producer-close producer in let _ = consumer-close offsets in Err (kafka-error-message error)
+                      Ok observer ->
+                        let _ = consumer-set-isolation observer ReadCommitted in
+                        let result = run-owner-controller address control foreground prepared producer offsets observer drop-acks in
+                        let _ = producer-close producer in
+                        let _ = consumer-close offsets in
+                        let _ = consumer-close observer in result) in
+              let _ = pool-close raw in result) in
+        let _ = conn-close control in outcome
+
   test-wire-isolation :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
   test-wire-isolation _ = with-fixture "eos-wire-isolation" 0 9223372036854775807 (\f ->
     and-then (kafka (txn-producer-from-pool (TransactionConfig { producer = fast-producer True, transactional-id = "eos-isolation-probe", transaction-timeout-ms = 60000 }) f.pool)) (\probe ->
@@ -621,122 +737,6 @@ module TestStreamsEos where
     and-then (committed f 0 (Some 2)) (\_ ->
     and-then (heartbeat-matches f.runtime) (\_ ->
     Ok ()))))))))))))))))))))
-
-  await-owner-offset :: forall (r :: Region). using (io :: Io r) => Consumer r -> I64 -> Nat ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
-  await-owner-offset offsets expected deadline =
-    if ge-i64 (nat-cmp (clock-monotonic-ns ()) deadline) 0 then Err "default EOS owner did not publish its actual source offset before deadline"
-    else case consumer-committed offsets (TopicPartition { topic = "input", partition = 0 }) of
-      Err error -> if is-retriable error || eq-i16 error.error-code 88 then await-owner-offset offsets expected deadline else Err (kafka-error-message error)
-      Ok actual -> case actual of
-        Some value -> if eq-i64 value expected then Ok () else if gt-i64 value expected then Err "default owner advanced past the expected source prefix" else await-owner-offset offsets expected deadline
-        None -> await-owner-offset offsets expected deadline
-
-  owner-deadline :: forall (r :: Region). using (io :: Io r) => Unit ->{IO r} Nat
-  owner-deadline _ = nat-add (clock-monotonic-ns ()) 5000000000
-
-  default-owner-worker :: forall (r :: Region). using (io :: Io r) => BrokerAddress -> String -> MVar (Result String Unit) ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result Unit Unit
-  default-owner-worker address app completed =
-    let outcome = (case conn-connect address default-connection-config of
-      Err error -> Err error
-      Ok connection ->
-        let raw = pool-from-connection default-connection-config connection in
-        let builder = make-builder 0 in
-        let result = run-streams-eos (eos-config app 0) builder raw default-connection-config "runner" in
-        let _ = pool-close raw in result) in
-    let _ = mvar-put completed (kafka outcome) in Ok ()
-
-  owner-input :: forall (r :: Region). using (io :: Io r) => Producer r -> String ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
-  owner-input producer value = case producer-send-to-partition producer "input" 0 (Some key) (Some (string-to-bytes value)) Nil of Err error -> Err (kafka-error-message error); Ok _ -> Ok ()
-
-  drive-owner-route :: forall (r :: Region). using (io :: Io r) => BrokerAddress -> BrokerConnection r -> Producer r -> Consumer r -> Bool ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
-  drive-owner-route address control producer offsets drop-acks =
-    and-then (owner-input producer "first") (\_ ->
-    and-then (await-owner-offset offsets 1 (owner-deadline ())) (\_ ->
-    and-then (kafka (mock-control-relocate control (BrokerAddress { host = "localhost", port = address.port }))) (\_ ->
-    -- Only the actor issues Fetch until offset 2 is observed. This fault cannot
-    -- be accidentally consumed by a controller's output reader.
-    and-then (kafka (mock-control-inject-fault control 1 6 1)) (\_ ->
-    and-then (owner-input producer "after-route") (\_ ->
-    and-then (await-owner-offset offsets 2 (owner-deadline ())) (\_ ->
-    let transaction = default-transaction-config "eos-owned-route-runner" in
-    and-then (if drop-acks then kafka (mock-control-drop-end-txn-acks control (wrapping-add-i32 transaction.producer.retries 1)) else Ok ()) (\_ ->
-    and-then (owner-input producer "committed-before-cancel") (\_ ->
-    await-owner-offset offsets 3 (owner-deadline ())))))))))
-
-  check-owner-output :: forall (r :: Region). using (io :: Io r) => Consumer r ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
-  check-owner-output observer =
-    let tp = TopicPartition { topic = "output", partition = 0 } in
-    and-then (kafka (consumer-assign observer [tp])) (\_ ->
-    and-then (kafka (consumer-seek-to-beginning observer [tp])) (\_ ->
-    and-then (kafka (consumer-poll observer 1)) (\records ->
-    check "automatic route recovery and cancelled EndTxn must not duplicate or lose outputs" (list-length records == 3))))
-
-  run-owner-controller :: forall (r :: Region). using (io :: Io r) => BrokerAddress -> BrokerConnection r -> BrokerPool r -> PreparedBrokerPool %aff -> Producer r -> Consumer r -> Consumer r -> Bool ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
-  run-owner-controller address control foreground prepared producer offsets observer drop-acks =
-    let app = "eos-owned-route" in
-    let controlled = withScope $ \scope -> do
-          completed <- mvar-new-empty ()
-          worker <- spawn scope (\() -> default-owner-worker address app completed)
-          outcome <- drive-owner-route address control producer offsets drop-acks
-          stopping <- clock-monotonic-ns ()
-          stop <- spawn scope (\() -> Err ())
-          _ <- ignore (joinAllOrCancel scope worker stop)
-          finished <- mvar-take completed
-          bounded <- check "default owner cancellation must finish its shared one-second cleanup budget" (duration-millis (monotonic-elapsed stopping (clock-monotonic-ns ())) < 2000)
-          case finished of Err why -> Err why; Ok _ -> case outcome of Err why -> Err why; Ok _ -> bounded
-    in
-    case controlled of
-      Err why -> Err why
-      Ok _ -> case kafka (mock-control-clear-faults control) of
-        Err why -> Err why
-        Ok _ ->
-          let builder = make-builder 0 in
-          let fresh = (kafka (with-streams-eos (eos-config app 0) builder foreground prepared "fresh" (\runtime ->
-            let restored = and-then (kafka (streams-eos-join runtime 1)) (\membership ->
-              and-then (check "cancelled default service must actually Leave before a fresh member joins" (list-length membership.assigned-partitions == 2)) (\_ ->
-              and-then (task-store runtime 0 3) (\_ ->
-              and-then (task-window runtime 0 3) (\_ ->
-              and-then (kafka (streams-eos-cycle runtime 1)) (\count -> check "fresh owner must not replay committed input" (count == 0)))))) in
-            case restored of Err why -> Err (mk-kafka-error SerializationError why); Ok _ -> Ok ()))) in
-          case fresh of Err why -> Err why; Ok _ -> check-owner-output observer
-
-  test-owned-default :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
-  test-owned-default _ = test-owned-default-mode True ()
-
-  test-owned-default-mode :: forall (r :: Region). using (io :: Io r) => Bool -> Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
-  test-owned-default-mode drop-acks _ = case mock-address-from-env () of
-    Err error -> Err (kafka-error-message error)
-    Ok address -> case conn-connect address default-connection-config of
-      Err error -> Err (kafka-error-message error)
-      Ok control ->
-        let setup = and-then (kafka (mock-control-reset control "owned-route-cluster" address)) (\_ ->
-          and-then (kafka (mock-control-add-topic control "input" 2)) (\_ ->
-          and-then (kafka (mock-control-add-topic control "output" 1)) (\_ ->
-          kafka (mock-control-add-topic control "window-output" 1)))) in
-        let outcome = (case setup of
-          Err why -> Err why
-          Ok _ -> case conn-connect address default-connection-config of
-            Err error -> Err (kafka-error-message error)
-            Ok connection ->
-              let raw = pool-from-connection default-connection-config connection in
-              -- The controller resolves its future endpoint BEFORE the actor's
-              -- heartbeat scope. The actor receives no such extra route.
-              let result = (case prepare-group-pools-for raw default-connection-config [("localhost", address.port)] of
-                Err error -> Err (kafka-error-message error)
-                Ok (foreground, prepared) -> case producer-from-pool (fast-producer False) foreground of
-                  Err error -> Err (kafka-error-message error)
-                  Ok producer -> case consumer-from-pool (default-consumer-config "eos-owned-route") foreground of
-                    Err error -> let _ = producer-close producer in Err (kafka-error-message error)
-                    Ok offsets -> case consumer-from-pool (default-consumer-config "") foreground of
-                      Err error -> let _ = producer-close producer in let _ = consumer-close offsets in Err (kafka-error-message error)
-                      Ok observer ->
-                        let _ = consumer-set-isolation observer ReadCommitted in
-                        let result = run-owner-controller address control foreground prepared producer offsets observer drop-acks in
-                        let _ = producer-close producer in
-                        let _ = consumer-close offsets in
-                        let _ = consumer-close observer in result) in
-              let _ = pool-close raw in result) in
-        let _ = conn-close control in outcome
 
   test-affine-body-once :: forall (r :: Region). using (io :: Io r) => Unit ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result String Unit
   test-affine-body-once _ = with-fixture "eos-affine-once" 2 0 (\f ->

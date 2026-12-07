@@ -198,10 +198,10 @@ module Main where
   -- Reporting helper
   -- ------------------------------------------------------------------
 
-  emit-line :: forall (r :: Region). using (io :: Io r) => String -> Nat -> Int ->{IO r} Unit
+  emit-line :: forall (r :: Region). using (io :: Io r) => String -> U64 -> Int ->{IO r} Unit
   emit-line label elapsed-ns checksum =
-    let us = elapsed-ns / 1000 in
-    let line = string-concat-all [label, ": ", nat-to-string us, " us (checksum=", show checksum, ")\n"] in
+    let us = div-u64 elapsed-ns 1000 in
+    let line = string-concat-all [label, ": ", string-from-u64 us, " us (checksum=", show checksum, ")\n"] in
     let _ = ioWrite (string-to-bytes line) in ()
 
   main :: Unit ->{IO r} Int
@@ -224,12 +224,12 @@ module Main where
     let s-vec = vector-foldl (\a x -> a + x) 0 xs-vec in
     let t7 = clock-monotonic-ns () in
 
-    let _ = emit-line "build_100k/List     " (saturating-sub t1 t0) s-list in
-    let _ = emit-line "build_100k/ArrayList" (saturating-sub t2 t1) s-al in
-    let _ = emit-line "build_100k/Vector   " (saturating-sub t3 t2) s-vec in
-    let _ = emit-line "fold_100k/List      " (saturating-sub t5 t4) s-list in
-    let _ = emit-line "fold_100k/ArrayList " (saturating-sub t6 t5) s-al in
-    let _ = emit-line "fold_100k/Vector    " (saturating-sub t7 t6) s-vec in
+    let _ = emit-line "build_100k/List     " (saturating-sub-u64 t1 t0) s-list in
+    let _ = emit-line "build_100k/ArrayList" (saturating-sub-u64 t2 t1) s-al in
+    let _ = emit-line "build_100k/Vector   " (saturating-sub-u64 t3 t2) s-vec in
+    let _ = emit-line "fold_100k/List      " (saturating-sub-u64 t5 t4) s-list in
+    let _ = emit-line "fold_100k/ArrayList " (saturating-sub-u64 t6 t5) s-al in
+    let _ = emit-line "fold_100k/Vector    " (saturating-sub-u64 t7 t6) s-vec in
 
     -- 3. 100,000 unique point updates on 10,000-element sequence
     let base-al-tenk = build-al 0 10000 arraylist-empty in
@@ -242,9 +242,9 @@ module Main where
     let t10 = clock-monotonic-ns () in
     let u-vec = vec-unique-updates 100000 10000 0 base-vec-tenk in
     let t11 = clock-monotonic-ns () in
-    let _ = emit-line "unique_upd_100k/ArrayList        " (saturating-sub t9 t8) (unwrap-int (arraylist-get u-al 0)) in
-    let _ = emit-line "unique_upd_100k/ArrayList.withMut" (saturating-sub t10 t9) (unwrap-int (arraylist-get u-wm 0)) in
-    let _ = emit-line "unique_upd_100k/Vector           " (saturating-sub t11 t10) (unwrap-int (vector-get u-vec 0)) in
+    let _ = emit-line "unique_upd_100k/ArrayList        " (saturating-sub-u64 t9 t8) (unwrap-int (arraylist-get u-al 0)) in
+    let _ = emit-line "unique_upd_100k/ArrayList.withMut" (saturating-sub-u64 t10 t9) (unwrap-int (arraylist-get u-wm 0)) in
+    let _ = emit-line "unique_upd_100k/Vector           " (saturating-sub-u64 t11 t10) (unwrap-int (vector-get u-vec 0)) in
 
     -- 4. 2,000 persistent forks from a shared 10,000-element snapshot
     let snap-al = build-al 0 10000 arraylist-empty in
@@ -254,8 +254,8 @@ module Main where
     let t13 = clock-monotonic-ns () in
     let f-vec = vec-fork-snapshots 2000 10000 snap-vec 0 in
     let t14 = clock-monotonic-ns () in
-    let _ = emit-line "shared_fork_2k_of_10k/ArrayList  " (saturating-sub t13 t12) f-al in
-    let _ = emit-line "shared_fork_2k_of_10k/Vector     " (saturating-sub t14 t13) f-vec in
+    let _ = emit-line "shared_fork_2k_of_10k/ArrayList  " (saturating-sub-u64 t13 t12) f-al in
+    let _ = emit-line "shared_fork_2k_of_10k/Vector     " (saturating-sub-u64 t14 t13) f-vec in
 
     -- 5. 20,000 nested 2D update-at mutations on 128x128 grid
     let g-al = build-al-grid 0 128 128 arraylist-empty in
@@ -265,8 +265,8 @@ module Main where
     let t16 = clock-monotonic-ns () in
     let g-vec2 = vec-grid-updates 20000 128 128 0 g-vec in
     let t17 = clock-monotonic-ns () in
-    let _ = emit-line "nested_2d_20k/ArrayList          " (saturating-sub t16 t15) (nat-to-int (to-nat (arraylist-length g-al2))) in
-    let _ = emit-line "nested_2d_20k/Vector             " (saturating-sub t17 t16) (nat-to-int (to-nat (vector-length g-vec2))) in
+    let _ = emit-line "nested_2d_20k/ArrayList          " (saturating-sub-u64 t16 t15) (nat-to-int (to-nat (arraylist-length g-al2))) in
+    let _ = emit-line "nested_2d_20k/Vector             " (saturating-sub-u64 t17 t16) (nat-to-int (to-nat (vector-length g-vec2))) in
 
     -- 6. 1,000 split-at + concat rotations on 4,096 elements
     let sc-al = build-al 0 4096 arraylist-empty in
@@ -276,8 +276,8 @@ module Main where
     let t19 = clock-monotonic-ns () in
     let sc-vec2 = vec-split-concat 1000 2048 sc-vec in
     let t20 = clock-monotonic-ns () in
-    let _ = emit-line "split_concat_1k_of_4k/ArrayList  " (saturating-sub t19 t18) (unwrap-int (arraylist-get sc-al2 0)) in
-    let _ = emit-line "split_concat_1k_of_4k/Vector     " (saturating-sub t20 t19) (unwrap-int (vector-get sc-vec2 0)) in
+    let _ = emit-line "split_concat_1k_of_4k/ArrayList  " (saturating-sub-u64 t19 t18) (unwrap-int (arraylist-get sc-al2 0)) in
+    let _ = emit-line "split_concat_1k_of_4k/Vector     " (saturating-sub-u64 t20 t19) (unwrap-int (vector-get sc-vec2 0)) in
 
     -- 7. Front-end build (100,000 prepends) & front-end deque drain
     let t21 = clock-monotonic-ns () in
@@ -287,7 +287,7 @@ module Main where
     let t23 = clock-monotonic-ns () in
     let fsum = drain-vec-front fv 0 in
     let t24 = clock-monotonic-ns () in
-    let _ = emit-line "build_front_100k/List            " (saturating-sub t22 t21) (sum-list fl 0) in
-    let _ = emit-line "build_front_100k/Vector          " (saturating-sub t23 t22) fsum in
-    let _ = emit-line "drain_front_100k/Vector          " (saturating-sub t24 t23) fsum in
+    let _ = emit-line "build_front_100k/List            " (saturating-sub-u64 t22 t21) (sum-list fl 0) in
+    let _ = emit-line "build_front_100k/Vector          " (saturating-sub-u64 t23 t22) fsum in
+    let _ = emit-line "drain_front_100k/Vector          " (saturating-sub-u64 t24 t23) fsum in
     0

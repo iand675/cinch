@@ -98,7 +98,7 @@ module Main where
 
   import Effect.Clock
 
-  ordered :: forall r. using (io :: Io r) => Nat -> Nat ->{IO r} Bool
+  ordered :: forall r. using (io :: Io r) => Nat -> U64 ->{IO r} Bool
   ordered n prev = case n == 0 of
     True -> True
     False -> let cur = clock-monotonic-ns () in
@@ -200,7 +200,7 @@ module Main where
   import Effect.Clock
 
   stage stamp :: Unit -> Code Nat
-  stamp u = quoteNat (with (io = newIO ()) in clock-wall-ns ())
+  stamp u = quoteNat (u32-to-nat (wrapping-u64-to-u32 (with (io = newIO ()) in clock-wall-ns ())))
 
   generate do
     emit (quoteDecls where
@@ -220,7 +220,7 @@ module Main where
   import Effect.Clock
 
   stage stamp :: forall r. Unit ->{IO r} Code Nat
-  stamp u = quoteNat (with (io = newIO ()) in clock-wall-ns ())
+  stamp u = quoteNat (u32-to-nat (wrapping-u64-to-u32 (with (io = newIO ()) in clock-wall-ns ())))
 
   generate do
     emit (quoteDecls where
@@ -536,7 +536,7 @@ module Main where
     let t2 = clock-monotonic-ns () in
     let set-ms = duration-millis (monotonic-elapsed t0 t1) in
     let map-ms = duration-millis (monotonic-elapsed t1 t2) in
-    case ioWrite (string-to-bytes (string-concat "set-ms=" (string-concat (nat-to-string set-ms) (string-concat " map-ms=" (string-concat (nat-to-string map-ms) "\n"))))) of
+    case ioWrite (string-to-bytes (string-concat "set-ms=" (string-concat (string-from-u64 set-ms) (string-concat " map-ms=" (string-concat (string-from-u64 map-ms) "\n"))))) of
       _ -> case set-size s == 10000 of
         False -> 1
         True -> case set-member 9999 s of

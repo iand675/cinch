@@ -6,6 +6,7 @@ module Main where
   import Effect.Clock
   import Effect.Process
   import Data.Bytes
+  import Data.Machine
   import Data.Nat
   import Data.Option
   import Data.Result
@@ -95,7 +96,7 @@ module Main where
     let alphabet = E.base32-encoding-alphabet selected in
     let start = clock-monotonic-ns () in let checksum = repeat mode selected alphabet input iterations 0 0 in
     let end = clock-monotonic-ns () in
-    let printed = ioWrite (string-to-bytes (string-concat (nat-to-string (saturating-sub end start)) (string-concat " " (string-concat (nat-to-string checksum) "\n")))) in 0
+    let printed = ioWrite (string-to-bytes (string-concat (string-from-u64 (saturating-sub-u64 end start)) (string-concat " " (string-concat (nat-to-string checksum) "\n")))) in 0
   -- | Resolve validated host arguments outside the measured interval.
   main :: Unit ->{IO r} Int
   main unit = with (io = newIO ()) in case process-args () of

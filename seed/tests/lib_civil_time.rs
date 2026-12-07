@@ -1,28 +1,6 @@
-//! Civil time family tests: `Data.Date` (the proleptic Gregorian
-//! calendar date) and `Data.Time` (a date plus nanoseconds since
-//! midnight, and the UTC wall-nanosecond conversions).
-//!
-//! The consumer-visible semantics, per the modules' stated law shapes:
-//!   Date:   the Gregorian leap rule at its century edge (1900 and
-//!           2100 are not leap, 2000 is), the month lengths it fixes,
-//!           day arithmetic crossing month and year boundaries (and
-//!           undoing itself), `day-of-week` against known anchors
-//!           (2026-10-29 is a Thursday, 1970-01-01 a Thursday,
-//!           1969-12-31 a Wednesday, 2000-01-01 a Saturday),
-//!           `day-of-year` at the year boundaries, the epoch-day
-//!           round trip and `diff-days` (including before the epoch),
-//!           the construction refusals (2023-02-29 and friends have no
-//!           representation), and ISO 8601 rendering/reading including
-//!           zero padding, the sign of a negative year and the two
-//!           named parse errors.
-//!   Time:   the day's nanosecond window, the field accessors of
-//!           `nanoseconds-of-day`, the epoch-nanosecond round trip
-//!           (including the pre-epoch instant -1), duration arithmetic
-//!           that carries the date forward across a month and backward
-//!           across a year, `diff`/`cmp`, and ISO 8601 rendering and
-//!           reading (fraction digits, optional `Z`, and the named
-//!           refusals, including the date half's error carried through
-//!           as `BadDatePart`).
+//! Civil time family tests: `Data.Time.{Weekday,Date,TimeOfDay,DateTime,Duration,Timestamp}`
+//! and `Text.Time.Iso` (consolidated from the legacy `Data.Date` and `Data.Time` pair onto the
+//! `Data.Time.*` `I64`/`I128` model).
 //!
 //! Every program is the real module sources beside a `Main`, compiled
 //! and run through the same driver the CLI uses (a multi-file project,
@@ -30,20 +8,24 @@
 //! top-level `check-*` function returning 0 or its bit; `main` sums
 //! them, so a nonzero exit code is a bitmask naming the failed checks
 //! (check k contributes bit 2^(k-1), and any failure mode of one check
-//! shares that bit). The checks are top-level because a `case` in a
-//! `let` binder's right-hand side must indent past the binder's column
-//! under the layout rules.
+//! shares that bit).
 
 mod common;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-const DATE: &str = include_str!("../prelude/Data/Date.cinch");
-const TIME: &str = include_str!("../prelude/Data/Time.cinch");
+const WEEKDAY: &str = include_str!("../prelude/Data/Time/Weekday.cinch");
+const DATE: &str = include_str!("../prelude/Data/Time/Date.cinch");
+const TIME_OF_DAY: &str = include_str!("../prelude/Data/Time/TimeOfDay.cinch");
+const DATE_TIME: &str = include_str!("../prelude/Data/Time/DateTime.cinch");
+const DURATION: &str = include_str!("../prelude/Data/Time/Duration.cinch");
+const TIMESTAMP: &str = include_str!("../prelude/Data/Time/Timestamp.cinch");
+const SCAN: &str = include_str!("../prelude/Text/Time/Scan.cinch");
+const ISO: &str = include_str!("../prelude/Text/Time/Iso.cinch");
 
-/// Compile and run a two-module project (the family sources plus
-/// `Main`), returning the observed exit code.
+/// Compile and run a multi-module project (the civil-time and ISO
+/// modules plus `Main`), returning the observed exit code.
 fn run_main(name: &str, main_src: &str) -> i32 {
     static N: AtomicUsize = AtomicUsize::new(0);
     let dir: PathBuf = std::env::temp_dir().join(format!(
@@ -55,8 +37,14 @@ fn run_main(name: &str, main_src: &str) -> i32 {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
     for (file, src) in [
-        ("Date.cinch", DATE),
-        ("Time.cinch", TIME),
+        ("Data.Time.Weekday.cinch", WEEKDAY),
+        ("Data.Time.Date.cinch", DATE),
+        ("Data.Time.TimeOfDay.cinch", TIME_OF_DAY),
+        ("Data.Time.DateTime.cinch", DATE_TIME),
+        ("Data.Time.Duration.cinch", DURATION),
+        ("Data.Time.Timestamp.cinch", TIMESTAMP),
+        ("Text.Time.Scan.cinch", SCAN),
+        ("Text.Time.Iso.cinch", ISO),
         ("Main.cinch", main_src),
     ] {
         std::fs::write(dir.join(file), src).expect("write module");
@@ -85,7 +73,9 @@ fn date_leap_rule_and_month_lengths() {
         "date-leap",
         r#"
 module Main where
-  import Data.Date
+  import Data.Machine
+  import Relation.Eq
+  import Data.Time.Date
 
   check-century-years :: Int
   check-century-years =
@@ -136,7 +126,10 @@ fn date_day_arithmetic_crosses_month_and_year_boundaries() {
         "date-add",
         r#"
 module Main where
-  import Data.Date
+  import Data.Machine
+  import Data.Option
+  import Relation.Eq
+  import Data.Time.Date
 
   same :: Option Date -> Option Date -> Bool
   same a b = case a of
@@ -147,15 +140,15 @@ module Main where
       None -> False
       Some y -> x == y
 
-  after :: Nat -> Int -> Nat -> Nat -> Option Date
+  after :: I64 -> I64 -> I64 -> I64 -> Option Date
   after n y m d = case date y m d of
     None -> None
-    Some x -> Some (add-days n x)
+    Some x -> add-days n x
 
-  before :: Nat -> Int -> Nat -> Nat -> Option Date
+  before :: I64 -> I64 -> I64 -> I64 -> Option Date
   before n y m d = case date y m d of
     None -> None
-    Some x -> Some (sub-days n x)
+    Some x -> add-days (wrapping-sub-i64 0 n) x
 
   check-leap-february :: Int
   check-leap-february = if same (after 1 2024 2 28) (date 2024 2 29) then 0 else 1
@@ -190,14 +183,18 @@ fn date_weekday_and_day_of_year_against_known_anchors() {
         "date-anchors",
         r#"
 module Main where
-  import Data.Date
+  import Data.Machine
+  import Data.Option
+  import Relation.Eq
+  import Data.Time.Date
+  import Data.Time.Weekday (to-sunday-zero)
 
-  wday :: Int -> Nat -> Nat -> Nat
+  wday :: I64 -> I64 -> I64 -> I64
   wday y m d = case date y m d of
     None -> 99
-    Some x -> day-of-week x
+    Some x -> to-sunday-zero (weekday x)
 
-  doy :: Int -> Nat -> Nat -> Nat
+  doy :: I64 -> I64 -> I64 -> I64
   doy y m d = case date y m d of
     None -> 999
     Some x -> day-of-year x
@@ -252,9 +249,12 @@ fn date_epoch_days_round_trip_and_differences() {
         "date-epoch",
         r#"
 module Main where
-  import Data.Date
+  import Data.Machine
+  import Data.Option
+  import Relation.Eq
+  import Data.Time.Date
 
-  epoch :: Int -> Nat -> Nat -> Int
+  epoch :: I64 -> I64 -> I64 -> I64
   epoch y m d = case date y m d of
     None -> 999999
     Some x -> to-epoch-days x
@@ -268,8 +268,15 @@ module Main where
       None -> False
       Some y -> x == y
 
-  day :: Int -> Date
-  day z = from-epoch-days z
+  day :: I64 -> Date
+  day z = case from-epoch-days z of
+    None -> min-date
+    Some d -> d
+
+  shifted :: I64 -> Date -> Date
+  shifted n d = case add-days n d of
+    None -> min-date
+    Some x -> x
 
   check-origin :: Int
   check-origin = if epoch 1970 1 1 == 0 then 0 else 1
@@ -292,9 +299,9 @@ module Main where
 
   check-from-days :: Int
   check-from-days =
-    if same (Some (day 0)) (date 1970 1 1) then
-      if same (Some (day (-1))) (date 1969 12 31) then
-        if same (Some (day 19723)) (date 2024 1 1) then 0 else 8
+    if same (from-epoch-days 0) (date 1970 1 1) then
+      if same (from-epoch-days (-1)) (date 1969 12 31) then
+        if same (from-epoch-days 19723) (date 2024 1 1) then 0 else 8
       else 8
     else 8
 
@@ -314,8 +321,8 @@ module Main where
 
   check-diff-inverts-add-and-sub :: Int
   check-diff-inverts-add-and-sub =
-    if diff-days (day 19723) (add-days 5 (day 19723)) == 5 then
-      if diff-days (day 19723) (sub-days 5 (day 19723)) == -5 then 0 else 64
+    if diff-days (day 19723) (shifted 5 (day 19723)) == 5 then
+      if diff-days (day 19723) (shifted (-5) (day 19723)) == -5 then 0 else 64
     else 64
 
   main :: Int
@@ -330,31 +337,40 @@ fn date_construction_refusals_and_iso_8601() {
         "date-iso",
         r#"
 module Main where
-  import Data.Date
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Relation.Eq
+  import Data.Time.Date
+  import Text.Time.Iso
 
-  valid :: Int -> Nat -> Nat -> Bool
+  valid :: I64 -> I64 -> I64 -> Bool
   valid y m d = case date y m d of
     None -> False
     Some _ -> True
 
-  text-of :: Int -> Nat -> Nat -> String
+  text-of :: I64 -> I64 -> I64 -> String
   text-of y m d = case date y m d of
     None -> "?"
-    Some x -> to-string x
+    Some x -> date-to-string x
 
-  round-text :: Int -> Nat -> Nat -> Bool
+  round-text :: I64 -> I64 -> I64 -> Bool
   round-text y m d = case date y m d of
     None -> False
-    Some x -> case from-string (to-string x) of
+    Some x -> case date-from-string (date-to-string x) of
       Err _ -> False
       Ok z -> x == z
 
-  parse-kind :: String -> Nat
-  parse-kind s = case from-string s of
+  -- 0 = Ok, 1 = shape/syntax refusal, 2 = calendar/field refusal
+  parse-kind :: String -> I64
+  parse-kind s = case date-from-string s of
     Ok _ -> 0
     Err e -> case e of
-      NotADate -> 1
-      InvalidDate -> 2
+      IsoDayOutOfRange _ -> 2
+      IsoMonthOutOfRange _ -> 2
+      IsoYearOutOfRange _ -> 2
+      IsoNegativeZeroYear _ -> 2
+      _ -> 1
 
   check-accepts-real-dates :: Int
   check-accepts-real-dates =
@@ -372,6 +388,8 @@ module Main where
     else if valid 2024 1 0 then 2
     else if valid 2024 0 1 then 2
     else if valid 2024 13 1 then 2
+    else if valid 10000 1 1 then 2
+    else if valid (-10000) 12 31 then 2
     else 0
 
   check-renders :: Int
@@ -383,8 +401,8 @@ module Main where
   check-pads-and-signs-years :: Int
   check-pads-and-signs-years =
     if text-of 5 1 1 == "0005-01-01" then
-      if text-of (-44) 3 15 == "-0044-03-15" then
-        if text-of 12345 6 7 == "12345-06-07" then 0 else 8
+      if text-of (-44) 3 15 == "-000044-03-15" then
+        if text-of 9999 12 31 == "9999-12-31" then 0 else 8
       else 8
     else 8
 
@@ -421,8 +439,10 @@ module Main where
 
   check-parses-padded-and-negative-years :: Int
   check-parses-padded-and-negative-years =
-    if parse-kind "-0044-03-15" == 0 then
-      if parse-kind "0005-01-01" == 0 then 0 else 128
+    if parse-kind "-000044-03-15" == 0 then
+      if parse-kind "0005-01-01" == 0 then
+        if parse-kind "-0044-03-15" == 1 then 0 else 128
+      else 128
     else 128
 
   main :: Int
@@ -439,28 +459,35 @@ fn time_day_window_and_field_accessors() {
         "time-fields",
         r#"
 module Main where
-  import Data.Time
-  import Data.Date (Date, date, from-epoch-days, to-string as date-text)
+  import Data.Machine
+  import Data.Option
+  import Relation.Eq
+  import Data.Time.Date (Date, date, min-date)
+  import Data.Time.TimeOfDay as T
+  import Data.Time.DateTime as DT
+  import Text.Time.Iso (date-to-string)
 
-  mk :: Int -> Nat -> Nat -> Date
+  mk :: I64 -> I64 -> I64 -> Date
   mk y mo d = case date y mo d of
-    None -> from-epoch-days 0
+    None -> min-date
     Some x -> x
 
-  mk-time :: Int -> Nat -> Nat -> Nat -> Time
-  mk-time y mo d n = case time (mk y mo d) n of
-    None -> from-epoch-nanos 0
-    Some t -> t
+  mk-dt :: I64 -> I64 -> I64 -> I64 -> DT.DateTime
+  mk-dt y mo d n = case T.from-nanos-of-day n of
+    None -> DT.from-date min-date
+    Some tod -> DT.datetime (mk y mo d) tod
 
-  accepts :: Nat -> Bool
-  accepts n = case time (mk 2024 2 29) n of
+  accepts :: I64 -> Bool
+  accepts n = case T.from-nanos-of-day n of
     None -> False
     Some _ -> True
 
-  fields-at :: Nat -> (Nat, Nat, Nat, Nat)
-  fields-at n = case time (mk 2024 2 29) n of
+  fields-at :: I64 -> (I64, I64, I64, I64)
+  fields-at n = case T.from-nanos-of-day n of
     None -> (99, 99, 99, 99)
-    Some t -> (hour t, minute t, second t, nanosecond t)
+    Some tod ->
+      let x = DT.datetime (mk 2024 2 29) tod in
+      (DT.hour x, DT.minute x, DT.second x, DT.subsec-nanosecond x)
 
   check-day-window :: Int
   check-day-window =
@@ -487,8 +514,8 @@ module Main where
 
   check-observations :: Int
   check-observations =
-    if nanoseconds-of-day (mk-time 2024 2 29 123) == 123 then
-      if date-text (date-part (mk-time 2024 2 29 456)) == "2024-02-29" then 0 else 16
+    if T.to-nanos-of-day (DT.time-part (mk-dt 2024 2 29 123)) == 123 then
+      if date-to-string (DT.date-part (mk-dt 2024 2 29 456)) == "2024-02-29" then 0 else 16
     else 16
 
   main :: Int
@@ -503,39 +530,54 @@ fn time_iso_8601_round_trips_and_refusals() {
         "time-iso",
         r#"
 module Main where
-  import Data.Time
-  import Data.Date (Date, date, from-epoch-days, DateParseError, NotADate, InvalidDate)
+  import Data.Machine
+  import Data.Option
+  import Data.Result
+  import Relation.Eq
+  import Data.Time.Date (Date, date, min-date)
+  import Data.Time.TimeOfDay as T
+  import Data.Time.DateTime as DT
+  import Text.Time.Iso
 
-  mk :: Int -> Nat -> Nat -> Date
+  mk :: I64 -> I64 -> I64 -> Date
   mk y mo d = case date y mo d of
-    None -> from-epoch-days 0
+    None -> min-date
     Some x -> x
 
-  mk-time :: Int -> Nat -> Nat -> Nat -> Time
-  mk-time y mo d n = case time (mk y mo d) n of
-    None -> from-epoch-nanos 0
-    Some t -> t
+  mk-dt :: I64 -> I64 -> I64 -> I64 -> DT.DateTime
+  mk-dt y mo d n = case T.from-nanos-of-day n of
+    None -> DT.from-date min-date
+    Some tod -> DT.datetime (mk y mo d) tod
 
-  midnight :: Int -> Nat -> Nat -> String
-  midnight y mo d = to-string (mk-time y mo d 0)
+  midnight :: I64 -> I64 -> I64 -> String
+  midnight y mo d = datetime-to-string (mk-dt y mo d 0)
 
-  nanos-text :: Nat -> String
-  nanos-text n = to-string (mk-time 2024 2 29 n)
+  nanos-text :: I64 -> String
+  nanos-text n = datetime-to-string (mk-dt 2024 2 29 n)
 
   round-text :: String -> Bool
-  round-text s = case from-string s of
+  round-text s = case datetime-from-string s of
     Err _ -> False
-    Ok t -> to-string t == s
+    Ok dt -> datetime-to-string dt == s
 
-  parse-kind :: String -> Nat
-  parse-kind s = case from-string s of
+  -- 0 = Ok
+  -- 1 = shape/syntax refusal
+  -- 2 = time field out of range (including strict leap second)
+  -- 3 = date shape refusal
+  -- 4 = date field out of range
+  parse-kind :: String -> I64
+  parse-kind s = case datetime-from-string s of
     Ok _ -> 0
     Err e -> case e of
-      NotATime -> 1
-      TimeFieldsOutOfRange -> 2
-      BadDatePart de -> case de of
-        NotADate -> 3
-        InvalidDate -> 4
+      IsoHourOutOfRange _ -> 2
+      IsoMinuteOutOfRange _ -> 2
+      IsoSecondOutOfRange _ -> 2
+      IsoLeapSecond _ -> 2
+      IsoDayOutOfRange _ -> 4
+      IsoMonthOutOfRange _ -> 4
+      IsoYearOutOfRange _ -> 4
+      IsoExpectedDigit pos -> if pos < 10 then 3 else 1
+      _ -> 1
 
   check-plain :: Int
   check-plain =
@@ -556,9 +598,12 @@ module Main where
     else 4
 
   check-z-designator :: Int
-  check-z-designator = case from-string "2024-02-29T12:34:56Z" of
+  check-z-designator = case datetime-from-string "2024-02-29T12:34:56Z" of
+    Ok _ -> 8
+    Err (IsoTrailingInput _) -> (case timestamp-from-string "2024-02-29T12:34:56Z" of
+      Err _ -> 8
+      Ok ts -> if timestamp-to-string ts == "2024-02-29T12:34:56Z" then 0 else 8)
     Err _ -> 8
-    Ok t -> if to-string t == "2024-02-29T12:34:56" then 0 else 8
 
   check-refuses-field-overflow :: Int
   check-refuses-field-overflow =
@@ -570,10 +615,12 @@ module Main where
 
   check-refuses-shapes :: Int
   check-refuses-shapes =
-    if parse-kind "2024-02-29T12:34" == 1 then
-      if parse-kind "2024-02-29 12:34:56" == 1 then
-        if parse-kind "" == 1 then
-          if parse-kind "2024-02-29" == 1 then 0 else 32
+    if parse-kind "2024-02-29T12:34" == 0 then
+      if parse-kind "2024-02-29T12" == 1 then
+        if parse-kind "2024-02-29 12:34:56" == 1 then
+          if parse-kind "" == 1 then
+            if parse-kind "2024-02-29" == 1 then 0 else 32
+          else 32
         else 32
       else 32
     else 32
@@ -602,50 +649,92 @@ fn time_epoch_nanoseconds_durations_and_ordering() {
         "time-epoch",
         r#"
 module Main where
-  import Data.Time
-  import Effect.Clock
-  import Data.Date (Date, date, from-epoch-days)
+  import Data.Machine
+  import Data.Option
+  import Data.Ordering
+  import Relation.Eq
+  import Data.Time.Date (Date, date, min-date)
+  import Data.Time.TimeOfDay as T
+  import Data.Time.DateTime as DT
+  import Data.Time.Duration
+  import Data.Time.Timestamp
+  import Text.Time.Iso
 
-  mk :: Int -> Nat -> Nat -> Date
+  mk :: I64 -> I64 -> I64 -> Date
   mk y mo d = case date y mo d of
-    None -> from-epoch-days 0
+    None -> min-date
     Some x -> x
 
-  mk-time :: Int -> Nat -> Nat -> Nat -> Time
-  mk-time y mo d n = case time (mk y mo d) n of
-    None -> from-epoch-nanos 0
-    Some t -> t
+  mk-dt :: I64 -> I64 -> I64 -> I64 -> DT.DateTime
+  mk-dt y mo d n = case T.from-nanos-of-day n of
+    None -> DT.from-date min-date
+    Some tod -> DT.datetime (mk y mo d) tod
 
-  plus-ms :: Int -> Nat -> Nat -> Nat -> Nat -> String
-  plus-ms y mo d n ms = to-string (add-duration (duration-from-millis ms) (mk-time y mo d n))
+  ts-of :: I64 -> I64 -> I64 -> I64 -> Timestamp
+  ts-of y mo d n =
+    let pair = DT.to-epoch-seconds-nanos-utc (mk-dt y mo d n) in
+    case pair of
+      (s, ns) -> case timestamp-from-unix-seconds-and-nanos s ns of
+        None -> timestamp-epoch
+        Some ts -> ts
 
-  minus-ms :: Int -> Nat -> Nat -> Nat -> Nat -> String
-  minus-ms y mo d n ms = to-string (sub-duration (duration-from-millis ms) (mk-time y mo d n))
+  dt-from-unix-nanos :: I64 -> DT.DateTime
+  dt-from-unix-nanos ns =
+    let ts = timestamp-from-unix-nanos ns in
+    let pair = timestamp-to-unix-seconds-and-nanos ts in
+    case pair of
+      (s, sub) -> case DT.from-epoch-seconds-nanos-utc s sub of
+        None -> DT.min-datetime
+        Some dt -> dt
 
-  cmp-tag :: Time -> Time -> Nat
-  cmp-tag a b = case cmp a b of
+  plus-ms :: I64 -> I64 -> I64 -> I64 -> I64 -> String
+  plus-ms y mo d n ms =
+    let secs = case checked-div-i64 ms 1000 of Some q -> q; None -> 0 in
+    let rem-ms = case checked-rem-i64 ms 1000 of Some r -> r; None -> 0 in
+    let nanos = wrapping-mul-i64 rem-ms 1000000 in
+    case DT.add-seconds-nanos secs nanos (mk-dt y mo d n) of
+      None -> "?"
+      Some dt -> datetime-to-string dt
+
+  wall-from-u64 :: U64 -> Option I64
+  wall-from-u64 w = checked-u64-to-i64 w
+
+  minus-ms :: I64 -> I64 -> I64 -> I64 -> I64 -> String
+  minus-ms y mo d n ms = plus-ms y mo d n (wrapping-sub-i64 0 ms)
+
+  cmp-tag :: DT.DateTime -> DT.DateTime -> I64
+  cmp-tag a b = case DT.cmp a b of
     LT -> 1
     EQ -> 2
     GT -> 3
 
+  opt-eq-i64 :: Option I64 -> I64 -> Bool
+  opt-eq-i64 o v = case o of
+    None -> False
+    Some x -> x == v
+
   check-epoch-origin :: Int
   check-epoch-origin =
-    if to-epoch-nanos (mk-time 1970 1 1 0) == 0 then
-      if to-epoch-nanos (mk-time 1970 1 1 1) == 1 then 0 else 1
+    if opt-eq-i64 (timestamp-to-unix-nanos-i64 (ts-of 1970 1 1 0)) 0 then
+      if opt-eq-i64 (timestamp-to-unix-nanos-i64 (ts-of 1970 1 1 1)) 1 then 0 else 1
     else 1
 
   check-from-epoch-nanos :: Int
   check-from-epoch-nanos =
-    if to-string (from-epoch-nanos 0) == "1970-01-01T00:00:00" then
-      if to-string (from-epoch-nanos (-1)) == "1969-12-31T23:59:59.999999999" then 0 else 2
+    if datetime-to-string (dt-from-unix-nanos 0) == "1970-01-01T00:00:00" then
+      if datetime-to-string (dt-from-unix-nanos (-1)) == "1969-12-31T23:59:59.999999999" then 0 else 2
     else 2
 
   check-nanos-round-trip :: Int
   check-nanos-round-trip =
-    let t = mk-time 2024 2 29 45296123456789 in
-    if to-epoch-nanos (from-epoch-nanos (to-epoch-nanos t)) == to-epoch-nanos t then
-      if to-string t == "2024-02-29T12:34:56.123456789" then 0 else 4
-    else 4
+    let ts = ts-of 2024 2 29 45296123456789 in
+    case timestamp-to-unix-nanos-i64 ts of
+      None -> 4
+      Some raw ->
+        let rt = dt-from-unix-nanos raw in
+        if opt-eq-i64 (timestamp-to-unix-nanos-i64 (ts-of (DT.year rt) (DT.month rt) (DT.day rt) (T.to-nanos-of-day (DT.time-part rt)))) raw then
+          if datetime-to-string rt == "2024-02-29T12:34:56.123456789" then 0 else 4
+        else 4
 
   check-add-duration-carries-the-day :: Int
   check-add-duration-carries-the-day =
@@ -661,26 +750,31 @@ module Main where
 
   check-diff :: Int
   check-diff =
-    if duration-millis (diff (mk-time 2024 2 29 0) (mk-time 2024 2 29 1500000000)) == 1500 then
-      if duration-millis (diff (mk-time 2024 2 29 1500000000) (mk-time 2024 2 29 0)) == 1500 then
-        if duration-millis (diff (mk-time 2024 2 29 0) (mk-time 2024 2 29 500000)) == 0 then 0 else 32
+    let t0 = ts-of 2024 2 29 0 in
+    let t1 = ts-of 2024 2 29 1500000000 in
+    let t2 = ts-of 2024 2 29 500000 in
+    if opt-eq-i64 (duration-to-millis (timestamp-until t0 t1)) 1500 then
+      if opt-eq-i64 (duration-to-millis (timestamp-until t1 t0)) (-1500) then
+        if opt-eq-i64 (duration-to-millis (timestamp-until t0 t2)) 0 then 0 else 32
       else 32
     else 32
 
   check-ordering :: Int
   check-ordering =
-    if cmp-tag (mk-time 2024 2 29 0) (mk-time 2024 2 29 1) == 1 then
-      if cmp-tag (mk-time 2024 2 29 1) (mk-time 2024 2 29 1) == 2 then
-        if cmp-tag (mk-time 2024 3 1 0) (mk-time 2024 2 29 0) == 3 then
-          if (mk-time 2024 2 29 7) == (mk-time 2024 2 29 7) then 0 else 64
+    if cmp-tag (mk-dt 2024 2 29 0) (mk-dt 2024 2 29 1) == 1 then
+      if cmp-tag (mk-dt 2024 2 29 1) (mk-dt 2024 2 29 1) == 2 then
+        if cmp-tag (mk-dt 2024 3 1 0) (mk-dt 2024 2 29 0) == 3 then
+          if (mk-dt 2024 2 29 7) == (mk-dt 2024 2 29 7) then 0 else 64
         else 64
       else 64
     else 64
 
   check-clock-pairing :: Int
   check-clock-pairing =
-    let wall = int-from-i64 (nat-to-i64 45296123456789) in
-    if to-epoch-nanos (from-epoch-nanos wall) == wall then 0 else 128
+    case wall-from-u64 45296123456789 of
+      None -> 128
+      Some wall ->
+        if opt-eq-i64 (timestamp-to-unix-nanos-i64 (timestamp-from-unix-nanos wall)) wall then 0 else 128
 
   main :: Int
   main = check-epoch-origin + check-from-epoch-nanos + check-nanos-round-trip + check-add-duration-carries-the-day + check-sub-duration-carries-the-day + check-diff + check-ordering + check-clock-pairing
@@ -692,18 +786,18 @@ module Main where
 
 #[test]
 fn modules_load_as_a_multi_file_project() {
-    // Both family sources beside one `Main`: the imports resolve
-    // (`Data.Time` pulls `Data.Date` and `Effect.Clock`), and both
-    // modules are usable from one program. `Data.Date` is selected by
-    // name because its `cmp`/`to-string`/`from-string` are also
-    // `Data.Time`'s (an unselected whole import of both is refused
-    // naming the collision).
+    // Both civil-time modules and ISO text module beside one `Main`:
+    // the imports resolve and all are usable from one program.
     expect_ok(
         "project",
         r#"
 module Main where
-  import Data.Date (Date, date, from-epoch-days, to-epoch-days)
-  import Data.Time
+  import Data.Machine
+  import Data.Option
+  import Relation.Eq
+  import Data.Time.Date (Date, date, to-epoch-days)
+  import Data.Time.TimeOfDay (TimeOfDay, from-nanos-of-day, to-nanos-of-day)
+  import Data.Time.DateTime (DateTime, datetime, time-part)
 
   epoch :: Int
   epoch = case date 2024 2 29 of
@@ -711,9 +805,11 @@ module Main where
     Some d -> if to-epoch-days d == 19782 then 0 else 2
 
   nanos :: Int
-  nanos = case time (from-epoch-days 0) 123 of
-    None -> 4
-    Some t -> if nanoseconds-of-day t == 123 then 0 else 8
+  nanos = case (date 1970 1 1, from-nanos-of-day 123) of
+    (Some d, Some tod) ->
+      let dt = datetime d tod in
+      if to-nanos-of-day (time-part dt) == 123 then 0 else 8
+    _ -> 4
 
   main :: Int
   main = epoch + nanos
@@ -730,7 +826,7 @@ fn a_failed_check_is_named_by_its_bit() {
         "bit-names-the-failed-check",
         r#"
 module Main where
-  import Data.Date
+  import Data.Time.Date
 
   check-a :: Int
   check-a = 0

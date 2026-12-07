@@ -7,6 +7,7 @@ module Main where
   import Data.Bool
   import Data.Bytes
   import Data.List
+  import Data.Machine (checked-u64-to-i64, saturating-sub-u64, u32-to-nat, wrapping-shr-u64, wrapping-u64-to-u32)
   import Data.Nat
   import Data.Option
   import Data.String
@@ -32,6 +33,16 @@ module Main where
 
   safe-div :: Nat -> Nat -> Nat
   safe-div a b = if b == 0 then 0 else a / b
+
+  elapsed-ns :: U64 -> U64 -> Nat
+  elapsed-ns t0 t1 =
+    let w = saturating-sub-u64 t1 t0 in
+    case checked-u64-to-i64 w of
+      Some i -> if 0 <= i then nat-from-i64 i else 0
+      None ->
+        let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+        let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+        nat-add (nat-mul hi 4294967296) lo
 
   -- Build a realistic 200x60 dashboard buffer with borders, styled labels, and data rows.
   build-dashboard-buf :: Nat -> Nat -> Buffer
@@ -167,7 +178,7 @@ module Main where
     let t0 = clock-monotonic-ns () in
     let sparse-bytes = bench-sparse-diff-loop 0 sparse-iters dash 0 in
     let t1 = clock-monotonic-ns () in
-    let sparse-ns = saturating-sub t1 t0 in
+    let sparse-ns = elapsed-ns t0 t1 in
     let sparse-fps = rate-per-sec sparse-iters sparse-ns in
     let _p1 = write-line (string-concat-all
           [ "1. 200x60 sparse diff (100 cells/frame): "
@@ -182,7 +193,7 @@ module Main where
     let t2 = clock-monotonic-ns () in
     let full-bytes = bench-full-redraw-loop 0 full-iters dash 0 in
     let t3 = clock-monotonic-ns () in
-    let full-ns = saturating-sub t3 t2 in
+    let full-ns = elapsed-ns t2 t3 in
     let full-fps = rate-per-sec full-iters full-ns in
     let _p2 = write-line (string-concat-all
           [ "2. 200x60 full redraw (12,000 cells):    "
@@ -201,7 +212,7 @@ module Main where
     let t4 = clock-monotonic-ns () in
     let _blit-sink = bench-ansi-blit-loop 0 blit-iters area payload empty-buf 0 in
     let t5 = clock-monotonic-ns () in
-    let blit-ns = saturating-sub t5 t4 in
+    let blit-ns = elapsed-ns t4 t5 in
     let blit-kbps = rate-per-sec (payload-bytes * blit-iters) blit-ns / 1024 in
     let _p3 = write-line (string-concat-all
           [ "3. ANSI+UTF-8 buf-draw-ansi (60 lines):  "
@@ -217,7 +228,7 @@ module Main where
     let t6 = clock-monotonic-ns () in
     let ev-total = bench-input-loop 0 ev-iters ev-bytes 0 in
     let t7 = clock-monotonic-ns () in
-    let ev-ns = saturating-sub t7 t6 in
+    let ev-ns = elapsed-ns t6 t7 in
     let ev-rate = rate-per-sec ev-total ev-ns in
     let _p4 = write-line (string-concat-all
           [ "4. Streaming InputParser (mixed proto):  "
@@ -232,7 +243,7 @@ module Main where
     let t8 = clock-monotonic-ns () in
     let hb-bytes = bench-bilinear-loop 0 img-iters grad 0 in
     let t9 = clock-monotonic-ns () in
-    let hb-ns = saturating-sub t9 t8 in
+    let hb-ns = elapsed-ns t8 t9 in
     let hb-fps = rate-per-sec img-iters hb-ns in
     let _p5 = write-line (string-concat-all
           [ "5. Bilinear 128x128->64x32 + halfblocks: "
@@ -247,7 +258,7 @@ module Main where
     let t10 = clock-monotonic-ns () in
     let sx-bytes = bench-sixel-dither-loop 0 sx-iters small-grad 0 in
     let t11 = clock-monotonic-ns () in
-    let sx-ns = saturating-sub t11 t10 in
+    let sx-ns = elapsed-ns t10 t11 in
     let sx-fps = rate-per-sec sx-iters sx-ns in
     let _p6 = write-line (string-concat-all
           [ "6. Floyd-Steinberg dithered Sixel 64x48: "

@@ -84,7 +84,7 @@ module Kafka.Streams.Runtime where
     last-membership :: Var r (Option GroupMembership)
     tasks :: Var r (List EosTask)
     control :: Var r EosControl
-    last-commit-ns :: Var r Nat
+    last-commit-ns :: Var r U64
     failure-origin :: Var r EosFailureOrigin
     closing :: Var r Bool
 
@@ -676,8 +676,9 @@ module Kafka.Streams.Runtime where
     let s = session runtime in
     let interval = s.config.commit-interval-ms in
     let elapsed = duration-millis (monotonic-elapsed (var-read s.last-commit-ns) (clock-monotonic-ns ())) in
-    if 0 <= interval && elapsed >= nat-from-i64 interval then streams-eos-commit runtime
-    else Ok ()
+    case checked-i64-to-u64 interval of
+      Some ms -> if ge-u64 elapsed ms then streams-eos-commit runtime else Ok ()
+      None -> Ok ()
 
   consume-service-event :: forall (r :: Region). using (io :: Io r) => KafkaStreams r -> I32 ->{Async r, IO r, Mut r, Cancel r, MVar, Diverge} Result KafkaError Unit
   consume-service-event runtime timeout-ms =
@@ -725,7 +726,7 @@ module Kafka.Streams.Runtime where
                   Err e -> fail-and-recover runtime e
                   Ok _ -> case apply-control s eos-process True of
                     Err e -> fail-and-recover runtime e
-                    Ok _ -> case checked-nat-to-i64 (clock-wall-ns () / 1000000) of
+                    Ok _ -> case checked-u64-to-i64 (div-u64 (clock-wall-ns ()) 1000000) of
                       None -> fail-and-recover runtime (streams-error "wall clock exceeds I64 milliseconds")
                       Some wall-ms -> case process-records s.graph wall-ms records (var-read s.tasks) of
                         Err e ->
@@ -1017,16 +1018,18 @@ module Kafka.Streams.Runtime where
   eos-recovery-deadline :: forall (r :: Region). using (io :: Io r) => I32 ->{IO r} Result KafkaError I64
   eos-recovery-deadline close-ms =
     if le-i32 close-ms 0 then Err (streams-error "EOS membership recovery requires a positive close timeout")
-    else case checked-nat-from-i64 (i32-to-i64 close-ms) of
+    else case checked-i64-to-u64 (i32-to-i64 close-ms) of
       None -> Err (streams-error "EOS membership recovery timeout is negative")
-      Some milliseconds -> case checked-nat-to-i64 (nat-add (clock-monotonic-ns ()) (nat-mul milliseconds 1000000)) of
+      Some milliseconds -> case checked-add-u64 (clock-monotonic-ns ()) (wrapping-mul-u64 milliseconds 1000000) of
         None -> Err (mk-kafka-error TimeoutError "EOS membership recovery deadline exceeds the native clock range")
-        Some value -> Ok value
+        Some total -> case checked-u64-to-i64 total of
+          None -> Err (mk-kafka-error TimeoutError "EOS membership recovery deadline exceeds the native clock range")
+          Some value -> Ok value
 
   eos-pending-expired :: forall (r :: Region). using (io :: Io r) => Option EosPendingLeave ->{IO r} Bool
   eos-pending-expired pending = case pending of
     None -> False
-    Some previous -> case checked-nat-from-i64 previous.deadline-ns of None -> True; Some deadline -> ge-i64 (nat-cmp (clock-monotonic-ns ()) deadline) 0
+    Some previous -> case checked-i64-to-u64 previous.deadline-ns of None -> True; Some deadline -> ge-u64 (clock-monotonic-ns ()) deadline
 
   eos-leave-pending :: forall (r :: Region). using (io :: Io r) => BrokerPool r -> Option EosPendingLeave ->{IO r, Mut r, Cancel r} Result KafkaError Unit
   eos-leave-pending pool pending = case pending of

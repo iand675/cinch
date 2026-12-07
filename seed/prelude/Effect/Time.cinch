@@ -1,8 +1,8 @@
 -- Effect.Time: the typed clock readers (design/datetime.md, layer L5,
 -- lane A).
 --
--- `Effect.Clock` reads the runtime clocks as bare `Nat` nanosecond
--- counts and measures in unsigned milliseconds. This module is the
+-- `Effect.Clock` reads the runtime clocks as bare `U64` nanosecond
+-- counts and measures in `U64` milliseconds. This module is the
 -- same two clocks with the machine-time types: the wall clock reads a
 -- `Timestamp` ("when did that happen?"), the monotonic clock reads a
 -- `Monotonic` ("how long did that take?"), and everything between is
@@ -36,11 +36,9 @@
 --     `sleep-for` rounds up; a sleep longer than `I64` milliseconds
 --     (292 million years) is clamped to that.
 --   - a direct `I64` clock word: `Effect.Clock` exports its readers as
---     `Nat` only (its `I64` foreign imports are private and the module
---     is not edited by this work, T1), so each reading converts
---     `I64 -> Nat -> I64`. The `Nat` is transient and never stored;
---     both conversions are the named ones (`nat-from-i64` there,
---     `checked-nat-to-i64` here). A reading above `I64` cannot occur
+--     `U64` (its `I64` foreign imports are private), so each reading
+--     converts `I64 -> U64 -> I64` via `clock-word` (`checked-u64-to-i64`,
+--     saturating at `max-bound-i64`). A reading above `I64` cannot occur
 --     (the runtime's clamp) and would saturate.
 --   - killing a timed-out computation, and work rows wider than
 --     `{IO r, Cancel r}`: `timeout-after` is `Effect.Clock.timeout`
@@ -81,13 +79,22 @@ module Effect.Time where
 
 
   -- A clock word as an `I64`. `Effect.Clock`'s readers are the
-  -- runtime's `0..=i64::MAX` words widened to `Nat`, so the checked
+  -- runtime's `0..=i64::MAX` words as `U64`, so the checked
   -- conversion always succeeds; the `None` arm saturates rather than
   -- trusting that from here.
-  clock-word :: Nat -> I64
-  clock-word n = case checked-nat-to-i64 n of
+  clock-word :: U64 -> I64
+  clock-word n = case checked-u64-to-i64 n of
     Some x -> x
     None -> max-bound-i64
+
+  -- Exact private conversion from `U64` to `Nat` for Stage-0 `ioSleep`.
+  nat-from-u64 :: U64 -> Nat
+  nat-from-u64 w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
 
   -- -----------------------------------------------------------------
   -- Readers.
@@ -115,11 +122,11 @@ module Effect.Time where
   -- for a zero or negative `d`, clamped to `I64`. The truncated count
   -- is the floor for a positive duration; one is added when that falls
   -- short (the saturating step keeps the clamp).
-  ceil-millis :: Duration -> Nat
+  ceil-millis :: Duration -> U64
   ceil-millis d =
     let ms = duration-saturating-to-millis d in
     let up = if duration-from-millis ms < d then saturating-add-i64 ms 1 else ms in
-    if 0 <= up then nat-from-i64 up else 0
+    if 0 <= up then wrapping-i64-to-u64 up else 0
 
   -- The millisecond `Effect.Clock.Duration` not shorter than `d`
   -- (rounded up to a millisecond, so a deadline is never early);
@@ -128,7 +135,7 @@ module Effect.Time where
   to-clock-duration d = Clock.duration-from-millis (ceil-millis d)
 
   -- Exact for every count within `I64` milliseconds; saturating at
-  -- that bound for a larger `Nat`.
+  -- that bound for a larger `U64`.
   from-clock-duration :: Clock.Duration -> Duration
   from-clock-duration c = duration-from-millis (clock-word (Clock.duration-millis c))
 
@@ -136,7 +143,7 @@ module Effect.Time where
   -- zero milliseconds for a zero or negative `d` (never an error and
   -- never a negative sleep). Always a suspension point.
   sleep-for :: forall r. using (io :: Io r) => Duration ->{IO r, Cancel r} Unit
-  sleep-for d = ioSleep (ceil-millis d)
+  sleep-for d = ioSleep (nat-from-u64 (ceil-millis d))
 
   -- -----------------------------------------------------------------
   -- Deadlines.

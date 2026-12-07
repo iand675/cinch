@@ -192,8 +192,8 @@ module Kafka.Client.Producer where
   now-ms :: forall (r :: Region). using (io :: Io r) => Unit ->{IO r} I64
   now-ms _ =
     let ns = clock-wall-ns () in
-    let ms = nat-div ns 1000000 in
-    case checked-nat-to-i64 ms of
+    let ms = div-u64 ns 1000000 in
+    case checked-u64-to-i64 ms of
       Some v -> v
       None -> 0
 

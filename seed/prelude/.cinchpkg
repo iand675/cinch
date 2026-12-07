@@ -505,10 +505,6 @@
       "path": "Data/CookieJar.cinch"
     },
     {
-      "name": "Data.Date",
-      "path": "Data/Date.cinch"
-    },
-    {
       "name": "Data.Float",
       "path": "Data/Float.cinch"
     },
@@ -639,10 +635,6 @@
     {
       "name": "Data.Tensor",
       "path": "Data/Tensor.cinch"
-    },
-    {
-      "name": "Data.Time",
-      "path": "Data/Time.cinch"
     },
     {
       "name": "Data.Time.Weekday",
@@ -2011,7 +2003,6 @@
     "Text.Url.Resolve",
     "Text.Url",
     "Data.CookieJar",
-    "Data.Date",
     "Data.Float",
     "Data.Complex",
     "Data.IpAddr",
@@ -2045,7 +2036,6 @@
     "Data.Rational",
     "Data.StringIo",
     "Data.Tensor",
-    "Data.Time",
     "Data.Time.Weekday",
     "Data.Time.Date",
     "Data.Time.TimeOfDay",

@@ -76,7 +76,7 @@ module Main where
       Ok compiled ->
         let start = clock-monotonic-ns () in let checksum = repeat mode input pattern compiled iterations 0 0 in
         let end = clock-monotonic-ns () in
-        let printed = ioWrite (string-to-bytes (string-concat (nat-to-string (saturating-sub end start)) (string-concat " " (string-concat (nat-to-string checksum) "\n")))) in 0
+        let printed = ioWrite (string-to-bytes (string-concat (string-from-u64 (saturating-sub-u64 end start)) (string-concat " " (string-concat (nat-to-string checksum) "\n")))) in 0
   -- | Read the validated host arguments and select one actual pipeline sample.
   main :: Unit ->{IO r} Int
   main unit = with (io = newIO ()) in case process-args () of

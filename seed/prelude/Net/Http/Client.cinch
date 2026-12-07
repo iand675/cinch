@@ -3417,8 +3417,8 @@ module Net.Http.Client where
       else c0) in
     let c2 = (
       if eq-i64 (tls-config-now c1) 0 then
-        let wall-sec = nat-div (clock-wall-ns ()) 1000000000 in
-        case checked-nat-to-i64 wall-sec of
+        let wall-sec = div-u64 (clock-wall-ns ()) 1000000000 in
+        case checked-u64-to-i64 wall-sec of
           Some s -> tls-config-with-now s c1
           None -> c1
       else c1) in

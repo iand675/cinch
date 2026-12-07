@@ -276,35 +276,35 @@ module Main where
     case ioWrite (string-to-bytes (phase-line label n ins lk ok size)) of
       _ -> m
 
-  phase-line :: String -> Nat -> Nat -> Nat -> Bool -> Nat -> String
+  phase-line :: String -> Nat -> U64 -> U64 -> Bool -> Nat -> String
   phase-line label n ins lk ok size =
     let a = string-concat label " n=" in
     let b = string-concat (nat-to-string n) " insert-ms=" in
-    let c = string-concat (nat-to-string ins) " lookup-ms=" in
-    let d = string-concat (nat-to-string lk) " size=" in
+    let c = string-concat (string-from-u64 ins) " lookup-ms=" in
+    let d = string-concat (string-from-u64 lk) " size=" in
     let e = string-concat (nat-to-string size) " ok=" in
     let f = string-concat (if ok then "yes" else "no") "\n" in
     string-concat a (string-concat b (string-concat c (string-concat d (string-concat e f))))
 
-  collide-line :: Nat -> Nat -> Nat -> Nat -> Nat -> String
+  collide-line :: Nat -> U64 -> U64 -> U64 -> U64 -> String
   collide-line keys build ins lk del =
     let a = string-concat "collide keys=" (string-concat (nat-to-string keys) " build-ms=") in
-    let b = string-concat (nat-to-string build) " insert-ms=" in
-    let c = string-concat (nat-to-string ins) " lookup-ms=" in
-    let d = string-concat (nat-to-string lk) " delete-ms=" in
-    let e = string-concat (nat-to-string del) "\n" in
+    let b = string-concat (string-from-u64 build) " insert-ms=" in
+    let c = string-concat (string-from-u64 ins) " lookup-ms=" in
+    let d = string-concat (string-from-u64 lk) " delete-ms=" in
+    let e = string-concat (string-from-u64 del) "\n" in
     string-concat a (string-concat b (string-concat c (string-concat d e)))
 
-  label-line :: Nat -> Nat -> Nat -> Nat -> String
+  label-line :: Nat -> U64 -> U64 -> U64 -> String
   label-line keys ins lk del =
     let a = string-concat "label keys=" (string-concat (nat-to-string keys) " insert-ms=") in
-    let b = string-concat (nat-to-string ins) " lookup-ms=" in
-    let c = string-concat (nat-to-string lk) " delete-ms=" in
-    let d = string-concat (nat-to-string del) "\n" in
+    let b = string-concat (string-from-u64 ins) " lookup-ms=" in
+    let c = string-concat (string-from-u64 lk) " delete-ms=" in
+    let d = string-concat (string-from-u64 del) "\n" in
     string-concat a (string-concat b (string-concat c d))
 
-  wide-line :: Nat -> String
-  wide-line del = string-concat "wide-delete-ms=" (string-concat (nat-to-string del) "\n")
+  wide-line :: U64 -> String
+  wide-line del = string-concat "wide-delete-ms=" (string-concat (string-from-u64 del) "\n")
 
   -- ------------------------------------------------------------------
   -- The verdict

@@ -1583,7 +1583,7 @@ module Effect.Http where
         let st-nat = http-status resp in
         let st-u16 = if st-nat <= 65535 then wrapping-i64-to-u16 (nat-to-i64 st-nat) else 0 in
         if client-should-retry opts.opt-retry method-code st-u16 True attempt then
-          let now-ns = wrapping-i64-to-u64 (nat-to-i64-clamped (clock-monotonic-ns ())) in
+          let now-ns = clock-monotonic-ns () in
           let backoff-ns = (
             case (ne-u8 opts.opt-retry.retry-respect-retry-after 0, http-header resp "retry-after") of
               (True, Some ra) ->
@@ -1598,7 +1598,7 @@ module Effect.Http where
         else Ok resp
       HopErr err bytes-sent ->
         if is-retryable-error err && client-should-retry opts.opt-retry method-code 0 bytes-sent attempt then
-          let now-ns = wrapping-i64-to-u64 (nat-to-i64-clamped (clock-monotonic-ns ())) in
+          let now-ns = clock-monotonic-ns () in
           let backoff-ns = client-retry-backoff-ns opts.opt-retry attempt now-ns in
           let rem = client-remaining-budget-ns total-deadline-ns now-ns opts.opt-timeouts.ct-total-ns in
           if gt-u64 rem 0 && ge-u64 rem backoff-ns then
@@ -1671,7 +1671,7 @@ module Effect.Http where
         case split-target-path-query (http-request-path req) of
           (path, query) ->
             let cur-url = ClientUrl scheme host port-u16 path query in
-            let now-ns = wrapping-i64-to-u64 (nat-to-i64-clamped (clock-monotonic-ns ())) in
+            let now-ns = clock-monotonic-ns () in
             let total-deadline-ns = saturating-add-u64 now-ns opts.opt-timeouts.ct-total-ns in
             send-policy-loop opts cur-url False req 0 total-deadline-ns
 
@@ -1699,7 +1699,7 @@ module Effect.Http where
           case http-validate-request req of
             Err e -> Err e
             Ok _ ->
-              let now-ns = wrapping-i64-to-u64 (nat-to-i64-clamped (clock-monotonic-ns ())) in
+              let now-ns = clock-monotonic-ns () in
               let total-deadline-ns = saturating-add-u64 now-ns opts.opt-timeouts.ct-total-ns in
               send-policy-loop opts parsed False req 0 total-deadline-ns
 

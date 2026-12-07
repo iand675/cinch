@@ -109,12 +109,12 @@ module Main where
   decimal chars value = case chars of Nil -> value; Cons char rest -> case digit-value char of None -> 0; Some digit -> decimal rest (value * 10 + digit)
 
   -- | Report elapsed time, invariant count and variable random observation separately after the measured operation.
-  finish :: forall (r :: Region). using (io :: Io r) => Nat -> Nat -> (U64, U64) ->{IO r} Int
+  finish :: forall (r :: Region). using (io :: Io r) => U64 -> Nat -> (U64, U64) ->{IO r} Int
   finish start iterations result =
     let end = clock-monotonic-ns () in
     case result of
       (valid, checksum) ->
-        let line = string-concat (nat-to-string (saturating-sub end start)) (string-concat " " (string-concat (nat-to-string (natural valid)) (string-concat " " (string-concat (nat-to-string (natural checksum)) "\n")))) in
+        let line = string-concat (string-from-u64 (saturating-sub-u64 end start)) (string-concat " " (string-concat (nat-to-string (natural valid)) (string-concat " " (string-concat (nat-to-string (natural checksum)) "\n")))) in
         let printed = ioWrite (string-to-bytes line) in if natural valid == iterations then 0 else 1
 
   -- | Dispatch and prepare generator ownership outside timing; V4/default allocate no unused state cell.

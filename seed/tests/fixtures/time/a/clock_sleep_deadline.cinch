@@ -37,7 +37,7 @@ module Main where
       && duration-is-zero (from-clock-duration (clock-millis 0))
       && from-clock-duration (clock-millis 9223372036854775807) == duration-from-millis max-bound-i64
       && from-clock-duration (clock-millis 9223372036854775808) == duration-from-millis max-bound-i64
-      && from-clock-duration (clock-millis 1000000000000000000000000000000) == duration-from-millis max-bound-i64
+      && from-clock-duration (clock-millis max-bound-u64) == duration-from-millis max-bound-i64
       && from-clock-duration (to-clock-duration (ns 1500001)) == duration-from-millis 2
       && from-clock-duration (to-clock-duration (duration-from-millis 7)) == duration-from-millis 7
       && duration-is-zero (from-clock-duration (to-clock-duration (ns (-9))))

@@ -35,7 +35,7 @@ module Cinch.BenchRunner where
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Data.Int (checked-int-to-i64)
   import Data.List (reverse, map, list-length)
-  import Data.Machine (flt-f64, fle-f64, fgt-f64, div-f64, mul-f64, i64-to-f64, round-f64, saturating-f64-to-i64, abs-f64)
+  import Data.Machine (div-u64, saturating-sub-u64, wrapping-u64-to-i64, flt-f64, fle-f64, fgt-f64, div-f64, mul-f64, i64-to-f64, round-f64, saturating-f64-to-i64, abs-f64)
   import Data.Nat (nat-to-int, checked-nat-from-i64, saturating-sub)
   import Data.Path (Path, path-from-string, path-to-string, path-is-absolute)
   import Data.String (unpack, pack, string-compare, string-concat, string-concat-all, string-length, string-to-bytes, string-from-bytes)
@@ -1214,7 +1214,7 @@ module Cinch.BenchRunner where
             case run-benches-seq exe-path cfg base-opt runnable Nil 0 of
               (results, errors) ->
                 let t1 = clock-monotonic-ns () in
-                let total-ms = (saturating-sub t1 t0) / 1000000 in
+                let total-ms = case checked-nat-from-i64 (wrapping-u64-to-i64 (div-u64 (saturating-sub-u64 t1 t0) 1000000)) of Some n -> n; None -> 0 in
                 let (imp, reg) = count-cmp-changes results (0, 0) in
                 let skip-n = list-length skipped in
                 let _ = write-optional-reports cfg compile-ms total-ms imp reg skip-n results in

@@ -43,10 +43,12 @@ module Main where
   import Effect.Clock
   import Effect.Net
 
-  deadline :: forall r. using (io :: Io r) => Nat ->{IO r} I64
-  deadline duration = case checked-nat-to-i64 (clock-monotonic-ns () + duration) of
+  deadline :: forall r. using (io :: Io r) => U64 ->{IO r} I64
+  deadline duration = case checked-add-u64 (clock-monotonic-ns ()) duration of
     None -> 9223372036854775807
-    Some n -> n
+    Some total -> case checked-u64-to-i64 total of
+      None -> 9223372036854775807
+      Some n -> n
 
   exercise :: forall r. using (io :: Io r) => Socket -> I64 ->{IO r, Cancel r} Int
   exercise s limit = case net-write-until s (string-to-bytes "ping") limit of
@@ -102,10 +104,12 @@ module Main where
   import Effect.Clock
   import Effect.Net
 
-  deadline :: forall r. using (io :: Io r) => Nat ->{IO r} I64
-  deadline duration = case checked-nat-to-i64 (clock-monotonic-ns () + duration) of
+  deadline :: forall r. using (io :: Io r) => U64 ->{IO r} I64
+  deadline duration = case checked-add-u64 (clock-monotonic-ns ()) duration of
     None -> 9223372036854775807
-    Some n -> n
+    Some total -> case checked-u64-to-i64 total of
+      None -> 9223372036854775807
+      Some n -> n
 
   exercise :: forall r. using (io :: Io r) => Socket -> I64 ->{IO r} Int
   exercise s limit = case net-write-deadline s (string-to-bytes "ping") limit of
@@ -150,9 +154,11 @@ module Main where
   import Effect.Net
 
   deadline :: forall r. using (io :: Io r) => Unit ->{IO r} I64
-  deadline u = case checked-nat-to-i64 (clock-monotonic-ns () + 5000000000) of
+  deadline u = case checked-add-u64 (clock-monotonic-ns ()) 5000000000 of
     None -> 9223372036854775807
-    Some n -> n
+    Some total -> case checked-u64-to-i64 total of
+      None -> 9223372036854775807
+      Some n -> n
 
   worker :: forall r. using (io :: Io r) => Socket -> MVar Unit ->{IO r, MVar, Cancel r, Diverge} Result LoadError Nat
   worker s ready = case mvar-put ready () of

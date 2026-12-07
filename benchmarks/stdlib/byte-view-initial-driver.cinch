@@ -123,7 +123,7 @@ module Main where
     let start = clock-monotonic-ns () in let checksum = work kind name raw view pattern iterations 0 0 in
     let end = clock-monotonic-ns () in let retained = hex-encode (sha256-bytes raw) in
     let stable = hex-encode (sha256-bytes (byte-pattern-bytes pattern)) in
-    let out = string-concat-all [nat-to-string (saturating-sub end start)," ",nat-to-string checksum," ",original," ",retained," ",stable,"\n"] in
+    let out = string-concat-all [string-from-u64 (saturating-sub-u64 end start)," ",nat-to-string checksum," ",original," ",retained," ",stable,"\n"] in
     let printed = ioWrite (string-to-bytes out) in 0
   -- | Resolve runtime workload arguments before all clock readings.
   main :: Unit ->{IO r} Int

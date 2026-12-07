@@ -92,7 +92,7 @@ module Main where
     let original = hex-encode (sha256-bytes raw) in
     let start = clock-monotonic-ns () in let checksum = work kind raw dense iterations 0 0 in
     let end = clock-monotonic-ns () in let kept = retained raw in
-    let output = string-concat-all [nat-to-string (saturating-sub end start)," ",nat-to-string checksum," ",original," ",nat-to-string kept,"\n"] in
+    let output = string-concat-all [string-from-u64 (saturating-sub-u64 end start)," ",nat-to-string checksum," ",original," ",nat-to-string kept,"\n"] in
     let printed = ioWrite (string-to-bytes output) in 0
   -- | Resolve runtime workload arguments before all measured operations.
   main :: Unit ->{IO r} Int

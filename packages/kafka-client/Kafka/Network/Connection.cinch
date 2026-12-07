@@ -79,12 +79,12 @@ module Kafka.Network.Connection where
   conn-config :: forall (r :: Region). BrokerConnection r -> ConnectionConfig
   conn-config c = case c of MkBrokerConnection _ cfg _ -> cfg
 
-  -- | The public clock returns Nat; checked narrowing keeps this boundary safe
+  -- | The public clock returns U64; checked narrowing keeps this boundary safe
   -- even without importing its implementation's machine-range refinement.
   conn-monotonic-ns :: forall (r :: Region). using (io :: Io r) => Unit ->{IO r} I64
-  conn-monotonic-ns u = case checked-nat-to-i64 (clock-monotonic-ns u) of
+  conn-monotonic-ns u = case checked-u64-to-i64 (clock-monotonic-ns u) of
     Some now -> now
-    None -> 9223372036854775807
+    None -> max-bound-i64
 
   -- | Saturate rather than wrapping a caller's absolute deadline. Pools use the
   -- same clock and arithmetic with their effective (possibly prepared) config.

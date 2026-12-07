@@ -180,8 +180,8 @@ module Main where
     let inputs = prepare mode size pattern in let count = wrapping-i64-to-u32 (nat-to-i64 iterations) in
     let start = clock-monotonic-ns () in
     let hash = perform mode inputs count in
-    let end = clock-monotonic-ns () in let elapsed = saturating-sub end start in
-    let printed = ioWrite (string-to-bytes (string-concat (nat-to-string elapsed) (string-concat " " (string-concat (nat-to-string (natural hash)) "\n")))) in 0
+    let end = clock-monotonic-ns () in let elapsed = saturating-sub-u64 end start in
+    let printed = ioWrite (string-to-bytes (string-concat (string-from-u64 elapsed) (string-concat " " (string-concat (nat-to-string (natural hash)) "\n")))) in 0
     else 2
 
   -- | Read validated operation, payload size, bounded iteration count and metadata/preamble pattern.

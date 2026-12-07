@@ -27,8 +27,8 @@ module Cinch.TestRunner where
   import Data.Bytes (bytes-len)
   import Data.Char (char-code, char-from-code)
   import Data.List (reverse, map, split-at)
-  import Data.Machine (max-bound-u64, wrapping-i64-to-u64, wrapping-add-u64)
-  import Data.Nat (nat-to-int, checked-nat-to-i64)
+  import Data.Machine (max-bound-u64, wrapping-i64-to-u64, wrapping-add-u64, div-u64, saturating-sub-u64, wrapping-u64-to-i64)
+  import Data.Nat (nat-to-int, checked-nat-to-i64, checked-nat-from-i64)
   import Data.Path (Path, path-from-string, path-to-string, path-is-absolute)
   import Data.String (unpack, pack, string-compare, string-concat, string-concat-all, string-length, string-to-bytes, string-from-bytes)
   import Effect.Clock (clock-monotonic-ns)
@@ -814,7 +814,7 @@ module Cinch.TestRunner where
     other -> False
 
   data SpawnedTest where
-    MkSpawnedTest :: DiscoveredTest -> Option Child -> Nat -> Nat -> Nat -> Nat -> SpawnedTest
+    MkSpawnedTest :: DiscoveredTest -> Option Child -> U64 -> Nat -> Nat -> Nat -> SpawnedTest
     -- test, spawned child handle (None if spawn failed), start_ns, timeout_ms, attempt_num, max_attempts
 
   bytes-to-lossy-string :: Bytes -> String
@@ -906,7 +906,7 @@ module Cinch.TestRunner where
             wait-res -> case child-close child of
               _ -> case clock-monotonic-ns () of
                 t1 ->
-                  let elapsed-ms = if t1 >= t0 then (t1 - t0) / 1000000 else 0 in
+                  let elapsed-ms = case checked-nat-from-i64 (wrapping-u64-to-i64 (div-u64 (saturating-sub-u64 t1 t0) 1000000)) of Some n -> n; None -> 0 in
                   case wait-res of
                     Err _ -> MkTestResult t (OutcomeFail "failed to reap test process") elapsed-ms att max-att False 127 out-s err-s
                     Ok code -> classify-attempt cfg t code elapsed-ms to-ms att max-att out-s err-s
@@ -1278,7 +1278,7 @@ module Cinch.TestRunner where
                         case report-skips cfg skips of
                           _ -> case clock-monotonic-ns () of
                             t1 ->
-                              let total-ms = if t1 >= t0 then (t1 - t0) / 1000000 else 0 in
+                              let total-ms = case checked-nat-from-i64 (wrapping-u64-to-i64 (div-u64 (saturating-sub-u64 t1 t0) 1000000)) of Some n -> n; None -> 0 in
                               let all-results = all-ran <> skips in
                               let sm = tally-results all-results (MkRunSummary 0 0 0 0 0 0 0) in
                               case write-optional-reports cfg sm compile-ms total-ms all-results of

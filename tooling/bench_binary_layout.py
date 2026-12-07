@@ -72,7 +72,7 @@ module Main where
     let digest = case B.binary-encode layout B.BinaryBigEndian input of Ok out -> hex-encode (sha256-bytes out); Err error -> "" in
     let started = clock-monotonic-ns () in let checksum = repeat roundtrip layout input iterations 0 0 in
     let ended = clock-monotonic-ns () in
-    let printed = ioWrite (string-to-bytes (string-concat (nat-to-string (saturating-sub ended started)) (string-concat " " (string-concat (nat-to-string checksum) (string-concat " " (string-concat digest "\n")))))) in
+    let printed = ioWrite (string-to-bytes (string-concat (string-from-u64 (saturating-sub-u64 ended started)) (string-concat " " (string-concat (nat-to-string checksum) (string-concat " " (string-concat digest "\n")))))) in
     if string-length digest == 64 then 0 else 1
   -- | Resolve validated workload and numeric arguments before the clock boundary.
   main :: Unit ->{IO r} Int

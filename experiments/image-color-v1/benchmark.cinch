@@ -221,7 +221,7 @@ module Main where
     let result = repeat mode palette model input iterations 0 in
     let end = clock-monotonic-ns () in
     let kept = option-hash (color-convert model color-white) (retained (color-palette-colors palette) (retained input 0)) in
-    let printed = ioWrite (string-to-bytes (string-concat (nat-to-string (saturating-sub end start)) (string-concat " " (string-concat (int-to-string (int-from-i64 result)) (string-concat " " (string-concat (int-to-string (int-from-i64 kept)) "\n")))))) in
+    let printed = ioWrite (string-to-bytes (string-concat (string-from-u64 (saturating-sub-u64 end start)) (string-concat " " (string-concat (int-to-string (int-from-i64 result)) (string-concat " " (string-concat (int-to-string (int-from-i64 kept)) "\n")))))) in
     if result >= 0 then 0 else 3
     else 2
 

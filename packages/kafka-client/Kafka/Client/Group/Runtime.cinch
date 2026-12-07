@@ -8,7 +8,6 @@ module Kafka.Client.Group.Runtime where
   import Data.List
   import Data.Machine
   import Data.Mutable.Var
-  import Data.Nat
   import Data.Option
   import Data.Result
   import Data.String
@@ -29,7 +28,7 @@ module Kafka.Client.Group.Runtime where
 
   record Acknowledgements where
     offsets :: List (TopicPartition, I64)
-    last-commit-ns :: Nat
+    last-commit-ns :: U64
     blocked :: List (TopicPartition, I64)
     restart-allowed :: Bool
 
@@ -228,7 +227,7 @@ module Kafka.Client.Group.Runtime where
           else
             let previous = var-read state in
             let elapsed = duration-millis (monotonic-elapsed previous.last-commit-ns (clock-monotonic-ns ())) in
-            if ge-i64 (nat-cmp elapsed (nat-from-i64 interval)) 0 then commit gc else Ok ()
+            if ge-u64 elapsed (wrapping-i64-to-u64 interval) then commit gc else Ok ()
       _ -> Ok ()
 
   finish-acknowledgements :: forall (r :: Region). using (io :: Io r) => GroupConsumer r ->{IO r, Mut r, Cancel r, MVar, Diverge} Result KafkaError Unit
@@ -421,19 +420,19 @@ module Kafka.Client.Group.Runtime where
     let millis = i32-to-i64 close-ms in
     if millis <= 0 then Err (mk-kafka-error (ConfigurationError ["close-timeout-ms must be > 0"]) "invalid recovery close timeout")
     else
-      let budget = nat-mul (nat-from-i64 millis) 1000000 in
-      let deadline = nat-add (clock-monotonic-ns ()) budget in
+      let budget = wrapping-mul-u64 (wrapping-i64-to-u64 millis) 1000000 in
+      let deadline = saturating-add-u64 (clock-monotonic-ns ()) budget in
       -- Saturating the one absolute deadline avoids signed wraparound.
-      case checked-nat-to-i64 deadline of
+      case checked-u64-to-i64 deadline of
         Some value -> Ok value
-        None -> Ok 9223372036854775807
+        None -> Ok max-bound-i64
 
   recovery-expired :: forall (r :: Region). using (io :: Io r) => Option PendingLeave ->{IO r} Bool
   recovery-expired pending = case pending of
     None -> False
-    Some previous -> case checked-nat-from-i64 previous.deadline-ns of
+    Some previous -> case checked-i64-to-u64 previous.deadline-ns of
       None -> True
-      Some deadline -> ge-i64 (nat-cmp (clock-monotonic-ns ()) deadline) 0
+      Some deadline -> ge-u64 (clock-monotonic-ns ()) deadline
 
   cancelled-recovery :: List (String, I32) -> PendingLeave -> KafkaError
   cancelled-recovery hosts previous = mk-kafka-error

@@ -107,7 +107,7 @@ module Main where
     let checksum = repeat prepared mode size iterations 0 0 in
     let end = clock-monotonic-ns () in
     let retained = store-size prepared in
-    let printed = ioWrite (string-to-bytes (string-concat (nat-to-string (saturating-sub end start)) (string-concat " " (string-concat (nat-to-string (checksum + retained)) "\n")))) in
+    let printed = ioWrite (string-to-bytes (string-concat (string-from-u64 (saturating-sub-u64 end start)) (string-concat " " (string-concat (nat-to-string (checksum + retained)) "\n")))) in
     if built then 0 else 3
 
   -- | Read bounded benchmark arguments before either preparation or timing.

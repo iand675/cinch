@@ -71,7 +71,7 @@ module Main where
     let end = clock-monotonic-ns () in
     let retained = retained-size values 0 in
     let valid = retained == (if repeat then 0 else count * string-byte-length text) && string-byte-length doubled == 2 * string-byte-length text in
-    let printed = ioWrite (string-to-bytes (string-concat (nat-to-string (saturating-sub end start)) (string-concat " " (string-concat (nat-to-string checksum) (string-concat " " (string-concat digest "\n")))))) in if valid then 0 else 1
+    let printed = ioWrite (string-to-bytes (string-concat (string-from-u64 (saturating-sub-u64 end start)) (string-concat " " (string-concat (nat-to-string checksum) (string-concat " " (string-concat digest "\n")))))) in if valid then 0 else 1
   -- | Resolve validated harness arguments before the clock boundary.
   main :: Unit ->{IO r} Int
   main unit = with (io = newIO ()) in case process-args () of

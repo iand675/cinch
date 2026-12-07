@@ -119,8 +119,8 @@ module Main where
     let original = hex-encode (sha256-bytes raw) in let start = clock-monotonic-ns () in
     let checksum = work kind name raw delimiter pattern iterations 0 0 in let finish = clock-monotonic-ns () in
     let retained = hex-encode (sha256-bytes raw) in let stable = hex-encode (sha256-bytes (byte-pattern-bytes pattern)) in
-    let elapsed = saturating-sub finish start in let complete = word-nat checksum in
-    let output = string-concat-all [nat-to-string elapsed," ",nat-to-string complete," ",original," ",retained," ",stable,"\n"] in
+    let elapsed = saturating-sub-u64 finish start in let complete = word-nat checksum in
+    let output = string-concat-all [string-from-u64 elapsed," ",nat-to-string complete," ",original," ",retained," ",stable,"\n"] in
     let printed = ioWrite (string-to-bytes output) in 0
 
   -- | Resolve arguments before allocating inputs or reading the runtime clock.

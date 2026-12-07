@@ -102,8 +102,8 @@ module Main where
     let mode = mode-code name in let input = prepare mode size in let tail = string-to-bytes "tail" in
     let change = change-index mode size input in
     let start = clock-monotonic-ns () in let checksum = repeat mode input tail change count 0 0 in
-    let elapsed = saturating-sub (clock-monotonic-ns ()) start in
-    let printed = ioWrite (string-to-bytes (string-concat (nat-to-string elapsed) (string-concat " " (string-concat (nat-to-string checksum) "\n")))) in 0
+    let elapsed = saturating-sub-u64 (clock-monotonic-ns ()) start in
+    let printed = ioWrite (string-to-bytes (string-concat (string-from-u64 elapsed) (string-concat " " (string-concat (nat-to-string checksum) "\n")))) in 0
   -- | Accept exactly the validated mode, size and iteration arguments from the host harness.
   main :: Unit ->{IO r} Int
   main unit = with (io = newIO ()) in case process-args () of

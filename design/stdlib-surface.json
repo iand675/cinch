@@ -3015,8 +3015,6 @@
       "reference_package": "time",
       "status": "partial",
       "cinch_modules": [
-        "Data.Date",
-        "Data.Time",
         "Data.Time.Arithmetic",
         "Data.Time.Date",
         "Data.Time.DateTime",

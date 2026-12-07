@@ -40,8 +40,11 @@
 module Effect.Clock where
 
   import Algebra.Arithmetic
+  import Data.Machine
   import Data.Nat
+  import Data.Option
   import Data.Result
+  import Relation.Ord
 
   export Duration, duration-from-millis, duration-millis, monotonic-elapsed
   export clock-monotonic-ns, clock-wall-ns
@@ -50,20 +53,20 @@ module Effect.Clock where
 
   -- A length of time in milliseconds.
   data Duration where
-    Duration :: Nat -> Duration
+    Duration :: U64 -> Duration
 
-  duration-from-millis :: Nat -> Duration
+  duration-from-millis :: U64 -> Duration
   duration-from-millis ms = Duration ms
 
-  duration-millis :: Duration -> Nat
+  duration-millis :: Duration -> U64
   duration-millis d = case d of
     Duration ms -> ms
 
   -- The time between two monotonic readings (the first earlier):
   -- milliseconds, truncated. A duration is never negative, so readings
   -- passed in the other order measure zero.
-  monotonic-elapsed :: Nat -> Nat -> Duration
-  monotonic-elapsed t0 t1 = Duration (saturating-sub t1 t0 / 1000000)
+  monotonic-elapsed :: U64 -> U64 -> Duration
+  monotonic-elapsed t0 t1 = Duration (div-u64 (saturating-sub-u64 t1 t0) 1000000)
 
   -- The runtime clock words behind the capability (`seed/runtime/
   -- src/platform.rs`, the `cinch_clock_*` externs). Both readings are
@@ -75,12 +78,21 @@ module Effect.Clock where
 
   -- Nanoseconds since an arbitrary origin: non-decreasing across
   -- calls (two readings never go backwards).
-  clock-monotonic-ns :: forall r. using (io :: Io r) => Unit ->{IO r} Nat
-  clock-monotonic-ns u = nat-from-i64 (raw-monotonic-ns u)
+  clock-monotonic-ns :: forall r. using (io :: Io r) => Unit ->{IO r} U64
+  clock-monotonic-ns u = wrapping-i64-to-u64 (raw-monotonic-ns u)
 
   -- Nanoseconds since the Unix epoch (the clamped range above).
-  clock-wall-ns :: forall r. using (io :: Io r) => Unit ->{IO r} Nat
-  clock-wall-ns u = nat-from-i64 (raw-wall-ns u)
+  clock-wall-ns :: forall r. using (io :: Io r) => Unit ->{IO r} U64
+  clock-wall-ns u = wrapping-i64-to-u64 (raw-wall-ns u)
+
+  -- Exact private conversion from `U64` to `Nat` for Stage-0 `ioSleep`.
+  nat-from-u64 :: U64 -> Nat
+  nat-from-u64 w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
 
   -- The outcome of a computation raced against its deadline: it
   -- finished (`Finished x`), or the deadline fired first and cancelled
@@ -106,7 +118,7 @@ module Effect.Clock where
   -- cancelled this task, so its early return is never observed as a
   -- completion.
   watchdog-body :: forall r a. using (io :: Io r) => Duration -> Unit ->{IO r, Cancel r} Result (Timeout a) Unit
-  watchdog-body d u = case ioSleep (duration-millis d) of
+  watchdog-body d u = case ioSleep (nat-from-u64 (duration-millis d)) of
     _ -> Err TimedOut
 
   -- Both task bodies end in `Err`, so the join can only report the

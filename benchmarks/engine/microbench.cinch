@@ -73,8 +73,9 @@ module Main where
 
   emit-op-metric
     :: forall r. using (io :: Io r)
-    => String -> Nat -> Nat -> U64 -> U64 -> U64 ->{IO r} Int
-  emit-op-metric name ops elapsed allocs atomic-rcs checksum =
+    => String -> Nat -> U64 -> U64 -> U64 -> U64 ->{IO r} Int
+  emit-op-metric name ops elapsed-u64 allocs atomic-rcs checksum =
+    let elapsed = u64-to-nat elapsed-u64 in
     let ops-per-sec = if elapsed == 0 then ops * 1000000000 else nat-div (ops * 1000000000) elapsed in
     let line = string-concat-all (
       Cons "{\"metric\":\"" (
@@ -100,8 +101,9 @@ module Main where
 
   emit-simd-metric
     :: forall r. using (io :: Io r)
-    => String -> Nat -> Nat -> Nat -> U64 -> U64 -> U64 ->{IO r} Int
-  emit-simd-metric name ops total-bytes elapsed allocs atomic-rcs checksum =
+    => String -> Nat -> Nat -> U64 -> U64 -> U64 -> U64 ->{IO r} Int
+  emit-simd-metric name ops total-bytes elapsed-u64 allocs atomic-rcs checksum =
+    let elapsed = u64-to-nat elapsed-u64 in
     let ops-per-sec = if elapsed == 0 then ops * 1000000000 else nat-div (ops * 1000000000) elapsed in
     -- Decimal GB/s = total-bytes / elapsed_ns; scaled by 100 for 2 decimal places.
     let gb-x100 = if elapsed == 0 then total-bytes * 100 else nat-div (total-bytes * 100) elapsed in
@@ -183,7 +185,7 @@ module Main where
       let atomic-rcs = engine-thread-atomic-rc-count () in
       let t1 = clock-monotonic-ns () in
       let _ = raw-slab-destroy slab in
-      emit-op-metric "slab_alloc_free" 500000 (saturating-sub t1 t0) allocs atomic-rcs sum
+      emit-op-metric "slab_alloc_free" 500000 (saturating-sub-u64 t1 t0) allocs atomic-rcs sum
 
   -- =========================================================================
   -- 2. bump_arena_alloc_reset: 500,000 cycles on Engine.Mem.Arena.BumpArena
@@ -216,7 +218,7 @@ module Main where
       let atomic-rcs = engine-thread-atomic-rc-count () in
       let t1 = clock-monotonic-ns () in
       let _ = bump-arena-destroy arena in
-      emit-op-metric "bump_arena_alloc_reset" 500000 (saturating-sub t1 t0) allocs atomic-rcs sum
+      emit-op-metric "bump_arena_alloc_reset" 500000 (saturating-sub-u64 t1 t0) allocs atomic-rcs sum
 
   -- =========================================================================
   -- 3. dma_pool_acquire_release: 500,000 cycles on Engine.Mem.DmaPool
@@ -250,7 +252,7 @@ module Main where
         let atomic-rcs = engine-thread-atomic-rc-count () in
         let t1 = clock-monotonic-ns () in
         let _ = dma-pool-destroy pool in
-        emit-op-metric "dma_pool_acquire_release" 500000 (saturating-sub t1 t0) allocs atomic-rcs sum
+        emit-op-metric "dma_pool_acquire_release" 500000 (saturating-sub-u64 t1 t0) allocs atomic-rcs sum
 
   -- =========================================================================
   -- 4. spsc_ring_batch_push_pop: 1,000,000 msgs (15,625 batches x 64 msgs)
@@ -301,7 +303,7 @@ module Main where
           let _ = engine-dma-free dst-u64 4096 in
           let _ = spsc-destroy ring in
           let ok-sum = if eq-u64 total-half 2000000 then total-half else 0 in
-          emit-op-metric "spsc_ring_batch_push_pop" 1000000 (saturating-sub t1 t0) allocs atomic-rcs ok-sum
+          emit-op-metric "spsc_ring_batch_push_pop" 1000000 (saturating-sub-u64 t1 t0) allocs atomic-rcs ok-sum
 
   -- =========================================================================
   -- 5. timer_wheel_sched_cancel: 500,000 cycles on Engine.Timer
@@ -332,7 +334,7 @@ module Main where
         let t1 = clock-monotonic-ns () in
         let _ = timer-wheel-destroy tw in
         let ok-sum = if eq-u64 sum 500000 then sum else 0 in
-        emit-op-metric "timer_wheel_sched_cancel" 500000 (saturating-sub t1 t0) allocs atomic-rcs ok-sum
+        emit-op-metric "timer_wheel_sched_cancel" 500000 (saturating-sub-u64 t1 t0) allocs atomic-rcs ok-sum
 
   -- =========================================================================
   -- 6-8. SIMD kernels (250,000 x 4096 B = 1,024,000,000 B each, #[no-alloc])
@@ -395,7 +397,7 @@ module Main where
       let crlf-allocs = engine-thread-alloc-count () in
       let crlf-rcs = engine-thread-atomic-rc-count () in
       let t1 = clock-monotonic-ns () in
-      let r1 = emit-simd-metric "simd_scan_crlf" 250000 1023750000 (saturating-sub t1 t0) crlf-allocs crlf-rcs crlf-sum in
+      let r1 = emit-simd-metric "simd_scan_crlf" 250000 1023750000 (saturating-sub-u64 t1 t0) crlf-allocs crlf-rcs crlf-sum in
 
       -- Warm up + run simd_crc32c_4k (250,000 * 4096 = 1,024,000,000 bytes)
       let _ = simd-crc32c-loop dma 32 0 in
@@ -405,7 +407,7 @@ module Main where
       let crc-allocs = engine-thread-alloc-count () in
       let crc-rcs = engine-thread-atomic-rc-count () in
       let t3 = clock-monotonic-ns () in
-      let r2 = emit-simd-metric "simd_crc32c_4k" 250000 1024000000 (saturating-sub t3 t2) crc-allocs crc-rcs crc-sum in
+      let r2 = emit-simd-metric "simd_crc32c_4k" 250000 1024000000 (saturating-sub-u64 t3 t2) crc-allocs crc-rcs crc-sum in
 
       -- Warm up + run simd_ws_mask_4k (250,000 * 4096 = 1,024,000,000 bytes)
       let _ = simd-ws-mask-loop dma 32 0 in
@@ -415,7 +417,7 @@ module Main where
       let mask-allocs = engine-thread-alloc-count () in
       let mask-rcs = engine-thread-atomic-rc-count () in
       let t5 = clock-monotonic-ns () in
-      let r3 = emit-simd-metric "simd_ws_mask_4k" 250000 1024000000 (saturating-sub t5 t4) mask-allocs mask-rcs mask-sum in
+      let r3 = emit-simd-metric "simd_ws_mask_4k" 250000 1024000000 (saturating-sub-u64 t5 t4) mask-allocs mask-rcs mask-sum in
 
       let _ = engine-dma-free dma-u64 4096 in
       r1 + r2 + r3
@@ -490,7 +492,7 @@ module Main where
             let t1 = clock-monotonic-ns () in
             let _ = engine-dma-free dma-u64 4096 in
             let _ = router-destroy router in
-            emit-op-metric "http_router_lookup" 500000 (saturating-sub t1 t0) allocs atomic-rcs sum
+            emit-op-metric "http_router_lookup" 500000 (saturating-sub-u64 t1 t0) allocs atomic-rcs sum
 
   -- =========================================================================
   -- 10. http1_parse_request: 500,000 SIMD HTTP/1.1 request parses (req/s & GB/s)
@@ -525,7 +527,7 @@ module Main where
       let t1 = clock-monotonic-ns () in
       let _ = engine-dma-free dma-u64 8192 in
       let total-bytes = 500000 * u32-to-nat req-len in
-      emit-simd-metric "http1_parse_request" 500000 total-bytes (saturating-sub t1 t0) allocs atomic-rcs sum
+      emit-simd-metric "http1_parse_request" 500000 total-bytes (saturating-sub-u64 t1 t0) allocs atomic-rcs sum
 
   -- =========================================================================
   -- 10b. http1_parse_response: 500,000 SIMD HTTP/1.1 client response parses
@@ -560,7 +562,7 @@ module Main where
       let t1 = clock-monotonic-ns () in
       let _ = engine-dma-free dma-u64 8192 in
       let total-bytes = 500000 * u32-to-nat resp-len in
-      emit-simd-metric "http1_parse_response" 500000 total-bytes (saturating-sub t1 t0) allocs atomic-rcs sum
+      emit-simd-metric "http1_parse_response" 500000 total-bytes (saturating-sub-u64 t1 t0) allocs atomic-rcs sum
 
   -- =========================================================================
   -- 10c. http1_serialize_request: 500,000 injection-safe HTTP/1.1 client serializations
@@ -619,7 +621,7 @@ module Main where
       let t1 = clock-monotonic-ns () in
       let _ = engine-dma-free dma-u64 8192 in
       let total-bytes = 500000 * u32-to-nat sample-len in
-      emit-simd-metric "http1_serialize_request" 500000 total-bytes (saturating-sub t1 t0) allocs atomic-rcs sum
+      emit-simd-metric "http1_serialize_request" 500000 total-bytes (saturating-sub-u64 t1 t0) allocs atomic-rcs sum
 
   -- =========================================================================
   -- 11. hpack_encode_decode: 200,000 steady-state 5-header encode+decode cycles
@@ -697,7 +699,7 @@ module Main where
       let _ = engine-dma-free dma-u64 4096 in
       let _ = hpack-encoder-destroy enc in
       let _ = hpack-decoder-destroy dec in
-      emit-op-metric "hpack_encode_decode" 200000 (saturating-sub t1 t0) allocs atomic-rcs sum
+      emit-op-metric "hpack_encode_decode" 200000 (saturating-sub-u64 t1 t0) allocs atomic-rcs sum
 
   -- =========================================================================
   -- 12. qpack_zero_hol: 200,000 steady-state Zero-HOL 5-header encode+decode
@@ -751,7 +753,7 @@ module Main where
       let atomic-rcs = engine-thread-atomic-rc-count () in
       let t1 = clock-monotonic-ns () in
       let _ = engine-dma-free dma-u64 4096 in
-      emit-op-metric "qpack_zero_hol" 200000 (saturating-sub t1 t0) allocs atomic-rcs sum
+      emit-op-metric "qpack_zero_hol" 200000 (saturating-sub-u64 t1 t0) allocs atomic-rcs sum
 
   -- =========================================================================
   -- 13. tls_aes128_gcm_inplace: 2,000 x 16 KiB record seal + open (GB/s)
@@ -800,7 +802,7 @@ module Main where
       let t1 = clock-monotonic-ns () in
       let _ = engine-dma-free dma-u64 32768 in
       let _ = tls-aead-key-destroy k in
-      emit-simd-metric "tls_aes128_gcm_inplace" 2000 65536000 (saturating-sub t1 t0) allocs atomic-rcs sum
+      emit-simd-metric "tls_aes128_gcm_inplace" 2000 65536000 (saturating-sub-u64 t1 t0) allocs atomic-rcs sum
 
   -- =========================================================================
   -- 14. quic_varint_and_1rtt: 50,000 cycles varint + 1-RTT protect/unprotect
@@ -865,7 +867,7 @@ module Main where
       let t1 = clock-monotonic-ns () in
       let _ = engine-dma-free dma-u64 4096 in
       let _ = quic-crypto-key-destroy qkey in
-      emit-simd-metric "quic_varint_and_1rtt" 10000 23360000 (saturating-sub t1 t0) allocs atomic-rcs sum
+      emit-simd-metric "quic_varint_and_1rtt" 10000 23360000 (saturating-sub-u64 t1 t0) allocs atomic-rcs sum
 
   -- =========================================================================
   -- 15. resp3_pipeline_parse: 100,000 x 16-cmd RESP3 batch parse + resp encode
@@ -929,7 +931,7 @@ module Main where
       let batch-bytes = u32-to-nat rx-len + 224 in
       let total-bytes = 100000 * batch-bytes in
       let _ = engine-dma-free dma-u64 16384 in
-      emit-simd-metric "resp3_pipeline_parse" 1600000 total-bytes (saturating-sub t1 t0) allocs atomic-rcs sum
+      emit-simd-metric "resp3_pipeline_parse" 1600000 total-bytes (saturating-sub-u64 t1 t0) allocs atomic-rcs sum
 
   -- =========================================================================
   -- 16. lsm_blocked_bloom_probe: 2,000,000 512-bit cache-line Bloom probes
@@ -971,7 +973,7 @@ module Main where
       let atomic-rcs = engine-thread-atomic-rc-count () in
       let t1 = clock-monotonic-ns () in
       let _ = bloom-destroy bf in
-      emit-op-metric "lsm_blocked_bloom_probe" 2000000 (saturating-sub t1 t0) allocs atomic-rcs sum
+      emit-op-metric "lsm_blocked_bloom_probe" 2000000 (saturating-sub-u64 t1 t0) allocs atomic-rcs sum
 
   -- =========================================================================
   -- 17. maglev_lookup: 2,000,000 O(1) consistent-hash lookups (M=65537)
@@ -1014,7 +1016,7 @@ module Main where
         let atomic-rcs = engine-thread-atomic-rc-count () in
         let t1 = clock-monotonic-ns () in
         let _ = maglev-table-destroy tbl in
-        emit-op-metric "maglev_lookup" 2000000 (saturating-sub t1 t0) allocs atomic-rcs sum
+        emit-op-metric "maglev_lookup" 2000000 (saturating-sub-u64 t1 t0) allocs atomic-rcs sum
 
   -- =========================================================================
   -- 18. wal_crc32c_frame: 125,000 x 4 KiB hash-chained CRC32C record frames
@@ -1045,7 +1047,7 @@ module Main where
       let atomic-rcs = engine-thread-atomic-rc-count () in
       let t1 = clock-monotonic-ns () in
       let _ = engine-dma-free dma-u64 8192 in
-      emit-simd-metric "wal_crc32c_frame" 125000 512000000 (saturating-sub t1 t0) allocs atomic-rcs sum
+      emit-simd-metric "wal_crc32c_frame" 125000 512000000 (saturating-sub-u64 t1 t0) allocs atomic-rcs sum
 
   -- =========================================================================
   -- 19. vsr_header_codec: 1,000,000 x 64B header + CRC32C encode/validate
@@ -1076,7 +1078,7 @@ module Main where
       let atomic-rcs = engine-thread-atomic-rc-count () in
       let t1 = clock-monotonic-ns () in
       let _ = engine-dma-free dma-u64 4096 in
-      emit-op-metric "vsr_header_codec" 1000000 (saturating-sub t1 t0) allocs atomic-rcs sum
+      emit-op-metric "vsr_header_codec" 1000000 (saturating-sub-u64 t1 t0) allocs atomic-rcs sum
 
   -- =========================================================================
   -- Main entry

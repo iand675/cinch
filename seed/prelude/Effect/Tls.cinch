@@ -99,9 +99,8 @@ module Effect.Tls where
   populate-now :: forall (r :: Region). using (io :: Io r) => TlsConfig ->{IO r} TlsConfig
   populate-now cfg =
     if eq-i64 (tls-config-now cfg) 0 then
-      let wall-ns = clock-wall-ns () in
-      let wall-sec = nat-div wall-ns 1000000000 in
-      case checked-nat-to-i64 wall-sec of
+      let wall-sec = div-u64 (clock-wall-ns ()) 1000000000 in
+      case checked-u64-to-i64 wall-sec of
         Some s -> tls-config-with-now s cfg
         None -> cfg
     else cfg

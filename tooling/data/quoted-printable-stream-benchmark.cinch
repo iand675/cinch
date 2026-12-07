@@ -77,7 +77,7 @@ module Main where
       let result = repeat input decode mode n 0 in
       let end = clock-monotonic-ns () in
       let retained = checksum input 0 0 in
-      let printed = ioWrite (string-to-bytes (string-concat (nat-to-string (saturating-sub end start)) (string-concat " " (string-concat (int-to-string (int-from-i64 result)) (string-concat " " (string-concat (int-to-string (int-from-i64 retained)) "\n")))))) in 0
+      let printed = ioWrite (string-to-bytes (string-concat (string-from-u64 (saturating-sub-u64 end start)) (string-concat " " (string-concat (int-to-string (int-from-i64 result)) (string-concat " " (string-concat (int-to-string (int-from-i64 retained)) "\n")))))) in 0
     else 2
 
   -- | Read the workload, input size and iteration count through the public process API.
