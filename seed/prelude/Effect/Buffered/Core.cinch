@@ -263,9 +263,28 @@ module Effect.Buffered.Core where
   buffer-source-from-stream :: forall r. using (io :: Io r) => ByteReader r -> BufferSource r
   buffer-source-from-stream source = buffer-source (\wanted -> source-stream-step source wanted)
 
+  -- | Exact conversion from Nat to U64 (clamped at max-bound-u64).
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None ->
+      let trimmed = saturating-sub n 9223372036854775808 in
+      case checked-nat-to-i64 trimmed of
+        Some i -> if 0 <= i then wrapping-add-u64 9223372036854775808 (wrapping-i64-to-u64 i) else max-bound-u64
+        None -> max-bound-u64
+
+  -- | Exact conversion from U64 to Nat.
+  u64-to-nat-exact :: U64 -> Nat
+  u64-to-nat-exact w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
   -- | Translate one existing source event without inventing simultaneous progress on a failure-only result.
   source-stream-step :: forall r. using (io :: Io r) => ByteReader r -> Nat ->{IO r} (ReadEvent, BufferSource r)
-  source-stream-step source wanted = case stream-read source wanted of
+  source-stream-step source wanted = case stream-read source (nat-to-u64-clamped wanted) of
     (Err error, next) -> (ReadEvent 0 (bytes-new 0) (Some (BufferSourceError error)), buffer-source-from-stream next)
     (Ok payload, next) -> let status = if wanted > 0 && bytes-len payload == 0 then Some BufferEnd else None in
       let count = nat-to-int (bytes-len payload) in (ReadEvent count payload status, buffer-source-from-stream next)
@@ -279,7 +298,7 @@ module Effect.Buffered.Core where
   sink-stream-step :: forall r. using (io :: Io r) => ByteWriter r -> Bytes ->{IO r} (WriteEvent, BufferSink r)
   sink-stream-step sink input = case stream-write sink input of
     (Err error, next) -> (WriteEvent 0 (Some (BufferSinkError error)), buffer-sink-from-stream next)
-    (Ok count, next) -> (WriteEvent (nat-to-int count) None, buffer-sink-from-stream next)
+    (Ok count, next) -> (WriteEvent (nat-to-int (u64-to-nat-exact count)) None, buffer-sink-from-stream next)
 
   -- | Attach an optional text-write operation receiving arbitrary bytes, including malformed UTF-8.
   -- Its returned sink is authoritative. Ordinary byte writes retain only capabilities

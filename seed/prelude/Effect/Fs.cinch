@@ -84,13 +84,13 @@ module Effect.Fs where
 
   -- A file's metadata: its kind and its size in bytes.
   data FileMeta where
-    FileMeta :: FileKind -> Nat -> FileMeta
+    FileMeta :: FileKind -> U64 -> FileMeta
 
   file-meta-kind :: FileMeta -> FileKind
   file-meta-kind m = case m of
     FileMeta k _ -> k
 
-  file-meta-size :: FileMeta -> Nat
+  file-meta-size :: FileMeta -> U64
   file-meta-size m = case m of
     FileMeta _ n -> n
 
@@ -282,7 +282,7 @@ module Effect.Fs where
           -- conversion (a negative word is the negated error code).
           s -> case s >= 0 of
             True -> case buf-free ph of
-              _ -> Ok (FileMeta kind (nat-from-i64 s))
+              _ -> Ok (FileMeta kind (wrapping-i64-to-u64 s))
             False -> case buf-free ph of
               _ -> Err (fs-error-code s)
         None -> case buf-free ph of

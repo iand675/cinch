@@ -342,7 +342,7 @@ module Main where
   -- | Expected outcome for a single TimeoutReader step.
   data TimeoutExpect where
     -- | Request size, expected data, timeout flag, EOF flag.
-    TimeoutExpect :: Nat -> String -> Bool -> Bool -> TimeoutExpect
+    TimeoutExpect :: U64 -> String -> Bool -> Bool -> TimeoutExpect
 
   -- | Compare a Bytes buffer against a UTF-8 String.
   bytes-eq-str :: Bytes -> String -> Bool
@@ -370,7 +370,7 @@ module Main where
   check-one-byte inp chunks = drain-chunks (one-byte-reader (reader-from-string inp)) chunks
 
   -- | Verify HalfReader vector against exact request and chunk sequences.
-  check-half-loop :: forall r. using (io :: Io r) => ByteReader r -> List Nat -> List String ->{IO r} Bool
+  check-half-loop :: forall r. using (io :: Io r) => ByteReader r -> List U64 -> List String ->{IO r} Bool
   check-half-loop r reqs wants = case (reqs, wants) of
     (Nil, Nil) -> True
     (Cons req rrest, Cons want wrest) ->
@@ -382,7 +382,7 @@ module Main where
     _ -> False
 
   -- | Verify HalfReader vector.
-  check-half :: forall r. using (io :: Io r) => String -> List Nat -> List String ->{IO r} Bool
+  check-half :: forall r. using (io :: Io r) => String -> List U64 -> List String ->{IO r} Bool
   check-half inp reqs wants = check-half-loop (half-reader (reader-from-string inp)) reqs wants
 
   -- | Verify TimeoutReader steps.
@@ -419,14 +419,14 @@ module Main where
       (Err _, _) -> False
 
   -- | Write chunks into a writer and verify reported write counts and final buffer.
-  check-truncate-loop :: forall r. using (io :: Io r) => ByteWriter r -> List String -> List Nat -> String ->{IO r} Bool
+  check-truncate-loop :: forall r. using (io :: Io r) => ByteWriter r -> List String -> List U64 -> String ->{IO r} Bool
   check-truncate-loop w chunks wants expected = case (chunks, wants) of
     (Nil, Nil) -> True
     (Cons ch crest, Cons want wrest) ->
       case stream-write w (string-to-bytes ch) of
         (Err _, _) -> False
         (Ok n, next) ->
-          if n == want then check-truncate-loop next crest wrest expected
+          if eq-u64 n want then check-truncate-loop next crest wrest expected
           else False
     _ -> False
 
@@ -440,10 +440,10 @@ module Main where
             let c = bytes-copy-range cap-buf chunk pos 0 n in
             bytes-set cap-len 0 (pos + n)
           else () in
-    (Ok n, buf-capture-writer cap-len cap-buf))
+    (Ok (wrapping-i64-to-u64 (bytes-len-i64 chunk)), buf-capture-writer cap-len cap-buf))
 
   -- | Verify TruncateWriter vector.
-  check-truncate :: forall r. using (io :: Io r) => List String -> Nat -> List Nat -> String ->{IO r} Bool
+  check-truncate :: forall r. using (io :: Io r) => List String -> Nat -> List U64 -> String ->{IO r} Bool
   check-truncate chunks limit reported expected =
     let cap-len = bytes-new 1 in
     let cap-buf = bytes-new 64 in
@@ -612,12 +612,12 @@ module Main where
     Err e -> want-err /= "" && fs-err-tag e == want-err
 
   -- | Verify map-fs-stat vector.
-  check-stat :: MapFs -> String -> String -> Nat -> U32 -> Bool -> String -> Bool
+  check-stat :: MapFs -> String -> String -> U64 -> U32 -> Bool -> String -> Bool
   check-stat fs path want-name want-size want-mode want-dir want-err = case map-fs-stat fs path of
     Ok info ->
       want-err == "" &&
       file-info-name info == want-name &&
-      file-info-size info == want-size &&
+      eq-u64 (file-info-size info) want-size &&
       eq-u32 (file-info-mode info) want-mode &&
       file-info-is-dir info == want-dir
     Err e -> want-err /= "" && fs-err-tag e == want-err

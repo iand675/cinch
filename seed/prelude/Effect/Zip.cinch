@@ -130,16 +130,26 @@ module Effect.Zip where
   read-at-exact :: forall r. using (io :: Io r) => ByteReaderAt r -> Nat -> Nat ->{IO r} Result ZipStreamError Bytes
   read-at-exact source offset count = read-at-loop source offset count Nil
 
+  -- | Convert a Nat to U64, clamping above max-bound-u64.
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None ->
+      let trimmed = saturating-sub n 9223372036854775808 in
+      case checked-nat-to-i64 trimmed of
+        Some i -> if 0 <= i then wrapping-add-u64 9223372036854775808 (wrapping-i64-to-u64 i) else max-bound-u64
+        None -> max-bound-u64
+
   -- | Positional read loop accumulating chunks until `rem == 0`.
   read-at-loop :: forall r. using (io :: Io r) => ByteReaderAt r -> Nat -> Nat -> List Bytes ->{IO r} Result ZipStreamError Bytes
   read-at-loop source offset rem acc =
     if rem == 0 then Ok (concat-list (reverse acc))
-    else case stream-read-at source offset rem of
+    else case stream-read-at source (nat-to-u64-clamped offset) (nat-to-u64-clamped rem) of
       Err se -> Err (ZipStreamIo se)
       Ok chunk ->
         let got = bytes-len chunk in
         if got == 0 then Err (ZipStreamFormat (ZipTruncated offset))
-        else if got > rem then Err (ZipStreamIo (StreamInvalidCount rem got))
+        else if got > rem then Err (ZipStreamIo (StreamInvalidCount (nat-to-u64-clamped rem) (nat-to-u64-clamped got)))
         else read-at-loop source (offset + got) (rem - got) (Cons chunk acc)
 
   -- | Scan backwards in `tail` for the EOCD signature `0x06054b50` matching comment length.

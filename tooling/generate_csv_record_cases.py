@@ -93,8 +93,8 @@ module Main where
 
 STREAM_HELPERS = r'''
   -- | Limit every successful source read while preserving its actual advanced continuation.
-  chunked :: forall r. using (io :: Io r) => Nat -> ByteReader r -> ByteReader r
-  chunked maximum source = stream-reader (\n -> case stream-read source (if maximum < n then maximum else n) of
+  chunked :: forall r. using (io :: Io r) => U64 -> ByteReader r -> ByteReader r
+  chunked maximum source = stream-reader (\n -> case stream-read source (if lt-u64 maximum n then maximum else n) of
     (result, next) -> (result, chunked maximum next))
   -- | Compare every streamed record, source offset and parse error against independent results.
   stream-read-equal :: forall r. using (io :: Io r) => CsvStreamReader r -> List Expected ->{IO r} Bool

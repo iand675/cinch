@@ -9,6 +9,7 @@ module Effect.Mime where
   import Data.Bytes
   import Data.Bytes.Utf8 (utf8-first-invalid)
   import Data.List
+  import Data.Machine (max-bound-u64, u32-to-nat, wrapping-add-u64, wrapping-i64-to-u64, wrapping-shr-u64, wrapping-u64-to-u32)
   import Data.Nat
   import Data.Option
   import Data.Result
@@ -85,10 +86,29 @@ module Effect.Mime where
       ((part input at count, MimeCharsetMore), converted-bytes input (at + count))
     else ((bytes-new 0, MimeCharsetEnd), converted-bytes input at))
 
+  -- | Convert a Nat to U64, clamping above max-bound-u64.
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None ->
+      let trimmed = saturating-sub n 9223372036854775808 in
+      case checked-nat-to-i64 trimmed of
+        Some i -> if 0 <= i then wrapping-add-u64 9223372036854775808 (wrapping-i64-to-u64 i) else max-bound-u64
+        None -> max-bound-u64
+
+  -- | Convert U64 to Nat exactly.
+  u64-to-nat-exact :: U64 -> Nat
+  u64-to-nat-exact w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
   -- | Bridge ordinary streams by explicitly mapping their error vocabulary into
   -- the caller's error type. Empty positive stream reads mean EOF.
   mime-charset-reader-from-stream :: forall r e. using (io :: Io r) => (StreamError -> e) -> ByteReader r -> MimeCharsetReader r e
-  mime-charset-reader-from-stream inject source = CharsetStep (\request -> case stream-read source request of
+  mime-charset-reader-from-stream inject source = CharsetStep (\request -> case stream-read source (nat-to-u64-clamped request) of
     (Err error, next) -> ((bytes-new 0, MimeCharsetFailure (inject error)), mime-charset-reader-from-stream inject next)
     (Ok bytes, next) -> ((bytes, if bytes-len bytes == 0 then MimeCharsetEnd else MimeCharsetMore), mime-charset-reader-from-stream inject next))
 
@@ -230,7 +250,9 @@ module Effect.Mime where
   -- | Encode complete bytes, drain short writes through the shared stream helper,
   -- and return the exact advanced borrowed sink on either outcome.
   mime-word-write :: forall r. using (io :: Io r) => MimeWordEncoder -> Bytes -> Bytes -> ByteWriter r ->{IO r} (Result StreamError Nat, ByteWriter r)
-  mime-word-write encoder charset input sink = stream-write-all sink (mime-word-encode-bytes encoder charset input)
+  mime-word-write encoder charset input sink = case stream-write-all sink (mime-word-encode-bytes encoder charset input) of
+    (Ok count, next) -> (Ok (u64-to-nat-exact count), next)
+    (Err error, next) -> (Err error, next)
 
   -- | Decode the complete header before touching the borrowed sink; callback
   -- failure leaves it untouched. Successful output uses ordinary exact stream progress.
@@ -238,5 +260,5 @@ module Effect.Mime where
   mime-header-write decoder input sink = case mime-header-decode decoder input of
     Err error -> (Err error, sink)
     Ok bytes -> case stream-write-all sink bytes of
-      (Ok count, next) -> (Ok count, next)
+      (Ok count, next) -> (Ok (u64-to-nat-exact count), next)
       (Err error, next) -> (Err (MimeOutputWriteFailure error), next)

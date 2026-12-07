@@ -11,6 +11,7 @@ module Effect.Binary where
   import Data.Bytes
   import Data.Machine
   import Data.Nat
+  import Data.Option
   import Data.Result
   import Data.String
 
@@ -45,6 +46,25 @@ module Effect.Binary where
     BinaryOutputFailure count cause -> string-concat "binary output failed after " (string-concat (nat-to-string count) " bytes")
     BinaryFormatFailure cause -> binary-layout-error-message cause
 
+  -- | Convert a Nat to U64, clamping above max-bound-u64.
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None ->
+      let trimmed = saturating-sub n 9223372036854775808 in
+      case checked-nat-to-i64 trimmed of
+        Some i -> if 0 <= i then wrapping-add-u64 9223372036854775808 (wrapping-i64-to-u64 i) else max-bound-u64
+        None -> max-bound-u64
+
+  -- | Convert U64 to Nat exactly.
+  u64-to-nat-exact :: U64 -> Nat
+  u64-to-nat-exact w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
   -- | Snapshot an exact private byte interval for a writer callback.
   part :: Bytes -> Nat -> Nat -> Bytes
   part input start count = if start + count <= bytes-len input then
@@ -65,15 +85,15 @@ module Effect.Binary where
       Err error -> (Err (BinaryFormatFailure error), source)
       Ok pair -> case pair of (value, used) -> (Ok value, source)
     else
-      let left = required - got in case stream-read source left of
+      let left = required - got in case stream-read source (nat-to-u64-clamped left) of
         (Err error, advanced) -> (Err (BinaryInputFailure got error), advanced)
         (Ok input, advanced) -> if bytes-len input == 0 then
           if got == 0 then (Err BinaryEndOfInput, advanced)
-          else (Err (BinaryInputFailure got (StreamUnexpectedEnd required got)), advanced)
+          else (Err (BinaryInputFailure got (StreamUnexpectedEnd (nat-to-u64-clamped required) (nat-to-u64-clamped got))), advanced)
           else if got + bytes-len input <= bytes-len frame then
             let copied = bytes-copy-range frame input got 0 (bytes-len input) in
             let next = got + bytes-len input in read-frame layout order advanced frame required next
-          else (Err (BinaryInputFailure got (StreamInvalidCount left (bytes-len input))), advanced)
+          else (Err (BinaryInputFailure got (StreamInvalidCount (nat-to-u64-clamped left) (nat-to-u64-clamped (bytes-len input)))), advanced)
 
   -- | Write a whole private encoding, returning accepted wire bytes and the advanced writer.
   -- Invalid values fail before touching the writer; zero-sized values do not invoke it.
@@ -89,9 +109,10 @@ module Effect.Binary where
     if bytes-len bytes == 0 then (Ok 0, sink)
     else let offered = part bytes 0 (bytes-len bytes) in case stream-write sink offered of
       (Err error, advanced) -> (Err (BinaryOutputFailure 0 error), advanced)
-      (Ok count, advanced) ->
+      (Ok count-u64, advanced) ->
+        let count = u64-to-nat-exact count-u64 in
         if count == bytes-len bytes then (Ok count, advanced)
-        else if count == 0 then (Err (BinaryOutputFailure 0 (StreamShortWrite (bytes-len bytes) 0)), advanced)
+        else if count == 0 then (Err (BinaryOutputFailure 0 (StreamShortWrite (nat-to-u64-clamped (bytes-len bytes)) 0)), advanced)
         else write-retries advanced bytes count count
 
   -- | Retry at most twice the last successful chunk size; copied retry bytes stay linear in total progress.
@@ -103,8 +124,10 @@ module Effect.Binary where
       let left = bytes-len bytes - offset in let amount = if hint < left then hint else left in
       let chunk = part bytes offset amount in case stream-write sink chunk of
         (Err error, advanced) -> (Err (BinaryOutputFailure offset error), advanced)
-        (Ok count, advanced) -> if count == 0 then
-          (Err (BinaryOutputFailure offset (StreamShortWrite (bytes-len bytes) offset)), advanced)
+        (Ok count-u64, advanced) ->
+          let count = u64-to-nat-exact count-u64 in
+          if count == 0 then
+            (Err (BinaryOutputFailure offset (StreamShortWrite (nat-to-u64-clamped (bytes-len bytes)) (nat-to-u64-clamped offset))), advanced)
           else
             let next = offset + count in let following = if count == amount then count * 2 else count in
             write-retries advanced bytes next following
@@ -123,7 +146,7 @@ module Effect.Binary where
       (Ok bytes, advanced) ->
         if bytes-len bytes == 0 then
           if used == 0 then (Err BinaryEndOfInput, advanced)
-          else let required = used + 1 in (Err (BinaryInputFailure used (StreamUnexpectedEnd required used)), advanced)
+          else let required = used + 1 in (Err (BinaryInputFailure used (StreamUnexpectedEnd (nat-to-u64-clamped required) (nat-to-u64-clamped used))), advanced)
         else if 0 < bytes-len bytes then
           let byte = bytes-get bytes 0 in let count = used + 1 in
           if byte < 128 then

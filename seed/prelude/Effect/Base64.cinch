@@ -7,6 +7,7 @@ module Effect.Base64 where
   import Effect.Stream
   import Text.Base64.Encoding
   import Data.Bytes
+  import Data.Machine (eq-u64, max-bound-u64, u32-to-nat, wrapping-add-u64, wrapping-i64-to-u64, wrapping-shr-u64, wrapping-u64-to-u32)
   import Data.Nat
   import Data.Option
   import Data.Result
@@ -56,13 +57,32 @@ module Effect.Base64 where
     let out = bytes-new n in let copied = bytes-copy-range out input 0 at n in out
     else bytes-new 0
 
+  -- | Convert a Nat to U64, clamping above max-bound-u64.
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None ->
+      let trimmed = saturating-sub n 9223372036854775808 in
+      case checked-nat-to-i64 trimmed of
+        Some i -> if 0 <= i then wrapping-add-u64 9223372036854775808 (wrapping-i64-to-u64 i) else max-bound-u64
+        None -> max-bound-u64
+
+  -- | Convert U64 to Nat exactly.
+  u64-to-nat-exact :: U64 -> Nat
+  u64-to-nat-exact w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
   -- | Preserve a terminal error without advancing the underlying source on subsequent positive reads.
   failed-reader :: forall r. using (io :: Io r) => StreamError -> ByteReader r
-  failed-reader error = stream-reader (\n -> if n == 0 then (Ok (bytes-new 0), failed-reader error) else (Err error, failed-reader error))
+  failed-reader error = stream-reader (\n -> if eq-u64 n 0 then (Ok (bytes-new 0), failed-reader error) else (Err error, failed-reader error))
 
   -- | Convert a precise codec error into the stream protocol's encoding error vocabulary.
   stream-error :: Base64InputError -> StreamError
-  stream-error error = StreamEncodingError "base64" (base64-input-error-offset error) (base64-input-error-message error)
+  stream-error error = StreamEncodingError "base64" (nat-to-u64-clamped (base64-input-error-offset error)) (base64-input-error-message error)
 
   -- | Decode bounded source chunks through EOF, preserving complete output before a later failure.
   -- CR/LF are ignored, strictness follows the selected encoding, and zero reads are inert.
@@ -71,7 +91,7 @@ module Effect.Base64 where
 
   -- | Carry the advanced source, partial quantum, decoded surplus and delayed failure in one handle.
   decoding-reader :: forall r. using (io :: Io r) => ByteReader r -> Base64Decoder -> Bytes -> Nat -> Option StreamError -> ByteReader r
-  decoding-reader source state pending cursor failure = stream-reader (\n -> read-decoded source state pending cursor failure n)
+  decoding-reader source state pending cursor failure = stream-reader (\n -> read-decoded source state pending cursor failure (u64-to-nat-exact n))
 
   -- | Drain only the requested prefix, then surface a delayed error or fetch another bounded chunk.
   read-decoded :: forall r. using (io :: Io r) => ByteReader r -> Base64Decoder -> Bytes -> Nat -> Option StreamError -> Nat ->{IO r} (Result StreamError Bytes, ByteReader r)
@@ -86,7 +106,7 @@ module Effect.Base64 where
         (Err error, advanced) -> (Err error, failed-reader error)
         (Ok input, advanced) ->
           if bytes-len input == 0 then case base64-decoder-finish state of
-            (tail, None) -> stream-read (reader-from-bytes tail) n
+            (tail, None) -> stream-read (reader-from-bytes tail) (nat-to-u64-clamped n)
             (tail, Some error) -> read-decoded advanced state tail 0 (Some (stream-error error)) n
           else case base64-decoder-feed state input of
             (out, next) -> case base64-decoder-error next of

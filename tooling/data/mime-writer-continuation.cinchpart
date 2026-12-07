@@ -6,7 +6,9 @@
     let next = epoch-writer (wrapping-add-i64 expected 1) failAt in
     if not (eq-i64 actual expected) then (Err (StreamClosed "stale MIME writer continuation"), next)
     else if eq-i64 actual failAt then (Err (StreamClosed "fixture writer epoch failure"), next)
-    else (Ok (if bytes-len input < 2 then bytes-len input else 2), next))
+    else
+      let n = bytes-len-i64 input in
+      (Ok (if n < 2 then wrapping-i64-to-u64 n else (2 :: U64)), next))
 
   -- | Force one positive operation on a returned continuation, exposing a stale handle.
   next-writer-ready :: forall r. using (io :: Io r) => ByteWriter r ->{IO r} Bool

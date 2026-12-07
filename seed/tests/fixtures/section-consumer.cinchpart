@@ -3,8 +3,10 @@
   same :: Bytes -> List U8 -> Bool
   same bytes values = eq-i64 (bytes-compare bytes (bytes-from-u8s values)) 0
 
-  oversized :: forall r. using (io :: Io r) => Nat -> Nat ->{IO r} Result StreamError Bytes
-  oversized offset count = Ok (bytes-new (count + 1))
+  oversized :: forall r. using (io :: Io r) => U64 -> U64 ->{IO r} Result StreamError Bytes
+  oversized offset count = case checked-u64-to-i64 count of
+    Some c -> if 0 <= c then Ok (bytes-new (nat-from-i64 c + 1)) else Ok (bytes-new 1)
+    None -> Ok (bytes-new 1)
 
   -- | Verify a rejected callback count and zero-length callback suppression.
   invalid-source :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
@@ -18,10 +20,14 @@
   -- | Empty views, very large offsets and signed seeks have defined boundaries.
   boundaries :: forall r. using (io :: Io r) => ByteSection r ->{IO r} Bool
   boundaries section =
-    let negative = case section-seek section SeekStart (0 - 1) of None -> True; Some _ -> False in
-    let beyond = case section-seek section SeekCurrent 18446744073709551616 of
+    let negative = case section-seek section SeekStart (-1) of None -> True; Some _ -> False in
+    let beyond = case section-seek section SeekCurrent 9223372036854775807 of
           Some far -> case section-read far 1 of
-            (Ok empty, next) -> bytes-len empty == 0 && section-position next == 18446744073709551616
+            (Ok empty, next) -> bytes-len empty == 0 && section-position next == 9223372036854775807
+              && (case section-seek next SeekCurrent 9223372036854775807 of
+                Some far2 -> section-position far2 == 18446744073709551614
+                  && (case section-seek far2 SeekCurrent 2 of None -> True; Some _ -> False)
+                None -> False)
             _ -> False
           None -> False in
     case section-outer section of
@@ -37,7 +43,7 @@
     let changed = if 2 < bytes-len backing then bytes-set backing 2 77 else () in
     case section-read section 1 of
       (Ok first, next) -> case section-read-at next 1 99 of
-        Ok middle -> case section-seek next SeekEnd (0 - 1) of
+        Ok middle -> case section-seek next SeekEnd (-1) of
           Some last -> case stream-read-all 1 (section-reader last) of
             (Ok final, end) -> if same first [2] && same middle [3,4] && same final [4] &&
               boundaries section && invalid-source () && section-position next == 1 && section-position section == 0 && section-size section == 3 then 0 else 1

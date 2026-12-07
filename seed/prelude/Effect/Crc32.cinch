@@ -7,10 +7,22 @@ module Effect.Crc32 where
   import Effect.Stream
   import Text.Crc32
   import Data.Bytes
+  import Data.Machine (max-bound-u64, wrapping-add-u64, wrapping-i64-to-u64)
   import Data.Nat
+  import Data.Option
   import Data.Result
 
   export crc32-write, crc32-hashing-writer, crc32-copy
+
+  -- | Convert a Nat to U64, clamping above max-bound-u64.
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None ->
+      let trimmed = saturating-sub n 9223372036854775808 in
+      case checked-nat-to-i64 trimmed of
+        Some i -> if 0 <= i then wrapping-add-u64 9223372036854775808 (wrapping-i64-to-u64 i) else max-bound-u64
+        None -> max-bound-u64
 
   -- | Hash a whole chunk, returning its accepted count and the advanced immutable state.
   crc32-write :: forall r. using (io :: Io r) => Crc32State -> Bytes ->{IO r} (Nat, Crc32State)
@@ -20,7 +32,7 @@ module Effect.Crc32 where
   -- Use the explicit state or crc32-copy when the advanced checksum must be inspected.
   crc32-hashing-writer :: forall r. using (io :: Io r) => Crc32State -> ByteWriter r
   crc32-hashing-writer state = stream-writer (\input -> case crc32-write state input of
-    (count, next) -> (Ok count, crc32-hashing-writer next))
+    (count, next) -> (Ok (nat-to-u64-clamped count), crc32-hashing-writer next))
 
   -- | Hash successful reader chunks through EOF, preserving both advanced handles on errors.
   -- A zero chunk size is rejected before reading. Invalid source counts do not enter the checksum.
@@ -31,7 +43,7 @@ module Effect.Crc32 where
 
   -- | Carry only the table and checksum state and accepted byte count through the bounded copying loop.
   copy-from :: forall r. using (io :: Io r) => Nat -> ByteReader r -> Crc32State -> Nat ->{IO r} (Result StreamError Nat, (ByteReader r, Crc32State))
-  copy-from chunk source state count = case stream-read source chunk of
+  copy-from chunk source state count = case stream-read source (nat-to-u64-clamped chunk) of
     (Err error, next) -> (Err error, (next, state))
     (Ok input, next) -> if bytes-len input == 0 then (Ok count, (next, state))
       else copy-from chunk next (crc32-state-update state input) (count + bytes-len input)

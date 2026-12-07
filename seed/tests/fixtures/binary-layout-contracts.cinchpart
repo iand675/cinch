@@ -186,7 +186,7 @@
     let invalid-read = case E.binary-read B.binary-u16 B.BinaryBigEndian source of (Err (E.BinaryInputFailure used (StreamInvalidCount required actual)), advanced) -> (case stream-read advanced 1 of (Ok bytes, next) -> used == 0 && required == 2 && actual == 3 && same bytes (input "ab"); other -> False); other -> False in
     let stalled = stream-writer (\bytes -> (Ok 0, writer-buffer)) in
     let zero-write = case E.binary-write B.binary-u16 B.BinaryBigEndian stalled 4660 of (Err (E.BinaryOutputFailure used (StreamShortWrite required actual)), advanced) -> used == 0 && required == 2 && actual == 0; other -> False in
-    let invalid = stream-writer (\bytes -> (Ok (bytes-len bytes + 1), writer-buffer)) in
+    let invalid = stream-writer (\bytes -> (Ok (wrapping-add-u64 (wrapping-i64-to-u64 (bytes-len-i64 bytes)) 1), writer-buffer)) in
     let invalid-write = case E.binary-write B.binary-u16 B.BinaryBigEndian invalid 4660 of (Err (E.BinaryOutputFailure used (StreamInvalidCount required actual)), advanced) -> used == 0 && required == 2 && actual == 3; other -> False in
     let value-error = case E.binary-write (B.binary-array 2 B.binary-u16) B.BinaryBigEndian (failing-writer 1) [1] of (Err (E.BinaryFormatFailure (B.BinaryLengthMismatch expected actual)), sink) -> (case writer-bytes sink of None -> expected == 2 && actual == 1; Some bytes -> False); other -> False in
     invalid-read && zero-write && invalid-write && value-error

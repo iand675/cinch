@@ -53,15 +53,21 @@ module Main where
     else if eq-u32 mode 5 then limit
     else if sent < limit then limit - sent else 0
 
+  -- | Convert Nat to U64, clamping above max-bound-u64.
+  nat-to-u64 :: Nat -> U64
+  nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   -- | Build a continuation whose captured epoch must agree with independently observable state.
   fixture-sink :: forall r. using (io :: Io r) => U32 -> Nat -> Bytes -> Bytes -> Bytes -> Option Bytes -> Nat -> ByteWriter r
   fixture-sink mode limit original out stats previous epoch = stream-writer (\offer -> fixture-write mode limit original out stats previous epoch offer)
 
   -- | Accept a prefix or return a named protocol failure, preserving the exact next continuation.
-  fixture-write :: forall r. using (io :: Io r) => U32 -> Nat -> Bytes -> Bytes -> Bytes -> Option Bytes -> Nat -> Bytes ->{IO r} (Result StreamError Nat, ByteWriter r)
+  fixture-write :: forall r. using (io :: Io r) => U32 -> Nat -> Bytes -> Bytes -> Bytes -> Option Bytes -> Nat -> Bytes ->{IO r} (Result StreamError U64, ByteWriter r)
   fixture-write mode limit original out stats previous epoch offer =
     let observed-epoch = counter stats 4 in
-    if observed-epoch /= epoch then (Err (StreamInvalidCount epoch observed-epoch), fixture-sink mode limit original out stats previous epoch)
+    if observed-epoch /= epoch then (Err (StreamInvalidCount (nat-to-u64 epoch) (nat-to-u64 observed-epoch)), fixture-sink mode limit original out stats previous epoch)
     else
       let old-poison = case previous of None -> (); Some bytes -> poison bytes 0 in
       let sent = counter stats 0 in let offered = counter stats 8 + bytes-len offer in
@@ -73,7 +79,7 @@ module Main where
       let next = fixture-sink mode limit original out stats (Some offer) (epoch + 1) in
       if offered > bytes-len original * 4 then (Err (StreamClosed "offer budget"), next)
       else if eq-u32 mode 2 && sent >= limit then (Err (StreamClosed "fixture"), next)
-      else if eq-u32 mode 4 && sent >= limit then (Ok (bytes-len offer + 1), next)
+      else if eq-u32 mode 4 && sent >= limit then (Ok (wrapping-add-u64 (wrapping-i64-to-u64 (bytes-len-i64 offer)) 1), next)
       else
         let allowed = accepted-limit mode epoch sent limit in
         let count = if allowed < bytes-len offer then allowed else bytes-len offer in
@@ -81,8 +87,8 @@ module Main where
         let shorts = if count < bytes-len offer then set-counter stats 12 (counter stats 12 + 1) else () in
         if sent + count <= bytes-len out && count <= bytes-len offer then
           let copied = bytes-copy-range out offer sent 0 count in
-          let progress = set-counter stats 0 (sent + count) in (Ok count, next)
-        else (Err (StreamInvalidCount (bytes-len out) (sent + count)), next)
+          let progress = set-counter stats 0 (sent + count) in (Ok (nat-to-u64 count), next)
+        else (Err (StreamInvalidCount (wrapping-i64-to-u64 (bytes-len-i64 out)) (nat-to-u64 (sent + count))), next)
 
   -- | Compare acknowledged progress and independently copied bytes after successful completion.
   success-state :: Bytes -> Bytes -> Bytes -> Nat -> Bool
@@ -104,7 +110,7 @@ module Main where
     case stream-write-all (fixture-sink mode size original out stats None 0) original of
       (Err error, next) -> let logged = trace mode size stats in False
       (Ok count, next) ->
-        let checked = count == size && success-state expected out stats size && (if size > 1 && not (eq-u32 mode 5) then counter stats 12 > 0 && counter stats 16 > 1 else True) in
+        let checked = eq-u64 count (nat-to-u64 size) && success-state expected out stats size && (if size > 1 && not (eq-u32 mode 5) then counter stats 12 > 0 && counter stats 16 > 1 else True) in
         let logged = trace mode size stats in checked
 
   -- | Confirm a returned error keeps the new sink epoch instead of restoring the old handle.
@@ -118,11 +124,11 @@ module Main where
       other -> False
 
   -- | Compare named write failures against their original input and actual offered window.
-  expected-error :: U32 -> Nat -> Nat -> StreamError -> Bool
+  expected-error :: U32 -> U64 -> U64 -> StreamError -> Bool
   expected-error mode size last-offer error = case error of
     StreamClosed label -> eq-u32 mode 2 && label == "fixture"
-    StreamShortWrite required actual -> eq-u32 mode 3 && required == size && actual == 17
-    StreamInvalidCount required actual -> eq-u32 mode 4 && required == last-offer && actual == required + 1
+    StreamShortWrite required actual -> eq-u32 mode 3 && eq-u64 required size && actual == 17
+    StreamInvalidCount required actual -> eq-u32 mode 4 && eq-u64 required last-offer && eq-u64 actual (wrapping-add-u64 required 1)
     other -> False
 
   -- | Validate exact accepted prefixes and unchanged zero/invalid-count/error contracts.
@@ -135,7 +141,7 @@ module Main where
       (Ok count, next) -> False
       (Err error, next) ->
         let prefix-ok = counter stats 0 == limit && same (part expected 0 limit) (part out 0 limit) in
-        let error-ok = expected-error mode size (counter stats 24) error in
+        let error-ok = expected-error mode (nat-to-u64 size) (nat-to-u64 (counter stats 24)) error in
         let continued = error-continuation mode next stats in
         let logged = trace mode size stats in prefix-ok && error-ok && continued
 

@@ -160,6 +160,7 @@ fn flate_decodes_all_go_reference_streams() {
 module Main where
   import Data.Bytes
   import Data.List
+  import Data.Machine
   import Data.Nat
   import Data.Option
   import Data.Path
@@ -255,6 +256,7 @@ module Main where
   import Data.Bytes
   import Data.Int
   import Data.List
+  import Data.Machine
   import Data.Nat
   import Data.Result
   import Data.String
@@ -427,6 +429,7 @@ fn flate_encoder_compresses_and_interops_with_go() {
 module Main where
   import Data.Bytes
   import Data.List
+  import Data.Machine
   import Data.Nat
   import Data.Path
   import Data.Result
@@ -673,6 +676,7 @@ module Main where
   import Data.Bytes
   import Data.Bytes.Build
   import Data.List
+  import Data.Machine
   import Data.Nat
   import Data.Option
   import Data.Path
@@ -695,7 +699,9 @@ module Main where
     if pos >= bytes-len buf then (Ok (bytes-new 0), trickle-reader buf pos)
     else
       let rem = bytes-len buf - pos in
-      let cap = if n < 7 then n else 7 in
+      let cap = (case checked-u64-to-i64 n of
+        Some n64 -> if n64 < 7 then (if 0 <= n64 then nat-from-i64 n64 else 0) else 7
+        None -> 7) in
       let take = if cap < rem then cap else rem in
       let out = bytes-new take in
       let u = if pos + take <= bytes-len buf then bytes-copy-range out buf 0 pos take else () in

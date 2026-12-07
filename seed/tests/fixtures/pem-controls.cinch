@@ -112,7 +112,7 @@ module Main where
     if mode == 1 then
       let next = test-sink output state limit 4294967295 0 (Some input) in (Ok 0, next)
     else if mode == 2 then
-      let next = test-sink output state limit 4294967295 0 (Some input) in (Ok (total + 1), next)
+      let next = test-sink output state limit 4294967295 0 (Some input) in (Ok (wrapping-add-u64 (wrapping-i64-to-u64 (bytes-len-i64 input)) 1), next)
     else if position >= budget then
       let next = test-sink output state limit 4294967295 0 (Some input) in (Err (StreamClosed "pem-budget"), next)
     else
@@ -121,7 +121,7 @@ module Main where
       let copied = accept output input position count in let written = set-counter state 0 (position + count) in
       if count < take then
         let next = test-sink output state limit 4294967295 0 (Some input) in (Err (StreamClosed "pem-budget"), next)
-      else let next = test-sink output state limit budget 0 (Some input) in (Ok count, next))
+      else let next = test-sink output state limit budget 0 (Some input) in (Ok (case checked-nat-to-i64 count of Some c -> wrapping-i64-to-u64 c; None -> 0), next))
 
   -- | Compare only the confirmed prefix, preserving distinct untouched suffix bytes.
   prefix :: Bytes -> Bytes -> Nat -> Nat -> Bool

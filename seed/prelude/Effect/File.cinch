@@ -5,7 +5,6 @@ module Effect.File where
 
   import Data.Bool
   import Data.Bytes
-  import Data.Int
   import Data.List
   import Data.Machine
   import Data.Nat
@@ -74,22 +73,22 @@ module Effect.File where
   -- | Extended file metadata: kind, byte size, Unix mode bits, and modification time in Unix nanoseconds.
   data FileStat where
     -- | Kind, size in bytes, permission/mode bits, and mtime in Unix nanoseconds.
-    FileStat :: FileStatKind -> Nat -> Nat -> Int -> FileStat
+    FileStat :: FileStatKind -> U64 -> U32 -> I64 -> FileStat
 
   -- | File kind reported by `fs-stat` or `fs-lstat`.
   file-stat-kind :: FileStat -> FileStatKind
   file-stat-kind st = case st of FileStat k _ _ _ -> k
 
   -- | File size in bytes.
-  file-stat-size :: FileStat -> Nat
+  file-stat-size :: FileStat -> U64
   file-stat-size st = case st of FileStat _ sz _ _ -> sz
 
   -- | Unix permission bits (e.g. `0o644` = 420, `0o755` = 493).
-  file-stat-mode :: FileStat -> Nat
+  file-stat-mode :: FileStat -> U32
   file-stat-mode st = case st of FileStat _ _ m _ -> m
 
   -- | Modification time in nanoseconds since the Unix epoch.
-  file-stat-mtime-ns :: FileStat -> Int
+  file-stat-mtime-ns :: FileStat -> I64
   file-stat-mtime-ns st = case st of FileStat _ _ _ mt -> mt
 
   -- | Whether the stat describes a directory.
@@ -154,10 +153,9 @@ module Effect.File where
     IoError -> SysIoError
 
   -- | Open a file with explicit bitmask `flags` and Unix creation `mode` (0 uses OS default 0o666 masked by umask).
-  file-open-flags :: forall r. using (io :: Io r) => Path -> I64 -> Nat ->{IO r} Result FsError File
-  file-open-flags p flags mode = case checked-nat-to-i64 mode of
-    None -> Err InvalidName
-    Some m -> case raw-fs-open (string-to-bytes (path-to-string p)) flags m of
+  file-open-flags :: forall r. using (io :: Io r) => Path -> I64 -> U32 ->{IO r} Result FsError File
+  file-open-flags p flags mode =
+    case raw-fs-open (string-to-bytes (path-to-string p)) flags (u32-to-i64 mode) of
       Err c -> Err (fs-err-code c)
       Ok h -> Ok (File h)
 
@@ -170,39 +168,48 @@ module Effect.File where
   file-create p = file-open-flags p (wrapping-add-i64 (wrapping-add-i64 (wrapping-add-i64 open-flag-read open-flag-write) open-flag-create) open-flag-truncate) 420
 
   -- | Read up to `max-bytes` from an open file (empty `Bytes` indicates EOF).
-  file-read :: forall r. using (io :: Io r) => File -> Nat ->{IO r} Result FsError Bytes
+  file-read :: forall r. using (io :: Io r) => File -> U64 ->{IO r} Result FsError Bytes
   file-read f max-bytes = case f of
-    File h -> case raw-fs-file-read h max-bytes of
-      Err c -> Err (fs-err-code c)
-      Ok bs -> Ok bs
+    File h -> case checked-u64-to-i64 max-bytes of
+      None -> Err InvalidName
+      Some m64 ->
+        if 0 <= m64 then
+          case raw-fs-file-read h (nat-from-i64 m64) of
+            Err c -> Err (fs-err-code c)
+            Ok bs -> Ok bs
+        else Err InvalidName
 
   -- | Write `bs` to an open file, returning the number of bytes written.
-  file-write :: forall r. using (io :: Io r) => File -> Bytes ->{IO r} Result FsError Nat
+  file-write :: forall r. using (io :: Io r) => File -> Bytes ->{IO r} Result FsError U64
   file-write f bs = case f of
     File h -> case raw-fs-file-write h bs of
       Err c -> Err (fs-err-code c)
-      Ok n -> Ok n
+      Ok n -> case checked-nat-to-i64 n of
+        None -> Err IoError
+        Some n64 -> Ok (wrapping-i64-to-u64 n64)
 
   -- | Seek an open file relative to `SeekStart`, `SeekCurrent`, or `SeekEnd`, returning the new offset.
-  file-seek :: forall r. using (io :: Io r) => File -> SeekOrigin -> Int ->{IO r} Result FsError Nat
+  file-seek :: forall r. using (io :: Io r) => File -> SeekOrigin -> I64 ->{IO r} Result FsError U64
   file-seek f origin offset = case f of
     File h ->
-      if offset < -9223372036854775808 || offset > 9223372036854775807 then Err InvalidName
-      else
-        let whence = (case origin of SeekStart -> (0 :: I64); SeekCurrent -> 1; SeekEnd -> 2) in
-        let off64 = int-to-i64 offset in
-        case raw-fs-file-seek h off64 whence of
-          Err c -> Err (fs-err-code c)
-          Ok pos -> if pos >= 0 then Ok (nat-from-i64 pos) else Err IoError
+      let whence = (case origin of SeekStart -> (0 :: I64); SeekCurrent -> 1; SeekEnd -> 2) in
+      case raw-fs-file-seek h offset whence of
+        Err c -> Err (fs-err-code c)
+        Ok pos -> if 0 <= pos then Ok (wrapping-i64-to-u64 pos) else Err IoError
 
   -- | Read up to `max-bytes` starting at absolute byte `offset` without moving the file cursor.
-  file-read-at :: forall r. using (io :: Io r) => File -> Nat -> Nat ->{IO r} Result FsError Bytes
+  file-read-at :: forall r. using (io :: Io r) => File -> U64 -> U64 ->{IO r} Result FsError Bytes
   file-read-at f offset max-bytes = case f of
-    File h -> case checked-nat-to-i64 offset of
+    File h -> case checked-u64-to-i64 offset of
       None -> Err InvalidName
-      Some off64 -> case raw-fs-file-read-at h off64 max-bytes of
-        Err c -> Err (fs-err-code c)
-        Ok bs -> Ok bs
+      Some off64 -> case checked-u64-to-i64 max-bytes of
+        None -> Err InvalidName
+        Some m64 ->
+          if 0 <= m64 then
+            case raw-fs-file-read-at h off64 (nat-from-i64 m64) of
+              Err c -> Err (fs-err-code c)
+              Ok bs -> Ok bs
+          else Err InvalidName
 
   -- | Flush and sync buffered data to storage.
   file-flush :: forall r. using (io :: Io r) => File ->{IO r} Result FsError Unit
@@ -212,9 +219,9 @@ module Effect.File where
       Ok u -> Ok u
 
   -- | Truncate or extend an open file to `size` bytes.
-  file-truncate :: forall r. using (io :: Io r) => File -> Nat ->{IO r} Result FsError Unit
+  file-truncate :: forall r. using (io :: Io r) => File -> U64 ->{IO r} Result FsError Unit
   file-truncate f size = case f of
-    File h -> case checked-nat-to-i64 size of
+    File h -> case checked-u64-to-i64 size of
       None -> Err InvalidName
       Some sz64 -> case raw-fs-file-truncate h sz64 of
         Err c -> Err (fs-err-code c)
@@ -248,39 +255,16 @@ module Effect.File where
       Err e -> Err (StreamSystemError (sys-err-of-fs e))
       Ok chunk -> Ok chunk)
 
-  -- | Decode an unsigned 64-bit little-endian integer from 8 bytes at `off`.
-  le-u64-nat :: Bytes -> Nat -> Nat
-  le-u64-nat b off =
-    let b0 = if off < bytes-len b then bytes-get b off else 0 in
-    let b1 = if off + 1 < bytes-len b then bytes-get b (off + 1) else 0 in
-    let b2 = if off + 2 < bytes-len b then bytes-get b (off + 2) else 0 in
-    let b3 = if off + 3 < bytes-len b then bytes-get b (off + 3) else 0 in
-    let b4 = if off + 4 < bytes-len b then bytes-get b (off + 4) else 0 in
-    let b5 = if off + 5 < bytes-len b then bytes-get b (off + 5) else 0 in
-    let b6 = if off + 6 < bytes-len b then bytes-get b (off + 6) else 0 in
-    let b7 = if off + 7 < bytes-len b then bytes-get b (off + 7) else 0 in
-    let lo = b0 + 256 * b1 + 65536 * b2 + 16777216 * b3 in
-    let hi = b4 + 256 * b5 + 65536 * b6 + 16777216 * b7 in
-    lo + 4294967296 * hi
-
-  -- | Decode a signed 64-bit little-endian integer from 8 bytes at `off`.
-  le-i64-int :: Bytes -> Nat -> Int
-  le-i64-int b off =
-    let u = le-u64-nat b off in
-    let sign-bit = 9223372036854775808 in
-    if u >= sign-bit then int-sub (nat-to-int u) (nat-to-int (sign-bit * 2))
-    else nat-to-int u
-
   -- | Decode a 32-byte stat record returned by `cinch_fs_stat_ext`.
   decode-stat :: Bytes -> Result FsError FileStat
   decode-stat raw =
-    if bytes-len raw < 32 then Err IoError
+    if bytes-len-i64 raw < 32 then Err IoError
     else
-      let kind-code = le-u64-nat raw 0 in
-      let kind = if kind-code == 1 then StatFile else if kind-code == 2 then StatDir else if kind-code == 3 then StatSymlink else StatOther in
-      let sz = le-u64-nat raw 8 in
-      let mode = le-u64-nat raw 16 in
-      let mtime = le-i64-int raw 24 in
+      let kind-code = bytes-load-le64-at raw 0 in
+      let kind = if eq-u64 kind-code 1 then StatFile else if eq-u64 kind-code 2 then StatDir else if eq-u64 kind-code 3 then StatSymlink else StatOther in
+      let sz = bytes-load-le64-at raw 8 in
+      let mode = wrapping-u64-to-u32 (bytes-load-le64-at raw 16) in
+      let mtime = wrapping-u64-to-i64 (bytes-load-le64-at raw 24) in
       Ok (FileStat kind sz mode mtime)
 
   -- | Query extended metadata following symbolic links (`stat`).
@@ -310,10 +294,9 @@ module Effect.File where
       None -> Err InvalidName
 
   -- | Change POSIX permission bits on `p`.
-  fs-chmod :: forall r. using (io :: Io r) => Path -> Nat ->{IO r} Result FsError Unit
-  fs-chmod p mode = case checked-nat-to-i64 mode of
-    None -> Err InvalidName
-    Some m -> case raw-fs-chmod (string-to-bytes (path-to-string p)) m of
+  fs-chmod :: forall r. using (io :: Io r) => Path -> U32 ->{IO r} Result FsError Unit
+  fs-chmod p mode =
+    case raw-fs-chmod (string-to-bytes (path-to-string p)) (u32-to-i64 mode) of
       Err c -> Err (fs-err-code c)
       Ok u -> Ok u
 

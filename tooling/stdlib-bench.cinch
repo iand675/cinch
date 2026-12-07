@@ -108,11 +108,11 @@ module Main where
         (Err _, _) -> 1000000000
         (Ok count, (_, sink)) -> case writer-bytes sink of
           None -> 1000000000
-          Some out -> count + fingerprint out
+          Some out -> word-nat count + fingerprint out
     else if eq-u32 mode __CODE_stream-copy-discard__ then
       case stream-copy 4096 (reader-from-bytes b) writer-discard of
         (Err _, _) -> 1000000000
-        (Ok count, _) -> count
+        (Ok count, _) -> word-nat count
     else if eq-u32 mode __CODE_stream-read-all__ then
       case stream-read-all 4096 (reader-from-bytes b) of
         (Err _, _) -> 1000000000

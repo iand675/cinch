@@ -50,10 +50,31 @@ module Effect.Hex where
   hex-encoding-writer :: forall r. using (io :: Io r) => ByteWriter r -> ByteWriter r
   hex-encoding-writer sink = encoding-adapter (hex-writer sink)
 
+  -- | Convert a Nat to U64, clamping above max-bound-u64.
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None ->
+      let trimmed = saturating-sub n 9223372036854775808 in
+      case checked-nat-to-i64 trimmed of
+        Some i -> if 0 <= i then wrapping-add-u64 9223372036854775808 (wrapping-i64-to-u64 i) else max-bound-u64
+        None -> max-bound-u64
+
+  -- | Convert U64 to Nat exactly.
+  u64-to-nat-exact :: U64 -> Nat
+  u64-to-nat-exact w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
   -- | Carry encoding state through a generic writer callback without losing failures.
   encoding-adapter :: forall r. using (io :: Io r) => HexWriter r -> ByteWriter r
   encoding-adapter writer = stream-writer (\input -> case hex-write writer input of
-    (result, next) -> (result, encoding-adapter next))
+    (result, next) ->
+      let mapped = (case result of Ok c -> Ok (nat-to-u64-clamped c); Err e -> Err e) in
+      (mapped, encoding-adapter next))
 
   -- | Snapshot a checked interval so returned chunks cannot mutate retained private data.
   part :: Bytes -> Nat -> Nat -> Bytes
@@ -77,9 +98,9 @@ module Effect.Hex where
   -- | Translate a local codec error to the stream's original byte position and failure vocabulary.
   decoder-error :: Nat -> HexError -> StreamError
   decoder-error base error = case error of
-    InvalidHexByte position byte -> StreamEncodingError "hex" (base + position) (hex-error-message (InvalidHexByte (base + position) byte))
+    InvalidHexByte position byte -> StreamEncodingError "hex" (nat-to-u64-clamped (base + position)) (hex-error-message (InvalidHexByte (base + position) byte))
     OddHexLength -> StreamUnexpectedEnd 2 1
-    HexShortDestination required available -> StreamInvalidCount required available
+    HexShortDestination required available -> StreamInvalidCount (nat-to-u64-clamped required) (nat-to-u64-clamped available)
 
   -- | Decode a source in bounded 4096-byte input chunks, accepting either hexadecimal case.
   -- Completed bytes precede any error. Zero reads do not advance the source; an unmatched
@@ -90,7 +111,7 @@ module Effect.Hex where
   -- | Retain one unfinished digit, an output buffer and cursor, and a delayed terminal error.
   -- Only returned intervals are copied; unread surplus is not recopied on each small read.
   decoding-reader :: forall r. using (io :: Io r) => ByteReader r -> Bytes -> Bytes -> Nat -> Nat -> Option StreamError -> ByteReader r
-  decoding-reader source tail pending cursor offset failure = stream-reader (\n -> read-decoded source tail pending cursor offset failure n)
+  decoding-reader source tail pending cursor offset failure = stream-reader (\n -> read-decoded source tail pending cursor offset failure (u64-to-nat-exact n))
 
   -- | Drain completed output before a delayed error or a bounded fetch of more source bytes.
   read-decoded :: forall r. using (io :: Io r) => ByteReader r -> Bytes -> Bytes -> Nat -> Nat -> Option StreamError -> Nat ->{IO r} (Result StreamError Bytes, ByteReader r)

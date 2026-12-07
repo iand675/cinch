@@ -128,6 +128,15 @@ module Main where
               && path-to-string rl == path-to-string fp
           other -> False
 
+  -- | Exact conversion from U64 to Nat for pre-M3 zip-stream-open adapter.
+  u64-to-nat :: U64 -> Nat
+  u64-to-nat w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
   -- | Write a zip archive to disk via file-writer and read it back randomly via file-reader-at.
   check-disk-zip :: forall r. using (io :: Io r) => Path ->{IO r} Bool
   check-disk-zip zp =
@@ -145,7 +154,7 @@ module Main where
                 Ok zst -> case file-open zp of
                   Err _ -> False
                   Ok rf ->
-                    let res = (case zip-stream-open (file-reader-at rf) (file-stat-size zst) of
+                    let res = (case zip-stream-open (file-reader-at rf) (u64-to-nat (file-stat-size zst)) of
                       Err _ -> False
                       Ok zr -> case zip-stream-entries zr of
                         Cons e Nil -> (case zip-stream-open-entry zr e of Ok body -> bytes-eq-str body "stored on disk via Effect.File!"; Err _ -> False)

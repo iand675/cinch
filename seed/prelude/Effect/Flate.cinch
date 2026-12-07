@@ -75,11 +75,30 @@ module Effect.Flate where
   sub-clamped :: Nat -> Nat -> Nat
   sub-clamped a b = if b <= a then a - b else 0
 
+  -- | Convert a Nat to U64, clamping above max-bound-u64.
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None ->
+      let trimmed = saturating-sub n 9223372036854775808 in
+      case checked-nat-to-i64 trimmed of
+        Some i -> if 0 <= i then wrapping-add-u64 9223372036854775808 (wrapping-i64-to-u64 i) else max-bound-u64
+        None -> max-bound-u64
+
+  -- | Convert U64 to Nat exactly.
+  u64-to-nat-exact :: U64 -> Nat
+  u64-to-nat-exact w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
   -- | Translate a Text.Flate error into an Effect.Stream encoding error.
   to-stream-error :: Nat -> FlateError -> StreamError
   to-stream-error fallback-off err = case err of
-    FlateCorruptInput off -> StreamEncodingError "flate" off (flate-error-message err)
-    _ -> StreamEncodingError "flate" fallback-off (flate-error-message err)
+    FlateCorruptInput off -> StreamEncodingError "flate" (nat-to-u64-clamped off) (flate-error-message err)
+    _ -> StreamEncodingError "flate" (nat-to-u64-clamped fallback-off) (flate-error-message err)
 
   -- ---------------------------------------------------------------------
   -- Streaming DEFLATE writer.
@@ -225,7 +244,7 @@ module Effect.Flate where
   -- current bit cursor, EOF status, 32 KiB sliding window, decoded surplus, and limit.
   decoding-flate-reader :: forall r. using (io :: Io r) => ByteReader r -> Bytes -> Nat -> Bool -> Bytes -> Bytes -> Nat -> Nat -> Bool -> Nat -> ByteReader r
   decoding-flate-reader source in-buf in-bit in-eof window pending ppos rem-limit done in-base =
-    stream-reader (\n -> read-flate-step source in-buf in-bit in-eof window pending ppos rem-limit done in-base n)
+    stream-reader (\n -> read-flate-step source in-buf in-bit in-eof window pending ppos rem-limit done in-base (u64-to-nat-exact n))
 
   -- | Serve pending decoded bytes first; otherwise decode the next DEFLATE block,
   -- pulling more input from the source only when the buffered block is incomplete.
@@ -266,12 +285,12 @@ module Effect.Flate where
           (Ok out, next-reader)
       Err FlateUnexpectedEof ->
         if in-eof then
-          let err = StreamEncodingError "flate" (in-base + bytes-len in-buf) (flate-error-message FlateUnexpectedEof) in
+          let err = StreamEncodingError "flate" (nat-to-u64-clamped (in-base + bytes-len in-buf)) (flate-error-message FlateUnexpectedEof) in
           (Err err, failed-flate-reader err)
         else pull-more-input source in-buf in-bit window rem-limit in-base n
       Err fe ->
         let err = (case fe of
-          FlateCorruptInput off -> StreamEncodingError "flate" (in-base + off) (flate-error-message (FlateCorruptInput (in-base + off)))
+          FlateCorruptInput off -> StreamEncodingError "flate" (nat-to-u64-clamped (in-base + off)) (flate-error-message (FlateCorruptInput (in-base + off)))
           _ -> to-stream-error in-base fe) in
         (Err err, failed-flate-reader err)
 

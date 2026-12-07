@@ -213,7 +213,7 @@ const HELPERS: &str = r#"module Main where
   dump-splits input expected split = if split <= bytes-len input then dump-at input expected split && dump-splits input expected (split + 1) else True
 
   -- | Distinguish clean EOF, incomplete pairs and original invalid-byte positions.
-  failure-is :: Option StreamError -> Nat -> Nat -> Bool
+  failure-is :: Option StreamError -> Nat -> U64 -> Bool
   failure-is error kind offset = case error of
     None -> kind == 0
     Some (StreamUnexpectedEnd required received) -> kind == 1 && required == 2 && received == 1
@@ -221,13 +221,13 @@ const HELPERS: &str = r#"module Main where
     _ -> False
 
   -- | Read completed chunks before EOF or failure and retain the terminal reader for a retry.
-  observe :: forall r. using (io :: Io r) => ByteReader r -> Nat -> Bytes ->{IO r} (Bytes, Option StreamError, ByteReader r)
+  observe :: forall r. using (io :: Io r) => ByteReader r -> U64 -> Bytes ->{IO r} (Bytes, Option StreamError, ByteReader r)
   observe source size acc = case stream-read source size of
     (Err error, next) -> (acc, Some error, next)
     (Ok chunk, next) -> if bytes-len chunk == 0 then (acc, None, next) else observe next size (join acc chunk)
 
   -- | Check a segmented source, its output prefix and a repeated terminal read.
-  decode-at :: forall r. using (io :: Io r) => Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat ->{IO r} Bool
+  decode-at :: forall r. using (io :: Io r) => Bytes -> Bytes -> Nat -> U64 -> Nat -> U64 ->{IO r} Bool
   decode-at input expected kind offset split size =
     let source = reader-concat [reader-from-bytes (part input 0 split), reader-from-bytes (part input split (bytes-len input))] in
     case observe (hex-reader source) size (bytes-new 0) of
@@ -237,7 +237,7 @@ const HELPERS: &str = r#"module Main where
           (Ok empty, again) -> kind == 0 && bytes-len empty == 0)
 
   -- | Exercise every segmentation with single-byte and wider decoded read requests.
-  decode-splits :: forall r. using (io :: Io r) => Bytes -> Bytes -> Nat -> Nat -> Nat ->{IO r} Bool
+  decode-splits :: forall r. using (io :: Io r) => Bytes -> Bytes -> Nat -> U64 -> Nat ->{IO r} Bool
   decode-splits input expected kind offset split = if split <= bytes-len input then
     decode-at input expected kind offset split 1 && decode-at input expected kind offset split 7 && decode-splits input expected kind offset (split + 1)
     else True

@@ -338,12 +338,22 @@ module Effect.Csv where
             let copied = part chunk 0 (bytes-len chunk) in
             consume-input text-mode options advanced (Buffered copied rows row-size retained (line-size + bytes-len pending) frame origin line (bytes-len chunk == 0))
 
+  -- | Convert a Nat to U64, clamping above max-bound-u64.
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None ->
+      let trimmed = saturating-sub n 9223372036854775808 in
+      case checked-nat-to-i64 trimmed of
+        Some i -> if 0 <= i then wrapping-add-u64 9223372036854775808 (wrapping-i64-to-u64 i) else max-bound-u64
+        None -> max-bound-u64
+
   -- | Validate and frame each physical line once before appending it to an unfinished record.
   consume-line :: forall r. using (io :: Io r) => Bool -> CsvOptions -> ByteReader r -> Buffers -> Bytes -> Bool ->{IO r} (Result StreamError CsvByteRead, CsvStreamReader r)
   consume-line text-mode options source buffers physical final = case buffers of
     Buffered pending rows row-size lines line-size frame origin line ended ->
       if text-mode && not (utf8-valid-from physical 0) then
-        let error = StreamEncodingError "csv" (origin + row-size + invalid-utf8-at physical 0) "CSV input is not valid UTF-8" in
+        let error = StreamEncodingError "csv" (nat-to-u64-clamped (origin + row-size + invalid-utf8-at physical 0)) "CSV input is not valid UTF-8" in
         (Err error, InputFailed error (Input options source buffers text-mode))
       else if row-size == 0 && skipped-line options physical final then
         consume-input text-mode options source (Buffered pending Nil 0 Nil 0 FieldStart (origin + bytes-len physical) (line + 1) ended)

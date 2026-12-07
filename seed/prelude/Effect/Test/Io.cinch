@@ -80,14 +80,33 @@ module Effect.Test.Io where
         copy-chunk-list out (pos + size) rest
       else ()
 
+  -- | Exact conversion from Nat to U64 (clamped at max-bound-u64).
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None ->
+      let trimmed = saturating-sub n 9223372036854775808 in
+      case checked-nat-to-i64 trimmed of
+        Some i -> if 0 <= i then wrapping-add-u64 9223372036854775808 (wrapping-i64-to-u64 i) else max-bound-u64
+        None -> max-bound-u64
+
+  -- | Exact conversion from U64 to Nat.
+  u64-to-nat-exact :: U64 -> Nat
+  u64-to-nat-exact w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
   -- | Limit every positive read on the wrapped reader to at most one byte.
   one-byte-reader :: forall r. using (io :: Io r) => ByteReader r -> ByteReader r
   one-byte-reader source = stream-reader (\n -> one-byte-step source n)
 
   -- | Perform a single-byte read against the wrapped source and preserve the adapter.
-  one-byte-step :: forall r. using (io :: Io r) => ByteReader r -> Nat ->{IO r} (Result StreamError Bytes, ByteReader r)
+  one-byte-step :: forall r. using (io :: Io r) => ByteReader r -> U64 ->{IO r} (Result StreamError Bytes, ByteReader r)
   one-byte-step source n =
-    if n == 0 then (Ok (bytes-new 0), one-byte-reader source)
+    if eq-u64 n 0 then (Ok (bytes-new 0), one-byte-reader source)
     else case stream-read source 1 of
       (res, next) -> (res, one-byte-reader next)
 
@@ -96,11 +115,11 @@ module Effect.Test.Io where
   half-reader source = stream-reader (\n -> half-step source n)
 
   -- | Request (n + 1) / 2 bytes from the underlying reader.
-  half-step :: forall r. using (io :: Io r) => ByteReader r -> Nat ->{IO r} (Result StreamError Bytes, ByteReader r)
+  half-step :: forall r. using (io :: Io r) => ByteReader r -> U64 ->{IO r} (Result StreamError Bytes, ByteReader r)
   half-step source n =
-    if n == 0 then (Ok (bytes-new 0), half-reader source)
+    if eq-u64 n 0 then (Ok (bytes-new 0), half-reader source)
     else
-      let req = nat-div (n + 1) 2 in
+      let req = wrapping-add-u64 (div-u64 n 2) (rem-u64 n 2) in
       case stream-read source req of
         (res, next) -> (res, half-reader next)
 
@@ -138,22 +157,22 @@ module Effect.Test.Io where
         None -> data-err-probe source buf
 
   -- | Advance the lookahead reader state for one requested byte count.
-  data-err-step :: forall r. using (io :: Io r) => ByteReader r -> Bytes -> Option StreamError -> Bool -> Nat ->{IO r} (Result StreamError Bytes, ByteReader r)
+  data-err-step :: forall r. using (io :: Io r) => ByteReader r -> Bytes -> Option StreamError -> Bool -> U64 ->{IO r} (Result StreamError Bytes, ByteReader r)
   data-err-step source unread pending eof n =
-    if n == 0 then (Ok (bytes-new 0), data-err-state source unread pending eof)
+    if eq-u64 n 0 then (Ok (bytes-new 0), data-err-state source unread pending eof)
     else if bytes-len unread > 0 then
-      data-err-serve source unread pending eof n
+      data-err-serve source unread pending eof (u64-to-nat-exact n)
     else case pending of
       Some e -> (Err e, data-err-state source (bytes-new 0) None True)
       None ->
         if eof then (Ok (bytes-new 0), data-err-state source (bytes-new 0) None True)
         else
-          let req = if n > 1024 then n else 1024 in
+          let req = if gt-u64 n 1024 then n else 1024 in
           case stream-read source req of
             (Err e, next) -> (Err e, data-err-state next (bytes-new 0) None True)
             (Ok got, next) ->
               if bytes-len got == 0 then (Ok (bytes-new 0), data-err-state next (bytes-new 0) None True)
-              else data-err-serve next got None False n
+              else data-err-serve next got None False (u64-to-nat-exact n)
 
   -- | Return err-timeout with no data on the second positive read, then delegate all subsequent reads normally.
   timeout-reader :: forall r. using (io :: Io r) => ByteReader r -> ByteReader r
@@ -164,9 +183,9 @@ module Effect.Test.Io where
   timeout-state source count = stream-reader (\n -> timeout-step source count n)
 
   -- | Fail with err-timeout on the second positive read and delegate otherwise.
-  timeout-step :: forall r. using (io :: Io r) => ByteReader r -> Nat -> Nat ->{IO r} (Result StreamError Bytes, ByteReader r)
+  timeout-step :: forall r. using (io :: Io r) => ByteReader r -> Nat -> U64 ->{IO r} (Result StreamError Bytes, ByteReader r)
   timeout-step source count n =
-    if n == 0 then (Ok (bytes-new 0), timeout-state source count)
+    if eq-u64 n 0 then (Ok (bytes-new 0), timeout-state source count)
     else if count == 1 then (Err err-timeout, timeout-state source 2)
     else
       case stream-read source n of
@@ -177,9 +196,9 @@ module Effect.Test.Io where
   err-reader err = stream-reader (\n -> err-step err n)
 
   -- | Yield the configured error on any positive read request.
-  err-step :: forall r. using (io :: Io r) => StreamError -> Nat ->{IO r} (Result StreamError Bytes, ByteReader r)
+  err-step :: forall r. using (io :: Io r) => StreamError -> U64 ->{IO r} (Result StreamError Bytes, ByteReader r)
   err-step err n =
-    if n == 0 then (Ok (bytes-new 0), err-reader err)
+    if eq-u64 n 0 then (Ok (bytes-new 0), err-reader err)
     else (Err err, err-reader err)
 
   -- | Forward at most limit bytes to the underlying writer, then silently accept subsequent writes.
@@ -187,26 +206,27 @@ module Effect.Test.Io where
   truncate-writer sink limit = stream-writer (\chunk -> truncate-step sink limit chunk)
 
   -- | Write the allowed prefix to the wrapped sink and report full acceptance on success.
-  truncate-step :: forall r. using (io :: Io r) => ByteWriter r -> Nat -> Bytes ->{IO r} (Result StreamError Nat, ByteWriter r)
+  truncate-step :: forall r. using (io :: Io r) => ByteWriter r -> Nat -> Bytes ->{IO r} (Result StreamError U64, ByteWriter r)
   truncate-step sink limit chunk =
     let total = bytes-len chunk in
     if total == 0 then (Ok 0, truncate-writer sink limit)
-    else if limit == 0 then (Ok total, truncate-writer sink 0)
+    else if limit == 0 then (Ok (nat-to-u64-clamped total), truncate-writer sink 0)
     else
       let take-len = if total > limit then limit else total in
       let prefix = slice-bytes chunk 0 take-len in
       case stream-write-all sink prefix of
         (Err e, next) -> (Err e, truncate-writer next limit)
-        (Ok wrote, next) ->
+        (Ok wrote-u64, next) ->
+          let wrote = u64-to-nat-exact wrote-u64 in
           let remaining = if wrote <= limit then limit - wrote else 0 in
-          (Ok total, truncate-writer next remaining)
+          (Ok (nat-to-u64-clamped total), truncate-writer next remaining)
 
   -- | Wrap a reader and invoke the supplied effectful logger with prefix and observed bytes on every read.
   read-logger :: forall r. using (io :: Io r) => String -> (String -> Bytes ->{IO r} Unit) -> ByteReader r -> ByteReader r
   read-logger prefix logger source = stream-reader (\n -> read-logger-step prefix logger source n)
 
   -- | Delegate a read and notify the logger before returning the result and advanced reader.
-  read-logger-step :: forall r. using (io :: Io r) => String -> (String -> Bytes ->{IO r} Unit) -> ByteReader r -> Nat ->{IO r} (Result StreamError Bytes, ByteReader r)
+  read-logger-step :: forall r. using (io :: Io r) => String -> (String -> Bytes ->{IO r} Unit) -> ByteReader r -> U64 ->{IO r} (Result StreamError Bytes, ByteReader r)
   read-logger-step prefix logger source n =
     case stream-read source n of
       (Err e, next) ->
@@ -221,14 +241,14 @@ module Effect.Test.Io where
   write-logger prefix logger sink = stream-writer (\chunk -> write-logger-step prefix logger sink chunk)
 
   -- | Delegate a write and log the accepted prefix before returning the result and advanced writer.
-  write-logger-step :: forall r. using (io :: Io r) => String -> (String -> Bytes ->{IO r} Unit) -> ByteWriter r -> Bytes ->{IO r} (Result StreamError Nat, ByteWriter r)
+  write-logger-step :: forall r. using (io :: Io r) => String -> (String -> Bytes ->{IO r} Unit) -> ByteWriter r -> Bytes ->{IO r} (Result StreamError U64, ByteWriter r)
   write-logger-step prefix logger sink chunk =
     case stream-write sink chunk of
       (Err e, next) ->
         let logged = logger prefix (bytes-new 0) in
         (Err e, write-logger prefix logger next)
       (Ok wrote, next) ->
-        let accepted = slice-bytes chunk 0 wrote in
+        let accepted = slice-bytes chunk 0 (u64-to-nat-exact wrote) in
         let logged = logger prefix accepted in
         (Ok wrote, write-logger prefix logger next)
 
@@ -270,7 +290,7 @@ module Effect.Test.Io where
   test-reader-read :: forall r. using (io :: Io r) => ByteReader r -> Bytes -> Nat -> List Bytes -> Nat ->{IO r} Result IoTestError Unit
   test-reader-read source expected total acc step =
     let req = test-chunk-size step in
-    case stream-read source req of
+    case stream-read source (nat-to-u64-clamped req) of
       (Err e, _) -> Err (IoTestStreamError e)
       (Ok chunk, next) ->
         let got = bytes-len chunk in

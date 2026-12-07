@@ -21,7 +21,7 @@ fn run(name: &str, body: &str) {
         include_str!("../prelude/Effect/Stream/Offset.cinch"),
     )
     .unwrap();
-    let source = format!("module Main where\n  import Effect.Stream\n  import Prim.Sys\n{body}\n");
+    let source = format!("module Main where\n  import Data.Machine\n  import Data.Nat\n  import Data.Option\n  import Effect.Stream\n  import Prim.Sys\n{body}\n");
     std::fs::write(directory.path().join("Main.cinch"), source).unwrap();
     let executable = directory.path().join("consumer");
     let profile = cinch::core::TargetProfile {
@@ -130,7 +130,7 @@ fn writers_are_persistent_and_short_writes_advance_the_suffix() {
   equals :: Bytes -> String -> Bool
   equals b text = eq-i64 (bytes-compare b (string-to-bytes text)) 0
 
-  take-two :: forall r. using (io :: Io r) => Bytes ->{IO r} (Result StreamError Nat, ByteWriter r)
+  take-two :: forall r. using (io :: Io r) => Bytes ->{IO r} (Result StreamError U64, ByteWriter r)
   take-two b = (Ok 2, writer-buffer)
 
   main :: Unit ->{IO r} Int
@@ -168,11 +168,13 @@ fn invalid_callback_protocols_are_rejected_without_infinite_retries() {
     run(
         "protocol-errors",
         r#"
-  bad-read :: forall r. using (io :: Io r) => Nat ->{IO r} (Result StreamError Bytes, ByteReader r)
-  bad-read count = (Ok (bytes-new (count + 1)), reader-from-string "")
-  bad-write :: forall r. Bytes ->{IO r} (Result StreamError Nat, ByteWriter r)
-  bad-write b = (Ok (bytes-len b + 1), writer-discard)
-  stopped :: forall r. Bytes ->{IO r} (Result StreamError Nat, ByteWriter r)
+  bad-read :: forall r. using (io :: Io r) => U64 ->{IO r} (Result StreamError Bytes, ByteReader r)
+  bad-read count = case checked-u64-to-i64 count of
+    Some c -> if 0 <= c then (Ok (bytes-new (nat-from-i64 c + 1)), reader-from-string "") else (Ok (bytes-new 1), reader-from-string "")
+    None -> (Ok (bytes-new 1), reader-from-string "")
+  bad-write :: forall r. Bytes ->{IO r} (Result StreamError U64, ByteWriter r)
+  bad-write b = (Ok (wrapping-add-u64 (wrapping-i64-to-u64 (bytes-len-i64 b)) 1), writer-discard)
+  stopped :: forall r. Bytes ->{IO r} (Result StreamError U64, ByteWriter r)
   stopped b = (Ok 0, writer-discard)
 
   main :: Unit ->{IO r} Int

@@ -82,12 +82,22 @@ module Effect.Json where
     if pos < bytes-len buf && is-json-ws (bytes-get buf pos) then skip-ws buf (pos + 1)
     else pos
 
+  -- | Convert a Nat to U64, clamping above max-bound-u64.
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None ->
+      let trimmed = saturating-sub n 9223372036854775808 in
+      case checked-nat-to-i64 trimmed of
+        Some i -> if 0 <= i then wrapping-add-u64 9223372036854775808 (wrapping-i64-to-u64 i) else max-bound-u64
+        None -> max-bound-u64
+
   -- | Refill the unread buffer by reading one chunk from the underlying `ByteReader`.
   refill-decoder :: forall r. using (io :: Io r) => JsonStreamDecoder r ->{IO r} (Result JsonStreamError Bool, JsonStreamDecoder r)
   refill-decoder dec = case dec of
     JsonStreamDecoder reader buf pos off chunk eof ->
       if eof then (Ok False, dec)
-      else case stream-read reader chunk of
+      else case stream-read reader (nat-to-u64-clamped chunk) of
         (Err se, next-r) -> (Err (JsonStreamIo se), JsonStreamDecoder next-r buf pos off chunk eof)
         (Ok more, next-r) ->
           let tail = slice-bytes buf pos (bytes-len buf) in

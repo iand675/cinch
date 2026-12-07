@@ -67,14 +67,14 @@ module Effect.Test.Fs where
   -- | Metadata describing a file or directory within a MapFs.
   data MapFileInfo where
     -- | Base name, byte size (zero for directories), mode bits, modification time, and directory flag.
-    MapFileInfo :: String -> Nat -> U32 -> I64 -> Bool -> MapFileInfo
+    MapFileInfo :: String -> U64 -> U32 -> I64 -> Bool -> MapFileInfo
 
   -- | Return the base name of the described entry, or "." for the root directory.
   file-info-name :: MapFileInfo -> String
   file-info-name info = case info of MapFileInfo n _ _ _ _ -> n
 
   -- | Return the payload size in bytes (zero for directories).
-  file-info-size :: MapFileInfo -> Nat
+  file-info-size :: MapFileInfo -> U64
   file-info-size info = case info of MapFileInfo _ s _ _ _ -> s
 
   -- | Return the mode bits recorded for the entry.
@@ -254,7 +254,7 @@ module Effect.Test.Fs where
   info-from-file :: String -> MapFile -> MapFileInfo
   info-from-file path f =
     let is-dir = map-file-is-dir f in
-    let size = if not is-dir then bytes-len (map-file-data f) else 0 in
+    let size = if not is-dir then wrapping-i64-to-u64 (bytes-len-i64 (map-file-data f)) else (0 :: U64) in
     MapFileInfo (entry-base-name path) size (map-file-mode f) (map-file-mod-time f) is-dir
 
   -- | Build MapFileInfo for a synthesized directory.
@@ -610,7 +610,7 @@ module Effect.Test.Fs where
     case map-fs-stat fs full of
       Err e -> e0 <> Cons ("stat " <> full <> " failed: " <> map-fs-error-message e) Nil
       Ok st ->
-        let e1 = if file-info-name st == file-info-name info && file-info-size st == file-info-size info && file-info-is-dir st == file-info-is-dir info && eq-u32 (file-info-mode st) (file-info-mode info) then e0
+        let e1 = if file-info-name st == file-info-name info && eq-u64 (file-info-size st) (file-info-size info) && file-info-is-dir st == file-info-is-dir info && eq-u32 (file-info-mode st) (file-info-mode info) then e0
                  else e0 <> Cons ("stat differs from dir-entry: " <> full) Nil in
         if dir-entry-is-dir entry then
           case map-fs-read-file fs full of
@@ -623,7 +623,7 @@ module Effect.Test.Fs where
           let e3 = case map-fs-read-file fs full of
                 Err e -> e2 <> Cons ("read-file " <> full <> " failed: " <> map-fs-error-message e) Nil
                 Ok content ->
-                  if bytes-len content == file-info-size st then e2
+                  if eq-u64 (wrapping-i64-to-u64 (bytes-len-i64 content)) (file-info-size st) then e2
                   else e2 <> Cons ("read-file length mismatch: " <> full) Nil in
           if has-glob-meta full then e3
           else case map-fs-glob fs full of

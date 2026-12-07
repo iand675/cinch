@@ -44,7 +44,10 @@ module Main where
 
   -- | Preserve source position explicitly across each custom chunk and injected failure.
   chunk-reader :: forall r. using (io :: Io r) => Bytes -> Nat -> Nat -> I64 -> ByteReader r
-  chunk-reader input pos chunk failure = stream-reader (\request ->
+  chunk-reader input pos chunk failure = stream-reader (\request-u64 ->
+    let request = (case checked-u64-to-i64 request-u64 of
+      Some i -> if 0 <= i then nat-from-i64 i else 0
+      None -> bytes-len input) in
     if failure >= 0 then
       let limit = nat-from-i64 failure in
       if pos >= limit then (Err (StreamClosed "fixture source failure"), chunk-reader input pos chunk failure)
@@ -119,7 +122,7 @@ module Main where
   fixture-sink :: forall r. using (io :: Io r) => ByteWriter r
   fixture-sink = stream-writer (\input ->
     let accepted = hold-result input (raw-write (bytes-data input) (nat-to-i64 (bytes-len input))) in
-    if accepted >= 0 then (Ok (nat-from-i64 accepted), fixture-sink)
+    if accepted >= 0 then (Ok (wrapping-i64-to-u64 accepted), fixture-sink)
     else (Err (StreamClosed "fixture sink failure"), fixture-sink))
 
   -- | Compare only initialized external sink bytes against the independent expected prefix.

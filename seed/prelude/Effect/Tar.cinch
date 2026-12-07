@@ -54,13 +54,23 @@ module Effect.Tar where
   pad-for :: Nat -> Nat
   pad-for n = let r = nat-rem n 512 in if r == 0 || r > 512 then 0 else 512 - r
 
+  -- | Convert a Nat to U64, clamping above max-bound-u64.
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None ->
+      let trimmed = saturating-sub n 9223372036854775808 in
+      case checked-nat-to-i64 trimmed of
+        Some i -> if 0 <= i then wrapping-add-u64 9223372036854775808 (wrapping-i64-to-u64 i) else max-bound-u64
+        None -> max-bound-u64
+
   -- | Discard exactly `count` bytes from `reader` in bounded chunks.
   discard-exact :: forall r. using (io :: Io r) => ByteReader r -> Nat -> Nat ->{IO r} (Result TarStreamError Unit, ByteReader r, Nat)
   discard-exact reader offset count =
     if count == 0 then (Ok (), reader, offset)
     else
       let step = if count < 4096 then count else (4096 :: Nat) in
-      case stream-read-exact reader step of
+      case stream-read-exact reader (nat-to-u64-clamped step) of
         (Err (StreamUnexpectedEnd _ _), next-r) -> (Err (TarStreamFormat (TarTruncated offset)), next-r, offset)
         (Err se, next-r) -> (Err (TarStreamIo se), next-r, offset)
         (Ok _, next-r) -> discard-exact next-r (offset + step) (if step <= count then count - step else 0)
@@ -69,7 +79,7 @@ module Effect.Tar where
   read-exact-tar :: forall r. using (io :: Io r) => ByteReader r -> Nat -> Nat ->{IO r} (Result TarStreamError Bytes, ByteReader r, Nat)
   read-exact-tar reader offset count =
     if count == 0 then (Ok (bytes-new 0), reader, offset)
-    else case stream-read-exact reader count of
+    else case stream-read-exact reader (nat-to-u64-clamped count) of
       (Err (StreamUnexpectedEnd _ _), next-r) -> (Err (TarStreamFormat (TarTruncated offset)), next-r, offset)
       (Err se, next-r) -> (Err (TarStreamIo se), next-r, offset)
       (Ok b, next-r) -> (Ok b, next-r, offset + count)
@@ -113,7 +123,7 @@ module Effect.Tar where
   next-header-loop reader offset global pax-local long-names long-links =
     case stream-read-exact reader 512 of
       (Err (StreamUnexpectedEnd _ got), r1) ->
-        if got == 0 then (Ok None, TarStreamReader r1 offset 0 0 global True)
+        if eq-u64 got 0 then (Ok None, TarStreamReader r1 offset 0 0 global True)
         else (Err (TarStreamFormat (TarTruncated offset)), TarStreamReader r1 offset 0 0 global True)
       (Err se, r1) -> (Err (TarStreamIo se), TarStreamReader r1 offset 0 0 global False)
       (Ok blk, r1) ->
@@ -171,12 +181,12 @@ module Effect.Tar where
       if rem == 0 || max-bytes == 0 then (Ok (bytes-new 0), tr)
       else
         let want = if max-bytes < rem then max-bytes else rem in
-        case stream-read reader want of
+        case stream-read reader (nat-to-u64-clamped want) of
           (Err se, r1) -> (Err (TarStreamIo se), TarStreamReader r1 offset rem pad global eof)
           (Ok chunk, r1) ->
             let got = bytes-len chunk in
             if got == 0 then (Err (TarStreamFormat (TarTruncated offset)), TarStreamReader r1 offset rem pad global True)
-            else if got > rem then (Err (TarStreamIo (StreamInvalidCount rem got)), TarStreamReader r1 offset rem pad global eof)
+            else if got > rem then (Err (TarStreamIo (StreamInvalidCount (nat-to-u64-clamped rem) (nat-to-u64-clamped got))), TarStreamReader r1 offset rem pad global eof)
             else (Ok chunk, TarStreamReader r1 (offset + got) (rem - got) pad global eof)
 
   -- | Read all remaining bytes of the current entry into one `Bytes` buffer.

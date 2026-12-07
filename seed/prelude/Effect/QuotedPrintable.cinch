@@ -9,6 +9,7 @@ module Effect.QuotedPrintable where
   import Text.QuotedPrintable
   import Data.Bytes
   import Data.List
+  import Data.Machine (max-bound-u64, u32-to-nat, wrapping-add-u64, wrapping-i64-to-u64, wrapping-shr-u64, wrapping-u64-to-u32)
   import Data.Nat
   import Data.Option
   import Data.Result
@@ -109,9 +110,28 @@ module Effect.QuotedPrintable where
   quoted-printable-reader-source reader = case reader of
     ReaderState source codec pending cursor terminal -> source
 
+  -- | Convert a Nat to U64, clamping above max-bound-u64.
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None ->
+      let trimmed = saturating-sub n 9223372036854775808 in
+      case checked-nat-to-i64 trimmed of
+        Some i -> if 0 <= i then wrapping-add-u64 9223372036854775808 (wrapping-i64-to-u64 i) else max-bound-u64
+        None -> max-bound-u64
+
+  -- | Convert U64 to Nat exactly.
+  u64-to-nat-exact :: U64 -> Nat
+  u64-to-nat-exact w = case checked-u64-to-i64 w of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None ->
+      let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+      let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+      nat-add (nat-mul hi 4294967296) lo
+
   -- | Translate a precise codec diagnostic without discarding its original byte offset.
   codec-error :: QuotedPrintableError -> StreamError
-  codec-error error = StreamEncodingError "quotedprintable" (quoted-printable-error-offset error) (quoted-printable-error-message error)
+  codec-error error = StreamEncodingError "quotedprintable" (nat-to-u64-clamped (quoted-printable-error-offset error)) (quoted-printable-error-message error)
 
   -- | Copy one checked interval so returned bytes cannot mutate retained surplus.
   part :: Bytes -> Nat -> Nat -> Bytes
@@ -175,10 +195,10 @@ module Effect.QuotedPrintable where
   fetch-more source codec remaining pieces =
     let capacity = quoted-printable-decoder-capacity codec in
     if capacity == 0 then
-      let error = StreamEncodingError "quotedprintable" (quoted-printable-decoder-position codec) "quoted-printable decoder has no remaining physical-line capacity" in
+      let error = StreamEncodingError "quotedprintable" (nat-to-u64-clamped (quoted-printable-decoder-position codec)) "quoted-printable decoder has no remaining physical-line capacity" in
       let next = ReaderState source codec (bytes-new 0) 0 (QuotedPrintableReadFailure error) in
       ((output-pieces pieces, QuotedPrintableReadFailure error), next)
-    else case stream-read source capacity of
+    else case stream-read source (nat-to-u64-clamped capacity) of
       (Err sourceError, advanced) -> case quoted-printable-decoder-end False codec of
         (out, error) ->
           let terminal = case error of None -> QuotedPrintableReadFailure sourceError; Some failure -> QuotedPrintableReadFailure (codec-error failure) in
@@ -191,14 +211,14 @@ module Effect.QuotedPrintable where
         else case quoted-printable-decoder-feed codec input of
           (out, pair) -> case pair of
             (consumed, nextCodec) ->
-              let terminal = case quoted-printable-decoder-error nextCodec of Some failure -> QuotedPrintableReadFailure (codec-error failure); None -> if consumed == bytes-len input then QuotedPrintableReady else QuotedPrintableReadFailure (StreamInvalidCount (bytes-len input) consumed) in
+              let terminal = case quoted-printable-decoder-error nextCodec of Some failure -> QuotedPrintableReadFailure (codec-error failure); None -> if consumed == bytes-len input then QuotedPrintableReady else QuotedPrintableReadFailure (StreamInvalidCount (nat-to-u64-clamped (bytes-len input)) (nat-to-u64-clamped consumed)) in
               read-more (ReaderState advanced nextCodec out 0 terminal) remaining pieces
 
   -- | Adapt explicit read statuses to the generic byte-reader protocol. A
   -- partial prefix is returned first; its error is retained for the next read.
   -- Neither returned chunks nor later calls can mutate codec continuation state.
   quoted-printable-reader-as-stream :: forall r. using (io :: Io r) => QuotedPrintableReader r -> ByteReader r
-  quoted-printable-reader-as-stream reader = stream-reader (\count -> case quoted-printable-read reader count of
+  quoted-printable-reader-as-stream reader = stream-reader (\count -> case quoted-printable-read reader (u64-to-nat-exact count) of
     (pair, next) -> case pair of
       (out, status) -> case status of
         QuotedPrintableReadFailure error ->

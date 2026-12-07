@@ -163,7 +163,7 @@ module Main where
   fixture-sink :: forall r. using (io :: Io r) => ByteWriter r
   fixture-sink = stream-writer (\input ->
     let count = hold input (raw-write (bytes-data input) (nat-to-i64 (bytes-len input))) in
-    if count >= 0 then (Ok (nat-from-i64 count), fixture-sink)
+    if count >= 0 then (Ok (wrapping-i64-to-u64 count), fixture-sink)
     else (Err (StreamClosed "fixture sink failure"), fixture-sink))
 
   -- | Compare only initialized sink bytes after an exact length observation.
