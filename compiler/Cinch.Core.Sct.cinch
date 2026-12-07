@@ -4,7 +4,7 @@ module Cinch.Core.Sct where
 
   import Algebra.Semigroup
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
-  import Data.Nat (nat-to-int)
+  import Data.Nat (nat-from-int, nat-to-int)
   import Text.Show (nat-to-string)
   import Cinch.Index (graph-neighbors, reverse-graph-edges, graph-finish-order)
   import Cinch.Nominal (interface-global, global-data-core-cons)
@@ -12,7 +12,7 @@ module Cinch.Core.Sct where
   import Cinch.Core.Ops (CoreClause, CoreDefinition, core-proof-runtime-arity, scheme-concludes-prop, total-core-has)
   import Cinch.Core.Grind.Poly (structural-core-spine)
 
-  export SGEdge, SizeGraph, sgedge-insert, sct-verify, sct-opt-concat
+  export SGEdge, SizeGraph, SctResult, SctOk, SctNonTerminating, SctArityLimit, SctClosureLimit, sgedge-insert, sct-verify, sct-verify-witness, sct-describe-failure, sct-opt-concat
   export CoreCtorOrigin, strictify-origins, core-proof-lookup-origin, core-proof-pattern-origins-in, core-proof-pattern-ctors, core-proof-pattern-origins, core-proof-pattern-ctors-list, core-proof-term-origins, core-proof-build-edges, core-proof-verify-from-root
 
   sct-opt-concat :: Option (List SizeGraph) -> Option (List SizeGraph) -> Option (List SizeGraph)
@@ -71,6 +71,12 @@ module Cinch.Core.Sct where
     [] -> False
     (SGEdge i j s) : rest -> (i == j && s) || sg-has-strict-diag rest
 
+  data SctResult where
+    SctOk :: SctResult
+    SctNonTerminating :: SizeGraph -> SctResult
+    SctArityLimit :: SctResult
+    SctClosureLimit :: SctResult
+
   sg-valid-self :: SizeGraph -> Bool
   sg-valid-self g = case g of
     SizeGraph c k sa da edges ->
@@ -79,16 +85,47 @@ module Cinch.Core.Sct where
         Some sq -> if sg-equal sq g then sg-has-strict-diag edges else True
         None -> True
 
-  sgedge-key :: List SGEdge -> String
-  sgedge-key edges = case edges of
-    [] -> ""
-    (SGEdge s d st) : rest ->
-      nat-to-string s <> "," <> nat-to-string d <> "," <> (if st then "1;" else "0;") <> sgedge-key rest
+  sg-hash-step :: Int -> Nat -> Int
+  sg-hash-step acc v = int-rem (acc * 131 + nat-to-int v + 1) 1073741827
 
-  sg-key :: SizeGraph -> String
-  sg-key g = case g of
+  sgedges-hash :: Int -> List SGEdge -> Int
+  sgedges-hash acc edges = case edges of
+    [] -> acc
+    (SGEdge s d st) : rest ->
+      let h1 = sg-hash-step acc s in
+      let h2 = sg-hash-step h1 d in
+      let h3 = sg-hash-step h2 (if st then 2 else 1) in
+      sgedges-hash h3 rest
+
+  sg-hash :: SizeGraph -> Nat
+  sg-hash g = case g of
     SizeGraph c k sa da edges ->
-      nat-to-string c <> ":" <> nat-to-string k <> ":" <> nat-to-string sa <> ":" <> nat-to-string da <> "|" <> sgedge-key edges
+      let h1 = sg-hash-step 17 c in
+      let h2 = sg-hash-step h1 k in
+      let h3 = sg-hash-step h2 sa in
+      let h4 = sg-hash-step h3 da in
+      let raw = sgedges-hash h4 edges in
+      if raw >= 0 then nat-from-int raw else 0
+
+  sg-list-has :: SizeGraph -> List SizeGraph -> Bool
+  sg-list-has g xs = case xs of
+    [] -> False
+    first : rest -> sg-equal g first || sg-list-has g rest
+
+  sg-bucket-get :: Nat -> HashMap Nat (List SizeGraph) -> List SizeGraph
+  sg-bucket-get key m = case hash-map-lookup key m of
+    Some xs -> xs
+    None -> []
+
+  sg-bucket-push :: Nat -> SizeGraph -> HashMap Nat (List SizeGraph) -> HashMap Nat (List SizeGraph)
+  sg-bucket-push key g m = hash-map-insert key (g : sg-bucket-get key m) m
+
+  data SctState where
+    SctState :: HashMap Nat (List SizeGraph) -> HashMap Nat (List SizeGraph) -> HashMap Nat (List SizeGraph) -> List SizeGraph -> Nat -> SctState
+
+  data SctStep where
+    SctStepOk :: SctState -> SctStep
+    SctStepFail :: SctResult -> SctStep
 
   sct-arities-valid :: List Nat -> Bool
   sct-arities-valid arities = case arities of
@@ -106,56 +143,115 @@ module Cinch.Core.Sct where
       (Some ea, Some eb) -> ea == sa && eb == da
       other -> False
 
-  sct-seed :: List Nat -> List SizeGraph -> HashMap String SizeGraph -> List SizeGraph -> List SizeGraph -> Nat -> Option (HashMap String SizeGraph, List SizeGraph, List SizeGraph, Nat)
-  sct-seed arities calls seen work all count = case calls of
-    [] -> Some (seen, work, all, count)
+  sct-insert-graph :: SizeGraph -> SctState -> SctStep
+  sct-insert-graph g st = case st of
+    SctState seen by-caller by-callee work count ->
+      if not (sg-valid-self g) then SctStepFail (SctNonTerminating g)
+      else
+        let h = sg-hash g in
+        let bucket = sg-bucket-get h seen in
+        if sg-list-has g bucket then SctStepOk st
+        else if count >= 512 then SctStepFail SctClosureLimit
+        else case g of
+          SizeGraph c k _ _ _ ->
+            SctStepOk (SctState (hash-map-insert h (g : bucket) seen) (sg-bucket-push c g by-caller) (sg-bucket-push k g by-callee) (g : work) (count + 1))
+
+  sct-seed :: List Nat -> List SizeGraph -> SctState -> SctStep
+  sct-seed arities calls st = case calls of
+    [] -> SctStepOk st
     g : rest ->
-      if not (sct-graph-fits arities g && sg-valid-self g) then None
-      else
-        let k = sg-key g in
-        case hash-map-lookup k seen of
-          Some _ -> sct-seed arities rest seen work all count
-          None ->
-            if count >= 512 then None
-            else sct-seed arities rest (hash-map-insert k g seen) (g : work) (g : all) (count + 1)
+      if not (sct-graph-fits arities g) then SctStepFail (SctNonTerminating g)
+      else case sct-insert-graph g st of
+        SctStepFail err -> SctStepFail err
+        SctStepOk next -> sct-seed arities rest next
 
-  sct-push-comp :: Option SizeGraph -> HashMap String SizeGraph -> List SizeGraph -> List SizeGraph -> Nat -> Option (HashMap String SizeGraph, List SizeGraph, List SizeGraph, Nat)
-  sct-push-comp comp-opt seen work all count = case comp-opt of
-    None -> Some (seen, work, all, count)
-    Some comp ->
-      if not (sg-valid-self comp) then None
-      else
-        let k = sg-key comp in
-        case hash-map-lookup k seen of
-          Some _ -> Some (seen, work, all, count)
-          None ->
-            if count >= 512 then None
-            else Some (hash-map-insert k comp seen, comp : work, comp : all, count + 1)
+  sct-push-comp :: Option SizeGraph -> SctState -> SctStep
+  sct-push-comp comp-opt st = case comp-opt of
+    None -> SctStepOk st
+    Some comp -> sct-insert-graph comp st
 
-  sct-compose-with :: SizeGraph -> List SizeGraph -> HashMap String SizeGraph -> List SizeGraph -> List SizeGraph -> Nat -> Option (HashMap String SizeGraph, List SizeGraph, List SizeGraph, Nat)
-  sct-compose-with g scan seen work all count = case scan of
-    [] -> Some (seen, work, all, count)
-    h : rest -> case sct-push-comp (sg-compose g h) seen work all count of
-      None -> None
-      Some (s1, w1, a1, c1) -> case sct-push-comp (sg-compose h g) s1 w1 a1 c1 of
-        None -> None
-        Some (s2, w2, a2, c2) -> sct-compose-with g rest s2 w2 a2 c2
+  sct-compose-forward :: SizeGraph -> List SizeGraph -> SctState -> SctStep
+  sct-compose-forward g nexts st = case nexts of
+    [] -> SctStepOk st
+    next : rest -> case sct-push-comp (sg-compose g next) st of
+      SctStepFail err -> SctStepFail err
+      SctStepOk next-st -> sct-compose-forward g rest next-st
 
-  sct-loop :: List SizeGraph -> HashMap String SizeGraph -> List SizeGraph -> Nat -> Bool
-  sct-loop work seen all count = case work of
-    [] -> True
-    g : rest -> case sct-compose-with g all seen rest all count of
-      None -> False
-      Some (s1, w1, a1, c1) -> sct-loop w1 s1 a1 c1
+  sct-compose-backward :: List SizeGraph -> SizeGraph -> SctState -> SctStep
+  sct-compose-backward prevs g st = case prevs of
+    [] -> SctStepOk st
+    prev : rest -> case sct-push-comp (sg-compose prev g) st of
+      SctStepFail err -> SctStepFail err
+      SctStepOk next-st -> sct-compose-backward rest g next-st
+
+  sct-loop :: SctState -> SctResult
+  sct-loop st = case st of
+    SctState seen by-caller by-callee work count -> case work of
+      [] -> SctOk
+      g : rest ->
+        let base = SctState seen by-caller by-callee rest count in
+        case g of
+          SizeGraph c k _ _ _ ->
+            let nexts = sg-bucket-get k by-caller in
+            let prevs = sg-bucket-get c by-callee in
+            (case sct-compose-forward g nexts base of
+              SctStepFail err -> err
+              SctStepOk st1 -> case sct-compose-backward prevs g st1 of
+                SctStepFail err -> err
+                SctStepOk st2 -> sct-loop st2)
+
+  sct-verify-witness :: List Nat -> List SizeGraph -> SctResult
+  sct-verify-witness arities calls = case calls of
+    [] -> SctOk
+    _ : _ ->
+      if not (sct-arities-valid arities) then SctArityLimit
+      else case sct-seed arities calls (SctState hash-map-empty hash-map-empty hash-map-empty [] 0) of
+        SctStepFail err -> err
+        SctStepOk st -> sct-loop st
 
   sct-verify :: List Nat -> List SizeGraph -> Bool
-  sct-verify arities calls = case calls of
-    [] -> True
-    _ : _ ->
-      if not (sct-arities-valid arities) then False
-      else case sct-seed arities calls hash-map-empty [] [] 0 of
-        None -> False
-        Some (seen, work, all, count) -> sct-loop work seen all count
+  sct-verify arities calls = case sct-verify-witness arities calls of
+    SctOk -> True
+    other -> False
+
+  sct-nth-name :: Nat -> List String -> String
+  sct-nth-name idx names = case names of
+    [] -> "function"
+    first : rest -> if idx == 0 then first else sct-nth-name (idx - 1) rest
+
+  sct-join-sep :: String -> List String -> String
+  sct-join-sep sep items = case items of
+    [] -> ""
+    [x] -> x
+    first : rest -> first <> sep <> sct-join-sep sep rest
+
+  sct-targets-for :: Nat -> List SGEdge -> List String
+  sct-targets-for src edges = case edges of
+    [] -> []
+    (SGEdge s d st) : rest ->
+      let more = sct-targets-for src rest in
+      if s == src then ("param#" <> nat-to-string d <> (if st then " (<)" else " (<=)")) : more else more
+
+  sct-describe-params :: Nat -> Nat -> List SGEdge -> List String
+  sct-describe-params col arity edges =
+    if col >= arity then []
+    else
+      let targets = sct-targets-for col edges in
+      let desc = case targets of [] -> "param#" <> nat-to-string col <> " -> unbounded"; _ : _ -> "param#" <> nat-to-string col <> " -> " <> sct-join-sep "/" targets in
+      desc : sct-describe-params (col + 1) arity edges
+
+  sct-describe-failure :: List String -> SctResult -> String
+  sct-describe-failure names res = case res of
+    SctOk -> ""
+    SctArityLimit -> "function arity exceeds size-change termination limit (32 parameters)"
+    SctClosureLimit -> "size-change graph closure exceeded 512 graphs"
+    SctNonTerminating g -> case g of
+      SizeGraph c _ sa _ edges ->
+        let fn-name = sct-nth-name c names in
+        let mappings = sct-describe-params 0 sa edges in
+        case mappings of
+          [] -> "idempotent call cycle on `" <> fn-name <> "` has no parameters to decrease"
+          _ : _ -> "idempotent call cycle on `" <> fn-name <> "` has no strictly decreasing parameter (" <> sct-join-sep ", " mappings <> ")"
 
   -- Core proof subcomponent origin, constructor reconstruction, and SCC helpers.
   data CoreCtorOrigin where
