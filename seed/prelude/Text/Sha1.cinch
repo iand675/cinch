@@ -13,6 +13,7 @@ module Text.Sha1 where
   import Data.Bytes
   import Data.Machine
   import Data.Nat
+  import Data.Option
   import Data.Result
   import Data.String
   import Data.Wide
@@ -24,11 +25,11 @@ module Text.Sha1 where
   export Sha1StateError, InvalidSha1StateIdentifier, InvalidSha1StateSize, sha1-state-error-message
 
   -- | Digest size in bytes, always 20.
-  sha1-size :: Nat
+  sha1-size :: U64
   sha1-size = 20
 
   -- | Compression block size in bytes, always 64.
-  sha1-block-size :: Nat
+  sha1-block-size :: U64
   sha1-block-size = 64
 
   -- | Private chaining value: five unsigned 32-bit words a through e.
@@ -109,10 +110,16 @@ module Text.Sha1 where
   join :: Bytes -> Bytes -> Bytes
   join first last = do
     let
-      n = bytes-len first
-      out = bytes-new (n + bytes-len last)
-    bytes-copy-range out first 0 0 n
-    bytes-copy-range out last n 0 (bytes-len last)
+      n1 = bytes-len-i64 first
+      n2 = bytes-len-i64 last
+      total = case checked-add-i64 n1 n2 of
+        Some t -> t
+        None -> 9223372036854775807
+      out = if 0 <= total then bytes-new (nat-from-i64 total) else bytes-new 0
+      n = nat-from-i64 n1
+      m = nat-from-i64 n2
+    if n <= bytes-len out && n <= bytes-len first then bytes-copy-range out first 0 0 n else ()
+    if n + m <= bytes-len out && m <= bytes-len last then bytes-copy-range out last n 0 m else ()
     out
 
   -- | Return the initial state, preserving the supplied state.
@@ -120,11 +127,11 @@ module Text.Sha1 where
   sha1-state-reset state = sha1-state
 
   -- | Digest size in bytes, always 20.
-  sha1-state-size :: Sha1State -> Nat
+  sha1-state-size :: Sha1State -> U64
   sha1-state-size state = sha1-size
 
   -- | Compression block size in bytes, always 64.
-  sha1-state-block-size :: Sha1State -> Nat
+  sha1-state-block-size :: Sha1State -> U64
   sha1-state-block-size state = sha1-block-size
 
   -- | Choose one or two complete finalization blocks: the 0x80 mark and 8 length bytes must fit.
@@ -198,13 +205,13 @@ module Text.Sha1 where
     -- | The four-byte sha/version identifier is absent or does not match.
     InvalidSha1StateIdentifier :: Sha1StateError
     -- | Expected complete checkpoint length and actual input length, in that order.
-    InvalidSha1StateSize :: Nat -> Nat -> Sha1StateError
+    InvalidSha1StateSize :: U64 -> U64 -> Sha1StateError
 
   -- | Render identifier errors or complete required and actual checkpoint byte lengths.
   sha1-state-error-message :: Sha1StateError -> String
   sha1-state-error-message error = case error of
     InvalidSha1StateIdentifier -> "SHA-1 state identifier is invalid"
-    InvalidSha1StateSize expected actual -> string-concat "SHA-1 state requires " (string-concat (nat-to-string expected) (string-concat " bytes; received " (nat-to-string actual)))
+    InvalidSha1StateSize expected actual -> string-concat "SHA-1 state requires " (string-concat (string-from-u64 expected) (string-concat " bytes; received " (string-from-u64 actual)))
 
   -- | Read one network-order chaining word after checking its complete interval.
   read-word :: Bytes -> Nat -> U32
@@ -214,16 +221,18 @@ module Text.Sha1 where
   -- Identifier checks precede exact-size checks; unused tail bytes are ignored and saved as zeros.
   sha1-state-load :: Bytes -> Result Sha1StateError Sha1State
   sha1-state-load input =
-    if 4 <= bytes-len input then
-      if bytes-get input 0 == 115 && bytes-get input 1 == 104 && bytes-get input 2 == 97 && bytes-get input 3 == 1 then
-        if bytes-len input == 96 then case binary-read-u64 BigEndian input 88 of
-          Err error -> Err (InvalidSha1StateSize 96 (bytes-len input))
+    let len = bytes-len-i64 input in
+    if 4 <= len then
+      if eq-u8 (bytes-get-u8-at input 0) 115 && eq-u8 (bytes-get-u8-at input 1) 104 && eq-u8 (bytes-get-u8-at input 2) 97 && eq-u8 (bytes-get-u8-at input 3) 1 then
+        let actual = wrapping-i64-to-u64 len in
+        if eq-i64 len 96 then case binary-read-u64 BigEndian input 88 of
+          Err error -> Err (InvalidSha1StateSize 96 actual)
           Ok count ->
             let
               n = u8-to-nat (wrapping-u64-to-u8 (count & 63))
               words = Words160 (read-word input 4) (read-word input 8) (read-word input 12) (read-word input 16) (read-word input 20)
             in Ok (State160 count (part input 24 n) words)
-        else Err (InvalidSha1StateSize 96 (bytes-len input))
+        else Err (InvalidSha1StateSize 96 actual)
       else Err InvalidSha1StateIdentifier
     else Err InvalidSha1StateIdentifier
 

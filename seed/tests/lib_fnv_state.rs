@@ -202,6 +202,7 @@ module Main where
   import Text.Fnv.State
   import Text.Binary
   import Text.Hex
+  import Data.Machine (wrapping-i64-to-u64, wrapping-add-u64)
   import Effect.Fnv
   import Effect.Stream
   -- | Select one of six fixed-width variants in fixture order.
@@ -247,7 +248,7 @@ module Main where
     let state = fnv-state-update base bytes in
     same (fnv-state-sum state) expected && same (fnv-state-save state) (input saved)
       && same (fnv-state-save base) (input initial-save) && same (fnv-state-save (fnv-state-reset state)) (input initial-save)
-      && fnv-state-size state == bytes-len expected && fnv-state-block-size state == 1
+      && fnv-state-size state == wrapping-i64-to-u64 (bytes-len-i64 expected) && fnv-state-block-size state == 1
       && same (fnv-state-save (fnv-state-update base (part bytes 0 mid))) (input checkpoint)
       && same (fnv-state-append (input "aabbcc") state) (input appended)
       && same (fnv-state-append-save (input "aabbcc") state) (input appended-save)
@@ -263,7 +264,7 @@ module Main where
     case fnv-state-load base b of
       Ok state -> kind == 0 && same (fnv-state-save state) b
       Err InvalidFnvStateIdentifier -> kind == 1
-      Err (InvalidFnvStateSize expected actual) -> kind == 2 && expected == 4 + fnv-state-size base && actual == bytes-len b
+      Err (InvalidFnvStateSize expected actual) -> kind == 2 && expected == wrapping-add-u64 4 (fnv-state-size base) && actual == wrapping-i64-to-u64 (bytes-len-i64 b)
   -- | Mutate every returned or supplied byte carrier after consumption and retain earlier scalar states.
   aliases :: Bool
   aliases = let raw = string-to-bytes "hello" in let state = fnv-state-update fnv128a-state raw in

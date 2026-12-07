@@ -286,7 +286,7 @@ module Main where
     Ok state -> kind == 0 && same (ALG-state-save state) (input text)
     Err error -> case error of
       InvalidMODULEStateIdentifier -> kind == 1
-      InvalidMODULEStateSize expected actual -> kind == 2 && expected == CHECKPOINT_SIZE && actual == bytes-len (input text)
+      InvalidMODULEStateSize expected actual -> kind == 2 && expected == CHECKPOINT_SIZE && actual == wrapping-i64-to-u64 (bytes-len-i64 (input text))
   -- | Mutating caller buffers after updates, digests or saves never changes a retained state.
   aliases :: Unit -> Bool
   aliases unit =

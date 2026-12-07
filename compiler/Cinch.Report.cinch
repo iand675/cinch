@@ -8,12 +8,24 @@
 module Cinch.Report where
 
   import Text.Lex (Span, span-start, span-end, span-line, span-col, bytes-slice)
-  import Data.String (utf8-valid-from, StringBuilder, sb-with-capacity, sb-push-str, sb-push-ascii, sb-finish)
+  import Data.Machine (max-bound-u64, eq-u64, checked-u64-to-i64, wrapping-i64-to-u64)
+  import Data.Nat (checked-nat-to-i64, nat-from-i64)
+  import Data.String (utf8-valid-from, StringBuilder, sb-with-capacity, sb-push-str, sb-push-ascii, sb-finish, string-from-u64)
   import Data.Char (is-ascii-lower)
   import Text.Scan (string-starts-with, string-drop, string-contains)
   import Text.Show (Show, show, nat-to-string)
   import Relation.Eq (Eq)
   import Cinch.Ast (span-join, span-here)
+
+  report-nat-to-u64 :: Nat -> U64
+  report-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
+  report-u64-to-nat :: U64 -> Nat
+  report-u64-to-nat u = case checked-u64-to-i64 u of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None -> 0
 
   -- A diagnostic carries its rung, source span, and rendered message.
   -- Pure algebraic data (no closure fields) so diagnostics and stores
@@ -25,10 +37,10 @@ module Cinch.Report where
 
   implicit instance Eq_Diagnostic :: Eq Diagnostic where
     (==) a b = a.rung == b.rung
-      && span-start a.span == span-start b.span
-      && span-end a.span == span-end b.span
-      && span-line a.span == span-line b.span
-      && span-col a.span == span-col b.span
+      && eq-u64 (span-start a.span) (span-start b.span)
+      && eq-u64 (span-end a.span) (span-end b.span)
+      && eq-u64 (span-line a.span) (span-line b.span)
+      && eq-u64 (span-col a.span) (span-col b.span)
       && a.message == b.message
     (/=) a b = not (a == b)
 
@@ -38,9 +50,9 @@ module Cinch.Report where
   -- Push `line:col` directly into a linear StringBuilder.
   push-position :: Span -> StringBuilder %1 -> StringBuilder
   push-position s sb =
-    let sb1 = sb-push-str sb (nat-to-string (span-line s)) in
+    let sb1 = sb-push-str sb (string-from-u64 (span-line s)) in
     let sb2 = sb-push-ascii sb1 58 in
-    sb-push-str sb2 (nat-to-string (span-col s))
+    sb-push-str sb2 (string-from-u64 (span-col s))
 
   -- `line:col`, the position a reader navigates to.
   render-position :: Span -> String
@@ -55,10 +67,10 @@ module Cinch.Report where
     let sb3 = push-position (d.span) sb2 in
     let sb4 = sb-push-str sb3 ": " in
     if string-starts-with "name is not in scope: " message then
-      let name = string-drop (string-length "name is not in scope: ") message in
+      let name = string-drop (report-nat-to-u64 (string-length "name is not in scope: ")) message in
       sb-push-ascii (sb-push-str (sb-push-str (sb-push-str (sb-push-str sb4 "unknown name ") name) " (") message) 41
     else if string-starts-with "unknown type constructor or unbound type variable: " message then
-      let name = string-drop (string-length "unknown type constructor or unbound type variable: ") message in
+      let name = string-drop (report-nat-to-u64 (string-length "unknown type constructor or unbound type variable: ")) message in
       let variable = case unpack name of first : rest -> is-ascii-lower first && not (string-contains "." name); [] -> False in
       let prefix = if variable then "unknown type variable " else "unknown type " in
       sb-push-ascii (sb-push-str (sb-push-str (sb-push-str (sb-push-str sb4 prefix) name) " (") message) 41
@@ -109,7 +121,7 @@ module Cinch.Report where
     let start = offset + bytes-len prefix in
     if end <= bytes-len source then
       if start < end then
-        if origin-prefix prefix source offset 0 then string-from-bytes (bytes-slice source start end) else None
+        if origin-prefix prefix source offset 0 then string-from-bytes (bytes-slice source (report-nat-to-u64 start) (report-nat-to-u64 end)) else None
       else None
     else None
   origin-at :: Nat -> Bytes -> Bytes -> Nat -> Nat -> String -> Nat -> Option (String, Nat)
@@ -124,7 +136,7 @@ module Cinch.Report where
   push-source-diagnostic :: Bytes -> Bytes -> Diagnostic -> StringBuilder %1 -> StringBuilder
   push-source-diagnostic prefix source diagnostic sb =
     let sb1 = push-diagnostic diagnostic sb in
-    case origin-at (span-line (diagnostic.span)) prefix source 0 1 "" 0 of
+    case origin-at (report-u64-to-nat (span-line (diagnostic.span))) prefix source 0 1 "" 0 of
       None -> sb1
       Some (path, line) ->
         let sb2 = sb-push-str sb1 " (in " in
@@ -132,7 +144,7 @@ module Cinch.Report where
         let sb4 = sb-push-ascii sb3 58 in
         let sb5 = sb-push-str sb4 (nat-to-string line) in
         let sb6 = sb-push-ascii sb5 58 in
-        let sb7 = sb-push-str sb6 (nat-to-string (span-col (diagnostic.span))) in
+        let sb7 = sb-push-str sb6 (string-from-u64 (span-col (diagnostic.span))) in
         sb-push-ascii sb7 41
   render-source-diagnostic :: Bytes -> Bytes -> Diagnostic -> String
   render-source-diagnostic prefix source diagnostic =

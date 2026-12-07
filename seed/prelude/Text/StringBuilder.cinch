@@ -42,7 +42,7 @@ module Text.StringBuilder where
   export sb-sink-push-char, sb-sink-push-ascii, sb-sink-push-i64, sb-sink-push-u64, sb-sink-push-hex-u64
   export sb-sink-push-nat, sb-sink-push-int
   export with-string-sink, with-string-span-sink
-  export doc-empty, doc-str, doc-line, doc-strs, doc-char, doc-i64, doc-nat, doc-int
+  export doc-empty, doc-str, doc-line, doc-strs, doc-char, doc-i64, doc-u64, doc-hex-u64, doc-nat, doc-int
   export doc-join, doc-run, doc-run-with-capacity
   export fd-write-all-span, with-bytes-sink-fd, with-string-sink-fd
   export with-bytes-sink-file, with-string-sink-file
@@ -97,6 +97,12 @@ module Text.StringBuilder where
 
   doc-i64 :: I64 -> StringDoc
   doc-i64 x = MkStringDoc (\sb -> sb-push-i64 sb x)
+
+  doc-u64 :: U64 -> StringDoc
+  doc-u64 x = MkStringDoc (\sb -> sb-push-u64 sb x)
+
+  doc-hex-u64 :: U64 -> StringDoc
+  doc-hex-u64 x = MkStringDoc (\sb -> sb-push-hex-u64 sb x)
 
   doc-nat :: Nat -> StringDoc
   doc-nat n = MkStringDoc (\sb -> sb-push-nat sb n)

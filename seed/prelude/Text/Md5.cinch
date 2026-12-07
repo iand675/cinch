@@ -13,6 +13,7 @@ module Text.Md5 where
   import Data.Bytes
   import Data.Machine
   import Data.Nat
+  import Data.Option
   import Data.Result
   import Data.String
   import Data.Wide
@@ -24,11 +25,11 @@ module Text.Md5 where
   export Md5StateError, InvalidMd5StateIdentifier, InvalidMd5StateSize, md5-state-error-message
 
   -- | Digest size in bytes, always 16.
-  md5-size :: Nat
+  md5-size :: U64
   md5-size = 16
 
   -- | Compression block size in bytes, always 64.
-  md5-block-size :: Nat
+  md5-block-size :: U64
   md5-block-size = 64
 
   -- | Private chaining value: four unsigned 32-bit words a through d.
@@ -109,10 +110,16 @@ module Text.Md5 where
   join :: Bytes -> Bytes -> Bytes
   join first last = do
     let
-      n = bytes-len first
-      out = bytes-new (n + bytes-len last)
-    bytes-copy-range out first 0 0 n
-    bytes-copy-range out last n 0 (bytes-len last)
+      n1 = bytes-len-i64 first
+      n2 = bytes-len-i64 last
+      total = case checked-add-i64 n1 n2 of
+        Some t -> t
+        None -> 9223372036854775807
+      out = if 0 <= total then bytes-new (nat-from-i64 total) else bytes-new 0
+      n = nat-from-i64 n1
+      m = nat-from-i64 n2
+    if n <= bytes-len out && n <= bytes-len first then bytes-copy-range out first 0 0 n else ()
+    if n + m <= bytes-len out && m <= bytes-len last then bytes-copy-range out last n 0 m else ()
     out
 
   -- | Return the initial state, preserving the supplied state.
@@ -120,11 +127,11 @@ module Text.Md5 where
   md5-state-reset state = md5-state
 
   -- | Digest size in bytes, always 16.
-  md5-state-size :: Md5State -> Nat
+  md5-state-size :: Md5State -> U64
   md5-state-size state = md5-size
 
   -- | Compression block size in bytes, always 64.
-  md5-state-block-size :: Md5State -> Nat
+  md5-state-block-size :: Md5State -> U64
   md5-state-block-size state = md5-block-size
 
   -- | Choose one or two complete finalization blocks: the 0x80 mark and 8 length bytes must fit.
@@ -205,13 +212,13 @@ module Text.Md5 where
     -- | The four-byte md5/version identifier is absent or does not match.
     InvalidMd5StateIdentifier :: Md5StateError
     -- | Expected complete checkpoint length and actual input length, in that order.
-    InvalidMd5StateSize :: Nat -> Nat -> Md5StateError
+    InvalidMd5StateSize :: U64 -> U64 -> Md5StateError
 
   -- | Render identifier errors or complete required and actual checkpoint byte lengths.
   md5-state-error-message :: Md5StateError -> String
   md5-state-error-message error = case error of
     InvalidMd5StateIdentifier -> "MD5 state identifier is invalid"
-    InvalidMd5StateSize expected actual -> string-concat "MD5 state requires " (string-concat (nat-to-string expected) (string-concat " bytes; received " (nat-to-string actual)))
+    InvalidMd5StateSize expected actual -> string-concat "MD5 state requires " (string-concat (string-from-u64 expected) (string-concat " bytes; received " (string-from-u64 actual)))
 
   -- | Read one network-order chaining word after checking its complete interval.
   read-word :: Bytes -> Nat -> U32
@@ -221,16 +228,18 @@ module Text.Md5 where
   -- Identifier checks precede exact-size checks; unused tail bytes are ignored and saved as zeros.
   md5-state-load :: Bytes -> Result Md5StateError Md5State
   md5-state-load input =
-    if 4 <= bytes-len input then
-      if bytes-get input 0 == 109 && bytes-get input 1 == 100 && bytes-get input 2 == 53 && bytes-get input 3 == 1 then
-        if bytes-len input == 92 then case binary-read-u64 BigEndian input 84 of
-          Err error -> Err (InvalidMd5StateSize 92 (bytes-len input))
+    let len = bytes-len-i64 input in
+    if 4 <= len then
+      if eq-u8 (bytes-get-u8-at input 0) 109 && eq-u8 (bytes-get-u8-at input 1) 100 && eq-u8 (bytes-get-u8-at input 2) 53 && eq-u8 (bytes-get-u8-at input 3) 1 then
+        let actual = wrapping-i64-to-u64 len in
+        if eq-i64 len 92 then case binary-read-u64 BigEndian input 84 of
+          Err error -> Err (InvalidMd5StateSize 92 actual)
           Ok count ->
             let
               n = u8-to-nat (wrapping-u64-to-u8 (count & 63))
               words = Words128 (read-word input 4) (read-word input 8) (read-word input 12) (read-word input 16)
             in Ok (State128 count (part input 20 n) words)
-        else Err (InvalidMd5StateSize 92 (bytes-len input))
+        else Err (InvalidMd5StateSize 92 actual)
       else Err InvalidMd5StateIdentifier
     else Err InvalidMd5StateIdentifier
 

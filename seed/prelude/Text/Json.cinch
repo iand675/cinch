@@ -329,8 +329,8 @@ module Text.Json where
     EUnexpected s1 u1 x1 -> case b of
       EFail s2 m -> b
       EUnexpected s2 u2 x2 ->
-        if lt-i64 (nat-cmp (span-start s1) (span-start s2)) 0 then b
-        else if lt-i64 (nat-cmp (span-start s2) (span-start s1)) 0 then a
+        if lt-u64 (span-start s1) (span-start s2) then b
+        else if lt-u64 (span-start s2) (span-start s1) then a
         else EUnexpected s1 u1 (merge-item-list x1 x2)
 
   merge-item-list :: List ErrorItem -> List ErrorItem -> List ErrorItem
@@ -342,8 +342,11 @@ module Text.Json where
   -- Cursor primitives.
   -- ---------------------------------------------------------------------------
 
+  json-nat-to-u64 :: Nat -> U64
+  json-nat-to-u64 n = if n <= 9223372036854775807 then wrapping-i64-to-u64 (nat-to-i64 n) else max-bound-u64
+
   pos-span :: JState -> Span
-  pos-span s = Span (state-off s) (state-off s) (state-line s) (state-col s)
+  pos-span s = Span (json-nat-to-u64 (state-off s)) (json-nat-to-u64 (state-off s)) (json-nat-to-u64 (state-line s)) (json-nat-to-u64 (state-col s))
 
   peek-byte :: JState -> Option Nat
   peek-byte s =
@@ -620,7 +623,7 @@ module Text.Json where
       JScanPlain end after ->
         let src = state-src s1 in
         if end <= bytes-len src then
-          case string-from-bytes (bytes-slice src (state-off s1) end) of
+          case string-from-bytes (bytes-slice src (json-nat-to-u64 (state-off s1)) (json-nat-to-u64 end)) of
             Some t -> JOk True t after Nil
             -- Unreachable: the scan decoded every byte it stepped over, so
             -- the span is valid UTF-8. The character scanner is the honest
@@ -657,15 +660,15 @@ module Text.Json where
       if nat-cmp b 34 == 0 then JScanPlain i (JState src (i + 1) line (c + 1))
       else if nat-cmp b 92 == 0 then JScanEscaped
       else if nat-cmp b 32 < 0 then
-        JScanRefused (EUnexpected (Span i i line c) (Some (byte-item b)) (label-items "string character"))
+        JScanRefused (EUnexpected (Span (json-nat-to-u64 i) (json-nat-to-u64 i) (json-nat-to-u64 line) (json-nat-to-u64 c)) (Some (byte-item b)) (label-items "string character"))
       else if nat-cmp b 128 < 0 then scan-string-plain-from src (i + 1) line (c + 1)
       else case utf8-at src i of
         -- A decoded scalar is one column whatever its width: the lead byte
         -- advances the column and its continuation bytes do not.
         Some pair -> case pair of
           (_, w) -> scan-string-plain-from src (i + w) line (c + 1)
-        None -> JScanRefused (EUnexpected (Span i i line c) (Some (byte-item b)) (label-items "string character"))
-    else JScanRefused (EUnexpected (Span i i line c) (Some IEnd) (label-items "string"))
+        None -> JScanRefused (EUnexpected (Span (json-nat-to-u64 i) (json-nat-to-u64 i) (json-nat-to-u64 line) (json-nat-to-u64 c)) (Some (byte-item b)) (label-items "string character"))
+    else JScanRefused (EUnexpected (Span (json-nat-to-u64 i) (json-nat-to-u64 i) (json-nat-to-u64 line) (json-nat-to-u64 c)) (Some IEnd) (label-items "string"))
 
   scan-string-body :: JState -> List Char -> JReply String
   scan-string-body s acc = case peek-byte s of
@@ -831,7 +834,7 @@ module Text.Json where
     let src = state-src s in
     if off <= bytes-len src then
       let begin = state-off origin in
-      let raw = bytes-slice src begin off in
+      let raw = bytes-slice src (json-nat-to-u64 begin) (json-nat-to-u64 off) in
       JOk True (number-value raw) s Nil
     else num-err origin s None
 
@@ -992,7 +995,7 @@ module Text.Json where
         JOk c text after e -> JFastText text (state-off after)
         JErr c e -> JFastTextNo
     else if end <= bytes-len src then
-      case string-from-bytes (bytes-slice src start end) of
+      case string-from-bytes (bytes-slice src (json-nat-to-u64 start) (json-nat-to-u64 end)) of
         Some text -> JFastText text (end + 1)
         None -> JFastTextNo
     else JFastTextNo

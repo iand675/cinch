@@ -37,6 +37,12 @@ module Crypto.MlDsa where
   -- Parameters and errors.
   -- ---------------------------------------------------------------------
 
+  -- | Clamp a non-negative `Nat` byte/output length into an unsigned 64-bit word.
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n =
+    if n <= 9223372036854775807 then wrapping-i64-to-u64 (nat-to-i64 n)
+    else 9223372036854775808
+
   -- | An ML-DSA parameter set from FIPS 204 Table 1.
   data MlDsaParameters where
     -- | k = 4, l = 4, eta = 2, tau = 39, beta = 78, omega = 80 (NIST security category 2).
@@ -336,7 +342,7 @@ module Crypto.MlDsa where
             ct-in = bytes-new (64 + k * param-w1-poly-bytes p)
             _ = if 64 <= bytes-len mu && 64 <= bytes-len ct-in then bytes-copy-range ct-in mu 0 0 64 else ()
             _ = w1-highbits-encode-into p w ct-in 64 k 0
-            ctilde = shake256-sum ct-in (param-ctilde-size p)
+            ctilde = shake256-sum ct-in (nat-to-u64-clamped (param-ctilde-size p))
             c-hat = sample-in-ball ctilde (param-tau p)
             _ = poly-ntt-at c-hat 0
             z = bytes-new (1024 * l)
@@ -410,7 +416,7 @@ module Crypto.MlDsa where
               ct-in = bytes-new (64 + k * param-w1-poly-bytes p)
               _ = if 64 <= bytes-len mu && 64 <= bytes-len ct-in then bytes-copy-range ct-in mu 0 0 64 else ()
               _ = use-hint-encode-into p gamma2 h az ct-in 64 k 0
-              ctilde-p = shake256-sum ct-in clen
+              ctilde-p = shake256-sum ct-in (nat-to-u64-clamped clen)
             in constant-bytes-equal ctilde ctilde-p
           else False
 
@@ -1783,16 +1789,16 @@ module Crypto.MlDsa where
       let
         seeds = bytes-new 264
         _ = fill-seeds66 seeds 0 rho-pp kappa 4
-        streams = shake256-x4-batch seeds 66 zb
+        streams = shake256-x4-batch seeds 66 (nat-to-u64-clamped zb)
         _ = unpack-mask-into p streams zb out 0 4
       in out
     else if l == 5 then
       let
         seeds = bytes-new 264
         _ = fill-seeds66 seeds 0 rho-pp kappa 4
-        streams = shake256-x4-batch seeds 66 zb
+        streams = shake256-x4-batch seeds 66 (nat-to-u64-clamped zb)
         _ = unpack-mask-into p streams zb out 0 4
-        v4 = shake256-sum (seed66 rho-pp (kappa + 4)) zb
+        v4 = shake256-sum (seed66 rho-pp (kappa + 4)) (nat-to-u64-clamped zb)
         _ = unpack-z-poly-into p v4 0 out 4096
       in out
     else
@@ -1800,7 +1806,7 @@ module Crypto.MlDsa where
         seeds = bytes-new 528
         _ = fill-seeds66 seeds 0 rho-pp kappa l
         _ = put-seed66 seeds 7 rho-pp kappa
-        streams = shake256-x8-batch seeds 66 zb
+        streams = shake256-x8-batch seeds 66 (nat-to-u64-clamped zb)
         _ = unpack-mask-into p streams zb out 0 l
       in out
 

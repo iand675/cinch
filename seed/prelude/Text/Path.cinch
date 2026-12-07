@@ -22,22 +22,77 @@ module Text.Path where
   export PathPatternError, InvalidPathPattern, path-pattern-error-message
   export PathPattern, path-pattern, path-pattern-match, path-match
 
+  -- | Length of a Bytes buffer as U64.
+  bytes-len-u64 :: Bytes -> U64
+  bytes-len-u64 b = wrapping-i64-to-u64 (bytes-len-i64 b)
+
+  -- | Allocate Bytes from a signed length, returning empty on negative sizes.
+  alloc-bytes-i64 :: I64 -> Bytes
+  alloc-bytes-i64 n = if 0 <= n then bytes-new (nat-from-i64 n) else bytes-new 0
+
+  -- | Allocate Bytes from a U64 length, clamping values >= 2^63 to i64::MAX so heap checks catch OOM instead of wrapping.
+  alloc-bytes-u64 :: U64 -> Bytes
+  alloc-bytes-u64 n = case checked-u64-to-i64 n of
+    Some ni -> alloc-bytes-i64 ni
+    None -> alloc-bytes-i64 9223372036854775807
+
+  -- | Bounded U64 addition clamping values >= 2^63 to 2^63.
+  add-bounded-u64 :: U64 -> U64 -> U64
+  add-bounded-u64 a b = case checked-add-u64 a b of
+    Some s -> if le-u64 s 9223372036854775807 then s else 9223372036854775808
+    None -> 9223372036854775808
+
+  -- | Convert a bounded U64 offset/length (< 2^63) to Nat for Stage 0 Bytes primitives.
+  u64-to-nat :: U64 -> Nat
+  u64-to-nat n = case checked-u64-to-i64 n of
+    Some ni -> (case checked-nat-from-i64 ni of Some v -> v; None -> 0)
+    None -> 0
+
+  -- | Copy a U64 slice between buffers when both bounds fit.
+  copy-slice-u64 :: Bytes -> Bytes -> U64 -> U64 -> U64 -> Unit
+  copy-slice-u64 dst src di si cnt =
+    case (checked-u64-to-i64 di, checked-u64-to-i64 si, checked-u64-to-i64 cnt) of
+      (Some dii, Some sii, Some ci) ->
+        if 0 <= dii && 0 <= sii && 0 <= ci then
+          let
+            din = nat-from-i64 dii
+            sin = nat-from-i64 sii
+            cn = nat-from-i64 ci
+          in if din + cn <= bytes-len dst && sin + cn <= bytes-len src then bytes-copy-range dst src din sin cn else ()
+        else ()
+      _ -> ()
+
+  -- | Read a byte at a U64 offset, returning 0 if out of range.
+  byte-at-u64 :: Bytes -> U64 -> U8
+  byte-at-u64 b at = case checked-u64-to-i64 at of
+    Some i -> if 0 <= i && i < bytes-len-i64 b then bytes-get-u8-at b i else 0
+    None -> 0
+
+  -- | Write a byte at a U64 offset when in range.
+  set-byte-u64 :: Bytes -> U64 -> U8 -> Unit
+  set-byte-u64 b at v = case checked-u64-to-i64 at of
+    Some i -> if 0 <= i && i < bytes-len-i64 b then bytes-set-u8-at b i v else ()
+    None -> ()
+
   -- | Copy an exact byte interval, preserving UTF-8 whenever its boundaries separate path components.
-  interval :: Bytes -> Nat -> Nat -> Bytes
-  interval input start end = if start <= end && end <= bytes-len input then
-    let out = bytes-new (end - start) in
-    let copied = bytes-copy-range out input 0 start (end - start) in out
+  interval :: Bytes -> U64 -> U64 -> Bytes
+  interval input start end = if le-u64 start end && le-u64 end (bytes-len-u64 input) then
+    let
+      count = wrapping-sub-u64 end start
+      out = alloc-bytes-u64 count
+      _ = copy-slice-u64 out input 0 start count
+    in out
     else bytes-new 0
 
   -- | Convert an already checked UTF-8 path interval to independent immutable text.
-  text-interval :: Bytes -> Nat -> Nat -> String
+  text-interval :: Bytes -> U64 -> U64 -> String
   text-interval input start end = case string-from-bytes (interval input start end) of
     Some text -> text
     None -> empty-string
 
-  -- | Convert a checked physical-buffer result to a natural offset outside the machine loop.
-  path-index :: I64 -> Nat
-  path-index value = if 0 <= value then nat-from-i64 value else 0
+  -- | Convert a checked physical-buffer result to a U64 offset outside the machine loop.
+  path-index :: I64 -> U64
+  path-index value = if 0 <= value then wrapping-i64-to-u64 value else 0
 
   -- | Classify sixteen bytes for shell metacharacters (*, ?, [, \) and return a 16-bit lane mask.
   meta-mask16 :: U128 -> U32
@@ -178,60 +233,72 @@ module Text.Path where
     else backward-tail input limit original 2
 
   -- | Find the next slash in the checked backing interval.
-  next-slash :: Bytes -> Nat -> Nat
+  next-slash :: Bytes -> U64 -> U64
   next-slash input i =
-    if i <= bytes-len input then
-      path-index (seek-forward input (nat-to-i64 i) (bytes-len-i64 input))
-    else bytes-len input
+    let len = bytes-len-i64 input in
+    case checked-u64-to-i64 i of
+      Some ii -> if 0 <= ii && le-i64 ii len then path-index (seek-forward input ii len) else wrapping-i64-to-u64 len
+      None -> wrapping-i64-to-u64 len
 
   -- | Skip repeated separators in complete sixteen-byte blocks and then an exact scalar fringe.
-  skip-slashes :: Bytes -> Nat -> Nat
+  skip-slashes :: Bytes -> U64 -> U64
   skip-slashes input i =
-    if i <= bytes-len input then
-      path-index (skip-forward input (nat-to-i64 i) (bytes-len-i64 input))
-    else bytes-len input
+    let len = bytes-len-i64 input in
+    case checked-u64-to-i64 i of
+      Some ii -> if 0 <= ii && le-i64 ii len then path-index (skip-forward input ii len) else wrapping-i64-to-u64 len
+      None -> wrapping-i64-to-u64 len
 
   -- | Remove trailing slash bytes, preserving their original byte interval for callers.
-  trim-slashes :: Bytes -> Nat -> Nat
+  trim-slashes :: Bytes -> U64 -> U64
   trim-slashes input end =
-    if end <= bytes-len input then path-index (trim-backward input (nat-to-i64 end)) else 0
+    case checked-u64-to-i64 end of
+      Some ei -> if 0 <= ei && le-i64 ei (bytes-len-i64 input) then path-index (trim-backward input ei) else 0
+      None -> 0
 
   -- | Find the byte immediately after the last slash in a complete prefix, or zero.
-  after-last-slash :: Bytes -> Nat -> Nat
+  after-last-slash :: Bytes -> U64 -> U64
   after-last-slash input end =
-    if end <= bytes-len input then path-index (seek-backward input (nat-to-i64 end)) else 0
+    case checked-u64-to-i64 end of
+      Some ei -> if 0 <= ei && le-i64 ei (bytes-len-i64 input) then path-index (seek-backward input ei) else 0
+      None -> 0
 
   -- | Whether a path starts with /; no normalization or filesystem lookup is performed.
   path-is-absolute :: String -> Bool
-  path-is-absolute path = case string-char-at path 0 of Some char -> char-code char == 47; None -> False
+  path-is-absolute path = case string-char-at path 0 of Some char -> eq-u32 (char-to-u32 char) 47; None -> False
 
   -- | Return the final nonempty component, / for slash-only paths, and . for empty input.
   path-base :: String -> String
   path-base path =
-    let input = string-to-bytes path in let end = trim-slashes input (bytes-len input) in
-    if end == 0 then (if bytes-len input == 0 then "." else "/")
+    let
+      input = string-to-bytes path
+      n = bytes-len-u64 input
+      end = trim-slashes input n
+    in if eq-u64 end 0 then (if eq-u64 n 0 then "." else "/")
     else text-interval input (after-last-slash input end) end
 
   -- | Split immediately after the final slash, preserving repeated and trailing separators.
   path-split :: String -> (String, String)
   path-split path =
-    let input = string-to-bytes path in let n = bytes-len input in
+    let input = string-to-bytes path in let n = bytes-len-u64 input in
     let at = after-last-slash input n in (text-interval input 0 at, text-interval input at n)
 
   -- | Return the cleaned directory portion, using . when no directory is present.
   path-dir :: String -> String
   path-dir path =
-    let input = string-to-bytes path in clean-bytes (interval input 0 (after-last-slash input (bytes-len input)))
+    let input = string-to-bytes path in clean-bytes (interval input 0 (after-last-slash input (bytes-len-u64 input)))
 
   -- | Find the final dot in the last component, stopping at a slash.
-  extension-start :: Bytes -> Nat -> Nat
+  extension-start :: Bytes -> U64 -> U64
   extension-start input end =
-    if end <= bytes-len input then path-index (extension-backward input (nat-to-i64 end) (nat-to-i64 end)) else bytes-len input
+    let len = bytes-len-i64 input in
+    case checked-u64-to-i64 end of
+      Some ei -> if 0 <= ei && le-i64 ei len then path-index (extension-backward input ei ei) else wrapping-i64-to-u64 len
+      None -> wrapping-i64-to-u64 len
 
   -- | Return the final dot and following bytes of the last component, or empty text.
   -- Leading dots count as extensions; a path ending in / has no extension.
   path-ext :: String -> String
-  path-ext path = let input = string-to-bytes path in text-interval input (extension-start input (bytes-len input)) (bytes-len input)
+  path-ext path = let input = string-to-bytes path in let n = bytes-len-u64 input in text-interval input (extension-start input n) n
 
   -- | Lexically collapse separators and dot components; an empty result becomes .
   -- Rooted parent components stop at /; leading relative parent components are retained.
@@ -241,68 +308,83 @@ module Text.Path where
   -- | Clean an owned input byte buffer into one private output stack of at most its length.
   clean-bytes :: Bytes -> String
   clean-bytes input =
-    if bytes-len input == 0 then "."
-    else let out = bytes-new (bytes-len input) in
-      let rooted = bytes-get input 0 == 47 in
+    let n = bytes-len-u64 input in
+    if eq-u64 n 0 then "."
+    else let out = alloc-bytes-u64 n in
+      let rooted = eq-u8 (byte-at-u64 input 0) 47 in
       if rooted then
-        let first = bytes-set out 0 47 in clean-from input 1 out 1 1 True
+        let first = set-byte-u64 out 0 47 in clean-from input 1 out 1 1 True
       else clean-from input 0 out 0 0 False
 
   -- | Pop one unprotected component from the private output stack.
-  pop-component :: Bytes -> Nat -> Nat -> Nat
+  pop-component :: Bytes -> U64 -> U64 -> U64
   pop-component out end barrier =
-    if end > barrier && end <= bytes-len out then
-      let at = after-last-slash out (end - 1) in if at > barrier then at - 1 else barrier
+    if gt-u64 end barrier && le-u64 end (bytes-len-u64 out) then
+      let at = after-last-slash out (wrapping-sub-u64 end 1) in if gt-u64 at barrier then wrapping-sub-u64 at 1 else barrier
     else barrier
 
   -- | Resolve complete components while carrying the protected root or leading-parent prefix.
-  clean-from :: Bytes -> Nat -> Bytes -> Nat -> Nat -> Bool -> String
+  clean-from :: Bytes -> U64 -> Bytes -> U64 -> U64 -> Bool -> String
   clean-from input at out end barrier rooted =
-    let start = skip-slashes input at in
-    if start >= bytes-len input then
-      if end == 0 then "." else text-interval out 0 end
+    let
+      start = skip-slashes input at
+      len = bytes-len-u64 input
+    in if ge-u64 start len then
+      if eq-u64 end 0 then "." else text-interval out 0 end
     else let next = next-slash input start in
-      if start <= next then
-        let n = next - start in
-        if n == 1 && start < bytes-len input && bytes-get input start == 46 then
+      if le-u64 start next then
+        let n = wrapping-sub-u64 next start in
+        if eq-u64 n 1 && lt-u64 start len && eq-u8 (byte-at-u64 input start) 46 then
           clean-from input next out end barrier rooted
-        else if n == 2 && start + 2 <= bytes-len input && bytes-get input start == 46 && bytes-get input (start + 1) == 46 then
-          if end > barrier then clean-from input next out (pop-component out end barrier) barrier rooted
+        else if eq-u64 n 2 && le-u64 (wrapping-add-u64 start 2) len && eq-u8 (byte-at-u64 input start) 46 && eq-u8 (byte-at-u64 input (wrapping-add-u64 start 1)) 46 then
+          if gt-u64 end barrier then clean-from input next out (pop-component out end barrier) barrier rooted
           else if rooted then clean-from input next out end barrier rooted
           else append-component input start next out end barrier rooted True
         else append-component input start next out end barrier rooted False
       else "."
 
   -- | Append a complete component, inserting one separator and optionally protecting a leading parent.
-  append-component :: Bytes -> Nat -> Nat -> Bytes -> Nat -> Nat -> Bool -> Bool -> String
+  append-component :: Bytes -> U64 -> U64 -> Bytes -> U64 -> U64 -> Bool -> Bool -> String
   append-component input start next out end barrier rooted protect =
-    let separator = end > 0 && not (rooted && end == 1) in
-    let oi = if separator then end + 1 else end in
-    if start <= next && next <= bytes-len input && oi + (next - start) <= bytes-len out then
-      let slash = if separator && end < bytes-len out then bytes-set out end 47 else () in
-      let copied = bytes-copy-range out input oi start (next - start) in
-      let result = oi + (next - start) in
-      clean-from input next out result (if protect then result else barrier) rooted
+    let
+      separator = gt-u64 end 0 && not (rooted && eq-u64 end 1)
+      oi = if separator then wrapping-add-u64 end 1 else end
+      count = wrapping-sub-u64 next start
+    in if le-u64 start next && le-u64 next (bytes-len-u64 input) && le-u64 (add-bounded-u64 oi count) (bytes-len-u64 out) then
+      let
+        slash = if separator && lt-u64 end (bytes-len-u64 out) then set-byte-u64 out end 47 else ()
+        copied = copy-slice-u64 out input oi start count
+        result = wrapping-add-u64 oi count
+      in clean-from input next out result (if protect then result else barrier) rooted
     else "."
 
   -- | Compute a once-allocated join size, ignoring empty elements and counting only inserted separators.
-  join-size :: List String -> Nat -> Bool -> Nat
+  join-size :: List String -> U64 -> Bool -> U64
   join-size elements total seen = case elements of
     Nil -> total
-    Cons first rest -> if string-byte-length first == 0 then join-size rest total seen
-      else join-size rest (total + string-byte-length first + (if seen then 1 else 0)) True
+    Cons first rest ->
+      let flen = wrapping-i64-to-u64 (string-byte-length-i64 first) in
+      if eq-u64 flen 0 then join-size rest total seen
+      else
+        let with-sep = if seen then add-bounded-u64 flen 1 else flen in
+        join-size rest (add-bounded-u64 total with-sep) True
 
   -- | Copy nonempty join elements once into a private exact-size destination.
-  join-into :: List String -> Bytes -> Nat -> Bool -> Unit
+  join-into :: List String -> Bytes -> U64 -> Bool -> Unit
   join-into elements out at seen = case elements of
     Nil -> ()
-    Cons first rest -> if string-byte-length first == 0 then join-into rest out at seen
-      else let source = string-to-bytes first in
-        let oi = if seen then at + 1 else at in
-        if oi + bytes-len source <= bytes-len out then
-          let slash = if seen && at < bytes-len out then bytes-set out at 47 else () in
-          let copied = bytes-copy-range out source oi 0 (bytes-len source) in
-          join-into rest out (oi + bytes-len source) True
+    Cons first rest ->
+      if eq-i64 (string-byte-length-i64 first) 0 then join-into rest out at seen
+      else
+        let
+          source = string-to-bytes first
+          slen = bytes-len-u64 source
+          oi = if seen then wrapping-add-u64 at 1 else at
+        in if le-u64 (add-bounded-u64 oi slen) (bytes-len-u64 out) then
+          let
+            slash = if seen && lt-u64 at (bytes-len-u64 out) then set-byte-u64 out at 47 else ()
+            copied = copy-slice-u64 out source oi 0 slen
+          in join-into rest out (wrapping-add-u64 oi slen) True
         else ()
 
   -- | Join nonempty path elements with / and clean the result; all-empty input returns empty text.
@@ -310,8 +392,8 @@ module Text.Path where
   path-join :: List String -> String
   path-join elements =
     let n = join-size elements 0 False in
-    if n == 0 then empty-string else
-      let out = bytes-new n in let copied = join-into elements out 0 False in clean-bytes out
+    if eq-u64 n 0 then empty-string else
+      let out = alloc-bytes-u64 n in let copied = join-into elements out 0 False in clean-bytes out
 
   -- | A shell pattern contains an incomplete escape or malformed Unicode range class.
   data PathPatternError where
@@ -331,7 +413,7 @@ module Text.Path where
     -- | Match an exact private byte run, including escaped metacharacters.
     GlobLiteral :: Bytes -> PathTerm
     -- | Match a Unicode range union, optionally complemented.
-    GlobClass :: Bool -> List (Nat, Nat) -> PathTerm
+    GlobClass :: Bool -> List (U32, U32) -> PathTerm
 
   -- | An immutable, fully checked shell pattern reusable across independent path names.
   data PathPattern where
@@ -339,74 +421,92 @@ module Text.Path where
     CompiledPattern :: List PathTerm -> PathPattern
 
   -- | Find the next metacharacter with a machine-counter SIMD loop.
-  literal-end :: Bytes -> Nat -> Nat
+  literal-end :: Bytes -> U64 -> U64
   literal-end pattern at =
-    if at <= bytes-len pattern then
-      path-index (meta-forward pattern (nat-to-i64 at) (bytes-len-i64 pattern))
-    else bytes-len pattern
+    let len = bytes-len-i64 pattern in
+    case checked-u64-to-i64 at of
+      Some ai -> if 0 <= ai && le-i64 ai len then path-index (meta-forward pattern ai len) else wrapping-i64-to-u64 len
+      None -> wrapping-i64-to-u64 len
 
   -- | Parse a complete pattern, rejecting malformed suffixes even when an earlier term cannot match.
   path-pattern :: String -> Result PathPatternError PathPattern
   path-pattern pattern = parse-pattern (string-to-bytes pattern) 0 Nil
 
   -- | Build matching terms without exposing mutable pattern or lookup storage.
-  parse-pattern :: Bytes -> Nat -> List PathTerm -> Result PathPatternError PathPattern
-  parse-pattern pattern at reversed = if at < bytes-len pattern then
-    let byte = bytes-get pattern at in
-    if byte == 42 then parse-pattern pattern (at + 1) (Cons GlobStar reversed)
-    else if byte == 63 then parse-pattern pattern (at + 1) (Cons GlobQuestion reversed)
-    else if byte == 92 then
-      if at + 1 < bytes-len pattern then
-        parse-pattern pattern (at + 2) (Cons (GlobLiteral (interval pattern (at + 1) (at + 2))) reversed)
-      else Err InvalidPathPattern
-    else if byte == 91 then
-      let start = at + 1 in
-      let negated = if start < bytes-len pattern then bytes-get pattern start == 94 else False in
-      case parse-class pattern (if negated then start + 1 else start) Nil of
-        Err error -> Err error
-        Ok pair -> case pair of (next, ranges) -> parse-pattern pattern next (Cons (GlobClass negated ranges) reversed)
-    else let end = literal-end pattern at in
-      parse-pattern pattern end (Cons (GlobLiteral (interval pattern at end)) reversed)
+  parse-pattern :: Bytes -> U64 -> List PathTerm -> Result PathPatternError PathPattern
+  parse-pattern pattern at reversed =
+    let plen = bytes-len-u64 pattern in
+    if lt-u64 at plen then
+      let byte = byte-at-u64 pattern at in
+      if eq-u8 byte 42 then parse-pattern pattern (wrapping-add-u64 at 1) (Cons GlobStar reversed)
+      else if eq-u8 byte 63 then parse-pattern pattern (wrapping-add-u64 at 1) (Cons GlobQuestion reversed)
+      else if eq-u8 byte 92 then
+        if lt-u64 (wrapping-add-u64 at 1) plen then
+          parse-pattern pattern (wrapping-add-u64 at 2) (Cons (GlobLiteral (interval pattern (wrapping-add-u64 at 1) (wrapping-add-u64 at 2))) reversed)
+        else Err InvalidPathPattern
+      else if eq-u8 byte 91 then
+        let start = wrapping-add-u64 at 1 in
+        let negated = if lt-u64 start plen then eq-u8 (byte-at-u64 pattern start) 94 else False in
+        case parse-class pattern (if negated then wrapping-add-u64 start 1 else start) Nil of
+          Err error -> Err error
+          Ok pair -> case pair of (next, ranges) -> parse-pattern pattern next (Cons (GlobClass negated ranges) reversed)
+      else let end = literal-end pattern at in
+        parse-pattern pattern end (Cons (GlobLiteral (interval pattern at end)) reversed)
     else Ok (CompiledPattern (reverse reversed))
 
+  -- | Convert a bounded UTF-8 byte width (1..4) to U64.
+  width-to-u64 :: Nat -> U64
+  width-to-u64 w = if w <= 4 then wrapping-i64-to-u64 (nat-to-i64 w) else 1
+
   -- | Parse one optionally escaped class scalar, requiring a following range delimiter.
-  class-scalar :: Bytes -> Nat -> Result PathPatternError (Nat, Nat)
-  class-scalar pattern at = if at < bytes-len pattern then
-    let byte = bytes-get pattern at in
-    if byte == 45 || byte == 93 then Err InvalidPathPattern
-    else let start = if byte == 92 then at + 1 else at in
-      case utf8-at pattern start of
-        None -> Err InvalidPathPattern
-        Some pair -> case pair of
-          (char, width) -> if start + width < bytes-len pattern then Ok (char-code char, start + width) else Err InvalidPathPattern
+  class-scalar :: Bytes -> U64 -> Result PathPatternError (U32, U64)
+  class-scalar pattern at =
+    let plen = bytes-len-u64 pattern in
+    if lt-u64 at plen then
+      let byte = byte-at-u64 pattern at in
+      if eq-u8 byte 45 || eq-u8 byte 93 then Err InvalidPathPattern
+      else let start = if eq-u8 byte 92 then wrapping-add-u64 at 1 else at in
+        case utf8-at pattern (u64-to-nat start) of
+          None -> Err InvalidPathPattern
+          Some pair -> case pair of
+            (char, width) ->
+              let next = wrapping-add-u64 start (width-to-u64 width) in
+              if lt-u64 next plen then Ok (char-to-u32 char, next) else Err InvalidPathPattern
     else Err InvalidPathPattern
 
+  -- | Check if a list is non-empty.
+  non-empty-ranges :: List (U32, U32) -> Bool
+  non-empty-ranges xs = case xs of
+    Nil -> False
+    Cons _ _ -> True
+
   -- | Parse a nonempty range union through its closing bracket; descending ranges remain empty ranges.
-  parse-class :: Bytes -> Nat -> List (Nat, Nat) -> Result PathPatternError (Nat, List (Nat, Nat))
+  parse-class :: Bytes -> U64 -> List (U32, U32) -> Result PathPatternError (U64, List (U32, U32))
   parse-class pattern at reversed =
-    if at < bytes-len pattern then
-      if bytes-get pattern at == 93 && list-length reversed > 0 then Ok (at + 1, reverse reversed)
+    let plen = bytes-len-u64 pattern in
+    if lt-u64 at plen then
+      if eq-u8 (byte-at-u64 pattern at) 93 && non-empty-ranges reversed then Ok (wrapping-add-u64 at 1, reverse reversed)
       else case class-scalar pattern at of
         Err error -> Err error
         Ok first -> case first of
-          (low, next) -> if next < bytes-len pattern && bytes-get pattern next == 45 then
-            case class-scalar pattern (next + 1) of
+          (low, next) -> if lt-u64 next plen && eq-u8 (byte-at-u64 pattern next) 45 then
+            case class-scalar pattern (wrapping-add-u64 next 1) of
               Err error -> Err error
               Ok last -> case last of (high, end) -> parse-class pattern end (Cons (low, high) reversed)
             else parse-class pattern next (Cons (low, low) reversed)
     else Err InvalidPathPattern
 
   -- | Decode a scalar at an arbitrary byte position; a skipped UTF-8 continuation is one replacement scalar.
-  match-scalar :: Bytes -> Nat -> (Nat, Nat)
-  match-scalar name at = case utf8-at name at of
-    Some pair -> case pair of (char, width) -> (char-code char, width)
+  match-scalar :: Bytes -> U64 -> (U32, U64)
+  match-scalar name at = case utf8-at name (u64-to-nat at) of
+    Some pair -> case pair of (char, width) -> (char-to-u32 char, width-to-u64 width)
     None -> (65533, 1)
 
   -- | Match one Unicode scalar against an immutable union of inclusive ranges.
-  in-ranges :: Nat -> List (Nat, Nat) -> Bool
+  in-ranges :: U32 -> List (U32, U32) -> Bool
   in-ranges char ranges = case ranges of
     Nil -> False
-    Cons pair rest -> case pair of (low, high) -> if low <= char && char <= high then True else in-ranges char rest
+    Cons pair rest -> case pair of (low, high) -> if le-u32 low char && le-u32 char high then True else in-ranges char rest
 
   -- | Compare exact literal intervals in complete sixteen-byte blocks before the scalar tail.
   equal-literal :: Bytes -> Bytes -> I64 -> I64 -> I64 -> Bool
@@ -439,27 +539,31 @@ module Text.Path where
     else True
 
   -- | Check a complete literal interval against the target path at a given byte offset.
-  literal-matches :: Bytes -> Bytes -> Nat -> Bool
+  literal-matches :: Bytes -> Bytes -> U64 -> Bool
   literal-matches literal name at =
-    if at + bytes-len literal <= bytes-len name then
-      equal-literal literal name 0 (nat-to-i64 at) (bytes-len-i64 literal)
-    else False
+    case (checked-u64-to-i64 at, checked-add-u64 at (bytes-len-u64 literal)) of
+      (Some ai, Some end-u) ->
+        if le-u64 end-u (bytes-len-u64 name) then
+          equal-literal literal name 0 ai (bytes-len-i64 literal)
+        else False
+      _ -> False
 
   -- | Match a star-free compiled chunk at one candidate byte position.
-  match-chunk :: List PathTerm -> Bytes -> Nat -> Option Nat
+  match-chunk :: List PathTerm -> Bytes -> U64 -> Option U64
   match-chunk terms name at = case terms of
     Nil -> Some at
     Cons first rest -> case first of
       GlobStar -> None
       GlobLiteral literal ->
-        if at + bytes-len literal <= bytes-len name && literal-matches literal name at then match-chunk rest name (at + bytes-len literal) else None
-      GlobQuestion -> if at < bytes-len name then
-        if bytes-get name at == 47 then None else case match-scalar name at of
-          (char, width) -> match-chunk rest name (at + width)
+        let llen = bytes-len-u64 literal in
+        if le-u64 (add-bounded-u64 at llen) (bytes-len-u64 name) && literal-matches literal name at then match-chunk rest name (wrapping-add-u64 at llen) else None
+      GlobQuestion -> if lt-u64 at (bytes-len-u64 name) then
+        if eq-u8 (byte-at-u64 name at) 47 then None else case match-scalar name at of
+          (char, width) -> match-chunk rest name (wrapping-add-u64 at width)
         else None
       GlobClass negated ranges ->
-        if at < bytes-len name then
-          (case match-scalar name at of (char, width) -> if in-ranges char ranges /= negated then match-chunk rest name (at + width) else None)
+        if lt-u64 at (bytes-len-u64 name) then
+          (case match-scalar name at of (char, width) -> if in-ranges char ranges /= negated then match-chunk rest name (wrapping-add-u64 at width) else None)
         else None
 
   -- | Collect the next star-free chunk without copying its literal buffers.
@@ -481,22 +585,25 @@ module Text.Path where
   has-terms terms = case terms of Nil -> False; Cons first rest -> True
 
   -- | Search later candidates without allowing a star to consume a slash byte.
-  search-chunk :: List PathTerm -> List PathTerm -> Bytes -> Nat -> Bool
+  search-chunk :: List PathTerm -> List PathTerm -> Bytes -> U64 -> Bool
   search-chunk chunk rest name at =
-    if at < bytes-len name && bytes-get name at /= 47 then
-      let next = at + 1 in case match-chunk chunk name next of
-        Some end -> if end == bytes-len name || has-terms rest then match-terms rest name end else search-chunk chunk rest name next
+    let nlen = bytes-len-u64 name in
+    if lt-u64 at nlen && not (eq-u8 (byte-at-u64 name at) 47) then
+      let next = wrapping-add-u64 at 1 in case match-chunk chunk name next of
+        Some end -> if eq-u64 end nlen || has-terms rest then match-terms rest name end else search-chunk chunk rest name next
         None -> search-chunk chunk rest name next
     else False
 
   -- | Match complete compiled chunks using earliest successful star advancement.
-  match-terms :: List PathTerm -> Bytes -> Nat -> Bool
+  match-terms :: List PathTerm -> Bytes -> U64 -> Bool
   match-terms terms name at = case drop-stars terms False of
-    (star, remaining) -> if not (has-terms remaining) then
-      if star then next-slash name at == bytes-len name else at == bytes-len name
+    (star, remaining) ->
+      let nlen = bytes-len-u64 name in
+      if not (has-terms remaining) then
+        if star then eq-u64 (next-slash name at) nlen else eq-u64 at nlen
       else case take-chunk remaining Nil of
         (chunk, rest) -> case match-chunk chunk name at of
-          Some end -> if end == bytes-len name || has-terms rest then match-terms rest name end
+          Some end -> if eq-u64 end nlen || has-terms rest then match-terms rest name end
             else if star then search-chunk chunk rest name at else False
           None -> if star then search-chunk chunk rest name at else False
 

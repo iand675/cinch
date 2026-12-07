@@ -10,6 +10,8 @@ module Cinch.Unpack where
   import Text.Lex (Span)
   import Text.Scan (string-starts-with, string-ends-with, string-drop, string-take, string-split-on)
   import Data.Bytes (bytes-compare)
+  import Data.Machine (max-bound-u64, wrapping-i64-to-u64)
+  import Data.Nat (checked-nat-to-i64)
   import Cinch.Document
   import Algebra.Semigroup
 
@@ -28,10 +30,15 @@ module Cinch.Unpack where
     JArr row more -> (case field "name" row of JStr key | (key == name) -> Some row; other -> exported name more)
     other -> None
 
+  unpack-nat-to-u64 :: Nat -> U64
+  unpack-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   unpacked-labels :: String -> Option (List String)
   unpacked-labels repr = let size = string-length repr in
     if 8 <= size && string-starts-with "unpack(" repr && string-ends-with ")" repr then
-      Some (string-split-on "," (string-take (size - 8) (string-drop 7 repr)))
+      Some (string-split-on "," (string-take (unpack-nat-to-u64 (size - 8)) (string-drop 7 repr)))
     else None
 
   imported :: Span -> String -> Json -> Json -> List RecordRequest -> List RecordRequest

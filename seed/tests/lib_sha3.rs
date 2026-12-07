@@ -275,12 +275,12 @@ module Main where
       && same (sha3-state-append-save prefix state) (concat prefix (input saved))
       && splits initial raw expected points
   -- | Read a SHAKE stream in pieces and compare the concatenation with one independent output.
-  stream-reads :: Nat -> Nat -> String -> List Nat -> Bool
+  stream-reads :: Nat -> Nat -> String -> List U64 -> Bool
   stream-reads variant n expected reads =
     case shake-read (sha3-state-update (start variant "" "") (data-bytes n)) 0 of
       (empty, reader) -> bytes-len empty == 0 && same (gather reader reads (bytes-new 0)) (input expected)
   -- | Concatenate successive reads.
-  gather :: ShakeReader -> List Nat -> Bytes -> Bytes
+  gather :: ShakeReader -> List U64 -> Bytes -> Bytes
   gather reader reads acc = case reads of
     Nil -> acc
     Cons count rest -> case shake-reader-read reader count of (out, next) -> gather next rest (concat acc out)
@@ -289,7 +289,7 @@ module Main where
   load-case variant text kind = case sha3-state-load (start variant "" "78") (input text) of
     Ok state -> kind == 0 && same (sha3-state-save state) (input text)
     Err InvalidSha3StateIdentifier -> kind == 1
-    Err (InvalidSha3StateSize expected actual) -> kind == 2 && expected == 573 && actual == bytes-len (input text)
+    Err (InvalidSha3StateSize expected actual) -> kind == 2 && expected == 573 && actual == wrapping-i64-to-u64 (bytes-len-i64 (input text))
     Err (InvalidSha3StateTail length) -> kind == 3
   -- | Digest sizes and rates of every variant.
   sizes :: Unit -> Bool

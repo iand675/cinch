@@ -432,7 +432,8 @@ module Main where
   check-size :: Nat -> Int
   check-size n =
     let b = doc n in
-    if builder-size b == 32 && builder-chunks b == n + 3 && bytes-len (builder-bytes b) == 32 then 0 else 2
+    let expected-chunks = case checked-nat-to-i64 (n + 3) of Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0; None -> 0 in
+    if builder-size b == 32 && builder-chunks b == expected-chunks && bytes-len (builder-bytes b) == 32 then 0 else 2
 
   parts :: Nat -> List String
   parts n = Cons "ab" (Cons (nat-to-string n) (Cons "cd" (Cons (string-repeat 2 "xy") Nil)))

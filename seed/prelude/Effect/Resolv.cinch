@@ -60,6 +60,7 @@ module Effect.Resolv where
   import Data.Char
   import Data.IpAddr
   import Data.List
+  import Data.Machine
   import Data.Nat
   import Data.Option
   import Data.Result
@@ -174,13 +175,19 @@ module Effect.Resolv where
     if string-starts-with "[" line then parse-bracketed line
     else parse-plain line
 
+  u64-to-nat-clamped :: U64 -> Nat
+  u64-to-nat-clamped n = case checked-u64-to-i64 n of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None -> 0
+
   parse-bracketed :: String -> Option (IpAddr, Nat)
   parse-bracketed line = case string-index-of "]" line of
     None -> None
     Some close ->
-      let rest = string-slice line (close + 1) (string-length line) in
+      let close-nat = u64-to-nat-clamped close in
+      let rest = string-slice line (close-nat + 1) (string-length line) in
       case string-starts-with ":" rest of
-        True -> pair-of (string-slice line 1 close) (string-slice rest 1 (string-length rest))
+        True -> pair-of (string-slice line 1 close-nat) (string-slice rest 1 (string-length rest))
         False -> None
 
   parse-plain :: String -> Option (IpAddr, Nat)

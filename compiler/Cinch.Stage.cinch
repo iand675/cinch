@@ -23,6 +23,8 @@ module Cinch.Stage where
   import Text.Scan (string-starts-with)
   import Data.Int (int-neg)
   import Data.List (list-length, foldr)
+  import Data.Machine (ge-u64, lt-u64)
+  import Data.String (string-from-u64)
   import Effect.Sequencing (ResultSequencing)
   import Text.Lex (Span, span-start, span-end, LToken)
   import Text.Show (int-to-string, nat-to-string)
@@ -47,7 +49,7 @@ module Cinch.Stage where
       (decl-span template, caller, name) : (module-expansions rest sites)
     other : rest -> module-expansions rest sites
   within-span :: Span -> Span -> Bool
-  within-span location range = span-start location >= span-start range && span-start location < span-end range
+  within-span location range = ge-u64 (span-start location) (span-start range) && lt-u64 (span-start location) (span-end range)
   expansion-notes :: Span -> List (Span, Span, String) -> String
   expansion-notes location sites = case sites of
     [] -> ""
@@ -108,7 +110,7 @@ module Cinch.Stage where
     other : rest -> needs-stage-check rest
 
   probe-name :: Span -> String
-  probe-name site = string-concat "#stage-probe-" (nat-to-string (span-start site))
+  probe-name site = string-concat "#stage-probe-" (string-from-u64 (span-start site))
 
   probe :: Span -> TypeExpr -> Expr -> List Decl
   probe site ty body = let name = probe-name site in
@@ -592,7 +594,7 @@ module Cinch.Stage where
       None -> stage-error site "a quoted stage definition must return Code")
     ((PVar at name) : rest, argument : more, TFun arrow domain result) -> (case code-carrier domain of
       Some carrier -> (case expand-code checked owner scope (expr-span argument) argument fuel of
-        Ok (value, next) -> let key = cat ["#stage-operand-", nat-to-string (span-start site), "-", nat-to-string (list-length rest)] in
+        Ok (value, next) -> let key = cat ["#stage-operand-", string-from-u64 (span-start site), "-", nat-to-string (list-length rest)] in
           (case apply-code-template checked owner scope home site rest result more ((name, key) : names) body next of
             Ok (expanded, remaining) ->
               let operand = EAnn site (EArgumentScope site value) carrier in
@@ -1080,7 +1082,7 @@ module Cinch.Stage where
       other -> tail)
 
   generator-name :: Span -> String
-  generator-name site = "#generate-" <> nat-to-string (span-start site)
+  generator-name site = "#generate-" <> string-from-u64 (span-start site)
 
   record StageDependencies where
     nodes :: HashMap String (String, List String)

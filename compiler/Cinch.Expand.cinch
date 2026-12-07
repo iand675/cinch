@@ -18,8 +18,8 @@ module Cinch.Expand where
   import Cinch.Parse (parse-tree-term, parse-tree-value-fields)
   import Cinch.Report (Diagnostic)
   import Text.Lex (Span, span-start, LToken, Token, lt-span, lt-token, TPunct, TVar, TCon, TOp, TInt, TFloat, TWord, TTickName, TTickType)
-  import Text.Show (nat-to-string)
-  import Data.String (empty-string, string-to-bytes, string-char-at)
+  import Data.Machine (eq-u64)
+  import Data.String (empty-string, string-to-bytes, string-char-at, string-from-u64)
   import Algebra.Semigroup
   import Data.Char (is-ascii-upper, is-ascii-lower, is-ascii-digit)
   import Data.List (list-length, foldr)
@@ -366,7 +366,7 @@ module Cinch.Expand where
       case hygiene-arguments roles fix sorts groups names serial of
         (changes, after) -> (EMacroCall site path (map (hygiene-source-token changes) tokens), after)
 
-  hygiene-arguments :: (String -> Option (List String)) -> List (String, Fix) -> List String -> List (List LToken) -> List (String, String) -> Nat -> (List (Nat, String), Nat)
+  hygiene-arguments :: (String -> Option (List String)) -> List (String, Fix) -> List String -> List (List LToken) -> List (String, String) -> Nat -> (List (U64, String), Nat)
   hygiene-arguments roles fix sorts groups names serial = case (sorts, groups) of
     ("Syntax" : rest, tokens : more) -> (case parse-group-term tokens fix of
       Ok expression -> case hygiene roles fix expression names serial of
@@ -378,7 +378,7 @@ module Cinch.Expand where
     (sort : rest, tokens : more) -> hygiene-arguments roles fix rest more names serial
     other -> ([], serial)
 
-  hygiene-source-token :: List (Nat, String) -> MacroToken -> MacroToken
+  hygiene-source-token :: List (U64, String) -> MacroToken -> MacroToken
   hygiene-source-token changes (MacroToken site virtual token) =
     let replacement = spelling-at (span-start site) changes in
     MacroToken site virtual (case (token, replacement) of
@@ -386,12 +386,12 @@ module Cinch.Expand where
       (MCon old, Some name) -> MCon name
       (MOp old, Some name) -> MOp name
       other -> token)
-  spelling-at :: Nat -> List (Nat, String) -> Option String
+  spelling-at :: U64 -> List (U64, String) -> Option String
   spelling-at position changes = case changes of
     [] -> None
-    (at, name) : rest -> if position == at then Some name else spelling-at position rest
+    (at, name) : rest -> if eq-u64 position at then Some name else spelling-at position rest
 
-  pattern-spellings :: Pat -> List (Nat, String) -> List (Nat, String)
+  pattern-spellings :: Pat -> List (U64, String) -> List (U64, String)
   pattern-spellings pattern changes = case pattern of
     PVar at name -> (span-start at, name) : changes
     PAs at name inner -> pattern-spellings inner ((span-start at, name) : changes)
@@ -406,7 +406,7 @@ module Cinch.Expand where
     PArg at first rest -> pattern-spellings rest (pattern-spellings first changes)
     other -> changes
 
-  hygiene-spellings :: Expr -> List (Nat, String) -> Result (List Diagnostic) (Expr, List (Nat, String))
+  hygiene-spellings :: Expr -> List (U64, String) -> Result (List Diagnostic) (Expr, List (U64, String))
   hygiene-spellings term changes =
     let found = case term of
           EVar at name -> (span-start at, name) : changes
@@ -499,9 +499,9 @@ module Cinch.Expand where
   syntax-handle available names handles value = case value of
     EVar at local -> find-handle local handles
     EApp at (EVar site op) (EVar arg param) | (op == "Syntax.newBinding") && available op && syntax-input param names ->
-      Some (SyntaxHandle (cat ["#syntax-binding:", nat-to-string (span-start at)]) (ParameterSpelling param))
+      Some (SyntaxHandle (cat ["#syntax-binding:", string-from-u64 (span-start at)]) (ParameterSpelling param))
     EApp at (EVar site op) (EApp arg (EVar ref-site convert) (ELitSym lit name)) | (op == "Syntax.newBinding") && available op && convert == "sym-to-name" && available convert ->
-      Some (SyntaxHandle (cat ["#syntax-binding:", nat-to-string (span-start at)]) (LiteralSpelling name))
+      Some (SyntaxHandle (cat ["#syntax-binding:", string-from-u64 (span-start at)]) (LiteralSpelling name))
     other -> None
 
   code-template :: String -> (String -> Bool) -> List String -> List String -> Expr -> Option Expr

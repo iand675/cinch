@@ -58,11 +58,11 @@ module Text.Parse where
   import Data.Bytes
   import Data.Char
   import Data.List
+  import Data.Machine
   import Data.Nat
   import Data.Option
   import Data.String
   import Text.Scan (string-join as scan-string-join)
-  import Text.Show
 
   export ErrorItem, ITok, ILabel, IEnd
   export ParseError, EUnexpected, EFail, error-span, error-messages
@@ -146,7 +146,7 @@ module Text.Parse where
     TInt s -> s
     TFloat s -> s
     TStr b -> case string-from-bytes b of Some s -> s; None -> empty-string
-    TChar n -> case char-from-code n of
+    TChar n -> case u32-to-char n of
       None -> empty-string
       Some c -> char-string c
     TWord s -> s
@@ -163,29 +163,47 @@ module Text.Parse where
   -- The source line containing a byte offset: its start offset and
   -- its text (without the line ending). The offset is inside the
   -- source or at its end.
-  line-start-at :: using (i <= bytes-len b) => (b :: Bytes) -> (i :: Nat) -> Nat
+  line-start-at :: Bytes -> U64 -> U64
   line-start-at b i =
-    if i == 0 then 0
-    else if nat-cmp (bytes-get b (i - 1)) 10 == 0 then i
-    else line-start-at b (i - 1)
+    if eq-u64 i 0 then 0
+    else case checked-u64-to-i64 i of
+      None -> i
+      Some si ->
+        let prev = wrapping-sub-i64 si 1 in
+        if 0 <= prev && prev < bytes-len-i64 b then
+          if eq-u8 (bytes-get-u8-at b prev) 10 then i
+          else line-start-at b (wrapping-sub-u64 i 1)
+        else 0
 
-  line-end-at :: using (i <= bytes-len b) => (b :: Bytes) -> (i :: Nat) -> refined (r <= bytes-len b) Nat
+  line-end-at :: Bytes -> U64 -> U64
   line-end-at b i =
-    if i < bytes-len b then
-      if nat-cmp (bytes-get b i) 10 == 0 then i
-      else line-end-at b (i + 1)
-    else bytes-len b
+    let len = bytes-len-i64 b in
+    case checked-u64-to-i64 i of
+      None -> wrapping-i64-to-u64 len
+      Some si ->
+        if 0 <= si && si < len then
+          if eq-u8 (bytes-get-u8-at b si) 10 then i
+          else line-end-at b (wrapping-add-u64 i 1)
+        else wrapping-i64-to-u64 len
 
   -- The text of the line holding offset `i`. A span past the end of the
   -- source names no line, so it shows as an empty source line under the
   -- header rather than reading out of range.
-  line-text-at :: Bytes -> Nat -> String
+  line-text-at :: Bytes -> U64 -> String
   line-text-at b i =
-    if i <= bytes-len b then
+    if le-u64 i (wrapping-i64-to-u64 (bytes-len-i64 b)) then
       case string-from-bytes (bytes-slice b (line-start-at b i) (line-end-at b i)) of
         Some s -> s
         None -> empty-string
     else empty-string
+
+  u64-dec-len :: U64 -> Nat
+  u64-dec-len n = if lt-u64 n 10 then 1 else 1 + u64-dec-len (div-u64 n 10)
+
+  u64-to-nat-clamped :: U64 -> Nat
+  u64-to-nat-clamped n = case checked-u64-to-i64 n of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None -> 0
 
   -- Megaparsec's rendered error: the position header, the source line
   -- with a caret under the offending column, then the `unexpected`
@@ -198,11 +216,11 @@ module Text.Parse where
     EUnexpected s u xs ->
       let ln = span-line s in
       let col = span-col s in
-      let gutter = nat-to-string ln in
-      let pad = string-repeat (nat-digit-count ln) " " in
+      let gutter = string-from-u64 ln in
+      let pad = string-repeat (u64-dec-len ln) " " in
       let caret = string-concat pad
             (string-concat (" | ")
-              (string-concat (string-repeat (if col == 0 then 0 else col - 1) " ") ("^"))) in
+              (string-concat (string-repeat (if eq-u64 col 0 then 0 else u64-to-nat-clamped (wrapping-sub-u64 col 1)) " ") ("^"))) in
       let body = string-concat ("  |\n")
             (string-concat gutter
               (string-concat (" | ")
@@ -226,9 +244,9 @@ module Text.Parse where
   header name s =
     string-concat name
       (string-concat (":")
-        (string-concat (nat-to-string (span-line s))
+        (string-concat (string-from-u64 (span-line s))
           (string-concat (":")
-            (string-concat (nat-to-string (span-col s))
+            (string-concat (string-from-u64 (span-col s))
               (string-concat (":") ("\n"))))))
 
   -- The bundle's rendering: every error, megaparsec-style, in order.
@@ -258,8 +276,8 @@ module Text.Parse where
     EUnexpected s1 u1 x1 -> case b of
       EFail s2 m -> b
       EUnexpected s2 u2 x2 ->
-        if lt-i64 (nat-cmp (span-start s1) (span-start s2)) 0 then b
-        else if lt-i64 (nat-cmp (span-start s2) (span-start s1)) 0 then a
+        if lt-u64 (span-start s1) (span-start s2) then b
+        else if lt-u64 (span-start s2) (span-start s1) then a
         else EUnexpected s1 u1 (merge-item-list x1 x2)
 
   -- ---------------------------------------------------------------------------
@@ -280,13 +298,13 @@ module Text.Parse where
   -- consumed (the span combinator's exactness), the span of the last
   -- consumed token, and the recovered (soft) errors so far.
   data PState where
-    PState :: List LToken -> Nat -> Span -> List ParseError -> PState
+    PState :: List LToken -> U64 -> Span -> List ParseError -> PState
 
   pstate-tokens :: PState -> List LToken
   pstate-tokens s = case s of
     PState t n l f -> t
 
-  pstate-count :: PState -> Nat
+  pstate-count :: PState -> U64
   pstate-count s = case s of
     PState t n l f -> n
 
@@ -390,7 +408,7 @@ module Text.Parse where
           (EUnexpected (lt-span lt) (Some (ITok (lt-token lt))) expected)
           soft
         Some x -> ROk True x
-          (PState rest (n + 1) (lt-span lt) soft)
+          (PState rest (wrapping-add-u64 n 1) (lt-span lt) soft)
           Nil)
 
   zero-at :: Span -> Span
@@ -440,7 +458,7 @@ module Text.Parse where
     TStr b -> Some b
     _ -> None) (Cons (ILabel ("string")) Nil)
 
-  satisfy-char :: Parser Nat
+  satisfy-char :: Parser U32
   satisfy-char = token-p (\k -> case k of
     TChar n -> Some n
     _ -> None) (Cons (ILabel ("character")) Nil)
@@ -531,7 +549,7 @@ module Text.Parse where
   span-of-run :: PState -> PState -> Span
   span-of-run s0 s1 =
     let hs = head-span s0 in
-    if nat-cmp (pstate-count s0) (pstate-count s1) == 0 then
+    if eq-u64 (pstate-count s0) (pstate-count s1) then
       case hs of
         Span a b l c -> Span a a l c
     else

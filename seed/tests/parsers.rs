@@ -503,6 +503,7 @@ const GRAMMAR_SRC: &str = r#"module Main where
   import Data.Nat
   import Data.Option (Option, None, Some)
   import Data.Int
+  import Data.Machine
   import Text.Show
 
   cat-bytes :: Bytes -> Bytes -> Bytes
@@ -542,7 +543,7 @@ const GRAMMAR_SRC: &str = r#"module Main where
     ECon :: String -> Tm
     EInt :: String -> Tm
     EFloat :: String -> Tm
-    EChar :: Nat -> Tm
+    EChar :: U32 -> Tm
     EStr :: Bytes -> Tm
     EUnit :: Tm
     EApp :: Tm -> Tm -> Tm
@@ -1397,13 +1398,18 @@ parse-fmap (\ms -> spine ms) (many-p module-decl)) s)
       Cons e rest -> err-kind e
       Nil -> 99
 
+  u64-int-of :: U64 -> Int
+  u64-int-of u = case checked-u64-to-i64 u of
+    Some i -> int-from-i64 i
+    None -> 0
+
   err-kind :: ParseError -> Int
   err-kind e = case e of
     EFail sp m -> 150
-    EUnexpected sp u xs -> 180 + int-of (span-col sp)
+    EUnexpected sp u xs -> 180 + u64-int-of (span-col sp)
 
   line-of :: ParseError -> Int
-  line-of e = 180 + int-of (span-col (error-span e))
+  line-of e = 180 + u64-int-of (span-col (error-span e))
 
   main :: Int
   main =

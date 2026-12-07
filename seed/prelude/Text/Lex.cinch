@@ -64,10 +64,10 @@ module Text.Lex where
   import Data.Bytes
   import Data.Char
   import Data.List
+  import Data.Machine
   import Data.Nat
   import Data.Option
   import Data.String
-  import Text.Show
 
   export Span, span-start, span-end, span-line, span-col
   export Token, TVar, TCon, TOp, TInt, TFloat, TStr, TChar, TWord, TPunct, TAttr, TPrimFrag, TTickName, TTickType, TEOF
@@ -89,16 +89,33 @@ module Text.Lex where
   -- `pack` is provided by Data.String (the type home); this module
   -- imports it for its char-list-to-String conversions.
 
-  -- The byte range [i, j) of a buffer as a fresh copy; a reversed range
-  -- (`j < i`) holds no bytes, so it is the empty copy. The range's end
-  -- must lie inside the buffer: every caller slices between offsets it
-  -- has already scanned, so it holds that bound.
-  bytes-slice :: using (j <= bytes-len b) => (b :: Bytes) -> (i :: Nat) -> (j :: Nat) -> Bytes
+  -- | Clamp a `Nat` to `U64` (saturating at `max-bound-u64`).
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
+  -- The byte range [i, j) of a buffer as a fresh copy; a reversed or
+  -- out-of-bounds range yields the empty copy.
+  bytes-slice :: Bytes -> U64 -> U64 -> Bytes
   bytes-slice b i j =
-    if i <= j then
-      let out = bytes-new (j - i) in
-      let u = copy-bytes-into out b 0 i (j - i) in
-      out
+    if le-u64 i j then
+      let len = bytes-len-i64 b in
+      case (checked-u64-to-i64 i, checked-u64-to-i64 j) of
+        (Some si, Some sj) ->
+          if 0 <= si && le-i64 si sj && sj <= len then
+            let d = wrapping-sub-i64 sj si in
+            if 0 <= d then
+              let ni = nat-from-i64 si in
+              let nd = nat-from-i64 d in
+              let out = bytes-new nd in
+              if 0 + nd <= bytes-len out && ni + nd <= bytes-len b then
+                let u = copy-bytes-into out b 0 ni nd in
+                out
+              else bytes-new 0
+            else bytes-new 0
+          else bytes-new 0
+        _ -> bytes-new 0
     else bytes-new 0
 
   -- UTF-8 encode the chars into a buffer whose first `pos` bytes are left
@@ -123,21 +140,21 @@ module Text.Lex where
   -- A source span: byte offsets [start, end) and the start position as
   -- line and character column (the compiler's `Span` shape).
   data Span where
-    Span :: Nat -> Nat -> Nat -> Nat -> Span
+    Span :: U64 -> U64 -> U64 -> U64 -> Span
 
-  span-start :: Span -> Nat
+  span-start :: Span -> U64
   span-start s = case s of
     Span a b l c -> a
 
-  span-end :: Span -> Nat
+  span-end :: Span -> U64
   span-end s = case s of
     Span a b l c -> b
 
-  span-line :: Span -> Nat
+  span-line :: Span -> U64
   span-line s = case s of
     Span a b l c -> l
 
-  span-col :: Span -> Nat
+  span-col :: Span -> U64
   span-col s = case s of
     Span a b l c -> c
 
@@ -155,7 +172,7 @@ module Text.Lex where
     TInt :: String -> Token
     TFloat :: String -> Token
     TStr :: Bytes -> Token
-    TChar :: Nat -> Token
+    TChar :: U32 -> Token
     TWord :: String -> Token
     TPunct :: String -> Token
     -- One `#[...]` attribute annotation: the inner text between `#[`
@@ -194,15 +211,15 @@ module Text.Lex where
   lt-token t = case t of
     LTok s v k -> k
 
-  -- Byte equality of two equal-length buffers from offset `i` on. The
-  -- caller compares lengths first, which is the bound that keeps the
-  -- second buffer's reads in range.
-  bytes-eq :: using (bytes-len x == bytes-len y) => (x :: Bytes) -> (y :: Bytes) -> (i :: Nat) -> Bool
+  -- Byte equality of two buffers from byte offset `i` on.
+  bytes-eq :: Bytes -> Bytes -> I64 -> Bool
   bytes-eq x y i =
-    if i < bytes-len x then
-      if nat-cmp (bytes-get x i) (bytes-get y i) == 0 then bytes-eq x y (i + 1)
+    let lx = bytes-len-i64 x in
+    let ly = bytes-len-i64 y in
+    if eq-i64 lx ly && 0 <= i && i < lx && i < ly then
+      if eq-u8 (bytes-get-u8-at x i) (bytes-get-u8-at y i) then bytes-eq x y (wrapping-add-i64 i 1)
       else False
-    else True
+    else eq-i64 lx ly && ge-i64 i lx
 
   -- Token equality over the kind and its spelling: `Text.Parse`'s
   -- token matchers compare with this.
@@ -224,10 +241,10 @@ module Text.Lex where
       TFloat y -> string-compare x y == 0
       _ -> False
     TStr x -> case b of
-      TStr y -> bytes-len x == bytes-len y && bytes-eq x y 0
+      TStr y -> eq-i64 (bytes-len-i64 x) (bytes-len-i64 y) && bytes-eq x y 0
       _ -> False
     TChar x -> case b of
-      TChar y -> nat-cmp x y == 0
+      TChar y -> eq-u32 x y
       _ -> False
     TWord x -> case b of
       TWord y -> string-compare x y == 0
@@ -276,7 +293,7 @@ module Text.Lex where
     TInt s -> s
     TFloat s -> s
     TStr b -> case string-from-bytes b of Some s -> s; None -> empty-string
-    TChar n -> nat-to-string n
+    TChar n -> string-from-u64 (u32-to-u64 n)
     TWord s -> s
     TPunct s -> s
     TAttr s -> s
@@ -299,13 +316,13 @@ module Text.Lex where
             (string-concat (":")
               (string-concat (render-spelling k)
                 (string-concat ("@")
-                  (string-concat (nat-to-string (span-line s))
-                    (string-concat (":") (nat-to-string (span-col s))))))) in
+                  (string-concat (string-from-u64 (span-line s))
+                    (string-concat (":") (string-from-u64 (span-col s))))))) in
       if v then string-concat base ("!v") else base
 
   render-spelling :: Token -> String
   render-spelling k = case k of
-    TChar n -> case char-from-code n of
+    TChar n -> case u32-to-char n of
       None -> empty-string
       Some c -> render-escaped (string-to-bytes (char-string c)) 0
     _ -> render-escaped (string-to-bytes (token-spelling k)) 0
@@ -314,20 +331,23 @@ module Text.Lex where
   -- text. The pieces accumulate reversed and flatten once, so a long literal
   -- is linear: a right-nested `string-concat` would be quadratic in the
   -- literal's length.
-  render-escaped :: Bytes -> Nat -> String
+  render-escaped :: Bytes -> U64 -> String
   render-escaped b i = string-concat-all (reverse (render-pieces b i Nil))
 
-  render-pieces :: Bytes -> Nat -> List String -> List String
+  render-pieces :: Bytes -> U64 -> List String -> List String
   render-pieces b i acc =
-    if nat-cmp i (bytes-len b) == 0 then acc
-    else case utf8-at b i of
+    case checked-u64-to-i64 i of
       None -> acc
-      Some p -> case p of
-        (c, w) ->
-          let piece = if eq-char c '\n' then "\\n"
-                else if eq-char c '\\' then "\\\\"
-                else char-string c in
-          render-pieces b (i + w) (Cons piece acc)
+      Some si ->
+        if si < 0 || eq-i64 si (bytes-len-i64 b) then acc
+        else case utf8-at b (nat-from-i64 si) of
+          None -> acc
+          Some p -> case p of
+            (c, w) ->
+              let piece = if eq-char c '\n' then "\\n"
+                    else if eq-char c '\\' then "\\\\"
+                    else char-string c in
+              render-pieces b (wrapping-add-u64 i (nat-to-u64-clamped w)) (Cons piece acc)
 
   -- ---------------------------------------------------------------------------
   -- Lex errors.
@@ -347,7 +367,7 @@ module Text.Lex where
     MalformedNumber :: LexErrorKind
     UnexpectedChar :: LexErrorKind
     MalformedTick :: LexErrorKind
-    LayoutTooShallow :: Nat -> LexErrorKind
+    LayoutTooShallow :: U64 -> LexErrorKind
     MismatchedDelimiter :: LexErrorKind
     UnclosedDelimiter :: LexErrorKind
     InWithoutLet :: LexErrorKind
@@ -381,7 +401,7 @@ module Text.Lex where
     MalformedTick -> "malformed tick literal"
     LayoutTooShallow col -> string-concat
       ("layout block must indent farther than its enclosing block at column ")
-      (nat-to-string col)
+      (string-from-u64 col)
     MismatchedDelimiter -> "mismatched closing delimiter"
     UnclosedDelimiter -> "unclosed delimiter"
     InWithoutLet -> "`in` has no matching implicit `let` block"
@@ -404,13 +424,13 @@ module Text.Lex where
   -- signed-literal rule reads the character before the `-`, as the
   -- compiler reads `cs[i-1]`).
   data Scan where
-    Scan :: Bytes -> Nat -> Nat -> Nat -> Bool -> Option Char -> Scan
+    Scan :: Bytes -> U64 -> U64 -> U64 -> Bool -> Option Char -> Scan
 
   scan-src :: Scan -> Bytes
   scan-src s = case s of
     Scan b i l c ld p -> b
 
-  scan-off :: Scan -> Nat
+  scan-off :: Scan -> U64
   scan-off s = case s of
     Scan b i l c ld p -> i
 
@@ -427,8 +447,16 @@ module Text.Lex where
     Scan b i l c ld p -> Span i i l c
 
   -- The character at the cursor and its byte width.
-  peek-pair :: Scan -> Option (Char, Nat)
-  peek-pair s = utf8-at (scan-src s) (scan-off s)
+  peek-pair :: Scan -> Option (Char, U64)
+  peek-pair s = case checked-u64-to-i64 (scan-off s) of
+    None -> None
+    Some si ->
+      if 0 <= si then
+        case utf8-at (scan-src s) (nat-from-i64 si) of
+          None -> None
+          Some p -> case p of
+            (c, w) -> Some (c, nat-to-u64-clamped w)
+      else None
 
   peek-char :: Scan -> Option Char
   peek-char s = case peek-pair s of
@@ -438,11 +466,11 @@ module Text.Lex where
 
   -- The n-th character ahead of the cursor (0 is the cursor), the
   -- compiler's `peek_at`.
-  peek-at :: Scan -> Nat -> Option Char
+  peek-at :: Scan -> U64 -> Option Char
   peek-at s n = case peek-pair s of
     None -> None
     Some p -> case p of
-      (c, w) -> if n == 0 then Some c else peek-at (skip-char s) (n - 1)
+      (c, w) -> if eq-u64 n 0 then Some c else peek-at (skip-char s) (wrapping-sub-u64 n 1)
 
   -- Consume one character with the compiler's `bump` transitions: LF
   -- starts a new line; CR starts one only when not followed by LF;
@@ -450,19 +478,31 @@ module Text.Lex where
   -- whitespace run unless it is whitespace itself.
   skip-char :: Scan -> Scan
   skip-char s = case s of
-    Scan b i l c ld p -> case utf8-at b i of
+    Scan b i l c ld p -> case checked-u64-to-i64 i of
       None -> s
-      Some pr -> case pr of
-        (ch, w) ->
-          if eq-char ch '\n' then Scan b (i + w) (l + 1) 1 True (Some ch)
-          else if eq-char ch '\r' then
-            case utf8-at b (i + w) of
-              None -> Scan b (i + w) (l + 1) 1 True (Some ch)
-              Some p2 -> case p2 of
-                (c2, w2) ->
-                  if eq-char c2 '\n' then Scan b (i + w) l c ld (Some ch)
-                  else Scan b (i + w) (l + 1) 1 True (Some ch)
-          else Scan b (i + w) l (c + 1) (ld && is-ws-char ch) (Some ch)
+      Some si ->
+        if 0 <= si then
+          case utf8-at b (nat-from-i64 si) of
+            None -> s
+            Some pr -> case pr of
+              (ch, w) ->
+                let wu = nat-to-u64-clamped w in
+                let i2 = wrapping-add-u64 i wu in
+                if eq-char ch '\n' then Scan b i2 (wrapping-add-u64 l 1) 1 True (Some ch)
+                else if eq-char ch '\r' then
+                  case checked-u64-to-i64 i2 of
+                    None -> Scan b i2 (wrapping-add-u64 l 1) 1 True (Some ch)
+                    Some si2 ->
+                      if 0 <= si2 then
+                        case utf8-at b (nat-from-i64 si2) of
+                          None -> Scan b i2 (wrapping-add-u64 l 1) 1 True (Some ch)
+                          Some p2 -> case p2 of
+                            (c2, w2) ->
+                              if eq-char c2 '\n' then Scan b i2 l c ld (Some ch)
+                              else Scan b i2 (wrapping-add-u64 l 1) 1 True (Some ch)
+                      else Scan b i2 (wrapping-add-u64 l 1) 1 True (Some ch)
+                else Scan b i2 l (wrapping-add-u64 c 1) (ld && is-ws-char ch) (Some ch)
+        else s
 
   is-ws-char :: Char -> Bool
   is-ws-char ch =
@@ -584,19 +624,19 @@ module Text.Lex where
 
   -- Inside `depth` nested comments, at least one: the closing `-}` at
   -- depth one ends the run, so every deeper close has a level to drop.
-  skip-block-comment :: using (1 <= depth) => Scan -> (depth :: Nat) -> ResultScan
+  skip-block-comment :: Scan -> U64 -> ResultScan
   skip-block-comment s depth = case peek-char s of
     None -> SRErr (scan-span s) UnterminatedComment
     Some c ->
       if eq-char c '-' then
         case peek-at s 1 of
           Some d | eq-char d '}' ->
-            if depth == 1 then SROk (skip-char (skip-char s))
-            else skip-block-comment (skip-char (skip-char s)) (depth - 1)
+            if le-u64 depth 1 then SROk (skip-char (skip-char s))
+            else skip-block-comment (skip-char (skip-char s)) (wrapping-sub-u64 depth 1)
           _ -> skip-block-comment (skip-char s) depth
       else if eq-char c '{' then
         case peek-at s 1 of
-          Some d | eq-char d '-' -> skip-block-comment (skip-char (skip-char s)) (depth + 1)
+          Some d | eq-char d '-' -> skip-block-comment (skip-char (skip-char s)) (wrapping-add-u64 depth 1)
           _ -> skip-block-comment (skip-char s) depth
       else skip-block-comment (skip-char s) depth
 
@@ -811,8 +851,8 @@ module Text.Lex where
           _ -> None
       _ -> None
 
-  skip-n-chars :: Scan -> Nat -> Scan
-  skip-n-chars s n = if n == 0 then s else skip-n-chars (skip-char s) (n - 1)
+  skip-n-chars :: Scan -> U64 -> Scan
+  skip-n-chars s n = if eq-u64 n 0 then s else skip-n-chars (skip-char s) (wrapping-sub-u64 n 1)
 
   -- Integer and float literals (`lex_number`): hexadecimal folds to
   -- the canonical decimal digit string; a float needs `.` immediately
@@ -912,6 +952,13 @@ module Text.Lex where
     CROk :: Scan -> Char -> ResultChar
     CRErr :: Span -> LexErrorKind -> ResultChar
 
+  hex-digit-u32 :: Char -> Option U32
+  hex-digit-u32 c = case hex-digit-value c of
+    None -> None
+    Some n -> case checked-nat-to-i64 n of
+      Some i -> if 0 <= i && i < 16 then Some (wrapping-i64-to-u32 i) else None
+      None -> None
+
   lex-escape :: Scan -> ResultChar
   lex-escape s = case peek-char s of
     None -> CRErr (scan-span s) BadEscape
@@ -926,23 +973,23 @@ module Text.Lex where
       else if eq-char c 'u' then
         case peek-char s2 of
           Some d | eq-char d '{' -> let digits = skip-char s2 in case peek-char digits of
-            Some first -> case hex-digit-value first of
+            Some first -> case hex-digit-u32 first of
               Some value -> lex-escape-hex (skip-char digits) value
               None -> CRErr (scan-span digits) MalformedUnicodeEscape
             None -> CRErr (scan-span digits) MalformedUnicodeEscape
           _ -> CRErr (scan-span s) BadEscape
       else CRErr (scan-span s) BadEscape
 
-  lex-escape-hex :: Scan -> Nat -> ResultChar
+  lex-escape-hex :: Scan -> U32 -> ResultChar
   lex-escape-hex s acc = case peek-char s of
     None -> CRErr (scan-span s) MalformedUnicodeEscape
     Some c ->
       if eq-char c '}' then
-        case char-from-code acc of
+        case u32-to-char acc of
           None -> CRErr (scan-span s) NonScalarEscape
           Some ch -> CROk (skip-char s) ch
-      else case hex-digit-value c of
-        Some n -> if acc <= 268435455 then lex-escape-hex (skip-char s) (acc * 16 + n) else CRErr (scan-span s) MalformedUnicodeEscape
+      else case hex-digit-u32 c of
+        Some n -> if le-u32 acc 268435455 then lex-escape-hex (skip-char s) (wrapping-add-u32 (wrapping-mul-u32 acc 16) n) else CRErr (scan-span s) MalformedUnicodeEscape
         None -> CRErr (scan-span s) MalformedUnicodeEscape
 
   -- String literals: decoded UTF-8 content, no raw newline inside.
@@ -983,14 +1030,14 @@ module Text.Lex where
             CROk s2 ch ->
               case peek-char s2 of
                 Some d | eq-char d '\'' ->
-                  Tok1 (skip-char s2) (TChar (char-code ch))
+                  Tok1 (skip-char s2) (TChar (char-to-u32 ch))
                 _ -> ErrAt (scan-span s) UnterminatedChar
         else if eq-char c '\n' || eq-char c '\r' then ErrAt (scan-span s) MalformedTick
         else
           case peek-char (skip-char (skip-char s)) of
             Some d | eq-char d '\'' ->
               Tok1 (skip-char (skip-char (skip-char s)))
-                (TChar (char-code c))
+                (TChar (char-to-u32 c))
             _ ->
               if eq-char c '\'' then
                 case peek-char (skip-char (skip-char s)) of
@@ -1040,15 +1087,15 @@ module Text.Lex where
   -- The balanced `(...)` region of an attribute's arguments, string
   -- literals skipped so a `)` inside one does not close the group. At
   -- least one group is open (`depth`), so a deeper close drops a level.
-  scan-attr-parens :: using (1 <= depth) => Scan -> (depth :: Nat) -> ResultScan
+  scan-attr-parens :: Scan -> U64 -> ResultScan
   scan-attr-parens s depth = case peek-char s of
     None -> SRErr (scan-span s) RefusedAttr
     Some c ->
       if eq-char c '"' then scan-attr-parens (skip-attr-string (skip-char s)) depth
-      else if eq-char c '(' then scan-attr-parens (skip-char s) (depth + 1)
+      else if eq-char c '(' then scan-attr-parens (skip-char s) (wrapping-add-u64 depth 1)
       else if eq-char c ')' then
-        if depth == 1 then SROk (skip-char s)
-        else scan-attr-parens (skip-char s) (depth - 1)
+        if le-u64 depth 1 then SROk (skip-char s)
+        else scan-attr-parens (skip-char s) (wrapping-sub-u64 depth 1)
       else scan-attr-parens (skip-char s) depth
 
   -- Consume a `"..."` string (the closing quote included), with `\`
@@ -1087,9 +1134,9 @@ module Text.Lex where
   -- inside the source, but a `Scan` does not carry that bound as a fact,
   -- so an end past the buffer is `None` and the lexer reports it as a
   -- refused token rather than reading out of range.
-  bytes-to-string-at :: Bytes -> Nat -> Nat -> Option String
+  bytes-to-string-at :: Bytes -> U64 -> U64 -> Option String
   bytes-to-string-at b i j =
-    if j <= bytes-len b then
+    if le-u64 j (wrapping-i64-to-u64 (bytes-len-i64 b)) then
       case string-from-bytes (bytes-slice b i j) of
         Some s -> Some s
         None -> Some empty-string
@@ -1098,14 +1145,21 @@ module Text.Lex where
   -- The compiler trims an attribute's `= value` text, so the inner text
   -- `#[flag=true ]` carries is `flag=true`: walk back over the
   -- whitespace before the `]`.
-  trim-attr-end :: using (j <= bytes-len b) => (b :: Bytes) -> (j :: Nat) -> Nat
+  trim-attr-end :: Bytes -> U64 -> U64
   trim-attr-end b j =
-    if j == 0 then j
-    else if is-attr-space (bytes-get b (j - 1)) then trim-attr-end b (j - 1)
-    else j
+    if eq-u64 j 0 then 0
+    else case checked-u64-to-i64 j of
+      None -> j
+      Some sj ->
+        if 0 < sj && sj <= bytes-len-i64 b then
+          let prev = wrapping-sub-i64 sj 1 in
+          if 0 <= prev && prev < bytes-len-i64 b && is-attr-space (bytes-get-u8-at b prev) then
+            trim-attr-end b (wrapping-sub-u64 j 1)
+          else j
+        else j
 
-  is-attr-space :: Nat -> Bool
-  is-attr-space c = nat-cmp c 32 == 0 || nat-cmp c 9 == 0 || nat-cmp c 13 == 0 || nat-cmp c 10 == 0
+  is-attr-space :: U8 -> Bool
+  is-attr-space c = eq-u8 c 32 || eq-u8 c 9 || eq-u8 c 13 || eq-u8 c 10
 
   -- One `#[...]` attribute: `#[name]`, `#[name(...)]` or
   -- `#[name=...]`, the token carrying the inner text between `#[` and
@@ -1121,7 +1175,7 @@ module Text.Lex where
       None -> ErrAt (scan-span s0) RefusedAttr
       Some name -> lex-attr-tail s0 s1 start name
 
-  lex-attr-tail :: Scan -> Scan -> Nat -> String -> TokenStep
+  lex-attr-tail :: Scan -> Scan -> U64 -> String -> TokenStep
   lex-attr-tail s0 s1 start name =
     if not (attr-name-valid name) then ErrAt (scan-span s0) RefusedAttr
     else case peek-char s1 of
@@ -1142,7 +1196,7 @@ module Text.Lex where
           then
             let src = scan-src s2 in
             let off = scan-off s2 in
-            if off <= bytes-len src then
+            if le-u64 off (wrapping-i64-to-u64 (bytes-len-i64 src)) then
               let stop = trim-attr-end src off in
               case bytes-to-string-at src start stop of
                 None -> ErrAt (scan-span s0) RefusedAttr
@@ -1176,7 +1230,7 @@ module Text.Lex where
   lex-fragment s0 = fragment-loop (skip-char s0) (scan-off (skip-char s0)) 1 False
 
   -- At least one brace is open (`depth`), so a deeper close drops a level.
-  fragment-loop :: using (1 <= depth) => Scan -> Nat -> (depth :: Nat) -> Bool -> FragmentResult
+  fragment-loop :: Scan -> U64 -> U64 -> Bool -> FragmentResult
   fragment-loop s start depth in-str = case peek-char s of
     None -> FragErr (scan-span s) RefusedPrim
     Some c ->
@@ -1186,13 +1240,13 @@ module Text.Lex where
         else fragment-loop (skip-char s) start depth True
       else
         if eq-char c '"' then fragment-loop (skip-char s) start depth True
-        else if eq-char c '{' then fragment-loop (skip-char s) start (depth + 1) False
+        else if eq-char c '{' then fragment-loop (skip-char s) start (wrapping-add-u64 depth 1) False
         else if eq-char c '}' then
-          if depth == 1 then
+          if le-u64 depth 1 then
             case bytes-to-string-at (scan-src s) start (scan-off s) of
               None -> FragErr (scan-span s) RefusedPrim
               Some t -> FragOk t (scan-span s) (skip-char s)
-          else fragment-loop (skip-char s) start (depth - 1) False
+          else fragment-loop (skip-char s) start (wrapping-sub-u64 depth 1) False
         else fragment-loop (skip-char s) start depth False
 
   -- ---------------------------------------------------------------------------
@@ -1204,19 +1258,19 @@ module Text.Lex where
   -- word, so a `family { ... }` body opener can be recognized (the
   -- compiler's `Lexer::note`/`at_prim_fragment`).
   data LexCtx where
-    LexCtx :: Option (Nat, Bool) -> Option String -> Option Nat -> LexCtx
+    LexCtx :: Option (U64, Bool) -> Option String -> Option U64 -> LexCtx
 
-  lex-ctx-prim :: LexCtx -> Option (Nat, Bool)
+  lex-ctx-prim :: LexCtx -> Option (U64, Bool)
   lex-ctx-prim c = case c of
     LexCtx p l unsafe-column -> p
 
   lex-ctx-last :: LexCtx -> Option String
   lex-ctx-last c = case c of
     LexCtx p l unsafe-column -> l
-  lex-ctx-unsafe-column :: LexCtx -> Option Nat
+  lex-ctx-unsafe-column :: LexCtx -> Option U64
   lex-ctx-unsafe-column c = case c of LexCtx p l unsafe-column -> unsafe-column
 
-  set-lex-prim :: LexCtx -> Option (Nat, Bool) -> LexCtx
+  set-lex-prim :: LexCtx -> Option (U64, Bool) -> LexCtx
   set-lex-prim c p = LexCtx p (lex-ctx-last c) (lex-ctx-unsafe-column c)
 
   set-lex-last :: LexCtx -> Option String -> LexCtx
@@ -1246,7 +1300,7 @@ module Text.Lex where
   -- track the `prim` declaration and the last word, ending the body
   -- block at the next line-start token at or outside the `prim`
   -- keyword's column.
-  note-token :: Bool -> Nat -> Token -> LexCtx -> LexCtx
+  note-token :: Bool -> U64 -> Token -> LexCtx -> LexCtx
   note-token at-line-start col t c =
     let noted = note-last t c in
     let pending = (case t of TVar w -> if string-compare w "unsafe" == 0 then Some col else None; other -> None) in
@@ -1259,7 +1313,7 @@ module Text.Lex where
       Some pc -> case pc of
         (prim-col, seen) ->
           let seen2 = seen || is-tok-word t ("where") in
-          if at-line-start && le-i64 (nat-cmp col prim-col) 0 then set-lex-prim c1 None
+          if at-line-start && le-u64 col prim-col then set-lex-prim c1 None
           else set-lex-prim c1 (Some (prim-col, seen2))
 
   -- A token's span runs from its first byte to the scanner position
@@ -1369,24 +1423,23 @@ module Text.Lex where
     LexedFail sp k -> LexedFail sp k
     LexedTokens toks -> layout-tokens toks
 
-  shift-span :: Nat -> Nat -> Span -> Span
+  shift-span :: U64 -> U64 -> Span -> Span
   shift-span byte-off line-delta sp = case sp of
-    Span a z l c -> Span (a + byte-off) (z + byte-off) (l + line-delta) c
+    Span a z l c -> Span (wrapping-add-u64 a byte-off) (wrapping-add-u64 z byte-off) (wrapping-add-u64 l line-delta) c
 
-  shift-ltokens :: Nat -> Nat -> List LToken -> List LToken -> List LToken
+  shift-ltokens :: U64 -> U64 -> List LToken -> List LToken -> List LToken
   shift-ltokens byte-off line-delta toks acc = case toks of
     Nil -> reverse acc
     Cons (LTok sp v t) rest -> shift-ltokens byte-off line-delta rest (Cons (LTok (shift-span byte-off line-delta sp) v t) acc)
 
-  lex-source-slice :: Bytes -> Nat -> Nat -> Nat -> Lexed
+  lex-source-slice :: Bytes -> U64 -> U64 -> U64 -> Lexed
   lex-source-slice b start end start-line =
-    case decide (end <= bytes-len b) of
-      No w -> LexedTokens Nil
-      Yes w ->
-        let line-delta = saturating-sub start-line 1 in
-        case lex-source (bytes-slice b start end) of
-          LexedFail sp k -> LexedFail (shift-span start line-delta sp) k
-          LexedTokens toks -> LexedTokens (shift-ltokens start line-delta toks Nil)
+    if le-u64 end (wrapping-i64-to-u64 (bytes-len-i64 b)) then
+      let line-delta = saturating-sub-u64 start-line 1 in
+      case lex-source (bytes-slice b start end) of
+        LexedFail sp k -> LexedFail (shift-span start line-delta sp) k
+        LexedTokens toks -> LexedTokens (shift-ltokens start line-delta toks Nil)
+    else LexedTokens Nil
 
   -- ---------------------------------------------------------------------------
   -- The layout pass (the compiler's `layout`).
@@ -1434,15 +1487,15 @@ module Text.Lex where
   -- 2 once it binds names (amendment section 7). Flag 3 marks an
   -- explicit `let { ... }` whose closing brace can be followed by `in`.
   data Frame where
-    FImplicit :: Nat -> Bool -> Frame
-    FDelim :: DelimKind -> Nat -> Frame
+    FImplicit :: U64 -> Bool -> Frame
+    FDelim :: DelimKind -> U8 -> Frame
 
   is-implicit :: Frame -> Bool
   is-implicit f = case f of
     FImplicit col islet -> True
     FDelim k m -> False
 
-  frame-col :: Frame -> Nat
+  frame-col :: Frame -> U64
   frame-col f = case f of
     FImplicit col islet -> col
     FDelim k m -> 0
@@ -1452,7 +1505,7 @@ module Text.Lex where
     FImplicit col islet -> islet
     FDelim k m -> False
 
-  frame-flag :: Frame -> Nat
+  frame-flag :: Frame -> U8
   frame-flag f = case f of
     FImplicit col islet -> 0
     FDelim k m -> m
@@ -1630,7 +1683,7 @@ module Text.Lex where
 
   shallow-top :: List Frame -> Span -> Bool
   shallow-top stack sp = case stack of
-    Cons f fs -> is-implicit f && le-i64 (nat-cmp (span-col sp) (frame-col f)) 0
+    Cons f fs -> is-implicit f && le-u64 (span-col sp) (frame-col f)
     Nil -> False
 
   -- The tail of the per-token logic after the pending-block handling:
@@ -1650,7 +1703,7 @@ module Text.Lex where
           if is-implicit f then LexedFail sp-tok MismatchedDelimiter
           else if not (eq-delim (frame-delim f) (closer-delim kind)) then
             LexedFail sp-tok MismatchedDelimiter
-          else if frame-flag f == 2 || frame-flag f == 3 then
+          else if eq-u8 (frame-flag f) 2 || eq-u8 (frame-flag f) 3 then
             layout-run rest
               (set-prev (set-supply (push-tok tok (pop-frame l1)) True) sp-tok)
           else layout-run rest (set-prev (push-tok tok (pop-frame l1)) sp-tok)
@@ -1697,39 +1750,40 @@ module Text.Lex where
 
   -- `in` closes the nearest implicit `let` block plus any nested
   -- implicit blocks, without crossing an explicit delimiter.
-  find-let-frame :: List Frame -> Option Nat
+  find-let-frame :: List Frame -> Option U64
   find-let-frame fs = find-let-frame-at fs 0
 
-  find-let-frame-at :: List Frame -> Nat -> Option Nat
+  find-let-frame-at :: List Frame -> U64 -> Option U64
   find-let-frame-at fs i = case fs of
     Nil -> None
     Cons f rest ->
       if is-implicit f then
-        if frame-is-let f then Some i else find-let-frame-at rest (i + 1)
+        if frame-is-let f then Some i else find-let-frame-at rest (wrapping-add-u64 i 1)
       else None
 
   -- `in` closes the nearest implicit `let` block plus any nested
   -- implicit blocks, without crossing an explicit delimiter. The
   -- frame index counts from the top of the stack; the frames to close
   -- are the ones down to and including it.
-  pop-to-let :: Lay -> Nat -> Span -> Lay
+  pop-to-let :: Lay -> U64 -> Span -> Lay
   -- `let-at` indexes the stack it was found in, so the count of frames
   -- that stay is never negative; an index past the stack names no
   -- frame, and closes nothing.
   pop-to-let lay let-at sp =
-    case checked-sub (list-len (lay-stack lay)) (let-at + 1) of
-      Some keep -> pop-n-frames lay keep sp
-      None -> lay
+    let n = list-len (lay-stack lay) in
+    let need = wrapping-add-u64 let-at 1 in
+    if ge-u64 n need then pop-n-frames lay (wrapping-sub-u64 n need) sp
+    else lay
 
-  pop-n-frames :: Lay -> Nat -> Span -> Lay
+  pop-n-frames :: Lay -> U64 -> Span -> Lay
   pop-n-frames lay n sp =
-    if le-i64 (nat-cmp (list-len (lay-stack lay)) n) 0 then lay
+    if le-u64 (list-len (lay-stack lay)) n then lay
     else pop-n-frames (push-tok (virtual-tok sp (TPunct ("}"))) (pop-frame lay)) n sp
 
-  list-len :: List Frame -> Nat
+  list-len :: List Frame -> U64
   list-len xs = case xs of
     Nil -> 0
-    Cons y ys -> 1 + list-len ys
+    Cons y ys -> wrapping-add-u64 1 (list-len ys)
 
   close-all-implicit :: Lay -> Span -> Lay
   close-all-implicit lay sp = case lay-stack lay of
@@ -1746,12 +1800,12 @@ module Text.Lex where
     case lay-prev lay of
       None -> lay
       Some p ->
-        if nat-cmp (span-line sp) (span-line p) == 0 then lay
+        if eq-u64 (span-line sp) (span-line p) then lay
         else
           let l1 = close-outdented lay sp in
           case lay-stack l1 of
             Cons f fs ->
-              if is-implicit f && nat-cmp (span-col sp) (frame-col f) == 0 then
+              if is-implicit f && eq-u64 (span-col sp) (frame-col f) then
                 push-tok (virtual-tok sp (TPunct (";"))) l1
               else l1
             Nil -> l1
@@ -1759,7 +1813,7 @@ module Text.Lex where
   close-outdented :: Lay -> Span -> Lay
   close-outdented lay sp = case lay-stack lay of
     Cons f fs ->
-      if is-implicit f && lt-i64 (nat-cmp (span-col sp) (frame-col f)) 0 then
+      if is-implicit f && lt-u64 (span-col sp) (frame-col f) then
         close-outdented (push-tok (virtual-tok sp (TPunct ("}"))) (pop-frame lay)) sp
       else lay
     Nil -> lay
@@ -1770,7 +1824,7 @@ module Text.Lex where
   mark-supply-bind lay = case lay-stack lay of
     Cons f fs ->
       if is-implicit f then lay
-      else if frame-flag f == 1 then
+      else if eq-u8 (frame-flag f) 1 then
         case lay of
           Lay o s p ps pi wp sc ->
             Lay o (Cons (FDelim (frame-delim f) 2) fs) p ps pi wp sc

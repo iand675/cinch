@@ -25,6 +25,7 @@ module Main where
   import Data.Bytes
   import Data.String
   import Data.List
+  import Data.Machine (max-bound-u64, wrapping-i64-to-u64)
   import Data.Nat
   import Data.Int
   import Effect.Fs (fs-read, fs-write, fs-list)
@@ -57,9 +58,14 @@ module Main where
       else split-lines-at b (i + 1) start acc
     else reverse (add-line b start i acc)
 
+  lex-nat-to-u64 :: Nat -> U64
+  lex-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   add-line :: using (i <= bytes-len b) => (b :: Bytes) -> Nat -> (i :: Nat) -> List String -> List String
   add-line b start i acc =
-    let line = bytes-string (bytes-slice b start i) in
+    let line = bytes-string (bytes-slice b (lex-nat-to-u64 start) (lex-nat-to-u64 i)) in
     if string-length line == 0 then acc else Cons line acc
 
   bytes-string :: Bytes -> String

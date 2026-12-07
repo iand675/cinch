@@ -66,12 +66,12 @@ const HELPERS: &str = r#"  same-str :: String -> String -> Bool
     (a, b) -> case q of
       (c, d) -> if same-str a c then same-str b d else False
 
-  index-is :: Option Nat -> Nat -> Bool
+  index-is :: Option U64 -> U64 -> Bool
   index-is o n = case o of
     None -> False
     Some m -> m == n
 
-  index-none :: Option Nat -> Bool
+  index-none :: Option U64 -> Bool
   index-none o = case o of
     None -> True
     Some _ -> False

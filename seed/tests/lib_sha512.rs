@@ -233,7 +233,7 @@ module Main where
   sum :: Nat -> Bytes -> Bytes
   sum variant bytes = if variant == 4 then sha384-sum bytes else if variant == 5 then sha512t224-sum bytes else if variant == 6 then sha512t256-sum bytes else sha512-sum bytes
   -- | Expected digest size for a variant code.
-  size-of :: Nat -> Nat
+  size-of :: Nat -> U64
   size-of variant = if variant == 4 then sha384-size else if variant == 5 then sha512t224-size else if variant == 6 then sha512t256-size else sha512-size
   -- | Resume every requested split from an independently saved partial prefix.
   splits :: Nat -> Bytes -> String -> List Nat -> Bool
@@ -254,7 +254,7 @@ module Main where
     let prefix = bytes-from-u8s [1, 2, 3] in
     same (sum variant raw) (input expected) && same (sha512-state-sum state) (input expected)
       && sha512-block-size == 128 && sha512-state-block-size state == 128
-      && sha512-state-size state == size-of variant && bytes-len (sum variant raw) == size-of variant
+      && sha512-state-size state == size-of variant && wrapping-i64-to-u64 (bytes-len-i64 (sum variant raw)) == size-of variant
       && same (sha512-state-sum (sha512-state-reset state)) (sum variant (bytes-new 0))
       && same (sha512-state-save state) (input saved)
       && same (sha512-state-save (sha512-state-update (start variant) (part raw 0 mid))) (input checkpoint)
@@ -267,7 +267,7 @@ module Main where
   load-case variant text kind = case sha512-state-load (start variant) (input text) of
     Ok state -> kind == 0 && same (sha512-state-save state) (input text)
     Err InvalidSha512StateIdentifier -> kind == 1
-    Err (InvalidSha512StateSize expected actual) -> kind == 2 && expected == 204 && actual == bytes-len (input text)
+    Err (InvalidSha512StateSize expected actual) -> kind == 2 && expected == 204 && actual == wrapping-i64-to-u64 (bytes-len-i64 (input text))
   -- | Mutating a caller buffer after an update, digest or save must not change the state or results.
   aliases :: Nat -> Bool
   aliases variant =

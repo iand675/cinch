@@ -47,12 +47,13 @@ module Cinch.Lsp where
   import Data.Char (char-code, char-from-code, is-ascii-alpha, is-ascii-digit)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-delete)
   import Data.List (map, reverse, sort-by)
-  import Data.Nat (nat-from-int, nat-to-int, saturating-sub)
+  import Data.Machine (max-bound-u64, checked-u64-to-i64, wrapping-i64-to-u64, eq-u64)
+  import Data.Nat (nat-from-int, nat-to-int, saturating-sub, checked-nat-to-i64)
   import Data.Option (Option, Some, None)
   import Data.Ordering (Ordering, LT, EQ, GT)
   import Data.Path (path-from-string)
   import Data.Result (Result, Ok, Err)
-  import Data.String (empty-string, pack, string-char-at, string-compare, string-concat, string-concat-all, string-from-bytes, string-length, string-slice, string-to-bytes, unpack)
+  import Data.String (empty-string, pack, string-char-at, string-compare, string-concat, string-concat-all, string-from-bytes, string-from-u64, string-length, string-slice, string-to-bytes, unpack)
   import Effect.Fs (fs-read)
   import Prim.Machine (lt-i64)
   import Text.Lex (Span, span-start, span-end, span-line, span-col, LToken, lt-span, lt-token, lt-virtual,
@@ -199,10 +200,20 @@ module Cinch.Lsp where
   trim-leading-slash s =
     if string-starts-with "/" s then trim-leading-slash (string-drop 1 s) else s
 
+  lsp-u64-to-nat :: U64 -> Nat
+  lsp-u64-to-nat u = case checked-u64-to-i64 u of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None -> 0
+
+  lsp-nat-to-u64 :: Nat -> U64
+  lsp-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   trim-trailing-slash :: String -> String
   trim-trailing-slash s =
     if string-ends-with "/" s && string-length s > 0 then
-      trim-trailing-slash (string-take (saturating-sub (string-length s) 1) s)
+      trim-trailing-slash (string-take (lsp-nat-to-u64 (saturating-sub (string-length s) 1)) s)
     else s
 
   last-path-segment :: String -> String
@@ -220,7 +231,7 @@ module Cinch.Lsp where
     let path = uri-to-path uri in
     let root = trim-trailing-slash (st.lsp-root-path) in
     if string-length root > 0 && string-starts-with root path then
-      let rest = string-drop (string-length root) path in
+      let rest = string-drop (lsp-nat-to-u64 (string-length root)) path in
       if string-length rest == 0 then last-path-segment path
       else if string-starts-with "/" rest then trim-leading-slash rest
       else last-path-segment path
@@ -397,36 +408,39 @@ module Cinch.Lsp where
 
   unband-span-start :: Span -> List FileBand -> Option (String, Nat, Nat)
   unband-span-start sp bands =
-    let raw-line = span-line sp in
-    let raw-col = span-col sp in
+    let raw-line = lsp-u64-to-nat (span-line sp) in
+    let raw-col = lsp-u64-to-nat (span-col sp) in
+    let start-off = lsp-u64-to-nat (span-start sp) in
     case find-band-for-line raw-line bands of
       Some b -> Some (b.band-file, saturating-sub raw-line (b.band-start-line) + 1, if raw-col == 0 then 1 else raw-col)
-      None -> case find-band-for-byte (span-start sp) bands of
+      None -> case find-band-for-byte start-off bands of
         Some b ->
-          let rel = saturating-sub (span-start sp) (b.band-byte-start) in
+          let rel = saturating-sub start-off (b.band-byte-start) in
           let (l, c) = byte-offset-to-line-col (string-to-bytes (b.band-text)) rel 0 1 1 in
           Some (b.band-file, l, c)
         None -> None
 
   unband-span-range :: Span -> List FileBand -> Option (FileBand, Nat, Nat, Nat, Nat)
   unband-span-range sp bands =
-    let raw-line = span-line sp in
-    let raw-col = if span-col sp == 0 then 1 else span-col sp in
+    let raw-line = lsp-u64-to-nat (span-line sp) in
+    let col0 = lsp-u64-to-nat (span-col sp) in
+    let raw-col = if col0 == 0 then 1 else col0 in
+    let start-off = lsp-u64-to-nat (span-start sp) in
+    let end-off = lsp-u64-to-nat (span-end sp) in
     case find-band-for-line raw-line bands of
       Some b ->
         let sl = saturating-sub raw-line (b.band-start-line) + 1 in
         let sc = raw-col in
-        let end-off = span-end sp in
-        if end-off > span-start sp && end-off >= b.band-byte-start && end-off <= b.band-byte-end then
+        if end-off > start-off && end-off >= b.band-byte-start && end-off <= b.band-byte-end then
           let rel-end = saturating-sub end-off (b.band-byte-start) in
           let (el, ec) = byte-offset-to-line-col (string-to-bytes (b.band-text)) rel-end 0 1 1 in
           Some (b, sl, sc, el, if el == sl && ec <= sc then sc + 1 else ec)
         else Some (b, sl, sc, sl, sc + 1)
-      None -> case find-band-for-byte (span-start sp) bands of
+      None -> case find-band-for-byte start-off bands of
         Some b ->
           let bs = string-to-bytes (b.band-text) in
-          let rel-start = saturating-sub (span-start sp) (b.band-byte-start) in
-          let rel-end = saturating-sub (span-end sp) (b.band-byte-start) in
+          let rel-start = saturating-sub start-off (b.band-byte-start) in
+          let rel-end = saturating-sub end-off (b.band-byte-start) in
           let (sl, sc) = byte-offset-to-line-col bs rel-start 0 1 1 in
           let (el, ec) = byte-offset-to-line-col bs rel-end 0 1 1 in
           Some (b, sl, sc, el, if el == sl && ec <= sc then sc + 1 else ec)
@@ -463,9 +477,11 @@ module Cinch.Lsp where
   tok-end-pos :: Bytes -> LToken -> (Nat, Nat)
   tok-end-pos bs tok =
     let sp = lt-span tok in
-    if span-end sp > span-start sp && span-end sp <= bytes-len bs then
-      byte-offset-to-line-col bs (span-end sp) 0 1 1
-    else (span-line sp, span-col sp + token-char-len (lt-token tok))
+    let start-off = lsp-u64-to-nat (span-start sp) in
+    let end-off = lsp-u64-to-nat (span-end sp) in
+    if end-off > start-off && end-off <= bytes-len bs then
+      byte-offset-to-line-col bs end-off 0 1 1
+    else (lsp-u64-to-nat (span-line sp), lsp-u64-to-nat (span-col sp) + token-char-len (lt-token tok))
 
   is-tok-var :: String -> LToken -> Bool
   is-tok-var wanted t = case lt-token t of TVar s -> s == wanted; other -> False
@@ -507,7 +523,7 @@ module Cinch.Lsp where
   scan-tactic-step-end toks last-tok = case toks of
     [] -> (last-tok, [])
     t : rest ->
-      if span-line (lt-span t) /= span-line (lt-span last-tok) then (last-tok, toks)
+      if not (eq-u64 (span-line (lt-span t)) (span-line (lt-span last-tok))) then (last-tok, toks)
       else if is-tok-punct "(" t then
         let (end-t, after) = skip-balanced-delim "(" ")" 1 rest t in
         scan-tactic-step-end after end-t
@@ -536,8 +552,8 @@ module Cinch.Lsp where
 
   scan-by-from :: LToken -> List LToken -> Bytes -> (Nat, Nat, Nat, Nat)
   scan-by-from by-tok after-by bs =
-    let sl = span-line (lt-span by-tok) in
-    let sc = span-col (lt-span by-tok) in
+    let sl = lsp-u64-to-nat (span-line (lt-span by-tok)) in
+    let sc = lsp-u64-to-nat (span-col (lt-span by-tok)) in
     case after-by of
       brace : rest | is-tok-punct "{" brace ->
         let (close-tok, _) = skip-balanced-delim "{" "}" 1 rest brace in
@@ -553,7 +569,7 @@ module Cinch.Lsp where
     [] -> None
     t : rest ->
       let sp = lt-span t in
-      if span-line sp == line && span-col sp == col then Some (prev, t, rest)
+      if lsp-u64-to-nat (span-line sp) == line && lsp-u64-to-nat (span-col sp) == col then Some (prev, t, rest)
       else find-token-at-pos (t : prev) rest line col
 
   expand-goal-range :: GoalSiteKind -> String -> Nat -> Nat -> Nat -> Nat -> (Nat, Nat, Nat, Nat)
@@ -590,7 +606,7 @@ module Cinch.Lsp where
   format-local-pos :: Span -> List FileBand -> String
   format-local-pos sp bands = case unband-span-start sp bands of
     Some (_, l, c) -> string-concat-all [nat-to-string l, ":", nat-to-string c]
-    None -> string-concat-all [nat-to-string (span-line sp), ":", nat-to-string (span-col sp)]
+    None -> string-concat-all [string-from-u64 (span-line sp), ":", string-from-u64 (span-col sp)]
 
   unband-hyp :: List FileBand -> GoalHypothesis -> GoalHypothesis
   unband-hyp bands h = case h.hyp-status of
@@ -957,7 +973,7 @@ module Cinch.Lsp where
             else
               let start = scan-ident-left line-str c0 in
               let end = scan-ident-right line-str c0 len in
-              if end > start then Some (string-take (saturating-sub end start) (string-drop start line-str)) else None
+              if end > start then Some (string-take (lsp-nat-to-u64 (saturating-sub end start)) (string-drop (lsp-nat-to-u64 start) line-str)) else None
 
   scan-ident-left :: String -> Nat -> Nat
   scan-ident-left s idx =
@@ -982,7 +998,7 @@ module Cinch.Lsp where
         let end = saturating-sub col 1 in
         let clamped = if end > string-length line-str then string-length line-str else end in
         let start = scan-prefix-left line-str clamped in
-        if clamped > start then string-take (saturating-sub clamped start) (string-drop start line-str) else ""
+        if clamped > start then string-take (lsp-nat-to-u64 (saturating-sub clamped start)) (string-drop (lsp-nat-to-u64 start) line-str) else ""
 
   scan-prefix-left :: String -> Nat -> Nat
   scan-prefix-left s idx =
@@ -1136,8 +1152,8 @@ module Cinch.Lsp where
       if lt-virtual t then classify-sem-tokens rest defs acc
       else
         let sp = lt-span t in
-        let l = span-line sp in
-        let c = span-col sp in
+        let l = lsp-u64-to-nat (span-line sp) in
+        let c = lsp-u64-to-nat (span-col sp) in
         case lt-token t of
           TWord w -> classify-sem-tokens rest defs ((SemTok l c (string-length w) 0) : acc)
           TVar v ->

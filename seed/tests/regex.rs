@@ -626,7 +626,7 @@ const SCAN_DEFS: &str = r#"  scan-join :: String -> String -> String -> String
     Err _ -> 0
     Ok re -> regex-count re t
 
-  idx-is :: String -> String -> Nat -> Bool
+  idx-is :: String -> String -> U64 -> Bool
   idx-is needle t n = case string-index-of needle t of
     None -> False
     Some i -> i == n

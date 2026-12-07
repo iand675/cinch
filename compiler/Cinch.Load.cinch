@@ -20,6 +20,8 @@ module Cinch.Load where
   import Cinch.Nominal (interface-global, raw-interface-global, resolved-entry-valid, resolved-text, resolved-nominals, resolved-measures, nominal-entry-valid)
   import Cinch.MutationWire (native-module-valid, native-defining-identity)
   import Data.Bytes (bytes-compare, bytes-get, bytes-len)
+  import Data.Machine (max-bound-u64, wrapping-i64-to-u64)
+  import Data.Nat (checked-nat-to-i64)
   import Cinch.Document
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Data.String (string-from-bytes, string-to-bytes, string-length, utf8-valid-from)
@@ -327,13 +329,18 @@ module Cinch.Load where
       (string-concat-all [owner, ".", text (field "name" row)]) <> method-exports owner rest
     other -> []
 
+  load-nat-to-u64 :: Nat -> U64
+  load-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   exported-instance-local :: String -> String
   exported-instance-local identity =
     let bs = string-to-bytes identity in
     let n = bytes-len bs in
     case final-dot bs n of
       Some at | at + 1 < n ->
-        (case string-from-bytes (bytes-slice bs (at + 1) n) of Some local -> local; None -> identity)
+        (case string-from-bytes (bytes-slice bs (load-nat-to-u64 (at + 1)) (load-nat-to-u64 n)) of Some local -> local; None -> identity)
       other -> identity
 
   exported-instance-rows :: Json -> List (String, String, String)
@@ -413,7 +420,7 @@ module Cinch.Load where
     let size = bytes-len bytes in
     case final-dot bytes size of
       Some at | at + 1 < size ->
-        (case string-from-bytes (bytes-slice bytes (at + 1) size) of Some local -> local; None -> identity)
+        (case string-from-bytes (bytes-slice bytes (load-nat-to-u64 (at + 1)) (load-nat-to-u64 size)) of Some local -> local; None -> identity)
       other -> identity
 
   instance-exports :: Json -> List (String, String, String)
@@ -1248,7 +1255,7 @@ module Cinch.Load where
       None -> None
       Some original ->
         let end = start + bytes-len original in
-        if end <= bytes-len src && bytes-compare original (bytes-slice src start end) == 0 then Some end else None
+        if end <= bytes-len src && bytes-compare original (bytes-slice src (load-nat-to-u64 start) (load-nat-to-u64 end)) == 0 then Some end else None
 
   index-contract-sources :: List LoadedInterface -> HashMap String Bytes -> HashMap String Bytes
   index-contract-sources members sources = case members of
@@ -1503,7 +1510,7 @@ module Cinch.Load where
     let size = bytes-len bytes in
     case final-dot bytes size of
       Some at | at + 1 < size ->
-        (case string-from-bytes (bytes-slice bytes 0 at) of Some owner -> owner; None -> "")
+        (case string-from-bytes (bytes-slice bytes 0 (load-nat-to-u64 at)) of Some owner -> owner; None -> "")
       other -> ""
   method-contracts :: Json -> Json
   method-contracts rows = case rows of
@@ -1693,7 +1700,7 @@ module Cinch.Load where
     if cursor > 0 && cursor <= bytes-len identity then
       let at = cursor - 1 in
       if bytes-get identity at == 46 then
-        (case string-from-bytes (bytes-slice identity 0 at) of
+        (case string-from-bytes (bytes-slice identity 0 (load-nat-to-u64 at)) of
           Some prefix -> (case interface-by-name ix prefix of
             Some owner -> prefix
             None -> body-node-owner-at ix identity at)

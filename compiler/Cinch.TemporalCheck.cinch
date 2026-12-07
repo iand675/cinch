@@ -21,7 +21,7 @@ module Cinch.TemporalCheck where
   import Text.Lex (Span, span-line, span-col)
   import Text.Show (int-to-string, nat-to-string)
   import Data.Nat (nat-to-int)
-  import Data.String (unpack, string-char-at, string-length, string-slice)
+  import Data.String (unpack, string-char-at, string-length, string-slice, string-from-u64)
   import Text.Scan (string-starts-with)
   import Data.Char (digit-value, eq-char)
   import Data.List (list-length)
@@ -56,7 +56,7 @@ module Cinch.TemporalCheck where
 
   -- `line:col`, the position a reader navigates to.
   position :: Span -> String
-  position sp = cat [int-to-string (nat-to-int (span-line sp)), ":", int-to-string (nat-to-int (span-col sp))]
+  position sp = cat [string-from-u64 (span-line sp), ":", string-from-u64 (span-col sp)]
 
   -- ------------------------------------------------------------- parameters
 

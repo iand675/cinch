@@ -39,12 +39,15 @@
 -- String/Bytes, so the builder lives here.
 module Text.Builder where
 
-  import Data.Nat
-  import Data.String
+  import Data.Bool
   import Data.Bytes
+  import Data.Machine
+  import Data.Nat
+  import Data.Option
+  import Data.String
   import Text.Show
 
-  export Builder, builder-new, builder-is-empty, builder-add-string, builder-add-bytes, builder-add-line, builder-add-nat, builder-add-int, builder-run, builder-bytes, builder-chunks, builder-size
+  export Builder, builder-new, builder-is-empty, builder-add-string, builder-add-bytes, builder-add-line, builder-add-nat, builder-add-int, builder-add-u64, builder-add-i64, builder-run, builder-bytes, builder-chunks, builder-size
 
 
   -- A pending piece, each a retained argument with no copy made at append
@@ -90,27 +93,41 @@ module Text.Builder where
   builder-add-int :: Int -> Builder -> Builder
   builder-add-int x b = BString (int-to-string x) b
 
+  -- Append a decimal `U64`.
+  builder-add-u64 :: U64 -> Builder -> Builder
+  builder-add-u64 n b = BString (string-from-u64 n) b
+
+  -- Append a decimal `I64`.
+  builder-add-i64 :: I64 -> Builder -> Builder
+  builder-add-i64 x b = BString (string-from-i64 x) b
+
   -- How many pieces are pending: one per append, so a test can assert that
   -- appends do not re-copy. O(number of pieces).
-  builder-chunks :: Builder -> Nat
+  builder-chunks :: Builder -> U64
   builder-chunks b = builder-chunks-from 0 b
-  builder-chunks-from :: Nat -> Builder -> Nat
+  builder-chunks-from :: U64 -> Builder -> U64
   builder-chunks-from count b = case b of
     BEnd -> count
-    BString _ rest -> builder-chunks-from (count + 1) rest
-    BLine _ rest -> builder-chunks-from (count + 1) rest
-    BBytes _ rest -> builder-chunks-from (count + 1) rest
+    BString _ rest -> builder-chunks-from (wrapping-add-u64 count 1) rest
+    BLine _ rest -> builder-chunks-from (wrapping-add-u64 count 1) rest
+    BBytes _ rest -> builder-chunks-from (wrapping-add-u64 count 1) rest
+
+  -- Bounded U64 addition clamping values >= 2^63 to 2^63 so downstream allocation hits OOM cleanly.
+  add-bounded-u64 :: U64 -> U64 -> U64
+  add-bounded-u64 a b = case checked-add-u64 a b of
+    Some s -> if le-u64 s 9223372036854775807 then s else 9223372036854775808
+    None -> 9223372036854775808
 
   -- The exact total byte length of the flattened result, without flattening
   -- (a line piece counts its LF). O(number of pieces).
-  builder-size :: Builder -> Nat
+  builder-size :: Builder -> U64
   builder-size b = builder-size-from 0 b
-  builder-size-from :: Nat -> Builder -> Nat
+  builder-size-from :: U64 -> Builder -> U64
   builder-size-from count b = case b of
     BEnd -> count
-    BString s rest -> builder-size-from (count + string-byte-length s) rest
-    BLine s rest -> builder-size-from (count + string-byte-length s + 1) rest
-    BBytes x rest -> builder-size-from (count + bytes-len x) rest
+    BString s rest -> builder-size-from (add-bounded-u64 count (wrapping-i64-to-u64 (string-byte-length-i64 s))) rest
+    BLine s rest -> builder-size-from (add-bounded-u64 (add-bounded-u64 count (wrapping-i64-to-u64 (string-byte-length-i64 s))) 1) rest
+    BBytes x rest -> builder-size-from (add-bounded-u64 count (wrapping-i64-to-u64 (bytes-len-i64 x))) rest
 
   -- One pass over the spine that makes the output at the far end and fills
   -- it on the way back. The spine holds the pieces most-recent-first (an
@@ -182,10 +199,18 @@ module Text.Builder where
   -- Preserve the original semantics if those private invariants ever disagree:
   -- recompute with the range-checked fill, never return truncated text.
   builder-bytes :: Builder -> Bytes
-  builder-bytes b = let size = builder-size b in let out = bytes-new size in
-    case builder-copy size b out of
-      Some written -> written
-      None -> builder-fill 0 b
+  builder-bytes b =
+    let size = builder-size b in
+    case checked-u64-to-i64 size of
+      None -> bytes-new (nat-from-i64 9223372036854775807)
+      Some sz ->
+        if 0 <= sz then
+          let n = nat-from-i64 sz in
+          let out = bytes-new n in
+          case builder-copy n b out of
+            Some written -> written
+            None -> builder-fill 0 b
+        else bytes-new 0
 
   -- Reverse a pure-text builder spine so `StringBuilder` can emit pieces in
   -- append order with zero `string-to-bytes` copies and zero UTF-8 rescan.
@@ -214,7 +239,11 @@ module Text.Builder where
   builder-run b = case builder-collect-text b Nil of
     Some pieces ->
       let size = builder-size b in
-      let init = if size <= 9223372036854775807 then sb-with-capacity (nat-to-i64 size) else sb-with-capacity 64 in
+      let init = (
+        case checked-u64-to-i64 size of
+          Some sz -> if 0 <= sz then sb-with-capacity sz else sb-with-capacity 64
+          None -> sb-with-capacity 64
+      ) in
       sb-finish (builder-emit-text pieces init)
     None -> case string-from-bytes (builder-bytes b) of
       Some s -> s

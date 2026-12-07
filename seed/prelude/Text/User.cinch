@@ -197,125 +197,120 @@ module Text.User where
   -- Byte scanning and slicing helpers.
   -- ---------------------------------------------------------------------------
 
+  -- | Allocate `n` bytes safely, returning empty on negative lengths.
+  alloc-bytes-i64 :: I64 -> Bytes
+  alloc-bytes-i64 n = if 0 <= n then bytes-new (nat-from-i64 n) else bytes-new 0
+
+  -- | Copy a checked `I64` slice into a destination buffer.
+  copy-slice-i64 :: Bytes -> Bytes -> I64 -> I64 -> I64 -> Unit
+  copy-slice-i64 dst src di si cnt =
+    if 0 <= di && 0 <= si && 0 <= cnt then
+      let
+        din = nat-from-i64 di
+        sin = nat-from-i64 si
+        cn = nat-from-i64 cnt
+      in if din + cn <= bytes-len dst && sin + cn <= bytes-len src then bytes-copy-range dst src din sin cn else ()
+    else ()
+
   -- | Copy a checked half-open byte slice `[start, end)` into a fresh buffer.
-  slice-bytes :: Bytes -> Nat -> Nat -> Bytes
+  slice-bytes :: Bytes -> I64 -> I64 -> Bytes
   slice-bytes buf start end =
-    if start <= end && end <= bytes-len buf then
-      let count = end - start in
-      let out = bytes-new count in
-      let copied = (
-        if count <= bytes-len out && start + count <= bytes-len buf then
-          bytes-copy-range out buf 0 start count
-        else ()
-      ) in
-      out
+    if 0 <= start && le-i64 start end && le-i64 end (bytes-len-i64 buf) then
+      let
+        count = wrapping-sub-i64 end start
+        out = alloc-bytes-i64 count
+        _ = copy-slice-i64 out buf 0 start count
+      in out
     else bytes-new 0
 
   -- | Decode a checked UTF-8 byte slice `[start, end)` from a valid UTF-8 backing into a `String`.
-  slice-string :: Bytes -> Nat -> Nat -> String
+  slice-string :: Bytes -> I64 -> I64 -> String
   slice-string buf start end = case string-from-bytes (slice-bytes buf start end) of
     Some text -> text
     None -> empty-string
 
   -- | Trim trailing carriage return (`\r`) bytes from the end of a line range `[start, end)`.
-  trim-cr-end :: Bytes -> Nat -> Nat -> Nat
+  trim-cr-end :: Bytes -> I64 -> I64 -> I64
   trim-cr-end buf start end =
-    if end > start && end <= bytes-len buf then
-      let prev = end - 1 in
-      if bytes-get buf prev == 13 then trim-cr-end buf start prev else end
+    if lt-i64 start end && le-i64 end (bytes-len-i64 buf) then
+      let prev = wrapping-sub-i64 end 1 in
+      if 0 <= prev && prev < bytes-len-i64 buf && eq-u8 (bytes-get-u8-at buf prev) 13 then trim-cr-end buf start prev else end
     else end
 
   -- | Test whether an ASCII byte is horizontal whitespace (space or tab).
-  is-hspace :: Nat -> Bool
-  is-hspace b = b == 32 || b == 9
+  is-hspace :: U8 -> Bool
+  is-hspace b = eq-u8 b 32 || eq-u8 b 9
 
   -- | Advance `pos` past leading ASCII spaces and tabs within `[pos, end)`.
-  skip-hspace :: Bytes -> Nat -> Nat -> Nat
+  skip-hspace :: Bytes -> I64 -> I64 -> I64
   skip-hspace buf pos end =
-    if pos < end && pos < bytes-len buf then
-      if is-hspace (bytes-get buf pos) then skip-hspace buf (pos + 1) end else pos
+    if 0 <= pos && lt-i64 pos end && pos < bytes-len-i64 buf then
+      if is-hspace (bytes-get-u8-at buf pos) then skip-hspace buf (wrapping-add-i64 pos 1) end else pos
     else pos
 
   -- | Return true when `[start, end)` is empty, horizontal whitespace only, or starts with `#`.
-  is-ignored-line :: Bytes -> Nat -> Nat -> Bool
+  is-ignored-line :: Bytes -> I64 -> I64 -> Bool
   is-ignored-line buf start end =
     let first = skip-hspace buf start end in
-    if first >= end then True
-    else if first < bytes-len buf then bytes-get buf first == 35
+    if ge-i64 first end then True
+    else if 0 <= first && first < bytes-len-i64 buf then eq-u8 (bytes-get-u8-at buf first) 35
     else True
 
-  -- | Find the first occurrence of byte `needle` in `[pos, end)`, returning `None` if absent.
-  find-byte :: Bytes -> Nat -> Nat -> Nat -> Option Nat
-  find-byte buf needle pos end =
-    if pos < end && pos < bytes-len buf then
-      if bytes-get buf pos == needle then Some pos
-      else find-byte buf needle (pos + 1) end
-    else None
+  -- | Find the first occurrence of byte `needle` in `[pos, end)`, returning `-1` if absent.
+  find-byte :: Bytes -> U8 -> I64 -> I64 -> I64
+  find-byte buf needle pos end = bytes-find-byte-from buf pos end needle
 
   -- | Split byte range `[start, end)` on an ASCII delimiter byte, preserving empty fields.
-  split-on-byte :: Bytes -> Nat -> Nat -> Nat -> List String
+  split-on-byte :: Bytes -> U8 -> I64 -> I64 -> List String
   split-on-byte buf delim start end = reverse (split-on-byte-acc buf delim start start end Nil)
 
   -- | Accumulator loop for splitting a byte slice on a single ASCII delimiter byte.
-  split-on-byte-acc :: Bytes -> Nat -> Nat -> Nat -> Nat -> List String -> List String
+  split-on-byte-acc :: Bytes -> U8 -> I64 -> I64 -> I64 -> List String -> List String
   split-on-byte-acc buf delim seg-start pos end acc =
-    if pos < end && pos < bytes-len buf then
-      if bytes-get buf pos == delim then
-        let field = slice-string buf seg-start pos in
-        split-on-byte-acc buf delim (pos + 1) (pos + 1) end (Cons field acc)
-      else split-on-byte-acc buf delim seg-start (pos + 1) end acc
+    let hit = find-byte buf delim pos end in
+    if lt-i64 hit 0 then
+      Cons (slice-string buf seg-start end) acc
     else
-      let last-field = slice-string buf seg-start end in
-      Cons last-field acc
+      let field = slice-string buf seg-start hit in
+      split-on-byte-acc buf delim (wrapping-add-i64 hit 1) (wrapping-add-i64 hit 1) end (Cons field acc)
 
   -- | Extract non-empty tokens separated by ASCII spaces or tabs from `[start, end)`.
-  split-hspace-tokens :: Bytes -> Nat -> Nat -> List String
+  split-hspace-tokens :: Bytes -> I64 -> I64 -> List String
   split-hspace-tokens buf start end = reverse (split-hspace-acc buf start end Nil)
 
   -- | Scan past a run of non-whitespace bytes starting at `pos` within `[pos, end)`.
-  scan-token-end :: Bytes -> Nat -> Nat -> Nat
+  scan-token-end :: Bytes -> I64 -> I64 -> I64
   scan-token-end buf pos end =
-    if pos < end && pos < bytes-len buf then
-      if is-hspace (bytes-get buf pos) then pos
-      else scan-token-end buf (pos + 1) end
+    if 0 <= pos && lt-i64 pos end && pos < bytes-len-i64 buf then
+      if is-hspace (bytes-get-u8-at buf pos) then pos
+      else scan-token-end buf (wrapping-add-i64 pos 1) end
     else pos
 
   -- | Accumulator loop for extracting horizontal-whitespace-delimited tokens.
-  split-hspace-acc :: Bytes -> Nat -> Nat -> List String -> List String
+  split-hspace-acc :: Bytes -> I64 -> I64 -> List String -> List String
   split-hspace-acc buf pos end acc =
     let tok-start = skip-hspace buf pos end in
-    if tok-start >= end then acc
+    if ge-i64 tok-start end then acc
     else
       let tok-end = scan-token-end buf tok-start end in
       let token = slice-string buf tok-start tok-end in
       split-hspace-acc buf tok-end end (Cons token acc)
 
   -- | Test whether byte range `[start, end)` starts with the exact ASCII prefix `prefix`.
-  range-starts-with :: Bytes -> Nat -> Nat -> Bytes -> Bool
+  range-starts-with :: Bytes -> I64 -> I64 -> Bytes -> Bool
   range-starts-with buf start end prefix =
-    let plen = bytes-len prefix in
-    if start + plen <= end && start + plen <= bytes-len buf then
-      range-prefix-eq buf start prefix 0 plen
-    else False
-
-  -- | Compare `plen` bytes between `buf` at `start` and `prefix` at `0`.
-  range-prefix-eq :: Bytes -> Nat -> Bytes -> Nat -> Nat -> Bool
-  range-prefix-eq buf start prefix idx plen =
-    if idx >= plen then True
-    else if start + idx < bytes-len buf && idx < bytes-len prefix then
-      if bytes-get buf (start + idx) == bytes-get prefix idx then
-        range-prefix-eq buf start prefix (idx + 1) plen
-      else False
+    let plen = bytes-len-i64 prefix in
+    if 0 <= start && le-i64 start end && le-i64 plen (wrapping-sub-i64 end start) then
+      bytes-match-range buf start prefix 0 plen
     else False
 
   -- | Extract the primary display name before the first comma in a GECOS field.
   gecos-primary-name :: String -> String
   gecos-primary-name gecos =
     let raw = string-to-bytes gecos in
-    let total = bytes-len raw in
-    case find-byte raw 44 0 total of
-      None -> gecos
-      Some comma-pos -> slice-string raw 0 comma-pos
+    let total = bytes-len-i64 raw in
+    let hit = find-byte raw 44 0 total in
+    if lt-i64 hit 0 then gecos else slice-string raw 0 hit
 
   -- | Remove empty strings from a list while preserving element order.
   filter-nonempty :: List String -> List String
@@ -326,7 +321,7 @@ module Text.User where
   filter-nonempty-acc xs acc = case xs of
     Nil -> acc
     Cons s rest ->
-      if string-byte-length s == 0 then filter-nonempty-acc rest acc
+      if eq-i64 (string-byte-length-i64 s) 0 then filter-nonempty-acc rest acc
       else filter-nonempty-acc rest (Cons s acc)
 
   -- ---------------------------------------------------------------------------
@@ -339,21 +334,18 @@ module Text.User where
   parse-passwd :: String -> List UserInfo
   parse-passwd content =
     let raw = string-to-bytes content in
-    let total = bytes-len raw in
-    if total == 0 then Nil
+    let total = bytes-len-i64 raw in
+    if eq-i64 total 0 then Nil
     else reverse (parse-passwd-lines raw 0 total Nil)
 
   -- | Scan newline-delimited lines of a passwd byte buffer and accumulate valid entries.
-  parse-passwd-lines :: Bytes -> Nat -> Nat -> List UserInfo -> List UserInfo
+  parse-passwd-lines :: Bytes -> I64 -> I64 -> List UserInfo -> List UserInfo
   parse-passwd-lines buf pos total acc =
-    if pos >= total then acc
+    if ge-i64 pos total then acc
     else
-      let line-end = (
-        case find-byte buf 10 pos total of
-          None -> total
-          Some nl -> nl
-      ) in
-      let next-pos = if line-end < total then line-end + 1 else total in
+      let hit = find-byte buf 10 pos total in
+      let line-end = if lt-i64 hit 0 then total else hit in
+      let next-pos = if lt-i64 line-end total then wrapping-add-i64 line-end 1 else total in
       let clean-end = trim-cr-end buf pos line-end in
       let next-acc = (
         case parse-passwd-line buf pos clean-end of
@@ -363,14 +355,14 @@ module Text.User where
       parse-passwd-lines buf next-pos total next-acc
 
   -- | Parse a single passwd line `[start, end)` into `Some UserInfo` or `None` if skipped/malformed.
-  parse-passwd-line :: Bytes -> Nat -> Nat -> Option UserInfo
+  parse-passwd-line :: Bytes -> I64 -> I64 -> Option UserInfo
   parse-passwd-line buf start end =
     if is-ignored-line buf start end then None
     else
       let fields = split-on-byte buf 58 start end in
       case fields of
         Cons uname (Cons _ (Cons uid (Cons gid (Cons gecos (Cons home rest))))) ->
-          if string-byte-length uname == 0 || string-byte-length uid == 0 || string-byte-length gid == 0 then None
+          if eq-i64 (string-byte-length-i64 uname) 0 || eq-i64 (string-byte-length-i64 uid) 0 || eq-i64 (string-byte-length-i64 gid) 0 then None
           else
             let login-shell = (
               case rest of
@@ -390,21 +382,18 @@ module Text.User where
   parse-group :: String -> List GroupInfo
   parse-group content =
     let raw = string-to-bytes content in
-    let total = bytes-len raw in
-    if total == 0 then Nil
+    let total = bytes-len-i64 raw in
+    if eq-i64 total 0 then Nil
     else reverse (parse-group-lines raw 0 total Nil)
 
   -- | Scan newline-delimited lines of a group byte buffer and accumulate valid entries.
-  parse-group-lines :: Bytes -> Nat -> Nat -> List GroupInfo -> List GroupInfo
+  parse-group-lines :: Bytes -> I64 -> I64 -> List GroupInfo -> List GroupInfo
   parse-group-lines buf pos total acc =
-    if pos >= total then acc
+    if ge-i64 pos total then acc
     else
-      let line-end = (
-        case find-byte buf 10 pos total of
-          None -> total
-          Some nl -> nl
-      ) in
-      let next-pos = if line-end < total then line-end + 1 else total in
+      let hit = find-byte buf 10 pos total in
+      let line-end = if lt-i64 hit 0 then total else hit in
+      let next-pos = if lt-i64 line-end total then wrapping-add-i64 line-end 1 else total in
       let clean-end = trim-cr-end buf pos line-end in
       let next-acc = (
         case parse-group-line buf pos clean-end of
@@ -414,21 +403,21 @@ module Text.User where
       parse-group-lines buf next-pos total next-acc
 
   -- | Parse a single group line `[start, end)` into `Some GroupInfo` or `None` if skipped/malformed.
-  parse-group-line :: Bytes -> Nat -> Nat -> Option GroupInfo
+  parse-group-line :: Bytes -> I64 -> I64 -> Option GroupInfo
   parse-group-line buf start end =
     if is-ignored-line buf start end then None
     else
       let fields = split-on-byte buf 58 start end in
       case fields of
         Cons gname (Cons _ (Cons gid rest)) ->
-          if string-byte-length gname == 0 || string-byte-length gid == 0 then None
+          if eq-i64 (string-byte-length-i64 gname) 0 || eq-i64 (string-byte-length-i64 gid) 0 then None
           else
             let members = (
               case rest of
                 Nil -> Nil
                 Cons member-text _ ->
                   let mbytes = string-to-bytes member-text in
-                  filter-nonempty (split-on-byte mbytes 44 0 (bytes-len mbytes))
+                  filter-nonempty (split-on-byte mbytes 44 0 (bytes-len-i64 mbytes))
             ) in
             Some (GroupInfo gid gname members)
         _ -> None
@@ -442,7 +431,7 @@ module Text.User where
   parse-proc-status :: String -> Option ProcIdentity
   parse-proc-status content =
     let raw = string-to-bytes content in
-    let total = bytes-len raw in
+    let total = bytes-len-i64 raw in
     let uid-prefix = string-to-bytes "Uid:" in
     let gid-prefix = string-to-bytes "Gid:" in
     let grp-prefix = string-to-bytes "Groups:" in
@@ -456,9 +445,9 @@ module Text.User where
     Nil -> None
 
   -- | Walk `/proc/self/status` lines, capturing `Uid:`, `Gid:`, and `Groups:` fields.
-  parse-proc-lines :: Bytes -> Nat -> Nat -> Bytes -> Bytes -> Bytes -> Option (String, String) -> Option (String, String) -> List String -> Option ProcIdentity
+  parse-proc-lines :: Bytes -> I64 -> I64 -> Bytes -> Bytes -> Bytes -> Option (String, String) -> Option (String, String) -> List String -> Option ProcIdentity
   parse-proc-lines buf pos total uid-pre gid-pre grp-pre uid-opt gid-opt supp =
-    if pos >= total then
+    if ge-i64 pos total then
       case uid-opt of
         None -> None
         Some uid-pair -> case uid-pair of
@@ -467,21 +456,18 @@ module Text.User where
             Some gid-pair -> case gid-pair of
               (rgid, egid) -> Some (ProcIdentity ruid euid rgid egid supp)
     else
-      let line-end = (
-        case find-byte buf 10 pos total of
-          None -> total
-          Some nl -> nl
-      ) in
-      let next-pos = if line-end < total then line-end + 1 else total in
+      let hit = find-byte buf 10 pos total in
+      let line-end = if lt-i64 hit 0 then total else hit in
+      let next-pos = if lt-i64 line-end total then wrapping-add-i64 line-end 1 else total in
       let clean-end = trim-cr-end buf pos line-end in
       if range-starts-with buf pos clean-end uid-pre then
-        let tokens = split-hspace-tokens buf (pos + bytes-len uid-pre) clean-end in
+        let tokens = split-hspace-tokens buf (wrapping-add-i64 pos (bytes-len-i64 uid-pre)) clean-end in
         parse-proc-lines buf next-pos total uid-pre gid-pre grp-pre (parse-id-pair tokens) gid-opt supp
       else if range-starts-with buf pos clean-end gid-pre then
-        let tokens = split-hspace-tokens buf (pos + bytes-len gid-pre) clean-end in
+        let tokens = split-hspace-tokens buf (wrapping-add-i64 pos (bytes-len-i64 gid-pre)) clean-end in
         parse-proc-lines buf next-pos total uid-pre gid-pre grp-pre uid-opt (parse-id-pair tokens) supp
       else if range-starts-with buf pos clean-end grp-pre then
-        let tokens = split-hspace-tokens buf (pos + bytes-len grp-pre) clean-end in
+        let tokens = split-hspace-tokens buf (wrapping-add-i64 pos (bytes-len-i64 grp-pre)) clean-end in
         parse-proc-lines buf next-pos total uid-pre gid-pre grp-pre uid-opt gid-opt tokens
       else
         parse-proc-lines buf next-pos total uid-pre gid-pre grp-pre uid-opt gid-opt supp

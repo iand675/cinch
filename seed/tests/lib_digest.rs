@@ -41,7 +41,7 @@ const HELPERS: &str = r#"
 /// The `Main` module: the standard imports around the shared helpers and the test body.
 fn main_module(body: &str) -> String {
     let mut src = String::from(
-        "module Main where\n\n  import Text.Digest\n  import Data.Bool\n  import Data.Bytes\n  import Data.Char\n  import Data.List\n  import Data.Nat\n  import Data.String\n",
+        "module Main where\n\n  import Text.Digest\n  import Data.Bool\n  import Data.Bytes\n  import Data.Char\n  import Data.List\n  import Data.Machine\n  import Data.Nat\n  import Data.String\n",
     );
     src.push_str(HELPERS);
     src.push('\n');
@@ -90,7 +90,7 @@ fn digest_vectors_shapes_and_hmac() {
          \x20   let c4 = if digest-hex DigestMd5 abc == \"900150983cd24fb0d6963f7d28e17f72\" then 0 else 8 in\n\
          \x20   let c5 = if (digest-hex DigestSha256 empty == \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\") && (digest-hex DigestSha512 empty == \"cf83e1357eefb8bdf1542850d66d8007d620e4050b5715dc83f4a921d36ce9ce47d0d13c5d85f2b0ff8318d2877eec2f63b931bd47417a81a538327af927da3e\") then 0 else 16 in\n\
          \x20   let h = digest-hex DigestSha512 abc in\n\
-         \x20   let c6 = if (string-byte-length h == 2 * digest-length DigestSha512) && hex-ok h && (digest-name DigestSha512 == \"sha512\") then 0 else 32 in\n\
+         \x20   let c6 = if (wrapping-i64-to-u64 (string-byte-length-i64 h) == wrapping-mul-u64 2 (digest-length DigestSha512)) && hex-ok h && (digest-name DigestSha512 == \"sha512\") then 0 else 32 in\n\
          \x20   let c7 = if (not (bytes-equal (digest-bytes DigestSha256 abc) (digest-bytes DigestSha1 abc))) && bytes-equal (digest-string DigestMd5 \"abc\") (digest-bytes DigestMd5 abc) then 0 else 64 in\n\
          \x20   let c8 = if hmac-sha256-hex (string-to-bytes \"Jefe\") (string-to-bytes \"what do ya want for nothing?\") == \"5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843\" then 0 else 128 in\n\
          \x20   c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8\n",

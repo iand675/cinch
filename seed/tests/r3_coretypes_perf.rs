@@ -209,15 +209,20 @@ fn r3_text_scan_simd_and_linear_transforms() {
       Nil -> False
       Cons y ys -> if same-str x y then same-list xs ys else False
 
-  opt-is :: Option Nat -> Nat -> Bool
+  opt-is :: Option U64 -> U64 -> Bool
   opt-is o n = case o of
     None -> False
     Some m -> m == n
 
-  opt-none :: Option Nat -> Bool
+  opt-none :: Option U64 -> Bool
   opt-none o = case o of
     None -> True
     Some _ -> False
+
+  perf-nat-to-u64 :: Nat -> U64
+  perf-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> 18446744073709551615
 
   -- False-positive stress for Muła 16-byte first+last byte SIMD filter:
   -- many substrings share first ('a') and last ('z') bytes across 16-byte
@@ -276,9 +281,9 @@ fn r3_text_scan_simd_and_linear_transforms() {
     else
       let prefix = string-concat (string-repeat n "a") "\u{e9}\u{20ac}\u{1f600}" in
       let hay = string-concat prefix "::\u{1f642}::\u{1f642}\u{0}" in
-      opt-is (string-index-of "::\u{1f642}" hay) (n + 3)
-      && opt-is (string-char-index-of '\u{1f642}' hay) (n + 5)
-      && opt-is (string-char-index-of '\u{0}' hay) (n + 9)
+      opt-is (string-index-of "::\u{1f642}" hay) (perf-nat-to-u64 (n + 3))
+      && opt-is (string-char-index-of '\u{1f642}' hay) (perf-nat-to-u64 (n + 5))
+      && opt-is (string-char-index-of '\u{0}' hay) (perf-nat-to-u64 (n + 9))
       && string-contains "\u{20ac}\u{1f600}::" hay
       && not (string-contains "\u{20ac}\u{1f642}" hay)
       && string-starts-with prefix hay

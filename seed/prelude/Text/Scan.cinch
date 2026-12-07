@@ -56,7 +56,6 @@ module Text.Scan where
   import Data.String
   import Data.Machine
   import Data.Wide (bit-and-u128, bit-xor-u128, simd-u8x16-splat, simd-u8x16-sub, simd-u8x16-cmpeq, simd-u8x16-cmplt, simd-u8x16-movemask)
-  import Text.Show
 
   export string-index-of, string-contains, string-starts-with, string-ends-with
   export string-char-index-of
@@ -178,11 +177,16 @@ module Text.Scan where
     else fill-byte-tail-lin buf 0 len 32
 
   -- | A run of spaces built directly into a `%1`-linear buffer via 16-byte SIMD.
-  spaces :: Nat -> String
+  spaces :: U64 -> String
   spaces n =
-    if n == 0 then empty-string
+    if eq-u64 n 0 then empty-string
     else
-      let buf = bytes-new n in
+      let clamped = (
+        case checked-u64-to-i64 n of
+          Some sz -> if 0 <= sz then nat-from-i64 sz else nat-from-i64 9223372036854775807
+          None -> nat-from-i64 9223372036854775807
+      ) in
+      let buf = bytes-new clamped in
       let len = bytes-len-i64 buf in
       let filled = fill-spaces-lin buf len in
       case string-from-bytes filled of
@@ -207,17 +211,26 @@ module Text.Scan where
   -- Scanning (subject last).
   -- -----------------------------------------------------------------
 
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   -- | The scalar index where the needle first occurs. An empty needle occurs at zero.
-  string-index-of :: String -> String -> Option Nat
-  string-index-of needle s = string-substring-index needle s
+  string-index-of :: String -> String -> Option U64
+  string-index-of needle s = case string-substring-index needle s of
+    None -> None
+    Some i -> Some (nat-to-u64-clamped i)
 
   -- | Test for a literal substring in the immutable UTF-8 backing.
   string-contains :: String -> String -> Bool
   string-contains needle s = string-has-substring needle s
 
   -- | The scalar index of the first occurrence of a single scalar.
-  string-char-index-of :: Char -> String -> Option Nat
-  string-char-index-of c s = string-scalar-index c s
+  string-char-index-of :: Char -> String -> Option U64
+  string-char-index-of c s = case string-scalar-index c s of
+    None -> None
+    Some i -> Some (nat-to-u64-clamped i)
 
   string-starts-with :: String -> String -> Bool
   string-starts-with pre s = string-has-prefix pre s
@@ -346,38 +359,38 @@ module Text.Scan where
 
   -- | Advance `rem` UTF-8 scalars from byte offset `i`, taking 16-byte SIMD
   -- ASCII fast steps whenever all 16 bytes have high bit 0.
-  advance-scalars :: Bytes -> I64 -> I64 -> Nat -> I64
+  advance-scalars :: Bytes -> I64 -> I64 -> U64 -> I64
   advance-scalars sb i slen rem =
-    if rem == 0 || ge-i64 i slen then i
+    if eq-u64 rem 0 || ge-i64 i slen then i
     else if 16 <= bytes-len sb then
       let lim16-n = bytes-len sb - 16 in
       let lim16 = nat-to-i64 lim16-n in
       advance-scalars-loop sb lim16-n lim16 i slen rem
     else advance-scalars-one sb i slen rem
 
-  advance-scalars-loop :: using (lim16-n + 16 <= bytes-len sb) => (sb :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> I64 -> Nat -> I64
+  advance-scalars-loop :: using (lim16-n + 16 <= bytes-len sb) => (sb :: Bytes) -> (lim16-n :: Nat) -> (lim16 :: refined (r == lim16-n) I64) -> I64 -> I64 -> U64 -> I64
   advance-scalars-loop sb lim16-n lim16 i slen rem =
-    if rem == 0 || ge-i64 i slen then i
-    else if 16 <= rem && 0 <= i && i <= lim16 && le-i64 (wrapping-add-i64 i 16) slen then
+    if eq-u64 rem 0 || ge-i64 i slen then i
+    else if ge-u64 rem 16 && 0 <= i && i <= lim16 && le-i64 (wrapping-add-i64 i 16) slen then
       let chunk = bytes-load-u128-at sb i in
       if eq-u32 (simd-u8x16-movemask chunk) 0 then
-        advance-scalars-loop sb lim16-n lim16 (wrapping-add-i64 i 16) slen (rem - 16)
+        advance-scalars-loop sb lim16-n lim16 (wrapping-add-i64 i 16) slen (wrapping-sub-u64 rem 16)
       else
         let w = utf8-lead-width-u8 (bytes-get-u8-at sb i) in
-        advance-scalars-loop sb lim16-n lim16 (wrapping-add-i64 i w) slen (rem - 1)
+        advance-scalars-loop sb lim16-n lim16 (wrapping-add-i64 i w) slen (wrapping-sub-u64 rem 1)
     else advance-scalars-one sb i slen rem
 
-  advance-scalars-one :: Bytes -> I64 -> I64 -> Nat -> I64
+  advance-scalars-one :: Bytes -> I64 -> I64 -> U64 -> I64
   advance-scalars-one sb i slen rem =
-    if rem == 0 then i
+    if eq-u64 rem 0 then i
     else if 0 <= i && i < bytes-len-i64 sb && lt-i64 i slen then
       let w = utf8-lead-width-u8 (bytes-get-u8-at sb i) in
-      advance-scalars-one sb (wrapping-add-i64 i w) slen (rem - 1)
+      advance-scalars-one sb (wrapping-add-i64 i w) slen (wrapping-sub-u64 rem 1)
     else i
 
-  string-split-at :: Nat -> String -> (String, String)
+  string-split-at :: U64 -> String -> (String, String)
   string-split-at n s =
-    if n == 0 then (empty-string, s)
+    if eq-u64 n 0 then (empty-string, s)
     else if string-byte-length s == 0 then (empty-string, empty-string)
     else
       let sb = string-to-bytes s in
@@ -386,9 +399,9 @@ module Text.Scan where
       if ge-i64 cut slen then (s, empty-string)
       else (slice-bytes-to-string sb 0 cut, slice-bytes-to-string sb cut slen)
 
-  string-take :: Nat -> String -> String
+  string-take :: U64 -> String -> String
   string-take n s =
-    if n == 0 || string-byte-length s == 0 then empty-string
+    if eq-u64 n 0 || string-byte-length s == 0 then empty-string
     else
       let sb = string-to-bytes s in
       let slen = bytes-len-i64 sb in
@@ -396,9 +409,9 @@ module Text.Scan where
       if ge-i64 cut slen then s
       else slice-bytes-to-string sb 0 cut
 
-  string-drop :: Nat -> String -> String
+  string-drop :: U64 -> String -> String
   string-drop n s =
-    if n == 0 then s
+    if eq-u64 n 0 then s
     else if string-byte-length s == 0 then empty-string
     else
       let sb = string-to-bytes s in
@@ -648,25 +661,25 @@ module Text.Scan where
   -- Padding (scalar widths, spaces).
   -- -----------------------------------------------------------------
 
-  string-pad-left :: Nat -> String -> String
+  string-pad-left :: U64 -> String -> String
   string-pad-left w s =
-    let n = string-length s in
-    if n >= w then s else string-concat (spaces (w - n)) s
+    let n = nat-to-u64-clamped (string-length s) in
+    if ge-u64 n w then s else string-concat (spaces (wrapping-sub-u64 w n)) s
 
-  string-pad-right :: Nat -> String -> String
+  string-pad-right :: U64 -> String -> String
   string-pad-right w s =
-    let n = string-length s in
-    if n >= w then s else string-concat s (spaces (w - n))
+    let n = nat-to-u64-clamped (string-length s) in
+    if ge-u64 n w then s else string-concat s (spaces (wrapping-sub-u64 w n))
 
   -- Center in `w` scalars; the extra space of an odd pad goes right.
-  string-center :: Nat -> String -> String
+  string-center :: U64 -> String -> String
   string-center w s =
-    let n = string-length s in
-    if n >= w then s
+    let n = nat-to-u64-clamped (string-length s) in
+    if ge-u64 n w then s
     else
-      let total = w - n in
-      let left = nat-div total 2 in
-      let right = nat-div (total + 1) 2 in
+      let total = wrapping-sub-u64 w n in
+      let left = wrapping-shr-u64 total 1 in
+      let right = wrapping-sub-u64 total left in
       string-concat (spaces left) (string-concat s (spaces right))
 
   -- -----------------------------------------------------------------
@@ -718,15 +731,15 @@ module Text.Scan where
   -- -----------------------------------------------------------------
 
   data FormatError where
-    MissingFormatArgument :: Nat -> FormatError
-    UnusedFormatArgument :: Nat -> FormatError
-    UnmatchedFormatBrace :: Nat -> FormatError
+    MissingFormatArgument :: U64 -> FormatError
+    UnusedFormatArgument :: U64 -> FormatError
+    UnmatchedFormatBrace :: U64 -> FormatError
 
   render-format-error :: FormatError -> String
   render-format-error e = case e of
-    MissingFormatArgument n -> string-concat "missing-format-argument: the template has more {} holes than arguments (hole " (string-concat (nat-to-string n) ")")
-    UnusedFormatArgument n -> string-concat "unused-format-argument: " (string-concat (nat-to-string n) " argument(s) were never consumed by a {} hole")
-    UnmatchedFormatBrace n -> string-concat "unmatched-format-brace: a lone { or } at template offset " (nat-to-string n)
+    MissingFormatArgument n -> string-concat "missing-format-argument: the template has more {} holes than arguments (hole " (string-concat (string-from-u64 n) ")")
+    UnusedFormatArgument n -> string-concat "unused-format-argument: " (string-concat (string-from-u64 n) " argument(s) were never consumed by a {} hole")
+    UnmatchedFormatBrace n -> string-concat "unmatched-format-brace: a lone { or } at template offset " (string-from-u64 n)
 
   format :: String -> List String -> Result FormatError String
   format tmpl args =
@@ -737,8 +750,8 @@ module Text.Scan where
   fmt-push-seg tb seg-start end acc =
     if lt-i64 seg-start end then Cons (slice-bytes-to-string tb seg-start end) acc else acc
 
-  fmt-nat :: I64 -> Nat
-  fmt-nat x = if 0 <= x then nat-from-i64 x else 0
+  fmt-u64 :: I64 -> U64
+  fmt-u64 x = if 0 <= x then wrapping-i64-to-u64 x else 0
 
   fmt-bytes-loop :: Bytes -> I64 -> I64 -> I64 -> I64 -> List String -> I64 -> List String -> Result FormatError String
   fmt-bytes-loop tb i seg-start tlen pos args used acc =
@@ -746,7 +759,7 @@ module Text.Scan where
       let acc1 = fmt-push-seg tb seg-start tlen acc in
       case args of
         Nil -> Ok (string-concat-all (reverse acc1))
-        Cons _ _ -> Err (UnusedFormatArgument (fmt-nat used))
+        Cons _ _ -> Err (UnusedFormatArgument (fmt-u64 used))
     else if 0 <= i && i < bytes-len-i64 tb then
       let b = bytes-get-u8-at tb i in
       if eq-u8 b 123 then
@@ -759,12 +772,12 @@ module Text.Scan where
             fmt-bytes-loop tb i2 i2 tlen (wrapping-add-i64 pos 2) args used (Cons "{" acc1)
           else if eq-u8 d 125 then
             case args of
-              Nil -> Err (MissingFormatArgument (fmt-nat used))
+              Nil -> Err (MissingFormatArgument (fmt-u64 used))
               Cons a args2 ->
                 let i2 = wrapping-add-i64 i 2 in
                 fmt-bytes-loop tb i2 i2 tlen (wrapping-add-i64 pos 2) args2 (wrapping-add-i64 used 1) (Cons a acc1)
-          else Err (UnmatchedFormatBrace (fmt-nat pos))
-        else Err (UnmatchedFormatBrace (fmt-nat pos))
+          else Err (UnmatchedFormatBrace (fmt-u64 pos))
+        else Err (UnmatchedFormatBrace (fmt-u64 pos))
       else if eq-u8 b 125 then
         let acc1 = fmt-push-seg tb seg-start i acc in
         let i1 = wrapping-add-i64 i 1 in
@@ -773,9 +786,9 @@ module Text.Scan where
           if eq-u8 d 125 then
             let i2 = wrapping-add-i64 i 2 in
             fmt-bytes-loop tb i2 i2 tlen (wrapping-add-i64 pos 2) args used (Cons "}" acc1)
-          else Err (UnmatchedFormatBrace (fmt-nat pos))
-        else Err (UnmatchedFormatBrace (fmt-nat pos))
+          else Err (UnmatchedFormatBrace (fmt-u64 pos))
+        else Err (UnmatchedFormatBrace (fmt-u64 pos))
       else
         let next-pos = if ne-u8 (bit-and-u8 b 192) 128 then wrapping-add-i64 pos 1 else pos in
         fmt-bytes-loop tb (wrapping-add-i64 i 1) seg-start tlen next-pos args used acc
-    else Err (UnmatchedFormatBrace (fmt-nat pos))
+    else Err (UnmatchedFormatBrace (fmt-u64 pos))

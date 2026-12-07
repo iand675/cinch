@@ -14,6 +14,7 @@ module Effect.Watch where
   import Algebra.Semigroup
   import Data.Bytes
   import Data.Int
+  import Data.Machine
   import Data.Nat
   import Data.Option
   import Data.Result
@@ -172,13 +173,18 @@ module Effect.Watch where
     if msg == "" then MkWatchError "file watcher operation failed"
     else MkWatchError msg
 
+  nat-to-u64-clamped :: Nat -> U64
+  nat-to-u64-clamped n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   extract-json-string-field :: String -> String -> String
   extract-json-string-field json key =
     let needle = "\"" <> key <> "\":\"" in
     case string-index-of needle json of
       None -> ""
       Some pos ->
-        let rest = string-drop (pos + string-length needle) json in
+        let rest = string-drop (wrapping-add-u64 pos (nat-to-u64-clamped (string-length needle))) json in
         case string-index-of "\"" rest of
           None -> ""
           Some end -> string-take end rest
@@ -189,7 +195,7 @@ module Effect.Watch where
     case string-index-of needle json of
       None -> False
       Some pos ->
-        let rest = string-drop (pos + string-length needle) json in
+        let rest = string-drop (wrapping-add-u64 pos (nat-to-u64-clamped (string-length needle))) json in
         string-starts-with "true" rest
 
   parse-batch :: String -> WatchBatch

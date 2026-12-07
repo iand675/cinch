@@ -12,6 +12,7 @@ module Text.Sha256 where
   import Data.Bytes
   import Data.Machine
   import Data.Nat
+  import Data.Option
   import Data.Result
   import Data.String
   import Data.Wide
@@ -25,15 +26,15 @@ module Text.Sha256 where
   export Sha256StateError, InvalidSha256StateIdentifier, InvalidSha256StateSize, sha256-state-error-message
 
   -- | SHA-256 digest size in bytes, always 32.
-  sha256-size :: Nat
+  sha256-size :: U64
   sha256-size = 32
 
   -- | SHA-224 digest size in bytes, always 28.
-  sha224-size :: Nat
+  sha224-size :: U64
   sha224-size = 28
 
   -- | Compression block size in bytes for both variants, always 64.
-  sha256-block-size :: Nat
+  sha256-block-size :: U64
   sha256-block-size = 64
 
   -- | Private complete chaining value; raw word pairs permit ordinary constructor reuse.
@@ -126,26 +127,32 @@ module Text.Sha256 where
   join :: Bytes -> Bytes -> Bytes
   join first last = do
     let
-      n = bytes-len first
-      out = bytes-new (n + bytes-len last)
-    bytes-copy-range out first 0 0 n
-    bytes-copy-range out last n 0 (bytes-len last)
+      n1 = bytes-len-i64 first
+      n2 = bytes-len-i64 last
+      total = case checked-add-i64 n1 n2 of
+        Some t -> t
+        None -> 9223372036854775807
+      out = if 0 <= total then bytes-new (nat-from-i64 total) else bytes-new 0
+      n = nat-from-i64 n1
+      m = nat-from-i64 n2
+    if n <= bytes-len out && n <= bytes-len first then bytes-copy-range out first 0 0 n else ()
+    if n + m <= bytes-len out && m <= bytes-len last then bytes-copy-range out last n 0 m else ()
     out
 
   -- | Return the initial state for the same variant, preserving the supplied state.
   sha256-state-reset :: Sha256State -> Sha256State
   sha256-state-reset state = case state of State256 short count pending words -> if short then sha224-state else sha256-state
 
-  -- | Digest size in bytes, bounded by 28 and 32 and fixed by the state's selected variant.
-  sha256-state-size :: Sha256State -> InRange 28 32 Nat
-  sha256-state-size state = case state of State256 short count pending words -> digest-size short
+  -- | Digest size in bytes, 28 for SHA-224 and 32 for SHA-256.
+  sha256-state-size :: Sha256State -> U64
+  sha256-state-size state = case state of State256 short count pending words -> if short then 28 else 32
 
   -- | Keep the selected output size within the proved bounds used by digest stores.
   digest-size :: Bool -> InRange 28 32 Nat
   digest-size short = if short then 28 else 32
 
   -- | Compression block size in bytes, always 64 for either variant.
-  sha256-state-block-size :: Sha256State -> Nat
+  sha256-state-block-size :: Sha256State -> U64
   sha256-state-block-size state = sha256-block-size
 
   -- | Choose one or two complete finalization blocks without a partial block allocation.
@@ -203,7 +210,7 @@ module Text.Sha256 where
     State256 short count pending words ->
       let
         final = finish-words count pending words
-        size = sha256-state-size state
+        size = digest-size short
         out = bytes-new size
       in case final of
         ShaWords ab cd ef gh -> do
@@ -267,13 +274,13 @@ module Text.Sha256 where
     -- | The four-byte sha/variant identifier is absent or differs from the template.
     InvalidSha256StateIdentifier :: Sha256StateError
     -- | Expected complete checkpoint length and actual input length, in that order.
-    InvalidSha256StateSize :: Nat -> Nat -> Sha256StateError
+    InvalidSha256StateSize :: U64 -> U64 -> Sha256StateError
 
   -- | Render identifier errors or complete required and actual checkpoint byte lengths.
   sha256-state-error-message :: Sha256StateError -> String
   sha256-state-error-message error = case error of
     InvalidSha256StateIdentifier -> "SHA-2 state identifier is invalid"
-    InvalidSha256StateSize expected actual -> string-concat "SHA-2 state requires " (string-concat (nat-to-string expected) (string-concat " bytes; received " (nat-to-string actual)))
+    InvalidSha256StateSize expected actual -> string-concat "SHA-2 state requires " (string-concat (string-from-u64 expected) (string-concat " bytes; received " (string-from-u64 actual)))
 
   -- | Read two network-order chaining words after checking their complete interval.
   read-pair :: Bytes -> Nat -> U64
@@ -285,16 +292,18 @@ module Text.Sha256 where
   sha256-state-load :: Sha256State -> Bytes -> Result Sha256StateError Sha256State
   sha256-state-load template input = case template of
     State256 short old-count old-pending old-words ->
-      if 4 <= bytes-len input then
-        if bytes-get input 0 == 115 && bytes-get input 1 == 104 && bytes-get input 2 == 97 && bytes-get input 3 == (if short then 2 else 3) then
-          if bytes-len input == 108 then case binary-read-u64 BigEndian input 100 of
-            Err error -> Err (InvalidSha256StateSize 108 (bytes-len input))
+      let len = bytes-len-i64 input in
+      if 4 <= len then
+        if eq-u8 (bytes-get-u8-at input 0) 115 && eq-u8 (bytes-get-u8-at input 1) 104 && eq-u8 (bytes-get-u8-at input 2) 97 && eq-u8 (bytes-get-u8-at input 3) (if short then 2 else 3) then
+          let actual = wrapping-i64-to-u64 len in
+          if eq-i64 len 108 then case binary-read-u64 BigEndian input 100 of
+            Err error -> Err (InvalidSha256StateSize 108 actual)
             Ok count ->
               let
                 n = u8-to-nat (wrapping-u64-to-u8 (count & 63))
                 words = ShaWords (read-pair input 4) (read-pair input 12) (read-pair input 20) (read-pair input 28)
               in Ok (State256 short count (part input 36 n) words)
-          else Err (InvalidSha256StateSize 108 (bytes-len input))
+          else Err (InvalidSha256StateSize 108 actual)
         else Err InvalidSha256StateIdentifier
       else Err InvalidSha256StateIdentifier
 

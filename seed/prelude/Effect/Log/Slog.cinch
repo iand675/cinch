@@ -206,15 +206,21 @@ module Effect.Log.Slog where
       (res, next-h) -> (res, SlogLogger next-h)
 
   -- | Emit a record with an explicit Unix nanosecond timestamp (`0` omits `time`).
-  slog-log-at :: forall r. using (io :: Io r) => SlogLogger r -> Int -> SlogLevel -> String -> List SlogAttr ->{IO r} (Result StreamError Unit, SlogLogger r)
+  slog-log-at :: forall r. using (io :: Io r) => SlogLogger r -> I64 -> SlogLevel -> String -> List SlogAttr ->{IO r} (Result StreamError Unit, SlogLogger r)
   slog-log-at logger time-ns level msg attrs = slog-log-record logger (slog-record time-ns level msg attrs)
+
+  -- | Clamp a non-negative `Nat` wall-clock timestamp into signed `I64`.
+  clock-nat-to-i64 :: Nat -> I64
+  clock-nat-to-i64 n = case checked-nat-to-i64 n of
+    Some i -> i
+    None -> max-bound-i64
 
   -- | Emit a record stamped from the runtime wall clock (`Effect.Clock.clock-wall-ns`).
   slog-log :: forall r. using (io :: Io r) => SlogLogger r -> SlogLevel -> String -> List SlogAttr ->{IO r} (Result StreamError Unit, SlogLogger r)
   slog-log logger level msg attrs =
     if not (slog-enabled logger level) then (Ok (), logger)
     else
-      let now-ns = nat-to-int (clock-wall-ns ()) in
+      let now-ns = clock-nat-to-i64 (clock-wall-ns ()) in
       slog-log-at logger now-ns level msg attrs
 
   -- | Log at `DEBUG` level.
@@ -251,11 +257,18 @@ module Effect.Log.Slog where
     JObj k v rest -> Cons (slog-attr-from-json k v) (slog-attrs-from-json rest)
     other -> Nil
 
+  -- | Clamp an arbitrary-precision `Int` from JSON into signed `I64`.
+  clamp-json-i64 :: Int -> I64
+  clamp-json-i64 v =
+    if v < -9223372036854775808 then -9223372036854775808
+    else if v > 9223372036854775807 then 9223372036854775807
+    else int-to-i64 v
+
   -- | Convert one JSON key/value pair into a `SlogAttr`.
   slog-attr-from-json :: String -> Json -> SlogAttr
   slog-attr-from-json k v = case v of
     JStr s -> slog-string k s
-    JNum n -> slog-int k n
+    JNum n -> slog-int k (clamp-json-i64 n)
     JBool b -> slog-bool k b
     JNull -> slog-string k "null"
     JObj _ _ _ -> slog-group k (slog-attrs-from-json v)
@@ -273,10 +286,10 @@ module Effect.Log.Slog where
   -- | Classic line logger with prefix, flags, and an explicit `ByteWriter r`.
   data StdLogger r where
     -- | Writer, prefix string, and formatting flags bitmask.
-    StdLogger :: ByteWriter r -> String -> Nat -> StdLogger r
+    StdLogger :: ByteWriter r -> String -> U32 -> StdLogger r
 
   -- | Construct a classic `StdLogger`.
-  std-logger :: forall r. ByteWriter r -> String -> Nat -> StdLogger r
+  std-logger :: forall r. ByteWriter r -> String -> U32 -> StdLogger r
   std-logger w prefix flags = StdLogger w prefix flags
 
   -- | Return the logger's prefix string.
@@ -284,7 +297,7 @@ module Effect.Log.Slog where
   std-logger-prefix l = case l of StdLogger _ p _ -> p
 
   -- | Return the logger's flag bitmask.
-  std-logger-flags :: forall r. StdLogger r -> Nat
+  std-logger-flags :: forall r. StdLogger r -> U32
   std-logger-flags l = case l of StdLogger _ _ f -> f
 
   -- | Return the logger's underlying `ByteWriter r`.
@@ -296,11 +309,11 @@ module Effect.Log.Slog where
   std-logger-set-prefix l prefix = case l of StdLogger w _ f -> StdLogger w prefix f
 
   -- | Update the logger's flag bitmask.
-  std-logger-set-flags :: forall r. StdLogger r -> Nat -> StdLogger r
+  std-logger-set-flags :: forall r. StdLogger r -> U32 -> StdLogger r
   std-logger-set-flags l flags = case l of StdLogger w p _ -> StdLogger w p flags
 
   -- | Format and write a line using an explicit UTC nanosecond timestamp.
-  std-logger-print-at :: forall r. using (io :: Io r) => StdLogger r -> Int -> String ->{IO r} (Result StreamError Unit, StdLogger r)
+  std-logger-print-at :: forall r. using (io :: Io r) => StdLogger r -> I64 -> String ->{IO r} (Result StreamError Unit, StdLogger r)
   std-logger-print-at logger unix-ns msg = case logger of
     StdLogger w prefix flags ->
       let line = log-format-line prefix flags unix-ns msg in
@@ -311,7 +324,7 @@ module Effect.Log.Slog where
   -- | Format and write a message stamped from the wall clock.
   std-logger-print :: forall r. using (io :: Io r) => StdLogger r -> String ->{IO r} (Result StreamError Unit, StdLogger r)
   std-logger-print logger msg =
-    let now-ns = nat-to-int (clock-wall-ns ()) in
+    let now-ns = clock-nat-to-i64 (clock-wall-ns ()) in
     std-logger-print-at logger now-ns msg
 
   -- | Format and write a newline-terminated message stamped from the wall clock.

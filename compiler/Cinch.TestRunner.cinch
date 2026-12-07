@@ -27,7 +27,8 @@ module Cinch.TestRunner where
   import Data.Bytes (bytes-len)
   import Data.Char (char-code, char-from-code)
   import Data.List (reverse, map, split-at)
-  import Data.Nat (nat-to-int)
+  import Data.Machine (max-bound-u64, wrapping-i64-to-u64, wrapping-add-u64)
+  import Data.Nat (nat-to-int, checked-nat-to-i64)
   import Data.Path (Path, path-from-string, path-to-string, path-is-absolute)
   import Data.String (unpack, pack, string-compare, string-concat, string-concat-all, string-length, string-to-bytes, string-from-bytes)
   import Effect.Clock (clock-monotonic-ns)
@@ -187,17 +188,22 @@ module Cinch.TestRunner where
     else if string-compare s "only" == 0 then Some IgnoredOnly
     else None
 
+  tr-nat-to-u64 :: Nat -> U64
+  tr-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   parse-partition :: String -> Option PartitionSpec
   parse-partition s =
     case string-index-of ":" s of
       None -> None
       Some colon ->
         let kind = string-take colon s in
-        let rhs = string-drop (colon + 1) s in
+        let rhs = string-drop (wrapping-add-u64 colon 1) s in
         case string-index-of "/" rhs of
           None -> None
           Some slash ->
-            case (parse-nat-word (string-take slash rhs), parse-nat-word (string-drop (slash + 1) rhs)) of
+            case (parse-nat-word (string-take slash rhs), parse-nat-word (string-drop (wrapping-add-u64 slash 1) rhs)) of
               (Some idx, Some total) | idx >= 1 && idx <= total ->
                 if string-compare kind "count" == 0 then Some (PartCount idx total)
                 else if string-compare kind "hash" == 0 then Some (PartHash idx total)
@@ -406,9 +412,9 @@ module Cinch.TestRunner where
     let t = string-strip s in
     let n = string-length t in
     if n >= 2 && string-starts-with "\"" t && string-ends-with "\"" t then
-      string-take (n - 2) (string-drop 1 t)
+      string-take (tr-nat-to-u64 (n - 2)) (string-drop 1 t)
     else if n >= 2 && string-starts-with "'" t && string-ends-with "'" t then
-      string-take (n - 2) (string-drop 1 t)
+      string-take (tr-nat-to-u64 (n - 2)) (string-drop 1 t)
     else t
 
   lex-filter-loop :: List Char -> List FilterTok -> Result String (List FilterTok)
@@ -526,7 +532,7 @@ module Cinch.TestRunner where
     if n == 0 then True
     else if string-starts-with "=" pat then string-compare (string-drop 1 pat) haystack == 0
     else if string-starts-with "^" pat then string-starts-with (string-drop 1 pat) haystack
-    else if n >= 1 && string-ends-with "$" pat then string-ends-with (string-take (n - 1) pat) haystack
+    else if n >= 1 && string-ends-with "$" pat then string-ends-with (string-take (tr-nat-to-u64 (n - 1)) pat) haystack
     else string-contains pat haystack
 
   any-tag-matches :: String -> List String -> Bool

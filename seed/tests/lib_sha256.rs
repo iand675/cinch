@@ -421,7 +421,7 @@ module Main where
   load-case short text kind canonical = let b = input text in case sha256-state-load (start short) b of
     Ok state -> kind == 0 && same (sha256-state-save state) (input canonical)
     Err InvalidSha256StateIdentifier -> kind == 1
-    Err (InvalidSha256StateSize expected actual) -> kind == 2 && expected == 108 && actual == bytes-len b
+    Err (InvalidSha256StateSize expected actual) -> kind == 2 && expected == 108 && actual == wrapping-i64-to-u64 (bytes-len-i64 b)
   -- | Branch from nonzero chaining words and a live tail while preserving all earlier states and bytes.
   aliases :: Bool -> Bool
   aliases short = let raw = data-bytes 129 False in let retained = part raw 0 (bytes-len raw) in

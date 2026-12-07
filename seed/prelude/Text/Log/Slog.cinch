@@ -8,15 +8,12 @@ module Text.Log.Slog where
   import Data.Bool
   import Data.Bytes
   import Data.Char
-  import Data.Int
   import Data.List
   import Data.Machine
-  import Data.Nat
   import Data.Option
   import Data.String
   import Relation.Eq
   import Text.Builder
-  import Text.Show
 
   export SlogLevel, slog-level, slog-level-int, slog-level-debug, slog-level-info, slog-level-warn, slog-level-error
   export slog-level-add, slog-level-ge, slog-level-string, slog-level-parse
@@ -32,19 +29,19 @@ module Text.Log.Slog where
   -- | Signed severity level (`Debug = -4`, `Info = 0`, `Warn = 4`, `Error = 8`).
   data SlogLevel where
     -- | Wrap an arbitrary signed level value.
-    SlogLevel :: Int -> SlogLevel
+    SlogLevel :: I64 -> SlogLevel
 
-  -- | Construct a `SlogLevel` from a signed integer.
-  slog-level :: Int -> SlogLevel
+  -- | Construct a `SlogLevel` from a signed 64-bit integer.
+  slog-level :: I64 -> SlogLevel
   slog-level n = SlogLevel n
 
   -- | Extract the numeric severity value.
-  slog-level-int :: SlogLevel -> Int
+  slog-level-int :: SlogLevel -> I64
   slog-level-int l = case l of SlogLevel n -> n
 
   -- | Standard debug level (`-4`).
   slog-level-debug :: SlogLevel
-  slog-level-debug = SlogLevel (0 - 4)
+  slog-level-debug = SlogLevel -4
 
   -- | Standard info level (`0`).
   slog-level-info :: SlogLevel
@@ -59,33 +56,33 @@ module Text.Log.Slog where
   slog-level-error = SlogLevel 8
 
   -- | Offset a level by `delta` (e.g. `slog-level-add slog-level-info 2` -> `INFO+2`).
-  slog-level-add :: SlogLevel -> Int -> SlogLevel
-  slog-level-add l delta = SlogLevel (int-add (slog-level-int l) delta)
+  slog-level-add :: SlogLevel -> I64 -> SlogLevel
+  slog-level-add l delta = SlogLevel (wrapping-add-i64 (slog-level-int l) delta)
 
   -- | Whether level `a` is at least as severe as `b`.
   slog-level-ge :: SlogLevel -> SlogLevel -> Bool
-  slog-level-ge a b = slog-level-int a >= slog-level-int b
+  slog-level-ge a b = ge-i64 (slog-level-int a) (slog-level-int b)
 
   -- | Eq instance for `SlogLevel`.
   implicit instance Eq_SlogLevel :: Eq SlogLevel where
-    (==) a b = slog-level-int a == slog-level-int b
+    (==) a b = eq-i64 (slog-level-int a) (slog-level-int b)
     (/=) a b = not (a == b)
 
   -- | Render a level (`DEBUG`, `INFO`, `WARN`, `ERROR`, with optional `+N`/`-N`).
   slog-level-string :: SlogLevel -> String
   slog-level-string l =
     let n = slog-level-int l in
-    if n < 0 then format-level-offset "DEBUG" (int-add n 4)
-    else if n < 4 then format-level-offset "INFO" n
-    else if n < 8 then format-level-offset "WARN" (int-sub n 4)
-    else format-level-offset "ERROR" (int-sub n 8)
+    if lt-i64 n 0 then format-level-offset "DEBUG" (wrapping-add-i64 n 4)
+    else if lt-i64 n 4 then format-level-offset "INFO" n
+    else if lt-i64 n 8 then format-level-offset "WARN" (wrapping-sub-i64 n 4)
+    else format-level-offset "ERROR" (wrapping-sub-i64 n 8)
 
   -- | Format a base level name with an optional signed offset.
-  format-level-offset :: String -> Int -> String
+  format-level-offset :: String -> I64 -> String
   format-level-offset base diff =
-    if diff == 0 then base
-    else if diff > 0 then string-concat base (string-concat "+" (int-to-string diff))
-    else string-concat base (int-to-string diff)
+    if eq-i64 diff 0 then base
+    else if gt-i64 diff 0 then string-concat base (string-concat "+" (string-from-i64 diff))
+    else string-concat base (string-from-i64 diff)
 
   -- | Parse a case-insensitive level string such as `"info"`, `"WARN+2"`, or `"DEBUG-1"`.
   slog-level-parse :: String -> Option SlogLevel
@@ -110,31 +107,41 @@ module Text.Log.Slog where
     Cons c rest -> Cons (to-upper-ascii c) (map-upper rest)
 
   -- | Split `"BASE+N"` or `"BASE-N"` into base name and optional offset.
-  split-level-offset :: String -> (String, Option Int)
+  split-level-offset :: String -> (String, Option I64)
   split-level-offset s = split-offset-chars (unpack s) Nil
 
   -- | Scan characters for `'+'` or `'-'` introducing a numeric offset.
-  split-offset-chars :: List Char -> List Char -> (String, Option Int)
+  split-offset-chars :: List Char -> List Char -> (String, Option I64)
   split-offset-chars cs acc = case cs of
     Nil -> (pack (reverse acc), None)
     Cons c rest ->
       if eq-char c '+' then
-        case parse-nat-chars rest 0 False of
-          Some n -> (pack (reverse acc), Some (nat-to-int n))
+        case parse-u64-chars rest 0 False of
+          Some n -> case checked-u64-to-i64 n of
+            Some v -> (pack (reverse acc), Some v)
+            None -> ("", None)
           None -> ("", None)
       else if eq-char c '-' then
-        case parse-nat-chars rest 0 False of
-          Some n -> (pack (reverse acc), Some (int-neg (nat-to-int n)))
+        case parse-u64-chars rest 0 False of
+          Some n ->
+            if le-u64 n 9223372036854775808 then (pack (reverse acc), Some (wrapping-u64-to-i64 (wrapping-sub-u64 0 n)))
+            else ("", None)
           None -> ("", None)
       else split-offset-chars rest (Cons c acc)
 
-  -- | Parse non-empty ASCII decimal digits into a `Nat`.
-  parse-nat-chars :: List Char -> Nat -> Bool -> Option Nat
-  parse-nat-chars cs acc seen = case cs of
+  -- | Parse non-empty ASCII decimal digits into a `U64`.
+  parse-u64-chars :: List Char -> U64 -> Bool -> Option U64
+  parse-u64-chars cs acc seen = case cs of
     Nil -> if seen then Some acc else None
     Cons c rest ->
-      let code = char-code c in
-      if code >= 48 && code <= 57 then parse-nat-chars rest (acc * 10 + (code - 48)) True
+      let code = char-to-u32 c in
+      if ge-u32 code 48 && le-u32 code 57 then
+        case checked-mul-u64 acc 10 of
+          None -> None
+          Some scaled ->
+            case checked-add-u64 scaled (u32-to-u64 (wrapping-sub-u32 code 48)) of
+              None -> None
+              Some next -> parse-u64-chars rest next True
       else None
 
   -- | Look up a canonical uppercase base level name.
@@ -166,9 +173,9 @@ module Text.Log.Slog where
     -- | Boolean value.
     SlogBool :: Bool -> SlogValue
     -- | Duration in nanoseconds.
-    SlogDuration :: Int -> SlogValue
+    SlogDuration :: I64 -> SlogValue
     -- | UTC timestamp in Unix nanoseconds.
-    SlogTime :: Int -> SlogValue
+    SlogTime :: I64 -> SlogValue
     -- | Nested group of attributes.
     SlogGroup :: SlogAttrChain -> SlogValue
 
@@ -197,16 +204,9 @@ module Text.Log.Slog where
   slog-string :: String -> String -> SlogAttr
   slog-string k v = SlogAttr k (SlogString v)
 
-  -- | Clamp an unbounded `Int` into the signed 64-bit `I64` range.
-  clamp-i64 :: Int -> I64
-  clamp-i64 v =
-    if v < -9223372036854775808 then -9223372036854775808
-    else if v > 9223372036854775807 then 9223372036854775807
-    else int-to-i64 v
-
-  -- | Arbitrary-precision integer attribute helper (clamped to I64 range).
-  slog-int :: String -> Int -> SlogAttr
-  slog-int k v = SlogAttr k (SlogInt64 (clamp-i64 v))
+  -- | Signed 64-bit integer attribute helper.
+  slog-int :: String -> I64 -> SlogAttr
+  slog-int k v = SlogAttr k (SlogInt64 v)
 
   -- | Signed 64-bit integer attribute helper.
   slog-int64 :: String -> I64 -> SlogAttr
@@ -225,11 +225,11 @@ module Text.Log.Slog where
   slog-bool k v = SlogAttr k (SlogBool v)
 
   -- | Nanosecond duration attribute helper.
-  slog-duration :: String -> Int -> SlogAttr
+  slog-duration :: String -> I64 -> SlogAttr
   slog-duration k ns = SlogAttr k (SlogDuration ns)
 
   -- | Unix nanosecond timestamp attribute helper.
-  slog-time :: String -> Int -> SlogAttr
+  slog-time :: String -> I64 -> SlogAttr
   slog-time k unix-ns = SlogAttr k (SlogTime unix-ns)
 
   -- | Nested group attribute helper.
@@ -261,14 +261,14 @@ module Text.Log.Slog where
   -- | One structured log event: optional Unix nanosecond timestamp, level, message, and attributes.
   data SlogRecord where
     -- | Timestamp (0 omits `time`), severity level, message, and attributes.
-    SlogRecord :: Int -> SlogLevel -> String -> List SlogAttr -> SlogRecord
+    SlogRecord :: I64 -> SlogLevel -> String -> List SlogAttr -> SlogRecord
 
   -- | Construct a `SlogRecord`.
-  slog-record :: Int -> SlogLevel -> String -> List SlogAttr -> SlogRecord
+  slog-record :: I64 -> SlogLevel -> String -> List SlogAttr -> SlogRecord
   slog-record time-ns level msg attrs = SlogRecord time-ns level msg attrs
 
   -- | Timestamp in Unix nanoseconds (`0` means unset).
-  slog-record-time :: SlogRecord -> Int
+  slog-record-time :: SlogRecord -> I64
   slog-record-time rec = case rec of SlogRecord t _ _ _ -> t
 
   -- | Severity level.
@@ -325,82 +325,81 @@ module Text.Log.Slog where
   -- Timestamps and durations.
   -- ---------------------------------------------------------------------
 
-  -- | Convert a non-negative `Int` to `Nat`, clamping negatives to zero.
-  safe-nat :: Int -> Nat
-  safe-nat x = if x >= 0 then nat-from-int x else 0
-
   -- | Format Unix nanoseconds as UTC RFC 3339 (`YYYY-MM-DDTHH:MM:SS.nnnnnnnnnZ`, trimming trailing fractional zeros).
-  slog-format-rfc3339-ns :: Int -> String
+  slog-format-rfc3339-ns :: I64 -> String
   slog-format-rfc3339-ns unix-ns =
-    let ns-per-sec = (1000000000 :: Int) in
-    let secs = floor-div unix-ns ns-per-sec in
-    let frac = safe-nat (int-sub unix-ns (int-mul secs ns-per-sec)) in
-    let days = floor-div secs 86400 in
-    let sod = safe-nat (int-sub secs (int-mul days 86400)) in
-    let hh = nat-div sod 3600 in
-    let mm = nat-rem (nat-div sod 60) 60 in
-    let ss = nat-rem sod 60 in
+    let (secs, frac) = floor-div-rem-i64 unix-ns 1000000000 in
+    let (days, sod) = floor-div-rem-i64 secs 86400 in
+    let hh = div-u64 sod 3600 in
+    let mm = rem-u64 (div-u64 sod 60) 60 in
+    let ss = rem-u64 sod 60 in
     case civil-from-days days of
       (y, mo, d) ->
-        let date-part = string-concat (pad4-int y) (string-concat "-" (string-concat (pad2 (safe-nat mo)) (string-concat "-" (pad2 (safe-nat d))))) in
+        let date-part = string-concat (pad4-i64 y) (string-concat "-" (string-concat (pad2 mo) (string-concat "-" (pad2 d)))) in
         let time-part = string-concat (pad2 hh) (string-concat ":" (string-concat (pad2 mm) (string-concat ":" (pad2 ss)))) in
-        let frac-part = if frac == 0 then "" else string-concat "." (trim-trailing-zeros (pad9 frac)) in
+        let frac-part = if eq-u64 frac 0 then "" else string-concat "." (trim-trailing-zeros (pad9 frac)) in
         string-concat date-part (string-concat "T" (string-concat time-part (string-concat frac-part "Z")))
 
-  -- | Floor division for signed integers (towards -infinity) with positive divisor `d > 0`.
-  floor-div :: Int -> Int -> Int
-  floor-div a d =
-    let ud = safe-nat d in
-    if ud == 0 then 0
-    else if a >= 0 then nat-to-int (nat-div (safe-nat a) ud)
+  -- | Floor division and non-negative remainder for signed integers (`d /= 0`).
+  floor-div-rem-i64 :: using (d /= 0) => I64 -> (d :: U64) -> (I64, U64)
+  floor-div-rem-i64 a d =
+    if ge-i64 a 0 then
+      let ua = wrapping-i64-to-u64 a in
+      (wrapping-u64-to-i64 (div-u64 ua d), rem-u64 ua d)
     else
-      let neg-a = safe-nat (int-neg a) in
-      let num = neg-a + ud - 1 in
-      int-neg (nat-to-int (nat-div num ud))
+      let mag = wrapping-sub-u64 0 (wrapping-i64-to-u64 a) in
+      let q = div-u64 mag d in
+      let r = rem-u64 mag d in
+      if eq-u64 r 0 then (wrapping-u64-to-i64 (wrapping-sub-u64 0 q), 0)
+      else (wrapping-u64-to-i64 (wrapping-sub-u64 0 (wrapping-add-u64 q 1)), wrapping-sub-u64 d r)
 
   -- | Proleptic Gregorian civil date from days since 1970-01-01 (Howard Hinnant algorithm).
-  civil-from-days :: Int -> (Int, Int, Int)
+  civil-from-days :: I64 -> (I64, U64, U64)
   civil-from-days z0 =
-    let z = int-add z0 719468 in
-    let era = floor-div z 146097 in
-    let doe = int-sub z (int-mul era 146097) in
-    let yoe = floor-div (int-sub (int-add (int-sub doe (floor-div doe 1460)) (floor-div doe 36524)) (floor-div doe 146096)) 365 in
-    let doy = int-sub doe (int-add (int-sub (int-mul 365 yoe) (floor-div yoe 100)) (floor-div yoe 4)) in
-    let mp = floor-div (int-add (int-mul 5 doy) 2) 153 in
-    let d = int-add (int-sub doy (floor-div (int-add (int-mul 153 mp) 2) 5)) 1 in
-    let m = if mp < 10 then int-add mp 3 else int-sub mp 9 in
-    (int-add (int-add yoe (int-mul era 400)) (if m <= 2 then 1 else 0), m, d)
+    let z = wrapping-add-i64 z0 719468 in
+    let (era, doe) = floor-div-rem-i64 z 146097 in
+    let doe1 = wrapping-sub-u64 doe (div-u64 doe 1460) in
+    let doe2 = wrapping-add-u64 doe1 (div-u64 doe 36524) in
+    let doe3 = wrapping-sub-u64 doe2 (div-u64 doe 146096) in
+    let yoe = div-u64 doe3 365 in
+    let yoe-days = wrapping-sub-u64 (wrapping-add-u64 (wrapping-mul-u64 365 yoe) (div-u64 yoe 4)) (div-u64 yoe 100) in
+    let doy = wrapping-sub-u64 doe yoe-days in
+    let mp = div-u64 (wrapping-add-u64 (wrapping-mul-u64 5 doy) 2) 153 in
+    let d = wrapping-add-u64 (wrapping-sub-u64 doy (div-u64 (wrapping-add-u64 (wrapping-mul-u64 153 mp) 2) 5)) 1 in
+    let m = if lt-u64 mp 10 then wrapping-add-u64 mp 3 else wrapping-sub-u64 mp 9 in
+    (wrapping-add-i64 (wrapping-add-i64 (wrapping-u64-to-i64 yoe) (wrapping-mul-i64 era 400)) (if le-u64 m 2 then 1 else 0), m, d)
 
-  -- | Zero-pad a natural number to 2 digits.
-  pad2 :: Nat -> String
-  pad2 n = if n < 10 then string-concat "0" (nat-to-string n) else nat-to-string n
+  -- | Zero-pad an unsigned integer to 2 digits.
+  pad2 :: U64 -> String
+  pad2 n = if lt-u64 n 10 then string-concat "0" (string-from-u64 n) else string-from-u64 n
 
   -- | Zero-pad a year to 4 digits.
-  pad4-int :: Int -> String
-  pad4-int y =
-    if y < 0 then string-concat "-" (pad4-nat (safe-nat (int-neg y)))
-    else pad4-nat (safe-nat y)
+  pad4-i64 :: I64 -> String
+  pad4-i64 y =
+    if lt-i64 y 0 then string-concat "-" (pad4-u64 (wrapping-sub-u64 0 (wrapping-i64-to-u64 y)))
+    else pad4-u64 (wrapping-i64-to-u64 y)
 
-  -- | Zero-pad a natural number to 4 digits.
-  pad4-nat :: Nat -> String
-  pad4-nat n =
-    if n < 10 then string-concat "000" (nat-to-string n)
-    else if n < 100 then string-concat "00" (nat-to-string n)
-    else if n < 1000 then string-concat "0" (nat-to-string n)
-    else nat-to-string n
+  -- | Zero-pad an unsigned integer to 4 digits.
+  pad4-u64 :: U64 -> String
+  pad4-u64 n =
+    if lt-u64 n 10 then string-concat "000" (string-from-u64 n)
+    else if lt-u64 n 100 then string-concat "00" (string-from-u64 n)
+    else if lt-u64 n 1000 then string-concat "0" (string-from-u64 n)
+    else string-from-u64 n
 
-  -- | Zero-pad a natural number to 6 digits (microseconds).
-  pad6 :: Nat -> String
-  pad6 n = pad-left (nat-to-string n) 6
+  -- | Zero-pad an unsigned integer to 6 digits (microseconds).
+  pad6 :: U64 -> String
+  pad6 n = pad-left (string-from-u64 n) 6
 
-  -- | Zero-pad a natural number to 9 digits (nanoseconds).
-  pad9 :: Nat -> String
-  pad9 n = pad-left (nat-to-string n) 9
+  -- | Zero-pad an unsigned integer to 9 digits (nanoseconds).
+  pad9 :: U64 -> String
+  pad9 n = pad-left (string-from-u64 n) 9
 
   -- | Left-pad a decimal string with `'0'` to at least `width` characters.
-  pad-left :: String -> Nat -> String
+  pad-left :: String -> U64 -> String
   pad-left s width =
-    if bytes-len (string-to-bytes s) >= width then s
+    let len = wrapping-i64-to-u64 (bytes-len-i64 (string-to-bytes s)) in
+    if ge-u64 len width then s
     else pad-left (string-concat "0" s) width
 
   -- | Strip trailing `'0'` characters from a fractional digit string.
@@ -414,50 +413,40 @@ module Text.Log.Slog where
     Cons c rest -> if eq-char c '0' then drop-zeros rest else Cons c rest
 
   -- | Format a duration in nanoseconds (human-readable duration units).
-  slog-format-duration-ns :: Int -> String
+  slog-format-duration-ns :: I64 -> String
   slog-format-duration-ns ns =
-    if ns == 0 then "0s"
-    else if ns < 0 then string-concat "-" (format-pos-duration (safe-nat (int-neg ns)))
-    else format-pos-duration (safe-nat ns)
+    if eq-i64 ns 0 then "0s"
+    else if lt-i64 ns 0 then string-concat "-" (format-pos-duration (wrapping-sub-u64 0 (wrapping-i64-to-u64 ns)))
+    else format-pos-duration (wrapping-i64-to-u64 ns)
 
   -- | Format a positive duration in nanoseconds.
-  format-pos-duration :: Nat -> String
+  format-pos-duration :: U64 -> String
   format-pos-duration ns =
-    if ns < 1000 then string-concat (nat-to-string ns) "ns"
-    else if ns < 1000000 then format-scaled ns 1000 3 "µs"
-    else if ns < 1000000000 then format-scaled ns 1000000 6 "ms"
-    else if ns < 60000000000 then format-scaled ns 1000000000 9 "s"
+    if lt-u64 ns 1000 then string-concat (string-from-u64 ns) "ns"
+    else if lt-u64 ns 1000000 then format-scaled ns 1000 3 "µs"
+    else if lt-u64 ns 1000000000 then format-scaled ns 1000000 6 "ms"
+    else if lt-u64 ns 60000000000 then format-scaled ns 1000000000 9 "s"
     else
-      let total-sec = nat-div ns 1000000000 in
-      let rem-ns = nat-rem ns 1000000000 in
-      let h = nat-div total-sec 3600 in
-      let m = nat-rem (nat-div total-sec 60) 60 in
-      let s = nat-rem total-sec 60 in
-      let h-str = if h > 0 then string-concat (nat-to-string h) "h" else "" in
-      let m-str = string-concat (nat-to-string m) "m" in
-      let s-str = if rem-ns == 0 then string-concat (nat-to-string s) "s" else string-concat (nat-to-string s) (string-concat "." (string-concat (trim-trailing-zeros (pad9 rem-ns)) "s")) in
+      let total-sec = div-u64 ns 1000000000 in
+      let rem-ns = rem-u64 ns 1000000000 in
+      let h = div-u64 total-sec 3600 in
+      let m = rem-u64 (div-u64 total-sec 60) 60 in
+      let s = rem-u64 total-sec 60 in
+      let h-str = if gt-u64 h 0 then string-concat (string-from-u64 h) "h" else "" in
+      let m-str = string-concat (string-from-u64 m) "m" in
+      let s-str = if eq-u64 rem-ns 0 then string-concat (string-from-u64 s) "s" else string-concat (string-from-u64 s) (string-concat "." (string-concat (trim-trailing-zeros (pad9 rem-ns)) "s")) in
       string-concat h-str (string-concat m-str s-str)
 
   -- | Format `ns / unit` with optional fractional digits and suffix.
-  format-scaled :: Nat -> Nat -> Nat -> String -> String
+  format-scaled :: U64 -> U64 -> U64 -> String -> String
   format-scaled ns unit digits unit-str =
-    if unit == 0 then "0"
-    else
-      let whole = nat-div ns unit in
-      let frac = nat-rem ns unit in
-      if frac == 0 then string-concat (nat-to-string whole) unit-str
-      else string-concat (nat-to-string whole) (string-concat "." (string-concat (trim-trailing-zeros (pad-left (nat-to-string frac) digits)) unit-str))
-
-  -- | Render an `I64` as decimal text.
-  i64-to-string :: I64 -> String
-  i64-to-string v = int-to-string (int-from-i64 v)
-
-  -- | Render a `U64` as decimal text.
-  u64-to-string :: U64 -> String
-  u64-to-string v =
-    let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 v 32)) in
-    let lo = u32-to-nat (wrapping-u64-to-u32 v) in
-    nat-to-string (hi * 4294967296 + lo)
+    case decide (unit /= 0) of
+      No _ -> "0"
+      Yes _ ->
+        let whole = div-u64 ns unit in
+        let frac = rem-u64 ns unit in
+        if eq-u64 frac 0 then string-concat (string-from-u64 whole) unit-str
+        else string-concat (string-from-u64 whole) (string-concat "." (string-concat (trim-trailing-zeros (pad-left (string-from-u64 frac) digits)) unit-str))
 
   -- | Render an `F64` as decimal text via `Data.Machine.f64-to-decimal`.
   f64-to-string :: F64 -> String
@@ -473,56 +462,60 @@ module Text.Log.Slog where
   needs-quoting :: String -> Bool
   needs-quoting s =
     let bs = string-to-bytes s in
-    if bytes-len bs == 0 then True
-    else needs-quoting-loop bs 0 (bytes-len bs)
+    let n = bytes-len-i64 bs in
+    if eq-i64 n 0 then True
+    else needs-quoting-loop bs 0 n
 
   -- | Scan UTF-8 bytes for whitespace, quotes, equals, or control bytes.
-  needs-quoting-loop :: Bytes -> Nat -> Nat -> Bool
+  needs-quoting-loop :: Bytes -> I64 -> I64 -> Bool
   needs-quoting-loop bs i n =
-    if i >= n || i >= bytes-len bs then False
-    else
-      let b = bytes-get bs i in
-      if b <= 32 || b == 34 || b == 61 || b == 127 then True
-      else needs-quoting-loop bs (i + 1) n
+    if ge-i64 i n then False
+    else if 0 <= i && i < bytes-len-i64 bs then
+      let b = bytes-get-u8-at bs i in
+      if le-u8 b 32 || eq-u8 b 34 || eq-u8 b 61 || eq-u8 b 127 then True
+      else needs-quoting-loop bs (wrapping-add-i64 i 1) n
+    else False
 
   -- | Escape a string in JSON/logfmt double-quoted syntax.
   quote-string :: String -> String
   quote-string s =
+    let bs = string-to-bytes s in
     let b = builder-add-string "\"" builder-new in
-    let b2 = escape-bytes b (string-to-bytes s) 0 (bytes-len (string-to-bytes s)) in
+    let b2 = escape-bytes b bs 0 (bytes-len-i64 bs) in
     let b3 = builder-add-string "\"" b2 in
     builder-run b3
 
   -- | Append one escaped byte to a `Builder`.
-  escape-byte :: Builder -> Nat -> Builder
+  escape-byte :: Builder -> U8 -> Builder
   escape-byte b c =
-    if c == 34 then builder-add-string "\\\"" b
-    else if c == 92 then builder-add-string "\\\\" b
-    else if c == 10 then builder-add-string "\\n" b
-    else if c == 13 then builder-add-string "\\r" b
-    else if c == 9 then builder-add-string "\\t" b
-    else if c < 32 then builder-add-string (unicode-escape-u4 c) b
-    else if c < 256 then builder-add-bytes (bytes-from-u8s [wrapping-i64-to-u8 (nat-to-i64 c)]) b
-    else b
+    if eq-u8 c 34 then builder-add-string "\\\"" b
+    else if eq-u8 c 92 then builder-add-string "\\\\" b
+    else if eq-u8 c 10 then builder-add-string "\\n" b
+    else if eq-u8 c 13 then builder-add-string "\\r" b
+    else if eq-u8 c 9 then builder-add-string "\\t" b
+    else if lt-u8 c 32 then builder-add-string (unicode-escape-u4 c) b
+    else builder-add-bytes (bytes-from-u8s [c]) b
 
   -- | Append escaped bytes to a `Builder`.
-  escape-bytes :: Builder -> Bytes -> Nat -> Nat -> Builder
+  escape-bytes :: Builder -> Bytes -> I64 -> I64 -> Builder
   escape-bytes b src i n =
-    if i >= n || i >= bytes-len src then b
-    else escape-bytes (escape-byte b (bytes-get src i)) src (i + 1) n
+    if ge-i64 i n then b
+    else if 0 <= i && i < bytes-len-i64 src then
+      escape-bytes (escape-byte b (bytes-get-u8-at src i)) src (wrapping-add-i64 i 1) n
+    else b
 
   -- | Render a control byte `< 32` as `\u00XX`.
-  unicode-escape-u4 :: Nat -> String
+  unicode-escape-u4 :: U8 -> String
   unicode-escape-u4 c =
-    string-concat "\\u00" (string-concat (hex-digit (nat-div c 16)) (hex-digit (nat-rem c 16)))
+    string-concat "\\u00" (string-concat (hex-digit (div-u8 c 16)) (hex-digit (rem-u8 c 16)))
 
   -- | Lowercase hex digit for `0..15`.
-  hex-digit :: Nat -> String
+  hex-digit :: U8 -> String
   hex-digit d =
-    if d == 0 then "0" else if d == 1 then "1" else if d == 2 then "2" else if d == 3 then "3"
-    else if d == 4 then "4" else if d == 5 then "5" else if d == 6 then "6" else if d == 7 then "7"
-    else if d == 8 then "8" else if d == 9 then "9" else if d == 10 then "a" else if d == 11 then "b"
-    else if d == 12 then "c" else if d == 13 then "d" else if d == 14 then "e" else "f"
+    if eq-u8 d 0 then "0" else if eq-u8 d 1 then "1" else if eq-u8 d 2 then "2" else if eq-u8 d 3 then "3"
+    else if eq-u8 d 4 then "4" else if eq-u8 d 5 then "5" else if eq-u8 d 6 then "6" else if eq-u8 d 7 then "7"
+    else if eq-u8 d 8 then "8" else if eq-u8 d 9 then "9" else if eq-u8 d 10 then "a" else if eq-u8 d 11 then "b"
+    else if eq-u8 d 12 then "c" else if eq-u8 d 13 then "d" else if eq-u8 d 14 then "e" else "f"
 
   -- | Render a logfmt token, quoting only when needed.
   logfmt-token :: String -> String
@@ -537,7 +530,7 @@ module Text.Log.Slog where
   slog-format-text opts rec = case rec of
     SlogRecord time-ns level msg attrs ->
       let b0 = builder-new in
-      let (b1, p1) = if time-ns == 0 then (b0, False) else append-text-attr opts Nil b0 False (slog-time "time" time-ns) in
+      let (b1, p1) = if eq-i64 time-ns 0 then (b0, False) else append-text-attr opts Nil b0 False (slog-time "time" time-ns) in
       let (b2, p2) = append-text-attr opts Nil b1 p1 (slog-string "level" (slog-level-string level)) in
       let (b3, p3) = append-text-attr opts Nil b2 p2 (slog-string "msg" msg) in
       let (b4, p4) = append-text-attrs opts Nil b3 p3 attrs in
@@ -575,8 +568,8 @@ module Text.Log.Slog where
   format-text-value :: SlogValue -> String
   format-text-value v = case v of
     SlogString s -> logfmt-token s
-    SlogInt64 n -> i64-to-string n
-    SlogUint64 n -> u64-to-string n
+    SlogInt64 n -> string-from-i64 n
+    SlogUint64 n -> string-from-u64 n
     SlogFloat64 f -> f64-to-string f
     SlogBool flag -> if flag then "true" else "false"
     SlogDuration ns -> logfmt-token (slog-format-duration-ns ns)
@@ -604,7 +597,7 @@ module Text.Log.Slog where
   slog-format-json opts rec = case rec of
     SlogRecord time-ns level msg attrs ->
       let b0 = builder-add-string "{" builder-new in
-      let (b1, p1) = if time-ns == 0 then (b0, False) else append-json-attr opts Nil b0 False (slog-time "time" time-ns) in
+      let (b1, p1) = if eq-i64 time-ns 0 then (b0, False) else append-json-attr opts Nil b0 False (slog-time "time" time-ns) in
       let (b2, p2) = append-json-attr opts Nil b1 p1 (slog-string "level" (slog-level-string level)) in
       let (b3, p3) = append-json-attr opts Nil b2 p2 (slog-string "msg" msg) in
       let (b4, p4) = append-json-attrs opts Nil b3 p3 attrs in
@@ -647,11 +640,11 @@ module Text.Log.Slog where
   format-json-value :: SlogValue -> String
   format-json-value v = case v of
     SlogString s -> quote-string s
-    SlogInt64 n -> i64-to-string n
-    SlogUint64 n -> u64-to-string n
+    SlogInt64 n -> string-from-i64 n
+    SlogUint64 n -> string-from-u64 n
     SlogFloat64 f -> f64-to-string f
     SlogBool flag -> if flag then "true" else "false"
-    SlogDuration ns -> int-to-string ns
+    SlogDuration ns -> string-from-i64 ns
     SlogTime ns -> quote-string (slog-format-rfc3339-ns ns)
     SlogGroup _ -> "{}"
 
@@ -660,60 +653,57 @@ module Text.Log.Slog where
   -- ---------------------------------------------------------------------
 
   -- | Bit flag: include date `YYYY/MM/DD` (`log.Ldate = 1`).
-  log-flag-date :: Nat
+  log-flag-date :: U32
   log-flag-date = 1
 
   -- | Bit flag: include time `HH:MM:SS` (`log.Ltime = 2`).
-  log-flag-time :: Nat
+  log-flag-time :: U32
   log-flag-time = 2
 
   -- | Bit flag: include `.uuuuuu` microseconds (`log.Lmicroseconds = 4`).
-  log-flag-microseconds :: Nat
+  log-flag-microseconds :: U32
   log-flag-microseconds = 4
 
   -- | Bit flag: UTC timestamp (`log.LUTC = 32`).
-  log-flag-utc :: Nat
+  log-flag-utc :: U32
   log-flag-utc = 32
 
   -- | Bit flag: place prefix immediately before message rather than at start of line (`log.Lmsgprefix = 64`).
-  log-flag-msgprefix :: Nat
+  log-flag-msgprefix :: U32
   log-flag-msgprefix = 64
 
   -- | Standard line-logger flags (`date | time = 3`).
-  log-flag-std :: Nat
+  log-flag-std :: U32
   log-flag-std = 3
 
-  -- | Test whether bit `bit` (a power of two) is set in `flags`.
-  has-flag :: Nat -> Nat -> Bool
-  has-flag flags bit = if bit == 0 then False else nat-rem (nat-div flags bit) 2 == 1
+  -- | Test whether bit `bit` is set in `flags`.
+  has-flag :: U32 -> U32 -> Bool
+  has-flag flags bit = not (eq-u32 (bit-and-u32 flags bit) 0)
 
   -- | Format `YYYY/MM/DD ` for a day offset since Unix epoch.
-  log-date-prefix :: Int -> String
+  log-date-prefix :: I64 -> String
   log-date-prefix days = case civil-from-days days of
-    (y, mo, d) -> string-concat (pad4-int y) (string-concat "/" (string-concat (pad2 (safe-nat mo)) (string-concat "/" (string-concat (pad2 (safe-nat d)) " "))))
+    (y, mo, d) -> string-concat (pad4-i64 y) (string-concat "/" (string-concat (pad2 mo) (string-concat "/" (string-concat (pad2 d) " "))))
 
   -- | Format `HH:MM:SS[.uuuuuu] ` for a second-of-day and nanosecond fraction.
-  log-time-prefix :: Nat -> Nat -> Bool -> String
+  log-time-prefix :: U64 -> U64 -> Bool -> String
   log-time-prefix sod frac want-micro =
-    let hh = nat-div sod 3600 in
-    let mm = nat-rem (nat-div sod 60) 60 in
-    let ss = nat-rem sod 60 in
+    let hh = div-u64 sod 3600 in
+    let mm = rem-u64 (div-u64 sod 60) 60 in
+    let ss = rem-u64 sod 60 in
     let hms = string-concat (pad2 hh) (string-concat ":" (string-concat (pad2 mm) (string-concat ":" (pad2 ss)))) in
-    let with-us = if want-micro then string-concat hms (string-concat "." (pad6 (nat-div frac 1000))) else hms in
+    let with-us = if want-micro then string-concat hms (string-concat "." (pad6 (div-u64 frac 1000))) else hms in
     string-concat with-us " "
 
   -- | Format a classic line-logger entry with prefix, bit flags, UTC nanosecond timestamp, and message.
-  log-format-line :: String -> Nat -> Int -> String -> String
+  log-format-line :: String -> U32 -> I64 -> String -> String
   log-format-line prefix flags unix-ns msg =
     let msg-prefix = has-flag flags log-flag-msgprefix in
     let want-date = has-flag flags log-flag-date in
     let want-time = has-flag flags log-flag-time || has-flag flags log-flag-microseconds in
     let want-micro = has-flag flags log-flag-microseconds in
-    let ns-per-sec = (1000000000 :: Int) in
-    let secs = floor-div unix-ns ns-per-sec in
-    let frac = safe-nat (int-sub unix-ns (int-mul secs ns-per-sec)) in
-    let days = floor-div secs 86400 in
-    let sod = safe-nat (int-sub secs (int-mul days 86400)) in
+    let (secs, frac) = floor-div-rem-i64 unix-ns 1000000000 in
+    let (days, sod) = floor-div-rem-i64 secs 86400 in
     let b0 = builder-new in
     let b1 = if not msg-prefix then builder-add-string prefix b0 else b0 in
     let b2 = if want-date then builder-add-string (log-date-prefix days) b1 else b1 in
@@ -727,5 +717,9 @@ module Text.Log.Slog where
   ends-with-nl :: String -> Bool
   ends-with-nl s =
     let bs = string-to-bytes s in
-    let n = bytes-len bs in
-    n > 0 && bytes-get bs (n - 1) == 10
+    let n = bytes-len-i64 bs in
+    if 0 < n then
+      let idx = wrapping-sub-i64 n 1 in
+      if 0 <= idx && idx < n then eq-u8 (bytes-get-u8-at bs idx) 10
+      else False
+    else False

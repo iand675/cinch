@@ -272,7 +272,7 @@ fn csv_unterminated_quote_is_the_named_error() {
         "csv-unterminated",
         "  import Text.Lex (span-start, span-line, span-col)\n",
         r#"
-  unterminated-span :: String -> (Nat, Nat, Nat)
+  unterminated-span :: String -> (U64, U64, U64)
   unterminated-span src = case csv-parse src of
     Ok rows -> (0, 0, 0)
     Err e -> case e of
@@ -282,7 +282,7 @@ fn csv_unterminated_quote_is_the_named_error() {
       CsvBareCarriageReturn s -> (0, 0, 0)
       CsvRowArity s expected actual -> (0, 0, 0)
 
-  span-is :: String -> Nat -> Nat -> Nat -> Bool
+  span-is :: String -> U64 -> U64 -> U64 -> Bool
   span-is src off line col = case unterminated-span src of
     (o, l, c) -> o == off && l == line && c == col
 

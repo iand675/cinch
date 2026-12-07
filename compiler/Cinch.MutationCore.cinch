@@ -22,6 +22,7 @@ module Cinch.MutationCore where
   import Cinch.ClosedMutation (ClosedMutationQuote, closed-quotation-type, closed-quotation-component, quotation-handle)
   import Cinch.Total (total-decimal-value)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-lookup, hash-map-insert)
+  import Data.Machine (eq-u64)
   import Text.Lex (Span, span-start, span-end)
   import Text.Show (int-to-string, nat-to-string, show)
 
@@ -61,7 +62,7 @@ module Cinch.MutationCore where
   tag :: String -> String -> Bool
   tag name expected = defining-identity name == "Effect.Test.Mutate." <> expected
   same-span :: Span -> Span -> Bool
-  same-span a b = span-start a == span-start b && span-end a == span-end b
+  same-span a b = eq-u64 (span-start a) (span-start b) && eq-u64 (span-end a) (span-end b)
   length :: forall a. List a -> Nat
   length xs = case xs of [] -> 0; _ : rest -> 1 + length rest
   at :: forall a. Nat -> List a -> Option a

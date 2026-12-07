@@ -39,6 +39,8 @@ module Cinch.Represent where
   import Text.Show (nat-to-string)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Data.List (map, reverse)
+  import Data.Machine (max-bound-u64, wrapping-i64-to-u64, wrapping-add-u64)
+  import Data.Nat (checked-nat-to-i64)
   import Data.String (string-to-bytes, string-length)
   import Algebra.Semigroup
 
@@ -109,12 +111,17 @@ module Cinch.Represent where
     JObj k v rest -> if k == name then v else field name rest
     other -> JNull
 
+  repr-nat-to-u64 :: Nat -> U64
+  repr-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   short-of :: String -> String
   short-of s = short-of-loop s
 
   short-of-loop :: String -> String
   short-of-loop s = case string-index-of "." s of
-    Some idx -> short-of-loop (string-drop (idx + 1) s)
+    Some idx -> short-of-loop (string-drop (wrapping-add-u64 idx 1) s)
     None -> s
 
   -- Decode internal `m.<mod>.<name>` or `i.<full>` into readable `Mod.name`.
@@ -149,7 +156,7 @@ module Cinch.Represent where
     Some idx ->
       let head = string-take idx rem in
       let next = if string-length acc == 0 then head else acc <> "." <> head in
-      strip-last-segment (string-drop (idx + 1) rem) next
+      strip-last-segment (string-drop (wrapping-add-u64 idx 1) rem) next
     None -> if string-length acc == 0 then rem else acc
 
   -- Synthetic internal symbol names: avoid raw `$` so `decode-identity`
@@ -955,7 +962,7 @@ module Cinch.Represent where
     else
       let rest = string-drop 5 name in
       case string-index-of ":" rest of
-        Some idx -> Some (string-take idx rest, string-drop (idx + 1) rest)
+        Some idx -> Some (string-take idx rest, string-drop (wrapping-add-u64 idx 1) rest)
         None -> None
 
   -- Check one `justify` clause proving `Eq lhs rhs`!
@@ -1339,7 +1346,7 @@ module Cinch.Represent where
     else
       let rest = string-drop 11 op in
       case string-index-of ":" rest of
-        Some idx -> Some (string-take idx rest, string-drop (idx + 1) rest)
+        Some idx -> Some (string-take idx rest, string-drop (wrapping-add-u64 idx 1) rest)
         None -> None
 
   -- Flatten `CApply` chain into `(head, args)`.

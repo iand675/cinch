@@ -55,9 +55,9 @@ module Main where
       && slog-level-string slog-level-warn == "WARN"
       && slog-level-string slog-level-error == "ERROR"
       && slog-level-string (slog-level-add slog-level-info 2) == "INFO+2"
-      && slog-level-string (slog-level-add slog-level-debug (0 - 1)) == "DEBUG-1"
+      && slog-level-string (slog-level-add slog-level-debug (-1)) == "DEBUG-1"
       && (case slog-level-parse "warn+3" of Some l -> slog-level-int l == 7; None -> False)
-      && (case slog-level-parse "debug-2" of Some l -> slog-level-int l == (0 - 6); None -> False)
+      && (case slog-level-parse "debug-2" of Some l -> slog-level-int l == (-6); None -> False)
       && (case slog-level-parse "bogus" of None -> True; Some _ -> False)
 
   -- | Check RFC 3339 timestamp and duration formatting.
@@ -110,10 +110,10 @@ module Main where
   -- | Check classic Go `log.Logger` prefix and flag formatting.
   check-classic-log :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
   check-classic-log _ =
-    let l0 = std-logger (writer-buffer) "APP: " (log-flag-date + log-flag-time + log-flag-microseconds) in
+    let l0 = std-logger (writer-buffer) "APP: " (bit-or-u32 (bit-or-u32 log-flag-date log-flag-time) log-flag-microseconds) in
     case std-logger-print-at l0 1700000000123456000 "started" of
       (Ok _, l1) ->
-        let l2 = std-logger-set-flags (std-logger-set-prefix l1 "[srv] ") (log-flag-date + log-flag-msgprefix) in
+        let l2 = std-logger-set-flags (std-logger-set-prefix l1 "[srv] ") (bit-or-u32 log-flag-date log-flag-msgprefix) in
         case std-logger-print-at l2 1700000000000000000 "ready\n" of
           (Ok _, l3) ->
             written-text (std-logger-writer l3) == "APP: 2023/11/14 22:13:20.123456 started\n2023/11/14 [srv] ready\n"

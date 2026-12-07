@@ -13,6 +13,7 @@ module Text.Sha3 where
   import Prim.Wide (Avx2, Avx512F, Avx512Vl, ArmSha3, ArmSme2, ArmSmeFa64)
   import Data.Machine
   import Data.Nat
+  import Data.Option
   import Data.Result
   import Data.String
   import Text.Binary
@@ -40,35 +41,41 @@ module Text.Sha3 where
   -- Pending bytes are always fewer than one rate-sized block.
   data Sha3State where
     -- | Private fields in the order variant, initial lanes, pending bytes, lanes.
-    Sponge :: Nat -> KeccakLanes -> Bytes -> KeccakLanes -> Sha3State
+    Sponge :: U8 -> KeccakLanes -> Bytes -> KeccakLanes -> Sha3State
 
   -- | A squeezing sponge for extendable output: variant code, bytes already read from the current block, lanes.
   data ShakeReader where
     -- | Private fields; the current output block is the rate prefix of the lanes.
-    Squeeze :: Nat -> Nat -> KeccakLanes -> ShakeReader
+    Squeeze :: U8 -> U64 -> KeccakLanes -> ShakeReader
 
   -- | All-zero lanes, the initial state of every unparameterized variant.
   zero-lanes :: KeccakLanes
   zero-lanes = Lanes 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
 
   -- | Rate in bytes for a variant code: 200 minus twice the security capacity.
-  rate :: Nat -> InRange 72 168 Nat
+  rate :: U8 -> InRange 72 168 Nat
   rate variant =
-    if variant == 1 then 144 else if variant == 2 then 136 else if variant == 3 then 104
-    else if variant == 4 then 72 else if variant == 5 || variant == 7 then 168 else 136
+    if eq-u8 variant 1 then 144 else if eq-u8 variant 2 then 136 else if eq-u8 variant 3 then 104
+    else if eq-u8 variant 4 then 72 else if eq-u8 variant 5 || eq-u8 variant 7 then 168 else 136
+
+  -- | Rate in bytes for a variant code as U64.
+  rate-u64 :: U8 -> U64
+  rate-u64 variant =
+    if eq-u8 variant 1 then 144 else if eq-u8 variant 2 then 136 else if eq-u8 variant 3 then 104
+    else if eq-u8 variant 4 then 72 else if eq-u8 variant 5 || eq-u8 variant 7 then 168 else 136
 
   -- | Fixed digest size, or the conventional default output length of an extendable variant.
-  digest-size :: Nat -> Nat
+  digest-size :: U8 -> U64
   digest-size variant =
-    if variant == 1 then 28 else if variant == 2 then 32 else if variant == 3 then 48
-    else if variant == 4 then 64 else if variant == 5 || variant == 7 then 32 else 64
+    if eq-u8 variant 1 then 28 else if eq-u8 variant 2 then 32 else if eq-u8 variant 3 then 48
+    else if eq-u8 variant 4 then 64 else if eq-u8 variant 5 || eq-u8 variant 7 then 32 else 64
 
   -- | Domain-separation suffix bits that precede the final padding bit.
-  domain :: Nat -> InRange 4 31 Nat
-  domain variant = if variant <= 4 then 6 else if variant <= 6 then 31 else 4
+  domain :: U8 -> InRange 4 31 Nat
+  domain variant = if le-u8 variant 4 then 6 else if le-u8 variant 6 then 31 else 4
 
   -- | Start an unparameterized variant from all-zero lanes.
-  fresh :: Nat -> Sha3State
+  fresh :: U8 -> Sha3State
   fresh variant = Sponge variant zero-lanes (bytes-new 0) zero-lanes
 
   -- | Initial SHA3-224 state.
@@ -104,7 +111,7 @@ module Text.Sha3 where
   cshake256-state name custom = customized 6 8 name custom
 
   -- | Absorb bytepad(encode-string(name) || encode-string(custom), rate) and record it as the reset point.
-  customized :: Nat -> Nat -> Bytes -> Bytes -> Sha3State
+  customized :: U8 -> U8 -> Bytes -> Bytes -> Sha3State
   customized plain variant name custom =
     if bytes-len name == 0 && bytes-len custom == 0 then fresh plain
     else
@@ -230,92 +237,162 @@ module Text.Sha3 where
       ret i32 0
     }
 
+  -- | Length of a Bytes buffer as U64.
+  bytes-len-u64 :: Bytes -> U64
+  bytes-len-u64 b = wrapping-i64-to-u64 (bytes-len-i64 b)
+
+  -- | Allocate Bytes from a signed length, returning empty on negative sizes.
+  alloc-bytes-i64 :: I64 -> Bytes
+  alloc-bytes-i64 n = if 0 <= n then bytes-new (nat-from-i64 n) else bytes-new 0
+
+  -- | Allocate Bytes from an unsigned U64 length, clamping values >= 2^63 to i64::MAX so heap checks catch OOM instead of wrapping.
+  alloc-bytes-u64 :: U64 -> Bytes
+  alloc-bytes-u64 n = case checked-u64-to-i64 n of
+    Some ni -> alloc-bytes-i64 ni
+    None -> alloc-bytes-i64 9223372036854775807
+
+  -- | Multiply two U64 values, clamping overflow to 2^63 so subsequent allocation clamps cleanly to OOM.
+  mul-u64-clamped :: U64 -> U64 -> U64
+  mul-u64-clamped a b = case checked-mul-u64 a b of
+    Some v -> v
+    None -> 9223372036854775808
+
+  -- | Convert a bounded U64 offset/length (< 2^63) to Nat for Stage 0 Bytes primitives.
+  u64-to-nat :: U64 -> Nat
+  u64-to-nat n = case checked-u64-to-i64 n of
+    Some ni -> (case checked-nat-from-i64 ni of Some v -> v; None -> 0)
+    None -> 0
+
+  -- | Copy a U64 slice between buffers when both bounds fit.
+  copy-slice-u64 :: Bytes -> Bytes -> U64 -> U64 -> U64 -> Unit
+  copy-slice-u64 dst src di si cnt =
+    case (checked-u64-to-i64 di, checked-u64-to-i64 si, checked-u64-to-i64 cnt) of
+      (Some dii, Some sii, Some ci) ->
+        if 0 <= dii && 0 <= sii && 0 <= ci then
+          let
+            din = nat-from-i64 dii
+            sin = nat-from-i64 sii
+            cn = nat-from-i64 ci
+          in if din + cn <= bytes-len dst && sin + cn <= bytes-len src then bytes-copy-range dst src din sin cn else ()
+        else ()
+      _ -> ()
+
+  -- | Copy an exact U64 interval into fresh storage without retaining a mutable source alias.
+  part-u64 :: Bytes -> U64 -> U64 -> Bytes
+  part-u64 input start count =
+    case (checked-u64-to-i64 start, checked-u64-to-i64 count, checked-add-u64 start count) of
+      (Some si, Some ci, Some end-u) ->
+        if le-u64 end-u (bytes-len-u64 input) then
+          let
+            out = alloc-bytes-i64 ci
+            _ = copy-slice-u64 out input 0 start count
+          in out
+        else bytes-new 0
+      _ -> bytes-new 0
+
   -- | Run one-shot Keccak sponge via the stack-resident hardware kernel, falling back to pure Cinch.
-  sponge-one-fast :: Nat -> Bytes -> Nat -> U64 -> U64 -> Bytes
+  sponge-one-fast :: U8 -> Bytes -> U64 -> U64 -> U64 -> Bytes
   sponge-one-fast variant input out-len rate-b dom-b =
     let
-      out = bytes-new out-len
+      out = alloc-bytes-u64 out-len
       rate-dom = pack-rate-dom rate-b dom-b
-      ok = keccak-sponge-one-hw (bytes-data input) (bytes-len-i64 input) (bytes-data out) (bytes-len-i64 out) rate-dom
+      ok = case checked-u64-to-i64 out-len of
+        Some out-i -> keccak-sponge-one-hw (bytes-data input) (bytes-len-i64 input) (bytes-data out) out-i rate-dom
+        None -> 0
     in if eq-u32 ok 1 && ge-i64 (bytes-len-i64 input) 0 then out
     else case shake-read (sha3-state-update (fresh variant) input) out-len of (res, reader) -> res
 
   -- | Run 2-way parallel Keccak sponge on concatenated equal-length inputs (2 * in-len -> 2 * out-len).
-  sponge-two-batch :: Nat -> Bytes -> Nat -> Nat -> U64 -> U64 -> Bytes
+  sponge-two-batch :: U8 -> Bytes -> U64 -> U64 -> U64 -> U64 -> Bytes
   sponge-two-batch variant packed in-len out-len rate-b dom-b =
     let
-      out = bytes-new (out-len * 2)
+      out = alloc-bytes-u64 (mul-u64-clamped out-len 2)
       rate-dom = pack-rate-dom rate-b dom-b
-      ok = if bytes-len packed == in-len * 2 && in-len <= 9223372036854775807 && out-len <= 9223372036854775807 then keccak-sponge-two-hw (bytes-data packed) (nat-to-i64 in-len) (bytes-data out) (nat-to-i64 out-len) rate-dom else 0
+      ok = case (checked-mul-u64 in-len 2, checked-u64-to-i64 in-len, checked-u64-to-i64 out-len) of
+        (Some in2, Some in-i, Some out-i) ->
+          if eq-u64 (bytes-len-u64 packed) in2 then keccak-sponge-two-hw (bytes-data packed) in-i (bytes-data out) out-i rate-dom else 0
+        _ -> 0
     in if eq-u32 ok 1 && ge-i64 (bytes-len-i64 packed) 0 then out
     else
       let
-        d0 = sponge-one-fast variant (part packed 0 in-len) out-len rate-b dom-b
-        d1 = sponge-one-fast variant (part packed in-len in-len) out-len rate-b dom-b
-        c0 = if out-len <= bytes-len out && out-len <= bytes-len d0 then bytes-copy-range out d0 0 0 out-len else ()
-        c1 = if out-len * 2 <= bytes-len out && out-len <= bytes-len d1 then bytes-copy-range out d1 out-len 0 out-len else ()
+        d0 = sponge-one-fast variant (part-u64 packed 0 in-len) out-len rate-b dom-b
+        d1 = sponge-one-fast variant (part-u64 packed in-len in-len) out-len rate-b dom-b
+        _ = copy-slice-u64 out d0 0 0 out-len
+        _ = copy-slice-u64 out d1 out-len 0 out-len
       in out
 
   -- | Run 4-way parallel Keccak sponge on concatenated equal-length inputs (4 * in-len -> 4 * out-len).
-  sponge-four-batch :: Nat -> Bytes -> Nat -> Nat -> U64 -> U64 -> Bytes
+  sponge-four-batch :: U8 -> Bytes -> U64 -> U64 -> U64 -> U64 -> Bytes
   sponge-four-batch variant packed in-len out-len rate-b dom-b =
     let
-      out = bytes-new (out-len * 4)
+      out = alloc-bytes-u64 (mul-u64-clamped out-len 4)
       rate-dom = pack-rate-dom rate-b dom-b
-      ok = if bytes-len packed == in-len * 4 && in-len <= 9223372036854775807 && out-len <= 9223372036854775807 then keccak-sponge-four-hw (bytes-data packed) (nat-to-i64 in-len) (bytes-data out) (nat-to-i64 out-len) rate-dom else 0
+      ok = case (checked-mul-u64 in-len 4, checked-u64-to-i64 in-len, checked-u64-to-i64 out-len) of
+        (Some in4, Some in-i, Some out-i) ->
+          if eq-u64 (bytes-len-u64 packed) in4 then keccak-sponge-four-hw (bytes-data packed) in-i (bytes-data out) out-i rate-dom else 0
+        _ -> 0
     in if eq-u32 ok 1 && ge-i64 (bytes-len-i64 packed) 0 then out
     else
       let
-        p0 = sponge-two-batch variant (part packed 0 (in-len * 2)) in-len out-len rate-b dom-b
-        p1 = sponge-two-batch variant (part packed (in-len * 2) (in-len * 2)) in-len out-len rate-b dom-b
-        half = out-len * 2
-        c0 = if half <= bytes-len out && half <= bytes-len p0 then bytes-copy-range out p0 0 0 half else ()
-        c1 = if out-len * 4 <= bytes-len out && half <= bytes-len p1 then bytes-copy-range out p1 half 0 half else ()
+        in2 = mul-u64-clamped in-len 2
+        half = mul-u64-clamped out-len 2
+        p0 = sponge-two-batch variant (part-u64 packed 0 in2) in-len out-len rate-b dom-b
+        p1 = sponge-two-batch variant (part-u64 packed in2 in2) in-len out-len rate-b dom-b
+        _ = copy-slice-u64 out p0 0 0 half
+        _ = copy-slice-u64 out p1 half 0 half
       in out
 
   -- | Run 8-way parallel Keccak sponge on concatenated equal-length inputs (8 * in-len -> 8 * out-len).
-  sponge-eight-batch :: Nat -> Bytes -> Nat -> Nat -> U64 -> U64 -> Bytes
+  sponge-eight-batch :: U8 -> Bytes -> U64 -> U64 -> U64 -> U64 -> Bytes
   sponge-eight-batch variant packed in-len out-len rate-b dom-b =
     let
-      out = bytes-new (out-len * 8)
+      out = alloc-bytes-u64 (mul-u64-clamped out-len 8)
       rate-dom = pack-rate-dom rate-b dom-b
-      ok = if bytes-len packed == in-len * 8 && in-len <= 9223372036854775807 && out-len <= 9223372036854775807 then keccak-sponge-eight-hw (bytes-data packed) (nat-to-i64 in-len) (bytes-data out) (nat-to-i64 out-len) rate-dom else 0
+      ok = case (checked-mul-u64 in-len 8, checked-u64-to-i64 in-len, checked-u64-to-i64 out-len) of
+        (Some in8, Some in-i, Some out-i) ->
+          if eq-u64 (bytes-len-u64 packed) in8 then keccak-sponge-eight-hw (bytes-data packed) in-i (bytes-data out) out-i rate-dom else 0
+        _ -> 0
     in if eq-u32 ok 1 && ge-i64 (bytes-len-i64 packed) 0 then out
     else
       let
-        p0 = sponge-four-batch variant (part packed 0 (in-len * 4)) in-len out-len rate-b dom-b
-        p1 = sponge-four-batch variant (part packed (in-len * 4) (in-len * 4)) in-len out-len rate-b dom-b
-        half = out-len * 4
-        c0 = if half <= bytes-len out && half <= bytes-len p0 then bytes-copy-range out p0 0 0 half else ()
-        c1 = if out-len * 8 <= bytes-len out && half <= bytes-len p1 then bytes-copy-range out p1 half 0 half else ()
+        in4 = mul-u64-clamped in-len 4
+        half = mul-u64-clamped out-len 4
+        p0 = sponge-four-batch variant (part-u64 packed 0 in4) in-len out-len rate-b dom-b
+        p1 = sponge-four-batch variant (part-u64 packed in4 in4) in-len out-len rate-b dom-b
+        _ = copy-slice-u64 out p0 0 0 half
+        _ = copy-slice-u64 out p1 half 0 half
       in out
 
   -- | Pack two equal-length inputs into one contiguous buffer, run 2-way sponge, and slice outputs.
-  sponge-two-tuple :: Nat -> Bytes -> Bytes -> Nat -> U64 -> U64 -> (Bytes, Bytes)
+  sponge-two-tuple :: U8 -> Bytes -> Bytes -> U64 -> U64 -> U64 -> (Bytes, Bytes)
   sponge-two-tuple variant a b out-len rate-b dom-b =
-    let n = bytes-len a in
-    if bytes-len b == n then
+    let n = bytes-len-u64 a in
+    if eq-u64 (bytes-len-u64 b) n then
       let
-        packed = bytes-new (n * 2)
-        w0 = if n <= bytes-len packed then bytes-copy-range packed a 0 0 n else ()
-        w1 = if n * 2 <= bytes-len packed && n <= bytes-len b then bytes-copy-range packed b n 0 n else ()
+        packed = alloc-bytes-u64 (mul-u64-clamped n 2)
+        _ = copy-slice-u64 packed a 0 0 n
+        _ = copy-slice-u64 packed b n 0 n
         out = sponge-two-batch variant packed n out-len rate-b dom-b
-      in (part out 0 out-len, part out out-len out-len)
+      in (part-u64 out 0 out-len, part-u64 out out-len out-len)
     else (sponge-one-fast variant a out-len rate-b dom-b, sponge-one-fast variant b out-len rate-b dom-b)
 
   -- | Pack four equal-length inputs into one contiguous buffer, run 4-way sponge, and slice outputs.
-  sponge-four-tuple :: Nat -> Bytes -> Bytes -> Bytes -> Bytes -> Nat -> U64 -> U64 -> (Bytes, (Bytes, (Bytes, Bytes)))
+  sponge-four-tuple :: U8 -> Bytes -> Bytes -> Bytes -> Bytes -> U64 -> U64 -> U64 -> (Bytes, (Bytes, (Bytes, Bytes)))
   sponge-four-tuple variant a b c d out-len rate-b dom-b =
-    let n = bytes-len a in
-    if bytes-len b == n && bytes-len c == n && bytes-len d == n then
+    let n = bytes-len-u64 a in
+    if eq-u64 (bytes-len-u64 b) n && eq-u64 (bytes-len-u64 c) n && eq-u64 (bytes-len-u64 d) n then
       let
-        packed = bytes-new (n * 4)
-        w0 = if n <= bytes-len packed then bytes-copy-range packed a 0 0 n else ()
-        w1 = if n * 2 <= bytes-len packed && n <= bytes-len b then bytes-copy-range packed b n 0 n else ()
-        w2 = if n * 3 <= bytes-len packed && n <= bytes-len c then bytes-copy-range packed c (n * 2) 0 n else ()
-        w3 = if n * 4 <= bytes-len packed && n <= bytes-len d then bytes-copy-range packed d (n * 3) 0 n else ()
+        n2 = mul-u64-clamped n 2
+        n3 = mul-u64-clamped n 3
+        packed = alloc-bytes-u64 (mul-u64-clamped n 4)
+        _ = copy-slice-u64 packed a 0 0 n
+        _ = copy-slice-u64 packed b n 0 n
+        _ = copy-slice-u64 packed c n2 0 n
+        _ = copy-slice-u64 packed d n3 0 n
         out = sponge-four-batch variant packed n out-len rate-b dom-b
-      in (part out 0 out-len, (part out out-len out-len, (part out (out-len * 2) out-len, part out (out-len * 3) out-len)))
+        out2 = mul-u64-clamped out-len 2
+        out3 = mul-u64-clamped out-len 3
+      in (part-u64 out 0 out-len, (part-u64 out out-len out-len, (part-u64 out out2 out-len, part-u64 out out3 out-len)))
     else
       (sponge-one-fast variant a out-len rate-b dom-b,
         (sponge-one-fast variant b out-len rate-b dom-b,
@@ -323,35 +400,35 @@ module Text.Sha3 where
             sponge-one-fast variant d out-len rate-b dom-b)))
 
   -- | Return two independent SHAKE128 outputs, using 2-way SIMD Keccak when inputs share a length.
-  shake128-x2-sum :: Bytes -> Bytes -> Nat -> (Bytes, Bytes)
+  shake128-x2-sum :: Bytes -> Bytes -> U64 -> (Bytes, Bytes)
   shake128-x2-sum a b count = sponge-two-tuple 5 a b count 168 31
 
   -- | Return two independent SHAKE256 outputs, using 2-way SIMD Keccak when inputs share a length.
-  shake256-x2-sum :: Bytes -> Bytes -> Nat -> (Bytes, Bytes)
+  shake256-x2-sum :: Bytes -> Bytes -> U64 -> (Bytes, Bytes)
   shake256-x2-sum a b count = sponge-two-tuple 6 a b count 136 31
 
   -- | Return four independent SHAKE128 outputs, using 4-way SIMD Keccak when inputs share a length.
-  shake128-x4-sum :: Bytes -> Bytes -> Bytes -> Bytes -> Nat -> (Bytes, (Bytes, (Bytes, Bytes)))
+  shake128-x4-sum :: Bytes -> Bytes -> Bytes -> Bytes -> U64 -> (Bytes, (Bytes, (Bytes, Bytes)))
   shake128-x4-sum a b c d count = sponge-four-tuple 5 a b c d count 168 31
 
   -- | Return four independent SHAKE256 outputs, using 4-way SIMD Keccak when inputs share a length.
-  shake256-x4-sum :: Bytes -> Bytes -> Bytes -> Bytes -> Nat -> (Bytes, (Bytes, (Bytes, Bytes)))
+  shake256-x4-sum :: Bytes -> Bytes -> Bytes -> Bytes -> U64 -> (Bytes, (Bytes, (Bytes, Bytes)))
   shake256-x4-sum a b c d count = sponge-four-tuple 6 a b c d count 136 31
 
   -- | Return concatenated 4-way SHAKE128 output (`4 * count` bytes) from `4 * in-len` packed input bytes.
-  shake128-x4-batch :: Bytes -> Nat -> Nat -> Bytes
+  shake128-x4-batch :: Bytes -> U64 -> U64 -> Bytes
   shake128-x4-batch packed in-len count = sponge-four-batch 5 packed in-len count 168 31
 
   -- | Return concatenated 4-way SHAKE256 output (`4 * count` bytes) from `4 * in-len` packed input bytes.
-  shake256-x4-batch :: Bytes -> Nat -> Nat -> Bytes
+  shake256-x4-batch :: Bytes -> U64 -> U64 -> Bytes
   shake256-x4-batch packed in-len count = sponge-four-batch 6 packed in-len count 136 31
 
   -- | Return concatenated 8-way SHAKE128 output (`8 * count` bytes) from `8 * in-len` packed input bytes.
-  shake128-x8-batch :: Bytes -> Nat -> Nat -> Bytes
+  shake128-x8-batch :: Bytes -> U64 -> U64 -> Bytes
   shake128-x8-batch packed in-len count = sponge-eight-batch 5 packed in-len count 168 31
 
   -- | Return concatenated 8-way SHAKE256 output (`8 * count` bytes) from `8 * in-len` packed input bytes.
-  shake256-x8-batch :: Bytes -> Nat -> Nat -> Bytes
+  shake256-x8-batch :: Bytes -> U64 -> U64 -> Bytes
   shake256-x8-batch packed in-len count = sponge-eight-batch 6 packed in-len count 136 31
 
   -- | Compute a fresh 28-byte SHA3-224 digest.
@@ -371,11 +448,11 @@ module Text.Sha3 where
   sha3-sum512 input = sponge-one-fast 4 input 64 72 6
 
   -- | Read exactly the requested number of SHAKE128 output bytes for a complete input.
-  shake128-sum :: Bytes -> Nat -> Bytes
+  shake128-sum :: Bytes -> U64 -> Bytes
   shake128-sum input count = sponge-one-fast 5 input count 168 31
 
   -- | Read exactly the requested number of SHAKE256 output bytes for a complete input.
-  shake256-sum :: Bytes -> Nat -> Bytes
+  shake256-sum :: Bytes -> U64 -> Bytes
   shake256-sum input count = sponge-one-fast 6 input count 136 31
 
   -- | Absorb a complete chunk without mutating any previous state or retaining the input buffer.
@@ -400,7 +477,7 @@ module Text.Sha3 where
       else state
 
   -- | Absorb every complete suffix block and retain only a fresh final partial block.
-  absorb-from :: Nat -> KeccakLanes -> KeccakLanes -> Bytes -> Nat -> Sha3State
+  absorb-from :: U8 -> KeccakLanes -> KeccakLanes -> Bytes -> Nat -> Sha3State
   absorb-from variant initial lanes input start =
     if start <= bytes-len input then
       let
@@ -425,10 +502,16 @@ module Text.Sha3 where
   join :: Bytes -> Bytes -> Bytes
   join first last =
     let
-      n = bytes-len first
-      out = bytes-new (n + bytes-len last)
-      a = bytes-copy-range out first 0 0 n
-      b = bytes-copy-range out last n 0 (bytes-len last)
+      n1 = bytes-len-i64 first
+      n2 = bytes-len-i64 last
+      total = case checked-add-i64 n1 n2 of
+        Some t -> t
+        None -> 9223372036854775807
+      out = if 0 <= total then bytes-new (nat-from-i64 total) else bytes-new 0
+      n = nat-from-i64 n1
+      m = nat-from-i64 n2
+      a = if n <= bytes-len out && n <= bytes-len first then bytes-copy-range out first 0 0 n else ()
+      b = if n + m <= bytes-len out && m <= bytes-len last then bytes-copy-range out last n 0 m else ()
     in out
 
   -- | Return to the variant's initial lanes, keeping any cSHAKE customization; the supplied state is unchanged.
@@ -436,15 +519,15 @@ module Text.Sha3 where
   sha3-state-reset state = case state of Sponge variant initial pending lanes -> Sponge variant initial (bytes-new 0) initial
 
   -- | Digest size of a fixed variant, or the default output length (32 or 64) of an extendable one.
-  sha3-state-size :: Sha3State -> Nat
+  sha3-state-size :: Sha3State -> U64
   sha3-state-size state = case state of Sponge variant initial pending lanes -> digest-size variant
 
   -- | Rate in bytes: the block size absorbed per permutation.
-  sha3-state-block-size :: Sha3State -> Nat
-  sha3-state-block-size state = case state of Sponge variant initial pending lanes -> rate variant
+  sha3-state-block-size :: Sha3State -> U64
+  sha3-state-block-size state = case state of Sponge variant initial pending lanes -> rate-u64 variant
 
   -- | Pad the pending bytes with the domain suffix and final bit, then absorb the last block.
-  finish :: Nat -> Bytes -> KeccakLanes -> KeccakLanes
+  finish :: U8 -> Bytes -> KeccakLanes -> KeccakLanes
   finish variant pending lanes =
     let
       width = rate variant
@@ -502,30 +585,38 @@ module Text.Sha3 where
 
   -- | Finalize a copy of the sponge and read its first output bytes; the reader continues the stream.
   -- Fixed-size variants may be read past their digest size, which yields their underlying sponge output.
-  shake-read :: Sha3State -> Nat -> (Bytes, ShakeReader)
+  shake-read :: Sha3State -> U64 -> (Bytes, ShakeReader)
   shake-read state count = case state of
     Sponge variant initial pending lanes -> shake-reader-read (Squeeze variant 0 (finish variant pending lanes)) count
 
   -- | Read the next output bytes, permuting whenever a rate-sized block is exhausted.
-  shake-reader-read :: ShakeReader -> Nat -> (Bytes, ShakeReader)
+  shake-reader-read :: ShakeReader -> U64 -> (Bytes, ShakeReader)
   shake-reader-read reader count =
     let
-      out = bytes-new count
+      out = alloc-bytes-u64 count
       next = squeeze-into out 0 reader
     in (out, next)
 
   -- | Fill the destination from successive output blocks and return the advanced reader.
-  squeeze-into :: Bytes -> Nat -> ShakeReader -> ShakeReader
+  squeeze-into :: Bytes -> U64 -> ShakeReader -> ShakeReader
   squeeze-into out pos reader = case reader of
     Squeeze variant offset lanes ->
-      let width = rate variant in
-      if pos < bytes-len out then
-        if offset < width then
+      let
+        width = rate variant
+        width-u64 = rate-u64 variant
+        out-len = bytes-len-u64 out
+      in if lt-u64 pos out-len then
+        if lt-u64 offset width-u64 then
           let
-            take = if bytes-len out - pos < width - offset then bytes-len out - pos else width - offset
+            rem-out = wrapping-sub-u64 out-len pos
+            rem-blk = wrapping-sub-u64 width-u64 offset
+            take-u64 = if lt-u64 rem-out rem-blk then rem-out else rem-blk
             block = render-block width lanes
-            copied = if offset + take <= bytes-len block && pos + take <= bytes-len out then bytes-copy-range out block pos offset take else ()
-          in squeeze-into out (pos + take) (Squeeze variant (offset + take) lanes)
+            take-nat = u64-to-nat take-u64
+            off-nat = u64-to-nat offset
+            pos-nat = u64-to-nat pos
+            copied = if off-nat + take-nat <= bytes-len block && pos-nat + take-nat <= bytes-len out then bytes-copy-range out block pos-nat off-nat take-nat else ()
+          in squeeze-into out (wrapping-add-u64 pos take-u64) (Squeeze variant (wrapping-add-u64 offset take-u64) lanes)
         else squeeze-into out pos (Squeeze variant 0 (keccak-permute lanes))
       else reader
 
@@ -570,7 +661,7 @@ module Text.Sha3 where
         h0 = bytes-set out 0 107
         h1 = bytes-set out 1 101
         h2 = bytes-set out 2 99
-        h3 = bytes-set out 3 (variant-byte variant)
+        h3 = bytes-set-u8 out 3 (variant-byte variant)
         a = put-all out 4 initial
         b = put-all out 204 lanes
         n = put-pending out pending
@@ -580,12 +671,12 @@ module Text.Sha3 where
   put-pending :: Bytes -> Bytes -> Unit
   put-pending out pending =
     if bytes-len pending < 168 && 405 + bytes-len pending <= bytes-len out then
-      let c = bytes-set out 404 (bytes-len pending) in bytes-copy-range out pending 405 0 (bytes-len pending)
+      let c = bytes-set-u8 out 404 (wrapping-i64-to-u8 (bytes-len-i64 pending)) in bytes-copy-range out pending 405 0 (bytes-len pending)
     else ()
 
   -- | Normalize a variant code to its identifier byte.
-  variant-byte :: Nat -> InRange 1 8 Nat
-  variant-byte variant = if variant <= 1 then 1 else if variant >= 8 then 8 else variant
+  variant-byte :: U8 -> U8
+  variant-byte variant = if le-u8 variant 1 then 1 else if ge-u8 variant 8 then 8 else variant
 
   -- | Append the complete checkpoint to a copied prefix without mutating either input.
   sha3-state-append-save :: Bytes -> Sha3State -> Bytes
@@ -596,16 +687,16 @@ module Text.Sha3 where
     -- | The four-byte kec/variant identifier is absent or differs from the template's variant.
     InvalidSha3StateIdentifier :: Sha3StateError
     -- | Expected complete checkpoint length and actual input length, in that order.
-    InvalidSha3StateSize :: Nat -> Nat -> Sha3StateError
+    InvalidSha3StateSize :: U64 -> U64 -> Sha3StateError
     -- | The recorded pending length is not below the variant's rate.
-    InvalidSha3StateTail :: Nat -> Sha3StateError
+    InvalidSha3StateTail :: U64 -> Sha3StateError
 
   -- | Render identifier, size and pending-length errors.
   sha3-state-error-message :: Sha3StateError -> String
   sha3-state-error-message error = case error of
     InvalidSha3StateIdentifier -> "SHA-3 state identifier is invalid"
-    InvalidSha3StateSize expected actual -> string-concat "SHA-3 state requires " (string-concat (nat-to-string expected) (string-concat " bytes; received " (nat-to-string actual)))
-    InvalidSha3StateTail length -> string-concat "SHA-3 state pending length is invalid: " (nat-to-string length)
+    InvalidSha3StateSize expected actual -> string-concat "SHA-3 state requires " (string-concat (string-from-u64 expected) (string-concat " bytes; received " (string-from-u64 actual)))
+    InvalidSha3StateTail length -> string-concat "SHA-3 state pending length is invalid: " (string-from-u64 length)
 
   -- | Read one little-endian lane after checking its complete interval.
   read-lane :: Bytes -> Nat -> U64
@@ -625,13 +716,17 @@ module Text.Sha3 where
   sha3-state-load :: Sha3State -> Bytes -> Result Sha3StateError Sha3State
   sha3-state-load template input = case template of
     Sponge variant old-initial old-pending old-lanes ->
-      if 4 <= bytes-len input then
-        if bytes-get input 0 == 107 && bytes-get input 1 == 101 && bytes-get input 2 == 99 && bytes-get input 3 == variant then
-          if bytes-len input == 573 then
-            let n = bytes-get input 404 in
-            if n < rate variant then Ok (Sponge variant (read-lanes input 4) (part input 405 n) (read-lanes input 204))
-            else Err (InvalidSha3StateTail n)
-          else Err (InvalidSha3StateSize 573 (bytes-len input))
+      let len = bytes-len-i64 input in
+      if 4 <= len then
+        if eq-u8 (bytes-get-u8-at input 0) 107 && eq-u8 (bytes-get-u8-at input 1) 101 && eq-u8 (bytes-get-u8-at input 2) 99 && eq-u8 (bytes-get-u8-at input 3) variant then
+          if eq-i64 len 573 && 404 < len then
+            let
+              n-u8 = bytes-get-u8-at input 404
+              n-u64 = u8-to-u64 n-u8
+              n-nat = u8-to-nat n-u8
+            in if lt-u64 n-u64 (rate-u64 variant) then Ok (Sponge variant (read-lanes input 4) (part input 405 n-nat) (read-lanes input 204))
+            else Err (InvalidSha3StateTail n-u64)
+          else Err (InvalidSha3StateSize 573 (wrapping-i64-to-u64 len))
         else Err InvalidSha3StateIdentifier
       else Err InvalidSha3StateIdentifier
 

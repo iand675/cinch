@@ -4,6 +4,7 @@ module Cinch.SourceDeclarationPlan where
   import Cinch.Contracts (declaration-references, param-references, type-references)
   import Cinch.SourceBodyOrder (source-body-order, source-body-waves)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+  import Data.Machine (eq-u64)
   import Text.Lex (Span, span-start, span-end, span-line, span-col)
   import Algebra.Semigroup
 
@@ -150,8 +151,8 @@ module Cinch.SourceDeclarationPlan where
         && plan-record-fields sp name original fields False True constructor-type
     other -> False
   plan-same-span :: Span -> Span -> Bool
-  plan-same-span first second = span-start first == span-start second && span-end first == span-end second
-    && span-line first == span-line second && span-col first == span-col second
+  plan-same-span first second = eq-u64 (span-start first) (span-start second) && eq-u64 (span-end first) (span-end second)
+    && eq-u64 (span-line first) (span-line second) && eq-u64 (span-col first) (span-col second)
   plan-record-params :: List TypeParam -> List TypeParam -> Bool
   plan-record-params actual original = case (actual, original) of
     ([], []) -> True

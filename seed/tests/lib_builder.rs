@@ -35,7 +35,12 @@ fn expect_ok(name: &str, body: &str) {
 }
 
 /// The shared declarations every program uses: string equality, the document generators (a 400-piece list exercised by the oracle, a 3000-line scale builder, the LLVM-shaped module), and the little walkers the content properties need (a `Char` counter and a prefix comparison). All top-level so a `case` never sits in a `let` binder's right-hand side.
-const HELPERS: &str = r#"  same-str :: String -> String -> Bool
+const HELPERS: &str = r#"  u64-of-nat :: Nat -> U64
+  u64-of-nat n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> 18446744073709551615
+
+  same-str :: String -> String -> Bool
   same-str a b = string-compare a b == 0
 
   -- One non-ASCII scalar (U+4E2D) through Data.Char, never a literal, so the
@@ -158,7 +163,7 @@ const HELPERS: &str = r#"  same-str :: String -> String -> Bool
 "#;
 
 fn program(body: &str) -> String {
-    format!("module Main where\n  import Text.Builder\n\n{HELPERS}\n{body}\n")
+    format!("module Main where\n  import Data.Machine\n  import Text.Builder\n\n{HELPERS}\n{body}\n")
 }
 
 /// The differential oracle: a 400-piece document (empty pieces, embedded
@@ -189,7 +194,7 @@ fn differential_oracle_matches_string_concat() {
   c6 = if string-byte-length (string-concat-all pieces-big) > string-length (string-concat-all pieces-big) then 0 else 32
 
   c7 :: Int
-  c7 = if string-byte-length (builder-run big-builder) == builder-size big-builder then 0 else 64
+  c7 = if u64-of-nat (string-byte-length (builder-run big-builder)) == builder-size big-builder then 0 else 64
 
   main :: Int
   main = c1 + c2 + c3 + c4 + c5 + c6 + c7
@@ -222,10 +227,10 @@ fn structural_chunk_count_and_size() {
   c4 = if same-str (builder-run small) "abc" then 0 else 8
 
   c5 :: Int
-  c5 = if string-byte-length (builder-run big-builder) == builder-size big-builder then 0 else 16
+  c5 = if u64-of-nat (string-byte-length (builder-run big-builder)) == builder-size big-builder then 0 else 16
 
   c6 :: Int
-  c6 = if bytes-len (builder-bytes big-builder) == builder-size big-builder then 0 else 32
+  c6 = if u64-of-nat (bytes-len (builder-bytes big-builder)) == builder-size big-builder then 0 else 32
 
   main :: Int
   main = c1 + c2 + c3 + c4 + c5 + c6
@@ -311,7 +316,7 @@ fn scale_few_thousand_lines() {
   c1 = if builder-chunks scale-builder == 3000 then 0 else 1
 
   c2 :: Int
-  c2 = if builder-size scale-builder == scale-total 3000 then 0 else 2
+  c2 = if builder-size scale-builder == u64-of-nat (scale-total 3000) then 0 else 2
 
   c3 :: Int
   c3 = if string-byte-length (builder-run scale-builder) == scale-total 3000 then 0 else 4
@@ -343,7 +348,7 @@ fn llvm_module_shape_exact_text() {
   c1 = if same-str (builder-run (llvm-module 2 builder-new)) llvm-expected then 0 else 1
 
   c2 :: Int
-  c2 = if string-byte-length (builder-run (llvm-module 2 builder-new)) == builder-size (llvm-module 2 builder-new) then 0 else 2
+  c2 = if u64-of-nat (string-byte-length (builder-run (llvm-module 2 builder-new))) == builder-size (llvm-module 2 builder-new) then 0 else 2
 
   c3 :: Int
   c3 = if newline-count (builder-run (llvm-module 2 builder-new)) == 7 then 0 else 4

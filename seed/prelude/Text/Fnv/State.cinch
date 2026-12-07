@@ -73,14 +73,14 @@ module Text.Fnv.State where
     State128 alternate high low -> if alternate then fnv128a-state else fnv128-state
 
   -- | Number of digest bytes: four, eight or sixteen according to the fixed width.
-  fnv-state-size :: FnvState -> Nat
+  fnv-state-size :: FnvState -> U64
   fnv-state-size state = case state of
     State32 alternate value -> 4
     State64 alternate value -> 8
     State128 alternate high low -> 16
 
   -- | Preferred input granularity in bytes. FNV accepts every individual byte.
-  fnv-state-block-size :: FnvState -> Nat
+  fnv-state-block-size :: FnvState -> U64
   fnv-state-block-size state = 1
 
   -- | Observe a 32-bit state as a machine word; other widths return None.
@@ -104,10 +104,18 @@ module Text.Fnv.State where
   -- | Join two buffers into fresh storage without retaining mutable aliases.
   join :: Bytes -> Bytes -> Bytes
   join first last =
-    let n = bytes-len first in
-    let out = bytes-new (n + bytes-len last) in
-    let a = bytes-copy-range out first 0 0 n in
-    let b = bytes-copy-range out last n 0 (bytes-len last) in out
+    let
+      n1 = bytes-len-i64 first
+      n2 = bytes-len-i64 last
+      total = case checked-add-i64 n1 n2 of
+        Some t -> t
+        None -> 9223372036854775807
+      out = if 0 <= total then bytes-new (nat-from-i64 total) else bytes-new 0
+      n = nat-from-i64 n1
+      m = nat-from-i64 n2
+      a = if n <= bytes-len out && n <= bytes-len first then bytes-copy-range out first 0 0 n else ()
+      b = if n + m <= bytes-len out && m <= bytes-len last then bytes-copy-range out last n 0 m else ()
+    in out
 
   -- | Return fresh digest bytes in network order without advancing or resetting the state.
   fnv-state-sum :: FnvState -> Bytes
@@ -121,7 +129,7 @@ module Text.Fnv.State where
   fnv-state-append prefix state = join prefix (fnv-state-sum state)
 
   -- | Variant tag used after the three ASCII identifier bytes f, n and v.
-  state-tag :: FnvState -> InRange 0 255 Nat
+  state-tag :: FnvState -> U8
   state-tag state = case state of
     State32 alternate value -> if alternate then 2 else 1
     State64 alternate value -> if alternate then 4 else 3
@@ -131,7 +139,7 @@ module Text.Fnv.State where
   -- The identifier is fnv followed by a tag from 1 through 6, ordered by width
   -- and then by FNV-1 versus FNV-1a. Checkpoints have lengths 8, 12 or 20.
   fnv-state-save :: FnvState -> Bytes
-  fnv-state-save state = fnv-state-append (bytes-from-u8s [102, 110, 118, wrapping-i64-to-u8 (nat-to-i64 (state-tag state))]) state
+  fnv-state-save state = fnv-state-append (bytes-from-u8s [102, 110, 118, state-tag state]) state
 
   -- | Append a binary checkpoint to a copied prefix without changing either argument.
   fnv-state-append-save :: Bytes -> FnvState -> Bytes
@@ -142,38 +150,43 @@ module Text.Fnv.State where
     -- | The four-byte identifier is absent, unknown or belongs to a different variant.
     InvalidFnvStateIdentifier :: FnvStateError
     -- | Expected complete checkpoint length and actual input length.
-    InvalidFnvStateSize :: Nat -> Nat -> FnvStateError
+    InvalidFnvStateSize :: U64 -> U64 -> FnvStateError
 
   -- | Render a state-loading diagnostic without exposing implementation-specific type names.
   fnv-state-error-message :: FnvStateError -> String
   fnv-state-error-message error = case error of
     InvalidFnvStateIdentifier -> "FNV state identifier does not match the selected variant"
-    InvalidFnvStateSize expected actual -> string-concat "FNV state requires " (string-concat (nat-to-string expected) (string-concat " bytes; received " (nat-to-string actual)))
+    InvalidFnvStateSize expected actual -> string-concat "FNV state requires " (string-concat (string-from-u64 expected) (string-concat " bytes; received " (string-from-u64 actual)))
 
   -- | Restore a checkpoint of the template's variant. The template and input remain unchanged.
   -- All bit patterns are valid hash states. Identifier checks precede exact-size checks;
   -- loading one variant into another is an identifier error even when their widths agree.
   fnv-state-load :: FnvState -> Bytes -> Result FnvStateError FnvState
   fnv-state-load template input =
-    if 4 <= bytes-len input then
-      if bytes-get input 0 == 102 && bytes-get input 1 == 110 && bytes-get input 2 == 118 && bytes-get input 3 == state-tag template then
-        let expected = 4 + fnv-state-size template in
-        if bytes-len input == expected then restore template input
-        else Err (InvalidFnvStateSize expected (bytes-len input))
+    let n = bytes-len-i64 input in
+    if 4 <= n then
+      if eq-u8 (bytes-get-u8-at input 0) 102 && eq-u8 (bytes-get-u8-at input 1) 110 && eq-u8 (bytes-get-u8-at input 2) 118 && eq-u8 (bytes-get-u8-at input 3) (state-tag template) then
+        let
+          expected = wrapping-add-u64 4 (fnv-state-size template)
+          actual = wrapping-i64-to-u64 n
+        in if eq-u64 actual expected then restore template input
+        else Err (InvalidFnvStateSize expected actual)
       else Err InvalidFnvStateIdentifier
     else Err InvalidFnvStateIdentifier
 
   -- | Read a validated network-order checkpoint into its matching scalar carrier.
   restore :: FnvState -> Bytes -> Result FnvStateError FnvState
-  restore template input = case template of
-    State32 alternate old -> case binary-read-u32 BigEndian input 4 of
-      Ok value -> Ok (State32 alternate value)
-      Err error -> Err (InvalidFnvStateSize 8 (bytes-len input))
-    State64 alternate old -> case binary-read-u64 BigEndian input 4 of
-      Ok value -> Ok (State64 alternate value)
-      Err error -> Err (InvalidFnvStateSize 12 (bytes-len input))
-    State128 alternate old-high old-low -> case binary-read-u64 BigEndian input 4 of
-      Err error -> Err (InvalidFnvStateSize 20 (bytes-len input))
-      Ok high -> case binary-read-u64 BigEndian input 12 of
-        Ok low -> Ok (State128 alternate high low)
-        Err error -> Err (InvalidFnvStateSize 20 (bytes-len input))
+  restore template input =
+    let actual = wrapping-i64-to-u64 (bytes-len-i64 input) in
+    case template of
+      State32 alternate old -> case binary-read-u32 BigEndian input 4 of
+        Ok value -> Ok (State32 alternate value)
+        Err error -> Err (InvalidFnvStateSize 8 actual)
+      State64 alternate old -> case binary-read-u64 BigEndian input 4 of
+        Ok value -> Ok (State64 alternate value)
+        Err error -> Err (InvalidFnvStateSize 12 actual)
+      State128 alternate old-high old-low -> case binary-read-u64 BigEndian input 4 of
+        Err error -> Err (InvalidFnvStateSize 20 actual)
+        Ok high -> case binary-read-u64 BigEndian input 12 of
+          Ok low -> Ok (State128 alternate high low)
+          Err error -> Err (InvalidFnvStateSize 20 actual)

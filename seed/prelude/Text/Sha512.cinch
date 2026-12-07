@@ -13,6 +13,7 @@ module Text.Sha512 where
   import Data.Bytes
   import Data.Machine
   import Data.Nat
+  import Data.Option
   import Data.Result
   import Data.String
   import Data.Wide
@@ -27,23 +28,23 @@ module Text.Sha512 where
   export Sha512StateError, InvalidSha512StateIdentifier, InvalidSha512StateSize, sha512-state-error-message
 
   -- | SHA-512 digest size in bytes, always 64.
-  sha512-size :: Nat
+  sha512-size :: U64
   sha512-size = 64
 
   -- | SHA-384 digest size in bytes, always 48.
-  sha384-size :: Nat
+  sha384-size :: U64
   sha384-size = 48
 
   -- | SHA-512/224 digest size in bytes, always 28.
-  sha512t224-size :: Nat
+  sha512t224-size :: U64
   sha512t224-size = 28
 
   -- | SHA-512/256 digest size in bytes, always 32.
-  sha512t256-size :: Nat
+  sha512t256-size :: U64
   sha512t256-size = 32
 
   -- | Compression block size in bytes for every variant, always 128.
-  sha512-block-size :: Nat
+  sha512-block-size :: U64
   sha512-block-size = 128
 
   -- | Private complete chaining value: eight unsigned 64-bit words a through h.
@@ -55,10 +56,10 @@ module Text.Sha512 where
   data Sha512State where
     -- | Variant codes 4 to 7 select SHA-384, SHA-512/224, SHA-512/256 and SHA-512.
     -- Private pending bytes have length count modulo 128, always below one full block.
-    State512 :: Nat -> U64 -> Bytes -> Sha512Words -> Sha512State
+    State512 :: U8 -> U64 -> Bytes -> Sha512Words -> Sha512State
 
   -- | Start a variant with its standard chaining value and no pending bytes.
-  initial :: Nat -> Sha512State
+  initial :: U8 -> Sha512State
   initial variant = State512 variant 0 (bytes-new 0) (sha512-initial-words variant)
 
   -- | Initial SHA-512 state.
@@ -94,7 +95,7 @@ module Text.Sha512 where
   sha512t256-sum input = one-shot 6 input
 
   -- | Hash a whole buffer directly, copying only its final partial block into the padding.
-  one-shot :: Nat -> Bytes -> Bytes
+  one-shot :: U8 -> Bytes -> Bytes
   one-shot variant input =
     let
       n = bytes-len input
@@ -111,7 +112,7 @@ module Text.Sha512 where
     State512 variant count pending words -> update-fields variant count pending words input
 
   -- | Complete a pending partial block first, then process the remaining whole blocks.
-  update-fields :: Nat -> U64 -> Bytes -> Sha512Words -> Bytes -> Sha512State
+  update-fields :: U8 -> U64 -> Bytes -> Sha512Words -> Bytes -> Sha512State
   update-fields variant count pending words input = with (add = WrappingAddU64) in
     let
       total = count + wrapping-i64-to-u64 (nat-to-i64 (bytes-len input))
@@ -129,7 +130,7 @@ module Text.Sha512 where
     else State512 variant count pending words
 
   -- | Process every complete suffix block and retain only a fresh final partial block.
-  process-from :: Nat -> U64 -> Sha512Words -> Bytes -> Nat -> Sha512State
+  process-from :: U8 -> U64 -> Sha512Words -> Bytes -> Nat -> Sha512State
   process-from variant total words input start =
     if start <= bytes-len input then
       let
@@ -157,10 +158,16 @@ module Text.Sha512 where
   join :: Bytes -> Bytes -> Bytes
   join first last = do
     let
-      n = bytes-len first
-      out = bytes-new (n + bytes-len last)
-    bytes-copy-range out first 0 0 n
-    bytes-copy-range out last n 0 (bytes-len last)
+      n1 = bytes-len-i64 first
+      n2 = bytes-len-i64 last
+      total = case checked-add-i64 n1 n2 of
+        Some t -> t
+        None -> 9223372036854775807
+      out = if 0 <= total then bytes-new (nat-from-i64 total) else bytes-new 0
+      n = nat-from-i64 n1
+      m = nat-from-i64 n2
+    if n <= bytes-len out && n <= bytes-len first then bytes-copy-range out first 0 0 n else ()
+    if n + m <= bytes-len out && m <= bytes-len last then bytes-copy-range out last n 0 m else ()
     out
 
   -- | Return the initial state for the same variant, preserving the supplied state.
@@ -168,16 +175,21 @@ module Text.Sha512 where
   sha512-state-reset state = case state of State512 variant count pending words -> initial variant
 
   -- | Digest size in bytes for the state's variant: 48, 28, 32 or 64.
-  sha512-state-size :: Sha512State -> Nat
-  sha512-state-size state = case state of State512 variant count pending words -> digest-size variant
+  sha512-state-size :: Sha512State -> U64
+  sha512-state-size state = case state of State512 variant count pending words -> digest-size-u64 variant
+
+  -- | Map a variant code to its digest size in bytes as U64.
+  digest-size-u64 :: U8 -> U64
+  digest-size-u64 variant =
+    if eq-u8 variant 4 then 48 else if eq-u8 variant 5 then 28 else if eq-u8 variant 6 then 32 else 64
 
   -- | Map a variant code to its digest size in bytes.
-  digest-size :: Nat -> Nat
+  digest-size :: U8 -> Nat
   digest-size variant =
-    if variant == 4 then 48 else if variant == 5 then 28 else if variant == 6 then 32 else 64
+    if eq-u8 variant 4 then 48 else if eq-u8 variant 5 then 28 else if eq-u8 variant 6 then 32 else 64
 
   -- | Compression block size in bytes, always 128 for every variant.
-  sha512-state-block-size :: Sha512State -> Nat
+  sha512-state-block-size :: Sha512State -> U64
   sha512-state-block-size state = sha512-block-size
 
   -- | Choose one or two complete finalization blocks: the 0x80 mark and 16 length bytes must fit.
@@ -221,7 +233,7 @@ module Text.Sha512 where
       put-word out (pos + 56) h
 
   -- | Render the variant's leading digest bytes of finalized words into a fresh buffer.
-  render :: Nat -> Sha512Words -> Bytes
+  render :: U8 -> Sha512Words -> Bytes
   render variant words = case words of
     Words512 a b c d e f g h -> do
       let
@@ -263,15 +275,15 @@ module Text.Sha512 where
       bytes-set out 0 115
       bytes-set out 1 104
       bytes-set out 2 97
-      bytes-set out 3 (variant-byte variant)
+      bytes-set-u8 out 3 (variant-byte variant)
       put-words out 4 words
       if bytes-len pending < 128 then bytes-copy-range out pending 68 0 (bytes-len pending) else ()
       ignore (binary-put-u64 BigEndian out 196 count)
       out
 
   -- | Normalize a variant code to its checkpoint identifier byte; unknown codes denote SHA-512.
-  variant-byte :: Nat -> InRange 4 7 Nat
-  variant-byte variant = if variant == 4 then 4 else if variant == 5 then 5 else if variant == 6 then 6 else 7
+  variant-byte :: U8 -> U8
+  variant-byte variant = if eq-u8 variant 4 then 4 else if eq-u8 variant 5 then 5 else if eq-u8 variant 6 then 6 else 7
 
   -- | Append the complete checkpoint to a copied prefix without mutating either input.
   sha512-state-append-save :: Bytes -> Sha512State -> Bytes
@@ -282,13 +294,13 @@ module Text.Sha512 where
     -- | The four-byte sha/variant identifier is absent or differs from the template's variant.
     InvalidSha512StateIdentifier :: Sha512StateError
     -- | Expected complete checkpoint length and actual input length, in that order.
-    InvalidSha512StateSize :: Nat -> Nat -> Sha512StateError
+    InvalidSha512StateSize :: U64 -> U64 -> Sha512StateError
 
   -- | Render identifier errors or complete required and actual checkpoint byte lengths.
   sha512-state-error-message :: Sha512StateError -> String
   sha512-state-error-message error = case error of
     InvalidSha512StateIdentifier -> "SHA-512 state identifier is invalid"
-    InvalidSha512StateSize expected actual -> string-concat "SHA-512 state requires " (string-concat (nat-to-string expected) (string-concat " bytes; received " (nat-to-string actual)))
+    InvalidSha512StateSize expected actual -> string-concat "SHA-512 state requires " (string-concat (string-from-u64 expected) (string-concat " bytes; received " (string-from-u64 actual)))
 
   -- | Read one network-order chaining word after checking its complete interval.
   read-word :: Bytes -> Nat -> U64
@@ -300,17 +312,19 @@ module Text.Sha512 where
   sha512-state-load :: Sha512State -> Bytes -> Result Sha512StateError Sha512State
   sha512-state-load template input = case template of
     State512 variant old-count old-pending old-words ->
-      if 4 <= bytes-len input then
-        if bytes-get input 0 == 115 && bytes-get input 1 == 104 && bytes-get input 2 == 97 && bytes-get input 3 == variant then
-          if bytes-len input == 204 then case binary-read-u64 BigEndian input 196 of
-            Err error -> Err (InvalidSha512StateSize 204 (bytes-len input))
+      let len = bytes-len-i64 input in
+      if 4 <= len then
+        if eq-u8 (bytes-get-u8-at input 0) 115 && eq-u8 (bytes-get-u8-at input 1) 104 && eq-u8 (bytes-get-u8-at input 2) 97 && eq-u8 (bytes-get-u8-at input 3) variant then
+          let actual = wrapping-i64-to-u64 len in
+          if eq-i64 len 204 then case binary-read-u64 BigEndian input 196 of
+            Err error -> Err (InvalidSha512StateSize 204 actual)
             Ok count ->
               let
                 n = u8-to-nat (wrapping-u64-to-u8 (count & 127))
                 words = Words512 (read-word input 4) (read-word input 12) (read-word input 20) (read-word input 28)
                   (read-word input 36) (read-word input 44) (read-word input 52) (read-word input 60)
               in Ok (State512 variant count (part input 68 n) words)
-          else Err (InvalidSha512StateSize 204 (bytes-len input))
+          else Err (InvalidSha512StateSize 204 actual)
         else Err InvalidSha512StateIdentifier
       else Err InvalidSha512StateIdentifier
 
@@ -574,9 +588,9 @@ module Text.Sha512 where
 
   -- | Initial chaining words for a checkpoint variant code, derived exactly from the standard definitions.
   -- Code 4 is SHA-384, 5 is SHA-512/224, 6 is SHA-512/256 and every other code is SHA-512.
-  sha512-initial-words :: Nat -> Sha512Words
+  sha512-initial-words :: U8 -> Sha512Words
   sha512-initial-words variant =
-    if variant == 4 then Words512 14680500436340154072 7105036623409894663 10473403895298186519 1526699215303891257 7436329637833083697 10282925794625328401 15784041429090275239 5167115440072839076
-    else if variant == 5 then Words512 10105294471447203234 8350123849800275158 2160240930085379202 7466358040605728719 1111592415079452072 8638871050018654530 4583966954114332360 1230299281376055969
-    else if variant == 6 then Words512 2463787394917988140 11481187982095705282 2563595384472711505 10824532655140301501 10819967247969091555 13717434660681038226 3098927326965381290 1060366662362279074
+    if eq-u8 variant 4 then Words512 14680500436340154072 7105036623409894663 10473403895298186519 1526699215303891257 7436329637833083697 10282925794625328401 15784041429090275239 5167115440072839076
+    else if eq-u8 variant 5 then Words512 10105294471447203234 8350123849800275158 2160240930085379202 7466358040605728719 1111592415079452072 8638871050018654530 4583966954114332360 1230299281376055969
+    else if eq-u8 variant 6 then Words512 2463787394917988140 11481187982095705282 2563595384472711505 10824532655140301501 10819967247969091555 13717434660681038226 3098927326965381290 1060366662362279074
     else Words512 7640891576956012808 13503953896175478587 4354685564936845355 11912009170470909681 5840696475078001361 11170449401992604703 2270897969802886507 6620516959819538809

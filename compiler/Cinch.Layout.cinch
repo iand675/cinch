@@ -16,7 +16,8 @@ module Cinch.Layout where
   import Algebra.Semigroup
   import Data.Char (char-code)
   import Data.List (reverse)
-  import Data.Nat (nat-from-int, nat-div, nat-rem, checked-div, checked-rem, nat-to-int)
+  import Data.Machine (max-bound-u64, wrapping-i64-to-u64)
+  import Data.Nat (nat-from-int, nat-div, nat-rem, checked-div, checked-rem, nat-to-int, checked-nat-to-i64)
   import Data.String (string-length, unpack)
   import Text.Lex (Span)
   import Text.Scan (string-split-on, string-strip, string-starts-with, string-ends-with, string-index-of, string-take, string-drop)
@@ -176,6 +177,11 @@ module Cinch.Layout where
         other -> None)
     other -> None
 
+  layout-nat-to-u64 :: Nat -> U64
+  layout-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   parse-modifier-arg :: String -> String -> Option Nat
   parse-modifier-arg prefix item =
     let s = string-strip item in
@@ -184,7 +190,7 @@ module Cinch.Layout where
     let slen = string-length s in
     if string-starts-with p s && string-ends-with ")" s && slen > plen + 1 then
       let inner-len = slen - plen - 1 in
-      parse-nat-str (string-take inner-len (string-drop plen s))
+      parse-nat-str (string-take (layout-nat-to-u64 inner-len) (string-drop (layout-nat-to-u64 plen) s))
     else None
 
   parse-value-repr-items :: List String -> Bool -> Option Nat -> Option Nat -> Result String (Bool, Option Nat, Option Nat)
@@ -357,7 +363,7 @@ module Cinch.Layout where
     let plen = string-length prefix in
     let slen = string-length s in
     if string-starts-with prefix s && string-ends-with ")" s && slen > plen + 1 then
-      parse-pos-nat (string-take (slen - plen - 1) (string-drop plen s))
+      parse-pos-nat (string-take (layout-nat-to-u64 (slen - plen - 1)) (string-drop (layout-nat-to-u64 plen) s))
     else None
 
   parse-c-repr-items :: List String -> Bool -> Option Nat -> Option Nat -> Result String (Bool, Option Nat, Option Nat)

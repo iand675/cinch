@@ -24,7 +24,8 @@ module Cinch.Export where
   import Cinch.RuntimeAbi (runtime-abi-int)
   import Cinch.Document
   import Cinch.MutationWire (native-declaration-document, native-sort-declarations, native-group-declarations)
-  import Data.Nat (nat-from-int, nat-to-int)
+  import Data.Machine (max-bound-u64, wrapping-i64-to-u64)
+  import Data.Nat (nat-from-int, nat-to-int, checked-nat-to-i64)
   import Text.Lex (bytes-slice, Span)
   import Data.Array
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup, hash-map-is-empty)
@@ -541,11 +542,16 @@ module Cinch.Export where
               (JObj "kind" (JStr row.row-kind)
                 (JObj "result" (JStr row.row-result) JObjEnd))))))
         (temporal-manifest-rows rest)
+  export-nat-to-u64 :: Nat -> U64
+  export-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   source-hash :: Bytes -> Json -> Result String String
   source-hash source context = case (field "source_start" context, field "source_end" context) of
     (JNum begin, JNum end) -> if begin >= 0 && end >= begin then
       (let lo = nat-from-int begin in let hi = nat-from-int end in
-        if hi <= bytes-len source then Ok (fnv-source-hash (bytes-slice source lo hi)) else Err "module source span leaves input bytes")
+        if hi <= bytes-len source then Ok (fnv-source-hash (bytes-slice source (export-nat-to-u64 lo) (export-nat-to-u64 hi))) else Err "module source span leaves input bytes")
       else Err "invalid module source span"
     other -> Err "module source span is missing"
   interface-hash :: Json -> String

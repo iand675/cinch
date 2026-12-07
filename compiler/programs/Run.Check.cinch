@@ -45,7 +45,7 @@ module Main where
 
   -- A span at `line`:`col` (the offsets are not what a diagnostic renders,
   -- so zero is honest about what this program knows).
-  at :: Nat -> Nat -> Span
+  at :: U64 -> U64 -> Span
   at line col = Span 0 0 line col
 
   -- One module named `Main` holding `ds`.

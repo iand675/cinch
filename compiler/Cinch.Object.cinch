@@ -13,7 +13,8 @@ module Cinch.Object where
   import Cinch.Nominal (interface-global, raw-interface-global, global-data-string-string)
   import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
   import Cinch.Document
-  import Data.Nat (nat-from-int, nat-to-i64)
+  import Data.Machine (max-bound-u64, wrapping-i64-to-u64)
+  import Data.Nat (nat-from-int, nat-to-i64, checked-nat-to-i64)
   import Data.BytesBuilder (BytesBuilder, bb-with-capacity, bb-push-bytes-slice, bb-push-u8, bb-finish)
   import Text.Json (json-space-end, json-value-end)
   import Text.Lex (bytes-slice)
@@ -401,11 +402,16 @@ module Cinch.Object where
       if bytes-get bs index == 64 then Some index else find-at-byte bs (index + 1)
     else None
 
+  object-nat-to-u64 :: Nat -> U64
+  object-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   base-unit-symbol :: String -> String
   base-unit-symbol sym =
     let bs = string-to-bytes sym in
     case find-at-byte bs 0 of
-      Some at | at <= bytes-len bs -> (case string-from-bytes (bytes-slice bs 0 at) of Some prefix -> prefix; None -> sym)
+      Some at | at <= bytes-len bs -> (case string-from-bytes (bytes-slice bs 0 (object-nat-to-u64 at)) of Some prefix -> prefix; None -> sym)
       other -> sym
 
   lent-mode-at :: List Bool -> Nat -> Bool
@@ -912,7 +918,7 @@ module Cinch.Object where
       (JStr name, JStr hash, JNull, (at, start, end) : more) | at == ordinal && end <= bytes-len src ->
         (case interface-sources src rest (ordinal + 1) more of
           Err message -> Err message
-          Ok others -> Ok ((name, hash, bytes-slice src start end) : others))
+          Ok others -> Ok ((name, hash, bytes-slice src (object-nat-to-u64 start) (object-nat-to-u64 end)) : others))
       other -> Err "carved contract does not match its row")
     JArrEnd -> (case spans of [] -> Ok []; other -> Err "carved contract has no row")
     other -> Err "missing object interface closure"
@@ -999,7 +1005,7 @@ module Cinch.Object where
   literal-contract-hash :: Bytes -> Nat -> Nat -> String
   literal-contract-hash src start end =
     if end <= bytes-len src && start + 1 < end && byte-at src start == 34 && byte-at src (end - 1) == 34 then
-      case string-from-bytes (bytes-slice src (start + 1) (end - 1)) of Some hash -> hash; None -> ""
+      case string-from-bytes (bytes-slice src (object-nat-to-u64 (start + 1)) (object-nat-to-u64 (end - 1))) of Some hash -> hash; None -> ""
     else ""
 
   nat-to-i64-clamped :: Nat -> I64

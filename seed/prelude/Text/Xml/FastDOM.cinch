@@ -3,7 +3,9 @@ module Text.Xml.FastDOM where
 
   import Data.Bytes
   import Data.List (reverse)
+  import Data.Machine
   import Data.Nat
+  import Data.Option
   import Data.Result
   import Data.String
   import Text.Lex (bytes-slice)
@@ -49,12 +51,18 @@ module Text.Xml.FastDOM where
   xml-fast-root :: XmlFastDocument -> XmlFastNode
   xml-fast-root doc = case doc of FastDocument _ root _ _ -> root
 
+  -- | Clamp a `Nat` offset to `U64`.
+  fastdom-nat-to-u64 :: Nat -> U64
+  fastdom-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   -- | Copy a span when the caller needs a standalone byte buffer.
   xml-span-read :: XmlFastDocument -> XmlSpan -> Bytes
   xml-span-read doc span = case span of
     XmlByteSpan start finish ->
       let source = xml-fast-source doc in
-      if finish <= bytes-len source then bytes-slice source start finish else bytes-new 0
+      if finish <= bytes-len source then bytes-slice source (fastdom-nat-to-u64 start) (fastdom-nat-to-u64 finish) else bytes-new 0
 
   -- | Read the source spelling of an element name.
   xml-fast-tag :: XmlFastDocument -> XmlFastNode -> Bytes

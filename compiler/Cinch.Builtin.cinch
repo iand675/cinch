@@ -9,6 +9,8 @@ module Cinch.Builtin where
   import Cinch.Parse (parse-program)
   import Cinch.Parse.Type (parse-scheme)
   import Cinch.Document
+  import Data.Machine (max-bound-u64, wrapping-i64-to-u64)
+  import Data.Nat (checked-nat-to-i64)
   import Text.Lex (Span)
   import Text.Parse (ParseOutcome, Parsed, Failed)
   import Text.Scan (string-starts-with, string-drop)
@@ -65,12 +67,17 @@ module Cinch.Builtin where
     ("div", "udiv"), ("rem", "urem"),
     ("eq", "eq"), ("ne", "ne"), ("lt", "lt"), ("le", "le"), ("gt", "gt"), ("ge", "ge")]
   -- | Match a canonical family and require an exact supported nominal suffix.
+  builtin-nat-to-u64 :: Nat -> U64
+  builtin-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   scalar-family :: String -> List (String, String) -> Option ScalarOperation
   scalar-family body families = case families of
     [] -> if string-starts-with "wrapping" body then scalar-wrapping-conversion body ["I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64"]
       else scalar-widening-conversion body [("i8To", "I8"), ("i16To", "I16"), ("i32To", "I32"), ("i64To", "I64"), ("u8To", "U8"), ("u16To", "U16"), ("u32To", "U32"), ("u64To", "U64")]
     (prefix, code) : rest -> if string-starts-with prefix body then
-      (case scalar-shape (string-drop (string-length prefix) body) of
+      (case scalar-shape (string-drop (builtin-nat-to-u64 (string-length prefix)) body) of
         Some shape -> if (code == "udiv" || code == "urem") && shape.shape-signed
           then scalar-family body rest
           else Some (scalar-family-operation code shape)
@@ -98,7 +105,7 @@ module Cinch.Builtin where
     [] -> None
     name : rest -> let prefix = string-concat-all ["wrapping", name, "To"] in
       if string-starts-with prefix body then
-        (case (scalar-shape name, scalar-shape (string-drop (string-length prefix) body)) of
+        (case (scalar-shape name, scalar-shape (string-drop (builtin-nat-to-u64 (string-length prefix)) body)) of
           (Some source, Some destination) -> Some (ScalarOperation [source] destination "convert")
           other -> None)
       else scalar-wrapping-conversion body rest
@@ -109,7 +116,7 @@ module Cinch.Builtin where
   scalar-widening-conversion body names = case names of
     [] -> None
     (prefix, name) : rest -> if string-starts-with prefix body then
-      (case (scalar-shape name, scalar-shape (string-drop (string-length prefix) body)) of
+      (case (scalar-shape name, scalar-shape (string-drop (builtin-nat-to-u64 (string-length prefix)) body)) of
         (Some source, Some destination) -> if
           (source.shape-signed == destination.shape-signed && source.shape-width <= destination.shape-width)
           || (not (source.shape-signed) && destination.shape-signed && source.shape-width < destination.shape-width)

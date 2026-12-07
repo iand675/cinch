@@ -64,15 +64,10 @@ module Text.Digest where
 
   import Data.Bool
   import Data.Bytes
-  import Data.Char
-  import Data.List
   import Data.Machine
   import Data.Nat
+  import Data.Option
   import Data.String
-  import Relation.Eq
-  import Relation.Ord
-
-  import Algebra.Semigroup
 
 
   export Digest, DigestSha256, DigestSha512, DigestSha1, DigestMd5
@@ -128,7 +123,7 @@ module Text.Digest where
 
   -- The digest's width in bytes: the length of `digest-bytes`' result
   -- (so `2 * digest-length d` is the length of `digest-hex`'s).
-  digest-length :: Digest -> Nat
+  digest-length :: Digest -> U64
   digest-length d = case d of
     DigestSha256 -> 32
     DigestSha512 -> 64
@@ -149,17 +144,35 @@ module Text.Digest where
   -- The canonical rendering: lower-case, two characters per byte
   -- (private: `digest-hex` and `hmac-sha256-hex` are the surface).
   bytes-hex :: Bytes -> String
-  bytes-hex b = pack (bytes-hex-from b 0)
+  bytes-hex b =
+    let
+      n = bytes-len-i64 b
+      out-len = case checked-mul-i64 n 2 of
+        Some v -> v
+        None -> 9223372036854775807
+      out = if 0 <= out-len then bytes-new (nat-from-i64 out-len) else bytes-new 0
+      _ = bytes-hex-loop b 0 n out (bytes-len-i64 out)
+    in case string-from-bytes out of
+      Some s -> s
+      None -> empty-string
 
-  bytes-hex-from :: Bytes -> Nat -> List Char
-  bytes-hex-from b i =
-    if i >= bytes-len b then Nil
-    else (byte-hex (bytes-get b i)) <> (bytes-hex-from b (i + 1))
+  bytes-hex-loop :: Bytes -> I64 -> I64 -> Bytes -> I64 -> Unit
+  bytes-hex-loop b i n out out-n =
+    if 0 <= i && i < n && i < bytes-len-i64 b then
+      let
+        j = wrapping-mul-i64 i 2
+        j1 = wrapping-add-i64 j 1
+      in if 0 <= j && j < bytes-len-i64 out && 0 <= j1 && j1 < bytes-len-i64 out then
+        let
+          x = bytes-get-u8-at b i
+          hi = hex-nibble (wrapping-shr-u8 x 4)
+          lo = hex-nibble (bit-and-u8 x 15)
+          _ = bytes-set-u8-at out j hi
+          _ = bytes-set-u8-at out j1 lo
+        in bytes-hex-loop b (wrapping-add-i64 i 1) n out out-n
+      else ()
+    else ()
 
-  byte-hex :: Nat -> List Char
-  byte-hex x = Cons (hex-low (nat-div x 16)) (Cons (hex-low (nat-rem x 16)) Nil)
-
-  hex-low :: Nat -> Char
-  hex-low d =
-    if d <= 9 then (case char-from-code (48 + d) of Some x -> x; None -> '?')
-    else (case char-from-code (87 + d) of Some x -> x; None -> '?')
+  hex-nibble :: U8 -> U8
+  hex-nibble d =
+    if le-u8 d 9 then wrapping-add-u8 48 d else wrapping-add-u8 87 d

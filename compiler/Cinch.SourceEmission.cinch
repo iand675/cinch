@@ -15,6 +15,8 @@ module Cinch.SourceEmission where
   import Cinch.Target (TargetProfile)
   import Data.Bool
   import Data.List (reverse)
+  import Data.Machine (checked-u64-to-i64)
+  import Data.Nat (nat-from-i64)
   import Data.Option (Option, None, Some)
   import Data.Result (Result, Ok, Err)
   import Data.String (string-concat-all, string-to-bytes, string-slice)
@@ -453,24 +455,29 @@ module Cinch.SourceEmission where
     first : rest -> let key = source-operation-key (core-event-node first) in
       let prior = case hash-map-lookup key index of None -> []; Some candidates -> candidates in
       index-source-events rest (hash-map-insert key (first : prior) index)
+  se-u64-to-nat :: U64 -> Nat
+  se-u64-to-nat u = case checked-u64-to-i64 u of
+    Some i -> if 0 <= i then nat-from-i64 i else 0
+    None -> 0
+
   source-operation-key :: CoreTerm -> Nat
   source-operation-key term = case term of
-    CUse span ty name role actuals -> span-start span
-    CQualifiedUse span ty name role actuals evidence -> span-start span
-    CMethod span ty name owner slot actuals evidence -> span-start span
-    CLambda span ty pattern body -> span-start span
-    CRecursiveFunctions span ty members body -> span-start span
-    CRecursiveValues span ty region members body -> span-start span
-    CTuple span ty fields -> span-start span
-    CPrimitive span ty operation arguments -> span-start span
-    CInt span ty text -> span-start span
-    CString span ty text -> span-start span
-    CQualIntro span ty givens body -> span-start span
-    CHandler span ty returned operations -> span-start span
-    CApply span ty function argument -> span-start span
-    CApplyEff span ty row function argument -> span-start span
-    CErasedApply span ty row function witness -> span-start span
-    CDischarge span ty evidence safe body -> span-start span
+    CUse span ty name role actuals -> se-u64-to-nat (span-start span)
+    CQualifiedUse span ty name role actuals evidence -> se-u64-to-nat (span-start span)
+    CMethod span ty name owner slot actuals evidence -> se-u64-to-nat (span-start span)
+    CLambda span ty pattern body -> se-u64-to-nat (span-start span)
+    CRecursiveFunctions span ty members body -> se-u64-to-nat (span-start span)
+    CRecursiveValues span ty region members body -> se-u64-to-nat (span-start span)
+    CTuple span ty fields -> se-u64-to-nat (span-start span)
+    CPrimitive span ty operation arguments -> se-u64-to-nat (span-start span)
+    CInt span ty text -> se-u64-to-nat (span-start span)
+    CString span ty text -> se-u64-to-nat (span-start span)
+    CQualIntro span ty givens body -> se-u64-to-nat (span-start span)
+    CHandler span ty returned operations -> se-u64-to-nat (span-start span)
+    CApply span ty function argument -> se-u64-to-nat (span-start span)
+    CApplyEff span ty row function argument -> se-u64-to-nat (span-start span)
+    CErasedApply span ty row function witness -> se-u64-to-nat (span-start span)
+    CDischarge span ty evidence safe body -> se-u64-to-nat (span-start span)
     other -> 0
   export source-birth-source-event
   source-birth-source-event :: SourceEmission -> SourceRuntimeBirth -> Option CoreSourceEvent

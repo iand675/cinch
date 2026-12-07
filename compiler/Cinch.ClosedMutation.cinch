@@ -12,9 +12,9 @@ module Cinch.ClosedMutation where
   import Cinch.Document
   import Cinch.TemporalMc.Types (McValue)
   import Data.Hash (Hash, hash)
-  import Data.String
+  import Data.Machine (eq-u64)
+  import Data.String (string-from-u64)
   import Text.Lex (Span, span-start, span-end)
-  import Text.Show (nat-to-string)
   export ClosedMutationQuote, quotation-key, quotation-handle, quotation-sites
   export closed-quotation-component
   export quotation-source-present, same-quotation-span, closed-quotation-type
@@ -28,11 +28,11 @@ module Cinch.ClosedMutation where
     key :: String
     quote-id :: Nat
   quotation-key :: String -> Span -> Expr -> String
-  quotation-key owner site source = owner <> "\n" <> nat-to-string (span-start site) <> ":" <> nat-to-string (span-end site) <> "\n" <> canonical-json (source-identity-expr source)
+  quotation-key owner site source = owner <> "\n" <> string-from-u64 (span-start site) <> ":" <> string-from-u64 (span-end site) <> "\n" <> canonical-json (source-identity-expr source)
   quotation-handle :: String -> Nat
   quotation-handle key = 1 + 2 * hash key
   same-quotation-span :: Span -> Span -> Bool
-  same-quotation-span a b = span-start a == span-start b && span-end a == span-end b
+  same-quotation-span a b = eq-u64 (span-start a) (span-start b) && eq-u64 (span-end a) (span-end b)
   quotation-sites :: (String -> Bool) -> Expr -> List (Span, Expr)
   quotation-sites intrinsic expression = (case expression of EApp sp (EVar at name) operand -> if intrinsic name then [(sp, operand)] else []; other -> [])
     <> quotation-children intrinsic (source-expression-children expression)

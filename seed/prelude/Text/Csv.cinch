@@ -83,6 +83,8 @@ module Text.Csv where
   import Data.Bool
   import Data.Char (char-code, eq-char)
   import Data.List (List, Nil, Cons, map, length, reverse)
+  import Data.Machine (max-bound-u64, wrapping-i64-to-u64)
+  import Data.Nat (checked-nat-to-i64)
   import Data.Option (Option, None, Some)
   import Data.Result (Result, Ok, Err)
   import Data.String (String, empty-string, pack, string-concat, string-concat-all, string-to-bytes, unpack, utf8-encode-width)
@@ -177,9 +179,16 @@ module Text.Csv where
   scan-offset s = case s of
     Scan cs off l c -> off
 
+  csv-nat-to-u64 :: Nat -> U64
+  csv-nat-to-u64 n = case checked-nat-to-i64 n of
+    Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+    None -> max-bound-u64
+
   scan-span :: Scan -> Span
   scan-span s = case s of
-    Scan cs off l c -> Span off off l c
+    Scan cs off l c ->
+      let uoff = csv-nat-to-u64 off in
+      Span uoff uoff (csv-nat-to-u64 l) (csv-nat-to-u64 c)
 
   -- One scalar's width in UTF-8, so the byte offset a span reports
   -- stays exact for non-ASCII text.
@@ -276,7 +285,7 @@ module Text.Csv where
   -- The row's span: from the row's start position to the cursor after
   -- its terminator.
   row-ended :: Span -> Scan -> Span
-  row-ended start end = Span (span-start start) (scan-offset end) (span-line start) (span-col start)
+  row-ended start end = Span (span-start start) (csv-nat-to-u64 (scan-offset end)) (span-line start) (span-col start)
 
   -- Key one row against the header; `None` when the counts differ (the
   -- caller reports the arity at the row's span).
