@@ -25,7 +25,7 @@ module Cinch.Infer where
   import Cinch.Core
   import Cinch.MathTactics (FalsifyOutcome, FalsifyCounterexample, FalsifyNoCounterexample, FalsifyUnsupported, falsify-prop, falsify-diagnostic-suffix)
   import Cinch.Layout (check-layouts, check-layouts-for, is-value-repr, fixed-array-parts, pod-type-layout, value-layout-of)
-  import Cinch.Logical (specification-names, split-specifications, check-specification, check-specification-scc, check-specification-scc-reason, check-proof-source, proof-clauses-sct, proof-scc-sct-reason)
+  import Cinch.Logical (specification-names, split-specifications, check-specification, check-specification-scc, check-specification-scc-reason, check-runtime-sct-reason, check-proof-source, proof-clauses-sct, proof-scc-sct-reason)
   import Cinch.Unpack (check-unpacked-records)
   import Cinch.Instance
   import Cinch.Global
@@ -21267,13 +21267,16 @@ module Cinch.Infer where
         case store-errors assumed-store of
           error : rest -> (None, assumed-store)
           [] -> finish-temporal definition s name kind formula assumptions assumed
-            (temporal-verdict kind name display parameters prop steps definition assumed formula assumptions body) assumed-store
+            (temporal-verdict assumed-store kind name display parameters prop steps definition assumed formula assumptions body) assumed-store
 
-  temporal-verdict :: ContractKind -> String -> String -> List Parameter -> Proposition -> List TemporalStep -> CoreDefinition -> List Proposition -> String -> List String -> Expr -> TemporalVerdict
-  temporal-verdict kind name display parameters prop steps definition assumed formula assumptions body = case kind of
+  temporal-verdict :: Store -> ContractKind -> String -> String -> List Parameter -> Proposition -> List TemporalStep -> CoreDefinition -> List Proposition -> String -> List String -> Expr -> TemporalVerdict
+  temporal-verdict st kind name display parameters prop steps definition assumed formula assumptions body = case kind of
     Safety -> verify-safety name display parameters prop steps assumed
     Stability -> verify-stability name display parameters prop steps
-    Recurrence -> verify-recurrence name display parameters prop steps (temporal-recursive (definition.name) (definition.clauses)) (temporal-descent (definition.name) (definition.clauses))
+    Recurrence ->
+      let recursive = temporal-recursive (definition.name) (definition.clauses) in
+      let has-descent = case check-runtime-sct-reason st definition of None -> True; Some _ -> False in
+      verify-recurrence name display parameters prop steps recursive has-descent
     Liveness -> verify-liveness name display (liveness-claim body) formula assumptions (temporal-scope-sites (definition-body (definition.clauses)))
 
   -- The locals a formula is checked in: the definition's parameters, bound

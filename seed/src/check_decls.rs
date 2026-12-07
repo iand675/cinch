@@ -18455,13 +18455,17 @@ pub(crate) enum ArgShape {
 }
 
 /// One self-recursive call site with its argument shapes (the
-/// `bounded(n)` structural proof reads these).
+/// `bounded(n)` structural proof reads these, and size-change termination
+/// reads `sct_edges` for lexicographic, permuted, and guarded `Nat` descent).
 #[derive(Clone, Debug)]
 pub(crate) struct SelfCallRec {
     pub span: ast::Span,
     pub tail: bool,
     pub closure: bool,
     pub args: Vec<ArgShape>,
+    /// Size-change edges `(src_col, dst_col, rel, requires_nat)` extracted
+    /// from the call arguments.
+    pub sct_edges: Vec<(usize, usize, crate::sct::SizeRel, bool)>,
     /// The equation the site sits in (the call-graph ladder walks the
     /// equations).
     pub eq: usize,
@@ -18617,13 +18621,18 @@ struct FactWalk<'a> {
     arg_names: Vec<Option<String>>,
     /// Per tracked position: `(validated, reported)`.
     param_state: Vec<(bool, bool)>,
-    /// The equation's head-pattern binders: `(name, "#pos")`, the roots
-    /// of the argument positions' subcomponent trees.
-    head: Vec<(String, String)>,
-    /// Nested binder frames, innermost last: `(name, parent)` pairs
-    /// where a pattern binder's parent is its scrutinee's value root. A
-    /// nested binder shadows a parameter or the definition's own name.
-    frames: Vec<Vec<(String, Option<String>)>>,
+    /// The equation's head-pattern binders: `(name, "#pos", strict)`, the
+    /// roots of the argument positions' subcomponent trees.
+    head: Vec<(String, String, bool)>,
+    /// Nested binder frames, innermost last: `(name, Option<(parent, strict)>)`
+    /// where a pattern binder's parent is its scrutinee's value root and
+    /// `strict` is true iff a constructor/tuple/record/list pattern unwrapped it.
+    /// A nested binder shadows a parameter or the definition's own name.
+    frames: Vec<Vec<(String, Option<(String, bool)>)>>,
+    /// Variables statically known to be `> 0` along the current branch
+    /// (from `if` comparisons or `case ... of 0` fallthrough) for guarded
+    /// `Nat` arithmetic descent (`n / k`, `n - k`).
+    pos_vars: Vec<String>,
     /// Under a hoisted closure.
     closure: bool,
     /// In tail position (the D104 walk).
@@ -18642,15 +18651,15 @@ impl<'a> FactWalk<'a> {
         self.frames.iter().any(|g| g.iter().any(|(b, _)| b == name))
     }
 
-    /// The innermost binding of `name`'s subcomponent parent.
-    fn parent_of(&self, name: &str) -> Option<Option<String>> {
+    /// The innermost binding of `name`'s subcomponent parent and strictness.
+    fn parent_of(&self, name: &str) -> Option<Option<(String, bool)>> {
         for g in self.frames.iter().rev() {
             if let Some((_, p)) = g.iter().rev().find(|(b, _)| b == name) {
                 return Some(p.clone());
             }
         }
-        if let Some((_, p)) = self.head.iter().rev().find(|(b, _)| b == name) {
-            return Some(Some(p.clone()));
+        if let Some((_, p, strict)) = self.head.iter().rev().find(|(b, _, _)| b == name) {
+            return Some(Some((p.clone(), *strict)));
         }
         None
     }
@@ -18675,28 +18684,30 @@ impl<'a> FactWalk<'a> {
 
     fn bind_pat(&mut self, p: &ast::Pat, parent: Option<&str>) {
         let mut names = Vec::new();
-        collect_pat_names(p, &mut names);
-        let frame: Vec<(String, Option<String>)> = names
+        collect_pat_names_strict(p, false, &mut names);
+        let frame: Vec<(String, Option<(String, bool)>)> = names
             .into_iter()
-            .map(|n| (n, parent.map(|p| p.to_string())))
+            .map(|(n, strict)| (n, parent.map(|par| (par.to_string(), strict))))
             .collect();
         if !frame.is_empty() {
             self.frames.push(frame);
         }
     }
 
-    /// The subcomponent chain of `name` back to the argument position
-    /// `pos`'s value (`#pos`), if it belongs to that tree.
-    fn chain_at(&self, name: &str, pos: usize) -> Option<Vec<String>> {
-        let target = format!("#{pos}");
-        let mut chain = vec![name.to_string()];
+    /// Follow `name`'s subcomponent/alias chain back to its root parameter
+    /// position `src` (`#src`), returning `(src, any_strict)`.
+    fn chain_origin(&self, name: &str) -> Option<(usize, bool)> {
         let mut x = name.to_string();
-        for _ in 0..self.frames.iter().map(|g| g.len()).sum::<usize>() + 1 {
+        let mut any_strict = false;
+        let limit = self.frames.iter().map(|g| g.len()).sum::<usize>() + 2;
+        for _ in 0..limit {
             match self.parent_of(&x) {
-                Some(Some(parent)) => {
-                    chain.push(parent.clone());
-                    if parent == target {
-                        return Some(chain);
+                Some(Some((parent, strict))) => {
+                    any_strict |= strict;
+                    if let Some(rest) = parent.strip_prefix('#') {
+                        if let Ok(src) = rest.parse::<usize>() {
+                            return Some((src, any_strict));
+                        }
                     }
                     x = parent;
                 }
@@ -18704,6 +18715,14 @@ impl<'a> FactWalk<'a> {
             }
         }
         None
+    }
+
+    /// The subcomponent relation of `name` to the argument position `pos`,
+    /// returning `Some(strict)` when it belongs to that tree.
+    fn chain_at(&self, name: &str, pos: usize) -> Option<bool> {
+        self.chain_origin(name)
+            .filter(|(src, _)| *src == pos)
+            .map(|(_, strict)| strict)
     }
 
     fn use_param(&mut self, name: &str, span: ast::Span) {
@@ -18760,11 +18779,16 @@ impl<'a> FactWalk<'a> {
                     .enumerate()
                     .map(|(i, a)| self.arg_shape(a, i))
                     .collect();
+                let mut sct_edges = Vec::new();
+                for (dst, a) in args.iter().enumerate() {
+                    self.collect_arg_sct_edges(a, dst, &mut sct_edges);
+                }
                 self.facts.self_calls.push(SelfCallRec {
                     span,
                     tail: self.tail,
                     closure: self.closure,
                     args: shapes,
+                    sct_edges,
                     eq: self.eq,
                 });
             } else {
@@ -18813,16 +18837,189 @@ impl<'a> FactWalk<'a> {
         });
     }
 
-    fn arg_shape(&self, a: &ast::Term, pos: usize) -> ArgShape {
-        match a {
-            ast::Term::Var(p) if p.quals.is_empty() => {
-                match self.chain_at(&p.name.text, pos) {
-                    Some(_) => ArgShape::Sub {
-                        strict: self.arg_names[pos].as_deref() != Some(p.name.text.as_str()),
-                    },
-                    None => ArgShape::Other,
+    fn unwrap_ast_value<'b>(mut t: &'b ast::Term) -> &'b ast::Term {
+        loop {
+            match t {
+                ast::Term::Ann(inner, _, _)
+                | ast::Term::Forget { value: inner, .. }
+                | ast::Term::Narrow { value: inner, .. }
+                | ast::Term::CpsWrap(inner, _) => t = inner,
+                ast::Term::App(f, args, _) if !args.is_empty() => {
+                    if let ast::Term::Con(p) = &**f {
+                        if p.parts().last().copied() == Some("NonZero") {
+                            t = &args[0];
+                            continue;
+                        }
+                    }
+                    return t;
+                }
+                _ => return t,
+            }
+        }
+    }
+
+    fn ast_int_lit(t: &ast::Term) -> Option<i128> {
+        match Self::unwrap_ast_value(t) {
+            ast::Term::Int(v, _) => v.parse::<i128>().ok(),
+            _ => None,
+        }
+    }
+
+    fn ast_var_name(t: &ast::Term) -> Option<&str> {
+        match Self::unwrap_ast_value(t) {
+            ast::Term::Var(p) if p.quals.is_empty() => Some(p.name.text.as_str()),
+            _ => None,
+        }
+    }
+
+    fn ast_binop<'b>(&self, t: &'b ast::Term) -> Option<(&'b str, &'b ast::Term, &'b ast::Term)> {
+        match Self::unwrap_ast_value(t) {
+            ast::Term::App(f, args, _) if args.len() == 2 => {
+                if let ast::Term::Var(p) = &**f {
+                    if p.quals.is_empty() && !self.in_scope(&p.name.text) {
+                        return Some((p.name.text.as_str(), &args[0], &args[1]));
+                    }
+                }
+                None
+            }
+            ast::Term::Infix(terms, ops, _) if terms.len() == 2 && ops.len() == 1 => {
+                Some((ops[0].text.as_str(), &terms[0], &terms[1]))
+            }
+            _ => None,
+        }
+    }
+
+    fn extract_ast_pos_guards(&self, cond: &ast::Term) -> (Vec<String>, Vec<String>) {
+        let c = Self::unwrap_ast_value(cond);
+        if let ast::Term::App(f, args, _) = c {
+            if args.len() == 1 {
+                if let ast::Term::Var(p) = &**f {
+                    if p.quals.is_empty() && p.name.text == "not" && !self.in_scope("not") {
+                        let (t, f) = self.extract_ast_pos_guards(&args[0]);
+                        return (f, t);
+                    }
                 }
             }
+        }
+        let Some((op, lhs, rhs)) = self.ast_binop(c) else {
+            return (Vec::new(), Vec::new());
+        };
+        match op {
+            "&&" => {
+                let (mut a, _) = self.extract_ast_pos_guards(lhs);
+                let (b, _) = self.extract_ast_pos_guards(rhs);
+                a.extend(b);
+                (a, Vec::new())
+            }
+            "||" => {
+                let (_, mut a) = self.extract_ast_pos_guards(lhs);
+                let (_, b) = self.extract_ast_pos_guards(rhs);
+                a.extend(b);
+                (Vec::new(), a)
+            }
+            "==" => match (Self::ast_var_name(lhs), Self::ast_int_lit(rhs), Self::ast_int_lit(lhs), Self::ast_var_name(rhs)) {
+                (Some(v), Some(0), _, _) => (Vec::new(), vec![v.to_string()]),
+                (_, _, Some(0), Some(v)) => (Vec::new(), vec![v.to_string()]),
+                _ => (Vec::new(), Vec::new()),
+            },
+            "/=" | "!=" => match (Self::ast_var_name(lhs), Self::ast_int_lit(rhs), Self::ast_int_lit(lhs), Self::ast_var_name(rhs)) {
+                (Some(v), Some(0), _, _) => (vec![v.to_string()], Vec::new()),
+                (_, _, Some(0), Some(v)) => (vec![v.to_string()], Vec::new()),
+                _ => (Vec::new(), Vec::new()),
+            },
+            ">" => match (Self::ast_var_name(lhs), Self::ast_int_lit(rhs), Self::ast_int_lit(lhs), Self::ast_var_name(rhs)) {
+                (Some(v), Some(k), _, _) if k >= 0 => (vec![v.to_string()], Vec::new()),
+                (_, _, Some(k), Some(v)) if k >= 1 => (Vec::new(), vec![v.to_string()]),
+                _ => (Vec::new(), Vec::new()),
+            },
+            ">=" => match (Self::ast_var_name(lhs), Self::ast_int_lit(rhs), Self::ast_int_lit(lhs), Self::ast_var_name(rhs)) {
+                (Some(v), Some(k), _, _) if k >= 1 => (vec![v.to_string()], Vec::new()),
+                (_, _, Some(k), Some(v)) if k >= 0 => (Vec::new(), vec![v.to_string()]),
+                _ => (Vec::new(), Vec::new()),
+            },
+            "<" => match (Self::ast_var_name(lhs), Self::ast_int_lit(rhs), Self::ast_int_lit(lhs), Self::ast_var_name(rhs)) {
+                (_, _, Some(k), Some(v)) if k >= 0 => (vec![v.to_string()], Vec::new()),
+                (Some(v), Some(k), _, _) if k >= 1 => (Vec::new(), vec![v.to_string()]),
+                _ => (Vec::new(), Vec::new()),
+            },
+            "<=" => match (Self::ast_var_name(lhs), Self::ast_int_lit(rhs), Self::ast_int_lit(lhs), Self::ast_var_name(rhs)) {
+                (_, _, Some(k), Some(v)) if k >= 1 => (vec![v.to_string()], Vec::new()),
+                (Some(v), Some(k), _, _) if k >= 0 => (Vec::new(), vec![v.to_string()]),
+                _ => (Vec::new(), Vec::new()),
+            },
+            _ => (Vec::new(), Vec::new()),
+        }
+    }
+
+    fn collect_arg_sct_edges(
+        &self,
+        a: &ast::Term,
+        dst: usize,
+        out: &mut Vec<(usize, usize, crate::sct::SizeRel, bool)>,
+    ) {
+        let u = Self::unwrap_ast_value(a);
+        if let ast::Term::Var(p) = u {
+            if p.quals.is_empty() {
+                if let Some((src, strict)) = self.chain_origin(&p.name.text) {
+                    let rel = if strict {
+                        crate::sct::SizeRel::Lt
+                    } else {
+                        crate::sct::SizeRel::Le
+                    };
+                    out.push((src, dst, rel, false));
+                }
+            }
+            return;
+        }
+        if let Some((op, lhs, rhs)) = self.ast_binop(u) {
+            match op {
+                "-" | "nat-sub" => {
+                    if let Some(v) = Self::ast_var_name(lhs) {
+                        if let Some((src, _)) = self.chain_origin(v) {
+                            let rhs_pos = Self::ast_int_lit(rhs).is_some_and(|k| k >= 1)
+                                || Self::ast_var_name(rhs)
+                                    .is_some_and(|rv| self.pos_vars.iter().any(|p| p == rv));
+                            if rhs_pos {
+                                out.push((src, dst, crate::sct::SizeRel::Lt, true));
+                            } else if Self::ast_int_lit(rhs) == Some(0) {
+                                out.push((src, dst, crate::sct::SizeRel::Le, true));
+                            }
+                        }
+                    }
+                }
+                "/" | "nat-div" => {
+                    if let Some(v) = Self::ast_var_name(lhs) {
+                        if let Some((src, _)) = self.chain_origin(v) {
+                            if let Some(d) = Self::ast_int_lit(rhs) {
+                                let lhs_pos = self.pos_vars.iter().any(|p| p == v);
+                                if d >= 2 && lhs_pos {
+                                    out.push((src, dst, crate::sct::SizeRel::Lt, true));
+                                } else if d >= 1 {
+                                    out.push((src, dst, crate::sct::SizeRel::Le, true));
+                                }
+                            }
+                        }
+                    }
+                }
+                "%" | "nat-rem" => {
+                    if let Some(v) = Self::ast_var_name(rhs) {
+                        if let Some((src, _)) = self.chain_origin(v) {
+                            out.push((src, dst, crate::sct::SizeRel::Lt, true));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn arg_shape(&self, a: &ast::Term, pos: usize) -> ArgShape {
+        let u = Self::unwrap_ast_value(a);
+        match u {
+            ast::Term::Var(p) if p.quals.is_empty() => match self.chain_at(&p.name.text, pos) {
+                Some(strict) => ArgShape::Sub { strict },
+                None => ArgShape::Other,
+            },
             ast::Term::Int(v, _) => v
                 .parse::<i128>()
                 .map(ArgShape::Literal)
@@ -18830,29 +19027,19 @@ impl<'a> FactWalk<'a> {
             ast::Term::Hole(_) => ArgShape::Hole,
             // `param - k` (or `nat-sub param k`): a measure step of the
             // parameter's value at this very position.
-            ast::Term::App(f, args, _) if args.len() == 2 => {
-                let head_name = match &**f {
-                    ast::Term::Var(p) if p.quals.is_empty() && !self.in_scope(&p.name.text) => {
-                        Some(p.name.text.as_str())
+            _ => {
+                if let Some((op, lhs, rhs)) = self.ast_binop(u) {
+                    let step = matches!(op, "-" | "nat-sub");
+                    let base = Self::ast_var_name(lhs).is_some_and(|v| {
+                        !self.in_scope(v) && self.arg_names.get(pos).and_then(|o| o.as_deref()) == Some(v)
+                    });
+                    let down = Self::ast_int_lit(rhs).is_some_and(|k| k > 0);
+                    if step && base && down {
+                        return ArgShape::Measure;
                     }
-                    _ => None,
-                };
-                let step = matches!(head_name, Some("-") | Some("nat-sub"));
-                let base = matches!(&args[0], ast::Term::Var(p)
-                    if p.quals.is_empty()
-                        && !self.in_scope(&p.name.text)
-                        && self.arg_names[pos].as_deref() == Some(p.name.text.as_str()));
-                let down = match &args[1] {
-                    ast::Term::Int(v, _) => v.parse::<i128>().map(|k| k > 0).unwrap_or(false),
-                    _ => false,
-                };
-                if step && base && down {
-                    ArgShape::Measure
-                } else {
-                    ArgShape::Other
                 }
+                ArgShape::Other
             }
-            _ => ArgShape::Other,
         }
     }
 
@@ -18973,9 +19160,15 @@ impl<'a> FactWalk<'a> {
             ast::Term::If { cond, then, els, .. } => {
                 self.facts.branches += 1;
                 self.walk_child(cond);
+                let (pt, pf) = self.extract_ast_pos_guards(cond);
                 let saved = self.tail;
+                let pos_len = self.pos_vars.len();
+                self.pos_vars.extend(pt);
                 self.walk_term(then);
+                self.pos_vars.truncate(pos_len);
+                self.pos_vars.extend(pf);
                 self.walk_term(els);
+                self.pos_vars.truncate(pos_len);
                 self.tail = saved;
             }
             ast::Term::Case(scrut, alts, _) => {
@@ -18991,6 +19184,10 @@ impl<'a> FactWalk<'a> {
                     }
                     _ => None,
                 };
+                let scrut_parent = Self::ast_var_name(scrut)
+                    .filter(|name| self.parent_of(name).is_some())
+                    .map(|name| name.to_string());
+                let scrut_var_name = Self::ast_var_name(scrut).map(|s| s.to_string());
                 if validates && scrut_param.is_some() {
                     self.validating = true;
                     self.walk_child(scrut);
@@ -18998,12 +19195,13 @@ impl<'a> FactWalk<'a> {
                 } else {
                     self.walk_child(scrut);
                 }
+                let pos_len = self.pos_vars.len();
                 for a in alts {
                     if a.guard.is_some() {
                         self.facts.branches += 1;
                     }
                     let depth = self.frames.len();
-                    self.bind_pat(&a.pat, scrut_param.as_deref());
+                    self.bind_pat(&a.pat, scrut_parent.as_deref());
                     if let Some(g) = &a.guard {
                         self.walk_child(g);
                     }
@@ -19011,7 +19209,13 @@ impl<'a> FactWalk<'a> {
                     self.walk_term(&a.body);
                     self.tail = saved;
                     self.frames.truncate(depth);
+                    if pat_is_zero_int(&a.pat) {
+                        if let Some(sv) = &scrut_var_name {
+                            self.pos_vars.push(sv.clone());
+                        }
+                    }
                 }
+                self.pos_vars.truncate(pos_len);
             }
             ast::Term::Ann(e, _, _) => {
                 let saved = self.tail;
@@ -19232,7 +19436,10 @@ impl<'a> FactWalk<'a> {
                 ast::LocalDecl::Bind { pat, body, span } => {
                     self.note_span(*span);
                     self.walk_child(body);
-                    self.bind_pat(pat, None);
+                    let rhs_parent = Self::ast_var_name(body)
+                        .filter(|name| self.parent_of(name).is_some())
+                        .map(|name| name.to_string());
+                    self.bind_pat(pat, rhs_parent.as_deref());
                 }
                 ast::LocalDecl::Lazy { pat, body, span } => {
                     self.note_span(*span);
@@ -19291,28 +19498,44 @@ impl<'a> FactWalk<'a> {
     }
 }
 
-fn collect_pat_names(p: &ast::Pat, out: &mut Vec<String>) {
+fn collect_pat_names_strict(p: &ast::Pat, under_ctor: bool, out: &mut Vec<(String, bool)>) {
     match p {
-        ast::Pat::Var(n, _) => out.push(n.text.clone()),
+        ast::Pat::Var(n, _) => out.push((n.text.clone(), under_ctor)),
         ast::Pat::As(n, inner, _) => {
-            out.push(n.text.clone());
-            collect_pat_names(inner, out);
+            out.push((n.text.clone(), under_ctor));
+            collect_pat_names_strict(inner, under_ctor, out);
         }
         ast::Pat::Con(_, args, _) | ast::Pat::Tuple(args, _) | ast::Pat::List(args, _) => {
             for a in args {
-                collect_pat_names(a, out);
+                collect_pat_names_strict(a, true, out);
             }
         }
         ast::Pat::Cons(head, tail, _) => {
-            collect_pat_names(head, out);
-            collect_pat_names(tail, out);
+            collect_pat_names_strict(head, true, out);
+            collect_pat_names_strict(tail, true, out);
         }
         ast::Pat::Record(_, fields, _) => {
             for (_, f) in fields {
-                collect_pat_names(f, out);
+                collect_pat_names_strict(f, true, out);
             }
         }
         _ => {}
+    }
+}
+
+fn pat_is_zero_int(p: &ast::Pat) -> bool {
+    match p {
+        ast::Pat::Int(v, _) => v.parse::<i128>().ok() == Some(0),
+        ast::Pat::As(_, inner, _) => pat_is_zero_int(inner),
+        _ => false,
+    }
+}
+
+fn collect_pat_names(p: &ast::Pat, out: &mut Vec<String>) {
+    let mut pairs = Vec::new();
+    collect_pat_names_strict(p, false, &mut pairs);
+    for (n, _) in pairs {
+        out.push(n);
     }
 }
 
@@ -19338,6 +19561,7 @@ fn collect_body_facts(
             arg_names,
             head: Vec::new(),
             frames: Vec::new(),
+            pos_vars: Vec::new(),
             closure: false,
             tail: true,
             validating: false,
@@ -19350,9 +19574,9 @@ fn collect_body_facts(
             // The argument at `pos` is the root of its subcomponent tree.
             let root = format!("#{pos}");
             let mut names = Vec::new();
-            collect_pat_names(p, &mut names);
-            for n in names {
-                w.head.push((n, root.clone()));
+            collect_pat_names_strict(p, false, &mut names);
+            for (n, strict) in names {
+                w.head.push((n, root.clone(), strict));
             }
             // A head pattern that destructures the argument is the
             // boundary check; a bare variable defers validation to the
@@ -20893,6 +21117,10 @@ pub(crate) struct SafetyRecord {
     /// The structural depth proof (`bounded(n)`'s first method), with
     /// its report.
     pub structural: Option<(String, Established)>,
+    /// The size-change termination proof (Lee-Jones-Ben-Amram POPL 2001)
+    /// for lexicographic, permuted-argument, and guarded-`Nat` recursions
+    /// (used by JPL D114 and temporal recurrence).
+    pub sct_termination: Option<String>,
     /// The conservative call-graph depth proof (the fallback), with its
     /// report.
     pub call_graph: Option<(String, Established)>,
@@ -21116,10 +21344,20 @@ fn bounded_proof(rec: &SafetyRecord) -> Result<(String, Established)> {
     ))
 }
 
-/// Establish the structural depth proof of one definition, if its
-/// self-recursive calls all decrease (the totality machinery's
-/// subcomponent chains, extended with the well-founded measure decrease
-/// of core specification section 8).
+fn is_nat_domain(ty: &Ty) -> bool {
+    match ty {
+        Ty::Nat => true,
+        Ty::Sigma { dom, .. } => is_nat_domain(dom),
+        Ty::Via(inner, _) => is_nat_domain(inner),
+        Ty::Adt(name, _) => name == "Nat" || name.ends_with(".Nat"),
+        _ => false,
+    }
+}
+
+/// Establish the single-parameter structural depth proof (`depth <= param`)
+/// of one definition, requiring the SAME parameter column `col` to strictly
+/// decrease at every self-recursive call (ensuring soundness for linear
+/// `bounded(param)` depth claims).
 fn structural_proof_for(
     eqs: &[&ast::Equation],
     doms: &[Ty],
@@ -21133,51 +21371,122 @@ fn structural_proof_for(
     if facts.self_calls.is_empty() {
         return None;
     }
-    let mut bounds: Vec<Established> = Vec::new();
-    for c in &facts.self_calls {
-        if c.closure {
-            // The call runs in a hoisted closure: no static descent
-            // reaches it.
-            return None;
-        }
-        let mut strict = None;
-        for (i, shape) in c.args.iter().enumerate() {
-            let (dec, measure) = match shape {
-                ArgShape::Sub { strict } => (*strict, false),
-                ArgShape::Measure => (true, true),
+    if facts.self_calls.iter().any(|c| c.closure) {
+        // A call runs in a hoisted closure: no static descent reaches it.
+        return None;
+    }
+    let arity = facts
+        .self_calls
+        .iter()
+        .map(|c| c.args.len())
+        .min()
+        .unwrap_or(0);
+    for col in 0..arity {
+        let mut all_strict = true;
+        let mut any_measure = false;
+        let mut named: Option<Vec<String>> = None;
+        for c in &facts.self_calls {
+            let (dec, measure) = match c.args.get(col) {
+                Some(ArgShape::Sub { strict: true }) => (true, false),
+                Some(ArgShape::Measure) if doms.get(col).is_some_and(is_nat_domain) => (true, true),
                 _ => (false, false),
             };
-            if dec {
-                let name = eqs
-                    .get(c.eq)
-                    .and_then(|e| e.pats.get(i))
-                    .and_then(pat_direct)
-                    .map(|n| n.text.clone());
-                strict = Some(decrease_bound(doms, i, measure, name.as_deref()));
+            if !dec {
+                all_strict = false;
                 break;
             }
+            any_measure |= measure;
+            if named.is_none() {
+                let pname = eqs
+                    .get(c.eq)
+                    .and_then(|e| e.pats.get(col))
+                    .and_then(pat_direct)
+                    .map(|n| n.text.clone());
+                if let Established::Named(ns) = decrease_bound(doms, col, measure, pname.as_deref()) {
+                    named = Some(ns);
+                }
+            }
         }
-        let Some(b) = strict else {
-            // No argument decreases structurally: the totality
-            // machinery refuses this recursion.
-            return None;
-        };
-        bounds.push(b);
+        if all_strict {
+            let _ = any_measure;
+            if let Some(ns) = named {
+                let report = format!(
+                    "structural (depth <= {}: the size of the decreasing argument)",
+                    ns[0]
+                );
+                return Some((report, Established::Named(ns)));
+            }
+        }
     }
-    // The claim is established when some strict decrease names the
-    // bound it gives.
-    let established = bounds.into_iter().find(|b| !matches!(b, Established::Unnamed));
-    let Some(Established::Named(ns)) = established else {
-        // `decrease_bound` establishes named bounds only (the argument
-        // or its size index); a bound no assertion can cite is not a
-        // bound.
-        return None;
+    None
+}
+
+/// Establish termination of a self-recursive runtime definition via
+/// Lee-Jones-Ben-Amram (POPL 2001) size-change termination over its
+/// self-recursive calls (handling lexicographic, permuted-argument,
+/// head-destructured, and guarded `Nat` arithmetic descent while rejecting
+/// non-terminating oscillations, bare self-references, and hoisted closures).
+fn sct_termination_proof_for(
+    eqs: &[&ast::Equation],
+    doms: &[Ty],
+    facts: &BodyFacts,
+    display: &str,
+) -> std::result::Result<String, String> {
+    if !facts.self_refs.is_empty() {
+        return Err("a bare recursive reference carries no descent".to_string());
+    }
+    if facts.self_calls.is_empty() {
+        return Err("the definition does not recurse".to_string());
+    }
+    if facts.self_calls.iter().any(|c| c.closure) {
+        return Err("a recursive call in a hoisted closure has no static descent".to_string());
+    }
+    let Some(first_eq) = eqs.first() else {
+        return Err("no defining equations".to_string());
     };
-    let report = format!(
-        "structural (depth <= {}: the size of the decreasing argument)",
-        ns[0]
-    );
-    Some((report, Established::Named(ns)))
+    let arity = first_eq.pats.len();
+    if arity == 0 || eqs.iter().any(|e| e.pats.len() != arity) {
+        return Err("no argument decreases structurally".to_string());
+    }
+    let mut graphs = Vec::with_capacity(facts.self_calls.len());
+    let mut dec_cols = Vec::new();
+    for c in &facts.self_calls {
+        if c.args.len() != arity {
+            return Err("a partial recursive call carries no static descent".to_string());
+        }
+        let mut g = crate::sct::SizeGraph::new(0, 0, arity, arity);
+        for &(src, dst, rel, requires_nat) in &c.sct_edges {
+            if src < arity && dst < arity && (!requires_nat || doms.get(src).is_some_and(is_nat_domain)) {
+                g.add_edge(src, dst, rel);
+                if rel == crate::sct::SizeRel::Lt && !dec_cols.contains(&src) {
+                    dec_cols.push(src);
+                }
+            }
+        }
+        graphs.push(g);
+    }
+    match crate::sct::verify_single_fn(arity, &graphs) {
+        Ok(()) => {
+            dec_cols.sort_unstable();
+            let names: Vec<String> = dec_cols
+                .iter()
+                .filter_map(|&col| {
+                    eqs.iter()
+                        .find_map(|e| e.pats.get(col).and_then(pat_direct).map(|n| n.text.clone()))
+                })
+                .collect();
+            let desc = if names.is_empty() {
+                "inductive parameters".to_string()
+            } else {
+                names.join(", ")
+            };
+            Ok(format!("size-change termination (verified descent over {desc})"))
+        }
+        Err(failure) => Err(format!(
+            "no argument decreases structurally ({})",
+            failure.describe(&[display])
+        )),
+    }
 }
 
 impl Checker {
@@ -21776,6 +22085,11 @@ impl Checker {
         // first, the conservative call-graph bound otherwise. The group
         // claims check against the program's D104 groups later.
         let structural = structural_proof_for(eqs, doms, &facts, def_span);
+        let sct_termination = if structural.is_some() {
+            None
+        } else {
+            sct_termination_proof_for(eqs, doms, &facts, &display).ok()
+        };
         let call_graph = literal_ladder(eqs, &facts.self_calls).map(|b| {
             (
                 format!("call-graph (the literal counter ladder: depth <= {b})"),
@@ -21800,6 +22114,7 @@ impl Checker {
             logical,
             jpl,
             structural,
+            sct_termination,
             call_graph,
             fact_strings: fact_strings.clone(),
         });
@@ -22650,25 +22965,24 @@ impl Checker {
                 ),
             ));
         }
-        let Some((report, _)) = structural_proof_for(
+        let report = match structural_proof_for(
             &equations,
             &pending.doms,
             &facts,
             pending.def_span,
-        ) else {
-            let reason = if !facts.self_refs.is_empty() {
-                "a bare recursive reference carries no descent"
-            } else if facts.self_calls.iter().any(|c| c.closure) {
-                "a recursive call in a hoisted closure has no static descent"
-            } else {
-                "no argument decreases structurally"
-            };
-            return Err(Error::at(
-                contract.span,
-                format!(
-                    "temporal recurrence: refused: the recursion of `{display}` has no structural depth bound ({reason}), and a recurrence claim's bound comes from structural recursion (core specification sections 8 and 10): refused, never trusted"
-                ),
-            ));
+        ) {
+            Some((r, _)) => r,
+            None => match sct_termination_proof_for(&equations, &pending.doms, &facts, display) {
+                Ok(r) => r,
+                Err(reason) => {
+                    return Err(Error::at(
+                        contract.span,
+                        format!(
+                            "temporal recurrence: refused: the recursion of `{display}` has no structural depth bound ({reason}), and a recurrence claim's bound comes from structural recursion (core specification sections 8 and 10): refused, never trusted"
+                        ),
+                    ));
+                }
+            },
         };
         // The steps that re-establish the claim's state: a write to the
         // footprint whose post-state is P (decided or restored).
@@ -23753,10 +24067,13 @@ pub(crate) fn verify_safety_groups(
                 let bound = if multi || hidden_call.is_some() || value_ref.is_some() {
                     None
                 } else {
-                    bounded_proof(rec).ok()
+                    bounded_proof(rec)
+                        .ok()
+                        .map(|(proof, _)| proof)
+                        .or_else(|| rec.sct_termination.clone())
                 };
                 match bound {
-                    Some((proof, _)) => rows.push(("jpl recursion".to_string(), proof)),
+                    Some(proof) => rows.push(("jpl recursion".to_string(), proof)),
                     None => {
                         let tail_ok = tail_check(rec.def_span, "jpl").is_ok();
                         if !tail_ok {

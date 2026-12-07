@@ -393,6 +393,49 @@ module Main where
 "#,
         &["`#[recursion \"bounded(3)\"]` on Main.ping", "is mutual", "mutual cycle"],
     );
+    // Soundness: an oscillating two-parameter recursion where Call 1 shrinks `xs`
+    // while growing `ys` and Call 2 shrinks `ys` while growing `xs` does NOT
+    // terminate and must NOT satisfy `bounded(xs)` or JPL static recursion bounds.
+    expect_err(
+        "bounded-oscillating-unsound",
+        r#"
+module Main where
+  #[recursion("bounded(xs)")]
+  ping :: List Nat -> List Nat -> Nat
+  ping xs ys = case xs of
+    Cons _ xrest -> ping xrest (Cons 0 (Cons 0 ys))
+    Nil -> case ys of
+      Cons _ yrest -> ping (Cons 0 (Cons 0 xs)) yrest
+      Nil -> 0
+
+  main :: Int
+  main = 0
+"#,
+        &[
+            "`#[recursion \"bounded(xs)\"]` on Main.ping",
+            "no depth bound is established",
+            "refused, never trusted",
+        ],
+    );
+    // Soundness: signed `Int` subtraction (`n - 1`) is not well-founded (loops
+    // forever on negative inputs) and must be refused for `bounded(n)`.
+    expect_err(
+        "bounded-signed-int-unsound",
+        r#"
+module Main where
+  #[recursion("bounded(n)")]
+  down-int :: Int -> Int
+  down-int n = if n == 0 then 0 else down-int (n - 1)
+
+  main :: Int
+  main = 0
+"#,
+        &[
+            "`#[recursion \"bounded(n)\"]` on Main.down-int",
+            "no depth bound is established",
+            "refused, never trusted",
+        ],
+    );
 }
 
 // -------------------------------------------- `#[stack ...]` (rule 1)
