@@ -8887,8 +8887,9 @@ impl Checker {
         Ok(())
     }
 
-    /// Reject reference cycles among logical definitions (a direct
-    /// self-reference is the structural check's business, not a cycle).
+    /// Verify termination across reference cycles among logical definitions
+    /// using Lee-Jones-Ben-Amram size-change termination (SCT). Non-terminating
+    /// or opaque cycles are rejected so a looping function cannot inhabit `Prop`.
     fn check_logical_cycles(&mut self) -> Result<()> {
         if !self.logical_refs_dirty {
             return Ok(());
@@ -8902,22 +8903,73 @@ impl Checker {
         }).collect();
 
         // Preserve the original order of the starting names for diagnostics.
-        // A singleton component may have a direct self-reference, which is
-        // already governed by the structural termination or coinductive guard
-        // check. A mutual component is admitted only when every member is a
-        // guarded `corec proof`.
-        let first_cycle = crate::core::strongly_connected(&edges).into_iter()
+        // A singleton component's direct self-recursion is verified in
+        // `check_termination`. A mutual component is admitted if every member
+        // is a guarded `corec proof`, OR if the SCC passes size-change
+        // termination (`sct::verify_sct`).
+        let mut sccs: Vec<Vec<usize>> = crate::core::strongly_connected(&edges)
+            .into_iter()
             .filter(|members| {
                 members.len() > 1
                     && !members.iter().all(|&m| self.corec_proofs.contains(names[m]))
             })
-            .map(|members| members[0])
-            .min();
-        if let Some(first) = first_cycle {
-            return Err(Error::plain(format!(
-                "logical definitions {} are mutually recursive; a looping function must not inhabit a proposition (obligation status: unsupported)",
-                names[first].1
-            )));
+            .collect();
+        sccs.sort_by_key(|members| members.iter().copied().min().unwrap_or(usize::MAX));
+        for members in sccs {
+            let first = members[0];
+            if members.iter().any(|&m| self.corec_proofs.contains(names[m])) {
+                return Err(Error::plain(format!(
+                    "logical definitions {} are mutually recursive; a looping function must not inhabit a proposition (obligation status: unsupported)",
+                    names[first].1
+                )));
+            }
+            let scc_index: HashMap<(String, String), usize> = members
+                .iter()
+                .enumerate()
+                .map(|(i, &m)| (names[m].clone(), i))
+                .collect();
+            let mut arities = Vec::with_capacity(members.len());
+            for &m in &members {
+                let Some((arity, _)) = self.logical_call_sites.get(names[m]) else {
+                    return Err(Error::plain(format!(
+                        "logical definitions {} are mutually recursive; a looping function must not inhabit a proposition (obligation status: unsupported)",
+                        names[first].1
+                    )));
+                };
+                arities.push(*arity);
+            }
+            let mut graphs = Vec::new();
+            let mut sct_ok = true;
+            'collect: for (src_idx, &m) in members.iter().enumerate() {
+                let src_arity = arities[src_idx];
+                let sites = &self.logical_call_sites[names[m]].1;
+                for site in sites {
+                    let Some(&dst_idx) = scc_index.get(&site.callee) else {
+                        continue;
+                    };
+                    let dst_arity = arities[dst_idx];
+                    let prefix = site.args.len().saturating_sub(dst_arity);
+                    if site.args.len() < dst_arity
+                        || site.args[..prefix].iter().any(|(erased_ok, _)| !*erased_ok)
+                    {
+                        sct_ok = false;
+                        break 'collect;
+                    }
+                    let mut g = crate::sct::SizeGraph::new(src_idx, dst_idx, src_arity, dst_arity);
+                    for (dst_col, (_, origins)) in site.args[prefix..].iter().enumerate() {
+                        for &(src_col, rel) in origins {
+                            g.add_edge(src_col, dst_col, rel);
+                        }
+                    }
+                    graphs.push(g);
+                }
+            }
+            if !sct_ok || crate::sct::verify_sct(&arities, &graphs).is_err() {
+                return Err(Error::plain(format!(
+                    "logical definitions {} are mutually recursive; a looping function must not inhabit a proposition (obligation status: unsupported)",
+                    names[first].1
+                )));
+            }
         }
         self.logical_refs_dirty = false;
         Ok(())
@@ -10444,7 +10496,8 @@ impl Checker {
                 ));
             }
             if !self.corec_proofs.contains(&(self.current_module.clone(), name.to_string())) {
-                self.check_termination(id, &value_params, &body, eqs[0].span, name)?;
+                let calls = self.check_termination_collecting(id, &value_params, &body, eqs[0].span, name)?;
+                self.logical_call_sites.insert((self.current_module.clone(), name.to_string()), (value_params.len(), calls));
             }
             self.logical_refs.insert(
                 (self.current_module.clone(), name.to_string()),
@@ -10533,12 +10586,11 @@ impl Checker {
         Ok(())
     }
 
-    /// Structural termination for the logical fragment (core
-    /// specification sections 2 and 8): every recursive call must take an
-    /// argument that is structurally smaller than a named parameter, with
-    /// no argument outside the parameter's subcomponent tree. A call that
-    /// does not is an unsupported termination argument, never silently
-    /// accepted.
+    /// Structural and size-change termination (Lee, Jones, Ben-Amram POPL 2001;
+    /// Abel & Altenkirch JFP 2002) for pure total/logical functions: collects
+    /// structural subcomponent size-change graphs across every recursive call
+    /// (including nested, lexicographic, and permuted parameter descents) and
+    /// verifies that every idempotent loop has a strict descent `Lt`.
     fn check_termination(
         &self,
         id: &GlobalId,
@@ -10547,41 +10599,199 @@ impl Checker {
         span: ast::Span,
         name: &str,
     ) -> Result<()> {
-        fn chain(
-            smaller: &HashMap<LocalId, LocalId>,
-            aliases: &HashMap<LocalId, LocalId>,
-            mut local: LocalId,
-        ) -> Vec<(LocalId, bool)> {
-            let mut strict = false;
-            let mut out = Vec::new();
+        let _ = self.check_termination_collecting(id, params, body, span, name)?;
+        Ok(())
+    }
+
+    fn check_termination_collecting(
+        &self,
+        id: &GlobalId,
+        params: &[LocalId],
+        body: &ECore,
+        span: ast::Span,
+        name: &str,
+    ) -> Result<Vec<LogicalCallSite>> {
+        use crate::sct::{SizeGraph, SizeRel};
+
+        type Origins = HashMap<LocalId, Vec<(usize, SizeRel)>>;
+        type Aliases = HashMap<LocalId, LocalId>;
+        type CtorPattern = (usize, Vec<LocalId>, Vec<(usize, SizeRel)>);
+
+        fn merge_origin_vec(dst: &mut Vec<(usize, SizeRel)>, col: usize, rel: SizeRel) {
+            if rel == SizeRel::None {
+                return;
+            }
+            if let Some(existing) = dst.iter_mut().find(|(c, _)| *c == col) {
+                existing.1 = existing.1.join(rel);
+            } else {
+                dst.push((col, rel));
+            }
+        }
+
+        fn resolve_alias(mut local: LocalId, aliases: &Aliases) -> LocalId {
             let mut seen = HashSet::new();
             while seen.insert(local) {
-                out.push((local, strict));
-                if let Some(original) = aliases.get(&local) {
-                    // Naming the same value is not a structural decrease.
-                    local = *original;
-                } else if let Some(parent) = smaller.get(&local) {
-                    strict = true;
-                    local = *parent;
-                } else {
-                    break;
+                match aliases.get(&local) {
+                    Some(&next) => local = next,
+                    None => break,
                 }
             }
-            out
+            local
         }
+
+        fn is_erased_prefix_arg(arg: &ECore) -> bool {
+            matches!(
+                arg,
+                ECore::Hole(_) | ECore::QuoteHole(_) | ECore::IdxPending(_) | ECore::Unit
+            )
+        }
+
+        fn term_origins(
+            checker: &Checker,
+            e: &ECore,
+            origins: &Origins,
+            aliases: &Aliases,
+            ctors: &[CtorPattern],
+            depth: usize,
+        ) -> Vec<(usize, SizeRel)> {
+            if depth > 32 {
+                return Vec::new();
+            }
+            match e {
+                ECore::Var(local) => origins.get(local).cloned().unwrap_or_default(),
+                ECore::WithRepr { body, .. } | ECore::LitFold { body, .. } => {
+                    term_origins(checker, body, origins, aliases, ctors, depth + 1)
+                }
+                ECore::App(head, args) => {
+                    let mut groups = vec![args.as_slice()];
+                    let mut cur = &**head;
+                    while let ECore::App(inner, inner_args) = cur {
+                        groups.push(inner_args.as_slice());
+                        cur = inner;
+                    }
+                    let flat: Vec<&ECore> = groups.into_iter().rev().flatten().collect();
+                    match cur {
+                        ECore::Ctor(gid, _) => {
+                            ctor_reconstruction_origins(checker, gid, &flat, origins, aliases, ctors, depth + 1)
+                        }
+                        ECore::Global(gid, _) if gid.0 == "Data.List.:" => {
+                            let cons_gid = GlobalId("Data.Core.Cons".to_string());
+                            ctor_reconstruction_origins(checker, &cons_gid, &flat, origins, aliases, ctors, depth + 1)
+                        }
+                        _ => Vec::new(),
+                    }
+                }
+                _ => Vec::new(),
+            }
+        }
+
+        fn arg_matches_field(
+            checker: &Checker,
+            arg: &ECore,
+            field: LocalId,
+            origins: &Origins,
+            aliases: &Aliases,
+            ctors: &[CtorPattern],
+            depth: usize,
+        ) -> bool {
+            if depth > 32 {
+                return false;
+            }
+            match arg {
+                ECore::Var(v) => resolve_alias(*v, aliases) == resolve_alias(field, aliases),
+                ECore::App(head, args) => {
+                    let mut groups = vec![args.as_slice()];
+                    let mut cur = &**head;
+                    while let ECore::App(inner, inner_args) = cur {
+                        groups.push(inner_args.as_slice());
+                        cur = inner;
+                    }
+                    let flat: Vec<&ECore> = groups.into_iter().rev().flatten().collect();
+                    let field_origins = origins.get(&field).map(|v| v.as_slice()).unwrap_or(&[]);
+                    let reconstructed = match cur {
+                        ECore::Ctor(gid, _) => {
+                            ctor_reconstruction_origins(checker, gid, &flat, origins, aliases, ctors, depth + 1)
+                        }
+                        ECore::Global(gid, _) if gid.0 == "Data.List.:" => {
+                            let cons_gid = GlobalId("Data.Core.Cons".to_string());
+                            ctor_reconstruction_origins(checker, &cons_gid, &flat, origins, aliases, ctors, depth + 1)
+                        }
+                        _ => return false,
+                    };
+                    !field_origins.is_empty() && reconstructed == field_origins
+                }
+                _ => false,
+            }
+        }
+
+        fn ctor_reconstruction_origins(
+            checker: &Checker,
+            gid: &GlobalId,
+            args: &[&ECore],
+            origins: &Origins,
+            aliases: &Aliases,
+            ctors: &[CtorPattern],
+            depth: usize,
+        ) -> Vec<(usize, SizeRel)> {
+            let Some((module, cname)) = gid.0.rsplit_once('.') else {
+                return Vec::new();
+            };
+            let Some(val) = checker.qualified.get(&(module.to_string(), cname.to_string())) else {
+                return Vec::new();
+            };
+            let ValueKind::Ctor { tag, runtime_arity, .. } = &val.kind else {
+                return Vec::new();
+            };
+            if args.len() != *runtime_arity {
+                return Vec::new();
+            }
+            let mut best = Vec::new();
+            for (pat_tag, pat_fields, pat_origins) in ctors {
+                if pat_tag == tag
+                    && pat_fields.len() == args.len()
+                    && args
+                        .iter()
+                        .zip(pat_fields)
+                        .all(|(a, &f)| arg_matches_field(checker, a, f, origins, aliases, ctors, depth + 1))
+                {
+                    for &(col, rel) in pat_origins {
+                        merge_origin_vec(&mut best, col, rel);
+                    }
+                }
+            }
+            best
+        }
+
+        #[allow(clippy::too_many_arguments)]
         fn walk(
+            checker: &Checker,
             e: &ECore,
             id: &GlobalId,
-            smaller: &HashMap<LocalId, LocalId>,
-            extra: &mut HashMap<LocalId, LocalId>,
+            origins: &Origins,
+            aliases: &Aliases,
+            ctors: &[CtorPattern],
             params: &[LocalId],
-            strict_pos: &mut [bool],
+            self_graphs: &mut Vec<SizeGraph>,
+            peer_calls: &mut Vec<LogicalCallSite>,
             bad: &mut Vec<String>,
         ) {
             match e {
-                ECore::Global(g, _) if g == id => {
-                    strict_pos.fill(false);
-                    bad.push("a recursive use with no decreasing argument".to_string());
+                ECore::Global(g, _) => {
+                    if g == id {
+                        if params.is_empty() {
+                            self_graphs.push(SizeGraph::new(0, 0, 0, 0));
+                        } else {
+                            bad.push("a recursive use with no decreasing argument".to_string());
+                        }
+                    } else if let Some((m, n)) = g.0.rsplit_once('.') {
+                        let key = (m.to_string(), n.to_string());
+                        if checker.logical.contains(&key) {
+                            peer_calls.push(LogicalCallSite {
+                                callee: key,
+                                args: Vec::new(),
+                            });
+                        }
+                    }
                 }
                 ECore::App(f, args) => {
                     // `fn_ref` may already apply dictionaries and implicit
@@ -10592,136 +10802,208 @@ impl Checker {
                         groups.push(arguments.as_slice());
                         head = function;
                     }
-                    if matches!(head, ECore::Global(g, _) if g == id) {
+                    if let ECore::Global(g, _) = head {
                         let arguments: Vec<_> = groups.into_iter().rev().flatten().collect();
-                        let prefix = arguments.len().saturating_sub(params.len());
-                        if arguments.len() < params.len()
-                            || arguments[..prefix].iter().any(|argument|
-                                !matches!(argument, ECore::Hole(_) | ECore::QuoteHole(_) | ECore::IdxPending(_) | ECore::Unit))
-                        {
-                            strict_pos.fill(false);
-                            bad.push("a recursive use without its complete parameter telescope".into());
-                        } else {
-                            let mut decreased = false;
-                            for (i, (argument, parameter)) in arguments[prefix..].iter().zip(params).enumerate() {
-                                let strict_at_i = match argument {
-                                    ECore::Var(local) => chain(smaller, extra, *local)
-                                        .into_iter()
-                                        .any(|(ancestor, strict)| strict && ancestor == *parameter),
-                                    _ => false,
-                                };
-                                strict_pos[i] &= strict_at_i;
-                                match argument {
-                                    ECore::Hole(_) | ECore::QuoteHole(_) | ECore::IdxPending(_) | ECore::Unit => {}
-                                    ECore::Var(local) => {
-                                        // Every argument stays in its own
-                                        // parameter's tree, not another one's.
-                                        match chain(smaller, extra, *local).into_iter()
-                                            .find(|(ancestor, _)| ancestor == parameter)
-                                        {
-                                            Some((_, strict)) => decreased |= strict,
-                                            None => bad.push("an argument outside its parameter's subcomponent tree".into()),
-                                        }
+                        if g == id {
+                            let prefix = arguments.len().saturating_sub(params.len());
+                            if arguments.len() < params.len()
+                                || arguments[..prefix]
+                                    .iter()
+                                    .any(|argument| !is_erased_prefix_arg(argument))
+                            {
+                                bad.push("a recursive use without its complete parameter telescope".into());
+                            } else {
+                                let mut graph = SizeGraph::new(0, 0, params.len(), params.len());
+                                for (dst_col, argument) in arguments[prefix..].iter().enumerate() {
+                                    for (src_col, rel) in
+                                        term_origins(checker, argument, origins, aliases, ctors, 0)
+                                    {
+                                        graph.add_edge(src_col, dst_col, rel);
                                     }
-                                    _ => bad.push("a recursive call whose argument is not a variable".into()),
+                                }
+                                self_graphs.push(graph);
+                            }
+                            for argument in arguments {
+                                walk(checker, argument, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                            }
+                        } else {
+                            if let Some((m, n)) = g.0.rsplit_once('.') {
+                                let key = (m.to_string(), n.to_string());
+                                if checker.logical.contains(&key) {
+                                    let recorded = arguments
+                                        .iter()
+                                        .map(|arg| {
+                                            (
+                                                is_erased_prefix_arg(arg),
+                                                term_origins(checker, arg, origins, aliases, ctors, 0),
+                                            )
+                                        })
+                                        .collect();
+                                    peer_calls.push(LogicalCallSite {
+                                        callee: key,
+                                        args: recorded,
+                                    });
                                 }
                             }
-                            if !decreased {
-                                bad.push("no argument decreases structurally".into());
+                            for argument in arguments {
+                                walk(checker, argument, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
                             }
                         }
-                        for argument in arguments {
-                            walk(argument, id, smaller, extra, params, strict_pos, bad);
-                        }
                     } else {
-                        walk(f, id, smaller, extra, params, strict_pos, bad);
+                        walk(checker, f, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
                         for argument in args {
-                            walk(argument, id, smaller, extra, params, strict_pos, bad);
+                            walk(checker, argument, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
                         }
                     }
                 }
-                ECore::DictProj(d, ..) | ECore::Proj(d, ..) | ECore::Demand(d, _) => {
-                    walk(d, id, smaller, extra, params, strict_pos, bad)
+                ECore::DictProj(d, ..)
+                | ECore::Proj(d, ..)
+                | ECore::Demand(d, _)
+                | ECore::BoxGet(d, _)
+                | ECore::BoxClear(d, _)
+                | ECore::RefSet(_, d, _)
+                | ECore::LitFold { body: d, .. }
+                | ECore::WithRepr { body: d, .. }
+                | ECore::PolyIntro { body: d, .. }
+                | ECore::BoxInit(_, d, _) => {
+                    walk(checker, d, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad)
                 }
                 ECore::InstDict(_, args, _, _) | ECore::MkClos { env: args, .. } => {
                     for a in args {
-                        walk(a, id, smaller, extra, params, strict_pos, bad);
+                        walk(checker, a, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
                     }
                 }
-                ECore::Lam { body, .. } => walk(body, id, smaller, extra, params, strict_pos, bad),
+                ECore::Lam { body, .. } => {
+                    walk(checker, body, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad)
+                }
                 ECore::Let(l, v, b) => {
-                    walk(v, id, smaller, extra, params, strict_pos, bad);
-                    // `let x = y` (a match scrutinee binding, for example)
-                    // extends the subcomponent chain rather than breaking
-                    // it.
-                    let synonym = match &**v {
-                        ECore::Var(src) => {
-                            extra.insert(*l, *src);
-                            true
-                        }
-                        _ => false,
-                    };
-                    walk(b, id, smaller, extra, params, strict_pos, bad);
-                    if synonym {
-                        extra.remove(l);
+                    walk(checker, v, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                    let mut nested_origins = origins.clone();
+                    let mut nested_aliases = aliases.clone();
+                    let vo = term_origins(checker, v, origins, aliases, ctors, 0);
+                    if !vo.is_empty() {
+                        nested_origins.insert(*l, vo);
                     }
+                    if let ECore::Var(src) = &**v {
+                        nested_aliases.insert(*l, resolve_alias(*src, aliases));
+                    }
+                    walk(checker, b, id, &nested_origins, &nested_aliases, ctors, params, self_graphs, peer_calls, bad);
                 }
                 ECore::Join { body, rest, .. } => {
-                    walk(body, id, smaller, extra, params, strict_pos, bad);
-                    walk(rest, id, smaller, extra, params, strict_pos, bad);
+                    walk(checker, body, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                    walk(checker, rest, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
                 }
                 ECore::Jump { args, .. } => {
-                    for arg in args { walk(arg, id, smaller, extra, params, strict_pos, bad); }
+                    for arg in args {
+                        walk(checker, arg, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                    }
                 }
                 ECore::If(c, t, f) => {
-                    walk(c, id, smaller, extra, params, strict_pos, bad);
-                    walk(&t.body, id, smaller, extra, params, strict_pos, bad);
-                    walk(&f.body, id, smaller, extra, params, strict_pos, bad);
+                    walk(checker, c, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                    walk(checker, &t.body, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                    walk(checker, &f.body, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
                 }
-                ECore::LazyInit(_, t) => walk(t, id, smaller, extra, params, strict_pos, bad),
+                ECore::LazyInit(_, t) => {
+                    walk(checker, t, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad)
+                }
+                ECore::Quote { holes, body, .. } => {
+                    for h in holes {
+                        walk(checker, h, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                    }
+                    walk(checker, body, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                }
                 ECore::Case { scrut, alts } => {
-                    walk(scrut, id, smaller, extra, params, strict_pos, bad);
+                    walk(checker, scrut, id, origins, aliases, ctors, params, self_graphs, peer_calls, bad);
+                    let scrut_origins = term_origins(checker, scrut, origins, aliases, ctors, 0);
+                    let scrut_root = match &**scrut {
+                        ECore::Var(l) => Some(resolve_alias(*l, aliases)),
+                        _ => None,
+                    };
                     for a in alts {
                         // Reconstruct descent from the retained checked
                         // match, not the last definition's transient map.
                         // Erasure audits run after other bodies were checked.
-                        let mut nested = smaller.clone();
-                        if let ECore::Var(parent) = &**scrut {
-                            match &a.pat {
-                                CPat::Con { fields, .. } => {
+                        let mut nested_origins = origins.clone();
+                        let mut nested_aliases = aliases.clone();
+                        let mut nested_ctors = ctors.to_vec();
+                        match &a.pat {
+                            CPat::Con { tag, fields, .. } => {
+                                if !scrut_origins.is_empty() {
+                                    let strict_origins: Vec<(usize, SizeRel)> = scrut_origins
+                                        .iter()
+                                        .map(|&(col, _)| (col, SizeRel::Lt))
+                                        .collect();
                                     for field in fields {
-                                        nested.insert(*field, *parent);
+                                        nested_origins.insert(*field, strict_origins.clone());
                                     }
+                                    nested_ctors.push((*tag, fields.clone(), scrut_origins.clone()));
                                 }
-                                CPat::Var(local, _) => {
-                                    extra.insert(*local, *parent);
-                                }
-                                CPat::Wild => {}
                             }
+                            CPat::Var(local, _) => {
+                                if !scrut_origins.is_empty() {
+                                    nested_origins.insert(*local, scrut_origins.clone());
+                                }
+                                if let Some(root) = scrut_root {
+                                    nested_aliases.insert(*local, root);
+                                }
+                            }
+                            CPat::Wild => {}
                         }
-                        walk(&a.body, id, &nested, extra, params, strict_pos, bad);
-                        if let CPat::Var(local, _) = &a.pat {
-                            extra.remove(local);
-                        }
+                        walk(checker, &a.body, id, &nested_origins, &nested_aliases, &nested_ctors, params, self_graphs, peer_calls, bad);
                     }
                 }
                 _ => {}
             }
         }
+
+        let mut init_origins = Origins::new();
+        for (col, &param) in params.iter().enumerate() {
+            init_origins.insert(param, vec![(col, SizeRel::Le)]);
+        }
+        let mut self_graphs = Vec::new();
+        let mut peer_calls = Vec::new();
         let mut bad = Vec::new();
-        let mut extra = HashMap::new();
-        let mut strict_pos = vec![true; params.len()];
-        walk(body, id, &HashMap::new(), &mut extra, params, &mut strict_pos, &mut bad);
-        if !bad.is_empty() && !strict_pos.iter().any(|&ok| ok) {
+        walk(
+            self,
+            body,
+            id,
+            &init_origins,
+            &Aliases::new(),
+            &[],
+            params,
+            &mut self_graphs,
+            &mut peer_calls,
+            &mut bad,
+        );
+        if !bad.is_empty() {
             return Err(Error::at(
                 span,
                 format!(
-                    "{name} is a `spec`/`proof` definition and must terminate: {} (obligation status: unsupported; supply a structural decrease)",
+                    "{name} is a `spec`/`proof` definition and must terminate: {} (obligation status: unsupported; supply a structural or size-change decrease)",
                     bad[0]
                 ),
             ));
         }
-        Ok(())
+        if let Err(failure) = crate::sct::verify_single_fn(params.len(), &self_graphs) {
+            let reason = match failure {
+                crate::sct::SctFailure::NonTerminating { .. } => {
+                    "no size-change or lexicographic structural decrease across recursive calls"
+                }
+                crate::sct::SctFailure::ArityLimit => {
+                    "parameter arity exceeds size-change termination limit"
+                }
+                crate::sct::SctFailure::ClosureLimit => {
+                    "call graph closure exceeds size-change termination limit"
+                }
+            };
+            return Err(Error::at(
+                span,
+                format!(
+                    "{name} is a `spec`/`proof` definition and must terminate: {reason} (obligation status: unsupported; supply a structural or size-change decrease)"
+                ),
+            ));
+        }
+        Ok(peer_calls)
     }
 
     /// Solve the equation's dictionary wants, reify implicit index

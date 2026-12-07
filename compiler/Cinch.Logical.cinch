@@ -1,12 +1,15 @@
--- Structural termination for erased specification definitions.
+-- Structural and size-change termination (Lee, Jones, Ben-Amram POPL 2001;
+-- Abel & Altenkirch JFP 2002) for erased specification and proof definitions.
 module Cinch.Logical where
   import Cinch.Ast
+  import Text.Lex (Span)
   import Cinch.Core
+  import Cinch.Nominal (interface-global, global-data-core-cons)
   import Cinch.Type
   import Cinch.Contracts (expr-references)
   import Algebra.Semigroup
 
-  export specification-names, split-specifications, check-specification, check-proof-source
+  export specification-names, split-specifications, check-specification, check-specification-scc, check-proof-source, proof-clauses-sct
 
   specification-names :: List Decl -> List String
   specification-names declarations = case declarations of
@@ -31,70 +34,193 @@ module Cinch.Logical where
         DSig sp name ty | marked name names -> (declaration : logical, ordinary)
         other -> (logical, declaration : ordinary)
 
-  -- Each variable denotes the parameter at its original position, or one
-  -- of its proper subcomponents. A let alias never creates a decrease.
-  record Origin where
-    field0 :: Nat
-    field1 :: Bool
-  remember :: CorePattern -> Nat -> Bool -> List (Nat, Origin) -> List (Nat, Origin)
-  remember pattern pos strict locals = case pattern of
-    CPVar sp ty id name -> (id, Origin pos strict) : locals
-    CPAs sp ty id name body -> (id, Origin pos strict) : (remember body pos strict locals)
-    CPConstructor sp ty symbol args result fields -> remember fields pos True locals
-    CPTuple sp ty fields -> remember fields pos True locals
-    CPField sp field rest -> remember field pos strict (remember rest pos strict locals)
-    other -> locals
-  parameters :: List CorePattern -> Nat -> List (Nat, Origin)
-  parameters patterns pos = case patterns of
+  logical-insert-edge :: Nat -> Nat -> Bool -> List SGEdge -> List SGEdge
+  logical-insert-edge src dst strict edges = case edges of
+    [] -> [SGEdge src dst strict]
+    (SGEdge s d st) : rest ->
+      if src == s && dst == d then (SGEdge s d (strict || st)) : rest
+      else if src < s || (src == s && dst < d) then (SGEdge src dst strict) : edges
+      else (SGEdge s d st) : logical-insert-edge src dst strict rest
+
+  logical-strictify :: List (Nat, Bool) -> List (Nat, Bool)
+  logical-strictify xs = case xs of
     [] -> []
-    pattern : rest -> remember pattern pos False (parameters rest (pos + 1))
-  origin :: Nat -> List (Nat, Origin) -> Option Origin
-  origin id locals = case locals of
-    [] -> None
-    (key, value) : rest -> if key == id then Some value else origin id rest
-  argument-origin :: CoreTerm -> List (Nat, Origin) -> Option Origin
-  argument-origin argument locals = case argument of
-    CLocal sp ty id name actuals -> origin id locals
-    CForget sp ty value -> argument-origin value locals
-    CCast sp ty value -> argument-origin value locals
+    (col, _) : rest -> (col, True) : logical-strictify rest
+
+  -- Core specification SCT over `CoreDefinition` / `CoreTerm`.
+  data SpecCtorOrigin where
+    SpecCtorOrigin :: String -> List Nat -> List (Nat, Bool) -> SpecCtorOrigin
+
+  spec-lookup-origin :: Nat -> List (Nat, List (Nat, Bool)) -> List (Nat, Bool)
+  spec-lookup-origin id locals = case locals of
+    [] -> []
+    (key, cols) : rest -> if id == key then cols else spec-lookup-origin id rest
+
+  spec-remember :: CorePattern -> List (Nat, Bool) -> List (Nat, List (Nat, Bool)) -> List (Nat, List (Nat, Bool))
+  spec-remember pattern base locals = case pattern of
+    CPVar sp ty id name -> (id, base) : locals
+    CPAs sp ty id name body -> (id, base) : (spec-remember body base locals)
+    CPConstructor sp ty symbol args result fields -> spec-remember fields (logical-strictify base) locals
+    CPTuple sp ty fields -> spec-remember fields (logical-strictify base) locals
+    CPField sp field rest -> spec-remember field base (spec-remember rest base locals)
+    other -> locals
+
+  spec-field-ids :: CorePattern -> Option (List Nat)
+  spec-field-ids fields = case fields of
+    CPDone _ -> Some []
+    CPField _ field rest ->
+      let fid = case field of
+            CPVar _ _ id _ -> Some id
+            CPAs _ _ id _ _ -> Some id
+            other -> None in
+      (case (fid, spec-field-ids rest) of
+        (Some id, Some more) -> Some (id : more)
+        other -> None)
     other -> None
-  -- A fully saturated recursive call keeps each argument inside its own
-  -- parameter's tree and strictly decreases at least one of them.
-  decreases :: List CoreTerm -> List (Nat, Origin) -> Nat -> Nat -> Bool -> Bool
-  decreases arguments locals pos arity strict = case arguments of
-    [] -> pos == arity && strict
-    arg : rest -> case argument-origin arg locals of
-      Some (Origin owner smaller) -> owner == pos && decreases rest locals (pos + 1) arity (strict || smaller)
-      None -> False
-  safe-call :: String -> Nat -> List (Nat, Origin) -> CoreTerm -> List CoreTerm -> Bool
-  safe-call name arity locals head args = case head of
-    CApply sp ty f x -> safe-call name arity locals f (x : args)
-    CUse sp ty symbol role actuals | (symbol == name) -> decreases args locals 0 arity False
-    other -> safe-term name arity locals other && safe-terms name arity locals args
-  safe-terms :: String -> Nat -> List (Nat, Origin) -> List CoreTerm -> Bool
-  safe-terms name arity locals terms = case terms of
-    [] -> True
-    first : rest -> safe-term name arity locals first && safe-terms name arity locals rest
-  safe-alternatives :: String -> Nat -> List (Nat, Origin) -> Option Origin -> CoreTerm -> Bool
-  safe-alternatives name arity locals parent arms = case arms of
-    CAlternativesEnd sp -> True
-    CAlternative sp pattern body rest ->
-      let inner = case parent of Some (Origin pos strict) -> remember pattern pos strict locals; None -> locals in
-      safe-term name arity inner body && safe-alternatives name arity locals parent rest
+
+  spec-pattern-ctors :: CorePattern -> List (Nat, Bool) -> List SpecCtorOrigin -> List SpecCtorOrigin
+  spec-pattern-ctors pattern base ctors = case pattern of
+    CPAs sp ty id name body -> spec-pattern-ctors body base ctors
+    CPConstructor sp ty symbol args result fields ->
+      let direct = case spec-field-ids fields of
+            Some ids -> [SpecCtorOrigin symbol ids base]
+            None -> [] in
+      direct <> spec-pattern-ctors fields (logical-strictify base) ctors
+    CPTuple sp ty fields -> spec-pattern-ctors fields (logical-strictify base) ctors
+    CPField sp field rest -> spec-pattern-ctors field base (spec-pattern-ctors rest base ctors)
+    other -> ctors
+
+  spec-parameters :: List CorePattern -> Nat -> List (Nat, List (Nat, Bool))
+  spec-parameters patterns pos = case patterns of
+    [] -> []
+    pattern : rest -> spec-remember pattern [(pos, False)] (spec-parameters rest (pos + 1))
+
+  spec-parameter-ctors :: List CorePattern -> Nat -> List SpecCtorOrigin
+  spec-parameter-ctors patterns pos = case patterns of
+    [] -> []
+    pattern : rest -> spec-pattern-ctors pattern [(pos, False)] (spec-parameter-ctors rest (pos + 1))
+
+  spec-unwind-apply :: CoreTerm -> List CoreTerm -> (CoreTerm, List CoreTerm)
+  spec-unwind-apply term args = case term of
+    CApply _ _ f x -> spec-unwind-apply f (x : args)
+    other -> (term, args)
+
+  spec-args-match-ids :: List CoreTerm -> List Nat -> List (Nat, List (Nat, Bool)) -> Bool
+  spec-args-match-ids args ids locals = case (args, ids) of
+    ([], []) -> True
+    (CLocal _ _ arg-id _ _ : more-args, fid : more-ids) ->
+      (arg-id == fid || (let ao = spec-lookup-origin arg-id locals in let fo = spec-lookup-origin fid locals in case (ao, fo) of ((c1, s1) : _, (c2, s2) : _) -> c1 == c2 && s1 == s2; other -> False))
+        && spec-args-match-ids more-args more-ids locals
     other -> False
-  safe-term :: String -> Nat -> List (Nat, Origin) -> CoreTerm -> Bool
-  safe-term name arity locals term = case term of
-    CUse sp ty symbol role actuals -> symbol /= name
-    CQualifiedUse sp ty symbol role actuals evidence -> symbol /= name
-    CApply sp ty f x -> safe-call name arity locals f [x]
-    CApplyEff sp ty row f x -> False
-    CRecursiveFunctions sp ty members body -> False
-    CRecursiveValues sp ty region members body -> False
-    CCase sp ty value arms -> safe-term name arity locals value && safe-alternatives name arity locals (argument-origin value locals) arms
+
+  spec-ctor-match :: String -> List CoreTerm -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List (Nat, Bool)
+  spec-ctor-match symbol args locals ctors = case ctors of
+    [] -> []
+    (SpecCtorOrigin cname ids cols) : rest ->
+      if cname == symbol && spec-args-match-ids args ids locals then cols
+      else spec-ctor-match symbol args locals rest
+
+  spec-term-origins :: List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> CoreTerm -> List (Nat, Bool)
+  spec-term-origins locals ctors term = case term of
+    CLocal sp ty id name actuals -> spec-lookup-origin id locals
+    CForget sp ty value -> spec-term-origins locals ctors value
+    CCast sp ty value -> spec-term-origins locals ctors value
+    CApply _ _ _ _ -> case spec-unwind-apply term [] of
+      (CUse _ _ symbol role _, args) ->
+        if role == "constructor" then spec-ctor-match symbol args locals ctors
+        else if symbol == "Data.List.:" || symbol == interface-global "Data.List.:" then spec-ctor-match global-data-core-cons args locals ctors
+        else []
+      other -> []
+    other -> []
+
+  spec-add-arg-edges :: Nat -> List (Nat, Bool) -> List SGEdge -> List SGEdge
+  spec-add-arg-edges dst-col srcs acc = case srcs of
+    [] -> acc
+    (src-col, strict) : rest -> spec-add-arg-edges dst-col rest (logical-insert-edge src-col dst-col strict acc)
+
+  spec-build-edges :: Nat -> List CoreTerm -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List SGEdge -> List SGEdge
+  spec-build-edges dst-col args locals ctors acc = case args of
+    [] -> acc
+    arg : rest ->
+      let srcs = spec-term-origins locals ctors arg in
+      spec-build-edges (dst-col + 1) rest locals ctors (spec-add-arg-edges dst-col srcs acc)
+
+  spec-collect-terms :: (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List CoreTerm -> Option (List SizeGraph)
+  spec-collect-terms callees self-idx src-arity locals ctors terms = case terms of
+    [] -> Some []
+    first : rest -> case spec-collect-term callees self-idx src-arity locals ctors first of
+      None -> None
+      Some g1 -> case spec-collect-terms callees self-idx src-arity locals ctors rest of
+        None -> None
+        Some g2 -> Some (g1 <> g2)
+
+  spec-collect-alternatives :: (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> List (Nat, Bool) -> CoreTerm -> Option (List SizeGraph)
+  spec-collect-alternatives callees self-idx src-arity locals ctors val-origins arms = case arms of
+    CAlternativesEnd sp -> Some []
+    CAlternative sp pattern body rest ->
+      let next-locals = case val-origins of [] -> locals; _ : _ -> spec-remember pattern val-origins locals in
+      let next-ctors = case val-origins of [] -> ctors; _ : _ -> spec-pattern-ctors pattern val-origins ctors in
+      (case spec-collect-term callees self-idx src-arity next-locals next-ctors body of
+        None -> None
+        Some g1 -> case spec-collect-alternatives callees self-idx src-arity locals ctors val-origins rest of
+          None -> None
+          Some g2 -> Some (g1 <> g2))
+    other -> None
+
+  spec-head-callee :: (String -> Option (Nat, Nat)) -> CoreTerm -> Option (Nat, Nat)
+  spec-head-callee callees head = case head of
+    CUse _ _ symbol _ _ -> callees symbol
+    CQualifiedUse _ _ symbol _ _ _ -> callees symbol
+    other -> None
+
+  spec-collect-term :: (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List SpecCtorOrigin -> CoreTerm -> Option (List SizeGraph)
+  spec-collect-term callees self-idx src-arity locals ctors term = case term of
+    CUse sp ty symbol role actuals -> case callees symbol of
+      Some (dst-idx, dst-arity) ->
+        if dst-arity == 0 then Some [SizeGraph self-idx dst-idx src-arity 0 []] else None
+      None -> Some []
+    CQualifiedUse sp ty symbol role actuals evidence -> case callees symbol of
+      Some (dst-idx, dst-arity) ->
+        if dst-arity == 0 then Some [SizeGraph self-idx dst-idx src-arity 0 []] else None
+      None -> Some []
+    CApply sp ty f x -> case spec-unwind-apply term [] of
+      (head, args) -> case spec-head-callee callees head of
+        Some (dst-idx, dst-arity) ->
+          if list-length args == dst-arity then
+            case spec-collect-terms callees self-idx src-arity locals ctors args of
+              None -> None
+              Some arg-graphs ->
+                let edges = spec-build-edges 0 args locals ctors [] in
+                Some ((SizeGraph self-idx dst-idx src-arity dst-arity edges) : arg-graphs)
+          else None
+        None ->
+          case spec-collect-term callees self-idx src-arity locals ctors head of
+            None -> None
+            Some g1 -> case spec-collect-terms callees self-idx src-arity locals ctors args of
+              None -> None
+              Some g2 -> Some (g1 <> g2)
+    CApplyEff sp ty row f x -> None
+    CRecursiveFunctions sp ty members body -> None
+    CRecursiveValues sp ty region members body -> None
+    CCase sp ty value arms ->
+      case spec-collect-term callees self-idx src-arity locals ctors value of
+        None -> None
+        Some g1 ->
+          let val-origins = spec-term-origins locals ctors value in
+          (case spec-collect-alternatives callees self-idx src-arity locals ctors val-origins arms of
+            None -> None
+            Some g2 -> Some (g1 <> g2))
     CLet sp ty id source scheme value body ->
-      let inner = case argument-origin value locals of Some owner -> (id, owner) : locals; None -> locals in
-      safe-term name arity locals value && safe-term name arity inner body
-    other -> safe-terms name arity locals (term-children term)
+      case spec-collect-term callees self-idx src-arity locals ctors value of
+        None -> None
+        Some g1 ->
+          let val-origins = spec-term-origins locals ctors value in
+          let next-locals = case val-origins of [] -> locals; _ : _ -> (id, val-origins) : locals in
+          (case spec-collect-term callees self-idx src-arity next-locals ctors body of
+            None -> None
+            Some g2 -> Some (g1 <> g2))
+    other -> spec-collect-terms callees self-idx src-arity locals ctors (term-children term)
+
   pure-signature :: UType -> Bool
   pure-signature ty = case ty of
     UFun domain result -> pure-signature result
@@ -103,110 +229,321 @@ module Cinch.Logical where
     UFunEff domain row result -> False
     UUsageArrow usage arrow -> pure-signature arrow
     other -> True
-  check-clauses :: String -> List CoreClause -> Store -> Store
-  check-clauses name clauses st = case clauses of
-    [] -> st
-    (CoreClause sp patterns body) : rest ->
-      let valid = safe-term name (list-length patterns) (parameters patterns 0) body in
-      check-clauses name rest (if valid then st else add-error sp "a spec definition must terminate by structural descent and must be pure" st)
+
+  spec-def-arity-rest :: Nat -> List CoreClause -> Option Nat
+  spec-def-arity-rest arity clauses = case clauses of
+    [] -> Some arity
+    CoreClause sp patterns body : rest ->
+      if list-length patterns == arity then spec-def-arity-rest arity rest else None
+
+  spec-def-arity :: List CoreClause -> Option Nat
+  spec-def-arity clauses = case clauses of
+    [] -> None
+    CoreClause sp patterns body : rest -> spec-def-arity-rest (list-length patterns) rest
+
+  spec-collect-clauses :: (String -> Option (Nat, Nat)) -> Nat -> Nat -> List CoreClause -> Option (List SizeGraph)
+  spec-collect-clauses callees self-idx arity clauses = case clauses of
+    [] -> Some []
+    CoreClause sp patterns body : rest ->
+      let locals = spec-parameters patterns 0 in
+      let ctors = spec-parameter-ctors patterns 0 in
+      case spec-collect-term callees self-idx arity locals ctors body of
+        None -> None
+        Some g1 -> case spec-collect-clauses callees self-idx arity rest of
+          None -> None
+          Some g2 -> Some (g1 <> g2)
+
+  spec-index-defs :: List CoreDefinition -> Nat -> List (String, (Nat, Nat)) -> List Nat -> Option (List (String, (Nat, Nat)), List Nat)
+  spec-index-defs defs idx entries arities = case defs of
+    [] -> Some (entries, reverse arities)
+    CoreDefinition sp name sc openings givens private clauses : rest ->
+      if not (pure-signature (scheme-body sc)) then None
+      else case spec-def-arity clauses of
+        None -> None
+        Some arity -> spec-index-defs rest (idx + 1) ((name, (idx, arity)) : entries) (arity : arities)
+
+  spec-lookup-callee :: List (String, (Nat, Nat)) -> String -> Option (Nat, Nat)
+  spec-lookup-callee entries name = case entries of
+    [] -> None
+    (k, v) : rest -> if k == name then Some v else spec-lookup-callee rest name
+
+  spec-collect-defs :: (String -> Option (Nat, Nat)) -> List CoreDefinition -> Option (List SizeGraph)
+  spec-collect-defs callees defs = case defs of
+    [] -> Some []
+    CoreDefinition sp name sc openings givens private clauses : rest ->
+      case callees name of
+        None -> None
+        Some (self-idx, arity) -> case spec-collect-clauses callees self-idx arity clauses of
+          None -> None
+          Some g1 -> case spec-collect-defs callees rest of
+            None -> None
+            Some g2 -> Some (g1 <> g2)
+
+  check-specification-scc :: List CoreDefinition -> Bool
+  check-specification-scc defs = case spec-index-defs defs 0 [] [] of
+    None -> False
+    Some (entries, arities) ->
+      let callees = \name -> spec-lookup-callee entries name in
+      (case spec-collect-defs callees defs of
+        None -> False
+        Some graphs -> sct-verify arities graphs)
+
   check-specification :: CoreDefinition -> Store -> Store
   check-specification definition st = case definition of
     CoreDefinition sp name sc openings givens private clauses ->
-      if pure-signature (scheme-body sc) then check-clauses name clauses st
-      else add-error sp "a spec definition must be pure" st
+      if not (pure-signature (scheme-body sc)) then add-error sp "a spec definition must be pure" st
+      else if check-specification-scc [definition] then st
+      else add-error sp "a spec definition must terminate by structural descent and must be pure" st
 
-  -- Proof elaboration erases evidence applications and rewrite citations.
-  -- Check their source dependency tree BEFORE making the induction
-  -- hypothesis visible. The checked-Core pass still audits computations.
-  -- Both passes use the same positional proper-subcomponent relation.
-  source-origin :: String -> List (String, Origin) -> Option Origin
+  -- Source proof SCT over `List (List Pat, Expr)`.
+  data SourceCtorOrigin where
+    SourceCtorOrigin :: String -> List String -> List (Nat, Bool) -> SourceCtorOrigin
+
+  source-origin :: String -> List (String, List (Nat, Bool)) -> List (Nat, Bool)
   source-origin name locals = case locals of
-    [] -> None
-    (key, value) : rest -> if key == name then Some value else source-origin name rest
-  source-argument-origin :: Expr -> List (String, Origin) -> Option Origin
-  source-argument-origin argument locals = case argument of
-    EVar sp name -> source-origin name locals
-    EAnn sp body ty -> source-argument-origin body locals
-    other -> None
-  source-remember :: Pat -> Option Origin -> List (String, Origin) -> List (String, Origin)
-  source-remember pattern parent locals = case pattern of
-    PVar sp name -> (case parent of Some owner -> (name, owner) : locals; None -> source-without name locals)
-    PAs sp name inner -> source-remember inner parent (source-remember (PVar sp name) parent locals)
-    PAnn sp inner ty -> source-remember inner parent locals
-    PCon sp name fields -> source-remember fields (source-smaller parent) locals
-    PFamilyCon sp name family fields -> source-remember fields (source-smaller parent) locals
-    PTuple sp fields -> source-remember fields (source-smaller parent) locals
-    PList sp fields -> source-remember fields (source-smaller parent) locals
-    PCons sp first rest -> source-remember rest (source-smaller parent) (source-remember first (source-smaller parent) locals)
-    PArg sp first rest -> source-remember rest parent (source-remember first parent locals)
-    other -> locals
-  source-without :: String -> List (String, Origin) -> List (String, Origin)
+    [] -> []
+    (key, value) : rest -> if key == name then value else source-origin name rest
+
+  source-without :: String -> List (String, List (Nat, Bool)) -> List (String, List (Nat, Bool))
   source-without name locals = case locals of
     [] -> []
     (key, owner) : rest -> if key == name then source-without name rest else (key, owner) : (source-without name rest)
-  source-smaller :: Option Origin -> Option Origin
-  source-smaller parent = case parent of Some (Origin pos strict) -> Some (Origin pos True); None -> None
-  source-parameters :: List Pat -> Nat -> List (String, Origin)
+
+  source-remember :: Pat -> List (Nat, Bool) -> List (String, List (Nat, Bool)) -> List (String, List (Nat, Bool))
+  source-remember pattern parent locals = case pattern of
+    PVar sp name -> case parent of [] -> source-without name locals; _ : _ -> (name, parent) : locals
+    PAs sp name inner -> source-remember inner parent (source-remember (PVar sp name) parent locals)
+    PAnn sp inner ty -> source-remember inner parent locals
+    PCon sp name fields -> source-remember fields (logical-strictify parent) locals
+    PFamilyCon sp name family fields -> source-remember fields (logical-strictify parent) locals
+    PTuple sp fields -> source-remember fields (logical-strictify parent) locals
+    PList sp fields -> source-remember fields (logical-strictify parent) locals
+    PCons sp first rest -> source-remember rest (logical-strictify parent) (source-remember first (logical-strictify parent) locals)
+    PArg sp first rest -> source-remember rest parent (source-remember first parent locals)
+    other -> locals
+
+  source-pat-var-name :: Pat -> Option String
+  source-pat-var-name pat = case pat of
+    PVar _ name -> Some name
+    PAs _ name _ -> Some name
+    PAnn _ inner _ -> source-pat-var-name inner
+    other -> None
+
+  source-pat-field-names :: Pat -> Option (List String)
+  source-pat-field-names pat = case pat of
+    PArg _ first rest -> case (source-pat-var-name first, source-pat-field-names rest) of
+      (Some f, Some r) -> Some (f : r)
+      other -> None
+    PArgsEnd _ -> Some []
+    other -> case source-pat-var-name pat of
+      Some name -> Some [name]
+      None -> None
+
+  source-pattern-ctors :: Pat -> List (Nat, Bool) -> List SourceCtorOrigin -> List SourceCtorOrigin
+  source-pattern-ctors pattern parent ctors = case parent of
+    [] -> ctors
+    _ : _ -> case pattern of
+      PAs _ _ inner -> source-pattern-ctors inner parent ctors
+      PAnn _ inner _ -> source-pattern-ctors inner parent ctors
+      PCon _ name fields ->
+        let direct = case source-pat-field-names fields of
+              Some names -> [SourceCtorOrigin name names parent]
+              None -> [] in
+        direct <> source-pattern-ctors fields (logical-strictify parent) ctors
+      PFamilyCon _ name _ fields ->
+        let direct = case source-pat-field-names fields of
+              Some names -> [SourceCtorOrigin name names parent]
+              None -> [] in
+        direct <> source-pattern-ctors fields (logical-strictify parent) ctors
+      PCons _ first rest ->
+        let direct = case (source-pat-var-name first, source-pat-var-name rest) of
+              (Some h, Some t) -> [SourceCtorOrigin ":" [h, t] parent]
+              other -> [] in
+        direct <> source-pattern-ctors first (logical-strictify parent) (source-pattern-ctors rest (logical-strictify parent) ctors)
+      PArg _ first rest -> source-pattern-ctors first parent (source-pattern-ctors rest parent ctors)
+      other -> ctors
+
+  source-parameters :: List Pat -> Nat -> List (String, List (Nat, Bool))
   source-parameters patterns pos = case patterns of
     [] -> []
-    pattern : rest -> source-remember pattern (Some (Origin pos False)) (source-parameters rest (pos + 1))
-  source-decreases :: List Expr -> List (String, Origin) -> Nat -> Nat -> Bool -> Bool
-  source-decreases arguments locals pos arity strict = case arguments of
-    [] -> pos == arity && strict
-    argument : rest -> case source-argument-origin argument locals of
-      Some (Origin owner smaller) -> owner == pos && source-decreases rest locals (pos + 1) arity (strict || smaller)
-      None -> False
-  source-safe-call :: String -> Nat -> List (String, Origin) -> Expr -> List Expr -> Bool
-  source-safe-call name arity locals head arguments = case head of
-    EApp sp fun argument -> source-safe-call name arity locals fun (argument : arguments)
-    EVar sp symbol | symbol == name -> source-decreases arguments locals 0 arity False
-      && source-safe-terms name arity locals arguments
-    other -> source-safe-term name arity locals other && source-safe-terms name arity locals arguments
-  source-safe-terms :: String -> Nat -> List (String, Origin) -> List Expr -> Bool
-  source-safe-terms name arity locals terms = case terms of
-    [] -> True
-    first : rest -> source-safe-term name arity locals first && source-safe-terms name arity locals rest
-  source-safe-alternatives :: String -> Nat -> List (String, Origin) -> Option Origin -> Expr -> Bool
-  source-safe-alternatives name arity locals parent alternatives = case alternatives of
-    EAltsEnd sp -> True
-    EAlt sp pattern body rest ->
-      source-safe-term name arity (source-remember pattern parent locals) body
-        && source-safe-alternatives name arity locals parent rest
+    pattern : rest -> source-remember pattern [(pos, False)] (source-parameters rest (pos + 1))
+
+  source-parameter-ctors :: List Pat -> Nat -> List SourceCtorOrigin
+  source-parameter-ctors patterns pos = case patterns of
+    [] -> []
+    pattern : rest -> source-pattern-ctors pattern [(pos, False)] (source-parameter-ctors rest (pos + 1))
+
+  source-unwind-app :: Expr -> List Expr -> (Expr, List Expr)
+  source-unwind-app term args = case term of
+    EApp _ f a -> source-unwind-app f (a : args)
+    other -> (term, args)
+
+  source-expr-args-list :: Expr -> List Expr
+  source-expr-args-list expr = case expr of
+    EArg _ first rest -> first : source-expr-args-list rest
+    other -> []
+
+  source-args-match-names :: List Expr -> List String -> List (String, List (Nat, Bool)) -> Bool
+  source-args-match-names args names locals = case (args, names) of
+    ([], []) -> True
+    (EVar _ v : more-args, n : more-names) ->
+      (v == n || (let vo = source-origin v locals in let no = source-origin n locals in case (vo, no) of ((c1, s1) : _, (c2, s2) : _) -> c1 == c2 && s1 == s2; other -> False))
+        && source-args-match-names more-args more-names locals
     other -> False
-  source-safe-let :: String -> Nat -> List (String, Origin) -> Expr -> Expr -> Bool
-  source-safe-let name arity locals bindings body = case bindings of
-    EBindingsEnd sp -> source-safe-term name arity locals body
-    ELocalEnd sp -> source-safe-term name arity locals body
-    EBinding sp key value rest -> source-safe-term name arity locals value
-      && source-safe-let name arity (source-remember (PVar sp key) (source-argument-origin value locals) locals) rest body
-    ELocalStrict sp pattern value rest -> source-safe-term name arity locals value
-      && source-safe-let name arity (source-remember pattern (source-argument-origin value locals) locals) rest body
-    ELocalSignature sp key ty rest -> source-safe-let name arity locals rest body
-    other -> not (source-mentions name (expr-references bindings)) && source-safe-term name arity locals body
+
+  source-ctor-match :: String -> List Expr -> List (String, List (Nat, Bool)) -> List SourceCtorOrigin -> List (Nat, Bool)
+  source-ctor-match name args locals ctors = case ctors of
+    [] -> []
+    (SourceCtorOrigin cname fnames cols) : rest ->
+      if cname == name && source-args-match-names args fnames locals then cols
+      else source-ctor-match name args locals rest
+
+  source-argument-origin :: Expr -> List (String, List (Nat, Bool)) -> List SourceCtorOrigin -> List (Nat, Bool)
+  source-argument-origin argument locals ctors = case argument of
+    EVar sp name -> source-origin name locals
+    EAnn sp body ty -> source-argument-origin body locals ctors
+    EForget sp ty body -> source-argument-origin body locals ctors
+    ECon sp name args -> source-ctor-match name (source-expr-args-list args) locals ctors
+    EBin sp op h t -> if op == ":" then source-ctor-match ":" [h, t] locals ctors else []
+    EApp _ _ _ -> case source-unwind-app argument [] of
+      (EVar _ cname, args) -> source-ctor-match cname args locals ctors
+      other -> []
+    other -> []
+
+  source-build-edges :: Nat -> List Expr -> List (String, List (Nat, Bool)) -> List SourceCtorOrigin -> List SGEdge -> List SGEdge
+  source-build-edges dst-col args locals ctors acc = case args of
+    [] -> acc
+    arg : rest ->
+      let srcs = source-argument-origin arg locals ctors in
+      source-build-edges (dst-col + 1) rest locals ctors (spec-add-arg-edges dst-col srcs acc)
+
   source-mentions :: String -> List String -> Bool
   source-mentions name names = case names of [] -> False; key : rest -> name == key || source-mentions name rest
-  source-safe-term :: String -> Nat -> List (String, Origin) -> Expr -> Bool
-  source-safe-term name arity locals term = case term of
-    EVar sp symbol -> symbol /= name
-    EApp sp fun argument -> source-safe-call name arity locals fun [argument]
-    ECase sp value alternatives -> source-safe-term name arity locals value
-      && source-safe-alternatives name arity locals (source-argument-origin value locals) alternatives
-    ELet sp bindings body -> source-safe-let name arity locals bindings body
-    ELetScope sp body -> source-safe-term name arity locals body
-    ELocalGroup sp bindings body -> source-safe-let name arity locals bindings body
-    EIf sp condition yes no -> source-safe-terms name arity locals [condition, yes, no]
-    EGuarded sp condition body -> source-safe-terms name arity locals [condition, body]
-    EAnn sp body ty -> source-safe-term name arity locals body
-    EList sp fields -> source-safe-term name arity locals fields
-    ETuple sp fields -> source-safe-term name arity locals fields
-    EArg sp first rest -> source-safe-terms name arity locals [first, rest]
-    -- Unknown forms may not hide recursion (including recursive lets,
-    -- lambdas or a first-class reference to the induction hypothesis).
-    other -> not (source-mentions name (expr-references term))
-  check-proof-source :: String -> List (List Pat, Expr) -> Store -> Store
-  check-proof-source name clauses st = case clauses of
-    [] -> st
+
+  source-collect-terms :: String -> Nat -> List (String, List (Nat, Bool)) -> List SourceCtorOrigin -> List Expr -> Option (List SizeGraph)
+  source-collect-terms name arity locals ctors terms = case terms of
+    [] -> Some []
+    first : rest -> case source-collect-term name arity locals ctors first of
+      None -> None
+      Some g1 -> case source-collect-terms name arity locals ctors rest of
+        None -> None
+        Some g2 -> Some (g1 <> g2)
+
+  source-collect-alternatives :: String -> Nat -> List (String, List (Nat, Bool)) -> List SourceCtorOrigin -> List (Nat, Bool) -> Expr -> Option (List SizeGraph)
+  source-collect-alternatives name arity locals ctors val-origins alts = case alts of
+    EAltsEnd sp -> Some []
+    EAlt sp pattern body rest ->
+      let next-locals = source-remember pattern val-origins locals in
+      let next-ctors = source-pattern-ctors pattern val-origins ctors in
+      (case source-collect-term name arity next-locals next-ctors body of
+        None -> None
+        Some g1 -> case source-collect-alternatives name arity locals ctors val-origins rest of
+          None -> None
+          Some g2 -> Some (g1 <> g2))
+    other -> None
+
+  source-collect-let :: String -> Nat -> List (String, List (Nat, Bool)) -> List SourceCtorOrigin -> Expr -> Expr -> Option (List SizeGraph)
+  source-collect-let name arity locals ctors bindings body = case bindings of
+    EBindingsEnd sp -> source-collect-term name arity locals ctors body
+    ELocalEnd sp -> source-collect-term name arity locals ctors body
+    EBinding sp key value rest ->
+      case source-collect-term name arity locals ctors value of
+        None -> None
+        Some g1 ->
+          let vo = source-argument-origin value locals ctors in
+          (case source-collect-let name arity (source-remember (PVar sp key) vo locals) ctors rest body of
+            None -> None
+            Some g2 -> Some (g1 <> g2))
+    ELocalStrict sp pattern value rest ->
+      case source-collect-term name arity locals ctors value of
+        None -> None
+        Some g1 ->
+          let vo = source-argument-origin value locals ctors in
+          (case source-collect-let name arity (source-remember pattern vo locals) (source-pattern-ctors pattern vo ctors) rest body of
+            None -> None
+            Some g2 -> Some (g1 <> g2))
+    ELocalSignature sp key ty rest -> source-collect-let name arity locals ctors rest body
+    other ->
+      if source-mentions name (expr-references bindings) then None
+      else source-collect-term name arity locals ctors body
+
+  source-collect-term :: String -> Nat -> List (String, List (Nat, Bool)) -> List SourceCtorOrigin -> Expr -> Option (List SizeGraph)
+  source-collect-term name arity locals ctors term = case term of
+    EVar sp symbol ->
+      if symbol == name then (if arity == 0 then Some [SizeGraph 0 0 0 0 []] else None)
+      else Some []
+    EApp sp fun argument -> case source-unwind-app term [] of
+      (EVar _ symbol, args) | symbol == name ->
+        if list-length args == arity then
+          case source-collect-terms name arity locals ctors args of
+            None -> None
+            Some arg-graphs ->
+              let edges = source-build-edges 0 args locals ctors [] in
+              Some ((SizeGraph 0 0 arity arity edges) : arg-graphs)
+        else None
+      (head, args) ->
+        case source-collect-term name arity locals ctors head of
+          None -> None
+          Some g1 -> case source-collect-terms name arity locals ctors args of
+            None -> None
+            Some g2 -> Some (g1 <> g2)
+    ECase sp value alternatives ->
+      case source-collect-term name arity locals ctors value of
+        None -> None
+        Some g1 ->
+          let vo = source-argument-origin value locals ctors in
+          (case source-collect-alternatives name arity locals ctors vo alternatives of
+            None -> None
+            Some g2 -> Some (g1 <> g2))
+    ELet sp bindings body -> source-collect-let name arity locals ctors bindings body
+    ELetScope sp body -> source-collect-term name arity locals ctors body
+    ELocalGroup sp bindings body -> source-collect-let name arity locals ctors bindings body
+    EIf sp condition yes no -> source-collect-terms name arity locals ctors [condition, yes, no]
+    EGuarded sp condition body -> source-collect-terms name arity locals ctors [condition, body]
+    EBin sp op left right -> source-collect-terms name arity locals ctors [left, right]
+    ENeg sp inner -> source-collect-term name arity locals ctors inner
+    EAnn sp body ty -> source-collect-term name arity locals ctors body
+    EForget sp ty body -> source-collect-term name arity locals ctors body
+    ECon sp cname args -> source-collect-term name arity locals ctors args
+    EList sp fields -> source-collect-term name arity locals ctors fields
+    ETuple sp fields -> source-collect-term name arity locals ctors fields
+    EArg sp first rest -> source-collect-terms name arity locals ctors [first, rest]
+    EArgsEnd sp -> Some []
+    other -> if source-mentions name (expr-references term) then None else Some []
+
+  source-clauses-arity-rest :: Nat -> List (List Pat, Expr) -> Option Nat
+  source-clauses-arity-rest arity clauses = case clauses of
+    [] -> Some arity
+    (patterns, _) : rest ->
+      if list-length patterns == arity then source-clauses-arity-rest arity rest else None
+
+  source-clauses-arity :: List (List Pat, Expr) -> Option Nat
+  source-clauses-arity clauses = case clauses of
+    [] -> None
+    (patterns, _) : rest -> source-clauses-arity-rest (list-length patterns) rest
+
+  source-collect-clauses :: String -> Nat -> List (List Pat, Expr) -> Option (List SizeGraph)
+  source-collect-clauses name arity clauses = case clauses of
+    [] -> Some []
     (patterns, body) : rest ->
-      let valid = source-safe-term name (list-length patterns) (source-parameters patterns 0) body in
-      check-proof-source name rest (if valid then st else
-        add-error (expr-span body) "a proof must terminate by structural descent on its own parameter (including rewrite citations)" st)
+      let locals = source-parameters patterns 0 in
+      let ctors = source-parameter-ctors patterns 0 in
+      case source-collect-term name arity locals ctors body of
+        None -> None
+        Some g1 -> case source-collect-clauses name arity rest of
+          None -> None
+          Some g2 -> Some (g1 <> g2)
+
+  proof-clauses-sct :: String -> List (List Pat, Expr) -> Bool
+  proof-clauses-sct name clauses = case source-clauses-arity clauses of
+    None -> False
+    Some arity -> case source-collect-clauses name arity clauses of
+      None -> False
+      Some graphs -> sct-verify [arity] graphs
+
+  check-proof-source :: String -> List (List Pat, Expr) -> Store -> Store
+  check-proof-source name clauses st =
+    if proof-clauses-sct name clauses then st
+    else
+      let sp = case clauses of (_, body) : _ -> expr-span body; [] -> Span 0 0 1 1 in
+      add-error sp "a proof must terminate by structural descent on its own parameter (including rewrite citations)" st

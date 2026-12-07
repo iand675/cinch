@@ -61,6 +61,7 @@ pub mod provenance;
 pub mod production_provenance;
 pub mod rc;
 pub mod runtime_abi;
+pub mod sct;
 pub mod repl;
 #[cfg(not(target_os = "wasi"))]
 pub mod repl_tui;

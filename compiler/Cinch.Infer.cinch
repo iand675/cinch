@@ -25,7 +25,7 @@ module Cinch.Infer where
   import Cinch.Core
   import Cinch.MathTactics (FalsifyOutcome, FalsifyCounterexample, FalsifyNoCounterexample, FalsifyUnsupported, falsify-prop, falsify-diagnostic-suffix)
   import Cinch.Layout (check-layouts, check-layouts-for, is-value-repr, fixed-array-parts, pod-type-layout, value-layout-of)
-  import Cinch.Logical (specification-names, split-specifications, check-specification, check-proof-source)
+  import Cinch.Logical (specification-names, split-specifications, check-specification, check-specification-scc, check-proof-source, proof-clauses-sct)
   import Cinch.Unpack (check-unpacked-records)
   import Cinch.Instance
   import Cinch.Global
@@ -16898,9 +16898,7 @@ module Cinch.Infer where
       ok || try-decreasing-param fn (idx + 1) rest body
 
   proof-structurally-decreasing :: String -> List (List Pat, Expr) -> Bool
-  proof-structurally-decreasing fn clauses = case clauses of
-    [(pats, body)] -> try-decreasing-param fn 0 pats body
-    other -> False
+  proof-structurally-decreasing fn clauses = proof-clauses-sct fn clauses
 
   check-corec-proof-clauses :: HashMap String Bool -> (String -> Bool) -> Bool -> List (List Pat, Expr) -> Store -> Store
   check-corec-proof-clauses later-obs scc in-cycle clauses st = case clauses of
@@ -18662,17 +18660,24 @@ module Cinch.Infer where
     let (logical, registered) = register (data-graph specs) rows classes kinds specs env st in
     let (definitions, checked) = check-bodies classes kinds families logical [] specs specs registered in
     let graph = codata-cycle-index specs in
-    let total = check-logical-definitions graph definitions checked in
+    let total = check-logical-definitions graph definitions definitions checked in
     let done = case store-errors total of [] -> check-global-core kinds logical instances datas (ordinary <> definitions) usage total; other -> total in
     (done, collect-defs-proof-todos definitions)
-  check-logical-definitions :: HashMap String (Nat, Bool) -> List CoreDefinition -> Store -> Store
-  check-logical-definitions graph definitions st = case definitions of
+  logical-scc-definitions :: (String -> Bool) -> List CoreDefinition -> List CoreDefinition
+  logical-scc-definitions in-scc defs = case defs of
+    [] -> []
+    def : rest -> case def of
+      CoreDefinition _ name _ _ _ _ _ ->
+        if in-scc name then def : logical-scc-definitions in-scc rest
+        else logical-scc-definitions in-scc rest
+  check-logical-definitions :: HashMap String (Nat, Bool) -> List CoreDefinition -> List CoreDefinition -> Store -> Store
+  check-logical-definitions graph all-defs definitions st = case definitions of
     [] -> st
     definition : rest -> case definition of
       CoreDefinition sp name sc openings givens private clauses ->
         let mutual = codata-mutual graph name in
-        let checked = if mutual then add-error sp "mutually recursive logical definitions must terminate" st else check-specification definition st in
-        check-logical-definitions graph rest checked
+        let checked = if mutual then (if check-specification-scc (logical-scc-definitions (codata-cycle-member graph name) all-defs) then st else add-error sp "mutually recursive logical definitions must terminate" st) else check-specification definition st in
+        check-logical-definitions graph all-defs rest checked
 
   -- Records use the ordinary independently checked single-constructor
   -- representation. Labels remain in a DRecord for source provenance;

@@ -106,6 +106,7 @@ module Cinch.Core where
   export scoped-opaque-call-reading, scoped-core-wrapper-call
   export with-proof-core-sources, inherit-proof-core-sources, scope-without-proofs, normalize-core-type, scope-case-pattern
   export match-proof-lemma, match-proof-fact, proof-lemma-telescope, rewrite-proof-goal, core-proof-schemes-backed, core-proof-definitions-total
+  export SGEdge, SizeGraph, sct-verify
   export structural-core-definition-authorized, structural-core-definitions-authorized, core-definition-identical, core-definition-checked-contracts-closed-with-sources
   export total-core-sources-with-declarations, core-definition-result-types-with-sources
   export contract-erased-witness, core-definition-typed-contracts-closed
@@ -13754,38 +13755,259 @@ module Cinch.Core where
     Some (values, conclusion) -> proof-lemma-find (scheme-params sc <> values) (scheme-params sc) values conclusion [goal]
     None -> None
 
-  -- Proof recursion is checked over retained Core, not citation spellings.
-  -- Each recursive argument remains in its own original parameter tree and
-  -- at least one is a strict List tail. Mutual cycles need a joint argument
-  -- and are not admitted by this checker.
-  core-proof-origin :: Nat -> List (Nat, (Nat, Nat)) -> Option (Nat, Nat)
-  core-proof-origin id origins = case origins of [] -> None; (key, origin) : rest -> if id == key then Some origin else core-proof-origin id rest
-  core-proof-pattern-origin :: Nat -> Nat -> CorePattern -> List (Nat, (Nat, Nat))
-  core-proof-pattern-origin column depth pattern = case pattern of
-    CPVar sp ty id name -> [(id, (column, depth))]
-    CPAs sp ty id name inner -> (id, (column, depth)) : core-proof-pattern-origin column depth inner
-    CPConstructor sp ty name actuals constructor (CPField head-site head (CPField tail-site tail (CPDone end))) ->
-      if name == global-data-core-cons then core-proof-pattern-origin column (depth + 1) tail else []
+  -- Lee-Jones-Ben-Amram (POPL 2001) & Abel-Altenkirch foetus (JFP 2002)
+  -- Size-Change Termination (SCT) over structural subcomponent graphs.
+  data SGEdge where
+    SGEdge :: Nat -> Nat -> Bool -> SGEdge
+
+  data SizeGraph where
+    SizeGraph :: Nat -> Nat -> Nat -> Nat -> List SGEdge -> SizeGraph
+
+  sgedge-insert :: Nat -> Nat -> Bool -> List SGEdge -> List SGEdge
+  sgedge-insert src dst strict edges = case edges of
+    [] -> [SGEdge src dst strict]
+    (SGEdge s d st) : rest ->
+      if src == s && dst == d then (SGEdge s d (strict || st)) : rest
+      else if src < s || (src == s && dst < d) then (SGEdge src dst strict) : edges
+      else (SGEdge s d st) : sgedge-insert src dst strict rest
+
+  sgedge-merge :: List SGEdge -> List SGEdge -> List SGEdge
+  sgedge-merge xs ys = case xs of
+    [] -> ys
+    (SGEdge s d st) : rest -> sgedge-merge rest (sgedge-insert s d st ys)
+
+  sgedges-equal :: List SGEdge -> List SGEdge -> Bool
+  sgedges-equal xs ys = case (xs, ys) of
+    ([], []) -> True
+    ((SGEdge s1 d1 st1) : r1, (SGEdge s2 d2 st2) : r2) ->
+      s1 == s2 && d1 == d2 && st1 == st2 && sgedges-equal r1 r2
+    other -> False
+
+  sg-equal :: SizeGraph -> SizeGraph -> Bool
+  sg-equal g1 g2 = case (g1, g2) of
+    (SizeGraph c1 k1 sa1 da1 e1, SizeGraph c2 k2 sa2 da2 e2) ->
+      c1 == c2 && k1 == k2 && sa1 == sa2 && da1 == da2 && sgedges-equal e1 e2
+
+  sg-compose-edge :: Nat -> Bool -> Nat -> List SGEdge -> List SGEdge -> List SGEdge
+  sg-compose-edge src s1 mid b-edges acc = case b-edges of
+    [] -> acc
+    (SGEdge m dst s2) : rest ->
+      let next = if m == mid then sgedge-insert src dst (s1 || s2) acc else acc in
+      sg-compose-edge src s1 mid rest next
+
+  sg-compose-edges :: List SGEdge -> List SGEdge -> List SGEdge -> List SGEdge
+  sg-compose-edges a-edges b-edges acc = case a-edges of
+    [] -> acc
+    (SGEdge src mid s1) : rest ->
+      sg-compose-edges rest b-edges (sg-compose-edge src s1 mid b-edges acc)
+
+  sg-compose :: SizeGraph -> SizeGraph -> Option SizeGraph
+  sg-compose g1 g2 = case (g1, g2) of
+    (SizeGraph c1 k1 sa1 da1 e1, SizeGraph c2 k2 sa2 da2 e2) ->
+      if k1 == c2 && da1 == sa2 then
+        Some (SizeGraph c1 k2 sa1 da2 (sg-compose-edges e1 e2 []))
+      else None
+
+  sg-has-strict-diag :: List SGEdge -> Bool
+  sg-has-strict-diag edges = case edges of
+    [] -> False
+    (SGEdge i j s) : rest -> (i == j && s) || sg-has-strict-diag rest
+
+  sg-valid-self :: SizeGraph -> Bool
+  sg-valid-self g = case g of
+    SizeGraph c k sa da edges ->
+      if c /= k || sa /= da then True
+      else case sg-compose g g of
+        Some sq -> if sg-equal sq g then sg-has-strict-diag edges else True
+        None -> True
+
+  sgedge-key :: List SGEdge -> String
+  sgedge-key edges = case edges of
+    [] -> ""
+    (SGEdge s d st) : rest ->
+      nat-to-string s <> "," <> nat-to-string d <> "," <> (if st then "1;" else "0;") <> sgedge-key rest
+
+  sg-key :: SizeGraph -> String
+  sg-key g = case g of
+    SizeGraph c k sa da edges ->
+      nat-to-string c <> ":" <> nat-to-string k <> ":" <> nat-to-string sa <> ":" <> nat-to-string da <> "|" <> sgedge-key edges
+
+  sct-arities-valid :: List Nat -> Bool
+  sct-arities-valid arities = case arities of
+    [] -> True
+    a : rest -> a <= 32 && sct-arities-valid rest
+
+  sct-nth-arity :: Nat -> List Nat -> Option Nat
+  sct-nth-arity idx arities = case arities of
+    [] -> None
+    a : rest -> if idx == 0 then Some a else sct-nth-arity (idx - 1) rest
+
+  sct-graph-fits :: List Nat -> SizeGraph -> Bool
+  sct-graph-fits arities g = case g of
+    SizeGraph c k sa da _ -> case (sct-nth-arity c arities, sct-nth-arity k arities) of
+      (Some ea, Some eb) -> ea == sa && eb == da
+      other -> False
+
+  sct-seed :: List Nat -> List SizeGraph -> HashMap String SizeGraph -> List SizeGraph -> List SizeGraph -> Nat -> Option (HashMap String SizeGraph, List SizeGraph, List SizeGraph, Nat)
+  sct-seed arities calls seen work all count = case calls of
+    [] -> Some (seen, work, all, count)
+    g : rest ->
+      if not (sct-graph-fits arities g && sg-valid-self g) then None
+      else
+        let k = sg-key g in
+        case hash-map-lookup k seen of
+          Some _ -> sct-seed arities rest seen work all count
+          None ->
+            if count >= 512 then None
+            else sct-seed arities rest (hash-map-insert k g seen) (g : work) (g : all) (count + 1)
+
+  sct-push-comp :: Option SizeGraph -> HashMap String SizeGraph -> List SizeGraph -> List SizeGraph -> Nat -> Option (HashMap String SizeGraph, List SizeGraph, List SizeGraph, Nat)
+  sct-push-comp comp-opt seen work all count = case comp-opt of
+    None -> Some (seen, work, all, count)
+    Some comp ->
+      if not (sg-valid-self comp) then None
+      else
+        let k = sg-key comp in
+        case hash-map-lookup k seen of
+          Some _ -> Some (seen, work, all, count)
+          None ->
+            if count >= 512 then None
+            else Some (hash-map-insert k comp seen, comp : work, comp : all, count + 1)
+
+  sct-compose-with :: SizeGraph -> List SizeGraph -> HashMap String SizeGraph -> List SizeGraph -> List SizeGraph -> Nat -> Option (HashMap String SizeGraph, List SizeGraph, List SizeGraph, Nat)
+  sct-compose-with g scan seen work all count = case scan of
+    [] -> Some (seen, work, all, count)
+    h : rest -> case sct-push-comp (sg-compose g h) seen work all count of
+      None -> None
+      Some (s1, w1, a1, c1) -> case sct-push-comp (sg-compose h g) s1 w1 a1 c1 of
+        None -> None
+        Some (s2, w2, a2, c2) -> sct-compose-with g rest s2 w2 a2 c2
+
+  sct-loop :: List SizeGraph -> HashMap String SizeGraph -> List SizeGraph -> Nat -> Bool
+  sct-loop work seen all count = case work of
+    [] -> True
+    g : rest -> case sct-compose-with g all seen rest all count of
+      None -> False
+      Some (s1, w1, a1, c1) -> sct-loop w1 s1 a1 c1
+
+  sct-verify :: List Nat -> List SizeGraph -> Bool
+  sct-verify arities calls = case calls of
+    [] -> True
+    _ : _ ->
+      if not (sct-arities-valid arities) then False
+      else case sct-seed arities calls hash-map-empty [] [] 0 of
+        None -> False
+        Some (seen, work, all, count) -> sct-loop work seen all count
+
+  -- Proof recursion is checked over retained Core using size-change
+  -- termination (SCT) over structural subcomponent graphs for all
+  -- inductive constructors, tuples, and mutual proof SCCs.
+  data CoreCtorOrigin where
+    CoreCtorOrigin :: String -> List Nat -> List (Nat, Bool) -> CoreCtorOrigin
+
+  strictify-origins :: List (Nat, Bool) -> List (Nat, Bool)
+  strictify-origins xs = case xs of
+    [] -> []
+    (col, _) : rest -> (col, True) : strictify-origins rest
+
+  core-proof-lookup-origin :: Nat -> List (Nat, List (Nat, Bool)) -> List (Nat, Bool)
+  core-proof-lookup-origin id origins = case origins of
+    [] -> []
+    (key, cols) : rest -> if id == key then cols else core-proof-lookup-origin id rest
+
+  core-proof-pattern-origins-in :: List (Nat, Bool) -> CorePattern -> List (Nat, List (Nat, Bool))
+  core-proof-pattern-origins-in base pattern = case pattern of
+    CPVar sp ty id name -> [(id, base)]
+    CPAs sp ty id name inner -> (id, base) : core-proof-pattern-origins-in base inner
+    CPConstructor sp ty symbol args result fields -> core-proof-pattern-origins-in (strictify-origins base) fields
+    CPTuple sp ty fields -> core-proof-pattern-origins-in (strictify-origins base) fields
+    CPField sp field rest -> core-proof-pattern-origins-in base field <> core-proof-pattern-origins-in base rest
     other -> []
-  core-proof-pattern-origins :: Nat -> List CorePattern -> List (Nat, (Nat, Nat))
+
+  core-proof-field-ids :: CorePattern -> Option (List Nat)
+  core-proof-field-ids fields = case fields of
+    CPDone _ -> Some []
+    CPField _ field rest ->
+      let fid = case field of
+            CPVar _ _ id _ -> Some id
+            CPAs _ _ id _ _ -> Some id
+            other -> None in
+      (case (fid, core-proof-field-ids rest) of
+        (Some id, Some more) -> Some (id : more)
+        other -> None)
+    other -> None
+
+  core-proof-pattern-ctors :: List (Nat, Bool) -> CorePattern -> List CoreCtorOrigin
+  core-proof-pattern-ctors base pattern = case pattern of
+    CPAs sp ty id name inner -> core-proof-pattern-ctors base inner
+    CPConstructor sp ty symbol args result fields ->
+      let direct = case core-proof-field-ids fields of
+            Some ids -> [CoreCtorOrigin symbol ids base]
+            None -> [] in
+      direct <> core-proof-pattern-ctors (strictify-origins base) fields
+    CPTuple sp ty fields -> core-proof-pattern-ctors (strictify-origins base) fields
+    CPField sp field rest -> core-proof-pattern-ctors base field <> core-proof-pattern-ctors base rest
+    other -> []
+
+  core-proof-pattern-origins :: Nat -> List CorePattern -> List (Nat, List (Nat, Bool))
   core-proof-pattern-origins column patterns = case patterns of
     [] -> []
     first : rest -> case first of
       CPProof sp predicate id name -> core-proof-pattern-origins column rest
-      other -> core-proof-pattern-origin column 0 first <> core-proof-pattern-origins (column + 1) rest
+      other -> core-proof-pattern-origins-in [(column, False)] first <> core-proof-pattern-origins (column + 1) rest
+
+  core-proof-pattern-ctors-list :: Nat -> List CorePattern -> List CoreCtorOrigin
+  core-proof-pattern-ctors-list column patterns = case patterns of
+    [] -> []
+    first : rest -> case first of
+      CPProof sp predicate id name -> core-proof-pattern-ctors-list column rest
+      other -> core-proof-pattern-ctors [(column, False)] first <> core-proof-pattern-ctors-list (column + 1) rest
+
   core-proof-runtime-arity :: List CorePattern -> Nat
   core-proof-runtime-arity patterns = case patterns of
     [] -> 0
     CPProof sp predicate id name : rest -> core-proof-runtime-arity rest
     first : rest -> 1 + core-proof-runtime-arity rest
-  core-proof-decreasing-arguments :: Nat -> Bool -> List (Nat, (Nat, Nat)) -> List CoreTerm -> Bool
-  core-proof-decreasing-arguments column decreased origins arguments = case arguments of
-    [] -> decreased
-    first : rest -> case first of
-      CLocal sp ty id name [] -> case core-proof-origin id origins of
-        Some (original, depth) -> original == column && core-proof-decreasing-arguments (column + 1) (decreased || depth > 0) origins rest
-        None -> False
-      other -> False
+
+  core-proof-args-match-ids :: List CoreTerm -> List Nat -> List (Nat, List (Nat, Bool)) -> Bool
+  core-proof-args-match-ids args ids origins = case (args, ids) of
+    ([], []) -> True
+    (CLocal _ _ arg-id _ [] : more-args, fid : more-ids) ->
+      (arg-id == fid || (let ao = core-proof-lookup-origin arg-id origins in let fo = core-proof-lookup-origin fid origins in case (ao, fo) of ((c1, s1) : _, (c2, s2) : _) -> c1 == c2 && s1 == s2; other -> False))
+        && core-proof-args-match-ids more-args more-ids origins
+    other -> False
+
+  core-proof-ctor-match :: String -> List CoreTerm -> List (Nat, List (Nat, Bool)) -> List CoreCtorOrigin -> List (Nat, Bool)
+  core-proof-ctor-match symbol args origins ctors = case ctors of
+    [] -> []
+    (CoreCtorOrigin cname ids cols) : rest ->
+      if cname == symbol && core-proof-args-match-ids args ids origins then cols
+      else core-proof-ctor-match symbol args origins rest
+
+  core-proof-term-origins :: List (Nat, List (Nat, Bool)) -> List CoreCtorOrigin -> CoreTerm -> List (Nat, Bool)
+  core-proof-term-origins origins ctors term = case term of
+    CLocal _ _ id _ [] -> core-proof-lookup-origin id origins
+    CForget _ _ inner -> core-proof-term-origins origins ctors inner
+    CCast _ _ inner -> core-proof-term-origins origins ctors inner
+    CApply _ _ _ _ -> case structural-core-spine term [] of
+      (CUse _ _ symbol role _, args) ->
+        if role == "constructor" then core-proof-ctor-match symbol args origins ctors
+        else if symbol == "Data.List.:" || symbol == interface-global "Data.List.:" then core-proof-ctor-match global-data-core-cons args origins ctors
+        else []
+      other -> []
+    other -> []
+
+  core-proof-add-arg-edges :: Nat -> List (Nat, Bool) -> List SGEdge -> List SGEdge
+  core-proof-add-arg-edges dst-col srcs acc = case srcs of
+    [] -> acc
+    (src-col, strict) : rest -> core-proof-add-arg-edges dst-col rest (sgedge-insert src-col dst-col strict acc)
+
+  core-proof-build-edges :: Nat -> List CoreTerm -> List (Nat, List (Nat, Bool)) -> List CoreCtorOrigin -> List SGEdge -> List SGEdge
+  core-proof-build-edges dst-col arguments origins ctors acc = case arguments of
+    [] -> acc
+    arg : rest ->
+      let srcs = core-proof-term-origins origins ctors arg in
+      core-proof-build-edges (dst-col + 1) rest origins ctors (core-proof-add-arg-edges dst-col srcs acc)
   -- This is a read-dependency check, not a proof or termination decision.
   -- A formal's length is immutable, but is not the length of a caller's
   -- accidentally same-numbered input in a saved byte world.
@@ -13924,130 +14146,268 @@ module Cinch.Core where
   core-proof-universal-branch-facts gamma facts condition positive =
     let query = core-proof-universal-query-scope gamma in
     if core-proof-universal-scalar query condition then scoped-branch-facts query facts condition positive else facts
-  core-proof-term-total :: ProofScope -> List Proposition -> String -> Nat -> List (Nat, (Nat, Nat)) -> CoreTerm -> Bool
-  core-proof-term-total gamma facts self arity origins term = case term of
-    CArgumentsEnd sp -> True
+  core-proof-term-total :: ProofScope -> List Proposition -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List CoreCtorOrigin -> CoreTerm -> Option (List SizeGraph)
+  core-proof-term-total gamma facts callees self-idx arity origins ctors term = case term of
+    CArgumentsEnd sp -> Some []
     CArgument sp first rest ->
-      core-proof-term-total gamma facts self arity origins first &&
-      core-proof-term-total gamma facts self arity origins rest
-    other -> core-proof-term-total-expr gamma facts self arity origins term
-  core-proof-term-total-expr :: ProofScope -> List Proposition -> String -> Nat -> List (Nat, (Nat, Nat)) -> CoreTerm -> Bool
-  core-proof-term-total-expr gamma facts self arity origins term =
+      case core-proof-term-total gamma facts callees self-idx arity origins ctors first of
+        None -> None
+        Some g1 -> case core-proof-term-total gamma facts callees self-idx arity origins ctors rest of
+          None -> None
+          Some g2 -> Some (g1 <> g2)
+    other -> core-proof-term-total-expr gamma facts callees self-idx arity origins ctors term
+
+  core-proof-term-total-expr :: ProofScope -> List Proposition -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List CoreCtorOrigin -> CoreTerm -> Option (List SizeGraph)
+  core-proof-term-total-expr gamma facts callees self-idx arity origins ctors term =
     if kind-equal (type-kind (core-type term)) KType && not (scheme-concludes-prop (mono (core-type term))) then
-      core-proof-universal-runtime-total gamma facts term
+      (if core-proof-universal-runtime-total gamma facts term then Some [] else None)
     else case term of
-    CUse sp ty name role actuals -> name /= self &&
-      (scheme-concludes-prop (mono ty) || core-proof-universal-runtime-total gamma facts term)
-    CApply sp ty function argument -> core-proof-call-total gamma facts self arity origins term
-    CApplyEff sp ty row function argument -> core-proof-call-total gamma facts self arity origins term
+    CUse sp ty name role actuals ->
+      if not (scheme-concludes-prop (mono ty) || core-proof-universal-runtime-total gamma facts term) then None
+      else case callees name of
+        Some (dst-idx, dst-arity) ->
+          if dst-arity == 0 then Some [SizeGraph self-idx dst-idx arity 0 []]
+          else None
+        None -> Some []
+    CApply sp ty function argument -> core-proof-call-total gamma facts callees self-idx arity origins ctors term
+    CApplyEff sp ty row function argument -> core-proof-call-total gamma facts callees self-idx arity origins ctors term
     CLet sp ty id name sc rhs body ->
-      let next = case rhs of
-            CLocal at actual original display [] -> case core-proof-origin original origins of Some origin -> (id, origin) : origins; None -> origins
-            other -> origins in
+      let next = case core-proof-term-origins origins ctors rhs of
+            [] -> origins
+            found -> (id, found) : origins in
       let query = core-proof-universal-query-scope gamma in
       let transparent = core-proof-universal-scalar query rhs in
       let scope = if transparent then core-proof-universal-let-scope gamma facts id sc rhs else scope-local id (scheme-body sc) gamma in
       let more = if transparent then (case scoped-core-let-fact query facts id sc rhs of Some predicate -> predicate : facts; None -> facts) else facts in
-      core-proof-term-total gamma facts self arity origins rhs &&
-        core-proof-term-total scope more self arity next body
+      (case core-proof-term-total gamma facts callees self-idx arity origins ctors rhs of
+        None -> None
+        Some g1 -> case core-proof-term-total scope more callees self-idx arity next ctors body of
+          None -> None
+          Some g2 -> Some (g1 <> g2))
     CCase sp ty value alternatives ->
-      core-proof-universal-runtime-total gamma facts value &&
-        core-proof-alternatives-total gamma facts self arity origins value alternatives
+      if not (core-proof-universal-runtime-total gamma facts value) then None
+      else core-proof-alternatives-total gamma facts callees self-idx arity origins ctors value alternatives
     CIf sp ty condition yes no ->
-      core-proof-universal-runtime-total gamma facts condition &&
-        core-proof-term-total gamma (core-proof-universal-branch-facts gamma facts condition True) self arity origins yes &&
-        core-proof-term-total gamma (core-proof-universal-branch-facts gamma facts condition False) self arity origins no
+      if not (core-proof-universal-runtime-total gamma facts condition) then None
+      else case core-proof-term-total gamma (core-proof-universal-branch-facts gamma facts condition True) callees self-idx arity origins ctors yes of
+        None -> None
+        Some g1 -> case core-proof-term-total gamma (core-proof-universal-branch-facts gamma facts condition False) callees self-idx arity origins ctors no of
+          None -> None
+          Some g2 -> Some (g1 <> g2)
     CGuard sp ty condition body ->
-      core-proof-universal-runtime-total gamma facts condition &&
-        core-proof-term-total gamma (core-proof-universal-branch-facts gamma facts condition True) self arity origins body
+      if not (core-proof-universal-runtime-total gamma facts condition) then None
+      else core-proof-term-total gamma (core-proof-universal-branch-facts gamma facts condition True) callees self-idx arity origins ctors body
     CRequire sp ty body -> case ty of
       URequire predicates result -> (case core-proof-universal-predicates gamma predicates facts of
-        Some introduced -> core-proof-term-total gamma introduced self arity origins body
-        None -> False)
-      other -> False
+        Some introduced -> core-proof-term-total gamma introduced callees self-idx arity origins ctors body
+        None -> None)
+      other -> None
     CLambda sp ty pattern body ->
-      core-proof-term-total (proof-pattern pattern gamma) facts self arity origins body
+      core-proof-term-total (proof-pattern pattern gamma) facts callees self-idx arity origins ctors body
     CProofComb sp ty rule args ->
-      if rule == "bv_decide" then valid-bv-certificate-spine args
-      else core-proof-term-total gamma facts self arity origins args
-    other -> core-proof-terms-total gamma facts self arity origins (term-children term)
-  core-proof-call-total :: ProofScope -> List Proposition -> String -> Nat -> List (Nat, (Nat, Nat)) -> CoreTerm -> Bool
-  core-proof-call-total gamma facts self arity origins term =
-    if not (scheme-concludes-prop (mono (core-type term))) then core-proof-universal-runtime-total gamma facts term else
-    case structural-core-spine term [] of
+      if rule == "bv_decide" then (if valid-bv-certificate-spine args then Some [] else None)
+      else core-proof-term-total gamma facts callees self-idx arity origins ctors args
+    other -> core-proof-terms-total gamma facts callees self-idx arity origins ctors (term-children term)
+
+  core-proof-call-total :: ProofScope -> List Proposition -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List CoreCtorOrigin -> CoreTerm -> Option (List SizeGraph)
+  core-proof-call-total gamma facts callees self-idx arity origins ctors term =
+    if not (scheme-concludes-prop (mono (core-type term))) then
+      (if core-proof-universal-runtime-total gamma facts term then Some [] else None)
+    else case structural-core-spine term [] of
       (CUse sp ty name role actuals, arguments) ->
-        (name /= self || (list-length arguments == arity && core-proof-decreasing-arguments 0 False origins arguments))
-          && core-proof-terms-total gamma facts self arity origins arguments
-      (head, arguments) -> False
-  core-proof-terms-total :: ProofScope -> List Proposition -> String -> Nat -> List (Nat, (Nat, Nat)) -> List CoreTerm -> Bool
-  core-proof-terms-total gamma facts self arity origins terms = case terms of
-    [] -> True
-    first : rest -> core-proof-term-total gamma facts self arity origins first && core-proof-terms-total gamma facts self arity origins rest
-  core-proof-alternatives-total :: ProofScope -> List Proposition -> String -> Nat -> List (Nat, (Nat, Nat)) -> CoreTerm -> CoreTerm -> Bool
-  core-proof-alternatives-total gamma facts self arity origins value alternatives = case alternatives of
-    CAlternativesEnd sp -> True
+        (case core-proof-terms-total gamma facts callees self-idx arity origins ctors arguments of
+          None -> None
+          Some arg-graphs -> case callees name of
+            Some (dst-idx, dst-arity) ->
+              if list-length arguments == dst-arity then
+                let edges = core-proof-build-edges 0 arguments origins ctors [] in
+                Some ((SizeGraph self-idx dst-idx arity dst-arity edges) : arg-graphs)
+              else None
+            None -> Some arg-graphs)
+      (head, arguments) -> None
+
+  core-proof-terms-total :: ProofScope -> List Proposition -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List CoreCtorOrigin -> List CoreTerm -> Option (List SizeGraph)
+  core-proof-terms-total gamma facts callees self-idx arity origins ctors terms = case terms of
+    [] -> Some []
+    first : rest -> case core-proof-term-total gamma facts callees self-idx arity origins ctors first of
+      None -> None
+      Some g1 -> case core-proof-terms-total gamma facts callees self-idx arity origins ctors rest of
+        None -> None
+        Some g2 -> Some (g1 <> g2)
+
+  core-proof-alternatives-total :: ProofScope -> List Proposition -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List CoreCtorOrigin -> CoreTerm -> CoreTerm -> Option (List SizeGraph)
+  core-proof-alternatives-total gamma facts callees self-idx arity origins ctors value alternatives = case alternatives of
+    CAlternativesEnd sp -> Some []
     CAlternative sp pattern body rest ->
-      let next = case value of
-            CLocal at ty id name [] -> case core-proof-origin id origins of
-              Some (column, depth) -> core-proof-pattern-origin column depth pattern <> origins
-              None -> origins
-            other -> origins in
+      let val-origins = core-proof-term-origins origins ctors value in
+      let next-origins = case val-origins of
+            [] -> origins
+            _ : _ -> core-proof-pattern-origins-in val-origins pattern <> origins in
+      let next-ctors = case val-origins of
+            [] -> ctors
+            _ : _ -> core-proof-pattern-ctors val-origins pattern <> ctors in
       let scope = proof-pattern pattern gamma in
       let query = core-proof-universal-query-scope scope in
       let transparent = core-proof-universal-scalar query value in
-      core-proof-term-total scope (if transparent then case-branch-facts query facts value pattern True else facts) self arity next body &&
-        core-proof-alternatives-total gamma (if transparent && (core-alternative-covers body || core-proof-universal-fallthrough query body) then case-rest-facts query facts value pattern body else facts) self arity origins value rest
-    other -> False
+      (case core-proof-term-total scope (if transparent then case-branch-facts query facts value pattern True else facts) callees self-idx arity next-origins next-ctors body of
+        None -> None
+        Some g1 -> case core-proof-alternatives-total gamma (if transparent && (core-alternative-covers body || core-proof-universal-fallthrough query body) then case-rest-facts query facts value pattern body else facts) callees self-idx arity origins ctors value rest of
+          None -> None
+          Some g2 -> Some (g1 <> g2))
+    other -> None
+
   core-proof-opening-scope :: List (Nat, UType) -> ProofScope -> ProofScope
   core-proof-opening-scope openings gamma = case openings of
     [] -> gamma
     (id, carrier) : rest -> core-proof-opening-scope rest (scope-local id carrier gamma)
+
   core-proof-definition-scope :: ProofScope -> CoreDefinition -> ProofScope
   core-proof-definition-scope gamma definition = case gamma of
     ProofScope types values proofs bodies guards effects sources (CBFrame locals world pending equalities) ->
       core-proof-opening-scope (opening-value-types (definition.openings))
         (ProofScope [] [] [] bodies guards effects sources (CBFrame [] world pending []))
-  core-proof-clauses-total :: ProofScope -> UType -> String -> List PriorClause -> List CoreClause -> Bool
-  core-proof-clauses-total scope expected name earlier clauses = case clauses of
-    [] -> True
+
+  core-proof-clauses-collect :: ProofScope -> UType -> (String -> Option (Nat, Nat)) -> Nat -> List PriorClause -> List CoreClause -> Option (List SizeGraph)
+  core-proof-clauses-collect scope expected callees self-idx earlier clauses = case clauses of
+    [] -> Some []
     CoreClause sp patterns body : rest ->
       let gamma = proof-patterns patterns scope in
       let facts = scoped-prior-equation-facts (core-proof-universal-query-scope gamma) earlier patterns in
+      let arity = core-proof-runtime-arity patterns in
+      let origins = core-proof-pattern-origins 0 patterns in
+      let ctors = core-proof-pattern-ctors-list 0 patterns in
       (case patterns-result-in [] [] expected patterns of
-        Some result -> scoped-contract-equal-in gamma facts result (core-type body) &&
-          core-proof-term-total gamma facts name (core-proof-runtime-arity patterns) (core-proof-pattern-origins 0 patterns) body
-        None -> False) &&
-      core-proof-clauses-total scope expected name (if core-alternative-covers body || core-proof-universal-fallthrough gamma body then extend-equation-prefix-with (core-proof-universal-query-scope gamma) facts patterns body earlier else earlier) rest
+        Some result ->
+          if not (scoped-contract-equal-in gamma facts result (core-type body)) then None
+          else case core-proof-term-total gamma facts callees self-idx arity origins ctors body of
+            None -> None
+            Some g1 ->
+              let next-earlier = if core-alternative-covers body || core-proof-universal-fallthrough gamma body then extend-equation-prefix-with (core-proof-universal-query-scope gamma) facts patterns body earlier else earlier in
+              (case core-proof-clauses-collect scope expected callees self-idx next-earlier rest of
+                None -> None
+                Some g2 -> Some (g1 <> g2))
+        None -> None)
+
+  core-proof-def-arity :: List CoreClause -> Option Nat
+  core-proof-def-arity clauses = case clauses of
+    [] -> None
+    CoreClause _ patterns _ : rest -> core-proof-def-arity-rest (core-proof-runtime-arity patterns) rest
+
+  core-proof-def-arity-rest :: Nat -> List CoreClause -> Option Nat
+  core-proof-def-arity-rest arity clauses = case clauses of
+    [] -> Some arity
+    CoreClause _ patterns _ : rest ->
+      if core-proof-runtime-arity patterns == arity then core-proof-def-arity-rest arity rest else None
+
   core-proof-references :: HashMap String CoreDefinition -> CoreTerm -> List String
   core-proof-references definitions term = case term of
     CUse sp ty name role actuals -> case hash-map-lookup name definitions of
       Some definition -> if scheme-concludes-prop (definition.scheme) then [name] else []
       None -> []
     other -> core-proof-references-in definitions (term-children term)
+
   core-proof-references-in :: HashMap String CoreDefinition -> List CoreTerm -> List String
   core-proof-references-in definitions terms = case terms of
     [] -> []
     first : rest -> core-proof-references definitions first <> core-proof-references-in definitions rest
+
   core-proof-clause-references :: HashMap String CoreDefinition -> List CoreClause -> List String
   core-proof-clause-references definitions clauses = case clauses of
     [] -> []
     CoreClause sp patterns body : rest -> core-proof-references definitions body <> core-proof-clause-references definitions rest
-  core-proof-acyclic :: HashMap String CoreDefinition -> List String -> String -> Bool
-  core-proof-acyclic definitions visiting name = if total-core-has name visiting then False else case hash-map-lookup name definitions of
-    Some definition -> core-proof-dependencies-acyclic definitions (name : visiting) name (core-proof-clause-references definitions (definition.clauses))
-    None -> False
-  core-proof-dependencies-acyclic :: HashMap String CoreDefinition -> List String -> String -> List String -> Bool
-  core-proof-dependencies-acyclic definitions visiting self names = case names of
+
+  core-proof-gather-closure :: HashMap String CoreDefinition -> List String -> List String -> Option (List String)
+  core-proof-gather-closure definitions queue seen = case queue of
+    [] -> Some seen
+    name : rest ->
+      if total-core-has name seen then core-proof-gather-closure definitions rest seen
+      else case hash-map-lookup name definitions of
+        None -> None
+        Some definition ->
+          if not (scheme-concludes-prop (definition.scheme)) then core-proof-gather-closure definitions rest seen
+          else
+            let refs = core-proof-clause-references definitions (definition.clauses) in
+            core-proof-gather-closure definitions (refs <> rest) (name : seen)
+
+  core-proof-build-dep-graphs :: HashMap String CoreDefinition -> List String -> HashMap String (List String) -> HashMap String (List String) -> (HashMap String (List String), HashMap String (List String))
+  core-proof-build-dep-graphs definitions names forward backward = case names of
+    [] -> (forward, backward)
+    name : rest -> case hash-map-lookup name definitions of
+      None -> core-proof-build-dep-graphs definitions rest forward backward
+      Some def ->
+        let refs = core-proof-clause-references definitions (def.clauses) in
+        core-proof-build-dep-graphs definitions rest
+          (hash-map-insert name refs forward)
+          (reverse-graph-edges name refs backward)
+
+  core-proof-index-scc :: HashMap String CoreDefinition -> List String -> Nat -> List (String, (Nat, Nat)) -> List Nat -> Option (List (String, (Nat, Nat)), List Nat, List CoreDefinition)
+  core-proof-index-scc definitions names idx entries arities = case names of
+    [] -> Some (entries, reverse arities, [])
+    name : rest -> case hash-map-lookup name definitions of
+      None -> None
+      Some def -> case core-proof-def-arity (def.clauses) of
+        None -> None
+        Some arity -> case core-proof-index-scc definitions rest (idx + 1) ((name, (idx, arity)) : entries) (arity : arities) of
+          None -> None
+          Some (es, ars, defs) -> Some (es, ars, def : defs)
+
+  core-proof-lookup-callee :: List (String, (Nat, Nat)) -> String -> Option (Nat, Nat)
+  core-proof-lookup-callee entries name = case entries of
+    [] -> None
+    (k, v) : rest -> if k == name then Some v else core-proof-lookup-callee rest name
+
+  core-proof-collect-group :: ProofScope -> List (String, (Nat, Nat)) -> (String -> Option (Nat, Nat)) -> List CoreDefinition -> Option (List SizeGraph)
+  core-proof-collect-group gamma entries callees defs = case defs of
+    [] -> Some []
+    first : rest -> case core-proof-lookup-callee entries (first.name) of
+      None -> None
+      Some (self-idx, _) ->
+        case core-proof-clauses-collect (core-proof-definition-scope gamma first) (substitute-bound (first.openings) (scheme-body (first.scheme))) callees self-idx [] (first.clauses) of
+          None -> None
+          Some g1 -> case core-proof-collect-group gamma entries callees rest of
+            None -> None
+            Some g2 -> Some (g1 <> g2)
+
+  core-proof-verify-scc :: ProofScope -> HashMap String CoreDefinition -> HashMap String (List String) -> List String -> Bool
+  core-proof-verify-scc gamma definitions forward members = case members of
     [] -> True
-    name : rest -> (name == self || core-proof-acyclic definitions visiting name) && core-proof-dependencies-acyclic definitions visiting self rest
+    [single] ->
+      let has-self = total-core-has single (graph-neighbors forward single) in
+      (case core-proof-index-scc definitions [single] 0 [] [] of
+        None -> False
+        Some (entries, arities, defs) ->
+          let callees = \n -> if has-self then core-proof-lookup-callee entries n else None in
+          (case core-proof-collect-group gamma entries callees defs of
+            None -> False
+            Some graphs -> not has-self || sct-verify arities graphs))
+    many -> case core-proof-index-scc definitions many 0 [] [] of
+      None -> False
+      Some (entries, arities, defs) ->
+        let callees = \n -> core-proof-lookup-callee entries n in
+        (case core-proof-collect-group gamma entries callees defs of
+          None -> False
+          Some graphs -> sct-verify arities graphs)
+
+  core-proof-verify-sccs :: ProofScope -> HashMap String CoreDefinition -> HashMap String (List String) -> HashMap String (List String) -> List String -> HashMap String (List String) -> Bool
+  core-proof-verify-sccs gamma definitions forward backward order seen = case order of
+    [] -> True
+    name : rest -> case hash-map-lookup name seen of
+      Some _ -> core-proof-verify-sccs gamma definitions forward backward rest seen
+      None -> case graph-finish-order backward [name] seen [] of
+        (visited, members) ->
+          core-proof-verify-scc gamma definitions forward members
+            && core-proof-verify-sccs gamma definitions forward backward rest visited
+
   core-proof-definitions-total-in :: ProofScope -> HashMap String CoreDefinition -> List CoreDefinition -> Bool
   core-proof-definitions-total-in gamma definitions pending = case pending of
     [] -> True
     first : rest -> (not (scheme-concludes-prop (first.scheme)) ||
-      ((case first.clauses of [] -> False; other -> True) &&
-        core-proof-clauses-total (core-proof-definition-scope gamma first)
-          (substitute-bound (first.openings) (scheme-body (first.scheme))) (first.name) [] (first.clauses) &&
-        core-proof-acyclic definitions [] (first.name)))
+      (case core-proof-gather-closure definitions [first.name] [] of
+        None -> False
+        Some names ->
+          let (forward, backward) = core-proof-build-dep-graphs definitions names hash-map-empty hash-map-empty in
+          let (_, order) = graph-finish-order forward names hash-map-empty [] in
+          core-proof-verify-sccs gamma definitions forward backward order hash-map-empty))
       && core-proof-definitions-total-in gamma definitions rest
   -- The supplied list selects roots; only this scope's actual source table
   -- supplies authority. Reuse its index instead of building another table.
