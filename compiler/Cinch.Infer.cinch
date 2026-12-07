@@ -21,7 +21,7 @@ module Cinch.Infer where
   import Cinch.Core.Grind.Simplex (with-guarded-bindings)
   import Cinch.Core (total-core-sources-with-declarations)
   import Cinch.Layout (check-layouts-for, fixed-array-parts, pod-type-layout, value-layout-of)
-  import Cinch.Logical (check-specification)
+  import Cinch.Logical (check-specification, check-specification-scc)
   import Cinch.Unpack (check-unpacked-records)
   import Cinch.Instance
   import Cinch.Global
@@ -68,7 +68,7 @@ module Cinch.Infer where
   import Cinch.Infer.Proof (imported-carrier-kinds, retain-mutation-laws)
   import Cinch.Infer.Body (checked-imported-classes, clause-index, decl-has-hint, prepare-import-syntax, prepare-instance-syntax)
   import Cinch.Infer.Alloc (checked-export-declarations, find-core-definition, index-foreign-declarations, register, wrapped-interface-present)
-  import Cinch.Infer.Laws (ElaborationImports, InstanceBodyPlans, SourceBodyRun, SourceModuleRun, collect-defs-proof-todos, data-graph, imported-families, native-source-headers)
+  import Cinch.Infer.Laws (ElaborationImports, InstanceBodyPlans, SourceBodyRun, SourceModuleRun, codata-cycle-member, collect-defs-proof-todos, data-graph, imported-families, native-source-headers)
   import Cinch.Infer.Temporal (check-bodies, check-global-core, check-global-core-retaining, checked-nominal-data, collect-body-work, collect-usage, complete-runtime-data, conditional-declarations, finish-bindings, has-imported-method-body, instance-exports, module-has-jpl-profile, source-body-definition-order, source-check-declarations, source-complete-native, source-module-core, source-module-families)
   import Cinch.Infer.Driver (LawSampling, PreparedContracts, PreparedModule, check-data-closed, check-imported-instance-laws, check-law-instances, check-source-laws, check-source-rewrites, check-upgrade-declarations, codata-cycle-index, collect-instances-proof-todos, core-args-list, core-max-nat, ctor-list-has, decl-callee-alloc-bound, ends-with-text, index-contract-nominals, index-nominal-plans, parse-alloc-bounded-hint, prepare-contract-usage, prepare-module-with-goals, prepared-usage-read, projected-nominals, source-native-proof-bounds, source-native-proof-type, unwrap-core-app)
 
@@ -998,17 +998,24 @@ module Cinch.Infer where
     let (logical, registered) = register (data-graph specs) rows classes kinds specs env st in
     let (definitions, checked) = check-bodies classes kinds families logical [] specs specs registered in
     let graph = codata-cycle-index specs in
-    let total = check-logical-definitions graph definitions checked in
+    let total = check-logical-definitions graph definitions definitions checked in
     let done = case store-errors total of [] -> check-global-core kinds logical instances datas (ordinary <> definitions) usage total; other -> total in
     (done, collect-defs-proof-todos definitions)
-  check-logical-definitions :: HashMap String (Nat, Bool) -> List CoreDefinition -> Store -> Store
-  check-logical-definitions graph definitions st = case definitions of
+  logical-scc-definitions :: (String -> Bool) -> List CoreDefinition -> List CoreDefinition
+  logical-scc-definitions in-scc defs = case defs of
+    [] -> []
+    def : rest -> case def of
+      CoreDefinition _ name _ _ _ _ _ ->
+        if in-scc name then def : logical-scc-definitions in-scc rest
+        else logical-scc-definitions in-scc rest
+  check-logical-definitions :: HashMap String (Nat, Bool) -> List CoreDefinition -> List CoreDefinition -> Store -> Store
+  check-logical-definitions graph all-defs definitions st = case definitions of
     [] -> st
     definition : rest -> case definition of
       CoreDefinition sp name sc openings givens private clauses ->
         let mutual = codata-mutual graph name in
-        let checked = if mutual then add-error sp "mutually recursive logical definitions must terminate" st else check-specification definition st in
-        check-logical-definitions graph rest checked
+        let checked = if mutual then (if check-specification-scc (logical-scc-definitions (codata-cycle-member graph name) all-defs) then st else add-error sp "mutually recursive logical definitions must terminate" st) else check-specification definition st in
+        check-logical-definitions graph all-defs rest checked
 
   -- Records use the ordinary independently checked single-constructor
   -- representation. Labels remain in a DRecord for source provenance;

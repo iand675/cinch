@@ -34,8 +34,9 @@ module Cinch.Core.Reduce where
   import Cinch.Core.ProofScope (gbs-has, grind-arith-size-cap, grind-assert-facts, grind-can-eval-apps, grind-cc-contradiction, grind-class-const, grind-const-args, grind-core-reduction-args, grind-eval-cmp, grind-eval-promoted-sym, grind-explain, grind-intern, grind-intern-facts, grind-intern-prop, grind-lookup-term, grind-mark-unfolded, grind-match-fact, grind-prop-bins, grind-prop-ctors, grind-prop-eval, grind-sym-args, grind-terms-equiv)
   import Cinch.Core.Grind.Graph (GDEqs, GDUnsat, grind-collect-bin-classes, grind-collect-interesting, grind-la-hyps, grind-la-proves-fast, grind-la-proves-omega, grind-prop-apps-tracked, grind-prop-polys, grind-rewrite-prop, grind-window-outer)
   import Cinch.Core.Grind.Poly (GSOverflow, GSSat, GSUnsat, arithmetic-index, check-goals, checked-core-method-body, constructor-app-parts, core-bisim-math-op, core-bisim-proj-field, core-bv-constructor-authorized, core-bv-instructions, core-bv-little-endian, core-bv-scalar-inputs, core-bv-scalar-patterns, core-bv-scalar-type, core-bv-vector-lines, core-bytes-runtime-carrier, core-bytes-value-type, core-primitive-source-matches, core-primitive-view, core-strict-functional-pattern, core-strict-functional-patterns, core-strict-functional-symbols, core-strict-functional-type, core-strict-functional-value, core-utype-has-bisim, eval-float-literal-predicate, exact-float-index-text, exact-refined-length, facts-after-writes, forgotten-tuple-fields, grind-apply-diff-eqs, grind-check-tight-consts, grind-collect-const-reps, grind-collect-hyps-reps, grind-collect-lin-list, grind-collect-valued, grind-diff-scc, grind-fallback-outer, grind-flatten-hyps, grind-has-opaque-typed-prop, grind-simplex-mbtc, guarded-call-spine, literal-spine-length, local-borrow-index, lookup-lam-bound, nullary-constructor-index, opaque-call-kind, pack-ctor-arg-spine, proof-fact-present, reflexive-equality, required-body, scope-index, scoped-numeric-method-operation, selected-method-function, simp-unfold-body, structural-core-spine, structural-core-undischarged, writes-move-nothing)
-  import Cinch.Core.Grind.Simplex (CBMatch, CBMismatch, CBUnknown, CoreReductionNo, CoreReductionUnknown, CoreReductionYes, MkPriorCaseGuard, PriorCaseGuard, PriorClause, PriorCovering, PriorGuarded, all-spres-bound-by-prop, all-spres-bound-by-term, apply-rw-to-goals, apply-simp-all-to-goals, apply-simp-to-goals, collect-grind-terms, collect-grind-terms-list, core-alternative-covers, core-bv-call-types, core-bv-condition, core-bv-literal, core-bv-native-primitive, core-bv-read-premises, core-bv-reference-primitive, core-bv-symbolic-product, core-bytes-arity, core-bytes-builtin, core-bytes-canonical-read, core-bytes-clause-arity, core-bytes-comparison-condition, core-bytes-equality-present, core-bytes-external, core-bytes-finite-value, core-bytes-live-equality, core-bytes-lookup, core-bytes-math-llvm, core-bytes-observation-words, core-bytes-observed-local, core-bytes-observed-world, core-bytes-openings, core-bytes-pattern, core-bytes-patterns, core-bytes-primitive-reference, core-bytes-read-value, core-bytes-reverse, core-bytes-runtime-pattern-arity, core-bytes-runtime-values, core-bytes-subinterval-equal, core-bytes-value-count, core-bytes-view-input-lengths, core-bytes-world-unchanged, core-exact-integer, core-index-mentions, core-llvm-lines, core-llvm-operation, core-observations-set, core-pattern-index, core-portable-llvm-fragment, core-proof-decreasing-arguments, core-proof-observation-free-type, core-proof-observation-free-types, core-proof-origin, core-proof-pattern-origin, core-proof-pattern-origins, core-proof-selected-definitions, core-proof-spine, core-proof-universal-query-scope, core-reduction-nat-constant, core-reduction-pattern, core-reduction-patterns, core-wrapper-bindings, core-wrapper-substitute, decision-type, dedup-grind-terms, ematch-forall-hyps, exact-int-float-text, find-destruct-hyp, float-literal-let-fact, float-result-refinement, has-utype-text, hyp-has-contradiction, hyp-has-false, intro-all-utype, intro-once-utype, irrefutable-case-pattern, keep-covering-clauses, list-pattern-shape, lookup-proof-lemma, machine-proof-goal, make-eq-slemma, map-patterns-types, map-ring-norm-list, merge-branch-implications, modus-ponens-hyps, negated-condition-input, nlinarith-eq-positivity, opaque-call-signature, opening-value-ids, parse-lemma-item-specs, parse-nat-str, parse-witness-utype, pattern-result, pattern-subsumes, pattern-value, patterns-bound-ids, patterns-subsume, plan-uses-extended-tactic, proof-binder-fresh, recursive-proof-scope, refinement-self-binder, refutable-equation-proofs, same-integer-carrier, scalar-copy, scope-effects, scope-hyp-utypes, scope-nat-keys, scoped-numeric-method-comparison, simp-body-function-name, simp-collect-body-sorts, simp-collect-type-sorts, simp-exact-body-sorts, simp-props-to-sprops, simp-structural-function-key, single-refutable-column, sprop-hyps-to-props, sprop-in-list, strip-lemma-names, structural-core-definition-authorized, subst-eq-hyps, subst-prop-var, unwrap-float-let-rhs, utype-has-open-prop, utype-param-sort, with-guarded-bindings, with-proof-core-sources)
+  import Cinch.Core.Grind.Simplex (CBMatch, CBMismatch, CBUnknown, CoreReductionNo, CoreReductionUnknown, CoreReductionYes, MkPriorCaseGuard, PriorCaseGuard, PriorClause, PriorCovering, PriorGuarded, all-spres-bound-by-prop, all-spres-bound-by-term, apply-rw-to-goals, apply-simp-all-to-goals, apply-simp-to-goals, collect-grind-terms, collect-grind-terms-list, core-alternative-covers, core-bv-call-types, core-bv-condition, core-bv-literal, core-bv-native-primitive, core-bv-read-premises, core-bv-reference-primitive, core-bv-symbolic-product, core-bytes-arity, core-bytes-builtin, core-bytes-canonical-read, core-bytes-clause-arity, core-bytes-comparison-condition, core-bytes-equality-present, core-bytes-external, core-bytes-finite-value, core-bytes-live-equality, core-bytes-lookup, core-bytes-math-llvm, core-bytes-observation-words, core-bytes-observed-local, core-bytes-observed-world, core-bytes-openings, core-bytes-pattern, core-bytes-patterns, core-bytes-primitive-reference, core-bytes-read-value, core-bytes-reverse, core-bytes-runtime-pattern-arity, core-bytes-runtime-values, core-bytes-subinterval-equal, core-bytes-value-count, core-bytes-view-input-lengths, core-bytes-world-unchanged, core-exact-integer, core-index-mentions, core-llvm-lines, core-llvm-operation, core-observations-set, core-pattern-index, core-portable-llvm-fragment, core-proof-observation-free-type, core-proof-observation-free-types, core-proof-selected-definitions, core-proof-spine, core-proof-universal-query-scope, core-reduction-nat-constant, core-reduction-pattern, core-reduction-patterns, core-wrapper-bindings, core-wrapper-substitute, decision-type, dedup-grind-terms, ematch-forall-hyps, exact-int-float-text, find-destruct-hyp, float-literal-let-fact, float-result-refinement, has-utype-text, hyp-has-contradiction, hyp-has-false, intro-all-utype, intro-once-utype, irrefutable-case-pattern, keep-covering-clauses, list-pattern-shape, lookup-proof-lemma, machine-proof-goal, make-eq-slemma, map-patterns-types, map-ring-norm-list, merge-branch-implications, modus-ponens-hyps, negated-condition-input, nlinarith-eq-positivity, opaque-call-signature, opening-value-ids, parse-lemma-item-specs, parse-nat-str, parse-witness-utype, pattern-result, pattern-subsumes, pattern-value, patterns-bound-ids, patterns-subsume, plan-uses-extended-tactic, proof-binder-fresh, recursive-proof-scope, refinement-self-binder, refutable-equation-proofs, same-integer-carrier, scalar-copy, scope-effects, scope-hyp-utypes, scope-nat-keys, scoped-numeric-method-comparison, simp-body-function-name, simp-collect-body-sorts, simp-collect-type-sorts, simp-exact-body-sorts, simp-props-to-sprops, simp-structural-function-key, single-refutable-column, sprop-hyps-to-props, sprop-in-list, strip-lemma-names, structural-core-definition-authorized, subst-eq-hyps, subst-prop-var, unwrap-float-let-rhs, utype-has-open-prop, utype-param-sort, with-guarded-bindings, with-proof-core-sources)
   import Cinch.Core.Grind (core-actual-source-definition, core-bv-result, core-source-proof-clauses)
+  import Cinch.Core.Sct (CoreCtorOrigin, SizeGraph, core-proof-build-edges, core-proof-pattern-ctors, core-proof-pattern-ctors-list, core-proof-pattern-origins, core-proof-pattern-origins-in, core-proof-term-origins, core-proof-verify-from-root, sct-opt-concat)
 
   export actual-index, arrow-result, case-branch-facts, case-rest-facts, case-rest-facts-using, certified-operation, certified-refinement, checked-length-index, core-application-chain, core-arithmetic, core-bv-goal, core-bv-premises-vacuous, core-bv-replay, core-bytes-live-facts, core-bytes-primitive, core-bytes-proof-scope, core-definition-bodies-closed, core-definition-checked-contracts-closed, core-definition-checked-contracts-closed-with, core-definition-checked-contracts-closed-with-effects, core-definition-checked-contracts-closed-with-families, core-definition-checked-contracts-closed-with-sources, core-definition-closed, core-definition-contracts-closed, core-proof-definitions-total, core-reduction-definition, core-source-proof-status, discharge-scope, discharged, extend-case-guards, extend-equation-prefix-with, goal-assumptions, let-abort-narrowing-facts, normalize-core-type, normalize-core-type-facts, operation-obligation, prepend-ref-set-post-fact, prior-guard-case-facts, proof-after-term, proof-after-writes, proof-application-type, proof-contract-clauses-checked-in-effects, proof-equations-in, proof-expected-in, proof-pattern, proof-patterns, proof-refined-term, proof-term, prove-bv-erased-goal, prove-erased-goal, prove-grind-check-with, prove-omega-erased-goal, recursive-value-proof-scope, refinement-goal, refinement-obligation, required-call, rewrite-proof-goal, run-tactic-plan, scope-case-pattern, scope-erased, scope-let, scoped-branch-facts, scoped-contract-equal-in, scoped-core-branch, scoped-core-case-facts, scoped-core-case-rest-facts, scoped-core-condition, scoped-core-let-fact, scoped-core-predicates, scoped-core-wrapper-call, scoped-decision-valid, scoped-erased-witness, scoped-erased-witness-in, scoped-erased-witness-lemmas, scoped-finite-expression-total, scoped-guarded-call-index, scoped-list-index, scoped-opaque-call-reading, scoped-prior-equation-facts, scoped-proof-reference-in, scoped-prove-predicates, scoped-ref-set-post-fact, scoped-refinement-proof, scoped-structural-call-index, simp-erased-goal-with, term-scope, verify-tactic-plan
 
@@ -3257,99 +3258,89 @@ module Cinch.Core.Reduce where
   core-proof-universal-branch-facts gamma facts condition positive =
     let query = core-proof-universal-query-scope gamma in
     if core-proof-universal-scalar query condition then scoped-branch-facts query facts condition positive else facts
-  core-proof-term-total :: ProofScope -> List Proposition -> String -> Nat -> List (Nat, (Nat, Nat)) -> CoreTerm -> Bool
-  core-proof-term-total gamma facts self arity origins term = case term of
-    CArgumentsEnd sp -> True
+  core-proof-term-total :: ProofScope -> List Proposition -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List CoreCtorOrigin -> CoreTerm -> Option (List SizeGraph)
+  core-proof-term-total gamma facts callees self-idx arity origins ctors term = case term of
+    CArgumentsEnd sp -> Some []
     CArgument sp first rest ->
-      core-proof-term-total gamma facts self arity origins first &&
-      core-proof-term-total gamma facts self arity origins rest
-    other -> core-proof-term-total-expr gamma facts self arity origins term
-  core-proof-term-total-expr :: ProofScope -> List Proposition -> String -> Nat -> List (Nat, (Nat, Nat)) -> CoreTerm -> Bool
-  core-proof-term-total-expr gamma facts self arity origins term =
+      sct-opt-concat (core-proof-term-total gamma facts callees self-idx arity origins ctors first) (core-proof-term-total gamma facts callees self-idx arity origins ctors rest)
+    other -> core-proof-term-total-expr gamma facts callees self-idx arity origins ctors term
+  core-proof-term-total-expr :: ProofScope -> List Proposition -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List CoreCtorOrigin -> CoreTerm -> Option (List SizeGraph)
+  core-proof-term-total-expr gamma facts callees self-idx arity origins ctors term =
     if kind-equal (type-kind (core-type term)) KType && not (scheme-concludes-prop (mono (core-type term))) then
-      core-proof-universal-runtime-total gamma facts term
+      (if core-proof-universal-runtime-total gamma facts term then Some [] else None)
     else case term of
-    CUse sp ty name role actuals -> name /= self &&
-      (scheme-concludes-prop (mono ty) || core-proof-universal-runtime-total gamma facts term)
-    CApply sp ty function argument -> core-proof-call-total gamma facts self arity origins term
-    CApplyEff sp ty row function argument -> core-proof-call-total gamma facts self arity origins term
+    CUse sp ty name role actuals ->
+      if not (scheme-concludes-prop (mono ty) || core-proof-universal-runtime-total gamma facts term) then None
+      else case callees name of Some (dst-idx, dst-arity) -> if dst-arity == 0 then Some [SizeGraph self-idx dst-idx arity 0 []] else None; None -> Some []
+    CApply sp ty function argument -> core-proof-call-total gamma facts callees self-idx arity origins ctors term
+    CApplyEff sp ty row function argument -> core-proof-call-total gamma facts callees self-idx arity origins ctors term
     CLet sp ty id name sc rhs body ->
-      let next = case rhs of
-            CLocal at actual original display [] -> case core-proof-origin original origins of Some origin -> (id, origin) : origins; None -> origins
-            other -> origins in
+      let next = case core-proof-term-origins origins ctors rhs of [] -> origins; found -> (id, found) : origins in
       let query = core-proof-universal-query-scope gamma in
       let transparent = core-proof-universal-scalar query rhs in
       let scope = if transparent then core-proof-universal-let-scope gamma facts id sc rhs else scope-local id (scheme-body sc) gamma in
       let more = if transparent then (case scoped-core-let-fact query facts id sc rhs of Some predicate -> predicate : facts; None -> facts) else facts in
-      core-proof-term-total gamma facts self arity origins rhs &&
-        core-proof-term-total scope more self arity next body
+      sct-opt-concat (core-proof-term-total gamma facts callees self-idx arity origins ctors rhs) (core-proof-term-total scope more callees self-idx arity next ctors body)
     CCase sp ty value alternatives ->
-      core-proof-universal-runtime-total gamma facts value &&
-        core-proof-alternatives-total gamma facts self arity origins value alternatives
+      if not (core-proof-universal-runtime-total gamma facts value) then None
+      else core-proof-alternatives-total gamma facts callees self-idx arity origins ctors value alternatives
     CIf sp ty condition yes no ->
-      core-proof-universal-runtime-total gamma facts condition &&
-        core-proof-term-total gamma (core-proof-universal-branch-facts gamma facts condition True) self arity origins yes &&
-        core-proof-term-total gamma (core-proof-universal-branch-facts gamma facts condition False) self arity origins no
+      if not (core-proof-universal-runtime-total gamma facts condition) then None
+      else sct-opt-concat (core-proof-term-total gamma (core-proof-universal-branch-facts gamma facts condition True) callees self-idx arity origins ctors yes) (core-proof-term-total gamma (core-proof-universal-branch-facts gamma facts condition False) callees self-idx arity origins ctors no)
     CGuard sp ty condition body ->
-      core-proof-universal-runtime-total gamma facts condition &&
-        core-proof-term-total gamma (core-proof-universal-branch-facts gamma facts condition True) self arity origins body
+      if not (core-proof-universal-runtime-total gamma facts condition) then None
+      else core-proof-term-total gamma (core-proof-universal-branch-facts gamma facts condition True) callees self-idx arity origins ctors body
     CRequire sp ty body -> case ty of
-      URequire predicates result -> (case core-proof-universal-predicates gamma predicates facts of
-        Some introduced -> core-proof-term-total gamma introduced self arity origins body
-        None -> False)
-      other -> False
-    CLambda sp ty pattern body ->
-      core-proof-term-total (proof-pattern pattern gamma) facts self arity origins body
+      URequire predicates result -> (case core-proof-universal-predicates gamma predicates facts of Some introduced -> core-proof-term-total gamma introduced callees self-idx arity origins ctors body; None -> None)
+      other -> None
+    CLambda sp ty pattern body -> core-proof-term-total (proof-pattern pattern gamma) facts callees self-idx arity origins ctors body
     CProofComb sp ty rule args ->
-      if rule == "bv_decide" then valid-bv-certificate-spine args
-      else core-proof-term-total gamma facts self arity origins args
-    other -> core-proof-terms-total gamma facts self arity origins (term-children term)
-  core-proof-call-total :: ProofScope -> List Proposition -> String -> Nat -> List (Nat, (Nat, Nat)) -> CoreTerm -> Bool
-  core-proof-call-total gamma facts self arity origins term =
-    if not (scheme-concludes-prop (mono (core-type term))) then core-proof-universal-runtime-total gamma facts term else
-    case structural-core-spine term [] of
+      if rule == "bv_decide" then (if valid-bv-certificate-spine args then Some [] else None)
+      else core-proof-term-total gamma facts callees self-idx arity origins ctors args
+    other -> core-proof-terms-total gamma facts callees self-idx arity origins ctors (term-children term)
+  core-proof-call-total :: ProofScope -> List Proposition -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List CoreCtorOrigin -> CoreTerm -> Option (List SizeGraph)
+  core-proof-call-total gamma facts callees self-idx arity origins ctors term =
+    if not (scheme-concludes-prop (mono (core-type term))) then (if core-proof-universal-runtime-total gamma facts term then Some [] else None)
+    else case structural-core-spine term [] of
       (CUse sp ty name role actuals, arguments) ->
-        (name /= self || (list-length arguments == arity && core-proof-decreasing-arguments 0 False origins arguments))
-          && core-proof-terms-total gamma facts self arity origins arguments
-      (head, arguments) -> False
-  core-proof-terms-total :: ProofScope -> List Proposition -> String -> Nat -> List (Nat, (Nat, Nat)) -> List CoreTerm -> Bool
-  core-proof-terms-total gamma facts self arity origins terms = case terms of
-    [] -> True
-    first : rest -> core-proof-term-total gamma facts self arity origins first && core-proof-terms-total gamma facts self arity origins rest
-  core-proof-alternatives-total :: ProofScope -> List Proposition -> String -> Nat -> List (Nat, (Nat, Nat)) -> CoreTerm -> CoreTerm -> Bool
-  core-proof-alternatives-total gamma facts self arity origins value alternatives = case alternatives of
-    CAlternativesEnd sp -> True
+        (case core-proof-terms-total gamma facts callees self-idx arity origins ctors arguments of
+          None -> None
+          Some arg-graphs -> case callees name of
+            Some (dst-idx, dst-arity) -> if list-length arguments == dst-arity then Some ((SizeGraph self-idx dst-idx arity dst-arity (core-proof-build-edges 0 arguments origins ctors [])) : arg-graphs) else None
+            None -> Some arg-graphs)
+      (head, arguments) -> None
+  core-proof-terms-total :: ProofScope -> List Proposition -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List CoreCtorOrigin -> List CoreTerm -> Option (List SizeGraph)
+  core-proof-terms-total gamma facts callees self-idx arity origins ctors terms = case terms of
+    [] -> Some []
+    first : rest -> sct-opt-concat (core-proof-term-total gamma facts callees self-idx arity origins ctors first) (core-proof-terms-total gamma facts callees self-idx arity origins ctors rest)
+  core-proof-alternatives-total :: ProofScope -> List Proposition -> (String -> Option (Nat, Nat)) -> Nat -> Nat -> List (Nat, List (Nat, Bool)) -> List CoreCtorOrigin -> CoreTerm -> CoreTerm -> Option (List SizeGraph)
+  core-proof-alternatives-total gamma facts callees self-idx arity origins ctors value alternatives = case alternatives of
+    CAlternativesEnd sp -> Some []
     CAlternative sp pattern body rest ->
-      let next = case value of
-            CLocal at ty id name [] -> case core-proof-origin id origins of
-              Some (column, depth) -> core-proof-pattern-origin column depth pattern <> origins
-              None -> origins
-            other -> origins in
+      let val-origins = core-proof-term-origins origins ctors value in
+      let next-origins = case val-origins of [] -> origins; _ : _ -> core-proof-pattern-origins-in val-origins pattern <> origins in
+      let next-ctors = case val-origins of [] -> ctors; _ : _ -> core-proof-pattern-ctors val-origins pattern <> ctors in
       let scope = proof-pattern pattern gamma in
       let query = core-proof-universal-query-scope scope in
       let transparent = core-proof-universal-scalar query value in
-      core-proof-term-total scope (if transparent then case-branch-facts query facts value pattern True else facts) self arity next body &&
-        core-proof-alternatives-total gamma (if transparent && (core-alternative-covers body || core-proof-universal-fallthrough query body) then case-rest-facts query facts value pattern body else facts) self arity origins value rest
-    other -> False
-  core-proof-clauses-total :: ProofScope -> UType -> String -> List PriorClause -> List CoreClause -> Bool
-  core-proof-clauses-total scope expected name earlier clauses = case clauses of
-    [] -> True
+      sct-opt-concat (core-proof-term-total scope (if transparent then case-branch-facts query facts value pattern True else facts) callees self-idx arity next-origins next-ctors body) (core-proof-alternatives-total gamma (if transparent && (core-alternative-covers body || core-proof-universal-fallthrough query body) then case-rest-facts query facts value pattern body else facts) callees self-idx arity origins ctors value rest)
+    other -> None
+  core-proof-clauses-collect :: ProofScope -> UType -> (String -> Option (Nat, Nat)) -> Nat -> List PriorClause -> List CoreClause -> Option (List SizeGraph)
+  core-proof-clauses-collect scope expected callees self-idx earlier clauses = case clauses of
+    [] -> Some []
     CoreClause sp patterns body : rest ->
       let gamma = proof-patterns patterns scope in
       let facts = scoped-prior-equation-facts (core-proof-universal-query-scope gamma) earlier patterns in
       (case patterns-result-in [] [] expected patterns of
-        Some result -> scoped-contract-equal-in gamma facts result (core-type body) &&
-          core-proof-term-total gamma facts name (core-proof-runtime-arity patterns) (core-proof-pattern-origins 0 patterns) body
-        None -> False) &&
-      core-proof-clauses-total scope expected name (if core-alternative-covers body || core-proof-universal-fallthrough gamma body then extend-equation-prefix-with (core-proof-universal-query-scope gamma) facts patterns body earlier else earlier) rest
+        Some result ->
+          if not (scoped-contract-equal-in gamma facts result (core-type body)) then None
+          else sct-opt-concat (core-proof-term-total gamma facts callees self-idx (core-proof-runtime-arity patterns) (core-proof-pattern-origins 0 patterns) (core-proof-pattern-ctors-list 0 patterns) body) (core-proof-clauses-collect scope expected callees self-idx (if core-alternative-covers body || core-proof-universal-fallthrough gamma body then extend-equation-prefix-with (core-proof-universal-query-scope gamma) facts patterns body earlier else earlier) rest)
+        None -> None)
   core-proof-definitions-total-in :: ProofScope -> HashMap String CoreDefinition -> List CoreDefinition -> Bool
   core-proof-definitions-total-in gamma definitions pending = case pending of
     [] -> True
     first : rest -> (not (scheme-concludes-prop (first.scheme)) ||
-      ((case first.clauses of [] -> False; other -> True) &&
-        core-proof-clauses-total (core-proof-definition-scope gamma first)
-          (substitute-bound (first.openings) (scheme-body (first.scheme))) (first.name) [] (first.clauses) &&
-        core-proof-acyclic definitions [] (first.name)))
+      core-proof-verify-from-root (\def callees self-idx -> core-proof-clauses-collect (core-proof-definition-scope gamma def) (substitute-bound (def.openings) (scheme-body (def.scheme))) callees self-idx [] (def.clauses)) definitions (first.name))
       && core-proof-definitions-total-in gamma definitions rest
   -- The supplied list selects roots; only this scope's actual source table
   -- supplies authority. Reuse its index instead of building another table.

@@ -6232,6 +6232,16 @@ struct PresObligation {
     span: ast::Span,
 }
 
+/// One outgoing call site from a checked `logical` definition to another
+/// `logical` definition, recorded for mutual-SCC size-change termination.
+#[derive(Clone, Debug)]
+struct LogicalCallSite {
+    callee: (String, String),
+    /// For each argument in the flattened `App` spine:
+    /// `(is_trivial_erased_prefix_arg, structural_origins_in_caller)`.
+    args: Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)>,
+}
+
 struct Checker {
     uni: CheckerUnifier,
     values: HashMap<String, Vec<ValueInfo>>,
@@ -6444,6 +6454,9 @@ struct Checker {
     /// Each logical definition's logical references, for the mutual
     /// recursion check (a looping function must not inhabit a `Prop`).
     logical_refs: HashMap<(String, String), Vec<(String, String)>>,
+    /// Per-definition arity and outgoing logical call-site origins for
+    /// mutual-SCC size-change termination (SCT) verification.
+    logical_call_sites: HashMap<(String, String), (usize, Vec<LogicalCallSite>)>,
     /// Set whenever a body adds or replaces edges. Modules with no new
     /// logical bodies can reuse the previous cycle check.
     logical_refs_dirty: bool,
@@ -7385,6 +7398,7 @@ impl Checker {
             current_logical: None,
             pending_refs: Vec::new(),
             logical_refs: HashMap::new(),
+            logical_call_sites: HashMap::new(),
             logical_refs_dirty: false,
             erasure_bodies: HashMap::new(),
             retain_all_user_erasure_bodies: true,

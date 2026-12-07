@@ -21,7 +21,7 @@ module Cinch.Infer.Laws where
   import Cinch.Core.Grind.Simplex (core-definition-identical, with-proof-core-sources)
   import Cinch.Core.Reduce (core-definition-closed)
   import Cinch.Core.Bytes (core-sources-index, extend-structural-core-registry, extend-total-core-sources, indexed-source-body, seal-definition-with-effects)
-  import Cinch.Logical (check-specification, check-proof-source)
+  import Cinch.Logical (check-specification, check-proof-source, proof-clauses-sct)
   import Cinch.Instance
   import Cinch.Global
   import Cinch.Contracts (expr-references, ImportedClasses, imported-class-row, referenced)
@@ -977,9 +977,7 @@ module Cinch.Infer.Laws where
       ok || try-decreasing-param fn (idx + 1) rest body
 
   proof-structurally-decreasing :: String -> List (List Pat, Expr) -> Bool
-  proof-structurally-decreasing fn clauses = case clauses of
-    [(pats, body)] -> try-decreasing-param fn 0 pats body
-    other -> False
+  proof-structurally-decreasing fn clauses = proof-clauses-sct fn clauses
 
   check-corec-proof-clauses :: HashMap String Bool -> (String -> Bool) -> Bool -> List (List Pat, Expr) -> Store -> Store
   check-corec-proof-clauses later-obs scc in-cycle clauses st = case clauses of

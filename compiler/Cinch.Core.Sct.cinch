@@ -1,0 +1,376 @@
+-- Lee-Jones-Ben-Amram (POPL 2001) & Abel-Altenkirch foetus (JFP 2002)
+-- Size-Change Termination (SCT) engine and Core proof subcomponent-graph helpers.
+module Cinch.Core.Sct where
+
+  import Algebra.Semigroup
+  import Data.HashMap (HashMap, hash-map-empty, hash-map-insert, hash-map-lookup)
+  import Data.Nat (nat-to-int)
+  import Text.Show (nat-to-string)
+  import Cinch.Index (graph-neighbors, reverse-graph-edges, graph-finish-order)
+  import Cinch.Nominal (interface-global, global-data-core-cons)
+  import Cinch.Core.Syntax (CApply, CCast, CForget, CLocal, CPAs, CPConstructor, CPDone, CPField, CPProof, CPTuple, CPVar, CUse, CorePattern, CoreTerm, term-children)
+  import Cinch.Core.Ops (CoreClause, CoreDefinition, core-proof-runtime-arity, scheme-concludes-prop, total-core-has)
+  import Cinch.Core.Grind.Poly (structural-core-spine)
+
+  export SGEdge, SizeGraph, sgedge-insert, sct-verify, sct-opt-concat
+  export CoreCtorOrigin, strictify-origins, core-proof-lookup-origin, core-proof-pattern-origins-in, core-proof-pattern-ctors, core-proof-pattern-origins, core-proof-pattern-ctors-list, core-proof-term-origins, core-proof-build-edges, core-proof-verify-from-root
+
+  sct-opt-concat :: Option (List SizeGraph) -> Option (List SizeGraph) -> Option (List SizeGraph)
+  sct-opt-concat first second = case (first, second) of
+    (Some g1, Some g2) -> Some (g1 <> g2)
+    other -> None
+
+  data SGEdge where
+    SGEdge :: Nat -> Nat -> Bool -> SGEdge
+
+  data SizeGraph where
+    SizeGraph :: Nat -> Nat -> Nat -> Nat -> List SGEdge -> SizeGraph
+
+  sgedge-insert :: Nat -> Nat -> Bool -> List SGEdge -> List SGEdge
+  sgedge-insert src dst strict edges = case edges of
+    [] -> [SGEdge src dst strict]
+    (SGEdge s d st) : rest ->
+      if src == s && dst == d then (SGEdge s d (strict || st)) : rest
+      else if src < s || (src == s && dst < d) then (SGEdge src dst strict) : edges
+      else (SGEdge s d st) : sgedge-insert src dst strict rest
+
+  sgedges-equal :: List SGEdge -> List SGEdge -> Bool
+  sgedges-equal xs ys = case (xs, ys) of
+    ([], []) -> True
+    ((SGEdge s1 d1 st1) : r1, (SGEdge s2 d2 st2) : r2) ->
+      s1 == s2 && d1 == d2 && st1 == st2 && sgedges-equal r1 r2
+    other -> False
+
+  sg-equal :: SizeGraph -> SizeGraph -> Bool
+  sg-equal g1 g2 = case (g1, g2) of
+    (SizeGraph c1 k1 sa1 da1 e1, SizeGraph c2 k2 sa2 da2 e2) ->
+      c1 == c2 && k1 == k2 && sa1 == sa2 && da1 == da2 && sgedges-equal e1 e2
+
+  sg-compose-edge :: Nat -> Bool -> Nat -> List SGEdge -> List SGEdge -> List SGEdge
+  sg-compose-edge src s1 mid b-edges acc = case b-edges of
+    [] -> acc
+    (SGEdge m dst s2) : rest ->
+      let next = if m == mid then sgedge-insert src dst (s1 || s2) acc else acc in
+      sg-compose-edge src s1 mid rest next
+
+  sg-compose-edges :: List SGEdge -> List SGEdge -> List SGEdge -> List SGEdge
+  sg-compose-edges a-edges b-edges acc = case a-edges of
+    [] -> acc
+    (SGEdge src mid s1) : rest ->
+      sg-compose-edges rest b-edges (sg-compose-edge src s1 mid b-edges acc)
+
+  sg-compose :: SizeGraph -> SizeGraph -> Option SizeGraph
+  sg-compose g1 g2 = case (g1, g2) of
+    (SizeGraph c1 k1 sa1 da1 e1, SizeGraph c2 k2 sa2 da2 e2) ->
+      if k1 == c2 && da1 == sa2 then
+        Some (SizeGraph c1 k2 sa1 da2 (sg-compose-edges e1 e2 []))
+      else None
+
+  sg-has-strict-diag :: List SGEdge -> Bool
+  sg-has-strict-diag edges = case edges of
+    [] -> False
+    (SGEdge i j s) : rest -> (i == j && s) || sg-has-strict-diag rest
+
+  sg-valid-self :: SizeGraph -> Bool
+  sg-valid-self g = case g of
+    SizeGraph c k sa da edges ->
+      if c /= k || sa /= da then True
+      else case sg-compose g g of
+        Some sq -> if sg-equal sq g then sg-has-strict-diag edges else True
+        None -> True
+
+  sgedge-key :: List SGEdge -> String
+  sgedge-key edges = case edges of
+    [] -> ""
+    (SGEdge s d st) : rest ->
+      nat-to-string s <> "," <> nat-to-string d <> "," <> (if st then "1;" else "0;") <> sgedge-key rest
+
+  sg-key :: SizeGraph -> String
+  sg-key g = case g of
+    SizeGraph c k sa da edges ->
+      nat-to-string c <> ":" <> nat-to-string k <> ":" <> nat-to-string sa <> ":" <> nat-to-string da <> "|" <> sgedge-key edges
+
+  sct-arities-valid :: List Nat -> Bool
+  sct-arities-valid arities = case arities of
+    [] -> True
+    a : rest -> a <= 32 && sct-arities-valid rest
+
+  sct-nth-arity :: Nat -> List Nat -> Option Nat
+  sct-nth-arity idx arities = case arities of
+    [] -> None
+    a : rest -> if idx == 0 then Some a else sct-nth-arity (idx - 1) rest
+
+  sct-graph-fits :: List Nat -> SizeGraph -> Bool
+  sct-graph-fits arities g = case g of
+    SizeGraph c k sa da _ -> case (sct-nth-arity c arities, sct-nth-arity k arities) of
+      (Some ea, Some eb) -> ea == sa && eb == da
+      other -> False
+
+  sct-seed :: List Nat -> List SizeGraph -> HashMap String SizeGraph -> List SizeGraph -> List SizeGraph -> Nat -> Option (HashMap String SizeGraph, List SizeGraph, List SizeGraph, Nat)
+  sct-seed arities calls seen work all count = case calls of
+    [] -> Some (seen, work, all, count)
+    g : rest ->
+      if not (sct-graph-fits arities g && sg-valid-self g) then None
+      else
+        let k = sg-key g in
+        case hash-map-lookup k seen of
+          Some _ -> sct-seed arities rest seen work all count
+          None ->
+            if count >= 512 then None
+            else sct-seed arities rest (hash-map-insert k g seen) (g : work) (g : all) (count + 1)
+
+  sct-push-comp :: Option SizeGraph -> HashMap String SizeGraph -> List SizeGraph -> List SizeGraph -> Nat -> Option (HashMap String SizeGraph, List SizeGraph, List SizeGraph, Nat)
+  sct-push-comp comp-opt seen work all count = case comp-opt of
+    None -> Some (seen, work, all, count)
+    Some comp ->
+      if not (sg-valid-self comp) then None
+      else
+        let k = sg-key comp in
+        case hash-map-lookup k seen of
+          Some _ -> Some (seen, work, all, count)
+          None ->
+            if count >= 512 then None
+            else Some (hash-map-insert k comp seen, comp : work, comp : all, count + 1)
+
+  sct-compose-with :: SizeGraph -> List SizeGraph -> HashMap String SizeGraph -> List SizeGraph -> List SizeGraph -> Nat -> Option (HashMap String SizeGraph, List SizeGraph, List SizeGraph, Nat)
+  sct-compose-with g scan seen work all count = case scan of
+    [] -> Some (seen, work, all, count)
+    h : rest -> case sct-push-comp (sg-compose g h) seen work all count of
+      None -> None
+      Some (s1, w1, a1, c1) -> case sct-push-comp (sg-compose h g) s1 w1 a1 c1 of
+        None -> None
+        Some (s2, w2, a2, c2) -> sct-compose-with g rest s2 w2 a2 c2
+
+  sct-loop :: List SizeGraph -> HashMap String SizeGraph -> List SizeGraph -> Nat -> Bool
+  sct-loop work seen all count = case work of
+    [] -> True
+    g : rest -> case sct-compose-with g all seen rest all count of
+      None -> False
+      Some (s1, w1, a1, c1) -> sct-loop w1 s1 a1 c1
+
+  sct-verify :: List Nat -> List SizeGraph -> Bool
+  sct-verify arities calls = case calls of
+    [] -> True
+    _ : _ ->
+      if not (sct-arities-valid arities) then False
+      else case sct-seed arities calls hash-map-empty [] [] 0 of
+        None -> False
+        Some (seen, work, all, count) -> sct-loop work seen all count
+
+  -- Core proof subcomponent origin, constructor reconstruction, and SCC helpers.
+  data CoreCtorOrigin where
+    CoreCtorOrigin :: String -> List Nat -> List (Nat, Bool) -> CoreCtorOrigin
+
+  strictify-origins :: List (Nat, Bool) -> List (Nat, Bool)
+  strictify-origins xs = case xs of
+    [] -> []
+    (col, _) : rest -> (col, True) : strictify-origins rest
+
+  core-proof-lookup-origin :: Nat -> List (Nat, List (Nat, Bool)) -> List (Nat, Bool)
+  core-proof-lookup-origin id origins = case origins of
+    [] -> []
+    (key, cols) : rest -> if id == key then cols else core-proof-lookup-origin id rest
+
+  core-proof-pattern-origins-in :: List (Nat, Bool) -> CorePattern -> List (Nat, List (Nat, Bool))
+  core-proof-pattern-origins-in base pattern = case pattern of
+    CPVar sp ty id name -> [(id, base)]
+    CPAs sp ty id name inner -> (id, base) : core-proof-pattern-origins-in base inner
+    CPConstructor sp ty symbol args result fields -> core-proof-pattern-origins-in (strictify-origins base) fields
+    CPTuple sp ty fields -> core-proof-pattern-origins-in (strictify-origins base) fields
+    CPField sp field rest -> core-proof-pattern-origins-in base field <> core-proof-pattern-origins-in base rest
+    other -> []
+
+  core-proof-field-ids :: CorePattern -> Option (List Nat)
+  core-proof-field-ids fields = case fields of
+    CPDone _ -> Some []
+    CPField _ field rest ->
+      let fid = case field of
+            CPVar _ _ id _ -> Some id
+            CPAs _ _ id _ _ -> Some id
+            other -> None in
+      (case (fid, core-proof-field-ids rest) of
+        (Some id, Some more) -> Some (id : more)
+        other -> None)
+    other -> None
+
+  core-proof-pattern-ctors :: List (Nat, Bool) -> CorePattern -> List CoreCtorOrigin
+  core-proof-pattern-ctors base pattern = case pattern of
+    CPAs sp ty id name inner -> core-proof-pattern-ctors base inner
+    CPConstructor sp ty symbol args result fields ->
+      let direct = case core-proof-field-ids fields of
+            Some ids -> [CoreCtorOrigin symbol ids base]
+            None -> [] in
+      direct <> core-proof-pattern-ctors (strictify-origins base) fields
+    CPTuple sp ty fields -> core-proof-pattern-ctors (strictify-origins base) fields
+    CPField sp field rest -> core-proof-pattern-ctors base field <> core-proof-pattern-ctors base rest
+    other -> []
+
+  core-proof-pattern-origins :: Nat -> List CorePattern -> List (Nat, List (Nat, Bool))
+  core-proof-pattern-origins column patterns = case patterns of
+    [] -> []
+    first : rest -> case first of
+      CPProof sp predicate id name -> core-proof-pattern-origins column rest
+      other -> core-proof-pattern-origins-in [(column, False)] first <> core-proof-pattern-origins (column + 1) rest
+
+  core-proof-pattern-ctors-list :: Nat -> List CorePattern -> List CoreCtorOrigin
+  core-proof-pattern-ctors-list column patterns = case patterns of
+    [] -> []
+    first : rest -> case first of
+      CPProof sp predicate id name -> core-proof-pattern-ctors-list column rest
+      other -> core-proof-pattern-ctors [(column, False)] first <> core-proof-pattern-ctors-list (column + 1) rest
+
+  core-proof-args-match-ids :: List CoreTerm -> List Nat -> List (Nat, List (Nat, Bool)) -> Bool
+  core-proof-args-match-ids args ids origins = case (args, ids) of
+    ([], []) -> True
+    (CLocal _ _ arg-id _ [] : more-args, fid : more-ids) ->
+      (arg-id == fid || (let ao = core-proof-lookup-origin arg-id origins in let fo = core-proof-lookup-origin fid origins in case (ao, fo) of ((c1, s1) : _, (c2, s2) : _) -> c1 == c2 && s1 == s2; other -> False))
+        && core-proof-args-match-ids more-args more-ids origins
+    other -> False
+
+  core-proof-ctor-match :: String -> List CoreTerm -> List (Nat, List (Nat, Bool)) -> List CoreCtorOrigin -> List (Nat, Bool)
+  core-proof-ctor-match symbol args origins ctors = case ctors of
+    [] -> []
+    (CoreCtorOrigin cname ids cols) : rest ->
+      if cname == symbol && core-proof-args-match-ids args ids origins then cols
+      else core-proof-ctor-match symbol args origins rest
+
+  core-proof-term-origins :: List (Nat, List (Nat, Bool)) -> List CoreCtorOrigin -> CoreTerm -> List (Nat, Bool)
+  core-proof-term-origins origins ctors term = case term of
+    CLocal _ _ id _ [] -> core-proof-lookup-origin id origins
+    CForget _ _ inner -> core-proof-term-origins origins ctors inner
+    CCast _ _ inner -> core-proof-term-origins origins ctors inner
+    CApply _ _ _ _ -> case structural-core-spine term [] of
+      (CUse _ _ symbol role _, args) ->
+        if role == "constructor" then core-proof-ctor-match symbol args origins ctors
+        else if symbol == "Data.List.:" || symbol == interface-global "Data.List.:" then core-proof-ctor-match global-data-core-cons args origins ctors
+        else []
+      other -> []
+    other -> []
+
+  core-proof-add-arg-edges :: Nat -> List (Nat, Bool) -> List SGEdge -> List SGEdge
+  core-proof-add-arg-edges dst-col srcs acc = case srcs of
+    [] -> acc
+    (src-col, strict) : rest -> core-proof-add-arg-edges dst-col rest (sgedge-insert src-col dst-col strict acc)
+
+  core-proof-build-edges :: Nat -> List CoreTerm -> List (Nat, List (Nat, Bool)) -> List CoreCtorOrigin -> List SGEdge -> List SGEdge
+  core-proof-build-edges dst-col arguments origins ctors acc = case arguments of
+    [] -> acc
+    arg : rest ->
+      let srcs = core-proof-term-origins origins ctors arg in
+      core-proof-build-edges (dst-col + 1) rest origins ctors (core-proof-add-arg-edges dst-col srcs acc)
+
+  core-proof-def-arity :: List CoreClause -> Option Nat
+  core-proof-def-arity clauses = case clauses of
+    [] -> None
+    CoreClause _ patterns _ : rest -> core-proof-def-arity-rest (core-proof-runtime-arity patterns) rest
+
+  core-proof-def-arity-rest :: Nat -> List CoreClause -> Option Nat
+  core-proof-def-arity-rest arity clauses = case clauses of
+    [] -> Some arity
+    CoreClause _ patterns _ : rest ->
+      if core-proof-runtime-arity patterns == arity then core-proof-def-arity-rest arity rest else None
+
+  core-proof-references :: HashMap String CoreDefinition -> CoreTerm -> List String
+  core-proof-references definitions term = case term of
+    CUse sp ty name role actuals -> case hash-map-lookup name definitions of
+      Some definition -> if scheme-concludes-prop (definition.scheme) then [name] else []
+      None -> []
+    other -> core-proof-references-in definitions (term-children term)
+
+  core-proof-references-in :: HashMap String CoreDefinition -> List CoreTerm -> List String
+  core-proof-references-in definitions terms = case terms of
+    [] -> []
+    first : rest -> core-proof-references definitions first <> core-proof-references-in definitions rest
+
+  core-proof-clause-references :: HashMap String CoreDefinition -> List CoreClause -> List String
+  core-proof-clause-references definitions clauses = case clauses of
+    [] -> []
+    CoreClause sp patterns body : rest -> core-proof-references definitions body <> core-proof-clause-references definitions rest
+
+  core-proof-gather-closure :: HashMap String CoreDefinition -> List String -> List String -> Option (List String)
+  core-proof-gather-closure definitions queue seen = case queue of
+    [] -> Some seen
+    name : rest ->
+      if total-core-has name seen then core-proof-gather-closure definitions rest seen
+      else case hash-map-lookup name definitions of
+        None -> None
+        Some definition ->
+          if not (scheme-concludes-prop (definition.scheme)) then core-proof-gather-closure definitions rest seen
+          else
+            let refs = core-proof-clause-references definitions (definition.clauses) in
+            core-proof-gather-closure definitions (refs <> rest) (name : seen)
+
+  core-proof-build-dep-graphs :: HashMap String CoreDefinition -> List String -> HashMap String (List String) -> HashMap String (List String) -> (HashMap String (List String), HashMap String (List String))
+  core-proof-build-dep-graphs definitions names forward backward = case names of
+    [] -> (forward, backward)
+    name : rest -> case hash-map-lookup name definitions of
+      None -> core-proof-build-dep-graphs definitions rest forward backward
+      Some def ->
+        let refs = core-proof-clause-references definitions (def.clauses) in
+        core-proof-build-dep-graphs definitions rest
+          (hash-map-insert name refs forward)
+          (reverse-graph-edges name refs backward)
+
+  core-proof-index-scc :: HashMap String CoreDefinition -> List String -> Nat -> List (String, (Nat, Nat)) -> List Nat -> Option (List (String, (Nat, Nat)), List Nat, List CoreDefinition)
+  core-proof-index-scc definitions names idx entries arities = case names of
+    [] -> Some (entries, reverse arities, [])
+    name : rest -> case hash-map-lookup name definitions of
+      None -> None
+      Some def -> case core-proof-def-arity (def.clauses) of
+        None -> None
+        Some arity -> case core-proof-index-scc definitions rest (idx + 1) ((name, (idx, arity)) : entries) (arity : arities) of
+          None -> None
+          Some (es, ars, defs) -> Some (es, ars, def : defs)
+
+  core-proof-lookup-callee :: List (String, (Nat, Nat)) -> String -> Option (Nat, Nat)
+  core-proof-lookup-callee entries name = case entries of
+    [] -> None
+    (k, v) : rest -> if k == name then Some v else core-proof-lookup-callee rest name
+
+  core-proof-collect-group :: (CoreDefinition -> (String -> Option (Nat, Nat)) -> Nat -> Option (List SizeGraph)) -> List (String, (Nat, Nat)) -> (String -> Option (Nat, Nat)) -> List CoreDefinition -> Option (List SizeGraph)
+  core-proof-collect-group collect-def entries callees defs = case defs of
+    [] -> Some []
+    first : rest -> case core-proof-lookup-callee entries (first.name) of
+      None -> None
+      Some (self-idx, _) -> case collect-def first callees self-idx of
+        None -> None
+        Some g1 -> case core-proof-collect-group collect-def entries callees rest of
+          None -> None
+          Some g2 -> Some (g1 <> g2)
+
+  core-proof-verify-scc :: (CoreDefinition -> (String -> Option (Nat, Nat)) -> Nat -> Option (List SizeGraph)) -> HashMap String CoreDefinition -> HashMap String (List String) -> List String -> Bool
+  core-proof-verify-scc collect-def definitions forward members = case members of
+    [] -> True
+    [single] ->
+      let has-self = total-core-has single (graph-neighbors forward single) in
+      (case core-proof-index-scc definitions [single] 0 [] [] of
+        None -> False
+        Some (entries, arities, defs) ->
+          case core-proof-collect-group collect-def entries (\n -> if has-self then core-proof-lookup-callee entries n else None) defs of
+            None -> False
+            Some graphs -> not has-self || sct-verify arities graphs)
+    many -> case core-proof-index-scc definitions many 0 [] [] of
+      None -> False
+      Some (entries, arities, defs) ->
+        case core-proof-collect-group collect-def entries (\n -> core-proof-lookup-callee entries n) defs of
+          None -> False
+          Some graphs -> sct-verify arities graphs
+
+  core-proof-verify-sccs :: (CoreDefinition -> (String -> Option (Nat, Nat)) -> Nat -> Option (List SizeGraph)) -> HashMap String CoreDefinition -> HashMap String (List String) -> HashMap String (List String) -> List String -> HashMap String (List String) -> Bool
+  core-proof-verify-sccs collect-def definitions forward backward order seen = case order of
+    [] -> True
+    name : rest -> case hash-map-lookup name seen of
+      Some _ -> core-proof-verify-sccs collect-def definitions forward backward rest seen
+      None -> case graph-finish-order backward [name] seen [] of
+        (visited, members) ->
+          core-proof-verify-scc collect-def definitions forward members
+            && core-proof-verify-sccs collect-def definitions forward backward rest visited
+
+  core-proof-verify-from-root :: (CoreDefinition -> (String -> Option (Nat, Nat)) -> Nat -> Option (List SizeGraph)) -> HashMap String CoreDefinition -> String -> Bool
+  core-proof-verify-from-root collect-def definitions root =
+    case core-proof-gather-closure definitions [root] [] of
+      None -> False
+      Some names ->
+        let (forward, backward) = core-proof-build-dep-graphs definitions names hash-map-empty hash-map-empty in
+        let (_, order) = graph-finish-order forward names hash-map-empty [] in
+        core-proof-verify-sccs collect-def definitions forward backward order hash-map-empty
