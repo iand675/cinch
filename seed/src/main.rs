@@ -1,3 +1,7 @@
+#[cfg(not(target_os = "wasi"))]
+#[global_allocator]
+static GLOBAL_ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use cinch::driver::{driver_opts, DriverOptions, Mode};
 use std::path::PathBuf;
 use std::process::exit;
@@ -141,6 +145,15 @@ command line, which the program reads with `process-args`
 ";
 
 fn main() {
+    #[cfg(not(target_os = "wasi"))]
+    unsafe {
+        extern "C" {
+            fn mi_option_set(option: libc::c_int, value: libc::c_long);
+        }
+        // mi_option_eager_commit = 3, mi_option_purge_delay = 15 (mimalloc v2)
+        mi_option_set(3, 0);
+        mi_option_set(15, 0);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (mode, rest): (Mode, &[String]) = match args.first().map(|s| s.as_str()) {
         Some("check") => (Mode::Check, &args[1..]),

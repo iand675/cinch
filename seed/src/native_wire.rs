@@ -578,6 +578,19 @@ impl Encoder<'_> {
 
     fn declarations(&self, declarations: &[Decl], unsupported: &mut BTreeSet<String>) -> R<Vec<J>> {
         let mut result = Vec::new();
+        self.declarations_stream(declarations, unsupported, |row| {
+            result.push(row);
+            Ok(())
+        })?;
+        Ok(result)
+    }
+
+    fn declarations_stream(
+        &self,
+        declarations: &[Decl],
+        unsupported: &mut BTreeSet<String>,
+        mut emit: impl FnMut(J) -> R<()>,
+    ) -> R<()> {
         let mut functions: BTreeMap<&str, Vec<&ast::Equation>> = BTreeMap::new();
         let mut mutators = BTreeSet::new();
         for decl in declarations {
@@ -661,7 +674,7 @@ impl Encoder<'_> {
                 _ => return Err(err("unsupported native declaration")),
             }))();
             match emitted {
-                Ok(Some(row)) => result.push(row),
+                Ok(Some(row)) => emit(row)?,
                 Ok(None) => {},
                 Err(_) => {
                     if let Some(member) = declaration_member(inner) { unsupported.insert(format!("{}.{}", self.home, member)); }
@@ -670,10 +683,10 @@ impl Encoder<'_> {
         }
         for member in mutators {
             if !unsupported.contains(&format!("{}.{}", self.home, member)) {
-                result.push(node("DMutator", [declaration_name(&member)]));
+                emit(node("DMutator", [declaration_name(&member)]))?;
             }
         }
-        Ok(result)
+        Ok(())
     }
 }
 fn predicate_operator(operator: &str) -> bool {
@@ -805,10 +818,18 @@ fn declaration_member(decl: &Decl) -> Option<&str> {
 /// `resolve` is the ordinary checker's definition-site lookup. It returns
 /// canonical interface-global identities (or an actual builtin spelling).
 pub(crate) fn encode(module: &ast::Module, identity: &str, source_hash: &str, bindings: &[NativeBinding], resolve: Resolver<'_>) -> R<J> {
+    let (declarations, unsupported) = encode_decls(module, identity, resolve)?;
+    finish_encode(identity, source_hash, declarations, unsupported, bindings)
+}
+
+/// Phase 1 of [`encode`]: lower `module.decls` into canonical native wire
+/// declaration rows using only header-level name resolution, so the caller may
+/// release `module.decls` before typechecking bodies.
+pub(crate) fn encode_decls(module: &ast::Module, identity: &str, resolve: Resolver<'_>) -> R<(Vec<J>, BTreeSet<String>)> {
     if module.name.text != identity { return Err(err("module identity mismatch")); }
     let encoder = Encoder { home: identity, resolve };
     let mut unsupported = BTreeSet::new();
-    let mut declarations = if module.params.is_empty() {
+    let declarations = if module.params.is_empty() {
         encoder.declarations(&module.decls, &mut unsupported)?
     } else {
         for decl in &module.decls {
@@ -816,6 +837,63 @@ pub(crate) fn encode(module: &ast::Module, identity: &str, source_hash: &str, bi
         }
         Vec::new()
     };
+    Ok((declarations, unsupported))
+}
+
+/// Streaming variant of [`encode_decls`] that writes the canonical JSON array
+/// of declaration rows directly to `writer`, encoding and dropping one
+/// declaration at a time so large modules never materialize a whole-module
+/// `Vec<JsonValue>` in RAM.
+pub(crate) fn encode_decls_to_writer(
+    module: &ast::Module,
+    identity: &str,
+    resolve: Resolver<'_>,
+    writer: &mut impl std::io::Write,
+    scratch: &mut String,
+) -> R<(usize, BTreeSet<String>)> {
+    if module.name.text != identity { return Err(err("module identity mismatch")); }
+    let encoder = Encoder { home: identity, resolve };
+    let mut unsupported = BTreeSet::new();
+    let mut written: usize = 0;
+    writer.write_all(b"[").map_err(|e| err(&format!("spill write failed: {e}")))?;
+    written += 1;
+    let mut first = true;
+    if module.params.is_empty() {
+        encoder.declarations_stream(&module.decls, &mut unsupported, |row| {
+            scratch.clear();
+            if !first {
+                scratch.push(',');
+            }
+            first = false;
+            row.write_canonical(scratch);
+            let bytes = scratch.as_bytes();
+            writer.write_all(bytes).map_err(|e| err(&format!("spill write failed: {e}")))?;
+            written += bytes.len();
+            Ok(())
+        })?;
+    } else {
+        for decl in &module.decls {
+            if let Some(member) = declaration_member(decl) { unsupported.insert(format!("{identity}.{member}")); }
+        }
+    }
+    writer.write_all(b"]").map_err(|e| err(&format!("spill write failed: {e}")))?;
+    written += 1;
+    if scratch.capacity() > 1024 * 1024 {
+        scratch.clear();
+        scratch.shrink_to_fit();
+    }
+    Ok((written, unsupported))
+}
+
+/// Phase 2 of [`encode`]: filter pre-encoded declaration rows against the
+/// finalized interface bindings and assemble the validated native module table.
+pub(crate) fn finish_encode(
+    identity: &str,
+    source_hash: &str,
+    mut declarations: Vec<J>,
+    mut unsupported: BTreeSet<String>,
+    bindings: &[NativeBinding],
+) -> R<J> {
     let portable: BTreeSet<_> = bindings.iter().map(|b| b.identity.as_str()).collect();
     for declaration in &declarations {
         if let ("DFun", [member, _]) = parts(declaration)? {

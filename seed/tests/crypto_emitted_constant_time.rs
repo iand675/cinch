@@ -79,14 +79,14 @@ fn unchanged_poly1305_chacha_and_simd_roots_have_replayable_emitted_closures() {
     for (name, arity) in [("clamp-r0", 1), ("clamp-r1", 1), ("poly-s1", 1),
         ("bump", 1), ("chacha-xor-v4", 2), ("chacha-rot-l1", 1),
         ("chacha-rot-l2", 1), ("chacha-rot-l3", 1)] {
-        let root = GlobalId(format!("Main.{name}"));
+        let root = GlobalId::from(format!("Main.{name}"));
         let schema = policy(&checked, &vec![InputPolicy::Secret; arity]);
         let receipt = certify_checked(&context, &root, &schema)
             .unwrap_or_else(|error| panic!("actual {name}: {error}"));
         verify_checked_certificate(&context, &root, &schema, &receipt).expect("independent replay");
-        assert_eq!(receipt.root, root.0);
+        assert_eq!(receipt.root, root.0.as_str());
         assert_eq!(receipt.root_abi.params.len(), arity);
-        assert!(receipt.llvm.derivations.iter().any(|facts| facts.context.function == root.0));
+        assert!(receipt.llvm.derivations.iter().any(|facts| facts.context.function == root.0.as_str()));
         assert!(receipt.llvm.derivations.iter().any(|facts| facts.secret_return));
         assert!(receipt.llvm.derivations.len() > 1, "actual wrapper/callee closure is covered");
     }
@@ -117,7 +117,7 @@ fn unchanged_actual_chacha_quarter_round_records_use_checked_register_abi() {
         contract: IntrinsicContract::PublicMemoryTrace,
     });
     for name in names {
-        let root = GlobalId(format!("Main.{name}"));
+        let root = GlobalId::from(format!("Main.{name}"));
         let receipt = certify_checked(&checked.context(), &root, &schema)
             .unwrap_or_else(|error| panic!("actual RFC 8439 root {name}: {error}"));
         assert_eq!(receipt.root_abi.params, vec![Type::Struct(vec![Type::Int(64), Type::Int(64)])]);

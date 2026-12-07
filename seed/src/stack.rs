@@ -551,6 +551,18 @@ pub fn allocate(program: &mut Program, profile: &crate::core::TargetProfile, opt
     }
     let fns = Facts::of(program, opts.widen);
     if opts.widen.consumes() {
+        #[cfg(not(target_os = "wasi"))]
+        {
+            use rayon::prelude::*;
+            program.fns.par_iter_mut().for_each(|f| {
+                if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
+                    return;
+                }
+                let mut next = crate::core::max_local(&f.body).max(f.arity()) + 1;
+                name_closure_args(&mut f.body, &fns, true, &mut next);
+            });
+        }
+        #[cfg(target_os = "wasi")]
         for f in program.fns.iter_mut() {
             if f.prim.is_some() || f.ctor.is_some() || f.meta.prim_body {
                 continue;
@@ -561,18 +573,54 @@ pub fn allocate(program: &mut Program, profile: &crate::core::TargetProfile, opt
     }
     let mut plans: BTreeMap<String, Plan> = BTreeMap::new();
     let mut report = Report { enabled: true, ..Report::default() };
-    // The analysis only reads the units, so collect the plans and write
-    // them back once.
-    let decided: Vec<(String, Plan, BTreeSet<String>)> = program
+    // The analysis only reads the units, so collect the plans in parallel
+    // and merge the per-unit reports deterministically in unit order.
+    #[cfg(not(target_os = "wasi"))]
+    let decided: Vec<(String, Plan, BTreeSet<String>, Report)> = {
+        use rayon::prelude::*;
+        program
+            .fns
+            .par_iter()
+            .filter(|f| f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body)
+            .map(|f| {
+                let mut local_report = Report::default();
+                let (plan, receivers) = unit(f, &fns, opts, &mut local_report);
+                (f.id.0.to_string(), plan, receivers, local_report)
+            })
+            .collect()
+    };
+    #[cfg(target_os = "wasi")]
+    let decided: Vec<(String, Plan, BTreeSet<String>, Report)> = program
         .fns
         .iter()
         .filter(|f| f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body)
         .map(|f| {
-            let (plan, receivers) = unit(f, &fns, opts, &mut report);
-            (f.id.0.clone(), plan, receivers)
+            let mut local_report = Report::default();
+            let (plan, receivers) = unit(f, &fns, opts, &mut local_report);
+            (f.id.0.to_string(), plan, receivers, local_report)
         })
         .collect();
-    for (unit, plan, receivers) in decided {
+    for (unit, plan, receivers, local_report) in decided {
+        report.candidates += local_report.candidates;
+        for (k, v) in local_report.refused {
+            *report.refused.entry(k).or_insert(0) += v;
+        }
+        for (k, t) in local_report.classes {
+            let e = report.classes.entry(k).or_default();
+            e.count += t.count;
+            e.bytes += t.bytes;
+        }
+        for (k, t) in local_report.positions {
+            let e = report.positions.entry(k).or_default();
+            e.count += t.count;
+            e.bytes += t.bytes;
+        }
+        report.partial.count += local_report.partial.count;
+        report.partial.bytes += local_report.partial.bytes;
+        if local_report.largest > report.largest {
+            report.largest = local_report.largest;
+            report.largest_class = local_report.largest_class;
+        }
         report.receives_frame.extend(receivers);
         if plan.is_empty() {
             continue;
@@ -624,7 +672,8 @@ fn name_closure_args(e: &mut Core, facts: &Facts, tail: bool, next: &mut usize) 
             name_closure_args(v, facts, false, next);
             name_closure_args(body, facts, tail, next);
         }
-        Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => name_closure_args(body, facts, tail, next),
+        Core::Dup(_, _, body) | Core::Drop(_, _, body) => name_closure_args(body, facts, tail, next),
+        Core::Release(rel) => { let body = &mut rel.body; name_closure_args(body, facts, tail, next) },
         Core::If(c, t, f) => {
             name_closure_args(c, facts, false, next);
             name_closure_args(&mut t.body, facts, tail, next);
@@ -718,14 +767,14 @@ impl Facts {
         let mut params = HashMap::new();
         let mut has_val_sig = BTreeSet::new();
         for f in &p.fns {
-            arity.insert(f.id.0.clone(), f.arity());
-            params.insert(f.id.0.clone(), f.repr.params.clone());
+            arity.insert(f.id.0.to_string(), f.arity());
+            params.insert(f.id.0.to_string(), f.repr.params.clone());
             if f.repr.params.iter().any(|c| c.is_val())
                 || f.repr.result.is_some_and(|c| c.is_val())
                 || f.repr.value_params.iter().any(|v| v.is_some())
                 || f.repr.value_result.is_some()
             {
-                has_val_sig.insert(f.id.0.clone());
+                has_val_sig.insert(f.id.0.to_string());
             }
             if let Some((_, fields)) = f.ctor {
                 let mut cs = f.repr.fields.clone();
@@ -734,7 +783,7 @@ impl Facts {
                     // counted, exactly as the shape map reads it.
                     cs = vec![Class::Raw; fields];
                 }
-                ctors.insert(f.id.0.clone(), (cs, f.arity(), p.plans.contains_key(&f.id.0)));
+                ctors.insert(f.id.0.to_string(), (cs, f.arity(), p.plans.contains_key(f.id.0.as_str())));
             }
         }
         Facts {
@@ -758,7 +807,7 @@ impl Facts {
         let mut primitive_globals = BTreeMap::new();
         for f in &p.fns {
             if let Some(op) = f.prim {
-                primitive_globals.insert(f.id.0.clone(), op);
+                primitive_globals.insert(f.id.0.to_string(), op);
                 primitives.insert(op.symbol(), op);
             }
             collect_frame_primitives(&f.body, &mut primitives);
@@ -809,7 +858,7 @@ impl Facts {
         while let Some(i) = queue.pop() {
             queued[i] = false;
             let f = units[i];
-            let Some(current) = self.borrowed.get(&f.id.0).filter(|modes| modes.iter().any(|mode| *mode)) else { continue };
+            let Some(current) = self.borrowed.get(f.id.0.as_str()).filter(|modes| modes.iter().any(|mode| *mode)) else { continue };
             let next = {
                 let mut scan = Scan::with_frames(&self, BTreeSet::new(), widen);
                 // These are a caller's objects, not allocations in this
@@ -826,8 +875,8 @@ impl Facts {
                         && uses.duplicated == 0 && uses.applied == 0)).collect::<Vec<_>>()
             };
             if &next == current { continue; }
-            self.borrowed.insert(f.id.0.clone(), next);
-            for &caller in callers.get(&f.id.0).into_iter().flatten() {
+            self.borrowed.insert(f.id.0.to_string(), next);
+            for &caller in callers.get(f.id.0.as_str()).into_iter().flatten() {
                 if !queued[caller] { queued[caller] = true; queue.push(caller); }
             }
         }
@@ -848,10 +897,10 @@ impl Facts {
             let mask: Vec<bool> = (0..f.arity())
                 .map(|i| {
                     counted(f.repr.params.get(i).copied().unwrap_or(Class::Raw))
-                        && !self.borrowed.get(&f.id.0).and_then(|m| m.get(i)).copied().unwrap_or(false)
+                        && !self.borrowed.get(f.id.0.as_str()).and_then(|m| m.get(i)).copied().unwrap_or(false)
                 })
                 .collect();
-            consumed.insert(f.id.0.clone(), mask);
+            consumed.insert(f.id.0.to_string(), mask);
         }
         self.consumed = consumed;
         for (sym, non_esc) in &p.imported_non_escape {
@@ -882,14 +931,14 @@ impl Facts {
         while let Some(i) = queue.pop() {
             queued[i] = false;
             let f = units[i];
-            let Some(current) = self.consumed.get(&f.id.0) else { continue };
+            let Some(current) = self.consumed.get(f.id.0.as_str()) else { continue };
             let (next, downstream) = self.summary(f, widen);
-            edges.insert(f.id.0.clone(), downstream);
+            edges.insert(f.id.0.to_string(), downstream);
             if &next == current {
                 continue;
             }
-            self.consumed.insert(f.id.0.clone(), next);
-            for &caller in callers.get(&f.id.0).into_iter().flatten() {
+            self.consumed.insert(f.id.0.to_string(), next);
+            for &caller in callers.get(f.id.0.as_str()).into_iter().flatten() {
                 if !queued[caller] {
                     queued[caller] = true;
                     queue.push(caller);
@@ -912,7 +961,7 @@ impl Facts {
         let mask = (0..f.arity())
             .map(|i| {
                 let ok = counted(f.repr.params.get(i).copied().unwrap_or(Class::Raw))
-                    && !self.borrowed.get(&f.id.0).and_then(|m| m.get(i)).copied().unwrap_or(false)
+                    && !self.borrowed.get(f.id.0.as_str()).and_then(|m| m.get(i)).copied().unwrap_or(false)
                     && s.uses.get(&i).is_some_and(|u| {
                         u.escapes() == 0 && u.duplicated == 0 && u.death + u.consumed + u.applied > 0
                     });
@@ -941,20 +990,20 @@ pub fn compute_non_escape_summaries(p: &Program) -> BTreeMap<String, Vec<bool>> 
             .map(|i| {
                 facts
                     .borrowed
-                    .get(&f.id.0)
+                    .get(f.id.0.as_str())
                     .and_then(|m| m.get(i))
                     .copied()
                     .unwrap_or(false)
                     || facts
                         .consumed
-                        .get(&f.id.0)
+                        .get(f.id.0.as_str())
                         .and_then(|m| m.get(i))
                         .copied()
                         .unwrap_or(false)
             })
             .collect();
         if mask.iter().any(|&b| b) {
-            out.insert(f.id.0.clone(), mask);
+            out.insert(f.id.0.to_string(), mask);
         }
     }
     out
@@ -969,7 +1018,7 @@ fn frame_body_available(
 ) -> bool {
     f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body
         && !foreign_imports.contains(f.id.0.as_str())
-        && !matches!(lent_entries.get(&f.id.0), Some(crate::core::LentEntry::Imported { .. }))
+        && !matches!(lent_entries.get(f.id.0.as_str()), Some(crate::core::LentEntry::Imported { .. }))
 }
 
 /// Whether a typed primitive needs a heap owner despite borrowing its argument.
@@ -1056,7 +1105,7 @@ fn collect_frame_primitives(body: &Core, out: &mut BTreeMap<String, PrimOp>) {
 /// Build the dependency worklist for transitive ordinary-function capture.
 fn collect_frame_callees(body: &Core, out: &mut BTreeSet<String>) {
     if let Core::App(head, _) = body {
-        if let Core::Global(unit, _) = &**head { out.insert(unit.0.clone()); }
+        if let Core::Global(unit, _) = &**head { out.insert(unit.0.to_string()); }
         collect_frame_callees(head, out);
     }
     for child in crate::core::child_slots_imm(body) { collect_frame_callees(child, out); }
@@ -1167,7 +1216,7 @@ fn unit(f: &FnDef, facts: &Facts, opts: &Options, report: &mut Report) -> (Plan,
         // A frame closure's apply stub releases it when it is called, so
         // the closure's own unit takes the frame arms too.
         if let Shape::Closure { fn_id, .. } = &site.shape {
-            receivers.insert(fn_id.0.clone());
+            receivers.insert(fn_id.0.to_string());
         }
         if trace {
             eprintln!(
@@ -1367,7 +1416,7 @@ fn cand_of(e: &Core, facts: &Facts) -> Option<Cand> {
     match e {
         Core::App(h, args) => {
             let Core::Ctor(g, _) = &**h else { return None };
-            let Some((fields, arity, boundary)) = facts.ctors.get(&g.0) else {
+            let Some((fields, arity, boundary)) = facts.ctors.get(g.0.as_str()) else {
                 // A constructor the program does not declare as a unit: the
                 // emitter will not lower it as one block.
                 return Some(Cand { site: None, blocked: Some(Refusal::Form), bytes: 0 });
@@ -1402,10 +1451,10 @@ fn cand_of(e: &Core, facts: &Facts) -> Option<Cand> {
             // carries the bytes such a site would have had.
             let words = 3 + env.len() as u32;
             let bytes = u64::from(words) * 8;
-            let Some(params) = facts.params.get(&fn_id.0) else {
+            let Some(params) = facts.params.get(fn_id.0.as_str()) else {
                 return Some(Cand { site: None, blocked: Some(Refusal::Form), bytes });
             };
-            if env.len() > *facts.arity.get(&fn_id.0).unwrap_or(&0) {
+            if env.len() > *facts.arity.get(fn_id.0.as_str()).unwrap_or(&0) {
                 return Some(Cand { site: None, blocked: Some(Refusal::Form), bytes });
             }
             // The closure's first three payload words are its code, arity
@@ -1413,7 +1462,7 @@ fn cand_of(e: &Core, facts: &Facts) -> Option<Cand> {
             let words = 3 + env.len() as u32;
             let saved = &params[..env.len().min(params.len())];
             let site = payload(words, 3, saved, Shape::Closure { fn_id: fn_id.clone(), env: env.len() as u32 });
-            if facts.has_val_sig.contains(&fn_id.0) {
+            if facts.has_val_sig.contains(fn_id.0.as_str()) {
                 return Some(Cand { site: Some(site), blocked: Some(Refusal::Layout), bytes: u64::from(words) * 8 });
             }
             Some(Cand { site: Some(site), blocked: None, bytes: u64::from(words) * 8 })
@@ -1657,7 +1706,8 @@ impl<'a> Scan<'a> {
                 self.branch(&f.body, 1, role, owner, tail);
                 return;
             }
-            Core::Release { block, moved, rest, body, .. } => {
+            Core::Release(rel) => {
+                let crate::core::CoreRelease { block, moved, rest, body, ..  } = &**rel;
                 self.death(block.0);
                 // A `Release` field is a pattern binder; if a `let` binder
                 // ever names one, it was stored in a block: not this pass's
@@ -1761,7 +1811,7 @@ impl<'a> Scan<'a> {
                         self.go(a, Role::Lent, None, false);
                     } else if consumed.is_some_and(|c| c[i]) {
                         if let Core::Global(g, _) = &**h {
-                            self.callee = Some(g.0.clone());
+                            self.callee = Some(g.0.to_string());
                         }
                         self.go(a, Role::Consumed, None, false);
                         self.callee = None;
@@ -1913,7 +1963,7 @@ fn class_index(why: Refusal) -> usize {
 /// retain checks and transitive noncapture analysis (`true` safe to lend a frame).
 fn callee_modes<'f>(facts: &'f Facts, head: &Core) -> Option<&'f Vec<bool>> {
     match head {
-        Core::Global(g, _) => facts.borrowed.get(&g.0),
+        Core::Global(g, _) => facts.borrowed.get(g.0.as_str()),
         Core::Prim(op) => facts.lent.get(&op.symbol()),
         _ => None,
     }
@@ -1925,7 +1975,7 @@ fn callee_modes<'f>(facts: &'f Facts, head: &Core) -> Option<&'f Vec<bool>> {
 /// them.
 fn callee_consumes<'f>(facts: &'f Facts, head: &Core) -> Option<&'f Vec<bool>> {
     match head {
-        Core::Global(g, _) => facts.consumed.get(&g.0),
+        Core::Global(g, _) => facts.consumed.get(g.0.as_str()),
         _ => None,
     }
 }

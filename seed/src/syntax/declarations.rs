@@ -10,7 +10,7 @@ fn binding_sites(decls: &mut [Decl], visit: &mut impl FnMut(&mut Name, &[RefKind
         match decl {
             Decl::Attributed { inner, .. } => binding_sites(std::slice::from_mut(inner), visit),
             Decl::ValueSig { name, .. } => visit(name, &[Value]),
-            Decl::Equation { eq, .. } => visit(&mut eq.name, &[Value]),
+            Decl::Equation { eq, .. } => visit(&mut std::sync::Arc::make_mut(eq).name, &[Value]),
             Decl::Data(data) => {
                 visit(&mut data.name, &[Type]);
                 for ctor in &mut data.ctors { visit(&mut ctor.name, &[Value]); }
@@ -386,7 +386,7 @@ pub(crate) fn function_code(spelling: &str, group: &[Decl]) -> Result<Term> {
                 if signature.is_some() { return Err(Error::plain("ambiguous owned declaration signature")); }
                 signature = Some(ty);
             }
-            Decl::Equation { eq, .. } => equations.push(eq),
+            Decl::Equation { eq, .. } => equations.push(std::sync::Arc::unwrap_or_clone(eq)),
             _ => unreachable!(),
         }
     }
@@ -423,7 +423,7 @@ pub(crate) fn function_code(spelling: &str, group: &[Decl]) -> Result<Term> {
             // Its recursion stays monomorphic within that one checked body.
             return Ok(Term::Ann(Box::new(Term::Letrec(vec![
                 LocalDecl::Eq { name: local.clone(), pats: patterns, body, span },
-            ], Box::new(Term::Var(VarPath { quals: Vec::new(), name: local })), span)), signature, span));
+            ], Box::new(Term::Var(VarPath { quals: Vec::new(), name: local })), span)), Box::new(signature), span));
         }
         Ok(Term::Letrec(vec![
             LocalDecl::Sig { name: local.clone(), ty: signature, span },
@@ -431,7 +431,7 @@ pub(crate) fn function_code(spelling: &str, group: &[Decl]) -> Result<Term> {
         ], Box::new(Term::Var(VarPath { quals: Vec::new(), name: local })), span))
     } else {
         let function = if width == 0 { body } else { Term::Lam(patterns, Box::new(body), span) };
-        Ok(Term::Ann(Box::new(function), signature, span))
+        Ok(Term::Ann(Box::new(function), Box::new(signature), span))
     }
 }
 
@@ -616,7 +616,7 @@ fn declaration(decl: &mut Decl, visit: &mut impl FnMut(&mut Name, RefKind)) {
         Decl::Conditional { inner, .. } => declaration(inner, visit),
         Decl::NameSpliced { name_tm, inner } => { term(name_tm, visit); declaration(inner, visit); }
         Decl::ValueSig { name, .. } => visit(name, RefKind::Value),
-        Decl::Equation { eq, .. } => equation(eq, visit),
+        Decl::Equation { eq, .. } => equation(std::sync::Arc::make_mut(eq), visit),
         Decl::Data(data) => {
             visit(&mut data.name, RefKind::Type);
             for ctor in &mut data.ctors { visit(&mut ctor.name, RefKind::Value); }

@@ -1264,35 +1264,120 @@ pub fn split_per_module(text: &str) -> Result<BTreeMap<String, String>, String> 
         .collect())
 }
 
-/// Write one `<Module>.ll` file per Cinch module into `directory`, returning
-/// `(module_name, ll_path)` pairs in deterministic sorted order.
-pub fn write_per_module_text(
-    text: &str,
+fn write_per_module_from_module(
+    module: &Module,
     directory: &Path,
-    promote: Option<&str>,
 ) -> Result<Vec<(String, PathBuf)>, String> {
-    fs::create_dir_all(directory)
-        .map_err(|e| format!("create {}: {e}", directory.display()))?;
-    let normalized = text.replace("\r\n", "\n");
-    let mut module = parse_module(&normalized)?;
-    promote_mutable_internal_globals(&mut module);
-    if let Some(tag) = promote {
-        promote_locals(&mut module, tag);
+    let mut definitions: HashMap<&str, &Unit> = HashMap::with_capacity(
+        module.functions.len() + module.globals.len(),
+    );
+    for unit in &module.functions {
+        definitions.insert(unit.name.as_str(), unit);
     }
-    let all_parts = per_module_parts(&module)?;
+    for unit in &module.globals {
+        definitions.insert(unit.name.as_str(), unit);
+    }
+    let mut grouped: BTreeMap<String, Vec<&Unit>> = BTreeMap::new();
+    grouped.entry("Main".into()).or_default();
+    for unit in &module.functions {
+        let mod_name = module_name_of(&unit.name);
+        grouped.entry(mod_name).or_default().push(unit);
+    }
+
     let temp = sys::TempDir::new_in(directory, ".modules-tmp-")
         .map_err(|e| format!("tempdir in {}: {e}", directory.display()))?;
-    let mut out = Vec::with_capacity(all_parts.len());
-    for (mod_name, parts) in &all_parts {
+    let mut out = Vec::with_capacity(grouped.len());
+    for (mod_name, units) in grouped {
+        let is_main = mod_name == "Main";
+        let mut refs_chunks: Vec<&str> = Vec::new();
+        let mut defined: BTreeSet<&str> = units.iter().map(|u| u.name.as_str()).collect();
+        for h in &module.header {
+            refs_chunks.push(h.as_str());
+        }
+        if is_main {
+            if !module.has_metadata_attachments {
+                for m in &module.metadata {
+                    refs_chunks.push(m.as_str());
+                }
+            }
+            for g in &module.globals {
+                refs_chunks.push(g.text.as_str());
+                defined.insert(g.name.as_str());
+            }
+            for o in &module.other {
+                refs_chunks.push(o.as_str());
+            }
+        }
+        if module.has_metadata_attachments {
+            for m in &module.metadata {
+                refs_chunks.push(m.as_str());
+            }
+        }
+        for u in &units {
+            refs_chunks.push(u.text.as_str());
+        }
+
+        let mut all_refs = BTreeSet::new();
+        for p in &refs_chunks {
+            all_refs.extend(references(p));
+        }
+        let mut pending: BinaryHeap<Reverse<String>> = BinaryHeap::new();
+        let mut discovered: BTreeSet<String> = defined.iter().map(|s| (*s).to_string()).collect();
+        for sym in all_refs {
+            if !defined.contains(sym.as_str()) {
+                discovered.insert(sym.clone());
+                pending.push(Reverse(sym));
+            }
+        }
+
+        let mut declarations: BTreeMap<String, String> = BTreeMap::new();
+        let mut copies: BTreeMap<String, &str> = BTreeMap::new();
+        while let Some(Reverse(symbol)) = pending.pop() {
+            match definitions.get(symbol.as_str()) {
+                None => {
+                    if let Some(decl) = module.declares.get(&symbol) {
+                        declarations.insert(symbol, decl.clone());
+                    } else if symbol.starts_with("llvm.") {
+                        continue;
+                    } else {
+                        return Err(format!("reference to undefined symbol {symbol}"));
+                    }
+                }
+                Some(unit) => {
+                    if unit.linkage == "internal" || unit.linkage == "private" {
+                        copies.insert(symbol, unit.text.as_str());
+                        for dep in references(&unit.text) {
+                            if discovered.insert(dep.clone()) {
+                                pending.push(Reverse(dep));
+                            }
+                        }
+                    } else if unit.kind == "function" {
+                        declarations.insert(symbol, declaration_for(&unit.text)?);
+                    } else {
+                        declarations.insert(symbol, external_declaration(unit)?);
+                    }
+                }
+            }
+        }
+
         let filename = format!("{mod_name}.ll");
         let dest = temp.path().join(&filename);
-        let mut f =
-            fs::File::create(&dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
-        for part in parts {
-            f.write_all(part.as_bytes())
+        let file = fs::File::create(&dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
+        let mut f = std::io::BufWriter::with_capacity(256 * 1024, file);
+        for chunk in &refs_chunks {
+            f.write_all(chunk.as_bytes())
                 .map_err(|e| format!("write {}: {e}", dest.display()))?;
         }
-        out.push((mod_name.clone(), directory.join(&filename)));
+        for copy in copies.values() {
+            f.write_all(copy.as_bytes())
+                .map_err(|e| format!("write {}: {e}", dest.display()))?;
+        }
+        for decl in declarations.values() {
+            f.write_all(decl.as_bytes())
+                .map_err(|e| format!("write {}: {e}", dest.display()))?;
+        }
+        f.flush().map_err(|e| format!("flush {}: {e}", dest.display()))?;
+        out.push((mod_name, directory.join(&filename)));
     }
     for (_, path) in &out {
         let src = temp.path().join(path.file_name().unwrap());
@@ -1302,6 +1387,462 @@ pub fn write_per_module_text(
     Ok(out)
 }
 
+/// Write one `<Module>.ll` file per Cinch module into `directory`, returning
+/// `(module_name, ll_path)` pairs in deterministic sorted order.
+pub fn write_per_module_text(
+    text: &str,
+    directory: &Path,
+    promote: Option<&str>,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    fs::create_dir_all(directory)
+        .map_err(|e| format!("create {}: {e}", directory.display()))?;
+    let normalized: std::borrow::Cow<'_, str> = if text.contains("\r\n") {
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    };
+    let mut module = parse_module(&normalized)?;
+    drop(normalized);
+    promote_mutable_internal_globals(&mut module);
+    if let Some(tag) = promote {
+        promote_locals(&mut module, tag);
+    }
+    write_per_module_from_module(&module, directory)
+}
+
+/// Owned variant of [`write_per_module_text`] that drops the raw LLVM IR buffer
+/// immediately after parsing into module units, avoiding holding both the raw
+/// text and the parsed module across file emission.
+pub fn write_per_module_owned(
+    text: String,
+    directory: &Path,
+    promote: Option<&str>,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    fs::create_dir_all(directory)
+        .map_err(|e| format!("create {}: {e}", directory.display()))?;
+    let mut module = if text.contains("\r\n") {
+        let normalized = text.replace("\r\n", "\n");
+        drop(text);
+        parse_module(&normalized)?
+    } else {
+        let m = parse_module(&text)?;
+        drop(text);
+        m
+    };
+    promote_mutable_internal_globals(&mut module);
+    if let Some(tag) = promote {
+        promote_locals(&mut module, tag);
+    }
+    write_per_module_from_module(&module, directory)
+}
+
+struct DiskUnit {
+    name: String,
+    linkage: String,
+    offset: u64,
+    len: usize,
+    declaration: Option<String>,
+    promoted_needle: Option<String>,
+}
+
+fn read_disk_unit(
+    file: &mut fs::File,
+    unit: &DiskUnit,
+    scratch: &mut Vec<u8>,
+) -> Result<String, String> {
+    use std::io::{Read, Seek, SeekFrom};
+    file.seek(SeekFrom::Start(unit.offset))
+        .map_err(|e| format!("seek {}: {e}", unit.name))?;
+    scratch.resize(unit.len, 0);
+    file.read_exact(scratch)
+        .map_err(|e| format!("read {}: {e}", unit.name))?;
+    let text = String::from_utf8(std::mem::take(scratch))
+        .map_err(|e| format!("utf8 {}: {e}", unit.name))?;
+    if let Some(needle) = &unit.promoted_needle {
+        Ok(text.replacen(needle, " = ", 1))
+    } else {
+        Ok(text)
+    }
+}
+
+/// Stream an LLVM IR file from disk and write one `<Module>.ll` per Cinch
+/// module into `directory` without holding the full IR text in memory.
+///
+/// Pass 1 indexes byte ranges of every `define` and `@global` with a
+/// `BufReader`, precomputing external declarations. Pass 2 streams each
+/// module's units directly from disk into `<Module>.ll`, producing output
+/// byte-for-byte identical to [`write_per_module_text`] with `promote = None`.
+pub fn write_per_module_streaming_hashed(
+    ir_path: &Path,
+    directory: &Path,
+) -> Result<Vec<(String, PathBuf, String)>, String> {
+    use std::io::{BufRead, BufReader};
+    fs::create_dir_all(directory)
+        .map_err(|e| format!("create {}: {e}", directory.display()))?;
+
+    let file = fs::File::open(ir_path)
+        .map_err(|e| format!("open {}: {e}", ir_path.display()))?;
+    let mut reader = BufReader::with_capacity(256 * 1024, file);
+
+    let mut header: Vec<String> = Vec::new();
+    let mut declares: BTreeMap<String, String> = BTreeMap::new();
+    let mut metadata: Vec<String> = Vec::new();
+    let mut other: Vec<String> = Vec::new();
+    let mut functions: Vec<DiskUnit> = Vec::new();
+    let mut globals: Vec<DiskUnit> = Vec::new();
+    let mut has_metadata_attachments = false;
+
+    let mut line_buf = String::new();
+    let mut offset: u64 = 0;
+    let mut line_no: usize = 0;
+    let mut block_buf = String::new();
+
+    loop {
+        line_buf.clear();
+        let n = reader
+            .read_line(&mut line_buf)
+            .map_err(|e| format!("read {}: {e}", ir_path.display()))?;
+        if n == 0 {
+            break;
+        }
+        let start = offset;
+        offset += n as u64;
+        line_no += 1;
+        if line_buf.trim().is_empty() {
+            continue;
+        }
+        if line_buf.starts_with("define") {
+            let Some((_, _, s_name)) = search_symbol(&line_buf) else {
+                return Err(format!("function at line {line_no} has no symbol"));
+            };
+            let name = s_name.to_string();
+            let mut linkage = String::new();
+            for word in line_buf.split_whitespace().skip(1) {
+                if !is_strip_token(word) {
+                    break;
+                }
+                if FN_LINKAGE_TOKENS.contains(&word) {
+                    linkage = word.to_string();
+                }
+            }
+            let declaration = if linkage != "internal" && linkage != "private" {
+                Some(declaration_for(&line_buf)?)
+            } else {
+                None
+            };
+            if !has_metadata_attachments && has_metadata_attachment(&line_buf) {
+                has_metadata_attachments = true;
+            }
+            let mut found_close = false;
+            loop {
+                line_buf.clear();
+                let m = reader
+                    .read_line(&mut line_buf)
+                    .map_err(|e| format!("read {}: {e}", ir_path.display()))?;
+                if m == 0 {
+                    break;
+                }
+                offset += m as u64;
+                line_no += 1;
+                if !has_metadata_attachments && has_metadata_attachment(&line_buf) {
+                    has_metadata_attachments = true;
+                }
+                if line_buf.starts_with('}') && line_buf.trim_end_matches(&['\r', '\n'][..]) == "}" {
+                    found_close = true;
+                    break;
+                }
+            }
+            if !found_close {
+                return Err(format!("function at line {line_no} has no closing brace"));
+            }
+            functions.push(DiskUnit {
+                name,
+                linkage,
+                offset: start,
+                len: (offset - start) as usize,
+                declaration,
+                promoted_needle: None,
+            });
+            continue;
+        }
+        if line_buf.starts_with("declare") || line_buf.starts_with('@') || line_buf.starts_with('!') {
+            block_buf.clear();
+            block_buf.push_str(&line_buf);
+            let (mut depth, mut quoted, mut escaped) = balance(&line_buf, 0, false, false);
+            let first_byte = line_buf.as_bytes()[0];
+            while depth != 0 || quoted {
+                line_buf.clear();
+                let m = reader
+                    .read_line(&mut line_buf)
+                    .map_err(|e| format!("read {}: {e}", ir_path.display()))?;
+                if m == 0 {
+                    let kind = match first_byte {
+                        b'@' => "global",
+                        b'!' => "metadata",
+                        _ => "declare",
+                    };
+                    return Err(format!("unterminated {kind}"));
+                }
+                offset += m as u64;
+                line_no += 1;
+                (depth, quoted, escaped) = balance(&line_buf, depth, quoted, escaped);
+                block_buf.push_str(&line_buf);
+            }
+            if first_byte == b'd' {
+                let Some((_, _, name)) = search_symbol(&block_buf) else {
+                    return Err("declare without a symbol".into());
+                };
+                declares.insert(name.to_string(), block_buf.clone());
+            } else if first_byte == b'@' {
+                let Some((end, name)) = match_symbol_at(&block_buf, 0) else {
+                    let preview: String = block_buf.chars().take(80).collect();
+                    return Err(format!("global without a symbol: {preview:?}"));
+                };
+                let symbol = block_buf[..end].to_string();
+                let name = name.to_string();
+                let (mut linkage, body_kind) = global_fields(&block_buf);
+                let mut promoted_needle = None;
+                let effective_text = if (linkage == "internal" || linkage == "private")
+                    && body_kind == "global"
+                {
+                    let needle = format!(" = {} ", linkage);
+                    if block_buf.contains(&needle) {
+                        let rewritten = block_buf.replacen(&needle, " = ", 1);
+                        linkage.clear();
+                        promoted_needle = Some(needle);
+                        std::borrow::Cow::Owned(rewritten)
+                    } else {
+                        std::borrow::Cow::Borrowed(block_buf.as_str())
+                    }
+                } else {
+                    std::borrow::Cow::Borrowed(block_buf.as_str())
+                };
+                let declaration = if linkage != "internal" && linkage != "private" {
+                    let tmp_unit = Unit {
+                        kind: "global",
+                        symbol,
+                        name: name.clone(),
+                        text: effective_text.into_owned(),
+                        linkage: linkage.clone(),
+                        body_kind,
+                    };
+                    Some(external_declaration(&tmp_unit)?)
+                } else {
+                    None
+                };
+                globals.push(DiskUnit {
+                    name,
+                    linkage,
+                    offset: start,
+                    len: (offset - start) as usize,
+                    declaration,
+                    promoted_needle,
+                });
+            } else {
+                metadata.push(block_buf.clone());
+            }
+            continue;
+        }
+        if line_buf.starts_with("attributes") {
+            header.push(line_buf.clone());
+            continue;
+        }
+        let word = first_word(&line_buf);
+        if line_buf.starts_with(';')
+            || matches!(word, "target" | "source_filename")
+            || line_buf.starts_with("module asm")
+        {
+            header.push(line_buf.clone());
+        } else if line_buf.starts_with('$')
+            || matches!(word, "uselistorder" | "uselistorder_bb")
+            || line_buf.starts_with("module ")
+        {
+            other.push(line_buf.clone());
+        } else {
+            let preview: String = line_buf.chars().take(80).collect();
+            return Err(format!("unrecognised top-level line {line_no}: {preview:?}"));
+        }
+    }
+    drop(reader);
+
+    let mut definitions: HashMap<&str, &DiskUnit> =
+        HashMap::with_capacity(functions.len() + globals.len());
+    for unit in &functions {
+        definitions.insert(unit.name.as_str(), unit);
+    }
+    for unit in &globals {
+        definitions.insert(unit.name.as_str(), unit);
+    }
+    let mut grouped: BTreeMap<String, Vec<&DiskUnit>> = BTreeMap::new();
+    grouped.entry("Main".into()).or_default();
+    for unit in &functions {
+        let mod_name = module_name_of(&unit.name);
+        grouped.entry(mod_name).or_default().push(unit);
+    }
+
+    let mut header_bytes = Vec::new();
+    let mut header_refs: Vec<String> = Vec::new();
+    for h in &header {
+        header_refs.extend(references(h));
+        header_bytes.extend_from_slice(h.as_bytes());
+    }
+    let mut metadata_bytes = Vec::new();
+    let mut metadata_refs: Vec<String> = Vec::new();
+    for m in &metadata {
+        metadata_refs.extend(references(m));
+        metadata_bytes.extend_from_slice(m.as_bytes());
+    }
+
+    let temp = sys::TempDir::new_in(directory, ".modules-tmp-")
+        .map_err(|e| format!("tempdir in {}: {e}", directory.display()))?;
+    let mut ir_file = fs::File::open(ir_path)
+        .map_err(|e| format!("reopen {}: {e}", ir_path.display()))?;
+    let mut scratch: Vec<u8> = Vec::new();
+    let mut out: Vec<(String, PathBuf, String)> = Vec::with_capacity(grouped.len());
+
+    struct HashingWriter<W> {
+        inner: W,
+        hasher: crate::sha256::Sha256,
+    }
+    impl<W: std::io::Write> std::io::Write for HashingWriter<W> {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            let n = self.inner.write(buf)?;
+            self.hasher.update(&buf[..n]);
+            Ok(n)
+        }
+        fn write_all(&mut self, buf: &[u8]) -> std::io::Result<()> {
+            self.hasher.update(buf);
+            self.inner.write_all(buf)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            self.inner.flush()
+        }
+    }
+
+    for (mod_name, units) in grouped {
+        let is_main = mod_name == "Main";
+        let filename = format!("{mod_name}.ll");
+        let dest = temp.path().join(&filename);
+        let file = fs::File::create(&dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
+        let mut f = HashingWriter {
+            inner: std::io::BufWriter::with_capacity(256 * 1024, file),
+            hasher: crate::sha256::Sha256::new(),
+        };
+
+        let mut all_refs: BTreeSet<String> = BTreeSet::new();
+        let mut defined: BTreeSet<&str> = units.iter().map(|u| u.name.as_str()).collect();
+        if is_main {
+            for g in &globals {
+                defined.insert(g.name.as_str());
+            }
+        }
+
+        all_refs.extend(header_refs.iter().cloned());
+        f.write_all(&header_bytes)
+            .map_err(|e| format!("write {}: {e}", dest.display()))?;
+        if is_main {
+            if !has_metadata_attachments {
+                all_refs.extend(metadata_refs.iter().cloned());
+                f.write_all(&metadata_bytes)
+                    .map_err(|e| format!("write {}: {e}", dest.display()))?;
+            }
+            for g in &globals {
+                let text = read_disk_unit(&mut ir_file, g, &mut scratch)?;
+                all_refs.extend(references(&text));
+                f.write_all(text.as_bytes())
+                    .map_err(|e| format!("write {}: {e}", dest.display()))?;
+                scratch = text.into_bytes();
+            }
+            for o in &other {
+                all_refs.extend(references(o));
+                f.write_all(o.as_bytes())
+                    .map_err(|e| format!("write {}: {e}", dest.display()))?;
+            }
+        }
+        if has_metadata_attachments {
+            all_refs.extend(metadata_refs.iter().cloned());
+            f.write_all(&metadata_bytes)
+                .map_err(|e| format!("write {}: {e}", dest.display()))?;
+        }
+        for u in &units {
+            let text = read_disk_unit(&mut ir_file, u, &mut scratch)?;
+            all_refs.extend(references(&text));
+            f.write_all(text.as_bytes())
+                .map_err(|e| format!("write {}: {e}", dest.display()))?;
+            scratch = text.into_bytes();
+        }
+
+        let mut pending: BinaryHeap<Reverse<String>> = BinaryHeap::new();
+        let mut discovered: BTreeSet<String> = defined.iter().map(|s| (*s).to_string()).collect();
+        for sym in all_refs {
+            if !defined.contains(sym.as_str()) {
+                discovered.insert(sym.clone());
+                pending.push(Reverse(sym));
+            }
+        }
+
+        let mut declarations: BTreeMap<String, &str> = BTreeMap::new();
+        let mut copies: BTreeMap<String, &DiskUnit> = BTreeMap::new();
+        while let Some(Reverse(symbol)) = pending.pop() {
+            match definitions.get(symbol.as_str()) {
+                None => {
+                    if let Some(decl) = declares.get(&symbol) {
+                        declarations.insert(symbol, decl.as_str());
+                    } else if symbol.starts_with("llvm.") {
+                        continue;
+                    } else {
+                        return Err(format!("reference to undefined symbol {symbol}"));
+                    }
+                }
+                Some(unit) => {
+                    if unit.linkage == "internal" || unit.linkage == "private" {
+                        copies.insert(symbol, unit);
+                        let text = read_disk_unit(&mut ir_file, unit, &mut scratch)?;
+                        for dep in references(&text) {
+                            if discovered.insert(dep.clone()) {
+                                pending.push(Reverse(dep));
+                            }
+                        }
+                        scratch = text.into_bytes();
+                    } else if let Some(decl) = &unit.declaration {
+                        declarations.insert(symbol, decl.as_str());
+                    }
+                }
+            }
+        }
+
+        for copy in copies.values() {
+            let text = read_disk_unit(&mut ir_file, copy, &mut scratch)?;
+            f.write_all(text.as_bytes())
+                .map_err(|e| format!("write {}: {e}", dest.display()))?;
+            scratch = text.into_bytes();
+        }
+        for decl in declarations.values() {
+            f.write_all(decl.as_bytes())
+                .map_err(|e| format!("write {}: {e}", dest.display()))?;
+        }
+        f.flush().map_err(|e| format!("flush {}: {e}", dest.display()))?;
+        let sha = f.hasher.hexdigest();
+        out.push((mod_name, directory.join(&filename), sha));
+    }
+    for (_, path, _) in &out {
+        let src = temp.path().join(path.file_name().unwrap());
+        fs::rename(&src, path)
+            .map_err(|e| format!("rename {} -> {}: {e}", src.display(), path.display()))?;
+    }
+    Ok(out)
+}
+
+pub fn write_per_module_streaming(
+    ir_path: &Path,
+    directory: &Path,
+) -> Result<Vec<(String, PathBuf)>, String> {
+    Ok(write_per_module_streaming_hashed(ir_path, directory)?
+        .into_iter()
+        .map(|(m, p, _)| (m, p))
+        .collect())
+}
+
 /// Read an LLVM IR file from disk and write one `<Module>.ll` per Cinch module
 /// into `directory`.
 pub fn write_per_module(
@@ -1309,9 +1850,12 @@ pub fn write_per_module(
     directory: &Path,
     promote: Option<&str>,
 ) -> Result<Vec<(String, PathBuf)>, String> {
+    if promote.is_none() {
+        return write_per_module_streaming(ir_path, directory);
+    }
     let raw = fs::read_to_string(ir_path)
         .map_err(|e| format!("read {}: {e}", ir_path.display()))?;
-    write_per_module_text(&raw, directory, promote)
+    write_per_module_owned(raw, directory, promote)
 }
 
 pub fn object_paths(directory: &Path, count: usize, stem: &str) -> Vec<PathBuf> {

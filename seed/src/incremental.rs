@@ -1408,6 +1408,7 @@ impl Session {
             &crate::driver::LinkPlan::default(),
             crate::driver::Mode::EmitIr,
             &contract_hashes,
+            None,
         )?;
         report.chain_ok = interface::verify_chain_with(&ifaces, &contract_hashes).is_ok();
 
@@ -1945,7 +1946,7 @@ impl Session {
             .iter()
             .any(|m| self.entry_modules.contains(m))
         {
-            self.main_exit = program.main.as_ref().map(|g| g.0.clone());
+            self.main_exit = program.main.as_ref().map(|g| g.0.to_string());
         }
 
         // The run's raw lists: a full run is its own canonical order.
@@ -1963,14 +1964,14 @@ impl Session {
         });
         if full {
             self.layouts.fns = segment_ids(
-                &program.fns.iter().map(|f| f.id.0.clone()).collect::<Vec<_>>(),
+                &program.fns.iter().map(|f| f.id.0.to_string()).collect::<Vec<_>>(),
                 &self.all_modules,
             );
             self.layouts.instances = segment_ids(
                 &program
                     .instances
                     .iter()
-                    .map(|i| i.id.0.clone())
+                    .map(|i| i.id.0.to_string())
                     .collect::<Vec<_>>(),
                 &self.all_modules,
             );
@@ -2002,7 +2003,7 @@ impl Session {
         // A loose (owner-less) unit the layout has never seen cannot be
         // placed by the merge: report drift so the caller falls back.
         for f in &loose {
-            if !self.layouts.fns.iter().any(|s| s.ids.contains(&f.id.0)) {
+            if !self.layouts.fns.iter().any(|s| s.ids.iter().any(|x| x == f.id.0.as_str())) {
                 drift = true;
             }
         }
@@ -2130,7 +2131,7 @@ impl Session {
     fn merged_program(&mut self) -> Result<Program> {
         if let Some(run) = self.run.clone() {
             if run.full {
-                let main_exit = self.main_exit.clone().map(crate::core::GlobalId);
+                let main_exit = self.main_exit.clone().map(crate::core::GlobalId::from);
                 let mut program = Program::from_functions(run.fns);
                 program.total_bodies = run.total_bodies;
                 program.instances = run.instances;
@@ -2157,12 +2158,12 @@ impl Session {
             plans.extend(s.plans.clone());
             foreigns.extend(s.foreigns.clone());
         }
-        let main_exit = self.main_exit.clone().map(crate::core::GlobalId);
+        let main_exit = self.main_exit.clone().map(crate::core::GlobalId::from);
         // Refresh the layout from the merged order so the next merge
         // tracks the current structure.
-        let fns_ids: Vec<String> = fns.iter().map(|f| f.id.0.clone()).collect();
+        let fns_ids: Vec<String> = fns.iter().map(|f| f.id.0.to_string()).collect();
         self.layouts.fns = segment_ids(&fns_ids, &self.all_modules);
-        let inst_ids: Vec<String> = instances.iter().map(|i| i.id.0.clone()).collect();
+        let inst_ids: Vec<String> = instances.iter().map(|i| i.id.0.to_string()).collect();
         self.layouts.instances = segment_ids(&inst_ids, &self.all_modules);
         let law_ids: Vec<String> = laws
             .iter()
@@ -2450,14 +2451,14 @@ impl Session {
                 out.insert(format!("{}.mk", i.id), item_id(ItemKind::Instance, m, &i.id));
             }
             for f in &state.fns {
-                let sym = f.id.0.clone();
-                if out.contains_key(&sym) {
+                let sym = f.id.0.to_string();
+                if out.contains_key(sym.as_str()) {
                     continue;
                 }
                 let owner = self
                     .decl_owner_of(&sym)
                     .unwrap_or_else(|| item_id(ItemKind::Value, m, &sym));
-                out.insert(sym, owner);
+                out.insert(sym.to_string(), owner);
             }
         }
         if let Some(exit) = &self.main_exit {
@@ -2949,13 +2950,13 @@ trait Identifiable {
 
 impl Identifiable for FnDef {
     fn ident(&self) -> String {
-        self.id.0.clone()
+        self.id.0.to_string()
     }
 }
 
 impl Identifiable for InstanceDef {
     fn ident(&self) -> String {
-        self.id.0.clone()
+        self.id.0.to_string()
     }
 }
 

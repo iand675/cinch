@@ -20,7 +20,7 @@ impl Arities {
         let mut arities: HashMap<_, _> = program
             .fns
             .iter()
-            .map(|f| (f.id.0.clone(), f.params.len()))
+            .map(|f| (f.id.0.to_string(), f.params.len()))
             .collect();
         arities.extend(
             program
@@ -34,11 +34,11 @@ impl Arities {
     /// The first argument count at which this head may execute a body.
     fn stage(&self, head: &Core) -> usize {
         let arity = match head {
-            Core::Global(id, _) | Core::Ctor(id, _) => self.0.get(&id.0).copied(),
+            Core::Global(id, _) | Core::Ctor(id, _) => self.0.get(id.0.as_str()).copied(),
             Core::Foreign(name) => self.0.get(name).copied(),
             Core::Prim(op) => Some(op.arity()),
             Core::Lam { fn_id, env, .. } => {
-                self.0.get(&fn_id.0).and_then(|n| n.checked_sub(env.len()))
+                self.0.get(fn_id.0.as_str()).and_then(|n| n.checked_sub(env.len()))
             }
             _ => None,
         };
@@ -205,8 +205,8 @@ mod tests {
         let arities = Arities(HashMap::from([("lambda".into(), 4)]));
         let head = Core::Lam {
             fn_id: GlobalId("lambda".into()),
-            env: vec![Core::Unit; 2],
-            classes: vec![],
+            env: vec![Core::Unit; 2].into(),
+            classes: Default::default(),
         };
         assert_eq!(arities.stage(&head), 2);
         let mut e = Core::App(Box::new(head), vec![Core::Unit; 3]);
@@ -227,7 +227,7 @@ mod tests {
     #[test]
     fn dictionary_and_nullary_results_keep_dynamic_boundaries() {
         let arities = Arities(HashMap::from([("producer".into(), 0)]));
-        let dictionary = Core::InstDict(GlobalId("dictionary".into()), vec![], vec![]);
+        let dictionary = Core::InstDict(GlobalId("dictionary".into()), Default::default(), Default::default());
         for head in [
             Core::DictProj(Box::new(dictionary), 0, None, Class::Obj),
             global("producer"),

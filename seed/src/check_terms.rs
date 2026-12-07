@@ -2092,7 +2092,7 @@ impl Checker {
                 Ok((core, res))
             }
             ast::Term::Ann(e, ty, _) => {
-                if matches!(ty, ast::Type::Forall(..)) {
+                if matches!(ty.as_ref(), ast::Type::Forall(..)) {
                     return self.infer_forall_annotation(env, e, ty);
                 }
                 let t = self.annotation_type(env, ty)?;
@@ -2102,7 +2102,7 @@ impl Checker {
                     // merely because its type can unify with a proposition.
                     return Ok((self.check(env, e, &t)?, t));
                 }
-                if matches!(ty, ast::Type::Elaborated(..))
+                if matches!(ty.as_ref(), ast::Type::Elaborated(..))
                     && !matches!(self.uni.zonk(&t), Ty::Fun(..) | Ty::Pi { .. })
                 {
                     // A native Code expectation validates the carrier without
@@ -2572,10 +2572,10 @@ impl Checker {
                                         &info.name,
                                         runtime_idx,
                                         &field_ty,
-                                    ),
+                                    ).map(Box::new),
                                     class: Class::Raw,
                                     mutable: false,
-                                    before: Vec::new(),
+                                    before: crate::core::CompactVec::new(),
                                 },
                                 // The stored observation closure.
                                 Ty::fun(Ty::Unit, field_ty.clone()),
@@ -2596,10 +2596,10 @@ impl Checker {
                                 &info.name,
                                 runtime_idx,
                                 &field_ty,
-                            ),
+                            ).map(Box::new),
                             class: Class::Raw,
                             mutable: false,
-                            before: Vec::new(),
+                            before: crate::core::CompactVec::new(),
                         },
                         field_ty.clone(),
                         before_tys,
@@ -2844,10 +2844,10 @@ impl Checker {
         let declared = if head.quals.is_empty() {
             match env.lookup_name(&head.name) {
                 Some((_, local)) => local.ty,
-                None => match self.resolve_var(head, head.span()) { Ok(v) => v.scheme.ty, Err(_) => return false },
+                None => match self.resolve_var(head, head.span()) { Ok(v) => v.scheme.ty.clone(), Err(_) => return false },
             }
         } else {
-            match self.resolve_var(head, head.span()) { Ok(v) => v.scheme.ty, Err(_) => return false }
+            match self.resolve_var(head, head.span()) { Ok(v) => v.scheme.ty.clone(), Err(_) => return false }
         };
         let mut ty = self.uni.zonk(&declared);
         for _ in 0..arguments {
@@ -3032,8 +3032,9 @@ impl Checker {
                 self.note_pattern_scope_read();
             }
         }
-        if let ast::Term::Ann(body, annotation @ ast::Type::Elaborated(..), _) = term {
-            let actual = self.annotation_type(env, annotation)?;
+        if let ast::Term::Ann(body, annotation, _) = term {
+            if matches!(annotation.as_ref(), ast::Type::Elaborated(..)) {
+                let actual = self.annotation_type(env, annotation)?;
             // An inference-created arrow is not permission to discard an
             // outer declared usage. Unify before checking when possible;
             // ordinary subsumption still validates refinements afterwards.
@@ -3053,6 +3054,7 @@ impl Checker {
             let core = checked?;
             self.check_subsume(env, term, &actual, expected)?;
             return Ok(core);
+            }
         }
         // A proposition is checked as an erased proof term (core
         // specification section 3).
@@ -3983,7 +3985,7 @@ impl Checker {
                 .with_declarations(g.declarations.clone().unwrap_or_default())));
         }
         let ty = rest;
-        let id = GlobalId(format!("{}.{}", v.module, v.name));
+        let id = GlobalId(format!("{}.{}", v.module, v.name).into());
         // A macro is monomorphic (rejected above otherwise).
         Ok((app_spine(ECore::Global(id, Vec::new()), arg_cores), ty))
     }
@@ -5926,7 +5928,7 @@ impl Checker {
             && self.term_proves_float_pred(env, &ev, &args[1], PredFn::Finite, is_f32, span)
             && (!need_nonzero || self.term_proves_float_pred(env, &ev, &args[1], PredFn::NonZero, is_f32, span))
         {
-            gid.0 = format!("Data.Machine.{target}");
+            gid.0 = format!("Data.Machine.{target}").into();
         }
     }
 
@@ -7036,7 +7038,7 @@ impl Checker {
                 None => return Err(Error::at(span, "this expression cannot appear in a dependent type")),
             },
             ast::Term::Ann(body, annotation, _) => {
-                ast::Type::IndexAnnotated(Box::new(self.term_index_input_with(body, env, lambda_bound)?), Box::new(annotation.clone()), span)
+                ast::Type::IndexAnnotated(Box::new(self.term_index_input_with(body, env, lambda_bound)?), annotation.clone(), span)
             }
             ast::Term::App(head, args, _) => {
                 if let ast::Term::Var(path) = &**head {
@@ -7485,7 +7487,7 @@ impl Checker {
         self.note_pattern_scope_read();
         let source = env.locals.iter().map(|(name, local, _)| (name.clone(), *local)).collect();
         let frozen_prop = self.proof_values_in_scope(prop, &source, &Env::default());
-        if matches!(term, ast::Term::Ann(_, ast::Type::Elaborated(..), _)) {
+        if matches!(term, ast::Term::Ann(_, ty, _) if matches!(ty.as_ref(), ast::Type::Elaborated(..))) {
             // Constructor evidence and congruence arguments enter here
             // directly. Native macro Code contracts must still be checked,
             // with the actual proposition guiding their nested proof trees.
@@ -11824,7 +11826,7 @@ impl Checker {
                     args.iter().map(|a| self.reduce_idx_fuel(a, fuel - 1)).collect();
                 if let ITerm::Fn(k) = &*f {
                     if let Some(reduced) = self.reduce_checked_index_application(
-                        &GlobalId(k.to_string()), &[], &args, fuel - 1,
+                        &GlobalId(k.to_string().into()), &[], &args, fuel - 1,
                     ) {
                         return reduced;
                     }
@@ -11843,11 +11845,11 @@ impl Checker {
                             }
                         }
                         applied.extend(args.iter().cloned());
-                        if let Some(projected) = self.reduce_checked_index_projection(&GlobalId(id.clone()), &applied, fuel - 1) {
+                        if let Some(projected) = self.reduce_checked_index_projection(&GlobalId(id.clone().into()), &applied, fuel - 1) {
                             return projected;
                         }
                         if let Some(reduced) = self.reduce_checked_index_application(
-                            &GlobalId(id.clone()), &instantiation.types, &applied, fuel - 1,
+                            &GlobalId(id.clone().into()), &instantiation.types, &applied, fuel - 1,
                         ) {
                             return reduced;
                         }
@@ -11942,7 +11944,7 @@ impl Checker {
                 _ => true,
             }
         }
-        let Some((_, body)) = self.erasure_bodies.get(&GlobalId(gid.to_string())) else {
+        let Some((_, body)) = self.erasure_bodies.get(&GlobalId(gid.to_string().into())) else {
             return false;
         };
         walk(body)
@@ -11964,7 +11966,7 @@ impl Checker {
         let by_symbol = self.top_eqs_by_symbol.get_or_init(|| {
             let mut index: HashMap<_, Vec<_>> = HashMap::new();
             for (position, (module, name, _)) in self.top_eqs.iter().enumerate() {
-                index.entry(fn_id(module, name).0).or_default().push(position);
+                index.entry(fn_id(module, name).0.to_string()).or_default().push(position);
             }
             index
         });
@@ -12022,7 +12024,7 @@ impl Checker {
         let by_symbol = self.top_eqs_by_symbol.get_or_init(|| {
             let mut index: HashMap<_, Vec<_>> = HashMap::new();
             for (position, (module, name, _)) in self.top_eqs.iter().enumerate() {
-                index.entry(fn_id(module, name).0).or_default().push(position);
+                index.entry(fn_id(module, name).0.to_string()).or_default().push(position);
             }
             index
         });
@@ -12183,7 +12185,7 @@ impl Checker {
         }
         if types.is_empty() { return Some(ITerm::Fn(id.0.clone().into())); }
         Some(ITerm::Inst(Box::new(IndexInstantiation {
-            head: IndexHead::Function(id.0.clone()),
+            head: IndexHead::Function(id.0.to_string()),
             types: types.iter().map(|ty| Self::subst_full(&self.uni.zonk(ty), substitution, &HashMap::new(), &HashMap::new())).collect(),
             dictionaries: Vec::new(), arguments: Vec::new(),
         })))
@@ -12212,13 +12214,13 @@ impl Checker {
                     if let IndexHead::Function(id) = &call.head {
                         if call.dictionaries.is_empty() && call.arguments.is_empty() {
                             if let Some(reduced) = self.reduce_checked_index_application(
-                                &GlobalId(id.clone()), &call.types, &arguments, fuel - 1,
+                                &GlobalId(id.clone().into()), &call.types, &arguments, fuel - 1,
                             ) { return Some(reduced); }
                         }
                     }
                 } else if let ITerm::Fn(id) = &head {
                     if let Some(reduced) = self.reduce_checked_index_application(
-                        &GlobalId(id.to_string()), &[], &arguments, fuel - 1,
+                        &GlobalId(id.to_string().into()), &[], &arguments, fuel - 1,
                     ) { return Some(reduced); }
                 }
                 Some(ITerm::App(Box::new(head), arguments))
@@ -13055,7 +13057,7 @@ impl Checker {
     /// as a recursive unit over the byte words (the `Bytes` prim ABI
     /// speaks boxed `Nat` indices and byte values).
     fn install_ascii_test(&mut self) -> GlobalId {
-        let gid = GlobalId(format!("<builtin>.refine-ascii-{}", self.fns.len()));
+        let gid = GlobalId(format!("<builtin>.refine-ascii-{}", self.fns.len()).into());
         // Params: the bytes word, the boxed `Nat` index.
         let b = Core::Var(LocalId(0));
         let i = Core::Var(LocalId(1));
@@ -13145,7 +13147,7 @@ impl Checker {
                 ),
             ));
         };
-        let gid = GlobalId(format!("<builtin>.refine-ascii-chars-{}", self.fns.len()));
+        let gid = GlobalId(format!("<builtin>.refine-ascii-chars-{}", self.fns.len()).into());
         // Params: the list word (LocalId 0). Inner binders: head and
         // tail of the cons (1, 2).
         let elem_ok = Core::App(
@@ -13166,8 +13168,8 @@ impl Checker {
                 CAlt::new(
                     CPat::Con {
                         tag: cons_tag,
-                        fields: vec![LocalId(1), LocalId(2)],
-                        classes: vec![Class::Raw, Class::Obj],
+                        fields: (vec![LocalId(1), LocalId(2)]).into(),
+                        classes: (vec![Class::Raw, Class::Obj]).into(),
                     },
                     Core::If(
                         Box::new(elem_ok),
@@ -13217,7 +13219,7 @@ impl Checker {
                 ),
             ));
         };
-        let gid = GlobalId(format!("<builtin>.refine-ordered-{}", self.fns.len()));
+        let gid = GlobalId(format!("<builtin>.refine-ordered-{}", self.fns.len()).into());
         // Params: the list word (LocalId 0). Inner binders: head and
         // tail of the outer cons (1, 2), head and tail of the inner
         // cons (3, 4).
@@ -13242,8 +13244,8 @@ impl Checker {
                 CAlt::new(
                     CPat::Con {
                         tag: cons_tag,
-                        fields: vec![LocalId(3), LocalId(4)],
-                        classes: vec![Class::TObj, Class::Obj],
+                        fields: (vec![LocalId(3), LocalId(4)]).into(),
+                        classes: (vec![Class::TObj, Class::Obj]).into(),
                     },
                     Core::If(
                         Box::new(elem_cmp),
@@ -13260,8 +13262,8 @@ impl Checker {
                 CAlt::new(
                     CPat::Con {
                         tag: cons_tag,
-                        fields: vec![LocalId(1), LocalId(2)],
-                        classes: vec![Class::TObj, Class::Obj],
+                        fields: (vec![LocalId(1), LocalId(2)]).into(),
+                        classes: (vec![Class::TObj, Class::Obj]).into(),
                     },
                     inner,
                 ),
@@ -13307,7 +13309,7 @@ impl Checker {
                 ),
             ));
         };
-        let gid = GlobalId(format!("<builtin>.refine-length-{}", self.fns.len()));
+        let gid = GlobalId(format!("<builtin>.refine-length-{}", self.fns.len()).into());
         // Params: the list word (LocalId 0); the cons binders (1, 2).
         let recur = Core::App(
             Box::new(Core::Global(gid.clone(), Vec::new())),
@@ -13333,8 +13335,8 @@ impl Checker {
                 CAlt::new(
                     CPat::Con {
                         tag: cons_tag,
-                        fields: vec![LocalId(1), LocalId(2)],
-                        classes: vec![Class::Raw, Class::Obj],
+                        fields: (vec![LocalId(1), LocalId(2)]).into(),
+                        classes: (vec![Class::Raw, Class::Obj]).into(),
                     },
                     succ,
                 ),
@@ -15219,7 +15221,7 @@ impl Checker {
                 let id = GlobalId(format!(
                     "{}.letrec#{}",
                     self.current_module, self.lam_counter
-                ));
+                ).into());
                 self.lam_counter += 1;
                 subs.insert(m.l, RecSub::Fun(id.clone(), captured[i].clone()));
                 unit_ids.push(Some(id));
@@ -16514,9 +16516,30 @@ impl Checker {
                     ECore::Var(l) => self.col_readings.get(l).cloned(),
                     _ => None,
                 };
+                let mut unmatched_nullary = false;
+                let mut unmatched_non_nullary = false;
+                if list_shaped {
+                    for (cname, tag) in &info.ctors {
+                        if ctor_rows[*tag].is_empty() {
+                            let ra = self
+                                .qualified
+                                .get(&(info.module.clone(), cname.clone()))
+                                .and_then(|v| match &v.kind {
+                                    ValueKind::Ctor { runtime_arity, .. } => Some(*runtime_arity),
+                                    _ => None,
+                                })
+                                .unwrap_or(1);
+                            if ra == 0 {
+                                unmatched_nullary = true;
+                            } else {
+                                unmatched_non_nullary = true;
+                            }
+                        }
+                    }
+                }
+                let default_list_fact = list_shaped && !(unmatched_nullary && unmatched_non_nullary);
                 let share_default = !var_rows.is_empty()
                     && !matches!(ty0, Ty::Mut(..))
-                    && !list_shaped
                     && !matches!(column_reading.as_ref().map(|r| &r.kind), Some(ReadingKind::Order(..)))
                     && var_rows.iter().all(|r| r.proof.is_none())
                     && info.ctors.iter().filter(|(_, tag)| ctor_rows[*tag].is_empty()).count() >= 2;
@@ -16551,7 +16574,7 @@ impl Checker {
                         // Count the shared rows once per possible constructor.
                         let branch_index = branch_weights.len();
                         if default_alt.is_none() {
-                            let key = BranchKey::Ctor { name: name.clone(), arity, list: list_shaped };
+                            let key = BranchKey::Ctor { name: name.clone(), arity, list: default_list_fact };
                             let mut branch_rows = var_rows.clone();
                             self.bind_column_facts(&mut branch_rows, &col0, &key, ctx_span)?;
                             let (core, m) = self.isolate(|s| {
@@ -16915,7 +16938,7 @@ impl Checker {
                                             nullary_arms.push((*sentinel, body));
                                         }
                                         _ => {
-                                            payload_arms.push((cplan.clone(), fields, body));
+                                            payload_arms.push((cplan.clone(), fields.into_vec(), body));
                                         }
                                     }
                                 }
@@ -17076,7 +17099,7 @@ impl Checker {
                 if self.poly_niche_plan(&info).is_some() {
                     let wrapped = ECore::App(
                         Box::new(ECore::Global(
-                            GlobalId(format!("$poly_niche_scrut${}", info.identity)),
+                            GlobalId(format!("$poly_niche_scrut${}", info.identity).into()),
                             ty_args.clone(),
                         )),
                         vec![observed],
@@ -20033,10 +20056,10 @@ impl Checker {
             None
         };
         let ty = Ty::Handler {
-            label,
+            label: Box::new(label),
             input: Box::new(input),
             output: Box::new(output),
-            eff: clause_eff,
+            eff: Box::new(clause_eff),
             resumption: Mult::Flex,
         };
         Ok((core, ty, k_binders, true, ev_handler))
@@ -20105,10 +20128,10 @@ impl Checker {
                     self.check_multishot_safety(env, span)?;
                 }
                 if abort_mask != 0 {
-                    self.active_abort_labels.push(label.clone());
+                    self.active_abort_labels.push((*label).clone());
                 }
                 if all_exact_once {
-                    self.active_exact_labels.push(label.clone());
+                    self.active_exact_labels.push((*label).clone());
                 }
                 let saved = self.enter_perf();
                 let body_res = self.check(env, handled, &input);
@@ -20216,7 +20239,7 @@ impl Checker {
         self.note_local_class(kv0_local, Class::Obj);
         let kv0 = Cont { kv: kv0_local, ty: input.clone(), frame: prompt_frame };
         self.extents.push(HandlerExtent {
-            label: label.clone(),
+            label: (*label).clone(),
             vtable: hv,
             k_binders,
             flexible,
@@ -22873,8 +22896,8 @@ fn strip_tail_resumption(e: &ECore, k: LocalId) -> ECore {
         }
         ECore::If(c, t, f) => ECore::If(
             c.clone(),
-            CBranch { weight: t.weight, body: Box::new(strip_tail_resumption(&t.body, k)) },
-            CBranch { weight: f.weight, body: Box::new(strip_tail_resumption(&f.body, k)) },
+            CBranch(Box::new(crate::core::CBranchInner { weight: t.weight, body: Box::new(strip_tail_resumption(&t.body, k)) })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: f.weight, body: Box::new(strip_tail_resumption(&f.body, k)) })),
         ),
         ECore::Case { scrut, alts } => ECore::Case {
             scrut: scrut.clone(),

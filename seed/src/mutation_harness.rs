@@ -200,11 +200,19 @@ fn collect(decl: &Decl, inherited: &[Attribute], order: &mut Vec<String>, declar
             collect(inner, &all, order, declarations);
         }
         Decl::Conditional { inner, .. } => collect(inner, inherited, order, declarations),
-        Decl::ValueSig { name, .. } | Decl::Equation { eq: Equation { name, .. }, .. } => {
+        Decl::ValueSig { name, .. } => {
             let info = declarations.entry(name.text.clone()).or_insert_with(|| { order.push(name.text.clone()); Discovery::default() });
             info.span = Some(name.span);
             info.attrs.extend_from_slice(inherited);
-            if let Decl::Equation { eq, .. } = decl { info.has_body = true; info.attrs.extend_from_slice(&eq.attrs); }
+            info.is_test = info.attrs.iter().any(|a| a.name() == "test");
+        }
+        Decl::Equation { eq, .. } => {
+            let name = &eq.name;
+            let info = declarations.entry(name.text.clone()).or_insert_with(|| { order.push(name.text.clone()); Discovery::default() });
+            info.span = Some(name.span);
+            info.attrs.extend_from_slice(inherited);
+            info.has_body = true;
+            info.attrs.extend_from_slice(&eq.attrs);
             info.is_test = info.attrs.iter().any(|a| a.name() == "test");
         }
         _ => {}
@@ -284,10 +292,10 @@ fn type_con(text: &str, span: Span) -> Type { Type::Con(path(text, span), span) 
 fn var(text: &str, span: Span) -> Term { qualified_var("", text, span) }
 fn qualified_var(owner: &str, text: &str, span: Span) -> Term { Term::Var(VarPath { quals: if owner.is_empty() { Vec::new() } else { owner.split('.').map(|s| name(s, span)).collect() }, name: name(text, span) }) }
 fn apply(head: Term, args: Vec<Term>, span: Span) -> Term { Term::App(Box::new(head), args, span) }
-fn int(value: i64, span: Span) -> Term { Term::Ann(Box::new(Term::Int(value.to_string(), span)), type_con("Int", span), span) }
+fn int(value: i64, span: Span) -> Term { Term::Ann(Box::new(Term::Int(value.to_string(), span)), Box::new(type_con("Int", span)), span) }
 fn alt(pat: Pat, body: Term, span: Span) -> Alt { Alt { attrs: Vec::new(), pat, guard: None, guard_attrs: Vec::new(), body, span } }
 fn con_pat(alias: &str, constructor: &str, args: Vec<Pat>, span: Span) -> Pat { Pat::Con(path(&format!("{alias}.{constructor}"), span), args, span) }
-fn equation(text: &str, pats: Vec<Pat>, body: Term, span: Span) -> Decl { Decl::Equation { modifier: None, eq: Equation { attrs: Vec::new(), name: name(text, span), pats, guard: None, body, locals: Vec::new(), span } } }
+fn equation(text: &str, pats: Vec<Pat>, body: Term, span: Span) -> Decl { Decl::Equation { modifier: None, eq: std::sync::Arc::new(Equation { attrs: Vec::new(), name: name(text, span), pats, guard: None, body, locals: Vec::new(), span }) } }
 fn signature(text: &str, scheme: Scheme, span: Span) -> Decl {
     let mut ty = Type::Elaborated(Box::new(Scheme::mono(scheme.ty)), span);
     if !scheme.ctx.is_empty() {
@@ -336,7 +344,7 @@ fn add_import(module: &mut Module, import: Import) {
     module.imports.push(import);
 }
 fn strict_then(value: Term, next: Term, span: Span) -> Term { Term::Case(Box::new(value), vec![alt(Pat::Wild(span), next, span)], span) }
-fn boolean_exit(value: Term, span: Span) -> Term { Term::If { cond: Box::new(value), then: Box::new(int(0, span)), els: Box::new(int(1, span)), cond_attrs: Vec::new(), then_attrs: Vec::new(), else_attrs: Vec::new(), span } }
+fn boolean_exit(value: Term, span: Span) -> Term { Term::If { cond: Box::new(value), then: Box::new(int(0, span)), els: Box::new(int(1, span)), cond_attrs: crate::core::CompactVec::new(), then_attrs: crate::core::CompactVec::new(), else_attrs: crate::core::CompactVec::new(), span } }
 fn print_then(message: Term, strings: &str, next: Term, span: Span) -> Term {
     let bytes = apply(qualified_var(strings, "string-to-bytes", span), vec![message], span);
     let write = apply(var("ioWrite", span), vec![bytes], span);

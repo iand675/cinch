@@ -38,9 +38,233 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
 
+/// Lock-free-read 4-byte interned string handle.
+///
+/// Strings are stored in an append-only 2-level slab table (up to 1,048,576
+/// unique entries) so `as_str()` / `Deref<Target = str>` is two array loads
+/// with zero locking and zero `unsafe`. `Ord` and `Hash` delegate to `str` so
+/// `BTreeMap`/`HashMap` ordering and `Borrow<str>` lookups behave identically
+/// to `String`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct InternedStr(u32);
+
+impl InternedStr {
+    const SLAB_SHIFT: u32 = 10;
+    const SLAB_LEN: usize = 1 << Self::SLAB_SHIFT;
+    const SLAB_MASK: usize = Self::SLAB_LEN - 1;
+    const MAX_SLABS: usize = 1024;
+
+    fn slabs() -> &'static [std::sync::OnceLock<Box<[std::sync::OnceLock<&'static str>; Self::SLAB_LEN]>>; Self::MAX_SLABS] {
+        static SLABS: [std::sync::OnceLock<Box<[std::sync::OnceLock<&'static str>; 1024]>>; 1024] =
+            [const { std::sync::OnceLock::new() }; 1024];
+        &SLABS
+    }
+
+    pub fn intern(s: &str) -> Self {
+        struct Table {
+            map: HashMap<&'static str, u32>,
+            next: u32,
+        }
+        static TABLE: std::sync::OnceLock<std::sync::Mutex<Table>> = std::sync::OnceLock::new();
+        let mutex = TABLE.get_or_init(|| {
+            std::sync::Mutex::new(Table {
+                map: HashMap::with_capacity(4096),
+                next: 0,
+            })
+        });
+        let mut guard = mutex.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&id) = guard.map.get(s) {
+            return Self(id);
+        }
+        let id = guard.next;
+        let slab_idx = (id >> Self::SLAB_SHIFT) as usize;
+        let slot_idx = (id as usize) & Self::SLAB_MASK;
+        assert!(slab_idx < Self::MAX_SLABS, "InternedStr table exhausted (>1M unique symbols)");
+        let leaked: &'static str = Box::leak(s.to_owned().into_boxed_str());
+        let slab = Self::slabs()[slab_idx].get_or_init(|| {
+            let mut v = Vec::with_capacity(Self::SLAB_LEN);
+            for _ in 0..Self::SLAB_LEN {
+                v.push(std::sync::OnceLock::new());
+            }
+            v.into_boxed_slice().try_into().ok().unwrap()
+        });
+        let _ = slab[slot_idx].set(leaked);
+        guard.map.insert(leaked, id);
+        guard.next = id + 1;
+        Self(id)
+    }
+
+    #[inline]
+    pub fn as_str(self) -> &'static str {
+        let slab_idx = (self.0 >> Self::SLAB_SHIFT) as usize;
+        let slot_idx = (self.0 as usize) & Self::SLAB_MASK;
+        Self::slabs()[slab_idx]
+            .get()
+            .expect("valid InternedStr slab")
+            [slot_idx]
+            .get()
+            .expect("valid InternedStr slot")
+    }
+}
+
+impl Default for InternedStr {
+    fn default() -> Self {
+        Self::intern("")
+    }
+}
+
+impl std::ops::Deref for InternedStr {
+    type Target = str;
+    #[inline]
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for InternedStr {
+    #[inline]
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl Borrow<str> for InternedStr {
+    #[inline]
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl Hash for InternedStr {
+    #[inline]
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
+impl PartialOrd for InternedStr {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for InternedStr {
+    #[inline]
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        if self.0 == other.0 {
+            std::cmp::Ordering::Equal
+        } else {
+            self.as_str().cmp(other.as_str())
+        }
+    }
+}
+
+impl fmt::Display for InternedStr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl fmt::Debug for InternedStr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl From<&str> for InternedStr {
+    #[inline]
+    fn from(s: &str) -> Self {
+        Self::intern(s)
+    }
+}
+
+impl From<String> for InternedStr {
+    #[inline]
+    fn from(s: String) -> Self {
+        Self::intern(&s)
+    }
+}
+
+impl From<&String> for InternedStr {
+    #[inline]
+    fn from(s: &String) -> Self {
+        Self::intern(s)
+    }
+}
+
+impl PartialEq<str> for InternedStr {
+    #[inline]
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for InternedStr {
+    #[inline]
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for InternedStr {
+    #[inline]
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl PartialEq<InternedStr> for String {
+    #[inline]
+    fn eq(&self, other: &InternedStr) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl PartialEq<InternedStr> for &str {
+    #[inline]
+    fn eq(&self, other: &InternedStr) -> bool {
+        *self == other.as_str()
+    }
+}
+
+impl From<InternedStr> for String {
+    #[inline]
+    fn from(s: InternedStr) -> Self {
+        s.as_str().to_owned()
+    }
+}
+
+impl serde::Serialize for InternedStr {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 /// A resolved code generation unit name, e.g. `"Prelude.natAdd"`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct GlobalId(pub String);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GlobalId(pub InternedStr);
+
+impl GlobalId {
+    #[inline]
+    pub fn new(s: impl AsRef<str>) -> Self {
+        Self(InternedStr::intern(s.as_ref()))
+    }
+}
+
+impl From<String> for GlobalId {
+    #[inline]
+    fn from(s: String) -> Self {
+        Self(InternedStr::intern(&s))
+    }
+}
+
+impl From<&str> for GlobalId {
+    #[inline]
+    fn from(s: &str) -> Self {
+        Self(InternedStr::intern(s))
+    }
+}
 
 impl fmt::Display for GlobalId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -67,6 +291,135 @@ pub(crate) fn symbol_in_modules<S: Borrow<str> + Eq + Hash>(
 /// A local binder identity, unique within a function body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LocalId(pub usize);
+
+/// Compact 8-byte vector wrapper (`Option<Box<Vec<T>>>`) used in large `Core`
+/// variants so `sizeof(Core)` stays small while empty vectors allocate nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CompactVec<T>(Option<Box<Vec<T>>>);
+
+impl<T> Default for CompactVec<T> {
+    fn default() -> Self {
+        Self(None)
+    }
+}
+
+impl<T> CompactVec<T> {
+    pub fn new() -> Self {
+        Self(None)
+    }
+
+    pub fn push(&mut self, value: T) {
+        self.0.get_or_insert_with(|| Box::new(Vec::new())).push(value);
+    }
+
+    pub fn pop(&mut self) -> Option<T> {
+        self.0.as_mut().and_then(|v| v.pop())
+    }
+
+    pub fn clear(&mut self) {
+        self.0 = None;
+    }
+
+    pub fn retain<F: FnMut(&T) -> bool>(&mut self, f: F) {
+        if let Some(v) = self.0.as_mut() {
+            v.retain(f);
+            if v.is_empty() {
+                self.0 = None;
+            }
+        }
+    }
+
+    pub fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) {
+        let mut iter = iter.into_iter();
+        if let Some(first) = iter.next() {
+            let v = self.0.get_or_insert_with(|| Box::new(Vec::new()));
+            v.push(first);
+            v.extend(iter);
+        }
+    }
+
+    pub fn as_slice(&self) -> &[T] {
+        self.0.as_deref().map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        self.0.as_deref_mut().map(Vec::as_mut_slice).unwrap_or(&mut [])
+    }
+
+    pub fn into_vec(self) -> Vec<T> {
+        self.0.map(|b| *b).unwrap_or_default()
+    }
+
+    pub fn shrink_to_fit(&mut self) {
+        if let Some(v) = self.0.as_mut() {
+            if v.is_empty() {
+                self.0 = None;
+            } else {
+                v.shrink_to_fit();
+            }
+        }
+    }
+
+    pub fn reserve(&mut self, additional: usize) {
+        if additional > 0 {
+            self.0.get_or_insert_with(|| Box::new(Vec::new())).reserve(additional);
+        }
+    }
+}
+
+impl<T> From<Vec<T>> for CompactVec<T> {
+    fn from(v: Vec<T>) -> Self {
+        if v.is_empty() {
+            Self(None)
+        } else {
+            Self(Some(Box::new(v)))
+        }
+    }
+}
+
+impl<T> FromIterator<T> for CompactVec<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        let v: Vec<T> = iter.into_iter().collect();
+        Self::from(v)
+    }
+}
+
+impl<T> std::ops::Deref for CompactVec<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        self.as_slice()
+    }
+}
+
+impl<T> std::ops::DerefMut for CompactVec<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        self.as_mut_slice()
+    }
+}
+
+impl<T> IntoIterator for CompactVec<T> {
+    type Item = T;
+    type IntoIter = std::vec::IntoIter<T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.into_vec().into_iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a CompactVec<T> {
+    type Item = &'a T;
+    type IntoIter = std::slice::Iter<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
+impl<'a, T> IntoIterator for &'a mut CompactVec<T> {
+    type Item = &'a mut T;
+    type IntoIter = std::slice::IterMut<'a, T>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_mut_slice().iter_mut()
+    }
+}
 
 /// A join point identity, unique within a function body and disjoint from
 /// the local ids (a join is not a value and cannot be passed, stored or
@@ -2783,13 +3136,13 @@ pub enum CPat {
     /// Zero-arity constructor; `tag` selects the branch. `classes` is
     /// parallel to `fields` (each field binder's class, resolved against
     /// the scrutinee's type); it is empty only before lowering.
-    Con { tag: usize, fields: Vec<LocalId>, classes: Vec<Class> },
+    Con { tag: usize, fields: CompactVec<LocalId>, classes: CompactVec<Class> },
 }
 
 impl CPat {
     /// A constructor pattern whose field classes lowering fills in.
     pub fn con(tag: usize, fields: Vec<LocalId>) -> CPat {
-        CPat::Con { tag, fields, classes: Vec::new() }
+        CPat::Con { tag, fields: fields.into(), classes: CompactVec::new() }
     }
 }
 
@@ -2797,10 +3150,40 @@ impl CPat {
 /// compiled comparison) with its optional weight beside it (attribute
 /// annotations specification section 2.1: a weight is a property of the
 /// alternative itself, never a parallel list on the decision node).
+/// Inner storage of [`CBranch`], boxed so `CBranch<B>` is 8 bytes and
+/// `Core::If` stays within the 32-byte payload budget (`sizeof(Core) == 40`).
 #[derive(Clone, Debug)]
-pub struct CBranch<B> {
+pub struct CBranchInner<B> {
     pub weight: Option<u32>,
     pub body: Box<B>,
+}
+
+#[derive(Clone, Debug)]
+pub struct CBranch<B>(pub Box<CBranchInner<B>>);
+
+impl<B> std::ops::Deref for CBranch<B> {
+    type Target = CBranchInner<B>;
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl<B> std::ops::DerefMut for CBranch<B> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+/// Boxed payload for [`Core::Release`] so `sizeof(Core)` stays at 40 bytes.
+#[derive(Clone, Debug)]
+pub struct CoreRelease {
+    pub block: LocalId,
+    pub moved: CompactVec<(LocalId, Class)>,
+    pub rest: CompactVec<(LocalId, Class)>,
+    pub token: Option<LocalId>,
+    pub body: Box<Core>,
 }
 
 /// One alternative of a `case` decision point, weight beside it (same
@@ -2815,13 +3198,13 @@ pub struct CAlt<B> {
 impl<B> CBranch<B> {
     /// An unweighted branch.
     pub fn new(body: B) -> Self {
-        CBranch { weight: None, body: Box::new(body) }
+        CBranch(Box::new(CBranchInner { weight: None, body: Box::new(body) }))
     }
 
     /// A weighted branch (weight is `Some` exactly when the decision
     /// point is fully annotated).
     pub fn weighted(weight: Option<u32>, body: B) -> Self {
-        CBranch { weight, body: Box::new(body) }
+        CBranch(Box::new(CBranchInner { weight, body: Box::new(body) }))
     }
 }
 
@@ -2845,7 +3228,7 @@ pub enum Core {
     /// A wide scalar constant (`I128`/`U128`, `design/wide-scalars.md`):
     /// the value's 128-bit two's complement bit pattern. Its class is
     /// `Wide`; code generation emits it as an `i128` operand.
-    Wide(u128),
+    Wide(Box<u128>),
     /// Mathematical `Nat`/`Int` constant, carried as a decimal digit
     /// string with an optional leading `-` (`nat` selects the `Nat`
     /// runtime). Code generation folds a value in the runtime's immediate
@@ -2909,7 +3292,7 @@ pub enum Core {
     DictProj(Box<Core>, usize, Option<Box<MethodSite>>, Class),
     /// Record field projection: load the field from the record block
     /// (uniform-word slot, or the recorded offset for boundary layouts).
-    Proj(Box<Core>, ProjField),
+    Proj(Box<Core>, Box<ProjField>),
     /// Borrowed identity test on a `KIND_CLOSURE` block: returns `Bool` (`Raw`
     /// `0`/`1`) true iff word 0 equals `ptrtoint(ptr @"<fn_id>.app")` and word 2
     /// (`filled_words`) equals `env_len`. Used by lambda-set devirtualization
@@ -2934,7 +3317,7 @@ pub enum Core {
     },
     /// Instance dictionary construction: call the instance's `mk` unit,
     /// with the class vector of the instance's own type parameters.
-    InstDict(GlobalId, Vec<Core>, Vec<Class>),
+    InstDict(GlobalId, CompactVec<Core>, CompactVec<Class>),
     /// Curried application spine with at least one argument.
     App(Box<Core>, Vec<Core>),
     /// Hoisted lambda: create a closure over `env` for function `fn_id`,
@@ -2942,7 +3325,7 @@ pub enum Core {
     /// `classes` is the hoisted unit's instantiation vector: the
     /// enclosing definition's identity vector at lowering, substituted
     /// when unfolding copies the closure into another unit.
-    Lam { fn_id: GlobalId, env: Vec<Core>, classes: Vec<Class> },
+    Lam { fn_id: GlobalId, env: CompactVec<Core>, classes: CompactVec<Class> },
     /// `let`, with the binder's class.
     Let(LocalId, Class, Box<Core>, Box<Core>),
     /// A join point: `body` is the join's code, reached only by a `Jump` of
@@ -2977,7 +3360,7 @@ pub enum Core {
     /// branch to it: no closure, no frame, no call.
     Join {
         id: JoinId,
-        params: Vec<(LocalId, Class)>,
+        params: CompactVec<(LocalId, Class)>,
         body: Box<Core>,
         rest: Box<Core>,
     },
@@ -3060,13 +3443,7 @@ pub enum Core {
     /// own word on the unique path, where the block is kept instead of
     /// freed, and to 0 otherwise. The body then holds one `Reuse` of that
     /// token, which writes a new constructor into the cell.
-    Release {
-        block: LocalId,
-        moved: Vec<(LocalId, Class)>,
-        rest: Vec<(LocalId, Class)>,
-        token: Option<LocalId>,
-        body: Box<Core>,
-    },
+    Release(Box<CoreRelease>),
     /// Reuse a dying constructor's cell for a new constructor (Lean 4's
     /// `reuse`, `src/Lean/Compiler/IR/ResetReuse.lean`; the same construct
     /// as Idris 2's RefC drop-and-reuse): allocate `ctor` from `args`, in
@@ -3090,7 +3467,7 @@ pub enum Core {
     /// every word. This is Lean's `partitionSelfSets`
     /// (`src/Lean/Compiler/LCNF/ExpandResetReuse.lean`), and the list is
     /// sorted and deduplicated.
-    Reuse { token: LocalId, ctor: GlobalId, args: Vec<Core>, already_set: Vec<u32> },
+    Reuse { token: LocalId, ctor: GlobalId, args: CompactVec<Core>, already_set: CompactVec<u32> },
     /// A typed quotation template under construction (staging): the
     /// template carrying `SpliceHole` placeholders plus the elaborated
     /// splice expressions, evaluated when the quote is constructed
@@ -3101,7 +3478,7 @@ pub enum Core {
     /// compile time only.
     Quote {
         template: Box<crate::ast::Term>,
-        holes: Vec<Core>,
+        holes: CompactVec<Core>,
         body: Option<Box<Core>>,
     },
     /// A `quoteDecls` template under construction (modules specification
@@ -3109,9 +3486,9 @@ pub enum Core {
     /// rules). `name_holes` marks the holes that fill declaration name
     /// slots (D46 name splices).
     DeclsQuote {
-        template: Vec<crate::ast::Decl>,
-        holes: Vec<Core>,
-        name_holes: Vec<usize>,
+        template: CompactVec<crate::ast::Decl>,
+        holes: CompactVec<Core>,
+        name_holes: CompactVec<usize>,
     },
     /// A macro argument's raw token tree: a `Syntax` value.
     SyntaxLit(Vec<crate::lexer::Token>, crate::syntax::SyntaxScope),
@@ -3353,7 +3730,7 @@ impl StageOp {
             SyntaxParseDeclarations => "syntax-parse-declarations",
 
         };
-        GlobalId(format!("<builtin>.Stage.{n}"))
+        GlobalId(format!("<builtin>.Stage.{n}").into())
     }
 }
 
@@ -4009,7 +4386,7 @@ pub struct FnContract {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjField {
     pub slot: usize,
-    pub access: Option<FieldAccess>,
+    pub access: Option<Box<FieldAccess>>,
     pub class: Class,
     pub mutable: bool,
     /// The classes of the runtime fields before `slot`, when one of them
@@ -4017,7 +4394,7 @@ pub struct ProjField {
     /// payload words, so the field's word offset is `slot` plus the wide
     /// classes here. Empty means every earlier field is one word, which
     /// is every projection but a record's or a tuple's.
-    pub before: Vec<Class>,
+    pub before: CompactVec<Class>,
 }
 
 pub(crate) const MUTABLE_CELL: &str = "<builtin>.MutCell";
@@ -4030,7 +4407,7 @@ impl ProjField {
     }
 
     pub fn slot(slot: usize, class: Class) -> ProjField {
-        ProjField { slot, access: None, class, mutable: false, before: Vec::new() }
+        ProjField { slot, access: None, class, mutable: false, before: CompactVec::new() }
     }
 
     /// The payload word the field starts at: sum of word widths of all fields before it.
@@ -4386,9 +4763,162 @@ pub struct FnDef {
     pub repr: UnitRepr,
 }
 
+impl CPat {
+    pub fn shrink_to_fit(&mut self) {
+        if let CPat::Con { fields, classes, .. } = self {
+            fields.shrink_to_fit();
+            classes.shrink_to_fit();
+        }
+    }
+}
+
+impl Core {
+    /// Recursively release spare capacity in all inner `Vec`/`String`/`CompactVec` buffers.
+    pub fn shrink_to_fit(&mut self) {
+        match self {
+            Core::ConstBig { digits, .. } => digits.shrink_to_fit(),
+            Core::ConstBytes(bytes) => bytes.shrink_to_fit(),
+            Core::ConstString { bytes, .. } => bytes.shrink_to_fit(),
+            Core::ConstSym(s) | Core::Foreign(s) | Core::StrLit(s) => s.shrink_to_fit(),
+            Core::Global(_, classes) | Core::Ctor(_, classes) => classes.shrink_to_fit(),
+            Core::DictProj(e, _, site, _) => {
+                e.shrink_to_fit();
+                if let Some(s) = site.as_mut() {
+                    s.class.shrink_to_fit();
+                    s.own.shrink_to_fit();
+                }
+            }
+            Core::Proj(e, field) => {
+                e.shrink_to_fit();
+                field.before.shrink_to_fit();
+            }
+            Core::ClosureIs { closure, .. } | Core::ClosureEnv { closure, .. } => {
+                closure.shrink_to_fit();
+            }
+            Core::InstDict(_, args, classes) => {
+                for a in args.as_mut_slice() {
+                    a.shrink_to_fit();
+                }
+                args.shrink_to_fit();
+                classes.shrink_to_fit();
+            }
+            Core::App(head, args) => {
+                head.shrink_to_fit();
+                for a in args.iter_mut() {
+                    a.shrink_to_fit();
+                }
+                args.shrink_to_fit();
+            }
+            Core::Lam { env, classes, .. } => {
+                for a in env.as_mut_slice() {
+                    a.shrink_to_fit();
+                }
+                env.shrink_to_fit();
+                classes.shrink_to_fit();
+            }
+            Core::Let(_, _, v, b) => {
+                v.shrink_to_fit();
+                b.shrink_to_fit();
+            }
+            Core::Join { params, body, rest, .. } => {
+                params.shrink_to_fit();
+                body.shrink_to_fit();
+                rest.shrink_to_fit();
+            }
+            Core::Jump { args, .. } => {
+                for a in args.iter_mut() {
+                    a.shrink_to_fit();
+                }
+                args.shrink_to_fit();
+            }
+            Core::If(c, t, e) => {
+                c.shrink_to_fit();
+                t.body.shrink_to_fit();
+                e.body.shrink_to_fit();
+            }
+            Core::Case { scrut, alts } => {
+                scrut.shrink_to_fit();
+                for alt in alts.iter_mut() {
+                    alt.pat.shrink_to_fit();
+                    alt.body.shrink_to_fit();
+                }
+                alts.shrink_to_fit();
+            }
+            Core::Demand(e, _)
+            | Core::LazyInit(_, e)
+            | Core::BoxInit(_, e, _)
+            | Core::BoxGet(e, _)
+            | Core::BoxClear(e, _)
+            | Core::RefSet(_, e, _)
+            | Core::Dup(_, _, e)
+            | Core::Drop(_, _, e) => e.shrink_to_fit(),
+            Core::Release(r) => {
+                r.moved.shrink_to_fit();
+                r.rest.shrink_to_fit();
+                r.body.shrink_to_fit();
+            }
+            Core::Reuse { args, already_set, .. } => {
+                for a in args.as_mut_slice() {
+                    a.shrink_to_fit();
+                }
+                args.shrink_to_fit();
+                already_set.shrink_to_fit();
+            }
+            Core::Quote { holes, body, .. } => {
+                for h in holes.as_mut_slice() {
+                    h.shrink_to_fit();
+                }
+                holes.shrink_to_fit();
+                if let Some(b) = body.as_mut() {
+                    b.shrink_to_fit();
+                }
+            }
+            Core::DeclsQuote { template, holes, name_holes } => {
+                template.shrink_to_fit();
+                for h in holes.as_mut_slice() {
+                    h.shrink_to_fit();
+                }
+                holes.shrink_to_fit();
+                name_holes.shrink_to_fit();
+            }
+            Core::SyntaxLit(tokens, _) => tokens.shrink_to_fit(),
+            Core::Int(_)
+            | Core::Wide(_)
+            | Core::Bool(_)
+            | Core::Unit
+            | Core::Var(_)
+            | Core::SpliceVal(_)
+            | Core::Prim(_)
+            | Core::LazyAlloc
+            | Core::BoxAlloc
+            | Core::Fault
+            | Core::EvAllocEntry
+            | Core::Bubble
+            | Core::Zero(_) => {}
+        }
+    }
+}
+
 impl FnDef {
     pub fn arity(&self) -> usize {
         self.params.len()
+    }
+
+    /// Release spare heap capacity across the function's body and metadata vectors.
+    pub fn shrink_to_fit(&mut self) {
+        self.body.shrink_to_fit();
+        self.params.shrink_to_fit();
+        for p in &mut self.params {
+            p.shrink_to_fit();
+        }
+        self.repr.params.shrink_to_fit();
+        self.repr.fields.shrink_to_fit();
+        self.meta.linear.shrink_to_fit();
+        self.meta.unique_params.shrink_to_fit();
+        self.meta.immortal_params.shrink_to_fit();
+        self.meta.pure_arrows.shrink_to_fit();
+        self.meta.dicts.shrink_to_fit();
+        self.meta.contract.params.shrink_to_fit();
     }
 }
 
@@ -4557,6 +5087,8 @@ pub struct Program {
     pub repr_sites: Vec<OptSite>,
     /// Zero-initialized POD static and thread-local storage definitions.
     pub statics: Vec<StaticDef>,
+    /// True once `crate::wide::insert_edges` has already run on this program.
+    pub(crate) wide_edges_inserted: bool,
 }
 
 /// Resolved process-wide global allocator configuration.
@@ -4647,6 +5179,7 @@ impl Program {
             repr_assumptions: Vec::new(),
             repr_sites: Vec::new(),
             statics: Vec::new(),
+            wide_edges_inserted: false,
         }
     }
 
@@ -4698,6 +5231,7 @@ impl Program {
             repr_assumptions: self.repr_assumptions.clone(),
             repr_sites: self.repr_sites.clone(),
             statics: self.statics.clone(),
+            wide_edges_inserted: self.wide_edges_inserted,
         }
     }
 }
@@ -4933,9 +5467,9 @@ fn scan_unit_of(
 ) -> Option<(String, usize)> {
     match e {
         Core::Global(id, _) | Core::Ctor(id, _) => fns
-            .get(&id.0)
-            .or_else(|| insts.get(&id.0))
-            .map(|a| (id.0.clone(), *a)),
+            .get(id.0.as_str())
+            .or_else(|| insts.get(id.0.as_str()))
+            .map(|a| (id.0.to_string(), *a)),
         Core::Prim(op) => Some((op.symbol(), op.arity())),
         Core::Foreign(n) => foreigns.get(n).map(|p| (n.clone(), p.arity())),
         _ => None,
@@ -5174,7 +5708,7 @@ pub(crate) fn tail_groups(program: &Program) -> Vec<(TailGroup, Option<usize>)> 
                 }
             });
         }
-        let names = members.iter().map(|&member| functions[member].id.0.clone()).collect();
+        let names = members.iter().map(|&member| functions[member].id.0.to_string()).collect();
         let mark = fallback.map_or_else(|| "marked".into(), |reason| format!("fallback ({reason})"));
         groups.push((TailGroup { members: names, mark }, widen.then_some(width)));
     }
@@ -5205,7 +5739,7 @@ pub fn calls_to(
     let mut fns: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut insts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for f in &program.fns {
-        fns.insert(f.id.0.clone(), f.arity());
+        fns.insert(f.id.0.to_string(), f.arity());
     }
     for i in &program.instances {
         insts.insert(format!("{}.mk", i.id.0), i.subdict_count);
@@ -5243,8 +5777,8 @@ fn calls_walk(
         | Core::SpliceVal(_) | Core::Fault | Core::EvAllocEntry | Core::Bubble | Core::Zero(_) | Core::LazyAlloc | Core::BoxAlloc
         | Core::SyntaxLit(..) | Core::StrLit(_) => {}
         Core::Reuse { ctor, args, .. } => {
-            if callees.contains(&ctor.0) {
-                out.push(CallSite { callee: ctor.0.clone(), tail: false });
+            if callees.contains(ctor.0.as_str()) {
+                out.push(CallSite { callee: ctor.0.to_string(), tail: false });
             }
             for a in args {
                 calls_walk(a, false, fns, insts, foreigns, callees, out);
@@ -5305,8 +5839,11 @@ fn calls_walk(
         Core::BoxInit(_, v, _) | Core::LazyInit(_, v) | Core::RefSet(_, v, _) => {
             calls_walk(v, false, fns, insts, foreigns, callees, out)
         }
-        Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => {
+        Core::Dup(_, _, body) | Core::Drop(_, _, body) => {
             calls_walk(body, tail, fns, insts, foreigns, callees, out)
+        }
+        Core::Release(r) => {
+            calls_walk(&r.body, tail, fns, insts, foreigns, callees, out)
         }
         Core::If(c, t, fe) => {
             calls_walk(c, false, fns, insts, foreigns, callees, out);
@@ -6408,10 +6945,13 @@ fn walk_identities(e: &Core, f: &mut impl FnMut(LocalId), join: &mut impl FnMut(
         | Core::Ctor(..) | Core::Prim(_) | Core::Foreign(_) | Core::SpliceVal(_) | Core::Fault | Core::EvAllocEntry | Core::Bubble | Core::Zero(_) | Core::LazyAlloc | Core::BoxAlloc | Core::SyntaxLit(..)
         | Core::StrLit(_) => {}
         Core::DictProj(d, ..) | Core::Proj(d, _) | Core::ClosureIs { closure: d, .. } | Core::ClosureEnv { closure: d, .. } | Core::Demand(d, _) => walk_identities(d, f, join),
-        Core::InstDict(_, args, _) | Core::App(_, args) => {
-            if let Core::App(h, _) = e {
-                walk_identities(h, f, join);
+        Core::InstDict(_, args, _) => {
+            for a in args {
+                walk_identities(a, f, join);
             }
+        }
+        Core::App(h, args) => {
+            walk_identities(h, f, join);
             for a in args {
                 walk_identities(a, f, join);
             }
@@ -6457,7 +6997,8 @@ fn walk_identities(e: &Core, f: &mut impl FnMut(LocalId), join: &mut impl FnMut(
             f(*l);
             walk_identities(body, f, join);
         }
-        Core::Release { block, moved, rest, token, body } => {
+        Core::Release(rel) => {
+            let crate::core::CoreRelease { block, moved, rest, token, body  } = &**rel;
             f(*block);
             moved.iter().chain(rest).for_each(|(l, _)| f(*l));
             if let Some(t) = token {
@@ -6491,7 +7032,12 @@ fn walk_identities(e: &Core, f: &mut impl FnMut(LocalId), join: &mut impl FnMut(
                 walk_identities(&a.body, f, join);
             }
         }
-        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+        Core::Quote { holes, .. } => {
+            for h in holes {
+                walk_identities(h, f, join);
+            }
+        }
+        Core::DeclsQuote { holes, .. } => {
             for h in holes {
                 walk_identities(h, f, join);
             }
@@ -6530,11 +7076,16 @@ fn use_range(e: &Core, l: LocalId) -> (usize, usize) {
             }
             seq(&parts)
         }
-        Core::InstDict(_, args, _) | Core::App(_, args) => {
+        Core::InstDict(_, args, _) => {
             let mut parts: Vec<(usize, usize)> = Vec::new();
-            if let Core::App(h, _) = e {
-                parts.push(use_range(h, l));
+            for a in args {
+                parts.push(use_range(a, l));
             }
+            seq(&parts)
+        }
+        Core::App(h, args) => {
+            let mut parts: Vec<(usize, usize)> = Vec::new();
+            parts.push(use_range(h, l));
             for a in args {
                 parts.push(use_range(a, l));
             }
@@ -6587,9 +7138,14 @@ fn use_range(e: &Core, l: LocalId) -> (usize, usize) {
             }
         }
         Core::BoxGet(v, _) | Core::BoxClear(v, _) => use_range(v, l),
-        Core::Dup(x, _, body) | Core::Drop(x, _, body) | Core::Release { block: x, body, .. } => {
+        Core::Dup(x, _, body) | Core::Drop(x, _, body) => {
             let (bmin, bmax) = use_range(body, l);
             let k = usize::from(*x == l);
+            (bmin + k, bmax + k)
+        }
+        Core::Release(r) => {
+            let (bmin, bmax) = use_range(&r.body, l);
+            let k = usize::from(r.block == l);
             (bmin + k, bmax + k)
         }
         Core::If(c, t, fe) => {
@@ -6619,7 +7175,11 @@ fn use_range(e: &Core, l: LocalId) -> (usize, usize) {
             };
             (smin + bmin, smax + bmax)
         }
-        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+        Core::Quote { holes, .. } => {
+            let parts: Vec<(usize, usize)> = holes.iter().map(|h| use_range(h, l)).collect();
+            seq(&parts)
+        }
+        Core::DeclsQuote { holes, .. } => {
             let parts: Vec<(usize, usize)> = holes.iter().map(|h| use_range(h, l)).collect();
             seq(&parts)
         }
@@ -6661,10 +7221,13 @@ fn renumber_core_projected(e: &Core, nparams: usize, actual_map: Option<&mut Has
             | Core::Ctor(..) | Core::Prim(_) | Core::Foreign(_) | Core::SpliceVal(_) | Core::Fault | Core::EvAllocEntry | Core::Bubble | Core::Zero(_) | Core::LazyAlloc | Core::BoxAlloc | Core::SyntaxLit(..)
             | Core::StrLit(_) => {}
             Core::DictProj(d, ..) | Core::Proj(d, _) | Core::ClosureIs { closure: d, .. } | Core::ClosureEnv { closure: d, .. } | Core::Demand(d, _) => assign(d, map, next),
-            Core::InstDict(_, args, _) | Core::App(_, args) => {
-                if let Core::App(h, _) = e {
-                    assign(h, map, next);
+            Core::InstDict(_, args, _) => {
+                for a in args {
+                    assign(a, map, next);
                 }
+            }
+            Core::App(h, args) => {
+                assign(h, map, next);
                 for a in args {
                     assign(a, map, next);
                 }
@@ -6708,7 +7271,8 @@ fn renumber_core_projected(e: &Core, nparams: usize, actual_map: Option<&mut Has
                 note(*l, map, next);
                 assign(body, map, next);
             }
-            Core::Release { block, moved, rest, token, body } => {
+            Core::Release(rel) => {
+                let crate::core::CoreRelease { block, moved, rest, token, body  } = &**rel;
                 note(*block, map, next);
                 moved.iter().chain(rest).for_each(|(l, _)| note(*l, map, next));
                 if let Some(t) = token {
@@ -6742,7 +7306,12 @@ fn renumber_core_projected(e: &Core, nparams: usize, actual_map: Option<&mut Has
                     assign(&a.body, map, next);
                 }
             }
-            Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+            Core::Quote { holes, .. } => {
+                for h in holes {
+                    assign(h, map, next);
+                }
+            }
+            Core::DeclsQuote { holes, .. } => {
                 for h in holes {
                     assign(h, map, next);
                 }
@@ -6762,7 +7331,7 @@ pub(crate) fn rename_core_locals(e: &Core, map: &HashMap<LocalId, LocalId>) -> C
         Core::Var(l) => Core::Var(*map.get(l).unwrap_or(l)),
         Core::SpliceVal(i) => Core::SpliceVal(*i),
         Core::Int(v) => Core::Int(*v),
-        Core::Wide(v) => Core::Wide(*v),
+        Core::Wide(v) => Core::Wide(v.clone()),
         Core::ConstBig { nat, digits } => Core::ConstBig { nat: *nat, digits: digits.clone() },
         Core::ConstBytes(b) => Core::ConstBytes(b.clone()),
         Core::ConstString { ctor, bytes } => Core::ConstString {
@@ -6828,15 +7397,16 @@ pub(crate) fn rename_core_locals(e: &Core, map: &HashMap<LocalId, LocalId>) -> C
         Core::BoxClear(v, c) => Core::BoxClear(Box::new(rw(v)), *c),
         Core::Dup(l, c, body) => Core::Dup(*map.get(l).unwrap_or(l), *c, Box::new(rw(body))),
         Core::Drop(l, c, body) => Core::Drop(*map.get(l).unwrap_or(l), *c, Box::new(rw(body))),
-        Core::Release { block, moved, rest, token, body } => {
+        Core::Release(rel) => {
+            let crate::core::CoreRelease { block, moved, rest, token, body  } = &**rel;
             let m = |fields: &[(LocalId, Class)]| fields.iter().map(|(l, c)| (*map.get(l).unwrap_or(l), *c)).collect();
-            Core::Release {
+            Core::Release(Box::new(crate::core::CoreRelease {
                 block: *map.get(block).unwrap_or(block),
                 moved: m(moved),
                 rest: m(rest),
                 token: token.map(|t| *map.get(&t).unwrap_or(&t)),
                 body: Box::new(rw(body)),
-            }
+            }))
         }
         Core::Reuse { token, ctor, args, already_set } => Core::Reuse {
             token: *map.get(token).unwrap_or(token),
@@ -6846,8 +7416,8 @@ pub(crate) fn rename_core_locals(e: &Core, map: &HashMap<LocalId, LocalId>) -> C
         },
         Core::If(c, t, fe) => Core::If(
             Box::new(rw(c)),
-            CBranch { weight: t.weight, body: Box::new(rw(&t.body)) },
-            CBranch { weight: fe.weight, body: Box::new(rw(&fe.body)) },
+            CBranch(Box::new(crate::core::CBranchInner { weight: t.weight, body: Box::new(rw(&t.body)) })),
+            CBranch(Box::new(crate::core::CBranchInner { weight: fe.weight, body: Box::new(rw(&fe.body)) })),
         ),
         Core::Case { scrut, alts } => Core::Case {
             scrut: Box::new(rw(scrut)),
@@ -6958,7 +7528,7 @@ fn instantiate_projected(
             }
             Core::SpliceVal(i) => Core::SpliceVal(*i),
             Core::Int(v) => Core::Int(*v),
-            Core::Wide(v) => Core::Wide(*v),
+            Core::Wide(v) => Core::Wide(v.clone()),
             Core::ConstBig { nat, digits } => Core::ConstBig { nat: *nat, digits: digits.clone() },
             Core::ConstBytes(b) => Core::ConstBytes(b.clone()),
             Core::ConstString { ctor, bytes } => Core::ConstString {
@@ -7055,7 +7625,8 @@ fn instantiate_projected(
             Core::Drop(l, c, body) => {
                 Core::Drop(*ren.get(l).unwrap_or(l), *c, Box::new(go(body, holes, binds, ren, next, joins, trace)))
             }
-            Core::Release { block, moved, rest, token, body } => {
+            Core::Release(rel) => {
+                let crate::core::CoreRelease { block, moved, rest, token, body  } = &**rel;
                 let m = |fields: &[(LocalId, Class)]| fields.iter().map(|(l, c)| (*ren.get(l).unwrap_or(l), *c)).collect();
                 let (moved, rest) = (m(moved), m(rest));
                 // The token is the node's own binder, so it is fresh in the
@@ -7065,13 +7636,13 @@ fn instantiate_projected(
                 if let Some((original, _)) = token {
                     ren.remove(&original);
                 }
-                Core::Release {
+                Core::Release(Box::new(crate::core::CoreRelease {
                     block: *ren.get(block).unwrap_or(block),
                     moved,
                     rest,
                     token: token.map(|(_, fresh)| fresh),
                     body: Box::new(body),
-                }
+                }))
             }
             Core::Reuse { token, ctor, args, already_set } => Core::Reuse {
                 token: *ren.get(token).unwrap_or(token),
@@ -7081,14 +7652,14 @@ fn instantiate_projected(
             },
             Core::If(c, t, fe) => Core::If(
                 Box::new(go(c, holes, binds, ren, next, joins, trace)),
-                CBranch {
+                CBranch(Box::new(crate::core::CBranchInner {
                     weight: t.weight,
                     body: Box::new(go(&t.body, holes, binds, ren, next, joins, trace)),
-                },
-                CBranch {
+                })),
+                CBranch(Box::new(crate::core::CBranchInner {
                     weight: fe.weight,
                     body: Box::new(go(&fe.body, holes, binds, ren, next, joins, trace)),
-                },
+                })),
             ),
             Core::Case { scrut, alts } => Core::Case {
                 scrut: Box::new(go(scrut, holes, binds, ren, next, joins, trace)),
@@ -7109,7 +7680,7 @@ fn instantiate_projected(
                                     locals.push(*l);
                                     out.push(nl);
                                 }
-                                CPat::Con { tag: *tag, fields: out, classes: classes.clone() }
+                                CPat::Con { tag: *tag, fields: (out).into(), classes: classes.clone() }
                             }
                             CPat::Wild => CPat::Wild,
                         };
@@ -7837,7 +8408,12 @@ fn has_alloc(e: &Core) -> bool {
                     go(a, found);
                 }
             }
-            Core::InstDict(_, args, _) | Core::App(_, args) | Core::Lam { env: args, .. } => {
+            Core::InstDict(_, args, _) | Core::Lam { env: args, .. } => {
+                for a in args {
+                    go(a, found);
+                }
+            }
+            Core::App(_, args) => {
                 for a in args {
                     go(a, found);
                 }
@@ -7848,7 +8424,8 @@ fn has_alloc(e: &Core) -> bool {
             }
             Core::LazyInit(_, t) => go(t, found),
             Core::BoxInit(_, v, _) => go(v, found),
-            Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => go(body, found),
+            Core::Dup(_, _, body) | Core::Drop(_, _, body) => go(body, found),
+            Core::Release(rel) => { let body = &rel.body; go(body, found) },
             Core::If(c, t, fe) => {
                 go(c, found);
                 go(&t.body, found);
@@ -7896,10 +8473,13 @@ fn scan_calls(e: &Core, f: &mut impl FnMut(&GlobalId)) {
                 scan_calls(a, f);
             }
         }
-        Core::InstDict(_, args, _) | Core::App(_, args) => {
-            if let Core::App(h, _) = e {
-                scan_calls(h, f);
+        Core::InstDict(_, args, _) => {
+            for a in args {
+                scan_calls(a, f);
             }
+        }
+        Core::App(h, args) => {
+            scan_calls(h, f);
             for a in args {
                 scan_calls(a, f);
             }
@@ -7923,7 +8503,8 @@ fn scan_calls(e: &Core, f: &mut impl FnMut(&GlobalId)) {
                 scan_calls(a, f);
             }
         }
-        Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => scan_calls(body, f),
+        Core::Dup(_, _, body) | Core::Drop(_, _, body) => scan_calls(body, f),
+        Core::Release(rel) => { let body = &rel.body; scan_calls(body, f) },
         Core::LazyInit(_, t) => scan_calls(t, f),
         Core::BoxInit(_, v, _) => scan_calls(v, f),
         Core::RefSet(_, v, _) => scan_calls(v, f),
@@ -7939,7 +8520,12 @@ fn scan_calls(e: &Core, f: &mut impl FnMut(&GlobalId)) {
                 scan_calls(&a.body, f);
             }
         }
-        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+        Core::Quote { holes, .. } => {
+            for h in holes {
+                scan_calls(h, f);
+            }
+        }
+        Core::DeclsQuote { holes, .. } => {
             for h in holes {
                 scan_calls(h, f);
             }
@@ -7965,13 +8551,19 @@ fn scan_memo(e: &Core, n: &mut usize) {
         | Core::Fault | Core::EvAllocEntry | Core::Bubble | Core::Zero(_) | Core::SyntaxLit(..) | Core::StrLit(_)
         | Core::Var(_) => {}
         Core::DictProj(d, ..) | Core::Proj(d, _) | Core::ClosureIs { closure: d, .. } | Core::ClosureEnv { closure: d, .. } => scan_memo(d, n),
-        Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => scan_memo(body, n),
+        Core::Dup(_, _, body) | Core::Drop(_, _, body) => scan_memo(body, n),
+        Core::Release(rel) => { let body = &rel.body; scan_memo(body, n) },
         Core::Reuse { args, .. } => {
             for a in args {
                 scan_memo(a, n);
             }
         }
-        Core::InstDict(_, args, _) | Core::App(_, args) | Core::Lam { env: args, .. } => {
+        Core::InstDict(_, args, _) | Core::Lam { env: args, .. } => {
+            for a in args {
+                scan_memo(a, n);
+            }
+        }
+        Core::App(_, args) => {
             for a in args {
                 scan_memo(a, n);
             }
@@ -8001,7 +8593,12 @@ fn scan_memo(e: &Core, n: &mut usize) {
                 scan_memo(&a.body, n);
             }
         }
-        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+        Core::Quote { holes, .. } => {
+            for h in holes {
+                scan_memo(h, n);
+            }
+        }
+        Core::DeclsQuote { holes, .. } => {
             for h in holes {
                 scan_memo(h, n);
             }
@@ -8046,9 +8643,15 @@ fn weights_ok(e: &Core) -> bool {
                 go(d, ok)
             }
             Core::BoxInit(_, v, _) => go(v, ok),
-            Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => go(body, ok),
+            Core::Dup(_, _, body) | Core::Drop(_, _, body) => go(body, ok),
+            Core::Release(rel) => { let body = &rel.body; go(body, ok) },
             Core::RefSet(_, v, _) => go(v, ok),
-            Core::InstDict(_, args, _) | Core::App(_, args) | Core::Lam { env: args, .. } => {
+            Core::InstDict(_, args, _) | Core::Lam { env: args, .. } => {
+                for a in args {
+                    go(a, ok);
+                }
+            }
+            Core::App(_, args) => {
                 for a in args {
                     go(a, ok);
                 }
@@ -8067,7 +8670,12 @@ fn weights_ok(e: &Core) -> bool {
                 }
             }
             Core::LazyInit(_, t) => go(t, ok),
-            Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+            Core::Quote { holes, .. } => {
+                for h in holes {
+                    go(h, ok);
+                }
+            }
+            Core::DeclsQuote { holes, .. } => {
                 for h in holes {
                     go(h, ok);
                 }
@@ -8097,7 +8705,8 @@ fn scope_ok(e: &Core, nparams: usize) -> bool {
                 ok
             }
             Core::Dup(l, _, body) | Core::Drop(l, _, body) => bound.contains(l) && go(body, bound),
-            Core::Release { block, moved, rest, token, body } => {
+            Core::Release(rel) => {
+                let crate::core::CoreRelease { block, moved, rest, token, body  } = &**rel;
                 if !(bound.contains(block) && moved.iter().chain(rest).all(|(l, _)| bound.contains(l))) {
                     return false;
                 }
@@ -8112,7 +8721,10 @@ fn scope_ok(e: &Core, nparams: usize) -> bool {
             }
             Core::Reuse { token, args, .. } => bound.contains(token) && args.iter().all(|a| go(a, bound)),
             Core::RefSet(l, v, _) => bound.contains(l) && go(v, bound),
-            Core::InstDict(_, args, _) | Core::App(_, args) | Core::Lam { env: args, .. } => {
+            Core::InstDict(_, args, _) | Core::Lam { env: args, .. } => {
+                args.iter().all(|a| go(a, bound))
+            }
+            Core::App(_, args) => {
                 args.iter().all(|a| go(a, bound))
             }
             Core::Let(l, _, v, body) => {
@@ -8175,7 +8787,10 @@ fn scope_ok(e: &Core, nparams: usize) -> bool {
                 }
                 true
             }
-            Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+            Core::Quote { holes, .. } => {
+                holes.iter().all(|h| go(h, bound))
+            }
+            Core::DeclsQuote { holes, .. } => {
                 holes.iter().all(|h| go(h, bound))
             }
         }
@@ -8196,22 +8811,22 @@ fn build_purity(program: &Program) -> HashMap<String, bool> {
         } else {
             f.meta.pure && !body_impure(&f.body)
         };
-        pure.insert(f.id.0.clone(), own);
+        pure.insert(f.id.0.to_string(), own);
     }
     loop {
         let mut changed = false;
         for f in &program.fns {
-            if !pure.get(&f.id.0).copied().unwrap_or(false) {
+            if !pure.get(f.id.0.as_str()).copied().unwrap_or(false) {
                 continue;
             }
             let mut impure = false;
             scan_calls(&f.body, &mut |g: &GlobalId| {
-                if !pure.get(&g.0).copied().unwrap_or(false) {
+                if !pure.get(g.0.as_str()).copied().unwrap_or(false) {
                     impure = true;
                 }
             });
             if impure {
-                pure.insert(f.id.0.clone(), false);
+                pure.insert(f.id.0.to_string(), false);
                 changed = true;
             }
         }
@@ -8236,7 +8851,8 @@ fn body_impure(e: &Core) -> bool {
             Core::Foreign(_) => *bad = true,
             // Reads and writes observe one mutable location. Treat them
             // as opaque to prevent motion or duplication across a write.
-            Core::RefSet(..) | Core::Proj(_, ProjField { mutable: true, .. }) => *bad = true,
+            Core::RefSet(..) => *bad = true,
+            Core::Proj(_, pf) if pf.mutable => *bad = true,
             Core::Ctor(id, _) if id.0 == MUTABLE_CELL => *bad = true,
             Core::Reuse { .. } => {}
             Core::Prim(op) => {
@@ -8251,8 +8867,14 @@ fn body_impure(e: &Core) -> bool {
                 go(d, bad)
             }
             Core::BoxInit(_, v, _) => go(v, bad),
-            Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => go(body, bad),
-            Core::InstDict(_, args, _) | Core::App(_, args) | Core::Lam { env: args, .. } => {
+            Core::Dup(_, _, body) | Core::Drop(_, _, body) => go(body, bad),
+            Core::Release(rel) => { let body = &rel.body; go(body, bad) },
+            Core::InstDict(_, args, _) | Core::Lam { env: args, .. } => {
+                for a in args {
+                    go(a, bad);
+                }
+            }
+            Core::App(_, args) => {
                 for a in args {
                     go(a, bad);
                 }
@@ -8282,7 +8904,12 @@ fn body_impure(e: &Core) -> bool {
                     go(&a.body, bad);
                 }
             }
-            Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+            Core::Quote { holes, .. } => {
+                for h in holes {
+                    go(h, bad);
+                }
+            }
+            Core::DeclsQuote { holes, .. } => {
                 for h in holes {
                     go(h, bad);
                 }
@@ -8293,18 +8920,30 @@ fn body_impure(e: &Core) -> bool {
     bad
 }
 
+#[derive(Clone, Copy)]
+struct DefTable<'a> {
+    fns: &'a [FnDef],
+    index: &'a HashMap<String, usize>,
+}
+
+impl<'a> DefTable<'a> {
+    fn get(self, name: &str) -> Option<&'a FnDef> {
+        self.index.get(name).and_then(|&i| self.fns.get(i))
+    }
+}
+
 /// A callback argument is usable in a fused or rewritten position when it
 /// is an honest pure function and allocates no memo cells (modules and
 /// compilation specification section 5; supercompilation section 3).
 fn pure_value(
     v: &Core,
     cx: &OptCx,
-    defs: &HashMap<String, FnDef>,
+    defs: DefTable<'_>,
     caller: &FnDef,
 ) -> Result<(), String> {
     match v {
         Core::Global(g, _) => {
-            if !cx.pure.get(&g.0).copied().unwrap_or(false) {
+            if !cx.pure.get(g.0.as_str()).copied().unwrap_or(false) {
                 return Err("effect barrier: the callback performs effects".to_string());
             }
             if let Some(f) = defs.get(&g.0) {
@@ -8315,7 +8954,7 @@ fn pure_value(
             Ok(())
         }
         Core::Lam { fn_id, env, .. } => {
-            if !cx.pure.get(&fn_id.0).copied().unwrap_or(false) {
+            if !cx.pure.get(fn_id.0.as_str()).copied().unwrap_or(false) {
                 return Err("effect barrier: the callback performs effects".to_string());
             }
             if let Some(f) = defs.get(&fn_id.0) {
@@ -8396,7 +9035,7 @@ struct Driver<'a> {
     cx: &'a OptCx,
     // A driver only reads this table. Borrow the current definitions so
     // optimizing each unit does not deep-clone every other function body.
-    defs: &'a HashMap<String, FnDef>,
+    defs: DefTable<'a>,
     /// `size_of` of every body in `defs`, kept in step with it, so an
     /// unfolding decision does not walk the callee's whole body per call.
     def_sizes: &'a HashMap<String, usize>,
@@ -8418,7 +9057,7 @@ struct Driver<'a> {
 impl<'a> Driver<'a> {
     fn site(&mut self, kind: &str, stop: Option<String>) {
         self.sites.push(OptSite {
-            fn_id: self.caller.id.0.clone(),
+            fn_id: self.caller.id.0.to_string(),
             kind: kind.to_string(),
             stop,
         });
@@ -8495,7 +9134,7 @@ impl<'a> Driver<'a> {
         let mut env: Vec<Core> = vec![if is_fold { args[1].clone() } else { args[0].clone() }];
         env.extend(maps.iter().cloned());
         let nmaps = maps.len();
-        let gid = GlobalId(format!("$fuse.{}", self.fuse_counter));
+        let gid = GlobalId(format!("$fuse.{}", self.fuse_counter).into());
         self.fuse_counter += 1;
         let (params, body) = if is_fold {
             let acc = LocalId(nmaps + 1);
@@ -8604,7 +9243,7 @@ impl<'a> Driver<'a> {
             if is_fold { "fold loop" } else { "map" }
         ));
         self.site("fusion", None);
-        let lam = Core::Lam { fn_id: gid, env, classes: crate::repr::identity(self.caller.repr.tparams) };
+        let lam = Core::Lam { fn_id: gid, env: env.into(), classes: crate::repr::identity(self.caller.repr.tparams).into() };
         let head = Core::Global(head, vec![state, elem, out]);
         Some(if is_fold {
             Core::App(Box::new(head), vec![args[0].clone(), lam, producer])
@@ -8714,8 +9353,8 @@ impl<'a> Driver<'a> {
                 self.fresh = next;
                 let new = Core::If(
                     c.clone(),
-                    CBranch { weight: t.weight, body: Box::new(then_case) },
-                    CBranch { weight: fe.weight, body: Box::new(else_case) },
+                    CBranch(Box::new(crate::core::CBranchInner { weight: t.weight, body: Box::new(then_case) })),
+                    CBranch(Box::new(crate::core::CBranchInner { weight: fe.weight, body: Box::new(else_case) })),
                 );
                 *e = new;
                 self.changed = true;
@@ -8847,7 +9486,7 @@ impl<'a> Driver<'a> {
         // Case of a known constructor (its weights are discarded: the
         // decision point is eliminated).
         if let Core::Case { scrut, alts } = e {
-            let (tag, fields) = ctor_shape(&**scrut, &self.defs);
+            let (tag, fields) = ctor_shape(&**scrut, self.defs);
             if let Some(tag) = tag {
                 let mut pick: Option<usize> = None;
                 let mut fallback: Option<usize> = None;
@@ -8902,11 +9541,11 @@ impl<'a> Driver<'a> {
                             let strict_values = inst_def.methods.iter().any(|method| self.defs.get(&method.0)
                                 .is_some_and(|f| f.arity() == inst_def.subdict_count + f.repr.dictionary_values.len()));
                             if !strict_values && want == Some(subs.len() + args.len()) && self.spend_fuel() {
-                                let mut new_args = subs.clone();
+                                let mut new_args = subs.to_vec();
                                 new_args.extend(args.iter().cloned());
                                 // The method unit's vector: the instance's,
                                 // then the method's own parameters'.
-                                let mut mv = iv.clone();
+                                let mut mv = iv.to_vec();
                                 if let Some(s) = site {
                                     mv.extend(s.own.iter().copied());
                                 }
@@ -8997,7 +9636,7 @@ impl<'a> Driver<'a> {
         }
         for hole in &rule.pure_holes {
             if let Some(v) = binds.get(hole) {
-                pure_value(v, self.cx, &self.defs, &self.caller)?;
+                pure_value(v, self.cx, self.defs, &self.caller)?;
             }
         }
         Ok(())
@@ -9006,7 +9645,7 @@ impl<'a> Driver<'a> {
     /// Unfold a saturated call of `g` at instantiation vector `v`: the
     /// callee's body is copied into the caller's parameter space.
     fn try_unfold(&mut self, g: &GlobalId, v: &[Class], args: &[Core]) -> Option<Core> {
-        if self.cx.opaque.contains(&g.0) {
+        if self.cx.opaque.contains(g.0.as_str()) {
             self.site("unfold", Some("opaque boundary: a replaceable dispatch boundary residualizes".to_string()));
             return None;
         }
@@ -9027,7 +9666,7 @@ impl<'a> Driver<'a> {
         // Do not even copy a previously optimized callee that exceeds
         // this caller's entire residual allowance. Otherwise expansion
         // can multiply across units before the round-level whistle runs.
-        if self.def_sizes.get(&g.0).copied().unwrap_or_else(|| size_of(&f.body)) > self.residual_limit {
+        if self.def_sizes.get(g.0.as_str()).copied().unwrap_or_else(|| size_of(&f.body)) > self.residual_limit {
             self.site("unfold", Some("whistle: the callee exceeds the residual measure bound".to_string()));
             return None;
         }
@@ -9100,7 +9739,7 @@ impl<'a> Driver<'a> {
         }
         self.fuel_left -= 1;
         self.changed = true;
-        self.stack.push(g.0.clone());
+        self.stack.push(g.0.to_string());
         self.node(&mut body);
         self.stack.pop();
         self.site("unfold", None);
@@ -9165,10 +9804,16 @@ pub(crate) fn child_slots(e: &mut Core) -> Vec<&mut Core> {
             out.push(&mut **d)
         }
         Core::BoxInit(_, v, _) => out.push(&mut **v),
-        Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => out.push(&mut **body),
+        Core::Dup(_, _, body) | Core::Drop(_, _, body) => out.push(&mut **body),
+        Core::Release(rel) => out.push(&mut *rel.body),
         Core::Reuse { args, .. } => out.extend(args.iter_mut()),
         Core::RefSet(_, v, _) => out.push(&mut **v),
-        Core::InstDict(_, args, _) | Core::App(_, args) | Core::Lam { env: args, .. } => {
+        Core::InstDict(_, args, _) | Core::Lam { env: args, .. } => {
+            for a in args {
+                out.push(a);
+            }
+        }
+        Core::App(_, args) => {
             for a in args {
                 out.push(a);
             }
@@ -9198,7 +9843,12 @@ pub(crate) fn child_slots(e: &mut Core) -> Vec<&mut Core> {
                 out.push(&mut *a.body);
             }
         }
-        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+        Core::Quote { holes, .. } => {
+            for h in holes {
+                out.push(h);
+            }
+        }
+        Core::DeclsQuote { holes, .. } => {
             for h in holes {
                 out.push(h);
             }
@@ -9210,13 +9860,14 @@ pub(crate) fn child_slots(e: &mut Core) -> Vec<&mut Core> {
 /// Resolve every parameter class in `e` (binders, pattern fields,
 /// instantiation vectors, method sites) against `cv`.
 pub fn subst_classes(e: &mut Core, cv: &[Class]) {
-    let sub = |cs: &mut Vec<Class>| {
+    let sub = |cs: &mut [Class]| {
         for c in cs.iter_mut() {
             *c = c.subst(cv);
         }
     };
     match e {
-        Core::Global(_, v) | Core::Ctor(_, v) | Core::InstDict(_, _, v) | Core::Lam { classes: v, .. } => sub(v),
+        Core::Global(_, v) | Core::Ctor(_, v) => sub(v),
+        Core::InstDict(_, _, v) | Core::Lam { classes: v, .. } => sub(v),
         Core::DictProj(_, _, site, c) => {
             if let Some(s) = site {
                 sub(&mut s.own);
@@ -9263,9 +9914,10 @@ pub fn subst_classes(e: &mut Core, cv: &[Class]) {
 /// [`subst_classes`] rewrites: the read-only twin, so a check over the
 /// classes a body uses cannot miss a site the collector substitutes.
 pub fn for_each_class(e: &Core, f: &mut impl FnMut(Class)) {
-    let mut all = |cs: &[Class], f: &mut dyn FnMut(Class)| cs.iter().for_each(|c| f(*c));
+    let all = |cs: &[Class], f: &mut dyn FnMut(Class)| cs.iter().for_each(|c| f(*c));
     match e {
-        Core::Global(_, v) | Core::Ctor(_, v) | Core::InstDict(_, _, v) | Core::Lam { classes: v, .. } => all(v, f),
+        Core::Global(_, v) | Core::Ctor(_, v) => all(v, f),
+        Core::InstDict(_, _, v) | Core::Lam { classes: v, .. } => all(v, f),
         Core::DictProj(_, _, site, c) => {
             if let Some(s) = site {
                 all(&s.own, f);
@@ -9317,7 +9969,7 @@ impl PrimOp {
 }
 
 /// The constructor a scrutinee applies, if it is a known one.
-fn ctor_shape(e: &Core, defs: &HashMap<String, FnDef>) -> (Option<usize>, Vec<Core>) {
+fn ctor_shape(e: &Core, defs: DefTable<'_>) -> (Option<usize>, Vec<Core>) {
     match e {
         Core::Ctor(g, _) => {
             let tag = defs.get(&g.0).and_then(|f| f.ctor).map(|(t, _)| t);
@@ -9714,16 +10366,21 @@ pub fn optimize(program: &Program, profile: &TargetProfile) -> Result<(Program, 
 }
 
 pub(crate) fn optimize_with_projection(program: &Program, profile: &TargetProfile,
+    projection: Option<&mut crate::production_provenance::ProductionSourceProjection>) -> Result<(Program, OptReport)> {
+    optimize_with_projection_owned(program.clone(), profile, projection)
+}
+
+pub(crate) fn optimize_with_projection_owned(mut program: Program, profile: &TargetProfile,
     mut projection: Option<&mut crate::production_provenance::ProductionSourceProjection>) -> Result<(Program, OptReport)> {
     // Public hand-built Core enters without checker provenance. Validate it
     // before driving can erase a malformed, unreferenced constructor.
-    let checked_builtin_constructors = crate::codegen::check_builtin_constructors(program)?;
-    let pure = build_purity(program);
-    let mut defs: HashMap<String, FnDef> = HashMap::new();
-    let mut def_sizes: HashMap<String, usize> = HashMap::new();
-    for f in &program.fns {
-        defs.insert(f.id.0.clone(), f.clone());
-        def_sizes.insert(f.id.0.clone(), size_of(&f.body));
+    let checked_builtin_constructors = crate::codegen::check_builtin_constructors(&program)?;
+    let pure = build_purity(&program);
+    let mut def_index: HashMap<String, usize> = HashMap::with_capacity(program.fns.len());
+    let mut def_sizes: HashMap<String, usize> = HashMap::with_capacity(program.fns.len());
+    for (i, f) in program.fns.iter().enumerate() {
+        def_index.insert(f.id.0.to_string(), i);
+        def_sizes.insert(f.id.0.to_string(), size_of(&f.body));
     }
     let mut ctor_none = None;
     let mut ctor_some = None;
@@ -9743,108 +10400,111 @@ pub(crate) fn optimize_with_projection(program: &Program, profile: &TargetProfil
         measure: profile.measure,
         fuel: profile.fuel,
     };
-    let mut out = program.skeleton();
-    out.checked_builtin_constructors = Some(checked_builtin_constructors);
-    out.instances = program.instances.clone();
+    program.checked_builtin_constructors = Some(checked_builtin_constructors);
     let mut report = OptReport::default();
     let mut new_fns: Vec<FnDef> = Vec::new();
-    for fi in 0..program.fns.len() {
-        let orig = &program.fns[fi];
-        if orig.prim.is_some() || orig.ctor.is_some() {
-            out.fns.push(orig.clone());
-            continue;
-        }
-        let base_size = size_of(&orig.body).max(1);
-        let residual_limit = base_size.saturating_mul(profile.measure.max(1) as usize);
-        let original_projection = projection.as_deref().and_then(|p| p.checkpoint(&orig.id));
-        let mut drv = Driver {
-            projection: projection.as_deref_mut(),
-            cx: &cx,
-            defs: &defs,
-            def_sizes: &def_sizes,
-            instances: &program.instances,
-            rules: &program.rewrites,
-            caller: orig,
-            stack: Vec::new(),
-            sites: Vec::new(),
-            fused: Vec::new(),
-            new_fns: Vec::new(),
-            fuse_counter: 0,
-            // Copies own both local and continuation identities. Reserve
-            // above every existing definition and use in one shared walk;
-            // an unused parameter is also part of the caller's namespace.
-            fresh: fresh_identity_bound(&orig.body).max(orig.params.len()),
-            changed: false,
-            fuel_left: profile.fuel,
-            fuel_reported: false,
-            residual_limit,
+    let orig_len = program.fns.len();
+    for fi in 0..orig_len {
+        let (kept, sites, fused, drv_new_fns) = {
+            let orig = &program.fns[fi];
+            if orig.prim.is_some() || orig.ctor.is_some() {
+                continue;
+            }
+            let base_size = size_of(&orig.body).max(1);
+            let residual_limit = base_size.saturating_mul(profile.measure.max(1) as usize);
+            let original_projection = projection.as_deref().and_then(|p| p.checkpoint(&orig.id));
+            let mut drv = Driver {
+                projection: projection.as_deref_mut(),
+                cx: &cx,
+                defs: DefTable { fns: &program.fns, index: &def_index },
+                def_sizes: &def_sizes,
+                instances: &program.instances,
+                rules: &program.rewrites,
+                caller: orig,
+                stack: Vec::new(),
+                sites: Vec::new(),
+                fused: Vec::new(),
+                new_fns: Vec::new(),
+                fuse_counter: 0,
+                // Copies own both local and continuation identities. Reserve
+                // above every existing definition and use in one shared walk;
+                // an unused parameter is also part of the caller's namespace.
+                fresh: fresh_identity_bound(&orig.body).max(orig.params.len()),
+                changed: false,
+                fuel_left: profile.fuel,
+                fuel_reported: false,
+                residual_limit,
+            };
+            let mut body = orig.body.clone();
+            let mut rounds = 0;
+            loop {
+                let previous = if rounds == 0 { None } else { Some(body.clone()) };
+                let previous_projection = drv.projection.as_deref().and_then(|p| p.checkpoint(&orig.id));
+                let previous_fns = drv.new_fns.len();
+                let previous_fusions = drv.fused.len();
+                let previous_sites = drv.sites.len();
+                drv.changed = false;
+                drv.drive(&mut body);
+                drv.merge_cases(&mut body);
+                drv.push_cases(&mut body);
+                drv.dead_alts(&mut body);
+                rounds += 1;
+                if size_of(&body) > residual_limit {
+                    // A whistle must residualize the bounded configuration,
+                    // not install the expansion that triggered it. Helpers
+                    // created only by the rejected round are discarded too.
+                    body = previous.unwrap_or_else(|| orig.body.clone());
+                    if let Some(projection) = drv.projection.as_deref_mut() {
+                        projection.restore(&orig.id, previous_projection);
+                        for f in &drv.new_fns[previous_fns..] { projection.remove(&f.id); }
+                    }
+                    drv.new_fns.truncate(previous_fns);
+                    drv.fused.truncate(previous_fusions);
+                    drv.sites.truncate(previous_sites);
+                    drv.site("unfold", Some("whistle: the residual grew past the measure bound; retained the preceding residual".to_string()));
+                    break;
+                }
+                if !drv.changed || rounds >= 8 {
+                    break;
+                }
+            }
+            let mut renumbered = drv.projection.as_ref().map(|_| HashMap::new());
+            body = renumber_core_projected(&body, orig.params.len(), renumbered.as_mut());
+            // A rejected residual leaves the unit's checked body in place, as
+            // the pre-specialization program had it.
+            let kept = match verify_residual(orig, &body) {
+                Ok(()) => {
+                    report.rechecked.push(orig.id.0.to_string());
+                    if let (Some(projection), Some(renumbered)) = (drv.projection.as_deref_mut(), renumbered.as_ref()) {
+                        projection.rename_unit(&orig.id, renumbered, orig.params.len());
+                    }
+                    body.shrink_to_fit();
+                    Some(body)
+                }
+                Err(why) => {
+                    report.discarded.push(format!("{}: {why}", orig.id.0));
+                    if let Some(projection) = drv.projection.as_deref_mut() {
+                        projection.restore(&orig.id, original_projection);
+                        for f in &drv.new_fns { projection.remove(&f.id); }
+                    }
+                    drv.new_fns.clear();
+                    drv.fused.clear();
+                    None
+                }
+            };
+            (kept, drv.sites, drv.fused, drv.new_fns)
         };
-        let mut body = orig.body.clone();
-        let mut rounds = 0;
-        loop {
-            let previous = body.clone();
-            let previous_projection = drv.projection.as_deref().and_then(|p| p.checkpoint(&orig.id));
-            let previous_fns = drv.new_fns.len();
-            let previous_fusions = drv.fused.len();
-            let previous_sites = drv.sites.len();
-            drv.changed = false;
-            drv.drive(&mut body);
-            drv.merge_cases(&mut body);
-            drv.push_cases(&mut body);
-            drv.dead_alts(&mut body);
-            rounds += 1;
-            if size_of(&body) > residual_limit {
-                // A whistle must residualize the bounded configuration,
-                // not install the expansion that triggered it. Helpers
-                // created only by the rejected round are discarded too.
-                body = previous;
-                if let Some(projection) = drv.projection.as_deref_mut() {
-                    projection.restore(&orig.id, previous_projection);
-                    for f in &drv.new_fns[previous_fns..] { projection.remove(&f.id); }
-                }
-                drv.new_fns.truncate(previous_fns);
-                drv.fused.truncate(previous_fusions);
-                drv.sites.truncate(previous_sites);
-                drv.site("unfold", Some("whistle: the residual grew past the measure bound; retained the preceding residual".to_string()));
-                break;
-            }
-            if !drv.changed || rounds >= 8 {
-                break;
-            }
+        report.sites.extend(sites);
+        report.fused.extend(fused);
+        new_fns.extend(drv_new_fns);
+        if let Some(body) = kept {
+            let new_size = size_of(&body);
+            let id = program.fns[fi].id.0.to_string();
+            program.fns[fi].body = body;
+            def_sizes.insert(id.to_string(), new_size);
         }
-        let mut renumbered = drv.projection.as_ref().map(|_| HashMap::new());
-        body = renumber_core_projected(&body, orig.params.len(), renumbered.as_mut());
-        // A rejected residual leaves the unit's checked body in place, as
-        // the pre-specialization program had it.
-        let kept = match verify_residual(orig, &body) {
-            Ok(()) => {
-                report.rechecked.push(orig.id.0.clone());
-                if let (Some(projection), Some(renumbered)) = (drv.projection.as_deref_mut(), renumbered.as_ref()) {
-                    projection.rename_unit(&orig.id, renumbered, orig.params.len());
-                }
-                body
-            }
-            Err(why) => {
-                report.discarded.push(format!("{}: {why}", orig.id.0));
-                if let Some(projection) = drv.projection.as_deref_mut() {
-                    projection.restore(&orig.id, original_projection);
-                    for f in &drv.new_fns { projection.remove(&f.id); }
-                }
-                drv.new_fns.clear();
-                drv.fused.clear();
-                orig.body.clone()
-            }
-        };
-        report.sites.extend(drv.sites);
-        report.fused.extend(drv.fused);
-        new_fns.extend(drv.new_fns);
-        let mut updated = orig.clone();
-        updated.body = kept;
-        defs.insert(updated.id.0.clone(), updated.clone());
-        def_sizes.insert(updated.id.0.clone(), size_of(&updated.body));
-        out.fns.push(updated);
     }
-    out.fns.extend(new_fns);
+    program.fns.extend(new_fns);
     // The justification identities the rules relied on (supercompilation
     // and JIT specification section 8; decision D55).
     report.assumptions = program
@@ -9854,20 +10514,11 @@ pub(crate) fn optimize_with_projection(program: &Program, profile: &TargetProfil
         .chain(program.repr_assumptions.iter().cloned())
         .collect();
     report.sites.extend(program.repr_sites.iter().cloned());
-    // Contract identity (supercompilation section 4): specialization is
-    // representation-only; the residual's exported units are unchanged.
-    for (a, b) in program.fns.iter().zip(out.fns.iter()) {
-        if a.id != b.id || a.params.len() != b.params.len() {
-            return Err(Error::plain(
-                "internal error: specialization changed a unit's identity",
-            ));
-        }
-    }
-    Ok((out, report))
+    Ok((program, report))
 }
 
 /// Node count for the whistle's measure bound.
-fn size_of(e: &Core) -> usize {
+pub(crate) fn size_of(e: &Core) -> usize {
     fn count(e: &Core, n: &mut usize) {
         *n += 1;
         each_child(e, &mut |slot| count(slot, n));
@@ -9892,14 +10543,20 @@ fn each_child<'a>(e: &'a Core, visit: &mut impl FnMut(&'a Core)) {
         | Core::StrLit(_) | Core::Var(_) => {}
         Core::DictProj(d, ..) | Core::Proj(d, _) | Core::ClosureIs { closure: d, .. } | Core::ClosureEnv { closure: d, .. } | Core::Demand(d, _) | Core::BoxGet(d, _) | Core::BoxClear(d, _) => visit(d),
         Core::BoxInit(_, v, _) => visit(v),
-        Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => visit(body),
+        Core::Dup(_, _, body) | Core::Drop(_, _, body) => visit(body),
+        Core::Release(rel) => { let body = &rel.body; visit(body) },
         Core::Reuse { args, .. } => {
             for a in args {
                 visit(a);
             }
         }
         Core::RefSet(_, v, _) => visit(v),
-        Core::InstDict(_, args, _) | Core::App(_, args) | Core::Lam { env: args, .. } => {
+        Core::InstDict(_, args, _) | Core::Lam { env: args, .. } => {
+            for a in args {
+                visit(a);
+            }
+        }
+        Core::App(_, args) => {
             for a in args {
                 visit(a);
             }
@@ -9929,7 +10586,12 @@ fn each_child<'a>(e: &'a Core, visit: &mut impl FnMut(&'a Core)) {
                 visit(&a.body);
             }
         }
-        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
+        Core::Quote { holes, .. } => {
+            for h in holes {
+                visit(h);
+            }
+        }
+        Core::DeclsQuote { holes, .. } => {
             for h in holes {
                 visit(h);
             }
@@ -9964,10 +10626,10 @@ pub fn share_repeated_subterms(program: &mut Program) {
 
 pub(crate) fn share_repeated_subterms_with_projection(program: &mut Program,
     mut projection: Option<&mut crate::production_provenance::ProductionSourceProjection>) {
-    let mut taken: std::collections::HashSet<String> = program.fns.iter().map(|f| f.id.0.clone()).collect();
+    let mut taken: std::collections::HashSet<String> = program.fns.iter().map(|f| f.id.0.to_string()).collect();
     let mut wide_results: HashMap<String, usize> = program.fns.iter()
         .filter(|f| f.repr.result == Some(Class::Wide))
-        .map(|f| (f.id.0.clone(), f.arity()))
+        .map(|f| (f.id.0.to_string(), f.arity()))
         .collect();
     // Shared units are appended and visited in turn: a shared body can
     // hold repeats of its own.
@@ -9987,7 +10649,7 @@ pub(crate) fn share_repeated_subterms_with_projection(program: &mut Program,
                 program.fns[index].body = body;
                 for unit in &shared {
                     if unit.repr.result == Some(Class::Wide) {
-                        wide_results.insert(unit.id.0.clone(), unit.arity());
+                        wide_results.insert(unit.id.0.to_string(), unit.arity());
                     }
                 }
                 program.fns.extend(shared);
@@ -10090,7 +10752,7 @@ fn share_in_unit(f: &FnDef, taken: &mut std::collections::HashSet<String>, wide_
             let mut shared_hints = FnHints::default();
             shared_hints.required_isa = f.hints.required_isa;
             shared.push(FnDef {
-                id: GlobalId(name.clone()),
+                id: GlobalId(name.clone().into()),
                 params: (0..free.len()).map(|i| format!("shared{i}")).collect(),
                 body,
                 prim: None,
@@ -10119,7 +10781,7 @@ fn share_in_unit(f: &FnDef, taken: &mut std::collections::HashSet<String>, wide_
                 covered[p..p + nodes[p].size].iter_mut().for_each(|c| *c = true);
                 plan.insert(
                     p,
-                    Core::App(Box::new(Core::Global(GlobalId(name.clone()), Vec::new())), args.into_iter().map(Core::Var).collect()),
+                    Core::App(Box::new(Core::Global(GlobalId(name.clone().into()), Vec::new())), args.into_iter().map(Core::Var).collect()),
                 );
             }
         }
@@ -10141,17 +10803,17 @@ fn share_returns_wide(e: &Core, classes: &HashMap<usize, Class>, units: &HashMap
         Core::Wide(_) => true,
         Core::Var(local) => classes.get(&local.0) == Some(&Class::Wide),
         Core::Proj(_, field) => field.class == Class::Wide,
-        Core::Let(_, _, _, body) | Core::Dup(_, _, body) | Core::Drop(_, _, body)
-            | Core::Release { body, .. } => wide(body),
+        Core::Let(_, _, _, body) | Core::Dup(_, _, body) | Core::Drop(_, _, body) => wide(body),
+        Core::Release(rel) => { let body = &rel.body; wide(body) },
         Core::If(_, yes, no) => wide(&yes.body) && wide(&no.body),
         Core::Case { alts, .. } => !alts.is_empty() && alts.iter().all(|alt| wide(&alt.body)),
         Core::Join { body, rest, .. } => wide(body) && wide(rest),
         Core::App(head, args) => match &**head {
-            Core::Global(unit, _) => units.get(&unit.0) == Some(&args.len()),
+            Core::Global(unit, _) => units.get(unit.0.as_str()) == Some(&args.len()),
             Core::Prim(op) if op.touches_wide() && op.arity() == args.len() => matches!(op.sig().1, crate::types::Ty::Prim(s) if s.is_wide()),
             _ => false,
         },
-        Core::Global(unit, _) => units.get(&unit.0) == Some(&0),
+        Core::Global(unit, _) => units.get(unit.0.as_str()) == Some(&0),
         _ => false,
     }
 }
@@ -10259,7 +10921,8 @@ fn share_head(e: &Core, h: &mut impl std::hash::Hasher) {
         Core::Lam { fn_id, env, classes } => (fn_id, env.len(), classes).hash(h),
         Core::Let(_, c, ..) | Core::Demand(_, c) | Core::BoxInit(_, _, c) | Core::BoxGet(_, c) | Core::BoxClear(_, c)
         | Core::RefSet(_, _, c) | Core::Dup(_, c, _) | Core::Drop(_, c, _) => c.hash(h),
-        Core::Release { moved, rest, token, .. } => {
+        Core::Release(rel) => {
+            let crate::core::CoreRelease { moved, rest, token, ..  } = &**rel;
             moved.iter().map(|(_, c)| c).collect::<Vec<_>>().hash(h);
             rest.iter().map(|(_, c)| c).collect::<Vec<_>>().hash(h);
             token.is_some().hash(h);
@@ -10283,7 +10946,8 @@ fn share_head(e: &Core, h: &mut impl std::hash::Hasher) {
             params.len().hash(h);
         }
         Core::Jump { args, .. } => args.len().hash(h),
-        Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => holes.len().hash(h),
+        Core::Quote { holes, .. } => holes.len().hash(h),
+        Core::DeclsQuote { holes, .. } => holes.len().hash(h),
         Core::Unit | Core::Var(_) | Core::Fault | Core::EvAllocEntry | Core::Bubble | Core::Zero(_) | Core::LazyAlloc | Core::BoxAlloc | Core::LazyInit(..) | Core::SyntaxLit(..) => {}
     }
 }
@@ -10819,13 +11483,13 @@ mod tests {
                 Core::Int(value)
             } else {
                 Core::App(
-                    Box::new(Core::Global(GlobalId(format!("Growth.f{}", i - 1)), vec![])),
+                    Box::new(Core::Global(GlobalId(format!("Growth.f{}", i - 1).into()), vec![])),
                     vec![Core::Var(LocalId(0))],
                 )
             };
             fns.push(FnDef {
-                id: GlobalId(format!("Growth.f{i}")),
-                params: vec!["condition".into()],
+                id: GlobalId(format!("Growth.f{i}").into()),
+                params: vec!["condition".into()].into(),
                 body: Core::If(
                     Box::new(Core::Var(LocalId(0))),
                     CBranch::weighted(None, branch(7)),
@@ -10835,7 +11499,7 @@ mod tests {
                 ctor: None,
                 hints: FnHints::default(),
                 meta: FnMeta { pure: true, ..FnMeta::default() },
-                repr: UnitRepr { params: vec![Class::Raw], ..UnitRepr::default() },
+                repr: UnitRepr { params: vec![Class::Raw].into(), ..UnitRepr::default() },
             });
         }
         let mut program = Program {
@@ -10862,6 +11526,7 @@ mod tests {
             value_layouts: Vec::new(),
             global_allocator: GlobalAllocatorPlan::Default,
             statics: Vec::new(),
+            wide_edges_inserted: false,
         };
         for reverse in [false, true] {
             if reverse { program.fns.reverse(); }
@@ -10900,13 +11565,13 @@ mod tests {
         );
         let unit = FnDef {
             id: GlobalId("T.f".into()),
-            params: vec!["x".into()],
+            params: vec!["x".into()].into(),
             body: Core::If(Box::new(Core::Bool(true)), CBranch::new(copy(1)), CBranch::new(copy(2))),
             prim: None,
             ctor: None,
             hints: FnHints::default(),
             meta: FnMeta::default(),
-            repr: UnitRepr { params: vec![Class::Obj], ..UnitRepr::default() },
+            repr: UnitRepr { params: vec![Class::Obj].into(), ..UnitRepr::default() },
         };
         let mut program = Program {
             checked_builtin_constructors: None,
@@ -10932,6 +11597,7 @@ mod tests {
             value_layouts: Vec::new(),
             global_allocator: GlobalAllocatorPlan::Default,
             statics: Vec::new(),
+            wide_edges_inserted: false,
         };
         share_repeated_subterms(&mut program);
         assert_eq!(program.fns.len(), 2);
@@ -10951,7 +11617,7 @@ mod tests {
     fn repeated_subterms_with_inner_joins_deduplicate() {
         let copy = |join_id: usize, param_id: usize| Core::Join {
             id: JoinId(join_id),
-            params: vec![(LocalId(param_id), Class::Obj)],
+            params: vec![(LocalId(param_id), Class::Obj)].into(),
             body: Box::new(Core::App(
                 Box::new(Core::Global(GlobalId("T.g".into()), vec![])),
                 vec![Core::Var(LocalId(param_id)); SHARE_MIN_NODES],
@@ -10963,7 +11629,7 @@ mod tests {
         };
         let unit = FnDef {
             id: GlobalId("T.fj".into()),
-            params: vec!["x".into()],
+            params: vec!["x".into()].into(),
             body: Core::If(
                 Box::new(Core::Bool(true)),
                 CBranch::new(copy(10, 1)),
@@ -10973,7 +11639,7 @@ mod tests {
             ctor: None,
             hints: FnHints::default(),
             meta: FnMeta::default(),
-            repr: UnitRepr { params: vec![Class::Obj], ..UnitRepr::default() },
+            repr: UnitRepr { params: vec![Class::Obj].into(), ..UnitRepr::default() },
         };
         let mut program = Program::from_functions(vec![unit]);
         share_repeated_subterms(&mut program);
@@ -11003,14 +11669,14 @@ mod tests {
         // never outline a subterm containing an unbound Jump into a separate unit.
         let unit = FnDef {
             id: GlobalId("T.f_outer".into()),
-            params: vec!["x".into()],
+            params: vec!["x".into()].into(),
             body: Core::Join {
                 id: JoinId(100),
-                params: vec![(LocalId(1), Class::Obj)],
+                params: vec![(LocalId(1), Class::Obj)].into(),
                 body: Box::new(Core::Var(LocalId(1))),
                 rest: Box::new(Core::Join {
                     id: JoinId(200),
-                    params: vec![(LocalId(2), Class::Obj)],
+                    params: vec![(LocalId(2), Class::Obj)].into(),
                     body: Box::new(Core::Var(LocalId(2))),
                     rest: Box::new(Core::If(
                         Box::new(Core::Bool(true)),
@@ -11023,7 +11689,7 @@ mod tests {
             ctor: None,
             hints: FnHints::default(),
             meta: FnMeta::default(),
-            repr: UnitRepr { params: vec![Class::Obj], ..UnitRepr::default() },
+            repr: UnitRepr { params: vec![Class::Obj].into(), ..UnitRepr::default() },
         };
         let mut program = Program::from_functions(vec![unit]);
         share_repeated_subterms(&mut program);
@@ -11033,10 +11699,10 @@ mod tests {
         // must not be outlined into a standalone helper unit.
         let same_outer = FnDef {
             id: GlobalId("T.f_same_outer".into()),
-            params: vec!["x".into()],
+            params: vec!["x".into()].into(),
             body: Core::Join {
                 id: JoinId(100),
-                params: vec![(LocalId(1), Class::Obj)],
+                params: vec![(LocalId(1), Class::Obj)].into(),
                 body: Box::new(Core::Var(LocalId(1))),
                 rest: Box::new(Core::If(
                     Box::new(Core::Bool(true)),
@@ -11048,7 +11714,7 @@ mod tests {
             ctor: None,
             hints: FnHints::default(),
             meta: FnMeta::default(),
-            repr: UnitRepr { params: vec![Class::Obj], ..UnitRepr::default() },
+            repr: UnitRepr { params: vec![Class::Obj].into(), ..UnitRepr::default() },
         };
         let mut program_same = Program::from_functions(vec![same_outer]);
         share_repeated_subterms(&mut program_same);
@@ -11308,16 +11974,16 @@ mod join_instantiation_tests {
         let value = LocalId(0);
         let condition = LocalId(1);
         let template = Core::Join {
-            id: shared, params: vec![(parameter, Class::Raw)],
+            id: shared, params: vec![(parameter, Class::Raw)].into(),
             body: Box::new(Core::Var(parameter)),
             rest: Box::new(Core::If(
                 Box::new(Core::Var(condition)),
-                CBranch { weight: None, body: Box::new(Core::Jump { id: shared, args: vec![Core::Var(value)] }) },
-                CBranch { weight: None, body: Box::new(Core::Jump { id: external, args: vec![Core::Var(value)] }) },
+                CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Jump { id: shared, args: vec![Core::Var(value)] }) })),
+                CBranch(Box::new(crate::core::CBranchInner { weight: None, body: Box::new(Core::Jump { id: external, args: vec![Core::Var(value)] }) })),
             )),
         };
         let bound = Core::Join {
-            id: shared, params: Vec::new(), body: Box::new(Core::Int(7)),
+            id: shared, params: Vec::new().into(), body: Box::new(Core::Int(7)),
             rest: Box::new(Core::Jump { id: shared, args: Vec::new() }),
         };
         let caller = Core::Jump { id: external, args: vec![Core::Var(LocalId(9))] };
@@ -11382,10 +12048,10 @@ mod production_source_copy_tests {
     #[test]
     fn actual_instantiate_and_renumber_compose_source_binder_edges() {
         let original = FnDef {
-            id: GlobalId("Input.alpha".into()), params: vec!["flag".into()],
+            id: GlobalId("Input.alpha".into()), params: vec!["flag".into()].into(),
             body: Core::Let(LocalId(27), Class::Raw, Box::new(Core::Var(LocalId(0))), Box::new(Core::Var(LocalId(27)))),
             prim: None, ctor: None, hints: FnHints::default(), meta: FnMeta::default(),
-            repr: UnitRepr { params: vec![Class::Raw], ..Default::default() },
+            repr: UnitRepr { params: vec![Class::Raw].into(), ..Default::default() },
         };
         let mut projection = crate::production_provenance::ProductionSourceProjection::from_input(&Program::from_functions(vec![original.clone()]));
         let target = GlobalId("actual-copy".into());

@@ -255,7 +255,7 @@ mod tests {
         let apply = definition("Input.apply", &[Class::Obj, Class::Raw],
             Core::App(Box::new(Core::Var(LocalId(0))), vec![Core::Var(LocalId(1))]));
         let caller = |id| definition(id, &[Class::Raw, Class::Raw], call("Input.apply", vec![
-            Core::Lam { fn_id: callback.id.clone(), env: vec![Core::Var(LocalId(0))], classes: Vec::new() },
+            Core::Lam { fn_id: callback.id.clone(), env: vec![Core::Var(LocalId(0))].into(), classes: Default::default() },
             Core::Var(LocalId(1)),
         ]));
         let mut fns = vec![apply, caller("Input.first")];
@@ -361,12 +361,12 @@ mod tests {
         let open = crate::rc::insert_open_with_projection(input.clone(), &profile,
             &crate::rc::Boundary { modules: &[], imported: &imported, closed: false }, &mut projection).unwrap();
         let id = GlobalId("Input.read".into());
-        assert!(open.borrowed[&id.0][0]);
-        assert_eq!(open.lent_entries.get(&id.0), Some(&crate::core::LentEntry::Local));
+        assert!(open.borrowed[id.0.as_str()][0]);
+        assert_eq!(open.lent_entries.get(id.0.as_str()), Some(&crate::core::LentEntry::Local));
         assert_eq!(projection.source_parameter(&id, 0).unwrap(), (&id, LocalId(0)));
         let mut projection = ProductionSourceProjection::from_input(&input);
         let closed = crate::rc::insert_closed_with_projection(input, &profile, &mut projection).unwrap();
-        assert!(closed.borrowed[&id.0][0]);
+        assert!(closed.borrowed[id.0.as_str()][0]);
         assert!(closed.lent_entries.is_empty());
         assert_eq!(projection.source_parameter(&id, 0).unwrap(), (&id, LocalId(0)));
     }
@@ -379,7 +379,7 @@ mod tests {
         let unpack = definition("Input.unpack", &[Class::Raw, Class::Obj, Class::Raw], Core::Case {
             scrut: Box::new(Core::Var(LocalId(1))),
             alts: vec![CAlt { weight: None,
-                pat: CPat::Con { tag: 0, fields: vec![LocalId(10), LocalId(11)], classes: vec![Class::Raw; 2] },
+                pat: CPat::Con { tag: 0, fields: vec![LocalId(10), LocalId(11)].into(), classes: vec![Class::Raw; 2].into() },
                 body: Box::new(Core::Let(LocalId(42), Class::Raw, Box::new(Core::Var(LocalId(10))), Box::new(Core::Var(LocalId(42))))),
             }],
         });

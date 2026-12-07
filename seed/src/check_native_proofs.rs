@@ -116,7 +116,7 @@ impl Checker {
         if self.checking_definitions.is_empty() { return NativeByteObservation::Observes; }
         let callee = match &value.kind {
             ValueKind::TopFn => fn_id(&value.module, &value.name),
-            ValueKind::PrimDecl { unit, .. } => GlobalId(unit.clone()),
+            ValueKind::PrimDecl { unit, .. } => GlobalId(unit.clone().into()),
             _ => return NativeByteObservation::Observes,
         };
         let mut missing = false;
@@ -133,7 +133,7 @@ impl Checker {
 
     fn record_native_no_byte_debt(&mut self, local: LocalId, location: &str, span: ast::Span) -> Result<()> {
         let Some(name) = location.strip_prefix(NATIVE_PENDING_BYTE_PREFIX) else { return Ok(()) };
-        let callee = GlobalId(name.to_owned());
+        let callee = GlobalId(name.to_owned().into());
         let has_top_fn = self.qualified_by_head.get(name).is_some_and(|keys| {
             keys.iter()
                 .any(|k| self.qualified.get(k).is_some_and(|v| matches!(v.kind, ValueKind::TopFn)))
@@ -168,7 +168,7 @@ impl Checker {
         }
         let Some((_, body)) = self.erasure_bodies.get(id) else {
             let ordinary_forward = !self.fns.iter().any(|unit| unit.id == *id)
-                && self.qualified_by_head.get(&id.0).is_some_and(|keys| {
+                && self.qualified_by_head.get(id.0.as_str()).is_some_and(|keys| {
                     keys.iter().any(|k| self.qualified.get(k).is_some_and(|v| matches!(v.kind, ValueKind::TopFn)))
                 });
             let primitive_forward = self.lookup_qualified_by_prim_unit(&id.0).is_some();

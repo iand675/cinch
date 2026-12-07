@@ -99,7 +99,7 @@ impl ProofSiteEvaluation<'_, '_> {
             } else {
                 match self.index_primitive(head)? {
                     Some((_, scheme)) => scheme.ty.clone(),
-                    None => self.index_scheme(&crate::core::GlobalId(head.to_string()))?.ty.clone(),
+                    None => self.index_scheme(&crate::core::GlobalId(head.to_string().into()))?.ty.clone(),
                 }
             }),
             ITerm::Inst(call) => match &call.head {
@@ -108,7 +108,7 @@ impl ProofSiteEvaluation<'_, '_> {
                     Some(if let Some((_, scheme)) = self.boolean_literal(head)? {
                         scheme.ty.clone()
                     } else {
-                        self.index_scheme(&crate::core::GlobalId(head.clone()))?.ty.clone()
+                        self.index_scheme(&crate::core::GlobalId(head.clone().into()))?.ty.clone()
                     }),
                 _ => return Err("source proof index instantiation requires its actual checked telescope".into()),
             },

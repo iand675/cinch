@@ -78,7 +78,7 @@ macro_rules! plain {
 
 plain!(
     str, String, char, bool, usize, u8, u16, u32, u64, i32, i64,
-    crate::intern::Interned, crate::lexer::Span, crate::core::GlobalId,
+    crate::intern::Interned, crate::lexer::Span, crate::core::GlobalId, crate::core::InternedStr,
     crate::types::Scalar, crate::types::Mult, crate::types::EffRow, crate::types::EffLabel,
     crate::types::Sort, crate::types::IdxCmp, crate::types::IdxOp, crate::types::PredFn,
     crate::types::PtrRole,

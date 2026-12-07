@@ -1088,7 +1088,7 @@ fn pod_for_actual_call<'a>(pod: PodContext<'a>, site: &'a Core,
         return Ok(PodContext { invocation: None, ..pod });
     }
     let owner = pod.proof_owner.ok_or("actual call has no checked/counting caller")?;
-    let caller = *definitions.get(&owner.0).ok_or("actual call lost its borrowed caller body")?;
+    let caller = *definitions.get(owner.0.as_str()).ok_or("actual call lost its borrowed caller body")?;
     if !std::ptr::eq(pod_checked_definition(pod, owner)?, caller) {
         return Err("runtime callsite caller is not the actual checked/counting definition".into());
     }
@@ -1125,8 +1125,8 @@ fn actual_core_returns_local(view: &crate::driver::CountedProgramView<'_>,
                 same_value(returned) || (returned == *binding && tail(value, same_value))),
             Core::If(_, yes, no) => tail(&yes.body, same_value) || tail(&no.body, same_value),
             Core::Case { alts, .. } => alts.iter().any(|alt| tail(&alt.body, same_value)),
-            Core::Dup(_, _, rest) | Core::Drop(_, _, rest) | Core::Release { body: rest, .. } =>
-                tail(rest, same_value),
+            Core::Dup(_, _, rest) | Core::Drop(_, _, rest) => tail(rest, same_value),
+            Core::Release(rel) => { let rest = &rel.body; tail(rest, same_value) },
             _ => false,
         }
     }
@@ -1820,7 +1820,7 @@ fn lower_core_fn_rich(
     } else { Vec::new() };
     let root_frame = enter_physical_frame(&mut g, uf, &f.id, true_cond, &root_arguments)?;
     let mut visiting = HashSet::new();
-    visiting.insert(f.id.0.clone());
+    visiting.insert(f.id.0.to_string());
     let source_entry_domain = core_proof_entry_domain(
         &mut g, &env, true_cond, &mut dma, prim_bodies, all_fns, llvm_sigs,
         inlinable_callees, pod, &mut visiting, word_bits, uf)?;
@@ -2145,7 +2145,7 @@ fn lower_core_val_ext_impl(
     uf.core_steps = uf.core_steps.checked_sub(1).ok_or("actual Core observation exceeded its reduction budget")?;
     match expr {
         Core::Int(n) => Ok(CoreVal::Scalar(g.bv_const(64, *n as u64 as u128))),
-        Core::Wide(n) => Ok(CoreVal::Scalar(g.bv_const(128, *n))),
+        Core::Wide(n) => Ok(CoreVal::Scalar(g.bv_const(128, **n))),
         Core::ConstBytes(_) => {
             let pod = pod_for_actual_call(pod, expr, all_fns, false)?;
             lower_actual_const_bytes(g, expr, cond, dma, pod, uf)
@@ -2175,16 +2175,16 @@ fn lower_core_val_ext_impl(
                 let definition = constructor.definition();
                 return if definition.arity() == 0 {
                     lower_physical_constructor(g, uf, definition, &[], cond, dma, pod)
-                } else { Ok(CoreVal::Function(gid.0.clone())) };
+                } else { Ok(CoreVal::Function(gid.0.to_string())) };
             }
-            if let Some(&tag) = pod.ctor_tags.get(&gid.0) {
+            if let Some(&tag) = pod.ctor_tags.get(gid.0.as_str()) {
                 Ok(CoreVal::Scalar(g.bv_const(64, tag as u128)))
             } else {
                 Err(format!("unsupported constructor `{}` in Core TV", gid.0))
             }
         }
         Core::Lam { fn_id, env: captures, .. } => {
-            let definition = *all_fns.get(&fn_id.0)
+            let definition = *all_fns.get(fn_id.0.as_str())
                 .ok_or("actual lambda worker is absent from the borrowed Program")?;
             if pod.has_checked_program() && !std::ptr::eq(pod_checked_definition(pod, fn_id)?, definition) {
                 return Err("lambda worker is not its actual checked/counting definition".into());
@@ -2197,7 +2197,7 @@ fn lower_core_val_ext_impl(
             }
             let cond = active_core_reach(g, uf, cond);
             let block = register_physical_closure(g, uf, definition, &captured, cond, pod.production, dma)?;
-            Ok(CoreVal::BoundFunction { name: fn_id.0.clone(), captured, block })
+            Ok(CoreVal::BoundFunction { name: fn_id.0.to_string(), captured, block })
         }
         Core::Dup(local, class, body) | Core::Drop(local, class, body) => {
             let value = env.get(local).ok_or("actual RC instruction has an unbound value")?;
@@ -2208,7 +2208,8 @@ fn lower_core_val_ext_impl(
             lower_core_val_ext(g, body, env, cond, dma, prim_bodies, all_fns, llvm_sigs,
                 inlinable_callees, pod, visiting, word_bits, uf, allow_uf)
         }
-        Core::Release { block, moved, rest, token, body } => {
+        Core::Release(rel) => {
+            let crate::core::CoreRelease { block, moved, rest, token, body  } = &**rel;
             if token.is_some() { return Err("actual reuse token requires its allocation/forwarded-address proof".into()); }
             if uf.physical.enabled {
                 let view = pod.production.ok_or("actual Release requires post-count provenance")?;
@@ -2253,9 +2254,9 @@ fn lower_core_val_ext_impl(
                 let pod = pod_for_actual_call(pod, expr, all_fns, false)?;
                 lower_core_global_call(g, &gid.0, &[], cond, dma, prim_bodies, all_fns,
                     llvm_sigs, inlinable_callees, pod, visiting, word_bits, uf, allow_uf)
-            } else if all_fns.contains_key(&gid.0) || prim_bodies.contains_key(&gid.0)
-                || llvm_sigs.contains_key(&gid.0) {
-                Ok(CoreVal::Function(gid.0.clone()))
+            } else if all_fns.contains_key(gid.0.as_str()) || prim_bodies.contains_key(gid.0.as_str())
+                || llvm_sigs.contains_key(gid.0.as_str()) {
+                Ok(CoreVal::Function(gid.0.to_string()))
             } else {
                 Err(format!("unresolved global value `{}` in Core TV", gid.0))
             }
@@ -2385,7 +2386,7 @@ fn lower_core_val_ext_impl(
             let instance = program.instances.iter().find(|declaration| declaration.id == instance)
                 .ok_or("method projection lost its actual checked dictionary")?;
             let method = instance.methods.get(*slot).ok_or("checked dictionary method slot is out of range")?;
-            Ok(CoreVal::BoundFunction { name: method.0.clone(), captured: arguments, block: None })
+            Ok(CoreVal::BoundFunction { name: method.0.to_string(), captured: arguments, block: None })
         }
         Core::App(head, args) => {
             let dynamic_head = if !matches!(head.as_ref(),
@@ -2421,7 +2422,7 @@ fn lower_core_val_ext_impl(
                     let constructor = pod_checked_constructor(pod, identity)?
                         .ok_or("constructor observation requires actual checked declaration authority")?;
                     if constructor.definition().arity() != arg_vals.len() {
-                        return lower_core_closure_call(g, &CoreVal::Function(identity.0.clone()), &arg_vals,
+                        return lower_core_closure_call(g, &CoreVal::Function(identity.0.to_string()), &arg_vals,
                             cond, dma, prim_bodies, all_fns, llvm_sigs, inlinable_callees, pod,
                             visiting, word_bits, uf, allow_uf);
                     }
@@ -2727,7 +2728,7 @@ fn lower_core_callable_call(
     let identity;
     let definition = if let Some(definition) = all_fns.get(gid_name) { Some(*definition) }
         else if uf.physical.enabled || closure.is_some() {
-            identity = crate::core::GlobalId(gid_name.to_owned());
+            identity = crate::core::GlobalId(gid_name.to_owned().into());
             Some(pod_checked_definition(pod, &identity)?)
         } else { None };
     if let Some(definition) = definition {
@@ -3502,7 +3503,7 @@ pub fn build_core_transform_obligation_for_word_bits(
         format!("{}::tv({stage})", before.id.0),
         CORE_TV_SEMANTICS_ID,
         ObligationKind::TranslationVal {
-            fn_name: before.id.0.clone(),
+            fn_name: before.id.0.to_string(),
             stage: stage.to_string(),
         },
         sem_params,
@@ -5057,7 +5058,7 @@ fn build_core_assertion_obligation_impl(
         }
     }
     let all_fns: HashMap<String, &FnDef> = program.fns.iter()
-        .filter(|f| f.ctor.is_none()).map(|f| (f.id.0.clone(), f)).collect();
+        .filter(|f| f.ctor.is_none()).map(|f| (f.id.0.to_string(), f)).collect();
     let f = all_fns.get(function_name)
         .ok_or_else(|| format!("Core assertion function `{function_name}` is absent"))?;
     if f.prim.is_some() {
@@ -5076,7 +5077,7 @@ fn build_core_assertion_obligation_impl(
     }
     let prim_bodies = collect_program_prim_bodies(program);
     let ctor_tags: HashMap<String, u64> = program.fns.iter().filter_map(|f| match f.ctor {
-        Some((tag, 0)) => Some((f.id.0.clone(), tag as u64)),
+        Some((tag, 0)) => Some((f.id.0.to_string(), tag as u64)),
         _ => None,
     }).collect();
     let pod = PodContext { layouts: &program.value_layouts, ctor_tags: &ctor_tags, source,
@@ -5562,7 +5563,7 @@ fn build_core_vs_llvm_obligation_with_sigs(
         format!("{}::tv(core->llvm)", f.id.0),
         format!("{CORE_TV_SEMANTICS_ID}+{LLVM_SEMANTICS_ID}"),
         ObligationKind::TranslationVal {
-            fn_name: f.id.0.clone(),
+            fn_name: f.id.0.to_string(),
             stage: "core->llvm".to_string(),
         },
         sem_params,
@@ -6103,7 +6104,7 @@ pub fn build_tail_loop_bisimulation_obligation(
         format!("{}::tv(core->llvm:loop-step)", f.id.0),
         format!("{CORE_TV_SEMANTICS_ID}+{LLVM_SEMANTICS_ID}"),
         ObligationKind::TranslationVal {
-            fn_name: f.id.0.clone(),
+            fn_name: f.id.0.to_string(),
             stage: "core->llvm(loop-step)".to_string(),
         },
         sem_params,
@@ -6651,13 +6652,13 @@ pub fn validate_program_codegen_for_word_bits(
         .fns
         .iter()
         .filter(|f| f.ctor.is_none())
-        .map(|f| (f.id.0.clone(), f))
+        .map(|f| (f.id.0.to_string(), f))
         .collect();
     let ctor_tags: HashMap<String, u64> = program
         .fns
         .iter()
         .filter_map(|f| match f.ctor {
-            Some((tag, 0)) => Some((f.id.0.clone(), tag as u64)),
+            Some((tag, 0)) => Some((f.id.0.to_string(), tag as u64)),
             _ => None,
         })
         .collect();
@@ -6701,7 +6702,7 @@ pub fn validate_program_codegen_for_word_bits(
                     }
                 };
                 reports.push(TvFunctionReport {
-                    fn_name: f.id.0.clone(),
+                    fn_name: f.id.0.to_string(),
                     stage: stage_name.to_string(),
                     status,
                     details,
@@ -6709,7 +6710,7 @@ pub fn validate_program_codegen_for_word_bits(
             }
             Err(reason) => {
                 reports.push(TvFunctionReport {
-                    fn_name: f.id.0.clone(),
+                    fn_name: f.id.0.to_string(),
                     stage: stage_name.to_string(),
                     status: "skipped".to_string(),
                     details: reason,
@@ -6953,7 +6954,7 @@ mod source_context_tests {
         // Execute the real checked caller body without introducing a new root
         // premise. The current actor state must discharge the callee contract.
         let definitions: HashMap<_, _> = context.program().fns.iter()
-            .map(|definition| (definition.id.0.clone(), definition)).collect();
+            .map(|definition| (definition.id.0.to_string(), definition)).collect();
         let caller = context.definition(&crate::core::GlobalId("Main.forward".into())).unwrap();
         let primitives = collect_program_prim_bodies(context.program());
         let tags = HashMap::new();
@@ -7114,7 +7115,7 @@ fn lower_core_case_value(
                     super::sem::SemOp::Not(node) => Some(g.op(*node)),
                     _ => None,
                 };
-                let owner_body = pod.proof_owner.and_then(|owner| all_fns.get(&owner.0))
+                let owner_body = pod.proof_owner.and_then(|owner| all_fns.get(owner.0.as_str()))
                     .map(|definition| &definition.body);
                 return Err(format!("unsupported case pattern `{other:?}` for actual scalar {:?} under reach {:?} (inner {:?}); actual scrutinee {scrutinee:?}; owner {:?}; frame {:?}; invocation {:?}; effect {:?}; actual owner body {owner_body:?} in Core TV",
                     g.op(value), g.op(remaining), reach_inner, pod.proof_owner,

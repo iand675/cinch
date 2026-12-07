@@ -377,7 +377,7 @@ impl<'a> Printer<'a> {
     fn new(program: &'a Program, ctx: &'a Context<'a>) -> Self {
         let mut fns = BTreeMap::new();
         for f in &program.fns {
-            fns.entry(f.id.0.clone()).or_insert(f);
+            fns.entry(f.id.0.to_string()).or_insert(f);
         }
         Printer {
             program,
@@ -394,12 +394,12 @@ impl<'a> Printer<'a> {
         let mut records: Vec<(String, Record<'a>)> = Vec::new();
         for f in &self.program.fns {
             if self.ctx.in_scope(&f.id.0) {
-                records.push((f.id.0.clone(), Record::Fn(f)));
+                records.push((f.id.0.to_string(), Record::Fn(f)));
             }
         }
         for instance in &self.program.instances {
             if self.ctx.in_scope(&instance.id.0) {
-                records.push((instance.id.0.clone(), Record::Instance(instance)));
+                records.push((instance.id.0.to_string(), Record::Instance(instance)));
             }
         }
         for plan in self.program.foreigns.values() {
@@ -465,7 +465,7 @@ impl<'a> Printer<'a> {
                 }
                 Record::Instance(instance) => {
                     for method in &instance.methods {
-                        referenced.insert(method.0.clone());
+                        referenced.insert(method.0.to_string());
                     }
                 }
                 Record::Foreign(_) => {}
@@ -553,7 +553,7 @@ impl<'a> Printer<'a> {
         // `@borrowed` annotation below is `Program::lent`, which is the
         // lending convention a call site uses and is populated for the units
         // this artifact calls through a worker, not for every lending unit.
-        if let Some(modes) = self.program.borrowed.get(&f.id.0) {
+        if let Some(modes) = self.program.borrowed.get(f.id.0.as_str()) {
             let lendable: Vec<String> = modes
                 .iter()
                 .enumerate()
@@ -564,7 +564,7 @@ impl<'a> Printer<'a> {
                 anns.push((rank("borrow-modes"), format!("@borrow-modes({})", lendable.join(","))));
             }
         }
-        if let Some(lent) = self.program.lent.get(&f.id.0) {
+        if let Some(lent) = self.program.lent.get(f.id.0.as_str()) {
             let borrowed: Vec<String> = lent
                 .iter()
                 .enumerate()
@@ -575,7 +575,7 @@ impl<'a> Printer<'a> {
                 anns.push((rank("borrowed"), format!("@borrowed({})", borrowed.join(","))));
             }
         }
-        if let Some(plan) = self.program.frame.get(&f.id.0).filter(|p| !p.is_empty()) {
+        if let Some(plan) = self.program.frame.get(f.id.0.as_str()).filter(|p| !p.is_empty()) {
             // Frame allocation (design/stack-allocation.md): the slots this
             // unit reserves and the bytes they add to its frame.
             anns.push((
@@ -583,7 +583,7 @@ impl<'a> Printer<'a> {
                 format!("@frame({} slot{}, {} bytes)", plan.slot_count(), plural(plan.slot_count()), plan.bytes),
             ));
         }
-        if let Some(facts) = self.program.inline.get(&f.id.0) {
+        if let Some(facts) = self.program.inline.get(f.id.0.as_str()) {
             // The inliner's copies in this unit (`inline` rule): the sites
             // and the callees their bodies came from.
             let mut callees = facts.callees.clone();
@@ -603,7 +603,7 @@ impl<'a> Printer<'a> {
         if let Some((base, letters)) = specialisation(&f.id.0) {
             anns.push((rank("specialised"), format!("@specialised({letters}) from {}", ident(&base))));
         }
-        if let Some(rules) = self.ctx.rewrites.get(&f.id.0) {
+        if let Some(rules) = self.ctx.rewrites.get(f.id.0.as_str()) {
             let mut unique = rules.clone();
             unique.sort();
             unique.dedup();
@@ -715,7 +715,7 @@ impl<'a> Printer<'a> {
             Core::SpliceVal(index) => Node::list("splice").child(Node::atom(index.to_string())),
             Core::Global(id, classes) => classes_mark(Node::list("global").child(Node::atom(ident(&id.0))), classes),
             Core::Ctor(id, classes) => {
-                let (tag, arity) = match self.fns.get(&id.0).and_then(|f| f.ctor) {
+                let (tag, arity) = match self.fns.get(id.0.as_str()).and_then(|f| f.ctor) {
                     Some((tag, arity)) => (tag.to_string(), arity.to_string()),
                     None => ("-".to_string(), "-".to_string()),
                 };
@@ -782,7 +782,7 @@ impl<'a> Printer<'a> {
                 // unit's next `t<n>`: a closure's parameter can never share a
                 // name with a binder of the unit that builds it. The hoisted
                 // unit's own `@params` line numbers its formals within itself.
-                let arity = match self.fns.get(&fn_id.0) {
+                let arity = match self.fns.get(fn_id.0.as_str()) {
                     Some(f) => f.params.len().saturating_sub(env.len()),
                     None => 0,
                 };
@@ -896,7 +896,8 @@ impl<'a> Printer<'a> {
                 }
                 node
             }
-            Core::Release { block, moved, rest, token, body } => {
+            Core::Release(rel) => {
+                let crate::core::CoreRelease { block, moved, rest, token, body  } = &**rel;
                 let mut movedlist = Node::list("moved");
                 for (id, _) in moved {
                     movedlist = movedlist.child(Node::atom(self.local(*id)));
@@ -972,7 +973,8 @@ impl<'a> Printer<'a> {
     /// first-appearance order. Two binders of one unit never share a name, so
     /// a shadowed source binder prints as two distinct `t<n>`.
     fn reset_names(&mut self, f: &FnDef) {
-        self.unit.clone_from(&f.id.0);
+        self.unit.clear();
+        self.unit.push_str(f.id.0.as_str());
         self.names.clear();
         self.used.clear();
         let naming = parameter_naming(f);
@@ -1499,7 +1501,7 @@ fn walk_units(body: &Core, f: &mut impl FnMut(&str)) {
             walk_units(value, f)
         }
         Core::RefSet(_, value, _) => walk_units(value, f),
-        Core::Release { body, .. } => walk_units(body, f),
+        Core::Release(rel) => { let body = &rel.body; walk_units(body, f) },
         Core::Quote { holes, body, .. } => {
             for hole in holes {
                 walk_units(hole, f);
@@ -4877,7 +4879,7 @@ mod tests {
     #[test]
     fn parameter_names_keep_meaningful_names_and_number_the_rest() {
         let unit = |params: &[&str]| FnDef {
-            id: crate::core::GlobalId("Main.f".to_string()),
+            id: crate::core::GlobalId("Main.f".into()),
             params: params.iter().map(|name| name.to_string()).collect(),
             body: Core::Unit,
             prim: None,

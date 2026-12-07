@@ -152,6 +152,12 @@ impl fmt::Debug for Interned {
     }
 }
 
+impl From<crate::core::InternedStr> for Interned {
+    fn from(value: crate::core::InternedStr) -> Self {
+        intern(value.as_str())
+    }
+}
+
 impl From<&str> for Interned {
     fn from(name: &str) -> Self {
         intern(name)

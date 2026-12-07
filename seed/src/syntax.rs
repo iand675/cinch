@@ -11,11 +11,8 @@ use std::sync::Arc;
 pub(crate) mod declarations;
 pub(crate) mod tokens;
 
-/// The descriptive source module and explicitly available lexical binders.
-/// A module spelling grants no global or private-name authority. Token
-/// captures receive the caller's fixities separately from the template's.
 #[derive(Clone, Debug)]
-pub struct SyntaxScope {
+struct SyntaxScopeInner {
     module: String,
     values: Vec<ast::Name>,
     globals: Option<Arc<ast::GlobalScope>>,
@@ -23,32 +20,39 @@ pub struct SyntaxScope {
     declarations: Vec<(ast::RefKind, ast::Name)>,
 }
 
+/// The descriptive source module and explicitly available lexical binders.
+/// A module spelling grants no global or private-name authority. Token
+/// captures receive the caller's fixities separately from the template's.
+#[derive(Clone, Debug)]
+pub struct SyntaxScope(Arc<SyntaxScopeInner>);
+
 impl SyntaxScope {
     pub(crate) fn from_names(module: impl Into<String>, values: Vec<ast::Name>) -> Self {
-        Self {
+        Self(Arc::new(SyntaxScopeInner {
             module: module.into(),
             values,
             globals: None,
             dictionaries: None,
             declarations: Vec::new(),
-        }
+        }))
     }
     pub fn new(module: impl Into<String>) -> Self {
-        Self {
+        Self(Arc::new(SyntaxScopeInner {
             module: module.into(),
             values: Vec::new(),
             globals: None,
             dictionaries: None,
             declarations: Vec::new(),
-        }
+        }))
     }
     pub fn module(&self) -> &str {
-        &self.module
+        &self.0.module
     }
 
     pub(crate) fn with_globals(mut self, globals: Arc<ast::GlobalScope>) -> Self {
-        self.module = globals.module().into();
-        self.globals = Some(match &self.dictionaries {
+        let inner = Arc::make_mut(&mut self.0);
+        inner.module = globals.module().into();
+        inner.globals = Some(match &inner.dictionaries {
             Some(dictionaries) if !globals.has_dictionary_bindings() => Arc::new((*globals).clone().with_dictionary_bindings(dictionaries.clone())),
             _ => globals,
         });
@@ -56,11 +60,12 @@ impl SyntaxScope {
     }
 
     pub(crate) fn with_dictionary_bindings(mut self, dictionaries: Vec<ast::LocalBinding>) -> Self {
-        self.dictionaries = Some(dictionaries); self
+        Arc::make_mut(&mut self.0).dictionaries = Some(dictionaries);
+        self
     }
 
     pub(crate) fn with_declarations(mut self, declarations: Vec<(ast::RefKind, ast::Name)>) -> Self {
-        self.declarations = declarations;
+        Arc::make_mut(&mut self.0).declarations = declarations;
         self
     }
 
@@ -68,7 +73,7 @@ impl SyntaxScope {
     /// invocation is elaborated. Retain those names while attaching the actual
     /// invocation's dictionary capabilities, which exist only at elaboration.
     pub(crate) fn with_lexical_names(mut self, values: Vec<ast::Name>) -> Self {
-        self.values = values;
+        Arc::make_mut(&mut self.0).values = values;
         self
     }
 
@@ -77,7 +82,7 @@ impl SyntaxScope {
     pub fn bind_value(&self, spelling: impl Into<String>, span: ast::Span) -> (Self, ScopedValue) {
         let name = ast::Name::bound(spelling, span, ast::LocalBinding::fresh());
         let mut scope = self.clone();
-        scope.values.push(name.clone());
+        Arc::make_mut(&mut scope.0).values.push(name.clone());
         (
             scope,
             ScopedValue {
@@ -91,13 +96,14 @@ impl SyntaxScope {
     /// lexical scope. The source's global authority and fixities stay its own.
     pub(crate) fn under_binding(&self, binding: &ScopedValue) -> Self {
         let mut scope = self.clone();
-        scope.values.push(binding.name.clone());
+        Arc::make_mut(&mut scope.0).values.push(binding.name.clone());
         scope
     }
 
     /// Capture a reference now, before moving it beneath other binders.
     pub fn reference(&self, spelling: &str, span: ast::Span) -> Result<CapturedTerm> {
         let mut name = self
+            .0
             .values
             .iter()
             .rev()
@@ -122,18 +128,20 @@ impl SyntaxScope {
 
 impl PartialEq for SyntaxScope {
     fn eq(&self, other: &Self) -> bool {
-        self.module == other.module
-            && self.globals == other.globals
-            && self.dictionaries == other.dictionaries
-            && self.declarations.len() == other.declarations.len()
-            && self.declarations.iter().zip(&other.declarations).all(|((ak, a), (bk, b))|
-                ak == bk && a.text == b.text && a.declaration_binding() == b.declaration_binding())
-            && self.values.len() == other.values.len()
-            && self
-                .values
-                .iter()
-                .zip(&other.values)
-                .all(|(a, b)| a.text == b.text && a.local_binding() == b.local_binding())
+        Arc::ptr_eq(&self.0, &other.0)
+            || (self.0.module == other.0.module
+                && self.0.globals == other.0.globals
+                && self.0.dictionaries == other.0.dictionaries
+                && self.0.declarations.len() == other.0.declarations.len()
+                && self.0.declarations.iter().zip(&other.0.declarations).all(|((ak, a), (bk, b))|
+                    ak == bk && a.text == b.text && a.declaration_binding() == b.declaration_binding())
+                && self.0.values.len() == other.0.values.len()
+                && self
+                    .0
+                    .values
+                    .iter()
+                    .zip(&other.0.values)
+                    .all(|(a, b)| a.text == b.text && a.local_binding() == b.local_binding()))
     }
 }
 impl Eq for SyntaxScope {}
@@ -208,7 +216,7 @@ impl CapturedTerm {
     }
 
     pub fn capture(datum: &Term, scope: SyntaxScope) -> Result<Self> {
-        let datum = ast::capture_term_in_declarations(datum, &scope.values, scope.globals.clone(), &scope.declarations)?;
+        let datum = ast::capture_term_in_declarations(datum, &scope.0.values, scope.0.globals.clone(), &scope.0.declarations)?;
         Ok(Self::new(datum, scope))
     }
     pub fn datum(&self) -> &Term {
@@ -246,7 +254,7 @@ impl CapturedType {
     pub(crate) fn in_declaration(
         datum: &ast::Type, scope: SyntaxScope, own_types: &[String], preceding_fields: &[String],
     ) -> Result<Self> {
-        let datum = ast::capture_type_in_declaration_scope(datum, &scope.values, scope.globals.clone(), own_types, preceding_fields, &scope.declarations)?;
+        let datum = ast::capture_type_in_declaration_scope(datum, &scope.0.values, scope.0.globals.clone(), own_types, preceding_fields, &scope.0.declarations)?;
         Ok(Self { datum, scope })
     }
     pub fn datum(&self) -> &ast::Type { &self.datum }

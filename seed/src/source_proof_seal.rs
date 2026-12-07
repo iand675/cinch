@@ -55,8 +55,11 @@ fn erase_native_proof_roots(core: &mut crate::core::Core, roots: &std::collectio
             for argument in arguments { erase_native_proof_roots(argument, roots); }
         }
         Core::InstDict(_, arguments, _) | Core::Lam { env: arguments, .. }
-            | Core::Jump { args: arguments, .. } | Core::Reuse { args: arguments, .. }
+            | Core::Reuse { args: arguments, .. }
             | Core::DeclsQuote { holes: arguments, .. } => {
+            for argument in arguments { erase_native_proof_roots(argument, roots); }
+        }
+        Core::Jump { args: arguments, .. } => {
             for argument in arguments { erase_native_proof_roots(argument, roots); }
         }
         Core::If(condition, yes, no) => {
@@ -73,7 +76,8 @@ fn erase_native_proof_roots(core: &mut crate::core::Core, roots: &std::collectio
             | Core::Demand(body, _)
             | Core::LazyInit(_, body) | Core::BoxInit(_, body, _) | Core::BoxGet(body, _)
             | Core::BoxClear(body, _) | Core::RefSet(_, body, _) | Core::Dup(_, _, body)
-            | Core::Drop(_, _, body) | Core::Release { body, .. } => erase_native_proof_roots(body, roots),
+            | Core::Drop(_, _, body) => erase_native_proof_roots(body, roots),
+            Core::Release(rel) => { let body = &mut rel.body; erase_native_proof_roots(body, roots) },
         Core::Quote { holes, body, .. } => {
             for hole in holes { erase_native_proof_roots(hole, roots); }
             if let Some(body) = body { erase_native_proof_roots(body, roots); }

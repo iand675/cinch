@@ -233,7 +233,7 @@ impl Checker {
         if !functions.contains(implementation) { return None }
         Some(crate::interface::CheckedInstanceMethod {
             head: self.resolved_interface_scheme(&info.module, &format!("@conditional-head:{}", info.name))?,
-            implementation: implementation.0.clone(),
+            implementation: implementation.0.to_string(),
             resolved: self.resolved_interface_scheme(&info.module, &format!("@conditional-method:{}:{slot}", info.name))?,
             body: info.method_contracts.iter().find(|(index, _, _)| *index == slot).and_then(|(_, _, scheme)| self.guarded_nat_body(implementation, scheme)),
         })
@@ -453,7 +453,7 @@ impl Checker {
                     Some(row) => self.resolved_kernel_effect_row(row, scheme, vars)?,
                 };
                 format!("({} {} {})", self.resolved_source_type(arg, scheme, vars, references, display)?,
-                    interface_arrow(mult.as_ref(), None, &effects)?, self.resolved_source_type(res, scheme, vars, references, display)?)
+                    interface_arrow(mult.as_deref(), None, &effects)?, self.resolved_source_type(res, scheme, vars, references, display)?)
             },
             ast::Type::DepFun(name, domain, mult, row, result, _) => {
                 if vars.contains(&name.text) { return None }
@@ -464,7 +464,7 @@ impl Checker {
                     None => String::new(),
                     Some(row) => self.resolved_kernel_effect_row(row, scheme, &bound)?,
                 };
-                format!("(({} :: {}) {} {})", name.text, domain, interface_arrow(mult.as_ref(), None, &effects)?,
+                format!("(({} :: {}) {} {})", name.text, domain, interface_arrow(mult.as_deref(), None, &effects)?,
                     self.resolved_source_type(result, scheme, &bound, references, display)?)
             }
             ast::Type::Unit(_) => "()".to_string(),
@@ -771,7 +771,7 @@ impl Checker {
                 let mut next = arguments.to_vec();
                 next.push((None, (**domain).clone()));
                 let result = self.resolved_checked_source_type(res, codomain, scheme, vars, references, &next, display)?;
-                Some(format!("({domain_text} {} {result})", interface_arrow(mult.as_ref(), Some(*usage), &effects)?))
+                Some(format!("({domain_text} {} {result})", interface_arrow(mult.as_deref(), Some(*usage), &effects)?))
             }
             (ast::Type::DepFun(name, domain, mult, row, result, _),
                 Ty::Fun(dom, usage, actual_row, cod) | Ty::Pi { dom, mult: usage, eff: actual_row, cod, .. }) => {
@@ -787,7 +787,7 @@ impl Checker {
                     Some(row) => self.resolved_checked_effect_row(row, actual_row, scheme, &bound, references, display)?,
                 };
                 let result = self.resolved_checked_source_type(result, cod, scheme, &bound, references, &next, display)?;
-                Some(format!("(({} :: {domain_text}) {} {result})", name.text, interface_arrow(mult.as_ref(), Some(*usage), &effects)?))
+                Some(format!("(({} :: {domain_text}) {} {result})", name.text, interface_arrow(mult.as_deref(), Some(*usage), &effects)?))
             }
             (ast::Type::Forall(binders, body, _), Ty::Forall(inner_scheme)) => {
                 let mut inner_vars = vars.to_vec();
@@ -1224,7 +1224,7 @@ mod mvar_effect_contract_tests {
         )), Box::new(named("Nat")), span);
         let source = ast::Type::Fun {
             arg: Box::new(ast::Type::Unit(span)), mult: None,
-            eff: Some(row(&[("MVar", &[]), ("Diverge", &[])])),
+            eff: Some(Box::new(row(&[("MVar", &[]), ("Diverge", &[])]))),
             res: Box::new(refined_source), span,
         };
         let refined = Ty::Adt("refined".into(), vec![

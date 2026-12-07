@@ -410,18 +410,18 @@ impl Analyzer {
         let mut ctor_data = HashMap::new();
         for f in &program.fns {
             if let Some((tag, arity)) = f.ctor {
-                ctors.insert(f.id.0.clone(), (tag, arity));
+                ctors.insert(f.id.0.to_string(), (tag, arity));
                 if let Some(d) = &f.repr.data {
-                    ctor_data.insert(f.id.0.clone(), d.clone());
+                    ctor_data.insert(f.id.0.to_string(), d.clone());
                 }
             }
             let is_ext = symbol_in_external_modules(&f.id.0, &program.external_modules)
-                || program.imported_units.contains_key(&f.id.0);
+                || program.imported_units.contains_key(f.id.0.as_str());
             let definable = f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body && !is_ext;
             let external_callable =
                 f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body && is_ext;
             fns.insert(
-                f.id.0.clone(),
+                f.id.0.to_string(),
                 FnInfo {
                     arity: f.params.len(),
                     params: f.repr.params.clone(),
@@ -446,10 +446,10 @@ impl Analyzer {
         let mut instances = HashMap::new();
         for inst in &program.instances {
             instances.insert(
-                inst.id.0.clone(),
+                inst.id.0.to_string(),
                 InstInfo {
                     subdict_count: inst.subdict_count,
-                    methods: inst.methods.iter().map(|m| m.0.clone()).collect(),
+                    methods: inst.methods.iter().map(|m| m.0.to_string()).collect(),
                     tparams: inst.tparams,
                     own: inst.own.clone(),
                 },
@@ -601,11 +601,11 @@ impl Analyzer {
         let ptr = e as *const Core as usize;
         match e {
             Core::Ctor(id, _) | Core::Global(id, _) => {
-                if let Some(&(tag, 0)) = self.ctors.get(&id.0) {
+                if let Some(&(tag, 0)) = self.ctors.get(id.0.as_str()) {
                     let sid = CtorSiteId(self.sites.len());
                     self.sites.push(CtorSite {
-                        ctor_name: id.0.clone(),
-                        data_name: self.ctor_data.get(&id.0).cloned(),
+                        ctor_name: id.0.to_string(),
+                        data_name: self.ctor_data.get(id.0.as_str()).cloned(),
                         tag,
                         arity: 0,
                         fields: Vec::new(),
@@ -615,12 +615,12 @@ impl Analyzer {
             }
             Core::App(head, args) => {
                 if let Core::Ctor(id, _) | Core::Global(id, _) = &**head {
-                    if let Some(&(tag, arity)) = self.ctors.get(&id.0) {
+                    if let Some(&(tag, arity)) = self.ctors.get(id.0.as_str()) {
                         if args.len() == arity {
                             let sid = CtorSiteId(self.sites.len());
                             self.sites.push(CtorSite {
-                                ctor_name: id.0.clone(),
-                                data_name: self.ctor_data.get(&id.0).cloned(),
+                                ctor_name: id.0.to_string(),
+                                data_name: self.ctor_data.get(id.0.as_str()).cloned(),
                                 tag,
                                 arity,
                                 fields: vec![AbsVal::bottom(); arity],
@@ -635,12 +635,12 @@ impl Analyzer {
                 }
             }
             Core::Reuse { ctor, args, .. } => {
-                if let Some(&(tag, arity)) = self.ctors.get(&ctor.0) {
+                if let Some(&(tag, arity)) = self.ctors.get(ctor.0.as_str()) {
                     if args.len() == arity {
                         let sid = CtorSiteId(self.sites.len());
                         self.sites.push(CtorSite {
-                            ctor_name: ctor.0.clone(),
-                            data_name: self.ctor_data.get(&ctor.0).cloned(),
+                            ctor_name: ctor.0.to_string(),
+                            data_name: self.ctor_data.get(ctor.0.as_str()).cloned(),
                             tag,
                             arity,
                             fields: vec![AbsVal::bottom(); arity],
@@ -692,8 +692,8 @@ impl Analyzer {
             | Core::BoxInit(_, d, _)
             | Core::RefSet(_, d, _)
             | Core::Dup(_, _, d)
-            | Core::Drop(_, _, d)
-            | Core::Release { body: d, .. } => self.register_sites(d),
+            | Core::Drop(_, _, d) => self.register_sites(d),
+            Core::Release(rel) => { let d = &rel.body; self.register_sites(d) },
             Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
                 for h in holes {
                     self.register_sites(h);
@@ -713,15 +713,15 @@ impl Analyzer {
                 if private_modules.is_empty()
                     || !crate::core::symbol_in_modules(&f.id.0, &private_modules)
                 {
-                    top_units.insert(f.id.0.clone());
+                    top_units.insert(f.id.0.to_string());
                 }
             }
         } else if let Some(m) = &program.main {
-            top_units.insert(m.0.clone());
+            top_units.insert(m.0.to_string());
         }
         for inst in &program.instances {
             for m in &inst.methods {
-                top_units.insert(m.0.clone());
+                top_units.insert(m.0.to_string());
             }
         }
         for name in program.foreigns.keys() {
@@ -942,7 +942,7 @@ impl Analyzer {
             then_narrowed.insert(
                 *clo_var,
                 LamSet::singleton(ClosureTarget {
-                    fn_id: fn_id.0.clone(),
+                    fn_id: fn_id.0.to_string(),
                     env_len: *env_len,
                     classes: Vec::new(),
                 }),
@@ -1125,18 +1125,18 @@ impl Analyzer {
                 }
             }
             Core::Global(id, classes) => {
-                if let Some(info) = self.fns.get(&id.0) {
+                if let Some(info) = self.fns.get(id.0.as_str()) {
                     if !info.definable {
                         if let Some(&sid) = self.site_by_ptr.get(&ptr) {
                             AbsVal::ctor(sid)
                         } else if info.external_callable && info.arity > 0 {
                             AbsVal::lam(ClosureTarget {
-                                fn_id: id.0.clone(),
+                                fn_id: id.0.to_string(),
                                 env_len: 0,
                                 classes: classes.clone(),
                             })
                         } else if info.external_callable && info.arity == 0 {
-                            if let Some(sum) = self.imported_lss.get(&id.0) {
+                            if let Some(sum) = self.imported_lss.get(id.0.as_str()) {
                                 self.eval_imported_summary_val(sum, &[])
                             } else {
                                 AbsVal::top()
@@ -1148,14 +1148,14 @@ impl Analyzer {
                         self.get_return(&id.0)
                     } else {
                         AbsVal::lam(ClosureTarget {
-                            fn_id: id.0.clone(),
+                            fn_id: id.0.to_string(),
                             env_len: 0,
                             classes: classes.clone(),
                         })
                     }
-                } else if self.instances.contains_key(&id.0) {
+                } else if self.instances.contains_key(id.0.as_str()) {
                     AbsVal::dict(DictTarget {
-                        inst_id: id.0.clone(),
+                        inst_id: id.0.to_string(),
                         classes: classes.clone(),
                     })
                 } else {
@@ -1167,15 +1167,15 @@ impl Analyzer {
                     .iter()
                     .map(|a| self.eval_with_narrowing(unit, a, narrowed))
                     .collect();
-                if let Some(info) = self.fns.get(&fn_id.0) {
+                if let Some(info) = self.fns.get(fn_id.0.as_str()) {
                     if info.definable && env.len() <= info.arity {
                         for (j, v) in env_vals.iter().enumerate() {
                             self.join_local(&fn_id.0, LocalId(j), v);
                         }
                         return AbsVal::lam(ClosureTarget {
-                            fn_id: fn_id.0.clone(),
+                            fn_id: fn_id.0.to_string(),
                             env_len: env.len(),
-                            classes: classes.clone(),
+                            classes: classes.to_vec(),
                         });
                     }
                 }
@@ -1274,7 +1274,7 @@ impl Analyzer {
                             }
                             return AbsVal::ctor(sid);
                         }
-                        let Some(info) = self.fns.get(&id.0) else {
+                        let Some(info) = self.fns.get(id.0.as_str()) else {
                             for v in &arg_vals {
                                 self.mark_escape(v);
                             }
@@ -1282,7 +1282,7 @@ impl Analyzer {
                         };
                         if !info.definable {
                             let ar = info.arity;
-                            if let Some(sum) = self.imported_lss.get(&id.0).cloned() {
+                            if let Some(sum) = self.imported_lss.get(id.0.as_str()).cloned() {
                                 if args.len() == ar {
                                     for (j, v) in arg_vals.iter().enumerate() {
                                         if sum.called_params.get(j).copied().unwrap_or(true) {
@@ -1317,7 +1317,7 @@ impl Analyzer {
                                 self.join_local(&id.0, LocalId(j), v);
                             }
                             AbsVal::lam(ClosureTarget {
-                                fn_id: id.0.clone(),
+                                fn_id: id.0.to_string(),
                                 env_len: args.len(),
                                 classes: classes.clone(),
                             })
@@ -1480,10 +1480,10 @@ impl Analyzer {
                     let sv = self.eval_with_narrowing(unit, s, narrowed);
                     self.mark_escape(&sv);
                 }
-                if self.instances.contains_key(&inst_id.0) {
+                if self.instances.contains_key(inst_id.0.as_str()) {
                     AbsVal::dict(DictTarget {
-                        inst_id: inst_id.0.clone(),
-                        classes: classes.clone(),
+                        inst_id: inst_id.0.to_string(),
+                        classes: classes.to_vec(),
                     })
                 } else {
                     AbsVal::top()
@@ -1494,7 +1494,11 @@ impl Analyzer {
                 self.mark_escape(&vv);
                 AbsVal::bottom()
             }
-            Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => {
+            Core::Dup(_, _, body) | Core::Drop(_, _, body) => {
+                self.eval_with_narrowing(unit, body, narrowed)
+            }
+            Core::Release(rel) => {
+                let body = &rel.body;
                 self.eval_with_narrowing(unit, body, narrowed)
             }
             Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
@@ -1528,32 +1532,32 @@ impl Analyzer {
                 }
                 v
             }
-            Core::Global(id, classes) => match self.fns.get(&id.0) {
+            Core::Global(id, classes) => match self.fns.get(id.0.as_str()) {
                 Some(info) if info.definable && info.arity == 0 => self.get_return(&id.0),
                 Some(info) if (info.definable || info.external_callable) && info.arity > 0 => {
                     AbsVal::lam(ClosureTarget {
-                        fn_id: id.0.clone(),
+                        fn_id: id.0.to_string(),
                         env_len: 0,
                         classes: classes.clone(),
                     })
                 }
                 Some(info) if info.external_callable && info.arity == 0 => {
-                    match self.imported_lss.get(&id.0) {
+                    match self.imported_lss.get(id.0.as_str()) {
                         Some(sum) => self.eval_imported_summary_val(sum, &[]),
                         None => AbsVal::top(),
                     }
                 }
-                None if self.instances.contains_key(&id.0) => AbsVal::dict(DictTarget {
-                    inst_id: id.0.clone(),
+                None if self.instances.contains_key(id.0.as_str()) => AbsVal::dict(DictTarget {
+                    inst_id: id.0.to_string(),
                     classes: classes.clone(),
                 }),
                 _ => AbsVal::top(),
             },
-            Core::Lam { fn_id, env, classes } => match self.fns.get(&fn_id.0) {
+            Core::Lam { fn_id, env, classes } => match self.fns.get(fn_id.0.as_str()) {
                 Some(info) if info.definable && env.len() <= info.arity => AbsVal::lam(ClosureTarget {
-                    fn_id: fn_id.0.clone(),
+                    fn_id: fn_id.0.to_string(),
                     env_len: env.len(),
-                    classes: classes.clone(),
+                    classes: classes.to_vec(),
                 }),
                 _ => AbsVal::top(),
             },
@@ -1562,10 +1566,10 @@ impl Analyzer {
                 None => AbsVal::top(),
             },
             Core::InstDict(inst_id, _, classes) => {
-                if self.instances.contains_key(&inst_id.0) {
+                if self.instances.contains_key(inst_id.0.as_str()) {
                     AbsVal::dict(DictTarget {
-                        inst_id: inst_id.0.clone(),
-                        classes: classes.clone(),
+                        inst_id: inst_id.0.to_string(),
+                        classes: classes.to_vec(),
                     })
                 } else {
                     AbsVal::top()
@@ -1604,15 +1608,15 @@ impl Analyzer {
                     if let Some(&sid) = self.site_by_ptr.get(&ptr) {
                         return AbsVal::ctor(sid);
                     }
-                    match self.fns.get(&id.0) {
+                    match self.fns.get(id.0.as_str()) {
                         Some(info) if info.definable && args.len() == info.arity => self.get_return(&id.0),
                         Some(info) if info.definable && args.len() < info.arity => AbsVal::lam(ClosureTarget {
-                            fn_id: id.0.clone(),
+                            fn_id: id.0.to_string(),
                             env_len: args.len(),
                             classes: classes.clone(),
                         }),
                         Some(info) if !info.definable && args.len() == info.arity => {
-                            if let Some(sum) = self.imported_lss.get(&id.0) {
+                            if let Some(sum) = self.imported_lss.get(id.0.as_str()) {
                                 let arg_vals: Vec<AbsVal> = args
                                     .iter()
                                     .map(|a| self.eval_readonly_with_narrowing(unit, a, narrowed))
@@ -1642,7 +1646,11 @@ impl Analyzer {
                 let sub = narrowed_without(narrowed, &[*l]);
                 self.eval_readonly_with_narrowing(unit, body, sub.as_ref().unwrap_or(narrowed))
             }
-            Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => {
+            Core::Dup(_, _, body) | Core::Drop(_, _, body) => {
+                self.eval_readonly_with_narrowing(unit, body, narrowed)
+            }
+            Core::Release(rel) => {
+                let body = &rel.body;
                 self.eval_readonly_with_narrowing(unit, body, narrowed)
             }
             Core::If(c, t, f) => {
@@ -1662,7 +1670,7 @@ impl Analyzer {
                     let binders: Vec<LocalId> = match &a.pat {
                         CPat::Wild => Vec::new(),
                         CPat::Var(l, _) => vec![*l],
-                        CPat::Con { fields, .. } => fields.clone(),
+                        CPat::Con { fields, .. } => fields.to_vec(),
                     };
                     let sub = narrowed_without(narrowed, &binders);
                     res.join_from(&self.eval_readonly_with_narrowing(
@@ -1719,16 +1727,16 @@ fn collect_quoted_units(e: &Core, out: &mut HashSet<String>) {
     fn walk_all(e: &Core, out: &mut HashSet<String>) {
         match e {
             Core::Global(id, _) => {
-                out.insert(id.0.clone());
+                out.insert(id.0.to_string());
             }
             Core::Lam { fn_id, env, .. } => {
-                out.insert(fn_id.0.clone());
+                out.insert(fn_id.0.to_string());
                 for a in env {
                     walk_all(a, out);
                 }
             }
             Core::ClosureIs { closure, fn_id, .. } => {
-                out.insert(fn_id.0.clone());
+                out.insert(fn_id.0.to_string());
                 walk_all(closure, out);
             }
             Core::App(h, args) => {
@@ -1776,8 +1784,8 @@ fn collect_quoted_units(e: &Core, out: &mut HashSet<String>) {
             | Core::BoxInit(_, d, _)
             | Core::RefSet(_, d, _)
             | Core::Dup(_, _, d)
-            | Core::Drop(_, _, d)
-            | Core::Release { body: d, .. } => walk_all(d, out),
+            | Core::Drop(_, _, d) => walk_all(d, out),
+            Core::Release(rel) => { let d = &rel.body; walk_all(d, out) },
             Core::Quote { holes, body, .. } => {
                 for h in holes {
                     walk_all(h, out);
@@ -1854,8 +1862,8 @@ fn collect_quoted_units(e: &Core, out: &mut HashSet<String>) {
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => collect_quoted_units(d, out),
+        | Core::Drop(_, _, d) => collect_quoted_units(d, out),
+        Core::Release(rel) => { let d = &rel.body; collect_quoted_units(d, out) },
         _ => {}
     }
 }
@@ -1874,13 +1882,13 @@ fn approx_word_class(e: &Core, fns: &HashMap<String, FnInfo>) -> Option<Class> {
         | Core::Lam { .. } => Some(Class::Obj),
         Core::App(h, _) => match &**h {
             Core::Ctor(..) => Some(Class::Obj),
-            Core::Global(gid, _) => fns.get(&gid.0).and_then(|info| info.result),
+            Core::Global(gid, _) => fns.get(gid.0.as_str()).and_then(|info| info.result),
             Core::Prim(PrimOp::Ev { class, .. }) => Some(*class),
         Core::Prim(op) => Some(if is_pure_scalar_prim(*op) { Class::Raw } else { Class::Obj }),
             _ => None,
         },
-        Core::Global(gid, _) => fns.get(&gid.0).and_then(|info| info.result),
-        Core::Let(_, _, _, b) | Core::Dup(_, _, b) | Core::Drop(_, _, b) | Core::Release { body: b, .. } => {
+        Core::Global(gid, _) => fns.get(gid.0.as_str()).and_then(|info| info.result),
+        Core::Let(_, _, _, b) | Core::Dup(_, _, b) | Core::Drop(_, _, b) => {
             approx_word_class(b, fns)
         }
         _ => None,
@@ -1925,20 +1933,20 @@ fn build_direct_call(
     if arg_exprs.len() < rem {
         env_args.extend(arg_exprs.iter().cloned());
         Core::Lam {
-            fn_id: GlobalId(target.fn_id.clone()),
-            env: env_args,
-            classes: target.classes.clone(),
+            fn_id: GlobalId((target.fn_id.clone()).into()),
+            env: (env_args).into(),
+            classes: (target.classes.clone()).into(),
         }
     } else if arg_exprs.len() == rem {
         env_args.extend(arg_exprs.iter().cloned());
         Core::App(
-            Box::new(Core::Global(GlobalId(target.fn_id.clone()), target.classes.clone())),
+            Box::new(Core::Global(GlobalId((target.fn_id.clone()).into()), target.classes.clone())),
             env_args,
         )
     } else {
         env_args.extend(arg_exprs[..rem].iter().cloned());
         let sat = Core::App(
-            Box::new(Core::Global(GlobalId(target.fn_id.clone()), target.classes.clone())),
+            Box::new(Core::Global(GlobalId((target.fn_id.clone()).into()), target.classes.clone())),
             env_args,
         );
         Core::App(Box::new(sat), arg_exprs[rem..].to_vec())
@@ -2184,14 +2192,14 @@ fn collect_plans(
                 }
             }
             if let Core::Global(id, _) = &**head {
-                if let Some(info) = analyzer.fns.get(&id.0) {
+                if let Some(info) = analyzer.fns.get(id.0.as_str()) {
                     if (info.definable || info.external_callable)
                         && args.len() > info.arity
                         && info.result.is_none_or(|c| matches!(c, Class::Obj | Class::TObj))
                     {
                         let hv = if info.definable {
                             analyzer.get_return(&id.0)
-                        } else if let Some(sum) = analyzer.imported_lss.get(&id.0) {
+                        } else if let Some(sum) = analyzer.imported_lss.get(id.0.as_str()) {
                             let arg_vals: Vec<AbsVal> = args[..info.arity]
                                 .iter()
                                 .map(|a| analyzer.eval_readonly(unit, a))
@@ -2255,7 +2263,7 @@ fn collect_plans(
             collect_plans(unit, &t.body, analyzer, main_id, closed_web_keys, excluded, out);
             if let Core::ClosureIs { closure, fn_id, env_len, check_env_len } = &**c {
                 if let Core::Var(v) = &**closure {
-                    let entry = (fn_id.0.clone(), check_env_len.then_some(*env_len));
+                    let entry = (fn_id.0.to_string(), check_env_len.then_some(*env_len));
                     excluded.entry(*v).or_default().push(entry);
                     collect_plans(unit, &f.body, analyzer, main_id, closed_web_keys, excluded, out);
                     if let Some(list) = excluded.get_mut(v) {
@@ -2286,8 +2294,8 @@ fn collect_plans(
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => collect_plans(unit, d, analyzer, main_id, closed_web_keys, excluded, out),
+        | Core::Drop(_, _, d) => collect_plans(unit, d, analyzer, main_id, closed_web_keys, excluded, out),
+        Core::Release(rel) => { let d = &rel.body; collect_plans(unit, d, analyzer, main_id, closed_web_keys, excluded, out) },
         _ => {}
     }
 }
@@ -2298,14 +2306,14 @@ fn extract_trivial_closure_env(
 ) -> Option<(String, Vec<Core>)> {
     match v {
         Core::Lam { fn_id, env, .. } if env.iter().all(is_trivial_arg) => {
-            Some((fn_id.0.clone(), env.clone()))
+            Some((fn_id.0.to_string(), env.to_vec()))
         }
         Core::App(h, args) => {
             if let Core::Global(gid, _) = &**h {
-                if fns.get(&gid.0).is_some_and(|i| args.len() < i.arity)
+                if fns.get(gid.0.as_str()).is_some_and(|i| args.len() < i.arity)
                     && args.iter().all(is_trivial_arg)
                 {
-                    return Some((gid.0.clone(), args.clone()));
+                    return Some((gid.0.to_string(), args.clone()));
                 }
             }
             None
@@ -2375,19 +2383,19 @@ fn rewrite_plans(
                         let info = &fns[&t.fn_id];
                         let call = if args.len() < info.arity {
                             Core::Lam {
-                                fn_id: GlobalId(t.fn_id.clone()),
-                                env: args,
-                                classes: t.classes.clone(),
+                                fn_id: GlobalId((t.fn_id.clone()).into()),
+                                env: (args).into(),
+                                classes: (t.classes.clone()).into(),
                             }
                         } else if args.len() == info.arity {
                             Core::App(
-                                Box::new(Core::Global(GlobalId(t.fn_id.clone()), t.classes.clone())),
+                                Box::new(Core::Global(GlobalId((t.fn_id.clone()).into()), t.classes.clone())),
                                 args,
                             )
                         } else {
                             let rest = args.split_off(info.arity);
                             let sat = Core::App(
-                                Box::new(Core::Global(GlobalId(t.fn_id.clone()), t.classes.clone())),
+                                Box::new(Core::Global(GlobalId((t.fn_id.clone()).into()), t.classes.clone())),
                                 args,
                             );
                             Core::App(Box::new(sat), rest)
@@ -2440,7 +2448,7 @@ fn rewrite_plans(
                         let then_branch = build_direct_call(clo_var, t, info, &args, known_clo_env);
                         let cond = Core::ClosureIs {
                             closure: Box::new(Core::Var(clo_var)),
-                            fn_id: GlobalId(t.fn_id.clone()),
+                            fn_id: GlobalId((t.fn_id.clone()).into()),
                             env_len: t.env_len,
                             check_env_len: plan.check_env_len,
                         };
@@ -2458,7 +2466,7 @@ fn rewrite_plans(
                         let then_branch = build_direct_call(clo_var, t, info, &args, known_clo_env);
                         let cond = Core::ClosureIs {
                             closure: Box::new(Core::Var(clo_var)),
-                            fn_id: GlobalId(t.fn_id.clone()),
+                            fn_id: GlobalId((t.fn_id.clone()).into()),
                             env_len: t.env_len,
                             check_env_len: plan.check_env_len,
                         };
@@ -2536,8 +2544,11 @@ fn rewrite_plans(
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => {
+        | Core::Drop(_, _, d) => {
+            rewrite_plans(d, plans, fns, known_envs, next_local, rewritten, stats);
+        }
+        Core::Release(rel) => {
+            let d = &mut rel.body;
             rewrite_plans(d, plans, fns, known_envs, next_local, rewritten, stats);
         }
         _ => {}
@@ -2567,7 +2578,7 @@ fn normalize_partial_global_apps(
                     && args.iter().all(is_trivial_arg)
                     && main_id.is_none_or(|m| m != gid.0)
                 {
-                    if let Some(info) = fns.get(&gid.0) {
+                    if let Some(info) = fns.get(gid.0.as_str()) {
                         if info.definable
                             && args.len() < info.arity
                             && info.params.iter().all(|&c| is_single_word_concrete(c))
@@ -2575,8 +2586,8 @@ fn normalize_partial_global_apps(
                         {
                             *e = Core::Lam {
                                 fn_id: gid.clone(),
-                                env: std::mem::take(args),
-                                classes: Vec::new(),
+                                env: std::mem::take(args).into(),
+                                classes: (Vec::new()).into(),
                             };
                             *rewritten += 1;
                         }
@@ -2584,7 +2595,12 @@ fn normalize_partial_global_apps(
                 }
             }
         }
-        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } | Core::Jump { args: env, .. } => {
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
+            for a in env {
+                normalize_partial_global_apps(a, fns, main_id, rewritten);
+            }
+        }
+        Core::Jump { args: env, .. } => {
             for a in env {
                 normalize_partial_global_apps(a, fns, main_id, rewritten);
             }
@@ -2619,8 +2635,8 @@ fn normalize_partial_global_apps(
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => normalize_partial_global_apps(d, fns, main_id, rewritten),
+        | Core::Drop(_, _, d) => normalize_partial_global_apps(d, fns, main_id, rewritten),
+        Core::Release(rel) => { let d = &mut rel.body; normalize_partial_global_apps(d, fns, main_id, rewritten) },
         _ => {}
     }
 }
@@ -2642,7 +2658,10 @@ fn count_indirect_in_expr(e: &Core) -> usize {
             let self_hit = usize::from(!direct && !args.is_empty());
             self_hit + count_indirect_in_expr(h) + args.iter().map(count_indirect_in_expr).sum::<usize>()
         }
-        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } | Core::Jump { args: env, .. } => {
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
+            env.iter().map(count_indirect_in_expr).sum()
+        }
+        Core::Jump { args: env, .. } => {
             env.iter().map(count_indirect_in_expr).sum()
         }
         Core::Let(_, _, v, b) => count_indirect_in_expr(v) + count_indirect_in_expr(b),
@@ -2667,8 +2686,8 @@ fn count_indirect_in_expr(e: &Core) -> usize {
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => count_indirect_in_expr(d),
+        | Core::Drop(_, _, d) => count_indirect_in_expr(d),
+        Core::Release(rel) => { let d = &rel.body; count_indirect_in_expr(d) },
         _ => 0,
     }
 }
@@ -2707,12 +2726,12 @@ fn collect_disallowed_lam_dedup(e: &Core, in_quote: bool, out: &mut HashSet<Stri
         }
         Core::Global(id, classes) => {
             if in_quote || !classes.is_empty() {
-                out.insert(id.0.clone());
+                out.insert(id.0.to_string());
             }
         }
         Core::Lam { fn_id, env, classes } => {
             if in_quote || !classes.is_empty() {
-                out.insert(fn_id.0.clone());
+                out.insert(fn_id.0.to_string());
             }
             for a in env {
                 collect_disallowed_lam_dedup(a, in_quote, out);
@@ -2724,7 +2743,12 @@ fn collect_disallowed_lam_dedup(e: &Core, in_quote: bool, out: &mut HashSet<Stri
                 collect_disallowed_lam_dedup(a, in_quote, out);
             }
         }
-        Core::InstDict(_, args, _) | Core::Reuse { args, .. } | Core::Jump { args, .. } => {
+        Core::InstDict(_, args, _) | Core::Reuse { args, .. } => {
+            for a in args {
+                collect_disallowed_lam_dedup(a, in_quote, out);
+            }
+        }
+        Core::Jump { args, .. } => {
             for a in args {
                 collect_disallowed_lam_dedup(a, in_quote, out);
             }
@@ -2759,8 +2783,11 @@ fn collect_disallowed_lam_dedup(e: &Core, in_quote: bool, out: &mut HashSet<Stri
         | Core::BoxClear(d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => {
+        | Core::Drop(_, _, d) => {
+            collect_disallowed_lam_dedup(d, in_quote, out);
+        }
+        Core::Release(rel) => {
+            let d = &rel.body;
             collect_disallowed_lam_dedup(d, in_quote, out);
         }
         _ => {}
@@ -2779,7 +2806,10 @@ fn body_mentions_global(e: &Core, target: &str) -> bool {
         Core::App(h, args) => {
             body_mentions_global(h, target) || args.iter().any(|a| body_mentions_global(a, target))
         }
-        Core::InstDict(_, args, _) | Core::Reuse { args, .. } | Core::Jump { args, .. } => {
+        Core::InstDict(_, args, _) | Core::Reuse { args, .. } => {
+            args.iter().any(|a| body_mentions_global(a, target))
+        }
+        Core::Jump { args, .. } => {
             args.iter().any(|a| body_mentions_global(a, target))
         }
         Core::Let(_, _, v, b) => body_mentions_global(v, target) || body_mentions_global(b, target),
@@ -2805,8 +2835,8 @@ fn body_mentions_global(e: &Core, target: &str) -> bool {
         | Core::BoxClear(d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => body_mentions_global(d, target),
+        | Core::Drop(_, _, d) => body_mentions_global(d, target),
+        Core::Release(rel) => { let d = &rel.body; body_mentions_global(d, target) },
         Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
             holes.iter().any(|h| body_mentions_global(h, target))
         }
@@ -2994,7 +3024,7 @@ fn lam_alpha_hash(arity: usize, e: &Core) -> Option<u64> {
                 Core::Foreign(_)
                 | Core::Dup(..)
                 | Core::Drop(..)
-                | Core::Release { .. }
+                | Core::Release(_)
                 | Core::Reuse { .. }
                 | Core::Quote { .. }
                 | Core::DeclsQuote { .. }
@@ -3229,15 +3259,15 @@ fn rewrite_lam_aliases_expr(e: &mut Core, aliases: &HashMap<String, String>) {
         Core::Quote { .. } | Core::DeclsQuote { .. } => {}
         Core::Global(id, classes) => {
             if classes.is_empty() {
-                if let Some(target) = aliases.get(&id.0) {
-                    id.0 = target.clone();
+                if let Some(target) = aliases.get(id.0.as_str()) {
+                    id.0 = (target.clone()).into();
                 }
             }
         }
         Core::Lam { fn_id, env, classes } => {
             if classes.is_empty() {
-                if let Some(target) = aliases.get(&fn_id.0) {
-                    fn_id.0 = target.clone();
+                if let Some(target) = aliases.get(fn_id.0.as_str()) {
+                    fn_id.0 = (target.clone()).into();
                 }
             }
             for a in env {
@@ -3245,8 +3275,8 @@ fn rewrite_lam_aliases_expr(e: &mut Core, aliases: &HashMap<String, String>) {
             }
         }
         Core::ClosureIs { closure, fn_id, .. } => {
-            if let Some(target) = aliases.get(&fn_id.0) {
-                fn_id.0 = target.clone();
+            if let Some(target) = aliases.get(fn_id.0.as_str()) {
+                fn_id.0 = (target.clone()).into();
             }
             rewrite_lam_aliases_expr(closure, aliases);
         }
@@ -3256,7 +3286,12 @@ fn rewrite_lam_aliases_expr(e: &mut Core, aliases: &HashMap<String, String>) {
                 rewrite_lam_aliases_expr(a, aliases);
             }
         }
-        Core::InstDict(_, args, _) | Core::Reuse { args, .. } | Core::Jump { args, .. } => {
+        Core::InstDict(_, args, _) | Core::Reuse { args, .. } => {
+            for a in args {
+                rewrite_lam_aliases_expr(a, aliases);
+            }
+        }
+        Core::Jump { args, .. } => {
             for a in args {
                 rewrite_lam_aliases_expr(a, aliases);
             }
@@ -3290,8 +3325,8 @@ fn rewrite_lam_aliases_expr(e: &mut Core, aliases: &HashMap<String, String>) {
         | Core::BoxClear(d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => rewrite_lam_aliases_expr(d, aliases),
+        | Core::Drop(_, _, d) => rewrite_lam_aliases_expr(d, aliases),
+        Core::Release(rel) => { let d = &mut rel.body; rewrite_lam_aliases_expr(d, aliases) },
         _ => {}
     }
 }
@@ -3300,12 +3335,12 @@ fn dedup_lifted_lambdas(program: &mut Program) -> usize {
     let mut total_merged = 0usize;
     let mut disallowed: HashSet<String> = HashSet::new();
     if let Some(m) = &program.main {
-        disallowed.insert(m.0.clone());
+        disallowed.insert(m.0.to_string());
     }
     for inst in &program.instances {
-        disallowed.insert(inst.id.0.clone());
+        disallowed.insert(inst.id.0.to_string());
         for m in &inst.methods {
-            disallowed.insert(m.0.clone());
+            disallowed.insert(m.0.to_string());
         }
     }
     for f in &program.fns {
@@ -3331,7 +3366,7 @@ fn dedup_lifted_lambdas(program: &mut Program) -> usize {
 
         for (idx, f) in program.fns.iter().enumerate() {
             if !is_lifted_lambda_name(&f.id.0)
-                || disallowed.contains(&f.id.0)
+                || disallowed.contains(f.id.0.as_str())
                 || f.prim.is_some()
                 || f.ctor.is_some()
                 || f.meta.prim_body
@@ -3361,7 +3396,7 @@ fn dedup_lifted_lambdas(program: &mut Program) -> usize {
             if let Some(&canon_idx) = entries.iter().find(|&&ci| {
                 alpha_eq_fn_bodies(f.params.len(), &program.fns[ci].body, &f.body)
             }) {
-                aliases.insert(f.id.0.clone(), program.fns[canon_idx].id.0.clone());
+                aliases.insert(f.id.0.to_string(), program.fns[canon_idx].id.0.to_string());
             } else {
                 entries.push(idx);
             }
@@ -3373,7 +3408,7 @@ fn dedup_lifted_lambdas(program: &mut Program) -> usize {
         for f in &mut program.fns {
             rewrite_lam_aliases_expr(&mut f.body, &aliases);
         }
-        program.fns.retain(|f| !aliases.contains_key(&f.id.0));
+        program.fns.retain(|f| !aliases.contains_key(f.id.0.as_str()));
     }
     total_merged
 }
@@ -3398,7 +3433,7 @@ pub fn devirtualize(program: &mut Program, next_local: &mut usize) -> (usize, Ls
     let mut spec_budgets: HashMap<String, u8> = program
         .fns
         .iter()
-        .filter_map(|f| f.hints.specialize.map(|k| (f.id.0.clone(), k)))
+        .filter_map(|f| f.hints.specialize.map(|k| (f.id.0.to_string(), k)))
         .collect();
     let max_rounds: usize = spec_budgets.values().copied().max().unwrap_or(1).max(1) as usize;
     for round in 0..max_rounds {
@@ -3545,8 +3580,8 @@ fn core_node_count(e: &Core, limit: usize) -> usize {
             | Core::BoxInit(_, d, _)
             | Core::RefSet(_, d, _)
             | Core::Dup(_, _, d)
-            | Core::Drop(_, _, d)
-            | Core::Release { body: d, .. } => go(d, acc, limit),
+            | Core::Drop(_, _, d) => go(d, acc, limit),
+            Core::Release(rel) => { let d = &rel.body; go(d, acc, limit) },
             Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
                 for h in holes {
                     go(h, acc, limit);
@@ -3602,8 +3637,8 @@ fn has_indirect_app(e: &Core) -> bool {
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => has_indirect_app(d),
+        | Core::Drop(_, _, d) => has_indirect_app(d),
+        Core::Release(rel) => { let d = &rel.body; has_indirect_app(d) },
         _ => false,
     }
 }
@@ -3721,15 +3756,15 @@ fn collect_poly_sites(
             if let Core::Global(callee, classes) = &**head {
                 if classes.is_empty() && callee.0 != caller {
                     let caller_b = spec_budgets.get(caller).copied().unwrap_or(0);
-                    let callee_b = spec_budgets.get(&callee.0).copied().unwrap_or(0);
+                    let callee_b = spec_budgets.get(callee.0.as_str()).copied().unwrap_or(0);
                     let eff_b = caller_b.max(callee_b);
                     let allowed = if eff_b > 0 {
-                        spec_eligible.contains(&callee.0)
+                        spec_eligible.contains(callee.0.as_str())
                     } else {
-                        round == 0 && default_eligible.contains(&callee.0)
+                        round == 0 && default_eligible.contains(callee.0.as_str())
                     };
                     if allowed {
-                        if let Some(info) = analyzer.fns.get(&callee.0) {
+                        if let Some(info) = analyzer.fns.get(callee.0.as_str()) {
                             if args.len() == info.arity {
                                 let site_sigs: Vec<String> = args
                                     .iter()
@@ -3749,7 +3784,7 @@ fn collect_poly_sites(
                                     .zip(callee_sigs.iter())
                                     .any(|(s, c)| sig_is_useful(s) && s != c);
                                 if sharpens {
-                                    out.push((e as *const Core as usize, callee.0.clone(), site_sigs, eff_b));
+                                    out.push((e as *const Core as usize, callee.0.to_string(), site_sigs, eff_b));
                                 }
                             }
                         }
@@ -3801,8 +3836,11 @@ fn collect_poly_sites(
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => {
+        | Core::Drop(_, _, d) => {
+            collect_poly_sites(caller, d, analyzer, default_eligible, spec_eligible, spec_budgets, round, out);
+        }
+        Core::Release(rel) => {
+            let d = &rel.body;
             collect_poly_sites(caller, d, analyzer, default_eligible, spec_eligible, spec_budgets, round, out);
         }
         _ => {}
@@ -3815,7 +3853,7 @@ fn rewrite_self_calls(e: &mut Core, from: &str, to: &str, arity: usize) {
         Core::App(head, args) => {
             if let Core::Global(id, classes) = &mut **head {
                 if classes.is_empty() && id.0 == from && args.len() == arity {
-                    id.0 = to.to_string();
+                    id.0 = (to.to_string()).into();
                 }
             }
             rewrite_self_calls(head, from, to, arity);
@@ -3863,8 +3901,8 @@ fn rewrite_self_calls(e: &mut Core, from: &str, to: &str, arity: usize) {
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => rewrite_self_calls(d, from, to, arity),
+        | Core::Drop(_, _, d) => rewrite_self_calls(d, from, to, arity),
+        Core::Release(rel) => { let d = &mut rel.body; rewrite_self_calls(d, from, to, arity) },
         _ => {}
     }
 }
@@ -3876,7 +3914,7 @@ fn rewrite_poly_redirects(e: &mut Core, redirects: &HashMap<usize, String>) {
         Core::App(head, args) => {
             if let Some(target) = redirects.get(&ptr) {
                 if let Core::Global(id, _) = &mut **head {
-                    id.0 = target.clone();
+                    id.0 = (target.clone()).into();
                 }
             }
             rewrite_poly_redirects(head, redirects);
@@ -3924,8 +3962,8 @@ fn rewrite_poly_redirects(e: &mut Core, redirects: &HashMap<usize, String>) {
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => rewrite_poly_redirects(d, redirects),
+        | Core::Drop(_, _, d) => rewrite_poly_redirects(d, redirects),
+        Core::Release(rel) => { let d = &mut rel.body; rewrite_poly_redirects(d, redirects) },
         _ => {}
     }
 }
@@ -3940,23 +3978,23 @@ fn polyvariant_specialize(
     let mut spec_eligible: HashSet<String> = HashSet::new();
     let mut fn_idx: HashMap<String, usize> = HashMap::new();
     for (idx, f) in program.fns.iter().enumerate() {
-        fn_idx.insert(f.id.0.clone(), idx);
-        let Some(info) = analyzer.fns.get(&f.id.0) else { continue };
+        fn_idx.insert(f.id.0.to_string(), idx);
+        let Some(info) = analyzer.fns.get(f.id.0.as_str()) else { continue };
         if !info.definable
             || f.params.is_empty()
-            || analyzer.top_units.contains(&f.id.0)
+            || analyzer.top_units.contains(f.id.0.as_str())
             || analyzer.escaped_lams.iter().any(|(fid, _)| fid == &f.id.0)
         {
             continue;
         }
         let is_clone = f.id.0.contains("$lss");
-        let has_budget = spec_budgets.get(&f.id.0).copied().unwrap_or(0) > 0;
+        let has_budget = spec_budgets.get(f.id.0.as_str()).copied().unwrap_or(0) > 0;
         let nodes = core_node_count(&f.body, MAX_SPEC_BODY_NODES);
         if !is_clone && nodes <= MAX_POLY_BODY_NODES && has_indirect_app(&f.body) {
-            default_eligible.insert(f.id.0.clone());
+            default_eligible.insert(f.id.0.to_string());
         }
         if (!is_clone || has_budget) && nodes <= MAX_SPEC_BODY_NODES {
-            spec_eligible.insert(f.id.0.clone());
+            spec_eligible.insert(f.id.0.to_string());
         }
     }
     if (round == 0 && default_eligible.is_empty() && spec_eligible.is_empty())
@@ -4042,7 +4080,7 @@ fn polyvariant_specialize(
         } else {
             cloned.hints.specialize = None;
         }
-        cloned.id = GlobalId(clone_name.clone());
+        cloned.id = GlobalId((clone_name.clone()).into());
         rewrite_self_calls(&mut cloned.body, &callee, &clone_name, cloned.params.len());
         new_fns.push(cloned);
     }
@@ -4070,12 +4108,12 @@ fn collect_non_saturated_globals(e: &Core, arities: &HashMap<String, usize>, out
             }
         }
         Core::Global(id, _) => {
-            if arities.get(&id.0).copied().unwrap_or(0) > 0 {
-                out.insert(id.0.clone());
+            if arities.get(id.0.as_str()).copied().unwrap_or(0) > 0 {
+                out.insert(id.0.to_string());
             }
         }
         Core::Lam { fn_id, env, .. } => {
-            out.insert(fn_id.0.clone());
+            out.insert(fn_id.0.to_string());
             for a in env {
                 collect_non_saturated_globals(a, arities, out);
             }
@@ -4083,7 +4121,7 @@ fn collect_non_saturated_globals(e: &Core, arities: &HashMap<String, usize>, out
         Core::App(head, args) => {
             let sat_mono = match &**head {
                 Core::Global(id, classes)
-                    if classes.is_empty() && arities.get(&id.0).copied() == Some(args.len()) =>
+                    if classes.is_empty() && arities.get(id.0.as_str()).copied() == Some(args.len()) =>
                 {
                     true
                 }
@@ -4096,7 +4134,12 @@ fn collect_non_saturated_globals(e: &Core, arities: &HashMap<String, usize>, out
                 collect_non_saturated_globals(a, arities, out);
             }
         }
-        Core::InstDict(_, args, _) | Core::Reuse { args, .. } | Core::Jump { args, .. } => {
+        Core::InstDict(_, args, _) | Core::Reuse { args, .. } => {
+            for a in args {
+                collect_non_saturated_globals(a, arities, out);
+            }
+        }
+        Core::Jump { args, .. } => {
             for a in args {
                 collect_non_saturated_globals(a, arities, out);
             }
@@ -4131,8 +4174,8 @@ fn collect_non_saturated_globals(e: &Core, arities: &HashMap<String, usize>, out
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => collect_non_saturated_globals(d, arities, out),
+        | Core::Drop(_, _, d) => collect_non_saturated_globals(d, arities, out),
+        Core::Release(rel) => { let d = &rel.body; collect_non_saturated_globals(d, arities, out) },
         _ => {}
     }
 }
@@ -4184,7 +4227,7 @@ fn collect_cont_tail_uses(
                 true
             }
             Core::Global(g, classes)
-                if classes.is_empty() && eligible_arities.get(&g.0).copied() == Some(args.len()) =>
+                if classes.is_empty() && eligible_arities.get(g.0.as_str()).copied() == Some(args.len()) =>
             {
                 let mut k_pos: Option<usize> = None;
                 for (j, a) in args.iter().enumerate() {
@@ -4201,7 +4244,7 @@ fn collect_cont_tail_uses(
                     return false;
                 };
                 if !mutual_edges.iter().any(|(gn, p)| gn == &g.0 && *p == pos) {
-                    mutual_edges.push((g.0.clone(), pos));
+                    mutual_edges.push((g.0.to_string(), pos));
                 }
                 true
             }
@@ -4236,7 +4279,7 @@ fn rewrite_cont_tail(e: &mut Core, specs: &HashMap<String, ContifySpec>, k_idx: 
             }
             let matched = match &**h {
                 Core::Global(g, classes) if classes.is_empty() => specs
-                    .get(&g.0)
+                    .get(g.0.as_str())
                     .filter(|s| args.len() == s.orig_params.len())
                     .map(|s| (s.cont_name.clone(), s.k_idx)),
                 _ => None,
@@ -4246,10 +4289,10 @@ fn rewrite_cont_tail(e: &mut Core, specs: &HashMap<String, ContifySpec>, k_idx: 
                     let mut orig_args = std::mem::take(args);
                     orig_args.remove(target_k_idx);
                     if orig_args.is_empty() {
-                        *e = Core::Global(GlobalId(cont_name), vec![]);
+                        *e = Core::Global(GlobalId((cont_name).into()), vec![]);
                     } else {
                         if let Core::Global(g, _) = &mut **h {
-                            g.0 = cont_name;
+                            g.0 = (cont_name).into();
                         }
                         *args = orig_args;
                     }
@@ -4313,7 +4356,12 @@ fn shift_locals_after_drop(e: &mut Core, dropped: usize) {
                 shift_locals_after_drop(a, dropped);
             }
         }
-        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Jump { args: env, .. } => {
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) => {
+            for a in env {
+                shift_locals_after_drop(a, dropped);
+            }
+        }
+        Core::Jump { args: env, .. } => {
             for a in env {
                 shift_locals_after_drop(a, dropped);
             }
@@ -4332,13 +4380,8 @@ fn shift_locals_after_drop(e: &mut Core, dropped: usize) {
             shift_local_id(l, dropped);
             shift_locals_after_drop(d, dropped);
         }
-        Core::Release {
-            block,
-            moved,
-            rest,
-            token,
-            body,
-        } => {
+        Core::Release(rel) => {
+            let crate::core::CoreRelease { block, moved, rest, token, body } = rel.as_mut();
             shift_local_id(block, dropped);
             for (l, _) in moved.iter_mut().chain(rest.iter_mut()) {
                 shift_local_id(l, dropped);
@@ -4389,7 +4432,7 @@ fn rewrite_cont_callers(
             }
             let matched = match &**head {
                 Core::Global(id, classes) if classes.is_empty() => {
-                    specs.get(&id.0).filter(|s| args.len() == s.orig_params.len())
+                    specs.get(id.0.as_str()).filter(|s| args.len() == s.orig_params.len())
                 }
                 _ => None,
             };
@@ -4419,10 +4462,10 @@ fn rewrite_cont_callers(
                     }
                 }
                 let direct_call = if rem_args.is_empty() {
-                    Core::Global(GlobalId(spec.cont_name.clone()), vec![])
+                    Core::Global(GlobalId((spec.cont_name.clone()).into()), vec![])
                 } else {
                     Core::App(
-                        Box::new(Core::Global(GlobalId(spec.cont_name.clone()), vec![])),
+                        Box::new(Core::Global(GlobalId((spec.cont_name.clone()).into()), vec![])),
                         rem_args,
                     )
                 };
@@ -4436,7 +4479,12 @@ fn rewrite_cont_callers(
                 *e = out;
             }
         }
-        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } | Core::Jump { args: env, .. } => {
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
+            for a in env {
+                rewrite_cont_callers(a, specs, next_local);
+            }
+        }
+        Core::Jump { args: env, .. } => {
             for a in env {
                 rewrite_cont_callers(a, specs, next_local);
             }
@@ -4471,8 +4519,8 @@ fn rewrite_cont_callers(
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => rewrite_cont_callers(d, specs, next_local),
+        | Core::Drop(_, _, d) => rewrite_cont_callers(d, specs, next_local),
+        Core::Release(rel) => { let d = &mut rel.body; rewrite_cont_callers(d, specs, next_local) },
         _ => {}
     }
 }
@@ -4491,10 +4539,10 @@ fn contify_continuations(program: &mut Program, analyzer: &Analyzer, next_local:
     let mut fn_by_name: HashMap<String, usize> = HashMap::new();
     let mut existing_names: HashSet<String> = HashSet::new();
     for (idx, f) in program.fns.iter().enumerate() {
-        existing_names.insert(f.id.0.clone());
+        existing_names.insert(f.id.0.to_string());
         if f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body {
-            arities.insert(f.id.0.clone(), f.params.len());
-            fn_by_name.insert(f.id.0.clone(), idx);
+            arities.insert(f.id.0.to_string(), f.params.len());
+            fn_by_name.insert(f.id.0.to_string(), idx);
         }
     }
     let mut non_saturated: HashSet<String> = HashSet::new();
@@ -4509,22 +4557,22 @@ fn contify_continuations(program: &mut Program, analyzer: &Analyzer, next_local:
     let mut eligible_arities: HashMap<String, usize> = HashMap::new();
     let mut eligible_order: Vec<(usize, String)> = Vec::new();
     for (idx, f) in program.fns.iter().enumerate() {
-        let Some(info) = analyzer.fns.get(&f.id.0) else { continue };
+        let Some(info) = analyzer.fns.get(f.id.0.as_str()) else { continue };
         if !info.definable
             || f.params.is_empty()
             || f.repr.value_result.is_some()
             || !f.repr.value_params.is_empty()
             || f.repr.result == Some(Class::Wide)
-            || analyzer.top_units.contains(&f.id.0)
+            || analyzer.top_units.contains(f.id.0.as_str())
             || main_id == Some(f.id.0.as_str())
             || f.id.0.contains("$cont")
-            || non_saturated.contains(&f.id.0)
+            || non_saturated.contains(f.id.0.as_str())
             || analyzer.escaped_lams.iter().any(|(fid, _)| fid == &f.id.0)
         {
             continue;
         }
-        eligible_arities.insert(f.id.0.clone(), f.params.len());
-        eligible_order.push((idx, f.id.0.clone()));
+        eligible_arities.insert(f.id.0.to_string(), f.params.len());
+        eligible_order.push((idx, f.id.0.to_string()));
     }
 
     // Step 2: discover local continuation candidates (direct k calls + mutual tail edges).
@@ -4695,7 +4743,7 @@ fn contify_continuations(program: &mut Program, analyzer: &Analyzer, next_local:
         let f = &program.fns[idx];
         let ki = cand.k_idx;
         let mut cf = f.clone();
-        cf.id = GlobalId(spec.cont_name.clone());
+        cf.id = GlobalId((spec.cont_name.clone()).into());
         cf.params.remove(ki);
         if ki < cf.repr.params.len() {
             cf.repr.params.remove(ki);
@@ -4768,10 +4816,10 @@ fn collect_global_and_lam_refs(e: &Core, out: &mut HashSet<String>) {
             }
         }
         Core::Global(id, classes) if classes.is_empty() => {
-            out.insert(id.0.clone());
+            out.insert(id.0.to_string());
         }
         Core::Lam { fn_id, env, .. } => {
-            out.insert(fn_id.0.clone());
+            out.insert(fn_id.0.to_string());
             for a in env {
                 collect_global_and_lam_refs(a, out);
             }
@@ -4782,7 +4830,12 @@ fn collect_global_and_lam_refs(e: &Core, out: &mut HashSet<String>) {
                 collect_global_and_lam_refs(a, out);
             }
         }
-        Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } | Core::Jump { args: env, .. } => {
+        Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
+            for a in env {
+                collect_global_and_lam_refs(a, out);
+            }
+        }
+        Core::Jump { args: env, .. } => {
             for a in env {
                 collect_global_and_lam_refs(a, out);
             }
@@ -4817,8 +4870,8 @@ fn collect_global_and_lam_refs(e: &Core, out: &mut HashSet<String>) {
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => collect_global_and_lam_refs(d, out),
+        | Core::Drop(_, _, d) => collect_global_and_lam_refs(d, out),
+        Core::Release(rel) => { let d = &rel.body; collect_global_and_lam_refs(d, out) },
         _ => {}
     }
 }
@@ -4831,13 +4884,13 @@ fn rewrite_global_and_lam_refs(e: &mut Core, renames: &HashMap<String, String>) 
             }
         }
         Core::Global(id, classes) if classes.is_empty() => {
-            if let Some(to) = renames.get(&id.0) {
-                id.0 = to.clone();
+            if let Some(to) = renames.get(id.0.as_str()) {
+                id.0 = (to.clone()).into();
             }
         }
         Core::Lam { fn_id, env, .. } => {
-            if let Some(to) = renames.get(&fn_id.0) {
-                fn_id.0 = to.clone();
+            if let Some(to) = renames.get(fn_id.0.as_str()) {
+                fn_id.0 = (to.clone()).into();
             }
             for a in env {
                 rewrite_global_and_lam_refs(a, renames);
@@ -4849,7 +4902,12 @@ fn rewrite_global_and_lam_refs(e: &mut Core, renames: &HashMap<String, String>) 
                 rewrite_global_and_lam_refs(a, renames);
             }
         }
-        Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } | Core::Jump { args: env, .. } => {
+        Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
+            for a in env {
+                rewrite_global_and_lam_refs(a, renames);
+            }
+        }
+        Core::Jump { args: env, .. } => {
             for a in env {
                 rewrite_global_and_lam_refs(a, renames);
             }
@@ -4884,8 +4942,8 @@ fn rewrite_global_and_lam_refs(e: &mut Core, renames: &HashMap<String, String>) 
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => rewrite_global_and_lam_refs(d, renames),
+        | Core::Drop(_, _, d) => rewrite_global_and_lam_refs(d, renames),
+        Core::Release(rel) => { let d = &mut rel.body; rewrite_global_and_lam_refs(d, renames) },
         _ => {}
     }
 }
@@ -4939,7 +4997,12 @@ fn subst_const_params(e: &mut Core, substs: &HashMap<LocalId, Core>) {
                 subst_const_params(a, substs);
             }
         }
-        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } | Core::Jump { args: env, .. } => {
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
+            for a in env {
+                subst_const_params(a, substs);
+            }
+        }
+        Core::Jump { args: env, .. } => {
             for a in env {
                 subst_const_params(a, substs);
             }
@@ -4955,8 +5018,8 @@ fn subst_const_params(e: &mut Core, substs: &HashMap<LocalId, Core>) {
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => subst_const_params(d, substs),
+        | Core::Drop(_, _, d) => subst_const_params(d, substs),
+        Core::Release(rel) => { let d = &mut rel.body; subst_const_params(d, substs) },
         Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
             for h in holes {
                 subst_const_params(h, substs);
@@ -5038,7 +5101,7 @@ fn fold_trivial_factory_consts(e: &mut Core, ctors: &HashMap<String, (usize, usi
                 fold_trivial_factory_consts(&mut a.body, ctors);
             }
             if let Core::Ctor(cname, _) = &**scrut {
-                if let Some(&(ctag, 0)) = ctors.get(&cname.0) {
+                if let Some(&(ctag, 0)) = ctors.get(cname.0.as_str()) {
                     let mut chosen: Option<Core> = None;
                     for a in alts.iter_mut() {
                         match &a.pat {
@@ -5059,7 +5122,12 @@ fn fold_trivial_factory_consts(e: &mut Core, ctors: &HashMap<String, (usize, usi
                 }
             }
         }
-        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } | Core::Jump { args: env, .. } => {
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
+            for a in env {
+                fold_trivial_factory_consts(a, ctors);
+            }
+        }
+        Core::Jump { args: env, .. } => {
             for a in env {
                 fold_trivial_factory_consts(a, ctors);
             }
@@ -5090,8 +5158,8 @@ fn collect_factory_sites(
         }
         Core::App(head, args) => {
             if let Core::Global(callee, classes) = &**head {
-                if classes.is_empty() && callee.0 != caller && eligible.contains(&callee.0) {
-                    if let Some(info) = analyzer.fns.get(&callee.0) {
+                if classes.is_empty() && callee.0 != caller && eligible.contains(callee.0.as_str()) {
+                    if let Some(info) = analyzer.fns.get(callee.0.as_str()) {
                         if args.len() == info.arity {
                             let mut sigs = Vec::with_capacity(args.len());
                             let mut const_args = Vec::with_capacity(args.len());
@@ -5129,7 +5197,7 @@ fn collect_factory_sites(
                             if any_useful {
                                 out.push(FactorySite {
                                     ptr: e as *const Core as usize,
-                                    callee: callee.0.clone(),
+                                    callee: callee.0.to_string(),
                                     sigs,
                                     const_args,
                                 });
@@ -5143,7 +5211,12 @@ fn collect_factory_sites(
                 collect_factory_sites(caller, a, analyzer, eligible, out);
             }
         }
-        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } | Core::Jump { args: env, .. } => {
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
+            for a in env {
+                collect_factory_sites(caller, a, analyzer, eligible, out);
+            }
+        }
+        Core::Jump { args: env, .. } => {
             for a in env {
                 collect_factory_sites(caller, a, analyzer, eligible, out);
             }
@@ -5178,8 +5251,8 @@ fn collect_factory_sites(
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => collect_factory_sites(caller, d, analyzer, eligible, out),
+        | Core::Drop(_, _, d) => collect_factory_sites(caller, d, analyzer, eligible, out),
+        Core::Release(rel) => { let d = &rel.body; collect_factory_sites(caller, d, analyzer, eligible, out) },
         _ => {}
     }
 }
@@ -5190,34 +5263,34 @@ fn factory_specialize(program: &mut Program, analyzer: &Analyzer) -> usize {
     let mut referrers: HashMap<String, HashSet<String>> = HashMap::new();
     let mut refs_by_fn: HashMap<String, HashSet<String>> = HashMap::new();
     for (idx, f) in program.fns.iter().enumerate() {
-        existing_names.insert(f.id.0.clone());
-        fn_idx.insert(f.id.0.clone(), idx);
+        existing_names.insert(f.id.0.to_string());
+        fn_idx.insert(f.id.0.to_string(), idx);
         if f.prim.is_none() && f.ctor.is_none() && !f.meta.prim_body {
             let mut refs = HashSet::new();
             collect_global_and_lam_refs(&f.body, &mut refs);
             for r in &refs {
-                referrers.entry(r.clone()).or_default().insert(f.id.0.clone());
+                referrers.entry(r.clone()).or_default().insert(f.id.0.to_string());
             }
-            refs_by_fn.insert(f.id.0.clone(), refs);
+            refs_by_fn.insert(f.id.0.to_string(), refs);
         }
     }
 
     let main_id = program.main.as_ref().map(|m| m.0.as_str());
     let mut eligible: HashSet<String> = HashSet::new();
     for f in &program.fns {
-        let Some(info) = analyzer.fns.get(&f.id.0) else { continue };
+        let Some(info) = analyzer.fns.get(f.id.0.as_str()) else { continue };
         let returns_lam = matches!(
-            analyzer.returns.get(&f.id.0).map(|v| &v.lams),
+            analyzer.returns.get(f.id.0.as_str()).map(|v| &v.lams),
             Some(LamSet::Finite(set)) if !set.is_empty()
         );
         let is_self_rec = referrers
-            .get(&f.id.0)
-            .is_some_and(|rs| rs.contains(&f.id.0));
+            .get(f.id.0.as_str())
+            .is_some_and(|rs| rs.contains(f.id.0.as_str()));
         if info.definable
             && returns_lam
             && !is_self_rec
             && !f.params.is_empty()
-            && !analyzer.top_units.contains(&f.id.0)
+            && !analyzer.top_units.contains(f.id.0.as_str())
             && main_id != Some(f.id.0.as_str())
             && !f.id.0.contains("$fac")
             && !f.id.0.contains("$lss")
@@ -5225,7 +5298,7 @@ fn factory_specialize(program: &mut Program, analyzer: &Analyzer) -> usize {
             && !analyzer.escaped_lams.iter().any(|(fid, _)| fid == &f.id.0)
             && core_node_count(&f.body, MAX_FACTORY_BODY_NODES) <= MAX_FACTORY_BODY_NODES
         {
-            eligible.insert(f.id.0.clone());
+            eligible.insert(f.id.0.to_string());
         }
     }
     if eligible.is_empty() {
@@ -5353,13 +5426,13 @@ fn factory_specialize(program: &mut Program, analyzer: &Analyzer) -> usize {
 
         for (l_name, l_clone) in &lam_renames {
             let mut ldef = program.fns[fn_idx[l_name]].clone();
-            ldef.id = GlobalId(l_clone.clone());
+            ldef.id = GlobalId((l_clone.clone()).into());
             rewrite_global_and_lam_refs(&mut ldef.body, &lam_renames);
             new_fns.push(ldef);
         }
 
         let mut fdef = program.fns[fn_idx[&spec.callee]].clone();
-        fdef.id = GlobalId(spec.fac_name);
+        fdef.id = GlobalId((spec.fac_name).into());
         let mut substs = HashMap::new();
         for (j, opt_c) in spec.const_args.into_iter().enumerate() {
             if let Some(c) = opt_c {
@@ -5718,7 +5791,7 @@ fn check_mono_unbox_expr(
                 match &alt.pat {
                     CPat::Con { tag, fields, classes } => {
                         if let Some((c, ref fk)) = scrut_fk {
-                            let tag_slots = c.slots.get(&(fk.0.clone(), fk.1.clone(), *tag));
+                            let tag_slots = c.slots.get(&(fk.0.to_string(), fk.1.clone(), *tag));
                             for (slot_idx, fid) in fields.iter().enumerate() {
                                 let fv = analyzer.get_local(unit, *fid);
                                 if tag_slots.is_some_and(|s| s.contains(&slot_idx)) {
@@ -5804,7 +5877,7 @@ fn check_mono_unbox_expr(
                     if c.sites.contains(&sid) {
                         let fk = c.site_families[&sid].clone();
                         let tag = analyzer.sites[sid.0].tag;
-                        let tag_slots = c.slots.get(&(fk.0.clone(), fk.1.clone(), tag));
+                        let tag_slots = c.slots.get(&(fk.0.to_string(), fk.1.clone(), tag));
                         for (j, a) in args.iter().enumerate() {
                             let av = analyzer.eval_readonly(unit, a);
                             if tag_slots.is_some_and(|s| s.contains(&j)) {
@@ -5857,7 +5930,7 @@ fn check_mono_unbox_expr(
                         }
                         let fk = c.site_families[&sid].clone();
                         let tag = analyzer.sites[sid.0].tag;
-                        let tag_slots = c.slots.get(&(fk.0.clone(), fk.1.clone(), tag));
+                        let tag_slots = c.slots.get(&(fk.0.to_string(), fk.1.clone(), tag));
                         for (j, a) in args.iter().enumerate() {
                             let av = analyzer.eval_readonly(unit, a);
                             if tag_slots.is_some_and(|s| s.contains(&j)) {
@@ -5883,14 +5956,14 @@ fn check_mono_unbox_expr(
             match &**head {
                 Core::Ctor(_, classes) => !any_arg_touches && (!any_arg_ctr || classes.is_empty()),
                 Core::Global(gid, classes) => {
-                    if analyzer.ctors.contains_key(&gid.0) {
+                    if analyzer.ctors.contains_key(gid.0.as_str()) {
                         return !any_arg_touches && (!any_arg_ctr || classes.is_empty());
                     }
                     if any_arg_touches || any_arg_ctr {
                         if !classes.is_empty() {
                             return false;
                         }
-                        let Some(info) = analyzer.fns.get(&gid.0) else {
+                        let Some(info) = analyzer.fns.get(gid.0.as_str()) else {
                             return false;
                         };
                         if !info.definable || args.len() != info.arity {
@@ -5958,7 +6031,7 @@ fn check_mono_unbox_expr(
                     let tag = analyzer.sites[sid.0].tag;
                     let is_u = c
                         .slots
-                        .get(&(fk.0.clone(), fk.1.clone(), tag))
+                        .get(&(fk.0.to_string(), fk.1.clone(), tag))
                         .is_some_and(|s| s.contains(&field.slot));
                     if is_u {
                         any_unboxed = true;
@@ -5991,7 +6064,8 @@ fn check_mono_unbox_expr(
                 && !expr_ctor_intersects(d)
                 && check_mono_unbox_expr(d, unit, analyzer, member_set, allow_niche_obj, container, carriers)
         }
-        Core::Release { body, .. } => {
+        Core::Release(rel) => {
+            let body = &rel.body;
             check_mono_unbox_expr(body, unit, analyzer, member_set, allow_niche_obj, container, carriers)
         }
         _ => true,
@@ -6133,7 +6207,7 @@ fn check_mono_unboxable(
                     if cf.repr.tparams > 0 && !site.fields.is_empty() {
                         return None;
                     }
-                    if let Some(slots) = unboxed_slots.get(&(fk.0.clone(), fk.1.clone(), site.tag)) {
+                    if let Some(slots) = unboxed_slots.get(&(fk.0.to_string(), fk.1.clone(), site.tag)) {
                         for &slot_idx in slots {
                             let Some(fv) = site.fields.get(slot_idx) else {
                                 return None;
@@ -6222,7 +6296,7 @@ fn check_mono_unboxable(
                 {
                     return None;
                 }
-                carriers.fn_params.entry(f.id.0.clone()).or_default().push(i);
+                carriers.fn_params.entry(f.id.0.to_string()).or_default().push(i);
                 fn_touched = true;
             }
             if container_plan.as_ref().is_some_and(|c| ctor_intersects(&av.ctors, &c.sites)) {
@@ -6240,7 +6314,7 @@ fn check_mono_unboxable(
             {
                 return None;
             }
-            carriers.fn_results.insert(f.id.0.clone());
+            carriers.fn_results.insert(f.id.0.to_string());
             fn_touched = true;
         }
         if container_plan.as_ref().is_some_and(|c| ctor_intersects(&rv.ctors, &c.sites)) {
@@ -6253,7 +6327,7 @@ fn check_mono_unboxable(
         if fn_touched || fn_ctr_touched {
             if f.repr.tparams > 0
                 || main_id == Some(f.id.0.as_str())
-                || analyzer.top_units.contains(&f.id.0)
+                || analyzer.top_units.contains(f.id.0.as_str())
                 || foreign_units.contains(f.id.0.as_str())
                 || closure_targets.contains(f.id.0.as_str())
             {
@@ -6287,7 +6361,7 @@ fn check_mono_unboxable(
                         continue;
                     }
                     let mut cloned = f.clone();
-                    cloned.id = GlobalId(c.new_ctors[&(dname.clone(), suffix.clone(), tag)].clone());
+                    cloned.id = GlobalId((c.new_ctors[&(dname.clone(), suffix.clone(), tag)].clone()).into());
                     cloned.repr.data = Some(new_dname.clone());
                     cloned.repr.tparams = 0;
                     if cloned.repr.fields.is_empty() {
@@ -6321,7 +6395,7 @@ fn apply_container_unbox_in_place_expr(e: &mut Core, carriers: &MonoUnboxCarrier
             if let Some(new_name) = carriers.ctor_site_rewrites.get(&ptr) {
                 match &mut **head {
                     Core::Ctor(gid, classes) | Core::Global(gid, classes) => {
-                        gid.0 = new_name.clone();
+                        gid.0 = (new_name.clone()).into();
                         classes.clear();
                     }
                     _ => {}
@@ -6335,13 +6409,13 @@ fn apply_container_unbox_in_place_expr(e: &mut Core, carriers: &MonoUnboxCarrier
         }
         Core::Ctor(gid, classes) | Core::Global(gid, classes) => {
             if let Some(new_name) = carriers.ctor_site_rewrites.get(&ptr) {
-                gid.0 = new_name.clone();
+                gid.0 = (new_name.clone()).into();
                 classes.clear();
             }
         }
         Core::Reuse { ctor, args, .. } => {
             if let Some(new_name) = carriers.ctor_site_rewrites.get(&ptr) {
-                ctor.0 = new_name.clone();
+                ctor.0 = (new_name.clone()).into();
             }
             for a in args {
                 apply_container_unbox_in_place_expr(a, carriers);
@@ -6383,7 +6457,12 @@ fn apply_container_unbox_in_place_expr(e: &mut Core, carriers: &MonoUnboxCarrier
             apply_container_unbox_in_place_expr(&mut t.body, carriers);
             apply_container_unbox_in_place_expr(&mut fe.body, carriers);
         }
-        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Jump { args: env, .. } => {
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) => {
+            for a in env {
+                apply_container_unbox_in_place_expr(a, carriers);
+            }
+        }
+        Core::Jump { args: env, .. } => {
             for a in env {
                 apply_container_unbox_in_place_expr(a, carriers);
             }
@@ -6398,8 +6477,11 @@ fn apply_container_unbox_in_place_expr(e: &mut Core, carriers: &MonoUnboxCarrier
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => {
+        | Core::Drop(_, _, d) => {
+            apply_container_unbox_in_place_expr(d, carriers);
+        }
+        Core::Release(rel) => {
+            let d = &mut rel.body;
             apply_container_unbox_in_place_expr(d, carriers);
         }
         Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
@@ -6462,9 +6544,13 @@ fn apply_mono_unbox_to_expr(
             }
         }
         Core::Lam { env, .. }
-        | Core::Jump { args: env, .. }
         | Core::InstDict(_, env, _)
         | Core::Reuse { args: env, .. } => {
+            for a in env {
+                apply_mono_unbox_to_expr(a, lets, joins, pat_vars);
+            }
+        }
+        Core::Jump { args: env, .. } => {
             for a in env {
                 apply_mono_unbox_to_expr(a, lets, joins, pat_vars);
             }
@@ -6480,8 +6566,11 @@ fn apply_mono_unbox_to_expr(
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => {
+        | Core::Drop(_, _, d) => {
+            apply_mono_unbox_to_expr(d, lets, joins, pat_vars);
+        }
+        Core::Release(rel) => {
+            let d = &mut rel.body;
             apply_mono_unbox_to_expr(d, lets, joins, pat_vars);
         }
         Core::Quote { holes, .. } | Core::DeclsQuote { holes, .. } => {
@@ -6507,13 +6596,13 @@ fn collect_ctor_catalog(
     for f in &program.fns {
         let Some((tag, arity)) = f.ctor else { continue };
         if arity == 0 {
-            nullary_ctors.insert(f.id.0.clone());
+            nullary_ctors.insert(f.id.0.to_string());
         }
         if let Some(dname) = &f.repr.data {
             by_data
                 .entry(dname.clone())
                 .or_default()
-                .push((f.id.0.clone(), tag, f.repr.fields.clone()));
+                .push((f.id.0.to_string(), tag, f.repr.fields.clone()));
         }
     }
     let mut single_ctors = HashMap::new();
@@ -6540,7 +6629,7 @@ fn collect_ctor_catalog(
 fn is_immortal_const_arg(e: &Core, nullary_ctors: &HashSet<String>) -> bool {
     match e {
         Core::Int(_) | Core::Bool(_) | Core::Unit | Core::ConstString { .. } => true,
-        Core::Ctor(id, classes) => classes.is_empty() && nullary_ctors.contains(&id.0),
+        Core::Ctor(id, classes) => classes.is_empty() && nullary_ctors.contains(id.0.as_str()),
         Core::Lam { env, classes, .. } => env.is_empty() && classes.is_empty(),
         _ => false,
     }
@@ -6605,21 +6694,16 @@ fn local_id_used(target: LocalId, e: &Core) -> bool {
         | Core::LazyInit(v, d)
         | Core::Dup(v, _, d)
         | Core::Drop(v, _, d) => *v == target || local_id_used(target, d),
-        Core::Release {
-            block,
-            moved,
-            rest,
-            body,
-            ..
-        } => {
+        Core::Release(rel) => {
+            let crate::core::CoreRelease { block, moved, rest, body, .. } = rel.as_ref();
             *block == target
                 || (!moved.iter().chain(rest).any(|(id, _)| *id == target)
                     && local_id_used(target, body))
         }
         Core::Lam { env, .. }
         | Core::InstDict(_, env, _)
-        | Core::Reuse { args: env, .. }
-        | Core::Jump { args: env, .. } => env.iter().any(|a| local_id_used(target, a)),
+        | Core::Reuse { args: env, .. } => env.iter().any(|a| local_id_used(target, a)),
+        Core::Jump { args: env, .. } => env.iter().any(|a| local_id_used(target, a)),
         Core::App(h, args) => {
             local_id_used(target, h) || args.iter().any(|a| local_id_used(target, a))
         }
@@ -6645,7 +6729,7 @@ fn local_id_used(target: LocalId, e: &Core) -> bool {
 fn is_flat_copyable(e: &Core, nullary_ctors: &HashSet<String>) -> bool {
     match e {
         Core::Var(_) | Core::Int(_) | Core::Bool(_) | Core::Unit | Core::ConstString { .. } => true,
-        Core::Ctor(id, cls) => cls.is_empty() && nullary_ctors.contains(&id.0),
+        Core::Ctor(id, cls) => cls.is_empty() && nullary_ctors.contains(id.0.as_str()),
         _ => false,
     }
 }
@@ -6678,10 +6762,10 @@ fn resolve_flat_ctor_arg(
         Core::App(h, args) => {
             if let Core::Ctor(cid, cls) = &**h {
                 if cls.is_empty()
-                    && single_ctors.contains_key(&cid.0)
+                    && single_ctors.contains_key(cid.0.as_str())
                     && args.iter().all(|a| is_flat_copyable(a, nullary_ctors))
                 {
-                    return Some((cid.0.clone(), args.clone()));
+                    return Some((cid.0.to_string(), args.clone()));
                 }
             }
             None
@@ -6935,8 +7019,8 @@ fn has_closure_ops(e: &Core) -> bool {
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => has_closure_ops(d),
+        | Core::Drop(_, _, d) => has_closure_ops(d),
+        Core::Release(rel) => { let d = &rel.body; has_closure_ops(d) },
         Core::Global(..) => true,
         _ => false,
     }
@@ -6975,7 +7059,7 @@ fn match_exhaustive_cascade<'a>(
                 if !check_env_len {
                     all_distinct_fns = false;
                 }
-                let key = (fn_id.0.clone(), *env_len);
+                let key = (fn_id.0.to_string(), *env_len);
                 seen.insert(key.clone());
                 branches.push((key, &*t.body));
                 e = &*f.body;
@@ -7004,13 +7088,13 @@ fn match_exhaustive_cascade<'a>(
                 rem.into_iter().next().unwrap()
             } else if let Core::App(h, args) = e {
                 if let Core::Global(gid, _) = &**h {
-                    let info = analyzer.fns.get(&gid.0)?;
+                    let info = analyzer.fns.get(gid.0.as_str())?;
                     let tail_n = args
                         .iter()
                         .skip_while(|a| matches!(a, Core::ClosureEnv { closure, .. } if matches!(&**closure, Core::Var(v) if *v == *clo_var)))
                         .count();
                     let elen = info.arity.checked_sub(tail_n)?;
-                    (gid.0.clone(), elen)
+                    (gid.0.to_string(), elen)
                 } else {
                     return None;
                 }
@@ -7054,8 +7138,8 @@ fn scan_webs_expr(
             }
         }
         Core::Lam { fn_id, env, classes } => {
-            let key = (fn_id.0.clone(), env.len());
-            let pclasses = analyzer.fns.get(&fn_id.0).map(|i| i.params.as_slice());
+            let key = (fn_id.0.to_string(), env.len());
+            let pclasses = analyzer.fns.get(fn_id.0.as_str()).map(|i| i.params.as_slice());
             uf.record_env(&key, env, pclasses, ctx, known_ctors);
             let id = uf.intern(key);
             let r = uf.find(id);
@@ -7063,7 +7147,7 @@ fn scan_webs_expr(
             if !classes.is_empty() {
                 uf.tainted[r] = true;
             }
-            let is_definable = analyzer.fns.get(&fn_id.0).is_some_and(|i| i.definable);
+            let is_definable = analyzer.fns.get(fn_id.0.as_str()).is_some_and(|i| i.definable);
             for (k, a) in env.iter().enumerate() {
                 let av = analyzer.eval_readonly(unit, a);
                 if is_definable {
@@ -7076,9 +7160,9 @@ fn scan_webs_expr(
             }
         }
         Core::Global(gid, classes) if !is_app_head => {
-            if let Some(info) = analyzer.fns.get(&gid.0) {
+            if let Some(info) = analyzer.fns.get(gid.0.as_str()) {
                 if info.definable && info.arity > 0 {
-                    let id = uf.intern((gid.0.clone(), 0));
+                    let id = uf.intern((gid.0.to_string(), 0));
                     let r = uf.find(id);
                     uf.has_create[r] = true;
                     if !classes.is_empty() {
@@ -7099,10 +7183,10 @@ fn scan_webs_expr(
                                 uf.taint_absval(analyzer, &av);
                             }
                         }
-                    } else if let Some(info) = analyzer.fns.get(&gid.0) {
+                    } else if let Some(info) = analyzer.fns.get(gid.0.as_str()) {
                         if info.definable {
                             if args.len() < info.arity {
-                                let key = (gid.0.clone(), args.len());
+                                let key = (gid.0.to_string(), args.len());
                                 uf.record_env(&key, args, Some(info.params.as_slice()), ctx, known_ctors);
                                 let id = uf.intern(key);
                                 let r = uf.find(id);
@@ -7333,7 +7417,7 @@ fn scan_webs_expr(
         }
         Core::ClosureIs { closure, fn_id, env_len, .. } => {
             // Standalone ClosureIs outside a recognized exhaustive cascade taints target & scrutinee.
-            let id = uf.intern((fn_id.0.clone(), *env_len));
+            let id = uf.intern((fn_id.0.to_string(), *env_len));
             let r = uf.find(id);
             uf.tainted[r] = true;
             let cv = analyzer.eval_readonly(unit, closure);
@@ -7385,8 +7469,11 @@ fn scan_webs_expr(
         | Core::BoxGet(d, _)
         | Core::BoxClear(d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => {
+        | Core::Drop(_, _, d) => {
+            scan_webs_expr(unit, d, false, false, ctx, known_ctors, uf, handled_ptrs);
+        }
+        Core::Release(rel) => {
+            let d = &rel.body;
             scan_webs_expr(unit, d, false, false, ctx, known_ctors, uf, handled_ptrs);
         }
         Core::InstDict(_, env, _) => {
@@ -7459,7 +7546,12 @@ fn mark_branch_closure_envs(e: &Core, clo_var: LocalId, handled_ptrs: &mut HashS
                 mark_branch_closure_envs(&a.body, clo_var, handled_ptrs);
             }
         }
-        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } | Core::Jump { args: env, .. } => {
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
+            for a in env {
+                mark_branch_closure_envs(a, clo_var, handled_ptrs);
+            }
+        }
+        Core::Jump { args: env, .. } => {
             for a in env {
                 mark_branch_closure_envs(a, clo_var, handled_ptrs);
             }
@@ -7477,8 +7569,8 @@ fn mark_branch_closure_envs(e: &Core, clo_var: LocalId, handled_ptrs: &mut HashS
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => mark_branch_closure_envs(d, clo_var, handled_ptrs),
+        | Core::Drop(_, _, d) => mark_branch_closure_envs(d, clo_var, handled_ptrs),
+        Core::Release(rel) => { let d = &rel.body; mark_branch_closure_envs(d, clo_var, handled_ptrs) },
         _ => {}
     }
 }
@@ -7505,7 +7597,10 @@ fn verify_branch_closure_envs(e: &Core, clo_var: LocalId, env_len: usize) -> boo
             verify_branch_closure_envs(scrut, clo_var, env_len)
                 && alts.iter().all(|a| verify_branch_closure_envs(&a.body, clo_var, env_len))
         }
-        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } | Core::Jump { args: env, .. } => {
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
+            env.iter().all(|a| verify_branch_closure_envs(a, clo_var, env_len))
+        }
+        Core::Jump { args: env, .. } => {
             env.iter().all(|a| verify_branch_closure_envs(a, clo_var, env_len))
         }
         Core::Join { body, rest, .. } => {
@@ -7521,8 +7616,8 @@ fn verify_branch_closure_envs(e: &Core, clo_var: LocalId, env_len: usize) -> boo
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => verify_branch_closure_envs(d, clo_var, env_len),
+        | Core::Drop(_, _, d) => verify_branch_closure_envs(d, clo_var, env_len),
+        Core::Release(rel) => { let d = &rel.body; verify_branch_closure_envs(d, clo_var, env_len) },
         _ => true,
     }
 }
@@ -7532,7 +7627,7 @@ fn scan_webs_hole_taint(unit: &str, e: &Core, analyzer: &Analyzer, uf: &mut WebD
     uf.taint_absval(analyzer, &v);
     match e {
         Core::Lam { fn_id, env, .. } => {
-            let id = uf.intern((fn_id.0.clone(), env.len()));
+            let id = uf.intern((fn_id.0.to_string(), env.len()));
             let r = uf.find(id);
             uf.tainted[r] = true;
             for a in env {
@@ -7540,12 +7635,12 @@ fn scan_webs_hole_taint(unit: &str, e: &Core, analyzer: &Analyzer, uf: &mut WebD
             }
         }
         Core::Global(gid, _) => {
-            let id = uf.intern((gid.0.clone(), 0));
+            let id = uf.intern((gid.0.to_string(), 0));
             let r = uf.find(id);
             uf.tainted[r] = true;
         }
         Core::ClosureIs { fn_id, env_len, .. } => {
-            let id = uf.intern((fn_id.0.clone(), *env_len));
+            let id = uf.intern((fn_id.0.to_string(), *env_len));
             let r = uf.find(id);
             uf.tainted[r] = true;
         }
@@ -7575,7 +7670,12 @@ fn subst_closure_envs_with_replacements(e: &mut Core, clo_var: LocalId, replacem
         Core::Lam { env, .. }
         | Core::InstDict(_, env, _)
         | Core::Reuse { args: env, .. }
-        | Core::Jump { args: env, .. } => {
+         => {
+            for a in env {
+                subst_closure_envs_with_replacements(a, clo_var, replacements);
+            }
+        }
+       Core::Jump { args: env, .. } => {
             for a in env {
                 subst_closure_envs_with_replacements(a, clo_var, replacements);
             }
@@ -7610,8 +7710,11 @@ fn subst_closure_envs_with_replacements(e: &mut Core, clo_var: LocalId, replacem
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => {
+        | Core::Drop(_, _, d) => {
+            subst_closure_envs_with_replacements(d, clo_var, replacements)
+        }
+        Core::Release(rel) => {
+            let d = &mut rel.body;
             subst_closure_envs_with_replacements(d, clo_var, replacements)
         }
         _ => {}
@@ -7648,7 +7751,7 @@ fn build_variant_replacements(
                     .map(|off| Core::Var(field_vars[*start_pos + off]))
                     .collect();
                 replacements.push(Core::App(
-                    Box::new(Core::Ctor(GlobalId(ctor_name.clone()), Vec::new())),
+                    Box::new(Core::Ctor(GlobalId((ctor_name.clone()).into()), Vec::new())),
                     args,
                 ));
             }
@@ -7721,7 +7824,11 @@ fn check_only_deconstructed(
                     .iter()
                     .all(|a| check_only_deconstructed(target, expected_tag, expected_classes, a, found))
         }
-        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } | Core::Jump { args: env, .. } => {
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
+            env.iter()
+                .all(|a| check_only_deconstructed(target, expected_tag, expected_classes, a, found))
+        }
+        Core::Jump { args: env, .. } => {
             env.iter()
                 .all(|a| check_only_deconstructed(target, expected_tag, expected_classes, a, found))
         }
@@ -7741,7 +7848,8 @@ fn check_only_deconstructed(
         | Core::Drop(v, _, d) => {
             *v != target && check_only_deconstructed(target, expected_tag, expected_classes, d, found)
         }
-        Core::Release { block, moved, rest, body, .. } => {
+        Core::Release(rel) => {
+            let crate::core::CoreRelease { block, moved, rest, body, .. } = rel.as_ref();
             *block != target
                 && (moved.iter().chain(rest).any(|(id, _)| *id == target)
                     || check_only_deconstructed(target, expected_tag, expected_classes, body, found))
@@ -7819,7 +7927,7 @@ fn rewrite_flattened_body(
                         }
                         CPat::Con {
                             tag: *tag,
-                            fields: nf,
+                            fields: (nf).into(),
                             classes: classes.clone(),
                         }
                     }
@@ -7854,7 +7962,7 @@ fn rewrite_flattened_body(
             }
             Core::Join {
                 id: *id,
-                params: nparams,
+                params: (nparams).into(),
                 body: Box::new(rewrite_flattened_body(body, flat_slots, &jmap, next_local)),
                 rest: Box::new(rewrite_flattened_body(rest, flat_slots, lmap, next_local)),
             }
@@ -7981,7 +8089,7 @@ fn build_flattened_worker_fn(
     let mut repr = orig.repr.clone();
     repr.params = new_classes;
     FnDef {
-        id: GlobalId(flat_name),
+        id: GlobalId((flat_name).into()),
         params: new_params,
         body,
         prim: None,
@@ -8033,13 +8141,18 @@ fn rewrite_arm_flat_calls(
                         }
                         *args = flat_args;
                         if let Core::Global(gid_mut, _) = &mut **head {
-                            gid_mut.0 = flat_fn.to_string();
+                            gid_mut.0 = (flat_fn.to_string()).into();
                         }
                     }
                 }
             }
         }
-        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } | Core::Jump { args: env, .. } => {
+        Core::Lam { env, .. } | Core::InstDict(_, env, _) | Core::Reuse { args: env, .. } => {
+            for a in env {
+                rewrite_arm_flat_calls(a, clo_var, orig_fn, flat_fn, slot_replacements, field_vars);
+            }
+        }
+        Core::Jump { args: env, .. } => {
             for a in env {
                 rewrite_arm_flat_calls(a, clo_var, orig_fn, flat_fn, slot_replacements, field_vars);
             }
@@ -8074,8 +8187,11 @@ fn rewrite_arm_flat_calls(
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => {
+        | Core::Drop(_, _, d) => {
+            rewrite_arm_flat_calls(d, clo_var, orig_fn, flat_fn, slot_replacements, field_vars);
+        }
+        Core::Release(rel) => {
+            let d = &mut rel.body;
             rewrite_arm_flat_calls(d, clo_var, orig_fn, flat_fn, slot_replacements, field_vars);
         }
         _ => {}
@@ -8109,7 +8225,7 @@ fn build_web_ctor_args(
                 for (fidx, fc) in classes.iter().enumerate() {
                     kept_args.push(Core::Proj(
                         Box::new(arg.clone()),
-                        crate::core::ProjField::slot(fidx, *fc),
+                        Box::new(crate::core::ProjField::slot(fidx, *fc)),
                     ));
                 }
             }
@@ -8270,18 +8386,18 @@ fn extract_trivial_web_env(
             env,
             classes,
         } if classes.is_empty() && env.iter().all(is_trivial_arg) => {
-            let k = (fn_id.0.clone(), env.len());
-            key_to_web.contains_key(&k).then(|| env.clone())
+            let k = (fn_id.0.to_string(), env.len());
+            key_to_web.contains_key(&k).then(|| env.to_vec())
         }
         Core::App(h, args) => {
             if let Core::Global(gid, classes) = &**h {
                 if classes.is_empty()
                     && args.iter().all(is_trivial_arg)
                     && fns
-                        .get(&gid.0)
+                        .get(gid.0.as_str())
                         .is_some_and(|i| i.definable && args.len() < i.arity)
                 {
-                    let k = (gid.0.clone(), args.len());
+                    let k = (gid.0.to_string(), args.len());
                     return key_to_web.contains_key(&k).then(|| args.clone());
                 }
             }
@@ -8420,8 +8536,8 @@ fn rewrite_webs_expr(
                                 alts.push(CAlt::new(
                                     CPat::Con {
                                         tag: variant.tag,
-                                        fields: field_vars,
-                                        classes: variant.field_classes.clone(),
+                                        fields: (field_vars).into(),
+                                        classes: (variant.field_classes.clone()).into(),
                                     },
                                     body,
                                 ));
@@ -8501,8 +8617,8 @@ fn rewrite_webs_expr(
                     let alts = vec![CAlt::new(
                         CPat::Con {
                             tag: variant.tag,
-                            fields: field_vars,
-                            classes: variant.field_classes,
+                            fields: (field_vars).into(),
+                            classes: (variant.field_classes).into(),
                         },
                         inner,
                     )];
@@ -8516,9 +8632,9 @@ fn rewrite_webs_expr(
             }
             if let Core::Global(gid, classes) = &**head {
                 if classes.is_empty() {
-                    if let Some(info) = analyzer.fns.get(&gid.0) {
+                    if let Some(info) = analyzer.fns.get(gid.0.as_str()) {
                         if info.definable && args.len() < info.arity {
-                            let k = (gid.0.clone(), args.len());
+                            let k = (gid.0.to_string(), args.len());
                             if let Some(&wi) = key_to_web.get(&k) {
                                 for a in args.iter_mut() {
                                     rewrite_webs_expr(a, unit, ctx, known_web_envs, known_ctors, next_local, rewritten);
@@ -8558,11 +8674,11 @@ fn rewrite_webs_expr(
                                             known_ctors,
                                         );
                                         *e = if kept_args.is_empty() {
-                                            Core::Ctor(GlobalId(variant.ctor_name.clone()), Vec::new())
+                                            Core::Ctor(GlobalId((variant.ctor_name.clone()).into()), Vec::new())
                                         } else {
                                             Core::App(
                                                 Box::new(Core::Ctor(
-                                                    GlobalId(variant.ctor_name.clone()),
+                                                    GlobalId((variant.ctor_name.clone()).into()),
                                                     Vec::new(),
                                                 )),
                                                 kept_args,
@@ -8593,7 +8709,7 @@ fn rewrite_webs_expr(
                 rewrite_webs_expr(a, unit, ctx, known_web_envs, known_ctors, next_local, rewritten);
             }
             if classes.is_empty() {
-                let k = (fn_id.0.clone(), env.len());
+                let k = (fn_id.0.to_string(), env.len());
                 if let Some(&wi) = key_to_web.get(&k) {
                     let moved_env = std::mem::take(env);
                     match &webs[wi] {
@@ -8604,7 +8720,7 @@ fn rewrite_webs_expr(
                         }
                         WebLowering::RawPassthrough { variant, .. } => {
                             let kept_args = build_web_ctor_args(
-                                moved_env,
+                                (moved_env).to_vec(),
                                 variant,
                                 ctx.nullary_ctors,
                                 ctx.single_ctors,
@@ -8623,18 +8739,18 @@ fn rewrite_webs_expr(
                         WebLowering::Adt { variants, .. } => {
                             let variant = &variants[&k];
                             let kept_args = build_web_ctor_args(
-                                moved_env,
+                                (moved_env).to_vec(),
                                 variant,
                                 ctx.nullary_ctors,
                                 ctx.single_ctors,
                                 known_ctors,
                             );
                             *e = if kept_args.is_empty() {
-                                Core::Ctor(GlobalId(variant.ctor_name.clone()), Vec::new())
+                                Core::Ctor(GlobalId((variant.ctor_name.clone()).into()), Vec::new())
                             } else {
                                 Core::App(
                                     Box::new(Core::Ctor(
-                                        GlobalId(variant.ctor_name.clone()),
+                                        GlobalId((variant.ctor_name.clone()).into()),
                                         Vec::new(),
                                     )),
                                     kept_args,
@@ -8649,7 +8765,7 @@ fn rewrite_webs_expr(
         }
         Core::Global(gid, classes) => {
             if classes.is_empty() {
-                let k = (gid.0.clone(), 0);
+                let k = (gid.0.to_string(), 0);
                 if let Some(&wi) = key_to_web.get(&k) {
                     match &webs[wi] {
                         WebLowering::RawEnumTag { variants, .. } => {
@@ -8660,7 +8776,7 @@ fn rewrite_webs_expr(
                         }
                         WebLowering::Adt { variants, .. } => {
                             let variant = &variants[&k];
-                            *e = Core::Ctor(GlobalId(variant.ctor_name.clone()), Vec::new());
+                            *e = Core::Ctor(GlobalId((variant.ctor_name.clone()).into()), Vec::new());
                             *rewritten += 1;
                             return;
                         }
@@ -8727,8 +8843,8 @@ fn rewrite_webs_expr(
                                         let mut alts = vec![CAlt::new(
                                             CPat::Con {
                                                 tag: variant.tag,
-                                                fields: field_vars,
-                                                classes: variant.field_classes.clone(),
+                                                fields: (field_vars).into(),
+                                                classes: (variant.field_classes.clone()).into(),
                                             },
                                             chosen,
                                         )];
@@ -8774,7 +8890,12 @@ fn rewrite_webs_expr(
             rewrite_webs_expr(body, unit, ctx, &body_envs, &body_ctors, next_local, rewritten);
             rewrite_webs_expr(rest, unit, ctx, known_web_envs, known_ctors, next_local, rewritten);
         }
-        Core::Jump { args, .. } | Core::InstDict(_, args, _) | Core::Reuse { args, .. } => {
+        Core::Jump { args, .. } => {
+            for a in args {
+                rewrite_webs_expr(a, unit, ctx, known_web_envs, known_ctors, next_local, rewritten);
+            }
+        }
+        Core::InstDict(_, args, _) | Core::Reuse { args, .. } => {
             for a in args {
                 rewrite_webs_expr(a, unit, ctx, known_web_envs, known_ctors, next_local, rewritten);
             }
@@ -8866,8 +8987,11 @@ fn rewrite_webs_expr(
         | Core::BoxInit(_, d, _)
         | Core::RefSet(_, d, _)
         | Core::Dup(_, _, d)
-        | Core::Drop(_, _, d)
-        | Core::Release { body: d, .. } => {
+        | Core::Drop(_, _, d) => {
+            rewrite_webs_expr(d, unit, ctx, known_web_envs, known_ctors, next_local, rewritten);
+        }
+        Core::Release(rel) => {
+            let d = &mut rel.body;
             rewrite_webs_expr(d, unit, ctx, known_web_envs, known_ctors, next_local, rewritten);
         }
         _ => {}
@@ -8911,9 +9035,9 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
     let mut existing_ctors: HashSet<String> = HashSet::new();
     let mut existing_fn_names: HashSet<String> = HashSet::new();
     for f in &program.fns {
-        existing_fn_names.insert(f.id.0.clone());
+        existing_fn_names.insert(f.id.0.to_string());
         if f.ctor.is_some() {
-            existing_ctors.insert(f.id.0.clone());
+            existing_ctors.insert(f.id.0.to_string());
             if let Some(d) = &f.repr.data {
                 existing_datas.insert(d.clone());
             }
@@ -9014,7 +9138,7 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
                             let lam_conflict = matches!(
                                 lit,
                                 Core::Lam { fn_id, env, .. }
-                                    if web_member_set.contains(&(fn_id.0.clone(), env.len()))
+                                    if web_member_set.contains(&(fn_id.0.to_string(), env.len()))
                             );
                             if !lam_conflict {
                                 pruned = Some(lit.clone());
@@ -9200,7 +9324,7 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
             let ctor_name = format!("{adt_name}${tag}");
             existing_ctors.insert(ctor_name.clone());
             new_ctor_fns.push(FnDef {
-                id: GlobalId(ctor_name.clone()),
+                id: GlobalId((ctor_name.clone()).into()),
                 params: (0..field_classes.len()).map(|i| format!("f{i}")).collect(),
                 body: Core::Unit,
                 prim: None,
@@ -9283,7 +9407,7 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
     }
     if rewritten > 0 || !mono_carriers.cloned_ctor_fns.is_empty() {
         for f in &mut program.fns {
-            if let Some(param_idxs) = mono_carriers.fn_params.get(&f.id.0) {
+            if let Some(param_idxs) = mono_carriers.fn_params.get(f.id.0.as_str()) {
                 for &pi in param_idxs {
                     if let Some(c) = f.repr.params.get_mut(pi) {
                         *c = Class::Raw;
@@ -9295,12 +9419,12 @@ fn specialize_webs(program: &mut Program, next_local: &mut usize, stats: &mut Ls
                     }
                 }
             }
-            if mono_carriers.fn_results.contains(&f.id.0) {
+            if mono_carriers.fn_results.contains(f.id.0.as_str()) {
                 f.repr.result = Some(Class::Raw);
             }
-            let lets = mono_carriers.lets.get(&f.id.0);
-            let joins = mono_carriers.join_params.get(&f.id.0);
-            let pat_vars = mono_carriers.pat_vars.get(&f.id.0);
+            let lets = mono_carriers.lets.get(f.id.0.as_str());
+            let joins = mono_carriers.join_params.get(f.id.0.as_str());
+            let pat_vars = mono_carriers.pat_vars.get(f.id.0.as_str());
             if lets.is_some() || joins.is_some() || pat_vars.is_some() {
                 apply_mono_unbox_to_expr(&mut f.body, lets, joins, pat_vars);
             }
@@ -9409,7 +9533,7 @@ impl<'a> SumAnalyzer<'a> {
             && f.ctor.is_none()
             && !f.meta.prim_body
             && !symbol_in_external_modules(&f.id.0, &self.program.external_modules)
-            && !self.program.imported_units.contains_key(&f.id.0)
+            && !self.program.imported_units.contains_key(f.id.0.as_str())
     }
 
     fn mark_called(&mut self, unit: &str, v: &SumAbsVal) {
@@ -9515,7 +9639,7 @@ impl<'a> SumAnalyzer<'a> {
         }
         let mut res = SumAbsVal::bottom();
         for t in &st.ret.ret_targets {
-            res.join_from(&SumAbsVal::target(t.0.clone(), t.1));
+            res.join_from(&SumAbsVal::target(t.0.to_string(), t.1));
         }
         for &p in &st.ret.ret_params {
             if let Some(av) = arg_vals.get(p) {
@@ -9603,7 +9727,7 @@ impl<'a> SumAnalyzer<'a> {
                             && cf.repr.params.iter().all(|&c| is_single_word_concrete(c))
                             && cf.repr.result.is_none_or(is_single_word_concrete)
                         {
-                            return SumAbsVal::target(id.0.clone(), 0);
+                            return SumAbsVal::target(id.0.to_string(), 0);
                         }
                     }
                 }
@@ -9621,7 +9745,7 @@ impl<'a> SumAnalyzer<'a> {
                         && cf.repr.params.iter().all(|&c| is_single_word_concrete(c))
                         && cf.repr.result.is_none_or(is_single_word_concrete)
                     {
-                        return SumAbsVal::target(fn_id.0.clone(), env.len());
+                        return SumAbsVal::target(fn_id.0.to_string(), env.len());
                     }
                 }
                 SumAbsVal::top()
@@ -9697,7 +9821,7 @@ impl<'a> SumAnalyzer<'a> {
                                         && cf.repr.params.iter().all(|&c| is_single_word_concrete(c))
                                         && cf.repr.result.is_none_or(is_single_word_concrete)
                                     {
-                                        return SumAbsVal::target(id.0.clone(), args.len());
+                                        return SumAbsVal::target(id.0.to_string(), args.len());
                                     }
                                     return SumAbsVal::top();
                                 } else {
@@ -9712,8 +9836,8 @@ impl<'a> SumAnalyzer<'a> {
                                 }
                             }
                         }
-                        if let Some(sum) = self.program.imported_lss.get(&id.0) {
-                            if let Some(u) = self.program.imported_units.get(&id.0) {
+                        if let Some(sum) = self.program.imported_lss.get(id.0.as_str()) {
+                            if let Some(u) = self.program.imported_units.get(id.0.as_str()) {
                                 let ar = u.params.len();
                                 if args.len() == ar {
                                     return self.instantiate_imported(unit, sum, &arg_vals);
@@ -9749,7 +9873,11 @@ impl<'a> SumAnalyzer<'a> {
                 self.join_local(unit, *l, &vv);
                 self.eval(unit, body)
             }
-            Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => {
+            Core::Dup(_, _, body) | Core::Drop(_, _, body) => {
+                self.eval(unit, body)
+            }
+            Core::Release(rel) => {
+                let body = &rel.body;
                 self.eval(unit, body)
             }
             Core::Join { id, params, body, rest } => {
@@ -9924,7 +10052,7 @@ pub fn compute_lss_summaries(
         });
         if has_ret_info || has_uncalled_obj_param {
             out.insert(
-                f.id.0.clone(),
+                f.id.0.to_string(),
                 ImportedLssSummary {
                     ret_closed,
                     ret_params,

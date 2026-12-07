@@ -655,7 +655,7 @@ use cinch::core::{
 };
 
 fn test_gid(name: &str) -> GlobalId {
-    GlobalId(name.to_string())
+    GlobalId(name.into())
 }
 
 fn test_unit(name: &str, params: Vec<cinch::repr::Class>, body: Core) -> FnDef {
@@ -688,8 +688,8 @@ fn duplicated_block(field: cinch::repr::Class) -> Program {
     use cinch::repr::Class;
     let con = |binder: usize| CPat::Con {
         tag: 0,
-        fields: vec![LocalId(binder)],
-        classes: vec![field],
+        fields: vec![LocalId(binder)].into(),
+        classes: vec![field].into(),
     };
     let body = Core::Let(
         LocalId(0),
@@ -759,15 +759,15 @@ fn consuming_callee() -> FnDef {
     test_unit(
         "Main.first",
         vec![Class::Obj],
-        Core::Release {
+        Core::Release(Box::new(cinch::core::CoreRelease {
             block: LocalId(0),
             moved: vec![],
             rest: vec![],
             // No token: the `Release` finds the block unshared and keeps it
             // alive itself.
             token: None,
-            body: Box::new(Core::Int(0)),
-        },
+            body: Core::Int(0),
+        })),
     )
 }
 
@@ -942,7 +942,7 @@ fn consumed_block() -> Program {
             Box::new(Core::Case {
                 scrut: Box::new(Core::Var(LocalId(0))),
                 alts: vec![CAlt::new(
-                    CPat::Con { tag: 0, fields: vec![LocalId(1), LocalId(2)], classes: vec![Class::Raw, Class::Raw] },
+                    CPat::Con { tag: 0, fields: vec![LocalId(1), LocalId(2)].into(), classes: vec![Class::Raw, Class::Raw].into() },
                     Core::Int(0),
                 )],
             }),

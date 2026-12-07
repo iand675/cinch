@@ -115,7 +115,7 @@ fn collect_equations(
     for decl in decls {
         match decl {
             Decl::Equation { eq, .. } => {
-                out.insert((module.to_string(), eq.name.text.clone()), eq.clone());
+                out.insert((module.to_string(), eq.name.text.clone()), (**eq).clone());
             }
             Decl::Attributed { inner, .. } | Decl::Conditional { inner, .. } => {
                 collect_equations(module, std::slice::from_ref(inner.as_ref()), out);
@@ -186,12 +186,12 @@ fn effective_fallback_word_bits(bodies: &[PrimBody], default_word_bits: u16) -> 
 
 /// Build all verification obligations for a single `PrimBody`, using `default_word_bits`
 /// (32 or 64) whenever `body.when` does not explicitly guard `word-size`.
-pub fn build_prim_body_obligations_for_word_bits(
+pub fn build_prim_body_obligations_for_word_bits<V: std::borrow::Borrow<Equation>>(
     module: &str,
     p: &PrimDecl,
     body_idx: usize,
     body: &PrimBody,
-    eqs: &HashMap<(String, String), Equation>,
+    eqs: &HashMap<(String, String), V>,
     semantics: &[&dyn IrSemantics],
     default_word_bits: u16,
 ) -> Result<Vec<Obligation>, String> {
@@ -1729,14 +1729,14 @@ fn lower_nullary_name_bv(
     Err(format!("unknown symbol `{raw_name}` in `bv_decide`"))
 }
 
-fn build_source_spec_obligation(
+fn build_source_spec_obligation<V: std::borrow::Borrow<Equation>>(
     module: &str,
     full_name: &str,
     spec_term: &Term,
     lowered: &SemProgram,
     param_specs: &[ParamSpec],
     ret_info: ScalarInfo,
-    eqs: &HashMap<(String, String), Equation>,
+    eqs: &HashMap<(String, String), V>,
     word_bits: u16,
 ) -> Result<Obligation, String> {
     let (res_node, res_poison) = lowered
@@ -1753,12 +1753,12 @@ fn build_source_spec_obligation(
                 vp.quals.iter().map(|q| q.text.as_str()).collect::<Vec<_>>().join(".")
             };
             let key = (target_mod.clone(), vp.name.text.clone());
-            let eq = eqs.get(&key).ok_or_else(|| {
+            let eq: &Equation = eqs.get(&key).ok_or_else(|| {
                 format!(
                     "spec `{}.{}` has no lowerable source equation in scope",
                     target_mod, vp.name.text
                 )
-            })?;
+            })?.borrow();
             let mut pnames = Vec::with_capacity(eq.pats.len());
             for pat in &eq.pats {
                 match pat {

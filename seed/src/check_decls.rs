@@ -970,7 +970,7 @@ impl Checker {
             let info = ValueInfo {
                 module: "<builtin>".into(),
                 name: n.into(),
-                scheme: Scheme::mono(Ty::Bool),
+                scheme: Arc::new(Scheme::mono(Ty::Bool)),
                 kind: ValueKind::BoolLit(b),
             };
             self.values.entry(n.into()).or_default().push(info.clone());
@@ -982,7 +982,7 @@ impl Checker {
         let new_io = ValueInfo {
             module: "<builtin>".into(),
             name: "newIO".into(),
-            scheme: Scheme {
+            scheme: Arc::new(Scheme {
             evidence_params: Vec::new(),
             con_params: Vec::new(),
             obligs: Vec::new(),
@@ -994,7 +994,7 @@ impl Checker {
                 region_params: vec!["r".into()],
                 ctx: Vec::new(),
                 ty: Ty::fun(Ty::Unit, Ty::Adt("Io".into(), vec![Ty::Region("r".into())])),
-            },
+            }),
             kind: ValueKind::TopFn,
         };
         self.values.entry("newIO".into()).or_default().push(new_io.clone());
@@ -1035,7 +1035,7 @@ impl Checker {
                 let vinfo = ValueInfo {
                     module: "<builtin>".into(),
                     name: mname.into(),
-                    scheme: mscheme.clone(),
+                    scheme: Arc::new(mscheme.clone()),
                     kind: ValueKind::Method { idx },
                 };
                 (mname.into(), mscheme, vinfo)
@@ -1127,7 +1127,7 @@ impl Checker {
             let info = ValueInfo {
                 module: "<builtin>".to_string(),
                 name: name.to_string(),
-                scheme,
+                scheme: Arc::new(scheme),
                 kind: ValueKind::Prim(PrimOp::Conc(op)),
             };
             this.values.entry(name.to_string()).or_default().push(info.clone());
@@ -1374,7 +1374,7 @@ impl Checker {
             let info = ValueInfo {
                 module: "<builtin>".to_string(),
                 name: name.to_string(),
-                scheme,
+                scheme: Arc::new(scheme),
                 // Placeholder classes: the elaboration records the exact
                 // ones at each call site, because the pair's components
                 // and the result array's element class decide the block's
@@ -1494,7 +1494,7 @@ impl Checker {
         let info = ValueInfo {
             module: "<builtin>".to_string(),
             name: "eval".to_string(),
-            scheme: Scheme {
+            scheme: Arc::new(Scheme {
             evidence_params: Vec::new(),
             con_params: Vec::new(),
             obligs: Vec::new(),
@@ -1509,7 +1509,7 @@ impl Checker {
                     crate::types::Ty::Adt("Code".to_string().into(), vec![a.clone()]),
                     a,
                 ),
-            },
+            }),
             kind: ValueKind::Prim(PrimOp::Eval),
         };
         self.values.entry("eval".to_string()).or_default().push(info.clone());
@@ -1600,7 +1600,7 @@ impl Checker {
                 let info = ValueInfo {
                     module: "<builtin>".to_string(),
                     name: b.name.clone(),
-                    scheme,
+                    scheme: Arc::new(scheme),
                     kind: ValueKind::Foreign { unit: unit.clone(), arity },
                 };
                 self.insert_qualified((ad.module.clone(), b.name.clone()), info);
@@ -1774,7 +1774,7 @@ impl Checker {
             let info = ValueInfo {
                 module: "<builtin>".to_string(),
                 name: name.to_string(),
-                scheme,
+                scheme: Arc::new(scheme),
                 kind: ValueKind::Foreign { unit: unit.clone(), arity },
             };
             self.values.entry(name.to_string()).or_default().push(info.clone());
@@ -2417,7 +2417,7 @@ impl Checker {
         let derive_info = ValueInfo {
             module: "<builtin>".into(),
             name: "derive".into(),
-            scheme: Scheme {
+            scheme: Arc::new(Scheme {
             evidence_params: Vec::new(),
             con_params: Vec::new(),
             obligs: Vec::new(),
@@ -2429,7 +2429,7 @@ impl Checker {
                 region_params: Vec::new(),
                 ctx: Vec::new(),
                 ty: Ty::fun_mult(snap_ty, Mult::Many, EffRow::pure(), decls_ty),
-            },
+            }),
             kind: ValueKind::StageBuiltin(StageOp::CodecDerive),
         };
         self.qualified
@@ -2473,7 +2473,7 @@ impl Checker {
         let info = ValueInfo {
             module: "<builtin>".into(),
             name: name.into(),
-            scheme,
+            scheme: Arc::new(scheme),
             kind: ValueKind::StageBuiltin(op),
         };
         self.values.entry(name.into()).or_default().push(info.clone());
@@ -2639,12 +2639,12 @@ impl Checker {
                 Ty::Param("a".to_string().into()),
             ),
         };
-        let unbox_gid = GlobalId("<builtin>.unbox".to_string());
+        let unbox_gid = GlobalId("<builtin>.unbox".to_string().into());
         self.add_value(
             ValueInfo {
                 module: "<builtin>".to_string(),
                 name: "unbox".to_string(),
-                scheme: unbox_scheme,
+                scheme: Arc::new(unbox_scheme),
                 kind: ValueKind::TopFn,
             },
             ast::Span::new(0, 0),
@@ -2655,7 +2655,7 @@ impl Checker {
             params: vec!["b".to_string()],
             body: crate::core::Core::Proj(
                 Box::new(crate::core::Core::Var(LocalId(0))),
-                crate::core::ProjField::slot(0, Class::Param(0)),
+                Box::new(crate::core::ProjField::slot(0, Class::Param(0))),
             ),
             prim: None,
             ctor: None,
@@ -2730,12 +2730,12 @@ impl Checker {
                 ctx: Vec::new(),
                 ty,
             };
-            let gid = GlobalId(format!("<builtin>.{cname}"));
+            let gid = GlobalId(format!("<builtin>.{cname}").into());
             self.add_value(
                 ValueInfo {
                     module: "<builtin>".to_string(),
                     name: cname.clone(),
-                    scheme,
+                    scheme: Arc::new(scheme),
                     kind: ValueKind::Ctor {
                         tag,
                         arity: field_tys.len(),
@@ -2793,13 +2793,13 @@ impl Checker {
         let to_nat = ValueInfo {
             module: "<builtin>".to_string(),
             name: "toNat".to_string(),
-            scheme: Scheme::mono(Ty::fun(Ty::Prim(Scalar::U32), Ty::Nat)),
+            scheme: Arc::new(Scheme::mono(Ty::fun(Ty::Prim(Scalar::U32), Ty::Nat))),
             kind: ValueKind::TopFn,
         };
         self.add_value(to_nat.clone(), ast::Span::new(0, 0))
             .expect("builtin");
         self.fns.push(FnDef {
-            id: GlobalId("<builtin>.toNat".to_string()),
+            id: GlobalId("<builtin>.toNat".to_string().into()),
             params: vec!["x".to_string()],
             body: crate::core::Core::App(
                 Box::new(crate::core::Core::Prim(PrimOp::Nat(NatOp::FromI64))),
@@ -2814,13 +2814,13 @@ impl Checker {
         let length = ValueInfo {
             module: "<builtin>".to_string(),
             name: "length".to_string(),
-            scheme: Scheme::mono(Ty::fun(Ty::Bytes, Ty::Nat)),
+            scheme: Arc::new(Scheme::mono(Ty::fun(Ty::Bytes, Ty::Nat))),
             kind: ValueKind::TopFn,
         };
         self.add_value(length, ast::Span::new(0, 0))
             .expect("builtin");
         self.fns.push(FnDef {
-            id: GlobalId("<builtin>.length".to_string()),
+            id: GlobalId("<builtin>.length".to_string().into()),
             params: vec!["b".to_string()],
             body: crate::core::Core::App(
                 Box::new(crate::core::Core::Prim(PrimOp::Bytes(BytesOp::Len))),
@@ -2841,7 +2841,7 @@ impl Checker {
         let get_copy = ValueInfo {
             module: "<builtin>".to_string(),
             name: "getCopy".to_string(),
-            scheme: Scheme {
+            scheme: Arc::new(Scheme {
             evidence_params: Vec::new(),
             con_params: Vec::new(),
             obligs: Vec::new(),
@@ -2877,12 +2877,12 @@ impl Checker {
                     ],
                     Ty::Param("a".to_string().into()),
                 ),
-            },
+            }),
             kind: ValueKind::TopFn,
         };
         // The qualified spelling `Vec.getCopy` of the acceptance probes.
         self.insert_qualified(("Vec".to_string(), "getCopy".to_string()), get_copy);
-        let go = GlobalId("<builtin>.getCopy.go".to_string());
+        let go = GlobalId("<builtin>.getCopy.go".to_string().into());
         // go (v, i): if i == 0 take the head, else walk the tail with
         // i - 1. The subtraction sits in the `i /= 0` branch of that very
         // test, so it cannot go below zero (the `b <= a` the surface
@@ -2911,8 +2911,8 @@ impl Checker {
                 CAlt::new(
                     CPat::Con {
                         tag: 1,
-                        fields: vec![LocalId(2), LocalId(3)],
-                        classes: vec![Class::Param(0), Class::Obj],
+                        fields: (vec![LocalId(2), LocalId(3)]).into(),
+                        classes: (vec![Class::Param(0), Class::Obj]).into(),
                     },
                     crate::core::Core::If(
                         Box::new(i_is_zero),
@@ -2947,18 +2947,18 @@ impl Checker {
             },
         });
         self.fns.push(FnDef {
-            id: GlobalId("<builtin>.getCopy".to_string()),
+            id: GlobalId("<builtin>.getCopy".to_string().into()),
             params: vec!["_d".to_string(), "v".to_string(), "fin".to_string()],
             body: crate::core::Core::Let(
                 LocalId(3),
                 Class::TObj,
                 Box::new(crate::core::Core::Proj(
                     Box::new(crate::core::Core::Var(LocalId(2))),
-                    crate::core::ProjField::slot(0, Class::TObj),
+                    Box::new(crate::core::ProjField::slot(0, Class::TObj)),
                 )),
                 Box::new(crate::core::Core::App(
                     Box::new(crate::core::Core::Global(
-                        GlobalId("<builtin>.getCopy.go".to_string()),
+                        GlobalId("<builtin>.getCopy.go".to_string().into()),
                         vec![Class::Param(0)],
                     )),
                     vec![crate::core::Core::Var(LocalId(1)), crate::core::Core::Var(LocalId(3))],
@@ -2980,11 +2980,11 @@ impl Checker {
         // `Vec` for the target library's scalar sum. The step is the same
         // block walk as `Vec.getCopy`, producing the step form of
         // modules and compilation specification section 6.
-        let step_gid = GlobalId("<builtin>.vecStreamStep".to_string());
+        let step_gid = GlobalId("<builtin>.vecStreamStep".to_string().into());
         // The step form's constructors live with their type
         // (Data.Producer after the prelude split).
-        let done_gid = GlobalId(crate::known::STEP_DONE.to_string());
-        let yield_gid = GlobalId(crate::known::STEP_YIELD.to_string());
+        let done_gid = GlobalId(crate::known::STEP_DONE.to_string().into());
+        let yield_gid = GlobalId(crate::known::STEP_YIELD.to_string().into());
         let step_walk = crate::core::Core::Case {
             scrut: Box::new(crate::core::Core::Var(LocalId(0))),
             alts: vec![
@@ -2998,8 +2998,8 @@ impl Checker {
                 CAlt::new(
                     CPat::Con {
                         tag: 1,
-                        fields: vec![LocalId(1), LocalId(2)],
-                        classes: vec![Class::Param(0), Class::Obj],
+                        fields: (vec![LocalId(1), LocalId(2)]).into(),
+                        classes: (vec![Class::Param(0), Class::Obj]).into(),
                     },
                     crate::core::Core::App(
                         Box::new(crate::core::Core::Ctor(yield_gid, vec![Class::Obj, Class::Param(0)])),
@@ -3026,7 +3026,7 @@ impl Checker {
         let step_value = ValueInfo {
             module: "<builtin>".to_string(),
             name: "vecStreamStep".to_string(),
-            scheme: Scheme {
+            scheme: Arc::new(Scheme {
             evidence_params: Vec::new(),
             con_params: Vec::new(),
             obligs: Vec::new(),
@@ -3038,7 +3038,7 @@ impl Checker {
                 region_params: vec!["region".to_string().into()],
                 ctx: Vec::new(),
                 ty: Ty::fun_mult(ref_ty, Mult::Many, EffRow::pure(), step_ty),
-            },
+            }),
             kind: ValueKind::TopFn,
         };
         self.add_value(step_value, ast::Span::new(0, 0))
@@ -3060,7 +3060,7 @@ impl Checker {
         let refl = ValueInfo {
             module: "<builtin>".to_string(),
             name: "refl".to_string(),
-            scheme: Scheme {
+            scheme: Arc::new(Scheme {
             evidence_params: Vec::new(),
             con_params: Vec::new(),
             obligs: Vec::new(),
@@ -3075,7 +3075,7 @@ impl Checker {
                     Box::new(ITerm::Var("x".to_string().into())),
                     Box::new(ITerm::Var("x".to_string().into())),
                 ))),
-            },
+            }),
             kind: ValueKind::ProofCtor,
         };
         self.add_value(refl, ast::Span::new(0, 0))
@@ -3083,7 +3083,7 @@ impl Checker {
         let congr = ValueInfo {
             module: "<builtin>".to_string(),
             name: "congr".to_string(),
-            scheme: Scheme {
+            scheme: Arc::new(Scheme {
             evidence_params: Vec::new(),
             con_params: Vec::new(),
             obligs: Vec::new(),
@@ -3114,7 +3114,7 @@ impl Checker {
                         )),
                     ))),
                 ),
-            },
+            }),
             kind: ValueKind::ProofCtor,
         };
         self.add_value(congr, ast::Span::new(0, 0))
@@ -3126,7 +3126,7 @@ impl Checker {
             ValueInfo {
                 module: "<builtin>".to_string(),
                 name: name.to_string(),
-                scheme: Scheme {
+                scheme: Arc::new(Scheme {
                     evidence_params: Vec::new(),
                     con_params: Vec::new(),
                     obligs: Vec::new(),
@@ -3138,7 +3138,7 @@ impl Checker {
                     region_params: Vec::new(),
                     ctx: Vec::new(),
                     ty,
-                },
+                }),
                 kind: ValueKind::ProofCtor,
             }
         };
@@ -3281,7 +3281,7 @@ impl Checker {
         ];
         for mut ctor in extra_proof_ctors {
             if matches!(ctor.name.as_str(), "bisim-refl" | "bisim-sym" | "bisim-trans" | "eq-to-bisim") {
-                ctor.scheme.params.push("t".into());
+                Arc::make_mut(&mut ctor.scheme).params.push("t".into());
             }
             self.add_value(ctor, ast::Span::new(0, 0)).expect("builtin");
         }
@@ -3291,7 +3291,7 @@ impl Checker {
         let search = ValueInfo {
             module: "<builtin>".into(),
             name: "proof-search".into(),
-            scheme: Scheme::mono(Ty::Unit),
+            scheme: Arc::new(Scheme::mono(Ty::Unit)),
             kind: ValueKind::ProofSearch,
         };
         // Captured syntax records the checked owner, not its presentation
@@ -3302,7 +3302,7 @@ impl Checker {
         let or_else = ValueInfo {
             module: "<builtin>".into(),
             name: "proof-or-else".into(),
-            scheme: Scheme::mono(Ty::Unit),
+            scheme: Arc::new(Scheme::mono(Ty::Unit)),
             kind: ValueKind::ProofSearch,
         };
         self.insert_qualified((or_else.module.clone(), or_else.name.clone()), or_else.clone());
@@ -3310,7 +3310,7 @@ impl Checker {
         let todo = ValueInfo {
             module: "<builtin>".into(),
             name: "proof-todo".into(),
-            scheme: Scheme::mono(Ty::Unit),
+            scheme: Arc::new(Scheme::mono(Ty::Unit)),
             kind: ValueKind::ProofSearch,
         };
         self.insert_qualified((todo.module.clone(), todo.name.clone()), todo.clone());
@@ -3323,7 +3323,7 @@ impl Checker {
             let info = ValueInfo {
                 module: "<builtin>".into(),
                 name: internal.into(),
-                scheme: Scheme::mono(Ty::Unit),
+                scheme: Arc::new(Scheme::mono(Ty::Unit)),
                 kind: ValueKind::ProofSearch,
             };
             self.insert_qualified((info.module.clone(), info.name.clone()), info.clone());
@@ -3578,7 +3578,7 @@ impl Checker {
             ValueInfo {
                 module: module.clone(),
                 name: name.text.clone(),
-                scheme: s.clone(),
+                scheme: Arc::new(s.clone()),
                 kind,
             },
             *span,
@@ -3626,7 +3626,7 @@ impl Checker {
                     if !self.header_types_available(ty) { continue; }
                     let scheme = self.collect_value_header(&module, &declaration, &attrs)
                         .map_err(|e| in_named_module(&self.module_files, &module, e))?;
-                    self.top_schemes.insert((module.clone(), name.clone()), scheme);
+                    self.top_schemes.insert((module.clone(), name.clone()), Arc::new(scheme));
                     self.deferred_headers.remove(&(module, name));
                     progress = true;
                 }
@@ -3642,7 +3642,7 @@ impl Checker {
                     let (declaration, attrs) = self.deferred_headers[&(module.clone(), name.clone())].clone();
                     let scheme = self.collect_value_header(&module, &declaration, &attrs)
                         .map_err(|e| in_named_module(&self.module_files, &module, e))?;
-                    self.top_schemes.insert((module.clone(), name.clone()), scheme);
+                    self.top_schemes.insert((module.clone(), name.clone()), Arc::new(scheme));
                     self.deferred_headers.remove(&(module, name));
                 }
                 self.defer_generated_headers = false;
@@ -4101,7 +4101,7 @@ impl Checker {
         self.module_imports.entry(module.clone()).or_insert_with(||
             imports.iter().filter(|i| !applied.contains(i)).cloned().collect());
         let mut schemes: HashMap<String, Scheme> = HashMap::new();
-        let mut eqs: Vec<(String, ast::Equation)> = Vec::new();
+        let mut eqs: Vec<(String, Arc<ast::Equation>)> = Vec::new();
 
         // Attributes are validated at their attachment position as the
         // position's owner is collected, so the annotated declaration is
@@ -4175,7 +4175,7 @@ impl Checker {
                 module_eqs_by_name
                     .entry(eq.name.text.clone())
                     .or_default()
-                    .push(eq.clone());
+                    .push((**eq).clone());
             }
         }
 
@@ -4229,13 +4229,18 @@ impl Checker {
                         ));
                     }
                     ast::Decl::ValueSig { modifier: Some(m), span: s, .. }
-                    | ast::Decl::Equation {
-                        modifier: Some(m),
-                        eq: ast::Equation { span: s, .. },
-                        ..
-                    } if matches!(m.text.as_str(), "stage" | "macro") => {
+                        if matches!(m.text.as_str(), "stage" | "macro") =>
+                    {
                         return Err(Error::at(
                             *s,
+                            "compile-time definitions (`stage`/`macro`) in a parameterized module are not supported in the bootstrap slice",
+                        ));
+                    }
+                    ast::Decl::Equation { modifier: Some(m), eq, .. }
+                        if matches!(m.text.as_str(), "stage" | "macro") =>
+                    {
+                        return Err(Error::at(
+                            eq.span,
                             "compile-time definitions (`stage`/`macro`) in a parameterized module are not supported in the bootstrap slice",
                         ));
                     }
@@ -4362,8 +4367,9 @@ impl Checker {
                     }
                 }
                 ast::Decl::Equation { modifier, eq } => {
+                    let eq_arc = Arc::clone(eq);
                     self.spec_equations
-                        .insert((module.clone(), eq.name.text.clone()), eq.clone());
+                        .insert((module.clone(), eq.name.text.clone()), Arc::clone(&eq_arc));
                     // Function declarations carry the hint attributes of
                     // attribute annotations specification section 5 and
                     // the safety assertions of section 10; a weight on a
@@ -4468,7 +4474,7 @@ impl Checker {
                             }
                         }
                     }
-                    eqs.push((eq.name.text.clone(), eq.clone()));
+                    eqs.push((eq.name.text.clone(), eq_arc));
                 }
                 ast::Decl::Foreign(f) => {
                     if f.symbol == "cinch.compiler.core-value" {
@@ -4496,8 +4502,8 @@ impl Checker {
                             deallocator: String::new(),
                         }));
                         self.remember_interface_scheme(&module, &f.name.text, &f.ty, &scheme, &[]);
-                        self.top_schemes.insert((module.clone(), f.name.text.clone()), scheme.clone());
-                        self.add_value(ValueInfo { module: module.clone(), name: f.name.text.clone(), scheme, kind: ValueKind::TopFn }, f.span)?;
+                        self.top_schemes.insert((module.clone(), f.name.text.clone()), Arc::new(scheme.clone()));
+                        self.add_value(ValueInfo { module: module.clone(), name: f.name.text.clone(), scheme: Arc::new(scheme), kind: ValueKind::TopFn }, f.span)?;
                         continue;
                     }
                     if PrimOp::from_symbol(&f.symbol).is_none() {
@@ -4639,7 +4645,7 @@ impl Checker {
                             ValueInfo {
                                 module: module.clone(),
                                 name: f.name.text.clone(),
-                                scheme: s,
+                                scheme: Arc::new(s),
                                 kind,
                             },
                             f.span,
@@ -4710,8 +4716,8 @@ impl Checker {
                                 ValueInfo {
                                     module: module.clone(),
                                     name: f.name.text.clone(),
-                                    scheme: s.clone(),
-                                    kind: ValueKind::Foreign { unit: unit.clone(), arity },
+                                    scheme: Arc::new(s.clone()),
+                                    kind: ValueKind::Foreign { unit: unit.to_string(), arity },
                                 },
                                 f.span,
                             )?;
@@ -4782,7 +4788,7 @@ impl Checker {
                             st.span,
                         )),
                         mult: None,
-                        eff: Some(ast::EffectRow {
+                        eff: Some(Box::new(ast::EffectRow {
                             labels: vec![(
                                 ast::ConPath { segments: vec![ast::Name::new(eff_name, st.span)] },
                                 Vec::new(),
@@ -4790,7 +4796,7 @@ impl Checker {
                             label_tys: Vec::new(),
                             tail: None,
                             span: st.span,
-                        }),
+                        })),
                         res: Box::new(ast::Type::App(
                             Box::new(ast::Type::Con(
                                 ast::ConPath { segments: vec![ast::Name::new("RawPtr", st.span)] },
@@ -4806,7 +4812,7 @@ impl Checker {
                         ValueInfo {
                             module: module.clone(),
                             name: st.name.text.clone(),
-                            scheme: fn_scheme,
+                            scheme: Arc::new(fn_scheme),
                             kind: ValueKind::TopFn,
                         },
                         st.span,
@@ -4896,8 +4902,8 @@ impl Checker {
                         ValueInfo {
                             module: module.clone(),
                             name: p.name.text.clone(),
-                            scheme: s.clone(),
-                            kind: ValueKind::PrimDecl { unit, arity, immarg },
+                            scheme: Arc::new(s.clone()),
+                            kind: ValueKind::PrimDecl { unit: unit.to_string(), arity, immarg },
                         },
                         p.span,
                     )?;
@@ -5217,7 +5223,7 @@ impl Checker {
                             ValueInfo {
                                 module: module.clone(),
                                 name: c.name.text.clone(),
-                                scheme,
+                                scheme: Arc::new(scheme),
                                 kind: ValueKind::Ctor {
                                     tag,
                                     arity: fields.len(),
@@ -5664,7 +5670,7 @@ impl Checker {
                             ValueInfo {
                                 module: module.clone(),
                                 name: c.name.text.clone(),
-                                scheme,
+                                scheme: Arc::new(scheme),
                                 kind: ValueKind::Ctor {
                                     tag,
                                     arity: fields.len(),
@@ -5910,7 +5916,7 @@ impl Checker {
                         ValueInfo {
                             module: module.clone(),
                             name: r.name.text.clone(),
-                            scheme,
+                            scheme: Arc::new(scheme),
                             kind: ValueKind::Ctor {
                                 tag: 0,
                                 arity: field_tys.len(),
@@ -6167,7 +6173,7 @@ impl Checker {
                         ValueInfo {
                             module: module.clone(),
                             name: rec.name.text.clone(),
-                            scheme,
+                            scheme: Arc::new(scheme),
                             kind: ValueKind::Ctor {
                                 tag: 0,
                                 arity: field_tys.len(),
@@ -6351,7 +6357,7 @@ impl Checker {
                         ValueInfo {
                             module: module.clone(),
                             name: rec.name.text.clone(),
-                            scheme,
+                            scheme: Arc::new(scheme),
                             kind: ValueKind::Ctor {
                                 tag: 0,
                                 arity: obs_tys.len(),
@@ -6490,7 +6496,7 @@ impl Checker {
                         let info = ValueInfo {
                             module: module.clone(),
                             name: mname.text.clone(),
-                            scheme: methods.last().unwrap().1.clone(),
+                            scheme: Arc::new(methods.last().unwrap().1.clone()),
                             kind: ValueKind::Method {
                                 idx,
                             },
@@ -6597,7 +6603,7 @@ impl Checker {
                         let info = ValueInfo {
                             module: module.clone(),
                             name: lname.text.clone(),
-                            scheme: scheme.clone(),
+                            scheme: Arc::new(scheme.clone()),
                             kind: ValueKind::Law,
                         };
                         // A law is cited by identity (`Semigroup.assoc`)
@@ -6803,7 +6809,7 @@ impl Checker {
                         let info = ValueInfo {
                             module: module.clone(),
                             name: mname.text.clone(),
-                            scheme: scheme.clone(),
+                            scheme: Arc::new(scheme.clone()),
                             kind: ValueKind::EffectOp {
                                 head: head.clone(),
                                 slot,
@@ -6926,7 +6932,7 @@ impl Checker {
             }
         }
         for (name, scheme) in schemes {
-            self.top_schemes.insert((module.clone(), name), scheme);
+            self.top_schemes.insert((module.clone(), name), Arc::new(scheme));
         }
         if !eqs.is_empty() {
             self.top_recursion_groups.get_mut().remove(&module);
@@ -6935,9 +6941,9 @@ impl Checker {
                 let position = self.top_eqs.len();
                 equations.push(&name, position);
                 if let Some(index) = self.top_eqs_by_symbol.get_mut() {
-                    index.entry(fn_id(&module, &name).0).or_default().push(position);
+                    index.entry(fn_id(&module, &name).0.to_string()).or_default().push(position);
                 }
-                self.top_eqs.push((module.clone(), name, Arc::new(eq)));
+                self.top_eqs.push((module.clone(), name, eq));
             }
         }
         // A module parameter is an ordinary binding of the module scope:
@@ -7558,6 +7564,7 @@ impl Checker {
         modules: impl Iterator<Item = &'a str> + Clone,
         phase_trace: Option<std::time::Instant>,
         completed: &mut CheckedModuleBodyHeaders,
+        release_embedded: bool,
     ) -> Result<()> {
         // Staging can add declarations between the embedded and source
         // passes. Snapshot just the headers for each pass in module order.
@@ -7584,7 +7591,28 @@ impl Checker {
             module.defaults.sort_by(|a, b| a.name.cmp(&b.name));
         }
         let empty = ModuleBodyHeaders::default();
-        for name in modules {
+        let can_release_user_eqs = !self.retain_all_user_erasure_bodies
+            && !self.compile_time
+            && !self.represent_instances.keys().any(|k| {
+                k.rsplit_once('.')
+                    .is_some_and(|(m, _)| !self.embedded_modules.contains(m))
+            });
+        let dummy_eq = Arc::new(ast::Equation {
+            attrs: Vec::new(),
+            name: ast::Name::new("", ast::Span::new(1, 1)),
+            pats: Vec::new(),
+            guard: None,
+            body: ast::Term::Unit(ast::Span::new(1, 1)),
+            locals: Vec::new(),
+            span: ast::Span::new(1, 1),
+        });
+        let mem_prof = std::env::var_os("CINCH_MEM_PROFILE").is_some();
+        let mut last_hwm = if mem_prof {
+            crate::driver::read_proc_mem_mib().map(|(_, h)| h).unwrap_or(0.0)
+        } else {
+            0.0
+        };
+        for (mod_idx, name) in modules.enumerate() {
             trace_checker_phase(phase_trace, "prepare", "source_body.begin", Some(name));
             let work = headers.get(name).unwrap_or(&empty);
             self.check_bodies(name, work)
@@ -7593,6 +7621,28 @@ impl Checker {
             for signature in &work.defaults {
                 completed.defaults.entry(signature.module.clone()).or_default()
                     .insert(signature.name.clone());
+            }
+            if can_release_user_eqs && (release_embedded || !self.embedded_modules.contains(name)) {
+                if let Some(mod_eqs) = self.top_eqs_by_module.get(name) {
+                    for group in &mod_eqs.groups {
+                        for &pos in group {
+                            if let Some(slot) = self.top_eqs.get_mut(pos) {
+                                slot.2 = Arc::clone(&dummy_eq);
+                            }
+                        }
+                    }
+                }
+            }
+            if !self.embedded_modules.contains(name) || mod_idx % 16 == 15 {
+                crate::driver::trim_allocator();
+            }
+            if mem_prof {
+                if let Some((rss, hwm)) = crate::driver::read_proc_mem_mib() {
+                    if hwm - last_hwm >= 40.0 {
+                        eprintln!("cinch.mem.module_hwm_spike module={name} rss_mib={rss:.1} hwm_mib={hwm:.1} delta_hwm={:.1}", hwm - last_hwm);
+                        last_hwm = hwm;
+                    }
+                }
             }
             trace_checker_phase(phase_trace, "prepare", "source_body.end", Some(name));
         }
@@ -7651,6 +7701,16 @@ impl Checker {
             let id = fn_id(module, name);
             // An ordinary top-level definition is a top-level value
             // binding for the eager-reference-cycle check (D302).
+            let local_start = self.next_local;
+            let fns_before = self.fns.len();
+            let wm = self.uni.watermarks();
+            let ev_poly_before = self.ev_poly_defs.len();
+            let erasure_checks_before = self.erasure_checks.get(module).map_or(0, Vec::len);
+            let runtime_idx_before = self.runtime_index_readings.len();
+            let cmp_before = self.comparison_facts.len();
+            let used_cmp_before = self.used_comparisons.borrow().len();
+            let used_arith_before = self.used_runtime_arithmetic.borrow().len();
+            let stage_calls_before = self.stage_calls.borrow().len();
             self.record_top_value = true;
             let todos_before = self.proof_todos.len();
             let r = self.check_equations(name, &id, &scheme, &eqs, Vec::new());
@@ -7671,6 +7731,68 @@ impl Checker {
                 }
             }
             self.checked_early.insert(key);
+            // Reclaim dead per-definition local_tys/local_cls/local_origin and
+            // Unifier metavariables once the definition has lowered to Core.
+            if !self.compile_time && !self.retain_source_context {
+                let mut keep_locals: HashSet<LocalId> = HashSet::new();
+                if let Some((params, ebody)) = self.erasure_bodies.get(&id) {
+                    keep_locals.extend(params.iter().copied());
+                    collect_ecore_locals(ebody, &mut keep_locals);
+                }
+                for f in &self.fns[fns_before..] {
+                    if let Some((params, ebody)) = self.erasure_bodies.get(&f.id) {
+                        keep_locals.extend(params.iter().copied());
+                        collect_ecore_locals(ebody, &mut keep_locals);
+                    }
+                }
+                for raw_id in local_start..self.next_local {
+                    let lid = LocalId(raw_id);
+                    if keep_locals.contains(&lid) {
+                        if let Some(ty) = self.local_tys.get(&lid).cloned() {
+                            let z = self.uni.zonk(&ty);
+                            self.local_tys.insert(lid, z);
+                        }
+                    } else {
+                        self.local_tys.remove(&lid);
+                        self.local_cls.remove(&lid);
+                        self.local_origin.remove(&lid);
+                        self.value_aliases.remove(&lid);
+                        self.proof_value_scopes.remove(&lid);
+                        self.gen_defs.remove(&lid);
+                        self.gen_locals.remove(&lid);
+                    }
+                }
+                if self.ev_poly_defs.len() == ev_poly_before
+                    && self.pending_erasure_checks.is_empty()
+                    && self.erasure_checks.get(module).map_or(0, Vec::len) == erasure_checks_before
+                    && self.runtime_index_readings.len() == runtime_idx_before
+                    && self.comparison_facts.len() == cmp_before
+                    && self.used_comparisons.borrow().len() == used_cmp_before
+                    && self.used_runtime_arithmetic.borrow().len() == used_arith_before
+                    && self.stage_calls.borrow().len() == stage_calls_before
+                    && self.wants.is_empty()
+                    && self.literal_pends.is_empty()
+                    && self.idx_pends.is_empty()
+                {
+                    self.uni.reclaim_to(&wm);
+                }
+                if self.next_local.saturating_sub(local_start) >= 1000 {
+                    crate::driver::trim_allocator();
+                }
+            }
+            if std::env::var_os("CINCH_MEM_PROFILE").is_some() {
+                if let Some((rss, hwm)) = crate::driver::read_proc_mem_mib() {
+                    if self.next_local.saturating_sub(local_start) >= 2000 || hwm - rss >= 200.0 {
+                        let wm_now = self.uni.watermarks();
+                        eprintln!(
+                            "cinch.mem.fn_check fn={module}.{} rss_mib={rss:.1} hwm_mib={hwm:.1} locals={} uni_subst={}",
+                            self.top_eqs[self.top_eqs_by_module[module].groups[group][0]].1,
+                            self.next_local.saturating_sub(local_start),
+                            wm_now.subst,
+                        );
+                    }
+                }
+            }
         }
 
         // Mutually recursive logical definitions would let a looping
@@ -7929,7 +8051,7 @@ impl Checker {
                     .find(|(m, _)| m == mname)
                     .map(|(_, s)| s.clone())
                     .expect("a default names a declared method (checked at collection)");
-                let gid = GlobalId(format!("{module}.{}.{mname}.default", sig.name));
+                let gid = GlobalId(format!("{module}.{}.{mname}.default", sig.name).into());
                 let equation_refs: Vec<_> = eqs.iter().collect();
                 self.check_equations(mname, &gid, &scheme, &equation_refs, Vec::new())?;
                 let body = self.portable_default_body(eqs).ok_or_else(|| {
@@ -8101,7 +8223,7 @@ impl Checker {
             }
             let ty = Self::subst_ty(&mscheme.ty, &map);
             if transfer {
-                pres_methods.push((mname.clone(), GlobalId(format!("{module}.{}.{}", inst.name.text, mname)), ty.clone()));
+                pres_methods.push((mname.clone(), GlobalId(format!("{module}.{}.{}", inst.name.text, mname).into()), ty.clone()));
             }
             // The body checks at the container's method type (the
             // transfer rule); the dictionary presents the refined one
@@ -8203,7 +8325,7 @@ impl Checker {
             for (n, c) in mscheme.ctx.iter().skip(1) {
                 ctx.push((n.clone().to_string(), Self::subst_class(c, &body_map)));
             }
-            let gid = GlobalId(format!("{module}.{}.{}", inst.name.text, mname));
+            let gid = GlobalId(format!("{module}.{}.{}", inst.name.text, mname).into());
             // A method signature in the instance states this method's
             // obligations over its own arguments; its type must be the
             // class method's at this instance. The obligations hold in
@@ -8671,7 +8793,7 @@ impl Checker {
                 resolve_idx_words(&mut c, &idx_vals);
                 // Module arguments are closed: no type parameters.
                 let own = HashSet::new();
-                let lcx = LowerCx::new(self, &[], &own).for_unit(GlobalId(format!("{module}.{}", unit.text)));
+                let lcx = LowerCx::new(self, &[], &own).for_unit(GlobalId(format!("{module}.{}", unit.text).into()));
                 let low = lower(&c, &lcx);
                 lcx.finish()?;
                 arg_ids.push(arg_identity(&low, &text));
@@ -8731,7 +8853,7 @@ impl Checker {
                 .collect();
             let mut unit_insts = Vec::new();
             for bi in base_insts {
-                let uid = GlobalId(format!("{}.{}", unit.text, bi.name));
+                let uid = GlobalId(format!("{}.{}", unit.text, bi.name).into());
                 self.register_instance(InstanceInfo {
                     module: unit.text.clone(),
                     name: bi.name.clone(),
@@ -8846,7 +8968,7 @@ impl Checker {
                     })?;
                     let n = fd.arity() - k;
                     let suffix = mth.0.strip_prefix(&prefix).unwrap_or(&mth.0);
-                    let wid = GlobalId(format!("{}.{}.{}", u.name, ui.inst_name, suffix));
+                    let wid = GlobalId(format!("{}.{}.{}", u.name, ui.inst_name, suffix).into());
                     let mut args = u.args.clone();
                     for i in 0..n {
                         args.push(crate::core::Core::Var(LocalId(i)));
@@ -8873,7 +8995,7 @@ impl Checker {
                     methods.push(wid);
                 }
                 self.instance_defs.push(InstanceDef {
-                    id: GlobalId(format!("{}.{}", u.name, ui.inst_name)),
+                    id: GlobalId(format!("{}.{}", u.name, ui.inst_name).into()),
                     method_count: base.method_count,
                     subdict_count: base.subdict_count - k,
                     methods,
@@ -8939,7 +9061,20 @@ impl Checker {
     ) {
         let owner = self.top_binds.len();
         self.top_binds.push((id.clone(), name.to_string(), span, is_value));
+        let start = self.top_edges.len();
         top_rec_walk(body, if is_value { 0 } else { 1 }, owner, &mut self.top_edges);
+        if self.top_edges.len() > start + 1 {
+            let mut dedup: HashMap<GlobalId, bool> = HashMap::new();
+            for (_, target, guarded) in self.top_edges.drain(start..) {
+                dedup
+                    .entry(target)
+                    .and_modify(|g| *g &= guarded)
+                    .or_insert(guarded);
+            }
+            for (target, guarded) in dedup {
+                self.top_edges.push((owner, target, guarded));
+            }
+        }
     }
 
     /// The guarded-letrec rule over the top-level bindings (the compiler
@@ -9913,7 +10048,7 @@ impl Checker {
         let saved_forwarder = self.checking_task_forwarder;
         self.checking_task_forwarder = self.task_forwarders.contains(id);
         if self.compile_time {
-            self.stage_definition_scopes.insert(id.0.clone(), (scheme.clone(), Scheme::mono(Ty::Unit)));
+            self.stage_definition_scopes.insert(id.0.to_string(), (scheme.clone(), Scheme::mono(Ty::Unit)));
         }
         let saved_tparams = std::mem::take(&mut self.body_tparams);
         let saved_regions = self.caller_regions.len();
@@ -10027,10 +10162,10 @@ impl Checker {
         self.cur_constructor_allocations.clear();
         self.cur_def_deny = self
             .safety_attrs
-            .get(&id.0)
+            .get(id.0.as_str())
             .map(|s| s.deny_warnings.is_some())
             .unwrap_or(false);
-        self.cur_def_name = id.0.clone();
+        self.cur_def_name = id.0.to_string();
         let mut env = Env::default();
         let mut param_ids = Vec::new();
         // Optimizer metadata (supercompilation and JIT specification
@@ -10494,8 +10629,8 @@ impl Checker {
                 // Instance method units have an independently checked,
                 // instantiated scheme, not their class's generic signature.
                 // Retain that ordinary declaration in the same scheme table.
-                let key = (self.current_module.clone(), id.0.clone());
-                self.top_schemes.entry(key.clone()).or_insert_with(|| scheme.clone());
+                let key = (self.current_module.clone(), id.0.to_string());
+                self.top_schemes.entry(key.clone()).or_insert_with(|| Arc::new(scheme.clone()));
                 key
             };
             self.source_captures.insert(id.clone(), crate::source_carriers::SourceCapture::equation(
@@ -10847,7 +10982,19 @@ impl Checker {
                 result: None,
             });
         }
-        if prim.is_none() && ctor.is_none() && meta.pure && !meta.prim_body {
+        {
+            let uni = self.uni.borrow();
+            zonk_ecore(&mut body, &uni);
+            for unit in &mut hoisted {
+                zonk_ecore(&mut unit.body, &uni);
+            }
+        }
+        let retain_erasure = self.retain_all_user_erasure_bodies
+            || self.embedded_modules.contains(&self.current_module)
+            || self.self_instance.is_some()
+            || self.current_logical.is_some()
+            || self.interface_total_bodies.contains_key(id.0.as_str());
+        if prim.is_none() && ctor.is_none() && meta.pure && !meta.prim_body && retain_erasure {
             self.erasure_bodies.insert(id.clone(), (param_ids.clone(), body.clone()));
             self.erasure_type_params.insert(id.clone(), definition_tparams.clone());
             for unit in &hoisted {
@@ -10867,7 +11014,7 @@ impl Checker {
         if !erased || retain_erased_proof {
             // Hint attributes ride the function's code generation unit
             // (attribute annotations specification section 5).
-            let hints = self.fn_hints.get(&id.0).copied().unwrap_or_default();
+            let hints = self.fn_hints.get(id.0.as_str()).copied().unwrap_or_default();
             // The definition, its hoisted lambdas and its `letrec` members
             // share the definition's type parameters.
             let mut own: HashSet<GlobalId> = hoisted.iter().map(|h| h.id.clone()).collect();
@@ -10876,17 +11023,27 @@ impl Checker {
                 let uses_poly_ev = ecore_uses_poly_ev(&body, &tparams, &self.ev_poly_defs, &self.uni.borrow())
                     || hoisted.iter().any(|h| ecore_uses_poly_ev(&h.body, &tparams, &self.ev_poly_defs, &self.uni.borrow()));
                 if uses_poly_ev {
+                    let mut needed: HashSet<LocalId> = param_ids.iter().copied().collect();
+                    collect_ecore_locals(&body, &mut needed);
+                    for h in &hoisted {
+                        needed.extend(h.params.iter().copied());
+                        collect_ecore_locals(&h.body, &mut needed);
+                    }
+                    let scoped_local_tys: HashMap<LocalId, Ty> = needed
+                        .into_iter()
+                        .filter_map(|k| self.local_tys.get(&k).map(|v| (k, self.uni.zonk(v))))
+                        .collect();
                     self.ev_poly_defs.insert(
                         id.clone(),
-                        EvPolyDef {
+                        Arc::new(EvPolyDef {
                             tparams: tparams.clone(),
                             param_ids: param_ids.clone(),
                             body: body.clone(),
                             hoisted: hoisted.clone(),
                             hints,
                             meta: meta.clone(),
-                            local_tys: self.local_tys.clone(),
-                        },
+                            local_tys: scoped_local_tys,
+                        }),
                     );
                 }
             }
@@ -10902,11 +11059,11 @@ impl Checker {
                 own = hoisted.iter().map(|h| h.id.clone()).collect();
             }
             if self.compile_time {
-                if let Some((source, _)) = self.stage_definition_scopes.get(&id.0).cloned() {
+                if let Some((source, _)) = self.stage_definition_scopes.get(id.0.as_str()).cloned() {
                     let scope = (source, self.code_quantifiers.clone());
-                    self.stage_definition_scopes.insert(id.0.clone(), scope.clone());
+                    self.stage_definition_scopes.insert(id.0.to_string(), scope.clone());
                     for unit in &hoisted {
-                        self.stage_definition_scopes.insert(unit.id.0.clone(), scope.clone());
+                        self.stage_definition_scopes.insert(unit.id.0.to_string(), scope.clone());
                     }
                 }
             }
@@ -10968,6 +11125,9 @@ impl Checker {
                         .map_err(Error::plain)?;
                 }
             }
+            for f in &mut done {
+                f.shrink_to_fit();
+            }
             self.fns.extend(done);
             self.instance_defs.extend(polys);
         }
@@ -10982,7 +11142,7 @@ impl Checker {
         match e {
             ECore::Global(g, tys) if self.ev_poly_defs.contains_key(g) => {
                 let zonked: Vec<Ty> = tys.iter().map(|t| self.uni.zonk(t)).collect();
-                let def = self.ev_poly_defs.get(g).unwrap().clone();
+                let def = Arc::clone(self.ev_poly_defs.get(g).unwrap());
                 // Only specialize when every effect-parameter type is concrete (no Param/Meta).
                 let all_concrete = def.tparams.len() == zonked.len()
                     && zonked.iter().any(|t| !matches!(t, Ty::Param(_) | Ty::Meta(_)));
@@ -11003,12 +11163,12 @@ impl Checker {
                 }
                 let tag = crate::types::effect_label_hash(&hash_key, None) as u64;
                 let suffix = format!("$ev_{tag:x}");
-                let spec_id = GlobalId(format!("{}{}", g.0, suffix));
+                let spec_id = GlobalId(format!("{}{}", g.0, suffix).into());
                 if self.ev_poly_emitted.insert(spec_id.clone()) {
                     let mut rename_units: HashMap<GlobalId, GlobalId> = HashMap::new();
                     rename_units.insert(g.clone(), spec_id.clone());
                     for h in &def.hoisted {
-                        rename_units.insert(h.id.clone(), GlobalId(format!("{}{}", h.id.0, suffix)));
+                        rename_units.insert(h.id.clone(), GlobalId(format!("{}{}", h.id.0, suffix).into()));
                     }
                     let mut spec_body = subst_ev_ecore(&def.body, &map, &rename_units);
                     let mut spec_hoisted: Vec<HoistedFn> = def
@@ -11263,7 +11423,7 @@ impl Checker {
             let symbol = fn_id(&module, &st.name.text).0;
             let id = self.statics.len() as u32;
             self.statics.push(crate::core::StaticDef {
-                symbol: symbol.clone(),
+                symbol: symbol.to_string(),
                 size: eff_size,
                 align: eff_align,
                 thread_local: tls,
@@ -11660,7 +11820,7 @@ impl Checker {
                 .map(|c| c.static_isa_mask(target))
                 .unwrap_or(0);
             let plan = crate::core::PrimPlan {
-                unit: unit.clone(),
+                unit: unit.to_string(),
                 module: module.clone(),
                 name: p.name.text.clone(),
                 ty: render_scheme(&s),
@@ -11688,7 +11848,7 @@ impl Checker {
             let mut meta = crate::core::FnMeta::default();
             meta.prim_body = true;
             meta.pure = pure;
-            let mut prim_hints = self.fn_hints.get(&unit).cloned().unwrap_or_default();
+            let mut prim_hints = self.fn_hints.get(unit.as_str()).cloned().unwrap_or_default();
             if selected_required_isa != 0 {
                 prim_hints.required_isa |= selected_required_isa;
             }
@@ -11699,7 +11859,7 @@ impl Checker {
                     self.note_local_ty(local, ty);
                     local
                 }).collect();
-                self.top_schemes.entry(source_key.clone()).or_insert(s);
+                self.top_schemes.entry(source_key.clone()).or_insert(Arc::new(s));
                 self.source_captures.insert(GlobalId(unit.clone()),
                     crate::source_carriers::SourceCapture::primitive(source_key, parameters));
             }
@@ -13482,7 +13642,7 @@ impl Checker {
             let Some(gid) = ob.method_units.get(mi) else {
                 return Ok(None);
             };
-            out.insert(fn_id(&sig.module, mname).0, (gid.clone(), subs.clone()));
+            out.insert(fn_id(&sig.module, mname).0.to_string(), (gid.clone(), subs.clone()));
         }
         let closes = ob
             .method_units
@@ -13581,7 +13741,7 @@ impl Checker {
                     IndexHead::Marker => Value::Unit,
                     IndexHead::DeclarationPending(_) => return Err(Error::plain("provisional declaration evidence cannot be evaluated by a law")),
                     IndexHead::Dictionary(head) => {
-                        let dictionary = ECore::InstDict(GlobalId(head.clone()),
+                        let dictionary = ECore::InstDict(GlobalId(head.clone().into()),
                             (0..arguments.len()).map(|i| ECore::Var(LocalId(i))).collect(), call.types.clone(), false);
                         let own = HashSet::new();
                         let core = lower(&dictionary, &LowerCx::compile_time(self, &[], &own));
@@ -13914,7 +14074,7 @@ impl Checker {
                     }
                     for fields in combos {
                         out.push(Value::Adt {
-                            ctor: storage.0.clone(),
+                            ctor: storage.0.to_string(),
                             tag: *tag,
                             fields,
                         });
@@ -14568,7 +14728,7 @@ impl Checker {
             resolve_idx_words(req, &vals);
         }
         let mut hoisted = Vec::new();
-        let rule_unit = GlobalId(format!("{}.rewrite.{}", self.current_module, r.name.text));
+        let rule_unit = GlobalId(format!("{}.rewrite.{}", self.current_module, r.name.text).into());
         hoist_lambdas(&mut m, &rule_unit.0, &mut self.lam_counter, &mut hoisted);
         hoist_lambdas(&mut rp, &rule_unit.0, &mut self.lam_counter, &mut hoisted);
         if hoisted.iter().any(|h| h.poly.is_some()) {
@@ -14866,7 +15026,7 @@ impl Checker {
             // applied to its `Unit` argument first.
             let user_module = main_info.module.clone();
             let main_id = fn_id(&user_module, "main");
-            let exit_id = GlobalId(format!("{user_module}.main.exit"));
+            let exit_id = GlobalId(format!("{user_module}.main.exit").into());
             let entry = crate::core::Core::Global(main_id, Vec::new());
             let main_word = if matches!(&main_ty, Ty::Fun(_, Mult::Zero, _, _)) {
                 crate::core::Core::App(
@@ -14913,7 +15073,7 @@ impl Checker {
             program.poly_niche.insert(format!("{m}.{n}"), plan);
         }
         for (gid, entry) in self.poly_niche_ctors {
-            program.poly_niche_ctors.insert(gid.0, entry);
+            program.poly_niche_ctors.insert(gid.0.to_string(), entry);
         }
         program.statics = self.statics;
         // This is the original complete checked constructor inventory,
@@ -14924,7 +15084,8 @@ impl Checker {
         }
         crate::dictionary_values::lower(&mut program,
             (!self.source_captures.is_empty()).then_some(&self.source_captures))?;
-        Ok(crate::source_carriers::SourceProgramParts::new(program, self.top_schemes,
+        let top_schemes = self.top_schemes.into_iter().map(|(k, v)| (k, (*v).clone())).collect();
+        Ok(crate::source_carriers::SourceProgramParts::new(program, top_schemes,
             self.local_tys, self.uni.take(), self.source_captures, self.target,
             SourceDeclarations { types: self.qualified_types, values: self.qualified,
                 visible_types: self.types, visible_values: self.values,
@@ -16032,7 +16193,7 @@ impl Checker {
         let plan = ForeignPlan {
             symbol: f.symbol.clone(),
             export: !f.is_import,
-            unit: unit.clone(),
+            unit: unit.to_string(),
             convention: "ccall".to_string(),
             params: params.clone(),
             result: result.clone(),
@@ -16422,7 +16583,7 @@ impl Checker {
                     continue;
                 }
                 plans.insert(
-                    fn_id(&t.module, cname).0,
+                    fn_id(&t.module, cname).0.to_string(),
                     CtorLayout { payload: layout.size, fields },
                 );
             }
@@ -21503,7 +21664,7 @@ impl Checker {
             assumptions: assumptions.to_vec(),
         };
         self.contract_facts
-            .entry(pending.id.0.clone())
+            .entry(pending.id.0.to_string())
             .or_default()
             .push(fact);
         self.temporal_rows.push(TemporalRow {
@@ -22727,7 +22888,7 @@ pub(crate) fn verify_safety_groups(
         let mut subs: Vec<String> = Vec::new();
         for f in &program.fns {
             if f.id.0.starts_with(&prefix) {
-                subs.push(f.id.0.clone());
+                subs.push(f.id.0.to_string());
             }
         }
         let hidden_call = rec.facts.self_calls.iter().find(|c| c.closure);
@@ -26439,7 +26600,7 @@ impl Checker {
                         // section 10; decision D112): recorded exactly
                         // like `repr` facts, hashed into `iface_hash`.
                         if let Some(facts) =
-                            self.safety_facts.get(&fn_id(&d.module, &d.name).0)
+                            self.safety_facts.get(fn_id(&d.module, &d.name).0.as_str())
                         {
                             iface.assertions.push(crate::interface::AssertionFact {
                                 name: local.clone(),
@@ -26455,7 +26616,7 @@ impl Checker {
                         // manifest identifies what claimed guarantees
                         // rely on).
                         if let Some(facts) =
-                            self.contract_facts.get(&fn_id(&d.module, &d.name).0)
+                            self.contract_facts.get(fn_id(&d.module, &d.name).0.as_str())
                         {
                             for f in facts {
                                 iface.contracts.push(crate::interface::ContractFact {
@@ -26667,7 +26828,7 @@ impl Checker {
             });
             let definition = members.definitions.get(&i.base_id).copied();
             iface.exports.instances.push(InstanceExport {
-                id: i.base_id.0.clone(),
+                id: i.base_id.0.to_string(),
                 class,
                 target,
                 method_bodies: if resolved.is_some() {
@@ -26683,7 +26844,7 @@ impl Checker {
                     })
                 }).collect(),
                 ctx: context,
-                methods: definition.map(|definition| definition.methods.iter().map(|method| method.0.clone()).collect())
+                methods: definition.map(|definition| definition.methods.iter().map(|method| method.0.to_string()).collect())
                     .unwrap_or_default(),
                 implicit: i.implicit,
             });
@@ -26923,7 +27084,7 @@ fn interface_nominal_dependencies(
 /// In particular, a class method's final dot separates its class, not its module.
 fn native_interface_dependencies(
     checker: &Checker,
-    tables: &HashMap<String, crate::interface::JsonValue>,
+    native_refs: &HashMap<String, Vec<String>>,
 ) -> Result<HashMap<String, std::collections::BTreeSet<String>>> {
     let mut homes = HashMap::new();
     {
@@ -26953,11 +27114,11 @@ fn native_interface_dependencies(
             insert(interface_global(head), &effect.module)?;
         }
     }
-    let mut dependencies = HashMap::with_capacity(tables.len());
-    for (module, table) in tables {
+    let mut dependencies = HashMap::with_capacity(native_refs.len());
+    for (module, refs) in native_refs {
         let mut owners = std::collections::BTreeSet::new();
-        for identity in crate::native_wire::referenced_globals(table).map_err(Error::plain)? {
-            let owner = homes.get(identity).ok_or_else(|| Error::plain(format!(
+        for identity in refs {
+            let owner = homes.get(identity.as_str()).ok_or_else(|| Error::plain(format!(
                 "{module}: native reference {identity} has no checked defining declaration"
             )))?;
             if owner != module { owners.insert(owner.clone()); }
@@ -27187,6 +27348,43 @@ pub(crate) fn check_program_with_interface_hashes(
     Ok((program, checked.interfaces, checked.hashes, report))
 }
 
+/// Owned variant of [`check_program_with_interface_hashes`] that takes
+/// ownership of the parsed prelude and user modules so their declaration ASTs
+/// can be released immediately after header collection and native-wire
+/// pre-encoding, before `source_bodies` builds Core.
+pub(crate) fn check_program_with_interface_hashes_owned(
+    prelude: Vec<ast::Module>,
+    modules: Vec<ast::Module>,
+    source_hashes: &HashMap<String, String>,
+    scx: &StagingCx,
+    wit: &[crate::interface::WitAdapter],
+    profile: &crate::core::TargetProfile,
+    module_preludes: &HashMap<String, String>,
+) -> Result<(Program, Vec<crate::interface::Iface>, Vec<String>, StageReport)> {
+    let (prepared, checked, mut report, diags, _) = check_program_multi_full_prepared_core(
+        ModuleSlice::Owned(prelude),
+        ModuleSlice::Owned(modules),
+        source_hashes,
+        scx,
+        wit,
+        profile,
+        None,
+        None,
+        module_preludes,
+        false,
+    )?;
+    let (mut program, safety_records) = prepared.finish()?;
+    report.safety = verify_safety_groups(&safety_records, &program, &checked.interfaces)?;
+    finalize_global_allocator(&mut program, &safety_records, &mut report.safety)?;
+    contract_facts(&safety_records, &mut program);
+    for d in &diags {
+        if d.code == "proof-todo" {
+            eprintln!("warning: {}", d.message);
+        }
+    }
+    Ok((program, checked.interfaces, checked.hashes, report))
+}
+
 /// The ordinary project check, retaining its original source tables only for
 /// the opt-in production proof observer. Parsing and checking still run once.
 pub(crate) fn check_program_with_interface_hashes_source(
@@ -27277,6 +27475,23 @@ fn finish_prepared_source(
 /// (design/compilation-speed.md section 3). The plain entry discards
 /// them, so no existing caller's behaviour, interface, or manifest
 /// changes; the incremental session is the one consumer that files them.
+thread_local! {
+    static RECORD_INSTANCE_SEARCHES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static COMPACT_NATIVE_TABLES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn with_compact_native_tables<T>(f: impl FnOnce() -> T) -> T {
+    struct Guard(bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            COMPACT_NATIVE_TABLES.with(|c| c.set(self.0));
+        }
+    }
+    let prev = COMPACT_NATIVE_TABLES.with(|c| c.replace(true));
+    let _guard = Guard(prev);
+    f()
+}
+
 pub fn check_program_multi_full_recorded(
     prelude: &[ast::Module],
     modules: &[ast::Module],
@@ -27291,6 +27506,14 @@ pub fn check_program_multi_full_recorded(
     Vec<Diagnostic>,
     Vec<(String, String, String)>,
 )> {
+    struct RecordGuard(bool);
+    impl Drop for RecordGuard {
+        fn drop(&mut self) {
+            RECORD_INSTANCE_SEARCHES.with(|f| f.set(self.0));
+        }
+    }
+    let prev = RECORD_INSTANCE_SEARCHES.with(|f| f.replace(true));
+    let _guard = RecordGuard(prev);
     let (prepared, ifaces, mut report, diags, _) = check_program_multi_full_prepared_impl(
         prelude,
         modules,
@@ -27373,7 +27596,7 @@ impl PreparedCheck {
     }
 
     pub(crate) fn mutation_test_scheme(&self, module: &str, name: &str) -> Result<Scheme> {
-        self.checker.top_schemes.get(&(module.into(), name.into())).cloned()
+        self.checker.top_schemes.get(&(module.into(), name.into())).map(|s| (**s).clone())
             .ok_or_else(|| Error::plain(format!("native mutation test `{module}.{name}` has no checked signature")))
     }
 
@@ -27573,9 +27796,62 @@ struct CheckedInterfaces {
 /// [`check_program_multi_full_probe`]'s body; the plain entry delegates
 /// with no probe. Returning the checker before [`Checker::finish`] is what
 /// lets a front end reuse the checked prelude and session across probes.
+enum ModuleSlice<'a> {
+    Ref(&'a [ast::Module]),
+    Owned(Vec<ast::Module>),
+}
+
+impl<'a> ModuleSlice<'a> {
+    fn as_slice(&self) -> &[ast::Module] {
+        match self {
+            ModuleSlice::Ref(s) => s,
+            ModuleSlice::Owned(v) => v.as_slice(),
+        }
+    }
+
+    fn as_mut_slice(&mut self) -> Option<&mut [ast::Module]> {
+        match self {
+            ModuleSlice::Ref(_) => None,
+            ModuleSlice::Owned(v) => Some(v.as_mut_slice()),
+        }
+    }
+}
+
 fn check_program_multi_full_prepared_impl(
     prelude: &[ast::Module],
     modules: &[ast::Module],
+    source_hashes: &HashMap<String, String>,
+    scx: &StagingCx,
+    wit: &[crate::interface::WitAdapter],
+    profile: &crate::core::TargetProfile,
+    probe: Option<&ProbeTerm<'_>>,
+    reference_sink: Option<&mut Vec<CheckedReference>>,
+    module_preludes: &HashMap<String, String>,
+    retain_source_context: bool,
+) -> Result<(
+    PreparedCheck,
+    CheckedInterfaces,
+    StageReport,
+    Vec<Diagnostic>,
+    Option<ProbeResult>,
+)> {
+    check_program_multi_full_prepared_core(
+        ModuleSlice::Ref(prelude),
+        ModuleSlice::Ref(modules),
+        source_hashes,
+        scx,
+        wit,
+        profile,
+        probe,
+        reference_sink,
+        module_preludes,
+        retain_source_context,
+    )
+}
+
+fn check_program_multi_full_prepared_core(
+    mut prelude_buf: ModuleSlice<'_>,
+    mut modules_buf: ModuleSlice<'_>,
     source_hashes: &HashMap<String, String>,
     scx: &StagingCx,
     wit: &[crate::interface::WitAdapter],
@@ -27605,21 +27881,16 @@ fn check_program_multi_full_prepared_impl(
     // (design/base-as-a-package.md, "Host and target are different
     // questions").
     let build = crate::core::BuildProfiles::of_target(profile);
-    let mut views: Option<(Vec<ast::Module>, Vec<ast::Module>)> = None;
-    if prelude.iter().chain(modules.iter()).any(module_has_conditions) {
-        // The same single context decision the module scanner uses, so a
-        // load-time view and a check-time view cannot diverge.
-        let resolve_profile =
-            crate::core::condition_context(&build, crate::core::BuildContext::Emitted);
-        views = Some((
-            target_views(prelude, resolve_profile)?,
-            target_views(modules, resolve_profile)?,
-        ));
+    let resolve_profile =
+        crate::core::condition_context(&build, crate::core::BuildContext::Emitted);
+    if prelude_buf.as_slice().iter().any(module_has_conditions) {
+        let views = target_views(prelude_buf.as_slice(), resolve_profile)?;
+        prelude_buf = ModuleSlice::Owned(views);
     }
-    let (prelude, modules_raw) = match &views {
-        Some((p, m)) => (p.as_slice(), m.as_slice()),
-        None => (prelude, modules),
-    };
+    if modules_buf.as_slice().iter().any(module_has_conditions) {
+        let views = target_views(modules_buf.as_slice(), resolve_profile)?;
+        modules_buf = ModuleSlice::Owned(views);
+    }
     thread_local! {
         static IN_ISOLATED_CHECK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
@@ -27630,25 +27901,61 @@ fn check_program_multi_full_prepared_impl(
         }
     }
     let already_isolated = IN_ISOLATED_CHECK.with(|flag| flag.get());
-    let (cleaned_modules_owned, compile_fail_cases, mutation_targets) = if !already_isolated {
-        let (cm, cf_cases) = crate::mutate::extract_compile_fail_cases(modules_raw)?;
-        let (mut_targets, _skip_fns, _mutators) = crate::mutate::collect_mutation_metadata(&cm)?;
-        (Some(cm), cf_cases, mut_targets)
+    let (compile_fail_cases, mutation_targets) = if !already_isolated {
+        if crate::mutate::any_compile_fail_attr(modules_buf.as_slice()) {
+            let (cm, cf_cases) = crate::mutate::extract_compile_fail_cases(modules_buf.as_slice())?;
+            let (mut_targets, _skip_fns, _mutators) = crate::mutate::collect_mutation_metadata(&cm)?;
+            modules_buf = ModuleSlice::Owned(cm);
+            (cf_cases, mut_targets)
+        } else {
+            let (mut_targets, _skip_fns, _mutators) = crate::mutate::collect_mutation_metadata(modules_buf.as_slice())?;
+            (Vec::new(), mut_targets)
+        }
     } else {
-        (None, Vec::new(), Vec::new())
+        (Vec::new(), Vec::new())
     };
-    let modules: &[ast::Module] = match &cleaned_modules_owned {
-        Some(cm) => cm.as_slice(),
-        None => modules_raw,
-    };
+    let prelude = prelude_buf.as_slice();
+    let modules = modules_buf.as_slice();
     let Some(facade) = prelude.iter().find(|m| m.name.text == "Prelude") else {
         return Err(Error::plain("internal error: the prelude family has no facade"));
     };
     let prelude_name = facade.name.text.clone();
+    fn decl_needs_erasure_bodies(decl: &ast::Decl) -> bool {
+        match decl {
+            ast::Decl::Attributed { attrs, inner } => {
+                attrs.iter().any(|a| {
+                    matches!(
+                        a.name().as_str(),
+                        "native_proof" | "mutation_law" | "mutation_target" | "total" | "law" | "proof"
+                    )
+                }) || decl_needs_erasure_bodies(inner)
+            }
+            ast::Decl::Conditional { inner, .. } => decl_needs_erasure_bodies(inner),
+            ast::Decl::Refine(_)
+            | ast::Decl::Prop(_)
+            | ast::Decl::Rewrite(_)
+            | ast::Decl::Upgrade(_)
+            | ast::Decl::Machine(_)
+            | ast::Decl::Refines(_)
+            | ast::Decl::Contract(_)
+            | ast::Decl::Generate { .. } => true,
+            ast::Decl::ValueSig { modifier: Some(m), .. }
+            | ast::Decl::Equation { modifier: Some(m), .. } => {
+                matches!(m.text.as_str(), "proof" | "spec" | "total")
+            }
+            ast::Decl::Signature(s) => !s.laws.is_empty(),
+            _ => false,
+        }
+    }
+    let user_needs_erasure_bodies = modules
+        .iter()
+        .any(|m| m.decls.iter().any(decl_needs_erasure_bodies));
     let editor_enabled = reference_sink.is_some();
     let make_checker = || -> Result<Checker> {
         let mut c = Checker::new();
+        c.record_instance_searches = RECORD_INSTANCE_SEARCHES.with(|f| f.get());
         c.retain_source_context = retain_source_context;
+        c.retain_all_user_erasure_bodies = retain_source_context || user_needs_erasure_bodies;
         if editor_enabled {
             *c.editor_references.get_mut() = Some(Vec::new());
             c.editor_modules = modules.iter().map(|module| module.name.text.clone()).collect();
@@ -27795,6 +28102,13 @@ fn check_program_multi_full_prepared_impl(
             family
         }
     };
+    let family_names: Vec<String> = family.iter().map(|m| m.name.text.clone()).collect();
+    let shadow_names: std::collections::HashSet<String> =
+        shadow_set.iter().map(|s| (*s).to_string()).collect();
+    drop(family);
+    drop(shadow_set);
+    drop(user_names);
+    let _ = (prelude, modules);
     trace_checker_phase(phase_trace, "prepare", "headers.end", None);
     trace_checker_phase(phase_trace, "prepare", "initial_layout.begin", None);
     if c.defer_generated_headers { c.finish_deferred_headers(false)?; }
@@ -27814,7 +28128,7 @@ fn check_program_multi_full_prepared_impl(
     c.prepare_task_forwarders();
     c.prepare_native_source_proofs();
     {
-        let prelude_names: HashSet<&str> = family.iter().map(|m| m.name.text.as_str()).collect();
+        let prelude_names: HashSet<&str> = family_names.iter().map(String::as_str).collect();
         c.check_prims_for(|m| prelude_names.contains(m))?;
     }
     trace_checker_phase(phase_trace, "prepare", "initial_layout.end", None);
@@ -27822,8 +28136,8 @@ fn check_program_multi_full_prepared_impl(
     // The prelude family compiles first: its functions and instances run
     // during compile-time evaluation.
     let mut completed_body_headers = CheckedModuleBodyHeaders::default();
-    c.check_module_bodies(family.iter().map(|module| module.name.text.as_str()), None,
-        &mut completed_body_headers)?;
+    c.check_module_bodies(family_names.iter().map(String::as_str), None,
+        &mut completed_body_headers, false)?;
     trace_checker_phase(phase_trace, "prepare", "embedded_bodies.end", None);
     trace_checker_phase(phase_trace, "prepare", "staging.begin", None);
     // The staging phase (modules specification sections 7-10): compile
@@ -27858,20 +28172,115 @@ fn check_program_multi_full_prepared_impl(
     c.check_statics()?;
     c.prepare_task_forwarders();
     trace_checker_phase(phase_trace, "prepare", "generated_layout.end", None);
+    // Pre-encode native_wire declaration rows and release module AST bodies
+    // before `source_bodies` builds Core, so the ~350 MiB parsed AST does not
+    // overlap with the Core Program in RAM.
+    let compact_native = COMPACT_NATIVE_TABLES.with(|f| f.get());
+    let mut native_decls_spill: Option<std::fs::File> = None;
+    let mut pre_encoded_native: HashMap<String, (u64, usize, std::collections::BTreeSet<String>)> = HashMap::new();
+    if compact_native
+        && probe.is_none()
+        && compile_fail_cases.is_empty()
+        && mutation_targets.is_empty()
+    {
+        if let (Some(prelude_mut), Some(modules_mut)) = (prelude_buf.as_mut_slice(), modules_buf.as_mut_slice()) {
+            if let Ok(mut spill_file) = tempfile::tempfile() {
+                use std::io::Write;
+                let saved_scope = c.current_module.clone();
+                let mut offset: u64 = 0;
+                let mut spill_ok = true;
+                let mut json_buf = String::new();
+                for source in prelude_mut.iter_mut().chain(modules_mut.iter_mut()) {
+                    let module = source.name.text.clone();
+                    c.set_scope(&module);
+                    let resolve = |kind: ast::RefKind, parts: &[&str]| -> Option<String> {
+                        if parts.is_empty() { return None; }
+                        let span = ast::Span::new(1, 1);
+                        match kind {
+                            ast::RefKind::Type => {
+                                if let Ok(ty) = c.lookup_type(parts) {
+                                    return Some(if ty.module == "<builtin>" { ty.identity } else { interface_global(&ty.identity) });
+                                }
+                                let path = ast::ConPath { segments: parts.iter().map(|part| ast::Name::new(*part, span)).collect() };
+                                let signature = c.lookup_sig(&path).ok()?;
+                                let identity = c.signature_key(&signature.module, &signature.name);
+                                Some(if signature.module == "<builtin>" { identity } else { interface_global(&identity) })
+                            }
+                            ast::RefKind::Value => {
+                                let (name, qualifiers) = parts.split_last()?;
+                                let path = ast::VarPath { quals: qualifiers.iter().map(|part| ast::Name::new(*part, span)).collect(), name: ast::Name::new(*name, span) };
+                                c.resolve_var(&path, span).ok().and_then(|value| c.default_value(&value))
+                            }
+                            ast::RefKind::Effect => {
+                                let path = ast::ConPath { segments: parts.iter().map(|part| ast::Name::new(*part, span)).collect() };
+                                c.effect_head(&path, true).ok().map(|identity| if identity.contains('.') { interface_global(&identity) } else { identity })
+                            }
+                        }
+                    };
+                    let (written_len, unsupported) = crate::native_wire::encode_decls_to_writer(
+                        source,
+                        &module,
+                        &resolve,
+                        &mut spill_file,
+                        &mut json_buf,
+                    )
+                    .map_err(|message| Error::at(source.span, format!("native interface table for {module}: {message}")))?;
+                    pre_encoded_native.insert(module, (offset, written_len, unsupported));
+                    offset += written_len as u64;
+                    source.decls.retain(|d| matches!(d, ast::Decl::Import(_)));
+                    source.decls.shrink_to_fit();
+                }
+                c.set_scope(&saved_scope);
+                drop(json_buf);
+                if spill_ok {
+                    native_decls_spill = Some(spill_file);
+                } else {
+                    pre_encoded_native.clear();
+                }
+                crate::driver::trim_allocator();
+                if std::env::var_os("CINCH_MEM_PROFILE").is_some() {
+                    if let Some((rss, hwm)) = crate::driver::read_proc_mem_mib() {
+                        eprintln!(
+                            "cinch.mem.after_ast_drop rss_mib={rss:.1} hwm_mib={hwm:.1} spilled_modules={} spill_kib={}",
+                            pre_encoded_native.len(),
+                            offset / 1024,
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let prelude = prelude_buf.as_slice();
+    let modules = modules_buf.as_slice();
     trace_checker_phase(phase_trace, "prepare", "source_bodies.begin", None);
     // The final header pass has now resolved every genuinely deferred
     // declaration. Complete that pending family work as well as new source
     // work; successful groups, headers and instances are consumed only once.
-    c.check_module_bodies(family.iter().copied().chain(modules.iter()
-        .filter(|module| !shadow_set.contains(module.name.text.as_str())))
-        .map(|module| module.name.text.as_str()), phase_trace, &mut completed_body_headers)?;
+    c.check_module_bodies(family_names.iter().map(String::as_str).chain(modules.iter()
+        .filter(|module| !shadow_names.contains(module.name.text.as_str()))
+        .map(|module| module.name.text.as_str())), phase_trace, &mut completed_body_headers, probe.is_none())?;
     trace_checker_phase(phase_trace, "prepare", "source_bodies.end", None);
+    let log_phase_mem = |tag: &str| {
+        if std::env::var_os("CINCH_MEM_PROFILE").is_some() {
+            if let Some((rss, hwm)) = crate::driver::read_proc_mem_mib() {
+                eprintln!("cinch.mem.{tag} rss_mib={rss:.1} hwm_mib={hwm:.1}");
+            }
+        }
+    };
+    log_phase_mem("source_bodies.end");
     trace_checker_phase(phase_trace, "prepare", "post_body.begin", None);
     // The guarded-letrec rule over the top-level value bindings (the
     // D302 compiler defect): an eager reference cycle among them would
     // re-enter its own thunk and crash the compiled binary at run time,
     // so it refuses here with the named diagnostic instead.
     c.check_top_value_cycles()?;
+    if probe.is_none() {
+        c.top_edges.clear();
+        c.top_edges.shrink_to_fit();
+        c.top_binds.clear();
+        c.top_binds.shrink_to_fit();
+        crate::driver::trim_allocator();
+    }
     c.check_instance_coherence()?;
     // `prim` bodies and class laws are checked after every module's
     // declarations (primitive operations and inline target IR
@@ -27879,7 +28288,13 @@ fn check_program_multi_full_prepared_impl(
     // selection need the whole program's names and the target profile).
     trace_checker_phase(phase_trace, "prepare", "prims.begin", None);
     c.check_prims()?;
+    if probe.is_none() {
+        c.spec_equations.clear();
+        c.spec_equations.shrink_to_fit();
+        crate::driver::trim_allocator();
+    }
     trace_checker_phase(phase_trace, "prepare", "prims.end", None);
+    log_phase_mem("prims.end");
     trace_checker_phase(phase_trace, "prepare", "laws.begin", None);
     // The law tier evaluates the instances' real method code over
     // sample values whose shapes follow the predicate's bounds (a
@@ -27907,11 +28322,13 @@ fn check_program_multi_full_prepared_impl(
     #[cfg(target_os = "wasi")]
     c.check_laws()?;
     trace_checker_phase(phase_trace, "prepare", "laws.end", None);
+    log_phase_mem("laws.end");
     trace_checker_phase(phase_trace, "prepare", "rewrites.begin", None);
     // Rewrite rules are checked after every module's declarations (their
     // `match`, `replace` and `justify` terms reference them).
     c.check_rewrites()?;
     trace_checker_phase(phase_trace, "prepare", "rewrites.end", None);
+    log_phase_mem("rewrites.end");
     // Upgrade declarations are checked after every module's records and
     // functions (runtime evolution specification section 3: migration
     // field checking over the two records' field tables).
@@ -27943,60 +28360,166 @@ fn check_program_multi_full_prepared_impl(
     // interface is emitted (decisions D112-D114).
     let safety_records = std::mem::take(&mut c.safety_records);
     trace_checker_phase(phase_trace, "prepare", "interfaces.begin", None);
+    if probe.is_none() {
+        c.ev_poly_defs.clear();
+        c.ev_poly_defs.shrink_to_fit();
+        c.poly_repr_templates.clear();
+        c.poly_repr_templates.shrink_to_fit();
+        c.top_eqs.clear();
+        c.top_eqs.shrink_to_fit();
+        c.top_eqs_by_module.clear();
+        c.top_eqs_by_module.shrink_to_fit();
+        c.local_origin.clear();
+        c.local_origin.shrink_to_fit();
+        c.value_aliases.clear();
+        c.value_aliases.shrink_to_fit();
+        c.proof_value_scopes.clear();
+        c.proof_value_scopes.shrink_to_fit();
+        c.gen_defs.clear();
+        c.gen_defs.shrink_to_fit();
+        c.gen_locals.clear();
+        c.gen_locals.shrink_to_fit();
+        c.top_edges.clear();
+        c.top_edges.shrink_to_fit();
+        c.top_binds.clear();
+        c.top_binds.shrink_to_fit();
+        crate::driver::trim_allocator();
+    }
     // Body-dependent contracts are finalized only after all checked bodies.
     c.interface_checked_bodies = Some(c.checked_total_bodies());
+    if std::env::var_os("CINCH_MEM_PROFILE").is_some() {
+        if let Some((rss, hwm)) = crate::driver::read_proc_mem_mib() {
+            let core_nodes: usize = c.fns.iter().map(|f| crate::core::size_of(&f.body)).sum();
+            let wm = c.uni.watermarks();
+            eprintln!(
+                "cinch.mem.before_interfaces rss_mib={rss:.1} hwm_mib={hwm:.1} core_nodes={core_nodes} fns={} erasure_bodies={} top_schemes={} iface_src_schemes={} iface_total_bodies={} values={} qualified={} top_edges={} flex_regions={}",
+                c.fns.len(),
+                c.erasure_bodies.len(),
+                c.top_schemes.len(),
+                c.interface_source_schemes.len(),
+                c.interface_total_bodies.len(),
+                c.values.len(),
+                c.qualified.len(),
+                c.top_edges.len(),
+                wm.flex_regions,
+            );
+        }
+    }
     // Every defining module publishes one canonical native source table, so a
     // separately compiled private helper can be demanded by a later plugin.
     // Bodies are still admitted and checked normally by the consuming frontend.
     let saved_scope = c.current_module.clone();
+    let mut schemes_by_owner: HashMap<String, Vec<String>> = HashMap::new();
+    for (owner, name) in c.top_schemes.keys() {
+        schemes_by_owner.entry(owner.clone()).or_default().push(name.clone());
+    }
     let mut native_tables = HashMap::new();
+    let mut native_refs = HashMap::new();
+    let mut spilled_jobs = Vec::new();
     for source in prelude.iter().chain(modules) {
         let module = source.name.text.as_str();
         c.set_scope(module);
         let mut bindings = Vec::new();
-        for ((owner, name), _) in &c.top_schemes {
-            if owner != module { continue; }
-            if let Some(resolved) = c.resolved_interface_scheme(owner, name) {
-                let identity = fn_id(owner, name);
-                bindings.push(crate::native_wire::NativeBinding {
-                    mutator: c.mutation_plugin_ids.contains(&identity),
-                    identity: identity.0,
-                    resolved,
-                });
+        if let Some(names) = schemes_by_owner.get(module) {
+            bindings.reserve(names.len());
+            for name in names {
+                if let Some(resolved) = c.resolved_interface_scheme(module, name) {
+                    let identity = fn_id(module, name);
+                    bindings.push(crate::native_wire::NativeBinding {
+                        mutator: c.mutation_plugin_ids.contains(&identity),
+                        identity: identity.0.to_string(),
+                        resolved,
+                    });
+                }
             }
         }
         bindings.sort_by(|a, b| a.identity.cmp(&b.identity));
-        let resolve = |kind: ast::RefKind, parts: &[&str]| -> Option<String> {
-            if parts.is_empty() { return None; }
-            let span = ast::Span::new(1, 1);
-            match kind {
-                ast::RefKind::Type => {
-                    if let Ok(ty) = c.lookup_type(parts) {
-                        return Some(if ty.module == "<builtin>" { ty.identity } else { interface_global(&ty.identity) });
-                    }
-                    let path = ast::ConPath { segments: parts.iter().map(|part| ast::Name::new(*part, span)).collect() };
-                    let signature = c.lookup_sig(&path).ok()?;
-                    let identity = c.signature_key(&signature.module, &signature.name);
-                    Some(if signature.module == "<builtin>" { identity } else { interface_global(&identity) })
-                }
-                ast::RefKind::Value => {
-                    let (name, qualifiers) = parts.split_last()?;
-                    let path = ast::VarPath { quals: qualifiers.iter().map(|part| ast::Name::new(*part, span)).collect(), name: ast::Name::new(*name, span) };
-                    c.resolve_var(&path, span).ok().and_then(|value| c.default_value(&value))
-                }
-                ast::RefKind::Effect => {
-                    let path = ast::ConPath { segments: parts.iter().map(|part| ast::Name::new(*part, span)).collect() };
-                    c.effect_head(&path, true).ok().map(|identity| if identity.contains('.') { interface_global(&identity) } else { identity })
-                }
-            }
-        };
         let source_hash = source_hashes.get(module).map(String::as_str).unwrap_or("");
-        let table = crate::native_wire::encode(source, module, source_hash, &bindings, &resolve)
-            .map_err(|message| Error::at(source.span, format!("native interface table for {module}: {message}")))?;
-        native_tables.insert(module.to_string(), table);
+        if let (Some((off, len, unsupported)), true) =
+            (pre_encoded_native.remove(module), native_decls_spill.is_some())
+        {
+            spilled_jobs.push((module, source.span, source_hash, off, len, unsupported, bindings));
+        } else {
+            let resolve = |kind: ast::RefKind, parts: &[&str]| -> Option<String> {
+                if parts.is_empty() { return None; }
+                let span = ast::Span::new(1, 1);
+                match kind {
+                    ast::RefKind::Type => {
+                        if let Ok(ty) = c.lookup_type(parts) {
+                            return Some(if ty.module == "<builtin>" { ty.identity } else { interface_global(&ty.identity) });
+                        }
+                        let path = ast::ConPath { segments: parts.iter().map(|part| ast::Name::new(*part, span)).collect() };
+                        let signature = c.lookup_sig(&path).ok()?;
+                        let identity = c.signature_key(&signature.module, &signature.name);
+                        Some(if signature.module == "<builtin>" { identity } else { interface_global(&identity) })
+                    }
+                    ast::RefKind::Value => {
+                        let (name, qualifiers) = parts.split_last()?;
+                        let path = ast::VarPath { quals: qualifiers.iter().map(|part| ast::Name::new(*part, span)).collect(), name: ast::Name::new(*name, span) };
+                        c.resolve_var(&path, span).ok().and_then(|value| c.default_value(&value))
+                    }
+                    ast::RefKind::Effect => {
+                        let path = ast::ConPath { segments: parts.iter().map(|part| ast::Name::new(*part, span)).collect() };
+                        c.effect_head(&path, true).ok().map(|identity| if identity.contains('.') { interface_global(&identity) } else { identity })
+                    }
+                }
+            };
+            let table = crate::native_wire::encode(source, module, source_hash, &bindings, &resolve)
+                .map_err(|message| Error::at(source.span, format!("native interface table for {module}: {message}")))?;
+            let refs: Vec<String> = crate::native_wire::referenced_globals(&table)
+                .map_err(Error::plain)?
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            native_refs.insert(module.to_string(), refs);
+            let stored = if compact_native {
+                let mut canonical = String::new();
+                table.write_canonical(&mut canonical);
+                crate::interface::JsonValue::CanonicalBodyRow(Arc::from(canonical))
+            } else {
+                table
+            };
+            native_tables.insert(module.to_string(), stored);
+        }
     }
+    if let Some(mut spill) = native_decls_spill {
+        use std::io::{Read, Seek, SeekFrom};
+        for (module, span, source_hash, off, len, unsupported, bindings) in spilled_jobs {
+            spill.seek(SeekFrom::Start(off))
+                .map_err(|e| Error::plain(format!("native decl spill seek for {module}: {e}")))?;
+            let mut raw = vec![0u8; len];
+            spill.read_exact(&mut raw)
+                .map_err(|e| Error::plain(format!("native decl spill read for {module}: {e}")))?;
+            let text = String::from_utf8(raw)
+                .map_err(|e| Error::plain(format!("native decl spill utf8 for {module}: {e}")))?;
+            let parsed = crate::interface::parse_json(&text)
+                .map_err(|e| Error::plain(format!("native decl spill parse for {module}: {e:?}")))?;
+            let declarations = match parsed {
+                crate::interface::JsonValue::Arr(items) => items,
+                _ => return Err(Error::plain(format!("native decl spill for {module} is not an array"))),
+            };
+            let table = crate::native_wire::finish_encode(module, source_hash, declarations, unsupported, &bindings)
+                .map_err(|message| Error::at(span, format!("native interface table for {module}: {message}")))?;
+            let refs: Vec<String> = crate::native_wire::referenced_globals(&table)
+                .map_err(Error::plain)?
+                .into_iter()
+                .map(str::to_string)
+                .collect();
+            native_refs.insert(module.to_string(), refs);
+            let stored = if compact_native {
+                let mut canonical = String::new();
+                table.write_canonical(&mut canonical);
+                crate::interface::JsonValue::CanonicalBodyRow(Arc::from(canonical))
+            } else {
+                table
+            };
+            native_tables.insert(module.to_string(), stored);
+        }
+    }
+    drop(pre_encoded_native);
     c.set_scope(&saved_scope);
-    let native_dependencies = native_interface_dependencies(&c, &native_tables)?;
+    let native_dependencies = native_interface_dependencies(&c, &native_refs)?;
+    drop(native_refs);
     // Interfaces in dependency order: imports are known when built.
     let mut ifaces = Vec::new();
     let mut hashes = Vec::new();
@@ -28047,6 +28570,27 @@ fn check_program_multi_full_prepared_impl(
     };
     if let (Some(sink), Some(checked)) = (reference_sink, c.editor_references.get_mut().take()) {
         sink.extend(checked);
+    }
+    if std::env::var_os("CINCH_MEM_PROFILE").is_some() {
+        let wm = c.uni.watermarks();
+        eprintln!(
+            "cinch.mem.checker subst={} row_subst={} idx_subst={} prop_subst={} local_tys={} local_cls={} erasure_bodies={} fns={} top_eqs={} instance_searches={} top_schemes={} sizeof(Name)={} sizeof(Term)={} sizeof(Core)={} sizeof(Ty)={}",
+            wm.subst,
+            wm.row_subst,
+            wm.idx_subst,
+            wm.prop_subst,
+            c.local_tys.len(),
+            c.local_cls.len(),
+            c.erasure_bodies.len(),
+            c.fns.len(),
+            c.top_eqs.len(),
+            c.instance_searches.borrow().len(),
+            c.top_schemes.len(),
+            std::mem::size_of::<ast::Name>(),
+            std::mem::size_of::<ast::Term>(),
+            std::mem::size_of::<crate::core::Core>(),
+            std::mem::size_of::<crate::types::Ty>(),
+        );
     }
     let instance_searches = c.take_instance_searches();
     let mut prepared = PreparedCheck {
@@ -28898,7 +29442,7 @@ impl Checker {
     /// function unit.
     fn compile_unit(&mut self, cx: &mut StageCx, module: &str, name: &str) -> Result<()> {
         let id = fn_id(module, name);
-        if cx.fns.contains_key(&id.0) {
+        if cx.fns.contains_key(id.0.as_str()) {
             return Ok(());
         }
         let equations: Vec<_> = self.top_equations(module, name).cloned().collect();
@@ -28915,7 +29459,7 @@ impl Checker {
         self.compile_time = false;
         r?;
         for f in self.fns.drain(before..) {
-            cx.fns.insert(f.id.0.clone(), f);
+            cx.fns.insert(f.id.0.to_string(), f);
         }
         self.checked_early.insert((module.to_string(), name.to_string()));
         Ok(())
@@ -29376,13 +29920,13 @@ impl Checker {
                     ValueInfo {
                         module: module.to_string(),
                         name: name.clone(),
-                        scheme: scheme.clone(),
+                        scheme: Arc::new(scheme.clone()),
                         kind: ValueKind::TopFn,
                     },
                     d.span,
                 )?;
                 self.top_schemes
-                    .insert((module.to_string(), name.clone()), scheme);
+                    .insert((module.to_string(), name.clone()), Arc::new(scheme));
             }
             // A data import is a closed constant: no type parameters.
             let own = HashSet::new();
@@ -29675,7 +30219,7 @@ impl Checker {
         self.compile_time = false;
         r?;
         for f in self.fns.drain(before..) {
-            cx.fns.insert(f.id.0.clone(), f);
+            cx.fns.insert(f.id.0.to_string(), f);
         }
         // Interpretation: the generator's own scope.
         cx.def_module = module.clone();
@@ -29872,7 +30416,7 @@ impl Checker {
                         expectation.ty = parameters[0].clone();
                         *t = ast::Term::Ann(
                             Box::new(ast),
-                            ast::Type::Elaborated(Box::new(expectation), *span),
+                            Box::new(ast::Type::Elaborated(Box::new(expectation), *span)),
                             *span,
                         );
                     }
@@ -30038,6 +30582,7 @@ impl Checker {
     ) -> Result<()> {
         match d {
             ast::Decl::Equation { eq, .. } => {
+                let eq = Arc::make_mut(eq);
                 *eq = ast::scope_equation(eq, &[], self.syntax_global_scope(module))?;
                 for term in eq.terms_mut() { self.expand_macros_in_term(cx, module, term)?; }
                 for l in &mut eq.locals {
@@ -30270,7 +30815,7 @@ fn splice_decl_names(d: &mut ast::Decl, terms: &[ast::Term]) -> Result<()> {
             let mut decl = (**inner).clone();
             match &mut decl {
                 ast::Decl::ValueSig { name, .. } => *name = ast::Name::new(text, span),
-                ast::Decl::Equation { eq, .. } => eq.name = ast::Name::new(text, span),
+                ast::Decl::Equation { eq, .. } => Arc::make_mut(eq).name = ast::Name::new(text, span),
                 _ => {
                     return Err(Error::at(
                         span,
@@ -30725,6 +31270,7 @@ fn stamp_decl_spans(d: &mut ast::Decl, site: &crate::lexer::ExpSite) {
     match d {
         ast::Decl::Attributed { inner, .. } => stamp_decl_spans(inner, site),
         ast::Decl::Equation { eq, .. } => {
+            let eq = Arc::make_mut(eq);
             for term in eq.terms_mut() { stamp_term_spans(term, site); }
             for l in &mut eq.locals {
                 match l {
@@ -30932,7 +31478,7 @@ impl Checker {
     fn closure_of(&self, f: &crate::core::FnDef) -> Value {
         if let Some((tag, arity)) = f.ctor {
             return Value::CtorFn {
-                unit: f.id.0.clone(),
+                unit: f.id.0.to_string(),
                 tag,
                 arity,
                 args: Vec::new(),
@@ -31042,7 +31588,7 @@ impl Checker {
         let equation_refs: Vec<_> = eqs.iter().collect();
         self.check_equations(name, &id, &scheme, &equation_refs, Vec::new())?;
         for f in self.fns[before..].iter() {
-            cx.fns.insert(f.id.0.clone(), f.clone());
+            cx.fns.insert(f.id.0.to_string(), f.clone());
         }
         self.checked_early.insert(key);
         Ok(())
@@ -31074,7 +31620,7 @@ impl Checker {
         let before = self.fns.len();
         self.check_instance(module, &inst)?;
         for f in self.fns[before..].iter() {
-            cx.fns.insert(f.id.0.clone(), f.clone());
+            cx.fns.insert(f.id.0.to_string(), f.clone());
         }
         Ok(())
     }
@@ -31110,7 +31656,7 @@ impl Checker {
                 let method = definition.methods.get(slot).cloned()
                     .ok_or_else(|| Error::plain("dictionary self slot is absent from the actual instance"))?;
                 self.ensure_fn(cx, &method.0)?;
-                let arity = cx.fns.get(&method.0).unwrap().params.len();
+                let arity = cx.fns.get(method.0.as_str()).unwrap().params.len();
                 let mut captured = Vec::new();
                 for argument in arguments {
                     captured.push(self.eval_core(cx, argument, frame)?);
@@ -31281,7 +31827,7 @@ impl Checker {
                 for a in env {
                     captured.push(self.eval_core(cx, a, frame)?);
                 }
-                let arity = match cx.fns.get(&fn_id.0) {
+                let arity = match cx.fns.get(fn_id.0.as_str()) {
                     // Hoisted units include their captured environment in
                     // params; those slots are already supplied by this closure.
                     Some(f) => f.params.len() - captured.len(),
@@ -31424,8 +31970,11 @@ impl Checker {
             }
             // Reference counting is inserted after this evaluator's
             // programs are built; it never sees a count operation.
-            Core::Dup(_, _, body) | Core::Drop(_, _, body) | Core::Release { body, .. } => {
+            Core::Dup(_, _, body) | Core::Drop(_, _, body) => {
                 return self.eval_core_tail(cx, body, frame, joins);
+            }
+            Core::Release(r) => {
+                return self.eval_core_tail(cx, &r.body, frame, joins);
             }
             Core::Reuse { .. } => {
                 return Err(Error::plain(
@@ -31538,12 +32087,12 @@ impl Checker {
         }
         match f {
             Value::Clos { fn_id, mut env, args: mut acc, arity } => {
-                let (body_id, mut types) = cx.invocations.get(&fn_id.0).cloned()
+                let (body_id, mut types) = cx.invocations.get(fn_id.0.as_str()).cloned()
                     .unwrap_or_else(|| (fn_id.clone(), StageTypeBindings::default()));
                 acc.append(&mut args);
                 let arity = if arity == usize::MAX {
                     self.ensure_fn(cx, &body_id.0)?;
-                    cx.fns.get(&body_id.0).map(|f| f.params.len() - env.len()).unwrap_or(0)
+                    cx.fns.get(body_id.0.as_str()).map(|f| f.params.len() - env.len()).unwrap_or(0)
                 } else {
                     arity
                 };
@@ -31553,7 +32102,7 @@ impl Checker {
                 let (now, rest) = acc.split_at(arity);
                 env.extend(now.iter().cloned());
                 self.ensure_fn(cx, &body_id.0)?;
-                if cx.fns.get(&body_id.0).is_some_and(|f| f.meta.prim_body) {
+                if cx.fns.get(body_id.0.as_str()).is_some_and(|f| f.meta.prim_body) {
                     let r = self.eval_prim_plan(&body_id.0, now)?;
                     return if rest.is_empty() {
                         Ok(r)
@@ -31561,12 +32110,12 @@ impl Checker {
                         self.apply_value(cx, r, rest.to_vec())
                     };
                 }
-                if let Some((_, scope)) = self.stage_definition_scopes.get(&body_id.0).cloned() {
+                if let Some((_, scope)) = self.stage_definition_scopes.get(body_id.0.as_str()).cloned() {
                     self.fill_stage_scope(&mut types, &scope);
                 }
                 let body = cx
                     .fns
-                    .get(&body_id.0)
+                    .get(body_id.0.as_str())
                     .map(|f| f.body.clone())
                     .ok_or_else(|| Error::plain(format!("internal error: no code for {}", fn_id.0)))?;
                 // A function's templates resolve at its definition site,
@@ -31587,7 +32136,7 @@ impl Checker {
                     {
                         body_id.0.rsplit_once('.').map(|(p, _)| p.to_string()).unwrap_or_default()
                     } else {
-                        body_id.0.clone()
+                        body_id.0.to_string()
                     };
                     if let Some((m, n)) = base.rsplit_once('.') {
                         cx.def_module = m.to_string();
@@ -33605,9 +34154,9 @@ impl Checker {
                             cond: Box::new(proj(var("row"), fname)),
                             then: Box::new(int(1)),
                             els: Box::new(int(0)),
-                            cond_attrs: Vec::new(),
-                            then_attrs: Vec::new(),
-                            else_attrs: Vec::new(),
+                            cond_attrs: crate::core::CompactVec::new(),
+                            then_attrs: crate::core::CompactVec::new(),
+                            else_attrs: crate::core::CompactVec::new(),
                             span: sp,
                         }
                     } else {
@@ -33630,7 +34179,7 @@ impl Checker {
             });
             decls.push(ast::Decl::Equation {
                 modifier: None,
-                eq: ast::Equation {
+                eq: Arc::new(ast::Equation {
                     attrs: Vec::new(),
                     name: ast::Name::new(&enc, sp),
                     pats: vec![ast::Pat::Var(row, sp)],
@@ -33638,7 +34187,7 @@ impl Checker {
                     body: ast::Term::Let(binds, Box::new(var("buf")), sp),
                     locals: Vec::new(),
                     span: sp,
-                },
+                }),
             });
             // `decodeT b`: the fixed row width checked up front; each
             // column reassembled little-endian at its offset.
@@ -33653,9 +34202,9 @@ impl Checker {
                         ])),
                         then: Box::new(con("True")),
                         els: Box::new(con("False")),
-                        cond_attrs: Vec::new(),
-                        then_attrs: Vec::new(),
-                        else_attrs: Vec::new(),
+                        cond_attrs: crate::core::CompactVec::new(),
+                        then_attrs: crate::core::CompactVec::new(),
+                        else_attrs: crate::core::CompactVec::new(),
                         span: sp,
                     }
                 } else {
@@ -33684,9 +34233,9 @@ impl Checker {
                 ])),
                 then: Box::new(some),
                 els: Box::new(con("None")),
-                cond_attrs: Vec::new(),
-                then_attrs: Vec::new(),
-                else_attrs: Vec::new(),
+                cond_attrs: crate::core::CompactVec::new(),
+                then_attrs: crate::core::CompactVec::new(),
+                else_attrs: crate::core::CompactVec::new(),
                 span: sp,
             };
             let dec = format!("decode{tname}");
@@ -33699,7 +34248,7 @@ impl Checker {
             });
             decls.push(ast::Decl::Equation {
                 modifier: None,
-                eq: ast::Equation {
+                eq: Arc::new(ast::Equation {
                     attrs: Vec::new(),
                     name: ast::Name::new(&dec, sp),
                     pats: vec![ast::Pat::Var(b, sp)],
@@ -33707,7 +34256,7 @@ impl Checker {
                     body,
                     locals: Vec::new(),
                     span: sp,
-                },
+                }),
             });
         }
         Ok(decls)
@@ -33771,8 +34320,8 @@ impl Checker {
         let mut own_types = Vec::new();
         fn names(declaration: &ast::Decl, values: &mut Vec<String>, types: &mut Vec<String>) {
             match declaration {
-                ast::Decl::ValueSig { name, .. }
-                | ast::Decl::Equation { eq: ast::Equation { name, .. }, .. } => values.push(name.text.clone()),
+                ast::Decl::ValueSig { name, .. } => values.push(name.text.clone()),
+                ast::Decl::Equation { eq, .. } => values.push(eq.name.text.clone()),
                 ast::Decl::Data(data) => {
                     types.push(data.name.text.clone());
                     values.extend(data.ctors.iter().map(|ctor| ctor.name.text.clone()));
@@ -35259,7 +35808,7 @@ impl Checker {
         // Elaborate to code exactly like a definition body (dictionary
         // solving, literal resolution, the collection fold, lambda
         // hoisting) and run it through the evaluator.
-        let id = GlobalId(format!("{}.probe", p.module));
+        let id = GlobalId(format!("{}.probe", p.module).into());
         let mut body = ecore;
         Self::fill_holes(&mut body, &sol)?;
         let lits = self.resolved_literals()?;
@@ -35377,7 +35926,7 @@ mod stage_join_tests {
         let cell = std::rc::Rc::new(std::cell::RefCell::new(Value::Word(0)));
         let core = join(1, &[0, 3], Core::Var(LocalId(3)), jump(1, vec![
             Core::RefSet(LocalId(0), Box::new(Core::Int(5)), Class::Raw),
-            Core::Proj(Box::new(Core::Var(LocalId(0))), ProjField::mutable_cell()),
+            Core::Proj(Box::new(Core::Var(LocalId(0))), Box::new(ProjField::mutable_cell())),
         ]));
         let mut frame = vec![Value::MutCell(cell.clone())];
         assert_eq!(word(evaluate(&core, &mut frame, 100).unwrap()), 5);

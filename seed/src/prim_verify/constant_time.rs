@@ -240,7 +240,7 @@ fn emit_checked(
         profile, context.program(), &[module.to_owned()],
     ).map_err(|error| error.to_string())?;
     let parsed = parse_module(&ir, &root.0)?;
-    let function = parsed.functions.get(&root.0).ok_or("missing emitted checked root")?;
+    let function = parsed.functions.get(root.0.as_str()).ok_or("missing emitted checked root")?;
     if function.abi.params.len() != definition.arity() {
         return Err("checked source/emitted parameter mapping mismatch".into());
     }
@@ -252,7 +252,7 @@ fn emit_checked(
     }
     source_abi(context, context.return_type(root)?, &function.abi.result, definition.repr.value_result)?;
     let policy = Policy {
-        root: root.0.clone(), secret_params,
+        root: root.0.to_string(), secret_params,
         target_triple: schema.target_triple.clone(), data_layout: schema.data_layout.clone(),
         intrinsics: schema.intrinsics.clone(),
         fixed_latency_integer_vector_ops: schema.fixed_latency_integer_vector_ops,
@@ -260,7 +260,7 @@ fn emit_checked(
     };
     bindings(&parsed, &policy)?;
     let binding = CheckedBinding {
-        root: root.0.clone(),
+        root: root.0.to_string(),
         // Debug here hashes compiler-owned objects; it is not an executable
         // source codec or authority supplied by the caller.
         body: digest(format!("{definition:?}\n{scheme:?}").as_bytes()),

@@ -25,7 +25,7 @@ struct MutationArena {
 }
 
 fn mutation_ctor(name: &str, fields: Vec<ECore>) -> ECore {
-    app_spine(ECore::Ctor(GlobalId(format!("Effect.Test.Mutate.{name}")), Vec::new()), fields)
+    app_spine(ECore::Ctor(GlobalId(format!("Effect.Test.Mutate.{name}").into()), Vec::new()), fields)
 }
 fn mutation_nat(n: usize) -> ECore {
     ECore::ConstBig { nat: true, digits: n.to_string() }
@@ -519,7 +519,7 @@ impl Checker {
         }
         if let Ok(fields) = mutation_fields(value, "CGlobal", 2) {
             let ty = self.mutation_decode_type(&fields[0], arena)?;
-            let id = GlobalId(mutation_symbol(&fields[1])?);
+            let id = GlobalId(mutation_symbol(&fields[1])?.into());
             if let Some((_, _, source)) = arena.globals.iter().find(|(known, actual, _)| known == &id && *actual == ty) {
                 return Ok((source.clone(), ty));
             }
@@ -575,7 +575,7 @@ impl Checker {
             let (yes, yes_type) = self.mutation_decode(&fields[2], site, arena, depth + 1)?;
             let (no, no_type) = self.mutation_decode(&fields[3], site, arena, depth + 1)?;
             if condition_type != Ty::Bool || yes_type != ty || no_type != ty { return Err(Error::at(span, "plugin changed a branch's checked type")); }
-            return Ok((ast::Term::If { cond: Box::new(condition), then: Box::new(yes), els: Box::new(no), cond_attrs: Vec::new(), then_attrs: Vec::new(), else_attrs: Vec::new(), span }, ty));
+            return Ok((ast::Term::If { cond: Box::new(condition), then: Box::new(yes), els: Box::new(no), cond_attrs: crate::core::CompactVec::new(), then_attrs: crate::core::CompactVec::new(), else_attrs: crate::core::CompactVec::new(), span }, ty));
         }
         Err(Error::at(span, "plugin returned an unknown typed Core expression"))
     }
@@ -679,6 +679,7 @@ fn mutation_project_decl(decl: &mut ast::Decl, function: &str, original: &ast::T
     match decl {
         ast::Decl::Attributed { inner, .. } => mutation_project_decl(inner, function, original, replacement, replaced),
         ast::Decl::Equation { eq, .. } if eq.name.text == function => {
+            let eq = std::sync::Arc::make_mut(eq);
             for term in eq.terms_mut() { mutation_project(term, original, replacement, replaced); }
             for local in &mut eq.locals { mutation_project_local(local, original, replacement, replaced); }
         }

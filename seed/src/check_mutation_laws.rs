@@ -141,7 +141,7 @@ impl Checker {
         while let Some(id) = pending.pop() {
             if seen.contains(&id) { continue; }
             let actual = id.as_ref();
-            if assumed.contains(&actual.0) { return Ok(false); }
+            if assumed.contains(actual.0.as_str()) { return Ok(false); }
             // These are actual successful checker edges, including witnesses
             // erased from constructor runtime arguments before body retention.
             let mut owners = self.logical_refs.iter().filter(|((module, name), _)| {
@@ -341,9 +341,9 @@ impl Checker {
         let mut lower_cx = LowerCx::compile_time(self, &[], &own);
         lower_cx.orig = numbering.into_iter().map(|(old, new)| (new, old)).collect();
         let body = lower(&body, &lower_cx);
-        let identity = GlobalId(format!("<law-predicate>.{}", self.lam_counter)); self.lam_counter += 1;
+        let identity = GlobalId(format!("<law-predicate>.{}", self.lam_counter).into()); self.lam_counter += 1;
         let arity = arguments.len() + 1;
-        cx.fns.insert(identity.0.clone(), FnDef { id: identity.clone(), params: (0..arity).map(|index| format!("p{index}")).collect(), body, prim: None, ctor: None, hints: Default::default(), meta: Default::default(), repr: Default::default() });
+        cx.fns.insert(identity.0.to_string(), FnDef { id: identity.clone(), params: (0..arity).map(|index| format!("p{index}")).collect(), body, prim: None, ctor: None, hints: Default::default(), meta: Default::default(), repr: Default::default() });
         let predicate = Value::Clos { fn_id: identity, env: Vec::new(), args: arguments, arity };
         let result = crate::property_laws::check_generated_law(&generators, predicate, |name, args|
             self.eval_fn(&mut cx, &GlobalId(name.into()), args).map_err(|error| error.to_string()))

@@ -41,7 +41,7 @@ fn check_syntax_tree_in(
             _ => None,
         })
         .unwrap();
-    eq.body = body.into_datum();
+    std::sync::Arc::make_mut(eq).body = body.into_datum();
     let cx = StagingCx {
         entry_modules: vec!["Main".into()],
         ..Default::default()
@@ -225,9 +225,9 @@ fn scoped_syntax_captured_index_does_not_use_an_inner_values_facts() {
                 then: Box::new(then.into_datum()),
                 els: Box::new(parse("1")),
                 span,
-                cond_attrs: vec![],
-                then_attrs: vec![],
-                else_attrs: vec![],
+                cond_attrs: vec![].into(),
+                then_attrs: vec![].into(),
+                else_attrs: vec![].into(),
             },
             outer_scope.clone(),
         );

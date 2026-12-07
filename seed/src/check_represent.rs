@@ -345,13 +345,13 @@ impl Checker {
             }
             let view_ctor_short = format!("{}$View${cname}", inst.name.text);
             let view_ctor_id = fn_id(module, &view_ctor_short);
-            let builder_id = GlobalId(format!("{inst_id}$ctor_{cname}"));
+            let builder_id = GlobalId(format!("{inst_id}$ctor_{cname}").into());
 
             let view_ctor_ty = Ty::funs(&carrier_fields, view_adt_ty.clone());
             let view_ctor_info = ValueInfo {
                 module: module.to_string(),
                 name: view_ctor_short.clone(),
-                scheme: Scheme::mono(view_ctor_ty),
+                scheme: Arc::new(Scheme::mono(view_ctor_ty)),
                 kind: ValueKind::Ctor {
                     tag,
                     arity: carrier_fields.len(),
@@ -415,10 +415,10 @@ impl Checker {
             target_adt_args,
             carrier_ty,
             view_adt_name,
-            view_fn_id: GlobalId(format!("{inst_id}$view")),
-            proxy_step_id: GlobalId(format!("{inst_id}$proxy_step")),
-            inject_fn_id: GlobalId(format!("{inst_id}$inject")),
-            from_carrier_id: GlobalId(format!("{inst_id}$from_carrier")),
+            view_fn_id: GlobalId(format!("{inst_id}$view").into()),
+            proxy_step_id: GlobalId(format!("{inst_id}$proxy_step").into()),
+            inject_fn_id: GlobalId(format!("{inst_id}$inject").into()),
+            from_carrier_id: GlobalId(format!("{inst_id}$from_carrier").into()),
             ctors,
             specializations: HashMap::new(),
             span: inst.span,
@@ -858,7 +858,7 @@ impl Checker {
             let fast_ret = Self::repr_replace_ty(&z_ret, &info.target_key, &info.carrier_ty);
             let fast_fn_ty = Ty::funs(&fast_params, fast_ret.clone());
 
-            let spec_fn_id = GlobalId(format!("{}$spec_{}", info.id, spec.target.name.text));
+            let spec_fn_id = GlobalId(format!("{}$spec_{}", info.id, spec.target.name.text).into());
             let spec_eq = ast::Equation {
                 attrs: Vec::new(),
                 name: spec.target.name.clone(),
@@ -918,7 +918,7 @@ impl Checker {
         let vinfo = ValueInfo {
             module: module.to_string(),
             name: short.clone(),
-            scheme: Scheme::mono(ty),
+            scheme: Arc::new(Scheme::mono(ty)),
             kind: ValueKind::TopFn,
         };
         self.qualified.insert((module.to_string(), short), vinfo);
@@ -2109,8 +2109,8 @@ impl Checker {
             step_alts.push(CAlt::new(
                 CPat::Con {
                     tag: c.tag,
-                    fields,
-                    classes: fclasses,
+                    fields: fields.into(),
+                    classes: (fclasses).into(),
                 },
                 arm_body,
             ));
@@ -2215,8 +2215,8 @@ impl Checker {
             inject_alts.push(CAlt::new(
                 CPat::Con {
                     tag: c.tag,
-                    fields,
-                    classes: fclasses,
+                    fields: fields.into(),
+                    classes: (fclasses).into(),
                 },
                 arm_body,
             ));
@@ -2505,7 +2505,7 @@ impl Checker {
                                             .iter()
                                             .map(|t| crate::repr::repr_of(t, &[], self, &mut |_| {}))
                                             .collect();
-                                        *classes = new_classes;
+                                        *classes = (new_classes).into();
                                         for (loc, cty) in fields.iter().zip(&cinfo.carrier_field_tys) {
                                             if !self.local_tys.contains_key(loc) {
                                                 self.local_tys.insert(*loc, cty.clone());
@@ -2527,7 +2527,7 @@ impl Checker {
                 // Check static `represent-to` / `represent-from` on a known `Represent` dictionary!
                 if let ECore::DictProj(dict, slot, _, _) = head.as_ref() {
                     if let ECore::InstDict(inst_gid, _, _, _) = dict.as_ref() {
-                        if let Some(info) = self.represent_instances.get(&inst_gid.0).cloned() {
+                        if let Some(info) = self.represent_instances.get(inst_gid.0.as_str()).cloned() {
                             if *slot == 0 && args.len() == 1 {
                                 // `represent-to`: if argument is ALREADY represented by `info`, zero-cost identity!
                                 let arg_ty = self.ecore_ty_of(&args[0]);
@@ -2568,7 +2568,7 @@ impl Checker {
                         self.find_represent_specialization(&gid_c, &zargs, scope)
                     {
                         self.repr_sites.push(crate::core::OptSite {
-                            fn_id: enclosing.0.clone(),
+                            fn_id: enclosing.0.to_string(),
                             kind: format!("represent:{inst_id}.{}", gid_c.0),
                             stop: None,
                         });
@@ -2643,7 +2643,7 @@ impl Checker {
                     self.find_represent_specialization(&gid_c, &zargs, scope)
                 {
                     self.repr_sites.push(crate::core::OptSite {
-                        fn_id: enclosing.0.clone(),
+                        fn_id: enclosing.0.to_string(),
                         kind: format!("represent:{inst_id}.{}", gid_c.0),
                         stop: None,
                     });
@@ -2882,7 +2882,7 @@ impl Checker {
         // Create unique specialized unit id and memoize BEFORE recursing
         // (breaks recursion cycles for `take`, `foldl`, `map`, `filter`, etc.!).
         let spec_idx = self.repr_poly_specs.len();
-        let spec_id = GlobalId(format!("{}$repr_{spec_idx}", gid.0));
+        let spec_id = GlobalId(format!("{}$repr_{spec_idx}", gid.0).into());
         self.repr_poly_specs
             .insert((gid.clone(), key_str), spec_id.clone());
 
@@ -3044,8 +3044,8 @@ impl Checker {
             ECore::Let(l, v, b) => ECore::Let(*l, Box::new(go(v)), Box::new(go(b))),
             ECore::If(c, t, f) => ECore::If(
                 Box::new(go(c)),
-                CBranch { body: Box::new(go(&t.body)), weight: t.weight },
-                CBranch { body: Box::new(go(&f.body)), weight: f.weight },
+                CBranch(Box::new(crate::core::CBranchInner { body: Box::new(go(&t.body)), weight: t.weight })),
+                CBranch(Box::new(crate::core::CBranchInner { body: Box::new(go(&f.body)), weight: f.weight })),
             ),
             ECore::Case { scrut, alts } => ECore::Case {
                 scrut: Box::new(go(scrut)),

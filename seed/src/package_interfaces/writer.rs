@@ -260,6 +260,14 @@ impl<'a> Writer<'a> {
                 // Temporary ABI graph documents cannot borrow their strings.
                 self.value(&graph.materialized_json_value(), out, false, depth, Strings::copied_id)?;
             }
+            Value::CanonicalBodyRow(raw) => {
+                // Compacted canonical JSON document: materialize one row at a
+                // time so only a single module's JSON tree is live during .cpk
+                // encoding.
+                let parsed = crate::interface::parse_json(raw)
+                    .map_err(|err| invalid(&err.to_string()))?;
+                self.value(&parsed, out, use_body_ids, depth, Strings::copied_id)?;
+            }
             _ => return Err(invalid("unsupported value in packed interface document")),
         }
         Ok(())

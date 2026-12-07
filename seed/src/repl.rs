@@ -1045,7 +1045,7 @@ fn equations_of<'a>(decls: &'a [ast::Decl]) -> Vec<(&'a String, &'a ast::Equatio
     decls
         .iter()
         .filter_map(|d| match d {
-            ast::Decl::Equation { eq, .. } => Some((&eq.name.text, eq)),
+            ast::Decl::Equation { eq, .. } => Some((&eq.name.text, eq.as_ref())),
             _ => None,
         })
         .collect()

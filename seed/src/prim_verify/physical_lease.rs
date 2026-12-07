@@ -451,7 +451,7 @@ fn lower_physical_foreign(
 fn physical_raw_origin(source: Option<&CheckedCoreAssertionContext<'_>>, name: &str,
     bits: u16, write: bool,
     production: Option<&crate::driver::CountedProgramView<'_>>) -> Result<String, String> {
-    let identity = crate::core::GlobalId(name.to_owned());
+    let identity = crate::core::GlobalId(name.to_owned().into());
     let (definition, program, scheme, profile) = if let Some(view) = production {
         (view.definition(&identity)?, view.program(), view.scheme(&identity)?, Some(view.profile()))
     } else {
@@ -778,7 +778,7 @@ fn lower_actual_primitive_dispatch(g: &mut SemGraph, name: &str, arguments: &[Co
         && primitive.res == (A::Int { bits: 64, signed: false }) && !primitive.res_bool;
     if memory_effect.is_none() && !vector_candidate
         && (!primitive.pure || primitive.runtime_variants.is_empty()) { return Ok(None) }
-    let definition = pod_checked_definition(pod, &crate::core::GlobalId(name.to_owned()))?;
+    let definition = pod_checked_definition(pod, &crate::core::GlobalId(name.to_owned().into()))?;
     if arguments.len() != primitive.arity || arguments.len() != definition.arity() {
         return Err("actual dispatched primitive differs from its checked runtime telescope".into());
     }
@@ -847,7 +847,7 @@ fn lower_checked_vector_call(g: &mut SemGraph, name: &str, arguments: &[CoreVal]
         return lower_actual_primitive_dispatch(g, name, arguments, reach, dma, pod, uf);
     };
     let program = pod_actual_program(pod)?;
-    let definition = pod_checked_definition(pod, &crate::core::GlobalId(name.to_owned()))?;
+    let definition = pod_checked_definition(pod, &crate::core::GlobalId(name.to_owned().into()))?;
     let profile = pod_checked_profile(pod)?;
     let primitive = program.prims.iter().find(|primitive| primitive.unit == name)
         .ok_or("vector application has no actual checked primitive plan")?;
