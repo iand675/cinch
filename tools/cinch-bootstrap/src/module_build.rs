@@ -586,24 +586,94 @@ struct Built {
     usage: sys::ProcUsage,
 }
 
+fn merge_manifest_refs(
+    base: &Json,
+    deltas: &[&Json],
+    rows: &BTreeMap<&str, &Row>,
+    stub_fnv: &str,
+) -> Result<Json, String> {
+    let mut merged = base.clone();
+    let mut families = list(field(base, "method_families")?)?.clone();
+    for delta in deltas {
+        for name in ["units"] {
+            merged
+                .as_object_mut()
+                .unwrap()
+                .get_mut(name)
+                .ok_or("missing units")?
+                .as_array_mut()
+                .ok_or("invalid units")?
+                .extend(list(field(delta, name)?)?.iter().cloned());
+        }
+        for name in MAPS {
+            merged
+                .as_object_mut()
+                .unwrap()
+                .get_mut(name)
+                .ok_or("missing ABI map")?
+                .as_object_mut()
+                .ok_or("invalid ABI map")?
+                .extend(map(field(delta, name)?)?.clone());
+        }
+        let new = list(field(delta, "method_families")?)?;
+        families.retain(|old| !new.iter().any(|r| r.get("class") == old.get("class")));
+        families.splice(0..0, new.iter().cloned());
+        let module = text(field(delta, "module")?)?;
+        merged
+            .as_object_mut()
+            .unwrap()
+            .get_mut("interfaces")
+            .ok_or("missing interfaces")?
+            .as_array_mut()
+            .ok_or("invalid interfaces")?
+            .insert(
+                0,
+                json::obj([
+                    ("module", s(module)),
+                    ("iface_hash", field(delta, "iface_hash")?.clone()),
+                    (
+                        "interface",
+                        rows.get(module)
+                            .ok_or("missing interface row")?
+                            .2
+                            .clone(),
+                    ),
+                ]),
+            );
+    }
+    set(&mut merged, "method_families", array(families));
+    set(&mut merged, "self_describing", Json::Bool(true));
+    set(&mut merged, "object_content_hash", s(stub_fnv));
+    Ok(merged)
+}
+
 fn provider(
     config: &Config,
     directory: &Path,
     dependencies: &[String],
     built: &BTreeMap<String, Arc<Built>>,
 ) -> Result<Json, String> {
-    let mut rows = config.base.rows.clone();
-    let mut deltas = Vec::new();
+    let mut rows: BTreeMap<&str, &Row> = config
+        .base
+        .rows
+        .iter()
+        .map(|(k, v)| (k.as_str(), v))
+        .collect();
+    let mut deltas: Vec<&Json> = Vec::with_capacity(dependencies.len());
     for name in dependencies {
         let b = &built[name];
-        rows.insert(name.clone(), b.row.clone());
-        deltas.push(b.delta.clone());
+        rows.insert(name.as_str(), &b.row);
+        deltas.push(&b.delta);
     }
-    let merged = merge_manifest(&config.base.manifest, &deltas, &rows, &config.base.stub_fnv)?;
+    let merged = merge_manifest_refs(&config.base.manifest, &deltas, &rows, &config.base.stub_fnv)?;
+    let row_refs: Vec<(&str, &str, &Json)> = rows
+        .values()
+        .map(|(n, d, doc)| (n.as_str(), d.as_str(), doc))
+        .collect();
     let manifest = directory.join("provider.cpk");
     pack_interfaces::publish(
         &manifest,
-        &pack_interfaces::pack(&rows.into_values().collect::<Vec<_>>(), Some(&merged))?,
+        &pack_interfaces::pack_refs(&row_refs, Some(&merged))?,
     )?;
     write_json_atomic(
         &directory.join("objects.json"),

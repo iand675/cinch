@@ -3134,7 +3134,12 @@ pub fn default_jobs() -> Result<usize, String> {
     let cores = sys::cpu_count();
     let active = build_slots::status().map(|v| v.len()).unwrap_or(0);
     let share = (cores / (active + 1)).max(1);
-    Ok(((cores * 2) / 3).min(12).min(share).max(1))
+    let budget = if cores <= 3 && active == 0 {
+        cores
+    } else {
+        ((cores * 2) / 3).min(12)
+    };
+    Ok(budget.min(share).max(1))
 }
 
 pub fn resolve_jobs(flag: Option<i64>) -> Result<usize, String> {

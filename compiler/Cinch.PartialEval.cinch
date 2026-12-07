@@ -3,7 +3,7 @@ module Cinch.PartialEval where
   import Cinch.LambdaSet.Lift (pe-lift-lambdas-program)
   import Cinch.LambdaSet.Analysis (LssCtx, LssDefInfo, LssSingleCtor, LssState, LssStats, lss-empty-stats, lss-eval-defs, lss-ext-defs-info, lss-fixpoint, lss-index-defs-info, lss-index-instances, lss-init-state)
   import Cinch.LambdaSet.Analysis (lss-program-has-indirect, lss-provider-lss, lss-stats-add, lss-stats-summary)
-  import Cinch.LambdaSet.Rewrite (lss-poly-specialize, lss-rw-defs)
+  import Cinch.LambdaSet.Rewrite (LssRwTally, lss-poly-specialize, lss-rw-defs)
   import Cinch.LambdaSet.Contify (lss-contify-defs, lss-factory-specialize)
   import Cinch.LambdaSet.Web (LssWebGraph, lss-all-comps, lss-comp-stats, lss-defs-have-closure-work, lss-wg-empty, lss-wg-seed-defs, lss-wg-seed-sites, lss-wg-taint-ineligible)
   import Cinch.LambdaSet.Spec (lss-run-webs)

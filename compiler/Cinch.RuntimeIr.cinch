@@ -193,29 +193,36 @@ module Cinch.RuntimeIr where
               let bridged = library-bridge public worker params result lent-bridge w in
               case library-bridges lss-map definitions rest ((name, classes, public) : seen) bridged of
                 (done, units) -> (done, JArr (library-unit public params result lent-mask non-esc lss-opt) units)
-  -- Filter default library roots to exported definitions when every module in
-  -- the unit has explicit `export` lists (without `export module` wildcards),
-  -- avoiding emitting thousands of dead `.object-closure` + `.app` stubs for
+  -- Filter default library roots to exported definitions using the resolved
+  -- module export contexts retained on `Elaboration.contexts` (`Cinch.Resolve`
+  -- erases `DExport` declarations from `checked.surface`), avoiding emitting
+  -- thousands of dead `.object-closure`, `.app`, and `.lent` stubs for
   -- module-private helpers.
-  export-item-last :: List String -> Option String
-  export-item-last parts = case parts of
-    [] -> None
-    [x] -> Some x
-    _ : rest -> export-item-last rest
-  collect-export-items :: String -> List ExportItem -> HashMap String Nat -> Option (HashMap String Nat)
-  collect-export-items mod-name items acc = case items of
-    [] -> Some acc
-    (ExportModule _ _) : _ -> None
-    (ExportName _ parts) : rest -> case export-item-last parts of
-      Some n -> collect-export-items mod-name rest (hash-map-insert (cat [mod-name, ".", n]) 1 acc)
-      None -> collect-export-items mod-name rest acc
-  collect-module-exports :: String -> List Decl -> Bool -> HashMap String Nat -> Option (Bool, HashMap String Nat)
-  collect-module-exports mod-name decls saw acc = case decls of
-    [] -> Some (saw, acc)
-    (DExport _ _ items) : rest -> case collect-export-items mod-name items acc of
-      None -> None
-      Some next -> collect-module-exports mod-name rest True next
-    _ : rest -> collect-module-exports mod-name rest saw acc
+  context-field :: String -> Json -> Json
+  context-field key doc = case doc of
+    JObj k v rest -> if k == key then v else context-field key rest
+    other -> JNull
+  collect-context-export-rows :: Json -> HashMap String Nat -> HashMap String Nat
+  collect-context-export-rows rows acc = case rows of
+    JArr row rest -> case context-field "symbol" row of
+      JStr sym ->
+        let acc1 = hash-map-insert sym 1 acc in
+        let acc2 = (case export-global sym of
+              Ok pub -> hash-map-insert pub 1 acc1
+              Err _ -> acc1) in
+        collect-context-export-rows rest acc2
+      other -> collect-context-export-rows rest acc
+    other -> acc
+  contexts-export-filter :: List Json -> HashMap String Nat -> HashMap String Nat -> (HashMap String Nat, HashMap String Nat)
+  contexts-export-filter ctxs restricted exported = case ctxs of
+    [] -> (restricted, exported)
+    ctx : rest -> case context-field "module" ctx of
+      JStr mod-name ->
+        if mod-name == "" then contexts-export-filter rest restricted exported
+        else
+          let next-exported = collect-context-export-rows (context-field "exports" ctx) exported in
+          contexts-export-filter rest (hash-map-insert mod-name 1 restricted) next-exported
+      other -> contexts-export-filter rest restricted exported
   symbol-module-prefix :: String -> String
   symbol-module-prefix sym =
     let bs = string-to-bytes sym in
@@ -227,12 +234,6 @@ module Cinch.RuntimeIr where
     if idx == 0 then fallback
     else let p = idx - 1 in
       if p < bytes-len bs && bytes-get bs p == 46 then p else find-last-dot bs p fallback
-  program-export-filter :: List Module -> HashMap String Nat -> HashMap String Nat -> (HashMap String Nat, HashMap String Nat)
-  program-export-filter mods restricted exported = case mods of
-    [] -> (restricted, exported)
-    m : rest -> case collect-module-exports (m.name) (module-decls m) False exported of
-      Some (True, next) -> program-export-filter rest (hash-map-insert (m.name) 1 restricted) next
-      other -> program-export-filter rest restricted exported
   library-default-definitions :: (HashMap String Nat, HashMap String Nat) -> List CoreDefinition -> Writer -> Result String (List (String, List Nat, String))
   library-default-definitions export-filter definitions w = case definitions of
     [] -> Ok []
@@ -251,7 +252,9 @@ module Cinch.RuntimeIr where
                   let mod-name = symbol-module-prefix public in
                   let allowed = (case hash-map-lookup mod-name restricted of
                         None -> True
-                        Some _ -> case hash-map-lookup public exported of Some _ -> True; None -> False) in
+                        Some _ -> case hash-map-lookup (d.name) exported of
+                          Some _ -> True
+                          None -> case hash-map-lookup public exported of Some _ -> True; None -> False) in
                   if allowed then Ok ((d.name, [], public) : more) else Ok more)
   -- The exported worker takes ordinary Cinch words. Its body calls the
   -- checked intrinsic or primitive through its own declared machine ABI.
@@ -329,7 +332,7 @@ module Cinch.RuntimeIr where
     let info = ProgramInfo (index-data (elaboration-data typed)) (elaboration-classes typed) (elaboration-instances typed) (index-bindings checked all-definitions) [] None (Some []) (elaboration-effects typed) hash-map-empty True (target-caps-of-wasm False) (elaboration-type-families typed) (elaboration-promoted-fns typed) None in
     let writer = empty-writer info in
     let instance-roots = library-default-instance-roots writer (elaboration-instances typed) in
-    let export-filter = program-export-filter ((checked.surface).modules) hash-map-empty hash-map-empty in
+    let export-filter = contexts-export-filter (typed.contexts) hash-map-empty hash-map-empty in
     case (library-default-definitions export-filter base-definitions writer, library-default-constructors (elaboration-data typed) writer) of
       (Ok ordinary, Ok constructors) -> case library-requested-units demands all-definitions (elaboration-data typed) of
         Ok requested -> Ok (ordinary <> instance-roots <> constructors <> requested)

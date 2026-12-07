@@ -413,23 +413,31 @@ fn encode_value(
 
 /// Encode `(module_name, iface_hash, Json)` rows and optional object ABI metadata into CINCHPK4 bytes.
 pub fn pack(rows: &[(String, String, Json)], objects: Option<&Json>) -> Result<Vec<u8>, String> {
+    let refs: Vec<(&str, &str, &Json)> = rows
+        .iter()
+        .map(|(n, d, doc)| (n.as_str(), d.as_str(), doc))
+        .collect();
+    pack_refs(&refs, objects)
+}
+
+pub fn pack_refs(rows: &[(&str, &str, &Json)], objects: Option<&Json>) -> Result<Vec<u8>, String> {
     let mut strings = StringArena::new();
     let mut contracts = Arena::new();
     let mut modules = Vec::new();
     let mut exports = Vec::new();
     let mut bodies_bytes = Vec::new();
     let mut edges = Vec::new();
-    let mut definitions: BTreeMap<String, Json> = BTreeMap::new();
-    let mut documents: HashMap<String, Json> = HashMap::new();
+    let mut definitions: BTreeMap<&str, &Json> = BTreeMap::new();
+    let mut documents: HashMap<&str, &Json> = HashMap::with_capacity(rows.len());
 
-    for (name, _, doc) in rows {
+    for &(name, _, doc) in rows {
         if doc.get_i64("schema") != Some(10)
-            || doc.get_str("module") != Some(name.as_str())
+            || doc.get_str("module") != Some(name)
             || documents.contains_key(name)
         {
             return Err(format!("wrong schema or inconsistent module {name}"));
         }
-        documents.insert(name.clone(), doc.clone());
+        documents.insert(name, doc);
         let mut graphs = Vec::new();
         if let Some(exp) = doc.get("exports") {
             collect_body_graphs(exp, &mut graphs)?;
@@ -438,31 +446,30 @@ pub fn pack(rows: &[(String, String, Json)], objects: Option<&Json>) -> Result<V
             for body in graph {
                 let identity = body
                     .get_str("identity")
-                    .ok_or_else(|| "body definition missing identity".to_string())?
-                    .to_string();
-                if let Some(existing) = definitions.get(&identity) {
+                    .ok_or_else(|| "body definition missing identity".to_string())?;
+                if let Some(&existing) = definitions.get(identity) {
                     if existing != body {
                         return Err(format!("conflicting bodies for {identity}"));
                     }
                 } else {
-                    definitions.insert(identity, body.clone());
+                    definitions.insert(identity, body);
                 }
             }
         }
     }
 
-    let order: Vec<String> = definitions.keys().cloned().collect();
+    let order: Vec<&str> = definitions.keys().copied().collect();
     let body_index: HashMap<String, u32> = order
         .iter()
         .enumerate()
-        .map(|(i, n)| (n.clone(), i as u32))
+        .map(|(i, &n)| (n.to_string(), i as u32))
         .collect();
 
     // Build BodyNodes using strings, then extract its tables before encoding contracts.
     let (nodes_buf, operands_buf, targets_vec) = {
         let mut bn = BodyNodes::new(&mut strings, &body_index);
-        for name in &order {
-            let row = &definitions[name];
+        for &name in &order {
+            let row = definitions[name];
             let map = row.as_object().ok_or_else(|| format!("unsupported body fields for {name}"))?;
             if map.len() != 4
                 || !map.contains_key("identity")
@@ -478,14 +485,14 @@ pub fn pack(rows: &[(String, String, Json)], objects: Option<&Json>) -> Result<V
         (bn.nodes, bn.operands, bn.targets)
     };
 
-    let mut sorted_rows: Vec<&(String, String, Json)> = rows.iter().collect();
-    sorted_rows.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut sorted_rows: Vec<(&str, &str, &Json)> = rows.to_vec();
+    sorted_rows.sort_by(|a, b| a.0.cmp(b.0));
     let positions: HashMap<&str, u32> = sorted_rows
         .iter()
         .enumerate()
-        .map(|(i, (name, _, _))| (name.as_str(), i as u32))
+        .map(|(i, &(name, _, _))| (name, i as u32))
         .collect();
-    let input_to_sorted: Vec<u32> = rows.iter().map(|(name, _, _)| positions[name.as_str()]).collect();
+    let input_to_sorted: Vec<u32> = rows.iter().map(|&(name, _, _)| positions[name]).collect();
 
     // Re-create a lightweight BodyNodes reference checker for encode_value.
     // Note: encode_value needs mutable `strings` AND `bodies.reference(...)` which only reads `definitions` and `targets`.
@@ -614,8 +621,7 @@ pub fn pack(rows: &[(String, String, Json)], objects: Option<&Json>) -> Result<V
         targets: &targets_vec,
     };
 
-    for (i, (name, digest, _)) in sorted_rows.iter().enumerate() {
-        let doc = &documents[name];
+    for (i, &(name, digest, doc)) in sorted_rows.iter().enumerate() {
         let mut values: Vec<&Json> = doc
             .get("exports")
             .and_then(|e| e.get("values"))
@@ -672,17 +678,21 @@ pub fn pack(rows: &[(String, String, Json)], objects: Option<&Json>) -> Result<V
 
     let mut abi = Vec::new();
     if let Some(obj_meta) = objects {
-        let mut metadata = obj_meta
+        let obj_map = obj_meta
             .as_object()
-            .ok_or("object metadata must be object")?
-            .clone();
-        if let Some(embedded_val) = metadata.remove("interfaces") {
+            .ok_or("object metadata must be object")?;
+        let mut metadata: BTreeMap<String, Json> = obj_map
+            .iter()
+            .filter(|(k, _)| k.as_str() != "interfaces")
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if let Some(embedded_val) = obj_map.get("interfaces") {
             let embedded = embedded_val
                 .as_array()
                 .ok_or("interfaces must be array")?;
             let manifest: HashMap<&str, &str> = rows
                 .iter()
-                .map(|(n, d, _)| (n.as_str(), d.as_str()))
+                .map(|&(n, d, _)| (n, d))
                 .collect();
             let mut private = Vec::new();
             let mut refs = Vec::with_capacity(embedded.len());
@@ -701,7 +711,7 @@ pub fn pack(rows: &[(String, String, Json)], objects: Option<&Json>) -> Result<V
                         .and_then(|v| v.as_str())
                         .unwrap_or("");
                     let item_iface = item_map.get("interface");
-                    if item_hash != expected_hash || item_iface != documents.get(name) {
+                    if item_hash != expected_hash || item_iface != documents.get(name).copied() {
                         return Err(format!("object and interface disagree for {name}"));
                     }
                 }

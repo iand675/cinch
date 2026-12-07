@@ -23,7 +23,7 @@ module Cinch.LambdaSet.Rewrite where
   import Text.Lex (Span)
   import Algebra.Semigroup
 
-  export lss-clauses-size, lss-eval-ro, lss-freshen-clauses, lss-index-defs, lss-is-escaped-lam, lss-poly-lookup-memo, lss-poly-specialize, lss-rebuild-app-fallback
+  export LssRwTally, lss-clauses-size, lss-eval-ro, lss-freshen-clauses, lss-index-defs, lss-is-escaped-lam, lss-poly-lookup-memo, lss-poly-specialize, lss-rebuild-app-fallback
   export lss-rw-defs, lss-rw-term, lss-strs-eq, lss-val-sig
 
   record LssRwTally where

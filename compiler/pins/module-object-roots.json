@@ -182,6 +182,20 @@
         "symbol": "Cinch.Infer.Pattern.is-nil-list"
       }
     ],
+    "Cinch.LambdaSet.Analysis": [
+      {
+        "classes": "O",
+        "symbol": "Cinch.LambdaSet.Analysis.lss-list-null"
+      },
+      {
+        "classes": "R",
+        "symbol": "Cinch.LambdaSet.Analysis.lss-list-null"
+      },
+      {
+        "classes": "T",
+        "symbol": "Cinch.LambdaSet.Analysis.lss-list-null"
+      }
+    ],
     "Cinch.PackedBody": [
       {
         "classes": "O",
