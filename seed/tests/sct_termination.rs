@@ -11,15 +11,22 @@ mod common;
 use common::source_frontend::{check_sources, run_source};
 
 #[track_caller]
-fn refuses(label: &str, source: &str, expected_substr: &str) {
+fn refuses_all(label: &str, source: &str, expected_substrs: &[&str]) {
     let err = check_sources(source, "sct-test.cinch")
         .err()
-        .unwrap_or_else(|| panic!("{label}: expected failure containing {expected_substr:?}, but program checked"));
+        .unwrap_or_else(|| panic!("{label}: expected failure, but program checked"));
     let msg = err.to_string();
-    assert!(
-        msg.contains(expected_substr),
-        "{label}: expected error containing {expected_substr:?}, got: {msg}"
-    );
+    for expected in expected_substrs {
+        assert!(
+            msg.contains(expected),
+            "{label}: expected error containing {expected:?}, got: {msg}"
+        );
+    }
+}
+
+#[track_caller]
+fn refuses(label: &str, source: &str, expected_substr: &str) {
+    refuses_all(label, source, &[expected_substr]);
 }
 
 #[test]
@@ -112,7 +119,7 @@ fn non_terminating_multi_arg_and_swapped_and_mutual_cycles_are_rejected() {
         "must terminate",
     );
 
-    refuses(
+    refuses_all(
         "swapped-without-strict-step",
         r#"module Main where
   data Count where
@@ -125,7 +132,7 @@ fn non_terminating_multi_arg_and_swapped_and_mutual_cycles_are_rejected() {
   main :: Int
   main = 0
 "#,
-        "must terminate",
+        &["must terminate", "idempotent call cycle", "param#0 -> param#0 (<=)"],
     );
 
     refuses(
@@ -145,7 +152,7 @@ fn non_terminating_multi_arg_and_swapped_and_mutual_cycles_are_rejected() {
         "must terminate",
     );
 
-    refuses(
+    refuses_all(
         "mutual-non-decreasing-specs",
         r#"module Main where
   data Count where
@@ -161,7 +168,7 @@ fn non_terminating_multi_arg_and_swapped_and_mutual_cycles_are_rejected() {
   main :: Int
   main = 0
 "#,
-        "mutually recursive",
+        &["mutually recursive", "idempotent call cycle"],
     );
 
     refuses(
@@ -181,7 +188,7 @@ fn non_terminating_multi_arg_and_swapped_and_mutual_cycles_are_rejected() {
         "must terminate",
     );
 
-    refuses(
+    refuses_all(
         "swapped-proof-cycle-is-rejected",
         r#"module Main where
   data Count where
@@ -194,6 +201,6 @@ fn non_terminating_multi_arg_and_swapped_and_mutual_cycles_are_rejected() {
   main :: Int
   main = 0
 "#,
-        "must terminate",
+        &["must terminate", "idempotent call cycle", "param#0 -> param#0 (<=)"],
     );
 }

@@ -8964,9 +8964,17 @@ impl Checker {
                     graphs.push(g);
                 }
             }
-            if !sct_ok || crate::sct::verify_sct(&arities, &graphs).is_err() {
+            if !sct_ok {
                 return Err(Error::plain(format!(
                     "logical definitions {} are mutually recursive; a looping function must not inhabit a proposition (obligation status: unsupported)",
+                    names[first].1
+                )));
+            }
+            if let Err(failure) = crate::sct::verify_sct(&arities, &graphs) {
+                let scc_names: Vec<&str> = members.iter().map(|&m| names[m].1.as_str()).collect();
+                let detail = failure.describe(&scc_names);
+                return Err(Error::plain(format!(
+                    "logical definitions {} are mutually recursive; a looping function must not inhabit a proposition: {detail} (obligation status: unsupported)",
                     names[first].1
                 )));
             }
@@ -10985,21 +10993,11 @@ impl Checker {
             ));
         }
         if let Err(failure) = crate::sct::verify_single_fn(params.len(), &self_graphs) {
-            let reason = match failure {
-                crate::sct::SctFailure::NonTerminating { .. } => {
-                    "no size-change or lexicographic structural decrease across recursive calls"
-                }
-                crate::sct::SctFailure::ArityLimit => {
-                    "parameter arity exceeds size-change termination limit"
-                }
-                crate::sct::SctFailure::ClosureLimit => {
-                    "call graph closure exceeds size-change termination limit"
-                }
-            };
+            let detail = failure.describe(&[name]);
             return Err(Error::at(
                 span,
                 format!(
-                    "{name} is a `spec`/`proof` definition and must terminate: {reason} (obligation status: unsupported; supply a structural or size-change decrease)"
+                    "{name} is a `spec`/`proof` definition and must terminate: {detail} (obligation status: unsupported; supply a structural or size-change decrease)"
                 ),
             ));
         }

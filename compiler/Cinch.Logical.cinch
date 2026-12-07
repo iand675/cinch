@@ -9,7 +9,7 @@ module Cinch.Logical where
   import Cinch.Contracts (expr-references)
   import Algebra.Semigroup
 
-  export specification-names, split-specifications, check-specification, check-specification-scc, check-proof-source, proof-clauses-sct
+  export specification-names, split-specifications, check-specification, check-specification-scc, check-specification-scc-reason, check-proof-source, proof-clauses-sct
 
   specification-names :: List Decl -> List String
   specification-names declarations = case declarations of
@@ -279,21 +279,34 @@ module Cinch.Logical where
             None -> None
             Some g2 -> Some (g1 <> g2)
 
-  check-specification-scc :: List CoreDefinition -> Bool
-  check-specification-scc defs = case spec-index-defs defs 0 [] [] of
-    None -> False
+  spec-def-names :: List CoreDefinition -> List String
+  spec-def-names defs = case defs of
+    [] -> []
+    (CoreDefinition _ name _ _ _ _ _) : rest -> name : spec-def-names rest
+
+  check-specification-scc-reason :: List CoreDefinition -> Option String
+  check-specification-scc-reason defs = case spec-index-defs defs 0 [] [] of
+    None -> Some ""
     Some (entries, arities) ->
       let callees = \name -> spec-lookup-callee entries name in
       (case spec-collect-defs callees defs of
-        None -> False
-        Some graphs -> sct-verify arities graphs)
+        None -> Some ""
+        Some graphs -> case sct-verify-witness arities graphs of
+          SctOk -> None
+          err -> Some (sct-describe-failure (spec-def-names defs) err))
+
+  check-specification-scc :: List CoreDefinition -> Bool
+  check-specification-scc defs = case check-specification-scc-reason defs of
+    None -> True
+    Some _ -> False
 
   check-specification :: CoreDefinition -> Store -> Store
   check-specification definition st = case definition of
     CoreDefinition sp name sc openings givens private clauses ->
       if not (pure-signature (scheme-body sc)) then add-error sp "a spec definition must be pure" st
-      else if check-specification-scc [definition] then st
-      else add-error sp "a spec definition must terminate by structural descent and must be pure" st
+      else case check-specification-scc-reason [definition] of
+        None -> st
+        Some reason -> add-error sp (if reason == "" then "a spec definition must terminate by structural descent and must be pure" else "a spec definition must terminate by structural descent and must be pure: " <> reason) st
 
   -- Source proof SCT over `List (List Pat, Expr)`.
   data SourceCtorOrigin where
@@ -534,16 +547,23 @@ module Cinch.Logical where
           None -> None
           Some g2 -> Some (g1 <> g2)
 
-  proof-clauses-sct :: String -> List (List Pat, Expr) -> Bool
-  proof-clauses-sct name clauses = case source-clauses-arity clauses of
-    None -> False
+  proof-clauses-sct-reason :: String -> List (List Pat, Expr) -> Option String
+  proof-clauses-sct-reason name clauses = case source-clauses-arity clauses of
+    None -> Some ""
     Some arity -> case source-collect-clauses name arity clauses of
-      None -> False
-      Some graphs -> sct-verify [arity] graphs
+      None -> Some ""
+      Some graphs -> case sct-verify-witness [arity] graphs of
+        SctOk -> None
+        err -> Some (sct-describe-failure [name] err)
+
+  proof-clauses-sct :: String -> List (List Pat, Expr) -> Bool
+  proof-clauses-sct name clauses = case proof-clauses-sct-reason name clauses of
+    None -> True
+    Some _ -> False
 
   check-proof-source :: String -> List (List Pat, Expr) -> Store -> Store
-  check-proof-source name clauses st =
-    if proof-clauses-sct name clauses then st
-    else
+  check-proof-source name clauses st = case proof-clauses-sct-reason name clauses of
+    None -> st
+    Some reason ->
       let sp = case clauses of (_, body) : _ -> expr-span body; [] -> Span 0 0 1 1 in
-      add-error sp "a proof must terminate by structural descent on its own parameter (including rewrite citations)" st
+      add-error sp (if reason == "" then "a proof must terminate by structural descent on its own parameter (including rewrite citations)" else "a proof must terminate by structural descent on its own parameter (including rewrite citations): " <> reason) st

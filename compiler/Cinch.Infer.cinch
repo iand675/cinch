@@ -25,7 +25,7 @@ module Cinch.Infer where
   import Cinch.Core
   import Cinch.MathTactics (FalsifyOutcome, FalsifyCounterexample, FalsifyNoCounterexample, FalsifyUnsupported, falsify-prop, falsify-diagnostic-suffix)
   import Cinch.Layout (check-layouts, check-layouts-for, is-value-repr, fixed-array-parts, pod-type-layout, value-layout-of)
-  import Cinch.Logical (specification-names, split-specifications, check-specification, check-specification-scc, check-proof-source, proof-clauses-sct)
+  import Cinch.Logical (specification-names, split-specifications, check-specification, check-specification-scc, check-specification-scc-reason, check-proof-source, proof-clauses-sct)
   import Cinch.Unpack (check-unpacked-records)
   import Cinch.Instance
   import Cinch.Global
@@ -18676,7 +18676,7 @@ module Cinch.Infer where
     definition : rest -> case definition of
       CoreDefinition sp name sc openings givens private clauses ->
         let mutual = codata-mutual graph name in
-        let checked = if mutual then (if check-specification-scc (logical-scc-definitions (codata-cycle-member graph name) all-defs) then st else add-error sp "mutually recursive logical definitions must terminate" st) else check-specification definition st in
+        let checked = if mutual then (case check-specification-scc-reason (logical-scc-definitions (codata-cycle-member graph name) all-defs) of None -> st; Some reason -> add-error sp (if reason == "" then "mutually recursive logical definitions must terminate" else "mutually recursive logical definitions must terminate: " <> reason) st) else check-specification definition st in
         check-logical-definitions graph all-defs rest checked
 
   -- Records use the ordinary independently checked single-constructor

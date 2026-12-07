@@ -156,11 +156,54 @@ impl SizeGraph {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SctFailure {
     /// An idempotent self-loop graph `G = G ; G` on `fn_index` lacks a strict diagonal `↓`.
-    NonTerminating { fn_index: usize },
+    NonTerminating { fn_index: usize, graph: SizeGraph },
     /// A function exceeded `MAX_SCT_ARITY`.
     ArityLimit,
     /// Closure exploration exceeded `MAX_SCT_GRAPHS`.
     ClosureLimit,
+}
+
+impl SctFailure {
+    /// Format a concrete counterexample witness for compiler diagnostics.
+    pub fn describe(&self, fn_names: &[&str]) -> String {
+        match self {
+            SctFailure::NonTerminating { fn_index, graph } => {
+                let name = fn_names.get(*fn_index).copied().unwrap_or("function");
+                let mut mappings = Vec::new();
+                for i in 0..graph.src_arity {
+                    let mut targets = Vec::new();
+                    for j in 0..graph.dst_arity {
+                        match graph.get(i, j) {
+                            SizeRel::Lt => targets.push(format!("param#{j} (<)")),
+                            SizeRel::Le => targets.push(format!("param#{j} (<=)")),
+                            SizeRel::None => {}
+                        }
+                    }
+                    if targets.is_empty() {
+                        mappings.push(format!("param#{i} -> unbounded"));
+                    } else {
+                        mappings.push(format!("param#{i} -> {}", targets.join("/")));
+                    }
+                }
+                if mappings.is_empty() {
+                    format!(
+                        "idempotent call cycle on `{name}` has no parameters to decrease"
+                    )
+                } else {
+                    format!(
+                        "idempotent call cycle on `{name}` has no strictly decreasing parameter ({})",
+                        mappings.join(", ")
+                    )
+                }
+            }
+            SctFailure::ArityLimit => {
+                format!("function arity exceeds size-change termination limit ({MAX_SCT_ARITY} parameters)")
+            }
+            SctFailure::ClosureLimit => {
+                format!("size-change graph closure exceeded {MAX_SCT_GRAPHS} graphs")
+            }
+        }
+    }
 }
 
 /// Verify Lee-Jones-Ben-Amram size-change termination over a collection of call
@@ -184,13 +227,13 @@ pub fn verify_sct(arities: &[usize], calls: &[SizeGraph]) -> Result<(), SctFailu
 
     for g in calls {
         if g.caller >= num_fns || g.callee >= num_fns {
-            return Err(SctFailure::NonTerminating { fn_index: 0 });
+            return Err(SctFailure::NonTerminating { fn_index: 0, graph: g.clone() });
         }
         if g.src_arity != arities[g.caller] || g.dst_arity != arities[g.callee] {
-            return Err(SctFailure::NonTerminating { fn_index: g.caller });
+            return Err(SctFailure::NonTerminating { fn_index: g.caller, graph: g.clone() });
         }
         if g.is_idempotent() && !g.has_strict_diagonal() {
-            return Err(SctFailure::NonTerminating { fn_index: g.caller });
+            return Err(SctFailure::NonTerminating { fn_index: g.caller, graph: g.clone() });
         }
         if seen.insert(g.clone()) {
             if seen.len() > MAX_SCT_GRAPHS {
@@ -208,7 +251,7 @@ pub fn verify_sct(arities: &[usize], calls: &[SizeGraph]) -> Result<(), SctFailu
         for next in &nexts {
             if let Some(comp) = g.compose(next) {
                 if comp.is_idempotent() && !comp.has_strict_diagonal() {
-                    return Err(SctFailure::NonTerminating { fn_index: comp.caller });
+                    return Err(SctFailure::NonTerminating { fn_index: comp.caller, graph: comp });
                 }
                 if seen.insert(comp.clone()) {
                     if seen.len() > MAX_SCT_GRAPHS {
@@ -225,7 +268,7 @@ pub fn verify_sct(arities: &[usize], calls: &[SizeGraph]) -> Result<(), SctFailu
         for prev in &prevs {
             if let Some(comp) = prev.compose(&g) {
                 if comp.is_idempotent() && !comp.has_strict_diagonal() {
-                    return Err(SctFailure::NonTerminating { fn_index: comp.caller });
+                    return Err(SctFailure::NonTerminating { fn_index: comp.caller, graph: comp });
                 }
                 if seen.insert(comp.clone()) {
                     if seen.len() > MAX_SCT_GRAPHS {
@@ -289,7 +332,17 @@ mod tests {
     fn swapped_arguments_without_strict_descent_fail_sct() {
         // f x y = f y x => {0 -> 1 Le, 1 -> 0 Le}; G^2 = {0 -> 0 Le, 1 -> 1 Le} (idempotent, no Lt!)
         let g = graph(0, 0, 2, 2, &[(0, 1, SizeRel::Le), (1, 0, SizeRel::Le)]);
-        assert_eq!(verify_single_fn(2, &[g]), Err(SctFailure::NonTerminating { fn_index: 0 }));
+        let err = verify_single_fn(2, &[g]).unwrap_err();
+        match &err {
+            SctFailure::NonTerminating { fn_index: 0, graph } => {
+                assert_eq!(graph.get(0, 0), SizeRel::Le);
+                assert_eq!(graph.get(1, 1), SizeRel::Le);
+            }
+            other => panic!("unexpected failure: {other:?}"),
+        }
+        let msg = err.describe(&["spin"]);
+        assert!(msg.contains("idempotent call cycle on `spin`"), "{msg}");
+        assert!(msg.contains("param#0 -> param#0 (<=)"), "{msg}");
     }
 
     #[test]
@@ -297,7 +350,10 @@ mod tests {
         // size (S u) = size u + size t => {0 -> 0 Lt} and {0 -> 0 Le}
         let g1 = graph(0, 0, 1, 1, &[(0, 0, SizeRel::Lt)]);
         let g2 = graph(0, 0, 1, 1, &[(0, 0, SizeRel::Le)]);
-        assert_eq!(verify_single_fn(1, &[g1, g2]), Err(SctFailure::NonTerminating { fn_index: 0 }));
+        assert!(matches!(
+            verify_single_fn(1, &[g1, g2]),
+            Err(SctFailure::NonTerminating { fn_index: 0, .. })
+        ));
     }
 
     #[test]
