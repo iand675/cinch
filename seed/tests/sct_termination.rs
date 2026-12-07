@@ -152,6 +152,32 @@ fn higher_order_map_and_foldr_structural_descent_pass_sct() {
 }
 
 #[test]
+fn multi_clause_and_mutual_proofs_pass_sct() {
+    let source = r#"module Main where
+  data Count where
+    Z :: Count
+    S :: Count -> Count
+
+  proof multi-clause-proof :: (m :: Count) -> (n :: Count) -> Eq 1 1
+  multi-clause-proof Z n = refl
+  multi-clause-proof (S m) Z = multi-clause-proof m (S Z)
+  multi-clause-proof (S m) (S n) = multi-clause-proof (S m) n
+
+  proof even-p :: (n :: Count) -> Eq 1 1
+  even-p Z = refl
+  even-p (S n) = odd-p n
+
+  proof odd-p :: (n :: Count) -> Eq 1 1
+  odd-p Z = refl
+  odd-p (S n) = even-p n
+
+  main :: Int
+  main = 42
+"#;
+    assert_eq!(run_source(source).unwrap(), 42);
+}
+
+#[test]
 fn non_terminating_multi_arg_and_swapped_and_mutual_cycles_are_rejected() {
     refuses(
         "reset-without-decrease",
@@ -276,5 +302,24 @@ fn non_terminating_multi_arg_and_swapped_and_mutual_cycles_are_rejected() {
   main = 0
 "#,
         &["must terminate", "idempotent call cycle"],
+    );
+
+    refuses_all(
+        "mutual-non-decreasing-proofs-are-rejected",
+        r#"module Main where
+  data Count where
+    Z :: Count
+    S :: Count -> Count
+
+  proof bad-p1 :: (n :: Count) -> Eq 1 1
+  bad-p1 n = bad-p2 n
+
+  proof bad-p2 :: (n :: Count) -> Eq 1 1
+  bad-p2 n = bad-p1 n
+
+  main :: Int
+  main = 0
+"#,
+        &["mutually recursive", "idempotent call cycle"],
     );
 }
