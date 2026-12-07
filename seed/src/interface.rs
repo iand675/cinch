@@ -489,6 +489,9 @@ pub struct TypeExport {
     pub refinement: Option<RefinementExport>,
     /// True when the type was declared with `#[capability]`.
     pub capability: bool,
+    /// True when the compiler structurally proved the type is `Share` (all
+    /// constructor fields are `Share` across its transitive type closure).
+    pub share: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -1089,6 +1092,11 @@ impl Iface {
                             row.insert("capability".into(), JsonValue::Bool(true));
                         }
                     }
+                    if t.share {
+                        if let JsonValue::Obj(row) = &mut value {
+                            row.insert("share".into(), JsonValue::Bool(true));
+                        }
+                    }
                     value
                 }),
             ),
@@ -1528,6 +1536,10 @@ impl Iface {
                     None => return Err(ParseError("refinement".into())),
                 },
                 capability: match o.get("capability") {
+                    Some(v) => v.as_bool()?,
+                    None => false,
+                },
+                share: match o.get("share") {
                     Some(v) => v.as_bool()?,
                     None => false,
                 },
@@ -3059,6 +3071,7 @@ mod tests {
         f.exports.types.push(TypeExport {
             ownership: None,
             capability: false,
+            share: false,
             name: "Tree".into(),
             identity: "Main.Tree".into(),
             params: vec!["a".into()],
@@ -3273,12 +3286,16 @@ mod tests {
             fields: vec![],
             refinement: None,
             capability: false,
+            share: true,
         });
         let text = iface.to_json();
         assert!(text.contains("\"private\":true"), "private ctor must serialize private flag");
         assert!(!text.contains("\"private\":false"), "public ctor must omit private flag");
+        assert!(text.contains("\"share\":true"), "share type must serialize share flag");
         let decoded = Iface::from_json(&text).expect("round-trip private constructor");
         assert_eq!(decoded, iface);
+        assert_eq!(decoded.iface_hash(), iface.iface_hash());
+        assert!(decoded.exports.types[0].share);
         assert!(!decoded.exports.types[0].ctors[0].private);
         assert!(decoded.exports.types[0].ctors[1].private);
         let bad = text.replace("\"private\":true", "\"private\":1");
@@ -3300,6 +3317,7 @@ mod tests {
             name: "Cell".into(), identity: proof.identity.clone(), params: vec!["a".into()], parameters,
             kind: "data".into(), ctors: vec![], ownership: Some(proof), fields: vec![], refinement: None,
             capability: false,
+            share: false,
         });
         let text = iface.to_json();
         let decoded = Iface::from_json(&text).expect("complete private field proof");

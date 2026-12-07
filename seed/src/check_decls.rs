@@ -26756,6 +26756,7 @@ impl Checker {
                         predicate: r.pred.to_string(),
                     })),
                     capability: self.is_user_capability(&self.signature_key(&d.module, &d.name)),
+                    share: false,
                 });
                 // Computed layout facts (attribute annotations
                 // specification section 4.3): part of the contract
@@ -26811,6 +26812,7 @@ impl Checker {
                     fields: eff.ops.iter().map(|(op, _)| op.clone()).collect(),
                     refinement: None,
                     capability: false,
+                    share: false,
                 });
             }
         }
